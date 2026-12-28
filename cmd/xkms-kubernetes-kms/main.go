@@ -48,12 +48,13 @@ import (
 	sdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
-// defaultTimeout bounds one KMS v2 call when the configuration sets none.
+// defaultTimeout bounds one call to go-xkms when the configuration sets
+// none.
 const defaultTimeout = 10 * time.Second
 
-// shutdownGrace is how much longer than the timeout of one call a stop
-// waits for the calls in flight, so none is cut off inside its own timeout.
-const shutdownGrace = 5 * time.Second
+// shutdownGrace is how long after the timeout of the last call a stop waits
+// for that call to end by itself before it closes the connections.
+const shutdownGrace = time.Second
 
 // Config is the plugin's one configuration file.
 type Config struct {
@@ -77,11 +78,11 @@ type Config struct {
 	// Socket is the path of the KMS v2 Unix socket.
 	Socket string `yaml:"socket"`
 
-	// Timeout bounds one KMS v2 call with everything it asks of go-xkms (a
-	// Go duration); empty is 10s.
+	// Timeout bounds one call of the API server, and so every call to
+	// go-xkms made for it (a Go duration); empty is 10s.
 	Timeout string `yaml:"timeout,omitempty"`
 
-	// timeout is Timeout parsed.
+	// timeout is Timeout as loadConfig parsed it.
 	timeout time.Duration
 }
 
@@ -154,7 +155,7 @@ func run(ctx context.Context, args []string, logOut io.Writer) error {
 	if err != nil {
 		return err
 	}
-	srv := grpc.NewServer(grpc.UnaryInterceptor(callTimeout(cfg.timeout)))
+	srv := grpc.NewServer(grpc.UnaryInterceptor(boundCalls(cfg.timeout)))
 	kmsapi.RegisterKeyManagementServiceServer(srv, service.NewGRPCService(cfg.Socket, cfg.timeout, svc))
 
 	served := make(chan error, 1)
@@ -167,6 +168,7 @@ func run(ctx context.Context, args []string, logOut io.Writer) error {
 		return fmt.Errorf("serve %s: %w", cfg.Socket, err)
 	case <-ctx.Done():
 	}
+	// A call in flight ends within the timeout, so the stop waits for it.
 	stopped := make(chan struct{})
 	go func() { srv.GracefulStop(); close(stopped) }()
 	select {
@@ -181,9 +183,8 @@ func run(ctx context.Context, args []string, logOut io.Writer) error {
 	return nil
 }
 
-// callTimeout bounds every KMS v2 call. The upstream service applies its
-// own timeout only to a listener it opens itself, which this one is not.
-func callTimeout(timeout time.Duration) grpc.UnaryServerInterceptor {
+// boundCalls ends the context of every call to the socket after timeout.
+func boundCalls(timeout time.Duration) grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 		ctx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
@@ -208,9 +209,8 @@ func resolveBackend(ctx context.Context, client sdk.Client, name string) (string
 	return backends[0].ID, nil
 }
 
-// loadConfig reads and checks the configuration file. Unknown keys are
-// refused so a misspelt key never falls back to a default, and so is a
-// second YAML document, whose settings would otherwise be ignored.
+// loadConfig reads and checks the configuration file. Unknown keys and a
+// second document are refused, so nothing in the file is silently ignored.
 func loadConfig(path string) (*Config, error) {
 	b, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
@@ -222,10 +222,12 @@ func loadConfig(path string) (*Config, error) {
 	if err := dec.Decode(&cfg); err != nil {
 		return nil, fmt.Errorf("config %s: %w", path, err)
 	}
-	if err := dec.Decode(new(yaml.Node)); err == nil {
-		return nil, fmt.Errorf("config %s: it holds more than one YAML document", path)
-	} else if !errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("config %s: %w", path, err)
+	var second yaml.Node
+	switch err := dec.Decode(&second); {
+	case err == nil:
+		return nil, fmt.Errorf("config %s: more than one YAML document", path)
+	case !errors.Is(err, io.EOF):
+		return nil, fmt.Errorf("config %s: after the first YAML document: %w", path, err)
 	}
 	missing := map[string]string{
 		"server":      cfg.Server,
@@ -242,10 +244,7 @@ func loadConfig(path string) (*Config, error) {
 	}
 	cfg.timeout = defaultTimeout
 	if cfg.Timeout != "" {
-		if cfg.timeout, err = time.ParseDuration(cfg.Timeout); err != nil {
-			return nil, fmt.Errorf("config %s: timeout: %w", path, err)
-		}
-		if cfg.timeout <= 0 {
+		if cfg.timeout, err = time.ParseDuration(cfg.Timeout); err != nil || cfg.timeout <= 0 {
 			return nil, fmt.Errorf("config %s: timeout %q is not a positive duration", path, cfg.Timeout)
 		}
 	}

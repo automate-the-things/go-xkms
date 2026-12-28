@@ -44,14 +44,18 @@ const (
 	// the reason the plugin is not.
 	Healthy = "ok"
 
-	// stateEnabled is the go-xkms status of a usable key, and the state of
-	// a usable key version.
-	stateEnabled = "enabled"
+	// proofSize is the length of the random value the first Status under a
+	// key version seals and opens: that of the API server's data-key seed.
+	proofSize = 32
 
-	// probeSize is the size of the random value Status seals and opens
-	// under a new key version: that of the API server's seed.
-	probeSize = 32
+	// currentAttempts is how often one Status reads the current version
+	// when a rotation in go-xkms overtakes its proof.
+	currentAttempts = 2
 )
+
+// errRotated reports a proof that go-xkms sealed under another version than
+// the one just read as current.
+var errRotated = errors.New("kmsplugin: the key was rotated during the check")
 
 // Client is the part of the go-xkms client (sdk/go) the plugin uses. The
 // caller's tenant comes from its identity, so no request names one.
@@ -82,9 +86,9 @@ type Config struct {
 	DecryptKeys []string
 }
 
-// Service is the plugin's KMS v2 service. Every key_id, key status and
-// policy comes from go-xkms on the call that uses it. The service remembers
-// only whether the key version Status last tried can seal (probed).
+// Service is the plugin's KMS v2 service. It caches no answer of go-xkms:
+// every key_id and every reason to be unhealthy comes from go-xkms on the
+// call that returns it.
 type Service struct {
 	client     Client
 	backend    string
@@ -95,16 +99,10 @@ type Service struct {
 	// the next seal; it never decides a key_id.
 	nonceMode atomic.Uint32
 
-	// probed is the result of sealing under the key version Status last
-	// tried, nil before the first one.
-	probed atomic.Pointer[probeResult]
-}
-
-// probeResult says whether a version of the encryption key fills the
-// plugin's ciphertext format: err is nil, or why it does not.
-type probeResult struct {
-	version uint32
-	err     error
+	// proven is the last version of the encryption key that sealed and
+	// opened a random value, zero before the first. A failed proof is not
+	// kept, so the next Status tries again.
+	proven atomic.Uint32
 }
 
 // New checks the configuration and returns the service.
@@ -190,8 +188,7 @@ func (s *Service) seal(ctx context.Context, data []byte, mode byte) (*transport.
 }
 
 // Decrypt opens a ciphertext under the key and version its key_id names,
-// if the configuration allows that key to decrypt and go-xkms holds it as
-// an AEAD key. The algorithm is checked before go-xkms is asked to decrypt.
+// if the configuration allows that key to decrypt and it is an AEAD key.
 func (s *Service) Decrypt(ctx context.Context, _ string, req *service.DecryptRequest) ([]byte, error) {
 	if req == nil {
 		return nil, fmt.Errorf("%w: no request", ErrMalformedCiphertext)
@@ -210,9 +207,14 @@ func (s *Service) Decrypt(ctx context.Context, _ string, req *service.DecryptReq
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.keyAEAD(ctx, id.name); err != nil {
+	if _, err := s.aead(ctx, id.name); err != nil {
 		return nil, err
 	}
+	return s.open(ctx, id, ct)
+}
+
+// open asks go-xkms to open a parsed ciphertext under the named key version.
+func (s *Service) open(ctx context.Context, id keyID, ct sealed) ([]byte, error) {
 	resp, err := s.client.Decrypt(ctx, &transport.DecryptRequest{
 		Backend:        s.backend,
 		KeyID:          id.name,
@@ -232,125 +234,158 @@ func (s *Service) Decrypt(ctx context.Context, _ string, req *service.DecryptReq
 	return resp.Plaintext, nil
 }
 
-// Status asks go-xkms on every call whether the encryption key can encrypt
-// now, and reports its current version. It is unhealthy when go-xkms cannot
-// be reached, the key is missing or not an AEAD key, the key or its current
-// version is not enabled, the operator's or the tenant's policy does not
-// allow its algorithm for a stored secret, or the key cannot fill the
-// plugin's ciphertext format. An answer that leaves one of these out is
-// unhealthy too.
+// Status asks go-xkms on every call whether an Encrypt under the encryption
+// key would be allowed, and is healthy only then. It is unhealthy, with the
+// reason in Healthz, when go-xkms cannot be reached, the key is missing, the
+// key or its current version is not enabled, its algorithm is not an AEAD or
+// is outside the set the operator's and the tenant's policies allow, or the
+// key cannot seal in the plugin's format.
 func (s *Service) Status(ctx context.Context) (*service.StatusResponse, error) {
-	id, err := s.current(ctx)
-	if err == nil {
-		id, err = s.probe(ctx, id)
-	}
+	id, err := s.usable(ctx)
 	if err != nil {
 		return &service.StatusResponse{Version: APIVersion, Healthz: err.Error()}, nil
 	}
 	return &service.StatusResponse{Version: APIVersion, Healthz: Healthy, KeyID: id.String()}, nil
 }
 
-// current returns the key_id of the encryption key's current version, or
-// why go-xkms would not encrypt under it.
-func (s *Service) current(ctx context.Context) (keyID, error) {
-	aead, err := s.keyAEAD(ctx, s.encryptKey)
+// usable returns the key_id of the encryption key's current version, or why
+// an Encrypt under it would be refused.
+func (s *Service) usable(ctx context.Context) (keyID, error) {
+	name, err := s.aead(ctx, s.encryptKey)
 	if err != nil {
 		return keyID{}, err
 	}
-	versions, err := s.client.ListKeyVersions(ctx, &transport.ListKeyVersionsRequest{Backend: s.backend, KeyID: s.encryptKey})
-	if err != nil {
-		return keyID{}, fmt.Errorf("kmsplugin: versions of key %q: %w", s.encryptKey, err)
-	}
-	if versions.KeyStatus != stateEnabled {
-		return keyID{}, fmt.Errorf("%w: key %q has status %q", ErrKeyNotEnabled, s.encryptKey, versions.KeyStatus)
-	}
-	cur := versions.CurrentVersion
-	i := slices.IndexFunc(versions.Versions, func(v transport.KeyVersionInfo) bool { return v.Version == cur })
-	if i < 0 {
-		return keyID{}, fmt.Errorf("%w: key %q lists no current version %d", ErrKeyService, s.encryptKey, cur)
-	}
-	if state := versions.Versions[i].State; state != stateEnabled {
-		return keyID{}, fmt.Errorf("%w: key %q version %d has state %q", ErrKeyNotEnabled, s.encryptKey, cur, state)
-	}
-	if err := s.checkAllowed(ctx, aead); err != nil {
+	if err := s.allowed(ctx, name); err != nil {
 		return keyID{}, err
 	}
-	return keyID{name: s.encryptKey, version: cur}, nil
-}
-
-// checkAllowed refuses an AEAD that the operator's and the tenant's policy
-// do not both allow for a stored secret. go-xkms applies them to every call
-// itself; discovery gives the set they leave this caller.
-func (s *Service) checkAllowed(ctx context.Context, aead types.AEADAlgorithm) error {
-	resp, err := s.client.Algorithms(ctx)
-	if err != nil {
-		return fmt.Errorf("kmsplugin: allowed algorithms: %w", err)
-	}
-	if resp.Allowed == nil {
-		return ErrNoAllowedSet
-	}
-	for _, use := range resp.Allowed.Uses {
-		if use.Use != string(cryptoagility.UseStoredSecret) {
-			continue
+	for range currentAttempts {
+		var id keyID
+		if id, err = s.current(ctx); err != nil {
+			return keyID{}, err
 		}
-		if !slices.Contains(use.Allowed, string(aead)) {
-			return fmt.Errorf("%w: key %q is %s, the policies allow %s", ErrAlgorithmNotAllowed, s.encryptKey, aead, strings.Join(use.Allowed, ", "))
+		if err = s.prove(ctx, id); err == nil {
+			return id, nil
 		}
-		return nil
+		if !errors.Is(err, errRotated) {
+			break
+		}
 	}
-	return fmt.Errorf("%w: use %s is not in it", ErrNoAllowedSet, cryptoagility.UseStoredSecret)
+	return keyID{}, err
 }
 
-// probe seals and opens one random value the first time Status meets a key
-// version, so a key whose backend cannot fill the ciphertext format is
-// reported before the API server stores anything under it. It returns the
-// key_id that sealed, which is newer than id when the key was rotated since
-// id was read.
-//
-// Only an answer about the key is remembered. A call that failed says
-// nothing about the key, so the next Status tries again.
-func (s *Service) probe(ctx context.Context, id keyID) (keyID, error) {
-	if p := s.probed.Load(); p != nil && p.version == id.version {
-		return id, p.err
-	}
-	value := make([]byte, probeSize)
-	if _, err := rand.Read(value); err != nil {
-		return keyID{}, fmt.Errorf("kmsplugin: random value: %w", err)
-	}
-	enc, err := s.Encrypt(ctx, "", value)
-	if errors.Is(err, ErrMalformedCiphertext) {
-		err = fmt.Errorf("%w: key %q: %w", ErrCannotSeal, s.encryptKey, err)
-		s.probed.Store(&probeResult{version: id.version, err: err})
-		return keyID{}, err
-	}
-	if err != nil {
-		return keyID{}, err
-	}
-	opened, err := s.Decrypt(ctx, "", &service.DecryptRequest{Ciphertext: enc.Ciphertext, KeyID: enc.KeyID})
-	if err != nil {
-		return keyID{}, err
-	}
-	if !bytes.Equal(opened, value) {
-		return keyID{}, fmt.Errorf("%w: %s opened another value than it sealed", ErrKeyService, enc.KeyID)
-	}
-	sealedBy, err := parseKeyID(enc.KeyID)
-	if err != nil {
-		return keyID{}, err
-	}
-	s.probed.Store(&probeResult{version: sealedBy.version})
-	return sealedBy, nil
-}
-
-// keyAEAD returns the AEAD of a go-xkms key, or ErrNotAEAD for a key of any
-// other kind.
-func (s *Service) keyAEAD(ctx context.Context, name string) (types.AEADAlgorithm, error) {
+// aead returns the AEAD of a key, or ErrNotAEAD when it has none.
+func (s *Service) aead(ctx context.Context, name string) (types.AEADAlgorithm, error) {
 	key, err := s.client.GetKey(ctx, s.backend, name)
 	if err != nil {
 		return "", fmt.Errorf("kmsplugin: key %q: %w", name, err)
 	}
-	alg := types.SymmetricAlgorithm(strings.ToLower(key.Algorithm))
-	if !alg.IsValid() {
+	aead, ok := aeadName(key.Algorithm)
+	if !ok {
 		return "", fmt.Errorf("%w: key %q is %q", ErrNotAEAD, name, key.Algorithm)
 	}
-	return types.ParseAEADAlgorithm(alg.String()), nil
+	return aead, nil
+}
+
+// allowed reports why the operator's and the tenant's policies refuse the
+// AEAD for stored secrets, from the allowed set go-xkms gives this caller.
+func (s *Service) allowed(ctx context.Context, name types.AEADAlgorithm) error {
+	resp, err := s.client.Algorithms(ctx)
+	if err != nil {
+		return fmt.Errorf("kmsplugin: allowed algorithms: %w", err)
+	}
+	if resp.Allowed != nil {
+		for _, use := range resp.Allowed.Uses {
+			if use.Use != string(cryptoagility.UseStoredSecret) {
+				continue
+			}
+			if slices.Contains(use.Allowed, string(name)) {
+				return nil
+			}
+			return fmt.Errorf("kmsplugin: key %q is %s, which the crypto policy does not allow for %s (allowed: %s): move to a key of an allowed algorithm or change the operator's or the tenant's policy",
+				s.encryptKey, name, cryptoagility.UseStoredSecret, strings.Join(use.Allowed, ", "))
+		}
+	}
+	return fmt.Errorf("%w: it reports no allowed algorithms for %s to this client certificate: check the certificate and the crypto policy store of go-xkms",
+		ErrKeyService, cryptoagility.UseStoredSecret)
+}
+
+// current returns the key_id of the encryption key's current version, or
+// why the key or that version is not enabled.
+func (s *Service) current(ctx context.Context) (keyID, error) {
+	versions, err := s.client.ListKeyVersions(ctx, &transport.ListKeyVersionsRequest{Backend: s.backend, KeyID: s.encryptKey})
+	if err != nil {
+		return keyID{}, fmt.Errorf("kmsplugin: versions of key %q: %w", s.encryptKey, err)
+	}
+	switch versions.KeyStatus {
+	case string(transport.KeyStatusEnabled):
+	case "":
+		return keyID{}, fmt.Errorf("%w: it reports no status for key %q", ErrKeyService, s.encryptKey)
+	default:
+		return keyID{}, fmt.Errorf("kmsplugin: key %q is %s, not enabled: enable it or move to another key", s.encryptKey, versions.KeyStatus)
+	}
+	cur := versions.CurrentVersion
+	for _, v := range versions.Versions {
+		if v.Version != cur {
+			continue
+		}
+		if v.State != transport.KeyVersionEnabled {
+			return keyID{}, fmt.Errorf("kmsplugin: key %q version %d is %s, not enabled: enable it or rotate the key", s.encryptKey, cur, v.State)
+		}
+		return keyID{name: s.encryptKey, version: cur}, nil
+	}
+	return keyID{}, fmt.Errorf("kmsplugin: key %q lists no current version %d", s.encryptKey, cur)
+}
+
+// prove seals and opens one random value under the key version id names,
+// once per version, so a key whose backend cannot fill the ciphertext format
+// is reported before the API server stores anything. Only a success is
+// remembered: a failure may be a passing fault, and the next call proves the
+// version again.
+func (s *Service) prove(ctx context.Context, id keyID) error {
+	if s.proven.Load() == id.version {
+		return nil
+	}
+	value := make([]byte, proofSize)
+	if _, err := rand.Read(value); err != nil {
+		return fmt.Errorf("kmsplugin: random value: %w", err)
+	}
+	enc, err := s.Encrypt(ctx, "", value)
+	if err != nil {
+		return fmt.Errorf("kmsplugin: key %q cannot seal for the plugin: %w", s.encryptKey, err)
+	}
+	if enc.KeyID != id.String() {
+		return fmt.Errorf("%w: %s was current, %s sealed", errRotated, id, enc.KeyID)
+	}
+	ct, err := parseSealed(enc.Ciphertext)
+	if err != nil {
+		return fmt.Errorf("kmsplugin: key %q cannot seal for the plugin: %w", s.encryptKey, err)
+	}
+	got, err := s.open(ctx, id, ct)
+	if err != nil {
+		return fmt.Errorf("kmsplugin: key %q cannot open what it sealed: %w", s.encryptKey, err)
+	}
+	if !bytes.Equal(got, value) {
+		return fmt.Errorf("%w: %s opened to other bytes than it sealed", ErrKeyService, id)
+	}
+	s.proven.Store(id.version)
+	return nil
+}
+
+// aeadName returns the AEAD a go-xkms key algorithm names, as the crypto
+// policy spells it, and false for any other key.
+func aeadName(algorithm string) (types.AEADAlgorithm, bool) {
+	switch strings.ToLower(algorithm) {
+	case "aes128-gcm", "aes-128-gcm":
+		return types.AEADAES128GCM, true
+	case "aes192-gcm", "aes-192-gcm":
+		return types.AEADAES192GCM, true
+	case "aes256-gcm", "aes-256-gcm":
+		return types.AEADAES256GCM, true
+	case "chacha20-poly1305":
+		return types.AEADChaCha20Poly1305, true
+	case "xchacha20-poly1305":
+		return types.AEADXChaCha20Poly1305, true
+	default:
+		return "", false
+	}
 }

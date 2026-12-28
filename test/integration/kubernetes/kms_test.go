@@ -236,11 +236,11 @@ func startAcceptanceXkmsd(t *testing.T) *acceptanceXkmsd {
 		t.Fatalf("key-version store: %v", err)
 	}
 	svc.SetKeyVersionStore(versions)
-	// The plugin's Status is healthy only with the allowed set of the
-	// policies in force, which xkmsd answers from this store.
+	// The plugin's Status is healthy only when xkmsd reports the algorithms
+	// the policies allow, and xkmsd reads those from its crypto policy store.
 	policies, err := policystore.New(testutil.NewMemoryDAOFactory())
 	if err != nil {
-		t.Fatalf("crypto policy store: %v", err)
+		t.Fatalf("crypto-policy store: %v", err)
 	}
 	svc.SetCryptoPolicyStore(policies)
 

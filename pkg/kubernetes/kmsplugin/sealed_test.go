@@ -17,6 +17,7 @@ package kmsplugin
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"testing"
 
@@ -54,7 +55,7 @@ func TestSealed_RoundTrip(t *testing.T) {
 			ks := newKeyService(t)
 			ks.newKey(t, "cluster-kek", algorithm)
 			p := ks.plugin(t, "cluster-kek")
-			ctx := tenantContext()
+			ctx := context.Background()
 
 			enc, err := p.Encrypt(ctx, "uid-1", seed())
 			if err != nil {
@@ -79,7 +80,7 @@ func TestSealed_TamperRefused(t *testing.T) {
 	ks.newKey(t, "cluster-kek", "aes256-gcm")
 	ks.newKey(t, "other-kek", "aes256-gcm")
 	p := ks.plugin(t, "cluster-kek", "other-kek")
-	ctx := tenantContext()
+	ctx := context.Background()
 
 	enc, err := p.Encrypt(ctx, "uid", seed())
 	if err != nil {
