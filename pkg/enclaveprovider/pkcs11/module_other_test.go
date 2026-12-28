@@ -3,6 +3,7 @@
 package pkcs11
 
 import (
+	"context"
 	"runtime"
 	"testing"
 
@@ -20,4 +21,9 @@ func TestOpen_UnsupportedPlatform(t *testing.T) {
 		require.ErrorAs(t, err, &platform)
 		require.Equal(t, runtime.GOOS, platform.GOOS)
 	}
+	config := fakeConfig(t)
+	token, err := Open(context.Background(), config)
+	require.Nil(t, token)
+	require.ErrorIs(t, err, ErrUnsupportedPlatform)
+	requireWiped(t, config.PIN)
 }
