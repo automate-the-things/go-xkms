@@ -101,9 +101,9 @@ var opening = make(chan struct{}, 1)
 // It never makes a key and never changes one.
 //
 // It refuses a key that is not an AES key of the configured size, is no token
-// object, is extractable or not sensitive, or does not both encrypt and
-// decrypt ([KeyRefusedError]). An attribute the token does not disclose counts
-// as not met.
+// object, is not private, is extractable or not sensitive, or does not both
+// encrypt and decrypt ([KeyRefusedError]). An attribute the token does not
+// disclose counts as not met.
 //
 // It calls C_Login once at most, and never again after a wrong PIN, which
 // counts against the token's limit. A process that is logged in already stays
