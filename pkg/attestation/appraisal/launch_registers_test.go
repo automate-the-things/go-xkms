@@ -123,6 +123,73 @@ func TestAppraiseQuote_LogAddsNoLaunchRegister(t *testing.T) {
 	}
 }
 
+// Without configured launch registers a submitted log takes no register out
+// of the baseline: two launches that each match the reference do not stand
+// in for the cumulative quoted value, which matches none.
+func TestAppraiseQuote_UnconfiguredLogDoesNotSteerTheBaseline(t *testing.T) {
+	log, launched, cumulative := twoIdenticalLaunches(t)
+	w := newHostWorld(t)
+	w.putReferenceValues(t, "launch-pair", map[uint32][]byte{16: launched})
+	ev := w.hostEvidence(t, map[uint32][]byte{16: cumulative}, "launch-pair")
+	result, err := w.app.AppraiseQuote(w.ctx, w.tenant, launchQuoteRequest(ev, log))
+	if err != nil {
+		t.Fatalf("AppraiseQuote: %v", err)
+	}
+	if got := launchLogCheck(t, result.Checks); got.Outcome != AppraisalPass {
+		t.Fatalf("launch-log check %+v, want pass: the log replays", got)
+	}
+	if got := checkOf(t, result, AppraisalCheckBaseline); got.Outcome != AppraisalForged {
+		t.Fatalf("baseline check %+v, want forged: the quoted value matches no reference", got)
+	}
+	if result.Verified {
+		t.Fatalf("result verified on launches no configuration covers: %+v", result.Checks)
+	}
+}
+
+// The coverage speaks for the whole log: a launch the verified replay does
+// not judge, or a register whose first entry is no anchor at its reset
+// value, leaves it unproven although PCR 15 replays.
+func TestAppraiseQuote_CoverageNeedsTheWholeLogFromReset(t *testing.T) {
+	launchOn := func(pcr int, bank, allowUnsigned string) MeasurementLogEntry {
+		e := workloadLaunch("01", "covered")
+		policy := LaunchPolicy{TrustLevel: TrustLevelMeasured, MeasurementPCR: pcr, MeasurementBank: bank, AllowUnsigned: allowUnsigned}
+		e.PCR, e.Bank, e.AllowUnsigned, e.PolicyDigest = pcr, bank, allowUnsigned, policy.Digest()
+		e.Measurement = LaunchMeasurementRecord(e.ImageDigest, e.ConfigDigest, e.PolicyDigest, e.TrustLabel)
+		return e
+	}
+	anchor := MeasurementLogEntry{Kind: MeasurementLogAnchor, Base: make([]byte, sha256.Size), PCR: 15, Bank: "sha256"}
+	launch := launchOn(15, "sha256", "")
+	h := sha256.Sum256(launch.Measurement)
+	pcrs := map[uint32][]byte{15: appraisaltest.ExtendSHA256(make([]byte, sha256.Size), h[:])}
+
+	for _, tc := range []struct {
+		name string
+		log  []MeasurementLogEntry
+		want string
+	}{
+		{"AnchoredAndComplete", []MeasurementLogEntry{anchor, launch}, LaunchCoverageSinceBoot},
+		{"LaunchOnAnUnquotedRegister", []MeasurementLogEntry{anchor, launch, launchOn(14, "sha256", "grant-dev")}, LaunchCoverageUnproven},
+		{"LaunchOnAnUnquotedRegisterInAnotherBank", []MeasurementLogEntry{anchor, launch, launchOn(14, "sha384", "grant-dev")}, LaunchCoverageUnproven},
+		{"StartsWithALaunch", []MeasurementLogEntry{launch}, LaunchCoverageUnproven},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newHostWorld(t)
+			WithLaunchRegisters(15)(w.app)
+			w.putReferenceValues(t, "launched", pcrs)
+			result, err := w.app.AppraiseQuote(w.ctx, w.tenant, launchQuoteRequest(w.hostEvidence(t, pcrs, "launched"), chainedLog(t, tc.log)))
+			if err != nil {
+				t.Fatalf("AppraiseQuote: %v", err)
+			}
+			if got := launchLogCheck(t, result.Checks); got.Outcome != AppraisalPass {
+				t.Fatalf("launch-log check %+v, want pass: PCR 15 replays", got)
+			}
+			if result.LaunchCoverage != tc.want {
+				t.Fatalf("coverage %q, want %q: %+v", result.LaunchCoverage, tc.want, result.Checks)
+			}
+		})
+	}
+}
+
 // A PCR set no quote can carry is a forged verdict that still answers the
 // submitted launch log: a client reads a result without that check as one
 // of a server that never read the log, and discards it.

@@ -437,7 +437,9 @@ func TestResult_LaunchCoverage(t *testing.T) {
 
 	// A PC boot log holds the firmware's and boot loader's events and no
 	// launch: it makes its own claims, and the coverage comes from the
-	// launch log alone.
+	// launch log alone. Without configured launch registers the boot log
+	// must explain the register the launch log names, so it is forged and
+	// makes no claim.
 	t.Run("PCBootLog", func(t *testing.T) {
 		for _, tc := range []struct {
 			name         string
@@ -445,11 +447,12 @@ func TestResult_LaunchCoverage(t *testing.T) {
 			configured   []uint32
 			withLog      bool
 			wantCoverage string
+			wantBootLog  AppraisalOutcome
 		}{
-			{"NoLaunchLogStatesNoCoverage", 15, []uint32{15}, false, ""},
-			{"NonResettableRegisterCoversSinceBoot", 15, []uint32{15}, true, LaunchCoverageSinceBoot},
-			{"ResettableRegisterCoversSinceReset", 16, []uint32{16}, true, LaunchCoverageSinceReset},
-			{"UnconfiguredAppraiserIsUnproven", 15, nil, true, LaunchCoverageUnproven},
+			{"NoLaunchLogStatesNoCoverage", 15, []uint32{15}, false, "", AppraisalPass},
+			{"NonResettableRegisterCoversSinceBoot", 15, []uint32{15}, true, LaunchCoverageSinceBoot, AppraisalPass},
+			{"ResettableRegisterCoversSinceReset", 16, []uint32{16}, true, LaunchCoverageSinceReset, AppraisalPass},
+			{"UnconfiguredAppraiserIsUnproven", 15, nil, true, LaunchCoverageUnproven, AppraisalForged},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				w := newHostWorld(t)
@@ -472,6 +475,15 @@ func TestResult_LaunchCoverage(t *testing.T) {
 				}
 				if result.LaunchCoverage != tc.wantCoverage {
 					t.Fatalf("launch coverage %q, want %q: %+v", result.LaunchCoverage, tc.wantCoverage, result.Checks)
+				}
+				if got := checkOf(t, result, AppraisalCheckEventLog); got.Outcome != tc.wantBootLog {
+					t.Fatalf("event-log check %+v, want %s", got, tc.wantBootLog)
+				}
+				if tc.wantBootLog != AppraisalPass {
+					if result.Verified || len(result.UEFIFirmware) != 0 || len(result.UEFIBoot) != 0 {
+						t.Fatalf("verified %v, UEFI claims = %+v %+v from a boot log that does not replay", result.Verified, result.UEFIFirmware, result.UEFIBoot)
+					}
+					return
 				}
 				if len(result.UEFIFirmware) == 0 || len(result.UEFIBoot) == 0 {
 					t.Fatalf("UEFI claims = %+v %+v, want both layers beside the coverage: %+v", result.UEFIFirmware, result.UEFIBoot, result.Checks)
