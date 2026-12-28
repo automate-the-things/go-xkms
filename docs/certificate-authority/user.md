@@ -1,6 +1,6 @@
 # Certificate Authority — User Guide
 
-> **Status: NORMATIVE** · Feature: `certificate-authority` · Repo: `go-xkms` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `certificate-authority` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## Prerequisites
 
@@ -64,6 +64,7 @@ xkmsctl ca crl --output current.crl
 ```
 
 Reason codes are RFC 5280's; `1` is `keyCompromise`, `0` is unspecified.
+The CA refuses `7` and any number above `10`: RFC 5280 does not assign them.
 Revocation is not retroactive to anything already trusting the certificate —
 publish the fresh CRL where relying parties actually read it, or revocation has
 no effect in practice.
@@ -122,6 +123,9 @@ alone, because that is no proof the key is in a TPM. Enrollment takes two calls:
    back within five minutes. The CA then issues the attestation key (IAK) and
    device identity (IDevID) certificates.
 
+The EK certificate comes from the TPM's manufacturer: the CA does not issue one
+from a bare public key.
+
 The calls on every transport are in
 [`api.md`](api.md#tcg-enrollment-tcgcaservice), and the attestation semantics
 are in [`../tpm2/user.md`](../tpm2/user.md).
@@ -157,7 +161,7 @@ constraint binds only the trust domain.
 
 | What you see | What it means | What to do |
 |---|---|---|
-| CA verbs return "not implemented" | no CA configured on this server | server-side configuration |
+| CA verbs return "not implemented" or 404 | no CA configured on this server | server-side configuration |
 | "not initialized" | the CA exists in config but was never created | run the init ceremony |
 | certificate validates locally but peers reject it | wrong profile, or the peer got an unfiltered bundle | re-issue with the right `--profile`; for mixed-algorithm CAs give the peer the filtered bundle |
 | chain building fails on the far end | the peer does not have the intermediate | ship the chain, not just the leaf |

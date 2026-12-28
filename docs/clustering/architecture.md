@@ -1,6 +1,6 @@
 # Clustering — Architecture
 
-> **Status: NORMATIVE** · Feature: `clustering` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `clustering` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## The problem
 
@@ -65,7 +65,7 @@ Cluster status, membership and membership changes have exactly one surface:
 go-qrdb's own control plane, which the embedded node serves itself on its TLS
 Unix socket with zero xkms-authored handlers (xkms only maps
 `protocols.unix` and `unix.socket_path` onto the node,
-`pkg/server/qrdb_node.go:85-89`), plus the embedded node's admin-plane
+`pkg/server/qrdb_node.go:85-108`), plus the embedded node's admin-plane
 `GET /peers`. `xkmsctl cluster
 status|members|add|remove` and `xkmsctl rebalance ...`
 (`cmd/xkmsctl/cluster.go`, `rebalance.go`) drive it as a qrdb SDK client over
@@ -109,7 +109,8 @@ reports it, and the web console's dashboard shows it as "clustered" or
 ```
 boot (raft build, cluster.enabled=true):
   config.Cluster → buildXKMSQRDBConfig → qcfg.Raft{ReplicaID, ShardID,
-    DeploymentID, RaftAddress, ListenAddress, Peers, Join}
+    DeploymentID, RaftAddress, ListenAddress, Peers,
+    MemberIdentities, Join}
   → resolveRaftMTLS (only for >1 member): operator PEM files, else
     TrustedCA-issued (TPM-attested ACME enroll-01, or local-CA mode on
     any key backend, software included); no mode writes ca-key.pem
@@ -123,7 +124,8 @@ joiner enrolls over ACME enroll-01 (raft_enrollment.acme.enabled):
   → serving node dials enroll-01 at that host, challenge port (8080)
   → finalize: NewClusterNodeURISANHook stamps
     spiffe://<td>/node/<raft_address> only if enroll-01 was the sole
-    validated challenge AND raft_address is in cluster.peers
+    validated challenge AND the order carries one identifier and one
+    authorization AND raft_address is in cluster.peers
   → joiner accepts the leaf only if it carries its own node URI,
     else ErrSPIFFEMismatch
 
@@ -131,8 +133,9 @@ client write reaches a follower:
   qrdb rejects the write → xkms.AsNotLeader(err) → typed ErrNotLeader
   → REST/QUIC: HTTP 421 with leader coordinates in headers + JSON body
   → gRPC: FailedPrecondition status, ErrorInfo{Reason: "NOT_LEADER"}
-  → SDK client: follows the redirect once, re-presenting the caller's
-    OWN credentials to the leader (never a server-side forward)
+  → SDK client: if the answer carries the leader's API address, follows
+    the redirect once, re-presenting the caller's OWN credentials to the
+    leader (never a server-side forward)
 
 xkmsctl cluster / rebalance:
   dials xkmsd's Unix socket (default) or --transport grpc / grpc://
@@ -168,7 +171,9 @@ Redirect behavior: exactly one hop (a second not-leader response is returned
 to the caller rather than chased, so a leadership flap cannot loop); the
 retry reuses the same TLS configuration and credentials; the client's
 configured address is never permanently repointed; a not-leader response
-carrying no API address is returned unchanged; the Unix socket transport
+carrying no API address is returned unchanged (gRPC resolves the address for
+every RPC; REST and QUIC only for the attestation appraisal routes, so any
+other REST or QUIC write reaches the caller as a `421`); the Unix socket transport
 never follows redirects (a local socket client has no network credentials).
 
 ### Advertised API endpoints
@@ -178,9 +183,9 @@ replica N" into a dialable address. Each node publishes its own
 client-facing API endpoints into the cluster registry, keyed by protocol
 (`rest`, `grpc`, `quic`, `mcp` — never the Unix socket, which is meaningful
 only on the node that owns it). Values come from the node's own
-configuration (`cluster.advertise_host` plus each enabled protocol's
-configured port), never derived from the Raft address by port arithmetic.
-When no concrete host is available the node advertises nothing rather than
+configuration: the host part of `cluster.raft_address` plus each enabled
+protocol's configured port, never the Raft port.
+When that host is a wildcard the node advertises nothing rather than
 an address no client can dial. `xkmsctl cluster members` surfaces these
 endpoints per replica.
 
