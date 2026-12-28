@@ -44,8 +44,8 @@ The same table bounds every request body. `BodyLimitMiddleware`
 mounts — `registerRoutes` (`pkg/api/rest/server.go:602,639`) and `BindRoute`
 (`pkg/api/rest/module_support.go:43`) — with the route's
 `RouteSpec.MaxBodyBytes` (`routes.go:119`): 1 MiB (`DefaultMaxBodyBytes`,
-`middleware_bodylimit.go:29`) unless the route carries caller data. Sign,
-verify, encrypt, decrypt, seal and unseal take `BulkMaxBodyBytes`, 4 MiB
+`middleware_bodylimit.go:29`) unless the route carries caller data. Sign, verify,
+encrypt, decrypt, seal, unseal and `/keys/derive` take `BulkMaxBodyBytes`, 4 MiB
 (`:35`, `routes.go:186`), in line with the gRPC transports' 4 MiB receive
 limit. A body over the bound is answered 413 with a `RequestTooLargeError`
 naming the bound, whether the client declared its length or streamed it: a

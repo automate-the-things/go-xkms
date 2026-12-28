@@ -39,6 +39,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -558,6 +559,98 @@ func TestDeriveKeyRoute_RBACDenied(t *testing.T) {
 	requireRBACDenied(t, http.MethodPost, "/api/v1/keys/derive", &transport.DeriveKeyRequest{
 		Algorithm: "HKDF", InputKeyMaterial: []byte("ikm"),
 	})
+}
+
+// setupDeriveRouteService wires a service over two software backends,
+// "primary" (the default) and "secondary", and generates the key "base" in
+// "secondary" only.
+func setupDeriveRouteService(t *testing.T) *xkms.XKMSService {
+	t.Helper()
+	xkms.Reset()
+	t.Cleanup(xkms.Reset)
+
+	backends := make(map[string]xkms.Backend, 2)
+	for _, name := range []string{"primary", "secondary"} {
+		provider, err := software.NewBackend(&software.Config{KeyStorage: storage.New()})
+		require.NoError(t, err)
+		backends[name], err = xkms.New(&xkms.BackendConfig{Backend: provider, CertStorage: storage.New()})
+		require.NoError(t, err)
+	}
+	require.NoError(t, xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
+		Backends:       backends,
+		DefaultBackend: "primary",
+	}))
+	svc, err := xkms.Get()
+	require.NoError(t, err)
+	_, err = svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+		KeyID: "base", Backend: "secondary", KeyType: "Symmetric", Algorithm: "Symmetric", KeySize: 256, Exportable: true,
+	})
+	require.NoError(t, err)
+	return svc
+}
+
+// requireDerived requires w to carry the key the service itself derives for req.
+func requireDerived(t *testing.T, svc *xkms.XKMSService, req *transport.DeriveKeyRequest, w *httptest.ResponseRecorder) {
+	t.Helper()
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	want, err := svc.DeriveKey(context.Background(), req)
+	require.NoError(t, err)
+	var got transport.DeriveKeyResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
+	assert.Equal(t, *want, got)
+}
+
+// TestDeriveKeyRoute_BackendSelection proves the route takes the backend from
+// the body when only the body names one, and from the query when both do. The
+// base key is in one backend only, so a derivation from the other is refused.
+func TestDeriveKeyRoute_BackendSelection(t *testing.T) {
+	svc := setupDeriveRouteService(t)
+	tests := []struct {
+		name, query, bodyBackend string
+		derives                  bool
+	}{
+		{"body only", "", "secondary", true},
+		{"query wins over the body", "?backend=secondary", "primary", true},
+		{"query wins over the body that holds the key", "?backend=primary", "secondary", false},
+		{"neither, the default", "", "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := &transport.DeriveKeyRequest{
+				Backend: tt.bodyBackend, KeyID: "base", Algorithm: "HKDF", Hash: "SHA-256", KeyLength: 32,
+			}
+			body, err := json.Marshal(req)
+			require.NoError(t, err)
+			w := serveDeriveKey(t, svc, tt.query, string(body))
+			if !tt.derives {
+				assert.Equal(t, http.StatusNotFound, w.Code, w.Body.String())
+				return
+			}
+			req.Backend = "secondary"
+			requireDerived(t, svc, req, w)
+		})
+	}
+}
+
+// TestDeriveKeyRoute_TakesTheBulkBodyBound proves a derivation whose encoded
+// request lies between the default bound and the bulk one is served, and one
+// over the bulk bound is refused.
+func TestDeriveKeyRoute_TakesTheBulkBodyBound(t *testing.T) {
+	svc := setupDeriveRouteService(t)
+	req := &transport.DeriveKeyRequest{
+		Algorithm: "HKDF", InputKeyMaterial: bytes.Repeat([]byte{0x5a}, 1<<20), Hash: "SHA-256", KeyLength: 32,
+	}
+	body, err := json.Marshal(req)
+	require.NoError(t, err)
+	require.Greater(t, int64(len(body)), DefaultMaxBodyBytes)
+	require.Less(t, int64(len(body)), BulkMaxBodyBytes)
+	requireDerived(t, svc, req, serveDeriveKey(t, svc, "", string(body)))
+
+	req.InputKeyMaterial = make([]byte, BulkMaxBodyBytes)
+	body, err = json.Marshal(req)
+	require.NoError(t, err)
+	assertTooLarge(t, serveDeriveKey(t, svc, "", string(body)), BulkMaxBodyBytes)
 }
 
 // ===========================================================================

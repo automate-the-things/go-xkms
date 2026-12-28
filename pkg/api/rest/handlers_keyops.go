@@ -15,15 +15,15 @@ package rest
 
 // This file implements the hardware-capability key operation handlers:
 // AttestKeyHandler, DeriveKeyECDHHandler, DeriveKeyHandler,
-// ExportKeyMaterialHandler, WrapKeyByIDHandler, and UnwrapKeyByIDHandler. They are thin transport
-// adapters: they decode the request, validate only what the route shape
-// requires (path parameters and query strings the servicer never sees), and
-// delegate to *xkms.XKMSService for every business decision. Field-level
-// validation, backend/key resolution, and capability checks live in the
-// service layer; see pkg/xkms/servicer_key.go and pkg/xkms/servicer_crypto.go.
-// Errors returned by the servicer are mapped onto HTTP statuses by
-// mapKeyOpError, which mirrors pkg/api/grpc/errors_keyops.go so both
-// transports report the same capability boundaries.
+// ExportKeyMaterialHandler, WrapKeyByIDHandler, and UnwrapKeyByIDHandler.
+// They are thin transport adapters: they decode the request, validate only
+// what the route shape requires (path parameters and query strings the
+// servicer never sees), and delegate to *xkms.XKMSService for every business
+// decision. Field-level validation, backend/key resolution, and capability
+// checks live in the service layer; see pkg/xkms/servicer_key.go and
+// pkg/xkms/servicer_crypto.go. Errors returned by the servicer are mapped onto
+// HTTP statuses by mapKeyOpError, which mirrors pkg/api/grpc/errors_keyops.go
+// so both transports report the same capability boundaries.
 
 import (
 	"encoding/json"
