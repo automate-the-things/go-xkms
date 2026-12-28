@@ -262,12 +262,12 @@ Tests:
 | `SigningKeySource`, `WithSigningKeySource` | interface, option | `signing_keys.go:217`, `:224` |
 | `Appraiser.RepositorySigningKey`, `Appraiser.TenantSigningKeys` | methods | `signing_keys.go:230`, `:248` |
 | `XKMSService.SigningPublicKey` | method (a `SigningKeySource`) | `pkg/xkms/servicer_signing_keys.go:136` |
-| `image.SigningKeyResolver`, `VerifierConfig.SigningKeys` | interface, field | `pkg/image/verifier.go:79`, `:63` |
+| `image.SigningKeyResolver`, `VerifierConfig.SigningKeys` | interface, field | `pkg/image/verifier.go:99`, `:83` |
 
 `sdk/go` re-exports these under an `Attestation` prefix
 (`sdk/go/attestation_appraisal.go:56`, `:162`–`:185`, `:313`–`:338`), plus
 `ImageSigningKeyResolver`, `NewRepositoryImageSigner` and
-`ErrImageSigningKeyMismatch` (`sdk/go/image.go:125`, `:152`, `:223`).
+`ErrImageSigningKeyMismatch` (`sdk/go/image.go:136`, `:163`, `:234`).
 
 Invariants:
 
@@ -472,4 +472,4 @@ The detail behind the `ima-evidence` row of [SPEC.md](../SPEC.md).
 - The result is a claim set of the os layer in the claim registry. The claims include the IMA policy digest, the list's count and aggregate, violations, and the loaded kernel modules with their digests and signers.
 - Acceptance: a recorded list and quote replay and yield os claims.
 
-Built so far (`pkg/attestation/evidence/ima.go`, `pkg/attestation/appraisal/ima.go`): the parser reads `ima-ng` and `ima-sig` and reports any other template as unsupported. Still to build: the `ima-modsig` and `ima-buf` templates, the policy-digest claim and the kernel-module claims.
+Built so far (`pkg/attestation/evidence/ima.go`, `pkg/attestation/appraisal/ima.go`): the parser reads the four templates and reports any other as unsupported; an `ima-modsig` file is compared by its own digest, and a measured buffer by its recorded name. Which of the two an entry measures is read from its quoted data (`IMAEntry.Kind`), not from its template name. Still to build: the policy-digest claim, the aggregate and the kernel-module claims.
