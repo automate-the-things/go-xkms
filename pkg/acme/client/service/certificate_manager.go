@@ -98,7 +98,7 @@ type certificateManager struct {
 	accounts AccountManager
 	deployer *Deployer
 	logger   *slog.Logger
-	keys     sync.Map // map[string]heldKey, by spec name
+	keys     sync.Map // map[string]*heldKey, by spec name
 	lease    time.Duration
 }
 
@@ -302,7 +302,7 @@ func (cm *certificateManager) Request(ctx context.Context, name string) (*CertRe
 	}); err != nil {
 		return nil, unrecordedCertificateError{Name: name, Serial: cert.SerialNumber.Text(16), Err: err}
 	}
-	cm.keys.Store(name, heldKey{certificate: sha256.Sum256(cert.Raw), pem: keyPEM})
+	cm.keys.Store(name, &heldKey{certificate: sha256.Sum256(cert.Raw), pem: keyPEM})
 
 	cm.logger.InfoContext(ctx, "certificate issued",
 		slog.String("name", name),
@@ -408,11 +408,19 @@ func (cm *certificateManager) updateIssued(op, name string, update func(*issuedC
 // another process requested it.
 func (cm *certificateManager) keyFor(name string, cert *x509.Certificate) []byte {
 	if val, ok := cm.keys.Load(name); ok {
-		if held := val.(heldKey); held.certificate == sha256.Sum256(cert.Raw) {
+		if held := val.(*heldKey); held.certificate == sha256.Sum256(cert.Raw) {
 			return held.pem
 		}
 	}
 	return nil
+}
+
+// dropKey forgets the private key of cert, issued for the spec name. The key of
+// another certificate, one that has replaced cert since, stays.
+func (cm *certificateManager) dropKey(name string, cert *x509.Certificate) {
+	if val, ok := cm.keys.Load(name); ok && val.(*heldKey).certificate == sha256.Sum256(cert.Raw) {
+		cm.keys.CompareAndDelete(name, val)
+	}
 }
 
 // issuedSpec returns the configured spec of name with the account the
@@ -548,11 +556,12 @@ func (cm *certificateManager) Revoke(ctx context.Context, name string, reason in
 	)
 
 	if err := cm.updateIssued("delete", name, func(records *issuedCertificateStore) error {
-		return records.remove(ctx, current.record)
+		// A caller that gives up now must not leave the record behind.
+		return records.remove(context.WithoutCancel(ctx), current.record)
 	}); err != nil {
 		return revokedCertificateRecordError{Name: name, Serial: cert.SerialNumber.Text(16), Err: err}
 	}
-	cm.keys.Delete(name)
+	cm.dropKey(name, cert)
 	return nil
 }
 

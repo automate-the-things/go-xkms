@@ -74,7 +74,7 @@ func seedIssued(t *testing.T, cm *certificateManager, name string, keyPEM []byte
 	require.NoError(t, records.save(context.Background(), newIssuedCertificateRecord(name, account, chain)))
 	require.NoError(t, records.close())
 	if keyPEM != nil {
-		cm.keys.Store(name, heldKey{certificate: sha256.Sum256(chain[0].Raw), pem: keyPEM})
+		cm.keys.Store(name, &heldKey{certificate: sha256.Sum256(chain[0].Raw), pem: keyPEM})
 	}
 }
 
@@ -606,6 +606,89 @@ func TestCertificateManager_StoreIsNotHeldOpenDuringTheOrder(t *testing.T) {
 	requireStoreError(t, err)
 	assert.ErrorContains(t, err, "serial number a1,")
 	assert.Equal(t, int64(1), a.issued.Load())
+}
+
+// onRevocation runs do for each revocation request, before a serves it.
+func (a *testAuthority) onRevocation(do func()) {
+	serve := a.Config.Handler
+	a.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/revoke-cert" {
+			do()
+		}
+		serve.ServeHTTP(w, r)
+	})
+}
+
+// TestCertificateManager_RevokeDeletesOnlyTheRevokedCertificate: a write that
+// comes between the read of the record and its deletion does not save the
+// record of the revoked certificate, and a certificate issued in between keeps
+// its record and its key.
+func TestCertificateManager_RevokeDeletesOnlyTheRevokedCertificate(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("deployed in between", func(t *testing.T) {
+		a := newTestAuthority(t, 24*time.Hour)
+		cfg := commandConfig(a, t.TempDir())
+		cm := newCertTestManager(t, cfg)
+		_, err := cm.Request(ctx, "web")
+		require.NoError(t, err)
+		a.onRevocation(func() {
+			records, err := openIssuedCertificates(cfg)
+			if !assert.NoError(t, err) {
+				return
+			}
+			stored, err := records.load(ctx, "web")
+			assert.NoError(t, err)
+			marked, err := records.markDeployed(ctx, stored, time.Now())
+			assert.NoError(t, err)
+			assert.True(t, marked)
+			assert.NoError(t, records.close())
+		})
+
+		require.NoError(t, cm.Revoke(ctx, "web", 0))
+		_, err = cm.Show(ctx, "web")
+		var notIssued ErrNoIssuedCertificate
+		require.ErrorAs(t, err, &notIssued, "the record of the revoked certificate is deleted")
+	})
+
+	t.Run("replaced in between", func(t *testing.T) {
+		a := newTestAuthority(t, 24*time.Hour)
+		cfg := commandConfig(a, t.TempDir())
+		cm := newCertTestManager(t, cfg)
+		revoked, err := cm.Request(ctx, "web")
+		require.NoError(t, err)
+		var replacement *CertResult
+		a.onRevocation(func() {
+			var err error
+			replacement, err = cm.Request(ctx, "web")
+			assert.NoError(t, err)
+		})
+
+		require.NoError(t, cm.Revoke(ctx, "web", 0))
+		info, err := cm.Show(ctx, "web")
+		require.NoError(t, err, "the replacement keeps its record")
+		require.NotNil(t, replacement)
+		assert.NotEqual(t, revoked.Certificate.Raw, info.Certificate.Raw)
+		assert.Equal(t, replacement.Certificate.Raw, info.Certificate.Raw)
+		assert.Equal(t, replacement.KeyPEM, info.KeyPEM, "the replacement keeps its key")
+	})
+}
+
+// TestIssuedCertificates_ChangeIsBounded verifies that a record that others
+// write to at every attempt is an error after a fixed number of attempts.
+func TestIssuedCertificates_ChangeIsBounded(t *testing.T) {
+	ctx := context.Background()
+	records := openRecords(t, stateConfig(t))
+	rec := newIssuedCertificateRecord("web", "acct", []*x509.Certificate{certWithSerial(t, "web.example", 1)})
+	require.NoError(t, records.save(ctx, rec))
+
+	attempts := 0
+	err := records.whileIssued(ctx, rec, func(context.Context, *issuedCertificateRecord) (bool, error) {
+		attempts++
+		return false, nil
+	})
+	require.ErrorIs(t, err, errRecordKeepsChanging)
+	assert.Equal(t, recordAttempts, attempts)
 }
 
 // TestCertificateManager_DeployInALaterServiceWritesNothing: the key ended
