@@ -50,7 +50,8 @@ const resultsEntityType = "attestation_results"
 const maxResultAttempts = 4
 
 var (
-	// ErrResultsConfig is returned by NewResults without a store.
+	// ErrResultsConfig is returned by NewResults without a store, a nil
+	// *DAOResultStore included.
 	ErrResultsConfig = errors.New("attestation results: a result store is required")
 
 	// ErrResultContended reports that the latest result of an attestation
@@ -132,7 +133,7 @@ type Results struct {
 
 // NewResults returns the attestation results kept in store.
 func NewResults(store ResultStore) (*Results, error) {
-	if store == nil {
+	if s, ok := store.(*DAOResultStore); store == nil || ok && s == nil {
 		return nil, ErrResultsConfig
 	}
 	return &Results{store: store}, nil
