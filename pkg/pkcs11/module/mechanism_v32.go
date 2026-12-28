@@ -14,7 +14,7 @@
 // Package module provides PKCS#11 v3.2 post-quantum cryptography mechanism definitions.
 //
 // This file implements the official standard mechanism types defined in the
-// OASIS PKCS#11 v3.2 CSD01 specification for post-quantum cryptographic algorithms.
+// OASIS PKCS#11 v3.2 specification for post-quantum cryptographic algorithms.
 // These mechanisms use the standard (non-vendor) mechanism range, replacing
 // the vendor-defined mechanisms in mechanism_quantum.go for production use.
 //
@@ -28,7 +28,7 @@
 //   - HashSLH-DSA (Pre-hashed SLH-DSA variants)
 //
 // References:
-//   - OASIS PKCS#11 v3.2 CSD01: pkcs11t.h
+//   - OASIS PKCS#11 v3.2: pkcs11t.h
 //   - NIST FIPS 203: Module-Lattice-Based Key-Encapsulation Mechanism Standard
 //   - NIST FIPS 204: Module-Lattice-Based Digital Signature Standard
 //   - NIST FIPS 205: Stateless Hash-Based Digital Signature Standard
@@ -50,7 +50,7 @@ package module
 // and C_EncapsulateKey refusing the only KEM the module advertises.
 
 // PKCS#11 v3.2 Post-Quantum Mechanism Type Constants (CKM_*)
-// Reference: OASIS PKCS#11 v3.2 CSD01 pkcs11t.h
+// Reference: OASIS PKCS#11 v3.2 pkcs11t.h
 const (
 	// ML-KEM (FIPS 203) Mechanisms
 	// Module-Lattice Key Encapsulation Mechanism (formerly Kyber)

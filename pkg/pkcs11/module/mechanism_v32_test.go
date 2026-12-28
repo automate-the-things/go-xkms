@@ -244,7 +244,7 @@ func TestV32MechanismFlags(t *testing.T) {
 
 func TestV32MechanismKeySizes(t *testing.T) {
 
-	// Per PKCS#11 v3.2 CSD01 sections 6.67.4/6.67.5 and 6.68.4/6.68.5,
+	// Per PKCS#11 v3.2 sections 6.67.4/6.67.5 and 6.68.4/6.68.5,
 	// ulMinKeySize/ulMaxKeySize for ML-DSA and ML-KEM mechanisms specify the
 	// supported range of the *public* key size *in bytes* -- not bits, and
 	// not the (much larger) private/secret key size. ML-DSA-44 public key =

@@ -1344,7 +1344,7 @@ func TestIssueEKCertificateRaw_InvalidDER(t *testing.T) {
 }
 
 // TestIssueEKCertificateRaw_RSARefusedWithoutTPMIdentity: the raw API names
-// no TPM, so even a valid RSA EK is refused (TCG EK Credential Profile v2.6
+// no TPM, so even a valid RSA EK is refused (TCG EK Credential Profile v2.7
 // §3.2.9).
 func TestIssueEKCertificateRaw_RSARefusedWithoutTPMIdentity(t *testing.T) {
 	ca := setupTestCAWithEndorsement(t)

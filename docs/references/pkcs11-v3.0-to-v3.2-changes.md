@@ -1,10 +1,10 @@
 # PKCS#11 v3.0 to v3.2 Comprehensive Change Inventory
 
-> **Status: REFERENCE** · Last verified: 2026-10-12
+> **Status: REFERENCE** · Last verified: 2026-12-28
 > Specification-side inventory only; it makes no claims about what `pkg/pkcs11` implements.
 
 This document provides an exhaustive inventory of every change introduced in PKCS#11 from v3.0 (the baseline) through v3.1 to v3.2.
-Source: OASIS PKCS#11 Specification v3.2 CSD01 (`pkcs11-spec-v3.2.html`) and `pkcs11t.h` header file.
+Source: OASIS PKCS#11 Specification v3.2 (`pkcs11-3.2.html`, OASIS Standard, 3 June 2026) and its `pkcs11t.h`. The inventory was written from the committee draft; the standard's `pkcs11t.h` is the same file, and its functions, constants and section numbers were compared on 2026-12-28.
 
 ---
 
