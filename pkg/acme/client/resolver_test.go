@@ -663,6 +663,31 @@ func TestResolverSolveWithCleanup(t *testing.T) {
 			t.Errorf("expected returned error to also wrap cleanup error, got %v", err)
 		}
 	})
+
+	t.Run("caller ended after the challenge was solved", func(t *testing.T) {
+		resolver := NewChallengeResolver()
+		mockSolv := newMockSolver("dns-01")
+		mockSolv.cleanupFunc = func(ctx context.Context, domain string, challenge *acme.Challenge) error {
+			return checkCleanupContext(ctx)
+		}
+		_ = resolver.RegisterSolver(mockSolv)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		err := resolver.SolveWithCleanup(ctx, cleanupTestAuthz(), "keyAuth", func(ctx context.Context, challenge *acme.Challenge) error {
+			cancel()
+			return ctx.Err()
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("expected context.Canceled, got %v", err)
+		}
+		if errors.Is(err, ErrChallengeCleanupFailed) {
+			t.Errorf("cleanup had no usable context: %v", err)
+		}
+		if !mockSolv.wasCleanupCalled() {
+			t.Error("Cleanup should be called after the caller ended")
+		}
+	})
 }
 
 func TestResolverCleanup(t *testing.T) {

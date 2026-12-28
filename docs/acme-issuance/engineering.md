@@ -118,7 +118,9 @@ sets a 60 s timeout and 3 retries with 1 s → 30 s backoff. The client wraps
 Device and cross-sign flows: `EnrollDevice` (`enrollment.go:297`),
 `RequestEndorsementKeyCertificate` (`:743`), `DeviceAttest` (`:1088`);
 `CrossSignerFromClient`, `CrossSign`, `CrossSignWithChallenge`
-(`cross_sign.go:135,197,424`).
+(`cross_sign.go:135,197,484`). `CrossSignWithChallenge` calls the
+`challengeCleanup` it was given once for every challenge it set up, also when
+accepting it or waiting for the authorization fails.
 
 **Renewal information (ARI, RFC 9773) — client and server.** `ari.go`:
 `SupportsARI` (`:335`, true when the directory lists `renewalInfo`), `GetRenewalInfo` (`:98`), `GetCertificateID` /
@@ -187,22 +189,27 @@ accepts the default chain when none matches; `DefaultChainOption`, `:55`).
 #### Challenge resolver and DNS solver
 
 `ChallengeResolver` (`pkg/acme/client/resolver.go`) maps challenge types to
-`ChallengeSolver`s (`:69-83`: `Type`, `Solve(ctx, domain, challenge,
+`ChallengeSolver`s (`:76-90`: `Type`, `Solve(ctx, domain, challenge,
 keyAuth)`, `Cleanup(ctx, domain, challenge)`). `NewChallengeResolver`
-(`:99-108`) starts with no solvers and the preference order `dns-01`,
+(`:113-122`) starts with no solvers and the preference order `dns-01`,
 `http-01`, `tls-alpn-01`.
 
-- `RegisterSolver` (`:112`) replaces an existing solver for the type;
-  `RegisterSolverStrict` (`:130`) refuses it. `UnregisterSolver`,
+- `RegisterSolver` (`:126`) replaces an existing solver for the type;
+  `RegisterSolverStrict` (`:144`) refuses it. `UnregisterSolver`,
   `GetSolver`, `HasSolver`, `ListSolvers`, `SolverCount`,
   `SetPreferences` / `GetPreferences` manage the set.
-- `SelectChallenge` (`:234`) picks the most preferred challenge in the
-  authorization that has a solver. `Solve(ctx, authz, keyAuth)` (`:276`)
+- `SelectChallenge` (`:248`) picks the most preferred challenge in the
+  authorization that has a solver. `Solve(ctx, authz, keyAuth)` (`:294`)
   selects, solves and returns the challenge for the caller to accept.
-  `SolveWithCleanup(ctx, authz, keyAuth, afterSolve)` (`:312`) runs
+  `SolveWithCleanup(ctx, authz, keyAuth, afterSolve)` (`:371`) runs
   `afterSolve` (typically accept-and-wait) and then cleans up.
-  `Cleanup` (`:356`), `Close` (`:375`), `IsClosed` (`:391`).
-- Errors are the sentinels at `:28-37` and `*ChallengeCleanupError` (`:51`).
+  `Cleanup` (`:398`), `Close` (`:417`), `IsClosed` (`:433`).
+- When solving fails, `Solve` and `SolveWithCleanup` clean up what the solver
+  had set up by then. These cleanups run even when the caller's context has
+  ended, each for at most 120 s (`challengeCleanupTimeout`, `:31`), and go to
+  the solver that solved the challenge even if it was unregistered since. A
+  failed cleanup is joined into the returned error.
+- Errors are the sentinels at `:34-45` and `*ChallengeCleanupError` (`:51`).
 
 `DNSSolver` (`dns_solver.go`) is the `dns-01` `ChallengeSolver` over a DNS
 provider: `NewDNSSolver(provider, opts...)` (`:128`), with
@@ -210,11 +217,15 @@ provider: `NewDNSSolver(provider, opts...)` (`:128`), with
 `WithPropagationCheck` (poll until the record resolves, `:81`) and
 `WithNameservers` (`:90`). `WithRecordTTL` (`:97`) is stored but has no
 effect: `Provider.Present` takes no TTL, so each provider applies its own.
-`ComputeDNS01ChallengeValue` (`:283`) is the RFC 8555 §8.4 TXT value.
-`WrapPreCheck` (`:348`) runs a check after the record is placed and before
+`ComputeDNS01ChallengeValue` (`:297`) is the RFC 8555 §8.4 TXT value.
+`Cleanup` (`:220`) forgets a record only once the provider has removed it, so
+a failed cleanup can be called again.
+`WrapPreCheck` (`:362`) runs a check after the record is placed and before
 `Solve` returns; `CheckDNSFromAuthoritative`, `CheckDNSFromPublic` and
-`CheckDNSFromNameservers` (`:544,568,593`) build one. Errors: `:36-40`,
-`*DNSCleanupError` (`:52`).
+`CheckDNSFromNameservers` (`:565,589,614`) build one. A pre-check that does not
+pass in time removes the record, also when the caller's context has ended, and
+the error names what the last check reported. Errors: `:36-40`,
+`*DNSCleanupError` (`:46`).
 
 `NewChallengeResolver` and `DNSSolver` have no caller outside tests.
 
@@ -314,10 +325,13 @@ its own; the SDK re-exports it as `acme.NewHTTP01Responder`,
 
 #### enroll-01 client endpoints
 
-`enroll01.Setup(listenAddr, keyAuth, tpm)` (`pkg/acme/challenges/enroll-01/enroll01.go:340`)
-is the device side of enroll-01. It answers the server's `GET` on
+`enroll01.Setup(listenAddr, keyAuth, tpm)` (`pkg/acme/challenges/enroll-01/enroll01.go:344`)
+is the device side of enroll-01. It holds its port when it returns, and returns
+the error when it cannot bind. It answers the server's `GET` on
 `/.well-known/acme-challenge/` with the packed CSR and its `POST` on
-`/.well-known/acme-activation/` (`:83`) with the credential activation. `endorse01.Setup(challengeToken,
+`/.well-known/acme-activation/` (`:83`) with the credential activation. The
+server stops after a successful activation or on SIGINT or SIGTERM, and then
+leaves no goroutine and no signal handler behind. `endorse01.Setup(challengeToken,
 certAuthority, tpm, serializer)` (`endorse01.go:169`) is the endorse-01
 counterpart.
 
