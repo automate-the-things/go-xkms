@@ -41,6 +41,7 @@ import (
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/config"
@@ -51,9 +52,10 @@ import (
 )
 
 const (
-	memberCount = 3
+	memberCount    = 3
+	rootCommonName = "cluster-databases test root CA"
 
-	// startBudget bounds the start of the members, and settleBudget the time
+	// startBudget bounds the start of a member, and settleBudget the time
 	// a record takes to reach a member or a write to find a leader. Both are
 	// failure bounds: each wait ends as soon as its condition holds.
 	startBudget  = 3 * time.Minute
@@ -61,29 +63,28 @@ const (
 )
 
 // member is one xkmsd of the cluster. srv is nil while it is stopped.
+// standIn is the node that set up the member's barrier: it holds the member's
+// place in the cluster until the member's first start.
 type member struct {
 	id         int
 	cfg        *config.Config
 	passphrase []byte
+	standIn    *qrdbnode.Node
 	srv        *server.Server
 }
 
-// startResult is what one member's start ended with.
-type startResult struct {
-	srv *server.Server
-	err error
-}
-
-// newCluster starts a cluster of three members and stops it with the test.
+// newCluster starts a cluster of three members, one after the other.
 func newCluster(t *testing.T) []*member {
 	t.Helper()
 	members := newMembers(t)
-	startMembers(t, members...)
+	for _, m := range members {
+		startMember(t, m)
+	}
 	return members
 }
 
-// newMembers returns three configured members whose barriers are set up and
-// sealed; none of them runs.
+// newMembers returns three configured members whose barriers are set up. None
+// of them has started; their stand-ins form the cluster.
 func newMembers(t *testing.T) []*member {
 	t.Helper()
 	pki := t.TempDir()
@@ -127,6 +128,7 @@ func newMembers(t *testing.T) []*member {
 		}
 		members[i] = m
 	}
+	t.Cleanup(func() { stopAll(t, members) })
 	setUpBarriers(t, members, raftCA, certs)
 	return members
 }
@@ -180,7 +182,7 @@ func memberConfig(t *testing.T, jwtKey string) *config.Config {
 		},
 		Datastore: config.DatastoreConfig{Path: filepath.Join(dir, "data")},
 		Barrier:   config.BarrierConfig{Enabled: true, Strategy: "passphrase"},
-		CA:        firstbootca.Config("cluster-databases test root CA"),
+		CA:        firstbootca.Config(rootCommonName),
 		Default:   config.DefaultConfig("software"),
 		Backends: config.BackendsConfig{
 			Software: &config.SoftwareConfig{Enabled: true, Path: filepath.Join(dir, "software")},
@@ -189,22 +191,21 @@ func memberConfig(t *testing.T, jwtKey string) *config.Config {
 }
 
 // setUpBarriers initializes each member's barrier in its data directory, with
-// a passphrase of its own, and leaves it sealed. The start of xkmsd takes no
-// passphrase, so nodes with the members' own cluster identities do it; they
-// run together, since a node's start waits for a leader.
+// a passphrase of its own. The start of xkmsd takes no passphrase, so
+// stand-ins with the members' own cluster identities do it; they start
+// together, since a node's start waits for a leader.
 func setUpBarriers(t *testing.T, members []*member, raftCA *qrdbdharness.CA, certs []*qrdbdharness.KeyPair) {
 	t.Helper()
 	addrs := make(map[uint64]string, len(members))
 	for _, m := range members {
 		addrs[m.cfg.Cluster.NodeID] = m.cfg.Cluster.RaftAddress
 	}
-	nodes := make([]*qrdbnode.Node, len(members))
 	errs := make([]error, len(members))
 	var wg sync.WaitGroup
 	for i, m := range members {
 		wg.Go(func() {
 			cluster := m.cfg.Cluster
-			nodes[i], errs[i] = qrdbnode.NewClusteredNode(t.Context(), &qrdbsdk.DaemonConfig{
+			m.standIn, errs[i] = qrdbnode.NewClusteredNode(t.Context(), &qrdbsdk.DaemonConfig{
 				Raft: qrdbsdk.DaemonRaftConfig{
 					DataDir:          m.cfg.Datastore.Path,
 					ShardID:          cluster.ShardID,
@@ -225,25 +226,37 @@ func setUpBarriers(t *testing.T, members []*member, raftCA *qrdbdharness.CA, cer
 		})
 	}
 	wg.Wait()
-	createErr := errors.Join(errs...)
-	if createErr == nil {
-		createErr = awaitRaftDatabases(t.Context(), nodes[0])
-	}
-	for i, node := range nodes {
-		if node == nil {
-			continue
-		}
+	require.NoError(t, errors.Join(errs...))
+	require.NoError(t, awaitRaftDatabases(t.Context(), members[0].standIn))
+}
+
+// stopAll stops what still runs of the cluster, together: a member that stops
+// after the other two waits for a leader that does not come.
+func stopAll(t *testing.T, members []*member) {
+	t.Helper()
+	var wg sync.WaitGroup
+	for _, m := range members {
 		wg.Go(func() {
-			// The last nodes to close have no quorum left for their closing
-			// writes. The barrier is on disk by then, and the unseal in
-			// startMembers fails if it is not.
-			if err := node.Close(); err != nil {
-				t.Logf("close of the node that set up barrier %d: %v", i+1, err)
-			}
+			m.closeStandIn(t)
+			m.stop(t)
 		})
 	}
 	wg.Wait()
-	require.NoError(t, createErr)
+}
+
+// closeStandIn closes the member's stand-in, if it still has one. The last
+// stand-ins of a cluster to close have no quorum left for their closing
+// writes, so an error is logged only: the barrier is on disk by then, and the
+// unseal in startMember fails if it is not.
+func (m *member) closeStandIn(t *testing.T) {
+	t.Helper()
+	if m.standIn == nil {
+		return
+	}
+	if err := m.standIn.Close(); err != nil {
+		t.Logf("close of the stand-in of member %d: %v", m.id, err)
+	}
+	m.standIn = nil
 }
 
 // awaitRaftDatabases returns once the cluster creates a database on Raft. A
@@ -273,44 +286,22 @@ func awaitRaftDatabases(ctx context.Context, node *qrdbnode.Node) error {
 	}
 }
 
-// startMembers starts the given members together, since a member waits for a
-// leader before its start ends, unseals each through its sealed window and
-// stops them with the test.
-func startMembers(t *testing.T, members ...*member) {
+// startMember starts the member in place of its stand-in and unseals it
+// through its sealed window. A member's start ends only when the cluster has
+// a leader, so the other two members or their stand-ins must run.
+func startMember(t *testing.T, m *member) {
 	t.Helper()
+	m.closeStandIn(t)
 	ctx, cancel := context.WithTimeout(t.Context(), startBudget)
 	defer cancel()
-
-	started := make([]chan startResult, len(members))
-	unsealed := make([]chan error, len(members))
-	for i, m := range members {
-		started[i], unsealed[i] = make(chan startResult, 1), make(chan error, 1)
-		go func() {
-			srv, err := server.New(m.cfg, server.WithBootContext(ctx))
-			started[i] <- startResult{srv: srv, err: err}
-		}()
-		go func() { unsealed[i] <- unseal(ctx, m) }()
+	unsealed := make(chan error, 1)
+	go func() { unsealed <- unseal(ctx, m) }()
+	srv, err := server.New(m.cfg, server.WithBootContext(ctx))
+	if err != nil {
+		cancel()
 	}
-	// Every start is collected before anything may fail the test, so that no
-	// member outlives it.
-	results := make([]startResult, len(members))
-	for i, m := range members {
-		results[i] = <-started[i]
-		if results[i].srv != nil {
-			m.srv = results[i].srv
-			t.Cleanup(func() { m.stop(t) })
-		}
-		if results[i].err != nil {
-			cancel()
-		}
-	}
-	var failed error
-	for i, m := range members {
-		if err := errors.Join(results[i].err, <-unsealed[i]); err != nil {
-			failed = errors.Join(failed, fmt.Errorf("member %d: %w", m.id, err))
-		}
-	}
-	require.NoError(t, failed)
+	m.srv = srv
+	require.NoError(t, errors.Join(err, <-unsealed), "start of member %d", m.id)
 }
 
 // unseal gives the member its passphrase through its sealed window.
@@ -332,7 +323,7 @@ func (m *member) stop(t *testing.T) {
 	}
 	srv := m.srv
 	m.srv = nil
-	require.NoError(t, srv.Shutdown(), "shutdown of member %d", m.id)
+	assert.NoError(t, srv.Shutdown(), "shutdown of member %d", m.id)
 }
 
 // freeTCPPort returns a loopback port nothing listens on.
