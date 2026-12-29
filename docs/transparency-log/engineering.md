@@ -360,10 +360,17 @@ earlier tree. The service is `pkg/xkms/servicer_tlog.go`.
 
 | Verb | REST and QUIC, under `/api/v1/transparency-log/{log}` | gRPC and Unix | MCP | `xkmsctl transparency-log` |
 |---|---|---|---|---|
-| Append | `POST /entries` | `TransparencyLogAppend` | `transparency.log.append` | `append` |
-| Signed head | `GET /head` | `TransparencyLogHead` | `transparency.log.head` | `head` |
-| Inclusion proof | `GET /inclusion-proof?index=&size=` | `TransparencyLogInclusionProof` | `transparency.log.inclusion_proof` | `inclusion-proof` |
-| Consistency proof | `GET /consistency-proof?size1=&size2=` | `TransparencyLogConsistencyProof` | `transparency.log.consistency_proof` | `consistency-proof` |
+| Append | `POST /entries` | `TransparencyLogAppend` | `xkms_v1_KeystoreService_TransparencyLogAppend` | `append` |
+| Signed head | `GET /head` | `TransparencyLogHead` | `xkms_v1_KeystoreService_TransparencyLogHead` | `head` |
+| Inclusion proof | `GET /inclusion-proof?index=&size=` | `TransparencyLogInclusionProof` | `xkms_v1_KeystoreService_TransparencyLogInclusionProof` | `inclusion-proof` |
+| Consistency proof | `GET /consistency-proof?size1=&size2=` | `TransparencyLogConsistencyProof` | `xkms_v1_KeystoreService_TransparencyLogConsistencyProof` | `consistency-proof` |
+
+The MCP column is the tool name on the embedded node, which derives one tool
+per gRPC method. The xkms MCP server (`pkg/api/mcp`) dispatches the same verbs
+as `transparency.log.append`, `transparency.log.head`,
+`transparency.log.inclusion_proof` and `transparency.log.consistency_proof`,
+and its tools are named after those: `xkms_transparency_log_append` for the
+first ([MCP](../architecture/api.md#mcp)).
 
 The Go SDK's `Client` has the four methods under their gRPC names, and the
 TypeScript SDK has them in `transparencyLog`. The embedded transport serves
@@ -400,6 +407,8 @@ included, needs `get`. An append also needs the action of its kind:
 | `validation-registry-revision` | `append_registry_revision` |
 
 A custom role that holds an append action without `get` is therefore refused.
+A server without an authorizer (`auth.enable_rbac: false`) refuses all four
+verbs with permission denied.
 go-qrdb checks the same caller again, so a custom role also needs
 `vlog:append` to append, `vlog:head` to read a head and `vlog:proof` to get a
 proof. The built-in roles are listed in
