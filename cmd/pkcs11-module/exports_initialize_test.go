@@ -279,3 +279,28 @@ func TestInitialize_AnswersWhenTheLogHandlerPanics(t *testing.T) {
 		})
 	}
 }
+
+// TestInitialize_LogsEachHardeningRefusal: the process is hardened once, and
+// each call that is refused because of it logs the cause.
+func TestInitialize_LogsEachHardeningRefusal(t *testing.T) {
+	attempts := 0
+	original := hardenProcess
+	t.Cleanup(func() { hardenProcess = original })
+	hardenProcess = hardenOnce(func() error {
+		attempts++
+		return errors.New("the kernel refuses the core limit")
+	})
+
+	fn := reflect.ValueOf(C_Initialize)
+	for range 2 {
+		logged := captureLog(t)
+		out := fn.Call([]reflect.Value{reflect.Zero(fn.Type().In(0))})
+		if rv := module.CK_RV(out[0].Uint()); rv != module.CKR_GENERAL_ERROR {
+			t.Fatalf("C_Initialize = %s, want CKR_GENERAL_ERROR", rv)
+		}
+		requireOneRefusal(t, logged.String(), "the kernel refuses the core limit")
+	}
+	if attempts != 1 {
+		t.Errorf("the process was hardened %d times, want once", attempts)
+	}
+}

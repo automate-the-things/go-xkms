@@ -261,8 +261,8 @@ func C_Initialize(pInitArgs C.CK_VOID_PTR) (rv C.CK_RV) {
 		}
 	}
 
-	if rv := hardenProcess(); rv != module.CKR_OK {
-		return C.CK_RV(rv)
+	if err := hardenProcess(); err != nil {
+		return refuseInitialize(C.CKR_GENERAL_ERROR, "harden the process", err)
 	}
 
 	// Offline mode: the library builds the embedded in-process service and
