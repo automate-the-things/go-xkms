@@ -18,7 +18,6 @@ import (
 	"crypto/tls"
 	"errors"
 	"slices"
-	"time"
 
 	"github.com/google/go-tpm/tpm2"
 	"github.com/google/go-tpm/tpm2/transport"
@@ -289,18 +288,12 @@ func testRSAPSS(t transport.TPM, hashAlg tpm2.TPMAlgID, keyBits int) (ok bool, e
 	return false, nil
 }
 
-// flushTestKey flushes the key of the test signature, trying again as
-// flushSessionWithRetry does: a shared device can be busy for a moment.
+// flushTestKey flushes the key of the test signature, once. A TPM that declines
+// the command with a retry warning did not run it, and serialTransport sends it
+// again. After any other error the TPM may have flushed the key and given the
+// handle to another object, which a second flush would take from its owner.
 func flushTestKey(t transport.TPM, handle tpm2.TPMHandle) error {
-	var err error
-	for attempt := range flushRetryAttempts {
-		if attempt > 0 {
-			time.Sleep(flushRetryDelay)
-		}
-		if _, err = (tpm2.FlushContext{FlushHandle: handle}).Execute(t); err == nil {
-			return nil
-		}
-	}
+	_, err := tpm2.FlushContext{FlushHandle: handle}.Execute(t)
 	return err
 }
 
