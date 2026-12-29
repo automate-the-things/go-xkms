@@ -784,8 +784,14 @@ func (tpm *TPM2) ProvisionOwner(
 
 	tpm.logger.Info("Provisioning Owner Hierarchy")
 
+	// The operation lock guards the cached policy digest, and CreateEK takes
+	// that lock itself, so the EK attributes are built from a copy.
+	unlock := tpm.lockSessions()
+	policyDigest := tpm.policyDigest
+	unlock()
+
 	// Create EK
-	ekAttrs, err := EKAttributesFromConfig(*tpm.config.EK, &tpm.policyDigest, tpm.config.IDevID)
+	ekAttrs, err := EKAttributesFromConfig(*tpm.config.EK, &policyDigest, tpm.config.IDevID)
 	if err != nil {
 		return nil, err
 	}

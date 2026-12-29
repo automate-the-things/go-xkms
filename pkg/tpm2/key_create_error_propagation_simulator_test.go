@@ -226,11 +226,7 @@ func TestCreateIDevID_EveryCommandFailurePropagates(t *testing.T) {
 			_, _, err := h.TPM.CreateIDevID(iakAttrs, ekCert, nil)
 			return err
 		}
-	},
-		// The last command is CreateIDevID's own deferred best-effort flush
-		// of the primary's transient handle, registered right after
-		// TPM2_CreatePrimary succeeds; like every other tpm.Flush call in
-		// this package it logs a failure instead of returning it, and a
-		// defer always runs after every other command the function issues.
-		-1)
+	})
+	// No position is best effort: the primary is flushed before the CSR is
+	// signed, so a transport cut off at that flush fails the signature too.
 }

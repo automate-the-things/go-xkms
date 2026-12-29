@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"math"
 	"strings"
+	"sync"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
@@ -1672,7 +1673,8 @@ func (tpm *TPM2) CreateIDevID(
 		tpm.logger.Error("failed to create IDevID primary key", slog.String("error", err.Error()))
 		return nil, nil, err
 	}
-	defer tpm.Flush(primaryKey.ObjectHandle)
+	flushPrimary := sync.OnceFunc(func() { tpm.Flush(primaryKey.ObjectHandle) })
+	defer flushPrimary()
 
 	// Evict existing key at this handle if it exists
 	persistentHandle := idevidAttrs.TPMAttributes.Handle
@@ -1882,9 +1884,11 @@ func (tpm *TPM2) CreateIDevID(
 	idevidAttrs.TPMAttributes.Signature = signature
 
 	// The CSR is signed by operations that take the lock themselves, so the
-	// signer's session is closed and this phase ends first.
+	// signer's session is closed, the primary is flushed and this phase ends
+	// first. The persistent copy of the key signs.
 	tpm.closeSession(closeAKSession, "IDevID Certify signer")
 	closeAKSession = noopCloser
+	flushPrimary()
 	unlock()
 
 	tcgCSR, err := tpm.CreateTCG_CSR_IDEVID(
