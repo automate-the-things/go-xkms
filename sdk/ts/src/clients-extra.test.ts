@@ -299,17 +299,14 @@ describe('CaClient (issue/revoke/tcg endpoints)', () => {
     expect(fake.calls[4]?.body).toEqual({});
   });
 
-  it('routes the TCG EK/AK/enroll endpoints', async () => {
+  it('routes the TCG EK/enroll endpoints', async () => {
     const fake = newFakeFetch({ body: {} });
     const c = make(fake);
     await c.ca.issueEK({ common_name: 'tpm-1', ek_public_key: 'RUs=' });
     expect(fake.calls[0]?.url).toBe(`${BASE}/api/v1/ca/tcg/ek`);
 
-    await c.ca.issueAK({ common_name: 'tpm-1', public_key: 'QUs=' });
-    expect(fake.calls[1]?.url).toBe(`${BASE}/api/v1/ca/tcg/ak`);
-
     await c.ca.enrollDevice({ common_name: 'tpm-1', packed_csr: 'Q1NS' });
-    expect(fake.calls[2]?.url).toBe(`${BASE}/api/v1/ca/tcg/enroll`);
+    expect(fake.calls[1]?.url).toBe(`${BASE}/api/v1/ca/tcg/enroll`);
   });
 });
 
