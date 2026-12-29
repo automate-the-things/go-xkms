@@ -1310,7 +1310,10 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		// standalone node leaves it nil and has no redirect target. The shard
 		// comes from operator cluster config.
 		if s.qrdbClient != nil && s.config.Cluster.Enabled {
-			svc.SetClusterClient(&clusterClientAdapter{cluster: s.qrdbClient.Cluster()}, s.config.Cluster.ShardID)
+			svc.SetClusterClient(&clusterClientAdapter{
+				cluster:     s.qrdbClient.Cluster(),
+				callContext: s.systemServiceContext(),
+			}, s.config.Cluster.ShardID)
 		} else {
 			svc.SetClusterClient(nil, s.config.Cluster.ShardID)
 		}
