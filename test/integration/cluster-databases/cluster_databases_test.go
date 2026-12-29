@@ -37,56 +37,47 @@ import (
 // databases are the named databases the suite covers.
 var databases = []string{appraisal.DatabaseName, truststore.DatabaseName, certstore.DatabaseName}
 
-// TestNamedDatabases_EveryMemberReadsAndWrites writes a record in each
-// database on each member and reads it on the other two.
-func TestNamedDatabases_EveryMemberReadsAndWrites(t *testing.T) {
-	members := newCluster(t)
-	requireAllReadAndWrite(t, "all", members)
-}
-
-// TestNamedDatabases_AfterTheCreatingMemberStops stops the member whose start
-// created the databases; the other two read what it wrote, and still read and
-// write.
-func TestNamedDatabases_AfterTheCreatingMemberStops(t *testing.T) {
+// TestNamedDatabases takes one cluster through the starts and stops of its
+// members. A cluster takes far longer to start than any of the steps, so they
+// share one and run in order: each needs what the one before left.
+func TestNamedDatabases(t *testing.T) {
 	members := newMembers(t)
-	creator, others := members[0], members[1:]
-	requireDatabases(t, others[0].standIn, false)
-	startMember(t, creator)
-	requireDatabases(t, others[0].standIn, true)
-	for _, m := range others {
-		startMember(t, m)
-	}
-	writeRound(t, "before", members)
+	creator, second, third := members[0], members[1], members[2]
 
+	// The first start creates the databases and the CA.
+	requireDatabases(t, second.standIn, false)
+	startMember(t, creator)
+	requireDatabases(t, second.standIn, true)
+
+	// A second member starts with the CA of the first.
+	requireSecondStartsWithCA(t, creator, second)
+
+	// Every member reads and writes.
+	startMember(t, third)
+	requireAllReadAndWrite(t, "all", members)
+
+	// A member that rejoins reads what it missed.
+	running, away := members[:2], third
+	writeRound(t, "joined", members)
+	away.stop(t)
+	writeRound(t, "missed", running)
+	startMember(t, away)
+	requireRound(t, "joined", members, []*member{away})
+	requireRound(t, "missed", running, []*member{away})
+	requireAllReadAndWrite(t, "rejoined", members)
+
+	// The others go on without the member whose start created the databases.
+	others := members[1:]
+	writeRound(t, "before", members)
 	creator.stop(t)
 	requireRound(t, "before", members, others)
 	requireAllReadAndWrite(t, "after", others)
 }
 
-// TestNamedDatabases_AMemberThatRejoinsReadsWhatItMissed writes on two
-// members while the third is stopped and reads it on the third once it is
-// back.
-func TestNamedDatabases_AMemberThatRejoinsReadsWhatItMissed(t *testing.T) {
-	members := newCluster(t)
-	running, away := members[:2], members[2]
-	writeRound(t, "joined", members)
-
-	away.stop(t)
-	writeRound(t, "missed", running)
-
-	startMember(t, away)
-	requireRound(t, "joined", members, []*member{away})
-	requireRound(t, "missed", running, []*member{away})
-	requireAllReadAndWrite(t, "rejoined", members)
-}
-
-// TestNamedDatabases_ASecondMemberStartsWithItsCA starts a member after
-// another has set up the CA. The second one has the same CA, issues with it,
-// and the first reads the certificate it issued.
-func TestNamedDatabases_ASecondMemberStartsWithItsCA(t *testing.T) {
-	members := newMembers(t)
-	first, second := members[0], members[1]
-	startMember(t, first)
+// requireSecondStartsWithCA starts second after first has set up the CA. It
+// has the same CA, issues with it, and first reads the certificate it issued.
+func requireSecondStartsWithCA(t *testing.T, first, second *member) {
+	t.Helper()
 	root, err := first.srv.CA().CertificatePEM(t.Context(), rootCommonName)
 	require.NoError(t, err)
 

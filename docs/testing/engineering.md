@@ -157,10 +157,12 @@ this suite and for `cluster-databases`.
 
 `cluster-databases` holds the named databases of a cluster to one promise:
 what one member writes, every member reads. Its three members run in one test
-process with the tags `integration raft`, so it needs no service. The tests
-let every member write and read, stop the member that created the databases,
-let one member miss writes and rejoin, and start a second member after the
-first. `make integration-test-cluster-databases` runs it with `-race`, on the
+process with the tags `integration raft`, so it needs no service. One test
+takes one cluster through all of it, in order: the first member's start creates
+the databases and the CA, a second member starts with that CA, every member
+writes and reads, one member misses writes and rejoins, and the member that
+created the databases stops. A step that fails ends the test, since the next
+one needs what it left. `make integration-test-cluster-databases` runs it with `-race`, on the
 machine itself or, with `SUITE_BUILD=` empty, in the same suite image through
 `test/integration/cluster-databases/docker-compose.yml`. It needs no privilege
 and no device. The race detector needs cgo and a C compiler, which the suite
