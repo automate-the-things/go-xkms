@@ -173,7 +173,7 @@ The commands use the paths of `configs/xkmsd.yaml`, which resolve under
    Security Officer PIN is also the passphrase that unseals the server:
    ```bash
    sudo -u xkms sh -c 'cd /var/lib/xkms && exec xkmsd init \
-     --config /etc/xkms/xkmsd.yaml --so-pin "$1" --hostname localhost' sh "$SO_PIN"
+     --config /etc/xkms/xkmsd.yaml --so-pin "$1"' sh "$SO_PIN"
    ```
 
 2. Start the service. With the `passphrase` barrier strategy it starts sealed.
