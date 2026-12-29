@@ -120,6 +120,12 @@ func (ca *CA) IssueLAKCertificate(
 	if evidence == nil || evidence.IAKCertificate == nil {
 		return nil, ErrTCGLAKEvidenceRequired
 	}
+	// Every check of the IAK certificate reads its signed encoding, not the
+	// decoded fields of the caller's value.
+	iakCert, err := x509.ParseCertificate(evidence.IAKCertificate.Raw)
+	if err != nil {
+		return nil, &errs.Joined{Lead: ErrTCGIAKUntrusted, Detail: "iak certificate", Cause: err}
+	}
 	if request.TPMManufacturer == "" || request.TPMModel == "" || request.TPMFirmwareVersion == "" {
 		return nil, ErrTCGLAKDeviceAttributesRequired
 	}
@@ -132,7 +138,7 @@ func (ca *CA) IssueLAKCertificate(
 		return nil, err
 	}
 
-	if err := ca.verifyIAKTrustedForLAK(evidence.IAKCertificate, signingCert); err != nil {
+	if err := ca.verifyIAKTrustedForLAK(iakCert, signingCert); err != nil {
 		return nil, err
 	}
 
@@ -140,7 +146,7 @@ func (ca *CA) IssueLAKCertificate(
 		evidence.CertifyInfo,
 		evidence.Signature,
 		evidence.SignatureAlgorithm,
-		evidence.IAKCertificate,
+		iakCert,
 		evidence.LAKPublicArea,
 		&tpm2.VerifyCertifyOptions{ExpectedQualifyingData: evidence.Nonce},
 	); err != nil {
