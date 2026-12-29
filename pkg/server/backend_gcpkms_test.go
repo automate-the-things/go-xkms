@@ -21,6 +21,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -54,4 +55,31 @@ func TestGCPKMSBackendConfig_PassesValidate(t *testing.T) {
 	cert, err := shared.Get(ctx, "gcpkms-certs/id")
 	require.NoError(t, err)
 	assert.Equal(t, []byte("cert"), cert)
+}
+
+// TestGCPKMSBackendConfig_PassesMLDSAProbeKeys proves the keys named under
+// backends.gcpkms.mldsa_probe_keys in xkmsd's configuration file reach the
+// backend.
+func TestGCPKMSBackendConfig_PassesMLDSAProbeKeys(t *testing.T) {
+	const probeKey = "projects/test-project/locations/global/keyRings/xkms/cryptoKeys/probe-65/cryptoKeyVersions/1"
+	var fromFile config.Config
+	require.NoError(t, yaml.Unmarshal([]byte(`
+backends:
+  gcpkms:
+    enabled: true
+    project_id: test-project
+    location: global
+    key_ring: xkms
+    mldsa_probe_keys:
+      - `+probeKey+`
+`), &fromFile))
+
+	s := newMinimalServer(t, &config.Config{})
+	s.config.Backends.GCPKMS = fromFile.Backends.GCPKMS
+	s.setSharedStorage(storage.New())
+
+	cfg, err := s.gcpKMSBackendConfig()
+	require.NoError(t, err)
+	assert.Equal(t, []string{probeKey}, cfg.MLDSAProbeKeys)
+	require.NoError(t, cfg.Validate())
 }
