@@ -34,12 +34,13 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
+	"strconv"
 	"sync"
 	"time"
 
@@ -392,32 +393,29 @@ func (tca *TrustedCA) Serve(ctx context.Context) (runErr error) {
 	if externalURL == "" {
 		externalURL = tca.config.ACME.ExternalURL
 	}
-	// certHost names the certificate the listeners present.
-	var certHost string
-	if externalURL != "" {
-		// The configuration is the caller's and may have changed since New
-		// validated it: nothing below publishes or logs an unchecked URL.
-		parsed, err := parseExternalURL("external URL", externalURL)
-		if err != nil {
-			return err
-		}
-		certHost = parsed.Hostname()
-	} else {
+	urlName := "external URL"
+	if externalURL == "" {
 		// No advertised URL was configured: derive one from the listen
 		// address so a wildcard bind advertises localhost and a named bind
 		// advertises its name, never a host glued to a raw bind address.
-		derived, deriveErr := AdvertisedURL("https", acmeListenAddr)
-		if deriveErr != nil {
-			return caerrors.InternalServerError("failed to derive external URL: %v", deriveErr)
+		derived, err := derivedURL(ctx, acmeListenAddr)
+		if err != nil {
+			return caerrors.InternalServerError("failed to derive external URL: %v", err)
 		}
 		externalURL = derived
-		if certHost, _, deriveErr = net.SplitHostPort(strings.TrimPrefix(derived, "https://")); deriveErr != nil {
-			return caerrors.InternalServerError("failed to derive the listener host: %v", deriveErr)
-		}
+		urlName = fmt.Sprintf("external URL derived from listen address %q", acmeListenAddr)
 	}
+	// The configuration is the caller's and may have changed since New
+	// validated it, and a listen address may hold what no URL can: nothing
+	// below publishes or logs an unchecked URL.
+	parsedURL, err := parseExternalURL(urlName, externalURL)
+	if err != nil {
+		return err
+	}
+	// certHost names the certificate the listeners present.
+	certHost := parsedURL.Hostname()
 
 	// Get TLS config from CA (TLS 1.3 enforced)
-	var err error
 	listenerKey, err = tca.listenerKeyAttributes(ctx, certHost)
 	if err != nil {
 		return err
@@ -781,6 +779,19 @@ func (tca *TrustedCA) Serve(ctx context.Context) (runErr error) {
 	case err := <-errCh:
 		return err
 	}
+}
+
+// derivedURL returns the URL advertised for listenAddr. A listener accepts the
+// name of a service as its port, a URL only the number.
+func derivedURL(ctx context.Context, listenAddr string) (string, error) {
+	if host, service, err := net.SplitHostPort(listenAddr); err == nil && service != "" {
+		port, err := net.DefaultResolver.LookupPort(ctx, "tcp", service)
+		if err != nil {
+			return "", &AdvertisedURLError{ListenAddr: listenAddr, Err: err}
+		}
+		listenAddr = net.JoinHostPort(host, strconv.Itoa(port))
+	}
+	return AdvertisedURL("https", listenAddr)
 }
 
 // serveContextEndedMsg is logged when the context given to Serve has ended,
