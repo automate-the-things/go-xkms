@@ -80,6 +80,7 @@ func TestCLIComprehensiveCertificateOperations(t *testing.T) {
 					"cert", "save", keyID, certFile,
 				)
 				if err != nil {
+					requireRefused(t, err, "cert save")
 					// Certificate operations may fail due to key mismatch - this is expected
 					// when using a test certificate generated with a different key
 					t.Logf("[%s] cert save failed as expected (key mismatch): %v", proto, err)
@@ -103,6 +104,7 @@ func TestCLIComprehensiveCertificateOperations(t *testing.T) {
 					"cert", "exists", keyID,
 				)
 				if err != nil {
+					requireRefused(t, err, "cert exists")
 					// Command execution error - may happen if cert doesn't exist
 					t.Logf("[%s] cert exists returned error (expected if no cert): %v", proto, err)
 					return
@@ -126,6 +128,7 @@ func TestCLIComprehensiveCertificateOperations(t *testing.T) {
 						"cert", "get", keyID,
 					)
 					if err != nil {
+						requireRefused(t, err, "cert get")
 						t.Logf("[%s] cert get correctly failed for non-existent cert: %v", proto, err)
 						return
 					}
@@ -177,6 +180,7 @@ func TestCLIComprehensiveCertificateOperations(t *testing.T) {
 					certFile, certFile2,
 				)
 				if err != nil {
+					requireRefused(t, err, "cert save-chain")
 					// Chain operations may fail due to key mismatch - this is expected
 					combinedOutput := stdout + stderr
 					t.Logf("[%s] cert save-chain failed (expected with mismatched cert): %v", proto, err)
@@ -197,6 +201,7 @@ func TestCLIComprehensiveCertificateOperations(t *testing.T) {
 						"cert", "get-chain", keyID,
 					)
 					if err != nil {
+						requireRefused(t, err, "cert get-chain")
 						t.Logf("[%s] cert get-chain correctly failed for non-existent chain: %v", proto, err)
 						return
 					}
@@ -224,6 +229,7 @@ func TestCLIComprehensiveCertificateOperations(t *testing.T) {
 						"cert", "delete", keyID,
 					)
 					if err != nil {
+						requireRefused(t, err, "cert delete")
 						t.Logf("[%s] cert delete correctly failed for non-existent cert: %v", proto, err)
 						return
 					}
@@ -283,6 +289,7 @@ func TestCLIComprehensiveTLSOperations(t *testing.T) {
 				// tls cert may fail if no certificate has been saved for the key
 				// This is expected behavior - the command requires a cert to exist
 				if err != nil {
+					requireRefused(t, err, "tls cert")
 					// This is acceptable - tls cert requires a saved certificate
 					t.Logf("[%s] tls cert expectedly failed (no cert saved): %v\nstderr: %s", proto, err, stderr)
 					return
@@ -299,6 +306,7 @@ func TestCLIComprehensiveTLSOperations(t *testing.T) {
 					"key", "delete", keyID,
 				)
 				if err != nil {
+					requireRefused(t, err, "key delete")
 					t.Logf("[%s] key delete failed (may already be deleted): %v\nstderr: %s", proto, err, stderr)
 				} else {
 					t.Logf("[%s] key deleted: %s, output: %s", proto, keyID, stdout)
@@ -397,6 +405,7 @@ func TestCLIComprehensiveKeyImportExportOperations(t *testing.T) {
 						"--output", wrappedFile,
 					)
 					if err != nil {
+						requireRefused(t, err, "key wrap")
 						t.Logf("[%s] key wrap correctly failed with invalid input: %v", proto, err)
 						return
 					}
@@ -409,6 +418,7 @@ func TestCLIComprehensiveKeyImportExportOperations(t *testing.T) {
 					"--output", wrappedFile,
 				)
 				if err != nil {
+					requireRefused(t, err, "key wrap")
 					// Wrap may fail if format is incompatible - this is expected
 					t.Logf("[%s] key wrap failed (may need specific format): %v\nstderr: %s", proto, err, stderr)
 					return
@@ -426,6 +436,7 @@ func TestCLIComprehensiveKeyImportExportOperations(t *testing.T) {
 					"--backend", "software",
 				)
 				if err != nil {
+					requireRefused(t, err, "key import")
 					// Import should fail with invalid file - this is expected behavior
 					t.Logf("[%s] key import correctly failed with invalid file: %v", proto, err)
 					return
@@ -638,6 +649,7 @@ func TestCLIComprehensiveKeyOperationsAllAlgorithms(t *testing.T) {
 					t.Run("rotate", func(t *testing.T) {
 						stdout, stderr, err := suite.runCLI(serverURL, "key", "rotate", keyID)
 						if err != nil {
+							requireRefused(t, err, "key rotate")
 							t.Logf("[%s][%s] rotate failed (may not be supported): %v\nstderr: %s", proto, kt.name, err, stderr)
 							return
 						}
