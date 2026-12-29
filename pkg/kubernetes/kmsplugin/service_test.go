@@ -752,6 +752,10 @@ type heldProof struct {
 	// slow holds the next version read that ends, once, after go-xkms has
 	// answered it.
 	slow chan slowRead
+	// opened gets the key version of each Decrypt since the rotation.
+	opened chan uint32
+	// openFault fails the next Decrypt, once, with the error it holds.
+	openFault chan error
 }
 
 // slowRead is one held version read: reached is closed when it is held, and
@@ -780,10 +784,12 @@ func holdProof(t *testing.T, fault error) *heldProof {
 	ks.newKey(t, "cluster-kek", "aes256-gcm")
 	client := &alteredClient{Client: ks.client}
 	h := &heldProof{
-		p:      pluginOver(t, client, "cluster-kek"),
-		again:  make(chan struct{}, heldCalls),
-		listed: make(chan struct{}, heldCalls),
-		slow:   make(chan slowRead, 1),
+		p:         pluginOver(t, client, "cluster-kek"),
+		again:     make(chan struct{}, heldCalls),
+		listed:    make(chan struct{}, heldCalls),
+		slow:      make(chan slowRead, 1),
+		opened:    make(chan uint32, heldCalls),
+		openFault: make(chan error, 1),
 	}
 	wantHealthy(t, caller(), h.p, "cluster-kek/1")
 	ks.rotate(t, "cluster-kek")
@@ -799,6 +805,15 @@ func holdProof(t *testing.T, fault error) *heldProof {
 		close(held)
 		<-released
 		return fault
+	}
+	client.beforeDecrypt = func(version uint32) error {
+		h.opened <- version
+		select {
+		case err := <-h.openFault:
+			return err
+		default:
+			return nil
+		}
 	}
 	client.listed = func(*transport.ListKeyVersionsResponse) {
 		h.listed <- struct{}{}
@@ -846,6 +861,19 @@ func (h *heldProof) wantEncrypts(t *testing.T, want int32) {
 	t.Helper()
 	if n := h.encrypts.Load(); n != want {
 		t.Fatalf("%d Encrypt calls reached go-xkms, want %d", n, want)
+	}
+}
+
+// wantOpened checks under which key versions Decrypt was called since the
+// rotation or the last wantOpened, in order.
+func (h *heldProof) wantOpened(t *testing.T, want ...uint32) {
+	t.Helper()
+	var got []uint32
+	for len(h.opened) > 0 {
+		got = append(got, <-h.opened)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("Decrypt was called under key versions %v, want %v", got, want)
 	}
 }
 
@@ -911,8 +939,33 @@ func TestStatus_WaitersUseTheProofOfARotatedVersion(t *testing.T) {
 		}
 	}
 	h.wantEncrypts(t, 1)
+	h.wantOpened(t, 3)
 	wantHealthy(t, caller(), h.p, "cluster-kek/3")
 	h.wantEncrypts(t, 1)
+	h.wantOpened(t)
+}
+
+// A rotated version that sealed the held proof and cannot open it stays
+// unproven while it is current: that Status is unhealthy, and the next one
+// proves the version with a seal and an open of its own.
+func TestStatus_RotatedVersionThatCannotOpenStaysUnproven(t *testing.T) {
+	h := holdProof(t, nil)
+	if v := h.rotate(); v != 3 {
+		t.Fatalf("rotation made version %d, want 3", v)
+	}
+	h.openFault <- errors.New("connection reset")
+	h.release()
+	st := receive(t, h.first, "the first answer")
+	if !strings.Contains(st.Healthz, "cannot open what it sealed") || !strings.Contains(st.Healthz, "connection reset") || st.KeyID != "" {
+		t.Fatalf("Status = %+v, want unhealthy with the failed Decrypt", st)
+	}
+	h.wantEncrypts(t, 1)
+	h.wantOpened(t, 3)
+	wantHealthy(t, caller(), h.p, "cluster-kek/3")
+	h.wantEncrypts(t, 2)
+	h.wantOpened(t, 3)
+	wantHealthy(t, caller(), h.p, "cluster-kek/3")
+	h.wantEncrypts(t, 2)
 }
 
 // A Status whose context ends while another proves the version answers with
