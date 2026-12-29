@@ -177,10 +177,8 @@ only. Generated key pairs are `CKA_TOKEN=true`, `CKA_PRIVATE=true`,
   keys on a conforming token.
 - `GenerateRandom` (`pkcs11.go:917-942`) draws from `C_GenerateRandom`.
   `Get`/`Save` return `backend.ErrNotSupported` (`pkcs11.go:401-428`): key
-  material stays in the token. `RotateKey` replaces an AES key that
-  is not extractable and is `ErrOperationNotSupported` for every other key and
-  on a PIV token; the order of its steps is in
-  [`docs/crypto-backends/engineering.md`](../crypto-backends/engineering.md).
+  material stays in the token. `RotateKey` (`:965`) is
+  `ErrOperationNotSupported`.
 - `DeleteKey` destroys the objects and then confirms they are gone
   (`verifyKeyRemoved`, `pkcs11.go:577-585`). `ListKeys` (`:650`) pages
   `C_FindObjects` in batches with no upper bound on the count
@@ -248,8 +246,8 @@ names the ciphertext (see the SoftHSM section below).
 `ErrImportedKeyUnaddressable`,
 `backend.ErrNotSupported`, `backend.ErrKeyNotExportable`,
 `backend.ErrAsymmetricKeyExportNotAllowed`,
-`backend.ErrOperationNotSupported` (`RotateKey` on a PIV token, where
-`Capabilities().KeyRotation == false`, and for a key it cannot replace).
+`backend.ErrOperationNotSupported` (`RotateKey`; `Capabilities().KeyRotation
+== false`).
 
 ## SoftHSM version — 2.7.0, built from a pinned release
 
