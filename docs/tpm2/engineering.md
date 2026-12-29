@@ -112,17 +112,28 @@ before this layout must be regenerated.
   `SupportedAlgorithms` and `SupportedECCCurves` answer from one read of the
   algorithm list and the curve list (asked only of a TPM that lists ECC),
   `IsFIPS140_2` from one read of the FIPS mode, and `SupportedRSAKeyBits` from
-  one round of `TPM2_TestParms`. The answers are cached until the transport is replaced. A
-  read the device failed is returned as an error by the functions that have
-  one and is not cached: it is not a "no".
+  one round of `TPM2_TestParms`. The answers are cached until the transport is
+  replaced or closed; a closed TPM gives none. Callers that find no answer wait
+  for the one that reads it (`TPM2.fillMu`, taken after the transport is
+  pinned). A read the device failed is returned as an error by the functions
+  that have one and is not cached: it is not a "no".
 - **RSA-PSS is measured, not read from the algorithm list.** TLS 1.3 needs a
   PSS salt as long as the digest (RFC 8446 §4.2.3), and a TPM that lists
   RSA-PSS may make the longest salt that fits instead. `SignatureProfile`
   (`signature_profile.go`) states the hashes, curves, RSA sizes and TLS 1.3
-  signature schemes of the TPM. On a TPM that lists RSA-PSS and creates an RSA
-  key of 2048 bits or more it signs once with a throwaway key and verifies the
-  salt length. The key is a transient primary of the NULL hierarchy with no
-  auth value, flushed on every path; no persistent handle is touched.
+  signature schemes of the TPM. On a TPM that accepts RSA-PSS with a TLS 1.3
+  hash and an RSA key of 2048 bits or more it signs once with a throwaway key
+  and verifies the salt length. The key is a transient primary of the NULL
+  hierarchy with no auth value, flushed on every path; no persistent handle is
+  touched.
+  - The hashes are the algorithms the TPM gives the hash attribute and no
+    other, including those Go cannot compute (SM3-256).
+  - Each TLS 1.3 scheme is offered to `TPM2_TestParms`: an ECDSA curve with its
+    hash, an RSA-PSS hash with each key size until one is accepted. A TPM can
+    have two algorithms and refuse them together.
+  - The key is flushed once. The transport resends a command the TPM declined
+    without running it; after any other error the handle may already belong to
+    another object.
   - Another salt, or `TPM_RC_SCHEME` from `TPM2_Sign`, is recorded as "no
     RSA-PSS". Any other error, a signature that verifies under no salt length
     and a key that could not be flushed are returned and not cached.
