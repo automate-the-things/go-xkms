@@ -152,15 +152,19 @@ and cannot start on a worker. With `SUITE_BUILD=` empty (the CI shards and
 `make integration-test`) the same command runs in the unprivileged suite image
 instead, through `test/integration/virtual-tpm-appraisal/docker-compose.yml`,
 because those runners need no Go of their own.
-`internal/buildgates/virtual_tpm_suite_direct_test.go` holds both forms.
+`internal/buildgates/virtual_tpm_suite_direct_test.go` holds both forms, for
+this suite and for `cluster-databases`.
 
 `cluster-databases` holds the named databases of a cluster to one promise:
 what one member writes, every member reads. Its three members run in one test
 process with the tags `integration raft`, so it needs no service. The tests
 let every member write and read, stop the member that created the databases,
 let one member miss writes and rejoin, and start a second member after the
-first. `make integration-test-cluster-databases` runs it with `-race` in the
-devcontainer.
+first. `make integration-test-cluster-databases` runs it with `-race`, on the
+machine itself or, with `SUITE_BUILD=` empty, in the same suite image through
+`test/integration/cluster-databases/docker-compose.yml`. It needs no privilege
+and no device. The race detector needs cgo and a C compiler, which the suite
+image has; a machine that runs it directly needs them too.
 
 A member's start takes no passphrase, so three stand-in go-qrdb nodes with the
 members' own cluster identities form the cluster and set up each barrier
@@ -681,8 +685,8 @@ Backends covered here:
 | gcpkms | `floci-gcp` (Floci GCP emulator) plus a mock client | `integration-test-gcpkms` (`Makefile:2945`) |
 | azurekv | none; mock client | `integration-test-azurekv` (`Makefile:2954`) |
 | vault | `vault` (HashiCorp Vault, dev mode) | `integration-test-vault` (`Makefile:2963`) |
-| virtual-tpm-appraisal | none; recorded evidence, runs `go test` directly unless `SUITE_BUILD` is empty | `integration-test-virtual-tpm-appraisal` (`Makefile:3853`) |
-| cluster-databases | none; three members in one test process | `integration-test-cluster-databases` (`Makefile:3881`) |
+| virtual-tpm-appraisal | none; recorded evidence, runs `go test` directly unless `SUITE_BUILD` is empty | `integration-test-virtual-tpm-appraisal` (`Makefile:4011`) |
+| cluster-databases | none; the members run in one test process, `go test` directly unless `SUITE_BUILD` is empty | `integration-test-cluster-databases` (`Makefile:3937`) |
 
 ### Quick Start
 
