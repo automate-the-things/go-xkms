@@ -93,7 +93,8 @@ func (c *TransparencyLogConfig) asPrincipal(ctx context.Context, tenant string, 
 // TransparencyLogAppend appends one entry to the caller's tenant's log of the
 // entry's kind, creating the log on its first entry.
 //
-// Permission: the kind's action on transparency_log (appendAction).
+// Permission: transparency_log:get and the kind's action on transparency_log
+// (appendAction).
 func (s *XKMSService) TransparencyLogAppend(ctx context.Context, req *transport.TransparencyLogAppendRequest) (*transport.TransparencyLogAppendResponse, error) {
 	const op = "transparency log append"
 	cfg := s.tlogConfig.load()
@@ -111,7 +112,7 @@ func (s *XKMSService) TransparencyLogAppend(ctx context.Context, req *transport.
 	if err != nil {
 		return nil, err
 	}
-	tenant, err := s.transparencyLogTenant(ctx, op, req.TenantID, action)
+	tenant, err := s.transparencyLogTenant(ctx, op, req.TenantID, auth.ActionGet, action)
 	if err != nil {
 		return nil, err
 	}
@@ -251,8 +252,8 @@ func (s *XKMSService) transparencyLogReader(ctx context.Context, op, requested s
 
 // transparencyLogTenant returns the caller's tenant after refusing a request
 // for another one, a service principal that tenant issued no delegation to,
-// and a caller without action.
-func (s *XKMSService) transparencyLogTenant(ctx context.Context, op, requested, action string) (string, error) {
+// and a caller without every one of actions.
+func (s *XKMSService) transparencyLogTenant(ctx context.Context, op, requested string, actions ...string) (string, error) {
 	tenant, err := ownTenant(ctx, op, requested)
 	if err != nil {
 		return "", err
@@ -261,8 +262,10 @@ func (s *XKMSService) transparencyLogTenant(ctx context.Context, op, requested, 
 		identity.Metadata[delegationSerialKey] == "" {
 		return "", ErrNoDelegation
 	}
-	if err := s.AuthorizeCaller(ctx, auth.ResourceTransparencyLog, action); err != nil {
-		return "", err
+	for _, action := range actions {
+		if err := s.AuthorizeCaller(ctx, auth.ResourceTransparencyLog, action); err != nil {
+			return "", err
+		}
 	}
 	return qrdbsdk.NormalizeTenantID(tenant), nil
 }

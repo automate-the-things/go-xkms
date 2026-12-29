@@ -132,7 +132,7 @@ func externalEntry() *transport.TransparencyLogAppendRequest {
 }
 
 func TestAppend_RefusesReservedKinds(t *testing.T) {
-	svc, v, ctx := tlogService(t, auth.ActionAppendExternal)
+	svc, v, ctx := tlogService(t, auth.ActionGet, auth.ActionAppendExternal)
 	for _, kind := range []string{"cert-issued", "image-signed", "revoked", "ca-ceremony"} {
 		_, err := svc.TransparencyLogAppend(ctx, &transport.TransparencyLogAppendRequest{Kind: kind, SHA256: tlogTestSum})
 		var reserved *tlog.ReservedKindError
@@ -146,7 +146,7 @@ func TestAppend_RefusesReservedKinds(t *testing.T) {
 }
 
 func TestAppend_UsesTheCallersIdentity(t *testing.T) {
-	svc, v, ctx := tlogService(t, auth.ActionAppendExternal)
+	svc, v, ctx := tlogService(t, auth.ActionGet, auth.ActionAppendExternal)
 	workload := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "builder", TenantID: "tenant-a"})
 	for _, c := range []context.Context{ctx, workload} {
 		_, err := svc.TransparencyLogAppend(c, externalEntry())
@@ -208,7 +208,13 @@ func TestAppend_ManifestAndRegistryKindsNeedTheirPermission(t *testing.T) {
 			require.ErrorIs(t, err, errGrantMissing)
 			require.Empty(t, v.callers)
 
-			svc, _, ctx = tlogService(t, action)
+			// The kind's permission alone does not reach the log either.
+			svc, v, ctx = tlogService(t, action)
+			_, err = svc.TransparencyLogAppend(ctx, req)
+			require.ErrorIs(t, err, errGrantMissing)
+			require.Empty(t, v.callers)
+
+			svc, _, ctx = tlogService(t, auth.ActionGet, action)
 			_, err = svc.TransparencyLogAppend(ctx, req)
 			require.NoError(t, err)
 		})
@@ -216,7 +222,7 @@ func TestAppend_ManifestAndRegistryKindsNeedTheirPermission(t *testing.T) {
 }
 
 func TestAppend_AnswersLogAndIndex(t *testing.T) {
-	svc, v, ctx := tlogService(t, auth.ActionAppendExternal, auth.ActionAppendManifestHead)
+	svc, v, ctx := tlogService(t, auth.ActionGet, auth.ActionAppendExternal, auth.ActionAppendManifestHead)
 	for want := uint64(0); want < 3; want++ {
 		got, err := svc.TransparencyLogAppend(ctx, externalEntry())
 		require.NoError(t, err)
@@ -236,7 +242,7 @@ func TestAppend_AnswersLogAndIndex(t *testing.T) {
 }
 
 func TestAppend_EmbedderUnderATenantsDelegation(t *testing.T) {
-	svc, v, _ := tlogService(t, auth.ActionAppendExternal)
+	svc, v, _ := tlogService(t, auth.ActionGet, auth.ActionAppendExternal)
 	id := qrdbsdk.NewServicePrincipal("quicbaas", "tenant-b", []string{"transparency_log:append_external", "vlog:append"})
 	id.Metadata[delegationSerialKey] = "1f"
 	req := externalEntry()
