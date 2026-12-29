@@ -121,8 +121,34 @@ func (ro *RenewalOrchestrator) Running() bool {
 	return ro.running.Load()
 }
 
+// renew orders a certificate for the spec name.
+func (ro *RenewalOrchestrator) renew(ctx context.Context, name string) RenewalResult {
+	_, err := ro.certificates.Renew(ctx, name)
+	return RenewalResult{Name: name, Renewed: err == nil, Error: err}
+}
+
+// finishDeployment brings a certificate that was issued and never deployed to
+// the paths of its spec. While this process holds the key it deploys again and
+// orders nothing. A key that ended with another process cannot be deployed any
+// more, so a replacement is ordered.
+func (ro *RenewalOrchestrator) finishDeployment(ctx context.Context, name string, info *ManagedCertInfo) RenewalResult {
+	if len(info.KeyPEM) == 0 {
+		ro.logger.WarnContext(ctx, "certificate was not deployed and its key is gone, ordering a replacement",
+			slog.String("name", name),
+		)
+		return ro.renew(ctx, name)
+	}
+	ro.logger.InfoContext(ctx, "certificate was not deployed, deploying it again",
+		slog.String("name", name),
+	)
+	return RenewalResult{Name: name, Error: ro.certificates.Deploy(ctx, name)}
+}
+
 // CheckAndRenew performs a single renewal check across all auto-renewable
-// certificates. This is useful for testing or manual triggering.
+// certificates. This is useful for testing or manual triggering. A certificate
+// with a deploy section and no recorded deployment is deployed again, or
+// replaced when its key is gone. A deployment alone is a result with neither
+// Renewed nor, when it succeeds, Error set.
 func (ro *RenewalOrchestrator) CheckAndRenew(ctx context.Context) []RenewalResult {
 	var results []RenewalResult
 
@@ -148,12 +174,7 @@ func (ro *RenewalOrchestrator) CheckAndRenew(ctx context.Context) []RenewalResul
 			ro.logger.InfoContext(ctx, "certificate not yet issued, renewing",
 				slog.String("name", name),
 			)
-			_, renewErr := ro.certificates.Renew(ctx, name)
-			results = append(results, RenewalResult{
-				Name:    name,
-				Renewed: renewErr == nil,
-				Error:   renewErr,
-			})
+			results = append(results, ro.renew(ctx, name))
 			continue
 		}
 
@@ -164,12 +185,13 @@ func (ro *RenewalOrchestrator) CheckAndRenew(ctx context.Context) []RenewalResul
 				slog.Time("expires_at", info.ExpiresAt),
 				slog.Int("days_before", spec.Renewal.DaysBefore),
 			)
-			_, renewErr := ro.certificates.Renew(ctx, name)
-			results = append(results, RenewalResult{
-				Name:    name,
-				Renewed: renewErr == nil,
-				Error:   renewErr,
-			})
+			results = append(results, ro.renew(ctx, name))
+			continue
+		}
+
+		if spec.Deploy != nil && info.DeployedAt == nil {
+			// The files still hold the certificate before this one, if any.
+			results = append(results, ro.finishDeployment(ctx, name, info))
 			continue
 		}
 
