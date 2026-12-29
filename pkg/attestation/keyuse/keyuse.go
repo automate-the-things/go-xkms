@@ -27,6 +27,7 @@ import (
 	"crypto"
 	"crypto/x509"
 	"fmt"
+	"reflect"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
@@ -96,12 +97,22 @@ type Verifier struct {
 	roots truststore.PurposeLister
 }
 
-// NewVerifier returns a Verifier that reads its roots from roots.
+// NewVerifier returns a Verifier that reads its roots from roots. A nil
+// store, also a nil pointer to one, is refused with ErrNoTrustRoots.
 func NewVerifier(roots truststore.PurposeLister) (*Verifier, error) {
-	if roots == nil {
+	if isNilStore(roots) {
 		return nil, ErrNoTrustRoots
 	}
 	return &Verifier{roots: roots}, nil
+}
+
+// isNilStore reports whether roots is nil or holds a nil pointer.
+func isNilStore(roots truststore.PurposeLister) bool {
+	if roots == nil {
+		return true
+	}
+	value := reflect.ValueOf(roots)
+	return value.Kind() == reflect.Pointer && value.IsNil()
 }
 
 // Verify verifies ev for the key enrolled. A nil error means that a trusted
