@@ -29,7 +29,7 @@ The newOrder profile `publisher` (draft-aaron-acme-profiles) is defined but not 
   - `SignOptions.BoundKey` names a key of the CA's keystore, in the tenant `SignOptions.TenantID`. Another tenant's key is refused as a missing one is (`ErrBoundKeyNotFound`).
   - The backend's own key listing must record the key for that tenant; the tenant the caller gives proves nothing. `awskms` records an owner for every key, and `tpm2` does when tenant scopes are configured. `gcpkms`, `azurekv`, `pkcs11` and `tpm2` without tenant scopes keep no owner: their keys belong to the `system` tenant, and a request for any other tenant is refused (`ErrBoundKeyNotFound`).
   - A KMS store (`types.IsKMSStore`: `tpm2`, `pkcs11`, `awskms`, `gcpkms`, `azurekv`) holds the key. The backend that signs with the key states this; the store type the caller gives proves nothing. Without a bound key or that statement the request is refused (`ErrPublisherKeyResidency`).
-  - The key is the CSR's (`ErrBoundKeyMismatch` otherwise).
+  - The key is the CSR's (`ErrBoundKeyMismatch` otherwise). The CA opens the key at its backend and compares it again right before it issues, with the key's issuance lock held throughout, so a key replaced in between is refused.
   - The certificate is not stored under its common name, so it never replaces a server's, another publisher's or the CA's own certificate of that DNS name. It is recorded by its serial number, with its tenant and key, and revoked by that number.
 - **Tenant intermediates**: when a KMS service holds a single tenant-intermediate slot, issuance under a tenant intermediate is refused unless the slot holds exactly the selected intermediate's certificate. A serial number alone, or a selection with no certificate, is refused.
 
