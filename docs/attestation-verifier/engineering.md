@@ -317,7 +317,7 @@ Tests:
 `HostEvidence.AKIntermediates` and `ContainerEvidence.AKIntermediates`
 (`pkg/attestation/appraisal/host.go:41`, `container.go:50`) carry the CA
 certificates between the AK certificate and the endorsed `ak-root`, issuer
-first, without the leaf. `akChainPEM` (`host.go:257`) forwards the leaf, then
+first, without the leaf. `akChainPEM` (`host.go:262`) forwards the leaf, then
 each intermediate, into `AppraiseQuoteRequest.AKCertificatePEM`, so an AK
 issued by an intermediate chains to a root-only endorsement. A nil entry is
 `ErrInvalidAKIntermediate` / `*AKIntermediateError` (`errors.go:91`, `:140`),
@@ -453,7 +453,7 @@ The detail behind the `attestation-verifier` row of [SPEC.md](../SPEC.md).
 
 - `VerifyAndroidDeviceKey` verifies a hardware-held Android device key: it must anchor in the trusted roots, be generated in at least a TEE with SIGN purpose, sit on a locked device with verified boot, and be held by an allow-listed application.
 - Reference-value replay applies TCG extend arithmetic in any bank (sha256, sha384): it replays an event log up to a replaced component event and extends the component digest from a signed CoRIM.
-- The appraisal library and its tenant-scoped DAO store are `pkg/attestation/appraisal` (`verifier.go:661`, `store.go:87`), served by the `XKMSService` verbs in `pkg/xkms/servicer_attestation.go` under the `attestation_endorsements`, `attestation_reference_values` and `attestation_verifier` permissions, and re-exported by `sdk/go/attestation_appraisal.go`; the 8 verbs are served over REST (the `/attestation/endorsements`, `/attestation/reference-values` and `/attestation/appraise` routes in `pkg/api/rest/routes.go`), the embedded transport, MCP (the `attestation.endorsement.*`, `attestation.reference_values.*` and `attestation.appraise` tools in `pkg/api/mcp/server.go`), QUIC, gRPC (`AppraiseAttestationQuote` and the store methods in `pkg/api/grpc/service_attestation_appraisal.go`) and the Unix socket, and the USB transport returns `ErrNotSupported` (`pkg/api/transport/usb/transport_attestation_appraisal.go`).
+- The appraisal library and its tenant-scoped DAO store are `pkg/attestation/appraisal` (`verifier.go:708`, `store.go:87`), served by the `XKMSService` verbs in `pkg/xkms/servicer_attestation.go` under the `attestation_endorsements`, `attestation_reference_values` and `attestation_verifier` permissions, and re-exported by `sdk/go/attestation_appraisal.go`; the 8 verbs are served over REST (the `/attestation/endorsements`, `/attestation/reference-values` and `/attestation/appraise` routes in `pkg/api/rest/routes.go`), the embedded transport, MCP (the `attestation.endorsement.*`, `attestation.reference_values.*` and `attestation.appraise` tools in `pkg/api/mcp/server.go`), QUIC, gRPC (`AppraiseAttestationQuote` and the store methods in `pkg/api/grpc/service_attestation_appraisal.go`) and the Unix socket, and the USB transport returns `ErrNotSupported` (`pkg/api/transport/usb/transport_attestation_appraisal.go`).
 - `transport.Client` embeds `AttestationAppraisalService` (`pkg/api/transport/client.go`, aliased in `sdk/go/transport/client.go`), and xkmsctl carries the endorsement, reference-values and appraise verbs (`cmd/xkmsctl/attestation_endorsement.go`, `attestation_reference_values.go`, `attestationAppraiseCmd` in `attestation_appraise.go`); `NewAttestationVerifier` stays in-process (`sdk/go/attestation_verifier.go:60`), which xkey calls today (`go-xkey/cmd/xkey/cmd/device_attest.go:261`, `tpm_ek.go:402`).
 
 ## boot-evidence
@@ -472,4 +472,4 @@ The detail behind the `ima-evidence` row of [SPEC.md](../SPEC.md).
 - The result is a claim set of the os layer in the claim registry. The claims include the IMA policy digest, the list's count and aggregate, violations, and the loaded kernel modules with their digests and signers.
 - Acceptance: a recorded list and quote replay and yield os claims.
 
-Built so far (`pkg/attestation/evidence/ima.go`, `pkg/attestation/appraisal/ima.go`): the parser reads `ima-ng` and `ima-sig` and reports any other template as unsupported. Still to build: the `ima-modsig` and `ima-buf` templates, the policy-digest claim and the kernel-module claims.
+Built so far (`pkg/attestation/evidence/ima.go`, `pkg/attestation/appraisal/ima.go`): the parser reads the four templates and reports any other as unsupported; an `ima-modsig` file is compared by its own digest, and a measured buffer by its recorded name. Which of the two an entry measures is read from its quoted data (`IMAEntry.Kind`), not from its template name. Still to build: the policy-digest claim, the aggregate and the kernel-module claims.

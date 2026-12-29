@@ -185,6 +185,162 @@ func TestRegistryClient_CanceledContext(t *testing.T) {
 	assert.Nil(t, subject)
 }
 
+// attemptRegistry is a TLS registry whose handler is given the number of
+// each request, from 1, and which counts them.
+type attemptRegistry struct {
+	client    RegistryClient
+	reference *Reference
+	attempts  atomic.Int32
+}
+
+func newAttemptRegistry(t *testing.T, timeout time.Duration, serve func(w http.ResponseWriter, req *http.Request, attempt int32)) *attemptRegistry {
+	t.Helper()
+	r := &attemptRegistry{}
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		serve(w, req, r.attempts.Add(1))
+	}))
+	t.Cleanup(server.Close)
+
+	roots := x509.NewCertPool()
+	roots.AddCert(server.Certificate())
+	client, err := NewRegistryClient(&RegistryOptions{RootCAs: roots, Timeout: timeout, MaxRetries: 2, RetryDelay: time.Millisecond})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, client.Close()) })
+	r.client = client
+	r.reference = &Reference{Registry: strings.TrimPrefix(server.URL, "https://"), Repository: "team/app", Tag: "v1"}
+	return r
+}
+
+// awaitClientGone returns no answer to req: it waits until the client has
+// given up and breaks the connection off. A handler that returned instead
+// would send an empty 200, which can still reach the client while it closes
+// the connection.
+func awaitClientGone(req *http.Request) {
+	<-req.Context().Done()
+	panic(http.ErrAbortHandler)
+}
+
+// serveTestManifest answers 200 with a manifest.
+func serveTestManifest(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", MediaTypeOCIManifest)
+	w.WriteHeader(http.StatusOK)
+	// A client that has gone away fails the test through its own error.
+	_, _ = io.WriteString(w, `{"schemaVersion":2}`)
+}
+
+// breakBody answers 200 with a body shorter than its Content-Length, so the
+// connection closes in the middle of it.
+func breakBody(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", MediaTypeOCIManifest)
+	w.Header().Set("Content-Length", "1000")
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.WriteString(w, `{"schemaVersion"`)
+}
+
+// TestRegistry_RetriesClientTimeout checks that a request the client's own
+// timeout ends, while the caller's context still runs, is sent again.
+func TestRegistry_RetriesClientTimeout(t *testing.T) {
+	registry := newAttemptRegistry(t, 2*time.Second, func(w http.ResponseWriter, req *http.Request, attempt int32) {
+		if attempt == 1 {
+			awaitClientGone(req)
+		}
+		serveTestManifest(w)
+	})
+
+	subject, err := registry.client.Resolve(t.Context(), registry.reference)
+	require.NoError(t, err)
+	assert.Equal(t, MediaTypeOCIManifest, subject.MediaType)
+	assert.Equal(t, int32(2), registry.attempts.Load())
+}
+
+// TestRegistry_RetriesBrokenBody checks that an answer whose body breaks off
+// is a transport error: it is retried, and is ErrRegistryUnavailable once the
+// retries run out.
+func TestRegistry_RetriesBrokenBody(t *testing.T) {
+	t.Run("second answer whole", func(t *testing.T) {
+		registry := newAttemptRegistry(t, 0, func(w http.ResponseWriter, _ *http.Request, attempt int32) {
+			if attempt == 1 {
+				breakBody(w)
+				return
+			}
+			serveTestManifest(w)
+		})
+		subject, err := registry.client.Resolve(t.Context(), registry.reference)
+		require.NoError(t, err)
+		assert.Equal(t, MediaTypeOCIManifest, subject.MediaType)
+		assert.Equal(t, int32(2), registry.attempts.Load())
+	})
+	t.Run("every answer broken", func(t *testing.T) {
+		registry := newAttemptRegistry(t, 0, func(w http.ResponseWriter, _ *http.Request, _ int32) { breakBody(w) })
+		subject, err := registry.client.Resolve(t.Context(), registry.reference)
+		require.ErrorIs(t, err, ErrRegistryUnavailable)
+		require.ErrorIs(t, err, ErrResponseRead, "the cause is kept")
+		assert.Nil(t, subject)
+		assert.Equal(t, int32(3), registry.attempts.Load())
+	})
+}
+
+// TestRegistry_TooLargeBodyNotRetried checks that a body over the size limit
+// is refused at once: another request would answer the same.
+func TestRegistry_TooLargeBodyNotRetried(t *testing.T) {
+	registry := newAttemptRegistry(t, 0, func(w http.ResponseWriter, _ *http.Request, _ int32) {
+		w.WriteHeader(http.StatusOK)
+		// The client stops reading at its limit.
+		_, _ = w.Write(bytes.Repeat([]byte(" "), maxManifestSize+1))
+	})
+	subject, err := registry.client.Resolve(t.Context(), registry.reference)
+	require.ErrorIs(t, err, ErrResponseTooLarge)
+	require.NotErrorIs(t, err, ErrRegistryUnavailable)
+	assert.Nil(t, subject)
+	assert.Equal(t, int32(1), registry.attempts.Load())
+}
+
+// TestRegistry_CallerContextEndStopsRetries checks that no further request is
+// made once the caller's own context is done, whether it is canceled or runs
+// out, and whether the answer or its body is what it interrupts.
+func TestRegistry_CallerContextEndStopsRetries(t *testing.T) {
+	t.Run("canceled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		registry := newAttemptRegistry(t, 0, func(_ http.ResponseWriter, req *http.Request, _ int32) {
+			cancel()
+			awaitClientGone(req)
+		})
+		subject, err := registry.client.Resolve(ctx, registry.reference)
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Nil(t, subject)
+		assert.Equal(t, int32(1), registry.attempts.Load())
+	})
+	t.Run("deadline", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		registry := newAttemptRegistry(t, 0, func(_ http.ResponseWriter, req *http.Request, _ int32) {
+			awaitClientGone(req)
+		})
+		subject, err := registry.client.Resolve(ctx, registry.reference)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.Nil(t, subject)
+		assert.Equal(t, int32(1), registry.attempts.Load())
+	})
+	t.Run("canceled in the body", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		registry := newAttemptRegistry(t, 0, func(w http.ResponseWriter, req *http.Request, _ int32) {
+			w.Header().Set("Content-Length", "1000")
+			w.WriteHeader(http.StatusOK)
+			if err := http.NewResponseController(w).Flush(); err != nil {
+				t.Errorf("flush: %v", err)
+			}
+			cancel()
+			<-req.Context().Done()
+		})
+		subject, err := registry.client.Resolve(ctx, registry.reference)
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Nil(t, subject)
+		assert.Equal(t, int32(1), registry.attempts.Load())
+	})
+}
+
 func TestRegistryClient_BearerToken(t *testing.T) {
 	registry := newTestRegistry(t, registryConfig{token: "secret"})
 	ref, _ := registry.seedImage(t, "team/app", "v1")
@@ -415,6 +571,238 @@ func TestRegistryClient_PushAttestationRefused(t *testing.T) {
 	result, err := registry.client(t, nil).PushAttestation(context.Background(), reference, subject, testAttestation("{}"))
 	require.ErrorIs(t, err, ErrRegistryRequest)
 	assert.Nil(t, result)
+}
+
+// TestPushAttestation_BadTagPublishesNothing checks that an existing ".att"
+// tag the attestation cannot be added to stops the push before any manifest
+// is written, so neither the failed push nor a repeat of it leaves a referrer
+// behind.
+func TestPushAttestation_BadTagPublishesNothing(t *testing.T) {
+	registry := newTestRegistry(t, registryConfig{referrers: true})
+	client := registry.client(t, nil)
+	ref, _ := registry.seedImage(t, "team/app", "v1")
+	reference, subject := pinned(t, client, ref)
+	tag, err := reference.AttestationTag()
+	require.NoError(t, err)
+	bad := []byte(`{"schemaVersion":1}`)
+	registry.storeRaw("team/app", tag, MediaTypeOCIManifest, bad)
+	registry.mu.Lock()
+	manifests := len(registry.manifests)
+	registry.mu.Unlock()
+
+	for _, envelope := range []string{`{"n":1}`, `{"n":2}`} {
+		result, err := client.PushAttestation(t.Context(), reference, subject, testAttestation(envelope))
+		require.ErrorIs(t, err, ErrInvalidManifest)
+		assert.Nil(t, result)
+	}
+
+	assert.Equal(t, bad, registry.mustManifest("team/app", tag).body, "the tag is left as it was")
+	registry.mu.Lock()
+	defer registry.mu.Unlock()
+	assert.Len(t, registry.manifests, manifests, "no manifest is put")
+	assert.Empty(t, registry.referring, "no referrer is published")
+}
+
+// tagWriteRegistry is a registry holding one image whose writes of the
+// image's ".att" tag a test answers itself. Every other request is served by
+// store.
+type tagWriteRegistry struct {
+	store     *testRegistry
+	client    RegistryClient
+	reference *Reference
+	subject   *Descriptor
+	tag       string
+
+	// tagWrites and referrerWrites count the requests that put the tag and
+	// a manifest under its digest.
+	tagWrites, referrerWrites atomic.Int32
+}
+
+// newTagWriteRegistry returns a tagWriteRegistry that gives write the number
+// of each write of the tag, from 1.
+func newTagWriteRegistry(t *testing.T, config registryConfig, write func(r *tagWriteRegistry, w http.ResponseWriter, req *http.Request, n int32)) *tagWriteRegistry {
+	t.Helper()
+	r := &tagWriteRegistry{store: newTestRegistry(t, config)}
+	_, digest := r.store.seedImage(t, "team/app", "v1")
+	tag, err := (&Reference{Registry: "registry.example", Repository: "team/app", Digest: digest}).AttestationTag()
+	require.NoError(t, err)
+	r.tag = tag
+
+	registry := newAttemptRegistry(t, 0, func(w http.ResponseWriter, req *http.Request, _ int32) {
+		reference, isManifest := strings.CutPrefix(req.URL.Path, "/v2/team/app/manifests/")
+		if req.Method == http.MethodPut && isManifest {
+			if reference == tag {
+				write(r, w, req, r.tagWrites.Add(1))
+				return
+			}
+			r.referrerWrites.Add(1)
+		}
+		if config.token != "" {
+			// Only the write of the tag is challenged.
+			req.Header.Set("Authorization", "Bearer "+config.token)
+		}
+		r.store.ServeHTTP(w, req)
+	})
+	r.client = registry.client
+	r.reference, r.subject = pinned(t, r.client, registry.reference.Registry+"/team/app:v1")
+	return r
+}
+
+// push pushes the attestation with envelope.
+func (r *tagWriteRegistry) push(ctx context.Context, envelope string) (*PushResult, error) {
+	return r.client.PushAttestation(ctx, r.reference, r.subject, testAttestation(envelope))
+}
+
+// signElsewhere adds another signer's attestation with envelope to the tag.
+// It is called from the registry's handler, so it does not stop the test.
+func (r *tagWriteRegistry) signElsewhere(t *testing.T, envelope string) {
+	t.Helper()
+	var existing Manifest
+	if stored, ok := r.store.manifest("team/app", r.tag); ok {
+		assert.NoError(t, json.Unmarshal(stored.body, &existing))
+	}
+	layer, err := testAttestation(envelope).layer()
+	assert.NoError(t, err)
+	manifest, _, err := appendAttestationLayer(&existing, layer)
+	assert.NoError(t, err)
+	body, err := json.Marshal(manifest)
+	assert.NoError(t, err)
+	_, _, err = r.store.putManifest("team/app", r.tag, MediaTypeOCIManifest, body)
+	assert.NoError(t, err)
+}
+
+// requireTagHolds checks that the tag holds the layers of envelopes, in that
+// order and no others.
+func (r *tagWriteRegistry) requireTagHolds(t *testing.T, envelopes ...string) {
+	t.Helper()
+	var manifest Manifest
+	require.NoError(t, json.Unmarshal(r.store.mustManifest("team/app", r.tag).body, &manifest))
+	want := make([]string, len(envelopes))
+	for i, envelope := range envelopes {
+		want[i] = sha256Digest([]byte(envelope))
+	}
+	got := make([]string, len(manifest.Layers))
+	for i, layer := range manifest.Layers {
+		got[i] = layer.Digest
+	}
+	require.Equal(t, want, got)
+}
+
+// TestPushAttestation_RepeatedTagWriteKeepsOtherLayers checks that a write of
+// the ".att" tag that failed is repeated on top of what the tag holds by then,
+// so the layer another signer added in between is kept.
+func TestPushAttestation_RepeatedTagWriteKeepsOtherLayers(t *testing.T) {
+	const earlier, own, other = `{"n":0}`, `{"n":1}`, `{"n":2}`
+	config := registryConfig{referrers: true}
+
+	t.Run("stored, answer broken off", func(t *testing.T) {
+		registry := newTagWriteRegistry(t, config, func(r *tagWriteRegistry, w http.ResponseWriter, req *http.Request, n int32) {
+			if n > 1 {
+				r.store.ServeHTTP(w, req)
+				return
+			}
+			answer := httptest.NewRecorder()
+			r.store.ServeHTTP(answer, req)
+			assert.Equal(t, http.StatusCreated, answer.Code)
+			r.signElsewhere(t, other)
+			breakBody(w)
+		})
+		registry.signElsewhere(t, earlier)
+
+		result, err := registry.push(t.Context(), own)
+		require.NoError(t, err)
+		assert.Equal(t, registry.tag, result.AttestationTag)
+		registry.requireTagHolds(t, earlier, own, other)
+		assert.Equal(t, int32(1), registry.tagWrites.Load(), "the tag holds the layer: nothing is written again")
+		assert.Equal(t, int32(1), registry.referrerWrites.Load())
+	})
+	t.Run("not stored, 503", func(t *testing.T) {
+		registry := newTagWriteRegistry(t, config, func(r *tagWriteRegistry, w http.ResponseWriter, req *http.Request, n int32) {
+			if n > 1 {
+				r.store.ServeHTTP(w, req)
+				return
+			}
+			r.signElsewhere(t, other)
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		})
+		registry.signElsewhere(t, earlier)
+
+		_, err := registry.push(t.Context(), own)
+		require.NoError(t, err)
+		registry.requireTagHolds(t, earlier, other, own)
+		assert.Equal(t, int32(2), registry.tagWrites.Load())
+		assert.Equal(t, int32(1), registry.referrerWrites.Load())
+	})
+}
+
+// TestPushAttestation_TagWriteFails checks how often a write of the ".att" tag
+// that never succeeds is sent, and that the referrer is written once.
+func TestPushAttestation_TagWriteFails(t *testing.T) {
+	t.Run("every answer 503", func(t *testing.T) {
+		registry := newTagWriteRegistry(t, registryConfig{referrers: true}, func(_ *tagWriteRegistry, w http.ResponseWriter, _ *http.Request, _ int32) {
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		})
+		result, err := registry.push(t.Context(), "{}")
+		require.ErrorIs(t, err, ErrRegistryUnavailable)
+		assert.Nil(t, result)
+		assert.Equal(t, int32(3), registry.tagWrites.Load(), "the client's number of attempts")
+		assert.Equal(t, int32(1), registry.referrerWrites.Load())
+	})
+	t.Run("refused", func(t *testing.T) {
+		registry := newTagWriteRegistry(t, registryConfig{referrers: true}, func(_ *tagWriteRegistry, w http.ResponseWriter, _ *http.Request, _ int32) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+		})
+		result, err := registry.push(t.Context(), "{}")
+		require.ErrorIs(t, err, ErrRegistryRequest)
+		assert.Nil(t, result)
+		assert.Equal(t, int32(1), registry.tagWrites.Load(), "a refusal is not repeated")
+	})
+	t.Run("tag does not decode by the repeat", func(t *testing.T) {
+		bad := []byte(`{"schemaVersion":1}`)
+		registry := newTagWriteRegistry(t, registryConfig{referrers: true}, func(r *tagWriteRegistry, w http.ResponseWriter, req *http.Request, n int32) {
+			if n > 1 {
+				r.store.ServeHTTP(w, req)
+				return
+			}
+			r.store.storeRaw("team/app", r.tag, MediaTypeOCIManifest, bad)
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		})
+		result, err := registry.push(t.Context(), "{}")
+		require.ErrorIs(t, err, ErrInvalidManifest)
+		assert.Nil(t, result)
+		assert.Equal(t, int32(1), registry.tagWrites.Load(), "a tag that cannot be added to is not written")
+		assert.Equal(t, bad, registry.store.mustManifest("team/app", registry.tag).body, "the tag is left as it was")
+	})
+	t.Run("caller's context canceled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		registry := newTagWriteRegistry(t, registryConfig{referrers: true}, func(_ *tagWriteRegistry, _ http.ResponseWriter, req *http.Request, _ int32) {
+			// The server sees the client go only once the body is read.
+			_, err := io.Copy(io.Discard, req.Body)
+			assert.NoError(t, err)
+			cancel()
+			awaitClientGone(req)
+		})
+		result, err := registry.push(ctx, "{}")
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Nil(t, result)
+		assert.Equal(t, int32(1), registry.tagWrites.Load())
+	})
+}
+
+// TestPushAttestation_TagWriteChallenged checks that a 401 on the write of the
+// ".att" tag, which wrote nothing, is answered with a token and one more write.
+func TestPushAttestation_TagWriteChallenged(t *testing.T) {
+	registry := newTagWriteRegistry(t, registryConfig{referrers: true, token: "issued", challenge: true}, func(r *tagWriteRegistry, w http.ResponseWriter, req *http.Request, _ int32) {
+		r.store.ServeHTTP(w, req)
+	})
+
+	_, err := registry.push(t.Context(), "{}")
+	require.NoError(t, err)
+	registry.requireTagHolds(t, "{}")
+	assert.Equal(t, int32(2), registry.tagWrites.Load(), "the challenged write and the one with the token")
+	assert.Equal(t, int32(1), registry.store.tokensIssued.Load())
+	assert.Equal(t, int32(1), registry.referrerWrites.Load())
 }
 
 func TestRegistryClient_PushAttestationInsecureUploadLocation(t *testing.T) {
@@ -770,10 +1158,17 @@ func TestRegistryClient_AttestationsTamperedBlob(t *testing.T) {
 }
 
 func TestRetryable(t *testing.T) {
-	assert.True(t, retryable(&errs.Detail{Err: ErrRegistryUnavailable, Detail: "GET 503"}))
-	assert.False(t, retryable(&errs.Joined{Lead: ErrRegistryUnavailable, Cause: context.Canceled}))
-	assert.False(t, retryable(&errs.Joined{Lead: ErrRegistryUnavailable, Cause: context.DeadlineExceeded}))
-	assert.False(t, retryable(&errs.Detail{Err: ErrRegistryRequest, Detail: "GET answered 404"}))
+	running := t.Context()
+	canceled, cancel := context.WithCancel(running)
+	cancel()
+	expired, cancel := context.WithDeadline(running, time.Now().Add(-time.Second))
+	defer cancel()
+
+	assert.True(t, retryable(running, &errs.Detail{Err: ErrRegistryUnavailable, Detail: "GET 503"}))
+	assert.True(t, retryable(running, &errs.Joined{Lead: ErrRegistryUnavailable, Cause: context.DeadlineExceeded}), "the client's own timeout")
+	assert.False(t, retryable(canceled, &errs.Joined{Lead: ErrRegistryUnavailable, Cause: context.Canceled}))
+	assert.False(t, retryable(expired, &errs.Joined{Lead: ErrRegistryUnavailable, Cause: context.DeadlineExceeded}))
+	assert.False(t, retryable(running, &errs.Detail{Err: ErrRegistryRequest, Detail: "GET answered 404"}))
 }
 
 func TestEndpoint(t *testing.T) {
