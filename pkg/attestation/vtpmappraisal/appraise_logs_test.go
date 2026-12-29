@@ -257,6 +257,61 @@ func TestAppraise_VMMeasurementLogThatDoesNotReplayRefused(t *testing.T) {
 	}
 }
 
+// The appraiser replays a measurement log to its configured launch registers
+// only. A log that also records another quoted register is refused, whatever
+// value the reference values admit for that register.
+func TestAppraise_VMMeasurementLogReplaysEveryQuotedRegister(t *testing.T) {
+	const second = launchPCR + 1
+	log := appraisal.NewMeasurementLog()
+	values := map[uint32][]byte{}
+	for _, pcr := range []int{launchPCR, second} {
+		launches, _ := launchLog(t, "app")
+		entry := launches[len(launches)-1] // after the register's anchor
+		policy := appraisal.LaunchPolicy{TrustLevel: appraisal.TrustLevelMeasured, MeasurementPCR: pcr, MeasurementBank: "sha256"}
+		entry.PCR, entry.PolicyDigest = pcr, policy.Digest()
+		entry.Measurement = appraisal.LaunchMeasurementRecord(entry.ImageDigest, entry.ConfigDigest, entry.PolicyDigest, entry.TrustLabel)
+		reset := make([]byte, sha256.Size)
+		if _, err := log.Record(entry, func() ([]byte, error) { return reset, nil }, func() error { return nil }); err != nil {
+			t.Fatalf("record launch: %v", err)
+		}
+		measured := sha256.Sum256(entry.Measurement)
+		values[uint32(pcr)] = appraisaltest.ExtendSHA256(reset, measured[:])
+	}
+	other := sha256.Sum256([]byte("another history"))
+	for name, tc := range map[string]struct {
+		configured []uint32
+		second     []byte
+		refused    bool
+	}{
+		"second register disagrees":     {[]uint32{launchPCR}, other[:], true},
+		"second register not replayed":  {[]uint32{launchPCR}, values[second], true},
+		"second register not quoted":    {[]uint32{launchPCR}, nil, false},
+		"both registers configured":     {[]uint32{launchPCR, second}, values[second], false},
+		"no launch register configured": {nil, values[second], false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorldIn(t, testTenant, appraisal.WithLaunchRegisters(tc.configured...))
+			pcrs := appraisaltest.PCRValues(0, 4, 7)
+			pcrs[launchPCR] = values[launchPCR]
+			if tc.second != nil {
+				pcrs[second] = tc.second
+			}
+			w.quoteVM(pcrs)
+			w.ev.MeasurementLog, w.ev.PCRBank = log.Entries(), "sha256"
+			if !tc.refused {
+				if _, err := w.appraise(); err != nil {
+					t.Fatalf("Appraise: %v", err)
+				}
+				return
+			}
+			w.refused(ErrVMQuoteRefused)
+			if _, err := w.appraise(); !strings.Contains(err.Error(), "register 17, which was not replayed") {
+				t.Fatalf("err = %v, want the register that was not replayed", err)
+			}
+		})
+	}
+}
+
 // A quote of the launch register alone covers no register of the boot event
 // log, so a log beside it is not replayed.
 func TestAppraise_VMEventLogOfUnquotedRegistersRefused(t *testing.T) {
