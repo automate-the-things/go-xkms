@@ -29,19 +29,27 @@ import (
 	"fmt"
 	"log"
 	"log/slog"
+	"net"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	googlegrpc "google.golang.org/grpc"
+	"google.golang.org/grpc/stats"
 
+	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport/grpc"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport/quic"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport/unix"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/storage/file"
 )
 
 // Note: mockClient and newMockClient are defined in crypto_test.go
@@ -476,6 +484,156 @@ func TestInitialize_RetryDialsItsOwnTarget(t *testing.T) {
 		assert.Equal(t, 2, client.connects)
 		assert.Zero(t, client.closes, "only its owner closes it")
 	})
+}
+
+// healthyServer answers health checks and counts the connections it got and
+// those that ended.
+type healthyServer struct {
+	pb.UnimplementedKeystoreServiceServer
+	target       string
+	begun, ended atomic.Int32
+}
+
+func (s *healthyServer) Health(context.Context, *pb.HealthRequest) (*pb.HealthResponse, error) {
+	return &pb.HealthResponse{Status: "healthy"}, nil
+}
+
+func (s *healthyServer) TagRPC(ctx context.Context, _ *stats.RPCTagInfo) context.Context { return ctx }
+func (s *healthyServer) HandleRPC(context.Context, stats.RPCStats)                       {}
+func (s *healthyServer) TagConn(ctx context.Context, _ *stats.ConnTagInfo) context.Context {
+	return ctx
+}
+
+func (s *healthyServer) HandleConn(_ context.Context, event stats.ConnStats) {
+	switch event.(type) {
+	case *stats.ConnBegin:
+		s.begun.Add(1)
+	case *stats.ConnEnd:
+		s.ended.Add(1)
+	}
+}
+
+// startHealthyServer serves on a free loopback port until the test ends.
+func startHealthyServer(t *testing.T) *healthyServer {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	healthy := &healthyServer{target: listener.Addr().String()}
+	server := googlegrpc.NewServer(googlegrpc.StatsHandler(healthy))
+	pb.RegisterKeystoreServiceServer(server, healthy)
+	served := make(chan error, 1)
+	go func() { served <- server.Serve(listener) }()
+	t.Cleanup(func() {
+		server.Stop()
+		assert.NoError(t, <-served)
+	})
+	return healthy
+}
+
+// unopenableStore returns a store path that cannot be created.
+func unopenableStore(t *testing.T) string {
+	t.Helper()
+	notDir := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(notDir, nil, 0o600))
+	return filepath.Join(notDir, "store")
+}
+
+// storeUnreadableToken puts a token record that cannot be read into backend.
+func storeUnreadableToken(t *testing.T, backend storage.Backend) {
+	t.Helper()
+	require.NoError(t, backend.Put(context.Background(), prefixToken+"0", []byte("{not json")))
+}
+
+// TestInitialize_RefusalReleasesWhatItMade: a call that is refused after its
+// connect leaves no client, store or manager to the next one, which may name
+// another target.
+func TestInitialize_RefusalReleasesWhatItMade(t *testing.T) {
+	config := func(target, storePath string) *Config {
+		cfg := DefaultConfig()
+		cfg.Target = target
+		cfg.AllowInsecureTransport = true
+		cfg.Timeout = 10 * time.Second
+		if storePath != "" {
+			cfg.StorageType, cfg.StoragePath = StorageTypeFile, storePath
+		}
+		return cfg
+	}
+
+	for name, storePath := range map[string]func(*testing.T) string{
+		"the storage does not open": unopenableStore,
+		"a token record cannot be read": func(t *testing.T) string {
+			dir := t.TempDir()
+			backend, err := file.New(dir)
+			require.NoError(t, err)
+			storeUnreadableToken(t, backend)
+			require.NoError(t, backend.Close())
+			return dir
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			captured := captureRefusals(t)
+			first, second := startHealthyServer(t), startHealthyServer(t)
+			m, err := New()
+			require.NoError(t, err)
+
+			require.Equal(t, CKR_DEVICE_ERROR, m.Initialize(config(first.target, storePath(t))))
+			require.Len(t, captured.refusals, 1)
+			assert.Nil(t, m.client)
+			assert.Nil(t, m.storage)
+			assert.Nil(t, m.objectManager)
+			assert.Empty(t, m.sessionManagers)
+			assert.EqualValues(t, 1, first.begun.Load())
+			assert.Eventually(t, func() bool { return first.ended.Load() == 1 },
+				10*time.Second, 5*time.Millisecond, "the connection is closed")
+
+			require.Equal(t, CKR_OK, m.Initialize(config(second.target, "")))
+			assert.EqualValues(t, 1, second.begun.Load(), "the retry dials its own target")
+			assert.NoError(t, m.LastInitWarning())
+			require.Equal(t, CKR_OK, m.Finalize())
+		})
+	}
+
+	t.Run("nothing listens", func(t *testing.T) {
+		captureRefusals(t)
+		m, err := New()
+		require.NoError(t, err)
+		require.Equal(t, CKR_DEVICE_ERROR, m.Initialize(config("127.0.0.1:1", "")))
+		assert.Nil(t, m.client)
+		assert.NoError(t, m.LastInitWarning(), "the transport has closed its connection itself")
+	})
+
+	t.Run("what was handed in stays", func(t *testing.T) {
+		captureRefusals(t)
+		client := &closeCountingClient{mockClient: newMockClient()}
+		m, err := New(WithClient(client))
+		require.NoError(t, err)
+		require.Equal(t, CKR_DEVICE_ERROR, m.Initialize(config("127.0.0.1:1", unopenableStore(t))))
+		assert.Same(t, client, m.client)
+
+		backend := storage.NewMemory()
+		storeUnreadableToken(t, backend)
+		require.NoError(t, WithStorage(backend)(m))
+		handedIn := m.storage
+		require.Equal(t, CKR_DEVICE_ERROR, m.Initialize(nil))
+		assert.Same(t, client, m.client)
+		assert.Same(t, handedIn, m.storage)
+		assert.Zero(t, client.closes, "only its owner closes it")
+
+		require.NoError(t, backend.Delete(context.Background(), prefixToken+"0"), "the store is still open")
+		require.Equal(t, CKR_OK, m.Initialize(nil))
+		require.Equal(t, CKR_OK, m.Finalize())
+	})
+}
+
+// closeCountingClient is a client that connects. It counts the calls of Close.
+type closeCountingClient struct {
+	*mockClient
+	closes int
+}
+
+func (c *closeCountingClient) Close() error {
+	c.closes++
+	return nil
 }
 
 // TestInitialize_RefusalHidesTargetCredentials: the refusal goes to the log, so
