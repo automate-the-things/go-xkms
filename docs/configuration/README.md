@@ -95,7 +95,7 @@ attestation:
 ```
 
 Any value but `off` requires `datastore.mode: standalone`, and an unknown value
-fails validation (`pkg/config/config.go:1914-1920`). The policy (anchors, PCR
+fails validation (`pkg/config/config.go:1920-1926`). The policy (anchors, PCR
 baseline, gated permissions, maximum evidence age) is not configuration: the
 embedder passes it with `server.WithAttestedCallerPolicy`. See
 [Attested Peer](../attested-peer/api.md#installing-the-gate).
@@ -134,7 +134,7 @@ backends:
 ### Backend-Specific Configuration
 
 `backends.awskms.mldsa_probe_keys` (`AWSKMSConfig`,
-`pkg/config/config.go:1275`) lets the AWS KMS backend use ML-DSA:
+`pkg/config/config.go:1276`) lets the AWS KMS backend use ML-DSA:
 
 ```yaml
 backends:
