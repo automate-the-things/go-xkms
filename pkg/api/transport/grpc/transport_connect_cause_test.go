@@ -63,6 +63,11 @@ func TestConnect_HealthFailureKeepsItsCause(t *testing.T) {
 	err = tr.Connect(ctx)
 	require.ErrorIs(t, err, ErrConnectionFailed)
 	assert.Equal(t, codes.Canceled, status.Code(err))
+
+	// Connect has closed the connection, so there is none left to close.
+	assert.Nil(t, tr.Conn())
+	assert.Nil(t, tr.Client())
+	assert.NoError(t, tr.Close())
 }
 
 // TestConnect_ClientFailureKeepsItsCause checks the same for an address gRPC
