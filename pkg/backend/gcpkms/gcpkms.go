@@ -1575,6 +1575,12 @@ func (b *Backend) Decrypter(ctx context.Context, attrs *types.KeyAttributes) (cr
 
 // RotateKey rotates/updates a key identified by attrs.
 // For GCP KMS, this creates a new key version and sets it as primary.
+//
+// Cloud KMS gives the new version the algorithm of the key's version template,
+// which need not be that of the current version. An asymmetric key whose
+// template names an ML-DSA parameter set Capabilities does not declare is
+// refused with backend.ErrNotSupported before a version is created: the new
+// version could not sign.
 func (b *Backend) RotateKey(ctx context.Context, attrs *types.KeyAttributes) error {
 	if attrs == nil {
 		return backend.ErrInvalidAttributes
@@ -1588,6 +1594,12 @@ func (b *Backend) RotateKey(ctx context.Context, attrs *types.KeyAttributes) err
 	}
 
 	keyName := b.cryptoKeyName(attrs.CN)
+
+	if !attrs.IsSymmetric() {
+		if err := b.checkRotationTemplate(ctx, attrs.CN); err != nil {
+			return err
+		}
+	}
 
 	// Create a new crypto key version
 	createReq := &kmspb.CreateCryptoKeyVersionRequest{
@@ -1603,6 +1615,17 @@ func (b *Backend) RotateKey(ctx context.Context, attrs *types.KeyAttributes) err
 	}
 
 	b.noteVersionAlgorithm(newVersion)
+
+	// The template can change after it was read, so the version Cloud KMS
+	// created decides. It is not selected here, but it exists: a lookup of the
+	// newest enabled version finds it, so the error names it and says what to do.
+	if set, ok := mldsaSetOf(newVersion.GetAlgorithm()); ok && !slices.Contains(b.mldsaOffered, set.name) {
+		return &errs.Detail{Err: backend.ErrNotSupported, Detail: fmt.Sprintf(
+			"rotation created %s with parameter set %s, but no key in mldsa_probe_keys has this set; the version is not selected now, "+
+				"but as the newest enabled version it is after a restart, and signing is then refused: "+
+				"disable or destroy it, or name a key of its set in mldsa_probe_keys",
+			newVersion.GetName(), set.name)}
+	}
 
 	if !attrs.IsSymmetric() {
 		// Asymmetric keys have no primary version in Cloud KMS:
@@ -1648,6 +1671,25 @@ func (b *Backend) RotateKey(ctx context.Context, attrs *types.KeyAttributes) err
 		}
 	}
 
+	return nil
+}
+
+// checkRotationTemplate reads the version template of the asymmetric key keyID
+// and refuses one that names an ML-DSA parameter set no probe key has.
+func (b *Backend) checkRotationTemplate(ctx context.Context, keyID string) error {
+	cryptoKey, err := b.client.GetCryptoKey(ctx, &kmspb.GetCryptoKeyRequest{
+		Name: b.cryptoKeyName(keyID),
+	})
+	if err != nil {
+		if status.Code(err) == codes.NotFound {
+			return &errs.Detail{Err: backend.ErrKeyNotFound, Detail: fmt.Sprintf("%s: %v", keyID, err)}
+		}
+		return &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("%s: %v", keyID, err)}
+	}
+	set, ok := mldsaSetOf(cryptoKey.GetVersionTemplate().GetAlgorithm())
+	if ok && !slices.Contains(b.mldsaOffered, set.name) {
+		return &errs.Detail{Err: backend.ErrNotSupported, Detail: fmt.Sprintf("rotation of %s to %s: no key in mldsa_probe_keys has this parameter set", keyID, set.name)}
+	}
 	return nil
 }
 
