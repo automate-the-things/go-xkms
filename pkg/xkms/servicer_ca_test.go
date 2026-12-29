@@ -797,6 +797,16 @@ func TestIsRevoked_Revoked(t *testing.T) {
 	assert.Equal(t, big.NewInt(0xabcdef01), ca.revokedAtSerial)
 }
 
+// TestIsRevoked_RevokedWithoutTime: a revocation whose record carries no time
+// is an error, neither "not revoked" nor a revocation in the year one.
+func TestIsRevoked_RevokedWithoutTime(t *testing.T) {
+	svc := setupServiceWithCA(t, &mockCA{isRevoked: true})
+
+	resp, err := svc.IsRevoked(context.Background(), &transport.IsRevokedRequest{SerialNumber: "abcdef01"})
+	require.ErrorIs(t, err, errRevocationWithoutTime)
+	assert.Nil(t, resp)
+}
+
 func TestIsRevoked_NotRevoked(t *testing.T) {
 	ca := &mockCA{isRevoked: false}
 	svc := setupServiceWithCA(t, ca)
@@ -876,7 +886,7 @@ func TestIsRevoked_CAError(t *testing.T) {
 }
 
 func TestIsRevoked_WithHexPrefix(t *testing.T) {
-	ca := &mockCA{isRevoked: true}
+	ca := &mockCA{isRevoked: true, revokedAt: time.Date(2026, time.December, 1, 10, 30, 0, 0, time.UTC)}
 	svc := setupServiceWithCA(t, ca)
 	ctx := context.Background()
 
