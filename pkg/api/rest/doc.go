@@ -19,32 +19,61 @@
 //
 // # Server Setup
 //
-// Create a REST server by providing a configuration with one or more KeyStore backends:
+// Create a REST server from an XKMS service and an authenticator. NewServer
+// refuses a configuration without an authenticator:
 //
 //	import (
 //	    "github.com/jeremyhahn/go-xkms/pkg/api/rest"
-//	    "github.com/jeremyhahn/go-xkms/pkg/xkms"
+//	    "github.com/jeremyhahn/go-xkms/pkg/auth"
 //	    "github.com/jeremyhahn/go-xkms/pkg/keyprovider/pkcs8"
 //	    "github.com/jeremyhahn/go-xkms/pkg/storage/file"
+//	    "github.com/jeremyhahn/go-xkms/pkg/xkms"
 //	)
 //
-//	// Create backend
-//	keyStorage, _ := file.NewKeyStorage("/var/lib/keys")
-//	certStorage, _ := file.NewCertStorage("/var/lib/certs")
-//	backend, _ := pkcs8.NewBackend(&pkcs8.Config{KeyStorage: keyStorage})
+//	// Open the key and certificate storage
+//	keyStorage, err := file.New("/var/lib/keys")
+//	if err != nil {
+//	    log.Fatal(err)
+//	}
+//	certStorage, err := file.New("/var/lib/certs")
+//	if err != nil {
+//	    log.Fatal(err)
+//	}
 //
-//	// Create keystore
-//	ks, _ := xkms.New(&xkms.BackendConfig{
-//	    Backend:     backend,
+//	// Create a PKCS#8 backend and the service that serves it
+//	provider, err := pkcs8.NewBackend(&pkcs8.Config{KeyStorage: keyStorage})
+//	if err != nil {
+//	    log.Fatal(err)
+//	}
+//	backend, err := xkms.New(&xkms.BackendConfig{
+//	    Backend:     provider,
 //	    CertStorage: certStorage,
 //	})
+//	if err != nil {
+//	    log.Fatal(err)
+//	}
+//	backends := map[string]xkms.Backend{"pkcs8": backend}
+//	service, err := xkms.NewService(&xkms.ServiceConfig{
+//	    Backends:       backends,
+//	    DefaultBackend: "pkcs8",
+//	    KeyUseAudit:    auditLogger, // without it every key use is refused
+//	})
+//	if err != nil {
+//	    log.Fatal(err)
+//	}
 //
 //	// Create REST server
-//	server, _ := rest.NewServer(&rest.Config{
-//	    Port:     8443,
-//	    Backends: map[string]xkms.Backend{"pkcs8": ks},
-//	    Version:  "1.0.0",
+//	server, err := rest.NewServer(&rest.Config{
+//	    Port:          8443,
+//	    Backends:      backends,
+//	    Version:       "1.0.0",
+//	    TLSConfig:     tlsConfig, // verifies client certificates
+//	    Authenticator: auth.NewMTLSAuthenticator(&auth.MTLSConfig{}),
+//	    XKMSService:   service,
 //	})
+//	if err != nil {
+//	    log.Fatal(err)
+//	}
 //
 //	// Start server
 //	go server.Start()
@@ -166,11 +195,13 @@
 //
 // # Security Considerations
 //
-// The REST API currently does not include authentication or TLS encryption.
-// For production use, consider:
-//   - Running behind a reverse proxy with TLS termination
-//   - Implementing authentication middleware (JWT, OAuth, etc.)
-//   - Using API keys or mTLS for client authentication
-//   - Rate limiting to prevent abuse
-//   - Input validation and sanitization
+// NewServer returns ErrAuthenticatorRequired without Config.Authenticator.
+// Package auth provides mutual TLS and JWT authenticators.
+//
+// The other protections are set in Config:
+//   - TLSConfig serves HTTPS; without it the server speaks plain HTTP and
+//     belongs behind a proxy that terminates TLS
+//   - EnableRBAC with RBACAuthorizer checks the caller's roles on each route
+//   - RateLimiter and AuthRateLimiter limit the request rate
+//   - CORS allows cross-origin requests; without it they get no CORS headers
 package rest

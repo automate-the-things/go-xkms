@@ -17,12 +17,14 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -39,6 +41,15 @@ const (
 	ProtocolQUIC     ProtocolType = "quic"
 	ProtocolMCP      ProtocolType = "mcp"
 	ProtocolEmbedded ProtocolType = "embedded"
+)
+
+const (
+	// defaultCommandTimeout is the deadline of one CLI command when the
+	// runner sets none. It leaves room for an RSA key on a slow runner.
+	defaultCommandTimeout = 2 * time.Minute
+	// commandWaitDelay bounds the wait for the output pipes once the command
+	// has exited or was ended: a child it left behind can hold them open.
+	commandWaitDelay = 5 * time.Second
 )
 
 // AllProtocols returns the protocols of the per-protocol command tests.
@@ -77,9 +88,11 @@ type TestRunner struct {
 	MCPAddr        string
 	KeyDir         string
 	Backend        string
-	Timeout        time.Duration
-	Verbose        bool
-	TLSCACert      string
+	// Timeout is the deadline of each CLI command; zero or less means
+	// defaultCommandTimeout, never no deadline.
+	Timeout   time.Duration
+	Verbose   bool
+	TLSCACert string
 	// ClientCert, ClientKey and Token identify the caller on every remote
 	// transport: the server refuses anonymous (adaptive) auth. The API stack
 	// supplies the first-boot admin credential through KEYSTORE_TLS_CERT/KEY.
@@ -102,7 +115,7 @@ func NewTestRunner() *TestRunner {
 		MCPAddr:        getEnv("KEYSTORE_MCP_ADDR", "localhost:9444"),
 		KeyDir:         "",
 		Backend:        "software",
-		Timeout:        30 * time.Second,
+		Timeout:        defaultCommandTimeout,
 		Verbose:        getEnv("VERBOSE", "") != "",
 		TLSCACert:      getEnv("KEYSTORE_TLS_CA", "/etc/xkms/certs/ca.crt"),
 		ClientCert:     getEnv("KEYSTORE_TLS_CERT", ""),
@@ -123,7 +136,7 @@ func (r *TestRunner) WithBackend(backend string) *TestRunner {
 	return r
 }
 
-// WithTimeout sets a custom timeout
+// WithTimeout sets the deadline of each CLI command
 func (r *TestRunner) WithTimeout(timeout time.Duration) *TestRunner {
 	r.Timeout = timeout
 	return r
@@ -171,8 +184,11 @@ func (r *TestRunner) IsCLIAvailable(t *testing.T) bool {
 		return false
 	}
 
-	cmd := exec.Command(r.CLIBinPath, "version")
-	return cmd.Run() == nil
+	_, _, err := r.runBinary("version")
+	if err != nil {
+		t.Logf("CLI version check: %v", err)
+	}
+	return err == nil
 }
 
 // RequireCLI checks if CLI is available and skips the test if not.
@@ -185,25 +201,67 @@ func (r *TestRunner) RequireCLI(t *testing.T) {
 	}
 }
 
-// RunCommand executes a CLI command and returns stdout, stderr, and error
+// RunCommand executes a CLI command and returns stdout, stderr, and error.
+// A command that runs past r.Timeout is ended; the error then names the
+// command, with its credentials masked, and the limit, and wraps
+// context.DeadlineExceeded. A command that exits non-zero returns its
+// *exec.ExitError unchanged.
 func (r *TestRunner) RunCommand(t testing.TB, args ...string) (string, string, error) {
 	t.Helper()
 
-	cmd := exec.Command(r.CLIBinPath, args...)
+	stdout, stderr, err := r.runBinary(args...)
+
+	if r.Verbose {
+		t.Logf("Command: %s %s", r.CLIBinPath, strings.Join(redactArgs(args), " "))
+		t.Logf("Stdout: %s", redactOutput(stdout))
+		t.Logf("Stderr: %s", redactOutput(stderr))
+	}
+
+	return stdout, stderr, err
+}
+
+// runBinary runs the CLI binary under the runner's deadline and returns what
+// it printed, also when it was ended.
+func (r *TestRunner) runBinary(args ...string) (string, string, error) {
+	limit := r.Timeout
+	if limit <= 0 {
+		limit = defaultCommandTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, r.CLIBinPath, args...)
+	cmd.WaitDelay = commandWaitDelay
 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
 	err := cmd.Run()
+	return stdout.String(), stderr.String(), r.commandError(ctx, limit, args, err)
+}
 
-	if r.Verbose {
-		t.Logf("Command: %s %s", r.CLIBinPath, strings.Join(redactArgs(args), " "))
-		t.Logf("Stdout: %s", redactOutput(stdout.String()))
-		t.Logf("Stderr: %s", redactOutput(stderr.String()))
+// commandError names the command in the error of one that was ended at its
+// deadline or whose output pipes stayed open after it exited. Every other
+// error is returned as it is, the exit status of a failed command included.
+func (r *TestRunner) commandError(ctx context.Context, limit time.Duration, args []string, err error) error {
+	if err == nil {
+		return nil
 	}
-
-	return stdout.String(), stderr.String(), err
+	// A command that exited by itself has an exit code; one ended by a
+	// signal has -1.
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && exitErr.ExitCode() >= 0 {
+		return err
+	}
+	line := strings.Join(redactArgs(append([]string{r.CLIBinPath}, args...)), " ")
+	switch {
+	case errors.Is(err, exec.ErrWaitDelay):
+		return fmt.Errorf("command %q exited, but its output was still held open %s later: %w", line, commandWaitDelay, err)
+	case ctx.Err() != nil:
+		return fmt.Errorf("command %q did not finish within its limit of %s and was ended: %w", line, limit, ctx.Err())
+	}
+	return err
 }
 
 // secretFlags are the CLI flags whose values are credentials; verbose logs
@@ -489,6 +547,9 @@ func (r *TestRunner) RunAllCommandsForProtocol(t *testing.T, protocol ProtocolTy
 	if err := SeedTLSCertificates(workDir); err != nil {
 		t.Fatalf("seed TLS certificates: %v", err)
 	}
+	if err := seedTLSPeerCSR(workDir); err != nil {
+		t.Fatalf("seed tls-peer request: %v", err)
+	}
 	if err := SeedAdminCertificate(workDir); err != nil {
 		t.Fatalf("seed admin certificate: %v", err)
 	}
@@ -535,11 +596,13 @@ func (r *TestRunner) RunAllCommandsForProtocol(t *testing.T, protocol ProtocolTy
 			overrides["Signature"] = capturedSignature
 		}
 
-		// Skip server-required commands if testing version, etc.
+		// A command that needs no server (version, fido2 list-devices, ...)
+		// runs in the parent test, not a subtest.
 		if !cmd.RequiresServer {
-			result := r.RunCommandTest(t, protocol, cmd, overrides)
-			results = append(results, result)
-			passed[cmd.Name] = result.Passed
+			if result := r.runNoServerCommand(t, protocol, cmd, overrides); result != nil {
+				results = append(results, result)
+				passed[cmd.Name] = result.Passed
+			}
 			continue
 		}
 
@@ -584,15 +647,39 @@ func (r *TestRunner) RunAllCommandsForProtocol(t *testing.T, protocol ProtocolTy
 				}
 			}
 
-			if !result.Passed {
-				t.Logf("Command %s failed: %s", cmd.Name, result.Message)
-				t.Logf("Stdout: %s", redactOutput(result.Stdout))
-				t.Logf("Stderr: %s", redactOutput(result.Stderr))
-			}
+			logFailedCommand(t, result)
 		})
 	}
 
 	return results
+}
+
+// runNoServerCommand runs a command that needs no server. A failure whose
+// output names something this host lacks (unsupportedOnBackend) is logged as
+// a named skip and returns nil: the cell has no result. Any other failure
+// keeps its result and logs its message and output.
+func (r *TestRunner) runNoServerCommand(t *testing.T, protocol ProtocolType, cmd CommandDefinition, overrides map[string]string) *TestResult {
+	t.Helper()
+
+	result := r.RunCommandTest(t, protocol, cmd, overrides)
+	if reason, skip := unsupportedOnBackend(cmd, result); skip {
+		t.Logf("Skipping (%s, %s) %s: %s", cmd.Category, protocol, cmd.Name, reason)
+		return nil
+	}
+	logFailedCommand(t, result)
+	return result
+}
+
+// logFailedCommand logs the message and redacted output of a failed command.
+func logFailedCommand(t *testing.T, result *TestResult) {
+	t.Helper()
+
+	if result.Passed {
+		return
+	}
+	t.Logf("Command %s failed: %s", result.Command.Name, result.Message)
+	t.Logf("Stdout: %s", redactOutput(result.Stdout))
+	t.Logf("Stderr: %s", redactOutput(result.Stderr))
 }
 
 // commandOverrides builds the per-cell argument overrides for cmd: unique
@@ -706,12 +793,23 @@ func (r *TestRunner) runPrepare(cmd CommandDefinition, captured map[string]strin
 // Helper functions
 
 func getProjectRoot() string {
-	_, filename, _, ok := runtime.Caller(0)
-	if !ok {
+	// Walk up from the working directory (go test runs in the package
+	// directory) to the module root. runtime.Caller is not used: under
+	// -trimpath (#2309) it yields the module path, not a disk path.
+	dir, err := os.Getwd()
+	if err != nil {
 		return ""
 	}
-	// This file is in test/integration/api/commands/, so go up 4 levels
-	return filepath.Join(filepath.Dir(filename), "..", "..", "..", "..")
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return ""
+		}
+		dir = parent
+	}
 }
 
 func getEnv(key, defaultValue string) string {
@@ -767,9 +865,13 @@ func uniqueKeyIDs(runID int64) map[string]string {
 // perTransportNames maps each literal create-chain identifier (tenant,
 // user, OIDC credential, backend credential) to a name unique to the
 // protocol and run, so the chains of two transports never collide on the
-// shared server. The email keeps its domain.
+// shared server. The email keeps its domain. The client-certificate thumbprint,
+// which belongs to one user of a tenant, becomes a SHA-256 digest of the
+// protocol and run.
 func perTransportNames(protocol ProtocolType, runID int64) map[string]string {
+	thumbprint := sha256.Sum256(fmt.Appendf(nil, "it-cert-%s-%d", protocol, runID))
 	names := map[string]string{
+		baseCertThumbprint:    base64.RawURLEncoding.EncodeToString(thumbprint[:]),
 		"it-user@example.com": fmt.Sprintf("it-user-%s-%d@example.com", protocol, runID),
 	}
 	for _, base := range []string{"it-tenant", "it-user", "it-oidc", "it-credential", "it-admin", "it-tenant-admin"} {

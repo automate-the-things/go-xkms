@@ -1,6 +1,6 @@
 # Attestation Evidence — API
 
-> **Status: NORMATIVE** · Feature: `attestation-evidence` · Repo: `go-xkms` · Last verified: 2026-10-01
+> **Status: NORMATIVE** · Feature: `attestation-evidence` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## No transport surface, deliberately
 
@@ -12,8 +12,8 @@ add an attack surface and nothing else. They are exposed as a Go API only:
 import "github.com/jeremyhahn/go-xkms/sdk/go/evidence"
 ```
 
-The appraisal service that uses them over the network is the Verifier, which
-lives above go-xkms.
+The appraisal service that uses them over the network is the Verifier
+([attestation-verifier](../attestation-verifier/api.md)).
 
 ## Go API
 
@@ -41,6 +41,9 @@ No network surface: the primitive is reachable in process through
   `ReferenceDigest`
 - the `MeasurementKey*` kind constants and the `ErrCoRIM*` sentinels, matched
   with `errors.Is`.
+
+`CoRIMVerifyOptions` also takes an `OperatorPolicy` and a `TenantPolicy`
+(cryptographic agility); see [engineering.md](engineering.md#signed-reference-values-corim).
 
 Dependencies: `github.com/veraison/corim` v1.1.2, `github.com/veraison/go-cose`
 v1.3.0, with `github.com/lestrrat-go/jwx/v2` raised to v2.1.7 over the version

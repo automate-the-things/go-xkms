@@ -17,6 +17,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
 	"strings"
 
 	"google.golang.org/grpc"
@@ -42,7 +44,27 @@ var (
 	// errNotProtoMessage is returned when Invoke is handed a request or
 	// reply that is not a protobuf message.
 	errNotProtoMessage = errors.New("mcp: request and reply must be protobuf messages")
+	// errAppraiseRequestTooLarge refuses attestation evidence the MCP
+	// listener would not read.
+	errAppraiseRequestTooLarge = errors.New("mcp: attestation evidence is over the MCP request limit")
 )
+
+// appraiseRequestError returns err as errAppraiseRequestTooLarge, with the
+// size and the limit, when the session refused to send an appraise call
+// because its request is over the listener's limit. JSON carries evidence in
+// base64, so a list of about 3 MiB fills it. Any other error is unchanged.
+func appraiseRequestError(err error) error {
+	var tooLarge *http.MaxBytesError
+	if !errors.As(err, &tooLarge) {
+		return err
+	}
+	// Nothing was sent, so the ReceiveError around the refusal is left out.
+	var received *ReceiveError
+	if errors.As(err, &received) {
+		err = received.Err
+	}
+	return fmt.Errorf("%w: %w", errAppraiseRequestTooLarge, err)
+}
 
 // derivedToolName maps a gRPC full method name ("/xkms.v1.KeystoreService/GetKey")
 // onto the MCP tool go-qrdb derives for that RPC.
@@ -81,7 +103,7 @@ func (c *toolConn) Invoke(ctx context.Context, method string, args, reply interf
 
 	var result json.RawMessage
 	if err := c.core.CallTool(ctx, derivedToolName(method), params, &result); err != nil {
-		return err
+		return appraiseRequestError(err)
 	}
 	if len(result) == 0 {
 		proto.Reset(resp)
