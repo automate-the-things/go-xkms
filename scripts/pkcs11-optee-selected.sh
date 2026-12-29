@@ -1,15 +1,19 @@
 #!/usr/bin/env bash
 # pkcs11-optee-selected.sh <event> [docs-only push: true|false]: does this CI
-# run boot the OP-TEE machine? Prints true or false. SPEC row pkcs11-optee-token (#4147).
+# run boot the OP-TEE machine? Prints true or false.
+# SPEC row pkcs11-optee-token (#4147).
 #
 # On a pull_request the changed file names come on stdin, one to a line. The
 # answer is true when one of them is the PKCS#11 backend, the suite that runs
-# in the machine, or the job itself; it is also true when no name came, since
-# an empty list means the diff could not be read. A merge_group run boots no
-# machine: the pull request did, and the push to main does again. A push that
-# changes documentation only boots none either: the second argument says so,
-# and it counts on a push alone. Every other event (any other push, the nightly
-# run, a dispatch) boots it.
+# in the machine, or the job itself with the files its steps and its make
+# target run or include; it is also true when no name came, since an empty
+# list means the diff could not be read. go.mod is not one of them: it changes
+# with every dependency, and the push to main boots the machine then.
+#
+# A merge_group run boots no machine: the pull request did, and the push to
+# main does again. A push that changes documentation only boots none either:
+# the second argument says so, and it counts on a push alone. Every other
+# event (any other push, the nightly run, a dispatch) boots it.
 #
 # ci.yml's preflight asks once, and that answer alone decides: the job reads no
 # other output about the change, and CI Gate accepts its skip for the change
@@ -47,7 +51,9 @@ while IFS= read -r f || [ -n "$f" ]; do
     pkg/backend/pkcs11/* | \
       test/integration/pkcs11/optee/* | \
       scripts/pkcs11-optee.sh | scripts/pkcs11-optee-selected.sh | \
-      scripts/tool-pins.sh | \
+      scripts/tool-pins.sh | scripts/go-build-tags.mk | \
+      scripts/ci-free-disk.sh | scripts/ci-mask-lan.sh | \
+      .github/scripts/apt-deps.sh | \
       Makefile | \
       .github/workflows/ci.yml)
       echo true
