@@ -98,8 +98,8 @@ the routes make today, per scope:
   refused tenant-b; a tenant-a caller holding every grant is refused
   tenant-b.
 - Tenant CAs, inspection authorities and EABs. They are administered by the
-  tenant's own administrator (the project owner's decision, company ruling
-  2387; company rulings 1347 and 1584). The routes take
+  tenant's own administrator (company rulings 1347 and 1584), who alone
+  makes them (the project owner's decision, company ruling 2387). The routes take
   no cross grant (pkg/acme/admin/routes.go: `ca:*`, `acme_eab:*`), and none is
   added. The check asks the target authorizer for `ca:<action>` /
   `acme_eab:<action>` on the named tenant, and the scope of both is the
