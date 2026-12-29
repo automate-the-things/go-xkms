@@ -490,6 +490,58 @@ func TestAKActivation_CertificateOfAnotherTenantKept(t *testing.T) {
 	}
 }
 
+// certTenantSerials returns the serials the CA has a tenant record of.
+func certTenantSerials(t *testing.T, ca *CA) []string {
+	t.Helper()
+	var serials []string
+	require.NoError(t, ca.revocationStore.Scan(context.Background(), certTenantPrefix, func(key string, _ []byte) error {
+		serials = append(serials, strings.TrimSuffix(strings.TrimPrefix(key, certTenantPrefix), ".json"))
+		return nil
+	}))
+	return serials
+}
+
+// recordingSerials keeps every serial number it hands out.
+type recordingSerials struct {
+	SerialGenerator
+	issued []*big.Int
+}
+
+func (r *recordingSerials) Generate(ctx context.Context) (*big.Int, error) {
+	serial, err := r.SerialGenerator.Generate(ctx)
+	if err == nil {
+		r.issued = append(r.issued, serial)
+	}
+	return serial, err
+}
+
+// A certificate refused for its name is nobody's: its serial has no owner.
+func TestAKActivation_RefusedNameLeavesNoOwnerRecord(t *testing.T) {
+	ctx := context.Background()
+	f := newVTPMAKFixture(t)
+	_, err := f.ca.issueAKCertificate(ctx, &CertificateRequest{
+		TenantID: "tenant-b", Subject: Subject{CommonName: virtualAKCommonNamePrefix + f.ek.Subject.CommonName},
+	}, generateTestECDSAKey(t).Public())
+	require.NoError(t, err)
+	before := certTenantSerials(t, f.ca)
+	serials := &recordingSerials{SerialGenerator: f.ca.serialGen}
+	f.ca.serialGen = serials
+
+	for attempt := 1; attempt <= 2; attempt++ {
+		ch, err := f.beginAK()
+		require.NoError(t, err)
+		_, err = f.completeAK(t, ch)
+		require.ErrorIs(t, err, ErrCertificateAlreadyExists)
+		require.Len(t, serials.issued, attempt)
+		for _, serial := range serials.issued {
+			owner, err := f.ca.CertificateTenant(ctx, serial)
+			require.NoError(t, err)
+			assert.Empty(t, owner, "attempt %d: the refused serial has an owner", attempt)
+		}
+		assert.ElementsMatch(t, before, certTenantSerials(t, f.ca))
+	}
+}
+
 func TestAKActivation_SameTenantReplacesItsCertificate(t *testing.T) {
 	for name, recorded := range map[string]bool{"tenant recorded": true, "tenant in the subject only": false} {
 		t.Run(name, func(t *testing.T) {
