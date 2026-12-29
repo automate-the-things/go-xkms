@@ -149,16 +149,14 @@ type claimKey struct {
 	name    string
 }
 
-// claimDeployment claims the order and the deployment of the spec name across
-// processes. It returns the context the claimed work runs under, which ends
+// claimDeployment claims every change of the record of the spec name, and the
+// deployment of its certificate, across processes. It returns the context the claimed work runs under, which ends
 // before the claim could pass to another process, and the function that gives
 // the claim up. It returns a deploymentClaimedError while another holder lives.
-// A spec without a deploy section needs no claim, and neither does work that
-// runs under one already.
+// Work that runs under the claim already needs no second one.
 func (cm *certificateManager) claimDeployment(ctx context.Context, name string) (context.Context, func(), error) {
 	key := claimKey{manager: cm, name: name}
-	spec, ok := cm.config.Certificates[name]
-	if !ok || spec.Deploy == nil || ctx.Value(key) != nil {
+	if ctx.Value(key) != nil {
 		return ctx, func() {}, nil
 	}
 
@@ -182,7 +180,7 @@ func (cm *certificateManager) claimDeployment(ctx context.Context, name string) 
 			return nil, nil, certificateRecordError{Op: "claim", Name: name, Err: err}
 		}
 		if held {
-			work, release := cm.keepClaim(context.WithValue(ctx, key, true), claim, ends)
+			work, release := cm.keepClaim(context.WithValue(ctx, key, claim.Holder), claim, ends)
 			return work, release, nil
 		}
 	}
@@ -214,15 +212,22 @@ func (cm *certificateManager) keepClaim(ctx context.Context, claim *deploymentCl
 				return
 			case <-ticker.C:
 			}
-			renewed := time.Now()
-			claim.Expires = renewed.Add(cm.lease).UTC()
-			if err := withDeploymentClaims(cm.config, func(claims qrdbsdk.GenericDAO[*deploymentClaim]) error {
-				return claims.Save(storeCtx, claim)
+			renewed, held := time.Now(), false
+			if err := withDeploymentClaims(cm.config, func(claims qrdbsdk.GenericDAO[*deploymentClaim]) (err error) {
+				held, err = renewClaim(storeCtx, claims, claim, cm.lease)
+				return err
 			}); err != nil {
 				cm.logger.WarnContext(storeCtx, "renewing the deployment claim failed",
 					slog.String("name", claim.Name), slog.String("error", err.Error()),
 				)
 				continue
+			}
+			if !held {
+				cm.logger.ErrorContext(storeCtx, "the deployment claim is lost, stopping the deployment",
+					slog.String("name", claim.Name),
+				)
+				cancel()
+				return
 			}
 			expiry.Reset(time.Until(renewed.Add(cm.lease - cm.lease/3)))
 		}
@@ -243,6 +248,29 @@ func (cm *certificateManager) keepClaim(ctx context.Context, claim *deploymentCl
 	}
 }
 
+// checkClaim returns nil when the work under ctx still holds the claim of the
+// spec name, and a deploymentClaimLostError when it does not. Each write asks it
+// first: a write must not follow after another process took over, also when it
+// ignores that ctx has ended. As in claimDeployment, a third of the lease has to
+// be left, for a write that is slow.
+func (cm *certificateManager) checkClaim(ctx context.Context, name string) error {
+	holder, ok := ctx.Value(claimKey{manager: cm, name: name}).(string)
+	if !ok {
+		return deploymentClaimLostError{Name: name}
+	}
+	var stored *deploymentClaim
+	if err := withDeploymentClaims(cm.config, func(claims qrdbsdk.GenericDAO[*deploymentClaim]) (err error) {
+		stored, err = loadClaim(context.WithoutCancel(ctx), claims, holder)
+		return err
+	}); err != nil {
+		return certificateRecordError{Op: "check the claim on", Name: name, Err: err}
+	}
+	if stored == nil || time.Until(stored.Expires) < cm.lease/3 {
+		return deploymentClaimLostError{Name: name}
+	}
+	return nil
+}
+
 // Request obtains a new certificate from the ACME server for the named spec.
 func (cm *certificateManager) Request(ctx context.Context, name string) (*CertResult, error) {
 	spec, ok := cm.config.Certificates[name]
@@ -257,8 +285,18 @@ func (cm *certificateManager) Request(ctx context.Context, name string) (*CertRe
 		return nil, err
 	}
 
-	// With a deploy section the claim covers the order too: a certificate that
-	// is recorded and not yet deployed must not look unfinished to others.
+	certKey, err := generateSigner(spec.Key)
+	if err != nil {
+		return nil, err
+	}
+
+	csrDER, err := buildCSR(spec, certKey)
+	if err != nil {
+		return nil, err
+	}
+
+	// The claim covers the order too: a certificate that is recorded and not yet
+	// deployed must not look unfinished to others.
 	ctx, release, err := cm.claimDeployment(ctx, name)
 	if err != nil {
 		return nil, err
@@ -266,16 +304,6 @@ func (cm *certificateManager) Request(ctx context.Context, name string) (*CertRe
 	defer release()
 
 	acmeClient, err := cm.accounts.Client(ctx, spec.Account)
-	if err != nil {
-		return nil, err
-	}
-
-	certKey, err := generateSigner(spec.Key)
-	if err != nil {
-		return nil, err
-	}
-
-	csrDER, err := buildCSR(spec, certKey)
 	if err != nil {
 		return nil, err
 	}
@@ -312,7 +340,7 @@ func (cm *certificateManager) Request(ctx context.Context, name string) (*CertRe
 	}
 	cert := chain[0]
 	// A caller that gives up now must not lose the certificate it paid for.
-	if err := cm.updateIssued("write", name, func(records *issuedCertificateStore) error {
+	if err := cm.updateIssued(ctx, "write", name, func(records *issuedCertificateStore) error {
 		return records.save(context.WithoutCancel(ctx), newIssuedCertificateRecord(name, spec.Account, chain))
 	}); err != nil {
 		return nil, unrecordedCertificateError{Name: name, Serial: cert.SerialNumber.Text(16), Err: err}
@@ -407,11 +435,16 @@ func (cm *certificateManager) readIssued(ctx context.Context, name string) (*iss
 	return &issued{record: record, chain: chain}, nil
 }
 
-// updateIssued changes the record of name with update.
-func (cm *certificateManager) updateIssued(op, name string, update func(*issuedCertificateStore) error) error {
+// updateIssued changes the record of name with update, unless the claim that
+// ctx carries is lost. The store's guarded writes exclude the callers of one
+// open handle only, so the claim is what keeps other processes out.
+func (cm *certificateManager) updateIssued(ctx context.Context, op, name string, update func(*issuedCertificateStore) error) error {
 	records, err := openIssuedCertificates(cm.config)
 	if err == nil {
-		err = errors.Join(update(records), records.close())
+		if err = cm.checkClaim(ctx, name); err == nil {
+			err = update(records)
+		}
+		err = errors.Join(err, records.close())
 	}
 	if err != nil {
 		return certificateRecordError{Op: op, Name: name, Err: err}
@@ -559,6 +592,18 @@ func (cm *certificateManager) Renew(ctx context.Context, name string) (*CertResu
 // any other refusal leaves the record. The mark is part of the record of the
 // revoked certificate. When a replacement was issued since, Revoke acts on that.
 func (cm *certificateManager) Revoke(ctx context.Context, name string, reason int) error {
+	// A name without a record needs no claim.
+	if _, err := cm.readIssued(ctx, name); err != nil {
+		return err
+	}
+	// From the read of the record to its cleanup, no other process deploys the
+	// certificate or replaces the record.
+	ctx, release, err := cm.claimDeployment(ctx, name)
+	if err != nil {
+		return err
+	}
+	defer release()
+
 	current, err := cm.readIssued(ctx, name)
 	if err != nil {
 		return err
@@ -598,7 +643,7 @@ func (cm *certificateManager) forgetRevoked(ctx context.Context, current *issued
 	cm.revoked.Store(hash, struct{}{})
 	cm.dropKey(name, cert)
 
-	err := cm.updateIssued("delete", name, func(records *issuedCertificateStore) error {
+	err := cm.updateIssued(ctx, "delete", name, func(records *issuedCertificateStore) error {
 		return records.remove(ctx, current.record)
 	})
 	if err == nil {
@@ -606,7 +651,7 @@ func (cm *certificateManager) forgetRevoked(ctx context.Context, current *issued
 		return nil
 	}
 	if current.record.RevokedAt == nil {
-		err = errors.Join(err, cm.updateIssued("mark", name, func(records *issuedCertificateStore) error {
+		err = errors.Join(err, cm.updateIssued(ctx, "mark", name, func(records *issuedCertificateStore) error {
 			return records.markRevoked(ctx, current.record, time.Now())
 		}))
 	}
@@ -622,6 +667,9 @@ func (cm *certificateManager) forgetRevoked(ctx context.Context, current *issued
 // It fails as well while another process orders or deploys a certificate for the
 // spec.
 func (cm *certificateManager) Deploy(ctx context.Context, name string) error {
+	if _, err := cm.readIssued(ctx, name); err != nil {
+		return err
+	}
 	ctx, release, err := cm.claimDeployment(ctx, name)
 	if err != nil {
 		return err
@@ -663,13 +711,15 @@ func (cm *certificateManager) deployIssued(ctx context.Context, current *issued,
 	name := current.record.Name
 	// The deployed PEM carries the intermediates after the leaf, so a
 	// relying party that trusts only the root can still build the path.
-	if err := cm.deployer.Deploy(ctx, encodeChainPEM(current.chain), keyPEM, deploy); err != nil {
+	if err := cm.deployer.deploy(ctx, encodeChainPEM(current.chain), keyPEM, deploy, func() error {
+		return cm.checkClaim(ctx, name)
+	}); err != nil {
 		return err
 	}
 
 	now := time.Now()
 	recorded := false
-	if err := cm.updateIssued("write the deploy time to", name, func(records *issuedCertificateStore) (err error) {
+	if err := cm.updateIssued(ctx, "write the deploy time to", name, func(records *issuedCertificateStore) (err error) {
 		recorded, err = records.markDeployed(ctx, current.record, now)
 		return err
 	}); err != nil {

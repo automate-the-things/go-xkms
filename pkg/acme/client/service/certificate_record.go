@@ -62,7 +62,7 @@ const (
 	// deploymentClaimPause is the shortest wait between two attempts.
 	deploymentClaimPause = 50 * time.Millisecond
 
-	// deploymentClaimPage is how many claims are read at once.
+	// deploymentClaimPage is how many claims are read at first.
 	deploymentClaimPage = 100
 )
 
@@ -268,8 +268,8 @@ func (s *issuedCertificateStore) close() error {
 	return s.backend.Close()
 }
 
-// deploymentClaim says that one holder orders or deploys the certificate of a
-// specification. Each holder writes a record of its own: the store's guarded
+// deploymentClaim says that one holder changes the record of a specification or
+// the files of its certificate: it orders, deploys or revokes. Each holder writes a record of its own: the store's guarded
 // writes exclude only the callers of one open handle, not another process, so
 // no claim may depend on them.
 type deploymentClaim struct {
@@ -320,29 +320,82 @@ func takeClaim(ctx context.Context, claims qrdbsdk.GenericDAO[*deploymentClaim],
 
 // noOtherClaim reports whether claim is the only live claim of its name.
 func noOtherClaim(ctx context.Context, claims qrdbsdk.GenericDAO[*deploymentClaim], claim *deploymentClaim) (bool, error) {
+	all, err := allClaims(ctx, claims)
+	if err != nil {
+		return false, err
+	}
 	var expired []*deploymentClaim
-	for page := 1; ; page++ {
-		found, err := claims.Page(ctx, qrdbsdk.PageQuery{Page: page, PageSize: deploymentClaimPage})
-		if err != nil {
-			return false, err
-		}
-		for _, other := range found.Entities {
-			switch {
-			case other.Name != claim.Name || other.Holder == claim.Holder:
-			case time.Now().Before(other.Expires):
-				return false, nil
-			default:
-				expired = append(expired, other)
-			}
-		}
-		if !found.HasMore {
-			break
+	for _, other := range all {
+		switch {
+		case other.Name != claim.Name || other.Holder == claim.Holder:
+		case time.Now().Before(other.Expires):
+			return false, nil
+		default:
+			expired = append(expired, other)
 		}
 	}
 	for _, other := range expired {
-		if _, err := claims.DeleteIfMatch(ctx, other); err != nil {
+		deleted, err := claims.DeleteIfMatch(ctx, other)
+		if err != nil {
 			return false, err
 		}
+		if deleted {
+			continue
+		}
+		// The claim changed after it was read: its holder may have renewed it.
+		current, err := loadClaim(ctx, claims, other.Holder)
+		if err != nil {
+			return false, err
+		}
+		if current != nil && time.Now().Before(current.Expires) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// allClaims reads every claim in one scan of the store. Pages read one after
+// the other would skip a claim when one before it is deleted in between, so a
+// page that turns out too small is read again as a whole.
+func allClaims(ctx context.Context, claims qrdbsdk.GenericDAO[*deploymentClaim]) ([]*deploymentClaim, error) {
+	for size := deploymentClaimPage; ; size *= 2 {
+		found, err := claims.Page(ctx, qrdbsdk.PageQuery{Page: 1, PageSize: size})
+		if err != nil {
+			return nil, err
+		}
+		if !found.HasMore {
+			return found.Entities, nil
+		}
+	}
+}
+
+// loadClaim returns the stored claim of holder, or nil when there is none.
+func loadClaim(ctx context.Context, claims qrdbsdk.GenericDAO[*deploymentClaim], holder string) (*deploymentClaim, error) {
+	claim, err := claims.GetByNaturalKey(ctx, holder)
+	if qrdbsdk.IsDAONotFound(err) {
+		return nil, nil
+	}
+	return claim, err
+}
+
+// renewClaim extends claim by lease and reports whether it still holds. A claim
+// that is gone or whose lease has passed may have gone to another holder, so it
+// is not written again.
+func renewClaim(ctx context.Context, claims qrdbsdk.GenericDAO[*deploymentClaim], claim *deploymentClaim, lease time.Duration) (bool, error) {
+	stored, err := loadClaim(ctx, claims, claim.Holder)
+	if err != nil {
+		return false, err
+	}
+	if stored == nil || !time.Now().Before(stored.Expires) {
+		return false, nil
+	}
+	claim.Expires = time.Now().Add(lease).UTC()
+	if err := claims.Save(ctx, claim); err != nil {
+		return false, err
+	}
+	if !time.Now().Before(stored.Expires) {
+		// The write came too late: another holder may have the claim already.
+		return false, claims.Delete(ctx, claim)
 	}
 	return true, nil
 }
