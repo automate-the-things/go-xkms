@@ -497,21 +497,43 @@ func withoutWithdrawn(chain []*x509.Certificate, withdrawn map[string]struct{}) 
 // it only lowers the host's tier, never raises it. A token that does not
 // decode has none, which ranks below every tier.
 func storedStatus(token string) results.Tier {
-	parts := strings.Split(token, ".")
-	if len(parts) != 3 {
-		return ""
-	}
-	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return ""
-	}
 	var claims struct {
 		Status results.Tier `json:"status"`
 	}
-	if json.Unmarshal(payload, &claims) != nil {
+	if storedClaims(token, &claims) != nil {
 		return ""
 	}
 	return claims.Status
+}
+
+// storedVector is the trust vector of a signed layer result kept on a quote
+// appraisal, read as storedStatus reads a status: it only worsens a claim. A
+// token that does not decode or carries no vector is an error.
+func storedVector(token string) (results.TrustVector, error) {
+	var claims struct {
+		TrustVector *results.TrustVector `json:"trust-vector"`
+	}
+	if err := storedClaims(token, &claims); err != nil {
+		return results.TrustVector{}, fmt.Errorf("read a signed layer result: %w", err)
+	}
+	if claims.TrustVector == nil {
+		return results.TrustVector{}, errors.New("a signed layer result carries no trust vector")
+	}
+	return *claims.TrustVector, nil
+}
+
+// storedClaims decodes the payload of token, a compact JWS, into claims
+// without verifying the signature.
+func storedClaims(token string, claims any) error {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return errors.New("not a compact JWS")
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(payload, claims)
 }
 
 // hostResult is step 1's stored host result.
@@ -866,21 +888,43 @@ func unreplayedRegister(ev *Evidence, checks []appraisal.AppraisalCheck) (int, b
 
 // guestClaims is what the layers of the VM quote's appraisal claim for the
 // guest's executables and configuration: for each the worst value of any
-// layer, and no claim where no layer makes one. An event of the boot event
-// log that neither the log's own facts nor a stage table places leaves the
-// quote verified and its layer's executables at a warning.
+// layer, and no claim where no layer makes one. The layers are those the
+// issuer gives the appraisal's checks and those the quote appraiser's own
+// issuer signed and kept, so the vm result is never above a signed verdict.
+// An event of the boot event log that neither the log's own facts nor a
+// stage table places leaves the quote verified and its layer's executables
+// at a warning.
 func (a *Appraiser) guestClaims(tenant string, quote *appraisal.AttestationResult) (results.TrustVector, error) {
 	layers, err := a.Issuer.Results(tenant, quote)
 	if err != nil {
 		return results.TrustVector{}, err
 	}
-	var guest results.TrustVector
+	vectors := make([]results.TrustVector, 0, len(layers)+len(quote.Results))
 	for _, l := range layers {
-		// A higher value is a worse claim, and zero is none.
-		guest.Executables = max(guest.Executables, l.TrustVector.Executables)
-		guest.Configuration = max(guest.Configuration, l.TrustVector.Configuration)
+		vectors = append(vectors, l.TrustVector)
+	}
+	for _, token := range quote.Results {
+		v, err := storedVector(token)
+		if err != nil {
+			return results.TrustVector{}, err
+		}
+		vectors = append(vectors, v)
+	}
+	var guest results.TrustVector
+	for _, v := range vectors {
+		guest.Executables = worseClaim(guest.Executables, v.Executables)
+		guest.Configuration = worseClaim(guest.Configuration, v.Configuration)
 	}
 	return guest, nil
+}
+
+// worseClaim is the worse of two claims: a higher value is worse, zero is
+// none, and a negative one is malformed and contraindicates.
+func worseClaim(a, b results.Value) results.Value {
+	if a < 0 || b < 0 {
+		return results.ValueContraindicated
+	}
+	return max(a, b)
 }
 
 // tierRank orders tiers from best to worst.
