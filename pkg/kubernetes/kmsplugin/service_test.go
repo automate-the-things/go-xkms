@@ -745,9 +745,28 @@ type heldProof struct {
 	encrypts atomic.Int32
 	again    chan struct{}
 	// listed gets a mark each time a Status has read the current version:
-	// as its last step before the proof, and again when its turn comes. The
-	// two marks of the held Status are taken.
+	// before the proof, and again as its last step before it seals, which for
+	// a Status that waits is when the proof it waited for has ended. The two
+	// marks of the held Status are taken.
 	listed chan struct{}
+	// slow holds the next version read that ends, once, after go-xkms has
+	// answered it.
+	slow chan slowRead
+}
+
+// slowRead is one held version read: reached is closed when it is held, and
+// it goes on once until is closed.
+type slowRead struct{ reached, until chan struct{} }
+
+// holdNextRead holds the next version read that ends. It returns a channel
+// that is closed when that read is held, and the func that lets it go on.
+func (h *heldProof) holdNextRead(t *testing.T) (reached <-chan struct{}, release func()) {
+	t.Helper()
+	r := slowRead{reached: make(chan struct{}), until: make(chan struct{})}
+	release = sync.OnceFunc(func() { close(r.until) })
+	t.Cleanup(release)
+	h.slow <- r
+	return r.reached, release
 }
 
 // heldCalls is more than the calls any test makes on a heldProof.
@@ -764,6 +783,7 @@ func holdProof(t *testing.T, fault error) *heldProof {
 		p:      pluginOver(t, client, "cluster-kek"),
 		again:  make(chan struct{}, heldCalls),
 		listed: make(chan struct{}, heldCalls),
+		slow:   make(chan slowRead, 1),
 	}
 	wantHealthy(t, caller(), h.p, "cluster-kek/1")
 	ks.rotate(t, "cluster-kek")
@@ -780,7 +800,15 @@ func holdProof(t *testing.T, fault error) *heldProof {
 		<-released
 		return fault
 	}
-	client.listed = func(*transport.ListKeyVersionsResponse) { h.listed <- struct{}{} }
+	client.listed = func(*transport.ListKeyVersionsResponse) {
+		h.listed <- struct{}{}
+		select {
+		case r := <-h.slow:
+			close(r.reached)
+			<-r.until
+		default:
+		}
+	}
 	h.rotate = func() uint32 { return ks.rotate(t, "cluster-kek") }
 	h.first = h.status(caller())
 	receive(t, held, "the first Encrypt")
@@ -925,6 +953,77 @@ func TestStatus_WaiterProvesAfterAFailedProof(t *testing.T) {
 	wantProven(t, receive(t, waiter, "the waiter's answer"))
 	h.wantEncrypts(t, 2)
 	wantHealthy(t, caller(), h.p, "cluster-kek/2")
+	h.wantEncrypts(t, 2)
+}
+
+// When a proof ends, the calls that waited for it read the current version at
+// the same time: one read that hangs does not hold up another call, whether
+// the proof succeeded or the other call has to prove the version itself.
+func TestStatus_SlowVersionReadHoldsUpNoOtherWaiter(t *testing.T) {
+	for name, tc := range map[string]struct {
+		fault    error
+		encrypts int32
+	}{
+		"after a proof":        {nil, 1},
+		"after a failed proof": {errors.New("connection reset"), 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := holdProof(t, tc.fault)
+			ctx, cancel := context.WithTimeout(caller(), 5*time.Second)
+			defer cancel()
+			one, other := h.status(ctx), h.status(ctx)
+			receive(t, h.listed, "a waiter's version read")
+			receive(t, h.listed, "the other waiter's version read")
+			h.wantNoOtherEncrypt(t)
+
+			reached, release := h.holdNextRead(t)
+			h.release()
+			receive(t, h.first, "the first answer")
+			receive(t, reached, "the slow version read")
+			var slow <-chan *service.StatusResponse
+			select {
+			case st := <-one:
+				wantProven(t, st)
+				slow = other
+			case st := <-other:
+				wantProven(t, st)
+				slow = one
+			case <-ctx.Done():
+				t.Fatal("a slow version read of one waiter held up the other until its deadline")
+			}
+			select {
+			case st := <-slow:
+				t.Fatalf("the waiter with the slow version read answered %+v before that read ended", st)
+			default:
+			}
+			release()
+			wantProven(t, receive(t, slow, "the slow waiter's answer"))
+			h.wantEncrypts(t, tc.encrypts)
+		})
+	}
+}
+
+// A version read that a rotation and its proof overtake is an old one. The
+// call that made it reads again and uses that proof, not a key use of its own.
+func TestStatus_OvertakenVersionReadProvesNothing(t *testing.T) {
+	h := holdProof(t, nil)
+	waiter := h.status(caller())
+	receive(t, h.listed, "the waiter's version read")
+	h.wantNoOtherEncrypt(t)
+	reached, release := h.holdNextRead(t)
+	h.release()
+	wantProven(t, receive(t, h.first, "the first answer"))
+	receive(t, reached, "the waiter's second version read")
+
+	h.rotate()
+	if st := receive(t, h.status(caller()), "the answer after the rotation"); st.Healthz != Healthy || st.KeyID != "cluster-kek/3" {
+		t.Fatalf("Status = %+v, want healthy with key_id cluster-kek/3", st)
+	}
+	h.wantEncrypts(t, 2)
+	release()
+	if st := receive(t, waiter, "the waiter's answer"); st.Healthz != Healthy || st.KeyID != "cluster-kek/3" {
+		t.Fatalf("Status = %+v, want healthy with key_id cluster-kek/3", st)
+	}
 	h.wantEncrypts(t, 2)
 }
 
