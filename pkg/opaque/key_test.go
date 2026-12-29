@@ -14,11 +14,13 @@
 package opaque
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -28,6 +30,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/keyprovider/quantum"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -91,6 +94,16 @@ func (s *recordingSigner) Sign(io.Reader, []byte, crypto.SignerOpts) ([]byte, er
 	return []byte("signature"), nil
 }
 
+// newMLDSA returns a new ML-DSA-65 public key of the quantum provider's type.
+func newMLDSA(t *testing.T) *quantum.MLDSAPublicKey {
+	t.Helper()
+	key, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		t.Fatalf("generate ML-DSA key: %v", err)
+	}
+	return &quantum.MLDSAPublicKey{Algorithm: "ML-DSA-65", Key: key.PublicKey().Bytes()}
+}
+
 // TestOpaqueKey_SignsOnlyWithTheKeyItShows signs through a signer whose public
 // key is the handle's, loaded anew, and through one that has another. Only the
 // first is asked to sign.
@@ -118,6 +131,7 @@ func TestOpaqueKey_SignsOnlyWithTheKeyItShows(t *testing.T) {
 	}
 	rsaKey, ecdsaKey, edKey := newRSA(), newECDSA(), newEd25519()
 	rsaCopy, ecdsaCopy := *rsaKey, *ecdsaKey
+	mldsaKey := newMLDSA(t)
 
 	tests := []struct {
 		name  string
@@ -139,6 +153,8 @@ func TestOpaqueKey_SignsOnlyWithTheKeyItShows(t *testing.T) {
 		{"type with Equal", &selfComparingPublicKey{"a", []byte{1}}, &selfComparingPublicKey{"a", []byte{2}}, true},
 		{"another key of a type with Equal", &selfComparingPublicKey{name: "a"}, &selfComparingPublicKey{name: "b"}, false},
 		{"signer without a public key", rsaKey, nil, false},
+		{"ML-DSA", mldsaKey, &quantum.MLDSAPublicKey{Algorithm: mldsaKey.Algorithm, Key: bytes.Clone(mldsaKey.Key)}, true},
+		{"another ML-DSA key", mldsaKey, newMLDSA(t), false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -185,6 +201,8 @@ func TestOpaqueKey_DoesNotSignWithoutACompletePublicKey(t *testing.T) {
 		t.Fatalf("generate Ed25519 key: %v", err)
 	}
 
+	mldsaKey := newMLDSA(t)
+
 	tests := []struct {
 		name     string
 		complete crypto.PublicKey
@@ -202,6 +220,16 @@ func TestOpaqueKey_DoesNotSignWithoutACompletePublicKey(t *testing.T) {
 		{"nil provider key", &providerPublicKey{"alg", []byte{1}}, (*providerPublicKey)(nil)},
 		{"nil key with Equal", &selfComparingPublicKey{name: "a"}, (*selfComparingPublicKey)(nil)},
 		{"no bytes", []byte{1}, []byte{}},
+		{"provider key without bytes", &providerPublicKey{"alg", []byte{1}}, &providerPublicKey{Algorithm: "alg"}},
+		{"provider key by value without bytes", providerPublicKey{"alg", []byte{1}}, providerPublicKey{Algorithm: "alg"}},
+		{"pointer to no bytes", &[]byte{1}, new([]byte)},
+		{"nil ML-DSA key", mldsaKey, (*quantum.MLDSAPublicKey)(nil)},
+		{"ML-DSA key without bytes", mldsaKey, &quantum.MLDSAPublicKey{Algorithm: mldsaKey.Algorithm}},
+		{"short ML-DSA key", mldsaKey, &quantum.MLDSAPublicKey{Algorithm: mldsaKey.Algorithm, Key: mldsaKey.Key[1:]}},
+		{"ML-DSA key of another parameter set", mldsaKey, &quantum.MLDSAPublicKey{Algorithm: "ML-DSA-87", Key: mldsaKey.Key}},
+		{"ML-DSA key without a parameter set", mldsaKey, &quantum.MLDSAPublicKey{Key: mldsaKey.Key}},
+		{"HSS key without bytes", mldsaKey, &quantum.HSSPublicKey{Algorithm: "HSS/LMS"}},
+		{"zero crypto/mldsa key", mldsaKey, &mldsa.PublicKey{}},
 	}
 	for _, tt := range tests {
 		for side, keys := range map[string][2]crypto.PublicKey{
