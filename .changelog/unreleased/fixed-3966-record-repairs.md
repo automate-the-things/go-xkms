@@ -1,0 +1,4 @@
+- **The renewal service of `trusted-acme-client` finishes a deployment that failed or was cut off (#3966).** A certificate that was issued and recorded but never deployed was skipped until it was due, and the old one stayed on disk. For a specification with `renewal.auto: true` and a `deploy` section, the service now deploys it again while it holds the key, and orders a replacement when the key is gone.
+- **A revocation whose record could not be deleted says so (#3966).** The error now says that the certificate is revoked and gives its serial number.
+- **The ACME client no longer holds its state open while the server works on an order (#3966).** It opens the state again to record the certificate. When that fails, the error gives the certificate's serial number.
+- **`GET /api/v1/certificates/{name}` of the ACME client no longer shows the internal cause of a 500 answer (#3966).** The answer has a fixed message, and the cause is in the server's log.

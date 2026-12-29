@@ -48,9 +48,8 @@ func NewNode(ctx context.Context, opts *NodeOptions) (*NodeResult, error) {
 		return nil, err
 	}
 
-	nodeOpts := append(slices.Clone(opts.NodeOptions), serviceprincipal.Option())
-
 	if !opts.Cluster.Enabled {
+		nodeOpts := append(slices.Clone(opts.NodeOptions), serviceprincipal.Option())
 		opts.Logger.Info("Hosting qrdb engine in-process via NewStandaloneNode")
 		node, err := newStandaloneNode(ctx, opts.QRDB, opts.ServerOptions, nodeOpts...)
 		if err != nil {
@@ -63,6 +62,7 @@ func NewNode(ctx context.Context, opts *NodeOptions) (*NodeResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	nodeOpts := append(slices.Clone(opts.NodeOptions), serviceprincipal.ClusteredOption())
 
 	result := &NodeResult{}
 	// A failed build gives the caller no result to stop the advertiser
