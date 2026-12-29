@@ -427,9 +427,11 @@ with `pkg/ca/checkpoint` (`sdk/go/checkpoint`) and the log's public key before
 trusting its size and root, then check the proof (RFC 9162) against that root.
 
 **Refusals.** Every transport takes the status of a refusal from
-`pkg/api/apierrors`, and the Go SDK returns the typed errors
-`sdk/go/transparency_log.go` names on every transport. An unexpected failure
-is answered with a fixed message, and its cause is logged on the server.
+`pkg/api/apierrors`. An embedded client returns the typed errors
+`sdk/go/transparency_log.go` names. A client of a server gets the status and
+the message as its transport's own error, not those types. An unexpected
+failure is answered with a fixed message, and its cause is logged on the
+server.
 
 go-quicbaas is a planned consumer. It appends its admissions, deployments and
 policy changes to the log.
