@@ -23,8 +23,8 @@ import (
 )
 
 // Tie states how a key's module is tied to the certificate a claim cites.
-// A tie of claims.ClassMeasured carries the model and firmware version read
-// from the module's endorsement-key certificate; a tie of
+// A tie of claims.ClassMeasured carries the model and firmware version that
+// one name of the module's endorsement-key certificate states; a tie of
 // claims.ClassEndorsed carries the name of the provider that vouches for it.
 // No other class is a tie.
 type Tie struct {
@@ -80,10 +80,12 @@ type Records interface {
 // (ErrRecordNotActive), and one whose record is incomplete. An error of the
 // lookup refuses the claim too.
 //
+// Check compares a measured tie with the tested versions of the record it
+// looked up, and refuses one they no longer list (ErrNotTested): the record may
+// have changed since MeasuredTie made the tie. An endorsed tie is not compared.
+//
 // The record is a copy: the caller may change it, its tested versions
 // included, without changing what records holds.
-//
-// Check does not compare a measured tie with the record's tested versions.
 func Check(ctx context.Context, records Records, claim Claim) (Record, error) {
 	if blank(claim.CertificateNumber) {
 		return Record{}, ErrNoCertificateNumber
@@ -108,6 +110,9 @@ func Check(ctx context.Context, records Records, claim Claim) (Record, error) {
 		return Record{}, err
 	}
 	if err := rec.Validate(); err != nil {
+		return Record{}, err
+	}
+	if err := claim.Tie.testedBy(rec); err != nil {
 		return Record{}, err
 	}
 	rec.TestedVersions = slices.Clone(rec.TestedVersions)

@@ -43,8 +43,8 @@ func TestRegisterKeystoreServiceServer_LeavesOutDisabledIssueAKCertificate(t *te
 	if methods["IssueAKCertificate"] {
 		t.Fatal("IssueAKCertificate is registered; the disabled RPC must be left out")
 	}
-	if !methods["IssueEKCertificate"] || !methods["GenerateKey"] {
-		t.Fatalf("registered methods %v lack IssueEKCertificate or GenerateKey", methods)
+	if !methods["SignTCGCSR"] || !methods["GenerateKey"] {
+		t.Fatalf("registered methods %v lack SignTCGCSR or GenerateKey", methods)
 	}
 }
 

@@ -113,18 +113,18 @@ func TestKeyFromPublic(t *testing.T) {
 		t.Errorf("KeyFromPublic(nil) error %v, want ErrInvalidKey", err)
 	}
 
-	op := &Policy{Uses: []UsePolicy{{Use: UseSignedDocument, MinRSAModulus: 3072}}}
+	op := &Policy{Uses: []UsePolicy{{Use: UseKeyServiceSignature, MinRSAModulus: 3072}}}
 	pss := Name(types.SigSHA256WithRSAPSS)
 	key, err := KeyFromPublic(&rsaKey.PublicKey)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := mustAllowed(t, UseSignedDocument, supportedAll(), op, nil, key); !got.Contains(pss) {
+	if got := mustAllowed(t, UseKeyServiceSignature, supportedAll(), op, nil, key); !got.Contains(pss) {
 		t.Errorf("4096-bit key under a 3072-bit minimum: allowed %v lacks %s", sortedNames(got), pss)
 	}
 	// With no key the modulus is the call's to judge: the name stays in
 	// the policy set, since RSA keys that meet the minimum exist.
-	if got := mustAllowed(t, UseSignedDocument, supportedAll(), op, nil, nil); !got.Contains(pss) {
+	if got := mustAllowed(t, UseKeyServiceSignature, supportedAll(), op, nil, nil); !got.Contains(pss) {
 		t.Errorf("no key under a 3072-bit minimum: allowed %v lacks %s", sortedNames(got), pss)
 	}
 }
@@ -158,7 +158,7 @@ func TestKeyFromPublic_MLDSA(t *testing.T) {
 		if got, err := key.Strength(); err != nil || got != tc.strength {
 			t.Errorf("%s strength = %d, %v; want %d", tc.name, got, err, tc.strength)
 		}
-		allowed, err := Allowed(UseSignedDocument, supported, nil, nil, key)
+		allowed, err := Allowed(UseKeyServiceSignature, supported, nil, nil, key)
 		if err != nil || len(allowed) != 1 || !allowed.Contains(Name(tc.name)) {
 			t.Errorf("allowed under an %s key = %v, %v; want that name alone", tc.name, allowed, err)
 		}
