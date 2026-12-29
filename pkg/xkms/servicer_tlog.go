@@ -88,7 +88,9 @@ func (c *TransparencyLogConfig) callerScoped() bool {
 	switch logs := c.Logs.(type) {
 	case auth.CallerScopedLister:
 		return logs.CallerScopedListing()
-	case interface{ RBAC() qrdbtransport.RBACClient }:
+	case interface {
+		RBAC() qrdbtransport.RBACClient
+	}:
 		return auth.IsCallerScoped(logs.RBAC())
 	default:
 		return false
