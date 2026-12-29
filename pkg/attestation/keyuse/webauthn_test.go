@@ -20,7 +20,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/keyuse"
-	"github.com/jeremyhahn/go-xkms/pkg/pivcert"
 )
 
 func TestWebAuthn_UserVerification(t *testing.T) {
@@ -140,7 +139,7 @@ func TestWebAuthn_CardKeyIsNoAuthenticator(t *testing.T) {
 	v := newVerifier(t, makerRoots(maker.cert))
 
 	slotKey := newKey(t)
-	slot := card.issue(t, slotTemplate(slotExtensions(t, pivcert.PINPolicyNever)), slotKey.Public())
+	slot := card.issue(t, slotTemplate(slotPolicy(pinNever)), slotKey.Public())
 	reg := register(t, newAuthenticator(t, true), clientData(t, "webauthn.create")).
 		signPacked(t, slotKey, slot.Raw, card.cert.Raw)
 

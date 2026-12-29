@@ -24,7 +24,6 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/keyuse"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
-	"github.com/jeremyhahn/go-xkms/pkg/pivcert"
 )
 
 // sample is evidence that verifies against its maker's root.
@@ -42,7 +41,7 @@ func samples(t *testing.T, maker *authority) map[string]sample {
 	reg := register(t, auth, clientData(t, "webauthn.create"))
 	return map[string]sample{
 		keyuse.FormatPIV: {
-			pivEvidence(t, maker.newCard(t), key.Public(), slotExtensions(t, pivcert.PINPolicyAlways)),
+			pivEvidence(t, maker.newCard(t), key.Public(), slotPolicy(pinAlways)),
 			keyuse.EnrolledKey{PublicKey: key.Public()},
 		},
 		keyuse.FormatWebAuthn: {reg.evidence(t), reg.enrolled()},
