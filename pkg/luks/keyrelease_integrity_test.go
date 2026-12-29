@@ -14,6 +14,7 @@
 package luks
 
 import (
+	"bytes"
 	"context"
 	"crypto/fips140"
 	"encoding/binary"
@@ -333,6 +334,55 @@ func TestIntegrityTokenAndHeaderDiffer(t *testing.T) {
 	}
 }
 
+// A volume replaced by one of another integrity mode while RotateRelease
+// opens it takes no keyslot: the new token would record the mode of the
+// volume that was there before, and the next unlock would refuse the volume.
+func TestIntegrityRotateRefusesReplacedVolume(t *testing.T) {
+	for _, tt := range []struct{ name, before, after string }{
+		{"none, then HMAC", IntegrityNone, IntegrityHMACSHA256},
+		{"HMAC, then none", IntegrityHMACSHA256, IntegrityNone},
+		{"HMAC, then another HMAC", IntegrityHMACSHA256, IntegrityHMACSHA512},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			svc := newKRService(t)
+			svc.addKey("vol-key-1")
+			svc.addKey("vol-key-2")
+			node := newKRNode(t, true)
+			release := svc.releaseFor(node.appraisal)
+			v := kriVolume(t, krProvider(t, svc, node, "vol-key-1"), tt.before)
+			replacement := kriVolume(t, krProvider(t, svc, node, "vol-key-1"), tt.after)
+			image, err := os.ReadFile(replacement.Path())
+			require.NoError(t, err)
+
+			var released []string
+			replacing := func(ctx context.Context, req KeyReleaseRequest) (*keyrelease.Release, error) {
+				if len(released) == 0 {
+					if err := os.WriteFile(v.Path(), image, 0o600); err != nil {
+						return nil, err
+					}
+				}
+				released = append(released, req.KeyID)
+				return release(ctx, req)
+			}
+			next, err := NewReleaseProvider("vol-key-2", krPolicy, replacing, node.recipient)
+			require.NoError(t, err)
+			enr, err := RotateRelease(ctx, v, next, krKDF())
+			require.ErrorIs(t, err, ErrInvalidReleaseToken)
+			assert.Equal(t, luks2.Enrollment{}, enr)
+			assert.Equal(t, []string{"vol-key-1"}, released, "the new credential is not released")
+			got, err := os.ReadFile(v.Path())
+			require.NoError(t, err)
+			assert.True(t, bytes.Equal(image, got), "nothing is written")
+
+			key, err := UnlockWithRelease(ctx, v, release, node.recipient)
+			require.NoError(t, err, "the old credential still opens the volume")
+			key.Destroy()
+		})
+	}
+}
+
 // A provider that comes from the token of a volume of another mode writes no
 // keyslot.
 func TestEnrollRefusesProviderOfAnotherIntegrity(t *testing.T) {
@@ -461,10 +511,11 @@ func TestIntegrityEveryTokenIsCompared(t *testing.T) {
 	image, err := os.ReadFile(v.Path())
 	require.NoError(t, err)
 
+	// The subtests release the same keys, and a release is refused when another
+	// one changes the key's policy record under it: they run in order.
 	for _, tt := range tests {
 		for place, rt := range tokens {
 			t.Run(fmt.Sprintf("%s in token %d of 2", tt.name, place+1), func(t *testing.T) {
-				t.Parallel()
 				v := krVolume(t)
 				require.NoError(t, os.WriteFile(v.Path(), image, 0o600))
 				var calls atomic.Int64
