@@ -790,6 +790,41 @@ func TestDecide_ResultStoreReusesItsBuffer(t *testing.T) {
 	}
 }
 
+// The grant keeps its own copy of the register digest: a store that writes the
+// next result into the same buffer does not change the certificate's evidence.
+func TestDecide_GrantOutlivesTheStoresBuffer(t *testing.T) {
+	buffer := bytes.Clone(registers[:])
+	store := storeFunc(func(node, id string) (Result, error) {
+		res := affirming()
+		res.Node, res.ID = node, id
+		digest := registers
+		if node == otherNode {
+			digest = otherValue
+		}
+		copy(buffer, digest[:])
+		res.LogRegisters.Digest = buffer
+		return res, nil
+	})
+	g, err := NewGate(store, fakeReleases{sets: webSet()}, testClock()).Decide(context.Background(), attestedRequest())
+	if err != nil {
+		t.Fatalf("Decide: %v", err)
+	}
+	before, err := g.Extensions()
+	if err != nil || len(before) != 1 {
+		t.Fatalf("Extensions = %v, %v", before, err)
+	}
+	if _, err := store.Result(context.Background(), otherNode, "res-2"); err != nil {
+		t.Fatalf("read another result: %v", err)
+	}
+	after, err := g.Extensions()
+	if err != nil || len(after) != 1 {
+		t.Fatalf("Extensions after another result was read = %v, %v", after, err)
+	}
+	if !bytes.Equal(before[0].Value, after[0].Value) || !bytes.Equal(g.Evidence.PCRDigest, registers[:]) {
+		t.Fatalf("the evidence changed with the store's buffer: digest %x, want %x", g.Evidence.PCRDigest, registers)
+	}
+}
+
 // Old evidence asks for a new round only when a round would help.
 func TestDecide_OldEvidenceHidesNoOtherFailure(t *testing.T) {
 	boom := errors.New("store down")
