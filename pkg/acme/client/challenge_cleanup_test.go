@@ -1075,6 +1075,45 @@ func TestPreCheckDNSSolver_CanceledCallerAllowFailure(t *testing.T) {
 
 // retryingSolver solves again when the first attempt fails, and then runs
 // after.
+// TestPreCheckDNSSolver_CanceledCallerCheckSucceeds: a check that succeeds
+// after the caller canceled does not make the Solve succeed.
+func TestPreCheckDNSSolver_CanceledCallerCheckSucceeds(t *testing.T) {
+	for _, allowFailure := range []bool{false, true} {
+		t.Run(fmt.Sprintf("AllowFailure %v", allowFailure), func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			provider := newZoneProvider()
+			base, err := NewDNSSolver(provider)
+			if err != nil {
+				t.Fatal(err)
+			}
+			solver := WrapPreCheck(base, &PreCheckOption{
+				AllowFailure: allowFailure,
+				CheckFunc:    func(context.Context, string, string) error { cancel(); return nil },
+			})
+			err = solver.Solve(ctx, "example.com", cleanupTestAuthz().Challenges[0], "keyAuth")
+			if !errors.Is(err, context.Canceled) || errors.Is(err, ErrDNSRecordCleanup) {
+				t.Errorf("err = %v, want context.Canceled and no cleanup failure", err)
+			}
+			provider.check(t, "after the canceled Solve")
+			if n := solver.ActiveRecordCount(); n != 0 {
+				t.Errorf("%d records tracked, want 0", n)
+			}
+		})
+	}
+}
+
+// TestWaitForCheck_CanceledCallerCheckSucceeds: the wait that the pre-check and
+// the propagation check share does not accept a success after ctx has ended.
+func TestWaitForCheck_CanceledCallerCheckSucceeds(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	err := waitForCheck(ctx, time.Minute, time.Minute, func() (bool, error) { cancel(); return true, nil })
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v, want context.Canceled", err)
+	}
+}
+
 type retryingSolver struct {
 	*DNSSolver
 	after func() error
