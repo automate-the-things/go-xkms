@@ -7,6 +7,7 @@ package buildgates
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -100,30 +101,36 @@ func TestPKCS11OPTEE_ImageIsPinnedByDigest(t *testing.T) {
 
 func TestPKCS11OPTEE_PathsSelectTheJob(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		event string
-		files []string
-		want  string
+		name     string
+		event    string
+		files    []string
+		want     string
+		docsPush []string // the second argument, when the case gives one
 	}{
-		{"the backend", "pull_request", []string{"README.md", "pkg/backend/pkcs11/session_pool.go"}, "true"},
-		{"a package under the backend", "pull_request", []string{"pkg/backend/pkcs11/sub/x.go"}, "true"},
-		{"the suite", "pull_request", []string{"test/integration/pkcs11/optee/token_test.go"}, "true"},
-		{"the golden file", "pull_request", []string{"test/integration/pkcs11/optee/testdata/mechanisms.golden"}, "true"},
-		{"the runner", "pull_request", []string{opteeRunner}, "true"},
-		{"the selection", "pull_request", []string{opteeSelect}, "true"},
-		{"the image pin", "pull_request", []string{"scripts/tool-pins.sh"}, "true"},
-		{"the target", "pull_request", []string{"Makefile"}, "true"},
-		{"the workflow", "pull_request", []string{".github/workflows/ci.yml"}, "true"},
-		{"another backend", "pull_request", []string{"pkg/backend/tpm2/tpm2.go", "docs/SPEC.md"}, "false"},
-		{"the SoftHSM suite", "pull_request", []string{"test/integration/pkcs11/pkcs11_test.go"}, "false"},
-		{"a name that only starts alike", "pull_request", []string{"pkg/backend/pkcs11x/a.go", "tools/Makefile"}, "false"},
-		{"a diff that could not be read", "pull_request", nil, "true"},
-		{"a push to main", "push", nil, "true"},
-		{"the nightly run", "schedule", nil, "true"},
-		{"a merge group", "merge_group", []string{"pkg/backend/pkcs11/session_pool.go"}, "false"},
+		{"the backend", "pull_request", []string{"README.md", "pkg/backend/pkcs11/session_pool.go"}, "true", nil},
+		{"a package under the backend", "pull_request", []string{"pkg/backend/pkcs11/sub/x.go"}, "true", nil},
+		{"the suite", "pull_request", []string{"test/integration/pkcs11/optee/token_test.go"}, "true", nil},
+		{"the golden file", "pull_request", []string{"test/integration/pkcs11/optee/testdata/mechanisms.golden"}, "true", nil},
+		{"the runner", "pull_request", []string{opteeRunner}, "true", nil},
+		{"the selection", "pull_request", []string{opteeSelect}, "true", nil},
+		{"the image pin", "pull_request", []string{"scripts/tool-pins.sh"}, "true", nil},
+		{"the target", "pull_request", []string{"Makefile"}, "true", nil},
+		{"the workflow", "pull_request", []string{".github/workflows/ci.yml"}, "true", nil},
+		{"another backend", "pull_request", []string{"pkg/backend/tpm2/tpm2.go", "docs/SPEC.md"}, "false", nil},
+		{"the SoftHSM suite", "pull_request", []string{"test/integration/pkcs11/pkcs11_test.go"}, "false", nil},
+		{"a name that only starts alike", "pull_request", []string{"pkg/backend/pkcs11x/a.go", "tools/Makefile"}, "false", nil},
+		{"a diff that could not be read", "pull_request", nil, "true", nil},
+		{"a push to main", "push", nil, "true", nil},
+		{"a push to main that is not documentation only", "push", nil, "true", []string{"false"}},
+		{"a push to main of documentation only", "push", nil, "false", []string{"true"}},
+		{"the nightly run", "schedule", nil, "true", nil},
+		{"the nightly run, whatever the push flag", "schedule", nil, "true", []string{"true"}},
+		{"a dispatch", "workflow_dispatch", nil, "true", []string{"false"}},
+		{"the backend, whatever the push flag", "pull_request", []string{"pkg/backend/pkcs11/session_pool.go"}, "true", []string{"true"}},
+		{"a merge group", "merge_group", []string{"pkg/backend/pkcs11/session_pool.go"}, "false", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cmd := exec.Command(filepath.Join(repoRoot, opteeSelect), tc.event) // #nosec G204 -- a fixed script and test values
+			cmd := exec.Command(filepath.Join(repoRoot, opteeSelect), append([]string{tc.event}, tc.docsPush...)...) // #nosec G204 -- a fixed script and test values
 			// The workflow prints the names with a trailing newline, so an
 			// unreadable diff is one empty line.
 			cmd.Stdin = strings.NewReader(strings.Join(tc.files, "\n") + "\n")
@@ -132,21 +139,31 @@ func TestPKCS11OPTEE_PathsSelectTheJob(t *testing.T) {
 				t.Fatalf("%s %s: %v\n%s", opteeSelect, tc.event, err, out)
 			}
 			if got := strings.TrimSpace(string(out)); got != tc.want {
-				t.Errorf("%s with %q selected %s, want %s", tc.event, tc.files, got, tc.want)
+				t.Errorf("%s %q with %q selected %s, want %s", tc.event, tc.docsPush, tc.files, got, tc.want)
 			}
 		})
 	}
 
-	if out, err := exec.Command(filepath.Join(repoRoot, opteeSelect)).CombinedOutput(); err == nil {
-		t.Errorf("%s without an event answered %q, want a failure", opteeSelect, out)
+	for _, args := range [][]string{
+		nil, {""}, {"push", ""}, {"push", "yes"}, {"pull_request", "TRUE"}, {"push", "true", "true"},
+	} {
+		out, err := exec.Command(filepath.Join(repoRoot, opteeSelect), args...).CombinedOutput() // #nosec G204 -- a fixed script and test values
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 2 || !strings.HasPrefix(string(out), "usage: ") {
+			t.Errorf("%s %q: %v, %q; want status 2 and the usage", opteeSelect, args, err, out)
+		}
 	}
 
 	// The answer reaches the job: preflight asks the script, runs the job
 	// when the script fails, and the job reads that output. TestCIGateTiers...
 	// checks the rest of the job's condition.
 	ci := readCIText(t)
-	if want := opteeSelect + ` "$EVENT") || pkcs11_optee=true`; !strings.Contains(ci, want) {
-		t.Errorf("ci.yml's preflight lacks %q", want)
+	ask := opteeSelect + ` "$EVENT" "$docs_push") || pkcs11_optee=true`
+	call := strings.Index(ci, ask)
+	if call < 0 {
+		t.Errorf("ci.yml's preflight lacks %q", ask)
+	} else if last := strings.LastIndex(ci, " docs_push=true "); last < 0 || last > call {
+		t.Errorf("ci.yml's preflight sets docs_push after it calls %s", opteeSelect)
 	}
 	j := parseWorkflow(t, []byte(ci)).Jobs[opteeJob]
 	if !slices.Contains(j.Needs, "preflight") {
@@ -154,6 +171,102 @@ func TestPKCS11OPTEE_PathsSelectTheJob(t *testing.T) {
 	}
 	if want := "needs.preflight.outputs.pkcs11_optee != 'false'"; !strings.Contains(condition(j.If), want) {
 		t.Errorf("job %s's if: is %q, want it to hold %q", opteeJob, condition(j.If), want)
+	}
+}
+
+// opteeGateLine starts the line of CI Gate's script that judges the job.
+const opteeGateLine = "check " + opteeJob + " "
+
+// opteeNeedResult matches a job's result as the gate's script names it.
+var opteeNeedResult = regexp.MustCompile(`\$\{\{ needs\.([A-Za-z0-9_-]+)\.result \}\}`)
+
+// opteeGateProblems runs CI Gate's script with the OP-TEE job skipped and
+// every other job passed, and lists each run it judges wrongly: the skip
+// passes only where the selector answered false.
+func opteeGateProblems(t *testing.T, ci string) []string {
+	t.Helper()
+	script := ""
+	for _, step := range parseWorkflow(t, []byte(ci)).Jobs[gateJob].Steps {
+		if strings.Contains(step.Run, opteeGateLine) {
+			script = step.Run
+		}
+	}
+	if script == "" {
+		t.Fatalf("%s has no line %q", gateJob, opteeGateLine)
+	}
+	script = opteeNeedResult.ReplaceAllStringFunc(script, func(ref string) string {
+		if opteeNeedResult.FindStringSubmatch(ref)[1] == opteeJob {
+			return "skipped"
+		}
+		return "success"
+	})
+
+	var problems []string
+	for _, tc := range []struct {
+		name               string
+		pull, docs, picked string
+		pass               bool
+	}{
+		{"a docs-only push the selector declined", "false", "true", "false", true},
+		{"a docs-only push the selector chose", "false", "true", "true", false},
+		{"another push", "false", "false", "true", false},
+		{"a pull request the selector declined", "true", "false", "false", true},
+		{"a pull request the selector chose", "true", "false", "true", false},
+	} {
+		cmd := exec.Command("bash", "-e", "-c", script) // #nosec G204 -- the repository's own workflow step
+		cmd.Env = []string{
+			"PATH=" + os.Getenv("PATH"),
+			"PULL=" + tc.pull, "DIFF_EVENT=" + tc.pull, "DOCS_PUSH=" + tc.docs, "DOCS_ONLY=" + tc.docs, "OPTEE_SEL=" + tc.picked,
+			"FULL_TIER=true", "NIGHTLY=false", "DRAFT=false", "SCHEDULE=false", "SCHEDULE_GUARD=run", "PROOF=",
+			"LINT_GATES_SEL=true", "INTEGRATION_SEL=true", "CODE_SEL=true", "GO_SEL=true", "IT_NONE=false",
+			"QUEUE=false", "MQ_SKIP=", "MQ_PROOF=", "TOOLCHAIN_HIT=false", "RUNNER_DOCKER=", "SERVER_URL=https://github.com",
+		}
+		out, err := cmd.CombinedOutput()
+		verdict := "FAIL " + opteeJob + " (skipped)"
+		if tc.pass {
+			verdict = "SKIP " + opteeJob + " (the preflight did not select it"
+		}
+		if (err == nil) != tc.pass || !strings.Contains(string(out), verdict) {
+			problems = append(problems, fmt.Sprintf("%s: the gate gave %v, want pass %t and %q:\n%s", tc.name, err, tc.pass, verdict, out))
+		}
+	}
+	return problems
+}
+
+func TestPKCS11OPTEE_GateAcceptsOnlyTheSelectorsSkip(t *testing.T) {
+	ci := readCIText(t)
+	for _, p := range opteeGateProblems(t, ci) {
+		t.Error(p)
+	}
+
+	// The two ways back to a skip the selector did not decide.
+	for _, tc := range []struct {
+		name, old, new string
+		problems       func(broken string) []string
+		want           string
+	}{
+		{
+			"the gate's docs-only branch takes the paths tier",
+			"^(once|code|scoped|full|sweep)$", "^(once|code|scoped|full|sweep|paths)$",
+			func(broken string) []string { return opteeGateProblems(t, broken) },
+			"a docs-only push the selector chose: ",
+		},
+		{
+			"the job skips on docs_push itself",
+			"needs.preflight.outputs.pkcs11_optee != 'false' }}", "needs.preflight.outputs.pkcs11_optee != 'false' && " + docsPushSkip + " }}",
+			func(broken string) []string { return tierProblems(parseWorkflow(t, []byte(broken))) },
+			opteeJob + " is tagged paths but its if:",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !strings.Contains(ci, tc.old) {
+				t.Fatalf("ci.yml has no %q to replace", tc.old)
+			}
+			problems := tc.problems(strings.ReplaceAll(ci, tc.old, tc.new))
+			if !slices.ContainsFunc(problems, func(p string) bool { return strings.HasPrefix(p, tc.want) }) {
+				t.Errorf("got %q, want a problem that starts with %q", problems, tc.want)
+			}
+		})
 	}
 }
 

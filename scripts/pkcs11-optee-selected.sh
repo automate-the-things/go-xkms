@@ -1,25 +1,40 @@
 #!/usr/bin/env bash
-# pkcs11-optee-selected.sh <event>: does this CI run boot the OP-TEE machine?
-# Prints true or false. SPEC row pkcs11-optee-token (#4147).
+# pkcs11-optee-selected.sh <event> [docs-only push: true|false]: does this CI
+# run boot the OP-TEE machine? Prints true or false. SPEC row pkcs11-optee-token (#4147).
 #
 # On a pull_request the changed file names come on stdin, one to a line. The
 # answer is true when one of them is the PKCS#11 backend, the suite that runs
 # in the machine, or the job itself; it is also true when no name came, since
 # an empty list means the diff could not be read. A merge_group run boots no
-# machine: the pull request did, and the push to main does again. Every other
-# event (a push, the nightly run, a dispatch) boots it.
+# machine: the pull request did, and the push to main does again. A push that
+# changes documentation only boots none either: the second argument says so,
+# and it counts on a push alone. Every other event (any other push, the nightly
+# run, a dispatch) boots it.
 #
-# ci.yml's preflight asks once, and CI Gate accepts a skipped job only on the
-# answer false.
+# ci.yml's preflight asks once, and that answer alone decides: the job reads no
+# other output about the change, and CI Gate accepts its skip for the change
+# only on the answer false. An argument the script does not know is an error,
+# which preflight reads as true.
 set -euo pipefail
 
-if [ "$#" -ne 1 ] || [ -z "$1" ]; then
-  echo "usage: pkcs11-optee-selected.sh <event> < changed-files" >&2
+usage() {
+  echo "usage: pkcs11-optee-selected.sh <event> [true|false] < changed-files" >&2
   exit 2
-fi
+}
+
+if [ "$#" -lt 1 ] || [ "$#" -gt 2 ] || [ -z "$1" ]; then usage; fi
+docs_push=${2-false}
+case "$docs_push" in
+  true | false) ;;
+  *) usage ;;
+esac
 
 case "$1" in
   merge_group) echo false; exit 0 ;;
+  push)
+    if [ "$docs_push" = true ]; then echo false; else echo true; fi
+    exit 0
+    ;;
   pull_request) ;;
   *) echo true; exit 0 ;;
 esac
