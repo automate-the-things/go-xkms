@@ -29,11 +29,16 @@
     {"name": "not_before", "type": "time", "layer": "node", "classes": ["endorsed"], "default": "member", "floor": "public", "mandatory": false},
     {"name": "not_after", "type": "time", "layer": "node", "classes": ["endorsed"], "default": "member", "floor": "public", "mandatory": false},
     {"name": "baseline_source", "type": "string", "layer": "node", "classes": ["verified"], "default": "member", "floor": "public", "mandatory": false},
+    {"name": "infrastructure_provider", "type": "string", "layer": "node", "classes": ["endorsed"], "default": "customer", "floor": "member", "mandatory": false},
+    {"name": "region", "type": "string", "layer": "node", "classes": ["endorsed"], "default": "customer", "floor": "member", "mandatory": false},
+    {"name": "zone", "type": "string", "layer": "node", "classes": ["endorsed"], "default": "customer", "floor": "member", "mandatory": false},
+    {"name": "instance_family", "type": "string", "layer": "node", "classes": ["endorsed"], "default": "customer", "floor": "member", "mandatory": false},
     {"name": "root_class", "type": "string", "layer": "hardware", "classes": ["verified"], "default": "member", "floor": "public", "mandatory": false},
     {"name": "root.class", "type": "string", "layer": "vm", "classes": ["verified"], "default": "member", "floor": "public", "mandatory": false},
     {"name": "vtpm.boundary", "type": "string", "layer": "vm", "classes": ["verified"], "default": "member", "floor": "public", "mandatory": false},
     {"name": "vtpm.generation", "type": "int", "layer": "vm", "classes": ["verified"], "default": "member", "floor": "public", "mandatory": false},
     {"name": "host.class", "type": "string", "layer": "vm", "classes": ["verified"], "default": "member", "floor": "public", "mandatory": false},
-    {"name": "host.result", "type": "string", "layer": "vm", "classes": ["verified"], "default": "member", "floor": "public", "mandatory": false}
+    {"name": "host.result", "type": "string", "layer": "vm", "classes": ["verified"], "default": "member", "floor": "public", "mandatory": false},
+    {"name": "module.validation", "type": "object", "layer": "properties", "classes": ["measured", "endorsed"], "default": "member", "floor": "public", "mandatory": false}
   ]
 }

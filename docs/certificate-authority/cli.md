@@ -1,6 +1,6 @@
 # Certificate Authority — CLI
 
-> **Status: NORMATIVE** · Feature: `certificate-authority` · Repo: `go-xkms` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `certificate-authority` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 Binary: `xkmsctl`. Groups: `ca` (the authority), `cert` (certificate storage
 against a key), `tls` (TLS material). Sources: `cmd/xkmsctl/ca.go`,
@@ -147,14 +147,16 @@ attestation semantics are in [`../tpm2/cli.md`](../tpm2/cli.md).
 
 | Verb | Required flags | Other flags |
 |---|---|---|
-| `ca tcg issue-ek` | `--cn`, `--ek-pub` (DER EK public key) | `--org`, `--output` (PEM) |
 | `ca tcg sign-csr` | `--cn`, `--csr` (packed `TCG_CSR_IDEVID`) | `--org`, `--output` (directory, DER) |
 | `ca tcg enroll` | `--cn`, `--packed-csr` (packed `TCG_CSR_IDEVID`) | `--org`, `--output` (directory) |
 | `ca tcg enroll-complete` | `--enrollment-id`, `--activated-secret` (file the device's TPM2_ActivateCredential recovered) | `--output` (directory) |
 | `ca tcg issue-lak` | `--tpm-manufacturer`, `--tpm-model`, `--tpm-firmware`, `--iak-cert`, `--certify-info`, `--signature`, `--signature-algorithm`, `--lak-public-area` | `--nonce`, `--output` (PEM) |
 
+There is no `ca tcg issue-ek`: an EK certificate comes only from the ACME
+challenge `endorse-01` (see [`../acme-issuance/cli.md`](../acme-issuance/cli.md)).
 There is no `ca tcg issue-ak`: an AK certificate from a bare public key is
-not issued (see [api.md](api.md#tcg-enrollment-tcgcaservice)).
+not issued. Use `ca tcg enroll`, then `ca tcg enroll-complete` (see
+[api.md](api.md#tcg-enrollment-tcgcaservice)).
 
 ## `xkmsctl cert`
 
@@ -221,9 +223,9 @@ is establishing trust in a server you have not met, not operating the CA.
 
 `CommandDefinition` entries exist in
 `test/integration/api/commands/commands.go` for `ca-bundle`, `ca-certificate`,
-`ca-crl`, `ca-issue`, `ca-revoke`, `ca-sign-csr`, `ca-status`, `cert-get`,
-`cert-list`, `tls-get` — the `ca` group is the best-covered group in the repo.
+`ca-crl`, `ca-issue`, `ca-revoke`, `ca-sign-csr`, `ca-sign-csr-tls-peer`,
+`ca-status`, `cert-get`, `cert-list`, `tls-get`, `tls-cert-save` (`cert save`),
+`tls-chain-save` (`cert save-chain`) and `tls-cert-delete` (`cert delete`) — the `ca` group is the best-covered group in the repo.
 
-**Defect (parity suite is behind):** `cert save`, `cert delete`, `cert exists`,
-`cert save-chain`, `cert get-chain`, `cert generate-ca`, `cert issue`,
+**Defect (parity suite is behind):** `cert exists`, `cert get-chain`, `cert generate-ca`, `cert issue`,
 `ca requests`, `ca import` and the `ca tcg` verbs have no definitions.

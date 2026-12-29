@@ -74,28 +74,6 @@ export interface IsRevokedResponse {
     reason?: number;
     message?: string;
 }
-export interface IssueEKCertificateRequest {
-    common_name: string;
-    organization?: string;
-    ek_public_key: Base64;
-    tenant_id?: string;
-}
-export interface IssueEKCertificateResponse {
-    certificate_der: Base64;
-    certificate_pem: Base64;
-    serial_number: string;
-}
-export interface IssueAKCertificateRequest {
-    common_name: string;
-    organization?: string;
-    public_key: Base64;
-    tenant_id?: string;
-}
-export interface IssueAKCertificateResponse {
-    certificate_der: Base64;
-    certificate_pem: Base64;
-    serial_number: string;
-}
 export interface SignTCGCSRRequest {
     common_name: string;
     organization?: string;
