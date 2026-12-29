@@ -12,6 +12,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"math/big"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -99,6 +100,9 @@ type leafSpec struct {
 	curve  elliptic.Curve
 	// rootName, when set, names the ARK instead of AMD's "ARK-Milan".
 	rootName *pkix.Name
+	// issuerName, when set, is the CN of the leaf's issuer instead of AMD's
+	// for the leaf's kind and the ARK's product.
+	issuerName string
 }
 
 func defaultLeaf() leafSpec {
@@ -138,9 +142,18 @@ func newSNPFixture(t *testing.T, spec leafSpec) *snpFixture {
 		arkTmpl.Subject = *spec.rootName
 	}
 	arkCert := mustCert(t, arkTmpl, arkTmpl, &ark.PublicKey, ark)
+	// AMD's ASK issues VCEKs, its ASVK VLEKs.
+	product := strings.TrimPrefix(arkTmpl.Subject.CommonName, "ARK-")
+	askName := "SEV-" + product
+	if spec.vlek {
+		askName = "SEV-VLEK-" + product
+	}
+	if spec.issuerName != "" {
+		askName = spec.issuerName
+	}
 	askTmpl := &x509.Certificate{
 		SerialNumber:          big.NewInt(2),
-		Subject:               pkix.Name{CommonName: "SEV-Milan", Organization: []string{"Advanced Micro Devices"}},
+		Subject:               pkix.Name{CommonName: askName, Organization: []string{"Advanced Micro Devices"}},
 		NotBefore:             now.Add(-time.Hour),
 		NotAfter:              now.Add(24 * time.Hour),
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
