@@ -3121,21 +3121,26 @@ func (s *Server) ensureTLSServerCert(xkmsCA tlsBootstrapCA, keystoreType types.S
 	// present (#140).
 	dnsNames, ipAddrs := s.serverCertSANs(serverCN, false)
 
-	// An existing certificate is reused only while it presents exactly the
-	// configured SANs. One issued before a configuration change -- or before
-	// the SANs became configuration at all -- is retired and reissued, or the
-	// new setting would never reach an upgraded node.
+	// An existing certificate is reused only while it is within its validity
+	// period and presents exactly the configured SANs. One issued before a
+	// configuration change -- or before the SANs became configuration at all
+	// -- is retired and reissued, or the new setting would never reach an
+	// upgraded node. So is an expired one, which every client rejects.
 	retired := false
 	if existing, err := xkmsCA.TLSCertificate(s.ctx, attrs); err == nil {
 		leaf := tlsLeaf(existing)
 		sansMatch := leaf != nil && presentsSANs(leaf, dnsNames, ipAddrs)
-		if sansMatch && tlsKeyMatchesLeaf(existing) {
+		inPeriod := leaf != nil && withinValidity(leaf, time.Now())
+		if inPeriod && sansMatch && tlsKeyMatchesLeaf(existing) {
 			s.logger.Info("TLS server certificate already exists", "cn", serverCN)
 			return nil
 		}
 		switch {
 		case leaf == nil:
 			s.logger.Warn("TLS server certificate exists but carries no leaf to inspect; reissuing", "cn", serverCN)
+		case !inPeriod:
+			s.logger.Warn("TLS server certificate is outside its validity period; reissuing",
+				"cn", serverCN, "not_before", leaf.NotBefore, "not_after", leaf.NotAfter)
 		case sansMatch:
 			s.logger.Warn("TLS server certificate exists but its key is another one; reissuing", "cn", serverCN)
 		default:
@@ -3179,14 +3184,19 @@ func (s *Server) ensureTLSServerCert(xkmsCA tlsBootstrapCA, keystoreType types.S
 	if errors.Is(err, ca.ErrCertificateAlreadyExists) {
 		// Stale state: the CA's certStore has a certificate the backend lacks
 		// (volumes partially cleaned between runs). It is synced to the
-		// backend only while it presents the configured SANs; otherwise it
-		// is as stale as any other and is retired and reissued, or an
-		// upgraded node would keep the old names through this path too.
+		// backend only while it is within its validity period and presents
+		// the configured SANs; otherwise it is as stale as any other and is
+		// retired and reissued, or an upgraded node would keep the old names
+		// through this path too.
 		existing, gerr := xkmsCA.CertStore().GetCertificate(serverCN)
 		if gerr != nil {
 			return &ErrTLSCertOp{Operation: "retrieve existing TLS cert from CA certStore", Err: gerr}
 		}
-		if presentsSANs(existing, dnsNames, ipAddrs) {
+		switch {
+		case !withinValidity(existing, time.Now()):
+			s.logger.Warn("TLS server certificate in the CA certStore is outside its validity period; reissuing",
+				"cn", serverCN, "not_before", existing.NotBefore, "not_after", existing.NotAfter)
+		case presentsSANs(existing, dnsNames, ipAddrs):
 			if err := s.syncExistingTLSCert(xkmsCA, serverCN, keystoreType); err != nil {
 				return err
 			}
@@ -3197,7 +3207,7 @@ func (s *Server) ensureTLSServerCert(xkmsCA tlsBootstrapCA, keystoreType types.S
 				return err
 			}
 			s.logger.Warn("TLS server certificate in the CA certStore has no key or another one; reissuing", "cn", serverCN)
-		} else {
+		default:
 			s.logger.Info("TLS server certificate in the CA certStore no longer presents the configured SANs; reissuing",
 				"cn", serverCN, "have_dns", existing.DNSNames, "want_dns", dnsNames)
 		}
@@ -3227,6 +3237,12 @@ func (s *Server) ensureTLSServerCert(xkmsCA tlsBootstrapCA, keystoreType types.S
 
 	s.logger.Info("TLS server certificate issued", "cn", serverCN)
 	return nil
+}
+
+// withinValidity reports whether cert is valid at now, both ends of its
+// validity period included (RFC 5280 section 4.1.2.5).
+func withinValidity(cert *x509.Certificate, now time.Time) bool {
+	return !now.Before(cert.NotBefore) && !now.After(cert.NotAfter)
 }
 
 // tlsServerBackend returns the backend that holds the TLS server certificate
