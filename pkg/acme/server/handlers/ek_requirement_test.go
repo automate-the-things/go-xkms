@@ -44,6 +44,15 @@ func noEKCSR(t *testing.T, f *endorse01Fixture) []byte {
 	return csrDER
 }
 
+// approveNoEK has an admin of the account's tenant approve the fixture's
+// device key.
+func approveNoEK(t *testing.T, f *endorse01Fixture) {
+	t.Helper()
+	store := newMemoryApprovalStore(t)
+	require.NoError(t, store.Put(context.Background(), *approvalFor(t, f, issuanceTenant(f.account))))
+	f.service.endorsementApprovals = store
+}
+
 // An endorse-01 request without an EK is refused, and the order stays
 // retryable, unless the tenant relaxed the EK requirement: by default (no
 // setting), when the setting cannot be read, and when the tenant requires it.
@@ -56,6 +65,7 @@ func TestOrderFinalize_Endorse01WithoutEK_RefusedUnlessRelaxed(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newEndorse01Fixture(t)
 			f.service.ekRequirement = requirement
+			approveNoEK(t, f)
 
 			resp := f.finalize(t, noEKCSR(t, f))
 
@@ -76,6 +86,7 @@ func TestOrderFinalize_Endorse01WithoutEK_IssuedWithoutHardwareProvenance(t *tes
 	f := newEndorse01Fixture(t)
 	requirement := &fakeEKRequirement{required: false}
 	f.service.ekRequirement = requirement
+	approveNoEK(t, f)
 
 	resp := f.finalize(t, noEKCSR(t, f))
 
@@ -91,6 +102,7 @@ func TestOrderFinalize_Endorse01WithoutEK_IssuedWithoutHardwareProvenance(t *tes
 func TestOrderFinalize_Endorse01WithoutEK_RefusesAnotherKey(t *testing.T) {
 	f := newEndorse01Fixture(t)
 	f.service.ekRequirement = &fakeEKRequirement{required: false}
+	approveNoEK(t, f)
 	csrDER, err := x509.CreateCertificateRequest(rand.Reader, noEKTemplate, endorse01CSRKey(t))
 	require.NoError(t, err)
 
@@ -145,6 +157,7 @@ func TestOrderFinalize_Endorse01WithoutEK_RefusedByTheAccountBinding(t *testing.
 		t.Run(tc.name, func(t *testing.T) {
 			f := newEndorse01Fixture(t)
 			f.service.ekRequirement = &fakeEKRequirement{required: false}
+			approveNoEK(t, f)
 			tc.bind(t, f)
 
 			resp := f.finalize(t, noEKCSR(t, f))
@@ -262,6 +275,29 @@ func TestOrderFinalize_Endorse01WithoutEK_RequiresAnApprovalOfItsTenant(t *testi
 	}
 }
 
+// A server with no approval store issues nothing to a device without an EK:
+// neither hardware nor an admin vouches for it. A device with an EK is still
+// endorsed there on its account binding.
+func TestOrderFinalize_Endorse01WithoutEK_RefusedWithoutAnApprovalStore(t *testing.T) {
+	f := newEndorse01Fixture(t)
+	f.service.ekRequirement = &fakeEKRequirement{required: false}
+	require.Nil(t, f.service.endorsementApprovals)
+
+	resp := f.finalize(t, noEKCSR(t, f))
+
+	assertErrorType(t, resp, common.ErrTypeUnauthorized, http.StatusUnauthorized)
+	assert.Nil(t, f.mockCA.lastSignOptions, "the CA was not called")
+	assert.Nil(t, f.mockCA.lastEKRequest)
+	updated, err := f.orderDAO.Get(context.Background(), f.order.ID)
+	require.NoError(t, err)
+	assert.Equal(t, common.StatusReady, updated.Status)
+
+	template := &x509.CertificateRequest{Subject: pkix.Name{CommonName: "node-01-ek"}}
+	resp = f.finalize(t, createEndorse01CSR(t, template, endorse01CSRKey(t)))
+	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+	assert.NotNil(t, f.mockCA.lastEKRequest)
+}
+
 // The TPM endorsement CA signs EK certificates only. The tenant's one CA here
 // is its endorsement intermediate, whose key cannot be reached: an EK
 // endorsement needs it and fails, and a device without an EK is issued its
@@ -299,6 +335,7 @@ func TestOrderFinalize_Endorse01WithoutEK_NeverSignedByTheEndorsementCA(t *testi
 	})
 	t.Run("without an EK", func(t *testing.T) {
 		f := setup(t)
+		approveNoEK(t, f)
 		resp := f.finalize(t, noEKCSR(t, f))
 		require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
 		assert.Nil(t, f.mockCA.lastEKRequest)

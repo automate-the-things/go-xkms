@@ -380,7 +380,8 @@ type Params struct {
 	// up by the account's tenant and the EK, puts its endorser extension on
 	// the EK certificate and refuses an EK with no approval. When nil,
 	// endorse-01 finalize is unchanged: the account's EAB binding is the
-	// only control.
+	// only control. A device without an EK (EKRequirement) is refused then:
+	// it is never issued a certificate without an approval.
 	EndorsementApprovals EndorsementApprovals
 
 	// AuditLogger records the security-relevant decisions this service makes:

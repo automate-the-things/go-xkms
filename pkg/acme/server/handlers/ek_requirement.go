@@ -45,9 +45,11 @@ func (s *RestService) ekRequired(ctx context.Context, account *entities.ACMEAcco
 // identifier key is its own key, so the request must be signed by it: the
 // certificate it is issued certifies that key, with no hardware-provenance
 // claim. An account whose external account binding registers a TPM
-// manufacturer is refused: its device has an EK to present. A request that
-// names a manufacturer, or a tenant that requires the EK, is an EK
-// endorsement (false, nil).
+// manufacturer is refused: its device has an EK to present. So is every such
+// request on a server with no approval store: with no hardware proof, the
+// admin's approval is what vouches for the device. A request that names a
+// manufacturer, or a tenant that requires the EK, is an EK endorsement
+// (false, nil).
 func (s *RestService) endorse01WithoutEK(
 	ctx context.Context,
 	account *entities.ACMEAccount,
@@ -74,6 +76,11 @@ func (s *RestService) endorse01WithoutEK(
 			"account_id", account.ID, "authorized", bound)
 		return false, common.Unauthorized("The external account binding registers a device with a TPM of manufacturer " +
 			bound + ", but the request names none")
+	}
+	if s.endorsementApprovals == nil {
+		s.logger.Warn("endorse-01 request without an EK refused: the server has no endorsement approval store",
+			"account_id", account.ID)
+		return false, common.Unauthorized("A device without an EK needs an admin's approval, and this server takes none")
 	}
 	return true, nil
 }
