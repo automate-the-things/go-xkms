@@ -261,7 +261,8 @@ func C_Initialize(pInitArgs C.CK_VOID_PTR) (rv C.CK_RV) {
 		}
 	}
 
-	if err := hardenProcess(); err != nil {
+	err := hardenProcess()
+	if err != nil {
 		return refuseInitialize(C.CKR_GENERAL_ERROR, "harden the process", err)
 	}
 

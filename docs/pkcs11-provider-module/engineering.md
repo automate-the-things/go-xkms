@@ -83,7 +83,7 @@ Cryptoki consumers cannot pass configuration, so the module reads it itself.
 Constants are in `pkg/pkcs11/module/config.go` (environment names at `:52-71`)
 and `cmd/pkcs11-module/offline.go`.
 
-- **Remote mode** — `C_Initialize` (`cmd/pkcs11-module/exports.go:280`) calls
+- **Remote mode** — `C_Initialize` (`cmd/pkcs11-module/exports.go:281`) calls
   `Module.Initialize(nil)`, which runs `Load()` (`module.go:512`) →
   `LoadWithPath(DefaultConfigPath)` (`config.go:847-878`). That reads the INI
   file `/etc/xkms/pkcs11.conf` (`config.go:39`) **if it exists**
@@ -365,9 +365,9 @@ opens the same token shares one counter per PIN (`MaxPINAttempts`,
 
 ## Interfaces and v3.2 status
 
-`C_GetInterface` (`exports.go:373-435`) accepts only the name `"PKCS 11"`
-(`:403`) and refuses any non-zero flags, `CKF_INTERFACE_FORK_SAFE` included
-(`:391`). A NULL name or version returns v3.2; version 2 returns the v2.40
+`C_GetInterface` (`exports.go:374-436`) accepts only the name `"PKCS 11"`
+(`:404`) and refuses any non-zero flags, `CKF_INTERFACE_FORK_SAFE` included
+(`:392`). A NULL name or version returns v3.2; version 2 returns the v2.40
 list, 3.0 the 3.0 list, 3.2 the 3.2 list; anything else is
 `CKR_ARGUMENTS_BAD`. The v3.2 functions are only in `functionList32`
 (`function_list.go:343`; `C_EncapsulateKey` at `:444`).
@@ -389,7 +389,7 @@ do not.
 
 Only these answer `CKR_FUNCTION_NOT_SUPPORTED`: the asynchronous functions
 (`module_async.go:79`, `:115`, `:152`) and
-`C_WaitForSlotEvent` without `CKF_DONT_BLOCK` (`exports.go:2139-2146`). The
+`C_WaitForSlotEvent` without `CKF_DONT_BLOCK` (`exports.go:2140-2147`). The
 message-based signature-first verification functions
 (`C_MessageVerifySignatureInit` and its siblings) do not exist; ordinary message
 verification does (`module.go:5509-5712`). Changes from v3.0:
@@ -492,8 +492,8 @@ in `pkg/config/config.go` refuse operations the module still lists:
 - **Objects are not slot-scoped** (`destroyTokenObjects`, `module.go:3056`).
 - **`C_InitToken` on an initialized token** requires its existing SO PIN
   (`module.go:1485-1489`).
-- **`*Update` length queries** do not consume input (`exports.go:1052`,
-  `:1196`).
+- **`*Update` length queries** do not consume input (`exports.go:1053`,
+  `:1197`).
 - **No fork safety**; `CKF_INTERFACE_FORK_SAFE` is refused.
 - **Finalize** destroys session objects and zeroizes the object manager
   (`module.go:1114`, `:1122`; `ObjectManager.Zeroize`, `object.go:3213`).
