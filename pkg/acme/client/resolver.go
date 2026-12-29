@@ -122,6 +122,9 @@ type solvedChallenge struct {
 	// tracked is set by a solver that remembers which setup its state belongs
 	// to. Such a solver leaves the state of other setups alone.
 	tracked atomic.Bool
+	// rollBackEnds is the deadline of the rollback a solver made during a
+	// failing Solve. The cleanup that follows ends by then too.
+	rollBackEnds atomic.Pointer[time.Time]
 }
 
 // setupContextKey is the context key of the *solvedChallenge worked on.
@@ -376,6 +379,9 @@ func (r *ChallengeResolver) solve(ctx context.Context, authz *acme.Authorization
 		return nil, nil, err
 	}
 
+	// A solver that retried may have rolled back an earlier attempt. That does
+	// not limit the cleanup of what it holds now.
+	solved.rollBackEnds.Store(nil)
 	r.keep(solved)
 	return challenge, solved, nil
 }
@@ -422,13 +428,19 @@ func (r *ChallengeResolver) forget(solved *solvedChallenge) {
 }
 
 // cleanUpSolved has the solver of solved remove what it set up. It runs even
-// when ctx has ended, for at most challengeCleanupTimeout. A failure leaves
+// when ctx has ended, for at most challengeCleanupTimeout. The time a rollback
+// inside a failed Solve took counts towards that. A failure leaves
 // provisioned state (e.g. a DNS TXT record) behind, so it is returned, as a
 // *ChallengeCleanupError, for the caller to join into its result, and the
 // setup stays outstanding.
 func (r *ChallengeResolver) cleanUpSolved(ctx context.Context, solved *solvedChallenge) error {
 	cleanupCtx, cancel := cleanupContext(ctx)
 	defer cancel()
+	if ends := solved.rollBackEnds.Load(); ends != nil {
+		var cancelEarlier context.CancelFunc
+		cleanupCtx, cancelEarlier = context.WithDeadline(cleanupCtx, *ends)
+		defer cancelEarlier()
+	}
 
 	if err := r.cleanUpSetup(cleanupCtx, solved); err != nil {
 		return &ChallengeCleanupError{

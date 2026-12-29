@@ -188,6 +188,7 @@ func (s *DNSSolver) solve(ctx context.Context, domain string, challenge *acme.Ch
 	setup := setupFrom(ctx)
 	if setup != nil {
 		setup.tracked.Store(true)
+		setup.rollBackEnds.Store(nil)
 	}
 
 	if s.closed.Load() {
@@ -271,6 +272,9 @@ func (s *DNSSolver) rollBack(ctx context.Context, domain, recordKey string, reco
 	}
 	cleanupCtx, cancel := cleanupContext(ctx)
 	defer cancel()
+	if ends, ok := cleanupCtx.Deadline(); ok && record.setup != nil {
+		record.setup.rollBackEnds.Store(&ends)
+	}
 
 	unlock, err := s.lockRecord(cleanupCtx, recordKey)
 	if err != nil {
@@ -503,7 +507,8 @@ type PreCheckOption struct {
 	// Default: 4s
 	Interval time.Duration
 
-	// AllowFailure allows the challenge to proceed even if pre-check fails
+	// AllowFailure allows the challenge to proceed even if pre-check fails.
+	// It does not cover a caller whose context ended: Solve then fails.
 	// Default: false
 	AllowFailure bool
 }
@@ -575,7 +580,7 @@ func (s *PreCheckDNSSolver) Solve(ctx context.Context, domain string, challenge 
 		return nil
 	}
 	err = s.runPreCheck(ctx, record.fqdn, record.value)
-	if err == nil || s.option.AllowFailure {
+	if err == nil || s.option.AllowFailure && ctx.Err() == nil {
 		return nil
 	}
 	return s.solver.rollBack(ctx, domain, buildRecordKey(domain, challenge.Token), record, &caerrors.TrustedCAError{

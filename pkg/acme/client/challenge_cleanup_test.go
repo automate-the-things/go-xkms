@@ -24,6 +24,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/crypto/acme"
@@ -781,6 +782,117 @@ func TestPreCheckDNSSolver_CanceledCaller(t *testing.T) {
 	}
 	if !errors.Is(err, caerrors.DNS) || !strings.Contains(err.Error(), "SERVFAIL") {
 		t.Errorf("err = %v, want a DNS error that names the last check", err)
+	}
+}
+
+// TestPreCheckDNSSolver_CanceledCallerAllowFailure: AllowFailure does not hide
+// that the caller has ended: the record is removed and afterSolve does not run.
+func TestPreCheckDNSSolver_CanceledCallerAllowFailure(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	provider := newMockDNSProvider()
+	solver := WrapPreCheck(newTestDNSSolver(t, provider), &PreCheckOption{
+		AllowFailure: true,
+		CheckFunc:    func(context.Context, string, string) error { cancel(); return ErrDNSRecordNotPresent },
+	})
+	resolver := NewChallengeResolver()
+	if err := resolver.RegisterSolver(solver); err != nil {
+		t.Fatal(err)
+	}
+	err := resolver.SolveWithCleanup(ctx, cleanupTestAuthz(), "keyAuth", func(context.Context, *acme.Challenge) error {
+		t.Error("afterSolve ran for a canceled caller")
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v, want context.Canceled", err)
+	}
+	if calls := provider.getCleanupCalls(); len(calls) != 1 || calls[0].value != ComputeDNS01ChallengeValue("keyAuth") {
+		t.Errorf("cleanup calls = %+v, want one for the record", calls)
+	}
+	if n := solver.ActiveRecordCount(); n != 0 {
+		t.Errorf("%d records tracked, want 0", n)
+	}
+}
+
+// retryingSolver solves again when the first attempt fails, and then runs
+// after.
+type retryingSolver struct {
+	*DNSSolver
+	after func() error
+}
+
+func (s retryingSolver) Solve(ctx context.Context, domain string, challenge *acme.Challenge, keyAuth string) error {
+	if s.DNSSolver.Solve(ctx, domain, challenge, keyAuth) == nil {
+		return errors.New("the first attempt succeeded")
+	}
+	time.Sleep(time.Hour)
+	if err := s.DNSSolver.Solve(ctx, domain, challenge, keyAuth); err != nil {
+		return err
+	}
+	return s.after()
+}
+
+// TestResolver_FailedSolveCleanupDeadline: the rollback inside a failed solve
+// and the resolver's cleanup after it share one deadline, and a rollback of an
+// earlier attempt does not shorten a later cleanup.
+func TestResolver_FailedSolveCleanupDeadline(t *testing.T) {
+	t.Run("provider hangs", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			provider := newMockDNSProvider()
+			provider.presentFunc = func(context.Context, string, string, string) error { return errors.New("present failed") }
+			provider.cleanupFunc = func(ctx context.Context, _, _, _ string) error { <-ctx.Done(); return ctx.Err() }
+			solver := newTestDNSSolver(t, provider)
+			resolver := NewChallengeResolver()
+			if err := resolver.RegisterSolver(solver); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			start := time.Now()
+			authz := cleanupTestAuthz()
+			if _, err := resolver.Solve(ctx, authz, "keyAuth"); !errors.Is(err, ErrChallengeCleanupFailed) {
+				t.Errorf("err = %v, want the cleanup failure", err)
+			}
+			if took := time.Since(start); took != challengeCleanupTimeout {
+				t.Errorf("the failed solve took %v, want %v", took, challengeCleanupTimeout)
+			}
+
+			provider.cleanupFunc = nil
+			if err := resolver.Cleanup(context.Background(), "example.com", authz.Challenges[0]); err != nil {
+				t.Errorf("Cleanup: %v", err)
+			}
+			if n := solver.ActiveRecordCount() + len(resolver.outstanding); n != 0 {
+				t.Errorf("%d records and challenges left, want 0", n)
+			}
+		})
+	})
+
+	for name, afterErr := range map[string]error{"retry succeeds": nil, "retry succeeds, solver fails": errors.New("solver failed")} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				provider := newMockDNSProvider()
+				presents := 0
+				provider.presentFunc = func(context.Context, string, string, string) error {
+					if presents++; presents == 1 {
+						return errors.New("present failed")
+					}
+					return nil
+				}
+				provider.cleanupFunc = func(ctx context.Context, _, _, _ string) error { return checkCleanupContext(ctx) }
+				solver := newTestDNSSolver(t, provider)
+				resolver := NewChallengeResolver()
+				if err := resolver.RegisterSolver(retryingSolver{solver, func() error { return afterErr }}); err != nil {
+					t.Fatal(err)
+				}
+				err := resolver.SolveWithCleanup(context.Background(), cleanupTestAuthz(), "keyAuth", nil)
+				if !errors.Is(err, afterErr) || errors.Is(err, ErrChallengeCleanupFailed) {
+					t.Errorf("err = %v, want %v and no cleanup failure", err, afterErr)
+				}
+				if n := solver.ActiveRecordCount(); n != 0 {
+					t.Errorf("%d records tracked, want 0", n)
+				}
+			})
+		})
 	}
 }
 
