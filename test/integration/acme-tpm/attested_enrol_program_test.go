@@ -104,17 +104,18 @@ func newEndorsingCA(t *testing.T) (ca.TCGCA, *x509.Certificate) {
 	// The root exists only once the CA does; the CA reads its anchors at
 	// each EK certificate check, so the file is written below.
 	anchor := filepath.Join(t.TempDir(), "ek-root.pem")
-	root, issuing, err := ca.NewCA(context.Background(), &ca.Params{
-		Identity: []ca.Identity{
-			{Subject: subject(rootCN), Valid: ca.DefaultRootValidityYears, Keys: key(), IsRoot: true, MaxPathLength: 1},
-			{Subject: subject("Attested Enrol Intermediate CA"), Valid: ca.DefaultIntermediateValidityYears, Keys: key(), ParentCA: rootCN},
-			{
-				Subject: subject("Attested Enrol Endorsement CA"), Valid: ca.DefaultIntermediateValidityYears, Keys: key(),
-				ParentCA: rootCN, Purpose: ca.IdentityPurposeTPMEndorsement,
+	issuing, err := ca.NewHierarchicalCA(&ca.MultiIdentityParams{
+		Config: &ca.MultiIdentityCAConfig{
+			Identity: []ca.Identity{
+				{Subject: subject(rootCN), Valid: ca.DefaultRootValidityYears, Keys: key(), IsRoot: true, MaxPathLength: 1},
+				{Subject: subject("Attested Enrol Intermediate CA"), Valid: ca.DefaultIntermediateValidityYears, Keys: key(), ParentCA: rootCN},
+				{
+					Subject: subject("Attested Enrol Endorsement CA"), Valid: ca.DefaultIntermediateValidityYears, Keys: key(),
+					ParentCA: rootCN, Purpose: ca.IdentityPurposeTPMEndorsement, MaxPathLengthZero: true,
+				},
 			},
-		},
-		Config: &ca.CAConfig{
-			DefaultCertValidityDays: ca.DefaultCertValidityDays,
+			SelectedCA:          1,
+			DefaultValidityDays: ca.DefaultCertValidityDays,
 			TCGConfig: &ca.TCGConfig{
 				TrustAnchors: &truststore.Config{ExternalRootPaths: []string{anchor}},
 			},
@@ -127,7 +128,14 @@ func newEndorsingCA(t *testing.T) (ca.TCGCA, *x509.Certificate) {
 		ObjectStore:      qrdbstorage.NewMemoryStorage(),
 	})
 	require.NoError(t, err)
-	rootCert, err := root.CACertificate()
+	require.NoError(t, issuing.Init(context.Background()))
+	bundle, err := issuing.CABundle()
+	require.NoError(t, err)
+	var rootDER []byte // the last certificate of the bundle
+	for block, rest := pem.Decode(bundle); block != nil; block, rest = pem.Decode(rest) {
+		rootDER = block.Bytes
+	}
+	rootCert, err := x509.ParseCertificate(rootDER)
 	require.NoError(t, err)
 	require.Equal(t, rootCN, rootCert.Subject.CommonName)
 	require.NoError(t, os.WriteFile(anchor, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: rootCert.Raw}), 0o600))
