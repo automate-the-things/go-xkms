@@ -22,6 +22,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
 // optionConstructor names the go-qrdb constructor a functional option came
@@ -343,4 +344,94 @@ func TestStartHostNode_PassesThePeerAttestationGate(t *testing.T) {
 		"go-qrdb server options no longer passed; got %q", serverNames)
 	assert.Empty(t, missingFromFloor(append([]string{"node.WithPeerAttestationGate"}, hostNodeNodeOptionFloor...), nodeNames),
 		"go-qrdb node options no longer passed; got %q", nodeNames)
+}
+
+// startSecretsNode starts a host node with a barrier, which go-qrdb's
+// credential store needs.
+func startSecretsNode(t *testing.T) *HostNode {
+	t.Helper()
+	xkms.Reset()
+	t.Cleanup(xkms.Reset)
+	cfg := qrdbBarrierConfig(t)
+	cfg.Barrier = config.BarrierConfig{Enabled: true, Strategy: "none"}
+	hn, err := StartHostNode(HostNodeConfig{Config: cfg})
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, hn.Server.Shutdown()) })
+	return hn
+}
+
+// secretsCaller returns a context of a service principal of tenantID that
+// may store, read and describe secrets.
+func secretsCaller(t *testing.T, tenantID string) context.Context {
+	t.Helper()
+	return qrdbsdk.WithIdentity(qrdbsdk.ContextWithTenant(context.Background(), tenantID),
+		e2eServicePrincipal(t, "secrets-"+tenantID, tenantID, []string{
+			string(qrdbsdk.PermissionCredentialsStore), string(qrdbsdk.PermissionCredentialsRetrieve),
+			string(qrdbsdk.PermissionCredentialsListVersions),
+		}))
+}
+
+func TestHostNodeSecrets_StoresInTheNodesStore(t *testing.T) {
+	hn := startSecretsNode(t)
+	secrets := hn.Secrets()
+	require.NotNil(t, secrets)
+
+	ctx := secretsCaller(t, qrdbsdk.SystemTenantID)
+	require.NoError(t, secrets.CredentialStore(ctx, "db-password", []byte("s3cret")))
+
+	// The node's own service, not the client under test, holds the record.
+	stored, err := hn.Node.Services().Credential.CredentialRetrieveBuffer(ctx, "db-password")
+	require.NoError(t, err)
+	defer stored.Destroy()
+	same, err := stored.EqualBytes([]byte("s3cret"))
+	require.NoError(t, err)
+	assert.True(t, same, "the node's store holds the stored value")
+
+	state, err := secrets.CredentialDescribe(ctx, &xkmssdk.SecretsDescribeRequest{Name: "db-password"})
+	require.NoError(t, err)
+	assert.Equal(t, "db-password", state.Name, "the lifecycle verbs read the same store")
+
+	err = secrets.CredentialStore(context.Background(), "db-password", []byte("other"))
+	assert.ErrorIs(t, err, qrdbsdk.ErrUnauthenticated, "a call without an identity is refused")
+}
+
+func TestHostNodeSecrets_NilOnARemoteDatastore(t *testing.T) {
+	xkms.Reset()
+	t.Cleanup(xkms.Reset)
+	s := startRemoteXKMS(t, startRemoteQRDB(t).cfg)
+	hn := &HostNode{Server: s, Node: s.qrdbNode, Client: s.QRDBClient(), Datastore: s.Datastore(), Module: s.xkmsModule}
+	require.NotNil(t, hn.Datastore.Client(), "the datastore reaches the remote node")
+	assert.Nil(t, hn.Secrets())
+}
+
+func TestHostNodeSecrets_TenantFromTheCallersIdentity(t *testing.T) {
+	hn := startSecretsNode(t)
+	secrets := hn.Secrets()
+	require.NotNil(t, secrets)
+	createGateTenant(context.Background(), t, hn.Server, "tenant-a", true)
+	createGateTenant(context.Background(), t, hn.Server, "tenant-b", true)
+	createGateTenant(context.Background(), t, hn.Server, "tenant-shared", false)
+
+	callerA, callerB := secretsCaller(t, "tenant-a"), secretsCaller(t, "tenant-b")
+	require.NoError(t, secrets.CredentialStore(callerA, "db-password", []byte("of-a")))
+
+	_, err := secrets.CredentialRetrieveBuffer(callerB, "db-password")
+	var notFound *xkmssdk.SecretsKeyNotFoundError
+	require.ErrorAs(t, err, &notFound, "tenant-b's store does not have tenant-a's secret")
+
+	// tenant-b's identity cannot name tenant-a's store.
+	_, err = secrets.CredentialRetrieveBuffer(qrdbsdk.ContextWithTenant(callerB, "tenant-a"), "db-password")
+	var denied *qrdbsdk.PermissionDeniedError
+	require.ErrorAs(t, err, &denied)
+
+	value, err := secrets.CredentialRetrieveBuffer(callerA, "db-password")
+	require.NoError(t, err)
+	defer value.Destroy()
+	same, err := value.EqualBytes([]byte("of-a"))
+	require.NoError(t, err)
+	assert.True(t, same, "tenant-a reads its own value back")
+
+	// go-qrdb's own error comes through for a tenant without a barrier.
+	err = secrets.CredentialStore(secretsCaller(t, "tenant-shared"), "db-password", []byte("x"))
+	require.ErrorContains(t, err, `tenant "tenant-shared" has no dedicated barrier`)
 }
