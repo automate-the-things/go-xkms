@@ -210,6 +210,9 @@ type Server struct {
 	// and is closed once the last one has ended. mu guards both.
 	moduleBuilds      int
 	moduleBuildsEnded chan struct{}
+	// moduleBuildsAbandoned is set once a stop gave up waiting for a build:
+	// a surface that is ready only then is discarded. mu guards it.
+	moduleBuildsAbandoned bool
 	// moduleBuildWait bounds a stop's wait for those builds; zero uses
 	// moduleBuildStopTimeout.
 	moduleBuildWait      time.Duration
@@ -3560,7 +3563,8 @@ func (s *Server) XKMSService() *xkms.XKMSService {
 // legacy REST transport is disabled it lazily constructs a non-listening
 // rest.Server from the identical configuration. Returns nil while the
 // XKMSService is still composing — module routes answer 503 until then — and
-// once the server stops, unless the surface was built before.
+// once the server stops, unless the surface was built before the stop gave up
+// waiting for it.
 func (s *Server) ModuleRESTServer() *rest.Server {
 	if srv, final := s.resolvedModuleREST(); final {
 		return srv
@@ -3589,9 +3593,13 @@ func (s *Server) ModuleRESTServer() *rest.Server {
 		s.logger.Error("module REST binding: server construction failed; retrying on the next request", slog.Any("error", err))
 		return nil
 	}
-	s.mu.Lock()
-	s.moduleREST = srv
-	s.mu.Unlock()
+	if !s.publishModuleSurface(func() { s.moduleREST = srv }) {
+		// The limiter runs a cleanup goroutine nothing else would end.
+		if cfg.AuthRateLimiter != nil {
+			cfg.AuthRateLimiter.Stop()
+		}
+		return nil
+	}
 	return srv
 }
 
@@ -3625,6 +3633,23 @@ func (s *Server) beginModuleBuild() bool {
 	return true
 }
 
+// publishModuleSurface runs store, which sets the field of a surface just
+// built, under mu. It reports false, without running store, once a stop gave
+// up waiting for the build: the caller then discards the surface, whose
+// backends and node are closed or about to be.
+func (s *Server) publishModuleSurface(store func()) bool {
+	s.mu.Lock()
+	abandoned := s.moduleBuildsAbandoned
+	if !abandoned {
+		store()
+	}
+	s.mu.Unlock()
+	if abandoned {
+		s.logger.Warn("a module surface was built after the stop gave up waiting for it; discarding it")
+	}
+	return !abandoned
+}
+
 // endModuleBuild ends a build beginModuleBuild registered.
 func (s *Server) endModuleBuild() {
 	s.mu.Lock()
@@ -3653,6 +3678,7 @@ func (s *Server) closeModuleSurfaces() bool {
 
 // awaitModuleBuilds waits, after closeModuleSurfaces, for the builds in
 // progress and reports whether they ended before ctx and moduleBuildWait did.
+// When it reports false, the builds still in progress publish no surface.
 // The caller holds none of the server's locks: a build takes mu.
 func (s *Server) awaitModuleBuilds(ctx context.Context) bool {
 	s.mu.RLock()
@@ -3675,9 +3701,25 @@ func (s *Server) awaitModuleBuilds(ctx context.Context) bool {
 	case <-ended:
 		return true
 	case <-ctx.Done():
+		if !s.abandonModuleBuilds() {
+			return true
+		}
 		s.logger.Warn("a module surface build did not end; keeping the qrdb node references it reads")
 		return false
 	}
+}
+
+// abandonModuleBuilds makes the builds still in progress discard their
+// surfaces. It reports false, and changes nothing, when the last one has ended
+// meanwhile.
+func (s *Server) abandonModuleBuilds() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.moduleBuilds == 0 {
+		return false
+	}
+	s.moduleBuildsAbandoned = true
+	return true
 }
 
 // buildRESTConfig assembles the full REST server configuration from the
@@ -4152,7 +4194,8 @@ func (e *MCPConfigError) Error() string { return "server: mcp config: " + e.Reas
 // running legacy MCP server; when the legacy MCP transport is disabled it
 // lazily constructs a non-listening mcp.Server from the identical
 // configuration. Returns nil while the XKMSService is still composing, and
-// once the server stops, unless the surface was built before.
+// once the server stops, unless the surface was built before the stop gave up
+// waiting for it.
 func (s *Server) ModuleMCPServer() *mcp.Server {
 	s.mu.RLock()
 	srv := s.moduleMCP
@@ -4177,9 +4220,7 @@ func (s *Server) ModuleMCPServer() *mcp.Server {
 			s.logger.Error("module MCP binding: server construction failed", slog.Any("error", err))
 			return
 		}
-		s.mu.Lock()
-		s.moduleMCP = srv
-		s.mu.Unlock()
+		s.publishModuleSurface(func() { s.moduleMCP = srv })
 	})
 
 	s.mu.Lock()

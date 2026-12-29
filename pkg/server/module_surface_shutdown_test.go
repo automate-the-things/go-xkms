@@ -22,6 +22,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/pkg/config"
 )
 
 const (
@@ -164,7 +166,8 @@ func TestModuleSurface_NoBuildAfterShutdown(t *testing.T) {
 
 // TestModuleSurface_ShutdownReportsABuildThatDoesNotEnd: the wait for a build
 // has an end. The shutdown then says it is incomplete and leaves the node
-// references the build still reads.
+// references the build still reads. The surface that is built after that is
+// handed to nobody.
 func TestModuleSurface_ShutdownReportsABuildThatDoesNotEnd(t *testing.T) {
 	for name, available := range moduleSurfaces {
 		t.Run(name, func(t *testing.T) {
@@ -183,7 +186,64 @@ func TestModuleSurface_ShutdownReportsABuildThatDoesNotEnd(t *testing.T) {
 			assert.Same(t, client, s.qrdbClient)
 
 			gate.release()
-			receiveSurface(t, built, "the build never ended")
+			assert.False(t, receiveSurface(t, built, "the build never ended"),
+				"a build that ends after the shutdown must yield no surface")
+			assertNoModuleSurface(t, s)
 		})
+	}
+}
+
+// TestModuleSurface_FailedNewDiscardsALateBuild: the teardown of a failed New
+// gives up on a build as a shutdown does.
+func TestModuleSurface_FailedNewDiscardsALateBuild(t *testing.T) {
+	for name, available := range moduleSurfaces {
+		t.Run(name, func(t *testing.T) {
+			s := moduleServerTestFixture(t)
+			s.moduleBuildWait = time.Millisecond
+			gate := gateSurfaceBuilds(t, s)
+
+			built := inBackground(func() bool { return available(s) })
+			receiveSurface(t, gate.building, "the surface build never started")
+			receiveSurface(t, inBackground(func() bool { s.closeBackends(); return true }), "the teardown never ended")
+
+			gate.release()
+			assert.False(t, receiveSurface(t, built, "the build never ended"))
+			assertNoModuleSurface(t, s)
+		})
+	}
+}
+
+// TestModuleSurface_AbandonSparesAnEndedBuild: a build that ends just as the
+// wait runs out counts as ended, and one still in progress publishes nothing.
+func TestModuleSurface_AbandonSparesAnEndedBuild(t *testing.T) {
+	s := newMinimalServer(t, &config.Config{})
+	require.True(t, s.beginModuleBuild())
+	require.True(t, s.closeModuleSurfaces())
+	stored := 0
+	store := func() { stored++ }
+
+	assert.True(t, s.publishModuleSurface(store), "the stop still waits")
+	s.endModuleBuild()
+	assert.False(t, s.abandonModuleBuilds(), "no build is left to abandon")
+	assert.True(t, s.publishModuleSurface(store))
+	assert.Equal(t, 2, stored)
+
+	s = newMinimalServer(t, &config.Config{})
+	require.True(t, s.beginModuleBuild())
+	require.True(t, s.closeModuleSurfaces())
+	assert.True(t, s.abandonModuleBuilds())
+	assert.False(t, s.publishModuleSurface(store))
+	assert.Equal(t, 2, stored)
+	s.endModuleBuild()
+}
+
+// assertNoModuleSurface checks that the stopped server s has no module
+// surface, neither stored nor for a later caller.
+func assertNoModuleSurface(t *testing.T, s *Server) {
+	t.Helper()
+	assert.Nil(t, s.moduleREST)
+	assert.Nil(t, s.MCPServer())
+	for name, available := range moduleSurfaces {
+		assert.False(t, available(s), "%s: a call after the stop must find no surface", name)
 	}
 }
