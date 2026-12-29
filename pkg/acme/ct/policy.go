@@ -261,17 +261,21 @@ func (p *CTPolicy) submitToLog(ctx context.Context, slots chan struct{}, delay, 
 	}
 }
 
-// contextErrAt returns ctx's error, or context.DeadlineExceeded when ctx's
-// deadline is not after now: ctx's own error is set by a timer, which can run
-// later than the deadline.
-func contextErrAt(ctx context.Context, now time.Time) error {
-	if err := ctx.Err(); err != nil {
+// contextErrAt returns the error with which ctx had ended at the time at. A
+// deadline is compared with at and not read from ctx's error: a timer sets
+// that error, and it can run after the deadline, or between at and this call.
+// A cancellation has no recorded time, so one that ctx reports counts.
+func contextErrAt(ctx context.Context, at time.Time) error {
+	err := ctx.Err()
+	deadline, ok := ctx.Deadline()
+	switch {
+	case !ok || (err != nil && !errors.Is(err, context.DeadlineExceeded)):
 		return err
-	}
-	if deadline, ok := ctx.Deadline(); ok && !now.Before(deadline) {
+	case at.Before(deadline):
+		return nil
+	default:
 		return context.DeadlineExceeded
 	}
-	return nil
 }
 
 // collectSCTs collects results into a Submission, and returns it with an

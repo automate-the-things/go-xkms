@@ -1536,6 +1536,43 @@ func TestSubmit_DeadlineBeforeItsTimer(t *testing.T) {
 	}
 }
 
+// TestContextErrAt covers a context's state at a recorded time, which can
+// differ from what the context reports when it is asked.
+func TestContextErrAt(t *testing.T) {
+	later := time.Now().Add(time.Hour)
+	past := time.Unix(1_700_000_000, 0)
+
+	open, cancelOpen := context.WithDeadline(context.Background(), later)
+	defer cancelOpen()
+	expired, cancelExpired := context.WithDeadline(context.Background(), past)
+	defer cancelExpired()
+	cancelled, cancel := context.WithDeadline(context.Background(), later)
+	cancel()
+	cancelledNoDeadline, cancel := context.WithCancel(context.Background())
+	cancel()
+	require.NoError(t, open.Err())
+	require.ErrorIs(t, expired.Err(), context.DeadlineExceeded)
+
+	for _, tt := range []struct {
+		name string
+		ctx  context.Context
+		at   time.Time
+		want error
+	}{
+		{"no deadline", context.Background(), later, nil},
+		{"open, before its deadline", open, later.Add(-1), nil},
+		{"expired, before its deadline", expired, past.Add(-1), nil},
+		{"expired, at its deadline", expired, past, context.DeadlineExceeded},
+		{"cancelled, before its deadline", cancelled, later.Add(-1), context.Canceled},
+		{"cancelled, after its deadline", cancelled, later.Add(1), context.Canceled},
+		{"cancelled, no deadline", cancelledNoDeadline, later, context.Canceled},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, contextErrAt(tt.ctx, tt.at))
+		})
+	}
+}
+
 // createTestLogGroups returns four enabled logs from different operators.
 func createTestLogGroups(t *testing.T) []LogGroup {
 	t.Helper()
