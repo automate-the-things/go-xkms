@@ -319,6 +319,32 @@ func standInMLDSA(t *testing.T, b *Backend, read func(ctx *pkcs11.Ctx, session p
 	return attrs
 }
 
+// valueIsPoint has the token give the EC point of a public key as its value.
+func valueIsPoint(t *testing.T) {
+	t.Helper()
+	prev := ctxReadPublicValue
+	ctxReadPublicValue = func(ctx *pkcs11.Ctx, session pkcs11.SessionHandle, public pkcs11.ObjectHandle) ([]*pkcs11.Attribute, error) {
+		value, err := readPoint(ctx, session, public)
+		return []*pkcs11.Attribute{{Type: pkcs11.CKA_VALUE, Value: value}}, err
+	}
+	t.Cleanup(func() { ctxReadPublicValue = prev })
+}
+
+// pointOf returns the value valueIsPoint gives the public key with the CKA_ID
+// id, and its handle.
+func pointOf(t *testing.T, b *Backend, id []byte) (value []byte, public pkcs11.ObjectHandle) {
+	t.Helper()
+	require.NoError(t, b.pool.WithSession(func(session pkcs11.SessionHandle) error {
+		held, err := b.findObjectsByClassAndID(session, pkcs11.CKO_PUBLIC_KEY, id)
+		require.NoError(t, err)
+		require.Len(t, held, 1)
+		public = held[0]
+		value, err = readPoint(b.p11ctx, session, public)
+		return err
+	}))
+	return value, public
+}
+
 // readPoint gives a stand-in key its own value, the EC point.
 func readPoint(ctx *pkcs11.Ctx, session pkcs11.SessionHandle, public pkcs11.ObjectHandle) ([]byte, error) {
 	answer, err := ctx.GetAttributeValue(session, public, []*pkcs11.Attribute{pkcs11.NewAttribute(pkcs11.CKA_EC_POINT, nil)})
@@ -406,6 +432,56 @@ func TestQuantumSigner_SignsWithTheKeyItShows(t *testing.T) {
 	}))
 	require.ErrorIs(t, sign(replacement), backend.ErrKeyNotFound, "the public half is gone")
 	assert.Empty(t, used)
+}
+
+// recordSignInit fails each C_SignInit with errToken and returns the keys it
+// was asked for.
+func recordSignInit(t *testing.T) *[]pkcs11.ObjectHandle {
+	t.Helper()
+	used, prev := new([]pkcs11.ObjectHandle), ctxSignInit
+	ctxSignInit = func(_ *pkcs11.Ctx, _ pkcs11.SessionHandle, _ []*pkcs11.Mechanism, key pkcs11.ObjectHandle) error {
+		*used = append(*used, key)
+		return errToken
+	}
+	t.Cleanup(func() { ctxSignInit = prev })
+	return used
+}
+
+// TestQuantumSigner_NoPublicValueDoesNotSign replaces the pair of a retained
+// signer on a token that omits CKA_VALUE, or gives an empty one. The two pairs
+// cannot be told apart, so neither the old signer nor a new one signs.
+func TestQuantumSigner_NoPublicValueDoesNotSign(t *testing.T) {
+	for name, read := range map[string]func(*pkcs11.Ctx, pkcs11.SessionHandle, pkcs11.ObjectHandle) ([]byte, error){
+		"omitted": func(*pkcs11.Ctx, pkcs11.SessionHandle, pkcs11.ObjectHandle) ([]byte, error) {
+			return nil, pkcs11.Error(pkcs11.CKR_ATTRIBUTE_TYPE_INVALID)
+		},
+		"empty": func(*pkcs11.Ctx, pkcs11.SessionHandle, pkcs11.ObjectHandle) ([]byte, error) {
+			return []byte{}, nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			b := newProvisionedBackend(t, "quantum-novalue-"+name)
+			attrs := standInMLDSA(t, b, read)
+			used := recordSignInit(t)
+
+			_, err := b.GenerateKey(ctx, attrs)
+			require.NoError(t, err)
+			retained, err := b.Signer(ctx, attrs)
+			require.NoError(t, err)
+			require.NoError(t, b.DeleteKey(ctx, attrs))
+			_, err = b.GenerateKey(ctx, attrs)
+			require.NoError(t, err)
+			current, err := b.Signer(ctx, attrs)
+			require.NoError(t, err)
+
+			for _, signer := range []crypto.Signer{retained, current} {
+				_, err = signer.Sign(nil, []byte("message"), crypto.Hash(0))
+				require.ErrorIs(t, err, backend.ErrKeyNotFound)
+			}
+			assert.Empty(t, *used)
+		})
+	}
 }
 
 // TestFindKeyPairByID_UnreadQuantumValue reports a public value the token does
