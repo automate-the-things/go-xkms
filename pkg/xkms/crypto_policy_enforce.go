@@ -264,19 +264,24 @@ func (s *XKMSService) permitKeyCreation(ctx context.Context, b Backend, attrs *t
 	return keyStrengthRefusal(use, attrs, operator, tenant)
 }
 
-// backendType is the type of a backend's key provider; empty when it has
-// none.
 // backendSignatureNames returns the only signature names a key attrs
-// describes can sign with on b, when b signs it with fewer than the key's
-// algorithm allows: GCP KMS signs with its creation template's single
-// scheme (gcpKMSSignatureTemplate), Azure Key Vault signs an ECDSA key only
-// under the hash its curve names (ES256, ES384, ES512). ok is false when b
+// describes can sign with on b (providerSignatureNames). ok is false when b
 // does not limit the key's schemes.
 func backendSignatureNames(b Backend, attrs *types.KeyAttributes) (names []cryptoagility.Name, ok bool) {
+	return providerSignatureNames(backendType(b), attrs)
+}
+
+// providerSignatureNames returns the only signature names a key attrs
+// describes can sign with on a key provider of the type, when it signs with
+// fewer than the key's algorithm allows: GCP KMS signs with its creation
+// template's single scheme (gcpKMSSignatureTemplate), Azure Key Vault signs
+// an ECDSA key only under the hash its curve names (ES256, ES384, ES512).
+// ok is false when the provider does not limit the key's schemes.
+func providerSignatureNames(provider types.BackendType, attrs *types.KeyAttributes) (names []cryptoagility.Name, ok bool) {
 	if attrs == nil {
 		return nil, false
 	}
-	switch backendType(b) {
+	switch provider {
 	case types.BackendTypeGCPKMS:
 		if algorithms, limited := gcpKMSSignatureTemplate(attrs); limited {
 			return templateSignatureNames(attrs, algorithms), true
@@ -289,6 +294,19 @@ func backendSignatureNames(b Backend, attrs *types.KeyAttributes) (names []crypt
 	return nil, false
 }
 
+// declaredSignatureNames returns the signature names of a signing key attrs
+// describes on a key provider of the type, as permitKeyCreation judges it:
+// those the provider limits it to, else every name of its algorithm.
+func declaredSignatureNames(provider types.BackendType, attrs *types.KeyAttributes) []cryptoagility.Name {
+	if names, limited := providerSignatureNames(provider, attrs); limited {
+		return names
+	}
+	_, names, _ := keyCreationNames(attrs)
+	return names
+}
+
+// backendType is the type of a backend's key provider; empty when it has
+// none.
 func backendType(b Backend) types.BackendType {
 	if b == nil {
 		return ""

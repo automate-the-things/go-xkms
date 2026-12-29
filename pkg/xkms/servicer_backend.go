@@ -137,27 +137,28 @@ func (s *XKMSService) Algorithms(ctx context.Context) (*transport.AlgorithmsResp
 // s rather than on the process-wide service: an instance built with
 // NewService advertises what its own backends declare.
 func (s *XKMSService) discoverAlgorithms() *types.AlgorithmsResponse {
-	names, caps := s.backendCapabilities()
+	names, caps, providers := s.backendCapabilities()
 	sortBackends(names)
-	return BuildAlgorithmsResponse(names, func(name string) (types.Capabilities, error) {
+	return buildAlgorithms(names, func(name string) (types.Capabilities, error) {
 		c, ok := caps[name]
 		if !ok {
 			return types.Capabilities{}, ErrBackendNotFound
 		}
 		return c, nil
-	})
+	}, func(name string) types.BackendType { return providers[name] })
 }
 
-// backendCapabilities returns the names and capabilities of the backends
-// configured on s, read under the service's read lock, which is released
+// backendCapabilities returns the names, capabilities and key provider
+// types of the backends configured on s, read under the service's read lock, which is released
 // on every exit. A nil backend, or one whose key provider is nil,
 // declares nothing and is left out, so an anonymous discovery request
 // never dereferences it.
-func (s *XKMSService) backendCapabilities() ([]BackendType, map[string]types.Capabilities) {
+func (s *XKMSService) backendCapabilities() ([]BackendType, map[string]types.Capabilities, map[string]types.BackendType) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	names := make([]BackendType, 0, len(s.backends))
 	caps := make(map[string]types.Capabilities, len(s.backends))
+	providers := make(map[string]types.BackendType, len(s.backends))
 	for name, b := range s.backends {
 		if b == nil {
 			continue
@@ -166,10 +167,11 @@ func (s *XKMSService) backendCapabilities() ([]BackendType, map[string]types.Cap
 		if kp == nil {
 			continue
 		}
+		providers[name] = kp.Type()
 		names = append(names, BackendType(name))
 		caps[name] = kp.Capabilities()
 	}
-	return names, caps
+	return names, caps, providers
 }
 
 // callerAllowedAlgorithms is the set the caller's tenant may use: the

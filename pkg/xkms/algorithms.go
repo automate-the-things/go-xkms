@@ -16,6 +16,7 @@ package xkms
 import (
 	"cmp"
 	"crypto/fips140"
+	"crypto/x509"
 	"errors"
 	"slices"
 	"sort"
@@ -41,9 +42,26 @@ type CapabilitiesProvider func(name string) (types.Capabilities, error)
 // keys appear only here. The function deduplicates algorithms by name: when
 // multiple backends support the same algorithm, their identifiers, curves and
 // key sizes are merged into a single AlgorithmInfo entry.
+//
+// The signatures are those the declared keys can sign with on their backend,
+// by the templates key creation is judged under (declaredSignatureNames): a
+// GCP KMS key signs with one scheme and never PSS. A backend is taken to be
+// of the type its name says.
 func BuildAlgorithmsResponse(
 	backends []BackendType,
 	getCapabilities CapabilitiesProvider,
+) *types.AlgorithmsResponse {
+	return buildAlgorithms(backends, getCapabilities, func(name string) types.BackendType {
+		return types.BackendType(name)
+	})
+}
+
+// buildAlgorithms is BuildAlgorithmsResponse with the key provider type of
+// each backend given by name: a service registers a backend under any name.
+func buildAlgorithms(
+	backends []BackendType,
+	getCapabilities CapabilitiesProvider,
+	providerType func(name string) types.BackendType,
 ) *types.AlgorithmsResponse {
 
 	// signingMap and kemMap accumulate per-algorithm backend lists.
@@ -53,6 +71,11 @@ func BuildAlgorithmsResponse(
 	addSignatures := func(names ...types.SignatureAlgorithmName) {
 		for _, n := range names {
 			signatures[n] = struct{}{}
+		}
+	}
+	addKeySignatures := func(backend string, key *types.KeyAttributes) {
+		for _, n := range declaredSignatureNames(providerType(backend), key) {
+			addSignatures(types.SignatureAlgorithmName(n))
 		}
 	}
 
@@ -70,15 +93,28 @@ func BuildAlgorithmsResponse(
 				Algorithm: types.AlgorithmECDSA.String(),
 				Curves:    declared.ECDSACurves,
 			}, name)
-			addSignatures(types.SigECDSAWithSHA256, types.SigECDSAWithSHA384, types.SigECDSAWithSHA512)
+			for _, c := range declared.ECDSACurves {
+				curve, err := types.ParseCurve(c)
+				if err != nil {
+					continue
+				}
+				addKeySignatures(name, &types.KeyAttributes{
+					KeyType: types.KeyTypeSigning, KeyAlgorithm: x509.ECDSA,
+					ECCAttributes: &types.ECCAttributes{Curve: curve},
+				})
+			}
 		}
 		if len(declared.RSAKeySizes) > 0 {
 			mergeAlgorithm(signingMap, types.AlgorithmInfo{
 				Algorithm: types.AlgorithmRSA.String(),
 				KeySizes:  declared.RSAKeySizes,
 			}, name)
-			addSignatures(types.SigSHA256WithRSAPSS, types.SigSHA384WithRSAPSS, types.SigSHA512WithRSAPSS,
-				types.SigSHA256WithRSA, types.SigSHA384WithRSA, types.SigSHA512WithRSA)
+			for _, bits := range declared.RSAKeySizes {
+				addKeySignatures(name, &types.KeyAttributes{
+					KeyType: types.KeyTypeSigning, KeyAlgorithm: x509.RSA,
+					RSAAttributes: &types.RSAAttributes{KeySize: bits},
+				})
+			}
 		}
 		if declared.Ed25519 {
 			mergeAlgorithm(signingMap, types.AlgorithmInfo{

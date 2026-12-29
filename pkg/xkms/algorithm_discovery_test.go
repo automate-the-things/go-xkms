@@ -439,6 +439,44 @@ func TestAlgorithms_IPsecDefaultIsTheHybridExchange(t *testing.T) {
 	assert.Empty(t, u.Allowed)
 }
 
+// TestAlgorithms_GCPKMSOffersItsTemplatesOnly: a Cloud KMS key signs with
+// the one scheme it was created as, so an inventory of GCP KMS alone offers
+// no RSA-PSS and no other hash for a key's signature, whatever name the
+// backend is registered under.
+func TestAlgorithms_GCPKMSOffersItsTemplatesOnly(t *testing.T) {
+	declared := types.Capabilities{Keys: true, KeyAlgorithms: types.KeyAlgorithms{
+		RSAKeySizes: []int{types.RSAKeySize2048, types.RSAKeySize3072, types.RSAKeySize4096},
+		ECDSACurves: []string{string(types.CurveP256), string(types.CurveP384)},
+	}}
+	signatures := func(resp *types.AlgorithmsResponse) []string {
+		got, err := allowedAlgorithms(resp, "tenant-a", nil, nil, nil, nil)
+		require.NoError(t, err)
+		for _, u := range got.Uses {
+			if u.Use == string(cryptoagility.UseKeyServiceSignature) {
+				return u.Allowed
+			}
+		}
+		return nil
+	}
+	want := []string{string(types.SigECDSAWithSHA256), string(types.SigECDSAWithSHA384), string(types.SigSHA256WithRSA)}
+	gcp := map[string]types.Capabilities{"gcpkms": declared}
+	assert.Equal(t, want, signatures(BuildAlgorithmsResponse([]BackendType{BackendGCPKMS}, stubCapabilities(gcp))))
+
+	named := map[string]types.Capabilities{"cloud": declared}
+	assert.Equal(t, want, signatures(buildAlgorithms([]BackendType{"cloud"}, stubCapabilities(named),
+		func(string) types.BackendType { return types.BackendTypeGCPKMS })), "registered under another name")
+
+	software := map[string]types.Capabilities{"gcpkms": declared, "software": declared}
+	assert.Contains(t, signatures(BuildAlgorithmsResponse([]BackendType{BackendGCPKMS, BackendSoftware}, stubCapabilities(software))),
+		string(types.SigSHA256WithRSAPSS), "another backend signs PSS")
+
+	e := newPolicyEnforcer(t)
+	assert.Contains(t, e.svc.discoverAlgorithms().Signatures, string(types.SigSHA256WithRSAPSS), "the software backend")
+	e.svc.backends["software"] = gcpBackend{e.svc.backends["software"]}
+	assert.NotContains(t, e.svc.discoverAlgorithms().Signatures, string(types.SigSHA256WithRSAPSS),
+		"the service goes by the backend's provider, not its name")
+}
+
 func TestAlgorithms_LogDefaultIsWhatTheLogSignerProduces(t *testing.T) {
 	// The backends declare every signer key shape the cases use.
 	resp := &types.AlgorithmsResponse{Signing: []types.AlgorithmInfo{
