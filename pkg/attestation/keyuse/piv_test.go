@@ -20,7 +20,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/keyuse"
-	"github.com/jeremyhahn/go-xkms/pkg/pivcert"
 )
 
 func TestPIV_PINPolicy(t *testing.T) {
@@ -33,12 +32,12 @@ func TestPIV_PINPolicy(t *testing.T) {
 		exts []pkix.Extension
 		want bool
 	}{
-		{"never", slotExtensions(t, pivcert.PINPolicyNever), false},
-		{"once", slotExtensions(t, pivcert.PINPolicyOnce), true},
-		{"always", slotExtensions(t, pivcert.PINPolicyAlways), true},
+		{"never", slotPolicy(pinNever), false},
+		{"once", slotPolicy(pinOnce), true},
+		{"always", slotPolicy(pinAlways), true},
 		{"absent", nil, false},
-		{"unreadable", []pkix.Extension{{Id: pivcert.OIDPINTouchPolicy, Value: []byte{0x04, 0x02, 0x03, 0x02}}}, false},
-		{"unknown value", []pkix.Extension{{Id: pivcert.OIDPINTouchPolicy, Value: []byte{0x09, 0x01}}}, false},
+		{"unreadable", slotExtensions(0x04, 0x02, 0x03, 0x02), false},
+		{"unknown value", slotPolicy(0x09), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			key := newKey(t)
@@ -54,7 +53,7 @@ func TestPIV_OtherKeyRefused(t *testing.T) {
 	maker := newMaker(t, "Test Maker Root")
 	card := maker.newCard(t)
 	v := newVerifier(t, makerRoots(maker.cert))
-	ev := pivEvidence(t, card, newKey(t).Public(), slotExtensions(t, pivcert.PINPolicyAlways))
+	ev := pivEvidence(t, card, newKey(t).Public(), slotPolicy(pinAlways))
 
 	for name, enrolled := range map[string]keyuse.EnrolledKey{
 		"another key": {PublicKey: newKey(t).Public()},
@@ -79,11 +78,11 @@ func TestPIV_HostMadeStatementRefused(t *testing.T) {
 
 	slotKey := newKey(t)
 	slot := &authority{
-		cert: card.issue(t, slotTemplate(slotExtensions(t, pivcert.PINPolicyNever)), slotKey.Public()),
+		cert: card.issue(t, slotTemplate(slotPolicy(pinNever)), slotKey.Public()),
 		key:  slotKey,
 	}
 	softwareKey := newKey(t)
-	ev := pivEvidence(t, slot, softwareKey.Public(), slotExtensions(t, pivcert.PINPolicyAlways))
+	ev := pivEvidence(t, slot, softwareKey.Public(), slotPolicy(pinAlways))
 	ev.Chain = append(ev.Chain, card.cert.Raw)
 
 	_, err := v.Verify(t.Context(), ev, keyuse.EnrolledKey{PublicKey: softwareKey.Public()})
@@ -95,7 +94,7 @@ func TestPIV_MalformedRefused(t *testing.T) {
 	card := maker.newCard(t)
 	v := newVerifier(t, makerRoots(maker.cert))
 	key := newKey(t)
-	good := pivEvidence(t, card, key.Public(), slotExtensions(t, pivcert.PINPolicyAlways))
+	good := pivEvidence(t, card, key.Public(), slotPolicy(pinAlways))
 
 	for name, ev := range map[string]keyuse.Evidence{
 		"no statement":           {Format: keyuse.FormatPIV, Chain: good.Chain},
