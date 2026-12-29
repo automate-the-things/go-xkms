@@ -14,6 +14,7 @@
 package deviceattest01
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -258,9 +259,9 @@ func TestBindCSRKeyIn_ARegisteredFormatBindsByItsOwnRule(t *testing.T) {
 	registered.Format = testFormat
 	bound := 0
 	entry := testEntry(verifyDICEAttestation)
-	entry.Verifier = CSRBindingFormatVerifier(verifyDICEAttestation, diceEvidenceIdentity, func(v *VerifiedAttestation, csr *x509.CertificateRequest) (*attestation.Evidence, error) {
+	entry.Verifier = CSRBindingFormatVerifier(verifyDICEAttestation, diceEvidenceIdentity, func(v *VerifiedAttestation, csr *x509.CertificateRequest) error {
 		bound++
-		return diceCSREvidence(v, csr)
+		return bindByInvariants(diceCSREvidence)(v, csr)
 	})
 	reg, err := NewFormats()
 	require.NoError(t, err)
@@ -325,18 +326,85 @@ func TestBindCSRKeyIn_ARegisteredFormatBindsByItsOwnRule(t *testing.T) {
 	})
 }
 
+// TestBindCSRKeyIn_AFormatOutsideTheInvariantTable: a format pkg/attestation
+// does not know finalizes by its registered rule alone. The rule's refusal
+// stands, and a certificate request whose own signature does not verify is
+// refused before the rule is asked.
+func TestBindCSRKeyIn_AFormatOutsideTheInvariantTable(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	software, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	spki, err := x509.MarshalPKIXPublicKey(key.Public())
+	require.NoError(t, err)
+	record := &VerifiedAttestation{Format: testFormat, KeyAuthorization: "keyauth", AttestedSPKI: spki}
+	require.ErrorIs(t, attestation.VerifyInvariants(&attestation.Evidence{Format: string(testFormat), SubjectSPKI: spki}),
+		attestation.ErrUnknownFormat, "the binding gate keeps refusing a format outside its table")
+
+	errRule := errors.New("the rule refuses")
+	asked := 0
+	bindBy := func(rule func(v *VerifiedAttestation, csr *x509.CertificateRequest) error) *format.Registry {
+		e := testEntry(verifyDICEAttestation)
+		e.Verifier = CSRBindingFormatVerifier(verifyDICEAttestation, nil, func(v *VerifiedAttestation, csr *x509.CertificateRequest) error {
+			asked++
+			return rule(v, csr)
+		})
+		formats := shippedFormats(t)
+		require.NoError(t, formats.Register(e))
+		return formats
+	}
+	sameKey := bindBy(func(v *VerifiedAttestation, csr *x509.CertificateRequest) error {
+		if !bytes.Equal(v.AttestedSPKI, csr.RawSubjectPublicKeyInfo) {
+			return errRule
+		}
+		return nil
+	})
+	require.NoError(t, record.BindCSRKeyIn(sameKey, csrFor(t, key)))
+	require.ErrorIs(t, record.BindCSRKeyIn(sameKey, csrFor(t, software)), errRule)
+	assert.Equal(t, 2, asked)
+
+	unsigned := csrFor(t, key)
+	unsigned.Signature = csrFor(t, software).Signature
+	acceptsAll := bindBy(func(*VerifiedAttestation, *x509.CertificateRequest) error { return nil })
+	require.ErrorIs(t, record.BindCSRKeyIn(acceptsAll, unsigned), attestation.ErrKeyNotBound)
+	assert.Equal(t, 2, asked, "the rule is not asked about a request nobody signed")
+}
+
+// TestBindCSRKeyIn_ShippedFormatsRefuseASoftwareKey: the shipped rules still
+// answer by pkg/attestation's binding gate.
+func TestBindCSRKeyIn_ShippedFormatsRefuseASoftwareKey(t *testing.T) {
+	software, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	tpmObject, tpmAuth := validTPMObject(t)
+	leafDER, aliasKey := newDICEAlias(t, DICENonce(diceKeyAuth))
+	for name, tc := range map[string]struct {
+		object   *AttestationObject
+		verifier AttestationVerifier
+		keyAuth  string
+	}{
+		"tpm":  {tpmObject, &mockCA{}, tpmAuth},
+		"dice": {diceLeafObject(leafDER), provisionedFor(t, aliasKey), diceKeyAuth},
+	} {
+		t.Run(name, func(t *testing.T) {
+			verified, err := VerifyAttestation(context.Background(), tc.verifier, attestationPayload(t, tc.object), tc.keyAuth)
+			require.NoError(t, err)
+			require.ErrorIs(t, verified.BindCSRKeyIn(shippedFormats(t), csrFor(t, software)), attestation.ErrKeyNotBound)
+		})
+	}
+}
+
 // ownBinder is a format verifier that implements CSRBinder itself.
 type ownBinder struct{ format.Verifier }
 
-func (ownBinder) CSREvidence(*VerifiedAttestation, *x509.CertificateRequest) (*attestation.Evidence, error) {
-	return nil, ErrKeyBindingUnavailable
+func (ownBinder) CSREvidence(*VerifiedAttestation, *x509.CertificateRequest) error {
+	return ErrKeyBindingUnavailable
 }
 
 // TestDeviceIdentity_ComesOnlyFromCSRBindingFormatVerifier: a verifier that
 // implements CSRBinder itself, or wraps one that has an identity rule, names
 // no device, and the refusal names the constructor that takes the rule.
 func TestDeviceIdentity_ComesOnlyFromCSRBindingFormatVerifier(t *testing.T) {
-	shipped := CSRBindingFormatVerifier(verifyDICEAttestation, diceEvidenceIdentity, diceCSREvidence)
+	shipped := CSRBindingFormatVerifier(verifyDICEAttestation, diceEvidenceIdentity, bindByInvariants(diceCSREvidence))
 	for name, verifier := range map[string]format.Verifier{
 		"an own CSRBinder":  ownBinder{FormatVerifier(verifyDICEAttestation)},
 		"a wrapped shipped": ownBinder{shipped},
@@ -368,8 +436,8 @@ func shippedFormats(t *testing.T) *format.Registry {
 // and a format without one names none.
 func TestDeviceIdentity_ByTheRegisteredRule(t *testing.T) {
 	const name = "test/custom"
-	noBinding := func(*VerifiedAttestation, *x509.CertificateRequest) (*attestation.Evidence, error) {
-		return nil, ErrKeyBindingUnavailable
+	noBinding := func(*VerifiedAttestation, *x509.CertificateRequest) error {
+		return ErrKeyBindingUnavailable
 	}
 	errRule := errors.New("the rule refuses")
 	named := func(identity string, err error) func(*VerifiedAttestation) (string, error) {

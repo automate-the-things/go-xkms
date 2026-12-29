@@ -663,18 +663,11 @@ func customDeviceFormat(identity func(*deviceattest01.VerifiedAttestation) (stri
 					map[string]claims.Class{"key_origin": claims.ClassVerified}, nil
 			},
 			identity,
-			func(v *deviceattest01.VerifiedAttestation, csr *x509.CertificateRequest) (*attestation.Evidence, error) {
+			func(v *deviceattest01.VerifiedAttestation, csr *x509.CertificateRequest) error {
 				if !bytes.Equal(v.AttestedSPKI, csr.RawSubjectPublicKeyInfo) {
-					return nil, attestation.ErrKeyNotBound
+					return attestation.ErrKeyNotBound
 				}
-				leaf, err := x509.ParseCertificate(v.LeafDER)
-				if err != nil {
-					return nil, err
-				}
-				return &attestation.Evidence{
-					Format: attestation.FormatDICE, Leaf: leaf, SubjectSPKI: csr.RawSubjectPublicKeyInfo,
-					ExpectedChallenge: deviceattest01.DICENonce(v.KeyAuthorization),
-				}, nil
+				return nil
 			}),
 	}
 }
