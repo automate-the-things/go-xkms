@@ -75,8 +75,8 @@ type VerifyOptions struct {
 	Now time.Time
 
 	// OperatorPolicy and TenantPolicy are the cryptographic agility policies
-	// the signature's algorithm and key are checked against, as a signed
-	// document (cryptoagility.UseSignedDocument), before the signature is
+	// the signature's algorithm and key are checked against, as a
+	// reference value (cryptoagility.UseReferenceValue), before the signature is
 	// verified: a retired algorithm verifies until its VerifyUntil, then
 	// fails with cryptoagility.ErrAlgorithmRetired, and one a policy leaves
 	// out fails with cryptoagility.ErrNoAllowedAlgorithm. An invalid policy
