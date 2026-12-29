@@ -1,6 +1,7 @@
 package tpm2
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -1677,6 +1678,9 @@ func (tpm *TPM2) EKCertificateEC() (*x509.Certificate, error) {
 
 // Signs the requested data using the key attributes
 // provided by SignerOpts. Supports RSA and ECDSA.
+//
+// A key at a persistent handle whose TPMAttributes carry a Name signs only
+// while the object at the handle has that Name.
 func (tpm *TPM2) Sign(
 	rand io.Reader,
 	digest []byte,
@@ -1722,6 +1726,10 @@ func (tpm *TPM2) Sign(
 	// branch below answers it for the key shape it handles; a branch that
 	// leaves it nil gets the key session created for a stored key pair.
 	var signAuth tpm2.Session
+
+	// signedName is the Name the object at a persistent handle must have for
+	// it to sign. It is empty when the caller expects none.
+	var signedName tpm2.TPM2BName
 
 	validation := tpm2.TPMTTKHashCheck{
 		Tag: tpm2.TPMSTHashCheck,
@@ -1915,6 +1923,7 @@ func (tpm *TPM2) Sign(
 		// and never flushed, so it still signs after its blobs are gone.
 		if keyAttrs.TPMAttributes != nil && keyAttrs.TPMAttributes.PersistentHandle != 0 {
 			handle = keyAttrs.TPMAttributes.PersistentHandle
+			signedName = keyAttrs.TPMAttributes.Name
 			break
 		}
 
@@ -1934,6 +1943,25 @@ func (tpm *TPM2) Sign(
 	if err != nil {
 		tpm.logger.Error("failed to read public key", slog.String("error", err.Error()))
 		return nil, err
+	}
+
+	// A persistent handle names a place, and another process can put another
+	// key there at any time, also after this check. TPM2_Sign therefore
+	// carries a second session. Its HMAC covers the Name of the key (TCG TPM
+	// 2.0 Part 1, cpHash), so the TPM refuses the command when the object at
+	// the handle has another. The key's own authorization does not do that
+	// when it is an empty password.
+	var signSessions []tpm2.Session
+	if len(signedName.Buffer) > 0 {
+		if !bytes.Equal(pub.Name.Buffer, signedName.Buffer) {
+			return nil, &errs.Detail{Err: ErrInvalidHandle, Detail: fmt.Sprintf("0x%08x holds another object than the key asked for", uint32(handle))}
+		}
+		nameSession, closeNameSession, err := tpm.encryptionSession(encryptIn)
+		if err != nil {
+			return nil, err
+		}
+		defer tpm.closeSession(closeNameSession, "signing key name")
+		signSessions = append(signSessions, nameSession)
 	}
 
 	outPub, err := pub.OutPublic.Contents()
@@ -2017,7 +2045,7 @@ func (tpm *TPM2) Sign(
 					}),
 			},
 			Validation: validation,
-		}.Execute(tpm.transport)
+		}.Execute(tpm.transport, signSessions...)
 		if err != nil {
 			tpm.logger.Error("failed to sign with RSA", slog.String("error", err.Error()))
 			return nil, err
@@ -2112,7 +2140,7 @@ func (tpm *TPM2) Sign(
 				),
 			},
 			Validation: validation,
-		}.Execute(tpm.Transport())
+		}.Execute(tpm.Transport(), signSessions...)
 		if err != nil {
 			return nil, err
 		}

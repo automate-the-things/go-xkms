@@ -928,21 +928,27 @@ func (s *tpm2Signer) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts)
 	defer func() { err = errors.Join(err, scope.close()) }()
 
 	// A key at a persistent handle signs without its blobs, so the object at
-	// the handle is checked. backend.mu keeps this backend from replacing it
-	// before the signature.
-	if handle := persistentHandle(s.attrs); handle != 0 {
-		held, err := s.backend.persistentPublicKey(s.attrs, handle)
+	// the handle is checked, and its Name goes with the signing command: the
+	// TPM then refuses an object that another process puts there after the
+	// check.
+	bound, handle := scope.bind(s.attrs), persistentHandle(s.attrs)
+	if handle != 0 {
+		held, name, _, err := s.backend.persistentObject(s.attrs, handle)
 		if err != nil {
 			return nil, err
 		}
 		if err := s.requireSameKey(held); err != nil {
 			return nil, err
 		}
+		named, object := *bound, *bound.TPMAttributes
+		object.Name = name
+		named.TPMAttributes = &object
+		bound = &named
 	}
 
 	// Create TPM signer opts
 	signerOpts := &store.SignerOpts{
-		KeyAttributes: scope.bind(s.attrs),
+		KeyAttributes: bound,
 		Backend:       &signerKeys{KeyBackend: scope.keys, signer: s},
 	}
 	// A caller asking for RSA-PSS per operation does so with rsa.PSSOptions;
@@ -973,6 +979,15 @@ func (s *tpm2Signer) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts)
 			errors.Is(err, pkgtpm2.ErrSignSchemeMismatch) {
 
 			return nil, errors.Join(ErrUnsupportedOperation, err)
+		}
+		// The TPM does not say that it refused the Name, so the handle is
+		// read again.
+		if handle != 0 {
+			if held, readErr := s.backend.persistentPublicKey(s.attrs, handle); readErr != nil {
+				err = errors.Join(err, readErr)
+			} else {
+				err = errors.Join(err, s.requireSameKey(held))
+			}
 		}
 		return nil, &errs.Wrapped{Msg: "TPM sign failed", Err: err}
 	}

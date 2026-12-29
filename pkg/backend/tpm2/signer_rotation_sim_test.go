@@ -24,13 +24,17 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/binary"
+	"log/slog"
 	"testing"
 
 	"github.com/google/go-tpm/tpm2"
+	"github.com/google/go-tpm/tpm2/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	pkgtpm2 "github.com/jeremyhahn/go-xkms/pkg/tpm2"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -92,6 +96,129 @@ func TestSigner_RefusesAReplacedKey(t *testing.T) {
 			assert.True(t, verifies(fresh.Public(), digest[:], sig))
 			assert.False(t, verifies(stale.Public(), digest[:], sig), "the key must have been replaced")
 		})
+	}
+}
+
+// interposedTPM passes commands on to a TPM and calls before with the command
+// code of each.
+type interposedTPM struct {
+	transport.TPM
+	before func(code tpm2.TPMCC)
+}
+
+func (i *interposedTPM) Send(input []byte) ([]byte, error) {
+	i.before(tpm2.TPMCC(binary.BigEndian.Uint32(input[6:10])))
+	return i.TPM.Send(input)
+}
+
+// putAnotherKey evicts the key at handle and puts another of the same template,
+// as change leaves it, there, as another process on the machine can.
+func putAnotherKey(t *testing.T, tpm transport.TPM, handle tpm2.TPMHandle, change ...func(*tpm2.TPMTPublic)) {
+	t.Helper()
+	held, err := tpm2.ReadPublic{ObjectHandle: handle}.Execute(tpm)
+	require.NoError(t, err)
+	template, err := held.OutPublic.Contents()
+	require.NoError(t, err)
+	for _, apply := range change {
+		apply(template)
+	}
+	owner := tpm2.AuthHandle{Handle: tpm2.TPMRHOwner, Auth: tpm2.PasswordAuth(nil)}
+	made, err := tpm2.CreatePrimary{PrimaryHandle: owner, InPublic: tpm2.New2B(*template)}.Execute(tpm)
+	require.NoError(t, err)
+	_, err = tpm2.EvictControl{
+		Auth:             owner,
+		ObjectHandle:     &tpm2.NamedHandle{Handle: handle, Name: held.Name},
+		PersistentHandle: handle,
+	}.Execute(tpm)
+	require.NoError(t, err)
+	_, err = tpm2.EvictControl{
+		Auth:             owner,
+		ObjectHandle:     &tpm2.NamedHandle{Handle: made.ObjectHandle, Name: made.Name},
+		PersistentHandle: handle,
+	}.Execute(tpm)
+	require.NoError(t, err)
+	_, err = tpm2.FlushContext{FlushHandle: made.ObjectHandle}.Execute(tpm)
+	require.NoError(t, err)
+}
+
+// TestSigner_PersistentKeyReplacedDuringSign has another process replace the
+// key at the persistent handle while Sign runs: after the backend checked the
+// object, and after the last read of it, right before TPM2_Sign. Nothing may
+// be signed with the new key. A key without a policy has an empty password for
+// its authorization, which any key without a policy accepts.
+func TestSigner_PersistentKeyReplacedDuringSign(t *testing.T) {
+	ecdsaKey := func(*types.KeyAttributes) {}
+	rsaKey := func(attrs *types.KeyAttributes) {
+		attrs.KeyAlgorithm, attrs.ECCAttributes = x509.RSA, nil
+		attrs.RSAAttributes = &types.RSAAttributes{KeySize: 2048}
+	}
+	for name, key := range map[string]struct {
+		set      func(*types.KeyAttributes)
+		noPolicy bool
+	}{
+		"ECDSA":                  {ecdsaKey, false},
+		"ECDSA without a policy": {ecdsaKey, true},
+		"RSA":                    {rsaKey, false},
+		"RSA without a policy":   {rsaKey, true},
+	} {
+		for moment, replaceAt := range map[string]tpm2.TPMCC{
+			"after the check":          tpm2.TPMCCReadPublic,
+			"before the sign command":  tpm2.TPMCCSign,
+			"not at all (the control)": 0,
+		} {
+			t.Run(name+"/"+moment, func(t *testing.T) {
+				b := simSigningBackend(t)
+				ctx := context.Background()
+				digest := sha256.Sum256([]byte("payload"))
+				handle := tpm2.TPMHandle(0x81000121)
+				attrs := persistentKeyAttrs("replaced-while-signing", handle)
+				key.set(attrs)
+				_, err := b.GenerateKey(ctx, attrs)
+				require.NoError(t, err)
+				inner, ok := b.tpm.(*pkgtpm2.TPM2)
+				require.True(t, ok)
+				if key.noPolicy {
+					putAnotherKey(t, inner.Transport(), handle, func(public *tpm2.TPMTPublic) {
+						public.AuthPolicy = tpm2.TPM2BDigest{}
+						public.ObjectAttributes.UserWithAuth = true
+					})
+				}
+				signer, err := b.Signer(ctx, attrs)
+				require.NoError(t, err)
+				reads, replaced := 0, false
+				interposed := &interposedTPM{TPM: inner.Transport()}
+				interposed.before = func(code tpm2.TPMCC) {
+					if code == tpm2.TPMCCReadPublic {
+						reads++
+					}
+					// The first read is the backend's check.
+					if replaced || code != replaceAt || (code == tpm2.TPMCCReadPublic && reads < 2) {
+						return
+					}
+					replaced = true
+					putAnotherKey(t, inner.Transport(), handle)
+				}
+				b.tpm, err = pkgtpm2.NewTPM2(&pkgtpm2.Params{
+					Backend:   b.keyBackend,
+					Config:    inner.Config(),
+					Logger:    slog.Default(),
+					Transport: interposed,
+				})
+				require.NotNil(t, b.tpm, "%v", err)
+				t.Cleanup(func() { b.tpm = inner })
+				reads = 0
+
+				sig, err := signer.Sign(rand.Reader, digest[:], crypto.SHA256)
+				if replaceAt == 0 {
+					require.NoError(t, err)
+					assert.True(t, verifies(signer.Public(), digest[:], sig))
+					return
+				}
+				require.True(t, replaced)
+				require.ErrorIs(t, err, backend.ErrKeyNotFound)
+				assert.Empty(t, sig, "nothing may be signed with the new key")
+			})
+		}
 	}
 }
 
