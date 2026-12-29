@@ -22,6 +22,7 @@ import (
 	"encoding/asn1"
 	"errors"
 	"math/big"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -188,6 +189,166 @@ func TestAKActivation_RequestChangedAfterBeginHasNoEffect(t *testing.T) {
 	owner, err := f.ca.CertificateTenant(context.Background(), cert.SerialNumber)
 	require.NoError(t, err)
 	assert.Equal(t, vtpmTestTenant, owner)
+}
+
+// A platform AK carries the names of the request and the issuer it names.
+func TestAKActivation_RequestFieldsChangedAfterBeginHaveNoEffect(t *testing.T) {
+	complete := func(t *testing.T, change func(request *CertificateRequest)) (*x509.Certificate, *x509.Certificate) {
+		t.Helper()
+		f := newAKActivationFixture(t)
+		f.request.SANS = &SubjectAlternativeNames{
+			DNS:   []string{"ak.example.com"},
+			IPs:   []string{"192.0.2.1"},
+			Email: []string{"ak@example.com"},
+			URIs:  []string{"https://ak.example.com/"},
+		}
+		issuer, err := x509.ParseCertificate(f.request.IssuerCert.Raw)
+		require.NoError(t, err)
+		ch := f.begin(t)
+		change(f.request)
+		cert, err := f.ca.CompleteAKActivation(context.Background(), ch.ActivationID, f.lastSecret, f.request.TenantID)
+		require.NoError(t, err)
+		return cert, issuer
+	}
+
+	t.Run("alternative names", func(t *testing.T) {
+		cert, _ := complete(t, func(request *CertificateRequest) {
+			request.SANS.DNS[0] = "other.example.com"
+			request.SANS.IPs[0] = "192.0.2.2"
+			request.SANS.Email[0] = "other@example.com"
+			request.SANS.URIs[0] = "https://other.example.com/"
+		})
+		assert.Equal(t, []string{"ak.example.com"}, cert.DNSNames)
+		require.Len(t, cert.IPAddresses, 1)
+		assert.Equal(t, "192.0.2.1", cert.IPAddresses[0].String())
+		assert.Equal(t, []string{"ak@example.com"}, cert.EmailAddresses)
+		require.Len(t, cert.URIs, 1)
+		assert.Equal(t, "https://ak.example.com/", cert.URIs[0].String())
+	})
+	t.Run("issuer certificate", func(t *testing.T) {
+		cert, issuer := complete(t, func(request *CertificateRequest) {
+			request.IssuerCert.RawSubject = nil
+			request.IssuerCert.Subject = pkix.Name{CommonName: "another issuer"}
+			request.IssuerCert.SubjectKeyId = []byte("another key id")
+		})
+		assert.Equal(t, issuer.RawSubject, cert.RawIssuer)
+		assert.Equal(t, issuer.SubjectKeyId, cert.AuthorityKeyId)
+	})
+}
+
+func TestSnapshotAKRequest_SharesNoField(t *testing.T) {
+	build := func() *CertificateRequest {
+		return &CertificateRequest{
+			TenantID: vtpmTestTenant,
+			SANS: &SubjectAlternativeNames{
+				DNS: []string{"a"}, IPs: []string{"b"}, Email: []string{"c"}, URIs: []string{"d"},
+				HardwareModuleName: &HardwareModuleInfo{HWType: asn1.ObjectIdentifier{1, 2, 3}, HWSerialNumber: "e"},
+			},
+			ExtKeyUsage:      []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+			ExtraExtensions:  []pkix.Extension{{Id: asn1.ObjectIdentifier{1, 2, 4}, Value: []byte("f")}},
+			CSRExtensions:    []pkix.Extension{{Id: asn1.ObjectIdentifier{1, 2, 5}, Value: []byte("g")}},
+			TPMSpecification: &TCGTPMSpecification{Family: "2.0", Level: 0, Revision: 164},
+		}
+	}
+	request := build()
+	snapshot, err := snapshotAKRequest(request)
+	require.NoError(t, err)
+	require.Equal(t, build(), snapshot)
+
+	request.TenantID = "x"
+	for _, names := range [][]string{request.SANS.DNS, request.SANS.IPs, request.SANS.Email, request.SANS.URIs} {
+		names[0] = "x"
+	}
+	request.SANS.HardwareModuleName.HWType[0] = 9
+	request.SANS.HardwareModuleName.HWSerialNumber = "x"
+	request.ExtKeyUsage[0] = x509.ExtKeyUsageAny
+	for _, extension := range []pkix.Extension{request.ExtraExtensions[0], request.CSRExtensions[0]} {
+		extension.Id[0] = 9
+		extension.Value[0] = 'x'
+	}
+	request.ExtraExtensions[0].Critical = true
+	request.CSRExtensions[0].Critical = true
+	request.TPMSpecification.Revision = 1
+	assert.Equal(t, build(), snapshot)
+}
+
+func TestAKActivation_IssuerCertificateWithoutEncodingRefused(t *testing.T) {
+	f := newAKActivationFixture(t)
+	f.request.IssuerCert.Raw = nil
+	ch, err := f.ca.BeginAKActivation(context.Background(), f.request, f.akArea, f.ekCertDER)
+	require.ErrorIs(t, err, ErrInvalidCertificate)
+	assert.Nil(t, ch)
+	assert.Empty(t, f.lastSecret, "a challenge was made")
+}
+
+// akProfileRegistry serves profile as the attestation key profile.
+type akProfileRegistry struct {
+	ProfileRegistry
+	profile ProfileProvider
+}
+
+func (r *akProfileRegistry) Get(name string) (ProfileProvider, error) {
+	if name == ProfileNameTCGAttestationKey {
+		return r.profile, nil
+	}
+	return r.ProfileRegistry.Get(name)
+}
+
+// useAKProfile has the CA issue AK certificates under the profile wrap makes
+// of the built-in one.
+func (f *vtpmAKFixture) useAKProfile(t *testing.T, wrap func(ProfileProvider) ProfileProvider) {
+	t.Helper()
+	profile, err := f.ca.Profiles().Get(ProfileNameTCGAttestationKey)
+	require.NoError(t, err)
+	f.ca.profiles = &akProfileRegistry{ProfileRegistry: f.ca.Profiles(), profile: wrap(profile)}
+}
+
+// noAKStored requires that no certificate is stored under the virtual AK's
+// name.
+func (f *vtpmAKFixture) noAKStored(t *testing.T) {
+	t.Helper()
+	stored, err := f.ca.storedCertificate(virtualAKCommonNamePrefix + f.ek.Subject.CommonName)
+	require.NoError(t, err)
+	assert.Nil(t, stored)
+}
+
+// validatingProfile judges the finished template with validate.
+type validatingProfile struct {
+	ProfileProvider
+	validate func(*x509.Certificate) error
+}
+
+func (p validatingProfile) ValidateTemplate(template *x509.Certificate) error {
+	return p.validate(template)
+}
+
+func TestAKActivation_ProfileValidatesTheVirtualTemplate(t *testing.T) {
+	for name, want := range map[string]error{"accepted": nil, "refused": errors.New("test: template refused")} {
+		t.Run(name, func(t *testing.T) {
+			f := newVTPMAKFixture(t)
+			var seen []x509.OID
+			f.useAKProfile(t, func(profile ProfileProvider) ProfileProvider {
+				return validatingProfile{ProfileProvider: profile, validate: func(template *x509.Certificate) error {
+					seen = template.Policies
+					return want
+				}}
+			})
+			ch, err := f.beginAK()
+			require.NoError(t, err)
+			cert, err := f.completeAK(t, ch)
+
+			assert.True(t, slices.ContainsFunc(seen, evidence.OIDVirtualTPMPolicy.Equal), "the profile did not see the virtual TPM policy")
+			if want == nil {
+				require.NoError(t, err)
+				assert.True(t, evidence.HasVirtualTPMPolicy(cert))
+				return
+			}
+			require.ErrorIs(t, err, want)
+			require.ErrorIs(t, err, ErrInvalidProfile)
+			assert.Nil(t, cert)
+			f.noAKStored(t)
+		})
+	}
 }
 
 // The other issuer is even a configured manufacturer anchor: a virtual EK is
@@ -445,7 +606,8 @@ func TestIssueLAKCertificate_VirtualIAKRefused(t *testing.T) {
 	_, err = issueLAK(platform)
 	require.NoError(t, err)
 
-	cert, err := issueLAK(f.issueAK(t))
+	virtual := f.issueAK(t)
+	cert, err := issueLAK(virtual)
 	require.ErrorIs(t, err, ErrTCGIAKUntrusted)
 	assert.Nil(t, cert)
 }
