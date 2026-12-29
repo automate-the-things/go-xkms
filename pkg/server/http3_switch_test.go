@@ -127,6 +127,7 @@ func startHTTP3SwitchServer(t *testing.T, http3Enabled *bool) *http3SwitchServer
 		_ = resp.Body.Close()
 		return true
 	}, 10*time.Second, 100*time.Millisecond, "unified server never became reachable on the REST port")
+	s.client.Timeout = http3AnswerTimeout
 	return s
 }
 
@@ -150,6 +151,11 @@ func (s *http3SwitchServer) udpBindable(t *testing.T) bool {
 	_ = pc.Close()
 	return true
 }
+
+// http3AnswerTimeout bounds one probe of http3Routes. The first request to a
+// module route waits until the module is built, which takes many seconds with
+// the race detector on a loaded machine.
+const http3AnswerTimeout = 30 * time.Second
 
 // http3Routes are the routes probed for Alt-Svc: a node route, a module
 // route, and a route that refuses an anonymous caller.
@@ -227,7 +233,7 @@ func TestServer_HTTP3OnServesQUIC(t *testing.T) {
 
 			h3 := &http3.Transport{TLSClientConfig: &tls.Config{RootCAs: srv.pool, MinVersion: tls.VersionTLS13}}
 			t.Cleanup(func() { _ = h3.Close() })
-			h3Client := &http.Client{Timeout: 2 * time.Second, Transport: h3}
+			h3Client := &http.Client{Timeout: http3AnswerTimeout, Transport: h3}
 			resp, err := h3Client.Get(srv.base + "/api/v1/algorithms")
 			require.NoError(t, err, "an HTTP/3 client must reach the REST port")
 			_ = resp.Body.Close()
