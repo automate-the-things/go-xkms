@@ -122,9 +122,6 @@ func (h *FIDO2Handler) openHMACSession(timeout time.Duration) (*hmacSession, err
 
 	ctapDev, err := NewCTAPHIDDevice(device, h.config)
 	if err != nil {
-		if closeErr := device.Close(); closeErr != nil {
-			log.Printf("failed to close device after CTAP init error: %v", closeErr)
-		}
 		return nil, &errs.Wrapped{Msg: "failed to initialize CTAP device", Err: err}
 	}
 	closeDev := func() {
