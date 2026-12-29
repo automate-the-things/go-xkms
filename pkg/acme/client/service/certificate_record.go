@@ -77,6 +77,12 @@ var errEmptyRecord = errors.New("the record holds no certificate")
 // each of recordAttempts attempts to change it.
 var errRecordKeepsChanging = errors.New("other processes keep writing the record")
 
+// pendingRevocation is a revocation whose outcome is not recorded.
+type pendingRevocation struct {
+	Reason      int       `json:"reason"`
+	RequestedAt time.Time `json:"requested_at"`
+}
+
 // issuedCertificateRecord is what the client keeps between runs of the
 // certificate it issued last for one certificate specification. It never holds
 // a private key: the storage block may name an object store in a cloud.
@@ -98,6 +104,11 @@ type issuedCertificateRecord struct {
 
 	IssuedAt   time.Time  `json:"issued_at"`
 	DeployedAt *time.Time `json:"deployed_at,omitempty"`
+
+	// PendingRevocation is set before the server is asked to revoke the
+	// certificate, and stays until its answer is known and the record is
+	// cleaned up. The certificate may be revoked, so it is not deployed.
+	PendingRevocation *pendingRevocation `json:"pending_revocation,omitempty"`
 
 	// RevokedAt is set on the record of a certificate that the server has
 	// revoked, when the record could not be deleted. The record then stands for
@@ -238,6 +249,17 @@ func (s *issuedCertificateStore) markRevoked(ctx context.Context, stored *issued
 	return s.whileIssued(ctx, stored, func(ctx context.Context, stored *issuedCertificateRecord) (bool, error) {
 		next := *stored
 		next.RevokedAt = &at
+		return s.records.CompareAndSwap(ctx, stored, &next)
+	})
+}
+
+// setPending sets the pending revocation on the record of the certificate in
+// stored, or takes it away when pending is nil. As with remove, the record of
+// another certificate stays as it is.
+func (s *issuedCertificateStore) setPending(ctx context.Context, stored *issuedCertificateRecord, pending *pendingRevocation) error {
+	return s.whileIssued(ctx, stored, func(ctx context.Context, stored *issuedCertificateRecord) (bool, error) {
+		next := *stored
+		next.PendingRevocation = pending
 		return s.records.CompareAndSwap(ctx, stored, &next)
 	})
 }
