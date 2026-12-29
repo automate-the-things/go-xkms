@@ -9,8 +9,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -266,32 +269,102 @@ func TestBuildXKMSQRDBConfig_UnixSocket(t *testing.T) {
 }
 
 // TestBuildXKMSQRDBConfig_ClusterFields exercises the Cluster.Enabled branch
-// that maps the cluster config onto the qrdb Raft config.
+// that maps the cluster config onto the qrdb Raft config, one setting at a
+// time. It walks config.ClusterConfig itself, so a setting added there and
+// not mapped fails here.
 func TestBuildXKMSQRDBConfig_ClusterFields(t *testing.T) {
-	cfg := &config.Config{
-		Cluster: config.ClusterConfig{
-			Enabled:          true,
-			NodeID:           42,
-			ShardID:          7,
-			DeploymentID:     99,
-			RaftAddress:      "10.0.0.1:63001",
-			ListenAddress:    "0.0.0.0:63001",
-			Peers:            "1=10.0.0.1:63001",
-			MemberIdentities: "2=spki:ab12,3=spki:cd34",
-			Join:             false,
+	fields := map[string]struct {
+		set  func(*config.ClusterConfig)
+		got  func(*qrdbsdk.DaemonConfig) any
+		want any
+	}{
+		"NodeID": {
+			set:  func(c *config.ClusterConfig) { c.NodeID = 42 },
+			got:  func(q *qrdbsdk.DaemonConfig) any { return q.Raft.ReplicaID },
+			want: uint64(42),
+		},
+		"ShardID": {
+			set:  func(c *config.ClusterConfig) { c.ShardID = 7 },
+			got:  func(q *qrdbsdk.DaemonConfig) any { return q.Raft.ShardID },
+			want: uint64(7),
+		},
+		"DeploymentID": {
+			set:  func(c *config.ClusterConfig) { c.DeploymentID = 99 },
+			got:  func(q *qrdbsdk.DaemonConfig) any { return q.Raft.DeploymentID },
+			want: uint64(99),
+		},
+		"RaftAddress": {
+			set:  func(c *config.ClusterConfig) { c.RaftAddress = "10.0.0.1:63001" },
+			got:  func(q *qrdbsdk.DaemonConfig) any { return q.Raft.RaftAddress },
+			want: "10.0.0.1:63001",
+		},
+		"ListenAddress": {
+			set:  func(c *config.ClusterConfig) { c.ListenAddress = "0.0.0.0:63001" },
+			got:  func(q *qrdbsdk.DaemonConfig) any { return q.Raft.ListenAddress },
+			want: "0.0.0.0:63001",
+		},
+		"Peers": {
+			set:  func(c *config.ClusterConfig) { c.Peers = "1=10.0.0.1:63001" },
+			got:  func(q *qrdbsdk.DaemonConfig) any { return q.Raft.Peers },
+			want: "1=10.0.0.1:63001",
+		},
+		"MemberIdentities": {
+			set:  func(c *config.ClusterConfig) { c.MemberIdentities = "2=spki:ab12,3=spki:cd34" },
+			got:  func(q *qrdbsdk.DaemonConfig) any { return q.Raft.MemberIdentities },
+			want: "2=spki:ab12,3=spki:cd34",
+		},
+		"Join": {
+			set:  func(c *config.ClusterConfig) { c.Join = true },
+			got:  func(q *qrdbsdk.DaemonConfig) any { return q.Raft.Join },
+			want: true,
 		},
 	}
-	s := newMinimalServer(t, cfg)
-	qcfg := s.buildXKMSQRDBConfig()
-	require.NotNil(t, qcfg)
-	assert.Equal(t, uint64(42), qcfg.Raft.ReplicaID)
-	assert.Equal(t, uint64(7), qcfg.Raft.ShardID)
-	assert.Equal(t, uint64(99), qcfg.Raft.DeploymentID)
-	assert.Equal(t, "10.0.0.1:63001", qcfg.Raft.RaftAddress)
-	assert.Equal(t, "0.0.0.0:63001", qcfg.Raft.ListenAddress)
-	assert.Equal(t, "1=10.0.0.1:63001", qcfg.Raft.Peers)
-	assert.Equal(t, "2=spki:ab12,3=spki:cd34", qcfg.Raft.MemberIdentities)
-	assert.False(t, qcfg.Raft.Join)
+	// Fields that never reach the node config: Enabled is the switch proven
+	// below, and the other two are resolved to PEM files by resolveRaftMTLS.
+	elsewhere := map[string]bool{"Enabled": true, "RaftTLS": true, "RaftEnrollment": true}
+
+	typ := reflect.TypeOf(config.ClusterConfig{})
+	for i := range typ.NumField() {
+		name := typ.Field(i).Name
+		if elsewhere[name] {
+			continue
+		}
+		t.Run(name, func(t *testing.T) {
+			field, ok := fields[name]
+			require.True(t, ok, "cluster.%s is neither mapped here nor listed as resolved elsewhere", name)
+
+			cfg := &config.Config{Cluster: config.ClusterConfig{Enabled: true}}
+			field.set(&cfg.Cluster)
+			assert.Equal(t, field.want, field.got(newMinimalServer(t, cfg).buildXKMSQRDBConfig()))
+
+			cfg.Cluster.Enabled = false
+			assert.NotEqual(t, field.want, field.got(newMinimalServer(t, cfg).buildXKMSQRDBConfig()),
+				"a standalone node takes no cluster setting")
+		})
+	}
+}
+
+// TestBuildXKMSQRDBConfig_PublishedEndpoints proves what a cluster member
+// publishes for its clients: the Raft host with the REST port, which HTTP/3
+// (xkms's QUIC API) shares, and with the gRPC port. go-qrdb's own QUIC
+// listener stays off and is not published.
+func TestBuildXKMSQRDBConfig_PublishedEndpoints(t *testing.T) {
+	cfg := createMinimalConfig(t)
+	cfg.Protocols.REST = true
+	cfg.Protocols.GRPC = true
+	cfg.REST.HTTP3 = boolPtr(true)
+	cfg.Server.RESTPort = 8443
+	cfg.Server.GRPCPort = 9443
+	cfg.Cluster = config.ClusterConfig{Enabled: true, NodeID: 1, ShardID: 1, RaftAddress: "node1.example:63001"}
+
+	qcfg := testSealedWindowServer(t, cfg).buildXKMSQRDBConfig()
+	published, err := cluster.AdvertisedAPIEndpoints(qcfg)
+	require.NoError(t, err)
+
+	assert.True(t, qcfg.Protocols.HTTP3Enabled())
+	assert.Equal(t, "node1.example:8443", published[qrdbsdk.APIProtocolREST])
+	assert.Equal(t, "node1.example:9443", published[qrdbsdk.APIProtocolGRPC])
+	assert.NotContains(t, published, qrdbsdk.APIProtocolQUIC)
 }
 
 // ============================================================================
