@@ -20,9 +20,11 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -50,11 +52,17 @@ const (
 type failingListBackend struct {
 	Backend
 	keysErr, certsErr error
+
+	// listed, when set, is the listing instead of the keys the backend has.
+	listed []*types.KeyAttributes
 }
 
 func (b *failingListBackend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) {
 	if b.keysErr != nil {
 		return nil, b.keysErr
+	}
+	if b.listed != nil {
+		return b.listed, nil
 	}
 	return b.Backend.ListKeys(ctx)
 }
@@ -64,6 +72,20 @@ func (b *failingListBackend) ListCerts(ctx context.Context) ([]string, error) {
 		return nil, b.certsErr
 	}
 	return b.Backend.ListCerts(ctx)
+}
+
+// planAuditDown is an audit sink that refuses the events of planned keys and
+// takes every other one, so the permission decision before them is recorded.
+type planAuditDown struct {
+	audittest.Discard
+	err error
+}
+
+func (l planAuditDown) Emit(_ context.Context, ev qrdbsdk.NodeAuditEvent) error {
+	if ev.Action == auditActionPlanMigration {
+		return l.err
+	}
+	return nil
 }
 
 // newMigrationService returns a service over two real software backends with
@@ -227,6 +249,35 @@ func TestPlanKeyMigration_FailedReadIsNoPlan(t *testing.T) {
 	}
 }
 
+// TestPlanKeyMigration_TooManyKeys proves a selection of more keys than one
+// plan holds is refused, not cut short, and that a full plan is made.
+func TestPlanKeyMigration_TooManyKeys(t *testing.T) {
+	svc, from, _ := newMigrationService(t)
+	migrationKey(t, svc, migrationFrom, "k", true)
+	ctx := ctxFor("acme")
+	keys, err := from.ListKeys(ctx)
+	require.NoError(t, err)
+	require.Len(t, keys, 1)
+	for i := range migration.MaxKeys + 1 {
+		attrs := *keys[0]
+		attrs.CN = fmt.Sprintf("k%04d", i)
+		from.listed = append(from.listed, &attrs)
+	}
+
+	_, err = svc.PlanKeyMigration(ctx, &migration.Request{Destination: migrationTo})
+	var tooMany *migration.TooManyKeysError
+	require.ErrorAs(t, err, &tooMany)
+	assert.Equal(t, migration.MaxKeys, tooMany.Limit)
+	var invalid *ErrValidation
+	require.ErrorAs(t, err, &invalid)
+	requireNoPlan(t, svc)
+
+	from.listed = from.listed[:migration.MaxKeys]
+	rec, err := svc.PlanKeyMigration(ctx, &migration.Request{Destination: migrationTo})
+	require.NoError(t, err)
+	assert.Len(t, rec.Keys, migration.MaxKeys)
+}
+
 // TestPlanKeyMigration_AuditsEachKey proves each key of a plan is an audit
 // event of the caller, and that a plan whose events cannot be recorded is
 // not stored.
@@ -236,9 +287,10 @@ func TestPlanKeyMigration_AuditsEachKey(t *testing.T) {
 	migrationKey(t, svc, migrationFrom, "renewed", false)
 	ctx := ctxFor("acme")
 
-	svc.SetAuditLogger(&audittest.Failing{Err: errors.New("audit chain unavailable")})
+	down := errors.New("audit chain unavailable")
+	svc.SetAuditLogger(planAuditDown{err: down})
 	_, err := svc.PlanKeyMigration(ctx, &migration.Request{Destination: migrationTo})
-	require.Error(t, err)
+	require.ErrorIs(t, err, down)
 	requireNoPlan(t, svc)
 
 	sink := &audittest.Recorder{}
