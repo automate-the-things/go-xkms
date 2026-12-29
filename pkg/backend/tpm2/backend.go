@@ -1009,6 +1009,9 @@ func (s *tpm2Signer) requireSameKey(held crypto.PublicKey) error {
 // out no public blob but that of the signer's own key. The TPM loads a private
 // blob only together with the public blob it belongs to, so the key that signs
 // is the one that was checked.
+//
+// The TPM calls Get while it holds its operation lock, so Get sends it no
+// command: one that takes the lock would wait for the signature it is part of.
 type signerKeys struct {
 	store.KeyBackend
 	signer *tpm2Signer
@@ -1021,7 +1024,7 @@ func (k *signerKeys) Get(attrs *types.KeyAttributes, ext types.FSExtension) ([]b
 	if err != nil || ext != store.FSEXT_PUBLIC_BLOB || attrs.CN != k.signer.attrs.CN {
 		return blob, err
 	}
-	held, err := k.signer.backend.parsePublicKey(blob)
+	held, err := pkgtpm2.ExtractPublicKeyFromTPMPublic(blob)
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to parse public key", Err: err}
 	}
