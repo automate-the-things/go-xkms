@@ -160,7 +160,14 @@ func TestVerify_CanceledContext(t *testing.T) {
 }
 
 func TestNewVerifier_NilRoots(t *testing.T) {
-	v, err := keyuse.NewVerifier(nil)
-	require.ErrorIs(t, err, keyuse.ErrNoTrustRoots)
-	require.Nil(t, v)
+	for name, store := range map[string]truststore.PurposeLister{
+		"nil":                  nil,
+		"a nil pointer inside": (*truststore.DAOStore)(nil),
+	} {
+		t.Run(name, func(t *testing.T) {
+			v, err := keyuse.NewVerifier(store)
+			require.ErrorIs(t, err, keyuse.ErrNoTrustRoots)
+			require.Nil(t, v)
+		})
+	}
 }
