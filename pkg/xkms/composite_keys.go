@@ -259,8 +259,7 @@ func (c *compositeBackend) ListKeys(ctx context.Context) ([]*types.KeyAttributes
 // key bound to a PIV slot. Then one of three ways is taken:
 //
 //   - A provider whose own rotation keeps the old key when it fails (see
-//     rotatesInPlace) rotates the key itself. A PKCS#11 token refuses an
-//     extractable AES key, whose replacement could not be exported.
+//     rotatesInPlace) rotates the key itself.
 //   - Where generating under a name that exists adds a version (see
 //     generatesNewVersion), the new key is generated directly over the old
 //     one. No key is deleted and there is no temporary one.
@@ -318,6 +317,12 @@ func (c *compositeBackend) checkRotation(attrs *types.KeyAttributes) error {
 		if _, ok := c.backend.(types.SymmetricKeyProvider); !ok {
 			return ErrSymmetricNotSupported
 		}
+		// Processes can share a PKCS#11 token, and nothing locks it between
+		// them. The token cannot hold a rotation together against another
+		// process, which could lose the key it has just put into service.
+		if c.backend.Type() == types.BackendTypePKCS11 {
+			return &ErrKeyOperation{Operation: "rotate symmetric key", KeyID: attrs.CN, Err: backend.ErrOperationNotSupported}
+		}
 	} else {
 		switch attrs.KeyAlgorithm {
 		case x509.RSA, x509.ECDSA, x509.Ed25519:
@@ -339,9 +344,6 @@ func (c *compositeBackend) checkRotation(attrs *types.KeyAttributes) error {
 // version of the key under its name and leaves the old one alone when it
 // fails. The other providers delete the old key first, or do not rotate.
 //
-// A PKCS#11 token holds the old and the new AES key side by side until the old
-// one is destroyed. Its backend rotates no asymmetric key.
-//
 // AWS KMS rotates only symmetric keys. An asymmetric one is generated under a
 // temporary name first, and that KMS key exists until the deletion AWS KMS
 // schedules for it is due. For a symmetric key in Azure Key Vault see
@@ -350,7 +352,7 @@ func rotatesInPlace(provider types.BackendType, symmetric bool) bool {
 	switch provider {
 	case types.BackendTypeGCPKMS, types.BackendTypeVault:
 		return true
-	case types.BackendTypeAWSKMS, types.BackendTypePKCS11:
+	case types.BackendTypeAWSKMS:
 		return symmetric
 	case types.BackendTypeAzureKV:
 		return !symmetric

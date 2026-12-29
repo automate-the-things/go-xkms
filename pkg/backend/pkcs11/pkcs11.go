@@ -126,11 +126,6 @@ type Backend struct {
 	supportsAESECB    bool
 	slotModel         pivcert.SlotModel // nil for generic (non-PIV) tokens
 	mu                sync.RWMutex
-
-	// secretKeyUse is held for writing while a secret key is rotated and for
-	// reading by every use of one, so that no use finds a key the rotation
-	// then destroys. It is taken before mu.
-	secretKeyUse sync.RWMutex
 	types.KeyProvider
 }
 
@@ -285,7 +280,6 @@ func (b *Backend) Capabilities() types.Capabilities {
 	b.mu.RUnlock()
 
 	caps := types.NewHardwareCapabilities()
-	caps.KeyRotation = !b.config.IsYubiKeyPIV()
 	caps.SymmetricEncryption = true
 	caps.Import = true // PKCS#11 supports key import
 	caps.Export = true // PKCS#11 supports key export (if CKA_EXTRACTABLE=true)
@@ -554,19 +548,13 @@ type keyObjectSearch struct {
 
 // keyObjectSearches returns the searches that together find the token objects
 // of the key attrs names, and no other key's: the secret key object of a
-// symmetric key and its staged replacement (see stagedKeySuffix), the private
-// and public key objects of any other key. An AES
+// symmetric key, the private and public key objects of any other key. An AES
 // key and a key pair may share a CN, and a YubiKey PIV backend with a
 // configured slot resolves every CN to that slot's CKA_ID, so a secret key is
 // matched by secretKeyTemplate, never by resolveKeyID.
 func (b *Backend) keyObjectSearches(attrs *types.KeyAttributes) ([]keyObjectSearch, error) {
 	if isSecretKey(attrs) {
-		// The staged key goes first: were it left when the key is gone, it
-		// would be taken for the replacement of a finished rotation.
-		return []keyObjectSearch{
-			{kind: "staged secret key", template: stagedKeyTemplate(attrs)},
-			{kind: "secret key", template: secretKeyTemplate(attrs)},
-		}, nil
+		return []keyObjectSearch{{kind: "secret key", template: secretKeyTemplate(attrs)}}, nil
 	}
 	id, err := b.resolveKeyID(attrs)
 	if err != nil {
@@ -752,8 +740,7 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 
 // readListedKeys reads the attributes of the key objects a search for the
 // given CKA_CLASS returned. An object another process deleted since the search
-// is no longer on the token, so it is left out, and so is the staged
-// replacement of a key that is still in use. Any other object that cannot
+// is no longer on the token, so it is left out. Any other object that cannot
 // be read does not keep the rest from being read: the first error is returned
 // beside the keys that could be.
 func (b *Backend) readListedKeys(session pkcs11.SessionHandle, handles []pkcs11.ObjectHandle, class uint) ([]*types.KeyAttributes, error) {
@@ -764,7 +751,6 @@ func (b *Backend) readListedKeys(session pkcs11.SessionHandle, handles []pkcs11.
 		switch {
 		case err == nil:
 			listed = append(listed, ka)
-		case errors.Is(err, errReplacementNotInUse):
 		case !isCKR(err, pkcs11.CKR_OBJECT_HANDLE_INVALID) && firstErr == nil:
 			firstErr = err
 		}
@@ -830,9 +816,6 @@ func (b *Backend) readListedKey(session pkcs11.SessionHandle, h pkcs11.ObjectHan
 // lacks a value the listing cannot do without.
 var errShortKeyAnswer = &errs.Message{Msg: "the token left out an attribute of the key"}
 
-// errReplacementNotInUse reports a staged key whose name still has a key.
-var errReplacementNotInUse = &errs.Message{Msg: "the staged key replaces nothing yet"}
-
 // checkKeyAnswer checks an answer to a read of want attributes, the last of
 // them a number. An ID or a label may be empty; a number may not, since an
 // empty one would read as zero, which is a key type of its own.
@@ -845,9 +828,7 @@ func checkKeyAnswer(attrs []*pkcs11.Attribute, want int) error {
 
 // decodeListedSecretKey populates ka from a secret key object. An AES key in
 // the form secretKeyTemplate searches for gets the CN and tenant of its label,
-// and the AES-GCM algorithm of its size. A staged key is listed under the name
-// it is about to get, or reported as errReplacementNotInUse while the key it
-// is to replace is on the token.
+// and the AES-GCM algorithm of its size.
 //
 // Any other secret key was not created here. It is listed, so that the list is
 // the whole token, but without an algorithm and under a CN that is its label
@@ -857,13 +838,9 @@ func checkKeyAnswer(attrs []*pkcs11.Attribute, want int) error {
 func (b *Backend) decodeListedSecretKey(session pkcs11.SessionHandle, h pkcs11.ObjectHandle, ka *types.KeyAttributes, keyType uint, id []byte, label string) error {
 	ka.KeyType = types.KeyTypeSecret
 	own := *ka
-	// A staged key has the suffix in its label, and in its ID until a
-	// rotation is being finished.
-	name, staged := strings.CutSuffix(label, stagedKeySuffix)
-	decodeListedLabel(&own, keyType, name)
+	decodeListedLabel(&own, keyType, label)
 	own.CN = keyIDToCN(own.CN, x509.UnknownPublicKeyAlgorithm)
-	idMatches := string(id) == label || staged && string(id) == name
-	if keyType != pkcs11.CKK_AES || own.CN == "" || !idMatches || createKeyID(&own) != name {
+	if keyType != pkcs11.CKK_AES || own.CN == "" || string(id) != label || createKeyID(&own) != label {
 		ka.CN = label
 		if label == "" {
 			ka.CN = hex.EncodeToString(id)
@@ -871,15 +848,6 @@ func (b *Backend) decodeListedSecretKey(session pkcs11.SessionHandle, h pkcs11.O
 		return nil
 	}
 	*ka = own
-	if staged {
-		live, err := b.findAllObjects(session, secretKeyTemplate(&own))
-		if err != nil {
-			return &errs.Wrapped{Msg: "search for the key a staged key replaces", Err: err}
-		}
-		if len(live) > 0 {
-			return errReplacementNotInUse
-		}
-	}
 
 	length, err := b.p11ctx.GetAttributeValue(session, h, []*pkcs11.Attribute{
 		pkcs11.NewAttribute(pkcs11.CKA_VALUE_LEN, nil),
@@ -990,319 +958,12 @@ func (b *Backend) Decrypter(ctx context.Context, attrs *types.KeyAttributes) (cr
 	return nil, &errs.Detail{Err: backend.ErrOperationNotSupported, Detail: "key does not support decryption"}
 }
 
-// RotateKey replaces an AES key with a new one of the same size under the same
-// name. No other key rotates here, and neither does any key on a YubiKey PIV
-// token.
-//
-// The new key is generated under a staged name (see stagedKeySuffix), and no
-// operation selects it while the old key is on the token. Destroying the old
-// key commits the rotation, and the new key then takes the name. A rotation
-// that stops before the commit leaves the old key in use, and the next call
-// takes up the staged key. One that stops after it, with an error or with the
-// process, is finished with the same staged key by the next call or by the
-// first encryption or decryption: no call generates a second replacement.
-//
-// An extractable key is refused, because a generated key never leaves the
-// token and the rotation would take the export away. The byte count of the new
-// key starts at zero under the limit configured for the old one.
+// RotateKey returns an error matching backend.ErrOperationNotSupported for
+// every key. Processes can share a token, and PKCS#11 has no lock between
+// them: the rotation of one could destroy the key another has just put into
+// service.
 func (b *Backend) RotateKey(ctx context.Context, attrs *types.KeyAttributes) error {
-	if attrs == nil {
-		return ErrInvalidKeyAttributes
-	}
-	if !attrs.IsSymmetric() || b.config.IsYubiKeyPIV() {
-		return &errs.Detail{Err: backend.ErrOperationNotSupported, Detail: "PKCS#11 rotates only AES keys, and none on a PIV token"}
-	}
-	if err := requireAESGCMAlgorithm(attrs.SymmetricAlgorithm); err != nil {
-		return err
-	}
-
-	b.secretKeyUse.Lock()
-	defer b.secretKeyUse.Unlock()
-	b.mu.Lock()
-	defer b.mu.Unlock()
-
-	if b.pool == nil {
-		return ErrNotInitialized
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := b.pool.WithSession(func(session pkcs11.SessionHandle) error {
-		return b.rotateSecretKeyInSession(session, attrs)
-	}); err != nil {
-		return &errs.Wrapped{Msg: "rotate AES key " + attrs.CN, Err: err}
-	}
-	return nil
-}
-
-// stagedKeySuffix follows the key's name in the CKA_LABEL and CKA_ID of a
-// replacement that has not taken the name yet. createKeyID ends in "." or in an
-// algorithm name, so no key is ever given such a name.
-const stagedKeySuffix = "#rotating"
-
-// stagedKeyTemplate is the search for the staged replacement of the key attrs
-// names. It leaves CKA_ID out: finishRotationInSession changes the ID first and
-// the label last, so the label alone tells whether the key has the name.
-func stagedKeyTemplate(attrs *types.KeyAttributes) []*pkcs11.Attribute {
-	return []*pkcs11.Attribute{
-		pkcs11.NewAttribute(pkcs11.CKA_CLASS, pkcs11.CKO_SECRET_KEY),
-		pkcs11.NewAttribute(pkcs11.CKA_KEY_TYPE, pkcs11.CKK_AES),
-		pkcs11.NewAttribute(pkcs11.CKA_LABEL, createKeyID(attrs)+stagedKeySuffix),
-	}
-}
-
-// findLiveAndStaged searches for the key attrs names and for its staged
-// replacement.
-func (b *Backend) findLiveAndStaged(session pkcs11.SessionHandle, attrs *types.KeyAttributes) (live, staged []pkcs11.ObjectHandle, err error) {
-	if live, err = b.findAllObjects(session, secretKeyTemplate(attrs)); err != nil {
-		return nil, nil, err
-	}
-	if staged, err = b.findAllObjects(session, stagedKeyTemplate(attrs)); err != nil {
-		return nil, nil, err
-	}
-	return live, staged, nil
-}
-
-// rotateSecretKeyInSession is RotateKey on a session the caller holds. Caller
-// must hold b.secretKeyUse and b.mu for writing.
-func (b *Backend) rotateSecretKeyInSession(session pkcs11.SessionHandle, attrs *types.KeyAttributes) error {
-	live, staged, err := b.findLiveAndStaged(session, attrs)
-	if err != nil {
-		return err
-	}
-	if len(live) == 0 && len(staged) == 0 {
-		return &errs.Detail{Err: backend.ErrKeyNotFound, Detail: attrs.CN}
-	}
-	if len(live) > 1 || len(staged) > 1 {
-		return &errs.Detail{Err: backend.ErrOperationNotSupported, Detail: fmt.Sprintf("%d keys share the name and %d replacements are staged", len(live), len(staged))}
-	}
-	for _, key := range slices.Concat(live, staged) {
-		if err := b.requireRotatable(session, key, attrs.SymmetricAlgorithm.KeySize()); err != nil {
-			return err
-		}
-	}
-	if len(live) == 0 {
-		return b.finishRotationInSession(session, attrs, staged[0])
-	}
-	if err := b.prepareByteCount(attrs); err != nil {
-		return err
-	}
-	newKey, err := b.stageReplacement(session, attrs, live[0], staged)
-	if err != nil {
-		return err
-	}
-	if err := b.destroyReplacedKey(session, attrs, live[0]); err != nil {
-		return err
-	}
-	return b.finishRotationInSession(session, attrs, newKey)
-}
-
-// requireRotatable refuses a key that is extractable or whose size is not
-// bits. A token that does not tell gets the same refusal: the policy or the
-// strength of the key would be lost unnoticed.
-func (b *Backend) requireRotatable(session pkcs11.SessionHandle, key pkcs11.ObjectHandle, bits int) error {
-	answer, err := b.p11ctx.GetAttributeValue(session, key, []*pkcs11.Attribute{
-		pkcs11.NewAttribute(pkcs11.CKA_EXTRACTABLE, nil),
-		pkcs11.NewAttribute(pkcs11.CKA_VALUE_LEN, nil),
-	})
-	if err != nil {
-		return &errs.Joined{Lead: backend.ErrOperationNotSupported, Detail: "read CKA_EXTRACTABLE and CKA_VALUE_LEN", Cause: err}
-	}
-	return checkRotatable(answer, bits)
-}
-
-// checkRotatable accepts only an answer to a read of CKA_EXTRACTABLE and
-// CKA_VALUE_LEN that says CK_FALSE and a size of bits.
-func checkRotatable(answer []*pkcs11.Attribute, bits int) error {
-	if checkKeyAnswer(answer, 2) != nil || len(answer[0].Value) != 1 {
-		return &errs.Joined{Lead: backend.ErrOperationNotSupported, Detail: "read CKA_EXTRACTABLE and CKA_VALUE_LEN", Cause: errShortKeyAnswer}
-	}
-	if answer[0].Value[0] != 0 {
-		return &errs.Detail{Err: backend.ErrOperationNotSupported, Detail: "the key is extractable, and its replacement would not be"}
-	}
-	if held := ckULong(answer[1].Value) * 8; held != uint(bits) {
-		return &errs.Detail{Err: backend.ErrInvalidAlgorithm, Detail: fmt.Sprintf("the key has %d bits, and a replacement of %d was requested", held, bits)}
-	}
-	return nil
-}
-
-// stageReplacement returns the staged key that is to replace oldKey: the one an
-// earlier rotation left, or a new one. It proves that the token holds both
-// apart and lets the staged one be renamed, before the old key is touched. Of
-// the keys on the token it destroys only one that it generated itself.
-func (b *Backend) stageReplacement(session pkcs11.SessionHandle, attrs *types.KeyAttributes, oldKey pkcs11.ObjectHandle, staged []pkcs11.ObjectHandle) (pkcs11.ObjectHandle, error) {
-	stagedName := createKeyID(attrs) + stagedKeySuffix
-	discard := func(pkcs11.ObjectHandle) error { return nil }
-	if len(staged) == 0 {
-		key, err := b.generateNamedSecretKey(session, stagedName, attrs.SymmetricAlgorithm.KeySize())
-		if err != nil {
-			return 0, err
-		}
-		staged = []pkcs11.ObjectHandle{key}
-		discard = func(key pkcs11.ObjectHandle) error { return b.discardStagedKey(session, attrs, key) }
-	}
-	newKey := staged[0]
-
-	heldLive, heldStaged, err := b.findLiveAndStaged(session, attrs)
-	if err != nil {
-		return 0, errors.Join(err, discard(newKey))
-	}
-	if len(heldLive) == 0 && slices.Equal(heldStaged, staged) {
-		// The staged key may be the only one left, so it is not destroyed.
-		return 0, &errs.Detail{Err: backend.ErrKeyNotFound, Detail: "the old key went away when the new one was generated"}
-	}
-	if !slices.Equal(heldLive, []pkcs11.ObjectHandle{oldKey}) || !slices.Equal(heldStaged, staged) {
-		return 0, errors.Join(
-			&errs.Detail{Err: backend.ErrOperationNotSupported, Detail: "the token does not hold the old key and one replacement side by side"},
-			discard(newKey))
-	}
-	if err := b.renameSecretKey(session, newKey, stagedName); err != nil {
-		return 0, errors.Join(&errs.Joined{Lead: backend.ErrOperationNotSupported, Detail: "the token does not rename a key", Cause: err}, discard(newKey))
-	}
-	return newKey, nil
-}
-
-// destroyReplacedKey destroys the old key and proves by a search that no key
-// has the name. On an error the staged key stays: whether the old key is
-// still there may be unknown, and another process may be rotating it too.
-func (b *Backend) destroyReplacedKey(session pkcs11.SessionHandle, attrs *types.KeyAttributes, oldKey pkcs11.ObjectHandle) error {
-	destroyErr := ctxDestroyObject(b.p11ctx, session, oldKey)
-	held, err := b.findAllObjects(session, secretKeyTemplate(attrs))
-	if err != nil {
-		return errors.Join(destroyErr, &errs.Wrapped{Msg: "verify that the old key is gone", Err: err})
-	}
-	if slices.Contains(held, oldKey) {
-		if destroyErr == nil {
-			destroyErr = hardware.ErrDeleteNotSupportedOnToken
-		}
-		return &errs.Wrapped{Msg: "destroy the old key", Err: destroyErr}
-	}
-	return nil
-}
-
-// finishRotationInSession gives the staged key the name of the key it replaced,
-// which is gone. It can be repeated: until the label, which it writes last, is
-// changed, the key is found as the staged one. Caller must hold b.secretKeyUse
-// and b.mu for writing.
-func (b *Backend) finishRotationInSession(session pkcs11.SessionHandle, attrs *types.KeyAttributes, staged pkcs11.ObjectHandle) error {
-	err := b.prepareByteCount(attrs)
-	if err == nil && b.tracker != nil {
-		err = b.tracker.ResetTracking(createKeyID(attrs))
-	}
-	if err == nil {
-		err = b.renameSecretKey(session, staged, createKeyID(attrs))
-	}
-	if err != nil {
-		return &errs.Wrapped{Msg: "the old key is gone and the new one does not have the name yet; rotating again finishes this", Err: err}
-	}
-	held, err := b.findAllObjects(session, secretKeyTemplate(attrs))
-	if err != nil {
-		return &errs.Wrapped{Msg: "verify that the new key has the name", Err: err}
-	}
-	if !slices.Equal(held, []pkcs11.ObjectHandle{staged}) {
-		return &errs.Detail{Err: backend.ErrOperationNotSupported, Detail: fmt.Sprintf("%d keys have the name after the new key took it", len(held))}
-	}
-	return nil
-}
-
-// finishRotation finishes a rotation of the key attrs names that stopped after
-// the old key was destroyed. It does nothing when the name has a key.
-func (b *Backend) finishRotation(attrs *types.KeyAttributes) error {
-	b.secretKeyUse.Lock()
-	defer b.secretKeyUse.Unlock()
-	b.mu.Lock()
-	defer b.mu.Unlock()
-
-	if b.pool == nil {
-		return ErrNotInitialized
-	}
-	err := b.pool.WithSession(func(session pkcs11.SessionHandle) error {
-		live, staged, err := b.findLiveAndStaged(session, attrs)
-		if err != nil || len(live) > 0 || len(staged) == 0 {
-			return err
-		}
-		if len(staged) > 1 {
-			return &errs.Detail{Err: backend.ErrOperationNotSupported, Detail: fmt.Sprintf("%d replacements are staged", len(staged))}
-		}
-		return b.finishRotationInSession(session, attrs, staged[0])
-	})
-	if err != nil {
-		return &errs.Wrapped{Msg: "finish the rotation of AES key " + attrs.CN, Err: err}
-	}
-	return nil
-}
-
-// renameSecretKey writes name to CKA_ID and then to CKA_LABEL.
-func (b *Backend) renameSecretKey(session pkcs11.SessionHandle, key pkcs11.ObjectHandle, name string) error {
-	if err := ctxSetAttributeValue(b.p11ctx, session, key, []*pkcs11.Attribute{pkcs11.NewAttribute(pkcs11.CKA_ID, []byte(name))}); err != nil {
-		return &errs.Wrapped{Msg: "set CKA_ID", Err: err}
-	}
-	if err := ctxSetAttributeValue(b.p11ctx, session, key, []*pkcs11.Attribute{pkcs11.NewAttribute(pkcs11.CKA_LABEL, name)}); err != nil {
-		return &errs.Wrapped{Msg: "set CKA_LABEL", Err: err}
-	}
-	return nil
-}
-
-// discardStagedKey destroys the staged key of a rotation that did not happen
-// and proves that it is gone.
-func (b *Backend) discardStagedKey(session pkcs11.SessionHandle, attrs *types.KeyAttributes, key pkcs11.ObjectHandle) error {
-	err := ctxDestroyObject(b.p11ctx, session, key)
-	held, findErr := b.findAllObjects(session, stagedKeyTemplate(attrs))
-	if findErr == nil && !slices.Contains(held, key) {
-		return nil
-	}
-	if err == nil && findErr == nil {
-		err = hardware.ErrDeleteNotSupportedOnToken
-	}
-	return &errs.Wrapped{Msg: "the unused staged key may still be on the token", Err: errors.Join(err, findErr)}
-}
-
-// errRotationUnfinished reports that a rotation destroyed the old key and
-// stopped before the new one had the name.
-var errRotationUnfinished = &errs.Message{Msg: "the key's rotation is not finished"}
-
-// findKeyForUse finds the key e encrypts and decrypts with. It never returns a
-// staged key: when that is all there is, the error is errRotationUnfinished,
-// which withFinishedRotation handles. The name is searched for again at the
-// end, since another process may have finished a rotation between the first two
-// searches.
-func (b *Backend) findKeyForUse(session pkcs11.SessionHandle, attrs *types.KeyAttributes) (pkcs11.ObjectHandle, error) {
-	handle, err := b.findOneObject(session, secretKeyTemplate(attrs))
-	if err != nil || handle != 0 {
-		return handle, err
-	}
-	staged, err := b.findOneObject(session, stagedKeyTemplate(attrs))
-	if err != nil {
-		return 0, err
-	}
-	if staged != 0 {
-		return 0, errRotationUnfinished
-	}
-	if handle, err = b.findOneObject(session, secretKeyTemplate(attrs)); err != nil {
-		return 0, err
-	}
-	if handle == 0 {
-		return 0, &errs.Message{Msg: fmt.Sprintf("key not found: %s", attrs.CN)}
-	}
-	return handle, nil
-}
-
-// prepareByteCount makes sure that the key has an AEAD byte limit: the one set
-// for it stays, and a key without one gets the default, as a generated key
-// does.
-func (b *Backend) prepareByteCount(attrs *types.KeyAttributes) error {
-	if b.tracker == nil {
-		return nil
-	}
-	keyID := createKeyID(attrs)
-	options, err := b.tracker.GetAEADOptions(keyID)
-	if err == nil && options == nil {
-		err = b.tracker.SetAEADOptions(keyID, types.DefaultAEADOptions())
-	}
-	if err != nil {
-		return &errs.Wrapped{Msg: "prepare the byte count of the new key", Err: err}
-	}
-	return nil
+	return &errs.Detail{Err: backend.ErrOperationNotSupported, Detail: "key rotation not supported for PKCS#11"}
 }
 
 // GenerateRandom generates cryptographically secure random bytes using the HSM's
@@ -2106,22 +1767,6 @@ func (b *Backend) GenerateSecretKey(attrs *types.KeyAttributes, keySize int) (pk
 		return 0, ErrNotInitialized
 	}
 
-	var handle pkcs11.ObjectHandle
-	err := b.pool.WithSession(func(session pkcs11.SessionHandle) error {
-		var err error
-		handle, err = b.generateNamedSecretKey(session, createKeyID(attrs), keySize)
-		return err
-	})
-	if err != nil {
-		return 0, err
-	}
-
-	return handle, nil
-}
-
-// generateNamedSecretKey is GenerateSecretKey on a session the caller holds,
-// with label for the CKA_LABEL and the CKA_ID.
-func (b *Backend) generateNamedSecretKey(session pkcs11.SessionHandle, label string, keySize int) (pkcs11.ObjectHandle, error) {
 	// FIPS 197 defines three AES key sizes and PKCS#11 CKM_AES_KEY_GEN accepts
 	// all three, so refusing 192 here would reject a size the token advertises
 	// as supported through CK_MECHANISM_INFO's ulMinKeySize/ulMaxKeySize range.
@@ -2129,6 +1774,7 @@ func (b *Backend) generateNamedSecretKey(session pkcs11.SessionHandle, label str
 		return 0, &errs.Detail{Err: backend.ErrInvalidAlgorithm, Detail: fmt.Sprintf("AES key size %d bits (only 128, 192 and 256 are supported)", keySize)}
 	}
 
+	label := createKeyID(attrs)
 	valueLenBytes := uint(keySize / 8)
 
 	template := []*pkcs11.Attribute{
@@ -2146,7 +1792,12 @@ func (b *Backend) generateNamedSecretKey(session pkcs11.SessionHandle, label str
 
 	mechanism := []*pkcs11.Mechanism{pkcs11.NewMechanism(pkcs11.CKM_AES_KEY_GEN, nil)}
 
-	handle, err := ctxGenerateKey(b.p11ctx, session, mechanism, template)
+	var handle pkcs11.ObjectHandle
+	err := b.pool.WithSession(func(session pkcs11.SessionHandle) error {
+		var err error
+		handle, err = b.p11ctx.GenerateKey(session, mechanism, template)
+		return err
+	})
 	if err != nil {
 		return 0, &errs.Wrapped{Msg: "failed to generate AES secret key", Err: err}
 	}
@@ -2154,8 +1805,7 @@ func (b *Backend) generateNamedSecretKey(session pkcs11.SessionHandle, label str
 	return handle, nil
 }
 
-// FindSecretKey finds a secret key this backend created or imported. When a
-// rotation stopped after the old key was destroyed, that is its replacement.
+// FindSecretKey finds a secret key this backend created or imported.
 //
 // Parameters:
 //   - attrs: Key attributes including the CN to search for
@@ -2169,9 +1819,6 @@ func (b *Backend) FindSecretKey(attrs *types.KeyAttributes) (pkcs11.ObjectHandle
 	var handle pkcs11.ObjectHandle
 	err := b.pool.WithSession(func(session pkcs11.SessionHandle) error {
 		found, searchErr := b.pool.FindObjectHandle(session, secretKeyTemplate(attrs))
-		if searchErr == nil && found == 0 {
-			found, searchErr = b.pool.FindObjectHandle(session, stagedKeyTemplate(attrs))
-		}
 		if searchErr != nil {
 			return &errs.Wrapped{Msg: "failed to find objects", Err: searchErr}
 		}
