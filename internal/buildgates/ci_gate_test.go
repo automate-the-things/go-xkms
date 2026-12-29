@@ -88,10 +88,11 @@ const scopedIf = draftIf + " && " + verdictRun + " && needs.preflight.outputs.li
 const codeIf = verdictRun + " && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false'"
 
 // pathsIf is the whole condition of the pkcs11-optee job, CI Gate's `paths`
-// tier (#4147): the guard's `run`, never a draft, not a docs-only push to
-// main, and not a run whose preflight answered false. An empty answer runs
-// the job.
-const pathsIf = verdictRun + " && " + draftIf + " && " + docsPushSkip +
+// tier (#4147): the guard's `run`, never a draft, and not a run whose
+// preflight answered false. An empty answer runs the job. It holds no
+// docsPushSkip: the selector answers false for a docs-only push to main, and
+// CI Gate accepts a skip of this tier on that answer only.
+const pathsIf = verdictRun + " && " + draftIf +
 	" && needs.preflight.outputs.pkcs11_optee != 'false'"
 
 // diffIf is the whole condition of a `diff` job (ci-template v1.80, the
