@@ -151,6 +151,37 @@ func TestSignPIVSlot_PreHashedPayload(t *testing.T) {
 	require.NoError(t, rsa.VerifyPKCS1v15(&key.PublicKey, crypto.SHA256, digest[:], resp.Signature))
 }
 
+// TestSignPIVSlot_MessageSigner checks that a slot key that hashes its input
+// itself is given the payload, and refuses a payload the caller hashed.
+func TestSignPIVSlot_MessageSigner(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	_ = setupPIVForOps(t, &pivGenStub{signer: messageOnlySigner{key: key}})
+
+	payload := []byte("the slot key hashes this itself")
+	digest := sha256.Sum256(payload)
+
+	resp, err := SignPIVSlot(context.Background(), &transport.PIVSignRequest{
+		Backend: "software",
+		Slot:    "9c",
+		Payload: payload,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "sha256", resp.HashAlgorithm)
+	assert.True(t, ecdsa.VerifyASN1(&key.PublicKey, digest[:], resp.Signature),
+		"signature should verify against the digest of the payload")
+
+	// A payload the caller hashed is a digest, which this key cannot sign.
+	_, err = SignPIVSlot(context.Background(), &transport.PIVSignRequest{
+		Backend:       "software",
+		Slot:          "9c",
+		Payload:       digest[:],
+		Hashed:        true,
+		HashAlgorithm: "sha256",
+	})
+	require.ErrorIs(t, err, errDigestOnly)
+}
+
 func TestSignPIVSlot_EmptyPayload(t *testing.T) {
 	_, err := SignPIVSlot(context.Background(), &transport.PIVSignRequest{
 		Backend: "software",
