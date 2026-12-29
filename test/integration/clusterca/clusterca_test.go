@@ -83,9 +83,9 @@ const (
 	challengePort = "8080"
 
 	// iakCertHandle is the NV index the joiner's IAK certificate is
-	// installed at once enroll-01 issues it. 0x01C90010 through 0x01C9001A
-	// belong to the DevID delegation policies the TPM backend writes.
-	iakCertHandle = 0x01C90008
+	// installed at once enroll-01 issues it: the index pkg/tpm2 keeps for it.
+	// 0x01C90010 to 0x01C9001A hold the DevID delegation policies.
+	iakCertHandle = 0x01C90001
 
 	// joinTimeout bounds one joiner's enrollment, which takes under a second.
 	joinTimeout = 30 * time.Second
@@ -306,7 +306,8 @@ func serverCertificate(t *testing.T, tcgCA ca.TCGCA) tls.Certificate {
 		&ca.SignOptions{
 			KeyUsage:    x509.KeyUsageDigitalSignature,
 			ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-			TenantID:    qrdbsdk.SystemTenantID,
+			// The cluster CA's own server is a system certificate.
+			TenantID: qrdbsdk.SystemTenantID,
 		})
 	require.NoError(t, err)
 	caCert, err := tcgCA.CACertificate()

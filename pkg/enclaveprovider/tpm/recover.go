@@ -118,13 +118,13 @@ func (d *tpmDevice) handles(ctx context.Context) ([]tpm2.TPMHandle, error) {
 	return hs, nil
 }
 
-// listType lists the handles of one type, following MoreData.
 // errHandleOrder reports a handle listing that is not in the ascending
 // order the TPM defines. Such a listing cannot serve as an ownership
 // baseline: dropping a handle from it would let recovery flush an object
 // the call did not create.
 var errHandleOrder = errors.New("tpm: handle listing out of order")
 
+// listType lists the handles of one type, following MoreData.
 func (d *tpmDevice) listType(ctx context.Context, ht tpm2.TPMHT) ([]tpm2.TPMHandle, error) {
 	defer d.t.wipe()
 	var hs []tpm2.TPMHandle

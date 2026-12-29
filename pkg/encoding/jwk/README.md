@@ -14,6 +14,7 @@ This package provides RFC-compliant JSON Web Key (JWK) encoding/decoding and JWK
 - **RSA** - Public and private keys with CRT parameters
 - **ECDSA** - P-256, P-384, P-521 curves
 - **Ed25519** - Modern elliptic curve signatures
+- **X25519** - Key agreement (`crypto/ecdh` keys)
 - **Symmetric (oct)** - AES and other symmetric keys
 
 ## Usage
@@ -63,19 +64,19 @@ if err != nil {
 
 ```go
 // Convert JWK to public key
-pubKey, err := jwk.ToPublicKey()
+pubKey, err := myJWK.ToPublicKey()
 if err != nil {
     log.Fatal(err)
 }
 
 // Convert JWK to private key
-privKey, err := jwk.ToPrivateKey()
+privKey, err := myJWK.ToPrivateKey()
 if err != nil {
     log.Fatal(err)
 }
 
 // Extract symmetric key bytes
-keyBytes, err := jwk.ToSymmetricKey()
+keyBytes, err := myJWK.ToSymmetricKey()
 if err != nil {
     log.Fatal(err)
 }
@@ -85,19 +86,19 @@ if err != nil {
 
 ```go
 // Marshal JWK to JSON
-jsonBytes, err := jwk.Marshal()
+jsonBytes, err := myJWK.Marshal()
 if err != nil {
     log.Fatal(err)
 }
 
 // Marshal with indentation
-jsonBytes, err := jwk.MarshalIndent("", "  ")
+jsonBytes, err := myJWK.MarshalIndent("", "  ")
 if err != nil {
     log.Fatal(err)
 }
 
 // Unmarshal JSON to JWK
-jwk, err := jwk.Unmarshal(jsonBytes)
+parsedJWK, err := jwk.Unmarshal(jsonBytes)
 if err != nil {
     log.Fatal(err)
 }
@@ -118,11 +119,10 @@ fmt.Println("JWK Thumbprint:", thumbprint)
 // Or compute from JWK directly
 thumbprint, err := myJWK.ThumbprintSHA256()
 
-// Other hash functions
-thumbprintSHA1, _ := jwk.ThumbprintSHA1(publicKey)
+// SHA-512 thumbprint
 thumbprintSHA512, _ := jwk.ThumbprintSHA512(publicKey)
 
-// Generic thumbprint with custom hash
+// Generic thumbprint: SHA-256, SHA-384 or SHA-512; any other hash is refused
 thumbprint, err := jwk.Thumbprint(publicKey, crypto.SHA384)
 ```
 
@@ -180,6 +180,8 @@ if err != nil {
 
 ### OKP (Ed25519) Public Key
 
+An X25519 key has the same form with `"crv": "X25519"`.
+
 ```json
 {
   "kty": "OKP",
@@ -194,7 +196,7 @@ if err != nil {
 {
   "kty": "oct",
   "k": "GawgguFyGrWKav7AX4VKUg",
-  "alg": "A256GCM"
+  "alg": "A128GCM"
 }
 ```
 
@@ -203,18 +205,18 @@ if err != nil {
 ### JWK Type Methods
 
 ```go
-// Check if JWK contains private key parameters
-if jwk.IsPrivate() {
+// Check if JWK contains private key parameters or symmetric key material
+if myJWK.IsPrivate() {
     // Handle private key
 }
 
 // Check if JWK represents a public key
-if jwk.IsPublic() {
+if myJWK.IsPublic() {
     // Handle public key
 }
 
 // Check if JWK represents a symmetric key
-if jwk.IsSymmetric() {
+if myJWK.IsSymmetric() {
     // Handle symmetric key
 }
 ```
@@ -261,7 +263,7 @@ Thumbprint:  NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs
 
 ## Integration with go-xkms
 
-This package is used internally by cloud backends (Azure Key Vault, GCP KMS, AWS KMS) for key import/export operations and can be used standalone for JWK operations.
+This package is used by the REST API (`pkg/api/rest`), the JWT package (`pkg/encoding/jwt`), the signing key set (`pkg/signing`), the attestation results (`pkg/attestation/results`) and the Go SDK (`sdk/go`). It can be used standalone for JWK operations.
 
 ## Standards Compliance
 
@@ -283,11 +285,6 @@ go test -v ./pkg/encoding/jwk/...
 ```bash
 go test -bench=. ./pkg/encoding/jwk/...
 ```
-
-Typical performance on modern hardware:
-- RSA thumbprint: ~50,000 ops/sec
-- ECDSA thumbprint: ~100,000 ops/sec
-- Ed25519 thumbprint: ~150,000 ops/sec
 
 ## Security Considerations
 

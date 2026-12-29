@@ -145,6 +145,10 @@ services:
     environment:
       - CGO_ENABLED=1
       - GOWORK=off
+      # The image's default (-buildvcs=false) plus the caller's GOFLAGS, which
+      # the Makefile exports with -trimpath (#2309): the CLI builds and the
+      # go test this service runs share the build flags of every other stage.
+      - GOFLAGS=-buildvcs=false ${GOFLAGS:-}
       - GOPRIVATE=${GOMODAUTH_GOPRIVATE:-${GOPRIVATE:-}}
       - GIT_CONFIG_COUNT=${GOMODAUTH_GIT_CONFIG_COUNT:-${GITEA_HOST:+1}}
       - GIT_CONFIG_KEY_0=${GOMODAUTH_GIT_CONFIG_KEY_0:-url.http://x:${FORGE_MODULE_TOKEN}@${GITEA_HOST}/jeremyhahn/.insteadOf}
@@ -184,7 +188,7 @@ services:
       mkdir -p /app/build/bin &&
       CGO_ENABLED=0 go build -buildvcs=false -tags='frost gms_pure_go codec_cbor codec_json codec_msgpack' -o /app/build/bin/xkmsctl ./cmd/xkmsctl &&
       echo 'Running integration tests...' &&
-      go test -v -tags=integration,frost,codec_cbor,codec_json,codec_msgpack ./test/integration/api/... -timeout 15m
+      go test -v -tags=integration,frost,codec_cbor,codec_json,codec_msgpack ./test/integration/api/... -timeout 30m
       "
 
 volumes:

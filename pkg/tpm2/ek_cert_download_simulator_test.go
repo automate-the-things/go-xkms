@@ -100,10 +100,17 @@ func TestDownloadEKCertFromManufacturer_Success(t *testing.T) {
 // service is bounded by EKConfig.CertDownloadTimeout rather than blocking the
 // caller indefinitely -- the unbounded http.Get behaviour #761 reported.
 func TestDownloadEKCertFromManufacturer_Timeout(t *testing.T) {
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		<-r.Context().Done() // hold the response past the client's bound
+	// The handler answers only after the call has returned: a handler that
+	// returned on r.Context().Done() would send an empty 200, which the client
+	// can read as a malformed certificate before it sees its own timeout.
+	release := make(chan struct{})
+	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		<-release
 	}))
-	t.Cleanup(server.Close)
+	t.Cleanup(func() {
+		close(release) // before Close, which waits for the handler
+		server.Close()
+	})
 
 	h := newSimHarnessWithHTTPClient(t, func(c *Config) {
 		c.EK.CertDownload = true
