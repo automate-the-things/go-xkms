@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"google.golang.org/grpc/codes"
@@ -1670,8 +1671,11 @@ func (e *SecretPermissionError) Unwrap() error {
 	return e.Err
 }
 
-// secretMCPDenied is the JSON-RPC code of a refused permission.
-const secretMCPDenied = -32003
+// JSON-RPC codes of the secrets service over MCP.
+const (
+	secretMCPDenied       = -32003
+	secretMCPPrecondition = -32009
+)
 
 // secretError turns an answer of the secrets service into one that says what
 // to do. permission is the one the command needs. An answer it does not know
@@ -1708,16 +1712,26 @@ func secretNotFound(err error) bool {
 	return errors.As(err, &missing) || errors.Is(err, client.ErrSecretsNotFound) || errors.Is(err, client.ErrSecretsVersionNotFound)
 }
 
-// secretDenied reports whether err refuses a permission. Over MCP the error
-// that has the code is wrapped in another request error, so each one is read.
+// secretDenied reports whether err refuses a permission.
 func secretDenied(err error) bool {
-	if errors.Is(err, client.ErrSecretsAuthorizationDenied) {
-		return true
-	}
+	return errors.Is(err, client.ErrSecretsAuthorizationDenied) ||
+		secretAnswered(err, http.StatusForbidden, int(codes.PermissionDenied), secretMCPDenied)
+}
+
+// secretRefusedByState reports whether err says that the state of the secret
+// forbids the call. A read of a deleted secret is answered with it.
+func secretRefusedByState(err error) bool {
+	return errors.Is(err, client.ErrSecretsDeleted) ||
+		secretAnswered(err, http.StatusConflict, int(codes.FailedPrecondition), secretMCPPrecondition)
+}
+
+// secretAnswered reports whether a request error in err's chain has one of the
+// status codes. Each transport has its own, and they do not overlap. Over MCP
+// the error that has the code is wrapped in another one, so each is read.
+func secretAnswered(err error, statuses ...int) bool {
 	var request *qrdbtransport.RequestError
 	for errors.As(err, &request) {
-		switch request.StatusCode {
-		case http.StatusForbidden, int(codes.PermissionDenied), secretMCPDenied:
+		if slices.Contains(statuses, request.StatusCode) {
 			return true
 		}
 		err = request.Err
