@@ -93,6 +93,9 @@ func TestMergeQueueLintHasNoPackageScope(t *testing.T) {
 		if strings.Contains(s.Run, "make lint ") && !regexp.MustCompile(`"make lint (LINT_PART=\$\{PART#lint-\} )?GO_BUILD_TAGS='\$GO_BUILD_TAGS'"`).MatchString(s.Run) {
 			t.Errorf("lint job step %q runs make lint with more than LINT_PART and GO_BUILD_TAGS: %q", s.Name, s.Run)
 		}
+		if strings.Contains(s.Run, "make vet") && !strings.Contains(s.Run, `"make vet LINT_PART=${PART#lint-}"`) {
+			t.Errorf("lint job step %q runs make vet with more than LINT_PART: %q", s.Name, s.Run)
+		}
 	}
 	rm := strings.Index(run, `rm -f "$f"`)
 	gate := strings.Index(run, `if [ "$EVENT" != pull_request ]; then`)
