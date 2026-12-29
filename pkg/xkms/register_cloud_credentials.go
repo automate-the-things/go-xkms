@@ -17,8 +17,8 @@ package xkms
 
 import (
 	"fmt"
-	"reflect"
 
+	"github.com/jeremyhahn/go-xkms/internal/cloudsource"
 	"github.com/jeremyhahn/go-xkms/pkg/cloudidentity"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
@@ -39,7 +39,7 @@ func cloudCredentialSource(config map[string]interface{}, name BackendType) (clo
 			Detail: fmt.Sprintf("%s: credential_source must be a cloudidentity.Source, got %T", name, v),
 		}
 	}
-	if rv := reflect.ValueOf(v); (rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Func) && rv.IsNil() {
+	if cloudsource.HoldsNil(source) {
 		return nil, &errs.Detail{
 			Err:    ErrInvalidBackendConfigValue,
 			Detail: fmt.Sprintf("%s: credential_source must not be nil, got a nil %T", name, v),
