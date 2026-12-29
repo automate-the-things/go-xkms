@@ -72,7 +72,10 @@ xkms registers no barrier, custodian, share or init route family: the barrier
 and its holder/quorum ceremony are go-qrdb's, served by the host's own node.
 The per-tenant store resolver is the data-plane dependency that backs
 per-tenant Password Manager stores: each tenant's entries live in that
-tenant's go-qrdb system database, sealed by that tenant's barrier.
+tenant's go-qrdb system database, sealed by that tenant's barrier. SPEC row
+`tenant-own-store` (planned, [`../plans/4480.md`](../plans/4480.md)) opens
+every other kind of tenant record through the same resolver, so a host that
+serves tenants supplies it.
 
 ## Rejected alternatives
 
