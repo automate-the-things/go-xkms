@@ -483,6 +483,7 @@ func (ca *CA) issueAKCertificateNamingEK(ctx context.Context, request *Certifica
 		Request:            request,
 		SANS:               sans,
 		OtherNames:         otherNames,
+		virtualTPM:         ek != nil && ek.virtual,
 	})
 	if err != nil {
 		return nil, err

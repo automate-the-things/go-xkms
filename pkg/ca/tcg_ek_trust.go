@@ -23,8 +23,10 @@
 package ca
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
+	"encoding/asn1"
 	"fmt"
 	"math/big"
 
@@ -147,6 +149,66 @@ func (ca *CA) verifyEKCertificateChain(leaf *x509.Certificate, requestIntermedia
 		return &errs.Joined{Lead: ErrTCGEKCertUntrusted, Cause: err}
 	}
 	return nil
+}
+
+// refuseVirtualTPMPolicy refuses, with ErrInvalidCertificate, a template that
+// would sign the virtual TPM policy (evidence.OIDVirtualTPMPolicy), whether a
+// profile set it or an extra certificatePolicies extension names it. The
+// policy says that this CA verified a virtual TPM, so only VTPMEKIssuer and
+// the AK activation against an EK certificate of that issuer sign it.
+func refuseVirtualTPMPolicy(template *x509.Certificate) error {
+	if template == nil {
+		return nil
+	}
+	reserved := evidence.HasVirtualTPMPolicy(template)
+	for _, id := range template.PolicyIdentifiers {
+		reserved = reserved || evidence.OIDVirtualTPMPolicy.EqualASN1OID(id)
+	}
+	for _, ext := range template.ExtraExtensions {
+		if !ext.Id.Equal(oidCertificatePoliciesExt) {
+			continue
+		}
+		named, err := namesVirtualTPMPolicy(ext.Value)
+		if err != nil {
+			return &errs.Joined{Lead: ErrInvalidCertificate, Detail: "certificatePolicies extension", Cause: err}
+		}
+		reserved = reserved || named
+	}
+	if reserved {
+		return &errs.Detail{Err: ErrInvalidCertificate, Detail: "the virtual TPM policy is reserved for the certificates of a virtual TPM this CA verified"}
+	}
+	return nil
+}
+
+// oidCertificatePoliciesExt is id-ce-certificatePolicies (RFC 5280 §4.2.1.4).
+var oidCertificatePoliciesExt = asn1.ObjectIdentifier{2, 5, 29, 32}
+
+// namesVirtualTPMPolicy reports whether the certificatePolicies extension
+// value names the virtual TPM policy. The policy identifiers are compared in
+// their encoded form, since asn1.ObjectIdentifier cannot hold every arc a
+// policy of another authority may have.
+func namesVirtualTPMPolicy(value []byte) (bool, error) {
+	want, err := evidence.OIDVirtualTPMPolicy.MarshalBinary()
+	if err != nil {
+		return false, err
+	}
+	var policies []struct {
+		ID         asn1.RawValue
+		Qualifiers asn1.RawValue `asn1:"optional"`
+	}
+	rest, err := asn1.Unmarshal(value, &policies)
+	if err != nil {
+		return false, err
+	}
+	if len(rest) > 0 {
+		return false, asn1.SyntaxError{Msg: "trailing data"}
+	}
+	for _, policy := range policies {
+		if policy.ID.Class == asn1.ClassUniversal && policy.ID.Tag == asn1.TagOID && bytes.Equal(policy.ID.Bytes, want) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // verifyVirtualEKCertificate verifies the EK certificate of a virtual TPM for
