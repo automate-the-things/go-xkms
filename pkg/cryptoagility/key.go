@@ -222,9 +222,8 @@ const chachaKeyBits = 256
 // certificate profile certifies and that signs the CSR requesting it
 // (certificateSubjectKeys), on a curve the profile accepts
 // (certificateSubjectCurves): an ML-KEM key, or an X25519 curve, is never
-// a unit certificate key. An IPsec key exchange is one of
-// ipsecKeyExchanges, never a signing key or curve. No other use is limited
-// here.
+// a unit certificate key. No other use is limited here; the names of an
+// IPsec key exchange are limited where they are parsed (Use.KindOf).
 func performs(use Use, kind Kind, name Name) bool {
 	switch {
 	case use == UseKeyServiceWrap && kind == KindKeyWrap:
@@ -233,8 +232,6 @@ func performs(use Use, kind Kind, name Name) bool {
 		return certificateSubjectKeys[name]
 	case use == UseUnitCertificateCurve && kind == KindCurve:
 		return certificateSubjectCurves[name]
-	case use == UseIPsecKeyExchange:
-		return ipsecKeyExchanges[name]
 	}
 	return true
 }

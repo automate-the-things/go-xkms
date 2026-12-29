@@ -18,6 +18,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
@@ -340,6 +341,35 @@ func TestAllowed_IPsecKeyExchangeNamesExchangesOnly(t *testing.T) {
 		if got.Contains(n) {
 			t.Errorf("allowed %v holds %s, no key exchange", got, n)
 		}
+	}
+}
+
+// TestIPsecKeyExchange_RefusesOtherNamesEverywhere: a name that is no key
+// exchange is refused when a policy is written and when a name is checked
+// directly, not only left out of the allowed set.
+func TestIPsecKeyExchange_RefusesOtherNamesEverywhere(t *testing.T) {
+	limit := &Policy{Uses: []UsePolicy{{Use: UseIPsecKeyExchange, MinStrength: 112}}}
+	for _, n := range []Name{"RSA", "ECDSA", "Ed25519", "ML-DSA-65"} {
+		if _, err := UseIPsecKeyExchange.KindOf(n); !errors.Is(err, ErrUnknownAlgorithm) {
+			t.Errorf("KindOf(%s) err = %v, want ErrUnknownAlgorithm", n, err)
+		}
+		for what, up := range map[string]UsePolicy{
+			"allowed": {Use: UseIPsecKeyExchange, Allowed: []Name{n}},
+			"retired": {Use: UseIPsecKeyExchange, Retired: []Retirement{{Name: n}}},
+		} {
+			if err := (&Policy{Uses: []UsePolicy{up}}).Validate(); !errors.Is(err, ErrUnknownAlgorithm) {
+				t.Errorf("policy with %s in %s: err = %v, want ErrUnknownAlgorithm", n, what, err)
+			}
+		}
+		if err := Permit(UseIPsecKeyExchange, n, limit, nil); !errors.Is(err, ErrNoAllowedAlgorithm) {
+			t.Errorf("Permit(%s) err = %v, want ErrNoAllowedAlgorithm", n, err)
+		}
+		if err := PermitVerify(UseIPsecKeyExchange, n, limit, nil, time.Now()); !errors.Is(err, ErrNoAllowedAlgorithm) {
+			t.Errorf("PermitVerify(%s) err = %v, want ErrNoAllowedAlgorithm", n, err)
+		}
+	}
+	if err := Permit(UseIPsecKeyExchange, "P-384", limit, nil); err != nil {
+		t.Errorf("Permit(P-384) = %v", err)
 	}
 }
 
