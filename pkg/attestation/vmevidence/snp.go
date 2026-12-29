@@ -100,6 +100,7 @@ func (v *Verifier) verifySNP(report []byte, chain [][]byte, nonce []byte) (*Resu
 		ChipID:      bytes.Clone(report[snpOffChipID : snpOffChipID+snpChipIDLen]),
 		Leaf:        leaf,
 		chain:       paths[0],
+		paths:       paths,
 	}
 	copy(res.ReportData[:], report[snpOffReportData:])
 	if v.coll != nil {

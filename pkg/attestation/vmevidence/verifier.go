@@ -1,6 +1,7 @@
 package vmevidence
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"crypto/x509"
@@ -86,6 +87,10 @@ type Result struct {
 	// It stays private to the appraisal: its root is the trust store's own
 	// certificate, which a caller must never be able to reach and modify.
 	chain []*x509.Certificate
+	// paths are all verified paths of the leaf, chain among them, in
+	// verifyChain's order. The appraisal reads them because a revocation on
+	// one path can refuse another (revokedKeys). Private for chain's reason.
+	paths [][]*x509.Certificate
 	// CollateralChecked is true when the tenant's collateral was read and
 	// found current, and revokes no certificate of the chain.
 	CollateralChecked bool
@@ -100,23 +105,37 @@ type Result struct {
 // VCEK or VLEK, then the ASK or ASVK). A TDX quote carries its PCK chain, so
 // chain must be empty or equal it. nonce is the caller's challenge,
 // 1 to 64 bytes, as passed to the Attester. Every refusal wraps one of the
-// package's sentinels; a store error wraps ErrChain.
+// package's sentinels; a store error wraps ErrChain. The evidence is judged
+// at one time, against one state of the tenant's collateral.
 func (v *Verifier) Verify(ctx context.Context, ev enclave.Evidence, chain [][]byte, nonce []byte) (*Result, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	one := v.atOneMoment()
 	switch ev.Format {
 	case confidentialvm.FormatSEVSNPReport:
-		return v.verifySNP(ev.Data, chain, nonce)
+		return one.verifySNP(ev.Data, chain, nonce)
 	case confidentialvm.FormatTDXQuote:
-		return v.verifyTDX(ev.Data, chain, nonce)
+		return one.verifyTDX(ev.Data, chain, nonce)
 	default:
 		return nil, fmt.Errorf("%w: %q", ErrUnknownFormat, ev.Format)
 	}
 }
 
+// atOneMoment returns a copy of v for one evaluation: its clock stands at the
+// time read now, and a refresh of the tenant's collateral does not reach it.
+func (v *Verifier) atOneMoment() *Verifier {
+	one := *v
+	now := v.now()
+	one.now = func() time.Time { return now }
+	one.coll = v.coll.Snapshot()
+	return &one
+}
+
 // verifyChain parses chain and returns every verified path, each leaf first
-// and the store's root last. It verifies the leaf through the intermediates
+// and the store's root last: the shortest first, and those of one length in
+// the order of their certificates' bytes, so the order in which the
+// certificates arrived decides nothing. It verifies the leaf through the intermediates
 // to a vm-vendor root read from the store now that is named as format's
 // vendor root (rootFitsFormat): one purpose holds both vendors' roots, so an
 // SNP chain never anchors on Intel's root nor a TDX chain on an AMD ARK.
@@ -162,46 +181,81 @@ func (v *Verifier) verifyChain(chain [][]byte, format string) ([][]*x509.Certifi
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrChain, err)
 	}
+	slices.SortFunc(paths, func(a, b []*x509.Certificate) int {
+		if d := len(a) - len(b); d != 0 {
+			return d
+		}
+		return slices.CompareFunc(a, b, func(x, y *x509.Certificate) int { return bytes.Compare(x.Raw, y.Raw) })
+	})
 	return paths, nil
 }
 
-// unrevokedPath returns the path of paths, the verified paths of one leaf,
-// that the tenant's revocation lists accept: the shortest when several pass,
-// so the order in which the certificates arrived decides nothing. A path
-// passes only when it holds every list vendor's rule requires of it.
-//
-// A revocation found on any path refuses every path that has the revoked
-// certificate's key below its root. A revoked leaf therefore refuses them
-// all, and so does a revoked issuer of the leaf, whichever certificate of
-// that key a path goes through, since a revoked key may be a compromised
-// one. A revoked intermediate whose key a path does not have leaves that
-// path alone.
+// revokedKeys holds, by its SubjectPublicKeyInfo, the key of every
+// certificate a list revokes, with that revocation.
+type revokedKeys map[string]error
+
+// collectRevokedKeys asks revocation about each certificate below the root of
+// each path, with the certificate of its issuer there. revocation returns nil
+// for a certificate that no list it can rely on revokes. Each is asked about
+// on its own, so a list missing elsewhere on a path hides no revocation.
+func collectRevokedKeys(paths [][]*x509.Certificate, revocation func(cert, issuer *x509.Certificate) error) revokedKeys {
+	keys := make(revokedKeys)
+	for _, path := range paths {
+		for i, cert := range path[:len(path)-1] {
+			key := string(cert.RawSubjectPublicKeyInfo)
+			if keys[key] != nil {
+				continue
+			}
+			if err := revocation(cert, path[i+1]); err != nil {
+				keys[key] = err
+			}
+		}
+	}
+	return keys
+}
+
+// refuses returns the revocation that refuses path, or nil. A path is refused
+// when it has a revoked key below its root, or as the leaf's issuer even
+// where that issuer is the root. A revoked leaf therefore refuses all paths
+// of the leaf, and so does a revoked issuer of it, whichever certificate of
+// that key a path goes through, since a revoked key may be a compromised one.
+// Any other revoked key that a path does not have, or has only as its root,
+// leaves that path alone.
+func (r revokedKeys) refuses(path []*x509.Certificate) error {
+	for i, cert := range path {
+		if i > 1 && i == len(path)-1 {
+			break
+		}
+		if err := r[string(cert.RawSubjectPublicKeyInfo)]; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// unrevokedPath returns the first path of paths, the verified paths of one
+// leaf in verifyChain's order, that the tenant's revocation lists accept: the
+// shortest when several pass. A path passes only when it holds every list
+// vendor's rule requires of it, and when no revocation found on any path
+// refuses it (revokedKeys).
 //
 // When no path passes, the error wraps collateral.ErrRevoked if any path met
 // a revocation, and collateral.ErrCollateralUnavailable otherwise.
 func (v *Verifier) unrevokedPath(vendor collateral.Vendor, paths [][]*x509.Certificate) ([]*x509.Certificate, error) {
 	now := v.now()
-	var revoked, unavailable error
-	revokedKeys := make(map[string]bool)
-	for _, path := range paths {
-		// Each certificate is asked about with its issuer alone, so a list
-		// missing elsewhere on the path hides no revocation.
-		for i, cert := range path[:len(path)-1] {
-			if err := v.coll.CheckRevocation(vendor, path[i:i+2], now); errors.Is(err, collateral.ErrRevoked) {
-				revokedKeys[string(cert.RawSubjectPublicKeyInfo)] = true
-				if revoked == nil {
-					revoked = err
-				}
-			}
+	keys := collectRevokedKeys(paths, func(cert, issuer *x509.Certificate) error {
+		err := v.coll.CheckRevocation(vendor, []*x509.Certificate{cert, issuer}, now)
+		if !errors.Is(err, collateral.ErrRevoked) {
+			return nil
 		}
-	}
-	hasRevokedKey := func(cert *x509.Certificate) bool {
-		return revokedKeys[string(cert.RawSubjectPublicKeyInfo)]
-	}
-	shortestFirst := slices.Clone(paths)
-	slices.SortStableFunc(shortestFirst, func(a, b []*x509.Certificate) int { return len(a) - len(b) })
-	for _, path := range shortestFirst {
-		if slices.ContainsFunc(path[:len(path)-1], hasRevokedKey) {
+		return err
+	})
+	var revoked, unavailable error
+	for _, path := range paths {
+		if err := keys.refuses(path); err != nil {
+			if revoked == nil {
+				revoked = err
+			}
 			continue
 		}
 		err := v.coll.CheckRevocation(vendor, path, now)
