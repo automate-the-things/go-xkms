@@ -30,8 +30,9 @@ var ErrFreshProvisionConfig = errors.New("tpm: fresh provisioning requires EK, S
 //
 // Such a TPM's owner and endorsement hierarchies carry empty auth, so no
 // hierarchy authorization is needed. A physical TPM is never provisioned
-// this way: that is an operator action (`xkey tpm provision`), which
-// `xkmsd init` does not do.
+// this way: that is an operator action, which `xkmsd init` does not do.
+// `xkey tpm provision` creates the EK, the Shared SRK and the IAK, and
+// `xkey tpm srk enroll` then creates the Platform SRK under a user PIN.
 func ProvisionFresh(tpm TrustedPlatformModule, cfg *Config) error {
 	if tpm == nil {
 		return ErrPlatformKeyStoreNilTPM
