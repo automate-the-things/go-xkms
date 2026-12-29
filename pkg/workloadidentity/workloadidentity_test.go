@@ -774,6 +774,11 @@ func TestDecide_ResultChangesDuringTheLastSignedCall(t *testing.T) {
 		{name: "the entry is no longer listed", change: func(r *Result) { r.LogEntries[1].Listed = false }, want: ErrSVIDLogValueAbsent},
 		{name: "other registers in the same buffer", change: func(r *Result) { copy(r.LogRegisters.Digest, otherValue[:]) }, want: ErrSVIDAttestationNotAffirming},
 		{name: "another appraisal time", change: func(r *Result) { r.AppraisedAt = r.AppraisedAt.Add(time.Second) }, want: ErrSVIDAttestationNotAffirming},
+		{name: "an earlier appraisal time", change: func(r *Result) { r.AppraisedAt = r.AppraisedAt.Add(-time.Second) }, want: ErrSVIDAttestationNotAffirming},
+		{name: "a later evidence time", change: func(r *Result) { r.EvidenceAt = r.EvidenceAt.Add(time.Second) }, want: ErrSVIDAttestationNotAffirming},
+		{name: "an earlier evidence time", change: func(r *Result) { r.EvidenceAt = r.EvidenceAt.Add(-time.Second) }, want: ErrSVIDAttestationNotAffirming},
+		{name: "a later end of the validity", change: func(r *Result) { r.ValidUntil = r.ValidUntil.Add(time.Second) }, want: ErrSVIDAttestationNotAffirming},
+		{name: "an earlier end of the validity", change: func(r *Result) { r.ValidUntil = r.ValidUntil.Add(-time.Second) }, want: ErrSVIDAttestationNotAffirming},
 		{name: "the release withdrawn", withdrawn: true, want: ErrSVIDReleaseNotSigned},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -833,6 +838,35 @@ func TestDecide_ResultChangesDuringTheLastSignedCall(t *testing.T) {
 }
 
 // releasesFunc is a Releases of one function.
+// A result that had grown too old when the signed set was last asked is not made
+// good by a later time in the read that follows.
+func TestDecide_LaterTimesDoNotRenewAnOldResult(t *testing.T) {
+	for name, old := range map[string]func(*Result){
+		"end of the validity": func(r *Result) { r.ValidUntil = testNow.Add(-time.Second) },
+		"evidence time":       func(r *Result) { r.EvidenceAt = testNow.Add(-DefaultLifetime/2 - time.Second) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			reads := 0
+			gate := NewGate(
+				storeFunc(func(string, string) (Result, error) {
+					res := affirming()
+					if reads++; reads == 2 {
+						old(&res)
+					}
+					return res, nil
+				}),
+				fakeReleases{sets: webSet()},
+				testClock(),
+			)
+			g, err := gate.Decide(context.Background(), attestedRequest())
+			wantRefusal(t, g, err, ErrSVIDAttestationNotAffirming)
+			if errors.Is(err, ErrSVIDEvidenceTooOld) {
+				t.Fatalf("a changed result asks for a new round: %v", err)
+			}
+		})
+	}
+}
+
 type releasesFunc func(entry LogEntry, service string) (bool, error)
 
 func (f releasesFunc) Signed(_ context.Context, entry LogEntry, service string) (bool, error) {
