@@ -30,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport/rest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/tlogtest"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
 // newTransparencyLogTransport connects a transport to the REST handlers over
@@ -75,7 +76,10 @@ func TestTransparencyLog_Refusals(t *testing.T) {
 	defer cancel()
 	tr := newTransparencyLogTransport(ctx, t)
 	for name, call := range tlogtest.Calls(ctx, tr, tlogtest.ForeignTenant) {
-		assert.ErrorContains(t, call(), "tenant: not found", name)
+		err := call()
+		assert.ErrorContains(t, err, "tenant: not found", name)
+		var refused *xkms.TenantBindingError
+		assert.ErrorAs(t, err, &refused, name)
 	}
 	for name, call := range tlogtest.NilCalls(ctx, tr) {
 		assert.ErrorIs(t, call(), wire.ErrNilRequest, name)

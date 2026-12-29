@@ -17,6 +17,7 @@ import (
 	"context"
 	"log/slog"
 
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -24,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/grpc/pbconv"
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
+	"github.com/jeremyhahn/go-xkms/pkg/internal/tlogerr"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
@@ -56,7 +58,18 @@ func transparencyLogError(ctx context.Context, xkmsService *xkms.XKMSService, er
 	if withheld {
 		slog.Error("transparency log error withheld from the client", slog.Any("error", err))
 	}
-	return status.Error(grpcCodeForClass(class), shown.Error())
+	st := status.New(grpcCodeForClass(class), shown.Error())
+	if withheld {
+		return st.Err()
+	}
+	// The reason and the fields a client restores the typed error from.
+	if reason, fields := tlogerr.Encode(err); reason != "" {
+		detail := &errdetails.ErrorInfo{Reason: reason, Domain: tlogerr.Domain, Metadata: fields}
+		if withDetails, detailErr := st.WithDetails(detail); detailErr == nil {
+			st = withDetails
+		}
+	}
+	return st.Err()
 }
 
 // TransparencyLogAppend appends an entry under the caller's SPIFFE ID. Only

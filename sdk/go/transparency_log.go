@@ -84,8 +84,10 @@ const (
 	TransparencyLogValidationRegistry = tlog.LogValidationRegistry
 )
 
-// The refusals of the verbs. An embedded Client returns these types; a remote
-// one returns its transport's error with the matching status code.
+// The refusals of the verbs. An embedded Client returns these types. A gRPC,
+// Unix-socket, REST or QUIC one returns its transport's error, which also
+// matches the type with errors.As and errors.Is when the server names it; over
+// MCP it is the transport's error only.
 type (
 	// TransparencyLogReservedKindError refuses a kind go-xkms writes itself.
 	TransparencyLogReservedKindError = tlog.ReservedKindError
@@ -97,7 +99,8 @@ type (
 	// TransparencyLogOfKindError refuses an append to a log its kind does
 	// not belong to.
 	TransparencyLogOfKindError = xkms.LogOfKindError
-	// TransparencyLogTenantError refuses another tenant's log.
+	// TransparencyLogTenantError refuses another tenant's log. Its fields are
+	// empty at a remote Client: the server keeps the tenants to itself.
 	TransparencyLogTenantError = xkms.TenantBindingError
 	// TransparencyLogNotFoundError says the log has no entry yet.
 	TransparencyLogNotFoundError = tlog.LogNotFoundError

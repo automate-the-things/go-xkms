@@ -428,10 +428,17 @@ trusting its size and root, then check the proof (RFC 9162) against that root.
 
 **Refusals.** Every transport takes the status of a refusal from
 `pkg/api/apierrors`. An embedded client returns the typed errors
-`sdk/go/transparency_log.go` names. A client of a server gets the status and
-the message as its transport's own error, not those types. An unexpected
-failure is answered with a fixed message, and its cause is logged on the
-server.
+`sdk/go/transparency_log.go` names. The Go client of a gRPC, Unix-socket, REST
+or QUIC server gets its transport's error with the status and the message, and
+`errors.Is` and `errors.As` match the same types on it. The server sends a
+stable reason (`TRANSPARENCY_LOG_...`) with the error's fields: over gRPC as an
+`ErrorInfo` in the domain `xkms.transparency-log`, over REST as `reason` and
+`details` in the error body. `TransparencyLogTenantError` arrives without its
+fields, and a permission denial without the authorizer's reason. An answer with
+no known reason, or with a malformed field, stays the transport's error only.
+So do a refusal the server's own permission check makes before the verb runs,
+and every refusal over MCP. An unexpected failure is answered with a fixed
+message, and its cause is logged on the server.
 
 go-quicbaas is a planned consumer. It appends its admissions, deployments and
 policy changes to the log.
