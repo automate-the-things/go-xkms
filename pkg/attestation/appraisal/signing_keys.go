@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/validation"
 )
 
@@ -211,11 +212,16 @@ func (a *Appraiser) ResolveSigningKey(ctx context.Context, tenant string, req *R
 	return &SigningKeyResolution{Repository: binding.Repository, KeyID: binding.KeyID, Backend: binding.Backend}, nil
 }
 
-// SigningKeySource returns the public half of a tenant's signing key. The
-// key service that holds the tenant's keys implements it; the Appraiser
-// only ever sees public keys.
+// SigningKeySource returns the public half of a tenant's signing key, with
+// the operator's and the tenant's crypto policies that govern what the key
+// signed. The key service that holds the tenant's keys implements it; the
+// Appraiser only ever sees public keys.
+//
+// A resolution with an empty KeyID names no key: the policies come back
+// alone, for a document another party's key signed. A nil policy limits
+// nothing, so a source that cannot read a policy returns an error.
 type SigningKeySource interface {
-	SigningPublicKey(ctx context.Context, tenant string, key *SigningKeyResolution) (crypto.PublicKey, error)
+	SigningPublicKey(ctx context.Context, tenant string, key *SigningKeyResolution) (pub crypto.PublicKey, operatorPolicy, tenantPolicy *cryptoagility.Policy, err error)
 }
 
 // WithSigningKeySource sets the source of the public keys that verify a
@@ -228,18 +234,44 @@ func WithSigningKeySource(source SigningKeySource) Option {
 // RepositorySigningKey resolves the key that signs one of the tenant's
 // repositories and returns it with its public half.
 func (a *Appraiser) RepositorySigningKey(ctx context.Context, tenant, repository string) (*SigningKeyResolution, crypto.PublicKey, error) {
+	resolution, opts, err := a.repositoryVerifyOptions(ctx, tenant, repository)
+	if err != nil {
+		return nil, nil, err
+	}
+	return resolution, opts.PublicKey, nil
+}
+
+// repositoryVerifyOptions resolves the key that signs one of the tenant's
+// repositories and returns it with what verifies its signature: the key's
+// public half and the crypto policies.
+func (a *Appraiser) repositoryVerifyOptions(ctx context.Context, tenant, repository string) (*SigningKeyResolution, refvalue.VerifyOptions, error) {
+	none := refvalue.VerifyOptions{}
 	if a.signingKeys == nil {
-		return nil, nil, &ConfigError{Field: "signing key source", Reason: "is required to verify a repository's signatures"}
+		return nil, none, &ConfigError{Field: "signing key source", Reason: "is required to verify a repository's signatures"}
 	}
 	resolution, err := a.ResolveSigningKey(ctx, tenant, &ResolveSigningKeyRequest{Repository: repository})
 	if err != nil {
-		return nil, nil, err
+		return nil, none, err
 	}
-	key, err := a.signingKeys.SigningPublicKey(ctx, tenant, resolution)
+	key, operator, tenantPolicy, err := a.signingKeys.SigningPublicKey(ctx, tenant, resolution)
 	if err != nil {
-		return nil, nil, err
+		return nil, none, err
 	}
-	return resolution, key, nil
+	return resolution, refvalue.VerifyOptions{PublicKey: key, OperatorPolicy: operator, TenantPolicy: tenantPolicy, Now: a.now()}, nil
+}
+
+// referenceSigners returns the tenant's reference-signer endorsements and the
+// options their signatures are verified with, the trust source left to set:
+// the crypto policies and the time. An Appraiser without a signing-key
+// source has no policies, and nothing is limited.
+func (a *Appraiser) referenceSigners(ctx context.Context, tenant string) ([]*Endorsement, refvalue.VerifyOptions, error) {
+	opts := refvalue.VerifyOptions{Now: a.now()}
+	signers, err := a.loadEndorsements(ctx, tenant, EndorsementReferenceSigner)
+	if err != nil || a.signingKeys == nil {
+		return signers, opts, err
+	}
+	_, opts.OperatorPolicy, opts.TenantPolicy, err = a.signingKeys.SigningPublicKey(ctx, tenant, &SigningKeyResolution{})
+	return signers, opts, err
 }
 
 // TenantSigningKeys returns the signing keys of one tenant's repositories,
@@ -267,11 +299,11 @@ func (k *TenantSigningKeys) SigningKey(ctx context.Context, repository string) (
 // repository's signing key alone. A CoRIM no other key may sign is refused
 // with a *SignerRefusedError, as the Cause of a *ReferenceValuesRejectedError.
 func (a *Appraiser) verifyRepositoryCoRIM(ctx context.Context, tenant, repository string, signed []byte) (*refvalue.Manifest, error) {
-	resolution, key, err := a.RepositorySigningKey(ctx, tenant, repository)
+	resolution, opts, err := a.repositoryVerifyOptions(ctx, tenant, repository)
 	if err != nil {
 		return nil, err
 	}
-	manifest, err := refvalue.VerifySigned(signed, refvalue.VerifyOptions{PublicKey: key, Now: a.now()})
+	manifest, err := refvalue.VerifySigned(signed, opts)
 	if err != nil {
 		refused := &SignerRefusedError{Repository: repository, KeyID: resolution.KeyID, Cause: err}
 		return nil, &ReferenceValuesRejectedError{Reason: refused.Error(), Cause: refused}

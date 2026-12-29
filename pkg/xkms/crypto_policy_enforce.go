@@ -30,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
+	"github.com/jeremyhahn/go-xkms/pkg/scope"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -114,6 +115,12 @@ func (c *cryptoPolicyCache) clear() {
 // reads, so a key is always judged by the policy of the tenant that owns
 // it, never by one normalized differently.
 func (s *XKMSService) enforcedCryptoPolicies(ctx context.Context) (operator, tenant *cryptoagility.Policy, err error) {
+	return s.enforcedCryptoPoliciesOf(ctx, cryptoPolicyTenant(ctx))
+}
+
+// enforcedCryptoPoliciesOf is enforcedCryptoPolicies for a tenant named by
+// the caller instead of its context; an empty name is the system tenant.
+func (s *XKMSService) enforcedCryptoPoliciesOf(ctx context.Context, tenantName string) (operator, tenant *cryptoagility.Policy, err error) {
 	store, err := s.cryptoPolicyState()
 	if err != nil {
 		return nil, nil, err
@@ -121,7 +128,7 @@ func (s *XKMSService) enforcedCryptoPolicies(ctx context.Context) (operator, ten
 	if store == nil {
 		return nil, nil, nil
 	}
-	name := cryptoPolicyTenant(ctx)
+	name := scope.TenantName(tenantName)
 	return s.cryptoPolicyCache.load(name, func() (*cryptoagility.Policy, *cryptoagility.Policy, error) {
 		// Read again on each attempt: a load that a failure or a new
 		// store overtook must not serve the replaced one.
