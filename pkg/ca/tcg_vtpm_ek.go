@@ -489,6 +489,13 @@ func (v *VTPMEKIssuer) sign(ctx context.Context, spec *CertificateSpec, iss *vtp
 			return nil, err
 		}
 	}
+	// AK activation accepts only a certificate with this record: it shows that
+	// the host was verified, which the policy and the tenant do not.
+	if spec.Request != nil {
+		if err := v.ca.recordVirtualEK(ctx, cert, spec.Request.TenantID); err != nil {
+			return nil, err
+		}
+	}
 	if err := v.ca.storeCertificateLocked(ctx, cert); err != nil {
 		return nil, &errs.Detail{Err: ErrStorageError, Detail: fmt.Sprintf("store vTPM EK certificate %s: %v", cert.Subject.CommonName, err)}
 	}
