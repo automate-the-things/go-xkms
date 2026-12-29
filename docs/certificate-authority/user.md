@@ -123,8 +123,9 @@ alone, because that is no proof the key is in a TPM. Enrollment takes two calls:
    back within five minutes. The CA then issues the attestation key (IAK) and
    device identity (IDevID) certificates.
 
-The EK certificate comes from the TPM's manufacturer: the CA does not issue one
-from a bare public key.
+The EK certificate comes from the TPM's manufacturer or from the ACME challenge
+`endorse-01`: the CA does not issue one from a bare public key, and `ca tcg`
+issues no EK certificate and no standalone AK certificate.
 
 The calls on every transport are in
 [`api.md`](api.md#tcg-enrollment-tcgcaservice), and the attestation semantics

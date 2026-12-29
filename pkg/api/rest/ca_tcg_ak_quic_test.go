@@ -35,13 +35,13 @@ import (
 // standalone AK certificate command over a real HTTP/3 connection to the
 // server's own router, as a caller that holds certs:issue and with a CA that
 // would issue. The answer is the one an unknown path gets (#3140, #3715). The
-// EK route beside it still reaches the CA, so the listener does serve the TCG
+// enroll route beside it still reaches the CA, so the listener does serve the TCG
 // routes to this caller.
 func TestIssueAKCertificate_QUICAnsweredAsUnknown(t *testing.T) {
 	const tenantID = "tenant-a"
 	mock := &mockTCGCAServicer{
-		issueEKResp: &transport.IssueEKCertificateResponse{CertificatePEM: []byte("ek-cert"), SerialNumber: "100"},
 		issueAKResp: &transport.IssueAKCertificateResponse{CertificatePEM: []byte("ak-cert"), SerialNumber: "200"},
+		enrollResp:  &transport.EnrollDeviceResponse{},
 	}
 	rbac := &routeAuthzRecordingClient{allowResource: "certs", allowAction: "issue"}
 	server := newGatedRouteServer(t, rbac, tenantScopedAuthenticator{tenantID: tenantID}, mock, tenantID)
@@ -66,8 +66,8 @@ func TestIssueAKCertificate_QUICAnsweredAsUnknown(t *testing.T) {
 	assert.Equal(t, unknownCode, akCode)
 	assert.Equal(t, unknownBody, akAnswer)
 
-	ekCode, _ := post("/api/v1/ca/tcg/ek", `{"common_name":"device1","ek_public_key":"ZGF0YQ=="}`)
-	assert.Equal(t, http.StatusCreated, ekCode, "a registered TCG route must reach the CA")
+	enrollCode, _ := post("/api/v1/ca/tcg/enroll", `{"common_name":"device1","packed_csr":"ZGF0YQ=="}`)
+	assert.Equal(t, http.StatusCreated, enrollCode, "a registered TCG route must reach the CA")
 }
 
 // serveOverQUIC serves handler on an HTTP/3 listener on a loopback UDP port
