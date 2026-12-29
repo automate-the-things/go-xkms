@@ -751,6 +751,12 @@ func TestPasswordVault_EveryCallAsksTheFactorRule(t *testing.T) {
 	}
 	_, err = svc.PasswordList(ctx, &transport.PasswordListRequest{})
 	require.ErrorIs(t, err, errRule)
+	listed, err := svc.PasswordList(ctx, &transport.PasswordListRequest{Scope: "shared"})
+	require.NoError(t, err)
+	require.Len(t, listed.Passwords, 1)
+	assert.Equal(t, shared.ID, listed.Passwords[0].ID)
+	_, err = svc.PasswordGet(ctx, &transport.PasswordGetRequest{ID: shared.ID})
+	require.NoError(t, err, "a shared entry needs no rule")
 	require.NoError(t, svc.PasswordStoreLock(ctx))
 	require.ErrorIs(t, svc.PasswordStoreUnlock(ctx, unlockRequest()), errRule)
 
