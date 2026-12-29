@@ -1486,9 +1486,10 @@ func TestSubmit_Limits(t *testing.T) {
 }
 
 // TestSubmit_DeadlineBeforeItsTimer covers a submitter that returns an SCT at
-// the deadline without waiting for its context. The context's timer and the
-// submitter wake at the same instant in either order, so each case runs often
-// enough to meet a context that does not report its end yet.
+// the deadline without waiting for its context: Submit refuses the SCT and
+// charges the deadline that ended it. The context's timer and the submitter
+// wake at the same instant in either order, so each case runs often enough to
+// meet both; TestContextErrAt covers the late timer on its own.
 func TestSubmit_DeadlineBeforeItsTimer(t *testing.T) {
 	const (
 		timeout = 10 * time.Second
@@ -1610,6 +1611,8 @@ func TestContextErrAt(t *testing.T) {
 	}{
 		{"no deadline", context.Background(), later, nil},
 		{"open, before its deadline", open, later.Add(-1), nil},
+		{"open, at its deadline", open, later, context.DeadlineExceeded},
+		{"open, after its deadline", open, later.Add(1), context.DeadlineExceeded},
 		{"expired, before its deadline", expired, past.Add(-1), nil},
 		{"expired, at its deadline", expired, past, context.DeadlineExceeded},
 		{"cancelled, before its deadline", cancelled, later.Add(-1), context.Canceled},
