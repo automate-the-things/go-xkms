@@ -189,18 +189,44 @@ func checkResultFormat(version int) error {
 	return nil
 }
 
+// exactMembers returns the members of the JSON object data by their exact
+// names, and refuses an object that has another spelling of one of names.
+// encoding/json matches a member to a struct field without regard to case,
+// and the last match counts, so FORMAT_VERSION could stand in for
+// format_version or override it. No writer of this format writes another
+// spelling, so an object with one is ErrUnsupportedResultFormat.
+func exactMembers(data []byte, names ...string) (map[string]json.RawMessage, error) {
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(data, &members); err != nil {
+		return nil, err
+	}
+	for member := range members {
+		for _, name := range names {
+			if member != name && strings.EqualFold(member, name) {
+				return nil, fmt.Errorf("%w: member %q is not spelled %q", ErrUnsupportedResultFormat, member, name)
+			}
+		}
+	}
+	return members, nil
+}
+
 // decodeResult is the one decoder of a stored result. It reads the format
 // version before anything else, so a result of another version, 0 included,
 // is ErrUnsupportedResultFormat whatever the rest of it looks like, and is
-// never read as if it were current.
+// never read as if it were current. The version counts under its exact
+// member name only.
 func decodeResult(data []byte) (*AttestationResult, error) {
-	var stored struct {
-		FormatVersion int `json:"format_version"`
-	}
-	if err := json.Unmarshal(data, &stored); err != nil {
+	members, err := exactMembers(data, "format_version")
+	if err != nil {
 		return nil, err
 	}
-	if err := checkResultFormat(stored.FormatVersion); err != nil {
+	version := 0
+	if member, ok := members["format_version"]; ok {
+		if err := json.Unmarshal(member, &version); err != nil {
+			return nil, err
+		}
+	}
+	if err := checkResultFormat(version); err != nil {
 		return nil, err
 	}
 	var result AttestationResult
@@ -212,38 +238,49 @@ func decodeResult(data []byte) (*AttestationResult, error) {
 
 // decodeQuoteClock reads the clock of a stored ResultRecord and nothing else
 // of it. The clock is a member of the record, outside the versioned result.
+// A clock with another spelling of a member that orders is not read.
 func decodeQuoteClock(data []byte) (QuoteClock, error) {
-	var stored struct {
-		QuoteClock QuoteClock `json:"quote_clock"`
-	}
-	if err := json.Unmarshal(data, &stored); err != nil {
+	members, err := exactMembers(data, "quote_clock")
+	if err != nil {
 		return QuoteClock{}, err
 	}
-	return stored.QuoteClock, nil
+	stored, ok := members["quote_clock"]
+	if !ok {
+		return QuoteClock{}, nil
+	}
+	if _, err := exactMembers(stored, "reset_count", "restart_count", "clock"); err != nil {
+		return QuoteClock{}, err
+	}
+	var clock QuoteClock
+	if err := json.Unmarshal(stored, &clock); err != nil {
+		return QuoteClock{}, err
+	}
+	return clock, nil
 }
 
 // decodeRecord decodes a stored ResultRecord. Its result goes through
 // decodeResult first: a record of another version is refused as such,
 // whatever its subject and its clock look like.
 func decodeRecord(data []byte) (*ResultRecord, error) {
-	var stored struct {
-		Result json.RawMessage `json:"result"`
-	}
-	if err := json.Unmarshal(data, &stored); err != nil {
-		return nil, err
-	}
-	result, err := decodeResult(stored.Result)
+	members, err := exactMembers(data, "subject", "result", "quote_clock")
 	if err != nil {
 		return nil, err
 	}
-	var order struct {
-		Subject    string     `json:"subject"`
-		QuoteClock QuoteClock `json:"quote_clock"`
-	}
-	if err := json.Unmarshal(data, &order); err != nil {
+	result, err := decodeResult(members["result"])
+	if err != nil {
 		return nil, err
 	}
-	return &ResultRecord{Subject: order.Subject, Result: *result, QuoteClock: order.QuoteClock}, nil
+	clock, err := decodeQuoteClock(data)
+	if err != nil {
+		return nil, err
+	}
+	record := &ResultRecord{Result: *result, QuoteClock: clock}
+	if subject, ok := members["subject"]; ok {
+		if err := json.Unmarshal(subject, &record.Subject); err != nil {
+			return nil, err
+		}
+	}
+	return record, nil
 }
 
 // Latest returns the latest result recorded for the tenant's attestation
