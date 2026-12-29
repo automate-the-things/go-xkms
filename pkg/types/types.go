@@ -2517,48 +2517,117 @@ type KeyAgreementProvider interface {
 	SupportedCurves() []string
 }
 
-// KeyCustody is a backend's own answer to whether a key's private half can
-// leave it, read from the key object itself.
-type KeyCustody int
+// StorageClass says what kind of module holds a key's private half.
+type StorageClass string
 
+// The storage classes. A backend reports the weakest one its own reading of
+// the key and its module allows.
 const (
-	// KeyCustodyUnknown is no answer: the backend did not disclose the
-	// key's extractability. A caller that needs the key sealed refuses it.
-	KeyCustodyUnknown KeyCustody = iota
-
-	// KeyCustodyExportable is an explicit answer that the private half can
-	// leave the backend, or could be extracted or read at some point.
-	KeyCustodyExportable
-
-	// KeyCustodyNonExportable is an explicit answer that the private half
-	// cannot leave the backend and never could, and that the backend holds
-	// it in hardware it has trusted evidence of: provenance verified
-	// against the device manufacturer (for a TPM, an endorsement key
-	// certified by its manufacturer and proven held by the TPM that holds
-	// the key). A device's own statement about itself is no such evidence:
-	// a PKCS#11 module's CKF_HW flag and an opened TPM character device are
-	// both claims a software module or vTPM can make.
-	KeyCustodyNonExportable
-
-	// KeyCustodySoftwareNonExportable is an explicit answer that the
-	// backend refuses to let the private half out, and never did, but holds
-	// it in software, or has no evidence of hardware: a software PKCS#11
-	// token such as SoftHSM. A caller that needs the key in hardware
-	// refuses it.
-	KeyCustodySoftwareNonExportable
+	// StorageLocalHardware is a key held by a discrete part: an HSM, a smart
+	// card or a secure element.
+	StorageLocalHardware StorageClass = "local-hardware"
+	// StorageLocalFirmware is a key held by firmware or a trusted execution
+	// environment of the host's or the device's own processor.
+	StorageLocalFirmware StorageClass = "local-firmware"
+	// StorageConfidentialGuest is a key sealed under a confidential guest's
+	// derived key.
+	StorageConfidentialGuest StorageClass = "confidential-guest"
+	// StorageCloudKMS is a key held by a cloud key service, which does not
+	// state that an HSM holds it.
+	StorageCloudKMS StorageClass = "cloud-kms"
+	// StorageCloudHSM is a key a cloud key service states an HSM holds.
+	StorageCloudHSM StorageClass = "cloud-hsm"
+	// StorageSoftware is a key held in software, or by a module that gives
+	// no evidence of anything stronger.
+	StorageSoftware StorageClass = "software"
 )
 
-// String names c.
-func (c KeyCustody) String() string {
-	switch c {
-	case KeyCustodyExportable:
-		return "exportable"
-	case KeyCustodyNonExportable:
-		return "non-exportable"
-	case KeyCustodySoftwareNonExportable:
-		return "software-non-exportable"
+// KeyLocality says where the module that holds a key is, seen from the host
+// the backend runs on.
+type KeyLocality string
+
+// The key localities.
+const (
+	KeyLocalitySameHost       KeyLocality = "same-host"
+	KeyLocalityAttachedDevice KeyLocality = "attached-device"
+	KeyLocalityRemoteService  KeyLocality = "remote-service"
+	// KeyLocalityExternalService is a key the named remote service itself
+	// reaches in another service.
+	KeyLocalityExternalService KeyLocality = "external-service"
+	// KeyLocalityUnknown is a backend that cannot tell where its module is.
+	KeyLocalityUnknown KeyLocality = "unknown"
+)
+
+// KeyExportability says whether a key's private half can leave its backend.
+type KeyExportability string
+
+// The key exportabilities.
+const (
+	// KeyExportable is an explicit answer that the private half can leave
+	// the backend, or could be extracted or read at some point.
+	KeyExportable KeyExportability = "exportable"
+	// KeyNonExportable is an explicit answer that the private half cannot
+	// leave the backend and never could. It says nothing about what holds
+	// the key: a software token answers it too (see StorageClass).
+	KeyNonExportable KeyExportability = "non-exportable"
+	// KeyExportabilityUnknown is no answer. A caller that needs the key
+	// sealed refuses it.
+	KeyExportabilityUnknown KeyExportability = "unknown"
+)
+
+// ModuleIdentity names the module that holds a key. A field the backend
+// cannot read is left empty and is never guessed.
+type ModuleIdentity struct {
+	Vendor          string
+	Model           string
+	FirmwareVersion string
+	Serial          string
+
+	// Provider, Region and KeyStore name the service that holds a cloud key.
+	Provider string
+	Region   string
+	KeyStore string
+}
+
+// KeyCustodyReport is a backend's own statement about where one key is held.
+// It carries no evidence and no claim class: a module can state anything
+// about itself, so a caller that needs proof takes the key's claims from a
+// Verifier and not from this report.
+type KeyCustodyReport struct {
+	StorageClass  StorageClass
+	Locality      KeyLocality
+	Exportability KeyExportability
+	Module        ModuleIdentity
+}
+
+// ErrInvalidKeyCustodyReport is returned by KeyCustodyReport.Validate for a
+// report with a property missing or outside its vocabulary.
+var ErrInvalidKeyCustodyReport = errors.New("invalid key custody report")
+
+// Validate refuses a report that does not state all four properties: a
+// storage class, locality or exportability that is empty or outside its
+// vocabulary, or a module identity with no field set. The value "unknown" of
+// locality and exportability is a statement and passes.
+func (r KeyCustodyReport) Validate() error {
+	switch r.StorageClass {
+	case StorageLocalHardware, StorageLocalFirmware, StorageConfidentialGuest, StorageCloudKMS, StorageCloudHSM, StorageSoftware:
+	default:
+		return &errs.Detail{Err: ErrInvalidKeyCustodyReport, Detail: fmt.Sprintf("storage class %q", r.StorageClass)}
 	}
-	return "unknown"
+	switch r.Locality {
+	case KeyLocalitySameHost, KeyLocalityAttachedDevice, KeyLocalityRemoteService, KeyLocalityExternalService, KeyLocalityUnknown:
+	default:
+		return &errs.Detail{Err: ErrInvalidKeyCustodyReport, Detail: fmt.Sprintf("locality %q", r.Locality)}
+	}
+	switch r.Exportability {
+	case KeyExportable, KeyNonExportable, KeyExportabilityUnknown:
+	default:
+		return &errs.Detail{Err: ErrInvalidKeyCustodyReport, Detail: fmt.Sprintf("exportability %q", r.Exportability)}
+	}
+	if r.Module == (ModuleIdentity{}) {
+		return &errs.Detail{Err: ErrInvalidKeyCustodyReport, Detail: "no module identity"}
+	}
+	return nil
 }
 
 // KeyCustodyReporter is a backend that reports the custody of one key
@@ -2566,11 +2635,11 @@ func (c KeyCustody) String() string {
 // operations (DeriveKeyECDH, DeleteKey) resolve it, so the answer is about
 // the object those operations use.
 type KeyCustodyReporter interface {
-	// KeyCustody returns the custody of the private key attrs names. A
+	// KeyCustody returns the report of the private key attrs names. A
 	// backend that cannot read the key's extractability, or that finds no
-	// single key object for attrs, returns KeyCustodyUnknown with the
-	// reason; it never reads missing evidence as non-exportable.
-	KeyCustody(ctx context.Context, attrs *KeyAttributes) (KeyCustody, error)
+	// single key object for attrs, returns the zero report with the reason;
+	// it never reads missing evidence as non-exportable.
+	KeyCustody(ctx context.Context, attrs *KeyAttributes) (KeyCustodyReport, error)
 }
 
 // KeyCustodyMode says where a key's private half is held, and so what a
