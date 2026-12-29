@@ -502,7 +502,9 @@ func (ca *CA) issueAKCertificateNamingEK(ctx context.Context, request *Certifica
 	// Store the certificate, unless another tenant's holds its name.
 	if err := ca.storeAKCertificateLocked(ctx, cert, request.TenantID); err != nil {
 		if errors.Is(err, ErrCertificateAlreadyExists) {
-			return nil, err
+			// Nobody receives the refused certificate, so its tenant record
+			// is removed: no tenant is left as the owner of its serial.
+			return nil, errors.Join(err, ca.deleteCertTenant(ctx, cert.SerialNumber))
 		}
 		return nil, &errs.Detail{Err: ErrStorageError, Detail: fmt.Sprintf("%v", err)}
 	}
