@@ -612,13 +612,14 @@ func withoutMinStrength(p *cryptoagility.Policy, use cryptoagility.Use) *cryptoa
 
 // defaultSignatureHash is the hash an RSA or ECDSA signature request that
 // names none is made and verified under (contract §4), among the SHA-2
-// schemes the key can sign with on b (backendSignatureNames): SHA-256, the
-// default with no policy, while the policies permit it, so a governed and
-// an ungoverned call agree whenever they can; otherwise the name Choose
-// takes from the schemes the policies allow, so an omitted hash is not
-// refused while the policies allow the key another. Sign and Verify both
-// resolve an omitted hash here, and Sign reports the hash it signed under.
-// ok is false when the policies allow none.
+// schemes the key can sign with on b (backendSignatureNames): the name Choose
+// takes from those the policies allow, as discovery names it. The defaults
+// of key-service-signature start with SHA-256, the default with no policy,
+// so a governed and an ungoverned call agree whenever they can; without it
+// Choose takes another, so an omitted hash is not refused while the
+// policies allow the key another. Sign and Verify both resolve an omitted
+// hash here, and Sign reports the hash it signed under. ok is false when
+// the policies allow none.
 func defaultSignatureHash(b Backend, attrs *types.KeyAttributes, pss bool, operator, tenant *cryptoagility.Policy) (crypto.Hash, bool) {
 	runs, limited := backendSignatureNames(b, attrs)
 	byName := make(map[cryptoagility.Name]crypto.Hash)
@@ -630,10 +631,6 @@ func defaultSignatureHash(b Backend, attrs *types.KeyAttributes, pss bool, opera
 		}
 		byName[name] = h
 		names = append(names, name)
-	}
-	if def := signatureName(attrs, crypto.SHA256, pss); byName[def] == crypto.SHA256 &&
-		cryptoagility.Permit(cryptoagility.UseKeyServiceSignature, def, operator, tenant) == nil {
-		return crypto.SHA256, true
 	}
 	allowed, err := cryptoagility.Allowed(cryptoagility.UseKeyServiceSignature, cryptoagility.NewSet(names...), operator, tenant, nil)
 	if err != nil {

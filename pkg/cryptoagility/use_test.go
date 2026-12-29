@@ -125,7 +125,7 @@ func TestUseDefaults_Contract(t *testing.T) {
 		{"seed-signature", DefaultFromName, []Name{"ECDSA-SHA384"}, ""},
 		{"device-policy-statement", DefaultFromName, []Name{"Ed25519"}, ""},
 		{"reference-value", DefaultFromName, []Name{"ECDSA-SHA384"}, ""},
-		{"key-service-signature", DefaultFromName, []Name{"ECDSA-SHA384"}, ""},
+		{"key-service-signature", DefaultFromName, []Name{"ECDSA-SHA256", "ECDSA-SHA384"}, ""},
 		{"dpop-proof", DefaultFromName, []Name{"ECDSA-SHA256"}, ""},
 		{"access-token-signature", DefaultFromName, []Name{"ECDSA-SHA384+ML-DSA-65"}, ""},
 		{"id-token-signature", DefaultFromName, []Name{"ECDSA-SHA384+ML-DSA-65"}, ""},
