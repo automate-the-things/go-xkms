@@ -439,12 +439,13 @@ func releaseNotSigned(req Request) error {
 }
 
 // evidenceOf builds the tp-attestationEvidence value of res and checks it
-// encodes, so a grant always yields its extension.
+// encodes, so a grant always yields its extension. The value shares no memory
+// with res, whose digest may be a buffer its store writes the next result into.
 func evidenceOf(res Result) (*ca.AttestationEvidence, error) {
 	ev := &ca.AttestationEvidence{
 		VerdictID:          res.ID,
 		PCRDigestAlgorithm: res.LogRegisters.Algorithm,
-		PCRDigest:          res.LogRegisters.Digest,
+		PCRDigest:          bytes.Clone(res.LogRegisters.Digest),
 		AttestedAt:         res.AppraisedAt,
 	}
 	if _, err := ca.CreateAttestationEvidenceExtension(*ev); err != nil {
