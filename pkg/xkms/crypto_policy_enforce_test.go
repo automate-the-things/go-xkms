@@ -21,6 +21,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"errors"
+	"io"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -807,6 +808,68 @@ func TestEnforce_SignOmittedHashIsOneTheBackendSigns(t *testing.T) {
 	got, err := e.svc.Verify(context.Background(), &transport.VerifyRequest{Backend: "software", KeyID: "p256", Data: []byte("d"), Hash: "SHA-256", Signature: resp.Signature})
 	require.NoError(t, err)
 	require.True(t, got.Valid, "the omitted hash was signed as SHA-256")
+}
+
+// curveHashSigner refuses every hash but the one its key is created for, as
+// a Cloud KMS key does.
+type curveHashSigner struct {
+	crypto.Signer
+	hash crypto.Hash
+}
+
+func (s curveHashSigner) Sign(r io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	if opts.HashFunc() != s.hash {
+		return nil, backend.ErrInvalidAlgorithm
+	}
+	return s.Signer.Sign(r, digest, opts)
+}
+
+// strictGCPBackend is gcpBackend whose P-384 keys sign only with SHA-384.
+type strictGCPBackend struct{ gcpBackend }
+
+func (b strictGCPBackend) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypto.Signer, error) {
+	signer, err := b.gcpBackend.Signer(ctx, attrs)
+	if err != nil {
+		return nil, err
+	}
+	return curveHashSigner{Signer: signer, hash: crypto.SHA384}, nil
+}
+
+// TestSign_OmittedHashWithoutAPolicyIsTheKeysOwn: with no policy on
+// key-service-signature, a request that names no hash is signed and verified
+// under the hash the key's backend signs with: SHA-384 for a P-384 key of
+// GCP KMS, which refuses SHA-256, and SHA-256 for a backend that signs with
+// any hash.
+func TestSign_OmittedHashWithoutAPolicyIsTheKeysOwn(t *testing.T) {
+	for name, tc := range map[string]struct {
+		wrap func(Backend) Backend
+		want string
+	}{
+		"a backend that fixes the hash": {func(b Backend) Backend { return strictGCPBackend{gcpBackend{b}} }, "SHA-384"},
+		"a backend that signs any hash": {func(b Backend) Backend { return b }, "SHA-256"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newPolicyEnforcer(t)
+			e.svc.backends["software"] = tc.wrap(e.svc.backends["software"])
+			ctx, message := context.Background(), []byte("d")
+			_, err := e.svc.GenerateKey(ctxFor(""), &transport.GenerateKeyRequest{
+				Backend: "software", KeyID: "p384", KeyType: "signing", Algorithm: "ecdsa", Curve: string(types.CurveP384),
+			})
+			require.NoError(t, err)
+
+			resp, err := e.svc.Sign(ctx, &transport.SignRequest{Backend: "software", KeyID: "p384", Data: message})
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, resp.Hash, "the response names the hash it signed under")
+			for _, hash := range []string{"", tc.want} {
+				got, err := e.svc.Verify(ctx, &transport.VerifyRequest{Backend: "software", KeyID: "p384", Data: message, Hash: hash, Signature: resp.Signature})
+				require.NoError(t, err)
+				assert.True(t, got.Valid, "verified with hash %q", hash)
+			}
+			got, err := e.svc.Verify(ctx, &transport.VerifyRequest{Backend: "software", KeyID: "p384", Data: []byte("other"), Signature: resp.Signature})
+			require.NoError(t, err)
+			assert.False(t, got.Valid, "another message")
+		})
+	}
 }
 
 // TestEnforce_FailedStoreReplacementRefuses: a store that fails to open

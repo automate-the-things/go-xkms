@@ -750,16 +750,48 @@ type signatureRequest struct {
 	variant bool
 }
 
-// judgedSigner is the signer a governed sign request was judged on and the
-// key version it holds. Sign signs with it, so the key that signs is the
+// judgedSigner is the signer a sign request was judged on, or its omitted
+// hash resolved for, and the key version it holds. Sign signs with it, so the key that signs is the
 // key the policy judged; a rotation between the check and the signature
 // is refused (checkSignerVersion).
 type judgedSigner struct {
 	signer  crypto.Signer
 	version uint32
-	// hash is the hash the policies chose for a request that named none;
-	// empty when the request named one.
+	// hash is the hash chosen for a request that named none
+	// (defaultSignatureHash); empty when the request named one.
 	hash string
+}
+
+// ungovernedSigner resolves the hash of a sign request that names none and
+// that no policy governs, for a key whose backend limits the hashes it signs
+// with (backendSignatureNames): a P-384 key of GCP KMS refuses the SHA-256
+// default. It returns the signer the hash was resolved for, so that key
+// signs. Every other request, and a key that cannot be read, which Sign
+// reports itself, returns nothing and keeps the default.
+func ungovernedSigner(ctx context.Context, k *versionedKey, r signatureRequest) judgedSigner {
+	if r.hash != "" {
+		return judgedSigner{}
+	}
+	cur, err := k.current()
+	if err != nil {
+		return judgedSigner{}
+	}
+	if _, limited := backendSignatureNames(k.backend, cur.attrs); !limited {
+		return judgedSigner{}
+	}
+	attrs, signer, err := signerAttributes(ctx, k.backend, cur.attrs)
+	if err != nil || signer == nil {
+		return judgedSigner{}
+	}
+	pss, err := parseSignaturePadding(r.padding, attrs.KeyAlgorithm)
+	if err != nil {
+		return judgedSigner{}
+	}
+	h, ok := defaultSignatureHash(k.backend, attrs, pss, nil, nil)
+	if !ok {
+		return judgedSigner{}
+	}
+	return judgedSigner{signer: signer, version: cur.number, hash: h.String()}
 }
 
 // permitSignature checks a sign request against the key-service-signature
@@ -767,15 +799,15 @@ type judgedSigner struct {
 // names no scheme the policy can judge is checked as the empty name:
 // outside every policy that lists the use, so a governed call is refused
 // before admission rather than run unjudged. A permitted, governed sign
-// request returns the signer it judged (nil when no policy governs the
-// call, or for a key the signer's public key cannot name).
+// request returns the signer it judged (nil for a key the signer's public
+// key cannot name); one no policy governs, what ungovernedSigner resolves.
 func (s *XKMSService) permitSignature(ctx context.Context, k *versionedKey, r signatureRequest) (judgedSigner, error) {
 	operator, tenant, err := s.enforcedCryptoPolicies(ctx)
 	if err != nil {
 		return judgedSigner{}, err
 	}
 	if !cryptoagility.ListsUse(cryptoagility.UseKeyServiceSignature, operator, tenant) {
-		return judgedSigner{}, nil
+		return ungovernedSigner(ctx, k, r), nil
 	}
 	// A signature is made by the current version: judge that one. A key
 	// with no current version is refused, never run unjudged.
@@ -847,10 +879,10 @@ func (s *XKMSService) permitVerifyKey(ctx context.Context, attrs *types.KeyAttri
 // the key version attrs describes, whose public key is pub: the request's
 // own hash when it names one. An RSA or ECDSA request that names none is
 // tried under SHA-256, the default a signature made before the policies
-// changed was made under, and, when the policies govern the call and their
-// default for the key differs (defaultSignatureHash), under that default
-// too, so a signature Sign made with an omitted hash verifies with an
-// omitted hash. "" is the SHA-256 default.
+// changed was made under, and, when the default of the policies and of the
+// key's backend differs (defaultSignatureHash), under that default too, with
+// or without a policy, so a signature Sign made with an omitted hash
+// verifies with an omitted hash. "" is the SHA-256 default.
 func (s *XKMSService) verifyHashes(ctx context.Context, b Backend, attrs *types.KeyAttributes, pub crypto.PublicKey, req *transport.VerifyRequest) []string {
 	plain := []string{req.Hash}
 	if req.Hash != "" || req.DataIsDigest || attrs == nil {
@@ -862,7 +894,7 @@ func (s *XKMSService) verifyHashes(ctx context.Context, b Backend, attrs *types.
 		return plain
 	}
 	operator, tenant, err := s.enforcedCryptoPolicies(ctx)
-	if err != nil || !cryptoagility.ListsUse(cryptoagility.UseKeyServiceSignature, operator, tenant) {
+	if err != nil {
 		return plain
 	}
 	keyAttrs, err := publicKeyAttributes(attrs, pub)
