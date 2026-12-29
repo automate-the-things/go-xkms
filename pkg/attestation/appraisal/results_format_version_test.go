@@ -214,6 +214,10 @@ func TestResults_RecordReplacesAnUnreadableClock(t *testing.T) {
 		"no clock":              ``,
 		"clock of another type": `"quote_clock":"200",`,
 		"count of another type": `"quote_clock":{"reset_count":"2","clock":200},`,
+		// Which spelling counts would depend on their order.
+		"clock in another spelling only":        `"QUOTE_CLOCK":{"clock":200},`,
+		"clock in a second spelling":            `"quote_clock":{"clock":50},"QUOTE_CLOCK":{"clock":200},`,
+		"count of the clock, a second spelling": `"quote_clock":{"clock":50,"CLOCK":200},`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			store := appraisaltest.NewMemoryStore()
@@ -285,6 +289,82 @@ func TestResults_RefusesARecordThatDoesNotDecode(t *testing.T) {
 }
 
 // overwriteOnly replaces the only record in store with data.
+// otherSpellings are stored results whose format version has another spelling
+// than the exact member name. encoding/json would take each for the member.
+func otherSpellings() map[string]string {
+	current, next := appraisal.ResultFormatVersion, appraisal.ResultFormatVersion+1
+	return map[string]string{
+		"only another spelling":                fmt.Sprintf(`{"FORMAT_VERSION":%d,"id":"r1"}`, current),
+		"only a spelling outside ASCII":        fmt.Sprintf(`{"format_ver\u017fion":%d,"id":"r1"}`, current),
+		"unsupported, then current in another": fmt.Sprintf(`{"format_version":%d,"FORMAT_VERSION":%d,"id":"r1"}`, next, current),
+		"current in another, then unsupported": fmt.Sprintf(`{"FORMAT_VERSION":%d,"format_version":%d,"id":"r1"}`, current, next),
+		"current, then unsupported in another": fmt.Sprintf(`{"format_version":%d,"FORMAT_VERSION":%d,"id":"r1"}`, current, next),
+		"unsupported in another, then current": fmt.Sprintf(`{"FORMAT_VERSION":%d,"format_version":%d,"id":"r1"}`, next, current),
+		"current, then current in another":     fmt.Sprintf(`{"format_version":%d,"Format_Version":%d,"id":"r1"}`, current, current),
+	}
+}
+
+// The format version counts under its exact member name only, and a result
+// that has it under another spelling is refused, whatever the order of the
+// two and whatever version each names.
+func TestResults_RefusesAnotherSpellingOfTheFormatVersion(t *testing.T) {
+	ctx := context.Background()
+	for name, data := range otherSpellings() {
+		t.Run(name, func(t *testing.T) {
+			store := appraisaltest.NewMemoryStore()
+			results := newResults(t, store)
+			if err := results.Keep(ctx, formatTenant, currentResult("r1")); err != nil {
+				t.Fatal(err)
+			}
+			overwriteOnly(t, store, data)
+			if got, found, err := results.Get(ctx, formatTenant, "r1"); !errors.Is(err, appraisal.ErrUnsupportedResultFormat) || found || got != nil {
+				t.Errorf("Get = %+v, %v, %v; want ErrUnsupportedResultFormat and no result", got, found, err)
+			}
+
+			store = appraisaltest.NewMemoryStore()
+			results = newResults(t, store)
+			if err := results.Record(ctx, formatTenant, akPEM, currentResult("r1"), appraisal.QuoteClock{Clock: 1}); err != nil {
+				t.Fatal(err)
+			}
+			overwriteOnly(t, store, `{"subject":"s","result":`+data+`,"quote_clock":{"clock":1}}`)
+			if got, found, err := results.Latest(ctx, formatTenant, akPEM); !errors.Is(err, appraisal.ErrUnsupportedResultFormat) || found || got != nil {
+				t.Errorf("Latest = %+v, %v, %v; want ErrUnsupportedResultFormat and no record", got, found, err)
+			}
+		})
+	}
+}
+
+// The members of the record around the result count under their exact names
+// only too: a second spelling could put another result or another clock in
+// place of the one the exact name holds.
+func TestResults_RefusesAnotherSpellingOfARecordMember(t *testing.T) {
+	ctx := context.Background()
+	current := fmt.Sprintf(`{"format_version":%d,"id":"r1"}`, appraisal.ResultFormatVersion)
+	next := fmt.Sprintf(`{"format_version":%d,"id":"r2"}`, appraisal.ResultFormatVersion+1)
+	for name, data := range map[string]string{
+		"result only in another spelling": `{"subject":"s","RESULT":` + current + `,"quote_clock":{"clock":1}}`,
+		"result in a second spelling":     `{"subject":"s","result":` + next + `,"RESULT":` + current + `,"quote_clock":{"clock":1}}`,
+		"clock in a second spelling":      `{"subject":"s","result":` + current + `,"quote_clock":{"clock":2},"Quote_Clock":{"clock":1}}`,
+		"count in a second spelling":      `{"subject":"s","result":` + current + `,"quote_clock":{"clock":2,"Clock":1}}`,
+		"subject in a second spelling":    `{"subject":"s","Subject":"u","result":` + current + `,"quote_clock":{"clock":1}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := appraisaltest.NewMemoryStore()
+			results := newResults(t, store)
+			if err := results.Record(ctx, formatTenant, akPEM, currentResult("r1"), appraisal.QuoteClock{Clock: 1}); err != nil {
+				t.Fatal(err)
+			}
+			overwriteOnly(t, store, data)
+			if got, found, err := results.Latest(ctx, formatTenant, akPEM); !errors.Is(err, appraisal.ErrUnsupportedResultFormat) || found || got != nil {
+				t.Fatalf("Latest = %+v, %v, %v; want ErrUnsupportedResultFormat and no record", got, found, err)
+			}
+			if list, err := results.List(ctx, formatTenant); err != nil || len(list) != 0 {
+				t.Fatalf("List = %+v, %v; want no record", list, err)
+			}
+		})
+	}
+}
+
 func overwriteOnly(t *testing.T, store *appraisaltest.MemoryStore, data string) {
 	t.Helper()
 	ctx := context.Background()
