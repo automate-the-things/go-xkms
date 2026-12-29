@@ -154,32 +154,81 @@ func TestResults_KeepRefusesAnotherFormatVersion(t *testing.T) {
 	}
 }
 
-// A stored record of another format version has no clock this code reads, so
-// a new result replaces it even when its quote clock says it is newer.
-func TestResults_RecordReplacesAnotherFormatVersion(t *testing.T) {
+// A stored record of another format version orders by its quote clock as one
+// of the current version does: an older quote leaves it as it is, and a quote
+// that is not older replaces it.
+func TestResults_RecordOrdersAnotherFormatVersionByItsClock(t *testing.T) {
 	ctx := context.Background()
+	stored := appraisal.QuoteClock{ResetCount: 2, Clock: 200}
 	for name, member := range otherFormats() {
-		for _, atomic := range []bool{true, false} {
-			t.Run(fmt.Sprintf("%s, atomic %v", name, atomic), func(t *testing.T) {
-				memory := appraisaltest.NewMemoryStore()
-				var store appraisal.ResultStore = memory
-				if !atomic {
-					store = plainStore{memory}
-				}
-				results := newResults(t, store)
-				if err := results.Record(ctx, formatTenant, akPEM, currentResult("old"), appraisal.QuoteClock{Clock: 200}); err != nil {
-					t.Fatal(err)
-				}
-				rewriteFormat(t, memory, member)
-				if err := results.Record(ctx, formatTenant, akPEM, currentResult("new"), appraisal.QuoteClock{Clock: 100}); err != nil {
-					t.Fatal(err)
-				}
-				got, found, err := results.Latest(ctx, formatTenant, akPEM)
-				if err != nil || !found || got.Result.ID != "new" || got.QuoteClock.Clock != 100 {
-					t.Fatalf("Latest = %+v, %v, %v; want the new record", got, found, err)
-				}
-			})
+		for _, tc := range []struct {
+			name     string
+			clock    appraisal.QuoteClock
+			replaced bool
+		}{
+			{"older clock", appraisal.QuoteClock{ResetCount: 2, Clock: 100}, false},
+			{"older reset", appraisal.QuoteClock{ResetCount: 1, Clock: 300}, false},
+			{"same quote", stored, true},
+			{"later clock", appraisal.QuoteClock{ResetCount: 2, Clock: 300}, true},
+		} {
+			for _, atomic := range []bool{true, false} {
+				t.Run(fmt.Sprintf("%s, %s, atomic %v", name, tc.name, atomic), func(t *testing.T) {
+					memory := appraisaltest.NewMemoryStore()
+					var store appraisal.ResultStore = memory
+					if !atomic {
+						store = plainStore{memory}
+					}
+					results := newResults(t, store)
+					if err := results.Record(ctx, formatTenant, akPEM, currentResult("old"), stored); err != nil {
+						t.Fatal(err)
+					}
+					rewriteFormat(t, memory, member)
+					_, before := onlyRecord(t, memory)
+					if err := results.Record(ctx, formatTenant, akPEM, currentResult("new"), tc.clock); err != nil {
+						t.Fatal(err)
+					}
+					got, found, err := results.Latest(ctx, formatTenant, akPEM)
+					if tc.replaced {
+						if err != nil || !found || got.Result.ID != "new" || got.QuoteClock != tc.clock {
+							t.Fatalf("Latest = %+v, %v, %v; want the new record", got, found, err)
+						}
+						return
+					}
+					if !errors.Is(err, appraisal.ErrUnsupportedResultFormat) || found || got != nil {
+						t.Fatalf("Latest = %+v, %v, %v; want the newer record kept and refused", got, found, err)
+					}
+					if _, after := onlyRecord(t, memory); !bytes.Equal(after, before) {
+						t.Fatalf("an older quote changed the stored record to %s, want %s", after, before)
+					}
+				})
+			}
 		}
+	}
+}
+
+// A stored record of another format version whose clock cannot be read orders
+// nothing: any new result replaces it.
+func TestResults_RecordReplacesAnUnreadableClock(t *testing.T) {
+	ctx := context.Background()
+	for name, clock := range map[string]string{
+		"no clock":              ``,
+		"clock of another type": `"quote_clock":"200",`,
+		"count of another type": `"quote_clock":{"reset_count":"2","clock":200},`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := appraisaltest.NewMemoryStore()
+			results := newResults(t, store)
+			if err := results.Record(ctx, formatTenant, akPEM, currentResult("old"), appraisal.QuoteClock{Clock: 200}); err != nil {
+				t.Fatal(err)
+			}
+			overwriteOnly(t, store, fmt.Sprintf(`{%s"result":{"format_version":%d}}`, clock, appraisal.ResultFormatVersion+1))
+			if err := results.Record(ctx, formatTenant, akPEM, currentResult("new"), appraisal.QuoteClock{Clock: 100}); err != nil {
+				t.Fatal(err)
+			}
+			if got, found, err := results.Latest(ctx, formatTenant, akPEM); err != nil || !found || got.Result.ID != "new" {
+				t.Fatalf("Latest = %+v, %v, %v; want the new record", got, found, err)
+			}
+		})
 	}
 }
 
