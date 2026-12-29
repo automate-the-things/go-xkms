@@ -6438,7 +6438,9 @@ jobs:
         env:
           GOTOOLCHAIN: local
           XKMS_NATIVE_BUILD: '1'
-        run: make test-server-raft
+        run: |
+          scripts/ci-go-integrity.sh
+          make test-server-raft
 
       - name: Tear down
         if: always() && runner.environment == 'github-hosted'
