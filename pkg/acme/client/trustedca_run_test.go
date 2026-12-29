@@ -487,8 +487,8 @@ func TestShutdown_CancelsAuditQueries(t *testing.T) {
 }
 
 // newConcreteCA returns an initialized *ca.CA with its keys and certificates
-// in memory.
-func newConcreteCA(t *testing.T) *ca.CA {
+// in memory. Each prepare runs on the parameters the CA is built from.
+func newConcreteCA(t *testing.T, prepare ...func(*ca.MultiIdentityParams)) *ca.CA {
 	t.Helper()
 	keys, err := software.NewBackend(&software.Config{KeyStorage: storage.NewMemory()})
 	require.NoError(t, err)
@@ -500,7 +500,7 @@ func newConcreteCA(t *testing.T) *ca.CA {
 	config := ca.DefaultMultiIdentityCAConfig()
 	config.Identity[0].Subject.CommonName = "Embedded Authority Test CA"
 	config.Identity[0].Keys[0].KeyType = "CA"
-	authority, err := ca.NewFromMultiIdentityConfig(&ca.MultiIdentityParams{
+	params := &ca.MultiIdentityParams{
 		Config:   config,
 		KeyStore: backend,
 		BackendForStore: func(string, types.StoreType) (xkms.Backend, error) {
@@ -510,12 +510,51 @@ func newConcreteCA(t *testing.T) *ca.CA {
 		UnloggedIssuance: true,
 		CertStore:        certs,
 		Profiles:         ca.NewDefaultProfileRegistry(),
-	})
+	}
+	for _, apply := range prepare {
+		apply(params)
+	}
+	authority, err := ca.NewFromMultiIdentityConfig(params)
 	require.NoError(t, err)
 	require.NoError(t, authority.Init(context.Background()))
 	concrete, ok := authority.(*ca.CA)
 	require.True(t, ok, "the CA is a %T", authority)
 	return concrete
+}
+
+// unreadableCertBackend is a keystore whose certificates cannot be read once
+// err is set.
+type unreadableCertBackend struct {
+	xkms.Backend
+	err error
+}
+
+func (b *unreadableCertBackend) GetCert(ctx context.Context, keyID string) (*x509.Certificate, error) {
+	if b.err != nil {
+		return nil, b.err
+	}
+	return b.Backend.GetCert(ctx, keyID)
+}
+
+// TestServe_FailedCertificateLookup proves Serve tells a certificate the CA
+// could not look up from one it does not hold.
+func TestServe_FailedCertificateLookup(t *testing.T) {
+	keys := &unreadableCertBackend{}
+	authority := newConcreteCA(t, func(params *ca.MultiIdentityParams) {
+		keys.Backend, params.KeyStore = params.KeyStore, keys
+	})
+	cfg := validConfig()
+	cfg.ACME.HTTPSAddr = fmt.Sprintf("127.0.0.1:%d", getAvailablePort(t))
+	cfg.ACME.ExternalURL = "https://acme.example.test"
+	tca, err := New(WithCA(authority), WithStorageFactory(newMockStorageFactory()), WithConfig(cfg))
+	require.NoError(t, err)
+	require.ErrorContains(t, tca.Serve(context.Background()), "the CA holds no listener certificate")
+
+	keys.err = errors.New("keystore offline")
+	err = tca.Serve(context.Background())
+	require.ErrorContains(t, err, "failed to look up the listener certificate for \"acme.example.test\"")
+	assert.ErrorContains(t, err, "keystore offline")
+	assert.NotContains(t, err.Error(), "holds no listener certificate")
 }
 
 // TestServe_WithAConcreteCA proves the authority starts on an initialized
