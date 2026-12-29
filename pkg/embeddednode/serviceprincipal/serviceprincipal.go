@@ -53,6 +53,9 @@ const Name = "xkms"
 //   - admin:shard_state -- a clustered xkmsd waits for its shard's leader
 //     before serving (Server.waitForClusterLeader); the leader query is a
 //     shard-state read.
+//   - admin:peers -- a clustered xkmsd names the leader's API address in a
+//     not-leader response (Server's clusterClientAdapter); the address is
+//     read from the shard's peer list.
 //   - users:create, users:read, users:update -- the WebAuthn relying party's ceremonies read, create and update accounts.
 //   - vlog:list, vlog:create, vlog:append -- the CA writes each issued
 //     certificate's cert-issued entry, naming its tenant, to the system
@@ -78,6 +81,7 @@ var grant = []qrdbsdk.Permission{
 	"index:create",
 	"index:query",
 	"admin:shard_state",
+	"admin:peers",
 	"users:create",
 	"users:read",
 	"users:update",
