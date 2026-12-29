@@ -228,6 +228,7 @@ func TestChallengeResolver_SolveWithCleanup_SolverRemovedAfterSolveCoverageFinal
 
 	// Create a solver that unregisters itself after solve
 	solved := false
+	cleanups := 0
 	solver := &mockSolverCoverage90{
 		typeName: "http-01",
 		solveFn: func(ctx context.Context, domain string, challenge *acme.Challenge, keyAuth string) error {
@@ -237,6 +238,7 @@ func TestChallengeResolver_SolveWithCleanup_SolverRemovedAfterSolveCoverageFinal
 			return nil
 		},
 		cleanupFn: func(ctx context.Context, domain string, challenge *acme.Challenge) error {
+			cleanups++
 			return nil
 		},
 	}
@@ -257,8 +259,11 @@ func TestChallengeResolver_SolveWithCleanup_SolverRemovedAfterSolveCoverageFinal
 		t.Error("expected solver to be called")
 	}
 
-	// Should return ErrNoSolverRegistered because solver was unregistered
-	if err == nil {
-		t.Error("expected error when solver not found after solve")
+	// The solver that set the challenge up cleans it up, registered or not.
+	if err != nil {
+		t.Errorf("SolveWithCleanup: %v", err)
+	}
+	if cleanups != 1 {
+		t.Errorf("cleanups = %d, want 1", cleanups)
 	}
 }

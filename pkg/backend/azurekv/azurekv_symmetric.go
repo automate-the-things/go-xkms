@@ -25,6 +25,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azsecrets"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
@@ -208,8 +209,12 @@ func (b *Backend) initSecretsClient(ctx context.Context) error {
 
 	var client *azsecrets.Client
 	var err error
-
-	if b.hasServicePrincipal() {
+	clientOptions := &azsecrets.ClientOptions{ClientOptions: azcore.ClientOptions{Transport: b.transport}}
+	switch {
+	case b.config.Credentials != nil:
+		// The credential source, when set, is the only credential used
+		client, err = azsecrets.NewClient(b.config.VaultURL, &tokenCredential{source: b.config.Credentials}, clientOptions)
+	case b.hasServicePrincipal():
 		// Use ClientSecretCredential for service principal authentication
 		credOptions := &azidentity.ClientSecretCredentialOptions{
 			AdditionallyAllowedTenants: []string{"*"},
@@ -218,8 +223,8 @@ func (b *Backend) initSecretsClient(ctx context.Context) error {
 		if credErr != nil {
 			return &errs.Wrapped{Msg: "failed to create client secret credential", Err: credErr}
 		}
-		client, err = azsecrets.NewClient(b.config.VaultURL, cred, nil)
-	} else {
+		client, err = azsecrets.NewClient(b.config.VaultURL, cred, clientOptions)
+	default:
 		// Use DefaultAzureCredential for managed identity or other auth methods
 		credOptions := &azidentity.DefaultAzureCredentialOptions{
 			AdditionallyAllowedTenants: []string{"*"},
@@ -228,7 +233,7 @@ func (b *Backend) initSecretsClient(ctx context.Context) error {
 		if credErr != nil {
 			return &errs.Wrapped{Msg: "failed to create Azure credential", Err: credErr}
 		}
-		client, err = azsecrets.NewClient(b.config.VaultURL, cred, nil)
+		client, err = azsecrets.NewClient(b.config.VaultURL, cred, clientOptions)
 	}
 	if err != nil {
 		return &errs.Wrapped{Msg: "failed to create secrets client", Err: err}

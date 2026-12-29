@@ -42,7 +42,7 @@ func issueTestEK(t *testing.T, ekPub crypto.PublicKey) *x509.Certificate {
 }
 
 // TestEKCertificate_ECCKeyAgreementOnly_TCGEKProfile_3_2_15: TCG EK Credential
-// Profile v2.6 §3.2.15 gives an ECC endorsement key keyAgreement and no other
+// Profile v2.7 §3.2.15 gives an ECC endorsement key keyAgreement and no other
 // key usage; keyEncipherment belongs to an RSA EK.
 func TestEKCertificate_ECCKeyAgreementOnly_TCGEKProfile_3_2_15(t *testing.T) {
 	t.Parallel()
@@ -126,7 +126,7 @@ func newTestEKRequest(t *testing.T) (*CA, *CertificateRequest) {
 }
 
 // TestIssueEKCertificate_RefusesMissingTPMIdentity_TCGEKProfile_3_2_9: TCG EK
-// Credential Profile v2.6 §3.2.9 makes the TPM manufacturer, model and
+// Credential Profile v2.7 §3.2.9 makes the TPM manufacturer, model and
 // firmware version mandatory in the EK certificate's subjectAltName; a
 // request missing any of them is refused, never issued without it.
 func TestIssueEKCertificate_RefusesMissingTPMIdentity_TCGEKProfile_3_2_9(t *testing.T) {
@@ -149,7 +149,7 @@ func TestIssueEKCertificate_RefusesMissingTPMIdentity_TCGEKProfile_3_2_9(t *test
 }
 
 // TestIssueEKCertificate_RefusesMissingTPMSpecification_TCGEKProfile: the TPM
-// specification attribute (TCG EK Credential Profile v2.6, tcg-at-tpmSpecification)
+// specification attribute (TCG EK Credential Profile v2.7, tcg-at-tpmSpecification)
 // comes from the request; a request without one is refused, never defaulted.
 func TestIssueEKCertificate_RefusesMissingTPMSpecification_TCGEKProfile(t *testing.T) {
 	t.Parallel()

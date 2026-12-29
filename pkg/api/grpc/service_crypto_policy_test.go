@@ -61,7 +61,7 @@ func TestCryptoPolicyGRPC_RoundTrip(t *testing.T) {
 	set, err := s.CryptoPolicySet(sys, &pb.CryptoPolicySetRequest{
 		Scope: "operator",
 		Policy: &pb.CryptoPolicyDocument{Uses: []*pb.CryptoPolicyUse{{
-			Use:           "signed-document",
+			Use:           "key-service-signature",
 			Allowed:       []string{"ECDSA-SHA384", "ECDSA-SHA256"},
 			MinStrength:   128,
 			RequiredClass: "classical",
@@ -75,7 +75,7 @@ func TestCryptoPolicyGRPC_RoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, got.GetPolicy().GetUses(), 1)
 	use := got.GetPolicy().GetUses()[0]
-	assert.Equal(t, "signed-document", use.GetUse())
+	assert.Equal(t, "key-service-signature", use.GetUse())
 	assert.Equal(t, []string{"ECDSA-SHA384", "ECDSA-SHA256"}, use.GetAllowed())
 	assert.Equal(t, int32(128), use.GetMinStrength())
 	assert.Equal(t, "classical", use.GetRequiredClass())
@@ -85,7 +85,7 @@ func TestCryptoPolicyGRPC_RoundTrip(t *testing.T) {
 	tenant := platformScopeCtx("tenant-a")
 	_, err = s.CryptoPolicySet(tenant, &pb.CryptoPolicySetRequest{
 		Scope:  "tenant",
-		Policy: &pb.CryptoPolicyDocument{Uses: []*pb.CryptoPolicyUse{{Use: "signed-document", Allowed: []string{"ECDSA-SHA384"}}}},
+		Policy: &pb.CryptoPolicyDocument{Uses: []*pb.CryptoPolicyUse{{Use: "key-service-signature", Allowed: []string{"ECDSA-SHA384"}}}},
 	})
 	require.NoError(t, err)
 	mine, err := s.CryptoPolicyGet(tenant, &pb.CryptoPolicyRequest{Scope: "tenant"})

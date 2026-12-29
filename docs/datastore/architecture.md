@@ -138,7 +138,8 @@ A feature package (e.g. `pkg/oidc`) names its database as a code constant
 1. scopes the client to the name (`Client.DatabaseScoped(name)`);
 2. ensures the named database exists, creating it through go-qrdb's own
    `Client.Database().CreateDatabase` with the backend `Datastore.Databases`
-   names for it, or `Datastore.Engine` otherwise;
+   names for it, or `Datastore.Engine` otherwise; on a clustered node, with
+   the backend `raft` ("On a clustered node" below);
 3. caches the store, so a second call returns the same one and the DAO
    factory serves it from then on.
 
@@ -169,6 +170,36 @@ every database (`sdk/go.NewStoreDAOFactory`, i.e. `dao.NewStoreFactory`),
 which it hands to the feature's DAO constructor. Same DAO code, same
 factory seam, no go-qrdb node required — see
 `go-xkey/pkg/gui/services/oidc_service.go`'s `SetBackend`.
+
+### On a clustered node every named database is on Raft
+
+go-qrdb gives a database on a local backend (`memory`, `file`, `pebble`) to
+the node that created it, and no other member can serve it. With
+`cluster.enabled`, therefore:
+
+- `resolveDatabaseBackend` returns `raft` for every name. No feature
+  chooses, so a feature added later is placed right too. `Datastore.Engine`
+  applies to named databases only on a node that is not clustered.
+- `config.Validate` refuses a `Datastore.Databases` entry that names any
+  other backend (`*config.ErrClusteredDatabaseBackend`, by the entry's name).
+- `DatabaseKVStore` refuses a database that is already recorded on another
+  backend (`*datastore.ErrDatabaseNotClustered`), and xkmsd does not start.
+  No code moves a database between backends: such a cluster is set up again.
+
+The records are written through the node's own client, so with the barrier
+enabled they are encrypted under it on every member, in the Raft log too.
+
+## A tenant's records are in the tenant's own store
+
+This page describes the system tenant's records. The rule for every other
+tenant is SPEC row `tenant-own-store` (planned,
+[`../plans/4480.md`](../plans/4480.md)): each record that belongs to a tenant
+rests in the store go-qrdb's tenant resolver returns for that tenant, behind
+that tenant's own seal, and a sealed tenant's call is refused, never answered
+from another store. The password vault
+([`../password-vault/architecture.md`](../password-vault/architecture.md)) and
+a tenant's passkeys follow it. A named database is the system tenant's: in a
+tenant's store the entity type keeps the kinds of record apart.
 
 ## Features still on `storage.Backend`
 
