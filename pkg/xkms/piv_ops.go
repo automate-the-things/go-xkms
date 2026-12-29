@@ -156,7 +156,8 @@ func defaultHashForSigner(signer crypto.Signer) string {
 //
 // The function resolves the slot's key via the configured PIVKeyGenerator
 // (or the software fallback), hashes the payload with the requested
-// algorithm when req.Hashed is false, and delegates to crypto.Signer.Sign.
+// algorithm when req.Hashed is false, and delegates to crypto.Signer.Sign (or
+// to SignMessage for a signer that hashes the payload itself).
 // Ed25519 keys sign the raw message; the HashAlgorithm field is ignored in
 // that case.
 func SignPIVSlot(_ context.Context, req *transport.PIVSignRequest) (*transport.PIVSignResponse, error) {
@@ -233,7 +234,7 @@ func SignPIVSlot(_ context.Context, req *transport.PIVSignRequest) (*transport.P
 	}
 	digest := h.Sum(nil)
 
-	sig, err := signer.Sign(nil, digest, pivHashOpts[hashName])
+	sig, err := signHashedMessage(signer, nil, req.Payload, digest, pivHashOpts[hashName])
 	if err != nil {
 		return nil, err
 	}
