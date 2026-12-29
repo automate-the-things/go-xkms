@@ -2188,6 +2188,24 @@ func (ca *CA) initSecondaryKeys(ctx context.Context, identity *Identity) error {
 	return nil
 }
 
+// rootSignatureAlgorithm is the algorithm the root signs itself with. One that
+// a key of keyAlgorithm cannot sign with is refused with ErrInvalidConfig.
+func rootSignatureAlgorithm(root *Identity, keyAlgorithm x509.PublicKeyAlgorithm) (x509.SignatureAlgorithm, error) {
+	sigAlgo, err := root.GetSignatureAlgorithm()
+	if err != nil {
+		return x509.UnknownSignatureAlgorithm, err
+	}
+	signs, err := types.KeyAlgorithmFromSignatureAlgorithm(sigAlgo)
+	if err != nil {
+		return x509.UnknownSignatureAlgorithm, err
+	}
+	if signs != keyAlgorithm {
+		return x509.UnknownSignatureAlgorithm, &errs.Detail{Err: ErrInvalidConfig, Detail: fmt.Sprintf(
+			"signature algorithm %s does not fit the %s key of root %q", sigAlgo, keyAlgorithm, root.Subject.CommonName)}
+	}
+	return sigAlgo, nil
+}
+
 // createRootCertificate generates a self-signed root CA certificate.
 // Must be called with mu held (write lock).
 func (ca *CA) createRootCertificate(ctx context.Context) error {
@@ -2208,6 +2226,13 @@ func (ca *CA) createRootCertificate(ctx context.Context) error {
 		return &errs.Wrapped{Msg: "failed to get root key attributes", Err: err}
 	}
 	defer owned.clear()
+
+	// An algorithm that cannot sign with the root key is refused before a
+	// key or a serial number is made for it.
+	sigAlgo, err := rootSignatureAlgorithm(rootIdentity, attrs.KeyAlgorithm)
+	if err != nil {
+		return &errs.Wrapped{Msg: "failed to determine signature algorithm", Err: err}
+	}
 
 	// Get existing key or generate a new one (idempotent operation). A
 	// pinned root is only ever found, never generated, and is checked
@@ -2232,12 +2257,6 @@ func (ca *CA) createRootCertificate(ctx context.Context) error {
 	serial, err := ca.serialGen.Generate(ctx)
 	if err != nil {
 		return &errs.Wrapped{Msg: "failed to generate serial number", Err: err}
-	}
-
-	// Determine signature algorithm
-	sigAlgo, err := rootIdentity.GetSignatureAlgorithm()
-	if err != nil {
-		return &errs.Wrapped{Msg: "failed to determine signature algorithm", Err: err}
 	}
 
 	// A root is a self-signed CA certificate: a nil Issuer.Certificate makes

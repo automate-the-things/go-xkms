@@ -13,7 +13,9 @@
 package ca
 
 import (
+	"context"
 	"crypto/x509"
+	"math/big"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
@@ -165,4 +167,67 @@ func TestSignatureAlgorithmToName_UnnamedIsRefused(t *testing.T) {
 
 	_, err := identity.GetSignatureAlgorithm()
 	require.ErrorIs(t, err, types.ErrUnknownSignatureAlgorithm)
+}
+
+// countingSerials counts the serial numbers it hands out.
+type countingSerials struct {
+	SerialGenerator
+	made int
+}
+
+func (g *countingSerials) Generate(ctx context.Context) (*big.Int, error) {
+	g.made++
+	return g.SerialGenerator.Generate(ctx)
+}
+
+// A signature algorithm that cannot sign the root is refused before the CA
+// makes the root key or takes a serial number.
+func TestInit_UnusableRootSignatureAlgorithmMakesNothing(t *testing.T) {
+	for name, tc := range map[string]struct {
+		attrs types.KeyAttributes
+		want  error
+	}{
+		"no parser knows it": {
+			types.KeyAttributes{SignatureAlgorithm: x509.MD5WithRSA},
+			types.ErrUnknownSignatureAlgorithm,
+		},
+		"for another kind of key": {
+			types.KeyAttributes{SignatureAlgorithm: x509.ECDSAWithSHA256},
+			ErrInvalidConfig,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stores := newPinnedRootStores(t)
+			swBackend, err := software.NewBackend(&software.Config{KeyStorage: stores.keys})
+			require.NoError(t, err)
+			backend, err := xkms.New(&xkms.BackendConfig{Backend: swBackend, CertStorage: storage.NewMemory()})
+			require.NoError(t, err)
+
+			attrs := tc.attrs
+			attrs.CN = "Keyed Root CA"
+			attrs.KeyType = types.KeyTypeCA
+			attrs.StoreType = types.StoreSoftware
+			attrs.KeyAlgorithm = x509.RSA
+			attrs.RSAAttributes = &types.RSAAttributes{KeySize: 2048}
+			serials := &countingSerials{SerialGenerator: NewSerialGenerator(NewMemoryStorage())}
+			c, err := New(&Params{
+				Config:           &CAConfig{Identity: "Keyed Root CA", IsRootCA: true, StoreType: types.StoreSoftware},
+				KeyAttributes:    &attrs,
+				KeyStore:         backend,
+				CertStore:        stores.certs,
+				SerialGen:        serials,
+				BackendForStore:  singleBackendFactory(backend),
+				RevocationStore:  storage.NewMemory(),
+				UnloggedIssuance: true,
+			})
+			require.NoError(t, err)
+
+			require.ErrorIs(t, c.Init(t.Context()), tc.want)
+			assert.Zero(t, serials.made, "no serial number may be taken")
+			require.NoError(t, stores.keys.Scan(t.Context(), "", func(key string, _ []byte) error {
+				t.Errorf("%s was stored for a root that cannot be signed", key)
+				return nil
+			}))
+		})
+	}
 }
