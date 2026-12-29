@@ -21,7 +21,14 @@ Platform version: `0.70.0-alpha` (`VERSION`).
   release is tested in CI, per the stack's stability contract.
 - **A security fix** breaks a surface within a major version only when no
   compatible fix exists. The project owner approves each case, and the release
-  notes name the break, the reason and what to use instead.
+  notes name the break, the reason and what to use instead. An approved break
+  must be recorded in a list beside this page, with the surface, the exact
+  change, the release, the reason, what to use instead and the reference of the
+  approval. A guard accepts exactly that change, an entry that matches no
+  difference fails the build, and writing a golden again accepts no break. The
+  list is slice 9 of [the row's plan](../plans/3076.md).
+- **A draft standard** a surface follows may change: the new form is then added
+  beside the old one, and both are written and tested until the old one may go.
 
 ## Surfaces
 
