@@ -186,6 +186,9 @@ type node struct {
 
 func (n *node) Vlog() qrdbtransport.VlogClient { return n }
 
+// CallerScopedListing declares that the node acts as the caller on the context.
+func (n *node) CallerScopedListing() bool { return true }
+
 func (n *node) open(ctx context.Context, name string) (*log, error) {
 	l, ok := n.logs[auth.GetIdentity(ctx).TenantID+"/"+name]
 	if !ok {

@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
 	"github.com/jeremyhahn/go-xkms/pkg/embeddednode/serviceprincipal"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
 
 // tenantVlog is a node log service that keeps each tenant's entries apart by
@@ -45,6 +46,9 @@ type tenantVlog struct {
 }
 
 func (v *tenantVlog) Vlog() qrdbtransport.VlogClient { return v }
+
+// CallerScopedListing declares that the fake acts as the caller on the context.
+func (v *tenantVlog) CallerScopedListing() bool { return true }
 
 func (v *tenantVlog) call(ctx context.Context, op, log string) string {
 	id := auth.GetIdentity(ctx)
@@ -336,6 +340,55 @@ func TestTransparencyLog_NotConfigured(t *testing.T) {
 	for verb, err := range tlogReads(svc, context.Background(), "") {
 		require.ErrorIs(t, err, ErrNotConfigured, verb)
 	}
+}
+
+// dialedLogs declares that it does not act as the caller on the context.
+type dialedLogs struct{ *tenantVlog }
+
+func (dialedLogs) CallerScopedListing() bool { return false }
+
+// undeclaredLogs says nothing about whom it acts as.
+type undeclaredLogs struct{ v *tenantVlog }
+
+func (u undeclaredLogs) Vlog() qrdbtransport.VlogClient { return u.v }
+
+// clientLogs is known by its RBAC client alone, as *qrdbsdk.Client is.
+type clientLogs struct {
+	undeclaredLogs
+	rbac qrdbtransport.RBACClient
+}
+
+func (c clientLogs) RBAC() qrdbtransport.RBACClient { return c.rbac }
+
+// A client that acts as its connection's principal would append and read in
+// that principal's tenant, whoever calls.
+func TestTransparencyLog_ClientNotCallerScopedRefused(t *testing.T) {
+	svc, v, ctx := tlogService(t, auth.ActionGet, auth.ActionAppendExternal)
+	undeclared := undeclaredLogs{v}
+	for name, logs := range map[string]tlog.VlogSource{
+		"none":       nil,
+		"undeclared": undeclared,
+		"dialed":     clientLogs{undeclared, qrdbtransport.NewRemoteRBACClient(nil)},
+		"declares":   dialedLogs{v},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc.SetTransparencyLog(&TransparencyLogConfig{Logs: logs, Keys: p256Keys{}, Principal: "xkms"})
+			errs := tlogReads(svc, ctx, "")
+			_, errs["append"] = svc.TransparencyLogAppend(ctx, externalEntry())
+			for verb, err := range errs {
+				require.ErrorIs(t, err, ErrNotConfigured, verb)
+				require.ErrorContains(t, err, "not caller scoped", verb)
+			}
+			require.Empty(t, v.callers)
+		})
+	}
+
+	// The embedded node's client is the one the server passes.
+	node, err := testutil.NewFirstBootNode(t)
+	require.NoError(t, err)
+	svc.SetTransparencyLog(&TransparencyLogConfig{Logs: node.Client(), Keys: p256Keys{}, Principal: "xkms"})
+	_, err = svc.transparencyLog()
+	require.NoError(t, err)
 }
 
 // The service principal acts with what its grant holds and nothing else.

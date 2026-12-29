@@ -21,6 +21,7 @@ import (
 	"strings"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
@@ -71,9 +72,28 @@ type TransparencyLogConfig struct {
 	Principal string
 }
 
+// errLogClientNotCallerScoped answers every verb over a log client that acts
+// as its connection's principal instead of the caller on the context.
+var errLogClientNotCallerScoped = fmt.Errorf("%w: the transparency log's node client is not caller scoped: it acts as its connection's principal, not as the caller", ErrNotConfigured)
+
 // SetTransparencyLog wires the transparency log. A nil cfg, the state before
-// any call, answers every method with ErrNotConfigured.
+// any call, answers every method with ErrNotConfigured, and so does a client
+// that does not act as the caller on the context (auth.IsCallerScoped).
 func (s *XKMSService) SetTransparencyLog(cfg *TransparencyLogConfig) { s.tlogConfig.store(cfg) }
+
+// callerScoped reports whether Logs acts as the caller on the context: a
+// client that declares so, or one whose RBAC client auth.IsCallerScoped
+// accepts. Anything unrecognised is not.
+func (c *TransparencyLogConfig) callerScoped() bool {
+	switch logs := c.Logs.(type) {
+	case auth.CallerScopedLister:
+		return logs.CallerScopedListing()
+	case interface{ RBAC() qrdbtransport.RBACClient }:
+		return auth.IsCallerScoped(logs.RBAC())
+	default:
+		return false
+	}
+}
 
 // asPrincipal returns ctx carrying the service principal inside tenant,
 // holding only permission. A permission the principal's own grant lacks is
@@ -97,9 +117,9 @@ func (c *TransparencyLogConfig) asPrincipal(ctx context.Context, tenant string, 
 // (appendAction).
 func (s *XKMSService) TransparencyLogAppend(ctx context.Context, req *transport.TransparencyLogAppendRequest) (*transport.TransparencyLogAppendResponse, error) {
 	const op = "transparency log append"
-	cfg := s.tlogConfig.load()
-	if cfg == nil {
-		return nil, ErrNotConfigured
+	cfg, err := s.transparencyLog()
+	if err != nil {
+		return nil, err
 	}
 	if req == nil {
 		return nil, ErrNilRequest
@@ -236,12 +256,24 @@ func (s *XKMSService) TransparencyLogConsistencyProof(ctx context.Context, req *
 	}, nil
 }
 
+// transparencyLog returns the wiring, or why there is none to use.
+func (s *XKMSService) transparencyLog() (*TransparencyLogConfig, error) {
+	cfg := s.tlogConfig.load()
+	if cfg == nil {
+		return nil, ErrNotConfigured
+	}
+	if !cfg.callerScoped() {
+		return nil, errLogClientNotCallerScoped
+	}
+	return cfg, nil
+}
+
 // transparencyLogReader returns the wiring and the tenant of a read of log the
 // caller is authorized for, refusing a name go-xkms keeps no log under.
 func (s *XKMSService) transparencyLogReader(ctx context.Context, op, requested, log string) (*TransparencyLogConfig, string, error) {
-	cfg := s.tlogConfig.load()
-	if cfg == nil {
-		return nil, "", ErrNotConfigured
+	cfg, err := s.transparencyLog()
+	if err != nil {
+		return nil, "", err
 	}
 	tenant, err := s.transparencyLogTenant(ctx, op, requested, auth.ActionGet)
 	if err != nil {
