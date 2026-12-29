@@ -17,6 +17,7 @@ import (
 	"crypto/elliptic"
 	"crypto/x509"
 	"fmt"
+	"slices"
 	"sort"
 
 	"github.com/google/go-tpm/tpm2"
@@ -199,7 +200,7 @@ func (spec KeyTemplateSpec) rsaTemplate(
 	if !containsInt(definedRSAKeyBits, int(keyBits)) {
 		return tpm2.TPMTPublic{}, &KeySizeNotSupportedError{
 			Requested: int(keyBits),
-			Supported: definedRSAKeyBits,
+			Supported: slices.Clone(definedRSAKeyBits),
 		}
 	}
 
