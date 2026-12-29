@@ -16,12 +16,18 @@
 package policy
 
 import (
+	"bytes"
 	"context"
+	"crypto"
+	"crypto/elliptic"
 	"crypto/sha256"
+	"crypto/x509"
 	"errors"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/go-tpm/tpm2"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -32,6 +38,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// errUnsealedOther reports an unseal that returned other bytes than were
+// sealed.
+var errUnsealedOther = errors.New("unsealed data differs from the sealed data")
 
 // newSimFixture opens a fresh, provisioned simulator as the physical TPM and
 // builds a Service over it. The simulator is a process-wide singleton: each
@@ -580,6 +590,187 @@ func TestService_RotateAuthority(t *testing.T) {
 	require.ErrorIs(t, err, tpm2.TPMRCValue, "TPM2_PolicyAuthorizeNV refuses the old authority")
 	var mismatch *pkgtpm2.PolicyPCRMismatchError
 	assert.False(t, errors.As(err, &mismatch), "the PCRs did not move")
+}
+
+// loadedSessions returns the number of HMAC and policy sessions the TPM holds
+// loaded.
+func (f *fixture) loadedSessions() int {
+	f.t.Helper()
+	return f.loadedHandles(tpm2.TPMHTHMACSession) + f.loadedHandles(tpm2.TPMHTPolicySession)
+}
+
+// loadedObjects returns the number of transient objects the TPM holds loaded.
+func (f *fixture) loadedObjects() int {
+	f.t.Helper()
+	return f.loadedHandles(tpm2.TPMHTTransient)
+}
+
+// loadedHandles returns the number of handles of kind the TPM holds.
+func (f *fixture) loadedHandles(kind tpm2.TPMHT) int {
+	f.t.Helper()
+	rsp, err := tpm2.GetCapability{
+		Capability:    tpm2.TPMCapHandles,
+		Property:      uint32(kind) << 24,
+		PropertyCount: 64,
+	}.Execute(f.tpm.Transport())
+	require.NoError(f.t, err)
+	handles, err := rsp.CapabilityData.Data.Handles()
+	require.NoError(f.t, err)
+	return len(handles.Handle)
+}
+
+// TestService_OpenScopesHoldNoObjectSlot keeps the scopes of as many tenants
+// open as the TPM has object slots and uses a key of each. A storage key that
+// stayed loaded with its scope would take a slot from every other operation,
+// and the last tenant would find none (TPM_RC_OBJECT_MEMORY).
+func TestService_OpenScopesHoldNoObjectSlot(t *testing.T) {
+	f := newSimFixture(t)
+	require.Zero(t, f.loadedObjects())
+	tenants := []string{"acme", "globex", "initech"}
+	for _, tenant := range tenants {
+		defer f.closeScopeTPM(f.scopeTPM(tenant))
+		assert.Zero(t, f.loadedObjects(), "%s: open scope", tenant)
+	}
+	for _, tenant := range tenants {
+		f.createPolicy(tenant, "boot")
+		assert.Zero(t, f.loadedObjects(), "%s: create policy", tenant)
+
+		key := f.createKey(tenant, "signer", "boot", nil)
+		assert.Zero(t, f.loadedObjects(), "%s: create key", tenant)
+
+		require.NoError(t, f.sign(tenant, key))
+		assert.Zero(t, f.loadedObjects(), "%s: sign", tenant)
+
+		_, err := f.svc.RotateAuthority(f.ctx, tenant)
+		require.NoError(t, err)
+		assert.Zero(t, f.loadedObjects(), "%s: rotate", tenant)
+	}
+}
+
+// TestService_LeavesNoSessionLoaded repeats the policy operations, those that
+// succeed and those the service or the TPM refuses, against one TPM: a session
+// one of them left loaded would take a slot from every later operation.
+func TestService_LeavesNoSessionLoaded(t *testing.T) {
+	f := newSimFixture(t)
+	f.createPolicy("", "bound")
+	key := f.createKey("", "bound-key", "bound", nil)
+	before := f.loadedSessions()
+
+	for range 4 {
+		_, err := f.svc.CreatePolicy(f.ctx, "", CreatePolicyRequest{Name: "p", Branches: []Branch{pcrBranch()}})
+		require.NoError(t, err)
+		assert.Equal(t, before, f.loadedSessions(), "create")
+
+		_, err = f.svc.CreatePolicy(f.ctx, "", CreatePolicyRequest{Name: "p", Branches: []Branch{pcrBranch()}})
+		require.Error(t, err)
+		assert.Equal(t, before, f.loadedSessions(), "refused create")
+
+		_, err = f.svc.VerifyPolicy(f.ctx, "", "p")
+		require.NoError(t, err)
+		assert.Equal(t, before, f.loadedSessions(), "verify")
+
+		_, err = f.svc.RevokePolicy(f.ctx, "", "p")
+		require.NoError(t, err)
+		assert.Equal(t, before, f.loadedSessions(), "revoke")
+
+		_, err = f.svc.RotateAuthority(f.ctx, "")
+		require.NoError(t, err)
+		assert.Equal(t, before, f.loadedSessions(), "rotate")
+
+		require.NoError(t, f.svc.DeletePolicy(f.ctx, "", "p", nil))
+		assert.Equal(t, before, f.loadedSessions(), "delete")
+
+		require.NoError(t, f.sign("", key))
+		assert.Equal(t, before, f.loadedSessions(), "sign")
+	}
+
+	extendPCR(t, f.tpm.Transport())
+	require.Error(t, f.sign("", key), "the policy's PCR has moved")
+	assert.Equal(t, before, f.loadedSessions(), "refused sign")
+}
+
+// TestService_ParallelOperationsShareTheSessionSlots runs the operations that
+// hold sessions side by side on one TPM: authority rotation, key creation,
+// signing under a policy, unsealing and random reads. The TPM holds three
+// loaded sessions and three transient objects, fewer than two of these
+// operations need together, so each must wait for the others. The test has a time limit of its own: operations
+// that wait for each other forever fail it instead of hanging the package.
+func TestService_ParallelOperationsShareTheSessionSlots(t *testing.T) {
+	const (
+		rounds = 12
+		limit  = 90 * time.Second
+	)
+	f := newSimFixture(t)
+	f.createPolicy("", "bound")
+	f.createPolicy("acme", "boot")
+	key := f.createKey("", "signer", "bound", nil)
+	secret := []byte("sealed beside other work")
+	sealed := f.sealObject("", "sealed-secret", "bound", secret)
+	system := f.scopeTPM("")
+	pin := mustPassword(t, []byte("key-pin"))
+	before := f.loadedSessions()
+
+	operations := map[string]func(round int) error{
+		"rotate": func(int) error {
+			_, err := f.svc.RotateAuthority(f.ctx, "acme")
+			return err
+		},
+		"create": func(round int) error {
+			_, err := system.TPM.CreateECDSA(&types.KeyAttributes{
+				CN:                 fmt.Sprintf("created-%d", round),
+				Hash:               crypto.SHA256,
+				KeyAlgorithm:       x509.ECDSA,
+				KeyType:            types.KeyTypeSigning,
+				Parent:             system.Parent,
+				Password:           pin,
+				SignatureAlgorithm: x509.ECDSAWithSHA256,
+				StoreType:          types.StoreTPM2,
+				ECCAttributes:      &types.ECCAttributes{Curve: elliptic.P256()},
+				TPMAttributes:      &types.TPMAttributes{Hierarchy: tpm2.TPMRHOwner},
+			}, system.Keys, false)
+			return err
+		},
+		"sign": func(int) error { return f.sign("", key) },
+		"unseal": func(int) error {
+			got, err := f.unseal("", sealed)
+			if err == nil && !bytes.Equal(secret, got) {
+				return errUnsealedOther
+			}
+			return err
+		},
+		"random": func(int) error {
+			_, err := f.tpm.RandomBytes(32)
+			return err
+		},
+	}
+
+	type result struct {
+		operation string
+		errs      []error
+	}
+	results := make(chan result, len(operations))
+	for name, operation := range operations {
+		go func() {
+			r := result{operation: name}
+			for round := range rounds {
+				if err := operation(round); err != nil {
+					r.errs = append(r.errs, err)
+				}
+			}
+			results <- r
+		}()
+	}
+	timeout := time.After(limit)
+	for range operations {
+		select {
+		case r := <-results:
+			assert.Empty(t, r.errs, "%s failed %d of %d times", r.operation, len(r.errs), rounds)
+		case <-timeout:
+			t.Fatalf("operations still wait for the TPM after %s", limit)
+		}
+	}
+	assert.Equal(t, before, f.loadedSessions())
+	assert.Zero(t, f.loadedObjects())
 }
 
 // bindingRecord returns the binding record (.tpmpolicy blob) of tenant's key.
