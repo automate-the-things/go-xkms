@@ -185,8 +185,28 @@ func (s *XKMSService) callerAllowedAlgorithms(ctx context.Context, resp *transpo
 	if err != nil {
 		return nil, err
 	}
-	keys := append(declaredKeys(resp), s.declaredSymmetricKeys()...)
+	keys := append(s.declaredBackendKeys(), s.declaredSymmetricKeys()...)
 	return allowedAlgorithmsUnder(resp, keys, tenant, operator, tenantPolicy, s.tenantIssuerKey(ctx, tenant), s.signerKey())
+}
+
+// declaredBackendKeys returns the asymmetric keys the configured backends
+// declare, each limited to the signatures its own backend makes with it
+// (withProviderSignatures). The keys of the joined response do not say which
+// backend holds which: with an RSA-2048 key on a backend that signs PSS and
+// an RSA-3072 key on one that does not, a 3072-bit minimum would leave PSS
+// offered although no key can make it.
+func (s *XKMSService) declaredBackendKeys() []*cryptoagility.Key {
+	names, caps, providers := s.backendCapabilities()
+	var keys []*cryptoagility.Key
+	for _, name := range names {
+		own := BuildAlgorithmsResponse([]BackendType{name}, func(backend string) (types.Capabilities, error) {
+			return caps[backend], nil
+		})
+		for _, key := range declaredKeys(own) {
+			keys = append(keys, withProviderSignatures(providers[string(name)], key))
+		}
+	}
+	return keys
 }
 
 // declaredSymmetricKeys returns the AES keys the configured backends
@@ -241,7 +261,7 @@ func (s *XKMSService) declaredSymmetricKeys() []*cryptoagility.Key {
 	for _, bits := range slices.Sorted(maps.Keys(sizes)) {
 		key := &cryptoagility.Key{Algorithm: cryptoagility.Name(types.AlgorithmAES), Bits: bits}
 		if !raw[bits] || !framed[bits] {
-			key.Names = withoutWraps(func(name cryptoagility.Name) bool {
+			key.Names = namesWithout(func(name cryptoagility.Name) bool {
 				return (!raw[bits] && rawMaterialWraps(name)) || (!framed[bits] && framedAEADWraps(name))
 			})
 		}
@@ -291,10 +311,10 @@ func framedAEADWraps(name cryptoagility.Name) bool {
 	return ok && mech.kind == kindAESGCM
 }
 
-// withoutWraps is every name of the identifier tables (the registry's,
-// LUKS2's and the formats') less the ones excluded reports: the names an
-// AES key can be used with when some wraps cannot run under it.
-func withoutWraps(excluded func(cryptoagility.Name) bool) cryptoagility.Set {
+// namesWithout is every name of the identifier tables (the registry's,
+// LUKS2's and the formats') less the ones excluded reports: the names a key
+// can be used with when some wraps or signatures cannot run under it.
+func namesWithout(excluded func(cryptoagility.Name) bool) cryptoagility.Set {
 	set := make(cryptoagility.Set)
 	for _, ids := range [][]cryptoagility.Identifier{cryptoagility.Identifiers(),
 		cryptoagility.LUKS2Identifiers(), cryptoagility.FormatIdentifiers()} {

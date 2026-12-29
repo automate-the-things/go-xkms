@@ -477,6 +477,54 @@ func TestAlgorithms_GCPKMSOffersItsTemplatesOnly(t *testing.T) {
 		"the service goes by the backend's provider, not its name")
 }
 
+// keyServiceSignatures are the key-service-signature names discovery offers
+// a tenant of svc.
+func keyServiceSignatures(t *testing.T, svc *XKMSService) []string {
+	t.Helper()
+	resp, err := svc.Algorithms(tenantCtx("tenant-a"))
+	require.NoError(t, err)
+	require.NotNil(t, resp.Allowed)
+	for _, u := range resp.Allowed.Uses {
+		if u.Use == string(cryptoagility.UseKeyServiceSignature) {
+			return u.Allowed
+		}
+	}
+	t.Fatal("no key-service-signature use")
+	return nil
+}
+
+// TestAlgorithms_ASchemeNeedsOneBackendWithTheKeyAndTheScheme: a scheme is
+// offered only when one backend holds a key the policy allows and signs that
+// scheme with it. RSA-2048 beside PSS on one backend and RSA-3072 without
+// PSS on another make no PSS signature under a 3072-bit minimum.
+func TestAlgorithms_ASchemeNeedsOneBackendWithTheKeyAndTheScheme(t *testing.T) {
+	e := newPolicyEnforcer(t)
+	software := e.svc.backends["software"]
+	declare := func(typ types.BackendType, keys types.KeyAlgorithms) Backend {
+		return symCapsBackend{Backend: software, typ: typ, caps: types.Capabilities{Keys: true, KeyAlgorithms: keys}}
+	}
+	e.putOperatorPolicy(t, &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{
+		Use: cryptoagility.UseKeyServiceSignature, MinRSAModulus: types.RSAKeySize3072}}})
+	e.svc.backends = map[string]Backend{
+		"local": declare(types.BackendTypeSoftware, types.KeyAlgorithms{RSAKeySizes: []int{types.RSAKeySize2048}}),
+		"cloud": declare(types.BackendTypeGCPKMS, types.KeyAlgorithms{RSAKeySizes: []int{types.RSAKeySize3072}}),
+	}
+	assert.Equal(t, []string{string(types.SigSHA256WithRSA)}, keyServiceSignatures(t, e.svc),
+		"only the 3072-bit key signs, and only with its template's scheme")
+
+	e.svc.backends["local"] = declare(types.BackendTypeSoftware, types.KeyAlgorithms{RSAKeySizes: []int{types.RSAKeySize3072}})
+	assert.Contains(t, keyServiceSignatures(t, e.svc), string(types.SigSHA256WithRSAPSS), "a 3072-bit key that signs PSS")
+
+	// The same holds for a curve and the hash the backend signs it with.
+	e.putOperatorPolicy(t, &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{
+		Use: cryptoagility.UseKeyServiceSignature, MinStrength: 192}}})
+	e.svc.backends = map[string]Backend{
+		"local": declare(types.BackendTypeSoftware, types.KeyAlgorithms{ECDSACurves: []string{string(types.CurveP256)}}),
+		"cloud": declare(types.BackendTypeAzureKV, types.KeyAlgorithms{ECDSACurves: []string{string(types.CurveP384)}}),
+	}
+	assert.Equal(t, []string{string(types.SigECDSAWithSHA384)}, keyServiceSignatures(t, e.svc))
+}
+
 // TestAlgorithms_KeyServiceDefaultIsWhatAnOmittedHashSigns: the default
 // discovery names for key-service-signature is the signature the service
 // makes with the declared key when a request names no hash.

@@ -340,6 +340,38 @@ func declaredKeys(resp *types.AlgorithmsResponse) []*cryptoagility.Key {
 	return keys
 }
 
+// withProviderSignatures limits key, held by a key provider of the type, to
+// the signatures that provider makes with it (providerSignatureNames): the
+// other signature names of the key's algorithm are not its names. A key the
+// provider does not limit is returned as it is.
+func withProviderSignatures(provider types.BackendType, key *cryptoagility.Key) *cryptoagility.Key {
+	attrs := &types.KeyAttributes{KeyType: types.KeyTypeSigning}
+	switch types.KeyAlgorithmString(key.Algorithm) {
+	case types.AlgorithmRSA:
+		attrs.KeyAlgorithm = x509.RSA
+		attrs.RSAAttributes = &types.RSAAttributes{KeySize: key.Bits}
+	case types.AlgorithmECDSA:
+		curve, err := types.ParseCurve(string(key.Curve))
+		if err != nil {
+			return key
+		}
+		attrs.KeyAlgorithm = x509.ECDSA
+		attrs.ECCAttributes = &types.ECCAttributes{Curve: curve}
+	default:
+		return key
+	}
+	made, limited := providerSignatureNames(provider, attrs)
+	if !limited {
+		return key
+	}
+	_, all, _ := keyCreationNames(attrs)
+	own := *key
+	own.Names = namesWithout(func(name cryptoagility.Name) bool {
+		return slices.Contains(all, name) && !slices.Contains(made, name)
+	})
+	return &own
+}
+
 // withinDeclaredKeys narrows the keyless allowed set of a use to what the
 // declared keys can reach (contract §4: the supported set is what the
 // backends report). A keyless call rates a name that leaves a key
