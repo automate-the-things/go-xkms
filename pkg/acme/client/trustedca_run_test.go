@@ -423,11 +423,79 @@ func TestShutdown_DeadlineKeepsTheRun(t *testing.T) {
 	serveOnce(t, tca, addr)
 }
 
-// TestShutdown_WaitsForHandlersNoServerKnows proves the run counts its
-// handlers itself: net/http forgets an HTTP/2 connection whose client left,
-// so its Shutdown returns while the handler goes on. A request that arrives
-// after the end of the run is refused.
+// TestShutdown_WaitsForHandlersNoServerKnows proves the run counts the
+// requests of its ACME listener itself: net/http forgets an HTTP/2 connection
+// whose client left, so its Shutdown returns while the handler goes on. The
+// audit trail records and no new run starts until that handler has returned.
 func TestShutdown_WaitsForHandlersNoServerKnows(t *testing.T) {
+	var entered, release chan struct{}
+	var forgotten sync.Map // the remote addresses of the connections the server closed
+	tca, trail, addr, done := startAdmin(t, func(tca *TrustedCA) {
+		entered, release = holdNonce(tca)
+		setLogHook(tca, startingMsg("ACME"), func() {
+			tca.mu.RLock()
+			defer tca.mu.RUnlock()
+			tca.acmeServer.ConnState = func(conn net.Conn, state http.ConnState) {
+				if state == http.StateClosed {
+					forgotten.Store(conn.RemoteAddr().String(), true)
+				}
+			}
+		})
+	})
+	waitForListener(t, tca.config.ACME.HTTPSAddr)
+
+	conns := make(chan net.Conn, 1)
+	client := acmeClient(t, func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+		if err == nil {
+			conns <- conn
+		}
+		return conn, err
+	})
+	resp, err := getACME(t, client, tca, "/ready")
+	require.NoError(t, err)
+	require.Equal(t, 2, resp.ProtoMajor, "the client does not speak HTTP/2")
+	answer := make(chan error, 1)
+	go func() {
+		_, err := getACME(t, client, tca, "/acme/new-nonce")
+		answer <- err
+	}()
+	<-entered
+	conn := <-conns
+	require.NoError(t, conn.Close())
+	require.Error(t, <-answer, "the client got an answer")
+	waitFor(t, "the server to forget the connection", func() bool {
+		_, ok := forgotten.Load(conn.LocalAddr().String())
+		return ok
+	})
+
+	expired, cancel := context.WithCancel(context.Background())
+	cancel()
+	err = tca.Shutdown(expired)
+	require.ErrorContains(t, err, "requests still in progress")
+	require.NotContains(t, err.Error(), "server shutdown", "a server still knows the request")
+	assert.NoError(t, trail.log.Log(context.Background(), &audit.AuditEvent{
+		EventType: audit.EventAccountCreated,
+		Actor:     "in-flight",
+		Resource:  "account:in-flight",
+		Action:    "create",
+		Result:    audit.ResultSuccess,
+	}), "the audit trail was closed under a request in progress")
+	// A Serve that starts nonetheless ends with this context.
+	second, stop := context.WithTimeout(context.Background(), 2*time.Second)
+	defer stop()
+	assert.ErrorIs(t, tca.Serve(second), ErrAlreadyStarted)
+	assert.Empty(t, done, "Serve returned with a request in progress")
+
+	close(release)
+	require.NoError(t, <-done)
+	requireRunEnded(t, tca, trail)
+	serveOnce(t, tca, addr)
+}
+
+// TestShutdown_RefusesRequestsAfterTheRun proves a request that arrives after
+// the end of the run, on a connection its server still had open, is refused.
+func TestShutdown_RefusesRequestsAfterTheRun(t *testing.T) {
 	tca, err := New(WithCA(newMockCA()), WithStorageFactory(newMockStorageFactory()), WithConfig(validConfig()))
 	require.NoError(t, err)
 	active := &runHandlers{}
