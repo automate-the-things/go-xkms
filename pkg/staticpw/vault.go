@@ -22,6 +22,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -61,8 +62,8 @@ import (
 // needs both the tenant barrier and one of the user's own factors: the
 // tenant key alone unwraps nothing.
 
-// VaultFeature is the keyspace feature holding the vault keyrings:
-// "{tenant}/staticpw-vault/users/{subject}/factors/{id}".
+// VaultFeature is the keyspace feature holding the vault keyrings, one record
+// per user: "{tenant}/staticpw-vault/users/{subject}/factors".
 const VaultFeature = "staticpw-vault"
 
 // FactorType is the kind of credential a vault factor wraps the DEK under.
@@ -111,7 +112,7 @@ const (
 	recoveryCodeBytes  = 20 // 160 bits
 	recoveryGroupWidth = 4
 	factorIDBytes      = 8
-	factorsSegment     = "factors/"
+	factorsSegment     = "factors"
 	wrapAADPrefix      = "xkms/staticpw/vault/v1"
 	passkeyHKDFInfo    = "xkms/staticpw/vault/v1/passkey"
 	recoveryHKDFInfo   = "xkms/staticpw/vault/v1/recovery"
@@ -346,8 +347,14 @@ func secretSize(ctx context.Context, secret *secure.Secret) (int, error) {
 	return buf.Size(), nil
 }
 
+// errKeyringChanged is returned when a keyring is no longer the one a change
+// was decided on. changeVault decides the change again.
+var errKeyringChanged = errors.New("staticpw: the vault keyring changed concurrently")
+
 // vaultKeyring persists one user's factors in the tenant's password record
-// table.
+// table. All factors are in one record, and every change replaces exactly the
+// record it was decided on, so two servers over one store cannot each take
+// away a factor the other counted on.
 type vaultKeyring struct {
 	records  *records
 	dir      string
@@ -369,59 +376,71 @@ func newVaultKeyring(daos *qrdbsdk.DAOFactory, tenantID, subject string) (*vault
 	}
 	return &vaultKeyring{
 		records:  t,
-		dir:      prefix + factorsSegment,
+		dir:      prefix,
 		tenantID: tenantID,
 		subject:  subject,
 		hasher:   kdf.NewFIPSAwareHasher(),
 	}, nil
 }
 
-// factors returns the keyring's factors, oldest first.
-func (k *vaultKeyring) factors(ctx context.Context) ([]*vaultFactor, error) {
-	all, err := k.records.list(ctx, k.dir)
+// keyringState is a keyring as one read found it.
+type keyringState struct {
+	record  *record // nil when nothing is stored
+	factors []*vaultFactor
+}
+
+// path returns the path of the keyring's record.
+func (k *vaultKeyring) path() string { return k.dir + factorsSegment }
+
+// load reads the keyring, its factors oldest first.
+func (k *vaultKeyring) load(ctx context.Context) (*keyringState, error) {
+	r, err := k.records.load(ctx, k.path())
 	if err != nil {
-		return nil, &VaultStoreError{Op: "list", Key: k.dir, Err: err}
+		return nil, &VaultStoreError{Op: "get", Key: k.path(), Err: err}
 	}
-	out := make([]*vaultFactor, 0, len(all))
-	for _, r := range all {
-		var f vaultFactor
-		if err := json.Unmarshal(r.Body, &f); err != nil {
-			return nil, &VaultStoreError{Op: "decode", Key: r.Path, Err: err}
-		}
-		out = append(out, &f)
+	state := &keyringState{record: r}
+	if r == nil {
+		return state, nil
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].CreatedAt.Equal(out[j].CreatedAt) {
-			return out[i].ID < out[j].ID
+	if err := json.Unmarshal(r.Body, &state.factors); err != nil {
+		return nil, &VaultStoreError{Op: "decode", Key: r.Path, Err: err}
+	}
+	sort.Slice(state.factors, func(i, j int) bool {
+		a, b := state.factors[i], state.factors[j]
+		if a.CreatedAt.Equal(b.CreatedAt) {
+			return a.ID < b.ID
 		}
-		return out[i].CreatedAt.Before(out[j].CreatedAt)
+		return a.CreatedAt.Before(b.CreatedAt)
 	})
-	return out, nil
+	return state, nil
 }
 
-// put stores f, replacing the factor of the same ID.
-func (k *vaultKeyring) put(ctx context.Context, f *vaultFactor) error {
-	data, err := json.Marshal(f)
+// save stores factors as the keyring in place of read, or reports
+// errKeyringChanged when the stored keyring is no longer read.
+func (k *vaultKeyring) save(ctx context.Context, read *keyringState, factors []*vaultFactor) error {
+	data, err := json.Marshal(factors)
 	if err != nil {
-		return &VaultStoreError{Op: "encode", Key: f.ID, Err: err}
+		return &VaultStoreError{Op: "encode", Key: k.path(), Err: err}
 	}
-	r := &record{Path: k.dir + f.ID, Dir: k.dir, Body: data}
-	if err := k.records.put(ctx, r); err != nil {
-		return &VaultStoreError{Op: "put", Key: f.ID, Err: err}
+	next := &record{Path: k.path(), Dir: k.dir, Body: data}
+	var saved bool
+	if read.record == nil {
+		saved, err = k.records.create(ctx, next)
+	} else {
+		saved, err = k.records.swap(ctx, read.record, next)
+	}
+	if err != nil {
+		return &VaultStoreError{Op: "put", Key: k.path(), Err: err}
+	}
+	if !saved {
+		return errKeyringChanged
 	}
 	return nil
 }
 
-// remove deletes the factor id, or reports ErrVaultFactorNotFound.
-func (k *vaultKeyring) remove(ctx context.Context, id string) error {
-	removed, err := k.records.remove(ctx, k.dir+id)
-	if err != nil {
-		return &VaultStoreError{Op: "delete", Key: id, Err: err}
-	}
-	if !removed {
-		return ErrVaultFactorNotFound
-	}
-	return nil
+// withoutFactor returns factors without the one named id.
+func withoutFactor(factors []*vaultFactor, id string) []*vaultFactor {
+	return slices.DeleteFunc(slices.Clone(factors), func(f *vaultFactor) bool { return f.ID == id })
 }
 
 // aad binds f's wrapped DEK to its tenant, user and factor, so a wrap copied

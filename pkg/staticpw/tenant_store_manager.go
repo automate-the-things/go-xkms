@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"slices"
 	"sync"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -386,7 +387,11 @@ func (m *TenantPasswordStoreManager) factors(ctx context.Context, state *tenantV
 	if err != nil {
 		return nil, err
 	}
-	return keyring.factors(ctx)
+	read, err := keyring.load(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return read.factors, nil
 }
 
 // UnlockUser opens userID's personal session in tenantID with cred, a
@@ -418,11 +423,11 @@ func (m *TenantPasswordStoreManager) UnlockUser(ctx context.Context, tenantID, u
 	if state.session(userID) != nil {
 		return ErrStoreNotLocked
 	}
-	keyring, factors, err := m.keyring(ctx, state, userID)
+	keyring, read, err := m.keyring(ctx, state, userID)
 	if err != nil {
 		return err
 	}
-	if len(factors) == 0 {
+	if len(read.factors) == 0 {
 		return ErrVaultNotInitialized
 	}
 	// The rule is asked at each call on the entries; a rule that cannot be
@@ -430,24 +435,38 @@ func (m *TenantPasswordStoreManager) UnlockUser(ctx context.Context, tenantID, u
 	if _, err := m.factorPolicy(ctx, state.tenantID); err != nil {
 		return err
 	}
-	f, dek, err := unwrapWith(ctx, keyring, factors, cred)
+	f, dek, err := unwrapWith(ctx, keyring, read.factors, cred)
 	if err != nil {
 		return err
 	}
 	return m.openSession(state, userID, f, dek)
 }
 
-// keyring returns userID's keyring and its factors.
-func (m *TenantPasswordStoreManager) keyring(ctx context.Context, state *tenantView, userID string) (*vaultKeyring, []*vaultFactor, error) {
+// keyring returns userID's keyring and what it holds.
+func (m *TenantPasswordStoreManager) keyring(ctx context.Context, state *tenantView, userID string) (*vaultKeyring, *keyringState, error) {
 	keyring, err := newVaultKeyring(state.daos, state.tenantID, userID)
 	if err != nil {
 		return nil, nil, err
 	}
-	factors, err := keyring.factors(ctx)
+	read, err := keyring.load(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
-	return keyring, factors, nil
+	return keyring, read, nil
+}
+
+// changeVault runs change, which reads userID's keyring, decides on it and
+// saves it. When another server changed the keyring in between, nothing was
+// saved and the change is decided again on what is stored now; one that keeps
+// losing that race is *ConflictError. The caller holds the user's key lock.
+func changeVault(userID string, change func() (*EnrollResult, error)) (*EnrollResult, error) {
+	for range maxAttempts {
+		res, err := change()
+		if !errors.Is(err, errKeyringChanged) {
+			return res, err
+		}
+	}
+	return nil, &ConflictError{Op: "change vault", Key: userID}
 }
 
 // unwrapWith returns the first factor matching cred and the DEK it unwraps. A
@@ -518,13 +537,19 @@ func (m *TenantPasswordStoreManager) EnrollFactor(ctx context.Context, tenantID,
 	mu := state.keyLock(userID)
 	mu.Lock()
 	defer mu.Unlock()
+	return changeVault(userID, func() (*EnrollResult, error) {
+		return m.enrollFactor(ctx, state, userID, cred)
+	})
+}
 
-	keyring, factors, err := m.keyring(ctx, state, userID)
+// enrollFactor is one attempt of EnrollFactor.
+func (m *TenantPasswordStoreManager) enrollFactor(ctx context.Context, state *tenantView, userID string, cred VaultCredential) (*EnrollResult, error) {
+	keyring, read, err := m.keyring(ctx, state, userID)
 	if err != nil {
 		return nil, err
 	}
-	if len(factors) == 0 {
-		return m.initVault(ctx, state, keyring, userID, cred)
+	if len(read.factors) == 0 {
+		return m.initVault(ctx, state, keyring, read, userID, cred)
 	}
 
 	session := state.session(userID)
@@ -535,7 +560,7 @@ func (m *TenantPasswordStoreManager) EnrollFactor(ctx context.Context, tenantID,
 	if err != nil {
 		return nil, err
 	}
-	if err := checkUnique(factors, cred, nil); err != nil {
+	if err := checkUnique(read.factors, cred, nil); err != nil {
 		return nil, err
 	}
 	use, err := m.admit(ctx, policy, cred)
@@ -547,7 +572,7 @@ func (m *TenantPasswordStoreManager) EnrollFactor(ctx context.Context, tenantID,
 		return nil, err
 	}
 	f.KeyUse = use
-	if err := keyring.put(ctx, f); err != nil {
+	if err := keyring.save(ctx, read, append(slices.Clone(read.factors), f)); err != nil {
 		return nil, err
 	}
 	if !passes {
@@ -558,7 +583,7 @@ func (m *TenantPasswordStoreManager) EnrollFactor(ctx context.Context, tenantID,
 
 // initVault mints userID's DEK and wraps it under cred and a new recovery
 // code, then opens the session.
-func (m *TenantPasswordStoreManager) initVault(ctx context.Context, state *tenantView, keyring *vaultKeyring, userID string, cred VaultCredential) (*EnrollResult, error) {
+func (m *TenantPasswordStoreManager) initVault(ctx context.Context, state *tenantView, keyring *vaultKeyring, read *keyringState, userID string, cred VaultCredential) (*EnrollResult, error) {
 	policy, err := m.factorPolicy(ctx, state.tenantID)
 	if err != nil {
 		return nil, err
@@ -582,13 +607,9 @@ func (m *TenantPasswordStoreManager) initVault(ctx context.Context, state *tenan
 		clear(dek)
 		return nil, err
 	}
-	// The recovery factor is written first: a vault with a factor but no
-	// recovery code must never exist.
-	for _, factor := range []*vaultFactor{recovery, f} {
-		if err := keyring.put(ctx, factor); err != nil {
-			clear(dek)
-			return nil, err
-		}
+	if err := keyring.save(ctx, read, []*vaultFactor{recovery, f}); err != nil {
+		clear(dek)
+		return nil, err
 	}
 	if err := m.openSession(state, userID, f, dek); err != nil {
 		return nil, err
@@ -650,12 +671,18 @@ func (m *TenantPasswordStoreManager) RotateFactor(ctx context.Context, tenantID,
 	mu := state.keyLock(userID)
 	mu.Lock()
 	defer mu.Unlock()
+	return changeVault(userID, func() (*EnrollResult, error) {
+		return m.rotateFactor(ctx, state, userID, id, cred)
+	})
+}
 
-	keyring, factors, session, err := m.openVault(ctx, state, userID)
+// rotateFactor is one attempt of RotateFactor.
+func (m *TenantPasswordStoreManager) rotateFactor(ctx context.Context, state *tenantView, userID, id string, cred VaultCredential) (*EnrollResult, error) {
+	keyring, read, session, err := m.openVault(ctx, state, userID)
 	if err != nil {
 		return nil, err
 	}
-	old, err := managedFactor(factors, id)
+	old, err := managedFactor(read.factors, id)
 	if err != nil {
 		return nil, err
 	}
@@ -669,7 +696,7 @@ func (m *TenantPasswordStoreManager) RotateFactor(ctx context.Context, tenantID,
 	if !passes {
 		return nil, ErrVaultFactorNotAllowed
 	}
-	if err := checkUnique(factors, cred, old); err != nil {
+	if err := checkUnique(read.factors, cred, old); err != nil {
 		return nil, err
 	}
 	use, err := m.admit(ctx, policy, cred)
@@ -681,15 +708,10 @@ func (m *TenantPasswordStoreManager) RotateFactor(ctx context.Context, tenantID,
 		return nil, err
 	}
 	f.KeyUse = use
-	// Write the new wrap before removing the old one: an interruption
-	// leaves one factor too many, never one too few.
-	if err := keyring.put(ctx, f); err != nil {
+	if err := keyring.save(ctx, read, append(withoutFactor(read.factors, old.ID), f)); err != nil {
 		return nil, err
 	}
 	session.rotated(old, f)
-	if err := keyring.remove(ctx, old.ID); err != nil {
-		return nil, err
-	}
 	return &EnrollResult{Factor: f.VaultFactorInfo}, nil
 }
 
@@ -705,12 +727,19 @@ func (m *TenantPasswordStoreManager) RemoveFactor(ctx context.Context, tenantID,
 	mu := state.keyLock(userID)
 	mu.Lock()
 	defer mu.Unlock()
+	_, err = changeVault(userID, func() (*EnrollResult, error) {
+		return nil, m.removeFactor(ctx, state, userID, id)
+	})
+	return err
+}
 
-	keyring, factors, session, err := m.openVault(ctx, state, userID)
+// removeFactor is one attempt of RemoveFactor.
+func (m *TenantPasswordStoreManager) removeFactor(ctx context.Context, state *tenantView, userID, id string) error {
+	keyring, read, session, err := m.openVault(ctx, state, userID)
 	if err != nil {
 		return err
 	}
-	if _, err := managedFactor(factors, id); err != nil {
+	if _, err := managedFactor(read.factors, id); err != nil {
 		return err
 	}
 	policy, passes, err := m.sessionPolicy(ctx, state.tenantID, session)
@@ -720,34 +749,30 @@ func (m *TenantPasswordStoreManager) RemoveFactor(ctx context.Context, tenantID,
 	if !passes {
 		return ErrVaultFactorNotAllowed
 	}
-	remaining := 0
-	for _, f := range factors {
-		if f.Type != FactorRecovery && f.ID != id {
-			remaining++
-		}
-	}
-	if remaining == 0 || !policy.keepsPassing(factors, id) {
+	remaining := withoutFactor(read.factors, id)
+	unlocks := slices.ContainsFunc(remaining, func(f *vaultFactor) bool { return f.Type != FactorRecovery })
+	if !unlocks || !policy.keepsPassing(read.factors, id) {
 		return ErrVaultLastFactor
 	}
-	return keyring.remove(ctx, id)
+	return keyring.save(ctx, read, remaining)
 }
 
-// openVault returns the keyring, factors and open session of userID, or
-// ErrVaultNotInitialized / ErrStoreLocked. The caller holds the user's key
-// lock.
-func (m *TenantPasswordStoreManager) openVault(ctx context.Context, state *tenantView, userID string) (*vaultKeyring, []*vaultFactor, *userSession, error) {
-	keyring, factors, err := m.keyring(ctx, state, userID)
+// openVault returns the keyring, what it holds and the open session of
+// userID, or ErrVaultNotInitialized / ErrStoreLocked. The caller holds the
+// user's key lock.
+func (m *TenantPasswordStoreManager) openVault(ctx context.Context, state *tenantView, userID string) (*vaultKeyring, *keyringState, *userSession, error) {
+	keyring, read, err := m.keyring(ctx, state, userID)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	if len(factors) == 0 {
+	if len(read.factors) == 0 {
 		return nil, nil, nil, ErrVaultNotInitialized
 	}
 	session := state.session(userID)
 	if session == nil {
 		return nil, nil, nil, ErrStoreLocked
 	}
-	return keyring, factors, session, nil
+	return keyring, read, session, nil
 }
 
 // managedFactor returns factor id, refusing the recovery factor.
@@ -786,12 +811,18 @@ func (m *TenantPasswordStoreManager) RecoverVault(ctx context.Context, tenantID,
 	mu := state.keyLock(userID)
 	mu.Lock()
 	defer mu.Unlock()
+	return changeVault(userID, func() (*EnrollResult, error) {
+		return m.recoverVault(ctx, state, userID, recoveryCode, cred)
+	})
+}
 
-	keyring, factors, err := m.keyring(ctx, state, userID)
+// recoverVault is one attempt of RecoverVault.
+func (m *TenantPasswordStoreManager) recoverVault(ctx context.Context, state *tenantView, userID string, recoveryCode []byte, cred VaultCredential) (*EnrollResult, error) {
+	keyring, read, err := m.keyring(ctx, state, userID)
 	if err != nil {
 		return nil, err
 	}
-	if len(factors) == 0 {
+	if len(read.factors) == 0 {
 		return nil, ErrVaultNotInitialized
 	}
 	policy, err := m.factorPolicy(ctx, state.tenantID)
@@ -806,7 +837,7 @@ func (m *TenantPasswordStoreManager) RecoverVault(ctx context.Context, tenantID,
 	defer secret.Destroy()
 	var used *vaultFactor
 	var dek []byte
-	for _, f := range factors {
+	for _, f := range read.factors {
 		if f.Type != FactorRecovery {
 			continue
 		}
@@ -818,7 +849,7 @@ func (m *TenantPasswordStoreManager) RecoverVault(ctx context.Context, tenantID,
 	if used == nil {
 		return nil, ErrVaultCredentialRejected
 	}
-	if err := checkUnique(factors, cred, nil); err != nil {
+	if err := checkUnique(read.factors, cred, nil); err != nil {
 		clear(dek)
 		return nil, err
 	}
@@ -839,14 +870,7 @@ func (m *TenantPasswordStoreManager) RecoverVault(ctx context.Context, tenantID,
 		clear(dek)
 		return nil, err
 	}
-	// New factor and new recovery code first, then retire the used code.
-	for _, factor := range []*vaultFactor{f, recovery} {
-		if err := keyring.put(ctx, factor); err != nil {
-			clear(dek)
-			return nil, err
-		}
-	}
-	if err := keyring.remove(ctx, used.ID); err != nil {
+	if err := keyring.save(ctx, read, append(withoutFactor(read.factors, used.ID), f, recovery)); err != nil {
 		clear(dek)
 		return nil, err
 	}
