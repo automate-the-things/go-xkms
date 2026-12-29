@@ -25,6 +25,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	pkgca "github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 )
@@ -269,6 +270,15 @@ func TestSDK_IPsecKeyExchangeRefusesRSA(t *testing.T) {
 	limit := &Policy{Uses: []UsePolicy{{Use: UseIPsecKeyExchange, MinStrength: 112}}}
 	if err := Permit(UseIPsecKeyExchange, "RSA", limit, nil); !errors.Is(err, ErrNoAllowedAlgorithm) {
 		t.Errorf("Permit(RSA) err = %v, want ErrNoAllowedAlgorithm", err)
+	}
+	otherUse := &Policy{Uses: []UsePolicy{{Use: UseSignedDocument, MinStrength: 112}}}
+	for what, p := range map[string]*Policy{"no policy": nil, "another use only": otherUse} {
+		if err := Permit(UseIPsecKeyExchange, "RSA", p, nil); !errors.Is(err, ErrNoAllowedAlgorithm) {
+			t.Errorf("%s: Permit(RSA) err = %v, want ErrNoAllowedAlgorithm", what, err)
+		}
+		if err := PermitVerify(UseIPsecKeyExchange, "RSA", p, nil, time.Now()); !errors.Is(err, ErrNoAllowedAlgorithm) {
+			t.Errorf("%s: PermitVerify(RSA) err = %v, want ErrNoAllowedAlgorithm", what, err)
+		}
 	}
 	listed := &Policy{Uses: []UsePolicy{{Use: UseIPsecKeyExchange, Allowed: []Name{"RSA"}}}}
 	if err := listed.Validate(); !errors.Is(err, ErrUnknownAlgorithm) {

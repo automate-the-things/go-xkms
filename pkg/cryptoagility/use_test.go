@@ -403,6 +403,28 @@ func TestIPsecKeyExchange_RefusesOtherNamesEverywhere(t *testing.T) {
 	}
 }
 
+// TestIPsecKeyExchange_ChecksTheNameWithoutARule: with no policy, or one
+// that lists other uses only, a name that is no key exchange is refused and
+// a key exchange is not limited.
+func TestIPsecKeyExchange_ChecksTheNameWithoutARule(t *testing.T) {
+	otherUse := &Policy{Uses: []UsePolicy{{Use: UseSignedDocument, MinStrength: 112}}}
+	for what, p := range map[string]*Policy{"no policy": nil, "another use only": otherUse} {
+		for _, n := range []Name{"RSA", "ECDSA", "ML-DSA-65", ""} {
+			if err := Permit(UseIPsecKeyExchange, n, p, p); !errors.Is(err, ErrNoAllowedAlgorithm) {
+				t.Errorf("%s: Permit(%q) err = %v, want ErrNoAllowedAlgorithm", what, n, err)
+			}
+			if err := PermitVerify(UseIPsecKeyExchange, n, p, p, time.Now()); !errors.Is(err, ErrNoAllowedAlgorithm) {
+				t.Errorf("%s: PermitVerify(%q) err = %v, want ErrNoAllowedAlgorithm", what, n, err)
+			}
+		}
+		for _, n := range []Name{"P-384", "ML-KEM-768", "P-384+ML-KEM-768"} {
+			if err := errors.Join(Permit(UseIPsecKeyExchange, n, p, p), PermitVerify(UseIPsecKeyExchange, n, p, p, time.Now())); err != nil {
+				t.Errorf("%s: %s refused: %v", what, n, err)
+			}
+		}
+	}
+}
+
 func TestSignerCapabilities_ChooseAndKeyless(t *testing.T) {
 	rsaKey := &Key{Algorithm: Name(types.AlgorithmRSA), Bits: 3072}
 	pss := Name(types.SigSHA256WithRSAPSS)
