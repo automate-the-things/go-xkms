@@ -213,7 +213,8 @@ func (m *TenantPasswordStoreManager) sessionPolicy(ctx context.Context, tenantID
 	if err != nil {
 		return nil, false, err
 	}
-	return policy, policy.allows(session.openedWith()), nil
+	passes := policy.allows(session.openedWith())
+	return policy, passes, nil
 }
 
 // entryGate returns the check a personal store asks before each operation:
