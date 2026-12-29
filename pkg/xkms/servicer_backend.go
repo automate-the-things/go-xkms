@@ -133,8 +133,8 @@ func (s *XKMSService) Algorithms(ctx context.Context) (*transport.AlgorithmsResp
 	return resp, nil
 }
 
-// discoverAlgorithms is DiscoverAlgorithms for the backends configured on
-// s rather than on the process-wide service: an instance built with
+// discoverAlgorithms describes the algorithms of the backends configured on
+// s, not those of the process-wide service (DiscoverAlgorithms): an instance built with
 // NewService advertises what its own backends declare.
 func (s *XKMSService) discoverAlgorithms() *types.AlgorithmsResponse {
 	names, caps, providers := s.backendCapabilities()

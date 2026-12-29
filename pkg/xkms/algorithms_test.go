@@ -293,17 +293,16 @@ func assertAlgorithm(t *testing.T, algos []types.AlgorithmInfo, name string, exp
 }
 
 // ============================================================
-// DiscoverAlgorithms — convenience wrapper over the compiled-in
-// backend registry and the global capability provider.
+// DiscoverAlgorithms — the backends configured on the process-wide
+// service.
 // ============================================================
 
 func TestDiscoverAlgorithms_NotInitialized(t *testing.T) {
 	Reset()
 	t.Cleanup(Reset)
 
-	// No service configured: every compiled-in backend's capabilities lookup
-	// fails with ErrNotInitialized, so the response must be non-nil with
-	// empty lists rather than panicking.
+	// No service configured: the response must be non-nil with empty lists
+	// rather than panicking.
 	resp := DiscoverAlgorithms()
 	require.NotNil(t, resp)
 	assert.Empty(t, resp.Signing)
@@ -316,7 +315,7 @@ func TestDiscoverAlgorithms_WithConfiguredBackend(t *testing.T) {
 
 	// Wire the real software backend, built by the registered factory, so
 	// the success path of DiscoverAlgorithms runs end to end
-	// (SupportedBackends -> GetBackendCapabilities -> BuildAlgorithmsResponse)
+	// (Get -> the service's backends -> buildAlgorithms)
 	// over the capabilities a production backend declares.
 	err := Initialize(&ServiceConfig{
 		KeyUseAudit:    audittest.Discard{},
@@ -339,4 +338,23 @@ func TestDiscoverAlgorithms_WithConfiguredBackend(t *testing.T) {
 	for _, name := range []string{"ML-KEM-768", "ML-KEM-1024"} {
 		assertAlgorithm(t, resp.KeyEncapsulation, name, []string{"software"}, true)
 	}
+}
+
+// TestDiscoverAlgorithms_ProviderUnderAnotherName: a backend registered
+// under a name that is no backend type is listed under that name, with the
+// signatures its key provider's type makes.
+func TestDiscoverAlgorithms_ProviderUnderAnotherName(t *testing.T) {
+	Reset()
+	t.Cleanup(Reset)
+	require.NoError(t, Initialize(&ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
+		Backends:       map[string]Backend{"cloud": gcpBackend{newRealSoftwareBackend(t)}},
+		DefaultBackend: "cloud",
+	}))
+
+	resp := DiscoverAlgorithms()
+	require.NotNil(t, resp)
+	assertAlgorithm(t, resp.Signing, string(types.AlgorithmRSA), []string{"cloud"}, false)
+	assert.Contains(t, resp.Signatures, string(types.SigSHA256WithRSA))
+	assert.NotContains(t, resp.Signatures, string(types.SigSHA256WithRSAPSS), "GCP KMS signs no PSS")
 }
