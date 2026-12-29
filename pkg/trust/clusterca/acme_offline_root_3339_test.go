@@ -134,13 +134,14 @@ func TestVerifyLeafAgainstAnchor_IntermediateIsNeverAnAnchor(t *testing.T) {
 	require.NoError(t, err)
 
 	bundle := append(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: trusted.cert.Raw}), intPEM...)
-	err = p.verifyLeafAgainstAnchor(leaf, anchorIntermediates(bundle), bundle)
+	_, err = p.verifyLeafAgainstAnchor(leaf, anchorIntermediates(bundle), bundle)
 	var mismatch *ErrAnchorMismatch
 	require.ErrorAs(t, err, &mismatch, "an intermediate of the bundle is not a trust anchor")
 
 	// The same leaf verifies once its real root is the anchor.
 	foreignBundle := append(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: foreign.cert.Raw}), intPEM...)
-	require.NoError(t, p.verifyLeafAgainstAnchor(leaf, anchorIntermediates(foreignBundle), foreignBundle))
+	_, err = p.verifyLeafAgainstAnchor(leaf, anchorIntermediates(foreignBundle), foreignBundle)
+	require.NoError(t, err)
 }
 
 func TestProvisionACME_OfflineRequestFilesDistinctPerIdentity(t *testing.T) {

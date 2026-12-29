@@ -22,7 +22,7 @@
   precertificate, CT, final certificate) behind `pkg/ca`. `OrderFinalizeHandler`
   issues CSR orders through it (`pkg/acme/server/handlers/order_finalize.go:1327`);
   EK and TCG-CSR-IDEVID issuance still call `s.ca.IssueEKCertificate` /
-  `s.ca.SignTCGCSRIDevID` (`order_finalize.go:1206,2087`) directly.
+  `s.ca.SignTCGCSRIDevID` (`order_finalize.go:1206,2092`) directly.
 - `pkg/acme/storage` — persistence, through the injected go-qrdb DAO factory
   (see Persistence below).
 - `pkg/acme/policy`, `pkg/acme/server/caa.go` — issuance policy (blocklist,
@@ -1505,9 +1505,9 @@ final certificate is signed, and finalize moves the order to `invalid`. Audit
 fails closed here as for the other stages.
 
 **The CT problem document.** `issuanceProblem`
-(`pkg/acme/server/handlers/order_finalize.go:2377`) maps
+(`pkg/acme/server/handlers/order_finalize.go:2391`) maps
 `ErrCertificateTransparency` to `certificateTransparencyProblem`
-(`order_finalize.go:2397`). RFC 8555 §6.7 has no CT type: the CSR is sound
+(`order_finalize.go:2411`). RFC 8555 §6.7 has no CT type: the CSR is sound
 and the CA could not obtain the SCTs it embeds, so the type is
 `serverInternal`. The detail names the unmet requirement and adds whether a
 log refused or timed out. It never includes a log's URL or error:

@@ -580,7 +580,7 @@ e-mail addresses are valid tenant names and are not SPIFFE path segments.
     admin enrollment the admin's tenant or the system tenant
     (`pkg/init/firstboot_adapter.go:101`), and the node's own transport and
     server certificates the system tenant (`pkg/server/server.go:3152`,
-    `pkg/trust/clusterca/acme.go:312`);
+    `pkg/trust/clusterca/acme.go:314`);
   - the PIV slot self-signed certificate (`GeneratePIVKey` and
     `SelfSignExistingPIVKey`) the caller's tenant, or the system tenant without
     an identity (`buildAndStoreSelfSigned`, `pkg/xkms/piv_manager.go:932`);
