@@ -433,7 +433,7 @@ func TestPlanKeyMigration_CryptoPolicyDeniesTheNewVersion(t *testing.T) {
 	require.NoError(t, err)
 	svc.SetCryptoPolicyStore(store)
 	e := &policyEnforcer{svc: svc, store: store, revisions: map[string]uint64{}}
-	e.operator(t, cryptoagility.UseSignedDocument, []string{string(types.SigEd25519)})
+	e.operator(t, cryptoagility.UseKeyServiceSignature, []string{string(types.SigEd25519)})
 
 	key := planned(t, svc, migration.Request{})["k"]
 	assert.Equal(t, migration.FormNotMovable, key.Form)
