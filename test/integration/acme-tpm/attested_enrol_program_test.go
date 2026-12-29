@@ -264,6 +264,8 @@ func TestAttestedEnrolProgram_EndorseThenEnroll(t *testing.T) {
 	stdout, stderr, err = run("endorse")
 	require.Error(t, err, "endorse-01 without an approval must fail: %s%s", stdout, stderr)
 	require.Contains(t, stderr, "attestedenrol: endorse: ")
+	require.Contains(t, stderr, "No admin of the account's tenant has approved this EK",
+		"the refusal must be for the missing approval and nothing else")
 	require.NoFileExists(t, filepath.Join(work, "ek.crt"))
 
 	encoded, err := os.ReadFile(filepath.Join(work, "endorsement-request.txt"))
