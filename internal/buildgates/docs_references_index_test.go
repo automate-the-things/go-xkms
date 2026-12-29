@@ -67,9 +67,9 @@ var (
 	// text, and a number is 1.
 	interruptingItem = regexp.MustCompile(`^(?:[-*+]|0{0,8}1[.)]) `)
 	// textUnderline makes the text above it a heading or the header of a
-	// table; otherTag may start an HTML block of kind 7. listItems models
-	// neither.
-	textUnderline = regexp.MustCompile(`^(?:=+|-{1,2}|[-: |]*\|[-: |]*)$`)
+	// table, also where the line is a thematic break elsewhere; otherTag may
+	// start an HTML block of kind 7. listItems models neither.
+	textUnderline = regexp.MustCompile(`^(?:=+|-+|[-: |]*\|[-: |]*)$`)
 	otherTag      = regexp.MustCompile(`^</?[A-Za-z][A-Za-z0-9-]*(?:[ />]|$)`)
 	// htmlBlocks are the HTML blocks that end a paragraph, each with the line
 	// that starts it and the text that ends it, on that line or a later one
@@ -1005,6 +1005,7 @@ func TestReferenceIndex_ItemEnds(t *testing.T) {
 		"after an indented fence":    {item + "  ```\n  two\n  ```\n`x.txt`\n", false},
 		"in an indented fence":       {item + "  ```\n`x.txt`\n", false},
 		"thematic break":             {item + "---\n`x.txt`\n", false},
+		"thematic break in the item": {item + "\n  ---\n  `x.txt`\n", true},
 		"thematic break of stars":    {item + "* * *\n`x.txt`\n", false},
 		"comment":                    {item + "<!-- `x.txt` -->\n", false},
 		"comment of more lines":      {item + "<!-- two\n`x.txt`\n-->\n", false},
@@ -1151,6 +1152,8 @@ func TestReferenceIndex_RefusesUnmodelledLines(t *testing.T) {
 	for text, want := range map[string]string{
 		"- `a.txt`\n  ===\n`x.txt`\n":      "2: an underline of text: ===",
 		"- `a.txt`\n  -\n`x.txt`\n":        "2: an underline of text: -",
+		"- `a.txt`\n  ---\n`x.txt`\n":      "2: an underline of text: ---",
+		"one\n-----\n":                     "2: an underline of text: -----",
 		"one | two\n--- | ---\n":           "2: an underline of text: --- | ---",
 		"- `a.txt`\n| `x.txt` |\n":         "2: a table row under text: | `x.txt` |",
 		"| one |\n|---|\ntwo\n":            "3: text under a block quote or a table row: two",
@@ -1169,8 +1172,8 @@ func TestReferenceIndex_RefusesUnmodelledLines(t *testing.T) {
 			t.Errorf("refused lines of %q = %q, want %q first", text, got, want)
 		}
 	}
-	const modelled = "> one\n> two\n\n# Three\n\n| a | b |\n|---|---|\n| c | d |\n\n<https://example.org/> <br>\n---\n" +
-		"- `a.txt` — one <br>\n<br> two\n\n  > three\n\n  - four\n    1. five\n\n  <!--\n  <span>\n  -->\n\n      <span>\n"
+	const modelled = "> one\n> two\n\n# Three\n\n| a | b |\n|---|---|\n| c | d |\n\n<https://example.org/> <br>\n\n---\n" +
+		"- `a.txt` — one <br>\n<br> two\n\n  ---\n\n  > three\n\n  - four\n    1. five\n\n  <!--\n  <span>\n  -->\n\n      <span>\n"
 	if got := refusedLines(modelled); len(got) != 0 {
 		t.Errorf("refused lines of a modelled page = %q", got)
 	}
