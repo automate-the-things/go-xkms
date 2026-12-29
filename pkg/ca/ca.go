@@ -2851,6 +2851,10 @@ func parseSignedCSR(csrPEM []byte) (*x509.CertificateRequest, error) {
 //
 // opts.Profile is not read, and opts is not changed.
 //
+// Unlike SignCSR's, the certificate is not stored under its common name, so
+// it replaces no other certificate of that DNS name. It is revoked by its
+// serial number (Revoke, RevokeCert).
+//
 // Returns:
 //   - ErrPublisherKeyResidency if opts names no bound key, or its backend
 //     does not state that a KMS store holds it
@@ -3537,7 +3541,9 @@ func (ca *CA) issueSignedSpec(
 	// its tenant is recorded below by serial. A Kubernetes certificate's
 	// common name is a user or node name scoped to its cluster, which another
 	// tenant's cluster may share, so it is never stored by name either: one
-	// tenant's certificate would replace another's.
+	// tenant's certificate would replace another's. A publisher certificate
+	// is not either: its common name is a DNS name that a server, another
+	// publisher certificate or the issuer itself may already be stored under.
 	//
 	// The record of the keystore key the certificate certifies is written
 	// before the certificate becomes visible under its name, and both under
@@ -3552,7 +3558,8 @@ func (ca *CA) issueSignedSpec(
 			keyRecord = opts.BoundKey
 		}
 	}
-	publish := (cert.Subject.CommonName != "" || !isCallerSANProfile(spec.Profile)) && !isClusterScopedNameProfile(spec.Profile)
+	publish := (cert.Subject.CommonName != "" || !isCallerSANProfile(spec.Profile)) &&
+		!isClusterScopedNameProfile(spec.Profile) && !isPublisherProfileName(profileName)
 	if publish {
 		// Publication under the name waits for a revocation cleanup of the
 		// same name; an issuance that already holds the name lock goes on.

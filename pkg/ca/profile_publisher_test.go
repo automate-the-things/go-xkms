@@ -423,6 +423,53 @@ func TestSignPublisherCSR_KeyOwnerIsTheBackends(t *testing.T) {
 	}
 }
 
+// TestSignPublisherCSR_ReplacesNoCertificateOfTheName: the DNS name of a
+// publisher certificate may already name a server's certificate, or the
+// issuer itself. Both stay stored, and the publisher certificate, which is
+// never stored by name, is revoked by its serial number alone.
+func TestSignPublisherCSR_ReplacesNoCertificateOfTheName(t *testing.T) {
+	ctx := context.Background()
+	const issuerName = "ca.example.com"
+	c := setupTestCAWith(t, func(cfg *MultiIdentityCAConfig) {
+		cfg.Identity[0].Subject.CommonName = issuerName
+	})
+	attrs, key := tenantSoftwareKey(t, c, "publisher-namesake")
+	c.keyStore = &statedKeyStore{Backend: c.keyStore, state: statedIn(types.StorePKCS11)}
+
+	server, err := c.SignCSR(ctx, codeSigningCSR(t, newECKey(t, elliptic.P256()), &x509.CertificateRequest{
+		Subject: publisherSubject, DNSNames: []string{publisherName},
+	}), &SignOptions{TenantID: testTenant})
+	require.NoError(t, err)
+	issuer, err := c.CACertificate()
+	require.NoError(t, err)
+
+	for name, namesake := range map[string]*x509.Certificate{publisherName: server, issuerName: issuer} {
+		t.Run(name, func(t *testing.T) {
+			before, err := c.certStore.GetCertificate(name)
+			require.NoError(t, err)
+			require.True(t, before.Equal(namesake), "the namesake is stored under the name")
+
+			csr := codeSigningCSR(t, key, &x509.CertificateRequest{Subject: pkix.Name{CommonName: name}, DNSNames: []string{name}})
+			cert, err := c.SignPublisherCSR(ctx, csr, &SignOptions{TenantID: testTenant, BoundKey: attrs})
+			require.NoError(t, err)
+			after, err := c.certStore.GetCertificate(name)
+			require.NoError(t, err)
+			assert.True(t, after.Equal(namesake), "the namesake is still stored under the name")
+
+			tenant, err := c.CertificateTenant(ctx, cert.SerialNumber)
+			require.NoError(t, err)
+			assert.Equal(t, testTenant, tenant)
+			require.NoError(t, c.Revoke(ctx, cert.SerialNumber, 1))
+			revoked, err := c.IsRevoked(cert.SerialNumber)
+			require.NoError(t, err)
+			assert.True(t, revoked)
+			revoked, err = c.IsRevoked(namesake.SerialNumber)
+			require.NoError(t, err)
+			assert.False(t, revoked, "the namesake is not revoked")
+		})
+	}
+}
+
 // statedSigner is a signer with a backend's statement.
 type statedSigner struct {
 	crypto.Signer
