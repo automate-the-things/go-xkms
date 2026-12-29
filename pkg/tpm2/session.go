@@ -73,11 +73,12 @@ var paramEncryptionOptions = map[paramEncryption]tpm2.AuthOption{
 // noopCloser is the closer handed back with a session that needs no flush.
 func noopCloser() error { return nil }
 
-// sessionGuard runs the closer of a session, or the release of a salt key, at
-// most once. A function that starts a session defers close, so a panic in a
+// sessionGuard runs the closer of a session, or the release of a salt key,
+// until it returns once; what it returns does not matter. A function that starts a session defers close, so a panic in a
 // later step -- the session cryptography can panic -- does not leave the
 // session loaded in the TPM. On a normal return the deferred close does
 // nothing: the session was closed in place, or handOver gave it to the caller.
+// A panic inside the closer leaves it due, so the deferred close runs it again.
 type sessionGuard struct {
 	closer  func() error
 	settled bool
@@ -88,13 +89,14 @@ func guardSession(closer func() error) *sessionGuard {
 	return &sessionGuard{closer: closer}
 }
 
-// close runs the closer unless it already ran or was handed over.
+// close runs the closer unless it already returned or was handed over.
 func (g *sessionGuard) close() error {
 	if g.settled {
 		return nil
 	}
+	err := g.closer()
 	g.settled = true
-	return g.closer()
+	return err
 }
 
 // handOver returns the closer to the session's next owner; close then does
@@ -1132,7 +1134,9 @@ func (tpm *TPM2) loadKeyPairLocked(
 	// parent's own PlatformPolicy/Password), which is the correct entity
 	// to authorize for TPM2_Load -- the child key's own auth value plays
 	// no role in loading it.
-	closer := func() error { return nil }
+	// Closed in place after the load; the deferred call closes it on every
+	// other return and on a panic.
+	closer := noopCloser
 	if session == nil {
 		sess, sessCloser, err := tpm.createSessionLocked(keyAttrs)
 		if err != nil {
@@ -1140,15 +1144,10 @@ func (tpm *TPM2) loadKeyPairLocked(
 		}
 		session = &sess
 		if sessCloser != nil {
-			closer = sessCloser
+			closer = guardSession(sessCloser).close
 		}
 	}
-	defer func() {
-		if err := closer(); err != nil {
-			tpm.logger.Error("tpm: LoadKeyPair - failed to close parent session",
-				slog.String("error", err.Error()))
-		}
-	}()
+	defer tpm.closeSession(closer, "LoadKeyPair parent")
 
 	parentHandle := keyAttrs.Parent.TPMAttributes.Handle
 	parentName := keyAttrs.Parent.TPMAttributes.Name
@@ -1194,9 +1193,25 @@ func (tpm *TPM2) loadKeyPairLocked(
 		return nil, err
 	}
 
+	tpm.closeLoadSession(closer, "LoadKeyPair parent", loadResponse.ObjectHandle)
+
 	tpm.logger.Debug("tpm: loaded key pair", slog.String("handle", fmt.Sprintf("0x%x", loadResponse.ObjectHandle)))
 
 	return loadResponse, nil
+}
+
+// closeLoadSession closes the session that authorized a TPM2_Load before the
+// caller receives the loaded object. Until then no one else can flush the
+// object, so a panic while the session is closed flushes it.
+func (tpm *TPM2) closeLoadSession(closer func() error, what string, loaded tpm2.TPMHandle) {
+	closed := false
+	defer func() {
+		if !closed {
+			tpm.Flush(loaded)
+		}
+	}()
+	tpm.closeSession(closer, what)
+	closed = true
 }
 
 // LoadKeyPairFromBlobs loads a key pair from provided public and private blobs
@@ -1240,7 +1255,9 @@ func (tpm *TPM2) loadKeyPairFromBlobsLocked(
 		return nil, err
 	}
 
-	closer := func() error { return nil }
+	// Closed in place after the load; the deferred call closes it on every
+	// other return and on a panic.
+	closer := noopCloser
 	if session == nil {
 		sess, sessCloser, err := tpm.createSessionLocked(keyAttrs)
 		if err != nil {
@@ -1248,15 +1265,10 @@ func (tpm *TPM2) loadKeyPairFromBlobsLocked(
 		}
 		session = &sess
 		if sessCloser != nil {
-			closer = sessCloser
+			closer = guardSession(sessCloser).close
 		}
 	}
-	defer func() {
-		if err := closer(); err != nil {
-			tpm.logger.Error("tpm: LoadKeyPairFromBlobs - failed to close parent session",
-				slog.String("error", err.Error()))
-		}
-	}()
+	defer tpm.closeSession(closer, "LoadKeyPairFromBlobs parent")
 
 	parentHandle := keyAttrs.Parent.TPMAttributes.Handle
 	parentName := keyAttrs.Parent.TPMAttributes.Name
@@ -1301,6 +1313,8 @@ func (tpm *TPM2) loadKeyPairFromBlobsLocked(
 			slog.String("error", err.Error()))
 		return nil, err
 	}
+
+	tpm.closeLoadSession(closer, "LoadKeyPairFromBlobs parent", loadResponse.ObjectHandle)
 
 	tpm.logger.Debug("tpm: loaded key pair from blobs", slog.String("handle", fmt.Sprintf("0x%x", loadResponse.ObjectHandle)))
 
