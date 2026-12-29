@@ -23,6 +23,8 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/pem"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -36,6 +38,8 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -175,6 +179,95 @@ func TestSignReleaseCoRIM_NotConfigured(t *testing.T) {
 	svc := &XKMSService{}
 	_, err := svc.SignReleaseCoRIM(context.Background(), &SignReleaseCoRIMRequest{Repository: "acme/app"})
 	require.Error(t, err)
+}
+
+// referencePolicyService is a release-signing service with a crypto policy
+// store, the tenant's release key and, for reference values of no repository,
+// a pinned signer.
+type referencePolicyService struct {
+	*policyEnforcer
+	ctx        context.Context
+	repository []byte // signed by the release key
+	pinned     []byte // signed by the pinned signer
+}
+
+func newReferencePolicyService(t *testing.T) *referencePolicyService {
+	t.Helper()
+	svc, _, ctx := releaseSigningService(t, "attestation_signing_keys:sign", "attestation_endorsements:create",
+		"attestation_reference_values:create", "crypto_policy:update")
+	store, err := policystore.New(testutil.NewMemoryDAOFactory())
+	require.NoError(t, err)
+	svc.SetCryptoPolicyStore(store)
+	e := &referencePolicyService{policyEnforcer: &policyEnforcer{svc: svc, store: store, revisions: map[string]uint64{}}, ctx: ctx}
+
+	generateSigningKey(t, svc, "tenant-a", appraisal.ReleaseSigningKeyID)
+	resp, err := svc.SignReleaseCoRIM(ctx, &SignReleaseCoRIMRequest{Repository: "acme/app", CoRIM: unsignedCoRIM(t)})
+	require.NoError(t, err)
+	e.repository = resp.SignedCoRIM
+
+	digests := []appraisaltest.PCRDigest{{Index: 0, Hash: crypto.SHA256, Value: make([]byte, 32)}}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	e.pinned, err = appraisaltest.SignCoRIMDigests(digests, key, nil)
+	require.NoError(t, err)
+	der, err := x509.MarshalPKIXPublicKey(key.Public())
+	require.NoError(t, err)
+	_, err = svc.PutAttestationEndorsement(ctx, &appraisal.PutEndorsementRequest{
+		Name: "pinned", Kind: appraisal.EndorsementReferenceSigner,
+		PublicKeyPEM: pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}),
+	})
+	require.NoError(t, err)
+	return e
+}
+
+func (e *referencePolicyService) put(name, repository string, signed []byte) error {
+	_, err := e.svc.PutAttestationReferenceValues(e.ctx, &appraisal.PutReferenceValuesRequest{Name: name, Repository: repository, SignedCoRIM: signed})
+	return err
+}
+
+// TestReferenceValuePolicy_GovernsReleaseCoRIMs: a reference-value rule of
+// the operator or of the tenant that leaves out the key's algorithm refuses
+// the release signature, and refuses signed reference values both under a
+// repository's key and under a pinned signer.
+func TestReferenceValuePolicy_GovernsReleaseCoRIMs(t *testing.T) {
+	onlyEd25519 := []string{string(types.SigEd25519)}
+	rules := map[string]func(*testing.T, *referencePolicyService){
+		"operator": func(t *testing.T, e *referencePolicyService) {
+			e.operator(t, cryptoagility.UseReferenceValue, onlyEd25519)
+		},
+		"tenant": func(t *testing.T, e *referencePolicyService) {
+			e.tenant(t, ctxFor("tenant-a"), cryptoagility.UseReferenceValue, onlyEd25519)
+		},
+	}
+	for name, rule := range rules {
+		t.Run(name, func(t *testing.T) {
+			e := newReferencePolicyService(t)
+			require.NoError(t, e.put("repository-before", "acme/app", e.repository))
+			require.NoError(t, e.put("pinned-before", "", e.pinned))
+			rule(t, e)
+
+			_, err := e.svc.SignReleaseCoRIM(e.ctx, &SignReleaseCoRIMRequest{Repository: "acme/app", CoRIM: unsignedCoRIM(t)})
+			require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
+			err = e.put("repository", "acme/app", e.repository)
+			require.ErrorIs(t, err, appraisal.ErrReferenceValuesRejected)
+			require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
+			err = e.put("pinned", "", e.pinned)
+			require.ErrorIs(t, err, appraisal.ErrReferenceValuesRejected)
+			require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
+		})
+	}
+}
+
+// TestReferenceValuePolicy_UnreadableRefuses: a policy store that failed is
+// no empty policy, so nothing is signed or accepted under it.
+func TestReferenceValuePolicy_UnreadableRefuses(t *testing.T) {
+	e := newReferencePolicyService(t)
+	e.svc.SetCryptoPolicyStoreFailed(errors.New("disk gone"))
+
+	_, err := e.svc.SignReleaseCoRIM(e.ctx, &SignReleaseCoRIMRequest{Repository: "acme/app", CoRIM: unsignedCoRIM(t)})
+	require.ErrorIs(t, err, ErrNotConfigured)
+	require.ErrorIs(t, e.put("repository", "acme/app", e.repository), ErrNotConfigured)
+	require.ErrorIs(t, e.put("pinned", "", e.pinned), ErrNotConfigured)
 }
 
 // TestReleaseSigning_HonoursKeyPolicy disables the release key in the key

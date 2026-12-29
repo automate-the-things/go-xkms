@@ -194,7 +194,7 @@ func TestSigningPublicKey_SystemTenantNeverTrustsAnotherTenantsKey(t *testing.T)
 	release := &appraisal.SigningKeyResolution{KeyID: appraisal.ReleaseSigningKeyID, Backend: "software"}
 
 	for _, system := range []string{qrdbsdk.SystemTenantID, ""} {
-		_, err := svc.SigningPublicKey(ctx, system, release)
+		_, _, _, err := svc.SigningPublicKey(ctx, system, release)
 		require.ErrorIs(t, err, ErrKeyNotFound, "system tenant %q holds no release key", system)
 	}
 }
@@ -213,7 +213,7 @@ func TestSigningPublicKey_EachTenantResolvesItsOwnKey(t *testing.T) {
 	release := &appraisal.SigningKeyResolution{KeyID: appraisal.ReleaseSigningKeyID, Backend: "software"}
 
 	for tenant, pub := range want {
-		got, err := svc.SigningPublicKey(ctx, tenant, release)
+		got, _, _, err := svc.SigningPublicKey(ctx, tenant, release)
 		require.NoError(t, err, tenant)
 		assert.True(t, pub.(*ecdsa.PublicKey).Equal(got), "%s resolves its own release key", tenant)
 	}
@@ -238,13 +238,13 @@ func TestSigningPublicKey_Errors(t *testing.T) {
 	svc := setupDeriveService(t)
 	ctx := context.Background()
 
-	_, err := svc.SigningPublicKey(ctx, "tenant-a", nil)
+	_, _, _, err := svc.SigningPublicKey(ctx, "tenant-a", nil)
 	require.ErrorIs(t, err, appraisal.ErrNilRequest)
 
-	_, err = svc.SigningPublicKey(ctx, "tenant-a", &appraisal.SigningKeyResolution{KeyID: "missing", Backend: "software"})
+	_, _, _, err = svc.SigningPublicKey(ctx, "tenant-a", &appraisal.SigningKeyResolution{KeyID: "missing", Backend: "software"})
 	require.Error(t, err, "a key the tenant does not hold resolves to nothing")
 
-	_, err = svc.SigningPublicKey(ctx, "tenant-a", &appraisal.SigningKeyResolution{KeyID: appraisal.ReleaseSigningKeyID, Backend: "no-such-backend"})
+	_, _, _, err = svc.SigningPublicKey(ctx, "tenant-a", &appraisal.SigningKeyResolution{KeyID: appraisal.ReleaseSigningKeyID, Backend: "no-such-backend"})
 	require.Error(t, err)
 }
 

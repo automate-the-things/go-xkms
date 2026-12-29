@@ -1,0 +1,1 @@
+- **The crypto policy governs release CoRIMs on the server.** Signing a release CoRIM and verifying stored or uploaded reference values now follow the `reference-value` rules of the operator and of the tenant, and are refused when the policy cannot be read. Before, a rule on this use changed nothing.
