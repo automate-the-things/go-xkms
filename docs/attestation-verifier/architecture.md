@@ -370,15 +370,15 @@ written here for the move (`e0953c105`).
   (`pkg/attestation/format`), read on each store, so a format registered at
   start brings its own root kind; a root kind needs a CA certificate. They
   are managed with `PutEndorsement`, `ListEndorsements` and
-  `DeleteEndorsement` (`pkg/attestation/appraisal/verifier.go:730`, `:879`,
-  `:958`). The ACME `device-attest-01` challenge verifies evidence, and
+  `DeleteEndorsement` (`pkg/attestation/appraisal/verifier.go:730`, `:906`,
+  `:985`). The ACME `device-attest-01` challenge verifies evidence, and
   finalization binds its key, by a registry of the same formats.
-- **Reference values.** `PutReferenceValues` (`verifier.go:969`) stores a
+- **Reference values.** `PutReferenceValues` (`verifier.go:996`) stores a
   signed CoRIM only if a stored reference-signer verifies it; otherwise it
   returns `ErrReferenceValuesRejected`. `GetReferenceValues`,
-  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:1127`,
-  `:1136`, `:1149`) read and remove them.
-- **Quote appraisal.** `AppraiseQuote` (`verifier.go:1161`) runs four checks:
+  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:1154`,
+  `:1163`, `:1176`) read and remove them.
+- **Quote appraisal.** `AppraiseQuote` (`verifier.go:1188`) runs four checks:
   the AK certificate, the quote, the event log and the baseline. Each check
   reports `pass`, `forged`, `absent` or `skipped`. The result is verified only
   if every check that ran passed and none was absent. A request that carries

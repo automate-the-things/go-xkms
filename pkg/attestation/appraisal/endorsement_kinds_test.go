@@ -299,6 +299,37 @@ func TestAppraiser_UnregisteredLaunchLogCoversNothing(t *testing.T) {
 	}
 }
 
+// The registry is asked before a submitted log is walked: of a log whose
+// format is not registered only the fact that it was submitted is kept, and
+// no launch register is read off it or taken from the configuration.
+func TestAppraiser_UnregisteredLaunchLogIsNotWalked(t *testing.T) {
+	req := &AppraiseQuoteRequest{
+		PCRs:      map[uint32][]byte{16: make([]byte, sha256.Size)},
+		LaunchLog: []MeasurementLogEntry{{Kind: MeasurementLogLaunch, PCR: 16, Bank: "sha256"}},
+	}
+	w := newHostWorld(t)
+	w.app = w.reopen(t, formatsAnchoring(t, string(EndorsementAKRoot)))
+	WithLaunchRegisters(15)(w.app)
+	host, refused := w.app.submittedLaunchLog(req)
+	assert.Equal(t, &HostEvidence{launchLogSubmitted: true}, host)
+	require.Len(t, refused, 1)
+	assert.Equal(t, AppraisalAbsent, refused[0].Outcome)
+
+	registered := formatsAnchoring(t, string(EndorsementAKRoot))
+	require.NoError(t, registered.Register(LaunchLogEntry()))
+	w.app = w.reopen(t, registered)
+	host, refused = w.app.submittedLaunchLog(req)
+	assert.Empty(t, refused)
+	assert.Equal(t, []uint32{16}, host.LaunchPCRs)
+	assert.Equal(t, req.LaunchLog, host.LaunchLog)
+
+	for _, none := range []*AppraiseQuoteRequest{nil, {}} {
+		host, refused = w.app.submittedLaunchLog(none)
+		assert.Nil(t, host)
+		assert.Empty(t, refused)
+	}
+}
+
 // reference-signer is the kind of the key that signs reference values, never
 // a format's root purpose: no format can take it, so a pinned public key of
 // that kind is stored whatever is registered.

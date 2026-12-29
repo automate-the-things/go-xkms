@@ -784,21 +784,48 @@ func (a *Appraiser) anchorsKind(kind EndorsementKind) bool {
 	})
 }
 
-// registeredLaunchLog returns host as the Appraiser may judge it. A launch
-// log is judged only while LaunchLogFormat is registered: with a format
-// registry without it, the returned evidence has no log and names no launch
-// register, so it proves no launch and excludes none, and the check says why.
+// refusedLaunchLog returns the check that answers a submitted launch log the
+// Appraiser may not judge. A launch log is judged only while LaunchLogFormat
+// is registered; it returns nil then, and without a format registry.
+func (a *Appraiser) refusedLaunchLog() []AppraisalCheck {
+	if a.formats == nil {
+		return nil
+	}
+	if _, err := a.formats.Lookup(LaunchLogFormat); err != nil {
+		return []AppraisalCheck{absentCheck(AppraisalCheckLaunchLog, "not evaluated: "+err.Error())}
+	}
+	return nil
+}
+
+// registeredLaunchLog returns host as the Appraiser may judge it. While the
+// launch log format is refused, the returned evidence has no log and names no
+// launch register, so it proves no launch and excludes none, and the check
+// says why.
 func (a *Appraiser) registeredLaunchLog(host *HostEvidence) (*HostEvidence, []AppraisalCheck) {
-	if host == nil || host.LaunchLog == nil || a.formats == nil {
+	if host.LaunchLog == nil {
 		return host, nil
 	}
-	_, err := a.formats.Lookup(LaunchLogFormat)
-	if err == nil {
+	refused := a.refusedLaunchLog()
+	if refused == nil {
 		return host, nil
 	}
 	judged := *host
 	judged.LaunchLog, judged.LaunchPCRs = nil, nil
-	return &judged, []AppraisalCheck{absentCheck(AppraisalCheckLaunchLog, "not evaluated: "+err.Error())}
+	return &judged, refused
+}
+
+// submittedLaunchLog is registeredLaunchLog for the launch log of a quote
+// request; nil evidence without one. The registry is asked before the launch
+// registers are read off the log: a log whose format is refused is not
+// walked, and only the fact that one was submitted is kept.
+func (a *Appraiser) submittedLaunchLog(req *AppraiseQuoteRequest) (*HostEvidence, []AppraisalCheck) {
+	if req == nil || req.LaunchLog == nil {
+		return nil, nil
+	}
+	if refused := a.refusedLaunchLog(); refused != nil {
+		return &HostEvidence{launchLogSubmitted: true}, refused
+	}
+	return a.withLaunchRegisters(req.launchEvidence()), nil
 }
 
 // kindsReason names the kinds an endorsement may have.
@@ -1162,7 +1189,8 @@ func (a *Appraiser) AppraiseQuote(ctx context.Context, tenant string, req *Appra
 	// The empty tenant is the system tenant: the evidence and both result
 	// records use the one system scope.
 	tenant = scope.TenantName(tenant)
-	result, _, _, latest, err := a.appraiseQuote(ctx, tenant, req, a.withLaunchRegisters(req.launchEvidence()))
+	host, refusedLog := a.submittedLaunchLog(req)
+	result, _, _, latest, err := a.appraiseQuote(ctx, tenant, req, host, refusedLog)
 	if err != nil {
 		return nil, err
 	}
@@ -1232,12 +1260,12 @@ func (a *Appraiser) Results() *Results {
 // divergent, which a host appraiser reports in detail. host's launch
 // registers are extended at container launch, so the event-log replay leaves
 // them to the baseline; registers only the submitted launch log names are
-// judged there as any other.
-func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *AppraiseQuoteRequest, host *HostEvidence) (*AttestationResult, []pcrDivergence, []PCRDivergence, *latestRecord, error) {
+// judged there as any other. refusedLog answers a submitted launch log of an
+// unregistered format, which host then does not carry.
+func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *AppraiseQuoteRequest, host *HostEvidence, refusedLog []AppraisalCheck) (*AttestationResult, []pcrDivergence, []PCRDivergence, *latestRecord, error) {
 	if req == nil {
 		return nil, nil, nil, nil, ErrNilRequest
 	}
-	host, refusedLog := a.registeredLaunchLog(host)
 	launchPCRs := trustedLaunchPCRs(host)
 	// A reference-values name that can never name a record is refused
 	// before any result exists: the result, kept by its identifier, would
