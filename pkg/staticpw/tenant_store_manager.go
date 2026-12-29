@@ -70,16 +70,11 @@ type userSession struct {
 	dek   []byte
 	names entryNames
 
-	// factor is the factor the session was opened with: the tenant's rule is
-	// asked about it at each call (entryGate).
-	factor *vaultFactor
-}
-
-// openedWith returns the factor the session was opened with.
-func (s *userSession) openedWith() *vaultFactor {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.factor
+	// openedWith is the factor whose secret opened the session: the tenant's
+	// rule is asked about it at each call (entryGate). A factor enrolled
+	// since is not it, for its key was not used. It is nil in the session a
+	// first enrollment opens, where no factor was used at all.
+	openedWith *vaultFactor
 }
 
 // end zeroes the DEK and the naming key derived from it. A store still
@@ -113,16 +108,6 @@ func (s *userSession) enroll(ctx context.Context, keyring *vaultKeyring, cred Va
 		return err
 	})
 	return f, err
-}
-
-// rotated records that f replaced the factor old: a session opened with old
-// is from now on one opened with f.
-func (s *userSession) rotated(old, f *vaultFactor) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.factor != nil && s.factor.ID == old.ID {
-		s.factor = f
-	}
 }
 
 // tenantPasswordState holds one tenant's open personal sessions.
@@ -505,8 +490,9 @@ func unwrapWith(ctx context.Context, keyring *vaultKeyring, factors []*vaultFact
 }
 
 // openSession records userID's open session over dek, which it takes
-// ownership of, opened with factor f.
-func (m *TenantPasswordStoreManager) openSession(state *tenantView, userID string, f *vaultFactor, dek []byte) error {
+// ownership of. usedFactor is the factor whose secret gave dek, nil when dek
+// is new.
+func (m *TenantPasswordStoreManager) openSession(state *tenantView, userID string, usedFactor *vaultFactor, dek []byte) error {
 	// Entry IDs and marker paths are keyed by the DEK, so the tenant's
 	// store alone reveals no names or folders (see entryNames).
 	names, err := newPersonalNames(dek)
@@ -514,7 +500,7 @@ func (m *TenantPasswordStoreManager) openSession(state *tenantView, userID strin
 		clear(dek)
 		return err
 	}
-	session := &userSession{dek: dek, names: names, factor: f}
+	session := &userSession{dek: dek, names: names, openedWith: usedFactor}
 	if previous, loaded := state.sessions.Swap(userID, session); loaded {
 		previous.(*userSession).end()
 	}
@@ -525,8 +511,10 @@ func (m *TenantPasswordStoreManager) openSession(state *tenantView, userID strin
 // in tenantID.
 //
 // The first enrollment initializes the vault: it mints the user's DEK, wraps
-// it under cred and under a new one-time recovery code, opens the personal
-// session and returns the recovery code (shown once). A later enrollment
+// it under cred and under a new one-time recovery code, and returns the
+// recovery code (shown once). It opens the personal session as well, unless
+// the tenant's rule asks for a particular factor: cred's key was not used yet,
+// so the user then opens the vault with it. A later enrollment
 // needs the user's session open: it wraps the same DEK under cred, and the
 // DEK itself never changes.
 //
@@ -588,7 +576,7 @@ func (m *TenantPasswordStoreManager) enrollFactor(ctx context.Context, state *te
 }
 
 // initVault mints userID's DEK and wraps it under cred and a new recovery
-// code, then opens the session.
+// code, then opens the session where every factor opens a vault.
 func (m *TenantPasswordStoreManager) initVault(ctx context.Context, state *tenantView, keyring *vaultKeyring, read *keyringState, userID string, cred VaultCredential) (*EnrollResult, error) {
 	policy, err := m.factorPolicy(ctx, state.tenantID)
 	if err != nil {
@@ -616,10 +604,22 @@ func (m *TenantPasswordStoreManager) initVault(ctx context.Context, state *tenan
 		clear(dek)
 		return nil, err
 	}
-	if err := m.openSession(state, userID, f, dek); err != nil {
+	if err := m.openUnlessRuled(state, userID, policy, nil, dek); err != nil {
 		return nil, err
 	}
 	return &EnrollResult{Factor: f.VaultFactorInfo, RecoveryCode: code}, nil
+}
+
+// openUnlessRuled opens userID's session over dek after a factor was enrolled
+// without its key being used. Where the tenant has a rule that session would
+// not pass it, so none is left open and the user unlocks with the new factor.
+func (m *TenantPasswordStoreManager) openUnlessRuled(state *tenantView, userID string, policy *factorPolicy, usedFactor *vaultFactor, dek []byte) error {
+	if policy.allows(usedFactor) {
+		return m.openSession(state, userID, usedFactor, dek)
+	}
+	clear(dek)
+	state.endSession(userID)
+	return nil
 }
 
 // wrapRecovery issues a recovery code and the factor wrapping dek under it.
@@ -663,7 +663,8 @@ func checkUnique(factors []*vaultFactor, cred VaultCredential, replacing *vaultF
 
 // RotateFactor replaces factor id of userID with cred, a new secret of the
 // same type: the DEK is re-wrapped under cred and the old wrap removed. The
-// user's session must be open. The tenant's rule applies as at enrollment:
+// user's session must be open, and stays one opened with the factor the user
+// unlocked with. The tenant's rule applies as at enrollment:
 // ErrVaultFactorNotAllowed when it does not allow cred or the session.
 func (m *TenantPasswordStoreManager) RotateFactor(ctx context.Context, tenantID, userID, id string, cred VaultCredential) (*EnrollResult, error) {
 	if err := m.validateEnrollment(ctx, cred); err != nil {
@@ -715,7 +716,6 @@ func (m *TenantPasswordStoreManager) rotateFactor(ctx context.Context, state *te
 	if err := keyring.save(ctx, read, append(withoutFactor(read.factors, old.ID), f)); err != nil {
 		return nil, err
 	}
-	session.rotated(old, f)
 	return &EnrollResult{Factor: f.VaultFactorInfo}, nil
 }
 
@@ -880,12 +880,7 @@ func (m *TenantPasswordStoreManager) recoverVault(ctx context.Context, state *te
 		clear(dek)
 		return nil, err
 	}
-	if policy.rule != FactorRuleAny {
-		clear(dek)
-		state.endSession(userID)
-		return &EnrollResult{Factor: f.VaultFactorInfo, RecoveryCode: code}, nil
-	}
-	if err := m.openSession(state, userID, f, dek); err != nil {
+	if err := m.openUnlessRuled(state, userID, policy, used, dek); err != nil {
 		return nil, err
 	}
 	return &EnrollResult{Factor: f.VaultFactorInfo, RecoveryCode: code}, nil

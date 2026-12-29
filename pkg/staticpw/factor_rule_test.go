@@ -391,7 +391,9 @@ func TestFactorRule_EachTypeUnderEachValue(t *testing.T) {
 		return cred
 	}
 	key := func(typ FactorType) VaultCredential { return newECHolder(t).enrollCred(t, typ) }
-	_, pinPIV := root.pinCard(t)
+	pinHolder, pinPIV := root.pinCard(t)
+	openPIV := func(t *testing.T, f VaultFactorInfo) VaultCredential { return openWith(t, pinHolder, f) }
+	openPasskey := func(t *testing.T, _ VaultFactorInfo) VaultCredential { return passkey(t, "cred-1", 7) }
 	_, strangerPIV := stranger.pinCard(t)
 	noPIN := key(FactorPIV)
 	noPIN.Attestation = root.attest(t, noPIN.PublicKey, pivcert.PINPolicyNever)
@@ -404,15 +406,17 @@ func TestFactorRule_EachTypeUnderEachValue(t *testing.T) {
 		cred     VaultCredential
 		recorded bool
 		passes   bool
+		// open returns what unlocks with the factor, for one that passes.
+		open func(*testing.T, VaultFactorInfo) VaultCredential
 	}{
 		"passphrase":                             {cred: pass(t, ruleUser)},
 		"passphrase with a card's evidence":      {cred: withEvidence(pass(t, ruleUser), pinPIV.Attestation)},
-		"piv that needs its PIN":                 {cred: pinPIV, recorded: true, passes: true},
+		"piv that needs its PIN":                 {cred: pinPIV, recorded: true, passes: true, open: openPIV},
 		"piv that never asks for a PIN":          {cred: noPIN, recorded: true},
 		"piv without evidence":                   {cred: key(FactorPIV)},
 		"piv of a maker not filed":               {cred: strangerPIV},
 		"piv with another key's evidence":        {cred: otherKey},
-		"passkey that verifies its user":         {cred: root.pinPasskey(t, "cred-1", 7), recorded: true, passes: true},
+		"passkey that verifies its user":         {cred: root.pinPasskey(t, "cred-1", 7), recorded: true, passes: true, open: openPasskey},
 		"passkey without evidence":               {cred: passkey(t, "cred-1", 7)},
 		"passkey of a maker not filed":           {cred: stranger.pinPasskey(t, "cred-1", 7)},
 		"passkey with another credential's":      {cred: withEvidence(passkey(t, "cred-1", 7), root.register(t, "cred-2", testRelyingParty))},
@@ -446,9 +450,10 @@ func TestFactorRule_EachTypeUnderEachValue(t *testing.T) {
 			addPersonal(t, ruleStore(t, mgr, ruleTenant))
 
 			mgr = newRuled(FactorRuleKeyWithPIN)
-			_, err := mgr.EnrollFactor(t.Context(), ruleTenant, ruleUser, tc.cred)
+			enrolled, err := mgr.EnrollFactor(t.Context(), ruleTenant, ruleUser, tc.cred)
 			if tc.passes {
 				require.NoError(t, err)
+				require.NoError(t, mgr.UnlockUser(t.Context(), ruleTenant, ruleUser, tc.open(t, enrolled.Factor)))
 				addPersonal(t, ruleStore(t, mgr, ruleTenant))
 				return
 			}
@@ -595,9 +600,11 @@ func TestFactorRule_RotationIsRefused(t *testing.T) {
 func TestFactorRule_LastPassingFactorStays(t *testing.T) {
 	mgr, book, root := ruleFixture(t)
 	ctx := t.Context()
-	_, cred := root.pinCard(t)
+	holder, cred := root.pinCard(t)
 	key := enrollRule(t, mgr, ruleTenant, cred)
 	enrollRule(t, mgr, ruleTenant, pass(t, ruleUser))
+	require.NoError(t, mgr.LockUser(ruleTenant, ruleUser))
+	require.NoError(t, mgr.UnlockUser(ctx, ruleTenant, ruleUser, openWith(t, holder, key.Factor)))
 	book.set(ruleTenant, FactorRuleKeyWithPIN)
 
 	require.ErrorIs(t, mgr.RemoveFactor(ctx, ruleTenant, ruleUser, key.Factor.ID), ErrVaultLastFactor)
@@ -612,6 +619,7 @@ func TestFactorRule_WithdrawnRootNoLongerPasses(t *testing.T) {
 	book.set(ruleTenant, FactorRuleKeyWithPIN)
 	holder, cred := root.pinCard(t)
 	res := enrollRule(t, mgr, ruleTenant, cred)
+	require.NoError(t, mgr.UnlockUser(ctx, ruleTenant, ruleUser, openWith(t, holder, res.Factor)))
 	store := ruleStore(t, mgr, ruleTenant)
 	id := addPersonal(t, store)
 
