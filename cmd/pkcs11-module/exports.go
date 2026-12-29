@@ -34,6 +34,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"reflect"
 	"runtime"
 	"unsafe"
 
@@ -65,6 +66,8 @@ func refuseInitialize(rv C.CK_RV, operation string, err error) C.CK_RV {
 }
 
 // recoverInitialize is recoverCKRV for C_Initialize, which logs each refusal.
+// The log handler belongs to the application and may panic itself, so
+// C_Initialize defers recoverCKRV around it.
 func recoverInitialize(rv *C.CK_RV) {
 	if r := recover(); r != nil {
 		*rv = C.CKR_FUNCTION_FAILED
@@ -74,10 +77,17 @@ func recoverInitialize(rv *C.CK_RV) {
 
 // panicCause describes a recovered panic for the log. The Go runtime's own
 // errors hold no data of the caller. Any other value may repeat the target, with
-// its credentials, or a PIN, so only its type is named.
+// its credentials, or a PIN, so only its type is named. Every package can
+// implement runtime.Error, so the type must also be one the runtime declares.
 func panicCause(value any) error {
 	if err, ok := value.(runtime.Error); ok {
-		return err
+		declared := reflect.TypeOf(value)
+		if declared.Kind() == reflect.Pointer {
+			declared = declared.Elem()
+		}
+		if declared.PkgPath() == "runtime" {
+			return err
+		}
 	}
 	return fmt.Errorf("a panic of type %T; its text is not shown, because it may repeat a credential", value)
 }
@@ -205,6 +215,7 @@ func cancelResult(rv module.CK_RV) module.CK_RV {
 
 //export C_Initialize
 func C_Initialize(pInitArgs C.CK_VOID_PTR) (rv C.CK_RV) {
+	defer recoverCKRV(&rv) // answers, without a log line, when the log handler panics
 	defer recoverInitialize(&rv)
 
 	if pInitArgs != nil {

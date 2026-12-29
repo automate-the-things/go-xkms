@@ -20,6 +20,7 @@ import (
 	"log"
 	"log/slog"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"unsafe"
@@ -171,9 +172,17 @@ type panickingTransport struct {
 // Connect implements module.PKCS11Transport.
 func (p panickingTransport) Connect(context.Context) error { panic(p.value) }
 
+// declaredRuntimeError implements runtime.Error outside the runtime.
+type declaredRuntimeError struct{ text string }
+
+func (e declaredRuntimeError) Error() string { return e.text }
+func (declaredRuntimeError) RuntimeError()   {}
+
+var _ runtime.Error = declaredRuntimeError{}
+
 // TestInitialize_LogsARecoveredPanic: a panic is answered with
-// CKR_FUNCTION_FAILED and logged. Only the text of a runtime error is shown: any
-// other panic value may repeat the target or a PIN.
+// CKR_FUNCTION_FAILED and logged. Only the text of an error the Go runtime
+// declares is shown: any other panic value may repeat the target or a PIN.
 func TestInitialize_LogsARecoveredPanic(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -183,6 +192,10 @@ func TestInitialize_LogsARecoveredPanic(t *testing.T) {
 		{"runtime error", struct{ module.PKCS11Transport }{}, "nil pointer dereference"},
 		{"text", panickingTransport{value: "dial alice:secret@kms.example"}, "a panic of type string"},
 		{"error", panickingTransport{value: errors.New("dial alice:secret@kms.example")}, "a panic of type *errors.errorString"},
+		{"runtime error type", panickingTransport{value: &runtime.PanicNilError{}}, "panic called with nil argument"},
+		{"declared runtime error", panickingTransport{value: declaredRuntimeError{"dial alice:secret@kms.example"}}, "a panic of type main.declaredRuntimeError"},
+		{"pointer to a declared runtime error", panickingTransport{value: &declaredRuntimeError{"dial alice:secret@kms.example"}}, "a panic of type *main.declaredRuntimeError"},
+		{"embedded runtime error", panickingTransport{value: struct{ runtime.Error }{declaredRuntimeError{"dial alice:secret@kms.example"}}}, "a panic of type struct { runtime.Error }"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -206,6 +219,63 @@ func TestInitialize_LogsARecoveredPanic(t *testing.T) {
 			if strings.Contains(got, "alice") || strings.Contains(got, "secret") {
 				t.Errorf("C_Initialize logged the text of the panic: %q", got)
 			}
+		})
+	}
+}
+
+// panickingHandler is a log handler that panics on every record.
+type panickingHandler struct{ records *int }
+
+func (panickingHandler) Enabled(context.Context, slog.Level) bool { return true }
+func (h panickingHandler) WithAttrs([]slog.Attr) slog.Handler     { return h }
+func (h panickingHandler) WithGroup(string) slog.Handler          { return h }
+func (h panickingHandler) Handle(context.Context, slog.Record) error {
+	*h.records++
+	panic("the log handler panics")
+}
+
+// TestInitialize_AnswersWhenTheLogHandlerPanics: the panic of a log handler
+// stays inside C_Initialize, and the module answers the next call.
+func TestInitialize_AnswersWhenTheLogHandlerPanics(t *testing.T) {
+	t.Setenv("XKMS_PKCS11_MODE", "remote")
+	args := initializeArgs{reserved: unsafe.Pointer(&callbackStandIn)}
+	fn := reflect.ValueOf(C_Initialize)
+	argType := fn.Type().In(0)
+	tests := []struct {
+		name string
+		args reflect.Value
+		// next is the answer of a later call, with a handler that works.
+		next module.CK_RV
+	}{
+		{"arguments", reflect.ValueOf(unsafe.Pointer(&args)).Convert(argType), module.CKR_ARGUMENTS_BAD},
+		{"connect", reflect.Zero(argType), module.CKR_FUNCTION_FAILED},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m, err := module.New(module.WithClient(panickingTransport{value: "connect"}), module.WithConfig(module.DefaultConfig()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			module.ResetGlobalModule()
+			module.SetGlobalModule(m)
+			t.Cleanup(module.ResetGlobalModule)
+
+			logged := captureLog(t)
+			working := slog.Default()
+			records := 0
+			slog.SetDefault(slog.New(panickingHandler{&records}))
+			if rv := module.CK_RV(fn.Call([]reflect.Value{tt.args})[0].Uint()); rv != module.CKR_FUNCTION_FAILED {
+				t.Fatalf("C_Initialize = %s, want CKR_FUNCTION_FAILED", rv)
+			}
+			if records == 0 {
+				t.Fatal("the log handler was not called")
+			}
+
+			slog.SetDefault(working)
+			if rv := module.CK_RV(fn.Call([]reflect.Value{tt.args})[0].Uint()); rv != tt.next {
+				t.Fatalf("the next C_Initialize = %s, want %s", rv, tt.next)
+			}
+			requireOneRefusal(t, logged.String(), "")
 		})
 	}
 }
