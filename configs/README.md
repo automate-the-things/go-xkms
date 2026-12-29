@@ -32,7 +32,7 @@ This directory contains configuration files and examples for the xkms daemon (`x
 3. Initialize the deployment. The Security Officer PIN is also the passphrase
    that unseals the server:
    ```bash
-   build/bin/xkmsd init --config /tmp/xkmsd-dev.yaml --so-pin "$SO_PIN" --hostname localhost
+   build/bin/xkmsd init --config /tmp/xkmsd-dev.yaml --so-pin "$SO_PIN"
    ```
 
 4. Start the daemon from the same directory:
@@ -91,7 +91,7 @@ This directory contains configuration files and examples for the xkms daemon (`x
    runs in:
    ```bash
    sudo -u xkms sh -c 'cd /var/lib/xkms && exec xkmsd init \
-     --config /etc/xkms/xkmsd.yaml --so-pin "$1" --hostname localhost' sh "$SO_PIN"
+     --config /etc/xkms/xkmsd.yaml --so-pin "$1"' sh "$SO_PIN"
    ```
 
 6. Install and enable the systemd service:
