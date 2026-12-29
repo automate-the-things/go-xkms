@@ -45,6 +45,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/firstbootca"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -1870,6 +1871,63 @@ func TestServer_Start_MetricsInitialization(t *testing.T) {
 	// Start should initialize metrics and start metrics server
 	err = server.Start()
 	assert.NoError(t, err)
+}
+
+// TestServer_MetricsDisabled serves one request with metrics.enabled off and
+// one with it on: only the second leaves a series in the request counter.
+func TestServer_MetricsDisabled(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		enabled bool
+	}{
+		{"off", false},
+		{"on", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			xkms.Reset()
+			t.Cleanup(xkms.Reset)
+			// Both the switch and the counter belong to the process.
+			metrics.Enable()
+			t.Cleanup(metrics.Enable)
+			metrics.HTTPRequestsTotal.Reset()
+
+			certFile, keyFile, caFile := createTestTLSFiles(t)
+			cfg := createMinimalConfig(t)
+			cfg.TLS.CertFile, cfg.TLS.KeyFile, cfg.TLS.CAFile = certFile, keyFile, caFile
+			cfg.Metrics.Enabled = tt.enabled
+			cfg.Metrics.Path = "/metrics"
+
+			server, err := newServerWithCleanup(t, cfg)
+			require.NoError(t, err)
+			server.SetMetricsListener(newTestMetricsListener(t))
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			require.NoError(t, err)
+			server.SetRESTListener(ln)
+			require.NoError(t, server.Start())
+
+			caPEM, err := os.ReadFile(caFile)
+			require.NoError(t, err)
+			pool := x509.NewCertPool()
+			require.True(t, pool.AppendCertsFromPEM(caPEM))
+			transport := &http.Transport{TLSClientConfig: &tls.Config{
+				RootCAs: pool, ServerName: "localhost", MinVersion: tls.VersionTLS12,
+			}}
+			t.Cleanup(transport.CloseIdleConnections)
+			client := &http.Client{Timeout: 10 * time.Second, Transport: transport}
+			resp, err := client.Get("https://" + ln.Addr().String() + "/health")
+			require.NoError(t, err)
+			require.NoError(t, resp.Body.Close())
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+
+			// Shutdown waits for the request, so what it records is recorded.
+			require.NoError(t, server.Shutdown())
+			want := 0
+			if tt.enabled {
+				want = 1
+			}
+			assert.Equal(t, want, testutil.CollectAndCount(metrics.HTTPRequestsTotal), "request counter series")
+		})
+	}
 }
 
 // Test cipher suite parsing with additional TLS 1.3 suites
