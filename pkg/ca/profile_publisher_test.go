@@ -333,6 +333,96 @@ func (k *statedKeyStore) Signer(ctx context.Context, attrs *types.KeyAttributes)
 	return k.state(signer), nil
 }
 
+// ListKeys lists the wrapped backend's keys, with the owners it records, as
+// keys of the KMS store the signers state.
+func (k *statedKeyStore) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) {
+	keys, err := k.Backend.ListKeys(ctx)
+	for _, key := range keys {
+		key.StoreType = types.StorePKCS11
+	}
+	return keys, err
+}
+
+// unscopedKeyStore is a statedKeyStore that opens a key by its name alone,
+// whatever tenant asks, as a backend without tenant scopes does. Its listing
+// names owner as the tenant of every key; listErr, when set, fails it.
+type unscopedKeyStore struct {
+	*statedKeyStore
+	held    *types.KeyAttributes
+	owner   string
+	listErr error
+}
+
+func (k *unscopedKeyStore) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypto.Signer, error) {
+	held := *k.held
+	held.CN = attrs.CN
+	return k.statedKeyStore.Signer(ctx, &held)
+}
+
+func (k *unscopedKeyStore) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
+	held := *k.held
+	held.CN = attrs.CN
+	return k.statedKeyStore.GetKey(ctx, &held)
+}
+
+func (k *unscopedKeyStore) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) {
+	if k.listErr != nil {
+		return nil, k.listErr
+	}
+	keys, err := k.statedKeyStore.ListKeys(ctx)
+	for _, key := range keys {
+		key.TenantID = k.owner
+	}
+	return keys, err
+}
+
+// TestSignPublisherCSR_KeyOwnerIsTheBackends: the tenant of the bound key is
+// the one the backend's listing records. A backend that opens the same key
+// for every tenant gets a certificate only for the owner it records, and one
+// that records none gets none for a tenant.
+func TestSignPublisherCSR_KeyOwnerIsTheBackends(t *testing.T) {
+	const otherTenant = "tenant-other"
+	c := setupTestCA(t)
+	software := c.keyStore
+	attrs, key := tenantSoftwareKey(t, c, "publisher-owner")
+	csr := codeSigningCSR(t, key, &x509.CertificateRequest{Subject: publisherSubject, DNSNames: []string{publisherName}})
+	errList := errors.New("listing is down")
+
+	tests := []struct {
+		name    string
+		owner   string
+		listErr error
+		tenant  string
+		want    error
+	}{
+		{name: "the owner", owner: testTenant, tenant: testTenant},
+		{name: "another tenant", owner: testTenant, tenant: otherTenant, want: ErrBoundKeyNotFound},
+		{name: "the system tenant for a tenant's key", owner: testTenant, tenant: "system", want: ErrBoundKeyNotFound},
+		{name: "a tenant for a key without a tenant", tenant: testTenant, want: ErrBoundKeyNotFound},
+		{name: "the system tenant for a key without a tenant", tenant: "system"},
+		{name: "a listing that fails", listErr: errList, tenant: testTenant, want: errList},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c.keyStore = &unscopedKeyStore{
+				statedKeyStore: &statedKeyStore{Backend: software, state: statedIn(types.StorePKCS11)},
+				held:           attrs, owner: tt.owner, listErr: tt.listErr,
+			}
+			// The caller claims the key for the tenant it asks for.
+			claimed := *attrs
+			claimed.TenantID = tt.tenant
+			cert, err := c.SignPublisherCSR(context.Background(), csr, &SignOptions{TenantID: tt.tenant, BoundKey: &claimed})
+			if tt.want != nil {
+				require.ErrorIs(t, err, tt.want)
+				assert.Nil(t, cert)
+				return
+			}
+			require.NoError(t, err)
+			requireTenant(t, cert, tt.tenant)
+		})
+	}
+}
+
 // statedSigner is a signer with a backend's statement.
 type statedSigner struct {
 	crypto.Signer
