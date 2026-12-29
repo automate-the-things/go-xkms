@@ -49,7 +49,8 @@ func (s *phoneSigner) errDigestRefused() error {
 // requested hash (opts) is not the hash the phone applies for the key's
 // algorithm, or an RSA request whose padding or PSS salt length differs from
 // the key's, or PSS options for a key that is no PS* key, rather than letting
-// the phone sign it as its own algorithm. An algorithm that signs the message itself (EdDSA) takes no hash.
+// the phone sign it as its own algorithm. An algorithm that signs the message
+// itself (EdDSA) takes no hash.
 func (s *phoneSigner) checkOpts(opts crypto.SignerOpts) error {
 	var got crypto.Hash
 	if opts != nil {
@@ -192,7 +193,9 @@ func (s *phoneSigner) SignMessage(_ io.Reader, msg []byte, opts crypto.SignerOpt
 	// signature the phone made with another algorithm (or did not name) is
 	// refused rather than returned under the wrong label.
 	if result.Algorithm != s.algorithm {
-		return nil, &errs.Detail{Err: backend.ErrInvalidAlgorithm, Detail: fmt.Sprintf("phone signed with algorithm %q, requested %s", result.Algorithm, s.algorithm)}
+		// RejectSignature marks it as a bad reply of the phone, not as an
+		// option of the caller.
+		return nil, backend.RejectSignature(&errs.Detail{Err: backend.ErrInvalidAlgorithm, Detail: fmt.Sprintf("phone signed with algorithm %q, requested %s", result.Algorithm, s.algorithm)})
 	}
 
 	return result.Signature, nil
