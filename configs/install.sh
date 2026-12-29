@@ -32,7 +32,7 @@ find_binary() {
 	for f in "$here/$name"-*-linux-"$arch" "$here/$name"-*-linux-"$arch"-fips; do
 		[ ! -f "$f" ] || found+=("$f")
 	done
-	if [ ${#found[@]} -eq 0 ] && [ -f "$here/../bin/$name" ]; then
+	if [ ${#found[@]} -eq 0 ] && [ "${here##*/}" = configs ] && [ -f "$here/../go.mod" ] && [ -f "$here/../bin/$name" ]; then
 		found=("$here/../bin/$name")
 	fi
 	[ ${#found[@]} -gt 0 ] || die "no $name-<version>-linux-$arch in $here"
