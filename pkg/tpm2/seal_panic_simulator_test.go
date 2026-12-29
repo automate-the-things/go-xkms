@@ -23,24 +23,42 @@ const sealPanicTimeout = 2 * time.Minute
 const sealPanicSecret = "secret that outlives a panic"
 
 // panicTransport panics in place of sending the command at position panicAt,
-// counted from zero over the commands other than TPM2_FlushContext. A negative
-// panicAt never panics.
+// counted from zero. It counts every command but TPM2_FlushContext, and of
+// those the flush of a session that follows a TPM2_Load: the loaded object has
+// no other owner yet. A negative panicAt never panics.
 type panicTransport struct {
 	transport.TPM
 	panicAt int
 	sent    int
+	// loadFlushes counts the session flushes that followed a load.
+	loadFlushes int
+	afterLoad   bool
 }
 
 // Send implements transport.TPM.
 func (p *panicTransport) Send(input []byte) ([]byte, error) {
-	if tpm2.TPMCC(binary.BigEndian.Uint32(input[tpmCCOffset:tpmCCOffset+4])) != tpm2.TPMCCFlushContext {
-		if p.sent == p.panicAt {
-			p.sent++
+	counted := true
+	if cc := commandCode(input); cc == tpm2.TPMCCFlushContext {
+		counted = p.afterLoad && isSessionHandle(tpm2.TPMHandle(binary.BigEndian.Uint32(input[tpmHandleOffset:tpmHandleOffset+4])))
+		if counted {
+			p.loadFlushes++
+		}
+	} else {
+		p.afterLoad = cc == tpm2.TPMCCLoad
+	}
+	if counted {
+		p.sent++
+		if p.sent-1 == p.panicAt {
 			panic("panic beneath a TPM command")
 		}
-		p.sent++
 	}
 	return p.TPM.Send(input)
+}
+
+// isSessionHandle reports whether handle names an HMAC or a policy session.
+func isSessionHandle(handle tpm2.TPMHandle) bool {
+	kind := tpm2.TPMHT(handle >> 24)
+	return kind == tpm2.TPMHTHMACSession || kind == tpm2.TPMHTPolicySession
 }
 
 // runWithin runs op and fails the test when it does not return in time.
@@ -58,9 +76,9 @@ func runWithin(t *testing.T, limit time.Duration, op func() error) error {
 }
 
 // TestSealOperations_PanicLeavesTPMUsable panics at each command of a seal or
-// unseal in turn. The panic must reach the caller, no session or object the
-// operation opened may stay loaded, and the same operation must then succeed on
-// the same TPM2.
+// unseal in turn, and at the session flush after a load. The panic must reach
+// the caller, no session or object the operation opened may stay loaded, and
+// the same operation must then succeed on the same TPM2.
 func TestSealOperations_PanicLeavesTPMUsable(t *testing.T) {
 	// unsealed adapts an unseal to an operation that checks its secret.
 	unsealed := func(unseal func() ([]byte, error)) func() error {
@@ -97,6 +115,9 @@ func TestSealOperations_PanicLeavesTPMUsable(t *testing.T) {
 	tests := []struct {
 		name  string
 		setup func(t *testing.T) (*TPM2, func() error)
+		// loadSession is set when the storage parent has an auth value, so
+		// the load has a session of its own to flush.
+		loadSession bool
 	}{
 		{name: "unseal blobs with a password", setup: unsealBlobs(false, "object-password")},
 		{name: "unseal blobs under the platform policy", setup: unsealBlobs(true, "")},
@@ -127,6 +148,22 @@ func TestSealOperations_PanicLeavesTPMUsable(t *testing.T) {
 					return f.h.TPM.UnsealKey(attrs, f.h.Backend)
 				})
 			},
+			loadSession: true,
+		},
+		{
+			name: "unseal blobs under a parent with an auth value",
+			setup: func(t *testing.T) (*TPM2, func() error) {
+				f := newPolicyFixture(t)
+				attrs := sealedKeyAttrsUnder(f.srk, "panic-parent-auth", mustPassword(t, []byte("object-password")))
+				ctx := context.Background()
+				sealed, err := f.h.TPM.Seal(ctx, []byte(sealPanicSecret), &types.SealOptions{KeyAttributes: attrs})
+				require.NoError(t, err)
+				require.NotEmpty(t, sealed.TPMPublic, "the unseal must take the blob path")
+				return f.h.TPM, unsealed(func() ([]byte, error) {
+					return f.h.TPM.Unseal(ctx, sealed, &types.UnsealOptions{KeyAttributes: attrs})
+				})
+			},
+			loadSession: true,
 		},
 		{
 			name: "seal under the platform policy",
@@ -151,6 +188,7 @@ func TestSealOperations_PanicLeavesTPMUsable(t *testing.T) {
 			tpm.transport = counter
 			require.NoError(t, op())
 			require.Positive(t, counter.sent)
+			require.Equal(t, tt.loadSession, counter.loadFlushes > 0, "a session flushed after a load")
 			baseline := loadedHandles(t, sim)
 
 			for i := range counter.sent {

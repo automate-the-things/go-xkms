@@ -258,9 +258,10 @@ func (p *pinSource) UnsealKey(*types.KeyAttributes, store.KeyBackend) ([]byte, e
 }
 
 // TestLockForKey_PanicWhileTheParentLoads panics at each command that loads a
-// storage parent which is not in the TPM. The lock must be free again, no
-// session or object may stay loaded, the bytes of every TPM-backed password
-// must be wiped, and the next operation must complete.
+// storage parent which is not in the TPM, and at the session flush after the
+// load. The lock must be free again, no session or object may stay loaded, the
+// bytes of every TPM-backed password must be wiped, and the next operation must
+// complete.
 func TestLockForKey_PanicWhileTheParentLoads(t *testing.T) {
 	f := newPolicyFixture(t)
 	tpm := f.h.TPM
@@ -305,6 +306,7 @@ func TestLockForKey_PanicWhileTheParentLoads(t *testing.T) {
 	require.NoError(t, err)
 	require.Greater(t, lockedBytesInUse(t), locked, "the operation must hold resolved passwords")
 	end()
+	require.Positive(t, counter.loadFlushes, "the parent's session must be flushed after the load")
 	require.Greater(t, counter.sent, 1, "loading the parent must start a session and load the key")
 	require.Equal(t, locked, lockedBytesInUse(t))
 
