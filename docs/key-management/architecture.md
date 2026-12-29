@@ -1,6 +1,6 @@
 # Key Management — Architecture
 
-> **Status: NORMATIVE** · Feature: `key-management` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `key-management` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## The problem
 
@@ -24,7 +24,8 @@ the store that holds the key.
 through a `register_*.go` file — `register_tpm2.go`, `register_pkcs11.go`,
 `register_awskms.go`, `register_gcpkms.go`, `register_azurekv.go`,
 `register_vault.go`, `register_software.go`, `register_pkcs8.go`,
-`register_symmetric.go`, `register_quantum.go`, `register_frost.go`. A caller
+`register_symmetric.go`, `register_quantum.go`, `register_frost.go`,
+`register_cloud.go`. A caller
 names a backend (or takes the default) and the composite dispatches.
 
 Rejected alternatives:
@@ -46,7 +47,7 @@ Rejected alternatives:
 | Piece | Package | Owner |
 |---|---|---|
 | Composite keystore, dispatch, key-ID scheme | `pkg/xkms` | go-xkms |
-| Backend implementations | `pkg/backend/{awskms,gcpkms,azurekv,vault}`, `pkg/pkcs11`, `pkg/tpm2`, `pkg/quantum`, `pkg/keyprovider/*` | go-xkms |
+| Backend implementations | `pkg/backend/{software,awskms,gcpkms,azurekv,vault,pkcs11,tpm2,phone,imxedgelock}`, `pkg/pkcs11`, `pkg/tpm2`, `pkg/quantum`, `pkg/keyprovider/*` | go-xkms |
 | Wire surface | `pkg/api/{rest,grpc,mcp,unix}`, `pkg/api/transport/*` | go-xkms |
 | Client contract | `sdk/go` (`transport.KeyService`, `transport.CryptoService`) | go-xkms |
 | Persistence of key blobs and metadata | go-qrdb, reached through `go-qrdb/sdk/go` | **go-qrdb** |
@@ -84,8 +85,8 @@ for the software backend it is held under the barrier
 ## Trust boundaries
 
 - **Key material.** Export is refused unless the key was created `exportable`;
-  `sensitive` keys are refused export unconditionally. `ExportKeyMaterial`
-  returns raw bytes and is gated on `keys:export`.
+  `ExportKeyMaterial` returns raw bytes, is gated on `keys:export` and is always
+  refused for a `sensitive` key.
 - **Wrapping.** `WrapKey`/`UnwrapKey` take caller-supplied material;
   `WrapKeyByID`/`UnwrapKeyByID` never expose plaintext — the KEK and the
   target both stay server-side. Prefer the by-ID pair.
@@ -106,5 +107,6 @@ for the software backend it is held under the barrier
 - **It does not own the barrier, the seal registry, Shamir custody, the
   ceremony, or the identity/RBAC model.** Those are go-qrdb's; go-xkms
   implements their seams.
-- **Key versioning is not implemented.** The RPCs are declared and unserved —
-  see `api.md`.
+- **It does not rename a key on rotation.** Rotation adds a numbered version
+  under the same key ID; the version RPCs are served on every transport — see
+  `api.md`, "Key versioning".

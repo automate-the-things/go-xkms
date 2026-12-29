@@ -49,13 +49,14 @@ import (
 	"sync/atomic"
 	"time"
 
+	adminv1 "github.com/jeremyhahn/go-xkms/api/proto/admin/v1"
 	"github.com/jeremyhahn/go-xkms/sdk/go/acme/errors"
 	"github.com/jeremyhahn/go-xkms/sdk/go/acme/transport"
+	"github.com/jeremyhahn/go-xkms/sdk/go/acme/transport/internal/adminfields"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/credentials"
-	"google.golang.org/grpc/encoding"
 	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
@@ -65,6 +66,11 @@ import (
 
 // jsonCodec implements grpc encoding.Codec using JSON serialization.
 // It uses protojson for proto.Message types and standard json for plain Go structs.
+//
+// The client forces it on every call (grpc.ForceCodec in buildDialOptions)
+// and never registers it: the codec registry is process-wide, and xkmsd,
+// which links this package through the SDK, registers its own "json" codec
+// for its gRPC server (pkg/acme/api/server).
 type jsonCodec struct{}
 
 func (jsonCodec) Marshal(v interface{}) ([]byte, error) {
@@ -83,10 +89,6 @@ func (jsonCodec) Unmarshal(data []byte, v interface{}) error {
 
 func (jsonCodec) Name() string {
 	return "json"
-}
-
-func init() {
-	encoding.RegisterCodec(jsonCodec{})
 }
 
 // Service names for routing.
@@ -448,21 +450,35 @@ func (t *Transport) releaseConnection(conn *grpc.ClientConn) {
 
 // handleAdminRequest handles Admin API requests via gRPC.
 func (t *Transport) handleAdminRequest(ctx context.Context, tr *Transport, service, method string, req interface{}) (interface{}, error) {
+	// Build the full method path for gRPC invocation using service context.
+	fullMethod := buildFullMethod(service, method)
+	// Only a call that targets AdminService has its fields renamed (rpc is
+	// empty otherwise): an explicit path to another service is sent as is.
+	// Only the SDK operations known to be served by REST alone are refused
+	// before dialing; an RPC the caller names explicitly, or one this SDK's
+	// descriptors lack, is the server's to answer.
+	rpc := adminServiceRPC(fullMethod)
+	if !strings.Contains(method, "/") && restOnlyAdminRPCs[rpc] {
+		return nil, errors.NewUnimplemented("grpc.Transport",
+			"AdminService has no "+rpc+" method; use the REST transport for this operation")
+	}
+
 	conn, err := tr.getConnection(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	if tr.pool != nil {
-		defer tr.releaseConnection(conn)
-	}
-
-	// Build the full method path for gRPC invocation using service context.
-	fullMethod := buildFullMethod(service, method)
+	// releaseConnection reads the pool under the lock and does nothing once
+	// Close has cleared it, so the release is deferred unconditionally.
+	defer tr.releaseConnection(conn)
 
 	// Ensure request is not nil (gRPC requires a non-nil message).
 	if req == nil {
 		req = struct{}{}
+	}
+	req, err = adminfields.Request(rpc, req)
+	if err != nil {
+		return nil, errors.Wrap(err, errors.CodeInvalidInput, "grpc.Transport", "failed to encode request")
 	}
 
 	// Create response placeholder.
@@ -483,172 +499,66 @@ func (t *Transport) handleAdminRequest(ctx context.Context, tr *Transport, servi
 		return nil, errors.Wrap(err, errors.CodeInternal, "grpc.Transport",
 			"failed to parse gRPC response")
 	}
+	adminfields.RenameResponse(rpc, data)
 	return data, nil
+}
+
+// adminRPCs is the set of methods AdminService defines. Some admin operations
+// map to RPC names it lacks (the tenant CA operations are served by the REST
+// API alone); restOnlyAdminRPCs lists those.
+var adminRPCs = func() map[string]bool {
+	served := make(map[string]bool, len(adminv1.AdminService_ServiceDesc.Methods))
+	for _, m := range adminv1.AdminService_ServiceDesc.Methods {
+		served[m.MethodName] = true
+	}
+	return served
+}()
+
+// restOnlyAdminOps are the SDK admin operations xkmsd serves over its REST
+// API alone: the tenant CA operations. The tenant status update is served
+// by AdminService as UpdateTenantStatus and is sent over gRPC.
+var restOnlyAdminOps = []struct{ service, method string }{
+	{"admin.tenant.ca", "createRootCA"},
+	{"admin.tenant.ca", "getRootCA"},
+	{"admin.tenant.ca", "createIntermediateCA"},
+	{"admin.tenant.ca", "listIntermediateCAs"},
+	{"admin.tenant.ca", "getIntermediateCA"},
+	{"admin.tenant.ca", "caStatus"},
+	{"admin.tenant.ca", "updateIntermediateCAStatus"},
+}
+
+// restOnlyAdminRPCs is the set of RPC names restOnlyAdminOps resolve to that
+// AdminService does not define; a call to one of them, made through the SDK
+// operation's name, is refused before dialing.
+var restOnlyAdminRPCs = func() map[string]bool {
+	set := make(map[string]bool, len(restOnlyAdminOps))
+	for _, op := range restOnlyAdminOps {
+		if rpc := transport.AdminRPC(op.service, op.method); !adminRPCServed(rpc) {
+			set[rpc] = true
+		}
+	}
+	return set
+}()
+
+// adminRPCServed reports whether AdminService defines the RPC.
+func adminRPCServed(rpc string) bool {
+	return adminRPCs[rpc]
+}
+
+// adminServiceRPC returns the method name of a full method path that targets
+// AdminService, and "" for a path to any other service.
+func adminServiceRPC(fullMethod string) string {
+	rpc, ok := strings.CutPrefix(fullMethod, "/"+transport.AdminServiceName+"/")
+	if !ok || strings.Contains(rpc, "/") {
+		return ""
+	}
+	return rpc
 }
 
 // handleACMEUnsupported returns an error for ACME operations.
 func (t *Transport) handleACMEUnsupported(ctx context.Context, tr *Transport, service, method string, req interface{}) (interface{}, error) {
 	return nil, errors.NewUnimplemented("grpc.Transport.Request",
 		"ACME operations are not supported via gRPC; use REST transport for RFC 8555 ACME protocol")
-}
-
-// grpcServiceMethodMap provides service-aware method mapping for O(1) lookup.
-// The outer key is the service name (or dotted service name), and the inner key
-// is the SDK method name, mapping to the gRPC proto method name.
-var grpcServiceMethodMap = map[string]map[string]string{
-	// Tenant operations
-	"admin.tenant": {
-		"create":       "CreateTenant",
-		"get":          "GetTenant",
-		"update":       "UpdateTenant",
-		"delete":       "DeleteTenant",
-		"list":         "ListTenants",
-		"updateStatus": "UpdateTenantStatus",
-	},
-	ServiceTenant: {
-		"create":       "CreateTenant",
-		"get":          "GetTenant",
-		"update":       "UpdateTenant",
-		"delete":       "DeleteTenant",
-		"list":         "ListTenants",
-		"updateStatus": "UpdateTenantStatus",
-	},
-
-	// EAB operations
-	"admin.eab": {
-		"create": "CreateEAB",
-		"get":    "GetEAB",
-		"delete": "DeleteEAB",
-		"list":   "ListEABs",
-	},
-	ServiceEAB: {
-		"create": "CreateEAB",
-		"get":    "GetEAB",
-		"delete": "DeleteEAB",
-		"list":   "ListEABs",
-	},
-
-	// Certificate operations
-	"admin.certificate": {
-		"list":              "ListCertificates",
-		"get":               "GetCertificate",
-		"revoke":            "RevokeCertificate",
-		"listCertificates":  "ListCertificates",
-		"getCertificate":    "GetCertificate",
-		"revokeCertificate": "RevokeCertificate",
-	},
-	ServiceCertificate: {
-		"list":              "ListCertificates",
-		"get":               "GetCertificate",
-		"revoke":            "RevokeCertificate",
-		"listCertificates":  "ListCertificates",
-		"getCertificate":    "GetCertificate",
-		"revokeCertificate": "RevokeCertificate",
-	},
-
-	// Account operations
-	"admin.account": {
-		"list":           "ListAccounts",
-		"get":            "GetAccount",
-		"disable":        "DisableAccount",
-		"listAccounts":   "ListAccounts",
-		"getAccount":     "GetAccount",
-		"disableAccount": "DisableAccount",
-	},
-
-	// Role operations (RBAC)
-	"admin.role": {
-		"create":     "CreateTenantRole",
-		"get":        "GetTenantRole",
-		"update":     "UpdateTenantRole",
-		"delete":     "DeleteTenantRole",
-		"list":       "ListTenantRoles",
-		"createRole": "CreateTenantRole",
-		"getRole":    "GetTenantRole",
-		"updateRole": "UpdateTenantRole",
-		"deleteRole": "DeleteTenantRole",
-		"listRoles":  "ListTenantRoles",
-	},
-
-	// User operations (RBAC)
-	"admin.user": {
-		"create":     "CreateTenantUser",
-		"get":        "GetTenantUser",
-		"update":     "UpdateTenantUser",
-		"delete":     "DeleteTenantUser",
-		"list":       "ListTenantUsers",
-		"createUser": "CreateTenantUser",
-		"getUser":    "GetTenantUser",
-		"updateUser": "UpdateTenantUser",
-		"deleteUser": "DeleteTenantUser",
-		"listUsers":  "ListTenantUsers",
-	},
-
-	// Order operations
-	"admin.order": {
-		"list":       "ListOrders",
-		"get":        "GetOrder",
-		"listOrders": "ListOrders",
-		"getOrder":   "GetOrder",
-	},
-
-	// Tenant CA operations
-	"admin.tenant.ca": {
-		"createRootCA":               "CreateTenantRootCA",
-		"getRootCA":                  "GetTenantRootCA",
-		"createIntermediateCA":       "CreateTenantIntermediateCA",
-		"listIntermediateCAs":        "ListTenantIntermediateCAs",
-		"caStatus":                   "GetTenantCAStatus",
-		"status":                     "GetTenantCAStatus",
-		"updateIntermediateCAStatus": "UpdateTenantIntermediateCAStatus",
-	},
-
-	// Status operations
-	"admin.status": {
-		"status": "GetStatus",
-		"stats":  "GetStats",
-	},
-	ServiceStatus: {
-		"status": "GetStatus",
-		"stats":  "GetStats",
-	},
-}
-
-// grpcFallbackMethodMap maps SDK method names to proto service method names
-// for methods that are already fully qualified (e.g., "listCertificates")
-// and do not need service context for disambiguation.
-var grpcFallbackMethodMap = map[string]string{
-	"status":                     "GetStatus",
-	"stats":                      "GetStats",
-	"listCertificates":           "ListCertificates",
-	"getCertificate":             "GetCertificate",
-	"revokeCertificate":          "RevokeCertificate",
-	"listAccounts":               "ListAccounts",
-	"getAccount":                 "GetAccount",
-	"disableAccount":             "DisableAccount",
-	"createEAB":                  "CreateEAB",
-	"getEAB":                     "GetEAB",
-	"deleteEAB":                  "DeleteEAB",
-	"listEABs":                   "ListEABs",
-	"createRole":                 "CreateTenantRole",
-	"getRole":                    "GetTenantRole",
-	"updateRole":                 "UpdateTenantRole",
-	"deleteRole":                 "DeleteTenantRole",
-	"listRoles":                  "ListTenantRoles",
-	"createUser":                 "CreateTenantUser",
-	"getUser":                    "GetTenantUser",
-	"updateUser":                 "UpdateTenantUser",
-	"deleteUser":                 "DeleteTenantUser",
-	"listUsers":                  "ListTenantUsers",
-	"listOrders":                 "ListOrders",
-	"getOrder":                   "GetOrder",
-	"updateStatus":               "UpdateTenantStatus",
-	"createRootCA":               "CreateTenantRootCA",
-	"getRootCA":                  "GetTenantRootCA",
-	"createIntermediateCA":       "CreateTenantIntermediateCA",
-	"listIntermediateCAs":        "ListTenantIntermediateCAs",
-	"caStatus":                   "GetTenantCAStatus",
-	"updateIntermediateCAStatus": "UpdateTenantIntermediateCAStatus",
 }
 
 // buildFullMethod constructs the full gRPC method path from a service and SDK method name.
@@ -665,20 +575,9 @@ func buildFullMethod(service, method string) string {
 		return method
 	}
 
-	// Try service-specific method map first for proper disambiguation.
-	if serviceMap, ok := grpcServiceMethodMap[service]; ok {
-		if protoMethod, ok := serviceMap[method]; ok {
-			return "/trustedca.admin.v1.AdminService/" + protoMethod
-		}
-	}
-
-	// Fall back to the unambiguous method map for fully qualified method names.
-	if protoMethod, ok := grpcFallbackMethodMap[method]; ok {
-		return "/trustedca.admin.v1.AdminService/" + protoMethod
-	}
-
-	// If no mapping found, use the method name as-is (may be a proto method name already).
-	return "/trustedca.admin.v1.AdminService/" + method
+	// The SDK admin client's service and method resolve to an AdminService
+	// RPC through the table every admin transport shares.
+	return "/" + transport.AdminServiceName + "/" + transport.AdminRPC(service, method)
 }
 
 // translateGRPCError converts gRPC errors to SDK errors.

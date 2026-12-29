@@ -1,6 +1,6 @@
 # Cluster CA Key Custody Architecture
 
-> **Status: REFERENCE** · Last verified: 2026-10-12
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Design companion to the clustering feature folder; [architecture.md](architecture.md) is normative.
 
 How the cluster's certificate-authority signing key is protected and made
@@ -62,7 +62,7 @@ composition root supplies: the node-local data dir, the CA hierarchy config, the
 `KeyProtection` mode, the replicated (qrdb-routed) key and cert storage, the
 shared HSM backend, the TPM sealer and credential activator, and a
 `Bootstrapping` flag. Selection is a one-line config choice,
-`cluster.raft_enrollment.ca_key_strategy` (`pkg/config/config.go:934`); empty
+`cluster.raft_enrollment.ca_key_strategy` (`pkg/config/config.go:986`); empty
 selects `barrier`, and an unknown name fails with `ErrUnknownKeyStrategy`
 (`keystrategy.go:142-153`).
 
@@ -86,6 +86,13 @@ every node decrypt it) and the qrdb barrier additionally encrypts each node's
 local copy at rest — defense in depth. This is the natural realization of "a
 node-local key encrypts a cluster-wide replicated key," using qrdb's own barrier
 rather than a parallel scheme.
+
+The shared passphrase is an operator secret present on every node, and the
+per-node barrier is local storage encryption, not a secret the cluster shares.
+On a confidential node the operator supplies no secret: use `hsm` custody, or
+obtain the passphrase through key release on the node's evidence (SPEC rows
+`attested-key-release` and `attested-cluster-join`). `barrier` custody with an
+operator-supplied passphrase is not for a deployment that excludes the operator.
 
 ### `hsm` (shared PKCS#11 — FIPS)
 
@@ -174,7 +181,7 @@ Each product supplies the same three things and gets identical behavior:
 2. **Delivery mount** — build `SecretDeliveryService` from
    `EnrollmentSecretStrategyOf(strategy).SecretProvider()` + the CA pool, and
    mount its handler on the node's server (xkmsd mounts it on the ACME mux at
-   `SecretDeliveryPath`, `cmd/xkmsd/acme.go:394-397`).
+   `SecretDeliveryPath`, `cmd/xkmsd/acme.go:857-869`).
 3. **Joiner fetch** — after enrollment, read the TPM EK/AK material, fetch, and
    `ConsumeEnrollmentSecret` before the runtime CA is built.
 

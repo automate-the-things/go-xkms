@@ -36,6 +36,10 @@ type ListTenantsResponse = qrdbtransport.ListTenantsResponse
 // volume / raft).
 type TenantIsolationType = qrdbtransport.TenantIsolationType
 
+// TenantStatus is go-qrdb's operational tenant status (active, suspended,
+// disabled), carried on TenantInfo.Status.
+type TenantStatus = qrdbtransport.TenantStatus
+
 // TenantQuotas describes a tenant's resource quotas.
 type TenantQuotas = qrdbtransport.TenantQuotas
 

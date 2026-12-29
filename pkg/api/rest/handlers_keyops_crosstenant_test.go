@@ -23,6 +23,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -72,6 +73,7 @@ func crossTenantHandlerContext(t *testing.T, holders ...string) (*HandlerContext
 		backends[name] = ks
 	}
 	require.NoError(t, xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       backends,
 		DefaultBackend: crossTenantSource,
 	}))
@@ -137,6 +139,11 @@ func crossTenantRoutes() []crossTenantRoute {
 		}
 	}
 	return []crossTenantRoute{
+		{
+			name: "sign", method: http.MethodPost, pattern: "/api/v1/keys/{id}/sign",
+			handler: func(h *HandlerContext) http.HandlerFunc { return h.SignHandler },
+			request: byID(http.MethodPost, "/sign", &SignRequest{Backend: crossTenantSource, Data: []byte("d")}),
+		},
 		{
 			name: "delete", method: http.MethodDelete, pattern: "/api/v1/keys/{id}",
 			handler: func(h *HandlerContext) http.HandlerFunc { return h.DeleteKeyHandler },
@@ -258,6 +265,7 @@ func TestKeyLifecycleHandlers_OwnKeyStillReachable(t *testing.T) {
 	for _, route := range crossTenantRoutes() {
 		t.Run(route.name, func(t *testing.T) {
 			h, _ := crossTenantHandlerContext(t)
+			withKeyPolicyStore(t)
 			router := createRouterWithHandler(route.method, route.pattern, route.handler(h))
 
 			w := httptest.NewRecorder()
@@ -300,4 +308,38 @@ func publicKeyDER(t *testing.T, key crypto.PrivateKey) []byte {
 	der, err := x509.MarshalPKIXPublicKey(signer.Public())
 	require.NoError(t, err)
 	return der
+}
+
+// TestGenerateKeyHandler_StaysInTheCallersTenant is the generate path of the
+// kms-caller-identity row (#2415) over REST: tenant A generating under tenant
+// B's key ID creates tenant A's own key in tenant A's scope, taken from the
+// authenticated identity (the body names no tenant), and tenant B's key is
+// neither replaced nor reached.
+func TestGenerateKeyHandler_StaysInTheCallersTenant(t *testing.T) {
+	h, svc := crossTenantHandlerContext(t)
+	withKeyPolicyStore(t)
+	scopedB, err := svc.LookupTenantBackend(crossTenantSource, crossTenantB)
+	require.NoError(t, err)
+	attrs := tenantKeys(t, svc, crossTenantSource, crossTenantB)[0]
+	before, err := scopedB.GetKey(context.Background(), attrs)
+	require.NoError(t, err)
+
+	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys", h.GenerateKeyHandler)
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, tenantIdentityRequest(t, http.MethodPost, "/api/v1/keys", &GenerateKeyRequest{
+		KeyID: crossTenantBKey, Backend: crossTenantSource, KeyType: "ecdsa", Algorithm: "ecdsa", Curve: "P256",
+	}, crossTenantA))
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+
+	own := make([]string, 0, 2)
+	for _, k := range tenantKeys(t, svc, crossTenantSource, crossTenantA) {
+		own = append(own, k.CN)
+	}
+	assert.ElementsMatch(t, []string{crossTenantAKey, crossTenantBKey}, own,
+		"the generated key must land in tenant A's scope")
+	requireTenantBKeyIntact(t, svc)
+	after, err := scopedB.GetKey(context.Background(), attrs)
+	require.NoError(t, err)
+	assert.Equal(t, publicKeyDER(t, before), publicKeyDER(t, after),
+		"tenant A's generate replaced tenant B's key")
 }

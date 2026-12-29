@@ -35,7 +35,8 @@ func newSigningKeyGRPC(t *testing.T, authorizer *auth.Authorizer) (*Service, con
 	t.Helper()
 	store, err := appraisal.NewStore(appraisal.StoreConfig{DAOs: testutil.NewMemoryDAOFactory()})
 	require.NoError(t, err)
-	appraiser, err := appraisal.NewAppraiser(store)
+	// PCR 16 is the launch register the launch-log tests measure into.
+	appraiser, err := appraisal.NewAppraiser(store, appraisal.WithLaunchRegisters(16))
 	require.NoError(t, err)
 	svc := &xkms.XKMSService{}
 	svc.SetAttestationAppraiser(appraiser)

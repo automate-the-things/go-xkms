@@ -35,6 +35,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/jeremyhahn/go-xkms/internal/kmsprovenance"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
@@ -405,7 +406,10 @@ func (b *Backend) Save(attrs *types.KeyAttributes, data []byte, extension types.
 }
 
 // Delete removes all data associated with a key identified by its attributes.
-// For Azure Key Vault, this deletes the key and removes metadata.
+// For Azure Key Vault, this deletes the key, then removes its metadata. A key
+// Key Vault no longer has (a 404) counts as deleted, so Delete is
+// idempotent. Any other Key Vault failure is returned and the metadata kept:
+// the key stays discoverable through ListKeys until it is really gone.
 func (b *Backend) Delete(attrs *types.KeyAttributes) error {
 	if attrs == nil {
 		return &errs.Message{Msg: "attributes cannot be nil"}
@@ -416,19 +420,17 @@ func (b *Backend) Delete(attrs *types.KeyAttributes) error {
 		return err
 	}
 
-	// Remove metadata. A missing entry is not an error here (Delete is
-	// idempotent): storage.DeleteKey's ErrNotFound is swallowed exactly
-	// like the Key Vault client's DeleteKey error below.
-	if err := storage.DeleteKey(ctx, b.config.KeyStorage, attrs.CN); err != nil && !errors.Is(err, storage.ErrNotFound) {
-		return &errs.Wrapped{Msg: "failed to remove key metadata", Err: err}
+	if _, err := b.client.DeleteKey(ctx, attrs.CN, nil); err != nil {
+		var respErr *azcore.ResponseError
+		if !errors.As(err, &respErr) || respErr.StatusCode != http.StatusNotFound {
+			return &errs.Wrapped{Msg: "failed to delete key", Err: err}
+		}
 	}
 
-	// Delete key from Azure Key Vault
-	_, err := b.client.DeleteKey(ctx, attrs.CN, nil)
-	if err != nil {
-		// If key doesn't exist, that's okay (idempotent operation)
-		// We still removed the metadata above
-		return nil
+	// The key is gone: remove its metadata. A missing entry is not an
+	// error here (Delete is idempotent).
+	if err := storage.DeleteKey(ctx, b.config.KeyStorage, attrs.CN); err != nil && !errors.Is(err, storage.ErrNotFound) {
+		return &errs.Wrapped{Msg: "failed to remove key metadata", Err: err}
 	}
 
 	return nil
@@ -623,7 +625,7 @@ func (b *Backend) Verify(attrs *types.KeyAttributes, digest, signature []byte) e
 	}
 
 	if resp.Value == nil || !*resp.Value {
-		return ErrSignatureFailed
+		return backend.RejectSignature(ErrSignatureFailed)
 	}
 
 	return nil
@@ -701,6 +703,12 @@ func (b *Backend) getKeyParameters(attrs *types.KeyAttributes) (azkeys.CreateKey
 
 // getSigningAlgorithm returns the appropriate Azure Key Vault signing algorithm for the key attributes.
 func (b *Backend) getSigningAlgorithm(attrs *types.KeyAttributes, opts crypto.SignerOpts) (azkeys.SignatureAlgorithm, error) {
+	// The digest's hash is the one opts names (the crypto.Signer contract);
+	// the key's recorded Hash is the fallback, and a listed key carries none.
+	hash := attrs.Hash
+	if opts != nil && opts.HashFunc() != 0 {
+		hash = opts.HashFunc()
+	}
 	switch attrs.KeyAlgorithm {
 	case x509.RSA:
 		// Check if PSS options were provided
@@ -717,22 +725,9 @@ func (b *Backend) getSigningAlgorithm(attrs *types.KeyAttributes, opts crypto.Si
 				return azkeys.SignatureAlgorithmPS256, nil // Default to PS256
 			}
 		}
-		// The caller's opts name the hash the digest was made with
-		// (crypto.Signer contract). The signer refuses a hash Key Vault
-		// has no algorithm for (checkSignerHash) before it gets here.
-		if opts != nil {
-			switch opts.HashFunc() {
-			case crypto.SHA256:
-				return azkeys.SignatureAlgorithmRS256, nil
-			case crypto.SHA384:
-				return azkeys.SignatureAlgorithmRS384, nil
-			case crypto.SHA512:
-				return azkeys.SignatureAlgorithmRS512, nil
-			}
-		}
-		// Use PKCS#1 v1.5 signature algorithm based on hash (from attrs or default to SHA256)
-		if attrs.Hash != 0 {
-			switch attrs.Hash {
+		// Use PKCS#1 v1.5 signature algorithm based on hash (from opts, then attrs, or default to SHA256)
+		if hash != 0 {
+			switch hash {
 			case crypto.SHA256:
 				return azkeys.SignatureAlgorithmRS256, nil
 			case crypto.SHA384:
@@ -746,8 +741,8 @@ func (b *Backend) getSigningAlgorithm(attrs *types.KeyAttributes, opts crypto.Si
 		return azkeys.SignatureAlgorithmRS256, nil // Default to RS256
 	case x509.ECDSA:
 		// Use ECDSA signature algorithm based on hash
-		if attrs.Hash != 0 {
-			switch attrs.Hash {
+		if hash != 0 {
+			switch hash {
 			case crypto.SHA256:
 				return azkeys.SignatureAlgorithmES256, nil
 			case crypto.SHA384:
@@ -998,6 +993,11 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 			if algo, exists := types.AvailableKeyAlgorithms()[algorithmStr]; exists {
 				attrs.KeyAlgorithm = algo
 			}
+			// A symmetric key's metadata names its AEAD (GenerateSymmetricKey),
+			// which the service reads to meter the key's encryptions.
+			if symmetric, _ := metadata["symmetric"].(bool); symmetric {
+				attrs.SymmetricAlgorithm = types.SymmetricAlgorithm(algorithmStr)
+			}
 		}
 
 		// Set store type
@@ -1028,6 +1028,18 @@ type azurekvSigner struct {
 	attrs     *types.KeyAttributes
 	publicKey crypto.PublicKey
 	version   string
+}
+
+// KeyStore names the store that holds the key, Azure Key Vault, so pkg/image
+// (image.KMSSigner) accepts this signer as a KMS key.
+func (s *azurekvSigner) KeyStore() types.StoreType {
+	return types.StoreAzureKV
+}
+
+// KMSKey returns the backend's proof of the store that holds the key,
+// with this signer as the one that signs (image.KMSSigner).
+func (s *azurekvSigner) KMSKey() kmsprovenance.Key {
+	return kmsprovenance.New(s.KeyStore(), s)
 }
 
 // azurekvDecrypter implements crypto.Decrypter using Azure Key Vault. It
@@ -1433,4 +1445,86 @@ func parsePublicKey(pubKeyBytes []byte) (crypto.PublicKey, error) {
 	}
 
 	return publicKey, nil
+}
+
+// AdoptKey takes back a Key Vault key whose metadata record was lost, for a
+// key under external custody. It finds the key by its name (attrs.CN),
+// checks that it is enabled and of the expected type, size or curve, and
+// writes the record CreateKey would have written. It never creates a key:
+// with no key under the name it returns backend.ErrKeyNotFound, and a key of
+// another algorithm, size or curve is refused with ErrAdoptedKeyMismatch.
+func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) error {
+	if attrs == nil {
+		return &errs.Detail{Err: backend.ErrInvalidAttributes, Detail: "attributes cannot be nil"}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := b.initClient(ctx); err != nil {
+		return err
+	}
+
+	exists, err := storage.KeyExists(ctx, b.config.KeyStorage, attrs.CN)
+	if err != nil {
+		return &errs.Wrapped{Msg: "failed to check key existence", Err: err}
+	}
+	if exists {
+		return nil
+	}
+
+	params, err := b.getKeyParameters(attrs)
+	if err != nil {
+		return err
+	}
+
+	resp, err := b.client.GetKey(ctx, attrs.CN, "", nil)
+	if err != nil {
+		var respErr *azcore.ResponseError
+		if errors.As(err, &respErr) && respErr.StatusCode == http.StatusNotFound {
+			return &errs.Detail{Err: backend.ErrKeyNotFound, Detail: fmt.Sprintf("failed to get key: %v", err)}
+		}
+		return &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("failed to get key: %v", err)}
+	}
+	if resp.Key == nil || resp.Key.KID == nil {
+		return &errs.Message{Msg: "invalid response from Azure Key Vault"}
+	}
+	if resp.Attributes != nil && resp.Attributes.Enabled != nil && !*resp.Attributes.Enabled {
+		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("key %s is disabled", attrs.CN)}
+	}
+
+	pubKeyBytes, err := b.client.GetPublicKey(ctx, attrs.CN, "")
+	if err != nil {
+		return &errs.Wrapped{Msg: "failed to get public key", Err: err}
+	}
+	publicKey, err := parsePublicKey(pubKeyBytes)
+	if err != nil {
+		return err
+	}
+	switch pub := publicKey.(type) {
+	case *rsa.PublicKey:
+		if params.Kty == nil || *params.Kty != azkeys.KeyTypeRSA || params.KeySize == nil || pub.N.BitLen() != int(*params.KeySize) {
+			return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("key %s is RSA-%d", attrs.CN, pub.N.BitLen())}
+		}
+	case *ecdsa.PublicKey:
+		if params.Kty == nil || *params.Kty != azkeys.KeyTypeEC || params.Curve == nil || pub.Curve.Params().Name != string(*params.Curve) {
+			return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("key %s is ECDSA %s", attrs.CN, pub.Curve.Params().Name)}
+		}
+	default:
+		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("key %s has public key type %T", attrs.CN, publicKey)}
+	}
+
+	metadata := map[string]interface{}{
+		"key_id":    *resp.Key.KID,
+		"key_type":  attrs.KeyType.String(),
+		"cn":        attrs.CN,
+		"algorithm": attrs.KeyAlgorithm.String(),
+	}
+	metadataBytes, err := json.Marshal(metadata)
+	if err != nil {
+		return &errs.Wrapped{Msg: "failed to marshal metadata", Err: err}
+	}
+	if err := storage.SaveKey(ctx, b.config.KeyStorage, attrs.CN, metadataBytes); err != nil {
+		return &errs.Wrapped{Msg: "failed to store metadata", Err: err}
+	}
+	return nil
 }

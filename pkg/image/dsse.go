@@ -17,13 +17,17 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha512"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
+	"time"
 
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
@@ -122,13 +126,31 @@ func PAE(payloadType string, payload []byte) []byte {
 }
 
 // signatureInput returns what a key signs for message and the hash to sign
-// it with: the SHA-256 digest for RSA (PKCS#1 v1.5) and ECDSA keys, which is
-// cosign's default signature digest, and message itself for Ed25519, which
-// hashes internally.
+// it with: the SHA-256 digest for RSA (PKCS#1 v1.5) keys; for ECDSA the
+// digest that matches the curve, cosign's per-curve default (SHA-256 for
+// P-256, SHA-384 for P-384, SHA-512 for P-521), so a strict backend such as
+// Azure Key Vault (ES384 for P-384) signs it; and message itself for
+// Ed25519, which hashes internally.
 func signatureInput(publicKey crypto.PublicKey, message []byte) ([]byte, crypto.Hash, error) {
-	switch publicKey.(type) {
-	case *rsa.PublicKey, *ecdsa.PublicKey:
+	switch key := publicKey.(type) {
+	case *rsa.PublicKey:
 		return sha256Sum(message), crypto.SHA256, nil
+	case *ecdsa.PublicKey:
+		switch key.Curve {
+		case elliptic.P224(), elliptic.P256():
+			// P-224 has always been signed and verified over SHA-256.
+			return sha256Sum(message), crypto.SHA256, nil
+		case elliptic.P384():
+			sum := sha512.Sum384(message)
+			return sum[:], crypto.SHA384, nil
+		case elliptic.P521():
+			return sha512Sum(message), crypto.SHA512, nil
+		}
+		name := "ecdsa: unknown curve"
+		if key.Curve != nil {
+			name = "ecdsa " + key.Curve.Params().Name
+		}
+		return nil, 0, &errs.Detail{Err: ErrUnsupportedKey, Detail: name}
 	case ed25519.PublicKey:
 		return message, crypto.Hash(0), nil
 	}
@@ -152,26 +174,67 @@ func signEnvelope(signer crypto.Signer, payloadType string, payload []byte) (*En
 	}, nil
 }
 
+// verificationInput returns what verifies a signature over message: the
+// input signatureInput signed.
+func verificationInput(publicKey crypto.PublicKey, message []byte) ([]byte, crypto.Hash, error) {
+	return signatureInput(publicKey, message)
+}
+
+// envelopeDigest is one digest an envelope may have been signed over.
+type envelopeDigest struct {
+	hash   crypto.Hash
+	digest []byte
+}
+
 // verifyEnvelope returns nil when any of env's signatures verifies under
-// publicKey. Every check runs through types.SimpleVerifier.
-func verifyEnvelope(env *Envelope, publicKey crypto.PublicKey) error {
+// publicKey. Every check runs through types.SimpleVerifier, and only for a
+// signature every policy permits now (permitSignature): with none permitted
+// it returns the refusal and verifies nothing. Once a permitted digest was
+// tried the error is ErrSignatureInvalid, and a refusal of another digest is
+// only in its text.
+func verifyEnvelope(env *Envelope, publicKey crypto.PublicKey, policies ...*cryptoagility.Policy) error {
 	if len(env.Signatures) == 0 {
 		return &errs.Detail{Err: ErrInvalidEnvelope, Detail: "no signatures"}
 	}
-	digest, hash, err := signatureInput(publicKey, PAE(env.PayloadType, env.Payload))
+	message := PAE(env.PayloadType, env.Payload)
+	digest, hash, err := verificationInput(publicKey, message)
 	if err != nil {
 		return err
 	}
-	verifier := types.NewVerifier(&types.VerifyOpts{Hash: hash})
-	failures := make([]error, 0, len(env.Signatures))
-	for _, signature := range env.Signatures {
-		err := verifier.Verify(publicKey, digest, signature.Sig)
-		if err == nil {
-			return nil
-		}
-		failures = append(failures, err)
+	candidates := []envelopeDigest{{hash: hash, digest: digest}}
+	// ECDSA envelopes signed before the per-curve digest used SHA-256 on every curve.
+	if _, ok := publicKey.(*ecdsa.PublicKey); ok && hash != crypto.SHA256 {
+		candidates = append(candidates, envelopeDigest{hash: crypto.SHA256, digest: sha256Sum(message)})
 	}
-	return &errs.Joined{Lead: ErrSignatureInvalid, Cause: errors.Join(failures...)}
+	// Each digest is a signature name of its own, so the policies judge each.
+	now := time.Now()
+	permitted := make([]envelopeDigest, 0, len(candidates))
+	var refusals []error
+	for _, candidate := range candidates {
+		if err := permitSignature(signatureName(publicKey, candidate.hash), publicKey, now, policies...); err != nil {
+			refusals = append(refusals, err)
+			continue
+		}
+		permitted = append(permitted, candidate)
+	}
+	if len(permitted) == 0 {
+		return errors.Join(refusals...)
+	}
+	var failures []error
+	for _, signature := range env.Signatures {
+		for _, candidate := range permitted {
+			err := types.NewVerifier(&types.VerifyOpts{Hash: candidate.hash}).Verify(publicKey, candidate.digest, signature.Sig)
+			if err == nil {
+				return nil
+			}
+			failures = append(failures, err)
+		}
+	}
+	refused := ""
+	if err := errors.Join(refusals...); err != nil {
+		refused = err.Error()
+	}
+	return &errs.Joined{Lead: ErrSignatureInvalid, Detail: refused, Cause: errors.Join(failures...)}
 }
 
 // parseEnvelope decodes an in-toto DSSE envelope.

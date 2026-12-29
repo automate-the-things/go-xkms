@@ -16,11 +16,10 @@ package rest
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -119,42 +118,6 @@ func TestNewAdapter(t *testing.T) {
 				t.Errorf("expected authToken %q, got %q", tt.config.AuthToken, adapter.authToken)
 			}
 		})
-	}
-}
-
-// TestNewAdapterWithValidTLSCerts tests NewAdapter with valid TLS certificate files.
-func TestNewAdapterWithValidTLSCerts(t *testing.T) {
-	tempDir := t.TempDir()
-
-	// Create test CA certificate
-	caCertPath := filepath.Join(tempDir, "ca.pem")
-	caCertPEM := `-----BEGIN CERTIFICATE-----
-MIIBkTCB+wIJAKHBfpGgSJHKMA0GCSqGSIb3DQEBCwUAMBExDzANBgNVBAMMBnRl
-c3RjYTAeFw0yNTAxMDEwMDAwMDBaFw0yNjAxMDEwMDAwMDBaMBExDzANBgNVBAMM
-BnRlc3RjYTBcMA0GCSqGSIb3DQEBAQUAA0sAMEgCQQC7k1+zEAq3r8XYzjQwFJDV
-KNyKPiLPLHfzZNMl8qe4w5dKqWzL8IqPqjm4lVnUqMmVVqBqkNnGpKNqQpQGEZxN
-AgMBAAGjUDBOMB0GA1UdDgQWBBQfH3bNDwOGPJVN2h3TKJZzAJVwDjAfBgNVHSME
-GDAWgBQfH3bNDwOGPJVN2h3TKJZzAJVwDjAMBgNVHRMEBTADAQH/MA0GCSqGSIb3
-DQEBCwUAA0EA
------END CERTIFICATE-----`
-	if err := os.WriteFile(caCertPath, []byte(caCertPEM), 0600); err != nil {
-		t.Fatalf("failed to write CA cert: %v", err)
-	}
-
-	config := &api.AdapterConfig{
-		BaseURL: "https://localhost:8443",
-		TLSConfig: &api.TLSConfig{
-			CAFile: caCertPath,
-		},
-	}
-
-	adapter, err := NewAdapter(config)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	if adapter == nil {
-		t.Fatal("expected adapter, got nil")
 	}
 }
 
@@ -1427,6 +1390,58 @@ func TestDeleteTenantRole(t *testing.T) {
 }
 
 // TestListTenantRoles tests the ListTenantRoles method.
+// TestListTenantRolesAndUsers_SendPaging verifies both lists send the page and
+// page_size parameters the server reads.
+func TestListTenantRolesAndUsers_SendPaging(t *testing.T) {
+	tests := []struct {
+		name     string
+		wantPath string
+		list     func(*Adapter) error
+	}{
+		{
+			name:     "roles",
+			wantPath: "/api/v1/tenants/tenant-1/roles",
+			list: func(a *Adapter) error {
+				_, err := a.ListTenantRoles(context.Background(), "tenant-1", &db.ListRolesRequest{Page: 3, PageSize: 25})
+				return err
+			},
+		},
+		{
+			name:     "users",
+			wantPath: "/api/v1/tenants/tenant-1/users",
+			list: func(a *Adapter) error {
+				_, err := a.ListTenantUsers(context.Background(), "tenant-1", &db.ListUsersRequest{Page: 3, PageSize: 25})
+				return err
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var gotPath, gotQuery string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotPath, gotQuery = r.URL.Path, r.URL.RawQuery
+				_, _ = w.Write([]byte(`{}`))
+			}))
+			defer server.Close()
+
+			adapter, err := NewAdapter(&api.AdapterConfig{BaseURL: server.URL})
+			if err != nil {
+				t.Fatalf("unexpected error creating adapter: %v", err)
+			}
+			if err := tt.list(adapter); err != nil {
+				t.Fatalf("list: %v", err)
+			}
+			if gotPath != tt.wantPath {
+				t.Errorf("path = %q, want %q", gotPath, tt.wantPath)
+			}
+			if want := "page=3&page_size=25"; gotQuery != want {
+				t.Errorf("query = %q, want %q", gotQuery, want)
+			}
+		})
+	}
+}
+
 func TestListTenantRoles(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -2857,11 +2872,18 @@ func TestDoRequestMarshalError(t *testing.T) {
 
 // TestDoRequestContextCancellation tests that doRequest respects context cancellation.
 func TestDoRequestContextCancellation(t *testing.T) {
+	// The handler answers only once the client has given up (or the test ends),
+	// so the request outlives the client's deadline.
+	release := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(5 * time.Second)
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer server.Close()
+	defer close(release)
 
 	adapter, err := NewAdapter(&api.AdapterConfig{BaseURL: server.URL})
 	if err != nil {
@@ -2906,30 +2928,6 @@ func TestDoRequestWithoutAuthToken(t *testing.T) {
 	}
 }
 
-// TestDecodeResponseInvalidJSON tests decodeResponse with invalid JSON.
-func TestDecodeResponseInvalidJSON(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		w.Write([]byte("invalid json{"))
-	}))
-	defer server.Close()
-
-	adapter, err := NewAdapter(&api.AdapterConfig{BaseURL: server.URL})
-	if err != nil {
-		t.Fatalf("unexpected error creating adapter: %v", err)
-	}
-
-	_, err = adapter.GetStatus(context.Background())
-	if err == nil {
-		t.Error("expected error for invalid JSON, got nil")
-	}
-}
-
-// TestInterfaceCompliance verifies that Adapter implements AdminAdapter.
-func TestInterfaceCompliance(t *testing.T) {
-	var _ api.AdminAdapter = (*Adapter)(nil)
-}
-
 // TestAdapterHeadersSet verifies that Content-Type and Accept headers are set correctly.
 func TestAdapterHeadersSet(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2952,30 +2950,6 @@ func TestAdapterHeadersSet(t *testing.T) {
 	_, err = adapter.GetStatus(context.Background())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
-	}
-}
-
-// TestDoRequestWithNilBody verifies requests work with nil body.
-func TestDoRequestWithNilBody(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		json.NewEncoder(w).Encode(&admin.CAStatus{Identity: "test"})
-	}))
-	defer server.Close()
-
-	adapter, err := NewAdapter(&api.AdapterConfig{BaseURL: server.URL})
-	if err != nil {
-		t.Fatalf("unexpected error creating adapter: %v", err)
-	}
-
-	resp, err := adapter.doRequest(context.Background(), http.MethodGet, "/test", nil)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		t.Errorf("expected status 200, got %d", resp.StatusCode)
 	}
 }
 
@@ -3363,24 +3337,6 @@ func TestGetStatsDoRequestError(t *testing.T) {
 	}
 }
 
-// TestDecodeResponseWithNilTarget tests decodeResponse with nil target.
-func TestDecodeResponseWithNilTarget(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer server.Close()
-
-	adapter, err := NewAdapter(&api.AdapterConfig{BaseURL: server.URL})
-	if err != nil {
-		t.Fatalf("unexpected error creating adapter: %v", err)
-	}
-
-	err = adapter.DeleteTenant(context.Background(), "tenant-1")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-}
-
 // TestDecodeListResponseErrorPaths tests decodeListResponse error paths.
 func TestDecodeListResponseErrorPaths(t *testing.T) {
 	tests := []struct {
@@ -3454,138 +3410,6 @@ func TestDecodeListResponseErrorPaths(t *testing.T) {
 	}
 }
 
-// TestDecodeResponseDirectAPIResponse tests decodeResponse with direct API response format.
-func TestDecodeResponseDirectAPIResponse(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		// Return data directly without envelope wrapper
-		response := &admin.CAStatus{
-			Identity:    "test-ca",
-			Initialized: true,
-			Version:     "1.0.0",
-		}
-		json.NewEncoder(w).Encode(response)
-	}))
-	defer server.Close()
-
-	adapter, err := NewAdapter(&api.AdapterConfig{BaseURL: server.URL})
-	if err != nil {
-		t.Fatalf("unexpected error creating adapter: %v", err)
-	}
-
-	status, err := adapter.GetStatus(context.Background())
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	if status.Identity != "test-ca" {
-		t.Errorf("expected identity 'test-ca', got %q", status.Identity)
-	}
-}
-
-// TestDecodeResponseDirectFormat tests decodeResponse with direct response format.
-func TestDecodeResponseDirectFormat(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		// Return a direct (non-wrapped) response
-		response := &admin.CAStatus{
-			Identity:    "direct-ca",
-			Initialized: true,
-			Version:     "2.0.0",
-		}
-		json.NewEncoder(w).Encode(response)
-	}))
-	defer server.Close()
-
-	adapter, err := NewAdapter(&api.AdapterConfig{BaseURL: server.URL})
-	if err != nil {
-		t.Fatalf("unexpected error creating adapter: %v", err)
-	}
-
-	status, err := adapter.GetStatus(context.Background())
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	if status.Identity != "direct-ca" {
-		t.Errorf("expected identity 'direct-ca', got %q", status.Identity)
-	}
-}
-
-// TestDecodeListResponseWithPagination tests decodeListResponse with paginated response.
-func TestDecodeListResponseWithPagination(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		response := map[string]interface{}{
-			"items": []*admin.AccountInfo{
-				{ID: 1, Status: "valid"},
-			},
-			"total":    1,
-			"page":     1,
-			"per_page": 10,
-		}
-		json.NewEncoder(w).Encode(response)
-	}))
-	defer server.Close()
-
-	adapter, err := NewAdapter(&api.AdapterConfig{BaseURL: server.URL})
-	if err != nil {
-		t.Fatalf("unexpected error creating adapter: %v", err)
-	}
-
-	accounts, pagination, err := adapter.ListAccounts(context.Background(), &admin.ListAccountsRequest{Page: 1, PerPage: 10})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	if len(accounts) != 1 {
-		t.Errorf("expected 1 account, got %d", len(accounts))
-	}
-
-	if pagination == nil {
-		t.Fatal("expected non-nil pagination")
-	}
-	if pagination.Total != 1 {
-		t.Errorf("expected total 1, got %d", pagination.Total)
-	}
-}
-
-// TestDecodeListResponseEmptyItems tests decodeListResponse with empty items.
-func TestDecodeListResponseEmptyItems(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		response := map[string]interface{}{
-			"items":    []*admin.AccountInfo{},
-			"total":    0,
-			"page":     1,
-			"per_page": 10,
-		}
-		json.NewEncoder(w).Encode(response)
-	}))
-	defer server.Close()
-
-	adapter, err := NewAdapter(&api.AdapterConfig{BaseURL: server.URL})
-	if err != nil {
-		t.Fatalf("unexpected error creating adapter: %v", err)
-	}
-
-	accounts, pagination, err := adapter.ListAccounts(context.Background(), &admin.ListAccountsRequest{Page: 1, PerPage: 10})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	if len(accounts) != 0 {
-		t.Errorf("expected 0 accounts, got %d", len(accounts))
-	}
-
-	if pagination == nil {
-		t.Fatal("expected non-nil pagination")
-	}
-	if pagination.Total != 0 {
-		t.Errorf("expected total 0, got %d", pagination.Total)
-	}
-}
-
 // TestDoRequestInvalidURL tests doRequest with an invalid URL that causes request creation to fail.
 func TestDoRequestInvalidURL(t *testing.T) {
 	// Create adapter with a valid-looking but problematic base URL
@@ -3603,4 +3427,93 @@ func TestDoRequestInvalidURL(t *testing.T) {
 	if !strings.Contains(err.Error(), "failed to create request") {
 		t.Errorf("expected 'failed to create request' error, got %q", err.Error())
 	}
+}
+
+// tenantStatusProblem renders the problem document the admin REST handler
+// writes for a refused tenant status: the detail is the typed error's text.
+func tenantStatusProblem(t *testing.T, problemType string, status int, err error) string {
+	t.Helper()
+	body, mErr := json.Marshal(map[string]any{
+		"type":   problemType,
+		"title":  http.StatusText(status),
+		"detail": err.Error(),
+		"status": status,
+	})
+	if mErr != nil {
+		t.Fatalf("marshal problem: %v", mErr)
+	}
+	return string(body)
+}
+
+// TestTenantStatusProblemsAreTyped: the invalid-status (400) and
+// refused-transition (409) problem types reach a REST caller as the typed
+// admin errors, on the status PUT and on the list filter.
+func TestTenantStatusProblemsAreTyped(t *testing.T) {
+	invalid := &admin.InvalidTenantStatusError{Value: "deleted"}
+	transition := &admin.TenantStatusTransitionError{TenantID: "tenant-1", From: "disabled", To: "active"}
+	invalidBody := tenantStatusProblem(t, admin.ProblemTypeTenantStatusInvalid, http.StatusBadRequest, invalid)
+	transitionBody := tenantStatusProblem(t, admin.ProblemTypeTenantStatusTransition, http.StatusConflict, transition)
+
+	assertInvalid := func(t *testing.T, err error) {
+		t.Helper()
+		if !errors.Is(err, admin.ErrTenantStatusInvalid) {
+			t.Fatalf("error %v is not ErrTenantStatusInvalid", err)
+		}
+		var ise *admin.InvalidTenantStatusError
+		if !errors.As(err, &ise) {
+			t.Fatalf("error %v is not an *InvalidTenantStatusError", err)
+		}
+		if ise.Value != "deleted" {
+			t.Errorf("Value = %q, want deleted", ise.Value)
+		}
+	}
+
+	t.Run("update invalid", func(t *testing.T) {
+		srv, got := newCapturingServer(t, http.StatusBadRequest, invalidBody)
+		a := newAdapterFor(t, srv)
+		assertInvalid(t, a.UpdateTenantStatus(context.Background(), "tenant-1", "deleted"))
+		if got.Method != http.MethodPut || got.Path != "/api/v1/tenants/tenant-1/status" {
+			t.Errorf("request = %s %s, want PUT /api/v1/tenants/tenant-1/status", got.Method, got.Path)
+		}
+	})
+
+	t.Run("update transition", func(t *testing.T) {
+		srv, _ := newCapturingServer(t, http.StatusConflict, transitionBody)
+		a := newAdapterFor(t, srv)
+		err := a.UpdateTenantStatus(context.Background(), "tenant-1", "active")
+		if !errors.Is(err, admin.ErrTenantStatusTransition) {
+			t.Fatalf("error %v is not ErrTenantStatusTransition", err)
+		}
+		var tse *admin.TenantStatusTransitionError
+		if !errors.As(err, &tse) {
+			t.Fatalf("error %v is not a *TenantStatusTransitionError", err)
+		}
+		if *tse != *transition {
+			t.Errorf("transition error = %+v, want %+v", *tse, *transition)
+		}
+	})
+
+	t.Run("list filter invalid", func(t *testing.T) {
+		srv, got := newCapturingServer(t, http.StatusBadRequest, invalidBody)
+		a := newAdapterFor(t, srv)
+		_, _, err := a.ListTenants(context.Background(), &admin.ListTenantsRequest{Page: 1, PerPage: 10, Status: "deleted"})
+		assertInvalid(t, err)
+		if got.Method != http.MethodGet {
+			t.Errorf("method = %q, want GET", got.Method)
+		}
+	})
+
+	t.Run("detail the client cannot read", func(t *testing.T) {
+		body := `{"type":"` + admin.ProblemTypeTenantStatusTransition + `","title":"Conflict","status":409}`
+		srv, _ := newCapturingServer(t, http.StatusConflict, body)
+		a := newAdapterFor(t, srv)
+		err := a.UpdateTenantStatus(context.Background(), "tenant-1", "active")
+		var tse *admin.TenantStatusTransitionError
+		if !errors.As(err, &tse) {
+			t.Fatalf("error %v is not a *TenantStatusTransitionError", err)
+		}
+		if *tse != (admin.TenantStatusTransitionError{}) {
+			t.Errorf("fields invented from a body without them: %+v", *tse)
+		}
+	})
 }

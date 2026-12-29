@@ -372,8 +372,9 @@ func newTestCA(t *testing.T, ekRoot *testIssuer) ca.TCGCA {
 		BackendForStore: func(string, types.StoreType) (xkms.Backend, error) {
 			return keyStore, nil
 		},
-		RevocationStore: xkmsstorage.NewMemory(),
-		ObjectStore:     qrdbstorage.NewMemoryStorage(),
+		RevocationStore:  xkmsstorage.NewMemory(),
+		UnloggedIssuance: true,
+		ObjectStore:      qrdbstorage.NewMemoryStorage(),
 	})
 	require.NoError(t, err)
 

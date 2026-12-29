@@ -42,7 +42,7 @@ func TestGRPCKeys_GenerateErrorIsNotAlgorithmRefusal(t *testing.T) {
 
 func TestMCPKeys_GenerateErrorIsNotAlgorithmRefusal(t *testing.T) {
 	srv := newFakeMCPServer(t)
-	srv.fail("ssh.keys.generate", qrdbsdk.MCPCodeInvalidArgument, refusalLookalike)
+	srv.fail("SSHGenerateKey", qrdbsdk.MCPCodeInvalidArgument, refusalLookalike)
 	client := newMCPFixture(t, srv)
 	_, err := client.Keys().Generate(context.Background(), sdkssh.GenerateRequest{Name: "k", Algorithm: "x"})
 	assertInvalidRequestNotRefusal(t, err)

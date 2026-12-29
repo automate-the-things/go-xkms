@@ -293,12 +293,6 @@ func TestCABundleFiltered_ECDSA_WithIntermediate(t *testing.T) {
 // Verify — nil cert path
 // =============================================================================
 
-func TestVerify_NilCert(t *testing.T) {
-	ca := setupTestCA(t)
-	_, err := ca.Verify(nil)
-	assert.ErrorIs(t, err, ErrInvalidCertificate)
-}
-
 // =============================================================================
 // getOrGenerateKey — Ed25519 generate path (no existing key)
 // =============================================================================

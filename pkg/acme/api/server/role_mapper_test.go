@@ -36,12 +36,45 @@ func TestDefaultRoleMapping(t *testing.T) {
 	assert.Empty(t, rm.AuditorGIDs)
 }
 
-// TestRoleMappingRoles_UsesCanonicalNames verifies the mapper emits go-qrdb's
-// canonical role names, not a local vocabulary.
-func TestRoleMappingRoles_UsesCanonicalNames(t *testing.T) {
-	assert.Equal(t, qrdbsdk.RoleNameAdmin, RoleAdmin)
-	assert.Equal(t, qrdbsdk.RoleNameOperator, RoleOperator)
-	assert.Equal(t, qrdbsdk.RoleNameAuditor, RoleAuditor)
+// roleID is the go-qrdb system role ID of the built-in role name in tenant.
+func roleID(tenant, name string) string {
+	return qrdbsdk.SystemRoleID(tenant, name)
+}
+
+// TestRoleMappingIdentity_CarriesSystemRoleIDsNotNames verifies the mapped
+// identity carries the go-qrdb system role ID of the configured built-in role
+// in the mapping's tenant, never the role name, which confers nothing in
+// go-qrdb's RBAC.
+func TestRoleMappingIdentity_CarriesSystemRoleIDsNotNames(t *testing.T) {
+	names := []string{qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameAuditor}
+
+	for _, tenant := range []string{"", "acme-tenant"} {
+		for _, name := range names {
+			t.Run(tenant+"/"+name, func(t *testing.T) {
+				rm := &RoleMapping{TenantID: tenant}
+				switch name {
+				case qrdbsdk.RoleNameAdmin:
+					rm.AdminUIDs = []uint32{1234}
+				case qrdbsdk.RoleNameOperator:
+					rm.OperatorUIDs = []uint32{1234}
+				case qrdbsdk.RoleNameAuditor:
+					rm.AuditorUIDs = []uint32{1234}
+				}
+
+				id := rm.Identity(&PeerCredentials{PID: 1, UID: 1234, GID: 4242})
+				require.NotNil(t, id)
+				assert.Equal(t, []string{qrdbsdk.SystemRoleID(tenant, name)}, id.Roles)
+				for _, n := range names {
+					assert.NotContains(t, id.Roles, n)
+				}
+			})
+		}
+	}
+
+	for _, name := range names {
+		assert.Equal(t, qrdbsdk.SystemRoleID(qrdbsdk.SystemTenantID, name), qrdbsdk.SystemRoleID("", name),
+			"an empty mapping tenant addresses the system tenant's role")
+	}
 }
 
 // TestRoleMappingRoles_Matching verifies each configured UID/GID resolves to the
@@ -61,13 +94,13 @@ func TestRoleMappingRoles_Matching(t *testing.T) {
 		creds *PeerCredentials
 		want  []string
 	}{
-		{"admin uid", &PeerCredentials{UID: 0, GID: 999}, []string{RoleAdmin}},
-		{"admin uid alt", &PeerCredentials{UID: 1000, GID: 999}, []string{RoleAdmin}},
-		{"admin gid", &PeerCredentials{UID: 5000, GID: 0}, []string{RoleAdmin}},
-		{"operator uid", &PeerCredentials{UID: 1001, GID: 999}, []string{RoleOperator}},
-		{"operator gid", &PeerCredentials{UID: 5000, GID: 10}, []string{RoleOperator}},
-		{"auditor uid", &PeerCredentials{UID: 1002, GID: 999}, []string{RoleAuditor}},
-		{"auditor gid", &PeerCredentials{UID: 5000, GID: 20}, []string{RoleAuditor}},
+		{"admin uid", &PeerCredentials{UID: 0, GID: 999}, []string{roleID("", qrdbsdk.RoleNameAdmin)}},
+		{"admin uid alt", &PeerCredentials{UID: 1000, GID: 999}, []string{roleID("", qrdbsdk.RoleNameAdmin)}},
+		{"admin gid", &PeerCredentials{UID: 5000, GID: 0}, []string{roleID("", qrdbsdk.RoleNameAdmin)}},
+		{"operator uid", &PeerCredentials{UID: 1001, GID: 999}, []string{roleID("", qrdbsdk.RoleNameOperator)}},
+		{"operator gid", &PeerCredentials{UID: 5000, GID: 10}, []string{roleID("", qrdbsdk.RoleNameOperator)}},
+		{"auditor uid", &PeerCredentials{UID: 1002, GID: 999}, []string{roleID("", qrdbsdk.RoleNameAuditor)}},
+		{"auditor gid", &PeerCredentials{UID: 5000, GID: 20}, []string{roleID("", qrdbsdk.RoleNameAuditor)}},
 	}
 
 	for _, tc := range tests {
@@ -85,13 +118,13 @@ func TestRoleMappingRoles_Priority(t *testing.T) {
 		OperatorGIDs: []uint32{100},
 		AuditorGIDs:  []uint32{100},
 	}
-	assert.Equal(t, []string{RoleAdmin}, rm.Roles(&PeerCredentials{UID: 5000, GID: 100}))
+	assert.Equal(t, []string{roleID("", qrdbsdk.RoleNameAdmin)}, rm.Roles(&PeerCredentials{UID: 5000, GID: 100}))
 
 	uidWins := &RoleMapping{
 		AdminUIDs:    []uint32{1000},
 		OperatorGIDs: []uint32{1000},
 	}
-	assert.Equal(t, []string{RoleAdmin}, uidWins.Roles(&PeerCredentials{UID: 1000, GID: 1000}))
+	assert.Equal(t, []string{roleID("", qrdbsdk.RoleNameAdmin)}, uidWins.Roles(&PeerCredentials{UID: 1000, GID: 1000}))
 }
 
 // TestRoleMappingRoles_NoImplicitDefault is the fail-closed assertion: a peer
@@ -126,7 +159,7 @@ func TestRoleMappingIdentity_BuildsAttributableIdentity(t *testing.T) {
 
 	assert.Equal(t, "uid:0", id.Subject)
 	assert.Equal(t, "acme-tenant", id.TenantID)
-	assert.Equal(t, []string{RoleAdmin}, id.Roles)
+	assert.Equal(t, []string{roleID("acme-tenant", qrdbsdk.RoleNameAdmin)}, id.Roles)
 	assert.Equal(t, "so_peercred", id.Metadata["auth_method"])
 	assert.Equal(t, "0", id.Metadata["uid"])
 	assert.Equal(t, "0", id.Metadata["gid"])

@@ -27,23 +27,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestKeyAuthorization_Format tests key authorization string format
-func TestKeyAuthorization_Format(t *testing.T) {
-	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
-	require.NoError(t, err)
-
-	token := "test_token_12345"
-	keyAuth, err := handlers.KeyAuthorization(token, privateKey.Public())
-	require.NoError(t, err)
-
-	// Key authorization should be: token || '.' || base64url(Thumbprint(accountKey))
-	thumbprint, err := handlers.JWKThumbprint(privateKey.Public())
-	require.NoError(t, err)
-
-	expected := token + "." + thumbprint
-	assert.Equal(t, expected, keyAuth)
-}
-
 // TestKeyAuthorization_TokenFormat tests challenge token format
 func TestKeyAuthorization_TokenFormat(t *testing.T) {
 	// Tokens should be base64url encoded

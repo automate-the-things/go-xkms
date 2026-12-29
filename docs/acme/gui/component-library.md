@@ -1,6 +1,6 @@
 # Component Library
 
-> **Status: REFERENCE** · Last verified: 2026-10-12
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Legacy, unabsorbed reference for the shared Svelte components in `pkg/acme/web/packages/shared/src/components/`.
 
 Every component styles itself for dark mode with Tailwind `dark:` variants.

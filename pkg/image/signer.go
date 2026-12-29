@@ -17,23 +17,33 @@ import (
 	"context"
 	"crypto"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/jeremyhahn/go-xkms/internal/kmsprovenance"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
+	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/encoding"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // SignerConfig configures an image Signer.
 type SignerConfig struct {
 	// Signer is the KMS key that signs: a TPM, PKCS#11 or cloud KMS
-	// crypto.Signer. pkg/image never loads a key file.
+	// crypto.Signer. pkg/image never loads a key file: NewSigner accepts
+	// only a KMSSigner whose backend names a KMS key store, and refuses
+	// any other signer, a software private key included, with
+	// ErrSoftwareKey.
 	Signer crypto.Signer
 
 	// Certificate is Signer's code-signing certificate, issued under
@@ -49,6 +59,38 @@ type SignerConfig struct {
 	// Timestamper, when set, adds an RFC 3161 timestamp over every
 	// envelope.
 	Timestamper Timestamper
+
+	// Log receives an image-signed entry for every pushed signature
+	// (docs/SPEC.md, transparency-log) before the push. It is required:
+	// NewSigner refuses a nil Log with ErrLogRequired, and SignImage fails
+	// when the CA key cannot sign the log's heads (tlog.Required), so no
+	// signature is ever published without its log entry.
+	Log tlog.Appender
+
+	// TransparencyLog, when set, also receives every signed attestation in
+	// full, after Log has its entry and before the push; nil means no such
+	// append. It is optional and does not replace Log, which receives the
+	// image-signed entry either way.
+	TransparencyLog TransparencyLog
+
+	// OperatorPolicy and TenantPolicy, when set, are the crypto policies
+	// the envelope signature must be allowed by under their
+	// signed-document use (docs/crypto-agility/engineering.md section 4).
+	// SignImage refuses a key whose signature is outside either before the
+	// key is used, and NewSigner refuses an invalid policy. Nil limits
+	// nothing.
+	OperatorPolicy, TenantPolicy *cryptoagility.Policy
+}
+
+// TransparencyLog receives whole signed image attestations, for a caller
+// that keeps them in a log of its own; pkg/image ships no implementation.
+// SPEC row image-signing's "every signature appended to the transparency
+// log" is met by SignerConfig.Log, a tlog.Appender such as
+// tlog.NodeAppender, which every Signer requires.
+type TransparencyLog interface {
+	// Append records attestation, signed over the image whose manifest
+	// digest is digest. An error stops SignImage before the push.
+	Append(ctx context.Context, digest string, attestation *Attestation) error
 }
 
 // Signer signs container images: it attests an image digest in a DSSE
@@ -61,6 +103,13 @@ type Signer struct {
 	chainPEM       []byte
 	registry       RegistryClient
 	timestamper    Timestamper
+	nodeLog        tlog.Appender
+	signerID       string
+	log            TransparencyLog
+	policies       []*cryptoagility.Policy
+	// repository, when set, is the only repository whose images this
+	// signer signs and pushes attestations for (NewRepositorySigner).
+	repository string
 }
 
 // SignOptions shapes the statement an image is attested with.
@@ -98,10 +147,15 @@ type CertificateIssuer interface {
 }
 
 // NewSigner returns a Signer for cfg. The certificate must certify the
-// signer's key for code signing and be valid now.
+// signer's key for code signing and be valid now, cfg.Log must be set, and a
+// crypto policy cfg names must be valid.
 func NewSigner(cfg *SignerConfig) (*Signer, error) {
 	if cfg == nil || cfg.Signer == nil {
 		return nil, ErrSignerRequired
+	}
+	signer, err := checkKMSSigner(cfg.Signer)
+	if err != nil {
+		return nil, err
 	}
 	if cfg.Certificate == nil {
 		return nil, ErrCertificateRequired
@@ -109,7 +163,14 @@ func NewSigner(cfg *SignerConfig) (*Signer, error) {
 	if cfg.Registry == nil {
 		return nil, ErrRegistryRequired
 	}
-	if err := checkCodeSigning(cfg.Certificate, cfg.Signer.Public(), time.Now()); err != nil {
+	if cfg.Log == nil {
+		return nil, ErrLogRequired
+	}
+	policies := []*cryptoagility.Policy{cfg.OperatorPolicy, cfg.TenantPolicy}
+	if err := validatePolicies(policies...); err != nil {
+		return nil, err
+	}
+	if err := checkCodeSigning(cfg.Certificate, signer.Public(), time.Now()); err != nil {
 		return nil, err
 	}
 
@@ -124,30 +185,48 @@ func NewSigner(cfg *SignerConfig) (*Signer, error) {
 			return nil, &errs.Joined{Lead: ErrEncodingFailed, Cause: err}
 		}
 	}
+	signerSum := sha256.Sum256(cfg.Certificate.Raw)
 	return &Signer{
-		signer:         cfg.Signer,
+		signer:         signer,
 		certificate:    cfg.Certificate,
 		certificatePEM: certificatePEM,
 		chainPEM:       chainPEM,
 		registry:       cfg.Registry,
 		timestamper:    cfg.Timestamper,
+		nodeLog:        tlog.Required(cfg.Log),
+		signerID:       hex.EncodeToString(signerSum[:]),
+		log:            cfg.TransparencyLog,
+		policies:       policies,
 	}, nil
 }
 
 // SignImage resolves ref to its manifest digest, signs an in-toto
 // statement with that digest as subject into a DSSE envelope, timestamps
 // the envelope when the Signer has a Timestamper, and pushes it as an OCI
-// 1.1 referrer and to the image's cosign ".att" tag. opts may be nil.
+// 1.1 referrer and to the image's cosign ".att" tag. A signature outside the
+// Signer's crypto policies is refused with cryptoagility.ErrNoAllowedAlgorithm
+// before the key is used, and so is an image whose digest no ".att" tag can
+// be made from, with ErrInvalidDigest. opts may be nil.
 func (s *Signer) SignImage(ctx context.Context, ref string, opts *SignOptions) (*SignResult, error) {
 	reference, err := ParseReference(ref)
 	if err != nil {
 		return nil, err
+	}
+	if s.repository != "" && reference.Repository != s.repository {
+		return nil, fmt.Errorf("%w: %q is not %q", ErrRepositoryMismatch, reference.Repository, s.repository)
 	}
 	predicateType, predicate, err := opts.predicate(time.Now())
 	if err != nil {
 		return nil, err
 	}
 	if err := checkValidity(s.certificate, time.Now()); err != nil {
+		return nil, err
+	}
+	_, hash, err := signatureInput(s.signer.Public(), nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := permitSignature(signatureName(s.signer.Public(), hash), s.signer.Public(), time.Time{}, s.policies...); err != nil {
 		return nil, err
 	}
 
@@ -157,6 +236,11 @@ func (s *Signer) SignImage(ctx context.Context, ref string, opts *SignOptions) (
 	}
 	pinned, err := reference.WithDigest(subject.Digest)
 	if err != nil {
+		return nil, err
+	}
+	// An image no attestation tag can be made for cannot be pushed to: it is
+	// refused before the key signs and the log records the signature.
+	if _, err := pinned.AttestationTag(); err != nil {
 		return nil, err
 	}
 	statement, err := newStatement(reference.Name(), subject.Digest, predicateType, predicate)
@@ -183,13 +267,31 @@ func (s *Signer) SignImage(ctx context.Context, ref string, opts *SignOptions) (
 			return nil, err
 		}
 	}
-	push, err := s.registry.PushAttestation(ctx, pinned, subject, &Attestation{
+	attestation := &Attestation{
 		Envelope:      envelope,
 		PredicateType: predicateType,
 		Certificate:   s.certificatePEM,
 		Chain:         s.chainPEM,
 		Timestamp:     timestamp,
-	})
+	}
+	// The completed signature is appended to the image-signing transparency
+	// log before it is published; a failed append fails the call with a
+	// *tlog.AppendError and leaves nothing in the registry, so no published
+	// signature is ever missing its log entry.
+	envelopeSum := sha256.Sum256(envelope)
+	if err := tlog.AppendEntry(ctx, s.nodeLog, tlog.ImageSigned{
+		ImageDigest:    subject.Digest,
+		EnvelopeSHA256: hex.EncodeToString(envelopeSum[:]),
+		Signer:         s.signerID,
+	}); err != nil {
+		return nil, err
+	}
+	if s.log != nil {
+		if err := s.log.Append(ctx, subject.Digest, attestation); err != nil {
+			return nil, &errs.Joined{Lead: ErrTransparencyLogFailed, Cause: err}
+		}
+	}
+	push, err := s.registry.PushAttestation(ctx, pinned, subject, attestation)
 	if err != nil {
 		return nil, err
 	}
@@ -226,6 +328,10 @@ func RequestCodeSigningCertificate(ctx context.Context, issuer CertificateIssuer
 	if signer == nil {
 		return nil, ErrSignerRequired
 	}
+	signer, err := checkKMSSigner(signer)
+	if err != nil {
+		return nil, err
+	}
 	if strings.TrimSpace(tenantID) == "" {
 		return nil, ca.ErrTenantRequired
 	}
@@ -249,6 +355,59 @@ func RequestCodeSigningCertificate(ctx context.Context, issuer CertificateIssuer
 		return nil, err
 	}
 	return certificate, nil
+}
+
+// KMSSigner is a crypto.Signer whose backend vouches for the key store
+// holding its private key. The proof is a kmsprovenance.Key, which only
+// go-xkms's own backends mint: the signers of the TPM, PKCS#11, AWS KMS, GCP
+// KMS and Azure Key Vault backends, XKMSService.RepositorySigner's signers
+// and sdk/go's XKMSSigner. XKMSSigner names a KMS store only when its client
+// is one of the SDK's own transports to an xkms server, which refuses a Sign
+// whose store changed; over any caller-written client its Key names no
+// store. A Key binds the store type to the backend's
+// own signer, and pkg/image signs through that signer, never through the
+// value it was handed: a caller cannot label an in-memory private key as a
+// KMS key, and a wrapper that embeds a backend signer still signs with the
+// backend. pkg/image signs only with a KMSSigner whose store is a KMS
+// (IsKMSStore); any other signer is refused like a software key.
+type KMSSigner interface {
+	crypto.Signer
+	// KMSKey returns the backend's proof of the store that holds the key,
+	// and the backend's signer.
+	KMSKey() kmsprovenance.Key
+}
+
+// IsKMSStore reports whether store keeps its private keys out of the
+// process, behind a TPM, a PKCS#11 token or a cloud KMS: the stores SPEC row
+// image-signing allows. The software store, whose keys sign in process
+// memory, and every other store are not KMS stores.
+func IsKMSStore(store types.StoreType) bool {
+	switch store {
+	case types.StoreTPM2, types.StorePKCS11, types.StoreAWSKMS, types.StoreGCPKMS, types.StoreAzureKV:
+		return true
+	}
+	return false
+}
+
+// checkKMSSigner refuses a signer whose key is not held by a KMS: one that
+// is not a KMSSigner (an in-memory private key, or a wrapper of one) or
+// whose backend reports a store IsKMSStore refuses, the software backend's
+// included. It returns the backend's own signer, which is the one pkg/image
+// signs with: provenance and the signing operation come from the same
+// backend, never from the caller's value.
+func checkKMSSigner(signer crypto.Signer) (crypto.Signer, error) {
+	kms, ok := signer.(KMSSigner)
+	if !ok {
+		return nil, &errs.Detail{Err: ErrSoftwareKey, Detail: fmt.Sprintf("%T has no backend provenance", signer)}
+	}
+	key := kms.KMSKey()
+	if store := key.Store(); !IsKMSStore(store) {
+		return nil, &errs.Detail{Err: ErrSoftwareKey, Detail: fmt.Sprintf("key store %q is not a KMS", store)}
+	}
+	if key.Signer() == nil {
+		return nil, &errs.Detail{Err: ErrSoftwareKey, Detail: "the backend names no signer"}
+	}
+	return key.Signer(), nil
 }
 
 // checkCodeSigning returns nil when certificate certifies publicKey, a

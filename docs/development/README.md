@@ -1,6 +1,6 @@
 # Development Documentation
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Scope: index of the contributor-facing development documents in this folder.
 
 This directory contains development-focused documentation for contributors and maintainers.
@@ -8,12 +8,12 @@ This directory contains development-focused documentation for contributors and m
 ## Available Documents
 
 - [errors.md](errors.md) - Typed-error conventions (`pkg/errs` types, sentinels, sentinel-preservation rule)
-- [lint-gates.md](lint-gates.md) - What CI's Lint job enforces (gofmt, go vet, golangci-lint, secure-analyzer) and the local Make target for each
+- [lint-gates.md](lint-gates.md) - What CI's Lint, Lint Gates and Static Analysis jobs enforce (gofmt, go vet, golangci-lint, secure-analyzer and more) and the local Make target for each
 
 ## For Other Documentation
 
 - **Architecture**: See [docs/architecture/](../architecture/)
-- **Usage Guides**: See [xkey/docs/usage/](../../xkey/docs/usage/)
+- **Usage Guides**: See [go-xkey/docs/usage/](https://github.com/automate-the-things/go-xkey/tree/main/docs/usage)
 - **Backend Guides**: See [docs/crypto-backends/](../crypto-backends/)
 - **Testing**: See [docs/testing/](../testing/)
 - **Configuration**: See [docs/configuration/](../configuration/)

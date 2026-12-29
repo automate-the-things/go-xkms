@@ -194,6 +194,9 @@ func (tpm *TPM2) authorizedPolicySession(
 		if err != nil {
 			return nil, noopCloser, err
 		}
+		guard := guardSession(closer)
+		closer = guard.close
+		defer tpm.closeSession(closer, "authorized policy")
 		if _, err := (tpm2.PolicyAuthValue{PolicySession: session.Handle()}).Execute(tpm.transport); err != nil {
 			tpm.closeSession(closer, "authorized policy")
 			return nil, noopCloser, err
@@ -202,20 +205,23 @@ func (tpm *TPM2) authorizedPolicySession(
 			tpm.closeSession(closer, "authorized policy")
 			return nil, noopCloser, err
 		}
-		return session, closer, nil
+		return session, guard.handOver(), nil
 	}
 
 	session, closer, err := tpm.approvedPolicySession(binding, index, auth)
 	if err != nil {
 		return nil, noopCloser, err
 	}
+	guard := guardSession(closer)
+	closer = guard.close
+	defer tpm.closeSession(closer, "authorized policy")
 	if len(branches) > 1 {
 		if err := tpm.policyORBranches(session, branches); err != nil {
 			tpm.closeSession(closer, "authorized policy")
 			return nil, noopCloser, err
 		}
 	}
-	return session, closer, nil
+	return session, guard.handOver(), nil
 }
 
 // approvedPolicySession redeems the first branch approval of the policy
@@ -251,6 +257,9 @@ func (tpm *TPM2) approvedPolicySession(
 	hashAlg := tpm2.TPMAlgID(binding.HashAlg)
 	refusals := make([]error, 0, len(approvals))
 	for i, approval := range approvals {
+		if approval == nil {
+			return nil, noopCloser, &errs.Detail{Err: ErrInvalidPolicyApproval, Detail: "nil approval"}
+		}
 		if err := validateApproval(approval, binding, hashAlg); err != nil {
 			return nil, noopCloser, err
 		}
@@ -329,6 +338,9 @@ func (tpm *TPM2) redeemApproval(
 	if err != nil {
 		return nil, noopCloser, err
 	}
+	guard := guardSession(closer)
+	closer = guard.close
+	defer tpm.closeSession(closer, "approved policy")
 	fail := func(err error) (tpm2.Session, func() error, error) {
 		tpm.closeSession(closer, "approved policy")
 		return nil, noopCloser, err
@@ -370,7 +382,7 @@ func (tpm *TPM2) redeemApproval(
 	if err := tpm.policyAuthorizeNV(session, index); err != nil {
 		return fail(err)
 	}
-	return session, closer, nil
+	return session, guard.handOver(), nil
 }
 
 // validateApproval checks that approval is complete and describes the policy
@@ -465,6 +477,8 @@ func (tpm *TPM2) startPolicySession(hashAlg tpm2.TPMAlgID, auth []byte) (tpm2.Se
 	if len(auth) > 0 {
 		opts = append(opts, tpm2.Auth(auth))
 	}
+	release = guardSession(release).close
+	defer tpm.closeSession(release, "salt key")
 	session, closer, err := tpm2.PolicySession(tpm.transport, hashAlg, sessionNonceSize, opts...)
 	tpm.closeSession(release, "salt key")
 	if err != nil {

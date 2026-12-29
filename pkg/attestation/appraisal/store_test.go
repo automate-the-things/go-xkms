@@ -16,6 +16,8 @@ package appraisal
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -110,6 +112,76 @@ func newTestStore(t testing.TB) *Store {
 	return store
 }
 
+// A tenant with more records than one page holds lists every one of them,
+// ordered by name, and no record of another tenant.
+func TestStore_ListReadsEveryPage(t *testing.T) {
+	const own, other = "tenant-a", "tenant-b"
+	ctx := context.Background()
+	store := newTestStore(t)
+
+	want := make([]string, 0, listPageSize+1)
+	for i := range listPageSize + 1 {
+		want = append(want, fmt.Sprintf("record-%05d", i))
+	}
+	put := func(tenant, name string) {
+		t.Helper()
+		if err := store.PutEndorsement(ctx, tenant, &Endorsement{Name: name}); err != nil {
+			t.Fatalf("PutEndorsement(%s, %s): %v", tenant, name, err)
+		}
+		if err := store.PutReferenceValues(ctx, tenant, &ReferenceValues{Name: name}); err != nil {
+			t.Fatalf("PutReferenceValues(%s, %s): %v", tenant, name, err)
+		}
+		if err := store.PutSigningKeyBinding(ctx, tenant, &SigningKeyBinding{Repository: name}); err != nil {
+			t.Fatalf("PutSigningKeyBinding(%s, %s): %v", tenant, name, err)
+		}
+	}
+	for _, name := range want {
+		put(own, name)
+	}
+	put(other, "of-the-other-tenant")
+
+	for kind, list := range map[string]func(tenant string) ([]string, error){
+		"endorsements": func(tenant string) ([]string, error) {
+			records, err := store.ListEndorsements(ctx, tenant)
+			return recordNames(records, func(e *Endorsement) string { return e.Name }), err
+		},
+		"reference values": func(tenant string) ([]string, error) {
+			records, err := store.ListReferenceValues(ctx, tenant)
+			return recordNames(records, func(rv *ReferenceValues) string { return rv.Name }), err
+		},
+		"signing keys": func(tenant string) ([]string, error) {
+			records, err := store.ListSigningKeyBindings(ctx, tenant)
+			return recordNames(records, func(b *SigningKeyBinding) string { return b.Repository }), err
+		},
+	} {
+		t.Run(kind, func(t *testing.T) {
+			got, err := list(own)
+			if err != nil {
+				t.Fatalf("list of %s: %v", own, err)
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("list of %s returned %d records, want its own %d in order", own, len(got), len(want))
+			}
+			got, err = list(other)
+			if err != nil {
+				t.Fatalf("list of %s: %v", other, err)
+			}
+			if !slices.Equal(got, []string{"of-the-other-tenant"}) {
+				t.Errorf("list of %s returned %d records, want its own one", other, len(got))
+			}
+		})
+	}
+}
+
+// recordNames returns the name of every record, in order.
+func recordNames[T any](records []*T, name func(*T) string) []string {
+	names := make([]string, 0, len(records))
+	for _, r := range records {
+		names = append(names, name(r))
+	}
+	return names
+}
+
 func TestNewStore(t *testing.T) {
 	if store, err := NewStore(StoreConfig{DAOs: testutil.NewMemoryDAOFactory()}); err != nil || store == nil {
 		t.Fatalf("NewStore = %v, %v", store, err)
@@ -127,7 +199,7 @@ func TestValidateName(t *testing.T) {
 			t.Errorf("ValidateName(%q) = %v", name, err)
 		}
 	}
-	refused := []string{"", "a/b", "/", strings.Repeat("n", maxNameLen+1)}
+	refused := []string{"", "a/b", "/", ".", "..", strings.Repeat("n", maxNameLen+1)}
 	// Every Unicode control character (C0, DEL, C1): a stored name is
 	// printed on an operator's terminal.
 	for _, r := range []rune{0x00, '\t', '\n', '\r', 0x1b, 0x1f, 0x7f, 0x80, 0x85, 0x9b, 0x9f} {
@@ -199,6 +271,27 @@ func TestStore_ReferenceValues(t *testing.T) {
 	}
 	if err := store.DeleteReferenceValues(ctx, "acme", "golden"); !errors.Is(err, ErrRecordNotFound) {
 		t.Fatalf("DeleteReferenceValues twice = %v, want ErrRecordNotFound", err)
+	}
+}
+
+// TestStoreReadsUseTheWriteNameRule checks that a read or delete refuses
+// every name a write refuses, "." and ".." included: there is one name rule.
+func TestStoreReadsUseTheWriteNameRule(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	for _, name := range []string{".", "..", "", "a/b"} {
+		if err := store.PutEndorsement(ctx, "acme", &Endorsement{Name: name}); !errors.Is(err, ErrInvalidName) {
+			t.Fatalf("PutEndorsement(%q) = %v, want ErrInvalidName", name, err)
+		}
+		if _, err := store.GetReferenceValues(ctx, "acme", name); !errors.Is(err, ErrInvalidName) {
+			t.Errorf("GetReferenceValues(%q) = %v, want ErrInvalidName", name, err)
+		}
+		if err := store.DeleteEndorsement(ctx, "acme", name); !errors.Is(err, ErrInvalidName) {
+			t.Errorf("DeleteEndorsement(%q) = %v, want ErrInvalidName", name, err)
+		}
+		if err := store.DeleteReferenceValues(ctx, "acme", name); !errors.Is(err, ErrInvalidName) {
+			t.Errorf("DeleteReferenceValues(%q) = %v, want ErrInvalidName", name, err)
+		}
 	}
 }
 

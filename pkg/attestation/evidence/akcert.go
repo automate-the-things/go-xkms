@@ -21,6 +21,8 @@ import (
 	"encoding/asn1"
 	"encoding/pem"
 	"time"
+
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/internal/akchain"
 )
 
 // OIDTCGVerifiedTPMRestricted is tcg-cap-verifiedTPMRestricted
@@ -98,11 +100,33 @@ func ParseCertificatesPEM(pemBytes []byte) (*x509.Certificate, []*x509.Certifica
 // no standard EKU that names attestation, so the chain is verified for any
 // usage; what the key is FOR is established by the TCG policy.
 func VerifyAKCertificate(leaf *x509.Certificate, extra []*x509.Certificate, opts AKCertificateOptions) (crypto.PublicKey, error) {
+	key, _, err := verifyAKCertificateChain(leaf, extra, opts)
+	return key, err
+}
+
+// The attestation packages share the chain-returning verification through
+// an internal package: it is no public API of evidence.
+func init() {
+	akchain.Verify = func(leaf *x509.Certificate, extra []*x509.Certificate, opts akchain.Options) (crypto.PublicKey, *x509.Certificate, error) {
+		return verifyAKCertificateChain(leaf, extra, AKCertificateOptions{
+			Roots:             opts.Roots,
+			Intermediates:     opts.Intermediates,
+			Now:               opts.Now,
+			AllowUnrestricted: opts.AllowUnrestricted,
+		})
+	}
+}
+
+// verifyAKCertificateChain verifies the attestation key certificate as
+// VerifyAKCertificate does and also returns the trust anchor that ends the
+// verified path, so a caller names the root that admitted the key without
+// validating the path a second time.
+func verifyAKCertificateChain(leaf *x509.Certificate, extra []*x509.Certificate, opts AKCertificateOptions) (crypto.PublicKey, *x509.Certificate, error) {
 	if leaf == nil {
-		return nil, absent(CheckAKCertificate, "no attestation key certificate in evidence")
+		return nil, nil, absent(CheckAKCertificate, "no attestation key certificate in evidence")
 	}
 	if opts.Roots == nil {
-		return nil, absent(CheckAKCertificate, "no trust anchors configured; attestation key certificate cannot be chained")
+		return nil, nil, absent(CheckAKCertificate, "no trust anchors configured; attestation key certificate cannot be chained")
 	}
 
 	intermediates := opts.Intermediates
@@ -120,24 +144,29 @@ func VerifyAKCertificate(leaf *x509.Certificate, extra []*x509.Certificate, opts
 	if now.IsZero() {
 		now = time.Now()
 	}
-	if _, err := leaf.Verify(x509.VerifyOptions{
+	chains, err := leaf.Verify(x509.VerifyOptions{
 		Roots:         opts.Roots,
 		Intermediates: intermediates,
 		CurrentTime:   now,
 		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
-	}); err != nil {
-		return nil, &Error{Class: ClassForged, Check: CheckAKCertificate, Reason: "attestation key certificate does not chain to a trusted anchor: " + err.Error(), Cause: err}
+	})
+	if err != nil {
+		return nil, nil, &Error{Class: ClassForged, Check: CheckAKCertificate, Reason: "attestation key certificate does not chain to a trusted anchor: " + err.Error(), Cause: err}
 	}
+	if len(chains) == 0 || len(chains[0]) == 0 {
+		return nil, nil, forged(CheckAKCertificate, "attestation key certificate verification returned no chain")
+	}
+	root := chains[0][len(chains[0])-1]
 
 	if !opts.AllowUnrestricted && !CarriesVerifiedTPMRestricted(leaf) {
-		return nil, forged(CheckAKCertificate, "attestation key certificate does not carry tcg-cap-verifiedTPMRestricted (2.23.133.11.1.3), required by TCG DevID v1 r12 §8.2")
+		return nil, nil, forged(CheckAKCertificate, "attestation key certificate does not carry tcg-cap-verifiedTPMRestricted (2.23.133.11.1.3), required by TCG DevID v1 r12 §8.2")
 	}
 
 	switch leaf.PublicKey.(type) {
 	case *rsa.PublicKey, *ecdsa.PublicKey:
-		return leaf.PublicKey, nil
+		return leaf.PublicKey, root, nil
 	default:
-		return nil, forged(CheckAKCertificate, "attestation key certificate carries an unsupported public key type")
+		return nil, nil, forged(CheckAKCertificate, "attestation key certificate carries an unsupported public key type")
 	}
 }
 

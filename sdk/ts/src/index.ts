@@ -127,6 +127,7 @@ export {
   type WaitForDeviceLoginOptions,
 } from './clients/oidcCredential.js';
 export { SigningKeyClient } from './clients/signingKey.js';
+export { AttestationAppraisalClient } from './clients/attestationAppraisal.js';
 export { PlatformClient } from './clients/platform.js';
 export { TpmPolicyClient, pcrBranch } from './clients/tpmPolicy.js';
 export { CredentialsClient } from './clients/credentials.js';
@@ -139,6 +140,7 @@ export { SshClient } from './clients/ssh.js';
 
 export type * from './types/common.js';
 export type * from './types/health.js';
+export type * from './types/capabilities.js';
 export type * from './types/backends.js';
 export type * from './types/keys.js';
 export type * from './types/keyVersions.js';
@@ -152,6 +154,7 @@ export type * from './types/tenants.js';
 export type * from './types/passwords.js';
 export type * from './types/oidcCredential.js';
 export type * from './types/signingKey.js';
+export type * from './types/attestationAppraisal.js';
 export type * from './types/platform.js';
 export type * from './types/tpmPolicy.js';
 export type * from './types/credentials.js';

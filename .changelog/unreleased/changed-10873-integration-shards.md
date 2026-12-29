@@ -1,1 +1,0 @@
-- The integration suite runs in CI as parallel shards, each under the step time limit.

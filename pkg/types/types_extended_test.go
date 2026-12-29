@@ -633,6 +633,32 @@ func TestKeyAttributesFromConfig_StandardStoreType(t *testing.T) {
 	assert.Equal(t, StoreSoftware, attrs.StoreType)
 }
 
+// TestKeyAttributesFromConfig_TPMPersistentHandle: a TPM key may name an
+// owner-hierarchy persistent handle, carried to its TPM attributes; a handle
+// outside that range, or one on a key that is not in the TPM, is refused.
+func TestKeyAttributesFromConfig_TPMPersistentHandle(t *testing.T) {
+	config := &KeyConfig{CN: "root", KeyAlgorithm: AlgorithmECDSA, StoreType: StoreTPM2, TPMPersistentHandle: 0x81000100}
+	attrs, err := KeyAttributesFromConfig(t.Context(), config)
+	require.NoError(t, err)
+	require.NotNil(t, attrs.TPMAttributes)
+	assert.Equal(t, uint32(0x81000100), uint32(attrs.TPMAttributes.PersistentHandle))
+
+	config.TPMPersistentHandle = 0
+	attrs, err = KeyAttributesFromConfig(t.Context(), config)
+	require.NoError(t, err)
+	assert.Nil(t, attrs.TPMAttributes, "no handle: no TPM attributes")
+
+	for _, handle := range []uint32{0x80000001, 0x81800000, 0x80FFFFFF} {
+		config.TPMPersistentHandle = handle
+		_, err := KeyAttributesFromConfig(t.Context(), config)
+		require.ErrorIs(t, err, ErrInvalidTPMPersistentHandle, "handle %#x", handle)
+	}
+
+	software := &KeyConfig{CN: "root", KeyAlgorithm: AlgorithmECDSA, StoreType: StoreSoftware, TPMPersistentHandle: 0x81000100}
+	_, err = KeyAttributesFromConfig(t.Context(), software)
+	require.ErrorIs(t, err, ErrInvalidTPMPersistentHandle)
+}
+
 // ========================================================================
 // Test EncodePubKeyPEM
 // ========================================================================

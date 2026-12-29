@@ -29,6 +29,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -291,7 +292,7 @@ func TestMapErrorToStatusCode_AllCases(t *testing.T) {
 		{"MissingCiphertext", ErrMissingCiphertext, http.StatusBadRequest},
 		{"BackendInvalidKeyType", backend.ErrInvalidKeyType, http.StatusBadRequest},
 		{"BackendInvalidKeyPartition", backend.ErrInvalidKeyPartition, http.StatusBadRequest},
-		{"SealingNotSupported", ErrSealingNotSupported, http.StatusBadRequest},
+		{"SealingNotSupported", xkms.ErrSealingNotSupported, http.StatusNotImplemented},
 		{"AlreadyExists", storage.ErrAlreadyExists, http.StatusConflict},
 		{"ServiceUnavailable", ErrServiceUnavailable, http.StatusServiceUnavailable},
 		{"Unknown", &mapTestError{"test error"}, http.StatusInternalServerError},
@@ -379,6 +380,7 @@ func TestDeleteKeyHandler_Success(t *testing.T) {
 	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 	ks.SetKey("del-key", ecKey)
+	withKeyPolicyStore(t)
 
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodDelete, "/api/v1/keys/{id}", ctx.DeleteKeyHandler)

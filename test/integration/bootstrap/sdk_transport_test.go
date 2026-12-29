@@ -18,15 +18,30 @@ package bootstrap
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 )
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+// newTenantRequest is the create request a real SDK caller now sends: a
+// tenant is created with its first admin or not at all, named here by
+// username and certificate (the server takes the admin key's fingerprint
+// from the certificate).
+func newTenantRequest(id, name string) *transport.CreateTenantRequest {
+	return &transport.CreateTenantRequest{
+		ID:            id,
+		Name:          name,
+		AdminUsername: testutil.FirstBootTenantAdmin,
+		AdminCertPEM:  testutil.FirstAdminCertPEM(),
+	}
+}
 
 // uniqueID produces a test-unique identifier to avoid collisions between
 // parallel test runs.
@@ -47,10 +62,7 @@ func TestSDK_Tenant_CreateGetListDelete(t *testing.T) {
 	tenantName := "Integration Test Tenant"
 
 	// --- Create ---
-	createResp, err := tr.CreateTenant(ctx, &transport.CreateTenantRequest{
-		ID:   tenantID,
-		Name: tenantName,
-	})
+	createResp, err := tr.CreateTenant(ctx, newTenantRequest(tenantID, tenantName))
 	if err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
@@ -110,23 +122,40 @@ func TestSDK_Tenant_CreateDuplicate(t *testing.T) {
 
 	tenantID := uniqueID("dup-tenant")
 
-	_, err := tr.CreateTenant(ctx, &transport.CreateTenantRequest{
-		ID:   tenantID,
-		Name: "First",
-	})
+	_, err := tr.CreateTenant(ctx, newTenantRequest(tenantID, "First"))
 	if err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	defer tr.DeleteTenant(ctx, tenantID)
 
-	_, err = tr.CreateTenant(ctx, &transport.CreateTenantRequest{
-		ID:   tenantID,
-		Name: "Duplicate",
-	})
+	_, err = tr.CreateTenant(ctx, newTenantRequest(tenantID, "Duplicate"))
 	if err == nil {
 		t.Error("expected error for duplicate tenant, got nil")
 	}
 	t.Logf("Correctly returned error for duplicate tenant: %v", err)
+}
+
+// TestSDK_Tenant_CreateWithoutFirstAdminRefused pins the rule the create
+// tests above follow: a create naming no first admin is refused with the
+// typed first-admin error, and no tenant is left behind.
+func TestSDK_Tenant_CreateWithoutFirstAdminRefused(t *testing.T) {
+	tr := newSDKTransport(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	tenantID := uniqueID("no-admin-tenant")
+	_, err := tr.CreateTenant(ctx, &transport.CreateTenantRequest{ID: tenantID, Name: "No Admin"})
+	if err == nil {
+		_ = tr.DeleteTenant(ctx, tenantID)
+		t.Fatal("expected a create without a first admin to be refused, got nil")
+	}
+	if !strings.Contains(err.Error(), "requires its first admin") {
+		t.Fatalf("expected the first-admin refusal, got: %v", err)
+	}
+	if _, getErr := tr.GetTenant(ctx, tenantID); getErr == nil {
+		_ = tr.DeleteTenant(ctx, tenantID)
+		t.Fatal("a refused create left the tenant behind")
+	}
 }
 
 func TestSDK_Tenant_GetNonExistent(t *testing.T) {

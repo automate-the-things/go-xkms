@@ -89,11 +89,14 @@ func (e *CrossTenantError) Is(target error) bool { return target == ErrRefused }
 func (e *CrossTenantError) Unwrap() error { return e.err }
 
 // CrossUserError refuses a caller addressing a personal object it does not
-// own.
+// own. Authorize returns it wrapping go-qrdb's *qrdbsdk.ObjectOwnerDeniedError,
+// which errors.As reaches through Unwrap.
 type CrossUserError struct {
 	TenantID      string
 	CallerSubject string
 	Owner         string
+
+	err error
 }
 
 // Error implements the error interface.
@@ -103,6 +106,10 @@ func (e *CrossUserError) Error() string {
 
 // Is matches ErrRefused.
 func (e *CrossUserError) Is(target error) bool { return target == ErrRefused }
+
+// Unwrap returns go-qrdb's *ObjectOwnerDeniedError the refusal came from
+// (qrdbsdk.OwnObject), or nil for an error built by hand.
+func (e *CrossUserError) Unwrap() error { return e.err }
 
 // ServiceScopeError refuses a caller without the explicit service-scope
 // permission addressing a service-owned object.

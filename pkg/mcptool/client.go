@@ -62,7 +62,6 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
-	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/trust/bootstrap"
 )
 
@@ -274,8 +273,21 @@ func (c *Client) Connect(ctx context.Context) error {
 	httpTransport := newStreamableHTTP(baseURL, &http.Transport{TLSClientConfig: tlsConfig}, c.requestHeaders())
 	mcpClient := mcpclient.NewClient(httpTransport)
 
+	if err := openSession(ctx, mcpClient); err != nil {
+		return err
+	}
+
+	c.client = mcpClient
+	c.connected = true
+	return nil
+}
+
+// openSession starts mcpClient's transport and negotiates the MCP protocol
+// version. Its error matches ErrConnectionFailed and the cause; a failed
+// negotiation closes mcpClient, and an error of that close is matched too.
+func openSession(ctx context.Context, mcpClient *mcpclient.Client) error {
 	if startErr := mcpClient.Start(ctx); startErr != nil {
-		return &errs.Detail{Err: ErrConnectionFailed, Detail: fmt.Sprintf("%v", startErr)}
+		return fmt.Errorf("%w: %w", ErrConnectionFailed, startErr)
 	}
 
 	initReq := mcp.InitializeRequest{
@@ -287,13 +299,10 @@ func (c *Client) Connect(ctx context.Context) error {
 	}
 	if _, initErr := mcpClient.Initialize(ctx, initReq); initErr != nil {
 		if closeErr := mcpClient.Close(); closeErr != nil {
-			return &errs.Detail{Err: ErrConnectionFailed, Detail: fmt.Sprintf("initialize failed: %v (close error: %v)", initErr, closeErr)}
+			return fmt.Errorf("%w: initialize failed: %w (close error: %w)", ErrConnectionFailed, initErr, closeErr)
 		}
-		return &errs.Detail{Err: ErrConnectionFailed, Detail: fmt.Sprintf("initialize failed: %v", initErr)}
+		return fmt.Errorf("%w: initialize failed: %w", ErrConnectionFailed, initErr)
 	}
-
-	c.client = mcpClient
-	c.connected = true
 	return nil
 }
 
@@ -407,8 +416,32 @@ func (c *Client) Call(ctx context.Context, method string, params, result interfa
 		}
 		args["params_json"] = string(data)
 	}
+	return c.callTool(ctx, ToolName(method), args, result)
+}
 
-	toolName := ToolName(method)
+// CallTool invokes the MCP tool named tool exactly as given -- no "xkms_"
+// prefix and no "params_json" wrapper -- with args, a JSON object, as the
+// tool's arguments. It is the call shape of the tools go-qrdb derives from
+// a module's gRPC methods (for example
+// trustedca_admin_v1_AdminService_GetStatus), whose arguments are the RPC's
+// request message in protojson form. An empty args sends no arguments.
+// Results and errors are handled exactly as in Call.
+func (c *Client) CallTool(ctx context.Context, tool string, args json.RawMessage, result interface{}) error {
+	if !c.IsConnected() {
+		return ErrNotConnected
+	}
+
+	toolArgs := map[string]any{}
+	if len(args) > 0 {
+		if err := json.Unmarshal(args, &toolArgs); err != nil {
+			return &MarshalError{Operation: "tool arguments", Err: err}
+		}
+	}
+	return c.callTool(ctx, tool, toolArgs, result)
+}
+
+// callTool runs one tool call and decodes its result for Call and CallTool.
+func (c *Client) callTool(ctx context.Context, toolName string, args map[string]any, result interface{}) error {
 	toolResult, err := c.client.CallTool(ctx, mcp.CallToolRequest{
 		Params: mcp.CallToolParams{
 			Name:      toolName,

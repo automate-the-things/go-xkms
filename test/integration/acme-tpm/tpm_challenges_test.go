@@ -33,7 +33,9 @@ import (
 	"testing"
 	"time"
 
+	acmeclient "github.com/jeremyhahn/go-xkms/pkg/acme/client"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
+	xtpm2 "github.com/jeremyhahn/go-xkms/pkg/tpm2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -334,10 +336,65 @@ func TestEndorse01Challenge(t *testing.T) {
 		nonce, err = fetchNonce(client, serverURL)
 		require.NoError(t, err, "Failed to fetch nonce")
 
-		// Submit empty response to the challenge - endorse-01 validates at CSR time
-		challengeResp, err := sendJWSRequest(client, endorseChallenge.URL, struct{}{}, privateKey, accountURL, nonce)
-		require.NoError(t, err, "Failed to respond to challenge")
+		// The account's binding alone never validates endorse-01 (#2875); an
+		// empty answer invalidates the challenge, which the handler tests
+		// pin (TestChallengeHandler_Endorse01_PostAsGetKeepsTheActivation).
+		//
+		// Begin: the TPM creates an activation key and the server returns a
+		// TPM2_MakeCredential challenge against the authorized EK. Complete:
+		// the TPM recovers the secret with TPM2_ActivateCredential, and
+		// returning it validates the challenge.
+		var activationID string
+		secret, err := acmeclient.NewXKMSTPMAdapter(swtpm.GetTPMModule(), swtpm.GetKeyBackend()).AnswerEKActivation(
+			func(activationKeyPublic []byte) (*xtpm2.CredentialChallenge, error) {
+				nonce, err := fetchNonce(client, serverURL)
+				if err != nil {
+					return nil, err
+				}
+				resp, err := sendJWSRequest(client, endorseChallenge.URL, map[string]string{
+					"activationKey": base64.RawURLEncoding.EncodeToString(activationKeyPublic),
+				}, privateKey, accountURL, nonce)
+				if err != nil {
+					return nil, err
+				}
+				defer resp.Body.Close()
+				var began struct {
+					EKActivation struct {
+						ChallengeID     string `json:"challengeId"`
+						CredentialBlob  string `json:"credentialBlob"`
+						EncryptedSecret string `json:"encryptedSecret"`
+					} `json:"ekActivation"`
+				}
+				if resp.StatusCode != http.StatusOK {
+					body, _ := io.ReadAll(resp.Body)
+					return nil, fmt.Errorf("begin EK activation: %d %s", resp.StatusCode, body)
+				}
+				if err := json.NewDecoder(resp.Body).Decode(&began); err != nil {
+					return nil, err
+				}
+				blob, err := base64.RawURLEncoding.DecodeString(began.EKActivation.CredentialBlob)
+				if err != nil {
+					return nil, err
+				}
+				encSecret, err := base64.RawURLEncoding.DecodeString(began.EKActivation.EncryptedSecret)
+				if err != nil {
+					return nil, err
+				}
+				activationID = began.EKActivation.ChallengeID
+				return &xtpm2.CredentialChallenge{CredentialBlob: blob, EncryptedSecret: encSecret}, nil
+			})
+		require.NoError(t, err, "EK credential activation failed")
+		t.Log("  ✓ EK credential activation answered by the TPM")
+
+		nonce, err = fetchNonce(client, serverURL)
+		require.NoError(t, err, "Failed to fetch nonce")
+		challengeResp, err := sendJWSRequest(client, endorseChallenge.URL, map[string]string{
+			"challengeId": activationID,
+			"secret":      base64.RawURLEncoding.EncodeToString(secret),
+		}, privateKey, accountURL, nonce)
+		require.NoError(t, err, "Failed to complete EK credential activation")
 		challengeResp.Body.Close()
+		require.Equal(t, http.StatusOK, challengeResp.StatusCode, "the completed activation must be accepted")
 		t.Logf("  Challenge response status: %d", challengeResp.StatusCode)
 
 		// Poll authorization until valid
@@ -407,10 +464,14 @@ func TestEndorse01Challenge(t *testing.T) {
 		nonce, err = fetchNonce(client, serverURL)
 		require.NoError(t, err, "Failed to fetch nonce")
 
+		// The admin approves the request the device shows; finalize
+		// presents it beside the CSR (go-xkms#2616).
 		finalizeReq := struct {
-			CSR string `json:"csr"`
+			CSR                string `json:"csr"`
+			EndorsementRequest string `json:"endorsementRequest"`
 		}{
-			CSR: base64URLEncode(csrDER),
+			CSR:                base64URLEncode(csrDER),
+			EndorsementRequest: approvedEndorsementRequest(t, ekPublicKey),
 		}
 
 		resp, err = sendJWSRequest(client, order.Finalize, finalizeReq, privateKey, accountURL, nonce)

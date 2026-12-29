@@ -63,7 +63,7 @@ func TestAuthorizedPolicy_EveryCommandFailurePropagates(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			sweepEachCommandFailure(t, func(t *testing.T) (transport.TPM, func(transport.TPM) error) {
+			sweepEachCommandFailureOnOneFixture(t, func(t *testing.T) (transport.TPM, func(transport.TPM) error) {
 				f := tt.fixture(t)
 				key := tt.key(t, f)
 

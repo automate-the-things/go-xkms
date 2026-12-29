@@ -109,6 +109,12 @@ func extractEndpoint(path string) string {
 		return "unknown"
 	}
 
+	// The RFC 9773 renewalInfo identifier is base64url text, not a numeric
+	// ID, so it would otherwise make one metric series per certificate.
+	if parts[0] == "renewal-info" {
+		return "renewal-info"
+	}
+
 	// Build endpoint name, skipping numeric IDs
 	var endpoint []string
 	for _, part := range parts {

@@ -21,6 +21,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math/big"
 	"sync"
@@ -764,6 +765,13 @@ func GeneratePIVKey(ctx context.Context, req *transport.GeneratePIVKeyRequest) (
 			"output_format", format, "error", err)
 		return nil, err
 	}
+	if signer == nil {
+		err := fmt.Errorf("%w: key generator returned no signer", ErrPIVSignerNotAvailable)
+		slog.Error("PIV generate key failed",
+			"slot", req.Slot, "algorithm", req.Algorithm, "backend", req.Backend,
+			"output_format", format, "error", err)
+		return nil, err
+	}
 
 	// Encode public key.
 	pubKeyDER, err := x509.MarshalPKIXPublicKey(signer.Public())
@@ -888,10 +896,27 @@ func SelfSignExistingPIVKey(ctx context.Context, backend, slotStr, commonName st
 		return "", ErrPIVNotInitialized
 	}
 
-	signer, err := Signer(ctx, attrs)
+	// The slot key is a system-tenant device key, used here for the
+	// device's own certificate (audited as piv_self_signed_cert_issued).
+	// Its signature is one use of that key: it goes through the key-use
+	// gate, resolved in the system tenant that owns the slot, and is
+	// audited under the requesting caller.
+	if err := validateTenantAccess(attrs); err != nil {
+		return "", err
+	}
+	keyBackend, err := BackendFor(attrs)
 	if err != nil {
 		return "", err
 	}
+	raw, err := keyBackend.Signer(ctx, attrs)
+	if err != nil {
+		return "", err
+	}
+	h, err := newGatedKeyHandle(withSystemOwnedKey(ctx), keyBackend, attrs, raw.Public())
+	if err != nil {
+		return "", err
+	}
+	signer := gatedSigner{h}
 
 	subject := pkix.Name{CommonName: commonName}
 	if commonName == "" {

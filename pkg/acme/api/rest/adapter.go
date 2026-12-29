@@ -152,8 +152,10 @@ func parseErrorBody(statusCode int, body []byte) error {
 	var problem problemDetail
 	if len(body) > 0 {
 		err := json.Unmarshal(body, &problem)
-		if err == nil && problem.Type == admin.ProblemTypeTenantStatusUnsupported {
-			return admin.TenantStatusUnsupported()
+		if err == nil {
+			if typed := admin.TenantStatusProblem(problem.Type, problem.Detail); typed != nil {
+				return typed
+			}
 		}
 		if err == nil && problem.Detail != "" {
 			return caerrors.ConnectionFailureError("%s: %s (status %d)", problem.Title, problem.Detail, statusCode)
@@ -293,11 +295,9 @@ func (a *Adapter) DeleteTenant(ctx context.Context, tenantID string) error {
 	return decodeResponse(resp, nil)
 }
 
-// ListTenants lists all tenants.
+// ListTenants lists tenants. A status filter goes to the server, which
+// answers an unknown status with the tenant-status-invalid problem.
 func (a *Adapter) ListTenants(ctx context.Context, req *admin.ListTenantsRequest) ([]*admin.TenantInfo, *admin.Pagination, error) {
-	if req.Status != "" {
-		return nil, nil, admin.TenantStatusUnsupported()
-	}
 	resp, err := a.doRequest(ctx, http.MethodGet, api.TenantListPath(req), nil)
 	if err != nil {
 		return nil, nil, err
@@ -565,7 +565,8 @@ func (a *Adapter) DeleteTenantRole(ctx context.Context, tenantID, roleID string)
 
 // ListTenantRoles lists all roles for a tenant.
 func (a *Adapter) ListTenantRoles(ctx context.Context, tenantID string, req *db.ListRolesRequest) (*db.ListRolesResponse, error) {
-	resp, err := a.doRequest(ctx, http.MethodGet, fmt.Sprintf("/api/v1/tenants/%s/roles", tenantID), nil)
+	path := fmt.Sprintf("/api/v1/tenants/%s/roles?page=%d&page_size=%d", tenantID, req.Page, req.PageSize)
+	resp, err := a.doRequest(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -638,7 +639,8 @@ func (a *Adapter) DeleteTenantUser(ctx context.Context, tenantID, userID string)
 
 // ListTenantUsers lists all users for a tenant.
 func (a *Adapter) ListTenantUsers(ctx context.Context, tenantID string, req *db.ListUsersRequest) (*db.ListUsersResponse, error) {
-	resp, err := a.doRequest(ctx, http.MethodGet, fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), nil)
+	path := fmt.Sprintf("/api/v1/tenants/%s/users?page=%d&page_size=%d", tenantID, req.Page, req.PageSize)
+	resp, err := a.doRequest(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, err
 	}

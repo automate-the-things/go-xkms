@@ -137,6 +137,14 @@ func (f *grpcFakeUserClient) EnableUser(_ context.Context, id uint64) error {
 	return nil
 }
 
+func (f *grpcFakeUserClient) ActivateWithCertBinding(context.Context, uint64, string, int64) (*qrdbtransport.User, error) {
+	return nil, errors.New("not used")
+}
+
+func (f *grpcFakeUserClient) ActivatePending(context.Context, uint64) (*qrdbtransport.User, error) {
+	return nil, errors.New("not used")
+}
+
 func (f *grpcFakeUserClient) DisableUser(_ context.Context, id uint64) error {
 	u, ok := f.byID[id]
 	if !ok {

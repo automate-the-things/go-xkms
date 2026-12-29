@@ -221,3 +221,55 @@ func TestOTAImageKeyRoutes_ExportPublicKeyNeedsKeysGet(t *testing.T) {
 	}
 	t.Fatal("GET /api/v1/ota-image-keys/{board}/public-key is not routed")
 }
+
+func TestOTAImageKeyHandlers_BoardKeyIsPerTenant(t *testing.T) {
+	h, _ := crossTenantHandlerContext(t)
+	router := otaImageRouter(h)
+	base := "/api/v1/ota-image-keys/" + otaTestBoard
+
+	serve := func(method, path string, body interface{}, tenant string) *httptest.ResponseRecorder {
+		t.Helper()
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, tenantIdentityRequest(t, method, path, body, tenant))
+		return w
+	}
+	type publicKey struct {
+		Version uint32 `json:"version"`
+		Raw     []byte `json:"raw"`
+	}
+	export := func(tenant string) (*httptest.ResponseRecorder, publicKey) {
+		t.Helper()
+		w := serve(http.MethodGet, base+"/public-key?backend="+crossTenantSource, nil, tenant)
+		var pk publicKey
+		if w.Code == http.StatusOK {
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &pk))
+		}
+		return w, pk
+	}
+
+	w := serve(http.MethodPost, base, OTAImageKeyRequest{Backend: crossTenantSource, Algorithm: "ES256"}, crossTenantA)
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	w, keyA := export(crossTenantA)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	w = serve(http.MethodPost, base+"/rotate", OTAImageKeyRequest{Backend: crossTenantSource}, crossTenantB)
+	assert.Equal(t, http.StatusNotFound, w.Code, "tenant B rotates tenant A's board key: %s", w.Body.String())
+	digest := sha256.Sum256([]byte("firmware image"))
+	w = serve(http.MethodPost, base+"/sign", OTAImageSignRequest{
+		Backend: crossTenantSource, Data: digest[:], DataIsDigest: true,
+	}, crossTenantB)
+	assert.Equal(t, http.StatusNotFound, w.Code, "tenant B signs with tenant A's board key: %s", w.Body.String())
+	w, _ = export(crossTenantB)
+	assert.Equal(t, http.StatusNotFound, w.Code, "tenant B exports tenant A's board key: %s", w.Body.String())
+
+	w = serve(http.MethodPost, base, OTAImageKeyRequest{Backend: crossTenantSource, Algorithm: "ES256"}, crossTenantB)
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	w, keyB := export(crossTenantB)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.NotEqual(t, keyA.Raw, keyB.Raw, "each tenant has its own key for the same board")
+
+	w, again := export(crossTenantA)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, uint32(1), again.Version)
+	assert.Equal(t, keyA.Raw, again.Raw, "tenant B's create did not replace tenant A's key")
+}

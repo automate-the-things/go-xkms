@@ -184,14 +184,13 @@ func TestNewModule_AdminAndOwnerHoldEveryRESTPermission(t *testing.T) {
 
 // TestNewModule_UserRoleStoresPasswords proves the built-in User role can
 // store entries in the password vault -- the store is for users -- while
-// changing another user's shared entry stays with its owner or an
-// administrator (XKMSService.checkSharedPasswordOwnership).
+// changing another user's shared entry stays with its owner or a holder of
+// passwords:administer_shared (XKMSService.checkSharedPasswordOwnership).
 func TestNewModule_UserRoleStoresPasswords(t *testing.T) {
 	_, err := NewModule(func() *xkms.XKMSService { return nil })
 	require.NoError(t, err)
 
-	for _, action := range []string{auth.ActionWrite, auth.ActionDelete} {
-		perm := qrdbsdk.Permission(auth.ResourcePasswords + ":" + action)
+	for _, perm := range []qrdbsdk.Permission{qrdbsdk.PermissionPasswordsWrite, qrdbsdk.PermissionPasswordsDelete} {
 		assert.True(t, qrdbsdk.HasPermissionRoleGrant(qrdbsdk.PermissionRoleUser, perm), "user must hold %s", perm)
 	}
 	assert.False(t, qrdbsdk.HasPermissionRoleGrant(qrdbsdk.PermissionRoleUser,
@@ -242,28 +241,44 @@ func TestNewModule_OperatorGrants(t *testing.T) {
 	_, err := NewModule(func() *xkms.XKMSService { return nil })
 	require.NoError(t, err)
 
-	for _, p := range []string{"tpm_policy:get", "tpm_policy:verify", "trust_roots:list", "bootstrap:read", "ssh:service", "oidc_credentials:token"} {
+	for _, p := range []string{"tpm_policy:get", "tpm_policy:verify", "trust_roots:list", "bootstrap:read", "ssh:service", "oidc_credentials:token", "crypto_policy:get"} {
 		assert.True(t, qrdbsdk.HasPermissionRoleGrant(qrdbsdk.PermissionRoleOperator, qrdbsdk.Permission(p)), "Operator must hold %s", p)
 	}
-	for _, p := range []string{"tpm_policy:create", "tpm_policy:delete", "trust_roots:import", "tenants:set_tpm_mode", "keys:update", "oidc_credentials:create"} {
+	for _, p := range []string{"tpm_policy:create", "tpm_policy:delete", "trust_roots:import", "tenants:set_tpm_mode", "keys:update", "oidc_credentials:create", "crypto_policy:update"} {
 		assert.False(t, qrdbsdk.HasPermissionRoleGrant(qrdbsdk.PermissionRoleOperator, qrdbsdk.Permission(p)), "Operator must not hold %s", p)
 	}
 }
 
-// TestNewModule_DeclaresGovernanceDutyForOwnedPermissions checks that every
-// governance declaration names a permission xkms owns -- qrdb declares the
-// duty of its own, and a conflicting declaration panics at startup -- and
-// that the declarations are in force once the module is built.
-func TestNewModule_DeclaresGovernanceDutyForOwnedPermissions(t *testing.T) {
+// TestNewModule_EveryRoleHoldsTheConnectProbes proves every built-in role a
+// client runs as holds keys:health and keys:algorithms: the gRPC and Unix
+// transports' Connect calls Health before returning, so a role without
+// keys:health cannot connect at all.
+func TestNewModule_EveryRoleHoldsTheConnectProbes(t *testing.T) {
 	_, err := NewModule(func() *xkms.XKMSService { return nil })
 	require.NoError(t, err)
 
-	owned := map[qrdbsdk.Permission]bool{}
-	for _, p := range ownedScopedPermissions() {
-		owned[p] = true
+	for _, role := range []string{qrdbsdk.PermissionRoleAdmin, qrdbsdk.PermissionRoleOperator, qrdbsdk.PermissionRoleUser, qrdbsdk.PermissionRoleAuditor} {
+		for _, perm := range []qrdbsdk.Permission{xkms.PermissionKeysHealth, xkms.PermissionKeysAlgorithms} {
+			assert.True(t, qrdbsdk.HasPermissionRoleGrant(role, perm), "%s must hold %s", role, perm)
+		}
 	}
+}
+
+// TestNewModule_DeclaresGovernanceDutyForOwnedPermissions checks that every
+// governance declaration names a module permission whose duty go-qrdb leaves
+// undeclared -- qrdb declares the duty of its own, and a conflicting
+// declaration panics at startup; the device:* family is qrdb-scoped but
+// xkms-dutied -- and that the declarations are in force once the module is
+// built.
+func TestNewModule_DeclaresGovernanceDutyForOwnedPermissions(t *testing.T) {
+	require.NoError(t, upstreamSnapshotErr, "upstream snapshot")
+	_, err := NewModule(func() *xkms.XKMSService { return nil })
+	require.NoError(t, err)
+
 	for _, p := range governancePermissions() {
-		assert.True(t, owned[p], "%s is not an xkms-owned permission; go-qrdb declares its duty", p)
+		upstream, ok := upstreamDuty[p]
+		require.True(t, ok, "%s is not a module permission", p)
+		assert.Equal(t, qrdbsdk.PermissionDutyUndeclared, upstream, "go-qrdb declares the duty of %s; xkms must not", p)
 		assert.Equal(t, qrdbsdk.PermissionDutyGovernance, qrdbsdk.LookupPermissionDuty(p), "duty of %s", p)
 	}
 }

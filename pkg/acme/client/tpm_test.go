@@ -37,6 +37,7 @@ import (
 	"github.com/google/go-tpm/tpm2"
 	"github.com/google/go-tpm/tpm2/transport"
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
+	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
@@ -149,7 +150,8 @@ func (s *simpleTPM) EKAttributes() (*KeyAttributes, error) {
 	}, nil
 }
 
-func (s *simpleTPM) TPMManufacturer() (string, error) { return testTPMManufacturer, nil }
+func (s *simpleTPM) TPMManufacturer() (string, error)         { return testTPMManufacturer, nil }
+func (s *simpleTPM) TPMDescription() (*TPMDescription, error) { return testTPMDescription(), nil }
 
 func (s *simpleTPM) IAKAttributes() (*KeyAttributes, error) {
 	if s.iakAttrs != nil {
@@ -2109,6 +2111,45 @@ func TestIDevIDCSR_Structure(t *testing.T) {
 // returned by every TPM test double.
 const testTPMManufacturer = "id:49424D00"
 
+// testTPMDescription is the model, firmware version and TPM specification
+// every TPM test double reports.
+func testTPMDescription() *TPMDescription {
+	return &TPMDescription{
+		Model:           "SW   TPM",
+		FirmwareVersion: "8217.4131",
+		Specification:   ca.TCGTPMSpecification{Family: "2.0", Level: 0, Revision: 138},
+	}
+}
+
+func TestTPMDescriptionFromProperties_TCGEKProfile_3_2_9(t *testing.T) {
+	got, err := tpmDescriptionFromProperties("SW   TPM", 8217, 4131, "2.0", 0, "1.38")
+	if err != nil {
+		t.Fatalf("tpmDescriptionFromProperties: %v", err)
+	}
+	if *got != *testTPMDescription() {
+		t.Fatalf("description = %+v, want %+v", *got, *testTPMDescription())
+	}
+}
+
+func TestTPMDescriptionFromProperties_RefusesMissingValues(t *testing.T) {
+	cases := []struct {
+		name, model, family, revision string
+	}{
+		{"no model", "", "2.0", "1.38"},
+		{"no family", "SW   TPM", " ", "1.38"},
+		{"no revision", "SW   TPM", "2.0", ""},
+		{"revision not major.minor", "SW   TPM", "2.0", "138"},
+		{"revision not numeric", "SW   TPM", "2.0", "1.x"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := tpmDescriptionFromProperties(tc.model, 1, 2, tc.family, 0, tc.revision); err == nil {
+				t.Fatal("tpmDescriptionFromProperties accepted a TPM missing a value, want an error")
+			}
+		})
+	}
+}
+
 func TestXKMSTPMAdapter_TPMManufacturer(t *testing.T) {
 	t.Run("returns the code the TPM reports", func(t *testing.T) {
 		adapter := NewXKMSTPMAdapter(&mockXKMSTPM{
@@ -2184,3 +2225,64 @@ func newMemoryStorage(t *testing.T) xkmssdk.StorageBackend {
 
 // testDeviceIdentity is the identity the test TPM doubles attest under.
 const testDeviceIdentity = "test-device-identity"
+
+// TestKeyAttributes_Coverage tests KeyAttributes struct
+func TestKeyAttributes_Coverage(t *testing.T) {
+	attrs := &KeyAttributes{
+		KeyID:              "test-key-id",
+		Algorithm:          "RSA-2048",
+		SignatureAlgorithm: x509.SHA256WithRSA,
+		TPMPublicBytes:     []byte("tpm-public-bytes"),
+	}
+
+	assert.Equal(t, "test-key-id", attrs.KeyID)
+	assert.Equal(t, "RSA-2048", attrs.Algorithm)
+	assert.Equal(t, x509.SHA256WithRSA, attrs.SignatureAlgorithm)
+	assert.NotNil(t, attrs.TPMPublicBytes)
+}
+
+// TestIDevIDCSR_Coverage tests IDevIDCSR struct
+func TestIDevIDCSR_Coverage(t *testing.T) {
+	csr := &IDevIDCSR{
+		CSR:                []byte("csr-data"),
+		IAKPublic:          []byte("iak-public"),
+		QualifyingData:     []byte("qualifying-data"),
+		SignatureAlgorithm: x509.SHA256WithRSA,
+	}
+
+	assert.NotNil(t, csr.CSR)
+	assert.NotNil(t, csr.IAKPublic)
+	assert.NotNil(t, csr.QualifyingData)
+	assert.Equal(t, x509.SHA256WithRSA, csr.SignatureAlgorithm)
+}
+
+// =============================================================================
+// COSE Algorithm Tests
+// =============================================================================
+
+func TestCoveragePush_SignatureAlgorithmFromCOSE(t *testing.T) {
+	tests := []struct {
+		name     string
+		coseAlg  COSEAlgorithm
+		expected x509.SignatureAlgorithm
+	}{
+		{"ES256", COSEAlgorithmES256, x509.ECDSAWithSHA256},
+		{"ES384", COSEAlgorithmES384, x509.ECDSAWithSHA384},
+		{"ES512", COSEAlgorithmES512, x509.ECDSAWithSHA512},
+		{"RS256", COSEAlgorithmRS256, x509.SHA256WithRSA},
+		{"RS384", COSEAlgorithmRS384, x509.SHA384WithRSA},
+		{"RS512", COSEAlgorithmRS512, x509.SHA512WithRSA},
+		{"PS256", COSEAlgorithmPS256, x509.SHA256WithRSAPSS},
+		{"PS384", COSEAlgorithmPS384, x509.SHA384WithRSAPSS},
+		{"PS512", COSEAlgorithmPS512, x509.SHA512WithRSAPSS},
+		{"EdDSA", COSEAlgorithmEdDSA, x509.PureEd25519},
+		{"Unknown", COSEAlgorithmUnknown, x509.UnknownSignatureAlgorithm},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := SignatureAlgorithmFromCOSE(tt.coseAlg)
+			assert.Equal(t, tt.expected, result)
+		})
+	}
+}

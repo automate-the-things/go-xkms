@@ -1,7 +1,7 @@
 # GO_BUILD_TAGS is the extra build-tag set ci-template passes to every stage
 # it calls: `make lint|build|coverage|security|integration-test
 # GO_BUILD_TAGS='a b'` (space separated; go-xkms#1603). Included by the root
-# Makefile and by xkey/Makefile, so both join it the same way.
+# Makefile.
 #
 # $(call go_tags,TAGS) is the one join every -tags flag goes through. With
 # GO_BUILD_TAGS empty or unset it is TAGS exactly as given, so no command line

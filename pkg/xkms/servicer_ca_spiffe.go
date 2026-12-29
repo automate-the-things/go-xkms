@@ -18,8 +18,9 @@ import (
 	"errors"
 	"strconv"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
-	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/spiffe"
 )
 
@@ -49,6 +50,16 @@ var (
 	// to issue.
 	ErrSPIFFEKindForbidden = errors.New("ca: caller may not issue this spiffe kind")
 )
+
+// PermissionCertsIssueService (certs:issue_service) is the explicit
+// permission to issue a certificate whose SPIFFE URI SAN names the svc
+// (service) kind (go-xkms#1659). A svc identity is a workload credential
+// other services trust as a node or agent, so it is a privilege beyond
+// certs:issue, checked by checkSPIFFEKind in addition to the transport's
+// certs:issue gate. go-qrdb's SDK re-exports the rest of the certs family
+// but not this permission, so xkms declares it here, in go-qrdb's Permission
+// type, and pkg/apimodule registers it and declares its scope.
+const PermissionCertsIssueService = qrdbsdk.Permission("certs:issue_service")
 
 // SPIFFEKindPermissionError refuses a CSR whose SPIFFE kind needs a
 // permission the caller does not hold. It matches ErrSPIFFEKindForbidden and
@@ -94,10 +105,10 @@ func (s *XKMSService) checkSPIFFEKind(ctx context.Context, req *transport.SignCS
 		return &ErrValidation{Sentinel: ErrSPIFFEKindWithoutTrustDomain}
 	}
 	if req.SPIFFEKind == spiffe.KindService {
-		if err := s.AuthorizeCaller(ctx, auth.ResourceCerts, auth.ActionIssueService); err != nil {
+		if err := s.AuthorizeCaller(ctx, qrdbsdk.PermissionResource(PermissionCertsIssueService), qrdbsdk.PermissionAction(PermissionCertsIssueService)); err != nil {
 			return &SPIFFEKindPermissionError{
 				Kind:       req.SPIFFEKind,
-				Permission: auth.ResourceCerts + ":" + auth.ActionIssueService,
+				Permission: string(PermissionCertsIssueService),
 				Err:        err,
 			}
 		}

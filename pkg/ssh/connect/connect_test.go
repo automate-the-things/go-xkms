@@ -14,6 +14,7 @@
 package connect
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -144,6 +145,52 @@ func TestStart_ArgsEnvAndSeed(t *testing.T) {
 	body, _ := os.ReadFile(sess.knownHostsFile)
 	if !strings.Contains(string(body), "server.example.com ssh-ed25519 ") {
 		t.Fatalf("known_hosts not seeded: %q", body)
+	}
+}
+
+// TestStart_OffersTheAgentHeldKey: the signer lives only in the in-process
+// agent, so with IdentitiesOnly=yes ssh offers it only when an IdentityFile
+// names it. The argv names a file holding exactly the signer's public key
+// (ssh then asks the agent to sign with it), and IdentitiesOnly=yes stays so
+// no other identity is tried.
+func TestStart_OffersTheAgentHeldKey(t *testing.T) {
+	ctx := context.Background()
+	store, _ := known_hosts.NewDAOStore(testutil.NewMemoryDAOFactory())
+	signer := testSigner(t)
+	sess, err := Start(ctx, Request{
+		Host: "server.example.com", Signer: signer, KnownHostsStore: store,
+		Scope: scope.User, Owner: "alice",
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer sess.SyncAndStop(context.Background())
+
+	if !contains(sess.Args, "IdentitiesOnly=yes") {
+		t.Fatalf("args missing IdentitiesOnly: %v", sess.Args)
+	}
+	var identity string
+	for i, a := range sess.Args {
+		if a == "-i" && i+1 < len(sess.Args) {
+			identity = sess.Args[i+1]
+		}
+	}
+	if identity == "" {
+		t.Fatalf("args name no identity for the agent-held key: %v", sess.Args)
+	}
+	if !filepath.IsAbs(identity) {
+		t.Fatalf("identity file %q is not absolute", identity)
+	}
+	body, err := os.ReadFile(identity)
+	if err != nil {
+		t.Fatalf("read identity file: %v", err)
+	}
+	pub, _, _, _, err := ssh.ParseAuthorizedKey(body)
+	if err != nil {
+		t.Fatalf("identity file is not a public key: %v", err)
+	}
+	if !bytes.Equal(pub.Marshal(), signer.PublicKey().Marshal()) {
+		t.Fatal("identity file names another key than the agent's signer")
 	}
 }
 

@@ -24,16 +24,23 @@
 # scripts/generate-test-certs.sh before this config is read. Nothing in
 # this suite dials that listener directly.
 
+# Every ACME admin transport the suite drives (XKMSCTL_ACME_TRANSPORTS in
+# docker-compose.yml): REST and QUIC (HTTP/3, UDP) on 8443, the node's gRPC
+# (AdminService, pkg/apimodule/admin_module.go's RegisterGRPC) on 9443, and
+# MCP over TLS on 9444.
 server:
   host: "0.0.0.0"
   rest_port: 8443
+  grpc_port: 9443
+  quic_port: 8443
+  mcp_port: 9444
 
 protocols:
   unix: false
   rest: true
-  grpc: false
-  quic: false
-  mcp: false
+  grpc: true
+  quic: true
+  mcp: true
 
 logging:
   level: "debug"

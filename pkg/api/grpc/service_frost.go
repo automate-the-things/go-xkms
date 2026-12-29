@@ -19,8 +19,8 @@ import (
 	"context"
 	"fmt"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
-	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/keyprovider/frost"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	"google.golang.org/grpc/codes"
@@ -93,7 +93,7 @@ func (s *Service) FrostGenerateKey(ctx context.Context, req *pb.FrostGenerateKey
 	// the same permission as any other key creation (see GenerateKey in
 	// service.go), and identically in the MCP frost.generateKey permission
 	// entry.
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionCreate, req.KeyId); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysCreate, req.KeyId); err != nil {
 		return nil, err
 	}
 	svc, err := s.frostService()
@@ -149,7 +149,7 @@ func (s *Service) FrostImportKey(ctx context.Context, req *pb.FrostImportKeyRequ
 
 	// Importing a key package installs externally supplied secret-share
 	// material, which is the same privilege ImportKey carries.
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionImport, req.Package.KeyId); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysImport, req.Package.KeyId); err != nil {
 		return nil, err
 	}
 	svc, err := s.frostService()
@@ -184,7 +184,7 @@ func (s *Service) FrostImportKey(ctx context.Context, req *pb.FrostImportKeyRequ
 func (s *Service) FrostListKeys(ctx context.Context, req *pb.FrostListKeysRequest) (*pb.FrostListKeysResponse, error) {
 	// Enumerating key material is a listing, exactly as ListKeys is. There is
 	// no per-key subject to name, so the resource ID is empty.
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionList, ""); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysList, ""); err != nil {
 		return nil, err
 	}
 	svc, err := s.frostService()
@@ -218,7 +218,7 @@ func (s *Service) FrostGetKey(ctx context.Context, req *pb.FrostGetKeyRequest) (
 	}
 
 	// Reading a key's metadata is the GetKey privilege.
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionGet, req.KeyId); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysGet, req.KeyId); err != nil {
 		return nil, err
 	}
 	svc, err := s.frostService()
@@ -240,7 +240,7 @@ func (s *Service) FrostDeleteKey(ctx context.Context, req *pb.FrostDeleteKeyRequ
 	}
 
 	// Destroying a share is the DeleteKey privilege.
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionDelete, req.KeyId); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysDelete, req.KeyId); err != nil {
 		return nil, err
 	}
 	svc, err := s.frostService()
@@ -265,7 +265,7 @@ func (s *Service) FrostGenerateNonces(ctx context.Context, req *pb.FrostGenerate
 
 	// Round 1 commits this participant's share to a signing session: it is a
 	// step of signing with the key, so it takes the signing permission.
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionSign, req.KeyId); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysSign, req.KeyId); err != nil {
 		return nil, err
 	}
 	svc, err := s.frostService()
@@ -303,7 +303,7 @@ func (s *Service) FrostSignRound(ctx context.Context, req *pb.FrostSignRoundRequ
 	}
 
 	// Round 2 produces a signature share over the caller's message: signing.
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionSign, req.KeyId); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysSign, req.KeyId); err != nil {
 		return nil, err
 	}
 	svc, err := s.frostService()
@@ -348,7 +348,7 @@ func (s *Service) FrostAggregate(ctx context.Context, req *pb.FrostAggregateRequ
 
 	// Aggregation is the step that yields the completed group signature, so it
 	// carries the signing permission rather than a weaker read verb.
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionSign, req.KeyId); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysSign, req.KeyId); err != nil {
 		return nil, err
 	}
 	svc, err := s.frostService()
@@ -391,7 +391,7 @@ func (s *Service) FrostVerify(ctx context.Context, req *pb.FrostVerifyRequest) (
 	}
 
 	// Verification only reads the group public key: the Verify privilege.
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionVerify, req.KeyId); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysVerify, req.KeyId); err != nil {
 		return nil, err
 	}
 	svc, err := s.frostService()

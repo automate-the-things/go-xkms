@@ -228,6 +228,29 @@ func TestPrivatePKIConfigExcludesRegisteredLints(t *testing.T) {
 	}
 }
 
+// TestPrivatePKIConfigExcludesReservedPolicyLint pins the policy decision
+// zlint v3.7.4 checks again: the private PKI asserts no CA/Browser Forum
+// reserved policy identifier, so PrivatePKIConfig does not run
+// e_sub_cert_reserved_policy_missing, while the Baseline Requirements Config
+// still does.
+func TestPrivatePKIConfigExcludesReservedPolicyLint(t *testing.T) {
+	const name = "e_sub_cert_reserved_policy_missing"
+	private, err := New(PrivatePKIConfig())
+	if err != nil {
+		t.Fatalf("New(PrivatePKIConfig()): %v", err)
+	}
+	if private.registry.ByName(name) != nil {
+		t.Errorf("PrivatePKIConfig runs %q", name)
+	}
+	strict, err := New(Config{})
+	if err != nil {
+		t.Fatalf("New(Config{}): %v", err)
+	}
+	if strict.registry.ByName(name) == nil {
+		t.Errorf("Config{} does not run %q", name)
+	}
+}
+
 // ed25519Issuer returns a test root with an Ed25519 key, which the CA
 // supports for signing (pkg/ca determineSignatureAlgorithm).
 func ed25519Issuer(t *testing.T) (*x509.Certificate, ed25519.PrivateKey) {

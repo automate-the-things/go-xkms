@@ -1,6 +1,6 @@
 # Auth Factors — API
 
-> **Status: NORMATIVE** · Feature: `auth-factors` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `auth-factors` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 Transport shapes: [`../key-management/api.md`](../key-management/api.md)
 §"How the six transports are shaped".
@@ -21,7 +21,7 @@ What *is* on the wire is (a) the hardware operations each factor wraps, and
 |---|---|---|
 | Build the canonical factor slice | `factor.DefaultFactors(cfg)` | the authoritative list: `piv`, `pkcs11`, `fido2`, `mtls` |
 | Build a registry with them | `factor.NewDefaultRegistry(cfg)` | returns `*qrdbsdk.AuthFactorRegistry`; administrator enrolment |
-| Build an embedded node's registry | `factor.NewNodeRegistry(cfg)` | every factor but `mtls`; go-qrdb's own `mtls` factor serves quorum share holders (`pkg/factor/registry.go:114`) |
+| Build an embedded node's registry | `factor.NewNodeRegistry(cfg)` | every factor but `mtls`; go-qrdb's own `mtls` factor serves quorum share holders (`pkg/factor/registry.go:106`) |
 | Register into an existing registry | `registry.Register(f)` for each of `DefaultFactors(cfg)` | the registry type is **go-qrdb's** |
 | Decoy enrollment for a user with no enrollment | `f.DecoyEnrollment(seed, userID, like)` on each factor | called by go-qrdb's login ceremony, not by composers; the decoy's challenge `MethodData` has the same keys and types as a real one |
 
@@ -34,20 +34,26 @@ importing `pkg/*`:
 
 | Need | SDK call | Source |
 |---|---|---|
-| Hardware factor verification inside an embedded qrdb node | `xkms.WithXKMSFactorVerifiers(AuthFactorOptions)` returns `embedded.Option`s for qrdb's embedded transport | `sdk/go/auth.go:149` |
-| Factor records (enroll, list, remove) and the rest of the identity plane | `xkms.Auth(qrdbClient)`: `Users`, `Roles`, `Permissions`, `Factors`, `Login`, `Sessions`, `RBAC`, `VolumePools` | `sdk/go/auth.go:38,80` |
+| Hardware factor verification inside an embedded qrdb node | `xkms.WithXKMSFactorVerifiers(AuthFactorOptions)` returns `embedded.Option`s for qrdb's embedded transport | `sdk/go/auth.go:167` |
+| Factor records (enroll, list, remove) and the rest of the identity plane | `xkms.Auth(qrdbClient)`: `Users`, `Roles`, `Permissions`, `Factors`, `Login`, `Sessions`, `RBAC`, `VolumePools` | `sdk/go/auth.go:39,81` |
 | PIV login and the session pair | `xkms.NewLoginClient(cfg)`: `PIVLogin`, `Refresh`, `Logout`, `Validate` | `sdk/go/login.go:89` |
 
 `WithXKMSFactorVerifiers` always registers the PKCS#11 verifier, whose enrolled
-public key travels in the factor record. It registers the WebAuthn verifier
-only when `WebAuthnService` is set, and the PIV verifier only when `PIVRoots`
-is set (`sdk/go/auth.go:151-165`). A missing dependency is not an error.
+public key travels in the factor record. The WebAuthn verifier needs
+`WebAuthnService`, and the PIV verifier needs `PIVRoots` (with optional
+`PIVIntermediates`). A missing dependency is not an error: that factor type
+gets a verifier that refuses every login. `mtls` has no built-in login
+verifier, so it is refused too (`sdk/go/auth.go:190-228`).
+
+`FIDO2Verifier`, `PIVVerifier`, `MTLSVerifier` and `PKCS11Verifier` in
+`AuthFactorOptions` replace the verifier of their type. An override that
+reports another factor type is not used: that type refuses every login.
 
 The `fido2` factor `Credential` holds the raw credential ID bytes, the bytes
 WebAuthn returns as the credential's raw ID, never a text encoding of them.
 The WebAuthn verifier refuses with `CredentialMismatchError` unless the
 verified credential ID equals `Credential` byte for byte
-(`pkg/auth_factors/webauthn.go:137`). An embedder that stores its factors
+(`pkg/auth_factors/webauthn.go:147,192`). An embedder that stores its factors
 elsewhere converts the ID to raw bytes when it enrols the factor.
 
 `PIVLogin` posts to `POST /api/v1/auth/login/piv` (`sdk/go/login.go:122`). The
@@ -56,7 +62,7 @@ mTLS HTTPS directly; possession of the card key is the credential.
 
 The factor-record service itself is go-qrdb's `UserAuthFactorService`, which
 xkmsd's embedded node serves on its TLS unix socket behind the node's
-authentication chain (enabled by `pkg/server/qrdb_node.go:85-89`). go-xkms has
+authentication chain (enabled by `pkg/server/qrdb_node.go:96-101`). go-xkms has
 no REST proxy for it.
 
 ## One authentication chain on every transport
@@ -79,7 +85,7 @@ take one from the response.
 |---|---|---|
 | `piv` | `enrolled_cert_pem` (enrolled certificate, PEM), `slot`, `algorithm` | `Value`: signature over the challenge message (see below) |
 | `pkcs11` | `enrolled_public_key_der` (enrolled PKIX key, standard base64), `mechanism`, `algorithm`, `key_id` | `Value`: DER ECDSA or PKCS#1 v1.5 RSA signature over SHA-256(challenge message) |
-| `fido2` | `enrolled_cose_public_key` (enrolled COSE key, standard base64), `rp_id`, `origins` (`[]string`), `require_uv` (`bool`), `credential_id`, `challenge_base64` | `Value`: assertion signature; `Metadata`: `authenticator_data`, `client_data` (base64) |
+| `fido2` | `enrolled_cose_public_key` (enrolled COSE key, standard base64), `rp_id`, `origins` (one comma-joined string), `require_uv` (the string `true` or `false`), `credential_id`, `challenge_base64` | `Value`: assertion signature; `Metadata`: `authenticator_data`, `client_data` (base64) |
 | `mtls` | `enrolled_public_key_der` (the enrolled certificate's public key, standard base64 PKIX DER; never the certificate), `cert_spki_thumbprint`, `cert_cn` | `Value`: ECDSA or RSA signature over SHA-256(challenge message), or Ed25519 over the challenge message |
 
 A response carries **no public key**. Verification uses only the key in the
@@ -103,11 +109,11 @@ same nonce. Each factor also refuses a challenge with an empty nonce.
 |---|---|
 | `mtls` | `pkg/factor/mtls/factor.go:262` |
 | `pkcs11` | `pkg/factor/pkcs11/factor.go:314` |
-| `piv` | `pkg/factor/piv/factor.go:261` |
+| `piv` | `pkg/factor/piv/factor.go:270` |
 
 The prover is `qrdbsdk.SignQuorumChallenge(signer, challengeID, purpose,
 nonce)`. The `piv` factor's own prover, `Factor.SignChallenge`
-(`pkg/factor/piv/factor.go:277`), signs the same message with the slot's key.
+(`pkg/factor/piv/factor.go:286`), signs the same message with the slot's key.
 
 The `fido2` factor is not changed. Its WebAuthn challenge is the nonce
 (`challenge_base64`), and go-qrdb ships no `fido2` factor whose message it
@@ -131,17 +137,28 @@ can see where a factor is actually exercised.
 
 | Capability | REST | gRPC / Unix | QUIC | MCP | Embedded |
 |---|---|---|---|---|---|
-| Register (WebAuthn) | `POST /api/v1/webauthn/registration/begin` · `/finish` | `BeginRegistration` · `FinishRegistration` | same as REST | **MISSING — docs/13** | `FIDO2Service.BeginRegistration` · `FinishRegistration` |
-| Authenticate (WebAuthn) | `POST /api/v1/webauthn/login/begin` · `/finish` | `BeginAuthentication` · `FinishAuthentication` | same as REST | **MISSING — docs/13** | `FIDO2Service.BeginAuthentication` · `FinishAuthentication` |
+| Register (WebAuthn) | `POST /api/v1/webauthn/registration/begin` · `/finish` | `BeginRegistration` · `FinishRegistration` | same as REST | excluded by design | `FIDO2Service.BeginRegistration` · `FinishRegistration` |
+| Authenticate (WebAuthn) | `POST /api/v1/webauthn/login/begin` · `/finish` | `BeginAuthentication` · `FinishAuthentication` | same as REST | excluded by design | `FIDO2Service.BeginAuthentication` · `FinishAuthentication` |
 | SDK ceremony variants | `POST /api/v1/webauthn/sdk/registration/begin` · `/finish` · `/sdk/authentication/begin` · `/finish` | — | same as REST | — | — |
+| Add a passkey to the caller's account | `POST /api/v1/webauthn/credentials/begin` | — | same as REST | — | — |
+| Redeem an invitation (first credential) | `GET /api/v1/invites/{tenant_id}/{token}` · `POST …/fido2/begin` · `POST …/fido2/finish` · `POST …/piv/activate` | `GetInvite` · `BeginInviteRegistration` · `FinishInviteRegistration` · `ActivateInvitePIV` | same as REST | excluded by design | — |
 | PIV login | `POST /api/v1/auth/login/piv` | **MISSING — docs/13** | same as REST | **MISSING — docs/13** | — |
-| List a user's credentials | `GET /api/v1/users/{username}/credentials` | `ListUserCredentials` | same as REST | **MISSING — docs/13** | `UserService.ListUserCredentials` |
-| Bind a certificate to a user (mTLS factor) | `POST /api/v1/users/{username}/cert-bindings` | `BindUserCert` | same as REST | **MISSING — docs/13** | `UserService.BindUserCert` |
+| List a user's credentials | `GET /api/v1/users/{username}/credentials` | `ListUserCredentials` | same as REST | `user.listCredentials` | `UserService.ListUserCredentials` |
+| Bind a certificate to a user (mTLS factor) | `POST /api/v1/users/{username}/cert-bindings` | `BindUserCert` | same as REST | `user.bindCert` | `UserService.BindUserCert` |
 
 The WebAuthn routes sit in `GroupWebAuthn` and are `RouteAuthPublic` — they are
 **unauthenticated because they are the authentication**. `POST
 /api/v1/auth/login/piv` is likewise `RouteAuthPublic` in `GroupAuthSession`.
-Both groups sit behind the login rate limiter.
+Both groups sit behind the login rate limiter. One WebAuthn route is not
+public: `POST /api/v1/webauthn/credentials/begin` needs a session of the
+account that gets the passkey (`pkg/api/rest/routes.go:613`).
+
+The invitation routes are public as well, behind the same limiter. The
+single-use invitation token authorizes them (`pkg/api/rest/routes.go:615-627`).
+
+The MCP transport client answers the WebAuthn ceremonies with
+`ErrIdentityCeremonyExcluded` (`pkg/api/transport/mcp/transport.go:64`): an
+agent tool surface does not mint sessions or enrol credentials.
 
 **PIV login proves hardware, or says it did not.** With an attestation anchor
 configured (`auth.piv_login.attestation_roots`; for a YubiKey, the Yubico PIV

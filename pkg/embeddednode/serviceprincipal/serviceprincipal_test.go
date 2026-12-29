@@ -147,6 +147,8 @@ func TestGrant_IsLeastPrivilegeCopy(t *testing.T) {
 	for _, p := range got {
 		assert.NotContains(t, string(p), "*", "the grant never holds a wildcard")
 	}
+	// Tenant ceremonies read the invited or logging-in account (#2319).
+	assert.Contains(t, Grant(), qrdbsdk.Permission("users:read"))
 
 	got[0] = "admin:*"
 	assert.NotEqual(t, got[0], Grant()[0], "Grant returns a copy")
@@ -163,6 +165,20 @@ func TestGrant_UsersPermissionsAreTheWebAuthnCeremonySet(t *testing.T) {
 		}
 	}
 	assert.ElementsMatch(t, []string{"users:create", "users:read", "users:update"}, users)
+}
+
+// TestGrant_VlogPermissionsAreTheTransparencyLogSet pins the vlog
+// permissions to the ones the CA's transparency logs exercise: NodeAppender
+// creates and appends; the issuance log (tlog.IssuanceLog) lists, creates
+// and appends, and the node reads its entries back.
+func TestGrant_VlogPermissionsAreTheTransparencyLogSet(t *testing.T) {
+	var vlog []string
+	for _, p := range Grant() {
+		if strings.HasPrefix(string(p), "vlog:") {
+			vlog = append(vlog, string(p))
+		}
+	}
+	assert.ElementsMatch(t, []string{"vlog:append", "vlog:create", "vlog:get", "vlog:list"}, vlog)
 }
 
 // TestRegisterCeremonyGrant_AuthorizesAdminLookup proves the ceremony grant

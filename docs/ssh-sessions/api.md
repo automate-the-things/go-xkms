@@ -1,6 +1,6 @@
 # SSH Connect & Console Sessions — API
 
-> **Status: NORMATIVE** · Feature: `ssh-sessions` · Repo: `go-xkms` · Last verified: 2026-09-24
+> **Status: NORMATIVE** · Feature: `ssh-sessions` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## No REST, gRPC, QUIC, or MCP surface for connect/console/profile/sessions/local
 
@@ -15,8 +15,8 @@ file is the place its route table goes; today there is nothing to list.
 The reason is architectural, not a gap to be filled: `xkmsd` is a key
 vault and CA that signs on request and never dials or proxies an SSH
 session itself. See [`architecture.md`](architecture.md) for the full
-reasoning and the two doc comments (`sdk/go/client/ssh/grpc.go:103-108`,
-`console.go:105-108`) that state it directly in the source.
+reasoning and the two doc comments (`sdk/go/client/ssh/grpc.go:129-135`,
+`console.go:104-107`) that state it directly in the source.
 
 ## What *is* reachable over the network: signing, through `ssh-keys`
 
@@ -40,12 +40,14 @@ itself.
 `Client.Console(ctx, ConsoleConnectRequest, ConsoleConfig)
 (ConsoleSession, error)` is part of the `sdk/go/client/ssh.Client`
 interface every transport implements, but only the embedded client
-(`sdk/go/client/ssh/embedded.go:108`) returns a working `ConsoleSession`.
+(`sdk/go/client/ssh/embedded.go:102`) returns a working `ConsoleSession`.
 The REST, gRPC, MCP, and QUIC clients all return
 `*ConsoleUnsupportedError` (see [`engineering.md`](engineering.md)
 §"Errors"). There is no wire-level fallback for `Console` on those
 transports — a caller that needs an interactive shell over one of them
-must use the WebSocket bridge below instead of `Client.Console`.
+resolves a signer with `Keys().Signer` and calls `OpenConsole`
+(`sdk/go/client/ssh/console.go:154`) in its own process, or mounts the
+WebSocket bridge below.
 
 ## The WebSocket bridge (`NewConsoleWSHandler`) is SDK infrastructure, not an xkms server route
 
@@ -55,12 +57,12 @@ can mount to bridge a browser/webview terminal to an SSH session. It is
 not part of `xkmsd`'s REST API — `pkg/api/rest` never registers it — and
 its doc comment says explicitly not to mount it there (quoted in full in
 [`architecture.md`](architecture.md)). Its one caller today is xkey's
-desktop GUI (`xkey/pkg/gui/services/ssh_console_service.go:369`), which
+desktop GUI (`go-xkey/pkg/gui/services/ssh_console_service.go:369`), which
 serves it on xkey's own loopback HTTP listener, consumed by
 `sdk/ts`'s `ssh-console.ts` from xkey's own webview — never from `xkmsd`'s
 served SPA. See
 [`../web-console/api.md`](../web-console/api.md) for the confirmation
-that `web/app` (the SPA `xkmsd` serves at `/ui/`) imports none of
+that [`web/app`](https://github.com/automate-the-things/xkms-console/tree/main/web/app) in xkms-console (the SPA `xkmsd` serves at `/ui/`) imports none of
 `ssh-console.ts`.
 
 ## `pkg/ssh/connect` is a process launcher, not a client transport
@@ -74,7 +76,7 @@ covered in [`engineering.md`](engineering.md).
 ## Migrating the pre-DAO session and profile stores
 
 `sdkssh.MigrateLegacyStores(ctx, legacy, daos)`
-(`sdk/go/client/ssh/stores.go:82`) moves the sessions (`ssh/sessions/<id>`),
+(`sdk/go/client/ssh/stores.go:92`) moves the sessions (`ssh/sessions/<id>`),
 profiles (`ssh/profiles/<id>.json`) and folder markers
 (`ssh/profiles/__folders__/<path>`) the pre-DAO stores kept in a sealed-KV
 `storage.Backend` into the DAO catalogs, along with the SSH keys, pins and
@@ -82,4 +84,6 @@ authorized entries (see `../ssh-keys/api.md` §"Migrating the pre-DAO
 stores"). The consumer calls it at store open, before the session and profile
 stores serve requests. Sessions and profiles under a tenant prefix are
 counted as skipped and left in place, because these catalogs have no tenant
-partition. A second call migrates nothing and reports zero.
+partition. `legacy` must be the unpartitioned backend: a tenant-scoped
+`*storage.PrefixBackend` is refused with `ErrMigratePartitionedSource` before
+anything moves. A record already stored under the same ID is kept. A second call migrates nothing and reports zero.

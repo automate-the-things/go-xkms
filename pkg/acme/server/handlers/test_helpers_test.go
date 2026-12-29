@@ -191,6 +191,7 @@ func setCAWithParams(t *testing.T, service *RestService, c ca.TCGCA, params *Par
 	service.issuer = issuer
 	service.deviceIssuer = deviceIssuer
 	service.svidIssuer = svidIssuer
+	service.issuerSignaturePolicy = params.IssuerSignaturePolicy
 }
 
 func (m *MockCA) ReserveSerial(_ context.Context) (*big.Int, error) {
@@ -432,8 +433,14 @@ func (m *MockCA) CABundleFiltered(_ types.StoreType, _ x509.PublicKeyAlgorithm) 
 
 // TCGCA extensions
 
-func (m *MockCA) IssueEKCertificate(_ context.Context, _ *ca.CertificateRequest, _ crypto.PublicKey) (*x509.Certificate, error) {
+func (m *MockCA) IssueEKCertificate(_ context.Context, _ *ca.CertificateRequest, _ crypto.PublicKey, _ string) (*x509.Certificate, error) {
 	return &x509.Certificate{}, nil
+}
+func (m *MockCA) BeginEKActivation(_ context.Context, _ string, _ crypto.PublicKey, _ []byte) (*ca.EKActivationChallenge, error) {
+	return &ca.EKActivationChallenge{}, nil
+}
+func (m *MockCA) CompleteEKActivation(_ context.Context, _ string, _ []byte, _ string) (string, error) {
+	return "", nil
 }
 func (m *MockCA) IssueAKCertificate(_ context.Context, _ *ca.CertificateRequest, _ crypto.PublicKey) (*x509.Certificate, error) {
 	return &x509.Certificate{}, nil
@@ -441,7 +448,11 @@ func (m *MockCA) IssueAKCertificate(_ context.Context, _ *ca.CertificateRequest,
 func (m *MockCA) SignTCGCSRIDevID(_ context.Context, _ *tpm2.TCG_CSR_IDEVID, _ *ca.CertificateRequest) ([]byte, []byte, error) {
 	return []byte("mock-iak"), []byte("mock-idevid"), nil
 }
-func (m *MockCA) EnrollDevice(_ context.Context, _ []byte, _ *ca.CertificateRequest) (*ca.TCGEnrollmentResult, error) {
+func (m *MockCA) EnrollDevice(_ context.Context, _ []byte, _ *ca.CertificateRequest) (*ca.TCGEnrollmentChallenge, error) {
+	return &ca.TCGEnrollmentChallenge{}, nil
+}
+
+func (m *MockCA) CompleteDeviceEnrollment(_ context.Context, _ string, _ []byte, _ string) (*ca.TCGEnrollmentResult, error) {
 	return &ca.TCGEnrollmentResult{}, nil
 }
 func (m *MockCA) SetTPM(_ tpm2.TrustedPlatformModule)                               {}

@@ -145,6 +145,24 @@ func signCertificateWithQuantum(
 	pubKey crypto.PublicKey,
 	privKey *quantum.MLDSAPrivateKey,
 ) ([]byte, error) {
+	if privKey == nil {
+		return nil, &QuantumCertError{Op: "sign", Err: &errs.Message{Msg: "private key is nil"}}
+	}
+	return SignQuantumCertificate(template, parent, pubKey, privKey)
+}
+
+// SignQuantumCertificate builds the certificate for template, issued by
+// parent and binding pubKey, and has signer sign its TBSCertificate whole
+// (ML-DSA signs the message, not a pre-hash). signer.Public() must be a
+// *quantum.MLDSAPublicKey: the signature algorithm is its parameter set.
+// Any crypto.Signer qualifies, so a key held elsewhere (an HSM, or a CA
+// key that signs only what a quorum approved) signs the same certificate
+// an in-process *quantum.MLDSAPrivateKey does.
+func SignQuantumCertificate(
+	template, parent *x509.Certificate,
+	pubKey crypto.PublicKey,
+	signer crypto.Signer,
+) ([]byte, error) {
 
 	if template == nil {
 		return nil, &QuantumCertError{Op: "sign", Err: &errs.Message{Msg: "template certificate is nil"}}
@@ -152,12 +170,16 @@ func signCertificateWithQuantum(
 	if parent == nil {
 		return nil, &QuantumCertError{Op: "sign", Err: &errs.Message{Msg: "parent certificate is nil"}}
 	}
-	if privKey == nil {
+	if signer == nil {
 		return nil, &QuantumCertError{Op: "sign", Err: &errs.Message{Msg: "private key is nil"}}
+	}
+	caPub, ok := signer.Public().(*quantum.MLDSAPublicKey)
+	if !ok || caPub == nil {
+		return nil, &QuantumCertError{Op: "sign", Err: &errs.Message{Msg: fmt.Sprintf("signer public key is %T, not an ML-DSA key", signer.Public())}}
 	}
 
 	// Determine the OID based on the algorithm
-	sigOID, err := quantumAlgorithmOID(privKey.Algorithm)
+	sigOID, err := quantumAlgorithmOID(caPub.Algorithm)
 	if err != nil {
 		return nil, err
 	}
@@ -217,7 +239,7 @@ func signCertificateWithQuantum(
 	}
 
 	// Sign the TBS with ML-DSA (no pre-hashing)
-	signature, err := privKey.Sign(nil, tbsRaw, crypto.Hash(0))
+	signature, err := signer.Sign(nil, tbsRaw, crypto.Hash(0))
 	if err != nil {
 		return nil, &QuantumCertError{Op: "sign", Err: &errs.Wrapped{Msg: "ML-DSA signing", Err: err}}
 	}
@@ -304,6 +326,12 @@ func verifyQuantumCertificate(certDER []byte, issuerPubKey *quantum.MLDSAPublicK
 	}
 
 	return nil
+}
+
+// VerifyQuantumCertificate checks that certDER is signed by the ML-DSA key
+// issuerPubKey, with the signature algorithm that key's parameter set names.
+func VerifyQuantumCertificate(certDER []byte, issuerPubKey *quantum.MLDSAPublicKey) error {
+	return verifyQuantumCertificate(certDER, issuerPubKey)
 }
 
 // quantumAlgorithmOID returns the ASN.1 OID for the given ML-DSA algorithm string.

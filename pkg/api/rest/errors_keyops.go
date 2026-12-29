@@ -52,6 +52,7 @@ var keyOpSentinelStatus = []struct {
 	{xkms.ErrInvalidSealedData, http.StatusBadRequest},
 	{xkms.ErrNilData, http.StatusBadRequest},
 	{xkms.ErrOperationNotSupported, http.StatusNotImplemented},
+	{xkms.ErrKeyStoreChanged, http.StatusPreconditionFailed},
 	{xkms.ErrExportKeyMaterialFailed, http.StatusPreconditionFailed},
 	{xkms.ErrBackendNotFound, http.StatusNotFound},
 	{xkms.ErrKeyNotFound, http.StatusNotFound},
@@ -171,7 +172,7 @@ func mapKeyOpError(w http.ResponseWriter, err error) {
 	// the package table does not know.
 	status := mapErrorToStatusCode(err)
 	if class, ok := apierrors.TPMPolicyClassOf(err); ok && status == http.StatusInternalServerError {
-		status = classToHTTPStatus[class]
+		status = classifiedStatus(err, class)
 	}
 	writeError(w, err, status)
 }

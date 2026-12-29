@@ -91,7 +91,8 @@ func (m *mockTPM) EKAttributes() (*KeyAttributes, error) {
 	}, nil
 }
 
-func (m *mockTPM) TPMManufacturer() (string, error) { return testTPMManufacturer, nil }
+func (m *mockTPM) TPMManufacturer() (string, error)         { return testTPMManufacturer, nil }
+func (m *mockTPM) TPMDescription() (*TPMDescription, error) { return testTPMDescription(), nil }
 
 func (m *mockTPM) IAKAttributes() (*KeyAttributes, error) {
 	if m.iakAttributesFunc != nil {
@@ -1014,6 +1015,9 @@ func (m *coverageBoostTPM) EKAttributes() (*KeyAttributes, error) {
 }
 
 func (m *coverageBoostTPM) TPMManufacturer() (string, error) { return testTPMManufacturer, nil }
+func (m *coverageBoostTPM) TPMDescription() (*TPMDescription, error) {
+	return testTPMDescription(), nil
+}
 
 func (m *coverageBoostTPM) IAKAttributes() (*KeyAttributes, error) {
 	if m.iakAttributesFunc != nil {
@@ -2060,6 +2064,9 @@ func (m *enrollmentTestTPM) EKAttributes() (*KeyAttributes, error) {
 }
 
 func (m *enrollmentTestTPM) TPMManufacturer() (string, error) { return testTPMManufacturer, nil }
+func (m *enrollmentTestTPM) TPMDescription() (*TPMDescription, error) {
+	return testTPMDescription(), nil
+}
 
 func (m *enrollmentTestTPM) IAKAttributes() (*KeyAttributes, error) {
 	if m.iakAttributesFunc != nil {
@@ -3697,7 +3704,8 @@ func (m *testTPME2E) EKAttributes() (*KeyAttributes, error) {
 	}, nil
 }
 
-func (m *testTPME2E) TPMManufacturer() (string, error) { return testTPMManufacturer, nil }
+func (m *testTPME2E) TPMManufacturer() (string, error)         { return testTPMManufacturer, nil }
+func (m *testTPME2E) TPMDescription() (*TPMDescription, error) { return testTPMDescription(), nil }
 
 func (m *testTPME2E) IAKAttributes() (*KeyAttributes, error) {
 	return &KeyAttributes{
@@ -4419,7 +4427,10 @@ func (m *mockTPMForActivation) EK() crypto.PublicKey                      { retu
 func (m *mockTPMForActivation) EKCertificate() (*x509.Certificate, error) { return nil, nil }
 func (m *mockTPMForActivation) EKAttributes() (*KeyAttributes, error)     { return nil, nil }
 
-func (m *mockTPMForActivation) TPMManufacturer() (string, error)         { return testTPMManufacturer, nil }
+func (m *mockTPMForActivation) TPMManufacturer() (string, error) { return testTPMManufacturer, nil }
+func (m *mockTPMForActivation) TPMDescription() (*TPMDescription, error) {
+	return testTPMDescription(), nil
+}
 func (m *mockTPMForActivation) IAKAttributes() (*KeyAttributes, error)   { return nil, nil }
 func (m *mockTPMForActivation) CreateIDevID([]byte) (*IDevIDCSR, error)  { return nil, nil }
 func (m *mockTPMForActivation) ProvisionEKCert([]byte) error             { return nil }
@@ -4708,7 +4719,10 @@ func (m *mockTPMWithErrors) EKAttributes() (*KeyAttributes, error) {
 	return &KeyAttributes{}, nil
 }
 
-func (m *mockTPMWithErrors) TPMManufacturer() (string, error)               { return testTPMManufacturer, nil }
+func (m *mockTPMWithErrors) TPMManufacturer() (string, error) { return testTPMManufacturer, nil }
+func (m *mockTPMWithErrors) TPMDescription() (*TPMDescription, error) {
+	return testTPMDescription(), nil
+}
 func (m *mockTPMWithErrors) IAKAttributes() (*KeyAttributes, error)         { return nil, nil }
 func (m *mockTPMWithErrors) CreateIDevID([]byte) (*IDevIDCSR, error)        { return nil, nil }
 func (m *mockTPMWithErrors) ActivateCredential(_, _ []byte) ([]byte, error) { return nil, nil }
@@ -4759,6 +4773,9 @@ func (m *mockTPMModuleForEnroll) EKAttributes() (*KeyAttributes, error) {
 }
 
 func (m *mockTPMModuleForEnroll) TPMManufacturer() (string, error) { return testTPMManufacturer, nil }
+func (m *mockTPMModuleForEnroll) TPMDescription() (*TPMDescription, error) {
+	return testTPMDescription(), nil
+}
 
 func (m *mockTPMModuleForEnroll) IAKAttributes() (*KeyAttributes, error) {
 	return &KeyAttributes{
@@ -5209,6 +5226,9 @@ func (m *serverCoverageTPMModule) EKAttributes() (*KeyAttributes, error) {
 }
 
 func (m *serverCoverageTPMModule) TPMManufacturer() (string, error) { return testTPMManufacturer, nil }
+func (m *serverCoverageTPMModule) TPMDescription() (*TPMDescription, error) {
+	return testTPMDescription(), nil
+}
 
 func (m *serverCoverageTPMModule) IAKAttributes() (*KeyAttributes, error) {
 	if m.iakAttrsError != nil {
@@ -6206,6 +6226,7 @@ func (m *mockTPMModule) EKCertificate() (*x509.Certificate, error) { return nil,
 func (m *mockTPMModule) EKAttributes() (*KeyAttributes, error)     { return nil, nil }
 
 func (m *mockTPMModule) TPMManufacturer() (string, error)                       { return testTPMManufacturer, nil }
+func (m *mockTPMModule) TPMDescription() (*TPMDescription, error)               { return testTPMDescription(), nil }
 func (m *mockTPMModule) IAKAttributes() (*KeyAttributes, error)                 { return nil, nil }
 func (m *mockTPMModule) CreateIDevID(qualifyingData []byte) (*IDevIDCSR, error) { return nil, nil }
 func (m *mockTPMModule) ActivateCredential(credBlob, encSecret []byte) ([]byte, error) {

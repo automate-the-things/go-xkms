@@ -2421,7 +2421,7 @@ func effectiveMechanismFlags(desc *MechanismDescriptor) MechanismFlag {
 // FIPS-mode behaviour tests, which is exactly the heavyweight, host-touching
 // repetition unit tests here must not do. Production code never assigns to
 // it; only tests do, always restoring it via t.Cleanup. This mirrors
-// pkg/crypto/aead's hasAESNI and xkey/pkg/oath's fipsMode.
+// pkg/crypto/aead's hasAESNI and go-xkey/pkg/oath's fipsMode.
 var fipsModeEnabled = fips140.Enabled
 
 // fipsBuild reports whether this is the FIPS-compiled artifact, for labelling

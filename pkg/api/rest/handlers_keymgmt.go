@@ -18,28 +18,17 @@ import (
 	"strconv"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
-	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
 // The key management handlers take the key ID from the path, the backend
 // from the query or the body, and the tenant from the caller. A tenant in
 // the body is ignored. Reads take no body.
 
-// keyManagementReady writes the not-initialized error and reports false when
-// the service is missing.
-func (h *HandlerContext) keyManagementReady(w http.ResponseWriter) bool {
-	if h.xkmsService == nil {
-		mapKeyOpError(w, xkms.ErrNotInitialized)
-		return false
-	}
-	return true
-}
-
 // keyManagementRequest builds the request for a bodiless route on the key in
 // the path.
 func (h *HandlerContext) keyManagementRequest(w http.ResponseWriter, r *http.Request) (*transport.KeyManagementRequest, bool) {
 	keyID, ok := pathKeyID(w, r)
-	if !ok || !h.keyManagementReady(w) {
+	if !ok || !h.serviceReady(w) {
 		return nil, false
 	}
 	return &transport.KeyManagementRequest{
@@ -50,7 +39,7 @@ func (h *HandlerContext) keyManagementRequest(w http.ResponseWriter, r *http.Req
 
 // backendRequest builds the request for a bodiless backend route.
 func (h *HandlerContext) backendRequest(w http.ResponseWriter, r *http.Request) (*transport.BackendRequest, bool) {
-	if !h.keyManagementReady(w) {
+	if !h.serviceReady(w) {
 		return nil, false
 	}
 	return &transport.BackendRequest{
@@ -61,7 +50,7 @@ func (h *HandlerContext) backendRequest(w http.ResponseWriter, r *http.Request) 
 // GetPublicKeyHandler handles GET /api/v1/keys/{id}/public-key.
 func (h *HandlerContext) GetPublicKeyHandler(w http.ResponseWriter, r *http.Request) {
 	keyID, ok := pathKeyID(w, r)
-	if !ok || !h.keyManagementReady(w) {
+	if !ok || !h.serviceReady(w) {
 		return
 	}
 	req := transport.GetPublicKeyRequest{
@@ -109,6 +98,32 @@ func (h *HandlerContext) UpdateKeyStatusHandler(w http.ResponseWriter, r *http.R
 	req.KeyID = keyID
 	req.Backend = backendFromRequest(r, req.Backend)
 	resp, err := h.xkmsService.UpdateKeyStatus(r.Context(), &req)
+	respondKeyOp(w, resp, err)
+}
+
+// ScheduleKeyDeletionHandler handles POST /api/v1/keys/{id}/deletion.
+func (h *HandlerContext) ScheduleKeyDeletionHandler(w http.ResponseWriter, r *http.Request) {
+	keyID, ok := pathKeyID(w, r)
+	if !ok {
+		return
+	}
+	var req transport.ScheduleKeyDeletionRequest
+	if !h.decodeCryptoUtility(w, r, &req) {
+		return
+	}
+	req.KeyID = keyID
+	req.Backend = backendFromRequest(r, req.Backend)
+	resp, err := h.xkmsService.ScheduleKeyDeletion(r.Context(), &req)
+	respondKeyOp(w, resp, err)
+}
+
+// CancelKeyDeletionHandler handles DELETE /api/v1/keys/{id}/deletion.
+func (h *HandlerContext) CancelKeyDeletionHandler(w http.ResponseWriter, r *http.Request) {
+	req, ok := h.keyManagementRequest(w, r)
+	if !ok {
+		return
+	}
+	resp, err := h.xkmsService.CancelKeyDeletion(r.Context(), req)
 	respondKeyOp(w, resp, err)
 }
 
@@ -270,7 +285,7 @@ func (h *HandlerContext) ClearKeySafetyHandler(w http.ResponseWriter, r *http.Re
 
 // SafetyCheckHandler handles GET /api/v1/safety/check.
 func (h *HandlerContext) SafetyCheckHandler(w http.ResponseWriter, r *http.Request) {
-	if !h.keyManagementReady(w) {
+	if !h.serviceReady(w) {
 		return
 	}
 	req := transport.SafetyCheckRequest{}
@@ -280,7 +295,7 @@ func (h *HandlerContext) SafetyCheckHandler(w http.ResponseWriter, r *http.Reque
 
 // SafetyReportHandler handles GET /api/v1/safety/report.
 func (h *HandlerContext) SafetyReportHandler(w http.ResponseWriter, r *http.Request) {
-	if !h.keyManagementReady(w) {
+	if !h.serviceReady(w) {
 		return
 	}
 	req := transport.SafetyReportRequest{

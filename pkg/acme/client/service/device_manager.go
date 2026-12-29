@@ -46,7 +46,7 @@ type DeviceManager interface {
 	List(accountFilter string) map[string]*DeviceSpec
 
 	// Show returns metadata about a managed device.
-	Show(name string) (*ManagedDeviceInfo, error)
+	Show(ctx context.Context, name string) (*ManagedDeviceInfo, error)
 }
 
 // DeviceEnrollResult holds the outcome of a device enrollment.
@@ -54,6 +54,11 @@ type DeviceEnrollResult struct {
 	IAKCertificate    *x509.Certificate
 	IDevIDCertificate *x509.Certificate
 	Chain             []*x509.Certificate
+
+	// DeviceConfiguration is the configuration template the server matched
+	// to the device by its EK and DeviceSpec.MAC. Nil when the spec names no
+	// MAC.
+	DeviceConfiguration []byte
 }
 
 // DeviceAttestResult holds the outcome of a device attestation.
@@ -90,7 +95,10 @@ func NewDeviceManager(config *Config, accounts AccountManager, logger *slog.Logg
 }
 
 // Enroll performs TPM device enrollment for the named spec via the
-// enroll-01 challenge, returning the issued IAK and IDevID certificates.
+// enroll-01 challenge, returning the issued IAK and IDevID certificates and,
+// when the spec names the device's MAC, the device configuration the server
+// matched to it. A configuration download that fails after issuance returns
+// the issued certificates together with the error.
 func (dm *deviceManager) Enroll(ctx context.Context, name string) (*DeviceEnrollResult, error) {
 	spec, ok := dm.config.Devices[name]
 	if !ok {
@@ -111,14 +119,18 @@ func (dm *deviceManager) Enroll(ctx context.Context, name string) (*DeviceEnroll
 	enrollCfg := buildEnrollmentConfig(spec, tpmModule, client.ChallengeTypeEnroll01)
 
 	result, err := acmeClient.EnrollDevice(ctx, enrollCfg)
-	if err != nil {
+	if err != nil && result == nil {
 		return nil, err
 	}
+	// A result with an error is an enrollment whose certificates were
+	// issued but whose device configuration download failed: the device is
+	// enrolled, so it is recorded and returned with the error.
 
 	enrollResult := &DeviceEnrollResult{
-		IAKCertificate:    result.IAKCertificate,
-		IDevIDCertificate: result.IDevIDCertificate,
-		Chain:             result.Chain,
+		IAKCertificate:      result.IAKCertificate,
+		IDevIDCertificate:   result.IDevIDCertificate,
+		Chain:               result.Chain,
+		DeviceConfiguration: result.DeviceConfiguration,
 	}
 
 	now := time.Now()
@@ -131,9 +143,10 @@ func (dm *deviceManager) Enroll(ctx context.Context, name string) (*DeviceEnroll
 		slog.String("name", name),
 		slog.String("idevid_subject", result.IDevIDCertificate.Subject.CommonName),
 		slog.Time("idevid_expires", result.IDevIDCertificate.NotAfter),
+		slog.Bool("device_configuration", result.DeviceConfiguration != nil),
 	)
 
-	return enrollResult, nil
+	return enrollResult, err
 }
 
 // Attest performs TPM device attestation for the named spec via the
@@ -196,7 +209,7 @@ func (dm *deviceManager) List(accountFilter string) map[string]*DeviceSpec {
 }
 
 // Show returns metadata about a managed device.
-func (dm *deviceManager) Show(name string) (*ManagedDeviceInfo, error) {
+func (dm *deviceManager) Show(_ context.Context, name string) (*ManagedDeviceInfo, error) {
 	val, ok := dm.managed.Load(name)
 	if !ok {
 		if _, specExists := dm.config.Devices[name]; specExists {
@@ -243,5 +256,6 @@ func buildEnrollmentConfig(spec *DeviceSpec, tpmModule client.TPMModule, challen
 		CommonName:   spec.CommonName,
 		PCRSelection: spec.PCRSelection,
 		Timeout:      spec.Challenge.Timeout,
+		MAC:          spec.MAC,
 	}
 }

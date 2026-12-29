@@ -83,6 +83,25 @@ sort -u "$TAG_SETS" | grep -v '^$' >"$UNIQUE_SETS" || true
 count=$(wc -l <"$UNIQUE_SETS" | tr -d ' ')
 echo "vet-integration: ${count} distinct build-tag combination(s) under test/integration"
 
+# VET_SHARD of VET_SHARDS (CI's Static Analysis parts): every VET_SHARDS-th
+# combination from the VET_SHARD-th, so the shards together vet each
+# combination once. Unset, all of them.
+shard=${VET_SHARD:-1}
+shards=${VET_SHARDS:-1}
+case $shard$shards in
+	*[!0-9]* | '') echo "vet-integration: VET_SHARD and VET_SHARDS must be numbers" >&2; exit 2 ;;
+esac
+if [ "$shards" -lt 1 ] || [ "$shard" -lt 1 ] || [ "$shard" -gt "$shards" ]; then
+	echo "vet-integration: VET_SHARD must be 1 to VET_SHARDS" >&2
+	exit 2
+fi
+if [ "$shards" -gt 1 ]; then
+	awk -v s="$shard" -v n="$shards" '(NR - 1) % n == s - 1' "$UNIQUE_SETS" >"$UNIQUE_SETS.part"
+	mv "$UNIQUE_SETS.part" "$UNIQUE_SETS"
+	echo "vet-integration: shard ${shard} of ${shards}: $(wc -l <"$UNIQUE_SETS" | tr -d ' ') combination(s)"
+	[ -s "$UNIQUE_SETS" ] || { echo "vet-integration: shard ${shard} of ${shards} has no combination" >&2; exit 1; }
+fi
+
 status=0
 while IFS= read -r tagset; do
 	echo "  -> go vet -tags \"${tagset}\" ./test/integration/..."

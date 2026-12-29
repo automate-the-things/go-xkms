@@ -45,6 +45,7 @@ const (
 	PublicKeyAction      = "public-key"
 	RevokeAction         = "revoke"
 	StatusAction         = "status"
+	DeletionAction       = "deletion"
 	MetadataAction       = "metadata"
 	PolicyAction         = "policy"
 	RotationPolicyAction = "rotation-policy"
@@ -104,6 +105,31 @@ func (c KeyManagementClient) UpdateKeyStatus(ctx context.Context, req *transport
 	}
 	var resp transport.UpdateKeyStatusResponse
 	if err := callJSON(ctx, c.Do, http.MethodPost, KeyActionPath(req.KeyID, StatusAction), req, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+// ScheduleKeyDeletion puts a key in pending deletion until its deletion date.
+func (c KeyManagementClient) ScheduleKeyDeletion(ctx context.Context, req *transport.ScheduleKeyDeletionRequest) (*transport.KeyDeletionResponse, error) {
+	if req == nil {
+		return nil, ErrNilRequest
+	}
+	var resp transport.KeyDeletionResponse
+	if err := callJSON(ctx, c.Do, http.MethodPost, KeyActionPath(req.KeyID, DeletionAction), req, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+// CancelKeyDeletion takes a key out of pending deletion; it returns to the
+// state it had before the deletion was scheduled.
+func (c KeyManagementClient) CancelKeyDeletion(ctx context.Context, req *transport.KeyManagementRequest) (*transport.KeyDeletionResponse, error) {
+	if req == nil {
+		return nil, ErrNilRequest
+	}
+	var resp transport.KeyDeletionResponse
+	if err := callJSON(ctx, c.Do, http.MethodDelete, keyPath(req, DeletionAction), nil, &resp); err != nil {
 		return nil, err
 	}
 	return &resp, nil

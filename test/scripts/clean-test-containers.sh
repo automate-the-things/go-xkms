@@ -67,13 +67,6 @@ for compose_file in "${REPO_ROOT}"/test/integration/*/*/docker-compose.yml; do
     down_lane "${compose_file}" "${lane}"
 done
 
-for compose_file in "${REPO_ROOT}"/xkey/test/integration/*/docker-compose.yml; do
-    [ -f "${compose_file}" ] || continue
-    lane="xkey-$(basename "$(dirname "${compose_file}")")"
-    echo "  ${lane}"
-    down_lane "${compose_file}" "${lane}"
-done
-
 # No prune of any kind, on CI or off it. On Docker 29 with the containerd
 # image store, every `docker image prune` (the dangling-only form included)
 # first deletes the lease of every pull in progress on the daemon, so one

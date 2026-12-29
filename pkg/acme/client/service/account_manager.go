@@ -21,6 +21,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
+	"encoding/base64"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -35,6 +36,7 @@ import (
 	xkmsstorage "github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/storage/kvadapter"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
+	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 )
 
 // Compile-time interface check.
@@ -147,6 +149,19 @@ func (am *accountManager) Client(ctx context.Context, name string) (*client.Clie
 	if cached, ok := am.clients.Load(name); ok {
 		return cached.(*client.Client), nil
 	}
+	// An account loaded from a configuration file never passed Add, so the
+	// key store is checked here too, before any key exists or any request
+	// is sent (the first order builds its client through this method).
+	if err := checkAccountKeyStore(name, cfg.Key); err != nil {
+		return nil, err
+	}
+	// The binding is checked here for the same reason. NewClient keeps its
+	// own copy of the HMAC key, so this one is wiped on every return.
+	eabKey, err := decodeAccountEAB(name, cfg.EAB)
+	if err != nil {
+		return nil, err
+	}
+	defer secure.Wipe(eabKey)
 	signer, err := generateSigner(cfg.Key)
 	if err != nil {
 		return nil, err
@@ -164,7 +179,12 @@ func (am *accountManager) Client(ctx context.Context, name string) (*client.Clie
 		return nil, ErrClientCreation{Account: name, Err: err}
 	}
 	// OrderStorage is populated lazily after account registration provides an ID.
+	// An account that pins trusted roots authenticates its server, so its
+	// client refuses plain HTTP for the directory, the nonce probe, every
+	// later request and every redirect: an http:// URL would bypass the
+	// roots and send the enrolment unauthenticated.
 	clientCfg := &client.Config{
+		RequireHTTPS:        len(cfg.TrustedRoots) > 0,
 		DirectoryURL:        cfg.DirectoryURL,
 		Timeout:             30 * time.Second,
 		SystemCertPool:      false,
@@ -181,6 +201,10 @@ func (am *accountManager) Client(ctx context.Context, name string) (*client.Clie
 		Logger:             am.logger,
 		Storage:            accountDAO,
 		CertificateStorage: certDAO,
+	}
+	if cfg.EAB != nil {
+		params.EABKeyID = cfg.EAB.KID
+		params.EABHMACKey = eabKey
 	}
 	c, err := client.NewClient(params)
 	if err != nil {
@@ -310,6 +334,12 @@ func generateSigner(keyCfg *KeyConfig) (crypto.Signer, error) {
 // code path, and direct go-objstore usage is gone — it is reached only through
 // the go-qrdb storage engine.
 func createStateBackend(cfg StorageConfig) (xkmsstorage.Backend, error) {
+	return xkmsstorage.OpenEngine(stateEngineConfig(cfg))
+}
+
+// stateEngineConfig maps the client's storage configuration onto the
+// object-store engine configuration, credential file paths included.
+func stateEngineConfig(cfg StorageConfig) xkmsstorage.EngineConfig {
 	provider := cfg.Backend
 	if provider == "" || provider == "filesystem" {
 		provider = "local"
@@ -318,11 +348,15 @@ func createStateBackend(cfg StorageConfig) (xkmsstorage.Backend, error) {
 	for k, v := range cfg.Options {
 		options[k] = fmt.Sprintf("%v", v)
 	}
-	return xkmsstorage.OpenEngine(xkmsstorage.EngineConfig{
+	return xkmsstorage.EngineConfig{
 		Kind:     xkmsstorage.EngineObjstore,
 		Provider: provider,
 		Options:  options,
-	})
+		CredentialFiles: xkmsstorage.ObjstoreCredentialFiles{
+			KeyFile:    cfg.CredentialFiles.KeyFile,
+			SecretFile: cfg.CredentialFiles.SecretFile,
+		},
+	}
 }
 
 // validateAccountConfig checks that the account configuration has all required fields.
@@ -344,6 +378,66 @@ func validateAccountConfig(name string, cfg *AccountConfig) error {
 	}
 	if cfg.Key.Store == "" {
 		return ErrInvalidAccountConfig{Name: name, Reason: "key store is required"}
+	}
+	if err := checkAccountKeyStore(name, cfg.Key); err != nil {
+		return err
+	}
+	return checkAccountEAB(name, cfg.EAB)
+}
+
+// checkAccountEAB refuses an external account binding the client could not
+// send, so that it is refused when it is configured.
+func checkAccountEAB(name string, eab *EABConfig) error {
+	key, err := decodeAccountEAB(name, eab)
+	secure.Wipe(key)
+	return err
+}
+
+// decodeAccountEAB returns the HMAC key of an account's external account
+// binding (RFC 8555 section 7.3.4), or nil when the account has none. The
+// caller wipes the key. ACME servers hand the key out as base64url without
+// padding; the same with padding is accepted too. No error holds the key, a
+// part of it or the decoder's own text.
+func decodeAccountEAB(name string, eab *EABConfig) ([]byte, error) {
+	if eab == nil {
+		return nil, nil
+	}
+	if eab.KID == "" {
+		return nil, ErrInvalidAccountConfig{Name: name, Reason: "eab.kid is required with an external account binding"}
+	}
+	if eab.HMACKey == "" {
+		return nil, ErrInvalidAccountConfig{Name: name, Reason: "eab.hmac_key is required with an external account binding"}
+	}
+	encoding := base64.RawURLEncoding
+	if strings.Contains(eab.HMACKey, "=") {
+		encoding = base64.URLEncoding
+	}
+	key, err := encoding.DecodeString(eab.HMACKey)
+	if err != nil {
+		// DecodeString returns what it decoded before the fault.
+		secure.Wipe(key)
+		return nil, ErrInvalidAccountConfig{Name: name, Reason: "eab.hmac_key is not valid base64url"}
+	}
+	if len(key) == 0 {
+		return nil, ErrInvalidAccountConfig{Name: name, Reason: "eab.hmac_key decodes to an empty key"}
+	}
+	return key, nil
+}
+
+// softwareAccountKeyStores are the key stores whose account key the client
+// generates in process memory. It keeps no account key on disk.
+var softwareAccountKeyStores = map[string]bool{"software": true, "file": true}
+
+// checkAccountKeyStore refuses an account key store the client cannot sign
+// through. There is no TPM or PKCS#11 backend for account keys here, and a
+// software key must never stand in for a hardware one: the account key is a
+// certificate-issuing capability (docs/acme-issuance/cli.md).
+func checkAccountKeyStore(name string, keyCfg *KeyConfig) error {
+	if keyCfg == nil {
+		return ErrMissingKeyConfig{Context: "account " + name}
+	}
+	if !softwareAccountKeyStores[strings.ToLower(keyCfg.Store)] {
+		return ErrUnsupportedAccountKeyStore{Account: name, Store: keyCfg.Store}
 	}
 	return nil
 }

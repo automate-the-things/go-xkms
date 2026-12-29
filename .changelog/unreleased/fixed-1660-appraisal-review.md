@@ -1,1 +1,0 @@
-- **QUIC refusals in appraisal.** The QUIC client restores `appraisal.ErrEvidenceRefused` from the REST `EVIDENCE_REFUSED` reason (go-xkms#1660).

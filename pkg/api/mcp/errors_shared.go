@@ -88,6 +88,12 @@ func mapImportExportError(msg string, err error) error {
 	if class, ok := apierrors.ClassOf(apierrors.ImportExportSentinelClasses, err); ok {
 		return classified(jsonRPCCodeForClass(class), &errs.Wrapped{Msg: msg, Err: err})
 	}
+	// The typed key errors mapKeyOpError classifies -- an RSA wrapping key
+	// outside the supported size range, for one -- reach a direct export the
+	// same way, and are classified the same way.
+	if class, ok := apierrors.KeyPolicyClassOf(err); ok {
+		return classified(jsonRPCCodeForClass(class), &errs.Wrapped{Msg: msg, Err: err})
+	}
 	return &KeyOpError{Code: ErrCodeInternalError, Err: &errs.Wrapped{Msg: msg, Err: err}}
 }
 

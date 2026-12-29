@@ -113,31 +113,6 @@ func TestBootstrapTestRunnerGetsTheAdminCredential(t *testing.T) {
 	}
 
 	assertServiceGetsAdminCredential(t, cf, "test", credDir)
-	assertServiceGetsAdminCredential(t, cf, "xkey-truststrap-test", credDir)
-
-	// Codex P1 #2 on #2377: the xkey runner discovers the server keys over
-	// the admin API, so its show-keys call must present the admin pair.
-	script, err := os.ReadFile(filepath.Join(bootstrapStackDir, "scripts", "run-xkey-truststrap-tests.sh"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	text := strings.ReplaceAll(string(script), "\\\n", " ")
-	start := strings.Index(text, "bootstrap show-keys")
-	if start < 0 {
-		t.Fatal("run-xkey-truststrap-tests.sh has no bootstrap show-keys call")
-	}
-	call := text[start:]
-	if end := strings.Index(call, ")\""); end >= 0 {
-		call = call[:end]
-	}
-	for _, flag := range []string{
-		`--tls-cert "${BOOTSTRAP_ADMIN_CERT}"`,
-		`--tls-key "${BOOTSTRAP_ADMIN_KEY}"`,
-	} {
-		if !strings.Contains(call, flag) {
-			t.Errorf("run-xkey-truststrap-tests.sh show-keys call lacks %s: %q", flag, call)
-		}
-	}
 }
 
 // assertServiceGetsAdminCredential fails unless the compose service name

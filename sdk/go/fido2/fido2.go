@@ -73,6 +73,7 @@ const (
 // request the caller itself built — most often asking for the uv option on a
 // key that verifies by PIN — rather than anything the operator did.
 var (
+	ErrNoDeviceFound         = pkgfido2.ErrNoDeviceFound
 	ErrPINRequired           = pkgfido2.ErrPINRequired
 	ErrInvalidPIN            = pkgfido2.ErrInvalidPIN
 	ErrPINBlocked            = pkgfido2.ErrPINBlocked

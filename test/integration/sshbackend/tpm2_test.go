@@ -36,7 +36,7 @@ func TestSSHBackend_TPM2(t *testing.T) {
 }
 
 // newSimulatorTPMProvider builds a simulator-backed TPM2 KeyProvider, mirroring
-// the proven FIDO2 recipe (xkey/test/integration/fido2/backend_test.go).
+// the proven FIDO2 recipe (go-xkey/test/integration/fido2/backend_test.go).
 func newSimulatorTPMProvider(t *testing.T) types.KeyProvider {
 	t.Helper()
 

@@ -7,7 +7,9 @@ package grpc
 
 import (
 	"context"
+	"math"
 	"net"
+	"strconv"
 	"testing"
 	"time"
 
@@ -319,10 +321,6 @@ func (s *mockKeystoreServer) IsRevoked(_ context.Context, _ *pb.IsRevokedRequest
 	return &pb.IsRevokedResponse{Revoked: false}, nil
 }
 
-func (s *mockKeystoreServer) IssueEKCertificate(_ context.Context, _ *pb.IssueEKCertificateRequest) (*pb.IssueEKCertificateResponse, error) {
-	return &pb.IssueEKCertificateResponse{CertificatePem: []byte("-----BEGIN CERTIFICATE-----\nek\n-----END CERTIFICATE-----"), SerialNumber: "EK1234"}, nil
-}
-
 func (s *mockKeystoreServer) IssueAKCertificate(_ context.Context, _ *pb.IssueAKCertificateRequest) (*pb.IssueAKCertificateResponse, error) {
 	return &pb.IssueAKCertificateResponse{CertificatePem: []byte("-----BEGIN CERTIFICATE-----\nak\n-----END CERTIFICATE-----"), SerialNumber: "AK1234"}, nil
 }
@@ -333,6 +331,14 @@ func (s *mockKeystoreServer) SignTCGCSR(_ context.Context, _ *pb.SignTCGCSRReque
 
 func (s *mockKeystoreServer) EnrollDevice(_ context.Context, _ *pb.EnrollDeviceRequest) (*pb.EnrollDeviceResponse, error) {
 	return &pb.EnrollDeviceResponse{
+		EnrollmentId:    "enrollment-1",
+		CredentialBlob:  []byte("cred-blob"),
+		EncryptedSecret: []byte("enc-secret"),
+	}, nil
+}
+
+func (s *mockKeystoreServer) CompleteDeviceEnrollment(_ context.Context, _ *pb.CompleteDeviceEnrollmentRequest) (*pb.CompleteDeviceEnrollmentResponse, error) {
+	return &pb.CompleteDeviceEnrollmentResponse{
 		IakCertDer:    []byte("iak-cert-der"),
 		IdevidCertDer: []byte("idevid-cert-der"),
 	}, nil
@@ -987,6 +993,23 @@ func TestRevokeCertificate_Connected(t *testing.T) {
 	assert.True(t, resp.Success)
 }
 
+// TestRevokeCertificate_RefusesReasonOutsideInt32 pins that a reason the
+// wire's int32 cannot hold is refused on the client, never narrowed: 1<<32+1
+// would otherwise reach the server as 1 (keyCompromise).
+func TestRevokeCertificate_RefusesReasonOutsideInt32(t *testing.T) {
+	if strconv.IntSize < 64 {
+		t.Skip("int holds no value outside int32 on this platform")
+	}
+	tr, cleanup := newBufconnTransport(t)
+	defer cleanup()
+
+	for _, reason := range []int64{1<<32 + 1, 1 << 32, math.MaxInt32 + 1, math.MinInt32 - 1} {
+		resp, err := tr.RevokeCertificate(context.Background(), &transport.RevokeCertificateRequest{SerialNumber: "ABCD", Reason: int(reason)})
+		require.Error(t, err, "reason %d", reason)
+		assert.Nil(t, resp, "reason %d", reason)
+	}
+}
+
 func TestGenerateCRL_Connected(t *testing.T) {
 	tr, cleanup := newBufconnTransport(t)
 	defer cleanup()
@@ -1003,15 +1026,6 @@ func TestIsRevoked_Connected(t *testing.T) {
 	resp, err := tr.IsRevoked(context.Background(), &transport.IsRevokedRequest{SerialNumber: "ABCD"})
 	require.NoError(t, err)
 	assert.False(t, resp.Revoked)
-}
-
-func TestIssueEKCertificate_Connected(t *testing.T) {
-	tr, cleanup := newBufconnTransport(t)
-	defer cleanup()
-
-	resp, err := tr.IssueEKCertificate(context.Background(), &transport.IssueEKCertificateRequest{})
-	require.NoError(t, err)
-	assert.NotEmpty(t, resp.CertificatePEM)
 }
 
 func TestIssueAKCertificate_Connected(t *testing.T) {
@@ -1038,7 +1052,19 @@ func TestEnrollDevice_Connected(t *testing.T) {
 
 	resp, err := tr.EnrollDevice(context.Background(), &transport.EnrollDeviceRequest{})
 	require.NoError(t, err)
+	assert.Equal(t, "enrollment-1", resp.EnrollmentID)
+}
+
+func TestCompleteDeviceEnrollment_Connected(t *testing.T) {
+	tr, cleanup := newBufconnTransport(t)
+	defer cleanup()
+
+	resp, err := tr.CompleteDeviceEnrollment(context.Background(), &transport.CompleteDeviceEnrollmentRequest{
+		EnrollmentID: "enrollment-1", ActivatedSecret: []byte("secret"),
+	})
+	require.NoError(t, err)
 	assert.NotEmpty(t, resp.IAKCertDER)
+	assert.NotEmpty(t, resp.IDevIDCertDER)
 }
 
 func TestListPIVSlots_Connected(t *testing.T) {

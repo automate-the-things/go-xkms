@@ -23,7 +23,6 @@ package xkms
 
 import (
 	"github.com/jeremyhahn/go-xkms/pkg/backend/vault"
-	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -47,10 +46,33 @@ func init() {
 //     Vault (requires "tls_key_file")
 //   - "tls_key_file" (string): Path to the private key for "tls_cert_file"
 //     (requires "tls_cert_file")
+//   - "key_storage" (storage.Backend): where key metadata is kept (optional, in memory if absent)
+//   - "cert_storage" (storage.Backend): required by the backend's Validate, which only
+//     checks that it is there; the keystore saves certificates elsewhere, see
+//     AutoConfig.BackendConfigs (optional, in memory if absent)
+//
+// A "key_storage" or "cert_storage" that is present but nil or of another type
+// fails with ErrInvalidBackendConfigValue.
 func newVaultKeyProvider(config map[string]interface{}) (types.KeyProvider, error) {
-	vaultConfig := &vault.Config{
-		KeyStorage: storage.New(),
+	cfg, err := vaultFactoryConfig(config)
+	if err != nil {
+		return nil, err
 	}
+	return keyProvider(vault.NewBackend(cfg))
+}
+
+// vaultFactoryConfig builds the Vault backend's configuration from the
+// settings map newVaultKeyProvider receives.
+func vaultFactoryConfig(config map[string]interface{}) (*vault.Config, error) {
+	keyStorage, err := cloudStorage(config, BackendVault, "key_storage")
+	if err != nil {
+		return nil, err
+	}
+	certStorage, err := cloudStorage(config, BackendVault, "cert_storage")
+	if err != nil {
+		return nil, err
+	}
+	vaultConfig := &vault.Config{KeyStorage: keyStorage, CertStorage: certStorage}
 
 	if address, ok := config["address"].(string); ok {
 		vaultConfig.Address = address
@@ -77,5 +99,5 @@ func newVaultKeyProvider(config map[string]interface{}) (types.KeyProvider, erro
 		vaultConfig.TLSKeyFile = keyFile
 	}
 
-	return vault.NewBackend(vaultConfig)
+	return vaultConfig, nil
 }

@@ -14,11 +14,10 @@
 package authenticator
 
 import (
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/ecdh"
-	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -31,6 +30,10 @@ import (
 	"github.com/fxamacker/cbor/v2"
 	"github.com/jeremyhahn/go-enclave"
 	"golang.org/x/crypto/hkdf"
+	"golang.org/x/net/publicsuffix"
+
+	"github.com/jeremyhahn/go-xkms/pkg/fido2/authenticator/keybackend"
+	"github.com/jeremyhahn/go-xkms/pkg/pairingproto"
 )
 
 // CTAP2 ClientPIN request parameter keys (CBOR map indices).
@@ -88,10 +91,10 @@ const (
 	AESBlockSize  = 16
 
 	// EncryptedPINMinLength is the size, in bytes, of the zero-padded PIN
-	// plaintext that decryptPIN produces and that encryptNewPIN/encryptNewPINV2
-	// build: CTAP 2.1 §6.5.6 pads newPin to exactly one AES block count (64
-	// bytes) regardless of protocol, so it is also the exact V1 newPinEnc
-	// length and the ciphertext length within a V2 newPinEnc.
+	// plaintext that decryptPIN produces and that a client builds: CTAP 2.1
+	// §6.5.6 pads newPin to exactly one AES block count (64 bytes) regardless
+	// of protocol, so it is also the exact V1 newPinEnc length and the
+	// ciphertext length within a V2 newPinEnc.
 	EncryptedPINMinLength = 64
 
 	// PINMaxLength is the largest PIN, in bytes, CTAP 2.1 §6.5.5.5 step 5
@@ -301,18 +304,7 @@ func (a *Authenticator) handleClientPIN(data []byte) ([]byte, error) {
 		return a.handleGetPINToken(req)
 
 	case ClientPINSubCmdGetPinUvAuthTokenUsingUvWithPermissions:
-		// Unsupported, deliberately (#1145). Minting a token here requires a
-		// standalone built-in user verification ceremony whose success the
-		// authenticator can check (CTAP 2.1 §6.5.5.7.3), and no key backend
-		// offers one. keybackend.FIDO2KeyCapabilities.HandlesUserVerification
-		// means verification happens INSIDE the backend's own key operation
-		// (a phone biometric gating Sign), not that a user can be verified on
-		// demand, so it can never authorize a token that later drives
-		// credential management or authenticatorConfig. getOptions keeps the
-		// uv option off whenever pinUvAuthToken is advertised, so a
-		// conforming platform never sends this subcommand; the PIN path
-		// (subcommand 0x09) is the one way to obtain a pinUvAuthToken.
-		return nil, ErrInvalidSubcommand
+		return a.handleGetPinUvAuthTokenUsingUvWithPermissions(req)
 
 	case ClientPINSubCmdGetPinUvAuthTokenUsingPinWithPermissions:
 		return a.handleGetPinUvAuthTokenUsingPinWithPermissions(req)
@@ -473,12 +465,11 @@ func (a *Authenticator) establishPINLocked(newPIN []byte) error {
 	a.state.SetPINRetries(a.config.PINMaxRetries)
 
 	// CTAP 2.1 §6.5.2.1: a pinUvAuthToken must not outlive the PIN state it
-	// was minted under. This path runs only when no PIN was set, and today
-	// every minting path requires a PIN (getPinUvAuthTokenUsingUv is refused,
-	// #1145), so no token should be outstanding here. The invalidation stays
-	// so that guarantee does not depend on every future minting path
-	// remembering to check for a PIN: establishing a PIN must never leave a
-	// token minted without one usable.
+	// was minted under. This path runs only when no PIN was set, yet a token
+	// can be outstanding: getPinUvAuthTokenUsingUvWithPermissions mints one
+	// from the key backend's built-in user verification without a PIN
+	// (ruling 167). Establishing a PIN must never leave a token minted
+	// without one usable.
 	//
 	// Placed after the new PIN is accepted into a.state and before it is
 	// persisted, so a storage failure cannot leave a live token behind a PIN
@@ -706,7 +697,7 @@ func (a *Authenticator) handleGetPINToken(req *ClientPINRequest) ([]byte, error)
 		currentPinHash = nil
 	}
 
-	if err := a.verifyPinHashAndConsumeRetryLocked(currentPinHash); err != nil {
+	if err := a.verifyPinForTokenLocked(currentPinHash); err != nil {
 		return nil, err
 	}
 
@@ -812,7 +803,7 @@ func (a *Authenticator) handleGetPinUvAuthTokenUsingPinWithPermissions(req *Clie
 		currentPinHash = nil
 	}
 
-	if err := a.verifyPinHashAndConsumeRetryLocked(currentPinHash); err != nil {
+	if err := a.verifyPinForTokenLocked(currentPinHash); err != nil {
 		if errors.Is(err, ErrPINInvalid) || errors.Is(err, ErrPINBlocked) {
 			slog.Warn("[CTAP2] PIN hash mismatch",
 				"error", err,
@@ -850,6 +841,202 @@ func (a *Authenticator) handleGetPinUvAuthTokenUsingPinWithPermissions(req *Clie
 	}
 
 	return a.successResponse(data), nil
+}
+
+// rpIDIgnoredPermissions are the permissions CTAP 2.1 §6.5.5.7 marks
+// "RP ID: Ignored": bioEnrollment, largeBlobWrite and authenticatorConfig act
+// on the whole authenticator, and the rpId parameter does not narrow them.
+const rpIDIgnoredPermissions = PINPermissionBioEnrollment | PINPermissionLargeBlobWrite | PINPermissionAuthenticatorCfg
+
+// uvConsentRPID names the RP the user is asked to consent for in the built-in
+// user verification of getPinUvAuthTokenUsingUvWithPermissions. The prompt
+// must not claim a narrower scope than the token carries. mc and ga are bound
+// to the rpId (CTAP 2.1 §6.5.5.7), and so is cm: a credentialMgmt token with
+// a permissions RP ID manages that RP's credentials only (§6.8.3-§6.8.6). A
+// permission whose rpId is ignored is authenticator-wide whatever rpId the
+// request names, so a request carrying one asks for authenticator-wide
+// consent: the empty RP ID, which the verifier presents as the authenticator
+// itself (keybackend.UserVerifier).
+func uvConsentRPID(req *ClientPINRequest) string {
+	if req.Permissions&rpIDIgnoredPermissions != 0 {
+		return ""
+	}
+	return req.RPID
+}
+
+// uvConsentDisplayName is the name the verifier shows for rpID: rpID itself
+// when it fits pairingproto.VerifyUserRPNameMaxLen, otherwise an ellipsis and
+// the longest dot-separated suffix that fits and still contains the whole
+// registrable domain (eTLD+1), so distinct domains never share a prompt. An
+// over-long rpID with no such suffix (or no registrable domain) is returned
+// whole and fails pairingproto.ValidateVerifyUserRPName, so the request is
+// refused. The token always binds the full rpID.
+func uvConsentDisplayName(rpID string) string {
+	if len(rpID) <= pairingproto.VerifyUserRPNameMaxLen {
+		return rpID
+	}
+	registrable, err := publicsuffix.EffectiveTLDPlusOne(rpID)
+	if err != nil {
+		return rpID
+	}
+	const ellipsis = "…"
+	start := len(rpID) - (pairingproto.VerifyUserRPNameMaxLen - len(ellipsis))
+	limit := len(rpID) - len(registrable) - 1
+	for i := start; i <= limit; i++ {
+		if rpID[i] == '.' {
+			return ellipsis + rpID[i:]
+		}
+	}
+	return rpID
+}
+
+// handleGetPinUvAuthTokenUsingUvWithPermissions mints a pinUvAuthToken on the
+// strength of the key backend's built-in user verification (CTAP 2.1
+// §6.5.5.7.3, ruling 167). The token is minted only after the backend's
+// VerifyUser returned nil for this request; a key backend without a
+// keybackend.UserVerifier has no built-in method, and the subcommand is
+// refused as it always was.
+//
+// The ceremony runs without mu: it waits on a device and a human, and mu
+// guards state every other caller reads. cmdMu (ProcessCBORWithContext) still
+// serializes it against every other CTAP command.
+func (a *Authenticator) handleGetPinUvAuthTokenUsingUvWithPermissions(req *ClientPINRequest) ([]byte, error) {
+	verifier := a.userVerifier()
+	if verifier == nil {
+		return nil, ErrInvalidSubcommand
+	}
+
+	a.mu.Lock()
+	secret, err := a.prepareUvTokenLocked(req)
+	a.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+
+	ctx := a.commandContext()
+	verifyErr := verifier.VerifyUser(ctx, uvConsentDisplayName(uvConsentRPID(req)))
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	// A verifier may answer after the host cancelled the command (its
+	// revocation list download does not follow ctx): a cancelled command
+	// spends or restores no retry and mints no token, whatever the answer.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if verifyErr != nil {
+		return nil, a.failUserVerificationLocked(verifyErr)
+	}
+	a.state.ResetUVRetries()
+
+	pinToken := make([]byte, PINTokenSize)
+	if _, err := rand.Read(pinToken); err != nil {
+		return nil, ErrCryptoError
+	}
+	a.beginUsingPinUvAuthTokenLocked(pinToken, req.Permissions, req.RPID)
+	// The new token's protocol and keys take effect with the token itself.
+	a.commitSharedSecretLocked(secret)
+	a.pinState.protocol.sharedSecret = secret.hmacKey
+
+	encryptedToken, err := a.encryptData(secret.aesKey, req.PinUvAuthProtocol, pinToken)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := a.storage.SaveState(a.state); err != nil {
+		return nil, ErrStorageError
+	}
+
+	data, err := encodeCBOR(map[int]interface{}{
+		clientPINResponseKeyPinUvAuthToken: encryptedToken,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return a.successResponse(data), nil
+}
+
+// prepareUvTokenLocked runs the checks of CTAP 2.1 §6.5.5.7.3 that precede the
+// user verification ceremony, so a malformed request never prompts the user,
+// and returns the request's shared secret, which the minted token is
+// encrypted under. The secret is agreed in request scope: the PIN protocol,
+// keys and shared secret of pinState still verify the outstanding token, and
+// change only when a verified user's new token replaces it, so a cancelled,
+// refused or unavailable verification under another protocol leaves that
+// token usable.
+func (a *Authenticator) prepareUvTokenLocked(req *ClientPINRequest) (*pinSharedSecret, error) {
+	if req.Permissions == 0 {
+		return nil, ErrInvalidParameter
+	}
+	// The rpId parameter is optional in CTAP 2.1 §6.5.5.7.3, and a token
+	// minted without one binds to the RP of its first makeCredential or
+	// getAssertion (§6.1.2, §6.2.2). This authenticator's
+	// built-in verification asks the user on behalf of the named RP, so an
+	// RP-scoped token without one would be consented to for no RP and then
+	// bound to whichever RP used it first. It answers
+	// CTAP2_ERR_MISSING_PARAMETER (§8.2) before the user is asked instead.
+	if req.Permissions&(PINPermissionMakeCredential|PINPermissionGetAssertion) != 0 && req.RPID == "" {
+		return nil, ErrMissingRPID
+	}
+	// The user is asked on behalf of the RP by name, so an rpId the
+	// verifier cannot name is refused here as a malformed request: refused
+	// by the verifier, it would count as a failed verification and spend
+	// uvRetries although the user was never asked.
+	if rpName := uvConsentDisplayName(uvConsentRPID(req)); rpName != "" {
+		if err := pairingproto.ValidateVerifyUserRPName(rpName); err != nil {
+			return nil, &SentinelCauseError{Sentinel: ErrInvalidParameter, Cause: err}
+		}
+	}
+	if a.state.UVRetries() <= 0 {
+		return nil, ErrUVBlocked
+	}
+	if err := a.initPINProtocol(); err != nil {
+		return nil, err
+	}
+	if len(req.KeyAgreement) == 0 {
+		return nil, ErrMissingKeyAgreement
+	}
+
+	return a.agreeSharedSecret(req.KeyAgreement, req.PinUvAuthProtocol)
+}
+
+// failUserVerificationLocked records a failed built-in user verification and
+// returns the status for it: CTAP2_ERR_UV_INVALID, or CTAP2_ERR_UV_BLOCKED
+// once the uvRetries counter is spent (CTAP 2.1 §6.5.5.7.3). uvRetries counts
+// failed attempts to verify the user, so only those spend one. A platform
+// that cancelled the request did not fail a verification. Nor did a verifier
+// that could not reach a decision (keybackend.ErrUserVerificationUnavailable:
+// the phone disconnected, the exchange timed out, the revocation list could
+// not be read); it answers CTAP1_ERR_OTHER (§8.2), and the retries are left
+// as they were, so an outage cannot block built-in user verification. Nor did
+// a user who dismissed the prompt on the verifier
+// (keybackend.ErrUserVerificationCancelled): it answers
+// CTAP2_ERR_OPERATION_DENIED and spends no retry either.
+func (a *Authenticator) failUserVerificationLocked(verifyErr error) error {
+	if errors.Is(verifyErr, context.Canceled) {
+		return verifyErr
+	}
+	if errors.Is(verifyErr, keybackend.ErrUserVerificationUnavailable) {
+		slog.Warn("[CTAP2] built-in user verification unavailable", "error", verifyErr)
+		return verifyErr
+	}
+	if errors.Is(verifyErr, keybackend.ErrUserVerificationCancelled) {
+		return &SentinelCauseError{Sentinel: ErrOperationDenied, Cause: verifyErr}
+	}
+
+	remaining := a.state.DecrementUVRetries()
+	if err := a.storage.SaveState(a.state); err != nil {
+		return ErrStorageError
+	}
+	slog.Warn("[CTAP2] built-in user verification failed",
+		"error", verifyErr,
+		"uv_retries_remaining", remaining,
+	)
+	if remaining <= 0 {
+		return &SentinelCauseError{Sentinel: ErrUVBlocked, Cause: verifyErr}
+	}
+	return &SentinelCauseError{Sentinel: ErrUVInvalid, Cause: verifyErr}
 }
 
 // verifyPinHashAndConsumeRetryLocked implements the CTAP 2.1 §6.5.5.5
@@ -910,6 +1097,28 @@ func (a *Authenticator) verifyPinHashAndConsumeRetryLocked(candidateHash []byte)
 
 	a.pinState.mismatches.reset()
 	a.state.SetPINRetries(a.config.PINMaxRetries)
+	if err := a.storage.SaveState(a.state); err != nil {
+		return errors.Join(ErrStorageError, err)
+	}
+	return nil
+}
+
+// verifyPinForTokenLocked verifies the PIN of a request that mints a
+// pinUvAuthToken. A matching PIN in getPinToken (CTAP 2.1 §6.5.5.5) or
+// getPinUvAuthTokenUsingPinWithPermissions (§6.5.5.7.1) sets pinRetries and,
+// on an authenticator with built-in user verification, uvRetries back to
+// their maximum, so UV blocked by failed ceremonies recovers through the PIN
+// rather than only through a reset.
+//
+// The caller must hold a.mu for writing.
+func (a *Authenticator) verifyPinForTokenLocked(candidateHash []byte) error {
+	if err := a.verifyPinHashAndConsumeRetryLocked(candidateHash); err != nil {
+		return err
+	}
+	if a.userVerifier() == nil || a.state.UVRetries() == DefaultUVRetries {
+		return nil
+	}
+	a.state.ResetUVRetries()
 	if err := a.storage.SaveState(a.state); err != nil {
 		return errors.Join(ErrStorageError, err)
 	}
@@ -1115,12 +1324,20 @@ func (a *Authenticator) deriveSharedSecret(platformKeyAgreement []byte, protocol
 		return nil, err
 	}
 
-	a.pinState.protocol.activeProtocol = protocol
-	if protocol == PINProtocol2 {
+	a.commitSharedSecretLocked(secret)
+	return secret.hmacKey, nil
+}
+
+// commitSharedSecretLocked makes secret's PIN protocol the active one, with
+// its keys for protocol 2, so later pinUvAuthParams verify under it.
+//
+// The caller must hold a.mu for writing.
+func (a *Authenticator) commitSharedSecretLocked(secret *pinSharedSecret) {
+	a.pinState.protocol.activeProtocol = secret.protocol
+	if secret.protocol == PINProtocol2 {
 		a.pinState.protocol.hmacKey = secret.hmacKey
 		a.pinState.protocol.aesKey = secret.aesKey
 	}
-	return secret.hmacKey, nil
 }
 
 // verifyPinAuth verifies the pinUvAuthParam using HMAC-SHA-256.
@@ -1450,6 +1667,11 @@ func (a *Authenticator) GetPinUvAuthToken() []byte {
 //
 // The caller must hold a.mu for writing.
 func (a *Authenticator) beginUsingPinUvAuthTokenLocked(token []byte, permissions uint8, rpID string) {
+	// CTAP 2.1 §6.8 and §6.5.5.7: a credential management enumeration is
+	// bound to the token that began it, so issuing a new token by any path
+	// (PIN or built-in UV) discards the enumeration in progress.
+	a.credMgmtState = nil
+
 	now := time.Now()
 	a.pinState.protocol.pinUvAuthToken = token
 	a.pinState.protocol.tokenPermissions = permissions
@@ -1658,271 +1880,4 @@ func (a *Authenticator) consumePinUvAuthToken() {
 
 	a.pinState.protocol.tokenUserVerified = false
 	a.pinState.protocol.tokenPermissions &= PINPermissionLargeBlobWrite
-}
-
-// generatePlatformKeyAgreement generates a platform ECDH key pair and returns
-// the COSE public key and the derived shared secret with the authenticator
-// using PIN protocol 1 (SHA-256 key derivation).
-func (a *Authenticator) generatePlatformKeyAgreement() (platformCOSE []byte, sharedSecret []byte, err error) {
-	// Generate platform ECDH key pair.
-	platformPrivKey, err := ecdh.P256().GenerateKey(rand.Reader)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	// Encode platform public key as COSE.
-	pubBytes := platformPrivKey.PublicKey().Bytes()
-	xBytes := pubBytes[1:33]
-	yBytes := pubBytes[33:65]
-
-	coseKey := map[int]interface{}{
-		coseKeyLabelKty: COSEKeyTypeEC2,
-		coseKeyLabelAlg: COSEAlgECDHESHKDF256,
-		coseKeyLabelCrv: COSECurveP256,
-		coseKeyLabelX:   xBytes,
-		coseKeyLabelY:   yBytes,
-	}
-
-	platformCOSE, err = cbor.Marshal(coseKey)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	// Get authenticator's public key for ECDH.
-	if a.pinState.protocol == nil {
-		return nil, nil, ErrMissingKeyAgreement
-	}
-
-	authCOSE := a.pinState.protocol.publicKeyCOSE
-
-	authXBytes := authCOSE[coseKeyLabelX].([]byte)
-	authYBytes := authCOSE[coseKeyLabelY].([]byte)
-
-	authPubBytes := make([]byte, 65)
-	authPubBytes[0] = 0x04
-	copy(authPubBytes[1:33], padCoordinate(authXBytes, 32))
-	copy(authPubBytes[33:65], padCoordinate(authYBytes, 32))
-
-	authPubKey, err := ecdh.P256().NewPublicKey(authPubBytes)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	// Derive shared secret (V1: SHA-256 of raw ECDH output).
-	rawSecret, err := platformPrivKey.ECDH(authPubKey)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	hash := sha256.Sum256(rawSecret)
-	return platformCOSE, hash[:], nil
-}
-
-// generatePlatformKeyAgreementV2 generates a platform ECDH key pair and returns
-// the COSE public key and the HKDF-derived hmacKey and aesKey using PIN protocol 2.
-func (a *Authenticator) generatePlatformKeyAgreementV2() (platformCOSE []byte, hmacKey []byte, aesKey []byte, err error) {
-	// Generate platform ECDH key pair.
-	platformPrivKey, err := ecdh.P256().GenerateKey(rand.Reader)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-
-	// Encode platform public key as COSE.
-	pubBytes := platformPrivKey.PublicKey().Bytes()
-	xBytes := pubBytes[1:33]
-	yBytes := pubBytes[33:65]
-
-	coseKey := map[int]interface{}{
-		coseKeyLabelKty: COSEKeyTypeEC2,
-		coseKeyLabelAlg: COSEAlgECDHESHKDF256,
-		coseKeyLabelCrv: COSECurveP256,
-		coseKeyLabelX:   xBytes,
-		coseKeyLabelY:   yBytes,
-	}
-
-	platformCOSE, err = cbor.Marshal(coseKey)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-
-	// Get authenticator's public key for ECDH.
-	if a.pinState.protocol == nil {
-		return nil, nil, nil, ErrMissingKeyAgreement
-	}
-
-	authCOSE := a.pinState.protocol.publicKeyCOSE
-
-	authXBytes := authCOSE[coseKeyLabelX].([]byte)
-	authYBytes := authCOSE[coseKeyLabelY].([]byte)
-
-	authPubBytes := make([]byte, 65)
-	authPubBytes[0] = 0x04
-	copy(authPubBytes[1:33], padCoordinate(authXBytes, 32))
-	copy(authPubBytes[33:65], padCoordinate(authYBytes, 32))
-
-	authPubKey, err := ecdh.P256().NewPublicKey(authPubBytes)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-
-	// Derive raw ECDH shared secret.
-	rawSecret, err := platformPrivKey.ECDH(authPubKey)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-
-	// V2 kdf: raw ECDH x-coordinate directly into HKDF-SHA-256 (no SHA-256 pre-hash).
-	// Reference: CTAP2.1 §6.5.6, python-fido2 reference implementation.
-	hmacKey, err = hkdfDerive(rawSecret, "CTAP2 HMAC key")
-	if err != nil {
-		return nil, nil, nil, err
-	}
-
-	aesKey, err = hkdfDerive(rawSecret, "CTAP2 AES key")
-	if err != nil {
-		return nil, nil, nil, err
-	}
-
-	return platformCOSE, hmacKey, aesKey, nil
-}
-
-// encryptNewPIN encrypts a new PIN using the shared secret (V1).
-// This simulates what a client would send for SetPIN/ChangePIN.
-func encryptNewPIN(sharedSecret []byte, pin string) ([]byte, []byte, error) {
-	// Pad PIN to 64 bytes.
-	paddedPIN := make([]byte, EncryptedPINMinLength)
-	copy(paddedPIN, pin)
-
-	// Encrypt with AES-256-CBC, zero IV.
-	block, err := aes.NewCipher(sharedSecret)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	iv := make([]byte, AESBlockSize)
-	mode := cipher.NewCBCEncrypter(block, iv)
-
-	encryptedPIN := make([]byte, len(paddedPIN))
-	mode.CryptBlocks(encryptedPIN, paddedPIN)
-
-	// Generate pinUvAuthParam: HMAC-SHA-256(sharedSecret, newPinEnc)[:16].
-	mac := hmac.New(sha256.New, sharedSecret)
-	mac.Write(encryptedPIN)
-	authParam := mac.Sum(nil)[:PINAuthSizeV1]
-
-	return encryptedPIN, authParam, nil
-}
-
-// encryptNewPINV2 encrypts a new PIN using V2 protocol (random IV, full 32-byte HMAC).
-// This simulates what a client would send for SetPIN/ChangePIN with protocol 2.
-func encryptNewPINV2(hmacKey, aesKey []byte, pin string) ([]byte, []byte, error) {
-	// Pad PIN to 64 bytes.
-	paddedPIN := make([]byte, EncryptedPINMinLength)
-	copy(paddedPIN, pin)
-
-	// Generate random IV.
-	iv := make([]byte, AESBlockSize)
-	if _, err := rand.Read(iv); err != nil {
-		return nil, nil, ErrCryptoError
-	}
-
-	// Encrypt with AES-256-CBC using random IV.
-	block, err := aes.NewCipher(aesKey)
-	if err != nil {
-		return nil, nil, ErrCryptoError
-	}
-	mode := cipher.NewCBCEncrypter(block, iv)
-	ciphertext := make([]byte, len(paddedPIN))
-	mode.CryptBlocks(ciphertext, paddedPIN)
-
-	// Prepend IV to ciphertext. Explicit buffer rather than append(iv, ...):
-	// iv is currently make()d at exactly AESBlockSize so append would
-	// reallocate anyway, but that is a property of this function's allocation
-	// rather than of the operation, and it stops being true the moment iv is
-	// sliced from a larger buffer.
-	encryptedPIN := make([]byte, 0, len(iv)+len(ciphertext))
-	encryptedPIN = append(encryptedPIN, iv...)
-	encryptedPIN = append(encryptedPIN, ciphertext...)
-
-	// Full 32-byte HMAC.
-	mac := hmac.New(sha256.New, hmacKey)
-	mac.Write(encryptedPIN)
-	authParam := mac.Sum(nil)
-
-	return encryptedPIN, authParam, nil
-}
-
-// encryptPINHash encrypts a PIN hash using the shared secret (V1).
-// This simulates what a client would send for ChangePIN/GetPINToken.
-func encryptPINHash(sharedSecret []byte, pin string) ([]byte, error) {
-	pinHash := sha256.Sum256([]byte(pin))
-
-	// Encrypt first 16 bytes of PIN hash with AES-256-CBC, zero IV.
-	block, err := aes.NewCipher(sharedSecret)
-	if err != nil {
-		return nil, err
-	}
-
-	iv := make([]byte, AESBlockSize)
-	mode := cipher.NewCBCEncrypter(block, iv)
-
-	encrypted := make([]byte, PINHashSize)
-	mode.CryptBlocks(encrypted, pinHash[:PINHashSize])
-
-	return encrypted, nil
-}
-
-// encryptPINHashV2 encrypts a PIN hash using V2 protocol (random IV).
-// This simulates what a client would send for ChangePIN/GetPINToken with protocol 2.
-func encryptPINHashV2(aesKey []byte, pin string) ([]byte, error) {
-	pinHash := sha256.Sum256([]byte(pin))
-
-	// Generate random IV.
-	iv := make([]byte, AESBlockSize)
-	if _, err := rand.Read(iv); err != nil {
-		return nil, ErrCryptoError
-	}
-
-	// Encrypt first 16 bytes of PIN hash with AES-256-CBC using random IV.
-	block, err := aes.NewCipher(aesKey)
-	if err != nil {
-		return nil, ErrCryptoError
-	}
-	mode := cipher.NewCBCEncrypter(block, iv)
-	encrypted := make([]byte, PINHashSize)
-	mode.CryptBlocks(encrypted, pinHash[:PINHashSize])
-
-	// Prepend IV to ciphertext.
-	return append(iv, encrypted...), nil
-}
-
-// Helper to convert ECDSA public key to COSE format for test helpers.
-func ecdsaPublicKeyToCOSE(pub *ecdsa.PublicKey, algorithm int) ([]byte, error) {
-	curve := COSECurveP256
-	coordSize := 32
-
-	switch pub.Curve {
-	case elliptic.P256():
-		curve = COSECurveP256
-		coordSize = 32
-	case elliptic.P384():
-		curve = COSECurveP384
-		coordSize = 48
-	case elliptic.P521():
-		curve = COSECurveP521
-		coordSize = 66
-	}
-
-	xBytes := padCoordinate(pub.X.Bytes(), coordSize) //nolint:staticcheck // CTAP2/COSE/ECDH protocol uses crypto/elliptic raw EC coords + ScalarMult; ecdsa big.Int access is deprecated but functional. Migrating to crypto/ecdh is a separate behavior-sensitive change.
-	yBytes := padCoordinate(pub.Y.Bytes(), coordSize) //nolint:staticcheck // CTAP2/COSE/ECDH protocol uses crypto/elliptic raw EC coords + ScalarMult; ecdsa big.Int access is deprecated but functional. Migrating to crypto/ecdh is a separate behavior-sensitive change.
-
-	coseKey := map[int]interface{}{
-		coseKeyLabelKty: COSEKeyTypeEC2,
-		coseKeyLabelAlg: algorithm,
-		coseKeyLabelCrv: curve,
-		coseKeyLabelX:   xBytes,
-		coseKeyLabelY:   yBytes,
-	}
-
-	return cbor.Marshal(coseKey)
 }

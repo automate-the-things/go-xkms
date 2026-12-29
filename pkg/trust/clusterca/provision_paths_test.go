@@ -42,6 +42,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/testing/fipstest"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
@@ -178,6 +179,43 @@ func TestProvision_HardwareKeyReusesKeyAcrossRestarts(t *testing.T) {
 		"the node key must be reused across restarts, not regenerated")
 }
 
+// The Result names the node transport key behind MTLS.Certificate on the
+// provider that holds it, on first issuance and on the cached restart alike,
+// so go-qrdb key delivery can be opened with that key (go-xkms#2083).
+func TestProvision_ResultNamesNodeKeyOnIssueAndRestart(t *testing.T) {
+	dataDir := t.TempDir()
+	backends := softwareBackends(t)
+
+	newProvisioner := func() *Provisioner {
+		p, err := New(&Options{
+			RaftAddress:     "127.0.0.1:8313",
+			NodeID:          9,
+			TrustDomain:     "test.cluster",
+			DataDir:         dataDir,
+			Members:         map[uint64]string{9: "127.0.0.1:8313"},
+			KeyBackend:      "software",
+			Backends:        backends,
+			NodeKeyBackends: backends,
+			CAConfig:        clusterCAConfig(),
+		}, testLogger())
+		require.NoError(t, err)
+		return p
+	}
+
+	for _, phase := range []string{"issue", "restart"} {
+		res, err := newProvisioner().Provision(context.Background())
+		require.NoError(t, err, phase)
+		require.NotNil(t, res.NodeKey, "%s: the Result must name the node key", phase)
+		require.NotNil(t, res.NodeKey.Provider, phase)
+		require.NotNil(t, res.NodeKey.Attributes, phase)
+
+		signer, err := res.NodeKey.Provider.Signer(context.Background(), res.NodeKey.Attributes)
+		require.NoError(t, err, phase)
+		assert.True(t, publicKeysEqual(res.MTLS.Certificate.Leaf.PublicKey, signer.Public()),
+			"%s: NodeKey must name the key the Raft certificate certifies", phase)
+	}
+}
+
 // TestProvision_LocalCAPropagatesBackendFailure verifies a key backend the
 // Backends seam cannot supply aborts provisioning with ErrKeyBackendUnavailable
 // instead of falling back to another backend or a key on disk. The software
@@ -299,7 +337,7 @@ func TestFinishACME_AdvertiserOnlyForFirstNodeOfMultiNodeCluster(t *testing.T) {
 		p, err := New(opts, testLogger())
 		require.NoError(t, err)
 
-		res, err := p.finishACME(tlsCert, anchorPEM)
+		res, err := p.finishACME(tlsCert, anchorPEM, nil)
 		require.NoError(t, err)
 		assert.Nil(t, res.Advertiser)
 		assert.Equal(t, anchorPEM, res.MTLS.CACert)
@@ -312,7 +350,7 @@ func TestFinishACME_AdvertiserOnlyForFirstNodeOfMultiNodeCluster(t *testing.T) {
 		p, err := New(opts, testLogger())
 		require.NoError(t, err)
 
-		res, err := p.finishACME(tlsCert, anchorPEM)
+		res, err := p.finishACME(tlsCert, anchorPEM, nil)
 		require.NoError(t, err)
 		assert.Nil(t, res.Advertiser, "only the first node advertises the anchor")
 	})
@@ -328,7 +366,7 @@ func TestFinishACME_AdvertiserOnlyForFirstNodeOfMultiNodeCluster(t *testing.T) {
 		p, err := New(opts, testLogger())
 		require.NoError(t, err)
 
-		res, err := p.finishACME(tlsCert, anchorPEM)
+		res, err := p.finishACME(tlsCert, anchorPEM, nil)
 		require.NoError(t, err)
 		require.NotNil(t, res.Advertiser, "peers need the anchor advertised to join")
 		t.Cleanup(res.Advertiser.Stop)
@@ -357,7 +395,7 @@ func TestFinishACME_RefusesToAdvertiseKeyBearingBundle(t *testing.T) {
 	p, err := New(opts, testLogger())
 	require.NoError(t, err)
 
-	res, err := p.finishACME(tlsCert, poisoned)
+	res, err := p.finishACME(tlsCert, poisoned, nil)
 	require.Error(t, err, "an anchor bundle carrying a private key must never be advertised")
 	assert.Nil(t, res)
 }
@@ -415,7 +453,9 @@ func TestProvision_FoundingNodeAdvertisesAfterCachedRestart(t *testing.T) {
 		return
 	}
 	require.NoError(t, err, "a joiner bootstraps over Noise from the restarted founding node")
-	assert.Equal(t, res.MTLS.CACert, anchorPEM)
+	// The advertiser serves the whole bundle (joiners build their chain from
+	// it); Raft trusts only its root (#3426).
+	assert.Equal(t, res.MTLS.CACert, anchorRootsPEM(anchorPEM))
 }
 
 // ---------------------------------------------------------------------------
@@ -903,16 +943,54 @@ func TestStagedCACertsPath_And_AnchorCachePath(t *testing.T) {
 // A returned-but-unpersisted password is the worst outcome available: the CA
 // keys would be encrypted under a secret that exists only in this process, and
 // the next restart would generate a different one and find the keystore
-// undecryptable. Here the blob path is occupied by a directory, which is what a
-// half-finished migration or a bind-mount mishap leaves behind.
+// undecryptable. The sealer puts a directory at the blob path while it seals, so
+// the read before it finds no file (a first boot) and the write after it fails.
 func TestKeyProtection_SealedBlobWriteFailureFailsClosed(t *testing.T) {
 	dataDir := t.TempDir()
-	require.NoError(t, os.Mkdir(filepath.Join(dataDir, "ca-key-seal.json"), 0o700))
+	sealer := &pathBlockingSealer{
+		fakeSealer: newFakeSealer(),
+		path:       filepath.Join(dataDir, "ca-key-seal.json"),
+	}
+
+	kp := &KeyProtection{Mode: KeyProtectTPM2, DataDir: dataDir, Sealer: sealer}
+
+	password, plaintext, err := kp.Resolve(context.Background())
+	require.Error(t, err, "an unpersistable sealed password must not be handed out")
+	assert.ErrorContains(t, err, "fsutil: target is not a regular file",
+		"the failure must come from the write of the blob, not from an earlier step")
+	assert.Nil(t, password)
+	assert.False(t, plaintext)
+	assert.DirExists(t, sealer.path)
+}
+
+// pathBlockingSealer seals like fakeSealer and leaves a directory at path, so
+// that a file written there after the seal is refused.
+type pathBlockingSealer struct {
+	*fakeSealer
+	path string
+}
+
+func (b *pathBlockingSealer) Seal(ctx context.Context, data []byte, opts *types.SealOptions) (*types.SealedData, error) {
+	if err := os.Mkdir(b.path, 0o700); err != nil {
+		return nil, err
+	}
+	return b.fakeSealer.Seal(ctx, data, opts)
+}
+
+// TestKeyProtection_SealedBlobReadFailureFailsClosed verifies that a blob path
+// that is already occupied by a directory, which is what a half-finished
+// migration or a bind-mount mishap leaves behind, stops Resolve at the read.
+func TestKeyProtection_SealedBlobReadFailureFailsClosed(t *testing.T) {
+	dataDir := t.TempDir()
+	blobPath := filepath.Join(dataDir, "ca-key-seal.json")
+	require.NoError(t, os.Mkdir(blobPath, 0o700))
 
 	kp := &KeyProtection{Mode: KeyProtectTPM2, DataDir: dataDir, Sealer: newFakeSealer()}
 
 	password, plaintext, err := kp.Resolve(context.Background())
-	require.Error(t, err, "an unpersistable sealed password must not be handed out")
+	require.Error(t, err, "an unreadable sealed password must not be replaced by a new one")
+	assert.ErrorContains(t, err, "clusterca: read sealed CA key password "+blobPath)
 	assert.Nil(t, password)
 	assert.False(t, plaintext)
+	assert.DirExists(t, blobPath)
 }

@@ -24,7 +24,9 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/dao"
+	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 )
 
@@ -37,11 +39,12 @@ func TestRetireKeyVersion_DeleteRecreateNeverLosesTheReplacement(t *testing.T) {
 	shared, err := base.LookupBackend("software")
 	require.NoError(t, err)
 	hook := &deleteHookBackend{Backend: shared}
-	svc, err := NewService(&ServiceConfig{Backends: map[string]Backend{"software": hook}, DefaultBackend: "software"})
+	svc, err := NewService(&ServiceConfig{KeyUseAudit: audittest.Discard{}, Backends: map[string]Backend{"software": hook}, DefaultBackend: "software"})
 	require.NoError(t, err)
 	store, err := keyversion.NewStore(dao.NewStoreFactory(qrdbsdk.NewMemoryKVStore()))
 	require.NoError(t, err)
 	svc.SetKeyVersionStore(store)
+	withKeyPolicyStore(t, svc)
 
 	genKey(t, svc, "", "k", "ed25519", 0)
 	require.Equal(t, uint32(2), rotate(t, svc, "", "k"))
@@ -52,6 +55,7 @@ func TestRetireKeyVersion_DeleteRecreateNeverLosesTheReplacement(t *testing.T) {
 			// The delete may fail on a version the retirement already removed;
 			// the regeneration below proves every version is gone.
 			_ = svc.DeleteKey(ctx, "software", "k")
+			_, _ = svc.PurgeAllDueKeys(ctx, time.Now().Add(keypolicy.DefaultDeletionWindow+time.Minute))
 			_, err := svc.GenerateKey(ctx, &transport.GenerateKeyRequest{
 				Backend: "software", KeyID: "k", KeyType: "signing", Algorithm: "ed25519",
 			})

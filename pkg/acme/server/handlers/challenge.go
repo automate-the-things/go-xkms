@@ -94,6 +94,7 @@ func (s *RestService) verifyAttestation(
 	dialTarget, port, keyAuth string,
 	payload []byte,
 	authorizedIdentity string,
+	tenantID string,
 ) error {
 	attested, err := verifier.VerifyAttested(net.DefaultResolver, s.ca, common.AttestationChallenge{
 		IdentifierType:     identifier.Type,
@@ -102,6 +103,8 @@ func (s *RestService) verifyAttestation(
 		Port:               port,
 		Payload:            payload,
 		AuthorizedIdentity: authorizedIdentity,
+		TenantID:           tenantID,
+		EKActivationID:     challenge.EKActivationID,
 		Token:              challenge.Token,
 		KeyAuthorization:   keyAuth,
 	})
@@ -227,14 +230,13 @@ func (s *RestService) ChallengeHandler(w http.ResponseWriter, r *http.Request) {
 	// verifier attests (go-xkms#1392).
 	var endorseAuthorizedIdentity string
 	if IsEndorseChallengeType(challenge.Type) {
-		eabDAO, err := s.storageFactory.ExternalAccountBindingDAO()
-		if err != nil {
+		if _, err := s.storageFactory.ExternalAccountBindingDAO(); err != nil {
 			s.logger.Error("Failed to create EAB DAO for endorse-01 validation", slog.String("error", err.Error()))
 			writeError(w, common.ServerInternal("Failed to validate authorization"))
 			return
 		}
 
-		validator := NewEndorseEABValidator(eabDAO, s.endorseEABRequired, s.endorseDeviceIDMetaKey)
+		validator := newEndorseValidator(newBindingLookup(s.storageFactory), s.endorseEABRequired, s.endorseDeviceIDMetaKey)
 		eabAuth, err := validator.ValidateEndorseAuthorization(ctx, account, authz.Identifier.Value)
 		if err != nil {
 			s.logger.Warn("EAB authorization failed for endorse-01 challenge",
@@ -258,9 +260,27 @@ func (s *RestService) ChallengeHandler(w http.ResponseWriter, r *http.Request) {
 		endorseAuthorizedIdentity = eabAuth.AuthorizedIdentity
 	}
 
+	// A zero-length payload is a POST-as-GET (RFC 8555 §6.3): an
+	// authenticated read of the challenge, never an answer. endorse-01 is
+	// answered in two steps, so a client polls between them; reading must
+	// not complete (and so invalidate) an activation in progress.
+	if IsEndorseChallengeType(challenge.Type) && len(payload) == 0 {
+		s.writeChallengeResponse(w, challenge)
+		return
+	}
+
 	// If the challenge is not in "pending" state, return it as is
 	if challenge.Status != common.StatusPending {
 		s.writeChallengeResponse(w, challenge)
+		return
+	}
+
+	// endorse-01's first answer starts EK credential activation (#2875):
+	// the challenge stays pending and the response carries the
+	// TPM2_MakeCredential challenge the device answers in its second.
+	if IsEndorseChallengeType(challenge.Type) &&
+		s.beginEndorseActivation(w, r, authz, challenge, payload, endorseAuthorizedIdentity, issuanceTenant(account),
+			func(a *entities.ACMEAuthorization) error { return authzDAO.Save(ctx, a) }) {
 		return
 	}
 
@@ -409,7 +429,7 @@ func (s *RestService) ChallengeHandler(w http.ResponseWriter, r *http.Request) {
 			if dialsDevice(challenge.Type) {
 				dialTarget, port = challengeDomain, strconv.Itoa(int(challengePort))
 			}
-			verifyErr = s.verifyAttestation(attestingVerifier, challenge, authz.Identifier, dialTarget, port, keyAuth, payload, endorseAuthorizedIdentity)
+			verifyErr = s.verifyAttestation(attestingVerifier, challenge, authz.Identifier, dialTarget, port, keyAuth, payload, endorseAuthorizedIdentity, issuanceTenant(account))
 			if verifyErr != nil {
 				challenge.Status = common.StatusInvalid
 				challenge.Error = challengeProblem(verifyErr)
@@ -448,6 +468,26 @@ func (s *RestService) ChallengeHandler(w http.ResponseWriter, r *http.Request) {
 				validationSuccessful = true
 			}
 		}
+	}
+
+	// endorse-01: the CA consumes an activation exactly once, so that
+	// consumption is the claim on the challenge. A request that lost it to
+	// a concurrent completion (or found it lapsed) writes nothing and
+	// answers with the challenge as storage now holds it.
+	if IsEndorseChallengeType(challenge.Type) && endorseActivationLost(verifyErr) {
+		current, err := authzDAO.Get(ctx, authz.ID)
+		if err != nil {
+			writeError(w, common.ServerInternal("Failed to retrieve authorization"))
+			return
+		}
+		for i := range current.Challenges {
+			if current.Challenges[i].ID == challenge.ID {
+				s.writeChallengeResponse(w, &current.Challenges[i])
+				return
+			}
+		}
+		writeError(w, common.MalformedError("Challenge not found", nil))
+		return
 	}
 
 	// enroll-01 and endorse-01 verification is a trust decision (proving TPM

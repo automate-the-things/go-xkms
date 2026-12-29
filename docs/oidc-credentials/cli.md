@@ -1,10 +1,10 @@
 # OIDC Credentials — CLI
 
-> **Status: NORMATIVE** · Feature: `oidc-credentials` · Repo: `go-xkms` · Last verified: 2026-09-30
+> **Status: NORMATIVE** · Feature: `oidc-credentials` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 Two CLIs reach server credentials: `xkmsctl oidc` (always the server) and
 `xkey oidc` (the server when an xkmsd is configured, its local backend
-otherwise — see [xkey/docs/oidc](../../xkey/docs/oidc/)). The global
+otherwise — see [go-xkey/docs/oidc](https://github.com/automate-the-things/go-xkey/tree/main/docs/oidc)). The global
 `xkmsctl` flags (`--server`, `--transport`, `--output json`, ...) are in
 [key-management/cli.md](../key-management/cli.md).
 
@@ -15,8 +15,8 @@ Every command that names one credential takes:
 | Flag | Default | Meaning |
 |---|---|---|
 | `--scope` | `user` | `user` (personal, visible only to you) or `tenant` (shared) |
-| `--owner` | you | owner of a personal credential |
-| `--tenant` | your tenant | tenant holding the credential (a system caller reaches other tenants' shared credentials) |
+| `--owner` | you | owner of a personal credential; another user's is refused |
+| `--tenant` | your tenant | tenant holding the credential; any tenant but your own is refused, for a system caller too |
 
 ## `xkmsctl oidc`
 
@@ -32,11 +32,13 @@ Every command that names one credential takes:
 | `refresh <name>` | Refreshes now |
 | `delete <name>` | Deletes (tokens are not revoked at the provider) |
 
+`list` takes only `--tenant` of these.
+
 ### `create` / `import` provider flags
 
 | Flag | Meaning |
 |---|---|
-| `--template` | `openai`, `anthropic`, `google`, `microsoft`, `okta`, `auth0`, `keycloak` |
+| `--template` | `openai`, `anthropic`, `google`, `microsoft`, `okta`, `auth0`, `keycloak`. `xkmsctl oidc templates` also lists `aws` and `aws-exec`, but the server refuses them: they are local xkey logins |
 | `--issuer`, `--client-id` | Required without a template |
 | `--client-secret` | Confidential client; `-` reads stdin |
 | `--scopes` | Comma-separated |
@@ -96,7 +98,7 @@ xkey authenticates to xkmsd with `XKMSD_TOKEN`, or, when it is unset, the
 login `xkey auth login` stored for that server, bound to the server's TLS
 identity so one login serves every transport (a session token, carried as a
 bearer token on every transport, the Unix socket included; see
-`xkey/docs/usage/quickstart.md`) and, for TLS transports, an mTLS
+`go-xkey/docs/usage/quickstart.md`) and, for TLS transports, an mTLS
 client credential in `XKMSD_TLS_CERT` / `XKMSD_TLS_KEY`; `XKMSD_TLS_CA` names
 the CA bundle. Every transport accepts the session token on its own: xkmsd
 verifies it in the unified server's authenticator chain as well as on its

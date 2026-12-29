@@ -17,6 +17,8 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
+	sshtenancy "github.com/jeremyhahn/go-xkms/pkg/ssh/tenancy"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
 // ---------------------------------------------------------------------------
@@ -74,7 +76,30 @@ func selfScopedPermissions() []qrdbsdk.Permission {
 		// no update member; see pkg/auth/permissions.go). It holds the same
 		// SYSTEM-barrier-state reach keys:read/write held: strictly less
 		// than keys:delete and keys:import, both ScopeSelf in qrdb.
-		qrdbsdk.Permission(auth.ResourceKeys + ":" + auth.ActionUpdate),
+		xkms.PermissionKeysUpdate,
+
+		// The interceptor-only KeystoreService RPCs each hold their own
+		// keys:* permission (pkg/xkms permissions_keys.go), which qrdb does
+		// not declare. Each acts within the identity's own tenant -- the
+		// health report and the algorithm list name no tenant data, the
+		// secure-ECDH and resident-key RPCs act on the caller's own session,
+		// the WebAuthn ceremonies and invitation redemption on the caller's
+		// own tenant -- lifted across all tenants for a system-tenant
+		// identity, which is ScopeSelf like the keys:* verbs qrdb declares.
+		xkms.PermissionKeysHealth,
+		xkms.PermissionKeysAlgorithms,
+		xkms.PermissionKeysDeriveECDHSecure,
+		xkms.PermissionKeysUseResident,
+		xkms.PermissionKeysDestroyResident,
+		xkms.PermissionKeysGenerateEphemeralECDH,
+		xkms.PermissionKeysWebAuthnBeginRegistration,
+		xkms.PermissionKeysWebAuthnFinishRegistration,
+		xkms.PermissionKeysWebAuthnBeginAuthentication,
+		xkms.PermissionKeysWebAuthnFinishAuthentication,
+		xkms.PermissionKeysInviteGet,
+		xkms.PermissionKeysInviteBeginRegistration,
+		xkms.PermissionKeysInviteFinishRegistration,
+		xkms.PermissionKeysInviteActivatePIV,
 
 		// bootstrap:read reports the trust-bootstrap listener's own public
 		// keys (go-xkms#632). The listener is process-wide, not per-tenant,
@@ -128,7 +153,7 @@ func selfScopedPermissions() []qrdbsdk.Permission {
 		// declares: a tenant identity reaches its own tenant's service
 		// assets, a system-tenant identity any tenant's. qrdb does not
 		// declare this name; xkms owns it.
-		qrdbsdk.Permission(auth.ResourceSSH + ":" + auth.ActionService),
+		sshtenancy.PermissionService,
 
 		// certs:issue_service admits a SignCSR request for the svc SPIFFE
 		// kind (checked in pkg/xkms SignCSR, go-xkms#1659). It is ScopeSelf
@@ -136,7 +161,7 @@ func selfScopedPermissions() []qrdbsdk.Permission {
 		// request to the caller's own tenant, so a tenant identity mints svc
 		// identities only in its own trust domain. qrdb does not declare
 		// this name; xkms owns it.
-		qrdbsdk.Permission(auth.ResourceCerts + ":" + auth.ActionIssueService),
+		xkms.PermissionCertsIssueService,
 
 		// attestation_signing_keys:bind changes which key signs one of a
 		// tenant's repositories (pkg/xkms SetSigningKeyBinding,
@@ -154,6 +179,10 @@ func selfScopedPermissions() []qrdbsdk.Permission {
 		qrdbsdk.Permission(auth.ResourceAttestationSigningKeys + ":" + auth.ActionGet),
 		qrdbsdk.Permission(auth.ResourceAttestationSigningKeys + ":" + auth.ActionList),
 
+		// attestation_signing_keys:sign signs a CoRIM with the key resolved
+		// for one of the caller's own tenant's repositories (pkg/xkms
+		// SignReleaseCoRIM), bound like bind; xkms owns this name too.
+		qrdbsdk.Permission(auth.ResourceAttestationSigningKeys + ":" + auth.ActionSign),
 		// attestation_endorsements:*, attestation_reference_values:* and
 		// attestation_verifier:verify are the attestation Verifier's verbs
 		// (pkg/attestation/appraisal, go-xkms#1660): storing, reading,
@@ -169,6 +198,38 @@ func selfScopedPermissions() []qrdbsdk.Permission {
 		qrdbsdk.Permission(auth.ResourceAttestationReferenceValues + ":" + auth.ActionGet),
 		qrdbsdk.Permission(auth.ResourceAttestationReferenceValues + ":" + auth.ActionList),
 		qrdbsdk.Permission(auth.ResourceAttestationVerifier + ":" + auth.ActionVerify),
+
+		// passwords:administer_shared overrides ownership of a shared
+		// password-vault entry. The vault is the caller's tenant's store, so
+		// a tenant Admin or SO overrides only in its own tenant: ScopeSelf,
+		// like qrdb's own passwords:* verbs. qrdb does not declare this
+		// name; xkms owns it.
+		xkms.PermissionPasswordsAdministerShared,
+
+		// acme_endorsements:approve is the endorse permission (go-xkms#2616):
+		// approving a device's endorse-01 request in the tenant the approve
+		// route reaches. The handler refuses a tenant other than the
+		// caller's own unless the caller is a system-tenant identity, like
+		// qrdb's own acme_eab:create, which is ScopeSelf. qrdb does not
+		// declare this name; xkms owns it.
+		qrdbsdk.Permission(auth.ResourceACMEEndorsements + ":" + auth.ActionApprove),
+
+		// acme_device_configurations:configure is the configure-devices
+		// permission (go-xkms#2615): defining or deleting a device
+		// configuration in the tenant the route reaches. The handler refuses a
+		// tenant other than the caller's own unless the caller is a
+		// system-tenant identity, like acme_endorsements:approve. qrdb does
+		// not declare this name; xkms owns it.
+		qrdbsdk.Permission(auth.ResourceACMEDeviceConfigurations + ":" + auth.ActionConfigure),
+
+		// crypto_policy:get and crypto_policy:update read and write the crypto
+		// policies (go-xkms#3211): the caller's own tenant policy, and the
+		// operator policy every tenant's is bounded by. The service refuses
+		// another tenant's policy, and any write of the operator policy,
+		// unless the caller is a system-tenant identity. qrdb does not
+		// declare this name; xkms owns it.
+		qrdbsdk.Permission(auth.ResourceCryptoPolicy + ":" + auth.ActionGet),
+		qrdbsdk.Permission(auth.ResourceCryptoPolicy + ":" + auth.ActionUpdate),
 	}
 }
 

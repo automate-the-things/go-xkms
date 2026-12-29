@@ -24,56 +24,30 @@ import (
 
 // SetSigningKeyBinding names the key that signs a repository.
 func (t *Transport) SetSigningKeyBinding(ctx context.Context, req *transport.SetSigningKeyBindingRequest) (*transport.SigningKeyBinding, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var resp transport.SigningKeyBinding
-	if err := t.rpcCall(ctx, "attestation.signing_key.set", req, &resp); err != nil {
-		return nil, err
-	}
-	return &resp, nil
+	return t.keystore().SetSigningKeyBinding(ctx, req)
 }
 
 // GetSigningKeyBinding returns a repository's binding.
 func (t *Transport) GetSigningKeyBinding(ctx context.Context, req *transport.GetSigningKeyBindingRequest) (*transport.SigningKeyBinding, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var resp transport.SigningKeyBinding
-	if err := t.rpcCall(ctx, "attestation.signing_key.get", req, &resp); err != nil {
-		return nil, err
-	}
-	return &resp, nil
+	return t.keystore().GetSigningKeyBinding(ctx, req)
 }
 
 // ListSigningKeyBindings returns the caller's tenant's bindings.
 func (t *Transport) ListSigningKeyBindings(ctx context.Context) (*transport.ListSigningKeyBindingsResponse, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var resp transport.ListSigningKeyBindingsResponse
-	if err := t.rpcCall(ctx, "attestation.signing_key.list", struct{}{}, &resp); err != nil {
-		return nil, err
-	}
-	return &resp, nil
+	return t.keystore().ListSigningKeyBindings(ctx)
 }
 
 // DeleteSigningKeyBinding removes a repository's binding.
 func (t *Transport) DeleteSigningKeyBinding(ctx context.Context, req *transport.DeleteSigningKeyBindingRequest) error {
-	if !t.IsConnected() {
-		return ErrNotConnected
-	}
-	return t.rpcCall(ctx, "attestation.signing_key.delete", req, nil)
+	return t.keystore().DeleteSigningKeyBinding(ctx, req)
 }
 
 // ResolveSigningKey returns the key that signs a repository.
 func (t *Transport) ResolveSigningKey(ctx context.Context, req *transport.ResolveSigningKeyRequest) (*transport.SigningKeyResolution, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var resp transport.SigningKeyResolution
-	if err := t.rpcCall(ctx, "attestation.signing_key.resolve", req, &resp); err != nil {
-		return nil, err
-	}
-	return &resp, nil
+	return t.keystore().ResolveSigningKey(ctx, req)
+}
+
+// SignReleaseCoRIM implements transport.ReleaseSigningService.
+func (t *Transport) SignReleaseCoRIM(ctx context.Context, req *transport.SignReleaseCoRIMRequest) (*transport.SignReleaseCoRIMResponse, error) {
+	return t.keystore().SignReleaseCoRIM(ctx, req)
 }

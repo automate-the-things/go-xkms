@@ -40,6 +40,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -322,7 +323,7 @@ func runInit(t *testing.T, bin, cfgPath, dataDir, soPin string) {
 
 // xkmsdProcess wraps a running `xkmsd run` invocation.
 type xkmsdProcess struct {
-	cmd *exec.Cmd
+	proc *watchedProcess
 	// spkiPin is the hex SHA-256 SPKI pin of the TLS certificate this run
 	// serves on every listener, captured on first contact.
 	spkiPin string
@@ -343,12 +344,11 @@ type xkmsdProcess struct {
 func startRun(t *testing.T, bin, cfgPath string, ports nodePorts) *xkmsdProcess {
 	t.Helper()
 	cmd := exec.Command(bin, "--config", cfgPath)
-	cmd.Stdout = &testLogWriter{t: t, prefix: "xkmsd run: "}
-	cmd.Stderr = &testLogWriter{t: t, prefix: "xkmsd run: "}
-	if err := cmd.Start(); err != nil {
+	watched, err := startWatched(cmd, &testLogWriter{t: t, prefix: "xkmsd run: "})
+	if err != nil {
 		t.Fatalf("start xkmsd run: %v", err)
 	}
-	proc := &xkmsdProcess{cmd: cmd}
+	proc := &xkmsdProcess{proc: watched}
 
 	// An open port does not mean the server behind it has finished composing
 	// (CA, first-boot, the capability module), so readiness is the REST
@@ -365,9 +365,12 @@ func startRun(t *testing.T, bin, cfgPath string, ports nodePorts) *xkmsdProcess 
 			listenerAccepts("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(ports.mcp))) &&
 			listenerAccepts("unix", ports.unixSocket)
 	}
-	if !waitUntil(30*time.Second, ready) {
+	// The wait ends early if xkmsd run exits, and otherwise lasts as long as
+	// the test's deadline allows: a first boot's storage syncs can take
+	// many seconds on a loaded runner.
+	if err := waitReady(readyBudget(t), watched, ready); err != nil {
 		_ = proc.stop()
-		t.Fatalf("xkmsd run was not ready on every listener within 30s")
+		t.Fatalf("xkmsd run was not ready on every listener: %v", err)
 	}
 
 	// A first boot serves a bootstrap certificate until composition installs
@@ -410,34 +413,153 @@ func captureSPKIPin(t *testing.T, restPort int) (string, error) {
 // operator or a process supervisor restarts xkmsd between the two `run`
 // invocations this test drives.
 func (p *xkmsdProcess) stop() error {
-	if p.cmd.Process == nil {
+	if p.proc == nil {
 		return nil
 	}
-	_ = p.cmd.Process.Signal(syscall.SIGTERM)
-	done := make(chan error, 1)
-	go func() { done <- p.cmd.Wait() }()
 	select {
-	case <-done:
+	case <-p.proc.done:
+		return nil
+	default:
+	}
+	_ = p.proc.cmd.Process.Signal(syscall.SIGTERM)
+	select {
+	case <-p.proc.done:
 		return nil
 	case <-time.After(10 * time.Second):
-		_ = p.cmd.Process.Kill()
+		_ = p.proc.cmd.Process.Kill()
 		return fmt.Errorf("xkmsd run did not exit after SIGTERM; killed")
 	}
 }
 
-// waitUntil polls ready until it reports true, or the timeout elapses.
-func waitUntil(timeout time.Duration, ready func() bool) bool {
-	deadline := time.After(timeout)
+// waitReady polls ready until it reports true. It fails at once, with the
+// exit status and last output lines, if proc (when not nil) exits first, and
+// fails when budget elapses.
+func waitReady(budget time.Duration, proc *watchedProcess, ready func() bool) error {
+	var exited <-chan struct{}
+	if proc != nil {
+		exited = proc.done
+	}
+	deadline := time.NewTimer(budget)
+	defer deadline.Stop()
 	tick := time.NewTicker(200 * time.Millisecond)
 	defer tick.Stop()
-	for !ready() {
+	for {
 		select {
-		case <-deadline:
-			return false
+		case <-exited:
+			return proc.exitError()
+		default:
+		}
+		if ready() {
+			return nil
+		}
+		select {
+		case <-exited:
+			return proc.exitError()
+		case <-deadline.C:
+			return fmt.Errorf("not ready within %s", budget)
 		case <-tick.C:
 		}
 	}
-	return true
+}
+
+// readyCleanupMargin is the part of a test's deadline a readiness wait
+// leaves for stopping its processes and running the test's cleanup.
+const readyCleanupMargin = 30 * time.Second
+
+// readyFallbackBudget bounds a readiness wait when the test has no deadline.
+const readyFallbackBudget = 5 * time.Minute
+
+// readyBudget is how long a readiness wait may take: the time left before
+// the test's deadline less a margin for cleanup, or a generous fallback when
+// the test runs without a deadline. A slow first boot then gets whatever
+// time the test run allows instead of a guessed constant.
+func readyBudget(t *testing.T) time.Duration {
+	deadline, ok := t.Deadline()
+	if !ok {
+		return readyFallbackBudget
+	}
+	return time.Until(deadline) - readyCleanupMargin
+}
+
+// outputTailLines is how many of a watched process's last output lines a
+// failed readiness wait reports.
+const outputTailLines = 20
+
+// outputTail keeps the last outputTailLines lines written to it.
+type outputTail struct {
+	mu      sync.Mutex
+	partial string
+	lines   []string
+}
+
+func (o *outputTail) Write(p []byte) (int, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	parts := strings.Split(o.partial+string(p), "\n")
+	o.partial = parts[len(parts)-1]
+	o.lines = append(o.lines, parts[:len(parts)-1]...)
+	if extra := len(o.lines) - outputTailLines; extra > 0 {
+		o.lines = append([]string(nil), o.lines[extra:]...)
+	}
+	return len(p), nil
+}
+
+func (o *outputTail) String() string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	lines := append([]string(nil), o.lines...)
+	if o.partial != "" {
+		lines = append(lines, o.partial)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// watchedProcess is a started command whose exit is observed in the
+// background, so a readiness wait can stop polling the moment it dies.
+type watchedProcess struct {
+	cmd  *exec.Cmd
+	tail *outputTail
+	// done is closed once the process has exited; err is its Wait result
+	// and is valid only after done is closed.
+	done chan struct{}
+	err  error
+}
+
+// startWatched starts cmd with its stdout and stderr copied to log (when
+// not nil) and to a tail buffer, and watches for its exit.
+func startWatched(cmd *exec.Cmd, log io.Writer) (*watchedProcess, error) {
+	p := &watchedProcess{cmd: cmd, tail: &outputTail{}, done: make(chan struct{})}
+	var out io.Writer = p.tail
+	if log != nil {
+		out = io.MultiWriter(log, p.tail)
+	}
+	cmd.Stdout = out
+	cmd.Stderr = out
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	go func() {
+		p.err = cmd.Wait()
+		close(p.done)
+	}()
+	return p, nil
+}
+
+// exitError describes a process that exited before it was ready: its exit
+// status and its last output lines. Call it only after done is closed.
+func (p *watchedProcess) exitError() error {
+	status := "exit status 0"
+	if p.err != nil {
+		status = p.err.Error()
+	}
+	return fmt.Errorf("%s exited before it was ready (%s); last output:\n%s",
+		filepath.Base(p.cmd.Path), status, p.tail)
+}
+
+// kill ends the process at once and waits for it to be reaped.
+func (p *watchedProcess) kill() {
+	_ = p.cmd.Process.Kill()
+	<-p.done
 }
 
 // listenerAccepts reports whether something accepts connections on address.

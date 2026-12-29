@@ -23,3 +23,8 @@ import "io/fs"
 func Assets() (fs.FS, bool) {
 	return nil, false
 }
+
+// MissingBundle returns "": a "noui" build omits the console on purpose.
+func MissingBundle() string {
+	return ""
+}

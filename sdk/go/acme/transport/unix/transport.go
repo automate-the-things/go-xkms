@@ -45,6 +45,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	neturl "net/url"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -357,7 +358,7 @@ func substitutePathParams(url string, req interface{}) string {
 		for key, val := range reqMap {
 			placeholder := "{" + key + "}"
 			if strings.Contains(url, placeholder) {
-				url = strings.ReplaceAll(url, placeholder, toString(val))
+				url = strings.ReplaceAll(url, placeholder, neturl.PathEscape(toString(val)))
 			}
 		}
 		return url
@@ -369,13 +370,13 @@ func substitutePathParams(url string, req interface{}) string {
 		return url
 	}
 	var m map[string]interface{}
-	if err := json.Unmarshal(data, &m); err != nil {
+	if err := transport.DecodeJSON(data, &m); err != nil {
 		return url
 	}
 	for key, val := range m {
 		placeholder := "{" + key + "}"
 		if strings.Contains(url, placeholder) {
-			url = strings.ReplaceAll(url, placeholder, toString(val))
+			url = strings.ReplaceAll(url, placeholder, neturl.PathEscape(toString(val)))
 		}
 	}
 	return url

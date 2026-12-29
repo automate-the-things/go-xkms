@@ -30,6 +30,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -164,7 +165,7 @@ func TestLaunch_BindsLoopbackOnly(t *testing.T) {
 	}
 
 	// The listener must be reachable on the loopback address...
-	conn, err := net.DialTimeout("tcp", "127.0.0.1:"+itoa(inst.Port), 2*time.Second)
+	conn, err := net.DialTimeout("tcp", "127.0.0.1:"+strconv.Itoa(inst.Port), 2*time.Second)
 	if err != nil {
 		t.Fatalf("dial 127.0.0.1:%d: %v", inst.Port, err)
 	}
@@ -178,7 +179,7 @@ func TestLaunch_BindsLoopbackOnly(t *testing.T) {
 	// cannot be used for this: Linux refuses it with EADDRINUSE whenever
 	// 127.0.0.1 already holds the port, which would misreport a correct
 	// loopback-only bind as a failure.)
-	if v6Conn, err := net.DialTimeout("tcp", "[::1]:"+itoa(inst.Port), 200*time.Millisecond); err == nil {
+	if v6Conn, err := net.DialTimeout("tcp", "[::1]:"+strconv.Itoa(inst.Port), 200*time.Millisecond); err == nil {
 		_ = v6Conn.Close()
 		t.Fatalf("port %d also answers on [::1]; Launch must bind 127.0.0.1 only, not a wildcard", inst.Port)
 	}
@@ -222,7 +223,10 @@ func TestLaunch_TokenPerLaunch(t *testing.T) {
 // loopback token path Launch composes in front of it — proving the token is
 // actually required and a wrong or missing one is refused.
 func TestLaunch_BearerTokenEnforced(t *testing.T) {
-	cfg := minimalLoopbackConfig(t)
+	// The token's roles are the bound go-qrdb admin's role IDs, so the
+	// node must have bound that admin: a first-boot CA issues its
+	// certificate.
+	cfg := attestationWorkflowConfig(t)
 	cfg.Auth.Enabled = true
 	cfg.Auth.Type = "jwt"
 	cfg.Auth.JWT = &config.JWTConfig{
@@ -278,6 +282,53 @@ func TestLaunch_BearerTokenEnforced(t *testing.T) {
 	}
 }
 
+// TestLaunch_TokenRefusedWhileAdminUnbound proves the per-launch token fails
+// closed when the go-qrdb user it binds to cannot be resolved: with no CA,
+// first boot binds no admin certificate, the node awaits an admin credential
+// and refuses user lookups, so even the exact token is answered 401 rather
+// than authenticating with roles no go-qrdb user backs.
+func TestLaunch_TokenRefusedWhileAdminUnbound(t *testing.T) {
+	cfg := minimalLoopbackConfig(t)
+	cfg.Auth.Enabled = true
+	cfg.Auth.Type = "jwt"
+	cfg.Auth.JWT = &config.JWTConfig{
+		PublicKeyFile: generateJWTPublicKeyFile(t),
+		Issuer:        "test-issuer",
+		Audience:      []string{"test-audience"},
+	}
+
+	inst, err := Launch(context.Background(), Options{Config: cfg})
+	if err != nil {
+		t.Fatalf("Launch: %v", err)
+	}
+	t.Cleanup(func() { _ = inst.Close(context.Background()) })
+
+	req, err := http.NewRequest(http.MethodGet, inst.BaseURL+"/api/v1/backends", nil)
+	if err != nil {
+		t.Fatalf("build request: %v", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+inst.Token)
+
+	client := &http.Client{Timeout: 5 * time.Second}
+	var resp *http.Response
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		resp, err = client.Do(req)
+		if err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("GET never became reachable: %v", err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("correct token with no bound go-qrdb admin: status = %d, want %d", resp.StatusCode, http.StatusUnauthorized)
+	}
+}
+
 // TestLaunch_TLSEnabled_UsesHTTPSScheme proves the scheme branch Launch
 // computes from cfg.TLS.Enabled (loopback.go's "scheme := https / if
 // !cfg.TLS.Enabled { scheme = http }"): with TLS enabled and a self-signed
@@ -287,7 +338,8 @@ func TestLaunch_BearerTokenEnforced(t *testing.T) {
 // exercise of the https branch.
 func TestLaunch_TLSEnabled_UsesHTTPSScheme(t *testing.T) {
 	certPath, keyPath := generateSelfSignedTLSCert(t)
-	cfg := minimalLoopbackConfig(t)
+	// A first-boot CA binds the go-qrdb admin the token resolves.
+	cfg := attestationWorkflowConfig(t)
 	cfg.TLS.Enabled = true
 	cfg.TLS.CertFile = certPath
 	cfg.TLS.KeyFile = keyPath
@@ -353,7 +405,7 @@ func TestLaunch_TLSEnabled_UsesHTTPSScheme(t *testing.T) {
 	// with its own plaintext 400 rather than erroring the connection, so
 	// the discriminator is the status code, not a dial/read failure.
 	plainClient := &http.Client{Timeout: 2 * time.Second}
-	plainURL := "http://127.0.0.1:" + itoa(inst.Port) + "/api/v1/backends"
+	plainURL := "http://127.0.0.1:" + strconv.Itoa(inst.Port) + "/api/v1/backends"
 	plainResp, plainErr := plainClient.Get(plainURL)
 	if plainErr == nil {
 		defer func() { _ = plainResp.Body.Close() }()
@@ -481,7 +533,7 @@ func TestLaunch_StartEngineError(t *testing.T) {
 
 	// The listener Launch had already bound must be released on this path,
 	// not leaked: rebinding the same port must succeed.
-	ln, err := net.Listen("tcp", "127.0.0.1:"+itoa(capturedPort))
+	ln, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(capturedPort))
 	if err != nil {
 		t.Fatalf("port %d still bound after a failed start: %v", capturedPort, err)
 	}
@@ -574,7 +626,7 @@ func TestInstance_Close_StopsTheListener(t *testing.T) {
 	// asynchronously so a single immediate dial would be flaky both ways.
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		ln, err := net.Listen("tcp", "127.0.0.1:"+itoa(port))
+		ln, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(port))
 		if err == nil {
 			_ = ln.Close()
 			return

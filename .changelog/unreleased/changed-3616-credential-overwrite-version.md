@@ -1,0 +1,1 @@
+- **Storing a credential over an existing one adds a version (#3616):** under the `manual` and `barrier` strategies the new value becomes the credential's next version. This comes with go-qrdb v0.59.41-alpha.

@@ -230,10 +230,15 @@ func (s *stubClient) RevokeCertificate(context.Context, *RevokeCertificateReques
 func (s *stubClient) GenerateCRL(context.Context, *GenerateCRLRequest) (*GenerateCRLResponse, error) {
 	panic("stub")
 }
-func (s *stubClient) IsRevoked(context.Context, *IsRevokedRequest) (*IsRevokedResponse, error) {
-	panic("stub")
+
+func (s *stubClient) OfflineSigningRequests(_ context.Context, _ *OfflineSigningRequestsRequest) (*OfflineSigningRequestsResponse, error) {
+	return &OfflineSigningRequestsResponse{}, nil
 }
-func (s *stubClient) IssueEKCertificate(context.Context, *IssueEKCertificateRequest) (*IssueEKCertificateResponse, error) {
+
+func (s *stubClient) ImportIssuedCA(_ context.Context, _ *ImportIssuedCARequest) (*ImportIssuedCAResponse, error) {
+	return &ImportIssuedCAResponse{}, nil
+}
+func (s *stubClient) IsRevoked(context.Context, *IsRevokedRequest) (*IsRevokedResponse, error) {
 	panic("stub")
 }
 func (s *stubClient) IssueAKCertificate(context.Context, *IssueAKCertificateRequest) (*IssueAKCertificateResponse, error) {
@@ -243,6 +248,10 @@ func (s *stubClient) SignTCGCSR(context.Context, *SignTCGCSRRequest) (*SignTCGCS
 	panic("stub")
 }
 func (s *stubClient) EnrollDevice(context.Context, *EnrollDeviceRequest) (*EnrollDeviceResponse, error) {
+	panic("stub")
+}
+
+func (s *stubClient) CompleteDeviceEnrollment(context.Context, *CompleteDeviceEnrollmentRequest) (*CompleteDeviceEnrollmentResponse, error) {
 	panic("stub")
 }
 func (s *stubClient) IssueLAKCertificate(context.Context, *IssueLAKCertificateRequest) (*IssueLAKCertificateResponse, error) {
@@ -394,6 +403,12 @@ func (*stubClient) OIDCCredentialGet(context.Context, *OIDCCredentialRef) (*OIDC
 func (*stubClient) OIDCCredentialList(context.Context, *OIDCCredentialListRequest) (*OIDCCredentialListResponse, error) {
 	panic("stub")
 }
+func (*stubClient) CryptoPolicyGet(context.Context, *CryptoPolicyRequest) (*CryptoPolicy, error) {
+	panic("stub")
+}
+func (*stubClient) CryptoPolicySet(context.Context, *CryptoPolicySetRequest) (*CryptoPolicy, error) {
+	panic("stub")
+}
 func (*stubClient) TrustRootList(context.Context, *TrustRootListRequest) (*TrustRootListResponse, error) {
 	panic("stub")
 }
@@ -462,6 +477,14 @@ func (s *stubClient) GetTenant(context.Context, string) (*GetTenantResponse, err
 }
 func (s *stubClient) ListTenants(context.Context) (*ListTenantsResponse, error) { panic("stub") }
 func (s *stubClient) DeleteTenant(context.Context, string) error                { panic("stub") }
+
+func (s *stubClient) PairDevice(context.Context, *PairDeviceRequest) (*PairDeviceResponse, error) {
+	panic("stub")
+}
+func (s *stubClient) RevokeDevice(context.Context, string) error                { panic("stub") }
+func (s *stubClient) ShareDevice(context.Context, string, string) error         { panic("stub") }
+func (s *stubClient) UnshareDevice(context.Context, string, string) error       { panic("stub") }
+func (s *stubClient) SyncDevices(context.Context) (*SyncDevicesResponse, error) { panic("stub") }
 func (s *stubClient) UpdateTenantEntitlements(_ context.Context, _ *UpdateTenantEntitlementsRequest) (*UpdateTenantEntitlementsResponse, error) {
 	return nil, nil
 }
@@ -559,6 +582,7 @@ var (
 	_ TenantService               = (*stubClient)(nil)
 	_ CredentialManagementService = (*stubClient)(nil)
 	_ AttestationAppraisalService = (*stubClient)(nil)
+	_ DeviceService               = (*stubClient)(nil)
 )
 
 // TestClientComposesAllSubInterfaces verifies that a value satisfying the
@@ -594,6 +618,7 @@ func TestClientComposesAllSubInterfaces(t *testing.T) {
 			var v AttestationAppraisalService = c
 			return v != nil
 		}},
+		{"DeviceService", func() bool { var v DeviceService = c; return v != nil }},
 	}
 
 	for _, si := range subinterfaces {
@@ -717,5 +742,9 @@ func (*stubClient) DeleteAttestationReferenceValues(context.Context, *DeleteAtte
 	return nil
 }
 func (*stubClient) AppraiseAttestationQuote(context.Context, *AppraiseAttestationQuoteRequest) (*AttestationResult, error) {
+	return nil, nil
+}
+
+func (*stubClient) SignReleaseCoRIM(context.Context, *SignReleaseCoRIMRequest) (*SignReleaseCoRIMResponse, error) {
 	return nil, nil
 }

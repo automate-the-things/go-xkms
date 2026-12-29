@@ -101,14 +101,26 @@ func withUser(ctx context.Context, user *AuthenticatedUser) context.Context {
 	return auth.WithIdentity(ctx, user.identity())
 }
 
+// UserResolver binds a validated token to the go-qrdb user it names and
+// returns that user's current identity: tenant, lifecycle and role IDs.
+// auth.QRDBUserResolver is the production implementation.
+type UserResolver interface {
+	ResolveUser(ctx context.Context, id *auth.Identity) (*auth.Identity, error)
+}
+
 // AuthMiddleware provides JWT authentication using QRDB Auth.
 type AuthMiddleware struct {
 	client acmeauth.Client
+	users  UserResolver
 }
 
-// NewAuthMiddleware creates a new authentication middleware.
-func NewAuthMiddleware(client acmeauth.Client) *AuthMiddleware {
-	return &AuthMiddleware{client: client}
+// NewAuthMiddleware creates a new authentication middleware. The token
+// client only proves who the caller is; the roles come from the go-qrdb
+// user the token binds to through users (issue #2605), never from the
+// token's roles claim. With users nil no token binds, so every request is
+// refused.
+func NewAuthMiddleware(client acmeauth.Client, users UserResolver) *AuthMiddleware {
+	return &AuthMiddleware{client: client, users: users}
 }
 
 // Authenticate validates JWT tokens and adds user info to context.
@@ -131,12 +143,18 @@ func (am *AuthMiddleware) Authenticate(next http.Handler) http.Handler {
 			return
 		}
 
+		bound, err := am.bind(r.Context(), claims)
+		if err != nil {
+			writeProblem(w, http.StatusUnauthorized, problemUnauthorized, "Invalid token")
+			return
+		}
+
 		user := &AuthenticatedUser{
 			UserID:    claims.UserID,
 			Username:  claims.Username,
 			Email:     claims.Email,
-			TenantID:  claims.TenantID,
-			Roles:     claims.Roles,
+			TenantID:  bound.TenantID,
+			Roles:     bound.Roles,
 			Groups:    claims.Groups,
 			SessionID: claims.SessionID,
 			IssuedAt:  claims.IssuedAt,
@@ -144,6 +162,24 @@ func (am *AuthMiddleware) Authenticate(next http.Handler) http.Handler {
 		}
 
 		next.ServeHTTP(w, r.WithContext(withUser(r.Context(), user)))
+	})
+}
+
+// errNoUserBinding refuses a token when the middleware has no go-qrdb user
+// resolver to bind it through.
+var errNoUserBinding = errors.New("acme admin: no go-qrdb user binding configured")
+
+// bind resolves the go-qrdb user a validated token names: the user called
+// claims.Username in claims.TenantID, which must exist and be active. The
+// returned identity carries that user's tenant and role IDs.
+func (am *AuthMiddleware) bind(ctx context.Context, claims *acmeauth.TokenClaims) (*auth.Identity, error) {
+	if am.users == nil {
+		return nil, errNoUserBinding
+	}
+	return am.users.ResolveUser(ctx, &auth.Identity{
+		Subject:  claims.Username,
+		TenantID: claims.TenantID,
+		Metadata: map[string]string{auth.SubjectKindMetadataKey: auth.SubjectKindUsername},
 	})
 }
 

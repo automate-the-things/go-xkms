@@ -403,18 +403,19 @@ func (m *mockService) GenerateCRL(_ context.Context, _ *transport.GenerateCRLReq
 	return &transport.GenerateCRLResponse{}, nil
 }
 
+func (m *mockService) OfflineSigningRequests(_ context.Context, _ *transport.OfflineSigningRequestsRequest) (*transport.OfflineSigningRequestsResponse, error) {
+	return &transport.OfflineSigningRequestsResponse{}, nil
+}
+
+func (m *mockService) ImportIssuedCA(_ context.Context, _ *transport.ImportIssuedCARequest) (*transport.ImportIssuedCAResponse, error) {
+	return &transport.ImportIssuedCAResponse{}, nil
+}
+
 func (m *mockService) IsRevoked(_ context.Context, _ *transport.IsRevokedRequest) (*transport.IsRevokedResponse, error) {
 	if m.shouldFail {
 		return nil, errMock
 	}
 	return &transport.IsRevokedResponse{}, nil
-}
-
-func (m *mockService) IssueEKCertificate(_ context.Context, _ *transport.IssueEKCertificateRequest) (*transport.IssueEKCertificateResponse, error) {
-	if m.shouldFail {
-		return nil, errMock
-	}
-	return &transport.IssueEKCertificateResponse{}, nil
 }
 
 func (m *mockService) IssueAKCertificate(_ context.Context, _ *transport.IssueAKCertificateRequest) (*transport.IssueAKCertificateResponse, error) {
@@ -436,6 +437,13 @@ func (m *mockService) EnrollDevice(_ context.Context, _ *transport.EnrollDeviceR
 		return nil, errMock
 	}
 	return &transport.EnrollDeviceResponse{}, nil
+}
+
+func (m *mockService) CompleteDeviceEnrollment(_ context.Context, _ *transport.CompleteDeviceEnrollmentRequest) (*transport.CompleteDeviceEnrollmentResponse, error) {
+	if m.shouldFail {
+		return nil, errMock
+	}
+	return &transport.CompleteDeviceEnrollmentResponse{}, nil
 }
 
 func (m *mockService) IssueLAKCertificate(_ context.Context, _ *transport.IssueLAKCertificateRequest) (*transport.IssueLAKCertificateResponse, error) {
@@ -975,6 +983,23 @@ func (m *mockService) DeleteTenant(_ context.Context, _ string) error {
 		return errMock
 	}
 	return nil
+}
+
+func (m *mockService) PairDevice(_ context.Context, _ *transport.PairDeviceRequest) (*transport.PairDeviceResponse, error) {
+	return nil, nil
+}
+
+func (m *mockService) RevokeDevice(_ context.Context, _ string) error {
+	return nil
+}
+func (m *mockService) ShareDevice(_ context.Context, _, _ string) error {
+	return nil
+}
+func (m *mockService) UnshareDevice(_ context.Context, _, _ string) error {
+	return nil
+}
+func (m *mockService) SyncDevices(_ context.Context) (*transport.SyncDevicesResponse, error) {
+	return nil, nil
 }
 
 func (m *mockService) UpdateTenantEntitlements(_ context.Context, _ *transport.UpdateTenantEntitlementsRequest) (*transport.UpdateTenantEntitlementsResponse, error) {

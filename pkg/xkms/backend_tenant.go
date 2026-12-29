@@ -103,9 +103,11 @@ func (t *TenantScopedBackend) DeleteKey(ctx context.Context, attrs *types.KeyAtt
 // ListKeys returns all keys managed by the underlying backend.
 // Filtering by tenant is left to the underlying key provider via TenantID on KeyAttributes;
 // here we return the full list as the provider itself handles namespace isolation.
+// The tenant's keys among those a failed listing returned are passed on with
+// its error.
 func (t *TenantScopedBackend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) {
 	all, err := t.base.ListKeys(ctx)
-	if err != nil {
+	if err != nil && len(all) == 0 {
 		return nil, err
 	}
 
@@ -119,7 +121,7 @@ func (t *TenantScopedBackend) ListKeys(ctx context.Context) ([]*types.KeyAttribu
 			scoped = append(scoped, attr)
 		}
 	}
-	return scoped, nil
+	return scoped, err
 }
 
 // RotateKey replaces an existing key scoped to this tenant.
@@ -190,6 +192,27 @@ func (t *TenantScopedBackend) ListCerts(ctx context.Context) ([]string, error) {
 	return scoped, nil
 }
 
+// ListCertChains returns the tenant-relative IDs of this tenant's stored
+// certificate chains, as ListCerts does for its certificates.
+func (t *TenantScopedBackend) ListCertChains(ctx context.Context) ([]string, error) {
+	lister, ok := t.base.(certChainLister)
+	if !ok {
+		return nil, nil
+	}
+	all, err := lister.ListCertChains(ctx)
+	if err != nil {
+		return nil, err
+	}
+	prefix := t.tenantID + "/"
+	scoped := make([]string, 0, len(all))
+	for _, keyID := range all {
+		if strings.HasPrefix(keyID, prefix) {
+			scoped = append(scoped, strings.TrimPrefix(keyID, prefix))
+		}
+	}
+	return scoped, nil
+}
+
 // CertExists checks if a certificate exists under the tenant-scoped key ID.
 func (t *TenantScopedBackend) CertExists(ctx context.Context, keyID string) (bool, error) {
 	return t.base.CertExists(ctx, t.scopeCertKeyID(keyID))
@@ -247,6 +270,17 @@ type TenantBoundSealer interface {
 // backend with TPM scopes (pkg/tpmpolicy) seals each tenant's objects under
 // that tenant's own storage parent, which no other tenant can authorize, and
 // reports so through TenantBoundSealer.
+// sealNamed refuses a tenant seal or unseal that names no object on a
+// TPM2 base: without KeyAttributes the TPM seals under its own defaults,
+// the system scope's Platform SRK and key store, so the call would leave
+// the tenant.
+func (t *TenantScopedBackend) sealNamed() error {
+	if t.base.Type() == types.StoreTPM2 {
+		return &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "a tenant-scoped TPM seal or unseal names its object in KeyAttributes"}
+	}
+	return nil
+}
+
 func (t *TenantScopedBackend) sealBound() error {
 	if bound, ok := t.base.KeyProvider().(TenantBoundSealer); ok && bound.TenantBoundSealing() {
 		return nil
@@ -270,6 +304,11 @@ func (t *TenantScopedBackend) Seal(ctx context.Context, data []byte, opts *types
 	if err := t.sealBound(); err != nil {
 		return nil, err
 	}
+	if opts == nil || opts.KeyAttributes == nil {
+		if err := t.sealNamed(); err != nil {
+			return nil, err
+		}
+	}
 	if opts == nil {
 		return t.base.Seal(ctx, data, nil)
 	}
@@ -284,6 +323,11 @@ func (t *TenantScopedBackend) Seal(ctx context.Context, data []byte, opts *types
 func (t *TenantScopedBackend) Unseal(ctx context.Context, sealed *types.SealedData, opts *types.UnsealOptions) ([]byte, error) {
 	if err := t.sealBound(); err != nil {
 		return nil, err
+	}
+	if opts == nil || opts.KeyAttributes == nil {
+		if err := t.sealNamed(); err != nil {
+			return nil, err
+		}
 	}
 	if opts == nil {
 		return t.base.Unseal(ctx, sealed, nil)

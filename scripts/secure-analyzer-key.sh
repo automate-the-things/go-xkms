@@ -87,8 +87,31 @@ allowed_reason() {
 	' "$ALLOWLIST"
 }
 
+# module_relative_file prints FILE ($1, a diagnostic's file as `go vet`
+# printed it) relative to MODULE_DIR ($2, absolute). The Go command prints a
+# file relative to its working directory only when the shorter form names the
+# same file for it, and absolute otherwise, so both forms are valid output
+# for one finding and must give one key.
+#
+# Only a leading "MODULE_DIR/" is taken away, compared as a literal string
+# (the quotes keep the shell from reading it as a pattern). Any other path,
+# an absolute one outside the module included, is printed unchanged and
+# fails later: it names no file under MODULE_DIR. A trailing "/." on
+# MODULE_DIR is dropped first, because the sweep passes the root module as
+# "$ROOT/.", which `go vet` never prints.
+#
+# Call it in a command substitution: it sets a variable of its own.
+module_relative_file() {
+	module_root=${2%/.}
+	case "$1" in
+	"$module_root"/*) printf '%s\n' "${1#"$module_root"/}" ;;
+	*) printf '%s\n' "$1" ;;
+	esac
+}
+
 # process_diagnostics reads OUT ($1), one `go vet` diagnostic per line, with
-# paths relative to the directory `go vet` was run from. PREFIX ($2) is
+# paths relative to the directory `go vet` was run from, or absolute
+# (module_relative_file makes the two forms one). PREFIX ($2) is
 # prepended to make each diagnostic's file into the repo-relative path
 # ALLOWLIST keys on ("" for the root module, "sdk/go/" etc. otherwise).
 # MODULE_DIR ($3) is that same directory made absolute, needed to hand
@@ -116,7 +139,7 @@ process_diagnostics() {
 			echo "  FAIL (not a securecheck diagnostic): $diagline"
 			continue
 		fi
-		relfile=$(printf '%s\n' "$diagline" | grep -Eo '^[^:]+')
+		relfile=$(module_relative_file "$(printf '%s\n' "$diagline" | grep -Eo '^[^:]+')" "$moduledir")
 		lineno=$(printf '%s\n' "$diagline" | sed -E 's/^[^:]+:([0-9]+):[0-9]+:.*/\1/')
 		colno=$(printf '%s\n' "$diagline" | sed -E 's/^[^:]+:[0-9]+:([0-9]+):.*/\1/')
 		msg=$(printf '%s\n' "$diagline" | sed -E 's/^[^:]+:[0-9]+:[0-9]+: //')

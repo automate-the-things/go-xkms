@@ -2,7 +2,7 @@
 # ceremony test. This is a SECURE config (TLS + barrier + auth + CA all on):
 # the daemon's secure-by-default gate (cmd/xkmsd: cfg.ComplianceGaps) refuses
 # to start otherwise, and every served protocol is TLS-only. It is modeled on
-# test/integration/web/config.yaml; run-server.sh initializes and unseals the
+# the web console's integration config (now in xkms-console); run-server.sh initializes and unseals the
 # barrier the same way. The RP serves HTTPS with the certificate `xkmsd init`
 # issues for localhost; Playwright accepts it with ignoreHTTPSErrors.
 #
