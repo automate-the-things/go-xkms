@@ -2735,6 +2735,41 @@ func (ca *CA) createSingleIntermediateCertificate(
 	return cert, nil
 }
 
+// issuerSignatureAlgorithm returns the algorithm the issuer of sc signs with:
+// the one configured for the identity whose key signs, or the default of the
+// key when none is configured. A key bound to one scheme, such as a TPM or
+// KMS key restricted to RSA-PSS, signs with no other.
+//
+// ownKey is true when the CA's own key signs. A signer the caller supplies
+// belongs to the configured identity of the issuer certificate's name when
+// that identity's stored certificate certifies the same key; any other signer
+// is a foreign issuer, of which this configuration says nothing.
+func (ca *CA) issuerSignatureAlgorithm(sc *signContext, ownKey bool) (x509.SignatureAlgorithm, error) {
+	var identity *Identity
+	if ownKey {
+		identity = ca.config.IssuingIdentity()
+	} else if sc.issuingCert != nil {
+		name := sc.issuingCert.Subject.CommonName
+		for i := range ca.config.Identity {
+			if name == "" || ca.config.Identity[i].Subject.CommonName != name {
+				continue
+			}
+			stored, err := ca.storedCertificate(name)
+			if err != nil {
+				return x509.UnknownSignatureAlgorithm, err
+			}
+			if stored != nil && samePublicKey(stored.PublicKey, sc.signer.Public()) {
+				identity = &ca.config.Identity[i]
+			}
+			break
+		}
+	}
+	if identity == nil || len(identity.Keys) == 0 || identity.Keys[0].SignatureAlgorithm == "" {
+		return determineSignatureAlgorithm(sc.signer.Public()), nil
+	}
+	return identity.GetSignatureAlgorithm()
+}
+
 // determineSignatureAlgorithm returns the appropriate signature algorithm for the given public key.
 func determineSignatureAlgorithm(pub crypto.PublicKey) x509.SignatureAlgorithm {
 	switch key := pub.(type) {
@@ -3275,17 +3310,16 @@ func (ca *CA) signVerifiedCSR(ctx context.Context, csr *x509.CertificateRequest,
 	}
 
 	spec := &CertificateSpec{
-		Serial:             serial,
-		Subject:            subject,
-		NotBefore:          notBefore,
-		NotAfter:           notAfter,
-		PublicKey:          csr.PublicKey,
-		SignatureAlgorithm: determineSignatureAlgorithm(signer.Public()),
-		Profile:            profile,
-		DNSNames:           dnsNames,
-		EmailAddresses:     emailAddresses,
-		IPAddresses:        ipAddresses,
-		URIs:               uris,
+		Serial:         serial,
+		Subject:        subject,
+		NotBefore:      notBefore,
+		NotAfter:       notAfter,
+		PublicKey:      csr.PublicKey,
+		Profile:        profile,
+		DNSNames:       dnsNames,
+		EmailAddresses: emailAddresses,
+		IPAddresses:    ipAddresses,
+		URIs:           uris,
 	}
 
 	return ca.issueSignedSpec(ctx, spec, csr, opts, request, &signContext{
@@ -3369,15 +3403,14 @@ func (ca *CA) signRawSubjectCSR(
 	subject.FillFromRDNSequence(&rdns)
 
 	spec := &CertificateSpec{
-		Serial:             serial,
-		Subject:            subject,
-		RawSubject:         bytes.Clone(opts.RawSubject),
-		URIs:               uris,
-		NotBefore:          notBefore,
-		NotAfter:           notAfter,
-		PublicKey:          csr.PublicKey,
-		SignatureAlgorithm: determineSignatureAlgorithm(sc.signer.Public()),
-		Profile:            profile,
+		Serial:     serial,
+		Subject:    subject,
+		RawSubject: bytes.Clone(opts.RawSubject),
+		URIs:       uris,
+		NotBefore:  notBefore,
+		NotAfter:   notAfter,
+		PublicKey:  csr.PublicKey,
+		Profile:    profile,
 	}
 	return ca.issueSignedSpec(ctx, spec, csr, opts, request, sc)
 }
@@ -3472,6 +3505,11 @@ func (ca *CA) issueSignedSpec(
 	if !ownKey {
 		spec.Request.issuingSigner, spec.Request.issuingCert = sc.signer, sc.issuingCert
 	}
+	signatureAlgorithm, err := ca.issuerSignatureAlgorithm(sc, ownKey)
+	if err != nil {
+		return nil, err
+	}
+	spec.SignatureAlgorithm = signatureAlgorithm
 	// A Kubernetes CA issues only the Kubernetes profiles: Issuer.Template,
 	// below, refuses any other profile under one (docs/kubernetes-pki).
 	// The fleet agent claim comes only from the issuing call's FleetAgent.

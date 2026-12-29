@@ -24,6 +24,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/asn1"
 	"errors"
+	"io"
 	"math/big"
 	"net"
 	"net/url"
@@ -540,6 +541,95 @@ func TestSignPublisherCSR_CloudKey(t *testing.T) {
 		_, err = c.SignPublisherCSR(waiting, csr, opts)
 		require.ErrorIs(t, err, context.DeadlineExceeded)
 		assert.Zero(t, cloud.calls, "the key is checked only under its lock")
+	})
+}
+
+// pssOnlySigner is a signer of a key bound to RSA-PSS: it refuses to sign with
+// any other scheme, as a TPM or KMS key created for RSA-PSS does.
+type pssOnlySigner struct {
+	crypto.Signer
+}
+
+var errPSSOnly = errors.New("the key signs with RSA-PSS only")
+
+func (s pssOnlySigner) Sign(random io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	if _, ok := opts.(*rsa.PSSOptions); !ok {
+		return nil, errPSSOnly
+	}
+	return s.Signer.Sign(random, digest, opts)
+}
+
+// TestSignPublisherCSR_IssuerSignatureAlgorithm: the certificate is signed with
+// the algorithm configured for the issuer whose key signs, which is the only
+// one a key bound to RSA-PSS accepts.
+func TestSignPublisherCSR_IssuerSignatureAlgorithm(t *testing.T) {
+	ctx := context.Background()
+	const issuerName = "Named Issuer"
+	setup := func(t *testing.T, mutate func(*MultiIdentityCAConfig)) (*CA, []byte, *SignOptions) {
+		c := setupTestCAWith(t, mutate)
+		attrs, key := tenantSoftwareKey(t, c, "publisher-algorithm")
+		csr := codeSigningCSR(t, key, &x509.CertificateRequest{Subject: publisherSubject, DNSNames: []string{publisherName}})
+		c.keyStore = &statedKeyStore{Backend: c.keyStore, state: statedIn(types.StorePKCS11)}
+		return c, csr, &SignOptions{TenantID: testTenant, BoundKey: attrs}
+	}
+	pssKeys := func(from *types.KeyConfig) []*types.KeyConfig {
+		k := *from
+		k.KeyAlgorithm = types.AlgorithmRSA
+		k.ECCConfig = nil
+		k.RSAConfig = &types.RSAConfig{KeySize: 2048}
+		k.SignatureAlgorithm = types.SigSHA384WithRSAPSS
+		return []*types.KeyConfig{&k}
+	}
+	named := func(t *testing.T) (crypto.Signer, *x509.Certificate) {
+		key, err := rsa.GenerateKey(rand.Reader, 2048)
+		require.NoError(t, err)
+		return pssOnlySigner{key}, publisherIssuerCert(t, issuerName, key)
+	}
+	configure := func(c *CA) {
+		identity := c.config.Identity[0]
+		identity.Subject.CommonName = issuerName
+		identity.Keys = pssKeys(identity.Keys[0])
+		c.config.Identity = append(c.config.Identity, identity)
+	}
+
+	t.Run("the CA's own key", func(t *testing.T) {
+		c, csr, opts := setup(t, func(cfg *MultiIdentityCAConfig) {
+			cfg.Identity[0].Keys = pssKeys(cfg.Identity[0].Keys[0])
+		})
+		for store, backend := range c.keystoreMap {
+			c.keystoreMap[store] = &statedKeyStore{Backend: backend, state: func(signer crypto.Signer) crypto.Signer {
+				return pssOnlySigner{signer}
+			}}
+		}
+		cert, err := c.SignPublisherCSR(ctx, csr, opts)
+		require.NoError(t, err)
+		assert.Equal(t, x509.SHA384WithRSAPSS, cert.SignatureAlgorithm)
+		issuer, err := c.CACertificate()
+		require.NoError(t, err)
+		assert.NoError(t, cert.CheckSignatureFrom(issuer))
+	})
+
+	t.Run("a named issuer", func(t *testing.T) {
+		c, csr, opts := setup(t, nil)
+		configure(c)
+		opts.Signer, opts.IssuerCert = named(t)
+		require.NoError(t, c.certStore.StoreCertificate(opts.IssuerCert))
+		cert, err := c.SignPublisherCSR(ctx, csr, opts)
+		require.NoError(t, err)
+		assert.Equal(t, x509.SHA384WithRSAPSS, cert.SignatureAlgorithm)
+		assert.NoError(t, cert.CheckSignatureFrom(opts.IssuerCert))
+	})
+
+	t.Run("a foreign issuer that shares the name of an identity", func(t *testing.T) {
+		c, csr, opts := setup(t, nil)
+		configure(c)
+		_, own := named(t)
+		require.NoError(t, c.certStore.StoreCertificate(own))
+		foreign := newECKey(t, elliptic.P256())
+		opts.Signer, opts.IssuerCert = foreign, publisherIssuerCert(t, issuerName, foreign)
+		cert, err := c.SignPublisherCSR(ctx, csr, opts)
+		require.NoError(t, err)
+		assert.Equal(t, determineSignatureAlgorithm(foreign.Public()), cert.SignatureAlgorithm)
 	})
 }
 
