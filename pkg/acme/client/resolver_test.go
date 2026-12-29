@@ -957,6 +957,44 @@ func TestResolverCleanup_SolvedAgainBySameSolver(t *testing.T) {
 	}
 }
 
+// TestResolverCleanup_SolverChangesPayload: a solver that changes the payload
+// and fails gets the original bytes at the next attempt.
+func TestResolverCleanup_SolverChangesPayload(t *testing.T) {
+	ctx := context.Background()
+	const payload = `{"key":"value"}`
+	solver := newMockSolver("dns-01")
+	var got []string
+	solver.cleanupFunc = func(_ context.Context, _ string, challenge *acme.Challenge) error {
+		got = append(got, string(challenge.Payload))
+		for i := range challenge.Payload {
+			challenge.Payload[i] = 'x'
+		}
+		if len(got) == 1 {
+			return errors.New("provider unavailable")
+		}
+		return nil
+	}
+	resolver := NewChallengeResolver()
+	if err := resolver.RegisterSolver(solver); err != nil {
+		t.Fatal(err)
+	}
+	authz := cleanupTestAuthz()
+	authz.Challenges[0].Payload = []byte(payload)
+	challenge, err := resolver.Solve(ctx, authz, "keyAuth")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := resolver.Cleanup(ctx, "example.com", challenge); err == nil {
+		t.Error("the failed cleanup was not reported")
+	}
+	if err := resolver.Cleanup(ctx, "example.com", challenge); err != nil {
+		t.Errorf("second Cleanup: %v", err)
+	}
+	if want := []string{payload, payload}; !slices.Equal(got, want) {
+		t.Errorf("payloads = %q, want %q", got, want)
+	}
+}
+
 func TestResolverClose(t *testing.T) {
 	t.Run("close resolver", func(t *testing.T) {
 		resolver := NewChallengeResolver()
