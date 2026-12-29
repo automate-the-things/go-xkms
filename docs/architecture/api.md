@@ -54,7 +54,7 @@ The route helpers prepend `/api/v1` (`routes.go:167`).
 | POST | `/keys/{id}/versions/{version}/enable`, `/disable`, `/retire` |
 | POST | `/keys/rotate-all`, `/keys/import-params`, `/keys/import`, `/keys/copy` |
 | POST | `/keys/wrap`, `/keys/unwrap`, `/keys/wrap-by-id`, `/keys/unwrap-by-id` |
-| POST | `/keys/derive-ecdh`, `/attest` |
+| POST | `/keys/derive`, `/keys/derive-ecdh`, `/attest` |
 | GET | `/keys/{id}/public-key`, `/keys/{id}/metadata`, `/keys/{id}/policy`, `/keys/{id}/rotation-policy` |
 | PUT | `/keys/{id}/metadata`, `/keys/{id}/policy`, `/keys/{id}/rotation-policy`, `/keys/{id}/safety` |
 | DELETE | `/keys/{id}/policy`, `/keys/{id}/rotation-policy`, `/keys/{id}/safety`, `/keys/{id}/deletion` |
@@ -99,9 +99,9 @@ The route helpers prepend `/api/v1` (`routes.go:167`).
 | POST | `/ca/offline/import` |
 | POST | `/ca/tcg/sign-csr`, `/ca/tcg/enroll`, `/ca/tcg/enroll/complete`, `/ca/tcg/lak` |
 
-The standalone AK certificate route is disabled (`routes.go:374`). Without a
+The standalone AK certificate route is disabled (`routes.go:375`). Without a
 configured CA, `/ca/bundle` falls back to the generic bundle handler
-(`routes.go:363`, `:379`).
+(`routes.go:364`, `:380`).
 
 ### `/api/v1` — PIN, PIV, bootstrap, credentials
 
@@ -271,7 +271,7 @@ Regenerate the stubs with `make proto`.
 | Sealing | `Seal`, `Unseal`, `CanSeal` |
 | FROST | `FrostGenerateKey`, `FrostImportKey`, `FrostListKeys`, `FrostGetKey`, `FrostDeleteKey`, `FrostGenerateNonces`, `FrostSignRound`, `FrostAggregate`, `FrostVerify` |
 | CA | `GetCABundle`, `GetCACertificate`, `SignCSR`, `IssueCertificate`, `RevokeCertificate`, `GenerateCRL`, `IsRevoked`, `OfflineSigningRequests`, `ImportIssuedCA` |
-| TCG CA | `IssueAKCertificate` (disabled), `SignTCGCSR`, `EnrollDevice`, `CompleteDeviceEnrollment`, `IssueLAKCertificate` |
+| TCG CA | `IssueAKCertificate` (disabled: use `EnrollDevice`, then `CompleteDeviceEnrollment`), `SignTCGCSR`, `EnrollDevice`, `CompleteDeviceEnrollment`, `IssueLAKCertificate` |
 | Bootstrap | `BootstrapListenerKeys` |
 | Credentials | `GetCredentialStrategy` |
 | PIN | `SetSOPIN`, `SetUserPIN`, `ChangeSOPIN`, `ChangeUserPIN`, `VerifySOPIN`, `VerifyUserPIN`, `GetLockoutStatus`, `ResetLockout` |

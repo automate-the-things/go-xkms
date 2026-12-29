@@ -30,8 +30,9 @@ var (
 	// an error.
 	errNoCredential = errors.New("cloudidentity: the source returned no credential")
 
-	// errExpired reports a source that returned a credential already expired.
-	errExpired = errors.New("cloudidentity: the source returned an expired credential")
+	// errExpired reports a credential that had expired when the source
+	// returned it, or that expired before it reached the caller.
+	errExpired = errors.New("cloudidentity: the credential has expired")
 )
 
 // AuthError reports that a provider refused to authenticate a cloud account.
@@ -42,9 +43,9 @@ type AuthError struct {
 	// Account is the cloud account that was refused.
 	Account string
 
-	// Err is the cause. Error does not print it: a provider's response can
-	// repeat what was presented to it.
-	Err error
+	// Err is the cause. Error does not print it and the JSON encoding leaves
+	// it out: a provider's response can repeat what was presented to it.
+	Err error `json:"-"`
 }
 
 // Error names the provider and the account, and leaves the cause to Unwrap.

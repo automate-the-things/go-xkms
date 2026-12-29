@@ -14,6 +14,7 @@
 package xkms
 
 import (
+	"encoding/json"
 	"errors"
 	"reflect"
 	"strings"
@@ -91,5 +92,25 @@ func TestCloudAuthError_ThroughTheSDK(t *testing.T) {
 	}
 	if errors.Is(err, ErrNoCredentialSource) {
 		t.Errorf("%v matches ErrNoCredentialSource", err)
+	}
+}
+
+// cloudResponseError is a provider error that exports what it was sent.
+type cloudResponseError struct{ Body string }
+
+func (e *cloudResponseError) Error() string { return "refused: " + e.Body }
+
+func TestCloudAuthError_JSONLeavesCauseOut(t *testing.T) {
+	err := &CloudAuthError{Provider: "aws", Account: "prod", Err: &cloudResponseError{Body: "hunter2"}}
+	encoded, jsonErr := json.Marshal(err)
+	if jsonErr != nil {
+		t.Fatal(jsonErr)
+	}
+	if out := string(encoded); strings.Contains(out, "hunter2") || !strings.Contains(out, `"prod"`) {
+		t.Errorf("JSON = %s, want the account without the cause", out)
+	}
+	var cause *cloudResponseError
+	if !errors.As(err, &cause) || cause.Body != "hunter2" {
+		t.Errorf("errors.As found %+v, want the cause", cause)
 	}
 }

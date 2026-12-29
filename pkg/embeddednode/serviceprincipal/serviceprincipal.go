@@ -104,6 +104,37 @@ func Option() qrdbnode.NodeOption {
 	return qrdbnode.WithServicePrincipal(Name)
 }
 
+// clusterGrant is what the principal additionally holds on a member of a Raft
+// cluster, where the datastore keeps every named database on Raft
+// (datastore.WithClustered):
+//
+//   - databases:create_raft -- creating a named database on Raft.
+//   - databases:read -- reading the backend a database is recorded on, so
+//     one that a single member serves is refused.
+//
+// It is registered only where a clustered node is built (ClusteredOption), so
+// the principal of a standalone xkmsd never holds it.
+var clusterGrant = []qrdbsdk.Permission{
+	"databases:create_raft",
+	"databases:read",
+}
+
+var registerClusterOnce sync.Once
+
+// ClusterGrant returns a copy of the permissions ClusteredOption adds.
+func ClusterGrant() []qrdbsdk.Permission {
+	return append([]qrdbsdk.Permission(nil), clusterGrant...)
+}
+
+// ClusteredOption is Option for a clustered node: it also registers the
+// permissions of ClusterGrant, once per process.
+func ClusteredOption() qrdbnode.NodeOption {
+	registerClusterOnce.Do(func() {
+		qrdbsdk.RegisterPermissionRoleGrant(Name, clusterGrant...)
+	})
+	return Option()
+}
+
 // ceremonyGrant is what the principal additionally holds during `xkmsd init`,
 // whose admin enrollment is xkms's own work with no end user behind it yet:
 //
