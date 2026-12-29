@@ -20,6 +20,7 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unsafe"
 )
@@ -657,6 +658,54 @@ func TestIssue_WallClockSetDuringTheWrite(t *testing.T) {
 			if left < 36*time.Second || left > lifetime {
 				t.Fatalf("%v is left of a returned nonce, want %v or at most a tenth less", left, lifetime)
 			}
+		})
+	}
+}
+
+// A configured clock without a monotonic reading, set back during the write,
+// does not hide how long the write took. The time in the bubble is the test's
+// own, so nothing here waits or depends on the speed of the machine.
+func TestIssue_WallOnlyClockSetBackDuringTheWrite(t *testing.T) {
+	const lifetime = 40 * time.Second
+	for _, tc := range []struct {
+		name string
+		// slow is how many writes take slowFor, by which the clock is then set
+		// back; those after them take no time.
+		slow    int
+		slowFor time.Duration
+		writes  int
+		refused bool
+	}{
+		{"every write takes just over a tenth", storeAttempts, 4*time.Second + time.Nanosecond, 4, true},
+		{"the first write takes just over a tenth", 1, 4*time.Second + time.Nanosecond, 2, false},
+		{"the first write takes a tenth", 1, 4 * time.Second, 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var set time.Duration
+				wall := func() time.Time { return time.Now().UTC().Add(set) }
+				store := &faultyStore{memStore: newMemStore()}
+				issuer := newIssuer(t, store, WithLifetime(lifetime), WithClock(wall))
+				writes := 0
+				store.afterPut = func() {
+					if writes++; writes <= tc.slow {
+						before := wall()
+						time.Sleep(tc.slowFor)
+						set -= tc.slowFor
+						if moved := wall().Sub(before); moved != 0 {
+							t.Errorf("the configured clock moved by %v, want it to hide the write", moved)
+						}
+					}
+				}
+				store.duringCAS = store.afterPut
+				nonce, err := issuer.Issue(t.Context(), "tenant-a", Binding{Caller: "node-1"})
+				if refused := err != nil; refused != tc.refused || (nonce == nil) != tc.refused {
+					t.Fatalf("Issue = (%v, %v), want refused = %t", nonce, err, tc.refused)
+				}
+				if writes != tc.writes {
+					t.Fatalf("the store was written %d times, want %d", writes, tc.writes)
+				}
+			})
 		})
 	}
 }
