@@ -14,6 +14,7 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/elliptic"
@@ -21,6 +22,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -514,7 +516,7 @@ func newConcreteCA(t *testing.T, prepare ...func(*ca.MultiIdentityParams)) *ca.C
 	for _, apply := range prepare {
 		apply(params)
 	}
-	authority, err := ca.NewFromMultiIdentityConfig(params)
+	authority, err := ca.NewHierarchicalCA(params)
 	require.NoError(t, err)
 	require.NoError(t, authority.Init(context.Background()))
 	concrete, ok := authority.(*ca.CA)
@@ -557,6 +559,118 @@ func TestServe_FailedCertificateLookup(t *testing.T) {
 	assert.NotContains(t, err.Error(), "holds no listener certificate")
 }
 
+// TestServe_ResolvesTheStoredListenerKey proves Serve opens the listener key
+// the certificate belongs to under the tenant, the partition and the password
+// it was stored with, and serves a verified handshake with it.
+func TestServe_ResolvesTheStoredListenerKey(t *testing.T) {
+	const host, password = "acme.example.test", "listener-key-s3cret"
+	for _, tt := range []struct {
+		name      string
+		tenant    string
+		partition types.Partition
+		protected bool
+		keystore  string // the software keystore password the CA is configured with
+		wantErr   string
+	}{
+		{name: "tenant", tenant: "tenant-a"},
+		{name: "partition", partition: "listeners"},
+		{name: "protected key", protected: true, keystore: password},
+		{name: "protected key of a tenant and partition", tenant: "tenant-a", partition: "listeners", protected: true, keystore: password},
+		{name: "no password configured", protected: true, wantErr: "a password-protected key is opened with"},
+		{name: "wrong password configured", protected: true, keystore: "another-s3cret", wantErr: "a password-protected key is opened with"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			authority := newConcreteCA(t, func(params *ca.MultiIdentityParams) {
+				if tt.keystore != "" {
+					sealed, err := types.NewLiteralSecretValue(context.Background(), []byte(tt.keystore))
+					require.NoError(t, err)
+					params.Config.Identity[0].Keystores = &ca.CAKeystoresConfig{Software: &ca.CAKeystoreSoftwareConfig{Password: sealed}}
+				}
+			})
+			newKey := func(tenant string) *types.KeyAttributes {
+				return &types.KeyAttributes{
+					CN: host, TenantID: tenant, KeyType: types.KeyTypeTLS, StoreType: types.StoreSoftware,
+					KeyAlgorithm: x509.ECDSA, ECCAttributes: &types.ECCAttributes{Curve: elliptic.P384()}, Hash: crypto.SHA256,
+				}
+			}
+			key := newKey(tt.tenant)
+			key.Partition = tt.partition
+			if tt.protected {
+				keyPassword, err := types.NewPasswordFromString(password)
+				require.NoError(t, err)
+				key.Password = keyPassword
+			}
+			// Another tenant's key under the same name is not the listener's.
+			_, err := authority.KeyStore().GenerateECDSA(context.Background(), newKey("tenant-other"))
+			require.NoError(t, err)
+			issued := storeListenerCert(t, authority, host, key)
+
+			var logs bytes.Buffer
+			cfg := validConfig()
+			cfg.ACME.HTTPSAddr = fmt.Sprintf("127.0.0.1:%d", getAvailablePort(t))
+			cfg.ACME.ExternalURL = "https://" + host + ":8443"
+			tca, err := New(WithCA(authority), WithStorageFactory(newMockStorageFactory()), WithConfig(cfg),
+				WithLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+			require.NoError(t, err)
+			if tt.wantErr != "" {
+				err = tca.Serve(context.Background())
+				require.ErrorContains(t, err, tt.wantErr)
+				assert.NotContains(t, err.Error(), "s3cret")
+			} else {
+				requireServesCert(t, tca, authority, host, issued)
+			}
+			assert.NotContains(t, logs.String(), "s3cret")
+		})
+	}
+}
+
+// storeListenerCert has authority issue a certificate for host with the key
+// key names, stores it and returns it.
+func storeListenerCert(t *testing.T, authority *ca.CA, host string, key *types.KeyAttributes) *x509.Certificate {
+	t.Helper()
+	issued, err := authority.IssueCertificate(context.Background(), &ca.CertificateRequest{
+		TenantID:      "tenant-listener",
+		KeyAttributes: key,
+		Subject:       ca.Subject{CommonName: host},
+		SANS:          &ca.SubjectAlternativeNames{DNS: []string{host}},
+		Valid:         1,
+	})
+	require.NoError(t, err)
+	require.NoError(t, authority.ImportCertificate(context.Background(), issued.Certificate))
+	return issued.Certificate
+}
+
+// requireServesCert runs tca until a client that trusts only authority's root
+// has verified the ACME listener under host, and requires that it presented
+// cert and that Serve returns cleanly.
+func requireServesCert(t *testing.T, tca *TrustedCA, authority *ca.CA, host string, cert *x509.Certificate) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	listening := onListening(tca, "ACME")
+	go func() { done <- tca.Serve(ctx) }()
+	select {
+	case <-listening:
+	case err := <-done:
+		t.Fatalf("Serve did not start: %v", err)
+	}
+
+	root, err := authority.TrustedRoot()
+	require.NoError(t, err)
+	roots := x509.NewCertPool()
+	roots.AddCert(root)
+	conn, err := tls.Dial("tcp", tca.config.ACME.HTTPSAddr, &tls.Config{
+		RootCAs: roots, ServerName: host, MinVersion: tls.VersionTLS13,
+	})
+	require.NoError(t, err)
+	assert.True(t, cert.Equal(conn.ConnectionState().PeerCertificates[0]))
+	require.NoError(t, conn.Close())
+	cancel()
+	require.NoError(t, <-done)
+}
+
 // TestServe_WithAConcreteCA proves the authority starts on an initialized
 // *ca.CA and presents the certificate that CA holds for the advertised host,
 // whatever its key algorithm, and that it names the host when there is none.
@@ -576,39 +690,8 @@ func TestServe_WithAConcreteCA(t *testing.T) {
 			require.ErrorContains(t, tca.Serve(context.Background()), "no listener certificate for \""+host+"\"")
 
 			key.CN, key.KeyType, key.StoreType, key.Hash = host, types.KeyTypeTLS, types.StoreSoftware, crypto.SHA256
-			issued, err := authority.IssueCertificate(context.Background(), &ca.CertificateRequest{
-				TenantID:      "tenant-listener",
-				KeyAttributes: key,
-				Subject:       ca.Subject{CommonName: host},
-				SANS:          &ca.SubjectAlternativeNames{DNS: []string{host}},
-				Valid:         1,
-			})
-			require.NoError(t, err)
-			require.NoError(t, authority.ImportCertificate(context.Background(), issued.Certificate))
-
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			done := make(chan error, 1)
-			listening := onListening(tca, "ACME")
-			go func() { done <- tca.Serve(ctx) }()
-			select {
-			case <-listening:
-			case err := <-done:
-				t.Fatalf("Serve did not start: %v", err)
-			}
-
-			root, err := authority.TrustedRoot()
-			require.NoError(t, err)
-			roots := x509.NewCertPool()
-			roots.AddCert(root)
-			conn, err := tls.Dial("tcp", cfg.ACME.HTTPSAddr, &tls.Config{
-				RootCAs: roots, ServerName: host, MinVersion: tls.VersionTLS13,
-			})
-			require.NoError(t, err)
-			assert.True(t, issued.Certificate.Equal(conn.ConnectionState().PeerCertificates[0]))
-			require.NoError(t, conn.Close())
-			cancel()
-			require.NoError(t, <-done)
+			issued := storeListenerCert(t, authority, host, key)
+			requireServesCert(t, tca, authority, host, issued)
 		})
 	}
 }
