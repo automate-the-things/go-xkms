@@ -177,3 +177,30 @@ func TestWebAuthn_MalformedRefused(t *testing.T) {
 		})
 	}
 }
+
+// TestWebAuthn_CertificateListOfAnotherShapeRefused asserts the message too:
+// a list or an entry of another type must not be read as an empty one.
+func TestWebAuthn_CertificateListOfAnotherShapeRefused(t *testing.T) {
+	maker := newMaker(t, "Test Maker Root")
+	v := newVerifier(t, makerRoots(maker.cert))
+	reg := register(t, newAuthenticator(t, true), clientData(t, "webauthn.create"))
+
+	for name, tc := range map[string]struct {
+		x5c  any
+		want string
+	}{
+		"not a list":               {maker.cert.Raw, "x5c is not a list"},
+		"entry not a byte string":  {[]any{"text"}, "x5c entry 0 is not a byte string"},
+		"second entry of the list": {[]any{maker.cert.Raw, 1}, "x5c entry 1 is not a byte string"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := reg.signPacked(t, newKey(t))
+			r.attStmt["x5c"] = tc.x5c
+
+			got, err := v.Verify(t.Context(), r.evidence(t), r.enrolled())
+			require.ErrorIs(t, err, keyuse.ErrStatement)
+			require.ErrorContains(t, err, tc.want)
+			require.Nil(t, got)
+		})
+	}
+}
