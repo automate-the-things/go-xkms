@@ -1297,6 +1297,12 @@ type AWSKMSConfig struct {
 	// node-local TPM-sealed store. A seal needs one of the two and has no
 	// default; the ordinary backend does not read it.
 	CredentialSource string `yaml:"credential_source"`
+
+	// MLDSAProbeKeys names one existing ML-DSA key for each parameter set to
+	// be used, each as a key ID, key ARN or alias. xkmsd signs with each key
+	// at start, and a key that fails stops the start. Optional -- when empty,
+	// the backend offers no ML-DSA.
+	MLDSAProbeKeys []string `yaml:"mldsa_probe_keys,omitempty"`
 }
 
 // GCPKMSConfig contains GCP KMS backend settings
@@ -1313,6 +1319,12 @@ type GCPKMSConfig struct {
 	// node-local TPM-sealed store. A seal needs one of the two and has no
 	// default; the ordinary backend does not read it.
 	CredentialSource string `yaml:"credential_source"`
+
+	// MLDSAProbeKeys names one existing key per ML-DSA parameter set the
+	// backend is to offer, each by the full resource name of a key version.
+	// xkmsd signs with each when it starts, and does not start when one
+	// fails. Empty offers no post-quantum parameter set.
+	MLDSAProbeKeys []string `yaml:"mldsa_probe_keys,omitempty"`
 }
 
 // AzureKVConfig contains Azure Key Vault backend settings
