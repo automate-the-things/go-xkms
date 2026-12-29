@@ -427,6 +427,54 @@ func TestSupportedRSAKeyBits_DeviceErrorIsNotCached(t *testing.T) {
 	assert.Equal(t, []int{2048, 3072}, tpm.SupportedRSAKeyBits())
 }
 
+// TestRSAKeyBits_CallerOwnsTheResult: the sizes a caller gets, as a result or in
+// a refusal, are its own. Changing them changes nothing in the cache or in the
+// sizes TPM 2.0 defines.
+func TestRSAKeyBits_CallerOwnsTheResult(t *testing.T) {
+	tpm := bareTPM(fullProfileDevice())
+	want := []int{2048, 3072}
+	supported := tpm.SupportedRSAKeyBits()
+	require.Equal(t, want, supported)
+	clear(supported)
+	assert.Equal(t, want, tpm.SupportedRSAKeyBits())
+
+	defined := slices.Clone(definedRSAKeyBits)
+	t.Cleanup(func() { definedRSAKeyBits = defined })
+	refusal := func(err error) []int {
+		var size *KeySizeNotSupportedError
+		require.ErrorAs(t, err, &size)
+		return size.Supported
+	}
+	refusals := map[string]struct {
+		refuse func() error
+		want   []int
+	}{
+		"template": {
+			refuse: func() error { _, err := KeyTemplateSpec{KeyBits: 512}.Template(); return err },
+			want:   defined,
+		},
+		"DevID template": {
+			refuse: func() error {
+				_, err := DevIDTemplateSpec{Kind: DevIDKeySigning, KeyBits: 512}.Template()
+				return err
+			},
+			want: defined,
+		},
+		"key template": {
+			refuse: func() error { _, err := tpm.KeyTemplate(KeyTemplateSpec{KeyBits: 1024}); return err },
+			want:   want,
+		},
+	}
+	for name, tc := range refusals {
+		t.Run(name, func(t *testing.T) {
+			sizes := refusal(tc.refuse())
+			require.Equal(t, tc.want, sizes)
+			clear(sizes)
+			assert.Equal(t, tc.want, refusal(tc.refuse()))
+		})
+	}
+}
+
 // TestFlushTestKey_RetriesABusyDevice: one refused flush does not leave the
 // test key behind.
 func TestFlushTestKey_RetriesABusyDevice(t *testing.T) {
