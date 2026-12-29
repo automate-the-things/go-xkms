@@ -299,17 +299,17 @@ describe('CaClient (issue/revoke/tcg endpoints)', () => {
     expect(fake.calls[4]?.body).toEqual({});
   });
 
-  it('routes the TCG EK/AK/enroll endpoints', async () => {
+  // No API surface issues an EK certificate (go-xkms#2876): a bare EK
+  // public key cannot satisfy the issuer, as TCG EK Credential Profile
+  // v2.6 §2.2 requires, that the EK is resident in a genuine TPM.
+  it('routes the TCG enroll endpoint and has no EK or standalone AK issuance', async () => {
     const fake = newFakeFetch({ body: {} });
     const c = make(fake);
-    await c.ca.issueEK({ common_name: 'tpm-1', ek_public_key: 'RUs=' });
-    expect(fake.calls[0]?.url).toBe(`${BASE}/api/v1/ca/tcg/ek`);
-
-    await c.ca.issueAK({ common_name: 'tpm-1', public_key: 'QUs=' });
-    expect(fake.calls[1]?.url).toBe(`${BASE}/api/v1/ca/tcg/ak`);
+    expect((c.ca as unknown as Record<string, unknown>)['issueEK']).toBeUndefined();
+    expect((c.ca as unknown as Record<string, unknown>)['issueAK']).toBeUndefined();
 
     await c.ca.enrollDevice({ common_name: 'tpm-1', packed_csr: 'Q1NS' });
-    expect(fake.calls[2]?.url).toBe(`${BASE}/api/v1/ca/tcg/enroll`);
+    expect(fake.calls[0]?.url).toBe(`${BASE}/api/v1/ca/tcg/enroll`);
   });
 });
 

@@ -127,9 +127,6 @@ const (
 	// queueList and queueDockerList are the merge queue units' runs-on lists.
 	queueList       = `["self-hosted","linux","x64","bigdisk","merge-queue"]`
 	queueDockerList = `["self-hosted","linux","x64","bigdisk-docker","merge-queue"]`
-	// queueOnlyTerm opens the runs-on of a job that takes a queue unit
-	// without preflight's pick: in merge_group, with the label set, alone.
-	queueOnlyTerm = `github.event_name == 'merge_group' && vars.CI_QUEUE_RUNNER_LABEL == 'merge-queue' && fromJSON('` + queueList + `') || `
 )
 
 // ciEvents are the events a routing test tries: every trigger of ci.yml, and
@@ -149,16 +146,17 @@ func runsOnValue(t *testing.T, expr string, ctx map[string]any) string {
 	return pushString(v)
 }
 
-// TestCIQueueRunnerJobs: preflight, gitleaks and queue-sweep, which do not
-// follow preflight's pick, and lint and image, which do, take a merge queue
-// runner in a merge_group run with CI_QUEUE_RUNNER_LABEL set, and in no other
-// case. For lint and image the selector script is run to get the pick.
+// TestCIQueueRunnerJobs: preflight, gitleaks and queue-sweep, which have no
+// overflow, are hosted on every event whatever CI_QUEUE_RUNNER_LABEL holds
+// (v1.89.1). lint and image, which follow preflight's pick, take a merge queue
+// runner in a merge_group run with the label set, and in no other case; the
+// selector script is run to get the pick.
 func TestCIQueueRunnerJobs(t *testing.T) {
 	jobs := readSplitJobs(t)
 	for name, want := range map[string]string{
-		preflightJob:  "${{ " + queueOnlyTerm + "'ubuntu-latest' }}",
-		"queue-sweep": "${{ " + queueOnlyTerm + "'ubuntu-latest' }}",
-		"gitleaks":    "${{ " + queueOnlyTerm + "github.server_url == 'https://github.com' && 'ubuntu-latest' || 'batch' }}",
+		preflightJob:  preflightRunsOn,
+		"queue-sweep": hostedRunner,
+		"gitleaks":    "${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'batch' }}",
 	} {
 		j, ok := jobs[name]
 		if !ok {
@@ -168,22 +166,18 @@ func TestCIQueueRunnerJobs(t *testing.T) {
 		if j.RunsOn != want {
 			t.Errorf("%s runs-on = %q, want %q", name, j.RunsOn, want)
 		}
-		if n := strings.Count(j.RunsOn, "vars."); n != 1 {
-			t.Errorf("%s runs-on reads %d variables, want CI_QUEUE_RUNNER_LABEL once", name, n)
+		if strings.Contains(j.RunsOn, "vars.") {
+			t.Errorf("%s runs-on %q reads a variable, want none", name, j.RunsOn)
 		}
 		for _, event := range ciEvents {
 			for _, label := range []string{"", "merge-queue", "other-label"} {
-				want := hostedRunner
-				if event == "merge_group" && label == "merge-queue" {
-					want = queueList
-				}
 				got := runsOnValue(t, j.RunsOn, map[string]any{
 					"github.server_url":          "https://github.com",
 					"github.event_name":          event,
 					"vars.CI_QUEUE_RUNNER_LABEL": label,
 				})
-				if got != want {
-					t.Errorf("%s on %s with label %q runs on %q, want %q", name, event, label, got, want)
+				if got != hostedRunner {
+					t.Errorf("%s on %s with label %q runs on %q, want %q", name, event, label, got, hostedRunner)
 				}
 			}
 		}
@@ -476,11 +470,11 @@ printf 200
 // runRunnerSelect runs the selector script with the stub curl, as a pull
 // request with FORK_PR=fork, and returns its GITHUB_OUTPUT and the API
 // URLs it asked for.
-// preflightRunsOn is the v1.89.0 preflight runs-on: a merge queue unit in a
-// merge_group run with the queue label set, and v1.76's ubuntu-latest on every
-// other event and with the label unset. The v1.65/v1.66 CI_RUNNER_POOL=balanced
-// placement and the CI_PREFLIGHT_RUNS_ON fallback stay withdrawn.
-const preflightRunsOn = "${{ " + queueOnlyTerm + "'ubuntu-latest' }}"
+// preflightRunsOn is the preflight runs-on: v1.76's ubuntu-latest on every
+// event. v1.89.0's merge queue unit in merge_group (v1.89.1), the v1.65/v1.66
+// CI_RUNNER_POOL=balanced placement and the CI_PREFLIGHT_RUNS_ON fallback are
+// withdrawn.
+const preflightRunsOn = "ubuntu-latest"
 
 func TestCIPreflightRunsHostedByDefault(t *testing.T) {
 	wf := readDigestWorkflow(t)
@@ -491,25 +485,19 @@ func TestCIPreflightRunsHostedByDefault(t *testing.T) {
 	if j.RunsOn != preflightRunsOn {
 		t.Errorf("%s runs-on = %q, want %q", preflightJob, j.RunsOn, preflightRunsOn)
 	}
-	// Every event but merge_group is hosted whatever the label holds, and
-	// merge_group is with the label unset or another one.
+	// Every event is hosted, whatever the queue label holds.
 	for _, event := range ciEvents {
 		for _, label := range []string{"", "merge-queue", "merge-queue-2", "bigdisk"} {
-			if event == "merge_group" && label == "merge-queue" {
-				continue
-			}
 			got := runsOnValue(t, j.RunsOn, map[string]any{"github.event_name": event, "vars.CI_QUEUE_RUNNER_LABEL": label})
 			if got != hostedRunner {
 				t.Errorf("%s on %s with label %q runs on %q, want %s", preflightJob, event, label, got, hostedRunner)
 			}
 		}
 	}
-	// Outside the merge_group term no self-hosted label, pool variable or
-	// runs-on variable reaches the job.
-	rest := strings.Replace(j.RunsOn, queueOnlyTerm, "", 1)
+	// No self-hosted label, pool variable or runs-on variable reaches the job.
 	for _, bad := range []string{"self-hosted", "bigdisk", "CI_RUNNER_POOL", "CI_PREFLIGHT_RUNS_ON", "vars.", "fromJSON"} {
-		if strings.Contains(rest, bad) {
-			t.Errorf("%s runs-on names %q outside its merge_group term: it must stay ubuntu-latest on every other event (v1.76)", preflightJob, bad)
+		if strings.Contains(j.RunsOn, bad) {
+			t.Errorf("%s runs-on names %q: it must stay ubuntu-latest on every event (v1.76, v1.89.1)", preflightJob, bad)
 		}
 	}
 }
@@ -835,6 +823,12 @@ func TestCIRunnerSelectionV164Pool(t *testing.T) {
 			[]string{"PRIVATE=false", "QL=merge-queue"}, allQ, "::notice::runner selection: merge queue units first (v1.89.0)", true},
 		{"balanced, merge_group, queue label, a queue job queued 900 s", "false", "merge_group", queue, []string{hostedJob, queuedQueue},
 			[]string{"QL=merge-queue"}, integrationWaits, "::notice::runner selection: merge queue overflow (v1.89.0)", true},
+		// #3734: a count that cannot be read is no overflow. The job list
+		// entry 7 is no object, so the jobs cannot be counted.
+		{"balanced, merge_group, queue label, the jobs cannot be counted", "false", "merge_group", queue, []string{"7"},
+			[]string{"QL=merge-queue"}, allQ, "::warning::runner selection: the job list could not be counted; an unreadable count is no overflow, so this merge queue run takes the queue runners", true},
+		{"balanced, merge_group, no queue label, the jobs cannot be counted", "false", "merge_group", queue, []string{"7"},
+			nil, hosted, "::warning::runner selection: the job list could not be counted; every job of this run but Integration takes the GitHub-hosted default", true},
 		{"balanced, merge_group, no queue label, hosted below its share", "false", "merge_group", queue, []string{hostedJob},
 			nil, hosted, "::notice::runner selection: hosted first (ruling 1914)", true},
 		{"balanced, pull request never takes the queue label", "false", "pull_request", "refs/pull/1/merge", []string{hostedJob},
