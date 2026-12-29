@@ -119,6 +119,29 @@ type remoteKeyBackend struct {
 	adoptErr error             // what the next AdoptKey fails with, once
 	signErr  error             // what Signer fails with
 	getErr   error             // what GetKey fails with
+
+	missed       func() // runs once after Signer finds no key
+	createErr    error  // what GenerateECDSA fails with
+	silentCreate bool   // GenerateECDSA does not say that the key was there
+}
+
+// GenerateECDSA makes the key and its record. A key that is there already is
+// left alone, and has no record of this deployment for it.
+func (b *remoteKeyBackend) GenerateECDSA(context.Context, *types.KeyAttributes) (crypto.PrivateKey, error) {
+	switch {
+	case b.createErr != nil:
+		return nil, b.createErr
+	case b.key != nil && b.silentCreate:
+		return nil, nil
+	case b.key != nil:
+		return nil, backendpkg.ErrKeyAlreadyExists
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	b.key, b.record = key, true
+	return key, nil
 }
 
 func (b *remoteKeyBackend) GetCert(context.Context, string) (*x509.Certificate, error) {
@@ -153,6 +176,10 @@ func (b *remoteKeyBackend) Signer(context.Context, *types.KeyAttributes) (crypto
 		return nil, b.signErr
 	}
 	if b.key == nil {
+		if missed := b.missed; missed != nil {
+			b.missed = nil
+			missed()
+		}
 		return nil, backendpkg.ErrKeyNotFound
 	}
 	return b.key, nil
@@ -420,6 +447,56 @@ func TestEnsureTLSServerCert_LocalCustodyOwnKey(t *testing.T) {
 		require.NoError(t, s.ensureTLSServerCert(issuer, types.StoreAWSKMS))
 		requireServes(t, issuer)
 	}
+}
+
+// TestEnsureTLSServerCert_KeyMadeMeanwhile requires a key another party makes
+// after the server found none to be used only when this deployment has a
+// record of it, as it has of a key another node of its cluster makes.
+func TestEnsureTLSServerCert_KeyMadeMeanwhile(t *testing.T) {
+	throttled := errors.New("key service throttled")
+	for name, tc := range map[string]struct {
+		record, silent bool
+		want           error // nil when the certificate is issued
+	}{
+		"another deployment's, creation refused":      {want: backendpkg.ErrKeyAlreadyExists},
+		"another deployment's, creation says nothing": {silent: true, want: backendpkg.ErrKeyAlreadyExists},
+		"another node's of this deployment":           {record: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, issuer := newRemoteKeyServer(t)
+			s.config.CA.Identity[0].Keys[0].Custody = types.KeyCustodyModeLocal
+			made := newKey3061(t)
+			b := issuer.backend
+			b.key, b.silentCreate = nil, tc.silent
+			b.missed = func() { b.key, b.record = made, tc.record }
+
+			err := s.ensureTLSServerCert(issuer, types.StoreAWSKMS)
+			require.Same(t, made, b.key, "the key is not replaced")
+			if tc.want == nil {
+				require.NoError(t, err)
+				requireServes(t, issuer)
+				return
+			}
+			var op *ErrTLSCertOp
+			require.ErrorAs(t, err, &op)
+			require.ErrorIs(t, err, tc.want)
+			require.ErrorContains(t, err, "custody: external")
+			require.Nil(t, issuer.stored, "no certificate is published")
+			require.False(t, b.record, "the key is not taken over")
+		})
+	}
+
+	t.Run("creation fails", func(t *testing.T) {
+		s, issuer := newRemoteKeyServer(t)
+		s.config.CA.Identity[0].Keys[0].Custody = types.KeyCustodyModeLocal
+		issuer.backend.key, issuer.backend.createErr = nil, throttled
+
+		err := s.ensureTLSServerCert(issuer, types.StoreAWSKMS)
+		var op *ErrTLSCertOp
+		require.ErrorAs(t, err, &op)
+		require.ErrorIs(t, err, throttled)
+		require.Nil(t, issuer.stored, "no certificate is published")
+	})
 }
 
 // TestEnsureTLSServerCert_KeyOutOfReach requires a certificate whose key has
