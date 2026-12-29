@@ -186,16 +186,33 @@ func (s *ScopedStore) Update(pw *StaticPassword) error {
 	return s.sharedOrLocked(func(b *DAOStore) error { return b.Update(pw) })
 }
 
-// Delete removes a password by ID or name. It tries the personal store
-// first, falling back to the shared store.
-func (s *ScopedStore) Delete(idOrName string) error {
-	return s.sharedOrLocked(func(b *DAOStore) error { return b.Delete(idOrName) })
+// Delete removes a password by ID or name, looked up as Get does: the
+// personal store first, then the shared store. The entry is deleted in the
+// store it was found in; checks are asked about it first, as Store.Delete
+// describes.
+func (s *ScopedStore) Delete(idOrName string, checks ...func(*StaticPassword) error) error {
+	return deleteEntry(s.locate, idOrName, false, checks)
 }
 
 // ForceDelete removes a password by ID or name, bypassing the read-only
-// check. Tries personal first, then shared.
+// check. The entry is looked up as Get does.
 func (s *ScopedStore) ForceDelete(idOrName string) error {
-	return s.sharedOrLocked(func(b *DAOStore) error { return b.ForceDelete(idOrName) })
+	return deleteEntry(s.locate, idOrName, true, nil)
+}
+
+// locate returns the entry idOrName names, looked up as Get does, with the
+// store that holds it.
+func (s *ScopedStore) locate(idOrName string) (*storedEntry, error) {
+	var found *storedEntry
+	err := s.sharedOrLocked(func(b *DAOStore) error {
+		var err error
+		found, err = b.locate(idOrName)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return found, nil
 }
 
 // ListByFolder returns entries from both stores within the folder and subfolders.
