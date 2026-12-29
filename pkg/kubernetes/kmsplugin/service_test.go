@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -126,6 +127,7 @@ type alteredClient struct {
 	Client
 	beforeEncrypt func() error
 	encrypted     func(*transport.EncryptResponse)
+	beforeDecrypt func(version uint32) error
 	decrypted     func(*transport.DecryptResponse)
 	discovered    func(*transport.AlgorithmsResponse)
 	listed        func(*transport.ListKeyVersionsResponse)
@@ -145,6 +147,11 @@ func (c *alteredClient) Encrypt(ctx context.Context, req *transport.EncryptReque
 }
 
 func (c *alteredClient) Decrypt(ctx context.Context, req *transport.DecryptRequest) (*transport.DecryptResponse, error) {
+	if c.beforeDecrypt != nil {
+		if err := c.beforeDecrypt(req.KeyVersion); err != nil {
+			return nil, err
+		}
+	}
 	resp, err := c.Client.Decrypt(ctx, req)
 	if err == nil && c.decrypted != nil {
 		c.decrypted(resp)
@@ -636,6 +643,89 @@ func TestStatus_KeyThatCannotSealIsUnhealthy(t *testing.T) {
 		wantUnhealthy(t, ctx, p, "cluster-kek/1 was current", "cluster-kek/2 sealed")
 		if seals != currentAttempts {
 			t.Fatalf("one Status sealed %d times, want %d", seals, currentAttempts)
+		}
+	})
+}
+
+// A version that is replaced and disabled between its seal and its open
+// cannot open the proof. That says nothing about the version that replaced
+// it, so the same Status goes on to prove that one.
+func TestStatus_SealerReplacedBeforeItOpens(t *testing.T) {
+	ctx := caller()
+	replace := func(t *testing.T, ks *keyService, version uint32) {
+		t.Helper()
+		ks.rotate(t, "cluster-kek")
+		if _, err := ks.client.DisableKeyVersion(ctx, &transport.KeyVersionRequest{
+			Backend: backendName, KeyID: "cluster-kek", Version: version,
+		}); err != nil {
+			t.Fatalf("disable version %d: %v", version, err)
+		}
+	}
+
+	t.Run("the current version is proven", func(t *testing.T) {
+		ks, _ := newGovernedKeyService(t)
+		ks.newKey(t, "cluster-kek", "aes256-gcm")
+		seals := 0
+		var opened []uint32
+		p := pluginOver(t, &alteredClient{
+			Client: ks.client,
+			beforeEncrypt: func() error {
+				if seals++; seals == 1 {
+					ks.rotate(t, "cluster-kek")
+				}
+				return nil
+			},
+			beforeDecrypt: func(version uint32) error {
+				if opened = append(opened, version); len(opened) == 1 {
+					replace(t, ks, version)
+				}
+				return nil
+			},
+		}, "cluster-kek")
+		wantHealthy(t, ctx, p, "cluster-kek/3")
+		if seals != 2 || !slices.Equal(opened, []uint32{2, 3}) {
+			t.Fatalf("Status sealed %d times and opened under versions %v, want 2 and [2 3]", seals, opened)
+		}
+	})
+
+	t.Run("replaced on every attempt", func(t *testing.T) {
+		ks, _ := newGovernedKeyService(t)
+		ks.newKey(t, "cluster-kek", "aes256-gcm")
+		fault, opens := errors.New("connection reset"), 0
+		p := pluginOver(t, &alteredClient{Client: ks.client, beforeDecrypt: func(version uint32) error {
+			opens++
+			replace(t, ks, version)
+			return fault
+		}}, "cluster-kek")
+		wantUnhealthy(t, ctx, p, "rotated during the check", "cluster-kek/2 sealed", "cluster-kek/3 is current", "cannot open what it sealed", "connection reset")
+		if opens != currentAttempts {
+			t.Fatalf("one Status opened %d times, want %d", opens, currentAttempts)
+		}
+	})
+
+	t.Run("the version cannot be read again", func(t *testing.T) {
+		ks, _ := newGovernedKeyService(t)
+		ks.newKey(t, "cluster-kek", "aes256-gcm")
+		opens := 0
+		p := pluginOver(t, &alteredClient{
+			Client: ks.client,
+			beforeDecrypt: func(version uint32) error {
+				opens++
+				replace(t, ks, version)
+				return errors.New("connection reset")
+			},
+			listed: func(r *transport.ListKeyVersionsResponse) {
+				if opens > 0 {
+					r.KeyStatus = string(transport.KeyStatusDisabled)
+				}
+			},
+		}, "cluster-kek")
+		_, err := p.usable(ctx)
+		if err == nil || errors.Is(err, errRotated) || !strings.Contains(err.Error(), "connection reset") {
+			t.Fatalf("usable = %v, want the failed open as the answer", err)
+		}
+		if opens != 1 {
+			t.Fatalf("one Status opened %d times, want 1", opens)
 		}
 	})
 }

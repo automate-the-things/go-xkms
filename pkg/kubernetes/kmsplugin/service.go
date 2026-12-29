@@ -53,8 +53,9 @@ const (
 	currentAttempts = 2
 )
 
-// errRotated reports a proof that go-xkms sealed under another version than
-// the one just read as current. The proof counts for the version that sealed.
+// errRotated reports a proof that a rotation overtook: go-xkms sealed under
+// another version than the one just read as current, or the version that
+// sealed was replaced before it opened. The caller reads the version again.
 var errRotated = errors.New("kmsplugin: the key was rotated during the check")
 
 // Client is the part of the go-xkms client (sdk/go) the plugin uses. The
@@ -359,7 +360,10 @@ func (s *Service) current(ctx context.Context) (keyID, error) {
 //
 // When a rotation overtakes the seal, the value is opened under the version
 // that sealed it, which is then proven, and prove returns errRotated: the
-// caller reads the current version again and finds it proven.
+// caller reads the current version again and finds it proven. It returns
+// errRotated too, with the cause, when that open fails and the version that
+// sealed is no longer current: the failure then says nothing about the
+// version that is.
 func (s *Service) prove(ctx context.Context, id keyID) (keyID, error) {
 	if s.proven.Load() == id.version {
 		return id, nil
@@ -395,7 +399,11 @@ func (s *Service) prove(ctx context.Context, id keyID) (keyID, error) {
 	}
 	got, err := s.open(ctx, sealer, ct)
 	if err != nil {
-		return keyID{}, fmt.Errorf("kmsplugin: key %q cannot open what it sealed: %w", s.encryptKey, err)
+		err = fmt.Errorf("kmsplugin: key %q cannot open what it sealed: %w", s.encryptKey, err)
+		if now, readErr := s.current(ctx); readErr == nil && now != sealer {
+			err = fmt.Errorf("%w: %s sealed, %s is current: %w", errRotated, sealer, now, err)
+		}
+		return keyID{}, err
 	}
 	if !bytes.Equal(got, value) {
 		return keyID{}, fmt.Errorf("%w: %s opened to other bytes than it sealed", ErrKeyService, sealer)
