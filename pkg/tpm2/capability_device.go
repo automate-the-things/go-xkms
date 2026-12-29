@@ -162,10 +162,15 @@ func (tpm *TPM2) capabilitiesOn(t transport.TPM) (*cachedCaps, error) {
 	if t == nil {
 		return nil, ErrTransportNotInitialized
 	}
-	gen := tpm.transportGen.Load()
-	if cached := tpm.deviceCaps.Load(); cached != nil && cached.gen == gen {
+	if cached := tpm.cachedCapabilities(); cached != nil {
 		return cached, nil
 	}
+	tpm.fillMu.Lock()
+	defer tpm.fillMu.Unlock()
+	if cached := tpm.cachedCapabilities(); cached != nil {
+		return cached, nil
+	}
+	gen := tpm.transportGen.Load()
 	caps, err := queryCapabilities(t)
 	if err != nil {
 		return nil, err
@@ -173,6 +178,15 @@ func (tpm *TPM2) capabilitiesOn(t transport.TPM) (*cachedCaps, error) {
 	entry := &cachedCaps{gen: gen, caps: caps}
 	tpm.deviceCaps.Store(entry)
 	return entry, nil
+}
+
+// cachedCapabilities returns the cache entry of the current transport, or nil.
+func (tpm *TPM2) cachedCapabilities() *cachedCaps {
+	gen := tpm.transportGen.Load()
+	if cached := tpm.deviceCaps.Load(); cached != nil && cached.gen == gen {
+		return cached
+	}
+	return nil
 }
 
 // cachedCaps is a DeviceCapabilities answer and the transport generation
@@ -371,10 +385,30 @@ func (tpm *TPM2) rsaKeyBitsOn(t transport.TPM) ([]int, error) {
 	if t == nil {
 		return nil, ErrTransportNotInitialized
 	}
-	gen := tpm.transportGen.Load()
-	if cached := tpm.rsaKeyBits.Load(); cached != nil && cached.gen == gen {
+	if cached := tpm.cachedRSASizes(); cached != nil {
 		return cached.bits, nil
 	}
+	tpm.fillMu.Lock()
+	defer tpm.fillMu.Unlock()
+	return tpm.fillRSAKeyBits(t)
+}
+
+// cachedRSASizes returns the RSA modulus sizes cached for the current
+// transport, or nil.
+func (tpm *TPM2) cachedRSASizes() *cachedRSAKeyBits {
+	gen := tpm.transportGen.Load()
+	if cached := tpm.rsaKeyBits.Load(); cached != nil && cached.gen == gen {
+		return cached
+	}
+	return nil
+}
+
+// fillRSAKeyBits is rsaKeyBitsOn for a caller that holds fillMu.
+func (tpm *TPM2) fillRSAKeyBits(t transport.TPM) ([]int, error) {
+	if cached := tpm.cachedRSASizes(); cached != nil {
+		return cached.bits, nil
+	}
+	gen := tpm.transportGen.Load()
 	bits, err := queryRSAKeyBits(t)
 	if err != nil {
 		return nil, err
