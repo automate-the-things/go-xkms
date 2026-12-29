@@ -27,13 +27,14 @@ Platform version: `0.70.0-alpha` (`VERSION`).
   approval. A guard accepts exactly that change, and writing a golden again
   accepts no break. An entry for a break not yet released fails the build if it
   matches no difference. The commit that prepares the release moves the entry to
-  the released part of the list. There it stays for the rest of the major version
-  and no longer has to match a difference from the newest release; a guard that
-  compares with an older release goes on reading it. Adding an entry, and
-  changing or removing a released one, needs the project owner's approval. The
+  the released part of the list, where it stays for the rest of the major version.
+  A guard that compares with a release uses the entries of later releases only,
+  from both parts of the list. Adding an entry, changing any field of one, and
+  removing a released one each need the project owner's approval. The
   list is slice 9 of [the row's plan](../plans/3076.md).
-- **A draft standard** a surface follows may change: the new form is then added
-  beside the old one, and both are written and tested until the old one may go.
+- **A draft standard** a surface follows may change. From the freeze the new form
+  is then added beside the old one, and both are written and tested until the old
+  one may go; before it the new form may take the old one's place.
 
 ## Surfaces
 
