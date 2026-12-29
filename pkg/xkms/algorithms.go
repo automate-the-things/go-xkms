@@ -19,6 +19,7 @@ import (
 	"errors"
 	"slices"
 	"sort"
+	"strings"
 
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/keyrelease"
@@ -200,6 +201,14 @@ func supportedSet(resp *types.AlgorithmsResponse) cryptoagility.Set {
 	add(resp.LUKS2KDFs...)
 	add(resp.LUKS2Integrity...)
 	add(resp.OCICryptCiphers...)
+	// The hybrid key exchange is composed of two names of the response: it
+	// is supported when both are.
+	for _, pair := range cryptoagility.UseIPsecKeyExchange.Defaults() {
+		classical, postQuantum, _ := strings.Cut(string(pair), "+")
+		if set.Contains(cryptoagility.Name(classical)) && set.Contains(cryptoagility.Name(postQuantum)) {
+			add(string(pair))
+		}
+	}
 	return set
 }
 
