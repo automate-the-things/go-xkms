@@ -17,6 +17,7 @@ import (
 	"crypto"
 	"crypto/sha256"
 	"encoding/binary"
+	"slices"
 	"strings"
 
 	"github.com/fxamacker/cbor/v2"
@@ -29,7 +30,8 @@ import (
 const imaTemplateDigestSize = 20
 
 // IMAEntry is one entry of a test IMA measurement list, template ima-ng
-// with a SHA-256 file digest, extended into register 10.
+// unless Template names another, with a SHA-256 file digest, extended into
+// register 10.
 type IMAEntry struct {
 	// PCR is the register the entry names; 0 means register 10. Only
 	// register 10's entries extend the returned register value.
@@ -39,12 +41,40 @@ type IMAEntry struct {
 	// Violation writes the entry the kernel writes for a file it could not
 	// measure: zero template digest, zero file digest.
 	Violation bool
+	// Template is "" (ima-ng), "ima-sig", "ima-modsig" or "ima-buf".
+	Template string
+	// Signature is the signature field of an ima-sig entry; nil for a file
+	// without one.
+	Signature []byte
+	// ModsigDigest is the SHA-256 of an ima-modsig entry's file without its
+	// appended signature, Modsig that signature; both nil for a file
+	// without one.
+	ModsigDigest, Modsig []byte
+	// Buffer is the measured buffer of an ima-buf entry.
+	Buffer []byte
 }
 
 // IMAFile is the entry for a file of the given content.
 func IMAFile(path string, content []byte) IMAEntry {
 	sum := sha256.Sum256(content)
 	return IMAEntry{Path: path, Digest: sum[:]}
+}
+
+// IMAModsigFile is the ima-modsig entry for a file of the given content with
+// signature appended to it: the file's digest covers both.
+func IMAModsigFile(path string, content, signature []byte) IMAEntry {
+	e := IMAFile(path, slices.Concat(content, signature))
+	sum := sha256.Sum256(content)
+	e.Template, e.ModsigDigest, e.Modsig = "ima-modsig", sum[:], signature
+	return e
+}
+
+// IMABuffer is the ima-buf entry for a measured buffer. FileFor(name,
+// buffer) is its signed entry, name with "_" for each space.
+func IMABuffer(name string, buffer []byte) IMAEntry {
+	e := IMAFile(name, buffer)
+	e.Template, e.Buffer = "ima-buf", buffer
+	return e
 }
 
 // IMABootAggregate is the list's first entry: the SHA-256 over registers 0
@@ -82,11 +112,27 @@ func IMAList(entries ...IMAEntry) (list, pcr10 []byte) {
 		// ima_write_template_field_data, which replaces each space of a
 		// string field with "_" before the field is extended.
 		data = append(data, imaField(append([]byte(strings.ReplaceAll(e.Path, " ", "_")), 0))...)
+		template := e.Template
+		switch template {
+		case "":
+			template = "ima-ng"
+		case "ima-sig":
+			data = append(data, imaField(e.Signature)...)
+		case "ima-modsig":
+			var digest []byte
+			if e.Modsig != nil {
+				digest = append([]byte("sha256:\x00"), e.ModsigDigest...)
+			}
+			// No signature in the file's extended attributes (sig).
+			data = slices.Concat(data, imaField(nil), imaField(digest), imaField(e.Modsig))
+		case "ima-buf":
+			data = append(data, imaField(e.Buffer)...)
+		}
 
 		// The list's 20-byte template digest is the SHA-1 of the template
 		// data, as the kernel writes it (zero for a violation); the
 		// register extends by the SHA-256 of the same data.
-		template := make([]byte, imaTemplateDigestSize)
+		recorded := make([]byte, imaTemplateDigestSize)
 		extend := make([]byte, sha256.Size)
 		for i := range extend {
 			extend[i] = 0xFF
@@ -96,7 +142,7 @@ func IMAList(entries ...IMAEntry) (list, pcr10 []byte) {
 			// registers SHA-1.
 			h1 := crypto.SHA1.New()
 			h1.Write(data)
-			copy(template, h1.Sum(nil))
+			copy(recorded, h1.Sum(nil))
 			sum := sha256.Sum256(data)
 			extend = sum[:]
 		}
@@ -109,8 +155,8 @@ func IMAList(entries ...IMAEntry) (list, pcr10 []byte) {
 		}
 
 		list = binary.LittleEndian.AppendUint32(list, pcr)
-		list = append(list, template...)
-		list = append(list, imaField([]byte("ima-ng"))...)
+		list = append(list, recorded...)
+		list = append(list, imaField([]byte(template))...)
 		list = append(list, imaField(data)...)
 	}
 	return list, pcr10
