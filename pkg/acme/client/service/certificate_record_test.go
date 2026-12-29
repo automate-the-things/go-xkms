@@ -879,7 +879,8 @@ func TestRenewalOrchestrator_DoesNotDeployARevokedCertificate(t *testing.T) {
 			deployedInto(cfg, out, "")
 
 			state.noDelete.Store(true)
-			state.noSwap.Store(tt.unmarked)
+			var first sync.Once
+			a.onRevocation(func() { first.Do(func() { state.noSwap.Store(tt.unmarked) }) })
 			err = cm.Revoke(ctx, "web", 0)
 			require.ErrorIs(t, err, errRefusedWrite)
 			assert.ErrorContains(t, err, "serial number a1 is revoked, but its record was not deleted")

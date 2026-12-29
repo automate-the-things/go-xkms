@@ -15,6 +15,8 @@ package service
 
 import (
 	"context"
+	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -24,6 +26,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/acme"
 )
 
 // claimsOf runs use on the claims of cfg, through a store handle of its own.
@@ -115,6 +118,115 @@ func TestCertificateManager_NoDeploymentDuringARevocation(t *testing.T) {
 	entries, err := os.ReadDir(out)
 	require.NoError(t, err)
 	assert.Empty(t, entries)
+}
+
+// TestCertificateManager_PendingRevocationSurvivesARestart: when both cleanup
+// writes fail, a later process knows of the revocation. It does not deploy the
+// certificate and asks the server again before it replaces the record.
+func TestCertificateManager_PendingRevocationSurvivesARestart(t *testing.T) {
+	ctx := context.Background()
+	for _, tt := range []struct {
+		name string
+		use  func(*testing.T, *certificateManager)
+		left bool
+	}{
+		{"deploy", func(t *testing.T, cm *certificateManager) {
+			var revoked revokedCertificateError
+			require.ErrorAs(t, cm.Deploy(ctx, "web"), &revoked)
+		}, false},
+		{"request", func(t *testing.T, cm *certificateManager) {
+			_, err := cm.Request(ctx, "web")
+			require.NoError(t, err)
+		}, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			state := watchState(t)
+			a := newTestAuthority(t, 60*24*time.Hour)
+			dir, out := t.TempDir(), t.TempDir()
+			result, err := managerOf(t, commandConfig(a, dir)).Request(ctx, "web")
+			require.NoError(t, err)
+			revocations := 0
+			a.onRevocation(func() {
+				revocations++
+				state.noDelete.Store(revocations == 1)
+				state.noSwap.Store(revocations == 1)
+			})
+			require.ErrorIs(t, managerOf(t, commandConfig(a, dir)).Revoke(ctx, "web", 1), errRefusedWrite)
+			state.noDelete.Store(false)
+			state.noSwap.Store(false)
+
+			// Files that are right do not finish the deployment either.
+			later := managerOf(t, deployedInto(commandConfig(a, dir), out, ""))
+			deploy := later.config.Certificates["web"].Deploy
+			require.NoError(t, os.WriteFile(deploy.CertPath, result.CertPEM, 0o600))
+			require.NoError(t, os.WriteFile(deploy.KeyPath, result.KeyPEM, 0o600))
+			deployed, err := later.deployFromDisk(ctx, "web")
+			require.NoError(t, err)
+			require.False(t, deployed)
+			require.NoError(t, os.Remove(deploy.CertPath))
+			require.NoError(t, os.Remove(deploy.KeyPath))
+			info, err := later.Show(ctx, "web")
+			require.NoError(t, err)
+			require.True(t, info.revoked)
+
+			tt.use(t, later)
+			assert.Equal(t, 2, revocations, "the server was asked again")
+			assert.Equal(t, tt.left, exists(filepath.Join(out, "cert.pem")))
+			_, err = later.Show(ctx, "web")
+			assert.Equal(t, tt.left, err == nil, "the record of the revoked certificate is gone")
+		})
+	}
+}
+
+// TestCertificateManager_AnswerOfARevocation: a refusal leaves the certificate
+// as it was. After any other failure the revocation is pending: nothing is
+// ordered in its place until the server answers.
+func TestCertificateManager_AnswerOfARevocation(t *testing.T) {
+	ctx := context.Background()
+	// Without a status the connection ends before the answer.
+	for _, status := range []int{http.StatusForbidden, 0} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			a := newTestAuthority(t, 24*time.Hour)
+			serve := a.Config.Handler
+			a.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/revoke-cert" {
+					serve.ServeHTTP(w, r)
+					return
+				}
+				if status == 0 {
+					panic(http.ErrAbortHandler)
+				}
+				w.Header().Set("Content-Type", "application/problem+json")
+				w.WriteHeader(status)
+				_, _ = w.Write([]byte(`{"type":"urn:ietf:params:acme:error:unauthorized","detail":"refused"}`))
+			})
+			cm := managerOf(t, commandConfig(a, t.TempDir()))
+			_, err := cm.Request(ctx, "web")
+			require.NoError(t, err)
+			require.Error(t, cm.Revoke(ctx, "web", 0))
+
+			refused := status == http.StatusForbidden
+			info, err := cm.Show(ctx, "web")
+			require.NoError(t, err)
+			assert.Equal(t, !refused, info.revoked)
+			_, err = cm.Request(ctx, "web")
+			if refused {
+				require.NoError(t, err)
+				return
+			}
+			var pending pendingRevocationError
+			require.ErrorAs(t, err, &pending)
+			assert.Equal(t, int64(1), a.issued.Load())
+		})
+	}
+}
+
+// TestIsRefusal checks which failures say that the certificate is still good.
+func TestIsRefusal(t *testing.T) {
+	assert.True(t, isRefusal(fmt.Errorf("revoke: %w", &acme.Error{StatusCode: http.StatusForbidden})))
+	assert.False(t, isRefusal(&acme.Error{StatusCode: http.StatusTooManyRequests}))
+	assert.False(t, isRefusal(&acme.Error{StatusCode: http.StatusInternalServerError}))
+	assert.False(t, isRefusal(context.DeadlineExceeded))
 }
 
 // TestCertificateManager_LateWriteChangesNothing: a process whose claim went to

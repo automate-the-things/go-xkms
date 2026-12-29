@@ -29,6 +29,7 @@ import (
 	"log/slog"
 	mathrand "math/rand/v2"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -96,8 +97,8 @@ type ManagedCertInfo struct {
 	ExpiresAt   time.Time
 	DeployedAt  *time.Time
 
-	// revoked says that the server has revoked the certificate and that its
-	// record could not be deleted.
+	// revoked says that the server has revoked the certificate, or was asked to,
+	// and that its record is still there.
 	revoked bool
 }
 
@@ -111,10 +112,6 @@ type certificateManager struct {
 	logger   *slog.Logger
 	keys     sync.Map // map[string]*heldKey, by spec name
 	lease    time.Duration
-
-	// revoked has the hash of each certificate this process has revoked and
-	// whose record is not deleted, for a store that refuses the mark too.
-	revoked sync.Map // map[[sha256.Size]byte]struct{}
 }
 
 // heldKey is the private key of a certificate this process requested, with the
@@ -150,9 +147,9 @@ type claimKey struct {
 }
 
 // claimDeployment claims every change of the record of the spec name, and the
-// deployment of its certificate, across processes. It returns the context the claimed work runs under, which ends
-// before the claim could pass to another process, and the function that gives
-// the claim up. It returns a deploymentClaimedError while another holder lives.
+// deployment of its certificate, across processes. It returns the context the
+// claimed work runs under, which ends before the claim could pass to another
+// process, and the function that gives the claim up. It returns a deploymentClaimedError while another holder lives.
 // Work that runs under the claim already needs no second one.
 func (cm *certificateManager) claimDeployment(ctx context.Context, name string) (context.Context, func(), error) {
 	key := claimKey{manager: cm, name: name}
@@ -331,7 +328,11 @@ func (cm *certificateManager) Request(ctx context.Context, name string) (*CertRe
 	// The record this one replaces is read before the order: a state that
 	// cannot be read cannot be written either, and must cost no certificate.
 	// The store is not held open while the server works on the order.
-	if err := cm.checkRecordReadable(ctx, name); err != nil {
+	previous, err := cm.readRecord(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	if err := cm.settleRevocation(ctx, previous); err != nil {
 		return nil, err
 	}
 	chain, err := chainreq.Request(ctx, acmeClient, certReq)
@@ -379,19 +380,19 @@ func checkCertificateKeyStore(name string, keyCfg *KeyConfig) error {
 	return nil
 }
 
-// checkRecordReadable reports whether the record of name can be read. A name
-// with no record is readable.
-func (cm *certificateManager) checkRecordReadable(ctx context.Context, name string) error {
+// readRecord reads the record of name, which is nil when there is none.
+func (cm *certificateManager) readRecord(ctx context.Context, name string) (*issuedCertificateRecord, error) {
 	records, err := openIssuedCertificates(cm.config)
 	if err != nil {
-		return certificateRecordError{Op: "read", Name: name, Err: err}
+		return nil, certificateRecordError{Op: "read", Name: name, Err: err}
 	}
 	defer cm.closeRecords(ctx, records)
 
-	if _, err := records.load(ctx, name); err != nil {
-		return certificateRecordError{Op: "read", Name: name, Err: err}
+	record, err := records.load(ctx, name)
+	if err != nil {
+		return nil, certificateRecordError{Op: "read", Name: name, Err: err}
 	}
-	return nil
+	return record, nil
 }
 
 // closeRecords closes a store nothing was written to, so a failure costs no
@@ -412,15 +413,9 @@ type issued struct {
 // spec with no record, ErrCertSpecNotFound for a name in neither place, and a
 // certificateRecordError when the record could not be read.
 func (cm *certificateManager) readIssued(ctx context.Context, name string) (*issued, error) {
-	records, err := openIssuedCertificates(cm.config)
+	record, err := cm.readRecord(ctx, name)
 	if err != nil {
-		return nil, certificateRecordError{Op: "read", Name: name, Err: err}
-	}
-	defer cm.closeRecords(ctx, records)
-
-	record, err := records.load(ctx, name)
-	if err != nil {
-		return nil, certificateRecordError{Op: "read", Name: name, Err: err}
+		return nil, err
 	}
 	if record == nil {
 		if _, ok := cm.config.Certificates[name]; ok {
@@ -471,11 +466,10 @@ func (cm *certificateManager) dropKey(name string, cert *x509.Certificate) {
 	}
 }
 
-// isRevoked reports whether the certificate of current is known to be revoked,
-// by its record or by this process.
-func (cm *certificateManager) isRevoked(current *issued) bool {
-	_, here := cm.revoked.Load(sha256.Sum256(current.record.Certificate))
-	return here || current.record.RevokedAt != nil
+// isRevoked reports whether the certificate of current is revoked or may be: a
+// revocation that was asked for counts until its outcome is known.
+func (i *issued) isRevoked() bool {
+	return i.record.RevokedAt != nil || i.record.PendingRevocation != nil
 }
 
 // issuedSpec returns the configured spec of name with the account the
@@ -587,10 +581,11 @@ func (cm *certificateManager) Renew(ctx context.Context, name string) (*CertResu
 // issued yet (i.e., Request has not been called successfully). A certificate
 // that was revoked but whose record could not be deleted is an error of its own.
 // Its record is then marked as revoked. Calling Revoke again deletes a marked
-// record and asks no server. A record that could not be marked either is revoked
-// again: the ACME client takes a server's alreadyRevoked answer for success, and
-// any other refusal leaves the record. The mark is part of the record of the
-// revoked certificate. When a replacement was issued since, Revoke acts on that.
+// record and asks no server. A record that could not be marked either still says
+// that a revocation was asked for, and is revoked again: the ACME client takes a
+// server's alreadyRevoked answer for success, and any other refusal leaves the
+// record. The mark is part of the record of the revoked certificate. When a
+// replacement was issued since, Revoke acts on that.
 func (cm *certificateManager) Revoke(ctx context.Context, name string, reason int) error {
 	// A name without a record needs no claim.
 	if _, err := cm.readIssued(ctx, name); err != nil {
@@ -618,7 +613,24 @@ func (cm *certificateManager) Revoke(ctx context.Context, name string, reason in
 		return err
 	}
 
+	// Stored before the server is asked: when the process ends or the store
+	// fails after the answer, the record still says not to deploy.
+	asked := current.record.PendingRevocation != nil
+	if !asked {
+		if err := cm.updateIssued(ctx, "note the revocation in", name, func(records *issuedCertificateStore) error {
+			return records.setPending(ctx, current.record, &pendingRevocation{Reason: reason, RequestedAt: time.Now().UTC()})
+		}); err != nil {
+			return err
+		}
+	}
 	if err := acmeClient.RevokeCertificate(ctx, cert, acme.CRLReasonCode(reason)); err != nil {
+		// Only a refusal of the first request says that the certificate is
+		// still good. Any other failure leaves open what the server did.
+		if !asked && isRefusal(err) {
+			err = errors.Join(err, cm.updateIssued(ctx, "take the revocation from", name, func(records *issuedCertificateStore) error {
+				return records.setPending(context.WithoutCancel(ctx), current.record, nil)
+			}))
+		}
 		return err
 	}
 
@@ -631,23 +643,51 @@ func (cm *certificateManager) Revoke(ctx context.Context, name string, reason in
 	return cm.forgetRevoked(ctx, current)
 }
 
+// isRefusal reports whether err is the server's answer that it does not revoke
+// the certificate, and no failure on the way or in the server. A server that
+// limits the rate has not decided.
+func isRefusal(err error) bool {
+	var answer *acme.Error
+	return errors.As(err, &answer) && answer.StatusCode >= 400 && answer.StatusCode < 500 &&
+		answer.StatusCode != http.StatusTooManyRequests
+}
+
+// settleRevocation finishes a revocation of the certificate of name that was
+// asked for and has no recorded outcome. An order comes after it, because the new
+// record replaces the one that knows of the revocation. A server that refuses the
+// revocation has answered, and does not hold up the replacement.
+func (cm *certificateManager) settleRevocation(ctx context.Context, record *issuedCertificateRecord) error {
+	if record == nil || record.PendingRevocation == nil || record.RevokedAt != nil {
+		return nil
+	}
+	err := cm.Revoke(ctx, record.Name, record.PendingRevocation.Reason)
+	var kept revokedCertificateRecordError
+	switch {
+	case err == nil, errors.As(err, &kept):
+		return nil
+	case isRefusal(err):
+		cm.logger.WarnContext(ctx, "the server refuses to revoke the certificate, replacing it all the same",
+			slog.String("name", record.Name), slog.String("error", err.Error()),
+		)
+		return nil
+	}
+	return pendingRevocationError{Name: record.Name, Err: err}
+}
+
 // forgetRevoked drops the key of the certificate of current, which the server
 // has revoked, and deletes its record. A record that cannot be deleted is marked
-// as revoked, so that no process deploys its certificate. This process does not
-// deploy it either way.
+// as revoked. When that fails too, the pending revocation still keeps every
+// process from deploying its certificate.
 func (cm *certificateManager) forgetRevoked(ctx context.Context, current *issued) error {
 	// A caller that gives up now must not leave the record behind.
 	ctx = context.WithoutCancel(ctx)
 	name, cert := current.record.Name, current.chain[0]
-	hash := sha256.Sum256(cert.Raw)
-	cm.revoked.Store(hash, struct{}{})
 	cm.dropKey(name, cert)
 
 	err := cm.updateIssued(ctx, "delete", name, func(records *issuedCertificateStore) error {
 		return records.remove(ctx, current.record)
 	})
 	if err == nil {
-		cm.revoked.Delete(hash)
 		return nil
 	}
 	if current.record.RevokedAt == nil {
@@ -688,7 +728,10 @@ func (cm *certificateManager) Deploy(ctx context.Context, name string) error {
 			Err:      ErrNothingToDeploy{Name: name},
 		}
 	}
-	if cm.isRevoked(current) {
+	if current.isRevoked() {
+		if err := cm.settleRevocation(ctx, current.record); err != nil {
+			return ErrDeployFailed{CertName: name, Err: err}
+		}
 		return ErrDeployFailed{
 			CertName: name,
 			Err:      revokedCertificateError{Name: name, Serial: current.chain[0].SerialNumber.Text(16)},
@@ -756,7 +799,7 @@ func (cm *certificateManager) deployFromDisk(ctx context.Context, name string) (
 		return false, err
 	}
 	spec, ok := cm.config.Certificates[name]
-	if !ok || spec.Deploy == nil || cm.isRevoked(current) {
+	if !ok || spec.Deploy == nil || current.isRevoked() {
 		return false, nil
 	}
 	keyPEM, err := deployedKey(spec.Deploy, current.chain)
@@ -895,7 +938,7 @@ func (cm *certificateManager) Show(ctx context.Context, name string) (*ManagedCe
 		IssuedAt:    current.record.IssuedAt,
 		ExpiresAt:   cert.NotAfter,
 		DeployedAt:  current.record.DeployedAt,
-		revoked:     cm.isRevoked(current),
+		revoked:     current.isRevoked(),
 	}, nil
 }
 

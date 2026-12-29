@@ -584,6 +584,21 @@ func (e revokedCertificateError) Error() string {
 	return fmt.Sprintf("acme-client-service: certificate %q with serial number %s is revoked", e.Name, e.Serial)
 }
 
+// pendingRevocationError reports a certificate that is neither deployed nor
+// replaced because the outcome of its revocation is unknown.
+type pendingRevocationError struct {
+	Name string
+	Err  error
+}
+
+func (e pendingRevocationError) Error() string {
+	return fmt.Sprintf("acme-client-service: the revocation of certificate %q is not finished: %s", e.Name, e.Err.Error())
+}
+
+func (e pendingRevocationError) Unwrap() error {
+	return e.Err
+}
+
 // unusableDeployedFileError reports a deployed file that is not read back.
 type unusableDeployedFileError struct {
 	Path   string

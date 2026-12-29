@@ -183,7 +183,7 @@ func (ro *RenewalOrchestrator) nextStep(ctx context.Context, name string, spec *
 	if info.revoked {
 		// Its record is still there only because it could not be deleted.
 		return func(ctx context.Context) RenewalResult {
-			ro.logger.InfoContext(ctx, "certificate is revoked, ordering a replacement",
+			ro.logger.InfoContext(ctx, "certificate is revoked or about to be, ordering a replacement",
 				slog.String("name", name),
 			)
 			return ro.renew(ctx, name)
