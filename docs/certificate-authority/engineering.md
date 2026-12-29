@@ -179,22 +179,39 @@ EK certificate decides which of two kinds of AK certificate this is:
   `verifyVirtualEKCertificate` against this CA's endorsement intermediate
   alone, never against the manufacturers' anchors, and with none of the
   request's intermediates. Its subject must be the one `VTPMEKIssuer` writes,
-  the CA must have issued it for the request's tenant (`CertificateTenant` of
-  its serial), and it must not be revoked; it is looked up again at
-  completion. A refusal is `ErrTCGEKCertUntrusted`, or `ErrCertificateRevoked`
-  for a revoked one. A tenant or a revocation that cannot be read refuses.
+  the CA must hold a record of issuing that serial for the request's tenant,
+  and it must not be revoked; it is looked up again at completion. A refusal
+  is `ErrTCGEKCertUntrusted`, or `ErrCertificateRevoked` for a revoked one. A
+  request without a tenant, a certificate without a record, and a tenant or a
+  revocation that cannot be read are refused.
+- **The request is copied.** `BeginAKActivation` keeps its own copy of the
+  names, extensions and issuer certificate of the request, so a caller may
+  reuse its buffers. The `Signer` and the key attributes stay the caller's.
 - The AK certificate of a virtual TPM carries the virtual TPM policy beside
   the two TCG residency policies. Its common name is `ak-` and the common name
   of the EK certificate, so it names the VM and the host; the subject and
   subjectAltName of the request are not used. The signed certificate is
   checked for the policy before it is stored:
-  `ErrVTPMAKVirtualPolicyMissing`.
+  `ErrVTPMAKVirtualPolicyMissing`. The profile's own `ValidateTemplate`, when
+  it has one, still judges the template.
+- **One name, one tenant.** Certificates are stored under their common name,
+  which does not name the tenant. An AK certificate of either kind does not
+  replace the stored certificate of another tenant
+  (`ErrCertificateAlreadyExists`); it does replace one of its own tenant.
+- **The virtual TPM policy is reserved.** Only `VTPMEKIssuer` and the AK
+  activation of a virtual TPM's EK write it. `Issuer.Template` refuses it from
+  any other request, extension or profile, and `Issuer.Sign` from any template
+  a caller built, with `ErrInvalidCertificate`; a certificatePolicies
+  extension that does not parse is refused too.
 - Every other path refuses a virtual TPM: `EnrollDevice` its EK certificate,
-  `IssueLAKCertificate` its AK certificate, and the attested-caller gate its
-  AK certificate ([attested-peer](../attested-peer/engineering.md)). Only the
-  vTPM appraisal, which also requires the host's binding quote, accepts one.
+  `IssueLAKCertificate` its AK certificate, the attested-caller gate its
+  AK certificate ([attested-peer](../attested-peer/engineering.md)), and
+  `AppraiseHost` and `AppraiseContainer` its AK certificate as a host's. Only
+  the vTPM appraisal, which also requires the host's binding quote, accepts
+  one.
 
-Tests: `pkg/ca/tcg_vtpm_ak_test.go`, and the whole path with two software TPMs
+Tests: `pkg/ca/tcg_vtpm_ak_test.go`, `pkg/ca/tcg_vtpm_ak_host_test.go`,
+`pkg/ca/tcg_virtual_policy_test.go`, and the whole path with two software TPMs
 in `pkg/attestation/vtpmappraisal/issued_certificates_simulator_test.go`.
 
 **Local Attestation Key (LAK) certificates** (`tcg_lak.go`) — go-xkms#715.
@@ -220,7 +237,8 @@ Certificate"). The IAK's own certificate is unchanged.
   (`verifyIAKTrustedForLAK`; revocation is deliberately not checked here, the
   same as every other TCG issuance path in this file) and is not a virtual
   TPM's (`ErrTCGIAKUntrusted`: a LAK certificate carries no virtual TPM
-  policy, so the key would pass for a platform TPM's), and (b) the
+  policy, so the key would pass for a platform TPM's); each of these is read
+  from the certificate's signed encoding (`Raw`), and (b) the
   TPM2_Certify evidence itself via `tpm2.VerifyCertifyByCertificate`, which
   requires the IAK certificate to carry `tcg-kp-AIKCertificate`
   (2.23.133.8.3), the signature over `CertifyInfo` to verify under the IAK's

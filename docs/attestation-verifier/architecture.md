@@ -421,7 +421,8 @@ written here for the move (`e0953c105`).
   `ErrPCRMismatch` when PCRs diverged. It also refuses PCR reads that do not
   reproduce the quoted digest (`ErrQuoteNotBound`). `AppraiseContainer`
   (`pkg/attestation/appraisal/container.go:74`) applies the same checks to a
-  container launch's evidence. go-xkms has no container runtime; the embedder
+  container launch's evidence. Neither accepts the attestation key of a
+  virtual TPM: the `ak-certificate` check is then `absent`. go-xkms has no container runtime; the embedder
   that launches the container calls these with the tenant directly.
   Planned (`docs/plans/2625.md`): the host appraisal, the registers a set
   covers and whether a set admits a value on a register (`ReferenceAdmits`)
