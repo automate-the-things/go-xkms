@@ -951,6 +951,7 @@ test-release-image-sbom:
 test-scripts:
 	@echo "$(CYAN)$(BOLD)→ Running shell script tests...$(RESET)"
 	@bash test/scripts/clean-test-containers.test.sh
+	@bash test/scripts/ca-continuity-teardown.test.sh
 	@bash test/scripts/release-alpha.test.sh
 	@bash test/scripts/release-tag.test.sh
 	@bash test/scripts/release-on-push.test.sh
@@ -2584,11 +2585,22 @@ CACONTINUITY_COMPOSE := $(call compose,cacontinuity) -f test/integration/caconti
 # never the devcontainer's TPM or an AWS account. compose run waits for both
 # healthchecks. The compose project is named after the directory, which is how
 # test/scripts/clean-test-containers.sh finds the stack of an interrupted run.
+# A failed teardown is shown and fails the target, unless the tests failed
+# first: then theirs is the status (test/scripts/ca-continuity-teardown.test.sh).
 integration-test-ca-continuity: integration-gocache
 	@echo "$(CYAN)$(BOLD)→ Running CA continuity integration tests (SoftHSM + swtpm + AWS emulator)...$(RESET)"
 	@$(MAKE) --no-print-directory stage-gomodauth
 	@$(CACONTINUITY_COMPOSE) down -v >/dev/null 2>&1 || true
-	@trap '$(CACONTINUITY_COMPOSE) down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM && \
+	@teardown() { \
+			status=$$?; \
+			out=$$($(CACONTINUITY_COMPOSE) down -v --remove-orphans 2>&1) || { \
+				down=$$?; \
+				printf '%s\n' "$$out" "CA continuity teardown failed: the compose stack may still be there" >&2; \
+				[ "$$status" -ne 0 ] || status=$$down; \
+			}; \
+			exit $$status; \
+		}; \
+		trap teardown EXIT; trap 'exit 130' INT; trap 'exit 143' TERM; \
 		$(CACONTINUITY_COMPOSE) run $(SUITE_BUILD) --rm test \
 		go test -v -count=1 -tags='$(call go_tags,integration pkcs11 ca_continuity codec_cbor codec_json codec_msgpack)' -timeout 15m \
 		./test/integration/cacontinuity/...
