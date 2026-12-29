@@ -31,6 +31,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -41,6 +42,7 @@ import (
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -55,7 +57,8 @@ const (
 	memberCount    = 3
 	rootCommonName = "cluster-databases test root CA"
 
-	// startBudget bounds the start of a member, and settleBudget the time
+	// startBudget bounds the start of a member and the time a new cluster
+	// takes to accept what that start creates, and settleBudget the time
 	// a record takes to reach a member or a write to find a leader. Both are
 	// failure bounds: each wait ends as soon as its condition holds.
 	startBudget  = 3 * time.Minute
@@ -231,7 +234,7 @@ func setUpBarriers(t *testing.T, members []*member, raftCA *qrdbdharness.CA, cer
 	}
 	wg.Wait()
 	require.NoError(t, errors.Join(errs...))
-	require.NoError(t, awaitRaftDatabases(t.Context(), members[0].standIn))
+	require.NoError(t, awaitFeatures(t.Context(), members[0].standIn))
 }
 
 // stopAll stops what still runs of the cluster, together: a member that stops
@@ -263,28 +266,60 @@ func (m *member) closeStandIn(t *testing.T) {
 	m.standIn = nil
 }
 
-// awaitRaftDatabases returns once the cluster creates a database on Raft. A
-// new cluster refuses that until each member has recorded that it supports
-// it; the cluster keeps the record, so the members started later find it.
-func awaitRaftDatabases(ctx context.Context, node *qrdbnode.Node) error {
-	ctx, cancel := context.WithTimeout(ctx, settleBudget)
+// awaitFeatures returns once the cluster creates a database on Raft and a
+// verifiable log, the two things the first start of a member creates. A new
+// cluster refuses each until every member has recorded that it supports it;
+// the cluster keeps the record, so the members started later find it.
+func awaitFeatures(ctx context.Context, node *qrdbnode.Node) error {
+	ctx, cancel := context.WithTimeout(ctx, startBudget)
 	defer cancel()
 	ctx, err := node.ServiceContext(ctx)
 	if err != nil {
 		return err
 	}
-	tick := time.NewTicker(250 * time.Millisecond)
-	defer tick.Stop()
-	for {
+	if err := retryUntilDone(ctx, func() error {
 		_, err := node.Client().Database().CreateDatabase(ctx,
 			qrdbtransport.CreateDatabaseRequest{Name: "cluster-setup", Backend: "raft"})
 		var exists *qrdbsdk.DBAlreadyExistsError
-		if err == nil || errors.As(err, &exists) {
+		if errors.As(err, &exists) {
+			return nil
+		}
+		return err
+	}); err != nil {
+		return fmt.Errorf("the cluster creates no database on Raft: %w", err)
+	}
+	const setupLog = "cluster-setup-log"
+	if err := retryUntilDone(ctx, func() error {
+		_, err := node.Client().Vlog().VlogCreate(ctx,
+			&vlogwire.CreateRequest{Log: setupLog, Origin: setupLog})
+		if err == nil {
+			return nil
+		}
+		// An attempt that timed out may have created it.
+		logs, listErr := node.Client().Vlog().VlogList(ctx, &vlogwire.ListRequest{})
+		if listErr == nil && logs != nil && slices.Contains(logs.Logs, setupLog) {
+			return nil
+		}
+		return err
+	}); err != nil {
+		return fmt.Errorf("the cluster creates no verifiable log: %w", err)
+	}
+	return nil
+}
+
+// retryUntilDone calls do until it succeeds, and returns its last error when
+// ctx ends first.
+func retryUntilDone(ctx context.Context, do func() error) error {
+	tick := time.NewTicker(250 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		err := do()
+		if err == nil {
 			return nil
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("the cluster creates no database on Raft: %w", err)
+			return err
 		case <-tick.C:
 		}
 	}
