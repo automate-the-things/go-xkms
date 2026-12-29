@@ -478,23 +478,51 @@ func TestRSAKeyBits_CallerOwnsTheResult(t *testing.T) {
 // TestFlushTestKey_RetriesABusyDevice: one refused flush does not leave the
 // test key behind.
 func TestFlushTestKey_RetriesABusyDevice(t *testing.T) {
-	device := &busyFlushDevice{profileDevice: fullProfileDevice(), refusals: 1}
-	profile, err := bareTPM(device).SignatureProfile()
+	device := &flushDevice{profileDevice: fullProfileDevice(), refusals: 1}
+	profile, err := bareTPM(serialise(device)).SignatureProfile()
 	require.NoError(t, err)
 	assert.True(t, profile.RSAPSS)
 	assert.Empty(t, device.loaded)
 }
 
-// busyFlushDevice loses the connection on its first TPM2_FlushContext calls.
-type busyFlushDevice struct {
-	*profileDevice
-	refusals int
+// TestFlushTestKey_LostResponseIsNotSentAgain: the TPM ran a flush whose
+// response is lost, so its handle may name another object by now. It is not
+// flushed a second time, and the error is no answer about the device.
+func TestFlushTestKey_LostResponseIsNotSentAgain(t *testing.T) {
+	device := &flushDevice{profileDevice: fullProfileDevice(), losses: 1}
+	tpm := bareTPM(serialise(device))
+	_, err := tpm.SignatureProfile()
+	require.ErrorIs(t, err, errPSSTestKey)
+	require.ErrorIs(t, err, errResponseLost)
+	otherCommand := func(cc tpm2.TPMCC) bool { return cc != tpm2.TPMCCFlushContext }
+	assert.Len(t, slices.DeleteFunc(slices.Clone(device.sent), otherCommand), 1, "the key was flushed again")
+
+	profile, err := tpm.SignatureProfile()
+	require.NoError(t, err)
+	assert.True(t, profile.RSAPSS)
 }
 
-func (d *busyFlushDevice) Send(cmd []byte) ([]byte, error) {
-	if d.refusals > 0 && tpm2.TPMCC(binary.BigEndian.Uint32(cmd[6:10])) == tpm2.TPMCCFlushContext {
+var errResponseLost = errors.New("response lost")
+
+// flushDevice declines its first TPM2_FlushContext commands with a retry
+// warning, without running them, and loses the response of the next ones,
+// which it ran.
+type flushDevice struct {
+	*profileDevice
+	refusals int
+	losses   int
+}
+
+func (d *flushDevice) Send(cmd []byte) ([]byte, error) {
+	flush := tpm2.TPMCC(binary.BigEndian.Uint32(cmd[6:10])) == tpm2.TPMCCFlushContext
+	if flush && d.refusals > 0 {
 		d.refusals--
-		return nil, errors.New("device or resource busy")
+		return profileResponse(tpm2.TPMRCRetry, nil), nil
 	}
-	return d.profileDevice.Send(cmd)
+	rsp, err := d.profileDevice.Send(cmd)
+	if flush && d.losses > 0 {
+		d.losses--
+		return nil, errResponseLost
+	}
+	return rsp, err
 }
