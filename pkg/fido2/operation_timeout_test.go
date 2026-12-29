@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/binary"
 	"io"
+	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -132,6 +133,15 @@ type scriptedHID struct {
 	stallAt int32         // the write that blocks, counted from 1; 0 is none
 	release chan struct{} // closed to let that write finish
 
+	// fileClose makes Close behave as os.File does on a hidraw node: later
+	// writes fail at once, a write already in the kernel runs to its end, and
+	// the first Close waits for it.
+	fileClose bool
+	fileMu    sync.Mutex
+	inKernel  int           // writes that have not returned, under fileMu
+	drained   chan struct{} // non-nil once Close waits; closed by the last write
+	freed     atomic.Bool   // the first Close has returned
+
 	writes     atomic.Int32
 	readers    atomic.Int32
 	maxReaders atomic.Int32
@@ -145,7 +155,16 @@ func newScriptedHID(script func(k *scriptedHID, packet []byte)) *scriptedHID {
 }
 
 func (k *scriptedHID) Write(p []byte) (int, error) {
-	if k.writes.Add(1) == k.stallAt {
+	if k.fileClose {
+		if !k.enterKernel() {
+			return 0, os.ErrClosed
+		}
+		defer k.leaveKernel()
+	}
+	switch stalls := k.writes.Add(1) == k.stallAt; {
+	case stalls && k.fileClose:
+		<-k.release
+	case stalls:
 		select {
 		case <-k.release:
 		case <-k.closed:
@@ -164,6 +183,46 @@ func (k *scriptedHID) Write(p []byte) (int, error) {
 		k.script(k, p)
 	}
 	return len(p), nil
+}
+
+// enterKernel starts a write unless Close has begun.
+func (k *scriptedHID) enterKernel() bool {
+	k.fileMu.Lock()
+	defer k.fileMu.Unlock()
+	if k.drained != nil {
+		return false
+	}
+	k.inKernel++
+	return true
+}
+
+func (k *scriptedHID) leaveKernel() {
+	k.fileMu.Lock()
+	defer k.fileMu.Unlock()
+	if k.inKernel--; k.inKernel == 0 && k.drained != nil {
+		close(k.drained)
+	}
+}
+
+func (k *scriptedHID) Close() error {
+	if !k.fileClose {
+		return k.silentHID.Close()
+	}
+	k.fileMu.Lock()
+	if k.drained != nil {
+		k.fileMu.Unlock()
+		return os.ErrClosed
+	}
+	k.drained = make(chan struct{})
+	if k.inKernel == 0 {
+		close(k.drained)
+	}
+	k.fileMu.Unlock()
+
+	err := k.silentHID.Close()
+	<-k.drained
+	k.freed.Store(true)
+	return err
 }
 
 func (k *scriptedHID) Read(p []byte) (int, error) {
@@ -209,6 +268,12 @@ func (k *scriptedHID) open(t *testing.T) *fido2.CTAPHIDDevice {
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, device.Close()) })
 	return device
+}
+
+// finishWrite lets the stalled write end and waits until its writer has.
+func (k *scriptedHID) finishWrite() {
+	close(k.release)
+	synctest.Wait()
 }
 
 // requireRefused asserts that the next command fails at once with the timeout
@@ -377,6 +442,7 @@ func TestSendCBOR_CancelWriteStalls(t *testing.T) {
 		key := newScriptedHID(cancelAnswering)
 		key.stallAt = 3 // channel setup, the command, the cancel
 		device := key.open(t)
+		defer key.finishWrite() // Close leaves the device to the writer until then
 
 		start := time.Now()
 		_, err := device.SendCBOR(fido2.CmdMakeCredential, nil)
