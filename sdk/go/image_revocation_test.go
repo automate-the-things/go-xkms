@@ -280,6 +280,27 @@ func TestImageVerifier_LaggingRevocationStore(t *testing.T) {
 	assert.Nil(t, result)
 }
 
+// TestImageRevocationSource_StoredRevocationWithoutTime: a persisted
+// revocation without its time is an error for a client. The CA still holds
+// the certificate as revoked.
+func TestImageRevocationSource_StoredRevocationWithoutTime(t *testing.T) {
+	f := newRevocationFixture(t)
+	serial := f.certificate.SerialNumber.Text(10)
+	require.NoError(t, f.store.Put(t.Context(), "revocations/"+serial+".json",
+		[]byte(`{"serial":"`+serial+`","reason":1}`)))
+
+	status, err := f.client.IsRevoked(t.Context(), &IsRevokedRequest{SerialNumber: f.certificate.SerialNumber.Text(16)})
+	require.Error(t, err)
+	assert.Nil(t, status)
+	result, err := f.verifier.VerifyImage(t.Context(), revocationImage)
+	require.ErrorIs(t, err, ErrImageNoValidAttestation)
+	assert.Nil(t, result)
+
+	_, revoked, err := f.ca.RevokedAt(t.Context(), f.certificate)
+	require.NoError(t, err)
+	assert.True(t, revoked)
+}
+
 // answeringClient answers every IsRevoked with the same response and error,
 // and records the serial number it was asked about.
 type answeringClient struct {

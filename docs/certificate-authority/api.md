@@ -55,7 +55,8 @@ them with the `sdk/go` constants `CARevocationReason…` (for example
 `google.protobuf.Timestamp`, MCP as its protobuf JSON form). It is absent when
 the certificate is not revoked. The answer reads the CA's revocation store, so
 it is never as old as a published CRL, and a store that cannot be read is an
-error, never "not revoked". A cluster node confirms with the leader that a
+error, never "not revoked". A stored revocation without its time is an error
+too. A cluster node confirms with the leader that a
 certificate is not revoked, because its own replica may lag behind a
 revocation: when the leader does not confirm it within 10 seconds, the answer
 is an error. The REST and QUIC clients refuse a reply without the field
