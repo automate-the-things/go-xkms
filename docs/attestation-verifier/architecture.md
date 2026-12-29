@@ -389,17 +389,22 @@ written here for the move (`e0953c105`).
   is tied to this boot. Only when that check judged the list is register 10
   left out of the fixed baseline comparison; whenever a list is supplied,
   judged or not, register 10 is left out of the firmware event log's
-  replay, which never records the kernel's runtime extensions; a baseline left with no register to compare is `absent`, never a
-  pass. A signed folder that excuses unlisted files must be clean and is
-  never `/`. A signed text key with no leading `/` names a measured buffer
-  (such as `kexec-cmdline`) by its recorded name, which has `_` for each
-  space: it is compared with measured buffers only, a path with file entries
-  only, and no folder excuses a buffer. Reference values that name buffers and
-  no file or folder keep register 10 in the fixed comparison; their buffers
-  are still compared, and one that differs is forged. The quote does not cover
-  an entry's template name, so whether it measures a file or a buffer is read
-  from its data; an entry whose data fits both is `unknown` and never affirms. The gRPC client refuses a request that carries the list,
-  because that transport does not carry it; REST and QUIC do. Every result has its own
+  replay, which never records the kernel's runtime extensions, unless the
+  quote holds register 10 at its reset value; a baseline left with no
+  register to compare is `absent`, never a pass. A signed folder that
+  excuses unlisted files must be clean and is never `/`. A signed text key
+  with no leading `/` names a measured buffer (such as `kexec-cmdline`) by
+  its recorded name, which has `_` for each space: it is compared with
+  measured buffers only, a path with file entries only, and no folder excuses
+  a buffer. Reference values that name buffers and no file or folder keep
+  register 10 in the fixed comparison; their buffers are still compared, and
+  one that differs is forged. The quote does not cover an entry's template
+  name, so whether it measures a file or a buffer is read from its data; an
+  entry whose data fits both is `unknown` and never affirms. Every transport
+  carries the list except USB, which has no appraisal, and each but the
+  embedded one limits the size of the request: see [`api.md`](api.md)
+  §"The IMA list". A client
+  refuses a verdict that did not judge the list it sent. Every result has its own
   identifier, a format version and the platform class the Verifier judged.
   It names the launch entries of the launch log, and those a policy exception
   (an allow-unsigned grant) admitted, only when the log replays to every

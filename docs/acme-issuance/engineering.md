@@ -1360,13 +1360,13 @@ verified SCTs in the final certificate (see [At finalize](#ct-at-finalize)).
 (`types.go:286`) is true only when at least one log is enabled;
 `validatePolicyConfig` (`pkg/acme/ct/policy.go:47`) returns
 `ErrNoLogsConfigured` otherwise (`policy.go:83`), and `filterEligibleLogs`
-never submits to a disabled log (`policy.go:161`). A negative
+never submits to a disabled log (`policy.go:163`). A negative
 `SubmissionTimeout`, `StaggerDelay` or `MaxParallelSubmissions` is refused
 with `ErrInvalidPolicyConfig`.
 
 **Log configuration is validated before use.** `LogGroup.validate`
 (`types.go:197`) runs for every configured log and for `AddLog`
-(`policy.go:320`). It refuses:
+(`policy.go:333`). It refuses:
 
 | Problem | Error |
 |---|---|
@@ -1382,12 +1382,13 @@ matches `ErrInvalidLogConfig` under `errors.Is` and names the log. A log ID
 left zero is derived from the key with `KeyToLogID` (`types.go:341`).
 
 **Every SCT is verified.** `HTTPLogSubmitter.SubmitPrecert`
-(`pkg/acme/ct/submitter.go:77`) refuses a log that `LogGroup.validate`
-refuses (`submitter.go:80`), and a precertificate and chain of more
+(`pkg/acme/ct/submitter.go:78`) refuses a log that `LogGroup.validate`
+refuses (`submitter.go:85`), and a precertificate and chain of more
 certificates than the log's `MaxChainLength` (`checkChainLength`,
-`types.go:225`), before sending anything. It posts to
+`types.go:225`), before sending anything. A context that has already ended is
+reported before either. It posts to
 `add-pre-chain` (§4.2) and returns an SCT only after `VerifySCT` accepts it
-(`submitter.go:154`).
+(`submitter.go:159`).
 `VerifySCT` (`pkg/acme/ct/verify.go:74`) rebuilds the §3.2 `digitally-signed`
 struct for a `precert_entry`, encoded per RFC 5246 §4
 ([rfc-5246.txt](../references/rfc-5246.txt)), in `sctSignedData`
@@ -1419,10 +1420,10 @@ algorithm matching the log's key (RFC 5246 §4.7). The refusals:
 
 Transport and decoding failures stay `*caerrors.TrustedCAError`
 (connection, serialization, malformed). `transportError`
-(`submitter.go:163`) reports a submission that ran out of time as
+(`submitter.go:168`) reports a submission that ran out of time as
 `ErrCTSubmissionTimeout`, joined with `context.DeadlineExceeded`, and keeps
 any other cause, so a cancelled request matches `context.Canceled`. The
-status is checked before the size (`submitter.go:128`): an answer other than
+status is checked before the size (`submitter.go:133`): an answer other than
 200 is reported by its status, whatever its size, with at most 512 bytes of
 its text. A 200 response of more than 256 KiB is refused with
 `ErrCTSubmissionFailed`, naming the limit.
@@ -1449,7 +1450,7 @@ the precertificate before it signs the final certificate:
 1. **Submit.** `submitPrecertificate` (`issuance.go:169`) sends the
    precertificate and its issuing chain to every enabled log whose temporal
    window holds the precertificate's `notAfter`, through `CTPolicy.Submit`
-   (`pkg/acme/ct/policy.go:125`), the RFC 6962 §4.2 `add-pre-chain` call.
+   (`pkg/acme/ct/policy.go:127`), the RFC 6962 §4.2 `add-pre-chain` call.
    The chain is built by `issuingChain` (`issuance.go:211`): the order's
    tenant issuer first when the order is signed by one, then the CA bundle
    (`Config.Chain`, `issuance.go:59`; `pkg/ca` `CABundle`), with duplicates
@@ -1457,20 +1458,22 @@ the precertificate before it signs the final certificate:
    chains to the one before it (§4.1, §4.2). `Submit` reads the policy once,
    so a log added or removed meanwhile counts from the next submission.
    When the eligible logs have fewer than `MinOperators` operators
-   (`policy.go:140`), no log is sent anything and each one is a failure with
+   (`policy.go:142`), no log is sent anything and each one is a failure with
    the `*PolicyViolationError`, and with the context's error if the caller's
    context has ended.
-2. **Wait for every log.** `submitToLogs` (`policy.go:179`) submits in
+2. **Wait for every log.** `submitToLogs` (`policy.go:181`) submits in
    parallel (at most `MaxParallelSubmissions`), each submission bounded by
    `SubmissionTimeout`, and waits for every log to answer or time out, so each
    failure is reported. Each SCT is verified against its log's key (§3.2,
-   above) before it counts. Every log gives one SCT or one failure: when the
+   above) before it counts, and an SCT that is
+   not verified within `SubmissionTimeout` does not count: its log fails with
+   `ErrCTSubmissionTimeout`. Every log gives one SCT or one failure: when the
    caller's context ends first, each log whose SCT was not yet accepted fails
    with the context's error, also when its SCT arrives afterwards. A log whose
    `MaxChainLength` the precertificate and its chain exceed is not sent them
-   and fails with `ErrCTSubmissionFailed`, naming the limit (`policy.go:209`);
+   and fails with `ErrCTSubmissionFailed`, naming the limit (`policy.go:212`);
    an ended context is reported first.
-3. **Apply the policy.** `collectSCTs` (`policy.go:254`) requires at least
+3. **Apply the policy.** `collectSCTs` (`policy.go:262`) requires at least
    `MinSCTs` verified SCTs from at least `MinOperators` distinct operators,
    and one from an RFC 6962 (not tiled) log when `RequireRFC6962Log` is set.
    When the eligible logs have fewer than `MinOperators` operators, `Submit`
@@ -2813,7 +2816,7 @@ At finalize, `bindDeviceAttestationKey` (`pkg/acme/server/handlers/device_attest
 
 ### Wire contract
 
-The wire contract is the pinned vector in `pkg/acme/challenges/device-attest-01/possession_test.go` (`vectorClaims` `:55`, `TestPossessionVector` `:141`); `TestPossessionTemplateAcceptsBothClaimsSetVersions`, `TestPossessionTemplateRefusesABadClaimsSetV2` and `TestVerifyPossessionCSRMatchesTheClaimsSetVersion` (`pkg/acme/challenges/device-attest-01/possession_v2_test.go:59`, `:153`, `:182`) pin the two versions. go-xkms serves no evidence endpoint; one comes only when an application needs more than the 32 bytes. csr-attestation-29's evidence attribute (§4.3) is not used. trusted-firmware's consumer row is written against `AssemblePossessionCSR`, the possession set and the 273 shape.
+The wire contract is the pinned vector in `pkg/acme/challenges/device-attest-01/possession_test.go` (`vectorClaims` `:55`, `TestPossessionVector` `:141`); `TestPossessionTemplateAcceptsBothClaimsSetVersions`, `TestPossessionTemplateRefusesABadClaimsSetV2` and `TestVerifyPossessionCSRMatchesTheClaimsSetVersion` (`pkg/acme/challenges/device-attest-01/possession_v2_test.go:59`, `:153`, `:182`) pin the two versions. go-xkms serves no evidence endpoint; one comes only when an application needs more than the 32 bytes. csr-attestation-35's attestation attribute (§4.3) is not used. trusted-firmware's consumer row is written against `AssemblePossessionCSR`, the possession set and the 273 shape.
 
 ### ACME client front ends
 
