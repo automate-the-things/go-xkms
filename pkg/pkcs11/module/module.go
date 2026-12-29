@@ -230,17 +230,31 @@ type Module struct {
 	lastInitWarning atomic.Value
 }
 
-// failInit logs why Initialize refuses and returns rv, the code it answers.
-// C_Initialize answers with a bare CK_RV, so without the log the operator
-// cannot tell a sealed server from a wrong certificate. Initialize holds the
-// lock here, so the logged cause is always the one of this call.
+// refusedInit keeps why one call of Initialize refuses. It is that call's own,
+// so the logged cause is always the one of this call.
+type refusedInit struct {
+	operation string
+	err       error
+}
+
+// log writes the refusal, if there is one. The handler belongs to the host and
+// may call the module again, so log runs without the lock.
+func (r *refusedInit) log() {
+	if r.err != nil {
+		slog.Error("pkcs11: cannot initialize the module", "operation", r.operation, "error", r.err)
+	}
+}
+
+// failInit keeps in refusal why Initialize refuses and returns rv, the code it
+// answers. C_Initialize answers with a bare CK_RV, so without the log the
+// operator cannot tell a sealed server from a wrong certificate.
 // The transports repeat the address they dialed, so the credentials of the
 // target are removed from err here.
-func (m *Module) failInit(rv CK_RV, operation string, err error) CK_RV {
+func (m *Module) failInit(refusal *refusedInit, rv CK_RV, operation string, err error) CK_RV {
 	if m.config != nil {
 		err = hideTarget(m.config.Target, err)
 	}
-	slog.Error("pkcs11: cannot initialize the module", "operation", operation, "error", err)
+	refusal.operation, refusal.err = operation, err
 	return rv
 }
 
@@ -490,6 +504,15 @@ func ResetGlobalModule() {
 // Must be called before any other PKCS#11 operations.
 // Implements C_Initialize behavior per PKCS#11 specification.
 func (m *Module) Initialize(config *Config) CK_RV {
+	var refusal refusedInit
+	rv := m.initialize(config, &refusal)
+	refusal.log()
+	return rv
+}
+
+// initialize is Initialize without the log. It holds the lock and keeps the
+// cause in refusal when it refuses.
+func (m *Module) initialize(config *Config, refusal *refusedInit) CK_RV {
 	// Check if already initialized
 	if m.initialized.Load() {
 		return CKR_CRYPTOKI_ALREADY_INITIALIZED
@@ -526,7 +549,7 @@ func (m *Module) Initialize(config *Config) CK_RV {
 		m.config = nil
 		loaded, err := Load()
 		if err != nil {
-			return m.failInit(CKR_GENERAL_ERROR, "load the module configuration", err)
+			return m.failInit(refusal, CKR_GENERAL_ERROR, "load the module configuration", err)
 		}
 		m.config, m.ownConfig = loaded, true
 	}
@@ -536,13 +559,13 @@ func (m *Module) Initialize(config *Config) CK_RV {
 	// filled in first rather than failing validation on fields it never set.
 	m.config.SetDefaults()
 	if err := m.config.Validate(); err != nil {
-		return m.failInit(CKR_GENERAL_ERROR, "validate the module configuration", err)
+		return m.failInit(refusal, CKR_GENERAL_ERROR, "validate the module configuration", err)
 	}
 
 	// Initialize transport client if not already set
 	if ownClient {
 		if err := m.initializeClient(); err != nil {
-			return m.failInit(CKR_DEVICE_ERROR, "create the client for "+safeTarget(m.config.Target), err)
+			return m.failInit(refusal, CKR_DEVICE_ERROR, "create the client for "+safeTarget(m.config.Target), err)
 		}
 	}
 
@@ -553,7 +576,7 @@ func (m *Module) Initialize(config *Config) CK_RV {
 	if err := m.client.Connect(ctx); err != nil {
 		// A sealed xkmsd serves only its sealed window, so to this client it
 		// looks the same as one that is down: name both.
-		return m.failInit(CKR_DEVICE_ERROR,
+		return m.failInit(refusal, CKR_DEVICE_ERROR,
 			"connect to xkmsd at "+safeTarget(m.config.Target)+" (is it running, and is its barrier unsealed?)", err)
 	}
 
@@ -566,7 +589,7 @@ func (m *Module) Initialize(config *Config) CK_RV {
 	// Initialize storage if not already set
 	if ownStorage {
 		if err := m.initializeStorage(); err != nil {
-			return m.failInit(CKR_DEVICE_ERROR, "open the token storage", err)
+			return m.failInit(refusal, CKR_DEVICE_ERROR, "open the token storage", err)
 		}
 	}
 
@@ -597,7 +620,7 @@ func (m *Module) Initialize(config *Config) CK_RV {
 
 	// A token record that cannot be read refuses C_Initialize: a token without
 	// its PIN verifiers looks like one whose PINs were never set.
-	if rv, refused := m.loadPersistedState(); refused {
+	if rv, refused := m.loadPersistedState(refusal); refused {
 		return rv
 	}
 
@@ -807,8 +830,8 @@ func (m *Module) initializeStorage() error {
 
 // loadPersistedState loads token and object state from storage. refused reports
 // that a token record cannot be read, which Initialize answers with rv; the
-// cause is logged. Any other failure is kept in LastStorageError only.
-func (m *Module) loadPersistedState() (rv CK_RV, refused bool) {
+// cause is kept in refusal. Any other failure is kept in LastStorageError only.
+func (m *Module) loadPersistedState(refusal *refusedInit) (rv CK_RV, refused bool) {
 	if m.storage == nil {
 		return CKR_OK, false
 	}
@@ -824,7 +847,7 @@ func (m *Module) loadPersistedState() (rv CK_RV, refused bool) {
 			// exactly what an attacker who could corrupt the file would want.
 			// Fail closed with CKR_DEVICE_ERROR (§5.1.6) instead.
 			m.logStorageError("load persisted token state", err)
-			return m.failInit(CKR_DEVICE_ERROR, "load persisted token state", err), true
+			return m.failInit(refusal, CKR_DEVICE_ERROR, "load persisted token state", err), true
 		}
 		if state == nil {
 			continue // No persisted state for this slot
