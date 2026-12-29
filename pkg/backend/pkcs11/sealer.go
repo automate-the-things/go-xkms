@@ -148,7 +148,8 @@ func (b *Backend) Seal(ctx context.Context, data []byte, opts *types.SealOptions
 //     ErrInvalidTagLength), checked before the token is touched;
 //   - C_Decrypt refuses the ciphertext with a return value that names it
 //     (ErrCiphertextRejected): CKR_ENCRYPTED_DATA_INVALID,
-//     CKR_ENCRYPTED_DATA_LEN_RANGE or CKR_AEAD_DECRYPT_FAILED -- a ciphertext
+//     CKR_ENCRYPTED_DATA_LEN_RANGE, CKR_AEAD_DECRYPT_FAILED or, as OP-TEE's
+//     token answers, CKR_SIGNATURE_INVALID -- a ciphertext
 //     that was tampered with, truncated or extended, produced under another
 //     key, or sealed under different AAD.
 //
