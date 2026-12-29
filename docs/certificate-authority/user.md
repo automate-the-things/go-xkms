@@ -47,7 +47,8 @@ xkmsctl ca issue --cn gateway.example.com --profile server \
 
 `--profile` picks the extension set — `server`, `client`, `tls-peer` (one
 certificate for a peer that both serves and dials mutual TLS: serverAuth and
-clientAuth, never a CA), and whatever else this CA is configured with. Getting it wrong produces a certificate that validates
+clientAuth, never a CA), `document-signing` (a key that signs documents: the
+`--cn` name only, no `--sans`), and whatever else this CA is configured with. Getting it wrong produces a certificate that validates
 but is rejected for the wrong extended key usage, which is a confusing failure;
 check the profile first.
 
