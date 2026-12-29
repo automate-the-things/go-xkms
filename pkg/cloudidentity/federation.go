@@ -353,7 +353,7 @@ func certificateRefused(err error) bool {
 	if alert.Kind() != reflect.Uint8 {
 		return false
 	}
-	// The alerts of RFC 8446, section 6.2, that speak about the certificate
+	// The alerts of RFC 9846, section 6.2, that speak about the certificate
 	// of the peer that gets them. Not among them are handshake_failure (40)
 	// and decrypt_error (51), which have other causes too.
 	switch alert.Uint() {
