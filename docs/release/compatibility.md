@@ -11,14 +11,17 @@ Platform version: `0.70.0-alpha` (`VERSION`).
 
 ## Compatibility rule
 
-- **Until the version 1 release-candidate freeze**, any surface may change,
-  with no compatibility or migration code.
+- **Until the production release of version 1** (the freeze), any surface may
+  change, in a release candidate too, with no compatibility or migration code.
 - **From the freeze**, within a major version: no removal and no
   incompatible change, additive change only. A deprecated
   name keeps working until the next major version and through at least two
   minor releases after the one that deprecates it, and the release notes name
   its replacement. An upgrade from the previous
   release is tested in CI, per the stack's stability contract.
+- **A security fix** breaks a surface within a major version only when no
+  compatible fix exists. The project owner approves each case, and the release
+  notes name the break, the reason and what to use instead.
 
 ## Surfaces
 

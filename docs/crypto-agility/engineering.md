@@ -151,7 +151,7 @@ An ML-DSA public key in COSE and JOSE is of the key type `AKP` (COSE `kty` 7, JO
 3. A report (**new**) lists, per tenant, the keys, certificates, wrapped keys and signed documents that still depend on a retired name, so retirement has an end.
 4. After the grace period a document or ciphertext under the retired name is refused with `ErrAlgorithmRetired` (**new**). An image signature is judged at the time of the check, not at the time it was made.
 
-**A signature form that follows a draft** (a hybrid's component names, prehash and wire form) carries the pinned revision in its identifier. From the version 1 freeze a new revision is a new name beside the earlier one; a verifier reads both, and the earlier name is retired by the steps above, no sooner than the next major version and two minor releases.
+**A signature form that follows a draft** (a hybrid's component names, prehash and wire form) carries the pinned revision in its identifier. From the production release of version 1 a new revision is a new name beside the earlier one; a verifier reads both, and the earlier name is retired by the steps above, no sooner than the next major version and two minor releases.
 
 ## 7. Conformance
 
