@@ -162,6 +162,16 @@ let one member miss writes and rejoin, and start a second member after the
 first. `make integration-test-cluster-databases` runs it with `-race` in the
 devcontainer.
 
+A member's start takes no passphrase, so three stand-in go-qrdb nodes with the
+members' own cluster identities form the cluster and set up each barrier
+first. The test then waits until that cluster creates a database on Raft and a
+verifiable log, because a new cluster refuses both until every member has
+recorded that it supports them. Each member then starts through xkmsd's own start in place of its
+stand-in and is unsealed through its sealed window. Most of the suite's time is
+these starts, which wait for elections and for writes to reach the disk, so a
+slow disk makes it slower. The waits have failure bounds, three minutes for a
+start and one minute for a record, and no test asserts a time.
+
 ## Testing Guides
 
 - [Docker Testing](#docker-integration-testing-guide) - Using Docker for isolated integration tests
