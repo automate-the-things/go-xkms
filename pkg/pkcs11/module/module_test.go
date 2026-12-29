@@ -625,6 +625,59 @@ func TestInitialize_RefusalReleasesWhatItMade(t *testing.T) {
 	})
 }
 
+// retryingHandler is a host's log handler that initializes the module again at
+// the first refusal it is told of.
+type retryingHandler struct {
+	refusalLog
+	retry   func() CK_RV
+	retried atomic.Bool
+	answer  CK_RV
+}
+
+func (h *retryingHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h *retryingHandler) WithGroup(string) slog.Handler      { return h }
+
+func (h *retryingHandler) Handle(ctx context.Context, record slog.Record) error {
+	err := h.refusalLog.Handle(ctx, record)
+	if h.retried.CompareAndSwap(false, true) {
+		h.answer = h.retry()
+	}
+	return err
+}
+
+// TestInitialize_LogsOutsideTheLock: the log handler is the host's and may call
+// the module, so a refusal is written only once the lock is released.
+func TestInitialize_LogsOutsideTheLock(t *testing.T) {
+	captureRefusals(t) // puts the default logger back at the end
+	m, err := New()
+	require.NoError(t, err)
+	refusedConfig := func() *Config {
+		cfg := DefaultConfig()
+		cfg.Target = "127.0.0.1:1"
+		cfg.AllowInsecureTransport = true
+		cfg.Timeout = 5 * time.Second
+		return cfg
+	}
+	invalid := refusedConfig()
+	invalid.Timeout = -1
+
+	handler := &retryingHandler{retry: func() CK_RV { return m.Initialize(refusedConfig()) }}
+	slog.SetDefault(slog.New(handler))
+	answered := make(chan CK_RV, 1)
+	go func() { answered <- m.Initialize(invalid) }()
+
+	select {
+	case rv := <-answered:
+		assert.Equal(t, CKR_GENERAL_ERROR, rv, "the retry leaves the answer of the first call alone")
+	case <-time.After(30 * time.Second):
+		t.Fatal("the log handler waits for the lock of the call that logs")
+	}
+	assert.Equal(t, CKR_DEVICE_ERROR, handler.answer)
+	require.Len(t, handler.refusals, 2, "each call logs its own cause")
+	assert.ErrorContains(t, handler.refusals[0], "validate the module configuration")
+	assert.ErrorContains(t, handler.refusals[1], "connect to")
+}
+
 // closeCountingClient is a client that connects. It counts the calls of Close.
 type closeCountingClient struct {
 	*mockClient
