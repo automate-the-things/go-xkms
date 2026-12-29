@@ -31,6 +31,7 @@ func CommandFamilies() []CommandCategory {
 		CategoryPlatform, CategoryServer, CategoryAlgorithms,
 		CategoryCluster, CategoryRebalance, CategoryBootstrap, CategoryACME,
 		CategorySSH, CategoryPKCS11, CategoryAttestation, CategoryCryptoPolicy,
+		CategorySecret,
 	}
 }
 
