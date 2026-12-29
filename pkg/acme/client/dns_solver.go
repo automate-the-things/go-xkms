@@ -478,8 +478,8 @@ func (s *DNSSolver) waitForPropagation(ctx context.Context, fqdn, expectedValue 
 
 // waitForCheck runs check at every interval until it reports true. When ctx
 // ends first, or has ended by the time check reports true, the error matches
-// ctx.Err(); when the timeout runs out first, it
-// is a timeout. Either names the last error check returned, if there was one.
+// ctx.Err(); when the timeout runs out first, it is a timeout. Either names the
+// last error check returned, if there was one.
 func waitForCheck(ctx context.Context, timeout, interval time.Duration, check func() (bool, error)) error {
 	var lastErr error
 	err := providers.WaitForCtx(ctx, timeout, interval, func() (bool, error) {
