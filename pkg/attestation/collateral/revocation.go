@@ -6,16 +6,20 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/internal/snpchain"
 )
 
 // Vendor names whose revocation lists a chain needs.
 type Vendor int
 
 const (
-	// VendorAMD: AMD's ARK publishes a list that covers the ASK and ASVK,
-	// and it is required. A VCEK or VLEK has no list of its own; a list an
-	// ASK or ASVK issued is read when the cache holds one, and refused when
-	// its issuer lacks the CRL Sign key usage, as those AMD publishes do.
+	// VendorAMD: every certificate below AMD's ARK needs its issuer's list,
+	// except a VCEK issued by its product's ASK and a VLEK issued by its
+	// product's ASVK, directly below the ARK: AMD publishes only the ARK's
+	// list, which covers the ASK and ASVK. A list an ASK or ASVK issued is
+	// read when the cache holds one, and refused when its issuer lacks the
+	// CRL Sign key usage, as those AMD publishes do.
 	VendorAMD Vendor = iota + 1
 	// VendorIntel: every certificate below Intel's root needs its issuer's
 	// list (the root CA list, the PCK Platform or Processor CA list).
@@ -33,8 +37,8 @@ func (vd Vendor) String() string {
 }
 
 // CheckRevocation checks chain, a verified chain leaf first and its root
-// last, against the tenant's lists at now. A list that the vendor
-// publishes and the cache lacks, that expired or is not yet valid, whose
+// last, against the tenant's lists at now. A list that vendor's rule
+// requires and the cache lacks, that expired or is not yet valid, whose
 // issuer lacks the CRL Sign key usage, whose signature does not verify under
 // that issuer, or that is not a complete list (checkComplete) wraps
 // ErrCollateralUnavailable; a revoked certificate wraps ErrRevoked.
@@ -54,7 +58,7 @@ func checkChain(e *entries, vendor Vendor, chain []*x509.Certificate, now time.T
 	rootIdx := len(chain) - 1
 	for i := 0; i < rootIdx; i++ {
 		cert, issuer := chain[i], chain[i+1]
-		required := vendor == VendorIntel || i+1 == rootIdx
+		required := vendor == VendorIntel || snpchain.NeedsIssuerList(chain, i)
 		crl := e.crlFor(issuer)
 		if crl == nil {
 			if required {
