@@ -1,0 +1,1 @@
+- **A phone key takes PSS options only for a PS algorithm.** An ES or EdDSA phone key refuses them with `backend.ErrInvalidAlgorithm` before anything is sent. An EdDSA key given PSS options with a salt length of its own panicked before (#2587).
