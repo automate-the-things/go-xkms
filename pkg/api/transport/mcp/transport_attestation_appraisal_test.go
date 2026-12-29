@@ -234,3 +234,26 @@ func TestAttestationAppraisal_NotConnected(t *testing.T) {
 		t.Run(tool, func(t *testing.T) { assert.ErrorIs(t, call(), ErrNotConnected) })
 	}
 }
+
+// TestAttestationAppraisal_ListOverTheLimitNotConnected: without a connection
+// a list over the request limit is refused as not connected, not as too
+// large, because callers connect again on that error.
+func TestAttestationAppraisal_ListOverTheLimitNotConnected(t *testing.T) {
+	never, err := New()
+	require.NoError(t, err)
+
+	addr, cleanup := startMockServer(t, func(jsonrpcRequest) jsonrpcResponse {
+		return jsonrpcResponse{Result: []byte(`{"status":"ok"}`)}
+	})
+	defer cleanup()
+	closed := connectToMockServer(t, addr)
+	require.NoError(t, closed.Close())
+
+	for name, tr := range map[string]*Transport{"never connected": never, "closed": closed} {
+		t.Run(name, func(t *testing.T) {
+			_, err := tr.AppraiseAttestationQuote(t.Context(), &transport.AppraiseAttestationQuoteRequest{IMALog: make([]byte, maxAppraiseRequestBytes)})
+			assert.ErrorIs(t, err, ErrNotConnected)
+			assert.NotErrorIs(t, err, errAppraiseRequestTooLarge)
+		})
+	}
+}
