@@ -64,7 +64,7 @@ func passwordCaller(ctx context.Context) (tenantID, subject string, ok bool) {
 // resolvePasswordStore returns the password store the caller sees: with a
 // TenantPasswordStoreManager configured and an identity present, the
 // caller's tenant store (shared entries, plus the caller's personal entries
-// while its personal session is open); otherwise the system passwordStore.
+// while its session is open and allowed); otherwise the system passwordStore.
 func (s *XKMSService) resolvePasswordStore(ctx context.Context) (staticpw.Store, error) {
 	passwordStoreManager := s.passwordStoreManager.load()
 	passwordStore := s.passwordStore.load()

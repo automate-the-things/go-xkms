@@ -644,6 +644,124 @@ func setupServiceWithPasswordManager(t *testing.T) (*XKMSService, *testutil.Tena
 	return svc, stores
 }
 
+// TestPasswordVault_EveryCallAsksTheFactorRule proves each service call on a
+// personal entry or on the vault answers the tenant's rule as it is then.
+func TestPasswordVault_EveryCallAsksTheFactorRule(t *testing.T) {
+	svc, _, _ := setupServiceWithProviders(t)
+	systemStore, err := staticpw.NewStore(testutil.NewMemoryDAOFactory())
+	require.NoError(t, err)
+	svc.SetPasswordStore(systemStore)
+
+	errRule := errors.New("policy store is down")
+	rule, ruleErr := staticpw.FactorRuleAny, error(nil)
+	manager, err := staticpw.NewTenantPasswordStoreManager(testutil.NewTenantStores(), systemStore,
+		staticpw.WithVaultFactorRule(func(_ context.Context, tenantID string) (staticpw.FactorRule, error) {
+			if tenantID != "tenant-1" {
+				return staticpw.FactorRuleAny, nil
+			}
+			return rule, ruleErr
+		}))
+	require.NoError(t, err)
+	svc.SetPasswordStoreManager(manager)
+
+	ctx := contextWithTenant("tenant-1")
+	enrolled, err := svc.PasswordVaultEnroll(ctx, &transport.PasswordVaultEnrollRequest{PasswordVaultCredential: testVaultPassphrase})
+	require.NoError(t, err)
+	personal, err := svc.PasswordAdd(ctx, &transport.PasswordAddRequest{Name: "personal-entry", Password: "p", FolderPath: "work"})
+	require.NoError(t, err)
+	shared, err := svc.PasswordAdd(ctx, &transport.PasswordAddRequest{Name: "shared-entry", Password: "s", Shared: true})
+	require.NoError(t, err)
+
+	title := "changed"
+	other := transport.PasswordVaultCredential{Factor: "passphrase", Passphrase: "another test passphrase"}
+	entryCalls := map[string]func() error{
+		"add": func() error {
+			_, err := svc.PasswordAdd(ctx, &transport.PasswordAddRequest{Name: "new-entry", Password: "p"})
+			return err
+		},
+		"get": func() error {
+			_, err := svc.PasswordGet(ctx, &transport.PasswordGetRequest{ID: personal.ID})
+			return err
+		},
+		"list personal": func() error {
+			_, err := svc.PasswordList(ctx, &transport.PasswordListRequest{Scope: "personal"})
+			return err
+		},
+		"update": func() error {
+			_, err := svc.PasswordUpdate(ctx, &transport.PasswordUpdateRequest{ID: personal.ID, Title: &title})
+			return err
+		},
+		"delete": func() error {
+			return svc.PasswordDelete(ctx, &transport.PasswordDeleteRequest{ID: personal.ID})
+		},
+	}
+	vaultCalls := map[string]func() error{
+		"enroll": func() error {
+			_, err := svc.PasswordVaultEnroll(ctx, &transport.PasswordVaultEnrollRequest{PasswordVaultCredential: other})
+			return err
+		},
+		"rotate": func() error {
+			_, err := svc.PasswordVaultRotate(ctx, &transport.PasswordVaultRotateRequest{FactorID: enrolled.Factor.ID, PasswordVaultCredential: other})
+			return err
+		},
+		"remove factor": func() error {
+			return svc.PasswordVaultRemoveFactor(ctx, &transport.PasswordVaultRemoveFactorRequest{FactorID: enrolled.Factor.ID})
+		},
+		"recover": func() error {
+			_, err := svc.PasswordVaultRecover(ctx, &transport.PasswordVaultRecoverRequest{RecoveryCode: enrolled.RecoveryCode, PasswordVaultCredential: other})
+			return err
+		},
+	}
+
+	rule = staticpw.FactorRuleKeyWithPIN
+	for name, call := range entryCalls {
+		assert.ErrorIs(t, call(), staticpw.ErrVaultFactorNotAllowed, name)
+	}
+	for name, call := range vaultCalls {
+		assert.ErrorIs(t, call(), staticpw.ErrVaultFactorNotAllowed, name)
+	}
+	for name, req := range map[string]*transport.PasswordListRequest{
+		"all": {}, "scope all": {Scope: "all"}, "folder": {FolderPath: "work"},
+	} {
+		listed, err := svc.PasswordList(ctx, req)
+		require.NoError(t, err, name)
+		for _, pw := range listed.Passwords {
+			assert.Equal(t, shared.ID, pw.ID, name)
+		}
+	}
+	_, err = svc.PasswordGet(ctx, &transport.PasswordGetRequest{ID: shared.ID})
+	require.NoError(t, err)
+
+	// Status and lock work, and the passphrase opens the same narrow session.
+	status, err := svc.PasswordVaultStatus(ctx)
+	require.NoError(t, err)
+	assert.True(t, status.Unlocked)
+	_, err = svc.PasswordStoreStatus(ctx)
+	require.NoError(t, err)
+	require.NoError(t, svc.PasswordStoreLock(ctx))
+	require.NoError(t, svc.PasswordStoreUnlock(ctx, unlockRequest()))
+	assert.ErrorIs(t, entryCalls["get"](), staticpw.ErrVaultFactorNotAllowed)
+
+	ruleErr = errRule
+	for name, call := range entryCalls {
+		assert.ErrorIs(t, call(), errRule, name)
+	}
+	for name, call := range vaultCalls {
+		assert.ErrorIs(t, call(), errRule, name)
+	}
+	_, err = svc.PasswordList(ctx, &transport.PasswordListRequest{})
+	require.ErrorIs(t, err, errRule)
+	require.NoError(t, svc.PasswordStoreLock(ctx))
+	require.ErrorIs(t, svc.PasswordStoreUnlock(ctx, unlockRequest()), errRule)
+
+	// Another tenant is not touched, and this one is as before once the rule
+	// is back.
+	require.NoError(t, openPersonalVault(svc, contextWithTenant("tenant-2")))
+	rule, ruleErr = staticpw.FactorRuleAny, nil
+	require.NoError(t, svc.PasswordStoreUnlock(ctx, unlockRequest()))
+	require.NoError(t, entryCalls["get"]())
+}
+
 // contextWithTenant returns a context with an auth identity containing the given tenant ID.
 func contextWithTenant(tenantID string) context.Context {
 	identity := &auth.Identity{Subject: "test-user", TenantID: tenantID}
