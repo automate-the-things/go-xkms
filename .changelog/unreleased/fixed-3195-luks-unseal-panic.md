@@ -1,0 +1,1 @@
+- **A panic inside a TPM seal or unseal leaves the TPM usable (#3195)** — The seal lock, the resolved passwords, and the sessions and objects a seal or unseal opened are released when a panic passes through it, so a caller that recovers, as the LUKS unseal does, can unseal again on the same TPM instead of waiting forever.
