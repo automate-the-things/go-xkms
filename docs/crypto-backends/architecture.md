@@ -160,8 +160,14 @@ every new key. The strongest place comes first:
 
 - **It takes the first store that can hold the kind of key and that every node
   in need of the key can reach.** What a store can hold is what it declares in
-  `types.Capabilities`. A TPM serves one machine, so it holds a node's own seal
+  `types.Capabilities`, for each operation and key shape: the algorithm with its
+  size or curve, whether a key of that shape may be exportable, and sealing.
+  Slice 2 of the plan makes each declaration say what the store does, and the
+  conformance suite holds it to that. A TPM serves one machine, so it holds a node's own seal
   and no key the members of a cluster share.
+- **A store seals a node only when its own credential opens before the store it
+  seals does.** A module's PIN and a Vault token are in the pre-barrier store,
+  which a TPM of the machine opens, a virtual one included.
 - **A module, a Vault server and a cloud service count once they are
   configured.** A configured store that does not answer stops the start.
 - **It picks once and records the choice**, with the store's identity and what
