@@ -241,7 +241,8 @@ func gcpKMSSignatureTemplate(attrs *types.KeyAttributes) (algorithms []x509.Sign
 // permitKeyCreation refuses a key no name of which the caller's policies
 // let into new use for the key's use. A GCP KMS backend creates the key
 // from a fixed template, so only the schemes of that template are its names
-// (gcpKMSSignatureTemplate).
+// (gcpKMSSignatureTemplate). A phone creates an RSA key for the one hash it
+// names, and for SHA-256 when it names none.
 func (s *XKMSService) permitKeyCreation(ctx context.Context, b Backend, attrs *types.KeyAttributes) error {
 	if _, limited := gcpKMSSignatureTemplate(attrs); limited && backendType(b) == types.BackendTypeGCPKMS {
 		// GCP KMS creates an RSA or ECDSA key as an ASYMMETRIC_SIGN key
@@ -250,6 +251,11 @@ func (s *XKMSService) permitKeyCreation(ctx context.Context, b Backend, attrs *t
 		signing := *attrs
 		signing.KeyType = types.KeyTypeSigning
 		attrs = &signing
+	}
+	if attrs != nil && attrs.KeyAlgorithm == x509.RSA && attrs.Hash == 0 && backendType(b) == types.BackendTypePhone {
+		hashed := *attrs
+		hashed.Hash = crypto.SHA256
+		attrs = &hashed
 	}
 	use, names, ok := keyCreationNames(attrs)
 	if !ok {
@@ -281,8 +287,10 @@ func backendSignatureNames(b Backend, attrs *types.KeyAttributes) (names []crypt
 // providerSignatureNames returns the only signature names a key attrs
 // describes can sign with on a key provider of the type, when it signs with
 // fewer than the key's algorithm allows: GCP KMS signs with its creation
-// template's single scheme (gcpKMSSignatureTemplate), Azure Key Vault signs
-// an ECDSA key only under the hash its curve names (ES256, ES384, ES512).
+// template's single scheme (gcpKMSSignatureTemplate), Azure Key Vault and a
+// phone sign an ECDSA key only under the hash its curve names (ES256, ES384,
+// ES512), and a phone creates an RSA key as RS256, RS384 or RS512, so it
+// never signs PSS (phoneRSASignatureNames).
 // ok is false when the provider does not limit the key's schemes.
 func providerSignatureNames(provider types.BackendType, attrs *types.KeyAttributes) (names []cryptoagility.Name, ok bool) {
 	if attrs == nil {
@@ -297,8 +305,38 @@ func providerSignatureNames(provider types.BackendType, attrs *types.KeyAttribut
 		if attrs.KeyAlgorithm == x509.ECDSA && attrs.QuantumAttributes == nil {
 			return []cryptoagility.Name{signatureName(attrs, ecdsaCurveHash(attrs), false)}, true
 		}
+	case types.BackendTypePhone:
+		if attrs.QuantumAttributes != nil {
+			return nil, false
+		}
+		switch attrs.KeyAlgorithm {
+		case x509.ECDSA:
+			return []cryptoagility.Name{signatureName(attrs, ecdsaCurveHash(attrs), false)}, true
+		case x509.RSA:
+			return phoneRSASignatureNames(attrs), true
+		}
 	}
 	return nil, false
+}
+
+// phoneRSASignatureNames returns the PKCS#1 v1.5 signature a phone creates an
+// RSA key for: that of attrs' hash, SHA-256 for a hash it has no algorithm
+// for. A key that names no hash, as the phone lists its keys and declares
+// their sizes, can be any of the three. It follows algorithmMapping in
+// pkg/backend/phone.
+func phoneRSASignatureNames(attrs *types.KeyAttributes) []cryptoagility.Name {
+	hashes := []crypto.Hash{crypto.SHA256}
+	switch attrs.Hash {
+	case 0:
+		hashes = []crypto.Hash{crypto.SHA256, crypto.SHA384, crypto.SHA512}
+	case crypto.SHA384, crypto.SHA512:
+		hashes = []crypto.Hash{attrs.Hash}
+	}
+	names := make([]cryptoagility.Name, 0, len(hashes))
+	for _, h := range hashes {
+		names = append(names, signatureName(attrs, h, false))
+	}
+	return names
 }
 
 // declaredSignatureNames returns the signature names of a signing key attrs

@@ -1143,6 +1143,45 @@ func TestEnforce_GenerateKeyJudgesAzureECDSASchemes(t *testing.T) {
 	require.NoError(t, gen("p384-sha384"))
 }
 
+// phoneProvider is a key provider that reports itself as a phone, which
+// creates an RSA key for one hash and PKCS#1 v1.5 padding.
+type phoneProvider struct{ types.KeyProvider }
+
+func (phoneProvider) Type() types.BackendType { return types.BackendTypePhone }
+
+type phoneBackend struct{ Backend }
+
+func (b phoneBackend) KeyProvider() types.KeyProvider {
+	return phoneProvider{b.Backend.KeyProvider()}
+}
+
+// TestEnforce_GenerateKeyJudgesPhoneSchemes: an RSA key on a phone signs
+// PKCS#1 v1.5 with the hash it was created for, and an ECDSA key with its
+// curve's hash, so a policy without that scheme refuses the key.
+func TestEnforce_GenerateKeyJudgesPhoneSchemes(t *testing.T) {
+	e := newPolicyEnforcer(t)
+	phone := phoneBackend{e.svc.backends["software"]}
+	rsaKey := func(h crypto.Hash) *types.KeyAttributes {
+		return &types.KeyAttributes{KeyType: types.KeyTypeSigning, KeyAlgorithm: x509.RSA, Hash: h,
+			RSAAttributes: &types.RSAAttributes{KeySize: types.RSAKeySize3072}}
+	}
+	p384 := &types.KeyAttributes{KeyType: types.KeyTypeSigning, KeyAlgorithm: x509.ECDSA,
+		ECCAttributes: &types.ECCAttributes{Curve: elliptic.P384()}}
+	judge := func(attrs *types.KeyAttributes) error {
+		return e.svc.permitKeyCreation(context.Background(), phone, attrs)
+	}
+
+	e.operator(t, cryptoagility.UseKeyServiceSignature, []string{string(types.SigSHA256WithRSAPSS), string(types.SigECDSAWithSHA256)})
+	require.ErrorIs(t, judge(rsaKey(crypto.SHA256)), cryptoagility.ErrNoAllowedAlgorithm, "a phone signs no PSS")
+	require.ErrorIs(t, judge(p384), cryptoagility.ErrNoAllowedAlgorithm, "a P-384 key signs only with SHA-384")
+
+	e.operator(t, cryptoagility.UseKeyServiceSignature, []string{string(types.SigSHA384WithRSA), string(types.SigECDSAWithSHA384)})
+	require.NoError(t, judge(rsaKey(crypto.SHA384)))
+	require.NoError(t, judge(p384))
+	require.ErrorIs(t, judge(rsaKey(crypto.SHA512)), cryptoagility.ErrNoAllowedAlgorithm)
+	require.ErrorIs(t, judge(rsaKey(0)), cryptoagility.ErrNoAllowedAlgorithm, "a key that names no hash is created as RS256")
+}
+
 // gcpProvider is a key provider that reports itself as GCP KMS, which
 // creates an RSA or ECDSA key as a signing key whatever purpose it names.
 type gcpProvider struct{ types.KeyProvider }
