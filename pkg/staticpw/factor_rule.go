@@ -46,6 +46,10 @@ var ErrVaultFactorNotAllowed = errors.New("staticpw: the tenant's rule does not 
 // this package does not know.
 var errUnknownFactorRule = errors.New("staticpw: unknown vault factor rule")
 
+// errNilMakerRoot is returned when the makers' roots hold a certificate that
+// is nil.
+var errNilMakerRoot = errors.New("staticpw: a maker's root is nil")
+
 // WithVaultFactorRule sets the function that returns a tenant's rule. It is
 // called with the tenant's name at each call on a personal vault, so a change
 // reaches the sessions already open. An error, or a value that is no
@@ -118,6 +122,9 @@ func (m *TenantPasswordStoreManager) factorPolicy(ctx context.Context, tenantID 
 		return nil, fmt.Errorf("staticpw: read the authenticator makers' roots: %w", err)
 	}
 	for _, cert := range certs {
+		if cert == nil {
+			return nil, fmt.Errorf("staticpw: read the authenticator makers' roots: %w", errNilMakerRoot)
+		}
 		policy.roots[truststore.Fingerprint(cert)] = struct{}{}
 	}
 	return policy, nil

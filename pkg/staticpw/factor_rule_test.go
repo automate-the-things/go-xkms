@@ -365,6 +365,24 @@ func storedKeyUse(t *testing.T, mgr *TenantPasswordStoreManager, id string) *key
 	return nil
 }
 
+// TestFactorRule_NilMakerRootRefuses proves a nil certificate among the
+// makers' roots is an error that refuses the call, wherever it stands.
+func TestFactorRule_NilMakerRootRefuses(t *testing.T) {
+	mgr, book, root := ruleFixture(t)
+	book.set(ruleTenant, FactorRuleKeyWithPIN)
+	_, cred := root.pinCard(t)
+
+	for name, roots := range map[string][]*x509.Certificate{
+		"alone": {nil}, "after a root": {root.cert, nil},
+	} {
+		book.file(roots...)
+		_, err := mgr.EnrollFactor(t.Context(), ruleTenant, ruleUser, cred)
+		assert.ErrorIs(t, err, errNilMakerRoot, name)
+	}
+	book.file(root.cert)
+	enrollRule(t, mgr, ruleTenant, cred)
+}
+
 func TestFactorRule_EachTypeUnderEachValue(t *testing.T) {
 	root := newMaker(t)
 	stranger := newMaker(t)
