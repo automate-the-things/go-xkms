@@ -13,12 +13,15 @@
 package server
 
 import (
+	"crypto"
 	"crypto/x509"
 	"net"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	backendpkg "github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
@@ -86,6 +89,61 @@ func TestInitializeCA_ClusterRestartKeepsTLSServerCert(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, issued.Certificate[0], stored.Raw)
 	}
+}
+
+// TestInitializeCA_KeepsOperatorTLSServerCert requires a start to keep the
+// certificate of a key an operator made for the server with the algorithm of
+// the CA's key: a software key is found under its own algorithm alone.
+func TestInitializeCA_KeepsOperatorTLSServerCert(t *testing.T) {
+	newRSAServer := func() *Server {
+		s := newClusterTLSServer(t)
+		s.config.CA.Identity[0].Keys[0] = &types.KeyConfig{
+			KeyAlgorithm: types.AlgorithmRSA,
+			RSAConfig:    &types.RSAConfig{KeySize: 2048},
+		}
+		return s
+	}
+	first := newRSAServer()
+	first.config.TLS.Enabled = false
+	openInMemoryDatastore(t, first)
+	require.NoError(t, first.initializeCA())
+
+	dns, ips := first.serverCertSANs("test-cn", false)
+	sans := &ca.SubjectAlternativeNames{DNS: dns}
+	for _, ip := range ips {
+		sans.IPs = append(sans.IPs, ip.String())
+	}
+	made, err := first.ca.IssueCertificateWithProfile(t.Context(), &ca.CertificateRequest{
+		Subject:  ca.Subject{CommonName: "test-cn"},
+		SANS:     sans,
+		Valid:    1,
+		TenantID: qrdbsdk.SystemTenantID,
+		KeyAttributes: &types.KeyAttributes{
+			CN:            "test-cn",
+			KeyAlgorithm:  x509.RSA,
+			StoreType:     types.StoreSoftware,
+			KeyType:       types.KeyTypeTLS,
+			RSAAttributes: &types.RSAAttributes{KeySize: 2048},
+			Hash:          crypto.SHA256,
+		},
+	}, "server")
+	require.NoError(t, err)
+
+	again := newRSAServer()
+	again.datastore.Store(first.datastore.Load())
+	again.setSharedStorage(first.sharedStorage())
+	again.caIssuanceLogOverride = first.caIssuanceLogOverride
+	require.NoError(t, again.initializeCA())
+
+	stored, err := again.ca.CertStore().GetCertificate("test-cn")
+	require.NoError(t, err)
+	require.Equal(t, made.Certificate.Raw, stored.Raw, "the operator's certificate is kept")
+	served, err := again.loadCATLSServerCert()
+	require.NoError(t, err)
+	require.Equal(t, made.Certificate.Raw, served.Certificate[0])
+	require.True(t, tlsKeyMatchesLeaf(served), "it is served with its own key")
+	_, err = again.ca.KeyStore().GetKey(t.Context(), tlsServerKeyAttributes("test-cn"))
+	require.ErrorIs(t, err, backendpkg.ErrKeyNotFound, "no second key is made")
 }
 
 // TestPresentsSANs requires a repeated name to change nothing and a missing

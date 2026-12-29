@@ -109,6 +109,10 @@ func TestEnsureTLSServerCert_AdoptsTheKey(t *testing.T) {
 	}
 }
 
+// errAdoptMismatch3061 is a cloud backend's refusal to adopt a key of another
+// algorithm than the attributes name.
+var errAdoptMismatch3061 = errors.New("the key has another algorithm")
+
 // remoteKeyBackend is a backend over a remote key service: the key and the
 // local record of it are lost and found apart from each other.
 type remoteKeyBackend struct {
@@ -116,7 +120,7 @@ type remoteKeyBackend struct {
 	key      *ecdsa.PrivateKey // the key the service holds, nil for none
 	record   bool              // whether the local record of it exists
 	cert     *x509.Certificate // the backend's copy of the certificate
-	adoptErr error             // what the next AdoptKey fails with, once
+	adoptErr error             // what AdoptKey fails with
 	signErr  error             // what Signer fails with
 	getErr   error             // what GetKey fails with
 
@@ -185,16 +189,18 @@ func (b *remoteKeyBackend) Signer(context.Context, *types.KeyAttributes) (crypto
 	return b.key, nil
 }
 
-func (b *remoteKeyBackend) AdoptKey(context.Context, *types.KeyAttributes) error {
-	if err := b.adoptErr; err != nil {
-		b.adoptErr = nil
-		return err
+func (b *remoteKeyBackend) AdoptKey(_ context.Context, attrs *types.KeyAttributes) error {
+	if b.adoptErr != nil {
+		return b.adoptErr
 	}
 	if b.record {
 		return nil
 	}
 	if b.key == nil {
 		return backendpkg.ErrKeyNotFound
+	}
+	if attrs.ECCAttributes != nil && attrs.ECCAttributes.Curve != b.key.Curve {
+		return errAdoptMismatch3061
 	}
 	b.record = true
 	return nil
@@ -298,7 +304,11 @@ func newRemoteKeyServer(t *testing.T) (*Server, *remoteKeyCA) {
 		TLS: config.TLSConfig{Enabled: true, ServerCN: "test-cn"},
 		CA: &ca.MultiIdentityCAConfig{Identity: []ca.Identity{{
 			Subject: ca.Subject{CommonName: "Test CA"},
-			Keys:    []*types.KeyConfig{{Custody: types.KeyCustodyModeExternal}},
+			Keys: []*types.KeyConfig{{
+				KeyAlgorithm: types.AlgorithmECDSA,
+				StoreType:    types.StoreAWSKMS,
+				Custody:      types.KeyCustodyModeExternal,
+			}},
 		}}},
 	})
 	s.ctx = t.Context()
@@ -355,6 +365,7 @@ func TestEnsureTLSServerCert_AdoptionInterrupted(t *testing.T) {
 	issued := issuer.stored
 	require.NotNil(t, issued, "the CA published the certificate before the start ended")
 
+	issuer.backend.adoptErr = nil
 	require.NoError(t, s.ensureTLSServerCert(issuer, types.StoreAWSKMS))
 	requireServes(t, issuer)
 	require.Equal(t, issued.Raw, issuer.stored.Raw, "the certificate is kept, not issued again")
@@ -394,6 +405,54 @@ func TestEnsureTLSServerCert_StoredCertificateWithoutItsKey(t *testing.T) {
 			require.NoError(t, s.ensureTLSServerCert(issuer, types.StoreAWSKMS))
 			requireServes(t, issuer)
 			require.Equal(t, tc.kept, stored.Equal(issuer.stored), "whether the stored certificate is kept")
+		})
+	}
+}
+
+// TestEnsureTLSServerCert_AdoptsOperatorKey requires the stored certificate
+// of a key an operator made, with the algorithm of the CA's key, to be served
+// again after the record of that key is lost. A key of an algorithm the
+// configuration does not name is not taken over, and its certificate is kept.
+func TestEnsureTLSServerCert_AdoptsOperatorKey(t *testing.T) {
+	for name, tc := range map[string]struct {
+		caKey types.KeyConfig
+		want  error // nil when the certificate is served
+	}{
+		"algorithm of the CA key": {caKey: types.KeyConfig{
+			KeyAlgorithm: types.AlgorithmECDSA,
+			ECCConfig:    &types.ECCConfig{Curve: types.CurveP384},
+		}},
+		"another algorithm": {
+			caKey: types.KeyConfig{KeyAlgorithm: types.AlgorithmECDSA},
+			want:  errAdoptMismatch3061,
+		},
+		"unusable CA key configuration": {
+			caKey: types.KeyConfig{KeyAlgorithm: "no-such-algorithm"},
+			want:  types.ErrUnknownKeyAlgorithm,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, issuer := newRemoteKeyServer(t)
+			tc.caKey.StoreType = types.StoreAWSKMS
+			tc.caKey.Custody = types.KeyCustodyModeExternal
+			s.config.CA.Identity[0].Keys[0] = &tc.caKey
+			key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+			require.NoError(t, err)
+			issuer.backend.key = key
+			stored := storedCert3061(t, s, key)
+			issuer.stored = stored
+
+			err = s.ensureTLSServerCert(issuer, types.StoreAWSKMS)
+			require.Same(t, stored, issuer.stored, "the certificate is kept")
+			require.Same(t, key, issuer.backend.key, "the key is kept")
+			if tc.want == nil {
+				require.NoError(t, err)
+				requireServes(t, issuer)
+				return
+			}
+			var op *ErrTLSCertOp
+			require.ErrorAs(t, err, &op)
+			require.ErrorIs(t, err, tc.want)
 		})
 	}
 }
