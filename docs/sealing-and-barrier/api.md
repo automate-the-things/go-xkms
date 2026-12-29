@@ -15,7 +15,8 @@ the node's registry resolves (see [`engineering.md`](engineering.md)).
 
 The node seal's pre-barrier secrets — the PKCS#11 token PIN
 (`platform/pkcs11-pin`) and the Vault token (`platform/vault-token`) — have no
-transport surface either. They are sealed by `xkmsd seal-pkcs11-pin` and
+transport surface either, nor has a cloud seal's credential
+(`platform/<strategy>-credential`), which only a program stores. The first two are sealed by `xkmsd seal-pkcs11-pin` and
 `xkmsd seal-vault-token` on the host, released only inside the booting
 process, and never sent over the wire. The SDK surface is embedded only: `sdk/go` `OpenPreseal`, `PresealStore`, `PresealPKCS11PIN`,
 `PresealNotFoundError`, `PresealRefusedError`,
