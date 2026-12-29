@@ -169,8 +169,9 @@ verifiable log, because a new cluster refuses both until every member has
 recorded that it supports them. Each member then starts through xkmsd's own start in place of its
 stand-in and is unsealed through its sealed window. Most of the suite's time is
 these starts, which wait for elections and for writes to reach the disk, so a
-slow disk makes it slower. The waits have failure bounds, three minutes for a
-start and one minute for a record, and no test asserts a time.
+slow disk makes it slower. The waits have failure bounds, six minutes for the
+new cluster's features, three for a start and one for a record, and no test
+asserts a time.
 
 ## Testing Guides
 
