@@ -223,7 +223,11 @@ var useTable = []useInfo{
 	fromName(UseSeedSignature, []Kind{KindSignature}, Name(types.SigECDSAWithSHA384)),
 	fromName(UseDevicePolicyStatement, []Kind{KindSignature}, Name(types.SigEd25519)),
 	fromName(UseReferenceValue, []Kind{KindSignature}, Name(types.SigECDSAWithSHA384)),
-	fromName(UseKeyServiceSignature, []Kind{KindSignature}, Name(types.SigECDSAWithSHA384)),
+	// A request that names no hash is signed under SHA-256, the hash callers
+	// verify with, while the policies allow it. The RSA names need no entry:
+	// they rate alike with no key, and Choose takes the lowest, SHA-256's.
+	fromName(UseKeyServiceSignature, []Kind{KindSignature},
+		Name(types.SigECDSAWithSHA256), Name(types.SigECDSAWithSHA384)),
 	fromName(UseDPoPProof, []Kind{KindSignature}, Name(types.SigECDSAWithSHA256)),
 	// The uses of the layers above.
 	fromName(UseAccessTokenSignature, []Kind{KindSignature}, ecdsaMLDSAPair),
