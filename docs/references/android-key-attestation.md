@@ -3,7 +3,7 @@
 Source: Android Developers, "Verify hardware-backed key pairs with key
 attestation",
 <https://developer.android.com/privacy-and-security/security-key-attestation>,
-retrieved 2026-10-26. The sections below are copied verbatim from that page
+retrieved 2026-12-28. The sections below are copied verbatim from that page
 (only the parts the revocation check implements); code comments cite them by
 section name. The HTTP freshness rules the "Cache-Control header" sentence
 relies on are RFC 9111, copied as [rfc-9111.txt](rfc-9111.txt).
@@ -66,7 +66,7 @@ JSON Schema draft 07 definition:
   "type": "object",
   "properties": {
     "entries": {
-      "description" : "Each entry represents the status of an attestation key. The dictionary-key is the certificate serial number in lowercase hex.",
+      "description" : "Each entry represents the status of an attestation key. The dictionary key is the certificate's X.509 serialNumber integer formatted as a lowercase hexadecimal string with leading zeros stripped.",
       "type": "object",
       "propertyNames": {
         "pattern": "^[a-f1-9][a-f0-9]*$"
@@ -105,6 +105,12 @@ JSON Schema draft 07 definition:
 }
 ```
 
+Note: To match CRL entries, convert the certificate's top-level X.509 serialNumber integer—not the
+subject SERIALNUMBER attribute—to lowercase base-16 hexadecimal with leading zeros stripped. For
+example, call X509Certificate.getSerialNumber() followed by BigInteger.toString(16). Some
+factory-provisioned attestation certificates have hexadecimal serial numbers that contain only
+digits 0 through 9. Convert the serialNumber integer for these certificates in base 16, not base 10.
+
 Example CRL:
 
 ```json
@@ -136,10 +142,13 @@ SERIALNUMBER=f92009e853b6b045, regardless of certificate validity period.
 It's critical, however, to ensure that Remote Key Provisioning (RKP) certificates continue to
 have their validity period checked. The shorter expiration period for RKP certificates is an
 important consideration of the threat model, and is intended to allow for quicker responses to
-compromises.
+compromises. The Kotlin library for key attestation verification handles expiration correctly in all
+cases.
 
 ## Certificate revocation policy
 
+Attestation forms the backbone of counterabuse and trust in the Android ecosystem. It provides a
+cryptographically verifiable statement to off-device parties about the booted state of the device.
 The certificates for Android attestation keys will be revoked when the keys are compromised, due
 to the critical nature of attestation validity. This section outlines a policy for when
 certificates are revoked. This policy is likely to evolve and enumerate additional cases over
@@ -151,7 +160,15 @@ Note: Attestation key leaks only affect the older provisioning mechanism support
 apply to attestation keys certified by the newer Remote Key Provisioning (RKP) mechanism.
 
 Attestation keys that have been leaked are always eligible to have their certificates revoked.
+Leaks are discoverable in a number of ways, including:
+
+- Analysis of attestation data in the wild.
+- Discovery of attestation keys on social media or other public sites.
+- Reports directly from security researchers.
 
 Upon discovery, attestation certificates will be revoked by having their serial numbers added to
 the certificate revocation list. Typically
-this will happen within several days of discovery, but may take longer in rare cases.
+this will happen within several days of discovery, but may take longer in rare cases. For
+example, the revocation of certificates for leaked attestation keys is usually delayed if the devices
+affected by the revocation can be securely re-provisioned. Scale of the impact of the revocation is
+also an important factor in revocation timelines.

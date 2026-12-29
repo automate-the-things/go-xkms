@@ -2180,7 +2180,13 @@ func Sign(ctx context.Context, kid string, data []byte, opts *SignOptions) ([]by
 				signerOpts = opts.PSSOptions
 			}
 
-			sig, err = signer.Sign(nil, digest, signerOpts)
+			if signerOpts.HashFunc() == opts.Hash {
+				sig, err = signHashedMessage(signer, nil, data, digest, signerOpts)
+			} else {
+				// PSSOptions name another hash than the digest's: the
+				// signer decides on the digest, as it always has.
+				sig, err = signer.Sign(nil, digest, signerOpts)
+			}
 		}
 		if err != nil {
 			return err

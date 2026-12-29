@@ -34,26 +34,36 @@ The `x509-svid` profile (`NewX509SVIDProfile`, `pkg/ca/profile_ipsec_svid.go`).
 | Subject key | Negotiated per the cryptographic agility contract ([crypto-agility/engineering.md](../crypto-agility/engineering.md)) within the profile's key policy (`ECDSA` on `P-256`, `P-384` or `P-521`, `Ed25519`, `RSA` of 2048 bits or more); default: `ECDSA` on `P-256` |
 | Signature | The tenant CA's signature algorithm, within the tenant's policy; a hybrid certificate carries an alternative post-quantum signature when the tenant's policy requires one and the CA can issue it |
 | Issuer | The tenant's own CA, a subordinate whose URI name constraint is the tenant's trust domain |
-| `tp-attestationEvidence` extension | The identifier of the attestation result the issuance used, the digest of the launch-register values in that result, and the appraisal time (`AttestationEvidence`, `pkg/ca/attestation_evidence.go`) |
+| `tp-attestationEvidence` extension | The identifier of the attestation result the issuance used, the digest of the values of the registers its measurement log covers, and the appraisal time (`AttestationEvidence`, `pkg/ca/attestation_evidence.go`) |
 | Validity | 1 hour by default; a request may ask for up to 24 hours; anything longer is refused |
 
 ## 3. Issuance condition
 
-An order or `SignCSR` for kind `svc` under this row carries (**new**) the identifier of the requesting node's attestation result and the launch-measurement digest of the instance. go-xkms finalizes only when all hold:
+An order or `SignCSR` for kind `svc` under this row carries two fields (**new**), always together: the identifier of the requesting node's attestation result (`attestation_result`) and the instance's value in the measurement log of that result (`log_value`). An entry's value is what that entry alone leaves in its register at the register's reset value; it is also the form in which a signed set lists it. go-xkms knows a log entry and a signed set, not what was started. It issues only when all hold:
 
-1. The caller's mTLS identity is the node the result belongs to, and the existing tenant checks of `workload-identity` pass.
-2. The result is affirming and inside its validity (the evidence and key-release protocol, [attested-key-release/engineering.md](../attested-key-release/engineering.md), section 7).
-3. The measurement log of that result holds the digest as a launch entry.
-4. The digest is a launch measurement the tenant's release signing key signed for a release of the named service.
+1. The caller is the node the result belongs to, proven by its connection and never by a field of the request, and the existing tenant checks of `workload-identity` pass. The node may be enrolled in another tenant than the one the SPIFFE ID names: one node serves several tenants.
+2. The result is the node's current one, affirming and inside its validity at the moment of issue ([attested-key-release/engineering.md](../attested-key-release/engineering.md), section 7). A newer result of the node, affirming or not, a hold on the node or the revocation of its identity ends that. The store of results (`Results`) answers only for the node's current result; for an identifier that is not, or is no longer, that one it returns `ErrResultNotFound` (**new**).
+3. The evidence of the result is no older than half of the lifetime asked for, counted from the time the server received it: 30 minutes for a certificate of one hour, 10 minutes for one of twenty minutes, 12 hours for one of 24 hours. The end of the result's validity holds beside it, and the earlier of the two decides. Both are judged by one clock reading, made after the result and the signed set were read for the last time, so evidence that grows too old during the decision grounds no certificate.
+4. The value is an entry of the result's measurement log that is both proven (the log replays to the quoted register) and listed (the signed set the entry names lists the value).
+5. The set that entry names belongs to the tenant the SPIFFE ID names (the entry's `set_owner`), and at the moment of issue it still lists the value on that register for the named service. A value withdrawn since the result gets no certificate.
 
-A tenant setting (**new**) requires the condition. With it set, an order without the two fields, or failing any check, is refused and nothing is issued on the account's tenant binding or the `certs:issue_service` permission alone.
+The stores are read in the order result, signed set, result, signed set. The second read of the result must still hold the entry the set approved, and the set is then asked about that entry again. A result that is replaced, or a release that is withdrawn, before the second read of the result ends therefore grounds no certificate.
+
+**Where the set names the service.** The reference value that lists the value names the service, `<name>.<namespace>`, as the model of its CoRIM environment (`class.model`; `Environment.Model` in `pkg/attestation/refvalue`), compared byte for byte. The name a set is stored under says nothing about the service, because whoever may store a set chooses it. The Verifier matches register values without reading the model, so the name changes no appraisal of a register. Two rules follow for whoever writes such a set:
+
+- The environment has no class index. With an index the reference value is a boot component and lists no register value.
+- A set that names more than one service holds no file entries of the operating system. Beside register values of two environments the Verifier leaves a file policy unevaluated (`ErrFilePolicyUnbound`).
+
+A tenant setting (**new**) requires the condition. With it set, a request without the two fields, or failing any check, is refused and nothing is issued on the account's tenant binding or the `certs:issue_service` permission alone. A request that carries the fields is judged whether or not the setting is on, and one field without the other is refused either way.
 
 | Refusal | Typed error (**new**) | ACME problem |
 |---|---|---|
-| The tenant requires the condition and the request carries no result, or the request carries only one of the two fields | `ErrSVIDAttestationRequired` | `unauthorized` |
-| The result is not the caller's, not affirming or outside its validity | `ErrSVIDAttestationNotAffirming` | `unauthorized` |
-| The launch measurement is not in the result's log | `ErrSVIDLaunchMeasurementAbsent` | `unauthorized` |
-| The launch measurement is not signed for a release of that service | `ErrSVIDReleaseNotSigned` | `unauthorized` |
+| The tenant requires the condition and the request carries neither field, or a request carries one field without the other | `ErrSVIDAttestationRequired` | `unauthorized` |
+| The result is unknown, not the caller's or no longer the caller's current one, not affirming, outside its validity, or from evidence older than half of the lifetime asked for | `ErrSVIDAttestationNotAffirming` | `unauthorized` |
+| The log value is not a proven and listed entry of the result's log | `ErrSVIDLogValueAbsent` | `unauthorized` |
+| No set of the tenant that such an entry names lists the value for that service: the set is another tenant's, names no service or another one, or no longer lists the value | `ErrSVIDReleaseNotSigned` | `unauthorized` |
+
+A refusal says which condition failed and nothing of another tenant or node. A result that is unknown, another tenant's, another node's or no longer the node's current one gets one answer, the same in type and in text. Age is judged last. Where it is all that is wrong, with the caller's own result, its log value and the signed set otherwise good, the refusal is also `ErrSVIDEvidenceTooOld` (**new**): the node runs a new attestation round and asks again with the new result. When the result or the set cannot be read, or no store of them is configured, the request is refused with `ErrAppraisalUnavailable` and nothing is issued.
 
 The library has two more refusals: `ErrSVIDLifetimeInvalid` for a negative lifetime or one over 24 hours, and `ErrAppraisalUnavailable` when the result or the release signature cannot be read. A request that carries both fields is judged whether or not the tenant requires the condition.
 
@@ -62,7 +72,8 @@ The errors of `workload-identity` (identifier, kind, tenant binding, tenant CA) 
 ## 4. Lifetime, renewal and rotation
 
 - The holder renews when half of the certificate's lifetime has passed, with a new key pair. A private key is never reused across certificates.
-- Every renewal is a new issuance under section 3 with the node's current result; a node whose result has stopped being affirming gets no renewal, and its units' certificates lapse within one lifetime.
+- Every renewal is a new issuance under section 3 with the node's current result. Evidence may be no older than half of the lifetime, and a renewal is due at half of the lifetime, so the evidence that grounded a certificate is too old for a renewal of the same lifetime made after that point: each such renewal needs a new attestation round.
+- A node whose result has stopped being affirming gets no renewal, and neither does an instance whose value its set no longer lists. Their certificates lapse within one lifetime.
 - There is no revocation step for a unit certificate in normal operation: the lifetime is the bound. Revoking a node's identity stops renewal for every unit on it.
 - A rotation of the tenant CA publishes the new CA in the trust bundle before any certificate is issued under it, and the old CA stays in the bundle until the last certificate under it has expired.
 
@@ -83,7 +94,7 @@ The directory and file names are an interface, not a cryptographic parameter, an
 | Path | Who generates the key | Who requests | Who writes the files |
 |---|---|---|---|
 | Native unit | The node agent, in a go-enclave handle, per instance | The node agent, through go-quicbaas's re-export of go-xkms | The node agent, into the unit's sandbox before the first container starts |
-| Pod, Kubernetes minor with the stable pod-certificate API | The kubelet | The kubelet, as a pod-certificate request under the tenant's signer name; go-xkms answers it (`kubernetes-pod-certificates`) and applies section 3 with the node's result and the Pod's launch measurement supplied by the node agent | The kubelet, through a projected volume mounted at the directory above with the three file names above |
+| Pod, Kubernetes minor with the stable pod-certificate API | The kubelet | The kubelet, as a pod-certificate request under the tenant's signer name; go-xkms answers it (`kubernetes-pod-certificates`) and applies section 3 with the node's result and the Pod's log value, both supplied by the node agent | The kubelet, through a projected volume mounted at the directory above with the three file names above |
 | Pod, older supported minor | The node agent | The node agent, as for a native unit | The node agent, through the runtime's mount for that sandbox |
 
 A native unit whose contract has it make its own key gets no key file: it hands the node agent a certificate request, the agent sends that request in `SignCSR` under section 3, and the certificate and the trust bundle go back to the unit, whose key never leaves it. Which units do so is the composing layer's to say; go-quicbaas has it for a plugin instance (go-quicbaas `docs/plugin-host/engineering.md` §3).

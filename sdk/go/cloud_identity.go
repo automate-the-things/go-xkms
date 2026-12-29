@@ -53,3 +53,11 @@ type FederationConfig = cloudidentity.FederationConfig
 func NewFederationCredentialSource(cfg FederationConfig) (CredentialSource, error) {
 	return cloudidentity.NewFederationSource(cfg)
 }
+
+// NewStoreCredentialSource returns a source for account that takes its
+// credential from the one reader holds under name, and takes up a rotated one.
+// A GCP or Azure key is traded for a bearer token at the provider's token
+// endpoint. cloudidentity.NewStoreSource describes the stored documents.
+func NewStoreCredentialSource(reader cloudidentity.CredentialReader, provider CloudProvider, account, name string) (CredentialSource, error) {
+	return cloudidentity.NewStoreSource(reader, provider, account, name)
+}
