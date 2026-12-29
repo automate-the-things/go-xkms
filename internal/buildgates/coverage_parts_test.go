@@ -184,7 +184,9 @@ func runBackendStubs(t *testing.T, failing bool) (string, error) {
 	cmd := exec.Command("make", "--no-print-directory", "-C", repoRoot, "-o", "check-insecure-tls", "test-backend-stubs",
 		"GO=go -C "+dir, "TEST_FLAGS=-v", "COVERAGE_DIR="+filepath.Join(dir, "coverage"),
 		"backend_stub_shard_pkg_list=echo "+pkgs)
-	cmd.Env = append(envWithoutGoTestPkgs(), "CI=")
+	// GOFLAGS is the run's own: an inherited -run or -skip would leave out the
+	// test that has to fail.
+	cmd.Env = append(envWithoutGoTestPkgs(), "CI=", "GOFLAGS=-mod=readonly")
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }
@@ -212,6 +214,19 @@ func TestBackendStubsPrintAFailingTestsMessage(t *testing.T) {
 		if strings.Contains(out, noise) {
 			t.Errorf("make test-backend-stubs with passing tests prints %q:\n%s", noise, out)
 		}
+	}
+}
+
+// TestBackendStubsIgnoreInheritedGoFlags: a GOFLAGS that skips tests, set
+// where these tests run, does not hide the failing one.
+func TestBackendStubsIgnoreInheritedGoFlags(t *testing.T) {
+	t.Setenv("GOFLAGS", "-skip=TestBad")
+	out, err := runBackendStubs(t, true)
+	if err == nil {
+		t.Errorf("make test-backend-stubs passed with a failing test:\n%s", out)
+	}
+	if !strings.Contains(out, "--- FAIL: TestBad/sub") {
+		t.Errorf("make test-backend-stubs left out the failing test:\n%s", out)
 	}
 }
 
