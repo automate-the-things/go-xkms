@@ -2467,13 +2467,17 @@ the key is there and stays empty for now. The spec's name is the natural key.
   section, `CheckAndRenew` takes a record with no deploy time for unfinished:
   it deploys again while the process holds the key. When the key is gone, it
   compares the files at the spec's paths with the record. If they are the
-  recorded certificate and its key, it writes them again, runs the post hook and
-  records the deployment. Otherwise it orders a replacement, also when the key
-  file is open to group or others.
-- One process at a time orders or deploys the certificate of a spec with a
-  `deploy` section. It holds a claim, a record under `acme:deployment-claims`
-  or `acme/tenants/<tenant>/deployment-claims`, from before the order until the
-  deployment has ended. `CheckAndRenew` reads the certificate's record again
+  recorded certificate and its key, it leaves them as they are, runs the post
+  hook and records the deployment. Otherwise it orders a replacement, also when
+  the key file is open to group or others, and always on Windows, where the
+  access to the key file is not checked. Files that could not be inspected are
+  an error, and nothing is ordered.
+- One process at a time changes the record of a spec or deploys its certificate.
+  It holds a claim, a record under `acme:deployment-claims` or
+  `acme/tenants/<tenant>/deployment-claims`: `Request` from before the order
+  until the deployment has ended, `Deploy` and `Revoke` from the read of the
+  record to its last change. Each write of the record or of a file, and the post
+  hook, first checks that the claim is still held. `CheckAndRenew` reads the certificate's record again
   once it holds the claim, and leaves a spec that is claimed elsewhere alone.
   Each holder writes a claim of its own and then looks for others, since the
   store's guarded writes do not exclude another process. The holder renews its
@@ -2481,16 +2485,20 @@ the key is there and stays empty for now. The spec's name is the natural key.
   a process that died, and the next one deletes it. A holder that cannot renew
   its claim cancels its own work after 40 seconds. The clocks of hosts that share
   a store must therefore agree within 20 seconds.
+- `Revoke` notes in the record that a revocation is pending before it asks the
+  server. Only the server's refusal of that request takes the note back. A
+  certificate with a pending revocation is not deployed. The next `Revoke`,
+  `Deploy` or order asks the server again, and an order fails while the server
+  gives no answer.
 - `Revoke` deletes the record after the server has revoked the certificate. A
   failed deletion is an error that says the certificate is revoked, and the
   record is marked with the time of the revocation. `CheckAndRenew` orders a
   replacement for a marked record, and `Deploy` refuses it. Another call of
   `Revoke` deletes a marked record and sends no request to the server.
-- When the store refuses the mark too, the error says so. The process that
-  revoked the certificate still does not deploy it. For any other process the
-  record reads as issued. Another call by a manager with an authorized account
-  then deletes it, since the ACME client takes the server's `alreadyRevoked`
-  answer for success.
+- When the store refuses the mark too, the error says so. The revocation is then
+  still pending. Another call by a manager with an authorized account deletes the
+  record, since the ACME client takes the server's `alreadyRevoked` answer for
+  success.
 - A revocation by name acts on the current certificate. The mark belongs to the
   certificate that was revoked: once a replacement was issued, there is nothing
   left to clean up, and another `Revoke` revokes the replacement.
