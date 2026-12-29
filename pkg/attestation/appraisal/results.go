@@ -330,8 +330,9 @@ func (r *Results) List(ctx context.Context, tenant string) ([]ResultRecord, erro
 // Record writes result as the latest of the tenant's attestation key in
 // akCertificate, appraised from a quote taken at quoteClock. A stored
 // result of a newer quote is kept, also one of another format version: a
-// replayed older quote is appraised but does not replace it. A result that could not be recorded is an error, and
-// one of another format version is ErrUnsupportedResultFormat.
+// replayed older quote is appraised but does not replace it. A result that
+// could not be recorded is an error, and one of another format version is
+// ErrUnsupportedResultFormat.
 func (r *Results) Record(ctx context.Context, tenant string, akCertificate []byte, result *AttestationResult, quoteClock QuoteClock) error {
 	return r.recordSubject(ctx, tenant, AttestationSubject(akCertificate), result, quoteClock)
 }

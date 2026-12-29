@@ -288,7 +288,6 @@ func TestResults_RefusesARecordThatDoesNotDecode(t *testing.T) {
 	}
 }
 
-// overwriteOnly replaces the only record in store with data.
 // otherSpellings are stored results whose format version has another spelling
 // than the exact member name. encoding/json would take each for the member.
 func otherSpellings() map[string]string {
@@ -365,6 +364,7 @@ func TestResults_RefusesAnotherSpellingOfARecordMember(t *testing.T) {
 	}
 }
 
+// overwriteOnly replaces the only record in store with data.
 func overwriteOnly(t *testing.T, store *appraisaltest.MemoryStore, data string) {
 	t.Helper()
 	ctx := context.Background()
