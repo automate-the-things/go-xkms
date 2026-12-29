@@ -148,6 +148,12 @@ key that cannot be read, is no ML-DSA key or fails the round trip stops the
 start. The credentials need `kms:GetPublicKey` and `kms:Sign` on each key. AWS
 KMS signs ML-DSA messages of at most 4096 bytes; a longer one is refused.
 
+The setting also decides over ML-DSA keys that already exist. When no probe key
+of a parameter set is named any more, the backend refuses to sign, verify or
+adopt with the keys of that set after the next start. The keys stay in AWS KMS
+and work again once a probe key of their set is named. A request that names
+another parameter set than the key has is refused.
+
 - [TPM2 Session Encryption](../tpm2/engineering.md#bus-protection) - TPM 2.0 session encryption (always on, not configurable)
 
 ### TPM Dashboard GUI
