@@ -42,7 +42,6 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/spiffe"
-	"github.com/jeremyhahn/go-xkms/pkg/workloadidentity"
 )
 
 const (
@@ -74,9 +73,15 @@ func ecKey(t *testing.T, curve elliptic.Curve) crypto.Signer {
 	return key
 }
 
+// accountID builds the identity workloadidentity.CloudAccountID does. That
+// package imports this one when a cloud backend is built in.
 func accountID(t *testing.T, tenant, account string) spiffe.WorkloadID {
 	t.Helper()
-	id, err := workloadidentity.CloudAccountID(tenant, account)
+	td, err := spiffe.ParseTrustDomain(tenant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := td.ID("cloud", account)
 	if err != nil {
 		t.Fatal(err)
 	}
