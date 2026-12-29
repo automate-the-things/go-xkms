@@ -444,6 +444,7 @@ func (r *ChallengeResolver) cleanUpSolved(ctx context.Context, solved *solvedCha
 func (r *ChallengeResolver) cleanUpSetup(ctx context.Context, solved *solvedChallenge) error {
 	// The solver gets a copy, so that a retry starts from the same challenge.
 	challenge := *solved.challenge
+	challenge.Payload = slices.Clone(solved.challenge.Payload)
 	if err := solved.solver.Cleanup(withSetup(ctx, solved), solved.key.domain, &challenge); err != nil {
 		return err
 	}
