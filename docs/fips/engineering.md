@@ -179,6 +179,11 @@ already-constructed `*MLKEM512`, so gating construction is sufficient.
 `pkg/quantum/slhdsa` refuses the same way in `New`, `Create` and
 `ParsePublicKey`, so SLH-DSA verification is refused in FIPS mode as well.
 
+HSS/LMS signature verification (`pkg/quantum/hsslms`) is outside the module
+boundary too, without CIRCL: it is code of this repository over stdlib hashes.
+`hsslms.ParsePublicKey` and `hsslms.Verify` both refuse with `ErrFIPSMode` when
+`crypto/fips140.Enabled()` is true.
+
 `pkg/anontoken` refuses issuance and token requests with its own `ErrFIPSMode`
 when `crypto/fips140.Enabled()` is true. Verifying a token is RSASSA-PSS from the
 standard library and runs in either mode. `pkg/dnssec` treats Ed448 as an
@@ -598,6 +603,28 @@ substitute for either:
   ok/error," so a genuinely unexpected panic elsewhere in the same package
   still crashes the process as it should.
 
+## go-tpm under `fips140=only`
+
+Upstream `github.com/google/go-tpm` v0.9.8 panics under `fips140=only` in its
+session parameter encryption (AES-CFB) and in HMAC sessions with a short key.
+Every module of this repository that requires it therefore replaces it with
+the `github.com/jeremyhahn/go-tpm` fork; `internal/buildgates`
+(`TestGoTPMForkPinned`) fails when a `go.mod` drops the `replace`, adds
+another `replace` of go-tpm, or names a different fork version than the other
+module. The gate compares the two modules' versions with each other; it does
+not know which version is the right one, so moving both to the same wrong
+version passes it.
+
+`make test-tpm2-simulator-fips` runs, under `GODEBUG=fips140=only`, the
+simulator suites of `pkg/tpm2` and `pkg/backend/tpm2`, all of `pkg/ca` (EK, AK,
+IDevID, LAK and device enrollment issuance included) and the
+`pkg/acme/server/handlers` tests named for TCG, EK, AK, IDevID, endorse-01 or
+enrollment. CI runs it in the coverage job's lanes part
+(`make coverage-lanes`), and `internal/buildgates`
+(`TestTPM2FIPSSuiteIsWired`) checks that wiring. The target does not run
+`pkg/xkms`, so CI does not cover that package's TPM simulator tests in
+FIPS-only mode.
+
 ## Known blockers outside this repository's control
 
 The dispositions above (error-returning replacement, or a local
@@ -605,12 +632,20 @@ The dispositions above (error-returning replacement, or a local
 Two upstream dependencies panic on FIPS-refused input from *inside* their own code,
 with no call site of ours to wrap:
 
-- **`github.com/google/go-tpm` v0.9.8** panics rather than returning an error
-  when its session encryption (`crypto/cipher` CFB) or a session HMAC key under
-  112 bits hits the FIPS refusal. `go.mod` therefore replaces it with the fork
-  `github.com/jeremyhahn/go-tpm`. The fork uses its own CFB code for parameter
-  encryption, and a session whose HMAC key is under 112 bits (neither salted nor
-  bound, with a short or empty authorization value) returns
+- **`github.com/zmap/zcrypto`** computes MD5 and SHA-1 fingerprints of every
+  certificate it parses (`x509.parseCertificate`), so ACME's pre-signing lint
+  (`pkg/acme/linter`) panics under `fips140=only` before a certificate is
+  signed. ACME order finalization that runs the lint, a device identity
+  certificate included, does not work in that mode yet. The CA's own TCG
+  issuance and endorse-01's EK certificate do not run it.
+- A third, **`github.com/google/go-tpm` v0.9.8**, is replaced here (see
+  [go-tpm under `fips140=only`](#go-tpm-under-fips140only)): upstream panics
+  rather than returning an error when its session encryption (`crypto/cipher`
+  CFB) or a session HMAC key under 112 bits hits the FIPS refusal.
+  `go.mod` therefore replaces it with the fork `github.com/jeremyhahn/go-tpm`.
+  The fork uses its own CFB code for parameter encryption, and a session
+  whose HMAC key is under 112 bits (neither salted nor bound, with a short or
+  empty authorization value) returns
   `tpm2.ErrHMACKeyTooShort` under `fips140=only`. A `replace` directive counts
   only in the main module: a module that imports go-xkms needs the same line to
   get the fork.
