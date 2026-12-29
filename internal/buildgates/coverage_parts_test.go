@@ -153,16 +153,18 @@ func TestCoveragePartsRunEveryShardOnce(t *testing.T) {
 }
 
 // runBackendStubs runs make test-backend-stubs over a module of one passing
-// package and, when failing, one failing package, and returns its output.
-func runBackendStubs(t *testing.T, failing bool) (string, error) {
+// package, one without test files and, when failing, one failing package. It
+// returns the output of the target and the log the target saved.
+func runBackendStubs(t *testing.T, failing bool) (out, log string, err error) {
 	t.Helper()
 	dir := t.TempDir()
 	files := map[string]string{
 		"go.mod":            "module example.com/stubs\n\ngo 1.24\n",
 		"good/good.go":      "package good\n\nfunc F() int { return 1 }\n",
 		"good/good_test.go": "package good\n\nimport \"testing\"\n\nfunc TestGood(t *testing.T) { t.Log(\"quiet pass\", F()) }\n",
+		"untested/u.go":     "package untested\n\nfunc F() int { return 1 }\n",
 	}
-	pkgs := "./good"
+	pkgs := "./good ./untested"
 	if failing {
 		pkgs += " ./bad"
 		files["bad/bad.go"] = "package bad\n\nfunc F() int { return 1 }\n"
@@ -187,14 +189,19 @@ func runBackendStubs(t *testing.T, failing bool) (string, error) {
 	// GOFLAGS is the run's own: an inherited -run or -skip would leave out the
 	// test that has to fail.
 	cmd.Env = append(envWithoutGoTestPkgs(), "CI=", "GOFLAGS=-mod=readonly")
-	out, err := cmd.CombinedOutput()
-	return string(out), err
+	printed, err := cmd.CombinedOutput()
+	saved, readErr := os.ReadFile(filepath.Join(dir, "coverage", "backend-stubs.log"))
+	if readErr != nil {
+		t.Fatalf("make test-backend-stubs saved no log: %v\n%s", readErr, printed)
+	}
+	return string(printed), string(saved), err
 }
 
 // TestBackendStubsPrintAFailingTestsMessage: a failed run shows which subtest
-// failed and why, and still fails; a passing run prints no test's output.
+// failed and why, and still fails; a passing run prints the ok lines of its
+// log and nothing else from it.
 func TestBackendStubsPrintAFailingTestsMessage(t *testing.T) {
-	out, err := runBackendStubs(t, true)
+	out, _, err := runBackendStubs(t, true)
 	if err == nil {
 		t.Errorf("make test-backend-stubs passed with a failing test:\n%s", out)
 	}
@@ -203,14 +210,18 @@ func TestBackendStubsPrintAFailingTestsMessage(t *testing.T) {
 			t.Errorf("make test-backend-stubs with a failing test does not print %q:\n%s", want, out)
 		}
 	}
-	out, err = runBackendStubs(t, false)
+	out, log, err := runBackendStubs(t, false)
 	if err != nil {
 		t.Fatalf("make test-backend-stubs with passing tests: %v\n%s", err, out)
 	}
 	if !strings.Contains(out, "ok  \texample.com/stubs/good") {
 		t.Errorf("make test-backend-stubs does not print the passing package:\n%s", out)
 	}
-	for _, noise := range []string{"quiet pass", "TestGood"} {
+	const untested = "example.com/stubs/untested"
+	if !strings.Contains(log, untested) {
+		t.Errorf("the log of make test-backend-stubs does not name the package without tests:\n%s", log)
+	}
+	for _, noise := range []string{"quiet pass", "TestGood", untested} {
 		if strings.Contains(out, noise) {
 			t.Errorf("make test-backend-stubs with passing tests prints %q:\n%s", noise, out)
 		}
@@ -221,7 +232,7 @@ func TestBackendStubsPrintAFailingTestsMessage(t *testing.T) {
 // where these tests run, does not hide the failing one.
 func TestBackendStubsIgnoreInheritedGoFlags(t *testing.T) {
 	t.Setenv("GOFLAGS", "-skip=TestBad")
-	out, err := runBackendStubs(t, true)
+	out, _, err := runBackendStubs(t, true)
 	if err == nil {
 		t.Errorf("make test-backend-stubs passed with a failing test:\n%s", out)
 	}
