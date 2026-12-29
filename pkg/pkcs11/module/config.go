@@ -18,6 +18,8 @@ package module
 
 import (
 	"bufio"
+	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -27,6 +29,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -262,8 +265,9 @@ func isLocalTarget(target string) bool {
 const hiddenText = "(hidden)"
 
 // hiddenErrorText replaces the whole text of an error that may repeat a hidden
-// part too short to be told from a piece of another word.
-const hiddenErrorText = "the error is not shown, because a short part of the target that is hidden may be in it"
+// part: one too short to be told from a piece of another word, or one in a
+// spelling that is not known.
+const hiddenErrorText = "the error is not shown, because a hidden part of the target may be in it"
 
 // minHiddenLength is the number of characters from which a hidden part is
 // replaced where it stands. A shorter one, such as the user name "a", also
@@ -371,12 +375,35 @@ func hideTarget(target string, err error) error {
 		target:          safe,
 		address:         safeAddress,
 	}
+	// A url.Error names the URL it dialed, in the spelling of net/url, so that
+	// URL is replaced as a whole.
+	var dialed *url.Error
+	for chain := err; errors.As(chain, &dialed); chain = dialed.Err {
+		if _, known := hidden[dialed.URL]; known || dialed.URL == "" {
+			continue
+		}
+		scheme, _ := cutScheme(dialed.URL)
+		shown := scheme + hiddenText
+		_, reached := cutScheme(safeTarget(dialed.URL))
+		if !unclear && (reached == safeAddress || strings.HasPrefix(reached, safeAddress+"/")) {
+			shown = scheme + reached
+		}
+		hidden[dialed.URL], hidden[quoted(dialed.URL)] = shown, quoted(shown)
+	}
+
+	var secrets []string // each hidden part, spelled as plainSpelling does
 	hideDecoded := func(part string, unescape func(string) (string, error)) {
 		plain, unescapeErr := unescape(part)
 		if unescapeErr != nil {
 			plain = part
 		}
-		forms := []string{part, plain, url.User(plain).String(), url.QueryEscape(plain)}
+		if secret := plainSpelling(part); strings.TrimSpace(secret) != "" {
+			secrets = append(secrets, secret)
+		}
+		forms := []string{
+			part, plain, url.User(plain).String(), url.QueryEscape(plain),
+			(&url.URL{Fragment: plain}).EscapedFragment(),
+		}
 		// net/url reports an invalid escape as the "%" and up to two more bytes.
 		for i := range len(part) {
 			if part[i] == '%' {
@@ -425,17 +452,66 @@ func hideTarget(target string, err error) error {
 		}
 	}
 
-	text := replaceHidden(err.Error(), hidden)
+	text, clean := replaceHidden(err.Error(), hidden, secrets)
+	if !clean {
+		text = hiddenErrorText
+		if cause := fixedCause(err); cause != "" {
+			text += ": " + cause
+		}
+	}
 	if text == err.Error() {
 		return err
 	}
 	return &hiddenTargetError{text: text, err: err}
 }
 
-// replaceHidden returns text with each key of hidden replaced by its value. When
-// a key shorter than minHiddenLength is left in the rest of text, it cannot be
-// told from a piece of another word, and hiddenErrorText is returned instead.
-func replaceHidden(text string, hidden map[string]string) string {
+// fixedCause returns the text of a cause of err that is the same for every
+// target and so repeats no part of one, or "" when err has none.
+func fixedCause(err error) string {
+	for _, cause := range []error{context.DeadlineExceeded, context.Canceled, os.ErrDeadlineExceeded} {
+		if errors.Is(err, cause) {
+			return cause.Error()
+		}
+	}
+	var errno syscall.Errno
+	if errors.As(err, &errno) {
+		return errno.Error()
+	}
+	return ""
+}
+
+// plainSpelling returns text without the escapes of a URL and of a quoted
+// string, however often they were applied, so that two spellings of the same
+// text compare equal. What is not an escape is kept.
+func plainSpelling(text string) string {
+	text = strings.NewReplacer(`\`, "", "+", " ").Replace(text)
+	for {
+		var plain strings.Builder
+		for i := 0; i < len(text); i++ {
+			if text[i] == '%' && i+2 < len(text) {
+				if value, err := strconv.ParseUint(text[i+1:i+3], 16, 8); err == nil {
+					plain.WriteByte(byte(value))
+					i += 2
+					continue
+				}
+			}
+			plain.WriteByte(text[i])
+		}
+		if plain.Len() == len(text) {
+			break
+		}
+		text = plain.String()
+	}
+	// An escape may stand for a character that a quoted string escapes.
+	quoted := strconv.Quote(strings.NewReplacer(`\`, "", "+", " ").Replace(text))
+	return strings.ReplaceAll(quoted[1:len(quoted)-1], `\`, "")
+}
+
+// replaceHidden returns text with each key of hidden replaced by its value.
+// clean is false when the rest of text may still hold a hidden part: a key
+// shorter than minHiddenLength, which cannot be told from a piece of another
+// word, or one of secrets in a spelling that is no key of hidden.
+func replaceHidden(text string, hidden map[string]string, secrets []string) (replaced string, clean bool) {
 	// Longest first: strings.NewReplacer takes the first match in this order.
 	parts := slices.SortedFunc(maps.Keys(hidden), func(a, b string) int { return len(b) - len(a) })
 	var short, pairs, cuts []string
@@ -448,10 +524,22 @@ func replaceHidden(text string, hidden map[string]string) string {
 		cuts = append(cuts, part, "\x00") // keeps the text on both sides apart
 	}
 	rest := strings.NewReplacer(cuts...).Replace(text)
-	if slices.ContainsFunc(short, func(part string) bool { return strings.Contains(rest, part) }) {
-		return hiddenErrorText
+	// Only the forms that hold the whole secret are cut before the search for it:
+	// one that holds a piece would tear another spelling of the secret apart.
+	remains := func(secret string) bool {
+		var forms []string
+		for _, form := range parts {
+			if utf8.RuneCountInString(form) >= minHiddenLength && strings.Contains(plainSpelling(form), secret) {
+				forms = append(forms, form, "\x00")
+			}
+		}
+		return strings.Contains(plainSpelling(strings.NewReplacer(forms...).Replace(text)), secret)
 	}
-	return strings.NewReplacer(pairs...).Replace(text)
+	if slices.ContainsFunc(short, func(part string) bool { return strings.Contains(rest, part) }) ||
+		slices.ContainsFunc(secrets, remains) {
+		return "", false
+	}
+	return strings.NewReplacer(pairs...).Replace(text), true
 }
 
 // hiddenTargetError is an error whose text no longer holds the credentials of
