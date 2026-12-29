@@ -3126,7 +3126,7 @@ func (s *Server) ensureTLSServerCert(xkmsCA tlsBootstrapCA, keystoreType types.S
 	// configuration change -- or before the SANs became configuration at all
 	// -- is retired and reissued, or the new setting would never reach an
 	// upgraded node. So is an expired one, which every client rejects.
-	retired := false
+	stale := false
 	if existing, err := xkmsCA.TLSCertificate(s.ctx, attrs); err == nil {
 		leaf := tlsLeaf(existing)
 		sansMatch := leaf != nil && presentsSANs(leaf, dnsNames, ipAddrs)
@@ -3147,17 +3147,8 @@ func (s *Server) ensureTLSServerCert(xkmsCA tlsBootstrapCA, keystoreType types.S
 			s.logger.Info("TLS server certificate no longer presents the configured SANs; reissuing",
 				"cn", serverCN, "have_dns", leaf.DNSNames, "want_dns", dnsNames)
 		}
-		if err := s.retireTLSServerCert(xkmsCA, serverCN, keystoreType); err != nil {
-			return err
-		}
-		retired = true
+		stale = true
 	}
-
-	if err := s.claimTLSServerKey(xkmsCA, serverCN, keystoreType); err != nil {
-		return err
-	}
-
-	s.logger.Info("Issuing TLS server certificate from CA", "cn", serverCN)
 
 	sanIPs := make([]string, 0, len(ipAddrs))
 	for _, ip := range ipAddrs {
@@ -3179,6 +3170,25 @@ func (s *Server) ensureTLSServerCert(xkmsCA tlsBootstrapCA, keystoreType types.S
 		// The server's own certificate belongs to the system tenant.
 		TenantID: qrdbsdk.SystemTenantID,
 	}
+
+	// The key comes after everything that can be refused without one: a
+	// deployment that waits for its issuer certificate gets that answer, not
+	// the key service's about a key it cannot use yet.
+	if err := s.checkTLSIssuance(xkmsCA, request); err != nil {
+		return &ErrTLSCertOp{Operation: "issue TLS server certificate", Err: err}
+	}
+	retired := false
+	if stale {
+		if err := s.retireTLSServerCert(xkmsCA, serverCN, keystoreType); err != nil {
+			return err
+		}
+		retired = true
+	}
+	if err := s.claimTLSServerKey(xkmsCA, serverCN, keystoreType); err != nil {
+		return err
+	}
+
+	s.logger.Info("Issuing TLS server certificate from CA", "cn", serverCN)
 
 	issued, err := xkmsCA.IssueCertificateWithProfile(s.ctx, request, "server")
 	if errors.Is(err, ca.ErrCertificateAlreadyExists) {
@@ -3295,6 +3305,27 @@ func (s *Server) adoptTLSServerKey(xkmsCA tlsBootstrapCA, attrs *types.KeyAttrib
 func (s *Server) takesOverKeys() bool {
 	keys := s.config.CA.Identity[s.config.CA.SelectedCA].Keys
 	return len(keys) > 0 && keys[0] != nil && keys[0].Custody.IsExternal()
+}
+
+// checkTLSIssuance reports why xkmsCA cannot issue for request, as far as
+// that can be told before there is a key: the CA waits for its issuer
+// certificate, or the request is not valid.
+func (s *Server) checkTLSIssuance(xkmsCA tlsBootstrapCA, request *ca.CertificateRequest) error {
+	_, err := xkmsCA.CACertificate()
+	if errors.Is(err, ca.ErrAwaitingIssuedCA) {
+		// Reading the certificate only looks at the state. The issuer may
+		// have been imported since, with CAs under it still to be made, and
+		// only an issuing call makes them. This one names no public key, so
+		// it ends there: it asks for one before it does anything else.
+		_, err = xkmsCA.IssueCertificateForKey(s.ctx, request, nil)
+		if errors.Is(err, ca.ErrPublicKeyRequired) {
+			err = nil
+		}
+	}
+	if err != nil {
+		return err
+	}
+	return request.Validate()
 }
 
 // claimTLSServerKey makes sure, unless the server takes over keys, that the
