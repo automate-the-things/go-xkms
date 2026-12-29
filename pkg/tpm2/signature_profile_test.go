@@ -109,6 +109,8 @@ func (d *profileDevice) getCapability(capability tpm2.TPMCap) ([]byte, error) {
 			return profileResponse(tpm2.TPMRC(0x1c4), nil), nil
 		}
 		data.Data = tpm2.NewTPMUCapabilities(capability, &tpm2.TPMLECCCurve{ECCCurves: d.curves})
+	case tpm2.TPMCapHandles:
+		data.Data = tpm2.NewTPMUCapabilities(capability, &tpm2.TPMLHandle{Handle: d.loaded})
 	case tpm2.TPMCapTPMProperties:
 		data.Data = tpm2.NewTPMUCapabilities(capability, &tpm2.TPMLTaggedTPMProperty{})
 	}
@@ -402,9 +404,65 @@ func TestSignatureProfile_IsReadAgainForANewTransport(t *testing.T) {
 	assert.False(t, profile.RSAPSS)
 }
 
-func TestSignatureProfile_NoTransport(t *testing.T) {
-	_, err := (&TPM2{}).SignatureProfile()
-	require.ErrorIs(t, err, ErrTransportNotInitialized)
+// TestCapabilityReads_NoTransport: a TPM without a transport answers none of
+// the capability reads, a TPM that answered them before it was closed or lost
+// its transport included.
+func TestCapabilityReads_NoTransport(t *testing.T) {
+	reads := map[string]func(*TPM2) error{
+		"Capabilities":     func(tpm *TPM2) error { _, err := tpm.Capabilities(); return err },
+		"IsFIPS140_2":      func(tpm *TPM2) error { _, err := tpm.IsFIPS140_2(); return err },
+		"SignatureProfile": func(tpm *TPM2) error { _, err := tpm.SignatureProfile(); return err },
+		"SupportedRSAKeyBits": func(tpm *TPM2) error {
+			if tpm.SupportedRSAKeyBits() == nil {
+				return ErrTransportNotInitialized
+			}
+			return nil
+		},
+	}
+	for name, without := range map[string]func(*testing.T) *TPM2{
+		"never opened": func(*testing.T) *TPM2 { return &TPM2{} },
+		"used, then closed": func(t *testing.T) *TPM2 {
+			tpm := bareTPM(fullProfileDevice())
+			tpm.conn = &closeRecorder{}
+			for name, read := range reads {
+				require.NoError(t, read(tpm), name)
+			}
+			require.NoError(t, tpm.Close())
+			assert.Nil(t, tpm.deviceCaps.Load())
+			assert.Nil(t, tpm.rsaKeyBits.Load())
+			return tpm
+		},
+		"used, then without its transport": func(t *testing.T) *TPM2 {
+			tpm := bareTPM(fullProfileDevice())
+			for name, read := range reads {
+				require.NoError(t, read(tpm), name)
+			}
+			tpm.transport = nil
+			return tpm
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tpm := without(t)
+			for name, read := range reads {
+				assert.ErrorIs(t, read(tpm), ErrTransportNotInitialized, name)
+			}
+		})
+	}
+}
+
+// TestClose_EndsAQueryInFlight: an answer a query publishes after Close is not
+// served when the TPM is used again.
+func TestClose_EndsAQueryInFlight(t *testing.T) {
+	tpm := bareTPM(fullProfileDevice())
+	first, err := tpm.Capabilities()
+	require.NoError(t, err)
+	inFlight := tpm.deviceCaps.Load()
+	require.NoError(t, tpm.Close())
+	tpm.deviceCaps.Store(inFlight)
+
+	again, err := tpm.Capabilities()
+	require.NoError(t, err)
+	assert.NotSame(t, first, again)
 }
 
 // TestCapabilityReads_ShareOneRead: the functions that state the algorithms and
