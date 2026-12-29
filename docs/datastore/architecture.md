@@ -180,6 +180,9 @@ the node that created it, and no other member can serve it. With
 - `resolveDatabaseBackend` returns `raft` for every name. No feature
   chooses, so a feature added later is placed right too. `Datastore.Engine`
   applies to named databases only on a node that is not clustered.
+- `pkg/datastore` refuses to create a database on any other backend, before
+  go-qrdb is called (`*datastore.ErrDatabaseNotClustered`), so it leaves no
+  record that would stop the member's next start.
 - `config.Validate` refuses a `Datastore.Databases` entry that names any
   other backend (`*config.ErrClusteredDatabaseBackend`, by the entry's name).
 - xkmsd reads every recorded database once the cluster has a leader, and does
