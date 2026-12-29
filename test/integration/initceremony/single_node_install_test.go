@@ -567,8 +567,6 @@ func TestSingleNodeInstallFromCheckout(t *testing.T) {
 	}
 }
 
-// TestSingleNodeDownload proves the runbook's download stops at the first file
-// it cannot get and says which.
 // TestSingleNodeChooseTPM2 proves the runbook's tpm2 block succeeds only when
 // the barrier strategy of the configuration is tpm2 afterwards, and that it
 // changes no other strategy.
@@ -617,6 +615,8 @@ func TestSingleNodeChooseTPM2(t *testing.T) {
 	}
 }
 
+// TestSingleNodeDownload proves the runbook's download stops at the first file
+// it cannot get and says which.
 func TestSingleNodeDownload(t *testing.T) {
 	block := runbookBlocks(t, filepath.Join(projectRoot(t), "docs/deployment", singleNodeRunbook))["download"]
 	script := strings.Replace(block, "VERSION=<version>", "VERSION="+singleNodeVersion, 1)
