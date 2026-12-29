@@ -305,22 +305,37 @@ func TestVerifyLeafAgainstAnchor(t *testing.T) {
 	rootPEM, intermediate, leaf := miniChain(t, uri)
 
 	// Correct chain and SAN verifies.
-	require.NoError(t, p.verifyLeafAgainstAnchor(leaf, []*x509.Certificate{intermediate}, rootPEM))
+	path, err := p.verifyLeafAgainstAnchor(leaf, []*x509.Certificate{intermediate}, rootPEM)
+	require.NoError(t, err)
+	assert.Equal(t, []*x509.Certificate{intermediate}, path)
 
 	// Wrong SPIFFE identity is rejected.
 	otherRootPEM, otherInt, otherLeaf := miniChain(t, "spiffe://test.cluster/node/10.9.9.9:1")
 	var spiffeErr *ErrSPIFFEMismatch
-	err = p.verifyLeafAgainstAnchor(otherLeaf, []*x509.Certificate{otherInt}, otherRootPEM)
+	_, err = p.verifyLeafAgainstAnchor(otherLeaf, []*x509.Certificate{otherInt}, otherRootPEM)
 	require.ErrorAs(t, err, &spiffeErr)
 
 	// Foreign anchor is rejected.
 	var anchorErr *ErrAnchorMismatch
-	err = p.verifyLeafAgainstAnchor(leaf, []*x509.Certificate{intermediate}, otherRootPEM)
+	_, err = p.verifyLeafAgainstAnchor(leaf, []*x509.Certificate{intermediate}, otherRootPEM)
 	require.ErrorAs(t, err, &anchorErr)
 
 	// Garbage anchor is rejected.
-	err = p.verifyLeafAgainstAnchor(leaf, nil, []byte("not pem"))
+	_, err = p.verifyLeafAgainstAnchor(leaf, nil, []byte("not pem"))
 	require.ErrorAs(t, err, &anchorErr)
+}
+
+func TestLongestValidPath(t *testing.T) {
+	expiring := func(hours int) *x509.Certificate {
+		return &x509.Certificate{NotAfter: time.Unix(0, 0).Add(time.Duration(hours) * time.Hour)}
+	}
+	leaf, issuer, older, renewed, root := expiring(5), expiring(9), expiring(2), expiring(9), expiring(9)
+
+	assert.Equal(t, []*x509.Certificate{issuer, renewed}, longestValidPath([][]*x509.Certificate{
+		{leaf, issuer, older, root}, {leaf, issuer, renewed, root},
+	}), "the older certificate of a renewed intermediate expires first")
+	assert.Empty(t, longestValidPath([][]*x509.Certificate{{leaf, root}}))
+	assert.Empty(t, longestValidPath([][]*x509.Certificate{{root}}), "the leaf is itself a root")
 }
 
 func TestNeedsRenewal(t *testing.T) {
