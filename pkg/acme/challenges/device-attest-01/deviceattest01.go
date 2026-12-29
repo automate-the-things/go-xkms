@@ -453,9 +453,8 @@ func verifyDICEAttestation(ctx context.Context, attestObj *AttestationObject, ve
 	return verified, diceClaims(verified), nil
 }
 
-// diceClaims is what a verified "dice" attestation established: the root class
-// when the verified chain states where the device keeps its secret; the
-// firmware stages when the verified leaf carries a firmware measurement.
+// diceClaims is what a verified "dice" attestation established: the
+// firmware stages, when the verified leaf carries a firmware measurement.
 //
 // No path of VerifyRegisteredDevice establishes the key's origin, so none
 // reports key_origin. A raw-key record (verifyRawKeyDevice) shows that the
@@ -463,14 +462,16 @@ func verifyDICEAttestation(ctx context.Context, attestObj *AttestationObject, ve
 // (verifyEndorsedDevice) that the leaf chains to a DICE root. Both say which
 // key the device answered with; neither says that the private key was made in
 // the device, or never left it.
+//
+// Nor does any path report root_class. RootType says where the device keeps
+// its secret, hardware or software, and the manifest's root classes say how
+// the platform is rooted (claims.RootClass): neither value of the one is a
+// value of the other. RootType stays in the result's detail.
 func diceClaims(verified *VerifiedAttestation) map[string]claims.Class {
 	if verified == nil {
 		return nil
 	}
-	established := make(map[string]claims.Class, 2)
-	if verified.RootType != dice.RootTypeUnreported {
-		established[claimRootClass] = claims.ClassVerified
-	}
+	established := make(map[string]claims.Class, 1)
 	if verified.Leaf != nil {
 		if info, err := dice.TcbInfoFromCertificate(verified.Leaf); err == nil && len(info.FWIDs) > 0 {
 			established[claimFirmwareStages] = claims.ClassMeasured

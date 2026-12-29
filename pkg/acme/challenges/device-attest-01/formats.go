@@ -196,15 +196,15 @@ func (v *VerifiedAttestation) BindCSRKeyIn(formats *format.Registry, csr *x509.C
 const (
 	claimAKCertificate  = "ak_certificate_pem"
 	claimKeyOrigin      = "key_origin"
-	claimRootClass      = "root_class"
 	claimFirmwareStages = "firmware_stages"
 )
 
 // FormatEntries returns the registry entries of the formats device-attest-01
 // verifies: "tpm" (an AIK chain and a TPM2_Certify over the key
 // authorization) and "dice" (a provisioning record and a DICE nonce). "dice"
-// declares no key_origin: its evidence identifies the key and does not say
-// where it was made (diceClaims). The platform class of "dice" is trustzone
+// declares no key_origin and no root_class: its evidence identifies the key and
+// says neither where it was made nor how the platform is rooted (diceClaims).
+// The platform class of "dice" is trustzone
 // (docs/attested-key-release/engineering.md section 2).
 func FormatEntries() []format.Entry {
 	return []format.Entry{
@@ -222,7 +222,6 @@ func FormatEntries() []format.Entry {
 			Name:  format.Name(FormatDICE),
 			Class: "trustzone",
 			Claims: map[string]claims.Class{
-				claimRootClass:      claims.ClassVerified,
 				claimFirmwareStages: claims.ClassMeasured,
 			},
 			Verifier: CSRBindingFormatVerifier(verifyDICEAttestation, diceEvidenceIdentity, bindByInvariants(diceCSREvidence)),

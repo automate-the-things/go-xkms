@@ -203,16 +203,13 @@ func TestFormatVerifier_ReturnsTheClaimsItEstablished(t *testing.T) {
 		require.NoError(t, err)
 		result, err := reg.Verify(context.Background(), diceEvidence(t))
 		require.NoError(t, err)
-		// The raw-key path reports no root type, so no root class.
 		assert.Equal(t, map[string]claims.Class{
 			"firmware_stages": claims.ClassMeasured,
 		}, result.Claims)
 	})
 
 	t.Run("dice with a root type and no firmware measurement", func(t *testing.T) {
-		assert.Equal(t, map[string]claims.Class{
-			"root_class": claims.ClassVerified,
-		}, diceClaims(&VerifiedAttestation{RootType: dice.RootTypeHardware}))
+		assert.Equal(t, map[string]claims.Class{}, diceClaims(&VerifiedAttestation{RootType: dice.RootTypeHardware}))
 	})
 
 	t.Run("tpm", func(t *testing.T) {
@@ -280,6 +277,31 @@ func TestFormatVerifier_DICEReportsNoKeyOrigin(t *testing.T) {
 			require.NoError(t, err)
 			assert.NotContains(t, result.Claims, claimKeyOrigin)
 			assert.Contains(t, result.Claims, claimFirmwareStages)
+		})
+	}
+}
+
+// TestFormatVerifier_DICERootTypeIsNoRootClass: where a device keeps its
+// secret is no manifest root class, whatever it declares, so the root type
+// stays in the detail and no root_class is claimed.
+func TestFormatVerifier_DICERootTypeIsNoRootClass(t *testing.T) {
+	reg := shippedFormats(t)
+	entry, err := reg.Lookup(format.Name(FormatDICE))
+	require.NoError(t, err)
+	assert.NotContains(t, entry.Claims, "root_class")
+
+	for root, info := range map[dice.RootType]*dice.TcbInfo{
+		dice.RootTypeSoftware:   rootTypeAliasInfo(t, dice.RootTypeSoftware, true),
+		dice.RootTypeHardware:   rootTypeAliasInfo(t, dice.RootTypeHardware, false),
+		dice.RootTypeUnreported: {Vendor: "Automate The Things"},
+	} {
+		t.Run(root.String(), func(t *testing.T) {
+			result, err := reg.Verify(context.Background(), diceRecordEvidence(t, true, info))
+			require.NoError(t, err)
+			assert.NotContains(t, result.Claims, "root_class")
+			verified, ok := result.Detail.(*VerifiedAttestation)
+			require.True(t, ok)
+			assert.Equal(t, root, verified.RootType)
 		})
 	}
 }
