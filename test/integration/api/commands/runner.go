@@ -299,6 +299,8 @@ var secretFlags = []string{
 	"--token", "--password", "--pin", "--so-pin", "--secret",
 	"--new-pin", "--current-pin", "--passphrase", "--recovery-code",
 	"--credential-hex", "--access-token", "--value",
+	"--refresh-token", "--id-token", "--client-secret",
+	"--pkcs11-pin", "--user-pin", "--key-hex", "--owner-auth",
 }
 
 // redactArgs returns a copy of args with every credential flag value

@@ -98,6 +98,8 @@ func TestRunCommand_TimeoutErrorMasksCredentials(t *testing.T) {
 		"--token", "--password", "--pin", "--so-pin", "--secret",
 		"--new-pin", "--current-pin", "--passphrase", "--recovery-code",
 		"--credential-hex", "--access-token", "--value",
+		"--refresh-token", "--id-token", "--client-secret",
+		"--pkcs11-pin", "--user-pin", "--key-hex", "--owner-auth",
 	}
 	if !slices.Equal(flags, secretFlags) {
 		t.Errorf("secretFlags %v, want the flags this test passes %v", secretFlags, flags)
