@@ -352,7 +352,8 @@ func (b *Backend) ImportKey(ctx context.Context, attrs *types.KeyAttributes, wra
 		},
 	}
 
-	if _, err := b.client.ImportKey(ctx, attrs.CN, params, nil); err != nil {
+	imported, err := b.client.ImportKey(ctx, attrs.CN, params, nil)
+	if err != nil {
 		return &errs.Wrapped{Msg: "failed to import key into Azure Key Vault", Err: err}
 	}
 
@@ -364,6 +365,10 @@ func (b *Backend) ImportKey(ctx context.Context, attrs *types.KeyAttributes, wra
 		"imported":    true,
 		"import_time": time.Now().Unix(),
 		"kek_kid":     kek.kid,
+	}
+	// The version a TLS key is used in, see recordedVersion.
+	if imported.Key != nil && imported.Key.KID != nil {
+		metadata["key_id"] = *imported.Key.KID
 	}
 
 	metadataBytes, err := json.Marshal(metadata)
