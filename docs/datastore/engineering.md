@@ -192,8 +192,8 @@ and holds no wildcard:
 | `databases:create` | `pkg/datastore.DatabaseKVStore` ensures a feature's named database exists |
 | `index:create`, `index:query` | a feature DAO registers its entity's indexes and looks entities up through them |
 | `kv:range` | a feature DAO's paged listing (`ForEachPage`), such as `pkcs11state.Store.List` |
-
 | `admin:shard_state` | a clustered `xkmsd` waits for its shard's leader at start |
+| `admin:peers` | a follower names the leader's API address in a not-leader response |
 | `users:create`, `users:read`, `users:update` | the WebAuthn relying party's ceremonies |
 | `vlog:list`, `vlog:create`, `vlog:append`, `vlog:get` | the CA's issuance log and transparency log |
 
