@@ -370,14 +370,14 @@ written here for the move (`e0953c105`).
   (`pkg/attestation/format`), read on each store, so a format registered at
   start brings its own root kind; a root kind needs a CA certificate. They
   are managed with `PutEndorsement`, `ListEndorsements` and
-  `DeleteEndorsement` (`pkg/attestation/appraisal/verifier.go:676`, `:796`,
-  `:875`).
-- **Reference values.** `PutReferenceValues` (`verifier.go:886`) stores a
+  `DeleteEndorsement` (`pkg/attestation/appraisal/verifier.go:728`, `:848`,
+  `:927`).
+- **Reference values.** `PutReferenceValues` (`verifier.go:938`) stores a
   signed CoRIM only if a stored reference-signer verifies it; otherwise it
   returns `ErrReferenceValuesRejected`. `GetReferenceValues`,
-  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:1044`,
-  `:1053`, `:1066`) read and remove them.
-- **Quote appraisal.** `AppraiseQuote` (`verifier.go:1078`) runs four checks:
+  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:1096`,
+  `:1105`, `:1118`) read and remove them.
+- **Quote appraisal.** `AppraiseQuote` (`verifier.go:1130`) runs four checks:
   the AK certificate, the quote, the event log and the baseline. Each check
   reports `pass`, `forged`, `absent` or `skipped`. The result is verified only
   if every check that ran passed and none was absent. A request that carries
@@ -390,15 +390,27 @@ written here for the move (`e0953c105`).
   judged or not, register 10 is left out of the firmware event log's
   replay, which never records the kernel's runtime extensions; a baseline left with no register to compare is `absent`, never a
   pass. A signed folder that excuses unlisted files must be clean and is
-  never `/`. The gRPC client refuses a request that carries the list,
+  never `/`. A signed text key with no leading `/` names a measured buffer
+  (such as `kexec-cmdline`) by its recorded name, which has `_` for each
+  space: it is compared with measured buffers only, a path with file entries
+  only, and no folder excuses a buffer. Reference values that name buffers and
+  no file or folder keep register 10 in the fixed comparison; their buffers
+  are still compared, and one that differs is forged. The quote does not cover
+  an entry's template name, so whether it measures a file or a buffer is read
+  from its data; an entry whose data fits both is `unknown` and never affirms. The gRPC client refuses a request that carries the list,
   because that transport does not carry it; REST and QUIC do. Every result has its own
   identifier, a format version and the platform class the Verifier judged.
   It names the launch entries of the launch log, and those a policy exception
   (an allow-unsigned grant) admitted, only when the log replays to every
   launch register a verified quote vouches for: an altered log yields none.
+  Its launch coverage says how much launch history the log proves:
+  `since-boot`, `since-reset` when a launch register is one of PCRs 16 to
+  23 (a process can reset 16 and 23 during a boot, a dynamic launch 17 to
+  22), or `unproven`; it is unset without a launch log. A log whose anchor
+  is not the register's reset value is `forged`, so it proves nothing.
   An Appraiser with a results store keeps every result under its identifier
   (`Results.Get`), besides the latest result of each attestation key.
-- **Hosts and containers.** `AppraiseHost` (`pkg/attestation/appraisal/host.go:189`)
+- **Hosts and containers.** `AppraiseHost` (`pkg/attestation/appraisal/host.go:193`)
   refuses a host whose quoted PCRs diverge from the reference values, with a
   `*HostAppraisalError` that unwraps to `ErrHostNotVerified`, and also to
   `ErrPCRMismatch` when PCRs diverged. It also refuses PCR reads that do not
@@ -441,7 +453,7 @@ written here for the move (`e0953c105`).
   `transport.AttestationAppraisalService`
   (`pkg/api/transport/types_attestation_appraisal.go:27`), part of the
   transport `Client` (`pkg/api/transport/client.go:748`). The server routes
-  are REST (`pkg/api/rest/routes.go:529`), gRPC
+  are REST (`pkg/api/rest/routes.go:530`), gRPC
   (`pkg/api/grpc/service_attestation_appraisal.go:90`) and MCP
   (`pkg/api/mcp/server.go:571`). Each gates on the verb's permission and maps
   the Verifier's errors through `apierrors.AttestationAppraisalClassOf`
@@ -479,9 +491,9 @@ certificate chains to.
 - **CoRIM.** A reference-values record that names a `Repository`
   (`pkg/attestation/appraisal/verifier.go:171`, `:190`) verifies under that
   repository's signing key alone (`verifyRepositoryCoRIM`,
-  `signing_keys.go:269`), on store (`verifier.go:901`), again on
-  appraisal (`verifier.go:1931`, `host.go:162`) and on launch approval
-  (`ApproveLaunch`, `verifier.go:2179`). A CoRIM signed by any other
+  `signing_keys.go:269`), on store (`verifier.go:953`), again on
+  appraisal (`verifier.go:1997`, `host.go:166`) and on launch approval
+  (`ApproveLaunch`, `verifier.go:2245`). A CoRIM signed by any other
   key is refused with a `*SignerRefusedError` (`ErrSigningKeyRefused`)
   inside a `*ReferenceValuesRejectedError`. Records with no repository still
   verify against the tenant's `reference-signer` endorsements.
@@ -532,7 +544,7 @@ is a library call.
 - **On demand.** `Engine.Reattest` (pkg/attestation/continuous/engine.go:198)
   draws a fresh 32-byte nonce, asks the `EvidenceSource` for a quote over it,
   sets the request's nonce to the one it issued, and appraises the evidence
-  with `Appraiser.AppraiseQuote` (pkg/attestation/appraisal/verifier.go:1078).
+  with `Appraiser.AppraiseQuote` (pkg/attestation/appraisal/verifier.go:1130).
 - **Bound to the enrolled key.** Before appraisal, `bindDevice`
   (pkg/attestation/continuous/engine.go:288) compares the public key of the
   evidence's AK certificate with the key `EnrolledKeys`
@@ -866,6 +878,14 @@ disclosure levels and whether it is mandatory.
   not `active` or past its sunset date. The record counts as active through
   its sunset day, in UTC. Nothing produces the claim yet, and the signed
   registry that holds the records is not built (#3499).
+- **Placement claims.** `infrastructure_provider`, `region`, `zone` and
+  `instance_family` say where a cloud instance runs. They are `node`-layer
+  claims and `endorsed` only: the provider that signed the instance's
+  identity document vouches for them, no hardware evidence measures them,
+  and an instance's own word for them is refused. They are `customer` by
+  default, and policy may open them to `member`. The names are registered
+  ahead of their producer: no appraisal emits them yet (SPEC row
+  `provider-placement-claims`, [plan 3497](../plans/3497.md)).
 
 The loaded registry is not exported: `Lookup`, `ByLayer` and `Check` read
 it and hand out copies, so a caller cannot change what `Check` allows.
