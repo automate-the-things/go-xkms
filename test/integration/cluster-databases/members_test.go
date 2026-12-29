@@ -80,16 +80,6 @@ type member struct {
 	srv        *server.Server
 }
 
-// newCluster starts a cluster of three members, one after the other.
-func newCluster(t *testing.T) []*member {
-	t.Helper()
-	members := newMembers(t)
-	for _, m := range members {
-		startMember(t, m)
-	}
-	return members
-}
-
 // newMembers returns three configured members whose barriers are set up. None
 // of them has started; their stand-ins form the cluster.
 func newMembers(t *testing.T) []*member {
