@@ -301,7 +301,7 @@ RFC 5246. TLS itself is RFC 9846.
   (`docs/content/spec/auth/token.md` at tag `v3.0.0`, 3 April 2025). The `401` challenge,
   token request and `Bearer` retry `remote_digest` follows when a registry
   asks for a token (GHCR, Gitea).
-- `suit/` — the IETF SUIT manifest and its algorithm profiles, indexed in
-  [suit/README.md](suit/README.md).
+- `suit/` — the IETF SUIT algorithm profiles, and a link to the SUIT manifest
+  they belong to, indexed in [suit/README.md](suit/README.md).
 - `rats/` — the IETF RATS, EAT, CoRIM, CMW, CSR-attestation and ACME
   device-attestation specifications, indexed in [rats/README.md](rats/README.md).
