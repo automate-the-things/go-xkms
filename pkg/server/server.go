@@ -3331,33 +3331,43 @@ func (s *Server) checkTLSIssuance(xkmsCA tlsBootstrapCA, request *ca.Certificate
 // claimTLSServerKey makes sure, unless the server takes over keys, that the
 // key issuance finds under the TLS server's name is this deployment's own. A
 // missing key is made here and not left to issuance, which would take a key
-// that another deployment makes in the meantime. Whoever made the key, the
-// record says whose it is, so it is asked for once more: a key service may
-// refuse a second key of the name or answer with the one it has, and another
-// node of this cluster may have been first.
+// that another deployment makes in the meantime and does not insist on the
+// name. Whoever made the key, the record says whose it is, so it is asked for
+// once more: a key service may refuse a second key of the name or answer with
+// the one it has, and another node of this cluster may have been first. A
+// server that takes over keys leaves one that is there to issuance.
 func (s *Server) claimTLSServerKey(xkmsCA tlsBootstrapCA, serverCN string, keystoreType types.StoreType) error {
 	backend, err := s.tlsServerBackend(xkmsCA, keystoreType)
 	if err != nil {
 		return err
 	}
-	if _, ok := backend.(types.KeyAdopter); !ok || s.takesOverKeys() {
+	if _, ok := backend.(types.KeyAdopter); !ok {
 		return nil
 	}
+	owned := false
 	candidates, err := s.tlsServerKeyCandidates(serverCN)
-	if err != nil {
+	if err == nil {
+		owned, err = s.ownsTLSServerKey(backend, candidates)
+	}
+	switch {
+	case err != nil && s.takesOverKeys():
+		return nil
+	case err != nil || owned:
 		return err
 	}
-	owned, err := s.ownsTLSServerKey(backend, candidates)
-	if err != nil || owned {
-		return err
-	}
-	_, createErr := backend.GenerateECDSA(s.ctx, tlsServerKeyAttributes(serverCN))
+	// External custody is what the providers call a key that has to be found
+	// by its name after its record is lost: where the name is one apart from
+	// the key, as an AWS KMS alias is, the create fails when it cannot have
+	// it and removes the key it made.
+	create := tlsServerKeyAttributes(serverCN)
+	create.Custody = types.KeyCustodyModeExternal
+	_, createErr := backend.GenerateECDSA(s.ctx, create)
 	owned, err = s.ownsTLSServerKey(backend, candidates)
 	switch {
-	case err != nil:
-		return errors.Join(err, createErr)
 	case owned:
 		return nil
+	case err != nil && (createErr == nil || !s.takesOverKeys()):
+		return errors.Join(err, createErr)
 	case createErr == nil:
 		createErr = backendpkg.ErrKeyNotFound
 	}

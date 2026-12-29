@@ -127,11 +127,14 @@ type remoteKeyBackend struct {
 	missed       func() // runs once after Signer finds no key
 	createErr    error  // what GenerateECDSA fails with
 	silentCreate bool   // GenerateECDSA does not say that the key was there
+
+	created []types.KeyAttributes // what GenerateECDSA was asked for
 }
 
 // GenerateECDSA makes the key and its record. A key that is there already is
 // left alone, and has no record of this deployment for it.
-func (b *remoteKeyBackend) GenerateECDSA(context.Context, *types.KeyAttributes) (crypto.PrivateKey, error) {
+func (b *remoteKeyBackend) GenerateECDSA(_ context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
+	b.created = append(b.created, *attrs)
 	switch {
 	case b.createErr != nil:
 		return nil, b.createErr

@@ -671,9 +671,15 @@ func (b *Backend) CreateKey(attrs *types.KeyAttributes) (string, error) {
 	}); err != nil {
 		// A key in external custody is found again by its alias after its
 		// record is lost (AdoptKey); without the alias it could never be,
-		// so the create fails and the unnamed key is scheduled for deletion.
+		// so the create fails and the unnamed key, which this call made, is
+		// scheduled for deletion.
 		if attrs.Custody.IsExternal() {
 			b.scheduleOrphanDeletion(ctx, keyID)
+			var taken *awstypes.AlreadyExistsException
+			if errors.As(err, &taken) {
+				// Another deployment was first: the name is its key's.
+				return "", &errs.Joined{Lead: ErrKeyAlreadyExists, Detail: fmt.Sprintf("alias %s is taken", aliasName), Cause: err}
+			}
 			return "", &errs.Wrapped{Msg: fmt.Sprintf("failed to create alias %s for a key in external custody", aliasName), Err: err}
 		}
 		// Log warning but continue - alias is optional for key functionality
