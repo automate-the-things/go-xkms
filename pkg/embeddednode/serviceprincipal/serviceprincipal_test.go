@@ -110,6 +110,21 @@ func TestOption_EnsuresAFeatureDatabase(t *testing.T) {
 	assert.Equal(t, []byte("v"), got)
 }
 
+// TestOption_ListsTheShardPeers proves the principal may read the shard's peer
+// list, which is where a follower finds the leader it names in a not-leader
+// response. A standalone node has no shard, so the call fails on that and not
+// on permission.
+func TestOption_ListsTheShardPeers(t *testing.T) {
+	node := newNode(t, Option())
+	ctx, err := node.ServiceContext(context.Background())
+	require.NoError(t, err)
+
+	_, err = node.Client().Cluster().LeaderEndpoint(ctx, 1, qrdbsdk.APIProtocolREST)
+	require.Error(t, err)
+	var denied *qrdbsdk.PermissionDeniedError
+	require.NotErrorAs(t, err, &denied)
+}
+
 // TestOption_CallOutsideGrantIsRefused proves the grant is least privilege:
 // the principal cannot do what xkms never does on its own behalf.
 func TestOption_CallOutsideGrantIsRefused(t *testing.T) {
