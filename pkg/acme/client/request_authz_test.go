@@ -24,6 +24,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -224,11 +225,14 @@ func TestClient_RequestCertificate_ServesHTTP01(t *testing.T) {
 		wantErr bool
 	}{{"validated", false}, {"refused", true}} {
 		t.Run(tc.name, func(t *testing.T) {
+			responders := make(chan *http01.Responder, 1)
 			var responder *http01.Responder
 			var served string
 			var keyAuth string
 			server := newOrderTestServer(t, "pending", func() error {
-				if responder == nil {
+				select {
+				case responder = <-responders:
+				default:
 					return errors.New("no http-01 responder runs")
 				}
 				got, err := fetchKeyAuth(responder.Addr().String())
@@ -243,7 +247,7 @@ func TestClient_RequestCertificate_ServesHTTP01(t *testing.T) {
 			})
 			client, want := orderTestClient(t, server)
 			keyAuth = want
-			client.onHTTP01Responder = func(r *http01.Responder) { responder = r }
+			client.http01Responders = responders
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			_, err := client.RequestCertificate(ctx, &CertificateRequest{
@@ -262,6 +266,41 @@ func TestClient_RequestCertificate_ServesHTTP01(t *testing.T) {
 			}
 			assertStopped(ctx, t, responder, keyAuth)
 		})
+	}
+}
+
+// TestClient_Comparable: callers may compare Client values, so no field may
+// have a type that == refuses.
+func TestClient_Comparable(t *testing.T) {
+	if !reflect.TypeFor[Client]().Comparable() {
+		t.Fatal("Client values do not compare")
+	}
+}
+
+// TestClient_SetUpChallenge_UnreadResponders: handing over a responder never
+// holds up a challenge, whether or not anybody reads the channel.
+func TestClient_SetUpChallenge_UnreadResponders(t *testing.T) {
+	client := &Client{http01Responders: make(chan *http01.Responder, 1)}
+	done := make(chan error, 1)
+	go func() {
+		for range 2 {
+			cleanup, err := client.setUpChallenge(&CertificateRequest{HTTP01Addr: "127.0.0.1:0"},
+				&acme.Challenge{Type: "http-01", Token: orderTestToken}, orderTestToken+".thumb")
+			if err != nil {
+				done <- err
+				return
+			}
+			cleanup()
+		}
+		done <- nil
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("a full responder channel blocks the challenge")
 	}
 }
 

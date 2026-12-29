@@ -89,9 +89,11 @@ type Client struct {
 	certificateStorage qrdbsdk.GenericDAO[*entities.ACMECertificate]
 	orderStorage       qrdbsdk.GenericDAO[*entities.ACMEOrder]
 	eab                *acme.ExternalAccountBinding
-	// onHTTP01Responder, when set, is handed each http-01 responder the
-	// client starts, so a test can listen on port 0 and learn the port.
-	onHTTP01Responder func(*http01.Responder)
+	// http01Responders, when set, receives each http-01 responder the client
+	// starts, so a test can listen on port 0 and learn the port. A responder
+	// is dropped when the buffer is full. A channel, unlike a function, keeps
+	// Client comparable.
+	http01Responders chan *http01.Responder
 }
 
 // Params defines the parameters for creating a new ACME client
@@ -1116,8 +1118,9 @@ func (c *Client) setUpChallenge(req *CertificateRequest, challenge *acme.Challen
 	if err != nil {
 		return nil, fmt.Errorf("http-01 responder on %s: %w", req.HTTP01Addr, err)
 	}
-	if c.onHTTP01Responder != nil {
-		c.onHTTP01Responder(responder)
+	select {
+	case c.http01Responders <- responder:
+	default:
 	}
 	return func() { _ = responder.Close() }, nil
 }
