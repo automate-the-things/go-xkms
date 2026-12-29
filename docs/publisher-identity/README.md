@@ -23,7 +23,7 @@ The newOrder profile `publisher` (draft-aaron-acme-profiles) is defined but not 
   - The subject is the DNS name as its one common name; the issued certificate adds the tenant as its organizational unit.
   - Exactly one dNSName, equal to the common name, and no other subject alternative name. A requested name of any other type is refused, including one the parsed CSR would drop.
   - Lifetime: 365 days by default, 460 at most.
-  - The key algorithm is the CSR's and the signature algorithm the issuing CA's. The profile fixes neither.
+  - The key algorithm is the CSR's and the signature algorithm the issuing CA's: the `signature-algorithm` of the first key of the identity that signs, a named issuer included, or the default of its key. The profile fixes neither.
 - **Generic issuance** (SignCSR on REST, gRPC and MCP, and the CA's `SignCSR`, `SignCSRRaw` and `IssueCertificateWithProfile`) refuses the `publisher` profile, by name in any case and by alias (`403`, `PermissionDenied`, `forbidden`). No caller can name the DNS name it claims to control: only an issuance path that consumes a validated `dns-01` authorization will apply the profile.
 - **`(*ca.CA).SignPublisherCSR`** is the one entry that signs under the profile. No transport calls it yet. Its caller must have consumed the `dns-01` authorization, which the CA cannot check; the CA checks the key:
   - `SignOptions.BoundKey` names a key of the CA's keystore, in the tenant `SignOptions.TenantID`. Another tenant's key is refused as a missing one is (`ErrBoundKeyNotFound`).
