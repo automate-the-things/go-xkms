@@ -1290,6 +1290,13 @@ type AWSKMSConfig struct {
 	// alias name, or an alias ARN. Optional -- when empty, xkmsd creates and
 	// persists a new CMK (go-xkms#839, go-xkms#842).
 	KeyID string `yaml:"key_id,omitempty"`
+
+	// CredentialSource names where a cloud seal (barrier.strategy or
+	// credentials.seal_strategy awskms) takes its credential from: "instance",
+	// the identity AWS gives the machine, or "preseal", a credential in the
+	// node-local TPM-sealed store. A seal needs one of the two and has no
+	// default; the ordinary backend does not read it.
+	CredentialSource string `yaml:"credential_source"`
 }
 
 // GCPKMSConfig contains GCP KMS backend settings
@@ -1299,6 +1306,13 @@ type GCPKMSConfig struct {
 	Location    string `yaml:"location"`
 	KeyRing     string `yaml:"key_ring"`
 	Credentials string `yaml:"credentials_file"`
+
+	// CredentialSource names where a cloud seal (barrier.strategy or
+	// credentials.seal_strategy gcpkms) takes its credential from: "instance",
+	// the identity Google Cloud gives the machine, or "preseal", a credential in the
+	// node-local TPM-sealed store. A seal needs one of the two and has no
+	// default; the ordinary backend does not read it.
+	CredentialSource string `yaml:"credential_source"`
 }
 
 // AzureKVConfig contains Azure Key Vault backend settings
@@ -1319,6 +1333,13 @@ type AzureKVConfig struct {
 	// emulator or mock. Off by default; a local vault URL otherwise fails
 	// validation (#140).
 	AllowLocalVaultURL bool `yaml:"allow_local_vault_url"`
+
+	// CredentialSource names where a cloud seal (barrier.strategy or
+	// credentials.seal_strategy azurekv) takes its credential from: "instance",
+	// the identity Azure gives the machine, or "preseal", a credential in the
+	// node-local TPM-sealed store. A seal needs one of the two and has no
+	// default; the ordinary backend does not read it.
+	CredentialSource string `yaml:"credential_source"`
 }
 
 // VaultConfig contains HashiCorp Vault backend settings

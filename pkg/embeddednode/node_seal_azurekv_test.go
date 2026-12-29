@@ -22,9 +22,38 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend/azurekv"
+	"github.com/jeremyhahn/go-xkms/pkg/cloudidentity"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
+	"github.com/jeremyhahn/go-xkms/pkg/seal"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
+
+func init() {
+	cloudSealCredentialCases[seal.StrategyAzureKV] = cloudSealCredentialCase{
+		provider: cloudidentity.ProviderAzure,
+		scope:    "https://vault.azure.net/.default",
+		configure: func(cfg *config.Config, setting string) {
+			cfg.Backends.AzureKV = &config.AzureKVConfig{
+				VaultURL:         "https://unit.vault.azure.net/",
+				TenantID:         "static-tenant",
+				ClientID:         "static-client",
+				ClientSecret:     &types.SecretValue{Raw: "credential://static"},
+				CredentialSource: setting,
+			}
+		},
+		source: func(t *testing.T, cfg *config.Config) (cloudidentity.Source, error) {
+			got, err := azureKVNodeSealConfig(cfg, storage.NewMemory(), testLogger())
+			if err != nil {
+				return nil, err
+			}
+			require.Empty(t, got.TenantID)
+			require.Empty(t, got.ClientID)
+			require.Nil(t, got.ClientSecret)
+			return got.Credentials, nil
+		},
+	}
+}
 
 func TestAzureKVNodeSealConfig_MapsBackendsAzureKV(t *testing.T) {
 	metadata := storage.NewMemory()
@@ -32,15 +61,18 @@ func TestAzureKVNodeSealConfig_MapsBackendsAzureKV(t *testing.T) {
 		VaultURL:           "http://localhost:8443",
 		ClientID:           "ignored-by-the-node-seal",
 		AllowLocalVaultURL: true,
+		CredentialSource:   "instance",
 	}}}
 
 	got, err := azureKVNodeSealConfig(cfg, metadata, testLogger())
 	require.NoError(t, err)
+	require.NotNil(t, got.Credentials)
 	require.Equal(t, &azurekv.Config{
 		VaultURL:           "http://localhost:8443",
 		AllowLocalVaultURL: true,
 		KeyStorage:         metadata,
 		CertStorage:        metadata,
+		Credentials:        got.Credentials,
 	}, got)
 }
 
@@ -60,9 +92,9 @@ func TestBuildAzureKVNodeSealBackend_RefusesAnInvalidBackendsAzureKV(t *testing.
 		azureCfg *config.AzureKVConfig
 		want     error
 	}{
-		{name: "missing vault URL", azureCfg: &config.AzureKVConfig{}, want: azurekv.ErrInvalidConfig},
-		{name: "malformed vault URL", azureCfg: &config.AzureKVConfig{VaultURL: "not a url"}, want: azurekv.ErrInvalidVaultURL},
-		{name: "local vault URL without opt-in", azureCfg: &config.AzureKVConfig{VaultURL: "https://localhost:8443"}, want: azurekv.ErrLocalVaultURLNotAllowed},
+		{name: "missing vault URL", azureCfg: &config.AzureKVConfig{CredentialSource: "instance"}, want: azurekv.ErrInvalidConfig},
+		{name: "malformed vault URL", azureCfg: &config.AzureKVConfig{VaultURL: "not a url", CredentialSource: "instance"}, want: azurekv.ErrInvalidVaultURL},
+		{name: "local vault URL without opt-in", azureCfg: &config.AzureKVConfig{VaultURL: "https://localhost:8443", CredentialSource: "instance"}, want: azurekv.ErrLocalVaultURLNotAllowed},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

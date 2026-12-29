@@ -20,6 +20,7 @@ import (
 	"log/slog"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend/azurekv"
+	"github.com/jeremyhahn/go-xkms/pkg/cloudidentity"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -41,10 +42,9 @@ func buildAzureKVNodeSealBackend(_ context.Context, cfg *config.Config, metadata
 }
 
 // azureKVNodeSealConfig maps backends.azurekv onto the node seal's backend
-// configuration. The node seal authenticates with DefaultAzureCredential
-// (environment, workload or managed identity): a configured client_secret
-// is a credential-service reference, and the credential service only exists
-// once the node is unsealed.
+// configuration. The node seal authenticates with the credential of the source
+// backends.azurekv.credential_source names and with no other: the section's
+// service principal is the ordinary backend's.
 func azureKVNodeSealConfig(cfg *config.Config, metadata storage.Backend, logger *slog.Logger) (*azurekv.Config, error) {
 	azureCfg := cfg.Backends.AzureKV
 	if azureCfg == nil {
@@ -52,12 +52,14 @@ func azureKVNodeSealConfig(cfg *config.Config, metadata storage.Backend, logger 
 			Reason: "strategy azurekv configured for the node seal but backends.azurekv is not set",
 		}
 	}
-	if azureCfg.ClientID != "" || azureCfg.ClientSecret != nil {
-		logger.Warn("node barrier: the azurekv node seal authenticates with DefaultAzureCredential; the configured service principal is not used for it")
+	source, err := cloudNodeSealSource(cfg, seal.StrategyAzureKV, cloudidentity.ProviderAzure, azureCfg.CredentialSource, logger)
+	if err != nil {
+		return nil, err
 	}
 	return &azurekv.Config{
 		VaultURL:           azureCfg.VaultURL,
 		AllowLocalVaultURL: azureCfg.AllowLocalVaultURL,
+		Credentials:        source,
 		KeyStorage:         metadata,
 		CertStorage:        metadata,
 	}, nil

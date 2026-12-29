@@ -20,7 +20,37 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/pkg/cloudidentity"
+	"github.com/jeremyhahn/go-xkms/pkg/config"
+	"github.com/jeremyhahn/go-xkms/pkg/seal"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
+
+func init() {
+	platformSealerCases[seal.StrategyAzureKV] = platformSealerCase{
+		provider: cloudidentity.ProviderAzure,
+		configure: func(cfg *config.Config, setting string) {
+			cfg.Backends.AzureKV = &config.AzureKVConfig{
+				VaultURL:         "https://unit.vault.azure.net/",
+				TenantID:         "static-tenant",
+				ClientID:         "static-client",
+				ClientSecret:     &types.SecretValue{Raw: "credential://static"},
+				CredentialSource: setting,
+			}
+		},
+		source: func(t *testing.T, s *Server) (cloudidentity.Source, error) {
+			got, err := s.azureKVPlatformSealerConfig()
+			if err != nil {
+				return nil, err
+			}
+			require.Empty(t, got.TenantID)
+			require.Empty(t, got.ClientID)
+			require.Nil(t, got.ClientSecret)
+			return got.Credentials, nil
+		},
+	}
+}
 
 // TestInitializePlatformStore_AzureKVNotConfiguredFailsClosed proves the
 // azurekv credential strategy fails closed with a typed error when
