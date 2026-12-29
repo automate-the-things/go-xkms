@@ -1,11 +1,11 @@
 # Hardware-root endorsement
 
-> **Status: NORMATIVE** · Scope: go-xkms · Last verified: 2026-12-10
+> **Status: NORMATIVE** · Scope: go-xkms · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Scope
 
-Some devices hold an attestation key with no manufacturer certificate, for example a firmware TPM whose endorsement key is created on the device. endorse-01 can certify such a key only when the device's hardware root of trust vouches for it. This row makes that evidence a registered format: the vendor trust anchor is data in the root store, the format's verifier is one implementation behind the Verifier's format interface, and the protocol does not change per platform. Today the format tables are fixed in code (`evidenceVerifiers` in `pkg/acme/challenges/device-attest-01` for `tpm` and `dice`; the endorsement kinds in `pkg/attestation/appraisal`) and no format is selected by a build tag; this row replaces them with the registry. The hardware classes of the evidence and key-release protocol ([engineering.md](../attested-key-release/engineering.md)) are entries of the same registry.
+Some devices hold an attestation key with no manufacturer certificate, for example a firmware TPM whose endorsement key is created on the device. endorse-01 can certify such a key only when the device's hardware root of trust vouches for it. This row makes that evidence a registered format: the vendor trust anchor is data in the root store, the format's verifier is one implementation behind the Verifier's format interface, and the protocol does not change per platform. The registry exists: `format.Registry` in `pkg/attestation/format`. A node's registry is built by `compose.BuildAttestationFormats` (`pkg/compose/attestation_formats.go:43`). It holds `tpm` and `dice`, which device-attest-01 verifies through it, and two entries without a verifier of their own, `xkms-launch-log` and the Android key format. Each entry names its class, its claims and the root purposes it anchors on; the appraiser takes its endorsement kinds from those root purposes and adds `reference-signer`. A format that is not registered is refused with a `*format.Error` naming it. Not built yet: the first hardware-root format (the EdgeLock enclave of the i.MX 95), endorse-01's use of such evidence, and the conformance test. The hardware classes of the evidence and key-release protocol ([engineering.md](../attested-key-release/engineering.md)) are entries of the same registry.
 
 ## Acceptance
 

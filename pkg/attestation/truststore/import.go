@@ -126,11 +126,11 @@ type PlatformRootLister interface {
 // server chain: the CAs an operator added for a deployment.
 //
 // The attestation purposes (tpm-manufacturer, android-hardware,
-// idevid-issuer, vm-vendor) are deliberately absent. They anchor device and
-// VM attestation chains, and a TLS session to a server is not one; promoting
-// them to TLS roots would widen what a TPM or CPU vendor root can
-// authenticate. PurposeSynced is
-// absent too: a certificate a paired device pushed is never an anchor.
+// idevid-issuer, vm-vendor, authenticator-maker) are deliberately absent.
+// They anchor device and VM attestation chains, and a TLS session to a server
+// is not one; promoting them to TLS roots would widen what a TPM, CPU or
+// authenticator maker's root can authenticate. PurposeSynced is absent too: a
+// certificate a paired device pushed is never an anchor.
 var tlsAnchorPurposes = []CertPurpose{PurposeUserCA, PurposeBootstrapCA, PurposeGeneral}
 
 // tlsRoots collects the store's TLS-eligible anchors.

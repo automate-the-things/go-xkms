@@ -100,7 +100,7 @@ func TestStore_RoundTripsTheStateDataKeyAndEveryMinimum(t *testing.T) {
 	want := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{
 		{Use: cryptoagility.UseStateDataKey, Allowed: []cryptoagility.Name{cryptoagility.Name(types.AEADAES256GCM)}},
 		{Use: cryptoagility.UseStoredSecret, Allowed: []cryptoagility.Name{cryptoagility.Name(types.AEADChaCha20Poly1305)}},
-		{Use: cryptoagility.UseSignedDocument, MinStrength: 128, MinRSAModulus: 3072, MinHashOutput: 384},
+		{Use: cryptoagility.UseKeyServiceSignature, MinStrength: 128, MinRSAModulus: 3072, MinHashOutput: 384},
 	}}
 	_, err := store.PutOperator(ctx, 0, want)
 	require.NoError(t, err)
@@ -123,7 +123,7 @@ func TestStore_RefusesAMinimumOutOfRange(t *testing.T) {
 	store := newStore(t)
 	ctx := context.Background()
 	_, err := store.PutOperator(ctx, 0, &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{
-		{Use: cryptoagility.UseSignedDocument, MinStrength: cryptoagility.MaxPolicyBits + 1},
+		{Use: cryptoagility.UseKeyServiceSignature, MinStrength: cryptoagility.MaxPolicyBits + 1},
 	}})
 	require.ErrorIs(t, err, cryptoagility.ErrInvalidPolicy)
 	got, err := store.Operator(ctx)
@@ -206,10 +206,10 @@ func TestWithin(t *testing.T) {
 // on the real key (cryptoagility.RSAModulusPermitted).
 func TestWithin_RSANamesUnderAMinimumModulus(t *testing.T) {
 	operator := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{
-		{Use: cryptoagility.UseSignedDocument, MinRSAModulus: 3072},
+		{Use: cryptoagility.UseKeyServiceSignature, MinRSAModulus: 3072},
 	}}
 	tenant := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{
-		{Use: cryptoagility.UseSignedDocument, Allowed: []cryptoagility.Name{
+		{Use: cryptoagility.UseKeyServiceSignature, Allowed: []cryptoagility.Name{
 			cryptoagility.Name(types.SigSHA384WithRSAPSS), cryptoagility.Name(types.SigSHA256WithRSA)}},
 	}}
 	assert.NoError(t, Within(tenant, operator))
@@ -221,10 +221,10 @@ func TestWithin_RSANamesUnderAMinimumModulus(t *testing.T) {
 // keeps below the minimum stays refused.
 func TestWithin_RSANamesUnderAMinimumStrength(t *testing.T) {
 	operator := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{
-		{Use: cryptoagility.UseSignedDocument, MinStrength: 128},
+		{Use: cryptoagility.UseKeyServiceSignature, MinStrength: 128},
 	}}
 	tenant := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{
-		{Use: cryptoagility.UseSignedDocument, Allowed: []cryptoagility.Name{
+		{Use: cryptoagility.UseKeyServiceSignature, Allowed: []cryptoagility.Name{
 			cryptoagility.Name(types.SigSHA384WithRSAPSS), cryptoagility.Name(types.SigSHA256WithRSA)}},
 	}}
 	assert.NoError(t, Within(tenant, operator))
@@ -438,4 +438,41 @@ func TestStore_PutTenantFenceFirstWriteUndone(t *testing.T) {
 	got, err := store.Tenant(ctx, "tenant-a")
 	require.NoError(t, err)
 	assert.Empty(t, got.Policy.Uses)
+}
+
+// TestStore_InterruptedOperatorWriteRecoveredByTheNextOne: an operator write
+// that stops after staging (a crash between stage and commit) is never
+// visible, refuses tenant writes with ErrRevisionConflict naming the staged
+// operator write and its recovery, and is replaced by the next operator write
+// at the committed revision, after which tenant writes succeed.
+func TestStore_InterruptedOperatorWriteRecoveredByTheNextOne(t *testing.T) {
+	store := newStore(t)
+	ctx := context.Background()
+	_, err := store.PutOperator(ctx, 0, digests(sha256, sha384, sha512))
+	require.NoError(t, err)
+
+	// The crash: stage an operator write and never commit it.
+	_, _, err = store.stage(ctx, operatorName, 1, digests(sha512))
+	require.NoError(t, err)
+
+	got, err := store.Operator(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, uint64(1), got.Revision, "the staged write is not visible")
+	require.Len(t, got.Policy.Uses, 1)
+	assert.Equal(t, []cryptoagility.Name{sha256, sha384, sha512}, got.Policy.Uses[0].Allowed)
+
+	_, err = store.PutTenant(ctx, "tenant-a", 0, digests(sha384))
+	require.ErrorIs(t, err, ErrRevisionConflict)
+	assert.Contains(t, err.Error(), "operator policy write is staged over revision 1")
+	assert.Contains(t, err.Error(), "rewrite the operator policy at revision 1")
+	tenant, err := store.Tenant(ctx, "tenant-a")
+	require.NoError(t, err)
+	assert.Zero(t, tenant.Revision, "the refused tenant write committed nothing")
+
+	rec, err := store.PutOperator(ctx, 1, digests(sha384, sha512))
+	require.NoError(t, err, "the next operator write replaces the staged one")
+	assert.Equal(t, uint64(2), rec.Revision)
+
+	_, err = store.PutTenant(ctx, "tenant-a", 0, digests(sha384))
+	require.NoError(t, err, "tenant writes succeed once the staged write is replaced")
 }

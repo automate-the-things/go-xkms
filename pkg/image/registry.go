@@ -25,6 +25,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -162,7 +163,8 @@ type registryClient struct {
 	tokens sync.Map
 }
 
-// request is one registry API request; body is resent on each retry.
+// request is one registry API request; body is resent on each retry, unless
+// once is set.
 type request struct {
 	method      string
 	url         *url.URL
@@ -177,7 +179,22 @@ type request struct {
 	// realm marks a token request to a registry's auth realm: it carries
 	// the basic credentials only, never a bearer token.
 	realm bool
+
+	// once marks a request that send does not repeat, because the answer it
+	// was built from may be out of date by then: the write of a tag. An
+	// error that send would have retried is an *unrepeatedError.
+	once bool
 }
+
+// unrepeatedError is a retryable error of a request marked once: the caller
+// may build the request again from a new read and send that.
+type unrepeatedError struct {
+	err error
+}
+
+func (e *unrepeatedError) Error() string { return e.err.Error() }
+
+func (e *unrepeatedError) Unwrap() error { return e.err }
 
 // response is a registry answer below a 5xx status.
 type response struct {
@@ -216,7 +233,6 @@ func NewRegistryClient(opts *RegistryOptions) (RegistryClient, error) {
 				Delay:  valueOr(opts.RetryDelay, DefaultRegistryRetryDelay),
 				Jitter: retryJitter,
 			},
-			RetryableFunc: retryable,
 		},
 	}, nil
 }
@@ -230,12 +246,12 @@ func valueOr[T comparable](value, fallback T) T {
 	return value
 }
 
-// retryable reports whether a registry request failed with an error worth
-// retrying: a 5xx answer or a transport error, never a canceled context.
-func retryable(err error) bool {
-	return errors.Is(err, ErrRegistryUnavailable) &&
-		!errors.Is(err, context.Canceled) &&
-		!errors.Is(err, context.DeadlineExceeded)
+// retryable reports whether a registry request made under the caller's ctx
+// failed with an error worth retrying: a 5xx answer or a transport error,
+// never once ctx is done. It asks ctx and not err, because the HTTP client's
+// own timeout is a context.DeadlineExceeded too, and that one is retried.
+func retryable(ctx context.Context, err error) bool {
+	return ctx.Err() == nil && errors.Is(err, ErrRegistryUnavailable)
 }
 
 // checkRedirect is the registry client's redirect policy. It refuses a
@@ -314,7 +330,10 @@ func manifestMediaType(resp *response) (string, error) {
 // PushAttestation pushes att's envelope and an OCI 1.1 referrer manifest
 // whose subject is the image, then adds the envelope to the image's cosign
 // ".att" manifest. Both are always written: cosign reads either, and a
-// registry without the referrers API serves only the tag.
+// registry without the referrers API serves only the tag. An existing ".att"
+// manifest that cannot be read stops the push before either is written. The
+// referrer is written once; the tag is read again before each repeat of its
+// write, so a repeat keeps the layers other signers added in between.
 func (c *registryClient) PushAttestation(ctx context.Context, ref *Reference, subject *Descriptor, att *Attestation) (*PushResult, error) {
 	if err := validReference(ref); err != nil {
 		return nil, err
@@ -343,23 +362,24 @@ func (c *registryClient) PushAttestation(ctx context.Context, ref *Reference, su
 	if err := c.pushBlob(ctx, ref, emptyJSON); err != nil {
 		return nil, err
 	}
-	referrer, header, err := c.pushManifest(ctx, ref, "", referrerManifest(subject, layer))
+
+	// The tag is read and its new manifest built before any manifest is
+	// pushed: a tag the attestation cannot be added to fails the push with
+	// nothing published, and a repeat of it adds no further referrer.
+	existing, err := c.tagManifest(ctx, ref, tag)
+	if err != nil {
+		return nil, err
+	}
+	manifest, err := c.extendManifest(ctx, ref, existing, layer)
 	if err != nil {
 		return nil, err
 	}
 
-	existing, err := c.manifest(ctx, ref, tag)
-	if err != nil && !errors.Is(err, ErrManifestNotFound) {
-		return nil, err
-	}
-	manifest, config, err := appendAttestationLayer(existing, layer)
+	referrer, header, err := c.pushManifest(ctx, ref, "", referrerManifest(subject, layer))
 	if err != nil {
 		return nil, err
 	}
-	if err := c.pushBlob(ctx, ref, config); err != nil {
-		return nil, err
-	}
-	if _, _, err := c.pushManifest(ctx, ref, tag, manifest); err != nil {
+	if err := c.pushTag(ctx, ref, tag, manifest, layer); err != nil {
 		return nil, err
 	}
 
@@ -368,6 +388,64 @@ func (c *registryClient) PushAttestation(ctx context.Context, ref *Reference, su
 		ReferrerIndexed: header.Get(headerOCISubject) == subject.Digest,
 		AttestationTag:  tag,
 	}, nil
+}
+
+// tagManifest returns the manifest tag names, one without layers when the
+// registry has no such tag.
+func (c *registryClient) tagManifest(ctx context.Context, ref *Reference, tag string) (*Manifest, error) {
+	manifest, err := c.manifest(ctx, ref, tag)
+	if errors.Is(err, ErrManifestNotFound) {
+		return &Manifest{}, nil
+	}
+	return manifest, err
+}
+
+// extendManifest returns the ".att" manifest that adds layer to existing, and
+// pushes the config it names.
+func (c *registryClient) extendManifest(ctx context.Context, ref *Reference, existing *Manifest, layer Descriptor) (*Manifest, error) {
+	manifest, config, err := appendAttestationLayer(existing, layer)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.pushBlob(ctx, ref, config); err != nil {
+		return nil, err
+	}
+	return manifest, nil
+}
+
+// pushTag puts manifest, which holds layer, under tag. A write that fails
+// with a retryable error may have reached the registry all the same, and
+// another signer may have added a layer since. So manifest is never sent
+// again: each repeat reads the tag, is done when the tag holds layer, and
+// otherwise writes what the tag holds now plus layer. Another signer's write
+// between a read and the write that follows it is still overwritten: the
+// distribution API has no conditional write that every registry supports.
+func (c *registryClient) pushTag(ctx context.Context, ref *Reference, tag string, manifest *Manifest, layer Descriptor) error {
+	retry := *c.retry
+	// Only the write is repeated here. Reads, blobs and token requests have
+	// used up their own retries when they fail.
+	retry.RetryableFunc = func(err error) bool {
+		var unrepeated *unrepeatedError
+		return errors.As(err, &unrepeated) && retryable(ctx, err)
+	}
+	repeat := false
+	return qrdbsdk.RetryDo(ctx, &retry, func(ctx context.Context) error {
+		if repeat {
+			existing, err := c.tagManifest(ctx, ref, tag)
+			if err != nil {
+				return err
+			}
+			if slices.ContainsFunc(existing.Layers, func(d Descriptor) bool { return d.Digest == layer.Digest }) {
+				return nil
+			}
+			if manifest, err = c.extendManifest(ctx, ref, existing, layer); err != nil {
+				return err
+			}
+		}
+		repeat = true
+		_, _, err := c.pushManifest(ctx, ref, tag, manifest)
+		return err
+	})
 }
 
 // Attestations returns the image's attestations from its OCI 1.1
@@ -656,8 +734,9 @@ func uploadLocation(uploads *url.URL, location, digest string) (*url.URL, error)
 	return resolved, nil
 }
 
-// pushManifest puts manifest under reference, its digest when reference is
-// empty, and returns its descriptor and the response header.
+// pushManifest puts manifest under the tag reference, or under its digest
+// when reference is empty, and returns its descriptor and the response
+// header. A write of a tag is sent once: see pushTag.
 func (c *registryClient) pushManifest(ctx context.Context, ref *Reference, reference string, manifest *Manifest) (Descriptor, http.Header, error) {
 	data, err := json.Marshal(manifest)
 	if err != nil {
@@ -669,7 +748,8 @@ func (c *registryClient) pushManifest(ctx context.Context, ref *Reference, refer
 		Size:         int64(len(data)),
 		ArtifactType: manifest.ArtifactType,
 	}
-	if reference == "" {
+	once := reference != ""
+	if !once {
 		reference = descriptor.Digest
 	}
 	resp, err := c.do(ctx, &request{
@@ -678,6 +758,7 @@ func (c *registryClient) pushManifest(ctx context.Context, ref *Reference, refer
 		contentType: manifest.MediaType,
 		body:        data,
 		credentials: true,
+		once:        once,
 	}, maxStatusBody)
 	if err != nil {
 		return Descriptor{}, nil, err
@@ -715,11 +796,17 @@ func (c *registryClient) staticToken() bool {
 	return c.auth != nil && c.auth.Token != ""
 }
 
-// send sends req, retrying 5xx answers and transport errors, and reads at
-// most limit bytes of the answer.
+// send sends req, retrying 5xx answers and transport errors until ctx is
+// done, and reads at most limit bytes of the answer. A request marked once is
+// not retried.
 func (c *registryClient) send(ctx context.Context, req *request, limit int64) (*response, error) {
+	retry := *c.retry
+	retry.RetryableFunc = func(err error) bool { return retryable(ctx, err) }
+	if req.once {
+		retry.MaxAttempts = 1
+	}
 	var resp *response
-	err := qrdbsdk.RetryDo(ctx, c.retry, func(ctx context.Context) error {
+	err := qrdbsdk.RetryDo(ctx, &retry, func(ctx context.Context) error {
 		attempt, err := c.attempt(ctx, req, limit)
 		if err != nil {
 			return err
@@ -727,6 +814,9 @@ func (c *registryClient) send(ctx context.Context, req *request, limit int64) (*
 		resp = attempt
 		return nil
 	})
+	if req.once && retryable(ctx, err) {
+		return nil, &unrepeatedError{err: err}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -764,6 +854,10 @@ func (c *registryClient) attempt(ctx context.Context, req *request, limit int64)
 		return nil, &errs.Joined{Lead: ErrRegistryUnavailable, Cause: err}
 	}
 	body, err := readBody(httpResp, limit)
+	if errors.Is(err, ErrResponseRead) {
+		// A body that breaks off is a transport error like any other.
+		return nil, &errs.Joined{Lead: ErrRegistryUnavailable, Cause: err}
+	}
 	if err != nil {
 		return nil, err
 	}

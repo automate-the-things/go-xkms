@@ -34,9 +34,6 @@ var (
 	// store.
 	ErrNilRecords = errors.New("keyrelease: nil policy record store")
 
-	// ErrInvalidRegistration is returned for a blank measurement log format.
-	ErrInvalidRegistration = errors.New("keyrelease: measurement log format must be named")
-
 	// ErrNilRecord is returned for a request without a key policy record.
 	ErrNilRecord = errors.New("keyrelease: nil key policy record")
 

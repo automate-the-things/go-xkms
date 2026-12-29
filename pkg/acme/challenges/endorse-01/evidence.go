@@ -40,25 +40,37 @@ func NewNonce() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(raw), nil
 }
 
-// ParseEvidence reads a challenge answer. An empty answer, or the empty
-// object, carries no evidence: present is false.
+// activationFields are the members of an endorse-01 answer that complete the
+// EK credential activation. They travel beside the evidence and are not part
+// of it.
+var activationFields = []string{"challengeId", "secret"}
+
+// ParseEvidence reads a challenge answer. An answer that is empty, the empty
+// object, or only the completion of the EK credential activation carries no
+// evidence: present is false.
 func ParseEvidence(payload []byte) (ev Evidence, present bool, err error) {
 	trimmed := bytes.TrimSpace(payload)
 	if len(trimmed) == 0 {
 		return Evidence{}, false, nil
 	}
-	// Only the empty answer and the empty object are the legacy answer;
-	// anything else claims to carry evidence, so a payload that does not
-	// decode, or names a field Evidence has not, is malformed evidence and
-	// never passes for an empty answer.
+	// Anything beside the activation's own members claims to carry evidence,
+	// so a payload that does not decode, or names a field Evidence has not,
+	// is malformed evidence and never passes for an answer without any.
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(trimmed, &fields); err != nil {
 		return Evidence{}, true, fmt.Errorf("%w: %v", ErrMalformedEvidence, err)
 	}
+	for _, name := range activationFields {
+		delete(fields, name)
+	}
 	if len(fields) == 0 {
 		return Evidence{}, false, nil
 	}
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	rest, err := json.Marshal(fields)
+	if err != nil {
+		return Evidence{}, true, fmt.Errorf("%w: %v", ErrMalformedEvidence, err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(rest))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&ev); err != nil {
 		return Evidence{}, true, fmt.Errorf("%w: %v", ErrMalformedEvidence, err)

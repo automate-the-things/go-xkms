@@ -11,7 +11,7 @@
 //  2. Commercial License
 //     Contact licensing@automatethethings.com for commercial licensing options.
 
-import type { HttpCore } from '../http.js';
+import { encodePathSegment, type HttpCore } from '../http.js';
 import type {
   TPMAuthorityRotateResponse,
   TPMObjectKind,
@@ -38,7 +38,7 @@ export function pcrBranch(bank: string, pcrs: number[]): TPMPolicyBranch {
 }
 
 function policyPath(name: string, action?: string): string {
-  const path = `${BASE}/${encodeURIComponent(name)}`;
+  const path = `${BASE}/${encodePathSegment(name)}`;
   return action ? `${path}/${action}` : path;
 }
 
@@ -139,7 +139,7 @@ export class TpmPolicyClient {
     keyId: string,
     opts: { tenantId?: string; kind?: TPMObjectKind } = {},
   ): Promise<TPMObjectPolicyResponse> {
-    return this.http.request('GET', `/api/v1/keys/${encodeURIComponent(keyId)}/tpm-policy`, {
+    return this.http.request('GET', `/api/v1/keys/${encodePathSegment(keyId)}/tpm-policy`, {
       query: { tenant_id: opts.tenantId, kind: opts.kind },
     });
   }

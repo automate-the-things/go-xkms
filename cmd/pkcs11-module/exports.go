@@ -30,6 +30,7 @@ package main
 import "C"
 
 import (
+	"log/slog"
 	"math"
 	"unsafe"
 
@@ -228,7 +229,13 @@ func C_Initialize(pInitArgs C.CK_VOID_PTR) (rv C.CK_RV) {
 		return C.CK_RV(initializeOffline())
 	}
 
-	mrv := module.GetGlobalModule().Initialize(nil)
+	m := module.GetGlobalModule()
+	mrv := m.Initialize(nil)
+	// A CK_RV cannot say why, and an application such as jarsigner prints only
+	// its own "Initialization failed", so the reason goes to the log.
+	if mrv != module.CKR_OK && mrv != module.CKR_CRYPTOKI_ALREADY_INITIALIZED {
+		slog.Error("pkcs11: cannot initialize the module", "error", m.LastInitError())
+	}
 	return C.CK_RV(mrv)
 }
 
@@ -722,6 +729,11 @@ func C_Login(hSession C.CK_SESSION_HANDLE, userType C.CK_USER_TYPE, pPin C.CK_UT
 	}
 
 	mrv := module.GetGlobalModule().Login(module.SessionHandle(hSession), module.UserType(userType), pin)
+	// Java's keytool and jarsigner print only "load failed" for a refused
+	// PIN; the return value's name on stderr says which refusal it was.
+	if mrv != module.CKR_OK && mrv != module.CKR_USER_ALREADY_LOGGED_IN {
+		slog.Error("pkcs11: login refused", "reason", mrv.String())
+	}
 	return C.CK_RV(mrv)
 }
 

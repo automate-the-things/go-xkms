@@ -60,6 +60,28 @@ var updateProfileGolden = flag.Bool("update-profile-golden", false,
 
 const profileGoldenDir = "testdata/profile-golden"
 
+// profileGoldenTenantCAProfiles issue only under a recorded cluster CA of the
+// issuing tenant, never under the fixed root here, and only the kubernetes
+// build tag registers them: their goldens are in
+// testdata/profile-golden/kubernetes, guarded by
+// pkg/ca/profile_kubernetes_golden_test.go under that tag.
+var profileGoldenTenantCAProfiles = map[string]bool{
+	"kubernetes-client":  true,
+	"kubernetes-serving": true,
+}
+
+// profileGoldenNames lists the profiles of the default registry this file
+// guards: all of them but profileGoldenTenantCAProfiles.
+func profileGoldenNames() []string {
+	var names []string
+	for _, name := range ca.NewDefaultProfileRegistry().List() {
+		if !profileGoldenTenantCAProfiles[name] {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
 const profileGoldenHeader = `Golden certificate of the %q certificate profile (docs/SPEC.md row
 public-surface-stability), issued by Issuer.Issue from the fixed spec of
 pkg/ca/profile_golden_test.go. Regenerate with -update-profile-golden; from
@@ -125,6 +147,9 @@ func profileGoldenSpec(t *testing.T, serial int64, profile ca.ProfileProvider) *
 	switch name {
 	case ca.ProfileNameIPsecVTEP:
 		spec.IPAddresses = []net.IP{net.ParseIP("192.0.2.1")}
+	case ca.ProfileNamePublisher:
+		spec.Subject.CommonName = "publisher.golden.example"
+		spec.DNSNames = []string{"publisher.golden.example"}
 	case ca.ProfileNameX509SVID:
 		spec.URIs = []*url.URL{{Scheme: "spiffe", Host: "golden", Path: "/workload"}}
 	case ca.ProfileNameDICEDeviceIdentity:
@@ -200,7 +225,7 @@ func checkProfileGolden(name, path string, cert *x509.Certificate) error {
 
 func TestProfileGolden_EveryProfileIssuesItsGoldenCertificate(t *testing.T) {
 	registry := ca.NewDefaultProfileRegistry()
-	names := registry.List()
+	names := profileGoldenNames()
 	if len(names) == 0 {
 		t.Fatal("the default profile registry lists no profiles")
 	}
@@ -251,7 +276,7 @@ func TestProfileGolden_EveryGoldenNamesARegisteredProfile(t *testing.T) {
 		}
 	}
 	sort.Strings(goldens)
-	if err := publicsurface.Check("certificate profiles", goldens, ca.NewDefaultProfileRegistry().List()); err != nil {
+	if err := publicsurface.Check("certificate profiles", goldens, profileGoldenNames()); err != nil {
 		t.Fatalf("the registered certificate profiles differ from their goldens: %v", err)
 	}
 }

@@ -16,7 +16,7 @@ var ErrNoHardwareRoot = errors.New("truststore: no hardware-root anchor")
 // HardwareRoots returns the anchors of purpose hardware-root: the roots that
 // endorse-01 hardware evidence must chain to. An empty set is an error, so a
 // caller never verifies evidence against no anchors at all.
-func HardwareRoots(store TrustStore) ([]*x509.Certificate, error) {
+func HardwareRoots(store PurposeLister) ([]*x509.Certificate, error) {
 	if store == nil {
 		return nil, ErrNoHardwareRoot
 	}

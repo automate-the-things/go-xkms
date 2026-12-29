@@ -20,6 +20,7 @@ import (
 	"crypto/sha512"
 	"errors"
 	"math/big"
+	"net"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -35,6 +36,7 @@ import (
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/dao"
 	"github.com/jeremyhahn/go-xkms/pkg/pkcs11/module"
@@ -82,12 +84,15 @@ func newTestServer(t *testing.T, uids []uint32) *Server {
 		DefaultBackend: "software",
 		StateDAOs:      testutil.NewMemoryDAOFactory(),
 		Slots:          []Slot{{Token: testToken, Keys: []string{testLabel, testLabel2}}},
+		KeyUseAudit:    audittest.Discard{},
 	})
 	require.NoError(t, err)
 	return srv
 }
 
-// serve starts srv and waits until its socket accepts connections.
+// serve starts srv and waits until its socket accepts connections. The socket
+// file exists from bind, before listen, so only a completed dial proves a
+// client is not refused.
 func serve(t *testing.T, srv *Server) {
 	t.Helper()
 	done := make(chan error, 1)
@@ -101,16 +106,38 @@ func serve(t *testing.T, srv *Server) {
 	defer ticker.Stop()
 	deadline := time.After(5 * time.Second)
 	for {
-		if _, err := os.Stat(srv.SocketPath()); err == nil {
+		if conn, err := net.Dial("unix", srv.SocketPath()); err == nil {
+			settleProbe(t, srv, conn)
 			return
 		}
 		select {
 		case err := <-done:
-			t.Fatalf("server exited before binding: %v", err)
+			done <- err // the cleanup above receives it again
+			t.Fatalf("server exited before listening: %v", err)
 		case <-deadline:
-			t.Fatal("server did not bind its socket")
+			t.Fatal("server did not listen on its socket")
 		case <-ticker.C:
 		}
+	}
+}
+
+// settleProbe closes serve's readiness connection once the server has decided
+// its admission, and drops that decision from a recordingAdmission, so a test
+// sees only the peers it connects itself. The server speaks first to an
+// admitted peer (its HTTP/2 SETTINGS) and hangs up on a refused one, so either
+// outcome of the read follows the decision.
+func settleProbe(t *testing.T, srv *Server, conn net.Conn) {
+	t.Helper()
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
+	_, err := conn.Read(make([]byte, 1))
+	require.NotErrorIs(t, err, os.ErrDeadlineExceeded, "the server did not answer the readiness probe")
+	require.NoError(t, conn.Close())
+
+	if admission, ok := srv.config.PeerAdmission.(*recordingAdmission); ok {
+		admission.mu.Lock()
+		defer admission.mu.Unlock()
+		require.Len(t, admission.requests, 1, "only the readiness probe has connected")
+		admission.requests = nil
 	}
 }
 
@@ -353,6 +380,7 @@ func TestNewValidatesConfig(t *testing.T) {
 			Backends:    backends,
 			StateDAOs:   testutil.NewMemoryDAOFactory(),
 			Slots:       []Slot{{Token: testToken, Keys: []string{testLabel}}},
+			KeyUseAudit: audittest.Discard{},
 		}
 	}
 	tests := map[string]struct {
@@ -369,6 +397,9 @@ func TestNewValidatesConfig(t *testing.T) {
 		"empty label":   {func(c *Config) { c.Slots = []Slot{{Token: "t", Keys: []string{""}}} }, ErrSlotKeysRequired},
 		"duplicate":     {func(c *Config) { c.Slots = append(c.Slots, c.Slots[0]) }, ErrSlotDuplicate},
 		"default unset": {func(c *Config) { c.DefaultBackend = "tpm2" }, xkms.ErrDefaultBackendNotFound},
+		// A sign server with no host key-use audit sink is refused rather
+		// than given a private sink the host cannot read.
+		"key-use audit": {func(c *Config) { c.KeyUseAudit = nil }, xkms.ErrKeyUseAuditNotConfigured},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -394,6 +425,7 @@ func TestNewRefusesAStateFactoryWithoutTheDatabase(t *testing.T) {
 		Backends:    map[string]xkms.Backend{"software": newSoftwareBackend(t)},
 		StateDAOs:   dao.NewStoreFactory(nil),
 		Slots:       []Slot{{Token: testToken, Keys: []string{testLabel}}},
+		KeyUseAudit: audittest.Discard{},
 	})
 	var serr *Error
 	require.ErrorAs(t, err, &serr)
@@ -457,6 +489,7 @@ func TestServeReportsBindFailure(t *testing.T) {
 		Backends:    map[string]xkms.Backend{"software": newSoftwareBackend(t)},
 		StateDAOs:   testutil.NewMemoryDAOFactory(),
 		Slots:       []Slot{{Token: testToken, Keys: []string{testLabel}}},
+		KeyUseAudit: audittest.Discard{},
 	})
 	require.NoError(t, err)
 

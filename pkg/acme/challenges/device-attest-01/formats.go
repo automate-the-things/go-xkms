@@ -15,148 +15,191 @@ package deviceattest01
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
+	"crypto/x509"
 	"fmt"
+	"sync"
 
-	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
 
-// The platform classes and trust-root purposes of this package's formats.
-// The root purposes are the stored endorsement kinds that anchor them.
-const (
-	classTPM = "tpm"
-	// DICE devices are of class trustzone, which enrols and is appraised
-	// but is not a release target (docs/attested-key-release/engineering.md
-	// section 2).
-	classDICE = "trustzone"
-
-	rootPurposeAKRoot = "ak-root"
-	rootPurposeEKRoot = "ek-root"
-)
-
-// FormatSource is an AttestationVerifier that carries the server's format
-// registry. VerifyAttestation dispatches through it; a verifier without one
-// gets this package's formats (Formats).
-type FormatSource interface {
-	Formats() *format.Registry
+// Evidence is the Body of the format.Evidence a device-attest-01 format's
+// verifier receives: the attestation object, the server's verifier, and the
+// key authorization the evidence must cover.
+type Evidence struct {
+	Object           *AttestationObject
+	Verifier         AttestationVerifier
+	KeyAuthorization string
 }
 
-// Formats returns the registry entries of the formats this package verifies,
-// tpm and dice. Each entry's verifier takes the attestation request as the
-// evidence payload, the key authorization as the nonce, and an
-// AttestationVerifier as its anchors.
-func Formats() []format.Entry {
-	return []format.Entry{
-		{
-			Name:         format.Name(FormatTPM),
-			Class:        classTPM,
-			RootPurposes: []string{rootPurposeAKRoot, rootPurposeEKRoot},
-			Verifier:     entryVerifier(FormatTPM, verifyTPMAttestation),
-			Release:      true,
-		},
-		{
-			Name:     format.Name(FormatDICE),
-			Class:    classDICE,
-			Verifier: entryVerifier(FormatDICE, verifyDICEAttestation),
-		},
-	}
+// CSRBinder is implemented by the format.Verifier of a format whose key
+// binding completes against the certificate request, at finalization.
+// BindCSRKeyIn binds a format by its registry entry's verifier, so a
+// registered format brings its own binding rule; a verifier that does not
+// implement it has no binding this carrier can express.
+type CSRBinder interface {
+	// CSREvidence returns the evidence pkg/attestation's binding gate judges
+	// for the verified attestation and the certificate request whose key must
+	// be the attested key.
+	CSREvidence(v *VerifiedAttestation, csr *x509.CertificateRequest) (*attestation.Evidence, error)
 }
 
-// entriesByFormat indexes entries by their format.
-func entriesByFormat(entries []format.Entry) map[AttestationFormat]format.Entry {
-	byFormat := make(map[AttestationFormat]format.Entry, len(entries))
-	for _, e := range entries {
-		byFormat[AttestationFormat(e.Name)] = e
-	}
-	return byFormat
+// bindingVerifier is a format.Verifier that is also a CSRBinder.
+type bindingVerifier struct {
+	format.Verifier
+	bind func(*VerifiedAttestation, *x509.CertificateRequest) (*attestation.Evidence, error)
 }
 
-// formatsOf returns the verifier's registry, or one holding Formats.
-func formatsOf(verifier AttestationVerifier) *format.Registry {
-	if src, ok := verifier.(FormatSource); ok {
-		if reg := src.Formats(); reg != nil {
-			return reg
-		}
-	}
-	reg, err := format.NewRegistry(Formats()...)
-	if err != nil {
-		// Formats names each format once under one class.
-		panic(fmt.Sprintf("device-attest-01: %v", err))
-	}
-	return reg
+// CSREvidence implements CSRBinder.
+func (b bindingVerifier) CSREvidence(v *VerifiedAttestation, csr *x509.CertificateRequest) (*attestation.Evidence, error) {
+	return b.bind(v, csr)
 }
 
-// verifyRegistered checks the attestation object with its format's entry in
-// formats. A format without an entry, or whose entry does not verify
-// device-attest-01 evidence, is refused by its name.
-func verifyRegistered(ctx context.Context, formats *format.Registry, obj *AttestationObject, payload []byte, verifier AttestationVerifier, expectedKeyAuth string) (*VerifiedAttestation, error) {
-	entry, err := formats.Lookup(format.Name(obj.Format))
-	if err != nil {
-		return nil, &errs.Joined{Lead: ErrInvalidAttestationFormat, Cause: err}
-	}
-	if entry.Verifier == nil {
-		return nil, &errs.Detail{Err: ErrInvalidAttestationFormat, Detail: fmt.Sprintf("format %q has no verifier", obj.Format)}
-	}
-	result, err := entry.Verifier.Verify(ctx, format.Evidence{Payload: payload, Nonce: []byte(expectedKeyAuth), Anchors: verifier})
-	if err != nil {
-		return nil, err
-	}
-	verified, ok := result.Detail.(*VerifiedAttestation)
-	if !ok || verified == nil {
-		return nil, &errs.Detail{Err: ErrInvalidAttestationFormat, Detail: fmt.Sprintf("format %q gives no device-attest-01 result", obj.Format)}
-	}
-	return verified, nil
+// CSRBindingFormatVerifier is FormatVerifier for a format whose key binding
+// completes against the certificate request: the verifier it returns is also
+// a CSRBinder, whose evidence bind builds.
+func CSRBindingFormatVerifier(verify evidenceVerifier, bind func(*VerifiedAttestation, *x509.CertificateRequest) (*attestation.Evidence, error)) format.Verifier {
+	return bindingVerifier{Verifier: FormatVerifier(verify), bind: bind}
 }
 
-// entryVerifier adapts one of this package's evidence checks to a registry
-// verifier.
-func entryVerifier(name AttestationFormat, check evidenceVerifier) format.Verifier {
+// FormatVerifier adapts a device-attest-01 evidence check to a
+// format.Verifier. Its result's Detail is the *VerifiedAttestation the check
+// returned.
+func FormatVerifier(verify evidenceVerifier) format.Verifier {
 	return format.VerifierFunc(func(ctx context.Context, ev format.Evidence) (*format.Result, error) {
-		verifier, ok := ev.Anchors.(AttestationVerifier)
-		if !ok || verifier == nil {
-			return nil, ErrNoAttestationVerifier
+		in, ok := ev.Body.(*Evidence)
+		if !ok || in == nil || in.Object == nil {
+			return nil, &errs.Detail{Err: ErrInvalidAttestationObject, Detail: fmt.Sprintf("format %q got no device-attest-01 evidence", ev.Format)}
 		}
-		obj, err := ParseAttestationRequest(ev.Payload)
-		if err != nil {
-			return nil, caerrors.MalformedError("device-attest-01: %v", err)
-		}
-		if AttestationFormat(obj.Format) != name {
-			return nil, &errs.Detail{Err: ErrInvalidAttestationFormat, Detail: fmt.Sprintf("format %q evidence given to the %q verifier", obj.Format, name)}
-		}
-		verified, err := check(ctx, obj, verifier, string(ev.Nonce))
+		verified, err := verify(ctx, in.Object, in.Verifier, in.KeyAuthorization)
 		if err != nil {
 			return nil, err
 		}
-		return &format.Result{Format: format.Name(name), Device: deviceIdentity(name, verified), Detail: verified}, nil
+		if verified == nil {
+			return nil, &errs.Detail{Err: ErrInvalidAttestationObject, Detail: fmt.Sprintf("format %q verified nothing", ev.Format)}
+		}
+		return &format.Result{Detail: verified}, nil
 	})
 }
 
-// deviceIdentity names the hardware identity of verified evidence: the
-// verified UEID of a DICE alias, else the SHA-256 of the leaf certificate,
-// else of the attested key's public area.
-func deviceIdentity(name AttestationFormat, verified *VerifiedAttestation) string {
-	if name == FormatDICE {
-		// The alias certificate is minted for each challenge and carries
-		// its nonce, so its bytes differ on every answer: the device is
-		// named by the verified UEID it carries, which stays the same. An
-		// alias without one names no device, which matches no record.
-		ueid, err := DeviceIdentityFromCertificate(FormatDICE, verified.Leaf)
-		if err != nil {
-			return ""
-		}
-		return ueid
+// csrBinderIn returns the CSRBinder of name's entry in formats. A format the
+// registry does not hold, or holds without a verifier, is refused with
+// ErrKeyBindingUnavailable and a *format.Error naming it: a record verified
+// under a format the server no longer verifies is not bound. A verifier that
+// is no CSRBinder has no binding this carrier can express, and is refused
+// rather than passed.
+func csrBinderIn(formats *format.Registry, name AttestationFormat) (CSRBinder, error) {
+	entry, err := formats.Lookup(format.Name(name))
+	if err != nil {
+		return nil, &errs.Joined{Lead: ErrKeyBindingUnavailable, Detail: "the format is not one this server verifies", Cause: err}
 	}
-	switch {
-	case verified.Leaf != nil:
-		sum := sha256.Sum256(verified.Leaf.Raw)
-		return hex.EncodeToString(sum[:])
-	case len(verified.PubArea) > 0:
-		sum := sha256.Sum256(verified.PubArea)
-		return hex.EncodeToString(sum[:])
-	default:
-		return ""
+	if entry.Verifier == nil {
+		return nil, &errs.Joined{
+			Lead:   ErrKeyBindingUnavailable,
+			Detail: "the format is not one this server verifies",
+			Cause:  &format.Error{Format: entry.Name, Err: format.ErrNoVerifier},
+		}
+	}
+	binder, ok := entry.Verifier.(CSRBinder)
+	if !ok {
+		return nil, &errs.Detail{
+			Err:    ErrKeyBindingUnavailable,
+			Detail: string(name) + " does not bind the attested key through the CSR",
+		}
+	}
+	return binder, nil
+}
+
+// bindsThroughTheCSRIn reports whether this format's key binding can only be
+// completed against the CSR, which is to say later than the challenge: its
+// entry in formats has a CSRBinder.
+func (v *VerifiedAttestation) bindsThroughTheCSRIn(formats *format.Registry) bool {
+	if v == nil {
+		return false
+	}
+	_, err := csrBinderIn(formats, v.Format)
+	return err == nil
+}
+
+// BindCSRKeyIn is BindCSRKey by the formats registered in formats: the
+// format's own entry decides how its key binds (CSRBinder), and a format the
+// registry no longer verifies is refused with ErrKeyBindingUnavailable and a
+// *format.Error naming it, never bound by a rule the server dropped.
+func (v *VerifiedAttestation) BindCSRKeyIn(formats *format.Registry, csr *x509.CertificateRequest) error {
+	if v == nil {
+		return ErrNoVerifiedAttestation
+	}
+	if csr == nil {
+		return &errs.Detail{Err: ErrKeyBindingUnavailable, Detail: "no certificate request to bind to"}
+	}
+	binder, err := csrBinderIn(formats, v.Format)
+	if err != nil {
+		return err
+	}
+	evidence, err := binder.CSREvidence(v, csr)
+	if err != nil {
+		return err
+	}
+	if err := csr.CheckSignature(); err != nil {
+		return &errs.Joined{
+			Lead:   attestation.ErrKeyNotBound,
+			Detail: "the certificate request signature does not verify",
+			Cause:  err,
+		}
+	}
+
+	return attestation.VerifyInvariants(evidence)
+}
+
+// FormatEntries returns the registry entries of the formats device-attest-01
+// verifies: "tpm" (an AIK chain and a TPM2_Certify over the key
+// authorization) and "dice" (a provisioning record and a DICE nonce).
+func FormatEntries() []format.Entry {
+	return []format.Entry{
+		{
+			Name:         format.Name(FormatTPM),
+			Class:        "tpm",
+			RootPurposes: []string{"ak-root"},
+			Claims: map[string]claims.Class{
+				"ak_certificate_pem": claims.ClassEndorsed,
+				"key_origin":         claims.ClassVerified,
+			},
+			Verifier: CSRBindingFormatVerifier(verifyTPMAttestation, tpmCSREvidence),
+		},
+		{
+			Name:  format.Name(FormatDICE),
+			Class: "dice",
+			Claims: map[string]claims.Class{
+				"key_origin":      claims.ClassVerified,
+				"root_class":      claims.ClassVerified,
+				"firmware_stages": claims.ClassMeasured,
+			},
+			Verifier: CSRBindingFormatVerifier(verifyDICEAttestation, diceCSREvidence),
+		},
 	}
 }
+
+// RegisterFormats registers FormatEntries in reg.
+func RegisterFormats(reg *format.Registry) error {
+	for _, e := range FormatEntries() {
+		if err := reg.Register(e); err != nil {
+			return fmt.Errorf("device-attest-01: register format: %w", err)
+		}
+	}
+	return nil
+}
+
+// NewFormats returns a registry holding FormatEntries and nothing else.
+func NewFormats() (*format.Registry, error) {
+	reg := format.NewRegistry()
+	if err := RegisterFormats(reg); err != nil {
+		return nil, err
+	}
+	return reg, nil
+}
+
+// defaultFormats is the registry VerifyAttestation and
+// ValidateAttestationFormat use when no registry is given: FormatEntries.
+var defaultFormats = sync.OnceValues(NewFormats)

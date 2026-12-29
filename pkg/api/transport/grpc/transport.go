@@ -188,7 +188,7 @@ func (t *Transport) Connect(ctx context.Context) error {
 	// Connect to the server
 	conn, err := grpc.NewClient(t.config.Address, opts...)
 	if err != nil {
-		return &errs.Detail{Err: ErrConnectionFailed, Detail: fmt.Sprintf("%v", err)}
+		return fmt.Errorf("%w: %w", ErrConnectionFailed, err)
 	}
 
 	t.conn = conn
@@ -200,7 +200,7 @@ func (t *Transport) Connect(ctx context.Context) error {
 		if closeErr := t.conn.Close(); closeErr != nil {
 			log.Printf("failed to close gRPC connection after health check failure: %v", closeErr)
 		}
-		return &errs.Detail{Err: ErrConnectionFailed, Detail: fmt.Sprintf("%v", err)}
+		return fmt.Errorf("%w: %w", ErrConnectionFailed, err)
 	}
 
 	t.connected = true
@@ -442,6 +442,7 @@ func (t *Transport) Sign(ctx context.Context, req *transport.SignRequest) (*tran
 	return &transport.SignResponse{
 		Signature:  resp.Signature,
 		KeyVersion: resp.KeyVersion,
+		Hash:       resp.Hash,
 	}, nil
 }
 
@@ -689,6 +690,8 @@ func (t *Transport) ExportKey(ctx context.Context, req *transport.ExportKeyReque
 		KeyID:              req.KeyID,
 		WrappedKeyMaterial: resp.WrappedKey,
 		Algorithm:          resp.Algorithm,
+		ImportToken:        resp.ImportToken,
+		Metadata:           resp.Metadata,
 	}, nil
 }
 
@@ -814,6 +817,7 @@ func (t *Transport) SignOTAImage(ctx context.Context, req *transport.OTAImageSig
 	return &transport.SignResponse{
 		Signature:  resp.Signature,
 		KeyVersion: resp.KeyVersion,
+		Hash:       resp.Hash,
 	}, nil
 }
 
@@ -839,7 +843,8 @@ func (t *Transport) GetImportParameters(ctx context.Context, req *transport.GetI
 
 	expiresAt := ""
 	if resp.ExpiresAt != nil {
-		expiresAt = resp.ExpiresAt.AsTime().String()
+		// RFC 3339 in UTC: the format every transport writes and the CLI parses.
+		expiresAt = resp.ExpiresAt.AsTime().UTC().Format(time.RFC3339Nano)
 	}
 
 	return &transport.GetImportParametersResponse{
@@ -874,6 +879,8 @@ func (t *Transport) WrapKey(ctx context.Context, req *transport.WrapKeyRequest) 
 	return &transport.WrapKeyResponse{
 		WrappedKeyMaterial: resp.WrappedKey,
 		Algorithm:          resp.Algorithm,
+		ImportToken:        resp.ImportToken,
+		Metadata:           resp.Metadata,
 	}, nil
 }
 
@@ -1613,28 +1620,6 @@ func (t *Transport) IsRevoked(ctx context.Context, req *transport.IsRevokedReque
 
 // ==================== TCG CA Operations ====================
 
-// IssueEKCertificate issues an Endorsement Key certificate.
-func (t *Transport) IssueEKCertificate(ctx context.Context, req *transport.IssueEKCertificateRequest) (*transport.IssueEKCertificateResponse, error) {
-	if !t.connected {
-		return nil, ErrNotConnected
-	}
-
-	resp, err := t.client.IssueEKCertificate(ctx, &pb.IssueEKCertificateRequest{
-		CommonName:   req.CommonName,
-		Organization: req.Organization,
-		EkPublicKey:  req.EKPublicKey,
-	})
-	if err != nil {
-		return nil, &errs.Wrapped{Msg: "issue EK certificate failed", Err: err}
-	}
-
-	return &transport.IssueEKCertificateResponse{
-		CertificateDER: resp.GetCertificateDer(),
-		CertificatePEM: resp.GetCertificatePem(),
-		SerialNumber:   resp.GetSerialNumber(),
-	}, nil
-}
-
 // IssueAKCertificate issues an Attestation Key certificate.
 func (t *Transport) IssueAKCertificate(ctx context.Context, req *transport.IssueAKCertificateRequest) (*transport.IssueAKCertificateResponse, error) {
 	if !t.connected {
@@ -1772,6 +1757,7 @@ func (t *Transport) ListPIVSlots(ctx context.Context, req *transport.ListPIVSlot
 			Name:        s.Name,
 			Description: s.Description,
 			HasCert:     s.HasCert,
+			HasKey:      s.HasKey,
 			Subject:     s.Subject,
 			Algorithm:   s.Algorithm,
 			KeySize:     int(s.KeySize),

@@ -93,7 +93,7 @@ func VerifyEKCertificate(leaf *x509.Certificate, intermediates []*x509.Certifica
 	}
 
 	// An EK certificate is an end-entity credential (TCG EK Credential
-	// Profile v2.6 §3.2.9: cA FALSE). An issuing CA carries the same EK
+	// Profile v2.7 §3.2.10: cA FALSE). An issuing CA carries the same EK
 	// extended key usage and, placed among the anchors, verifies as its own
 	// chain: it is never accepted in place of a device's EK certificate.
 	if leaf.IsCA {

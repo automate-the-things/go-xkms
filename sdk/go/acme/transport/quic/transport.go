@@ -535,7 +535,9 @@ func httpStatusToError(op string, statusCode int, message string) error {
 		return errors.NewRateLimited(op, message)
 	case http.StatusInternalServerError:
 		return errors.NewInternal(op, message)
-	case http.StatusServiceUnavailable:
+	case http.StatusNotImplemented:
+		return errors.NewUnimplemented(op, message)
+	case http.StatusBadGateway, http.StatusServiceUnavailable:
 		return errors.NewUnavailable(op, message)
 	case http.StatusGatewayTimeout:
 		return errors.NewTimeout(op, message)

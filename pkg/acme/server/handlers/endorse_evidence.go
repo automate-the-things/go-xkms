@@ -26,7 +26,7 @@ import (
 // is the trust store the hardware-root anchors are read from.
 type EndorseEvidence struct {
 	Formats *format.Registry
-	Roots   truststore.TrustStore
+	Roots   truststore.PurposeLister
 }
 
 // ErrEndorseEvidence is the error every refused endorse-01 evidence answer
@@ -121,11 +121,7 @@ func (s *RestService) endorseEvidenceRequired(ctx context.Context, account *enti
 // The binding is validated exactly as a required one would be: in use, bound
 // to this account, of purpose endorse-01 and naming identifier.
 func (s *RestService) endorseEvidenceBinding(ctx context.Context, account *entities.ACMEAccount, identifier string) (*entities.ExternalAccountBinding, error) {
-	eabDAO, err := s.storageFactory.ExternalAccountBindingDAO()
-	if err != nil {
-		return nil, fmt.Errorf("external account bindings: %w", err)
-	}
-	auth, err := NewEndorseEABValidator(eabDAO, true, s.endorseDeviceIDMetaKey).ValidateEndorseAuthorization(ctx, account, identifier)
+	auth, err := newEndorseValidator(newBindingLookup(s.storageFactory), true, s.endorseDeviceIDMetaKey).ValidateEndorseAuthorization(ctx, account, identifier)
 	if err != nil {
 		return nil, err
 	}
@@ -211,12 +207,20 @@ func (s *RestService) checkEndorseEvidence(
 	if err != nil {
 		return nil, evidenceRefused("malformed evidence", err)
 	}
-	result, err := entry.Verifier.Verify(ctx, format.Evidence{Payload: evidence, Nonce: rawNonce, Anchors: anchors})
+	result, err := s.endorseEvidence.Formats.Verify(ctx, format.Evidence{
+		Format: entry.Name,
+		Nonce:  rawNonce,
+		Body:   format.HardwareRoot{Payload: evidence, Anchors: anchors},
+	})
 	if err != nil {
 		return nil, evidenceRefused("the evidence does not verify", err)
 	}
-	if result == nil || subtle.ConstantTimeCompare([]byte(result.Device), []byte(binding.DeviceInfo.HardwareID)) != 1 {
+	proved, ok := result.Detail.(format.HardwareRoot)
+	if !ok || proved.Device == "" {
+		return nil, evidenceRefused("the evidence names no device", nil)
+	}
+	if subtle.ConstantTimeCompare([]byte(proved.Device), []byte(binding.DeviceInfo.HardwareID)) != 1 {
 		return nil, evidenceRefused("the evidence names another device than the factory record", nil)
 	}
-	return &endorseEvidenceRecord{format: answer.Format, hardwareID: result.Device, bindingID: binding.ID}, nil
+	return &endorseEvidenceRecord{format: answer.Format, hardwareID: proved.Device, bindingID: binding.ID}, nil
 }

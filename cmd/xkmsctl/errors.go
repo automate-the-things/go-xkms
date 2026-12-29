@@ -389,6 +389,9 @@ var (
 	// ErrExportKeyFailed is the sentinel error "failed to export key".
 	ErrExportKeyFailed = errors.New("failed to export key")
 
+	// ErrEmptyExportedKey is the sentinel error "export returned no wrapped key material".
+	ErrEmptyExportedKey = errors.New("export returned no wrapped key material")
+
 	// ErrExportPIVCertificateFailed is the sentinel error "failed to export PIV certificate".
 	ErrExportPIVCertificateFailed = errors.New("failed to export PIV certificate")
 
@@ -647,9 +650,6 @@ var (
 	// ErrIssueCertificateFailed is the sentinel error "failed to issue certificate".
 	ErrIssueCertificateFailed = errors.New("failed to issue certificate")
 
-	// ErrIssueEKCertificateFailed is the sentinel error "failed to issue EK certificate".
-	ErrIssueEKCertificateFailed = errors.New("failed to issue EK certificate")
-
 	// ErrKeyInputRequired is the sentinel error "either --key-file or --key-hex is required".
 	ErrKeyInputRequired = errors.New("either --key-file or --key-hex is required")
 
@@ -781,9 +781,6 @@ var (
 
 	// ErrReadDataFileFailed is the sentinel error "failed to read data file".
 	ErrReadDataFileFailed = errors.New("failed to read data file")
-
-	// ErrReadEKPublicKeyFileFailed is the sentinel error "failed to read EK public key file".
-	ErrReadEKPublicKeyFileFailed = errors.New("failed to read EK public key file")
 
 	// ErrReadKeyFileFailed is the sentinel error "failed to read key file".
 	ErrReadKeyFileFailed = errors.New("failed to read key file")
@@ -1076,9 +1073,6 @@ var (
 
 	// ErrWriteCredentialBlobFailed is the sentinel error "failed to write credential blob".
 	ErrWriteCredentialBlobFailed = errors.New("failed to write credential blob")
-
-	// ErrWriteEKCertificateFailed is the sentinel error "failed to write EK certificate".
-	ErrWriteEKCertificateFailed = errors.New("failed to write EK certificate")
 
 	// ErrWriteEncryptedSecretFailed is the sentinel error "failed to write encrypted secret".
 	ErrWriteEncryptedSecretFailed = errors.New("failed to write encrypted secret")

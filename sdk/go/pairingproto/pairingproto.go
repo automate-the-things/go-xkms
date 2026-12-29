@@ -14,8 +14,10 @@
 // Package pairingproto is the SDK re-export of the device pairing wire
 // protocol (pkg/pairingproto): the JSON-RPC envelope, the method names and
 // their parameter and result types, the handshake, fragmentation and live
-// attestation primitives, and the protocol errors. Client binaries import
-// this package instead of pkg/* so they depend only on the SDK.
+// attestation primitives, the protocol errors, and the raw USB accessory
+// transport (usb.go; the real transport needs the build tag usb). Client
+// binaries import this package instead of pkg/* so they depend only on the
+// SDK.
 package pairingproto
 
 import (

@@ -28,7 +28,7 @@ import (
 
 // The registry-anchored DICE verifier (go-xkms#1441)
 //
-// A DICE alias certificate is signed by the key it carries, so on its own it
+// A DICE alias certificate is signed by the device's DeviceID key, so on its own it
 // vouches only for itself: a host can mint one for a key it generated and name
 // any device's UEID in it. What says which key is a device's DeviceID key is
 // the device's provisioning record, written at provisioning outside any field
@@ -36,11 +36,13 @@ import (
 // anchored there before any claim of its leaf is believed, along one of two
 // paths:
 //
-//   - raw key: the record holds the DeviceID public key. The leaf must carry
-//     exactly that key AND its signature over its TBSCertificate must verify
-//     under it. Neither alone is enough: a leaf can copy the registered key and
-//     forge its measurements, and dice.Verify does not check a leaf's signature
-//     when no roots are given.
+//   - raw key: the record holds the DeviceID public key, and the leaf's
+//     signature over its TBSCertificate must verify under it. The leaf
+//     carries either that key (a self-signed alias) or an ECDSA P-256 alias
+//     key of its own that the DeviceID key certified (the two-tier chain,
+//     issue #2673). Carrying the registered key is never enough: a leaf can
+//     copy it and forge its measurements, and dice.Verify does not check a
+//     leaf's signature when no roots are given.
 //   - endorsement: the record holds a DeviceID certificate. It must name the
 //     same UEID, and [alias, DeviceID certificate] must anchor in
 //     TrustAnchors.DICERoots. With no DICE root configured the device is
@@ -48,9 +50,13 @@ import (
 //
 // Only then does dice.Verify check the claims: the eat_nonce that makes the
 // answer this challenge's, the UEID, and the configured DICE policy. The key
-// the record vouches for is returned as the attested SPKI, which finalize
-// compares the certificate request with, and re-confirms against the registry
-// (ConfirmRegisteredDevice) so a device decommissioned in between is refused.
+// the record vouches for is returned as the attested SPKI: the alias leaf's
+// own key on every path, which the possession request at finalize must
+// carry. Finalize re-confirms it against the registry
+// (ConfirmRegisteredDevice) so a device decommissioned in between is refused,
+// and selects the registered application reference the request must carry
+// (RegisteredApplicationReference); a record without one passes the
+// challenge but is refused there.
 
 var (
 	// ErrDeviceNotAuthorized leads every refusal the device registry makes:
@@ -268,8 +274,10 @@ func recordApplicationReference(record *ProvisionedDevice) ([]byte, error) {
 	return bytes.Clone(record.ApplicationReference), nil
 }
 
-// verifyRawKeyDevice is the raw-key path: the leaf must carry the provisioned
-// key and be signed by it before its claims are checked.
+// verifyRawKeyDevice is the raw-key path: the provisioned DeviceID key must
+// have signed the leaf (rawKeyAnchor) before its claims are checked. The leaf
+// carries that key or an alias key it certified; the attested SPKI is the
+// leaf's key, the one the possession CSR must carry.
 func (v *TrustAnchorVerifier) verifyRawKeyDevice(leaf *x509.Certificate, record *ProvisionedDevice, keyAuthorization string) (*VerifiedAttestation, error) {
 	attested, key, err := rawKeyAnchor(leaf, record.DeviceIDKey)
 	if err != nil {
@@ -387,12 +395,15 @@ func (v *TrustAnchorVerifier) verifyDICEClaims(chain []*x509.Certificate, roots 
 	return evidence.RootType, evidence.ClaimsV2, nil
 }
 
-// vouchedSPKI is the DER SubjectPublicKeyInfo record vouches for: the
-// provisioned key, which must carry and have signed the alias leaf, as on
-// the raw-key path; or, on the DeviceID certificate path, the key of the
+// vouchedSPKI is the DER SubjectPublicKeyInfo record vouches for: on the
+// raw-key path the alias leaf's key once the provisioned key verifies the
+// leaf's signature (rawKeyAnchor: the provisioned key itself, or the alias
+// key it certified); or, on the DeviceID certificate path, the key of the
 // alias leaf the registered DeviceID certificate endorses under
-// endorsingDeviceID. A leaf of nil leaves a provisioned key's signature
-// unchecked; a DeviceID certificate has nothing to endorse without one.
+// endorsingDeviceID. Either way the possession CSR's key must match it. A
+// leaf of nil leaves a provisioned key's signature unchecked and returns the
+// provisioned key, so it confirms only a self-signed alias; a DeviceID
+// certificate has nothing to endorse without one.
 func (v *TrustAnchorVerifier) vouchedSPKI(record *ProvisionedDevice, ueid string, leaf *x509.Certificate) ([]byte, error) {
 	if len(record.DeviceIDKey) > 0 {
 		if leaf == nil {

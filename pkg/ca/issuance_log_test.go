@@ -440,7 +440,7 @@ func TestIssuanceLog_TCGEndorsementCertificate(t *testing.T) {
 	issue := func(t *testing.T, ca *CA) (*x509.Certificate, error) {
 		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 		require.NoError(t, err)
-		return ca.IssueEKCertificate(context.Background(), withTestEKTPM(&CertificateRequest{
+		return issueEKActivated(t, ca, context.Background(), withTestEKTPM(&CertificateRequest{
 			TenantID:    testTenant,
 			Subject:     Subject{CommonName: "tpm-ek", Organization: "Test Organization"},
 			ProdModel:   "model-1",
@@ -481,7 +481,7 @@ func TestIssuanceLog_TCGExternalSignerLogged(t *testing.T) {
 	ca.issuanceLog = &recordingIssuanceLog{err: cause}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
-	_, err = ca.IssueEKCertificate(ctx, withTestEKTPM(&CertificateRequest{
+	_, err = issueEKActivated(t, ca, ctx, withTestEKTPM(&CertificateRequest{
 		TenantID:    testTenant,
 		Subject:     Subject{CommonName: "tpm-ek-external", Organization: "Test Organization"},
 		ProdModel:   "model-1",
