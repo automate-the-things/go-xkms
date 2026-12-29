@@ -351,6 +351,38 @@ func TestAKActivation_ProfileValidatesTheVirtualTemplate(t *testing.T) {
 	}
 }
 
+// ownPoliciesProfile writes the certificatePolicies extension itself, which
+// crypto/x509 then encodes instead of the template's Policies.
+type ownPoliciesProfile struct {
+	ProfileProvider
+	policies pkix.Extension
+}
+
+func (p ownPoliciesProfile) Apply(template *x509.Certificate, request *CertificateRequest) error {
+	if err := p.ProfileProvider.Apply(template, request); err != nil {
+		return err
+	}
+	template.ExtraExtensions = append(template.ExtraExtensions, p.policies)
+	return nil
+}
+
+func TestAKActivation_CertificateWithoutVirtualPolicyNeverStored(t *testing.T) {
+	f := newVTPMAKFixture(t)
+	f.useAKProfile(t, func(profile ProfileProvider) ProfileProvider {
+		return ownPoliciesProfile{
+			ProfileProvider: profile,
+			policies:        certificatePoliciesExt(t, asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 99999, 7}),
+		}
+	})
+	ch, err := f.beginAK()
+	require.NoError(t, err)
+
+	cert, err := f.completeAK(t, ch)
+	require.ErrorIs(t, err, ErrVTPMAKVirtualPolicyMissing)
+	assert.Nil(t, cert)
+	f.noAKStored(t)
+}
+
 // The other issuer is even a configured manufacturer anchor: a virtual EK is
 // this CA's own or none.
 func TestAKActivation_VirtualEKOfAnotherIssuerRefused(t *testing.T) {
@@ -608,6 +640,19 @@ func TestIssueLAKCertificate_VirtualIAKRefused(t *testing.T) {
 
 	virtual := f.issueAK(t)
 	cert, err := issueLAK(virtual)
+	require.ErrorIs(t, err, ErrTCGIAKUntrusted)
+	assert.Nil(t, cert)
+
+	// The signed encoding decides, whatever the decoded fields say.
+	changed := *virtual
+	changed.Policies, changed.PolicyIdentifiers = nil, nil
+	cert, err = issueLAK(&changed)
+	require.ErrorIs(t, err, ErrTCGIAKUntrusted)
+	assert.Nil(t, cert)
+
+	unencoded := *platform
+	unencoded.Raw = nil
+	cert, err = issueLAK(&unencoded)
 	require.ErrorIs(t, err, ErrTCGIAKUntrusted)
 	assert.Nil(t, cert)
 }
