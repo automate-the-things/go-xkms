@@ -84,3 +84,44 @@ func TestCachingSource_RefreshGivenUp_KeepsHeldCredential(t *testing.T) {
 		wantToken(t, s, "a", "token-1-a")
 	})
 }
+
+// Two callers share a failed refresh, and the held credential expires between
+// them. The source decides whether the first gets it; the second never does.
+func TestCachingSource_RefreshFailed_LateCallerGetsFailure(t *testing.T) {
+	tests := []struct {
+		name    string
+		failure error
+		first   string // the token the first caller gets; "": the failure
+	}{
+		{name: "failure not bridged", failure: errGone},
+		{name: "failure bridged", failure: errOutage, first: "token-1-a"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := newRefreshingSource(t, &tt.failure).(*cachingSource)
+				time.Sleep(margin - 2*time.Second) // the exchange takes one of the two
+
+				// Two callers share the exchange and take its outcome by hand.
+				ex := &exchange{done: make(chan struct{}), refs: 2}
+				s.inFlight["a"] = ex
+				s.run(t.Context(), "a", ex)
+
+				cred, abandoned, err := s.take(ex)
+				switch {
+				case abandoned:
+					t.Error("first caller: got an abandoned exchange")
+				case tt.first == "" && (cred != nil || !errors.Is(err, tt.failure)):
+					t.Errorf("first caller: got %v, %v, want %v", cred, err, tt.failure)
+				case tt.first != "" && (err != nil || cred == nil || string(cred.Token) != tt.first):
+					t.Errorf("first caller: got %v, %v, want %s", cred, err, tt.first)
+				}
+
+				time.Sleep(time.Second)
+				if cred, abandoned, err := s.take(ex); cred != nil || abandoned || !errors.Is(err, tt.failure) {
+					t.Errorf("late caller: got %v, %t, %v, want %v", cred, abandoned, err, tt.failure)
+				}
+			})
+		})
+	}
+}
