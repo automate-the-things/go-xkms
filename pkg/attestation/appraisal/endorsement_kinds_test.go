@@ -143,6 +143,48 @@ func TestAppraiser_StoredEKRootNeedsARegisteredFormat(t *testing.T) {
 	assert.Empty(t, w.rootClassOf(t, w.quoteRequest(t, pemOf(ek))))
 }
 
+// Only a format of TPM evidence lets a TPM quote chain to a stored root. One of
+// another class that declares the same root purposes does not, for the
+// attestation key (ak-root) and for the endorsement key (ek-root) alike.
+func TestAppraiser_AnotherClassAnchorsNoTPMQuote(t *testing.T) {
+	otherClass := func(purposes ...string) format.Entry {
+		return format.Entry{
+			Name: "tpm-like-tee", Class: "test-tee", RootPurposes: purposes,
+			Claims: map[string]claims.Class{"key_origin": claims.ClassVerified},
+		}
+	}
+
+	t.Run("ak-root", func(t *testing.T) {
+		w := newVerifierWorld(t)
+		w.endorse(t)
+		nonce := []byte("class-nonce")
+		formats := format.NewRegistry()
+		require.NoError(t, formats.Register(otherClass(string(EndorsementAKRoot), string(EndorsementEKRoot))))
+		w.app = w.reopen(t, formats)
+		result := w.appraise(t, w.pcrs, nonce, nonce)
+		assert.False(t, result.Verified)
+		assert.Equal(t, AppraisalAbsent, outcomeOf(result, AppraisalCheckAKCertificate))
+		assert.Empty(t, result.TrustAnchor)
+
+		// The TPM format beside it is what anchors the quote.
+		require.NoError(t, formats.Register(LaunchLogEntry()))
+		assert.True(t, w.appraise(t, w.pcrs, nonce, nonce).Verified)
+	})
+
+	t.Run("ek-root", func(t *testing.T) {
+		w := newRootClassWorld(t)
+		ek := issueEK(t, w.manufacturer, false)
+		w.akNamingEK(t, ek, false)
+		formats := formatsAnchoring(t, string(EndorsementAKRoot))
+		require.NoError(t, formats.Register(otherClass(string(EndorsementEKRoot))))
+		w.app = w.reopen(t, formats)
+		assert.Empty(t, w.rootClassOf(t, w.quoteRequest(t, pemOf(ek))))
+
+		require.NoError(t, formats.Register(LaunchLogEntry()))
+		assert.Equal(t, claims.RootHardwareRooted, w.rootClassOf(t, w.quoteRequest(t, pemOf(ek))))
+	})
+}
+
 // A launch log is judged only while its format is registered. One that is not
 // passes no check, is not taken as proof of the launches it lists, and leaves
 // the launch register to the event log's replay.

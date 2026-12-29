@@ -765,11 +765,23 @@ func (a *Appraiser) rootKinds() []EndorsementKind {
 	return kinds
 }
 
-// anchorsKind reports whether a registered format chains its evidence to
+// anchorsKind reports whether a registered format of TPM evidence chains it to
 // endorsements of kind. A stored endorsement outlives the registry it was
 // uploaded under, so the kind is asked for again when evidence is judged.
+//
+// The entry is chosen by its class. A quote request names no format, and
+// format.Entry makes the class the statement of which platform's evidence a
+// format carries, whatever its name. An entry of another class that declares
+// the same root purpose says nothing about TPM quotes, so its purposes do not
+// count.
 func (a *Appraiser) anchorsKind(kind EndorsementKind) bool {
-	return slices.Contains(a.rootKinds(), kind)
+	if a.formats == nil {
+		return slices.Contains(shippedRootKinds, kind)
+	}
+	return slices.ContainsFunc(a.formats.Names(), func(name format.Name) bool {
+		entry, err := a.formats.Lookup(name)
+		return err == nil && entry.Class == PlatformClassTPM && slices.Contains(entry.RootPurposes, string(kind))
+	})
 }
 
 // registeredLaunchLog returns host as the Appraiser may judge it. A launch
@@ -1484,14 +1496,14 @@ func CheckIMALogAcknowledged(req *AppraiseQuoteRequest, result *AttestationResul
 }
 
 // appraiseAKCertificate chains the AK certificate to the tenant's ak-root
-// endorsements, when a registered format anchors in them. It returns the
+// endorsements, when a registered TPM format anchors in them. It returns the
 // certified key when the check passes.
 func (a *Appraiser) appraiseAKCertificate(ctx context.Context, tenant string, chainPEM []byte, now time.Time, result *AttestationResult, withdrawnOut *map[string]struct{}) (crypto.PublicKey, *x509.Certificate, AppraisalCheck, string, error) {
 	if len(chainPEM) == 0 {
 		return nil, nil, absentCheck(AppraisalCheckAKCertificate, "no attestation key certificate in evidence"), "", nil
 	}
 	if !a.anchorsKind(EndorsementAKRoot) {
-		return nil, nil, absentCheck(AppraisalCheckAKCertificate, "no registered evidence format anchors in an ak-root endorsement; the attestation key certificate cannot be chained"), "", nil
+		return nil, nil, absentCheck(AppraisalCheckAKCertificate, "no registered TPM evidence format anchors in an ak-root endorsement; the attestation key certificate cannot be chained"), "", nil
 	}
 	roots, err := a.loadEndorsements(ctx, tenant, EndorsementAKRoot)
 	if err != nil {
