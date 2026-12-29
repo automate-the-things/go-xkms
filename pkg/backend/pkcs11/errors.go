@@ -117,6 +117,10 @@ var (
 	ErrDerivedSecretNotDestroyed = errors.New("pkcs11: derived shared secret object could not be destroyed")
 )
 
+// errSeveralObjects is returned when a CKA_ID that must name one key object of
+// a class names more than one.
+var errSeveralObjects = errors.New("pkcs11: more than one key object with this CKA_ID")
+
 // isCKR reports whether err is, or wraps, a pkcs11.Error carrying the given
 // Cryptoki return code (CKR_*). Call sites use this instead of comparing err
 // to a pkcs11.Error value with == so a wrapped Cryptoki error (e.g. via

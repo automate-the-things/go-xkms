@@ -484,6 +484,59 @@ func TestQuantumSigner_NoPublicValueDoesNotSign(t *testing.T) {
 	}
 }
 
+// addSecondPair puts another pair with the CKA_ID of attrs on the token, and
+// returns its public and its private half.
+func addSecondPair(t *testing.T, b *Backend, attrs *types.KeyAttributes) (public, private pkcs11.ObjectHandle) {
+	t.Helper()
+	require.NoError(t, b.pool.WithSession(func(session pkcs11.SessionHandle) (err error) {
+		public, private, err = ctxGenerateQuantumKeyPair(b.p11ctx, session, nil, nil, nil)
+		return err
+	}))
+	require.Len(t, pairObjects(t, b, attrs), 4)
+	return public, private
+}
+
+// destroyObject destroys an object of the token.
+func destroyObject(t *testing.T, b *Backend, object pkcs11.ObjectHandle) {
+	t.Helper()
+	require.NoError(t, b.pool.WithSession(func(session pkcs11.SessionHandle) error {
+		return b.p11ctx.DestroyObject(session, object)
+	}))
+}
+
+// TestQuantumSigner_TwoPairsWithOneID puts a second pair, or one half of it,
+// beside the signer's under the same CKA_ID. The private key found need not be
+// the one of the public key found, so nothing is signed.
+func TestQuantumSigner_TwoPairsWithOneID(t *testing.T) {
+	ctx := context.Background()
+	b := newProvisionedBackend(t, "quantum-two-pairs")
+	attrs := standInMLDSA(t, b, readPoint)
+	used := recordSignInit(t)
+	_, err := b.GenerateKey(ctx, attrs)
+	require.NoError(t, err)
+	signer, err := b.Signer(ctx, attrs)
+	require.NoError(t, err)
+	refused := func(what string) {
+		t.Helper()
+		_, err := signer.Sign(nil, []byte("message"), crypto.Hash(0))
+		require.ErrorIs(t, err, errSeveralObjects, what)
+		assert.Empty(t, *used, what)
+	}
+
+	public, private := addSecondPair(t, b, attrs)
+	refused("two pairs")
+	destroyObject(t, b, public)
+	refused("two private keys")
+	destroyObject(t, b, private)
+	_, err = signer.Sign(nil, []byte("message"), crypto.Hash(0))
+	require.ErrorIs(t, err, errToken, "one pair signs again")
+	*used = nil
+
+	_, private = addSecondPair(t, b, attrs)
+	destroyObject(t, b, private)
+	refused("two public keys")
+}
+
 // TestFindKeyPairByID_UnreadQuantumValue reports a public value the token does
 // not give because the object is gone, not a key without an identity.
 func TestFindKeyPairByID_UnreadQuantumValue(t *testing.T) {
