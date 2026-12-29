@@ -1984,7 +1984,7 @@ func (b *Backend) probeMLDSA(ctx context.Context) error {
 func (b *Backend) probeMLDSAKey(ctx context.Context, name string) (types.QuantumAlgorithm, error) {
 	version, err := b.client.GetCryptoKeyVersion(ctx, &kmspb.GetCryptoKeyVersionRequest{Name: name})
 	if err != nil {
-		return "", &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: err.Error()}
+		return "", &errs.Joined{Lead: ErrKeyRetrievalFailed, Cause: err}
 	}
 	set, ok := mldsaSetOf(version.GetAlgorithm())
 	if !ok {
@@ -1994,7 +1994,7 @@ func (b *Backend) probeMLDSAKey(ctx context.Context, name string) (types.Quantum
 
 	pub, err := b.fetchPublicKey(ctx, name)
 	if err != nil {
-		return "", &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: err.Error()}
+		return "", &errs.Joined{Lead: ErrKeyRetrievalFailed, Cause: err}
 	}
 	if pub.GetAlgorithm() != set.algorithm {
 		return "", &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("public key of a %s key has algorithm %s", set.name, pub.GetAlgorithm())}
@@ -2009,7 +2009,7 @@ func (b *Backend) probeMLDSAKey(ctx context.Context, name string) (types.Quantum
 		return "", err
 	}
 	if err := mldsa.Verify(key, message, signature, nil); err != nil {
-		return "", &errs.Detail{Err: ErrInvalidSignature, Detail: err.Error()}
+		return "", &errs.Joined{Lead: ErrInvalidSignature, Cause: err}
 	}
 	return set.name, nil
 }

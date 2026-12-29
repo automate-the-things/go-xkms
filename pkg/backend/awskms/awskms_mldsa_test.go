@@ -24,6 +24,7 @@ import (
 	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/x509"
+	"errors"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -33,6 +34,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/cloudidentity"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
@@ -402,6 +404,40 @@ func TestBackend_MLDSA_FailedProbeStopsTheStart(t *testing.T) {
 			require.ErrorIs(t, err, tc.want)
 		})
 	}
+}
+
+// TestBackend_MLDSA_ProbeUsesOnlyTheCredentialSource proves the startup probe
+// signs its requests with Config.Credentials: a source that refuses stops the
+// start with an error that names the probe key and the account, and no request
+// goes out with the static or environment keys instead.
+func TestBackend_MLDSA_ProbeUsesOnlyTheCredentialSource(t *testing.T) {
+	endpoint, requests := newKMSEndpoint(t)
+	t.Setenv("AWS_ACCESS_KEY_ID", "AKIAENVIRONMENT")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "environment-secret")
+	cause := errors.New("role trust policy denies the caller")
+
+	b, err := NewBackend(&Config{
+		Region: "us-east-1",
+		Credentials: sourceFunc(func(context.Context, string) (*cloudidentity.Credential, error) {
+			return nil, &cloudidentity.AuthError{Provider: cloudidentity.ProviderAWS, Account: testAccount, Err: cause}
+		}),
+		AccessKeyID:     "AKIASTATIC",
+		SecretAccessKey: "static-secret",
+		Endpoint:        endpoint,
+		KeyStorage:      storage.New(),
+		CertStorage:     storage.New(),
+		MLDSAProbeKeys:  []string{"alias/probe"},
+	})
+	require.Error(t, err)
+	assert.Nil(t, b)
+	var failed *MLDSAProbeError
+	require.ErrorAs(t, err, &failed)
+	assert.Equal(t, "alias/probe", failed.KeyID)
+	var refused *cloudidentity.AuthError
+	require.ErrorAs(t, err, &refused)
+	assert.Equal(t, testAccount, refused.Account)
+	require.ErrorIs(t, err, cause)
+	assert.Empty(t, requests.all(), "no request may go out without the source's credential")
 }
 
 // TestConfig_Validate_MLDSAProbeKeys proves that each entry is held to the
