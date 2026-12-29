@@ -286,6 +286,15 @@ func constructed(t *testing.T, tag int, fields ...any) asn1.RawValue {
 	return value
 }
 
+// nameOfSets returns the directoryName that holds each of rdns in turn, whatever
+// they encode.
+func nameOfSets(t *testing.T, rdns ...any) asn1.RawValue {
+	t.Helper()
+	name := constructed(t, asn1.TagSequence, constructed(t, asn1.TagSequence, rdns...))
+	name.Class, name.Tag = asn1.ClassContextSpecific, tagDirectoryName
+	return name
+}
+
 // nameOfAttributes returns the directoryName with one relative name for each
 // of attrs, whatever they encode.
 func nameOfAttributes(t *testing.T, attrs ...asn1.RawValue) asn1.RawValue {
@@ -294,9 +303,7 @@ func nameOfAttributes(t *testing.T, attrs ...asn1.RawValue) asn1.RawValue {
 	for _, attr := range attrs {
 		rdns = append(rdns, constructed(t, asn1.TagSet, attr))
 	}
-	name := constructed(t, asn1.TagSequence, constructed(t, asn1.TagSequence, rdns...))
-	name.Class, name.Tag = asn1.ClassContextSpecific, tagDirectoryName
-	return name
+	return nameOfSets(t, rdns...)
 }
 
 // Each certificate states the tested pair to a decoder that passes over what is
@@ -357,6 +364,13 @@ func TestMeasuredTie_RefusesMalformedEncoding(t *testing.T) {
 		{"an attribute whose value does not decode", []asn1.RawValue{nameOfAttributes(t,
 			attribute(commonName, asn1.RawValue{Tag: asn1.TagUTF8String, Bytes: []byte{0xff}}),
 			model, firmware)}, true},
+		{"a relative name with two attributes", []asn1.RawValue{nameOfSets(t,
+			constructed(t, asn1.TagSet, model, firmware))}, false},
+		{"an empty relative name beside the pair", []asn1.RawValue{nameOfSets(t,
+			constructed(t, asn1.TagSet), constructed(t, asn1.TagSet, model),
+			constructed(t, asn1.TagSet, firmware))}, true},
+		{"an empty relative name in another name", []asn1.RawValue{
+			pair, nameOfSets(t, constructed(t, asn1.TagSet))}, true},
 	}
 	want := Tie{Class: claims.ClassMeasured, Model: ekModel, FirmwareVersion: ekFirmware}
 	rec := testedRecord(TestedVersion{Model: ekModel, FirmwareVersion: ekFirmware})

@@ -49,8 +49,8 @@ type attributeSET []asn1.RawValue
 // one directoryName carries the model or the firmware version, and carries each
 // of them once. A malformed subject alternative name is refused the same way,
 // also where the fault is not in the model or the firmware version: a
-// directoryName that is not constructed, or an attribute with a field after its
-// value. A version rec does not list is refused with ErrNotTested.
+// directoryName that is not constructed, a relative distinguished name without
+// an attribute, or an attribute with a field after its value. A version rec does not list is refused with ErrNotTested.
 //
 // MeasuredTie does not judge whether rec is active: Check does, and it compares
 // the tie again with the record the registry then holds.
@@ -143,7 +143,9 @@ func certificateVersion(ek *x509.Certificate) (TestedVersion, error) {
 
 // decodeName decodes the name der holds and refuses any byte that is not part
 // of it. Decoding into a pkix.RDNSequence would not: the asn1 package passes
-// over the fields of a sequence that the struct it fills does not have.
+// over the fields of a sequence that the struct it fills does not have. It also
+// refuses a relative distinguished name that holds no attribute: RFC 5280,
+// appendix A.1, defines it as a set of at least one.
 func decodeName(der []byte) (pkix.RDNSequence, error) {
 	var sets []attributeSET
 	if err := unmarshalAll(der, &sets); err != nil {
@@ -151,6 +153,9 @@ func decodeName(der []byte) (pkix.RDNSequence, error) {
 	}
 	name := make(pkix.RDNSequence, 0, len(sets))
 	for _, set := range sets {
+		if len(set) == 0 {
+			return nil, errors.New("a relative distinguished name without an attribute")
+		}
 		rdn := make(pkix.RelativeDistinguishedNameSET, 0, len(set))
 		for _, raw := range set {
 			attr, err := decodeAttribute(raw.FullBytes)
