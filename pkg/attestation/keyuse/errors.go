@@ -24,8 +24,9 @@ var (
 	// ErrUnknownFormat reports evidence whose Format Verify does not read.
 	ErrUnknownFormat = errors.New("keyuse: unknown evidence format")
 
-	// ErrStatement reports a statement or a chain that cannot be read, or a
-	// registration whose attestation does not verify.
+	// ErrStatement reports a statement or a chain that cannot be read, a
+	// certificate that is not a PIV attestation, or a registration whose
+	// attestation does not verify.
 	ErrStatement = errors.New("keyuse: statement is malformed or does not verify")
 
 	// ErrNoMaker reports a registration without a maker's signature over

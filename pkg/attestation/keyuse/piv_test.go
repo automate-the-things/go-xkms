@@ -14,6 +14,7 @@
 package keyuse_test
 
 import (
+	"crypto/x509"
 	"crypto/x509/pkix"
 	"testing"
 
@@ -35,7 +36,7 @@ func TestPIV_PINPolicy(t *testing.T) {
 		{"never", slotPolicy(pinNever), false},
 		{"once", slotPolicy(pinOnce), true},
 		{"always", slotPolicy(pinAlways), true},
-		{"absent", nil, false},
+		{"absent", deviceExtensions(), false},
 		{"unreadable", slotExtensions(0x04, 0x02, 0x03, 0x02), false},
 		{"unknown value", slotPolicy(0x09), false},
 	} {
@@ -45,6 +46,28 @@ func TestPIV_PINPolicy(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, keyuse.FormatPIV, got.Format)
 			require.Equal(t, tc.want, got.NeedsPIN)
+		})
+	}
+}
+
+// TestPIV_OtherCertificateRefused: a maker's root also signs certificates
+// that are no slot attestation, and none of them says anything of a slot.
+func TestPIV_OtherCertificateRefused(t *testing.T) {
+	maker := newMaker(t, "Test Maker Root")
+	v := newVerifier(t, makerRoots(maker.cert))
+	key := newKey(t)
+
+	for name, template := range map[string]*x509.Certificate{
+		"no extension":               slotTemplate(nil),
+		"a passkey authenticator":    authenticatorTemplate(t, make([]byte, 16)),
+		"a policy without a card":    slotTemplate([]pkix.Extension{{Id: oidSlotPolicy, Value: []byte{pinAlways, 0x01}}}),
+		"firmware of another length": slotTemplate([]pkix.Extension{{Id: oidSlotFirmware, Value: []byte{0x05, 0x04}}, {Id: oidSlotPolicy, Value: []byte{pinAlways, 0x01}}}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			ev := keyuse.Evidence{Format: keyuse.FormatPIV, Statement: maker.issue(t, template, key.Public()).Raw}
+			got, err := v.Verify(t.Context(), ev, keyuse.EnrolledKey{PublicKey: key.Public()})
+			require.ErrorIs(t, err, keyuse.ErrStatement)
+			require.Nil(t, got)
 		})
 	}
 }
