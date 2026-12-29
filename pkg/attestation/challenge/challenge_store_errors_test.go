@@ -505,8 +505,8 @@ func mustIssue(t *testing.T, issuer *Issuer) *Nonce {
 	return nonce
 }
 
-// However long the store takes, a nonce that Issue returns is stored and has
-// its whole lifetime left.
+// However long the store takes, a nonce that Issue returns is stored, has at
+// least nine tenths of its lifetime left and never more than the whole.
 func TestIssue_NeverSweepsTheNonceItReturns(t *testing.T) {
 	ctx := context.Background()
 	const lifetime = 40 * time.Second
@@ -541,8 +541,8 @@ func TestIssue_NeverSweepsTheNonceItReturns(t *testing.T) {
 			store.duringGet, store.afterPut, store.duringCAS = nil, nil, nil
 
 			left := nonce.ExpiresAt.Sub(clk.Now())
-			if left < lifetime || left > lifetime+lifetime/allowanceShare {
-				t.Fatalf("%v is left of a returned nonce, want %v and at most a tenth more", left, lifetime)
+			if left < lifetime-lifetime/writeShare || left > lifetime {
+				t.Fatalf("%v is left of a returned nonce, want %v or at most a tenth less", left, lifetime)
 			}
 			clk.Advance(left - time.Nanosecond)
 			if _, err := issuer.Use(ctx, "tenant-a", Binding{Caller: "node-1"}, nonce.Value); err != nil {
@@ -551,23 +551,72 @@ func TestIssue_NeverSweepsTheNonceItReturns(t *testing.T) {
 		})
 	}
 
-	t.Run("a store that never answers in time is refused", func(t *testing.T) {
-		issuer, store, clk := slowStoreIssuer(t, lifetime)
-		store.afterPut = func() { clk.Advance(lifetime) }
-		store.duringCAS = store.afterPut
-		if nonce, err := issuer.Issue(ctx, "tenant-a", Binding{Caller: "node-1"}); err == nil || nonce != nil {
-			t.Fatalf("Issue = (%v, %v), want a refusal", nonce, err)
-		}
-	})
+	for name, took := range map[string]time.Duration{
+		"a store that never answers in time is refused":  lifetime,
+		"a store just over a tenth each time is refused": lifetime/writeShare + time.Nanosecond,
+	} {
+		t.Run(name, func(t *testing.T) {
+			issuer, store, clk := slowStoreIssuer(t, lifetime)
+			store.afterPut = func() { clk.Advance(took) }
+			store.duringCAS = store.afterPut
+			if nonce, err := issuer.Issue(ctx, "tenant-a", Binding{Caller: "node-1"}); err == nil || nonce != nil {
+				t.Fatalf("Issue = (%v, %v), want a refusal", nonce, err)
+			}
+		})
+	}
 
 	t.Run("the second write fails", func(t *testing.T) {
 		issuer, store, clk := slowStoreIssuer(t, lifetime)
-		store.afterPut = func() { clk.Advance(time.Second) }
+		store.afterPut = func() { clk.Advance(lifetime) }
 		store.casErr = errStore
 		if nonce, err := issuer.Issue(ctx, "tenant-a", Binding{Caller: "node-1"}); !errors.Is(err, errStore) || nonce != nil {
 			t.Fatalf("Issue = (%v, %v), want the store's error", nonce, err)
 		}
 	})
+}
+
+// A nonce lapses exactly one configured lifetime after the start of the write
+// that made it usable, whatever that write and those before it took.
+func TestUse_ExpiresOneLifetimeAfterTheActivation(t *testing.T) {
+	ctx := context.Background()
+	const lifetime = 40 * time.Second
+	caller := Binding{Caller: "node-1"}
+	for _, tc := range []struct {
+		name string
+		// first and second are how long the two writes take, and activated
+		// is when the one that counts starts, from the call of Issue on.
+		first, second, activated time.Duration
+	}{
+		{"a first write that takes no time", 0, 0, 0},
+		{"a fast first write", time.Second, time.Second, 0},
+		{"a first write of a tenth", lifetime / writeShare, 0, 0},
+		{"a retry that takes no time", 5 * time.Second, 0, 5 * time.Second},
+		{"a fast retry", 5 * time.Second, time.Second, 5 * time.Second},
+		{"a clock set back during the first write", -time.Second, time.Second, -time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			issuer, store, clk := slowStoreIssuer(t, lifetime)
+			expires := clk.Now().Add(tc.activated + lifetime)
+			store.afterPut = func() { clk.Advance(tc.first) }
+			store.duringCAS = func() { clk.Advance(tc.second) }
+			nonce := mustIssue(t, issuer)
+			store.afterPut, store.duringCAS = nil, nil
+			if !nonce.ExpiresAt.Equal(expires) {
+				t.Errorf("ExpiresAt = %v, want %v", nonce.ExpiresAt, expires)
+			}
+
+			// The use is refused at the deadline and leaves the nonce unspent;
+			// a node a nanosecond behind still accepts it.
+			clk.Advance(expires.Sub(clk.Now()))
+			if _, err := issuer.Use(ctx, "tenant-a", caller, nonce.Value); !errors.Is(err, ErrNonceExpired) {
+				t.Errorf("Use one lifetime after the activation: err = %v, want ErrNonceExpired", err)
+			}
+			clk.Advance(-time.Nanosecond)
+			if _, err := issuer.Use(ctx, "tenant-a", caller, nonce.Value); err != nil {
+				t.Errorf("Use just before that: %v", err)
+			}
+		})
+	}
 }
 
 // A use that loses its write says why: ErrNonceUsed only when another use was

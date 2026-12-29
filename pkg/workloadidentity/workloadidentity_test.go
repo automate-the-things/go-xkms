@@ -527,6 +527,122 @@ func TestDecide_EvidenceExpiresDuringTheDecision(t *testing.T) {
 	}
 }
 
+// releasesDuring runs during before it answers, as a signed set that takes its
+// time while something else changes.
+type releasesDuring struct {
+	fakeReleases
+	during func()
+}
+
+func (r releasesDuring) Signed(ctx context.Context, entry LogEntry, service string) (bool, error) {
+	r.during()
+	return r.fakeReleases.Signed(ctx, entry, service)
+}
+
+// storeFunc is a Results of one function.
+type storeFunc func(node, id string) (Result, error)
+
+func (f storeFunc) Result(_ context.Context, node, id string) (Result, error) { return f(node, id) }
+
+// The grant rests on the node's current result as it is after the last signed
+// set was asked.
+func TestDecide_ResultReplacedDuringTheDecision(t *testing.T) {
+	boom := errors.New("store down")
+	change := func(f func(*Result)) func() (Result, error) {
+		return func() (Result, error) {
+			res := affirming()
+			f(&res)
+			return res, nil
+		}
+	}
+	// A store that answers only for the current result does not know the
+	// identifier once a newer result has taken its place.
+	newer := func(f func(*Result)) func() (Result, error) {
+		return func() (Result, error) {
+			res := affirming()
+			res.ID = "res-2"
+			f(&res)
+			return resultHistory{testNode: {affirming(), res}}.Result(context.Background(), testNode, "res-1")
+		}
+	}
+	_, unknown := NewGate(fakeResults{}, fakeReleases{}, testClock()).Decide(context.Background(), attestedRequest())
+	for _, tc := range []struct {
+		name string
+		then func() (Result, error)
+		want error
+		// text is the whole refusal, where one is prescribed.
+		text string
+	}{
+		{"a newer affirming one without the workload", newer(func(r *Result) { r.LogEntries = r.LogEntries[:1] }), ErrSVIDAttestationNotAffirming, unknown.Error()},
+		{"a newer one that is not affirming", newer(func(r *Result) { r.Affirming = false }), ErrSVIDAttestationNotAffirming, unknown.Error()},
+		{"a store that answers with another identifier", change(func(r *Result) { r.ID = "res-2" }), ErrSVIDAttestationNotAffirming, unknown.Error()},
+		{"a store that answers with another node's", change(func(r *Result) { r.Node = otherNode }), ErrSVIDAttestationNotAffirming, unknown.Error()},
+		{"the standing ended", change(func(r *Result) { r.Affirming = false }), ErrSVIDAttestationNotAffirming, ""},
+		{"the workload is gone from the log", change(func(r *Result) { r.LogEntries = r.LogEntries[:1] }), ErrSVIDLogValueAbsent, ""},
+		{"the entry is no longer proven", change(func(r *Result) { r.LogEntries[1].Proven = false }), ErrSVIDLogValueAbsent, ""},
+		{"the entry is no longer listed", change(func(r *Result) { r.LogEntries[1].Listed = false }), ErrSVIDLogValueAbsent, ""},
+		{"the value is under a set that was not asked", change(func(r *Result) { r.LogEntries[1].SetName = "web-1.5" }), ErrSVIDLogValueAbsent, ""},
+		{"the value is on a register that was not asked", change(func(r *Result) { r.LogEntries[1].PCR = 12 }), ErrSVIDLogValueAbsent, ""},
+		{"the store fails", func() (Result, error) { return Result{}, boom }, ErrAppraisalUnavailable, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			current := change(func(*Result) {})
+			gate := NewGate(
+				storeFunc(func(string, string) (Result, error) { return current() }),
+				releasesDuring{fakeReleases{sets: webSet()}, func() { current = tc.then }},
+				testClock(),
+			)
+			g, err := gate.Decide(context.Background(), attestedRequest())
+			wantRefusal(t, g, err, tc.want)
+			if errors.Is(err, ErrSVIDEvidenceTooOld) || errors.Is(err, ErrResultNotFound) {
+				t.Errorf("the refusal says more than it may: %v", err)
+			}
+			if tc.text != "" && err.Error() != tc.text {
+				t.Errorf("refusal = %q, want the one for an unknown result %q", err, tc.text)
+			}
+		})
+	}
+}
+
+// A clock that is set back during the decision does not make evidence from the
+// future look recent.
+func TestDecide_ClockSetBackDuringTheDecision(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		back    time.Duration
+		refused bool
+	}{
+		{"to the appraisal", 5 * time.Minute, false},
+		{"before the appraisal", 5*time.Minute + time.Nanosecond, true},
+		{"before the evidence", 6*time.Minute + time.Nanosecond, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// In the last case only the evidence may lie in the future.
+			res := affirming()
+			if tc.back > 6*time.Minute {
+				res.AppraisedAt = res.EvidenceAt.Add(-time.Minute)
+			}
+			now := testNow
+			gate := NewGate(
+				fakeResults{results: map[string]Result{res.ID: res}},
+				releasesDuring{fakeReleases{sets: webSet()}, func() { now = testNow.Add(-tc.back) }},
+				WithClock(func() time.Time { return now }),
+			)
+			g, err := gate.Decide(context.Background(), attestedRequest())
+			if !tc.refused {
+				if err != nil {
+					t.Fatalf("Decide: %v", err)
+				}
+				return
+			}
+			wantRefusal(t, g, err, ErrSVIDAttestationNotAffirming)
+			if errors.Is(err, ErrSVIDEvidenceTooOld) {
+				t.Fatalf("a time in the future asks for a new round: %v", err)
+			}
+		})
+	}
+}
+
 // Old evidence asks for a new round only when a round would help.
 func TestDecide_OldEvidenceHidesNoOtherFailure(t *testing.T) {
 	boom := errors.New("store down")
