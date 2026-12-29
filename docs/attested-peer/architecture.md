@@ -92,7 +92,7 @@ genuine quote can be relayed onto an attacker's own TLS session. The design:
 
 - Both ends derive `ChannelBinding(&tls.ConnectionState)` = 32 bytes of
   exported keying material under the label `EXPORTER-attested-peer` with no
-  context (RFC 5705 / RFC 8446 §7.5). TLS 1.3 and TLS 1.2 with extended master
+  context (RFC 5705 / RFC 9846 §7.5). TLS 1.3 and TLS 1.2 with extended master
   secret both support it; a connection that cannot export is a refusal, never
   a fall-back to an unbound nonce.
 - The quoting side hands `QualifyingData(nonce, binding)` =

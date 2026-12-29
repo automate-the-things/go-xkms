@@ -192,10 +192,10 @@ func (s *oidcRecordingServer) OIDCCredentialDevicePoll(_ context.Context, r *pb.
 
 // serveOIDC serves srv over an in-memory connection and returns an
 // OIDCCredentialClient over it.
-func serveOIDC(t *testing.T, srv pb.KeystoreServiceServer) OIDCCredentialClient {
+func serveOIDC(t *testing.T, srv pb.KeystoreServiceServer, opts ...grpc.ServerOption) OIDCCredentialClient {
 	t.Helper()
 	lis := bufconn.Listen(1 << 20)
-	gs := grpc.NewServer()
+	gs := grpc.NewServer(opts...)
 	pb.RegisterKeystoreServiceServer(gs, srv)
 	served := make(chan error, 1)
 	go func() { served <- gs.Serve(lis) }()
