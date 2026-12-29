@@ -207,3 +207,16 @@ func TestCeremonyGrant_IsLeastPrivilegeCopy(t *testing.T) {
 	got[0] = "admin:*"
 	assert.NotEqual(t, got[0], CeremonyGrant()[0], "CeremonyGrant returns a copy")
 }
+
+// TestClusterGrant_IsLeastPrivilegeCopy pins what a cluster member's
+// principal holds beyond a standalone node's, and that Grant has none of it.
+func TestClusterGrant_IsLeastPrivilegeCopy(t *testing.T) {
+	got := ClusterGrant()
+	assert.ElementsMatch(t, []qrdbsdk.Permission{"databases:create_raft", "databases:read"}, got)
+	for _, p := range got {
+		assert.NotContains(t, Grant(), p, "a standalone xkmsd's grant never holds a cluster permission")
+	}
+
+	got[0] = "admin:*"
+	assert.NotEqual(t, got[0], ClusterGrant()[0], "ClusterGrant returns a copy")
+}
