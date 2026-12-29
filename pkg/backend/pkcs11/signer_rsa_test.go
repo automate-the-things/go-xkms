@@ -721,7 +721,7 @@ func TestGenerateRSAKeyPair_InvalidKeySize(t *testing.T) {
 func TestGenerateRSAWrappingKeyPair_UsableForWrapping(t *testing.T) {
 	b := newProvisionedBackend(t, "rsa-wrapkey")
 
-	signer, err := generateRSAWrappingKeyPair(b.pool, []byte("wrap-key"), rsaTestKeySize)
+	signer, err := generateRSAWrappingKeyPair(b.pool, []byte("wrap-key"), rsaTestKeySize, false)
 	require.NoError(t, err)
 	require.NotNil(t, signer)
 
@@ -744,7 +744,7 @@ func TestGenerateRSAWrappingKeyPair_UsableForWrapping(t *testing.T) {
 func TestGenerateRSAWrappingKeyPair_InvalidKeySize(t *testing.T) {
 	b := newProvisionedBackend(t, "rsa-wrapkey-bad")
 
-	signer, err := generateRSAWrappingKeyPair(b.pool, []byte("wrap-bad"), 7)
+	signer, err := generateRSAWrappingKeyPair(b.pool, []byte("wrap-bad"), 7, false)
 	require.Nil(t, signer)
 	require.Error(t, err)
 
@@ -1054,7 +1054,7 @@ func TestGenerateRSAKeyPair_PrivateKeyProtectionIsExplicit(t *testing.T) {
 	require.False(t, flags[2], "CKA_DERIVE must be false: no derive mechanism takes an RSA base key")
 	require.True(t, flags[3], "CKA_SIGN must be true: the generated object backs a crypto.Signer")
 	require.True(t, flags[4], "CKA_DECRYPT must be true: the generated object backs a crypto.Decrypter")
-	require.True(t, flags[5], "CKA_UNWRAP must be true: imported keys are delivered under this key")
+	require.False(t, flags[5], "CKA_UNWRAP must be false: imported keys are delivered under the backend's own wrapping key")
 
 	// Enforcement rather than the stored value: CKA_SENSITIVE is the attribute
 	// that stops plaintext disclosure, so the private exponent must be

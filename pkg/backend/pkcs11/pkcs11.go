@@ -124,6 +124,7 @@ type Backend struct {
 	supportsAESCBCPad bool
 	supportsAESECB    bool
 	slotModel         pivcert.SlotModel // nil for generic (non-PIV) tokens
+	transport         *keyTransport     // how the token takes and gives wrapped keys; nil until it was asked
 	mu                sync.RWMutex
 	types.KeyProvider
 }
@@ -214,7 +215,8 @@ func (b *Backend) SlotModel() pivcert.SlotModel {
 // Capabilities returns the capabilities of this backend.
 // PKCS#11 is a hardware-backed security module interface.
 // Quantum capabilities (QuantumSigning and KeyEncapsulation) are dynamically
-// detected from the token's mechanism list during initialization.
+// detected from the token's mechanism list during initialization. Import and
+// Export follow the token in the same manner, and are true until it was asked.
 // SecurityLevel is High - keys are protected by local HSM hardware.
 //
 // It takes b.mu for reading, so the caller must not hold it, and the returned
@@ -222,12 +224,13 @@ func (b *Backend) SlotModel() pivcert.SlotModel {
 func (b *Backend) Capabilities() types.Capabilities {
 	b.mu.RLock()
 	mldsaSets := slices.Clone(b.mldsaSets)
+	transport := b.transport
 	b.mu.RUnlock()
 
 	caps := types.NewHardwareCapabilities()
 	caps.SymmetricEncryption = true
-	caps.Import = true // PKCS#11 supports key import
-	caps.Export = true // PKCS#11 supports key export (if CKA_EXTRACTABLE=true)
+	caps.Import = transport.imports()
+	caps.Export = transport.exports() // of a key with CKA_EXTRACTABLE=true
 	caps.QuantumSigning = len(mldsaSets) > 0
 
 	// KeyEncapsulation stays false even on a token that advertises ML-KEM.
@@ -270,7 +273,8 @@ func (b *Backend) Capabilities() types.Capabilities {
 // AES cipher-mode mechanisms (CKM_AES_CBC, CKM_AES_CBC_PAD, CKM_AES_ECB) the
 // symmetric encrypter's non-AEAD modes need. Results are stored in
 // supportsMLDSA, supportsMLKEM, supportsAESCBC, supportsAESCBCPad and
-// supportsAESECB. This method is safe to call when p11ctx is nil (no-op).
+// supportsAESECB, and how the token takes and gives wrapped keys in transport.
+// This method is safe to call when p11ctx is nil (no-op).
 //
 // mldsaSets receives the ML-DSA parameter sets the token both generates and
 // signs with: those inside the size ranges it reports for
@@ -287,6 +291,7 @@ func (b *Backend) probeQuantumMechanisms() {
 	b.supportsAESCBCPad = false
 	b.supportsAESECB = false
 	b.mldsaSets = nil
+	b.transport = nil
 	if b.p11ctx == nil {
 		return
 	}
@@ -300,6 +305,8 @@ func (b *Backend) probeQuantumMechanisms() {
 	if err != nil {
 		return
 	}
+
+	b.transport = b.probeKeyTransport(slot, mechs)
 
 	var generatesMLDSA, signsMLDSA bool
 	for _, mech := range mechs {
