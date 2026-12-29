@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	grpcapi "github.com/jeremyhahn/go-xkms/pkg/api/grpc"
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
@@ -105,11 +106,6 @@ func isRevokedTransports(t *testing.T, svc *xkms.XKMSService) map[string]isRevok
 	go func() { started <- unixServer.Start() }()
 	t.Cleanup(func() { _ = unixServer.Stop(context.Background()) })
 	require.NoError(t, awaitSocket(socket, started), "the unix socket must be served")
-	unixCfg := transport.DefaultConfig()
-	unixCfg.Address = socket
-	unixClient, err := unixtransport.NewWithConfig(unixCfg)
-	unixClient = connected(t, unixClient, err)
-
 	// Embedded.
 	embeddedClient, err := embedded.NewWithService(svc)
 	embeddedClient = connected(t, embeddedClient, err)
@@ -125,7 +121,7 @@ func isRevokedTransports(t *testing.T, svc *xkms.XKMSService) map[string]isRevok
 		"rest":     isRevokedOverREST(t, handler),
 		"quic":     isRevokedOverQUIC(t, handler),
 		"grpc":     isRevokedOverGRPC(t, grpcServer),
-		"unix":     unixClient.IsRevoked,
+		"unix":     isRevokedOverUnix(t, socket),
 		"mcp":      isRevokedOverMCP(t, toolServer),
 		"embedded": embeddedClient.IsRevoked,
 	}
@@ -187,6 +183,17 @@ func isRevokedOverGRPC(t *testing.T, grpcServer *grpc.Server) isRevokedFunc {
 	grpcClient := grpctransport.NewWithClient(transport.DefaultConfig(), pb.NewKeystoreServiceClient(conn))
 
 	return grpcClient.IsRevoked
+}
+
+// isRevokedOverUnix connects to the server on the Unix socket at path.
+func isRevokedOverUnix(t *testing.T, path string) isRevokedFunc {
+	t.Helper()
+	unixCfg := transport.DefaultConfig()
+	unixCfg.Address = path
+	unixClient, err := unixtransport.NewWithConfig(unixCfg)
+	unixClient = connected(t, unixClient, err)
+
+	return unixClient.IsRevoked
 }
 
 // isRevokedOverMCP serves toolServer over HTTP, with the xkms_health tool that
@@ -292,6 +299,62 @@ func TestIsRevoked_RefusesAnEmptyAnswer(t *testing.T) {
 				body = answer
 			}
 			requireRefused(t, isRevokedOverMCP(t, toolServer), body)
+		})
+	}
+}
+
+// timestampKeystore answers every IsRevoked with a revocation at revokedAt.
+type timestampKeystore struct {
+	pb.UnimplementedKeystoreServiceServer
+	revokedAt *timestamppb.Timestamp
+}
+
+func (k timestampKeystore) Health(context.Context, *pb.HealthRequest) (*pb.HealthResponse, error) {
+	return &pb.HealthResponse{Status: "healthy"}, nil
+}
+
+func (k timestampKeystore) IsRevoked(context.Context, *pb.IsRevokedRequest) (*pb.IsRevokedResponse, error) {
+	return &pb.IsRevokedResponse{Revoked: true, RevokedAt: k.revokedAt}, nil
+}
+
+// TestIsRevoked_RefusesAnInvalidTimestamp: a protobuf timestamp out of its
+// range is an error, not another time.
+func TestIsRevoked_RefusesAnInvalidTimestamp(t *testing.T) {
+	seconds := time.Date(2026, time.March, 4, 5, 6, 7, 0, time.UTC).Unix()
+	for name, tt := range map[string]struct {
+		revokedAt *timestamppb.Timestamp
+		valid     bool
+	}{
+		"nanoseconds above the range": {revokedAt: &timestamppb.Timestamp{Seconds: seconds, Nanos: 1_000_000_000}},
+		"negative nanoseconds":        {revokedAt: &timestamppb.Timestamp{Seconds: seconds, Nanos: -1}},
+		"last nanosecond":             {revokedAt: &timestamppb.Timestamp{Seconds: seconds, Nanos: 999_999_999}, valid: true},
+	} {
+		server := func() *grpc.Server {
+			s := grpc.NewServer()
+			pb.RegisterKeystoreServiceServer(s, timestampKeystore{revokedAt: tt.revokedAt})
+			return s
+		}
+		check := func(t *testing.T, isRevoked isRevokedFunc) {
+			t.Helper()
+			got, err := isRevoked(context.Background(), &transport.IsRevokedRequest{SerialNumber: revokedSerial})
+			if tt.valid {
+				require.NoError(t, err)
+				require.NotNil(t, got.RevokedAt)
+				assert.True(t, tt.revokedAt.AsTime().Equal(*got.RevokedAt))
+				return
+			}
+			require.Error(t, err)
+			assert.Nil(t, got)
+		}
+		t.Run("grpc "+name, func(t *testing.T) { check(t, isRevokedOverGRPC(t, server())) })
+		t.Run("unix "+name, func(t *testing.T) {
+			socket := filepath.Join(t.TempDir(), "x.sock")
+			listener, err := net.Listen("unix", socket)
+			require.NoError(t, err)
+			unixServer := server()
+			go func() { _ = unixServer.Serve(listener) }()
+			t.Cleanup(unixServer.Stop)
+			check(t, isRevokedOverUnix(t, socket))
 		})
 	}
 }

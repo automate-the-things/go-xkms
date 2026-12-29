@@ -1617,6 +1617,10 @@ func (t *Transport) IsRevoked(ctx context.Context, req *transport.IsRevokedReque
 		Message: resp.GetMessage(),
 	}
 	if resp.GetRevokedAt() != nil {
+		// AsTime turns an out-of-range timestamp into another time.
+		if err := resp.GetRevokedAt().CheckValid(); err != nil {
+			return nil, &errs.Wrapped{Msg: "is revoked check failed", Err: err}
+		}
 		revokedAt := resp.GetRevokedAt().AsTime()
 		status.RevokedAt = &revokedAt
 	}
