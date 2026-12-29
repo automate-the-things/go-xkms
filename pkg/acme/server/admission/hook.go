@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"reflect"
 	"slices"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
@@ -104,9 +105,7 @@ type ValidatedChallenge struct {
 }
 
 // Request is the order a hook is asked about. Each hook gets its own copy, so
-// what a hook changes reaches neither the server nor the next hook. The one
-// value the copies share is Account.ExternalAccountBinding, which a hook must
-// not change.
+// what a hook changes reaches neither the server nor the next hook.
 type Request struct {
 	// Point is where the hook is asked.
 	Point Point
@@ -147,6 +146,7 @@ func (r Request) clone() Request {
 
 	account := *r.Account
 	account.Contact = slices.Clone(account.Contact)
+	account.ExternalAccountBinding = cloneBinding(account.ExternalAccountBinding)
 	r.Account = &account
 
 	r.ValidatedChallenges = slices.Clone(r.ValidatedChallenges)
@@ -212,4 +212,56 @@ func cloneDevice(device *entities.DeviceAttestation) *entities.DeviceAttestation
 	c.AttestedSPKI = bytes.Clone(device.AttestedSPKI)
 	c.SecurityEventDigest = bytes.Clone(device.SecurityEventDigest)
 	return &c
+}
+
+// cloneBinding returns a deep copy of an account's external account binding,
+// which has no fixed type: decoded JSON, raw JSON or a struct.
+func cloneBinding(binding any) any {
+	if binding == nil {
+		return nil
+	}
+	return cloneValue(reflect.ValueOf(binding)).Interface()
+}
+
+// cloneValue returns a deep copy of v. Unexported struct fields are copied as
+// they are: a hook cannot reach them.
+func cloneValue(v reflect.Value) reflect.Value {
+	c := reflect.New(v.Type()).Elem()
+	c.Set(v)
+	switch v.Kind() {
+	case reflect.Interface:
+		if !v.IsNil() {
+			c.Set(cloneValue(v.Elem()))
+		}
+	case reflect.Pointer:
+		if !v.IsNil() {
+			c.Set(reflect.New(v.Type().Elem()))
+			c.Elem().Set(cloneValue(v.Elem()))
+		}
+	case reflect.Slice:
+		if !v.IsNil() {
+			c.Set(reflect.MakeSlice(v.Type(), v.Len(), v.Len()))
+		}
+		for i := range v.Len() {
+			c.Index(i).Set(cloneValue(v.Index(i)))
+		}
+	case reflect.Array:
+		for i := range v.Len() {
+			c.Index(i).Set(cloneValue(v.Index(i)))
+		}
+	case reflect.Map:
+		if !v.IsNil() {
+			c.Set(reflect.MakeMapWithSize(v.Type(), v.Len()))
+		}
+		for _, key := range v.MapKeys() {
+			c.SetMapIndex(key, cloneValue(v.MapIndex(key)))
+		}
+	case reflect.Struct:
+		for i := range v.NumField() {
+			if v.Type().Field(i).IsExported() {
+				c.Field(i).Set(cloneValue(v.Field(i)))
+			}
+		}
+	}
+	return c
 }
