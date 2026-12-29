@@ -40,7 +40,9 @@ func TestQuantumSafeBackend_InterfaceCompliance(t *testing.T) {
 	assert.True(t, caps.Signing, "Should support signing with ML-DSA")
 	assert.False(t, caps.Decryption, "ML-KEM uses encapsulation, not direct decryption")
 	assert.True(t, caps.KeyRotation, "Should support key rotation")
-	assert.True(t, caps.KeyAgreement, "Should support key encapsulation")
+	assert.True(t, caps.QuantumSigning, "Should support ML-DSA signing")
+	assert.True(t, caps.KeyEncapsulation, "Should support ML-KEM encapsulation")
+	assert.False(t, caps.KeyAgreement, "ML-KEM encapsulates; it derives no Diffie-Hellman secret")
 	assert.False(t, caps.HardwareBacked, "Software-based implementation")
 }
 

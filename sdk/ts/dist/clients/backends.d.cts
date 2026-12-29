@@ -1,4 +1,4 @@
-import type { HttpCore } from '../http.cjs';
+import { type HttpCore } from '../http.cjs';
 import type { PageQuery } from '../types/common.cjs';
 import type { BackendInfo, ListBackendsResponse } from '../types/backends.cjs';
 /** Crypto backend discovery. */

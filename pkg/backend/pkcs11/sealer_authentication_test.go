@@ -25,6 +25,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
+	"github.com/jeremyhahn/go-xkms/pkg/pkcs11/ckr"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/miekg/pkcs11"
@@ -184,7 +185,7 @@ func TestRejectsCiphertext(t *testing.T) {
 	}{
 		{"encrypted data invalid", pkcs11.Error(pkcs11.CKR_ENCRYPTED_DATA_INVALID), true},
 		{"encrypted data length range", pkcs11.Error(pkcs11.CKR_ENCRYPTED_DATA_LEN_RANGE), true},
-		{"AEAD decrypt failed", pkcs11.Error(ckrAEADDecryptFailed), true},
+		{"AEAD decrypt failed", pkcs11.Error(ckr.AEADDecryptFailed), true},
 		{"wrapped encrypted data invalid", &errs.Wrapped{Msg: "decrypt", Err: pkcs11.Error(pkcs11.CKR_ENCRYPTED_DATA_INVALID)}, true},
 		{"general error", pkcs11.Error(pkcs11.CKR_GENERAL_ERROR), false},
 		{"function failed", pkcs11.Error(pkcs11.CKR_FUNCTION_FAILED), false},
@@ -229,7 +230,7 @@ func TestRejectsSealedData(t *testing.T) {
 // TestUnseal_TokenRefusalClassifiedByItsOwnCode proves, end to end on the
 // real token, that a ciphertext the token refuses is reported by the token's
 // own return value: it matches types.ErrSealedDataAuthentication exactly
-// when that value is one that names the ciphertext (ciphertextRejections),
+// when that value is one that names the ciphertext (ckr.NamesCiphertext),
 // and never when it is the ambiguous CKR_GENERAL_ERROR. SoftHSM before 2.7.0
 // answers every case below with CKR_GENERAL_ERROR, so there the failures are
 // pinned as not promoted; SoftHSM 2.7.0 answers CKR_ENCRYPTED_DATA_INVALID,
@@ -285,7 +286,7 @@ func TestUnseal_TokenRefusalClassifiedByItsOwnCode(t *testing.T) {
 
 			var native pkcs11.Error
 			require.True(t, errors.As(err, &native), "the token's own answer must stay reachable: %v", err)
-			_, namesCiphertext := ciphertextRejections[native]
+			namesCiphertext := ckr.NamesCiphertext(uint64(native))
 			require.Equal(t, namesCiphertext, errors.Is(err, types.ErrSealedDataAuthentication),
 				"the sentinel must follow the token's own code (%v)", native)
 			if native == pkcs11.Error(pkcs11.CKR_GENERAL_ERROR) {
@@ -368,7 +369,7 @@ func TestDecryptGCM_Classification(t *testing.T) {
 	tampered := bytes.Clone(f.ciphertext)
 	tampered[len(tampered)-1] ^= 0x01
 
-	for _, code := range []pkcs11.Error{pkcs11.CKR_ENCRYPTED_DATA_INVALID, pkcs11.CKR_ENCRYPTED_DATA_LEN_RANGE, ckrAEADDecryptFailed} {
+	for _, code := range []pkcs11.Error{pkcs11.CKR_ENCRYPTED_DATA_INVALID, pkcs11.CKR_ENCRYPTED_DATA_LEN_RANGE, pkcs11.Error(ckr.AEADDecryptFailed)} {
 		t.Run(code.Error(), func(t *testing.T) {
 			_, err := decryptGCM(&conformantToken{Ctx: f.backend.p11ctx, rejectAs: code}, f.session, f.mechanism, f.key, tampered)
 			require.ErrorIs(t, err, ErrCiphertextRejected)
@@ -391,7 +392,7 @@ func TestDecryptGCM_Classification(t *testing.T) {
 	})
 
 	t.Run("untouched ciphertext decrypts", func(t *testing.T) {
-		got, err := decryptGCM(&conformantToken{Ctx: f.backend.p11ctx, rejectAs: ckrAEADDecryptFailed}, f.session, f.mechanism, f.key, f.ciphertext)
+		got, err := decryptGCM(&conformantToken{Ctx: f.backend.p11ctx, rejectAs: pkcs11.Error(ckr.AEADDecryptFailed)}, f.session, f.mechanism, f.key, f.ciphertext)
 		require.NoError(t, err)
 		require.Equal(t, f.plaintext, got)
 	})

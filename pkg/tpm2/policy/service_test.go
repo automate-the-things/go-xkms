@@ -379,12 +379,14 @@ func TestErrorMessages(t *testing.T) {
 		&ConditionOperandError{Type: ConditionAuthValue, Operand: "bank"},
 		&InvalidBranchError{Branch: "branch-2", Err: ErrEmptyBranch},
 		&DescriptionTooLongError{Length: 5000, Max: maxDescription},
+		&StoredPolicyError{Scope: "acme", Policy: "boot", Err: cause},
 	} {
 		assert.Contains(t, err.Error(), "tpmpolicy:")
 	}
 	for _, err := range []error{
 		&TPMError{Err: cause}, &SecretsError{Err: cause}, &VTPMError{Err: cause},
 		&InvalidTenantError{Err: cause}, &StoreError{Err: cause}, &InvalidBranchError{Err: cause},
+		&StoredPolicyError{Err: cause},
 	} {
 		assert.ErrorIs(t, err, cause)
 	}

@@ -138,6 +138,13 @@ func (tpm *TPM2) VerifyAuth(handle tpm2.TPMHandle, authValue []byte) error {
 		return ErrTransportNotInitialized
 	}
 
+	defer tpm.lockSessions()()
+	return tpm.verifyAuthLocked(handle, authValue)
+}
+
+// verifyAuthLocked is VerifyAuth for a caller that holds the operation lock.
+func (tpm *TPM2) verifyAuthLocked(handle tpm2.TPMHandle, authValue []byte) error {
+
 	// Read the public area to confirm the handle exists.
 	name, _, err := tpm.ReadHandle(handle)
 	if err != nil {
@@ -148,7 +155,7 @@ func (tpm *TPM2) VerifyAuth(handle tpm2.TPMHandle, authValue []byte) error {
 	// go-tpm one-shot session, this issues TPM2_StartAuthSession
 	// immediately, so the session handle is known to us -- and therefore
 	// flushable by us -- before the probe command ever executes.
-	session, closeSession, err := tpm.HMACSession(authValue)
+	session, closeSession, err := tpm.saltedSession(encryptNone, tpm2.Auth(authValue))
 	if err != nil {
 		return errors.Join(ErrAuthProbeRejected, &errs.Wrapped{Msg: "start auth-probe session", Err: err})
 	}
@@ -224,9 +231,10 @@ func (tpm *TPM2) ChangeAuth(handle tpm2.TPMHandle, currentAuth, newAuth []byte) 
 	if tpm.transport == nil {
 		return ErrTransportNotInitialized
 	}
+	defer tpm.lockSessions()()
 
 	// Verify the current auth before proceeding.
-	if err := tpm.VerifyAuth(handle, currentAuth); err != nil {
+	if err := tpm.verifyAuthLocked(handle, currentAuth); err != nil {
 		return err
 	}
 
