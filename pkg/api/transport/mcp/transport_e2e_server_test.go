@@ -128,7 +128,12 @@ func connectInProcessToModule(t *testing.T, backend *xkmsmcp.Server, registry *s
 	m.RegisterMCP(srv)
 	derivedmcp.Register(srv, m.RegisterGRPC,
 		grpcapi.TenantUnaryInterceptor(registry, slog.New(slog.NewTextHandler(io.Discard, nil))))
+	return connectInProcess(t, srv)
+}
 
+// connectInProcess wires a Transport to srv over mcp-go's in-process client.
+func connectInProcess(t *testing.T, srv *mcpserver.MCPServer) *Transport {
+	t.Helper()
 	client, err := mcpclient.NewInProcessClient(srv)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = client.Close() })

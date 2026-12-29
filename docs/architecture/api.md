@@ -1,6 +1,6 @@
 # Go-xKMS API Specifications
 
-> **Status: REFERENCE** · Last verified: 2026-10-12
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Catalogue of every REST route, gRPC RPC and MCP method, checked against the route table, the `.proto` files and the MCP dispatch map; feature folders are normative for request and response shapes.
 
 All transports call the same `transport.XKMSServicer`
@@ -24,7 +24,7 @@ Some routes are registered only when their subsystem is configured, such as
 the CA, invites, WebAuthn or SSH.
 
 Errors are JSON `{"error": "...", "message": "...", "code": <int>}`
-(`ErrorResponse`, `pkg/api/rest/types.go:157`).
+(`ErrorResponse`, `pkg/api/rest/types.go:160`).
 
 ### Public routes
 
@@ -58,8 +58,8 @@ The route helpers prepend `/api/v1` (`routes.go:167`).
 | GET | `/keys/{id}/public-key`, `/keys/{id}/metadata`, `/keys/{id}/policy`, `/keys/{id}/rotation-policy` |
 | PUT | `/keys/{id}/metadata`, `/keys/{id}/policy`, `/keys/{id}/rotation-policy`, `/keys/{id}/safety` |
 | DELETE | `/keys/{id}/policy`, `/keys/{id}/rotation-policy`, `/keys/{id}/safety`, `/keys/{id}/deletion` |
-| POST | `/keys/{id}/status`, `/keys/{id}/deletion` |
-| POST | `/keys/rewrap`, `/keys/{id}/encrypt-batch`, `/keys/{id}/decrypt-batch`, `/keys/{id}/data-key`, `/keys/{id}/wrapped-data-key`, `/keys/{id}/hmac` |
+| POST | `/keys/{id}/status`, `/keys/{id}/revoke`, `/keys/{id}/deletion` |
+| POST | `/keys/rewrap`, `/keys/{id}/encrypt-batch`, `/keys/{id}/decrypt-batch`, `/keys/{id}/data-key`, `/keys/{id}/wrapped-data-key`, `/keys/{id}/hmac`, `/keys/{id}/hmac/verify` |
 | POST | `/random`, `/hash` |
 | GET | `/safety/check`, `/safety/report` |
 | GET | `/backend/algorithms`, `/backend/status` |
@@ -97,11 +97,11 @@ The route helpers prepend `/api/v1` (`routes.go:167`).
 | POST | `/ca/sign-csr`, `/ca/issue`, `/ca/revoke`, `/ca/crl` |
 | GET | `/ca/offline/requests` |
 | POST | `/ca/offline/import` |
-| POST | `/ca/tcg/ek`, `/ca/tcg/sign-csr`, `/ca/tcg/enroll`, `/ca/tcg/enroll/complete`, `/ca/tcg/lak` |
+| POST | `/ca/tcg/sign-csr`, `/ca/tcg/enroll`, `/ca/tcg/enroll/complete`, `/ca/tcg/lak` |
 
-The standalone AK certificate route is disabled (`routes.go:375`). Without a
+The standalone AK certificate route is disabled (`routes.go:374`). Without a
 configured CA, `/ca/bundle` falls back to the generic bundle handler
-(`routes.go:363`, `:380`).
+(`routes.go:363`, `:379`).
 
 ### `/api/v1` — PIN, PIV, bootstrap, credentials
 
@@ -152,7 +152,7 @@ configured CA, `/ca/bundle` falls back to the generic bundle handler
 | GET, DELETE | `/oidc/credentials/{scope}/{name}` |
 | POST | `/oidc/credentials/{scope}/{name}/import`, `/refresh`, `/token`, `/device`, `/device/poll` |
 
-### `/api/v1` — trust roots, crypto policy, attestation
+### `/api/v1` — trust roots, crypto policy, transparency log, attestation
 
 | Method | Path |
 |---|---|
@@ -160,6 +160,8 @@ configured CA, `/ca/bundle` falls back to the generic bundle handler
 | GET, DELETE | `/trust-roots/{fingerprint}` |
 | POST | `/trust-roots/{fingerprint}/quarantine` |
 | GET, PUT | `/crypto-policy` |
+| POST | `/transparency-log/{log}/entries` |
+| GET | `/transparency-log/{log}/head`, `/transparency-log/{log}/inclusion-proof`, `/transparency-log/{log}/consistency-proof` |
 | PUT, GET | `/attestation/signing-keys` |
 | GET, DELETE | `/attestation/signing-keys/binding` |
 | GET | `/attestation/signing-keys/resolve` |
@@ -237,8 +239,10 @@ Prefix: `routes.go:656`.
 
 ### HTTP/3
 
-QUIC is HTTP/3 served on the REST port (`pkg/server/server.go:3252`),
-so every REST route above is also reachable over HTTP/3.
+QUIC is HTTP/3 served on the REST port, on UDP beside the TCP listener, so
+every REST route above is also reachable over HTTP/3. The key `rest.http3`
+decides it and is on by default; `protocols.quic` has no effect on this
+listener (`RESTConfig`, `pkg/config/config.go:380-388`).
 
 ## gRPC API
 
@@ -246,7 +250,7 @@ so every REST route above is also reachable over HTTP/3.
 
 Defined in `pkg/api/grpc/proto/xkmsv1/xkms.proto:15`. Registered on the
 embedded qrdb node's gRPC server, behind the tenant gate, by
-`(*apimodule.Module).RegisterGRPC` (`pkg/apimodule/module.go:546`).
+`(*apimodule.Module).RegisterGRPC` (`pkg/apimodule/module.go:556`).
 Regenerate the stubs with `make proto`.
 
 | Area | RPCs |
@@ -258,6 +262,7 @@ Regenerate the stubs with `make proto`.
 | Key safety | `SetKeySafety`, `ClearKeySafety`, `SafetyCheck`, `SafetyReport` |
 | Crypto | `Sign`, `Verify`, `Encrypt`, `Decrypt`, `EncryptAsym`, `EncryptBatch`, `DecryptBatch`, `Rewrap`, `GenerateDataKey`, `GenerateWrappedDataKey`, `GenerateHMAC`, `VerifyHMAC`, `GenerateRandom`, `Hash` |
 | Crypto policy | `CryptoPolicyGet`, `CryptoPolicySet` |
+| Transparency log | `TransparencyLogAppend`, `TransparencyLogHead`, `TransparencyLogInclusionProof`, `TransparencyLogConsistencyProof` |
 | OTA image keys | `CreateOTAImageKey`, `RotateOTAImageKey`, `ExportOTAImagePublicKey`, `SignOTAImage` |
 | Paired devices | `PairDevice`, `RevokeDevice`, `ShareDevice`, `UnshareDevice`, `SyncDevices` |
 | Trust roots | `TrustRootList`, `TrustRootGet`, `TrustRootImport`, `TrustRootRemove`, `TrustRootQuarantine` |
@@ -269,7 +274,7 @@ Regenerate the stubs with `make proto`.
 | Sealing | `Seal`, `Unseal`, `CanSeal` |
 | FROST | `FrostGenerateKey`, `FrostImportKey`, `FrostListKeys`, `FrostGetKey`, `FrostDeleteKey`, `FrostGenerateNonces`, `FrostSignRound`, `FrostAggregate`, `FrostVerify` |
 | CA | `GetCABundle`, `GetCACertificate`, `SignCSR`, `IssueCertificate`, `RevokeCertificate`, `GenerateCRL`, `IsRevoked`, `OfflineSigningRequests`, `ImportIssuedCA` |
-| TCG CA | `IssueEKCertificate`, `IssueAKCertificate` (disabled), `SignTCGCSR`, `EnrollDevice`, `CompleteDeviceEnrollment`, `IssueLAKCertificate` |
+| TCG CA | `IssueAKCertificate` (disabled), `SignTCGCSR`, `EnrollDevice`, `CompleteDeviceEnrollment`, `IssueLAKCertificate` |
 | Bootstrap | `BootstrapListenerKeys` |
 | Credentials | `GetCredentialStrategy` |
 | PIN | `SetSOPIN`, `SetUserPIN`, `ChangeSOPIN`, `ChangeUserPIN`, `VerifySOPIN`, `VerifyUserPIN`, `GetLockoutStatus`, `ResetLockout` |
@@ -289,30 +294,33 @@ Regenerate the stubs with `make proto`.
 ### `trustedca.admin.v1.AdminService`
 
 Defined in `api/proto/admin.proto:29` and served by the ACME server
-(`pkg/acme/api/server/server.go:867`, `:912`). See
+(`pkg/acme/api/server/server.go:870`, `:919`). See
 [acme-issuance](../acme-issuance/api.md).
 
 | Area | RPCs |
 |---|---|
-| Tenants | `CreateTenant`, `GetTenant`, `UpdateTenant`, `DeleteTenant`, `ListTenants` |
+| Tenants | `CreateTenant`, `GetTenant`, `UpdateTenant`, `UpdateTenantStatus`, `DeleteTenant`, `ListTenants` |
 | EAB | `CreateEAB`, `GetEAB`, `DeleteEAB`, `ListEABs` |
 | Tenant roles | `CreateTenantRole`, `GetTenantRole`, `UpdateTenantRole`, `DeleteTenantRole`, `ListTenantRoles` |
 | Tenant users | `CreateTenantUser`, `GetTenantUser`, `UpdateTenantUser`, `DeleteTenantUser`, `ListTenantUsers` |
 | Certificates | `ListCertificates`, `GetCertificate`, `RevokeCertificate` |
 | Accounts | `ListAccounts`, `GetAccount`, `DisableAccount` |
+| Orders | `ListOrders`, `GetOrder` |
 | Status | `GetStatus`, `GetStats` |
 
 ## MCP
 
 MCP is served by the embedded qrdb node on `server.mcp_port`
-(`pkg/server/qrdb_node.go:96`). The node derives one MCP tool per
+(`pkg/server/qrdb_node.go:105-107`). The node derives one MCP tool per
 `KeystoreService` RPC, named after the full method with every `.` and `/`
 turned into `_`, for example `xkms_v1_KeystoreService_GetKey`
 (`pkg/api/transport/mcp/toolconn.go:29-33`).
 
 The xkms MCP server (`pkg/api/mcp`) names each xkms method as a tool
 `xkms_<method>`, with dots turned into underscores, taking one optional
-`params_json` string argument (`pkg/mcptool/client.go:85-90`, `:391-408`).
+`params_json` string argument (`pkg/mcptool/client.go:84-90`, `:406-420`). A
+method that already starts with `xkms.` does not get the prefix twice:
+`xkms.getKey` is `xkms_getKey`.
 Methods dispatch through `rpcMethods` (`pkg/api/mcp/server.go:250`), which
 also declares each method's permission:
 
@@ -325,6 +333,7 @@ also declares each method's permission:
 | Key safety | `xkms.setKeySafety`, `xkms.clearKeySafety`, `xkms.safetyCheck`, `xkms.safetyReport` |
 | Crypto | `xkms.sign`, `xkms.verify`, `xkms.encrypt`, `xkms.decrypt`, `xkms.asymmetricEncrypt`, `xkms.asymmetricDecrypt`, `xkms.deriveKey`, `xkms.deriveKeyECDH`, `xkms.encryptBatch`, `xkms.decryptBatch`, `xkms.rewrap`, `xkms.generateDataKey`, `xkms.generateWrappedDataKey`, `xkms.generateHMAC`, `xkms.verifyHMAC`, `xkms.generateRandom`, `xkms.hash` |
 | Crypto policy | `crypto.policy.get`, `crypto.policy.set` |
+| Transparency log | `transparency.log.append`, `transparency.log.head`, `transparency.log.inclusion_proof`, `transparency.log.consistency_proof` |
 | OTA image keys | `xkms.createOTAImageKey`, `xkms.rotateOTAImageKey`, `xkms.exportOTAImagePublicKey`, `xkms.signOTAImage` |
 | Paired devices | `device.pair`, `device.revoke`, `device.share`, `device.unshare`, `device.sync` |
 | FROST | `frost.generateKey`, `frost.importKey`, `frost.listKeys`, `frost.getKey`, `frost.deleteKey`, `frost.generateNonces`, `frost.signRound`, `frost.aggregate`, `frost.verify` |
@@ -335,7 +344,7 @@ also declares each method's permission:
 | Certificates | `xkms.saveCert`, `xkms.getCert`, `xkms.deleteCert`, `xkms.listCerts`, `xkms.certExists`, `xkms.saveCertChain`, `xkms.getCertChain`, `xkms.getTLSCertificate` |
 | Sealing | `xkms.seal`, `xkms.unseal`, `xkms.canSeal` |
 | PIV | `xkms.listPIVSlots`, `xkms.getPIVCertificate`, `xkms.storePIVCertificate`, `xkms.deletePIVCertificate`, `xkms.generatePIVKey`, `xkms.importPIVCertificate`, `xkms.exportPIVCertificate`, `xkms.generatePIVCSR` |
-| CA | `xkms.ca.bundle`, `xkms.ca.certificate`, `xkms.ca.sign-csr`, `xkms.ca.issue`, `xkms.ca.revoke`, `xkms.ca.crl`, `xkms.ca.is-revoked`, `xkms.ca.offline-requests`, `xkms.ca.offline-import`, `xkms.ca.tcg.issue-ek`, `xkms.ca.tcg.sign-csr`, `xkms.ca.tcg.enroll`, `xkms.ca.tcg.enroll-complete`, `xkms.ca.tcg.issue-lak` |
+| CA | `xkms.ca.bundle`, `xkms.ca.certificate`, `xkms.ca.sign-csr`, `xkms.ca.issue`, `xkms.ca.revoke`, `xkms.ca.crl`, `xkms.ca.is-revoked`, `xkms.ca.offline-requests`, `xkms.ca.offline-import`, `xkms.ca.tcg.sign-csr`, `xkms.ca.tcg.enroll`, `xkms.ca.tcg.enroll-complete`, `xkms.ca.tcg.issue-lak` |
 | Bootstrap | `bootstrap.showKeys` |
 | PIN | `xkms.setSOPIN`, `xkms.setUserPIN`, `xkms.changeSOPIN`, `xkms.changeUserPIN`, `xkms.verifySOPIN`, `xkms.verifyUserPIN`, `xkms.getLockoutStatus`, `xkms.resetLockout` |
 | Tenants | `xkms.createTenant`, `xkms.getTenant`, `xkms.listTenants`, `xkms.deleteTenant`, `xkms.updateTenantEntitlements`, `xkms.updateTenantQuotas`, `xkms.getTenantTPMMode`, `xkms.setTenantTPMMode`, `xkms.tenantVTPMStatus`, `xkms.tenantVTPMStart`, `xkms.tenantVTPMStop` |
@@ -355,5 +364,5 @@ certificate method is disabled (`server.go:402-403`).
 ## CLI
 
 `xkmsctl` reaches the same surface. Its global flags are in
-`cmd/xkmsctl/root.go:116-153`; see [engineering.md](./engineering.md#binaries)
+`cmd/xkmsctl/root.go:116-166`; see [engineering.md](./engineering.md#binaries)
 and each feature folder's `cli.md`.

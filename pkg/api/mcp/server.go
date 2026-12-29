@@ -398,7 +398,6 @@ var rpcMethods = map[string]rpcMethod{
 	"xkms.ca.is-revoked":       handlePermission(qrdbsdk.PermissionCertsRead, (*Server).handleIsRevoked),
 
 	// TCG certificate authority -- pkg/api/grpc/service_ca_tcg.go.
-	"xkms.ca.tcg.issue-ek": handlePermission(qrdbsdk.PermissionCertsIssue, (*Server).handleIssueEKCertificate),
 	// Disabled by owner ruling 2026: the standalone AK certificate command issues without TPM-residency proof (#3013).
 	// "xkms.ca.tcg.issue-ak":        handlePermission(qrdbsdk.PermissionCertsIssue, (*Server).handleIssueAKCertificate),
 	"xkms.ca.tcg.sign-csr":        handlePermission(qrdbsdk.PermissionCertsIssue, (*Server).handleSignTCGCSR),
@@ -577,6 +576,13 @@ var rpcMethods = map[string]rpcMethod{
 	"attestation.reference_values.list":   handle(auth.ResourceAttestationReferenceValues, auth.ActionList, (*Server).handleAttestationReferenceValuesList),
 	"attestation.reference_values.delete": handle(auth.ResourceAttestationReferenceValues, auth.ActionDelete, (*Server).handleAttestationReferenceValuesDelete),
 	"attestation.appraise":                handle(auth.ResourceAttestationVerifier, auth.ActionVerify, (*Server).handleAttestationAppraise),
+
+	// Transparency log (go-xkms#1601): the gate of the TransparencyLog RPCs. The
+	// service requires the permission of an append's kind.
+	"transparency.log.append":            handle(auth.ResourceTransparencyLog, auth.ActionGet, (*Server).handleTransparencyLogAppend),
+	"transparency.log.head":              handle(auth.ResourceTransparencyLog, auth.ActionGet, (*Server).handleTransparencyLogHead),
+	"transparency.log.inclusion_proof":   handle(auth.ResourceTransparencyLog, auth.ActionGet, (*Server).handleTransparencyLogInclusionProof),
+	"transparency.log.consistency_proof": handle(auth.ResourceTransparencyLog, auth.ActionGet, (*Server).handleTransparencyLogConsistencyProof),
 
 	// Attested-caller evidence (pkg/attestation/peergate) --
 	// pkg/auth.ResourcePeerAttestation, an xkms-owned resource family scoped

@@ -146,8 +146,6 @@ type IsRevokedRequest = pkgtransport.IsRevokedRequest
 type IsRevokedResponse = pkgtransport.IsRevokedResponse
 
 // TCG CA types.
-type IssueEKCertificateRequest = pkgtransport.IssueEKCertificateRequest
-type IssueEKCertificateResponse = pkgtransport.IssueEKCertificateResponse
 type IssueAKCertificateRequest = pkgtransport.IssueAKCertificateRequest
 type IssueAKCertificateResponse = pkgtransport.IssueAKCertificateResponse
 type SignTCGCSRRequest = pkgtransport.SignTCGCSRRequest
@@ -399,6 +397,18 @@ type ListAttestationReferenceValuesResponse = pkgtransport.ListAttestationRefere
 type DeleteAttestationReferenceValuesRequest = pkgtransport.DeleteAttestationReferenceValuesRequest
 type AppraiseAttestationQuoteRequest = pkgtransport.AppraiseAttestationQuoteRequest
 type AttestationResult = pkgtransport.AttestationResult
+
+// Transparency log types (append, signed head and proofs).
+type TransparencyLogAppendRequest = pkgtransport.TransparencyLogAppendRequest
+type TransparencyLogAppendResponse = pkgtransport.TransparencyLogAppendResponse
+type TransparencyLogHeadRequest = pkgtransport.TransparencyLogHeadRequest
+type TransparencyLogHeadResponse = pkgtransport.TransparencyLogHeadResponse
+type TransparencyLogInclusionProofRequest = pkgtransport.TransparencyLogInclusionProofRequest
+type TransparencyLogInclusionProofResponse = pkgtransport.TransparencyLogInclusionProofResponse
+type TransparencyLogConsistencyProofRequest = pkgtransport.TransparencyLogConsistencyProofRequest
+type TransparencyLogConsistencyProofResponse = pkgtransport.TransparencyLogConsistencyProofResponse
+
+// OIDC login types.
 type OIDCDeviceLogin = pkgtransport.OIDCDeviceLogin
 type OIDCAccessToken = pkgtransport.OIDCAccessToken
 

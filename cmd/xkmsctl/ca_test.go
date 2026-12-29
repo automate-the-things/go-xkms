@@ -30,6 +30,7 @@ import (
 
 // mockCAClient is a mock client for CA command tests.
 type mockCAClient struct {
+	transport.TransparencyLogService
 	connectErr error
 	connected  bool
 
@@ -57,8 +58,6 @@ type mockCAClient struct {
 	gotImportCert []byte
 
 	// TCG CA operations
-	issueEKResp *transport.IssueEKCertificateResponse
-	issueEKErr  error
 	issueAKResp *transport.IssueAKCertificateResponse
 	issueAKErr  error
 	signTCGResp *transport.SignTCGCSRResponse
@@ -293,13 +292,6 @@ func (m *mockCAClient) IsRevoked(_ context.Context, _ *transport.IsRevokedReques
 	return m.isRevokedResp, nil
 }
 
-// TCG CA operations
-func (m *mockCAClient) IssueEKCertificate(_ context.Context, _ *transport.IssueEKCertificateRequest) (*transport.IssueEKCertificateResponse, error) {
-	if m.issueEKErr != nil {
-		return nil, m.issueEKErr
-	}
-	return m.issueEKResp, nil
-}
 func (m *mockCAClient) IssueAKCertificate(_ context.Context, _ *transport.IssueAKCertificateRequest) (*transport.IssueAKCertificateResponse, error) {
 	if m.issueAKErr != nil {
 		return nil, m.issueAKErr

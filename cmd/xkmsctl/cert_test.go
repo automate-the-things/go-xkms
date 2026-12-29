@@ -34,6 +34,7 @@ import (
 
 // mockCertClient implements client.Client for testing certificate operations
 type mockCertClient struct {
+	transport.TransparencyLogService
 	// Connection state
 	connected bool
 
@@ -356,11 +357,6 @@ func (m *mockCertClient) ImportIssuedCA(_ context.Context, _ *transport.ImportIs
 }
 
 func (m *mockCertClient) IsRevoked(ctx context.Context, req *transport.IsRevokedRequest) (*transport.IsRevokedResponse, error) {
-	return nil, nil
-}
-
-// TCG CA operations stub implementations
-func (m *mockCertClient) IssueEKCertificate(ctx context.Context, req *transport.IssueEKCertificateRequest) (*transport.IssueEKCertificateResponse, error) {
 	return nil, nil
 }
 

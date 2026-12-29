@@ -232,6 +232,7 @@ func TestConvertBackendInfoToCapabilities_ZeroValue(t *testing.T) {
 
 // mockBackendsClient is a mock client for testing backend operations
 type mockBackendsClient struct {
+	transport.TransparencyLogService
 	listBackendsResp *client.ListBackendsResponse
 	listBackendsErr  error
 	getBackendResp   *client.BackendInfo
@@ -473,11 +474,6 @@ func (m *mockBackendsClient) ImportIssuedCA(_ context.Context, _ *transport.Impo
 }
 
 func (m *mockBackendsClient) IsRevoked(ctx context.Context, req *transport.IsRevokedRequest) (*transport.IsRevokedResponse, error) {
-	return nil, nil
-}
-
-// TCG CA operations stub implementations
-func (m *mockBackendsClient) IssueEKCertificate(ctx context.Context, req *transport.IssueEKCertificateRequest) (*transport.IssueEKCertificateResponse, error) {
 	return nil, nil
 }
 

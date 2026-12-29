@@ -1,6 +1,6 @@
 # PKCS#11 Provider Module — API
 
-> **Status: NORMATIVE** · Feature: `pkcs11-provider-module` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `pkcs11-provider-module` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 Transport shapes for the rest of the repo:
 [`../key-management/api.md`](../key-management/api.md).
@@ -20,18 +20,19 @@ below.
 
 ## The `PKCS11State*` RPCs — remote-mode token state
 
-In remote mode the module keeps token and object state server-side. Seven
+In remote mode with `XKMS_PKCS11_STORAGE_TYPE=remote` the module keeps token and
+object state server-side. Seven
 operations, backed by `pkg/pkcs11state.Store`:
 
 | Capability | REST | gRPC / Unix (`KeystoreService.`) | QUIC (HTTP/3) | MCP | Embedded | Auth |
 |---|---|---|---|---|---|---|
-| Put state | `pkg/api/rest/pkcs11state_handlers.go` | `PKCS11StatePut` | same as REST | **MISSING — docs/13** | `pkcs11state.Store` | session |
-| Put if absent | same handler set | `PKCS11StatePutIfAbsent` | same as REST | **MISSING — docs/13** | `pkcs11state.Store` | session |
-| Compare-and-swap | same handler set | `PKCS11StateCAS` | same as REST | **MISSING — docs/13** | `pkcs11state.Store` | session |
-| Compare-and-delete | same handler set | `PKCS11StateCAD` | same as REST | **MISSING — docs/13** | `pkcs11state.Store` | session |
-| Get state | same handler set | `PKCS11StateGet` | same as REST | **MISSING — docs/13** | `pkcs11state.Store` | session |
-| Delete state | same handler set | `PKCS11StateDelete` | same as REST | **MISSING — docs/13** | `pkcs11state.Store` | session |
-| List state | same handler set | `PKCS11StateList` | same as REST | **MISSING — docs/13** | `pkcs11state.Store` | session |
+| Put state | `pkg/api/rest/pkcs11state_handlers.go` | `PKCS11StatePut` | same as REST | **MISSING — docs/13** | `pkcs11state.Store` | `keys:create` |
+| Put if absent | same handler set | `PKCS11StatePutIfAbsent` | same as REST | **MISSING — docs/13** | `pkcs11state.Store` | `keys:create` |
+| Compare-and-swap | same handler set | `PKCS11StateCAS` | same as REST | **MISSING — docs/13** | `pkcs11state.Store` | `keys:update` |
+| Compare-and-delete | same handler set | `PKCS11StateCAD` | same as REST | **MISSING — docs/13** | `pkcs11state.Store` | `keys:delete` |
+| Get state | same handler set | `PKCS11StateGet` | same as REST | **MISSING — docs/13** | `pkcs11state.Store` | `keys:get` |
+| Delete state | same handler set | `PKCS11StateDelete` | same as REST | **MISSING — docs/13** | `pkcs11state.Store` | `keys:delete` |
+| List state | same handler set | `PKCS11StateList` | same as REST | **MISSING — docs/13** | `pkcs11state.Store` | `keys:list` |
 
 The REST client side asserts its own narrower interface —
 `var _ pkcs11StateClient = (*Transport)(nil)`
@@ -54,7 +55,7 @@ Types: `pkg/api/transport/types_pkcs11state.go`.
 present, it must name the authenticated caller's own tenant. The reserved
 `system` tenant and an empty value are the same namespace. A different tenant is
 refused, and so is a `token` containing `/`. The service decides this once
-(`pkg/xkms/servicer_pkcs11state.go:79`), and every transport answers the same
+(`pkg/xkms/servicer_pkcs11state.go:92`), and every transport answers the same
 way:
 
 | Fault | REST / QUIC | gRPC / Unix | Error |
@@ -66,8 +67,8 @@ way:
 | state store failure | 500 | `Internal` | `*pkcs11state.StoreError`; its cause is logged, never returned |
 
 The mapping is `xkms.IsPKCS11StateRequestError`
-(`pkg/xkms/servicer_pkcs11state.go:53`), consulted by
-`pkg/api/rest/pkcs11state_handlers.go:71` and `mapPKCS11StateError`
+(`pkg/xkms/servicer_pkcs11state.go:64`), consulted by
+`pkg/api/rest/pkcs11state_handlers.go:76` and `mapPKCS11StateError`
 (`pkg/api/grpc/service_pkcs11state.go:36`).
 
 **`PKCS11StateCAS` and `PKCS11StatePutIfAbsent` are not conveniences.** Two
@@ -125,10 +126,10 @@ between it and Go errors in both directions.
 | operation the token will never support | `CKR_FUNCTION_NOT_SUPPORTED` (`0x54`) | do not retry; the answer is permanent |
 | backend refused | mapped by `backendCKRV(err, fallback)` | depends |
 | not logged in | `CKR_USER_NOT_LOGGED_IN` | `C_Login` first |
-| state conflict (CAS lost) | mapped as a general failure | retry the operation |
+| lost compare-and-swap on the failed-PIN counter | none: the module retries it itself, up to 1024 times (`storage.go:206`); after that the PIN check fails with `CKR_DEVICE_ERROR` | retry the login |
 
 The distinction `CKR_FUNCTION_NOT_SUPPORTED` carries is deliberate and
-documented at `crypto.go:3351`: a caller must be able to tell "this token will
+documented at `crypto.go:3518`: a caller must be able to tell "this token will
 never do that" from "that failed". Collapsing it loses information consumers act
 on.
 

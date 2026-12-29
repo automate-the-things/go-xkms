@@ -134,7 +134,6 @@ var goldenRPCPermissions = map[string]string{
 	// disabledRPCs).
 	"IssueAKCertificate":         "certs:issue",
 	"IssueCertificate":           "certs:issue",
-	"IssueEKCertificate":         "certs:issue",
 	"IssueLAKCertificate":        "certs:issue",
 	"ListBackends":               "backends:list",
 	"ListCerts":                  "certs:list",
@@ -210,6 +209,13 @@ var goldenRPCPermissions = map[string]string{
 	"ListAttestationReferenceValues":   "attestation_reference_values:list",
 	"DeleteAttestationReferenceValues": "attestation_reference_values:delete",
 	"AppraiseAttestationQuote":         "attestation_verifier:verify",
+
+	// The transparency log verbs. The append's gate admits a reader of the
+	// log; the service requires the permission of the entry's kind.
+	"TransparencyLogAppend":           "transparency_log:get",
+	"TransparencyLogHead":             "transparency_log:get",
+	"TransparencyLogInclusionProof":   "transparency_log:get",
+	"TransparencyLogConsistencyProof": "transparency_log:get",
 
 	"PeerAttestationChallenge": "peer_attestation:challenge",
 	"SubmitPeerAttestation":    "peer_attestation:submit",

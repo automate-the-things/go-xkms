@@ -113,8 +113,8 @@ entry is never appended: `sha256` is 64 lower-case hex characters,
 `-`. A refusal is an `*InvalidEntryError` naming the kind and the field,
 wrapping `ErrDigestInvalid`, `ErrSPIFFEIDInvalid`, `ErrReasonEmpty` or
 `ErrEventInvalid`; `AppendEntry` returns it inside an `*AppendError`. The
-verbs that append these kinds, each behind its own permission, come with
-the row's verbs.
+append verb writes these kinds, each behind its own permission: see
+[Verbs](#verbs).
 
 ## Ceremony entries
 
@@ -164,8 +164,9 @@ and nothing the log does changes that:
   minutes, and a claim a stopped node left lapses after that. Until then others
   get `ErrRevocationLogPending`.
 
-A failed append while the node runs is retried by the caller or at the next
-start, not in the background.
+The retry covers only what a start found pending and could not append. A revocation whose append fails while the node runs is retried by the
+caller or at the next start, unless that retry is still running: each round
+goes through every pending record.
 
 ## An appender that must not skip
 
@@ -177,7 +178,7 @@ it, so neither hands out anything that is not in the log.
 
 ## Checkpoint body
 
-tlog-checkpoint §Note text. `ParseCheckpoint` (`checkpoint.go:69`) is strict:
+tlog-checkpoint §Note text. `ParseCheckpoint` (`checkpoint.go:70`) is strict:
 
 - the text must be valid note text that ends in a newline;
 - it must have at least three lines, and none may be empty;
@@ -194,15 +195,15 @@ containing a newline, and a control character. Refusals are typed:
 
 The format follows signed-note §Format and §Signatures.
 
-`Sign` (`note.go:72`):
+`Sign` (`note.go:73`):
 
 - refuses text that is empty, does not end in a newline, is not UTF-8, or
   holds a control character other than newline (`ErrInvalidText`);
 - refuses two signers that share a name and a key ID (`ErrDuplicateSignature`);
 - writes one `— <name> base64(keyID || sig)` line per signer.
 
-`Open` (`note.go:112`) splits the note at its last blank line (`parseNote`,
-`:167`). Every following line must be a signature line:
+`Open` (`note.go:113`) splits the note at its last blank line (`parseNote`,
+`:168`). Every following line must be a signature line:
 
 - the line starts with an em dash and a space;
 - the key name is valid;
@@ -220,14 +221,14 @@ requires at least 16. It also refuses:
 Signatures from unknown keys are not errors. `Open` returns them in
 `Note.Unverified`, so a cosigner can carry them forward.
 
-`Signer.sign` (`signer.go:116`) verifies each signature it produces. A
+`Signer.sign` (`signer.go:117`) verifies each signature it produces. A
 `crypto.Signer` that signs with a scheme other than the selected algorithm's
 fails with `ErrSigningFailed` and never yields a bad note.
 
 ### Verifier keys
 
 signed-note §Verifier keys: `<name>+<hex(key ID)>+<base64(type || public key)>`.
-`NewVerifier` (`signer.go:143`) refuses:
+`NewVerifier` (`signer.go:144`) refuses:
 
 - a key ID that is not exactly eight lowercase hex digits;
 - non-canonical base64;
@@ -236,19 +237,19 @@ signed-note §Verifier keys: `<name>+<hex(key ID)>+<base64(type || public key)>`
   (`ErrKeyIDMismatch`).
 
 The known-answer test is the specification's own example vkey and note
-(`note_test.go:30`).
+(`note_test.go:31`).
 
 ## Algorithms
 
 The algorithm registry is the copy-on-write snapshot `algorithms`
-(`algorithm.go:136`), held in an `atomic.Pointer`:
+(`algorithm.go:137`), held in an `atomic.Pointer`:
 
 - lookups take no lock;
 - `Register` publishes a new snapshot with a compare-and-swap loop;
 - dispatch is by map, keyed both by ID and by type byte.
 
 `NewSigner` takes the algorithm from the key's `Public()`
-(`selectAlgorithm`, `algorithm.go:258`):
+(`selectAlgorithm`, `algorithm.go:259`):
 
 1. The algorithm named by `WithAlgorithm`, if given.
 2. Otherwise, the registered algorithm with an assigned type byte that
@@ -280,13 +281,13 @@ ID hash as:
 
     0xff || uint8(len(ID)) || ID || public key
 
-`Algorithm.keyType` is at `algorithm.go:95`. The key ID is
+`Algorithm.keyType` is at `algorithm.go:96`. The key ID is
 SHA-256(name || 0x0A || type || public key)[:4], where type is that whole
-prefix (`recommendedKeyID`, `algorithm.go:119`). Two extended algorithms
+prefix (`recommendedKeyID`, `algorithm.go:120`). Two extended algorithms
 therefore never share a key ID for the same name and key.
 
 Type `0x02` uses SHA-256(SPKI)[:4], as signed-note requires (`spkiKeyID`,
-`builtin.go:138`).
+`builtin.go:139`).
 
 Pure ML-DSA is not type `0x06`. signed-note assigns that byte to the
 timestamped ML-DSA-44 checkpoint cosignature of c2sp.org/tlog-cosignature,
@@ -294,11 +295,11 @@ which signs a different message.
 
 `NewSigner` accepts a `*mldsa.PublicKey`, or any key with a
 `MLDSA() (*mldsa.PublicKey, error)` method. The software key provider's
-`MLDSAPublicKey` has that method (`pkg/keyprovider/quantum/signer.go:51`).
+`MLDSAPublicKey` has that method (`pkg/keyprovider/quantum/signer.go:52`).
 
 ### Registering an algorithm
 
-`Register` (`algorithm.go:169`) takes an `Algorithm`:
+`Register` (`algorithm.go:170`) takes an `Algorithm`:
 
 - `ID`: 1–255 printable ASCII bytes with no spaces, namespaced
   (`example.com/my-alg`);
@@ -326,3 +327,111 @@ The tests check:
 - malformed verifier keys and malformed checkpoints;
 - registry refusals, a concurrent `Register` under `-race`, and a custom
   Ed25519ph algorithm round trip.
+
+## Entry kinds
+
+`pkg/ca/tlog/entry.go` defines the three kinds go-xkms appends itself. Each
+entry is a JSON object with a `kind` field.
+
+| Kind | Log | Fields |
+|---|---|---|
+| `cert-issued` | `issuance` | `sha256` (of the certificate DER), `serial`, `profile`, `tenant` |
+| `image-signed` | `image-signing` | `image_digest`, `envelope_sha256`, `signer` (SHA-256 of the signing certificate DER) |
+| `revoked` | `revocation` | `serial`, `reason` |
+
+The node's CA also writes a `cert-issued` entry to its own log, `ca-issuance`,
+with the fields listed under [CA issuance log](#ca-issuance-log).
+
+The kinds of the layers above are under
+[Entry kinds of the layers above](#entry-kinds-of-the-layers-above), and the
+`ca-ceremony` kind is under [Ceremony entries](#ceremony-entries).
+
+## Head signer
+
+`pkg/ca/tlog.HeadSignerProvider` implements go-qrdb's `HeadSignerProvider`. It
+returns a signer over the CA key, the same `crypto.Signer` that go-qrdb's
+`cakey.Provider` exposes. Today it signs with Ed25519 and ECDSA P-256 keys
+only. The SPEC row asks for every key go-xkms offers.
+
+## Verbs
+
+Four verbs append to a log, read its signed head, and prove an entry or an
+earlier tree. The service is `pkg/xkms/servicer_tlog.go`.
+
+| Verb | REST and QUIC, under `/api/v1/transparency-log/{log}` | gRPC and Unix | MCP | `xkmsctl transparency-log` |
+|---|---|---|---|---|
+| Append | `POST /entries` | `TransparencyLogAppend` | `transparency.log.append` | `append` |
+| Signed head | `GET /head` | `TransparencyLogHead` | `transparency.log.head` | `head` |
+| Inclusion proof | `GET /inclusion-proof?index=&size=` | `TransparencyLogInclusionProof` | `transparency.log.inclusion_proof` | `inclusion-proof` |
+| Consistency proof | `GET /consistency-proof?size1=&size2=` | `TransparencyLogConsistencyProof` | `transparency.log.consistency_proof` | `consistency-proof` |
+
+The Go SDK's `Client` has the four methods under their gRPC names, and the
+TypeScript SDK has them in `transparencyLog`. The embedded transport serves
+them once `XKMSService.SetTransparencyLog` has wired a log; without one, as in
+a server built without `qrdb_vlog`, they answer `ErrNotConfigured`. The USB
+transport does not serve them.
+
+**Logs.** The verbs reach the logs of the caller's own tenant that
+[Entry kinds](#entry-kinds) and
+[Entry kinds of the layers above](#entry-kinds-of-the-layers-above) name. A
+log exists from its first entry on; before that a read answers not found. The
+certificates of the node's CA are in the system tenant's `issuance` log. The
+`ca-issuance` log is in the CA's own database and the verbs do not reach it.
+
+**Append.** The request gives the entry's `kind`, the `sha256` of its
+document, and an `event` or a `reason` where the kind has one. The answer is
+the log and the entry's index. The kind selects the log. A request that names
+another log is refused, and a REST caller that names none writes `-` for
+`{log}`. The entry's `spiffe_id` is the caller's own and is not a field of the
+request: `user/<username>` for a user account and `svc/<subject>` for any
+other caller, in the caller's tenant. The kinds go-xkms writes itself
+(`cert-issued`, `image-signed`, `revoked`, `ca-ceremony`) are refused.
+
+**Permissions.** The resource is `transparency_log`. Every verb, append
+included, needs `get`. An append also needs the action of its kind:
+
+| Kind | Action |
+|---|---|
+| `external` | `append_external` |
+| `manifest-head` | `append_manifest_head` |
+| `manifest-head-revoked` | `revoke_manifest_head` |
+| `manifest-declaration` | `append_manifest_declaration` |
+| `manifest-declaration-revoked` | `revoke_manifest_declaration` |
+| `validation-registry-revision` | `append_registry_revision` |
+
+A custom role that holds an append action without `get` is therefore refused.
+go-qrdb checks the same caller again, so a custom role also needs
+`vlog:append` to append, `vlog:head` to read a head and `vlog:proof` to get a
+proof. The built-in roles are listed in
+[the RBAC page](../rbac/engineering.md).
+
+**Tenants.** `tenant_id` is optional and names the caller's own tenant. Any
+other is answered as not found, for a system-tenant caller too. A service
+principal acting inside a tenant needs a delegation that tenant issued and is
+refused without one (`ErrNoDelegation`).
+
+**Logs.** The head and both proofs answer for `issuance`, `image-signing`,
+`revocation`, `ceremony`, `external`, `manifest` and `validation-registry`. Any
+other name is refused before the node is asked (`tlog.InvalidLogNameError`).
+
+**Signed head.** The answer is the size and root hash of the current tree and
+the checkpoint over them. When the stored checkpoint is missing or older than
+the tree, the log's own key signs the current head first, so a caller who may
+only read still gets a signed head. When that fails the read fails: an
+unsigned or older head is never returned as the current one. An append does
+not depend on it.
+
+**Checking an answer.** The head and the proofs are go-qrdb's, passed on
+unchanged. Neither the SDKs nor `xkmsctl` verify them. Open the checkpoint
+with `pkg/ca/checkpoint` (`sdk/go/checkpoint`) and the log's public key before
+trusting its size and root, then check the proof (RFC 9162) against that root.
+
+**Refusals.** Every transport takes the status of a refusal from
+`pkg/api/apierrors`. An embedded client returns the typed errors
+`sdk/go/transparency_log.go` names. A client of a server gets the status and
+the message as its transport's own error, not those types. An unexpected
+failure is answered with a fixed message, and its cause is logged on the
+server.
+
+go-quicbaas is a planned consumer. It appends its admissions, deployments and
+policy changes to the log.

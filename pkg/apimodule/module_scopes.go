@@ -199,6 +199,18 @@ func selfScopedPermissions() []qrdbsdk.Permission {
 		qrdbsdk.Permission(auth.ResourceAttestationReferenceValues + ":" + auth.ActionList),
 		qrdbsdk.Permission(auth.ResourceAttestationVerifier + ":" + auth.ActionVerify),
 
+		// transparency_log:* reads and appends to a tenant's transparency logs
+		// (pkg/xkms servicer_tlog.go). The service binds every call to the
+		// caller's own tenant and refuses any other, so each is ScopeSelf like
+		// qrdb's vlog:* verbs; xkms owns these names.
+		transparencyLogReadPermission,
+		qrdbsdk.Permission(auth.ResourceTransparencyLog + ":" + auth.ActionAppendExternal),
+		qrdbsdk.Permission(auth.ResourceTransparencyLog + ":" + auth.ActionAppendManifestHead),
+		qrdbsdk.Permission(auth.ResourceTransparencyLog + ":" + auth.ActionRevokeManifestHead),
+		qrdbsdk.Permission(auth.ResourceTransparencyLog + ":" + auth.ActionAppendManifestDeclaration),
+		qrdbsdk.Permission(auth.ResourceTransparencyLog + ":" + auth.ActionRevokeManifestDeclaration),
+		qrdbsdk.Permission(auth.ResourceTransparencyLog + ":" + auth.ActionAppendRegistryRevision),
+
 		// passwords:administer_shared overrides ownership of a shared
 		// password-vault entry. The vault is the caller's tenant's store, so
 		// a tenant Admin or SO overrides only in its own tenant: ScopeSelf,

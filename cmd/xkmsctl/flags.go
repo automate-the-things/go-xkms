@@ -134,6 +134,20 @@ func (r *flagReader) Uint(name string) uint {
 	return v
 }
 
+// Uint64 reads the uint64 flag name. It returns the zero value once an
+// earlier read on this reader has failed.
+func (r *flagReader) Uint64(name string) uint64 {
+	if r.err != nil {
+		return 0
+	}
+	v, err := r.cmd.Flags().GetUint64(name)
+	if err != nil {
+		r.err = &FlagReadError{Command: r.cmd.CommandPath(), Flag: name, Kind: "uint64", Cause: err}
+		return 0
+	}
+	return v
+}
+
 // Uint32 reads the uint32 flag name. It returns the zero value once an
 // earlier read on this reader has failed.
 func (r *flagReader) Uint32(name string) uint32 {

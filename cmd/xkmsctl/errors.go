@@ -650,9 +650,6 @@ var (
 	// ErrIssueCertificateFailed is the sentinel error "failed to issue certificate".
 	ErrIssueCertificateFailed = errors.New("failed to issue certificate")
 
-	// ErrIssueEKCertificateFailed is the sentinel error "failed to issue EK certificate".
-	ErrIssueEKCertificateFailed = errors.New("failed to issue EK certificate")
-
 	// ErrKeyInputRequired is the sentinel error "either --key-file or --key-hex is required".
 	ErrKeyInputRequired = errors.New("either --key-file or --key-hex is required")
 
@@ -784,9 +781,6 @@ var (
 
 	// ErrReadDataFileFailed is the sentinel error "failed to read data file".
 	ErrReadDataFileFailed = errors.New("failed to read data file")
-
-	// ErrReadEKPublicKeyFileFailed is the sentinel error "failed to read EK public key file".
-	ErrReadEKPublicKeyFileFailed = errors.New("failed to read EK public key file")
 
 	// ErrReadKeyFileFailed is the sentinel error "failed to read key file".
 	ErrReadKeyFileFailed = errors.New("failed to read key file")
@@ -930,6 +924,26 @@ var (
 	// ErrInvalidCryptoPolicyFlags is the sentinel error "invalid crypto
 	// policy flags".
 	ErrInvalidCryptoPolicyFlags = errors.New("invalid crypto policy flags")
+
+	// ErrTransparencyLogAppendFailed is the sentinel error "failed to append
+	// to the transparency log".
+	ErrTransparencyLogAppendFailed = errors.New("failed to append to the transparency log")
+
+	// ErrTransparencyLogHeadFailed is the sentinel error "failed to read the
+	// transparency log head".
+	ErrTransparencyLogHeadFailed = errors.New("failed to read the transparency log head")
+
+	// ErrTransparencyLogInclusionProofFailed is the sentinel error "failed to
+	// get the transparency log inclusion proof".
+	ErrTransparencyLogInclusionProofFailed = errors.New("failed to get the transparency log inclusion proof")
+
+	// ErrTransparencyLogConsistencyProofFailed is the sentinel error "failed
+	// to get the transparency log consistency proof".
+	ErrTransparencyLogConsistencyProofFailed = errors.New("failed to get the transparency log consistency proof")
+
+	// ErrTransparencyLogFlagRequired is the sentinel error "required
+	// transparency log flag not set".
+	ErrTransparencyLogFlagRequired = errors.New("required transparency log flag not set")
 
 	// ErrPutAttestationReferenceValuesFailed is the sentinel error "failed to
 	// put the attestation reference values".
@@ -1079,9 +1093,6 @@ var (
 
 	// ErrWriteCredentialBlobFailed is the sentinel error "failed to write credential blob".
 	ErrWriteCredentialBlobFailed = errors.New("failed to write credential blob")
-
-	// ErrWriteEKCertificateFailed is the sentinel error "failed to write EK certificate".
-	ErrWriteEKCertificateFailed = errors.New("failed to write EK certificate")
 
 	// ErrWriteEncryptedSecretFailed is the sentinel error "failed to write encrypted secret".
 	ErrWriteEncryptedSecretFailed = errors.New("failed to write encrypted secret")

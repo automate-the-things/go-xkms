@@ -39,6 +39,7 @@ var (
 	ErrSPIFFEIDInvalid = errors.New("caller SPIFFE ID is not a canonical SPIFFE ID")
 	ErrEventInvalid    = errors.New("event is empty, longer than 64 bytes or not lower-case letters, digits and '-'")
 	ErrReasonEmpty     = errors.New("revocation reason is empty")
+	ErrFieldNotOfKind  = errors.New("the entry kind has no such field")
 )
 
 // InvalidEntryError reports an entry field that fails its check; the entry
@@ -55,6 +56,68 @@ func (e *InvalidEntryError) Error() string {
 
 // Unwrap returns the cause.
 func (e *InvalidEntryError) Unwrap() error { return e.Err }
+
+// ReservedKindError refuses an entry kind only go-xkms itself writes.
+type ReservedKindError struct{ Kind string }
+
+func (e *ReservedKindError) Error() string {
+	return fmt.Sprintf("transparency log entry kind %q is written by go-xkms only", e.Kind)
+}
+
+// UnknownKindError refuses a kind the transparency log does not have.
+type UnknownKindError struct{ Kind string }
+
+func (e *UnknownKindError) Error() string {
+	return fmt.Sprintf("transparency log has no entry kind %q", e.Kind)
+}
+
+// CallerDocument is what a caller says about the document it logs. Event
+// belongs to KindExternal and Reason to the two revocation kinds; a kind
+// refuses the field it does not carry.
+type CallerDocument struct {
+	Event  string
+	SHA256 string
+	Reason string
+}
+
+// NewCallerEntry returns the validated entry of kind for doc under the
+// caller's SPIFFE ID. A kind go-xkms writes itself is refused with a
+// *ReservedKindError, any other kind that is not a caller's with an
+// *UnknownKindError, and a bad field with an *InvalidEntryError.
+func NewCallerEntry(kind string, doc CallerDocument, spiffeID string) (Entry, error) {
+	var entry interface {
+		Entry
+		Validate() error
+	}
+	switch kind {
+	case KindExternal:
+		entry = External{Event: doc.Event, SHA256: doc.SHA256, SPIFFEID: spiffeID}
+	case KindManifestHead:
+		entry = ManifestHead{SHA256: doc.SHA256, SPIFFEID: spiffeID}
+	case KindManifestHeadRevoked:
+		entry = ManifestHeadRevoked{SHA256: doc.SHA256, Reason: doc.Reason, SPIFFEID: spiffeID}
+	case KindManifestDeclaration:
+		entry = ManifestDeclaration{SHA256: doc.SHA256, SPIFFEID: spiffeID}
+	case KindManifestDeclarationRevoked:
+		entry = ManifestDeclarationRevoked{SHA256: doc.SHA256, Reason: doc.Reason, SPIFFEID: spiffeID}
+	case KindRegistryRevision:
+		entry = RegistryRevision{SHA256: doc.SHA256, SPIFFEID: spiffeID}
+	case KindCertIssued, KindImageSigned, KindRevoked, KindCeremony:
+		return nil, &ReservedKindError{Kind: kind}
+	default:
+		return nil, &UnknownKindError{Kind: kind}
+	}
+	if doc.Event != "" && kind != KindExternal {
+		return nil, &InvalidEntryError{Kind: kind, Field: "event", Err: ErrFieldNotOfKind}
+	}
+	if doc.Reason != "" && kind != KindManifestHeadRevoked && kind != KindManifestDeclarationRevoked {
+		return nil, &InvalidEntryError{Kind: kind, Field: "reason", Err: ErrFieldNotOfKind}
+	}
+	if err := entry.Validate(); err != nil {
+		return nil, err
+	}
+	return entry, nil
+}
 
 // External records an event a layer above go-xkms appends, such as a
 // go-quicbaas admission, deployment or policy change. Event names it,

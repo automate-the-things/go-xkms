@@ -602,6 +602,7 @@ func TestMTLSAuthenticator_WithUserStore_BoundUserThroughQRDBStore(t *testing.T)
 	require.NoError(t, err)
 	assert.Equal(t, "alice", identity.Subject)
 	assert.Equal(t, "tenant-a", identity.TenantID)
+	assert.Equal(t, "alice", identity.Username)
 	assert.Equal(t, []string{"role-id-operator"}, identity.Roles)
 	assert.Equal(t, qrdbsdk.ComputeSPKIThumbprint(clientCert.Cert), identity.Metadata["cert_fingerprint"])
 }

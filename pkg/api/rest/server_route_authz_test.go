@@ -86,7 +86,6 @@ var gatedRoutePermissions = []gatedRoute{
 	{http.MethodGet, "/api/v1/ca/offline/requests", "certs", "read"},
 	{http.MethodPost, "/api/v1/ca/offline/import", "certs", "issue"},
 	{http.MethodGet, "/api/v1/ca/revoked/01", "certs", "read"},
-	{http.MethodPost, "/api/v1/ca/tcg/ek", "certs", "issue"},
 	// Disabled by owner ruling 2026: the standalone AK certificate command issues without TPM-residency proof (#3013).
 	// {http.MethodPost, "/api/v1/ca/tcg/ak", "certs", "issue"},
 	{http.MethodPost, "/api/v1/ca/tcg/sign-csr", "certs", "issue"},
@@ -162,6 +161,10 @@ var gatedRoutePermissions = []gatedRoute{
 	{http.MethodGet, "/api/v1/attestation/reference-values/entry?name=golden", "attestation_reference_values", "get"},
 	{http.MethodDelete, "/api/v1/attestation/reference-values/entry?name=golden", "attestation_reference_values", "delete"},
 	{http.MethodPost, "/api/v1/attestation/appraise", "attestation_verifier", "verify"},
+	{http.MethodPost, "/api/v1/transparency-log/external/entries", "transparency_log", "get"},
+	{http.MethodGet, "/api/v1/transparency-log/external/head", "transparency_log", "get"},
+	{http.MethodGet, "/api/v1/transparency-log/external/inclusion-proof?index=0&size=1", "transparency_log", "get"},
+	{http.MethodGet, "/api/v1/transparency-log/external/consistency-proof?size1=1&size2=1", "transparency_log", "get"},
 	{http.MethodPost, "/api/v1/peer-attestation/challenge", "peer_attestation", "challenge"},
 	{http.MethodPost, "/api/v1/peer-attestation/evidence", "peer_attestation", "submit"},
 
@@ -323,6 +326,32 @@ func TestGatedRoutes_RequirePermission(t *testing.T) {
 			assert.NotEqual(t, http.StatusForbidden, w.Code)
 		})
 	}
+}
+
+// TestCATCGIssueEK_RouteRemoved proves a caller holding certs:issue cannot
+// obtain an EK certificate over REST (go-xkms#2876): POST
+// /api/v1/ca/tcg/ek is not mounted and answers 404, while its sibling TCG CSR
+// route on the same grant still passes the gate.
+//
+// TCG EK Credential Profile for TPM Family 2.0, Version 2.6, §2.2: the
+// issuer of an EK credential must satisfy itself that the EK is resident in
+// a genuine TPM before it signs the credential. A certs:issue caller submits
+// a bare public key with no evidence, so the server cannot satisfy that rule;
+// EK certificates come only from ACME endorse-01 and the platform's own
+// in-process path.
+func TestCATCGIssueEK_RouteRemoved(t *testing.T) {
+	const tenantID = "tenant-a"
+	rbac := &routeAuthzRecordingClient{allowResource: "certs", allowAction: "issue"}
+	server := newGatedRouteServer(t, rbac, tenantScopedAuthenticator{tenantID: tenantID}, &mockTCGCAServicer{}, tenantID)
+
+	w := serveRoute(server, http.MethodPost, "/api/v1/ca/tcg/ek")
+	assert.Equal(t, http.StatusNotFound, w.Code, "the removed EK route must answer 404, body %q", w.Body.String())
+	assert.Empty(t, rbac.gotResource, "no permission check runs for an unmounted route")
+
+	*rbac = routeAuthzRecordingClient{allowResource: "certs", allowAction: "issue"}
+	w = serveRoute(server, http.MethodPost, "/api/v1/ca/tcg/sign-csr")
+	assert.NotEqual(t, http.StatusNotFound, w.Code, "control: the TCG CSR route stays mounted")
+	assert.Equal(t, "certs", rbac.gotResource)
 }
 
 // TestGatedRoutes_WrongGrantDenied proves holding a sibling permission is not
