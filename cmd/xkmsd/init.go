@@ -188,6 +188,12 @@ func runInit(args []string) int {
 	// Resolve data directory: flag overrides config, defaults to "/var/lib/xkms".
 	dataDir := resolveDataDir(flags, cfg)
 
+	nodeCfg := resolveInitNodeConfig(cfg, flags, dataDir)
+	if err := refuseBackendsNotCompiledIn(nodeCfg); err != nil {
+		logger.Error("configuration refused", slog.Any("error", err))
+		return 1
+	}
+
 	// Parse the requested login factors through the shared parser so
 	// --admin-factor means the same thing here as in every other daemon in
 	// the stack. A bad value fails before anything is changed.
@@ -225,7 +231,7 @@ func runInit(args []string) int {
 		passkeyPIN:       passkeyPIN,
 		relyingPartyID:   rpID,
 		relyingPartyName: rpName,
-		nodeCfg:          resolveInitNodeConfig(cfg, flags, dataDir),
+		nodeCfg:          nodeCfg,
 		soPin:            []byte(flags.soPin),
 	}
 
