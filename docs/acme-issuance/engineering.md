@@ -858,7 +858,7 @@ data. For the SHA-256 algorithms it equals `DICENonce`. An unknown `alg` is
 refused, never defaulted.
 
 **`tpm` at finalization** — `BindCSRKey` (`binding.go:149`) binds by the
-format's registry entry (`BindCSRKeyIn`, `formats.go:172`): the entry's
+format's registry entry (`BindCSRKeyIn`, `formats.go:181`): the entry's
 verifier is the format's `CSRBinder`, and a format the registry does not hold,
 or holds without a verifier, is refused as `ErrKeyBindingUnavailable` with a
 `*format.Error` naming it. It checks the CSR
@@ -891,7 +891,7 @@ critical `tcg-dice-UCCS-evidence` carrying the alias claims
 (`possession.go:89`).
 `bindDeviceAttestationKey` runs `BindCSRKeyIn` first, for every format, before it
 reads the device registry, and then `VerifyPossessionCSR` for every `dice` record
-(`pkg/acme/server/handlers/device_attest.go:271-306`).
+(`pkg/acme/server/handlers/device_attest.go:275-310`).
 `ParsePossessionCSR` (`possession.go:430`) refuses anything the template would
 not have written, then seven checks run in this order, each its own `badCSR`
 cause:
@@ -912,7 +912,7 @@ The reference is the provisioning record's `ApplicationReference`
 once, before the checks (`RegistrySnapshot`, `registry.go:629`), and takes the reference from it
 (`VerifiedAttestation.ApplicationReferenceIn`,
 `registry.go:652`, through `TrustAnchorVerifier.RegisteredApplicationReference`,
-`registry.go:258`; called at `handlers/device_attest.go:295`). The reference
+`registry.go:258`; called at `handlers/device_attest.go:299`). The reference
 is mandatory: a device registered without one is refused at finalize as badCSR
 with `ErrPossessionApplicationEvidenceMismatch`, returned by
 `TrustAnchorVerifier.RegisteredApplicationReference` when the record carries no
@@ -920,7 +920,7 @@ reference. There is no option to admit such a device. Tests:
 `TestVerifyPossessionCSRApplicationEvidence` (`possession_test.go:686`) and
 `TestApplicationReference` (`registry_test.go:75`).
 
-The key binding that runs before them (`BindCSRKeyIn`, `formats.go:172`;
+The key binding that runs before them (`BindCSRKeyIn`, `formats.go:181`;
 `BindCSRKey`, `binding.go:149`, is the same check by the shipped formats)
 refuses, as `ErrKeyBindingUnavailable`
 ("no attested SPKI"), a record without `AttestedSPKI`, the key the device
@@ -931,7 +931,7 @@ request whose SubjectPublicKeyInfo is not byte-equal to it (`diceCSREvidence`,
 A request that passes is then **re-confirmed against the device registry**
 (`ConfirmRegistration`,
 `pkg/acme/challenges/device-attest-01/registry.go:577`, called from
-`bindDeviceAttestationKey`, `pkg/acme/server/handlers/device_attest.go:312`). The confirmation
+`bindDeviceAttestationKey`, `pkg/acme/server/handlers/device_attest.go:316`). The confirmation
 goes through the injected verifier's `RegisteredDeviceVerifier`
 `ConfirmRegisteredDevice`, handed the provisioning record the finalization
 read once, so a verifier that overrides it to deny a device is honoured on the
@@ -1196,7 +1196,7 @@ refuses every attestation (`ErrNoAttestationVerifier`).
 `bindDeviceAttestationKey`, which reconstructs the `VerifiedAttestation`
 (`deviceattest01.FromRecord`), binds the submitted CSR's key by the server's own format
 registry with `BindCSRKeyIn`, and then checks a `dice` record's possession request with
-`VerifyPossessionCSR` (`device_attest.go:252-306`, called from
+`VerifyPossessionCSR` (`device_attest.go:256-310`, called from
 `order_finalize.go:976`). With no `device-attest-01` verifier registered it
 refuses the record as `unauthorized`. A permanent-identifier order reaching this point with no record is
 refused (`badCSR`) rather than signed as an ordinary certificate request — the
@@ -2773,7 +2773,7 @@ trusted-firmware application evidence travels only inside 273, as one opaque 32-
 
 ### The registered application reference
 
-At finalize, `bindDeviceAttestationKey` (`pkg/acme/server/handlers/device_attest.go:252`, `:295`) takes the device's registered reference from `TrustAnchorVerifier.RegisteredApplicationReference` (`pkg/acme/challenges/device-attest-01/registry.go:258`), which refuses a device registered without one (`:270`) and a `ProvisionedDevice.ApplicationReference` (`pkg/acme/challenges/device-attest-01/anchors.go:120`) that is not exactly `ApplicationReferenceSize` 32 bytes (`pkg/acme/challenges/device-attest-01/anchors.go:125`, `pkg/acme/challenges/device-attest-01/registry.go:246`), and `VerifyPossessionCSR` matches the request's 32 bytes against it in constant time (`pkg/acme/challenges/device-attest-01/possession.go:525`), refusing any other value with `ErrPossessionApplicationEvidenceMismatch` (`pkg/acme/challenges/device-attest-01/possession.go:138`); `TestBindDeviceAttestationKey_ApplicationReference` (`pkg/acme/server/handlers/device_attest_appref_test.go:43`), `TestVerifyPossessionCSRApplicationEvidence` (`pkg/acme/challenges/device-attest-01/possession_test.go:686`) and `TestApplicationReference` (`pkg/acme/challenges/device-attest-01/registry_test.go:75`) pin the match, a one-byte mismatch, a missing reference and a reference of another length.
+At finalize, `bindDeviceAttestationKey` (`pkg/acme/server/handlers/device_attest.go:256`, `:299`) takes the device's registered reference from `TrustAnchorVerifier.RegisteredApplicationReference` (`pkg/acme/challenges/device-attest-01/registry.go:258`), which refuses a device registered without one (`:270`) and a `ProvisionedDevice.ApplicationReference` (`pkg/acme/challenges/device-attest-01/anchors.go:120`) that is not exactly `ApplicationReferenceSize` 32 bytes (`pkg/acme/challenges/device-attest-01/anchors.go:125`, `pkg/acme/challenges/device-attest-01/registry.go:246`), and `VerifyPossessionCSR` matches the request's 32 bytes against it in constant time (`pkg/acme/challenges/device-attest-01/possession.go:525`), refusing any other value with `ErrPossessionApplicationEvidenceMismatch` (`pkg/acme/challenges/device-attest-01/possession.go:138`); `TestBindDeviceAttestationKey_ApplicationReference` (`pkg/acme/server/handlers/device_attest_appref_test.go:43`), `TestVerifyPossessionCSRApplicationEvidence` (`pkg/acme/challenges/device-attest-01/possession_test.go:686`) and `TestApplicationReference` (`pkg/acme/challenges/device-attest-01/registry_test.go:75`) pin the match, a one-byte mismatch, a missing reference and a reference of another length.
 
 ### Wire contract
 

@@ -276,7 +276,7 @@ func VerifyAttestation(ctx context.Context, verifier AttestationVerifier, payloa
 // format it does not hold is refused with ErrInvalidAttestationFormat and a
 // *format.Error naming the format.
 func VerifyAttestationIn(ctx context.Context, formats *format.Registry, verifier AttestationVerifier, payload []byte, expectedKeyAuth string) (*VerifiedAttestation, error) {
-	if verifier == nil {
+	if holdsNoPolicy(verifier) {
 		return nil, ErrNoAttestationVerifier
 	}
 

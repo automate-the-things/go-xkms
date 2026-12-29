@@ -306,6 +306,40 @@ func TestFormatVerifier_DICERootTypeIsNoRootClass(t *testing.T) {
 	}
 }
 
+// TestTypedNilTrustPolicyIsNoTrustPolicy: a nil *TrustAnchorVerifier inside
+// the interface is refused as a nil verifier is, by a format's own check and
+// by VerifyAttestationIn, for each shipped format.
+func TestTypedNilTrustPolicyIsNoTrustPolicy(t *testing.T) {
+	reg := shippedFormats(t)
+	tpmObject, tpmKeyAuth := validTPMObject(t)
+	diceBody, ok := diceEvidence(t).Body.(*Evidence)
+	require.True(t, ok)
+
+	for name, evidence := range map[AttestationFormat]Evidence{
+		FormatTPM:  {Object: tpmObject, KeyAuthorization: tpmKeyAuth},
+		FormatDICE: {Object: diceBody.Object, KeyAuthorization: diceBody.KeyAuthorization},
+	} {
+		for kind, verifier := range map[string]AttestationVerifier{
+			"nil":                        nil,
+			"a nil *TrustAnchorVerifier": (*TrustAnchorVerifier)(nil),
+		} {
+			t.Run(string(name)+" with "+kind, func(t *testing.T) {
+				body := evidence
+				body.Verifier = verifier
+				_, err := reg.Verify(context.Background(), format.Evidence{
+					Format: format.Name(name), Nonce: []byte(body.KeyAuthorization), Body: &body,
+				})
+				require.ErrorIs(t, err, ErrNoAttestationVerifier)
+
+				// Refused before the payload is read.
+				verified, err := VerifyAttestationIn(context.Background(), reg, verifier, []byte("no request"), body.KeyAuthorization)
+				require.ErrorIs(t, err, ErrNoAttestationVerifier)
+				assert.Nil(t, verified)
+			})
+		}
+	}
+}
+
 // TestBindCSRKeyIn_ARegisteredFormatBindsByItsOwnRule: finalization binds a
 // record by its format's registry entry (CSRBinder), not by a fixed table,
 // and refuses by name a format the registry no longer verifies (#3425).

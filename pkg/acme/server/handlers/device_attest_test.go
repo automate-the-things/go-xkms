@@ -543,6 +543,25 @@ func TestNewDeviceAttestVerifier_NoVerifierRefused(t *testing.T) {
 	require.Nil(t, attested)
 }
 
+// TestNewDeviceAttestVerifier_TypedNilVerifierRefused proves a nil
+// *TrustAnchorVerifier inside the interface is no trust policy: the challenge
+// is refused as with a nil one, and finalization finds none to confirm by.
+func TestNewDeviceAttestVerifier_TypedNilVerifierRefused(t *testing.T) {
+	verifier := NewDeviceAttestVerifier(deviceTestFormats(t), (*deviceattest01.TrustAnchorVerifier)(nil))
+
+	built, ok := asDeviceAttestVerifier(verifier)
+	require.True(t, ok)
+	require.True(t, built.verifier == nil, "the typed nil was kept as a trust policy")
+
+	leafDER := newDICEAliasCert(t, newDICEAliasDeviceKey(t), deviceAttestTestKeyAuth, []byte{0x01})
+	attested, err := verifier.VerifyAttested(nil, nil, common.AttestationChallenge{
+		IdentifierType: common.AuthzTypePermanentIdentifier, IdentifierValue: "device",
+		Token: "token", KeyAuthorization: deviceAttestTestKeyAuth, Payload: deviceAttestPayload(t, leafDER),
+	})
+	require.ErrorIs(t, err, deviceattest01.ErrNoAttestationVerifier)
+	require.Nil(t, attested)
+}
+
 // TestNewDeviceAttestVerifier_WrongIdentifierTypeRefused proves an
 // authorization of any type other than permanent-identifier is refused
 // before a device identity is even read: draft-ietf-acme-device-attest-10's

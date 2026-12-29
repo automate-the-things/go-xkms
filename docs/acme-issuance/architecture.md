@@ -84,7 +84,7 @@ format the CSR is the device's possession request — a fixed template the
 device signs over `SHA-256(keyAuthorization)`. Finalize runs `BindCSRKeyIn`
 first, with the server's own format registry, then reads the device registry once and checks the request with
 `VerifyPossessionCSR` (`bindDeviceAttestationKey`,
-`pkg/acme/server/handlers/device_attest.go:252`).
+`pkg/acme/server/handlers/device_attest.go:256`).
 
 The evidence being verifiable says nothing about which device produced it,
 since attestation evidence is not secret: without the identity check, a

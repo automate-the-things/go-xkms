@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto/x509"
 	"fmt"
+	"reflect"
 	"sync"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation"
@@ -91,6 +92,14 @@ func CSRBindingFormatVerifier(
 	return bindingVerifier{Verifier: FormatVerifier(verify), identity: identity, bind: bind}
 }
 
+// holdsNoPolicy reports whether verifier is nil or a nil pointer inside the
+// interface, such as a nil *TrustAnchorVerifier: that compares unequal to nil,
+// and holds no trust policy either.
+func holdsNoPolicy(verifier AttestationVerifier) bool {
+	v := reflect.ValueOf(verifier)
+	return !v.IsValid() || v.Kind() == reflect.Pointer && v.IsNil()
+}
+
 // FormatVerifier adapts a device-attest-01 evidence check to a
 // format.Verifier. Its result's Detail is the *VerifiedAttestation the check
 // returned, and its claims are the ones the check established.
@@ -105,7 +114,7 @@ func FormatVerifier(verify evidenceVerifier) format.Verifier {
 		if !ok || in == nil || in.Object == nil {
 			return nil, &errs.Detail{Err: ErrInvalidAttestationObject, Detail: fmt.Sprintf("format %q got no device-attest-01 evidence", ev.Format)}
 		}
-		if in.Verifier == nil {
+		if holdsNoPolicy(in.Verifier) {
 			return nil, ErrNoAttestationVerifier
 		}
 		if string(ev.Nonce) != in.KeyAuthorization {

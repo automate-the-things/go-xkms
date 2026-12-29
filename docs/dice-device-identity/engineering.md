@@ -243,7 +243,7 @@ The possession request's sentinels live beside it in
 `ErrPossessionMeasurementsShape`, `ErrPossessionClaimsMismatch`,
 `ErrPossessionApplicationEvidenceMismatch`. The finalize
 handler reports each as `badCSR` with the sentinel's text
-(`pkg/acme/server/handlers/device_attest.go:295-306`).
+(`pkg/acme/server/handlers/device_attest.go:299-310`).
 
 `pkg/ca` adds `ErrDICEEvidenceMissing` and `ErrDICEEvidenceInvalid`. The
 `dice-idevid` profile refuses a `DiceTcbInfo` with **no `fwids`** — reported as
