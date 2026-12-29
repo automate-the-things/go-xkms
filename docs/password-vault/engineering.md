@@ -44,6 +44,7 @@ type VaultCredential struct {
 	Certificate  []byte         // key factor enrollment, DER; a certificate factor needs it
 	KeyFingerprint string       // key factor unlock
 	KeyRef       VaultKeyRef    // where the client keeps the private key
+	Attestation  *keyuse.Evidence // enrollment: evidence that the key needs its PIN
 }
 
 // TenantPasswordStoreManager
@@ -102,6 +103,24 @@ Passkey relying party: `WithPasskeyRelyingParty(rpID)` on
 passkey enrollment answers `ErrVaultPasskeyUnavailable`, and a passkey for
 another relying party `ErrVaultRelyingPartyMismatch`.
 
+Factor rule (`factor_rule.go`): `FactorRule` is `FactorRuleAny` (`any`) or
+`FactorRuleKeyWithPIN` (`key_with_pin`). Two options hand it in, and
+`compose.BuildTenantPasswordManager` passes them through:
+
+- `WithVaultFactorRule(func(ctx, tenantID) (FactorRule, error))`: the tenant's
+  rule, called at each call. Without it the rule is `any`. An error or an
+  unknown value refuses the call.
+- `WithAuthenticatorMakerRoots(truststore.PurposeLister)`: the roots filed
+  under `authenticator-maker`. Without it no evidence verifies.
+
+No caller hands in either option yet, so no deployment can turn the rule on.
+A stored factor keeps the server's finding as `key_use`, which
+`VaultFactorInfo` does not carry. `ScopedStore` asks the rule before each use
+of the personal store. `UnlockUser` succeeds with a factor that does not pass;
+the session then answers `ErrVaultFactorNotAllowed` on personal entries,
+`RotateFactor` and `RemoveFactor`. `certificate` and `tpm` factors have no
+evidence format, so they never pass `key_with_pin`.
+
 Personal names (`names.go`): a personal store's `entryNames` is keyed with
 `HKDF-SHA256(DEK, "xkms/staticpw/personal/v1/names")`, so its entry IDs and
 folder-marker and alias key segments are 128-bit HMAC-SHA-256 values (32 hex
@@ -120,7 +139,8 @@ before retiring the used code.
 Errors: `ErrVaultNotInitialized`, `ErrVaultCredentialRejected` (a wrong
 secret, unknown passkey or wrong code -- never says which),
 `ErrVaultInvalidCredential`, `ErrVaultFactorNotFound`, `ErrVaultLastFactor`,
-`ErrVaultRecoveryFactor`, `ErrVaultPasskeyExists`, `*VaultStoreError`,
+`ErrVaultRecoveryFactor`, `ErrVaultPasskeyExists`,
+`ErrVaultFactorNotAllowed` (the tenant's rule), `*VaultStoreError`,
 `*VaultCryptoError`, `*PersonalEntryDecryptError`.
 
 Service layer (`pkg/xkms/servicer_password_vault.go`): `PasswordVaultStatus`,
@@ -386,7 +406,7 @@ The two cases worth explicit tests in any consumer: a `get` against a locked
 store, and a read of an entry outside the caller's scope. Both must fail, and
 the second must fail as not-found
 (`TestPasswordGet_LockedSessionReturnsErrStoreLocked`,
-`pkg/xkms/servicer_password_test.go:1471`).
+`pkg/xkms/servicer_password_test.go:1589`).
 
 ## Observability
 
