@@ -1,0 +1,1 @@
+- **An ECDSA signature from `Sign` is ASN.1 DER on every backend.** The service refuses a backend's reply in any other encoding with `ErrSignatureEncoding` instead of returning it. Only `SignOTAImage` answers in the fixed-width `r || s` form.

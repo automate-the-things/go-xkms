@@ -61,6 +61,8 @@ type ACMECTConfig struct {
 	RequireRFC6962Log bool `yaml:"require_rfc6962_log"`
 
 	// SubmissionTimeout bounds each log submission. Zero selects 10s.
+	// Validate refuses a negative value here and in every other count and
+	// duration of this section.
 	SubmissionTimeout time.Duration `yaml:"submission_timeout"`
 
 	// StaggerDelay spaces successive log submissions apart.
@@ -99,20 +101,39 @@ type ACMECTLogConfig struct {
 	// Tiled marks a static-ct-api (tiled) log rather than an RFC 6962 log.
 	Tiled bool `yaml:"tiled"`
 
-	// MaxChainLength is the longest chain the log accepts; zero is
-	// unbounded.
+	// MaxChainLength is the most certificates the log accepts in one
+	// submission, the precertificate included; a longer chain is not sent to
+	// the log. Zero is unbounded.
 	MaxChainLength int `yaml:"max_chain_length"`
 }
 
-// Validate parses every log's public key and shard times.
+// Validate parses every log's public key and shard times, and refuses a
+// negative count or duration with ct.ErrInvalidPolicyConfig, or
+// ct.ErrInvalidLogConfig for a log's, naming the key.
 func (c ACMECTConfig) Validate() error {
 	_, err := c.PolicyConfig()
 	return err
 }
 
 // PolicyConfig returns the ct.PolicyConfig the ACME finalize path submits
-// precertificates under, with the zero-value defaults applied.
+// precertificates under, with the zero-value defaults applied. It fails as
+// Validate does.
 func (c ACMECTConfig) PolicyConfig() (ct.PolicyConfig, error) {
+	for _, limit := range []struct {
+		key      string
+		negative bool
+	}{
+		{"min_scts", c.MinSCTs < 0},
+		{"min_operators", c.MinOperators < 0},
+		{"submission_timeout", c.SubmissionTimeout < 0},
+		{"stagger_delay", c.StaggerDelay < 0},
+		{"max_parallel_submissions", c.MaxParallelSubmissions < 0},
+	} {
+		if limit.negative {
+			return ct.PolicyConfig{}, &errs.Detail{Err: ct.ErrInvalidPolicyConfig, Detail: limit.key + " must not be negative"}
+		}
+	}
+
 	policy := ct.PolicyConfig{
 		MinSCTs:                max(c.MinSCTs, 1),
 		MinOperators:           max(c.MinOperators, 1),
@@ -154,6 +175,9 @@ func (l ACMECTLogConfig) logGroup() (ct.LogGroup, error) {
 	end, err := parseOptionalTime(l.EndTime)
 	if err != nil {
 		return ct.LogGroup{}, &errs.Detail{Err: ErrACMECTLogTime, Detail: l.Name}
+	}
+	if l.MaxChainLength < 0 {
+		return ct.LogGroup{}, &errs.Detail{Err: ct.ErrInvalidLogConfig, Detail: l.Name + " max_chain_length must not be negative"}
 	}
 	return ct.LogGroup{
 		Name:           l.Name,
