@@ -103,12 +103,13 @@ func (s *userSession) withDEK(fn func(dek []byte) error) error {
 	return fn(s.dek)
 }
 
-// wrap builds a factor of cred's type on keyring wrapping the session's DEK.
-func (s *userSession) wrap(ctx context.Context, keyring *vaultKeyring, cred VaultCredential) (*vaultFactor, error) {
+// enroll builds a factor of cred's type on keyring wrapping the session's DEK,
+// with use bound to it.
+func (s *userSession) enroll(ctx context.Context, keyring *vaultKeyring, cred VaultCredential, use *keyUseRecord) (*vaultFactor, error) {
 	var f *vaultFactor
 	err := s.withDEK(func(dek []byte) error {
 		var err error
-		f, err = keyring.wrap(ctx, cred, dek)
+		f, err = keyring.enroll(ctx, cred, use, dek)
 		return err
 	})
 	return f, err
@@ -439,6 +440,12 @@ func (m *TenantPasswordStoreManager) UnlockUser(ctx context.Context, tenantID, u
 	if err != nil {
 		return err
 	}
+	// The rule is asked about f long after the DEK is gone, so its record is
+	// checked now and the session keeps what was found.
+	if err := keyring.checkKeyUse([]*vaultFactor{f}, dek); err != nil {
+		clear(dek)
+		return err
+	}
 	return m.openSession(state, userID, f, dek)
 }
 
@@ -567,11 +574,10 @@ func (m *TenantPasswordStoreManager) enrollFactor(ctx context.Context, state *te
 	if err != nil {
 		return nil, err
 	}
-	f, err := session.wrap(ctx, keyring, cred)
+	f, err := session.enroll(ctx, keyring, cred, use)
 	if err != nil {
 		return nil, err
 	}
-	f.KeyUse = use
 	if err := keyring.save(ctx, read, append(slices.Clone(read.factors), f)); err != nil {
 		return nil, err
 	}
@@ -596,12 +602,11 @@ func (m *TenantPasswordStoreManager) initVault(ctx context.Context, state *tenan
 	if err != nil {
 		return nil, err
 	}
-	f, err := keyring.wrap(ctx, cred, dek)
+	f, err := keyring.enroll(ctx, cred, use, dek)
 	if err != nil {
 		clear(dek)
 		return nil, err
 	}
-	f.KeyUse = use
 	code, recovery, err := wrapRecovery(ctx, keyring, dek)
 	if err != nil {
 		clear(dek)
@@ -703,11 +708,10 @@ func (m *TenantPasswordStoreManager) rotateFactor(ctx context.Context, state *te
 	if err != nil {
 		return nil, err
 	}
-	f, err := session.wrap(ctx, keyring, cred)
+	f, err := session.enroll(ctx, keyring, cred, use)
 	if err != nil {
 		return nil, err
 	}
-	f.KeyUse = use
 	if err := keyring.save(ctx, read, append(withoutFactor(read.factors, old.ID), f)); err != nil {
 		return nil, err
 	}
@@ -758,8 +762,8 @@ func (m *TenantPasswordStoreManager) removeFactor(ctx context.Context, state *te
 }
 
 // openVault returns the keyring, what it holds and the open session of
-// userID, or ErrVaultNotInitialized / ErrStoreLocked. The caller holds the
-// user's key lock.
+// userID, or ErrVaultNotInitialized / ErrStoreLocked. Each factor's record is
+// checked against the session's DEK. The caller holds the user's key lock.
 func (m *TenantPasswordStoreManager) openVault(ctx context.Context, state *tenantView, userID string) (*vaultKeyring, *keyringState, *userSession, error) {
 	keyring, read, err := m.keyring(ctx, state, userID)
 	if err != nil {
@@ -771,6 +775,9 @@ func (m *TenantPasswordStoreManager) openVault(ctx context.Context, state *tenan
 	session := state.session(userID)
 	if session == nil {
 		return nil, nil, nil, ErrStoreLocked
+	}
+	if err := session.withDEK(func(dek []byte) error { return keyring.checkKeyUse(read.factors, dek) }); err != nil {
+		return nil, nil, nil, err
 	}
 	return keyring, read, session, nil
 }
@@ -859,12 +866,11 @@ func (m *TenantPasswordStoreManager) recoverVault(ctx context.Context, state *te
 		return nil, err
 	}
 
-	f, err := keyring.wrap(ctx, cred, dek)
+	f, err := keyring.enroll(ctx, cred, use, dek)
 	if err != nil {
 		clear(dek)
 		return nil, err
 	}
-	f.KeyUse = use
 	code, recovery, err := wrapRecovery(ctx, keyring, dek)
 	if err != nil {
 		clear(dek)

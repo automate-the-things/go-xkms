@@ -16,6 +16,7 @@ package staticpw
 import (
 	"context"
 	"crypto/hkdf"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base32"
@@ -117,6 +118,7 @@ const (
 	passkeyHKDFInfo    = "xkms/staticpw/vault/v1/passkey"
 	recoveryHKDFInfo   = "xkms/staticpw/vault/v1/recovery"
 	keyHKDFInfo        = "xkms/staticpw/vault/v1/key"
+	keyUseHKDFInfo     = "xkms/staticpw/vault/v1/key-use"
 )
 
 // Vault errors.
@@ -252,7 +254,8 @@ type VaultFactorInfo struct {
 // vaultFactor is a factor as stored: its public description, the KDF input
 // and the DEK wrapped under the factor's key. A passphrase factor's KDF input
 // is Derivation, which holds its salt; every other factor's is Salt. KeyUse
-// is what the server found in the factor's evidence, nil when none verified.
+// is what the server found in the factor's evidence, nil when none verified; it
+// counts only once checkKeyUse found it bound to the factor.
 type vaultFactor struct {
 	VaultFactorInfo
 	Salt       []byte                 `json:"salt,omitempty"`
@@ -526,6 +529,71 @@ func (k *vaultKeyring) unwrap(ctx context.Context, f *vaultFactor, secret *secur
 		return nil, ErrVaultCredentialRejected
 	}
 	return dek, nil
+}
+
+// enroll builds a factor of cred's type wrapping dek, with use, the server's
+// finding about cred, bound to it.
+func (k *vaultKeyring) enroll(ctx context.Context, cred VaultCredential, use *keyUseRecord, dek []byte) (*vaultFactor, error) {
+	f, err := k.wrap(ctx, cred, dek)
+	if err != nil || use == nil {
+		return f, err
+	}
+	bound := *use
+	// The tag covers the time as it is read back from the store.
+	bound.VerifiedAt = use.VerifiedAt.UTC().Round(0)
+	f.KeyUse = &bound
+	if bound.Tag, err = k.keyUseTag(f, dek); err != nil {
+		return nil, err
+	}
+	bound.bound = true
+	return f, nil
+}
+
+// checkKeyUse marks the record of each of factors that is the one the server
+// bound to that factor. dek is the user's DEK. A record that was changed, or
+// copied from another factor, user or tenant, stays unmarked.
+func (k *vaultKeyring) checkKeyUse(factors []*vaultFactor, dek []byte) error {
+	for _, f := range factors {
+		if f.KeyUse == nil {
+			continue
+		}
+		tag, err := k.keyUseTag(f, dek)
+		if err != nil {
+			return err
+		}
+		f.KeyUse.bound = hmac.Equal(tag, f.KeyUse.Tag)
+	}
+	return nil
+}
+
+// keyUseTag authenticates f's record under a key derived from the DEK: an
+// HMAC-SHA256 over the tenant, the user, the factor with its key, and the
+// record. The additional data of the wrapped DEK would not do: it is checked
+// with the factor's own secret, and the rule also judges the factors the user
+// did not present.
+func (k *vaultKeyring) keyUseTag(f *vaultFactor, dek []byte) ([]byte, error) {
+	record := *f.KeyUse
+	record.Tag = nil
+	message, err := json.Marshal(struct {
+		Tenant         string       `json:"tenant"`
+		User           string       `json:"user"`
+		Factor         string       `json:"factor"`
+		Type           FactorType   `json:"type"`
+		CredentialID   []byte       `json:"credential_id"`
+		KeyFingerprint string       `json:"key_fingerprint"`
+		Record         keyUseRecord `json:"record"`
+	}{k.tenantID, k.subject, f.ID, f.Type, f.CredentialID, f.KeyFingerprint, record})
+	if err != nil {
+		return nil, &VaultCryptoError{Op: "encode key use", Err: err}
+	}
+	key, err := hkdfKey(dek, nil, keyUseHKDFInfo)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(key)
+	mac := hmac.New(sha256.New, key)
+	mac.Write(message)
+	return mac.Sum(nil), nil
 }
 
 // sealKeyFactor records a key factor's key on f and draws its secret, sealed

@@ -75,6 +75,13 @@ type keyUseRecord struct {
 	NeedsPIN        bool      `json:"needs_pin"`
 	RootFingerprint string    `json:"root"`
 	VerifiedAt      time.Time `json:"verified_at"`
+
+	// Tag binds the record to its tenant, user and factor
+	// (vaultKeyring.keyUseTag).
+	Tag []byte `json:"tag,omitempty"`
+	// bound is set once Tag was checked with the user's DEK. It is never
+	// stored, so a record nobody checked does not count.
+	bound bool
 }
 
 // evidenceFormat returns the format of evidence that speaks for a factor of
@@ -144,9 +151,13 @@ func (p *factorPolicy) passes(t FactorType, use *keyUseRecord) bool {
 	return filed
 }
 
-// allows is passes for a stored factor.
+// allows is passes for a stored factor. A record that is not bound to the
+// factor counts as none.
 func (p *factorPolicy) allows(f *vaultFactor) bool {
-	return f != nil && p.passes(f.Type, f.KeyUse)
+	if p.rule == FactorRuleAny {
+		return true
+	}
+	return f != nil && f.KeyUse != nil && f.KeyUse.bound && p.passes(f.Type, f.KeyUse)
 }
 
 // keepsPassing reports whether a factor that passes remains among factors
