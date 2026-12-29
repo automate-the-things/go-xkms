@@ -448,6 +448,9 @@ func (h *PasswordHandlers) StatusHandler(w http.ResponseWriter, r *http.Request)
 func (h *PasswordHandlers) writeStatus(w http.ResponseWriter, r *http.Request, message, failMessage string) {
 	status, err := h.servicer.PasswordStoreStatus(r.Context())
 	if err != nil {
+		if writeUnauthenticated(w, err) {
+			return
+		}
 		if redirectNotLeader(w, err) {
 			return
 		}
