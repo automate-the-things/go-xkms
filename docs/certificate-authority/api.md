@@ -59,8 +59,8 @@ error, never "not revoked". A cluster node confirms with the leader that a
 certificate is not revoked, because its own replica may lag behind a
 revocation: when the leader does not confirm it within 10 seconds, the answer
 is an error. The REST and QUIC clients refuse a reply without the field
-`revoked`, and the MCP client a tool result without content. `sdk/go` builds an
-image verifier's revocation source over it: see
+`revoked`, and the MCP client a tool result without content. The gRPC, Unix socket and MCP
+clients refuse a timestamp out of its range. `sdk/go` builds an image verifier's revocation source over it: see
 [`publisher-identity`](../publisher-identity/README.md).
 
 ### Revoke is confined to the certificate's issuing tenant (go-xkms#1229)
