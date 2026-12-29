@@ -46,6 +46,10 @@
 #                      the bound on each call: apt-get update, apt-get
 #                      install, and the dpkg --configure -a that opens every
 #                      retry (default 40)
+#   APT_DEPS_NO_INSTALL_RECOMMENDS
+#                      1 leaves out the packages the named ones only
+#                      recommend (apt-get install --no-install-recommends);
+#                      any other value installs them (default 0)
 #
 # THE DEFAULT BOUND (#1587). The script must give up, naming the packages,
 # before the job's own timeout-minutes kills it silently. The smallest bound
@@ -66,6 +70,10 @@ fi
 attempts="${APT_DEPS_ATTEMPTS:-5}"
 backoff="${APT_DEPS_BACKOFF:-2}"
 attempt_seconds="${APT_DEPS_ATTEMPT_SECONDS:-40}"
+no_recommends=""
+if [ "${APT_DEPS_NO_INSTALL_RECOMMENDS:-0}" = 1 ]; then
+	no_recommends="--no-install-recommends"
+fi
 
 installed() { # installed <package>: true when dpkg says it is fully installed
 	[ "$(dpkg-query -W -f='${Status}' "$1" 2>/dev/null || true)" = "install ok installed" ]
@@ -108,7 +116,7 @@ while :; do
 		echo "apt-deps: dpkg --configure -a failed before attempt ${attempt}" >&2
 	fi
 	# shellcheck disable=SC2086  # $missing is a whitespace-separated package list
-	if apt_get update && apt_get install -y $missing; then
+	if apt_get update && apt_get install -y ${no_recommends:+"$no_recommends"} $missing; then
 		break
 	else
 		status=$?

@@ -1,6 +1,6 @@
 # Key Management — User Guide
 
-> **Status: NORMATIVE** · Feature: `key-management` · Repo: `go-xkms` · Last verified: 2026-08-19
+> **Status: NORMATIVE** · Feature: `key-management` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## Prerequisites
 
@@ -50,8 +50,10 @@ works if the source key is exportable.
    `--curve`. For symmetric keys, `--key-type symmetric --algorithm aes-256-gcm`.
 2. **Exportable or not** — `--exportable` lets you get the material back out
    later. Without it, export is refused.
-3. **Sensitive or not** — `--sensitive` refuses export permanently, by every
-   path, forever. There is no undo. Use it for keys that must never leave.
+3. **Sensitive or not** — `--sensitive` means the plaintext is never released.
+   There is no undo. The key can still be exported wrapped under another key
+   when it is also `--exportable`; for a key that must never leave, do not set
+   `--exportable`.
 
 ## Everyday tasks
 
@@ -61,6 +63,9 @@ works if the source key is exportable.
 xkmsctl key sign signing-key "$(base64 -w0 message.bin)" --hash sha256
 xkmsctl key verify signing-key "$(base64 -w0 message.bin)" "$SIGNATURE" --hash sha256
 ```
+
+The data argument is signed as the text you pass: the CLI does not decode it,
+so verify with the same text.
 
 **Encrypt something small with a symmetric key**
 
@@ -86,6 +91,16 @@ version disable|retire signing-key <n>` takes one out of use. AES-CBC and RSA
 PKCS#1 v1.5 ciphertext needs the `key_version` its encrypt reported once the
 key has more than one enabled version. See
 [`../tpm-policies/user.md`](../tpm-policies/user.md), "Rotating keys".
+
+**Delete**
+
+```
+xkmsctl key delete signing-key
+```
+
+The key stops working at once. Its material is destroyed 30 days later; until
+then the deletion can be cancelled through the API. See
+[`../key-policy-and-crypto/engineering.md`](../key-policy-and-crypto/engineering.md#scheduled-deletion).
 
 **Move a key into the service without ever writing it to disk in the clear**
 
@@ -117,12 +132,12 @@ it.
 | What you see | What it means | What to do |
 |---|---|---|
 | `keystore: key not found` | the ID is right but the backend is wrong | pass the `--backend` the key was created in |
-| `keystore: key already exists` | generating over an existing ID | use `key rotate`, or pick a new ID |
-| export refused | the key is not `exportable`, or is `sensitive` | it cannot be exported; this is not recoverable |
+| `backend: key already exists` | generating over an existing ID | use `key rotate`, or pick a new ID |
+| export refused | the key is not `exportable`; or it is `sensitive` and you asked for the raw material | it cannot be exported; this is not recoverable |
 | `keystore: security officer PIN required` / `user PIN required` | a hardware backend has not been unlocked | supply `--so-pin` / `--pkcs11-pin`, or set the PIN first |
 | everything returns "sealed" | the barrier is closed | unseal it — see the sealing and barrier guide |
 | MCP connection refused | the server's `mcp_port` is not 9444, the SDK default | point the client at the configured port; see `api.md` §Port conflicts |
-| `operation not supported by this protocol` | you are on the USB transport | that channel carries the phone path only |
+| `operation not supported by this protocol` | the transport you chose does not carry this operation; USB carries the phone path only | use another `--transport` |
 
 ## Where to go next
 

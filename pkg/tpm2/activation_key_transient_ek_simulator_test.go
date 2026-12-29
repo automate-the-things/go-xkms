@@ -95,7 +95,7 @@ func TestAnswerCredentialChallenge_NonPersistentEK_CreatesTransientEK(t *testing
 
 // TestAnswerCredentialChallenge_ECCEKUsesTheResolvedCertIndex: an ECC P-256
 // EK config that keeps the default CertHandle 0x01C00002 reads its
-// certificate at 0x01C0000A (TCG EK Credential Profile v2.1 §2.2.1.4) when no
+// certificate at 0x01C0000A (TCG EK Credential Profile v2.7 §2.2.2) when no
 // persistent EK exists, and never the unrelated RSA certificate at the
 // configured handle.
 func TestAnswerCredentialChallenge_ECCEKUsesTheResolvedCertIndex(t *testing.T) {
@@ -140,7 +140,7 @@ func TestAnswerCredentialChallenge_ECCEKUsesTheResolvedCertIndex(t *testing.T) {
 
 // TestAnswerCredentialChallenge_P384ConfigReadsTheP384CertIndex: an ECDSA
 // P-384 EK config on the default CertHandle discovers its certificate at
-// 0x01C00016 (TCG EK Credential Profile v2.1 §2.2.1.4), so a manufacturer's
+// 0x01C00016 (TCG EK Credential Profile v2.7 §2.2.2), so a manufacturer's
 // certificate there reads back. CreateEK has only the P-256 ECCEKTemplate,
 // so provisioning a P-384 certificate is refused with ErrEKCertKeyType.
 func TestAnswerCredentialChallenge_P384ConfigReadsTheP384CertIndex(t *testing.T) {

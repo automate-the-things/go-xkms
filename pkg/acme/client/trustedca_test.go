@@ -94,6 +94,18 @@ func waitForListener(t *testing.T, addr string) {
 	})
 }
 
+// waitForServers blocks until Serve has stored every server it runs: the ACME
+// server, and the admin server when the configuration enables it.
+func waitForServers(t *testing.T, tca *TrustedCA) {
+	t.Helper()
+
+	waitFor(t, "Serve to store its servers", func() bool {
+		tca.mu.RLock()
+		defer tca.mu.RUnlock()
+		return tca.acmeServer != nil && (!tca.config.Admin.Enabled || tca.adminServer != nil)
+	})
+}
+
 func getAvailablePort(t *testing.T) int {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -200,10 +212,11 @@ func generateSelfSignedCert() (tls.Certificate, error) {
 	}, nil
 }
 
-// generateSystemTenantClientCert creates a self-signed client certificate
-// naming the go-qrdb system tenant the way qrdbsdk.TenantFromClientCert
-// reads one: its first Subject OU and its SPIFFE ID's trust domain agree.
-func generateSystemTenantClientCert(t *testing.T) tls.Certificate {
+// generateSystemTenantClientCert creates a client certificate, issued by
+// issuer or self-signed when issuer is nil, naming the go-qrdb system tenant
+// the way qrdbsdk.TenantFromClientCert reads one: its first Subject OU and its
+// SPIFFE ID's trust domain agree.
+func generateSystemTenantClientCert(t *testing.T, issuer *testAuthority) tls.Certificate {
 	t.Helper()
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
@@ -221,7 +234,10 @@ func generateSystemTenantClientCert(t *testing.T) tls.Certificate {
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 		URIs:        []*url.URL{spiffeID},
 	}
-	certDER, err := x509.CreateCertificate(rand.Reader, &template, &template, &priv.PublicKey, priv)
+	if issuer == nil {
+		issuer = &testAuthority{cert: &template, key: priv}
+	}
+	certDER, err := x509.CreateCertificate(rand.Reader, &template, issuer.cert, &priv.PublicKey, issuer.key)
 	require.NoError(t, err)
 	return tls.Certificate{Certificate: [][]byte{certDER}, PrivateKey: priv}
 }
@@ -231,6 +247,7 @@ func newMockCA() *mocks.MockCertificateAuthority {
 	mockCA := &mocks.MockCertificateAuthority{}
 	mockCA.On("Identity").Return("test-ca").Maybe()
 	mockCA.On("IsInitialized").Return(true).Maybe()
+	mockCA.On("TrustedRoot").Return(testRoot().cert, nil).Maybe()
 
 	// Generate a self-signed cert for TLS tests
 	cert, _ := generateSelfSignedCert()
@@ -543,8 +560,8 @@ func TestTrustedCA_Serve_ContextCancellation(t *testing.T) {
 		done <- tca.Serve(ctx)
 	}()
 
-	// Give it a moment to start
-	time.Sleep(50 * time.Millisecond)
+	// Cancel a Serve that has stored its server, not one still in setup
+	waitForServers(t, tca)
 
 	// Cancel context
 	cancel()
@@ -968,8 +985,8 @@ func TestTrustedCA_Serve_MultiTenantWithAdmin(t *testing.T) {
 		done <- tca.Serve(ctx)
 	}()
 
-	// Give servers time to start and execute the multi-tenant admin registration path
-	time.Sleep(100 * time.Millisecond)
+	// The admin server is stored only after the multi-tenant admin registration path ran
+	waitForServers(t, tca)
 
 	cancel()
 
@@ -1006,7 +1023,7 @@ func TestTrustedCA_Serve_SingleTenantAdminPath(t *testing.T) {
 		done <- tca.Serve(ctx)
 	}()
 
-	time.Sleep(100 * time.Millisecond)
+	waitForServers(t, tca)
 	cancel()
 
 	select {
@@ -1042,7 +1059,7 @@ func TestTrustedCA_Serve_AddressFallbackFromConfig(t *testing.T) {
 		done <- tca.Serve(ctx)
 	}()
 
-	time.Sleep(100 * time.Millisecond)
+	waitForServers(t, tca)
 	cancel()
 
 	select {
@@ -1078,7 +1095,7 @@ func TestTrustedCA_Serve_ExternalURLFallback(t *testing.T) {
 		done <- tca.Serve(ctx)
 	}()
 
-	time.Sleep(100 * time.Millisecond)
+	waitForServers(t, tca)
 	cancel()
 
 	select {
@@ -1116,7 +1133,7 @@ func TestTrustedCA_Serve_AdminAddressFallback(t *testing.T) {
 		done <- tca.Serve(ctx)
 	}()
 
-	time.Sleep(100 * time.Millisecond)
+	waitForServers(t, tca)
 	cancel()
 
 	select {
@@ -1292,7 +1309,7 @@ func TestTrustedCA_Serve_WithExplicitAddresses(t *testing.T) {
 		done <- tca.Serve(ctx)
 	}()
 
-	time.Sleep(100 * time.Millisecond)
+	waitForServers(t, tca)
 	cancel()
 
 	select {
@@ -1329,7 +1346,7 @@ func TestTrustedCA_Serve_QRDBWithoutMultiTenant(t *testing.T) {
 		done <- tca.Serve(ctx)
 	}()
 
-	time.Sleep(100 * time.Millisecond)
+	waitForServers(t, tca)
 	cancel()
 
 	select {
@@ -1689,8 +1706,8 @@ func TestTrustedCA_Shutdown_ACMEOnlyError(t *testing.T) {
 		done <- tca.Serve(ctx)
 	}()
 
-	// Wait for server to start
-	time.Sleep(150 * time.Millisecond)
+	// Wait for the server Shutdown must stop
+	waitForServers(t, tca)
 
 	// Use past deadline to force error
 	pastCtx, pastCancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
@@ -2035,7 +2052,7 @@ func TestTrustedCA_Serve_AdminWithAuditQuerierRegistersOption(t *testing.T) {
 	}()
 	waitForListener(t, cfg.Admin.HTTPSAddr)
 
-	// The querier is local to the Serve run and handed only to its admin
+	// The querier belongs to the Serve run and is handed only to its admin
 	// goroutine (#3118); it has no exported getter. An authenticated GET
 	// /admin/audit is the observable proof: without WithAuditQuerier the
 	// handler answers 501, and with it the event already in the trail is
@@ -2060,6 +2077,7 @@ func newMockCAWithTLSConfig(cfg *tls.Config) *mocks.MockCertificateAuthority {
 	mockCA.On("Identity").Return("test-ca").Maybe()
 	mockCA.On("IsInitialized").Return(true).Maybe()
 	mockCA.On("TLSConfig", mock.Anything).Return(cfg, nil).Maybe()
+	mockCA.On("TrustedRoot").Return(testRoot().cert, nil).Maybe()
 	return mockCA
 }
 
@@ -2104,7 +2122,7 @@ func seedAuditTrail(t *testing.T, logPath string) *audit.AuditEvent {
 // status and, for a 200, the actor of every event listed.
 func getAdminAudit(t *testing.T, addr string, serverCert tls.Certificate) (int, []string) {
 	t.Helper()
-	clientCert := generateSystemTenantClientCert(t)
+	clientCert := generateSystemTenantClientCert(t, testRoot())
 	leaf, err := x509.ParseCertificate(serverCert.Certificate[0])
 	require.NoError(t, err)
 	roots := x509.NewCertPool()
@@ -2410,12 +2428,12 @@ func TestTrustedCA_ShutdownGeneration_SparesReplacementRun(t *testing.T) {
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	var first sync.Once
-	tca.serveStopHook = func() {
+	setServeStopHook(tca, func() {
 		first.Do(func() {
 			close(entered)
 			<-release
 		})
-	}
+	})
 
 	serve := func(ctx context.Context) chan error {
 		done := make(chan error, 1)

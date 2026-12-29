@@ -15,131 +15,200 @@ package deviceattest01
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
-	"crypto/x509/pkix"
-	"encoding/asn1"
-	"encoding/hex"
 	"errors"
-	"math/big"
 	"testing"
 
-	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/pkg/attestation"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 )
 
-// formatsVerifier is a verifier that brings its own format registry, as the
-// server's does.
-type formatsVerifier struct {
-	mockCA
-	formats *format.Registry
+const testFormat AttestationFormat = "test/registered"
+
+// testEntry is a format that exists in test code only.
+func testEntry(verify evidenceVerifier) format.Entry {
+	return format.Entry{
+		Name:     format.Name(testFormat),
+		Class:    "test",
+		Claims:   map[string]claims.Class{"key_origin": claims.ClassVerified},
+		Verifier: FormatVerifier(verify),
+	}
 }
 
-func (v *formatsVerifier) Formats() *format.Registry { return v.formats }
-
-// The formats device-attest-01 verifies are entries of the format registry:
-// tpm and dice are entries with their class, and a verifier that carries a
-// registry without a format refuses that format by its name.
 func TestFormats_ComeFromTheRegistry(t *testing.T) {
-	entries := Formats()
-	names := make([]format.Name, 0, len(entries))
-	for _, e := range entries {
-		names = append(names, e.Name)
-		assert.NotNil(t, e.Verifier, e.Name)
-	}
-	assert.ElementsMatch(t, []format.Name{format.Name(FormatTPM), format.Name(FormatDICE)}, names)
+	ctx := context.Background()
 
-	reg, err := format.NewRegistry(entries...)
-	require.NoError(t, err)
-	class, ok := reg.Class(format.Name(FormatTPM))
-	assert.True(t, ok)
-	assert.Equal(t, "tpm", class)
-	class, ok = reg.Class(format.Name(FormatDICE))
-	assert.True(t, ok)
-	assert.Equal(t, "trustzone", class, "dice is of the contract's class trustzone")
-	tpm, err := reg.Lookup(format.Name(FormatTPM))
-	require.NoError(t, err)
-	assert.ElementsMatch(t, []string{"ak-root", "ek-root"}, tpm.RootPurposes)
+	t.Run("the shipped formats are tpm and dice", func(t *testing.T) {
+		reg, err := NewFormats()
+		require.NoError(t, err)
+		assert.Equal(t, []format.Name{"dice", "tpm"}, reg.Names())
+		class, ok := reg.Class(format.Name(FormatTPM))
+		require.True(t, ok)
+		assert.Equal(t, "tpm", class)
+	})
 
-	for format := range evidenceVerifiers {
-		assert.True(t, ValidateAttestationFormat(format), format)
-	}
+	t.Run("a format the registry lacks is refused by name", func(t *testing.T) {
+		reg := format.NewRegistry()
+		require.NoError(t, reg.Register(FormatEntries()[0])) // tpm only
+		obj := structurallyValidTPMObject()
+		obj.Format = FormatDICE.String()
 
-	// A registry without dice: the dice evidence is refused, and the refusal
-	// names the format.
-	onlyTPM, err := format.NewRegistry(entries[0])
-	require.NoError(t, err)
-	require.Equal(t, format.Name(FormatTPM), entries[0].Name)
-	obj := &AttestationObject{Format: string(FormatDICE), AttStatement: AttestationStatement{X5c: []interface{}{[]byte("leaf")}}}
-	_, err = VerifyAttestation(context.Background(), &formatsVerifier{formats: onlyTPM}, attestationPayload(t, obj), "keyauth")
-	require.Error(t, err)
-	assert.ErrorIs(t, err, ErrInvalidAttestationFormat)
-	assert.ErrorIs(t, err, format.ErrUnknownFormat)
-	assert.Contains(t, err.Error(), `"dice"`)
+		_, err := VerifyAttestationIn(ctx, reg, &mockCA{}, attestationPayload(t, obj), "keyauth")
+		require.ErrorIs(t, err, ErrInvalidAttestationFormat)
+		require.ErrorIs(t, err, format.ErrUnknownFormat)
+		var fe *format.Error
+		require.True(t, errors.As(err, &fe))
+		assert.Equal(t, format.Name("dice"), fe.Format)
+		assert.False(t, ValidateAttestationFormatIn(reg, FormatDICE))
+	})
 
-	// Without a registry of its own the verifier gets this package's formats,
-	// and an unknown one is still refused by name.
-	obj.Format = "apple"
-	_, err = VerifyAttestation(context.Background(), &mockCA{}, attestationPayload(t, obj), "keyauth")
-	var unknown *format.UnknownFormatError
-	require.True(t, errors.As(err, &unknown))
-	assert.Equal(t, format.Name("apple"), unknown.Name)
+	t.Run("an unknown format is named by the default registry", func(t *testing.T) {
+		obj := structurallyValidTPMObject()
+		obj.Format = "apple"
+		_, err := VerifyAttestation(ctx, &mockCA{}, attestationPayload(t, obj), "keyauth")
+		require.ErrorIs(t, err, ErrInvalidAttestationFormat)
+		assert.Contains(t, err.Error(), `"apple"`)
+	})
+
+	t.Run("a registered format verifies with its own verifier", func(t *testing.T) {
+		var got *Evidence
+		reg := format.NewRegistry()
+		require.NoError(t, reg.Register(testEntry(func(_ context.Context, obj *AttestationObject, v AttestationVerifier, keyAuth string) (*VerifiedAttestation, error) {
+			got = &Evidence{Object: obj, Verifier: v, KeyAuthorization: keyAuth}
+			return &VerifiedAttestation{}, nil
+		})))
+		obj := structurallyValidTPMObject()
+		obj.Format = testFormat.String()
+		ca := &mockCA{}
+
+		verified, err := VerifyAttestationIn(ctx, reg, ca, attestationPayload(t, obj), "keyauth")
+		require.NoError(t, err)
+		assert.Equal(t, testFormat, verified.Format)
+		assert.Equal(t, "keyauth", verified.KeyAuthorization)
+		require.NotNil(t, got)
+		assert.Equal(t, "keyauth", got.KeyAuthorization)
+		assert.Same(t, ca, got.Verifier)
+		assert.True(t, ValidateAttestationFormatIn(reg, testFormat))
+
+		// The default registry does not hold the test format.
+		_, err = VerifyAttestation(ctx, ca, attestationPayload(t, obj), "keyauth")
+		require.ErrorIs(t, err, ErrInvalidAttestationFormat)
+		assert.False(t, ValidateAttestationFormat(testFormat))
+	})
+
+	t.Run("a format's refusal is kept", func(t *testing.T) {
+		cause := errors.New("evidence refused")
+		reg := format.NewRegistry()
+		require.NoError(t, reg.Register(testEntry(func(context.Context, *AttestationObject, AttestationVerifier, string) (*VerifiedAttestation, error) {
+			return nil, cause
+		})))
+		obj := structurallyValidTPMObject()
+		obj.Format = testFormat.String()
+		_, err := VerifyAttestationIn(ctx, reg, &mockCA{}, attestationPayload(t, obj), "keyauth")
+		require.ErrorIs(t, err, cause)
+		assert.NotErrorIs(t, err, ErrInvalidAttestationFormat)
+	})
+
+	t.Run("a registered format without a verifier is refused by name", func(t *testing.T) {
+		e := testEntry(nil)
+		e.Verifier = nil
+		reg := format.NewRegistry()
+		require.NoError(t, reg.Register(e))
+		obj := structurallyValidTPMObject()
+		obj.Format = testFormat.String()
+		_, err := VerifyAttestationIn(ctx, reg, &mockCA{}, attestationPayload(t, obj), "keyauth")
+		require.ErrorIs(t, err, ErrInvalidAttestationFormat)
+		require.ErrorIs(t, err, format.ErrNoVerifier)
+		assert.False(t, ValidateAttestationFormatIn(reg, testFormat))
+	})
+
+	t.Run("a verifier that returns nothing is refused", func(t *testing.T) {
+		reg := format.NewRegistry()
+		require.NoError(t, reg.Register(testEntry(func(context.Context, *AttestationObject, AttestationVerifier, string) (*VerifiedAttestation, error) {
+			return nil, nil
+		})))
+		obj := structurallyValidTPMObject()
+		obj.Format = testFormat.String()
+		_, err := VerifyAttestationIn(ctx, reg, &mockCA{}, attestationPayload(t, obj), "keyauth")
+		require.ErrorIs(t, err, ErrInvalidAttestationObject)
+	})
 }
 
-// A DICE device answers every challenge with a fresh alias certificate that
-// carries the nonce; the registry entry names the device by its verified
-// UEID, so two fresh answers from one device name the same hardware
-// identity, the one a factory record holds (#3265).
-func TestFormats_DICEDeviceIsTheSameAcrossFreshChallenges(t *testing.T) {
-	const otherKeyAuth = "another-token.another-thumbprint"
-	fixture := newDICEFixture(t, DICENonce(diceKeyAuth), true, true, true)
-	verifier := fixture.verifier(t, DICEPolicy{})
-	reg, err := format.NewRegistry(Formats()...)
+// TestBindCSRKeyIn_ARegisteredFormatBindsByItsOwnRule: finalization binds a
+// record by its format's registry entry (CSRBinder), not by a fixed table,
+// and refuses by name a format the registry no longer verifies (#3425).
+func TestBindCSRKeyIn_ARegisteredFormatBindsByItsOwnRule(t *testing.T) {
+	leafDER, aliasKey := newDICEAlias(t, DICENonce(diceKeyAuth))
+	dice, err := VerifyAttestation(context.Background(), provisionedFor(t, aliasKey), attestationPayload(t, diceLeafObject(leafDER)), diceKeyAuth)
 	require.NoError(t, err)
-	entry, err := reg.Lookup(format.Name(FormatDICE))
+	software, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 
-	first, err := entry.Verifier.Verify(context.Background(), format.Evidence{
-		Payload: attestationPayload(t, fixture.object()), Nonce: []byte(diceKeyAuth), Anchors: verifier,
+	// The same verified evidence, recorded under a format registered at run
+	// time whose binding rule is the dice one.
+	registered := *dice
+	registered.Format = testFormat
+	bound := 0
+	entry := testEntry(verifyDICEAttestation)
+	entry.Verifier = CSRBindingFormatVerifier(verifyDICEAttestation, func(v *VerifiedAttestation, csr *x509.CertificateRequest) (*attestation.Evidence, error) {
+		bound++
+		return diceCSREvidence(v, csr)
 	})
+	reg, err := NewFormats()
 	require.NoError(t, err)
+	require.NoError(t, reg.Register(entry))
 
-	fresh := newDICEFixture(t, DICENonce(otherKeyAuth), true, true, true)
-	fixture.leafDER = fixture.aliasFrom(t, fresh.leafDER)
-	second, err := entry.Verifier.Verify(context.Background(), format.Evidence{
-		Payload: attestationPayload(t, fixture.object()), Nonce: []byte(otherKeyAuth), Anchors: verifier,
+	t.Run("the format's own rule binds", func(t *testing.T) {
+		require.NoError(t, registered.BindCSRKeyIn(reg, csrFor(t, aliasKey)))
+		assert.Equal(t, 1, bound, "the registered format's binder ran")
+		assert.ErrorIs(t, registered.BindCSRKeyIn(reg, csrFor(t, software)), attestation.ErrKeyNotBound)
+		assert.True(t, registered.bindsThroughTheCSRIn(reg))
 	})
-	require.NoError(t, err)
 
-	assert.NotEqual(t, first.Detail.(*VerifiedAttestation).Leaf.Raw, second.Detail.(*VerifiedAttestation).Leaf.Raw)
-	assert.Equal(t, hex.EncodeToString(diceUeid), first.Device)
-	assert.Equal(t, first.Device, second.Device)
-}
+	t.Run("a format the registry does not hold is refused by name", func(t *testing.T) {
+		err := registered.BindCSRKey(csrFor(t, aliasKey))
+		require.ErrorIs(t, err, ErrKeyBindingUnavailable)
+		require.ErrorIs(t, err, format.ErrUnknownFormat)
+		var fe *format.Error
+		require.True(t, errors.As(err, &fe))
+		assert.Equal(t, format.Name(testFormat), fe.Format)
 
-// aliasFrom re-issues the alias template of another fixture's leaf under this
-// fixture's DeviceID key: the same device answering another challenge.
-func (f *diceFixture) aliasFrom(t *testing.T, otherLeaf []byte) []byte {
-	t.Helper()
-	other, err := x509.ParseCertificate(otherLeaf)
-	require.NoError(t, err)
-	// Only the DICE evidence extensions travel: the X.509 ones (2.5.29.*)
-	// name the other fixture's issuer.
-	var evidence []pkix.Extension
-	for _, ext := range other.Extensions {
-		if !ext.Id.Equal(asn1.ObjectIdentifier{2, 5, 29, ext.Id[len(ext.Id)-1]}) {
-			evidence = append(evidence, ext)
-		}
-	}
-	template := &x509.Certificate{
-		SerialNumber:       big.NewInt(4),
-		Subject:            other.Subject,
-		NotBefore:          other.NotBefore,
-		NotAfter:           other.NotAfter,
-		SignatureAlgorithm: other.SignatureAlgorithm,
-		ExtraExtensions:    evidence,
-	}
-	der, err := x509.CreateCertificate(rand.Reader, template, f.deviceID, f.key.Public(), f.key)
-	require.NoError(t, err)
-	return der
+		// A dice record, after dice left the registry.
+		tpmOnly := format.NewRegistry()
+		require.NoError(t, tpmOnly.Register(FormatEntries()[0]))
+		err = dice.BindCSRKeyIn(tpmOnly, csrFor(t, aliasKey))
+		require.ErrorIs(t, err, ErrKeyBindingUnavailable)
+		require.True(t, errors.As(err, &fe))
+		assert.Equal(t, format.Name(FormatDICE), fe.Format)
+		require.NoError(t, dice.BindCSRKeyIn(reg, csrFor(t, aliasKey)), "the shipped dice rule is unchanged")
+	})
+
+	t.Run("a format held without a verifier is refused by name", func(t *testing.T) {
+		e := testEntry(nil)
+		e.Verifier = nil
+		noVerifier := format.NewRegistry()
+		require.NoError(t, noVerifier.Register(e))
+		err := registered.BindCSRKeyIn(noVerifier, csrFor(t, aliasKey))
+		require.ErrorIs(t, err, ErrKeyBindingUnavailable)
+		require.ErrorIs(t, err, format.ErrNoVerifier)
+		var fe *format.Error
+		require.True(t, errors.As(err, &fe))
+		assert.Equal(t, format.Name(testFormat), fe.Format)
+	})
+
+	t.Run("a verifier with no binding rule is refused", func(t *testing.T) {
+		plain := format.NewRegistry()
+		require.NoError(t, plain.Register(testEntry(verifyDICEAttestation)))
+		err := registered.BindCSRKeyIn(plain, csrFor(t, aliasKey))
+		require.ErrorIs(t, err, ErrKeyBindingUnavailable)
+		assert.Contains(t, err.Error(), string(testFormat))
+		assert.False(t, registered.bindsThroughTheCSRIn(plain))
+	})
 }

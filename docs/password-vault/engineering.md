@@ -1,6 +1,6 @@
 # Password Vault — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `password-vault` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `password-vault` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## Exported surface — `pkg/staticpw`
 
@@ -39,12 +39,17 @@ type VaultCredential struct {
 	CredentialID []byte         // passkey
 	PRFSalt      []byte         // passkey enrollment: the 32-byte hmac-secret salt
 	Label        string
+	RelyingParty string         // passkey enrollment: the server's rp_id
+	PublicKey    []byte         // key factor enrollment, PKIX DER
+	Certificate  []byte         // key factor enrollment, DER; a certificate factor needs it
+	KeyFingerprint string       // key factor unlock
+	KeyRef       VaultKeyRef    // where the client keeps the private key
 }
 
 // TenantPasswordStoreManager
 VaultStatus(ctx, tenant, subject) (*VaultStatus, error)
 EnrollFactor(ctx, tenant, subject, cred) (*EnrollResult, error) // first: mints DEK + recovery code
-UnlockUser(ctx, tenant, subject, cred) error                   // passphrase or passkey
+UnlockUser(ctx, tenant, subject, cred) error                   // any factor but the recovery code
 RotateFactor(ctx, tenant, subject, factorID, cred) (*EnrollResult, error)
 RemoveFactor(ctx, tenant, subject, factorID) error
 RecoverVault(ctx, tenant, subject, recoveryCode, cred) (*EnrollResult, error)
@@ -52,19 +57,16 @@ LockUser(tenant, subject) error
 ```
 
 Constants: `MinPassphraseLength` 8 (NIST SP 800-63B), `PasskeySecretLength`
-32, `PRFSaltLength` 32. Passphrase KEK: Argon2id at `kdf.DefaultParams`
-(64 MiB, t=3, p=4) by default, the cost recorded on each factor so changing
-it only affects new wraps. `NewTenantPasswordStoreManager` takes functional
-`Option`s; `WithPassphraseKDFParams(func() *kdf.KDFParams)` overrides the
-default. Production callers never need it. Tests across every package that
-builds a manager do: `pkg/testutil/kdftest.CheapPassphraseParams` is a cost
-cheap enough that enrolling and unlocking a passphrase factor many times, in
-parallel, does not dominate a suite's runtime or memory while still
-exercising the production wrap/unwrap path. `kdftest` imports only
-`pkg/crypto/kdf`, not `pkg/staticpw`, so that a fixture package the
-transports' tests use (`pkg/testutil/vaulttest`) does not pull `staticpw`'s
-dependency chain back into a transport's own test package and form an
-import cycle. Passkey and recovery KEKs: HKDF-SHA256 with a per-factor salt
+32, `PRFSaltLength` 32. Passphrase KEK: the password hasher of `pkg/crypto/kdf`,
+Argon2id (64 MiB, t=3, p=4) or PBKDF2-SHA-256 (600000 iterations) in FIPS mode.
+The factor stores the hasher's record as `derivation`, which is also additional
+data of the wrapped DEK. A record whose algorithm or costs differ from the ones
+its version pins is refused, and so is a passphrase factor with no `derivation`.
+In FIPS mode a factor whose record names Argon2id is refused with
+`kdf.ErrUnsupportedAlgorithm` and is not changed; the user's other factors open.
+`NewTenantPasswordStoreManager` takes functional `Option`s;
+`WithPassphraseKDFParams(func() *kdf.KDFParams)` has no effect, since the hasher
+pins the costs. Passkey and recovery KEKs: HKDF-SHA256 with a per-factor salt
 and a domain-separated info string.
 Every wrap and every personal entry is AES-256-GCM with associated data
 binding it to its tenant, user and factor (wraps) or storage key (entries).
@@ -149,8 +151,8 @@ the go-qrdb store's (the tenant barrier); a personal store additionally seals
 each record body with the user's DEK (`records.go:195`). `scoped_store.go`:
 `ScopedStore`, splitting personal and shared entries over two `DAOStore`s. Both implement `Store`
 and share one `Get` contract: return the entry exactly as stored, with no
-decrypt- or PIN-aware variant. Entries: `entity.go`, `team_entity.go`,
-`types.go`. Support: `generator.go`, `expiry.go`, `validation.go`,
+decrypt- or PIN-aware variant. Entries: `types.go`; teams:
+`team_entity.go`. Support: `generator.go`, `expiry.go`, `validation.go`,
 `errors.go`.
 
 Key layout: shared entries live under `{tenant}/staticpw/shared/` and personal
@@ -211,15 +213,15 @@ type PasswordService interface {
 
 - **`PasswordGet` returns entries exactly as stored.** There is no per-request
   decryption step and no plaintext/metadata split
-  (`pkg/xkms/servicer_password.go:168`); `PasswordList` never returns the
+  (`pkg/xkms/servicer_password.go:226`); `PasswordList` never returns the
   password field, matching `PasswordGet`.
 - **Only `session_based` is reachable, and sessions are per user.** A caller
   must unlock its own personal session before any personal read or write
   succeeds; shared entries need no session, only an unsealed tenant barrier; there is no way to satisfy an operation with a
-  per-call PIN instead (`access.go:17`-`26`).
+  per-call PIN instead (`access.go:16`-`28`).
 - **A locked store answers status, not secrets.** `PasswordStoreStatus` works
   while locked; that is what makes it useful.
-- **Scope is enforced, not advisory.** `own | shared | all` determines what a
+- **Scope is enforced, not advisory.** `personal | shared | all` determines what a
   listing returns; a caller cannot widen it by asking.
 - **Expiry is metadata to the service.** `expires_at` marks an entry and
   nothing invalidates the credential itself. xkmsd never deletes on expiry;
@@ -269,11 +271,12 @@ against the store's already-active mode rather than switching it; see
 wired at startup, not by this call.
 
 Per-entry: name, username, URL, notes, folder, `expires_at` (RFC 3339),
-`tenant_id`, `shared`.
+`shared`. The tenant is the caller's; a `tenant_id` in a request is ignored.
 
-Per-listing: `folder`, `tenant_id`, `scope` (`own | shared | all`).
+Per-listing: `folder` or `scope` (`personal | shared | all`); a scope turns the
+folder filter off.
 
-Generation: `length` (`0` = server default).
+Generation: `length` (`0` = 32), `charset`, or the character class flags.
 
 xkey's daemon takes `--password-store` (default `./data/staticpw`) for the
 desktop-local store.
@@ -353,9 +356,9 @@ pre-release, so old layouts are not carried forward).
   `pkg/xkms/servicer_password_test.go`.
 - **Cross-module** — xkey's autofill and extension suites exercise the same
   store through IPC.
-- **Integration** — `make integration-test-password-vault` (devcontainer, as
-  root for `/dev/uhid`) runs `go-xkey/test/integration/password`, the one
-  password suite: xkey's local store CLI and, against a real xkmsd started
+- **Integration** — `go-xkey/test/integration/password` (devcontainer, as
+  root for `/dev/uhid`; this repository's Makefile has no target for it) is
+  the one password suite: xkey's local store CLI and, against a real xkmsd started
   by `test/integration/xkmsdtest` (passphrase barrier initialized through
   the sealed window, REST over mTLS, relying party `localhost`), the real
   xkmsctl and xkey binaries on every vault factor's real token -- enroll,
@@ -383,7 +386,7 @@ The two cases worth explicit tests in any consumer: a `get` against a locked
 store, and a read of an entry outside the caller's scope. Both must fail, and
 the second must fail as not-found
 (`TestPasswordGet_LockedSessionReturnsErrStoreLocked`,
-`pkg/xkms/servicer_password_test.go:1421`).
+`pkg/xkms/servicer_password_test.go:1471`).
 
 ## Observability
 

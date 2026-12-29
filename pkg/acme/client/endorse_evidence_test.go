@@ -30,7 +30,7 @@ import (
 
 // The client reads the endorse-01 nonce from the authorization and answers
 // with the evidence its source produced over exactly that nonce.
-func TestEndorseEvidencePayload_BindsTheChallengeNonce(t *testing.T) {
+func TestEndorseEvidence_BindsTheChallengeNonce(t *testing.T) {
 	issuerKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 	issuerTmpl := &x509.Certificate{
@@ -79,12 +79,10 @@ func TestEndorseEvidencePayload_BindsTheChallengeNonce(t *testing.T) {
 		seen = nonce
 		return "test-hardware", append([]byte("evidence:"), nonce...), nil
 	}
-	payload, err := client.endorseEvidencePayload(ctx, order.AuthzURLs[0], challengeURL, identifier, source)
+	answer, err := client.endorseEvidence(ctx, order.AuthzURLs[0], challengeURL, identifier, source)
 	require.NoError(t, err)
 
 	assert.Len(t, seen, endorse01.NonceSize, "the source is handed the raw challenge nonce")
-	var answer endorse01.Evidence
-	require.NoError(t, json.Unmarshal(payload, &answer))
 	assert.Equal(t, "test-hardware", answer.Format)
 	assert.Equal(t, identifier, answer.Key)
 	evidence, err := answer.Payload()

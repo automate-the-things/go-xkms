@@ -1,6 +1,6 @@
 # Key Management — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `key-management` · Repo: `go-xkms` · Last verified: 2026-10-18
+> **Status: NORMATIVE** · Feature: `key-management` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 This is the file an implementing agent works from. Every identifier below was
 grepped in this repository.
@@ -11,7 +11,9 @@ grepped in this repository.
 
 The client surface is defined in `pkg/api/transport/client.go` and re-exported
 by `sdk/go/transport/client.go` as type aliases. Two interfaces carry this
-feature:
+feature, and `KeyVersionService` (see [api.md](api.md#key-versioning)) carries
+its key versions. `CryptoUtilityService` and `KeyManagementService` carry the
+operations of [key policy and crypto utilities](../key-policy-and-crypto/README.md):
 
 ```go
 type KeyService interface {
@@ -22,6 +24,10 @@ type KeyService interface {
 	ImportKey(ctx context.Context, req *ImportKeyRequest) (*ImportKeyResponse, error)
 	ExportKey(ctx context.Context, req *ExportKeyRequest) (*ExportKeyResponse, error)
 	RotateKey(ctx context.Context, req *RotateKeyRequest) (*RotateKeyResponse, error)
+	CreateOTAImageKey(ctx context.Context, req *OTAImageKeyRequest) (*GenerateKeyResponse, error)
+	RotateOTAImageKey(ctx context.Context, req *OTAImageKeyRequest) (*RotateKeyResponse, error)
+	ExportOTAImagePublicKey(ctx context.Context, req *OTAImageKeyRequest) (*OTAImagePublicKeyResponse, error)
+	SignOTAImage(ctx context.Context, req *OTAImageSignRequest) (*SignResponse, error)
 	GetImportParameters(ctx context.Context, req *GetImportParametersRequest) (*GetImportParametersResponse, error)
 	CopyKey(ctx context.Context, req *CopyKeyRequest) (*CopyKeyResponse, error)
 	ExportKeyMaterial(ctx context.Context, req *ExportKeyMaterialRequest) (*ExportKeyMaterialResponse, error)
@@ -87,25 +93,25 @@ it:
 | keyname | `^[a-zA-Z0-9_.\-]+$`, and never `..`, `/` or `\` | `keynameRegex`, `keyid.go:92`; `validateKeyName`, `keyid.go:344` |
 
 The algo check is grammar only: whether a FIPS deployment may use the
-algorithm is left to the Go standard library (`keyid.go:288-293`).
+algorithm is left to the Go standard library (`keyid.go:289-294`).
 
 `NewKeyID` (`keyid.go:199`) builds an ID from its four parts under the same
 rules; `ValidateKeyID` (`keyid.go:254`) runs `ParseKeyID` and discards the
 result. Neither checks that the key exists.
 
-`ParseKeyIDToAttributes` (`keyid.go:557`) turns an ID into `KeyAttributes`:
+`ParseKeyIDToAttributes` (`keyid.go:563`) turns an ID into `KeyAttributes`:
 the keyname becomes `CN`; a backend sets both `StoreType` and `Backend` to the
-store-type keyword (`keyid.go:574-580`); RSA gets a 2048-bit default
-(`keyid.go:537-538`) and ECDSA its curve. Its algorithm mapping covers only
+store-type keyword (`keyid.go:585-586`); RSA gets a 2048-bit default
+(`keyid.go:544`) and ECDSA its curve. Its algorithm mapping covers only
 RSA, ECDSA, Ed25519 and the symmetric AEADs, so an ID with `ed448`, `x25519`,
 ML-DSA, ML-KEM, HMAC or FROST passes `ParseKeyID` but fails here with
-`*ErrUnsupportedAlgorithm` (`keyid.go:448-470`).
+`*ErrUnsupportedAlgorithm` (`keyid.go:449-473`).
 
 Errors (`keyid.go:55-67`): `ErrInvalidKeyIDFormat` (wrong shape, bad type or
 algo), `ErrInvalidBackendType`, `ErrInvalidKeyName`, `ErrKeyIDTooLong`, and
 `ErrBackendMismatch`. Segment and keyname failures come back as
-`*ErrValidation`, which unwraps to the sentinel (`pkg/xkms/errors.go:424,
-438`), so `errors.Is` matches either form.
+`*ErrValidation`, which unwraps to the sentinel (`pkg/xkms/errors.go:511,
+519`), so `errors.Is` matches either form.
 
 The `Backend` interface resolves IDs through `GetKeyByID`, `GetSignerByID`
 and `GetDecrypterByID`, each taking `(ctx, keyID)` (`pkg/xkms/keystore.go:139,
@@ -120,9 +126,10 @@ and `GetDecrypterByID`, each taking `(ctx, keyID)` (`pkg/xkms/keystore.go:139,
 - **Generation is not idempotent.** `GenerateKey` on an existing ID returns
   `ErrKeyAlreadyExists` rather than replacing material. Replacement is
   `RotateKey`.
-- **`sensitive` is terminal.** A key created `--sensitive` can never be
-  exported, by any path, for its whole lifetime. `exportable` is likewise fixed
-  at creation.
+- **`sensitive` is terminal.** The plaintext of a key created `--sensitive` is
+  never released: `ExportKeyMaterial` is refused for its whole lifetime. The
+  key may still be exported wrapped when it is `exportable`. `exportable` is
+  likewise fixed at creation.
 - **An import chooses its exportability once.** `ImportKeyRequest.Exportable`
   (a pointer, because the default is `true` and a plain bool cannot say
   "unset") and `Sensitive` reach the stored attributes through
@@ -133,26 +140,19 @@ and `GetDecrypterByID`, each taking `(ctx, keyID)` (`pkg/xkms/keystore.go:139,
 - **What a key is decides whether it may leave, never what a request claims.**
   `CopyKey` resolves the source key's stored attributes from the backend's
   own listing and passes those to the export; no transport's copy request
-  carries an exportability field, so a caller cannot assert one. The MCP
-  handler used to build the source attributes by hand, which left the flag
-  false and refused every copy (#155).
+  carries an exportability field, so a caller cannot assert one.
 - **The kid-based Simplified API resolves a key's stored attributes, never
   the attributes its kid string implies.** `xkms.ExportKey`, `RotateKey` and
   `CopyKey` (`pkg/xkms/service.go`) take a kid (`backend:type:algo:keyname`)
-  and used to pass it straight through `getBackendForKID` →
-  `ParseKeyIDToAttributes`, whose result can only carry the fields the kid
-  format itself encodes — `Exportable` is not one of them, so it was always
-  `false` regardless of what the key was created with, and `ExportKey` by kid
-  refused every key (#925). All three now resolve the backend's own record
-  via `loadStoredKeyAttrs` (`pkg/xkms/service.go`), which wraps the
-  tenant-aware servicer's `findKeyAttrs` (`servicer_helpers.go`) and
-  reports a miss as `backend.ErrKeyNotFound`. `RotateKey` by kid needs this for the same contract the bullet
-  above states for `CopyKey`: regenerating with the reconstructed attrs
-  silently downgraded every rotated key to `Exportable: false`. Every other
-  kid-based function (`GetKey`, `Signer`, `Decrypter`, `Delete`, `Sign`,
-  `Verify`, `Encrypt`, `Decrypt`, `GetSymmetricKey`, the certificate-by-kid
-  group) was audited and left on the reconstructed attrs: none of those
-  operations gate on a field the kid cannot encode.
+  and resolve the backend's own record via `loadStoredKeyAttrs`
+  (`pkg/xkms/service.go`), which wraps the tenant-aware servicer's
+  `findKeyAttrs` (`servicer_helpers.go`) and reports a miss as
+  `backend.ErrKeyNotFound`. `ParseKeyIDToAttributes` alone is not enough for
+  them: it carries only the fields the kid format encodes, and `Exportable`
+  is not one of them. Every other kid-based function (`GetKey`, `Signer`,
+  `Decrypter`, `Delete`, `Sign`, `Verify`, `Encrypt`, `Decrypt`,
+  `GetSymmetricKey`, the certificate-by-kid group) uses the reconstructed
+  attrs: none of those operations gate on a field the kid cannot encode.
 - **`CopyKey` wraps for the DESTINATION's own key, never the source's.**
   `CopyKey` calls the destination's `GetImportParameters` first, then the
   source's `ExportKeyTo(ctx, attrs, dstParams)` — never plain `ExportKey`,
@@ -169,33 +169,27 @@ and `GetDecrypterByID`, each taking `(ctx, keyID)` (`pkg/xkms/keystore.go:139,
 - **Wrap/unwrap by ID never materialises plaintext outside the service.**
   `WrapKeyByID` reads the KEK and the target inside the process and returns
   only ciphertext.
-- **`WrapKeyByID` wraps two kinds of target** (`pkg/xkms/servicer_key.go:1067`):
+- **`WrapKeyByID` wraps two kinds of target** (`pkg/xkms/servicer_key.go:1321`):
   a stored exportable symmetric key (`KeyTypeSecret` with a
   `SymmetricAlgorithm`, created `Exportable`), or caller-supplied
   `TargetKeyMaterial`. Any other stored key is refused before the backend is
-  asked to export (`pkg/xkms/servicer_key.go:1198`) with `*ErrWrapTarget`,
+  asked to export (`pkg/xkms/servicer_key.go:1555`, `:1580`) with `*ErrWrapTarget`,
   which matches `ErrWrapTargetNotSymmetric`
-  (`pkg/xkms/errors_keyops.go:55-61`): invalid-argument on gRPC and MCP, 400
+  (`pkg/xkms/errors_keyops.go:59-80`): invalid-argument on gRPC and MCP, 400
   on REST. Every symmetric create path (`GenerateKey`, `ImportKey`,
   `RotateKey`), with or without a tenant and a partition, stores keys it
   accepts; the symmetric backend lists a key ID from its last four segments
-  (`pkg/keyprovider/symmetric/backend.go:257`) (go-xkms#1634).
+  (`pkg/keyprovider/symmetric/backend.go:266`) (go-xkms#1634).
 - **An unwrap under the wrong key matches `ErrUnwrapCiphertextRejected` for
   every mechanism.** The authenticated ones (AES-KW, AES-KWP, AES-GCM) return
-  `*ErrUnwrapAuthenticationFailed` (`pkg/xkms/servicer_wrapkey.go:66`), which
+  `*ErrUnwrapAuthenticationFailed` (`pkg/xkms/servicer_wrapkey.go:67`), which
   matches it and keeps the mechanism's cause. The unauthenticated ones
   discard the cause (go-xkms#1634).
 - **`KeyAttributes.String()` never renders `Password` or `SealData`,
-  regardless of `Debug`.** (`pkg/types/types.go:1223-1256`). Before the
-  2026-09-28 crypto audit a `Debug`-gated "Secrets" block printed both
-  verbatim; `Debug` also defaulted to `true` for TPM2 EK/IAK/IDevID/SSRK
-  keys (`pkg/tpm2/config.go`, see `docs/tpm2/engineering.md`
-  "Configuration"), so any future `%v` or `slog.Any` over a `KeyAttributes`
-  value would have leaked them by default. `String()` has no way to know
-  whether its caller is a trusted diagnostic path or an untrusted sink (an
-  error message, a log line), so the block is gone unconditionally — a
-  caller that genuinely needs the secret value reads `attrs.Password` or
-  `attrs.SealData` directly.
+  regardless of `Debug`** (`pkg/types/types.go:1342-1368`). It has no way to
+  know whether its caller is a trusted diagnostic path or an untrusted sink
+  (an error message, a log line). A caller that needs the secret value reads
+  `attrs.Password` or `attrs.SealData` directly.
 - **Rotation preserves the key ID.** Callers keep referring to the same
   identifier. Versions are the service layer's, identically on every
   backend: version `n > 1` of `K` is its own backend key `K--v<n>`, and a
@@ -221,7 +215,7 @@ and `GetDecrypterByID`, each taking `(ctx, keyID)` (`pkg/xkms/keystore.go:139,
   `ErrVerificationFailed` wrapping `types.ErrRawPKCS1v15Enforced`. A PKCS#11
   or TPM signer is not governed by it: it builds its own `DigestInfo` and
   never reaches `crypto/rsa`. Under `fips140=on` the raw form works and is
-  left alone (#486; see [FIPS: hash selection](../fips/README.md#hash-selection)).
+  left alone (#486; see [FIPS: hash selection](../fips/engineering.md#hash-selection)).
 
 ## Import validates material against its declared type
 
@@ -287,9 +281,7 @@ field the REST, MCP and gRPC key listings report comes from
 which walks `ID`'s switch arm for arm — `X25519Attributes`, then
 `QuantumAttributes`, then `KeyAlgorithm`, then `SymmetricAlgorithm` — and
 returns the display spelling (`RSA`, `Ed25519`, `ML-DSA-87`) or the empty
-string when no family is set. Each transport used to carry its own
-`getAlgorithmString` that gave `SymmetricAlgorithm` precedence, a third
-resolution order (#336). `TestKeyAttributes_AlgorithmString_AgreesWithID`
+string when no family is set. `TestKeyAttributes_AlgorithmString_AgreesWithID`
 feeds two-family literals through both methods and asserts they name the same
 family, so a change to `ID`'s order that is not mirrored fails there.
 
@@ -307,14 +299,14 @@ unreachable there. **There is no fourth formatter.**
 
 `types.RSAKeySize2048` (`pkg/types/algorithms.go`) is the minimum RSA modulus
 this project generates or imports anywhere, and `types.ValidateRSAKeySize`
-(`pkg/types/algorithms.go:641`) is the one function that judges a size
+(`pkg/types/algorithms.go:683`) is the one function that judges a size
 against it, returning the typed `*types.RSAKeySizeError`
-(`pkg/types/algorithms.go:629`) rather than an `fmt.Errorf`. It performs no
+(`pkg/types/algorithms.go:656`) rather than an `fmt.Errorf`. It performs no
 substitution: a zero size is refused exactly like any other undersized
 value, so a call site that wants zero to mean "use the default" resolves
 that itself before calling it.
 
-Before go-xkms#1204, `KeyAttributes.Validate` (`pkg/types/types.go:1271`)
+Before go-xkms#1204, `KeyAttributes.Validate` (`pkg/types/types.go:1371`)
 already enforced the floor for anything that called it, but the RPC service
 layer never did: `buildKeyAttributes` and the shared import-template
 resolver both built a `*types.KeyAttributes` and handed it straight to a
@@ -325,19 +317,18 @@ unchecked on both backends. The fix is layered, not single-point, because
 the RPC service is not the only caller of any of these:
 
 - **Service boundary.** `pkg/xkms/servicer_key.go`'s `validateKeyAttributes`
-  (line 1290) wraps `KeyAttributes.Validate` in the service's own
+  (line 1962) wraps `KeyAttributes.Validate` in the service's own
   `ErrValidation{Sentinel: ErrInvalidKeyAttributes}` so every transport maps
   the refusal onto the same 400-class response every other validation
-  failure gets. `buildKeyAttributes` (GenerateKey, line 1430) and
+  failure gets. `buildKeyAttributes` (GenerateKey, line 2034) and
   `applyKeyTemplate` (the template resolver shared by `ImportKey`,
-  `GetImportParameters` and `UnwrapKeyByID`, line 1412) both call it as the
+  `GetImportParameters` and `UnwrapKeyByID`, line 1928) both call it as the
   last step before returning attributes.
 - **PKCS#11.** `Backend.GenerateRSAWithSize`
-  (`pkg/backend/pkcs11/pkcs11.go:1161`) resolves a zero size to
+  (`pkg/backend/pkcs11/pkcs11.go:1456`) resolves a zero size to
   `types.RSAKeySize2048` and then calls `types.ValidateRSAKeySize` before
   touching `b.pool`, so the refusal is reachable — and unit-testable —
-  without a live HSM session. A size between 1 and 511 bits used to be
-  silently promoted to 2048; it is now refused like any other undersized
+  without a live HSM session. A size between 1 and 511 bits is refused like any other undersized
   request, matching this project's "refuse, never silently substitute"
   convention elsewhere in the same file.
 - **TPM.** `TPM2.CreateRSA` (`pkg/tpm2/rsa.go:71`) validates the resolved
@@ -349,7 +340,7 @@ the RPC service is not the only caller of any of these:
   is this project's minimum-strength policy, not a device-capability
   question, so it runs first and independently.
 - **Composite Backend.** `compositeBackend.GenerateRSA`
-  (`pkg/xkms/composite_keys.go:34`) is the one `xkms.Backend` implementation
+  (`pkg/xkms/composite_keys.go:42`) is the one `xkms.Backend` implementation
   every caller in this module reaches before a concrete backend ever sees a
   request, and the CA and PIV key-generation helpers (`pkg/ca/ca.go`,
   `pkg/xkms/piv_keygen_backend.go`) reach it the same way. It refuses an
@@ -357,45 +348,25 @@ the RPC service is not the only caller of any of these:
   or `KeySize == 0` alone, since resolving that to the default is the
   concrete backend's job, not this layer's.
 
-**go-xkms#1214 closed the transport-level half of this gap.**
-`pkg/api/rest/handlers.go`'s `GenerateKeyHandler` and `pkg/api/grpc/service.go`'s
-`GenerateKey` no longer build their own `types.KeyAttributes`: both now call
-`XKMSService.GenerateKey` directly, so `buildKeyAttributes`'s
-`validateKeyAttributes` step is the only place either transport's generate
-path can reach a backend from. `ImportKeyHandler`, `GetImportParametersHandler`
-(REST) and `ImportKey`, `GetImportParameters` (gRPC) still build their own
-`types.KeyAttributes` — see "Import and GetImportParameters stay
-transport-level" below for why — but each now calls
-`types.KeyAttributes.Validate()` directly on the attributes it built, before
-calling the backend, closing the specific gap this section used to document:
-an RSA-1024 `ImportKeyRequest` or `GetImportParametersRequest` is refused
-with 400 / `InvalidArgument` on every transport, the same as `GenerateKey`.
-REST's `CopyKeyHandler` (`pkg/api/rest/handlers.go`) gained the same call for
-its destination attributes, since it builds them from caller-supplied
-`key_type`/`key_size`/`curve` fields exactly as `ImportKeyHandler` does.
+**The transports add no path around it.** The REST, gRPC and MCP handlers for
+generate, import and get-import-parameters call `XKMSService`, so
+`validateKeyAttributes` is the only place a transport reaches a backend from.
+An RSA-1024 request is refused with 400 / `InvalidArgument` on every
+transport.
 
-## Import/export capability resolution is split by direction (go-xkms#1216)
+## Import/export capability resolution is split by direction
 
-go-xkms#1214 left `ImportKeyHandler`/`GetImportParametersHandler` (REST) and
-`ImportKey`/`GetImportParameters` (gRPC) as independent, transport-local
-implementations, because the service's own capability resolution
-(`importExportFor`) required a backend to satisfy the *union* of
-`backend.ImportBackend` and `backend.ExportBackend`
-(`backend.ImportExportBackend`) even for an operation that only needed one
-half. Routing those four handlers through the service as it stood then would
-have silently refused an AWS-KMS-shaped import-only backend. go-xkms#1216
-closes that gap at its root: the service now resolves each direction
-independently, so every transport can be a thin adapter over it without
-narrowing which backends it reaches.
+The service resolves import and export independently, so every transport is a
+thin adapter over it and a backend that implements only one direction (an
+AWS-KMS-shaped import-only backend) is reachable for that direction.
 
 `pkg/xkms/backend_importexport.go` declares two capability interfaces and two
-resolvers instead of one union type and one resolver:
+resolvers:
 
 - `keyImporter` (line 35) is `backend.ImportBackend`'s four-method surface
   without its embedded `types.KeyProvider`; `keyExporter` (line 56) is
   `backend.ExportBackend`'s three-method mirror. Each exists apart from its
-  `backend.*Backend` counterpart for the same reason the old `ImportExporter`
-  union did: `TenantScopedBackend` cannot satisfy `backend.ImportBackend` or
+  `backend.*Backend` counterpart because `TenantScopedBackend` cannot satisfy `backend.ImportBackend` or
   `backend.ExportBackend` structurally (`Backend.RotateKey` and
   `types.KeyProvider.RotateKey` share a name with different signatures, and
   `GenerateRSA`/`GenerateECDSA`/`GenerateEd25519` have no
@@ -408,18 +379,15 @@ resolvers instead of one union type and one resolver:
   answers only when the base supports that direction, stamping the tenant on
   every attribute set exactly as its other key operations do; every other
   `Backend` resolves through `b.KeyProvider().(backend.ImportBackend)` /
-  `.(backend.ExportBackend)` directly, exactly as the old union resolver did
-  for the half it asked for.
+  `.(backend.ExportBackend)` directly.
 
-Every call site that used to resolve the union now resolves only the
-direction it uses, so a backend implementing only one half is reachable for
-that half regardless of the other:
+Every call site resolves only the direction it uses:
 
-- `pkg/xkms/servicer_key.go`: `ImportKey` (`importBackendFor`, line 288),
-  `ExportKey` (`exportBackendFor`, line 361), `GetImportParameters`
-  (`importBackendFor`, line 461), `ExportKeyMaterial` (`exportBackendFor`,
-  line 661), `WrapKey` (`importBackendFor`, line 740) and `UnwrapKey`
-  (`importBackendFor`, line 805) — `WrapKey`/`UnwrapKey` resolve import
+- `pkg/xkms/servicer_key.go`: `ImportKey` (`importBackendFor`, line 476),
+  `ExportKey` (`exportBackendFor`, line 557), `GetImportParameters`
+  (`importBackendFor`, line 725), `ExportKeyMaterial` (`exportBackendFor`,
+  line 1069), `WrapKey` (`importBackendFor`, line 1176) and `UnwrapKey`
+  (`importBackendFor`, line 1253) — `WrapKey`/`UnwrapKey` resolve import
   because both are half of the import ceremony (wrapping material for
   `ImportKey`, and reversing a wrap `WrapKey` produced), never the export
   one. `CopyKey` resolves the source as `exportBackendFor` (for
@@ -427,69 +395,51 @@ that half regardless of the other:
   `GetImportParameters`/`ImportKey`) — two different backends, two different
   directions. `WrapKeyByID`/`UnwrapKeyByID`'s target-backend resolution
   (`wrapTargetKeyMaterial`'s `exportBackendFor`, `UnwrapKeyByID`'s
-  `importBackendFor`) and the shared `importKeyMaterial` helper (now typed
-  `keyImporter`, not the deleted `ImportExporter`) follow the same rule.
+  `importBackendFor`) and the shared `importKeyMaterial` helper (typed
+  `keyImporter`) follow the same rule.
 - `pkg/xkms/service.go` (the package-level "embedded" API): `GetImportParameters`,
   `WrapKey`, `UnwrapKey` and `ImportKey` resolve `importBackendFor`; `ExportKey`
   resolves `exportBackendFor`; `CopyKey` resolves the source as
   `exportBackendFor` and the destination as `importBackendFor`, mirroring the
   servicer.
 - `pkg/xkms/backend_tenant.go`'s `TenantScopedBackend` now has two accessors,
-  `importer()` (line 248) and `exporter()` (line 262), instead of one
+  `importer()` (line 360) and `exporter()` (line 374), instead of one
   `importExporter()`: `GetImportParameters`/`WrapKey`/`UnwrapKey`/`ImportKey`
   call `importer()`, `ExportKey`/`ExportKeyTo`/`ExportKeyMaterial` call
   `exporter()`. A tenant-scoped view of an import-only base now offers the
   import half and refuses the export half with the typed
   `ErrImportExportNotSupported` — and the reverse for an export-only base —
   rather than refusing both because the base cannot satisfy the union.
-- `pkg/xkms/piv_keygen_backend.go`'s `ImportPIVKey` (line 224) resolves
+- `pkg/xkms/piv_keygen_backend.go`'s `ImportPIVKey` (line 261) resolves
   `importBackendFor` — PIV key installation never exports, so it only ever
   needed the import half, and the pre-fix union check blocked it on a
   backend that could never have had an export half to offer.
 
-The `ImportExporter` union type is deleted: nothing in the codebase needs
-both halves through one value, since every real ceremony (`CopyKey` included)
-resolves each backend it touches for exactly one direction.
+Every ceremony (`CopyKey` included) resolves each backend it touches for
+exactly one direction. REST, gRPC and MCP are thin adapters over the service:
 
-REST, gRPC and MCP were converted to thin adapters over the service for the
-ceremony's request-building and capability-resolution logic, the same
-conversion `GenerateKey` received in go-xkms#1214:
-
-- REST's `GetImportParametersHandler` (`pkg/api/rest/handlers.go:1269`),
-  `WrapKeyHandler` (`:1352`), `UnwrapKeyHandler` (`:1428`) and
-  `ImportKeyHandler` (`:1502`) now call `h.xkmsService.{GetImportParameters,
+- REST's `GetImportParametersHandler` (`pkg/api/rest/handlers.go:997`),
+  `WrapKeyHandler` (`:1079`), `UnwrapKeyHandler` (`:1154`) and
+  `ImportKeyHandler` (`:1227`) call `h.xkmsService.{GetImportParameters,
   WrapKey, UnwrapKey, ImportKey}` directly, after the same per-transport
   400-class validation (required fields, backend-name format, key-ID format)
-  every other converted handler keeps ahead of the service call. The old
-  `resolveImportBackend` helper and the local `types.KeyAttributes`-building
-  switch are gone.
-- gRPC's `GetImportParameters` (`pkg/api/grpc/service.go:1105`), `WrapKey`
-  (`:1180`), `UnwrapKey` (`:1246`) and `ImportKey` (`:1304`) do the same,
+  every other converted handler keeps ahead of the service call.
+- gRPC's `GetImportParameters` (`pkg/api/grpc/service.go:992`), `WrapKey`
+  (`:1066`), `UnwrapKey` (`:1131`) and `ImportKey` (`:1188`) do the same,
   after an explicit backend-existence probe
-  (`s.lookupBackend`/`status.Errorf(codes.NotFound, ...)`) that preserves the
-  RPC's existing "NotFound before any ceremony-specific validation" contract
-  for a name that does not resolve. The old `importBackend` helper and the
-  hand-rolled key-type switches (which had drifted from the service's own:
-  gRPC's `ImportKey` used to refuse `key_size: 0` for a symmetric import,
-  while the service's `unwrapSymmetricAlgorithms` table has always defaulted
-  it to AES-256-GCM, matching REST, MCP and embedded) are gone.
-- MCP's `handleGetImportParameters` and `handleImportKeyMaterial` already
-  called the service before this change; `handleWrapKey` and `handleUnwrapKey`
-  now do too, in place of the deleted `importBackend` helper.
+  (`s.lookupBackend`/`status.Errorf(codes.NotFound, ...)`) that keeps the
+  RPC's "NotFound before any ceremony-specific validation" contract
+  for a name that does not resolve. A symmetric
+  import with `key_size: 0` defaults to AES-256-GCM on every transport (the
+  service's `unwrapSymmetricAlgorithms` table).
+- MCP's `handleGetImportParameters`, `handleImportKeyMaterial`,
+  `handleWrapKey` and `handleUnwrapKey` call the service.
 
-Converting `WrapKey`/`UnwrapKey` was conditional on the service's request
-types actually carrying every field those two ceremonies need — the
-"service drops fields" comment that justified leaving them transport-local
-was checked against the current code rather than assumed: `transport.WrapKeyRequest`/
-`WrapKeyResponse` and `UnwrapKeyRequest`/`UnwrapKeyResponse`
-(`pkg/api/transport/types.go`) already carry `KeySpec`, `Metadata`,
-`ImportToken` and `WrappingPublicKey` on both sides, so the comment was
-stale by the time this issue was filed and no transport request field had to
-be added to convert them. Wire shapes are unchanged: every REST/gRPC/MCP
-request and response field name, type and encoding is exactly what it was
-before this conversion, including MCP's PEM-vs-DER encoding of the wrapping
-key and REST's `wrapped_key`/`wrapping_public_key_pem` naming (see
-[api.md](api.md)).
+`transport.WrapKeyRequest`/`WrapKeyResponse` and `UnwrapKeyRequest`/
+`UnwrapKeyResponse` (`pkg/api/transport/types.go`) carry `KeySpec`,
+`Metadata`, `ImportToken` and `WrappingPublicKey` on both sides. MCP encodes
+the wrapping key as PEM; REST names the fields `wrapped_key` and
+`wrapping_public_key_pem` (see [api.md](api.md)).
 
 A backend-layer capability or policy sentinel (`backend.ErrKeyNotExportable`,
 `backend.ErrImportNotSupported`, `backend.ErrExportNotSupported`,
@@ -511,8 +461,8 @@ wire status code — is unchanged by which path a given error took.
 
 REST's and gRPC's `GetKey`, `ListKeys`, `DeleteKey`, `RotateKey`,
 `ExportKey` and `CopyKey` are thin adapters over the `XKMSService` method of
-the same name (REST `pkg/api/rest/handlers.go:327`–`:1660`, gRPC
-`pkg/api/grpc/service.go:430`–`:1675`). Before, they resolved the key over
+the same name (REST `pkg/api/rest/handlers.go`, gRPC
+`pkg/api/grpc/service.go`). Before, they resolved the key over
 the unscoped backend themselves. On REST any tenant could read, list,
 delete, rotate, export and copy any other tenant's key; on gRPC it could
 read and list them, and a copy landed with no tenant.
@@ -524,40 +474,38 @@ Where the tenant comes from:
   (`callerTenantID`), never from the wire.
 - `GetKey`, `DeleteKey` and `ListKeys` take no request struct; the service
   reads the tenant from the identity on `ctx` with
-  `scopedTenantIDFromContext` (`pkg/xkms/servicer_password.go:93`) at
-  `pkg/xkms/servicer_key.go:162`, `:271` and `:302`. The `KeyServicer`
+  `scopedTenantIDFromContext` (`pkg/xkms/servicer_password.go:92`) in
+  `ListKeys`, `GetKey` and `DeleteKey` (`pkg/xkms/servicer_key.go:204`,
+  `:393`, `:432`). The `KeyServicer`
   signatures are unchanged, so MCP's `getKey` and the embedded transport are
   scoped by the same change.
 
-Both routes end at `tenantScopes` (`pkg/xkms/servicer_helpers.go:65`): a real
+Both routes end at `tenantScopes` (`pkg/xkms/servicer_helpers.go:68`): a real
 tenant gets a `TenantScopedBackend`, whose `ListKeys`
-(`pkg/xkms/backend_tenant.go:94`) returns only that tenant's keys, and the
+(`pkg/xkms/backend_tenant.go:108`) returns only that tenant's keys, and the
 system tenant or no identity gets the unscoped backend. The lookup by common
-name is `findKeyAttrs` (`pkg/xkms/servicer_helpers.go:140`) over that view,
+name is `findKeyAttrs` (`pkg/xkms/servicer_helpers.go:146`) over that view,
 so another tenant's key is the same bare `ErrKeyNotFound` a missing key is.
 The refusal equals a genuine miss because nothing takes a different path for
 it, not because an error is rewritten. The transports map it with
-`mapKeyOpError` (`pkg/api/rest/errors_keyops.go:66`,
-`pkg/api/grpc/errors_keyops.go:96`) to 404 / `NotFound`.
+`mapKeyOpError` (`pkg/api/rest/errors_keyops.go:110`,
+`pkg/api/grpc/errors_keyops.go:120`) to 404 / `NotFound`.
 
 `ListKeys` paginates before it reads any public key: it collects the scoped
 backend with each key, applies the page, then fills `PublicKeyPEM` for that
-page only (`publicKeyPEMOf`, `pkg/xkms/servicer_key.go:244`). The transports
+page only (`publicKeyPEMOf`, `pkg/xkms/servicer_key.go:364`). The transports
 hand their decoded pagination to the service with
-`transport.WithPageRequest` (`pkg/api/transport/pagination.go:93`).
-`keyInfoFromAttrs` (`pkg/xkms/servicer_key.go:1673`) renders algorithm, RSA
+`transport.WithPageRequest` (`pkg/api/transport/pagination.go:106`).
+`keyInfoFromAttrs` (`pkg/xkms/servicer_key.go:2307`) renders algorithm, RSA
 size, curve and partition, so gRPC's `KeyInfo` keeps every field it had.
 
-`ExportKey` and `CopyKey` still resolve import/export through the union
-`importExportFor`; see the section above. A backend missing it is refused
-by `unsupportedHalf` (`pkg/xkms/servicer_key.go:1661`), which matches both
+`ExportKey` and `CopyKey` resolve each direction on its own
+(`exportBackendFor`, `importBackendFor`); see the section above. A backend
+missing the half an operation needs is refused by `unsupportedHalf`
+(`pkg/xkms/servicer_key.go:2295`), which matches both
 `ErrOperationNotSupported` and the precise `backend.ErrExportNotSupported` /
 `backend.ErrImportNotSupported`, so the refusal says which half was
-missing. An import-only backend is therefore not a `CopyKey` destination on
-any transport until the capability split lands. REST's and gRPC's own
-copies asserted only `backend.ImportBackend` for the destination, but they
-wrapped under the source's token (plain `ExportKey`), so a copy between two
-backend instances never succeeded on them anyway.
+missing: a `CopyKey` source needs export, its destination needs import.
 
 `mapKeyOpError` gained two classifications for causes the service wraps
 rather than replaces. `xkms.ErrBackendNameValidation` is 400 /
@@ -577,30 +525,30 @@ side.
 ## Key agreement (ECDH)
 
 A backend that supports ECDH implements `types.KeyAgreement`
-(`pkg/types/types.go:2814`):
+(`pkg/types/types.go:2987`):
 
 ```go
 DeriveSharedSecret(ctx context.Context, attrs *KeyAttributes, publicKey crypto.PublicKey) ([]byte, error)
 ```
 
 `attrs` names the local private key; `publicKey` is the peer's. Callers check
-`Capabilities().KeyAgreement` (`pkg/types/types.go:1678`) before using it. The
+`Capabilities().KeyAgreement` (`pkg/types/types.go:1702`) before using it. The
 software backend delegates to the PKCS#8 key provider
-(`pkg/backend/software/software.go:1221-1222`), which supports X25519 and the
+(`pkg/backend/software/software.go:1236-1237`), which supports X25519 and the
 NIST curves — see
 [crypto-backends engineering](../crypto-backends/engineering.md#pkcs8).
 
 The raw shared secret is not a key. Derive keys from it with a KDF:
 
 - `pkg/crypto/x25519` — `KeyAgreement.DeriveKey(sharedSecret, salt, info, keyLength)`
-  (`pkg/crypto/x25519/x25519.go:63`) is HKDF-SHA256 through the stdlib
+  (`pkg/crypto/x25519/x25519.go:125`) is HKDF-SHA256 through the stdlib
   `crypto/hkdf`, so a FIPS 140-only refusal is returned as an error rather
   than a panic; it rejects an empty secret, a non-positive length and lengths
   above 8160 bytes (`x25519.go:125-147`).
 - `pkg/crypto/ecdh` — `DeriveSharedSecret(*ecdsa.PrivateKey, *ecdsa.PublicKey)`
   (`pkg/crypto/ecdh/ecdh.go:56`) for NIST-curve keys held in process.
 - The KDF a backend applies is selected by `types.KDFParams`; see
-  [Key Derivation Functions](../crypto/kdf.md).
+  [Key Derivation Functions](../crypto/engineering.md#key-derivation-functions).
 
 A runnable X25519 example — generation, agreement, HKDF derivation — is in
 `examples/advanced/x25519-ecdh/main.go`.
@@ -609,49 +557,49 @@ A runnable X25519 example — generation, agreement, HKDF derivation — is in
 
 go-xkms holds one ES256 key per trusted-firmware board, which signs that
 board's OTA images. The service is `pkg/xkms/ota_image_keys.go`. Every
-transport reaches it through the three `transport.Client` methods
-`CreateOTAImageKey`, `RotateOTAImageKey` and `SignOTAImage`
-(`pkg/api/transport/client.go:71`, `:75`, `:79`). The calls on each
+transport reaches it through the four `transport.Client` methods
+`CreateOTAImageKey`, `RotateOTAImageKey`, `ExportOTAImagePublicKey` and
+`SignOTAImage` (`pkg/api/transport/client.go:71`, `:75`, `:79`, `:83`). The calls on each
 transport are in [api.md](api.md#per-board-ota-image-keys), and the xkmsctl
-verbs are in [cli.md](cli.md#key-ota-image-create--rotate--sign).
+verbs are in [cli.md](cli.md#key-ota-image-create--rotate--export--sign).
 
 **Board id and key ID.** `OTAImageKeyID(boardID)` returns the board's key
-ID, `ota-image-<board-id>` (`ota_image_keys.go:32`, `:44-49`). A board id
-is 1-63 characters (`:35`) matching `^[a-z0-9]+(-[a-z0-9]+)*$` (`:40`):
+ID, `ota-image-<board-id>` (`ota_image_keys.go:36`, `:48-53`). A board id
+is 1-63 characters (`:39`) matching `^[a-z0-9]+(-[a-z0-9]+)*$` (`:44`):
 lowercase alphanumeric words joined by single hyphens. A doubled hyphen is
 refused, so a board key ID can never take the shape of a key version's
-backend name, `K--v2` (`:37-39`). Any other id returns `ErrInvalidBoardID`
-(`:46`).
+backend name, `K--v2` (`:41-43`). Any other id returns `ErrInvalidBoardID`
+(`:50`).
 
 **ES256 only.** `OTAImageAlgorithmES256` is `"ES256"`: ECDSA on P-256 with
-SHA-256, per RFC 7518 §3.4 (`ota_image_keys.go:26-29`). The request's
+SHA-256, per RFC 7518 §3.4 (`ota_image_keys.go:30-33`). The request's
 `Algorithm` may be empty, which selects ES256, or `"ES256"`. Anything else
-returns `ErrOTAImageAlgorithm` (`:56-57`).
+returns `ErrOTAImageAlgorithm` (`:60-61`).
 
 - `CreateOTAImageKey` generates a `signing` key, `ecdsa` on `P-256`, under
-  the board's key ID (`:64-77`).
+  the board's key ID (`:68-80`).
 - Before a rotate or a sign, `requireES256Key` checks that the current
-  version is an ECDSA P-256 key (`:122-141`). A key created under the
+  version is an ECDSA P-256 key (`:135-161`). A key created under the
   board's key ID by another path is therefore never rotated or used as an
-  OTA image key (`:119-121`, `ota_image_keys_test.go:166`).
+  OTA image key (`:131-134`, `ota_image_keys_test.go:177`).
 
 **Public key export.** `ExportOTAImagePublicKey` returns the public half
-of the current version of a board's key (`ota_image_keys.go:183-210`), the
+of the current version of a board's key (`ota_image_keys.go:180-207`), the
 form trusted-firmware #104 (requirement 10) embeds in a board image. The
 board's record is its key ID, `OTAImageKeyID(boardID)`; the response,
-`OTAImagePublicKeyResponse` (`pkg/api/transport/types.go:657-663`), carries
+`OTAImagePublicKeyResponse` (`pkg/api/transport/types.go:665-671`), carries
 `KeyID`, `BoardID` and the current `Version` with two encodings:
 
 - `Raw`: the 64-byte X || Y of the P-256 point, each coordinate left-padded
   to 32 bytes, without the SEC 1 `0x04` prefix.
 - `COSEKey`: a COSE_Key (RFC 9052 §7, RFC 9053 §7.1.1) in core
-  deterministic CBOR (`encodeES256COSEKey`, `:214-225`, with
+  deterministic CBOR (`encodeES256COSEKey`, `:211-224`, with
   `github.com/fxamacker/cbor/v2`): kty 2 (EC2), kid the key ID's bytes,
   alg -7 (ES256), crv 1 (P-256), x and y. It never carries d (-4).
 
-The check is `requireES256KeyVersion` (`:145-166`), which also returns the
+The check is `requireES256KeyVersion` (`:142-161`), which also returns the
 version number; a board with no key returns `ErrKeyNotFound`, and after a
-rotate the export follows the new version (`ota_image_keys_test.go:515`).
+rotate the export follows the new version (`ota_image_keys_test.go:517`).
 Every transport carries the export: REST
 (`GET /api/v1/ota-image-keys/{board}/public-key`), MCP
 (`xkms.exportOTAImagePublicKey`), the gRPC and Unix RPC
@@ -660,33 +608,33 @@ export` and `xkey key ota-image export`, all under `keys:get` ([api.md](api.md#p
 
 **One key per board.** A second create for the same board returns
 `ErrKeyAlreadyExists`. That holds after a rotate too
-(`ota_image_keys.go:63`, `ota_image_keys_test.go:88-101`).
+(`ota_image_keys.go:67`, `ota_image_keys_test.go:89-102`).
 
 **Rotate.** `RotateOTAImageKey` creates the key's next version through
-`RotateKey` and makes it current (`ota_image_keys.go:79-94`). The response
+`RotateKey` and makes it current (`ota_image_keys.go:82-96`). The response
 carries the new `KeyVersion` and `CertificateReissueRequired`
-(`pkg/api/transport/types.go:674-679`). Earlier versions stay, and an image
+(`pkg/api/transport/types.go:684-698`). Earlier versions stay, and an image
 signed with one still verifies:
 `TestRotateOTAImageKey_OldVersionStillVerifies`
-(`ota_image_keys_test.go:125-157`) signs under version 1, rotates, signs
+(`ota_image_keys_test.go:126-158`) signs under version 1, rotates, signs
 under version 2, and both signatures verify against their own version.
 
 **Sign.** `SignOTAImage` signs with the current version. The hash is
 SHA-256, and with `DataIsDigest` the data is already the image's SHA-256
-digest (`ota_image_keys.go:114-121`). The response's `KeyVersion` names the
-version that signed (`:98-99`). The signature is the OTA_AUTH encoding of
-ruling 136: RFC 9053 §2.1 fixed-width `r || s`
+digest (`ota_image_keys.go:114-120`). The response's `KeyVersion` names the
+version that signed (`:98-99`). The signature is the OTA_AUTH encoding:
+RFC 9053 §2.1 fixed-width `r || s`
 ([rfc-9053.txt](../references/rfc-9053.txt)), each integer big-endian and
 left-padded with zeros to the curve's byte width, so 64 bytes for ES256. The
 trusted-firmware 328P and 32U4 boards carry no DER parser. `SignOTAImage`
-converts the backend's ASN.1 DER signature (`:125-128`,
-`fixedWidthECDSASignature` at `:162`). Every other signature the service
+converts the backend's ASN.1 DER signature (`:124-127`,
+`fixedWidthECDSASignature` at `:231`). Every other signature the service
 returns, the generic `Sign` on the same key included, stays DER.
 
 **Tenancy.** The requests carry no tenant field. Each transport puts the
 caller's tenant in the request context, and the service resolves the board
 key in that tenant's scoped backend: `resolveKeyIn`
-(`pkg/xkms/key_versions.go:268-274`) reads the tenant with
+(`pkg/xkms/key_versions.go:467-473`) reads the tenant with
 `scopedTenantIDFromContext` (`pkg/xkms/servicer_password.go:92`). Each
 tenant therefore has its own key per board, and another tenant's board key
 answers as not found (404 over REST).
@@ -700,30 +648,31 @@ wrapped in `ErrValidation`, so `errors.Is` reaches the sentinel:
 
 | Error | Returned when | REST | gRPC / Unix | MCP |
 |---|---|---|---|---|
-| `ErrInvalidBoardID` (`errors.go:185`) | malformed board id (`ota_image_keys.go:46`) | 400 | `InvalidArgument` | `-32602` |
-| `ErrOTAImageAlgorithm` (`errors.go:189`) | algorithm other than ES256 (`:57`), or the board key is not P-256 (`:154`) | 400 | `InvalidArgument` | `-32602` |
-| `ErrOTASignatureEncoding` (`errors.go:948`), matches `ErrInvalidSignature` | the backend's signature is not DER, or `r` or `s` is outside `[1, n-1]` (`ota_image_keys.go:162-182`) | 500 | `Internal` (`pkg/api/grpc/errors_keyops.go:185`) | error object |
+| `ErrInvalidBoardID` (`errors.go:218`) | malformed board id (`ota_image_keys.go:50`) | 400 | `InvalidArgument` | `-32602` |
+| `ErrOTAImageAlgorithm` (`errors.go:222`) | algorithm other than ES256 (`:61`), or the board key is not P-256 (`:160`) | 400 | `InvalidArgument` | `-32602` |
+| `ErrSignatureEncoding` (`errors.go:316`) | the backend's signature is not DER, or `r` or `s` is outside `[1, n-1]`, or the signer reports no ECDSA public key with a curve order: `Sign` refuses it (`checkECDSASignatureEncoding`, `checkSignerFamily`, `servicer_crypto.go`) before the conversion to `r \|\| s`, whose own refusal is `ErrOTASignatureEncoding` (`errors.go:984`, `ota_image_keys.go:231-250`) | 500 | `Internal` (`pkg/api/grpc/errors_keyops.go:196`) | error object |
 | unknown board key | rotate or sign for a board with no key | 404 (`pkg/api/rest/handlers_ota_image_test.go:163-170`) | `NotFound` (`pkg/api/grpc/service_ota_image_test.go:152-159`) | not `-32602` (`pkg/api/mcp/handlers_ota_image_test.go:176-184`) |
 | `ErrKeyAlreadyExists` | create for a board that has a key | 409 | `AlreadyExists` | error object |
 
 - The `ErrValidation` rows map in each transport's `mapKeyOpError`
-  (`pkg/api/rest/errors_keyops.go:137-140`,
-  `pkg/api/grpc/errors_keyops.go:147-149`,
-  `pkg/api/mcp/errors_keyops.go:187-197`).
+  (`pkg/api/rest/errors_keyops.go:143-147`,
+  `pkg/api/grpc/errors_keyops.go:161-164`,
+  `pkg/api/mcp/errors_keyops.go:191-202`).
 - The `ErrKeyAlreadyExists` row follows the
   [status and error mapping](api.md#status-and-error-mapping).
 - Over gRPC, a missing backend is `InvalidArgument`
   (`pkg/api/grpc/service_ota_image.go:36-37`). A key service that is not
   initialized is `Unavailable` (`:44-45`).
 - xkmsctl does not repeat the validation. It wraps the server's error in
-  `ErrCreateOTAImageKeyFailed`, `ErrRotateOTAImageKeyFailed` or
-  `ErrSignOTAImageFailed` (`cmd/xkmsctl/errors.go:838`, `:842`, `:846`)
+  `ErrCreateOTAImageKeyFailed`, `ErrRotateOTAImageKeyFailed`,
+  `ErrExportOTAImagePublicKeyFailed` or `ErrSignOTAImageFailed`
+  (`cmd/xkmsctl/errors.go:865`, `:869`, `:877`, `:881`)
   and exits 1.
 
 **Permissions.** OTA activate and confirm are go-qrdb's permissions
 `ota:activate` and `ota:confirm`, not go-xkms's. go-qrdb v0.51.0-alpha
 first registered both; the pin today is
-`github.com/jeremyhahn/go-qrdb/sdk/go v0.58.7-alpha` (`go.mod:41`), which
+`github.com/jeremyhahn/go-qrdb/sdk/go v0.59.41-alpha` (`go.mod:41`), which
 grants them to the built-in Admin role only, in go-qrdb's
 `pkg/permission/builtin_role_grants.go` (`registerAdminGrants`). Neither is
 a role of its own, and `pkg/auth/permissions.go` declares no OTA resource,
@@ -739,8 +688,8 @@ declaring an OTA name.
 
 | Layer | Tests |
 |---|---|
-| Service | `pkg/xkms/ota_image_keys_test.go:44-475`: create, rotate, sign |
-| Service export | `TestOTAImageKeys_ExportPublicKey` (`pkg/xkms/ota_image_keys_test.go:515-565`) |
+| Service | `pkg/xkms/ota_image_keys_test.go:45-515`: create, rotate, sign |
+| Service export | `TestOTAImageKeys_ExportPublicKey` (`pkg/xkms/ota_image_keys_test.go:517-567`) |
 | go-qrdb grants | `pkg/xkms/ota_image_keys_qrdb_grant_test.go`: Admin holds `ota:activate` and `ota:confirm`, Operator, User and Auditor do not; `pkg/auth` has no OTA name |
 | REST | `pkg/api/rest/handlers_ota_image_test.go:77-170`: 201/400/404 |
 | REST export | `TestOTAImageKeyHandlers_ExportPublicKey` (`pkg/api/rest/handlers_ota_image_test.go:172-211`), `TestOTAImageKeyRoutes_ExportPublicKeyNeedsKeysGet` (`:213-223`) |
@@ -752,8 +701,8 @@ declaring an OTA name.
 
 ## Error semantics
 
-Typed errors only — `fmt.Errorf` is not used. The keystore vocabulary is
-`pkg/xkms/errors.go`; representative values:
+Every failure is matched with `errors.Is` or `errors.As`; a wrapped cause keeps
+its sentinel. The keystore vocabulary is `pkg/xkms/errors.go`; representative values:
 
 | Error | Returned when |
 |---|---|
@@ -800,11 +749,7 @@ takes params calls it (`ssh.*`'s own `json.Unmarshal` + `mapSSHError`,
 `errors_ssh.go`, is the one deliberate exception: it already produces the
 same `*KeyOpError{ErrCodeInvalidParams}` outcome through a path that also
 carries SSH's own NotFound/Duplicate/Mismatch codes, so it is not routed
-through `decodeParams` too). `pkg/api/mcp/handlers_user.go`'s
-`unmarshalUserParams` used to be a second such helper that returned a bare
-`*errs.Wrapped` instead — every `user.*` malformed-params failure reached
-the caller as an internal fault regardless of the request. It is deleted;
-`user.*` handlers call `decodeParams` like every other handler.
+through `decodeParams` too).
 `TestEveryHandler_MalformedParamsAreInvalidParams`
 (`malformed_params_sweep_test.go`) drives every entry of `rpcMethods`
 with unparsable JSON and asserts `-32602`, so a future handler that starts
@@ -907,10 +852,15 @@ breaking change and requires a coordinated release
 - **Multiprotocol parity** — `test/integration/api/commands/commands.go`
   defines `CommandDefinition` entries that the table-driven runner
   (`runner.go`) executes across every protocol. Key-management definitions
-  present today: `key-generate-rsa`, `key-generate-ecdsa`,
-  `key-generate-ed25519`, `key-generate-symmetric-exportable`,
-  `key-generate-symmetric-sensitive`, `key-list`, `key-info`, `key-delete`,
-  `key-sign`, `key-verify`, `backends-list`, `version`.
+  present today: `key-generate-rsa`, `key-generate-ecdsa`, `key-generate-ed25519`,
+  `key-generate-symmetric-exportable`, `key-generate-symmetric-sensitive`,
+  `key-generate-tpm2`, `key-list`, `key-get`, `key-delete`, `key-sign`,
+  `key-verify`, `key-get-import-params`, `key-wrap`, `key-unwrap`,
+  `key-import`, `key-export`, `key-import-exported`, `key-attest`,
+  `key-policy`, `key-rotate`, `key-rotate-all`, `key-versions`,
+  `key-version-enable`, `key-version-disable`, `key-version-enable-all`,
+  `key-version-disable-all`, `key-version-retire`, `backends-list`,
+  `version`.
   **Gap:** `cli.md` documents more verbs than have definitions — see the note
   at the end of `cli.md`.
 - **Fault injection seams** — the per-backend constructors in

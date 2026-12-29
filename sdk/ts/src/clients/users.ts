@@ -11,7 +11,7 @@
 //  2. Commercial License
 //     Contact licensing@automatethethings.com for commercial licensing options.
 
-import type { HttpCore } from '../http.js';
+import { encodePathSegment, type HttpCore } from '../http.js';
 import type {
   BindUserCertRequest,
   CreateUserRequest,
@@ -24,7 +24,7 @@ import type {
 const BASE = '/api/v1/users';
 
 function userPath(username: string, suffix = ''): string {
-  return `${BASE}/${encodeURIComponent(username)}${suffix}`;
+  return `${BASE}/${encodePathSegment(username)}${suffix}`;
 }
 
 /** User management (backed by the embedded qrdb node). */

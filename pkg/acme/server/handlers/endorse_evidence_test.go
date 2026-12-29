@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
@@ -30,6 +31,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	xkmsstorage "github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -50,13 +52,14 @@ func testHardwareEntry() format.Entry {
 		Name:         testHardwareFormat,
 		Class:        "test",
 		RootPurposes: []string{string(truststore.PurposeHardwareRoot)},
+		Claims:       map[string]claims.Class{"ak_certificate_pem": claims.ClassEndorsed},
 		Verifier: format.VerifierFunc(func(_ context.Context, ev format.Evidence) (*format.Result, error) {
-			anchors, ok := ev.Anchors.([]*x509.Certificate)
-			if !ok || len(anchors) == 0 {
+			body, ok := ev.Body.(format.HardwareRoot)
+			if !ok || len(body.Anchors) == 0 {
 				return nil, errors.New("test-hardware: no anchors")
 			}
 			var in testHardwareEvidence
-			if err := json.Unmarshal(ev.Payload, &in); err != nil {
+			if err := json.Unmarshal(body.Payload, &in); err != nil {
 				return nil, fmt.Errorf("test-hardware: %w", err)
 			}
 			cert, err := x509.ParseCertificate(in.Cert)
@@ -64,7 +67,7 @@ func testHardwareEntry() format.Entry {
 				return nil, fmt.Errorf("test-hardware: %w", err)
 			}
 			roots := x509.NewCertPool()
-			for _, a := range anchors {
+			for _, a := range body.Anchors {
 				roots.AddCert(a)
 			}
 			if _, err := cert.Verify(x509.VerifyOptions{Roots: roots, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}}); err != nil {
@@ -78,7 +81,7 @@ func testHardwareEntry() format.Entry {
 			if !ecdsa.VerifyASN1(pub, digest[:], in.Signature) {
 				return nil, errors.New("test-hardware: nonce signature does not verify")
 			}
-			return &format.Result{Format: testHardwareFormat, Device: cert.Subject.CommonName}, nil
+			return &format.Result{Detail: format.HardwareRoot{Device: cert.Subject.CommonName}}, nil
 		}),
 	}
 }
@@ -199,8 +202,8 @@ func newEndorseEvidenceSetup(t *testing.T, required bool) *endorseEvidenceSetup 
 	roots, err := truststore.NewBackendStore(xkmsstorage.NewMemory(), "trust/")
 	require.NoError(t, err)
 	require.NoError(t, roots.AddCertificateWithOptions(ca.cert, &truststore.AddCertificateOptions{Purpose: truststore.PurposeHardwareRoot}))
-	registry, err := format.NewRegistry(testHardwareEntry())
-	require.NoError(t, err)
+	registry := format.NewRegistry()
+	require.NoError(t, registry.Register(testHardwareEntry()))
 	setup.service.endorseEvidence = &EndorseEvidence{Formats: registry, Roots: roots}
 
 	nonce, err := endorse01.NewNonce()
@@ -218,26 +221,24 @@ func newEndorseEvidenceSetup(t *testing.T, required bool) *endorseEvidenceSetup 
 	}
 }
 
-// post answers the challenge with payload (nil: the empty object).
-func (e *endorseEvidenceSetup) post(t *testing.T, payload interface{}) (*httptest.ResponseRecorder, entities.ACMEChallenge) {
+// post begins the EK activation and completes it with evidence beside the
+// secret (nil: a completion that carries no evidence).
+func (e *endorseEvidenceSetup) post(t *testing.T, evidence interface{}) (*httptest.ResponseRecorder, entities.ACMEChallenge) {
 	t.Helper()
-	if payload == nil {
-		payload = map[string]interface{}{}
+	resp, _ := e.endorseChallengeSetup.post(t, beginPayload())
+	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+	answer := completePayload(testActivationSecret)
+	if evidence != nil {
+		raw, err := json.Marshal(evidence)
+		require.NoError(t, err)
+		require.NoError(t, json.Unmarshal(raw, &answer))
 	}
-	url := fmt.Sprintf("%s/acme/challenge/%d", e.service.baseRESTURI, e.authz.Challenges[0].ID)
-	req := createJWSRequest(t, e.service, e.key, url, payload, true, e.account.ID)
-	resp := httptest.NewRecorder()
-	e.service.ChallengeHandler(resp, req)
-
-	authzDAO, err := e.service.storageFactory.AuthorizationDAO(e.account.ID)
-	require.NoError(t, err)
-	stored, err := authzDAO.Get(context.Background(), e.authz.ID)
-	require.NoError(t, err)
-	return resp, stored.Challenges[0]
+	return e.endorseChallengeSetup.post(t, answer)
 }
 
 // reopen puts the stored challenge back to pending, as a retry would find it,
-// keeping whatever nonce the store holds.
+// keeping whatever nonce the store holds. The CA is a new one, so a refusal
+// after it is the nonce's and never the consumed activation's.
 func (e *endorseEvidenceSetup) reopen(t *testing.T) {
 	t.Helper()
 	ctx := context.Background()
@@ -248,6 +249,9 @@ func (e *endorseEvidenceSetup) reopen(t *testing.T) {
 	stored.Status = common.StatusPending
 	stored.Challenges[0].Status = common.StatusPending
 	stored.Challenges[0].Error = nil
+	stored.Challenges[0].EKActivationID = ""
+	stored.Challenges[0].EKActivationExpires = ""
+	e.service.ca = newActivatingCA()
 	require.NoError(t, authzDAO.Save(ctx, stored))
 }
 
@@ -378,6 +382,21 @@ func TestEndorse_WaivedEABStillMatchesEvidenceToTheRecord(t *testing.T) {
 
 		assert.Equal(t, common.StatusInvalid, challenge.Status)
 	})
+}
+
+// Evidence belongs to the completing answer: a begin step that carries it is
+// refused, and starts no activation and spends no nonce.
+func TestEndorse_BeginWithEvidenceIsRefused(t *testing.T) {
+	setup := newEndorseEvidenceSetup(t, true)
+	payload := beginPayload()
+	payload["evidence"] = "AAAA"
+
+	resp, challenge := setup.endorseChallengeSetup.post(t, payload)
+
+	assert.Equal(t, http.StatusBadRequest, resp.Code)
+	assert.Equal(t, common.StatusPending, challenge.Status)
+	assert.Equal(t, setup.nonce, challenge.Nonce)
+	assert.Zero(t, setup.service.ca.(*activatingCA).began)
 }
 
 func TestEndorse_NonceIsUsedOnce(t *testing.T) {

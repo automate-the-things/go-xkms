@@ -1,0 +1,1 @@
+- **The served ACME admin GUI opens an order, and a long expiry window keeps its upper bound (#3207)** — The order detail request of the GUI the server embeds now names the order's account; the server refused the request without it. A certificate list with a window of 106752 days or more no longer reports a certificate that expires after the window.

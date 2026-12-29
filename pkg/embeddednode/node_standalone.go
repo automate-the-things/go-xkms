@@ -24,6 +24,10 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/embeddednode/serviceprincipal"
 )
 
+// newStandaloneNode is the go-qrdb constructor NewNode calls. Only tests
+// replace it, to record the final option list.
+var newStandaloneNode = qrdbnode.NewStandaloneNode
+
 // NewNode hosts a standalone (single-node) go-qrdb engine in process. This is
 // the default build; the clustered path lives in node_cluster.go under
 // `-tags raft`.
@@ -40,7 +44,7 @@ func NewNode(ctx context.Context, opts *NodeOptions) (*NodeResult, error) {
 
 	opts.Logger.Info("Hosting qrdb engine in-process via NewStandaloneNode")
 	nodeOpts := append(slices.Clone(opts.NodeOptions), serviceprincipal.Option())
-	node, err := qrdbnode.NewStandaloneNode(ctx, opts.QRDB, opts.ServerOptions, nodeOpts...)
+	node, err := newStandaloneNode(ctx, opts.QRDB, opts.ServerOptions, nodeOpts...)
 	if err != nil {
 		return nil, err
 	}

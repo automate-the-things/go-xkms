@@ -65,7 +65,7 @@ type krAppraisal struct {
 var krLaunch = bytes.Repeat([]byte{0xaa}, 48)
 
 // krLogFormat is the measurement log format the node's evidence carries,
-// registered as one that records policy exceptions.
+// registered as one that starts at boot and records policy exceptions.
 const krLogFormat keyrelease.LogFormat = "test/tcg-event-log"
 
 var errKRSignature = errors.New("evidence signature does not verify")
@@ -113,10 +113,16 @@ type krService struct {
 
 func newKRService(t *testing.T) *krService {
 	t.Helper()
-	formats, err := format.NewRegistry(format.Entry{Name: krFormat, Class: krClass, Release: true})
-	require.NoError(t, err)
-	reg := keyrelease.NewRegistry(formats)
-	require.NoError(t, reg.RegisterExceptionLog(krLogFormat))
+	reg := format.NewRegistry()
+	require.NoError(t, reg.Register(format.Entry{
+		Name: krFormat, Class: krClass,
+		Claims: map[string]claims.Class{"key_origin": claims.ClassVerified},
+	}))
+	require.NoError(t, reg.Register(format.Entry{
+		Name: krLogFormat, Class: krClass,
+		Claims: map[string]claims.Class{"security_events": claims.ClassMeasured},
+		Log:    format.Log{StartsAtBoot: true, RecordsExceptions: true},
+	}))
 	clock := func() time.Time { return krNow }
 	nonces := keyrelease.NewChallengeStore(time.Minute, clock)
 	records, err := keypolicy.NewStore(testutil.NewMemoryDAOFactory())

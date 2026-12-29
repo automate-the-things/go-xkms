@@ -16,6 +16,7 @@ import type { HttpCore } from '../http.js';
 import type {
   AuthMeResponse,
   AuthValidateResponse,
+  RefreshRequest,
   TokenResponse,
   WebAuthnAuthResponse,
   WebAuthnBeginLoginRequest,
@@ -66,10 +67,8 @@ export class AuthClient {
 
   /** POST {authPaths.refresh} — rotate a refresh token into a new pair. */
   refresh(refreshToken: string): Promise<TokenResponse> {
-    return this.http.request('POST', this.paths.refresh, {
-      auth: false,
-      body: { refresh_token: refreshToken },
-    });
+    const body: RefreshRequest = { refresh_token: refreshToken };
+    return this.http.request('POST', this.paths.refresh, { auth: false, body });
   }
 
   /** GET {authPaths.me} — identity, effective UI permissions, capability flags. */
@@ -84,10 +83,8 @@ export class AuthClient {
 
   /** POST {authPaths.logout} — revoke the refresh-token family (204). */
   async logout(refreshToken?: string): Promise<void> {
-    await this.http.request<void>('POST', this.paths.logout, {
-      body: { refresh_token: refreshToken ?? '' },
-      parse: 'void',
-    });
+    const body: RefreshRequest = { refresh_token: refreshToken ?? '' };
+    await this.http.request<void>('POST', this.paths.logout, { body, parse: 'void' });
   }
 
   // -------------------------------------------------------------------

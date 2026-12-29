@@ -148,6 +148,11 @@ type TenantAwareAdminService struct {
 	// (SetTenantCAKeys). Without it no tenant CA is made.
 	caKeys kms.TenantCAKeys
 
+	// issuerPolicy is the crypto policy check a new inspection authority's
+	// certificate must pass (SetIssuerSignaturePolicy). Without it none
+	// is made.
+	issuerPolicy IssuerSignaturePolicy
+
 	// firstAdminBinder returns the go-qrdb binder that creates a new tenant's
 	// first admin; wired by SetFirstAdminBinder. Unset, CreateTenant names no
 	// binder and go-qrdb refuses the create.
@@ -719,12 +724,17 @@ func (s *TenantAwareAdminService) getTenantQRDB(ctx context.Context, tenantID st
 			info.UpdatedAt = qt.UpdatedAt
 		}
 	}
-	// The status is qrdb's: UpdateTenantStatus moves it there, never on the
-	// linkage row, whose status only marks a local soft delete (refused above).
-	if qt.Status != "" {
-		info.Status = string(qt.Status)
-	}
+	setTenantStatus(info, qt.Status)
 	return info, nil
+}
+
+// setTenantStatus reports go-qrdb's tenant status on info. The status is
+// qrdb's: UpdateTenantStatus moves it there, never on the linkage row, whose
+// status only marks a local soft delete.
+func setTenantStatus(info *TenantInfo, status qrdbsdk.TenantStatus) {
+	if status != "" {
+		info.Status = string(status)
+	}
 }
 
 // UpdateTenant updates tenant configuration, applying the name patch to qrdb
@@ -788,6 +798,7 @@ func (s *TenantAwareAdminService) updateTenantQRDB(ctx context.Context, tenantID
 			info.UpdatedAt = qt.UpdatedAt
 		}
 	}
+	setTenantStatus(info, qt.Status)
 
 	s.logger.Info("tenant updated", slog.String("id", tenantID))
 	return info, nil
@@ -975,6 +986,7 @@ func (s *TenantAwareAdminService) listTenantsQRDB(ctx context.Context, req ListT
 				info.UpdatedAt = qt.UpdatedAt
 			}
 		}
+		setTenantStatus(info, qt.Status)
 		infos = append(infos, info)
 	}
 

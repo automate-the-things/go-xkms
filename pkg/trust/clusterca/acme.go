@@ -409,11 +409,12 @@ func (p *Provisioner) stageBootstrapCA(ctx context.Context) (CAIssuer, error) {
 		SerialGen:       ca.NewSerialGenerator(ca.NewMemoryStorage()),
 		RevocationStore: storage.NewMemory(),
 		BackendForStore: backendForStore,
-		// Internal opt-out, never set from configuration: no node has a
-		// verifiable-log appender yet, so this CA issues without a
-		// transparency log entry and the warning below says so (#2661).
-		// The slice that connects go-qrdb pkg/vlog as the CA log (SPEC row
-		// transparency-log) removes this opt-out.
+		// Internal opt-out, never set from configuration: this CA runs
+		// before the go-qrdb node exists, so it has no verifiable log and
+		// issues without a transparency log entry; the warning below says
+		// so (#2661). The node's own CA logs every certificate it issues
+		// to the issuance log (pkg/server caIssuanceLog, SPEC row
+		// transparency-log).
 		UnloggedIssuance: true,
 	})
 	if err != nil {
@@ -615,29 +616,12 @@ func (p *Provisioner) enrollJoiner(ctx context.Context) (*Result, error) {
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "clusterca: acme enrollment", Err: err}
 	}
-	leaf := enrollment.IDevIDCertificate
-	if leaf == nil {
-		return nil, &ErrAnchorMismatch{Reason: "acme enrollment returned no IDevID certificate"}
-	}
-
-	intermediates := anchorIntermediates(anchorPEM)
-	if err := p.verifyLeafAgainstAnchor(leaf, intermediates, anchorPEM); err != nil {
-		return nil, err
-	}
 
 	signer, err := idevidSigner(backend, backendName)
 	if err != nil {
 		return nil, err
 	}
-	if !publicKeysEqual(leaf.PublicKey, signer.Public()) {
-		return nil, &ErrAnchorMismatch{Reason: "acme enrollment certificate public key does not match the TPM IDevID key"}
-	}
-
-	if err := p.cacheIdentity(certsToPEM(append([]*x509.Certificate{leaf}, intermediates...)...), anchorPEM); err != nil {
-		return nil, err
-	}
-
-	tlsCert, err := signerCertificate(certsToPEM(leaf), intermediates, signer)
+	tlsCert, err := p.adoptEnrollment(enrollment, anchorPEM, signer)
 	if err != nil {
 		return nil, err
 	}
@@ -647,6 +631,31 @@ func (p *Provisioner) enrollJoiner(ctx context.Context) (*Result, error) {
 		"spiffe", p.expectedNodeURI())
 	// The IDevID key is a signing-only TPM key: no NodeKey for key agreement.
 	return p.finishACME(tlsCert, anchorPEM, nil)
+}
+
+// adoptEnrollment verifies the certificate an enrollment delivered, caches it
+// with its issuer chain and returns the identity signer presents with it. The
+// cluster issuer may be a sibling of the CA's default issuer, which the anchor
+// bundle does not list, so its certificate is taken from the delivered chain.
+// That chain is unauthenticated path material: only the roots of the
+// bootstrapped anchorPEM are trusted, never a root the chain ends in.
+func (p *Provisioner) adoptEnrollment(enrollment *acmeclient.EnrollmentResult, anchorPEM []byte, signer crypto.Signer) (*tls.Certificate, error) {
+	leaf := enrollment.IDevIDCertificate
+	if leaf == nil {
+		return nil, &ErrAnchorMismatch{Reason: "acme enrollment returned no IDevID certificate"}
+	}
+	known := append(anchorIntermediates(anchorPEM), anchorIntermediates(certsToPEM(enrollment.Chain...))...)
+	chain := completeIssuerChain([]*x509.Certificate{leaf}, known)
+	if err := p.verifyLeafAgainstAnchor(leaf, chain[1:], anchorPEM); err != nil {
+		return nil, err
+	}
+	if !publicKeysEqual(leaf.PublicKey, signer.Public()) {
+		return nil, &ErrAnchorMismatch{Reason: "acme enrollment certificate public key does not match the TPM IDevID key"}
+	}
+	if err := p.cacheIdentity(certsToPEM(chain...), anchorPEM); err != nil {
+		return nil, err
+	}
+	return signerCertificate(certsToPEM(leaf), chain[1:], signer)
 }
 
 // newACMEClient builds an ACME client that trusts exactly the fetched

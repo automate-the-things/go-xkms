@@ -265,15 +265,15 @@ var OIDCCredentialSentinelClasses = []SentinelClass{
 	{oidc.ErrDeviceCodeExpired, ClassFailedPrecondition},
 	{oidc.ErrDeviceAuthorizationFailed, ClassUnavailable},
 	{seal.ErrSealed, ClassUnavailable},
-	// The tenant has no barrier registered: the target reads as not found.
-	{qrdbsdk.ErrTenantMissing, ClassNotFound},
+	{seal.ErrTenantNotFound, ClassNotFound},   // the barrier registry's: no barrier, tenant not known
+	{qrdbsdk.ErrTenantMissing, ClassNotFound}, // the tenant directory's: no such tenant
 }
 
-// OIDCCredentialTypedClasses classifies the typed errors of the OIDC
-// credential API. A refresh the provider failed for a reason a retry may
-// overcome is the upstream being unavailable; a configuration or a path
-// segment the service refused is the request's fault.
+// OIDCCredentialTypedClasses classifies the typed errors of the OIDC credential API.
+// A refresh a retry may save is the upstream being unavailable, a refused configuration
+// or path segment the request's fault, a tenant without its own barrier its state.
 var OIDCCredentialTypedClasses = []TypedClass{
+	{As[*credential.TenantBarrierError], ClassFailedPrecondition},
 	{As[*credential.ConfigError], ClassInvalidArgument},
 	{As[*scope.InvalidSegmentError], ClassInvalidArgument},
 	{As[*scope.InvalidScopeError], ClassInvalidArgument},
@@ -487,8 +487,10 @@ func As[T error](err error) bool {
 // TPMPolicyTypedClasses classifies the typed errors of the TPM policy API.
 // A policy still assigned to objects, and a scope still holding objects or
 // policies, are refusals of the current state (their messages list the
-// objects), not faults in the request.
+// objects), not faults in the request. So is a stored record that is not in
+// its created form, listed first because it wraps the error a request with the same fault gets.
 var TPMPolicyTypedClasses = []TypedClass{
+	{As[*tpmpolicy.StoredPolicyError], ClassFailedPrecondition},
 	{As[*tpmpolicy.PolicyInUseError], ClassFailedPrecondition},
 	{As[*tpmpolicy.ScopeInUseError], ClassFailedPrecondition},
 	{As[*tpmpolicy.PCRBankUnavailableError], ClassFailedPrecondition},
@@ -505,6 +507,9 @@ var TPMPolicyTypedClasses = []TypedClass{
 	{As[*tpmpolicy.ReferenceValuesError], ClassInvalidArgument},
 	{As[*xkms.InvalidTPMObjectKindError], ClassInvalidArgument},
 	{As[*xkms.ErrKeyIDParse], ClassInvalidArgument},
+	{isTPMLockout, ClassFailedPrecondition},
+	{isUnsealPCRMismatch, ClassFailedPrecondition},
+	{isTPMNVExhausted, ClassResourceExhausted},
 }
 
 // TPMPolicyClassOf classifies an error of the TPM policy API: its typed
@@ -620,7 +625,8 @@ func KeyVersionClassOf(err error) (Class, bool) {
 //     used up a resource and must be rotated.
 //   - A policy record that kept changing under the request is a concurrent
 //     write conflict, classified like a key-version conflict; the caller
-//     retries.
+//     retries. So are crypto-agility policies that changed during every read
+//     a key operation made of them.
 var KeyPolicyTypedClasses = []TypedClass{
 	{As[*xkms.InvalidKeyPolicyError], ClassInvalidArgument},
 	{As[*xkms.KeyKindError], ClassInvalidArgument},
@@ -647,6 +653,7 @@ var KeyPolicySentinelClasses = []SentinelClass{
 	{keypolicy.ErrDeletionPending, ClassFailedPrecondition},
 	{keypolicy.ErrNotPendingDeletion, ClassFailedPrecondition},
 	{keypolicy.ErrDeletionInProgress, ClassFailedPrecondition},
+	{policystore.ErrRevisionConflict, ClassFailedPrecondition},
 }
 
 // KeyPolicyClassOf classifies an error of the key management API: its typed

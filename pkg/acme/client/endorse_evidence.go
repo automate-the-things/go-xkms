@@ -23,11 +23,11 @@ type EvidenceFunc func(ctx context.Context, nonce []byte) (format string, eviden
 // so no hardware evidence can be bound to it.
 var ErrNoEndorseNonce = errors.New("endorse-01 challenge carries no nonce")
 
-// endorseEvidencePayload builds the endorse-01 answer: it reads the
-// challenge's nonce from the authorization (golang.org/x/crypto/acme drops
-// fields it does not know), asks source for evidence over it, and encodes
-// the answer for key, the EK identifier the order names.
-func (c *Client) endorseEvidencePayload(ctx context.Context, authzURL, challengeURL, key string, source EvidenceFunc) (json.RawMessage, error) {
+// endorseEvidence builds the evidence part of the endorse-01 answer: it reads
+// the challenge's nonce from the authorization (golang.org/x/crypto/acme drops
+// fields it does not know), asks source for evidence over it, and addresses
+// it to key, the EK identifier the order names.
+func (c *Client) endorseEvidence(ctx context.Context, authzURL, challengeURL, key string, source EvidenceFunc) (*endorse01.Evidence, error) {
 	nonce, err := c.endorseChallengeNonce(ctx, authzURL, challengeURL)
 	if err != nil {
 		return nil, err
@@ -40,16 +40,16 @@ func (c *Client) endorseEvidencePayload(ctx context.Context, authzURL, challenge
 	if err != nil {
 		return nil, fmt.Errorf("endorse-01 evidence: %w", err)
 	}
-	return json.Marshal(endorse01.Evidence{
+	return &endorse01.Evidence{
 		Format:   name,
 		Evidence: base64.RawURLEncoding.EncodeToString(evidence),
 		Key:      key,
-	})
+	}, nil
 }
 
 // endorseChallengeNonce fetches the authorization at authzURL with a
 // POST-as-GET and returns the nonce of the challenge at challengeURL. The
-// challenge URL itself cannot be fetched: a POST to it is an answer.
+// challenge object the challenge URL answers with does not carry the nonce.
 func (c *Client) endorseChallengeNonce(ctx context.Context, authzURL, challengeURL string) (string, error) {
 	resp, err := c.postJWS(ctx, authzURL, nil)
 	if err != nil {
