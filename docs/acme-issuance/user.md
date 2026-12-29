@@ -43,15 +43,15 @@ accounts:
       store: software
       ecc:
         curve: P-384
-    trusted_roots:   # the CA that signed the server's TLS certificate
+    trusted_roots:              # PEM text of the CA that signed the server's TLS certificate
       - |
         -----BEGIN CERTIFICATE-----
         ...
         -----END CERTIFICATE-----
 ```
 
-`trusted_roots` holds PEM text, not file paths. The client does not use the
-system's trusted roots, so an `https` directory needs this entry.
+`trusted_roots` holds PEM text, not file paths. It is needed for an `https://`
+directory: the client does not use the system's trusted roots.
 
 `trusted-acme-client account add` checks the same settings given as flags, but
 it does not save them. `trusted-acme-client account list` shows the accounts the
@@ -71,11 +71,10 @@ parameters and challenge type live there, so the commands stay short:
 ```
 trusted-acme-client cert show    web-prod
 trusted-acme-client cert request web-prod
+trusted-acme-client cert show    web-prod   # now with the issued certificate
 ```
 
-`cert request` writes the certificate and its key to the paths in the spec's
-`deploy` block. Always configure one: without it the key is lost when the
-command ends.
+Always configure a `deploy` block in the spec:
 
 ```yaml
 certificates:
@@ -96,6 +95,13 @@ certificates:
       auto: true
       days_before: 30
 ```
+
+Give the spec a `deploy` section with `cert_path` and `key_path`. `cert
+request` then writes the certificate and its private key there. The client
+keeps the certificate between commands, but not the key: without a `deploy`
+section the key is lost when the command ends, and a later `cert deploy` fails
+and writes nothing. To get a usable certificate then, add the section and run
+`cert renew`.
 
 Renewal, by hand or by service:
 
@@ -118,9 +124,10 @@ The address is `xkmsd`'s REST listener (`server.rest_port`), not the ACME
 listener. The client certificate must be bound to an administrator. These
 commands do not use `--token`.
 
-`trusted-acme-client cert revoke` knows only certificates its own process
-issued, so as a command of its own it fails with "no issued certificate"
-([cli.md](cli.md#trusted-acme-client-cert)).
+`trusted-acme-client cert revoke`, run as a command of its own, finds the
+record but fails. The account key is not kept, so the command signs with a new
+one, and `xkmsd` refuses a key that holds no authorization for the
+certificate's names ([cli.md](cli.md#trusted-acme-client-cert)).
 
 ## Choosing a challenge
 

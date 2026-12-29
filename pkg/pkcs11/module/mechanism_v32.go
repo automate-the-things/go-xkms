@@ -113,7 +113,7 @@ const (
 	// CKM_SLH_DSA_KEY_PAIR_GEN generates SLH-DSA key pairs.
 	CKM_SLH_DSA_KEY_PAIR_GEN MechanismType = 0x0000002d
 
-	// CKM_SLH_DSA performs SLH-DSA signing and verification.
+	// CKM_SLH_DSA is declared but not implemented: with an SLH-DSA key every *Init answers CKR_MECHANISM_INVALID.
 	CKM_SLH_DSA MechanismType = 0x0000002e
 
 	// HashSLH-DSA Mechanisms (pre-hashed SLH-DSA variants)

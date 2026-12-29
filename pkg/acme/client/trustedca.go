@@ -29,6 +29,7 @@ package client
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -118,11 +119,12 @@ type TrustedCA struct {
 	// ACME service
 	restService handlers.RestServicer
 
-	// Audit trail. auditLog records the CA's decisions; Shutdown closes it.
-	// The querier serving it back through GET /admin/audit is local to each
-	// Serve run and handed to that run's admin goroutine, so a goroutine left
-	// over from an earlier run never reads state a later run writes.
-	auditLog audit.AuditLogger
+	// Audit trail. auditLog records the CA's decisions and auditQuerier
+	// serves them back through GET /admin/audit; the end of the run closes
+	// both. Serve hands its own querier to its admin goroutine, which never
+	// reads this field: a later run writes it.
+	auditLog     audit.AuditLogger
+	auditQuerier *runQuerier
 
 	// State
 	mu          sync.RWMutex
@@ -133,11 +135,6 @@ type TrustedCA struct {
 	// publish), so a Shutdown that runs during Serve's setup is never
 	// followed by Serve storing, or starting, something nobody will close.
 	shutdownGen uint64
-
-	// serveStopHook, when set (tests only), runs in Serve's ctx.Done branch
-	// before that run's shutdown, so a test can hold a cancelled run there
-	// while a replacement run starts.
-	serveStopHook func()
 }
 
 // New creates a new TrustedCA instance with the provided options.
@@ -160,6 +157,13 @@ func New(opts ...Option) (*TrustedCA, error) {
 	// Validate required components
 	if err := tca.validate(); err != nil {
 		return nil, err
+	}
+
+	// The option's URL replaces acme.external_url, so it has the same shape.
+	if tca.externalURL != "" {
+		if err := validateExternalURL("external URL", tca.externalURL); err != nil {
+			return nil, err
+		}
 	}
 
 	// Validate the TrustedCA configuration and fail closed with its typed
@@ -318,7 +322,12 @@ func (tca *TrustedCA) RestService() handlers.RestServicer {
 
 // Serve starts the ACME and admin HTTP servers.
 // This method blocks until the servers are stopped.
-func (tca *TrustedCA) Serve(ctx context.Context) error {
+//
+// Every return ends the run, whether ctx ended, a server failed or the
+// start-up did: both listeners, the tenant rate limiter and the audit trail
+// are closed, the server goroutines have returned, and Serve can be called
+// again.
+func (tca *TrustedCA) Serve(ctx context.Context) (runErr error) {
 	tca.mu.Lock()
 	if !tca.initialized {
 		tca.mu.Unlock()
@@ -331,6 +340,18 @@ func (tca *TrustedCA) Serve(ctx context.Context) error {
 	tca.started = true
 	gen := tca.shutdownGen
 	tca.mu.Unlock()
+
+	// End the run on every return. An external Shutdown may have ended it
+	// already, and a replacement Serve may have started since: that run is
+	// not ours to stop, and shutdownGeneration leaves it alone. The server
+	// goroutines are waited for last, once their servers are closed.
+	var servers sync.WaitGroup
+	defer func() {
+		if endErr := tca.shutdownGeneration(context.Background(), gen); endErr != nil {
+			runErr = errors.Join(runErr, endErr)
+		}
+		servers.Wait()
+	}()
 
 	// Determine HTTPS listen address
 	acmeListenAddr := tca.listenAddr
@@ -367,6 +388,22 @@ func (tca *TrustedCA) Serve(ctx context.Context) error {
 	// in setup must not write the struct this run (or the CA) holds.
 	tlsConfig = boundTLS13(tlsConfig)
 
+	// The admin server has its own clone, made before any server starts:
+	// http2ConfigureServer writes tls.Config.NextProtos.
+	adminTLSConfig := tlsConfig.Clone()
+	if tca.config.Admin.Enabled && tca.authClient == nil {
+		// The admin API identifies its caller by client certificate, so the
+		// handshake requires one that the authority's own root verifies.
+		root, err := tca.ca.TrustedRoot()
+		if err != nil {
+			return caerrors.TLSErrorCreate("failed to get the CA root that verifies admin client certificates: %v", err)
+		}
+		if root == nil {
+			return caerrors.TLSErrorCreate("the CA has no root to verify admin client certificates")
+		}
+		adminTLSConfig = requireClientCert(adminTLSConfig, root)
+	}
+
 	// Audit.LogPath was already resolved against config.DataDir by
 	// TrustedCAConfig.Validate() in New() (go-xkms#938, go-xkms#929), and
 	// made absolute there (#3118): Serve never repeats or diverges from that
@@ -389,7 +426,7 @@ func (tca *TrustedCA) Serve(ctx context.Context) error {
 
 	// The admin API reads back the same trail. A disabled trail has no querier,
 	// so GET /admin/audit reports that none is configured.
-	var querier audit.Querier
+	var querier *runQuerier
 	if auditLog.Enabled() {
 		fileQuerier, err := audit.NewFileQuerier(&auditCfg)
 		if err != nil {
@@ -398,16 +435,20 @@ func (tca *TrustedCA) Serve(ctx context.Context) error {
 			_ = auditLog.Close()
 			return caerrors.InternalServerError("failed to open audit trail for querying: %v", err)
 		}
-		querier = fileQuerier
+		querier = newRunQuerier(fileQuerier)
 	}
 
-	// Publish auditLog under tca.mu: Shutdown reads and clears auditLog under the
-	// same lock. If Shutdown already ran, it will never see this logger, so
-	// close it here and stop: from then on Shutdown owns every field Serve
-	// published, and Serve closes only what it did not publish.
+	// Publish the trail under tca.mu: Shutdown reads and clears both fields
+	// under the same lock. If Shutdown already ran, it will never see this
+	// logger, so close it here and stop: from then on Shutdown owns every
+	// field Serve published, and Serve closes only what it did not publish.
 	if !tca.publish(gen, func() {
 		tca.auditLog = auditLog
+		tca.auditQuerier = querier
 	}) {
+		if querier != nil {
+			querier.close()
+		}
 		_ = auditLog.Close()
 		return nil
 	}
@@ -583,11 +624,6 @@ func (tca *TrustedCA) Serve(ctx context.Context) error {
 	}).Methods("GET")
 	router.Handle("/metrics", promhttp.HandlerFor(metrics.Registry, promhttp.HandlerOpts{})).Methods("GET")
 
-	// Clone TLS config for admin server BEFORE starting any server
-	// This prevents race conditions where http2ConfigureServer modifies
-	// tls.Config.NextProtos concurrently
-	adminTLSConfig := tlsConfig.Clone()
-
 	// Create ACME HTTPS server with TLS 1.3
 	acmeServer := &http.Server{
 		Addr:         acmeListenAddr,
@@ -610,7 +646,9 @@ func (tca *TrustedCA) Serve(ctx context.Context) error {
 	errCh := make(chan error, 2)
 
 	// ACME HTTPS server (TLS 1.3 enforced)
+	servers.Add(1)
 	go func() {
+		defer servers.Done()
 		tca.logger.Info("starting ACME HTTPS server",
 			slog.String("addr", acmeListenAddr),
 			slog.String("external_url", externalURL),
@@ -625,7 +663,9 @@ func (tca *TrustedCA) Serve(ctx context.Context) error {
 
 	// Admin HTTPS server (if enabled)
 	if tca.config.Admin.Enabled {
+		servers.Add(1)
 		go func() {
+			defer servers.Done()
 			adminListenAddr := tca.adminListenAddr
 			if adminListenAddr == "" {
 				adminListenAddr = tca.config.Admin.HTTPSAddr
@@ -689,23 +729,20 @@ func (tca *TrustedCA) Serve(ctx context.Context) error {
 		}()
 	}
 
-	// Wait for context cancellation or error
+	// Wait for context cancellation or the end of a server. Returning ends
+	// the run.
 	select {
 	case <-ctx.Done():
-		// Shut down only this run: if an external Shutdown already ended it
-		// and a replacement Serve has started, that run is not ours to stop.
-		if tca.serveStopHook != nil {
-			tca.serveStopHook()
-		}
-		return tca.shutdownGeneration(context.Background(), gen)
+		tca.logger.Info(serveContextEndedMsg)
+		return nil
 	case err := <-errCh:
-		if err != nil {
-			return err
-		}
+		return err
 	}
-
-	return nil
 }
+
+// serveContextEndedMsg is logged when the context given to Serve has ended,
+// before the run is shut down.
+const serveContextEndedMsg = "context ended, stopping the ACME servers"
 
 // publish runs store under tca.mu if no Shutdown has run since the Serve
 // that read gen started, and reports whether it did. Serve builds every
@@ -746,9 +783,9 @@ func (tca *TrustedCA) shutdownGeneration(ctx context.Context, gen uint64) error 
 	return tca.shutdownLocked(ctx)
 }
 
-// shutdownLocked stops the servers, the tenant rate limiter and the audit
-// trail Serve published, and starts a new generation. The caller holds
-// tca.mu.
+// shutdownLocked stops the servers, the tenant rate limiter, the audit
+// querier and the audit trail Serve published, and starts a new generation.
+// The caller holds tca.mu.
 func (tca *TrustedCA) shutdownLocked(ctx context.Context) error {
 	var errs []error
 
@@ -767,6 +804,11 @@ func (tca *TrustedCA) shutdownLocked(ctx context.Context) error {
 	if tca.tenantRateLimiter != nil {
 		tca.tenantRateLimiter.Stop()
 		tca.tenantRateLimiter = nil
+	}
+
+	if tca.auditQuerier != nil {
+		tca.auditQuerier.close()
+		tca.auditQuerier = nil
 	}
 
 	// Close the trail last so events recorded by in-flight requests are
@@ -795,7 +837,8 @@ func (tca *TrustedCA) Close() error {
 // adminAuthMiddleware selects the authentication middleware for the admin API.
 // A configured auth client yields JWT authentication; otherwise the admin
 // listener authenticates with mTLS client certificates, which is the
-// passwordless default for the ACME admin surface. There is no "no
+// passwordless default for the ACME admin surface; Serve then has the
+// handshake require and verify one (requireClientCert). There is no "no
 // authentication" branch: the admin API always identifies its caller, and the
 // qrdb-backed PermissionGate then decides what that caller may do.
 func (tca *TrustedCA) adminAuthMiddleware() admin.AuthHandler {
@@ -820,28 +863,97 @@ func (tca *TrustedCA) adminAuthMiddleware() admin.AuthHandler {
 	return admin.NewMTLSAuthHandler(xkmsauth.NewMTLSAuthenticator(mtlsConfig), "")
 }
 
-// boundTLS13 returns a private clone of cfg limited to TLS 1.3. A
+// boundTLS13 returns a private clone of cfg limited to TLS 1.3, for every
+// connection (see overrideTLS).
+func boundTLS13(cfg *tls.Config) *tls.Config {
+	return overrideTLS(cfg, func(c *tls.Config) {
+		c.MinVersion = tls.VersionTLS13
+		c.MaxVersion = tls.VersionTLS13
+	})
+}
+
+// requireClientCert returns a private clone of cfg that requires a client
+// certificate and verifies it against root, for every connection (see
+// overrideTLS). root is the only trust anchor: a client whose certificate an
+// intermediate issued sends the intermediate with it. No session is resumed,
+// so every connection's certificate is verified in its own handshake.
+func requireClientCert(cfg *tls.Config, root *x509.Certificate) *tls.Config {
+	roots := x509.NewCertPool()
+	roots.AddCert(root)
+	return overrideTLS(cfg, func(c *tls.Config) {
+		c.ClientAuth = tls.RequireAndVerifyClientCert
+		c.ClientCAs = roots
+		c.SessionTicketsDisabled = true
+	})
+}
+
+// overrideTLS returns a private clone of cfg with apply's settings. A
 // GetConfigForClient callback cfg carries stays in use, but each non-nil
 // configuration it returns for a connection is replaced by a private clone
-// limited to TLS 1.3 too: the callback's configuration is the one a
-// handshake then uses, so bounding only the outer clone would let a CA's own
-// per-connection configuration negotiate TLS 1.2. Nothing the CA holds is
+// with the same settings: the callback's configuration is the one the
+// handshake uses, so the settings hold for it too. Nothing the CA holds is
 // written.
-func boundTLS13(cfg *tls.Config) *tls.Config {
-	bounded := cfg.Clone()
-	bounded.MinVersion = tls.VersionTLS13
-	bounded.MaxVersion = tls.VersionTLS13
-	if getConfig := bounded.GetConfigForClient; getConfig != nil {
-		bounded.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+func overrideTLS(cfg *tls.Config, apply func(*tls.Config)) *tls.Config {
+	overridden := cfg.Clone()
+	apply(overridden)
+	if getConfig := overridden.GetConfigForClient; getConfig != nil {
+		overridden.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
 			perConn, err := getConfig(hello)
 			if err != nil || perConn == nil {
 				return perConn, err
 			}
 			perConn = perConn.Clone()
-			perConn.MinVersion = tls.VersionTLS13
-			perConn.MaxVersion = tls.VersionTLS13
+			apply(perConn)
 			return perConn, nil
 		}
 	}
-	return bounded
+	return overridden
+}
+
+// runQuerier is the audit querier of one Serve run. Once the run has ended it
+// reads the trail no more: close cancels the queries in progress and waits
+// for them, and every later query is refused.
+type runQuerier struct {
+	audit.Querier
+
+	ctx    context.Context
+	cancel context.CancelFunc
+
+	mu      sync.Mutex
+	closed  bool
+	queries sync.WaitGroup
+}
+
+// newRunQuerier returns an open runQuerier that reads through querier.
+func newRunQuerier(querier audit.Querier) *runQuerier {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &runQuerier{Querier: querier, ctx: ctx, cancel: cancel}
+}
+
+// Query answers q while the run lasts, and returns
+// audit.ErrQueryUnavailable after it.
+func (q *runQuerier) Query(ctx context.Context, query audit.Query) (*audit.QueryResult, error) {
+	q.mu.Lock()
+	if q.closed {
+		q.mu.Unlock()
+		return nil, audit.ErrQueryUnavailable
+	}
+	q.queries.Add(1)
+	q.mu.Unlock()
+	defer q.queries.Done()
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(q.ctx, cancel)()
+	return q.Querier.Query(ctx, query)
+}
+
+// close refuses every later query, cancels those in progress and returns
+// once they have ended.
+func (q *runQuerier) close() {
+	q.mu.Lock()
+	q.closed = true
+	q.mu.Unlock()
+	q.cancel()
+	q.queries.Wait()
 }
