@@ -271,6 +271,11 @@ func (tpm *TPM2) IsFIPS140_2() (bool, error) {
 	if cached := entry.fips140_2.Load(); cached != nil {
 		return *cached, nil
 	}
+	tpm.fillMu.Lock()
+	defer tpm.fillMu.Unlock()
+	if cached := entry.fips140_2.Load(); cached != nil {
+		return *cached, nil
+	}
 	enabled, err := queryFIPS140_2(t)
 	if err != nil {
 		return false, err
