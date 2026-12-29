@@ -341,3 +341,57 @@ func TestResults_GetLayerNeedsTheAppraisalInTheID(t *testing.T) {
 		})
 	}
 }
+
+// A record kept under the layer's own identifier is that layer only by the
+// jti of its signed result: without it the layer is read from the record of
+// the whole appraisal, and is not found when that has none either.
+func TestResults_GetLayerChecksTheTokenUnderTheLayerKey(t *testing.T) {
+	ctx := context.Background()
+	const id = "0102030405060708090a0b0c0d0e0f10"
+	layerID := appraisal.LayerResultID(id, "vm")
+	vm := signedLayerToken(layerID, "vm")
+	other := signedLayerToken(appraisal.LayerResultID("b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2", "vm"), "vm")
+	boot := signedLayerToken(appraisal.LayerResultID(id, "boot"), "boot")
+	for _, tc := range []struct {
+		name   string
+		layer  []string // the tokens kept under the layer's identifier
+		whole  []string // the tokens kept under the appraisal's, if any
+		wantID string   // the record the layer is read from, "" for none
+	}{
+		{"its token", []string{vm}, nil, layerID},
+		{"its token beside others", []string{other, vm, boot}, nil, layerID},
+		{"its token in both records", []string{vm}, []string{boot, vm}, layerID},
+		{"token of another appraisal", []string{other}, nil, ""},
+		{"token of another layer", []string{boot}, nil, ""},
+		{"no token", nil, nil, ""},
+		{"token of another appraisal, layer in the whole record", []string{other}, []string{boot, vm}, id},
+		{"no token, layer in the whole record", nil, []string{boot, vm}, id},
+		{"no token, layer in neither", nil, []string{boot}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			results := newResults(t, appraisaltest.NewMemoryStore())
+			kept := currentResult(layerID)
+			kept.Results = tc.layer
+			if err := results.Keep(ctx, formatTenant, kept); err != nil {
+				t.Fatalf("Keep the layer: %v", err)
+			}
+			if tc.whole != nil {
+				whole := currentResult(id)
+				whole.Results = tc.whole
+				if err := results.Keep(ctx, formatTenant, whole); err != nil {
+					t.Fatalf("Keep the appraisal: %v", err)
+				}
+			}
+			got, found, err := results.GetLayer(ctx, formatTenant, id, "vm")
+			if tc.wantID == "" {
+				if err != nil || found || got != nil {
+					t.Fatalf("GetLayer = %+v, %v, %v; want none", got, found, err)
+				}
+				return
+			}
+			if err != nil || !found || got.ID != tc.wantID || len(got.Results) != 1 || got.Results[0] != vm {
+				t.Fatalf("GetLayer = %+v, %v, %v; want the one vm token of record %s", got, found, err, tc.wantID)
+			}
+		})
+	}
+}
