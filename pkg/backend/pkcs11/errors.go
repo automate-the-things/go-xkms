@@ -126,10 +126,6 @@ func isCKR(err error, code uint) bool {
 	return errors.As(err, &ckErr) && ckErr == pkcs11.Error(code)
 }
 
-// signInitError wraps a C_SignInit failure. A token that does not support
-// the requested mechanism (CKR_MECHANISM_INVALID) has refused the signature
-// algorithm, not failed to sign, so that result also matches
-// backend.ErrInvalidAlgorithm; the Cryptoki result stays reachable.
 // ctxSignInit is C_SignInit on the pool's context; tests replace it to
 // simulate a token that refuses a mechanism.
 var ctxSignInit = func(ctx *pkcs11.Ctx, session pkcs11.SessionHandle, mech []*pkcs11.Mechanism, key pkcs11.ObjectHandle) error {
@@ -142,13 +138,35 @@ var ctxGenerateKey = func(ctx *pkcs11.Ctx, session pkcs11.SessionHandle, mech []
 	return ctx.GenerateKey(session, mech, template)
 }
 
-// ctxDestroyObject is C_DestroyObject on a secret key that is rotated; tests
-// replace it to simulate a token that fails to destroy a key, or only says it
+// ctxGenerateQuantumKeyPair is C_GenerateKeyPair for a post-quantum key; tests
+// replace it, since SoftHSM has no such mechanism.
+var ctxGenerateQuantumKeyPair = func(ctx *pkcs11.Ctx, session pkcs11.SessionHandle, mech []*pkcs11.Mechanism, public, private []*pkcs11.Attribute) (pkcs11.ObjectHandle, pkcs11.ObjectHandle, error) {
+	return ctx.GenerateKeyPair(session, mech, public, private)
+}
+
+// ctxReadPublicValue is C_GetAttributeValue for the CKA_VALUE of a post-quantum
+// public key; tests replace it to give a classical key such a value.
+var ctxReadPublicValue = func(ctx *pkcs11.Ctx, session pkcs11.SessionHandle, object pkcs11.ObjectHandle) ([]*pkcs11.Attribute, error) {
+	return ctx.GetAttributeValue(session, object, []*pkcs11.Attribute{pkcs11.NewAttribute(pkcs11.CKA_VALUE, nil)})
+}
+
+// ctxDestroyObject is C_DestroyObject on a secret key that is rotated and on a
+// key pair whose generation failed; tests replace it to simulate a token that fails to destroy a key, or only says it
 // did.
 var ctxDestroyObject = func(ctx *pkcs11.Ctx, session pkcs11.SessionHandle, object pkcs11.ObjectHandle) error {
 	return ctx.DestroyObject(session, object)
 }
 
+// ctxSetAttributeValue is C_SetAttributeValue on a secret key that is rotated;
+// tests replace it to simulate a token that does not rename a key.
+var ctxSetAttributeValue = func(ctx *pkcs11.Ctx, session pkcs11.SessionHandle, object pkcs11.ObjectHandle, attrs []*pkcs11.Attribute) error {
+	return ctx.SetAttributeValue(session, object, attrs)
+}
+
+// signInitError wraps a C_SignInit failure. A token that does not support
+// the requested mechanism (CKR_MECHANISM_INVALID) has refused the signature
+// algorithm, not failed to sign, so that result also matches
+// backend.ErrInvalidAlgorithm; the Cryptoki result stays reachable.
 func signInitError(msg string, err error) error {
 	wrapped := &errs.Wrapped{Msg: msg, Err: err}
 	if isCKR(err, pkcs11.CKR_MECHANISM_INVALID) {

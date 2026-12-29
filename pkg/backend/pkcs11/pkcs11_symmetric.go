@@ -307,10 +307,34 @@ func (e *pkcs11SymmetricEncrypter) claimNonce(wasCallerSupplied bool, nonce []by
 
 // Encrypt encrypts plaintext using the symmetric key on the HSM.
 // For AES-GCM, this provides authenticated encryption with additional data support.
-func (e *pkcs11SymmetricEncrypter) Encrypt(plaintext []byte, opts *types.EncryptOptions) (encrypted *types.EncryptedData, err error) {
-	e.backend.secretKeyUse.RLock()
-	defer e.backend.secretKeyUse.RUnlock()
+func (e *pkcs11SymmetricEncrypter) Encrypt(plaintext []byte, opts *types.EncryptOptions) (*types.EncryptedData, error) {
+	return withFinishedRotation(e, func() (*types.EncryptedData, error) {
+		return e.encrypt(plaintext, opts)
+	})
+}
 
+// withFinishedRotation runs use, which looks up the key e names, while no
+// rotation runs. When use finds that a rotation stopped before the new key had
+// the name, that is finished and use runs once more.
+func withFinishedRotation[T any](e *pkcs11SymmetricEncrypter, use func() (T, error)) (T, error) {
+	run := func() (T, error) {
+		e.backend.secretKeyUse.RLock()
+		defer e.backend.secretKeyUse.RUnlock()
+		return use()
+	}
+	result, err := run()
+	if !errors.Is(err, errRotationUnfinished) {
+		return result, err
+	}
+	if err := e.backend.finishRotation(e.attrs); err != nil {
+		var none T
+		return none, err
+	}
+	return run()
+}
+
+// encrypt is Encrypt while the caller holds secretKeyUse for reading.
+func (e *pkcs11SymmetricEncrypter) encrypt(plaintext []byte, opts *types.EncryptOptions) (encrypted *types.EncryptedData, err error) {
 	if opts == nil {
 		opts = &types.EncryptOptions{}
 	}
@@ -403,11 +427,6 @@ func (e *pkcs11SymmetricEncrypter) Encrypt(plaintext []byte, opts *types.Encrypt
 		}
 	}
 
-	// STEP 3: Claim (key, nonce) uniqueness BEFORE encryption
-	if err := e.claimNonce(opts.Nonce != nil, nonce); err != nil {
-		return nil, err
-	}
-
 	// Set up GCM parameters
 	// For PKCS#11 AES-GCM, we need to construct CK_GCM_PARAMS
 	// Note: Not all HSMs support GCM parameters with AAD
@@ -428,12 +447,16 @@ func (e *pkcs11SymmetricEncrypter) Encrypt(plaintext []byte, opts *types.Encrypt
 
 	// Find the key handle in THIS session (handles are session-specific)
 	// We must find the key in the same session where we'll use it
-	handle, err := e.backend.findOneObject(session, secretKeyTemplate(e.attrs))
+	handle, err := e.backend.findKeyForUse(session, e.attrs)
 	if err != nil {
 		return nil, err
 	}
-	if handle == 0 {
-		return nil, &errs.Message{Msg: fmt.Sprintf("key not found: %s", e.attrs.CN)}
+
+	// STEP 3: Claim (key, nonce) uniqueness BEFORE encryption, and after the
+	// key is found: an encryption that first has to finish a rotation runs
+	// again with the same nonce.
+	if err := e.claimNonce(opts.Nonce != nil, nonce); err != nil {
+		return nil, err
 	}
 
 	// Create mechanism with GCM parameters
@@ -475,10 +498,14 @@ func (e *pkcs11SymmetricEncrypter) Encrypt(plaintext []byte, opts *types.Encrypt
 
 // Decrypt decrypts ciphertext using the symmetric key on the HSM.
 // For AES-GCM, this verifies authentication before decrypting.
-func (e *pkcs11SymmetricEncrypter) Decrypt(data *types.EncryptedData, opts *types.DecryptOptions) (plaintextOut []byte, err error) {
-	e.backend.secretKeyUse.RLock()
-	defer e.backend.secretKeyUse.RUnlock()
+func (e *pkcs11SymmetricEncrypter) Decrypt(data *types.EncryptedData, opts *types.DecryptOptions) ([]byte, error) {
+	return withFinishedRotation(e, func() ([]byte, error) {
+		return e.decrypt(data, opts)
+	})
+}
 
+// decrypt is Decrypt while the caller holds secretKeyUse for reading.
+func (e *pkcs11SymmetricEncrypter) decrypt(data *types.EncryptedData, opts *types.DecryptOptions) (plaintextOut []byte, err error) {
 	if opts == nil {
 		opts = &types.DecryptOptions{}
 	}
@@ -561,12 +588,9 @@ func (e *pkcs11SymmetricEncrypter) Decrypt(data *types.EncryptedData, opts *type
 
 	// Find the key handle in THIS session (handles are session-specific)
 	// We must find the key in the same session where we'll use it
-	handle, err := e.backend.findOneObject(session, secretKeyTemplate(e.attrs))
+	handle, err := e.backend.findKeyForUse(session, e.attrs)
 	if err != nil {
 		return nil, err
-	}
-	if handle == 0 {
-		return nil, &errs.Message{Msg: fmt.Sprintf("key not found: %s", e.attrs.CN)}
 	}
 
 	// Create mechanism with GCM parameters
@@ -621,12 +645,9 @@ func (e *pkcs11SymmetricEncrypter) withKeySession(fn func(session pkcs11.Session
 		}
 	}
 
-	handle, err := e.backend.findOneObject(session, secretKeyTemplate(e.attrs))
+	handle, err := e.backend.findKeyForUse(session, e.attrs)
 	if err != nil {
 		return err
-	}
-	if handle == 0 {
-		return &errs.Message{Msg: fmt.Sprintf("key not found: %s", e.attrs.CN)}
 	}
 
 	return fn(session, handle)

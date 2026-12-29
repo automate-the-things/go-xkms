@@ -17,7 +17,11 @@ package pkcs11
 
 import (
 	"context"
+	"crypto"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/x509"
+	"encoding/asn1"
 	"errors"
 	"testing"
 	"time"
@@ -206,23 +210,446 @@ func finishSearch(ctx *pkcs11.Ctx, session pkcs11.SessionHandle) error {
 	return nil
 }
 
-// TestRotateKey_UndoFailureIsReported has the token destroy nothing at all.
-// The error names both failures, because two keys share the name now.
-func TestRotateKey_UndoFailureIsReported(t *testing.T) {
-	b := newProvisionedBackend(t, "rotate-undo-failure")
-	attrs, _ := rotationKey(t, b)
-	onDestroy(t, func(int, *pkcs11.Ctx, pkcs11.SessionHandle, pkcs11.ObjectHandle) error { return errToken })
+// stagedKeys returns the staged replacements of the key attrs names.
+func stagedKeys(t *testing.T, b *Backend, attrs *types.KeyAttributes) []pkcs11.ObjectHandle {
+	t.Helper()
+	var held []pkcs11.ObjectHandle
+	require.NoError(t, b.pool.WithSession(func(session pkcs11.SessionHandle) (err error) {
+		held, err = b.findAllObjects(session, stagedKeyTemplate(attrs))
+		return err
+	}))
+	return held
+}
 
-	err := b.RotateKey(context.Background(), attrs)
+// onSetAttribute has the backend write the attributes of a rotated key through
+// set, which is told the number of the call, from 1. It returns what puts the
+// token's own answer back.
+func onSetAttribute(t *testing.T, set func(call int, ctx *pkcs11.Ctx, session pkcs11.SessionHandle, key pkcs11.ObjectHandle, attrs []*pkcs11.Attribute) error) (restore func()) {
+	t.Helper()
+	prev, call := ctxSetAttributeValue, 0
+	ctxSetAttributeValue = func(ctx *pkcs11.Ctx, session pkcs11.SessionHandle, key pkcs11.ObjectHandle, attrs []*pkcs11.Attribute) error {
+		call++
+		return set(call, ctx, session, key, attrs)
+	}
+	restore = func() { ctxSetAttributeValue = prev }
+	t.Cleanup(restore)
+	return restore
+}
+
+// countGenerated counts the secret keys the backend generates from now on.
+func countGenerated(t *testing.T) *int {
+	t.Helper()
+	prev, count := ctxGenerateKey, 0
+	ctxGenerateKey = func(ctx *pkcs11.Ctx, session pkcs11.SessionHandle, mech []*pkcs11.Mechanism, template []*pkcs11.Attribute) (pkcs11.ObjectHandle, error) {
+		count++
+		return prev(ctx, session, mech, template)
+	}
+	t.Cleanup(func() { ctxGenerateKey = prev })
+	return &count
+}
+
+// anotherBackend returns a second backend on b's token, as another process has
+// one: with its own locks and its own byte counts.
+func anotherBackend(b *Backend) *Backend {
+	other := &Backend{config: b.config, tracker: backend.NewMemoryAEADTracker()}
+	other.SetSessionPool(b.Pool())
+	return other
+}
+
+// stopAfterGenerating leaves the token as a process that exits between the
+// generation of the new key and the destruction of the old one does.
+func stopAfterGenerating(t *testing.T, b *Backend, attrs *types.KeyAttributes) {
+	t.Helper()
+	prev := ctxDestroyObject
+	ctxDestroyObject = func(*pkcs11.Ctx, pkcs11.SessionHandle, pkcs11.ObjectHandle) error { return errToken }
+	defer func() { ctxDestroyObject = prev }()
+	require.ErrorIs(t, b.RotateKey(context.Background(), attrs), errToken)
+	require.Len(t, stagedKeys(t, b, attrs), 1)
+}
+
+// stopBeforeRenaming leaves the token as a process that exits after the
+// destruction of the old key does. The first written calls of the rename that
+// would follow still reach the token. The trial that comes before the
+// destruction is two calls.
+func stopBeforeRenaming(t *testing.T, b *Backend, attrs *types.KeyAttributes, written int) {
+	t.Helper()
+	restore := onSetAttribute(t, func(call int, ctx *pkcs11.Ctx, session pkcs11.SessionHandle, key pkcs11.ObjectHandle, values []*pkcs11.Attribute) error {
+		if call > 2+written {
+			return errToken
+		}
+		return ctx.SetAttributeValue(session, key, values)
+	})
+	defer restore()
+	require.ErrorIs(t, b.RotateKey(context.Background(), attrs), errToken)
+	require.Empty(t, namedSecretKeys(t, b, attrs))
+	require.Len(t, stagedKeys(t, b, attrs), 1)
+}
+
+// TestRotateKey_StoppedBeforeTheOldKeyIsGone stops a rotation while both keys
+// are on the token. The name selects the old key alone, here and in another
+// process, and the next rotation takes up the staged key.
+func TestRotateKey_StoppedBeforeTheOldKeyIsGone(t *testing.T) {
+	b := newProvisionedBackend(t, "rotate-stopped-early")
+	attrs, sealed := rotationKey(t, b)
+	before, generated := namedSecretKeys(t, b, attrs), countGenerated(t)
+	stopAfterGenerating(t, b, attrs)
+
+	other := anotherBackend(b)
+	assert.Equal(t, before, namedSecretKeys(t, b, attrs))
+	assert.True(t, opens(t, other, attrs, sealed))
+	assert.True(t, opens(t, b, attrs, sealMessage(t, other, attrs)))
+	assert.Len(t, stagedKeys(t, b, attrs), 1, "a use must not take the staged key while the old one is there")
+	handle, err := b.FindSecretKey(attrs)
+	require.NoError(t, err)
+	assert.Equal(t, before[0], handle)
+
+	staged := stagedKeys(t, b, attrs)
+	require.NoError(t, other.RotateKey(context.Background(), attrs))
+	assert.Equal(t, staged, namedSecretKeys(t, b, attrs))
+	assert.Empty(t, stagedKeys(t, b, attrs))
+	assert.Equal(t, 1, *generated, "the retry must use the staged key")
+	assert.False(t, opens(t, b, attrs, sealed))
+}
+
+// TestRotateKey_AnotherBackendDuringTheRotation encrypts through a second
+// backend at the moment both keys are on the token. The message must be sealed
+// under the old key, which a rotation that fails then keeps.
+func TestRotateKey_AnotherBackendDuringTheRotation(t *testing.T) {
+	b := newProvisionedBackend(t, "rotate-another-backend")
+	attrs, _ := rotationKey(t, b)
+	other := anotherBackend(b)
+	var during *types.EncryptedData
+	onDestroy(t, func(int, *pkcs11.Ctx, pkcs11.SessionHandle, pkcs11.ObjectHandle) error {
+		during = sealMessage(t, other, attrs)
+		return errToken
+	})
+	require.ErrorIs(t, b.RotateKey(context.Background(), attrs), errToken)
+	assert.True(t, opens(t, b, attrs, during))
+}
+
+// TestRotateKey_StoppedAfterTheOldKeyIsGone stops a rotation once the old key
+// is destroyed: before the new key is renamed and half way through. Whatever
+// comes next finishes it with the same key, in this process or in another.
+func TestRotateKey_StoppedAfterTheOldKeyIsGone(t *testing.T) {
+	ctx := context.Background()
+	next := map[string]func(t *testing.T, b *Backend, attrs *types.KeyAttributes){
+		"rotate again": func(t *testing.T, b *Backend, attrs *types.KeyAttributes) {
+			require.NoError(t, b.RotateKey(ctx, attrs))
+		},
+		"encrypt": func(t *testing.T, b *Backend, attrs *types.KeyAttributes) {
+			sealMessage(t, b, attrs)
+		},
+		"encrypt with a nonce": func(t *testing.T, b *Backend, attrs *types.KeyAttributes) {
+			encrypter, err := b.SymmetricEncrypter(ctx, attrs)
+			require.NoError(t, err)
+			nonce := make([]byte, 12) // new each time: the claims are the process's, not the backend's
+			_, err = rand.Read(nonce)
+			require.NoError(t, err)
+			_, err = encrypter.Encrypt([]byte("message"), &types.EncryptOptions{Nonce: nonce})
+			require.NoError(t, err)
+			_, err = encrypter.Encrypt([]byte("message"), &types.EncryptOptions{Nonce: nonce})
+			require.ErrorIs(t, err, backend.ErrNonceReused, "the nonce must be claimed")
+		},
+		"encrypt without authentication": func(t *testing.T, b *Backend, attrs *types.KeyAttributes) {
+			encrypter, err := b.SymmetricEncrypter(ctx, attrs)
+			require.NoError(t, err)
+			_, err = encrypter.Encrypt(make([]byte, 16), &types.EncryptOptions{Mode: types.CipherModeECB})
+			require.NoError(t, err)
+		},
+		"decrypt what the old key sealed": func(t *testing.T, b *Backend, attrs *types.KeyAttributes) {
+			encrypter, err := b.SymmetricEncrypter(ctx, attrs)
+			require.NoError(t, err)
+			_, err = encrypter.Decrypt(&types.EncryptedData{Ciphertext: []byte("message"), Nonce: make([]byte, 12), Tag: make([]byte, 16)}, nil)
+			require.ErrorContains(t, err, "decryption failed (authentication error)")
+		},
+	}
+	for name, use := range next {
+		for written, state := range []string{"not renamed", "half renamed"} {
+			t.Run(name+"/"+state, func(t *testing.T) {
+				b := newProvisionedBackend(t, "rotate-stopped-late")
+				attrs, sealed := rotationKey(t, b)
+				generated := countGenerated(t)
+				stopBeforeRenaming(t, b, attrs, written)
+				staged := stagedKeys(t, b, attrs)
+				handle, err := b.FindSecretKey(attrs)
+				require.NoError(t, err, "the key is not gone")
+				assert.Equal(t, staged[0], handle)
+
+				use(t, anotherBackend(b), attrs)
+				assert.Equal(t, staged, namedSecretKeys(t, b, attrs))
+				assert.Empty(t, stagedKeys(t, b, attrs))
+				assert.Equal(t, 1, *generated, "one rotation generates one key")
+				assert.False(t, opens(t, b, attrs, sealed))
+				assert.True(t, opens(t, b, attrs, sealMessage(t, b, attrs)))
+			})
+		}
+	}
+}
+
+// TestRotateKey_UnfinishedRotationThatCannotFinish has the token go on refusing
+// the rename. A use reports that instead of taking the staged key.
+func TestRotateKey_UnfinishedRotationThatCannotFinish(t *testing.T) {
+	b := newProvisionedBackend(t, "rotate-stuck")
+	attrs, _ := rotationKey(t, b)
+	stopBeforeRenaming(t, b, attrs, 0)
+	encrypter, err := b.SymmetricEncrypter(context.Background(), attrs)
+	require.NoError(t, err)
+	onSetAttribute(t, func(int, *pkcs11.Ctx, pkcs11.SessionHandle, pkcs11.ObjectHandle, []*pkcs11.Attribute) error {
+		return errToken
+	})
+
+	_, err = encrypter.Encrypt([]byte("message"), nil)
 	require.ErrorIs(t, err, errToken)
-	assert.ErrorContains(t, err, "destroy the old key")
-	assert.ErrorContains(t, err, "may still share the name")
-	assert.Len(t, namedSecretKeys(t, b, attrs), 2)
+	assert.ErrorContains(t, err, "finish the rotation")
+	assert.Len(t, stagedKeys(t, b, attrs), 1)
+	require.ErrorIs(t, (&Backend{}).finishRotation(attrs), ErrNotInitialized)
+}
+
+// TestRotateKey_TokenThatDoesNotRename refuses the rename from the start. The
+// rotation must find that out while the old key is still there.
+func TestRotateKey_TokenThatDoesNotRename(t *testing.T) {
+	for refused, attribute := range map[int]string{1: "CKA_ID", 2: "CKA_LABEL"} {
+		t.Run(attribute, func(t *testing.T) {
+			b := newProvisionedBackend(t, "rotate-no-rename")
+			attrs, sealed := rotationKey(t, b)
+			before := namedSecretKeys(t, b, attrs)
+			onSetAttribute(t, func(call int, ctx *pkcs11.Ctx, session pkcs11.SessionHandle, key pkcs11.ObjectHandle, values []*pkcs11.Attribute) error {
+				if call == refused {
+					return errToken
+				}
+				return ctx.SetAttributeValue(session, key, values)
+			})
+
+			err := b.RotateKey(context.Background(), attrs)
+			require.ErrorIs(t, err, backend.ErrOperationNotSupported)
+			require.ErrorIs(t, err, errToken)
+			assert.ErrorContains(t, err, attribute)
+			assert.Equal(t, before, namedSecretKeys(t, b, attrs))
+			assert.Empty(t, stagedKeys(t, b, attrs))
+			assert.True(t, opens(t, b, attrs, sealed))
+		})
+	}
+}
+
+// TestRotateKey_StagedKeyIsNotDiscarded fails the destruction of a staged key
+// that is not going to be used. The error names both failures.
+func TestRotateKey_StagedKeyIsNotDiscarded(t *testing.T) {
+	for name, answer := range map[string]error{"an error": errToken, "only says so": nil} {
+		t.Run(name, func(t *testing.T) {
+			b := newProvisionedBackend(t, "rotate-no-discard")
+			attrs, sealed := rotationKey(t, b)
+			onSetAttribute(t, func(int, *pkcs11.Ctx, pkcs11.SessionHandle, pkcs11.ObjectHandle, []*pkcs11.Attribute) error {
+				return pkcs11.Error(pkcs11.CKR_ATTRIBUTE_READ_ONLY)
+			})
+			onDestroy(t, func(int, *pkcs11.Ctx, pkcs11.SessionHandle, pkcs11.ObjectHandle) error { return answer })
+
+			err := b.RotateKey(context.Background(), attrs)
+			require.ErrorIs(t, err, pkcs11.Error(pkcs11.CKR_ATTRIBUTE_READ_ONLY))
+			if answer == nil {
+				answer = hardware.ErrDeleteNotSupportedOnToken
+			}
+			require.ErrorIs(t, err, answer)
+			assert.ErrorContains(t, err, "staged key may still be on the token")
+			assert.True(t, opens(t, b, attrs, sealed))
+		})
+	}
+}
+
+// failingTracker is a byte counter whose named calls fail.
+type failingTracker struct {
+	types.AEADSafetyTracker
+	options, setOptions, reset error
+}
+
+func (f *failingTracker) GetAEADOptions(keyID string) (*types.AEADOptions, error) {
+	if f.options != nil {
+		return nil, f.options
+	}
+	return f.AEADSafetyTracker.GetAEADOptions(keyID)
+}
+
+func (f *failingTracker) SetAEADOptions(keyID string, options *types.AEADOptions) error {
+	if f.setOptions != nil {
+		return f.setOptions
+	}
+	return f.AEADSafetyTracker.SetAEADOptions(keyID, options)
+}
+
+func (f *failingTracker) ResetTracking(keyID string) error {
+	if f.reset != nil {
+		return f.reset
+	}
+	return f.AEADSafetyTracker.ResetTracking(keyID)
+}
+
+// TestRotateKey_TrackerFailure fails the byte counter. What is prepared before
+// the old key goes leaves the token as it was; a count that is not restarted
+// afterwards leaves a rotation that the retry finishes with the same key.
+func TestRotateKey_TrackerFailure(t *testing.T) {
+	ctx := context.Background()
+	for name, fail := range map[string]failingTracker{
+		"the options are not read": {options: errToken},
+		"the options are not set":  {setOptions: errToken},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newProvisionedBackend(t, "rotate-tracker")
+			attrs, sealed := rotationKey(t, b)
+			before, generated := namedSecretKeys(t, b, attrs), countGenerated(t)
+			fail.AEADSafetyTracker = backend.NewMemoryAEADTracker()
+			working := b.tracker
+			b.tracker = &fail
+			require.ErrorIs(t, b.RotateKey(ctx, attrs), errToken)
+			b.tracker = working
+			assert.Equal(t, before, namedSecretKeys(t, b, attrs))
+			assert.Zero(t, *generated)
+			assert.True(t, opens(t, b, attrs, sealed))
+		})
+	}
+
+	t.Run("the count is not restarted", func(t *testing.T) {
+		b := newProvisionedBackend(t, "rotate-tracker-reset")
+		attrs, _ := rotationKey(t, b)
+		generated, tracker := countGenerated(t), &failingTracker{AEADSafetyTracker: b.tracker, reset: errToken}
+		b.tracker = tracker
+		require.ErrorIs(t, b.RotateKey(ctx, attrs), errToken)
+		staged := stagedKeys(t, b, attrs)
+		require.Len(t, staged, 1)
+		assert.Empty(t, namedSecretKeys(t, b, attrs))
+
+		tracker.reset = nil
+		require.NoError(t, b.RotateKey(ctx, attrs))
+		assert.Equal(t, staged, namedSecretKeys(t, b, attrs))
+		assert.Equal(t, 1, *generated, "the retry must not rotate again")
+		counted, err := b.tracker.GetBytesEncrypted(createKeyID(attrs))
+		require.NoError(t, err)
+		assert.Zero(t, counted)
+	})
+}
+
+// TestRotateKey_RefusesAnotherSize asks for a replacement of another size than
+// the key on the token has. The name does not tell the size.
+func TestRotateKey_RefusesAnotherSize(t *testing.T) {
+	ctx := context.Background()
+	b := newProvisionedBackend(t, "rotate-size")
+	attrs, sealed := rotationKey(t, b)
+	before, generated := namedSecretKeys(t, b, attrs), countGenerated(t)
+	smaller := symmetricAttrs(attrs.CN, types.SymmetricAES128GCM)
+
+	err := b.RotateKey(ctx, smaller)
+	require.ErrorIs(t, err, backend.ErrInvalidAlgorithm)
+	assert.ErrorContains(t, err, "256")
+	assert.Zero(t, *generated)
+	assert.Equal(t, before, namedSecretKeys(t, b, attrs))
+	assert.True(t, opens(t, b, attrs, sealed))
+
+	stopBeforeRenaming(t, b, attrs, 0)
+	require.ErrorIs(t, b.RotateKey(ctx, smaller), backend.ErrInvalidAlgorithm)
+	assert.Len(t, stagedKeys(t, b, attrs), 1)
+}
+
+// TestRotateKey_AnotherReplacementAppears has another process stage a key
+// between the first search and the second. Only the key generated here goes.
+func TestRotateKey_AnotherReplacementAppears(t *testing.T) {
+	b := newProvisionedBackend(t, "rotate-two-staged")
+	attrs, sealed := rotationKey(t, b)
+	stagedName := createKeyID(attrs) + stagedKeySuffix
+	var foreign pkcs11.ObjectHandle
+	prev := ctxGenerateKey
+	ctxGenerateKey = func(ctx *pkcs11.Ctx, session pkcs11.SessionHandle, mech []*pkcs11.Mechanism, template []*pkcs11.Attribute) (pkcs11.ObjectHandle, error) {
+		foreign = GenerateForeignSecretKey(t, b, stagedName, stagedName)
+		return prev(ctx, session, mech, template)
+	}
+	t.Cleanup(func() { ctxGenerateKey = prev })
+
+	require.ErrorIs(t, b.RotateKey(context.Background(), attrs), backend.ErrOperationNotSupported)
+	assert.Equal(t, []pkcs11.ObjectHandle{foreign}, stagedKeys(t, b, attrs))
+	assert.True(t, opens(t, b, attrs, sealed))
+
+	GenerateForeignSecretKey(t, b, stagedName, stagedName)
+	require.ErrorIs(t, b.RotateKey(context.Background(), attrs), backend.ErrOperationNotSupported, "two staged keys")
+	assert.True(t, opens(t, b, attrs, sealed))
+}
+
+// TestRotateKey_OldKeyGoesAway has the old key vanish while the new one is
+// generated. The staged key may be the only one left, so it stays.
+func TestRotateKey_OldKeyGoesAway(t *testing.T) {
+	b := newProvisionedBackend(t, "rotate-old-gone")
+	attrs, _ := rotationKey(t, b)
+	old := namedSecretKeys(t, b, attrs)[0]
+	prev := ctxGenerateKey
+	ctxGenerateKey = func(ctx *pkcs11.Ctx, session pkcs11.SessionHandle, mech []*pkcs11.Mechanism, template []*pkcs11.Attribute) (pkcs11.ObjectHandle, error) {
+		require.NoError(t, ctx.DestroyObject(session, old))
+		return prev(ctx, session, mech, template)
+	}
+	t.Cleanup(func() { ctxGenerateKey = prev })
+
+	require.ErrorIs(t, b.RotateKey(context.Background(), attrs), backend.ErrKeyNotFound)
+	assert.Len(t, stagedKeys(t, b, attrs), 1)
+}
+
+// TestStagedKey_ListAndDelete lists one key for a name in every state of a
+// rotation, and deletes the staged key with it: left behind, it would come
+// back as the key.
+func TestStagedKey_ListAndDelete(t *testing.T) {
+	ctx := context.Background()
+	for name, stop := range map[string]func(*testing.T, *Backend, *types.KeyAttributes){
+		"both keys on the token": stopAfterGenerating,
+		"the new key alone":      func(t *testing.T, b *Backend, attrs *types.KeyAttributes) { stopBeforeRenaming(t, b, attrs, 0) },
+		"the new key, half renamed": func(t *testing.T, b *Backend, attrs *types.KeyAttributes) {
+			stopBeforeRenaming(t, b, attrs, 1)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newProvisionedBackend(t, "rotate-list")
+			attrs, _ := rotationKey(t, b)
+			stop(t, b, attrs)
+
+			listed, err := b.ListKeys(ctx)
+			require.NoError(t, err)
+			require.Len(t, listed, 1)
+			assert.Equal(t, attrs.CN, listed[0].CN)
+			assert.Equal(t, attrs.SymmetricAlgorithm, listed[0].SymmetricAlgorithm)
+
+			require.NoError(t, b.DeleteKey(ctx, attrs))
+			assert.Empty(t, namedSecretKeys(t, b, attrs))
+			assert.Empty(t, stagedKeys(t, b, attrs))
+			_, err = b.FindSecretKey(attrs)
+			require.ErrorIs(t, err, backend.ErrKeyNotFound)
+		})
+	}
+
+	t.Run("a key of other software", func(t *testing.T) {
+		b := newProvisionedBackend(t, "rotate-list-foreign")
+		GenerateForeignSecretKey(t, b, "theirs."+stagedKeySuffix, "id")
+		listed, err := b.ListKeys(ctx)
+		require.NoError(t, err)
+		require.Len(t, listed, 1)
+		assert.Equal(t, "theirs."+stagedKeySuffix, listed[0].CN)
+		assert.Empty(t, listed[0].SymmetricAlgorithm)
+	})
+}
+
+// TestCapabilities_KeyRotation declares the rotation RotateKey performs: of an
+// AES key on a generic token, and of none on a PIV token.
+func TestCapabilities_KeyRotation(t *testing.T) {
+	t.Run("generic token", func(t *testing.T) {
+		b := newProvisionedBackend(t, "rotate-capability")
+		attrs, _ := rotationKey(t, b)
+		require.NoError(t, b.RotateKey(context.Background(), attrs))
+		assert.True(t, b.Capabilities().KeyRotation)
+	})
+	t.Run("PIV token", func(t *testing.T) {
+		b := NewUnreadPIVBackend(t, "rotate-capability-piv")
+		attrs := symmetricAttrs("aes", types.SymmetricAES256GCM)
+		require.ErrorIs(t, b.RotateKey(context.Background(), attrs), backend.ErrOperationNotSupported)
+		assert.False(t, b.Capabilities().KeyRotation)
+	})
 }
 
 // TestRotateKey_UnverifiedDestructionKeepsTheNewKey fails the search that
 // follows the destruction of the old key. The rotation is not reported as
-// done, and the new key, the only one left, is not touched.
+// done, the new key, the only one left, is not touched, and the next use
+// finishes the rotation with it.
 func TestRotateKey_UnverifiedDestructionKeepsTheNewKey(t *testing.T) {
 	b := newProvisionedBackend(t, "rotate-unverified")
 	attrs, sealed := rotationKey(t, b)
@@ -244,11 +671,13 @@ func TestRotateKey_UnverifiedDestructionKeepsTheNewKey(t *testing.T) {
 	require.NoError(t, b.pool.WithSession(func(session pkcs11.SessionHandle) error {
 		return finishSearch(b.p11ctx, session)
 	}))
-	after := namedSecretKeys(t, b, attrs)
-	require.Len(t, after, 1)
-	assert.NotEqual(t, before, after)
+	staged := stagedKeys(t, b, attrs)
+	require.Len(t, staged, 1)
 	assert.False(t, opens(t, b, attrs, sealed))
 	assert.True(t, opens(t, b, attrs, sealMessage(t, b, attrs)), "the new key must work")
+	after := namedSecretKeys(t, b, attrs)
+	assert.Equal(t, staged, after)
+	assert.NotEqual(t, before, after)
 }
 
 // TestRotateKey_DestroyErrorAfterTheFact has the token destroy the old key and
@@ -267,8 +696,8 @@ func TestRotateKey_DestroyErrorAfterTheFact(t *testing.T) {
 
 // TestRotateKey_WaitsForUsesOfTheKey holds the lock of a rotation and starts an
 // encryption and a decryption, then holds the lock of a use and starts a
-// rotation. Each must wait: both keys of a rotation are on the token for a
-// moment, and a use that ran then could take the one that goes.
+// rotation. Each must wait: a use that ran during a rotation could take the key
+// that goes.
 func TestRotateKey_WaitsForUsesOfTheKey(t *testing.T) {
 	b := newProvisionedBackend(t, "rotate-concurrent")
 	ctx := context.Background()
@@ -332,22 +761,27 @@ func TestRotateKey_RefusesAnExtractableKey(t *testing.T) {
 	assert.True(t, opens(t, b, attrs, sealed))
 }
 
-// TestRequireNotExtractable accepts CK_FALSE alone.
-func TestRequireNotExtractable(t *testing.T) {
+// TestCheckRotatable accepts CK_FALSE and the requested size alone.
+func TestCheckRotatable(t *testing.T) {
 	flag := func(value ...byte) *pkcs11.Attribute {
 		return &pkcs11.Attribute{Type: pkcs11.CKA_EXTRACTABLE, Value: value}
 	}
-	require.NoError(t, requireNotExtractable([]*pkcs11.Attribute{flag(0)}))
+	size := pkcs11.NewAttribute(pkcs11.CKA_VALUE_LEN, uint(32))
+	require.NoError(t, checkRotatable([]*pkcs11.Attribute{flag(0), size}, 256))
+	require.ErrorIs(t, checkRotatable([]*pkcs11.Attribute{flag(0), size}, 128), backend.ErrInvalidAlgorithm)
 	for name, answer := range map[string][]*pkcs11.Attribute{
-		"true":         {flag(1)},
-		"no answer":    nil,
-		"nil":          {nil},
-		"no value":     {flag()},
-		"a long value": {flag(0, 0)},
-		"two answers":  {flag(0), flag(0)},
+		"extractable":   {flag(1), size},
+		"no answer":     nil,
+		"nil":           {nil, size},
+		"no value":      {flag(), size},
+		"a long value":  {flag(0, 0), size},
+		"no size":       {flag(0)},
+		"a nil size":    {flag(0), nil},
+		"an empty size": {flag(0), flag()},
+		"three answers": {flag(0), flag(0), size},
 	} {
 		t.Run(name, func(t *testing.T) {
-			require.ErrorIs(t, requireNotExtractable(answer), backend.ErrOperationNotSupported)
+			require.ErrorIs(t, checkRotatable(answer, 256), backend.ErrOperationNotSupported)
 		})
 	}
 }
@@ -459,32 +893,189 @@ func TestQuantumPublicKey_Equal(t *testing.T) {
 }
 
 // TestQuantumPublicValue_ReadsTheObject reads the value of the object behind a
-// handle, and none where the token has no such object. A pool that cannot
-// serve is an error. SoftHSM has no post-quantum key, so a data object with a
-// CKA_VALUE stands for one.
+// handle, and none for no handle or an object without one. A handle that names
+// no object is an error. SoftHSM has no post-quantum key, so a data object with
+// a CKA_VALUE stands for one.
 func TestQuantumPublicValue_ReadsTheObject(t *testing.T) {
 	b := newProvisionedBackend(t, "quantum-value")
-	var handle pkcs11.ObjectHandle
-	require.NoError(t, b.pool.WithSession(func(session pkcs11.SessionHandle) (err error) {
-		handle, err = b.p11ctx.CreateObject(session, []*pkcs11.Attribute{
+	pair := ecdsaKeyAttrs("pair", elliptic.P256())
+	_, err := b.GenerateKey(context.Background(), pair)
+	require.NoError(t, err)
+
+	require.NoError(t, b.pool.WithSession(func(session pkcs11.SessionHandle) error {
+		handle, err := b.p11ctx.CreateObject(session, []*pkcs11.Attribute{
 			pkcs11.NewAttribute(pkcs11.CKA_CLASS, pkcs11.CKO_DATA),
 			pkcs11.NewAttribute(pkcs11.CKA_TOKEN, true),
 			pkcs11.NewAttribute(pkcs11.CKA_LABEL, "public key"),
 			pkcs11.NewAttribute(pkcs11.CKA_VALUE, []byte{1, 2, 3}),
 		})
+		require.NoError(t, err)
+		value, err := quantumPublicValue(b.p11ctx, session, handle)
+		require.NoError(t, err)
+		assert.Equal(t, []byte{1, 2, 3}, value)
+
+		value, err = quantumPublicValue(b.p11ctx, session, 0)
+		require.NoError(t, err)
+		assert.Nil(t, value)
+
+		noValue, err := b.findObjectsByClassAndID(session, pkcs11.CKO_PUBLIC_KEY, []byte(createKeyID(pair)))
+		require.NoError(t, err)
+		require.Len(t, noValue, 1)
+		value, err = quantumPublicValue(b.p11ctx, session, noValue[0])
+		require.NoError(t, err)
+		assert.Nil(t, value)
+
+		_, err = quantumPublicValue(b.p11ctx, session, handle+1000)
+		require.ErrorIs(t, err, pkcs11.Error(pkcs11.CKR_OBJECT_HANDLE_INVALID))
+		return nil
+	}))
+}
+
+// standInMLDSA has the token treat P-256 key pairs as ML-DSA-65 ones, which
+// SoftHSM does not have: it generates them, reports them as ML-DSA keys and
+// gives them the public value read returns.
+func standInMLDSA(t *testing.T, b *Backend, read func(ctx *pkcs11.Ctx, session pkcs11.SessionHandle, public pkcs11.ObjectHandle) ([]byte, error)) *types.KeyAttributes {
+	t.Helper()
+	prevGenerate, prevRead := ctxGenerateQuantumKeyPair, ctxReadPublicValue
+	prevType, prevFactory := quantumFamilyMLDSA.keyType, signerFactories[pkcs11.CKK_EC]
+	t.Cleanup(func() {
+		ctxGenerateQuantumKeyPair, ctxReadPublicValue = prevGenerate, prevRead
+		quantumFamilyMLDSA.keyType, signerFactories[pkcs11.CKK_EC] = prevType, prevFactory
+	})
+	quantumFamilyMLDSA.keyType = pkcs11.CKK_EC
+	signerFactories[pkcs11.CKK_EC] = quantumSignerFactory(quantumFamilyMLDSA)
+	b.supportsMLDSA, b.mldsaSets = true, []types.QuantumAlgorithm{types.QuantumAlgorithmMLDSA65}
+	attrs := &types.KeyAttributes{
+		CN:                "pq",
+		StoreType:         types.StorePKCS11,
+		KeyType:           types.KeyTypeSigning,
+		QuantumAttributes: &types.QuantumAttributes{Algorithm: types.QuantumAlgorithmMLDSA65},
+	}
+	ctxGenerateQuantumKeyPair = func(ctx *pkcs11.Ctx, session pkcs11.SessionHandle, _ []*pkcs11.Mechanism, _, _ []*pkcs11.Attribute) (pkcs11.ObjectHandle, pkcs11.ObjectHandle, error) {
+		id := []byte(createQuantumKeyID(attrs))
+		p256, err := asn1.Marshal(asn1.ObjectIdentifier{1, 2, 840, 10045, 3, 1, 7})
+		require.NoError(t, err)
+		return ctx.GenerateKeyPair(session, []*pkcs11.Mechanism{pkcs11.NewMechanism(pkcs11.CKM_EC_KEY_PAIR_GEN, nil)},
+			[]*pkcs11.Attribute{
+				pkcs11.NewAttribute(pkcs11.CKA_TOKEN, true),
+				pkcs11.NewAttribute(pkcs11.CKA_ID, id),
+				pkcs11.NewAttribute(pkcs11.CKA_EC_PARAMS, p256),
+			},
+			[]*pkcs11.Attribute{
+				pkcs11.NewAttribute(pkcs11.CKA_TOKEN, true),
+				pkcs11.NewAttribute(pkcs11.CKA_ID, id),
+				pkcs11.NewAttribute(pkcs11.CKA_SIGN, true),
+			})
+	}
+	ctxReadPublicValue = func(ctx *pkcs11.Ctx, session pkcs11.SessionHandle, public pkcs11.ObjectHandle) ([]*pkcs11.Attribute, error) {
+		value, err := read(ctx, session, public)
+		if err != nil {
+			return nil, err
+		}
+		return []*pkcs11.Attribute{{Type: pkcs11.CKA_VALUE, Value: value}}, nil
+	}
+	return attrs
+}
+
+// readPoint gives a stand-in key its own value, the EC point.
+func readPoint(ctx *pkcs11.Ctx, session pkcs11.SessionHandle, public pkcs11.ObjectHandle) ([]byte, error) {
+	answer, err := ctx.GetAttributeValue(session, public, []*pkcs11.Attribute{pkcs11.NewAttribute(pkcs11.CKA_EC_POINT, nil)})
+	if err != nil {
+		return nil, err
+	}
+	return answer[0].Value, nil
+}
+
+// pairObjects returns the token objects of the key attrs names.
+func pairObjects(t *testing.T, b *Backend, attrs *types.KeyAttributes) (held []pkcs11.ObjectHandle) {
+	t.Helper()
+	require.NoError(t, b.pool.WithSession(func(session pkcs11.SessionHandle) (err error) {
+		held, err = b.findAllObjects(session, []*pkcs11.Attribute{pkcs11.NewAttribute(pkcs11.CKA_ID, []byte(createQuantumKeyID(attrs)))})
 		return err
 	}))
+	return held
+}
 
-	signer, err := newQuantumSigner(quantumFamilyMLDSA, b.pool, handle, 0, []byte("key"))
+// TestGenerateQuantumKey_UnreadPublicKeyLeavesNoPair fails the read of the new
+// public key. Neither half of the pair stays, and a half that does is reported.
+func TestGenerateQuantumKey_UnreadPublicKeyLeavesNoPair(t *testing.T) {
+	b := newProvisionedBackend(t, "quantum-rollback")
+	attrs := standInMLDSA(t, b, func(*pkcs11.Ctx, pkcs11.SessionHandle, pkcs11.ObjectHandle) ([]byte, error) {
+		return nil, pkcs11.Error(pkcs11.CKR_OBJECT_HANDLE_INVALID)
+	})
+	_, err := b.GenerateKey(context.Background(), attrs)
+	require.ErrorIs(t, err, pkcs11.Error(pkcs11.CKR_OBJECT_HANDLE_INVALID))
+	assert.Empty(t, pairObjects(t, b, attrs))
+
+	onDestroy(t, func(call int, ctx *pkcs11.Ctx, session pkcs11.SessionHandle, key pkcs11.ObjectHandle) error {
+		if call == 1 {
+			return errToken
+		}
+		return ctx.DestroyObject(session, key)
+	})
+	_, err = b.GenerateKey(context.Background(), attrs)
+	require.ErrorIs(t, err, errToken)
+	require.ErrorIs(t, err, pkcs11.Error(pkcs11.CKR_OBJECT_HANDLE_INVALID))
+	assert.ErrorContains(t, err, "still on the token")
+	assert.Len(t, pairObjects(t, b, attrs), 1, "the other half must still be destroyed")
+}
+
+// TestQuantumSigner_SignsWithTheKeyItShows signs through a signer whose handles
+// are from another session, and through one whose pair was replaced or lost
+// its public half. Only a key with the value the signer shows is used.
+func TestQuantumSigner_SignsWithTheKeyItShows(t *testing.T) {
+	ctx := context.Background()
+	b := newProvisionedBackend(t, "quantum-sign")
+	attrs := standInMLDSA(t, b, readPoint)
+	var used []pkcs11.ObjectHandle
+	prev := ctxSignInit
+	ctxSignInit = func(_ *pkcs11.Ctx, _ pkcs11.SessionHandle, _ []*pkcs11.Mechanism, key pkcs11.ObjectHandle) error {
+		used = append(used, key)
+		return errToken
+	}
+	t.Cleanup(func() { ctxSignInit = prev })
+	sign := func(signer crypto.Signer) error {
+		_, err := signer.Sign(nil, []byte("message"), crypto.Hash(0))
+		return err
+	}
+
+	_, err := b.GenerateKey(ctx, attrs)
 	require.NoError(t, err)
-	public, ok := signer.Public().(*pkcs11QuantumPublicKey)
+	found, err := b.Signer(ctx, attrs)
+	require.NoError(t, err)
+	signer, ok := found.(*pkcs11MLDSASigner)
 	require.True(t, ok)
-	assert.Equal(t, []byte{1, 2, 3}, public.value)
+	require.NotEmpty(t, signer.publicValue, "the lookup must read the value")
+	current := signer.privateHandle
+	signer.privateHandle, signer.publicHandle = 9001, 9002
+	require.ErrorIs(t, sign(signer), errToken)
+	assert.Equal(t, []pkcs11.ObjectHandle{current}, used, "the handle must be the signing session's")
 
-	value, err := quantumPublicValue(b.pool, handle+1000)
+	used = nil
+	require.NoError(t, b.DeleteKey(ctx, attrs))
+	require.ErrorIs(t, sign(signer), backend.ErrKeyNotFound)
+	generated, err := b.GenerateKey(ctx, attrs)
 	require.NoError(t, err)
-	assert.Nil(t, value)
+	require.ErrorIs(t, sign(signer), backend.ErrKeyNotFound, "the pair was replaced")
+	replacement, ok := generated.(*pkcs11MLDSASigner)
+	require.True(t, ok)
+	require.NoError(t, b.pool.WithSession(func(session pkcs11.SessionHandle) error {
+		return b.p11ctx.DestroyObject(session, replacement.publicHandle)
+	}))
+	require.ErrorIs(t, sign(replacement), backend.ErrKeyNotFound, "the public half is gone")
+	assert.Empty(t, used)
+}
 
-	_, err = newQuantumSigner(quantumFamilyMLDSA, &SessionPool{}, handle, 0, nil)
-	require.ErrorIs(t, err, ErrSessionPoolClosed)
+// TestFindKeyPairByID_UnreadQuantumValue reports a public value the token does
+// not give because the object is gone, not a key without an identity.
+func TestFindKeyPairByID_UnreadQuantumValue(t *testing.T) {
+	b := newProvisionedBackend(t, "quantum-unread")
+	attrs := standInMLDSA(t, b, readPoint)
+	_, err := b.GenerateKey(context.Background(), attrs)
+	require.NoError(t, err)
+	ctxReadPublicValue = func(*pkcs11.Ctx, pkcs11.SessionHandle, pkcs11.ObjectHandle) ([]*pkcs11.Attribute, error) {
+		return nil, pkcs11.Error(pkcs11.CKR_OBJECT_HANDLE_INVALID)
+	}
+	_, err = b.Signer(context.Background(), attrs)
+	require.ErrorIs(t, err, pkcs11.Error(pkcs11.CKR_OBJECT_HANDLE_INVALID))
 }

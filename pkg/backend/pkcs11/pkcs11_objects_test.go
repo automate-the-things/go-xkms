@@ -1829,8 +1829,13 @@ func TestCreateKeyID_InvertedByListKeys(t *testing.T) {
 func TestPkcs11MLDSASigner_SignRejectedByToken(t *testing.T) {
 	b := newProvisionedBackend(t, "mldsa-unsupported")
 
+	// A real key pair, so the refusal is about the mechanism.
+	attrs := ecdsaKeyAttrs("mldsa-unsupported", elliptic.P256())
+	_, err := b.GenerateKey(context.Background(), attrs)
+	require.NoError(t, err)
 	signer := &pkcs11MLDSASigner{
 		pool:      b.Pool(),
+		label:     createKeyID(attrs),
 		algorithm: "ML-DSA-65",
 		family:    quantumFamilyMLDSA,
 	}
