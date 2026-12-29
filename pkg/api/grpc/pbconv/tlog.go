@@ -16,8 +16,12 @@ package pbconv
 import (
 	"context"
 
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
+	"google.golang.org/grpc/status"
+
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/internal/tlogerr"
 )
 
 // TransparencyLogAppendRequestFromProto converts a proto request.
@@ -77,7 +81,8 @@ var _ transport.TransparencyLogService = TransparencyLogClient{}
 // TransparencyLogClient serves transport.TransparencyLogService over a
 // generated xkms.v1 client. The gRPC and Unix-socket transports, which both
 // speak the generated protocol, delegate to it once they hold a connection.
-// Errors are the server's gRPC status errors, unchanged.
+// An error is the server's gRPC status error; one that carries a known reason
+// is also the typed error of the verb.
 type TransparencyLogClient struct {
 	// Client is the connected generated client.
 	Client pb.KeystoreServiceClient
@@ -97,7 +102,7 @@ func (c TransparencyLogClient) TransparencyLogAppend(ctx context.Context, req *t
 		Reason:   req.Reason,
 	})
 	if err != nil {
-		return nil, err
+		return nil, restoreTransparencyLogError(err)
 	}
 	return &transport.TransparencyLogAppendResponse{
 		Log:   resp.GetLog(),
@@ -115,7 +120,7 @@ func (c TransparencyLogClient) TransparencyLogHead(ctx context.Context, req *tra
 		Log:      req.Log,
 	})
 	if err != nil {
-		return nil, err
+		return nil, restoreTransparencyLogError(err)
 	}
 	return &transport.TransparencyLogHeadResponse{
 		Log:        resp.GetLog(),
@@ -137,7 +142,7 @@ func (c TransparencyLogClient) TransparencyLogInclusionProof(ctx context.Context
 		Size:     req.Size,
 	})
 	if err != nil {
-		return nil, err
+		return nil, restoreTransparencyLogError(err)
 	}
 	return &transport.TransparencyLogInclusionProofResponse{
 		Log:    resp.GetLog(),
@@ -160,7 +165,7 @@ func (c TransparencyLogClient) TransparencyLogConsistencyProof(ctx context.Conte
 		Size2:    req.Size2,
 	})
 	if err != nil {
-		return nil, err
+		return nil, restoreTransparencyLogError(err)
 	}
 	return &transport.TransparencyLogConsistencyProofResponse{
 		Log:    resp.GetLog(),
@@ -168,4 +173,19 @@ func (c TransparencyLogClient) TransparencyLogConsistencyProof(ctx context.Conte
 		Size2:  resp.GetSize2(),
 		Hashes: resp.GetHashes(),
 	}, nil
+}
+
+// restoreTransparencyLogError restores the typed error a transparency log
+// refusal names in its details. Any other error stays unchanged.
+func restoreTransparencyLogError(err error) error {
+	st, ok := status.FromError(err)
+	if !ok {
+		return err
+	}
+	for _, detail := range st.Details() {
+		if info, ok := detail.(*errdetails.ErrorInfo); ok && info.GetDomain() == tlogerr.Domain {
+			return tlogerr.Restore(err, info.GetReason(), info.GetMetadata())
+		}
+	}
+	return err
 }

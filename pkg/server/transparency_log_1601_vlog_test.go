@@ -32,6 +32,15 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
+// tlogNodeConfig returns the configuration of a node with a CA and RBAC: the
+// transparency log verbs refuse every caller when no authorizer is enabled.
+func tlogNodeConfig(t *testing.T) *config.Config {
+	t.Helper()
+	cfg := reproCA793Config(t, t.TempDir())
+	cfg.Auth.EnableRBAC = true
+	return cfg
+}
+
 // TestTransparencyLog_OverTheNode (#1601): the service New wires appends to,
 // signs and proves a tenant's log on the real node, whose authorizer decides
 // on the caller and on the service principal alike.
@@ -39,7 +48,7 @@ func TestTransparencyLog_OverTheNode(t *testing.T) {
 	xkms.Reset()
 	defer xkms.Reset()
 
-	s, err := New(reproCA793Config(t, t.TempDir()))
+	s, err := New(tlogNodeConfig(t))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = s.Shutdown() })
 	svc := s.XKMSService()
@@ -81,7 +90,7 @@ func TestTransparencyLog_CAIssuances(t *testing.T) {
 	xkms.Reset()
 	defer xkms.Reset()
 
-	s, err := New(reproCA793Config(t, t.TempDir()))
+	s, err := New(tlogNodeConfig(t))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = s.Shutdown() })
 	svc := s.XKMSService()
@@ -123,7 +132,7 @@ func TestTransparencyLog_TenantsOverTheNode(t *testing.T) {
 	xkms.Reset()
 	defer xkms.Reset()
 
-	cfg := reproCA793Config(t, t.TempDir())
+	cfg := tlogNodeConfig(t)
 	cfg.Barrier = config.BarrierConfig{Enabled: true, Strategy: "none"}
 	s, err := New(cfg)
 	require.NoError(t, err)
