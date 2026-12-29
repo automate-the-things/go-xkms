@@ -48,7 +48,6 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/embeddednode"
-	"github.com/jeremyhahn/go-xkms/pkg/embeddednode/serviceprincipal"
 	"github.com/jeremyhahn/go-xkms/pkg/server"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/firstbootca"
 	"github.com/jeremyhahn/go-xkms/test/integration/xkmsdtest"
@@ -242,13 +241,13 @@ func (m *member) startStandIn(ctx context.Context, raftCA *clusterCA) error {
 			CACert: raftCA.CertPEM, Cert: m.cert.CertPEM, Key: m.cert.KeyPEM,
 		}),
 		qrdbnode.WithSealPassphrase(m.passphrase),
-		serviceprincipal.ClusteredOption(),
+		operatorOption(),
 	}
 	if m.joinPort != 0 {
 		cfg.ClusterJoin.Enabled = true
 		cfg.ClusterJoin.ListenHost = "127.0.0.1"
 		cfg.ClusterJoin.ListenPort = m.joinPort
-		opts = append(opts, operatorOption(), qrdbnode.WithClusterCAMaterial(raftCA.CertPEM, raftCA.keyPEM))
+		opts = append(opts, qrdbnode.WithClusterCAMaterial(raftCA.CertPEM, raftCA.keyPEM))
 	}
 	m.standIn, err = qrdbnode.NewClusteredNode(ctx, cfg, addrs, nil, opts...)
 	return err
