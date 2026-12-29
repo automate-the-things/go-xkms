@@ -62,7 +62,7 @@ type cellStep func(t *testing.T, cmd commands.CommandDefinition) (map[string]str
 func runWorkflowCell(t *testing.T, runner *commands.TestRunner, protocol commands.ProtocolType,
 	family commands.CommandCategory, step cellStep, check func(*testing.T, *commands.TestResult)) {
 	t.Helper()
-	tags := enabledBuildTags()
+	tags := enabledBuildTags(t)
 	available := protocol == commands.ProtocolEmbedded || isProtocolAvailable(t, runner, protocol)
 	for _, cmd := range commands.CommandsByCategory(family) {
 		ok := t.Run(cmd.Name, func(t *testing.T) {
