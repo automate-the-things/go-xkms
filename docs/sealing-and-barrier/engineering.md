@@ -237,7 +237,8 @@ const CloudNodeSealSubdir = "node-seal"
 `barrier.enabled`. It builds the configured strategy: `tpm2` from the
 platform TPM, `pkcs11` with the PIN released from the pre-barrier store,
 the cloud strategies from their backend over
-`<datastore.path>/node-seal/<strategy>`, and `vault` with its token released
+`<datastore.path>/node-seal/<strategy>` with the credential of the named
+source (see "Cloud seal credential" below), and `vault` with its token released
 from the pre-barrier store. `none`, `passphrase` and `shamir` leave
 `Strategy` nil; go-qrdb builds those itself. A cloud strategy not compiled
 into the binary (its build tag is absent) is a `*NodeSealError`.
@@ -565,12 +566,51 @@ Per-strategy credentials:
 |---|---|
 | `tpm2` | platform/TPM authorization, plus PCR policy where configured |
 | `pkcs11` | the token user PIN; for the node seal and xkey's barrier, the PIN sealed in the pre-barrier store (see below) |
-| `awskms` / `gcpkms` / `azurekv` / `vault` | the provider's own ambient credential chain by default, from the **process's** environment — `xkmsd`'s or `xkey`'s, whichever builds the strategy (go-xkms#757); an explicit credential is a `*types.SecretValue` config reference, never a literal |
+| `awskms` / `gcpkms` / `azurekv` in `xkmsd` | the source `backends.<strategy>.credential_source` names, and no other (see below) |
+| `awskms` / `gcpkms` / `azurekv` in `xkey`, and `vault` | the provider's own ambient credential chain by default, from the **process's** environment (go-xkms#757); an explicit credential is a `*types.SecretValue` config reference, never a literal |
 | `passphrase` | a passphrase |
 | `shamir` | M-of-N shares |
 | `none` | none — encryption disabled |
 
 A TPM2 sealed object is bound to a named TPM policy (`pkg/tpm2/policy`, [`../tpm-policies/`](../tpm-policies/)) through `SealRequest.TPMPolicy`.
+
+**Cloud seal credential.** `backends.<awskms|gcpkms|azurekv>.credential_source`
+names where the node seal (`barrier.strategy`) and the platform secret store
+(`credentials.seal_strategy`) of that provider take their credential. It has no
+default. The section's other credential keys and the environment of the process
+are not read for a seal.
+
+| Value | Credential |
+|---|---|
+| `instance` | the identity the provider gives the machine, from its metadata service (`cloudidentity.NewInstanceSource`): the EC2 instance role over IMDSv2, the service account attached to the VM, or the managed identity of the Azure VM |
+| `preseal` | the secret `platform/<strategy>-credential` in the pre-barrier store, released by this machine's TPM |
+| absent, or any other | the start is refused with an error that names the setting (`*embeddednode.NodeSealError`, or `*ErrPlatformStoreStrategyUnavailable` for the platform secret store) |
+
+What `preseal` expects under each name:
+
+| Name | Content |
+|---|---|
+| `platform/awskms-credential` | JSON with `access_key_id`, `secret_access_key` and, if there is one, `session_token` |
+| `platform/gcpkms-credential` | the service account's JSON key file |
+| `platform/azurekv-credential` | JSON with `tenant_id`, `client_id` and `client_secret` |
+
+No `xkmsd` verb stores these. A program does, through `OpenPreseal` and `Put`
+(`sdk/go/preseal.go`), on the machine that will boot and while `xkmsd` is
+stopped.
+
+Limits of `instance`:
+
+- A Google token has the access scopes the VM was created with; they must
+  include `cloud-platform` or `cloudkms`.
+- On Azure, a VM with several user-assigned identities and no system-assigned
+  one is refused, because no setting picks one of them.
+- A metadata service that refuses or does not answer fails the start. The
+  request is not repeated.
+
+The seal serves the running node too (tenant barriers, the platform secret
+store), so its credential is needed after the unseal. A stored AWS key is
+released again for each request and not kept. Tokens and instance credentials
+are kept in memory until they expire or the node closes.
 
 **PKCS#11 node seal and the pre-barrier store (go-xkms#677).** With
 `barrier.strategy: pkcs11`, `embeddednode.ResolveNodeSeal`

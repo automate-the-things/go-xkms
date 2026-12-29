@@ -18,6 +18,9 @@ package embeddednode
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"testing"
 
@@ -27,11 +30,36 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend/awskms"
+	"github.com/jeremyhahn/go-xkms/pkg/cloudidentity"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
+
+func init() {
+	cloudSealCredentialCases[seal.StrategyAWSKMS] = cloudSealCredentialCase{
+		provider: cloudidentity.ProviderAWS,
+		scope:    "",
+		configure: func(cfg *config.Config, setting string) {
+			cfg.Backends.AWSKMS = &config.AWSKMSConfig{
+				Region:           "us-east-1",
+				AccessKey:        "static-key",
+				SecretKey:        &types.SecretValue{Raw: "credential://static"},
+				CredentialSource: setting,
+			}
+		},
+		source: func(t *testing.T, cfg *config.Config) (cloudidentity.Source, error) {
+			got, err := awsKMSNodeSealConfig(cfg, storage.NewMemory(), testLogger())
+			if err != nil {
+				return nil, err
+			}
+			require.Empty(t, got.AccessKeyID)
+			require.Empty(t, got.SecretAccessKey)
+			return got.Credentials, nil
+		},
+	}
+}
 
 // awsNodeSealKeyID is the key ID the mock AWS account assigns the seal key.
 const awsNodeSealKeyID = "node-seal-cmk"
@@ -83,7 +111,7 @@ func awsNodeSealThrough(t *testing.T, cfg *config.Config, client awskms.KMSClien
 
 func awsKMSNodeSealTestConfig(t *testing.T) *config.Config {
 	cfg := cloudNodeSealConfig(t, seal.StrategyAWSKMS)
-	cfg.Backends.AWSKMS = &config.AWSKMSConfig{Region: "us-east-1"}
+	cfg.Backends.AWSKMS = &config.AWSKMSConfig{Region: "us-east-1", CredentialSource: "instance"}
 	return cfg
 }
 
@@ -130,16 +158,20 @@ func TestAWSKMSNodeSealConfig_MapsBackendsAWSKMS(t *testing.T) {
 		Endpoint:  "https://kms.example.com",
 		KeyID:     "alias/node-seal",
 		AccessKey: "ignored-by-the-node-seal",
+
+		CredentialSource: "instance",
 	}}}
 
 	got, err := awsKMSNodeSealConfig(cfg, metadata, testLogger())
 	require.NoError(t, err)
+	require.NotNil(t, got.Credentials)
 	require.Equal(t, &awskms.Config{
 		Region:      "eu-west-1",
 		Endpoint:    "https://kms.example.com",
 		KeyID:       "alias/node-seal",
 		KeyStorage:  metadata,
 		CertStorage: metadata,
+		Credentials: got.Credentials,
 	}, got)
 }
 
@@ -159,8 +191,8 @@ func TestBuildAWSKMSNodeSealBackend_RefusesAnInvalidBackendsAWSKMS(t *testing.T)
 		awsCfg *config.AWSKMSConfig
 		want   error
 	}{
-		{name: "missing region", awsCfg: &config.AWSKMSConfig{KeyID: awsNodeSealKeyID}, want: awskms.ErrInvalidConfig},
-		{name: "malformed region", awsCfg: &config.AWSKMSConfig{Region: "not a region", KeyID: awsNodeSealKeyID}, want: awskms.ErrInvalidRegion},
+		{name: "missing region", awsCfg: &config.AWSKMSConfig{KeyID: awsNodeSealKeyID, CredentialSource: "instance"}, want: awskms.ErrInvalidConfig},
+		{name: "malformed region", awsCfg: &config.AWSKMSConfig{Region: "not a region", KeyID: awsNodeSealKeyID, CredentialSource: "instance"}, want: awskms.ErrInvalidRegion},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -170,5 +202,40 @@ func TestBuildAWSKMSNodeSealBackend_RefusesAnInvalidBackendsAWSKMS(t *testing.T)
 			require.ErrorIs(t, err, tt.want)
 			require.Nil(t, provider)
 		})
+	}
+}
+
+// TestCloudNodeSeal_AWSKMSSignsWithThePresealedKey proves the start itself:
+// the request that provisions the seal key is signed with the key of the
+// pre-barrier store, with another in the environment, and a missing one sends
+// no request and is named in the error.
+func TestCloudNodeSeal_AWSKMSSignsWithThePresealedKey(t *testing.T) {
+	t.Setenv("AWS_ACCESS_KEY_ID", "environment-key")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "environment-secret")
+	signed := make(chan string, 16)
+	kmsEndpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		signed <- r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/x-amz-json-1.1")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"__type":"AccessDeniedException"}`)
+	}))
+	t.Cleanup(kmsEndpoint.Close)
+	cfg := cloudNodeSealConfig(t, seal.StrategyAWSKMS)
+	cfg.Backends.AWSKMS = &config.AWSKMSConfig{
+		Region: "us-east-1", Endpoint: kmsEndpoint.URL, CredentialSource: "preseal",
+	}
+
+	withPresealed(t, nil)
+	_, err := resolveCloudNodeSeal(context.Background(), cfg, "awskms", testLogger())
+	require.ErrorContains(t, err, "platform/awskms-credential")
+	require.Empty(t, signed)
+
+	withPresealed(t, presealedCredentials(t))
+	_, err = resolveCloudNodeSeal(context.Background(), cfg, "awskms", testLogger())
+	var nodeErr *NodeSealError
+	require.ErrorAs(t, err, &nodeErr)
+	require.NotEmpty(t, signed)
+	for range len(signed) {
+		require.Contains(t, <-signed, "Credential=preseal-key/")
 	}
 }

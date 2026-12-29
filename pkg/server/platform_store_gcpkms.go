@@ -19,38 +19,31 @@ import (
 	"context"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend/gcpkms"
+	"github.com/jeremyhahn/go-xkms/pkg/cloudidentity"
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // buildGCPKMSPlatformSealer resolves the types.Sealer for the gcpkms
-// credential strategy. Like awskms, GCP KMS needs no operator secret this
-// phase of startup could fail to resolve: with no CredentialsFile/
-// CredentialsJSON set, it authenticates via Application Default Credentials
-// (ADC -- environment, workload identity, metadata server), the same ambient
-// mode gcpkms.Config already documents. See buildAWSKMSPlatformSealer for
-// the metadata-storage and shared-wrapping-key rationale, which applies
-// identically here.
+// credential strategy. It authenticates with the credential of the source
+// backends.gcpkms.credential_source names and with no other
+// (platformSealerSource); the section's credentials_file is the ordinary
+// backend's. See buildAWSKMSPlatformSealer for the metadata-storage and
+// shared-wrapping-key rationale, which applies identically here.
 func (s *Server) buildGCPKMSPlatformSealer() (types.Sealer, error) {
-	if s.config.Backends.GCPKMS == nil {
-		return nil, &ErrPlatformStoreStrategyUnavailable{
-			Strategy: "gcpkms",
-			Reason:   "backends.gcpkms is not configured",
-		}
+	backendCfg, err := s.gcpKMSPlatformSealerConfig()
+	if err != nil {
+		return nil, err
 	}
 
 	metadataStorage, err := s.createStorage("platform-store-gcpkms")
 	if err != nil {
 		return nil, &ErrStorageCreate{Resource: "platform store gcpkms storage", Err: err}
 	}
+	backendCfg.KeyStorage = metadataStorage
+	backendCfg.CertStorage = metadataStorage
 
-	backend, err := gcpkms.NewBackend(context.Background(), &gcpkms.Config{
-		ProjectID:   s.config.Backends.GCPKMS.ProjectID,
-		LocationID:  s.config.Backends.GCPKMS.Location,
-		KeyRingID:   s.config.Backends.GCPKMS.KeyRing,
-		KeyStorage:  metadataStorage,
-		CertStorage: metadataStorage,
-	})
+	backend, err := gcpkms.NewBackend(context.Background(), backendCfg)
 	if err != nil {
 		return nil, err
 	}
@@ -61,4 +54,27 @@ func (s *Server) buildGCPKMSPlatformSealer() (types.Sealer, error) {
 	}
 
 	return &fixedKeyAttrsSealer{inner: backend, attrs: keyAttrs}, nil
+}
+
+// gcpKMSPlatformSealerConfig maps backends.gcpkms and the credential source it
+// names onto the platform sealer's backend configuration, but for the metadata
+// storage.
+func (s *Server) gcpKMSPlatformSealerConfig() (*gcpkms.Config, error) {
+	section := s.config.Backends.GCPKMS
+	if section == nil {
+		return nil, &ErrPlatformStoreStrategyUnavailable{
+			Strategy: "gcpkms",
+			Reason:   "backends.gcpkms is not configured",
+		}
+	}
+	source, err := s.platformSealerSource(seal.StrategyGCPKMS, cloudidentity.ProviderGCP, section.CredentialSource)
+	if err != nil {
+		return nil, err
+	}
+	return &gcpkms.Config{
+		ProjectID:   section.ProjectID,
+		LocationID:  section.Location,
+		KeyRingID:   section.KeyRing,
+		Credentials: source,
+	}, nil
 }

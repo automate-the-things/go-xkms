@@ -93,6 +93,10 @@ backends:
   #   region: us-east-1
   #   access_key_id: ${AWS_ACCESS_KEY_ID}
   #   secret_access_key: ${AWS_SECRET_ACCESS_KEY}
+  #   # Needed when this section serves a seal (barrier.strategy or
+  #   # credentials.seal_strategy): "instance" is the identity the provider
+  #   # gives this machine, "preseal" a credential sealed to its TPM.
+  #   credential_source: instance
 
   # gcpkms:
   #   enabled: true
@@ -100,6 +104,7 @@ backends:
   #   location: global
   #   key_ring: xkms
   #   credentials_file: /etc/xkms/gcp-credentials.json
+  #   credential_source: instance  # for a seal, as under awskms
 
   # azurekv:
   #   enabled: true
@@ -107,6 +112,7 @@ backends:
   #   tenant_id: ${AZURE_TENANT_ID}
   #   client_id: ${AZURE_CLIENT_ID}
   #   client_secret: ${AZURE_CLIENT_SECRET}
+  #   credential_source: instance  # for a seal, as under awskms
   #   allow_local_vault_url: false  # dev-only: permits a localhost/127.0.0.1 vault_url
 
   # vault:

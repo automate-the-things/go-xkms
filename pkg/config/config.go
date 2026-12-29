@@ -1307,6 +1307,13 @@ type AWSKMSConfig struct {
 	// persists a new CMK (go-xkms#839, go-xkms#842).
 	KeyID string `yaml:"key_id,omitempty"`
 
+	// CredentialSource names where a cloud seal (barrier.strategy or
+	// credentials.seal_strategy awskms) takes its credential from: "instance",
+	// the identity AWS gives the machine, or "preseal", a credential in the
+	// node-local TPM-sealed store. A seal needs one of the two and has no
+	// default; the ordinary backend does not read it.
+	CredentialSource string `yaml:"credential_source"`
+
 	// MLDSAProbeKeys names one existing ML-DSA key for each parameter set to
 	// be used, each as a key ID, key ARN or alias. xkmsd signs with each key
 	// at start, and a key that fails stops the start. Optional -- when empty,
@@ -1321,6 +1328,13 @@ type GCPKMSConfig struct {
 	Location    string `yaml:"location"`
 	KeyRing     string `yaml:"key_ring"`
 	Credentials string `yaml:"credentials_file"`
+
+	// CredentialSource names where a cloud seal (barrier.strategy or
+	// credentials.seal_strategy gcpkms) takes its credential from: "instance",
+	// the identity Google Cloud gives the machine, or "preseal", a credential in the
+	// node-local TPM-sealed store. A seal needs one of the two and has no
+	// default; the ordinary backend does not read it.
+	CredentialSource string `yaml:"credential_source"`
 
 	// MLDSAProbeKeys names one existing key per ML-DSA parameter set the
 	// backend is to offer, each by the full resource name of a key version.
@@ -1347,6 +1361,13 @@ type AzureKVConfig struct {
 	// emulator or mock. Off by default; a local vault URL otherwise fails
 	// validation (#140).
 	AllowLocalVaultURL bool `yaml:"allow_local_vault_url"`
+
+	// CredentialSource names where a cloud seal (barrier.strategy or
+	// credentials.seal_strategy azurekv) takes its credential from: "instance",
+	// the identity Azure gives the machine, or "preseal", a credential in the
+	// node-local TPM-sealed store. A seal needs one of the two and has no
+	// default; the ordinary backend does not read it.
+	CredentialSource string `yaml:"credential_source"`
 }
 
 // VaultConfig contains HashiCorp Vault backend settings
