@@ -1,6 +1,6 @@
 # Platform Secrets — User Guide
 
-> **Status: NORMATIVE** · Feature: `platform-secrets` · Repo: `go-xkms` · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Feature: `platform-secrets` · Repo: `go-xkms` · Last verified: 2026-12-29
 
 ## What this is for
 
@@ -13,6 +13,7 @@ passwords, not application data.
 | a cryptographic key | [`../key-management/user.md`](../key-management/user.md) |
 | a user's password | the password vault (`pkg/staticpw`, xkey) |
 | a platform credential | this |
+| a tenant's named secret, with versions and rotation | [Secrets of a tenant](#secrets-of-a-tenant), below |
 
 ## Before you start
 
@@ -117,7 +118,64 @@ The commands behave identically either way, which is convenient and also means
 you cannot tell from the client side. Confirm the backend before treating this
 as protected storage.
 
+## Secrets of a tenant
+
+`xkmsctl secret` works with the secrets service, which is another store than the
+one above. It needs no `credentials.seal_strategy`. Each tenant has its own
+secrets, and the certificate or the token you connect with picks the tenant.
+
+Connect over `unix`, `grpc`, `rest` or `mcp` with a client certificate. A session
+token works over `unix` and `grpc` only. Your role needs the `credentials:*`
+permission of the verb; [`cli.md`](cli.md#the-secret-group) lists them.
+
+Store a secret and read it back:
+
+```
+printf '%s' 's3cret' | xkmsctl secret put db-password
+xkmsctl secret put webhook-secret --file ./webhook.key
+xkmsctl secret get db-password --out-file ./db-password
+```
+
+Without a pipe and without `--file`, `put` asks for the value and does not echo
+it. You cannot give a value on the command line. The bytes are stored as they
+are: a newline at the end of a file or of piped input becomes part of the
+secret, so use `printf '%s'` and not `echo`.
+
+`get` without `--out-file` writes the value to standard output, which on a
+terminal means into your scrollback.
+
+Give it a new value while programs still use the old one:
+
+```
+printf '%s' 's3cret-2' | xkmsctl secret rotate db-password --grace-period 24h
+xkmsctl secret versions db-password
+xkmsctl secret get db-password --version 1
+```
+
+The old version can be read until the grace period ends, and is then wiped.
+Without `--grace-period`, and with `put`, it is wiped at once.
+
+Remove it, from the mildest to the hardest way:
+
+| Command | What is left | Way back |
+|---|---|---|
+| `xkmsctl secret delete db-password` | everything, but it cannot be read | `xkmsctl secret undelete db-password` |
+| `xkmsctl secret destroy db-password --versions 1` | the name and the version numbers | none |
+| `xkmsctl secret purge db-password` | nothing | none |
+
+`destroy` and `purge` ask first. In a script, pass `--force`; without it they
+refuse when there is no terminal.
+
+In a cluster, `delete`, `undelete`, `destroy` and `metadata` are refused until
+every member runs a version that reads the new record format. Upgrade all
+members first.
+
+The credentials with which xkmsd opens its key backends do not belong here; use
+[`xkmsctl credential`](../backend-credentials/user.md).
+
 ## Troubleshooting
+
+For `xkmsctl platform`:
 
 | What you see | What it means | What to do |
 |---|---|---|
@@ -128,6 +186,18 @@ as protected storage.
 | reseal fails | the current plaintext could not be read, or the new copy could not be written | `platform list` shows whether the secret is still there |
 | the old value is gone after a `put` | overwrite is destructive by design | read before overwriting |
 | secrets readable straight off disk | the backend is not a sealed one | server-side configuration |
+
+For `xkmsctl secret`:
+
+| What you see | What it means | What to do |
+|---|---|---|
+| "no such secret or version" | wrong name or version, or its grace period is over | `secret list`, `secret versions` |
+| "the secret is deleted" | it was deleted and can be restored | `secret undelete` |
+| "the version is destroyed" | its value is gone | read another version, or store a new value |
+| a message that names a `credentials:*` permission | your role does not have it in this tenant | ask the tenant's administrator for it |
+| "do not run over this transport" | `quic` or `embedded` | use `unix`, `rest`, `grpc` or `mcp` |
+| "take no session token over rest or mcp" | those two take a certificate only | `--tls-cert` and `--tls-key`, or another transport |
+| the program that reads the secret refuses it | the value may end in a newline | store it again with `printf '%s'` |
 
 ## Where to go next
 
