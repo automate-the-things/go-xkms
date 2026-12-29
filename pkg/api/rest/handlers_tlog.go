@@ -22,6 +22,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/apierrors"
 	"github.com/jeremyhahn/go-xkms/pkg/api/rest/wire"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/internal/tlogerr"
 )
 
 // TransparencyLogHandlers serves a tenant's transparency logs (go-xkms#1601).
@@ -55,7 +56,21 @@ func respondTransparencyLog[R any](h *TransparencyLogHandlers, w http.ResponseWr
 		logWithheldError(w, err, status)
 		shown = ErrInternalError
 	}
-	writeError(w, shown, status)
+	refusal := transparencyLogRefusal{ErrorResponse: ErrorResponse{
+		Error: clientErrorText(w, shown, status),
+		Code:  status,
+	}}
+	if !withheld {
+		refusal.Reason, refusal.Details = tlogerr.Encode(err)
+	}
+	writeJSON(w, refusal, status)
+}
+
+// transparencyLogRefusal is an ErrorResponse with the fields of the typed
+// error its Reason names, from which a client restores the error.
+type transparencyLogRefusal struct {
+	ErrorResponse
+	Details map[string]string `json:"details,omitempty"`
 }
 
 // uintQuery reads the query parameters names as decimal numbers, answering

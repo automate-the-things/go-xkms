@@ -37,6 +37,7 @@ import (
 	wire "github.com/jeremyhahn/go-xkms/pkg/api/rest/wire"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
+	"github.com/jeremyhahn/go-xkms/pkg/internal/tlogerr"
 	"github.com/jeremyhahn/go-xkms/pkg/trust/bootstrap"
 	"github.com/quic-go/quic-go/http3"
 )
@@ -457,6 +458,9 @@ func finishRawResponse(respBody []byte, status int) ([]byte, error) {
 			Error   string `json:"error"`
 			Message string `json:"message"`
 			Reason  string `json:"reason"`
+			// Details is decoded on its own: a malformed one does not cost
+			// the message.
+			Details json.RawMessage `json:"details"`
 		}
 		var cause error
 		if err := json.Unmarshal(respBody, &errResp); err == nil && errResp.Error != "" {
@@ -469,7 +473,7 @@ func finishRawResponse(respBody []byte, status int) ([]byte, error) {
 		if errResp.Reason == appraisal.EvidenceRefusedCode {
 			return nil, &appraisal.RemoteEvidenceRefusedError{Cause: cause}
 		}
-		return nil, cause
+		return nil, tlogerr.RestoreJSON(cause, errResp.Reason, errResp.Details)
 	}
 
 	return respBody, nil
