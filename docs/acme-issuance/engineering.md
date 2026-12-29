@@ -2495,15 +2495,39 @@ the key is there and stays empty for now. The spec's name is the natural key.
   for the new record, and does not hold it open while the server works.
 - The record is written before the `deploy` section runs. For a spec with that
   section, `CheckAndRenew` takes a record with no deploy time for unfinished:
-  it deploys again while the process holds the key, and orders a replacement
-  when the key is gone.
+  it deploys again while the process holds the key. When the key is gone, it
+  compares the files at the spec's paths with the record. If they are the
+  recorded certificate and its key, it writes them again, runs the post hook and
+  records the deployment. Otherwise it orders a replacement, also when the key
+  file is open to group or others.
+- One process at a time orders or deploys the certificate of a spec with a
+  `deploy` section. It holds a claim, a record under `acme:deployment-claims`
+  or `acme/tenants/<tenant>/deployment-claims`, from before the order until the
+  deployment has ended. `CheckAndRenew` reads the certificate's record again
+  once it holds the claim, and leaves a spec that is claimed elsewhere alone.
+  Each holder writes a claim of its own and then looks for others, since the
+  store's guarded writes do not exclude another process. The holder renews its
+  claim every 15 seconds. A claim that was not renewed for 60 seconds belongs to
+  a process that died, and the next one deletes it. A holder that cannot renew
+  its claim cancels its own work after 40 seconds. The clocks of hosts that share
+  a store must therefore agree within 20 seconds.
 - `Revoke` deletes the record after the server has revoked the certificate. A
-  failed deletion is an error that says the certificate is revoked. Another
-  call by a manager with an authorized account deletes the record, since the
-  ACME client takes the server's `alreadyRevoked` answer for success.
-- A renewal replaces the record in one write. The deploy time is set, and the
-  record of a revoked certificate deleted, only while the record is still the
-  one that was read.
+  failed deletion is an error that says the certificate is revoked, and the
+  record is marked with the time of the revocation. `CheckAndRenew` orders a
+  replacement for a marked record, and `Deploy` refuses it. Another call of
+  `Revoke` deletes a marked record and sends no request to the server.
+- When the store refuses the mark too, the error says so. The process that
+  revoked the certificate still does not deploy it. For any other process the
+  record reads as issued. Another call by a manager with an authorized account
+  then deletes it, since the ACME client takes the server's `alreadyRevoked`
+  answer for success.
+- A revocation by name acts on the current certificate. The mark belongs to the
+  certificate that was revoked: once a replacement was issued, there is nothing
+  left to clean up, and another `Revoke` revokes the replacement.
+- A renewal replaces the record in one write. The deploy time is set only while
+  the record is still the one that was read. The record of a revoked certificate
+  is deleted also when another process has set its deploy time meanwhile. When
+  it holds another certificate by then, that record and its key stay.
 - The record never holds a private key, since the store may be an object store
   in a cloud. The key is not kept: it stays in the process that requested the
   certificate, and `Deploy` in any other process fails with `ErrDeployFailed`
