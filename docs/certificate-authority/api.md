@@ -58,8 +58,10 @@ it is never as old as a published CRL, and a store that cannot be read is an
 error, never "not revoked". A cluster node confirms with the leader that a
 certificate is not revoked, because its own replica may lag behind a
 revocation: when the leader does not confirm it within 10 seconds, the answer
-is an error. `sdk/go` builds an image verifier's revocation
-source over it: see [`publisher-identity`](../publisher-identity/README.md).
+is an error. The REST and QUIC clients refuse a reply without the field
+`revoked`, and the MCP client a tool result without content. `sdk/go` builds an
+image verifier's revocation source over it: see
+[`publisher-identity`](../publisher-identity/README.md).
 
 ### Revoke is confined to the certificate's issuing tenant (go-xkms#1229)
 
