@@ -24,8 +24,13 @@ Platform version: `0.70.0-alpha` (`VERSION`).
   notes name the break, the reason and what to use instead. An approved break
   must be recorded in a list beside this page, with the surface, the exact
   change, the release, the reason, what to use instead and the reference of the
-  approval. A guard accepts exactly that change, an entry that matches no
-  difference fails the build, and writing a golden again accepts no break. The
+  approval. A guard accepts exactly that change, and writing a golden again
+  accepts no break. An entry for a break not yet released fails the build if it
+  matches no difference. The commit that prepares the release moves the entry to
+  the released part of the list. There it stays for the rest of the major version
+  and no longer has to match a difference from the newest release; a guard that
+  compares with an older release goes on reading it. Adding an entry, and
+  changing or removing a released one, needs the project owner's approval. The
   list is slice 9 of [the row's plan](../plans/3076.md).
 - **A draft standard** a surface follows may change: the new form is then added
   beside the old one, and both are written and tested until the old one may go.
