@@ -294,6 +294,40 @@ func TestAllowed_Filters(t *testing.T) {
 	}
 }
 
+// TestAllowed_ChannelKeyExchangeRequiredClass: a policy that requires the
+// hybrid class for a channel's key exchange leaves the hybrid groups only,
+// whichever side sets it, and the default is one of them.
+func TestAllowed_ChannelKeyExchangeRequiredClass(t *testing.T) {
+	policy := func(class Class) *Policy {
+		return &Policy{Uses: []UsePolicy{{Use: UseChannelKeyExchange, RequiredClass: class}}}
+	}
+	hybrid := []Name{"SecP256r1MLKEM768", "SecP384r1MLKEM1024", "X25519MLKEM768"}
+	for _, tc := range []struct {
+		desc             string
+		operator, tenant *Policy
+		want             []Name
+	}{
+		{"operator requires hybrid", policy(ClassHybrid), nil, hybrid},
+		{"tenant requires hybrid", nil, policy(ClassHybrid), hybrid},
+		{"operator requires post-quantum", policy(ClassPostQuantum), nil, []Name{"MLKEM1024"}},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			got := mustAllowed(t, UseChannelKeyExchange, supportedAll(), tc.operator, tc.tenant, nil)
+			if !slices.Equal(sortedNames(got), tc.want) {
+				t.Fatalf("allowed = %v, want %v", sortedNames(got), tc.want)
+			}
+			def, err := Choose(UseChannelKeyExchange, got, tc.operator, tc.tenant, nil)
+			if err != nil || !slices.Contains(tc.want, def) {
+				t.Errorf("Choose = %q, %v; want one of %v", def, err, tc.want)
+			}
+		})
+	}
+	classical := NewSet(Name(types.CurveX25519), Name(types.CurveP256), Name(types.CurveP384), Name(types.CurveP521))
+	if got := mustAllowed(t, UseChannelKeyExchange, classical, policy(ClassHybrid), nil, nil); len(got) != 0 {
+		t.Errorf("a build with classical groups only: allowed = %v, want none", sortedNames(got))
+	}
+}
+
 func TestAllowed_UnknownUse(t *testing.T) {
 	if _, err := Allowed(Use("no-such-use"), supportedAll(), nil, nil, nil); !errors.Is(err, ErrUnknownUse) {
 		t.Fatalf("err = %v, want ErrUnknownUse", err)
