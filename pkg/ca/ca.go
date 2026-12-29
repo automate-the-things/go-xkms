@@ -2854,8 +2854,9 @@ func parseSignedCSR(csrPEM []byte) (*x509.CertificateRequest, error) {
 // Returns:
 //   - ErrPublisherKeyResidency if opts names no bound key, or its backend
 //     does not state that a KMS store holds it
-//   - ErrBoundKeyNotFound if the keystore holds no such key, or the key is
-//     another tenant's
+//   - ErrBoundKeyNotFound if the keystore holds no such key, or its listing
+//     does not name opts.TenantID as the key's owner: the key is another
+//     tenant's, or the backend keeps no owner
 //   - ErrBoundKeyMismatch if the bound key is not the request's
 //   - ErrInvalidCSR if the request is malformed or has an invalid signature
 //   - ErrTenantRequired if opts names no tenant
@@ -2873,7 +2874,8 @@ func (ca *CA) SignPublisherCSR(ctx context.Context, csrPEM []byte, opts *SignOpt
 	publisherOpts.BoundKey = &boundKey
 	publisherOpts.resolvedProfile = NewPublisherProfile()
 
-	// Another tenant's key gets the answer a missing key gets.
+	// Another tenant's key gets the answer a missing key gets. Both names are
+	// the caller's: checkKeyOwner asks the backend whose key it is.
 	if scope.TenantName(boundKey.TenantID) != scope.TenantName(opts.TenantID) {
 		return nil, &errs.Detail{Err: ErrBoundKeyNotFound, Detail: boundKey.CN}
 	}
@@ -2896,9 +2898,9 @@ type kmsKeySigner interface {
 }
 
 // checkKMSResidency refuses csr unless its public key is the key attrs names
-// and that key's backend states that a KMS store holds it. The statement is
-// compared with the request's key itself, so a key replaced under the same
-// name after this check is refused by checkBoundKey.
+// and that key's backend states that a KMS store holds it for the tenant attrs
+// names. The statement is compared with the request's key itself, so a key
+// replaced under the same name after this check is refused by checkBoundKey.
 func (ca *CA) checkKMSResidency(ctx context.Context, csr *x509.CertificateRequest, attrs types.KeyAttributes) error {
 	if ca.keyStore == nil {
 		return ErrKeyStoreRequired
@@ -2921,7 +2923,37 @@ func (ca *CA) checkKMSResidency(ctx context.Context, csr *x509.CertificateReques
 	if key.Signer() == nil {
 		return &errs.Detail{Err: ErrPublisherKeyResidency, Detail: "the backend names no signer for bound key " + attrs.CN}
 	}
+	if err := ca.checkKeyOwner(ctx, &attrs, key.Store(), csr.PublicKeyAlgorithm); err != nil {
+		return err
+	}
 	return matchBoundKey(csr, key.Signer().Public(), attrs.CN)
+}
+
+// checkKeyOwner refuses the key attrs names, held in store, unless the
+// keystore's own listing records it as a key of the tenant attrs names. The
+// tenant in attrs is only the caller's word, and a backend without tenant
+// scopes opens the same key whatever tenant it is given; such a backend lists
+// its keys without a tenant, which makes them the system tenant's. The answer
+// is the one a missing key gets, ErrBoundKeyNotFound.
+func (ca *CA) checkKeyOwner(ctx context.Context, attrs *types.KeyAttributes, store types.StoreType, algorithm x509.PublicKeyAlgorithm) error {
+	// A listing may return the keys it could read beside an error: an entry
+	// that names the owner stands, but a missing one proves nothing then.
+	keys, err := ca.keyStore.ListKeys(ctx)
+	for _, key := range keys {
+		if key == nil || key.CN != attrs.CN || key.StoreType != store {
+			continue
+		}
+		if key.KeyAlgorithm != x509.UnknownPublicKeyAlgorithm && key.KeyAlgorithm != algorithm {
+			continue
+		}
+		if scope.TenantName(key.TenantID) == scope.TenantName(attrs.TenantID) {
+			return nil
+		}
+	}
+	if err != nil {
+		return &errs.Wrapped{Msg: "ca: find the owner of bound key " + attrs.CN, Err: err}
+	}
+	return &errs.Detail{Err: ErrBoundKeyNotFound, Detail: attrs.CN}
 }
 
 // resolveIssuanceProfile looks name up once and refuses it with
