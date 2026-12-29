@@ -60,6 +60,7 @@ func (s *Server) gcpKMSBackendConfig() (*gcpkms.Config, error) {
 		LocationID:      s.config.Backends.GCPKMS.Location,
 		KeyRingID:       s.config.Backends.GCPKMS.KeyRing,
 		CredentialsFile: s.config.Backends.GCPKMS.Credentials,
+		MLDSAProbeKeys:  s.config.Backends.GCPKMS.MLDSAProbeKeys,
 		KeyStorage:      storage,
 		CertStorage:     certStorage,
 	}, nil
