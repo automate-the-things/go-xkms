@@ -90,7 +90,9 @@ derives the KEK with `HKDF-SHA256(secret, salt, "xkms/staticpw/vault/v1/key|"
 + fingerprint)`; `unwrapWith` matches a key-factor credential by type and
 fingerprint. `VaultKeyError` (matches `ErrVaultInvalidCredential`) reports a
 key that does not parse or is unsupported; `ErrVaultKeyExists` a key already
-enrolled. Client side, `vaulttoken.Resolve` finds the key in an xkms backend
+enrolled, unless `EnrollFactor` gets evidence for it that passes `key_with_pin`
+and the stored factor has none: the key then replaces its own factor under the
+same ID, and the session ends. Client side, `vaulttoken.Resolve` finds the key in an xkms backend
 (PIV: the backend's slot 9d key, `xkms.PivSlotCN("9d")`), `SelfTest` proves
 the token can open a secret sealed to it, `EnrollCredential` builds the
 enrollment, and `Find`/`UnlockCredential` recover a vault factor's secret.
@@ -109,13 +111,18 @@ Factor rule (`factor_rule.go`): `FactorRule` is `FactorRuleAny` (`any`) or
 
 - `WithVaultFactorRule(func(ctx, tenantID) (FactorRule, error))`: the tenant's
   rule, called at each call. Without it the rule is `any`. An error or an
-  unknown value refuses the call.
+  unknown value refuses personal entries and factor changes; shared entries
+  stay in reach.
 - `WithAuthenticatorMakerRoots(truststore.PurposeLister)`: the roots filed
   under `authenticator-maker`. Without it no evidence verifies.
 
 No caller hands in either option yet, so no deployment can turn the rule on.
 A stored factor keeps the server's finding as `key_use`, which
-`VaultFactorInfo` does not carry. `ScopedStore` asks the rule before each use
+`VaultFactorInfo` does not carry. Its `tag` is an HMAC-SHA-256 under
+`HKDF-SHA256(DEK, "xkms/staticpw/vault/v1/key-use")` that binds it to tenant,
+user and factor; a finding whose tag does not match counts as none. The session
+remembers the factor whose secret opened it, and the rule judges that one, not a
+factor enrolled or rotated since. `ScopedStore` asks the rule before each use
 of the personal store. `UnlockUser` succeeds with a factor that does not pass;
 the session then answers `ErrVaultFactorNotAllowed` on personal entries,
 `RotateFactor` and `RemoveFactor`. `certificate` and `tpm` factors have no
@@ -131,10 +138,11 @@ scheme of shared, system and xkey-local stores, unchanged.
 
 Invariants: the DEK never changes (so personal entry IDs are stable across
 sessions); a vault always has a recovery factor
-(written before the first factor); a user's vault changes are serialized per
-user, so racing first enrollments mint one DEK; rotation writes the new wrap
-before removing the old one; recovery writes the new factor and the new code
-before retiring the used code.
+(written together with the first factor); a user's factors are one record that
+every change replaces by compare-and-swap, so racing first enrollments mint one
+DEK, a rotation or recovery is one write, and two servers cannot each remove one
+of the last two factors. A change that keeps losing the race returns
+`*ConflictError`.
 
 Errors: `ErrVaultNotInitialized`, `ErrVaultCredentialRejected` (a wrong
 secret, unknown passkey or wrong code -- never says which),
@@ -162,13 +170,13 @@ xkey's local GUI; no password is shared through it.
 
 ### Stores
 
-`store.go`: `DAOStore` (`store.go:108`), the one concrete store. It keeps
-every entry, folder marker, alias and vault factor as a `record`
+`store.go`: `DAOStore` (`store.go:113`), the one concrete store. It keeps
+every entry, folder marker and alias, and each user's vault factors, as a `record`
 (`records.go:43`) in the go-qrdb `staticpw` database through a `GenericDAO`
 from the injected DAO factory (`NewStore`, `NewTenantStore`,
 `NewSharedTenantStore`, `NewPersonalTenantStore`). At-rest confidentiality is
 the go-qrdb store's (the tenant barrier); a personal store additionally seals
-each record body with the user's DEK (`records.go:195`). `scoped_store.go`:
+each record body with the user's DEK (`records.go:206`). `scoped_store.go`:
 `ScopedStore`, splitting personal and shared entries over two `DAOStore`s. Both implement `Store`
 and share one `Get` contract: return the entry exactly as stored, with no
 decrypt- or PIN-aware variant. Entries: `types.go`; teams:
@@ -176,27 +184,29 @@ decrypt- or PIN-aware variant. Entries: `types.go`; teams:
 `errors.go`.
 
 Key layout: shared entries live under `{tenant}/staticpw/shared/` and personal
-ones under `{tenant}/staticpw/users/{subject}/` (`store.go:33-34`), with each
+ones under `{tenant}/staticpw/users/{subject}/` (`store.go:34-35`), with each
 entry at `.../entry/<id>`. A tenant ID is 1-64 characters matching
-`^[a-zA-Z0-9][a-zA-Z0-9_-]*$` (`store.go:38,44,663-671`); `NewTenantStore`
-answers `ErrInvalidTenantID` otherwise (`store.go:132-141`).
+`^[a-zA-Z0-9][a-zA-Z0-9_-]*$` (`store.go:39,45,705-713`); `NewTenantStore`
+answers `ErrInvalidTenantID` otherwise (`store.go:137-146`).
 
 Entry IDs (public scheme): `GenerateID(name, folder)` is the `%016x` xxhash64
 of lowercase `folder + "/" + name`, or of lowercase `name` when there is no
 folder (`types.go:117-125`). An ID is therefore not the path itself, and
-`MoveToFolder` re-derives it and renames the record (`store.go:435-460`;
+`MoveToFolder` re-derives it and renames the record (`store.go:477-502`;
 `ErrPasswordReadOnly`, `ErrMoveToSameFolder`). `Get(idOrName)` tries the
 argument as an ID, then as the ID of a folderless name, then falls back to a
-case-insensitive name match over all entries (`store.go:623-649`).
+case-insensitive name match over all entries (`store.go:665-691`).
 `ListFolders` returns every folder with all its parent segments plus the empty
-folder markers (`store.go:394-424`).
+folder markers (`store.go:436-472`).
 
 `ScopedStore` routing (`scoped_store.go`): `Add` stamps `OwnerID` and writes a
-`Shared` entry to the shared store, anything else to personal (`:100-110`);
-`Get` and `Delete` look in personal first, then shared (`:114-125`, `:169-171`);
+`Shared` entry to the shared store, anything else to personal (`:124-134`);
+`Get` and `Delete` look in personal first, then shared (`:138-149`, `:207-218`);
+`Delete(idOrName, checks...)` runs the checks on the entry it found and deletes
+that same record, or fails when it was replaced or removed in between;
 `Update` writes a `Shared` entry to shared, otherwise resolves the same way
-(`:160-165`). An owner ID failing `isValidUserID` fails construction with
-`ErrInvalidUserID` (`:47-48`, `:63-64`).
+(`:184-189`). An owner ID failing `isValidUserID` fails construction with
+`ErrInvalidUserID` (`:55-57`, `:71-73`).
 
 Generator (`generator.go`): `GeneratePassword(length, charset)` uses length 32
 for 0 and rejects anything outside 8-128 with `ErrInvalidLength`
@@ -252,7 +262,7 @@ type PasswordService interface {
   call site is a defect.
 - **Encryption is the barrier's.** `DAOStore` persists through go-qrdb's DAO
   over the tenant's barrier-sealed store; the only `staticpw` cipher is the
-  personal DEK sealing of a record body (`records.go:195`-`236`).
+  personal DEK sealing of a record body (`records.go:206`-`237`).
 - **Concurrency.** Stores are safe for concurrent use. Session state in
   `TenantPasswordStoreManager` is a lock-free `sync.Map` of open sessions per
   tenant, keyed by subject: `UnlockUser`/`LockUser` touch only the caller's

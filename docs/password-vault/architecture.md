@@ -106,7 +106,7 @@ factors: the tenant barrier key alone opens nothing.
 ```
 personal entry ──AES-256-GCM(DEK, aad = storage key)──▶ tenant barrier
 storage key    = {tenant}/staticpw/users/{subject}/HMAC(K_names, name)   K_names = HKDF(DEK)
-DEK ──wrapped, once per factor──▶ {tenant}/staticpw-vault/users/{subject}/factors/{id}
+DEK ──wrapped, once per factor, in one record──▶ {tenant}/staticpw-vault/users/{subject}/factors
       passphrase: KEK = password hasher(passphrase, record) Argon2id, or PBKDF2 in FIPS mode
       passkey:    KEK = HKDF-SHA256(hmac-secret output, salt) FIDO2 hmac-secret / WebAuthn PRF
       recovery:   KEK = HKDF-SHA256(recovery code, salt)    160-bit code, one-time
@@ -120,6 +120,10 @@ DEK ──wrapped, once per factor──▶ {tenant}/staticpw-vault/users/{subje
   **recovery code**, opens the session and returns the code, which is shown
   exactly once and never stored in the clear. Later enrollments need the
   session open, so nobody else can add a factor to a user's vault.
+- **One record holds all of a user's factors.** Every enrollment, rotation,
+  removal and recovery replaces it only if it is still the one that was read,
+  and otherwise reads and decides again. So two servers over one store cannot
+  each remove one of the last two factors.
 - **Passkeys.** A passkey factor is a FIDO2 credential with the hmac-secret
   extension (the CTAP2 primitive behind WebAuthn's prf), created for the
   server's WebAuthn relying party (see "The passkey relying party"). Every
@@ -275,7 +279,7 @@ them:
   unlock through Chrome's real WebAuthn stack with a CDP virtual
   authenticator that has PRF.
 - **Rotation** re-wraps the DEK under a new secret for a factor of the same
-  type and removes the old wrap. **The DEK never changes**, so nothing is
+  type and drops the old wrap in the same write. **The DEK never changes**, so nothing is
   re-encrypted.
 - **Recovery** uses the code to enroll a new factor when the others are
   lost. The code is one-time: recovery replaces it with a new one, shown once.
@@ -315,15 +319,32 @@ A tenant's rule (`FactorRule`) says which factors open a person's own vault:
   root's fingerprint and the time. The factor description a client reads does
   not hold the record, and no client writes it. Under `any`, evidence that does
   not verify leaves the factor without a record and changes nothing else.
+- **The record is bound to its factor.** It carries an HMAC-SHA-256 tag under a
+  key derived from the DEK, over the tenant, the user, the factor's ID, type and
+  key, and the record itself. A record that was changed, or copied from another
+  factor, user or tenant, counts as none. The tag is checked while the DEK is at
+  hand, at unlock and before a change to the factors; the session keeps the
+  result. The wrap's own additional data was rejected for this: only the
+  factor's secret can check it, and removing a factor has to judge the others.
+- **A session counts for the factor that opened it.** Enrolling or rotating a
+  factor does not use its key, so the session passes the rule only if the factor
+  whose secret opened it passes. Under `key_with_pin` a first enrollment
+  therefore opens no session: the person unlocks with the new key.
 - **The rule and the roots are read at each call**, also in a session already
   open. A factor whose root is no longer filed does not pass. A rule that
-  cannot be read, or a value the server does not know, refuses the call; it is
-  never read as `any`.
+  cannot be read, or a value the server does not know, is never read as `any`:
+  personal entries and changes to the factors are refused with that error. A
+  shared entry stays in reach, and so does a listing of the shared entries; a
+  listing of all entries returns the error, so that it does not look complete.
 - **A factor that does not pass opens a session that can only add a key.**
   Personal entries answer `ErrVaultFactorNotAllowed`; status, the enrollment of
   a key that passes, and lock work. That enrollment ends the session, and the
   person opens the vault with the new key. A listing of all entries holds the
   shared ones only, as it does while the session is locked.
+- **A key enrolled without evidence can be enrolled again with it.** When the
+  evidence passes and the stored factor has no record that passes, the key takes
+  the place of its own factor, and the session ends. Otherwise it is refused as
+  already enrolled.
 - **The recovery code follows the same path.** It enrolls a key that passes and
   opens nothing. A credential that does not pass is refused, and the code stays
   valid.
@@ -368,9 +389,9 @@ one.
 3. **A real vault on the phone, not a gate.** The USB transport proxies to
    the phone's embedded xkmsd (`pkg/api/transport/usb/transport.go:80`-`82`).
    That xkmsd runs `pkg/staticpw`'s personal vault unchanged: a random
-   32-byte DEK (`pkg/staticpw/vault.go:109`) seals the user's entries. The
+   32-byte DEK (`pkg/staticpw/vault.go:111`) seals the user's entries. The
    DEK is wrapped once per factor with AES-256-GCM under a KEK derived from
-   that factor's secret (`vault.go:570`-`590`). The phone's encrypted store
+   that factor's secret (`vault.go:686`-`706`). The phone's encrypted store
    (Android Keystore-backed) stays the layer below, as the tenant barrier
    is on a server. A Keystore gate in front of the store is rejected for
    the reason a barrier-only wrap is rejected above: the device key alone
@@ -388,7 +409,7 @@ one.
    pairing devices.
 5. **Neither side verifies PRF as a separate check.** As on a server, the
    32-byte hmac-secret output is key material. It is checked by the KEK's
-   HKDF (`vault.go:582`) and the AES-GCM unwrap, which refuses a wrong
+   HKDF (`vault.go:698`) and the AES-GCM unwrap, which refuses a wrong
    secret (`ErrVaultCredentialRejected`). The desktop evaluates hmac-secret
    with `pkg/vaultpasskey`, with user verification required ("Passkey salt
    handling" above). The phone advertises its xkmsd's configured
@@ -397,19 +418,19 @@ one.
    the key.
 6. **Every factor `pkg/staticpw` takes.** These are passphrase, passkey,
    PIV, certificate and TPM, plus the recovery code
-   (`vault.go:74`-`86`). For a key factor the phone only seals S to the
+   (`vault.go:76`-`88`). For a key factor the phone only seals S to the
    enrolled public key (`vaultkey.Seal`, "Key factors" above). The private
    key operation runs on the desktop's token through `pkg/vaulttoken`, so
    PIV, certificate and TPM need no hardware on the phone. The phone refuses
-   what `VaultCredential.validate` refuses (`vault.go:265`-`306`):
+   what `VaultCredential.validate` refuses (`vault.go:269`-`310`):
    enrolling the recovery factor gets `ErrVaultRecoveryFactor`, and an
    unknown factor or malformed secret gets `ErrVaultInvalidCredential`.
 7. **The recovery code is `pkg/staticpw`'s.** It is 20 random bytes
-   (160 bits, `vault.go:111`), base32 without padding, in groups of four
-   joined by `-` (`vault.go:606`-`621`). It is read case-insensitively,
-   with `-` and spaces ignored (`vault.go:625`-`634`). It is one-time,
+   (160 bits, `vault.go:113`), base32 without padding, in groups of four
+   joined by `-` (`vault.go:722`-`737`). It is read case-insensitively,
+   with `-` and spaces ignored (`vault.go:741`-`750`). It is one-time,
    and the KEK is `HKDF-SHA256(code, salt, "xkms/staticpw/vault/v1/recovery")`
-   (`vault.go:117`). A code minted on a server and one minted on the phone
+   (`vault.go:119`). A code minted on a server and one minted on the phone
    have the same format.
 
 ### JSON-RPC error code ranges
