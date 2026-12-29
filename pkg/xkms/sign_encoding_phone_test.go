@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"testing"
 
@@ -60,7 +61,8 @@ func newSignEncodingPhone(t *testing.T) types.KeyProvider {
 			if err := json.Unmarshal(raw, &params); err != nil {
 				return nil, err
 			}
-			sig, err := ecdsa.SignASN1(rand.Reader, key, params.Data)
+			digest := sha256.Sum256(params.Data)
+			sig, err := ecdsa.SignASN1(rand.Reader, key, digest[:])
 			return pairingproto.LocalSignResult{Signature: sig, Algorithm: "ES256"}, err
 		default:
 			return nil, phone.ErrProtocolError
