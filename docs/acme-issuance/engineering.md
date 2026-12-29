@@ -858,7 +858,7 @@ data. For the SHA-256 algorithms it equals `DICENonce`. An unknown `alg` is
 refused, never defaulted.
 
 **`tpm` at finalization** — `BindCSRKey` (`binding.go:149`) binds by the
-format's registry entry (`BindCSRKeyIn`, `formats.go:181`): the entry's
+format's registry entry (`BindCSRKeyIn`, `formats.go:193`): the entry's
 verifier is the format's `CSRBinder`, and a format the registry does not hold,
 or holds without a verifier, is refused as `ErrKeyBindingUnavailable` with a
 `*format.Error` naming it. It checks the CSR
@@ -920,7 +920,7 @@ reference. There is no option to admit such a device. Tests:
 `TestVerifyPossessionCSRApplicationEvidence` (`possession_test.go:686`) and
 `TestApplicationReference` (`registry_test.go:75`).
 
-The key binding that runs before them (`BindCSRKeyIn`, `formats.go:181`;
+The key binding that runs before them (`BindCSRKeyIn`, `formats.go:193`;
 `BindCSRKey`, `binding.go:149`, is the same check by the shipped formats)
 refuses, as `ErrKeyBindingUnavailable`
 ("no attested SPKI"), a record without `AttestedSPKI`, the key the device

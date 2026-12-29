@@ -21,6 +21,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -577,4 +578,28 @@ func TestDeviceIdentity_ByTheRegisteredRule(t *testing.T) {
 
 	_, err = (*VerifiedAttestation)(nil).DeviceIdentity(shippedFormats(t))
 	require.ErrorIs(t, err, ErrNoVerifiedAttestation)
+}
+
+// TestAdaptersOfNoEvidenceCheckAreNotRegistered: neither adapter hides a
+// missing evidence check from the registry, whether or not a key is released
+// to the format, so it cannot be registered and panic at its first evidence.
+func TestAdaptersOfNoEvidenceCheckAreNotRegistered(t *testing.T) {
+	noIdentity := func(*VerifiedAttestation) (string, error) { return "", nil }
+	noBinding := func(*VerifiedAttestation, *x509.CertificateRequest) error { return nil }
+	for name, verifier := range map[string]format.Verifier{
+		"FormatVerifier":           FormatVerifier(nil),
+		"CSRBindingFormatVerifier": CSRBindingFormatVerifier(nil, noIdentity, noBinding),
+	} {
+		for _, releaseTarget := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, release target %t", name, releaseTarget), func(t *testing.T) {
+				entry := FormatEntries()[0] // tpm
+				entry.Verifier = verifier
+				entry.ReleaseTarget = releaseTarget
+				reg := format.NewRegistry()
+				require.ErrorIs(t, reg.Register(entry), format.ErrInvalidEntry)
+				_, err := reg.Lookup(entry.Name)
+				require.ErrorIs(t, err, format.ErrUnknownFormat)
+			})
+		}
+	}
 }

@@ -83,12 +83,16 @@ func (b bindingVerifier) CSREvidence(v *VerifiedAttestation, csr *x509.Certifica
 // the order's permanent-identifier must equal. A format without one names no
 // device, so VerifiedAttestation.DeviceIdentity refuses its evidence. A format
 // without bind still completes its key binding at finalization, where every
-// certificate request is refused with ErrKeyBindingUnavailable.
+// certificate request is refused with ErrKeyBindingUnavailable. A nil verify is
+// refused as FormatVerifier refuses it.
 func CSRBindingFormatVerifier(
 	verify evidenceVerifier,
 	identity func(*VerifiedAttestation) (string, error),
 	bind func(*VerifiedAttestation, *x509.CertificateRequest) error,
 ) format.Verifier {
+	if verify == nil {
+		return format.VerifierFunc(nil)
+	}
 	return bindingVerifier{Verifier: FormatVerifier(verify), identity: identity, bind: bind}
 }
 
@@ -108,7 +112,15 @@ func holdsNoPolicy(verifier AttestationVerifier) bool {
 // device-attest-01 evidence, when it brings no AttestationVerifier, and when
 // its nonce is not the key authorization in its body: the check answers for
 // the key authorization alone, so another nonce would go unchecked.
+//
+// A nil verify checks nothing: the verifier returned for it is a nil
+// format.VerifierFunc, which format.Registry.Register refuses with
+// format.ErrInvalidEntry. A plain nil would not do, since an entry that is no
+// release target may be registered without a verifier.
 func FormatVerifier(verify evidenceVerifier) format.Verifier {
+	if verify == nil {
+		return format.VerifierFunc(nil)
+	}
 	return format.VerifierFunc(func(ctx context.Context, ev format.Evidence) (*format.Result, error) {
 		in, ok := ev.Body.(*Evidence)
 		if !ok || in == nil || in.Object == nil {
