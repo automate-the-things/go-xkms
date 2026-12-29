@@ -50,7 +50,11 @@ func (s *XKMSService) packageSealingKey(ctx context.Context, b Backend, backendN
 	sel := kidSelector(attrs)
 	sel.Partition = exactPartition(attrs.Partition)
 	k, err := s.resolveKeySelected(ctx, view, backendName, attrs.CN, recordTenant(tenant), sel)
-	return view, k, err
+	if err != nil {
+		return view, nil, err
+	}
+	k.nameDefaultSealingAlgorithm()
+	return view, k, nil
 }
 
 // packageSealTenant is the tenant a package-level seal's key is resolved

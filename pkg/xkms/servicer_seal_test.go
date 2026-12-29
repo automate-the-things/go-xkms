@@ -1052,6 +1052,17 @@ func TestDefaultSealingKeyAttributes_Software(t *testing.T) {
 	assert.Equal(t, types.StoreSoftware, attrs.StoreType)
 }
 
+func TestDefaultSealingKeyAttributes_SymmetricOnlySealers(t *testing.T) {
+	for _, backendType := range []types.BackendType{
+		types.BackendTypeAWSKMS, types.BackendTypeGCPKMS, types.BackendTypeAzureKV, types.BackendTypeVault,
+	} {
+		attrs := defaultSealingKeyAttributes(backendType)
+		assert.Equal(t, "xkms-sealing-key-"+string(backendType), attrs.CN)
+		assert.Equal(t, types.SymmetricAES256GCM, attrs.SymmetricAlgorithm, backendType)
+		assert.True(t, attrs.IsSymmetric(), backendType)
+	}
+}
+
 func TestDefaultSealingKeyAttributes_PKCS11(t *testing.T) {
 	attrs := defaultSealingKeyAttributes(types.BackendTypePKCS11)
 
