@@ -25,6 +25,29 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// TestCapabilityReads_ClosedSimulator: a simulator that answered the
+// capability reads answers none of them once it is closed.
+func TestCapabilityReads_ClosedSimulator(t *testing.T) {
+	sim, err := OpenSimulator()
+	require.NoError(t, err)
+	tpm := bareTPM(serialise(sim.Transport()))
+	tpm.simulator = sim
+	t.Cleanup(func() { _ = tpm.Close() })
+	_, err = tpm.SignatureProfile()
+	require.NoError(t, err)
+	_, err = tpm.IsFIPS140_2()
+	require.NoError(t, err)
+
+	require.NoError(t, tpm.Close())
+	_, err = tpm.Capabilities()
+	assert.Error(t, err)
+	_, err = tpm.IsFIPS140_2()
+	assert.Error(t, err)
+	_, err = tpm.SignatureProfile()
+	assert.Error(t, err)
+	assert.Empty(t, tpm.SupportedRSAKeyBits())
+}
+
 // TestSignatureProfile_Simulator reads the profile of the in-memory simulator:
 // the test signature leaves no transient object, and a second call sends no
 // command.

@@ -142,7 +142,7 @@ func (c *DeviceCapabilities) curveIDs() []tpm2.TPMECCCurve {
 //
 // The cache is bound to the transport it was read on (see cachedCaps): an
 // answer read from a TPM that Open replaced while the query ran is not
-// served for the new one.
+// served for the new one. Close drops it: a closed TPM answers nothing.
 func (tpm *TPM2) Capabilities() (*DeviceCapabilities, error) {
 	// The transport is pinned for the whole query: its commands all reach
 	// one TPM, and the generation read under the pin is that TPM's.
@@ -156,14 +156,15 @@ func (tpm *TPM2) Capabilities() (*DeviceCapabilities, error) {
 }
 
 // capabilitiesOn returns the cache entry of the TPM on t, a transport the
-// caller has pinned, reading the device when there is none.
+// caller has pinned, reading the device when there is none. A TPM that is
+// closed has no transport and gets no answer, cached or not.
 func (tpm *TPM2) capabilitiesOn(t transport.TPM) (*cachedCaps, error) {
+	if t == nil {
+		return nil, ErrTransportNotInitialized
+	}
 	gen := tpm.transportGen.Load()
 	if cached := tpm.deviceCaps.Load(); cached != nil && cached.gen == gen {
 		return cached, nil
-	}
-	if t == nil {
-		return nil, ErrTransportNotInitialized
 	}
 	caps, err := queryCapabilities(t)
 	if err != nil {
@@ -367,12 +368,12 @@ func (tpm *TPM2) SupportedRSAKeyBits() []int {
 // caller has pinned, asking the device when they are not cached. The result is
 // the cached slice: it is copied before it leaves the package.
 func (tpm *TPM2) rsaKeyBitsOn(t transport.TPM) ([]int, error) {
+	if t == nil {
+		return nil, ErrTransportNotInitialized
+	}
 	gen := tpm.transportGen.Load()
 	if cached := tpm.rsaKeyBits.Load(); cached != nil && cached.gen == gen {
 		return cached.bits, nil
-	}
-	if t == nil {
-		return nil, ErrTransportNotInitialized
 	}
 	bits, err := queryRSAKeyBits(t)
 	if err != nil {
