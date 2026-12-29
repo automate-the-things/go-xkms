@@ -182,12 +182,28 @@ the node that created it, and no other member can serve it. With
   applies to named databases only on a node that is not clustered.
 - `config.Validate` refuses a `Datastore.Databases` entry that names any
   other backend (`*config.ErrClusteredDatabaseBackend`, by the entry's name).
-- `DatabaseKVStore` refuses a database that is already recorded on another
-  backend (`*datastore.ErrDatabaseNotClustered`), and xkmsd does not start.
+- xkmsd reads every recorded database once the cluster has a leader, and does
+  not start when one is on another backend: the error has a
+  `*datastore.ErrDatabaseNotClustered` for each. `DatabaseKVStore` refuses
+  such a database too when a feature opens it.
+- `datastore.Open` refuses `cluster.enabled`: it builds a standalone node or
+  dials a remote one. `embeddednode.NewNode` builds a clustered node.
   No code moves a database between backends: such a cluster is set up again.
 
 The records are written through the node's own client, so with the barrier
 enabled they are encrypted under it on every member, in the Raft log too.
+
+## A tenant's records are in the tenant's own store
+
+This page describes the system tenant's records. The rule for every other
+tenant is SPEC row `tenant-own-store` (planned,
+[`../plans/4480.md`](../plans/4480.md)): each record that belongs to a tenant
+rests in the store go-qrdb's tenant resolver returns for that tenant, behind
+that tenant's own seal, and a sealed tenant's call is refused, never answered
+from another store. The password vault
+([`../password-vault/architecture.md`](../password-vault/architecture.md)) and
+a tenant's passkeys follow it. A named database is the system tenant's: in a
+tenant's store the entity type keeps the kinds of record apart.
 
 ## Features still on `storage.Backend`
 
@@ -284,7 +300,8 @@ backend name anymore — there is nothing left to switch on. An invalid
 - **xkms's own calls run as a named, least-privilege principal, never as
   an ambient one.** The embedded node refuses a call that carries no
   identity. xkms's own persistence and coordination run as the node's
-  service principal `xkms`, whose grant is exactly what they use. Calls made
+  service principal `xkms` (`xkms-cluster-member` on a clustered node), whose
+  grant is exactly what they use. Calls made
   for a request keep the request's identity, so the principal never widens
   what a caller can do. The grant and call sites are in engineering.md.
   Persisting through the shared backend as the principal mirrors remote

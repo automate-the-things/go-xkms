@@ -111,8 +111,7 @@ func mapKeyOpError(w http.ResponseWriter, err error) {
 	if writeUnauthenticated(w, err) {
 		return
 	}
-	if nl, ok := xkms.AsNotLeader(err); ok {
-		writeNotLeader(w, nl)
+	if redirectNotLeader(w, err) {
 		return
 	}
 
