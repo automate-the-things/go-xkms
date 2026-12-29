@@ -7,20 +7,23 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-// TestPermissionKeysUpdate_IsTheXKMSOwnedWholePermission pins keys:update as
-// a whole permission pkg/xkms declares: go-qrdb's keys family has no update
-// action, so xkms owns it and pkg/auth declares no keys resource for it.
-func TestPermissionKeysUpdate_IsTheXKMSOwnedWholePermission(t *testing.T) {
-	assert.Equal(t, qrdbsdk.Permission("keys:update"), PermissionKeysUpdate)
-	assert.Equal(t, qrdbsdk.PermissionResource(qrdbsdk.PermissionKeysGet), qrdbsdk.PermissionResource(PermissionKeysUpdate),
-		"keys:update must be in go-qrdb's keys resource")
-	for _, p := range []qrdbsdk.Permission{
-		qrdbsdk.PermissionKeysSign, qrdbsdk.PermissionKeysVerify, qrdbsdk.PermissionKeysEncrypt,
-		qrdbsdk.PermissionKeysDecrypt, qrdbsdk.PermissionKeysWrap, qrdbsdk.PermissionKeysUnwrap,
-		qrdbsdk.PermissionKeysCreate, qrdbsdk.PermissionKeysRotate, qrdbsdk.PermissionKeysDelete,
-		qrdbsdk.PermissionKeysList, qrdbsdk.PermissionKeysGet, qrdbsdk.PermissionKeysImport,
-		qrdbsdk.PermissionKeysExport, qrdbsdk.PermissionKeysDerive,
-	} {
-		assert.NotEqual(t, p, PermissionKeysUpdate, "keys:update must not shadow a go-qrdb permission")
+// TestPermissionKeys_XKMSOwnedWholePermissions pins keys:update and
+// keys:migrate as whole permissions pkg/xkms declares: go-qrdb's keys family
+// has neither action, so xkms owns them and pkg/auth declares no keys
+// resource for them.
+func TestPermissionKeys_XKMSOwnedWholePermissions(t *testing.T) {
+	for want, owned := range map[string]qrdbsdk.Permission{"keys:update": PermissionKeysUpdate, "keys:migrate": PermissionKeysMigrate} {
+		assert.Equal(t, qrdbsdk.Permission(want), owned)
+		assert.Equal(t, qrdbsdk.PermissionResource(qrdbsdk.PermissionKeysGet), qrdbsdk.PermissionResource(owned),
+			"%s must be in go-qrdb's keys resource", want)
+		for _, p := range []qrdbsdk.Permission{
+			qrdbsdk.PermissionKeysSign, qrdbsdk.PermissionKeysVerify, qrdbsdk.PermissionKeysEncrypt,
+			qrdbsdk.PermissionKeysDecrypt, qrdbsdk.PermissionKeysWrap, qrdbsdk.PermissionKeysUnwrap,
+			qrdbsdk.PermissionKeysCreate, qrdbsdk.PermissionKeysRotate, qrdbsdk.PermissionKeysDelete,
+			qrdbsdk.PermissionKeysList, qrdbsdk.PermissionKeysGet, qrdbsdk.PermissionKeysImport,
+			qrdbsdk.PermissionKeysExport, qrdbsdk.PermissionKeysDerive,
+		} {
+			assert.NotEqual(t, p, owned, "%s must not shadow a go-qrdb permission", want)
+		}
 	}
 }

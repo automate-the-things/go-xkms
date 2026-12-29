@@ -30,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	tpmpolicy "github.com/jeremyhahn/go-xkms/pkg/tpm2/policy"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms/migration"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -147,7 +148,7 @@ func TestDAOFactory_RefusesWithoutADatastore(t *testing.T) {
 }
 
 // TestFeatureDAOs_RunAsServicePrincipal proves every feature DAO the server
-// builds over its embedded node -- the key-version, AEAD nonce, PKCS#11
+// builds over its embedded node -- the key-version, key-migration, AEAD nonce, PKCS#11
 // state, TPM policy and ACME stores, named databases and the default one --
 // runs as the node's service principal through the datastore's one binding,
 // though each call here carries no identity. The node enforces
@@ -173,6 +174,14 @@ func TestFeatureDAOs_RunAsServicePrincipal(t *testing.T) {
 	_, found, err := s.keyVersions.Load(ctx, "acme", "software", "k")
 	require.NoError(t, err)
 	assert.True(t, found)
+
+	require.NoError(t, s.initializeKeyMigrationStore())
+	id, err := migration.NewID()
+	require.NoError(t, err)
+	require.NoError(t, s.keyMigrations.Create(ctx, "acme", &migration.Record{ID: id}))
+	planned, err := s.keyMigrations.List(ctx, "acme")
+	require.NoError(t, err)
+	assert.Len(t, planned, 1)
 
 	daos, err := s.daoFactory(aeadnonce.DatabaseName)
 	require.NoError(t, err)

@@ -43,6 +43,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/tpm2/vtpm"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms/migration"
 	sdkssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 )
 
@@ -181,6 +182,9 @@ type Stores struct {
 	// KeyVersions is the key-version record store.
 	KeyVersions *keyversion.Store
 
+	// KeyMigrations is the key-migration record store.
+	KeyMigrations *migration.Store
+
 	// KeyPolicies is the key-policy record store.
 	KeyPolicies *keypolicy.Store
 
@@ -232,7 +236,7 @@ type Stores struct {
 // each on its datastore and sets d.DAOs to the factory serving them before
 // Build; a root that opens none leaves those features off.
 func Databases(d Deps) []string {
-	databases := []string{keyversion.DatabaseName, keypolicy.DatabaseName, sshrecords.DatabaseName, staticpw.DatabaseName, truststore.DatabaseName, policystore.DatabaseName, devicereg.DatabaseName, appraisal.DatabaseName}
+	databases := []string{keyversion.DatabaseName, migration.DatabaseName, keypolicy.DatabaseName, sshrecords.DatabaseName, staticpw.DatabaseName, truststore.DatabaseName, policystore.DatabaseName, devicereg.DatabaseName, appraisal.DatabaseName}
 	if d.CA != nil {
 		databases = append(databases, certstore.DatabaseName)
 	}
@@ -327,6 +331,12 @@ func Build(ctx context.Context, d Deps) (*Stores, error) {
 	if b.need(FeatureKeyVersions, d.DAOs != nil, "DAO factory") {
 		st.KeyVersions = built(b, FeatureKeyVersions, func() (*keyversion.Store, error) {
 			return BuildKeyVersionStore(d.DAOs)
+		})
+	}
+
+	if b.need(FeatureKeyMigrations, d.DAOs != nil, "DAO factory") {
+		st.KeyMigrations = built(b, FeatureKeyMigrations, func() (*migration.Store, error) {
+			return BuildKeyMigrationStore(d.DAOs)
 		})
 	}
 
@@ -440,6 +450,9 @@ func (st *Stores) Wire(svc *xkms.XKMSService) {
 	}
 	if st.KeyVersions != nil {
 		svc.SetKeyVersionStore(st.KeyVersions)
+	}
+	if st.KeyMigrations != nil {
+		svc.SetKeyMigrationStore(st.KeyMigrations)
 	}
 	// The key-policy store is wired before the audit sink: a key use the
 	// service admits meanwhile either fails closed (no sink yet) or is

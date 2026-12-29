@@ -10,6 +10,11 @@ import qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 // go-qrdb's own qrdbsdk.PermissionKeys* constant.
 const PermissionKeysUpdate = qrdbsdk.Permission("keys:update")
 
+// PermissionKeysMigrate ("keys:migrate") plans the move of the caller's
+// tenant's keys to another backend and reads those plans (PlanKeyMigration,
+// GetKeyMigration, ListKeyMigrations). XKMSService checks it itself.
+const PermissionKeysMigrate = qrdbsdk.Permission("keys:migrate")
+
 // The KeystoreService RPCs below have no go-qrdb keys:* verb of their own and
 // no authorize call in their handler: the unified server's reflection
 // interceptor enforces the (qrdb.v1.permission) option each one carries. Each
