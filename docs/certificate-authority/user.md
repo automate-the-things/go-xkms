@@ -111,14 +111,25 @@ called `web-tls` without affecting each other. A key ID cannot contain `/`.
 
 ## Enrolling a device with a TPM
 
-For hardware whose identity is a TPM endorsement key, the flow has two
-steps. `ca tcg enroll` sends the device's packed CSR and returns a credential
-challenge. The device recovers the secret in its TPM, and `ca tcg
-enroll-complete` sends that secret back; only then does the CA issue the IAK and
-IDevID certificates. The EK certificate comes from the TPM's manufacturer: the
-CA does not issue one from a bare public key. Details
-and the attestation semantics are in
-[`../tpm2/user.md`](../tpm2/user.md).
+For hardware whose identity is a TPM endorsement key, the attestation key
+certificate comes from device enrollment. No call issues one from a public key
+alone, because that is no proof the key is in a TPM. Enrollment takes two calls:
+
+1. `ca tcg enroll` (`POST /api/v1/ca/tcg/enroll`) sends the device's packed CSR
+   and returns an enrollment ID and a challenge only that TPM can answer. It
+   issues no certificate.
+2. The device recovers the secret with TPM2_ActivateCredential, and
+   `ca tcg enroll-complete` (`POST /api/v1/ca/tcg/enroll/complete`) sends it
+   back within five minutes. The CA then issues the attestation key (IAK) and
+   device identity (IDevID) certificates.
+
+The EK certificate comes from the TPM's manufacturer or from the ACME challenge
+`endorse-01`: the CA does not issue one from a bare public key, and `ca tcg`
+issues no EK certificate and no standalone AK certificate.
+
+The calls on every transport are in
+[`api.md`](api.md#tcg-enrollment-tcgcaservice), and the attestation semantics
+are in [`../tpm2/user.md`](../tpm2/user.md).
 
 Before any device can enroll an IAK/IDevID (`ca tcg enroll`), the CA needs at
 least one TPM-manufacturer trust anchor configured under

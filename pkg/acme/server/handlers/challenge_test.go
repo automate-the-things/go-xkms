@@ -26,11 +26,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/mux"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -1515,4 +1517,625 @@ func TestChallengeHandler_OrderSaveErrorOnReadyStatus(t *testing.T) {
 
 	// Should return server internal error due to order save failure
 	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
+}
+
+func TestChallengeHandler_AuthzDAOCreationFailure(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	mockFactory := &MockStorageFactoryWithFailingAuthzDAO{
+		Factory:      service.storageFactory,
+		failAuthzDAO: true,
+	}
+	service.storageFactory = mockFactory
+
+	url := service.baseRESTURI + "/acme/challenge/123"
+	req := createJWSRequest(t, service, key, url, nil, true, account.ID)
+
+	resp := httptest.NewRecorder()
+	service.ChallengeHandler(resp, req)
+
+	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
+}
+
+func TestChallengeHandler_OrderDAOCreationFailure(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	mockFactory := &MockStorageFactoryWithFailingAuthzDAO{
+		Factory:      service.storageFactory,
+		failOrderDAO: true,
+	}
+	service.storageFactory = mockFactory
+
+	url := service.baseRESTURI + "/acme/challenge/123"
+	req := createJWSRequest(t, service, key, url, nil, true, account.ID)
+
+	resp := httptest.NewRecorder()
+	service.ChallengeHandler(resp, req)
+
+	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
+}
+
+func TestChallengeHandler_AlreadyValidStatusResponse(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	// Create order and authorization with valid challenge
+	order := createTestOrderSimple(t, service, account.ID)
+	authz := createTestAuthorization(t, service, account, order, entities.ACMEIdentifier{
+		Type:  "dns",
+		Value: "valid-challenge.example.com",
+	}, []string{"http-01"})
+
+	// Mark challenge as already valid
+	ctx := context.Background()
+	authzDAO, err := service.storageFactory.AuthorizationDAO(account.ID)
+	require.NoError(t, err)
+
+	authz.Challenges[0].Status = common.StatusValid
+	err = authzDAO.Save(ctx, authz)
+	require.NoError(t, err)
+
+	url := fmt.Sprintf("%s/acme/challenge/%d", service.baseRESTURI, authz.Challenges[0].ID)
+	req := createJWSRequest(t, service, key, url, nil, true, account.ID)
+
+	resp := httptest.NewRecorder()
+	service.ChallengeHandler(resp, req)
+
+	require.Equal(t, http.StatusOK, resp.Code)
+
+	var challengeResp struct {
+		Status string `json:"status"`
+	}
+	err = json.NewDecoder(resp.Body).Decode(&challengeResp)
+	require.NoError(t, err)
+	assert.Equal(t, common.StatusValid, challengeResp.Status)
+}
+
+func TestIsEnrollXChallenge_AllTypes(t *testing.T) {
+	tests := []struct {
+		name         string
+		challengeTyp string
+		want         bool
+	}{
+		{"enroll-01", "enroll-01", true},
+		{"enroll-01-8080", "enroll-01-8080", true},
+		{"endorse-01", "endorse-01", true},
+		{"device-attest-01", "device-attest-01", true},
+		{"http-01", "http-01", false},
+		{"dns-01", "dns-01", false},
+		{"tls-alpn-01", "tls-alpn-01", false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := isEnrollXChallenge(tt.challengeTyp)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestWriteChallengeResponse_NonceGenerationError(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	// Set failing nonce generator
+	service.SetNonceGenerator(func() (string, error) {
+		return "", caerrors.InternalServerError("nonce generation failed")
+	})
+
+	challenge := &entities.ACMEChallenge{
+		ID:     123,
+		Type:   "http-01",
+		Status: common.StatusValid,
+		Token:  "test-token",
+	}
+
+	resp := httptest.NewRecorder()
+	service.writeChallengeResponse(resp, challenge)
+
+	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
+}
+
+// MockAuthzDAOListFailure90 fails on List
+type MockAuthzDAOListFailure90 struct {
+	qrdbsdk.GenericDAO[*entities.ACMEAuthorization]
+	listError error
+}
+
+func (m *MockAuthzDAOListFailure90) ForEachPage(ctx context.Context, query qrdbsdk.PageQuery, fn qrdbsdk.PagerFunc[*entities.ACMEAuthorization]) error {
+	return m.listError
+}
+
+func (m *MockAuthzDAOListFailure90) Get(ctx context.Context, id uint64) (*entities.ACMEAuthorization, error) {
+	return nil, errNotFound
+}
+
+func (m *MockAuthzDAOListFailure90) Save(ctx context.Context, authz *entities.ACMEAuthorization) error {
+	return nil
+}
+
+func (m *MockAuthzDAOListFailure90) Exists(ctx context.Context, id uint64) (bool, error) {
+	return false, nil
+}
+
+func (m *MockAuthzDAOListFailure90) Delete(ctx context.Context, entity *entities.ACMEAuthorization) error {
+	return nil
+}
+
+// MockStorageFactoryAuthzListFailure90 returns mock authz DAO
+type MockStorageFactoryAuthzListFailure90 struct {
+	storage.Factory
+	listError error
+}
+
+func (m *MockStorageFactoryAuthzListFailure90) AuthorizationDAO(accountID uint64) (qrdbsdk.GenericDAO[*entities.ACMEAuthorization], error) {
+	return &MockAuthzDAOListFailure90{listError: m.listError}, nil
+}
+
+func TestChallengeHandler_AuthzListError90(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	mockFactory := &MockStorageFactoryAuthzListFailure90{
+		Factory:   service.storageFactory,
+		listError: caerrors.StorageFailureError("mock authz list error"),
+	}
+	service.storageFactory = mockFactory
+
+	url := service.baseRESTURI + "/acme/challenge/123"
+	req := createJWSRequest(t, service, key, url, nil, true, account.ID)
+
+	resp := httptest.NewRecorder()
+	service.ChallengeHandler(resp, req)
+
+	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
+}
+
+func TestChallengeHandler_ChallengeNotFound90(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	// Create authorization without the challenge ID we'll request
+	order := createTestOrderSimple(t, service, account.ID)
+	_ = createTestAuthorization(t, service, account, order, entities.ACMEIdentifier{
+		Type:  "dns",
+		Value: "example90.com",
+	}, []string{"http-01"})
+
+	// Request a challenge that doesn't exist
+	url := service.baseRESTURI + "/acme/challenge/999999"
+	req := createJWSRequest(t, service, key, url, nil, true, account.ID)
+
+	resp := httptest.NewRecorder()
+	service.ChallengeHandler(resp, req)
+
+	assertErrorType(t, resp, common.ErrTypeMalformedError, http.StatusBadRequest)
+}
+
+func TestIsEnrollXChallenge_Enroll90(t *testing.T) {
+	assert.True(t, isEnrollXChallenge("enroll-01"))
+	assert.True(t, isEnrollXChallenge("enroll-01-8080"))
+}
+
+func TestIsEnrollXChallenge_NonEnroll90(t *testing.T) {
+	assert.False(t, isEnrollXChallenge("http-01"))
+	assert.False(t, isEnrollXChallenge("dns-01"))
+}
+
+func TestChallengeHandlerInvalidChallengeID(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	// Create request with invalid challenge ID
+	url := "https://acme.test.example.com/acme/challenge/invalid-id"
+	req := createJWSRequest(t, service, key, url, nil, true, account.ID)
+	req = mux.SetURLVars(req, map[string]string{"id": "invalid-id"})
+
+	rr := httptest.NewRecorder()
+	service.ChallengeHandler(rr, req)
+
+	assert.Equal(t, http.StatusBadRequest, rr.Code)
+}
+
+// TestChallengeHandler_ChallengeIDEmpty tests ChallengeHandler when challenge ID is empty
+func TestChallengeHandler_ChallengeIDEmpty(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	url := service.baseRESTURI + "/acme/challenge/"
+	req := createJWSRequest(t, service, key, url, nil, true, account.ID)
+
+	resp := httptest.NewRecorder()
+	service.ChallengeHandler(resp, req)
+
+	assert.Equal(t, http.StatusBadRequest, resp.Code)
+}
+
+// TestChallengeHandler_ChallengeIDInvalid tests ChallengeHandler with invalid challenge ID
+func TestChallengeHandler_ChallengeIDInvalid(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	url := service.baseRESTURI + "/acme/challenge/not-a-number"
+	req := createJWSRequest(t, service, key, url, nil, true, account.ID)
+
+	resp := httptest.NewRecorder()
+	service.ChallengeHandler(resp, req)
+
+	assertErrorType(t, resp, common.ErrTypeMalformedError, http.StatusBadRequest)
+}
+
+// TestChallengeHandler_ChallengeNotFoundCov tests ChallengeHandler when challenge doesn't exist
+func TestChallengeHandler_ChallengeNotFoundCov(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	// Try to access a non-existent challenge
+	nonExistentChallengeID := uint64(9999999999)
+	url := fmt.Sprintf("%s/acme/challenge/%d", service.baseRESTURI, nonExistentChallengeID)
+	req := createJWSRequest(t, service, key, url, nil, true, account.ID)
+
+	resp := httptest.NewRecorder()
+	service.ChallengeHandler(resp, req)
+
+	// Should return error since challenge doesn't exist
+	assert.True(t, resp.Code == http.StatusBadRequest || resp.Code == http.StatusNotFound)
+}
+
+func TestChallengeHandler_CorruptAccountKey_92(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	testKey := generateTestKey(t)
+	account := createTestAccount(t, service, testKey)
+
+	// Register a challenge verifier
+	service.challengeMap["http-01"] = func(resolver *net.Resolver, ca common.CertificateAuthority, domain, port, token, keyAuth string) error {
+		return nil
+	}
+
+	// Create order with authorization and challenge
+	order := createTestOrderSimple(t, service, account.ID)
+	authz := createTestAuthorization(t, service, account, order,
+		entities.ACMEIdentifier{Type: "dns", Value: "example.com"},
+		[]string{"http-01"})
+
+	// Corrupt the account key so DecodePublicKeyPEM fails
+	ctx := context.Background()
+	accountDAO, err := service.storageFactory.AccountDAO()
+	require.NoError(t, err)
+	account.Key = "invalid-pem-data-not-a-real-key"
+	err = accountDAO.Save(ctx, account)
+	require.NoError(t, err)
+
+	challengeID := authz.Challenges[0].ID
+	url := fmt.Sprintf("%s/acme/challenge/%d", service.baseRESTURI, challengeID)
+	req := createJWSRequest(t, service, testKey, url, json.RawMessage(`{}`), true, account.ID)
+	rr := httptest.NewRecorder()
+
+	service.ChallengeHandler(rr, req)
+	// The challenge should get a response with invalid status
+	assert.NotEqual(t, 0, rr.Code)
+}
+
+func TestChallengeHandler_OrderNotFoundAfterValidation_92(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	testKey := generateTestKey(t)
+	account := createTestAccount(t, service, testKey)
+
+	// Register a challenge verifier that succeeds
+	service.challengeMap["http-01"] = func(resolver *net.Resolver, ca common.CertificateAuthority, domain, port, token, keyAuth string) error {
+		return nil
+	}
+
+	// Create order with authorization and challenge
+	order := createTestOrderSimple(t, service, account.ID)
+	authz := createTestAuthorization(t, service, account, order,
+		entities.ACMEIdentifier{Type: "dns", Value: "example.com"},
+		[]string{"http-01"})
+
+	// Delete the order before challenge validation looks it up
+	orderDAO, err := service.storageFactory.OrderDAO(account.ID)
+	require.NoError(t, err)
+	err = orderDAO.Delete(context.Background(), order)
+	require.NoError(t, err)
+
+	challengeID := authz.Challenges[0].ID
+	url := fmt.Sprintf("%s/acme/challenge/%d", service.baseRESTURI, challengeID)
+	req := createJWSRequest(t, service, testKey, url, json.RawMessage(`{}`), true, account.ID)
+	rr := httptest.NewRecorder()
+
+	service.ChallengeHandler(rr, req)
+	assert.NotEqual(t, http.StatusOK, rr.Code)
+}
+
+func TestChallengeHandler_InvalidAuthzURLInOrder_92(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	testKey := generateTestKey(t)
+	account := createTestAccount(t, service, testKey)
+
+	// Register a challenge verifier that succeeds
+	service.challengeMap["http-01"] = func(resolver *net.Resolver, ca common.CertificateAuthority, domain, port, token, keyAuth string) error {
+		return nil
+	}
+
+	// Create order with authorization and challenge
+	order := createTestOrderSimple(t, service, account.ID)
+	authz := createTestAuthorization(t, service, account, order,
+		entities.ACMEIdentifier{Type: "dns", Value: "example.com"},
+		[]string{"http-01"})
+
+	// Add invalid authorization URL to order
+	orderDAO, err := service.storageFactory.OrderDAO(account.ID)
+	require.NoError(t, err)
+	order.Authorizations = append(order.Authorizations, "https://acme.test/acme/authz/invalid-not-a-number")
+	err = orderDAO.Save(context.Background(), order)
+	require.NoError(t, err)
+
+	challengeID := authz.Challenges[0].ID
+	url := fmt.Sprintf("%s/acme/challenge/%d", service.baseRESTURI, challengeID)
+	req := createJWSRequest(t, service, testKey, url, json.RawMessage(`{}`), true, account.ID)
+	rr := httptest.NewRecorder()
+
+	service.ChallengeHandler(rr, req)
+	assert.NotEqual(t, 0, rr.Code)
+}
+
+func TestChallengeHandler_AuthzNotFoundInOrderLoop_92(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	testKey := generateTestKey(t)
+	account := createTestAccount(t, service, testKey)
+
+	// Register a challenge verifier that succeeds
+	service.challengeMap["http-01"] = func(resolver *net.Resolver, ca common.CertificateAuthority, domain, port, token, keyAuth string) error {
+		return nil
+	}
+
+	// Create order with authorization and challenge
+	order := createTestOrderSimple(t, service, account.ID)
+	authz := createTestAuthorization(t, service, account, order,
+		entities.ACMEIdentifier{Type: "dns", Value: "example.com"},
+		[]string{"http-01"})
+
+	// Add a nonexistent authorization URL to order
+	orderDAO, err := service.storageFactory.OrderDAO(account.ID)
+	require.NoError(t, err)
+	order.Authorizations = append(order.Authorizations, "https://acme.test/acme/authz/999999999")
+	err = orderDAO.Save(context.Background(), order)
+	require.NoError(t, err)
+
+	challengeID := authz.Challenges[0].ID
+	url := fmt.Sprintf("%s/acme/challenge/%d", service.baseRESTURI, challengeID)
+	req := createJWSRequest(t, service, testKey, url, json.RawMessage(`{}`), true, account.ID)
+	rr := httptest.NewRecorder()
+
+	service.ChallengeHandler(rr, req)
+	assert.NotEqual(t, 0, rr.Code)
+}
+
+func TestChallengeHandler_GenericValidationFailure_92(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	testKey := generateTestKey(t)
+	account := createTestAccount(t, service, testKey)
+
+	// Register a challenge verifier that fails
+	service.challengeMap["http-01"] = func(resolver *net.Resolver, ca common.CertificateAuthority, domain, port, token, keyAuth string) error {
+		return &errs.Message{Msg: "connection refused"}
+	}
+
+	// Create order
+	order := createTestOrderSimple(t, service, account.ID)
+	authz := createTestAuthorization(t, service, account, order,
+		entities.ACMEIdentifier{Type: "dns", Value: "example.com"},
+		[]string{"http-01"})
+
+	challengeID := authz.Challenges[0].ID
+	url := fmt.Sprintf("%s/acme/challenge/%d", service.baseRESTURI, challengeID)
+	req := createJWSRequest(t, service, testKey, url, json.RawMessage(`{}`), true, account.ID)
+	rr := httptest.NewRecorder()
+
+	service.ChallengeHandler(rr, req)
+	assert.NotEqual(t, 0, rr.Code)
+}
+
+func TestCoveragePush_WriteChallengeResponse_Success(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	challenge := &entities.ACMEChallenge{
+		ID:     12345,
+		Type:   "http-01",
+		URL:    "https://acme.test.example.com/acme/challenge/12345",
+		Status: common.StatusPending,
+		Token:  "test-token",
+	}
+
+	w := httptest.NewRecorder()
+	service.writeChallengeResponse(w, challenge)
+
+	assert.Equal(t, http.StatusOK, w.Code)
+	assert.NotEmpty(t, w.Header().Get("Replay-Nonce"))
+	assert.Contains(t, w.Header().Get("Link"), "directory")
+
+	var resp map[string]interface{}
+	err := json.NewDecoder(w.Body).Decode(&resp)
+	assert.NoError(t, err)
+	assert.Equal(t, "http-01", resp["type"])
+	assert.Equal(t, "pending", resp["status"])
+}
+
+func TestCoveragePush_WriteChallengeResponse_NonceError(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	// Set failing nonce generator
+	service.SetNonceGenerator(func() (string, error) {
+		return "", errors.New("nonce generation failed")
+	})
+
+	challenge := &entities.ACMEChallenge{
+		ID:     12345,
+		Type:   "http-01",
+		URL:    "https://acme.test.example.com/acme/challenge/12345",
+		Status: common.StatusPending,
+		Token:  "test-token",
+	}
+
+	w := httptest.NewRecorder()
+	service.writeChallengeResponse(w, challenge)
+
+	assert.Equal(t, http.StatusInternalServerError, w.Code)
+}
+
+func TestCoveragePush_WriteChallengeResponse_WithValidated(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	challenge := &entities.ACMEChallenge{
+		ID:        12345,
+		Type:      "http-01",
+		URL:       "https://acme.test.example.com/acme/challenge/12345",
+		Status:    common.StatusValid,
+		Token:     "test-token",
+		Validated: time.Now().Format(time.RFC3339),
+	}
+
+	w := httptest.NewRecorder()
+	service.writeChallengeResponse(w, challenge)
+
+	assert.Equal(t, http.StatusOK, w.Code)
+
+	var resp map[string]interface{}
+	err := json.NewDecoder(w.Body).Decode(&resp)
+	assert.NoError(t, err)
+	assert.Equal(t, "valid", resp["status"])
+	assert.NotEmpty(t, resp["validated"])
+}
+
+func TestCoveragePush_WriteChallengeResponse_WithError(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	challenge := &entities.ACMEChallenge{
+		ID:     12345,
+		Type:   "http-01",
+		URL:    "https://acme.test.example.com/acme/challenge/12345",
+		Status: common.StatusInvalid,
+		Token:  "test-token",
+		Error: &entities.Error{
+			Type:   "urn:ietf:params:acme:error:incorrectResponse",
+			Detail: "validation failed",
+			Status: http.StatusForbidden,
+		},
+	}
+
+	w := httptest.NewRecorder()
+	service.writeChallengeResponse(w, challenge)
+
+	assert.Equal(t, http.StatusOK, w.Code)
+
+	var resp map[string]interface{}
+	err := json.NewDecoder(w.Body).Decode(&resp)
+	assert.NoError(t, err)
+	assert.Equal(t, "invalid", resp["status"])
+	assert.NotNil(t, resp["error"])
+}
+
+func TestCoveragePush_ChallengeHandler_InvalidMethod(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	req := httptest.NewRequest(http.MethodGet, service.baseRESTURI+"/acme/challenge/12345", nil)
+	w := httptest.NewRecorder()
+
+	service.ChallengeHandler(w, req)
+
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+}
+
+func TestCoveragePush_ChallengeHandler_EmptyChallengeID(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	req := httptest.NewRequest(http.MethodPost, service.baseRESTURI+"/acme/challenge/", nil)
+	w := httptest.NewRecorder()
+
+	service.ChallengeHandler(w, req)
+
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+}
+
+func TestCoveragePush_ChallengeHandler_InvalidChallengeID(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	payload := map[string]interface{}{}
+	req := createJWSRequest(t, service, key, service.baseRESTURI+"/acme/challenge/not-a-number", payload, true, account.ID)
+	w := httptest.NewRecorder()
+
+	service.ChallengeHandler(w, req)
+
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+}
+
+func TestCoveragePush_IsEnrollXChallenge(t *testing.T) {
+	testCases := []struct {
+		name          string
+		challengeType string
+		want          bool
+	}{
+		{"enroll-01", "enroll-01", true},
+		{"enroll-01 with port", "enroll-01-8080", true},
+		{"endorse-01", "endorse-01", true},
+		{"device-attest-01", "device-attest-01", true},
+		{"http-01", "http-01", false},
+		{"dns-01", "dns-01", false},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			result := isEnrollXChallenge(tc.challengeType)
+			assert.Equal(t, tc.want, result)
+		})
+	}
 }

@@ -298,6 +298,29 @@ func TestCoverageTotalIgnoresTheStubCountWithoutStubProfiles(t *testing.T) {
 	}
 }
 
+// TestCoverageTotalReadsTheStubSwitchAsData: a COVERAGE_STUB_PROFILE that is
+// not exactly "given" merges the unit profiles alone, and a command in it is
+// never run. The two values end a single-quoted and a double-quoted shell
+// string, so each finds the expansion of the setting inside its own quotes.
+func TestCoverageTotalReadsTheStubSwitchAsData(t *testing.T) {
+	for _, value := range []string{"given'; touch MARKER; '", "given\"`touch MARKER`\""} {
+		t.Run(value, func(t *testing.T) {
+			marker := filepath.Join(t.TempDir(), "marker")
+			value := strings.ReplaceAll(value, "MARKER", marker)
+			out, merged, err := runCoverageTotal(t, "COVERAGE_STUB_PROFILE="+value)
+			if err != nil {
+				t.Errorf("make coverage-total COVERAGE_STUB_PROFILE=%q: %v\n%s", value, err, out)
+			}
+			if want := "mode: atomic\n" + coverageTotalBlock(0) + coverageTotalBlock(1); merged != want {
+				t.Errorf("make coverage-total COVERAGE_STUB_PROFILE=%q merged\n%swant\n%s", value, merged, want)
+			}
+			if _, err := os.Stat(marker); !os.IsNotExist(err) {
+				t.Errorf("make coverage-total COVERAGE_STUB_PROFILE=%q ran the command in the value (stat of its marker file: %v)", value, err)
+			}
+		})
+	}
+}
+
 func TestStaticAnalysisPartsRunEveryVetShardOnce(t *testing.T) {
 	wf := readPartsWorkflow(t)
 	for _, step := range []string{"Static analysis (toolchain image)", "Static analysis (native)"} {
