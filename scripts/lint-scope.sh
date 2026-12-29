@@ -5,8 +5,10 @@
 # 1931): what `make lint` and `make vet` check under LINT_BASE=<base> in place
 # of every module. The
 # root module's scope is the unit-test selector's output,
-# scripts/touched-packages.sh (Tenant rulings 1170/1171): each changed package
-# plus its direct importers. This script adds no second package selector; it
+# scripts/touched-packages.sh --with-integration (Tenant rulings 1170/1171):
+# each changed package plus its direct importers, those under
+# test/integration/ included, which the unit-test selection leaves out: vet
+# compiles them. This script adds no second package selector; it
 # only falls back to ALL wherever that output is not a complete lint scope,
 # and names the nested modules a diff reaches. One entry per line, sorted:
 #
@@ -25,10 +27,10 @@
 # fails; a changed file is at the top level other than *.md (go.mod, go.sum,
 # .golangci.yml, the Makefile change every package's result); a changed path
 # is a go.mod, go.sum, go.work or .golangci config anywhere; a changed .go
-# file of the root module sits in no directory the selector printed (a
-# test/integration/ helper, a docs/ file, or a file behind tags the selector
-# does not load); the diff cannot be read; or a printed directory holds
-# whitespace. A changed _test.go file under test/integration/ is no reason for
+# file of the root module is a test/integration/ helper (the selector does not
+# look for its importers) or sits in no directory the selector printed (a
+# docs/ file, or a file behind tags the selector does not load); the diff
+# cannot be read; or a printed directory holds whitespace. A changed _test.go file under test/integration/ is no reason for
 # ALL: no package can import it, so its own directory is all it reaches, and
 # each pass lints that directory when its tags build a file there, which is
 # what the whole-module pass does with it.
@@ -113,7 +115,7 @@ while IFS= read -r -d '' f; do
 	esac
 done <"$tmp/diff"
 
-if ! sel=$("$here/touched-packages.sh" "$base" "$tip"); then
+if ! sel=$("$here/touched-packages.sh" --with-integration "$base" "$tip"); then
 	all "touched-packages.sh failed"
 fi
 [ "$sel" != ALL ] || all "touched-packages.sh printed ALL"
@@ -125,6 +127,9 @@ while IFS= read -r d; do
 	printed["$d"]=1
 done <<<"$sel"
 for f in ${root_go[@]+"${root_go[@]}"}; do
+	# Its directory may be printed as an importer of another change; its own
+	# importers are not.
+	case "$f" in test/integration/*) all "test/integration helper $f changed" ;; esac
 	[ -n "${printed[$(dirname "$f")]:-}" ] || all "$f is in no package touched-packages.sh printed"
 done
 for d in ${itest_dirs[@]+"${itest_dirs[@]}"}; do

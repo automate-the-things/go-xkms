@@ -139,4 +139,17 @@ func TestOSFilePolicy_TwoPlatformsLeaveItUnevaluated(t *testing.T) {
 	if hasOSFilePolicy(m) {
 		t.Fatal("two platforms: the os file policy replaces register 10")
 	}
+
+	// Signed buffers alone are bound to the platform in the same way.
+	m.ReferenceValues[1].Measurements = []refvalue.Measurement{{
+		Key:     refvalue.MeasurementKey{Kind: refvalue.KeyKindPath, String: "kexec-cmdline"},
+		Digests: []refvalue.Digest{{Algorithm: 1, Value: make([]byte, 32)}},
+	}}
+	if files, _, why := osFilePolicy(m); files != nil || !strings.Contains(why, "platform") {
+		t.Fatalf("two platforms, buffers alone: files = %v, why = %q, want not evaluated", files, why)
+	}
+	m.ReferenceValues = m.ReferenceValues[:2]
+	if files, _, why := osFilePolicy(m); len(files) != 1 || why != reasonNoFilePolicy {
+		t.Fatalf("one platform, buffers alone: files = %v, why = %q, want the buffer and no file policy", files, why)
+	}
 }

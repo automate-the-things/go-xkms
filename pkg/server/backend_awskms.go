@@ -75,6 +75,7 @@ func (s *Server) awsKMSBackendConfig() (*awskms.Config, error) {
 		SecretAccessKey: string(secretAccessKey),
 		Endpoint:        s.config.Backends.AWSKMS.Endpoint,
 		KeyID:           s.config.Backends.AWSKMS.KeyID,
+		MLDSAProbeKeys:  s.config.Backends.AWSKMS.MLDSAProbeKeys,
 		KeyStorage:      storage,
 		CertStorage:     certStorage,
 		Leases:          leases,
