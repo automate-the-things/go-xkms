@@ -41,6 +41,20 @@ func NewAttestationAppraisalHandlers(servicer transport.AttestationAppraisalServ
 	return &AttestationAppraisalHandlers{servicer: servicer}
 }
 
+// leaderWriter returns w able to name the cluster leader in a not-leader
+// response. A writer served through errorLogMiddleware is returned as it is;
+// for handlers mounted without it, the servicer resolves the leader.
+func (h *AttestationAppraisalHandlers) leaderWriter(w http.ResponseWriter, r *http.Request) http.ResponseWriter {
+	if findErrorLogWriter(w) != nil {
+		return w
+	}
+	leader, ok := h.servicer.(leaderEndpointResolver)
+	if !ok {
+		return w
+	}
+	return &errorLogWriter{ResponseWriter: w, request: r, leader: leader}
+}
+
 // respondAppraisal writes resp with status, or the response of err
 // classified through apierrors.AttestationAppraisalClassOf. A not-leader error
 // is answered first: appraisalClientError would withhold it.
@@ -126,6 +140,7 @@ func nameQuery(r *http.Request) string {
 
 // PutEndorsementHandler handles PUT /api/v1/attestation/endorsements.
 func (h *AttestationAppraisalHandlers) PutEndorsementHandler(w http.ResponseWriter, r *http.Request) {
+	w = h.leaderWriter(w, r)
 	var req transport.PutAttestationEndorsementRequest
 	if !decodeAppraisal(w, r, &req) {
 		return
@@ -136,6 +151,7 @@ func (h *AttestationAppraisalHandlers) PutEndorsementHandler(w http.ResponseWrit
 
 // ListEndorsementsHandler handles GET /api/v1/attestation/endorsements.
 func (h *AttestationAppraisalHandlers) ListEndorsementsHandler(w http.ResponseWriter, r *http.Request) {
+	w = h.leaderWriter(w, r)
 	req := transport.ListAttestationEndorsementsRequest{
 		Kind: appraisal.EndorsementKind(r.URL.Query().Get(wire.AttestationKindParam)),
 	}
@@ -145,12 +161,14 @@ func (h *AttestationAppraisalHandlers) ListEndorsementsHandler(w http.ResponseWr
 
 // DeleteEndorsementHandler handles DELETE /api/v1/attestation/endorsements.
 func (h *AttestationAppraisalHandlers) DeleteEndorsementHandler(w http.ResponseWriter, r *http.Request) {
+	w = h.leaderWriter(w, r)
 	err := h.servicer.DeleteAttestationEndorsement(r.Context(), &transport.DeleteAttestationEndorsementRequest{Name: nameQuery(r)})
 	respondAppraisalDeleted(w, err)
 }
 
 // PutReferenceValuesHandler handles PUT /api/v1/attestation/reference-values.
 func (h *AttestationAppraisalHandlers) PutReferenceValuesHandler(w http.ResponseWriter, r *http.Request) {
+	w = h.leaderWriter(w, r)
 	var req transport.PutAttestationReferenceValuesRequest
 	if !decodeAppraisal(w, r, &req) {
 		return
@@ -161,6 +179,7 @@ func (h *AttestationAppraisalHandlers) PutReferenceValuesHandler(w http.Response
 
 // ListReferenceValuesHandler handles GET /api/v1/attestation/reference-values.
 func (h *AttestationAppraisalHandlers) ListReferenceValuesHandler(w http.ResponseWriter, r *http.Request) {
+	w = h.leaderWriter(w, r)
 	resp, err := h.servicer.ListAttestationReferenceValues(r.Context())
 	respondAppraisal(w, resp, err, http.StatusOK)
 }
@@ -168,6 +187,7 @@ func (h *AttestationAppraisalHandlers) ListReferenceValuesHandler(w http.Respons
 // GetReferenceValuesHandler handles
 // GET /api/v1/attestation/reference-values/entry.
 func (h *AttestationAppraisalHandlers) GetReferenceValuesHandler(w http.ResponseWriter, r *http.Request) {
+	w = h.leaderWriter(w, r)
 	resp, err := h.servicer.GetAttestationReferenceValues(r.Context(), &transport.GetAttestationReferenceValuesRequest{Name: nameQuery(r)})
 	respondAppraisal(w, resp, err, http.StatusOK)
 }
@@ -175,12 +195,14 @@ func (h *AttestationAppraisalHandlers) GetReferenceValuesHandler(w http.Response
 // DeleteReferenceValuesHandler handles
 // DELETE /api/v1/attestation/reference-values/entry.
 func (h *AttestationAppraisalHandlers) DeleteReferenceValuesHandler(w http.ResponseWriter, r *http.Request) {
+	w = h.leaderWriter(w, r)
 	err := h.servicer.DeleteAttestationReferenceValues(r.Context(), &transport.DeleteAttestationReferenceValuesRequest{Name: nameQuery(r)})
 	respondAppraisalDeleted(w, err)
 }
 
 // AppraiseHandler handles POST /api/v1/attestation/appraise.
 func (h *AttestationAppraisalHandlers) AppraiseHandler(w http.ResponseWriter, r *http.Request) {
+	w = h.leaderWriter(w, r)
 	var req transport.AppraiseAttestationQuoteRequest
 	if !decodeAppraisal(w, r, &req) {
 		return

@@ -85,6 +85,32 @@ func TestAttestationAppraisalREST_NotLeaderNamesTheLeaderAPIEndpoint(t *testing.
 	}
 }
 
+// Handlers mounted without the REST server's middleware resolve the leader
+// through their own servicer.
+func TestAttestationAppraisalREST_DirectMountNamesTheLeaderAPIEndpoint(t *testing.T) {
+	for proto, protocol := range map[int]string{1: transport.APIProtocolREST, 3: transport.APIProtocolQUIC} {
+		t.Run(protocol, func(t *testing.T) {
+			follower := &followerAppraisalServicer{leaderAPI: "10.0.0.2:8443"}
+			h := NewAttestationAppraisalHandlers(follower)
+			for _, tc := range []struct {
+				method  string
+				handler http.HandlerFunc
+			}{
+				{http.MethodPost, h.AppraiseHandler},
+				{http.MethodDelete, h.DeleteEndorsementHandler},
+			} {
+				req := httptest.NewRequest(tc.method, wire.AttestationAppraisePath+"?name=root", bytes.NewReader([]byte(`{}`)))
+				req.ProtoMajor = proto
+				rec := httptest.NewRecorder()
+				tc.handler(rec, req)
+				assert.Equal(t, http.StatusMisdirectedRequest, rec.Code)
+				assert.Equal(t, "10.0.0.2:8443", rec.Header().Get("X-XKMS-Leader-API-Address"))
+				assert.Equal(t, protocol, follower.lastProtocol())
+			}
+		})
+	}
+}
+
 // A REST client that reaches a follower completes the appraisal on the
 // leader the follower names.
 func TestAttestationAppraisalREST_ClientRetriesOnTheLeader(t *testing.T) {
