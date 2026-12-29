@@ -6,7 +6,7 @@
 
 The PKCS#11 backend has **no dedicated CLI verbs**. It is reached the same
 way every other crypto backend is: the global `--backend` persistent flag on
-`xkmsctl` (default `software`, `cmd/xkmsctl/root.go:111`:
+`xkmsctl` (default `software`, `cmd/xkmsctl/root.go:119`:
 `"backend to use (software, pkcs11, tpm2, awskms, gcpkms, azurekv, vault)"`),
 which flows into every `xkmsctl key ...` request as `cfg.Backend`
 (`cmd/xkmsctl/key.go`, every `Backend: cfg.Backend` field).

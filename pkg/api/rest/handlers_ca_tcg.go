@@ -26,9 +26,6 @@ import (
 // CA handlers. This interface decouples the REST layer from the concrete CA
 // implementation, allowing any type that satisfies these methods to be used.
 type tcgCAServicer interface {
-	// IssueEKCertificate issues an Endorsement Key certificate for a TPM.
-	IssueEKCertificate(ctx context.Context, req *transport.IssueEKCertificateRequest) (*transport.IssueEKCertificateResponse, error)
-
 	// IssueAKCertificate issues an Attestation Key certificate for a TPM.
 	IssueAKCertificate(ctx context.Context, req *transport.IssueAKCertificateRequest) (*transport.IssueAKCertificateResponse, error)
 
@@ -49,10 +46,9 @@ type tcgCAServicer interface {
 
 // Typed errors for TCG CA handlers.
 var (
-	ErrMissingEKPublicKey = &tcgCAError{"missing EK public key"}
-	ErrMissingPublicKey   = &tcgCAError{"missing public key"}
-	ErrMissingTCGCSR      = &tcgCAError{"missing TCG CSR data"}
-	ErrMissingPackedCSR   = &tcgCAError{"missing packed CSR data"}
+	ErrMissingPublicKey = &tcgCAError{"missing public key"}
+	ErrMissingTCGCSR    = &tcgCAError{"missing TCG CSR data"}
+	ErrMissingPackedCSR = &tcgCAError{"missing packed CSR data"}
 
 	ErrMissingEnrollmentID    = &tcgCAError{"missing enrollment id"}
 	ErrMissingActivatedSecret = &tcgCAError{"missing activated secret"}
@@ -71,47 +67,6 @@ type tcgCAError struct {
 // Error implements the error interface.
 func (e *tcgCAError) Error() string {
 	return e.msg
-}
-
-// HandleIssueEKCertificate issues an Endorsement Key certificate for a TPM.
-// POST /api/v1/ca/tcg/ek
-func (h *CAHandlers) HandleIssueEKCertificate(w http.ResponseWriter, r *http.Request) {
-	tcg, ok := h.ca.(tcgCAServicer)
-	if !ok {
-		writeError(w, ErrTCGCANotSupported, http.StatusNotImplemented)
-		return
-	}
-
-	var req transport.IssueEKCertificateRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, ErrInvalidRequest, http.StatusBadRequest)
-		return
-	}
-
-	if req.CommonName == "" {
-		writeError(w, ErrMissingCommonName, http.StatusBadRequest)
-		return
-	}
-
-	if len(req.EKPublicKey) == 0 {
-		writeError(w, ErrMissingEKPublicKey, http.StatusBadRequest)
-		return
-	}
-
-	resp, err := tcg.IssueEKCertificate(r.Context(), &req)
-	if err != nil {
-		h.logger.Warn("ca: issue EK certificate failed",
-			slog.String("common_name", req.CommonName),
-			slog.String("error", err.Error()))
-		writeError(w, err, mapCAError(err))
-		return
-	}
-
-	h.logger.Info("ca: EK certificate issued",
-		slog.String("common_name", req.CommonName),
-		slog.String("serial", resp.SerialNumber))
-
-	writeJSON(w, resp, http.StatusCreated)
 }
 
 // Disabled by owner ruling 2026: the standalone AK certificate command issues without TPM-residency proof (#3013).
