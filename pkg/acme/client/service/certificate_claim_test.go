@@ -457,3 +457,72 @@ func TestRenewalOrchestrator_ReadsAgainUnderTheClaim(t *testing.T) {
 	assert.Equal(t, int64(1), a.issued.Load())
 	assert.False(t, exists(hooked))
 }
+
+// TestRenewalOrchestrator_LeavesVerifiedFilesAlone: files that are the recorded
+// certificate and its key are not written again to finish their deployment. Only
+// the post hook runs.
+func TestRenewalOrchestrator_LeavesVerifiedFilesAlone(t *testing.T) {
+	a := newTestAuthority(t, 60*24*time.Hour)
+	next, runs, repaired := failedHook(t, a)
+	require.NoError(t, os.WriteFile(repaired, nil, 0o600))
+	ro := orchestratorOf(t, next())
+	deploy := ro.config.Certificates["web"].Deploy
+	before := make(map[string]os.FileInfo)
+	for _, path := range []string{deploy.CertPath, deploy.KeyPath} {
+		info, err := os.Stat(path)
+		require.NoError(t, err)
+		before[path] = info
+	}
+
+	results := ro.CheckAndRenew(context.Background())
+	require.Len(t, results, 1)
+	require.NoError(t, results[0].Error)
+	assert.True(t, exists(runs), "the hook ran")
+	for path, was := range before {
+		is, err := os.Stat(path)
+		require.NoError(t, err)
+		assert.True(t, os.SameFile(was, is), "%s was replaced", path)
+		assert.Equal(t, was.ModTime(), is.ModTime())
+	}
+	info, err := ro.certificates.Show(context.Background(), "web")
+	require.NoError(t, err)
+	assert.NotNil(t, info.DeployedAt)
+}
+
+// TestRenewalOrchestrator_FailedInspectionOrdersNothing: a file that could not
+// be inspected may be the right one. The check fails, and the next one finishes
+// the deployment without an order.
+func TestRenewalOrchestrator_FailedInspectionOrdersNothing(t *testing.T) {
+	ctx := context.Background()
+	for name, of := range map[string]func(*DeployConfig) string{
+		"certificate": func(d *DeployConfig) string { return d.CertPath },
+		"key":         func(d *DeployConfig) string { return d.KeyPath },
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newTestAuthority(t, 60*24*time.Hour)
+			next, runs, repaired := failedHook(t, a)
+			require.NoError(t, os.WriteFile(repaired, nil, 0o600))
+			ro := orchestratorOf(t, next())
+			// A link to itself cannot be followed, whoever runs the test.
+			path := of(ro.config.Certificates["web"].Deploy)
+			require.NoError(t, os.Rename(path, path+".kept"))
+			require.NoError(t, os.Symlink(path, path))
+
+			results := ro.CheckAndRenew(ctx)
+			require.Len(t, results, 1)
+			var failed ErrDeployFailed
+			require.ErrorAs(t, results[0].Error, &failed)
+			assert.False(t, results[0].Renewed)
+			assert.False(t, exists(runs), "the hook did not run")
+			assert.Equal(t, int64(1), a.issued.Load(), "nothing is ordered")
+
+			require.NoError(t, os.Remove(path))
+			require.NoError(t, os.Rename(path+".kept", path))
+			results = ro.CheckAndRenew(ctx)
+			require.Len(t, results, 1)
+			require.NoError(t, results[0].Error)
+			assert.True(t, exists(runs))
+			assert.Equal(t, int64(1), a.issued.Load())
+		})
+	}
+}

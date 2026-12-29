@@ -760,7 +760,12 @@ func (cm *certificateManager) deployIssued(ctx context.Context, current *issued,
 		return err
 	}
 
-	now := time.Now()
+	return cm.recordDeployed(ctx, current)
+}
+
+// recordDeployed records that the certificate of current is deployed now.
+func (cm *certificateManager) recordDeployed(ctx context.Context, current *issued) error {
+	name, now := current.record.Name, time.Now()
 	recorded := false
 	if err := cm.updateIssued(ctx, "write the deploy time to", name, func(records *issuedCertificateStore) (err error) {
 		recorded, err = records.markDeployed(ctx, current.record, now)
@@ -783,10 +788,11 @@ func (cm *certificateManager) deployIssued(ctx context.Context, current *issued,
 }
 
 // deployFromDisk finishes a deployment that wrote both files and then failed or
-// was cut off, when the key ended with its process. It takes the key from the
-// key file and deploys again, which writes the same files and runs the post hook.
-// It reports false, and does nothing, when the files are not the recorded
-// certificate and its key.
+// was cut off, when the key ended with its process. It writes neither file: once
+// they are found to be the recorded certificate and its key, it runs the post
+// hook and records the deploy time. It reports false, and does nothing, when the
+// files are missing, are not that pair or are not safe to use. Files that could
+// not be inspected are an error, since they may well be the pair.
 func (cm *certificateManager) deployFromDisk(ctx context.Context, name string) (bool, error) {
 	ctx, release, err := cm.claimDeployment(ctx, name)
 	if err != nil {
@@ -802,54 +808,59 @@ func (cm *certificateManager) deployFromDisk(ctx context.Context, name string) (
 	if !ok || spec.Deploy == nil || current.isRevoked() {
 		return false, nil
 	}
-	keyPEM, err := deployedKey(spec.Deploy, current.chain)
-	if err != nil {
+	onDisk, err := isDeployed(spec.Deploy, current.chain)
+	var unusable unusableDeployedFileError
+	switch {
+	case errors.As(err, &unusable):
 		cm.logger.WarnContext(ctx, "the deployed files cannot be used to finish the deployment",
 			slog.String("name", name), slog.String("error", err.Error()),
 		)
 		return false, nil
-	}
-	if keyPEM == nil {
+	case err != nil:
+		return false, ErrDeployFailed{CertName: name, Err: err}
+	case !onDisk:
 		return false, nil
 	}
-	defer secure.Wipe(keyPEM)
 	cm.logger.InfoContext(ctx, "certificate is on disk already, finishing its deployment",
 		slog.String("name", name),
 	)
-	return true, cm.deployIssued(ctx, current, keyPEM, spec.Deploy)
+	if err := cm.deployer.runHook(ctx, spec.Deploy, func() error {
+		return cm.checkClaim(ctx, name)
+	}); err != nil {
+		return true, err
+	}
+	return true, cm.recordDeployed(ctx, current)
 }
 
 // maxDeployedFile is the size up to which a deployed file is read back.
 const maxDeployedFile = 1 << 20
 
-// deployedKey returns the content of the key file of deploy, which the caller
-// wipes, or nil unless the certificate file holds chain and the key belongs to
-// its first certificate.
-func deployedKey(deploy *DeployConfig, chain []*x509.Certificate) ([]byte, error) {
+// isDeployed reports whether the certificate file of deploy holds chain and the
+// key file holds the key of its first certificate. A file that is missing is no
+// error. One that must not be used is an unusableDeployedFileError.
+func isDeployed(deploy *DeployConfig, chain []*x509.Certificate) (bool, error) {
 	certPEM, err := readDeployedFile(deploy.CertPath, false)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+		return false, nil
 	}
 	if err != nil || !bytes.Equal(certPEM, encodeChainPEM(chain)) {
-		return nil, err
+		return false, err
 	}
 	keyPEM, err := readDeployedFile(deploy.KeyPath, true)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+		return false, nil
 	}
 	if err != nil {
-		return nil, err
+		return false, err
 	}
-	if !isKeyOf(keyPEM, chain[0]) {
-		secure.Wipe(keyPEM)
-		return nil, nil
-	}
-	return keyPEM, nil
+	defer secure.Wipe(keyPEM)
+	return isKeyOf(keyPEM, chain[0]), nil
 }
 
 // readDeployedFile reads a regular file of a bounded size. A private file must
-// give no access to group and others, where the system has such modes: a key
-// that others could read is replaced and not deployed again.
+// give no access to group and others: a key that others could read is replaced
+// and not deployed again. Windows does not show in the mode who has access, so a
+// private file is not used there.
 func readDeployedFile(path string, private bool) ([]byte, error) {
 	path = filepath.Clean(path)
 	// Opening a named pipe would wait for a writer, so the type comes first.
@@ -859,6 +870,9 @@ func readDeployedFile(path string, private bool) ([]byte, error) {
 	}
 	if !info.Mode().IsRegular() {
 		return nil, unusableDeployedFileError{Path: path, Reason: "it is not a regular file"}
+	}
+	if private && runtime.GOOS == "windows" {
+		return nil, unusableDeployedFileError{Path: path, Reason: "who has access to it cannot be checked on Windows"}
 	}
 	file, err := os.Open(path)
 	if err != nil {
@@ -874,7 +888,7 @@ func readDeployedFile(path string, private bool) ([]byte, error) {
 		return nil, unusableDeployedFileError{Path: path, Reason: "it is not a regular file"}
 	case info.Size() > maxDeployedFile:
 		return nil, unusableDeployedFileError{Path: path, Reason: "it is too large"}
-	case private && runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0:
+	case private && info.Mode().Perm()&0o077 != 0:
 		return nil, unusableDeployedFileError{Path: path, Reason: "it is open to group or others"}
 	}
 	// One buffer of the file's size: a buffer that grows leaves copies behind.
