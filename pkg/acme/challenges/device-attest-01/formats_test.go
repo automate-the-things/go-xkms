@@ -205,14 +205,12 @@ func TestFormatVerifier_ReturnsTheClaimsItEstablished(t *testing.T) {
 		require.NoError(t, err)
 		// The raw-key path reports no root type, so no root class.
 		assert.Equal(t, map[string]claims.Class{
-			"key_origin":      claims.ClassVerified,
 			"firmware_stages": claims.ClassMeasured,
 		}, result.Claims)
 	})
 
 	t.Run("dice with a root type and no firmware measurement", func(t *testing.T) {
 		assert.Equal(t, map[string]claims.Class{
-			"key_origin": claims.ClassVerified,
 			"root_class": claims.ClassVerified,
 		}, diceClaims(&VerifiedAttestation{RootType: dice.RootTypeHardware}))
 	})
@@ -241,6 +239,49 @@ func TestFormatVerifier_ReturnsTheClaimsItEstablished(t *testing.T) {
 		_, err := reg.Verify(context.Background(), diceEvidence(t))
 		require.ErrorIs(t, err, format.ErrUndeclaredClaim)
 	})
+}
+
+// diceRecordEvidence is genuine "dice" evidence whose alias declares info,
+// from a device registered by a DeviceID certificate under a DICE root
+// (endorsed) or by its raw DeviceID key.
+func diceRecordEvidence(t *testing.T, endorsed bool, info *dice.TcbInfo) format.Evidence {
+	t.Helper()
+	var leaf *x509.Certificate
+	var verifier *TrustAnchorVerifier
+	if endorsed {
+		fixture := newDICEFixture(t, nil, true, false, false)
+		leaf = mintAliasWithTcbInfo(t, &fixture.key.PublicKey, fixture.deviceID, fixture.key, x509.ECDSAWithSHA256, info)
+		verifier = fixture.verifier(t, DICEPolicy{PermittedFlags: dice.OperationalFlags{NotSecure: true}})
+	} else {
+		key := newP256Key(t)
+		leaf = mintAliasWithTcbInfo(t, &key.PublicKey, nil, key, x509.ECDSAWithSHA256, info)
+		verifier = rootTypeVerifier(t, leaf)
+	}
+	return format.Evidence{
+		Format: format.Name(FormatDICE),
+		Nonce:  []byte(diceKeyAuth),
+		Body:   &Evidence{Object: diceLeafObject(leaf.Raw), Verifier: verifier, KeyAuthorization: diceKeyAuth},
+	}
+}
+
+// TestFormatVerifier_DICEReportsNoKeyOrigin: neither kind of provisioning
+// record says where the device's key was made, so no "dice" result claims it
+// and the format does not declare it.
+func TestFormatVerifier_DICEReportsNoKeyOrigin(t *testing.T) {
+	reg := shippedFormats(t)
+	entry, err := reg.Lookup(format.Name(FormatDICE))
+	require.NoError(t, err)
+	assert.NotContains(t, entry.Claims, claimKeyOrigin)
+
+	for name, endorsed := range map[string]bool{"a raw DeviceID key": false, "an endorsed DeviceID certificate": true} {
+		t.Run(name, func(t *testing.T) {
+			ev := diceRecordEvidence(t, endorsed, rootTypeAliasInfo(t, dice.RootTypeHardware, false))
+			result, err := reg.Verify(context.Background(), ev)
+			require.NoError(t, err)
+			assert.NotContains(t, result.Claims, claimKeyOrigin)
+			assert.Contains(t, result.Claims, claimFirmwareStages)
+		})
+	}
 }
 
 // TestBindCSRKeyIn_ARegisteredFormatBindsByItsOwnRule: finalization binds a

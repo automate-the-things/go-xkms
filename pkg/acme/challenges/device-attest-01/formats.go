@@ -202,8 +202,9 @@ const (
 
 // FormatEntries returns the registry entries of the formats device-attest-01
 // verifies: "tpm" (an AIK chain and a TPM2_Certify over the key
-// authorization) and "dice" (a provisioning record and a DICE nonce). The
-// platform class of "dice" is trustzone
+// authorization) and "dice" (a provisioning record and a DICE nonce). "dice"
+// declares no key_origin: its evidence identifies the key and does not say
+// where it was made (diceClaims). The platform class of "dice" is trustzone
 // (docs/attested-key-release/engineering.md section 2).
 func FormatEntries() []format.Entry {
 	return []format.Entry{
@@ -221,7 +222,6 @@ func FormatEntries() []format.Entry {
 			Name:  format.Name(FormatDICE),
 			Class: "trustzone",
 			Claims: map[string]claims.Class{
-				claimKeyOrigin:      claims.ClassVerified,
 				claimRootClass:      claims.ClassVerified,
 				claimFirmwareStages: claims.ClassMeasured,
 			},

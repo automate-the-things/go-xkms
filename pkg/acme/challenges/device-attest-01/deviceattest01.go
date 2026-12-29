@@ -453,15 +453,21 @@ func verifyDICEAttestation(ctx context.Context, attestObj *AttestationObject, ve
 	return verified, diceClaims(verified), nil
 }
 
-// diceClaims is what a verified "dice" attestation established: the key's
-// origin always; the root class when the verified chain states where the device
-// keeps its secret; the firmware stages when the verified leaf carries a
-// firmware measurement.
+// diceClaims is what a verified "dice" attestation established: the root class
+// when the verified chain states where the device keeps its secret; the
+// firmware stages when the verified leaf carries a firmware measurement.
+//
+// No path of VerifyRegisteredDevice establishes the key's origin, so none
+// reports key_origin. A raw-key record (verifyRawKeyDevice) shows that the
+// provisioned key signed the leaf, an endorsed DeviceID certificate
+// (verifyEndorsedDevice) that the leaf chains to a DICE root. Both say which
+// key the device answered with; neither says that the private key was made in
+// the device, or never left it.
 func diceClaims(verified *VerifiedAttestation) map[string]claims.Class {
 	if verified == nil {
 		return nil
 	}
-	established := map[string]claims.Class{claimKeyOrigin: claims.ClassVerified}
+	established := make(map[string]claims.Class, 2)
 	if verified.RootType != dice.RootTypeUnreported {
 		established[claimRootClass] = claims.ClassVerified
 	}
