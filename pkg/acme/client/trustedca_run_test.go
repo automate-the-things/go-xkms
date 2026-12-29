@@ -28,6 +28,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -462,12 +463,12 @@ func TestShutdown_WaitsForHandlersNoServerKnows(t *testing.T) {
 // entered and wait for release in its handler. It is called before Serve.
 func holdNonce(tca *TrustedCA) (entered, release chan struct{}) {
 	entered, release = make(chan struct{}), make(chan struct{})
-	var once sync.Once
+	var held atomic.Bool
 	setLogHook(tca, "NewNonceHandler", func() {
-		once.Do(func() {
+		if held.CompareAndSwap(false, true) {
 			close(entered)
 			<-release
-		})
+		}
 	})
 	return entered, release
 }
@@ -552,6 +553,112 @@ func TestShutdown_ClosesBothListenersAtOnce(t *testing.T) {
 	require.NoError(t, <-ended)
 	require.NoError(t, <-done)
 	requireRunEnded(t, tca, trail)
+}
+
+// unclosableLogger is an audit logger whose Close fails after it closed the
+// logger it wraps.
+type unclosableLogger struct{ audit.AuditLogger }
+
+func (l *unclosableLogger) Close() error {
+	return errors.Join(l.AuditLogger.Close(), errors.New("no space left"))
+}
+
+// failFirstTrailClose makes closing the audit trail of tca's first run fail.
+func failFirstTrailClose(tca *TrustedCA) {
+	var once sync.Once
+	setLogHook(tca, auditTrailEnabledMsg, func() {
+		once.Do(func() {
+			tca.mu.Lock()
+			defer tca.mu.Unlock()
+			tca.auditLog = &unclosableLogger{tca.auditLog}
+		})
+	})
+}
+
+// gatedContext is a context whose first Done call closes waiting, and whose
+// Done calls all wait for proceed: it holds a Shutdown in its wait.
+type gatedContext struct {
+	context.Context
+	once             sync.Once
+	waiting, proceed chan struct{}
+}
+
+func (c *gatedContext) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.waiting) })
+	<-c.proceed
+	return c.Context.Done()
+}
+
+// TestShutdown_ReportsTheTrailCloseOfItsRun proves that a failure to close the
+// audit trail reaches Serve and Shutdown alike, whichever of them ended the
+// run, and stays out of the next run.
+func TestShutdown_ReportsTheTrailCloseOfItsRun(t *testing.T) {
+	const closeFailed = "audit trail close: no space left"
+
+	t.Run("Serve ends the run", func(t *testing.T) {
+		var entered, release chan struct{}
+		tca, trail, addr, done := startAdmin(t, func(tca *TrustedCA) {
+			failFirstTrailClose(tca)
+			entered, release = holdNonce(tca)
+		})
+		waitForListener(t, tca.config.ACME.HTTPSAddr)
+		answer := make(chan error, 1)
+		client := acmeClient(t, (&net.Dialer{}).DialContext)
+		go func() {
+			_, err := getACME(t, client, tca, "/acme/new-nonce")
+			answer <- err
+		}()
+		<-entered
+
+		gate := &gatedContext{Context: context.Background(), waiting: make(chan struct{}), proceed: make(chan struct{})}
+		ended := make(chan error, 1)
+		go func() { ended <- tca.Shutdown(gate) }()
+		<-gate.waiting
+		close(release)
+		require.NoError(t, <-answer)
+		require.ErrorContains(t, <-done, closeFailed)
+		close(gate.proceed)
+		require.ErrorContains(t, <-ended, closeFailed)
+
+		requireRunEnded(t, tca, trail)
+		require.NoError(t, tca.Shutdown(context.Background()), "a run that is over is reported again")
+		serveOnce(t, tca, addr)
+	})
+
+	t.Run("Shutdown ends the run", func(t *testing.T) {
+		cfg := validConfig()
+		cfg.ACME.HTTPSAddr = fmt.Sprintf("127.0.0.1:%d", getAvailablePort(t))
+		cfg.Audit.Enabled = true
+		cfg.Audit.LogPath = filepath.Join(t.TempDir(), "audit.log")
+		tca, err := New(WithCA(newMockCA()), WithStorageFactory(newMockStorageFactory()), WithConfig(cfg))
+		require.NoError(t, err)
+		trail := captureTrail(tca)
+		failFirstTrailClose(tca)
+		stopped, proceed := make(chan struct{}), make(chan struct{})
+		var held atomic.Bool
+		setServeStopHook(tca, func() {
+			if held.CompareAndSwap(false, true) {
+				close(stopped)
+				<-proceed
+			}
+		})
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- tca.Serve(ctx) }()
+		waitForListener(t, cfg.ACME.HTTPSAddr)
+		cancel()
+		<-stopped
+		require.ErrorContains(t, tca.Shutdown(context.Background()), closeFailed)
+		requireRunEnded(t, tca, trail)
+
+		// The next run starts and ends while the first Serve has not returned.
+		serveOnce(t, tca, cfg.ACME.HTTPSAddr)
+		close(proceed)
+		require.ErrorContains(t, <-done, closeFailed)
+		require.NoError(t, tca.Shutdown(context.Background()))
+	})
 }
 
 // TestShutdown_CancelsAuditQueries proves a Shutdown ends the audit query an
