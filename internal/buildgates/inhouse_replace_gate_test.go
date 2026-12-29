@@ -61,3 +61,46 @@ func TestInhouseFloorRequireStillJudged(t *testing.T) {
 		}
 	}
 }
+
+// TestGoTPMForkGateJudgesReplaces drives goTPMForkProblems on synthetic
+// go.mod files: a module that requires go-tpm, directly or not, without the
+// fork's replace is refused, and so is one pinning another fork version.
+func TestGoTPMForkGateJudgesReplaces(t *testing.T) {
+	const (
+		head    = "module example.com/m\n\ngo 1.25\n\n"
+		require = "require github.com/google/go-tpm v0.9.8\n"
+		fork    = "replace github.com/google/go-tpm => github.com/jeremyhahn/go-tpm v0.0.0-20261108040111-edb18e51d83f\n"
+	)
+	cases := []struct {
+		name string
+		root string
+		sdk  string
+		want int
+	}{
+		{"both replaced", require + fork, require + fork, 0},
+		{"go-tpm not required", require + fork, "", 0},
+		{"sdk replace removed", require + fork, require, 1},
+		{"both replaces removed", require, require, 2},
+		{"indirect require without the replace", require + fork, "require github.com/google/go-tpm v0.9.8 // indirect\n", 1},
+		{"replaced by another module", require + fork, require + "replace github.com/google/go-tpm => github.com/fork/go-tpm v0.9.8\n", 2},
+		{"replace of one version only", require + fork, require + "replace github.com/google/go-tpm v0.9.7 => github.com/jeremyhahn/go-tpm v0.0.0-20261108040111-edb18e51d83f\n", 2},
+		{"replace of the required version beside the fork", require + fork, require + fork + "replace github.com/google/go-tpm v0.9.8 => github.com/fork/go-tpm v0.9.8\n", 1},
+		{"another fork version", require + fork, require + "replace github.com/google/go-tpm => github.com/jeremyhahn/go-tpm v0.0.0-20260101000000-abcdefabcdef\n", 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			files := map[string]*modfile.File{}
+			for rel, body := range map[string]string{"go.mod": tc.root, "sdk/go/go.mod": tc.sdk} {
+				f, err := modfile.Parse(rel, []byte(head+body), nil)
+				if err != nil {
+					t.Fatalf("parse %s: %v", rel, err)
+				}
+				files[rel] = f
+			}
+			problems := goTPMForkProblems(inhouseModFiles, files)
+			if len(problems) != tc.want {
+				t.Errorf("problems = %q, want %d", problems, tc.want)
+			}
+		})
+	}
+}

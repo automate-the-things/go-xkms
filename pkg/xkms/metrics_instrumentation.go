@@ -35,6 +35,11 @@ const caMetricsBackend = "ca"
 // backend combination.
 const metricsAllBackends = "all"
 
+// metricsUnknownBackend is the LabelBackend value recorded when a request
+// names a backend this service does not have. The name is the caller's own
+// text, so every such request shares this one series.
+const metricsUnknownBackend = "unknown"
+
 // recordServiceOp reports a service-boundary operation's outcome through the
 // Prometheus API in pkg/metrics: OperationsTotal and OperationDuration
 // always, plus ErrorsTotal when err is non-nil.
@@ -56,8 +61,9 @@ const metricsAllBackends = "all"
 // which transport carried it.
 //
 // Labels are operation, backend, and result only -- see errorTypeLabel for
-// why the error label is also bounded. Never a key ID, common name, or
-// tenant ID: those are unbounded-cardinality values a Prometheus label must
+// why the error label is also bounded. Never a key ID, common name, tenant
+// ID, or a backend name taken from a request unchecked (metricsBackendName
+// checks it): those are unbounded-cardinality values a Prometheus label must
 // never carry.
 func recordServiceOp(operation, backendName string, start time.Time, err error) {
 	duration := time.Since(start).Seconds()
@@ -80,16 +86,34 @@ func errorTypeLabel(err error) string {
 }
 
 // metricsBackendName resolves the backend label for a service-boundary
-// operation: the explicit name when the caller supplied one, otherwise the
-// configured default backend -- the same resolution GenerateKey,
-// resolveBackend, and resolveBackendWithName apply to the operation itself,
-// so the metric is labeled with the backend that actually served the
-// request.
+// operation: the explicit name when it is a configured backend,
+// metricsUnknownBackend when it is not, and the configured default backend
+// when the caller named none. The metric is so labeled with the backend that
+// served the request, and a caller cannot add a series by inventing a name.
+//
+// The result is a label only. An operation resolves its backend, and words
+// its error, with the name the request carries; see operationBackend.
 func (s *XKMSService) metricsBackendName(explicit string) string {
-	if explicit != "" {
-		return explicit
+	if explicit == "" {
+		return s.defaultBackendName()
 	}
-	return s.defaultBackendName()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if _, ok := s.backends[explicit]; !ok {
+		return metricsUnknownBackend
+	}
+	return explicit
+}
+
+// operationBackend returns the backend name an operation runs against -- the
+// request's own, or the configured default when it names none -- and the
+// metric label for it.
+func (s *XKMSService) operationBackend(explicit string) (name, label string) {
+	label = s.metricsBackendName(explicit)
+	if explicit == "" {
+		return label, label
+	}
+	return explicit, label
 }
 
 // Keys/certs totals: incremented/decremented on the request path

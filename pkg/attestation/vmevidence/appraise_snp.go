@@ -19,6 +19,7 @@ import (
 	"github.com/jeremyhahn/go-enclave"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/collateral"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/internal/snpchain"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	"github.com/jeremyhahn/go-xkms/pkg/enclaveprovider/confidentialvm"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -230,7 +231,9 @@ type SNPCollateral interface {
 	// AMDCRLs returns every DER certificate revocation list the tenant's
 	// cache holds for product ("Milan", "Genoa"), nil when none is cached.
 	// The one the product's ARK signs, which covers the ASK and ASVK, is
-	// required. AMD publishes no list signed by an ASK or ASVK, so none
+	// required, and so is one of the issuer of any further intermediate, or
+	// of a signing certificate that the ASK or ASVK did not issue. AMD
+	// publishes no list signed by an ASK or ASVK, so none
 	// covers a VCEK or VLEK. When the cache does hold one from the ASK or
 	// ASVK that issued the report's signing certificate, that issuer must
 	// carry the CRL Sign key usage. The published ones do not, so such a
@@ -283,11 +286,12 @@ type SNPAppraisal struct {
 // call. The ASK or ASVK must be covered by a CRL coll holds for the
 // report's product, signed by the ARK and current at the time of the
 // appraisal, that does not list it, and so must any further intermediate of
-// the verified chain by a CRL its issuer signed: missing, stale, partial or
-// unauthenticated collateral is refused with ErrCollateral, a revoked chain
-// member with ErrRevoked. The report-signing VCEK or VLEK is held in the
-// same way to a CRL of the ASK or ASVK that issued it when coll holds one.
-// AMD publishes no such CRL; without one the appraisal goes on, and a
+// the verified chain, and any report-signing certificate that is not a VCEK
+// issued by the product's ASK or a VLEK issued by its ASVK, by a CRL its
+// issuer signed: missing, stale, partial or unauthenticated collateral is
+// refused with ErrCollateral, a revoked chain member with ErrRevoked. Such a
+// VCEK or VLEK is held in the same way to a CRL of the ASK or ASVK that
+// issued it when coll holds one. AMD publishes no such CRL; without one the appraisal goes on, and a
 // revoked report-signing certificate is not detected by a list.
 //
 // The Verifier must also hold the tenant's collateral view
@@ -386,15 +390,16 @@ func snpProduct(chain []*x509.Certificate) (string, error) {
 }
 
 // checkSNPRevocation refuses a verified SEV-SNP chain unless every member
-// below its root, except the report-signing leaf, is covered by a CRL coll
+// below its root that snpchain.NeedsIssuerList names is covered by a CRL coll
 // holds for product: one signed by the member's issuer and current at now,
 // that does not list the member. In the chains AMD publishes that member is
 // the ASK or ASVK, which the ARK's CRL covers. verifyChain admits a path of
-// any length and snpProduct reads only its root, so each further
-// intermediate needs a CRL of its own issuer too. The report-signing VCEK or
-// VLEK is checked against a CRL of the ASK or ASVK only when coll holds one:
-// AMD publishes none, so a revoked report-signing certificate is then not
-// detected by a list. A leaf the root issued itself needs the root's CRL.
+// any length and any names below the root, so each further intermediate, and
+// a leaf that is not a VCEK issued by the product's ASK or a VLEK issued by
+// its ASVK, needs a CRL of its own issuer too. Such a VCEK or VLEK is checked
+// against a CRL of the ASK or ASVK only when coll holds one: AMD publishes
+// none, so a revoked report-signing certificate is then not detected by a
+// list.
 //
 // A cached CRL naming a chain member's issuer that does not authenticate, is
 // not current, or may leave a revoked certificate out (checkCompleteCRL) is
@@ -448,7 +453,7 @@ func checkSNPRevocation(ctx context.Context, coll SNPCollateral, product string,
 			}
 			covered = true
 		}
-		if !covered && (i > 0 || i+1 == rootIdx) {
+		if !covered && snpchain.NeedsIssuerList(chain, i) {
 			return fmt.Errorf("%w: no current %s CRL of %q covers %q", ErrCollateral, product, issuer.Subject.CommonName, cert.Subject.CommonName)
 		}
 	}
