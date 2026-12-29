@@ -14,6 +14,7 @@
 package ca
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/rand"
@@ -270,6 +271,25 @@ func TestSnapshotAKRequest_SharesNoField(t *testing.T) {
 	request.CSRExtensions[0].Critical = true
 	request.TPMSpecification.Revision = 1
 	assert.Equal(t, build(), snapshot)
+}
+
+// The caller owns the buffer it parsed the issuer certificate from, and may
+// use it again before completion.
+func TestAKActivation_IssuerBufferReusedAfterBeginHasNoEffect(t *testing.T) {
+	f := newAKActivationFixture(t)
+	buffer := bytes.Clone(f.request.IssuerCert.Raw)
+	want, err := x509.ParseCertificate(bytes.Clone(buffer))
+	require.NoError(t, err)
+	f.request.IssuerCert, err = x509.ParseCertificate(buffer)
+	require.NoError(t, err)
+
+	ch := f.begin(t)
+	clear(buffer)
+	cert, err := f.ca.CompleteAKActivation(context.Background(), ch.ActivationID, f.lastSecret, f.request.TenantID)
+	require.NoError(t, err)
+	assert.Equal(t, want.RawSubject, cert.RawIssuer)
+	assert.Equal(t, want.SubjectKeyId, cert.AuthorityKeyId)
+	require.NoError(t, cert.CheckSignatureFrom(want))
 }
 
 func TestAKActivation_IssuerCertificateWithoutEncodingRefused(t *testing.T) {
