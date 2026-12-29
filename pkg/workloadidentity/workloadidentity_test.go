@@ -840,6 +840,44 @@ func TestDecide_ResultChangesDuringTheLastSignedCall(t *testing.T) {
 // releasesFunc is a Releases of one function.
 // A result that had grown too old when the signed set was last asked is not made
 // good by a later time in the read that follows.
+// A signed set that cannot be read is an outage, also when the result read after
+// it no longer holds the entry.
+func TestDecide_StoreFailureIsNotHiddenByAMissingEntry(t *testing.T) {
+	boom := errors.New("store down")
+	for name, change := range map[string]func(*Result){
+		"the entry is still there":      func(*Result) {},
+		"the entry is gone":             func(r *Result) { r.LogEntries = r.LogEntries[:1] },
+		"the entry is no longer listed": func(r *Result) { r.LogEntries[1].Listed = false },
+	} {
+		t.Run(name, func(t *testing.T) {
+			failed, calls := false, 0
+			gate := NewGate(
+				storeFunc(func(string, string) (Result, error) {
+					res := affirming()
+					if failed {
+						change(&res)
+					}
+					return res, nil
+				}),
+				releasesFunc(func(LogEntry, string) (bool, error) {
+					if calls++; calls == 2 {
+						failed = true
+						return false, boom
+					}
+					return true, nil
+				}),
+				testClock(),
+			)
+			g, err := gate.Decide(context.Background(), attestedRequest())
+			wantRefusal(t, g, err, ErrAppraisalUnavailable)
+			wantRefusal(t, g, err, boom)
+			if errors.Is(err, ErrSVIDLogValueAbsent) {
+				t.Fatalf("an outage is reported as a refusal of the log value: %v", err)
+			}
+		})
+	}
+}
+
 func TestDecide_LaterTimesDoNotRenewAnOldResult(t *testing.T) {
 	for name, old := range map[string]func(*Result){
 		"end of the validity": func(r *Result) { r.ValidUntil = testNow.Add(-time.Second) },

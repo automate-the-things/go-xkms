@@ -334,19 +334,22 @@ func (g *Gate) Decide(ctx context.Context, req Request) (Grant, error) {
 // reads the result again. finding is the refusal of the log value, nil when the
 // set still lists it and the result read last still holds the entry; err is
 // that of a result that cannot be read or is no longer the caller's current one.
+// A set that could not be read is reported as that, also when the entry is gone:
+// an outage is no refusal of the log value.
 func (g *Gate) confirm(ctx context.Context, req Request, entry LogEntry) (last Result, finding, err error) {
-	signed, finding := g.signed(ctx, req, entry)
-	if finding == nil && !signed {
-		finding = releaseNotSigned(req)
-	}
+	signed, storeErr := g.signed(ctx, req, entry)
 	last, err = g.currentResult(ctx, req)
-	if err != nil {
+	switch {
+	case err != nil:
 		return Result{}, nil, err
+	case storeErr != nil:
+		return last, storeErr, nil
+	case !slices.ContainsFunc(last.LogEntries, entry.sameAs):
+		return last, logValueAbsent(req), nil
+	case !signed:
+		return last, releaseNotSigned(req), nil
 	}
-	if !slices.ContainsFunc(last.LogEntries, entry.sameAs) {
-		finding = logValueAbsent(req)
-	}
-	return last, finding, nil
+	return last, nil, nil
 }
 
 // checkUnchanged refuses a last result that no longer says what the grant would
