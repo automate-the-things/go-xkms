@@ -782,6 +782,10 @@ func TestInitialize_RefusalHidesTargetCredentials(t *testing.T) {
 			rv: CKR_DEVICE_ERROR, cause: quic.ErrConnectionFailed, host: "127.0.0.1:1",
 		},
 		{
+			name: "quic, fragment", target: "quic://127.0.0.1:1#open!secret phrase", tls: true,
+			rv: CKR_DEVICE_ERROR, cause: quic.ErrConnectionFailed, host: "127.0.0.1:1",
+		},
+		{
 			name: "quic, unclear where the credentials end", target: "quic://alice@corp.example:secret", tls: true,
 			rv: CKR_DEVICE_ERROR, cause: quic.ErrConnectionFailed, host: "connect to xkmsd at quic:// (",
 		},
@@ -797,7 +801,7 @@ func TestInitialize_RefusalHidesTargetCredentials(t *testing.T) {
 			captured := initRefusal(t, cfg, tt.rv)
 			require.ErrorIs(t, captured.refusals[0], tt.cause)
 			assert.Contains(t, captured.refusals[0].Error(), tt.host)
-			for _, hidden := range []string{"alice", "secret", "opened", "corp.example"} {
+			for _, hidden := range []string{"alice", "secret", "opened", "phrase", "corp.example"} {
 				assert.NotContains(t, captured.text(), hidden)
 			}
 			assert.Equal(t, tt.target, cfg.Target, "the module dials the target as configured")

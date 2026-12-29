@@ -14,11 +14,14 @@
 package module
 
 import (
+	"context"
 	"errors"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1021,6 +1024,76 @@ func TestHideTarget(t *testing.T) {
 			var wrapped *errs.Wrapped
 			if !errors.Is(got, cause) || !errors.As(got, &wrapped) {
 				t.Error("hideTarget() lost the cause")
+			}
+		})
+	}
+}
+
+// roundTripFunc is a transport that answers with an error.
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+// getFailure returns the error net/http gives when a request for address fails
+// with cause. It holds the URL as net/url writes it, not as address spells it.
+func getFailure(t *testing.T, address string, cause error) error {
+	t.Helper()
+	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, cause })}
+	resp, err := client.Get(address)
+	if err == nil {
+		_ = resp.Body.Close()
+		t.Fatalf("Get(%q) succeeded, want an error", address)
+	}
+	return err
+}
+
+// TestHideTarget_TransportSpelling: a transport writes a part of the target in
+// a spelling of its own, which must not get past the comparison with the parts.
+func TestHideTarget_TransportSpelling(t *testing.T) {
+	refused := errors.New("refused")
+	const fragment = "quic://host:9444#open!secret phrase"
+	const query = "quic://host:9444?key=open!s%c3%a9same"
+	tests := []struct {
+		name, target string
+		err          error
+		want         string
+	}{
+		{
+			"fragment in the URL of a request", fragment,
+			getFailure(t, "https://host:9444#open!secret phrase/health", refused),
+			`Get "https://host:9444": refused`,
+		},
+		{
+			"fragment in the text only", fragment,
+			errors.New(getFailure(t, "https://host:9444#open!secret phrase/health", refused).Error()),
+			`Get "https://host:9444#(hidden)/health": refused`,
+		},
+		{
+			"URL of a wrapped error", fragment,
+			&errs.Wrapped{Msg: "health check", Err: getFailure(t, "https://host:9444/health?key=open!secret phrase", refused)},
+			`health check: Get "https://host:9444/health": refused`,
+		},
+		{
+			"URL of another host", fragment,
+			getFailure(t, "https://other/open!secret%20phrase", refused),
+			`Get "https://(hidden)": refused`,
+		},
+		{
+			"unclear target", "quic://alice:sec/ret@host",
+			getFailure(t, "https://alice:sec/ret@host/health", refused),
+			`parse "https://(hidden)": invalid port ":(hidden)" after (hidden)`,
+		},
+		{"needless escape", fragment, errors.New("bad fragment %6Fpen!secret phrase"), hiddenErrorText},
+		{"escaped twice", fragment, errors.New("bad fragment open%2521secret%2520phrase"), hiddenErrorText},
+		{"other case of an escape", query, errors.New("bad key open%21s%C3%a9same"), hiddenErrorText},
+		{"one part inside another", "quic://alice:malice5@host", errors.New("bad password %6Dalice5"), hiddenErrorText},
+		{"deadline", fragment, &errs.Wrapped{Msg: "bad %6Fpen!secret phrase", Err: context.DeadlineExceeded}, hiddenErrorText + ": context deadline exceeded"},
+		{"system error", fragment, &errs.Wrapped{Msg: "bad %6Fpen!secret phrase", Err: syscall.ECONNREFUSED}, hiddenErrorText + ": connection refused"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := hideTarget(tt.target, tt.err); got.Error() != tt.want {
+				t.Errorf("hideTarget() = %q, want %q", got, tt.want)
 			}
 		})
 	}
