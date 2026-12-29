@@ -48,8 +48,8 @@ func (s *phoneSigner) errDigestRefused() error {
 // checkOpts refuses, with backend.ErrInvalidAlgorithm, a message whose
 // requested hash (opts) is not the hash the phone applies for the key's
 // algorithm, or an RSA request whose padding or PSS salt length differs from
-// the key's, rather than letting the phone sign it as its own algorithm. An
-// algorithm that signs the message itself (EdDSA) takes no hash.
+// the key's, or PSS options for a key that is no PS* key, rather than letting
+// the phone sign it as its own algorithm. An algorithm that signs the message itself (EdDSA) takes no hash.
 func (s *phoneSigner) checkOpts(opts crypto.SignerOpts) error {
 	var got crypto.Hash
 	if opts != nil {
@@ -65,11 +65,11 @@ func (s *phoneSigner) checkOpts(opts crypto.SignerOpts) error {
 	}
 	// An RSA phone key is bound to its padding as well: PS* signs PSS only,
 	// RS* PKCS#1 v1.5 only, so a request for the other padding is refused
-	// rather than answered with a signature the caller cannot verify.
+	// rather than answered with a signature the caller cannot verify. An ES*
+	// or EdDSA key has no padding: PSS options are refused for it too.
 	pss, pssRequested := opts.(*rsa.PSSOptions)
 	pssKey := strings.HasPrefix(s.algorithm, "PS")
-	pkcs1Key := strings.HasPrefix(s.algorithm, "RS")
-	if (pssKey && !pssRequested) || (pkcs1Key && pssRequested) {
+	if pssKey != pssRequested {
 		padding := "PKCS#1 v1.5"
 		if pssRequested {
 			padding = "PSS"
