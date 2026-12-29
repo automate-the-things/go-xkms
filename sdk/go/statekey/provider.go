@@ -29,9 +29,9 @@
 // key changes nothing in the stack: new files wrap under the new version and
 // old files still unwrap under theirs while that version is enabled.
 //
-// Metadata always names a key version, and Run answers with a wrap only
-// after go-xkms has shown that the wrapping key authenticates the additional
-// data the wrap is bound to.
+// Metadata always names a key version. Run wraps only under a key whose
+// algorithm go-xkms names as an authenticated symmetric cipher, and answers
+// with the wrap only after go-xkms has refused it under other additional data.
 package statekey
 
 import (
@@ -45,6 +45,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 )
 
@@ -58,8 +59,9 @@ const ProtocolVersion = 1
 // MetadataVersion is the version of the metadata layout Run writes.
 const MetadataVersion = 1
 
-// DefaultDataKey is the data key algorithm when none is named: the AEAD
-// default for stored secrets in docs/crypto-agility/engineering.md.
+// DefaultDataKey is the data key algorithm when none is named and the policy
+// allows it: the default of the use state-data-key in
+// docs/crypto-agility/engineering.md.
 const DefaultDataKey = "AES-256-GCM"
 
 // MaxInput bounds the metadata Run reads from OpenTofu.
@@ -76,6 +78,9 @@ var dataKeySizes = map[string]int{
 	"AES-192-GCM": 24,
 	"AES-256-GCM": 32,
 }
+
+// dataKeysByStrength is every name in dataKeySizes, strongest first.
+var dataKeysByStrength = []string{DefaultDataKey, "AES-192-GCM", "AES-128-GCM"}
 
 // Errors.
 var (
@@ -124,9 +129,16 @@ var withheldTexts = []string{
 	"xkms: internal error",
 }
 
-// KeyService encrypts and decrypts under a named go-xkms key. The go-xkms
-// client (sdk/go Client) is one.
+// KeyService describes a named go-xkms key, encrypts and decrypts under it, and
+// tells which algorithms the caller may use. The go-xkms client (sdk/go Client)
+// is one.
 type KeyService interface {
+	// Algorithms names the algorithms allowed for new use.
+	Algorithms(ctx context.Context) (*transport.AlgorithmsResponse, error)
+	// CryptoPolicyGet reads a policy. Run calls it only for a stored data key
+	// whose algorithm is not allowed for new use.
+	CryptoPolicyGet(ctx context.Context, req *transport.CryptoPolicyRequest) (*transport.CryptoPolicy, error)
+	GetKey(ctx context.Context, backend, keyID string) (*transport.GetKeyResponse, error)
 	Encrypt(ctx context.Context, req *transport.EncryptRequest) (*transport.EncryptResponse, error)
 	Decrypt(ctx context.Context, req *transport.DecryptRequest) (*transport.DecryptResponse, error)
 }
@@ -140,7 +152,9 @@ type Config struct {
 	// KeyID names the go-xkms key that wraps the data keys.
 	KeyID string
 
-	// DataKey is the data key algorithm; empty selects DefaultDataKey.
+	// DataKey is the data key algorithm, refused when the policy excludes it;
+	// empty selects the strongest one the policy allows, DefaultDataKey if it
+	// can.
 	DataKey string
 
 	// Rand is the source of data keys; nil selects crypto/rand.
@@ -190,12 +204,12 @@ type input struct {
 }
 
 // Run answers one OpenTofu key-provider call: it writes the header to out,
-// reads the stored metadata from in, unwraps its data key when there is one,
-// wraps a new data key, and writes the keys and the new metadata to out. Any
-// failure returns an error and writes no keys.
+// reads the stored metadata from in, checks the data key algorithms against the
+// operator's and the tenant's policy, unwraps the stored data key when there is
+// one, wraps a new data key, and writes the keys and the new metadata to out.
+// Any failure returns an error and writes no keys.
 func Run(ctx context.Context, svc KeyService, cfg Config, in io.Reader, out io.Writer) error {
-	size, err := cfg.dataKeySize()
-	if err != nil {
+	if err := cfg.validate(); err != nil {
 		return err
 	}
 	header, err := json.Marshal(Header{Magic: Magic, Version: ProtocolVersion})
@@ -210,6 +224,15 @@ func Run(ctx context.Context, svc KeyService, cfg Config, in io.Reader, out io.W
 	if err != nil {
 		return err
 	}
+	if stored != nil {
+		if err := stored.validate(cfg); err != nil {
+			return err
+		}
+	}
+	name, err := choose(ctx, svc, cfg, stored)
+	if err != nil {
+		return err
+	}
 
 	var answer Output
 	defer answer.Keys.wipe()
@@ -220,11 +243,11 @@ func Run(ctx context.Context, svc KeyService, cfg Config, in io.Reader, out io.W
 		}
 	}
 
-	answer.Keys.EncryptionKey = make([]byte, size)
+	answer.Keys.EncryptionKey = make([]byte, dataKeySizes[name])
 	if _, err := io.ReadFull(cfg.random(), answer.Keys.EncryptionKey); err != nil {
-		return fmt.Errorf("statekey: generate a %s data key: %w", cfg.dataKey(), err)
+		return fmt.Errorf("statekey: generate a %s data key: %w", name, err)
 	}
-	answer.Meta.ExternalData, err = wrap(ctx, svc, cfg, answer.Keys.EncryptionKey)
+	answer.Meta.ExternalData, err = wrap(ctx, svc, cfg, name, answer.Keys.EncryptionKey)
 	if err != nil {
 		return err
 	}
@@ -295,15 +318,20 @@ func decodeStrict(raw []byte, v any) error {
 	return nil
 }
 
-// unwrap returns the data key stored is the wrap of.
+// validate refuses stored metadata of another go-xkms key than cfg names, or of
+// a data key algorithm Run does not offer.
+func (m *Metadata) validate(cfg Config) error {
+	if m.KeyID != cfg.KeyID {
+		return fmt.Errorf("%w: stored %q, configured %q", ErrKeyMismatch, m.KeyID, cfg.KeyID)
+	}
+	if _, ok := dataKeySizes[m.DataKey]; !ok {
+		return fmt.Errorf("%w: stored %q", ErrUnknownDataKey, m.DataKey)
+	}
+	return nil
+}
+
+// unwrap returns the data key stored, which validate has passed, is the wrap of.
 func unwrap(ctx context.Context, svc KeyService, cfg Config, stored *Metadata) ([]byte, error) {
-	if stored.KeyID != cfg.KeyID {
-		return nil, fmt.Errorf("%w: stored %q, configured %q", ErrKeyMismatch, stored.KeyID, cfg.KeyID)
-	}
-	size, ok := dataKeySizes[stored.DataKey]
-	if !ok {
-		return nil, fmt.Errorf("%w: stored %q", ErrUnknownDataKey, stored.DataKey)
-	}
 	resp, err := svc.Decrypt(ctx, &transport.DecryptRequest{
 		Backend:        cfg.Backend,
 		KeyID:          stored.KeyID,
@@ -320,16 +348,38 @@ func unwrap(ctx context.Context, svc KeyService, cfg Config, stored *Metadata) (
 	if resp == nil {
 		return nil, fmt.Errorf("%w: key %q version %d: empty response", ErrUnwrapFailed, stored.KeyID, stored.KeyVersion)
 	}
-	if len(resp.Plaintext) != size {
+	if size := dataKeySizes[stored.DataKey]; len(resp.Plaintext) != size {
 		clear(resp.Plaintext)
 		return nil, fmt.Errorf("%w: %d bytes, %s takes %d", ErrDataKeySize, len(resp.Plaintext), stored.DataKey, size)
 	}
 	return resp.Plaintext, nil
 }
 
-// wrap wraps dataKey under the configured go-xkms key.
-func wrap(ctx context.Context, svc KeyService, cfg Config, dataKey []byte) (*Metadata, error) {
-	name := cfg.dataKey()
+// checkAlgorithm refuses the configured go-xkms key unless go-xkms names its
+// algorithm as an authenticated symmetric cipher. A key go-xkms names no
+// algorithm for is refused too: nothing shows that it authenticates the
+// additional data.
+func checkAlgorithm(ctx context.Context, svc KeyService, cfg Config) error {
+	key, err := svc.GetKey(ctx, cfg.Backend, cfg.KeyID)
+	if err != nil {
+		return fmt.Errorf("%w: key %q: read its algorithm: %w", ErrWrapFailed, cfg.KeyID, err)
+	}
+	if key == nil || key.Algorithm == "" {
+		return fmt.Errorf("%w: key %q: go-xkms does not name its algorithm", ErrWrapFailed, cfg.KeyID)
+	}
+	if types.ParseAEADAlgorithm(key.Algorithm) == "" {
+		return fmt.Errorf("%w: key %q does not authenticate the additional data: %q is not an authenticated symmetric cipher",
+			ErrWrapFailed, cfg.KeyID, key.Algorithm)
+	}
+	return nil
+}
+
+// wrap wraps dataKey, a key of the algorithm name, under the configured go-xkms
+// key.
+func wrap(ctx context.Context, svc KeyService, cfg Config, name string, dataKey []byte) (*Metadata, error) {
+	if err := checkAlgorithm(ctx, svc, cfg); err != nil {
+		return nil, err
+	}
 	resp, err := svc.Encrypt(ctx, &transport.EncryptRequest{
 		Backend:        cfg.Backend,
 		KeyID:          cfg.KeyID,
@@ -361,15 +411,14 @@ func wrap(ctx context.Context, svc KeyService, cfg Config, dataKey []byte) (*Met
 	return wrapped, nil
 }
 
-// checkBinding proves that the key that made wrapped authenticates the
-// additional data: wrapped must not decrypt under other additional data, and
-// must give dataKey back under its own. The answer to Encrypt cannot tell: an
-// RSA PKCS#1 v1.5 answer, which drops the additional data, is a bare
-// ciphertext, and so is that of an AEAD key in a cloud KMS or Vault. The
-// first decrypt proves it only with the error of a failed decryption
-// (isDecryptFailure); any other error is returned. The second decrypt shows
-// that the key, its version and the server work, so that a lasting server
-// fault does not pass as proof on a transport that withholds the cause.
+// checkBinding is the second line of defence behind checkAlgorithm, against a
+// backend that has an authenticated cipher and drops the additional data:
+// wrapped must not decrypt under other additional data, and must give dataKey
+// back under its own. The first decrypt counts only with the error of a failed
+// decryption (isDecryptFailure); any other error is returned. A transport that
+// withholds the cause gives a server fault that same error, so this check
+// alone is no proof. The second decrypt shows that the key, its version and
+// the server work.
 func checkBinding(ctx context.Context, svc KeyService, cfg Config, wrapped *Metadata, dataKey []byte) error {
 	aad := additionalData(wrapped.KeyID, wrapped.DataKey)
 	req := transport.DecryptRequest{
@@ -436,23 +485,19 @@ func additionalData(keyID, dataKey string) []byte {
 	return []byte(aadPrefix + "\x00" + keyID + "\x00" + dataKey)
 }
 
-// dataKeySize validates cfg and returns the data key length.
-func (cfg Config) dataKeySize() (int, error) {
+// validate refuses a configuration without a key name, or with a data key
+// algorithm Run does not offer.
+func (cfg Config) validate() error {
 	if cfg.KeyID == "" {
-		return 0, ErrKeyIDRequired
+		return ErrKeyIDRequired
 	}
-	size, ok := dataKeySizes[cfg.dataKey()]
-	if !ok {
-		return 0, fmt.Errorf("%w: %q", ErrUnknownDataKey, cfg.DataKey)
-	}
-	return size, nil
-}
-
-func (cfg Config) dataKey() string {
 	if cfg.DataKey == "" {
-		return DefaultDataKey
+		return nil
 	}
-	return cfg.DataKey
+	if _, ok := dataKeySizes[cfg.DataKey]; !ok {
+		return fmt.Errorf("%w: %q", ErrUnknownDataKey, cfg.DataKey)
+	}
+	return nil
 }
 
 func (cfg Config) random() io.Reader {

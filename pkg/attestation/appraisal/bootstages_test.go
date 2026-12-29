@@ -884,11 +884,11 @@ func TestStages_SubmittedLaunchRegisterIsNotDropped(t *testing.T) {
 	}
 }
 
-// A launch log submitted with a quote takes its register out of the boot
-// replay; through AppraiseQuote, that register is an unlisted firmware
-// claim by register alone, the baseline is absent and the result is not
-// verified.
-func TestAppraiseQuote_SubmittedLaunchRegisterIsUnlisted(t *testing.T) {
+// A launch log submitted with a quote does not take its register out of the
+// boot replay: through AppraiseQuote without configured launch registers,
+// the boot log must explain the register, so it is forged, supports no
+// firmware claim and the result is not verified.
+func TestAppraiseQuote_SubmittedLaunchRegisterStaysInBootReplay(t *testing.T) {
 	w := newHostWorld(t)
 	raw, pcrs := bootLog(crypto.SHA256, genuineBoot)
 	launchLog, launched := realLaunchLog(t)
@@ -913,15 +913,14 @@ func TestAppraiseQuote_SubmittedLaunchRegisterIsUnlisted(t *testing.T) {
 	if result.Verified {
 		t.Fatalf("result verified with PCR %d's boot events left out by the submitted launch log: %+v", launchPCR, result.Checks)
 	}
-	if baseline := checkOf(t, result, AppraisalCheckBaseline); baseline.Outcome != AppraisalAbsent {
-		t.Fatalf("baseline = %+v, want absent", baseline)
+	if got := checkOf(t, result, AppraisalCheckEventLog); got.Outcome != AppraisalForged || !strings.Contains(got.Reason, "PCR ["+strconv.Itoa(int(launchPCR))+"]") {
+		t.Fatalf("event-log check %+v, want PCR %d forged", got, launchPCR)
 	}
-	i := slices.IndexFunc(result.FirmwareStages, func(c StageClaim) bool { return c.Register != nil && *c.Register == launchPCR })
-	if i < 0 {
-		t.Fatalf("firmware stages = %+v, want PCR %d unlisted", result.FirmwareStages, launchPCR)
+	if baseline := checkOf(t, result, AppraisalCheckBaseline); baseline.Outcome == AppraisalPass {
+		t.Fatalf("baseline = %+v, want no pass", baseline)
 	}
-	if c := result.FirmwareStages[i]; c.Class != StageUnlisted || c.Stage != "" || c.Position != nil || c.Digest != nil {
-		t.Fatalf("firmware stage %+v, want PCR %d unlisted by register alone", c, launchPCR)
+	if len(result.FirmwareStages) != 0 {
+		t.Fatalf("firmware stages = %+v, want none from a boot log that does not replay", result.FirmwareStages)
 	}
 }
 
