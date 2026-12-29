@@ -31,6 +31,10 @@ import (
 // would hang every key-existence check and health probe on non-leader nodes.
 var followerRead = transport.WithConsistency(transport.ConsistencyFollower)
 
+// linearizableRead requests a read confirmed by the leader. Only
+// GetLinearizable uses it, because of the wait described at followerRead.
+var linearizableRead = transport.WithConsistency(transport.ConsistencyLinearizable)
+
 // Backend wraps a go-qrdb KVClient to satisfy storage.Backend.
 // Error translation maps QRDB transport errors to storage sentinel errors.
 // When created via factory constructors, Close() tears down the underlying
@@ -145,17 +149,30 @@ func SetNotFoundError(err error) {
 // Get retrieves the value for the given key from the QRDB cluster.
 // Returns ErrNotFound when the key does not exist.
 func (b *Backend) Get(ctx context.Context, key string) ([]byte, error) {
+	return b.get(ctx, "get", key, followerRead)
+}
+
+// GetLinearizable is Get at linearizable consistency: it sees every write
+// committed before the call, also on a follower that lags behind it. It can
+// wait for the leader as long as ctx allows, so the caller must bound ctx. A
+// read that does not finish is an error, never ErrNotFound.
+func (b *Backend) GetLinearizable(ctx context.Context, key string) ([]byte, error) {
+	return b.get(ctx, "get-linearizable", key, linearizableRead)
+}
+
+// get reads key at the given consistency.
+func (b *Backend) get(ctx context.Context, op, key string, consistency transport.ReadOption) ([]byte, error) {
 	ctx, err := b.callContext(ctx)
 	if err != nil {
-		return nil, &BackendError{Op: "get", Key: key, Err: err}
+		return nil, &BackendError{Op: op, Key: key, Err: err}
 	}
-	value, err := b.client.Get(ctx, key, followerRead)
+	value, err := b.client.Get(ctx, key, consistency)
 	if err != nil {
 		var knf *transport.KeyNotFoundError
 		if errors.As(err, &knf) {
 			return nil, ErrNotFound
 		}
-		return nil, &BackendError{Op: "get", Key: key, Err: err}
+		return nil, &BackendError{Op: op, Key: key, Err: err}
 	}
 	return value, nil
 }
