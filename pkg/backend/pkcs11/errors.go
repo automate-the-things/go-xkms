@@ -136,6 +136,19 @@ var ctxSignInit = func(ctx *pkcs11.Ctx, session pkcs11.SessionHandle, mech []*pk
 	return ctx.SignInit(session, mech, key)
 }
 
+// ctxGenerateKey is C_GenerateKey; tests replace it to simulate a token that
+// fails to generate a secret key.
+var ctxGenerateKey = func(ctx *pkcs11.Ctx, session pkcs11.SessionHandle, mech []*pkcs11.Mechanism, template []*pkcs11.Attribute) (pkcs11.ObjectHandle, error) {
+	return ctx.GenerateKey(session, mech, template)
+}
+
+// ctxDestroyObject is C_DestroyObject on a secret key that is rotated; tests
+// replace it to simulate a token that fails to destroy a key, or only says it
+// did.
+var ctxDestroyObject = func(ctx *pkcs11.Ctx, session pkcs11.SessionHandle, object pkcs11.ObjectHandle) error {
+	return ctx.DestroyObject(session, object)
+}
+
 func signInitError(msg string, err error) error {
 	wrapped := &errs.Wrapped{Msg: msg, Err: err}
 	if isCKR(err, pkcs11.CKR_MECHANISM_INVALID) {

@@ -2047,7 +2047,7 @@ func TestCompositeRotateKey_ProviderRotation(t *testing.T) {
 		{types.BackendTypeSoftware, false, false},
 		{types.BackendTypeSoftware, true, false},
 		{types.BackendTypePKCS11, false, false},
-		{types.BackendTypePKCS11, true, false},
+		{types.BackendTypePKCS11, true, true},
 	}
 	for _, tt := range tests {
 		t.Run(fmt.Sprintf("%s symmetric=%t", tt.typ, tt.symmetric), func(t *testing.T) {

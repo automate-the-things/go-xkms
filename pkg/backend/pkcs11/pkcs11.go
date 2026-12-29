@@ -16,6 +16,7 @@
 package pkcs11
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -125,6 +126,12 @@ type Backend struct {
 	supportsAESECB    bool
 	slotModel         pivcert.SlotModel // nil for generic (non-PIV) tokens
 	mu                sync.RWMutex
+
+	// secretKeyUse is held for writing while a secret key is rotated and for
+	// reading by every use of one. The two keys of a rotation share a name
+	// for a moment, and nothing may be encrypted under the one that does not
+	// stay. It is taken before mu.
+	secretKeyUse sync.RWMutex
 	types.KeyProvider
 }
 
@@ -207,9 +214,63 @@ func (b *Backend) soPIN() (string, error) {
 
 // SlotModel returns the slot model for this backend, or nil if the token
 // does not use predefined slots (e.g., generic SoftHSM tokens).
+//
+// A YubiKey PIV token always has one. When its slots could not be read, or
+// nobody has logged in yet, the model names the slots and answers every
+// question about their occupancy with the reason.
 func (b *Backend) SlotModel() pivcert.SlotModel {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	if b.slotModel == nil && b.config != nil && b.config.IsYubiKeyPIV() {
+		return unreadSlots{err: ErrNotInitialized}
+	}
 	return b.slotModel
 }
+
+// attachSlotModel reads the slots of a YubiKey PIV token. A token whose slots
+// cannot be read stays usable, so the failure is kept in the model instead of
+// failing the login. Caller must hold b.mu.
+func (b *Backend) attachSlotModel() {
+	if !b.config.IsYubiKeyPIV() {
+		return
+	}
+	model, err := pivpkcs11.NewPIVSlotModel(b.pool)
+	if err != nil {
+		b.slotModel = unreadSlots{err: &errs.Wrapped{Msg: "pkcs11: read the PIV slots", Err: err}}
+		return
+	}
+	b.slotModel = model
+}
+
+// unreadSlots is the slot model of a PIV token whose slots were not read. It
+// never calls a slot free: a key generated there would replace what it holds.
+type unreadSlots struct {
+	err error
+}
+
+// AllSlots returns the slots every PIV token has.
+func (u unreadSlots) AllSlots() []pivcert.PIVSlot { return pivcert.AllSlots() }
+
+// AvailableSlots returns the reason the slots are not known.
+func (u unreadSlots) AvailableSlots() ([]pivcert.PIVSlot, error) { return nil, u.err }
+
+// OccupiedSlots returns the reason the slots are not known.
+func (u unreadSlots) OccupiedSlots() ([]pivcert.PIVSlot, error) { return nil, u.err }
+
+// IsOccupied returns the reason the slots are not known.
+func (u unreadSlots) IsOccupied(pivcert.PIVSlot) (bool, error) { return false, u.err }
+
+// NextAvailable returns the reason the slots are not known.
+func (u unreadSlots) NextAvailable() (pivcert.PIVSlot, error) { return "", u.err }
+
+// SlotOccupancy returns the reason the slots are not known.
+func (u unreadSlots) SlotOccupancy(pivcert.PIVSlot) (*pivcert.SlotOccupancyInfo, error) {
+	return nil, u.err
+}
+
+// Refresh returns the reason the slots are not known; the next login reads
+// them again.
+func (u unreadSlots) Refresh() error { return u.err }
 
 // Capabilities returns the capabilities of this backend.
 // PKCS#11 is a hardware-backed security module interface.
@@ -574,9 +635,15 @@ func (b *Backend) deleteKeyInSession(session pkcs11.SessionHandle, searches []ke
 // The session matters: a token that hides private objects from the logged-in
 // user type reports the key as absent no matter what, which is why DeleteKey
 // repeats this check under CKU_USER after deleting under CKU_SO.
+//
+// A search that fails proves nothing, so its error is returned.
 func (b *Backend) verifyKeyRemoved(session pkcs11.SessionHandle, searches []keyObjectSearch, cn string) error {
 	for _, search := range searches {
-		if remaining, err := b.findAllObjects(session, search.template); err == nil && len(remaining) > 0 {
+		remaining, err := b.findAllObjects(session, search.template)
+		if err != nil {
+			return &errs.Wrapped{Msg: fmt.Sprintf("verify that %s %q is gone", search.kind, cn), Err: err}
+		}
+		if len(remaining) > 0 {
 			return &errs.Detail{Err: hardware.ErrDeleteNotSupportedOnToken, Detail: fmt.Sprintf("%s %q still present after DestroyObject -- token does not support deletion (YubiKey PIV slots must be overwritten or reset via 'ykman piv reset')", search.kind, cn)}
 		}
 	}
@@ -897,10 +964,164 @@ func (b *Backend) Decrypter(ctx context.Context, attrs *types.KeyAttributes) (cr
 	return nil, &errs.Detail{Err: backend.ErrOperationNotSupported, Detail: "key does not support decryption"}
 }
 
-// RotateKey rotates/updates a key identified by attrs.
-// For PKCS#11, this is not typically supported as keys are managed on the HSM.
+// RotateKey replaces an AES key with a new one under the same name. No other
+// key rotates here, and neither does any key on a YubiKey PIV token.
+//
+// The new key is generated beside the old one, which is destroyed only then.
+// If anything fails while the old key is still on the token, the new one is
+// destroyed and the old one stays as it was. An error after that point means
+// that the token did not confirm the result: the new key is kept.
+//
+// An extractable key is refused, because a generated key never leaves the
+// token and the rotation would take the export away. The byte count of the new
+// key starts at zero under the limit configured for the old one.
 func (b *Backend) RotateKey(ctx context.Context, attrs *types.KeyAttributes) error {
-	return &errs.Detail{Err: backend.ErrOperationNotSupported, Detail: "key rotation not supported for PKCS#11"}
+	if attrs == nil {
+		return ErrInvalidKeyAttributes
+	}
+	if !attrs.IsSymmetric() || b.config.IsYubiKeyPIV() {
+		return &errs.Detail{Err: backend.ErrOperationNotSupported, Detail: "PKCS#11 rotates only AES keys, and none on a PIV token"}
+	}
+	if err := requireAESGCMAlgorithm(attrs.SymmetricAlgorithm); err != nil {
+		return err
+	}
+
+	b.secretKeyUse.Lock()
+	defer b.secretKeyUse.Unlock()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if b.pool == nil {
+		return ErrNotInitialized
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := b.pool.WithSession(func(session pkcs11.SessionHandle) error {
+		return b.rotateSecretKeyInSession(session, attrs)
+	}); err != nil {
+		return &errs.Wrapped{Msg: "rotate AES key " + attrs.CN, Err: err}
+	}
+	return b.restartByteCount(attrs)
+}
+
+// rotateSecretKeyInSession generates the new key, destroys the old one and
+// proves by a search that the name holds the new one alone. Caller must hold
+// b.secretKeyUse and b.mu for writing.
+func (b *Backend) rotateSecretKeyInSession(session pkcs11.SessionHandle, attrs *types.KeyAttributes) error {
+	template := secretKeyTemplate(attrs)
+	oldKey, err := b.rotatableSecretKey(session, template, attrs.CN)
+	if err != nil {
+		return err
+	}
+	newKey, err := b.generateSecretKeyInSession(session, attrs, attrs.SymmetricAlgorithm.KeySize())
+	if err != nil {
+		return err
+	}
+	held, err := b.findAllObjects(session, template)
+	if err != nil {
+		return errors.Join(err, b.discardSecretKey(session, template, newKey))
+	}
+	if !slices.Contains(held, oldKey) {
+		// The new key may be the only one left, so it is not destroyed.
+		return &errs.Detail{Err: backend.ErrKeyNotFound, Detail: "the token dropped the old key when the new one was generated"}
+	}
+	if len(held) != 2 || !slices.Contains(held, newKey) {
+		return errors.Join(
+			&errs.Detail{Err: backend.ErrOperationNotSupported, Detail: "the token does not hold the old and the new key side by side"},
+			b.discardSecretKey(session, template, newKey))
+	}
+
+	destroyErr := ctxDestroyObject(b.p11ctx, session, oldKey)
+	held, err = b.findAllObjects(session, template)
+	if err != nil {
+		// Whether the old key is gone is unknown, so neither is touched.
+		return errors.Join(destroyErr, &errs.Wrapped{Msg: "verify that the old key is gone", Err: err})
+	}
+	if slices.Contains(held, oldKey) {
+		if destroyErr == nil {
+			destroyErr = hardware.ErrDeleteNotSupportedOnToken
+		}
+		return errors.Join(&errs.Wrapped{Msg: "destroy the old key", Err: destroyErr}, b.discardSecretKey(session, template, newKey))
+	}
+	if !slices.Contains(held, newKey) {
+		return &errs.Detail{Err: backend.ErrKeyNotFound, Detail: "the token dropped the new key with the old one"}
+	}
+	return nil
+}
+
+// rotatableSecretKey finds the one key template matches and refuses it when it
+// is extractable. A token that does not say whether it is gets the same
+// refusal: the policy would be lost unnoticed.
+func (b *Backend) rotatableSecretKey(session pkcs11.SessionHandle, template []*pkcs11.Attribute, cn string) (pkcs11.ObjectHandle, error) {
+	held, err := b.findAllObjects(session, template)
+	if err != nil {
+		return 0, err
+	}
+	switch len(held) {
+	case 0:
+		return 0, &errs.Detail{Err: backend.ErrKeyNotFound, Detail: cn}
+	case 1:
+	default:
+		return 0, &errs.Detail{Err: backend.ErrOperationNotSupported, Detail: fmt.Sprintf("%d keys share the name", len(held))}
+	}
+	answer, err := b.p11ctx.GetAttributeValue(session, held[0], []*pkcs11.Attribute{
+		pkcs11.NewAttribute(pkcs11.CKA_EXTRACTABLE, nil),
+	})
+	if err != nil {
+		return 0, &errs.Joined{Lead: backend.ErrOperationNotSupported, Detail: "read CKA_EXTRACTABLE", Cause: err}
+	}
+	if err := requireNotExtractable(answer); err != nil {
+		return 0, err
+	}
+	return held[0], nil
+}
+
+// requireNotExtractable accepts only an answer to a read of CKA_EXTRACTABLE
+// that says CK_FALSE.
+func requireNotExtractable(answer []*pkcs11.Attribute) error {
+	if len(answer) != 1 || answer[0] == nil || len(answer[0].Value) != 1 {
+		return &errs.Joined{Lead: backend.ErrOperationNotSupported, Detail: "read CKA_EXTRACTABLE", Cause: errShortKeyAnswer}
+	}
+	if answer[0].Value[0] != 0 {
+		return &errs.Detail{Err: backend.ErrOperationNotSupported, Detail: "the key is extractable, and its replacement would not be"}
+	}
+	return nil
+}
+
+// discardSecretKey destroys the new key of a rotation that did not happen and
+// proves that it is gone. Its error says that two keys share the name.
+func (b *Backend) discardSecretKey(session pkcs11.SessionHandle, template []*pkcs11.Attribute, key pkcs11.ObjectHandle) error {
+	err := ctxDestroyObject(b.p11ctx, session, key)
+	held, findErr := b.findAllObjects(session, template)
+	if findErr == nil && !slices.Contains(held, key) {
+		return nil
+	}
+	if err == nil && findErr == nil {
+		err = hardware.ErrDeleteNotSupportedOnToken
+	}
+	return &errs.Wrapped{Msg: "the unused new key may still share the name with the old one", Err: errors.Join(err, findErr)}
+}
+
+// restartByteCount starts the AEAD byte count of a rotated key at zero. The
+// limit set for the old key stays; a key without one gets the default, as a
+// generated key does.
+func (b *Backend) restartByteCount(attrs *types.KeyAttributes) error {
+	if b.tracker == nil {
+		return nil
+	}
+	keyID := createKeyID(attrs)
+	options, err := b.tracker.GetAEADOptions(keyID)
+	if err == nil && options == nil {
+		err = b.tracker.SetAEADOptions(keyID, types.DefaultAEADOptions())
+	}
+	if err == nil {
+		err = b.tracker.ResetTracking(keyID)
+	}
+	if err != nil {
+		return &errs.Wrapped{Msg: "AES key " + attrs.CN + " is rotated, but its byte count was not restarted", Err: err}
+	}
+	return nil
 }
 
 // GenerateRandom generates cryptographically secure random bytes using the HSM's
@@ -1087,14 +1308,7 @@ func (b *Backend) loginUser(pin string) error {
 	}
 	b.pool = pool
 
-	// Attach PIV slot model for YubiKey PIV tokens.
-	if b.config.IsYubiKeyPIV() {
-		sm, smErr := pivpkcs11.NewPIVSlotModel(b.pool)
-		if smErr == nil {
-			b.slotModel = sm
-		}
-		// Non-fatal: slot model is optional enhancement
-	}
+	b.attachSlotModel()
 
 	// Probe for quantum mechanism support after establishing context
 	b.probeQuantumMechanisms()
@@ -1396,7 +1610,12 @@ func (b *Backend) generateQuantumKey(attrs *types.KeyAttributes) (crypto.Private
 // newQuantumSigner builds the wrapper that delegates post-quantum operations on
 // a key pair to the token.
 func newQuantumSigner(family *quantumFamily, pool *SessionPool, pubHandle, privHandle pkcs11.ObjectHandle, id []byte) (crypto.Signer, error) {
+	value, err := quantumPublicValue(pool, pubHandle)
+	if err != nil {
+		return nil, err
+	}
 	return &pkcs11MLDSASigner{
+		publicValue:   value,
 		pool:          pool,
 		publicHandle:  pubHandle,
 		privateHandle: privHandle,
@@ -1404,6 +1623,32 @@ func newQuantumSigner(family *quantumFamily, pool *SessionPool, pubHandle, privH
 		algorithm:     family.parameterSet(id),
 		family:        family,
 	}, nil
+}
+
+// quantumPublicValue reads the encoded public key (CKA_VALUE) of a post-quantum
+// public key object. It is nil when the token has no such object or does not
+// give the value: such a key signs, but it equals no other.
+func quantumPublicValue(pool *SessionPool, handle pkcs11.ObjectHandle) ([]byte, error) {
+	if pool == nil {
+		return nil, nil
+	}
+	var value []byte
+	err := pool.WithSession(func(session pkcs11.SessionHandle) error {
+		answer, err := pool.Ctx().GetAttributeValue(session, handle, []*pkcs11.Attribute{
+			pkcs11.NewAttribute(pkcs11.CKA_VALUE, nil),
+		})
+		if isCKR(err, pkcs11.CKR_OBJECT_HANDLE_INVALID) || isCKR(err, pkcs11.CKR_ATTRIBUTE_TYPE_INVALID) {
+			return nil
+		}
+		if err != nil {
+			return &errs.Wrapped{Msg: "pkcs11: read post-quantum public key", Err: err}
+		}
+		if len(answer) == 1 && answer[0] != nil {
+			value = bytes.Clone(answer[0].Value)
+		}
+		return nil
+	})
+	return value, err
 }
 
 // quantumKeyTemplates builds the public and private CKA templates for a
@@ -1668,6 +1913,22 @@ func (b *Backend) GenerateSecretKey(attrs *types.KeyAttributes, keySize int) (pk
 		return 0, ErrNotInitialized
 	}
 
+	var handle pkcs11.ObjectHandle
+	err := b.pool.WithSession(func(session pkcs11.SessionHandle) error {
+		var err error
+		handle, err = b.generateSecretKeyInSession(session, attrs, keySize)
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+
+	return handle, nil
+}
+
+// generateSecretKeyInSession is GenerateSecretKey on a session the caller
+// holds.
+func (b *Backend) generateSecretKeyInSession(session pkcs11.SessionHandle, attrs *types.KeyAttributes, keySize int) (pkcs11.ObjectHandle, error) {
 	// FIPS 197 defines three AES key sizes and PKCS#11 CKM_AES_KEY_GEN accepts
 	// all three, so refusing 192 here would reject a size the token advertises
 	// as supported through CK_MECHANISM_INFO's ulMinKeySize/ulMaxKeySize range.
@@ -1693,12 +1954,7 @@ func (b *Backend) GenerateSecretKey(attrs *types.KeyAttributes, keySize int) (pk
 
 	mechanism := []*pkcs11.Mechanism{pkcs11.NewMechanism(pkcs11.CKM_AES_KEY_GEN, nil)}
 
-	var handle pkcs11.ObjectHandle
-	err := b.pool.WithSession(func(session pkcs11.SessionHandle) error {
-		var err error
-		handle, err = b.p11ctx.GenerateKey(session, mechanism, template)
-		return err
-	})
+	handle, err := ctxGenerateKey(b.p11ctx, session, mechanism, template)
 	if err != nil {
 		return 0, &errs.Wrapped{Msg: "failed to generate AES secret key", Err: err}
 	}
@@ -2458,6 +2714,7 @@ type pkcs11MLDSASigner struct {
 	label         string
 	algorithm     string         // e.g., "ML-DSA-44", "ML-DSA-65", "ML-KEM-768"
 	family        *quantumFamily // the family whose mechanisms drive the token
+	publicValue   []byte         // the encoded public key; nil when the token does not give it
 	publicKey     crypto.PublicKey
 	mu            sync.RWMutex
 }
@@ -2495,6 +2752,7 @@ func (s *pkcs11MLDSASigner) Public() crypto.PublicKey {
 		handle:    s.publicHandle,
 		algorithm: s.algorithm,
 		family:    s.family,
+		value:     s.publicValue,
 	}
 	return s.publicKey
 }
@@ -2549,6 +2807,17 @@ type pkcs11QuantumPublicKey struct {
 	handle    pkcs11.ObjectHandle
 	algorithm string         // e.g., "ML-DSA-44", "ML-KEM-768"
 	family    *quantumFamily // the family whose mechanisms drive the token
+	value     []byte         // the encoded public key; nil when the token does not give it
+}
+
+// Equal reports whether x is the same public key: the same algorithm and the
+// same encoded key. The handle and the pool do not count. Another login reads
+// the same key through other ones, and a token may give the handle of a
+// destroyed key to its replacement. A key whose value is not known equals none.
+func (k *pkcs11QuantumPublicKey) Equal(x crypto.PublicKey) bool {
+	other, ok := x.(*pkcs11QuantumPublicKey)
+	return ok && k != nil && other != nil && len(k.value) > 0 &&
+		k.algorithm == other.algorithm && bytes.Equal(k.value, other.value)
 }
 
 // Algorithm returns the quantum algorithm name for this public key.

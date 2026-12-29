@@ -259,7 +259,8 @@ func (c *compositeBackend) ListKeys(ctx context.Context) ([]*types.KeyAttributes
 // key bound to a PIV slot. Then one of three ways is taken:
 //
 //   - A provider whose own rotation keeps the old key when it fails (see
-//     rotatesInPlace) rotates the key itself.
+//     rotatesInPlace) rotates the key itself. A PKCS#11 token refuses an
+//     extractable AES key, whose replacement could not be exported.
 //   - Where generating under a name that exists adds a version (see
 //     generatesNewVersion), the new key is generated directly over the old
 //     one. No key is deleted and there is no temporary one.
@@ -326,7 +327,8 @@ func (c *compositeBackend) checkRotation(attrs *types.KeyAttributes) error {
 	}
 
 	// On a PIV token a key's place is its slot, whatever its name. A key
-	// under a temporary name would land on the old key.
+	// under a temporary name would land on the old key. Such a token has a
+	// slot model even when its slots could not be read.
 	if token, ok := c.backend.(interface{ SlotModel() pivcert.SlotModel }); ok && token.SlotModel() != nil {
 		return &ErrKeyOperation{Operation: "rotate key in a PIV slot", KeyID: attrs.CN, Err: backend.ErrOperationNotSupported}
 	}
@@ -337,6 +339,9 @@ func (c *compositeBackend) checkRotation(attrs *types.KeyAttributes) error {
 // version of the key under its name and leaves the old one alone when it
 // fails. The other providers delete the old key first, or do not rotate.
 //
+// A PKCS#11 token holds the old and the new AES key side by side until the old
+// one is destroyed. Its backend rotates no asymmetric key.
+//
 // AWS KMS rotates only symmetric keys. An asymmetric one is generated under a
 // temporary name first, and that KMS key exists until the deletion AWS KMS
 // schedules for it is due. For a symmetric key in Azure Key Vault see
@@ -345,7 +350,7 @@ func rotatesInPlace(provider types.BackendType, symmetric bool) bool {
 	switch provider {
 	case types.BackendTypeGCPKMS, types.BackendTypeVault:
 		return true
-	case types.BackendTypeAWSKMS:
+	case types.BackendTypeAWSKMS, types.BackendTypePKCS11:
 		return symmetric
 	case types.BackendTypeAzureKV:
 		return !symmetric
