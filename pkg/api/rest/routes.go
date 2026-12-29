@@ -282,6 +282,7 @@ func Routes() []RouteSpec {
 	// PermissionKeysWrap/PermissionKeysUnwrap are the canonical go-qrdb
 	// keys:derive / keys:wrap / keys:unwrap permissions, matching pkg/api/grpc/service.go's authorize calls.
 	permQRDB("POST", "/attest", qrdbsdk.PermissionKeysGet, func(s *Server) http.HandlerFunc { return s.handlers.AttestKeyHandler })
+	permQRDBBulk("POST", "/keys/derive", qrdbsdk.PermissionKeysDerive, func(s *Server) http.HandlerFunc { return s.handlers.DeriveKeyHandler })
 	permQRDB("POST", "/keys/derive-ecdh", qrdbsdk.PermissionKeysDerive, func(s *Server) http.HandlerFunc { return s.handlers.DeriveKeyECDHHandler })
 	permQRDB("POST", "/keys/{id}/export-material", qrdbsdk.PermissionKeysExport, func(s *Server) http.HandlerFunc { return s.handlers.ExportKeyMaterialHandler })
 	permQRDB("POST", "/keys/wrap-by-id", qrdbsdk.PermissionKeysWrap, func(s *Server) http.HandlerFunc { return s.handlers.WrapKeyByIDHandler })
@@ -370,7 +371,6 @@ func Routes() []RouteSpec {
 	permQRDBIf("POST", "/ca/offline/import", qrdbsdk.PermissionCertsIssue, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleImportIssuedCA })
 	session("GET", "/ca/crl", hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleGetCRL })
 	permQRDBIf("GET", "/ca/revoked/{serial}", qrdbsdk.PermissionCertsRead, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleIsRevoked })
-	permQRDBIf("POST", "/ca/tcg/ek", qrdbsdk.PermissionCertsIssue, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleIssueEKCertificate })
 	// Disabled by owner ruling 2026: the standalone AK certificate command issues without TPM-residency proof (#3013).
 	// permQRDBIf("POST", "/ca/tcg/ak", qrdbsdk.PermissionCertsIssue, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleIssueAKCertificate })
 	permQRDBIf("POST", "/ca/tcg/sign-csr", qrdbsdk.PermissionCertsIssue, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleSignTCGCSR })
