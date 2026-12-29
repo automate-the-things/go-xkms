@@ -411,8 +411,8 @@ principal acting inside a tenant needs a delegation that tenant issued and is
 refused without one (`ErrNoDelegation`).
 
 **Logs.** The head and both proofs answer for `issuance`, `image-signing`,
-`revocation`, `external`, `manifest` and `validation-registry`. Any other name
-is refused before the node is asked (`tlog.InvalidLogNameError`).
+`revocation`, `ceremony`, `external`, `manifest` and `validation-registry`. Any
+other name is refused before the node is asked (`tlog.InvalidLogNameError`).
 
 **Signed head.** The answer is the size and root hash of the current tree and
 the checkpoint over them. When the stored checkpoint is missing or older than

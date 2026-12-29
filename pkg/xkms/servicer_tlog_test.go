@@ -347,7 +347,7 @@ func TestTransparencyLog_ReadsNeedGet(t *testing.T) {
 func TestTransparencyLog_OnlyManagedLogsAreRead(t *testing.T) {
 	svc, v, ctx := tlogService(t, auth.ActionGet)
 	v.head = &vlogwire.Head{Size: 4, Root: []byte("r4")} // a read would sign it
-	for _, name := range []string{"", "other", "External", "tenant-b/external"} {
+	for _, name := range []string{"", "other", "External", "tenant-b/external", tlog.IssuanceLogName} {
 		for verb, err := range tlogReadsOf(svc, ctx, "", name) {
 			var invalid *tlog.InvalidLogNameError
 			require.ErrorAs(t, err, &invalid, "%s of %q", verb, name)
@@ -356,7 +356,7 @@ func TestTransparencyLog_OnlyManagedLogsAreRead(t *testing.T) {
 	}
 	require.Empty(t, v.callers, "a refused name must not reach the node")
 
-	for _, name := range []string{"issuance", "image-signing", "revocation", "external", "manifest", "validation-registry"} {
+	for _, name := range []string{"issuance", "image-signing", "revocation", "ceremony", "external", "manifest", "validation-registry"} {
 		for verb, err := range tlogReadsOf(svc, ctx, "", name) {
 			require.NoError(t, err, "%s of %q", verb, name)
 		}

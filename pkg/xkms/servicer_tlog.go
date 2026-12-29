@@ -291,7 +291,7 @@ func (s *XKMSService) transparencyLogReader(ctx context.Context, op, requested, 
 func managedLog(name string) bool {
 	switch name {
 	case tlog.LogIssuance, tlog.LogImageSigning, tlog.LogRevocation,
-		tlog.LogExternal, tlog.LogManifest, tlog.LogValidationRegistry:
+		tlog.LogCeremony, tlog.LogExternal, tlog.LogManifest, tlog.LogValidationRegistry:
 		return true
 	default:
 		return false
