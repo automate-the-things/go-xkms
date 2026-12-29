@@ -185,6 +185,12 @@ A request the phone would sign as something else is refused with
 - **PSS options for a key that is no PS key.** An RS, ES or Ed25519 key refuses
   them, whatever salt length they name.
 
+The Sign servicer answers `backend.ErrInvalidAlgorithm`, from this backend or
+another, as a validation error with the reason: REST 400, gRPC
+`InvalidArgument`, MCP invalid params. The phone's own refusal of an algorithm
+is answered the same way. A failure of the phone or of the connection, or a
+reply signed with another algorithm, stays an internal error.
+
 The phone's PS256, PS384 and PS512 keys list as RSA. The attributes of a listed
 RSA key carry its hash and its signature algorithm, so they say which keys sign
 with PSS only; a PKCS#1 v1.5 request for one, the default padding, is refused.

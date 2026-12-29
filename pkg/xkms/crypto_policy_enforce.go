@@ -854,8 +854,8 @@ func (s *XKMSService) permitVerifyKey(ctx context.Context, attrs *types.KeyAttri
 // verifyHashes returns the hashes Verify tries req's signature under with
 // the key version attrs describes, whose public key is pub: the request's
 // own hash when it names one. An RSA or ECDSA request that names none is
-// tried under a phone key's own hash (phoneKeyHash) and under SHA-256, the default a signature made before the policies
-// changed was made under, and, when the policies govern the call and their
+// tried under a phone key's own hash (phoneKeyHash) and under SHA-256, the
+// default a signature made before the policies changed was made under, and, when the policies govern the call and their
 // default for the key differs (defaultSignatureHash), under that default
 // too, so a signature Sign made with an omitted hash verifies with an
 // omitted hash. "" is the SHA-256 default.

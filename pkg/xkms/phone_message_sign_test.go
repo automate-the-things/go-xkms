@@ -57,6 +57,9 @@ type hashingPhone struct {
 
 	// signed holds the data of every local.sign request that arrived.
 	signed [][]byte
+
+	// answer, when set, answers a local.sign request in the keys' place.
+	answer func(req *pairingproto.Request) (*pairingproto.Response, error)
 }
 
 func (p *hashingPhone) SendRequest(_ context.Context, req *pairingproto.Request) (*pairingproto.Response, error) {
@@ -91,6 +94,9 @@ func (p *hashingPhone) SendRequest(_ context.Context, req *pairingproto.Request)
 		result = pairingproto.LocalGetPublicKeyResult{PublicKey: der, Format: "der", Algorithm: params.KeyID}
 	case pairingproto.MethodLocalSign:
 		p.signed = append(p.signed, params.Data)
+		if p.answer != nil {
+			return p.answer(req)
+		}
 		sig, err := p.keys[params.KeyID].Sign(rand.Reader, phoneDigest(params.Algorithm, params.Data), phoneSignerOpts(params.Algorithm))
 		if err != nil {
 			return nil, err
