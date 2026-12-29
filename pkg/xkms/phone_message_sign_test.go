@@ -28,8 +28,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/phone"
 	"github.com/jeremyhahn/go-xkms/pkg/pairingproto"
@@ -164,6 +166,13 @@ func setupPhoneService(t *testing.T) (*xkms.XKMSService, *hashingPhone) {
 	return svc, device
 }
 
+// phoneCallerCtx carries an identity in the reserved system tenant.
+func phoneCallerCtx() context.Context {
+	return auth.WithIdentity(context.Background(), &auth.Identity{
+		Subject: "so@example.com", TenantID: qrdbsdk.SystemTenantID,
+	})
+}
+
 // verifyPhoneSignature verifies sig over message with the standard library.
 func verifyPhoneSignature(t *testing.T, device *hashingPhone, algorithm string, message, sig []byte) {
 	t.Helper()
@@ -189,7 +198,7 @@ func TestPhoneKey_SignsTheMessage(t *testing.T) {
 	for algorithm, h := range phoneKeyAlgorithms {
 		t.Run(algorithm, func(t *testing.T) {
 			svc, device := setupPhoneService(t)
-			ctx := context.Background()
+			ctx := phoneCallerCtx()
 
 			req := &transport.SignRequest{Backend: "phone", KeyID: algorithm, Data: message, Hash: h.String()}
 			opts := &xkms.SignOptions{Hash: h}
@@ -223,7 +232,7 @@ func TestPhoneKey_RefusesADigest(t *testing.T) {
 	for algorithm, h := range phoneKeyAlgorithms {
 		t.Run(algorithm, func(t *testing.T) {
 			svc, device := setupPhoneService(t)
-			ctx := context.Background()
+			ctx := phoneCallerCtx()
 			digest := phoneDigest(algorithm, []byte("a message the caller hashed"))
 
 			req := &transport.SignRequest{Backend: "phone", KeyID: algorithm, Data: digest, Hash: h.String(), DataIsDigest: true}
