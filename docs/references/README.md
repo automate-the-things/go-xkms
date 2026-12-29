@@ -1,11 +1,13 @@
 # Reference specifications
 
 > **Status: REFERENCE** · Last verified: 2026-12-27
-> Index of the public specifications kept in `docs/references/` and the code that implements each.
+> Index of the public specifications kept in `docs/references/` or linked from it, and the code that implements each.
 
 Public specification documents this project implements against. Nothing here
 is proprietary; each entry is a publicly published standard, kept locally so
-implementation work does not depend on the publisher's site staying up.
+implementation work does not depend on the publisher's site staying up. A text
+that prints example private keys is linked instead, with its SHA-256: a secret
+scan reports such keys, and a text is kept unchanged or not at all.
 
 - TCG documents. Every TCG PDF below is the publisher's file, added
   unmodified with its "Disclaimers, Notices, and License Terms" page in
@@ -169,11 +171,13 @@ implementation work does not depend on the publisher's site staying up.
   of a Private Key", copied verbatim from
   https://www.rfc-editor.org/rfc/rfc9883.txt. The proof of possession in a
   request for the certificate of a key that cannot sign (SPEC row `pq-x509`).
-- `rfc-9935.txt` — IETF RFC 9935, "Internet X.509 Public Key Infrastructure -
-  Algorithm Identifiers for the Module-Lattice-Based Key-Encapsulation
-  Mechanism (ML-KEM)", copied verbatim from
-  https://www.rfc-editor.org/rfc/rfc9935.txt. The form of an ML-KEM
-  certificate (SPEC row `pq-x509`).
+- IETF RFC 9935, "Internet X.509 Public Key Infrastructure - Algorithm
+  Identifiers for the Module-Lattice-Based Key-Encapsulation Mechanism
+  (ML-KEM)". Not kept here, because it prints example private keys that a
+  secret scan reports; read it at https://www.rfc-editor.org/rfc/rfc9935.txt.
+  SHA-256 of the text this repository was written against:
+  `9a369bca93a613d0b89b8f4ed119ba9ded91c00acd97ae5b9a2f9b3f02e49b4f`. The form
+  of an ML-KEM certificate (SPEC row `pq-x509`).
 - `rfc-7517.txt`, `rfc-7518.txt` — IETF RFC 7517, "JSON Web Key (JWK)", and
   RFC 7518, "JSON Web Algorithms (JWA)", copied verbatim from
   https://www.rfc-editor.org/rfc/rfc7517.txt and
