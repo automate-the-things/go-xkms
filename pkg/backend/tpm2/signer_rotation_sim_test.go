@@ -25,8 +25,10 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/binary"
+	"errors"
 	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/google/go-tpm/tpm2"
 	"github.com/google/go-tpm/tpm2/transport"
@@ -101,6 +103,88 @@ func TestSigner_RefusesAReplacedKey(t *testing.T) {
 
 // interposedTPM passes commands on to a TPM and calls before with the command
 // code of each.
+// lockWait is how long a command of a signer's key check may take. It is far
+// more than the command needs on a busy machine.
+const lockWait = 20 * time.Second
+
+// errLockWait is the answer of impatientTPM to a command that took longer.
+var errLockWait = errors.New("the command waited for the TPM's operation lock")
+
+// impatientTPM is a TPM whose ParsePublicKey gives up after lockWait. A call
+// made while the caller's own operation holds the lock then fails that
+// operation, which frees the lock, and does not stop the whole test binary.
+type impatientTPM struct {
+	pkgtpm2.TrustedPlatformModule
+}
+
+func (i *impatientTPM) ParsePublicKey(public []byte) (crypto.PublicKey, error) {
+	type result struct {
+		key crypto.PublicKey
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		key, err := i.TrustedPlatformModule.ParsePublicKey(public)
+		done <- result{key, err}
+	}()
+	select {
+	case r := <-done:
+		return r.key, r.err
+	case <-time.After(lockWait):
+		return nil, errLockWait
+	}
+}
+
+// TestSigner_ChecksItsKeyWithoutTheOperationLock signs more than once with a
+// signer that is kept. The TPM asks for the key while it holds the lock of the
+// signature, so a key check that takes the lock never ends.
+func TestSigner_ChecksItsKeyWithoutTheOperationLock(t *testing.T) {
+	key := func(cn string, set func(*types.KeyAttributes)) *types.KeyAttributes {
+		attrs := &types.KeyAttributes{
+			CN:        cn,
+			KeyType:   types.KeyTypeSigning,
+			StoreType: types.StoreTPM2,
+			Hash:      crypto.SHA256,
+		}
+		set(attrs)
+		return attrs
+	}
+	for name, attrs := range map[string]*types.KeyAttributes{
+		"ECDSA P-256": key("kept-p256", func(attrs *types.KeyAttributes) {
+			attrs.KeyAlgorithm = x509.ECDSA
+			attrs.ECCAttributes = &types.ECCAttributes{Curve: elliptic.P256()}
+		}),
+		"ECDSA P-384": key("kept-p384", func(attrs *types.KeyAttributes) {
+			attrs.KeyAlgorithm = x509.ECDSA
+			attrs.ECCAttributes = &types.ECCAttributes{Curve: elliptic.P384()}
+		}),
+		"RSA": key("kept-rsa", func(attrs *types.KeyAttributes) {
+			attrs.KeyAlgorithm = x509.RSA
+			attrs.RSAAttributes = &types.RSAAttributes{KeySize: 2048}
+		}),
+		"persistent handle": persistentKeyAttrs("kept-persistent", tpm2.TPMHandle(0x81000122)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := simSigningBackend(t)
+			ctx := context.Background()
+			digest := sha256.Sum256([]byte("payload"))
+			_, err := b.GenerateKey(ctx, attrs)
+			require.NoError(t, err)
+			signer, err := b.Signer(ctx, attrs)
+			require.NoError(t, err)
+			inner := b.tpm
+			b.tpm = &impatientTPM{TrustedPlatformModule: inner}
+			t.Cleanup(func() { b.tpm = inner })
+
+			for range 2 {
+				sig, err := signer.Sign(rand.Reader, digest[:], crypto.SHA256)
+				require.NoError(t, err)
+				assert.True(t, verifies(signer.Public(), digest[:], sig))
+			}
+		})
+	}
+}
+
 type interposedTPM struct {
 	transport.TPM
 	before func(code tpm2.TPMCC)
