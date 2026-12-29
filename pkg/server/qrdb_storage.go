@@ -77,6 +77,9 @@ func (s *Server) initializeQRDBStorage() error {
 			return &ErrStorageCreate{Resource: "standalone datastore", Err: err}
 		}
 		s.datastore.Store(ds)
+		if err := s.checkClusteredDatabases(); err != nil {
+			return &ErrStorageCreate{Resource: "named databases of a cluster member", Err: err}
+		}
 		if err := s.bindPeerEvidenceStorage(); err != nil {
 			return err
 		}
@@ -106,6 +109,32 @@ func (s *Server) initializeQRDBStorage() error {
 // passes -- a request's storage is xkms persisting what it has already
 // authorized, exactly as a remote datastore runs it under xkms's own client
 // certificate. A remote datastore needs no binding.
+// checkClusteredDatabases refuses to start a cluster member on which go-qrdb
+// records a named database on a backend other than Raft. DatabaseKVStore holds
+// a database to that rule when a feature opens it, which can be long after
+// start; this reads every record, so one that no feature opens at start is
+// refused too. The error carries a *datastore.ErrDatabaseNotClustered for each.
+func (s *Server) checkClusteredDatabases() error {
+	if !s.config.Cluster.Enabled {
+		return nil
+	}
+	ctx, err := s.systemServiceContext()(s.ctx)
+	if err != nil {
+		return err
+	}
+	recorded, err := s.qrdbClient.Database().ListDatabases(ctx)
+	if err != nil {
+		return err
+	}
+	var local []error
+	for i := range recorded {
+		if db := &recorded[i]; db.Backend != string(qrdbsdk.BackendRaft) {
+			local = append(local, &datastore.ErrDatabaseNotClustered{Name: db.Name, Backend: db.Backend})
+		}
+	}
+	return errors.Join(local...)
+}
+
 func (s *Server) storageCallContext() []qrdbstorage.Option {
 	if s.qrdbNode == nil {
 		return nil
