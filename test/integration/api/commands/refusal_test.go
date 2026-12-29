@@ -66,6 +66,13 @@ func noAnswerCases(t *testing.T, printed string) map[string]func() (string, erro
 			}
 			return out, err
 		},
+		"held output after a failure code": func() (string, error) {
+			out, err := runStandIn(t, echo+"sleep "+standInSleep+" &\nexit 7", 0)
+			if !errors.Is(err, exec.ErrWaitDelay) || !strings.Contains(err.Error(), "exit status 7") {
+				t.Fatalf("error %v, want exec.ErrWaitDelay and the exit status", err)
+			}
+			return out, err
+		},
 		"signal": func() (string, error) {
 			out, err := runStandIn(t, echo+"kill -9 $$", 0)
 			var exitErr *exec.ExitError

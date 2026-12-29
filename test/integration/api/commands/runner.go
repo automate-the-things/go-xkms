@@ -21,6 +21,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -205,7 +206,7 @@ func (r *TestRunner) RequireCLI(t *testing.T) {
 // A command that runs past r.Timeout is ended; the error then names the
 // command, with its credentials masked, and the limit, and wraps
 // context.DeadlineExceeded. A command that exits non-zero returns its
-// *exec.ExitError unchanged.
+// *exec.ExitError unchanged, unless its output was not collected to its end.
 func (r *TestRunner) RunCommand(t testing.TB, args ...string) (string, string, error) {
 	t.Helper()
 
@@ -233,29 +234,56 @@ func (r *TestRunner) runBinary(args ...string) (string, string, error) {
 	cmd := exec.CommandContext(ctx, r.CLIBinPath, args...)
 	cmd.WaitDelay = commandWaitDelay
 
-	var stdout, stderr bytes.Buffer
+	var stdout, stderr outputCapture
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
 	err := cmd.Run()
-	return stdout.String(), stderr.String(), r.commandError(ctx, limit, args, err)
+	return stdout.buf.String(), stderr.buf.String(), r.commandError(ctx, limit, args, err, errors.Join(stdout.err, stderr.err))
+}
+
+// outputCapture keeps what a command writes to one of its output pipes, and
+// the error that stopped the read before the end of the output. os/exec drops
+// that error when the command also exits with a failure code.
+type outputCapture struct {
+	buf bytes.Buffer
+	err error
+}
+
+func (c *outputCapture) Write(p []byte) (int, error) { return c.buf.Write(p) }
+
+// ReadFrom is what os/exec copies the pipe with.
+func (c *outputCapture) ReadFrom(pipe io.Reader) (int64, error) {
+	n, err := c.buf.ReadFrom(pipe)
+	c.err = err
+	return n, err
 }
 
 // commandError names the command in the error of one that was ended at its
-// deadline or whose output pipes stayed open after it exited. Every other
-// error is returned as it is, the exit status of a failed command included.
-func (r *TestRunner) commandError(ctx context.Context, limit time.Duration, args []string, err error) error {
+// deadline or whose output was not collected to its end; outputErr is the
+// error of that collection. Every other error is returned as it is, the exit
+// status of a failed command included. The error of a failed command with
+// incomplete output holds its exit status as text only, so it is never read
+// as a refusal.
+func (r *TestRunner) commandError(ctx context.Context, limit time.Duration, args []string, err, outputErr error) error {
 	if err == nil {
 		return nil
 	}
 	// A command that exited by itself has an exit code; one ended by a
 	// signal has -1.
 	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) && exitErr.ExitCode() >= 0 {
+	exited := errors.As(err, &exitErr) && exitErr.ExitCode() >= 0
+	if exited && outputErr == nil {
 		return err
 	}
 	line := strings.Join(redactArgs(append([]string{r.CLIBinPath}, args...)), " ")
 	switch {
+	case exited:
+		// os/exec closes the pipes when commandWaitDelay is over.
+		if errors.Is(outputErr, os.ErrClosed) {
+			outputErr = exec.ErrWaitDelay
+		}
+		return fmt.Errorf("command %q ended with %v, but its output was not collected to its end: %w", line, err, outputErr)
 	case errors.Is(err, exec.ErrWaitDelay):
 		return fmt.Errorf("command %q exited, but its output was still held open %s later: %w", line, commandWaitDelay, err)
 	case ctx.Err() != nil:
