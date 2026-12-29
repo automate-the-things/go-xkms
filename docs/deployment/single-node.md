@@ -83,7 +83,7 @@ With the `passphrase` barrier, unseal the node now with the command of [step 7](
 ## 6. Use it
 
 `xkmsctl` reaches the node over its Unix socket with the administrator's credential. `curl` waits here until the
-node serves the certificate of its own CA, which `ca-bundle.pem` verifies; a sealed node serves `cert.pem`:
+node is ready, with the certificate of its own CA, which `ca-bundle.pem` verifies; a sealed node serves `cert.pem`:
 
 <!-- run: client -->
 ```bash
@@ -92,7 +92,7 @@ xk() {
 		--tls-cert /var/lib/xkms/admin-cert.pem --tls-key /var/lib/xkms/admin-key.pem "$@"
 }
 curl -fsS -o /dev/null --retry 60 --retry-delay 1 --retry-all-errors \
-	--cacert /var/lib/xkms/unified-tls/ca-bundle.pem https://localhost:8443/health
+	--cacert /var/lib/xkms/unified-tls/ca-bundle.pem https://localhost:8443/health/ready
 xk status
 ```
 
