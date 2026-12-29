@@ -1,0 +1,347 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package service
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strconv"
+	"testing"
+	"time"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// claimsOf runs use on the claims of cfg, through a store handle of its own.
+func claimsOf(t *testing.T, cfg *Config, use func(qrdbsdk.GenericDAO[*deploymentClaim])) {
+	t.Helper()
+	require.NoError(t, withDeploymentClaims(cfg, func(claims qrdbsdk.GenericDAO[*deploymentClaim]) error {
+		use(claims)
+		return nil
+	}))
+}
+
+// leaseEnds deletes every claim of cfg, as another process does once the lease
+// of a claim has passed.
+func leaseEnds(t *testing.T, cfg *Config) {
+	t.Helper()
+	claimsOf(t, cfg, func(claims qrdbsdk.GenericDAO[*deploymentClaim]) {
+		all, err := allClaims(context.Background(), claims)
+		assert.NoError(t, err)
+		for _, claim := range all {
+			assert.NoError(t, claims.Delete(context.Background(), claim))
+		}
+	})
+}
+
+// managerOf returns the manager of a process of its own: it shares nothing with
+// others but the store's location.
+func managerOf(t *testing.T, cfg *Config) *certificateManager {
+	t.Helper()
+	cm, ok := newCommand(t, cfg).Certificates().(*certificateManager)
+	require.True(t, ok)
+	return cm
+}
+
+// otherKeyPEM is a new private key as the client holds it.
+func otherKeyPEM(t *testing.T) []byte {
+	t.Helper()
+	keyPEM, err := encodeKeyPEM(otherKey(t))
+	require.NoError(t, err)
+	return keyPEM
+}
+
+// TestCertificateManager_EveryChangeTakesTheClaim: while one process holds the
+// claim of a spec, another neither orders nor revokes, also for a spec without a
+// deploy section.
+func TestCertificateManager_EveryChangeTakesTheClaim(t *testing.T) {
+	ctx := context.Background()
+	a := newTestAuthority(t, 24*time.Hour)
+	dir := t.TempDir()
+	revocations := 0
+	a.onRevocation(func() { revocations++ })
+	first, second := managerOf(t, commandConfig(a, dir)), managerOf(t, commandConfig(a, dir))
+	issued, err := first.Request(ctx, "web")
+	require.NoError(t, err)
+
+	_, release, err := first.claimDeployment(ctx, "web")
+	require.NoError(t, err)
+	var busy deploymentClaimedError
+	_, err = second.Request(ctx, "web")
+	require.ErrorAs(t, err, &busy)
+	require.ErrorAs(t, second.Revoke(ctx, "web", 0), &busy)
+	assert.Equal(t, int64(1), a.issued.Load())
+	assert.Zero(t, revocations)
+	info, err := second.Show(ctx, "web")
+	require.NoError(t, err)
+	assert.Equal(t, issued.Certificate.Raw, info.Certificate.Raw)
+
+	release()
+	require.NoError(t, second.Revoke(ctx, "web", 0))
+	assert.Equal(t, 1, revocations)
+}
+
+// TestCertificateManager_NoDeploymentDuringARevocation: while the server answers
+// a revocation, the process that holds the key does not deploy.
+func TestCertificateManager_NoDeploymentDuringARevocation(t *testing.T) {
+	ctx := context.Background()
+	a := newTestAuthority(t, 24*time.Hour)
+	dir, out := t.TempDir(), t.TempDir()
+	cfg := commandConfig(a, dir)
+	holder := managerOf(t, cfg)
+	_, err := holder.Request(ctx, "web")
+	require.NoError(t, err)
+	deployedInto(cfg, out, "")
+
+	var during error
+	a.onRevocation(func() { during = holder.Deploy(ctx, "web") })
+	require.NoError(t, managerOf(t, commandConfig(a, dir)).Revoke(ctx, "web", 0))
+	var busy deploymentClaimedError
+	require.ErrorAs(t, during, &busy)
+	entries, err := os.ReadDir(out)
+	require.NoError(t, err)
+	assert.Empty(t, entries)
+}
+
+// TestCertificateManager_LateWriteChangesNothing: a process whose claim went to
+// another while it was held up writes neither the record nor a file.
+func TestCertificateManager_LateWriteChangesNothing(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("record of an order", func(t *testing.T) {
+		a := newTestAuthority(t, 24*time.Hour)
+		dir := t.TempDir()
+		late, other := managerOf(t, commandConfig(a, dir)), managerOf(t, commandConfig(a, dir))
+		replacement := certWithSerial(t, "web.example", 0xb1)
+		a.SetCertsFromCSR(func(csr []byte) ([][]byte, error) {
+			leaseEnds(t, other.config)
+			_, release, err := other.claimDeployment(ctx, "web")
+			if assert.NoError(t, err) {
+				t.Cleanup(release)
+			}
+			seedIssued(t, other, "web", nil, replacement)
+			return a.certs(csr)
+		})
+
+		_, err := late.Request(ctx, "web")
+		var lost deploymentClaimLostError
+		require.ErrorAs(t, err, &lost)
+		var unrecorded unrecordedCertificateError
+		require.ErrorAs(t, err, &unrecorded, "the operator learns the serial number")
+		info, err := other.Show(ctx, "web")
+		require.NoError(t, err)
+		assert.Equal(t, replacement.Raw, info.Certificate.Raw)
+	})
+
+	t.Run("files and deploy time", func(t *testing.T) {
+		dir := t.TempDir()
+		late, other := claimingManager(t, dir, time.Minute), claimingManager(t, dir, time.Minute)
+		seedIssued(t, late, "web", otherKeyPEM(t), certWithSerial(t, "web.example", 1))
+		work, release, err := late.claimDeployment(ctx, "web")
+		require.NoError(t, err)
+		defer release()
+		current, err := late.readIssued(work, "web")
+		require.NoError(t, err)
+
+		leaseEnds(t, other.config)
+		_, releaseOther, err := other.claimDeployment(ctx, "web")
+		require.NoError(t, err)
+		defer releaseOther()
+
+		deploy := late.config.Certificates["web"].Deploy
+		var lost deploymentClaimLostError
+		require.ErrorAs(t, late.deployIssued(work, current, otherKeyPEM(t), deploy), &lost)
+		assert.False(t, exists(deploy.CertPath))
+		assert.False(t, exists(deploy.KeyPath))
+		require.ErrorAs(t, late.updateIssued(work, "write", "web", func(records *issuedCertificateStore) error {
+			_, err := records.markDeployed(ctx, current.record, time.Now())
+			return err
+		}), &lost)
+		info, err := other.Show(ctx, "web")
+		require.NoError(t, err)
+		assert.Nil(t, info.DeployedAt)
+	})
+}
+
+// TestDeployer_ChecksBeforeEachStep: the check that fails keeps its own step,
+// and every later one, from being taken.
+func TestDeployer_ChecksBeforeEachStep(t *testing.T) {
+	for steps, want := range [][3]bool{{}, {true}, {true, true}, {true, true, true}} {
+		t.Run(strconv.Itoa(steps), func(t *testing.T) {
+			dir := t.TempDir()
+			hooked := filepath.Join(dir, "hooked")
+			cfg := &DeployConfig{
+				CertPath: filepath.Join(dir, "cert.pem"),
+				KeyPath:  filepath.Join(dir, "key.pem"),
+				PostHook: "touch '" + hooked + "'",
+			}
+			left := steps
+			err := NewDeployer(testLogger()).deploy(context.Background(), []byte("cert"), []byte("key"), cfg, func() error {
+				if left == 0 {
+					return deploymentClaimLostError{Name: "web"}
+				}
+				left--
+				return nil
+			})
+			if steps < 3 {
+				var lost deploymentClaimLostError
+				require.ErrorAs(t, err, &lost)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, want, [3]bool{exists(cfg.CertPath), exists(cfg.KeyPath), exists(hooked)})
+		})
+	}
+}
+
+// changingClaims is the DAO of the claims with another process that acts right
+// after a page was read or right before a claim is deleted.
+type changingClaims struct {
+	qrdbsdk.GenericDAO[*deploymentClaim]
+	afterPage    func([]*deploymentClaim)
+	beforeDelete func(*deploymentClaim)
+}
+
+func (c *changingClaims) Page(ctx context.Context, query qrdbsdk.PageQuery) (qrdbsdk.PageResult[*deploymentClaim], error) {
+	found, err := c.GenericDAO.Page(ctx, query)
+	if err == nil && c.afterPage != nil {
+		c.afterPage(found.Entities)
+	}
+	return found, err
+}
+
+func (c *changingClaims) DeleteIfMatch(ctx context.Context, claim *deploymentClaim) (bool, error) {
+	if c.beforeDelete != nil {
+		c.beforeDelete(claim)
+	}
+	return c.GenericDAO.DeleteIfMatch(ctx, claim)
+}
+
+// TestNoOtherClaim_SeesALiveHolder: neither a claim that is deleted during the
+// scan nor one that is renewed during it hides a live holder.
+func TestNoOtherClaim_SeesALiveHolder(t *testing.T) {
+	ctx := context.Background()
+	own := &deploymentClaim{Holder: "own", Name: "web"}
+
+	t.Run("a claim before it is deleted", func(t *testing.T) {
+		claimsOf(t, stateConfig(t), func(claims qrdbsdk.GenericDAO[*deploymentClaim]) {
+			for i := range deploymentClaimPage + 1 {
+				require.NoError(t, claims.Save(ctx, &deploymentClaim{
+					Holder: strconv.Itoa(i), Name: "other", Expires: time.Now().Add(time.Hour).UTC(),
+				}))
+			}
+			all, err := allClaims(ctx, claims)
+			require.NoError(t, err)
+			require.Len(t, all, deploymentClaimPage+1)
+			// The first claim after the first page.
+			live := all[deploymentClaimPage]
+			live.Name = "web"
+			require.NoError(t, claims.Save(ctx, live))
+
+			deleted := false
+			free, err := noOtherClaim(ctx, &changingClaims{GenericDAO: claims, afterPage: func(page []*deploymentClaim) {
+				if !deleted {
+					deleted = true
+					assert.NoError(t, claims.Delete(ctx, page[0]))
+				}
+			}}, own)
+			require.NoError(t, err)
+			assert.False(t, free)
+		})
+	})
+
+	for _, renewed := range []bool{true, false} {
+		t.Run("an expired claim, renewed "+strconv.FormatBool(renewed), func(t *testing.T) {
+			claimsOf(t, stateConfig(t), func(claims qrdbsdk.GenericDAO[*deploymentClaim]) {
+				require.NoError(t, claims.Save(ctx, &deploymentClaim{
+					Holder: "slow", Name: "web", Expires: time.Now().Add(-time.Second).UTC(),
+				}))
+				free, err := noOtherClaim(ctx, &changingClaims{GenericDAO: claims, beforeDelete: func(claim *deploymentClaim) {
+					if !renewed {
+						assert.NoError(t, claims.Delete(ctx, claim))
+						return
+					}
+					next := *claim
+					next.Expires = time.Now().Add(time.Hour).UTC()
+					assert.NoError(t, claims.Save(ctx, &next))
+				}}, own)
+				require.NoError(t, err)
+				assert.Equal(t, !renewed, free)
+			})
+		})
+	}
+}
+
+// TestRenewClaim_DoesNotTakeALostClaimBack: a holder that was held up past its
+// lease does not write its claim again.
+func TestRenewClaim_DoesNotTakeALostClaimBack(t *testing.T) {
+	ctx := context.Background()
+	claimsOf(t, stateConfig(t), func(claims qrdbsdk.GenericDAO[*deploymentClaim]) {
+		claim := &deploymentClaim{Holder: "late", Name: "web"}
+		held, err := takeClaim(ctx, claims, claim, time.Hour)
+		require.NoError(t, err)
+		require.True(t, held)
+		held, err = renewClaim(ctx, claims, claim, time.Hour)
+		require.NoError(t, err)
+		require.True(t, held)
+
+		require.NoError(t, claims.Delete(ctx, claim))
+		held, err = renewClaim(ctx, claims, claim, time.Hour)
+		require.NoError(t, err)
+		assert.False(t, held)
+		stored, err := loadClaim(ctx, claims, "late")
+		require.NoError(t, err)
+		assert.Nil(t, stored)
+	})
+}
+
+// pausingManager runs afterShow once, after the first read of a record.
+type pausingManager struct {
+	*certificateManager
+	afterShow func()
+}
+
+func (m *pausingManager) Show(ctx context.Context, name string) (*ManagedCertInfo, error) {
+	info, err := m.certificateManager.Show(ctx, name)
+	if do := m.afterShow; do != nil {
+		m.afterShow = nil
+		do()
+	}
+	return info, err
+}
+
+// TestRenewalOrchestrator_ReadsAgainUnderTheClaim: a worker that read the state
+// before another one finished places no order and runs no hook once it holds the
+// claim.
+func TestRenewalOrchestrator_ReadsAgainUnderTheClaim(t *testing.T) {
+	ctx := context.Background()
+	a := newTestAuthority(t, 60*24*time.Hour)
+	dir, out := t.TempDir(), t.TempDir()
+	hooked := filepath.Join(t.TempDir(), "hooked")
+	first := orchestratorOf(t, renewed(deployedInto(commandConfig(a, dir), out, ""), 30))
+	cfg := renewed(deployedInto(commandConfig(a, dir), out, "touch '"+hooked+"'"), 30)
+	paused := &pausingManager{certificateManager: managerOf(t, cfg), afterShow: func() {
+		results := first.CheckAndRenew(ctx)
+		require.Len(t, results, 1)
+		require.NoError(t, results[0].Error)
+	}}
+
+	assert.Empty(t, NewRenewalOrchestrator(cfg, paused, testLogger()).CheckAndRenew(ctx))
+	assert.Nil(t, paused.afterShow, "the first worker ran in between")
+	assert.Equal(t, int64(1), a.issued.Load())
+	assert.False(t, exists(hooked))
+}

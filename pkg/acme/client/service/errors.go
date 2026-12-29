@@ -604,14 +604,24 @@ func (e keyNotKeptError) Error() string {
 	return fmt.Sprintf("acme-client-service: the private key of certificate %q was not kept after the command that requested it", e.Name)
 }
 
-// deploymentClaimedError reports a certificate that another process orders or
-// deploys at this moment.
+// deploymentClaimedError reports a certificate that another process orders,
+// deploys or revokes at this moment.
 type deploymentClaimedError struct {
 	Name string
 }
 
 func (e deploymentClaimedError) Error() string {
-	return fmt.Sprintf("acme-client-service: another process is deploying certificate %q", e.Name)
+	return fmt.Sprintf("acme-client-service: another process is changing certificate %q", e.Name)
+}
+
+// deploymentClaimLostError reports a write that was not made because the claim
+// on the certificate ended, so that another process may have taken over.
+type deploymentClaimLostError struct {
+	Name string
+}
+
+func (e deploymentClaimLostError) Error() string {
+	return fmt.Sprintf("acme-client-service: the claim on certificate %q was lost, so nothing more was written", e.Name)
 }
 
 // ErrDeviceSpecNotFound indicates the device spec name was not found.

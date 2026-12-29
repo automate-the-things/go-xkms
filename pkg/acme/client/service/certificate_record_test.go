@@ -731,6 +731,7 @@ func TestCertificateManager_RevokeRetriesTheCleanup(t *testing.T) {
 	assert.ErrorContains(t, err, `certificate "web" with serial number a1 is revoked, but its record was not deleted`)
 
 	cfg.Storage = usable
+	leaseEnds(t, cfg) // the broken store kept the claim from being given up
 	refusal = "unauthorized"
 	err = cm.Revoke(ctx, "web", 0)
 	require.Error(t, err)
@@ -819,11 +820,10 @@ func TestCertificateManager_RevokeDeletesOnlyTheRevokedCertificate(t *testing.T)
 		cm := newCertTestManager(t, cfg)
 		revoked, err := cm.Request(ctx, "web")
 		require.NoError(t, err)
-		var replacement *CertResult
+		// A writer that takes no claim, as an older version is.
+		replacement := &CertResult{Certificate: certWithSerial(t, "web.example", 0xb1), KeyPEM: otherKeyPEM(t)}
 		a.onRevocation(func() {
-			var err error
-			replacement, err = cm.Request(ctx, "web")
-			assert.NoError(t, err)
+			seedIssued(t, cm.(*certificateManager), "web", replacement.KeyPEM, replacement.Certificate)
 		})
 
 		require.NoError(t, cm.Revoke(ctx, "web", 0))
