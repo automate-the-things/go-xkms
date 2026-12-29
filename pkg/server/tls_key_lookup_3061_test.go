@@ -177,7 +177,7 @@ func TestTLSServerCertGone_SoftwareKey(t *testing.T) {
 	s, issuer := newRemoteKeyServer(t)
 	s.backends = map[string]xkms.Backend{string(types.StoreSoftware): backend}
 
-	require.NoError(t, s.tlsServerCertGone(issuer, "test-cn", types.StoreSoftware, errors.New("the certificate does not load")))
+	require.NoError(t, s.tlsServerCertGone(issuer, tlsServerKeyAttributes("test-cn"), types.StoreSoftware, errors.New("the certificate does not load")))
 }
 
 // TestEnsureTLSServerCert_InconclusiveKeyLookup requires the start to end
