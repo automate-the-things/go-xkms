@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -264,12 +265,16 @@ func TestSessionPool_OpensOnOPTEE(t *testing.T) {
 		held    = make(chan struct{}, size)
 		letGo   = make(chan struct{})
 		errs    = make(chan error, size)
+		failed  atomic.Bool // set before letGo closes
 	)
 	for range size {
 		wg.Go(func() {
 			errs <- pool.WithSession(func(session p11.SessionHandle) error {
 				held <- struct{}{}
 				<-letGo
+				if failed.Load() {
+					return nil
+				}
 				random, err := pool.Ctx().GenerateRandom(session, 32)
 				if err != nil {
 					return fmt.Errorf("GenerateRandom on session %d: %w", session, err)
@@ -287,14 +292,18 @@ func TestSessionPool_OpensOnOPTEE(t *testing.T) {
 	for n := range size {
 		select {
 		case <-held:
+			continue
 		case err := <-errs:
-			close(letGo)
-			t.Fatalf("a session failed while %d were held: %v", n, err)
+			t.Errorf("a session failed while %d were held: %v", n, err)
 		case <-deadline:
-			close(letGo)
-			t.Fatalf("%d of %d sessions could be held at once", n, size)
+			t.Errorf("%d of %d sessions could be held at once", n, size)
 		}
+		failed.Store(true)
+		break
 	}
+	// The workers end before the test does, because its cleanup closes the
+	// backend. A failure is reported above, before this wait: a worker that
+	// hangs in the token ends the program at its -test.timeout.
 	close(letGo)
 	wg.Wait()
 	close(errs)
@@ -302,6 +311,9 @@ func TestSessionPool_OpensOnOPTEE(t *testing.T) {
 		if err != nil {
 			t.Error(err)
 		}
+	}
+	if failed.Load() {
+		return
 	}
 	if len(handles) != size {
 		t.Errorf("the pool gave %d different sessions, want %d", len(handles), size)
