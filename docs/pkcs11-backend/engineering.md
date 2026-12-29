@@ -344,10 +344,11 @@ needs no KVM and no Arm hardware.
 - **`scripts/pkcs11-optee.sh`** runs in the container. It shares a directory
   with the guest, boots the machine and runs the program in it. A run passes
   only when the guest reports status 0, `PASS` and at least one passed test,
-  and no `FAIL`.
+  and no `FAIL`, and the token wrote to its storage.
 - **The token's storage** is a new, empty directory for every run: the script
-  starts `tee-supplicant` again in the guest with its storage in the share.
-  So each run finds tokens that no one has initialized.
+  mounts a directory of the share over `/var/lib/tee`, where the guest's
+  `tee-supplicant` keeps it. So each run finds tokens that no one has
+  initialized.
 - **`testdata/mechanisms.golden`** records every mechanism the token lists,
   with its key sizes and flags. When a new OP-TEE release changes the list,
   `TestMechanismList_OnOPTEE` prints each line that differs, in the form the

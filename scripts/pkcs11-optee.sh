@@ -9,14 +9,16 @@
 # The image carries trusted-firmware's checkout with the machine already
 # built; `make optee-run` there boots it with a host directory mounted at
 # /mnt/host and exits with the status of the command it ran. This script puts
-# the program and an empty storage directory in that directory. In the guest,
-# tee-supplicant is started again on the storage directory, so every run
-# starts with tokens no one has initialized, and the program runs as root.
+# the program and an empty storage directory in that directory. In the guest
+# the storage directory is mounted over the one tee-supplicant writes to, so
+# every run starts with tokens no one has initialized and leaves its storage
+# outside the machine, and the program runs as root.
 #
 # It fails when the image holds no built machine (building one takes tens of
 # minutes and several GB, and would test something other than the pin), when
-# the guest's status is not 0, and when the console has no summary line of the
-# test program, so a boot that ran nothing is not a pass.
+# the guest's status is not 0, when the console has no summary line of the
+# test program, so a boot that ran nothing is not a pass, and when the storage
+# directory is still empty, because the token then kept its data in the guest.
 #
 # The tests set OPTEE_CHECKOUTS and OPTEE_CACHE to trees of their own.
 set -euo pipefail
@@ -49,21 +51,17 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 share=$work/share
 mkdir -p "$share/tee"
+# The guest's tee-supplicant writes there as the user tee.
+chmod 0777 "$share/tee"
 install -m 0755 "$program" "$share/pkcs11-optee.test"
 cat > "$share/run.sh" <<'GUEST'
 #!/bin/sh
-# Runs in the guest, as root: tee-supplicant again, on the empty storage, then
-# the test program with this script's arguments.
+# Runs in the guest, as root. tee-supplicant opens each file of the secure
+# storage by its path, so the mount needs no restart of it; a second
+# tee-supplicant cannot open the device once the first has run.
 set -eu
 cd /mnt/host
-killall tee-supplicant
-n=0
-while pidof tee-supplicant >/dev/null; do
-  n=$((n + 1))
-  [ "$n" -le 20 ] || { echo "pkcs11-optee: the guest's tee-supplicant does not stop"; exit 1; }
-  sleep 1
-done
-tee-supplicant -d --fs-parent-path /mnt/host/tee
+mount --bind /mnt/host/tee /var/lib/tee
 exec ./pkcs11-optee.test "$@"
 GUEST
 
@@ -85,4 +83,5 @@ if grep -Eq '^[[:space:]]*--- FAIL:|^FAIL$' "$work/log"; then
 fi
 grep -qx 'PASS' "$work/log" || fail "the console has no summary line of the test program"
 grep -Eq '^--- PASS: ' "$work/log" || fail "the test program ran no test"
+[ -n "$(ls -A "$share/tee")" ] || fail "the token wrote nothing to the storage directory"
 echo "pkcs11-optee: the tests passed on OP-TEE $release"
