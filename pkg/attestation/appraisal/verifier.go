@@ -1243,10 +1243,12 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 		if err != nil {
 			return nil, nil, nil, nil, err
 		}
+		// The class stays when the key is refused below: without it the
+		// signed results would have a hardware layer, which a virtual TPM
+		// has none of.
+		result.RootClass = rootClass
 		if req.platformTPM && rootClass == claims.RootVirtual {
 			akKey, akCheck, anchor = nil, virtualAKCheck(), ""
-		} else {
-			result.RootClass = rootClass
 		}
 	}
 	result.Checks = append(result.Checks, akCheck)
