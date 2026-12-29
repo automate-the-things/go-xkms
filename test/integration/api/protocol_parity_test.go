@@ -19,13 +19,14 @@
 package integration
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -36,20 +37,25 @@ import (
 
 // enabledBuildTags returns the matrix tag set: the optional families (frost,
 // fido2) the CLI binary under test was built with.
-func enabledBuildTags() []string {
-	return commands.CompiledTags(subcommandCompiled)
+func enabledBuildTags(t testing.TB) []string {
+	t.Helper()
+	return commands.CompiledTags(func(subcommand string) bool { return subcommandCompiled(t, subcommand) })
 }
 
 // subcommandCompiled reports whether the CLI binary was built with the
 // optional subcommand (frost, fido2): its --help succeeds and does not say
 // "not compiled".
-func subcommandCompiled(subcommand string) bool {
+func subcommandCompiled(t testing.TB, subcommand string) bool {
+	t.Helper()
 	runner := commands.NewTestRunner()
 	if _, err := os.Stat(runner.CLIBinPath); os.IsNotExist(err) {
 		return false
 	}
-	output, err := exec.Command(runner.CLIBinPath, subcommand, "--help").CombinedOutput()
-	return err == nil && !strings.Contains(string(output), "not compiled")
+	stdout, stderr, err := runner.RunCommand(t, subcommand, "--help")
+	if errors.Is(err, context.DeadlineExceeded) {
+		t.Logf("probe of the %s commands: %v", subcommand, err)
+	}
+	return err == nil && !strings.Contains(stdout+stderr, "not compiled")
 }
 
 // TestProtocolParity_Version tests the version command across all protocols
@@ -205,7 +211,7 @@ func TestAllCommandsAllProtocols(t *testing.T) {
 	runner := commands.NewTestRunner()
 	runner.RequireCLI(t)
 
-	enabledTags := enabledBuildTags()
+	enabledTags := enabledBuildTags(t)
 	protocols := commands.CLIProtocols()
 
 	// Create results summary
@@ -299,7 +305,7 @@ func isProtocolAvailable(t *testing.T, runner *commands.TestRunner, protocol com
 		})
 	case commands.ProtocolQUIC:
 		return probeServer(t, "QUIC "+runner.QUICBaseURL, func() error {
-			return checkQUICEndpoint(runner.QUICBaseURL)
+			return checkQUICEndpoint(t, runner.QUICBaseURL)
 		})
 	case commands.ProtocolMCP:
 		return probeServer(t, "MCP "+runner.MCPAddr, func() error {
@@ -346,7 +352,8 @@ func checkHTTPEndpoint(url string) error {
 	return nil
 }
 
-func checkQUICEndpoint(baseURL string) error {
+func checkQUICEndpoint(t testing.TB, baseURL string) error {
+	t.Helper()
 	// QUIC uses HTTP/3 over UDP — standard HTTP/TCP clients can't reach it.
 	// Probe the server via the CLI with a lightweight backends list command that
 	// requires an actual server round-trip.
@@ -361,9 +368,8 @@ func checkQUICEndpoint(baseURL string) error {
 	}
 	host := strings.TrimPrefix(strings.TrimPrefix(baseURL, "https://"), "http://")
 	args := append([]string{"--server", "quic://" + host, "--tls-ca", caFile}, clientCertArgs()...)
-	cmd := exec.Command(binPath, append(args, "backends", "list")...)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return &errs.Wrapped{Msg: "backends list over quic://" + host + ": " + strings.TrimSpace(string(out)), Err: err}
+	if stdout, stderr, err := runner.RunCommand(t, append(args, "backends", "list")...); err != nil {
+		return &errs.Wrapped{Msg: "backends list over quic://" + host + ": " + strings.TrimSpace(stdout+stderr), Err: err}
 	}
 	return nil
 }

@@ -167,6 +167,11 @@ func (tpm *TPM2) GenerateSymmetricKeyIn(attrs *types.KeyAttributes, keys store.K
 	sealAttrs.SealData = types.NewSealData(keyMaterial)
 	defer sealAttrs.SealData.Clear()
 
+	sealAttrs, end, err := tpm.lockForKey(sealAttrs)
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: "tpm2: failed to create symmetric key", Err: err}
+	}
+	defer end()
 	if _, err := tpm.sealKeyInternal(context.Background(), sealAttrs, keys, false); err != nil {
 		return nil, &errs.Wrapped{Msg: "tpm2: failed to create symmetric key", Err: err}
 	}
@@ -601,7 +606,7 @@ func (e *tpm2AESEncrypter) loadKeyMaterial() ([]byte, error) {
 	if keys == nil {
 		keys = e.tpm.backend
 	}
-	keyMaterial, err := e.tpm.unsealKeyInternal(sealAttrs, keys)
+	keyMaterial, err := e.tpm.UnsealKey(sealAttrs, keys)
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "tpm2: failed to unseal key material", Err: err}
 	}

@@ -74,8 +74,10 @@ const (
 	// the disposable tenant tenant-create makes.
 	ReasonRotateAllNeedsTenantPrincipal = "rotates every key of the caller's tenant; the fixture has no principal in a disposable tenant, and the system tenant is shared"
 
-	// fixtureNoHidrawMarker is the pkg/fido2 enumeration error text.
-	fixtureNoHidrawMarker = "failed to read hidraw devices"
+	// fixtureNoHidrawMarker is the pkg/fido2 enumeration error text for a
+	// missing hidraw class directory. It carries the cause, so a directory
+	// that exists but cannot be read (permission denied) fails the cell.
+	fixtureNoHidrawMarker = "failed to read hidraw devices: open /sys/class/hidraw: no such file or directory"
 
 	// ReasonFixtureNoShard names the cluster and rebalance skip on a node
 	// that hosts no Raft shard: the compose fixture runs xkmsd standalone
@@ -1533,6 +1535,24 @@ func CACommands() []CommandDefinition {
 				{Flag: "validity", Value: "365", Description: "Validity period in days"},
 				{Flag: "output", Value: "", Description: "Output file for signed certificate PEM"},
 			},
+		},
+		// Sign CSR with the tls-peer profile: one certificate for both ends of
+		// a TLS connection. The runner seeds the request.
+		{
+			Name:           "ca-sign-csr-tls-peer",
+			Category:       CategoryCA,
+			Command:        []string{"ca", "sign-csr"},
+			Description:    "Sign a Certificate Signing Request with the tls-peer profile",
+			RequiresServer: true,
+			RequiredArgs: []ArgDefinition{
+				{Flag: "csr", Value: MatrixWorkDir + "/" + matrixTLSPeerCSRFile, Description: "Path to CSR PEM file"},
+			},
+			OptionalArgs: []ArgDefinition{
+				{Flag: "profile", Value: "tls-peer", Description: "Certificate profile"},
+				{Flag: "validity", Value: "365", Description: "Validity period in days"},
+				{Flag: "output", Value: "", Description: "Output file for signed certificate PEM"},
+			},
+			VerifyStdout: verifyTLSPeerCertificate,
 		},
 		// Revoke - revoke a certificate
 		{

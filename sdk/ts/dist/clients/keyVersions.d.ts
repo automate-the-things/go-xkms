@@ -1,4 +1,4 @@
-import type { HttpCore } from '../http.js';
+import { type HttpCore } from '../http.js';
 import type { AllKeyVersionsResponse, KeyVersionStateResponse, ListKeyVersionsResponse, RotateScopeKeysResponse } from '../types/keyVersions.js';
 /**
  * Key versions. A version is its own backend key: rotating a key

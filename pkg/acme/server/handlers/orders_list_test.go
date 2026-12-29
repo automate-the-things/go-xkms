@@ -16,6 +16,7 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -23,6 +24,11 @@ import (
 	"testing"
 
 	"github.com/gorilla/mux"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
+	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/storage"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -350,4 +356,235 @@ func TestOrdersListHandler_NoPageParameter(t *testing.T) {
 	// Verify the order URL is in the list
 	require.Len(t, ordersResp.Orders, 1)
 	assert.Equal(t, order.URL, ordersResp.Orders[0])
+}
+
+func TestOrdersListHandler_SuccessfulList_90(t *testing.T) {
+	service, _, cleanup := setupTestService90(t)
+	defer cleanup()
+
+	testKey := generateTestKey(t)
+	account := createTestAccount(t, service, testKey)
+
+	t.Run("List orders for account", func(t *testing.T) {
+		// Create some orders
+		ctx := context.Background()
+		orderDAO, _ := service.storageFactory.OrderDAO(account.ID)
+
+		for i := 1; i <= 3; i++ {
+			order := &entities.ACMEOrder{
+				ID:        uint64(100 + i),
+				AccountID: account.ID,
+				Status:    common.StatusPending,
+				Identifiers: []entities.ACMEIdentifier{
+					{Type: common.AuthzTypeDNS, Value: fmt.Sprintf("test%d.example.com", i)},
+				},
+			}
+			order.URL = fmt.Sprintf("%s/acme/order/%d", service.baseRESTURI, order.ID)
+			_ = orderDAO.Save(ctx, order)
+		}
+
+		url := "https://acme.test.example.com/acme/orders"
+		req := createJWSRequest(t, service, testKey, url, nil, true, account.ID)
+
+		rr := httptest.NewRecorder()
+		service.OrdersListHandler(rr, req)
+
+		assert.Equal(t, http.StatusOK, rr.Code)
+		// Response should contain order URLs
+		assert.Contains(t, rr.Body.String(), "orders")
+	})
+}
+
+func TestOrdersListHandlerNoOrders(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	// Create request for orders list
+	url := "https://acme.test.example.com/acme/account/" + formatAccountID(account.ID) + "/orders"
+	req := createJWSRequest(t, service, key, url, nil, true, account.ID)
+
+	rr := httptest.NewRecorder()
+	service.OrdersListHandler(rr, req)
+
+	// Should return OK with empty orders or appropriate response
+	assert.True(t, rr.Code == http.StatusOK || rr.Code == http.StatusBadRequest)
+}
+
+func TestOrdersListHandler_OrderDAOCreationError90(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	mockFactory := &MockStorageFactoryOrderDAOFailure90{
+		Factory:      service.storageFactory,
+		failOrderDAO: true,
+	}
+	service.storageFactory = mockFactory
+
+	url := fmt.Sprintf("%s/acme/account/%d/orders", service.baseRESTURI, account.ID)
+	req := createJWSRequest(t, service, key, url, nil, true, account.ID)
+	req = mux.SetURLVars(req, map[string]string{})
+
+	resp := httptest.NewRecorder()
+	service.OrdersListHandler(resp, req)
+
+	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
+}
+
+// MockOrderDAOListFailure90 fails on List
+type MockOrderDAOListFailure90 struct {
+	qrdbsdk.GenericDAO[*entities.ACMEOrder]
+	listError error
+}
+
+func (m *MockOrderDAOListFailure90) ForEachPage(ctx context.Context, query qrdbsdk.PageQuery, fn qrdbsdk.PagerFunc[*entities.ACMEOrder]) error {
+	return m.listError
+}
+
+func (m *MockOrderDAOListFailure90) Get(ctx context.Context, id uint64) (*entities.ACMEOrder, error) {
+	return nil, errNotFound
+}
+
+func (m *MockOrderDAOListFailure90) Save(ctx context.Context, order *entities.ACMEOrder) error {
+	return nil
+}
+
+func (m *MockOrderDAOListFailure90) Exists(ctx context.Context, id uint64) (bool, error) {
+	return false, nil
+}
+
+func (m *MockOrderDAOListFailure90) Delete(ctx context.Context, entity *entities.ACMEOrder) error {
+	return nil
+}
+
+// MockStorageFactoryOrderListFailure90 returns mock order DAO
+type MockStorageFactoryOrderListFailure90 struct {
+	storage.Factory
+	listError error
+}
+
+func (m *MockStorageFactoryOrderListFailure90) OrderDAO(accountID uint64) (qrdbsdk.GenericDAO[*entities.ACMEOrder], error) {
+	return &MockOrderDAOListFailure90{listError: m.listError}, nil
+}
+
+func TestOrdersListHandler_ListOrdersError90(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	mockFactory := &MockStorageFactoryOrderListFailure90{
+		Factory:   service.storageFactory,
+		listError: caerrors.StorageFailureError("mock list orders error"),
+	}
+	service.storageFactory = mockFactory
+
+	url := fmt.Sprintf("%s/acme/account/%d/orders", service.baseRESTURI, account.ID)
+	req := createJWSRequest(t, service, key, url, nil, true, account.ID)
+	req = mux.SetURLVars(req, map[string]string{})
+
+	resp := httptest.NewRecorder()
+	service.OrdersListHandler(resp, req)
+
+	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
+}
+
+func TestOrdersListHandler_InvalidPageID90(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	url := fmt.Sprintf("%s/acme/account/%d/orders", service.baseRESTURI, account.ID)
+	req := createJWSRequest(t, service, key, url, nil, true, account.ID)
+	req = mux.SetURLVars(req, map[string]string{"page": "invalid-page"})
+
+	resp := httptest.NewRecorder()
+	service.OrdersListHandler(resp, req)
+
+	assertErrorType(t, resp, common.ErrTypeMalformedError, http.StatusBadRequest)
+}
+
+func TestOrdersListHandler_MethodNotAllowed90(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	url := fmt.Sprintf("%s/acme/account/%d/orders", service.baseRESTURI, account.ID)
+	req := createJWSRequest(t, service, key, url, nil, true, account.ID)
+	req.Method = http.MethodDelete
+	req = mux.SetURLVars(req, map[string]string{})
+
+	resp := httptest.NewRecorder()
+	service.OrdersListHandler(resp, req)
+
+	assertErrorType(t, resp, common.ErrTypeMalformedError, http.StatusBadRequest)
+}
+
+func TestOrdersListHandlerInvalidPage(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	// Request orders list with invalid page parameter
+	url := "https://acme.test.example.com/acme/orders"
+	req := createJWSRequest(t, service, key, url, nil, true, account.ID)
+	req = mux.SetURLVars(req, map[string]string{"page": "not-a-number"})
+
+	rr := httptest.NewRecorder()
+	service.OrdersListHandler(rr, req)
+
+	// Should return bad request due to invalid page
+	assert.Equal(t, http.StatusBadRequest, rr.Code)
+}
+
+func TestOrdersListHandlerSuccess(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	// Create a test order first
+	_ = createTestOrderSimple(t, service, account.ID)
+
+	// Request orders list
+	url := "https://acme.test.example.com/acme/orders"
+	req := createJWSRequest(t, service, key, url, nil, true, account.ID)
+
+	rr := httptest.NewRecorder()
+	service.OrdersListHandler(rr, req)
+
+	assert.Equal(t, http.StatusOK, rr.Code)
+	assert.Contains(t, rr.Header().Get("Content-Type"), "application/json")
+	assert.NotEmpty(t, rr.Header().Get("Replay-Nonce"))
+}
+
+func TestOrdersListHandlerUnsupportedMethod(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	url := "https://acme.test.example.com/acme/orders"
+	req := createJWSRequest(t, service, key, url, nil, true, account.ID)
+	req.Method = http.MethodDelete
+
+	rr := httptest.NewRecorder()
+	service.OrdersListHandler(rr, req)
+
+	// Should return bad request for unsupported method
+	assert.Equal(t, http.StatusBadRequest, rr.Code)
 }
