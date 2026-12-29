@@ -1,0 +1,1 @@
+- **CI: a CLI command that hangs in the integration suite is ended and named (#4022).** Each command the tests under `test/integration/api` start has a deadline of 2 minutes. The error of a command that runs past it names the command, with credential flag values masked, and the limit.
