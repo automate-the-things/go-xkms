@@ -64,9 +64,20 @@ func withTerminalPrompt(t *testing.T, secret string, err error) {
 func resetCmdFlags(t *testing.T, cmd *cobra.Command) {
 	t.Helper()
 	cmd.Flags().VisitAll(func(f *pflag.Flag) {
-		_ = f.Value.Set(f.DefValue)
 		f.Changed = false
+		if isRootFlag(f) {
+			return
+		}
+		_ = f.Value.Set(f.DefValue)
 	})
+}
+
+// isRootFlag reports whether f is one of the root command's persistent flags.
+// cobra adds those to a command's own flag set once the command has run. They
+// write to globalConfig, so a reset must leave their values alone:
+// withGlobalConfig sets and restores them.
+func isRootFlag(f *pflag.Flag) bool {
+	return rootCmd.PersistentFlags().Lookup(f.Name) == f
 }
 
 // errPromptBoom is a reusable failure for prompt error-path tests.
