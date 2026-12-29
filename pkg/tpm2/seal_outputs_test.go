@@ -1,6 +1,7 @@
 package tpm2
 
 import (
+	"log/slog"
 	"sync"
 	"testing"
 
@@ -15,21 +16,31 @@ type sliceSealData struct{ secret []byte }
 func (s sliceSealData) Bytes() []byte { return s.secret }
 func (s sliceSealData) Clear()        {}
 
+// callbackSealData is seal data that reads its secret through a callback.
+// reflect.DeepEqual reports it as different from itself.
+type callbackSealData struct{ read func() []byte }
+
+func (c callbackSealData) Bytes() []byte { return c.read() }
+func (c callbackSealData) Clear()        {}
+
+// sharedSealData lists seal data of each kind of type: one == can compare, one
+// it cannot, and one reflect.DeepEqual cannot compare either.
+func sharedSealData() map[string]types.SealData {
+	return map[string]types.SealData{
+		"comparable":   types.NewSealData([]byte("secret")),
+		"uncomparable": sliceSealData{secret: []byte("secret")},
+		"callback":     callbackSealData{read: func() []byte { return []byte("secret") }},
+	}
+}
+
 // TestCopySealOutputs_SharedAttributesAreNotWritten runs two operations that
 // share one caller's attributes: each copies them, as an operation does before
 // it takes the lock, and hands them back unchanged. Under -race a write of the
 // seal data they already hold is reported.
 func TestCopySealOutputs_SharedAttributesAreNotWritten(t *testing.T) {
-	tests := []struct {
-		name string
-		data types.SealData
-	}{
-		{name: "comparable", data: types.NewSealData([]byte("secret"))},
-		{name: "uncomparable", data: sliceSealData{secret: []byte("secret")}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			shared := &types.KeyAttributes{CN: "shared", SealData: tt.data}
+	for name, data := range sharedSealData() {
+		t.Run(name, func(t *testing.T) {
+			shared := &types.KeyAttributes{CN: "shared", SealData: data}
 			var wg sync.WaitGroup
 			for range 2 {
 				wg.Add(1)
@@ -42,6 +53,47 @@ func TestCopySealOutputs_SharedAttributesAreNotWritten(t *testing.T) {
 			wg.Wait()
 			assert.Equal(t, []byte("secret"), shared.SealData.Bytes())
 		})
+	}
+}
+
+// TestLockForKey_SharedSealDataIsNotWritten runs operations that only use a key
+// at the same time on one caller's attributes. The TPM-backed password makes
+// each operation work on a copy, taken before the lock. Under -race a write of
+// the shared seal data at the end of an operation is reported.
+func TestLockForKey_SharedSealDataIsNotWritten(t *testing.T) {
+	const rounds = 50
+	tpm := &TPM2{}
+	locks := map[string]func(*types.KeyAttributes) (*types.KeyAttributes, func(), error){
+		"lockForKey":  tpm.lockForKey,
+		"lockForAuth": tpm.lockForAuth,
+	}
+	for lockName, lock := range locks {
+		for name, data := range sharedSealData() {
+			t.Run(lockName+"/"+name, func(t *testing.T) {
+				password := NewPlatformPassword(slog.Default(),
+					&freshUnsealTPM{&mockTPMForPassword{unsealData: []byte("platform-secret")}},
+					&types.KeyAttributes{CN: "platform-password", KeyType: types.KeyTypeHMAC},
+					&mockKeyBackendForPassword{})
+				shared := &types.KeyAttributes{CN: "shared", Password: password, SealData: data}
+				var wg sync.WaitGroup
+				for range 2 {
+					wg.Add(1)
+					go func() {
+						defer wg.Done()
+						for range rounds {
+							attrs, end, err := lock(shared)
+							if !assert.NoError(t, err) {
+								return
+							}
+							assert.NotSame(t, shared, attrs)
+							end()
+						}
+					}()
+				}
+				wg.Wait()
+				assert.Equal(t, []byte("secret"), shared.SealData.Bytes())
+			})
+		}
 	}
 }
 
@@ -64,7 +116,7 @@ func TestCopySealOutputs_UncomparableSealData(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			caller := &types.KeyAttributes{SealData: tt.dst}
 			require.NotPanics(t, func() {
-				copySealOutputs(caller, &types.KeyAttributes{SealData: tt.src})
+				handBackSealData(caller, &types.KeyAttributes{SealData: tt.src})
 			})
 			assert.Equal(t, tt.src, caller.SealData)
 		})
