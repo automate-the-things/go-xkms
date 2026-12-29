@@ -1114,6 +1114,32 @@ func TestWaitForCheck_CanceledCallerCheckSucceeds(t *testing.T) {
 	}
 }
 
+// TestDNSSolver_CleanupArgumentsOnAClosedSolver: a closed solver reports an
+// argument that cannot be used before it reports that it is closed.
+func TestDNSSolver_CleanupArgumentsOnAClosedSolver(t *testing.T) {
+	challenge := cleanupTestAuthz().Challenges[0]
+	for _, tc := range []struct {
+		name, domain string
+		challenge    *acme.Challenge
+		want         error
+	}{
+		{"empty domain", "", challenge, ErrEmptyDomain},
+		{"empty domain and nil challenge", "", nil, ErrEmptyDomain},
+		{"nil challenge", "example.com", nil, ErrNilChallenge},
+		{"valid arguments", "example.com", challenge, ErrDNSSolverClosed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			solver := newTestDNSSolver(t, newMockDNSProvider())
+			if err := solver.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := solver.Cleanup(context.Background(), tc.domain, tc.challenge); !errors.Is(err, tc.want) {
+				t.Errorf("err = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
 type retryingSolver struct {
 	*DNSSolver
 	after func() error
