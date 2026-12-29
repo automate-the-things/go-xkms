@@ -265,14 +265,6 @@ Two consequences follow directly from this table:
   and compares the signer's public key with its own first: after a rotation the
   old handle returns an error matching `backend.ErrKeyNotFound`, and the caller
   gets the key again for a handle to the new one (`pkg/opaque/key.go`).
-- **PKCS#11 rotates an AES key without a moment that has no key.** The new key
-  is generated beside the old one under a name of its own, which no operation
-  uses. Destroying the old key makes the rotation final, and the new key then
-  takes its name (`RotateKey` in `pkg/backend/pkcs11/pkcs11.go`). A failure
-  before the destruction keeps the old key in use. After a stop behind it, the
-  next use of the key or the next `RotateKey` gives the new key the name. A key
-  of another size than the caller names, an extractable key and any key on a PIV
-  token are refused; `Capabilities().KeyRotation` is false for a PIV token only.
 - **AWS signers honour per-call hash and padding configuration,** including PKCS#1
   v1.5 (non-OAEP padding), because the calling code may have explicit algorithm
   requirements.

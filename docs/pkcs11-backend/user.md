@@ -113,10 +113,11 @@ pkcs11-tool --module /path/to/vendor.so --login --pin <PIN> --list-objects --typ
   operation resolves the slot by label for exactly this reason — grabbing
   "the first slot" would authenticate your PIN against somebody else's
   token and burn their retry counter.
-- **Key rotation replaces the key in place, and not on a PIV token.** What the
-  old key encrypted no longer decrypts afterwards. An extractable AES key and
-  every key on a PIV token are refused with `backend.ErrOperationNotSupported`;
-  `Capabilities().KeyRotation` is `false` for a PIV token.
+- **Key rotation isn't supported by this backend.**
+  `Capabilities().KeyRotation` is `false`; `RotateKey` returns
+  `backend.ErrOperationNotSupported`. Processes can share a token and PKCS#11
+  has no lock between them, so a rotation in one could destroy the key another
+  has just put into service.
 - **Attestation needs a device attestation key the token may not have.**
   `key attest` (or the SDK's `AttestKey`) works only if the token publishes
   a certificate + signing key under the fixed
