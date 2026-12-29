@@ -75,8 +75,12 @@ type mockCA struct {
 	crlReadErr    error
 	isRevoked     bool
 	isRevokedErr  error
-	identity      string
-	initialized   bool
+	// revokedAt is the revocation time RevokedAt returns, and
+	// revokedAtSerial records the serial it was asked about.
+	revokedAt       time.Time
+	revokedAtSerial *big.Int
+	identity        string
+	initialized     bool
 }
 
 func (m *mockCA) CABundle() ([]byte, error)                 { return m.bundlePEM, m.bundleErr }
@@ -102,8 +106,12 @@ func (m *mockCA) CertificateTenant(_ context.Context, serial *big.Int) (string, 
 func (m *mockCA) GenerateCRL(_ context.Context) ([]byte, error) { return m.crlDER, m.crlErr }
 func (m *mockCA) CRL(_ context.Context) ([]byte, error)         { return m.crlReadDER, m.crlReadErr }
 func (m *mockCA) IsRevoked(serial *big.Int) (bool, error)       { return m.isRevoked, m.isRevokedErr }
-func (m *mockCA) Identity() string                              { return m.identity }
-func (m *mockCA) IsInitialized() bool                           { return m.initialized }
+func (m *mockCA) RevokedAt(_ context.Context, cert *x509.Certificate) (time.Time, bool, error) {
+	m.revokedAtSerial = cert.SerialNumber
+	return m.revokedAt, m.isRevoked, m.isRevokedErr
+}
+func (m *mockCA) Identity() string    { return m.identity }
+func (m *mockCA) IsInitialized() bool { return m.initialized }
 
 // createSelfSignedCert generates a self-signed CA certificate for testing.
 func createSelfSignedCert(t *testing.T) *x509.Certificate {
@@ -771,7 +779,8 @@ func TestGenerateCRL_CAError(t *testing.T) {
 // ========================================================================
 
 func TestIsRevoked_Revoked(t *testing.T) {
-	ca := &mockCA{isRevoked: true}
+	revokedAt := time.Date(2026, time.December, 1, 10, 30, 0, 123456789, time.UTC)
+	ca := &mockCA{isRevoked: true, revokedAt: revokedAt}
 	svc := setupServiceWithCA(t, ca)
 	ctx := context.Background()
 
@@ -783,6 +792,9 @@ func TestIsRevoked_Revoked(t *testing.T) {
 
 	assert.True(t, resp.Revoked)
 	assert.Equal(t, "certificate is revoked", resp.Message)
+	require.NotNil(t, resp.RevokedAt)
+	assert.True(t, revokedAt.Equal(*resp.RevokedAt), "got %s", resp.RevokedAt)
+	assert.Equal(t, big.NewInt(0xabcdef01), ca.revokedAtSerial)
 }
 
 func TestIsRevoked_NotRevoked(t *testing.T) {
@@ -797,6 +809,7 @@ func TestIsRevoked_NotRevoked(t *testing.T) {
 	require.NotNil(t, resp)
 
 	assert.False(t, resp.Revoked)
+	assert.Nil(t, resp.RevokedAt)
 	assert.Equal(t, "certificate is not revoked", resp.Message)
 }
 

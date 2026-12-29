@@ -1575,6 +1575,9 @@ type IsRevokedResponse struct {
 	Revoked bool   `json:"revoked"`
 	Reason  int    `json:"reason,omitempty"`
 	Message string `json:"message,omitempty"`
+	// RevokedAt is the time the CA recorded for the revocation, nil while the
+	// certificate is not revoked.
+	RevokedAt *time.Time `json:"revoked_at,omitempty"`
 }
 
 // TCG CA Operations
