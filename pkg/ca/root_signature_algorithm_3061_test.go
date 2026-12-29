@@ -30,10 +30,7 @@ import (
 // constructor, with key as the configuration of its root key.
 func newKeyedRootCA(t *testing.T, s *pinnedRootStores, key types.KeyConfig) *CA {
 	t.Helper()
-	swBackend, err := software.NewBackend(&software.Config{KeyStorage: s.keys})
-	require.NoError(t, err)
-	backend, err := xkms.New(&xkms.BackendConfig{Backend: swBackend, CertStorage: storage.NewMemory()})
-	require.NoError(t, err)
+	backend := newSoftwareBackend3061(t, s)
 
 	key.StoreType = types.StoreSoftware
 	config := &MultiIdentityCAConfig{
@@ -198,10 +195,7 @@ func TestInit_UnusableRootSignatureAlgorithmMakesNothing(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			stores := newPinnedRootStores(t)
-			swBackend, err := software.NewBackend(&software.Config{KeyStorage: stores.keys})
-			require.NoError(t, err)
-			backend, err := xkms.New(&xkms.BackendConfig{Backend: swBackend, CertStorage: storage.NewMemory()})
-			require.NoError(t, err)
+			backend := newSoftwareBackend3061(t, stores)
 
 			attrs := tc.attrs
 			attrs.CN = "Keyed Root CA"
@@ -230,4 +224,89 @@ func TestInit_UnusableRootSignatureAlgorithmMakesNothing(t *testing.T) {
 			}))
 		})
 	}
+}
+
+// A signature algorithm name nobody knows is an error in every constructor and
+// at every key, never a key without a named algorithm.
+func TestNew_MisspelledSignatureAlgorithmIsRefused(t *testing.T) {
+	identity := func(cn string, isRoot bool, names ...types.SignatureAlgorithmName) Identity {
+		id := Identity{
+			Subject: Subject{CommonName: cn, Organization: "Organization", Country: "US"},
+			Valid:   DefaultRootValidityYears,
+			IsRoot:  isRoot,
+		}
+		for _, name := range names {
+			key := eccRootKey(types.CurveP384)
+			key.StoreType = types.StoreSoftware
+			key.KeyType = types.KeyTypeStringCA
+			key.SignatureAlgorithm = name
+			id.Keys = append(id.Keys, &key)
+		}
+		return id
+	}
+	const misspelled = types.SignatureAlgorithmName("ECDSA-SHA348")
+	good := types.SigECDSAWithSHA384
+
+	configured := func(build func(*MultiIdentityParams) (TrustedCA, error)) func(*testing.T, []Identity) error {
+		return func(t *testing.T, ids []Identity) error {
+			stores := newPinnedRootStores(t)
+			backend := newSoftwareBackend3061(t, stores)
+			_, err := build(&MultiIdentityParams{
+				Config:           &MultiIdentityCAConfig{Identity: ids, SelectedCA: len(ids) - 1, DefaultValidityDays: DefaultCertValidityDays},
+				KeyStore:         backend,
+				BackendForStore:  singleBackendFactory(backend),
+				RevocationStore:  storage.NewMemory(),
+				UnloggedIssuance: true,
+				CertStore:        stores.certs,
+			})
+			return err
+		}
+	}
+	parent := func(t *testing.T, ids []Identity) error {
+		stores := newPinnedRootStores(t)
+		backend := newSoftwareBackend3061(t, stores)
+		_, err := NewParentCA(&Params{
+			Identity:         ids,
+			KeyStore:         backend,
+			CertStore:        stores.certs,
+			BackendForStore:  singleBackendFactory(backend),
+			RevocationStore:  storage.NewMemory(),
+			UnloggedIssuance: true,
+		})
+		return err
+	}
+
+	for name, tc := range map[string]struct {
+		build func(*testing.T, []Identity) error
+		ids   []Identity
+	}{
+		"root":                        {configured(NewFromMultiIdentityConfig), []Identity{identity("Root", true, misspelled)}},
+		"second key of the root":      {configured(NewFromMultiIdentityConfig), []Identity{identity("Root", true, good, misspelled)}},
+		"root above the issuing CA":   {configured(NewFromMultiIdentityConfig), []Identity{identity("Root", true, misspelled), identity("Issuing", false, good)}},
+		"intermediate of a hierarchy": {configured(NewHierarchicalCA), []Identity{identity("Root", true, good), identity("Issuing", false, misspelled)}},
+		"root of the parent CA":       {parent, []Identity{identity("Root", true, misspelled)}},
+		"second key of the parent CA": {parent, []Identity{identity("Root", true, good, misspelled)}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := tc.build(t, tc.ids)
+			require.ErrorIs(t, err, types.ErrUnknownSignatureAlgorithm)
+			assert.ErrorContains(t, err, string(misspelled))
+			for i := range tc.ids {
+				for _, key := range tc.ids[i].Keys {
+					key.SignatureAlgorithm = good
+				}
+			}
+			require.NoError(t, tc.build(t, tc.ids), "the same configuration spelled right is accepted")
+		})
+	}
+}
+
+// newSoftwareBackend3061 is a software keystore over the key storage of s.
+func newSoftwareBackend3061(t *testing.T, s *pinnedRootStores) xkms.Backend {
+	t.Helper()
+	swBackend, err := software.NewBackend(&software.Config{KeyStorage: s.keys})
+	require.NoError(t, err)
+	backend, err := xkms.New(&xkms.BackendConfig{Backend: swBackend, CertStorage: storage.NewMemory()})
+	require.NoError(t, err)
+	return backend
 }

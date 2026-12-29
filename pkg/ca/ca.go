@@ -520,6 +520,25 @@ func signatureAlgorithmToName(algo x509.SignatureAlgorithm) types.SignatureAlgor
 	}
 }
 
+// checkSignatureAlgorithmNames refuses a configured signature algorithm that no
+// parser knows, at any key of the identities. Key attributes cannot carry the
+// name: a misspelled one would become an unset algorithm there, and the CA
+// would sign with the one that fits the key.
+func checkSignatureAlgorithmNames(identities []Identity) error {
+	for i := range identities {
+		for _, key := range identities[i].Keys {
+			if key == nil || key.SignatureAlgorithm == "" {
+				continue
+			}
+			if _, err := types.ParseSignatureAlgorithm(string(key.SignatureAlgorithm)); err != nil {
+				return &errs.Wrapped{Msg: fmt.Sprintf(
+					"signature algorithm %q of CA identity %q", key.SignatureAlgorithm, identities[i].Subject.CommonName), Err: err}
+			}
+		}
+	}
+	return nil
+}
+
 // caConfigToMultiIdentity converts a flat CAConfig to a MultiIdentityCAConfig
 // with a single identity. This allows callers using the flat CAConfig (e.g.,
 // go-qrdb) to work with the internal multi-identity CA implementation.
@@ -665,6 +684,9 @@ func New(params *Params) (TrustedCA, error) {
 	}
 
 	if err := params.Validate(); err != nil {
+		return nil, err
+	}
+	if err := checkSignatureAlgorithmNames(params.Identity); err != nil {
 		return nil, err
 	}
 
@@ -829,6 +851,10 @@ func NewFromMultiIdentityConfig(mp *MultiIdentityParams) (TrustedCA, error) {
 	if err := mp.Config.Validate(); err != nil {
 		return nil, err
 	}
+	// Before flattening too, which drops every key but the issuing one.
+	if err := checkSignatureAlgorithmNames(mp.Config.Identity); err != nil {
+		return nil, err
+	}
 	// Before flattening: a second root selected as the issuer would be
 	// served in place of the configured offline root.
 	if err := checkSingleOfflineRoot(mp.Config); err != nil {
@@ -924,6 +950,9 @@ func NewHierarchicalCA(mp *MultiIdentityParams) (TrustedCA, error) {
 		return nil, ErrInvalidConfig
 	}
 	if err := mp.Config.Validate(); err != nil {
+		return nil, err
+	}
+	if err := checkSignatureAlgorithmNames(mp.Config.Identity); err != nil {
 		return nil, err
 	}
 	if err := checkSingleOfflineRoot(mp.Config); err != nil {
