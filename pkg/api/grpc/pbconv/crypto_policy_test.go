@@ -28,7 +28,7 @@ import (
 // survive the trip to protobuf and back, every field of a use included.
 func TestCryptoPolicy_RoundTripsThroughProto(t *testing.T) {
 	doc := &transport.CryptoPolicyDocument{Uses: []transport.CryptoPolicyUse{{
-		Use:           "signed-document",
+		Use:           "key-service-signature",
 		Allowed:       []string{"ECDSA-SHA384", "ECDSA-SHA256"},
 		MinStrength:   128,
 		MinRSAModulus: 3072,
@@ -64,10 +64,10 @@ func TestCryptoPolicy_RoundTripsThroughProto(t *testing.T) {
 // narrowed to a value the caller did not ask for.
 func TestCryptoPolicy_MinimumOutOfRangeRefused(t *testing.T) {
 	for name, use := range map[string]transport.CryptoPolicyUse{
-		"strength above MaxInt32":     {Use: "signed-document", MinStrength: math.MaxInt32 + 1},
-		"strength above the range":    {Use: "signed-document", MinStrength: cryptoagility.MaxPolicyBits + 1},
-		"negative RSA modulus":        {Use: "signed-document", MinRSAModulus: -1},
-		"hash output above the range": {Use: "signed-document", MinHashOutput: cryptoagility.MaxPolicyBits + 1},
+		"strength above MaxInt32":     {Use: "key-service-signature", MinStrength: math.MaxInt32 + 1},
+		"strength above the range":    {Use: "key-service-signature", MinStrength: cryptoagility.MaxPolicyBits + 1},
+		"negative RSA modulus":        {Use: "key-service-signature", MinRSAModulus: -1},
+		"hash output above the range": {Use: "key-service-signature", MinHashOutput: cryptoagility.MaxPolicyBits + 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			doc := &transport.CryptoPolicyDocument{Uses: []transport.CryptoPolicyUse{use}}
@@ -79,7 +79,7 @@ func TestCryptoPolicy_MinimumOutOfRangeRefused(t *testing.T) {
 	}
 
 	// The top of the range is carried unchanged.
-	doc := &transport.CryptoPolicyDocument{Uses: []transport.CryptoPolicyUse{{Use: "signed-document", MinStrength: cryptoagility.MaxPolicyBits}}}
+	doc := &transport.CryptoPolicyDocument{Uses: []transport.CryptoPolicyUse{{Use: "key-service-signature", MinStrength: cryptoagility.MaxPolicyBits}}}
 	out, err := CryptoPolicySetRequestToProto(&transport.CryptoPolicySetRequest{Scope: "operator", Policy: doc})
 	require.NoError(t, err)
 	assert.Equal(t, cryptoagility.MaxPolicyBits, CryptoPolicySetRequestFromProto(out).Policy.Uses[0].MinStrength)

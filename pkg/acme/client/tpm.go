@@ -137,7 +137,7 @@ type TPMModule interface {
 	// TPMDescription returns the TPM's model, firmware version and the TPM
 	// specification it implements, as TPM2_GetCapability reports them.
 	// endorse-01 asks the CA to record all of them in the EK certificate:
-	// TCG EK Credential Profile v2.6 §3.2.9 makes the model and firmware
+	// TCG EK Credential Profile v2.7 §3.2.9 makes the model and firmware
 	// version mandatory in its subjectAltName, and the CA never defaults the
 	// TPM specification attribute.
 	//

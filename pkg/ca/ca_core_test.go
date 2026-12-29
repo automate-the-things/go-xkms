@@ -375,9 +375,9 @@ func TestSignatureAlgorithmToName(t *testing.T) {
 	got = signatureAlgorithmToName(x509.PureEd25519)
 	assert.Equal(t, types.SigEd25519, got)
 
-	// Default case returns ECDSA-SHA256
+	// An unset algorithm stays unset, so that it is derived from the key.
 	got = signatureAlgorithmToName(x509.UnknownSignatureAlgorithm)
-	assert.Equal(t, types.SigECDSAWithSHA256, got)
+	assert.Empty(t, got)
 }
 
 // =============================================================================

@@ -15,7 +15,13 @@
 
 package xkms
 
-import "github.com/jeremyhahn/go-xkms/pkg/cloudidentity"
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/pkg/cloudidentity"
+)
 
 func init() {
 	credentialSourceCases = append(credentialSourceCases, credentialSourceCase{
@@ -29,4 +35,22 @@ func init() {
 			return cfg.Credentials, nil
 		},
 	})
+}
+
+// TestAzureKVFactoryConfig_SourceSealsNoClientSecret proves the factory makes a
+// secret value of "client_secret" only when no source replaces it.
+func TestAzureKVFactoryConfig_SourceSealsNoClientSecret(t *testing.T) {
+	settings := map[string]interface{}{
+		"vault_url":     "https://myvault.vault.azure.net/",
+		"client_secret": "static-secret",
+	}
+	cfg, err := azureKVFactoryConfig(settings)
+	require.NoError(t, err)
+	require.NotNil(t, cfg.ClientSecret)
+
+	settings["credential_source"] = &noSource{name: "azure"}
+	cfg, err = azureKVFactoryConfig(settings)
+	require.NoError(t, err)
+	require.Nil(t, cfg.ClientSecret)
+	require.NoError(t, cfg.Validate())
 }

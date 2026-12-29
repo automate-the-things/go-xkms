@@ -117,6 +117,8 @@ boot (raft build, cluster.enabled=true):
   → qrdbnode.NewClusteredNode(..., WithClusterCAKeyProvider(TrustedCA)
     unless operator PEM files are configured; bound in initializeCA)
   → waitForClusterLeader (30s, 250ms poll) before the server reports ready
+  → each feature's named database: opened, or created on raft; one recorded
+    on a local backend stops the start (../datastore/architecture.md)
 
 joiner enrolls over ACME enroll-01 (raft_enrollment.acme.enabled):
   joiner fetches the anchor (raft_enrollment.bootstrap)
