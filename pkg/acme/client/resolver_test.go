@@ -902,22 +902,31 @@ type valueSolver struct {
 }
 
 // TestResolverCleanup_SolvedAgainBySameSolver: a solver that solved a
-// challenge twice is asked to clean it up once. One that cannot be compared
-// is asked for each setup.
+// challenge twice is asked to clean up each setup, so that both resources are
+// released, also when the first attempt failed.
 func TestResolverCleanup_SolvedAgainBySameSolver(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		wrap func(*mockSolver) ChallengeSolver
-		want int
 	}{
-		{"comparable", func(s *mockSolver) ChallengeSolver { return s }, 1},
-		{"not comparable", func(s *mockSolver) ChallengeSolver { return valueSolver{mockSolver: s} }, 2},
+		{"comparable", func(s *mockSolver) ChallengeSolver { return s }},
+		{"not comparable", func(s *mockSolver) ChallengeSolver { return valueSolver{mockSolver: s} }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
 			solver := newMockSolver("dns-01")
-			cleanups := 0
-			solver.cleanupFunc = func(context.Context, string, *acme.Challenge) error { cleanups++; return nil }
+			// Each Solve creates one resource, and each Cleanup releases one.
+			resources, cleanups := 0, 0
+			failing := true
+			solver.solveFunc = func(context.Context, string, *acme.Challenge, string) error { resources++; return nil }
+			solver.cleanupFunc = func(context.Context, string, *acme.Challenge) error {
+				cleanups++
+				if failing {
+					return errors.New("provider unavailable")
+				}
+				resources--
+				return nil
+			}
 			resolver := NewChallengeResolver()
 			if err := resolver.RegisterSolver(tc.wrap(solver)); err != nil {
 				t.Fatal(err)
@@ -928,11 +937,18 @@ func TestResolverCleanup_SolvedAgainBySameSolver(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			if err := resolver.Cleanup(ctx, "example.com", authz.Challenges[0]); err == nil {
+				t.Error("the failed cleanups were not reported")
+			}
+			failing = false
 			if err := resolver.Cleanup(ctx, "example.com", authz.Challenges[0]); err != nil {
 				t.Fatal(err)
 			}
-			if cleanups != tc.want {
-				t.Errorf("the solver was asked %d times, want %d", cleanups, tc.want)
+			if resources != 0 {
+				t.Errorf("%d resources left, want 0", resources)
+			}
+			if cleanups != 4 {
+				t.Errorf("the solver was asked %d times, want twice for each setup", cleanups)
 			}
 			if n := len(resolver.outstanding); n != 0 {
 				t.Errorf("%d challenges outstanding, want 0", n)
