@@ -2655,6 +2655,40 @@ func (s *pkcs11MLDSASigner) Sign(_ io.Reader, digest []byte, _ crypto.SignerOpts
 	return signature, nil
 }
 
+// onlyKeyObject finds in session the key object of class whose CKA_ID is id.
+// None is backend.ErrKeyNotFound and more than one is errSeveralObjects: a
+// token may hold two pairs with one CKA_ID, and a private key found there need
+// not belong to the public key found beside it.
+func onlyKeyObject(pool *SessionPool, session pkcs11.SessionHandle, class uint, id string) (pkcs11.ObjectHandle, error) {
+	var held []pkcs11.ObjectHandle
+	err := pool.WithSearch(session, []*pkcs11.Attribute{
+		pkcs11.NewAttribute(pkcs11.CKA_CLASS, class),
+		pkcs11.NewAttribute(pkcs11.CKA_ID, []byte(id)),
+	}, func() error {
+		// A token may give fewer objects than it is asked for while it has
+		// more, so only an empty answer ends the search.
+		for len(held) < 2 {
+			batch, _, err := pool.Ctx().FindObjects(session, 2)
+			if err != nil || len(batch) == 0 {
+				return err
+			}
+			held = append(held, batch...)
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, &errs.Wrapped{Msg: "pkcs11: find post-quantum key", Err: err}
+	}
+	switch len(held) {
+	case 0:
+		return 0, &errs.Detail{Err: backend.ErrKeyNotFound, Detail: id}
+	case 1:
+		return held[0], nil
+	default:
+		return 0, &errs.Detail{Err: errSeveralObjects, Detail: id}
+	}
+}
+
 // privateKeyIn finds the private key by its CKA_ID in the session that is to
 // sign with it: the handle of another session may be invalid here, or name an
 // object that took its place. The public key with the same ID must still have
@@ -2662,24 +2696,11 @@ func (s *pkcs11MLDSASigner) Sign(_ io.Reader, digest []byte, _ crypto.SignerOpts
 // pair replaced before or between the two searches is refused. So is a key
 // whose public value the token does not give: nothing tells it from another.
 func (s *pkcs11MLDSASigner) privateKeyIn(session pkcs11.SessionHandle) (pkcs11.ObjectHandle, error) {
-	find := func(class uint) (pkcs11.ObjectHandle, error) {
-		handle, err := s.pool.FindObjectHandle(session, []*pkcs11.Attribute{
-			pkcs11.NewAttribute(pkcs11.CKA_CLASS, class),
-			pkcs11.NewAttribute(pkcs11.CKA_ID, []byte(s.label)),
-		})
-		if err != nil {
-			return 0, &errs.Wrapped{Msg: fmt.Sprintf("pkcs11: find %s key to sign with", s.algorithm), Err: err}
-		}
-		return handle, nil
-	}
-	private, err := find(pkcs11.CKO_PRIVATE_KEY)
+	private, err := onlyKeyObject(s.pool, session, pkcs11.CKO_PRIVATE_KEY, s.label)
 	if err != nil {
 		return 0, err
 	}
-	if private == 0 {
-		return 0, &errs.Detail{Err: backend.ErrKeyNotFound, Detail: s.label}
-	}
-	public, err := find(pkcs11.CKO_PUBLIC_KEY)
+	public, err := onlyKeyObject(s.pool, session, pkcs11.CKO_PUBLIC_KEY, s.label)
 	if err != nil {
 		return 0, err
 	}
