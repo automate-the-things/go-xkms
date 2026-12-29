@@ -197,7 +197,12 @@ EK certificate decides which of two kinds of AK certificate this is:
 - **One name, one tenant.** Certificates are stored under their common name,
   which does not name the tenant. An AK certificate of either kind does not
   replace the stored certificate of another tenant
-  (`ErrCertificateAlreadyExists`); it does replace one of its own tenant.
+  (`ErrCertificateAlreadyExists`); it does replace one of its own tenant. The
+  tenant claims the name first, with a conditional write in the revocation
+  store (`ak-name/<digest of the name>.json`), so the rule holds between CA
+  processes that share the stores. The claim ends when the certificate is
+  revoked with its key deleted. A revocation store without a conditional write
+  refuses to replace a certificate.
 - **The virtual TPM policy is reserved.** Only `VTPMEKIssuer` and the AK
   activation of a virtual TPM's EK write it. `Issuer.Template` refuses it from
   any other request, extension or profile, and `Issuer.Sign` from any template
