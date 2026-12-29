@@ -284,7 +284,7 @@ func TestResolveCloudNodeSeal_NotCompiledInFailsClosed(t *testing.T) {
 		}
 	})
 
-	_, err := resolveCloudNodeSeal(context.Background(), cloudNodeSealConfig(t, seal.StrategyAWSKMS), "awskms", testLogger())
+	_, err := resolveCloudNodeSeal(context.Background(), cloudNodeSealConfig(t, seal.StrategyAWSKMS), "awskms", testLogger(), nil)
 	var nodeErr *NodeSealError
 	require.ErrorAs(t, err, &nodeErr)
 	require.Contains(t, nodeErr.Reason, "build tag awskms")
@@ -293,14 +293,14 @@ func TestResolveCloudNodeSeal_NotCompiledInFailsClosed(t *testing.T) {
 // TestResolveCloudNodeSeal_RequiresDatastorePath proves the seal key
 // metadata is never written relative to the working directory.
 func TestResolveCloudNodeSeal_RequiresDatastorePath(t *testing.T) {
-	withCloudNodeSeal(t, seal.StrategyAWSKMS, func(context.Context, *config.Config, storage.Backend, *slog.Logger) (types.KeyProvider, error) {
+	withCloudNodeSeal(t, seal.StrategyAWSKMS, func(context.Context, *config.Config, storage.Backend, *slog.Logger, presealRead) (types.KeyProvider, error) {
 		t.Fatal("the backend must not be built without a datastore path")
 		return nil, nil
 	})
 	cfg := cloudNodeSealConfig(t, seal.StrategyAWSKMS)
 	cfg.Datastore.Path = ""
 
-	_, err := resolveCloudNodeSeal(context.Background(), cfg, "awskms", testLogger())
+	_, err := resolveCloudNodeSeal(context.Background(), cfg, "awskms", testLogger(), nil)
 	var pathErr *ErrDatastorePathRequired
 	require.ErrorAs(t, err, &pathErr)
 }
@@ -308,7 +308,7 @@ func TestResolveCloudNodeSeal_RequiresDatastorePath(t *testing.T) {
 // TestResolveCloudNodeSeal_UnusableMetadataDirFailsClosed proves seal key
 // metadata that cannot be stored refuses the seal before any backend is built.
 func TestResolveCloudNodeSeal_UnusableMetadataDirFailsClosed(t *testing.T) {
-	withCloudNodeSeal(t, seal.StrategyAWSKMS, func(context.Context, *config.Config, storage.Backend, *slog.Logger) (types.KeyProvider, error) {
+	withCloudNodeSeal(t, seal.StrategyAWSKMS, func(context.Context, *config.Config, storage.Backend, *slog.Logger, presealRead) (types.KeyProvider, error) {
 		t.Fatal("the backend must not be built without its metadata store")
 		return nil, nil
 	})
@@ -316,7 +316,7 @@ func TestResolveCloudNodeSeal_UnusableMetadataDirFailsClosed(t *testing.T) {
 	cfg.Datastore.Path = filepath.Join(cfg.Datastore.Path, "file")
 	require.NoError(t, os.WriteFile(cfg.Datastore.Path, nil, 0o600))
 
-	res, err := resolveCloudNodeSeal(context.Background(), cfg, "awskms", testLogger())
+	res, err := resolveCloudNodeSeal(context.Background(), cfg, "awskms", testLogger(), nil)
 	var nodeErr *NodeSealError
 	require.ErrorAs(t, err, &nodeErr)
 	require.Contains(t, nodeErr.Reason, "seal key metadata")
@@ -327,11 +327,11 @@ func TestResolveCloudNodeSeal_UnusableMetadataDirFailsClosed(t *testing.T) {
 // cannot be built is a NodeSealError carrying the cause.
 func TestResolveCloudNodeSeal_BackendErrorFailsClosed(t *testing.T) {
 	cause := errors.New("no ambient credentials")
-	withCloudNodeSeal(t, seal.StrategyAWSKMS, func(context.Context, *config.Config, storage.Backend, *slog.Logger) (types.KeyProvider, error) {
+	withCloudNodeSeal(t, seal.StrategyAWSKMS, func(context.Context, *config.Config, storage.Backend, *slog.Logger, presealRead) (types.KeyProvider, error) {
 		return nil, cause
 	})
 
-	res, err := resolveCloudNodeSeal(context.Background(), cloudNodeSealConfig(t, seal.StrategyAWSKMS), "awskms", testLogger())
+	res, err := resolveCloudNodeSeal(context.Background(), cloudNodeSealConfig(t, seal.StrategyAWSKMS), "awskms", testLogger(), nil)
 	var nodeErr *NodeSealError
 	require.ErrorAs(t, err, &nodeErr)
 	require.ErrorIs(t, err, cause)
@@ -397,7 +397,7 @@ func (c *closeRecorder) Close() error {
 // resolved seal's Close releases the provider.
 func TestResolveNodeSeal_CloudProvisionsTheSealKeyOnce(t *testing.T) {
 	provider := &kmsProvider{kmsSealer: newKMSSealer(t)}
-	withCloudNodeSeal(t, seal.StrategyAWSKMS, func(context.Context, *config.Config, storage.Backend, *slog.Logger) (types.KeyProvider, error) {
+	withCloudNodeSeal(t, seal.StrategyAWSKMS, func(context.Context, *config.Config, storage.Backend, *slog.Logger, presealRead) (types.KeyProvider, error) {
 		return provider, nil
 	})
 	cfg := cloudNodeSealConfig(t, seal.StrategyAWSKMS)

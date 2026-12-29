@@ -67,7 +67,7 @@ func TestBuildVaultNodeSealBackend_RefusesAnInvalidBackendsVault(t *testing.T) {
 	require.NoError(t, closeStore())
 	cfg.Backends.Vault.Address = ""
 
-	provider, err := buildVaultNodeSealBackend(context.Background(), cfg, storage.NewMemory(), testLogger())
+	provider, err := buildVaultNodeSealBackend(context.Background(), cfg, storage.NewMemory(), testLogger(), nil)
 	var msgErr *errs.Message
 	require.ErrorAs(t, err, &msgErr)
 	require.Equal(t, "vault address is required", msgErr.Msg)

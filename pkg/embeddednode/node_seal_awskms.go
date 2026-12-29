@@ -33,8 +33,8 @@ func init() {
 
 // buildAWSKMSNodeSealBackend builds the AWS KMS backend the awskms node seal
 // seals through.
-func buildAWSKMSNodeSealBackend(_ context.Context, cfg *config.Config, metadata storage.Backend, logger *slog.Logger) (types.KeyProvider, error) {
-	backendCfg, err := awsKMSNodeSealConfig(cfg, metadata, logger)
+func buildAWSKMSNodeSealBackend(_ context.Context, cfg *config.Config, metadata storage.Backend, _ *slog.Logger, read presealRead) (types.KeyProvider, error) {
+	backendCfg, err := awsKMSNodeSealConfig(cfg, metadata, read)
 	if err != nil {
 		return nil, err
 	}
@@ -45,14 +45,14 @@ func buildAWSKMSNodeSealBackend(_ context.Context, cfg *config.Config, metadata 
 // configuration. The node seal authenticates with the credential of the source
 // backends.awskms.credential_source names and with no other: the section's
 // static keys are the ordinary backend's.
-func awsKMSNodeSealConfig(cfg *config.Config, metadata storage.Backend, logger *slog.Logger) (*awskms.Config, error) {
+func awsKMSNodeSealConfig(cfg *config.Config, metadata storage.Backend, read presealRead) (*awskms.Config, error) {
 	awsCfg := cfg.Backends.AWSKMS
 	if awsCfg == nil {
 		return nil, &NodeSealError{
 			Reason: "strategy awskms configured for the node seal but backends.awskms is not set",
 		}
 	}
-	source, err := cloudNodeSealSource(cfg, seal.StrategyAWSKMS, cloudidentity.ProviderAWS, awsCfg.CredentialSource, logger)
+	source, err := cloudNodeSealSource(seal.StrategyAWSKMS, cloudidentity.ProviderAWS, awsCfg.CredentialSource, read)
 	if err != nil {
 		return nil, err
 	}

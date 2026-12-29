@@ -34,7 +34,7 @@ func TestCloudNodeSealSource_ReadsTheTPMSealedCredential(t *testing.T) {
 	ctx := context.Background()
 	cfg := cloudNodeSealConfig(t, seal.StrategyAWSKMS)
 	cfg.Backends.TPM2 = &config.TPM2Config{UseSimulator: true}
-	source, err := cloudNodeSealSource(cfg, seal.StrategyAWSKMS, cloudidentity.ProviderAWS, "preseal", testLogger())
+	source, err := cloudNodeSealSource(seal.StrategyAWSKMS, cloudidentity.ProviderAWS, "preseal", ownPresealRead(cfg, testLogger()))
 	require.NoError(t, err)
 
 	_, err = source.Credential(ctx, "")

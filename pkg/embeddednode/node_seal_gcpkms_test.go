@@ -42,7 +42,7 @@ func init() {
 			}
 		},
 		source: func(t *testing.T, cfg *config.Config) (cloudidentity.Source, error) {
-			got, err := gcpKMSNodeSealConfig(cfg, storage.NewMemory(), testLogger())
+			got, err := gcpKMSNodeSealConfig(cfg, storage.NewMemory(), ownPresealRead(cfg, testLogger()))
 			if err != nil {
 				return nil, err
 			}
@@ -64,7 +64,7 @@ func TestGCPKMSNodeSealConfig_MapsBackendsGCPKMS(t *testing.T) {
 		CredentialSource: "instance",
 	}}}
 
-	got, err := gcpKMSNodeSealConfig(cfg, metadata, testLogger())
+	got, err := gcpKMSNodeSealConfig(cfg, metadata, ownPresealRead(cfg, testLogger()))
 	require.NoError(t, err)
 	require.NotNil(t, got.Credentials)
 	require.Equal(t, &gcpkms.Config{
@@ -78,7 +78,7 @@ func TestGCPKMSNodeSealConfig_MapsBackendsGCPKMS(t *testing.T) {
 }
 
 func TestBuildGCPKMSNodeSealBackend_RequiresBackendsGCPKMS(t *testing.T) {
-	provider, err := buildGCPKMSNodeSealBackend(context.Background(), &config.Config{}, storage.NewMemory(), testLogger())
+	provider, err := buildGCPKMSNodeSealBackend(context.Background(), &config.Config{}, storage.NewMemory(), testLogger(), nil)
 	var nodeErr *NodeSealError
 	require.ErrorAs(t, err, &nodeErr)
 	require.Nil(t, provider)
@@ -101,7 +101,7 @@ func TestBuildGCPKMSNodeSealBackend_RefusesAnInvalidBackendsGCPKMS(t *testing.T)
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := &config.Config{Backends: config.BackendsConfig{GCPKMS: tt.gcpCfg}}
 
-			provider, err := buildGCPKMSNodeSealBackend(context.Background(), cfg, storage.NewMemory(), testLogger())
+			provider, err := buildGCPKMSNodeSealBackend(context.Background(), cfg, storage.NewMemory(), testLogger(), ownPresealRead(cfg, testLogger()))
 			require.ErrorIs(t, err, tt.want)
 			require.Nil(t, provider)
 		})

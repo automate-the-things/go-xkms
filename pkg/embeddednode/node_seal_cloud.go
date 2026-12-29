@@ -39,8 +39,13 @@ const CloudNodeSealSubdir = "node-seal"
 // through, keeping the backend's key metadata in metadata. It runs before
 // the node, and so before the credential service, exists: a backend
 // authenticates with the identity its provider gives the machine, or with a
-// secret released from the pre-barrier store (OpenPreseal).
-type cloudNodeSealBackend func(ctx context.Context, cfg *config.Config, metadata storage.Backend, logger *slog.Logger) (types.KeyProvider, error)
+// secret released from the pre-barrier store (OpenPreseal). read reads that
+// store for as long as the backend serves.
+type cloudNodeSealBackend func(ctx context.Context, cfg *config.Config, metadata storage.Backend, logger *slog.Logger, read presealRead) (types.KeyProvider, error)
+
+// presealRead releases the secret sealed under name from the pre-barrier
+// store.
+type presealRead func(ctx context.Context, name string) ([]byte, error)
 
 // cloudNodeSeal is one cloud strategy's node seal: the key store its seal
 // key lives in and the backend it seals through.
@@ -74,13 +79,13 @@ var (
 // cloudNodeSealSource returns the credential source that setting, the
 // credential_source of strategy id's backends section, names for provider.
 // There is no default: any other value refuses the seal.
-func cloudNodeSealSource(cfg *config.Config, id seal.StrategyID, provider cloudidentity.Provider, setting string, logger *slog.Logger) (cloudidentity.Source, error) {
+func cloudNodeSealSource(id seal.StrategyID, provider cloudidentity.Provider, setting string, read presealRead) (cloudidentity.Source, error) {
 	section := "backends." + string(id)
 	switch setting {
 	case cloudSealInstance:
 		return newCloudSealInstance(provider, section)
 	case cloudSealPreseal:
-		return cloudidentity.NewStoreSource(&cloudSealPresealReader{cfg: cfg, logger: logger},
+		return cloudidentity.NewStoreSource(&cloudSealPresealReader{read: read},
 			provider, section, "platform/"+string(id)+"-credential")
 	default:
 		return nil, &NodeSealError{
@@ -91,15 +96,14 @@ func cloudNodeSealSource(cfg *config.Config, id seal.StrategyID, provider cloudi
 }
 
 // cloudSealPresealReader reads a cloud seal's credential from the pre-barrier
-// store, which it opens for each read and keeps nothing of.
+// store, once for each request, and keeps nothing of it.
 type cloudSealPresealReader struct {
-	cfg    *config.Config
-	logger *slog.Logger
+	read presealRead
 }
 
 // RetrieveCredentialBuffer implements cloudidentity.CredentialReader.
 func (r *cloudSealPresealReader) RetrieveCredentialBuffer(ctx context.Context, name string) (*secure.Buffer, error) {
-	secret, err := readCloudSealPreseal(ctx, r.cfg, name, r.logger)
+	secret, err := r.read(ctx, name)
 	defer secure.Wipe(secret)
 	if err != nil {
 		return nil, &NodeSealError{
@@ -110,8 +114,16 @@ func (r *cloudSealPresealReader) RetrieveCredentialBuffer(ctx context.Context, n
 	return secure.NewBufferFromBytes(secret)
 }
 
+// ownPresealRead returns a presealRead that opens the TPM for each read. It
+// is for a process in which nothing else holds the TPM.
+func ownPresealRead(cfg *config.Config, logger *slog.Logger) presealRead {
+	return func(ctx context.Context, name string) ([]byte, error) {
+		return readCloudSealPreseal(ctx, cfg, name, logger)
+	}
+}
+
 // readPresealed releases the secret sealed under name from the pre-barrier
-// store.
+// store, over a TPM connection of its own.
 func readPresealed(ctx context.Context, cfg *config.Config, name string, logger *slog.Logger) ([]byte, error) {
 	store, closeStore, err := OpenPreseal(cfg, logger)
 	if err != nil {
@@ -142,7 +154,7 @@ func cloudNodeSealFailure(reason string, cause, closeErr error) *NodeSealError {
 // provider's backend over persistent key metadata, and the seal key
 // provisioned on it. The result's Close releases the backend and the
 // metadata.
-func resolveCloudNodeSeal(ctx context.Context, cfg *config.Config, strategy string, logger *slog.Logger) (ResolvedNodeSeal, error) {
+func resolveCloudNodeSeal(ctx context.Context, cfg *config.Config, strategy string, logger *slog.Logger, read presealRead) (ResolvedNodeSeal, error) {
 	id := seal.StrategyID(strategy)
 	if !seal.IsCloudSealStrategy(id) {
 		return ResolvedNodeSeal{}, &NodeSealError{Reason: "unknown barrier strategy " + strconv.Quote(strategy)}
@@ -161,7 +173,7 @@ func resolveCloudNodeSeal(ctx context.Context, cfg *config.Config, strategy stri
 	if err != nil {
 		return ResolvedNodeSeal{}, &NodeSealError{Reason: "opening the " + strategy + " seal key metadata", Err: err}
 	}
-	provider, err := cloud.backend(ctx, cfg, metadata, logger)
+	provider, err := cloud.backend(ctx, cfg, metadata, logger, read)
 	if err != nil {
 		return ResolvedNodeSeal{}, cloudNodeSealFailure("building the "+strategy+" seal backend", err, metadata.Close())
 	}

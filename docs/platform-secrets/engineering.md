@@ -169,7 +169,10 @@ embedded go-qrdb node's credential service, not here.
   PCRs 7 and 11, SHA-256).
 - **`awskms`/`gcpkms`/`azurekv`** authenticate with the source that
   `backends.<strategy>.credential_source` names (`platformSealerSource`,
-  `pkg/server/platform_store_cloud.go`) and refuse the start without one. They
+  `pkg/server/platform_store_cloud.go`) and refuse the start without one. A
+  `preseal` source reads the pre-barrier store over the TPM connection the
+  server holds, and opens the TPM only when it holds none
+  (`pkg/server/held_tpm.go`). They
   resolve their symmetric wrapping key through `sealKeyAttributesFor`/
   `ensureSealKey` (`seal_strategies.go`, over `seal.EnsureSealKey`, which
   the node seal's cloud-KMS strategy also provisions through), wrapped in `fixedKeyAttrsSealer` since
@@ -208,6 +211,9 @@ existing name is the only update path and it discards the previous value.
   (`sealKeyAttributesFor` + `ensureSealKey` + `fixedKeyAttrsSealer`) against
   each backend's own mock KMS client; `platform_store_azurekv_test.go` covers
   only the not-configured refusal of `azurekv`, with no round-trip.
+  `held_tpm_simulator_test.go` (tags `tpm_simulator` and `awskms`) seals
+  through the cloud node seal and reads the platform sealer's credential while
+  the `tpm2` key backend has the TPM open.
 - **Sealed-backend behaviour** — the TPM simulator suites under `pkg/tpm2`
   cover seal-with-PCR-policy, which is what makes `Get` fail after a state
   change.

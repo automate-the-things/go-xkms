@@ -43,7 +43,7 @@ func init() {
 			}
 		},
 		source: func(t *testing.T, cfg *config.Config) (cloudidentity.Source, error) {
-			got, err := azureKVNodeSealConfig(cfg, storage.NewMemory(), testLogger())
+			got, err := azureKVNodeSealConfig(cfg, storage.NewMemory(), ownPresealRead(cfg, testLogger()))
 			if err != nil {
 				return nil, err
 			}
@@ -64,7 +64,7 @@ func TestAzureKVNodeSealConfig_MapsBackendsAzureKV(t *testing.T) {
 		CredentialSource:   "instance",
 	}}}
 
-	got, err := azureKVNodeSealConfig(cfg, metadata, testLogger())
+	got, err := azureKVNodeSealConfig(cfg, metadata, ownPresealRead(cfg, testLogger()))
 	require.NoError(t, err)
 	require.NotNil(t, got.Credentials)
 	require.Equal(t, &azurekv.Config{
@@ -77,7 +77,7 @@ func TestAzureKVNodeSealConfig_MapsBackendsAzureKV(t *testing.T) {
 }
 
 func TestBuildAzureKVNodeSealBackend_RequiresBackendsAzureKV(t *testing.T) {
-	provider, err := buildAzureKVNodeSealBackend(context.Background(), &config.Config{}, storage.NewMemory(), testLogger())
+	provider, err := buildAzureKVNodeSealBackend(context.Background(), &config.Config{}, storage.NewMemory(), testLogger(), nil)
 	var nodeErr *NodeSealError
 	require.ErrorAs(t, err, &nodeErr)
 	require.Nil(t, provider)
@@ -100,7 +100,7 @@ func TestBuildAzureKVNodeSealBackend_RefusesAnInvalidBackendsAzureKV(t *testing.
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := &config.Config{Backends: config.BackendsConfig{AzureKV: tt.azureCfg}}
 
-			provider, err := buildAzureKVNodeSealBackend(context.Background(), cfg, storage.NewMemory(), testLogger())
+			provider, err := buildAzureKVNodeSealBackend(context.Background(), cfg, storage.NewMemory(), testLogger(), ownPresealRead(cfg, testLogger()))
 			require.ErrorIs(t, err, tt.want)
 			require.Nil(t, provider)
 		})
