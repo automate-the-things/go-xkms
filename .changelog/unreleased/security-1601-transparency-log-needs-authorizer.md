@@ -1,0 +1,1 @@
+- **The transparency log verbs refuse every caller when RBAC is off.** With `auth.enable_rbac: false`, append, signed head, inclusion proof and consistency proof were allowed to every authenticated caller. They now answer permission denied until an enabled authorizer decides who holds `transparency_log:get` and the append actions (#1601).

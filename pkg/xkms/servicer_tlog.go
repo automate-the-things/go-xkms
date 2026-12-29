@@ -300,18 +300,29 @@ func managedLog(name string) bool {
 
 // transparencyLogTenant returns the caller's tenant after refusing a request
 // for another one, a service principal that tenant issued no delegation to,
-// and a caller without every one of actions.
+// and a caller without every one of actions. Without an enabled authorizer
+// nobody holds them: unlike AuthorizeCaller, this check then refuses.
 func (s *XKMSService) transparencyLogTenant(ctx context.Context, op, requested string, actions ...string) (string, error) {
 	tenant, err := ownTenant(ctx, op, requested)
 	if err != nil {
 		return "", err
 	}
-	if identity := auth.GetIdentity(ctx); tenant != "" && qrdbsdk.IsServicePrincipal(identity) &&
-		identity.Metadata[delegationSerialKey] == "" {
+	identity := auth.GetIdentity(ctx)
+	if tenant != "" && qrdbsdk.IsServicePrincipal(identity) && identity.Metadata[delegationSerialKey] == "" {
 		return "", ErrNoDelegation
 	}
+	authorizer := s.EnabledAuthorizer()
 	for _, action := range actions {
-		if err := s.AuthorizeCaller(ctx, auth.ResourceTransparencyLog, action); err != nil {
+		if authorizer == nil {
+			denied := &qrdbsdk.PermissionDeniedError{
+				Resource: auth.ResourceTransparencyLog, Action: action, Reason: "no enabled authorizer is wired",
+			}
+			if identity != nil {
+				denied.Subject = identity.Subject
+			}
+			return "", denied
+		}
+		if err := authorizer.Authorize(ctx, identity, auth.ResourceTransparencyLog, action); err != nil {
 			return "", err
 		}
 	}
