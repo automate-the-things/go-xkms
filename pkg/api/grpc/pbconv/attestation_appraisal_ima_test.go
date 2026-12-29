@@ -82,6 +82,7 @@ func filledIMAMeasurements(t *testing.T) *appraisal.IMAMeasurements {
 // TestAttestationResult_IMAClaimsRoundTrip: both os claims cross the wire
 // with every field, a nil claim stays apart from one that found nothing,
 // and an empty exception list reads as none, as in the result's JSON form.
+// The launch coverage next to them crosses unchanged in each case.
 func TestAttestationResult_IMAClaimsRoundTrip(t *testing.T) {
 	for name, tc := range map[string]struct {
 		measurements               *appraisal.IMAMeasurements
@@ -94,9 +95,11 @@ func TestAttestationResult_IMAClaimsRoundTrip(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			received := &pb.AttestationResult{}
 			overWire(t, AttestationResultToProto(&transport.AttestationResult{
+				LaunchCoverage:  appraisal.LaunchCoverageSinceBoot,
 				IMAMeasurements: tc.measurements, IMAPolicyExceptions: tc.exceptions,
 			}), received)
 			got := AttestationResultFromProto(received)
+			assert.Equal(t, appraisal.LaunchCoverageSinceBoot, got.LaunchCoverage)
 			assert.Equal(t, tc.measurements, got.IMAMeasurements)
 			assert.Equal(t, tc.wantExceptions, got.IMAPolicyExceptions)
 		})

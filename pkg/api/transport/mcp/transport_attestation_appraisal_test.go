@@ -165,10 +165,12 @@ func TestAttestationAppraisal_IMALogReachesTheTool(t *testing.T) {
 			require.NoError(t, json.Unmarshal([]byte(params.Load().(string)), &sent))
 			assert.Equal(t, tc.want, sent["imaLog"])
 
-			result.Store(`{"checks":[{"name":"ima-log","outcome":"absent"}],"ima_measurements":{"class":"declared","unanchored":true,"entries":"3"}}`)
+			result.Store(`{"checks":[{"name":"ima-log","outcome":"absent"}],"ima_measurements":{"class":"declared","unanchored":true,"entries":"3"},"ima_policy_exceptions":["/var/lib/"],"launch_coverage":"since-boot"}`)
 			res, err = tr.AppraiseAttestationQuote(context.Background(), req)
 			require.NoError(t, err)
 			assert.Equal(t, &appraisal.IMAMeasurements{Class: "declared", Unanchored: true, Entries: 3}, res.IMAMeasurements)
+			assert.Equal(t, []string{"/var/lib/"}, res.IMAPolicyExceptions)
+			assert.Equal(t, appraisal.LaunchCoverageSinceBoot, res.LaunchCoverage)
 		})
 	}
 
