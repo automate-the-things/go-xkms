@@ -789,7 +789,9 @@ func (t *Transport) ImportIssuedCA(ctx context.Context, req *transport.ImportIss
 
 // IsRevoked checks if a certificate is revoked.
 func (t *Transport) IsRevoked(ctx context.Context, req *transport.IsRevokedRequest) (*transport.IsRevokedResponse, error) {
-	return t.keystore().IsRevoked(ctx, req)
+	// An empty result would read as "not revoked".
+	conn := &toolConn{core: t.core, requireResult: true}
+	return grpctransport.NewWithClient(t.config, pb.NewKeystoreServiceClient(conn)).IsRevoked(ctx, req)
 }
 
 // TCG CA Operations
