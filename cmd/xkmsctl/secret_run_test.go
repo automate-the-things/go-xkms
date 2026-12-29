@@ -31,6 +31,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	qrdbsecure "github.com/jeremyhahn/go-qrdb/sdk/go/secure"
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	client "github.com/jeremyhahn/go-xkms/sdk/go"
 )
@@ -329,25 +330,34 @@ func TestSecretGet_Version(t *testing.T) {
 	assert.Contains(t, res.stderr, "credentials:retrieve_version")
 }
 
-// The network answers a missing, a deleted and a destroyed secret alike; the
-// record tells them apart.
+// The answers over the network do not name the reason; the record does.
 func TestSecretGet_SaysWhyItIsGone(t *testing.T) {
 	deleted := time.Unix(60, 0)
+	precondition := func(code int) error {
+		return &qrdbtransport.RequestError{Method: "m", Err: &qrdbtransport.RequestError{Method: "m", StatusCode: code, Err: errors.New("refused")}}
+	}
 	tests := []struct {
 		name   string
+		err    error
 		record *client.SecretsDescribeResponse
 		args   []string
 		want   error
 	}{
 		{name: "missing", want: ErrSecretNotFound},
 		{name: "deleted", record: &client.SecretsDescribeResponse{DeletedAt: &deleted}, want: ErrSecretDeleted},
+		{name: "deleted over rest", err: precondition(409), record: &client.SecretsDescribeResponse{DeletedAt: &deleted}, want: ErrSecretDeleted},
+		{name: "deleted over grpc", err: precondition(9), record: &client.SecretsDescribeResponse{DeletedAt: &deleted}, want: ErrSecretDeleted},
+		{name: "deleted over mcp", err: precondition(-32009), record: &client.SecretsDescribeResponse{DeletedAt: &deleted}, want: ErrSecretDeleted},
 		{name: "destroyed current", record: &client.SecretsDescribeResponse{CurrentVersion: 2, Destroyed: []uint64{1, 2}}, want: ErrSecretVersionDestroyed},
 		{name: "destroyed version", record: &client.SecretsDescribeResponse{CurrentVersion: 2, Destroyed: []uint64{1}}, args: []string{"--version", "1"}, want: ErrSecretVersionDestroyed},
 		{name: "no such version", record: &client.SecretsDescribeResponse{CurrentVersion: 2}, args: []string{"--version", "9"}, want: ErrSecretNotFound},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			f := &fakeSecrets{err: &client.SecretsKeyNotFoundError{Key: "db"}, record: tt.record}
+			if tt.err == nil {
+				tt.err = &client.SecretsKeyNotFoundError{Key: "db"}
+			}
+			f := &fakeSecrets{err: tt.err, record: tt.record}
 			res := secretRun{}.run(t, f, append([]string{"get", "db"}, tt.args...)...)
 			assert.Equal(t, 1, res.exit)
 			assert.Contains(t, res.stderr, tt.want.Error())
@@ -521,6 +531,17 @@ func TestSecretRotate_GracePeriod(t *testing.T) {
 		assert.Contains(t, res.stderr, ErrSecretInvalidGrace.Error())
 		assert.Empty(t, f.calls)
 	}
+}
+
+func TestSecretRotate_DeletedSecret(t *testing.T) {
+	deleted := time.Unix(60, 0)
+	f := &fakeSecrets{
+		err:    &qrdbtransport.RequestError{Method: "m", StatusCode: 409, Err: errors.New("refused")},
+		record: &client.SecretsDescribeResponse{DeletedAt: &deleted},
+	}
+	res := secretRun{stdin: "v"}.run(t, f, "rotate", "db")
+	assert.Equal(t, 1, res.exit)
+	assert.Contains(t, res.stderr, ErrSecretDeleted.Error())
 }
 
 func TestSecretRotationPolicySet(t *testing.T) {

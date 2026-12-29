@@ -409,10 +409,10 @@ func secretGet(ctx context.Context, cmd *cobra.Command, args []string, c secrets
 }
 
 // explainSecretGone tells a deleted secret and a destroyed version apart from
-// one that never was: the service answers all three as not found, and its
-// record says which. When the record cannot be read, err stands.
+// one that never was. The service's answer does not name the reason on every
+// transport; the record does. When it cannot be read, err stands.
 func explainSecretGone(ctx context.Context, c secretsClient, name string, version uint64, err error) error {
-	if !secretNotFound(err) {
+	if !secretNotFound(err) && !secretRefusedByState(err) {
 		return err
 	}
 	record, derr := c.CredentialDescribe(ctx, &client.SecretsDescribeRequest{Name: name})
@@ -687,7 +687,7 @@ when there is none.
 		defer secure.Wipe(value)
 		resp, err := c.CredentialRotate(ctx, &client.SecretsRotateRequest{Name: args[0], NewValue: value, GracePeriodSeconds: grace})
 		if err != nil {
-			return err
+			return explainSecretGone(ctx, c, args[0], 0, err)
 		}
 		printer := secretPrinter()
 		if getConfig().OutputFormat == string(OutputFormatJSON) {
