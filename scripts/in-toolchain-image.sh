@@ -4,7 +4,14 @@
 #   usage: scripts/in-toolchain-image.sh <image> <command...>
 #   e.g.   scripts/in-toolchain-image.sh go-enclave-toolchain:abc make build
 #
-# in-toolchain-template: v9 (go-xkms #3336; v8 was ci-template v1.85.3; v7 was v1.85.0; v6 was v1.36; v5 was v1.34.1).
+# in-toolchain-template: v10 (v9 was go-xkms #3336; v8 was ci-template v1.85.3; v7 was v1.85.0; v6 was v1.36; v5 was v1.34.1).
+# v10: two host bounds, as go-quicbaas has carried them. IN_IMAGE_CPUS_MAX
+#   (default 8) caps --cpus, GOMAXPROCS and -p: a runner unit with no CPU
+#   quota otherwise gives the stage every core of the host, and a few jobs at
+#   once overload it. CI_CGROUP_PARENT (default ci.slice) is the container's
+#   --cgroup-parent, so the host's CI slice bounds all stages together.
+#   go-xkms's own: on a GitHub-hosted runner (RUNNER_ENVIRONMENT), which has
+#   no ci.slice, the default is empty.
 # v9: a `pr` or `mq` volume is no longer seeded from main's (go-xkms #3336).
 #   v8's `cp -a ... 2>/dev/null || true` hid a copy cut off partway, which
 #   left root directories of mode 700 that the root-only chown check
@@ -86,7 +93,8 @@
 # when the job has no quota; IN_IMAGE_CPUS overrides), and the sibling gets
 # --cpus N with GOMAXPROCS=N and GOFLAGS=-p=N. golangci-lint's default
 # concurrency follows the container CPU quota, so lint takes N with no flag.
-# A 4-CPU runner slot gives 4; never a hardcoded number.
+# A 4-CPU runner slot gives 4. From v10 the number is never above
+# IN_IMAGE_CPUS_MAX.
 #
 # v4 (ci-template v1.29.4, ruling 261(c); claude-agents #379
 # comment 157032):
@@ -182,9 +190,19 @@ if [ -z "$cpus" ]; then
     *) cpus=$(((quota + period - 1) / period)) ;;
   esac
 fi
-case $cpus in
-  "" | 0 | *[!0-9]*) echo "IN_IMAGE_CPUS must be a positive integer: $cpus" >&2; exit 2 ;;
-esac
+# require_cpu_count exits 2 unless $2 is a decimal integer from 1 to 999999
+# with no leading zero: a longer value would make the -gt below fail quietly.
+require_cpu_count() {
+  if ! [[ $2 =~ ^[1-9][0-9]{0,5}$ ]]; then
+    echo "$1 must be a positive integer from 1 to 999999: $2" >&2
+    exit 2
+  fi
+}
+require_cpu_count IN_IMAGE_CPUS "$cpus"
+# v10: the cap holds whatever the cgroup, nproc or IN_IMAGE_CPUS gives.
+cpus_max=${IN_IMAGE_CPUS_MAX:-8}
+require_cpu_count IN_IMAGE_CPUS_MAX "$cpus_max"
+if [ "$cpus" -gt "$cpus_max" ]; then cpus=$cpus_max; fi
 # The daemon refuses --cpus above its own CPU count, and the job container can
 # see more CPUs than the daemon that runs the stage (a pooled runner host), so
 # the bound is capped at the daemon's NCPU when the daemon reports one.
@@ -213,6 +231,17 @@ case $scratch in
   /*) ;;
   *) echo "IN_IMAGE_SCRATCH must be an absolute path: $scratch" >&2; exit 2 ;;
 esac
+# v10: set CI_CGROUP_PARENT empty to pass no --cgroup-parent. Each /-separated
+# part starts with a letter, a digit or an underscore, so an empty, dot or
+# dash-led part is refused. A GitHub-hosted runner has no ci.slice.
+cgroup_default=ci.slice
+if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ]; then cgroup_default=; fi
+cgroup_parent=${CI_CGROUP_PARENT-$cgroup_default}
+cgroup_parent_re='^/?[A-Za-z0-9_][A-Za-z0-9_.@:-]*(/[A-Za-z0-9_][A-Za-z0-9_.@:-]*)*$'
+if [ -n "$cgroup_parent" ] && ! [[ $cgroup_parent =~ $cgroup_parent_re ]]; then
+  echo "CI_CGROUP_PARENT must be a cgroup name or path such as ci.slice or /ci/builds, or empty: $cgroup_parent" >&2
+  exit 2
+fi
 args=(
   --name "$name"
   --cpus "$cpus"
@@ -247,6 +276,7 @@ args=(
   --env HOME=/tmp
   --env CI="${CI:-}"
 )
+if [ -n "$cgroup_parent" ]; then args+=(--cgroup-parent "$cgroup_parent"); fi
 modcache=/tmp/gomodcache
 if [ "$cache" = on ] && [ -n "${CI_GO_CACHE_DIR:-}" ]; then
   # v7: the hosted Actions cache directory, bound in place of the volumes.
