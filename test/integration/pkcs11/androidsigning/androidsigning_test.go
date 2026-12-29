@@ -214,8 +214,10 @@ func archive(t *testing.T, path string, files map[string]string) {
 	require.NoError(t, os.WriteFile(path, buf.Bytes(), 0o600))
 }
 
-// seal seals the server's barrier as its administrator and waits until its
-// sealed window answers.
+// seal seals the server's barrier as its administrator and waits until the
+// server reports the finished seal. A sealed server refuses new TLS handshakes,
+// so the state is read over the connection that carried the seal request, which
+// stays open.
 func (s *signer) seal(t *testing.T) {
 	t.Helper()
 	admin, err := s.server.HTTPClient(s.server.AdminCert, s.server.AdminKey)
@@ -227,12 +229,10 @@ func (s *signer) seal(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	window, err := xkmsdtest.SealedWindowClient(ctx, filepath.Join(s.server.Data, "unified-tls", "cert.pem"))
-	require.NoError(t, err)
 	require.Eventually(t, func() bool {
-		state, err := xkmsdtest.ReadBarrierState(ctx, window, s.server.URL)
+		state, err := xkmsdtest.ReadBarrierState(ctx, admin, s.server.URL)
 		return err == nil && state.Sealed
-	}, time.Minute, 250*time.Millisecond, "the sealed window never answered")
+	}, time.Minute, 250*time.Millisecond, "the server never reported its barrier sealed")
 }
 
 // TestAndroidSigning is the acceptance test of SPEC row android-signing. Its
