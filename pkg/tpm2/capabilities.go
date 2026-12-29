@@ -259,13 +259,24 @@ func queryPropertyBatch(t transport.TPM, startProp tpm2.TPMPT, count uint32) (ma
 // from the module-level CMVP certification of the silicon+firmware.
 // A TPM that does not implement TPM_PT_MODES is not in FIPS mode.
 //
-// The answer comes from the one cached read of the device (Capabilities).
+// The mode is read once for each transport and cached with the capabilities of
+// the same TPM (see cachedCaps). An error is not cached.
 func (tpm *TPM2) IsFIPS140_2() (bool, error) {
-	caps, err := tpm.Capabilities()
+	t, release := tpm.pinTransport()
+	defer release()
+	entry, err := tpm.capabilitiesOn(t)
 	if err != nil {
 		return false, err
 	}
-	return caps.fips140_2, nil
+	if cached := entry.fips140_2.Load(); cached != nil {
+		return *cached, nil
+	}
+	enabled, err := queryFIPS140_2(t)
+	if err != nil {
+		return false, err
+	}
+	entry.fips140_2.Store(&enabled)
+	return enabled, nil
 }
 
 // FixedProperties queries the TPM for its fixed properties. Individual property

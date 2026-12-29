@@ -387,8 +387,9 @@ func TestSignatureProfile_NoTransport(t *testing.T) {
 	require.ErrorIs(t, err, ErrTransportNotInitialized)
 }
 
-// TestCapabilityReads_ShareOneRead: every function that states what the device
-// offers answers from the same read, on a TPM without ECC too.
+// TestCapabilityReads_ShareOneRead: the functions that state the algorithms and
+// curves answer from the same read, on a TPM without ECC too, and the FIPS mode
+// is asked once.
 func TestCapabilityReads_ShareOneRead(t *testing.T) {
 	device := fullProfileDevice()
 	device.algorithms = []tpm2.TPMAlgID{tpm2.TPMAlgRSA, tpm2.TPMAlgSHA256}
@@ -402,12 +403,16 @@ func TestCapabilityReads_ShareOneRead(t *testing.T) {
 	curves, err := tpm.SupportedECCCurves()
 	require.NoError(t, err)
 	assert.Empty(t, curves)
-	fips, err := tpm.IsFIPS140_2()
-	require.NoError(t, err)
-	assert.False(t, fips)
 	_, err = tpm.Capabilities()
 	require.NoError(t, err)
 	assert.Len(t, device.sent, read, "the device was asked again")
+
+	for range 2 {
+		fips, err := tpm.IsFIPS140_2()
+		require.NoError(t, err)
+		assert.False(t, fips)
+		assert.Len(t, device.sent, read+1, "the FIPS mode takes one command, once")
+	}
 }
 
 // TestSupportedRSAKeyBits_DeviceErrorIsNotCached: sizes a failing device did

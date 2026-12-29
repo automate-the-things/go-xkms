@@ -109,10 +109,10 @@ before this layout must be regenerated.
 - **Concurrency.** TPM access is serialised — the device has a single command
   channel. Do not expect parallel throughput.
 - **What the TPM offers is read once per transport.** `Capabilities`,
-  `SupportedAlgorithms`, `SupportedECCCurves` and `IsFIPS140_2` answer from
-  one read of the algorithm list, the curve list (asked only of a TPM that
-  lists ECC) and the FIPS mode; `SupportedRSAKeyBits` from one round of
-  `TPM2_TestParms`. The answers are cached until the transport is replaced. A
+  `SupportedAlgorithms` and `SupportedECCCurves` answer from one read of the
+  algorithm list and the curve list (asked only of a TPM that lists ECC),
+  `IsFIPS140_2` from one read of the FIPS mode, and `SupportedRSAKeyBits` from
+  one round of `TPM2_TestParms`. The answers are cached until the transport is replaced. A
   read the device failed is returned as an error by the functions that have
   one and is not cached: it is not a "no".
 - **RSA-PSS is measured, not read from the algorithm list.** TLS 1.3 needs a
