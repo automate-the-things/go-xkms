@@ -19,37 +19,32 @@ func TestSnapshotSeesNoLaterPut(t *testing.T) {
 			t.Fatalf("Put: %v", err)
 		}
 	}
-	arkList := func(from time.Time, revoked bool) collateral.Bundle {
-		der := collateraltest.CRL(t, p.ark, p.arkKey, from, p.now.Add(time.Hour))
-		if revoked {
-			der = collateraltest.CRL(t, p.ark, p.arkKey, from, p.now.Add(time.Hour), p.ask.SerialNumber)
-		}
-		return collateral.Bundle{RevocationLists: [][]byte{der}}
-	}
+	whole := p.bundle(t)
+	revoking := collateraltest.CRL(t, p.ark, p.arkKey, p.now.Add(-time.Second), p.now.Add(time.Hour), p.ask.SerialNumber)
 
 	for _, tc := range []struct {
 		name string
-		held bool // the tenant holds a list before the snapshot
+		held bool // the tenant holds every list, and nothing else, before the snapshot
 		want error
 	}{
-		{"a tenant with a list", true, nil},
+		{"a tenant with the lists", true, nil},
 		{"a tenant with nothing", false, collateral.ErrCollateralUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cache := collateral.NewCache(nil)
 			if tc.held {
-				put(cache, arkList(p.now.Add(-3*time.Hour), false))
+				put(cache, collateral.Bundle{RevocationLists: whole.RevocationLists})
 			}
 			live := cache.Tenant(tenantA)
 			snap := live.Snapshot()
-			put(cache, p.bundle(t))
+			put(cache, whole)
 			if _, err := live.CheckTDXPlatform(p.pck, teeSVN, p.root, p.now); err != nil {
 				t.Errorf("the live view's TCB info: %v", err)
 			}
 			if _, err := live.CheckTDQE(p.qeReport(4), p.root, p.now); err != nil {
 				t.Errorf("the live view's QE identity: %v", err)
 			}
-			put(cache, arkList(p.now.Add(-time.Second), true))
+			put(cache, collateral.Bundle{RevocationLists: [][]byte{revoking}})
 
 			if err := live.CheckRevocation(collateral.VendorAMD, p.amdChain(), p.now); !errors.Is(err, collateral.ErrRevoked) {
 				t.Errorf("the live view = %v, want ErrRevoked", err)
