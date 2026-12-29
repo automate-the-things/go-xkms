@@ -56,6 +56,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -811,6 +812,11 @@ func (a *Appraiser) appraiseVMQuote(ctx context.Context, ev *Evidence, akChain [
 			return "", none, fmt.Errorf("%w: the check %s did not pass", ErrVMQuoteRefused, log.check)
 		}
 	}
+	// The launch log's check also passes when a register outside the
+	// configured launch registers was left out of its replay.
+	if index, found := unreplayedRegister(ev, result.Checks); found {
+		return "", none, fmt.Errorf("%w: the measurement log records quoted register %d, which was not replayed", ErrVMQuoteRefused, index)
+	}
 	if !passed(result.Checks, appraisal.AppraisalCheckBaseline) {
 		return "", none, ErrVMRegisterNotInReferenceValues
 	}
@@ -825,6 +831,37 @@ func (a *Appraiser) appraiseVMQuote(ctx context.Context, ev *Evidence, akChain [
 		return "", none, fmt.Errorf("%w: %v", ErrVMQuoteRefused, err)
 	}
 	return result.ID, guest, nil
+}
+
+// unreplayedRegister returns a register of the VM quote that ev's
+// measurement log has an entry on in the quoted bank and that the passing
+// launch-log check does not name as replayed. The check's reason is the
+// appraiser's record of what it replayed: "replayed launch PCR 16, 17 in
+// bank sha256", then what it left out. A reason that does not read names no
+// register, so every quoted register the log records is then unreplayed.
+func unreplayedRegister(ev *Evidence, checks []appraisal.AppraisalCheck) (int, bool) {
+	replayed := map[string]bool{}
+	for _, c := range checks {
+		if c.Name != appraisal.AppraisalCheckLaunchLog {
+			continue
+		}
+		scope, ok := strings.CutPrefix(c.Reason, "replayed launch PCR ")
+		if !ok {
+			continue
+		}
+		if list, _, ok := strings.Cut(scope, " in bank "); ok {
+			for _, index := range strings.Split(list, ", ") {
+				replayed[index] = true
+			}
+		}
+	}
+	for i := range ev.MeasurementLog {
+		e := &ev.MeasurementLog[i]
+		if _, quoted := ev.Quote.PCRs[e.PCR]; quoted && e.Bank == ev.PCRBank && !replayed[strconv.Itoa(e.PCR)] {
+			return e.PCR, true
+		}
+	}
+	return 0, false
 }
 
 // guestClaims is what the layers of the VM quote's appraisal claim for the
