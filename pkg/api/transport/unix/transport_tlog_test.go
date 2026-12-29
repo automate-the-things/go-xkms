@@ -32,6 +32,7 @@ import (
 	unixtransport "github.com/jeremyhahn/go-xkms/pkg/api/transport/unix"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/tlogtest"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
 // newTransparencyLogTransport connects a transport to the real gRPC service
@@ -69,7 +70,10 @@ func TestTransparencyLog_Refusals(t *testing.T) {
 	ctx := context.Background()
 	tr := newTransparencyLogTransport(t)
 	for name, call := range tlogtest.Calls(ctx, tr, tlogtest.ForeignTenant) {
-		assert.Equal(t, codes.NotFound, status.Code(call()), name)
+		err := call()
+		assert.Equal(t, codes.NotFound, status.Code(err), name)
+		var refused *xkms.TenantBindingError
+		assert.ErrorAs(t, err, &refused, name)
 	}
 	for name, call := range tlogtest.NilCalls(ctx, tr) {
 		assert.ErrorIs(t, call(), pbconv.ErrNilRequest, name)

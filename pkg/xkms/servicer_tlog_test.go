@@ -344,6 +344,46 @@ func TestTransparencyLog_ReadsNeedGet(t *testing.T) {
 	require.Empty(t, v.callers)
 }
 
+// With auth.enable_rbac off the server still wires the log. Nobody may then
+// use it: no authorizer means no permission, not every permission.
+func TestTransparencyLog_NeedsAnEnabledAuthorizer(t *testing.T) {
+	granted := []string{auth.ActionGet, auth.ActionAppendExternal}
+	for name, tc := range map[string]struct {
+		actions []string
+		wire    func(*XKMSService)
+		allowed bool
+	}{
+		"none":     {granted, func(s *XKMSService) { s.SetAuthorizer(nil) }, false},
+		"disabled": {granted, func(s *XKMSService) { s.SetAuthorizer(auth.NewAuthorizer(nil)) }, false},
+		"denies":   {nil, func(*XKMSService) {}, false},
+		"allows":   {granted, func(*XKMSService) {}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, v, ctx := tlogService(t, tc.actions...)
+			tc.wire(svc)
+			errs := tlogReads(svc, ctx, "")
+			_, errs["append"] = svc.TransparencyLogAppend(ctx, externalEntry())
+			for verb, err := range errs {
+				switch {
+				case tc.allowed:
+					require.NoError(t, err, verb)
+				case name == "denies":
+					require.ErrorIs(t, err, errGrantMissing, verb)
+				default:
+					var denied *qrdbsdk.PermissionDeniedError
+					require.ErrorAs(t, err, &denied, verb)
+					require.Equal(t, auth.ResourceTransparencyLog, denied.Resource, verb)
+					require.Equal(t, auth.ActionGet, denied.Action, verb)
+					require.Equal(t, "cert-7", denied.Subject, verb)
+				}
+			}
+			if !tc.allowed {
+				require.Empty(t, v.callers, "a refused call must not reach the node")
+			}
+		})
+	}
+}
+
 func TestTransparencyLog_OnlyManagedLogsAreRead(t *testing.T) {
 	svc, v, ctx := tlogService(t, auth.ActionGet)
 	v.head = &vlogwire.Head{Size: 4, Root: []byte("r4")} // a read would sign it
