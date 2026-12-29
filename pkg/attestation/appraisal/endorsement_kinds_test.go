@@ -163,6 +163,7 @@ func TestAppraiser_LaunchLogNeedsItsFormat(t *testing.T) {
 	reg := format.NewRegistry()
 	require.NoError(t, reg.Register(LaunchLogEntry()))
 	w.app = w.reopen(t, reg)
+	WithLaunchRegisters(16)(w.app)
 	result, err := w.app.AppraiseQuote(w.ctx, w.tenant, req)
 	require.NoError(t, err)
 	require.Equal(t, AppraisalPass, launchLogCheck(t, result.Checks).Outcome)
@@ -172,6 +173,7 @@ func TestAppraiser_LaunchLogNeedsItsFormat(t *testing.T) {
 	require.Nil(t, failureOf(host, AppraisalCheckEventLog))
 
 	w.app = w.reopen(t, formatsAnchoring(t, string(EndorsementAKRoot)))
+	WithLaunchRegisters(16)(w.app)
 	result, err = w.app.AppraiseQuote(w.ctx, w.tenant, req)
 	require.NoError(t, err)
 	assert.False(t, result.Verified)
@@ -185,6 +187,74 @@ func TestAppraiser_LaunchLogNeedsItsFormat(t *testing.T) {
 	assert.False(t, host.Verified)
 	assert.Empty(t, host.LaunchEntries)
 	assert.NotNil(t, failureOf(host, AppraisalCheckEventLog))
+}
+
+// The coverage speaks only for a log the Appraiser read. A log that covers
+// every launch since boot, on a configured launch register, proves none of
+// them while its format is not registered: the result says so and is not
+// silent, as it is without a log.
+func TestAppraiser_UnregisteredLaunchLogCoversNothing(t *testing.T) {
+	launch := workloadLaunch("01", "covered")
+	policy := LaunchPolicy{TrustLevel: TrustLevelMeasured, MeasurementPCR: 15, MeasurementBank: "sha256", AllowUnsigned: "grant-dev"}
+	launch.PCR, launch.AllowUnsigned, launch.PolicyDigest = 15, policy.AllowUnsigned, policy.Digest()
+	launch.Measurement = LaunchMeasurementRecord(launch.ImageDigest, launch.ConfigDigest, launch.PolicyDigest, launch.TrustLabel)
+	log := chainedLog(t, []MeasurementLogEntry{
+		{Kind: MeasurementLogAnchor, Base: make([]byte, sha256.Size), PCR: 15, Bank: "sha256"}, launch,
+	})
+	event := sha256.Sum256(launch.Measurement)
+	pcrs := map[uint32][]byte{15: appraisaltest.ExtendSHA256(make([]byte, sha256.Size), event[:])}
+
+	registered := formatsAnchoring(t, string(EndorsementAKRoot))
+	require.NoError(t, registered.Register(LaunchLogEntry()))
+	for _, tc := range []struct {
+		name         string
+		formats      *format.Registry
+		coverage     string
+		launches     int
+		launchLog    AppraisalOutcome
+		reasonNaming string
+	}{
+		{"Registered", registered, LaunchCoverageSinceBoot, 1, AppraisalPass, "PCR 15"},
+		{"Unregistered", formatsAnchoring(t, string(EndorsementAKRoot)), LaunchCoverageUnproven, 0, AppraisalAbsent, string(LaunchLogFormat)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newHostWorld(t)
+			w.app = w.reopen(t, tc.formats)
+			WithLaunchRegisters(15)(w.app)
+			w.putReferenceValues(t, "launched", pcrs)
+			ev := w.hostEvidence(t, pcrs, "launched")
+			ev.PCRBank, ev.LaunchPCRs, ev.LaunchLog = "sha256", []uint32{15}, log
+
+			req := launchQuoteRequest(ev, log)
+			result, err := w.app.AppraiseQuote(w.ctx, w.tenant, req)
+			require.NoError(t, err)
+			assert.Equal(t, tc.coverage, result.LaunchCoverage)
+			assert.Len(t, result.LaunchEntries, tc.launches)
+			assert.Len(t, result.PolicyExceptions, tc.launches)
+			check := launchLogCheck(t, result.Checks)
+			assert.Equal(t, tc.launchLog, check.Outcome)
+			assert.Contains(t, check.Reason, tc.reasonNaming)
+
+			host, err := w.app.AppraiseHost(w.ctx, w.tenant, ev)
+			require.NoError(t, err)
+			assert.Equal(t, tc.coverage, host.LaunchCoverage)
+			assert.Len(t, host.LaunchEntries, tc.launches)
+			assert.Len(t, host.PolicyExceptions, tc.launches)
+
+			// A PCR set no quote can carry ends the appraisal early, and the
+			// submitted log is answered there too.
+			req.PCRs = map[uint32][]byte{15: pcrs[15], 24: pcrs[15]}
+			result, err = w.app.AppraiseQuote(w.ctx, w.tenant, req)
+			require.NoError(t, err)
+			assert.Equal(t, LaunchCoverageUnproven, result.LaunchCoverage)
+			assert.Equal(t, AppraisalAbsent, launchLogCheck(t, result.Checks).Outcome)
+
+			req.PCRs, req.LaunchLog = pcrs, nil
+			result, err = w.app.AppraiseQuote(w.ctx, w.tenant, req)
+			require.NoError(t, err)
+			assert.Empty(t, result.LaunchCoverage, "no log was submitted")
+		})
+	}
 }
 
 // reference-signer is the kind of the key that signs reference values, never
