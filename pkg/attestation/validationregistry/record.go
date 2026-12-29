@@ -17,7 +17,8 @@
 // A module validation is a claim only by reference to a Record. A Claim names
 // the record by its Ref and states separately, in its Tie, how the key's
 // module is tied to the certificate. Check refuses a claim that names no
-// certificate or no tie, or whose record is absent or not active.
+// certificate or no tie, whose record is absent or not active, or whose
+// measured tie is to a version the record does not list.
 //
 // See docs/plans/3499.md for the design.
 package validationregistry
@@ -53,7 +54,10 @@ type Ref struct {
 	CertificateNumber string `json:"certificate_number"`
 }
 
-// TestedVersion is a model and firmware version the certificate covers.
+// TestedVersion is a model and firmware version the certificate covers. For a
+// TPM both are written as its endorsement-key certificate writes them, such as
+// "id:00070055" for the firmware version: MeasuredTie and Check compare them
+// exactly.
 type TestedVersion struct {
 	Model           string `json:"model"`
 	FirmwareVersion string `json:"firmware_version"`

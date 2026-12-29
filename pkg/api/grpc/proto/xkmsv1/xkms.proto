@@ -5324,6 +5324,11 @@ message AttestationResult {
   // makes without a stage table, in the firmware and the boot layer.
   repeated AttestationStageClaim uefi_firmware = 22;
   repeated AttestationStageClaim uefi_boot = 23;
+  // launch_coverage says how much launch history a submitted launch log
+  // proves: "" without a log, "unproven", "since-reset" or "since-boot".
+  // An empty policy_exceptions proves no exception since boot only when it
+  // is "since-boot".
+  string launch_coverage = 24;
 }
 
 // AttestationLaunchEntry is one launch a replayed event log proves. It
