@@ -69,7 +69,7 @@ reference (§7), named by its CoSWID `fs-name`:
 | `ta` | An OP-TEE trusted application. |
 
 **The layer set is a per-image constant.** Which fs-names an image sends is
-fixed when the image is built and is the same set the image's reference lists
+fixed when the image is built and is the set its references list together
 (§7); a device never adds or drops a layer at run time. A layer whose
 measurement is missing at run time (a stage that did not hand its digest over,
 a co-processor that did not start) is still sent, with 32 zero bytes as its
@@ -78,7 +78,8 @@ digest for a layer is 32 zero bytes is refused as malformed, so the layer
 fails appraisal rather than passing by accident.
 
 The recommended layout is three layers, `boot`, `fw` and `app`; a TrustZone
-image sends `s` in place of, or beside, `boot`.
+image sends `s` in place of, or beside, `boot`. Evidence that names `s` always
+names `fw`: a secure world starts a firmware image of its own.
 
 ## 3. oemid and hwmodel
 
@@ -326,9 +327,9 @@ others:
 
 | CoSWID item | Key | Value |
 |-------------|----:|-------|
-| tag-id | 0 | The image's tag-id, equal to the tag-id of the image's reference CoSWID (§7). |
+| tag-id | 0 | The image's tag-id, equal to the tag-id of the image's reference CoSWID (§7). Where a device's images are updated apart, it is the tag-id of the image that writes the claims set: the secure image, `s`. |
 | tag-version | 12 | The reference's tag-version; the Verifier refuses any other (`AppraiseLayers`, `TestEATProfile_TagVersionMustMatchReference`). |
-| software-version | 13 | `.102.2` only, required: the image's version, text of 1 to 255 bytes, equal to the software-version of the image's reference CoSWID. RFC 9393 section 2.4 requires the item of a tag that is not a corpus, patch or supplemental tag, and the evidence tag is none of them. |
+| software-version | 13 | `.102.2` only, required: the image's version, text of 1 to 255 bytes, equal to the software-version of the reference CoSWID that has the evidence's tag-id. RFC 9393 section 2.4 requires the item of a tag that is not a corpus, patch or supplemental tag, and the evidence tag is none of them. |
 | software-name | 1 | `"tfw"` |
 | entity | 2 | `{entity-name (31): "tfw", role (33): tag-creator (1)}` |
 | evidence | 3 | `.102.2`: `{file (17): file-entry / [2* file-entry]}`, one layer a bare file-entry, two or more a list (RFC 9393's one-or-more rule); `.102.1`: `{file (17): [+ file-entry]}` |
@@ -360,8 +361,12 @@ one of §2's names, each at most once.
 
 ## 7. Appraisal against reference values
 
-The image's reference values are a CoSWID whose `payload` (6) lists the same
-files by the same fs-names and digests. It is carried either as a TCG RIM or
+An image's reference values are a CoSWID whose `payload` (6) lists the image's
+files by the evidence's fs-names and digests. An image has one reference, and a
+reference describes one image: RFC 9393 section 2.3 has a tag-id uniquely
+reference one software component. A device whose secure and non-secure images are
+updated apart (`s` and `fw`) so has two, each released with its image. A
+reference is carried either as a TCG RIM or
 inside a CoRIM `corim-map` as a `concise-swid-tag`. The Verifier:
 
 1. takes as candidates only the references authorized for the model the
@@ -373,16 +378,25 @@ inside a CoRIM `corim-map` as a `concise-swid-tag`. The Verifier:
    whose reference its measurements match, fails appraisal
    (`ErrLayerReferenceNotFound`), and so does a model with no authorized
    reference. A reference for another model is never a candidate, whatever
-   its tag-id;
+   its tag-id, and neither is a withdrawn one;
 2. among them, finds the one reference CoSWID whose tag-id equals the
    evidence tag-id, and requires its tag-version to equal the evidence's.
    The tag-id is the producer's and selects an image within the model, never
    the model;
-3. requires the evidence's fs-names to be exactly the reference's (the layer
-   set is a per-image constant, §2);
+3. requires the evidence's fs-names to be exactly that reference's, unless it
+   lists `s`. When it lists `s`, each layer it does not list is matched to
+   another candidate that lists that layer and not `s`. A reference is used
+   whole: every file it lists is in the evidence and matches. Each layer is
+   covered by exactly one of the references used, and evidence that names `s`
+   without `fw` is refused;
 4. matches each evidence file-entry to the payload file-entry of the same
    fs-name, comparing algorithm and digest; a 32-byte zero digest never
    matches (§2).
+
+So a new release of one image needs one new reference, and the other image's
+stays. A layer whose reference is withdrawn is refused, whatever other image the
+device runs, and with it the device. go-xkms does not match a second reference yet: `AppraiseLayers` takes one
+(#4460).
 
 `AppraiseModelLayers` (`pkg/attestation/dice/eat_profile.go`) is step 1, over
 the bound model's `LayerReference`s, each carrying the (`oemid`, `hwmodel`)
