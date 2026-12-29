@@ -31,6 +31,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -159,7 +160,10 @@ func parseOptions(args []string, stderr io.Writer) (*options, error) {
 	if len(o.steps) == 0 {
 		o.steps = []string{stepEndorse, stepEnroll}
 	}
-	return o, o.validate()
+	if err := o.validate(); err != nil {
+		return nil, err
+	}
+	return o, nil
 }
 
 func (o *options) validate() error {
@@ -276,9 +280,26 @@ type attestedTPM struct {
 	factory   *xkmssdk.TPMStorageFactory
 	iakPublic []byte
 	idevidPub []byte
+	// ekIssuers is the PEM of the CA certificates between the EK certificate
+	// and its root, which the server does not look up by itself.
+	ekIssuers []byte
 }
 
+// CreateIDevID makes the TCG-CSR with the EK certificate and its issuers.
+// The CSR carries the bytes of the certificate's Raw field, and the server
+// reads there one DER certificate or a PEM bundle, leaf first. The bundle has
+// to be in place before the TPM signs the CSR, so it stands in for Raw during
+// the call.
 func (d *attestedTPM) CreateIDevID(qualifyingData []byte) (*client.IDevIDCSR, error) {
+	if len(d.ekIssuers) > 0 {
+		cert, err := d.EKCertificate()
+		if err != nil {
+			return nil, err
+		}
+		leaf := cert.Raw
+		cert.Raw = append(pem.EncodeToMemory(&pem.Block{Type: pemCert, Bytes: leaf}), d.ekIssuers...)
+		defer func() { cert.Raw = leaf }()
+	}
 	csr, err := d.XKMSTPMAdapter.CreateIDevID(qualifyingData)
 	if err == nil {
 		d.iakPublic, d.idevidPub = csr.IAKPublic, csr.IDevIDPublic
@@ -365,8 +386,10 @@ func (d *attestedTPM) describe(o *options, stdout io.Writer) error {
 	if strings.HasSuffix(o.tpm, socketSuffix) {
 		transport = "unix socket"
 	}
-	fmt.Fprintf(stdout, "TPM: %s %s, manufacturer %q, model %q, firmware %q, EK sha256 %x\n",
-		transport, o.tpm, manufacturer, description.Model, description.FirmwareVersion, sha256.Sum256(ek))
+	if _, err := fmt.Fprintf(stdout, "TPM: %s %s, manufacturer %q, model %q, firmware %q, EK sha256 %x\n",
+		transport, o.tpm, manufacturer, description.Model, description.FirmwareVersion, sha256.Sum256(ek)); err != nil {
+		return err
+	}
 	return writePEM(o.path(fileEKPublic), pemPublic, ek)
 }
 
@@ -406,8 +429,8 @@ func (p *program) request() error {
 	if err := os.WriteFile(p.opts.path(fileRequest), []byte(encoded+"\n"), 0o600); err != nil {
 		return err
 	}
-	fmt.Fprintf(p.stdout, "endorsement request for hardware address %s written\n", mac)
-	return nil
+	_, err = fmt.Fprintf(p.stdout, "endorsement request for hardware address %s written\n", mac)
+	return err
 }
 
 func hardwareAddress(named string) (net.HardwareAddr, error) {
@@ -464,8 +487,8 @@ func (p *program) endorse(ctx context.Context) error {
 	if err := p.device.ProvisionEKCert(cert.Raw); err != nil {
 		return err
 	}
-	fmt.Fprintf(p.stdout, "endorse-01 issued the endorsement key certificate %q, serial %x\n", cert.Subject, cert.SerialNumber)
-	return nil
+	_, err = fmt.Fprintf(p.stdout, "endorse-01 issued the endorsement key certificate %q, serial %x\n", cert.Subject, cert.SerialNumber)
+	return err
 }
 
 // enroll runs enroll-01 with the EK certificate the endorse step installed.
@@ -473,6 +496,11 @@ func (p *program) enroll(ctx context.Context) error {
 	if _, err := p.device.EKCertificate(); err != nil {
 		return errors.Join(errNotEndorsed, err)
 	}
+	issuers, err := intermediates(p.opts.path(fileEKChain))
+	if err != nil {
+		return err
+	}
+	p.device.ekIssuers = issuers
 	acmeClient, err := p.client()
 	if err != nil {
 		return err
@@ -494,9 +522,9 @@ func (p *program) enroll(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(p.stdout, "enroll-01 issued the IAK certificate %q and the IDevID certificate %q\n",
+	_, err = fmt.Fprintf(p.stdout, "enroll-01 issued the IAK certificate %q and the IDevID certificate %q\n",
 		result.IAKCertificate.Subject, result.IDevIDCertificate.Subject)
-	return nil
+	return err
 }
 
 func (p *program) enrollment(challenge client.ChallengeType) *client.EnrollmentConfig {
@@ -614,6 +642,33 @@ func accountKey(path string) (*ecdsa.PrivateKey, error) {
 
 func writePEM(path, blockType string, der []byte) error {
 	return os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: blockType, Bytes: der}), 0o600)
+}
+
+// intermediates returns the PEM of the certificates in the file at path that
+// are not self-signed: the server has its own copy of the root it trusts. A
+// file that is absent holds none.
+func intermediates(path string) ([]byte, error) {
+	rest, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []byte
+	for {
+		var block *pem.Block
+		if block, rest = pem.Decode(rest); block == nil {
+			return out, nil
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		if !bytes.Equal(cert.RawIssuer, cert.RawSubject) {
+			out = append(out, pem.EncodeToMemory(block)...)
+		}
+	}
 }
 
 func writeCertificates(path string, certs []*x509.Certificate) error {
