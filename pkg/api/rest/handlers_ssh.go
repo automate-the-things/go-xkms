@@ -596,6 +596,9 @@ func writeSSHError(w http.ResponseWriter, err error) {
 	if writeUnauthenticated(w, err) {
 		return
 	}
+	if redirectNotLeader(w, err) {
+		return
+	}
 	status := classifySSHError(err)
 	env := sshErrorEnvelope{
 		Error:    clientErrorText(w, err, status),
