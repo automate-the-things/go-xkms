@@ -1548,6 +1548,25 @@ func (ca *CA) Public() crypto.PublicKey {
 //
 // Thread-safe: Yes
 func (ca *CA) Sign(randReader io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	return ca.signWith(func(signer crypto.Signer) ([]byte, error) {
+		return signer.Sign(randReader, digest, opts)
+	})
+}
+
+// SignMessage implements crypto.MessageSigner: it signs the whole message
+// with the CA's private key. A CA key whose backend hashes the message itself
+// (a phone key) signs only this way; for any other key it is Sign over the
+// message's digest.
+//
+// Thread-safe: Yes
+func (ca *CA) SignMessage(randReader io.Reader, msg []byte, opts crypto.SignerOpts) ([]byte, error) {
+	return ca.signWith(func(signer crypto.Signer) ([]byte, error) {
+		return signMessage(signer, randReader, msg, opts)
+	})
+}
+
+// signWith runs sign on the CA's signer.
+func (ca *CA) signWith(sign func(crypto.Signer) ([]byte, error)) ([]byte, error) {
 	if err := ca.resumeAwaiting(context.Background(), true); err != nil {
 		return nil, err
 	}
@@ -1557,9 +1576,9 @@ func (ca *CA) Sign(randReader io.Reader, digest []byte, opts crypto.SignerOpts) 
 		return nil, &errs.Detail{Err: ErrSigningFailed, Detail: fmt.Sprintf("%v", err)}
 	}
 
-	signature, err := signer.Sign(randReader, digest, opts)
+	signature, err := sign(signer)
 	if err != nil {
-		return nil, &errs.Detail{Err: ErrSigningFailed, Detail: fmt.Sprintf("%v", err)}
+		return nil, &errs.Joined{Lead: ErrSigningFailed, Cause: err}
 	}
 
 	return signature, nil
@@ -1852,6 +1871,29 @@ type passwordScopedSigner struct {
 func (s *passwordScopedSigner) Public() crypto.PublicKey { return s.pub }
 
 func (s *passwordScopedSigner) Sign(r io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	return s.sign(func(signer crypto.Signer) ([]byte, error) {
+		return signer.Sign(r, digest, opts)
+	})
+}
+
+// SignMessage implements crypto.MessageSigner, for a CA key whose backend
+// hashes the message itself (a phone key).
+func (s *passwordScopedSigner) SignMessage(r io.Reader, msg []byte, opts crypto.SignerOpts) ([]byte, error) {
+	return s.sign(func(signer crypto.Signer) ([]byte, error) {
+		return signMessage(signer, r, msg, opts)
+	})
+}
+
+// signMessage is crypto.SignMessage, with no options read as no hash.
+func signMessage(signer crypto.Signer, r io.Reader, msg []byte, opts crypto.SignerOpts) ([]byte, error) {
+	if opts == nil {
+		opts = crypto.Hash(0)
+	}
+	return crypto.SignMessage(signer, r, msg, opts)
+}
+
+// sign opens the CA key, checks it is the pinned one and runs signWith on it.
+func (s *passwordScopedSigner) sign(signWith func(crypto.Signer) ([]byte, error)) ([]byte, error) {
 	signer, owned, err := s.open()
 	defer owned.clear()
 	if err != nil {
@@ -1863,7 +1905,7 @@ func (s *passwordScopedSigner) Sign(r io.Reader, digest []byte, opts crypto.Sign
 	if !ok || !pub.Equal(s.pub) {
 		return nil, ErrCAKeyChanged
 	}
-	return signer.Sign(r, digest, opts)
+	return signWith(signer)
 }
 
 // RootMismatchError reports a root CA key or root certificate whose public
