@@ -1,6 +1,6 @@
 # Attestation Evidence — Engineering
 
-> **Status: NORMATIVE** · Feature: `attestation-evidence` · Repo: `go-xkms` · Last verified: 2026-10-01
+> **Status: NORMATIVE** · Feature: `attestation-evidence` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## Exported surface — `pkg/attestation/evidence`
 
@@ -22,20 +22,36 @@
 | `HasEKCertificateEKU(cert) bool`, `StripEKCertificateQuirks(cert)` | the two EK helpers |
 | `ParseEventLog(data []byte) (*EventLog, error)` | strict crypto-agile log parser |
 | `(*EventLog).Replay(bank) (map[int][]byte, error)` | registers the log touches |
+| `(*EventLog).ReplayWith(bank, []Substitution) (map[int][]byte, error)` | replay with another digest in place of named events, to predict a PCR value |
 | `VerifyEventLog(log, bank, quoted) error` | log explains quoted values |
 | `ResetValue(pcr, size) []byte` | power-on value (0x00, or 0xFF for PCRs 17–22) |
+| `FormatIndices(indices []int) string` | PCR indices as `[0,1,7]` |
+| `ParseIMA(data []byte) (*IMALog, error)` | binary IMA list, templates `ima-ng`, `ima-sig`, `ima-modsig` and `ima-buf` |
+| `(*IMAEntry).Kind() IMAEntryKind` | whether the entry's data is that of a file (`IMAKindFile`), a buffer (`IMAKindBuffer`) or either (`IMAKindUnknown`); the template name is not proven |
+| `(*IMALog).Replay(hash, pcr, quoted) (*IMAReplay, error)` | the point at which the list reaches the quoted register |
+| `HasVirtualTPMPolicy(cert) bool` | whether an EK or AK certificate is one of a virtual TPM |
+| `HostEKDigest(pub)`, `VirtualTPMSubject(vmID, digest)`, `ParseVirtualTPMSubject(subject)` | the virtual TPM's EK subject, which names its host's EK |
 
 Constants: `ClassForged`, `ClassAbsent`, the `Check*` names,
-`EventNoAction`, `MaxEventDataSize`, `MaxEvents`, `MaxAlgorithms`.
+`EventNoAction`, `MaxEventDataSize`, `MaxEvents`, `MaxAlgorithms`, `IMAPCR`
+(10), `IMATemplateNG`, `IMATemplateSig`, `IMATemplateModsig`,
+`IMATemplateBuf`, `MaxIMASize`, `MaxIMAEntries`, `MaxIMAPath`.
 OIDs: `OIDTCGVerifiedTPMRestricted`, `OIDTCGVerifiedTPMRestrictedPolicy`,
-`OIDTCGKpEKCertificate` (pkg/ca's `OIDTCGKpEKCertificate` is this value).
+`OIDTCGKpEKCertificate` (pkg/ca's `OIDTCGKpEKCertificate` is this value),
+`OIDVirtualTPMPolicy`.
 
 ## Errors
 
-- `*Error{Class, Check, Reason, Cause}` for every check. `errors.Is(err,
+- `*Error{Class, Check, Reason, Cause}` for every quote, certificate and
+  event-log check. `errors.Is(err,
   ErrForged)` / `errors.Is(err, ErrAbsent)` match by class.
 - `*EventLogError{Offset, Event, Reason}` for a log that does not parse;
   matches `ErrEventLogMalformed`. Offsets are absolute byte offsets.
+- `*SubstitutionError{PCR, Ordinal, Reason}` for a substitution `ReplayWith`
+  cannot apply.
+- The IMA sentinels `ErrIMAMalformed`, `ErrIMALimit`, `ErrIMATemplate` (as
+  `*IMATemplateError`), `ErrIMAReplay`, `ErrIMABank` and `ErrIMAUnavailable`,
+  and `ErrVirtualTPMSubject`. They carry no class.
 
 ## Invariants
 
@@ -43,7 +59,9 @@ OIDs: `OIDTCGVerifiedTPMRestricted`, `OIDTCGVerifiedTPMRestrictedPolicy`,
 - A quote must select exactly one bank; multi-bank and empty selections are
   absences.
 - Replay never extends EV_NO_ACTION. A StartupLocality event sets PCR 0's
-  initial value to its locality; every other register starts at zero.
+  initial value to its locality; every other register starts at zero. A
+  StartupLocality event after PCR 0 was set or extended is refused as forged.
+- `VerifyEKCertificate` refuses a CA certificate as forged.
 - Event-log digest sizes come only from the Spec ID header; a record naming
   an undeclared algorithm, or the same algorithm twice, is malformed.
 
@@ -66,28 +84,39 @@ trust source, otherwise `ErrTrustSource`:
   verified under the leaf key.
 
 Both the corim-meta signature validity and the unsigned CoRIM's RIM validity
-are enforced when present (`ErrNotYetValid`, `ErrExpired`). Every failure wraps
-a sentinel: `ErrMalformed`, `ErrSignerChain`, `ErrSignature`, `ErrTrustSource`,
+are enforced when present (`ErrNotYetValid`, `ErrExpired`). With an
+`OperatorPolicy` or `TenantPolicy` in the options, the signature's algorithm and
+key are checked against it first: a retired or unlisted algorithm is
+`cryptoagility.ErrAlgorithmRetired` or `cryptoagility.ErrNoAllowedAlgorithm`.
+Every other failure wraps a sentinel: `ErrMalformed`, `ErrSignerChain`, `ErrSignature`, `ErrTrustSource`,
 `ErrNotYetValid`, `ErrExpired`.
 
 `(*Manifest).PCRDigests(hash)` follows the TPM CoRIM convention of uint
 measurement keys as PCR indices and returns, per PCR, every digest of the
 requested SHA-2 hash. An index above 23 is `ErrPCRIndex`, a wrong-length digest
 `ErrDigestLength`, and a hash other than SHA-256, SHA-384 or SHA-512
-`ErrUnsupportedHash`. Results never alias the decoded CoRIM.
+`ErrUnsupportedHash`. A reference value whose class carries an index is a
+component, the digest of one boot event, and is skipped here;
+`(*Manifest).ComponentDigests(hash)` returns those. `(*Manifest).Registers()` and
+`RegisterDigests(name, hash)` return the values of the named registers of a
+confidential guest (`snp-measurement`, `snp-host-data`, `tdx-mrtd`, `tdx-rtmr0`
+to `tdx-rtmr3`); any other text key is `ErrRegisterName`. Results never alias the
+decoded CoRIM.
 
 Types: `VerifyOptions`, `Manifest` (`ID`, `Profile`, `Signer`, `NotBefore`,
-`NotAfter`, `ReferenceValues`), `ReferenceValue`, `Environment`, `Measurement`
+`NotAfter`, `ReferenceValues`, `SoftwareTags`), `ReferenceValue`, `Environment`, `Measurement`
 (exact `SVN` and `MinSVN` kept apart), `MeasurementKey`, `Digest` (with
 `Hash()`), and the `KeyKind*` constants.
 
 ## SDK
 
-`sdk/go/evidence` aliases every name above, plus `pkg/tpm2`
+`sdk/go/evidence` aliases the quote, certificate and event-log names above, the
+CoRIM names listed in [api.md](api.md), plus `pkg/tpm2`
 `VerifyCertify`, `VerifyCertifyByCertificate`, `VerifyCertifyRaw`,
 `CertifyVerification`, `VerifyCertifyOptions` and the `ErrCertify*`
 sentinels, and `pkg/attestation/peer` `VerifyIAK`, `VerifyIDevID`,
-`IsIAK`, `IsIDevID`, `DevIDPolicy`.
+`IsIAK`, `IsIDevID`, `DevIDPolicy`. It does not alias the IMA and virtual TPM
+names, `Substitution`, `SubstitutionError` or `ErrRegisterName`.
 
 ## Tests
 
@@ -98,3 +127,11 @@ SHA-384, a StartupLocality event, post-code and separator events) and replay
 is checked against hand-computed values. Every malformed-log rule has a case.
 Run with `make test-pkg`-style invocations or
 `go test ./pkg/attestation/evidence/`.
+
+## device-security-event-evidence
+
+The detail behind the `device-security-event-evidence` row of [SPEC.md](../SPEC.md); the design is [architecture.md](architecture.md#device-security-event-record).
+
+- EAT registers no security-event claim, so the submodule's claim key is go-xkms's own until one is registered.
+- A CMW wrapper (RFC 9999 §3.1, §3.3) adds no protection of its own (§8.1).
+- Once a UCCS leaves the Secure Channel it is unprotected data, and when it is forwarded it counts as originating at the forwarder (RFC 9781 §4).

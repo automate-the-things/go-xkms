@@ -55,10 +55,12 @@ const (
 var errListing = errors.New("listing refused")
 
 // hardwareProvider is the software backend declaring its keys hardware-held.
-// listErr, when set, fails its key listing.
+// listErr, when set, fails its key listing; foreign are listed after its own
+// keys.
 type hardwareProvider struct {
 	types.SymmetricKeyProvider
 	listErr error
+	foreign []*types.KeyAttributes
 }
 
 func (p *hardwareProvider) Capabilities() types.Capabilities {
@@ -71,7 +73,17 @@ func (p *hardwareProvider) ListKeys(ctx context.Context) ([]*types.KeyAttributes
 	if p.listErr != nil {
 		return nil, p.listErr
 	}
-	return p.SymmetricKeyProvider.ListKeys(ctx)
+	keys, err := p.SymmetricKeyProvider.ListKeys(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return append(keys, p.foreign...), nil
+}
+
+// foreignSecretKey describes a secret key other software put on a token, as
+// the PKCS#11 backend lists it.
+func foreignSecretKey(label string) *types.KeyAttributes {
+	return &types.KeyAttributes{CN: label, KeyType: types.KeyTypeSecret, StoreType: types.StorePKCS11}
 }
 
 // testNode is a real XKMSService behind the embedded client, with a software
@@ -345,6 +357,26 @@ func TestListHardwareKeys_PagedListingIsReadToItsEnd(t *testing.T) {
 	}
 }
 
+// TestReadAllPages_IsBoundByItsTotal ends a listing whose node promises another
+// page forever, whether it gives a total or none.
+func TestReadAllPages_IsBoundByItsTotal(t *testing.T) {
+	for name, total := range map[string]int{"without a total": 0, "beyond its total": 3} {
+		t.Run(name, func(t *testing.T) {
+			calls := 0
+			items, err := readAllPages(func(opts ...transport.ListOption) ([]int, transport.PageResponse, error) {
+				if calls++; calls > 10 {
+					return nil, transport.PageResponse{}, errListing
+				}
+				page := max(transport.BuildPageRequest(opts...).Page, 1)
+				return []int{page}, transport.PageResponse{Page: page, PageSize: 1, Total: total, HasMore: true}, nil
+			})
+			require.ErrorIs(t, err, errPagesDisagree)
+			assert.Empty(t, items)
+			assert.LessOrEqual(t, calls, total+1)
+		})
+	}
+}
+
 func TestProbeHardwareKeys_ReturnsTheKeysNoLongerListed(t *testing.T) {
 	node := newTestNode(t)
 	node.generate(t, "", hardwareName, "kept")
@@ -515,6 +547,29 @@ func TestProbeHardwareKeys_LostCurrentVersionIsAMissingKey(t *testing.T) {
 	}
 }
 
+// TestListHardwareKeys_KeyWithoutAVersionRecord covers a key whose version
+// record is gone. Its first version is then the current one, as it is for a key
+// that was never rotated. Without that version nothing tells which is current.
+func TestListHardwareKeys_KeyWithoutAVersionRecord(t *testing.T) {
+	node := newTestNode(t)
+	node.generate(t, "", hardwareName, "k")
+	node.rotate(t, "", "k")
+	require.NoError(t, node.service.KeyVersionStore().Delete(as(""), "", hardwareName, "k"))
+
+	keys, err := ListHardwareKeys(as(""), node.client)
+	require.NoError(t, err)
+	require.Equal(t, []string{"hardware/k"}, names(keys))
+	assert.Equal(t, uint32(1), keys[0].KeyVersion)
+	assert.False(t, keys[0].CurrentMissing)
+
+	node.lose(t, "", "k")
+	keys, err = ListHardwareKeys(as(""), node.client)
+	incomplete := requireIncomplete(t, keys, err)
+	assert.Equal(t, hardwareName, incomplete.Backend)
+	require.ErrorIs(t, err, errNoVersionRecord)
+	assert.ErrorContains(t, err, `"k"`)
+}
+
 // Two tenants' keys share a name and one has lost its current version: the
 // listing names no tenant, so the list is refused rather than guessed.
 func TestListHardwareKeys_LostKeyOfAnUnclearTenantFailsTheList(t *testing.T) {
@@ -536,18 +591,100 @@ func TestListHardwareKeys_LostKeyOfAnUnclearTenantFailsTheList(t *testing.T) {
 }
 
 func TestListHardwareKeys_TwoKeysOfOneNameFailTheList(t *testing.T) {
-	node := newTestNode(t)
-	node.generate(t, "", hardwareName, "shared")
-	node.generate(t, tenantA, hardwareName, "shared")
-	_, err := ListHardwareKeys(as(""), node.client)
-	require.NoError(t, err, "each tenant has its own names")
+	for _, name := range []string{"shared", "shared--v2"} {
+		t.Run(name, func(t *testing.T) {
+			node := newTestNode(t)
+			node.generate(t, "", hardwareName, "shared")
+			node.generate(t, tenantA, hardwareName, "shared")
+			_, err := ListHardwareKeys(as(""), node.client)
+			require.NoError(t, err, "each tenant has its own names")
 
-	node.generateSecret(t, "shared")
+			node.generateSecret(t, name)
+			keys, err := ListHardwareKeys(as(""), node.client)
+			incomplete := requireIncomplete(t, keys, err)
+			assert.Equal(t, hardwareName, incomplete.Backend)
+			var collision *KeyNameCollisionError
+			require.ErrorAs(t, err, &collision)
+			assert.Equal(t, KeyNameCollisionError{KeyID: "shared"}, *collision)
+			assert.Contains(t, err.Error(), `"shared"`)
+		})
+	}
+}
+
+// The service does not list the node's wrapping key, nor a secret key it did
+// not make. No backup carries either, so the list names them.
+func TestListHardwareKeys_NamesAKeyTheServiceDoesNotList(t *testing.T) {
+	node := newTestNode(t)
+	node.generate(t, "", hardwareName, "node-key")
+	node.generateSecret(t, seal.SealKeyCN)
+	node.hardware.foreign = []*types.KeyAttributes{foreignSecretKey("theirs"), foreignSecretKey("theirs--v2"), foreignSecretKey("other--v3")}
+
+	resp, err := node.client.ListKeys(as(""), hardwareName)
+	require.NoError(t, err)
+	require.Len(t, resp.Keys, 1)
+
 	keys, err := ListHardwareKeys(as(""), node.client)
-	incomplete := requireIncomplete(t, keys, err)
-	assert.Equal(t, hardwareName, incomplete.Backend)
-	var collision *KeyNameCollisionError
-	require.ErrorAs(t, err, &collision)
-	assert.Equal(t, KeyNameCollisionError{KeyID: "shared"}, *collision)
-	assert.Contains(t, err.Error(), `"shared"`)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{
+		"hardware/node-key", "hardware/" + seal.SealKeyCN, "hardware/theirs", "hardware/theirs--v2", "hardware/other--v3",
+	}, names(keys))
+	for _, k := range keys {
+		assert.False(t, k.CurrentMissing)
+		assert.NotEmpty(t, k.BackendType)
+		assert.NotEmpty(t, k.KeyType)
+	}
+
+	missing, err := ProbeHardwareKeys(as(""), node.client, keys)
+	require.NoError(t, err)
+	assert.Empty(t, missing)
+
+	node.hardware.foreign = nil
+	missing, err = ProbeHardwareKeys(as(""), node.client, keys)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"hardware/theirs", "hardware/theirs--v2", "hardware/other--v3"}, names(missing))
+}
+
+// A key the service does not list, whose name another key has, is not left
+// out in silence: the list fails.
+func TestListHardwareKeys_HiddenKeyOfATakenNameFailsTheList(t *testing.T) {
+	for name, tc := range map[string]struct {
+		prepare func(*testing.T, *testNode)
+		foreign []*types.KeyAttributes
+		is      error
+	}{
+		"version name of a secret key": {
+			prepare: func(t *testing.T, n *testNode) { n.generateSecret(t, "k") },
+			foreign: []*types.KeyAttributes{foreignSecretKey("k--v2")},
+		},
+		"two foreign keys": {
+			foreign: []*types.KeyAttributes{foreignSecretKey("k"), foreignSecretKey("k")},
+		},
+		"name of a tenant's key": {
+			prepare: func(t *testing.T, n *testNode) { n.generate(t, tenantA, hardwareName, "k") },
+			foreign: []*types.KeyAttributes{foreignSecretKey("k")},
+			is:      errHiddenKeyUnclear,
+		},
+		"no name at all": {
+			foreign: []*types.KeyAttributes{foreignSecretKey("")},
+			is:      errUnnamedKey,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			node := newTestNode(t)
+			if tc.prepare != nil {
+				tc.prepare(t, node)
+			}
+			node.hardware.foreign = tc.foreign
+
+			keys, err := ListHardwareKeys(as(""), node.client)
+			requireIncomplete(t, keys, err)
+			if tc.is != nil {
+				assert.ErrorIs(t, err, tc.is)
+				return
+			}
+			var collision *KeyNameCollisionError
+			require.ErrorAs(t, err, &collision)
+			assert.Equal(t, "k", collision.KeyID)
+		})
+	}
 }

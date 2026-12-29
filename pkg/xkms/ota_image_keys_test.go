@@ -399,9 +399,8 @@ func TestSignOTAImage_RefusesAMalformedSignerSignature(t *testing.T) {
 	_, err = svc.SignOTAImage(ctx, &transport.OTAImageSignRequest{
 		Backend: "software", BoardID: "cm4", Data: digest[:], DataIsDigest: true,
 	})
-	var encErr *ErrOTASignatureEncoding
-	require.ErrorAs(t, err, &encErr)
-	assert.ErrorIs(t, err, ErrInvalidSignature)
+	require.ErrorIs(t, err, ErrSignatureEncoding)
+	require.NotErrorIs(t, err, ErrInvalidSignature)
 }
 
 // malformedSignatureProvider hands out signers that return bytes which are

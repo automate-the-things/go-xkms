@@ -1,26 +1,35 @@
 # Troubleshooting
 
-> **Status: REFERENCE** · Last verified: 2026-10-12
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Legacy, unabsorbed troubleshooting notes for the ACME SPAs and the `trusted-acme-client` desktop GUI.
 
 ## Build issues
 
-### `ErrGUINotAvailable` when launching `trusted-acme-client`
+### `trusted-acme-client` prints help and opens no window
 
-The binary was built without the `gui` tag (`cmd/acme-client/gui_nogui.go`).
-Rebuild it with `go build -tags gui ./cmd/acme-client`.
+The binary found no display, or it was built without the `gui` tag
+(`cmd/acme-client/gui_nogui.go`). It prints
+`no subcommand specified and no display available` and the help text. On Linux
+set `DISPLAY` or `WAYLAND_DISPLAY`. For a build without the tag, rebuild with
+`CGO_ENABLED=1 go build -tags "gui production webkit2_41" ./cmd/acme-client`.
+
+### A `gui` build starts but opens no window
+
+The binary was built with `-tags gui` alone. Wails then links a stub without a
+webview. Add the `production` tag, as above.
 
 ### WebKit2GTK or GTK errors on Linux
 
 Install the development libraries:
 ```bash
 # Debian/Ubuntu
-sudo apt install libgtk-3-dev libwebkit2gtk-4.0-dev
+sudo apt install libgtk-3-dev libwebkit2gtk-4.1-dev
 
 # Fedora
-sudo dnf install gtk3-devel webkit2gtk4.0-devel
+sudo dnf install gtk3-devel webkit2gtk4.1-devel
 ```
-If only WebKit2GTK 4.1 is available, add Wails' `webkit2_41` tag: `-tags gui,webkit2_41`.
+The `webkit2_41` tag selects WebKit2GTK 4.1. If only 4.0 is available, install
+that package and leave the tag out.
 
 ### cgo errors with `-tags gui`
 
@@ -60,7 +69,7 @@ differs from the request `Host`.
 
 This is expected outside Wails, for example under `npm run dev:*`. The
 frontend then uses the same-origin `''` base, and the Vite proxy forwards
-`/api`.
+`/api`. It does not forward `/admin`.
 
 ### xkmsd admin UI returns 404
 

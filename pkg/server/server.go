@@ -629,6 +629,10 @@ type Server struct {
 	// certificates retries the TLS server certificate (#3405); zero is
 	// defaultCAAwaitRetryInterval.
 	caAwaitRetryInterval time.Duration
+	// revocationLogRetryInterval is the first wait before revocation entries
+	// the transparency log did not take at start are retried; zero is
+	// defaultRevocationLogRetryInterval.
+	revocationLogRetryInterval time.Duration
 	// ensureTLSCertFn and upgradeTLSCertFn, when a test sets them, replace
 	// ensureTLSServerCert and upgradeUnifiedTLSCert in the post-import worker
 	// (awaitIssuedTLSServerCert).
@@ -830,53 +834,6 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 	// Setup logging
 	logger := setupLogger(cfg.Logging)
 
-	// Apply the configured weak-hash policy to pkg/types. This is the
-	// composition root: pkg/types refuses the collision-broken digests until
-	// something applies a configuration, so a deployment that needs SHA-1/MD5
-	// for legacy interop or PKCS#11 conformance gets them only by setting
-	// crypto.allow_weak_hashes, and a deployment that says nothing keeps the
-	// secure default. In FIPS mode SetAllowWeakHashes ignores the request: the
-	// approved-algorithm boundary belongs to the validated module, which the Go
-	// toolchain selects (GOFIPS140 at build time, GODEBUG=fips140 at run time),
-	// and no configuration file can widen it.
-	types.SetAllowWeakHashes(cfg.Crypto.AllowWeakHashes)
-
-	// Same shape for the key-wrap constructions that authenticate nothing.
-	// pkg/types refuses RSA_PKCS1_V1_5, AES_CBC_PAD and AES_CBC until this
-	// applies a configuration, because C_UnwrapKey takes a caller-supplied
-	// blob over every transport and each of them turns it into a decryption
-	// oracle. FIPS mode ignores the request on the same terms.
-	types.SetAllowLegacyKeyWrap(cfg.Crypto.AllowLegacyKeyWrap)
-
-	// Log the resulting posture so which algorithms this process will perform is
-	// unambiguous in the operator's logs, and name the digests when the operator
-	// has opted into the forgeable ones.
-	switch {
-	case types.FIPSMode():
-		logger.Info("FIPS 140-3 mode active; non-approved algorithms are refused",
-			slog.Any("refused_hashes", types.WeakHashNames()),
-			slog.Any("refused_key_wrap", types.LegacyKeyWrapNames()))
-	case types.AllowWeakHashes():
-		logger.Warn("crypto.allow_weak_hashes is enabled; collision-broken digests will be used "+
-			"for signing, certificates and attestation. Signatures produced over them are forgeable; "+
-			"enable this only for legacy interop or PKCS#11 conformance",
-			slog.Any("admitted_hashes", types.WeakHashNames()))
-	default:
-		logger.Info("collision-broken digests are refused (crypto.allow_weak_hashes=false)",
-			slog.Any("refused_hashes", types.WeakHashNames()),
-			slog.Bool("legacy_key_wrap_available", types.AllowLegacyKeyWrap()))
-	}
-
-	// The unauthenticated key-wrap constructions get their own warning: an
-	// operator who enabled them has opened a decryption oracle on C_UnwrapKey,
-	// which is a different exposure from a forgeable signature.
-	if !types.FIPSMode() && types.AllowLegacyKeyWrap() {
-		logger.Warn("crypto.allow_legacy_key_wrap is enabled; C_UnwrapKey accepts a caller-supplied "+
-			"blob under these mechanisms, so an unwrap success is not evidence the blob came from "+
-			"this service",
-			slog.Any("admitted_key_wrap", types.LegacyKeyWrapNames()))
-	}
-
 	// Create context with cancellation
 	ctx, cancel := context.WithCancel(context.Background())
 
@@ -926,6 +883,68 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 	if err := s.refusePKCS11NotCompiledIn(); err != nil {
 		cancel()
 		return nil, &ErrServiceInit{Service: "backends", Err: err}
+	}
+	// So is any other backend the configuration uses that is not compiled in,
+	// whichever key names it.
+	if err := refuseBackendsNotCompiledIn(cfg); err != nil {
+		cancel()
+		return nil, &ErrServiceInit{Service: "backends", Err: err}
+	}
+
+	// Apply the configured weak-hash policy to pkg/types, after the refusals
+	// above: the policy is process-wide, so a refused configuration must not
+	// change it for a service already running in this process. This is the
+	// composition root: pkg/types refuses the collision-broken digests until
+	// something applies a configuration, so a deployment that needs SHA-1/MD5
+	// for legacy interop or PKCS#11 conformance gets them only by setting
+	// crypto.allow_weak_hashes, and a deployment that says nothing keeps the
+	// secure default. In FIPS mode SetAllowWeakHashes ignores the request: the
+	// approved-algorithm boundary belongs to the validated module, which the Go
+	// toolchain selects (GOFIPS140 at build time, GODEBUG=fips140 at run time),
+	// and no configuration file can widen it.
+	types.SetAllowWeakHashes(cfg.Crypto.AllowWeakHashes)
+
+	// Same shape for the key-wrap constructions that authenticate nothing.
+	// pkg/types refuses RSA_PKCS1_V1_5, AES_CBC_PAD and AES_CBC until this
+	// applies a configuration, because C_UnwrapKey takes a caller-supplied
+	// blob over every transport and each of them turns it into a decryption
+	// oracle. FIPS mode ignores the request on the same terms.
+	types.SetAllowLegacyKeyWrap(cfg.Crypto.AllowLegacyKeyWrap)
+
+	// The metrics package collects unless it is told not to. The embedded node
+	// serves requests before Start, so the switch goes off here;
+	// initializeMetrics turns it on for a server with metrics.enabled.
+	if !cfg.Metrics.Enabled {
+		metrics.Disable()
+	}
+
+	// Log the resulting posture so which algorithms this process will perform is
+	// unambiguous in the operator's logs, and name the digests when the operator
+	// has opted into the forgeable ones.
+	switch {
+	case types.FIPSMode():
+		logger.Info("FIPS 140-3 mode active; non-approved algorithms are refused",
+			slog.Any("refused_hashes", types.WeakHashNames()),
+			slog.Any("refused_key_wrap", types.LegacyKeyWrapNames()))
+	case types.AllowWeakHashes():
+		logger.Warn("crypto.allow_weak_hashes is enabled; collision-broken digests will be used "+
+			"for signing, certificates and attestation. Signatures produced over them are forgeable; "+
+			"enable this only for legacy interop or PKCS#11 conformance",
+			slog.Any("admitted_hashes", types.WeakHashNames()))
+	default:
+		logger.Info("collision-broken digests are refused (crypto.allow_weak_hashes=false)",
+			slog.Any("refused_hashes", types.WeakHashNames()),
+			slog.Bool("legacy_key_wrap_available", types.AllowLegacyKeyWrap()))
+	}
+
+	// The unauthenticated key-wrap constructions get their own warning: an
+	// operator who enabled them has opened a decryption oracle on C_UnwrapKey,
+	// which is a different exposure from a forgeable signature.
+	if !types.FIPSMode() && types.AllowLegacyKeyWrap() {
+		logger.Warn("crypto.allow_legacy_key_wrap is enabled; C_UnwrapKey accepts a caller-supplied "+
+			"blob under these mechanisms, so an unwrap success is not evidence the blob came from "+
+			"this service",
+			slog.Any("admitted_key_wrap", types.LegacyKeyWrapNames()))
 	}
 
 	// Decide whether the qrdb node's own barrier encrypts the data plane (the
@@ -2841,6 +2860,7 @@ func (s *Server) initializeCA() error {
 			s.logger.Warn("Transparency log: deferred CA issuance entries not appended yet; the next issuance retries", "error", err)
 		}
 	}
+	s.flushPendingRevocations(trustedCA)
 
 	cn := s.config.CA.Identity[0].Subject.CommonName
 	s.logger.Info("CA initialized", "identity", cn)
@@ -2880,6 +2900,64 @@ func (s *Server) initializeCA() error {
 	}
 
 	return nil
+}
+
+// flushPendingRevocations retries first after defaultRevocationLogRetryInterval
+// and then after twice the last wait, up to maxRevocationLogRetryInterval: a log
+// that stays unreachable is not asked forever at the first rate.
+const (
+	defaultRevocationLogRetryInterval = time.Minute
+	maxRevocationLogRetryInterval     = 15 * time.Minute
+)
+
+// nextRevocationLogRetry returns the wait that follows a failed try made after
+// wait.
+func nextRevocationLogRetry(wait time.Duration) time.Duration {
+	return min(2*wait, maxRevocationLogRetryInterval)
+}
+
+// flushPendingRevocations logs the revocations an earlier run recorded and did
+// not log. What the log does not take now is retried, ever less often, until
+// every entry is in it or the server shuts down: a claim a stopped run left
+// on a record lapses only minutes later, and the log may not be up yet.
+func (s *Server) flushPendingRevocations(trustedCA any) {
+	flusher, ok := trustedCA.(interface{ FlushPendingRevocations(context.Context) error })
+	if !ok {
+		return
+	}
+	err := flusher.FlushPendingRevocations(s.ctx)
+	if err == nil {
+		return
+	}
+	s.logger.Warn("Transparency log: revocation entries not appended yet; retrying", "error", err)
+	interval := s.revocationLogRetryInterval
+	if interval <= 0 {
+		interval = defaultRevocationLogRetryInterval
+	}
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		timer := time.NewTimer(interval)
+		defer timer.Stop()
+		for {
+			select {
+			case <-s.ctx.Done():
+				return
+			case <-timer.C:
+			}
+			if err := flusher.FlushPendingRevocations(s.ctx); err != nil {
+				if s.ctx.Err() != nil {
+					return
+				}
+				interval = nextRevocationLogRetry(interval)
+				s.logger.Warn("Transparency log: revocation entries not appended yet; retrying", "retry_in", interval, "error", err)
+				timer.Reset(interval)
+				continue
+			}
+			s.logger.Info("Transparency log: pending revocation entries appended")
+			return
+		}
+	}()
 }
 
 // defaultCAAwaitRetryInterval is the retry interval of awaitIssuedTLSServerCert.
@@ -4428,7 +4506,6 @@ func (s *Server) shutdown() error {
 	if s.xkmsService != nil {
 		s.xkmsService.ClearBootstrapListenerKeys()
 	}
-	raftAdv := s.raftClusterAdvertiser
 	metricsSrv := s.metricsServer
 	s.mu.Unlock()
 
@@ -4478,10 +4555,7 @@ func (s *Server) shutdown() error {
 	}
 
 	// Shutdown the Raft cluster-TLS Noise advertiser (first node only)
-	if raftAdv != nil {
-		s.logger.Info("Stopping Raft cluster-TLS advertiser...")
-		raftAdv.Stop()
-	}
+	s.stopRaftClusterAdvertiser()
 
 	// Wait for all goroutines to finish
 	done := make(chan struct{})

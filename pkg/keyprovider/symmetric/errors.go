@@ -22,6 +22,10 @@ var (
 	// ErrInvalidPassword is returned when password decryption fails.
 	ErrInvalidPassword = errors.New("invalid password or corrupted data")
 
+	// errNoKeyDerivation is returned for a key stored under a password in a
+	// layout that names no key derivation. The layout is not read.
+	errNoKeyDerivation = errors.New("symmetric: the stored key names no key derivation: its layout is not supported, store the key again")
+
 	// ErrUnsupportedCipherMode is returned when types.EncryptOptions.Mode or
 	// types.DecryptOptions.Mode names anything other than the empty default
 	// (AEAD), types.CipherModeCBC, types.CipherModeCBCPad, or

@@ -1,2 +1,26 @@
 # Gitleaks findings that are public test vectors, not secrets.
 # Format: <file>:<rule>:<line> (commit-free, so bot copies of a commit match too).
+
+# RFC 9935, appendix C: the example ML-KEM private keys the standard prints.
+docs/references/rfc-9935.txt:private-key:720
+docs/references/rfc-9935.txt:private-key:739
+docs/references/rfc-9935.txt:private-key:840
+docs/references/rfc-9935.txt:private-key:953
+docs/references/rfc-9935.txt:private-key:972
+docs/references/rfc-9935.txt:private-key:1113
+docs/references/rfc-9935.txt:private-key:1266
+docs/references/rfc-9935.txt:private-key:1285
+docs/references/rfc-9935.txt:private-key:1466
+docs/references/rfc-9935.txt:private-key:2955
+docs/references/rfc-9935.txt:private-key:2997
+docs/references/rfc-9935.txt:private-key:3037
+docs/references/rfc-9935.txt:private-key:3077
+
+# draft-ietf-suit-manifest-38, appendix B: the example key and the example
+# envelopes the draft prints.
+docs/references/suit/draft-ietf-suit-manifest-38.txt:private-key:4541
+docs/references/suit/draft-ietf-suit-manifest-38.txt:generic-api-key:4718
+docs/references/suit/draft-ietf-suit-manifest-38.txt:generic-api-key:4831
+docs/references/suit/draft-ietf-suit-manifest-38.txt:generic-api-key:5178
+docs/references/suit/draft-ietf-suit-manifest-38.txt:generic-api-key:5345
+docs/references/suit/draft-ietf-suit-manifest-38.txt:generic-api-key:5507

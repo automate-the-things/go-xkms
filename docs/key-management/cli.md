@@ -1,6 +1,6 @@
 # Key Management — CLI
 
-> **Status: NORMATIVE** · Feature: `key-management` · Repo: `go-xkms` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `key-management` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 Binary: `xkmsctl`. Command groups covered here: `key`, `backends`,
 `algorithms`. Source: `cmd/xkmsctl/key.go`, `cmd/xkmsctl/root.go`,
@@ -64,7 +64,10 @@ xkmsctl key generate web-tls --key-algorithm ecdsa --curve P-384 --backend tpm2
 
 ### `key list` / `key get <key-id>` / `key delete <key-id>`
 
-`get` and `delete` take `--key-type` (default `tls`).
+`get` and `delete` take `--key-type` (default `tls`). `delete` schedules the
+deletion: the key can no longer be used, and its material is destroyed when
+the default window of 30 days ends. There is no verb to cancel a deletion; use
+the API ([`../key-policy-and-crypto/engineering.md`](../key-policy-and-crypto/engineering.md#scheduled-deletion)).
 
 ```
 xkmsctl key list --backend pkcs11
@@ -163,10 +166,8 @@ xkmsctl key copy web-tls web-tls-backup --dest-backend software
 ```
 
 The copy takes its algorithm, size, curve, hash and partition from the source
-key, on every transport (go-xkms#1218). `--key-type`, `--key-algorithm`,
-`--key-size` and `--curve` used to be accepted here too and silently ignored;
-they were removed from the flags, the request and the TypeScript SDK mirror
-rather than left as dead input (go-xkms#1223). The source backend must support
+key, on every transport. There is no `--key-type`, `--key-algorithm`,
+`--key-size` or `--curve` flag. The source backend must support
 export and the destination backend import; a missing half is refused with
 `501` / `Unimplemented` naming it (`key import not supported` for the
 destination). A source key whose
@@ -270,7 +271,7 @@ The flags are defined at `key_ota_image.go:184-188`.
   prints the `key_id`, `board_id`, `version`, `raw` and `cose_key` fields
   (`key_ota_image.go:73-91`, `:160-169`). A board without a key exits 1
   with `failed to export the OTA image public key` and the server's
-  not-found reason (`errors.go:874`).
+  not-found reason (`errors.go:877`).
 - `sign` signs the file with the current version and prints the base64
   ES256 signature and the version. The signature is the RFC 9053 §2.1
   fixed-width `r || s`, 64 bytes; `key sign` and every other
@@ -287,9 +288,9 @@ xkmsctl key ota-image sign cm4 firmware.bin --backend software
 xkmsd validates the board id and the algorithm. When it refuses a request,
 the verb exits 1 and prints the typed error: `failed to create the OTA
 image key`, `failed to rotate the OTA image key` or `failed to sign the OTA
-image`, followed by the server's reason (`cmd/xkmsctl/errors.go:862`,
-`:866`, `:878`). When `sign` cannot read the image file, it exits 1 with
-`failed to read data file` and sends nothing (`errors.go:783`,
+image`, followed by the server's reason (`cmd/xkmsctl/errors.go:865`,
+`:869`, `:881`). When `sign` cannot read the image file, it exits 1 with
+`failed to read data file` and sends nothing (`errors.go:786`,
 `key_ota_image.go:110-114`).
 
 ## Exit codes
@@ -303,15 +304,18 @@ image`, followed by the server's reason (`cmd/xkmsctl/errors.go:862`,
 Definitions exist today in `test/integration/api/commands/commands.go` for
 `key-generate-rsa`, `key-generate-ecdsa`, `key-generate-ed25519`,
 `key-generate-symmetric-exportable`, `key-generate-symmetric-sensitive`,
-`key-list`, `key-get`, `key-delete`, `key-sign`, `key-verify`,
-`backends-list`, `version`.
+`key-generate-tpm2`, `key-list`, `key-get`, `key-delete`, `key-sign`,
+`key-verify`, `key-get-import-params`, `key-wrap`, `key-unwrap`,
+`key-import`, `key-export`, `key-import-exported`, `key-attest`,
+`key-policy`, `key-rotate`, `key-rotate-all`, `key-versions`,
+`key-version-enable`, `key-version-disable`, `key-version-enable-all`,
+`key-version-disable-all`, `key-version-retire`, `backends-list`,
+`version`.
+`algorithms` is defined in `commands_platform.go` beside it.
 
 **Defect (parity suite is behind):** `key encrypt`, `key decrypt`,
-`key encrypt-asym`, `key rotate`, `key import`, `key export`,
-`key export-material`, `key copy`, `key get-import-params`, `key wrap`,
-`key unwrap`, `key wrap-by-id`, `key unwrap-by-id`, `key attest`,
-`key derive-ecdh`, `key ota-image create`, `key ota-image rotate`,
-`key ota-image export`, `key ota-image sign`, `key versions`, `key version`,
-`key rotate-all`, `backends info` and `algorithms` have no
-`CommandDefinition`. Adding them is mechanical — extend the table and the
+`key encrypt-asym`, `key export-material`, `key copy`, `key wrap-by-id`,
+`key unwrap-by-id`, `key derive-ecdh`, `key ota-image create`,
+`key ota-image rotate`, `key ota-image export`, `key ota-image sign` and
+`backends info` have no `CommandDefinition`. Adding them is mechanical — extend the table and the
 runner picks them up on all protocols.
