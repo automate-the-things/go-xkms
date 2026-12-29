@@ -231,7 +231,7 @@ func (m *TenantPasswordStoreManager) sessionPolicy(ctx context.Context, tenantID
 	if err != nil {
 		return nil, false, err
 	}
-	passes := policy.allows(session.openedWith())
+	passes := policy.allows(session.openedWith)
 	return policy, passes, nil
 }
 
