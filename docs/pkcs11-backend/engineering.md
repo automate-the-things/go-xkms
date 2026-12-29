@@ -125,21 +125,22 @@ require `EnableHardwareStorage`.
 
 | Operation | Mechanism | Source |
 |---|---|---|
-| RSA key pair generation | `CKM_RSA_PKCS_KEY_PAIR_GEN` | `signer_rsa.go:452` |
+| RSA key pair generation | `CKM_RSA_PKCS_KEY_PAIR_GEN` | `signer_rsa.go:454` |
 | RSA PKCS#1 v1.5 sign | `CKM_RSA_PKCS` (DigestInfo prefix built in software) | `signer_rsa.go:146` |
 | RSA-PSS sign | `CKM_RSA_PKCS_PSS` | `signer_rsa.go:192` |
 | RSA PKCS#1 v1.5 decrypt | `CKM_RSA_PKCS` | `signer_rsa.go:227` |
 | RSA-OAEP decrypt | `CKM_RSA_PKCS_OAEP` | `signer_rsa.go:277` |
 | EC key pair generation | `CKM_EC_KEY_PAIR_GEN` | `signer_ecdsa.go:319` |
 | ECDSA sign | `CKM_ECDSA` (raw R‖S, re-encoded to ASN.1 DER) | `signer_ecdsa.go:105` |
-| Ed25519 key pair generation | `CKM_EC_EDWARDS_KEY_PAIR_GEN` (0x1055), `CKA_EC_PARAMS` = OID 1.3.101.112 | `pkcs11.go:1616` |
-| Ed25519 sign | `CKM_EDDSA` (0x1057) over the full message | `pkcs11.go:2433` |
-| ML-DSA key pair generation | `CKM_ML_DSA_KEY_PAIR_GEN` | `pkcs11.go:1380` |
-| AES key generation | `CKM_AES_KEY_GEN` | `pkcs11.go:1694` |
+| Ed25519 key pair generation | `CKM_EC_EDWARDS_KEY_PAIR_GEN` (0x1055), `CKA_EC_PARAMS` = OID 1.3.101.112 | `pkcs11.go:1623` |
+| Ed25519 sign | `CKM_EDDSA` (0x1057) over the full message | `pkcs11.go:2440` |
+| ML-DSA key pair generation | `CKM_ML_DSA_KEY_PAIR_GEN` | `pkcs11.go:1387` |
+| AES key generation | `CKM_AES_KEY_GEN` | `pkcs11.go:1701` |
 | AES-GCM encrypt/decrypt | `CKM_AES_GCM` | `pkcs11_symmetric.go:438,568` |
 | ECDH key agreement | `CKM_ECDH1_DERIVE` with `CKD_NULL` | `pkcs11_ecdh.go:365` |
-| Key unwrap (hybrid stage 2) | `CKM_AES_KEY_WRAP_PAD` | `pkcs11_importexport.go:629` |
-| Random | `C_GenerateRandom` | `pkcs11.go:932` |
+| Hybrid key import, in one step | `CKM_RSA_AES_KEY_WRAP`, where the token lists it with `CKF_UNWRAP` | `rsa_aes_params.go` |
+| Hybrid key import, second of two steps | `CKM_AES_KEY_WRAP_PAD` | `pkcs11_importexport.go:638` |
+| Random | `C_GenerateRandom` | `pkcs11.go:939` |
 
 ## Key generation and algorithm limits
 
@@ -150,17 +151,23 @@ curve OID is `ErrUnsupportedKeyAlgorithm`. Ed25519 requires PKCS#11 v3.0
 Edwards support (SoftHSM ≥ 2.6) and is rejected on YubiKey PIV. ML-DSA is
 refused unless `probeQuantumMechanisms` saw both the key-pair-gen and the
 signing mechanism, and the token's key size range covers the requested
-parameter set. ML-KEM keys are always refused (`pkcs11.go:1363-1365`). `Capabilities().QuantumSigning` follows the
+parameter set. ML-KEM keys are always refused (`pkcs11.go:1370-1372`). `Capabilities().QuantumSigning` follows the
 same probe; `.KeyEncapsulation` is always false. AES accepts 128/192/256 bits
 only. Generated key pairs are `CKA_TOKEN=true`, `CKA_PRIVATE=true`,
 `CKA_SENSITIVE=true`.
 
+An RSA key has one role: it works on data or on keys, never on both, and a
+token such as OP-TEE's refuses a template that mixes the two. A caller's key
+signs, verifies, encrypts and decrypts, and is made with `CKA_WRAP` and
+`CKA_UNWRAP` false. The backend's own wrapping key is described below. A key
+made by an earlier release keeps the attributes it has and goes on working.
+
 ## Signing, decryption, symmetric, ECDH — see the mechanism map above for the wire mechanism; behavioral notes:
 
-- `Verify(attrs, digest, signature)` (`pkcs11.go:1830`) verifies RSA,
+- `Verify(attrs, digest, signature)` (`pkcs11.go:1837`) verifies RSA,
   ECDSA and Ed25519 **in software** from the public key read back off the
   token, and ML-DSA on the token with `C_Verify` (`verifyPublicKey`,
-  `:1860-1879`). RSA-PSS and OAEP map SHA-1/224/256/384/512 to their
+  `:1867-1886`). RSA-PSS and OAEP map SHA-1/224/256/384/512 to their
   `CKM_`/`CKG_MGF1_` pair (`signer_rsa.go:40-46`).
 - AES-GCM: nonce fixed at 12 bytes; tag length defaults to 16 bytes,
   accepts 12–16 (`resolveGCMTagSize`); every encrypt consults
@@ -175,14 +182,14 @@ only. Generated key pairs are `CKA_TOKEN=true`, `CKA_PRIVATE=true`,
   `SupportedCurves` is at `:66-125`. Generated EC private keys carry
   `CKA_DERIVE=true` (`signer_ecdsa.go:308`), so they are usable as ECDH base
   keys on a conforming token.
-- `GenerateRandom` (`pkcs11.go:917-942`) draws from `C_GenerateRandom`.
-  `Get`/`Save` return `backend.ErrNotSupported` (`pkcs11.go:401-428`): key
-  material stays in the token. `RotateKey` (`:902`) is
+- `GenerateRandom` (`pkcs11.go:924-949`) draws from `C_GenerateRandom`.
+  `Get`/`Save` return `backend.ErrNotSupported` (`pkcs11.go:408-435`): key
+  material stays in the token. `RotateKey` (`:909`) is
   `ErrOperationNotSupported`.
 - `DeleteKey` destroys the objects and then confirms they are gone
-  (`verifyKeyRemoved`, `pkcs11.go:577-585`). `ListKeys` (`:650`) pages
+  (`verifyKeyRemoved`, `pkcs11.go:584-592`). `ListKeys` (`:657`) pages
   `C_FindObjects` in batches with no upper bound on the count
-  (`findAllObjects`, `:452-476`).
+  (`findAllObjects`, `:459-483`).
 
 ## Import/export ceremony
 
@@ -192,14 +199,31 @@ persistent RSA-4096 wrapping key pair labeled `go-xkms-wrapping-key`
 (no expiry — the key lives in the token). Accepted import algorithms:
 `RSAES_OAEP_SHA_1`, `RSAES_OAEP_SHA_256`, `RSA_AES_KEY_WRAP_SHA_1`,
 `RSA_AES_KEY_WRAP_SHA_256`. `ExportKey` accepts only the two `RSAES_OAEP`
-algorithms. The hybrid unwrap path
-(`importKeyHybrid`) exists because SoftHSM2 refuses `C_UnwrapKey` with
-`CKM_RSA_PKCS_OAEP` for secret keys — it decrypts an ephemeral AES KEK to
-host memory, re-imports it as a session object, unwraps the target with
-`CKM_AES_KEY_WRAP_PAD`, and destroys the KEK. The hybrid blob is
+algorithms. The hybrid blob is
 `[4-byte length][wrapped AES key][wrapped key material]`
-(`pkcs11_importexport.go:525`); the host copy of the KEK is wiped after use
-(`unwrapWithEphemeralKEK`, `:605-637`). The wrapping key is
+(`pkcs11_importexport.go:529`), whatever the token does with it.
+
+At login the backend reads, beside the mechanism list, the flags of the
+mechanisms that move keys (`probeKeyTransport`, `rsa_aes_params.go`). It asks
+what the token lists, not which token it is, and `importKeyHybrid` follows the
+answer:
+
+| The token lists | The two `RSA_AES_KEY_WRAP` algorithms |
+|---|---|
+| `CKM_RSA_AES_KEY_WRAP` with `CKF_UNWRAP` | One `C_UnwrapKey` with that mechanism, on the blob without its length. The import never brings the AES key to host memory. |
+| Not that, but OAEP decryption and `CKM_AES_KEY_WRAP_PAD` with `CKF_UNWRAP` | Two steps: the token decrypts the AES KEK to host memory, takes it back as a session object, unwraps the target with it and destroys it. The host copy is wiped after use (`unwrapWithEphemeralKEK`, `:614-646`). |
+| Neither | `GetImportParameters` and `ImportKey` return `backend.ErrOperationNotSupported`. |
+
+`Capabilities().Import` is false when the token has no way to import, and
+`Capabilities().Export` when it does not wrap with `CKM_RSA_PKCS_OAEP`;
+`ExportKey` then returns `backend.ErrOperationNotSupported`. Before the first
+login the token has not been asked, and both are true. SoftHSM 2.7.0 lists the
+one step and 2.6.1 does not; OP-TEE lists the one step, and no export.
+
+The wrapping key follows the same answer. Where the token unwraps in one step
+the key is made to unwrap and for nothing else. Where it does not, the key
+also decrypts, which the two steps need. An existing wrapping key is kept as
+it is. The wrapping key is
 `wrappingKeyLabel`/`wrappingKeySize` (`:47-50`). An imported key that cannot
 be given its `CKA_LABEL`/`CKA_ID` is destroyed and reported as
 `ErrImportedKeyUnaddressable` (`:57`). `UnwrapKey` deliberately
@@ -222,9 +246,9 @@ defaults, because `C_UnwrapKey`'s §5.18.4 default `CKA_EXTRACTABLE` is
 defaults would pass CI and silently import a plaintext-readable key on a
 conforming HSM. `attrs.Exportable=false` at import time is permanent.
 `GenerateSecretKey` sets `CKA_SENSITIVE=true` and `CKA_EXTRACTABLE=false`
-(`pkcs11.go:1690-1691`); `generateRSAKeyPair`/`generateECDSAKeyPair` set both
+(`pkcs11.go:1697-1698`); `generateRSAKeyPair`/`generateECDSAKeyPair` set both
 explicitly too (`generatedKeySensitive`/`generatedKeyExtractable`,
-`signer_rsa.go:437-438`). YubiKey PIV templates omit them because the slot
+`signer_rsa.go:439-440`). YubiKey PIV templates omit them because the slot
 sets them (`signer_rsa.go:377-381`).
 
 ## Sealing
@@ -247,7 +271,7 @@ names the ciphertext (see the SoftHSM section below).
 `backend.ErrNotSupported`, `backend.ErrKeyNotExportable`,
 `backend.ErrAsymmetricKeyExportNotAllowed`,
 `backend.ErrOperationNotSupported` (`RotateKey`; `Capabilities().KeyRotation
-== false`).
+== false`; import and export on a token without the mechanisms).
 
 ## SoftHSM version — 2.7.0, built from a pinned release
 
@@ -348,6 +372,9 @@ needs no KVM and no Arm hardware.
 - **The token's storage** is `/var/lib/tee` in the guest, whose file system is
   in memory. So each run finds tokens that no one has initialized, and nothing
   of a token remains after it.
+- **`import_test.go`** imports an ECDSA, an RSA and an AES key in one step, with
+  SHA-256 and with SHA-1, uses each in the token, and checks that an export is
+  refused.
 - **`testdata/mechanisms.golden`** records every mechanism the token lists,
   with its key sizes and flags. When a new OP-TEE release changes the list,
   `TestMechanismList_OnOPTEE` prints each line that differs, in the form the
