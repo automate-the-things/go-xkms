@@ -255,7 +255,9 @@ type mldsaPublicKey interface {
 }
 
 // completePublicKey reports whether pub holds a key that can be compared: not
-// nil, not a nil pointer in an interface, and no part of the key missing.
+// nil, not a nil pointer in an interface, and no part of the key missing. A
+// provider's type with an Equal method knows by itself what identifies its key,
+// so of such a type only a nil value is refused.
 func completePublicKey(pub crypto.PublicKey) bool {
 	switch key := pub.(type) {
 	case nil:
@@ -269,18 +271,32 @@ func completePublicKey(pub crypto.PublicKey) bool {
 	case mldsaPublicKey:
 		_, err := key.MLDSA()
 		return err == nil
+	case *mldsa.PublicKey:
+		return key != nil && !reflect.ValueOf(key).Elem().IsZero()
 	}
-	switch value := reflect.ValueOf(pub); value.Kind() {
+	value := reflect.ValueOf(pub)
+	if _, ok := pub.(interface{ Equal(crypto.PublicKey) bool }); ok {
+		return !isNil(value)
+	}
+	switch value.Kind() {
 	case reflect.Pointer:
 		return !value.IsNil() && !lacksBytes(value.Elem())
 	case reflect.Struct:
 		return !lacksBytes(value)
-	case reflect.Map, reflect.Func, reflect.Interface, reflect.Chan:
-		return !value.IsNil()
 	case reflect.Slice:
 		return value.Len() > 0
 	default:
-		return true
+		return !isNil(value)
+	}
+}
+
+// isNil reports whether value is of a kind that can be nil, and is.
+func isNil(value reflect.Value) bool {
+	switch value.Kind() {
+	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Func, reflect.Interface, reflect.Chan:
+		return value.IsNil()
+	default:
+		return false
 	}
 }
 
@@ -299,10 +315,14 @@ func hasNilField(value reflect.Value) bool {
 }
 
 // lacksBytes reports whether value, the target of a provider's own public key
-// type, is its zero value or a struct with an empty slice in a field: a key
-// whose encoding is not there.
+// type, is its zero value, an empty slice or map, or a struct with an empty
+// slice in a field: a key whose encoding is not there.
 func lacksBytes(value reflect.Value) bool {
-	if value.Kind() != reflect.Struct {
+	switch value.Kind() {
+	case reflect.Struct:
+	case reflect.Slice, reflect.Map:
+		return value.Len() == 0
+	default:
 		return value.IsZero()
 	}
 	for i := range value.NumField() {
