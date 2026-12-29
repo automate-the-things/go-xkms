@@ -32,6 +32,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -3127,7 +3128,7 @@ func (s *Server) ensureTLSServerCert(xkmsCA tlsBootstrapCA, keystoreType types.S
 	retired := false
 	if existing, err := xkmsCA.TLSCertificate(s.ctx, attrs); err == nil {
 		leaf := tlsLeaf(existing)
-		sansMatch := leaf != nil && certSANsMatch(leaf, dnsNames, ipAddrs)
+		sansMatch := leaf != nil && presentsSANs(leaf, dnsNames, ipAddrs)
 		if sansMatch && tlsKeyMatchesLeaf(existing) {
 			s.logger.Info("TLS server certificate already exists", "cn", serverCN)
 			return nil
@@ -3147,7 +3148,7 @@ func (s *Server) ensureTLSServerCert(xkmsCA tlsBootstrapCA, keystoreType types.S
 		retired = true
 	}
 
-	if err := s.refuseUnrecordedTLSServerKey(serverCN, keystoreType); err != nil {
+	if err := s.refuseUnrecordedTLSServerKey(xkmsCA, serverCN, keystoreType); err != nil {
 		return err
 	}
 
@@ -3185,7 +3186,7 @@ func (s *Server) ensureTLSServerCert(xkmsCA tlsBootstrapCA, keystoreType types.S
 		if gerr != nil {
 			return &ErrTLSCertOp{Operation: "retrieve existing TLS cert from CA certStore", Err: gerr}
 		}
-		if certSANsMatch(existing, dnsNames, ipAddrs) {
+		if presentsSANs(existing, dnsNames, ipAddrs) {
 			if err := s.syncExistingTLSCert(xkmsCA, serverCN, keystoreType); err != nil {
 				return err
 			}
@@ -3209,7 +3210,7 @@ func (s *Server) ensureTLSServerCert(xkmsCA tlsBootstrapCA, keystoreType types.S
 	if err != nil {
 		return &ErrTLSCertOp{Operation: "issue TLS server certificate", Err: err}
 	}
-	if _, err := s.adoptTLSServerKey(request.KeyAttributes, keystoreType); err != nil {
+	if _, err := s.adoptTLSServerKey(xkmsCA, request.KeyAttributes, keystoreType); err != nil {
 		return err
 	}
 
@@ -3228,6 +3229,21 @@ func (s *Server) ensureTLSServerCert(xkmsCA tlsBootstrapCA, keystoreType types.S
 	return nil
 }
 
+// tlsServerBackend returns the backend that holds the TLS server certificate
+// and its key: the CA's own keystore, out of which the CA serves them. On a
+// cluster that is the replicated keystore of the cluster CA and not the node's
+// backend of the same store type, where a certificate would never be found
+// again.
+func (s *Server) tlsServerBackend(xkmsCA tlsBootstrapCA, keystoreType types.StoreType) (xkms.Backend, error) {
+	if backend := xkmsCA.KeyStore(); backend != nil {
+		return backend, nil
+	}
+	if backend := s.backends[string(keystoreType)]; backend != nil {
+		return backend, nil
+	}
+	return nil, &ErrBackendNotAvailable{Backend: string(keystoreType), Purpose: "TLS cert storage"}
+}
+
 // adoptTLSServerKey writes back the lost metadata record of the key attrs
 // names, for which the TLS server certificate was just issued. A remote key
 // service keeps that key through a wipe of the data directory and issuance
@@ -3237,12 +3253,16 @@ func (s *Server) ensureTLSServerCert(xkmsCA tlsBootstrapCA, keystoreType types.S
 // not adopted when the CA's key is not in external custody, the backend
 // cannot adopt keys or the key service holds no such key, and none of these
 // is an error.
-func (s *Server) adoptTLSServerKey(attrs *types.KeyAttributes, keystoreType types.StoreType) (bool, error) {
-	adopter, ok := s.backends[string(keystoreType)].(types.KeyAdopter)
+func (s *Server) adoptTLSServerKey(xkmsCA tlsBootstrapCA, attrs *types.KeyAttributes, keystoreType types.StoreType) (bool, error) {
+	backend, err := s.tlsServerBackend(xkmsCA, keystoreType)
+	if err != nil {
+		return false, err
+	}
+	adopter, ok := backend.(types.KeyAdopter)
 	if !ok || attrs == nil || !s.takesOverKeys() {
 		return false, nil
 	}
-	err := adopter.AdoptKey(s.ctx, attrs)
+	err = adopter.AdoptKey(s.ctx, attrs)
 	switch {
 	case err == nil:
 		return true, nil
@@ -3267,12 +3287,15 @@ func (s *Server) takesOverKeys() bool {
 // certificate for it which the server can never load. A lookup that fails
 // for another reason than a missing key ends the start; a backend that cannot
 // look a key up does not.
-func (s *Server) refuseUnrecordedTLSServerKey(serverCN string, keystoreType types.StoreType) error {
-	backend := s.backends[string(keystoreType)]
+func (s *Server) refuseUnrecordedTLSServerKey(xkmsCA tlsBootstrapCA, serverCN string, keystoreType types.StoreType) error {
+	backend, err := s.tlsServerBackend(xkmsCA, keystoreType)
+	if err != nil {
+		return err
+	}
 	if _, ok := backend.(types.KeyAdopter); !ok || s.takesOverKeys() {
 		return nil
 	}
-	_, err := backend.GetKey(s.ctx, tlsServerKeyAttributes(serverCN))
+	_, err = backend.GetKey(s.ctx, tlsServerKeyAttributes(serverCN))
 	switch {
 	case err == nil, errors.Is(err, backendpkg.ErrNotSupported),
 		errors.Is(err, backendpkg.ErrOperationNotSupported), errors.Is(err, xkms.ErrNotSupported):
@@ -3308,7 +3331,7 @@ func (s *Server) refuseUnrecordedTLSServerKey(serverCN string, keystoreType type
 func (s *Server) tlsServerCertLoads(xkmsCA tlsBootstrapCA, serverCN string, keystoreType types.StoreType) (bool, error) {
 	cert, err := xkmsCA.TLSCertificate(s.ctx, tlsServerKeyAttributes(serverCN))
 	if err != nil {
-		adopted, adoptErr := s.adoptTLSServerKey(tlsServerKeyAttributes(serverCN), keystoreType)
+		adopted, adoptErr := s.adoptTLSServerKey(xkmsCA, tlsServerKeyAttributes(serverCN), keystoreType)
 		if adoptErr != nil {
 			return false, adoptErr
 		}
@@ -3329,12 +3352,9 @@ func (s *Server) tlsServerCertLoads(xkmsCA tlsBootstrapCA, serverCN string, keys
 // lookup alone proves no loss: a backend over a remote key service reports a
 // missing local record as a missing key, before it asks the service.
 func (s *Server) tlsServerCertGone(xkmsCA tlsBootstrapCA, serverCN string, keystoreType types.StoreType, loadErr error) error {
-	backend := xkmsCA.KeyStore()
-	if backend == nil {
-		backend = s.backends[string(keystoreType)]
-	}
-	if backend == nil {
-		return &ErrBackendNotAvailable{Backend: string(keystoreType), Purpose: "TLS cert storage"}
+	backend, err := s.tlsServerBackend(xkmsCA, keystoreType)
+	if err != nil {
+		return err
 	}
 	attrs := tlsServerKeyAttributes(serverCN)
 	_, cause := backend.GetKey(s.ctx, attrs)
@@ -3397,6 +3417,31 @@ func tlsLeaf(cert tls.Certificate) *x509.Certificate {
 	return cert.Leaf
 }
 
+// presentsSANs reports whether a certificate the CA issued presents exactly
+// the names and addresses dns and ips ask for. The CA writes each of them
+// twice, once from the request and once from the signing options, and
+// certSANsMatch counts: a certificate with one repeated name would pass for
+// stale and be issued anew at every start.
+func presentsSANs(cert *x509.Certificate, dns []string, ips []net.IP) bool {
+	return certSANsMatch(&x509.Certificate{
+		DNSNames:    distinctNames(cert.DNSNames),
+		IPAddresses: distinctIPs(cert.IPAddresses),
+	}, distinctNames(dns), distinctIPs(ips))
+}
+
+// distinctNames returns names sorted, each of them once.
+func distinctNames(names []string) []string {
+	return slices.Compact(slices.Sorted(slices.Values(names)))
+}
+
+// distinctIPs returns ips sorted, each of them once whether it is written in
+// four bytes or in sixteen.
+func distinctIPs(ips []net.IP) []net.IP {
+	return slices.CompactFunc(slices.SortedFunc(slices.Values(ips), func(a, b net.IP) int {
+		return bytes.Compare(a.To16(), b.To16())
+	}), net.IP.Equal)
+}
+
 // retireTLSServerCert removes a server certificate whose SANs no longer match
 // configuration from both places it lives -- the CA's certStore, which is
 // what makes IssueCertificateWithProfile refuse a second certificate for the
@@ -3411,9 +3456,9 @@ func (s *Server) retireTLSServerCert(xkmsCA tlsBootstrapCA, serverCN string, key
 			return &ErrTLSCertOp{Operation: "retire stale TLS cert from CA certStore", Err: err}
 		}
 	}
-	backend, ok := s.backends[string(keystoreType)]
-	if !ok {
-		return &ErrBackendNotAvailable{Backend: string(keystoreType), Purpose: "TLS cert storage"}
+	backend, err := s.tlsServerBackend(xkmsCA, keystoreType)
+	if err != nil {
+		return err
 	}
 	if err := backend.DeleteCert(s.ctx, serverCN); err != nil &&
 		!errors.Is(err, xkms.ErrCertNotFound) && !errors.Is(err, storage.ErrNotFound) && !errors.Is(err, os.ErrNotExist) {
@@ -3455,9 +3500,9 @@ func (s *Server) syncExistingTLSCert(xkmsCA tlsBootstrapCA, serverCN string, key
 // and break every handshake. On a first issuance a missing chain only
 // degrades to serving the leaf alone.
 func (s *Server) storeTLSCertInBackend(ctx context.Context, xkmsCA tlsBootstrapCA, serverCN string, keystoreType types.StoreType, cert *x509.Certificate, chainRequired bool) error {
-	backend, ok := s.backends[string(keystoreType)]
-	if !ok {
-		return &ErrBackendNotAvailable{Backend: string(keystoreType), Purpose: "TLS cert storage"}
+	backend, err := s.tlsServerBackend(xkmsCA, keystoreType)
+	if err != nil {
+		return err
 	}
 
 	// Everything the chain needs is loaded before the backend is touched, so
