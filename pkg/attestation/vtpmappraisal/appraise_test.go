@@ -287,7 +287,11 @@ func newWorldIn(t *testing.T, tenant string, opts ...appraisal.Option) *world {
 	if err != nil {
 		t.Fatalf("store: %v", err)
 	}
-	if w.quotes, err = appraisal.NewAppraiser(store, opts...); err != nil {
+	kept, err := appraisal.NewResults(appraisaltest.NewMemoryStore())
+	if err != nil {
+		t.Fatalf("quote results: %v", err)
+	}
+	if w.quotes, err = appraisal.NewAppraiser(store, append([]appraisal.Option{appraisal.WithResults(kept)}, opts...)...); err != nil {
 		t.Fatalf("appraiser: %v", err)
 	}
 	for _, e := range []appraisal.PutEndorsementRequest{
@@ -951,6 +955,51 @@ func TestAppraise_UnconfiguredRefused(t *testing.T) {
 	w := newWorld(t)
 	w.app.EndorsementIntermediate = nil
 	w.refused(ErrAppraiserConfig)
+}
+
+func TestAppraise_QuoteAppraiserWithoutResultsRefused(t *testing.T) {
+	w := newWorldIn(t, testTenant, appraisal.WithResults(nil))
+	w.refused(ErrAppraiserConfig)
+}
+
+// A quote appraisal its store does not keep names no result: the call is
+// refused and no vm layer is kept.
+func TestAppraise_QuoteResultNotKeptRefused(t *testing.T) {
+	store := appraisaltest.NewMemoryStore()
+	kept, err := appraisal.NewResults(store)
+	if err != nil {
+		t.Fatalf("results: %v", err)
+	}
+	w := newWorldIn(t, testTenant, appraisal.WithResults(kept))
+	layers := appraisaltest.NewMemoryStore()
+	if w.app.Results, err = appraisal.NewResults(layers); err != nil {
+		t.Fatalf("results: %v", err)
+	}
+	if err := w.app.Results.Record(w.ctx, w.recordTenant, w.hostAK.Certificate.Raw, &w.record, w.recordClock); err != nil {
+		t.Fatalf("record host result: %v", err)
+	}
+	before, err := layers.Scan(w.ctx, "")
+	if err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+
+	store.Fail = errors.New("the store is away")
+	r, err := w.app.Appraise(w.ctx, w.ev)
+	if !errors.Is(err, ErrVMQuoteRefused) || !strings.Contains(err.Error(), store.Fail.Error()) || r != nil {
+		t.Fatalf("result %+v, err = %v, want ErrVMQuoteRefused naming the store's error", r, err)
+	}
+	after, err := layers.Scan(w.ctx, "")
+	if err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	if len(after) != len(before) {
+		t.Fatalf("%d records after the refusal, want the %d before it", len(after), len(before))
+	}
+
+	store.Fail = nil
+	if _, err := w.app.Appraise(w.ctx, w.ev); err != nil {
+		t.Fatalf("Appraise with the store back: %v", err)
+	}
 }
 
 // pemChain is used by the appraiser to hand the vTPM AK to the quote

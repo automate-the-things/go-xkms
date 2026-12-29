@@ -203,7 +203,9 @@ type Appraiser struct {
 	// from.
 	Results *appraisal.Results
 	// Quotes appraises the VM quote; the tenant's ek-root and ak-root
-	// endorsements it keeps are the EK and AK anchors.
+	// endorsements it keeps are the EK and AK anchors. It needs a results
+	// store (appraisal.WithResults), which keeps the VM quote's appraisal
+	// with its log entries under Result.AppraisalID.
 	Quotes *appraisal.Appraiser
 	// EndorsementIntermediate is the only issuer of a vTPM EK certificate.
 	EndorsementIntermediate *x509.Certificate
@@ -232,6 +234,11 @@ func (a *Appraiser) now() time.Time {
 func (a *Appraiser) Appraise(ctx context.Context, ev *Evidence) (*Result, error) {
 	if a == nil || a.Results == nil || a.Quotes == nil || a.EndorsementIntermediate == nil || a.Issuer == nil {
 		return nil, ErrAppraiserConfig
+	}
+	// The result names the VM quote's appraisal, whose log entries a reader
+	// finds under that identifier: it is kept before it is named.
+	if a.Quotes.Results() == nil {
+		return nil, fmt.Errorf("%w: the quote appraiser has no results store", ErrAppraiserConfig)
 	}
 	if ev == nil || ev.HostAKCertificate == nil {
 		return nil, ErrHostResultMissing
