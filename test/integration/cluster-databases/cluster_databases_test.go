@@ -41,23 +41,29 @@ var databases = []string{appraisal.DatabaseName, truststore.DatabaseName, certst
 // members. A cluster takes far longer to start than any of the steps, so they
 // share one and run in order: each needs what the one before left.
 func TestNamedDatabases(t *testing.T) {
-	members := newMembers(t)
+	raftCA, jwtKey := newClusterCA(t, t.TempDir()), writeJWTPublicKey(t)
+	members := newMembers(t, raftCA, jwtKey)
 	creator, second, third := members[0], members[1], members[2]
 
 	// The first start creates the databases and the CA.
 	requireDatabases(t, second.standIn, false)
 	startMember(t, creator)
 	requireDatabases(t, second.standIn, true)
+	root := creator.root(t)
 
-	// A second member starts with the CA of the first.
-	requireSecondStartsWithCA(t, creator, second)
+	// A member the cluster did not have until then joins it.
+	late := admitMember(t, second, members, raftCA, jwtKey)
+	startMember(t, late)
+	requireSameCA(t, root, creator, late)
 
 	// Every member reads and writes.
+	startMember(t, second)
 	startMember(t, third)
+	members = append(members, late)
 	requireAllReadAndWrite(t, "all", members)
 
 	// A member that rejoins reads what it missed.
-	running, away := members[:2], third
+	running, away := []*member{creator, second, late}, third
 	writeRound(t, "joined", members)
 	away.stop(t)
 	writeRound(t, "missed", running)
@@ -74,17 +80,19 @@ func TestNamedDatabases(t *testing.T) {
 	requireAllReadAndWrite(t, "after", others)
 }
 
-// requireSecondStartsWithCA starts second after first has set up the CA. It
-// has the same CA, issues with it, and first reads the certificate it issued.
-func requireSecondStartsWithCA(t *testing.T, first, second *member) {
+// root returns the root certificate of the member's CA.
+func (m *member) root(t *testing.T) []byte {
 	t.Helper()
-	root, err := first.srv.CA().CertificatePEM(t.Context(), rootCommonName)
+	root, err := m.srv.CA().CertificatePEM(t.Context(), rootCommonName)
 	require.NoError(t, err)
+	return root
+}
 
-	startMember(t, second)
-	got, err := second.srv.CA().CertificatePEM(t.Context(), rootCommonName)
-	require.NoError(t, err)
-	require.Equal(t, string(root), string(got), "the second member has another root")
+// requireSameCA requires second to have root, the root first had before
+// second was a member. second issues with it, and first reads the certificate.
+func requireSameCA(t *testing.T, root []byte, first, second *member) {
+	t.Helper()
+	require.Equal(t, string(root), string(second.root(t)), "the second member has another root")
 
 	const leafName = "issued-by-the-second-member"
 	issued, err := second.srv.CA().IssueCertificate(t.Context(), &ca.CertificateRequest{

@@ -155,29 +155,37 @@ because those runners need no Go of their own.
 `internal/buildgates/virtual_tpm_suite_direct_test.go` holds both forms, for
 this suite and for `cluster-databases`.
 
-`cluster-databases` holds the named databases of a cluster to one promise:
-what one member writes, every member reads. Its three members run in one test
-process with the tags `integration raft`, so it needs no service. One test
-takes one cluster through all of it, in order: the first member's start creates
-the databases and the CA, a second member starts with that CA, every member
-writes and reads, one member misses writes and rejoins, and the member that
-created the databases stops. A step that fails ends the test, since the next
-one needs what it left. `make integration-test-cluster-databases` runs it with `-race`, on the
-machine itself or, with `SUITE_BUILD=` empty, in the same suite image through
+`cluster-databases` holds the named databases of a cluster to one promise: what
+one member writes, every member reads. Its members run in one test process with
+the tags `integration raft`, so it needs no service. One test takes one cluster
+through all of it, in order: the first member's start creates the databases and
+the CA, a member the cluster did not have until then joins and has that CA,
+every member writes and reads, one member misses writes and rejoins, and the
+member that created the databases stops. A step that fails ends the test, since
+the next one needs what it left. `make integration-test-cluster-databases` runs
+it with `-race`, on the machine itself or, with `SUITE_BUILD=` empty, in the
+same suite image through
 `test/integration/cluster-databases/docker-compose.yml`. It needs no privilege
 and no device. The race detector needs cgo and a C compiler, which the suite
 image has; a machine that runs it directly needs them too.
 
 A member's start takes no passphrase, so three stand-in go-qrdb nodes with the
-members' own cluster identities form the cluster and set up each barrier
-first. The test then waits until that cluster creates a database on Raft and a
+members' own cluster identities form the cluster and set up each barrier first.
+The test then waits until that cluster creates a database on Raft and a
 verifiable log, because a new cluster refuses both until every member has
-recorded that it supports them. Each member then starts through xkmsd's own start in place of its
-stand-in and is unsealed through its sealed window. Most of the suite's time is
-these starts, which wait for elections and for writes to reach the disk, so a
-slow disk makes it slower. The waits have failure bounds, six minutes for the
-new cluster's features, three for a start and one for a record, and no test
-asserts a time.
+recorded that it supports them. Each member then starts through xkmsd's own
+start in place of its stand-in and is unsealed through its sealed window. Most
+of the suite's time is these starts, which wait for elections and for writes to
+reach the disk, so a slow disk makes it slower. The waits have failure bounds,
+six minutes for the new cluster's features, three for a start and one for a
+record, and no test asserts a time.
+
+The member that joins later has a data directory and a barrier of its own, and
+starts with `cluster.join`. go-qrdb adds a replica only after a member of the
+cluster has signed its certificate request, which records its release and
+features. xkmsd offers no such listener, since it holds no key of the cluster's
+CA, so the stand-in of the second member does both: it signs the request and
+adds the replica, under a principal of its own that may do so.
 
 ## Testing Guides
 
