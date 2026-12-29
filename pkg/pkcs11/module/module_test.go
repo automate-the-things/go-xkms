@@ -414,6 +414,70 @@ func TestInitialize_ConcurrentRefusalsLogTheirOwnCause(t *testing.T) {
 	}
 }
 
+// refusingClient is a client whose Connect always fails. It counts the calls.
+type refusingClient struct {
+	*mockClient
+	connects, closes int
+}
+
+var errRefusingClient = errors.New("the injected client does not connect")
+
+func (c *refusingClient) Connect(context.Context) error {
+	c.connects++
+	return errRefusingClient
+}
+
+func (c *refusingClient) Close() error {
+	c.closes++
+	return nil
+}
+
+// TestInitialize_RetryDialsItsOwnTarget: a call after a refused connect dials
+// the target of its own configuration.
+func TestInitialize_RetryDialsItsOwnTarget(t *testing.T) {
+	config := func(target string) *Config {
+		cfg := DefaultConfig()
+		cfg.Target = target
+		cfg.Timeout = time.Second
+		return cfg
+	}
+	dir := t.TempDir()
+	first, second := filepath.Join(dir, "first.sock"), filepath.Join(dir, "second.sock")
+
+	t.Run("a client the module made", func(t *testing.T) {
+		captured := captureRefusals(t)
+		m, err := New()
+		require.NoError(t, err)
+		require.Equal(t, CKR_DEVICE_ERROR, m.Initialize(config("unix://"+first)))
+		assert.Nil(t, m.client, "no client is left for the next call")
+		require.Equal(t, CKR_DEVICE_ERROR, m.Initialize(config("unix://"+second)))
+
+		require.Len(t, captured.refusals, 2)
+		for i, socket := range []string{first, second} {
+			require.ErrorIs(t, captured.refusals[i], unix.ErrConnectionFailed)
+			assert.Contains(t, captured.refusals[i].Error(), "dial unix "+socket)
+		}
+		assert.NotContains(t, captured.refusals[1].Error(), first)
+		assert.NoError(t, m.LastInitWarning())
+	})
+
+	t.Run("a client that was handed in", func(t *testing.T) {
+		captured := captureRefusals(t)
+		client := &refusingClient{mockClient: newMockClient()}
+		m, err := New(WithClient(client))
+		require.NoError(t, err)
+		require.Equal(t, CKR_DEVICE_ERROR, m.Initialize(config("unix://"+first)))
+		require.Equal(t, CKR_DEVICE_ERROR, m.Initialize(config("unix://"+second)))
+
+		require.Len(t, captured.refusals, 2)
+		for _, refusal := range captured.refusals {
+			require.ErrorIs(t, refusal, errRefusingClient)
+		}
+		assert.Equal(t, 2, client.connects)
+		assert.Zero(t, client.closes, "only its owner closes it")
+	})
+}
+
 // TestInitialize_RefusalHidesTargetCredentials: the refusal goes to the log, so
 // it names the host of the target and none of its credentials.
 func TestInitialize_RefusalHidesTargetCredentials(t *testing.T) {

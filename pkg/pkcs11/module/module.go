@@ -525,7 +525,8 @@ func (m *Module) Initialize(config *Config) CK_RV {
 	}
 
 	// Initialize transport client if not already set
-	if m.client == nil {
+	ownClient := m.client == nil
+	if ownClient {
 		if err := m.initializeClient(); err != nil {
 			return m.failInit(CKR_DEVICE_ERROR, "create the client for "+safeTarget(m.config.Target), err)
 		}
@@ -536,6 +537,12 @@ func (m *Module) Initialize(config *Config) CK_RV {
 	defer cancel()
 
 	if err := m.client.Connect(ctx); err != nil {
+		// The next call may name another target, so it makes a client of its
+		// own. A client that was handed in stays with its owner.
+		if ownClient {
+			m.logInitWarning("close the client after a refused connect", m.client.Close())
+			m.client = nil
+		}
 		// A sealed xkmsd serves only its sealed window, so to this client it
 		// looks the same as one that is down: name both.
 		return m.failInit(CKR_DEVICE_ERROR,
