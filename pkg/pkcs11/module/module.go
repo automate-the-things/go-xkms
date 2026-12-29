@@ -158,8 +158,10 @@ type Module struct {
 	// Uses atomic operations for lock-free access.
 	initialized atomic.Bool
 
-	// config holds the module configuration.
-	config *Config
+	// config holds the module configuration. ownConfig reports that Initialize
+	// loaded it itself, so that the next call loads it again.
+	config    *Config
+	ownConfig bool
 
 	// client is the transport client for backend communication.
 	// Uses the minimal PKCS11Transport interface (15 methods) rather than
@@ -506,14 +508,18 @@ func (m *Module) Initialize(config *Config) CK_RV {
 	// would replace an operator's intended endpoint and transport security with
 	// something weaker, which is exactly the failure a misconfigured deployment
 	// must not have hidden from it.
+	//
+	// A configuration the module loaded itself is loaded again: the environment
+	// or the file may have been corrected since. One a caller passed is kept.
 	if config != nil {
-		m.config = config
-	} else if m.config == nil {
+		m.config, m.ownConfig = config, false
+	} else if m.config == nil || m.ownConfig {
+		m.config = nil
 		loaded, err := Load()
 		if err != nil {
 			return m.failInit(CKR_GENERAL_ERROR, "load the module configuration", err)
 		}
-		m.config = loaded
+		m.config, m.ownConfig = loaded, true
 	}
 
 	// Validate() is specified to run against a fully-defaulted configuration, so

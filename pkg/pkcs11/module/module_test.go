@@ -480,6 +480,54 @@ func TestInitialize_RetryDialsItsOwnTarget(t *testing.T) {
 
 // TestInitialize_RefusalHidesTargetCredentials: the refusal goes to the log, so
 // it names the host of the target and none of its credentials.
+// TestInitialize_RetryLoadsItsConfigurationAgain: C_Initialize passes no
+// configuration, so a call after a refusal reads the environment again.
+func TestInitialize_RetryLoadsItsConfigurationAgain(t *testing.T) {
+	dir := t.TempDir()
+	first, second := filepath.Join(dir, "first.sock"), filepath.Join(dir, "second.sock")
+	t.Setenv(EnvTimeout, "1s")
+
+	t.Run("loaded by the module", func(t *testing.T) {
+		ResetGlobalModule()
+		t.Cleanup(ResetGlobalModule)
+		captured := captureRefusals(t)
+		t.Setenv(EnvTarget, "unix://"+first)
+		require.Equal(t, CKR_DEVICE_ERROR, GetGlobalModule().Initialize(nil))
+		t.Setenv(EnvTarget, "unix://"+second)
+		require.Equal(t, CKR_DEVICE_ERROR, GetGlobalModule().Initialize(nil))
+		t.Setenv(EnvTarget, "kms.example:9443") // no TLS
+		require.Equal(t, CKR_GENERAL_ERROR, GetGlobalModule().Initialize(nil))
+		t.Setenv(EnvTarget, "unix://"+first)
+		require.Equal(t, CKR_DEVICE_ERROR, GetGlobalModule().Initialize(nil))
+
+		require.Len(t, captured.refusals, 4)
+		assert.Contains(t, captured.refusals[0].Error(), "dial unix "+first)
+		assert.Contains(t, captured.refusals[1].Error(), "dial unix "+second)
+		assert.NotContains(t, captured.refusals[1].Error(), first)
+		require.ErrorIs(t, captured.refusals[2], ErrInsecureRemoteTarget)
+		assert.Contains(t, captured.refusals[3].Error(), "dial unix "+first)
+	})
+
+	t.Run("passed by the caller", func(t *testing.T) {
+		captured := captureRefusals(t)
+		t.Setenv(EnvTarget, "unix://"+second)
+		cfg := DefaultConfig()
+		cfg.Target = "unix://" + first
+		cfg.Timeout = time.Second
+		m, err := New()
+		require.NoError(t, err)
+		require.Equal(t, CKR_DEVICE_ERROR, m.Initialize(nil))
+		require.Equal(t, CKR_DEVICE_ERROR, m.Initialize(cfg))
+		require.Equal(t, CKR_DEVICE_ERROR, m.Initialize(nil))
+
+		require.Len(t, captured.refusals, 3)
+		assert.Contains(t, captured.refusals[0].Error(), "dial unix "+second)
+		assert.Contains(t, captured.refusals[1].Error(), "dial unix "+first)
+		assert.Contains(t, captured.refusals[2].Error(), "dial unix "+first)
+		assert.Same(t, cfg, m.config)
+	})
+}
+
 func TestInitialize_RefusalHidesTargetCredentials(t *testing.T) {
 	tests := []struct {
 		name          string
