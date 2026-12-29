@@ -308,7 +308,8 @@ func (u Use) FormatDefault() string {
 
 // KindOf returns the kind the name fills for the use: the first of the
 // use's kinds the name parses as. A use with no kind takes no name and
-// returns ErrUnknownAlgorithm.
+// returns ErrUnknownAlgorithm, as does an IPsec key exchange with a name of
+// its kinds that is no key exchange (ipsecKeyExchanges), such as RSA.
 func (u Use) KindOf(name Name) (Kind, error) {
 	info, ok := useIndex[u]
 	if !ok {
@@ -316,6 +317,9 @@ func (u Use) KindOf(name Name) (Kind, error) {
 	}
 	if len(info.kinds) == 0 {
 		return 0, fmt.Errorf("use %s takes no name of the identifier table: %w: %q", u, ErrUnknownAlgorithm, string(name))
+	}
+	if u == UseIPsecKeyExchange && !ipsecKeyExchanges[name] {
+		return 0, fmt.Errorf("use %s: %w: %q is no key exchange", u, ErrUnknownAlgorithm, string(name))
 	}
 	var first error
 	for _, k := range info.kinds {
