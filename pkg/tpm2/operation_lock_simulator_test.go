@@ -113,13 +113,14 @@ func createWatchedIDevID(t *testing.T, failFlush error) (*simHarness, *idevidWat
 }
 
 // TestCreateIDevID_FlushesThePrimaryBeforeTheLockIsFreed mints an IDevID. The
-// CSR is signed after the operation lock is freed, so the primary key must not
-// be loaded then, and it must be flushed only once.
+// CSR is signed after the operation lock is freed, so the primary key must be
+// flushed under the lock, once only, and must not be loaded at a signature.
 func TestCreateIDevID_FlushesThePrimaryBeforeTheLockIsFreed(t *testing.T) {
 	h, watch, csr, err := createWatchedIDevID(t, nil)
 	require.NoError(t, err)
 	require.NotNil(t, csr)
 
+	assert.Equal(t, []bool{true}, watch.lockedAtFlush, "the primary key must be flushed once, under the operation lock")
 	require.NotEmpty(t, watch.loadedAtSign, "the CSR must be signed by the TPM")
 	for i, loaded := range watch.loadedAtSign {
 		assert.Empty(t, loaded, "signature %d: the primary key is still loaded", i)
