@@ -200,14 +200,32 @@ func TestAppraise_VMMeasurementLogThatDoesNotReplayRefused(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			w, _ := newLogWorld(t)
-			_, value := launchLog(t, "app")
+			quoted, value := launchLog(t, "app")
 			pcrs := appraisaltest.PCRValues(0, 4, 7)
 			pcrs[launchPCR] = value
 			w.quoteVM(pcrs)
+			w.ev.MeasurementLog, w.ev.PCRBank = quoted, "sha256"
+			if _, err := w.appraise(); err != nil {
+				t.Fatalf("Appraise with the log of the quoted launch: %v", err)
+			}
 			w.ev.MeasurementLog = log
 			w.refused(ErrVMQuoteRefused)
 		})
 	}
+}
+
+// A quote of the launch register alone covers no register of the boot event
+// log, so a log beside it is not replayed.
+func TestAppraise_VMEventLogOfUnquotedRegistersRefused(t *testing.T) {
+	w, _ := newLogWorld(t)
+	launches, value := launchLog(t, "app")
+	w.quoteVM(map[uint32][]byte{launchPCR: value})
+	w.ev.MeasurementLog, w.ev.PCRBank = launches, "sha256"
+	if _, err := w.appraise(); err != nil {
+		t.Fatalf("Appraise with the launch log alone: %v", err)
+	}
+	w.ev.EventLog, _ = bootLog("loader")
+	w.refused(ErrVMQuoteRefused)
 }
 
 func TestAppraise_ResultCarriesTheJudgedBinding(t *testing.T) {
