@@ -49,7 +49,7 @@ permissions, `tenants:create`, `tenants:set_entitlements` and
 | Update quotas | `PUT /api/v1/tenants/{tenantID}/quotas` | `UpdateTenantQuotas` | same as REST | `xkms.updateTenantQuotas` | `UpdateTenantQuotas` | `tenants:set_quotas` |
 
 **MCP carries the full tenant administration surface** (go-xkms#773), with
-the same permissions as gRPC (`pkg/api/mcp/server.go:432-437`). REST differs for
+the same permissions as gRPC (`pkg/api/mcp/server.go:431-436`). REST differs for
 create, list, get and delete: see the table of REST requests above.
 
 **The tenant a request names is bound to the caller in `XKMSService`, once,

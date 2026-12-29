@@ -22,7 +22,7 @@ nil workflow (`cmd/acme-client/serve.go:99`). The desktop app passes a nil workf
 | DELETE | `/accounts/{name}` | Remove an account |
 | POST | `/account/register` | Register through the workflow; 400 in both shipped hosts, which have none |
 
-**Add account request** (`addAccountRequest`, `acme_handlers.go:84`):
+**Add account request** (`addAccountRequest`, `acme_handlers.go:85`):
 ```json
 {
   "name": "prod",
@@ -45,7 +45,7 @@ written to the config file.
 client does not use the system's trusted roots. A `key` that is
 missing, or a `key` or `eab` that is not valid, answers 409.
 
-**Register request / response** (`acme_handlers.go:28`, `:33`):
+**Register request / response** (`acme_handlers.go:29`, `:34`):
 ```json
 { "email": "admin@example.com" }
 { "data": { "accountUrl": "...", "status": "valid", "contact": ["mailto:admin@example.com"] } }
@@ -62,9 +62,9 @@ missing, or a `key` or `eab` that is not valid, answers 409.
 | POST | `/certificate/renew` | Renew a certificate by spec name |
 | POST | `/certificate/revoke` | Revoke a certificate |
 
-Request and renew take `{ "name": "<spec>" }` (`acme_handlers.go:179`) and
+Request and renew take `{ "name": "<spec>" }` (`acme_handlers.go:180`) and
 return `{ subject, notBefore, notAfter }`. Revoke takes
-`{ "name", "reason": <int> }` (`acme_handlers.go:238`). The request type also
+`{ "name", "reason": <int> }` (`acme_handlers.go:239`). The request type also
 has `certificate`, used only with a workflow, and `certFile`, which nothing
 reads.
 
