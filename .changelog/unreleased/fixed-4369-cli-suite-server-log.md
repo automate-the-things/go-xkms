@@ -1,0 +1,1 @@
+- **`make integration-test-cli` prints the server's log when the suite fails.** The target removed the stack and its volumes without showing what the server did. It now uses the same teardown as the other API suites: after a failed run it prints the last 300 lines of the `xkms-server` log, then removes the stack. The target still exits with the status of the suite.
