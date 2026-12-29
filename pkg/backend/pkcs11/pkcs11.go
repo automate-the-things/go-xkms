@@ -55,7 +55,7 @@ const (
 )
 
 // PKCS#11 v3.2 post-quantum cryptography constants
-// These are defined in OASIS PKCS#11 v3.2 CSD01 (pkcs11t.h) for ML-DSA and ML-KEM algorithms.
+// These are defined in OASIS PKCS#11 v3.2 (pkcs11t.h) for ML-DSA and ML-KEM algorithms.
 // The key type values (CKK_*) follow the official PKCS#11 v3.2 specification numbering.
 // The mechanism values (CKM_*) match the standard mechanism type assignments.
 const (

@@ -110,6 +110,21 @@ func TestOption_EnsuresAFeatureDatabase(t *testing.T) {
 	assert.Equal(t, []byte("v"), got)
 }
 
+// TestOption_ListsTheShardPeers proves the principal may read the shard's peer
+// list, which is where a follower finds the leader it names in a not-leader
+// response. A standalone node has no shard, so the call fails on that and not
+// on permission.
+func TestOption_ListsTheShardPeers(t *testing.T) {
+	node := newNode(t, Option())
+	ctx, err := node.ServiceContext(context.Background())
+	require.NoError(t, err)
+
+	_, err = node.Client().Cluster().LeaderEndpoint(ctx, 1, qrdbsdk.APIProtocolREST)
+	require.Error(t, err)
+	var denied *qrdbsdk.PermissionDeniedError
+	require.NotErrorAs(t, err, &denied)
+}
+
 // TestOption_CallOutsideGrantIsRefused proves the grant is least privilege:
 // the principal cannot do what xkms never does on its own behalf.
 func TestOption_CallOutsideGrantIsRefused(t *testing.T) {
@@ -212,11 +227,47 @@ func TestCeremonyGrant_IsLeastPrivilegeCopy(t *testing.T) {
 // principal holds beyond a standalone node's, and that Grant has none of it.
 func TestClusterGrant_IsLeastPrivilegeCopy(t *testing.T) {
 	got := ClusterGrant()
-	assert.ElementsMatch(t, []qrdbsdk.Permission{"databases:create_raft", "databases:read"}, got)
+	assert.ElementsMatch(t, []qrdbsdk.Permission{"databases:create_raft", "databases:read", "databases:list"}, got)
 	for _, p := range got {
 		assert.NotContains(t, Grant(), p, "a standalone xkmsd's grant never holds a cluster permission")
 	}
 
 	got[0] = "admin:*"
 	assert.NotEqual(t, got[0], ClusterGrant()[0], "ClusterGrant returns a copy")
+}
+
+// TestClusteredOption_GrantStaysWithTheMember proves the cluster grant
+// authorizes a member's principal and no other: a standalone node opened later
+// in the same process is refused every permission of it.
+func TestClusteredOption_GrantStaysWithTheMember(t *testing.T) {
+	// calls makes one call for each permission of ClusterGrant.
+	calls := func(node *qrdbnode.Node) map[qrdbsdk.Permission]error {
+		ctx, err := node.ServiceContext(context.Background())
+		require.NoError(t, err)
+		db := node.Client().Database()
+		_, createErr := db.CreateDatabase(ctx, qrdbtransport.CreateDatabaseRequest{Name: "feature", Backend: "raft"})
+		_, readErr := db.GetDatabase(ctx, "feature")
+		_, listErr := db.ListDatabases(ctx)
+		return map[qrdbsdk.Permission]error{
+			"databases:create_raft": createErr,
+			"databases:read":        readErr,
+			"databases:list":        listErr,
+		}
+	}
+
+	member := calls(newNode(t, ClusteredOption()))
+	standalone := newNode(t, Option())
+	refused := calls(standalone)
+	for _, p := range ClusterGrant() {
+		require.Contains(t, member, p, "a call exercises each permission")
+		var denied *qrdbsdk.PermissionDeniedError
+		assert.NotErrorAs(t, member[p], &denied, "member: %s", p)
+		assert.ErrorAs(t, refused[p], &denied, "standalone: %s", p)
+	}
+
+	// The member's principal still holds what every node's does.
+	node := newNode(t, ClusteredOption())
+	ctx, err := node.ServiceContext(context.Background())
+	require.NoError(t, err)
+	require.NoError(t, node.Client().KV().Put(ctx, "xkms/test/member", []byte("v")))
 }
