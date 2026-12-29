@@ -260,11 +260,14 @@ func TestCoverageTotalMergesEveryProfile(t *testing.T) {
 // TestCoverageTotalRefusesABadShardCount: with a count that is not a positive
 // number a merge loop runs over nothing, so the target must stop before it
 // reads or writes a profile. The message is matched whole: a later check
-// names the variable too.
+// names the variable too. MARKER is a file the value's own command would
+// create: the count is data, so no shell may run it.
 func TestCoverageTotalRefusesABadShardCount(t *testing.T) {
 	for _, name := range []string{"COVERAGE_SHARDS", "BACKEND_STUB_SHARDS"} {
-		for _, value := range []string{"0", "x", "1x", "-1", ""} {
+		for _, value := range []string{"0", "x", "1x", "-1", "", "2'; touch MARKER; '", "2\"`touch MARKER`\""} {
 			t.Run(name+"="+value, func(t *testing.T) {
+				marker := filepath.Join(t.TempDir(), "marker")
+				value := strings.ReplaceAll(value, "MARKER", marker)
 				out, merged, err := runCoverageTotal(t, name+"="+value)
 				if err == nil {
 					t.Errorf("make coverage-total %s=%q succeeded:\n%s", name, value, out)
@@ -274,6 +277,9 @@ func TestCoverageTotalRefusesABadShardCount(t *testing.T) {
 				}
 				if merged != "" {
 					t.Errorf("make coverage-total %s=%q wrote a merged profile:\n%s", name, value, merged)
+				}
+				if _, err := os.Stat(marker); !os.IsNotExist(err) {
+					t.Errorf("make coverage-total %s=%q ran the command in the value (stat of its marker file: %v)", name, value, err)
 				}
 			})
 		}
@@ -289,6 +295,29 @@ func TestCoverageTotalIgnoresTheStubCountWithoutStubProfiles(t *testing.T) {
 	}
 	if want := "mode: atomic\n" + coverageTotalBlock(0) + coverageTotalBlock(1); merged != want {
 		t.Errorf("make coverage-total merged\n%swant\n%s", merged, want)
+	}
+}
+
+// TestCoverageTotalReadsTheStubSwitchAsData: a COVERAGE_STUB_PROFILE that is
+// not exactly "given" merges the unit profiles alone, and a command in it is
+// never run. The two values end a single-quoted and a double-quoted shell
+// string, so each finds the expansion of the setting inside its own quotes.
+func TestCoverageTotalReadsTheStubSwitchAsData(t *testing.T) {
+	for _, value := range []string{"given'; touch MARKER; '", "given\"`touch MARKER`\""} {
+		t.Run(value, func(t *testing.T) {
+			marker := filepath.Join(t.TempDir(), "marker")
+			value := strings.ReplaceAll(value, "MARKER", marker)
+			out, merged, err := runCoverageTotal(t, "COVERAGE_STUB_PROFILE="+value)
+			if err != nil {
+				t.Errorf("make coverage-total COVERAGE_STUB_PROFILE=%q: %v\n%s", value, err, out)
+			}
+			if want := "mode: atomic\n" + coverageTotalBlock(0) + coverageTotalBlock(1); merged != want {
+				t.Errorf("make coverage-total COVERAGE_STUB_PROFILE=%q merged\n%swant\n%s", value, merged, want)
+			}
+			if _, err := os.Stat(marker); !os.IsNotExist(err) {
+				t.Errorf("make coverage-total COVERAGE_STUB_PROFILE=%q ran the command in the value (stat of its marker file: %v)", value, err)
+			}
+		})
 	}
 }
 

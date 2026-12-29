@@ -17,8 +17,12 @@ package gcpkms
 
 import (
 	"context"
+	"crypto/mldsa"
+	"strconv"
 
 	"cloud.google.com/go/kms/apiv1/kmspb"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
@@ -44,10 +48,39 @@ type MockKMSClient struct {
 	// Internal state for tracking created keys and their versions
 	keys     map[string]*kmspb.CryptoKey
 	versions map[string][]*kmspb.CryptoKeyVersion
+
+	// mldsaKeys holds the private key of each ML-DSA version, by its name.
+	mldsaKeys map[string]*mldsa.PrivateKey
+	// refuseMLDSA refuses to create an ML-DSA key and to sign with one, as
+	// Cloud KMS does for a project it does not offer ML-DSA to.
+	refuseMLDSA bool
+	// createCalls counts the requests to create a key or a key version.
+	createCalls int
+}
+
+// addMLDSAKey generates the private key of version when it is an ML-DSA one.
+func (m *MockKMSClient) addMLDSAKey(version *kmspb.CryptoKeyVersion) error {
+	set, ok := mldsaSetOf(version.Algorithm)
+	if !ok {
+		return nil
+	}
+	if m.refuseMLDSA {
+		return status.Errorf(codes.InvalidArgument, "algorithm %s is not available", version.Algorithm)
+	}
+	key, err := mldsa.GenerateKey(set.parameters)
+	if err != nil {
+		return err
+	}
+	if m.mldsaKeys == nil {
+		m.mldsaKeys = make(map[string]*mldsa.PrivateKey)
+	}
+	m.mldsaKeys[version.Name] = key
+	return nil
 }
 
 // CreateCryptoKey mocks creating a crypto key in GCP KMS.
 func (m *MockKMSClient) CreateCryptoKey(ctx context.Context, req *kmspb.CreateCryptoKeyRequest, opts ...interface{}) (*kmspb.CryptoKey, error) {
+	m.createCalls++
 	if m.CreateCryptoKeyFunc != nil {
 		return m.CreateCryptoKeyFunc(ctx, req, opts...)
 	}
@@ -68,6 +101,10 @@ func (m *MockKMSClient) CreateCryptoKey(ctx context.Context, req *kmspb.CreateCr
 	}
 	if key.Purpose == kmspb.CryptoKey_ENCRYPT_DECRYPT {
 		key.Primary = version
+	}
+
+	if err := m.addMLDSAKey(version); err != nil {
+		return nil, err
 	}
 
 	// Store key in internal map for later retrieval
@@ -129,6 +166,13 @@ func (m *MockKMSClient) GetCryptoKeyVersion(ctx context.Context, req *kmspb.GetC
 	if m.GetCryptoKeyVersionFunc != nil {
 		return m.GetCryptoKeyVersionFunc(ctx, req, opts...)
 	}
+	for _, versions := range m.versions {
+		for _, version := range versions {
+			if version.Name == req.Name {
+				return version, nil
+			}
+		}
+	}
 	return &kmspb.CryptoKeyVersion{
 		Name:      req.Name,
 		State:     kmspb.CryptoKeyVersion_ENABLED,
@@ -140,6 +184,9 @@ func (m *MockKMSClient) GetCryptoKeyVersion(ctx context.Context, req *kmspb.GetC
 func (m *MockKMSClient) AsymmetricSign(ctx context.Context, req *kmspb.AsymmetricSignRequest, opts ...interface{}) (*kmspb.AsymmetricSignResponse, error) {
 	if m.AsymmetricSignFunc != nil {
 		return m.AsymmetricSignFunc(ctx, req, opts...)
+	}
+	if key, ok := m.mldsaKeys[req.Name]; ok {
+		return m.signMLDSA(key, req)
 	}
 	// Return a mock signature
 	signature := make([]byte, 256) // 2048-bit RSA signature
@@ -154,10 +201,51 @@ func (m *MockKMSClient) AsymmetricSign(ctx context.Context, req *kmspb.Asymmetri
 	}, nil
 }
 
+// signMLDSA signs the message of req. Like Cloud KMS it takes the message as
+// data of at most 64 KiB, never a digest.
+func (m *MockKMSClient) signMLDSA(key *mldsa.PrivateKey, req *kmspb.AsymmetricSignRequest) (*kmspb.AsymmetricSignResponse, error) {
+	if m.refuseMLDSA {
+		return nil, status.Error(codes.FailedPrecondition, "ML-DSA is not available")
+	}
+	if req.Digest != nil || len(req.Data) == 0 || len(req.Data) > 64<<10 {
+		return nil, status.Error(codes.InvalidArgument, "an ML-DSA key signs data of 1 to 65536 bytes")
+	}
+	signature, err := key.Sign(nil, req.Data, nil)
+	if err != nil {
+		return nil, err
+	}
+	return &kmspb.AsymmetricSignResponse{
+		Name:               req.Name,
+		Signature:          signature,
+		SignatureCrc32C:    wrapperspb.Int64(int64(crc32c(signature))),
+		VerifiedDataCrc32C: req.DataCrc32C.GetValue() == int64(crc32c(req.Data)),
+	}, nil
+}
+
 // GetPublicKey mocks retrieving a public key from GCP KMS.
 func (m *MockKMSClient) GetPublicKey(ctx context.Context, req *kmspb.GetPublicKeyRequest, opts ...interface{}) (*kmspb.PublicKey, error) {
 	if m.GetPublicKeyFunc != nil {
 		return m.GetPublicKeyFunc(ctx, req, opts...)
+	}
+	if key, ok := m.mldsaKeys[req.Name]; ok {
+		// Cloud KMS has no default format for a post-quantum key.
+		if req.PublicKeyFormat != kmspb.PublicKey_NIST_PQC {
+			return nil, status.Error(codes.InvalidArgument, "public_key_format NIST_PQC is required")
+		}
+		version, err := m.GetCryptoKeyVersion(ctx, &kmspb.GetCryptoKeyVersionRequest{Name: req.Name})
+		if err != nil {
+			return nil, err
+		}
+		data := key.PublicKey().Bytes()
+		return &kmspb.PublicKey{
+			Name:            req.Name,
+			Algorithm:       version.Algorithm,
+			PublicKeyFormat: req.PublicKeyFormat,
+			PublicKey: &kmspb.ChecksummedData{
+				Data:           data,
+				Crc32CChecksum: wrapperspb.Int64(int64(crc32c(data))),
+			},
+		}, nil
 	}
 
 	// Return a real RSA 2048 public key for testing
@@ -214,8 +302,23 @@ func (m *MockKMSClient) AsymmetricDecrypt(ctx context.Context, req *kmspb.Asymme
 
 // CreateCryptoKeyVersion mocks creating a new crypto key version.
 func (m *MockKMSClient) CreateCryptoKeyVersion(ctx context.Context, req *kmspb.CreateCryptoKeyVersionRequest, opts ...interface{}) (*kmspb.CryptoKeyVersion, error) {
+	m.createCalls++
 	if m.CreateCryptoKeyVersionFunc != nil {
 		return m.CreateCryptoKeyVersionFunc(ctx, req, opts...)
+	}
+	// A missing key reads as one with no algorithm.
+	algorithm := m.keys[req.Parent].GetVersionTemplate().GetAlgorithm()
+	if _, ok := mldsaSetOf(algorithm); ok {
+		version := &kmspb.CryptoKeyVersion{
+			Name:      req.Parent + "/cryptoKeyVersions/" + strconv.Itoa(len(m.versions[req.Parent])+1),
+			State:     kmspb.CryptoKeyVersion_ENABLED,
+			Algorithm: algorithm,
+		}
+		if err := m.addMLDSAKey(version); err != nil {
+			return nil, err
+		}
+		m.versions[req.Parent] = append(m.versions[req.Parent], version)
+		return version, nil
 	}
 	return &kmspb.CryptoKeyVersion{
 		Name:      req.Parent + "/cryptoKeyVersions/2",
