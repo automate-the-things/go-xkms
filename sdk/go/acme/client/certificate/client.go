@@ -46,11 +46,41 @@ func NewClient(t transport.Transport) Client {
 	return &acmeClient{transport: t}
 }
 
+// errNoCertificate reports a reply that holds no certificate.
+func errNoCertificate() error {
+	return errors.NewInternal("certificate.Get", "no certificate in transport response")
+}
+
+// embeddedChain returns the chain of the embedded transport's typed response,
+// which holds it as a string. A plain map and an HTTP envelope are not that
+// response: a "certificate" member there is the server's own metadata.
+func embeddedChain(raw interface{}) (string, bool) {
+	if _, ok := raw.(map[string]interface{}); ok || client.ExtractStatusCode(raw) != 0 {
+		return "", false
+	}
+
+	var reply struct {
+		Certificate *string `json:"certificate"`
+	}
+	if err := client.MapResponse(raw, &reply); err != nil || reply.Certificate == nil {
+		return "", false
+	}
+	return *reply.Certificate, true
+}
+
 // Get retrieves a certificate from the ACME server.
 func (c *acmeClient) Get(ctx context.Context, req *GetRequest) (*GetResponse, error) {
 	raw, err := c.transport.Request(ctx, serviceName, "get", req)
 	if err != nil {
 		return nil, err
+	}
+
+	// The QUIC transport answers with the typed response itself.
+	if typed, ok := raw.(*GetResponse); ok {
+		if typed == nil || typed.Chain == "" {
+			return nil, errNoCertificate()
+		}
+		return typed, nil
 	}
 
 	resp := &GetResponse{
@@ -60,10 +90,18 @@ func (c *acmeClient) Get(ctx context.Context, req *GetRequest) (*GetResponse, er
 
 	// PEM responses contain the certificate chain as raw body
 	if client.IsPEMResponse(raw) {
-		body := client.ExtractBody(raw)
-		if body != nil {
-			resp.Chain = string(body)
+		resp.Chain = string(client.ExtractBody(raw))
+		if resp.Chain == "" {
+			return nil, errNoCertificate()
 		}
+		return resp, nil
+	}
+
+	if chain, ok := embeddedChain(raw); ok {
+		if chain == "" {
+			return nil, errNoCertificate()
+		}
+		resp.Chain = chain
 		return resp, nil
 	}
 
