@@ -29,8 +29,12 @@ func ListsUse(use Use, operator, tenant *Policy) bool {
 // when neither policy lists the use, and ErrNoAllowedAlgorithm when a
 // policy that lists it does not permit the name, retired names included.
 // A name the use does not know, the empty name too, is outside every
-// policy that lists the use.
+// policy that lists the use. A name that is no key exchange is refused for
+// UseIPsecKeyExchange also when no policy lists it.
 func Permit(use Use, name Name, operator, tenant *Policy) error {
+	if err := refuseNoExchange(use, name); err != nil {
+		return err
+	}
 	for _, p := range []*Policy{operator, tenant} {
 		up := p.forUse(use)
 		if up == nil {
@@ -49,8 +53,12 @@ func Permit(use Use, name Name, operator, tenant *Policy) error {
 // §6). A name a policy retires verifies until that retirement's
 // VerifyUntil, then fails with ErrAlgorithmRetired; a retirement with no
 // date stops verification with use. Any other name must be one the
-// policy permits, else ErrNoAllowedAlgorithm.
+// policy permits, else ErrNoAllowedAlgorithm. A name that is no key
+// exchange is refused as Permit refuses it.
 func PermitVerify(use Use, name Name, operator, tenant *Policy, now time.Time) error {
+	if err := refuseNoExchange(use, name); err != nil {
+		return err
+	}
 	for _, p := range []*Policy{operator, tenant} {
 		up := p.forUse(use)
 		if up == nil {
@@ -66,6 +74,19 @@ func PermitVerify(use Use, name Name, operator, tenant *Policy, now time.Time) e
 		if err != nil || !up.permits(kind, name, nil, 0) {
 			return fmt.Errorf("%w: %s %q is outside the policy", ErrNoAllowedAlgorithm, use, name)
 		}
+	}
+	return nil
+}
+
+// refuseNoExchange refuses a name an IPsec key exchange cannot run
+// (ipsecKeyExchanges), whether or not a policy limits the use: no IKE
+// proposal can carry it. It limits no other use.
+func refuseNoExchange(use Use, name Name) error {
+	if use != UseIPsecKeyExchange {
+		return nil
+	}
+	if _, err := use.KindOf(name); err != nil {
+		return fmt.Errorf("%w: %w", ErrNoAllowedAlgorithm, err)
 	}
 	return nil
 }

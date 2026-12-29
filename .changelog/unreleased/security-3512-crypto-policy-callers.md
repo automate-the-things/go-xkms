@@ -1,1 +1,2 @@
 - **The crypto policy governs release CoRIMs on the server.** Signing a release CoRIM and verifying stored or uploaded reference values now follow the `reference-value` rules of the operator and of the tenant, and are refused when the policy cannot be read. Before, a rule on this use changed nothing.
+- **An IPsec key exchange refuses a name that is no key exchange, with or without a policy.** `Permit` and `PermitVerify` accepted `RSA` for `ipsec-key-exchange` when no policy listed the use.
