@@ -458,6 +458,102 @@ func TestShutdown_WaitsForHandlersNoServerKnows(t *testing.T) {
 	assert.Equal(t, http.StatusServiceUnavailable, late.Code)
 }
 
+// holdNonce makes the first new-nonce request on tca's ACME listener close
+// entered and wait for release in its handler. It is called before Serve.
+func holdNonce(tca *TrustedCA) (entered, release chan struct{}) {
+	entered, release = make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	setLogHook(tca, "NewNonceHandler", func() {
+		once.Do(func() {
+			close(entered)
+			<-release
+		})
+	})
+	return entered, release
+}
+
+// acmeClient returns a client of tca's ACME listener that speaks HTTP/2 and
+// opens its connections with dial.
+func acmeClient(t *testing.T, dial func(ctx context.Context, network, addr string) (net.Conn, error)) *http.Client {
+	t.Helper()
+	transport := &http.Transport{
+		DialContext:       dial,
+		ForceAttemptHTTP2: true,
+		TLSClientConfig: &tls.Config{
+			RootCAs:    adminServerRoots(t),
+			ServerName: "localhost",
+			MinVersion: tls.VersionTLS13,
+		},
+	}
+	t.Cleanup(transport.CloseIdleConnections)
+	return &http.Client{Transport: transport}
+}
+
+// getACME requests path on tca's ACME listener and returns the answer with
+// its body closed.
+func getACME(t *testing.T, client *http.Client, tca *TrustedCA, path string) (*http.Response, error) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+tca.config.ACME.HTTPSAddr+path, nil)
+	require.NoError(t, err)
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	return resp, resp.Body.Close()
+}
+
+// TestShutdown_ClosesBothListenersAtOnce proves a request one listener still
+// handles does not keep the other listener open, and that a Shutdown which
+// runs out of time reports both.
+func TestShutdown_ClosesBothListenersAtOnce(t *testing.T) {
+	var entered, release chan struct{}
+	adminHeld := &heldAuthClient{entered: make(chan struct{}), release: make(chan struct{})}
+	tca, trail, adminAddr, done := startAdmin(t, func(tca *TrustedCA) {
+		entered, release = holdNonce(tca)
+	}, WithAuthClient(adminHeld))
+	waitForListener(t, tca.config.ACME.HTTPSAddr)
+
+	answers := make(chan error, 2)
+	client := acmeClient(t, (&net.Dialer{}).DialContext)
+	go func() {
+		_, err := getACME(t, client, tca, "/acme/new-nonce")
+		answers <- err
+	}()
+	go func() {
+		_, err := requestAdmin(t, adminAddr, "token")
+		answers <- err
+	}()
+	<-entered
+	<-adminHeld.entered
+
+	ended := make(chan error, 1)
+	go func() { ended <- tca.Shutdown(context.Background()) }()
+	for _, addr := range []string{tca.config.ACME.HTTPSAddr, adminAddr} {
+		waitFor(t, "no listener on "+addr, func() bool {
+			conn, err := net.DialTimeout("tcp", addr, time.Second)
+			if err != nil {
+				return true
+			}
+			_ = conn.Close()
+			return false
+		})
+	}
+
+	expired, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := tca.Shutdown(expired)
+	require.ErrorContains(t, err, "ACME server shutdown")
+	require.ErrorContains(t, err, "admin server shutdown")
+
+	close(release)
+	close(adminHeld.release)
+	require.NoError(t, <-answers)
+	require.NoError(t, <-answers)
+	require.NoError(t, <-ended)
+	require.NoError(t, <-done)
+	requireRunEnded(t, tca, trail)
+}
+
 // TestShutdown_CancelsAuditQueries proves a Shutdown ends the audit query an
 // admin request is waiting for, rather than waiting for the whole scan.
 func TestShutdown_CancelsAuditQueries(t *testing.T) {

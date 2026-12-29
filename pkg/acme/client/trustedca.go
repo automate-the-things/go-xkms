@@ -981,20 +981,31 @@ func (tca *TrustedCA) shutdownRun(ctx context.Context, gen uint64) error {
 }
 
 // shutdownServers stops both servers, either of which may be nil, and waits
-// for their requests in progress until ctx ends.
+// for their requests in progress until ctx ends. Both stop at once: a request
+// one of them still handles does not keep the other's listener open.
 func shutdownServers(ctx context.Context, acmeServer, adminServer *http.Server) error {
-	var errs []error
+	var acmeErr, adminErr error
+	var stopping sync.WaitGroup
 	if acmeServer != nil {
-		if err := acmeServer.Shutdown(ctx); err != nil {
-			errs = append(errs, caerrors.InternalServerError("ACME server shutdown: %v", err))
-		}
+		stopping.Add(1)
+		go func() {
+			defer stopping.Done()
+			if err := acmeServer.Shutdown(ctx); err != nil {
+				acmeErr = caerrors.InternalServerError("ACME server shutdown: %v", err)
+			}
+		}()
 	}
 	if adminServer != nil {
-		if err := adminServer.Shutdown(ctx); err != nil {
-			errs = append(errs, caerrors.InternalServerError("admin server shutdown: %v", err))
-		}
+		stopping.Add(1)
+		go func() {
+			defer stopping.Done()
+			if err := adminServer.Shutdown(ctx); err != nil {
+				adminErr = caerrors.InternalServerError("admin server shutdown: %v", err)
+			}
+		}()
 	}
-	return errors.Join(errs...)
+	stopping.Wait()
+	return errors.Join(acmeErr, adminErr)
 }
 
 // finishLocked stops the tenant rate limiter and closes the audit querier and
