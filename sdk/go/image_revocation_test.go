@@ -59,14 +59,26 @@ func (r imageRoots) CertificatesByPurpose(imagePurpose) ([]*x509.Certificate, er
 	return []*x509.Certificate{r.root}, nil
 }
 
-// faultyStore is a revocation store whose reads fail once down is set.
+// faultyStore is a revocation store whose reads fail once down is set. While
+// lagging is set it is a follower that has applied no committed write, and
+// only its linearizable reads see them. Those fail while leaderless is set.
 type faultyStore struct {
 	storage.Backend
-	down atomic.Bool
+	down, lagging, leaderless atomic.Bool
 }
 
 func (s *faultyStore) Get(ctx context.Context, key string) ([]byte, error) {
 	if s.down.Load() {
+		return nil, errors.New(revocationStoreDown)
+	}
+	if s.lagging.Load() {
+		return nil, storage.ErrNotFound
+	}
+	return s.Backend.Get(ctx, key)
+}
+
+func (s *faultyStore) GetLinearizable(ctx context.Context, key string) ([]byte, error) {
+	if s.down.Load() || s.leaderless.Load() {
 		return nil, errors.New(revocationStoreDown)
 	}
 	return s.Backend.Get(ctx, key)
@@ -239,6 +251,32 @@ func TestImageRevocationSource_StoreFaultIsAnError(t *testing.T) {
 	result, err := f.verifier.VerifyImage(t.Context(), revocationImage)
 	require.ErrorIs(t, err, ErrImageNoValidAttestation)
 	assert.NotErrorIs(t, err, ErrImageSignerRevoked, "a fault is not a revocation")
+	assert.Nil(t, result)
+}
+
+// TestImageVerifier_LaggingRevocationStore: a server whose replica lags
+// behind a committed revocation does not admit the revoked signer's package,
+// whether or not the leader can be asked.
+func TestImageVerifier_LaggingRevocationStore(t *testing.T) {
+	f := newRevocationFixture(t)
+	f.store.lagging.Store(true)
+	_, err := f.verifier.VerifyImage(t.Context(), revocationImage)
+	require.NoError(t, err, "the leader confirms that the signer is not revoked")
+
+	// Another node commits the revocation: this one's memory does not hold it.
+	serial := f.certificate.SerialNumber.Text(10)
+	require.NoError(t, f.store.Put(t.Context(), "revocations/"+serial+".json",
+		[]byte(`{"serial":"`+serial+`","reason":1,"revoked_at":"2026-01-02T03:04:05Z"}`)))
+
+	f.store.leaderless.Store(true)
+	result, err := f.verifier.VerifyImage(t.Context(), revocationImage)
+	require.ErrorIs(t, err, ErrImageNoValidAttestation)
+	assert.NotErrorIs(t, err, ErrImageSignerRevoked)
+	assert.Nil(t, result)
+
+	f.store.leaderless.Store(false)
+	result, err = f.verifier.VerifyImage(t.Context(), revocationImage)
+	require.ErrorIs(t, err, ErrImageSignerRevoked)
 	assert.Nil(t, result)
 }
 
