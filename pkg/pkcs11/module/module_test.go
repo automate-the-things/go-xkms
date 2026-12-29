@@ -482,10 +482,15 @@ func TestInitialize_RefusalHidesTargetCredentials(t *testing.T) {
 	}
 
 	t.Run("a unix target keeps its path", func(t *testing.T) {
+		shown := "unix://" + filepath.Join(t.TempDir(), "xkms.sock")
 		cfg := DefaultConfig()
-		cfg.Target = "unix://" + filepath.Join(t.TempDir(), "a@b?c#d.sock")
+		cfg.Target = shown + "?key=opened#secret"
 		cfg.Timeout = time.Second
-		assert.Contains(t, initRefusal(t, cfg, CKR_DEVICE_ERROR).refusals[0].Error(), cfg.Target)
+		captured := initRefusal(t, cfg, CKR_DEVICE_ERROR)
+		assert.Contains(t, captured.refusals[0].Error(), "connect to xkmsd at "+shown+" (")
+		assert.NotContains(t, captured.text(), "opened")
+		assert.NotContains(t, captured.text(), "secret")
+		assert.Equal(t, shown+"?key=opened#secret", cfg.Target, "the module dials the target as configured")
 	})
 }
 

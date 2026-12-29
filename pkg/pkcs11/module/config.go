@@ -283,16 +283,17 @@ func cutScheme(target string) (scheme, address string) {
 }
 
 // safeTarget returns target without its user information, query and fragment,
-// for an error, a log line or String. A Unix socket path has none of them and
-// is returned as it is; a target that starts with "//" is not one. When it is
-// not clear where the credentials end, for example because a password holds a
-// "/", only the scheme is returned.
+// for an error, a log line or String. A unix:// target is a URI like the
+// others. Only a target that is itself a file path, "/run/xkms.sock", has none
+// of the three and is returned as it is; one that starts with "//" is not a
+// path. When it is not clear where the credentials end, for example because a
+// password holds a "/" or the path of a unix:// target an "@", only the scheme
+// is returned.
 //
 // It does not use net/url, which refuses a target without a scheme and reads
 // the user information of dns:///user@host:port as part of the path.
 func safeTarget(target string) string {
-	isPath := strings.HasPrefix(target, "/") && !strings.HasPrefix(target, "//")
-	if isPath || isLocalTarget(target) {
+	if strings.HasPrefix(target, "/") && !strings.HasPrefix(target, "//") {
 		return target
 	}
 	scheme, address := cutScheme(target)
@@ -370,8 +371,8 @@ func hideTarget(target string, err error) error {
 		target:          safe,
 		address:         safeAddress,
 	}
-	hide := func(part string) {
-		plain, unescapeErr := url.PathUnescape(part)
+	hideDecoded := func(part string, unescape func(string) (string, error)) {
+		plain, unescapeErr := unescape(part)
 		if unescapeErr != nil {
 			plain = part
 		}
@@ -389,6 +390,13 @@ func hideTarget(target string, err error) error {
 				}
 			}
 		}
+	}
+	hide := func(part string) { hideDecoded(part, url.PathUnescape) }
+	// In a query "+" stands for a space, or for itself when the reader decodes
+	// it like a path.
+	hideQuery := func(part string) {
+		hide(part)
+		hideDecoded(part, url.QueryUnescape)
 	}
 	isSeparator := func(r rune) bool { return strings.ContainsRune(":@/?#&", r) }
 
@@ -409,11 +417,11 @@ func hideTarget(target string, err error) error {
 		}
 	}
 	if query := strings.IndexAny(address, "?#"); query >= 0 {
-		hide(address[query+1:])
+		hideQuery(address[query+1:])
 		for _, part := range strings.FieldsFunc(address[query+1:], isSeparator) {
-			hide(part)
+			hideQuery(part)
 			_, value, _ := strings.Cut(part, "=")
-			hide(value)
+			hideQuery(value)
 		}
 	}
 

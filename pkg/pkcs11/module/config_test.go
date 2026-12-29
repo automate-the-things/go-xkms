@@ -924,7 +924,10 @@ func TestConfig_String(t *testing.T) {
 
 func TestSafeTarget(t *testing.T) {
 	for target, want := range map[string]string{
-		"unix:///run/a@b?c#d.sock":            "unix:///run/a@b?c#d.sock",
+		"unix:///run/xkms.sock":               "unix:///run/xkms.sock",
+		"unix:///run/xkms.sock?key=opened#s":  "unix:///run/xkms.sock",
+		"unix:///run/xkms.sock#secret":        "unix:///run/xkms.sock",
+		"unix://alice:secret@run/xkms.sock":   "unix://run/xkms.sock",
 		"/run/a@b?c#d.sock":                   "/run/a@b?c#d.sock",
 		"localhost:9443":                      "localhost:9443",
 		"dns:///kms.example:9443":             "dns:///kms.example:9443",
@@ -943,14 +946,16 @@ func TestSafeTarget(t *testing.T) {
 		"//alice@host:9444":              "//host:9444",
 
 		// Where the credentials end is not clear.
-		"mcp://alice:sec/ret@host:9444": "mcp://",
-		"mcp://alice:sec?ret@host:9444": "mcp://",
-		"mcp://alice:sec#ret@host:9444": "mcp://",
-		"mcp://alice:secret":            "mcp://",
-		"mcp://alice:secret:9444":       "mcp://",
-		"mcp://alice%40host:9444":       "mcp://",
-		"mcp://alice:secret@":           "mcp://",
-		"alice:sec/ret@host:9444":       hiddenText,
+		"unix:///run/a@b?c#d.sock":           "unix://",
+		"unix://alice:secret@/run/xkms.sock": "unix://",
+		"mcp://alice:sec/ret@host:9444":      "mcp://",
+		"mcp://alice:sec?ret@host:9444":      "mcp://",
+		"mcp://alice:sec#ret@host:9444":      "mcp://",
+		"mcp://alice:secret":                 "mcp://",
+		"mcp://alice:secret:9444":            "mcp://",
+		"mcp://alice%40host:9444":            "mcp://",
+		"mcp://alice:secret@":                "mcp://",
+		"alice:sec/ret@host:9444":            hiddenText,
 	} {
 		if got := safeTarget(target); got != want {
 			t.Errorf("safeTarget(%q) = %q, want %q", target, got, want)
@@ -999,6 +1004,12 @@ func TestHideTarget(t *testing.T) {
 		{"one letter, alone", "quic://a:secret@host:9444", "user a, secret", hiddenErrorText},
 		{"one letter, not in the text", "quic://a@host:9444", "lookup host", "lookup host: refused"},
 		{"one letter, only in the address", "quic://a@host:9444", "lookup a@host:9444", "lookup host:9444: refused"},
+		{"query value, plus sign as a space", "quic://host:9444?key=open+sesame", `bad key "open sesame"`, `bad key "(hidden)": refused`},
+		{"query value, plus sign and escape", "quic://host:9444?key=open+s%C3%A9same", `bad key "open sésame"`, `bad key "(hidden)": refused`},
+		{"query value, plus sign escaped anew", "quic://host:9444?key=open+sesame", "bad key open%20sesame", "bad key (hidden): refused"},
+		{"query value, plus sign as itself", "quic://host:9444?key=open+sesame", "bad key open+sesame", "bad key (hidden): refused"},
+		{"unix, query", "unix:///run/xkms.sock?key=opened", "dial unix /run/xkms.sock?key=opened, key opened", "dial unix /run/xkms.sock, key (hidden): refused"},
+		{"unix, user information", "unix://alice:secret@run/xkms.sock", "dial alice:secret@run/xkms.sock as alice", "dial run/xkms.sock as (hidden): refused"},
 		{"query value, unescaped and quoted", `quic://host:9444?key=op%22en%5Ced`, `key "op\"en\\ed"`, `key "(hidden)": refused`},
 	}
 	for _, tt := range tests {
