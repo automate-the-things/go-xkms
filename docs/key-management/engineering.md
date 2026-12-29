@@ -650,7 +650,7 @@ wrapped in `ErrValidation`, so `errors.Is` reaches the sentinel:
 |---|---|---|---|---|
 | `ErrInvalidBoardID` (`errors.go:218`) | malformed board id (`ota_image_keys.go:50`) | 400 | `InvalidArgument` | `-32602` |
 | `ErrOTAImageAlgorithm` (`errors.go:222`) | algorithm other than ES256 (`:61`), or the board key is not P-256 (`:160`) | 400 | `InvalidArgument` | `-32602` |
-| `ErrSignatureEncoding` (`errors.go:316`) | the backend's signature is not DER, or `r` or `s` is outside `[1, n-1]`: `Sign` refuses it (`checkECDSASignatureEncoding`, `servicer_crypto.go`) before the conversion to `r \|\| s`, whose own refusal is `ErrOTASignatureEncoding` (`errors.go:984`, `ota_image_keys.go:231-250`) | 500 | `Internal` (`pkg/api/grpc/errors_keyops.go:196`) | error object |
+| `ErrSignatureEncoding` (`errors.go:316`) | the backend's signature is not DER, or `r` or `s` is outside `[1, n-1]`, or the signer reports no ECDSA public key with a curve order: `Sign` refuses it (`checkECDSASignatureEncoding`, `checkSignerFamily`, `servicer_crypto.go`) before the conversion to `r \|\| s`, whose own refusal is `ErrOTASignatureEncoding` (`errors.go:984`, `ota_image_keys.go:231-250`) | 500 | `Internal` (`pkg/api/grpc/errors_keyops.go:196`) | error object |
 | unknown board key | rotate or sign for a board with no key | 404 (`pkg/api/rest/handlers_ota_image_test.go:163-170`) | `NotFound` (`pkg/api/grpc/service_ota_image_test.go:152-159`) | not `-32602` (`pkg/api/mcp/handlers_ota_image_test.go:176-184`) |
 | `ErrKeyAlreadyExists` | create for a board that has a key | 409 | `AlreadyExists` | error object |
 

@@ -118,7 +118,7 @@ func rsaPublicKeyOf(t *testing.T, attrs *types.KeyAttributes) *rsa.PublicKey {
 }
 
 // tlsCertificateVerifyDigest builds the digest a TLS 1.3 client signs in its
-// CertificateVerify message (RFC 8446, section 4.4.3): 64 spaces, the context
+// CertificateVerify message (RFC 9846, section 4.5.2): 64 spaces, the context
 // string, a single zero byte, then the handshake transcript hash -- all hashed
 // once. The caller of crypto.Signer.Sign hands this digest over already
 // computed, which is precisely the input the IDevID has to sign verbatim.
