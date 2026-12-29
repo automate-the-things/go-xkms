@@ -69,6 +69,11 @@ func TestPKCS11OPTEE_ImageIsPinnedByDigest(t *testing.T) {
 			t.Errorf("make %s lacks %q:\n%s", opteeTarget, want, recipe)
 		}
 	}
+	// ci_teardown_test.go asks no teardown of the job, because the target
+	// leaves nothing behind.
+	if strings.Count(recipe, "docker ") != 1 || !strings.Contains(recipe, "docker run --rm ") {
+		t.Errorf("make %s must start one container that removes itself, and no stack:\n%s", opteeTarget, recipe)
+	}
 	if n := strings.Count(recipe, opteeImage); n != 1 {
 		t.Errorf("make %s names the fixture image %d times, want once, by its pin", opteeTarget, n)
 	}
