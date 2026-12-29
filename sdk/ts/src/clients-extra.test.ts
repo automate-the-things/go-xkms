@@ -301,7 +301,7 @@ describe('CaClient (issue/revoke/tcg endpoints)', () => {
 
   // No API surface issues an EK certificate (go-xkms#2876): a bare EK
   // public key cannot satisfy the issuer, as TCG EK Credential Profile
-  // v2.6 §2.2 requires, that the EK is resident in a genuine TPM.
+  // v2.7 §2.2 requires, that the EK is resident in a genuine TPM.
   it('routes the TCG enroll endpoint and has no EK or standalone AK issuance', async () => {
     const fake = newFakeFetch({ body: {} });
     const c = make(fake);
