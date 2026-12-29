@@ -11,8 +11,10 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 SCRIPT="$ROOT/scripts/in-toolchain-image.sh"
 set +e
 # The CI job's own cache and stack settings are unset so the expected volume
-# names hold inside the coverage job too.
+# names hold inside the coverage job too; so are the two host bounds and the
+# runner kind, so a workstation, a self-hosted and a hosted runner agree.
 unset CI_STACK_PREFIX CI_CACHE CI_CACHE_CLASS CI_GO_CACHE_DIR CI_CACHE_LOCK_DIRS
+unset IN_IMAGE_CPUS_MAX CI_CGROUP_PARENT RUNNER_ENVIRONMENT
 PASS=0
 FAIL=0
 ok() { PASS=$((PASS + 1)); printf '  ok   %s\n' "$1"; }
@@ -87,6 +89,8 @@ case $1 in
       esac
     done
     exit 0 ;;
+  # The daemon's CPU count: FAKE_NCPU, or none reported.
+  info) printf '%s\n' "${FAKE_NCPU:-}"; exit 0 ;;
   cp) cat >/dev/null; exit 0 ;;
   rm) shift; printf '%s\n' "$@" >"$FAKE_STATE/rm.args"; exit 0 ;;
   create)
@@ -272,6 +276,7 @@ run() {
 	rm -rf "$FAKE_STATE"
 	mkdir -p "$FAKE_STATE"
 	OUT=$(cd "$WORK/src" && env -u GOPRIVATE -u RELEASABILITY_PATTERNS -u PUBLIC_LITERALS_SKIP -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
+		-u IN_IMAGE_CPUS_MAX -u CI_CGROUP_PARENT -u RUNNER_ENVIRONMENT \
 		PATH="$WORK/bin:$PATH" IN_IMAGE_CPUS=2 IN_IMAGE_NETWORK=bridge IN_IMAGE_UID="$juid" "$@" \
 		"$SCRIPT" toolchain:test trivy image --input it-image.tar --exit-code 1 2>&1)
 	RC=$?
@@ -314,6 +319,74 @@ has "the caller's GOFLAGS are kept before -p" "$FAKE_STATE/create.args" "GOFLAGS
 run GOFLAGS=
 eq "the stage exits 0" "0" "$RC"
 has "with no caller GOFLAGS only -p is set" "$FAKE_STATE/create.args" "GOFLAGS=-p=2"
+
+# --- the CPU bound is capped at IN_IMAGE_CPUS_MAX (#4424) --------------------
+# A runner unit with no CPU quota gives the stage every core of the host.
+section "CPU cap"
+# flag <name> -- the flag and its value in create.args, or nothing.
+flag() { grep -xF -A1 -- "$1" "$FAKE_STATE/create.args" 2>/dev/null | paste -sd ' '; }
+# cpus_are <case> <n> -- the last run gave the stage n CPUs in all three places.
+cpus_are() {
+	eq "$1: the stage exits 0" "0" "$RC"
+	eq "$1: --cpus" "--cpus $2" "$(flag --cpus)"
+	has "$1: GOMAXPROCS" "$FAKE_STATE/create.args" "GOMAXPROCS=$2"
+	has "$1: go's -p" "$FAKE_STATE/create.args" "GOFLAGS=-p=$2"
+}
+run GOFLAGS= IN_IMAGE_CPUS=64
+cpus_are "64 CPUs are capped at the default 8" 8
+run GOFLAGS= IN_IMAGE_CPUS=8
+cpus_are "8 CPUs stay 8" 8
+run GOFLAGS= IN_IMAGE_CPUS=3
+cpus_are "3 CPUs stay 3" 3
+run GOFLAGS= IN_IMAGE_CPUS=64 IN_IMAGE_CPUS_MAX=12
+cpus_are "IN_IMAGE_CPUS_MAX=12 raises the cap" 12
+run GOFLAGS= IN_IMAGE_CPUS=6 IN_IMAGE_CPUS_MAX=4
+cpus_are "IN_IMAGE_CPUS_MAX=4 lowers the cap" 4
+run GOFLAGS= IN_IMAGE_CPUS= IN_IMAGE_CPUS_MAX=1
+cpus_are "the cap holds for the job's own CPU count" 1
+run GOFLAGS= IN_IMAGE_CPUS=64 FAKE_NCPU=5
+cpus_are "the daemon's 5 CPUs are below the cap" 5
+run GOFLAGS= IN_IMAGE_CPUS=64 FAKE_NCPU=32
+cpus_are "the daemon's 32 CPUs are above the cap" 8
+
+# refused <case> <message> -- the last run exited 2 with this message alone,
+# before any container was created.
+refused() {
+	eq "$1: the script exits 2" "2" "$RC"
+	eq "$1: the error names the variable" "$2" "$OUT"
+	eq "$1: no container was created" "no" "$([ -e "$FAKE_STATE/create.args" ] || [ -e "$FAKE_STATE/run.args" ] && echo yes || echo no)"
+}
+section "bad CPU counts"
+for var in IN_IMAGE_CPUS IN_IMAGE_CPUS_MAX; do
+	for bad in 0 08 -1 many 1000000; do
+		run "$var=$bad"
+		refused "$var=$bad" "$var must be a positive integer from 1 to 999999: $bad"
+	done
+done
+
+# --- the stage runs under the host's CI slice (#4424) ------------------------
+section "cgroup parent"
+run
+eq "the stage exits 0" "0" "$RC"
+eq "the default parent is ci.slice" "--cgroup-parent ci.slice" "$(flag --cgroup-parent)"
+run RUNNER_ENVIRONMENT=self-hosted
+eq "a self-hosted runner has the same default" "--cgroup-parent ci.slice" "$(flag --cgroup-parent)"
+run CI_CGROUP_PARENT=
+eq "an empty CI_CGROUP_PARENT: the stage exits 0" "0" "$RC"
+eq "an empty CI_CGROUP_PARENT passes no parent" "" "$(flag --cgroup-parent)"
+run RUNNER_ENVIRONMENT=github-hosted
+eq "a GitHub-hosted runner: the stage exits 0" "0" "$RC"
+eq "a GitHub-hosted runner, with no ci.slice, passes no parent" "" "$(flag --cgroup-parent)"
+run RUNNER_ENVIRONMENT=github-hosted CI_CGROUP_PARENT=own.slice
+eq "an explicit parent wins on a GitHub-hosted runner" "--cgroup-parent own.slice" "$(flag --cgroup-parent)"
+run CI_CGROUP_PARENT=/ci/builds
+eq "a cgroup path: the stage exits 0" "0" "$RC"
+eq "a cgroup path is taken" "--cgroup-parent /ci/builds" "$(flag --cgroup-parent)"
+for bad in -x ../x a//b "a b" /; do
+	run CI_CGROUP_PARENT="$bad"
+	refused "CI_CGROUP_PARENT='$bad'" \
+		"CI_CGROUP_PARENT must be a cgroup name or path such as ci.slice or /ci/builds, or empty: $bad"
+done
 
 # --- a missing scratch directory fails by name, before trivy runs ------------
 section "missing scratch directory"
