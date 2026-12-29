@@ -35,6 +35,17 @@ var profileTestKey = sync.OnceValues(func() (*rsa.PrivateKey, error) {
 	return rsa.GenerateKey(rand.Reader, 2048)
 })
 
+// profileAlgorithmAttributes are the attributes a TPM reports for the hashes of
+// a profileDevice, and for algorithms that are built on a hash.
+var profileAlgorithmAttributes = map[tpm2.TPMAlgID]tpm2.TPMAAlgorithm{
+	tpm2.TPMAlgSHA256: {Hash: true},
+	tpm2.TPMAlgSHA384: {Hash: true},
+	tpm2.TPMAlgSHA512: {Hash: true},
+	tpm2.TPMAlgSM3256: {Hash: true},
+	tpm2.TPMAlgHMAC:   {Hash: true, Signing: true},
+	tpm2.TPMAlgMGF1:   {Hash: true, Method: true},
+}
+
 const profileTestKeyHandle = tpm2.TPMHandle(0x80000001)
 
 // profileDevice is a transport that answers as a TPM with a chosen set of
@@ -89,7 +100,8 @@ func (d *profileDevice) getCapability(capability tpm2.TPMCap) ([]byte, error) {
 	case tpm2.TPMCapAlgs:
 		list := &tpm2.TPMLAlgProperty{}
 		for _, alg := range d.algorithms {
-			list.AlgProperties = append(list.AlgProperties, tpm2.TPMSAlgProperty{Alg: alg})
+			list.AlgProperties = append(list.AlgProperties, tpm2.TPMSAlgProperty{
+				Alg: alg, AlgProperties: profileAlgorithmAttributes[alg]})
 		}
 		data.Data = tpm2.NewTPMUCapabilities(capability, list)
 	case tpm2.TPMCapECCCurves:
@@ -270,6 +282,14 @@ func TestSignatureProfile_StatesWhatTheDeviceSignsForTLS13(t *testing.T) {
 				without(d, tpm2.TPMAlgRSA, tpm2.TPMAlgRSAPSS, tpm2.TPMAlgSHA384, tpm2.TPMAlgSHA512)
 			},
 			want: SignatureProfile{Hashes: hashes[:1], Curves: curves, TLS13: ecdsa[:1]},
+		},
+		"SM3-256, which Go has no hash for": {
+			change: func(d *profileDevice) {
+				d.algorithms = append(d.algorithms, tpm2.TPMAlgSM3256, tpm2.TPMAlgHMAC, tpm2.TPMAlgMGF1)
+			},
+			want: SignatureProfile{Hashes: append(slices.Clone(hashes), tpm2.TPMAlgSM3256), Curves: curves,
+				RSAKeyBits: []int{2048, 3072}, RSAPSS: true, TLS13: slices.Concat(ecdsa, pss)},
+			signs: true,
 		},
 		"RSA only": {
 			change: func(d *profileDevice) { without(d, tpm2.TPMAlgECC, tpm2.TPMAlgECDSA) },
