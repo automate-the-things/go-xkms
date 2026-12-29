@@ -17,6 +17,7 @@ import (
 	"context"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 )
@@ -74,4 +75,28 @@ func TestWriter_GivenUpBeforeTheLastPacket(t *testing.T) {
 			})
 		})
 	}
+}
+
+// TestSendCancel_SharesTheDeadline proves a cancel that stalls gets what is left
+// of the time after the timeout, not a cancelWait of its own.
+func TestSendCancel_SharesTheDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		d := &CTAPHIDDevice{
+			device: writeHID{write: func(p []byte) (int, error) {
+				<-release
+				return len(p), nil
+			}},
+			closeBy: time.Now().Add(cancelWait),
+		}
+		time.Sleep(cancelWait * 3 / 4)
+
+		d.sendCancel(d.createPackets(1, CTAPHID_CANCEL, nil)[0])
+
+		assert.Zero(t, time.Since(d.closeBy), "sendCancel must return at the shared deadline")
+		assert.Equal(t, errChannelInUse, d.retired)
+		assert.True(t, d.writeStalled())
+		close(release)
+		<-d.writing
+	})
 }
