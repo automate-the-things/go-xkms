@@ -262,6 +262,7 @@ func (a *MTLSAuthenticator) userIdentity(ctx context.Context, cert *x509.Certifi
 
 	identity := &Identity{
 		Subject:  user.Username,
+		Username: user.Username,
 		TenantID: user.TenantID,
 		Metadata: a.certMetadataMap(cert),
 	}

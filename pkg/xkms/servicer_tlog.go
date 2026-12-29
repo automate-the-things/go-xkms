@@ -339,14 +339,15 @@ func appendAction(kind string) (string, error) {
 }
 
 // callerSPIFFEID returns the SPIFFE ID of identity in tenant: a user account
-// by its username, any other principal by its subject.
+// by its username, any other principal by its subject. An account signed in by
+// certificate carries its username without an account id.
 func callerSPIFFEID(identity *auth.Identity, tenant string) (string, error) {
 	id := spiffe.ID{
 		TenantID: tenant,
 		Kind:     spiffe.KindService,
 		Name:     strings.TrimPrefix(identity.Subject, qrdbsdk.ServicePrincipalSubjectPrefix),
 	}
-	if identity.UserID != 0 {
+	if identity.UserID != 0 || identity.Username != "" {
 		id.Kind, id.Name = spiffe.KindUser, identity.Username
 	}
 	uri, err := id.URI()

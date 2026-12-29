@@ -15,8 +15,11 @@ package xkms
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -181,6 +184,33 @@ func TestAppend_UsesTheCallersIdentity(t *testing.T) {
 	var invalid *tlog.InvalidEntryError
 	require.ErrorAs(t, err, &invalid)
 	require.Equal(t, "spiffe_id", invalid.Field)
+}
+
+// boundUser is a user store that binds every certificate to one account.
+type boundUser auth.MTLSUser
+
+func (u boundUser) GetByCertFingerprint(context.Context, string) (auth.MTLSUser, error) {
+	return auth.MTLSUser(u), nil
+}
+
+func TestAppend_RecordsACertificateUserAsTheUser(t *testing.T) {
+	ca, err := testutil.GenerateTestCA()
+	require.NoError(t, err)
+	client, err := testutil.GenerateTestClientCert(ca, "cert-cn-is-not-the-username")
+	require.NoError(t, err)
+	authn := auth.NewMTLSAuthenticator(&auth.MTLSConfig{
+		UserStore: boundUser{Username: "alice", TenantID: "tenant-a", Enabled: true},
+	})
+	identity, err := authn.AuthenticateHTTP(&http.Request{
+		TLS: &tls.ConnectionState{PeerCertificates: []*x509.Certificate{client.Cert}},
+	})
+	require.NoError(t, err)
+
+	svc, v, _ := tlogService(t, auth.ActionGet, auth.ActionAppendExternal)
+	_, err = svc.TransparencyLogAppend(auth.WithIdentity(context.Background(), identity), externalEntry())
+	require.NoError(t, err)
+	require.Len(t, v.entries["tenant-a/external"], 1)
+	require.Contains(t, string(v.entries["tenant-a/external"][0]), `"spiffe://tenant-a/user/alice"`)
 }
 
 func TestAppend_ManifestAndRegistryKindsNeedTheirPermission(t *testing.T) {
