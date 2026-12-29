@@ -17,15 +17,18 @@ import (
 	"bytes"
 	"context"
 	"crypto"
+	"crypto/fips140"
 	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/testing/fipstest"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/sdk/go/secure"
 )
@@ -40,6 +43,64 @@ type shape struct {
 	// asymmetric shape.
 	quantum   types.QuantumAlgorithm
 	symmetric types.SymmetricAlgorithm
+}
+
+// x25519Name names the X25519 shape.
+const x25519Name = "X25519"
+
+// nonApproved names the shapes whose algorithm the Go Cryptographic Module
+// does not approve, and refuses under GODEBUG=fips140=only.
+var nonApproved = []string{
+	x25519Name,
+	string(types.SymmetricChaCha20Poly1305),
+	string(types.SymmetricXChaCha20Poly1305),
+}
+
+// runsHere reports whether the case t of the declared shape sh runs in this
+// process. It is false only for a non-approved shape under
+// GODEBUG=fips140=only: runsHere has then checked how the backend answers in
+// that mode and run the case again in a child process outside it, and the
+// caller returns.
+//
+// What the answer must be depends on where the backend computes. The module
+// governs this process alone, so a backend that computes here must return the
+// module's refusal: success would mean the algorithm ran around the module. A
+// PKCS#11 token, a TPM, a phone or a key service computes elsewhere, under
+// its own validation, and may succeed; it may also meet the refusal, where its
+// client handles the key in this process. SecurityLevelLow is what declares
+// software in this process: Vault, for one, denies HardwareBacked and still
+// computes elsewhere. Any other error fails the case for both kinds. Both
+// repeat the case outside the mode, because the suite's own half of an X25519
+// agreement is computed here.
+func (s *suite) runsHere(t *testing.T, sh shape) bool {
+	t.Helper()
+	if !fips140.Enforced() || !slices.Contains(nonApproved, sh.name) {
+		return true
+	}
+	err := s.firstUse(t, sh)
+	if err == nil && s.caps.SecurityLevel != types.SecurityLevelLow {
+		return fipstest.OutsideFIPS(t)
+	}
+	return fipstest.OutsideFIPSAfterRefusal(t, err, nil)
+}
+
+// firstUse returns the error of the operation that first runs the algorithm of
+// the non-approved shape sh: the generation of an X25519 key, and the
+// encryption under a symmetric key, whose generation only draws random bytes
+// and must succeed.
+func (s *suite) firstUse(t *testing.T, sh shape) error {
+	t.Helper()
+	if sh.symmetric == "" {
+		_, _, _, err := s.tryGenerate(t, sh, "fips", backend.KEY_TYPE_ENCRYPTION)
+		return err
+	}
+	attrs, _ := s.generate(t, sh, "fips", backend.KEY_TYPE_SECRET)
+	enc, err := s.encrypter(t, attrs)
+	if err != nil {
+		return err
+	}
+	_, err = encrypt(sh.symmetric, enc)
+	return err
 }
 
 // shapes lists every key shape the backend declares and the suite drives:

@@ -32,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/x25519"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/testing/fipstest"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -215,6 +216,9 @@ func TestRotateKey_RefusesQuantum(t *testing.T) {
 		X25519Attributes: &types.X25519Attributes{},
 	}
 	key, err := be.GenerateKey(ctx, attrs)
+	if !fipstest.OutsideFIPSAfterRefusal(t, err, nil) {
+		return
+	}
 	if err != nil {
 		t.Fatalf("GenerateKey: %v", err)
 	}
