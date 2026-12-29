@@ -344,15 +344,17 @@ needs no KVM and no Arm hardware.
 - **`scripts/pkcs11-optee.sh`** runs in the container. It shares a directory
   with the guest, boots the machine and runs the program in it. A run passes
   only when the guest reports status 0, `PASS` and at least one passed test,
-  and no `FAIL`, and the token wrote to its storage.
-- **The token's storage** is a new, empty directory for every run: the script
-  mounts a directory of the share over `/var/lib/tee`, where the guest's
-  `tee-supplicant` keeps it. So each run finds tokens that no one has
-  initialized.
+  and no `FAIL`.
+- **The token's storage** is `/var/lib/tee` in the guest, whose file system is
+  in memory. So each run finds tokens that no one has initialized, and nothing
+  of a token remains after it.
 - **`testdata/mechanisms.golden`** records every mechanism the token lists,
   with its key sizes and flags. When a new OP-TEE release changes the list,
   `TestMechanismList_OnOPTEE` prints each line that differs, in the form the
   file has.
+
+The boot and the tests take two to four minutes on a busy host without KVM.
+The first run also downloads the image, which is several GB.
 
 The CI job `pkcs11-optee` runs the target on every push to main, every night,
 and for a pull request that changes the backend, the suite, the target or the
