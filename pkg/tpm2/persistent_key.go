@@ -46,15 +46,22 @@ func (tpm *TPM2) PersistKey(
 		return ErrInvalidKeyAttributes
 	}
 
+	hierarchyAuth := ownerAuth(attrs)
+	attrs, end, err := tpm.lockForKey(attrs)
+	if err != nil {
+		return &errs.Wrapped{Msg: "failed to load key for persistence", Err: err}
+	}
+	defer end()
+
 	// CreateECDSA/CreateRSA flush the transient object once its blobs are
 	// saved, so the key is reloaded for TPM2_EvictControl.
-	loaded, err := tpm.LoadKeyPair(attrs, nil, backend)
+	loaded, err := tpm.loadKeyPairLocked(attrs, nil, backend)
 	if err != nil {
 		return &errs.Wrapped{Msg: "failed to load key for persistence", Err: err}
 	}
 	defer tpm.flushSilent(loaded.ObjectHandle)
 
-	if err := tpm.evictControl(tpm2.TPMRHOwner, ownerAuth(attrs), tpm2.NamedHandle{
+	if err := tpm.evictControl(tpm2.TPMRHOwner, hierarchyAuth, tpm2.NamedHandle{
 		Handle: loaded.ObjectHandle,
 		Name:   loaded.Name,
 	}, handle); err != nil {
@@ -69,7 +76,9 @@ func (tpm *TPM2) EvictPersistentKey(attrs *types.KeyAttributes, object tpm2.Name
 	if attrs == nil {
 		return ErrInvalidKeyAttributes
 	}
-	return tpm.evictControl(tpm2.TPMRHOwner, ownerAuth(attrs), object, object.Handle)
+	hierarchyAuth := ownerAuth(attrs)
+	defer tpm.lockSessions()()
+	return tpm.evictControl(tpm2.TPMRHOwner, hierarchyAuth, object, object.Handle)
 }
 
 // ownerAuth is the owner hierarchy authorization of a key's parent.
