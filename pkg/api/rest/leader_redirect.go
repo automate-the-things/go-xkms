@@ -19,6 +19,7 @@ import (
 	"net/http"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
@@ -45,6 +46,24 @@ func redirectNotLeader(w http.ResponseWriter, err error) bool {
 	}
 	nl.LeaderAPIAddress = leaderAPIAddress(w)
 	writeNotLeader(w, nl)
+	return true
+}
+
+// errStartAgain is what the client reads when a request that cannot be repeated
+// failed on a follower.
+var errStartAgain = &errs.Message{Msg: "the request used up its one-time input and was not completed, start again from the first step"}
+
+// refuseSpent answers a not-leader error of a request that has used up an input
+// valid once and known to this node alone: a ceremony session, an import token.
+// The leader could not serve a repeat, so the answer is 409 and names no
+// leader. It reports whether err was a not-leader error; for any other error it
+// writes nothing.
+func refuseSpent(w http.ResponseWriter, err error) bool {
+	if _, ok := xkms.AsNotLeader(err); !ok {
+		return false
+	}
+	logWithheldError(w, err, http.StatusConflict)
+	writeError(w, errStartAgain, http.StatusConflict)
 	return true
 }
 

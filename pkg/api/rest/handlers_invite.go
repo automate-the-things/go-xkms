@@ -141,6 +141,9 @@ func (s *Server) handleInviteFinishFIDO2(w http.ResponseWriter, r *http.Request)
 		AttestationJSON: body.AttestationJSON,
 	})
 	if err != nil {
+		if refuseSpent(w, err) {
+			return
+		}
 		writeInviteError(w, err)
 		return
 	}
