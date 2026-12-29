@@ -103,12 +103,6 @@ func (s *Server) initializeQRDBStorage() error {
 	return nil
 }
 
-// storageCallContext returns the options that make the shared storage
-// backend's calls xkms's own: over the embedded node they run as its service
-// principal (embeddednode.ServicePrincipal), whatever context the caller
-// passes -- a request's storage is xkms persisting what it has already
-// authorized, exactly as a remote datastore runs it under xkms's own client
-// certificate. A remote datastore needs no binding.
 // checkClusteredDatabases refuses to start a cluster member on which go-qrdb
 // records a named database on a backend other than Raft. DatabaseKVStore holds
 // a database to that rule when a feature opens it, which can be long after
@@ -135,6 +129,12 @@ func (s *Server) checkClusteredDatabases() error {
 	return errors.Join(local...)
 }
 
+// storageCallContext returns the options that make the shared storage
+// backend's calls xkms's own: over the embedded node they run as its service
+// principal (embeddednode.ServicePrincipal), whatever context the caller
+// passes -- a request's storage is xkms persisting what it has already
+// authorized, exactly as a remote datastore runs it under xkms's own client
+// certificate. A remote datastore needs no binding.
 func (s *Server) storageCallContext() []qrdbstorage.Option {
 	if s.qrdbNode == nil {
 		return nil
