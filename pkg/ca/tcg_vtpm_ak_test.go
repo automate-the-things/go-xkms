@@ -142,6 +142,8 @@ func (s *unreadableStore) Get(ctx context.Context, key string) ([]byte, error) {
 
 func isCertTenantKey(key string) bool { return strings.HasPrefix(key, certTenantPrefix) }
 
+func isVirtualEKKey(key string) bool { return strings.HasPrefix(key, virtualEKPrefix) }
+
 func TestAKActivation_VirtualEKGivesAVirtualAK(t *testing.T) {
 	f := newVTPMAKFixture(t)
 	cert := f.issueAK(t)
@@ -410,8 +412,9 @@ func TestAKActivation_VirtualEKOfAnotherIssuerRefused(t *testing.T) {
 	other := newVTPMAKFixture(t)
 	f.ca.config.TCGConfig = trustAnchorsFile(t, other.interCert)
 	f.ek = other.ek
-	// The tenant is recorded here, so only the issuer can refuse it.
+	// Both records are made here, so only the issuer can refuse it.
 	require.NoError(t, f.ca.recordCertTenant(context.Background(), f.ek.SerialNumber, vtpmTestTenant))
+	require.NoError(t, f.ca.recordVirtualEK(context.Background(), f.ek, vtpmTestTenant))
 
 	f.refusedAtBegin(t, ErrTCGEKCertUntrusted)
 }
@@ -455,6 +458,45 @@ func TestAKActivation_VirtualEKWithoutMatchingRecordRefused(t *testing.T) {
 			tc.record(t, f)
 			f.request.TenantID = tc.tenant
 			f.refusedAtBegin(t, ErrTCGEKCertUntrusted)
+		})
+	}
+}
+
+// An EK certificate the endorsement intermediate signed outside the vTPM EK
+// issuer names a virtual TPM and a tenant, but no host was verified for it.
+func TestAKActivation_VirtualEKWithoutVerifiedHostRefused(t *testing.T) {
+	ctx := context.Background()
+	for name, record := range map[string]func(t *testing.T, f *vtpmAKFixture, issued *x509.Certificate){
+		"no record": func(*testing.T, *vtpmAKFixture, *x509.Certificate) {},
+		"record of the issuer's certificate under the serial": func(t *testing.T, f *vtpmAKFixture, issued *x509.Certificate) {
+			data, err := f.ca.revocationStore.Get(ctx, virtualEKStorageKey(issued.SerialNumber))
+			require.NoError(t, err)
+			require.NoError(t, f.ca.revocationStore.Put(ctx, virtualEKStorageKey(f.ek.SerialNumber), data))
+		},
+		"record of another certificate with the serial": func(t *testing.T, f *vtpmAKFixture, issued *x509.Certificate) {
+			other := *issued
+			other.SerialNumber = f.ek.SerialNumber
+			require.NoError(t, f.ca.recordVirtualEK(ctx, &other, vtpmTestTenant))
+		},
+		"record for another tenant": func(t *testing.T, f *vtpmAKFixture, _ *x509.Certificate) {
+			require.NoError(t, f.ca.recordVirtualEK(ctx, f.ek, "tenant-b"))
+		},
+		"malformed record": func(t *testing.T, f *vtpmAKFixture, _ *x509.Certificate) {
+			require.NoError(t, f.ca.revocationStore.Put(ctx, virtualEKStorageKey(f.ek.SerialNumber), []byte("{")))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newVTPMAKFixture(t)
+			issued := f.ek
+			f.ek = f.signVirtualEK(t, issued.Subject.CommonName)
+			require.NoError(t, f.ca.recordCertTenant(ctx, f.ek.SerialNumber, vtpmTestTenant))
+			record(t, f, issued)
+			f.refusedAtBegin(t, ErrTCGEKCertUntrusted)
+
+			// The same certificate passes once the issuer's record is there.
+			require.NoError(t, f.ca.recordVirtualEK(ctx, f.ek, vtpmTestTenant))
+			_, err := f.beginAK()
+			require.NoError(t, err)
 		})
 	}
 }
@@ -601,8 +643,9 @@ func TestAKActivation_RevokedVirtualEKRefused(t *testing.T) {
 // for "not revoked" or "no tenant".
 func TestAKActivation_VirtualEKWithUnreadableRecordRefused(t *testing.T) {
 	for name, match := range map[string]func(string) bool{
-		"tenant":     isCertTenantKey,
-		"revocation": func(key string) bool { return !isCertTenantKey(key) },
+		"tenant":        isCertTenantKey,
+		"verified host": isVirtualEKKey,
+		"revocation":    func(key string) bool { return !isCertTenantKey(key) && !isVirtualEKKey(key) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newVTPMAKFixture(t)
@@ -619,6 +662,7 @@ func TestAKActivation_VirtualEKSubjectMalformedRefused(t *testing.T) {
 	f.ek = f.signVirtualEK(t, "vm-17")
 	// Recorded for the request's tenant: only the subject is wrong.
 	require.NoError(t, f.ca.recordCertTenant(context.Background(), f.ek.SerialNumber, vtpmTestTenant))
+	require.NoError(t, f.ca.recordVirtualEK(context.Background(), f.ek, vtpmTestTenant))
 
 	f.refusedAtBegin(t, evidence.ErrVirtualTPMSubject)
 	f.refusedAtBegin(t, ErrTCGEKCertUntrusted)
