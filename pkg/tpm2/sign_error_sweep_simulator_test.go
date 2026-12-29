@@ -31,7 +31,10 @@ func TestSign_IAK_EveryCommandFailurePropagates(t *testing.T) {
 			})
 			return err
 		}
-	})
+	},
+		// The last command is Sign's deferred flush of the session that
+		// carries the key's Name; it is logged, not returned.
+		-1)
 }
 
 // TestSign_IDevID_EveryCommandFailurePropagates sweeps the persistent
@@ -49,7 +52,10 @@ func TestSign_IDevID_EveryCommandFailurePropagates(t *testing.T) {
 			})
 			return err
 		}
-	})
+	},
+		// The last command is Sign's deferred flush of the session that
+		// carries the key's Name; it is logged, not returned.
+		-1)
 }
 
 // TestSign_ChildKey_EveryCommandFailurePropagates sweeps the child key

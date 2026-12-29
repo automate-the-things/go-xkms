@@ -145,21 +145,27 @@ func putAnotherKey(t *testing.T, tpm transport.TPM, handle tpm2.TPMHandle, chang
 // key at the persistent handle while Sign runs: after the backend checked the
 // object, and after the last read of it, right before TPM2_Sign. Nothing may
 // be signed with the new key. A key without a policy has an empty password for
-// its authorization, which any key without a policy accepts.
+// its authorization, which any key without a policy accepts. An IDevID signs at
+// its persistent handle, or without one at the handle it was read from.
 func TestSigner_PersistentKeyReplacedDuringSign(t *testing.T) {
 	ecdsaKey := func(*types.KeyAttributes) {}
 	rsaKey := func(attrs *types.KeyAttributes) {
 		attrs.KeyAlgorithm, attrs.ECCAttributes = x509.RSA, nil
 		attrs.RSAAttributes = &types.RSAAttributes{KeySize: 2048}
 	}
+	idevid := func(attrs *types.KeyAttributes) { attrs.KeyType = types.KeyTypeIDevID }
 	for name, key := range map[string]struct {
 		set      func(*types.KeyAttributes)
 		noPolicy bool
+		readFrom bool
 	}{
-		"ECDSA":                  {ecdsaKey, false},
-		"ECDSA without a policy": {ecdsaKey, true},
-		"RSA":                    {rsaKey, false},
-		"RSA without a policy":   {rsaKey, true},
+		"ECDSA":                     {ecdsaKey, false, false},
+		"ECDSA without a policy":    {ecdsaKey, true, false},
+		"RSA":                       {rsaKey, false, false},
+		"RSA without a policy":      {rsaKey, true, false},
+		"ECDSA IDevID":              {idevid, true, false},
+		"RSA IDevID":                {func(attrs *types.KeyAttributes) { rsaKey(attrs); idevid(attrs) }, true, false},
+		"IDevID read from a handle": {idevid, true, true},
 	} {
 		for moment, replaceAt := range map[string]tpm2.TPMCC{
 			"after the check":          tpm2.TPMCCReadPublic,
@@ -185,6 +191,14 @@ func TestSigner_PersistentKeyReplacedDuringSign(t *testing.T) {
 				}
 				signer, err := b.Signer(ctx, attrs)
 				require.NoError(t, err)
+				held, ok := signer.(*tpm2Signer)
+				require.True(t, ok)
+				if key.noPolicy {
+					held.attrs.TPMPolicy = ""
+				}
+				if key.readFrom {
+					held.attrs.TPMAttributes = &types.TPMAttributes{Handle: handle}
+				}
 				reads, replaced := 0, false
 				interposed := &interposedTPM{TPM: inner.Transport()}
 				interposed.before = func(code tpm2.TPMCC) {
