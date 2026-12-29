@@ -272,17 +272,30 @@ func (r *Responder) Shutdown(ctx context.Context) error {
 // Close stops the responder immediately, without waiting for in-flight
 // requests. It is the remedy for a Shutdown that missed its deadline.
 //
+// When Close returns nil, the address is free to be bound again. If the serve
+// loop has not ended within the configured ShutdownTimeout, Close returns a
+// ResponderShutdownError and can be called again.
+//
 // Once the responder has stopped, further calls to Close or Shutdown are
 // no-ops returning nil.
 func (r *Responder) Close() error {
 	r.stopMu.Lock()
 	defer r.stopMu.Unlock()
 
-	if r.stopped {
-		return nil
+	if !r.stopped {
+		if err := r.server.Close(); err != nil {
+			return ResponderShutdownError{Addr: r.server.Addr, Err: err}
+		}
 	}
-	if err := r.server.Close(); err != nil {
-		return ResponderShutdownError{Addr: r.server.Addr, Err: err}
+
+	// The server closes only a listener that Serve has registered. Before
+	// that, it is Serve that closes the listener as it returns.
+	timeout := time.NewTimer(r.shutdownTimeout)
+	defer timeout.Stop()
+	select {
+	case <-r.done:
+	case <-timeout.C:
+		return ResponderShutdownError{Addr: r.server.Addr, Err: context.DeadlineExceeded}
 	}
 	r.stopped = true
 	return nil
