@@ -16,11 +16,19 @@
 package awskms
 
 import (
+	"bytes"
 	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/mldsa"
+	"crypto/rand"
 	"crypto/x509"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
+	awstypes "github.com/aws/aws-sdk-go-v2/service/kms/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -79,5 +87,486 @@ func TestBackend_GenerateKey_PostQuantumRefusedTyped(t *testing.T) {
 				assert.False(t, created, "a refused key must not be created in KMS")
 			})
 		}
+	}
+}
+
+// mldsaSetsUnderTest are the three ML-DSA parameter sets.
+var mldsaSetsUnderTest = []types.QuantumAlgorithm{
+	types.QuantumAlgorithmMLDSA44,
+	types.QuantumAlgorithmMLDSA65,
+	types.QuantumAlgorithmMLDSA87,
+}
+
+// newProbeKey creates the ML-DSA key an administrator would name in
+// mldsa_probe_keys and returns its key ID.
+func newProbeKey(t *testing.T, client *MockKMSClient, set types.QuantumAlgorithm) string {
+	t.Helper()
+	created, err := client.CreateKey(context.Background(), &kms.CreateKeyInput{
+		KeySpec:  mldsaKeySpecs[set],
+		KeyUsage: awstypes.KeyUsageTypeSignVerify,
+	})
+	require.NoError(t, err)
+	return aws.ToString(created.KeyMetadata.KeyId)
+}
+
+// newMLDSABackend starts a backend over client with the named probe keys.
+func newMLDSABackend(client KMSClient, probeKeys ...string) (*Backend, error) {
+	return NewBackendWithClient(&Config{
+		Region:         "us-east-1",
+		KeyStorage:     storage.New(),
+		CertStorage:    storage.New(),
+		MLDSAProbeKeys: probeKeys,
+	}, client)
+}
+
+// mldsaAttrs asks for an ML-DSA signing key.
+func mldsaAttrs(cn string, set types.QuantumAlgorithm) *types.KeyAttributes {
+	return &types.KeyAttributes{
+		CN:                cn,
+		KeyType:           backend.KEY_TYPE_SIGNING,
+		StoreType:         backend.STORE_AWSKMS,
+		QuantumAttributes: &types.QuantumAttributes{Algorithm: set},
+	}
+}
+
+// TestBackend_MLDSA_DeclaredSetSignsAndVerifies proves that each declared set
+// generates a key whose signatures over the message itself verify with
+// crypto/mldsa under the signer's public key and with Backend.Verify, and
+// that both refuse them for another message.
+func TestBackend_MLDSA_DeclaredSetSignsAndVerifies(t *testing.T) {
+	ctx := context.Background()
+	client := &MockKMSClient{}
+	var probeKeys []string
+	for _, set := range mldsaSetsUnderTest {
+		probeKeys = append(probeKeys, newProbeKey(t, client, set))
+	}
+	b, err := newMLDSABackend(client, probeKeys...)
+	require.NoError(t, err)
+
+	caps := b.Capabilities()
+	assert.True(t, caps.QuantumSigning)
+	assert.False(t, caps.KeyEncapsulation)
+	require.Equal(t, mldsaSetsUnderTest, caps.KeyAlgorithms.MLDSA)
+
+	for _, set := range caps.KeyAlgorithms.MLDSA {
+		t.Run(string(set), func(t *testing.T) {
+			attrs := mldsaAttrs("signs-"+string(set), set)
+			_, err := b.GenerateKey(ctx, attrs)
+			require.NoError(t, err)
+
+			signer, err := b.Signer(ctx, attrs)
+			require.NoError(t, err)
+			public, ok := signer.Public().(*mldsa.PublicKey)
+			require.True(t, ok, "public key is a %T", signer.Public())
+			assert.Equal(t, string(set), public.Parameters().String())
+
+			// The longest message the service takes, and not a digest.
+			message := bytes.Repeat([]byte("m"), mldsaMaxMessageSize)
+			other := bytes.Repeat([]byte("n"), mldsaMaxMessageSize)
+			bySigner, err := signer.Sign(rand.Reader, message, crypto.Hash(0))
+			require.NoError(t, err)
+			byBackend, err := b.Sign(attrs, message)
+			require.NoError(t, err)
+			for _, signature := range [][]byte{bySigner, byBackend} {
+				require.NoError(t, mldsa.Verify(public, message, signature, nil))
+				require.NoError(t, b.Verify(attrs, message, signature))
+				require.Error(t, mldsa.Verify(public, other, signature, nil))
+				require.ErrorIs(t, b.Verify(attrs, other, signature), ErrSignatureFailed)
+			}
+
+			tooLong := append(message, 'm')
+			_, err = signer.Sign(rand.Reader, tooLong, nil)
+			require.ErrorIs(t, err, backend.ErrNotSupported)
+			_, err = b.Sign(attrs, tooLong)
+			require.ErrorIs(t, err, backend.ErrNotSupported)
+			require.ErrorIs(t, b.Verify(attrs, tooLong, bySigner), backend.ErrNotSupported)
+
+			_, err = signer.Sign(rand.Reader, message[:32], crypto.SHA256)
+			require.ErrorIs(t, err, ErrInvalidAlgorithm)
+			_, err = signer.Sign(rand.Reader, message, &mldsa.Options{Context: "context"})
+			require.ErrorIs(t, err, ErrInvalidAlgorithm)
+			signature, err := signer.Sign(rand.Reader, message, &mldsa.Options{})
+			require.NoError(t, err)
+			require.NoError(t, mldsa.Verify(public, message, signature, nil))
+
+			// The key is not handed out as a key of another parameter set.
+			for _, asked := range mldsaSetsUnderTest {
+				if asked != set {
+					_, err = b.Signer(ctx, mldsaAttrs(attrs.CN, asked))
+					require.ErrorIs(t, err, backend.ErrInvalidKeyType)
+				}
+			}
+		})
+	}
+
+	listed, err := b.ListKeys(ctx)
+	require.NoError(t, err)
+	var sets []types.QuantumAlgorithm
+	for _, attrs := range listed {
+		require.NotNil(t, attrs.QuantumAttributes, attrs.CN)
+		sets = append(sets, attrs.QuantumAttributes.Algorithm)
+	}
+	assert.ElementsMatch(t, mldsaSetsUnderTest, sets)
+
+	encrypting := mldsaAttrs("encrypts", types.QuantumAlgorithmMLDSA65)
+	encrypting.KeyType = backend.KEY_TYPE_ENCRYPTION
+	_, err = b.GenerateKey(ctx, encrypting)
+	require.ErrorIs(t, err, backend.ErrInvalidKeyType)
+	_, err = b.GenerateKey(ctx, &types.KeyAttributes{
+		CN:                "kem",
+		KeyType:           backend.KEY_TYPE_SIGNING,
+		StoreType:         backend.STORE_AWSKMS,
+		QuantumAttributes: &types.QuantumAttributes{Algorithm: types.QuantumAlgorithmMLKEM768},
+	})
+	require.ErrorIs(t, err, backend.ErrNotSupported)
+}
+
+// TestBackend_MLDSA_NotOffered_DeclaresClassicalOnly proves that a backend
+// with no probe key named declares classical only and refuses every ML-DSA set
+// typed, on an account without the offer and on one that has it.
+func TestBackend_MLDSA_NotOffered_DeclaresClassicalOnly(t *testing.T) {
+	for name, refuse := range map[string]bool{"account without the offer": true, "account with the offer": false} {
+		t.Run(name, func(t *testing.T) {
+			client := &MockKMSClient{refuseMLDSA: refuse}
+			_, err := client.CreateKey(context.Background(), &kms.CreateKeyInput{
+				KeySpec:  awstypes.KeySpecMlDsa65,
+				KeyUsage: awstypes.KeyUsageTypeSignVerify,
+			})
+			if refuse {
+				var unsupported *awstypes.UnsupportedOperationException
+				require.ErrorAs(t, err, &unsupported)
+			} else {
+				require.NoError(t, err)
+			}
+
+			b, err := newMLDSABackend(client)
+			require.NoError(t, err)
+			caps := b.Capabilities()
+			assert.False(t, caps.QuantumSigning)
+			assert.Empty(t, caps.KeyAlgorithms.MLDSA)
+			assert.NotEmpty(t, caps.KeyAlgorithms.RSAKeySizes)
+			assert.NotEmpty(t, caps.KeyAlgorithms.ECDSACurves)
+			for _, set := range mldsaSetsUnderTest {
+				_, err := b.GenerateKey(context.Background(), mldsaAttrs("refused", set))
+				require.ErrorIs(t, err, backend.ErrNotSupported)
+			}
+		})
+	}
+}
+
+// TestBackend_MLDSA_ProbeDeclaresOnlyTheSetsOfItsKeys proves that the
+// declaration is the sets of the named keys and nothing beside them, and that
+// a set without a key stays refused.
+func TestBackend_MLDSA_ProbeDeclaresOnlyTheSetsOfItsKeys(t *testing.T) {
+	ctx := context.Background()
+	client := &MockKMSClient{}
+	key87 := newProbeKey(t, client, types.QuantumAlgorithmMLDSA87)
+	key44 := newProbeKey(t, client, types.QuantumAlgorithmMLDSA44)
+	second44 := newProbeKey(t, client, types.QuantumAlgorithmMLDSA44)
+	const alias = "alias/probe-87"
+	_, err := client.CreateAlias(ctx, &kms.CreateAliasInput{AliasName: aws.String(alias), TargetKeyId: aws.String(key87)})
+	require.NoError(t, err)
+
+	b, err := newMLDSABackend(client, alias, key44, second44)
+	require.NoError(t, err)
+	declared := b.Capabilities().KeyAlgorithms.MLDSA
+	require.Equal(t, []types.QuantumAlgorithm{types.QuantumAlgorithmMLDSA44, types.QuantumAlgorithmMLDSA87}, declared)
+
+	declared[0] = types.QuantumAlgorithmMLDSA65
+	_, err = b.GenerateKey(ctx, mldsaAttrs("undeclared", types.QuantumAlgorithmMLDSA65))
+	require.ErrorIs(t, err, backend.ErrNotSupported, "a caller must not change the declaration")
+	_, err = b.GenerateKey(ctx, mldsaAttrs("declared", types.QuantumAlgorithmMLDSA44))
+	require.NoError(t, err)
+}
+
+// TestBackend_MLDSA_ProbeCreatesNoKey proves that the probe finds out what the
+// account offers without a create call.
+func TestBackend_MLDSA_ProbeCreatesNoKey(t *testing.T) {
+	client := &MockKMSClient{}
+	probeKey := newProbeKey(t, client, types.QuantumAlgorithmMLDSA65)
+	creates := 0
+	client.CreateKeyFunc = func(context.Context, *kms.CreateKeyInput, ...func(*kms.Options)) (*kms.CreateKeyOutput, error) {
+		creates++
+		return nil, assert.AnError
+	}
+
+	b, err := newMLDSABackend(client, probeKey)
+	require.NoError(t, err)
+	assert.Equal(t, []types.QuantumAlgorithm{types.QuantumAlgorithmMLDSA65}, b.Capabilities().KeyAlgorithms.MLDSA)
+	assert.Zero(t, creates)
+}
+
+// TestBackend_MLDSA_FailedProbeStopsTheStart proves that a named key that
+// cannot be read, is no ML-DSA key or fails the round trip stops the start
+// with an error that names the key, though the key before it passed.
+func TestBackend_MLDSA_FailedProbeStopsTheStart(t *testing.T) {
+	const failing = "alias/failing-probe"
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	ecPublic, err := x509.MarshalPKIXPublicKey(ecKey.Public())
+	require.NoError(t, err)
+
+	// The failing key gets the case's answers, every other key the fake's.
+	type publicKeyFunc = func(*MockKMSClient) (*kms.GetPublicKeyOutput, error)
+	type signFunc = func(*MockKMSClient, *kms.SignInput) (*kms.SignOutput, error)
+	readable := func(c *MockKMSClient) (*kms.GetPublicKeyOutput, error) {
+		return c.GetPublicKey(context.Background(), &kms.GetPublicKeyInput{KeyId: aws.String(failing)})
+	}
+	for _, tc := range []struct {
+		name      string
+		publicKey publicKeyFunc
+		sign      signFunc
+		want      error
+	}{
+		{
+			name: "cannot be read",
+			publicKey: func(*MockKMSClient) (*kms.GetPublicKeyOutput, error) {
+				return nil, &awstypes.NotFoundException{Message: aws.String("no such key")}
+			},
+			want: ErrKeyRetrievalFailed,
+		},
+		{
+			name:      "answers nothing",
+			publicKey: func(*MockKMSClient) (*kms.GetPublicKeyOutput, error) { return nil, nil },
+			want:      ErrMalformedResponse,
+		},
+		{
+			name: "public key does not parse",
+			publicKey: func(*MockKMSClient) (*kms.GetPublicKeyOutput, error) {
+				return &kms.GetPublicKeyOutput{PublicKey: []byte("junk")}, nil
+			},
+			want: ErrKeyRetrievalFailed,
+		},
+		{
+			name: "is no ML-DSA key",
+			publicKey: func(*MockKMSClient) (*kms.GetPublicKeyOutput, error) {
+				return &kms.GetPublicKeyOutput{PublicKey: ecPublic, KeySpec: awstypes.KeySpecEccNistP256}, nil
+			},
+			want: ErrUnsupportedKeyType,
+		},
+		{
+			name:      "refuses to sign",
+			publicKey: readable,
+			sign: func(*MockKMSClient, *kms.SignInput) (*kms.SignOutput, error) {
+				return nil, assert.AnError
+			},
+			want: assert.AnError,
+		},
+		{
+			name:      "signs nothing",
+			publicKey: readable,
+			sign:      func(*MockKMSClient, *kms.SignInput) (*kms.SignOutput, error) { return nil, nil },
+			want:      ErrMalformedResponse,
+		},
+		{
+			name:      "signs something else",
+			publicKey: readable,
+			sign: func(c *MockKMSClient, in *kms.SignInput) (*kms.SignOutput, error) {
+				other := *in
+				other.Message = []byte("something else")
+				return c.Sign(context.Background(), &other)
+			},
+			want: ErrSignatureFailed,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			keys := &MockKMSClient{}
+			passing := newProbeKey(t, keys, types.QuantumAlgorithmMLDSA44)
+			_, err := keys.CreateAlias(ctx, &kms.CreateAliasInput{
+				AliasName:   aws.String(failing),
+				TargetKeyId: aws.String(newProbeKey(t, keys, types.QuantumAlgorithmMLDSA65)),
+			})
+			require.NoError(t, err)
+			client := &MockKMSClient{
+				GetPublicKeyFunc: func(ctx context.Context, in *kms.GetPublicKeyInput, _ ...func(*kms.Options)) (*kms.GetPublicKeyOutput, error) {
+					if aws.ToString(in.KeyId) == failing {
+						return tc.publicKey(keys)
+					}
+					return keys.GetPublicKey(ctx, in)
+				},
+				SignFunc: func(ctx context.Context, in *kms.SignInput, _ ...func(*kms.Options)) (*kms.SignOutput, error) {
+					if aws.ToString(in.KeyId) == failing {
+						return tc.sign(keys, in)
+					}
+					return keys.Sign(ctx, in)
+				},
+			}
+
+			b, err := newMLDSABackend(client, passing, failing)
+			require.Nil(t, b)
+			var probe *MLDSAProbeError
+			require.ErrorAs(t, err, &probe)
+			assert.Equal(t, failing, probe.KeyID)
+			assert.Contains(t, err.Error(), failing)
+			require.ErrorIs(t, err, tc.want)
+		})
+	}
+}
+
+// TestConfig_Validate_MLDSAProbeKeys proves that each entry is held to the
+// forms isValidKeyID accepts.
+func TestConfig_Validate_MLDSAProbeKeys(t *testing.T) {
+	config := func(keys ...string) *Config {
+		return &Config{Region: "us-east-1", KeyStorage: storage.New(), CertStorage: storage.New(), MLDSAProbeKeys: keys}
+	}
+	require.NoError(t, config(
+		"1234abcd-12ab-34cd-56ef-1234567890ab",
+		"arn:aws:kms:us-east-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab",
+		"alias/mldsa-65",
+	).Validate())
+	for _, bad := range []string{"", "mldsa-65"} {
+		err := config("alias/mldsa-65", bad).Validate()
+		require.ErrorIs(t, err, ErrInvalidKeyID)
+		assert.Contains(t, err.Error(), "mldsa_probe_keys")
+	}
+}
+
+// reopenMLDSABackend starts a backend over client with the key records in
+// store, and makes client describe the keys it keeps, as AWS KMS does.
+func reopenMLDSABackend(t *testing.T, client *MockKMSClient, store storage.Backend, probeKeys ...string) *Backend {
+	t.Helper()
+	client.DescribeKeyFunc = func(_ context.Context, in *kms.DescribeKeyInput, _ ...func(*kms.Options)) (*kms.DescribeKeyOutput, error) {
+		key := client.mldsaKey(aws.ToString(in.KeyId))
+		if key == nil {
+			return nil, &awstypes.NotFoundException{Message: aws.String("no such key")}
+		}
+		set, _ := mldsaParameterSet(key.PublicKey())
+		return &kms.DescribeKeyOutput{KeyMetadata: &awstypes.KeyMetadata{
+			KeyId:    in.KeyId,
+			KeySpec:  mldsaKeySpecs[set],
+			KeyUsage: awstypes.KeyUsageTypeSignVerify,
+			KeyState: awstypes.KeyStateEnabled,
+		}}, nil
+	}
+	b, err := NewBackendWithClient(&Config{
+		Region:         "us-east-1",
+		KeyStorage:     store,
+		CertStorage:    storage.New(),
+		MLDSAProbeKeys: probeKeys,
+	}, client)
+	require.NoError(t, err)
+	return b
+}
+
+// TestBackend_MLDSA_ExistingKeyNeedsAProvedSet proves that a key made while
+// its parameter set was proved is refused after a restart that does not prove
+// the set, by every operation that uses or adopts it and before AWS KMS signs
+// or verifies, and that it works again once the set is proved. It holds with
+// the key's record, also for a caller that names no parameter set, and
+// without the record.
+func TestBackend_MLDSA_ExistingKeyNeedsAProvedSet(t *testing.T) {
+	ctx := context.Background()
+	const set = types.QuantumAlgorithmMLDSA44
+	message := []byte("message")
+	client := &MockKMSClient{}
+	probe44 := newProbeKey(t, client, set)
+	probe87 := newProbeKey(t, client, types.QuantumAlgorithmMLDSA87)
+	recorded := storage.New()
+	attrs := mldsaAttrs("existing", set)
+	first := reopenMLDSABackend(t, client, recorded, probe44)
+	_, err := first.GenerateKey(ctx, attrs)
+	require.NoError(t, err)
+	signature, err := first.Sign(attrs, message)
+	require.NoError(t, err)
+	unnamed := mldsaAttrs("existing", set)
+	unnamed.QuantumAttributes = nil
+	unnamed.KeyAlgorithm = x509.ECDSA
+
+	for _, tc := range []struct {
+		name  string
+		store storage.Backend
+		attrs *types.KeyAttributes
+	}{
+		{"with its record", recorded, attrs},
+		{"with its record and no set named", recorded, unnamed},
+		{"without its record", storage.New(), attrs},
+	} {
+		for probes, probeKeys := range map[string][]string{"no probe key": nil, "a probe key of another set": {probe87}} {
+			t.Run(tc.name+", "+probes, func(t *testing.T) {
+				b := reopenMLDSABackend(t, client, tc.store, probeKeys...)
+				client.SignFunc = func(context.Context, *kms.SignInput, ...func(*kms.Options)) (*kms.SignOutput, error) {
+					t.Error("AWS KMS was asked to sign")
+					return nil, assert.AnError
+				}
+				client.VerifyFunc = func(context.Context, *kms.VerifyInput, ...func(*kms.Options)) (*kms.VerifyOutput, error) {
+					t.Error("AWS KMS was asked to verify")
+					return nil, assert.AnError
+				}
+				defer func() { client.SignFunc, client.VerifyFunc = nil, nil }()
+
+				_, err := b.Signer(ctx, tc.attrs)
+				assert.ErrorIs(t, err, backend.ErrNotSupported, "Signer")
+				_, err = b.Sign(tc.attrs, message)
+				assert.ErrorIs(t, err, backend.ErrNotSupported, "Sign")
+				assert.ErrorIs(t, b.Verify(tc.attrs, message, signature), backend.ErrNotSupported, "Verify")
+				before, err := storage.ListKeys(ctx, tc.store)
+				require.NoError(t, err)
+				assert.ErrorIs(t, b.AdoptKey(ctx, tc.attrs), backend.ErrNotSupported, "AdoptKey")
+				after, err := storage.ListKeys(ctx, tc.store)
+				require.NoError(t, err)
+				assert.Equal(t, before, after, "a refused adoption writes no record")
+			})
+		}
+	}
+
+	for name, store := range map[string]storage.Backend{"with its record": recorded, "without its record": storage.New()} {
+		t.Run("proved again "+name, func(t *testing.T) {
+			b := reopenMLDSABackend(t, client, store, probe44)
+			require.NoError(t, b.Verify(attrs, message, signature))
+			_, err := b.Sign(attrs, message)
+			require.NoError(t, err)
+			require.NoError(t, b.AdoptKey(ctx, attrs))
+			signer, err := b.Signer(ctx, attrs)
+			require.NoError(t, err)
+			signed, err := signer.Sign(rand.Reader, message, nil)
+			require.NoError(t, err)
+			require.NoError(t, b.Verify(attrs, message, signed))
+		})
+	}
+}
+
+// TestBackend_MLDSA_SignAndVerifyRefuseAnotherSet proves that Backend.Sign and
+// Backend.Verify refuse a caller that names another parameter set than the
+// key's, though both sets are declared, with the key's record and without it,
+// and that a key with a record costs no lookup in AWS KMS.
+func TestBackend_MLDSA_SignAndVerifyRefuseAnotherSet(t *testing.T) {
+	ctx := context.Background()
+	message := []byte("message")
+	client := &MockKMSClient{}
+	probe44 := newProbeKey(t, client, types.QuantumAlgorithmMLDSA44)
+	probe87 := newProbeKey(t, client, types.QuantumAlgorithmMLDSA87)
+	recorded := storage.New()
+	attrs := mldsaAttrs("small", types.QuantumAlgorithmMLDSA44)
+	asked := mldsaAttrs("small", types.QuantumAlgorithmMLDSA87)
+	_, err := reopenMLDSABackend(t, client, recorded, probe44, probe87).GenerateKey(ctx, attrs)
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		name    string
+		store   storage.Backend
+		lookups bool
+	}{
+		{"with its record", recorded, false},
+		{"without its record", storage.New(), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := reopenMLDSABackend(t, client, tc.store, probe44, probe87)
+			if !tc.lookups {
+				client.GetPublicKeyFunc = func(context.Context, *kms.GetPublicKeyInput, ...func(*kms.Options)) (*kms.GetPublicKeyOutput, error) {
+					t.Error("AWS KMS was asked for the public key")
+					return nil, assert.AnError
+				}
+				defer func() { client.GetPublicKeyFunc = nil }()
+			}
+
+			signature, err := b.Sign(attrs, message)
+			require.NoError(t, err)
+			require.NoError(t, b.Verify(attrs, message, signature))
+
+			_, err = b.Sign(asked, message)
+			assert.ErrorIs(t, err, backend.ErrInvalidKeyType, "Sign")
+			assert.ErrorIs(t, b.Verify(asked, message, signature), backend.ErrInvalidKeyType, "Verify")
+		})
 	}
 }
