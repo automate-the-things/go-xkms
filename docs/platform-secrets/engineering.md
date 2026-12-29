@@ -211,6 +211,12 @@ existing name is the only update path and it discards the previous value.
   (`sealKeyAttributesFor` + `ensureSealKey` + `fixedKeyAttrsSealer`) against
   each backend's own mock KMS client; `platform_store_azurekv_test.go` covers
   only the not-configured refusal of `azurekv`, with no round-trip.
+  `platform_store_cloud_request_test.go` starts the store over the production
+  Google and Azure clients, against stubs on the loopback interface: each
+  request to the key service carries the token of the named source, and a
+  source without a credential stops the start.
+  `pkg/embeddednode/node_seal_cloud_request_test.go` does the same for the node
+  seal.
   `held_tpm_simulator_test.go` (tags `tpm_simulator` and `awskms`) seals
   through the cloud node seal and reads the platform sealer's credential while
   the `tpm2` key backend has the TPM open.
