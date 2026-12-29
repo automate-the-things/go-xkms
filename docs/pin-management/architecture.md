@@ -120,6 +120,17 @@ operation:
 - **Lockout is a real, sometimes terminal, state.** A PKCS#11 token that
   exhausts its retry counter is permanently unusable. `GetLockoutStatus` is not
   informational decoration.
+- **The device that checks a PIN limits the wrong ones.** There is no setting for the number.
+
+  | Who checks the PIN | Who limits wrong PINs | What go-xkms does |
+  |---|---|---|
+  | a TPM | the TPM. The user PIN is the authorization of a storage key under dictionary-attack protection | reads the counter, the limit and the recovery time and shows them; resets the counter with the lockout authorization. It never sets the TPM's limits: they are the ones the TPM has |
+  | a PKCS#11 token | the token | passes the token's refusal on. It sets no limit and reads no counter |
+  | a FIDO2 security key | the key | reads the attempts left and shows them after a wrong PIN |
+  | go-xkms's software store | the PIN service: five wrong PINs in a row lock the PIN, for five minutes, doubling up to one hour (#4420) | the numbers are fixed |
+  | go-xkms's own PKCS#11 module | the module: three wrong PINs in a row, for the user PIN and for the Security Officer PIN | the number is fixed |
+  | go-xkms's own FIDO2 authenticator | the authenticator: eight by default, for the PIN and for the Security Officer PIN | eight is the most CTAP allows |
+
 - **`ResetLockout` requires the lockout authorization**, which is a different
   and higher credential than the user PIN.
 - **The selected strategy is a security property.** A deployment that expected
