@@ -570,3 +570,75 @@ func TestBackend_MLDSA_SignAndVerifyRefuseAnotherSet(t *testing.T) {
 		})
 	}
 }
+
+// TestBackend_MLDSA_CheckedKeyIsUsedWhenTheAliasMoves proves that a key
+// without a record signs and verifies under the ID of the key whose public key
+// was checked, though its alias is pointed at a key of another set right after
+// the check, and that an answer that names no key is refused.
+func TestBackend_MLDSA_CheckedKeyIsUsedWhenTheAliasMoves(t *testing.T) {
+	ctx := context.Background()
+	const alias = "alias/moved"
+	message := []byte("message")
+	keys := &MockKMSClient{}
+	checked := newProbeKey(t, keys, types.QuantumAlgorithmMLDSA44)
+	other := newProbeKey(t, keys, types.QuantumAlgorithmMLDSA87)
+	signature, err := keys.mldsaKey(checked).Sign(nil, message, nil)
+	require.NoError(t, err)
+
+	// AWS KMS answers GetPublicKey with the ID of the key behind the alias.
+	answered := aws.String(checked)
+	var used []string
+	client := &MockKMSClient{
+		GetPublicKeyFunc: func(ctx context.Context, in *kms.GetPublicKeyInput, _ ...func(*kms.Options)) (*kms.GetPublicKeyOutput, error) {
+			out, err := keys.GetPublicKey(ctx, in)
+			if err != nil || aws.ToString(in.KeyId) != alias {
+				return out, err
+			}
+			out.KeyId = answered
+			assert.True(t, keys.aliasMLDSAKey(alias, other))
+			return out, nil
+		},
+		SignFunc: func(ctx context.Context, in *kms.SignInput, _ ...func(*kms.Options)) (*kms.SignOutput, error) {
+			used = append(used, aws.ToString(in.KeyId))
+			return keys.Sign(ctx, in)
+		},
+		VerifyFunc: func(ctx context.Context, in *kms.VerifyInput, _ ...func(*kms.Options)) (*kms.VerifyOutput, error) {
+			used = append(used, aws.ToString(in.KeyId))
+			return keys.Verify(ctx, in)
+		},
+	}
+	b, err := newMLDSABackend(client, checked)
+	require.NoError(t, err)
+	attrs := mldsaAttrs("moved", types.QuantumAlgorithmMLDSA44)
+
+	operations := map[string]func() error{
+		"Sign": func() error {
+			_, err := b.Sign(attrs, message)
+			return err
+		},
+		"Verify": func() error { return b.Verify(attrs, message, signature) },
+		"the signer's Sign": func() error {
+			signer, err := b.Signer(ctx, attrs)
+			if err != nil {
+				return err
+			}
+			_, err = signer.Sign(rand.Reader, message, nil)
+			return err
+		},
+	}
+	for name, operation := range operations {
+		t.Run(name, func(t *testing.T) {
+			require.True(t, keys.aliasMLDSAKey(alias, checked))
+			used = nil
+			assert.NoError(t, operation())
+			assert.Equal(t, []string{checked}, used)
+		})
+		t.Run(name+" without a key ID in the answer", func(t *testing.T) {
+			require.True(t, keys.aliasMLDSAKey(alias, checked))
+			used, answered = nil, nil
+			defer func() { answered = aws.String(checked) }()
+			require.ErrorIs(t, operation(), ErrMalformedResponse)
+			assert.Empty(t, used)
+		})
+	}
+}

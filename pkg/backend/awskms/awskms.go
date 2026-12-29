@@ -960,6 +960,9 @@ func (b *Backend) getKeyIDAndSpec(ctx context.Context, attrs *types.KeyAttribute
 // can never name, create or resolve a tenant's key (go-xkms#2636).
 const tenantKeySegment = "xkms-tenant"
 
+// aliasPrefix begins the name of every KMS alias; no key ID or ARN has it.
+const aliasPrefix = "alias/"
+
 // keyRef names one key in this backend's namespace: the tenant that owns it
 // ("" for a single-tenant key, the unscoped namespace this backend has
 // always used) and its common name. A common name is unique per tenant: the
@@ -1036,9 +1039,9 @@ func (r keyRef) id() string {
 // by when no metadata record exists.
 func (r keyRef) alias() string {
 	if r.tenant == "" {
-		return "alias/" + r.cn
+		return aliasPrefix + r.cn
 	}
-	return "alias/" + tenantKeySegment + "/" + r.tenant + "/" + r.cn
+	return aliasPrefix + tenantKeySegment + "/" + r.tenant + "/" + r.cn
 }
 
 // String names the key in errors: "{tenant}/{cn}", or the CN alone for a
@@ -1625,8 +1628,21 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 }
 
 // Signer returns a crypto.Signer for the key identified by attrs. It refuses
-// the ML-DSA keys Backend.Sign refuses.
+// the ML-DSA keys Backend.Sign refuses. A key without a metadata record is
+// looked up by its alias once: the signer keeps the ID of the key whose public
+// key it holds, so an alias pointed at another key later does not change the
+// key that signs. An answer of AWS KMS that does not name that key is refused
+// with ErrMalformedResponse.
 func (b *Backend) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypto.Signer, error) {
+	signer, err := b.newSigner(ctx, attrs)
+	if err != nil {
+		return nil, err
+	}
+	return signer, nil
+}
+
+// newSigner is Signer with the concrete type, for signatureKeyID.
+func (b *Backend) newSigner(ctx context.Context, attrs *types.KeyAttributes) (*kmsSigner, error) {
 	if attrs == nil {
 		return nil, backend.ErrInvalidAttributes
 	}
@@ -1664,6 +1680,13 @@ func (b *Backend) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypt
 	set, _ := mldsaParameterSet(publicKey)
 	if err := b.checkMLDSASet(attrs, set); err != nil {
 		return nil, err
+	}
+	if strings.HasPrefix(keyID, aliasPrefix) {
+		// The alias can be pointed at another key at any time; the answer
+		// names the key it was read from.
+		if keyID = aws.ToString(pubKeyOutput.KeyId); keyID == "" {
+			return nil, &errs.Detail{Err: ErrMalformedResponse, Detail: "GetPublicKey returned no key ID"}
+		}
 	}
 
 	return &kmsSigner{
@@ -2270,6 +2293,9 @@ func (b *Backend) checkMLDSASet(attrs *types.KeyAttributes, set types.QuantumAlg
 // signatureKeyID is getKeyID for a key that signs or verifies: it refuses the
 // key checkMLDSASet refuses. The record holds the key's spec, so AWS KMS is
 // asked only when attrs name a parameter set and no record tells the key's.
+// The ID returned is then the one of the key whose public key was checked, not
+// the alias it was found by: all sets share one signing algorithm, so AWS KMS
+// would not refuse a key of another set the alias is pointed at in between.
 // Without either, AWS KMS itself refuses a classical algorithm for an ML-DSA
 // key.
 func (b *Backend) signatureKeyID(ctx context.Context, attrs *types.KeyAttributes) (string, error) {
@@ -2278,11 +2304,12 @@ func (b *Backend) signatureKeyID(ctx context.Context, attrs *types.KeyAttributes
 		return "", err
 	}
 	if spec == "" && attrs.QuantumAttributes != nil {
-		// Signer checks the set of the public key.
-		if _, err := b.Signer(ctx, attrs); err != nil {
+		// newSigner checks the set of the public key.
+		signer, err := b.newSigner(ctx, attrs)
+		if err != nil {
 			return "", err
 		}
-		return keyID, nil
+		return signer.keyID, nil
 	}
 	if err := b.checkMLDSASet(attrs, mldsaSetOfSpec(spec)); err != nil {
 		return "", err
