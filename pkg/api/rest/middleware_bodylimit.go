@@ -29,7 +29,7 @@ const (
 	DefaultMaxBodyBytes int64 = 1 << 20
 
 	// BulkMaxBodyBytes bounds the data-plane routes that carry caller data
-	// (sign, verify, encrypt, decrypt, seal, unseal). It matches the 4 MiB
+	// (sign, verify, encrypt, decrypt, seal, unseal, derive). It matches the 4 MiB
 	// receive limit of the gRPC transports, so the REST data plane accepts
 	// what the gRPC one does, less the base64 expansion of JSON.
 	BulkMaxBodyBytes int64 = 4 << 20
