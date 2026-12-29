@@ -471,6 +471,7 @@ func TestAppraiseHost_LaunchLogRefusesAnUnlistedLaunch(t *testing.T) {
 
 func TestAppraiseQuote_LaunchLogMatchesAppraiseHost(t *testing.T) {
 	w := newHostWorld(t)
+	WithLaunchRegisters(16)(w.app)
 	log, launched, cumulative := twoIdenticalLaunches(t)
 	w.putReferenceValues(t, "launch-pair", map[uint32][]byte{16: launched})
 	forged := appraisaltest.ExtendSHA256(cumulative, bytes.Repeat([]byte{0x66}, sha256.Size))

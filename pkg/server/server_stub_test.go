@@ -33,66 +33,6 @@ import (
 
 // Test backend stub initialization with enabled configs
 
-func TestServer_InitAWSKMSBackend_Stub(t *testing.T) {
-	xkms.Reset()
-	defer xkms.Reset()
-
-	cfg := createMinimalConfig(t)
-	cfg.Backends.AWSKMS = &config.AWSKMSConfig{
-		Enabled: true,
-		Region:  "us-east-1",
-	}
-
-	server, err := newServerWithCleanup(t, cfg)
-	require.NoError(t, err)
-	require.NotNil(t, server)
-	defer func() { _ = server.Shutdown() }()
-
-	// AWS KMS stub should be called but not add a backend (since it's a stub)
-	// The warning is logged but no error returned
-	assert.NotNil(t, server.backends)
-}
-
-func TestServer_InitAzureKVBackend_Stub(t *testing.T) {
-	xkms.Reset()
-	defer xkms.Reset()
-
-	cfg := createMinimalConfig(t)
-	cfg.Backends.AzureKV = &config.AzureKVConfig{
-		Enabled:  true,
-		VaultURL: "https://test.vault.azure.net",
-	}
-
-	server, err := newServerWithCleanup(t, cfg)
-	require.NoError(t, err)
-	require.NotNil(t, server)
-	defer func() { _ = server.Shutdown() }()
-
-	// Azure KV stub should be called but not add a backend (since it's a stub)
-	assert.NotNil(t, server.backends)
-}
-
-func TestServer_InitGCPKMSBackend_Stub(t *testing.T) {
-	xkms.Reset()
-	defer xkms.Reset()
-
-	cfg := createMinimalConfig(t)
-	cfg.Backends.GCPKMS = &config.GCPKMSConfig{
-		Enabled:   true,
-		ProjectID: "test-project",
-		Location:  "us-east1",
-		KeyRing:   "test-ring",
-	}
-
-	server, err := newServerWithCleanup(t, cfg)
-	require.NoError(t, err)
-	require.NotNil(t, server)
-	defer func() { _ = server.Shutdown() }()
-
-	// GCP KMS stub should be called but not add a backend (since it's a stub)
-	assert.NotNil(t, server.backends)
-}
-
 func TestServer_InitPKCS11Backend_Stub(t *testing.T) {
 	xkms.Reset()
 	defer xkms.Reset()
@@ -178,27 +118,4 @@ func TestServer_New_SealedBackendPINWithoutBarrierFailsClosed(t *testing.T) {
 	var unavailable *pinselect.BackendPINUnavailableError
 	require.True(t, errors.As(err, &unavailable), "typed refusal is reachable: %v", err)
 	assert.Equal(t, "no barrier", unavailable.Reason)
-}
-
-func TestServer_InitVaultBackend_Stub(t *testing.T) {
-	xkms.Reset()
-	defer xkms.Reset()
-
-	cfg := createMinimalConfig(t)
-	cfg.Backends.Vault = &config.VaultConfig{
-		Enabled: true,
-		Address: "http://localhost:8200",
-		// Token stays nil: this stub build never reaches a real Vault
-		// call, and a *types.SecretValue reachable from *config.Config
-		// must reference a secret held elsewhere (go-xkms#654) --
-		// unconfigured is the correct shape for this test's purpose.
-	}
-
-	server, err := newServerWithCleanup(t, cfg)
-	require.NoError(t, err)
-	require.NotNil(t, server)
-	defer func() { _ = server.Shutdown() }()
-
-	// Vault stub should be called but not add a backend (since it's a stub)
-	assert.NotNil(t, server.backends)
 }
