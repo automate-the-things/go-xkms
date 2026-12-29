@@ -28,6 +28,11 @@ var (
 	// ErrDatabaseNameRequired is returned by DatabaseKVStore for an empty
 	// database name.
 	ErrDatabaseNameRequired = errors.New("datastore: a database name is required")
+
+	// errOpenClustered is the cause Open reports for a configuration with
+	// clustering on.
+	errOpenClustered = errors.New("cluster.enabled is set, but datastore.Open builds no clustered node: " +
+		"build it with embeddednode.NewNode and pass its client to datastore.New")
 )
 
 // ErrUnsupportedStorageBackend indicates an unsupported remote storage
