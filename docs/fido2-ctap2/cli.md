@@ -53,7 +53,7 @@ capabilities. No device, or a `--device` that is not attached, is an error.
 | `--rp-id` | string | `go-xkms` | relying-party id recorded on the credential |
 | `--rp-name` | string | `Go xKMS` | relying-party display name |
 | `--display-name` | string | `""` | user display name; defaults to the username |
-| `--timeout` | duration | `30s` | timeout of the operation, the wait for the touch included |
+| `--timeout` | duration | `30s` | bound on each exchange with the key, the wait for a touch included |
 | `--device` | string | `""` | pin to a specific device |
 | `--user-verification` | bool | `false` | require the key's built-in user verification, not just a touch |
 
@@ -82,7 +82,7 @@ real relying-party id, and set it the same way on both verbs.
 | `--credential-id` | string | required | credential id, in base64 as `register` prints it |
 | `--salt` | string | required | 32-byte salt for the `hmac-secret` derivation, in base64 as `register` prints it |
 | `--rp-id` | string | `go-xkms` | must match enrollment |
-| `--timeout` | duration | `30s` | timeout of the operation, the wait for the touch included |
+| `--timeout` | duration | `30s` | bound on each exchange with the key, the wait for a touch included; see below for what is retried |
 | `--device` | string | `""` | pin to a specific device |
 | `--user-verification` | bool | `false` | require the key's built-in user verification |
 | `--hex` | bool | `false` | output the derived key as hex instead of base64 |
@@ -94,6 +94,15 @@ xkmsctl fido2 authenticate \
     --salt "$SALT" \
     --hex
 ```
+
+**What a timeout does.** A request that times out is cancelled on the key, so
+a later touch does not complete it. Waiting for the key to confirm that adds at
+most half a second to `--timeout`; `fido2 register` does the same. The
+derivation itself, the wait for a touch included, is then tried again, three
+attempts in all. A timeout while the channel or the device information is set
+up, before the first attempt, is not retried: the command fails. A key that
+does not confirm the cancel is sent no further request while it is still busy,
+and the command fails with the timeout.
 
 The output is **key material**, not a status: a derived key of 64 bytes. It
 goes to stdout, so it also goes into your terminal scrollback if you do not
