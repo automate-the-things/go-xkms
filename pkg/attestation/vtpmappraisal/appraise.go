@@ -39,7 +39,9 @@
 //     state generation of the VM on that host for that tenant;
 //  6. the result: root class virtual, boundary hypervisor, host class none,
 //     signed by the Issuer as the vm layer of the VM quote's appraisal,
-//     its basis naming the host's appraisal, never above the host's result.
+//     its basis naming the host's appraisal, never above the host's result
+//     nor above what the layers of the VM quote's appraisal claim for the
+//     executables and the configuration.
 //
 // The first step that fails refuses the appraisal with its typed error.
 package vtpmappraisal
@@ -319,7 +321,7 @@ func (a *Appraiser) Appraise(ctx context.Context, ev *Evidence) (*Result, error)
 
 	// 5. The VM quote against the named reference values, then the
 	// generation.
-	appraisalID, err := a.appraiseVMQuote(ctx, ev, vtpmAKChain)
+	appraisalID, guest, err := a.appraiseVMQuote(ctx, ev, vtpmAKChain)
 	if err != nil {
 		return nil, err
 	}
@@ -336,14 +338,14 @@ func (a *Appraiser) Appraise(ctx context.Context, ev *Evidence) (*Result, error)
 
 	// 6. The result, never above the host's: the issuer gives the
 	// vector's hardware claim the host's tier and the status the worst
-	// claim. Steps 2 to 4 affirm the instance identity, step 5 the
-	// executables and configuration.
+	// claim. Steps 2 to 4 affirm the instance identity; the executables and
+	// the configuration are what the layers of step 5's appraisal claim.
 	signed, token, err := a.Issuer.IssueVM(tenant, appraisalID, results.Result{
 		AppraisedAt: now,
 		TrustVector: results.TrustVector{
 			InstanceIdentity: results.ValueAffirming,
-			Executables:      results.ValueAffirming,
-			Configuration:    results.ValueAffirming,
+			Executables:      guest.Executables,
+			Configuration:    guest.Configuration,
 		},
 		Basis:          results.Basis{ReferenceValues: ev.ReferenceValues, HostAppraisal: record.Result.ID},
 		RootClass:      claims.RootVirtual,
@@ -745,25 +747,27 @@ func checkBinding(ev *Evidence, vtpmAK crypto.PublicKey, stored appraisal.QuoteC
 }
 
 // appraiseVMQuote is the VM quote part of step 5. It returns the VM
-// quote appraisal's identifier, the appraisal identifier of the vm result.
-func (a *Appraiser) appraiseVMQuote(ctx context.Context, ev *Evidence, akChain []*x509.Certificate) (string, error) {
+// quote appraisal's identifier, the appraisal identifier of the vm result,
+// and the claims the layers of that appraisal make about the guest.
+func (a *Appraiser) appraiseVMQuote(ctx context.Context, ev *Evidence, akChain []*x509.Certificate) (string, results.TrustVector, error) {
+	none := results.TrustVector{}
 	if ev.ReferenceValues == "" {
-		return "", ErrReferenceValuesMissing
+		return "", none, ErrReferenceValuesMissing
 	}
 	if _, err := a.Quotes.GetReferenceValues(ctx, ev.Tenant, &appraisal.GetReferenceValuesRequest{Name: ev.ReferenceValues}); err != nil {
 		var missing *appraisal.RecordNotFoundError
 		if errors.As(err, &missing) {
-			return "", ErrReferenceValuesMissing
+			return "", none, ErrReferenceValuesMissing
 		}
-		return "", fmt.Errorf("%w: %v", ErrReferenceValuesMissing, err)
+		return "", none, fmt.Errorf("%w: %v", ErrReferenceValuesMissing, err)
 	}
 	if ev.Quote == nil {
-		return "", ErrVMQuoteRefused
+		return "", none, ErrVMQuoteRefused
 	}
 	pcrs := make(map[uint32][]byte, len(ev.Quote.PCRs))
 	for i, v := range ev.Quote.PCRs {
 		if i < 0 {
-			return "", fmt.Errorf("%w: register %d", ErrVMQuoteRefused, i)
+			return "", none, fmt.Errorf("%w: register %d", ErrVMQuoteRefused, i)
 		}
 		pcrs[uint32(i)] = v
 	}
@@ -780,10 +784,10 @@ func (a *Appraiser) appraiseVMQuote(ctx context.Context, ev *Evidence, akChain [
 		IMALog:           ev.IMALog,
 	})
 	if err != nil {
-		return "", fmt.Errorf("%w: %v", ErrVMQuoteRefused, err)
+		return "", none, fmt.Errorf("%w: %v", ErrVMQuoteRefused, err)
 	}
 	if !passed(result.Checks, appraisal.AppraisalCheckAKCertificate) || !passed(result.Checks, appraisal.AppraisalCheckQuote) {
-		return "", ErrVMQuoteRefused
+		return "", none, ErrVMQuoteRefused
 	}
 	// A log that is present must replay. It is judged before the reference
 	// values: a log that does not replay leaves them without a verdict, and
@@ -797,19 +801,42 @@ func (a *Appraiser) appraiseVMQuote(ctx context.Context, ev *Evidence, akChain [
 		{ev.IMALog != nil, appraisal.AppraisalCheckIMALog},
 	} {
 		if log.present && !passed(result.Checks, log.check) {
-			return "", fmt.Errorf("%w: the check %s did not pass", ErrVMQuoteRefused, log.check)
+			return "", none, fmt.Errorf("%w: the check %s did not pass", ErrVMQuoteRefused, log.check)
 		}
 	}
 	if !passed(result.Checks, appraisal.AppraisalCheckBaseline) {
-		return "", ErrVMRegisterNotInReferenceValues
+		return "", none, ErrVMRegisterNotInReferenceValues
 	}
 	if !result.Verified || result.CryptographicFailure {
-		return "", ErrVMQuoteRefused
+		return "", none, ErrVMQuoteRefused
 	}
 	if result.ID == "" {
-		return "", fmt.Errorf("%w: the appraisal has no identifier", ErrVMQuoteRefused)
+		return "", none, fmt.Errorf("%w: the appraisal has no identifier", ErrVMQuoteRefused)
 	}
-	return result.ID, nil
+	guest, err := a.guestClaims(ev.Tenant, result)
+	if err != nil {
+		return "", none, fmt.Errorf("%w: %v", ErrVMQuoteRefused, err)
+	}
+	return result.ID, guest, nil
+}
+
+// guestClaims is what the layers of the VM quote's appraisal claim for the
+// guest's executables and configuration: for each the worst value of any
+// layer, and no claim where no layer makes one. An event of the boot event
+// log that neither the log's own facts nor a stage table places leaves the
+// quote verified and its layer's executables at a warning.
+func (a *Appraiser) guestClaims(tenant string, quote *appraisal.AttestationResult) (results.TrustVector, error) {
+	layers, err := a.Issuer.Results(tenant, quote)
+	if err != nil {
+		return results.TrustVector{}, err
+	}
+	var guest results.TrustVector
+	for _, l := range layers {
+		// A higher value is a worse claim, and zero is none.
+		guest.Executables = max(guest.Executables, l.TrustVector.Executables)
+		guest.Configuration = max(guest.Configuration, l.TrustVector.Configuration)
+	}
+	return guest, nil
 }
 
 // tierRank orders tiers from best to worst.

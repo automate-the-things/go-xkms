@@ -2,6 +2,7 @@ package vtpmappraisal
 
 import (
 	"bytes"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/sha256"
 	"encoding/hex"
@@ -12,7 +13,10 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/results"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/keyrelease"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // launchPCR is the register the VM's launches are measured into.
@@ -95,6 +99,48 @@ func TestAppraise_VMEventLogReplays(t *testing.T) {
 	}
 	if !passed(quote.Checks, appraisal.AppraisalCheckEventLog) {
 		t.Fatalf("checks = %+v, want the VM's event log replayed", quote.Checks)
+	}
+}
+
+// A boot of two images leaves the second one's event in register 4 without a
+// place: the quote verifies against its signed final values, its boot layer
+// warns, and so does the vm result.
+func TestAppraise_VMUnclassifiedBootImageWarns(t *testing.T) {
+	image := appraisaltest.DescribedEvent(crypto.SHA256, 4, appraisaltest.EventEFIBootApplication, []byte("a second boot image"), []byte(`\EFI\second.efi`))
+	for name, tc := range map[string]struct {
+		events []appraisaltest.LogEvent
+		want   results.Tier
+	}{
+		"one boot image":  {appraisaltest.PCBoot(crypto.SHA256), results.TierAffirming},
+		"two boot images": {append(appraisaltest.PCBoot(crypto.SHA256), image), results.TierWarning},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, kept := newLogWorld(t)
+			log, pcrs := appraisaltest.BootEventLog(tc.events)
+			w.quoteVM(pcrs)
+			w.ev.EventLog, w.ev.PCRBank = log, "sha256"
+			r, err := w.appraise()
+			if err != nil {
+				t.Fatalf("Appraise: %v", err)
+			}
+			quote, found, err := kept.Get(w.ctx, testTenant, r.AppraisalID)
+			if err != nil || !found {
+				t.Fatalf("quote appraisal %q: found %v, %v", r.AppraisalID, found, err)
+			}
+			if !quote.Verified || quote.UEFIBoot.Affirms() != (tc.want == results.TierAffirming) {
+				t.Fatalf("quote appraisal verified %v, boot claims %+v", quote.Verified, quote.UEFIBoot)
+			}
+			signed, err := results.Verify(r.Token, &w.resultKey.PublicKey, cryptoagility.Name(types.SigECDSAWithSHA256), w.now)
+			if err != nil {
+				t.Fatalf("verify the vm result: %v", err)
+			}
+			if r.Status != tc.want || signed.Status != tc.want || signed.TrustVector.Executables.Tier() != tc.want {
+				t.Fatalf("status %q, signed %q with vector %+v, want %q", r.Status, signed.Status, signed.TrustVector, tc.want)
+			}
+			if signed.TrustVector.Configuration != results.ValueAffirming || signed.TrustVector.InstanceIdentity != results.ValueAffirming {
+				t.Fatalf("trust vector = %+v, want configuration and instance identity affirming", signed.TrustVector)
+			}
+		})
 	}
 }
 
