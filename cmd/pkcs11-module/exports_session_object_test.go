@@ -21,6 +21,7 @@ package main
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/pkcs11/module"
@@ -134,15 +135,24 @@ func TestCLogin_RoundTripThroughTheCABI(t *testing.T) {
 		t.Fatalf("Logout: %s", mrv)
 	}
 
+	logged := captureLog(t)
 	pin := []byte(testUserPIN)
-	rv := callExport(t, C_Login, map[int]func(reflect.Value){
-		0: func(v reflect.Value) { v.SetUint(uint64(f.session)) },
-		1: func(v reflect.Value) { v.SetUint(uint64(module.CKU_USER)) },
-		2: setBufferArg(pin),
-		3: func(v reflect.Value) { v.SetUint(uint64(len(pin))) },
-	})
-	if rv != module.CKR_OK {
+	login := func() module.CK_RV {
+		return callExport(t, C_Login, map[int]func(reflect.Value){
+			0: func(v reflect.Value) { v.SetUint(uint64(f.session)) },
+			1: func(v reflect.Value) { v.SetUint(uint64(module.CKU_USER)) },
+			2: setBufferArg(pin),
+			3: func(v reflect.Value) { v.SetUint(uint64(len(pin))) },
+		})
+	}
+	if rv := login(); rv != module.CKR_OK {
 		t.Fatalf("C_Login(CKU_USER) = %s, want CKR_OK", rv)
+	}
+	if rv := login(); rv != module.CKR_USER_ALREADY_LOGGED_IN {
+		t.Fatalf("second C_Login(CKU_USER) = %s, want CKR_USER_ALREADY_LOGGED_IN", rv)
+	}
+	if got := logged.String(); strings.Contains(got, "login refused") {
+		t.Fatalf("C_Login logged a refusal for a user who is logged in: %q", got)
 	}
 
 	logoutRV, _ := callC(t, C_Logout, cScalar(uint64(f.session)))
@@ -162,6 +172,7 @@ func TestCLogin_WrongPINIsRefused(t *testing.T) {
 		t.Fatalf("Logout: %s", mrv)
 	}
 
+	logged := captureLog(t)
 	pin := []byte("not-the-right-pin")
 	rv := callExport(t, C_Login, map[int]func(reflect.Value){
 		0: func(v reflect.Value) { v.SetUint(uint64(f.session)) },
@@ -169,8 +180,14 @@ func TestCLogin_WrongPINIsRefused(t *testing.T) {
 		2: setBufferArg(pin),
 		3: func(v reflect.Value) { v.SetUint(uint64(len(pin))) },
 	})
-	if rv == module.CKR_OK {
-		t.Fatal("C_Login accepted the wrong PIN")
+	if rv != module.CKR_PIN_INCORRECT {
+		t.Fatalf("C_Login(wrong PIN) = %s, want CKR_PIN_INCORRECT", rv)
+	}
+	if got := logged.String(); !strings.Contains(got, `msg="pkcs11: login refused" reason=CKR_PIN_INCORRECT`) {
+		t.Fatalf("C_Login logged %q, want the refusal and its reason", got)
+	}
+	if strings.Contains(logged.String(), string(pin)) {
+		t.Fatal("C_Login logged the PIN")
 	}
 }
 

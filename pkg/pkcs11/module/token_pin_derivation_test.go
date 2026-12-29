@@ -117,6 +117,18 @@ func startStoredToken(t *testing.T, dir string) (*Module, CK_RV) {
 	return m, m.Initialize(nil)
 }
 
+// refuseStoredToken starts a module whose token state is kept in dir, requires
+// that it refuses, and returns it with the one refusal it logged.
+func refuseStoredToken(t *testing.T, dir string) (*Module, error) {
+	t.Helper()
+	captured := captureRefusals(t)
+	m, rv := startStoredToken(t, dir)
+	require.Equal(t, CKR_DEVICE_ERROR, rv)
+	require.False(t, m.IsInitialized())
+	require.Len(t, captured.refusals, 1)
+	return m, captured.refusals[0]
+}
+
 // storeTokenPINs persists a token whose PINs are so-pin-1234 and user-pin-1234,
 // after change has altered the verifiers it stores.
 func storeTokenPINs(t *testing.T, change func(*Token)) string {
@@ -154,9 +166,8 @@ func TestInitialize_RefusesPINVerifierWithoutDerivation(t *testing.T) {
 	for name, verifier := range tokenPINs {
 		t.Run(name, func(t *testing.T) {
 			dir := storeTokenPINs(t, func(token *Token) { *verifier(token) = earlier })
-			m, rv := startStoredToken(t, dir)
-			assert.Equal(t, CKR_DEVICE_ERROR, rv)
-			assert.ErrorContains(t, m.LastInitError(), "names no key derivation")
+			m, refusal := refuseStoredToken(t, dir)
+			assert.ErrorContains(t, refusal, "names no key derivation")
 			assert.ErrorContains(t, m.LastStorageError(), "names no key derivation")
 		})
 	}
@@ -181,9 +192,8 @@ func TestInitialize_RefusesUnreadablePINVerifier(t *testing.T) {
 					stored := verifier(token)
 					*stored = change(bytes.Clone(*stored))
 				})
-				m, rv := startStoredToken(t, dir)
-				assert.Equal(t, CKR_DEVICE_ERROR, rv)
-				assert.ErrorIs(t, m.LastInitError(), errPINVerifierUnreadable)
+				m, refusal := refuseStoredToken(t, dir)
+				assert.ErrorIs(t, refusal, errPINVerifierUnreadable)
 				assert.ErrorIs(t, m.LastStorageError(), errPINVerifierUnreadable)
 			})
 		}
@@ -200,12 +210,14 @@ func TestInitialize_RefusesUnreadableTokenRecord(t *testing.T) {
 	ctx := t.Context()
 	require.NoError(t, m.storage.backend.Put(ctx, prefixToken+"0", []byte("{cut")))
 
+	captured := captureRefusals(t)
 	assert.Equal(t, CKR_DEVICE_ERROR, m.Initialize(nil))
-	assert.ErrorContains(t, m.LastInitError(), "load persisted token state")
+	require.Len(t, captured.refusals, 1)
+	assert.ErrorContains(t, captured.refusals[0], "load persisted token state")
 
 	require.NoError(t, m.storage.backend.Delete(ctx, prefixToken+"0"))
 	assert.Equal(t, CKR_OK, m.Initialize(nil))
-	assert.NoError(t, m.LastInitError())
+	assert.Len(t, captured.refusals, 1, "the start that succeeded logged a refusal")
 }
 
 // TestLogin_RefusesChangedPINDerivation proves a persisted verifier whose
@@ -287,11 +299,10 @@ func TestInitialize_PINRecordsAcrossModes(t *testing.T) {
 		storeTokenPINsIn(t, dir, func(*Token) {})
 		return
 	}
-	before := storedTokenRecord(t, dir)
-	m, rv := startStoredToken(t, dir)
 	if step == "refuse" {
-		assert.Equal(t, CKR_DEVICE_ERROR, rv)
-		for _, err := range []error{m.LastInitError(), m.LastStorageError()} {
+		before := storedTokenRecord(t, dir)
+		m, refusal := refuseStoredToken(t, dir)
+		for _, err := range []error{refusal, m.LastStorageError()} {
 			require.ErrorIs(t, err, kdf.ErrUnsupportedAlgorithm)
 			assert.ErrorContains(t, err, "Argon2id")
 			assert.ErrorContains(t, err, "FIPS mode")
@@ -299,6 +310,7 @@ func TestInitialize_PINRecordsAcrossModes(t *testing.T) {
 		assert.Equal(t, before, storedTokenRecord(t, dir), "the refused token record was changed")
 		return
 	}
+	m, rv := startStoredToken(t, dir)
 	require.Equal(t, CKR_OK, rv)
 	slot, err := m.slotManager.GetSlot(0)
 	require.NoError(t, err)
@@ -333,9 +345,8 @@ func TestInitialize_RefusesEitherArgon2idPINInFIPSMode(t *testing.T) {
 	for name, verifier := range tokenPINs {
 		t.Run(name, func(t *testing.T) {
 			dir := storeTokenPINs(t, func(token *Token) { *verifier(token) = stored })
-			m, rv := startStoredToken(t, dir)
-			assert.Equal(t, CKR_DEVICE_ERROR, rv)
-			assert.ErrorIs(t, m.LastInitError(), kdf.ErrUnsupportedAlgorithm)
+			_, refusal := refuseStoredToken(t, dir)
+			assert.ErrorIs(t, refusal, kdf.ErrUnsupportedAlgorithm)
 		})
 	}
 }

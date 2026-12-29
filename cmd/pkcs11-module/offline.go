@@ -14,6 +14,7 @@
 package main
 
 import (
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -133,8 +134,8 @@ const keyUseAuditRingCapacity = 1024
 //
 // A global module the library did not build is initialized as it is, whatever
 // its state, exactly as before. A module that cannot be built is reported as
-// CKR_DEVICE_ERROR: CK_RV is the whole return surface of a Cryptoki entry
-// point, so the cause cannot travel further.
+// CKR_DEVICE_ERROR. A CK_RV cannot carry the cause, so it is logged here, as
+// Module.Initialize logs the cause of its own refusal.
 func initializeOffline() module.CK_RV {
 	offlineMu.Lock()
 	defer offlineMu.Unlock()
@@ -142,6 +143,7 @@ func initializeOffline() module.CK_RV {
 	if needsOfflineModule() {
 		m, err := buildOfflineModule()
 		if err != nil {
+			slog.Error("pkcs11: cannot initialize the module", "operation", "build the offline module", "error", err)
 			return module.CKR_DEVICE_ERROR
 		}
 		module.SetGlobalModule(m)

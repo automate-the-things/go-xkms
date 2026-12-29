@@ -14,7 +14,9 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/pkcs11/module"
@@ -135,6 +137,51 @@ func TestBuildOfflineModule_PassphraseStrategyBuildsSealedStore(t *testing.T) {
 	t.Cleanup(func() { m.Finalize() })
 	if rv := m.Initialize(nil); rv != module.CKR_OK {
 		t.Fatalf("offline passphrase-mode Initialize returned %s, want CKR_OK", rv)
+	}
+}
+
+// TestInitializeOffline_LogsWhyTheModuleCannotBeBuilt: the key directory lies
+// below a regular file, so no user can open it. The log names the cause and
+// none of the secrets in the environment.
+func TestInitializeOffline_LogsWhyTheModuleCannotBeBuilt(t *testing.T) {
+	for _, strategy := range []string{sealStrategyPass, sealStrategyNone} {
+		t.Run(strategy, func(t *testing.T) {
+			dir := t.TempDir()
+			file := filepath.Join(dir, "file")
+			if err := os.WriteFile(file, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			keyDir := filepath.Join(file, "keys")
+			t.Setenv(envMode, "local")
+			t.Setenv(envSealStrategy, strategy)
+			t.Setenv(envLocalKeyDir, keyDir)
+			t.Setenv(module.EnvStoragePath, filepath.Join(dir, "state"))
+			t.Setenv(module.EnvStorageType, "")
+			t.Setenv(module.EnvTarget, "quic://alice:opened@kms.example:9444")
+			t.Setenv(module.EnvSOPIN, "sesame-so")
+			t.Setenv(module.EnvUserPIN, "sesame-user")
+			module.ResetGlobalModule()
+			t.Cleanup(module.ResetGlobalModule)
+
+			logged := captureLog(t)
+			if rv := initializeOffline(); rv != module.CKR_DEVICE_ERROR {
+				t.Fatalf("initializeOffline() = %s, want CKR_DEVICE_ERROR", rv)
+			}
+			got := logged.String()
+			for _, want := range []string{"pkcs11: cannot initialize the module", "operation=", file, "not a directory"} {
+				if !strings.Contains(got, want) {
+					t.Errorf("initializeOffline() logged %q, want %q in it", got, want)
+				}
+			}
+			if lines := strings.Count(got, "cannot initialize the module"); lines > 1 {
+				t.Errorf("initializeOffline() logged the refusal %d times, want once", lines)
+			}
+			for _, secret := range []string{"alice", "opened", "sesame"} {
+				if strings.Contains(got, secret) {
+					t.Errorf("initializeOffline() logged %q, which holds %q", got, secret)
+				}
+			}
+		})
 	}
 }
 
