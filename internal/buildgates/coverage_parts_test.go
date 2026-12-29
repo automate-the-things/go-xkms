@@ -179,8 +179,9 @@ func runBackendStubs(t *testing.T, failing bool) (string, error) {
 		}
 	}
 	// TEST_FLAGS=-v leaves out -race and the tags, which this module does not
-	// need; CI= turns off the check of the clone's own tree.
-	cmd := exec.Command("make", "--no-print-directory", "-C", repoRoot, "test-backend-stubs",
+	// need; -o leaves out the scan of the clone that runs first, and CI= the
+	// check of its tree.
+	cmd := exec.Command("make", "--no-print-directory", "-C", repoRoot, "-o", "check-insecure-tls", "test-backend-stubs",
 		"GO=go -C "+dir, "TEST_FLAGS=-v", "COVERAGE_DIR="+filepath.Join(dir, "coverage"),
 		"backend_stub_shard_pkg_list=echo "+pkgs)
 	cmd.Env = append(envWithoutGoTestPkgs(), "CI=")
