@@ -1641,6 +1641,8 @@ message SignRequest {
 
 // SignResponse contains the signature
 message SignResponse {
+  // signature is ASN.1 DER for an ECDSA key, on every backend; only
+  // SignOTAImage answers in the fixed-width r || s form.
   bytes signature = 1;
   // key_version is the key version that produced the signature: always the
   // current one. It is metadata beside the signature, never inside it.
@@ -5293,6 +5295,11 @@ message AttestationResult {
   // makes without a stage table, in the firmware and the boot layer.
   repeated AttestationStageClaim uefi_firmware = 22;
   repeated AttestationStageClaim uefi_boot = 23;
+  // launch_coverage says how much launch history a submitted launch log
+  // proves: "" without a log, "unproven", "since-reset" or "since-boot".
+  // An empty policy_exceptions proves no exception since boot only when it
+  // is "since-boot".
+  string launch_coverage = 24;
 }
 
 // AttestationLaunchEntry is one launch a replayed event log proves. It
