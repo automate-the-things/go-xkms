@@ -795,8 +795,11 @@ func (tca *TrustedCA) listenerKeyAttributes(ctx context.Context, host string) (*
 		attrs.StoreType = identity.GetStoreType()
 	}
 	cert, err := tca.ca.Certificate(ctx, attrs)
-	if err != nil {
+	if errors.Is(err, ca.ErrCertificateNotFound) {
 		return nil, caerrors.TLSErrorCreate("the CA holds no listener certificate for %q: %v", host, err)
+	}
+	if err != nil {
+		return nil, caerrors.TLSErrorCreate("failed to look up the listener certificate for %q: %v", host, err)
 	}
 	attrs.KeyAlgorithm = cert.PublicKeyAlgorithm
 	switch pub := cert.PublicKey.(type) {
