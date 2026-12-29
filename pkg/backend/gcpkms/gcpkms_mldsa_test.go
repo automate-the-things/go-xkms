@@ -346,7 +346,7 @@ func TestBackend_RotateKey_SymmetricReadsNoTemplate(t *testing.T) {
 
 // TestBackend_MLDSA_SignRefusesWhatCloudKMSCannotSign proves a digest, a
 // context and a message over the service's limit are refused with a typed error
-// before a request is made, and a message of exactly the limit is signed.
+// before a signing request is sent, and a message of exactly the limit is signed.
 func TestBackend_MLDSA_SignRefusesWhatCloudKMSCannotSign(t *testing.T) {
 	ctx := context.Background()
 	client := &MockKMSClient{}
@@ -432,9 +432,9 @@ func TestBackend_MLDSA_ProbeDeclaresOnlyTheSetsOfItsKeys(t *testing.T) {
 }
 
 // TestBackend_MLDSA_ExistingKeyOfAnUndeclaredSetDoesNotSign proves a key
-// already in Cloud KMS is refused on both signing paths, before a request is
-// made, by a backend whose probe keys do not cover the key's parameter set,
-// and still verifies there.
+// already in Cloud KMS is refused on both signing paths, before a signing
+// request is sent, by a backend whose probe keys do not cover the key's
+// parameter set, and still verifies there.
 func TestBackend_MLDSA_ExistingKeyOfAnUndeclaredSetDoesNotSign(t *testing.T) {
 	ctx := context.Background()
 	client := &MockKMSClient{}
@@ -480,9 +480,79 @@ func TestBackend_MLDSA_ExistingKeyOfAnUndeclaredSetDoesNotSign(t *testing.T) {
 				require.ErrorIs(t, signerErr, backend.ErrNotSupported)
 				require.ErrorIs(t, backendErr, backend.ErrNotSupported)
 				assert.Contains(t, backendErr.Error(), string(types.QuantumAlgorithmMLDSA65))
-				assert.Zero(t, requests, "a refused message must not reach Cloud KMS")
+				assert.Zero(t, requests, "a refused message must not be sent to Cloud KMS")
 			}
 			require.NoError(t, b.Verify(attrs, message, signature))
+		})
+	}
+}
+
+// TestBackend_MLDSA_FirstSignSendsNoSigningRequest proves Backend.Sign, as the
+// first call on a backend that has read nothing about the key, sends no
+// AsymmetricSign for a parameter set without a probe key, nor when a read it
+// needs to find the signing version fails: that read's error is returned.
+func TestBackend_MLDSA_FirstSignSendsNoSigningRequest(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		keyErr   error
+		listErr  error
+		want     error
+		detail   string
+		wantRead []string
+	}{
+		{
+			name:     "set without a probe key",
+			want:     backend.ErrNotSupported,
+			detail:   string(types.QuantumAlgorithmMLDSA65),
+			wantRead: []string{"GetCryptoKey", "ListCryptoKeyVersions"},
+		},
+		{
+			name:     "key read fails",
+			keyErr:   status.Error(codes.Unavailable, "key read failed"),
+			want:     ErrKeyRetrievalFailed,
+			detail:   "key read failed",
+			wantRead: []string{"GetCryptoKey"},
+		},
+		{
+			name:     "version list fails",
+			listErr:  status.Error(codes.PermissionDenied, "version list failed"),
+			want:     ErrKeyRetrievalFailed,
+			detail:   "version list failed",
+			wantRead: []string{"GetCryptoKey", "ListCryptoKeyVersions"},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			client := &MockKMSClient{}
+			cfg := mldsaTestConfig()
+			key, err := client.CreateCryptoKey(context.Background(), &kmspb.CreateCryptoKeyRequest{
+				Parent:      cfg.KeyRingName(),
+				CryptoKeyId: "signing",
+				CryptoKey: &kmspb.CryptoKey{
+					Purpose:         kmspb.CryptoKey_ASYMMETRIC_SIGN,
+					VersionTemplate: &kmspb.CryptoKeyVersionTemplate{Algorithm: kmspb.CryptoKeyVersion_PQ_SIGN_ML_DSA_65},
+				},
+			})
+			require.NoError(t, err)
+			var reads []string
+			client.GetCryptoKeyFunc = func(context.Context, *kmspb.GetCryptoKeyRequest, ...interface{}) (*kmspb.CryptoKey, error) {
+				reads = append(reads, "GetCryptoKey")
+				return key, tt.keyErr
+			}
+			client.ListCryptoKeyVersionsFunc = func(context.Context, *kmspb.ListCryptoKeyVersionsRequest, ...interface{}) ([]*kmspb.CryptoKeyVersion, error) {
+				reads = append(reads, "ListCryptoKeyVersions")
+				return client.versions[key.Name], tt.listErr
+			}
+			client.AsymmetricSignFunc = func(context.Context, *kmspb.AsymmetricSignRequest, ...interface{}) (*kmspb.AsymmetricSignResponse, error) {
+				t.Error("a refused message must not be sent to Cloud KMS")
+				return nil, assert.AnError
+			}
+			b := newMLDSABackend(t, cfg, client)
+
+			signature, err := b.Sign(mldsaAttrs("signing", types.QuantumAlgorithmMLDSA65), []byte("message"), nil)
+			require.ErrorIs(t, err, tt.want)
+			assert.Contains(t, err.Error(), tt.detail)
+			assert.Nil(t, signature)
+			assert.Equal(t, tt.wantRead, reads)
 		})
 	}
 }

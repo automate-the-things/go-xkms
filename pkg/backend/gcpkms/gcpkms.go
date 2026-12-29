@@ -1005,6 +1005,10 @@ func (b *Backend) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypt
 }
 
 // Sign performs an asymmetric signing operation using GCP KMS.
+//
+// The version that signs is looked up in Cloud KMS when it is not known yet,
+// so metadata may be read before an ML-DSA key of a parameter set
+// Capabilities does not declare is refused. No signing request is sent for it.
 func (b *Backend) Sign(attrs *types.KeyAttributes, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
@@ -1033,7 +1037,8 @@ func (b *Backend) Sign(attrs *types.KeyAttributes, digest []byte, opts crypto.Si
 // going through Sign, which always re-resolves the current primary version.
 //
 // An ML-DSA version signs a message, not a digest: digest is then the message.
-// It signs only under a parameter set Capabilities declares.
+// It signs only under a parameter set Capabilities declares: for any other set
+// no AsymmetricSign request is sent.
 func (b *Backend) signWithVersion(ctx context.Context, keyName string, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
 	if set, ok := b.mldsaVersions.Load(keyName); ok {
 		if !slices.Contains(b.mldsaOffered, set.(types.QuantumAlgorithm)) {
