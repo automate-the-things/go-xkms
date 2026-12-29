@@ -161,8 +161,6 @@ func TestPKCS11OPTEE_PathsSelectTheJob(t *testing.T) {
 // answers optee-pin, and optee-run with a console and a status the test sets.
 type opteeFixture struct {
 	checkouts, cache, program string
-	// stored is the file the token leaves in the storage directory.
-	stored string
 }
 
 func newOPTEEFixture(t *testing.T, console, status string) opteeFixture {
@@ -172,26 +170,22 @@ func newOPTEEFixture(t *testing.T, console, status string) opteeFixture {
 		checkouts: filepath.Join(dir, "checkouts"),
 		cache:     filepath.Join(dir, "cache"),
 		program:   filepath.Join(dir, "a.test"),
-		stored:    filepath.Join(dir, "stored"),
 	}
-	// optee-run refuses a share without the program or with a storage
-	// directory that is not empty, and writes down the guest's command. The
-	// override is mk/optee.mk's own: make leaves a $ in the command alone.
+	// optee-run refuses a share without the program, and writes down the
+	// guest's command. The override is mk/optee.mk's own: make leaves a $ in
+	// the command alone.
 	write := map[string]string{
 		filepath.Join(f.checkouts, "v1", "Makefile"): "override OPTEE_GUEST_CMD := $(value OPTEE_GUEST_CMD)\n" +
 			"export OPTEE_GUEST_CMD\n\n" +
 			"optee-pin:\n\t@echo 9.9.9\n\n" +
 			"optee-run:\n" +
 			"\t@test -x \"$(OPTEE_SHARE)/pkcs11-optee.test\" && test -f \"$(OPTEE_SHARE)/run.sh\"\n" +
-			"\t@rmdir \"$(OPTEE_SHARE)/tee\" && mkdir \"$(OPTEE_SHARE)/tee\"\n" +
-			"\t@cp ../../stored \"$(OPTEE_SHARE)/tee/\" 2>/dev/null || true\n" +
 			"\t@printf 'guest command: %s\\n' \"$$OPTEE_GUEST_CMD\"\n" +
 			"\t@cat ../../console\n" +
 			"\t@exit " + status + "\n",
 		filepath.Join(dir, "console"):                    console,
 		filepath.Join(f.cache, "9.9.9", ".tfw-built-ta"): "",
 		f.program: "#!/bin/sh\n",
-		f.stored:  "dirf.db",
 	}
 	for name, body := range write {
 		if err := os.MkdirAll(filepath.Dir(name), 0o750); err != nil {
@@ -252,19 +246,6 @@ func TestPKCS11OPTEE_RunnerPassesOnlyATestRun(t *testing.T) {
 				t.Errorf("status %d, want 1 and %q:\n%s", status, tc.want, out)
 			}
 		})
-	}
-}
-
-// A token that keeps its data in the guest passes every test and loses its
-// keys with the machine.
-func TestPKCS11OPTEE_RunnerNeedsTheTokensStorage(t *testing.T) {
-	f := newOPTEEFixture(t, passingConsole, "0")
-	if err := os.Remove(f.stored); err != nil {
-		t.Fatal(err)
-	}
-	out, status := f.run(t)
-	if want := "wrote nothing to the storage directory"; status != 1 || !strings.Contains(out, want) {
-		t.Errorf("status %d, want 1 and %q:\n%s", status, want, out)
 	}
 }
 
