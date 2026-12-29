@@ -370,15 +370,15 @@ written here for the move (`e0953c105`).
   (`pkg/attestation/format`), read on each store, so a format registered at
   start brings its own root kind; a root kind needs a CA certificate. They
   are managed with `PutEndorsement`, `ListEndorsements` and
-  `DeleteEndorsement` (`pkg/attestation/appraisal/verifier.go:677`, `:814`,
-  `:893`). The ACME `device-attest-01` challenge verifies evidence, and
+  `DeleteEndorsement` (`pkg/attestation/appraisal/verifier.go:730`, `:867`,
+  `:946`). The ACME `device-attest-01` challenge verifies evidence, and
   finalization binds its key, by a registry of the same formats.
-- **Reference values.** `PutReferenceValues` (`verifier.go:904`) stores a
+- **Reference values.** `PutReferenceValues` (`verifier.go:957`) stores a
   signed CoRIM only if a stored reference-signer verifies it; otherwise it
   returns `ErrReferenceValuesRejected`. `GetReferenceValues`,
-  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:1062`,
-  `:1071`, `:1084`) read and remove them.
-- **Quote appraisal.** `AppraiseQuote` (`verifier.go:1096`) runs four checks:
+  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:1115`,
+  `:1124`, `:1137`) read and remove them.
+- **Quote appraisal.** `AppraiseQuote` (`verifier.go:1149`) runs four checks:
   the AK certificate, the quote, the event log and the baseline. Each check
   reports `pass`, `forged`, `absent` or `skipped`. The result is verified only
   if every check that ran passed and none was absent. A request that carries
@@ -404,9 +404,14 @@ written here for the move (`e0953c105`).
   It names the launch entries of the launch log, and those a policy exception
   (an allow-unsigned grant) admitted, only when the log replays to every
   launch register a verified quote vouches for: an altered log yields none.
+  Its launch coverage says how much launch history the log proves:
+  `since-boot`, `since-reset` when a launch register is one of PCRs 16 to
+  23 (a process can reset 16 and 23 during a boot, a dynamic launch 17 to
+  22), or `unproven`; it is unset without a launch log. A log whose anchor
+  is not the register's reset value is `forged`, so it proves nothing.
   An Appraiser with a results store keeps every result under its identifier
   (`Results.Get`), besides the latest result of each attestation key.
-- **Hosts and containers.** `AppraiseHost` (`pkg/attestation/appraisal/host.go:189`)
+- **Hosts and containers.** `AppraiseHost` (`pkg/attestation/appraisal/host.go:193`)
   refuses a host whose quoted PCRs diverge from the reference values, with a
   `*HostAppraisalError` that unwraps to `ErrHostNotVerified`, and also to
   `ErrPCRMismatch` when PCRs diverged. It also refuses PCR reads that do not
@@ -449,7 +454,7 @@ written here for the move (`e0953c105`).
   `transport.AttestationAppraisalService`
   (`pkg/api/transport/types_attestation_appraisal.go:27`), part of the
   transport `Client` (`pkg/api/transport/client.go:748`). The server routes
-  are REST (`pkg/api/rest/routes.go:529`), gRPC
+  are REST (`pkg/api/rest/routes.go:530`), gRPC
   (`pkg/api/grpc/service_attestation_appraisal.go:84`) and MCP
   (`pkg/api/mcp/server.go:571`). Each gates on the verb's permission and maps
   the Verifier's errors through `apierrors.AttestationAppraisalClassOf`

@@ -27,10 +27,15 @@ package main
 // by the certificate first-boot itself issues).
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-xkms/pkg/config"
+	xkmsserver "github.com/jeremyhahn/go-xkms/pkg/server"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
 // runInitArgs returns the minimal flag set a compliant `xkmsd init` run
@@ -183,5 +188,118 @@ func TestRunInit_LoadsConfigFile(t *testing.T) {
 	}
 	if !strings.Contains(out, "Hostname:             init-config.example.com") {
 		t.Errorf("runInit() did not take the hostname from the config file; got:\n%s", out)
+	}
+}
+
+// TestRefuseBackendsNotCompiledIn_RaftKeyBackend checks init refuses the
+// backend of cluster.raft_enrollment.key_backend only where the server takes
+// the node's Raft transport key from it. No build here carries the
+// imx_edgelock tag.
+func TestRefuseBackendsNotCompiledIn_RaftKeyBackend(t *testing.T) {
+	cases := []struct {
+		name    string
+		change  func(*config.ClusterConfig)
+		refused bool
+	}{
+		{"enrolled key in a two-member cluster", func(*config.ClusterConfig) {}, true},
+		{"cluster disabled", func(c *config.ClusterConfig) { c.Enabled = false }, false},
+		{"single member", func(c *config.ClusterConfig) { c.Peers = "1=localhost:63001" }, false},
+		{"malformed peer list", func(c *config.ClusterConfig) { c.Peers = "1=localhost:63001,2" }, false},
+		{"raft_tls files", func(c *config.ClusterConfig) {
+			c.RaftTLS = config.RaftTLSConfig{CACertFile: "ca.pem", CertFile: "cert.pem", KeyFile: "key.pem"}
+		}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &config.Config{Cluster: config.ClusterConfig{
+				Enabled:        true,
+				NodeID:         1,
+				RaftAddress:    "localhost:63001",
+				Peers:          "1=localhost:63001,2=localhost:63002",
+				RaftEnrollment: config.RaftEnrollmentConfig{KeyBackend: string(xkms.BackendIMXEdgeLock)},
+			}}
+			tc.change(&cfg.Cluster)
+			err := refuseBackendsNotCompiledIn(cfg)
+			if got := errors.Is(err, xkms.ErrFeatureNotCompiled); got != tc.refused {
+				t.Errorf("refuseBackendsNotCompiledIn() = %v, want refused %v", err, tc.refused)
+			}
+		})
+	}
+}
+
+// TestRunInit_BackendNotCompiledIn checks init refuses, before it writes
+// anything, a configuration that server.New refuses because it uses a backend
+// this binary was built without. No build here carries the imx_edgelock tag,
+// so that case always runs; the others run in a build without their tag.
+func TestRunInit_BackendNotCompiledIn(t *testing.T) {
+	const defaultSoftware = "default_backend: \"software\"\n"
+	const barrierNone = "barrier:\n  enabled: true\n  strategy: \"none\"\n"
+	cases := []struct {
+		name     string
+		backend  xkms.BackendType
+		settings string
+		block    string
+	}{
+		{"default_backend", xkms.BackendIMXEdgeLock, barrierNone + "default_backend: \"imxedgelock\"\n", ""},
+		{"enabled block", xkms.BackendVault, barrierNone + defaultSoftware,
+			"  vault:\n    enabled: true\n    address: \"http://localhost:8200\"\n"},
+		{"frost block", xkms.BackendFROST, barrierNone + defaultSoftware,
+			"  frost:\n    enabled: true\n    secret_backend: \"software\"\n"},
+		{"credentials.seal_strategy", xkms.BackendAWSKMS,
+			barrierNone + defaultSoftware + "credentials:\n  seal_strategy: \"awskms\"\n", ""},
+		{"barrier.strategy", xkms.BackendGCPKMS,
+			defaultSoftware + "barrier:\n  enabled: true\n  strategy: \"gcpkms\"\n", ""},
+		{"rng.fallback_mode", xkms.BackendPKCS11,
+			barrierNone + defaultSoftware + "rng:\n  mode: \"software\"\n  fallback_mode: \"pkcs11\"\n", ""},
+		{"cluster.raft_enrollment.key_backend", xkms.BackendIMXEdgeLock,
+			barrierNone + defaultSoftware + "cluster:\n  enabled: true\n  node_id: 1\n  raft_address: \"localhost:63001\"\n" +
+				"  peers: \"1=localhost:63001,2=localhost:63002\"\n  raft_enrollment:\n    key_backend: \"imxedgelock\"\n", ""},
+	}
+	for _, tc := range cases {
+		if _, err := xkms.RequireBackend(tc.backend); err == nil {
+			continue // this build has the backend, so there is nothing to refuse
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			dir, dataDir := t.TempDir(), t.TempDir()
+			storageDir := filepath.Join(dir, "storage")
+			content := "protocols:\n  unix: true\n" +
+				"tls:\n  enabled: true\n" +
+				"unix:\n  enabled: true\n  socket_path: \"" + filepath.Join(dir, "xkms.sock") + "\"\n  protocol: \"grpc\"\n" +
+				"datastore:\n  engine: \"pebble\"\n  mode: \"standalone\"\n  path: \"" + storageDir + "\"\n" +
+				"logging:\n  level: \"error\"\n  format: \"json\"\n" +
+				tc.settings +
+				"backends:\n  software:\n    enabled: true\n    path: \"" + filepath.Join(dir, "software") + "\"\n" +
+				tc.block
+			path := filepath.Join(dir, "xkmsd.yaml")
+			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+				t.Fatalf("write config: %v", err)
+			}
+
+			var code int
+			logged := captureStderr(t, func() {
+				code = runInit([]string{"--config", path, "--so-pin", "test-so-pin", "--data-dir", dataDir})
+			})
+			if code != 1 {
+				t.Errorf("runInit() = %d, want 1", code)
+			}
+			if !strings.Contains(logged, "is not compiled into this binary") || !strings.Contains(logged, string(tc.backend)) {
+				t.Errorf("runInit() did not name the missing backend %q; logged:\n%s", tc.backend, logged)
+			}
+			if entries, err := os.ReadDir(dataDir); err != nil || len(entries) != 0 {
+				t.Errorf("data directory after the refusal: entries %v, error %v, want it empty", entries, err)
+			}
+			if _, err := os.Stat(storageDir); !os.IsNotExist(err) {
+				t.Errorf("datastore path after the refusal: Stat error %v, want it absent", err)
+			}
+
+			cfg, err := config.Load(path)
+			if err != nil {
+				t.Fatalf("config.Load: %v", err)
+			}
+			_, err = xkmsserver.New(cfg)
+			if !errors.Is(err, xkms.ErrFeatureNotCompiled) && !errors.Is(err, xkmsserver.ErrBackendNotCompiled) {
+				t.Errorf("server.New() = %v, want the same configuration refused as not compiled in", err)
+			}
+		})
 	}
 }
