@@ -42,13 +42,13 @@ func enabledBuildTags(t testing.TB) []string {
 
 // subcommandCompiled reports whether the CLI binary was built with the
 // optional subcommand (frost, fido2), as commands.SubcommandCompiled decides
-// from its --help. A probe that gave no answer fails the test: it says nothing
-// about the binary, and the family would be left out unseen.
+// from its --help. A probe that gave no answer, or failed for another reason
+// than an absent command, fails the test: the family would be left out unseen.
 func subcommandCompiled(t testing.TB, subcommand string) bool {
 	t.Helper()
 	runner := commands.NewTestRunner()
 	stdout, stderr, err := runner.RunCommand(t, subcommand, "--help")
-	compiled, err := commands.SubcommandCompiled(stdout+stderr, err)
+	compiled, err := commands.SubcommandCompiled(subcommand, stdout+stderr, err)
 	if err != nil {
 		t.Fatalf("probe of the %s commands: %v", subcommand, err)
 	}
