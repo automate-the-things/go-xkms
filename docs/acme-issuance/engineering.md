@@ -748,8 +748,26 @@ descriptions (draft-aaron-acme-profiles; `pkg/acme/server/handlers/directory.go:
   the tenant rate limiter, closes the audit querier and then the audit trail,
   and waits for its server goroutines before it returns; the `TrustedCA` can
   then serve again. The end is bound to the generation the run recorded, so it
-  never stops a run that replaced it. After its run a
-  querier refuses every query with `audit.ErrQueryUnavailable` (#1667).
+  never stops a run that replaced it. It cancels the audit queries in progress
+  before it waits for the requests, so a scan of a long trail does not hold
+  it; from then on the run's querier refuses every query with
+  `audit.ErrQueryUnavailable` (#1667).
+- **A `TrustedCA` run lasts as long as its handlers.** The run counts the
+  requests on both listeners. A `Shutdown(ctx)` that reaches its deadline with
+  one in progress returns an error and leaves the run without listeners but
+  with its audit trail open, so that request can still record its outcome.
+  `Serve` ends the run and returns once the last handler has returned, and
+  until then another `Serve` returns `ErrAlreadyStarted` (#1667).
+- **`TrustedCA`'s listeners present the certificate the CA holds for the
+  advertised host.** `Serve` asks the CA (`WithCA`) for the certificate whose
+  common name is the host of the external URL, builds the listener's key
+  attributes from it (its key algorithm, a TLS key, the store of the CA's own
+  identity) and passes them to the CA's `TLSConfig`. The CA must therefore
+  hold that certificate and its key before `Serve`: issue it with
+  `IssueCertificate` under that common name, with the host among its subject
+  alternative names, and store it with `ImportCertificate`. `Serve` issues
+  none itself and returns an error that names the host when there is none
+  (#1667).
 - **`TrustedCA`'s admin listener verifies its clients in the handshake.** With
   no token client (`WithAuthClient`), `Serve` requires a client certificate
   and verifies it against the authority's own root (`TrustedRoot`), whatever
@@ -2194,7 +2212,8 @@ every `Option` and before `initialize()`; an invalid standalone `TrustedCA`
 config does not construct. A nil
 config (`WithConfig(nil)`) fails the same way rather than panicking on a nil
 receiver. `Serve` never calls `Validate` again: it reads the fields `New`
-already validated and resolved. Every rule returns a typed
+already validated and resolved, and checks only `acme.external_url` anew
+(below). Every rule returns a typed
 `*errors.TrustedCAError` (`errors.MalformedError`, `caerrors.Malformed`),
 checkable with `errors.Is`/`errors.As`.
 
@@ -2211,7 +2230,11 @@ go-xkms#140/go-xkms#938). When `acme.external_url` **is** set, `Validate`
 still requires it to parse as an absolute URL with an `https` scheme and a
 host, and without a user, a query or a fragment. `New` holds the value of
 `WithExternalURL` to the same shape, and no error repeats the URL
-(`TestACMEConfigValidate_ExternalURLShape`, go-xkms#1667).
+(`TestACMEConfigValidate_ExternalURLShape`, go-xkms#1667). The configuration
+stays the caller's (`WithConfig` keeps the pointer and `Config()` returns it),
+so `Serve` holds the URL to that shape again for each run, before it publishes
+or logs it: a changed URL reaches the next run, and an invalid one fails it
+(`TestServe_ChecksTheExternalURLOfEachRun`).
 
 **Audit log path (`TrustedCAConfig.DataDir`,
 `pkg/acme/client/trustedca_config.go`,

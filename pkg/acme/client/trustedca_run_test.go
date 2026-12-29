@@ -15,15 +15,29 @@ package client
 
 import (
 	"context"
+	"crypto"
+	"crypto/elliptic"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/audit"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/auth"
+	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
+	"github.com/jeremyhahn/go-xkms/pkg/ca"
+	"github.com/jeremyhahn/go-xkms/pkg/certstore"
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	"github.com/jeremyhahn/go-xkms/test/mocks"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
@@ -82,6 +96,7 @@ func TestServe_FailureReleasesResources(t *testing.T) {
 		ca := &mocks.MockCertificateAuthority{}
 		ca.On("Identity").Return("test-ca").Maybe()
 		ca.On("IsInitialized").Return(true).Maybe()
+		holdListenerCert(ca)
 		ca.On("TLSConfig", mock.Anything).Return(nil, tlsErr).Once()
 		ca.On("TLSConfig", mock.Anything).Return(adminServerTLS(t, tls.NoClientCert), nil)
 
@@ -95,8 +110,8 @@ func TestServe_FailureReleasesResources(t *testing.T) {
 		serveOnce(t, tca, cfg.ACME.HTTPSAddr)
 	})
 
-	// Either listener's address is taken: the other server, the limiter and
-	// the trail are up by then.
+	// Either listener's address is taken. The failing server starts once the
+	// other one listens, so the limiter, the trail and a listener are up.
 	for _, taken := range []string{"ACME", "admin"} {
 		t.Run(taken+" listener", func(t *testing.T) {
 			acmePort, adminPort := getTwoDifferentPorts(t)
@@ -121,6 +136,12 @@ func TestServe_FailureReleasesResources(t *testing.T) {
 			)
 			require.NoError(t, err)
 			trail := captureTrail(tca)
+			other := "admin"
+			if taken == "admin" {
+				other = "ACME"
+			}
+			listening := onListening(tca, other)
+			setLogHook(tca, startingMsg(taken), func() { <-listening })
 
 			holder, err := net.Listen("tcp", takenAddr)
 			require.NoError(t, err)
@@ -131,12 +152,99 @@ func TestServe_FailureReleasesResources(t *testing.T) {
 			requireRunEnded(t, tca, trail)
 
 			// The other listener's address is free again.
-			other, err := net.Listen("tcp", otherAddr)
+			freed, err := net.Listen("tcp", otherAddr)
 			require.NoError(t, err)
-			require.NoError(t, other.Close())
+			require.NoError(t, freed.Close())
 
 			require.NoError(t, holder.Close())
 			serveOnce(t, tca, takenAddr)
+		})
+	}
+}
+
+// startingMsg is what the goroutine of the server called name, "ACME" or
+// "admin", logs before it listens.
+func startingMsg(name string) string { return "starting " + name + " HTTPS server" }
+
+// onListening returns a channel that is closed once the server called name
+// listens, in the first run of tca that gets so far.
+func onListening(tca *TrustedCA, name string) <-chan struct{} {
+	listening := make(chan struct{})
+	var once sync.Once
+	setLogHook(tca, startingMsg(name), func() {
+		tca.mu.RLock()
+		defer tca.mu.RUnlock()
+		server := tca.acmeServer
+		if name == "admin" {
+			server = tca.adminServer
+		}
+		// net/http asks for the base context of an open listener.
+		server.BaseContext = func(net.Listener) context.Context {
+			once.Do(func() { close(listening) })
+			return context.Background()
+		}
+	})
+	return listening
+}
+
+// closeSignalLogger closes closed when the audit logger it wraps is closed.
+type closeSignalLogger struct {
+	audit.AuditLogger
+	closed chan struct{}
+}
+
+func (l *closeSignalLogger) Close() error {
+	defer close(l.closed)
+	return l.AuditLogger.Close()
+}
+
+// TestServe_WaitsForTheSiblingGoroutine proves a Serve whose one server
+// failed returns only after the goroutine of the other server has ended.
+func TestServe_WaitsForTheSiblingGoroutine(t *testing.T) {
+	for failing, sibling := range map[string]string{"ACME": "admin", "admin": "ACME"} {
+		t.Run(failing+" fails", func(t *testing.T) {
+			acmePort, adminPort := getTwoDifferentPorts(t)
+			cfg := validConfig()
+			cfg.ACME.HTTPSAddr = fmt.Sprintf("127.0.0.1:%d", acmePort)
+			cfg.Admin.Enabled = true
+			cfg.Admin.HTTPSAddr = fmt.Sprintf("127.0.0.1:%d", adminPort)
+			cfg.Audit.Enabled = true
+			cfg.Audit.LogPath = filepath.Join(t.TempDir(), "audit.log")
+			takenAddr := cfg.ACME.HTTPSAddr
+			if failing == "admin" {
+				takenAddr = cfg.Admin.HTTPSAddr
+			}
+			holder, err := net.Listen("tcp", takenAddr)
+			require.NoError(t, err)
+			defer func() { _ = holder.Close() }()
+
+			tca, err := New(WithCA(newMockCA()), WithStorageFactory(newMockStorageFactory()), WithConfig(cfg))
+			require.NoError(t, err)
+			held, release, closed := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			setLogHook(tca, auditTrailEnabledMsg, func() {
+				tca.mu.Lock()
+				defer tca.mu.Unlock()
+				tca.auditLog = &closeSignalLogger{AuditLogger: tca.auditLog, closed: closed}
+			})
+			setLogHook(tca, startingMsg(sibling), func() {
+				close(held)
+				<-release
+			})
+			setLogHook(tca, startingMsg(failing), func() { <-held })
+
+			done := make(chan error, 1)
+			go func() { done <- tca.Serve(context.Background()) }()
+			// The trail is the last thing the run closes: only the sibling's
+			// goroutine is left to wait for.
+			<-closed
+			select {
+			case err := <-done:
+				close(release)
+				t.Fatalf("Serve returned while the %s goroutine ran: %v", sibling, err)
+			case <-time.After(200 * time.Millisecond):
+			}
+			close(release)
+			require.ErrorContains(t, <-done, failing+" HTTPS server error")
 		})
 	}
 }
@@ -216,4 +324,252 @@ func TestRunQuerier_CloseEndsQueriesInProgress(t *testing.T) {
 	<-blocking.entered
 	querier.close()
 	require.ErrorIs(t, <-done, context.Canceled)
+}
+
+// startAdmin runs a TrustedCA with both listeners and the audit trail enabled
+// and returns it, its trail, the admin address and the channel Serve's result
+// arrives on. prepare, unless nil, runs before Serve.
+func startAdmin(t *testing.T, prepare func(*TrustedCA), opts ...Option) (*TrustedCA, *runTrail, string, <-chan error) {
+	t.Helper()
+	acmePort, adminPort := getTwoDifferentPorts(t)
+	cfg := validConfig()
+	cfg.ACME.HTTPSAddr = fmt.Sprintf("127.0.0.1:%d", acmePort)
+	cfg.Admin.Enabled = true
+	cfg.Admin.HTTPSAddr = fmt.Sprintf("127.0.0.1:%d", adminPort)
+	cfg.Audit.Enabled = true
+	cfg.Audit.LogPath = filepath.Join(t.TempDir(), "audit.log")
+	tca, err := New(append([]Option{
+		WithCA(newMockCAWithTLSConfig(adminServerTLS(t, tls.NoClientCert))),
+		WithStorageFactory(newMockStorageFactory()),
+		WithConfig(cfg),
+	}, opts...)...)
+	require.NoError(t, err)
+	trail := captureTrail(tca)
+	if prepare != nil {
+		prepare(tca)
+	}
+	done := make(chan error, 1)
+	go func() { done <- tca.Serve(context.Background()) }()
+	waitForListener(t, cfg.Admin.HTTPSAddr)
+	return tca, trail, cfg.Admin.HTTPSAddr, done
+}
+
+// adminAnswer is what requestAdmin returned.
+type adminAnswer struct {
+	status int
+	err    error
+}
+
+// heldAuthClient is a token client that holds each request until release is
+// closed.
+type heldAuthClient struct {
+	fakeAuthClient
+	entered, release chan struct{}
+}
+
+func (c *heldAuthClient) ValidateToken(ctx context.Context, token string) (*auth.TokenClaims, error) {
+	close(c.entered)
+	<-c.release
+	return c.fakeAuthClient.ValidateToken(ctx, token)
+}
+
+// TestShutdown_DeadlineKeepsTheRun proves a Shutdown whose deadline passes
+// with a request in progress leaves the run in place: the audit trail records
+// and no new run starts until the handler has returned. Serve returns then.
+func TestShutdown_DeadlineKeepsTheRun(t *testing.T) {
+	held := &heldAuthClient{entered: make(chan struct{}), release: make(chan struct{})}
+	tca, trail, addr, done := startAdmin(t, nil, WithAuthClient(held))
+
+	answer := make(chan adminAnswer, 1)
+	go func() {
+		status, err := requestAdmin(t, addr, "token")
+		answer <- adminAnswer{status, err}
+	}()
+	<-held.entered
+
+	expired, cancel := context.WithDeadline(context.Background(), time.Now())
+	defer cancel()
+	require.ErrorContains(t, tca.Shutdown(expired), context.DeadlineExceeded.Error())
+
+	assert.NoError(t, trail.log.Log(context.Background(), &audit.AuditEvent{
+		EventType: audit.EventAccountCreated,
+		Actor:     "in-flight",
+		Resource:  "account:in-flight",
+		Action:    "create",
+		Result:    audit.ResultSuccess,
+	}), "the audit trail was closed under a request in progress")
+	// A Serve that starts nonetheless ends with this context.
+	second, stop := context.WithTimeout(context.Background(), 2*time.Second)
+	defer stop()
+	assert.ErrorIs(t, tca.Serve(second), ErrAlreadyStarted)
+	select {
+	case err := <-done:
+		t.Errorf("Serve returned with a request in progress: %v", err)
+		done = nil
+	default:
+	}
+
+	close(held.release)
+	got := <-answer
+	require.NoError(t, got.err, "the request in progress was not answered")
+	assert.Equal(t, http.StatusUnauthorized, got.status)
+	if done != nil {
+		require.NoError(t, <-done)
+	}
+	requireRunEnded(t, tca, trail)
+	serveOnce(t, tca, addr)
+}
+
+// TestShutdown_WaitsForHandlersNoServerKnows proves the run counts its
+// handlers itself: net/http forgets an HTTP/2 connection whose client left,
+// so its Shutdown returns while the handler goes on. A request that arrives
+// after the end of the run is refused.
+func TestShutdown_WaitsForHandlersNoServerKnows(t *testing.T) {
+	tca, err := New(WithCA(newMockCA()), WithStorageFactory(newMockStorageFactory()), WithConfig(validConfig()))
+	require.NoError(t, err)
+	active := &runHandlers{}
+	tca.started, tca.handlers = true, active
+
+	entered, release, left := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	handler := active.count(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		close(entered)
+		<-release
+	}))
+	go func() {
+		defer close(left)
+		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+	}()
+	<-entered
+
+	expired, cancel := context.WithCancel(context.Background())
+	cancel()
+	require.ErrorContains(t, tca.Shutdown(expired), "requests still in progress")
+	require.True(t, tca.started)
+
+	close(release)
+	require.NoError(t, tca.Shutdown(context.Background()))
+	require.False(t, tca.started)
+	<-left
+
+	late := httptest.NewRecorder()
+	handler.ServeHTTP(late, httptest.NewRequest(http.MethodGet, "/", nil))
+	assert.Equal(t, http.StatusServiceUnavailable, late.Code)
+}
+
+// TestShutdown_CancelsAuditQueries proves a Shutdown ends the audit query an
+// admin request is waiting for, rather than waiting for the whole scan.
+func TestShutdown_CancelsAuditQueries(t *testing.T) {
+	blocking := &blockingQuerier{entered: make(chan struct{})}
+	tca, trail, addr, done := startAdmin(t, func(tca *TrustedCA) {
+		setLogHook(tca, auditTrailEnabledMsg, func() {
+			tca.mu.RLock()
+			defer tca.mu.RUnlock()
+			tca.auditQuerier.Querier = blocking
+		})
+	})
+
+	answer := make(chan adminAnswer, 1)
+	go func() {
+		status, err := requestAdmin(t, addr, "", generateSystemTenantClientCert(t, testRoot()))
+		answer <- adminAnswer{status, err}
+	}()
+	<-blocking.entered
+
+	// The deadline only bounds a failure.
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	require.NoError(t, tca.Shutdown(ctx))
+	got := <-answer
+	require.NoError(t, got.err)
+	assert.Equal(t, http.StatusInternalServerError, got.status)
+	require.NoError(t, <-done)
+	requireRunEnded(t, tca, trail)
+}
+
+// newConcreteCA returns an initialized *ca.CA with its keys and certificates
+// in memory.
+func newConcreteCA(t *testing.T) *ca.CA {
+	t.Helper()
+	keys, err := software.NewBackend(&software.Config{KeyStorage: storage.NewMemory()})
+	require.NoError(t, err)
+	backend, err := xkms.New(&xkms.BackendConfig{Backend: keys, CertStorage: storage.NewMemory()})
+	require.NoError(t, err)
+	certs, err := certstore.New(&certstore.Config{DAOs: testutil.NewMemoryDAOFactory()})
+	require.NoError(t, err)
+
+	config := ca.DefaultMultiIdentityCAConfig()
+	config.Identity[0].Subject.CommonName = "Embedded Authority Test CA"
+	config.Identity[0].Keys[0].KeyType = "CA"
+	authority, err := ca.NewFromMultiIdentityConfig(&ca.MultiIdentityParams{
+		Config:   config,
+		KeyStore: backend,
+		BackendForStore: func(string, types.StoreType) (xkms.Backend, error) {
+			return backend, nil
+		},
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        certs,
+		Profiles:         ca.NewDefaultProfileRegistry(),
+	})
+	require.NoError(t, err)
+	require.NoError(t, authority.Init(context.Background()))
+	concrete, ok := authority.(*ca.CA)
+	require.True(t, ok, "the CA is a %T", authority)
+	return concrete
+}
+
+// TestServe_WithAConcreteCA proves the authority starts on an initialized
+// *ca.CA and presents the certificate that CA holds for the advertised host,
+// whatever its key algorithm, and that it names the host when there is none.
+func TestServe_WithAConcreteCA(t *testing.T) {
+	const host = "acme.example.test"
+	for name, key := range map[string]*types.KeyAttributes{
+		"ECDSA": {KeyAlgorithm: x509.ECDSA, ECCAttributes: &types.ECCAttributes{Curve: elliptic.P384()}},
+		"RSA":   {KeyAlgorithm: x509.RSA, RSAAttributes: &types.RSAAttributes{KeySize: 2048}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			authority := newConcreteCA(t)
+			cfg := validConfig()
+			cfg.ACME.HTTPSAddr = fmt.Sprintf("127.0.0.1:%d", getAvailablePort(t))
+			cfg.ACME.ExternalURL = "https://" + host + ":8443"
+			tca, err := New(WithCA(authority), WithStorageFactory(newMockStorageFactory()), WithConfig(cfg))
+			require.NoError(t, err)
+			require.ErrorContains(t, tca.Serve(context.Background()), "no listener certificate for \""+host+"\"")
+
+			key.CN, key.KeyType, key.StoreType, key.Hash = host, types.KeyTypeTLS, types.StoreSoftware, crypto.SHA256
+			issued, err := authority.IssueCertificate(context.Background(), &ca.CertificateRequest{
+				TenantID:      "tenant-listener",
+				KeyAttributes: key,
+				Subject:       ca.Subject{CommonName: host},
+				SANS:          &ca.SubjectAlternativeNames{DNS: []string{host}},
+				Valid:         1,
+			})
+			require.NoError(t, err)
+			require.NoError(t, authority.ImportCertificate(context.Background(), issued.Certificate))
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan error, 1)
+			listening := onListening(tca, "ACME")
+			go func() { done <- tca.Serve(ctx) }()
+			select {
+			case <-listening:
+			case err := <-done:
+				t.Fatalf("Serve did not start: %v", err)
+			}
+
+			root, err := authority.TrustedRoot()
+			require.NoError(t, err)
+			roots := x509.NewCertPool()
+			roots.AddCert(root)
+			conn, err := tls.Dial("tcp", cfg.ACME.HTTPSAddr, &tls.Config{
+				RootCAs: roots, ServerName: host, MinVersion: tls.VersionTLS13,
+			})
+			require.NoError(t, err)
+			assert.True(t, issued.Certificate.Equal(conn.ConnectionState().PeerCertificates[0]))
+			require.NoError(t, conn.Close())
+			cancel()
+			require.NoError(t, <-done)
+		})
+	}
 }
