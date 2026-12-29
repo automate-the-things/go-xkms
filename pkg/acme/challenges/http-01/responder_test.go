@@ -359,6 +359,56 @@ func TestResponder_CloseStopsTheResponder(t *testing.T) {
 	}
 }
 
+// TestResponder_CloseFreesTheAddress: the address binds again right after
+// Close, also when Close comes before the serve goroutine has started, and
+// when a Shutdown came first.
+func TestResponder_CloseFreesTheAddress(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		stop func(*Responder) error
+	}{
+		{"Close", (*Responder).Close},
+		{"Shutdown and Close", func(r *Responder) error {
+			return errors.Join(r.Shutdown(context.Background()), r.Close())
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Which goroutine runs first is up to the scheduler, so try often.
+			for i := range 200 {
+				r, err := NewResponder(ResponderConfig{Addr: "127.0.0.1:0", KeyAuth: "token.thumbprint"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				addr := r.Addr().String()
+				if err := tc.stop(r); err != nil {
+					t.Fatalf("round %d: %v", i, err)
+				}
+				listener, err := net.Listen("tcp", addr)
+				if err != nil {
+					t.Fatalf("round %d: the address is still taken: %v", i, err)
+				}
+				if err := listener.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+// TestResponder_CloseIsBounded: a Close whose serve goroutine does not end
+// gives up after ShutdownTimeout, and can be called again.
+func TestResponder_CloseIsBounded(t *testing.T) {
+	r := &Responder{server: &http.Server{}, shutdownTimeout: time.Millisecond, done: make(chan struct{})}
+	var shutdownErr ResponderShutdownError
+	if err := r.Close(); !errors.As(err, &shutdownErr) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Close = %v, want a ResponderShutdownError for the deadline", err)
+	}
+	close(r.done)
+	if err := r.Close(); err != nil {
+		t.Errorf("second Close: %v", err)
+	}
+}
+
 // TestResponder_ShutdownContextExpired holds a request open across the
 // shutdown so the graceful path cannot complete, and asserts the deadline is
 // reported as a typed error rather than swallowed.
