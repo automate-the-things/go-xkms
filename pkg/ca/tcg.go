@@ -91,7 +91,7 @@ func (ca *CA) IssueEKCertificate(ctx context.Context, request *CertificateReques
 		return nil, ErrTCGInvalidPublicKey
 	}
 
-	// TCG EK Credential Profile v2.6 §2.2: the issuer must be satisfied the
+	// TCG EK Credential Profile v2.7 §2.2: the issuer must be satisfied the
 	// key is a TPM EK. Credential activation (BeginEKActivation,
 	// CompleteEKActivation) is that proof; the token it minted is spent here
 	// and must name this key and the request's tenant (#2875).
@@ -142,7 +142,7 @@ func (ca *CA) IssueEKCertificate(ctx context.Context, request *CertificateReques
 		return nil, err
 	}
 
-	// TCG EK Credential Profile v2.6 TPM specification attribute: the family,
+	// TCG EK Credential Profile v2.7 TPM specification attribute: the family,
 	// level and revision of the TPM specification the TPM implements, as the
 	// request states them.
 	specExt, err := CreateTPMSpecificationExtension(*request.TPMSpecification)
@@ -160,7 +160,7 @@ func (ca *CA) IssueEKCertificate(ctx context.Context, request *CertificateReques
 	// which no reader recognises, and every IDevID enrollment of a TPM
 	// endorsed here was refused with ErrTCGEKManufacturerUnknown.
 	//
-	// TCG EK Credential Profile v2.6 §3.2.9: the subjectAltName MUST carry the
+	// TCG EK Credential Profile v2.7 §3.2.9: the subjectAltName MUST carry the
 	// TPM manufacturer, its part number (model) and its firmware version, all
 	// three in one directoryName (tcg-at-tpmManufacturer, tcg-at-tpmModel,
 	// tcg-at-tpmVersion). validateEKTPMIdentity refused a request without them.
@@ -281,7 +281,7 @@ func (ca *CA) endorsementIssuerCN() string {
 }
 
 // validateEKTPMIdentity refuses an EK certificate request that does not name
-// the TPM: TCG EK Credential Profile v2.6 §3.2.9 makes the TPM manufacturer,
+// the TPM: TCG EK Credential Profile v2.7 §3.2.9 makes the TPM manufacturer,
 // model and firmware version mandatory in the subjectAltName. The
 // manufacturer must also be in the form tcg-at-tpmManufacturer carries
 // (ValidateTCGTPMManufacturer).
@@ -306,7 +306,7 @@ func validateEKTPMIdentity(request *CertificateRequest) error {
 }
 
 // validateEKTPMSpecification refuses an EK certificate request without the
-// TPM specification attribute (TCG EK Credential Profile v2.6, TPM
+// TPM specification attribute (TCG EK Credential Profile v2.7, TPM
 // specification attribute): family, level and revision come from the request
 // and are never defaulted.
 func validateEKTPMSpecification(spec *TCGTPMSpecification) error {
@@ -804,7 +804,7 @@ type tcgCredentialPurpose int
 
 const (
 	// tcgPurposeEndorsement is an EK certificate, issued by the TPM
-	// endorsement intermediate (TCG EK Credential Profile v2.6 §2.2).
+	// endorsement intermediate (TCG EK Credential Profile v2.7 §2.2).
 	tcgPurposeEndorsement tcgCredentialPurpose = iota + 1
 	// tcgPurposeAttestation is an AK or LAK certificate.
 	tcgPurposeAttestation
