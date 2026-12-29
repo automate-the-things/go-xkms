@@ -53,10 +53,10 @@ func RequestCodeSigningCertificate(ctx context.Context, issuer CertificateIssuer
 	signer crypto.Signer, tenantID, commonName string) (*x509.Certificate, error)
 ```
 
-`SignerConfig` is at `:41`, `NewSigner` at `:151`, `SignImage` at `:208`,
-`CertificateIssuer` at `:144` and `RequestCodeSigningCertificate` at `:317`.
+`SignerConfig` is at `:41`, `NewSigner` at `:152`, `SignImage` at `:210`,
+`CertificateIssuer` at `:145` and `RequestCodeSigningCertificate` at `:324`.
 `*ca.CA` (`TrustedCA`) satisfies `CertificateIssuer`; `sdk/go/image_test.go`
-proves it at compile time. `SignResult` (`:127`) carries the image digest, the
+proves it at compile time. `SignResult` (`:128`) carries the image digest, the
 envelope, the timestamp and the `PushResult`.
 
 `SignerConfig.Signer` must be a KMS `crypto.Signer` (TPM, PKCS#11 or cloud)
@@ -153,7 +153,7 @@ func (v *Verifier) VerifyImage(ctx context.Context, ref string) (*VerificationRe
 `NewVerifier` at `:131` and `VerifyImage` at `:196`. `RootStore` is generic
 over the purpose type, so a trust-roots store whose purpose is a named string
 type fits without an adapter. In the SDK, `NewImageVerifier` is a generic function
-(`sdk/go/image.go:183`) because a generic function cannot be assigned to a
+(`sdk/go/image.go:185`) because a generic function cannot be assigned to a
 `var`. `VerificationResult` (`:116`) carries the digest, the statement, the
 signing certificate and the verified timestamp, if any.
 
@@ -179,8 +179,8 @@ type RegistryClient interface {
 func NewRegistryClient(opts *RegistryOptions) (RegistryClient, error)
 ```
 
-`RegistryClient` is at `:84` and `NewRegistryClient` at `:192`. `PushResult`
-(`:141`) reports the referrer descriptor and `ReferrerIndexed`, which is true
+`RegistryClient` is at `:85` and `NewRegistryClient` at `:209`. `PushResult`
+(`:142`) reports the referrer descriptor and `ReferrerIndexed`, which is true
 when the registry answered with an `OCI-Subject` header. It also reports the
 `.att` tag written.
 
@@ -237,18 +237,32 @@ the context is empty. Both run through `types.SimpleVerifier`. The SDK name is `
 - **The certificate is checked before every use.** `NewSigner` refuses a
   certificate that does not match the signer's key, lacks the codeSigning EKU
   or digitalSignature usage, or is outside its validity period
-  (`pkg/image/signer.go:408`). `RequestCodeSigningCertificate` checks the
+  (`pkg/image/signer.go:415`). `RequestCodeSigningCertificate` checks the
   issued certificate the same way, and `SignImage` re-checks validity on
   every call.
 - **The signed digest is the resolved digest.** `SignImage` signs the digest
   the registry resolved and pushes to the reference pinned by that digest. A
   reference that carries a digest must match the manifest bytes
-  (`pkg/image/registry.go:262`).
+  (`pkg/image/registry.go:278`).
 - **Every push writes both forms.** The referrer is written first, then the
-  `.att` tag. The tag manifest is read, appended to and rewritten, so
-  earlier attestations survive (`pkg/image/oci.go:221`). The read-modify-write
-  is not atomic: two signers pushing the same image at once can lose one
-  tag entry, though both referrers remain.
+  `.att` tag. The tag manifest is read and appended to before the referrer is
+  written, so a tag that does not decode fails the push with no manifest
+  written, and earlier attestations survive (`pkg/image/oci.go:221`).
+- **A repeated tag write starts from a new read.** A write of the `.att` tag
+  that ends in a 5xx or a transport error may have reached the registry, and
+  another signer may have added a layer since. The client never sends that
+  manifest again: it reads the tag, is done when the tag holds its layer, and
+  otherwise adds the layer to what the tag holds now and writes that, up to
+  `MaxRetries` times (`pushTag`, `pkg/image/registry.go`). The referrer is
+  written once, not once per repeat.
+- **Two signers whose pushes cross can still lose a tag entry.** The
+  read-modify-write of the tag is not atomic: when another signer writes the
+  tag between this client's read and its write, that write replaces the other
+  signer's, and neither sees an error. The distribution API has no conditional
+  write that every registry supports. Both referrers remain, so a registry
+  with the referrers API still serves both attestations; one without it
+  serves only what the tag holds. Push the attestations of one image one
+  after the other where that matters.
 - **Verification fails closed.** Every attestation is checked in full; the
   first that passes is returned. When none passes, `ErrNoValidAttestation`
   joins every failure (`pkg/image/verifier.go:196`). A layer whose timestamp
@@ -276,7 +290,7 @@ the context is empty. Both run through `types.SimpleVerifier`. The SDK name is `
   (`pkg/image/verifier.go:175`).
 - **Credentials stay with the registry host.** A blob upload redirected to
   another host is sent without credentials, and a non-HTTPS upload location
-  is refused (`pkg/image/registry.go:595`, `:641`). Every registry and
+  is refused (`pkg/image/registry.go:673`, `:719`). Every registry and
   token-realm request follows redirects only to HTTPS, at most 10 of them,
   and drops its `Authorization` header on a redirect to another host; any
   other redirect fails with `ErrRedirectRefused`, unretried, before it is
@@ -291,7 +305,7 @@ the context is empty. Both run through `types.SimpleVerifier`. The SDK name is `
   `*secure.Secret`. Each request that carries basic credentials opens it,
   builds the header from a `username:password` copy that is wiped at once,
   and destroys the opened buffer; the client never destroys the Secret
-  itself (`pkg/image/registry.go:808`).
+  itself (`pkg/image/registry.go:902`).
 - **Concurrency.** `Signer` and `Verifier` hold no mutable state after
   construction; the registry client's only state is its token cache, a
   `sync.Map`. All three are safe for concurrent use.
@@ -348,13 +362,13 @@ There is no transport mapping; the feature has no route.
 
 ## Configuration
 
-`RegistryOptions` (`pkg/image/registry.go:117`) uses its default for any zero
-field (`pkg/image/registry.go:39`):
+`RegistryOptions` (`pkg/image/registry.go:118`) uses its default for any zero
+field (`pkg/image/registry.go:40`):
 
 | Field | Default |
 |---|---|
 | `Timeout` | 30 s per request |
-| `MaxRetries` | 3 retries |
+| `MaxRetries` | 3 retries; also how often a failed write of the `.att` tag is repeated |
 | `RetryDelay` | 1 s |
 | `UserAgent` | `go-xkms-image` |
 | `RootCAs` | The system pool |
