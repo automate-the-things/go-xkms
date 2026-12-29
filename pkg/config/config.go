@@ -773,6 +773,10 @@ type DatastoreConfig struct {
 	// language, only a per-name override of the one thing go-qrdb itself
 	// lets a database choose independently of the datastore's default
 	// engine. See docs/datastore/architecture.md.
+	//
+	// On a clustered node (ClusterConfig.Enabled) every named database is on
+	// Raft and Engine does not apply to it; Validate refuses an entry whose
+	// Backend is set to anything else (ErrClusteredDatabaseBackend).
 	Databases []qrdbsdk.DaemonDatabaseConfig `yaml:"databases"`
 }
 
@@ -1934,6 +1938,9 @@ func (c *Config) Validate() error {
 		}
 		if !strings.EqualFold(c.Datastore.Mode, "standalone") {
 			return &errs.Message{Msg: fmt.Sprintf("cluster.enabled requires datastore.mode \"standalone\" (got %q)", c.Datastore.Mode)}
+		}
+		if err := c.Datastore.validateClusteredDatabases(); err != nil {
+			return err
 		}
 		if c.Cluster.NodeID == 0 {
 			return &errs.Message{Msg: "cluster.node_id is required and must be non-zero"}
