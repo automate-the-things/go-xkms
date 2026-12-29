@@ -110,7 +110,7 @@ func TestKeyUseAudit_SignOnAMissingCurrentVersionIsOneDenial(t *testing.T) {
 
 			req := tc.request
 			req.Backend, req.KeyID, req.Data = "software", "gone-sign", []byte("d")
-			_, err := e.svc.Sign(context.Background(), &req)
+			_, err := e.svc.Sign(systemCtx(), &req)
 			var missing *KeyVersionMissingError
 			require.ErrorAs(t, err, &missing)
 
