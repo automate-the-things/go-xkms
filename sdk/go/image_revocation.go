@@ -15,6 +15,7 @@ package xkms
 import (
 	"context"
 	"crypto/x509"
+	"reflect"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
@@ -33,10 +34,14 @@ import (
 // is a revocation without its time, which is what a server older than the
 // revoked_at field answers. The verifier refuses the attestation on each.
 //
-// A nil client returns a nil source, which NewImageVerifier refuses with
+// A nil client, or a Client holding a nil pointer, returns a nil source, which NewImageVerifier refuses with
 // ErrImageRevocationsRequired.
 func NewImageRevocationSource(client Client) ImageRevocationSource {
 	if client == nil {
+		return nil
+	}
+	// A nil pointer in the interface is no client either.
+	if v := reflect.ValueOf(client); v.Kind() == reflect.Pointer && v.IsNil() {
 		return nil
 	}
 	return &clientRevocations{client: client}

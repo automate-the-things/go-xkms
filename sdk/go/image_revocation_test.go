@@ -358,16 +358,23 @@ func TestImageRevocationSource_RefusesCertificateWithoutSerial(t *testing.T) {
 	}
 }
 
+// TestNewImageRevocationSource_NilClient: no client is no source, also when a
+// nil pointer hides in the interface.
 func TestNewImageRevocationSource_NilClient(t *testing.T) {
-	source := NewImageRevocationSource(nil)
-	require.Nil(t, source)
+	var typedNil *answeringClient
+	for name, client := range map[string]Client{"nil": nil, "nil pointer": typedNil} {
+		t.Run(name, func(t *testing.T) {
+			source := NewImageRevocationSource(client)
+			require.True(t, source == nil, "the source must be a nil interface")
 
-	verifier, err := NewImageVerifier(&ImageVerifierConfig[imagePurpose]{
-		Registry:    &oneImageRegistry{},
-		Roots:       imageRoots{},
-		Purpose:     publisherRoot,
-		Revocations: source,
-	})
-	require.ErrorIs(t, err, ErrImageRevocationsRequired)
-	assert.Nil(t, verifier)
+			verifier, err := NewImageVerifier(&ImageVerifierConfig[imagePurpose]{
+				Registry:    &oneImageRegistry{},
+				Roots:       imageRoots{},
+				Purpose:     publisherRoot,
+				Revocations: source,
+			})
+			require.ErrorIs(t, err, ErrImageRevocationsRequired)
+			assert.Nil(t, verifier)
+		})
+	}
 }
