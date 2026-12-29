@@ -23,12 +23,12 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
-	"github.com/jeremyhahn/go-xkms/pkg/testing/fipstest"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/sdk/go/secure"
 )
@@ -78,10 +78,12 @@ func (s *suite) runsHere(t *testing.T, sh shape) bool {
 		return true
 	}
 	err := s.firstUse(t, sh)
-	if err == nil && s.caps.SecurityLevel != types.SecurityLevelLow {
-		return fipstest.OutsideFIPS(t)
+	elsewhere := s.caps.SecurityLevel != types.SecurityLevelLow
+	if !isModuleRefusal(err) && (err != nil || !elsewhere) {
+		t.Fatalf("%s under GODEBUG=fips140=only: got error %v, want the refusal of a non-approved algorithm", t.Name(), err)
 	}
-	return fipstest.OutsideFIPSAfterRefusal(t, err, nil)
+	rerunOutsideFIPS(t, os.Args[0])
+	return false
 }
 
 // firstUse returns the error of the operation that first runs the algorithm of
