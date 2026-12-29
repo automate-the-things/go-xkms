@@ -311,6 +311,19 @@ describe('CaClient (issue/revoke/tcg endpoints)', () => {
     await c.ca.enrollDevice({ common_name: 'tpm-1', packed_csr: 'Q1NS' });
     expect(fake.calls[0]?.url).toBe(`${BASE}/api/v1/ca/tcg/enroll`);
   });
+
+  it('reads the enrollment challenge as the server sends it', async () => {
+    const fake = newFakeFetch({
+      body: { enrollment_id: 'enr-1', credential_blob: 'YmxvYg==', encrypted_secret: 'c2VjcmV0' },
+    });
+    const c = make(fake);
+    const challenge = await c.ca.enrollDevice({ common_name: 'tpm-1', packed_csr: 'Q1NS' });
+    expect(challenge.enrollment_id).toBe('enr-1');
+    expect(challenge.credential_blob).toBe('YmxvYg==');
+    expect(challenge.encrypted_secret).toBe('c2VjcmV0');
+    expect(fake.calls[0]?.method).toBe('POST');
+    expect(fake.calls[0]?.body).toEqual({ common_name: 'tpm-1', packed_csr: 'Q1NS' });
+  });
 });
 
 describe('TenantsClient (list/get/delete/entitlements)', () => {
