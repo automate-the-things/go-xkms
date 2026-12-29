@@ -165,6 +165,27 @@ the message. Its `Sign`, which is given a digest, is refused with
 `phone.ErrDigestNotSupported` before anything is sent. Ed25519 has no hash and
 signs through either.
 
+A request the phone would sign as something else is refused with
+`backend.ErrInvalidAlgorithm` before anything is sent:
+
+- **A hash named for an Ed25519 key.** The Sign servicer and `xkms.Sign` hand
+  the caller's hash to a phone key, which refuses it. An omitted hash, or
+  `NONE`, signs. `xkmsctl key sign` names `sha256` unless told otherwise, so an
+  Ed25519 phone key needs `--hash none`. For an Ed25519 key of any other
+  backend a named hash still does not apply: the signature is pure Ed25519, and
+  only `pre_hash` selects Ed25519ph.
+- **An RSA-PSS salt length other than the hash's.** `local.sign` has no field
+  for it, and the phone's salt is as long as the hash. The hash's own length
+  and `rsa.PSSSaltLengthEqualsHash` sign. So does zero: it is both
+  `rsa.PSSSaltLengthAuto` and what a request that omits `salt_length` becomes
+  on every path, so the two cannot be told apart. For a phone key it means the
+  phone's salt, not the largest that fits; a verifier that detects the length,
+  or expects the hash's, accepts the signature.
+
+The phone's PS256, PS384 and PS512 keys list as RSA. The listing does not say
+that they sign with PSS only; a PKCS#1 v1.5 request, the default padding, is
+refused.
+
 These paths hand the message on, so they sign with a phone key: `crypto/x509`
 certificates and requests, `xkms.Sign`, the Sign servicer, the `xkms.Signer`
 handles, `SystemKeySigner`, `ca.CA`, PIV slot signing of a payload the caller
