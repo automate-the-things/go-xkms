@@ -15,6 +15,7 @@ package truststore
 
 import (
 	"errors"
+	"slices"
 	"testing"
 )
 
@@ -30,6 +31,7 @@ func TestIsValidPurpose(t *testing.T) {
 		{"bootstrap-ca", PurposeBootstrapCA},
 		{"idevid-issuer", PurposeIDevIDIssuer},
 		{"image-signer", PurposeImageSigner},
+		{"authenticator-maker", PurposeAuthenticatorMaker},
 		{"synced", PurposeSynced},
 	}
 	for _, tt := range tests {
@@ -83,6 +85,17 @@ func TestIsAnchorPurpose_RejectsSyncedAndUnknown(t *testing.T) {
 	}
 }
 
+// TestIsAnchorPurpose_AuthenticatorMaker: the roots of authenticator makers
+// anchor evidence about a card's or a security key's keys, and no TLS chain.
+func TestIsAnchorPurpose_AuthenticatorMaker(t *testing.T) {
+	if !IsAnchorPurpose(PurposeAuthenticatorMaker) {
+		t.Errorf("IsAnchorPurpose(%q) = false, want true", PurposeAuthenticatorMaker)
+	}
+	if slices.Contains(tlsAnchorPurposes, PurposeAuthenticatorMaker) {
+		t.Errorf("tlsAnchorPurposes contains %q", PurposeAuthenticatorMaker)
+	}
+}
+
 func TestParsePurpose(t *testing.T) {
 	tests := []struct {
 		input    string
@@ -95,6 +108,7 @@ func TestParsePurpose(t *testing.T) {
 		{"bootstrap-ca", PurposeBootstrapCA},
 		{"idevid-issuer", PurposeIDevIDIssuer},
 		{"image-signer", PurposeImageSigner},
+		{"authenticator-maker", PurposeAuthenticatorMaker},
 	}
 	for _, tt := range tests {
 		t.Run(tt.input, func(t *testing.T) {
@@ -146,6 +160,7 @@ func TestCertPurpose_StringValue(t *testing.T) {
 		{PurposeBootstrapCA, "bootstrap-ca"},
 		{PurposeIDevIDIssuer, "idevid-issuer"},
 		{PurposeImageSigner, "image-signer"},
+		{PurposeAuthenticatorMaker, "authenticator-maker"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.expected, func(t *testing.T) {
