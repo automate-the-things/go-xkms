@@ -154,7 +154,8 @@ type openItem struct {
 // quote, a code fence, an HTML block of kinds 1 to 6 and an item each start
 // with at most three spaces of indentation inside the item that holds them.
 // With four or more the line is an indented code example, or text where it
-// continues a paragraph. A tab counts as spaces to the next multiple of four.
+// continues a paragraph; an item is given only the text. A tab counts as
+// spaces to the next multiple of four.
 // The lines of a code block or an HTML block start no item, nor do those of a
 // block quote.
 //
@@ -250,7 +251,8 @@ func (r *itemReader) start(body string, indent, depth int, boxed bool) {
 }
 
 // text reads a line that starts no block but a paragraph or, with code, an
-// indented code example.
+// indented code example. A line of such an example is no text of the item: it
+// names no file.
 func (r *itemReader) text(body string, depth int, boxed, code bool) {
 	if !r.paragraph {
 		switch {
@@ -260,7 +262,10 @@ func (r *itemReader) text(body string, depth int, boxed, code bool) {
 			r.refuse("an HTML tag that may start a block", body)
 		}
 		r.open = r.open[:depth]
-		r.paragraph = !code
+		if code {
+			return
+		}
+		r.paragraph = true
 	}
 	r.add(body)
 }
@@ -1118,6 +1123,10 @@ func TestReferenceIndex_CodeExamples(t *testing.T) {
 		"fence that ends no block":   {"```\n    ```\n" + listed + "```\n", nil},
 		"tab before that fence":      {"- `a.txt` — one\n  ```\n\t  ```\n  " + listed + "  ```\n", a},
 		"text at the item's column":  {"- `a.txt` — one\n\n      two\n`x.txt`\n", a},
+		"name":                       {"- `a.txt`\n\n      `x.txt`\n", a},
+		"name beside a child":        {"- `a.txt`\n\n  123. child\n\n      `x.txt`\n", a},
+		"name and dash":              {"- `a.txt`\n\n  123. child\n\n      `x.txt` — two\n", a},
+		"text after a dash":          {"- `a.txt`\n\n      one — two\n\n  `x.txt`\n", both},
 		"fence at the item's column": {"- `a.txt` — one\n  - two\n\n    ```\n    " + listed + "    ```\n", a},
 	}
 	for _, block := range []string{"<!-- two", "<div>", "```", "- two", "1. two", "---", "# two", "| two |", "> two"} {
