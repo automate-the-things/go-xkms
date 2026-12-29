@@ -1852,10 +1852,11 @@ test-rand-all: test-rand test-rand-tpm2
 # test-go greps `pkg/tpm2$` OUT of its package list, so nothing in this
 # package -- the TCG specification vectors, the CSR structure test, the
 # provisioning fail-closed tests -- runs under `make test`. These targets are
-# the single entry point for the suite, and the CI job `tpm2-simulator` calls
-# the first one. CI's coverage job runs the second (through coverage-lanes)
-# for coverage-total's per-package report. The simulator is cgo (go-tpm-tools links -lcrypto), so the
-# suite runs without -race: measured at ~90 s on a workstation without it, and
+# the single entry point for the suite. No CI job calls the first one: CI's
+# coverage job runs the same suite through coverage-lanes, with coverage
+# (coverage-tpm2-simulator, for coverage-total's per-package report) and in
+# FIPS-only mode (test-tpm2-simulator-fips). The simulator is cgo
+# (go-tpm-tools links -lcrypto), so the suite runs without -race: measured at ~90 s on a workstation without it, and
 # the 20-minute timeout bounds a loaded runner rather than a healthy run.
 TPM2_SIMULATOR_TAGS := codec_cbor codec_json codec_msgpack tpm_simulator
 TPM2_SIMULATOR_TIMEOUT ?= 20m
@@ -1866,6 +1867,22 @@ test-tpm2-simulator:
 	@echo "$(CYAN)→ Testing tpm2 package on the simulator...$(RESET)"
 	@$(GO) test -timeout $(TPM2_SIMULATOR_TIMEOUT) -tags="$(call go_tags,$(TPM2_SIMULATOR_TAGS))" ./pkg/tpm2/...
 	@echo "$(GREEN)✓ tpm2 simulator tests passed$(RESET)"
+
+# The same suite in FIPS-only mode (docs/SPEC.md, row tpm2; #2875): every TPM
+# path of pkg/tpm2 and pkg/backend/tpm2, then all of pkg/ca (EK, AK, IDevID,
+# LAK and device enrollment issuance with it), then the ACME handler tests
+# named for TCG, EK, AK, IDevID, endorse-01 or enrollment. That package cannot
+# run whole: some of its finalize tests reach the pre-signing lint, which
+# panics in this mode (docs/fips/engineering.md). A refused primitive panics, so it fails
+# the run. CI runs it through coverage-lanes.
+.PHONY: test-tpm2-simulator-fips
+## test-tpm2-simulator-fips: Run the TPM simulator suites under GODEBUG=fips140=only
+test-tpm2-simulator-fips:
+	@echo "$(CYAN)→ Testing the TPM paths on the simulator under GODEBUG=fips140=only...$(RESET)"
+	@GODEBUG=fips140=only $(GO) test -timeout $(TPM2_SIMULATOR_TIMEOUT) -tags="$(call go_tags,$(TPM2_SIMULATOR_TAGS))" ./pkg/tpm2/... ./pkg/backend/tpm2/...
+	@GODEBUG=fips140=only $(GO) test -timeout $(TPM2_SIMULATOR_TIMEOUT) -tags="$(call go_tags,$(TEST_TAGS))" ./pkg/ca
+	@GODEBUG=fips140=only $(GO) test -timeout $(TPM2_SIMULATOR_TIMEOUT) -tags="$(call go_tags,$(TEST_TAGS))" -run 'TCG|E[Kk]|AK|IDevID|Endorse|Enroll' ./pkg/acme/server/handlers
+	@echo "$(GREEN)✓ TPM simulator tests passed under fips140=only$(RESET)"
 
 .PHONY: coverage-tpm2-simulator
 ## coverage-tpm2-simulator: Generate a pkg/tpm2 coverage report from the simulator suite
@@ -2015,8 +2032,8 @@ COVERAGE_LANE_OUTS := $(COVERAGE_DIR)/tpm2-simulator.out $(COVERAGE_DIR)/pkcs11-
 COVERAGE_LANE_PROFILES ?=
 
 .PHONY: coverage-lanes
-## coverage-lanes: Run the tpm2 simulator and pkcs11-tagged suites with coverage (COVERAGE_LANE_OUTS)
-coverage-lanes: $(COVERAGE_LANES)
+## coverage-lanes: Run the tpm2 simulator and pkcs11-tagged suites with coverage (COVERAGE_LANE_OUTS), and the TPM suites under fips140=only
+coverage-lanes: $(COVERAGE_LANES) test-tpm2-simulator-fips
 
 .PHONY: coverage-lanes-given
 ## coverage-lanes-given: Fail unless COVERAGE_LANE_OUTS hold the profiles another job's coverage-lanes wrote
@@ -4977,13 +4994,16 @@ endef
 # A pass reads the recipe's LINT_BASE scope from its environment:
 # LINT_SCOPED is 1 when a scope applies, LINT_SCOPE_PKGS holds its root
 # packages and LINT_SCOPE_MODS its nested modules (each space-delimited).
+# lint_scope_dirs names each package as ./<dir> from the repository root, not by
+# its absolute .Dir: $$dirs is expanded unquoted, and the checkout's own path may
+# hold a space (lint-scope.sh prints ALL for a package directory that does).
 # lint_root_cmd lints the root module under tag set $(1) with environment
 # $(2): in a scope, the scope's packages that build under those tags (none,
 # and the pass passes, when none does); else GO_LINT_PKGS, or every package.
 # lint_nested_cmd lints module $(1) whole under tag set $(2), unless a scope
 # applies that leaves it out. vet_root_cmd and vet_nested_cmd are the same for
 # go vet, except that GO_LINT_PKGS does not narrow them.
-lint_scope_dirs = if [ -n "$$LINT_SCOPED" ]; then dirs=""; if [ -n "$$LINT_SCOPE_PKGS" ]; then dirs=$$($(2) $(GO) list -e$(if $(1), -tags $(1)) -f "{{if or .GoFiles .CgoFiles .TestGoFiles .XTestGoFiles}}{{.Dir}}{{end}}" $$LINT_SCOPE_PKGS) || exit 1; fi; if [ -z "$$dirs" ]; then echo "    no package in the scope"; exit 0; fi; fi
+lint_scope_dirs = if [ -n "$$LINT_SCOPED" ]; then dirs=""; if [ -n "$$LINT_SCOPE_PKGS" ]; then dirs=$$($(2) $(GO) list -e$(if $(1), -tags $(1)) -f "{{if or .GoFiles .CgoFiles .TestGoFiles .XTestGoFiles}}.{{slice .Dir (len .Module.Dir)}}{{end}}" $$LINT_SCOPE_PKGS) || exit 1; fi; if [ -z "$$dirs" ]; then echo "    no package in the scope"; exit 0; fi; fi
 lint_scope_mod = [ -z "$$LINT_SCOPED" ] || case "$$LINT_SCOPE_MODS" in *" $(1) "*) ;; *) echo "    not in the scope"; exit 0 ;; esac
 lint_root_cmd = dirs="$(lint_pkgs)"; $(call lint_scope_dirs,$(1),$(2)); $(2) "$$GOLANGCI_LINT_BIN" run $$dirs$(lint_parallel_flag)$(if $(1), --build-tags $(1))
 lint_nested_cmd = $(call lint_scope_mod,$(1)); cd $(1) && "$$GOLANGCI_LINT_BIN" run$(lint_parallel_flag)$(if $(2), --build-tags $(2))
@@ -5121,8 +5141,9 @@ lint-gates: fmt-check check-insecure-tls check-public-literals check-test-helper
 # LINT_BASE (go-xkms#2801, owner ruling 1931) scopes golangci-lint and go vet
 # to a pull request's diff: set to a revision, `make lint` and `make vet` check only what
 # scripts/lint-scope.sh prints for LINT_BASE..HEAD -- the root packages
-# scripts/touched-packages.sh selects for unit tests (each changed package and
-# its direct importers), under every root tag set, plus each nested module in
+# scripts/touched-packages.sh selects (each changed package and its direct
+# importers, those under test/integration/ included, and the directories of
+# changed test/integration tests), under every root tag set, plus each nested module in
 # LINT_MODULES that the diff changes or that imports a selected package, whole
 # -- or ALL, and then every module as with LINT_BASE unset. actionlint always
 # runs whole. A scope replaces GO_LINT_PKGS (below) and applies within the

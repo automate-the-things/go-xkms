@@ -130,10 +130,16 @@ func runVet(t *testing.T, jobs, part, failOn string, extraEnv ...string) (string
 // runVetArgs is runVet with make's variables given by the caller.
 func runVetArgs(t *testing.T, args []string, failOn string, extraEnv ...string) (string, []vetJobsPass, error) {
 	t.Helper()
+	return runVetIn(t, repoRoot, args, failOn, extraEnv...)
+}
+
+// runVetIn is runVetArgs in the checkout at root.
+func runVetIn(t *testing.T, root string, args []string, failOn string, extraEnv ...string) (string, []vetJobsPass, error) {
+	t.Helper()
 	env, logPath := fakeGoVet(t)
 	env = append(env, "FAKE_VET_FAIL="+failOn, "CGO_ENABLED="+vetJobsCgo)
 	cmd := exec.Command("make", append([]string{"vet", "LINT_BASE_FILE=vet-jobs-test-no-lint-base"}, args...)...)
-	cmd.Dir = repoRoot
+	cmd.Dir = root
 	cmd.Env = lintJobsMakeEnv(append(env, extraEnv...)...)
 	out, runErr := cmd.CombinedOutput()
 	data, err := os.ReadFile(logPath)
@@ -143,7 +149,7 @@ func runVetArgs(t *testing.T, args []string, failOn string, extraEnv ...string) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	absRoot, err := filepath.Abs(repoRoot)
+	absRoot, err := filepath.Abs(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,15 +224,11 @@ func TestVetJobsRunsEveryPass(t *testing.T) {
 // the root passes vet the scope's packages, a nested module runs only when it
 // is in the scope, and ALL, or a script that fails, is every module (#2801).
 func TestVetScope(t *testing.T) {
-	absRoot, err := filepath.Abs(repoRoot)
-	if err != nil {
-		t.Fatal(err)
-	}
 	full := expectedVetPasses(t, "")
 	scoped := func(nested bool) (want []vetJobsPass) {
 		for _, p := range full {
 			if p.dir == "." {
-				p.pkgs = filepath.Join(absRoot, "internal/buildgates")
+				p.pkgs = "./internal/buildgates"
 			} else if !nested {
 				continue
 			}
@@ -257,6 +259,66 @@ func TestVetScope(t *testing.T) {
 				t.Errorf("make vet ran %q, want %q\n%s", g, w, out)
 			}
 		})
+	}
+}
+
+// spacedCheckout returns a small checkout whose path holds a space: this
+// repository's Makefile and scripts/ around a module with the packages pkg/one
+// and pkg/two.
+func spacedCheckout(t *testing.T) string {
+	t.Helper()
+	root := filepath.Join(t.TempDir(), "check out")
+	if err := os.CopyFS(filepath.Join(root, "scripts"), os.DirFS(filepath.Join(repoRoot, "scripts"))); err != nil {
+		t.Fatal(err)
+	}
+	makefile, err := os.ReadFile(filepath.Join(repoRoot, "Makefile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string][]byte{
+		"Makefile":       makefile,
+		"go.mod":         []byte("module example.com/m\n\ngo 1.22\n"),
+		"pkg/one/one.go": []byte("package one\n"),
+		"pkg/two/two.go": []byte("package two\n"),
+	}
+	for name, body := range files {
+		path := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+// writeScope writes a LINT_SCOPE_SCRIPT that prints entries, one per line.
+func writeScope(t *testing.T, entries ...string) string {
+	t.Helper()
+	script := filepath.Join(t.TempDir(), "scope")
+	body := "#!/bin/sh\nprintf '%s\\n' " + strings.Join(entries, " ") + "\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return script
+}
+
+// TestVetScopeInPathWithSpace: in a checkout whose path holds a space, a
+// scoped make vet names each package of the scope as one argument (#2801).
+func TestVetScopeInPathWithSpace(t *testing.T) {
+	script := writeScope(t, "pkg:pkg/one", "pkg:pkg/two")
+	out, got, runErr := runVetIn(t, spacedCheckout(t), []string{"VET_JOBS=1", "LINT_PART=", "LINT_BASE=HEAD", "LINT_SCOPE_SCRIPT=" + script}, "")
+	if runErr != nil {
+		t.Fatalf("make vet: %v\n%s", runErr, out)
+	}
+	if len(got) != 3 {
+		t.Errorf("make vet ran %v, want the three root passes\n%s", got, out)
+	}
+	for _, p := range got {
+		if p.dir != "." || p.pkgs != "./pkg/one ./pkg/two" {
+			t.Errorf("make vet ran %v, want ./pkg/one ./pkg/two in the root module", p)
+		}
 	}
 }
 
