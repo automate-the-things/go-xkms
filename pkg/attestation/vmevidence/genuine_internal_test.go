@@ -77,7 +77,7 @@ func TestGenuineMilanVCEKEvidenceNeedsOnlyTheARKsList(t *testing.T) {
 	if !res.CollateralChecked {
 		t.Error("CollateralChecked is false")
 	}
-	if err := checkSNPRevocation(context.Background(), genuineLists{crls: [][]byte{list}}, "Milan", res.chain, at); err != nil {
+	if err := checkSNPRevocation(context.Background(), genuineLists{crls: [][]byte{list}}, "Milan", res.chain, res.paths, at); err != nil {
 		t.Errorf("checkSNPRevocation: %v", err)
 	}
 	if _, err := verify(t); !errors.Is(err, collateral.ErrCollateralUnavailable) {
