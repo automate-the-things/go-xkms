@@ -83,7 +83,6 @@ func TestTransparencyLogHandlers_Refusals(t *testing.T) {
 	}
 }
 
-// failingLog fails every head with err and knows its leader's endpoint.
 // TestTransparencyLogHandlers_RefuseWithoutAnAuthorizer proves a server that
 // carries the log but runs without RBAC answers 403 to every verb.
 func TestTransparencyLogHandlers_RefuseWithoutAnAuthorizer(t *testing.T) {
@@ -109,6 +108,7 @@ func TestTransparencyLogHandlers_RefuseWithoutAnAuthorizer(t *testing.T) {
 	}
 }
 
+// failingLog fails every head with err and knows its leader's endpoint.
 type failingLog struct {
 	transport.TransparencyLogServicer
 	err error
