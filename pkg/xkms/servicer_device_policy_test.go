@@ -759,7 +759,7 @@ func TestDeviceSharePolicy_OperatorAlgorithmRefusal(t *testing.T) {
 	svc.SetCryptoPolicyStore(store)
 	e := &policyEnforcer{svc: svc, store: store, revisions: map[string]uint64{}}
 	deny := []string{string(types.SigECDSAWithSHA256)}
-	e.operator(t, cryptoagility.UseSignedDocument, deny)
+	e.operator(t, cryptoagility.UseDevicePolicyStatement, deny)
 
 	b, _, err := svc.resolveTenantBackendWithName("", scopedTenantIDFromContext(ctx))
 	require.NoError(t, err)
@@ -770,11 +770,11 @@ func TestDeviceSharePolicy_OperatorAlgorithmRefusal(t *testing.T) {
 	_, err = svc.FetchDeviceSharePolicy(ctx)
 	assert.ErrorIs(t, err, devicereg.ErrPolicyNotFound)
 
-	e.operator(t, cryptoagility.UseSignedDocument, []string{string(types.SigEd25519)})
+	e.operator(t, cryptoagility.UseDevicePolicyStatement, []string{string(types.SigEd25519)})
 	_, err = svc.SetDeviceSharePolicy(ctx, setPolicyRequest("first"))
 	require.NoError(t, err)
 
-	e.operator(t, cryptoagility.UseSignedDocument, deny)
+	e.operator(t, cryptoagility.UseDevicePolicyStatement, deny)
 	_, err = svc.SetDeviceSharePolicy(ctx, setPolicyRequest("second"))
 	assert.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
 	assert.Equal(t, uint64(1), currentPolicySerial(t, svc, ctx))
@@ -794,7 +794,7 @@ func TestDeviceSharePolicy_RefusedWriteDeliversPendingCommit(t *testing.T) {
 				require.NoError(t, err)
 				svc.SetCryptoPolicyStore(store)
 				e := &policyEnforcer{svc: svc, store: store, revisions: map[string]uint64{}}
-				e.operator(t, cryptoagility.UseSignedDocument, []string{string(types.SigECDSAWithSHA256)})
+				e.operator(t, cryptoagility.UseDevicePolicyStatement, []string{string(types.SigECDSAWithSHA256)})
 			},
 			wantErr: cryptoagility.ErrNoAllowedAlgorithm,
 		},

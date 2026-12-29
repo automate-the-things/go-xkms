@@ -222,8 +222,8 @@ type SignedPolicy struct {
 
 // VerifyPolicy checks signed with the tenant's pinned policy key pub and
 // returns its statement. It refuses a signature that does not verify, an
-// algorithm outside allowed, the verifier's allowed set for signed documents
-// (cryptoagility.UseSignedDocument; nil is the default set, Ed25519 alone),
+// algorithm outside allowed, the verifier's allowed set for policy
+// statements (cryptoagility.UseDevicePolicyStatement; nil is the default set, Ed25519 alone),
 // even when the signature would verify, an algorithm other than
 // PolicyAlgorithmEd25519 or a key that is not an Ed25519 key, a statement of
 // another tenant, and a serial lower than minSerial, the highest serial the
