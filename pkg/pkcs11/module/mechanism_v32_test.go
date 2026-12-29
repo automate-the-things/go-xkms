@@ -244,7 +244,7 @@ func TestV32MechanismFlags(t *testing.T) {
 
 func TestV32MechanismKeySizes(t *testing.T) {
 
-	// Per PKCS#11 v3.2 CSD01 sections 6.67.4/6.67.5 and 6.68.4/6.68.5,
+	// Per PKCS#11 v3.2 sections 6.67.4/6.67.5 and 6.68.4/6.68.5,
 	// ulMinKeySize/ulMaxKeySize for ML-DSA and ML-KEM mechanisms specify the
 	// supported range of the *public* key size *in bytes* -- not bits, and
 	// not the (much larger) private/secret key size. ML-DSA-44 public key =
@@ -578,21 +578,21 @@ func TestV32HashMLDSAMechanisms(t *testing.T) {
 		}
 	})
 
-	t.Run("SHA variant mechanisms do not have multi-part message flags", func(t *testing.T) {
-		singlePartMechs := []MechanismType{
+	t.Run("SHA variant mechanisms do not have message flags", func(t *testing.T) {
+		hashVariants := []MechanismType{
 			CKM_HASH_ML_DSA_SHA224, CKM_HASH_ML_DSA_SHA256,
 			CKM_HASH_ML_DSA_SHA384, CKM_HASH_ML_DSA_SHA512,
 			CKM_HASH_ML_DSA_SHA3_224, CKM_HASH_ML_DSA_SHA3_256,
 			CKM_HASH_ML_DSA_SHA3_384, CKM_HASH_ML_DSA_SHA3_512,
 			CKM_HASH_ML_DSA_SHAKE128, CKM_HASH_ML_DSA_SHAKE256,
 		}
-		for _, mech := range singlePartMechs {
+		for _, mech := range hashVariants {
 			desc := mechanismRegistry[mech]
 			require.NotNil(t, desc, "mechanism 0x%08X descriptor should exist", mech)
 			assert.True(t, desc.Flags&CKF_MESSAGE_SIGN == 0,
-				"%s should not have CKF_MESSAGE_SIGN flag (single-part only)", desc.Name)
+				"%s should not have CKF_MESSAGE_SIGN flag", desc.Name)
 			assert.True(t, desc.Flags&CKF_MESSAGE_VERIFY == 0,
-				"%s should not have CKF_MESSAGE_VERIFY flag (single-part only)", desc.Name)
+				"%s should not have CKF_MESSAGE_VERIFY flag", desc.Name)
 		}
 	})
 
@@ -715,21 +715,21 @@ func TestV32HashSLHDSAMechanisms(t *testing.T) {
 		}
 	})
 
-	t.Run("SHA variant mechanisms do not have multi-part message flags", func(t *testing.T) {
-		singlePartMechs := []MechanismType{
+	t.Run("SHA variant mechanisms do not have message flags", func(t *testing.T) {
+		hashVariants := []MechanismType{
 			CKM_HASH_SLH_DSA_SHA224, CKM_HASH_SLH_DSA_SHA256,
 			CKM_HASH_SLH_DSA_SHA384, CKM_HASH_SLH_DSA_SHA512,
 			CKM_HASH_SLH_DSA_SHA3_224, CKM_HASH_SLH_DSA_SHA3_256,
 			CKM_HASH_SLH_DSA_SHA3_384, CKM_HASH_SLH_DSA_SHA3_512,
 			CKM_HASH_SLH_DSA_SHAKE128, CKM_HASH_SLH_DSA_SHAKE256,
 		}
-		for _, mech := range singlePartMechs {
+		for _, mech := range hashVariants {
 			desc := mechanismRegistry[mech]
 			require.NotNil(t, desc, "mechanism 0x%08X descriptor should exist", mech)
 			assert.True(t, desc.Flags&CKF_MESSAGE_SIGN == 0,
-				"%s should not have CKF_MESSAGE_SIGN flag (single-part only)", desc.Name)
+				"%s should not have CKF_MESSAGE_SIGN flag", desc.Name)
 			assert.True(t, desc.Flags&CKF_MESSAGE_VERIFY == 0,
-				"%s should not have CKF_MESSAGE_VERIFY flag (single-part only)", desc.Name)
+				"%s should not have CKF_MESSAGE_VERIFY flag", desc.Name)
 		}
 	})
 
