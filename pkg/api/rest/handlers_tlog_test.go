@@ -84,6 +84,31 @@ func TestTransparencyLogHandlers_Refusals(t *testing.T) {
 }
 
 // failingLog fails every head with err and knows its leader's endpoint.
+// TestTransparencyLogHandlers_RefuseWithoutAnAuthorizer proves a server that
+// carries the log but runs without RBAC answers 403 to every verb.
+func TestTransparencyLogHandlers_RefuseWithoutAnAuthorizer(t *testing.T) {
+	svc, _ := tlogtest.NewService(t, auth.ActionGet, auth.ActionAppendExternal)
+	external := `{"kind":"external","event":"deploy","sha256":"` + tlogtest.SHA256 + `"}`
+	assert.Equal(t, http.StatusCreated, serveTransparencyLog(svc, 1, "POST", "/external/entries", external).Code)
+	for name, authorizer := range map[string]*auth.Authorizer{"none": nil, "disabled": auth.NewAuthorizer(nil)} {
+		svc.SetAuthorizer(authorizer)
+		for path, body := range map[string]string{
+			"/external/entries":                           external,
+			"/external/head":                              "",
+			"/external/inclusion-proof?index=0&size=1":    "",
+			"/external/consistency-proof?size1=1&size2=1": "",
+		} {
+			method := "GET"
+			if body != "" {
+				method = "POST"
+			}
+			rec := serveTransparencyLog(svc, 1, method, path, body)
+			assert.Equal(t, http.StatusForbidden, rec.Code, "%s: %s", name, path)
+			assert.NotContains(t, rec.Body.String(), "authorizer", "%s: %s", name, path)
+		}
+	}
+}
+
 type failingLog struct {
 	transport.TransparencyLogServicer
 	err error
