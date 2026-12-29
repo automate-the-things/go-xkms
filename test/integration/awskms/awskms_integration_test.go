@@ -419,10 +419,9 @@ func TestAWSKMSFloci(t *testing.T) {
 			require.NoError(t, err, "Failed to delete key")
 
 			// Verify deletion took effect: Delete schedules key deletion,
-			// which transitions the key to PendingDeletion. Real AWS also
-			// rejects all cryptographic operations in this state, but the
-			// Floci emulator does not yet enforce key state on Sign, so the
-			// key state itself is the portable contract to assert.
+			// which transitions the key to PendingDeletion. Real AWS and the
+			// pinned emulator (floci 2.3.0) reject all cryptographic
+			// operations in this state; the key state itself is asserted here.
 			desc, err := kmsClient.DescribeKey(context.Background(), &kms.DescribeKeyInput{
 				KeyId: aws.String(keyID),
 			})
@@ -608,10 +607,10 @@ func TestAWSKMSFloci(t *testing.T) {
 			require.True(t, ok, "Public key should be RSA")
 
 			// Verify the PSS signature through the KMS Verify API.
-			// KNOWN EMULATOR BUG: Floci produces an invalid PSS encoding for
-			// MessageType=DIGEST sign requests (RAW works; DIGEST+PKCS1 works),
-			// so local rsa.VerifyPSS fails against it. Restore the local
-			// verification below once the upstream fix ships:
+			// Older emulator versions produced an invalid PSS encoding for
+			// MessageType=DIGEST sign requests, which a local rsa.VerifyPSS
+			// refuses. The pinned one (floci 2.3.0) encodes the digest with a
+			// raw PSS signer, so the local verification can be added:
 			//   err = rsa.VerifyPSS(rsaPub, crypto.SHA256, digest, signature, pssOpts)
 			verifyOut, err := kmsClient.Verify(context.Background(), &kms.VerifyInput{
 				KeyId:            aws.String(keyID),
