@@ -537,6 +537,60 @@ func TestQuantumSigner_TwoPairsWithOneID(t *testing.T) {
 	refused("two public keys")
 }
 
+// TestVerifyQuantum_VerifiesWithTheKeyItShows verifies through a public key
+// whose handle is from another session, and through one whose pair was
+// replaced, has a second one beside it, or no longer gives its value. Only the
+// object with the value the key shows is used, by the handle of the session
+// that verifies.
+func TestVerifyQuantum_VerifiesWithTheKeyItShows(t *testing.T) {
+	ctx := context.Background()
+	b := newProvisionedBackend(t, "quantum-verify")
+	attrs := standInMLDSA(t, b, readPoint)
+	var used []pkcs11.ObjectHandle
+	prev := ctxVerifyInit
+	ctxVerifyInit = func(_ *pkcs11.Ctx, _ pkcs11.SessionHandle, _ []*pkcs11.Mechanism, key pkcs11.ObjectHandle) error {
+		used = append(used, key)
+		return errToken
+	}
+	t.Cleanup(func() { ctxVerifyInit = prev })
+	shown := func() *pkcs11QuantumPublicKey {
+		signer, err := b.Signer(ctx, attrs)
+		require.NoError(t, err)
+		public, ok := signer.Public().(*pkcs11QuantumPublicKey)
+		require.True(t, ok)
+		return public
+	}
+	verify := func(public *pkcs11QuantumPublicKey) error {
+		return verifyQuantum(public, []byte("message"), []byte("signature"))
+	}
+
+	_, err := b.GenerateKey(ctx, attrs)
+	require.NoError(t, err)
+	public := shown()
+	current := public.handle
+	public.handle = 9002
+	require.ErrorIs(t, verify(public), errToken)
+	assert.Equal(t, []pkcs11.ObjectHandle{current}, used, "the handle must be the verifying session's")
+	require.ErrorIs(t, b.Verify(attrs, []byte("message"), []byte("signature")), errToken)
+
+	used = nil
+	require.NoError(t, b.DeleteKey(ctx, attrs))
+	require.ErrorIs(t, verify(public), backend.ErrKeyNotFound)
+	_, err = b.GenerateKey(ctx, attrs)
+	require.NoError(t, err)
+	require.ErrorIs(t, verify(public), backend.ErrKeyNotFound, "the pair was replaced")
+
+	public = shown()
+	second, _ := addSecondPair(t, b, attrs)
+	require.ErrorIs(t, verify(public), errSeveralObjects)
+	destroyObject(t, b, second)
+	ctxReadPublicValue = func(*pkcs11.Ctx, pkcs11.SessionHandle, pkcs11.ObjectHandle) ([]*pkcs11.Attribute, error) {
+		return nil, pkcs11.Error(pkcs11.CKR_ATTRIBUTE_TYPE_INVALID)
+	}
+	require.ErrorIs(t, verify(shown()), backend.ErrKeyNotFound, "the token gives no value")
+	assert.Empty(t, used)
+}
+
 // TestFindKeyPairByID_UnreadQuantumValue reports a public value the token does
 // not give because the object is gone, not a key without an identity.
 func TestFindKeyPairByID_UnreadQuantumValue(t *testing.T) {
