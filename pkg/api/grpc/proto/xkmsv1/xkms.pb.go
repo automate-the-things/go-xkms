@@ -28082,13 +28082,18 @@ type AttestationResult struct {
 	// makes without a stage table, in the firmware and the boot layer.
 	UefiFirmware []*AttestationStageClaim `protobuf:"bytes,22,rep,name=uefi_firmware,json=uefiFirmware,proto3" json:"uefi_firmware,omitempty"`
 	UefiBoot     []*AttestationStageClaim `protobuf:"bytes,23,rep,name=uefi_boot,json=uefiBoot,proto3" json:"uefi_boot,omitempty"`
+	// launch_coverage says how much launch history a submitted launch log
+	// proves: "" without a log, "unproven", "since-reset" or "since-boot".
+	// An empty policy_exceptions proves no exception since boot only when it
+	// is "since-boot".
+	LaunchCoverage string `protobuf:"bytes,24,opt,name=launch_coverage,json=launchCoverage,proto3" json:"launch_coverage,omitempty"`
 	// ima_measurements is the os layer's claim of the same name: what the
 	// appraisal of the request's ima_log found. Unset when it carried none.
-	ImaMeasurements *AttestationIMAMeasurements `protobuf:"bytes,24,opt,name=ima_measurements,json=imaMeasurements,proto3" json:"ima_measurements,omitempty"`
+	ImaMeasurements *AttestationIMAMeasurements `protobuf:"bytes,25,opt,name=ima_measurements,json=imaMeasurements,proto3" json:"ima_measurements,omitempty"`
 	// ima_policy_exceptions is the os layer's claim of the same name: the
 	// folders in which the signed reference values allow files they do not
 	// list. Set only when a list was compared with them.
-	ImaPolicyExceptions []string `protobuf:"bytes,25,rep,name=ima_policy_exceptions,json=imaPolicyExceptions,proto3" json:"ima_policy_exceptions,omitempty"`
+	ImaPolicyExceptions []string `protobuf:"bytes,26,rep,name=ima_policy_exceptions,json=imaPolicyExceptions,proto3" json:"ima_policy_exceptions,omitempty"`
 	unknownFields       protoimpl.UnknownFields
 	sizeCache           protoimpl.SizeCache
 }
@@ -28282,6 +28287,13 @@ func (x *AttestationResult) GetUefiBoot() []*AttestationStageClaim {
 		return x.UefiBoot
 	}
 	return nil
+}
+
+func (x *AttestationResult) GetLaunchCoverage() string {
+	if x != nil {
+		return x.LaunchCoverage
+	}
+	return ""
 }
 
 func (x *AttestationResult) GetImaMeasurements() *AttestationIMAMeasurements {
@@ -33375,7 +33387,8 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\x19AttestationAppraisalCheck\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
 	"\aoutcome\x18\x02 \x01(\tR\aoutcome\x12\x16\n" +
-	"\x06reason\x18\x03 \x01(\tR\x06reason\"\xd8\t\n" +
+	"\x06reason\x18\x03 \x01(\tR\x06reason\"\x81\n" +
+	"\n" +
 	"\x11AttestationResult\x12\x1a\n" +
 	"\bverified\x18\x01 \x01(\bR\bverified\x123\n" +
 	"\x15cryptographic_failure\x18\x02 \x01(\bR\x14cryptographicFailure\x12:\n" +
@@ -33405,9 +33418,10 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\vboot_stages\x18\x15 \x03(\v2\x1e.xkms.v1.AttestationStageClaimR\n" +
 	"bootStages\x12C\n" +
 	"\ruefi_firmware\x18\x16 \x03(\v2\x1e.xkms.v1.AttestationStageClaimR\fuefiFirmware\x12;\n" +
-	"\tuefi_boot\x18\x17 \x03(\v2\x1e.xkms.v1.AttestationStageClaimR\buefiBoot\x12N\n" +
-	"\x10ima_measurements\x18\x18 \x01(\v2#.xkms.v1.AttestationIMAMeasurementsR\x0fimaMeasurements\x122\n" +
-	"\x15ima_policy_exceptions\x18\x19 \x03(\tR\x13imaPolicyExceptions\"\x97\x04\n" +
+	"\tuefi_boot\x18\x17 \x03(\v2\x1e.xkms.v1.AttestationStageClaimR\buefiBoot\x12'\n" +
+	"\x0flaunch_coverage\x18\x18 \x01(\tR\x0elaunchCoverage\x12N\n" +
+	"\x10ima_measurements\x18\x19 \x01(\v2#.xkms.v1.AttestationIMAMeasurementsR\x0fimaMeasurements\x122\n" +
+	"\x15ima_policy_exceptions\x18\x1a \x03(\tR\x13imaPolicyExceptions\"\x97\x04\n" +
 	"\x1aAttestationIMAMeasurements\x12\x14\n" +
 	"\x05class\x18\x01 \x01(\tR\x05class\x12\x1e\n" +
 	"\n" +

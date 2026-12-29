@@ -5299,13 +5299,18 @@ message AttestationResult {
   // makes without a stage table, in the firmware and the boot layer.
   repeated AttestationStageClaim uefi_firmware = 22;
   repeated AttestationStageClaim uefi_boot = 23;
+  // launch_coverage says how much launch history a submitted launch log
+  // proves: "" without a log, "unproven", "since-reset" or "since-boot".
+  // An empty policy_exceptions proves no exception since boot only when it
+  // is "since-boot".
+  string launch_coverage = 24;
   // ima_measurements is the os layer's claim of the same name: what the
   // appraisal of the request's ima_log found. Unset when it carried none.
-  AttestationIMAMeasurements ima_measurements = 24;
+  AttestationIMAMeasurements ima_measurements = 25;
   // ima_policy_exceptions is the os layer's claim of the same name: the
   // folders in which the signed reference values allow files they do not
   // list. Set only when a list was compared with them.
-  repeated string ima_policy_exceptions = 25;
+  repeated string ima_policy_exceptions = 26;
 }
 
 // AttestationIMAMeasurements is what an appraisal learned from a Linux IMA
