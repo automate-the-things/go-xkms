@@ -175,10 +175,12 @@ the node's service principal:
 const Name = "xkms"                       // audited as "qrdb-service:xkms", system tenant
 func Grant() []qrdbsdk.Permission         // copy of the grant below
 func Option() qrdbnode.NodeOption         // registers the grant once, then WithServicePrincipal(Name)
+func ClusterGrant() []qrdbsdk.Permission  // what a cluster member's principal holds besides
+func ClusteredOption() qrdbnode.NodeOption // Option, and registers ClusterGrant once
 ```
 
-`embeddednode.NewNode` appends `serviceprincipal.Option()` to every node it
-builds, standalone and clustered. The grant, registered process-wide with
+`embeddednode.NewNode` appends `serviceprincipal.Option()` to every
+standalone node it builds, and `ClusteredOption()` to every clustered one. The grant, registered process-wide with
 `qrdbsdk.RegisterPermissionRoleGrant`, is exactly what those calls exercise
 and holds no wildcard:
 
@@ -198,6 +200,11 @@ and holds no wildcard:
 `xkmsd init` also registers `CeremonyGrant()` with `RegisterCeremonyGrant()`:
 `users:get_by_cert_thumbprint` and `user_authfactors:add`, for the first-boot
 ceremony. A running `xkmsd` does not register it.
+
+A clustered node's principal also holds `ClusterGrant()`:
+`databases:create_raft`, to create a named database on Raft, and
+`databases:read`, to read the backend a database is recorded on. A standalone
+`xkmsd` does not register it.
 
 A call outside the grant is refused with `*qrdbsdk.PermissionDeniedError`.
 
@@ -296,13 +303,17 @@ func (d *Datastore) Close() error
      `resolveDatabaseBackend`'s resolved backend. A
      `*qrdbsdk.DBAlreadyExistsError` from `CreateDatabase` (a concurrent
      composition root ensuring the same database) is treated as success —
-     the postcondition is "the database exists", not "this call created it";
+     the postcondition is "the database exists", not "this call created it".
+     Under `WithClustered(true)` the recorded backend must be `raft`, the
+     record of a lost create race included, which is read back; any other is
+     `*ErrDatabaseNotClustered`;
   4. caches the scoped client's `.KVStore()`, after which the DAO factory
      serves it.
 
-`resolveDatabaseBackend(cfg, name)` returns `cfg.Databases`' matching
-entry's `Backend` when one is configured non-empty, and `cfg.Engine`
-(already defaulted by `config.Validate`) otherwise.
+`resolveDatabaseBackend(cfg, clustered, name)` returns `raft` on a clustered
+node. Otherwise it returns `cfg.Databases`' matching entry's `Backend` when
+one is configured non-empty, and `cfg.Engine` (already defaulted by
+`config.Validate`) when none is.
 
 Only a composition root calls `DatabaseKVStore` — never a feature package,
 which declares its database name as a constant (e.g. `oidc.DatabaseName`).
@@ -537,6 +548,8 @@ read/write linearizability.
 | `dao.ErrNilFactory` / `*dao.DatabaseUnavailableError{Database}` / `*dao.NewDAOError{EntityType, Err}` | `pkg/dao/dao.go` | `dao.New` got no factory, a named database the factory does not serve, or go-qrdb refused the DAO |
 | `compose.ErrNilDAOFactory` / `qrdbstorage.ErrNilKVStore` | `pkg/compose/errors.go`, `pkg/storage/qrdb/kvstore_backend.go` | `FactoryBackend` got no factory, or the factory serves no default store |
 | `*datastore.ErrEnsureDatabase{Name, Err}` | `pkg/datastore/database.go` | `DatabaseKVStore` could not confirm or create the named database; `Err` is go-qrdb's underlying cause (not `*qrdbsdk.DBAlreadyExistsError`, which is treated as success) |
+| `*datastore.ErrDatabaseNotClustered{Name, Backend}` | `pkg/datastore/database.go` | the node is clustered and the database is recorded on a backend other than `raft` |
+| `*config.ErrClusteredDatabaseBackend{Name, Backend}` | `pkg/config/datastore.go`, from `config.Validate` | `cluster.enabled` with a `datastore.databases` entry whose backend is not `raft` |
 | `*datastore.ErrDatabaseScope{Name, Err}` | `pkg/datastore/database.go` | the client could not be scoped to the database, which `DatabaseKVStore` does before it looks the database up; the transport has no database plane, for instance |
 | `*datastore.ErrCallContext{Err}` | `pkg/datastore/errors.go` | the bind function of `WithCallContext` failed; the call never reached go-qrdb |
 | `server.ErrNoDatastore` | `pkg/server/errors.go` | `daoFactory` ran without an open datastore |
