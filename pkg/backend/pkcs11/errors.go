@@ -136,6 +136,12 @@ var ctxSignInit = func(ctx *pkcs11.Ctx, session pkcs11.SessionHandle, mech []*pk
 	return ctx.SignInit(session, mech, key)
 }
 
+// ctxVerifyInit is C_VerifyInit on the pool's context for a post-quantum key;
+// tests replace it to see the key object it is given.
+var ctxVerifyInit = func(ctx *pkcs11.Ctx, session pkcs11.SessionHandle, mech []*pkcs11.Mechanism, key pkcs11.ObjectHandle) error {
+	return ctx.VerifyInit(session, mech, key)
+}
+
 // ctxGenerateQuantumKeyPair is C_GenerateKeyPair for a post-quantum key; tests
 // replace it, since SoftHSM has no such mechanism.
 var ctxGenerateQuantumKeyPair = func(ctx *pkcs11.Ctx, session pkcs11.SessionHandle, mech []*pkcs11.Mechanism, public, private []*pkcs11.Attribute) (pkcs11.ObjectHandle, pkcs11.ObjectHandle, error) {

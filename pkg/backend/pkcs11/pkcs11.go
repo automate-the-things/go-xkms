@@ -1978,7 +1978,9 @@ func verifyPublicKey(public crypto.PublicKey, attrs *types.KeyAttributes, digest
 }
 
 // verifyQuantum checks a post-quantum signature with C_VerifyInit and C_Verify
-// against the public key object on the token.
+// against the public key object on the token. The object is found anew in the
+// session that verifies, and must have the value pub shows: the handle in pub
+// is from another session.
 //
 // The token is the only thing that can answer: the private key never left it,
 // the public half is an opaque object handle rather than exportable bytes for
@@ -2000,9 +2002,13 @@ func verifyQuantum(pub *pkcs11QuantumPublicKey, digest, signature []byte) error 
 	}
 
 	return pub.pool.WithSession(func(session pkcs11.SessionHandle) error {
-		if err := pub.pool.Ctx().VerifyInit(session, []*pkcs11.Mechanism{
+		key, err := quantumPublicObject(pub.pool, session, pub.label, pub.value)
+		if err != nil {
+			return err
+		}
+		if err := ctxVerifyInit(pub.pool.Ctx(), session, []*pkcs11.Mechanism{
 			pkcs11.NewMechanism(pub.family.operation, nil),
-		}, pub.handle); err != nil {
+		}, key); err != nil {
 			return &errs.Wrapped{Msg: fmt.Sprintf("pkcs11: %s VerifyInit", pub.algorithm), Err: err}
 		}
 
@@ -2603,6 +2609,7 @@ func (s *pkcs11MLDSASigner) Public() crypto.PublicKey {
 	// Wrap the public handle in a quantum public key type
 	s.publicKey = &pkcs11QuantumPublicKey{
 		pool:      s.pool,
+		label:     s.label,
 		handle:    s.publicHandle,
 		algorithm: s.algorithm,
 		family:    s.family,
@@ -2700,21 +2707,32 @@ func (s *pkcs11MLDSASigner) privateKeyIn(session pkcs11.SessionHandle) (pkcs11.O
 	if err != nil {
 		return 0, err
 	}
-	public, err := onlyKeyObject(s.pool, session, pkcs11.CKO_PUBLIC_KEY, s.label)
+	if _, err := quantumPublicObject(s.pool, session, s.label, s.publicValue); err != nil {
+		return 0, err
+	}
+	return private, nil
+}
+
+// quantumPublicObject finds in session the public key object whose CKA_ID is
+// id, and checks that its value is want, the one the caller shows. A key whose
+// value the token does not give is refused like another key: nothing tells the
+// two apart.
+func quantumPublicObject(pool *SessionPool, session pkcs11.SessionHandle, id string, want []byte) (pkcs11.ObjectHandle, error) {
+	public, err := onlyKeyObject(pool, session, pkcs11.CKO_PUBLIC_KEY, id)
 	if err != nil {
 		return 0, err
 	}
-	value, err := quantumPublicValue(s.pool.Ctx(), session, public)
+	value, err := quantumPublicValue(pool.Ctx(), session, public)
 	if err != nil {
 		return 0, err
 	}
 	if len(value) == 0 {
-		return 0, &errs.Detail{Err: backend.ErrKeyNotFound, Detail: s.label + ": the token gives no public key to tell this key from another"}
+		return 0, &errs.Detail{Err: backend.ErrKeyNotFound, Detail: id + ": the token gives no public key to tell this key from another"}
 	}
-	if !bytes.Equal(value, s.publicValue) {
-		return 0, &errs.Detail{Err: backend.ErrKeyNotFound, Detail: s.label + ": the token holds another key under this name"}
+	if !bytes.Equal(value, want) {
+		return 0, &errs.Detail{Err: backend.ErrKeyNotFound, Detail: id + ": the token holds another key under this name"}
 	}
-	return private, nil
+	return public, nil
 }
 
 // pkcs11QuantumPublicKey wraps a PKCS#11 object handle for a quantum public key.
@@ -2724,6 +2742,7 @@ func (s *pkcs11MLDSASigner) privateKeyIn(session pkcs11.SessionHandle) (pkcs11.O
 type pkcs11QuantumPublicKey struct {
 	pool      *SessionPool
 	handle    pkcs11.ObjectHandle
+	label     string         // the CKA_ID of the object
 	algorithm string         // e.g., "ML-DSA-44", "ML-KEM-768"
 	family    *quantumFamily // the family whose mechanisms drive the token
 	value     []byte         // the encoded public key; nil when the token does not give it
