@@ -840,8 +840,14 @@ func sortedAlgorithms(m map[string]*types.AlgorithmInfo) []types.AlgorithmInfo {
 	return result
 }
 
-// DiscoverAlgorithms is a convenience wrapper that uses the compiled-in
-// backend registry and the global GetBackendCapabilities function.
+// DiscoverAlgorithms describes the algorithms of the backends configured on
+// the process-wide service (Initialize), under the names they are registered
+// with and by the types of their key providers. With no service it lists no
+// backend's algorithms, only what the build supports.
 func DiscoverAlgorithms() *types.AlgorithmsResponse {
-	return BuildAlgorithmsResponse(SupportedBackends(), GetBackendCapabilities)
+	svc, err := Get()
+	if err != nil {
+		return BuildAlgorithmsResponse(nil, nil)
+	}
+	return svc.discoverAlgorithms()
 }
