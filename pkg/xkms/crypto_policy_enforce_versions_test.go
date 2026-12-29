@@ -79,7 +79,7 @@ func TestEnforce_VerifySkipsARefusedVersion(t *testing.T) {
 	// Version 2, tried first, holds an RSA key while it is listed as
 	// ECDSA: the policy refuses it.
 	e.svc.backends["software"] = versionSwapBackend{Backend: e.svc.backends["software"], cn: v2.attrs.CN, other: rsaKey.representative()}
-	e.operator(t, cryptoagility.UseSignedDocument, []string{string(types.SigECDSAWithSHA256)})
+	e.operator(t, cryptoagility.UseKeyServiceSignature, []string{string(types.SigECDSAWithSHA256)})
 
 	resp, err := verify(e.svc, "multi", []byte("d"), sig.Signature, 0)
 	require.NoError(t, err, "a refused newer version does not fail a signature by a permitted one")
@@ -97,7 +97,7 @@ func TestEnforce_VerifyRefusedWhenEveryVersionIsRefused(t *testing.T) {
 	genKey(t, e.svc, "", "multi", "ecdsa", 0)
 	sig := sign(t, e.svc, "multi", []byte("d"))
 	rotate(t, e.svc, "", "multi")
-	e.operator(t, cryptoagility.UseSignedDocument, []string{string(types.SigEd25519)})
+	e.operator(t, cryptoagility.UseKeyServiceSignature, []string{string(types.SigEd25519)})
 
 	_, err := verify(e.svc, "multi", []byte("d"), sig.Signature, 0)
 	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
@@ -243,7 +243,7 @@ func TestEnforce_RSARatedByItsModulus(t *testing.T) {
 	sig2048 := sign(t, e.svc, "rsa2048", []byte("d"))
 	ctx := context.Background()
 
-	e.peMinStrength(t, cryptoagility.UseSignedDocument, 128)
+	e.peMinStrength(t, cryptoagility.UseKeyServiceSignature, 128)
 	resp, err := e.svc.Sign(ctx, &transport.SignRequest{Backend: "software", KeyID: "rsa3072", Data: []byte("d")})
 	require.NoError(t, err, "RSA-3072 rates at 128 bits")
 	got, err := verify(e.svc, "rsa3072", []byte("d"), resp.Signature, 0)
@@ -262,11 +262,11 @@ func TestEnforce_RSARatedByItsModulus(t *testing.T) {
 	_, err = e.svc.GenerateKey(ctx, &transport.GenerateKeyRequest{Backend: "software", KeyID: "rsa2048b", KeyType: "signing", Algorithm: "rsa", KeySize: 2048})
 	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
 
-	e.peMinStrength(t, cryptoagility.UseSignedDocument, 192)
+	e.peMinStrength(t, cryptoagility.UseKeyServiceSignature, 192)
 	_, err = e.svc.Sign(ctx, &transport.SignRequest{Backend: "software", KeyID: "rsa3072", Data: []byte("d")})
 	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm, "no RSA key reaches 192 bits")
 
-	e.peMinStrength(t, cryptoagility.UseSignedDocument, 112)
+	e.peMinStrength(t, cryptoagility.UseKeyServiceSignature, 112)
 	_, err = e.svc.Sign(ctx, &transport.SignRequest{Backend: "software", KeyID: "rsa2048", Data: []byte("d")})
 	require.NoError(t, err, "RSA-2048 meets a 112-bit minimum")
 }
@@ -302,7 +302,7 @@ func TestEnforce_ByValueWrapNamesNoAESKey(t *testing.T) {
 func TestEnforce_RotateKeyIsNewUse(t *testing.T) {
 	e := newPolicyEnforcer(t)
 	genKey(t, e.svc, "", "rot", "ecdsa", 0)
-	e.operator(t, cryptoagility.UseSignedDocument, []string{string(types.SigEd25519)})
+	e.operator(t, cryptoagility.UseKeyServiceSignature, []string{string(types.SigEd25519)})
 
 	_, err := e.svc.RotateKey(ctxFor(""), &transport.RotateKeyRequest{Backend: "software", KeyID: "rot"})
 	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
@@ -312,7 +312,7 @@ func TestEnforce_RotateKeyIsNewUse(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, uint32(1), cur.number, "a refused rotation makes no version")
 
-	e.operator(t, cryptoagility.UseSignedDocument, []string{string(types.SigECDSAWithSHA256)})
+	e.operator(t, cryptoagility.UseKeyServiceSignature, []string{string(types.SigECDSAWithSHA256)})
 	assert.Equal(t, uint32(2), rotate(t, e.svc, "", "rot"))
 }
 
@@ -328,9 +328,9 @@ func TestEnforce_RotateKeyJudgesTheMeasuredKey(t *testing.T) {
 	require.NoError(t, err)
 	genKey(t, e.svc, "", "rot-rsa3072", "rsa", 3072)
 
-	e.peMinStrength(t, cryptoagility.UseSignedDocument, 128)
+	e.peMinStrength(t, cryptoagility.UseKeyServiceSignature, 128)
 	assert.Equal(t, uint32(2), rotate(t, e.svc, "", "rot-rsa3072"), "an RSA-3072 key meets a 128-bit minimum")
-	e.peMinStrength(t, cryptoagility.UseSignedDocument, 192)
+	e.peMinStrength(t, cryptoagility.UseKeyServiceSignature, 192)
 	assert.Equal(t, uint32(2), rotate(t, e.svc, "", "rot-p384"), "a P-384 key meets a 192-bit minimum")
 }
 
@@ -346,7 +346,7 @@ func TestEnforce_SignRefusesAKeyWithNoVersion(t *testing.T) {
 	_, err = e.svc.permitSignature(context.Background(), k, signatureRequest{hash: "SHA-256"})
 	require.NoError(t, err, "with no policy the call is not governed")
 
-	e.operator(t, cryptoagility.UseSignedDocument, []string{string(types.SigECDSAWithSHA256)})
+	e.operator(t, cryptoagility.UseKeyServiceSignature, []string{string(types.SigECDSAWithSHA256)})
 	_, err = e.svc.permitSignature(context.Background(), k, signatureRequest{hash: "SHA-256"})
 	require.Error(t, err, "a governed call on a key with no version is refused")
 }
