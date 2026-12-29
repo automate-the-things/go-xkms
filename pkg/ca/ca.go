@@ -2887,6 +2887,13 @@ func (ca *CA) SignPublisherCSR(ctx context.Context, csrPEM []byte, opts *SignOpt
 	if err != nil {
 		return nil, err
 	}
+	// The key's lock is held from the residency check through issuance, which
+	// takes the same lock: no operation that holds it replaces the key between.
+	ctx, unlock, err := ca.issuanceGuard().lock(ctx, keyLockKey(boundKey.CN))
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	if err := ca.checkKMSResidency(ctx, csr, boundKey); err != nil {
 		return nil, err
 	}
@@ -3291,7 +3298,9 @@ func (ca *CA) signVerifiedCSR(ctx context.Context, csr *x509.CertificateRequest,
 }
 
 // checkBoundKey refuses csr unless its public key is the public key of the
-// keystore key attrs names, compared as marshalled SubjectPublicKeyInfo.
+// keystore key attrs names, compared as marshalled SubjectPublicKeyInfo. The
+// key is opened as the backend's signer: a cloud backend, whose keys never
+// leave it, answers GetKey with no key and no error.
 //
 // Returns ErrBoundKeyNotFound when the keystore holds no such key and
 // ErrBoundKeyMismatch when the keys differ.
@@ -3299,15 +3308,14 @@ func (ca *CA) checkBoundKey(ctx context.Context, csr *x509.CertificateRequest, a
 	if ca.keyStore == nil {
 		return ErrKeyStoreRequired
 	}
-	key, err := ca.keyStore.GetKey(ctx, attrs)
+	signer, err := ca.keyStore.Signer(ctx, attrs)
 	if errors.Is(err, backendpkg.ErrKeyNotFound) {
 		return &errs.Detail{Err: ErrBoundKeyNotFound, Detail: attrs.CN}
 	}
 	if err != nil {
 		return &errs.Wrapped{Msg: "ca: resolve bound key " + attrs.CN, Err: err}
 	}
-	signer, ok := key.(crypto.Signer)
-	if !ok {
+	if signer == nil {
 		return &errs.Detail{Err: ErrInvalidKeyAlgorithm, Detail: "bound key " + attrs.CN + " does not expose a public key"}
 	}
 	return matchBoundKey(csr, signer.Public(), attrs.CN)

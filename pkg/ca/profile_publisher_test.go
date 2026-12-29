@@ -470,6 +470,79 @@ func TestSignPublisherCSR_ReplacesNoCertificateOfTheName(t *testing.T) {
 	}
 }
 
+// cloudKeyStore is a statedKeyStore that answers GetKey with no key and no
+// error, as a cloud backend does. opened, when set, runs after each Signer
+// call with the number of calls so far.
+type cloudKeyStore struct {
+	*statedKeyStore
+	calls  int
+	opened func(calls int)
+}
+
+func (k *cloudKeyStore) GetKey(context.Context, *types.KeyAttributes) (crypto.PrivateKey, error) {
+	return nil, nil
+}
+
+func (k *cloudKeyStore) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypto.Signer, error) {
+	signer, err := k.statedKeyStore.Signer(ctx, attrs)
+	k.calls++
+	if k.opened != nil {
+		k.opened(k.calls)
+	}
+	return signer, err
+}
+
+// TestSignPublisherCSR_CloudKey: a key whose backend answers GetKey with nil
+// is certified, and one replaced under its name after the first check is not.
+func TestSignPublisherCSR_CloudKey(t *testing.T) {
+	ctx := context.Background()
+	setup := func(t *testing.T) (*CA, *cloudKeyStore, []byte, *SignOptions, func()) {
+		c := setupTestCA(t)
+		software := c.keyStore
+		attrs, key := tenantSoftwareKey(t, c, "publisher-cloud")
+		csr := codeSigningCSR(t, key, &x509.CertificateRequest{Subject: publisherSubject, DNSNames: []string{publisherName}})
+		cloud := &cloudKeyStore{statedKeyStore: &statedKeyStore{Backend: software, state: statedIn(types.StorePKCS11)}}
+		c.keyStore = cloud
+		replace := func() {
+			assert.NoError(t, software.DeleteKey(ctx, attrs))
+			_, err := software.GenerateECDSA(ctx, attrs)
+			assert.NoError(t, err)
+		}
+		return c, cloud, csr, &SignOptions{TenantID: testTenant, BoundKey: attrs}, replace
+	}
+
+	t.Run("issued", func(t *testing.T) {
+		c, _, csr, opts, _ := setup(t)
+		cert, err := c.SignPublisherCSR(ctx, csr, opts)
+		require.NoError(t, err)
+		assert.Equal(t, publisherName, cert.Subject.CommonName)
+	})
+
+	t.Run("replaced after the first check", func(t *testing.T) {
+		c, cloud, csr, opts, replace := setup(t)
+		cloud.opened = func(calls int) {
+			if calls == 1 {
+				replace()
+			}
+		}
+		cert, err := c.SignPublisherCSR(ctx, csr, opts)
+		require.ErrorIs(t, err, ErrBoundKeyMismatch)
+		assert.Nil(t, cert)
+	})
+
+	t.Run("not opened before the key's lock is held", func(t *testing.T) {
+		c, cloud, csr, opts, _ := setup(t)
+		_, unlock, err := c.issuanceGuard().lock(ctx, keyLockKey(opts.BoundKey.CN))
+		require.NoError(t, err)
+		defer unlock()
+		waiting, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+		defer cancel()
+		_, err = c.SignPublisherCSR(waiting, csr, opts)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.Zero(t, cloud.calls, "the key is checked only under its lock")
+	})
+}
+
 // statedSigner is a signer with a backend's statement.
 type statedSigner struct {
 	crypto.Signer
