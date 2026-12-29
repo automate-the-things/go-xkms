@@ -16,6 +16,9 @@ package ct
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -1532,6 +1535,52 @@ func TestSubmit_DeadlineBeforeItsTimer(t *testing.T) {
 					}
 				}
 			})
+		})
+	}
+}
+
+// TestSubmit_HTTPDeadline covers an HTTP submission that is in flight when a
+// deadline ends it: the log timed out only when the deadline was its own.
+func TestSubmit_HTTPDeadline(t *testing.T) {
+	const deadline = 200 * time.Millisecond
+	for _, tt := range []struct {
+		name              string
+		callerTimeout     time.Duration
+		submissionTimeout time.Duration
+		timedOut          bool
+	}{
+		{"caller's deadline", deadline, time.Hour, false},
+		{"submission deadline", time.Hour, deadline, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				// The server sees the client leave only once the body is read.
+				_, err := io.Copy(io.Discard, r.Body)
+				assert.NoError(t, err)
+				requests.Add(1)
+				<-r.Context().Done()
+			}))
+			t.Cleanup(server.Close)
+			policy, err := NewCTPolicy(PolicyConfig{
+				MinSCTs:           1,
+				MinOperators:      1,
+				SubmissionTimeout: tt.submissionTimeout,
+				LogGroups:         enableLogs(t, []LogGroup{{Name: "Log", Operator: "Operator", URL: server.URL}}),
+			}, NewHTTPLogSubmitter(nil))
+			require.NoError(t, err)
+			ctx, cancel := context.WithTimeout(context.Background(), tt.callerTimeout)
+			defer cancel()
+
+			submission, err := policy.Submit(ctx, []byte("precert"), nil, time.Now().AddDate(0, 3, 0))
+			require.NotNil(t, submission)
+			require.Len(t, submission.Failures, 1)
+			for _, got := range []error{err, submission.Failures[0]} {
+				assert.ErrorIs(t, got, context.DeadlineExceeded)
+				assert.Equal(t, tt.timedOut, errors.Is(got, ErrCTSubmissionTimeout), got)
+				assert.ErrorContains(t, got, "sending request", "the cause stays readable")
+			}
+			assert.Equal(t, int32(1), requests.Load(), "the submission was in flight")
 		})
 	}
 }

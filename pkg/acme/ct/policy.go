@@ -203,7 +203,8 @@ func (p *CTPolicy) submitToLogs(ctx context.Context, config PolicyConfig, precer
 
 // submitToLog waits for delay and then for a slot, and submits the
 // precertificate to log within timeout. When ctx ends before the SCT is
-// accepted, the error matches ctx's. An SCT returned after timeout, or a
+// accepted, the error matches ctx's and not ErrCTSubmissionTimeout: the log is
+// not to blame for the caller's deadline. An SCT returned after timeout, or a
 // submission that timeout ended, is ErrCTSubmissionTimeout and
 // context.DeadlineExceeded.
 func (p *CTPolicy) submitToLog(ctx context.Context, slots chan struct{}, delay, timeout time.Duration, precertDER []byte, chain [][]byte, log LogGroup) (*SignedCertificateTimestamp, error) {
@@ -254,6 +255,10 @@ func (p *CTPolicy) submitToLog(ctx context.Context, slots chan struct{}, delay, 
 		return sct, err
 	case err == nil:
 		return nil, ctxErr
+	case errors.Is(err, ErrCTSubmissionTimeout):
+		// The submitter cannot tell the caller's deadline from the log's, so
+		// only the text of its error is kept.
+		return nil, &errs.Detail{Err: ctxErr, Detail: err.Error()}
 	case errors.Is(err, ctxErr):
 		return nil, err
 	default:
