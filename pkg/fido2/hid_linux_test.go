@@ -530,6 +530,69 @@ func TestLinuxHIDDevice_CloseWithFile(t *testing.T) {
 	assert.NoError(t, err)
 }
 
+// TestLinuxHIDDevice_CloseDuringIO proves a Close may run at any moment of a
+// Read or Write, as the reader of a timed-out command needs, ends one that
+// blocks, and leaves later ones an error. A pipe stands in for the hidraw node.
+func TestLinuxHIDDevice_CloseDuringIO(t *testing.T) {
+	const within = 10 * time.Second
+	operations := map[string]struct {
+		run func(*LinuxHIDDevice, []byte) (int, error)
+		end func(r, w *os.File) (device, peer *os.File)
+	}{
+		"read":  {(*LinuxHIDDevice).Read, func(r, w *os.File) (*os.File, *os.File) { return r, w }},
+		"write": {(*LinuxHIDDevice).Write, func(r, w *os.File) (*os.File, *os.File) { return w, r }},
+	}
+	open := func(t *testing.T, end func(r, w *os.File) (device, peer *os.File)) *LinuxHIDDevice {
+		r, w, err := os.Pipe()
+		require.NoError(t, err)
+		file, peer := end(r, w)
+		t.Cleanup(func() { assert.NoError(t, peer.Close()) })
+		return &LinuxHIDDevice{path: "pipe", file: file}
+	}
+	// untilError repeats run until it fails: an empty pipe blocks the first
+	// read, a full one a later write.
+	untilError := func(device *LinuxHIDDevice, run func(*LinuxHIDDevice, []byte) (int, error)) <-chan error {
+		ended := make(chan error, 1)
+		go func() {
+			for {
+				if _, err := run(device, make([]byte, HIDPacketSize)); err != nil {
+					ended <- err
+					return
+				}
+			}
+		}()
+		return ended
+	}
+	await := func(t *testing.T, ended <-chan error) error {
+		select {
+		case err := <-ended:
+			return err
+		case <-time.After(within):
+			require.FailNow(t, "still blocked")
+			return nil
+		}
+	}
+	for name, op := range operations {
+		t.Run(name, func(t *testing.T) {
+			for round := range 100 {
+				device := open(t, op.end)
+				ended := untilError(device, op.run)
+				if round%10 == 0 {
+					time.Sleep(time.Millisecond) // let it block
+				}
+				closed := make(chan error, 1)
+				go func() { closed <- device.Close() }()
+
+				require.NoError(t, await(t, closed))
+				require.Error(t, await(t, ended))
+				require.NoError(t, device.Close(), "a second Close is harmless")
+				_, err := op.run(device, make([]byte, HIDPacketSize))
+				require.ErrorContains(t, err, "device not open")
+			}
+		})
+	}
+}
+
 // TestLinuxHIDDevice_WriteWithFile tests Write with a real file.
 func TestLinuxHIDDevice_WriteWithFile(t *testing.T) {
 	initPacket := func(cid uint32) []byte {
