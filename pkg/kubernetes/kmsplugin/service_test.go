@@ -557,6 +557,31 @@ func TestStatus_KeyThatCannotSealIsUnhealthy(t *testing.T) {
 		wantUnhealthy(t, ctx, p, "other bytes")
 	})
 
+	t.Run("does not open", func(t *testing.T) {
+		p := pluginOver(t, &alteredClient{Client: setup(t).client, encrypted: func(r *transport.EncryptResponse) {
+			r.Tag[0] ^= 1
+		}}, "cluster-kek")
+		wantUnhealthy(t, ctx, p, "cluster-kek", "cannot open what it sealed")
+	})
+
+	t.Run("disabled before its turn to seal", func(t *testing.T) {
+		reads, seals := 0, 0
+		p := pluginOver(t, &alteredClient{
+			Client:        setup(t).client,
+			beforeEncrypt: func() error { seals++; return nil },
+			listed: func(r *transport.ListKeyVersionsResponse) {
+				if reads++; reads == 2 {
+					r.KeyStatus = string(transport.KeyStatusDisabled)
+				}
+			},
+		}, "cluster-kek")
+		wantUnhealthy(t, ctx, p, "cluster-kek", "not enabled")
+		if reads != 2 || seals != 0 {
+			t.Fatalf("Status read the version %d times and sealed %d times, want 2 and 0", reads, seals)
+		}
+		wantHealthy(t, ctx, p, "cluster-kek/1")
+	})
+
 	t.Run("a passing fault is not remembered", func(t *testing.T) {
 		fault := errors.New("connection reset")
 		p := pluginOver(t, &alteredClient{Client: setup(t).client, beforeEncrypt: func() error { return fault }}, "cluster-kek")
