@@ -44,8 +44,8 @@ The same table bounds every request body. `BodyLimitMiddleware`
 mounts — `registerRoutes` (`pkg/api/rest/server.go:602,639`) and `BindRoute`
 (`pkg/api/rest/module_support.go:43`) — with the route's
 `RouteSpec.MaxBodyBytes` (`routes.go:119`): 1 MiB (`DefaultMaxBodyBytes`,
-`middleware_bodylimit.go:29`) unless the route carries caller data. Sign,
-verify, encrypt, decrypt, seal and unseal take `BulkMaxBodyBytes`, 4 MiB
+`middleware_bodylimit.go:29`) unless the route carries caller data. Sign, verify,
+encrypt, decrypt, seal, unseal and `/keys/derive` take `BulkMaxBodyBytes`, 4 MiB
 (`:35`, `routes.go:186`), in line with the gRPC transports' 4 MiB receive
 limit. A body over the bound is answered 413 with a `RequestTooLargeError`
 naming the bound, whether the client declared its length or streamed it: a
@@ -97,7 +97,7 @@ clients; while full it refuses new clients until idle ones are cleaned up.
 | Wrap by ID | `POST /api/v1/keys/wrap-by-id` | `WrapKeyByID` | same as REST | `xkms.wrapKeyByID` | `WrapKeyByID` | `keys:wrap` |
 | Unwrap by ID | `POST /api/v1/keys/unwrap-by-id` | `UnwrapKeyByID` | same as REST | `xkms.unwrapKeyByID` | `UnwrapKeyByID` | `keys:unwrap` |
 | Derive (ECDH) | `POST /api/v1/keys/derive-ecdh` | `DeriveKeyECDH` | same as REST | `xkms.deriveKeyECDH` | `DeriveKeyECDH` | `keys:derive` |
-| Derive (KDF) | **MISSING — docs/13** | `DeriveKey` | **MISSING — docs/13** | `xkms.deriveKey` | `DeriveKey` | `keys:derive` |
+| Derive (KDF) | `POST /api/v1/keys/derive` | `DeriveKey` | same as REST | `xkms.deriveKey` | `DeriveKey` | `keys:derive` |
 | Derive ECDH (secure) | **MISSING — docs/13** | declared only: `Unimplemented` | **MISSING — docs/13** | **MISSING — docs/13** | — | — |
 | Attest key | `POST /api/v1/attest` | `AttestKey` | same as REST | `xkms.attestKey` | `AttestKey` | `keys:get` |
 | Health | `GET /health`, `/health/live`, `/health/ready`, `/health/startup` | `Health` | same as REST | `health` | `Health` | public |
@@ -761,7 +761,7 @@ collision remains in the tree, documented as it ships.
 | REST | `rest_port: 8443` | `sdk/go/options.go` `DefaultRESTAddress = "http://localhost:8443"` — agrees |
 | gRPC | `grpc_port: 9443` | `DefaultGRPCAddress = "localhost:9443"` — agrees |
 | QUIC | `quic_port: 8444` | `DefaultQUICAddress = "localhost:8444"` — agrees |
-| MCP | `mcp_port: 9444` | `pkg/config` `DefaultMCPPort = 9444`; `DefaultMCPAddress = "localhost:9444"` — agrees |
+| MCP | `mcp_port: 9444` | `pkg/config` `DefaultMCPPort = 9444` (`pkg/config/config.go:316`); `DefaultMCPAddress = "localhost:9444"` — agrees |
 | Noise bootstrap | `noise_port: 8447` in `configs/xkmsd-local.yaml` only | `pkg/trust/bootstrap/bootstrap.go:103` `DefaultNoisePort = "8445"` — no collision with MCP |
 | **ACME QUIC** | — | `pkg/acme/api/server/server.go:52` `DefaultQUICPort = 9444` — **collides with the SDK's MCP default** |
 

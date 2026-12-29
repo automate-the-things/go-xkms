@@ -636,26 +636,33 @@ func TestSetup_Success(t *testing.T) {
 		createIDevIDCSR:    tcgCSR,
 	}
 
-	packedCSR, err := Setup("9080", "test-keyauth", tpm)
+	addr, err := freeLoopbackAddr()
 	if err != nil {
-		t.Errorf("Setup() failed: %v", err)
+		t.Fatal(err)
+	}
+	packedCSR, err := Setup(addr, "test-keyauth", tpm)
+	if err != nil {
+		t.Fatalf("Setup() failed: %v", err)
 	}
 
 	if packedCSR == nil {
 		t.Error("Setup() should return packed CSR")
 	}
 
-	// Give server time to start
-	time.Sleep(100 * time.Millisecond)
-
-	// Try to connect to challenge endpoint (using port from Setup call)
-	resp, err := http.Get(fmt.Sprintf("http://localhost:9080%stest-token", challengePath))
+	// The server answers from the moment Setup returns
+	resp, err := http.Get("http://" + addr + challengePath + "test-token")
 	if err != nil {
-		t.Logf("Expected error connecting to server (this is normal for port conflicts): %v", err)
-	} else {
-		_ = resp.Body.Close()
+		t.Fatalf("challenge endpoint: %v", err)
 	}
-	// Note: Server cleanup is handled internally by startServer's local state
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("challenge endpoint answered %d, want 200", resp.StatusCode)
+	}
+
+	// An activation stops it
+	if _, err := activate(addr); err != nil {
+		t.Errorf("activate: %v", err)
+	}
 }
 
 func TestSetup_EKCertError(t *testing.T) {
@@ -1593,13 +1600,13 @@ func TestHandleShutdown_ContextCancellation(t *testing.T) {
 // TestHandleShutdownWithServer_NilParameters tests handleShutdownWithServer with nil parameters
 func TestHandleShutdownWithServer_NilParameters(t *testing.T) {
 	// Test with nil server - should return immediately
-	handleShutdownWithServer(nil, &sync.Once{})
+	handleShutdownWithServer(nil, &sync.Once{}, nil, nil)
 
 	// Test with nil shutdownOnce - should return immediately
-	handleShutdownWithServer(&http.Server{}, nil)
+	handleShutdownWithServer(&http.Server{}, nil, nil, nil)
 
 	// Test with both nil - should return immediately
-	handleShutdownWithServer(nil, nil)
+	handleShutdownWithServer(nil, nil, nil, nil)
 }
 
 // TestActivateCredentialHandler_WithServerShutdown tests the handler with server and shutdownOnce
