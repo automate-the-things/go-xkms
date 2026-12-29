@@ -19,6 +19,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"errors"
 	"fmt"
 	"slices"
@@ -56,6 +57,15 @@ func (p virtualTPMProfile) Apply(template *x509.Certificate, request *Certificat
 	return nil
 }
 
+// ValidateTemplate passes the finished template, the virtual TPM policy
+// included, to the wrapped profile when that one validates templates.
+func (p virtualTPMProfile) ValidateTemplate(template *x509.Certificate) error {
+	if validator, ok := p.ProfileProvider.(TemplateValidator); ok {
+		return validator.ValidateTemplate(template)
+	}
+	return nil
+}
+
 // requireVirtualAKPolicy refuses a virtual TPM's AK certificate without the
 // virtual TPM policy.
 func requireVirtualAKPolicy(cert *x509.Certificate) error {
@@ -63,6 +73,54 @@ func requireVirtualAKPolicy(cert *x509.Certificate) error {
 		return &errs.Detail{Err: ErrVTPMAKVirtualPolicyMissing, Detail: "certificate " + cert.Subject.CommonName}
 	}
 	return nil
+}
+
+// snapshotAKRequest returns a copy of request that shares no field an AK
+// certificate is made from, or a profile reads, with the caller's: the
+// alternative names, the key usages, the extensions, the TPM specification
+// and the external issuer certificate, which is parsed again from its
+// encoding. Signer and KeyAttributes stay the caller's: a signer cannot be
+// copied, and an AK certificate is made from no key attributes.
+func snapshotAKRequest(request *CertificateRequest) (*CertificateRequest, error) {
+	cp := *request
+	if request.SANS != nil {
+		sans := *request.SANS
+		sans.DNS = slices.Clone(sans.DNS)
+		sans.IPs = slices.Clone(sans.IPs)
+		sans.Email = slices.Clone(sans.Email)
+		sans.URIs = slices.Clone(sans.URIs)
+		if sans.HardwareModuleName != nil {
+			module := *sans.HardwareModuleName
+			module.HWType = slices.Clone(module.HWType)
+			sans.HardwareModuleName = &module
+		}
+		cp.SANS = &sans
+	}
+	cp.ExtKeyUsage = slices.Clone(request.ExtKeyUsage)
+	cp.ExtraExtensions = cloneExtensions(request.ExtraExtensions)
+	cp.CSRExtensions = cloneExtensions(request.CSRExtensions)
+	if request.TPMSpecification != nil {
+		specification := *request.TPMSpecification
+		cp.TPMSpecification = &specification
+	}
+	if request.IssuerCert != nil {
+		issuer, err := x509.ParseCertificate(request.IssuerCert.Raw)
+		if err != nil {
+			return nil, &errs.Joined{Lead: ErrInvalidCertificate, Detail: "external issuer certificate", Cause: err}
+		}
+		cp.IssuerCert = issuer
+	}
+	return &cp, nil
+}
+
+// cloneExtensions copies extensions with their identifiers and values.
+func cloneExtensions(extensions []pkix.Extension) []pkix.Extension {
+	cp := slices.Clone(extensions)
+	for i := range cp {
+		cp[i].Id = slices.Clone(cp[i].Id)
+		cp[i].Value = slices.Clone(cp[i].Value)
+	}
+	return cp
 }
 
 // TCGAKActivationChallenge is the credential challenge BeginAKActivation
@@ -119,6 +177,12 @@ func (ca *CA) BeginAKActivation(ctx context.Context, request *CertificateRequest
 	if request == nil {
 		return nil, ErrInvalidRequest
 	}
+	// The certificate is issued for the request as it is judged here: the
+	// caller may change its own before completion.
+	request, err := snapshotAKRequest(request)
+	if err != nil {
+		return nil, err
+	}
 	if len(akPublicArea) == 0 {
 		return nil, &errs.Detail{Err: ErrTCGAKResidencyRequired, Detail: "no ak public area"}
 	}
@@ -159,14 +223,10 @@ func (ca *CA) BeginAKActivation(ctx context.Context, request *CertificateRequest
 	secretDigest := sha256.Sum256(secret)
 	clear(secret)
 
-	// The certificate is issued for the request as it was judged here: the
-	// caller may change its own, the tenant included, before completion.
-	judged := *request
-
 	now := time.Now()
 	expiresAt := now.Add(pendingEnrollmentTTL)
 	activationID, err := ca.pendingAKActivations.put(&pendingEnrollment{
-		request:      &judged,
+		request:      request,
 		tenantID:     request.TenantID,
 		secretDigest: secretDigest,
 		expiresAt:    expiresAt,
