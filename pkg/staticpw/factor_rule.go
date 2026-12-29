@@ -120,7 +120,13 @@ func (m *TenantPasswordStoreManager) factorPolicy(ctx context.Context, tenantID 
 	default:
 		return nil, fmt.Errorf("%w: %q", errUnknownFactorRule, string(rule))
 	}
-	policy := &factorPolicy{rule: rule, roots: map[string]struct{}{}}
+	return m.keyWithPINPolicy()
+}
+
+// keyWithPINPolicy is the policy of FactorRuleKeyWithPIN over the roots filed
+// now.
+func (m *TenantPasswordStoreManager) keyWithPINPolicy() (*factorPolicy, error) {
+	policy := &factorPolicy{rule: FactorRuleKeyWithPIN, roots: map[string]struct{}{}}
 	if m.makerRoots == nil {
 		return policy, nil
 	}
@@ -192,6 +198,27 @@ func (m *TenantPasswordStoreManager) admit(ctx context.Context, policy *factorPo
 		return nil, fmt.Errorf("%w: %w", ErrVaultFactorNotAllowed, err)
 	}
 	return nil, ErrVaultFactorNotAllowed
+}
+
+// betterEvidence returns the record of cred's evidence when it passes
+// FactorRuleKeyWithPIN and stored, the factor its key is already enrolled as,
+// does not. Otherwise it returns nil: cred brings nothing stored lacks.
+func (m *TenantPasswordStoreManager) betterEvidence(ctx context.Context, stored *vaultFactor, cred VaultCredential) (*keyUseRecord, error) {
+	use, err := m.verifyKeyUse(ctx, cred)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
+	if err != nil || use == nil {
+		return nil, nil
+	}
+	strict, err := m.keyWithPINPolicy()
+	if err != nil {
+		return nil, err
+	}
+	if !strict.passes(cred.Type, use) || strict.allows(stored) {
+		return nil, nil
+	}
+	return use, nil
 }
 
 // verifyKeyUse verifies the evidence cred carries about its key. It returns

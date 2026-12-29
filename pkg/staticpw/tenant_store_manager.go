@@ -521,6 +521,10 @@ func (m *TenantPasswordStoreManager) openSession(state *tenantView, userID strin
 // Returns ErrVaultFactorNotAllowed when the tenant's rule does not allow
 // cred. An enrollment in a session whose own factor is not allowed ends that
 // session: the user opens the vault with the new factor.
+//
+// A key already enrolled is ErrVaultKeyExists, unless cred brings evidence that
+// it needs its PIN and the enrolled factor has none: cred then takes that
+// factor's place, and the session ends.
 func (m *TenantPasswordStoreManager) EnrollFactor(ctx context.Context, tenantID, userID string, cred VaultCredential) (*EnrollResult, error) {
 	if err := m.validateEnrollment(ctx, cred); err != nil {
 		return nil, err
@@ -555,7 +559,9 @@ func (m *TenantPasswordStoreManager) enrollFactor(ctx context.Context, state *te
 	if err != nil {
 		return nil, err
 	}
-	if err := checkUnique(read.factors, cred, nil); err != nil {
+	if err := checkUnique(read.factors, cred, nil); errors.Is(err, ErrVaultKeyExists) {
+		return m.reenrollKey(ctx, state, keyring, read, session, userID, cred)
+	} else if err != nil {
 		return nil, err
 	}
 	use, err := m.admit(ctx, policy, cred)
@@ -572,6 +578,45 @@ func (m *TenantPasswordStoreManager) enrollFactor(ctx context.Context, state *te
 	if !passes {
 		state.endSession(userID)
 	}
+	return &EnrollResult{Factor: f.VaultFactorInfo}, nil
+}
+
+// reenrollKey enrolls a key that is already a factor again, in the place of
+// that factor, when cred brings the evidence the factor lacks. It then ends the
+// session, so that the user unlocks with the key. Without such evidence the key
+// stays as it is: ErrVaultKeyExists.
+func (m *TenantPasswordStoreManager) reenrollKey(ctx context.Context, state *tenantView, keyring *vaultKeyring, read *keyringState, session *userSession, userID string, cred VaultCredential) (*EnrollResult, error) {
+	fingerprint, err := cred.keyFingerprint()
+	if err != nil {
+		return nil, err
+	}
+	at := slices.IndexFunc(read.factors, func(f *vaultFactor) bool { return f.KeyFingerprint == fingerprint })
+	if at < 0 {
+		return nil, ErrVaultKeyExists
+	}
+	var f *vaultFactor
+	if err := session.withDEK(func(dek []byte) error {
+		if err := keyring.checkKeyUse(read.factors, dek); err != nil {
+			return err
+		}
+		use, err := m.betterEvidence(ctx, read.factors[at], cred)
+		if err != nil {
+			return err
+		}
+		if use == nil {
+			return ErrVaultKeyExists
+		}
+		f, err = keyring.replace(ctx, read.factors[at], cred, use, dek)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	factors := slices.Clone(read.factors)
+	factors[at] = f
+	if err := keyring.save(ctx, read, factors); err != nil {
+		return nil, err
+	}
+	state.endSession(userID)
 	return &EnrollResult{Factor: f.VaultFactorInfo}, nil
 }
 

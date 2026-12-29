@@ -461,15 +461,21 @@ func (k *vaultKeyring) aad(f *vaultFactor) ([]byte, error) {
 	return append(append(aad, '|'), derivation...), nil
 }
 
-// wrap builds a factor of cred's type wrapping dek.
+// wrap builds a new factor of cred's type wrapping dek.
 func (k *vaultKeyring) wrap(ctx context.Context, cred VaultCredential, dek []byte) (*vaultFactor, error) {
 	id, err := randomHex(factorIDBytes)
 	if err != nil {
 		return nil, err
 	}
+	return k.wrapAs(ctx, id, time.Now().UTC(), cred, dek)
+}
+
+// wrapAs builds the factor id of cred's type wrapping dek.
+func (k *vaultKeyring) wrapAs(ctx context.Context, id string, createdAt time.Time, cred VaultCredential, dek []byte) (*vaultFactor, error) {
 	f := &vaultFactor{
-		VaultFactorInfo: VaultFactorInfo{ID: id, Type: cred.Type, Label: cred.Label, CreatedAt: time.Now().UTC()},
+		VaultFactorInfo: VaultFactorInfo{ID: id, Type: cred.Type, Label: cred.Label, CreatedAt: createdAt},
 	}
+	var err error
 	if cred.Type == FactorPassphrase {
 		if f.Derivation, err = k.hasher.NewKeyParams(); err != nil {
 			return nil, &VaultCryptoError{Op: "random", Err: err}
@@ -535,18 +541,41 @@ func (k *vaultKeyring) unwrap(ctx context.Context, f *vaultFactor, secret *secur
 // finding about cred, bound to it.
 func (k *vaultKeyring) enroll(ctx context.Context, cred VaultCredential, use *keyUseRecord, dek []byte) (*vaultFactor, error) {
 	f, err := k.wrap(ctx, cred, dek)
-	if err != nil || use == nil {
-		return f, err
+	if err != nil {
+		return nil, err
 	}
+	return f, k.bindKeyUse(f, use, dek)
+}
+
+// replace builds the factor that stands in the place of old, with cred's key
+// and use. It keeps old's ID and creation time, and its label when cred
+// brings none.
+func (k *vaultKeyring) replace(ctx context.Context, old *vaultFactor, cred VaultCredential, use *keyUseRecord, dek []byte) (*vaultFactor, error) {
+	if cred.Label == "" {
+		cred.Label = old.Label
+	}
+	f, err := k.wrapAs(ctx, old.ID, old.CreatedAt, cred, dek)
+	if err != nil {
+		return nil, err
+	}
+	return f, k.bindKeyUse(f, use, dek)
+}
+
+// bindKeyUse gives f the record use, bound to it; nil leaves f without one.
+func (k *vaultKeyring) bindKeyUse(f *vaultFactor, use *keyUseRecord, dek []byte) error {
+	if use == nil {
+		return nil
+	}
+	var err error
 	bound := *use
 	// The tag covers the time as it is read back from the store.
 	bound.VerifiedAt = use.VerifiedAt.UTC().Round(0)
 	f.KeyUse = &bound
 	if bound.Tag, err = k.keyUseTag(f, dek); err != nil {
-		return nil, err
+		return err
 	}
 	bound.bound = true
-	return f, nil
+	return nil
 }
 
 // checkKeyUse marks the record of each of factors that is the one the server
