@@ -17,21 +17,31 @@
 // It is not a second sealed store: a Store is the platform store
 // (seal.PlatformStore, go-xkms#718) composed over a go-qrdb file engine in a
 // directory beside, never inside, the barriered datastore, and every record
-// is sealed by seal.PlatformPolicySealer (go-xkms#997) under the Platform
+// is protected by seal.PlatformPolicySealer (go-xkms#997) under the Platform
 // SRK and the built-in platform TPM policy. A record is therefore released
 // only by the TPM that sealed it, and only while the platform PCRs match
 // the state it was sealed under; no PIN or operator is involved.
+//
+// A TPM sealed object holds at most 128 bytes, less than a cloud provider's
+// credential document. So the TPM seals a random wrapping key, a new one for
+// each Put, and the record keeps the secret under that key with AES-256-GCM,
+// with the entry's name as additional authenticated data.
 package preseal
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"log/slog"
 
+	"github.com/jeremyhahn/go-xkms/pkg/crypto/aesgcm"
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	sealedstorage "github.com/jeremyhahn/go-xkms/pkg/storage/sealed"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
+	"github.com/jeremyhahn/go-xkms/sdk/go/secure"
 )
 
 // SealCN is the common name of the TPM sealed object every record is sealed
@@ -94,18 +104,105 @@ func New(tpm TPM, records storage.Backend, logger *slog.Logger) (*Store, error) 
 	if err != nil {
 		return nil, &PlatformSRKError{Err: err}
 	}
-	sealed, err := sealedstorage.New(records, seal.NewPlatformPolicySealer(tpm, SealCN, psrk), nil)
-	if err != nil {
-		return nil, &OpenError{Err: err}
+	sealer := seal.NewPlatformPolicySealer(tpm, SealCN, psrk)
+	if !sealer.CanSeal() {
+		return nil, &OpenError{Err: sealedstorage.ErrSealerNotAvailable}
 	}
-	secrets, err := seal.NewPlatformStore(sealed, logger)
+	secrets, err := seal.NewPlatformStore(&entryBackend{Backend: records, sealer: sealer}, logger)
 	if err != nil {
 		return nil, &OpenError{Err: err}
 	}
 	return &Store{records: records, secrets: secrets}, nil
 }
 
-// Put seals secret under name, replacing any secret already stored there.
+// entryDomain separates the additional authenticated data of an entry from
+// any other use of AES-GCM.
+const entryDomain = "go-xkms/preseal/entry/"
+
+// entry is the stored form of a secret. Both halves are in one record, so a
+// Put replaces them together.
+type entry struct {
+	// WrappingKey is the AES-256 key of Secret, sealed by the TPM.
+	WrappingKey *types.SealedData `json:"wrapping_key"`
+
+	// Secret is the secret under the wrapping key, in the wire format of
+	// pkg/crypto/aesgcm.
+	Secret []byte `json:"secret"`
+}
+
+// entryBackend is the record storage as the platform store sees it: Put and
+// Get protect a value as an entry bound to its key. The methods that only read
+// are the record storage's own: Scan gives entries, not secrets.
+type entryBackend struct {
+	storage.Backend
+	sealer types.Sealer
+}
+
+// Put implements storage.Backend.
+func (b *entryBackend) Put(ctx context.Context, key string, value []byte) error {
+	record, err := b.protect(ctx, key, value)
+	if err != nil {
+		return err
+	}
+	return b.Backend.Put(ctx, key, record)
+}
+
+// PutIfAbsent implements storage.Backend, so that no write reaches the record
+// storage in the clear.
+func (b *entryBackend) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	record, err := b.protect(ctx, key, value)
+	if err != nil {
+		return false, err
+	}
+	return b.Backend.PutIfAbsent(ctx, key, record)
+}
+
+// protect returns the record of value under a new wrapping key.
+func (b *entryBackend) protect(ctx context.Context, key string, value []byte) ([]byte, error) {
+	wrappingKey := make([]byte, aesgcm.KeySize)
+	defer secure.Wipe(wrappingKey)
+	if _, err := rand.Read(wrappingKey); err != nil {
+		return nil, &errs.Joined{Lead: sealedstorage.ErrSealFailed, Cause: err}
+	}
+	secret, err := aesgcm.EncryptWithAAD(wrappingKey, value, []byte(entryDomain+key))
+	if err != nil {
+		return nil, &errs.Joined{Lead: sealedstorage.ErrSealFailed, Cause: err}
+	}
+	sealedKey, err := b.sealer.Seal(ctx, wrappingKey, nil)
+	if err != nil {
+		return nil, &errs.Joined{Lead: sealedstorage.ErrSealFailed, Cause: err}
+	}
+	record, err := json.Marshal(entry{WrappingKey: sealedKey, Secret: secret})
+	if err != nil {
+		return nil, &errs.Joined{Lead: sealedstorage.ErrMarshalFailed, Cause: err}
+	}
+	return record, nil
+}
+
+// Get implements storage.Backend. Only a failure of the TPM is a
+// sealedstorage.ErrUnsealFailed.
+func (b *entryBackend) Get(ctx context.Context, key string) ([]byte, error) {
+	record, err := b.Backend.Get(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	var stored entry
+	if err := json.Unmarshal(record, &stored); err != nil {
+		return nil, &errs.Joined{Lead: sealedstorage.ErrUnmarshalFailed, Cause: err}
+	}
+	if stored.WrappingKey == nil {
+		return nil, &errs.Joined{Lead: sealedstorage.ErrUnmarshalFailed, Cause: errNoWrappingKey}
+	}
+	wrappingKey, err := b.sealer.Unseal(ctx, stored.WrappingKey, nil)
+	defer secure.Wipe(wrappingKey)
+	if err != nil {
+		return nil, &errs.Joined{Lead: sealedstorage.ErrUnsealFailed, Cause: err}
+	}
+	return aesgcm.DecryptWithAAD(wrappingKey, stored.Secret, []byte(entryDomain+key))
+}
+
+// Put seals secret under name, replacing any secret already stored there. The
+// secret can be longer than a TPM sealed object holds.
 func (s *Store) Put(ctx context.Context, name string, secret []byte) error {
 	if len(secret) == 0 {
 		return &EmptySecretError{Name: name}
@@ -119,7 +216,8 @@ func (s *Store) Put(ctx context.Context, name string, secret []byte) error {
 // Get unseals the secret stored under name. A missing secret is a
 // *NotFoundError; a secret the TPM refuses to release, because the platform
 // PCRs or the TPM differ from the ones it was sealed under, is a
-// *RefusedError.
+// *RefusedError. A record that was changed or cut, or that belongs to another
+// name, is an error and gives no part of a secret.
 func (s *Store) Get(ctx context.Context, name string) ([]byte, error) {
 	secret, err := s.secrets.Get(ctx, name)
 	switch {
