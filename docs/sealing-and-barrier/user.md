@@ -60,9 +60,24 @@ measured state it was in when you sealed it. After a firmware or boot change,
 seal the PIN again. The PIN never appears in the config file or on a command
 line.
 
-With a cloud strategy, the server's own environment carries the provider
-credentials (`awskms`, `gcpkms`, `azurekv`); the server must be built with the
-strategy's build tag. `vault` takes its token from this machine's TPM in the
+With a cloud strategy (`awskms`, `gcpkms`, `azurekv`), say where the server
+gets its credential, in the provider's section:
+
+```yaml
+barrier:
+  strategy: awskms
+backends:
+  awskms:
+    region: us-east-1
+    credential_source: instance   # or preseal
+```
+
+`instance` is the identity your provider gives the machine; `preseal` is a
+credential sealed to this machine's TPM. The server does not start without one
+of the two, and it uses no key from the configuration or the environment for
+the seal. What `preseal` needs is in [`engineering.md`](engineering.md) §"Cloud
+seal credential". The server must be built with the strategy's build tag.
+`vault` takes its token from this machine's TPM in the
 same way as the PKCS#11 PIN. Set `backends.vault`, then run this once:
 
 ```
@@ -168,7 +183,8 @@ the machine no longer satisfies — and may succeed later.
 | a `tpm2` barrier will not unseal after a firmware or boot change | the PCRs no longer match | this is the mechanism working; you need the recovery path |
 | a `pkcs11` node will not boot: "the TPM refused to release platform/pkcs11-pin" | the platform PCRs changed since the PIN was sealed | check the change was expected, then run `xkmsd seal-pkcs11-pin` again |
 | a `pkcs11` node will not boot: "no secret is sealed under platform/pkcs11-pin" | the PIN was never sealed on this machine | run `xkmsd seal-pkcs11-pin` |
-| a cloud-strategy barrier will not unseal | the provider is unreachable or credentials expired | fix the **server's** environment |
+| a cloud-strategy barrier will not unseal | the provider is unreachable or its credential was refused | check that the identity `credential_source` names may use the key |
+| a cloud-strategy node will not boot: "credential_source must be" | the provider's section does not say where the credential comes from | set `credential_source` to `instance` or `preseal` |
 | a cloud-strategy node will not boot: "is not compiled into this binary" | the server was built without that strategy's build tag | use a build that includes it |
 | a `vault` node will not boot: "releasing the vault node seal token" | the token was never sealed on this machine, or the platform PCRs changed since | run `xkmsd seal-vault-token` |
 | unseal fails with "could not unseal the root key" on a hardware or cloud strategy | the TPM, token or KMS key refused the root key: it is not the one the barrier was sealed under | point the server at the original TPM, token or key |

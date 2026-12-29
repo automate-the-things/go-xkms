@@ -89,7 +89,7 @@ Rejected alternatives:
 | Hardware and cloud strategies | `pkg/seal/strategy_{tpm2,pkcs11,cloud,software}.go` | go-xkms |
 | Cloud KMS strategy composition (shared by `xkmsd` and `xkey`, go-xkms#757) | `pkg/seal/cloud_provision.go` | go-xkms |
 | PKCS#11 strategy composition from a sealed PIN (shared by `xkmsd` and `xkey`, go-xkms#677) | `pkg/pkcs11strategy` | go-xkms |
-| Pre-barrier secret store (the PKCS#11 PIN, the Vault token) | `pkg/preseal` | go-xkms |
+| Pre-barrier secret store (the PKCS#11 PIN, the Vault token, a cloud seal's credential) | `pkg/preseal` | go-xkms |
 | Node seal resolution and injection | `pkg/embeddednode` (`ResolveNodeSeal`, `NodeSealOptions`, `node_seal_*.go`) | go-xkms |
 | Barrier type aliases, xkms-storage guard, CAS put | `pkg/seal/barrier_adapter.go`, `barrier_putifabsent.go`, `barrier_compareandswap.go`, `barrier_compareanddelete.go`, `barrier_guardedbatch.go` | go-xkms |
 | Hardware encryptor | `pkg/seal/hardware_encryptor.go` | go-xkms |
@@ -191,6 +191,12 @@ boot:          embeddednode.ResolveNodeSeal (barrier.strategy: vault)
                  → preseal.Store.Get("platform/vault-token") → the Vault backend's token
                  → the Transit SealingStrategy seals the qrdb node
 ```
+
+A cloud seal (`awskms`, `gcpkms`, `azurekv`) takes its credential from the same
+store when its `credential_source` is `preseal`. With `instance` it uses the
+identity the provider gives the machine and needs no stored secret. The seal
+runs before the credential service, so it has no other source, and a
+configuration that names neither does not start.
 
 xkey's `barrier init --strategy pkcs11` seals into its own store
 (`<data-dir>/preseal`), and its unseal takes the same
