@@ -149,7 +149,7 @@ func GenerateCredentialKey(algorithm int) (crypto.PrivateKey, []byte, error) {
 }
 
 // EncodeCOSEPublicKey encodes a public key in COSE_Key format (CBOR).
-// The encoding uses integer keys as specified in RFC 8152.
+// The encoding uses integer keys as specified in RFC 9052 §7.
 func EncodeCOSEPublicKey(pub crypto.PublicKey, algorithm int) ([]byte, error) {
 	if pub == nil {
 		return nil, ErrInvalidPublicKey

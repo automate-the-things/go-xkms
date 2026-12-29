@@ -41,6 +41,8 @@ func (tpm *TPM2) NVWrite(
 		return ErrNVSecretTooLarge
 	}
 
+	defer tpm.lockSessions()()
+
 	policyDigest, policyRead, err := tpm.nvPlatformPolicy(keyAttrs)
 	if err != nil {
 		return err
@@ -184,6 +186,8 @@ func (tpm *TPM2) NVRead(
 	if keyAttrs.Parent != nil && keyAttrs.Parent.TPMAttributes.HierarchyAuth != nil {
 		hierarchyAuth = keyAttrs.Parent.TPMAttributes.HierarchyAuth.Bytes()
 	}
+
+	defer tpm.lockSessions()()
 
 	handle := keyAttrs.TPMAttributes.Handle
 
@@ -336,6 +340,8 @@ func (tpm *TPM2) NVDefineCounter(keyAttrs *types.KeyAttributes) error {
 		hierarchyAuth = keyAttrs.Parent.TPMAttributes.HierarchyAuth.Bytes()
 	}
 
+	defer tpm.lockSessions()()
+
 	policyDigest, policyRead, err := tpm.nvPlatformPolicy(keyAttrs)
 	if err != nil {
 		return err
@@ -411,6 +417,8 @@ func (tpm *TPM2) NVDefineExtend(keyAttrs *types.KeyAttributes) error {
 	if keyAttrs.Parent.TPMAttributes.HierarchyAuth != nil {
 		hierarchyAuth = keyAttrs.Parent.TPMAttributes.HierarchyAuth.Bytes()
 	}
+
+	defer tpm.lockSessions()()
 
 	policyDigest, policyRead, err := tpm.nvPlatformPolicy(keyAttrs)
 	if err != nil {
@@ -491,6 +499,8 @@ func (tpm *TPM2) NVIncrement(keyAttrs *types.KeyAttributes) (uint64, error) {
 	if keyAttrs.Parent.TPMAttributes.HierarchyAuth != nil {
 		hierarchyAuth = keyAttrs.Parent.TPMAttributes.HierarchyAuth.Bytes()
 	}
+
+	defer tpm.lockSessions()()
 
 	hierarchy := keyAttrs.TPMAttributes.Hierarchy
 	handle := keyAttrs.TPMAttributes.Handle
@@ -590,6 +600,8 @@ func (tpm *TPM2) NVExtend(keyAttrs *types.KeyAttributes, data []byte) error {
 		hierarchyAuth = keyAttrs.Parent.TPMAttributes.HierarchyAuth.Bytes()
 	}
 
+	defer tpm.lockSessions()()
+
 	hierarchy := keyAttrs.TPMAttributes.Hierarchy
 	handle := keyAttrs.TPMAttributes.Handle
 
@@ -641,6 +653,8 @@ func (tpm *TPM2) NVReadCounter(keyAttrs *types.KeyAttributes) (uint64, error) {
 	if keyAttrs.Parent.TPMAttributes.HierarchyAuth != nil {
 		hierarchyAuth = keyAttrs.Parent.TPMAttributes.HierarchyAuth.Bytes()
 	}
+
+	defer tpm.lockSessions()()
 
 	handle := keyAttrs.TPMAttributes.Handle
 
@@ -720,6 +734,8 @@ func (tpm *TPM2) NVReadExtend(keyAttrs *types.KeyAttributes) ([]byte, error) {
 	if keyAttrs.Parent.TPMAttributes.HierarchyAuth != nil {
 		hierarchyAuth = keyAttrs.Parent.TPMAttributes.HierarchyAuth.Bytes()
 	}
+
+	defer tpm.lockSessions()()
 
 	handle := keyAttrs.TPMAttributes.Handle
 	hashAlg := keyAttrs.TPMAttributes.HashAlg
@@ -801,6 +817,8 @@ func (tpm *TPM2) NVUndefine(keyAttrs *types.KeyAttributes) error {
 	if keyAttrs.Parent.TPMAttributes.HierarchyAuth != nil {
 		hierarchyAuth = keyAttrs.Parent.TPMAttributes.HierarchyAuth.Bytes()
 	}
+
+	defer tpm.lockSessions()()
 
 	hierarchy := keyAttrs.TPMAttributes.Hierarchy
 	handle := keyAttrs.TPMAttributes.Handle
