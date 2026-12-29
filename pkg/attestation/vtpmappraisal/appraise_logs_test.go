@@ -5,8 +5,10 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"strings"
 	"testing"
 
@@ -159,6 +161,47 @@ func TestAppraise_VMEventLogThatDoesNotReplayRefused(t *testing.T) {
 			w.ev.EventLog = log
 			w.refused(ErrVMQuoteRefused)
 		})
+	}
+}
+
+// The signed references list the files the kernel's list measures and not
+// register 10, which the list itself replays to.
+func TestAppraise_VMIMALogReplays(t *testing.T) {
+	w, kept := newLogWorld(t)
+	boot := appraisaltest.PCRValues(0, 1, 2, 3, 4, 5, 6, 7, 8, 9)
+	const path = "/usr/bin/app"
+	content := []byte("the app")
+	list, pcr10 := appraisaltest.IMAList(appraisaltest.IMABootAggregate(boot), appraisaltest.IMAFile(path, content))
+	signerCert, signerKey, err := appraisaltest.SignerUnder(w.rvCA)
+	if err != nil {
+		t.Fatalf("signer: %v", err)
+	}
+	corim, err := appraisaltest.SignCoRIMFiles(appraisaltest.SHA256Digests(boot),
+		[]appraisaltest.FileDigest{appraisaltest.FileFor(path, content)}, nil, signerKey, []*x509.Certificate{signerCert})
+	if err != nil {
+		t.Fatalf("sign CoRIM: %v", err)
+	}
+	w.ev.ReferenceValues = "vm-golden-files"
+	if _, err := w.quotes.PutReferenceValues(w.ctx, testTenant, &appraisal.PutReferenceValuesRequest{Name: w.ev.ReferenceValues, SignedCoRIM: corim}); err != nil {
+		t.Fatalf("reference values: %v", err)
+	}
+	quoted := maps.Clone(boot)
+	quoted[10] = pcr10
+	w.ev.Quote = pcrMap(t, w.vtpmAK, w.ev.Nonce, quoted)
+	w.ev.IMALog, w.ev.PCRBank = list, "sha256"
+	r, err := w.appraise()
+	if err != nil {
+		t.Fatalf("Appraise: %v", err)
+	}
+	if r.Status != results.TierAffirming {
+		t.Fatalf("status %q, want affirming", r.Status)
+	}
+	quote, found, err := kept.Get(w.ctx, testTenant, r.AppraisalID)
+	if err != nil || !found {
+		t.Fatalf("quote appraisal %q: found %v, %v", r.AppraisalID, found, err)
+	}
+	if !passed(quote.Checks, appraisal.AppraisalCheckIMALog) {
+		t.Fatalf("checks = %+v, want the VM's IMA list judged", quote.Checks)
 	}
 }
 
