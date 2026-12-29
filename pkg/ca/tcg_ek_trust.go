@@ -216,7 +216,8 @@ func namesVirtualTPMPolicy(value []byte) (bool, error) {
 // intermediate, with no intermediates of the request: a TPM manufacturer
 // issues no EK certificate for a virtual TPM of this CA's hosts. The
 // certificate must carry the virtual TPM policy and the subject the vTPM EK
-// issuer writes, must have been issued for tenantID, and must not be revoked.
+// issuer writes, must have a record of its issue for tenantID, which may not
+// be empty, and must not be revoked.
 //
 // Returns ErrTCGEKCertUntrusted when the CA has no endorsement intermediate or
 // the certificate is not one it issued for a virtual TPM of tenantID, and
@@ -239,11 +240,17 @@ func (ca *CA) verifyVirtualEKCertificate(ctx context.Context, leaf *x509.Certifi
 		return &errs.Joined{Lead: ErrTCGEKCertUntrusted, Detail: "virtual TPM ek certificate", Cause: err}
 	}
 
-	owner, err := ca.CertificateTenant(ctx, leaf.SerialNumber)
+	if tenantID == "" {
+		return &errs.Joined{Lead: ErrTCGEKCertUntrusted, Detail: "virtual TPM ek certificate", Cause: ErrTenantRequired}
+	}
+	owner, err := ca.certTenantRecord(ctx, leaf.SerialNumber)
 	if err != nil {
 		return &errs.Joined{Lead: ErrTCGEKCertUntrusted, Detail: "tenant of the virtual TPM ek certificate", Cause: err}
 	}
-	if owner != tenantID {
+	if owner == nil || owner.Serial != leaf.SerialNumber.Text(10) {
+		return &errs.Detail{Err: ErrTCGEKCertUntrusted, Detail: "no tenant is recorded for the virtual TPM ek certificate"}
+	}
+	if owner.TenantID != tenantID {
 		// The owner is not named: the caller is another tenant.
 		return &errs.Detail{Err: ErrTCGEKCertUntrusted, Detail: "the virtual TPM ek certificate was not issued for the request's tenant"}
 	}
