@@ -257,8 +257,8 @@ Constructors are `pkg/ca/constructors.go`; configuration types are
 ### Canonical issuance — the `Issuer` seam (`pkg/ca/issuance.go`)
 
 Every X.509 certificate go-xkms signs goes through one seam.
-`Issuer.Sign` (`issuance.go:370`) holds the only `x509.CreateCertificate`
-call in `pkg/ca` (`issuance.go:402`); `Issue` (`issuance.go:326`) is
+`Issuer.Sign` (`issuance.go:385`) holds the only `x509.CreateCertificate`
+call in `pkg/ca` (`issuance.go:420`); `Issue` (`issuance.go:340`) is
 `Template` + `Sign` + parse.
 
 - `Issuer` (`issuance.go:48`) is who signs: `Signer`, `Certificate` (nil means
@@ -272,8 +272,8 @@ call in `pkg/ca` (`issuance.go:402`); `Issue` (`issuance.go:326`) is
   `Request`, and the required `Profile`. It has no key-usage, EKU or
   basic-constraints fields on purpose (`issuance.go:79-82`): those belong to
   the profile, applied by `profile.Apply` inside `Template`
-  (`issuance.go:483`). A spec with no profile is refused
-  (`issuance.go:187`).
+  (`issuance.go:501`). A spec with no profile is refused
+  (`issuance.go:195`).
 - ACME issuance calls `SignCSR` with a linter for the precertificate
   (`pkg/acme/issuance/issuance.go:129`) and again for the final certificate,
   under one reserved serial and one notBefore. Hybrid issuance builds an
@@ -391,12 +391,12 @@ where `truststore` is `sdk/go/truststore`. The SDK re-exports the CA's
 `errors.Is` checks on EK verification failures.
 
 - An IAK certificate's CN is `IAKCommonName(model, serial)` →
-  `iak-<model>-<serial>` (`tcg.go:519`); `IAKCertificateReader`
+  `iak-<model>-<serial>` (`tcg.go:528`); `IAKCertificateReader`
   (`interface.go:870`) reads one back. The SDK re-exports both
   (`sdk/go/acme/ca.go:44`, `:129`).
 - TCG device certificates carry NotAfter `99991231235959Z`, the RFC 5280
-  "no well-defined expiration" value (`tcg.go:50`), and NotBefore one minute
-  in the past to absorb clock skew (`tcg.go:247`, `tcg_lak.go:182`).
+  "no well-defined expiration" value (`tcg.go:51`), and NotBefore one minute
+  in the past to absorb clock skew (`tcg.go:248`, `tcg_lak.go:188`).
 - Private extensions under the arc 1.3.6.1.4.1.29377.101
   (`tcg_oids.go:120-136`): `tp-issuerKeyStore` (.1), `tp-keyStore` (.2),
   `tp-fips140` (.3), `tp-tenantID` (.20), `tp-networkZone` (.21); built by
@@ -571,7 +571,7 @@ e-mail addresses are valid tenant names and are not SPIFFE path segments.
   request's, never one the CSR asserts:
   - `SignCSR`/`IssueCertificate*` through the `issueSignedSpec` funnel
     (`pkg/ca/ca.go:3332`) take `SignOptions.TenantID` / `CertificateRequest.TenantID`;
-  - TCG EK, AK, IAK and IDevID (`pkg/ca/tcg.go:239`, `:461`, `:696`, `:729`)
+  - TCG EK, AK, IAK and IDevID (`pkg/ca/tcg.go:240`, `:466`, `:705`, `:738`)
     take `CertificateRequest.TenantID`;
   - the xkms servicers pass the authenticated caller's tenant (`callerTenant`,
     `pkg/xkms/servicer_ca_tcg.go:96`, `:127`, `:159`, `:202`,
@@ -720,10 +720,10 @@ e-mail addresses are valid tenant names and are not SPIFFE path segments.
   `VerifyPeerCertificate`, OCSP, CRL generation and `Load` report "not
   revoked" only for a definite `storage.ErrNotFound`. A store fault is
   `ErrStorageError` with the storage cause kept in the chain
-  (`pkg/ca/ca_extensions.go:1563`, `pkg/ca/crl_persistence.go:156`); a record
+  (`pkg/ca/ca_extensions.go:1606`, `pkg/ca/crl_persistence.go:156`); a record
   that does not decode, or names a serial other than the one its key is
   for, is `ErrRevocationRecordCorrupt` naming the key
-  (`pkg/ca/ca_extensions.go:1589`, `pkg/ca/errors.go:147`). `Load` refuses to
+  (`pkg/ca/ca_extensions.go:1632`, `pkg/ca/errors.go:147`). `Load` refuses to
   bring up a CA over a corrupt record rather than skip it.
   `VerifyPeerCertificate` returns `ErrPeerVerificationFailed` joined with
   the `IsRevoked` error (`pkg/ca/tls.go:527`, `:563`); OCSP answers
@@ -732,10 +732,10 @@ e-mail addresses are valid tenant names and are not SPIFFE path segments.
   joined with the cause and publishes nothing.
 - **Cluster visibility.** A serial missing from the in-memory map is read
   through to `revocationStore` (`lookupRevocation`,
-  `pkg/ca/ca_extensions.go:1637`), and a CRL is built from the store's full
+  `pkg/ca/ca_extensions.go:1680`), and a CRL is built from the store's full
   record set (`pkg/ca/crl_persistence.go:285`), so a revocation recorded on
   any node is enforced and published by every node. Store hits are cached
-  (`cacheRevocation`, `pkg/ca/ca_extensions.go:1612`); misses never are.
+  (`cacheRevocation`, `pkg/ca/ca_extensions.go:1655`); misses never are.
 - **Staleness is a read-time decision, not a write-time one.** There is no
   leader election and no background CRL scheduler; any instance may sign a
   refresh. A read past the persisted `NextUpdate` regenerates before
@@ -1009,11 +1009,11 @@ config exists for it.
 | `crl/<issuer-ski-hex>` | `persistedCRL{DER, Number, ThisUpdate, NextUpdate}` | `generateAndPersistCRL` (`GenerateCRL`, `CRL`, and the refresh-on-revoke hook in `recordRevocation`) |
 | `cert-tenant/<serial-decimal>.json` | `persistedCertTenant{Serial, TenantID}` | `recordCertTenant`, called from every issuance path before the certificate is stored, and removed again when storing fails (go-xkms#1229) |
 
-`recordRevocation` (`pkg/ca/ca_extensions.go:1146`) persists before it
+`recordRevocation` (`pkg/ca/ca_extensions.go:1189`) persists before it
 caches (go-xkms#1131): it checks for a duplicate via `lookupRevocation` --
 the map, then the store, failing closed on a store read fault -- then
 writes the record with `putRevocationBlobIfAbsent`
-(`pkg/ca/ca_extensions.go:1549`), and only caches the in-memory entry
+(`pkg/ca/ca_extensions.go:1592`), and only caches the in-memory entry
 (`cacheRevocation`) once that write actually lands. A store write failure
 returns a typed `*errs.Joined` wrapping `ErrStorageError` and the
 underlying cause, and leaves the map untouched, so a caller can retry
@@ -1028,7 +1028,7 @@ nodes racing to revoke the same serial can both attempt the write but
 only one succeeds; the loser observes `stored=false` and returns
 `ErrAlreadyRevoked` wrapped in `*errs.Detail` naming the winner's
 original reason and time (`alreadyRevokedError`,
-`pkg/ca/ca_extensions.go:1533`), read back through the same
+`pkg/ca/ca_extensions.go:1576`), read back through the same
 `lookupRevocation` path, instead of silently overwriting it.
 
 The CRL key is the issuing certificate's Subject Key Identifier, hex-encoded

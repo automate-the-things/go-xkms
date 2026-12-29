@@ -185,11 +185,22 @@ func (a *Appraiser) ReferencePCRs(ctx context.Context, tenant, name string, bank
 	return pcrs, nil
 }
 
+// virtualAKCheck is the ak-certificate check of host evidence quoted with the
+// attestation key of a virtual TPM.
+func virtualAKCheck() AppraisalCheck {
+	return absentCheck(AppraisalCheckAKCertificate, "the attestation key is a virtual TPM's: host evidence needs the platform TPM's key")
+}
+
 // AppraiseHost appraises host evidence against the tenant's reference values
 // it names, as AppraiseQuote does, and reports every check that did not pass,
 // with the divergent PCRs on the baseline. A returned error means the
 // appraisal could not run; evidence that fails is reported in the
 // HostAppraisal.
+//
+// The host quotes with its platform's own TPM. The attestation key of a
+// virtual TPM, by its certificate or by the EK certificate it names, does not
+// pass the ak-certificate check: a virtual TPM is appraised together with the
+// quote that binds it to its host, which HostEvidence does not carry.
 func (a *Appraiser) AppraiseHost(ctx context.Context, tenant string, ev *HostEvidence) (*HostAppraisal, error) {
 	if ev == nil {
 		return nil, ErrNilRequest
@@ -203,6 +214,7 @@ func (a *Appraiser) AppraiseHost(ctx context.Context, tenant string, ev *HostEvi
 		PCRs:            ev.PCRs,
 		EventLog:        ev.EventLog,
 		ReferenceValues: ev.ReferenceValues,
+		platformTPM:     true,
 	}
 	chainPEM, err := akChainPEM(ev.AKCertificate, ev.AKIntermediates)
 	if err != nil {
