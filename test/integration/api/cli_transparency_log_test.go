@@ -16,14 +16,23 @@
 package integration
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"golang.org/x/mod/sumdb/tlog"
 
+	"github.com/jeremyhahn/go-xkms/pkg/ca/checkpoint"
+	catlog "github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
 	client "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/test/integration/api/commands"
 )
@@ -42,13 +51,14 @@ func cliTransparencyLog(t *testing.T, runner *commands.TestRunner, protocol comm
 	}
 }
 
-// cliIssueAndReadHead issues a certificate on protocol and reads the head of
-// the CA's log after it.
-func cliIssueAndReadHead(t *testing.T, runner *commands.TestRunner, protocol commands.ProtocolType) client.TransparencyLogHeadResponse {
+// cliIssueAndReadHead issues a certificate on protocol and returns the leaf
+// hash of its log entry and the head of the CA's log after it.
+func cliIssueAndReadHead(t *testing.T, runner *commands.TestRunner, protocol commands.ProtocolType) (tlog.Hash, client.TransparencyLogHeadResponse) {
 	t.Helper()
+	certFile := filepath.Join(t.TempDir(), "cert.pem")
 	if _, stderr, err := runner.RunCommandWithProtocol(t, protocol, "ca", "issue",
 		"--cn", uniqueCN("tlog-"+string(protocol)), "--profile", "server",
-		"--output", filepath.Join(t.TempDir(), "cert.pem")); err != nil {
+		"--output", certFile); err != nil {
 		t.Fatalf("[%s] ca issue: %v\nstderr: %s", protocol, err, stderr)
 	}
 	var head client.TransparencyLogHeadResponse
@@ -61,7 +71,76 @@ func cliIssueAndReadHead(t *testing.T, runner *commands.TestRunner, protocol com
 	if len(body) < 3 || body[1] != strconv.FormatUint(head.Size, 10) || !strings.Contains(string(head.Checkpoint), "\n\n— ") {
 		t.Fatalf("[%s] checkpoint does not sign size %d: %q", protocol, head.Size, head.Checkpoint)
 	}
-	return head
+	return cliIssuedLeaf(t, certFile), head
+}
+
+// cliIssuedLeaf returns the RFC 6962 leaf hash of the entry the CA logs for
+// the server certificate in certFile, issued to a system-tenant caller.
+func cliIssuedLeaf(t *testing.T, certFile string) tlog.Hash {
+	t.Helper()
+	data, err := os.ReadFile(certFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, _ := pem.Decode(data)
+	if block == nil {
+		t.Fatalf("ca issue wrote no PEM: %q", data)
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(cert.Raw)
+	entry, err := catlog.Encode(catlog.CertIssued{
+		SHA256:  hex.EncodeToString(sum[:]),
+		Serial:  cert.SerialNumber.Text(16),
+		Profile: "server",
+		Tenant:  qrdbsdk.SystemTenantID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tlog.RecordHash(entry)
+}
+
+// cliSignedRoot returns the root hash in head's signed checkpoint, which must
+// be of head's own tree.
+func cliSignedRoot(t *testing.T, head client.TransparencyLogHeadResponse) tlog.Hash {
+	t.Helper()
+	text, _, found := strings.Cut(string(head.Checkpoint), "\n\n")
+	if !found {
+		t.Fatalf("checkpoint is no signed note: %q", head.Checkpoint)
+	}
+	signed, err := checkpoint.ParseCheckpoint([]byte(text + "\n"))
+	if err != nil {
+		t.Fatalf("checkpoint %q: %v", head.Checkpoint, err)
+	}
+	if signed.Size != head.Size || !bytes.Equal(signed.Hash, head.Root) {
+		t.Fatalf("checkpoint signs %d entries under %x, head answers %d under %x", signed.Size, signed.Hash, head.Size, head.Root)
+	}
+	return cliTlogHashes(t, [][]byte{signed.Hash})[0]
+}
+
+// cliProveIncluded finds the entry with hash leaf in the CA's log of head and
+// checks its inclusion proof against the root head signs. Another issue may
+// have followed, so the entry is found by its content, newest first.
+func cliProveIncluded(t *testing.T, runner *commands.TestRunner, protocol commands.ProtocolType, leaf tlog.Hash, head client.TransparencyLogHeadResponse) {
+	t.Helper()
+	root := cliSignedRoot(t, head)
+	for next := head.Size; next > 0; next-- {
+		index := next - 1
+		var proof client.TransparencyLogInclusionProofResponse
+		cliTransparencyLog(t, runner, protocol, &proof, "inclusion-proof", "--log", client.TransparencyLogIssuance,
+			"--index", strconv.FormatUint(index, 10), "--size", strconv.FormatUint(head.Size, 10))
+		if proof.Index != index || proof.Size != head.Size {
+			t.Fatalf("[%s] inclusion proof is of entry %d in size %d, want %d in %d",
+				protocol, proof.Index, proof.Size, index, head.Size)
+		}
+		if tlog.CheckRecord(cliTlogHashes(t, proof.Hashes), int64(head.Size), root, int64(index), leaf) == nil {
+			return
+		}
+	}
+	t.Fatalf("[%s] no entry of the log of size %d is the issued certificate's", protocol, head.Size)
 }
 
 // cliTlogHashes converts a proof's hashes for golang.org/x/mod/sumdb/tlog.
@@ -78,9 +157,10 @@ func cliTlogHashes(t *testing.T, hashes [][]byte) []tlog.Hash {
 }
 
 // TestCLITransparencyLog_IssueAndProve issues a certificate, reads the CA
-// log's head, asks for the inclusion proof of the newest entry, issues again
-// and asks for the consistency proof between the two heads, on every server
-// transport. The consistency proof is checked against both roots.
+// log's head, checks the inclusion proof of that certificate's own entry
+// against the root the head signs, issues again and asks for the consistency
+// proof between the two heads, on every server transport. The consistency
+// proof is checked against both roots.
 func TestCLITransparencyLog_IssueAndProve(t *testing.T) {
 	runner := commands.NewTestRunner()
 	runner.RequireCLI(t)
@@ -94,20 +174,12 @@ func TestCLITransparencyLog_IssueAndProve(t *testing.T) {
 				t.Fatalf("Protocol %s not available - server must be running", protocol)
 			}
 
-			first := cliIssueAndReadHead(t, runner, protocol)
+			leaf, first := cliIssueAndReadHead(t, runner, protocol)
 			size1 := strconv.FormatUint(first.Size, 10)
-			var inclusion client.TransparencyLogInclusionProofResponse
-			cliTransparencyLog(t, runner, protocol, &inclusion, "inclusion-proof", "--log", client.TransparencyLogIssuance,
-				"--index", strconv.FormatUint(first.Size-1, 10), "--size", size1)
-			if inclusion.Index != first.Size-1 || inclusion.Size != first.Size {
-				t.Fatalf("[%s] inclusion proof is of entry %d in size %d, want %d in %d",
-					protocol, inclusion.Index, inclusion.Size, first.Size-1, first.Size)
-			}
-			if first.Size > 1 && len(inclusion.Hashes) == 0 {
-				t.Fatalf("[%s] empty inclusion proof in a tree of %d", protocol, first.Size)
-			}
+			cliProveIncluded(t, runner, protocol, leaf, first)
 
-			second := cliIssueAndReadHead(t, runner, protocol)
+			leaf, second := cliIssueAndReadHead(t, runner, protocol)
+			cliProveIncluded(t, runner, protocol, leaf, second)
 			if second.Size <= first.Size {
 				t.Fatalf("[%s] the second issue left the log at %d entries, was %d", protocol, second.Size, first.Size)
 			}
