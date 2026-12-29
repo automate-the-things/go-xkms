@@ -739,7 +739,8 @@ var _ types.KeyAdopter = (*Backend)(nil)
 // no key under the alias it returns ErrKeyNotFound. A key whose record is
 // still present needs no adoption. An ML-DSA key of a set Capabilities does
 // not declare is refused with backend.ErrNotSupported, with a record or
-// without. AdoptKey never creates a KMS key.
+// without; AWS KMS is asked for the spec of a key whose record holds none, and
+// a failure to read it is returned. AdoptKey never creates a KMS key.
 func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) error {
 	if attrs == nil {
 		return backend.ErrInvalidAttributes
@@ -764,8 +765,7 @@ func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) erro
 		return err
 	}
 	if found {
-		_, err = b.signatureKeyID(ctx, attrs)
-		return err
+		return b.checkRecordedKey(ctx, attrs)
 	}
 
 	wantSpec, err := b.getKeySpec(attrs)
@@ -775,18 +775,10 @@ func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) erro
 	wantUsage := b.getKeyUsage(attrs.KeyType)
 
 	aliasName := ref.alias()
-	described, err := b.client.DescribeKey(ctx, &kms.DescribeKeyInput{KeyId: aws.String(aliasName)})
+	md, err := b.describeKey(ctx, aliasName)
 	if err != nil {
-		var notFound *awstypes.NotFoundException
-		if errors.As(err, &notFound) {
-			return &errs.Detail{Err: backend.ErrKeyNotFound, Detail: aliasName}
-		}
-		return &errs.Wrapped{Msg: "failed to describe KMS key " + aliasName, Err: err}
+		return err
 	}
-	if described == nil || described.KeyMetadata == nil || described.KeyMetadata.KeyId == nil {
-		return &errs.Detail{Err: ErrMalformedResponse, Detail: "DescribeKey returned no key metadata"}
-	}
-	md := described.KeyMetadata
 	switch {
 	case md.KeyState != awstypes.KeyStateEnabled:
 		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("%s is %s, not enabled", aliasName, md.KeyState)}
@@ -799,6 +791,43 @@ func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) erro
 		return err
 	}
 	return b.writeKeyRecord(ctx, ref, attrs, aws.ToString(md.KeyId), aliasName, wantSpec, wantUsage)
+}
+
+// checkRecordedKey applies checkMLDSASet to the key of attrs, which has a
+// metadata record. AWS KMS is asked for the key's spec only when the record
+// holds none.
+func (b *Backend) checkRecordedKey(ctx context.Context, attrs *types.KeyAttributes) error {
+	keyID, spec, err := b.getKeyIDAndSpec(ctx, attrs)
+	if err != nil {
+		return err
+	}
+	if spec == "" {
+		md, err := b.describeKey(ctx, keyID)
+		if err != nil {
+			return err
+		}
+		if spec = md.KeySpec; spec == "" {
+			return &errs.Detail{Err: ErrMalformedResponse, Detail: "DescribeKey returned no key spec"}
+		}
+	}
+	return b.checkMLDSASet(attrs, mldsaSetOfSpec(spec))
+}
+
+// describeKey returns the metadata AWS KMS holds for the key under a key ID or
+// an alias, and backend.ErrKeyNotFound when there is no such key.
+func (b *Backend) describeKey(ctx context.Context, id string) (*awstypes.KeyMetadata, error) {
+	described, err := b.client.DescribeKey(ctx, &kms.DescribeKeyInput{KeyId: aws.String(id)})
+	if err != nil {
+		var notFound *awstypes.NotFoundException
+		if errors.As(err, &notFound) {
+			return nil, &errs.Detail{Err: backend.ErrKeyNotFound, Detail: id}
+		}
+		return nil, &errs.Wrapped{Msg: "failed to describe KMS key " + id, Err: err}
+	}
+	if described == nil || described.KeyMetadata == nil || described.KeyMetadata.KeyId == nil {
+		return nil, &errs.Detail{Err: ErrMalformedResponse, Detail: "DescribeKey returned no key metadata"}
+	}
+	return described.KeyMetadata, nil
 }
 
 // Sign signs a digest using the KMS key. An ML-DSA key signs the message
