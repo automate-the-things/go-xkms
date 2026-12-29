@@ -503,6 +503,15 @@ func (m *Module) Initialize(config *Config) CK_RV {
 		return CKR_CRYPTOKI_ALREADY_INITIALIZED
 	}
 
+	// What this call makes is released when it refuses; what was handed in with
+	// WithClient or WithStorage stays with its owner.
+	ownClient, ownStorage := m.client == nil, m.storage == nil
+	defer func() {
+		if !m.initialized.Load() {
+			m.releaseRefusedInit(ownClient, ownStorage)
+		}
+	}()
+
 	// Use provided config or load default. A configuration that cannot be
 	// loaded or does not validate is fatal: silently falling back to defaults
 	// would replace an operator's intended endpoint and transport security with
@@ -531,7 +540,6 @@ func (m *Module) Initialize(config *Config) CK_RV {
 	}
 
 	// Initialize transport client if not already set
-	ownClient := m.client == nil
 	if ownClient {
 		if err := m.initializeClient(); err != nil {
 			return m.failInit(CKR_DEVICE_ERROR, "create the client for "+safeTarget(m.config.Target), err)
@@ -543,12 +551,6 @@ func (m *Module) Initialize(config *Config) CK_RV {
 	defer cancel()
 
 	if err := m.client.Connect(ctx); err != nil {
-		// The next call may name another target, so it makes a client of its
-		// own. A client that was handed in stays with its owner.
-		if ownClient {
-			m.logInitWarning("close the client after a refused connect", m.client.Close())
-			m.client = nil
-		}
 		// A sealed xkmsd serves only its sealed window, so to this client it
 		// looks the same as one that is down: name both.
 		return m.failInit(CKR_DEVICE_ERROR,
@@ -562,7 +564,7 @@ func (m *Module) Initialize(config *Config) CK_RV {
 	}
 
 	// Initialize storage if not already set
-	if m.storage == nil {
+	if ownStorage {
 		if err := m.initializeStorage(); err != nil {
 			return m.failInit(CKR_DEVICE_ERROR, "open the token storage", err)
 		}
@@ -639,6 +641,28 @@ func (m *Module) Initialize(config *Config) CK_RV {
 	}
 
 	return CKR_OK
+}
+
+// releaseRefusedInit closes and drops what a refused Initialize made, so that
+// the next call, which may name another target or store, makes its own.
+// ownClient and ownStorage report that the refused call made the client and the
+// store.
+func (m *Module) releaseRefusedInit(ownClient, ownStorage bool) {
+	if m.objectManager != nil {
+		m.objectManager.Zeroize() // it may hold loaded key objects
+	}
+	m.sessionManagers = make(map[SlotID]*SessionManager)
+	m.sessionHandles = nil
+	m.slotManager, m.objectManager, m.cryptoManager = nil, nil, nil
+
+	if ownStorage && m.storage != nil {
+		m.logInitWarning("close the token storage after a refusal", m.storage.Close())
+		m.storage = nil
+	}
+	if ownClient && m.client != nil {
+		m.logInitWarning("close the client after a refusal", m.client.Close())
+		m.client = nil
+	}
 }
 
 // autoInitializeToken initializes the token with SO PIN and user PIN from config.
