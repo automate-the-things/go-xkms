@@ -59,6 +59,115 @@ func (m *mockKeyStore) Decrypter(_ context.Context, attrs *types.KeyAttributes) 
 	return nil, errors.New("not implemented")
 }
 
+// providerPublicKey is a public key of a provider's own type: a new pointer on
+// every load, with no Equal.
+type providerPublicKey struct {
+	Algorithm string
+	Key       []byte
+}
+
+// selfComparingPublicKey is a public key type that compares itself, by its
+// name alone.
+type selfComparingPublicKey struct {
+	name  string
+	loads []byte
+}
+
+func (k *selfComparingPublicKey) Equal(x crypto.PublicKey) bool {
+	other, ok := x.(*selfComparingPublicKey)
+	return ok && k.name == other.name
+}
+
+// recordingSigner counts the signatures asked of it.
+type recordingSigner struct {
+	pub    crypto.PublicKey
+	signed int
+}
+
+func (s *recordingSigner) Public() crypto.PublicKey { return s.pub }
+
+func (s *recordingSigner) Sign(io.Reader, []byte, crypto.SignerOpts) ([]byte, error) {
+	s.signed++
+	return []byte("signature"), nil
+}
+
+// TestOpaqueKey_SignsOnlyWithTheKeyItShows signs through a signer whose public
+// key is the handle's, loaded anew, and through one that has another. Only the
+// first is asked to sign.
+func TestOpaqueKey_SignsOnlyWithTheKeyItShows(t *testing.T) {
+	newRSA := func() *rsa.PublicKey {
+		key, err := rsa.GenerateKey(rand.Reader, 2048)
+		if err != nil {
+			t.Fatalf("generate RSA key: %v", err)
+		}
+		return &key.PublicKey
+	}
+	newECDSA := func() *ecdsa.PublicKey {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatalf("generate ECDSA key: %v", err)
+		}
+		return &key.PublicKey
+	}
+	newEd25519 := func() ed25519.PublicKey {
+		pub, _, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatalf("generate Ed25519 key: %v", err)
+		}
+		return pub
+	}
+	rsaKey, ecdsaKey, edKey := newRSA(), newECDSA(), newEd25519()
+	rsaCopy, ecdsaCopy := *rsaKey, *ecdsaKey
+
+	tests := []struct {
+		name  string
+		shown crypto.PublicKey
+		held  crypto.PublicKey
+		same  bool
+	}{
+		{"RSA", rsaKey, &rsaCopy, true},
+		{"another RSA key", rsaKey, newRSA(), false},
+		{"ECDSA", ecdsaKey, &ecdsaCopy, true},
+		{"another ECDSA key", ecdsaKey, newECDSA(), false},
+		{"Ed25519", edKey, append(ed25519.PublicKey(nil), edKey...), true},
+		{"another Ed25519 key", edKey, newEd25519(), false},
+		{"another key type", rsaKey, ecdsaKey, false},
+		{"bytes", []byte{1, 2}, []byte{1, 2}, true},
+		{"other bytes", []byte{1, 2}, []byte{1, 3}, false},
+		{"provider type", &providerPublicKey{"alg", []byte{1}}, &providerPublicKey{"alg", []byte{1}}, true},
+		{"another key of a provider type", &providerPublicKey{"alg", []byte{1}}, &providerPublicKey{"alg", []byte{2}}, false},
+		{"type with Equal", &selfComparingPublicKey{"a", []byte{1}}, &selfComparingPublicKey{"a", []byte{2}}, true},
+		{"another key of a type with Equal", &selfComparingPublicKey{name: "a"}, &selfComparingPublicKey{name: "b"}, false},
+		{"signer without a public key", rsaKey, nil, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			signer := &recordingSigner{pub: tt.held}
+			keyStore := &mockKeyStore{
+				signerFunc: func(*types.KeyAttributes) (crypto.Signer, error) { return signer, nil },
+			}
+			key, err := NewOpaqueKey(keyStore, &types.KeyAttributes{CN: "test-key"}, tt.shown)
+			if err != nil {
+				t.Fatalf("NewOpaqueKey: %v", err)
+			}
+
+			sig, err := key.Sign(rand.Reader, []byte("digest"), crypto.SHA256)
+			if tt.same {
+				if err != nil || signer.signed != 1 || string(sig) != "signature" {
+					t.Errorf("Sign = %q, %v after %d signer calls, want the signature of one call", sig, err, signer.signed)
+				}
+				return
+			}
+			if !errors.Is(err, backend.ErrKeyNotFound) {
+				t.Errorf("Sign error = %v, want %v", err, backend.ErrKeyNotFound)
+			}
+			if sig != nil || signer.signed != 0 {
+				t.Errorf("Sign returned %q after %d signer calls, want nothing signed", sig, signer.signed)
+			}
+		})
+	}
+}
+
 // TestNewOpaqueKey_ValidInputs tests successful creation with valid parameters
 func TestNewOpaqueKey_ValidInputs(t *testing.T) {
 	privKey, err := rsa.GenerateKey(rand.Reader, 2048)
