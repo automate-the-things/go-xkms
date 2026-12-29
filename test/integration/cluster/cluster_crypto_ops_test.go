@@ -129,13 +129,17 @@ func TestCluster_FollowerWriteReachesTheLeader(t *testing.T) {
 		t.Fatalf("new REST client: %v", err)
 	}
 	defer func() { _ = client.Close() }()
-	if err := client.Connect(ctx); err != nil {
+	connectCtx, cancelConnect := context.WithTimeout(ctx, requestTimeout)
+	defer cancelConnect()
+	if err := client.Connect(connectCtx); err != nil {
 		t.Fatalf("connect to follower %s: %v", follower, err)
 	}
 
 	keyID := fmt.Sprintf("cluster-redirect-%d", time.Now().UnixNano())
 	spec := cryptoKeySpecs[0]
-	if _, err := client.GenerateKey(ctx, &transport.GenerateKeyRequest{
+	generateCtx, cancelGenerate := context.WithTimeout(ctx, requestTimeout)
+	defer cancelGenerate()
+	if _, err := client.GenerateKey(generateCtx, &transport.GenerateKeyRequest{
 		KeyID: keyID, Backend: backendName, KeyType: spec.purpose, Algorithm: spec.algorithm, Curve: spec.curve,
 	}); err != nil {
 		t.Fatalf("generate key through follower %s: %v", follower, err)
