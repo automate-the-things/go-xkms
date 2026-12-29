@@ -3148,7 +3148,7 @@ func (s *Server) ensureTLSServerCert(xkmsCA tlsBootstrapCA, keystoreType types.S
 		retired = true
 	}
 
-	if err := s.refuseUnrecordedTLSServerKey(xkmsCA, serverCN, keystoreType); err != nil {
+	if err := s.claimTLSServerKey(xkmsCA, serverCN, keystoreType); err != nil {
 		return err
 	}
 
@@ -3281,13 +3281,14 @@ func (s *Server) takesOverKeys() bool {
 	return len(keys) > 0 && keys[0] != nil && keys[0].Custody.IsExternal()
 }
 
-// refuseUnrecordedTLSServerKey fails when the key service holds a key under
-// the TLS server's name that this deployment has no record of and may not
-// take over. Issuance would find that key by its name and publish a
-// certificate for it which the server can never load. A lookup that fails
-// for another reason than a missing key ends the start; a backend that cannot
-// look a key up does not.
-func (s *Server) refuseUnrecordedTLSServerKey(xkmsCA tlsBootstrapCA, serverCN string, keystoreType types.StoreType) error {
+// claimTLSServerKey makes sure, unless the server takes over keys, that the
+// key issuance finds under the TLS server's name is this deployment's own. A
+// missing key is made here and not left to issuance, which would take a key
+// that another deployment makes in the meantime. Whoever made the key, the
+// record says whose it is, so it is asked for once more: a key service may
+// refuse a second key of the name or answer with the one it has, and another
+// node of this cluster may have been first.
+func (s *Server) claimTLSServerKey(xkmsCA tlsBootstrapCA, serverCN string, keystoreType types.StoreType) error {
 	backend, err := s.tlsServerBackend(xkmsCA, keystoreType)
 	if err != nil {
 		return err
@@ -3295,23 +3296,46 @@ func (s *Server) refuseUnrecordedTLSServerKey(xkmsCA tlsBootstrapCA, serverCN st
 	if _, ok := backend.(types.KeyAdopter); !ok || s.takesOverKeys() {
 		return nil
 	}
-	_, err = backend.GetKey(s.ctx, tlsServerKeyAttributes(serverCN))
+	owned, err := s.ownsTLSServerKey(backend, serverCN)
+	if err != nil || owned {
+		return err
+	}
+	_, createErr := backend.GenerateECDSA(s.ctx, tlsServerKeyAttributes(serverCN))
+	owned, err = s.ownsTLSServerKey(backend, serverCN)
+	switch {
+	case err != nil:
+		return errors.Join(err, createErr)
+	case owned:
+		return nil
+	case createErr == nil:
+		createErr = backendpkg.ErrKeyNotFound
+	}
+	return &ErrTLSCertOp{Operation: "create TLS server key " + strconv.Quote(serverCN), Err: createErr}
+}
+
+// ownsTLSServerKey reports whether this deployment has a record of the TLS
+// server key; false means that there is no such key. It fails when the key
+// service holds a key of that name without a record here: a certificate for
+// it could never be loaded. A lookup that fails for another reason than a
+// missing key is an error too, but a backend that cannot look a key up
+// counts as having it.
+func (s *Server) ownsTLSServerKey(backend xkms.Backend, serverCN string) (bool, error) {
+	_, err := backend.GetKey(s.ctx, tlsServerKeyAttributes(serverCN))
 	switch {
 	case err == nil, errors.Is(err, backendpkg.ErrNotSupported),
 		errors.Is(err, backendpkg.ErrOperationNotSupported), errors.Is(err, xkms.ErrNotSupported):
-		// The key has a record, or the backend cannot look a key up.
-		return nil
+		return true, nil
 	case !errors.Is(err, backendpkg.ErrKeyNotFound):
-		return &ErrTLSCertOp{Operation: "look up TLS server key " + strconv.Quote(serverCN), Err: err}
+		return false, &ErrTLSCertOp{Operation: "look up TLS server key " + strconv.Quote(serverCN), Err: err}
 	}
 	_, err = backend.Signer(s.ctx, tlsServerKeyAttributes(serverCN))
 	switch {
 	case errors.Is(err, backendpkg.ErrKeyNotFound):
-		return nil
+		return false, nil
 	case err != nil:
-		return &ErrTLSCertOp{Operation: "look up TLS server key " + strconv.Quote(serverCN), Err: err}
+		return false, &ErrTLSCertOp{Operation: "look up TLS server key " + strconv.Quote(serverCN), Err: err}
 	default:
-		return &ErrTLSCertOp{
+		return false, &ErrTLSCertOp{
 			Operation: "use TLS server key " + strconv.Quote(serverCN),
 			Err: &errs.Detail{
 				Err: backendpkg.ErrKeyAlreadyExists,
