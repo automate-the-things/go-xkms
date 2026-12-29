@@ -931,7 +931,7 @@ func (s *tpm2Signer) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts)
 	// the handle is checked, and its Name goes with the signing command: the
 	// TPM then refuses an object that another process puts there after the
 	// check.
-	bound, handle := scope.bind(s.attrs), persistentHandle(s.attrs)
+	bound, handle := scope.bind(s.attrs), signingHandle(s.attrs)
 	if handle != 0 {
 		held, name, _, err := s.backend.persistentObject(s.attrs, handle)
 		if err != nil {
