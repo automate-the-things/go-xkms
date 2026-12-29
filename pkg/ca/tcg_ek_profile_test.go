@@ -36,7 +36,7 @@ func issueTestEK(t *testing.T, ekPub crypto.PublicKey) *x509.Certificate {
 	signerKey := generateTestECDSAKey(t)
 	request := createTestCertRequest(t, signerKey, createSelfSignedEndorsementCACert(t, signerKey))
 	request.Subject.CommonName = "EK profile test"
-	cert, err := ca.IssueEKCertificate(context.Background(), request, ekPub)
+	cert, err := issueEKActivated(t, ca, context.Background(), request, ekPub)
 	require.NoError(t, err)
 	return cert
 }
@@ -141,7 +141,7 @@ func TestIssueEKCertificate_RefusesMissingTPMIdentity_TCGEKProfile_3_2_9(t *test
 			t.Parallel()
 			ca, request := newTestEKRequest(t)
 			drop(request)
-			cert, err := ca.IssueEKCertificate(context.Background(), request, generateTestECDSAKey(t).Public())
+			cert, err := issueEKActivated(t, ca, context.Background(), request, generateTestECDSAKey(t).Public())
 			require.ErrorIs(t, err, ErrTCGEKTPMIdentityRequired)
 			assert.Nil(t, cert)
 		})
@@ -163,7 +163,7 @@ func TestIssueEKCertificate_RefusesMissingTPMSpecification_TCGEKProfile(t *testi
 			t.Parallel()
 			ca, request := newTestEKRequest(t)
 			request.TPMSpecification = spec
-			cert, err := ca.IssueEKCertificate(context.Background(), request, generateTestECDSAKey(t).Public())
+			cert, err := issueEKActivated(t, ca, context.Background(), request, generateTestECDSAKey(t).Public())
 			require.ErrorIs(t, err, ErrTCGEKTPMSpecificationRequired)
 			assert.Nil(t, cert)
 		})
@@ -209,7 +209,7 @@ func TestEKCertificate_TPMSpecificationFromRequest_TCGEKProfile(t *testing.T) {
 	ca, request := newTestEKRequest(t)
 	want := TCGTPMSpecification{Family: "2.0", Level: 1, Revision: 159}
 	request.TPMSpecification = &want
-	cert, err := ca.IssueEKCertificate(context.Background(), request, generateTestECDSAKey(t).Public())
+	cert, err := issueEKActivated(t, ca, context.Background(), request, generateTestECDSAKey(t).Public())
 	require.NoError(t, err)
 
 	var found []TCGTPMSpecification

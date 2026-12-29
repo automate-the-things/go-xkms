@@ -1,6 +1,6 @@
 # Reference specifications
 
-> **Status: REFERENCE** · Last verified: 2026-12-21
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Index of the public specifications kept in `docs/references/` and the code that implements each.
 
 Public specification documents this project implements against. Nothing here
@@ -106,39 +106,74 @@ implementation work does not depend on the publisher's site staying up.
     - `pkg/tpm2/storagekey.go` SRK template: §7.5.1 Storage Primary Key
       (SRK) Templates; IDevID keys: §7.4.2.
 - `DWG_Smart-Card_CCID_Rev110.pdf` — USB Implementers Forum, "Universal Serial
-  Bus Device Class: Smart Card CCID", revision 1.10. USB CCID framing used by
-  PIV/smart-card integration.
+  Bus Device Class: Smart Card CCID", revision 1.10. No package here implements
+  CCID framing; the virtual USB CCID smartcard is part of
+  [go-xkey](https://github.com/automate-the-things/go-xkey/tree/main/docs/usb).
 - `kmip-spec-v1.4-os.pdf` — OASIS "Key Management Interoperability Protocol
-  Specification", version 1.4.
+  Specification", version 1.4. `pkg/escrow/kmip` is the KMIP client, built on
+  `github.com/ovh/kmip-go`.
 - `NIST.SP.800-73pt1-5.pdf`, `NIST.SP.800-73pt2-5.pdf`, `NIST-SP-800-73pt3.pdf`
   — NIST SP 800-73, "Interfaces for Personal Identity Verification", parts
   1-3, the PIV card application and data model `pkg/factor/piv` and
   `pkg/pivcert` target.
+- `rfc-5246.txt` — IETF RFC 5246, "The Transport Layer Security (TLS) Protocol
+  Version 1.2". §4.7 gives the digitally-signed element that
+  `verifyDigitallySigned` (`pkg/acme/ct/verify.go`) checks on a signed
+  certificate timestamp.
 - `rfc-5869.txt` — IETF RFC 5869, "HMAC-based Extract-and-Expand Key
   Derivation Function (HKDF)", copied verbatim from
   https://www.rfc-editor.org/rfc/rfc5869.txt. §2.2–§2.3 derive the OP-TEE TA's
   sealing key from its hardware unique key
   (see [../optee-sealed-blob/README.md](../optee-sealed-blob/README.md)).
+- `rfc-6962.txt` — IETF RFC 6962, "Certificate Transparency". `pkg/acme/ct`
+  submits to the logs (§4.2 add-pre-chain) and verifies the timestamps they
+  return (`VerifySCT`); `pkg/ca` issues the §3.1 precertificate.
 - `rfc-8555.txt` — IETF RFC 8555, "Automatic Certificate Management
   Environment (ACME)", the protocol `pkg/acme/server` implements.
   [RFC_8555_COMPLIANCE.md](RFC_8555_COMPLIANCE.md) maps each section to its
   implementation and conformance test.
+- `rfc-8737.txt` — IETF RFC 8737, "Automated Certificate Management
+  Environment (ACME) TLS Application-Layer Protocol Negotiation (ALPN)
+  Challenge Extension", copied verbatim from
+  https://www.rfc-editor.org/rfc/rfc8737.txt. Section 3 is the `tls-alpn-01`
+  challenge of row `acme-issuance`.
 - `rfc-6455.txt` — IETF RFC 6455, "The WebSocket Protocol", copied verbatim
   from https://www.rfc-editor.org/rfc/rfc6455.txt. The browser SSH console
   of `pkg/ssh/console` is served over it; §4.2.2's SHA-1
   `Sec-WebSocket-Accept` is why `upgradeWS` refuses the handshake under
-  `GODEBUG=fips140=only` (see [../fips/README.md](../fips/README.md)).
+  `GODEBUG=fips140=only` (see [../fips/engineering.md](../fips/engineering.md)).
 - `rfc-9052.txt` — IETF RFC 9052, "CBOR Object Signing and Encryption (COSE):
   Structures and Process", copied verbatim from
   https://www.rfc-editor.org/rfc/rfc9052.txt. The OP-TEE TA sealed blob is a
   tagged COSE_Encrypt0 (§5.2) whose AEAD input is the §5.3 `Enc_structure`
   (see [../optee-sealed-blob/README.md](../optee-sealed-blob/README.md)).
+- `rfc-8949.txt` — IETF RFC 8949, "Concise Binary Object Representation
+  (CBOR)", December 2020, copied verbatim from
+  https://www.rfc-editor.org/rfc/rfc8949.txt; one verified technical erratum
+  (EID 8589, section 5.6.1). The deterministic encoding of section 4.2.1 is the
+  form of the self-defence payloads (SPEC row `hsm-self-defence`,
+  [plan 2655](../plans/2655.md) slice 1). Not yet implemented.
+- `rfc-8610.txt`, `rfc-9682.txt` — IETF RFC 8610, "Concise Data Definition
+  Language (CDDL)", June 2019, and RFC 9682, "Updates to the Concise Data
+  Definition Language (CDDL) Grammar", November 2024, which updates it, copied
+  verbatim from https://www.rfc-editor.org/rfc/rfc8610.txt and
+  https://www.rfc-editor.org/rfc/rfc9682.txt. The notation of the self-defence
+  payload schema ([plan 2655](../plans/2655.md) slice 1). Not yet implemented.
 - `rfc-9053.txt` — IETF RFC 9053, "CBOR Object Signing and Encryption (COSE):
   Initial Algorithms", copied verbatim from
   https://www.rfc-editor.org/rfc/rfc9053.txt. §2.1 fixes the ECDSA signature
   encoding `I2OSP(R, n) | I2OSP(S, n)` that `XKMSService.SignOTAImage` returns
-  for the OTA_AUTH image signature (ruling 136); every other signature stays
+  for the OTA_AUTH image signature; every other signature stays
   ASN.1 DER.
+- `rfc-9883.txt` — IETF RFC 9883, "An Attribute for Statement of Possession
+  of a Private Key", copied verbatim from
+  https://www.rfc-editor.org/rfc/rfc9883.txt. The proof of possession in a
+  request for the certificate of a key that cannot sign (SPEC row `pq-x509`).
+- `rfc-9935.txt` — IETF RFC 9935, "Internet X.509 Public Key Infrastructure -
+  Algorithm Identifiers for the Module-Lattice-Based Key-Encapsulation
+  Mechanism (ML-KEM)", copied verbatim from
+  https://www.rfc-editor.org/rfc/rfc9935.txt. The form of an ML-KEM
+  certificate (SPEC row `pq-x509`).
 - `rfc-7517.txt`, `rfc-7518.txt` — IETF RFC 7517, "JSON Web Key (JWK)", and
   RFC 7518, "JSON Web Algorithms (JWA)", copied verbatim from
   https://www.rfc-editor.org/rfc/rfc7517.txt and
@@ -147,6 +182,23 @@ implementation work does not depend on the publisher's site staying up.
   RFC 7517 §4 JWK whose EC members follow RFC 7518 §6.2.1 and whose `alg` is
   RFC 7518 §3.4 `ES256`. Its `kid` (§4.5) is `jwk.SPKIKeyID`, the value every
   session token's `kid` header carries.
+- `rfc-8554.txt`, `rfc-9858.txt` — IETF RFC 8554, "Leighton-Micali Hash-Based
+  Signatures", and RFC 9858, "Additional Parameter Sets for HSS/LMS Hash-Based
+  Signatures", copied verbatim from https://www.rfc-editor.org/rfc/rfc8554.txt
+  and https://www.rfc-editor.org/rfc/rfc9858.txt. `pkg/quantum/hsslms` verifies
+  the signatures of RFC 8554 §4 to §6 with the parameter sets of both, and its
+  `testdata/` holds the vectors of RFC 8554 Appendix F and RFC 9858 Appendix A.
+- `NIST.SP.800-208.pdf` — NIST SP 800-208, "Recommendation for Stateful
+  Hash-Based Signature Schemes", October 2020. §4 gives the LMS and HSS
+  parameter sets `pkg/quantum/hsslms` accepts and requires one hash function
+  for a whole HSS key; §8.1 allows signing only in a hardware module that keeps
+  the private key, which is why the package only verifies.
+- `rfc-9111.txt` — IETF RFC 9111, "HTTP Caching". The caching rules that
+  `pkg/attestation/android/statuslist_http.go` applies to the Android
+  attestation status list.
+- `android-key-attestation.md` — the Android documentation page on key
+  attestation, with the certificate revocation status list that
+  `pkg/attestation/android/revocation.go` checks.
 - `NIST.SP.800-76-2.pdf` — NIST SP 800-76-2, "Biometric Specifications for
   Personal Identity Verification".
 - `NIST.SP.800-78-5.pdf` — NIST SP 800-78-5, "Cryptographic Algorithms and Key
@@ -173,5 +225,7 @@ implementation work does not depend on the publisher's site staying up.
   (`docs/content/spec/auth/token.md` at tag `v3.0.0`). The `401` challenge,
   token request and `Bearer` retry `remote_digest` follows when a registry
   asks for a token (GHCR, Gitea).
+- `suit/` — the IETF SUIT manifest and its algorithm profiles, indexed in
+  [suit/README.md](suit/README.md).
 - `rats/` — the IETF RATS, EAT, CoRIM, CMW, CSR-attestation and ACME
   device-attestation specifications, indexed in [rats/README.md](rats/README.md).

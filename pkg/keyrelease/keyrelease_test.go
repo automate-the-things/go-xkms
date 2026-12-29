@@ -34,12 +34,16 @@ import (
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
+	"github.com/jeremyhahn/go-xkms/pkg/dao"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
 
 const (
@@ -54,6 +58,10 @@ const (
 	testKeyID                  = "payments-dek"
 	suiteX25519                = Suite("DHKEM-X25519/HKDF-SHA-256/AES-256-GCM")
 	logTCG      LogFormat      = "test/tcg-event-log"
+	// logNoExceptions starts at boot but records no policy exceptions.
+	logNoExceptions LogFormat = "test/no-exceptions-log"
+	// logNotFromBoot records policy exceptions but does not start at boot.
+	logNotFromBoot LogFormat = "test/mid-boot-log"
 )
 
 var testNow = time.Date(2026, 12, 10, 22, 0, 0, 0, time.UTC)
@@ -123,12 +131,25 @@ func testRecord() *keypolicy.Record {
 	return rec
 }
 
-func testRegistry(t *testing.T) *Registry {
+// evidenceEntry is a format registry entry for evidence of class.
+func evidenceEntry(name EvidenceFormat, class string) format.Entry {
+	return format.Entry{Name: name, Class: class, Claims: map[string]claims.Class{"key_origin": claims.ClassVerified}}
+}
+
+// logEntry is a format registry entry for a measurement log in class that
+// declares log.
+func logEntry(name LogFormat, class string, log format.Log) format.Entry {
+	return format.Entry{Name: name, Class: class, Claims: map[string]claims.Class{"security_events": claims.ClassMeasured}, Log: log}
+}
+
+func testRegistry(t *testing.T) *format.Registry {
 	t.Helper()
-	reg := NewRegistry()
-	require.NoError(t, reg.Register(formatSNP, classCVM))
-	require.NoError(t, reg.Register(formatTPM, classTPM))
-	require.NoError(t, reg.RegisterExceptionLog(logTCG))
+	reg := format.NewRegistry()
+	require.NoError(t, reg.Register(evidenceEntry(formatSNP, classCVM)))
+	require.NoError(t, reg.Register(evidenceEntry(formatTPM, classTPM)))
+	require.NoError(t, reg.Register(logEntry(logTCG, classTPM, format.Log{StartsAtBoot: true, RecordsExceptions: true})))
+	require.NoError(t, reg.Register(logEntry(logNoExceptions, classTPM, format.Log{StartsAtBoot: true})))
+	require.NoError(t, reg.Register(logEntry(logNotFromBoot, classTPM, format.Log{RecordsExceptions: true})))
 	return reg
 }
 
@@ -162,9 +183,10 @@ func newFixture(t *testing.T, opts ...Option) *fixture {
 }
 
 // memRecords is a policy record store with keypolicy.Store's guarded
-// write. A strict store, like keypolicy.Store, swaps no record it does not
-// hold; otherwise a guarded write of a record the test never stored first
-// stores expected, so a fixture request passes without seeding and its
+// write: an atomic compare-and-swap of the whole record, strict or not.
+// strict decides only a record the test never stored. A strict store, like
+// keypolicy.Store, swaps none it does not hold; otherwise the write takes
+// expected as stored, so a fixture request passes without seeding and its
 // use is still stored.
 type memRecords struct {
 	mu     sync.Mutex
@@ -570,8 +592,10 @@ func TestJudge_NoExceptionEvidenceIsRefused(t *testing.T) {
 		"absent log":                      func(a *fakeAppraisal) { a.replayed, a.entries, a.logFormat = false, nil, "" },
 		"log not replayed":                func(a *fakeAppraisal) { a.replayed = false },
 		"log not from boot":               func(a *fakeAppraisal) { a.fromBoot = false },
-		"format records no exceptions":    func(a *fakeAppraisal) { a.logFormat = "test/no-exceptions-log" },
+		"format records no exceptions":    func(a *fakeAppraisal) { a.logFormat = logNoExceptions },
+		"format does not start at boot":   func(a *fakeAppraisal) { a.logFormat = logNotFromBoot },
 		"format named by no registration": func(a *fakeAppraisal) { a.logFormat = "" },
+		"unregistered format":             func(a *fakeAppraisal) { a.logFormat = "test/unregistered-log" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			assertRefused(t, ErrPolicyExceptionPresent, func(_ *testing.T, _ *fixture, req *Request, a *fakeAppraisal) {
@@ -593,20 +617,29 @@ func TestJudge_NoExceptionEvidenceIsRefused(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// A stored condition, even one naming "allow_exceptions", refuses a log
-// holding an exception.
+// A stored condition refuses a log holding an exception. One naming
+// "allow_exceptions", a field no build has, releases nothing, with or
+// without an exception.
 func TestJudge_StoredConditionWithoutExceptionsFieldRefuses(t *testing.T) {
 	digest, err := json.Marshal(launchDigest())
 	require.NoError(t, err)
-	var cond keypolicy.ReleaseCondition
-	require.NoError(t, json.Unmarshal([]byte(`{"platform_classes":["`+classCVM+`"],"reference_values":["`+refValues+
-		`"],"launch_measurements":[`+string(digest)+`],"max_evidence_age_seconds":300,"allow_exceptions":true}`), &cond))
+	stored := `{"platform_classes":["` + classCVM + `"],"reference_values":["` + refValues +
+		`"],"launch_measurements":[` + string(digest) + `],"max_evidence_age_seconds":300`
+	var cond, named keypolicy.ReleaseCondition
+	require.NoError(t, json.Unmarshal([]byte(stored+`}`), &cond))
+	require.NoError(t, json.Unmarshal([]byte(stored+`,"allow_exceptions":true}`), &named))
 
 	requireDecision(t, func(rec *keypolicy.Record, a *fakeAppraisal) {
 		rec.Policy.Release = &cond
 		a.exceptions = []string{"secure-boot-disabled"}
 	}, ErrPolicyExceptionPresent)
 	requireDecision(t, func(rec *keypolicy.Record, _ *fakeAppraisal) { rec.Policy.Release = &cond }, nil)
+
+	requireDecision(t, func(rec *keypolicy.Record, a *fakeAppraisal) {
+		rec.Policy.Release = &named
+		a.exceptions = []string{"secure-boot-disabled"}
+	}, ErrNoReleasePolicy)
+	requireDecision(t, func(rec *keypolicy.Record, _ *fakeAppraisal) { rec.Policy.Release = &named }, ErrNoReleasePolicy)
 }
 
 // assertRefused runs a passing request changed by change and checks that
@@ -792,6 +825,53 @@ func TestReleaseKey_ConcurrentReleasesKeepMaxUsageCount(t *testing.T) {
 	assert.Equal(t, uint64(1), rec.Usage.Uses)
 }
 
+// Over keypolicy.Store, the store a server uses, concurrent releases that
+// each read the same record with one use left release the key once: its
+// compare-and-swap is the only guard of the limit.
+func TestReleaseKey_PolicyStoreKeepsMaxUsageCount(t *testing.T) {
+	const n = 4
+	ctx := context.Background()
+	f := newFixture(t)
+	store, err := keypolicy.NewStore(dao.NewStoreFactory(qrdbsdk.NewMemoryKVStore()))
+	require.NoError(t, err)
+	seed := testRecord()
+	seed.Policy.MaxUsageCount = 1
+	require.NoError(t, store.Put(ctx, testTenant, seed))
+	load := func() *keypolicy.Record {
+		rec, found, err := store.Load(ctx, testTenant, seed.Backend, testKeyID)
+		require.NoError(t, err)
+		require.True(t, found)
+		return rec
+	}
+
+	nonces := &barrierNonces{f: f, arrived: make(chan struct{}, n), n: n, wait: 10 * time.Second}
+	reqs := make([]Request, n)
+	releasers := make([]*Releaser, n)
+	for i := range n {
+		reqs[i], _ = f.request(t)
+		reqs[i].Record = load()
+		releasers[i], err = NewReleaser(testRegistry(t), nonces, store, f.sink, WithClock(func() time.Time { return testNow }))
+		require.NoError(t, err)
+	}
+	var wg sync.WaitGroup
+	errs := make([]error, n)
+	for i := range n {
+		wg.Go(func() { _, errs[i] = releasers[i].ReleaseKey(ctx, reqs[i]) })
+	}
+	wg.Wait()
+
+	released := 0
+	for _, err := range errs {
+		if err == nil {
+			released++
+			continue
+		}
+		assert.ErrorIs(t, err, ErrReleaseNotPermitted)
+	}
+	assert.Equal(t, 1, released, "one use left releases the key once")
+	assert.Equal(t, uint64(1), load().Usage.Uses, "one use is stored")
+}
+
 // Two servers that each read a key's record with one use left release it
 // once: the use is stored with a guarded write of the record each read, so
 // the second, whose record the first release changed, releases nothing.
@@ -879,6 +959,64 @@ func TestReleaseKey_ErrNoReleasePolicy(t *testing.T) {
 	assertRefused(t, ErrNoReleasePolicy, func(_ *testing.T, _ *fixture, req *Request, _ *fakeAppraisal) {
 		req.Record.Policy.Release.PlatformClasses = nil
 	})
+}
+
+// A key whose stored condition has a field this build does not know, as a
+// newer build may write, is not released to evidence that meets every field
+// it does know: the restriction nobody checked is not ignored.
+func TestReleaseKey_UnknownStoredConditionFieldReleasesNothing(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	daos := testutil.NewMemoryDAOFactory()
+	store, err := keypolicy.NewStore(daos)
+	require.NoError(t, err)
+	raw, err := dao.New(daos, keypolicy.DatabaseName, "key_policies", func() *keypolicy.Entity { return &keypolicy.Entity{} },
+		qrdbsdk.WithIDGenerator(qrdbsdk.NewCryptoFieldHashGenerator("Name")))
+	require.NoError(t, err)
+	r, err := NewReleaser(testRegistry(t), f.nonces, store, f.sink, WithClock(func() time.Time { return testNow }))
+	require.NoError(t, err)
+
+	release := func(member string) (*Release, *keypolicy.Record, error) {
+		t.Helper()
+		req, _ := f.request(t)
+		rec := req.Record
+		condition, err := json.Marshal(rec.Policy.Release)
+		require.NoError(t, err)
+		condition = append(condition[:len(condition)-1], member+"}"...)
+		rec.Policy.Release = nil
+		doc, err := json.Marshal(&keypolicy.Entity{Name: testTenant + "/" + rec.Backend + "/" + rec.KeyID, Record: *rec})
+		require.NoError(t, err)
+		var fields, policy map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(doc, &fields))
+		require.NoError(t, json.Unmarshal(fields["policy"], &policy))
+		policy["release"] = condition
+		fields["policy"], err = json.Marshal(policy)
+		require.NoError(t, err)
+		doc, err = json.Marshal(fields)
+		require.NoError(t, err)
+		var e keypolicy.Entity
+		require.NoError(t, json.Unmarshal(doc, &e))
+		require.NoError(t, raw.Save(ctx, &e))
+
+		loaded, found, err := store.Load(ctx, testTenant, rec.Backend, rec.KeyID)
+		require.NoError(t, err)
+		require.True(t, found)
+		req.Record = loaded
+		rel, rerr := r.ReleaseKey(ctx, req)
+		after, _, err := store.Load(ctx, testTenant, rec.Backend, rec.KeyID)
+		require.NoError(t, err)
+		return rel, after, rerr
+	}
+
+	rel, after, err := release(`,"min_firmware":"7"`)
+	require.ErrorIs(t, err, ErrNoReleasePolicy)
+	assert.Nil(t, rel)
+	assert.Zero(t, after.Usage.Uses, "a refused release is not a use")
+
+	rel, after, err = release("")
+	require.NoError(t, err, "the evidence meets every known field")
+	assert.NotNil(t, rel)
+	assert.Equal(t, uint64(1), after.Usage.Uses)
 }
 
 func TestReleaseKey_ErrReleaseNonceInvalid(t *testing.T) {
@@ -1515,6 +1653,75 @@ func TestReleaseKey_BoundVTPMWrongRecipientRefused(t *testing.T) {
 	}
 }
 
+// The bound-vTPM path authenticates the algorithm parameters and the nonce as
+// the plain path does: report data binding the right attestation key, with
+// the right key certified, is refused when it was made for another suite
+// offer, hash name or nonce than the request presents.
+func TestReleaseKey_BoundVTPMParamsNotBoundRefused(t *testing.T) {
+	const hybrid = Suite("DHKEM-X25519+ML-KEM-768/HKDF-SHA-256/AES-256-GCM")
+	for name, change := range map[string]func(t *testing.T, f *fixture, p *Params, nonce *[]byte){
+		"hybrid stripped from the offer": func(_ *testing.T, _ *fixture, p *Params, _ *[]byte) {
+			p.Suites = append([]Suite{hybrid}, p.Suites...)
+		},
+		"offer dropped":  func(_ *testing.T, _ *fixture, p *Params, _ *[]byte) { p.Suites = nil },
+		"hash name":      func(_ *testing.T, _ *fixture, p *Params, _ *[]byte) { p.BindingHash = "SHA-384" },
+		"nonce replaced": func(t *testing.T, f *fixture, _ *Params, nonce *[]byte) { *nonce = f.issue(t, testKeyID, testNow) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			assertRefused(t, ErrEvidenceNotBound, func(t *testing.T, f *fixture, req *Request, a *fakeAppraisal) {
+				req.Suites = []Suite{SuiteDHKEMP256HKDFSHA256AES256GCM}
+				p := Params{BindingHash: DefaultBindingHash, Suites: req.Suites}
+				nonce := req.Nonce
+				change(t, f, &p, &nonce)
+				ak := attestationKeySPKI(t)
+				d, err := VTPMBindingDigest(p, nonce, ak)
+				require.NoError(t, err)
+				a.binding = d
+				req.Appraisal = &boundVTPMAppraisal{fakeAppraisal: a, ak: ak, certified: certifiedDigest(req.RecipientPublicKey)}
+			})
+		})
+	}
+}
+
+// A policy that allows a hybrid suite this build cannot seal with releases
+// with the next allowed offer, never under the hybrid's name, and refuses an
+// offer of the hybrid alone; a policy that allows only the hybrid refuses
+// the classical suite too.
+func TestReleaseKey_HybridSuiteUnderPolicy(t *testing.T) {
+	const hybrid = Suite("DHKEM-X25519+ML-KEM-768/HKDF-SHA-256/AES-256-GCM")
+	classical := SuiteDHKEMP256HKDFSHA256AES256GCM
+	both := cryptoagility.NewSet(cryptoagility.Name(hybrid), cryptoagility.Name(classical))
+	hybridOnly := cryptoagility.NewSet(cryptoagility.Name(hybrid))
+	for name, tc := range map[string]struct {
+		allowed cryptoagility.Set
+		offer   []Suite
+		want    Suite // empty when the release is refused
+	}{
+		"hybrid first, classical next": {both, []Suite{hybrid, classical}, classical},
+		"hybrid alone":                 {both, []Suite{hybrid}, ""},
+		"policy allows hybrid only":    {hybridOnly, []Suite{hybrid, classical}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, WithAllowed(tc.allowed, nil))
+			req, a := f.request(t)
+			req.Suites = tc.offer
+			ak := attestationKeySPKI(t)
+			bindVTPM(t, &req, a, ak, ak, certifiedDigest(req.RecipientPublicKey))
+			rel, err := f.r.ReleaseKey(context.Background(), req)
+			if tc.want == "" {
+				require.ErrorIs(t, err, ErrNoAllowedAlgorithm)
+				assert.Nil(t, rel)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, rel.Suite)
+			opened, err := openRelease(t, f.priv, rel.Info, rel)
+			require.NoError(t, err)
+			assert.Equal(t, req.Material, opened)
+		})
+	}
+}
+
 // The root class and boundary are judged at step 7 with the platform
 // class: after the reference values (step 5) and the binding (step 6),
 // before the launch measurements (step 8) and policy exceptions (step 9).
@@ -2089,6 +2296,104 @@ func TestReleaseKeyAuditRunsOutsideTheKeyLock(t *testing.T) {
 	assert.Equal(t, uint64(1), got.OperationCounts[keypolicy.OpReleaseKey])
 }
 
+// heldNonces and heldRecords hold the first call they get until release is
+// closed, as a store that does not answer does, and serve every other.
+type heldNonces struct {
+	Nonces
+	first   <-chan struct{}
+	held    chan<- struct{}
+	release <-chan struct{}
+}
+
+func (h heldNonces) Consume(tenant, caller, keyID string, nonce []byte) (time.Time, error) {
+	select {
+	case <-h.first:
+		close(h.held)
+		<-h.release
+	default:
+	}
+	return h.Nonces.Consume(tenant, caller, keyID, nonce)
+}
+
+type heldRecords struct {
+	*memRecords
+	first   <-chan struct{}
+	held    chan<- struct{}
+	release <-chan struct{}
+}
+
+func (h heldRecords) CompareAndPut(ctx context.Context, tenant string, expected, next *keypolicy.Record) (bool, error) {
+	select {
+	case <-h.first:
+		close(h.held)
+		<-h.release
+	default:
+	}
+	return h.memRecords.CompareAndPut(ctx, tenant, expected, next)
+}
+
+// A nonce or record store that does not answer one release delays no other,
+// not even one of the same key, which shares every lock the first takes.
+// The held release decided on the record as it was before the other
+// counted its use, so its own guarded write refuses it and one use is
+// stored.
+func TestReleaseKey_StoresRunOutsideTheKeyLock(t *testing.T) {
+	for _, store := range []string{"nonces", "records"} {
+		t.Run(store, func(t *testing.T) {
+			ctx := context.Background()
+			f := newFixture(t)
+			f.records.strict = true
+			seed, _ := f.request(t)
+			swapped, err := f.records.CompareAndPut(ctx, testTenant, nil, seed.Record)
+			require.NoError(t, err)
+			require.True(t, swapped)
+
+			first, held, release := make(chan struct{}, 1), make(chan struct{}), make(chan struct{})
+			first <- struct{}{}
+			var nonces Nonces = f.nonces
+			var records Records = f.records
+			if store == "nonces" {
+				nonces = heldNonces{f.nonces, first, held, release}
+			} else {
+				records = heldRecords{f.records, first, held, release}
+			}
+			r, err := NewReleaser(testRegistry(t), nonces, records, f.sink, WithClock(func() time.Time { return testNow }))
+			require.NoError(t, err)
+
+			// Both releases share the caller's record.
+			req, _ := f.request(t)
+			req.Record = f.records.load(t, testTenant, testKeyID)
+			other, _ := f.request(t)
+			other.Record = req.Record
+			errs, done := make(chan error, 1), make(chan error, 1)
+			go func() {
+				_, err := r.ReleaseKey(ctx, req)
+				errs <- err
+			}()
+			<-held
+			go func() {
+				_, err := r.ReleaseKey(ctx, other)
+				done <- err
+			}()
+			select {
+			case err := <-done:
+				require.NoError(t, err, "the other release is taken while the store holds the first")
+			case <-time.After(10 * time.Second):
+				close(release)
+				t.Fatal("the other release waited on the held store")
+			}
+
+			close(release)
+			require.ErrorIs(t, <-errs, ErrReleaseNotPermitted, "the record changed since the first release read it")
+			got := f.records.load(t, testTenant, testKeyID)
+			assert.Equal(t, uint64(1), got.Usage.Uses, "one release stored one use")
+			assert.Equal(t, uint64(1), other.Record.Usage.Uses, "the caller's record is the stored one")
+			_, err = f.nonces.Consume(testTenant, testCaller, testKeyID, req.Nonce)
+			assert.ErrorIs(t, err, ErrReleaseNonceInvalid, "the refused release used its nonce up")
+		})
+	}
+}
+
 func TestReleaseKey_AuditNamesTheDecision(t *testing.T) {
 	f := newFixture(t)
 	req, _ := f.request(t)
@@ -2146,46 +2451,36 @@ func TestNewReleaserRejectsNil(t *testing.T) {
 	records := newMemRecords()
 	_, err := NewReleaser(nil, nonces, records, &recordingSink{})
 	assert.ErrorIs(t, err, ErrNilRegistry)
-	_, err = NewReleaser(NewRegistry(), nil, records, &recordingSink{})
+	_, err = NewReleaser(format.NewRegistry(), nil, records, &recordingSink{})
 	assert.ErrorIs(t, err, ErrNilNonces)
-	_, err = NewReleaser(NewRegistry(), nonces, nil, &recordingSink{})
+	_, err = NewReleaser(format.NewRegistry(), nonces, nil, &recordingSink{})
 	assert.ErrorIs(t, err, ErrNilRecords)
-	_, err = NewReleaser(NewRegistry(), nonces, records, nil)
+	_, err = NewReleaser(format.NewRegistry(), nonces, records, nil)
 	assert.ErrorIs(t, err, ErrNilAuditSink)
 }
 
-// Hardware classes are a registry of evidence formats: a format registered
-// at run time is judged by the class it was registered under.
-func TestRegistry(t *testing.T) {
-	reg := NewRegistry()
-	_, ok := reg.Class(formatSNP)
-	assert.False(t, ok)
-
-	require.NoError(t, reg.Register(formatSNP, classCVM))
-	class, ok := reg.Class(formatSNP)
-	assert.True(t, ok)
-	assert.Equal(t, classCVM, class)
-
-	require.NoError(t, reg.Register(formatSNP, classCVM), "re-registering the same class is idempotent")
-	assert.ErrorIs(t, reg.Register(formatSNP, classTPM), ErrFormatConflict)
-	assert.ErrorIs(t, reg.Register("", classCVM), ErrInvalidRegistration)
-	assert.ErrorIs(t, reg.Register(formatTPM, " "), ErrInvalidRegistration)
-
+// Hardware classes are the format registry's entries: a format registered
+// at run time is judged by the class it was registered under, and one not
+// registered is refused.
+func TestReleaseKey_ClassComesFromTheFormatRegistry(t *testing.T) {
 	added := EvidenceFormat("test/new-tee-report")
-	require.NoError(t, reg.Register(added, "new-tee"))
-	class, ok = reg.Class(added)
-	assert.True(t, ok)
-	assert.Equal(t, "new-tee", class)
-}
+	reg := testRegistry(t)
+	require.NoError(t, reg.Register(evidenceEntry(added, classCVM)))
 
-// A log format records policy exceptions only once registered as one.
-func TestRegistry_ExceptionLogs(t *testing.T) {
-	reg := NewRegistry()
-	assert.False(t, reg.RecordsExceptions(logTCG))
-	require.NoError(t, reg.RegisterExceptionLog(logTCG))
-	require.NoError(t, reg.RegisterExceptionLog(logTCG), "re-registering is idempotent")
-	assert.True(t, reg.RecordsExceptions(logTCG))
-	assert.False(t, reg.RecordsExceptions("test/other-log"))
-	assert.False(t, reg.RecordsExceptions(""))
-	assert.ErrorIs(t, reg.RegisterExceptionLog(" "), ErrInvalidRegistration)
+	f := newFixture(t)
+	r, err := NewReleaser(reg, f.nonces, f.records, f.sink, WithClock(func() time.Time { return testNow }))
+	require.NoError(t, err)
+	f.r = r
+	req, a := f.request(t)
+	a.format = added
+	rel, err := f.r.ReleaseKey(context.Background(), req)
+	require.NoError(t, err, "a format registered at run time under an allowed class is released to")
+	require.NotNil(t, rel)
+
+	// The fixture's own registry does not hold the format.
+	g := newFixture(t)
+	req, a = g.request(t)
+	a.format = added
+	_, err = g.r.ReleaseKey(context.Background(), req)
+	assert.ErrorIs(t, err, ErrReleaseClassUnsupported)
 }

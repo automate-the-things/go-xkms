@@ -63,6 +63,9 @@ type LocalGenerateKeyParams struct {
 	// phone refuses exportable asymmetric keys (hardware-backing is required
 	// for asymmetric keys on a security key).
 	Exportable bool `json:"exportable,omitempty"`
+	// KeyType optionally names what the key is for (go-xkey sends "dpop").
+	// Empty is not sent, so an older phone sees the message it always has.
+	KeyType string `json:"keyType,omitempty"`
 }
 
 // LocalGenerateKeyResult contains the result of local.generateKey.
@@ -75,7 +78,9 @@ type LocalGenerateKeyResult struct {
 	SecurityLevel string `json:"securityLevel"` // "tee" or "strongbox"
 }
 
-// LocalSignParams contains parameters for local.sign.
+// LocalSignParams contains parameters for local.sign. Data is the whole
+// message: the phone hashes it with the hash of the key's algorithm, so a
+// digest sent here would be hashed twice.
 type LocalSignParams struct {
 	KeyID                    string `json:"keyId"`
 	Data                     []byte `json:"data"`

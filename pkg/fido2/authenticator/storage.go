@@ -100,13 +100,15 @@ type SerializableState struct {
 	// SOPINSet indicates whether SO PIN has been configured.
 	SOPINSet bool `json:"so_pin_set,omitempty"`
 
-	// SOPINSalt is the random salt for SO PIN Argon2id derivation.
+	// SOPINSalt is the random salt of the SO PIN's key derivation.
 	SOPINSalt []byte `json:"so_pin_salt,omitempty"`
 
-	// SOPINIterations is the Argon2id time parameter for SO PIN.
+	// SOPINIterations is the Argon2id time parameter for SO PIN, or its
+	// PBKDF2 iteration count.
 	SOPINIterations uint32 `json:"so_pin_iterations,omitempty"`
 
-	// SOPINMemory is the Argon2id memory parameter in KiB for SO PIN.
+	// SOPINMemory is the Argon2id memory parameter in KiB for SO PIN. It and
+	// SOPINParallelism are 0 under PBKDF2.
 	SOPINMemory uint32 `json:"so_pin_memory,omitempty"`
 
 	// SOPINParallelism is the Argon2id parallelism parameter for SO PIN.

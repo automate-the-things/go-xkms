@@ -34,7 +34,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"runtime/debug"
 	"strings"
 	"testing"
@@ -365,9 +364,11 @@ func xkmsctlBinary(t *testing.T) string {
 			}
 		}
 	}
-	_, here, _, ok := runtime.Caller(0)
-	require.True(t, ok)
-	root := filepath.Join(filepath.Dir(here), "..", "..", "..")
+	// The test runs in its package directory; runtime.Caller names no
+	// source path under -trimpath (#2309).
+	wd, err := os.Getwd()
+	require.NoError(t, err)
+	root := filepath.Join(wd, "..", "..", "..")
 	bin := filepath.Join(t.TempDir(), "xkmsctl")
 	cmd := exec.Command("go", "build", "-tags", strings.Join(tags, ","), "-o", bin, "./cmd/xkmsctl")
 	cmd.Dir = root

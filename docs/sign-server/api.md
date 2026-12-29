@@ -1,6 +1,6 @@
 # Sign Server — API
 
-> **Status: NORMATIVE** · Feature: `sign-server` · Repo: `go-xkms` · Last verified: 2026-10-01
+> **Status: NORMATIVE** · Feature: `sign-server` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 The sign server has no network API of its own. On its unix socket it serves a
 subset of the keystore gRPC service (`xkms.v1.KeystoreService`), the one a
@@ -14,7 +14,7 @@ remote-mode PKCS#11 module needs to sign:
 | `PKCS11StatePut`, `PKCS11StatePutIfAbsent`, `PKCS11StateCAS`, `PKCS11StateCAD`, `PKCS11StateDelete` | the token is a configured slot and the key is under `pkcs11/counters/token/` |
 
 Every other RPC, and every streaming RPC, answers `PermissionDenied`. A peer
-whose uid and gid are not allowlisted is refused when it connects, so its first
+whose uid and gid are not allowlisted, or that `PeerAdmission` refuses, is refused when it connects, so its first
 RPC fails with `Unavailable`.
 
 Request and response shapes are the keystore service's; see

@@ -1,9 +1,15 @@
 # TPM 2.0 — CLI
 
-> **Status: NORMATIVE** · Feature: `tpm2` · Repo: `go-xkms` · Last verified: 2026-09-30
+> **Status: NORMATIVE** · Feature: `tpm2` · Repo: `go-xkms` · Last verified: 2026-12-27
 
-`xkmsctl` has **no `tpm` command group**. The TPM is reached through whichever
-feature is using it, by selecting it as the backend or strategy:
+`xkmsctl tpm` holds TPM policies (`tpm policy`, see
+[`../tpm-policies/cli.md`](../tpm-policies/cli.md)) and their signing
+authority (`tpm authority rotate`); it has no verb that drives the TPM itself.
+A tenant's TPM mode is set with
+`xkmsctl tenant tpm-mode <tenant-id> [none|shared|vtpm]`, and the virtual TPM
+of a `vtpm` tenant with `xkmsctl tenant vtpm`.
+The TPM is reached through whichever feature is using it, by selecting it as
+the backend or strategy:
 
 | To do this | Use | Documented in |
 |---|---|---|
@@ -14,37 +20,48 @@ feature is using it, by selecting it as the backend or strategy:
 | manage the TPM-backed PIN | `xkmsctl pin …` | [`../pin-management/cli.md`](../pin-management/cli.md) |
 | store PIV certificates in NV | `xkmsctl piv …` (server configured `tpm2`) | [`../piv-smartcard/cli.md`](../piv-smartcard/cli.md) |
 | enroll a device by its TPM | `trusted-acme-client device enroll` | [`../acme-issuance/cli.md`](../acme-issuance/cli.md) |
-| issue EK/AK certificates | the `ca tcg` API surface | [`../certificate-authority/api.md`](../certificate-authority/api.md) |
+| issue a device's IAK, IDevID and LAK certificates | `xkmsctl ca tcg enroll`, `enroll-complete`, `issue-lak`; there is no standalone AK certificate | [`../certificate-authority/api.md`](../certificate-authority/api.md) |
+| issue an EK certificate | ACME `endorse-01`; no `ca tcg` call issues one | [`../acme-issuance/api.md`](../acme-issuance/api.md) |
 
 The desktop companion does have a group — `xkey tpm` — covering PCR policies
 and TPM state from the client side. See the xkey documentation.
 
-## Device identity enrollment: no flags changed, the ceremony did
+## Device identity enrollment
 
-`xkmsctl ca tcg sign` (`cmd/xkmsctl/ca_tcg.go`) is the CA side: it signs a
-packed `TCG_CSR_IDEVID` to issue the IAK and IDevID certificates. Its flags
-are unchanged. What changed is the device side that produced the CSR: the
-`TPM2_Certify` proving the IDevID lives in the same TPM as the IAK now runs
+The CA side is two commands (`cmd/xkmsctl/ca_tcg.go`):
+
+```
+xkmsctl ca tcg enroll --cn "Device-001" --packed-csr tcg_csr.bin
+xkmsctl ca tcg enroll-complete --enrollment-id <id> --activated-secret secret.bin
+```
+
+`enroll` verifies the packed `TCG_CSR_IDEVID` and the EK chain and returns an
+enrollment ID and a credential challenge. The device answers it with
+`TPM2_ActivateCredential`, and `enroll-complete` presents the recovered secret;
+only then does the CA issue the IAK and IDevID certificates.
+`ca tcg sign-csr` and `ca tcg issue-ek` carry no such proof, and the CA refuses
+every call to them (`ErrTCGActivationRequired`, `ErrTCGEKActivationRequired`).
+
+On the device side, the
+`TPM2_Certify` proving the IDevID lives in the same TPM as the IAK runs
 under the IDevID's ADMIN-role policy as the Privacy Administrator, which
 requires the endorsement hierarchy authorization (`ek.hierarchy-auth`) at
 provisioning time. A device whose provisioning config lacks it cannot produce
 a certifiable IDevID, and says so (`ErrDevIDPolicySession`) rather than
 emitting an unverifiable CSR. See `user.md`, "Identity keys".
 
-Two further changes on the device side that a CA operator will see: the
-packed CSR's first four bytes are now `01 00 01 00` (§13.1's structure
-version for an IDevID CSR) instead of `00 00 01 00` — `xkmsctl ca tcg sign`
-and the ACME `enroll-01` path accept both — and a device whose EK certificate
-is missing no longer produces a CSR at all; its `xkmsd` install stops with
-`ErrDevIDProvisionEKCert`. See `user.md`, "Provisioning either completes or
-refuses".
+A CA operator sees two things on the device side: the packed CSR's first four
+bytes are `01 00 01 00` (§13.1's structure version for an IDevID CSR), and
+`xkmsctl ca tcg enroll` and the ACME `enroll-01` path also accept
+`00 00 01 00`; and a device whose EK certificate is missing produces no CSR:
+`TPM2.Install` stops with `ErrDevIDProvisionEKCert`. See `user.md`,
+"Provisioning either completes or refuses".
 
-The identity keys themselves also changed shape, and no flag says so: they now
-carry the `'IDEVID'` / `'IAK'` `unique` strings of TCG §7.3.1, an RSA IDevID
-names no signature scheme, and `tpm.device-string` in the server configuration
-appends the optional per-device string. All three are inputs to how the TPM
-derives the key, so a device provisioned before this release presents a
-different key to `ca tcg sign` than it did and needs its certificates
+The identity keys carry the `'IDEVID'` / `'IAK'` `unique` strings of TCG
+§7.3.1, an RSA IDevID names no signature scheme, and `device-string` in
+the device's `tpm2.Config` appends the optional per-device string. All three are
+inputs to how the TPM derives the key, so a device provisioned without them
+presents a different key to `ca tcg enroll` and needs its certificates
 re-issued. See `user.md`, "Upgrading a device provisioned before this
 release".
 
@@ -54,7 +71,7 @@ Two things are worth confirming on any TPM deployment, because a healthy TPM, a
 simulator and a locked-out TPM all look the same until something fails:
 
 ```
-xkmsctl backends get tpm2 -o json     # is tpm2 configured, and what can it do?
+xkmsctl backends info tpm2 -o json    # is tpm2 configured, and what can it do?
 xkmsctl pin lockout -o json           # is the TPM in dictionary-attack lockout?
 ```
 
@@ -71,6 +88,6 @@ blocks rather than being refused, which looks like a hang.
 
 ## Parity coverage
 
-No verbs, so no `CommandDefinition` entries. TPM coverage rides on the features
-that use it — `key-generate-*`, `seal`, `unseal`, `can-seal`, `tls-cert` — plus
+The `tpm policy` verbs have `tpm-policy-*` `CommandDefinition` entries. Other
+TPM coverage rides on the features that use it — `key-generate-tpm2`, `seal`, `unseal`, `can-seal` — plus
 the large simulator suite in `pkg/tpm2` and `test/integration/tpm2`.

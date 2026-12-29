@@ -24,20 +24,11 @@ import {
   VaultPasskeyUnavailableError,
   type VaultPasskeyPlatform,
 } from './vaultPasskey.js';
+import { hex, unhex } from './testutil.js';
 import { bufferToBase64url, base64urlToBuffer } from './webauthn.js';
 import type { PasswordVaultFactor } from './types/passwords.js';
 
 const RP = 'kms.example.com';
-
-function hex(bytes: Uint8Array): string {
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-}
-
-function unhex(s: string): Uint8Array {
-  const out = new Uint8Array(s.length / 2);
-  for (let i = 0; i < out.length; i++) out[i] = parseInt(s.slice(2 * i, 2 * i + 2), 16);
-  return out;
-}
 
 function bytesOf(b64: string): Uint8Array {
   return new Uint8Array(base64urlToBuffer(b64));

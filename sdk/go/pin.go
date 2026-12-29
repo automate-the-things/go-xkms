@@ -132,6 +132,7 @@ const (
 // GeneratePIN returns a cryptographically random PIN of the requested length,
 // uniformly distributed among PINs satisfying policy. Every selected class
 // must be represented, and at least one known class must be selected.
+// Length must be at least the number of selected classes and at most 128.
 func GeneratePIN(length int, policy PINPolicy) (string, error) {
 	return staticpw.GeneratePIN(length, policy)
 }

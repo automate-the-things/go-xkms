@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
@@ -334,6 +335,7 @@ func AttestationResultToProto(r *transport.AttestationResult) *pb.AttestationRes
 			Kind: x.Kind, Grant: x.Grant, ImageDigest: x.ImageDigest,
 		})
 	}
+	out.LaunchCoverage = r.LaunchCoverage
 	for _, c := range r.Checks {
 		out.Checks = append(out.Checks, &pb.AttestationAppraisalCheck{
 			Name: c.Name, Outcome: string(c.Outcome), Reason: c.Reason,
@@ -347,6 +349,8 @@ func AttestationResultToProto(r *transport.AttestationResult) *pb.AttestationRes
 	}
 	out.FirmwareStages = stagesToProto(r.FirmwareStages)
 	out.BootStages = stagesToProto(r.BootStages)
+	out.UefiFirmware = stagesToProto(r.UEFIFirmware)
+	out.UefiBoot = stagesToProto(r.UEFIBoot)
 	return out
 }
 
@@ -357,7 +361,7 @@ func stagesToProto(stages appraisal.StageList) []*pb.AttestationStageClaim {
 	for _, c := range stages {
 		out = append(out, &pb.AttestationStageClaim{
 			Stage: c.Stage, Class: c.Class, Register: cloneU32(c.Register), Position: cloneU32(c.Position),
-			Algorithm: c.Algorithm, Digest: c.Digest, Report: c.Report,
+			Algorithm: c.Algorithm, Digest: c.Digest, Report: c.Report, Contents: c.Contents,
 		})
 	}
 	return out
@@ -369,7 +373,7 @@ func stagesFromProto(stages []*pb.AttestationStageClaim) appraisal.StageList {
 	for _, c := range stages {
 		out = append(out, appraisal.StageClaim{
 			Stage: c.GetStage(), Class: c.GetClass(), Register: cloneU32(c.Register), Position: cloneU32(c.Position),
-			Algorithm: c.GetAlgorithm(), Digest: c.GetDigest(), Report: c.GetReport(),
+			Algorithm: c.GetAlgorithm(), Digest: c.GetDigest(), Report: c.GetReport(), Contents: c.GetContents(),
 		})
 	}
 	return out
@@ -418,6 +422,7 @@ func AttestationResultFromProto(r *pb.AttestationResult) *transport.AttestationR
 			Kind: x.GetKind(), Grant: x.GetGrant(), ImageDigest: x.GetImageDigest(),
 		})
 	}
+	out.LaunchCoverage = r.GetLaunchCoverage()
 	for _, c := range r.GetChecks() {
 		out.Checks = append(out.Checks, appraisal.AppraisalCheck{
 			Name: c.GetName(), Outcome: appraisal.AppraisalOutcome(c.GetOutcome()), Reason: c.GetReason(),
@@ -431,6 +436,8 @@ func AttestationResultFromProto(r *pb.AttestationResult) *transport.AttestationR
 	}
 	out.FirmwareStages = stagesFromProto(r.GetFirmwareStages())
 	out.BootStages = stagesFromProto(r.GetBootStages())
+	out.UEFIFirmware = stagesFromProto(r.GetUefiFirmware())
+	out.UEFIBoot = stagesFromProto(r.GetUefiBoot())
 	return out
 }
 
@@ -536,18 +543,37 @@ func (c AttestationAppraisalClient) AppraiseAttestationQuote(ctx context.Context
 	if err != nil {
 		return nil, EvidenceRefusalFromStatus(err)
 	}
-	// A server that predates launch logs drops the field unread and
-	// answers as though none was sent; its result never judged the log.
-	if req.LaunchLog != nil && !judgedLaunchLog(resp) {
+	// A result without a launch-log check never judged the log. A server
+	// that predates launch logs answers so: it drops the field unread.
+	if req.LaunchLog != nil && !judgedLaunchLog(resp) && !forgedBeforeLaunchLog(resp) {
 		return nil, ErrLaunchLogNotAppraised
 	}
 	return AttestationResultFromProto(resp), nil
 }
 
 // ErrLaunchLogNotAppraised is returned when a quote was sent with a launch
-// log and the server's result carries no launch-log check: the server does
-// not read launch logs, so its result proves nothing about the launches.
-var ErrLaunchLogNotAppraised = errors.New("pbconv: the server did not appraise the launch log; it predates launch-log appraisal")
+// log and the server's result carries no launch-log check: such a result
+// proves nothing about the launches, whatever the server's version. Only a
+// forged-quote verdict is returned without that check.
+var ErrLaunchLogNotAppraised = errors.New("pbconv: the server's result carries no launch-log check")
+
+// launchLogResultFormatVersion is the first result format version, the one
+// launch-log appraisal shipped with: a server that writes none predates it.
+const launchLogResultFormatVersion = 1
+
+// forgedBeforeLaunchLog reports whether resp is the verdict on a forged
+// quote from a server that reads launch logs. The first of them ended a
+// forged quote's appraisal before its launch-log check; that verdict trusts
+// nothing, so it keeps its classification and its identifier. The quote
+// check itself must say forged: CryptographicFailure sums up every check, so
+// a forged baseline under a passing quote sets it too. No other result is
+// exempt, whatever its format version.
+func forgedBeforeLaunchLog(resp *pb.AttestationResult) bool {
+	return resp.GetFormatVersion() >= launchLogResultFormatVersion && resp.GetCryptographicFailure() && !resp.GetVerified() &&
+		slices.ContainsFunc(resp.GetChecks(), func(c *pb.AttestationAppraisalCheck) bool {
+			return c.GetName() == appraisal.AppraisalCheckQuote && c.GetOutcome() == string(appraisal.AppraisalForged)
+		})
+}
 
 // judgedLaunchLog reports whether resp carries the launch-log check every
 // appraisal of a quote sent with a launch log reports.

@@ -63,8 +63,11 @@ func TestValidate_PeerGateNeedsTheEmbeddedNode(t *testing.T) {
 	cfg.LoopbackDesktop = true
 	cfg.Protocols = ProtocolsConfig{Unix: true}
 	cfg.Datastore = DatastoreConfig{Mode: "remote", Remote: DatastoreRemoteConfig{Address: "qrdb:8443", Transport: "grpc"}}
+	// A CA needs the embedded node too, and would be refused first.
+	cfg.CA = nil
 	err := cfg.Validate()
 	require.Error(t, err)
+	assert.Contains(t, err.Error(), "attestation.peer_gate")
 	assert.Contains(t, err.Error(), "requires datastore.mode \"standalone\"")
 
 	cfg.Attestation.PeerGate = "off"

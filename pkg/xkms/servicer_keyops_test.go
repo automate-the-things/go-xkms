@@ -24,6 +24,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
@@ -144,6 +145,7 @@ func setupKeyOpsService(t *testing.T, providers map[string]types.KeyProvider) ma
 	}
 
 	require.NoError(t, Initialize(&ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       backends,
 		DefaultBackend: "software",
 	}))
