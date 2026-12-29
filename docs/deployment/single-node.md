@@ -45,7 +45,16 @@ configuration `/etc/xkms/xkmsd.yaml`. A configuration that is already there is k
 
 ## 3. Choose the barrier
 
-The barrier encrypts everything the node stores. Its strategy cannot be changed after step 4.
+The barrier encrypts the node's store: its keys, secrets and records. Its strategy cannot be changed after step 4.
+Two private keys in `/var/lib/xkms` are files beside the store, which the barrier does not encrypt. Only their file
+mode, `0600` for the `xkms` user, protects them:
+
+| File | Written by | What to do |
+|---|---|---|
+| `admin-key.pem`, the first administrator's key | `xkmsd init` | move it off the host ([step 4](#4-initialize)) |
+| `unified-tls/key.pem`, the TLS key a sealed node serves with | the first start | leave it: the node reads it at every start |
+
+The certificates beside them, `spki-pin.txt` and `feature-activations.json` hold no secret.
 
 | Strategy | After a restart of the service or the host |
 |---|---|
@@ -75,7 +84,8 @@ runuser -u xkms -- xkmsd init --config /etc/xkms/xkmsd.yaml --data-dir /var/lib/
 ```
 
 `xkmsd init` runs once. It writes the first administrator's credential, `admin-cert.pem` and `admin-key.pem`, to
-`/var/lib/xkms`. Whoever has that key administers the node: keep a copy off the host.
+`/var/lib/xkms`. Whoever has that key administers the node. Steps 6 and 7 read it from there: move it off the host
+when you have finished them, and bring it back only for the time you administer the node.
 
 ## 5. Start
 
