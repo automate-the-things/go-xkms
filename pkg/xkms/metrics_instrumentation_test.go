@@ -136,7 +136,7 @@ func TestServiceBoundary_UnknownBackendNames_ShareOneSeries(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 	metrics.Enable()
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	series := func() int {
 		return testutil.CollectAndCount(metrics.OperationsTotal) +
@@ -191,7 +191,7 @@ func TestServiceBoundary_DeriveKey_ConfiguredBackendLabels(t *testing.T) {
 	for name, label := range map[string]string{"pkcs11": "pkcs11", "software": "software", "": "software"} {
 		t.Run("backend "+name, func(t *testing.T) {
 			requireOperationRecorded(t, metrics.OpDeriveKey, label, func() error {
-				_, err := svc.DeriveKey(context.Background(), &transport.DeriveKeyRequest{
+				_, err := svc.DeriveKey(systemCtx(), &transport.DeriveKeyRequest{
 					Backend: name, Algorithm: "HKDF", InputKeyMaterial: []byte("test-input-key-material-32bytes!"),
 					Hash: "SHA-256", KeyLength: 32,
 				})
