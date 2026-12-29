@@ -71,7 +71,8 @@ func (s *Server) initializeQRDBStorage() error {
 		// Feature DAOs are xkms's own persistence, as the storage backend
 		// is (storageCallContext): they run as the node's service principal.
 		ds, err := datastore.New(s.qrdbClient, s.config.Datastore,
-			datastore.WithCallContext(s.systemServiceContext()))
+			datastore.WithCallContext(s.systemServiceContext()),
+			datastore.WithClustered(s.config.Cluster.Enabled))
 		if err != nil {
 			return &ErrStorageCreate{Resource: "standalone datastore", Err: err}
 		}

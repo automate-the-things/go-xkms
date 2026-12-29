@@ -69,7 +69,7 @@ env:
   # The Fuzz* targets (pkg/oidc, pkg/ssh/keys, pkg/tpm2) carry no build tags.
   FUZZ_TAGS: ''
   # The Makefile's TEST_TAGS, which test-go (ci.yml's Unit Tests) runs under.
-  RACE_TAGS: 'codec_cbor codec_json codec_msgpack tpm_simulator frost'
+  RACE_TAGS: 'codec_cbor codec_json codec_msgpack tpm_simulator frost kubernetes'
   # The Makefile's device-free in-process integration suites
   # (integration-test-software, -symmetric, -signing, -opaque, -metrics,
   # -health, -ratelimit); the rest of `make integration-test` needs Docker
