@@ -276,12 +276,22 @@ xkmsctl rebalance execute --plan plan.json   # run it later, verbatim
 
 It depends on the transport.
 
-- **gRPC, REST and QUIC:** the `xkmsctl`/SDK client is redirected to the
-  current leader automatically and retries once with your own credentials. You
-  see the write succeed, not the redirect. While no leader is known, for
-  example during an election, you get the not-leader error instead: send the
-  write again.
+- **gRPC and REST:** the `xkmsctl`/SDK client, and the Go SDK's SSH and login
+  clients, are redirected to the current leader automatically and retry once
+  with your own credentials. You see the write succeed, not the redirect.
+  While no leader is known, for example during an election, you get the
+  not-leader error instead: send the write again.
+- **QUIC:** you get the not-leader error without an API address, because the
+  cluster does not know whether the leader serves HTTP/3. Send the write to
+  the leader yourself, or use REST or gRPC.
 - **Unix socket:** the client never follows a redirect.
+
+Some requests carry a value that works only once, such as a passkey answer, an
+invitation or an import token. When a follower has already used up that value
+and cannot finish the request, REST and QUIC do not send you to the leader:
+the same request would fail there. You get a `409` that tells you to start
+again from the first step. A refresh token that was used up this way answers
+`401`: sign in again.
 
 This is different from a load balancer forwarding your request
 server-side: your identity is what reaches the leader, not the follower's.
@@ -293,7 +303,8 @@ server-side: your identity is what reaches the leader, not the follower's.
 | "clustering requires building with -tags raft" | you're running a non-`raft` binary | rebuild with `-tags raft` |
 | joining nodes hang at startup | the bootstrapper isn't healthy yet, or everyone set `join: true` | confirm the bootstrapper (`join: false`) is up first |
 | "cluster.peers must include this node's own node_id" | the bootstrapper's own `node_id=address` is missing from `peers` | add it |
-| a not-leader error you see directly (not auto-retried) | you're on the Unix socket transport, or the node could not name the leader's API address, for example during an election | send the write again, or send it to the leader yourself (`xkmsctl cluster status` names it) |
+| a not-leader error you see directly (not auto-retried) | you're on the Unix socket or QUIC transport, or the node could not name the leader's API address, for example during an election | send the write again, or send it to the leader yourself (`xkmsctl cluster status` names it) |
+| `409` "the request used up its one-time input and was not completed" | a follower used up a one-time value, then could not write | start again from the first step, with a new challenge, invitation or token |
 | `cluster add`/`remove` fails with a conflict | you ran it against a standalone (non-clustered) node | there's no Raft group to modify on a standalone node |
 | raft_tls partially set, server won't start | all three of `ca_cert_file`/`cert_file`/`key_file` must be set together | set all three, or remove all three and let the TrustedCA issue them |
 
