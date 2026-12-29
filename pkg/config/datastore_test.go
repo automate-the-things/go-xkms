@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"os"
 	"strings"
 	"testing"
 )
@@ -110,6 +111,84 @@ func TestValidate_DatastoreEngineAndMode(t *testing.T) {
 		}
 		if c.Datastore.Engine != "memory" || c.Datastore.Mode != "standalone" {
 			t.Errorf("Engine, Mode = %q, %q, want memory, standalone", c.Datastore.Engine, c.Datastore.Mode)
+		}
+	})
+}
+
+// TestValidate_DatastoreMaxOpenHomes verifies Validate refuses a negative
+// limit, and any limit with mode "remote", where this process hosts no node.
+func TestValidate_DatastoreMaxOpenHomes(t *testing.T) {
+	remote := DatastoreRemoteConfig{Address: "https://qrdb.example.com:63002", Transport: "rest"}
+	tests := []struct {
+		name    string
+		ds      DatastoreConfig
+		wantErr string
+	}{
+		{"standalone default", DatastoreConfig{Path: "/data"}, ""},
+		{"standalone set", DatastoreConfig{Path: "/data", MaxOpenHomes: 512}, ""},
+		{"standalone negative", DatastoreConfig{Path: "/data", MaxOpenHomes: -1}, "invalid datastore.max_open_homes: -1"},
+		{"remote default", DatastoreConfig{Mode: "remote", Remote: remote}, ""},
+		{"remote set", DatastoreConfig{Mode: "remote", Remote: remote, MaxOpenHomes: 512}, "datastore.max_open_homes requires datastore.mode \"standalone\""},
+		{"remote negative", DatastoreConfig{Mode: "remote", Remote: remote, MaxOpenHomes: -1}, "invalid datastore.max_open_homes: -1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := (&Config{Datastore: tt.ds}).Validate()
+			if tt.wantErr == "" {
+				// Validate checks far more than the datastore; only an error
+				// about this key is a failure here.
+				if err != nil && strings.Contains(err.Error(), "max_open_homes") {
+					t.Fatalf("Validate() error = %v, want none about max_open_homes", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("Validate() error = %v, want it to contain %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+// TestLoad_DatastoreMaxOpenHomes verifies datastore.max_open_homes stays 0
+// when nothing sets it, arrives from the file, and that the environment wins
+// over the file.
+func TestLoad_DatastoreMaxOpenHomes(t *testing.T) {
+	const pathLine = "  path: \"/data\"\n"
+	load := func(t *testing.T, line string) *Config {
+		t.Helper()
+		path := writeServerConfig(t, "")
+		body, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read config: %v", err)
+		}
+		if n := strings.Count(string(body), pathLine); n != 1 {
+			t.Fatalf("the datastore path line occurs %d times in the fixture, want 1", n)
+		}
+		edited := strings.Replace(string(body), pathLine, pathLine+line, 1)
+		if err := os.WriteFile(path, []byte(edited), 0o600); err != nil {
+			t.Fatalf("write config: %v", err)
+		}
+		cfg, err := Load(path)
+		if err != nil {
+			t.Fatalf("Load() error = %v", err)
+		}
+		return cfg
+	}
+
+	t.Run("default", func(t *testing.T) {
+		if got := load(t, "").Datastore.MaxOpenHomes; got != 0 {
+			t.Errorf("MaxOpenHomes = %d, want 0", got)
+		}
+	})
+	t.Run("file", func(t *testing.T) {
+		if got := load(t, "  max_open_homes: 512\n").Datastore.MaxOpenHomes; got != 512 {
+			t.Errorf("MaxOpenHomes = %d, want 512", got)
+		}
+	})
+	t.Run("environment over file", func(t *testing.T) {
+		t.Setenv("XKMS_DATASTORE_MAX_OPEN_HOMES", "256")
+		if got := load(t, "  max_open_homes: 512\n").Datastore.MaxOpenHomes; got != 256 {
+			t.Errorf("MaxOpenHomes = %d, want 256", got)
 		}
 	})
 }

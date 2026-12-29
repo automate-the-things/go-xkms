@@ -574,6 +574,7 @@ read/write linearizability.
 type DatastoreConfig struct {
 	Engine    string                     `yaml:"engine"` // "memory" | "file" | "pebble" (default)
 	Path      string                     `yaml:"path"`
+	MaxOpenHomes int                     `yaml:"max_open_homes"` // tenant homes kept open at once; 0 (default) = go-qrdb's default
 	Mode      string                     `yaml:"mode"`   // "standalone" (default) | "remote"
 	Remote    DatastoreRemoteConfig      `yaml:"remote"`
 	Databases []qrdbsdk.DaemonDatabaseConfig `yaml:"databases"` // go-qrdb's own per-database config; per-feature backend overrides
@@ -601,6 +602,9 @@ check reads an already-defaulted `Datastore`):
   (a temp directory it owns and cleans up itself, or `t.TempDir()` in
   tests) with `engine: memory`, which still leaves the primary KV data
   non-durable.
+- `MaxOpenHomes` must not be negative, and must be 0 with `Mode ==
+  "remote"`: it limits the node this process hosts, and a remote datastore
+  hosts none. See "The limit on open tenant homes" below.
 - `Mode == "remote"`: `Remote.Address` is required, and `Remote.Transport`
   must be `"rest"` or `"grpc"`. `CA` must be unset: the CA's transparency log
   is kept on the embedded qrdb node, and a remote datastore hosts none.
@@ -639,7 +643,7 @@ feature's neighbors:
 
 Environment variables follow the general `XKMS_<PATH>` rule (nesting joined
 by underscores — `pkg/config/load.go`): `XKMS_DATASTORE_ENGINE`,
-`XKMS_DATASTORE_PATH`, `XKMS_DATASTORE_MODE`,
+`XKMS_DATASTORE_PATH`, `XKMS_DATASTORE_MAX_OPEN_HOMES`, `XKMS_DATASTORE_MODE`,
 `XKMS_DATASTORE_REMOTE_TRANSPORT`, `XKMS_DATASTORE_REMOTE_ADDRESS`.
 
 Real examples from this repository:
@@ -665,6 +669,31 @@ There is **no built-in default for `Datastore.Path`** (`Defaults()` in
 every `Engine` including `"memory"`, requires it explicitly, from the file,
 `XKMS_DATASTORE_PATH`, or (for `xkmsd init` specifically) the `--data-dir`
 flag (`cmd/xkmsd/init.go`).
+
+### The limit on open tenant homes
+
+A tenant home is a tenant's own store on a standalone node.
+`datastore.max_open_homes` limits how many the node keeps open at once:
+
+```yaml
+datastore:
+  engine: "pebble"
+  path: "/var/lib/xkms/data"
+  max_open_homes: 512
+```
+
+`EmbeddedNodeStorageConfig` hands the value to go-qrdb as
+`storage.max_open_homes`, and go-qrdb applies it:
+
+- `0`, the default, keeps go-qrdb's default, 128 at the version `go.mod`
+  requires.
+- A home that no request, lease or watch uses is closed, and opened again on
+  its next use, so a node can hold more tenants than the limit.
+- When every open home is in use, a request to another tenant fails until one
+  is free.
+- The open homes share one block cache and one limit on open files, so a
+  higher value does not raise either.
+- The limit does not apply to `engine: memory`.
 
 ## Genuinely pre-datastore material
 
