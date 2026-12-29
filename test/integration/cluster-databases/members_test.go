@@ -14,8 +14,8 @@
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package clusterdatabases proves that every member of a clustered xkmsd
-// reads and writes the named databases. Its three members run through
-// xkmsd's own start in the test process, each with a data directory, loopback
+// reads and writes the named databases. Its members, three and one that joins
+// later, run through xkmsd's own start in the test process, each with a data directory, loopback
 // ports and a barrier of its own.
 package clusterdatabases
 
@@ -47,6 +47,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/config"
+	"github.com/jeremyhahn/go-xkms/pkg/embeddednode"
 	"github.com/jeremyhahn/go-xkms/pkg/embeddednode/serviceprincipal"
 	"github.com/jeremyhahn/go-xkms/pkg/server"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/firstbootca"
@@ -77,19 +78,18 @@ type member struct {
 	cfg        *config.Config
 	passphrase []byte
 	standIn    *qrdbnode.Node
+	cert       *qrdbdharness.KeyPair // of its place in the cluster
+	joinPort   int                   // of the stand-in that signs for a member that joins later
 	srv        *server.Server
 }
 
 // newMembers returns three configured members whose barriers are set up. None
 // of them has started; their stand-ins form the cluster.
-func newMembers(t *testing.T) []*member {
+func newMembers(t *testing.T, raftCA *clusterCA, jwtKey string) []*member {
 	t.Helper()
 	pki := t.TempDir()
-	raftCA, err := qrdbdharness.NewCA(pki)
-	require.NoError(t, err)
 	ports, err := qrdbdharness.ReserveUDPPorts(memberCount)
 	require.NoError(t, err)
-	jwtKey := writeJWTPublicKey(t)
 
 	peers := make([]string, memberCount)
 	addrs := make([]string, memberCount)
@@ -110,8 +110,8 @@ func newMembers(t *testing.T) []*member {
 	members := make([]*member, memberCount)
 	for i := range members {
 		others := append(append([]string{}, identities[:i]...), identities[i+1:]...)
-		raftFiles := writeRaftFiles(t, raftCA, certs[i])
-		m := &member{id: i + 1, passphrase: []byte(fmt.Sprintf("barrier of member %d", i+1))}
+		raftFiles := writeRaftFiles(t, raftCA.CA, certs[i])
+		m := &member{id: i + 1, passphrase: []byte(fmt.Sprintf("barrier of member %d", i+1)), cert: certs[i]}
 		m.cfg = memberConfig(t, jwtKey)
 		m.cfg.Cluster = config.ClusterConfig{
 			Enabled:          true,
@@ -126,7 +126,8 @@ func newMembers(t *testing.T) []*member {
 		members[i] = m
 	}
 	t.Cleanup(func() { stopAll(t, members) })
-	setUpBarriers(t, members, raftCA, certs)
+	members[1].joinPort = freeTCPPort(t)
+	setUpBarriers(t, members, raftCA)
 	return members
 }
 
@@ -191,44 +192,66 @@ func memberConfig(t *testing.T, jwtKey string) *config.Config {
 // a passphrase of its own. The start of xkmsd takes no passphrase, so
 // stand-ins with the members' own cluster identities do it; they start
 // together, since a node's start waits for a leader.
-func setUpBarriers(t *testing.T, members []*member, raftCA *qrdbdharness.CA, certs []*qrdbdharness.KeyPair) {
+func setUpBarriers(t *testing.T, members []*member, raftCA *clusterCA) {
 	t.Helper()
-	addrs := make(map[uint64]string, len(members))
-	for _, m := range members {
-		addrs[m.cfg.Cluster.NodeID] = m.cfg.Cluster.RaftAddress
-	}
-	// The bound ends with the start, not with this function: a node may keep
-	// its context for as long as it runs.
-	ctx, cancel := context.WithCancel(t.Context())
-	defer time.AfterFunc(startBudget, cancel).Stop()
 	errs := make([]error, len(members))
 	var wg sync.WaitGroup
 	for i, m := range members {
-		wg.Go(func() {
-			cluster := m.cfg.Cluster
-			m.standIn, errs[i] = qrdbnode.NewClusteredNode(ctx, &qrdbsdk.DaemonConfig{
-				Raft: qrdbsdk.DaemonRaftConfig{
-					DataDir:          m.cfg.Datastore.Path,
-					ShardID:          cluster.ShardID,
-					ReplicaID:        cluster.NodeID,
-					RaftAddress:      cluster.RaftAddress,
-					ListenAddress:    cluster.RaftAddress,
-					MemberIdentities: cluster.MemberIdentities,
-				},
-				Databases: []qrdbsdk.DaemonDatabaseConfig{{Name: "default", Backend: "pebble"}},
-				Seal:      qrdbsdk.DaemonSealConfig{Enabled: true, Strategy: "passphrase"},
-			}, addrs, nil,
-				qrdbnode.WithLogger(slog.New(slog.DiscardHandler)),
-				qrdbnode.WithRaftMTLS(&qrdbnode.RaftMTLSConfig{
-					CACert: raftCA.CertPEM, Cert: certs[i].CertPEM, Key: certs[i].KeyPEM,
-				}),
-				qrdbnode.WithSealPassphrase(m.passphrase),
-				serviceprincipal.ClusteredOption())
-		})
+		wg.Go(func() { errs[i] = m.startStandIn(t.Context(), raftCA) })
 	}
 	wg.Wait()
 	require.NoError(t, errors.Join(errs...))
 	require.NoError(t, awaitFeatures(t.Context(), members[0].standIn))
+}
+
+// startStandIn starts the member's stand-in, which sets up its barrier. A
+// member with a join port has the cluster's CA key and signs for the members
+// that join later.
+func (m *member) startStandIn(ctx context.Context, raftCA *clusterCA) error {
+	// The bound ends with the start, not with this function: a node may keep
+	// its context for as long as it runs.
+	ctx, cancel := context.WithCancel(ctx)
+	defer time.AfterFunc(startBudget, cancel).Stop()
+	cluster := m.cfg.Cluster
+	topology := embeddednode.ClusterOptions{
+		Enabled:     true,
+		NodeID:      cluster.NodeID,
+		RaftAddress: cluster.RaftAddress,
+		Peers:       cluster.Peers,
+	}
+	addrs, err := topology.Members()
+	if err != nil {
+		return err
+	}
+	cfg := &qrdbsdk.DaemonConfig{
+		Raft: qrdbsdk.DaemonRaftConfig{
+			DataDir:          m.cfg.Datastore.Path,
+			ShardID:          cluster.ShardID,
+			ReplicaID:        cluster.NodeID,
+			RaftAddress:      cluster.RaftAddress,
+			ListenAddress:    cluster.RaftAddress,
+			MemberIdentities: cluster.MemberIdentities,
+			Join:             cluster.Join,
+		},
+		Databases: []qrdbsdk.DaemonDatabaseConfig{{Name: "default", Backend: "pebble"}},
+		Seal:      qrdbsdk.DaemonSealConfig{Enabled: true, Strategy: "passphrase"},
+	}
+	opts := []qrdbnode.NodeOption{
+		qrdbnode.WithLogger(slog.New(slog.DiscardHandler)),
+		qrdbnode.WithRaftMTLS(&qrdbnode.RaftMTLSConfig{
+			CACert: raftCA.CertPEM, Cert: m.cert.CertPEM, Key: m.cert.KeyPEM,
+		}),
+		qrdbnode.WithSealPassphrase(m.passphrase),
+		serviceprincipal.ClusteredOption(),
+	}
+	if m.joinPort != 0 {
+		cfg.ClusterJoin.Enabled = true
+		cfg.ClusterJoin.ListenHost = "127.0.0.1"
+		cfg.ClusterJoin.ListenPort = m.joinPort
+		opts = append(opts, operatorOption(), qrdbnode.WithClusterCAMaterial(raftCA.CertPEM, raftCA.keyPEM))
+	}
+	m.standIn, err = qrdbnode.NewClusteredNode(ctx, cfg, addrs, nil, opts...)
+	return err
 }
 
 // stopAll stops what still runs of the cluster, together: a member that stops
