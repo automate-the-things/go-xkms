@@ -189,6 +189,18 @@ the node that created it, and no other member can serve it. With
 The records are written through the node's own client, so with the barrier
 enabled they are encrypted under it on every member, in the Raft log too.
 
+## A tenant's records are in the tenant's own store
+
+This page describes the system tenant's records. The rule for every other
+tenant is SPEC row `tenant-own-store` (planned,
+[`../plans/4480.md`](../plans/4480.md)): each record that belongs to a tenant
+rests in the store go-qrdb's tenant resolver returns for that tenant, behind
+that tenant's own seal, and a sealed tenant's call is refused, never answered
+from another store. The password vault
+([`../password-vault/architecture.md`](../password-vault/architecture.md)) and
+a tenant's passkeys follow it. A named database is the system tenant's: in a
+tenant's store the entity type keeps the kinds of record apart.
+
 ## Features still on `storage.Backend`
 
 Features not yet converted to DAOs persist through a `storage.Backend`. Two
