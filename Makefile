@@ -3654,7 +3654,7 @@ IT_IMAGES.integration-test-sdk-go := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-sshagent := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-initceremony := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-kubernetes := $(IT_IMAGES_DEVCONTAINER)
-IT_IMAGES.integration-test-cluster-databases := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-cluster-databases := go-xkms-integration-suite
 IT_IMAGES.integration-test-utils := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-quantum := go-xkms-integration-suite
 IT_IMAGES.integration-test-webauthn := $(IT_IMAGES_DEVCONTAINER)
@@ -3933,9 +3933,9 @@ integration-test-clusterca:
 	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration tpm_simulator $(BUILD_TAGS))' ./test/integration/clusterca/... -timeout 10m,integration-test-clusterca)
 
 .PHONY: integration-test-cluster-databases
-## integration-test-cluster-databases: Run the named databases of a cluster with -race: three members in one test process read and write them, one stops, rejoins or joins later (runs in devcontainer)
+## integration-test-cluster-databases: Run the named databases of a cluster with -race: three members in one test process read and write them, one stops, rejoins or joins later (runs directly; in the suite image when SUITE_BUILD is empty)
 integration-test-cluster-databases:
-	$(call run_in_devcontainer,$(GO) test -v -race -count=1 -tags='$(call go_tags,integration raft $(BUILD_TAGS))' ./test/integration/cluster-databases/... -timeout 15m,integration-test-cluster-databases)
+	$(if $(SUITE_BUILD),,@docker volume create $(XKMS_GOCACHE_VOLUME) >/dev/null && trap '$(call compose,cluster-databases) -f test/integration/cluster-databases/docker-compose.yml down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM && $(call compose,cluster-databases) -f test/integration/cluster-databases/docker-compose.yml run --rm test )$(GO) test -v -race -count=1 -tags='$(call go_tags,integration raft $(BUILD_TAGS))' ./test/integration/cluster-databases/... -timeout 15m
 
 .PHONY: integration-test-trust-roots
 ## integration-test-trust-roots: Run the trust-root store suite: import/list/get, quarantine, removal across a restart, tenant refusal (runs in devcontainer)
