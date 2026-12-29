@@ -20,8 +20,6 @@ import type {
   GetCABundleResponse,
   GetCACertificateResponse,
   IsRevokedResponse,
-  IssueAKCertificateRequest,
-  IssueAKCertificateResponse,
   IssueCertificateRequest,
   IssueCertificateResponse,
   RevokeCertificateRequest,
@@ -34,7 +32,11 @@ import type {
 
 const BASE = '/api/v1/ca';
 
-/** TrustedCA operations, including the TCG (TPM AK/IDevID) surface. */
+/**
+ * TrustedCA operations, including the TCG (TPM IAK/IDevID) surface. There is no
+ * call for an attestation key certificate on its own: the server issues one
+ * only through device enrollment, which starts with {@link CaClient.enrollDevice}.
+ */
 export class CaClient {
   constructor(private readonly http: HttpCore) {}
 
@@ -75,17 +77,15 @@ export class CaClient {
     return this.http.request('GET', `${BASE}/revoked/${encodePathSegment(serial)}`);
   }
 
-  /** POST /api/v1/ca/tcg/ak */
-  issueAK(req: IssueAKCertificateRequest): Promise<IssueAKCertificateResponse> {
-    return this.http.request('POST', `${BASE}/tcg/ak`, { body: req });
-  }
-
   /** POST /api/v1/ca/tcg/sign-csr */
   signTCGCSR(req: SignTCGCSRRequest): Promise<SignTCGCSRResponse> {
     return this.http.request('POST', `${BASE}/tcg/sign-csr`, { body: req });
   }
 
-  /** POST /api/v1/ca/tcg/enroll */
+  /**
+   * POST /api/v1/ca/tcg/enroll — starts device enrollment. The answer is a
+   * challenge for the device's TPM, not a certificate.
+   */
   enrollDevice(req: EnrollDeviceRequest): Promise<EnrollDeviceResponse> {
     return this.http.request('POST', `${BASE}/tcg/enroll`, { body: req });
   }
