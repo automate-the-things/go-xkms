@@ -308,6 +308,9 @@ func (e *pkcs11SymmetricEncrypter) claimNonce(wasCallerSupplied bool, nonce []by
 // Encrypt encrypts plaintext using the symmetric key on the HSM.
 // For AES-GCM, this provides authenticated encryption with additional data support.
 func (e *pkcs11SymmetricEncrypter) Encrypt(plaintext []byte, opts *types.EncryptOptions) (encrypted *types.EncryptedData, err error) {
+	e.backend.secretKeyUse.RLock()
+	defer e.backend.secretKeyUse.RUnlock()
+
 	if opts == nil {
 		opts = &types.EncryptOptions{}
 	}
@@ -473,6 +476,9 @@ func (e *pkcs11SymmetricEncrypter) Encrypt(plaintext []byte, opts *types.Encrypt
 // Decrypt decrypts ciphertext using the symmetric key on the HSM.
 // For AES-GCM, this verifies authentication before decrypting.
 func (e *pkcs11SymmetricEncrypter) Decrypt(data *types.EncryptedData, opts *types.DecryptOptions) (plaintextOut []byte, err error) {
+	e.backend.secretKeyUse.RLock()
+	defer e.backend.secretKeyUse.RUnlock()
+
 	if opts == nil {
 		opts = &types.DecryptOptions{}
 	}
