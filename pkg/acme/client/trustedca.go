@@ -369,7 +369,7 @@ func (tca *TrustedCA) Serve(ctx context.Context) (runErr error) {
 	// A keystore may read the listener key's password for each handshake.
 	var listenerKey *types.KeyAttributes
 	defer func() {
-		if endErr := tca.shutdownRun(context.Background(), gen); endErr != nil {
+		if endErr := tca.shutdownRun(context.Background(), gen, active); endErr != nil {
 			runErr = errors.Join(runErr, endErr)
 		}
 		servers.Wait()
@@ -924,29 +924,31 @@ func (tca *TrustedCA) publish(gen uint64, store func()) bool {
 // the audit queries in progress and waits for the requests in progress. When
 // ctx ends first it returns an error and the run goes on without listeners,
 // its audit trail open, until the last handler has returned: Serve then ends
-// it and returns.
+// it and returns. An audit trail that does not close is reported by every call
+// that ends the run or waits for it, whichever of them closed the trail.
 func (tca *TrustedCA) Shutdown(ctx context.Context) error {
 	tca.mu.RLock()
-	gen := tca.shutdownGen
+	gen, run := tca.shutdownGen, tca.handlers
 	tca.mu.RUnlock()
-	return tca.shutdownRun(ctx, gen)
+	return tca.shutdownRun(ctx, gen, run)
 }
 
 // shutdownRun shuts the TrustedCA down only while gen, the generation a Serve
-// run recorded when it started, is still current. A run whose context is
-// cancelled after an external Shutdown already ended it returns nil without
-// touching the replacement run (#3118): a second shutdown would stop the
-// replacement's servers, or bump shutdownGen so its next publish fails and it
-// returns without serving.
+// run recorded when it started, is still current. run is that run, or nil if
+// there was none. A run whose context is cancelled after an external Shutdown
+// already ended it returns the result of that end without touching the
+// replacement run (#3118): a second shutdown would stop the replacement's
+// servers, or bump shutdownGen so its next publish fails and it returns
+// without serving.
 //
 // The waits for the handlers do not hold tca.mu, so another Shutdown keeps its
 // own deadline and Serve can refuse to start meanwhile. Whichever call sees
 // the last handler end finishes the run, once.
-func (tca *TrustedCA) shutdownRun(ctx context.Context, gen uint64) error {
+func (tca *TrustedCA) shutdownRun(ctx context.Context, gen uint64, run *runHandlers) error {
 	tca.mu.Lock()
 	if tca.shutdownGen != gen {
-		tca.mu.Unlock()
-		return nil
+		defer tca.mu.Unlock()
+		return run.result()
 	}
 	if !tca.started {
 		// No run, so no handler to wait for: at most the closed servers of an
@@ -975,7 +977,7 @@ func (tca *TrustedCA) shutdownRun(ctx context.Context, gen uint64) error {
 	tca.mu.Lock()
 	defer tca.mu.Unlock()
 	if tca.shutdownGen != gen {
-		return serversErr
+		return errors.Join(serversErr, active.result())
 	}
 	return errors.Join(serversErr, tca.finishLocked())
 }
@@ -1009,8 +1011,9 @@ func shutdownServers(ctx context.Context, acmeServer, adminServer *http.Server) 
 }
 
 // finishLocked stops the tenant rate limiter and closes the audit querier and
-// the audit trail Serve published, and starts a new generation. The caller
-// holds tca.mu, and no handler of the run is left.
+// the audit trail Serve published, and starts a new generation. The result
+// stays with the run that ended, for its other callers. The caller holds
+// tca.mu, and no handler of the run is left.
 func (tca *TrustedCA) finishLocked() error {
 	if tca.tenantRateLimiter != nil {
 		tca.tenantRateLimiter.Stop()
@@ -1032,6 +1035,10 @@ func (tca *TrustedCA) finishLocked() error {
 		tca.auditLog = nil
 	}
 
+	if tca.handlers != nil {
+		tca.handlers.closeErr = closeErr
+		tca.handlers = nil
+	}
 	tca.started = false
 	tca.stopping = false
 	tca.shutdownGen++
@@ -1182,6 +1189,18 @@ type runHandlers struct {
 	// idle is closed when active falls to zero. Each rise from zero makes a
 	// new one.
 	idle chan struct{}
+
+	// closeErr is what the end of the run failed with. TrustedCA.mu guards it.
+	closeErr error
+}
+
+// result returns what the end of the run failed with, nil if there was no
+// run. The caller holds TrustedCA.mu.
+func (h *runHandlers) result() error {
+	if h == nil {
+		return nil
+	}
+	return h.closeErr
 }
 
 // count returns next with its requests counted. A request that arrives after
