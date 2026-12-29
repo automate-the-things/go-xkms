@@ -68,7 +68,11 @@ that is not provisioned. `xkey tpm provision`, of the separate xkey program, pro
 
 <!-- run: tpm2 -->
 ```bash
-sed -i 's/^  strategy: "passphrase"$/  strategy: "tpm2"/' /etc/xkms/xkmsd.yaml
+sed -i '/^barrier:$/,/^[a-z]/ s/^  strategy: "passphrase"$/  strategy: "tpm2"/' /etc/xkms/xkmsd.yaml
+sed -n '/^barrier:$/,/^[a-z]/p' /etc/xkms/xkmsd.yaml | grep -x '  strategy: "tpm2"' >/dev/null || {
+  echo '/etc/xkms/xkmsd.yaml: the barrier strategy is not tpm2: set it by hand before the next step' >&2
+  false
+}
 ```
 
 ## 4. Initialize
