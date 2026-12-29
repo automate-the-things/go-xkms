@@ -158,7 +158,7 @@ func (s *XKMSService) TransparencyLogHead(ctx context.Context, req *transport.Tr
 	if req == nil {
 		return nil, ErrNilRequest
 	}
-	cfg, tenant, err := s.transparencyLogReader(ctx, op, req.TenantID)
+	cfg, tenant, err := s.transparencyLogReader(ctx, op, req.TenantID, req.Log)
 	if err != nil {
 		return nil, err
 	}
@@ -199,7 +199,7 @@ func (s *XKMSService) TransparencyLogInclusionProof(ctx context.Context, req *tr
 	if req == nil {
 		return nil, ErrNilRequest
 	}
-	cfg, tenant, err := s.transparencyLogReader(ctx, op, req.TenantID)
+	cfg, tenant, err := s.transparencyLogReader(ctx, op, req.TenantID, req.Log)
 	if err != nil {
 		return nil, err
 	}
@@ -222,7 +222,7 @@ func (s *XKMSService) TransparencyLogConsistencyProof(ctx context.Context, req *
 	if req == nil {
 		return nil, ErrNilRequest
 	}
-	cfg, tenant, err := s.transparencyLogReader(ctx, op, req.TenantID)
+	cfg, tenant, err := s.transparencyLogReader(ctx, op, req.TenantID, req.Log)
 	if err != nil {
 		return nil, err
 	}
@@ -236,9 +236,9 @@ func (s *XKMSService) TransparencyLogConsistencyProof(ctx context.Context, req *
 	}, nil
 }
 
-// transparencyLogReader returns the wiring and the tenant of a read the
-// caller is authorized for.
-func (s *XKMSService) transparencyLogReader(ctx context.Context, op, requested string) (*TransparencyLogConfig, string, error) {
+// transparencyLogReader returns the wiring and the tenant of a read of log the
+// caller is authorized for, refusing a name go-xkms keeps no log under.
+func (s *XKMSService) transparencyLogReader(ctx context.Context, op, requested, log string) (*TransparencyLogConfig, string, error) {
 	cfg := s.tlogConfig.load()
 	if cfg == nil {
 		return nil, "", ErrNotConfigured
@@ -247,7 +247,21 @@ func (s *XKMSService) transparencyLogReader(ctx context.Context, op, requested s
 	if err != nil {
 		return nil, "", err
 	}
+	if !managedLog(log) {
+		return nil, "", &tlog.InvalidLogNameError{Field: "log", Name: log}
+	}
 	return cfg, tenant, nil
+}
+
+// managedLog reports whether name is a log these verbs read.
+func managedLog(name string) bool {
+	switch name {
+	case tlog.LogIssuance, tlog.LogImageSigning, tlog.LogRevocation,
+		tlog.LogExternal, tlog.LogManifest, tlog.LogValidationRegistry:
+		return true
+	default:
+		return false
+	}
 }
 
 // transparencyLogTenant returns the caller's tenant after refusing a request
