@@ -3233,6 +3233,9 @@ func (s *Server) ensureTLSServerCert(xkmsCA tlsBootstrapCA, keystoreType types.S
 	if _, err := s.adoptTLSServerKey(xkmsCA, request.KeyAttributes, keystoreType); err != nil {
 		return err
 	}
+	if err := s.checkTLSServerKey(xkmsCA, request.KeyAttributes, keystoreType, issued.Certificate); err != nil {
+		return err
+	}
 
 	// Store the issued cert in the backend's cert storage so that
 	// ca.TLSCertificate() → keyStore.GetTLSCertificate() can find it.
@@ -3335,7 +3338,7 @@ func (s *Server) checkTLSIssuance(xkmsCA tlsBootstrapCA, request *ca.Certificate
 // name. Whoever made the key, the record says whose it is, so it is asked for
 // once more: a key service may refuse a second key of the name or answer with
 // the one it has, and another node of this cluster may have been first. A
-// server that takes over keys leaves one that is there to issuance.
+// server that takes over keys adopts one that is there.
 func (s *Server) claimTLSServerKey(xkmsCA tlsBootstrapCA, serverCN string, keystoreType types.StoreType) error {
 	backend, err := s.tlsServerBackend(xkmsCA, keystoreType)
 	if err != nil {
@@ -3351,6 +3354,14 @@ func (s *Server) claimTLSServerKey(xkmsCA tlsBootstrapCA, serverCN string, keyst
 	}
 	switch {
 	case err != nil && s.takesOverKeys():
+		// The record comes first, as it says which version of the key
+		// issuance signs with. Without one now, issuance takes the key as
+		// it finds it and what stands in the way is reported after it.
+		for _, attrs := range candidates {
+			if adopted, err := s.adoptTLSServerKey(xkmsCA, attrs, keystoreType); err == nil && adopted {
+				break
+			}
+		}
 		return nil
 	case err != nil || owned:
 		return err
@@ -3372,6 +3383,36 @@ func (s *Server) claimTLSServerKey(xkmsCA tlsBootstrapCA, serverCN string, keyst
 		createErr = backendpkg.ErrKeyNotFound
 	}
 	return &ErrTLSCertOp{Operation: "create TLS server key " + strconv.Quote(serverCN), Err: createErr}
+}
+
+// errTLSServerKeyChanged reports a TLS server certificate that was issued for
+// another key, or key version, than the one this deployment loads.
+var errTLSServerKeyChanged = errors.New("server: the certificate is for another key than the TLS server key")
+
+// checkTLSServerKey requires cert, which was just issued, to be for the key
+// that is loaded under attrs from now on. The key service finds a key by its
+// name, and another deployment may have put its own under that name since. The
+// next start issues again for a certificate that is refused here.
+func (s *Server) checkTLSServerKey(xkmsCA tlsBootstrapCA, attrs *types.KeyAttributes, keystoreType types.StoreType, cert *x509.Certificate) error {
+	backend, err := s.tlsServerBackend(xkmsCA, keystoreType)
+	if err != nil {
+		return err
+	}
+	if _, ok := backend.(types.KeyAdopter); !ok || attrs == nil {
+		return nil
+	}
+	signer, err := backend.Signer(s.ctx, attrs)
+	switch {
+	case errors.Is(err, backendpkg.ErrNotSupported), errors.Is(err, backendpkg.ErrOperationNotSupported),
+		errors.Is(err, xkms.ErrNotSupported):
+		return nil
+	case err != nil:
+		return &ErrTLSCertOp{Operation: "load TLS server key " + strconv.Quote(attrs.CN), Err: err}
+	}
+	if pub, ok := signer.Public().(interface{ Equal(crypto.PublicKey) bool }); !ok || !pub.Equal(cert.PublicKey) {
+		return &ErrTLSCertOp{Operation: "check TLS server key " + strconv.Quote(attrs.CN), Err: errTLSServerKeyChanged}
+	}
+	return nil
 }
 
 // ownsTLSServerKey reports whether this deployment has a record of a TLS

@@ -30,6 +30,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/internal/backenderr"
 	backendpkg "github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/certstore"
@@ -42,8 +43,13 @@ import (
 // lost record of a key back.
 type adoptingBackend struct {
 	minimalBackend
+	key     *ecdsa.PrivateKey // the key the service holds
 	adopted []*types.KeyAttributes
 	err     error
+}
+
+func (b *adoptingBackend) Signer(context.Context, *types.KeyAttributes) (crypto.Signer, error) {
+	return b.key, nil
 }
 
 func (b *adoptingBackend) AdoptKey(_ context.Context, attrs *types.KeyAttributes) error {
@@ -78,14 +84,17 @@ func TestEnsureTLSServerCert_AdoptsTheKey(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			attrs := &types.KeyAttributes{CN: "test-cn", StoreType: types.StoreAWSKMS, KeyType: types.KeyTypeTLS}
+			key := newKey3061(t)
+			cert, err := certForKey(key, &ca.SubjectAlternativeNames{})
+			require.NoError(t, err)
 			issuer := &keyNamingCA{
 				mockCAWithCert: &mockCAWithCert{
 					mockTrustedCA: mockTrustedCA{initialized: true, caCert: selfSignedCert(t)},
-					issuedCert:    selfSignedCert(t),
+					issuedCert:    cert,
 				},
 				attrs: attrs,
 			}
-			b := &adoptingBackend{err: tc.adoptErr}
+			b := &adoptingBackend{key: key, err: tc.adoptErr}
 			s := newMinimalServer(t, &config.Config{
 				TLS: config.TLSConfig{Enabled: true, ServerCN: "test-cn"},
 				CA: &ca.MultiIdentityCAConfig{Identity: []ca.Identity{{
@@ -96,7 +105,7 @@ func TestEnsureTLSServerCert_AdoptsTheKey(t *testing.T) {
 			s.ctx = t.Context()
 			s.backends = map[string]xkms.Backend{string(types.StoreAWSKMS): b}
 
-			err := s.ensureTLSServerCert(issuer, types.StoreAWSKMS)
+			err = s.ensureTLSServerCert(issuer, types.StoreAWSKMS)
 			require.Equal(t, []*types.KeyAttributes{attrs}, b.adopted)
 			if tc.want != nil {
 				require.ErrorIs(t, err, tc.want)
@@ -236,6 +245,9 @@ func (c *remoteKeyCA) TLSCertificate(context.Context, *types.KeyAttributes) (tls
 func (c *remoteKeyCA) IssueCertificateWithProfile(_ context.Context, request *ca.CertificateRequest, _ string) (*ca.IssuedCertificate, error) {
 	if c.stored != nil {
 		return nil, ca.ErrCertificateAlreadyExists
+	}
+	if errors.Is(c.backend.signErr, backenderr.ErrKeyDestroyed) {
+		c.backend.key, c.backend.getErr, c.backend.signErr = nil, nil, nil
 	}
 	if c.backend.key == nil {
 		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
