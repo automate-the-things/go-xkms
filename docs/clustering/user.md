@@ -132,7 +132,9 @@ Every member serves every named database: the CA's records, the trust roots,
 the key versions and the rest are replicated, whatever `datastore.engine`
 says. A member opens them only once the cluster has a leader. It waits up to 30
 seconds for one and then stops, reporting "no leader elected for shard 1
-within 30s"; start it again when the other members are up.
+within 30s"; start it again when the other members are up. It then reads the
+list of recorded databases, and does not start when one of them is on another
+backend, whether or not a feature uses it; the error names each.
 
 A cluster formed by a build that kept these databases on single members does
 not start on this one. Set it up again: see
