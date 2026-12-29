@@ -31,6 +31,15 @@ acme:
   challenges:
     # The client answers on ACME_IDENTIFIER:80 (HTTP01_PORT on the lab node).
     http01: true
+    # The attested steps of the script. endorse-01 certifies the endorsement
+    # key of a TPM without a manufacturer's certificate once an admin approved
+    # it; acme.endorse_eab_required stays on, so the order also needs an
+    # external account binding of purpose endorse-01. enroll-01 issues the IAK
+    # and IDevID certificates: the board dials ATTESTED_IDENTIFIER on
+    # ENROLL01_PORT, and its ca.tcg-config.trust-anchors must hold the CA that
+    # signs the endorsement key certificates.
+    endorse01: true
+    enroll01: true
     # The board and the lab node share a private LAN; without this the
     # server refuses the RFC 1918 address of ACME_IDENTIFIER.
     allow_private_targets: true

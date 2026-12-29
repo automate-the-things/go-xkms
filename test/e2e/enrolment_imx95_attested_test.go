@@ -1,0 +1,450 @@
+package e2e
+
+import (
+	"crypto/ecdsa"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+)
+
+// standInEnv names the directory of the stand-in programs. A test binary
+// started with it set is the program the script calls, not a test run.
+const standInEnv = "E2E_STAND_IN_DIR"
+
+// standInTPM is the TPM the stand-in program holds the keys of.
+const standInTPM = "127.0.0.1:2321"
+
+// standInRequest is the endorsement request of standInTPM.
+const standInRequest = "XKE1:stand-in-request"
+
+func TestMain(m *testing.M) {
+	if dir := os.Getenv(standInEnv); dir != "" {
+		os.Exit(standIn(dir, os.Args[1:]))
+	}
+	os.Exit(m.Run())
+}
+
+// standIn is ACME_CLIENT (stubClient) when it is called with -c, and
+// ATTESTED_ENROL otherwise.
+func standIn(dir string, args []string) int {
+	if len(args) > 0 && args[0] == "-c" {
+		cmd := exec.Command("bash", append([]string{"-c", stubClient, "acme-client"}, args...)...)
+		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		err := cmd.Run()
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			return exitErr.ExitCode()
+		}
+		if err != nil {
+			_, _ = fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		return 0
+	}
+	if err := standInEnrol(dir, args); err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, "attestedenrol:", err)
+		return 1
+	}
+	return 0
+}
+
+// standInEnrol takes the flags of test/e2e/attestedenrol and, for each step,
+// copies the files of dir/STEP into the work directory. The board writes
+// those of endorse when it approves the request, so endorse fails before.
+func standInEnrol(dir string, args []string) error {
+	fs := flag.NewFlagSet("attestedenrol", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	tpm := fs.String("tpm", "", "")
+	work := fs.String("work", "", "")
+	directory := fs.String("directory", "", "")
+	ca := fs.String("ca", "", "")
+	identifier := fs.String("identifier", "", "")
+	kid := fs.String("eab-kid", "", "")
+	keyFile := fs.String("eab-key-file", "", "")
+	for _, name := range []string{"listen", "port", "timeout"} {
+		fs.String(name, "", "")
+	}
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *tpm != standInTPM {
+		return fmt.Errorf("no TPM at %q", *tpm)
+	}
+	if !strings.HasPrefix(*directory, "https://") || *identifier != "e2e.example" ||
+		*kid != "kid-1" || *keyFile != "eab.key" {
+		return fmt.Errorf("unexpected arguments: %q", args)
+	}
+	if _, err := os.Stat(*ca); err != nil {
+		return err
+	}
+	fmt.Printf("TPM: tcp %s, stand-in\n", *tpm)
+	for _, step := range fs.Args() {
+		if step == "enroll" {
+			if _, err := os.Stat(filepath.Join(*work, "ek.crt")); err != nil {
+				return fmt.Errorf("enroll: no endorsement key certificate: %w", err)
+			}
+		}
+		files, err := os.ReadDir(filepath.Join(dir, step))
+		if err != nil {
+			return fmt.Errorf("%s: the board refused: %w", step, err)
+		}
+		for _, f := range files {
+			data, err := os.ReadFile(filepath.Join(dir, step, f.Name()))
+			if err != nil {
+				return err
+			}
+			if err := os.WriteFile(filepath.Join(*work, f.Name()), data, 0o600); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// attestedFault is what the fake board of the attested steps does wrong.
+type attestedFault struct {
+	// refuse answers 403 to the approval of the endorsement request.
+	refuse bool
+	// otherCA and otherKey name the certificate (ek, iak or idevid) that
+	// another CA signed, or that certifies a key the TPM does not hold. The
+	// other CA is OpenSSL's default trust, and its certificate is in the
+	// chain the board sends.
+	otherCA, otherKey string
+}
+
+// attestedBoard is a fake board for the attested steps.
+type attestedBoard struct {
+	addr string
+	// env runs the script with every path configured: the stand-ins, the
+	// admin certificate and the board CA.
+	env []string
+	// approvals counts the requests the admin's approval route got.
+	approvals *atomic.Int32
+}
+
+// fakeAttestedBoard serves a board that takes the admin's approval of the
+// stand-in TPM's endorsement request and whose http-01 order and SignCSR
+// work, so the attested steps alone decide how a run ends.
+func fakeAttestedBoard(t *testing.T, fault attestedFault) attestedBoard {
+	t.Helper()
+	requireJQ(t)
+	boardCA := newTestCA(t, "xkms Root CA (fake imx95)")
+	otherCA := newTestCA(t, "other CA")
+	dir := t.TempDir()
+	write := func(name string, data []byte) string {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	keyPEM := func(key *ecdsa.PrivateKey) []byte {
+		der, err := x509.MarshalPKCS8PrivateKey(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
+	}
+
+	// The keys of the TPM and the certificates of the board for them.
+	certs := map[string][]byte{}
+	for name, step := range map[string]string{"ek": "request", "iak": "enroll", "idevid": "enroll"} {
+		key := newKey(t)
+		pub, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(filepath.Join(step, name+".pub"), pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pub}))
+		issuer, certified := boardCA, key
+		if fault.otherCA == name {
+			issuer = otherCA
+		}
+		if fault.otherKey == name {
+			certified = newKey(t)
+		}
+		certs[name] = pemCert(issuer.issue(t, &x509.Certificate{Subject: pkix.Name{CommonName: name}}, &certified.PublicKey))
+	}
+	chain := append(pemCert(boardCA.cert.Raw), pemCert(otherCA.cert.Raw)...)
+	write("request/endorsement-request.txt", []byte(standInRequest+"\n"))
+	write("enroll/iak.crt", certs["iak"])
+	write("enroll/idevid.crt", certs["idevid"])
+	write("enroll/enroll-chain.pem", chain)
+	approve := func() error {
+		if err := os.MkdirAll(filepath.Join(dir, "endorse"), 0o700); err != nil {
+			return err
+		}
+		return errors.Join(
+			os.WriteFile(filepath.Join(dir, "endorse", "ek.crt"), certs["ek"], 0o600),
+			os.WriteFile(filepath.Join(dir, "endorse", "ek-chain.pem"), chain, 0o600))
+	}
+
+	adminPriv, orderKey, leafKey := newKey(t), newKey(t), newKey(t)
+	adminCert := write("admin.pem", pemCert(boardCA.issue(t, &x509.Certificate{
+		Subject:     pkix.Name{CommonName: "admin", OrganizationalUnit: []string{"system"}},
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}, &adminPriv.PublicKey)))
+	orderCert := write("order.crt", pemCert(boardCA.issue(t, &x509.Certificate{
+		Subject:     pkix.Name{CommonName: "e2e.example", OrganizationalUnit: []string{"system"}},
+		DNSNames:    []string{"e2e.example"},
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}, &orderKey.PublicKey)))
+	leafDER := boardCA.issue(t, &x509.Certificate{
+		Subject:     pkix.Name{CommonName: "imx95"},
+		IPAddresses: []net.IP{net.ParseIP("127.0.0.1")},
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}, &leafKey.PublicKey)
+
+	approvals := new(atomic.Int32)
+	mux := http.NewServeMux()
+	var srv *httptest.Server
+	mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	})
+	mux.HandleFunc("/acme/directory", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"newNonce":"%[1]s/acme/new-nonce","newAccount":"%[1]s/acme/new-account","newOrder":"%[1]s/acme/new-order"}`, srv.URL)
+	})
+	mux.HandleFunc("/acme/new-nonce", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Replay-Nonce", "n1")
+	})
+	mux.HandleFunc("POST /api/v1/tenants/system/endorsements", func(w http.ResponseWriter, r *http.Request) {
+		approvals.Add(1)
+		var req struct {
+			Request string `json:"request"`
+		}
+		switch err := json.NewDecoder(r.Body).Decode(&req); {
+		case len(r.TLS.PeerCertificates) == 0:
+			http.Error(w, `{"error":"no client certificate provided"}`, http.StatusUnauthorized)
+		case fault.refuse:
+			http.Error(w, `{"error":"endorsement refused"}`, http.StatusForbidden)
+		case err != nil || req.Request != standInRequest:
+			http.Error(w, `{"error":"invalid request"}`, http.StatusBadRequest)
+		default:
+			if err := approve(); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			w.WriteHeader(http.StatusCreated)
+		}
+	})
+	mux.HandleFunc("/api/v1/ca/sign-csr", func(w http.ResponseWriter, r *http.Request) {
+		if len(r.TLS.PeerCertificates) == 0 {
+			http.Error(w, `{"error":"no client certificate provided"}`, http.StatusUnauthorized)
+			return
+		}
+		var req transport.SignCSRRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		block, _ := pem.Decode(req.CSRPEM)
+		if block == nil {
+			http.Error(w, `{"error":"invalid csr"}`, http.StatusBadRequest)
+			return
+		}
+		csr, err := x509.ParseCertificateRequest(block.Bytes)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		subject := csr.Subject
+		subject.OrganizationalUnit = []string{"system"}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(transport.SignCSRResponse{
+			CertificatePEM: pemCert(boardCA.issue(t, &x509.Certificate{
+				Subject:     subject,
+				ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+			}, csr.PublicKey)),
+			ChainPEM:     pemCert(boardCA.cert.Raw),
+			SerialNumber: "1",
+		})
+	})
+	pool := x509.NewCertPool()
+	pool.AddCert(boardCA.cert)
+	srv = httptest.NewUnstartedServer(mux)
+	srv.TLS = &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		Certificates: []tls.Certificate{{
+			Certificate: [][]byte{leafDER, boardCA.cert.Raw},
+			PrivateKey:  leafKey,
+		}},
+		ClientAuth: tls.VerifyClientCertIfGiven,
+		ClientCAs:  pool,
+	}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return attestedBoard{
+		addr:      strings.TrimPrefix(srv.URL, "https://"),
+		approvals: approvals,
+		env: append(defaultCAEnv(t, otherCA),
+			standInEnv+"="+dir,
+			"BOARD_CA="+writeCA(t, boardCA), "ADMIN_CERT="+adminCert, "ADMIN_KEY="+write("admin.key", keyPEM(adminPriv)),
+			"ACME_CLIENT="+self, "ACME_IDENTIFIER=e2e.example", "HTTP01_PORT=18080",
+			"STUB_IDENT=e2e.example", "STUB_PORT=18080", "STUB_FAIL=",
+			"STUB_CERT="+orderCert, "STUB_KEY="+write("order.key", keyPEM(orderKey)),
+			"ATTESTED_ENROL="+self, "ATTESTED_TPM="+standInTPM, "ATTESTED_IDENTIFIER=",
+			"ENDORSE01_EAB_KID=kid-1", "ENDORSE01_EAB_KEY_FILE=eab.key"),
+	}
+}
+
+// checkAttestedOutput fails for each text of want that out lacks and each of
+// bad that it has.
+func checkAttestedOutput(t *testing.T, out string, want, bad []string) {
+	t.Helper()
+	for _, w := range want {
+		if !strings.Contains(out, w) {
+			t.Errorf("output lacks %q\n%s", w, out)
+		}
+	}
+	for _, b := range bad {
+		if strings.Contains(out, b) {
+			t.Errorf("output has %q\n%s", b, out)
+		}
+	}
+}
+
+// The admin approves the TPM's endorsement request, then endorse-01 and
+// enroll-01 work: both steps are OK in this order, the output names the TPM,
+// and STRICT=1 agrees. A certificate of another CA, or for a key the TPM does
+// not hold, gives its step no OK and the run exit 1.
+func TestEnrolmentScript_AttestedPathEndorsesThenEnrols(t *testing.T) {
+	t.Run("both steps work", func(t *testing.T) {
+		board := fakeAttestedBoard(t, attestedFault{})
+		out, code := runScript(t, board.addr, append(board.env, "STRICT=1")...)
+		if code != 0 {
+			t.Fatalf("exit %d, want 0\n%s", code, out)
+		}
+		checkAttestedOutput(t, out,
+			[]string{"OK step 6", "TPM: tcp " + standInTPM, "OK step endorse", "OK step enroll", "OK step ca", "last working step: ca"},
+			[]string{"FAIL ", "STOP ", "NOT REACHED "})
+		if strings.Index(out, "OK step endorse") > strings.Index(out, "OK step enroll") {
+			t.Errorf("enroll came before endorse\n%s", out)
+		}
+		if n := board.approvals.Load(); n != 1 {
+			t.Errorf("the board got %d approvals, want 1", n)
+		}
+	})
+	for _, tc := range []struct {
+		name  string
+		fault attestedFault
+		want  []string
+		bad   []string
+	}{
+		{"endorsement certificate of another CA", attestedFault{otherCA: "ek"},
+			[]string{"FAIL step endorse: the EK certificate does not chain to the board CA", "NOT REACHED step enroll"},
+			[]string{"OK step endorse", "OK step enroll"}},
+		{"endorsement certificate for another key", attestedFault{otherKey: "ek"},
+			[]string{"FAIL step endorse: the EK certificate does not certify the TPM's EK key", "NOT REACHED step enroll"},
+			[]string{"OK step endorse", "OK step enroll"}},
+		{"IAK certificate of another CA", attestedFault{otherCA: "iak"},
+			[]string{"OK step endorse", "FAIL step enroll: the IAK certificate does not chain to the board CA"},
+			[]string{"OK step enroll"}},
+		{"IAK certificate for another key", attestedFault{otherKey: "iak"},
+			[]string{"OK step endorse", "FAIL step enroll: the IAK certificate does not certify the TPM's IAK key"},
+			[]string{"OK step enroll"}},
+		{"IDevID certificate of another CA", attestedFault{otherCA: "idevid"},
+			[]string{"OK step endorse", "FAIL step enroll: the IDevID certificate does not chain to the board CA"},
+			[]string{"OK step enroll"}},
+		{"IDevID certificate for another key", attestedFault{otherKey: "idevid"},
+			[]string{"OK step endorse", "FAIL step enroll: the IDevID certificate does not certify the TPM's IDevID key"},
+			[]string{"OK step enroll"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			board := fakeAttestedBoard(t, tc.fault)
+			out, code := runScript(t, board.addr, board.env...)
+			if code != 1 {
+				t.Errorf("exit %d, want 1\n%s", code, out)
+			}
+			checkAttestedOutput(t, out, tc.want, tc.bad)
+		})
+	}
+}
+
+// A board that refuses the endorsement stops the endorse step with its
+// answer: the enroll step is not reached, and the run ends at its last
+// working step with exit 0, or with exit 1 at that stop with STRICT=1.
+func TestEnrolmentScript_AttestedPathRefusedEndorsementStops(t *testing.T) {
+	const answer = " step endorse: POST /api/v1/tenants/system/endorsements -> HTTP 403"
+	board := fakeAttestedBoard(t, attestedFault{refuse: true})
+	out, code := runScript(t, board.addr, board.env...)
+	if code != 0 {
+		t.Errorf("exit %d, want 0\n%s", code, out)
+	}
+	checkAttestedOutput(t, out,
+		[]string{"STOP" + answer, "endorsement refused", "NOT REACHED step enroll", "OK step ca"},
+		[]string{"OK step endorse", "OK step enroll", "FAIL "})
+
+	out, code = runScript(t, board.addr, append(board.env, "STRICT=1")...)
+	if code != 1 {
+		t.Errorf("STRICT=1: exit %d, want 1\n%s", code, out)
+	}
+	checkAttestedOutput(t, out, []string{"FAIL" + answer}, []string{"OK step endorse", "OK step enroll"})
+}
+
+// Without a TPM, or with one that does not answer, the endorse step stops and
+// nothing is approved: there is no default TPM.
+func TestEnrolmentScript_AttestedPathWithoutTPMStops(t *testing.T) {
+	for _, tc := range []struct{ name, tpm, want string }{
+		{"no TPM named", "", "STOP step endorse: ATTESTED_TPM unset"},
+		{"no TPM at the address", "127.0.0.1:1", `STOP step endorse: endorsement request -> attestedenrol: no TPM at "127.0.0.1:1"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			board := fakeAttestedBoard(t, attestedFault{})
+			out, code := runScript(t, board.addr, append(board.env, "ATTESTED_TPM="+tc.tpm)...)
+			if code != 0 {
+				t.Errorf("exit %d, want 0\n%s", code, out)
+			}
+			checkAttestedOutput(t, out,
+				[]string{tc.want, "NOT REACHED step enroll", "OK step ca"},
+				[]string{"OK step endorse", "OK step enroll", "FAIL "})
+			if n := board.approvals.Load(); n != 0 {
+				t.Errorf("the board got %d approvals, want none", n)
+			}
+		})
+	}
+}
+
+// With STRICT=1 a working http-01 order is not enough: a run without the
+// attested steps ends with exit 1. Without STRICT it ends with exit 0.
+func TestEnrolmentScript_StrictHTTP01AloneFails(t *testing.T) {
+	board := fakeAttestedBoard(t, attestedFault{})
+	env := append(board.env, "ATTESTED_ENROL=", "ATTESTED_TPM=")
+	out, code := runScript(t, board.addr, append(env, "STRICT=1")...)
+	if code != 1 {
+		t.Errorf("exit %d, want 1\n%s", code, out)
+	}
+	checkAttestedOutput(t, out,
+		[]string{"OK step 6", "NOT REACHED step endorse", "NOT REACHED step enroll", "FAIL step endorse: STRICT=1"},
+		[]string{"OK step endorse", "OK step enroll"})
+
+	out, code = runScript(t, board.addr, env...)
+	if code != 0 {
+		t.Errorf("without STRICT: exit %d, want 0\n%s", code, out)
+	}
+	checkAttestedOutput(t, out, []string{"OK step 6", "NOT REACHED step endorse"}, []string{"FAIL ", "STOP "})
+}
