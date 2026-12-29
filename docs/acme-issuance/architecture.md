@@ -76,15 +76,15 @@ CSR must be the
 possession request whose `tcg-dice-UCCS-evidence` nonce is this order's
 challenge: the alias certificate proves the key answered a challenge, and the
 request's own nonce proves its holder asked for this order's certificate, so a
-request signed for one order cannot finalize another. Both key-binding
-phases go through the one binding gate, `attestation.VerifyInvariants`, that
+request signed for one order cannot finalize another. For the shipped
+formats both key-binding phases go through the one binding gate, `attestation.VerifyInvariants`, that
 the TCG-CSR and SignCSR carriers use. See
 [engineering.md](engineering.md#device-attest-01-key-binding). For the `dice`
 format the CSR is the device's possession request — a fixed template the
 device signs over `SHA-256(keyAuthorization)`. Finalize runs `BindCSRKeyIn`
 first, with the server's own format registry, then reads the device registry once and checks the request with
 `VerifyPossessionCSR` (`bindDeviceAttestationKey`,
-`pkg/acme/server/handlers/device_attest.go:252`).
+`pkg/acme/server/handlers/device_attest.go:256`).
 
 The evidence being verifiable says nothing about which device produced it,
 since attestation evidence is not secret: without the identity check, a

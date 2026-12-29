@@ -14,12 +14,14 @@
 package deviceattest01
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -202,18 +204,13 @@ func TestFormatVerifier_ReturnsTheClaimsItEstablished(t *testing.T) {
 		require.NoError(t, err)
 		result, err := reg.Verify(context.Background(), diceEvidence(t))
 		require.NoError(t, err)
-		// The raw-key path reports no root type, so no root class.
 		assert.Equal(t, map[string]claims.Class{
-			"key_origin":      claims.ClassVerified,
 			"firmware_stages": claims.ClassMeasured,
 		}, result.Claims)
 	})
 
 	t.Run("dice with a root type and no firmware measurement", func(t *testing.T) {
-		assert.Equal(t, map[string]claims.Class{
-			"key_origin": claims.ClassVerified,
-			"root_class": claims.ClassVerified,
-		}, diceClaims(&VerifiedAttestation{RootType: dice.RootTypeHardware}))
+		assert.Equal(t, map[string]claims.Class{}, diceClaims(&VerifiedAttestation{RootType: dice.RootTypeHardware}))
 	})
 
 	t.Run("tpm", func(t *testing.T) {
@@ -242,6 +239,108 @@ func TestFormatVerifier_ReturnsTheClaimsItEstablished(t *testing.T) {
 	})
 }
 
+// diceRecordEvidence is genuine "dice" evidence whose alias declares info,
+// from a device registered by a DeviceID certificate under a DICE root
+// (endorsed) or by its raw DeviceID key.
+func diceRecordEvidence(t *testing.T, endorsed bool, info *dice.TcbInfo) format.Evidence {
+	t.Helper()
+	var leaf *x509.Certificate
+	var verifier *TrustAnchorVerifier
+	if endorsed {
+		fixture := newDICEFixture(t, nil, true, false, false)
+		leaf = mintAliasWithTcbInfo(t, &fixture.key.PublicKey, fixture.deviceID, fixture.key, x509.ECDSAWithSHA256, info)
+		verifier = fixture.verifier(t, DICEPolicy{PermittedFlags: dice.OperationalFlags{NotSecure: true}})
+	} else {
+		key := newP256Key(t)
+		leaf = mintAliasWithTcbInfo(t, &key.PublicKey, nil, key, x509.ECDSAWithSHA256, info)
+		verifier = rootTypeVerifier(t, leaf)
+	}
+	return format.Evidence{
+		Format: format.Name(FormatDICE),
+		Nonce:  []byte(diceKeyAuth),
+		Body:   &Evidence{Object: diceLeafObject(leaf.Raw), Verifier: verifier, KeyAuthorization: diceKeyAuth},
+	}
+}
+
+// TestFormatVerifier_DICEReportsNoKeyOrigin: neither kind of provisioning
+// record says where the device's key was made, so no "dice" result claims it
+// and the format does not declare it.
+func TestFormatVerifier_DICEReportsNoKeyOrigin(t *testing.T) {
+	reg := shippedFormats(t)
+	entry, err := reg.Lookup(format.Name(FormatDICE))
+	require.NoError(t, err)
+	assert.NotContains(t, entry.Claims, claimKeyOrigin)
+
+	for name, endorsed := range map[string]bool{"a raw DeviceID key": false, "an endorsed DeviceID certificate": true} {
+		t.Run(name, func(t *testing.T) {
+			ev := diceRecordEvidence(t, endorsed, rootTypeAliasInfo(t, dice.RootTypeHardware, false))
+			result, err := reg.Verify(context.Background(), ev)
+			require.NoError(t, err)
+			assert.NotContains(t, result.Claims, claimKeyOrigin)
+			assert.Contains(t, result.Claims, claimFirmwareStages)
+		})
+	}
+}
+
+// TestFormatVerifier_DICERootTypeIsNoRootClass: where a device keeps its
+// secret is no manifest root class, whatever it declares, so the root type
+// stays in the detail and no root_class is claimed.
+func TestFormatVerifier_DICERootTypeIsNoRootClass(t *testing.T) {
+	reg := shippedFormats(t)
+	entry, err := reg.Lookup(format.Name(FormatDICE))
+	require.NoError(t, err)
+	assert.NotContains(t, entry.Claims, "root_class")
+
+	for root, info := range map[dice.RootType]*dice.TcbInfo{
+		dice.RootTypeSoftware:   rootTypeAliasInfo(t, dice.RootTypeSoftware, true),
+		dice.RootTypeHardware:   rootTypeAliasInfo(t, dice.RootTypeHardware, false),
+		dice.RootTypeUnreported: {Vendor: "Automate The Things"},
+	} {
+		t.Run(root.String(), func(t *testing.T) {
+			result, err := reg.Verify(context.Background(), diceRecordEvidence(t, true, info))
+			require.NoError(t, err)
+			assert.NotContains(t, result.Claims, "root_class")
+			verified, ok := result.Detail.(*VerifiedAttestation)
+			require.True(t, ok)
+			assert.Equal(t, root, verified.RootType)
+		})
+	}
+}
+
+// TestTypedNilTrustPolicyIsNoTrustPolicy: a nil *TrustAnchorVerifier inside
+// the interface is refused as a nil verifier is, by a format's own check and
+// by VerifyAttestationIn, for each shipped format.
+func TestTypedNilTrustPolicyIsNoTrustPolicy(t *testing.T) {
+	reg := shippedFormats(t)
+	tpmObject, tpmKeyAuth := validTPMObject(t)
+	diceBody, ok := diceEvidence(t).Body.(*Evidence)
+	require.True(t, ok)
+
+	for name, evidence := range map[AttestationFormat]Evidence{
+		FormatTPM:  {Object: tpmObject, KeyAuthorization: tpmKeyAuth},
+		FormatDICE: {Object: diceBody.Object, KeyAuthorization: diceBody.KeyAuthorization},
+	} {
+		for kind, verifier := range map[string]AttestationVerifier{
+			"nil":                        nil,
+			"a nil *TrustAnchorVerifier": (*TrustAnchorVerifier)(nil),
+		} {
+			t.Run(string(name)+" with "+kind, func(t *testing.T) {
+				body := evidence
+				body.Verifier = verifier
+				_, err := reg.Verify(context.Background(), format.Evidence{
+					Format: format.Name(name), Nonce: []byte(body.KeyAuthorization), Body: &body,
+				})
+				require.ErrorIs(t, err, ErrNoAttestationVerifier)
+
+				// Refused before the payload is read.
+				verified, err := VerifyAttestationIn(context.Background(), reg, verifier, []byte("no request"), body.KeyAuthorization)
+				require.ErrorIs(t, err, ErrNoAttestationVerifier)
+				assert.Nil(t, verified)
+			})
+		}
+	}
+}
+
 // TestBindCSRKeyIn_ARegisteredFormatBindsByItsOwnRule: finalization binds a
 // record by its format's registry entry (CSRBinder), not by a fixed table,
 // and refuses by name a format the registry no longer verifies (#3425).
@@ -258,9 +357,9 @@ func TestBindCSRKeyIn_ARegisteredFormatBindsByItsOwnRule(t *testing.T) {
 	registered.Format = testFormat
 	bound := 0
 	entry := testEntry(verifyDICEAttestation)
-	entry.Verifier = CSRBindingFormatVerifier(verifyDICEAttestation, diceEvidenceIdentity, func(v *VerifiedAttestation, csr *x509.CertificateRequest) (*attestation.Evidence, error) {
+	entry.Verifier = CSRBindingFormatVerifier(verifyDICEAttestation, diceEvidenceIdentity, func(v *VerifiedAttestation, csr *x509.CertificateRequest) error {
 		bound++
-		return diceCSREvidence(v, csr)
+		return bindByInvariants(diceCSREvidence)(v, csr)
 	})
 	reg, err := NewFormats()
 	require.NoError(t, err)
@@ -325,18 +424,85 @@ func TestBindCSRKeyIn_ARegisteredFormatBindsByItsOwnRule(t *testing.T) {
 	})
 }
 
+// TestBindCSRKeyIn_AFormatOutsideTheInvariantTable: a format pkg/attestation
+// does not know finalizes by its registered rule alone. The rule's refusal
+// stands, and a certificate request whose own signature does not verify is
+// refused before the rule is asked.
+func TestBindCSRKeyIn_AFormatOutsideTheInvariantTable(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	software, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	spki, err := x509.MarshalPKIXPublicKey(key.Public())
+	require.NoError(t, err)
+	record := &VerifiedAttestation{Format: testFormat, KeyAuthorization: "keyauth", AttestedSPKI: spki}
+	require.ErrorIs(t, attestation.VerifyInvariants(&attestation.Evidence{Format: string(testFormat), SubjectSPKI: spki}),
+		attestation.ErrUnknownFormat, "the binding gate keeps refusing a format outside its table")
+
+	errRule := errors.New("the rule refuses")
+	asked := 0
+	bindBy := func(rule func(v *VerifiedAttestation, csr *x509.CertificateRequest) error) *format.Registry {
+		e := testEntry(verifyDICEAttestation)
+		e.Verifier = CSRBindingFormatVerifier(verifyDICEAttestation, nil, func(v *VerifiedAttestation, csr *x509.CertificateRequest) error {
+			asked++
+			return rule(v, csr)
+		})
+		formats := shippedFormats(t)
+		require.NoError(t, formats.Register(e))
+		return formats
+	}
+	sameKey := bindBy(func(v *VerifiedAttestation, csr *x509.CertificateRequest) error {
+		if !bytes.Equal(v.AttestedSPKI, csr.RawSubjectPublicKeyInfo) {
+			return errRule
+		}
+		return nil
+	})
+	require.NoError(t, record.BindCSRKeyIn(sameKey, csrFor(t, key)))
+	require.ErrorIs(t, record.BindCSRKeyIn(sameKey, csrFor(t, software)), errRule)
+	assert.Equal(t, 2, asked)
+
+	unsigned := csrFor(t, key)
+	unsigned.Signature = csrFor(t, software).Signature
+	acceptsAll := bindBy(func(*VerifiedAttestation, *x509.CertificateRequest) error { return nil })
+	require.ErrorIs(t, record.BindCSRKeyIn(acceptsAll, unsigned), attestation.ErrKeyNotBound)
+	assert.Equal(t, 2, asked, "the rule is not asked about a request nobody signed")
+}
+
+// TestBindCSRKeyIn_ShippedFormatsRefuseASoftwareKey: the shipped rules still
+// answer by pkg/attestation's binding gate.
+func TestBindCSRKeyIn_ShippedFormatsRefuseASoftwareKey(t *testing.T) {
+	software, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	tpmObject, tpmAuth := validTPMObject(t)
+	leafDER, aliasKey := newDICEAlias(t, DICENonce(diceKeyAuth))
+	for name, tc := range map[string]struct {
+		object   *AttestationObject
+		verifier AttestationVerifier
+		keyAuth  string
+	}{
+		"tpm":  {tpmObject, &mockCA{}, tpmAuth},
+		"dice": {diceLeafObject(leafDER), provisionedFor(t, aliasKey), diceKeyAuth},
+	} {
+		t.Run(name, func(t *testing.T) {
+			verified, err := VerifyAttestation(context.Background(), tc.verifier, attestationPayload(t, tc.object), tc.keyAuth)
+			require.NoError(t, err)
+			require.ErrorIs(t, verified.BindCSRKeyIn(shippedFormats(t), csrFor(t, software)), attestation.ErrKeyNotBound)
+		})
+	}
+}
+
 // ownBinder is a format verifier that implements CSRBinder itself.
 type ownBinder struct{ format.Verifier }
 
-func (ownBinder) CSREvidence(*VerifiedAttestation, *x509.CertificateRequest) (*attestation.Evidence, error) {
-	return nil, ErrKeyBindingUnavailable
+func (ownBinder) CSREvidence(*VerifiedAttestation, *x509.CertificateRequest) error {
+	return ErrKeyBindingUnavailable
 }
 
 // TestDeviceIdentity_ComesOnlyFromCSRBindingFormatVerifier: a verifier that
 // implements CSRBinder itself, or wraps one that has an identity rule, names
 // no device, and the refusal names the constructor that takes the rule.
 func TestDeviceIdentity_ComesOnlyFromCSRBindingFormatVerifier(t *testing.T) {
-	shipped := CSRBindingFormatVerifier(verifyDICEAttestation, diceEvidenceIdentity, diceCSREvidence)
+	shipped := CSRBindingFormatVerifier(verifyDICEAttestation, diceEvidenceIdentity, bindByInvariants(diceCSREvidence))
 	for name, verifier := range map[string]format.Verifier{
 		"an own CSRBinder":  ownBinder{FormatVerifier(verifyDICEAttestation)},
 		"a wrapped shipped": ownBinder{shipped},
@@ -368,8 +534,8 @@ func shippedFormats(t *testing.T) *format.Registry {
 // and a format without one names none.
 func TestDeviceIdentity_ByTheRegisteredRule(t *testing.T) {
 	const name = "test/custom"
-	noBinding := func(*VerifiedAttestation, *x509.CertificateRequest) (*attestation.Evidence, error) {
-		return nil, ErrKeyBindingUnavailable
+	noBinding := func(*VerifiedAttestation, *x509.CertificateRequest) error {
+		return ErrKeyBindingUnavailable
 	}
 	errRule := errors.New("the rule refuses")
 	named := func(identity string, err error) func(*VerifiedAttestation) (string, error) {
@@ -412,4 +578,28 @@ func TestDeviceIdentity_ByTheRegisteredRule(t *testing.T) {
 
 	_, err = (*VerifiedAttestation)(nil).DeviceIdentity(shippedFormats(t))
 	require.ErrorIs(t, err, ErrNoVerifiedAttestation)
+}
+
+// TestAdaptersOfNoEvidenceCheckAreNotRegistered: neither adapter hides a
+// missing evidence check from the registry, whether or not a key is released
+// to the format, so it cannot be registered and panic at its first evidence.
+func TestAdaptersOfNoEvidenceCheckAreNotRegistered(t *testing.T) {
+	noIdentity := func(*VerifiedAttestation) (string, error) { return "", nil }
+	noBinding := func(*VerifiedAttestation, *x509.CertificateRequest) error { return nil }
+	for name, verifier := range map[string]format.Verifier{
+		"FormatVerifier":           FormatVerifier(nil),
+		"CSRBindingFormatVerifier": CSRBindingFormatVerifier(nil, noIdentity, noBinding),
+	} {
+		for _, releaseTarget := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, release target %t", name, releaseTarget), func(t *testing.T) {
+				entry := FormatEntries()[0] // tpm
+				entry.Verifier = verifier
+				entry.ReleaseTarget = releaseTarget
+				reg := format.NewRegistry()
+				require.ErrorIs(t, reg.Register(entry), format.ErrInvalidEntry)
+				_, err := reg.Lookup(entry.Name)
+				require.ErrorIs(t, err, format.ErrUnknownFormat)
+			})
+		}
+	}
 }

@@ -765,28 +765,67 @@ func (a *Appraiser) rootKinds() []EndorsementKind {
 	return kinds
 }
 
-// anchorsKind reports whether a registered format chains its evidence to
+// anchorsKind reports whether a registered format of TPM evidence chains it to
 // endorsements of kind. A stored endorsement outlives the registry it was
 // uploaded under, so the kind is asked for again when evidence is judged.
+//
+// The entry is chosen by its class. A quote request names no format, and
+// format.Entry makes the class the statement of which platform's evidence a
+// format carries, whatever its name. An entry of another class that declares
+// the same root purpose says nothing about TPM quotes, so its purposes do not
+// count.
 func (a *Appraiser) anchorsKind(kind EndorsementKind) bool {
-	return slices.Contains(a.rootKinds(), kind)
+	if a.formats == nil {
+		return slices.Contains(shippedRootKinds, kind)
+	}
+	return slices.ContainsFunc(a.formats.Names(), func(name format.Name) bool {
+		entry, err := a.formats.Lookup(name)
+		return err == nil && entry.Class == PlatformClassTPM && slices.Contains(entry.RootPurposes, string(kind))
+	})
 }
 
-// registeredLaunchLog returns host as the Appraiser may judge it. A launch
-// log is judged only while LaunchLogFormat is registered: with a format
-// registry without it, the returned evidence has no log and names no launch
-// register, so it proves no launch and excludes none, and the check says why.
+// refusedLaunchLog returns the check that answers a submitted launch log the
+// Appraiser may not judge. A launch log is judged only while LaunchLogFormat
+// is registered; it returns nil then, and without a format registry.
+func (a *Appraiser) refusedLaunchLog() []AppraisalCheck {
+	if a.formats == nil {
+		return nil
+	}
+	if _, err := a.formats.Lookup(LaunchLogFormat); err != nil {
+		return []AppraisalCheck{absentCheck(AppraisalCheckLaunchLog, "not evaluated: "+err.Error())}
+	}
+	return nil
+}
+
+// registeredLaunchLog returns host as the Appraiser may judge it. While the
+// launch log format is refused, the returned evidence has no log and names no
+// launch register, so it proves no launch and excludes none, and the check
+// says why.
 func (a *Appraiser) registeredLaunchLog(host *HostEvidence) (*HostEvidence, []AppraisalCheck) {
-	if host == nil || host.LaunchLog == nil || a.formats == nil {
+	if host.LaunchLog == nil {
 		return host, nil
 	}
-	_, err := a.formats.Lookup(LaunchLogFormat)
-	if err == nil {
+	refused := a.refusedLaunchLog()
+	if refused == nil {
 		return host, nil
 	}
 	judged := *host
 	judged.LaunchLog, judged.LaunchPCRs = nil, nil
-	return &judged, []AppraisalCheck{absentCheck(AppraisalCheckLaunchLog, "not evaluated: "+err.Error())}
+	return &judged, refused
+}
+
+// submittedLaunchLog is registeredLaunchLog for the launch log of a quote
+// request; nil evidence without one. The registry is asked before the launch
+// registers are read off the log: a log whose format is refused is not
+// walked, and only the fact that one was submitted is kept.
+func (a *Appraiser) submittedLaunchLog(req *AppraiseQuoteRequest) (*HostEvidence, []AppraisalCheck) {
+	if req == nil || req.LaunchLog == nil {
+		return nil, nil
+	}
+	if refused := a.refusedLaunchLog(); refused != nil {
+		return &HostEvidence{launchLogSubmitted: true}, refused
+	}
+	return a.withLaunchRegisters(req.launchEvidence()), nil
 }
 
 // kindsReason names the kinds an endorsement may have.
@@ -1150,7 +1189,8 @@ func (a *Appraiser) AppraiseQuote(ctx context.Context, tenant string, req *Appra
 	// The empty tenant is the system tenant: the evidence and both result
 	// records use the one system scope.
 	tenant = scope.TenantName(tenant)
-	result, _, _, latest, err := a.appraiseQuote(ctx, tenant, req, a.withLaunchRegisters(req.launchEvidence()))
+	host, refusedLog := a.submittedLaunchLog(req)
+	result, _, _, latest, err := a.appraiseQuote(ctx, tenant, req, host, refusedLog)
 	if err != nil {
 		return nil, err
 	}
@@ -1220,12 +1260,12 @@ func (a *Appraiser) Results() *Results {
 // divergent, which a host appraiser reports in detail. host's launch
 // registers are extended at container launch, so the event-log replay leaves
 // them to the baseline; registers only the submitted launch log names are
-// judged there as any other.
-func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *AppraiseQuoteRequest, host *HostEvidence) (*AttestationResult, []pcrDivergence, []PCRDivergence, *latestRecord, error) {
+// judged there as any other. refusedLog answers a submitted launch log of an
+// unregistered format, which host then does not carry.
+func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *AppraiseQuoteRequest, host *HostEvidence, refusedLog []AppraisalCheck) (*AttestationResult, []pcrDivergence, []PCRDivergence, *latestRecord, error) {
 	if req == nil {
 		return nil, nil, nil, nil, ErrNilRequest
 	}
-	host, refusedLog := a.registeredLaunchLog(host)
 	launchPCRs := trustedLaunchPCRs(host)
 	// A reference-values name that can never name a record is refused
 	// before any result exists: the result, kept by its identifier, would
@@ -1484,14 +1524,14 @@ func CheckIMALogAcknowledged(req *AppraiseQuoteRequest, result *AttestationResul
 }
 
 // appraiseAKCertificate chains the AK certificate to the tenant's ak-root
-// endorsements, when a registered format anchors in them. It returns the
+// endorsements, when a registered TPM format anchors in them. It returns the
 // certified key when the check passes.
 func (a *Appraiser) appraiseAKCertificate(ctx context.Context, tenant string, chainPEM []byte, now time.Time, result *AttestationResult, withdrawnOut *map[string]struct{}) (crypto.PublicKey, *x509.Certificate, AppraisalCheck, string, error) {
 	if len(chainPEM) == 0 {
 		return nil, nil, absentCheck(AppraisalCheckAKCertificate, "no attestation key certificate in evidence"), "", nil
 	}
 	if !a.anchorsKind(EndorsementAKRoot) {
-		return nil, nil, absentCheck(AppraisalCheckAKCertificate, "no registered evidence format anchors in an ak-root endorsement; the attestation key certificate cannot be chained"), "", nil
+		return nil, nil, absentCheck(AppraisalCheckAKCertificate, "no registered TPM evidence format anchors in an ak-root endorsement; the attestation key certificate cannot be chained"), "", nil
 	}
 	roots, err := a.loadEndorsements(ctx, tenant, EndorsementAKRoot)
 	if err != nil {

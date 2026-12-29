@@ -324,8 +324,13 @@ func TestACMEAttestingVerifiers_DeviceAttestUsesTheInjectedPolicy(t *testing.T) 
 // TestACMEAttestingVerifiers_DeviceAttestWithoutAPolicyIsNotRegistered proves
 // there is no way to register device-attest-01 without a trust policy.
 func TestACMEAttestingVerifiers_DeviceAttestWithoutAPolicyIsNotRegistered(t *testing.T) {
-	if got := ACMEAttestingVerifiers(nil, true, true, surfaceFormats(t), nil); got[ACMEChallengeTypeDeviceAttest01] != nil {
-		t.Fatal("device-attest-01 was registered with no trust policy")
+	for name, policy := range map[string]ACMEDeviceAttest01Verifier{
+		"nil":                        nil,
+		"a nil *TrustAnchorVerifier": (*deviceattest01.TrustAnchorVerifier)(nil),
+	} {
+		if got := ACMEAttestingVerifiers(nil, true, true, surfaceFormats(t), policy); got[ACMEChallengeTypeDeviceAttest01] != nil {
+			t.Fatalf("device-attest-01 was registered with no trust policy (%s)", name)
+		}
 	}
 }
 
