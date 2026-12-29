@@ -17,37 +17,31 @@ package server
 
 import (
 	"github.com/jeremyhahn/go-xkms/pkg/backend/azurekv"
+	"github.com/jeremyhahn/go-xkms/pkg/cloudidentity"
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // buildAzureKVPlatformSealer resolves the types.Sealer for the azurekv
-// credential strategy. Like awskms/gcpkms, Azure Key Vault needs no operator
-// secret this phase of startup could fail to resolve: with TenantID/
-// ClientID/ClientSecret all left unset, it authenticates via
-// DefaultAzureCredential (managed identity, environment, workload identity),
-// the same ambient mode azurekv.Config already documents. See
-// buildAWSKMSPlatformSealer for the metadata-storage and
+// credential strategy. It authenticates with the credential of the source
+// backends.azurekv.credential_source names and with no other
+// (platformSealerSource); the section's service principal is the ordinary
+// backend's. See buildAWSKMSPlatformSealer for the metadata-storage and
 // shared-wrapping-key rationale, which applies identically here.
 func (s *Server) buildAzureKVPlatformSealer() (types.Sealer, error) {
-	if s.config.Backends.AzureKV == nil {
-		return nil, &ErrPlatformStoreStrategyUnavailable{
-			Strategy: "azurekv",
-			Reason:   "backends.azurekv is not configured",
-		}
+	backendCfg, err := s.azureKVPlatformSealerConfig()
+	if err != nil {
+		return nil, err
 	}
 
 	metadataStorage, err := s.createStorage("platform-store-azurekv")
 	if err != nil {
 		return nil, &ErrStorageCreate{Resource: "platform store azurekv storage", Err: err}
 	}
+	backendCfg.KeyStorage = metadataStorage
+	backendCfg.CertStorage = metadataStorage
 
-	backend, err := azurekv.NewBackend(&azurekv.Config{
-		VaultURL:           s.config.Backends.AzureKV.VaultURL,
-		AllowLocalVaultURL: s.config.Backends.AzureKV.AllowLocalVaultURL,
-		KeyStorage:         metadataStorage,
-		CertStorage:        metadataStorage,
-	})
+	backend, err := azurekv.NewBackend(backendCfg)
 	if err != nil {
 		return nil, err
 	}
@@ -58,4 +52,26 @@ func (s *Server) buildAzureKVPlatformSealer() (types.Sealer, error) {
 	}
 
 	return &fixedKeyAttrsSealer{inner: backend, attrs: keyAttrs}, nil
+}
+
+// azureKVPlatformSealerConfig maps backends.azurekv and the credential source it
+// names onto the platform sealer's backend configuration, but for the metadata
+// storage.
+func (s *Server) azureKVPlatformSealerConfig() (*azurekv.Config, error) {
+	section := s.config.Backends.AzureKV
+	if section == nil {
+		return nil, &ErrPlatformStoreStrategyUnavailable{
+			Strategy: "azurekv",
+			Reason:   "backends.azurekv is not configured",
+		}
+	}
+	source, err := s.platformSealerSource(seal.StrategyAzureKV, cloudidentity.ProviderAzure, section.CredentialSource)
+	if err != nil {
+		return nil, err
+	}
+	return &azurekv.Config{
+		VaultURL:           section.VaultURL,
+		AllowLocalVaultURL: section.AllowLocalVaultURL,
+		Credentials:        source,
+	}, nil
 }
