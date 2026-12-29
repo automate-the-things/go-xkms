@@ -1626,8 +1626,8 @@ func (b *Backend) RotateKey(ctx context.Context, attrs *types.KeyAttributes) err
 	// newest enabled version finds it, so the error names it and says what to do.
 	if set, ok := mldsaSetOf(newVersion.GetAlgorithm()); ok && !slices.Contains(b.mldsaOffered, set.name) {
 		return &errs.Detail{Err: backend.ErrNotSupported, Detail: fmt.Sprintf(
-			"rotation created %s with parameter set %s, but no key in mldsa_probe_keys has this set; the version is not selected now, "+
-				"but as the newest enabled version it is after a restart, and signing is then refused: "+
+			"rotation created %s with parameter set %s, but no key in mldsa_probe_keys has this set; the rotation did not select it, "+
+				"but the next lookup of the newest enabled version does, at the latest after a restart, and signing is then refused: "+
 				"disable or destroy it, or name a key of its set in mldsa_probe_keys",
 			newVersion.GetName(), set.name)}
 	}
