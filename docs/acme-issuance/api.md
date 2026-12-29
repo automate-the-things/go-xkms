@@ -20,7 +20,7 @@ clients only ever hard-code the directory URL.
 | New nonce | `HEAD /acme/new-nonce` (also `GET`) | public |
 | New account | `POST /acme/new-account` | JWS, embedded JWK |
 | Account | `POST /acme/account/{id}` | JWS, account key |
-| Account orders | `POST /acme/account/{id}/orders` | JWS, account key |
+| Account orders | `POST /acme/orders/{id}` | JWS, account key |
 | Key change | `POST /acme/key-change` | JWS, both keys |
 | New order | `POST /acme/new-order` | JWS, account key |
 | Order | `POST /acme/order/{id}` | JWS, account key |
@@ -689,7 +689,7 @@ read it will fail its next POST with `badNonce`.
 
 ## Pagination
 
-`POST /acme/account/{id}/orders` returns an orders list with RFC 8555 `Link:
+`POST /acme/orders/{id}` returns an orders list with RFC 8555 `Link:
 rel="next"` pagination. No ACME collection is returned unbounded. Admin-plane
 list pagination is under [Admin API routes](#admin-api-routes).
 
