@@ -202,17 +202,28 @@ type Backend struct {
 // NewBackend creates a new GCP KMS backend with the provided configuration.
 // It initializes the KMS client and validates the configuration.
 func NewBackend(ctx context.Context, config *Config) (*Backend, error) {
+	return newBackend(ctx, config)
+}
+
+// newBackend is NewBackend with further client options, which a test uses to
+// trust the certificate of a local server.
+func newBackend(ctx context.Context, config *Config, extra ...option.ClientOption) (*Backend, error) {
 	if err := config.Validate(); err != nil {
 		return nil, err
 	}
 
 	// Build client options
 	var opts []option.ClientOption
-
-	// Add credentials if provided
-	if len(config.CredentialsJSON) > 0 {
+	// The credential source, when set, is the only credential used. An
+	// Insecure connection sends none: a token must not cross it in plaintext
+	switch {
+	case config.Credentials != nil:
+		if !config.Insecure {
+			opts = append(opts, option.WithTokenSource(&tokenSource{source: config.Credentials, timeout: tokenTimeout}))
+		}
+	case len(config.CredentialsJSON) > 0:
 		opts = append(opts, option.WithCredentialsJSON(config.CredentialsJSON)) //nolint:staticcheck // SA1019: Config.CredentialsJSON is a supported knob of this backend's own API; switching the underlying client-auth mechanism is a separate, behavior-sensitive change
-	} else if config.CredentialsFile != "" {
+	case config.CredentialsFile != "":
 		opts = append(opts, option.WithCredentialsFile(config.CredentialsFile)) //nolint:staticcheck // SA1019: Config.CredentialsFile is a supported knob of this backend's own API; see CredentialsJSON above
 	}
 
@@ -230,6 +241,7 @@ func NewBackend(ctx context.Context, config *Config) (*Backend, error) {
 	}
 
 	// Create KMS client
+	opts = append(opts, extra...)
 	kmsClient, err := kms.NewKeyManagementClient(ctx, opts...)
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to create KMS client", Err: err}
