@@ -170,18 +170,27 @@ func (s *Server) buildTPM2PlatformSealer() (types.Sealer, error) {
 		// tpm2 is configured explicitly here, so a slow TPM gets the
 		// required-open budget and a failed open is reported with its cause,
 		// never mistaken for a missing TPM (go-xkms#1528).
-		res, err := seal.OpenTPM2Strategy(seal.AutodetectOptions{
-			TPM2: &seal.TPM2ProbeConfig{
-				Device:               s.config.Backends.TPM2.DevicePath,
-				KeyDir:               keyDir,
-				UseSimulator:         s.config.Backends.TPM2.UseSimulator,
-				SimulatorHost:        s.config.Backends.TPM2.SimulatorHost,
-				SimulatorPort:        s.config.Backends.TPM2.SimulatorPort,
-				SRKHandle:            s.config.Backends.TPM2.SRKHandle,
-				PlatformPCRSelection: s.config.Backends.TPM2.PlatformPCRSelection,
-			},
-			ProbeTimeout: seal.RequiredTPMOpenTimeout,
-			Logger:       s.logger,
+		var res *seal.AutodetectResult
+		_, err = s.heldTPM.open(func() (*tpm2backend.Backend, error) {
+			var err error
+			res, err = seal.OpenTPM2Strategy(seal.AutodetectOptions{
+				TPM2: &seal.TPM2ProbeConfig{
+					Device:               s.config.Backends.TPM2.DevicePath,
+					KeyDir:               keyDir,
+					UseSimulator:         s.config.Backends.TPM2.UseSimulator,
+					SimulatorHost:        s.config.Backends.TPM2.SimulatorHost,
+					SimulatorPort:        s.config.Backends.TPM2.SimulatorPort,
+					SRKHandle:            s.config.Backends.TPM2.SRKHandle,
+					PlatformPCRSelection: s.config.Backends.TPM2.PlatformPCRSelection,
+				},
+				ProbeTimeout: seal.RequiredTPMOpenTimeout,
+				Logger:       s.logger,
+			})
+			if err != nil {
+				return nil, err
+			}
+			held, _ := res.Sealer.(*tpm2backend.Backend)
+			return held, nil
 		})
 		if err != nil {
 			return nil, &ErrPlatformStoreStrategyUnavailable{

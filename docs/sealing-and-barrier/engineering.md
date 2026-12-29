@@ -228,7 +228,7 @@ type ResolvedNodeSeal struct {
 	Close    func() error
 }
 
-func ResolveNodeSeal(cfg *config.Config, logger *slog.Logger) (ResolvedNodeSeal, error)
+func ResolveNodeSeal(cfg *config.Config, logger *slog.Logger, readSecret ...func(ctx context.Context, name string) ([]byte, error)) (ResolvedNodeSeal, error)
 func NodeSealOptions(res ResolvedNodeSeal) ([]qrdbnode.NodeOption, []qrdbserver.ServerOption, error)
 const CloudNodeSealSubdir = "node-seal"
 ```
@@ -612,6 +612,14 @@ The seal serves the running node too (tenant barriers, the platform secret
 store), so its credential is needed after the unseal. A stored AWS key is
 released again for each request and not kept. Tokens and instance credentials
 are kept in memory until they expire or the node closes.
+
+Reading the pre-barrier store needs the TPM, and a TPM in use cannot be opened
+a second time. A server therefore reads over the connection it already holds,
+whether the node seal, the platform secret store or the `tpm2` key backend
+opened it, and opens the TPM for one read only while it holds none
+(`heldTPM`, `pkg/server/held_tpm.go`). It passes that reader to
+`ResolveNodeSeal` as `readSecret`. A caller that passes none gets a reader that
+opens the TPM for each read, which fails while its process has the TPM open.
 
 **PKCS#11 node seal and the pre-barrier store (go-xkms#677).** With
 `barrier.strategy: pkcs11`, `embeddednode.ResolveNodeSeal`

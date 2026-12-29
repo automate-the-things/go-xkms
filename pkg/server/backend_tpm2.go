@@ -120,7 +120,9 @@ func (s *Server) initTPM2Backend() error {
 	}
 
 	// Create TPM2 backend
-	tpmBackend, err := tpm2backend.NewBackend(tpmConfig)
+	tpmBackend, err := s.heldTPM.open(func() (*tpm2backend.Backend, error) {
+		return tpm2backend.NewBackend(tpmConfig)
+	})
 	if err != nil {
 		return &ErrBackendCreate{Backend: "TPM2", Err: err}
 	}
