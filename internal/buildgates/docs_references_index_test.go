@@ -440,8 +440,8 @@ func imageSources(name, text string) (images, invalid []string) {
 // HTML standard does ("Parsing a srcset attribute"): a URL ends at white space,
 // so a comma inside it, as in a data: URL, belongs to it, and one at its end
 // ends the candidate. invalid has each candidate a browser drops for its
-// descriptors, as written. One with parentheses is in both: the standard keeps
-// them for descriptors to come, so its file is still checked.
+// descriptors, as written. Parentheses only tell where a candidate ends: a
+// comma inside them does not end it, and no valid descriptor has any.
 func srcsetURLs(srcset string) (urls, invalid []string) {
 	const space = " \t\n\f\r"
 	for {
@@ -460,12 +460,10 @@ func srcsetURLs(srcset string) (urls, invalid []string) {
 			end += len(descriptors)
 		}
 		srcset = srcset[end:]
-		valid := validDescriptors(descriptors)
-		if !valid {
-			invalid = append(invalid, strings.Join(strings.Fields(ref+descriptors), " "))
-		}
-		if valid || strings.Contains(descriptors, "(") {
+		if validDescriptors(descriptors) {
 			urls = append(urls, ref)
+		} else {
+			invalid = append(invalid, strings.Join(strings.Fields(ref+descriptors), " "))
 		}
 	}
 }
@@ -1212,7 +1210,7 @@ func TestReferenceIndex_SrcsetDescriptors(t *testing.T) {
 		}
 	}
 
-	// The standard keeps parentheses for descriptors to come.
+	// A comma in parentheses ends no candidate.
 	if _, invalid := imageSources("b.html", `<img srcset="one.png (a, b.png) 1x, two.png">`); !slices.Equal(invalid, []string{"one.png (a, b.png) 1x"}) {
 		t.Errorf("invalid candidates = %q", invalid)
 	}
@@ -1332,8 +1330,8 @@ func TestReferenceIndex_ComparesFiguresByName(t *testing.T) {
 		`<img srcset=" , one.png,, two.png 2x,three.png">`:                          {"one.png", "two.png", "three.png"},
 		"<img srcset=\"one.png\n1x,\n\ttwo.png\n2x\">":                              {"one.png", "two.png"},
 		`<img srcset="one,a.png 1x, two.png">`:                                      {"one,a.png", "two.png"},
-		`<img srcset="one.png (a, b.png) 1x, two.png">`:                             {"one.png", "two.png"},
-		`<img srcset="one.png (a, b.png">`:                                          {"one.png"},
+		`<img srcset="one.png (a, b.png) 1x, two.png">`:                             {"two.png"},
+		`<img srcset="one.png (a, b.png">`:                                          nil,
 		`<img srcset="data:image/png;base64,AAAA, https://example.org/a,b.png 2x">`: nil,
 		`<img srcset="">`: nil,
 		`<picture><source src="no.png" srcset="one.png"></picture><source srcset="no.png">`:         {"one.png"},
