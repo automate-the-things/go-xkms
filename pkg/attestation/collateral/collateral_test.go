@@ -31,6 +31,10 @@ var (
 	qeSign = [32]byte{0xdc, 0x9e, 0x2a, 0x7c}
 )
 
+// hwID is the chip identifier extension that a VCEK carries and a VLEK does
+// not.
+var hwID = pkix.Extension{Id: asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 3704, 1, 4}, Value: bytes.Repeat([]byte{0xC0}, 64)}
+
 type pki struct {
 	now time.Time
 
@@ -89,7 +93,7 @@ func newPKI(t *testing.T) *pki {
 	p.ark = issue(t, 1, "ARK-Milan", true, nil, &p.arkKey.PublicKey, p.arkKey)
 	p.ask = issue(t, 2, "SEV-Milan", true, p.ark, &p.askKey.PublicKey, p.arkKey)
 	vcekKey := genKey(t)
-	p.vcek = issue(t, 3, "SEV-VCEK", false, p.ask, &vcekKey.PublicKey, p.askKey)
+	p.vcek = issue(t, 3, "SEV-VCEK", false, p.ask, &vcekKey.PublicKey, p.askKey, hwID)
 
 	p.rootKey, p.pcsKey, p.tcbSignerKey = genKey(t), genKey(t), genKey(t)
 	p.root = issue(t, 10, "Intel SGX Root CA", true, nil, &p.rootKey.PublicKey, p.rootKey)
@@ -378,6 +382,56 @@ func TestListWhoseIssuerLacksCRLSignIsRefused(t *testing.T) {
 			intel := []*x509.Certificate{p.pck, p.pcs, reissued(t, p.root, p.rootKey, tc.usage)}
 			if err := view.CheckRevocation(collateral.VendorIntel, intel, p.now); !errors.Is(err, tc.want) {
 				t.Errorf("Intel: CheckRevocation = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+// Of an AMD chain only a VCEK issued by its product's ASK, or a VLEK issued by
+// its product's ASVK, directly below the ARK goes without a list of its
+// issuer.
+func TestAMDChainNeedsTheListOfEveryOtherIssuer(t *testing.T) {
+	p := newPKI(t)
+	from, to := p.now.Add(-time.Hour), p.now.Add(24*time.Hour)
+	key, leafKey := genKey(t), genKey(t)
+	ca := func(cn string) *x509.Certificate {
+		return issue(t, 20, cn, true, p.ark, &key.PublicKey, p.arkKey)
+	}
+	vcek := func(issuer *x509.Certificate, cn string) *x509.Certificate {
+		return issue(t, 21, cn, false, issuer, &leafKey.PublicKey, key, hwID)
+	}
+	vlek := func(issuer *x509.Certificate, cn string) *x509.Certificate {
+		return issue(t, 21, cn, false, issuer, &leafKey.PublicKey, key)
+	}
+	ask, asvk, other := ca("SEV-Milan"), ca("SEV-VLEK-Milan"), ca("SEV-Other")
+	lower := issue(t, 22, "SEV-Milan", true, other, &p.askKey.PublicKey, key)
+	lowerLeaf := issue(t, 23, "SEV-VCEK", false, lower, &leafKey.PublicKey, p.askKey, hwID)
+
+	ark := collateraltest.CRL(t, p.ark, p.arkKey, from, to)
+	ofLower := collateraltest.CRL(t, lower, p.askKey, from, to)
+	ofOther := collateraltest.CRL(t, other, key, from, to)
+	for _, tc := range []struct {
+		name  string
+		chain []*x509.Certificate
+		lists [][]byte // beside the ARK's
+		want  error    // nil: passes
+	}{
+		{name: "VCEK, ASK", chain: []*x509.Certificate{vcek(ask, "SEV-VCEK"), ask, p.ark}},
+		{name: "VLEK, ASVK", chain: []*x509.Certificate{vlek(asvk, "SEV-VLEK"), asvk, p.ark}},
+		{name: "VCEK, ASVK", chain: []*x509.Certificate{vcek(asvk, "SEV-VCEK"), asvk, p.ark}, want: collateral.ErrCollateralUnavailable},
+		{name: "VLEK, ASK", chain: []*x509.Certificate{vlek(ask, "SEV-VLEK"), ask, p.ark}, want: collateral.ErrCollateralUnavailable},
+		{name: "a VCEK's name without a hwID", chain: []*x509.Certificate{vlek(ask, "SEV-VCEK"), ask, p.ark}, want: collateral.ErrCollateralUnavailable},
+		{name: "a VLEK's name with a hwID", chain: []*x509.Certificate{vcek(asvk, "SEV-VLEK"), asvk, p.ark}, want: collateral.ErrCollateralUnavailable},
+		{name: "VCEK, unknown issuer", chain: []*x509.Certificate{vcek(other, "SEV-VCEK"), other, p.ark}, want: collateral.ErrCollateralUnavailable},
+		{name: "VCEK, unknown issuer with a list", chain: []*x509.Certificate{vcek(other, "SEV-VCEK"), other, p.ark}, lists: [][]byte{ofOther}},
+		{name: "longer chain, only the leaf's list", chain: []*x509.Certificate{lowerLeaf, lower, other, p.ark}, lists: [][]byte{ofLower}, want: collateral.ErrCollateralUnavailable},
+		{name: "longer chain, no list for the leaf", chain: []*x509.Certificate{lowerLeaf, lower, other, p.ark}, lists: [][]byte{ofOther}, want: collateral.ErrCollateralUnavailable},
+		{name: "longer chain, every list", chain: []*x509.Certificate{lowerLeaf, lower, other, p.ark}, lists: [][]byte{ofLower, ofOther}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			view := newCache(t, p, tenantA, collateral.Bundle{RevocationLists: append([][]byte{ark}, tc.lists...)}).Tenant(tenantA)
+			if err := view.CheckRevocation(collateral.VendorAMD, tc.chain, p.now); !errors.Is(err, tc.want) {
+				t.Fatalf("CheckRevocation = %v, want %v", err, tc.want)
 			}
 		})
 	}
