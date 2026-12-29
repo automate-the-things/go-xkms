@@ -31,20 +31,16 @@ import (
 )
 
 // TestDiscovery_KeyRotation asks the service, as a client does, whether a token
-// rotates keys: a generic token does, a PIV token does not, also when its slots
-// could not be read.
+// rotates keys: neither a generic token nor a PIV token does.
 func TestDiscovery_KeyRotation(t *testing.T) {
-	for name, tc := range map[string]struct {
-		provision func(*testing.T, string) *pkcs11.Backend
-		rotates   bool
-	}{
-		"generic": {pkcs11.NewProvisionedBackend, true},
-		"piv":     {pkcs11.NewUnreadPIVBackend, false},
+	for name, provision := range map[string]func(*testing.T, string) *pkcs11.Backend{
+		"generic": pkcs11.NewProvisionedBackend,
+		"piv":     pkcs11.NewUnreadPIVBackend,
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
 			ks, err := xkms.New(&xkms.BackendConfig{
-				Backend: tc.provision(t, "discover-rotation-"+name), CertStorage: storage.New(),
+				Backend: provision(t, "discover-rotation-"+name), CertStorage: storage.New(),
 			})
 			require.NoError(t, err)
 			svc, err := xkms.NewService(&xkms.ServiceConfig{
@@ -54,11 +50,11 @@ func TestDiscovery_KeyRotation(t *testing.T) {
 
 			info, err := svc.GetBackend(ctx, "pkcs11")
 			require.NoError(t, err)
-			require.Equal(t, tc.rotates, info.Capabilities.KeyRotation)
+			require.False(t, info.Capabilities.KeyRotation)
 			listed, err := svc.ListBackends(ctx)
 			require.NoError(t, err)
 			require.Len(t, listed, 1)
-			require.Equal(t, tc.rotates, listed[0].Capabilities.KeyRotation)
+			require.False(t, listed[0].Capabilities.KeyRotation)
 		})
 	}
 }
@@ -75,20 +71,23 @@ func TestCompositeRotateKey_PIVTokenWithUnreadSlots(t *testing.T) {
 	ks, err := xkms.New(&xkms.BackendConfig{Backend: token, CertStorage: storage.New()})
 	require.NoError(t, err)
 
-	for name, attrs := range map[string]*types.KeyAttributes{
-		"AES": {
+	for name, tt := range map[string]struct {
+		attrs  *types.KeyAttributes
+		reason string
+	}{
+		"AES": {&types.KeyAttributes{
 			CN: "aes", KeyType: types.KeyTypeSecret, StoreType: types.StorePKCS11,
 			SymmetricAlgorithm: types.SymmetricAES256GCM,
-		},
-		"ECDSA": {
+		}, "rotate symmetric key"},
+		"ECDSA": {&types.KeyAttributes{
 			CN: "ecdsa", KeyType: types.KeyTypeSigning, StoreType: types.StorePKCS11,
 			KeyAlgorithm: x509.ECDSA, ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()},
-		},
+		}, "rotate key in a PIV slot"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := ks.RotateKey(ctx, attrs)
+			_, err := ks.RotateKey(ctx, tt.attrs)
 			require.ErrorIs(t, err, backend.ErrOperationNotSupported)
-			require.ErrorContains(t, err, "rotate key in a PIV slot")
+			require.ErrorContains(t, err, tt.reason)
 			after, err := token.ListKeys(ctx)
 			require.NoError(t, err)
 			require.Equal(t, before, after)

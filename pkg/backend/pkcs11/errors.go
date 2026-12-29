@@ -132,12 +132,6 @@ var ctxSignInit = func(ctx *pkcs11.Ctx, session pkcs11.SessionHandle, mech []*pk
 	return ctx.SignInit(session, mech, key)
 }
 
-// ctxGenerateKey is C_GenerateKey; tests replace it to simulate a token that
-// fails to generate a secret key.
-var ctxGenerateKey = func(ctx *pkcs11.Ctx, session pkcs11.SessionHandle, mech []*pkcs11.Mechanism, template []*pkcs11.Attribute) (pkcs11.ObjectHandle, error) {
-	return ctx.GenerateKey(session, mech, template)
-}
-
 // ctxGenerateQuantumKeyPair is C_GenerateKeyPair for a post-quantum key; tests
 // replace it, since SoftHSM has no such mechanism.
 var ctxGenerateQuantumKeyPair = func(ctx *pkcs11.Ctx, session pkcs11.SessionHandle, mech []*pkcs11.Mechanism, public, private []*pkcs11.Attribute) (pkcs11.ObjectHandle, pkcs11.ObjectHandle, error) {
@@ -150,17 +144,10 @@ var ctxReadPublicValue = func(ctx *pkcs11.Ctx, session pkcs11.SessionHandle, obj
 	return ctx.GetAttributeValue(session, object, []*pkcs11.Attribute{pkcs11.NewAttribute(pkcs11.CKA_VALUE, nil)})
 }
 
-// ctxDestroyObject is C_DestroyObject on a secret key that is rotated and on a
-// key pair whose generation failed; tests replace it to simulate a token that fails to destroy a key, or only says it
-// did.
+// ctxDestroyObject is C_DestroyObject on a key pair whose generation failed;
+// tests replace it to simulate a token that fails to destroy a key.
 var ctxDestroyObject = func(ctx *pkcs11.Ctx, session pkcs11.SessionHandle, object pkcs11.ObjectHandle) error {
 	return ctx.DestroyObject(session, object)
-}
-
-// ctxSetAttributeValue is C_SetAttributeValue on a secret key that is rotated;
-// tests replace it to simulate a token that does not rename a key.
-var ctxSetAttributeValue = func(ctx *pkcs11.Ctx, session pkcs11.SessionHandle, object pkcs11.ObjectHandle, attrs []*pkcs11.Attribute) error {
-	return ctx.SetAttributeValue(session, object, attrs)
 }
 
 // signInitError wraps a C_SignInit failure. A token that does not support

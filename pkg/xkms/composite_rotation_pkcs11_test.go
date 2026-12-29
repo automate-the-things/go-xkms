@@ -23,15 +23,15 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/internal/softhsmtest"
+	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/pkcs11"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/secrettest"
 )
 
 // TestCompositeRotateKey_SecretKeyOnAToken rotates an AES key on a generic
-// PKCS#11 token. The token then holds one key, under the old name: neither the
-// old object nor a temporary one is left, and what the old key encrypted does
-// not decrypt.
+// PKCS#11 token. It is refused, the token holds that one key as before, and
+// what the key encrypted still decrypts.
 func TestCompositeRotateKey_SecretKeyOnAToken(t *testing.T) {
 	ctx := context.Background()
 	tok := softhsmtest.Provision(t, "rotate-secret-key")
@@ -57,17 +57,13 @@ func TestCompositeRotateKey_SecretKeyOnAToken(t *testing.T) {
 	require.NoError(t, err)
 
 	key, err := ks.RotateKey(ctx, attrs)
-	require.NoError(t, err)
-	require.NotNil(t, key)
+	require.ErrorIs(t, err, backend.ErrOperationNotSupported)
+	require.Nil(t, key)
 	requireOnlyKey(t, token, attrs.CN)
 
 	current, err := token.SymmetricEncrypter(ctx, attrs)
 	require.NoError(t, err)
-	_, err = current.Decrypt(sealed, nil)
-	require.Error(t, err, "the name still holds the old key")
-	sealed, err = current.Encrypt([]byte("sealed after the rotation"), nil)
-	require.NoError(t, err)
 	opened, err := current.Decrypt(sealed, nil)
 	require.NoError(t, err)
-	require.Equal(t, "sealed after the rotation", string(opened))
+	require.Equal(t, "sealed before the rotation", string(opened))
 }
