@@ -567,6 +567,8 @@ func TestCopySealOutputs(t *testing.T) {
 	resolved.SealData = types.NewSealData([]byte("secret"))
 
 	copySealOutputs(caller, &resolved)
+	assert.Nil(t, caller.SealData, "only the seal that assigned seal data hands it back")
+	handBackSealData(caller, &resolved)
 	assert.Same(t, resolved.TPMAttributes, caller.TPMAttributes)
 	assert.Equal(t, resolved.SealData, caller.SealData)
 	assert.Same(t, pw, caller.Password)

@@ -74,6 +74,27 @@ func TestSealKey_TPMBackedPasswordDoesNotDeadlock(t *testing.T) {
 	})
 }
 
+// TestSealKey_GeneratedSecretReachesTheCaller seals a key that names no seal
+// data under a TPM-backed password: the seal works on a copy of the caller's
+// attributes, and the secret it generates must reach the caller's own.
+func TestSealKey_GeneratedSecretReachesTheCaller(t *testing.T) {
+	h := newSimHarness(t, nil)
+	password := NewPlatformPassword(h.Logger, &pinSource{pin: "tpm-backed-pin"},
+		&types.KeyAttributes{CN: "source"}, h.Backend)
+
+	attrs := sealedKeyAttrs(t, h, "generated-secret", false, password)
+	require.Nil(t, attrs.SealData)
+	_, err := h.TPM.SealKey(attrs, h.Backend, true)
+	require.NoError(t, err)
+	require.NotNil(t, attrs.SealData, "the generated secret must be handed back")
+
+	got, err := h.TPM.UnsealKey(attrs, h.Backend)
+	require.NoError(t, err)
+	assert.NotEmpty(t, got)
+	assert.Equal(t, got, attrs.SealData.Bytes())
+	assert.Same(t, password, attrs.Password, "the caller's password must stay in place")
+}
+
 // TestSeal_UnreadablePlatformPasswordReturnsUnavailable seals under a
 // TPM-backed password whose secret was never sealed: the seal must fail with
 // ErrPlatformPasswordUnavailable and leave no object an empty credential opens.
