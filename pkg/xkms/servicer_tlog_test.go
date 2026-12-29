@@ -28,6 +28,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
+	"github.com/jeremyhahn/go-xkms/pkg/embeddednode/serviceprincipal"
 )
 
 // tenantVlog is a node log service that keeps each tenant's entries apart by
@@ -117,6 +118,7 @@ func tlogService(t *testing.T, actions ...string) (*XKMSService, *tenantVlog, co
 		entries: map[string][][]byte{}, callers: map[string]*auth.Identity{},
 		head: &vlogwire.Head{Size: 3, Root: []byte("root"), Checkpoint: []byte("stored"), CheckpointSize: 3},
 	}
+	serviceprincipal.Option() // registers the principal's grant
 	svc := &XKMSService{}
 	svc.SetAuthorizer(auth.NewAuthorizer(granted))
 	svc.SetTransparencyLog(&TransparencyLogConfig{Logs: v, Keys: p256Keys{}, Principal: "xkms"})
@@ -305,6 +307,23 @@ func TestTransparencyLog_NotConfigured(t *testing.T) {
 	for verb, err := range tlogReads(svc, context.Background(), "") {
 		require.ErrorIs(t, err, ErrNotConfigured, verb)
 	}
+}
+
+// The service principal acts with what its grant holds and nothing else.
+func TestTransparencyLog_PrincipalWithoutTheGrantRefused(t *testing.T) {
+	svc, v, ctx := tlogService(t, auth.ActionGet, auth.ActionAppendExternal)
+	svc.SetTransparencyLog(&TransparencyLogConfig{Logs: v, Keys: p256Keys{}, Principal: "ungranted"})
+	v.head = &vlogwire.Head{Size: 4, Root: []byte("r4")}
+	_, headErr := svc.TransparencyLogHead(ctx, &transport.TransparencyLogHeadRequest{Log: "external"})
+	_, appendErr := svc.TransparencyLogAppend(ctx, externalEntry())
+	for action, err := range map[string]error{"sign_head": headErr, "create": appendErr} {
+		var denied *qrdbsdk.PermissionDeniedError
+		require.ErrorAs(t, err, &denied, action)
+		require.Equal(t, "vlog", denied.Resource)
+		require.Equal(t, action, denied.Action)
+	}
+	require.NotContains(t, v.callers, "sign")
+	require.NotContains(t, v.callers, "create")
 }
 
 func TestTransparencyLogHead_SignsTheCurrentTree(t *testing.T) {

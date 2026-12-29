@@ -40,8 +40,8 @@ const delegationSerialKey = "delegation_serial"
 
 // The go-qrdb permissions the service principal acts with, one per call.
 const (
-	vlogCreatePermission   = "vlog:create"
-	vlogSignHeadPermission = "vlog:sign_head"
+	vlogCreatePermission   qrdbsdk.Permission = "vlog:create"
+	vlogSignHeadPermission qrdbsdk.Permission = "vlog:sign_head"
 )
 
 // ErrNoDelegation refuses a service principal acting inside a tenant that
@@ -67,6 +67,7 @@ type TransparencyLogConfig struct {
 	// Keys gives the signature type a new log is created with.
 	Keys tlog.KeyTypeSource
 	// Principal names the service principal that creates logs and signs heads.
+	// Its registered grant must hold vlog:create and vlog:sign_head.
 	Principal string
 }
 
@@ -75,10 +76,18 @@ type TransparencyLogConfig struct {
 func (s *XKMSService) SetTransparencyLog(cfg *TransparencyLogConfig) { s.tlogConfig.store(cfg) }
 
 // asPrincipal returns ctx carrying the service principal inside tenant,
-// holding only permission.
-func (c *TransparencyLogConfig) asPrincipal(ctx context.Context, tenant, permission string) context.Context {
-	id := qrdbsdk.NewServicePrincipal(c.Principal, tenant, []string{permission})
-	return qrdbsdk.ContextWithTenant(qrdbsdk.WithIdentity(ctx, id), tenant)
+// holding only permission. A permission the principal's own grant lacks is
+// refused.
+func (c *TransparencyLogConfig) asPrincipal(ctx context.Context, tenant string, permission qrdbsdk.Permission) (context.Context, error) {
+	if !qrdbsdk.HasPermissionRoleGrant(c.Principal, permission) {
+		resource, action, _ := strings.Cut(string(permission), ":")
+		return nil, &qrdbsdk.PermissionDeniedError{
+			Resource: resource, Action: action,
+			Reason: fmt.Sprintf("service principal %q is not granted %s", c.Principal, permission),
+		}
+	}
+	id := qrdbsdk.NewServicePrincipal(c.Principal, tenant, []string{string(permission)})
+	return qrdbsdk.ContextWithTenant(qrdbsdk.WithIdentity(ctx, id), tenant), nil
 }
 
 // TransparencyLogAppend appends one entry to the caller's tenant's log of the
@@ -127,7 +136,7 @@ func (s *XKMSService) TransparencyLogAppend(ctx context.Context, req *transport.
 		Tenant: tenant,
 		Keys:   cfg.Keys,
 		CreateContext: func(ctx context.Context) (context.Context, error) {
-			return cfg.asPrincipal(ctx, tenant, vlogCreatePermission), nil
+			return cfg.asPrincipal(ctx, tenant, vlogCreatePermission)
 		},
 	})
 	index, err := node.AppendIndexed(qrdbsdk.ContextWithTenant(ctx, tenant), entry.Log(), body)
@@ -162,7 +171,11 @@ func (s *XKMSService) TransparencyLogHead(ctx context.Context, req *transport.Tr
 	if signedHead(head) {
 		return headResponse(req.Log, head), nil
 	}
-	signed, signErr := logs.VlogSignHead(cfg.asPrincipal(ctx, tenant, vlogSignHeadPermission), named)
+	signerCtx, err := cfg.asPrincipal(ctx, tenant, vlogSignHeadPermission)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", op, err)
+	}
+	signed, signErr := logs.VlogSignHead(signerCtx, named)
 	if signErr == nil {
 		return &transport.TransparencyLogHeadResponse{
 			Log: req.Log, Size: signed.Head.Size, Root: signed.Head.Root, Checkpoint: signed.Checkpoint,
