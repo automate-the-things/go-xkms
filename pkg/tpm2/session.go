@@ -487,7 +487,7 @@ func (tpm *TPM2) platformPolicySession(
 
 	hashAlgID, err := ParsePCRBankAlgID(tpm.config.PlatformPCRBank)
 	if err != nil {
-		return nil, nil, &errs.Detail{Err: ErrPlatformPolicySession, Detail: fmt.Sprintf("%v", err)}
+		return nil, nil, &errs.Joined{Lead: ErrPlatformPolicySession, Cause: err}
 	}
 
 	// Branch digests for PolicyOR. pcrDigest is only read from the TPM when
@@ -499,7 +499,7 @@ func (tpm *TPM2) platformPolicySession(
 		branch1Digest, branch2Digest, err = platformPolicyBranchDigests(
 			tpm2.TPMAlgID(pin.PCRBank), PCRSetFromMask(pin.PCRSelect), pin.PCRDigest)
 		if err != nil {
-			return nil, nil, &errs.Detail{Err: ErrPlatformPolicySession, Detail: fmt.Sprintf("%v", err)}
+			return nil, nil, &errs.Joined{Lead: ErrPlatformPolicySession, Cause: err}
 		}
 		if tpm2.TPMAlgID(pin.PCRBank) != hashAlgID {
 			tpm.logger.Warn("tpm: platform policy pin was recorded in a different PCR bank",
@@ -509,12 +509,12 @@ func (tpm *TPM2) platformPolicySession(
 	} else {
 		pcrDigest, err = tpm.PlatformPolicyDigestHash()
 		if err != nil {
-			return nil, nil, &errs.Detail{Err: ErrPlatformPolicySession, Detail: fmt.Sprintf("%v", err)}
+			return nil, nil, &errs.Joined{Lead: ErrPlatformPolicySession, Cause: err}
 		}
 		branch1Digest, branch2Digest, err = platformPolicyBranchDigests(
 			hashAlgID, tpm.config.PlatformPCRs, pcrDigest)
 		if err != nil {
-			return nil, nil, &errs.Detail{Err: ErrPlatformPolicySession, Detail: fmt.Sprintf("%v", err)}
+			return nil, nil, &errs.Joined{Lead: ErrPlatformPolicySession, Cause: err}
 		}
 	}
 
@@ -551,7 +551,7 @@ func (tpm *TPM2) platformPolicySession(
 				tpm.logger.Error("failed to close session after PolicyAuthValue error",
 					slog.String("error", closeErr.Error()))
 			}
-			return nil, nil, &errs.Detail{Err: ErrPlatformPolicySession, Detail: fmt.Sprintf("PolicyAuthValue execute: %v", err)}
+			return nil, nil, &errs.Joined{Lead: ErrPlatformPolicySession, Detail: "PolicyAuthValue execute", Cause: err}
 		}
 		tpm.logger.Debug("tpm: PlatformPolicySession - password branch executed")
 	}
@@ -571,7 +571,7 @@ func (tpm *TPM2) platformPolicySession(
 			tpm.logger.Error("failed to close session after PolicyOR error",
 				slog.String("error", closeErr.Error()))
 		}
-		return nil, nil, &errs.Detail{Err: ErrPlatformPolicySession, Detail: fmt.Sprintf("PolicyOR execute: %v", err)}
+		return nil, nil, &errs.Joined{Lead: ErrPlatformPolicySession, Detail: "PolicyOR execute", Cause: err}
 	}
 
 	// Get the final session policy digest for caching
@@ -615,7 +615,7 @@ func (tpm *TPM2) platformPolicyPCROver(
 		Pcrs:          platformPolicyPCRSelection(hashAlgID, pcrs),
 	}.Execute(tpm.transport)
 	if err != nil {
-		return &errs.Detail{Err: ErrPlatformPolicySession, Detail: fmt.Sprintf("PolicyPCR execute: %v", err)}
+		return &errs.Joined{Lead: ErrPlatformPolicySession, Detail: "PolicyPCR execute", Cause: err}
 	}
 	return nil
 }
@@ -635,11 +635,11 @@ func (tpm *TPM2) platformPCRSession() (tpm2.Session, func() error, error) {
 func (tpm *TPM2) platformPCRSessionOver(pcrs PCRSet) (tpm2.Session, func() error, error) {
 	hashAlgID, err := ParsePCRBankAlgID(tpm.config.PlatformPCRBank)
 	if err != nil {
-		return nil, noopCloser, &errs.Detail{Err: ErrPlatformPolicySession, Detail: fmt.Sprintf("%v", err)}
+		return nil, noopCloser, &errs.Joined{Lead: ErrPlatformPolicySession, Cause: err}
 	}
 	pcrDigest, err := tpm.platformPCRDigestOver(hashAlgID, pcrs)
 	if err != nil {
-		return nil, noopCloser, &errs.Detail{Err: ErrPlatformPolicySession, Detail: fmt.Sprintf("%v", err)}
+		return nil, noopCloser, &errs.Joined{Lead: ErrPlatformPolicySession, Cause: err}
 	}
 	session, closer, err := tpm.startPolicySession(hashAlgID, nil)
 	if err != nil {
@@ -663,15 +663,15 @@ func (tpm *TPM2) platformPCRSessionOver(pcrs PCRSet) (tpm2.Session, func() error
 func (tpm *TPM2) platformORPCRSessionOver(pcrs PCRSet) (tpm2.Session, func() error, error) {
 	hashAlgID, err := ParsePCRBankAlgID(tpm.config.PlatformPCRBank)
 	if err != nil {
-		return nil, noopCloser, &errs.Detail{Err: ErrPlatformPolicySession, Detail: fmt.Sprintf("%v", err)}
+		return nil, noopCloser, &errs.Joined{Lead: ErrPlatformPolicySession, Cause: err}
 	}
 	pcrDigest, err := tpm.platformPCRDigestOver(hashAlgID, pcrs)
 	if err != nil {
-		return nil, noopCloser, &errs.Detail{Err: ErrPlatformPolicySession, Detail: fmt.Sprintf("%v", err)}
+		return nil, noopCloser, &errs.Joined{Lead: ErrPlatformPolicySession, Cause: err}
 	}
 	branch1Digest, branch2Digest, err := platformPolicyBranchDigests(hashAlgID, pcrs, pcrDigest)
 	if err != nil {
-		return nil, noopCloser, &errs.Detail{Err: ErrPlatformPolicySession, Detail: fmt.Sprintf("%v", err)}
+		return nil, noopCloser, &errs.Joined{Lead: ErrPlatformPolicySession, Cause: err}
 	}
 	session, closer, err := tpm.startPolicySession(hashAlgID, nil)
 	if err != nil {
@@ -695,7 +695,7 @@ func (tpm *TPM2) platformORPCRSessionOver(pcrs PCRSet) (tpm2.Session, func() err
 	}.Execute(tpm.transport)
 	if err != nil {
 		tpm.closeSession(closer, "platform PCR branch policy")
-		return nil, noopCloser, &errs.Detail{Err: ErrPlatformPolicySession, Detail: fmt.Sprintf("PolicyOR execute: %v", err)}
+		return nil, noopCloser, &errs.Joined{Lead: ErrPlatformPolicySession, Detail: "PolicyOR execute", Cause: err}
 	}
 	return session, guard.handOver(), nil
 }
