@@ -54,7 +54,6 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **device-share-policy** — device sharing under the `device:*` permissions of tenant Admin and Owner — [#2617](../../issues/2617) — done
 - **dice-device-identity** — alias claims in the one measurements (273) shape, matched against the registered reference; the root type (hardware or software UDS, from DiceTcbInfo) in the evidence, the attestation `Result` and device-attest-01; the `dice-idevid` profile — [#2618](../../issues/2618) — done
 - **dice-tcbinfo-seam** — the `DiceTcbInfo` root-type `vendorInfo` bytes trusted-firmware emits (owner ruling 76, CA m508) — [v0.56.0-alpha](../../releases/tag/v0.56.0-alpha) — done
-- **endorsement-approval-hook** — a host is asked before and told after an endorsement approval — [#3645](../../issues/3645), [docs/plans/3645.md](docs/plans/3645.md) — done
 - **escrow** — KMIP and xkms-federation key escrow — [v0.3.0-alpha](../../releases/tag/v0.3.0-alpha) — done
 - **fido2-ctap2** — the stack's single FIDO2 CTAP2 client — [v0.9.0-alpha](../../releases/tag/v0.9.0-alpha) — done
 - **frost-threshold-signing** — RFC 9591 FROST threshold signing under `-tags frost` — [v0.25.0-alpha](../../releases/tag/v0.25.0-alpha) — done
@@ -151,6 +150,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 
 - **vtpm-instances** — The vTPM Manager runs named instances beside tenant vTPMs, in server or QEMU control mode. — [#2888](../../issues/2888) — open (owner ruling 1968)
 - **backend-pin-strategy** — xkmsd resolves its backend PIN under a named strategy — [#2262](../../issues/2262) — blocked: the go-qrdb unseal request does not carry the backend PIN
+- **endorsement-approval-hook** — a host is asked before and told after an endorsement approval — [#3645](../../issues/3645), [docs/plans/3645.md](docs/plans/3645.md) — blocked: waits on `device-configuration`
 - **cli-protocol-matrix** — every `xkmsctl` command family runs over every SDK transport — [#2321](../../issues/2321) — open
 - **imx-edgelock** — a key backend on the i.MX 95 EdgeLock Enclave — [#2227](../../issues/2227) — open
 - **tenant-status** — tenant status is go-qrdb's tenant field — [#2624](../../issues/2624) — open
