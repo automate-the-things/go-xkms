@@ -25,6 +25,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math/big"
@@ -405,6 +406,10 @@ func newVerifiedEK(ekCert *x509.Certificate) *verifiedEK {
 // alternative names of the request are not used, because a name the caller
 // chose could be another machine's. The signed certificate is checked for the
 // policy before it is stored or returned.
+//
+// The certificate replaces an earlier one of the same tenant and name; when
+// the name is another tenant's certificate, that one stays and this issuance
+// is refused with ErrCertificateAlreadyExists.
 func (ca *CA) issueAKCertificateNamingEK(ctx context.Context, request *CertificateRequest, pubKey crypto.PublicKey, ek *verifiedEK) (*x509.Certificate, error) {
 	if !ca.initialized.Load() {
 		return nil, ErrNotInitialized
@@ -494,8 +499,11 @@ func (ca *CA) issueAKCertificateNamingEK(ctx context.Context, request *Certifica
 		}
 	}
 
-	// Store the certificate
-	if err := ca.storeCertificateLocked(ctx, cert); err != nil {
+	// Store the certificate, unless another tenant's holds its name.
+	if err := ca.storeAKCertificateLocked(ctx, cert, request.TenantID); err != nil {
+		if errors.Is(err, ErrCertificateAlreadyExists) {
+			return nil, err
+		}
 		return nil, &errs.Detail{Err: ErrStorageError, Detail: fmt.Sprintf("%v", err)}
 	}
 
