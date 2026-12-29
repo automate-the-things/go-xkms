@@ -250,8 +250,8 @@ func Lifetime(requested time.Duration) (time.Duration, error) {
 // between two reads of the result that agree in all the grant rests on: a result
 // that was replaced or lost its standing before the last read grounds nothing,
 // and neither does one whose log no longer holds the approved entry, whose
-// registers or appraisal time changed between the two reads, or whose release
-// was withdrawn before the last answer of the set.
+// registers or times (evidence, appraisal, end of validity) changed between the
+// two reads, or whose release was withdrawn before the last answer of the set.
 //
 // The clock is read last, after both stores answered, and that one reading
 // judges every time of the result. Age comes last among the refusals: evidence
@@ -305,7 +305,7 @@ func (g *Gate) Decide(ctx context.Context, req Request) (Grant, error) {
 		}
 	}
 	if evidenceErr == nil {
-		evidenceErr = checkUnchanged(ev, last)
+		evidenceErr = checkUnchanged(ev, res, last)
 	}
 
 	// Nothing that takes time follows this reading. The standing depends on it
@@ -349,13 +349,17 @@ func (g *Gate) confirm(ctx context.Context, req Request, entry LogEntry) (last R
 	return last, finding, nil
 }
 
-// checkUnchanged refuses a result that no longer says what ev was built from.
-func checkUnchanged(ev *ca.AttestationEvidence, res Result) error {
-	if ev.VerdictID == res.ID && ev.PCRDigestAlgorithm == res.LogRegisters.Algorithm &&
-		bytes.Equal(ev.PCRDigest, res.LogRegisters.Digest) && ev.AttestedAt.Equal(res.AppraisedAt) {
+// checkUnchanged refuses a last result that no longer says what the grant would
+// rest on: the evidence ev, which was built from the result res, and the times of
+// res. The registers are compared with ev, for the store may have reused the
+// memory of res since.
+func checkUnchanged(ev *ca.AttestationEvidence, res, last Result) error {
+	if ev.VerdictID == last.ID && ev.PCRDigestAlgorithm == last.LogRegisters.Algorithm &&
+		bytes.Equal(ev.PCRDigest, last.LogRegisters.Digest) && ev.AttestedAt.Equal(last.AppraisedAt) &&
+		res.EvidenceAt.Equal(last.EvidenceAt) && res.ValidUntil.Equal(last.ValidUntil) {
 		return nil
 	}
-	return &errs.Detail{Err: ErrSVIDAttestationNotAffirming, Detail: "result " + res.ID + ": changed during the decision"}
+	return &errs.Detail{Err: ErrSVIDAttestationNotAffirming, Detail: "result " + last.ID + ": changed during the decision"}
 }
 
 // currentResult reads the result the request names and refuses one that is
