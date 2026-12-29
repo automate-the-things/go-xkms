@@ -77,6 +77,10 @@ func storedResultFixture() *appraisal.AttestationResult {
 		BootStages: appraisal.StageList{
 			{Stage: "bootloader", Class: "measured", Register: &register, Position: &position, Algorithm: "sha256", Digest: bytes.Repeat([]byte{0x5a}, 32)},
 		},
+		UEFIFirmware: appraisal.StageList{
+			{Stage: "secure-boot", Class: "measured", Register: &register, Position: &position, Algorithm: "sha256", Digest: bytes.Repeat([]byte{0x5b}, 32), Contents: []byte{1}},
+		},
+		UEFIBoot:    appraisal.StageList{{Class: "unclassified", Register: &register}},
 		AppraisedAt: at,
 		Results:     []string{"golden.layer.token"},
 		LaunchEntries: []appraisal.LaunchEntry{
@@ -85,6 +89,7 @@ func storedResultFixture() *appraisal.AttestationResult {
 		PolicyExceptions: []appraisal.PolicyException{
 			{Kind: "allow-unsigned", Grant: "golden-grant", ImageDigest: "sha256:01"},
 		},
+		LaunchCoverage: appraisal.LaunchCoverageSinceBoot,
 		IMAMeasurements: &appraisal.IMAMeasurements{
 			Class: "measured", Unanchored: true, Entries: 9, Proven: 8, Unjudged: 1, OtherRegister: 1,
 			Matched: 2, Excused: 1, BootAggregate: "matched",

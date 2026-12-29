@@ -187,8 +187,8 @@ type Server struct {
 	sshOnce   sync.Once
 
 	// xkmsService is the composed XKMS service injected into every transport
-	// constructor. It is resolved once from the package singleton at the
-	// composition root (New) and threaded through dependency injection from
+	// constructor. It is the server's own service (ownService), set once at
+	// the composition root (New) and threaded through dependency injection from
 	// there; transports never call xkms.Get() themselves. It is nil when the
 	// service has not been initialized, and transports preserve the
 	// ErrNotInitialized contract in that case.
@@ -291,9 +291,14 @@ type Server struct {
 	// resolution instead of re-deriving (or consulting the singleton).
 	defaultBackendName string
 
-	// initializedService is the xkms singleton initializeBackends created
-	// over s.backends, nil when it found one already there. closeBackends
-	// releases it, so the singleton never outlives the backends it serves.
+	// ownService is the xkms service initializeBackends built over
+	// s.backends. Every subsystem is wired into it, and only into it.
+	ownService *xkms.XKMSService
+
+	// initializedService is ownService when initializeBackends installed it
+	// as the process-wide service, nil when another module's was installed
+	// first. closeBackends releases it, so the singleton never outlives the
+	// backends it serves.
 	initializedService *xkms.XKMSService
 
 	// webauthnService is the single WebAuthn relying-party service shared
@@ -317,8 +322,11 @@ type Server struct {
 	// Audit logging
 	auditLogger qrdbsdk.NodeAuditLogger
 	// ownedAuditLogger is the file sink opened when no node is hosted; nil
-	// when auditLogger is the node's sink.
+	// when auditLogger is the node's sink or the host's logger.
 	ownedAuditLogger qrdbsdk.NodeAuditLogger
+	// hostAuditLogger is the host's audit logger (WithAuditLogger); nil
+	// when the server opens its own sink. The server never closes it.
+	hostAuditLogger qrdbsdk.NodeAuditLogger
 
 	// barrier is the qrdb node's system barrier, adopted at node
 	// construction (initEmbeddedQRDBNode); nil without a node seal.
@@ -525,6 +533,11 @@ type Server struct {
 	// during Shutdown.
 	qrdbNode *qrdbnode.Node
 
+	// caIssuanceLogOverride, when set, is the CA's issuance log in place of
+	// the node's verifiable log: tests of a server without a go-qrdb node
+	// set it. Production code never sets it.
+	caIssuanceLogOverride ca.IssuanceLog
+
 	// raftClusterAdvertiser holds the running Noise NK bootstrap advertiser
 	// started by the first node of a clustered deployment when Raft mTLS is
 	// auto-provisioned (raft builds only), so Shutdown can stop it. It is nil
@@ -571,6 +584,11 @@ type Server struct {
 	// xkms hosting a second embedded node.
 	extraModules []qrdbserver.ServiceModule
 
+	// nodeOptionsObserver, when set, receives the go-qrdb server and node
+	// options the bring-up passes to the node constructor. Only tests set
+	// it (host_node_test.go: the options xkmsd passes may not shrink).
+	nodeOptionsObserver func([]qrdbserver.ServerOption, []qrdbnode.NodeOption)
+
 	// attestedCallerPolicy is the embedder's attested-caller gate policy, set
 	// via WithAttestedCallerPolicy. attestation.peer_gate decides whether a
 	// gate is built from it; its Mode is overridden by that key.
@@ -611,6 +629,10 @@ type Server struct {
 	// certificates retries the TLS server certificate (#3405); zero is
 	// defaultCAAwaitRetryInterval.
 	caAwaitRetryInterval time.Duration
+	// revocationLogRetryInterval is the first wait before revocation entries
+	// the transparency log did not take at start are retried; zero is
+	// defaultRevocationLogRetryInterval.
+	revocationLogRetryInterval time.Duration
 	// ensureTLSCertFn and upgradeTLSCertFn, when a test sets them, replace
 	// ensureTLSServerCert and upgradeUnifiedTLSCert in the post-import worker
 	// (awaitIssuedTLSServerCert).
@@ -625,7 +647,9 @@ type Server struct {
 	noiseDeferred   bool
 	// keyRotationEvery, when a test sets it, replaces keyRotationInterval.
 	keyRotationEvery time.Duration
-	shutdownCh       chan struct{}
+	// keyPurgeEvery, when a test sets it, replaces keyPurgeInterval.
+	keyPurgeEvery time.Duration
+	shutdownCh    chan struct{}
 }
 
 // SetUIAssets installs the compiled web UI filesystem (rooted at the vite
@@ -723,11 +747,20 @@ func (s *Server) decoratorUsers() DecoratorUsers {
 // the composing binary supplies modules built against its own resolvers (for
 // example an admin-surface module mounted on the unified mTLS listener), and
 // initEmbeddedQRDBNode appends them into the same qrdbserver.WithModule option
-// list it builds for the xkms module. Registering a module under a name that
-// collides with an existing one fails node construction, exactly as
-// qrdbserver.WithModule does for any other duplicate.
+// list it builds for the xkms module. New refuses a nil module, one without a
+// name and a name already mounted with a *HostModuleError, before it builds
+// the node.
 func WithExtraModules(mods ...qrdbserver.ServiceModule) Option {
 	return func(s *Server) { s.extraModules = append(s.extraModules, mods...) }
+}
+
+// WithAuditLogger makes the host's audit logger the server's one audit sink:
+// the embedded node's, the CA's and every service's. The host keeps ownership:
+// Shutdown leaves the logger open, and the host closes it afterwards;
+// HostNodeConfig.AuditLogger says when after a failed start. A nil logger
+// leaves the sink the configuration names.
+func WithAuditLogger(logger qrdbsdk.NodeAuditLogger) Option {
+	return func(s *Server) { s.hostAuditLogger = logger }
 }
 
 // WithBootContext ties server construction to ctx: when ctx is cancelled
@@ -801,7 +834,66 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 	// Setup logging
 	logger := setupLogger(cfg.Logging)
 
-	// Apply the configured weak-hash policy to pkg/types. This is the
+	// Create context with cancellation
+	ctx, cancel := context.WithCancel(context.Background())
+
+	s := &Server{
+		config:       cfg,
+		keyProviders: make(map[string]types.KeyProvider),
+		backends:     make(map[string]xkms.Backend),
+		logger:       logger,
+		ctx:          ctx,
+		cancel:       cancel,
+		shutdownCh:   make(chan struct{}),
+	}
+
+	// Apply construction options before any subsystem initializes.
+	for _, opt := range opts {
+		opt(s)
+	}
+
+	// The host's modules, whichever option brought them, are checked before
+	// anything is started.
+	if err := checkHostModules(s.extraModules); err != nil {
+		cancel()
+		return nil, err
+	}
+
+	// A boot context cancelled during construction cancels s.ctx, which
+	// ends the sealed-window wait; the watch stops when New returns.
+	if s.bootCtx != nil {
+		stopBootWatch := context.AfterFunc(s.bootCtx, cancel)
+		defer stopBootWatch()
+	}
+
+	// From here a failed step's cancel also waits for the goroutines
+	// construction started (the waits for an offline CA's certificates), so
+	// none uses the storage or the audit logger after New has returned.
+	cancelCtx := cancel
+	cancel = func() {
+		cancelCtx()
+		s.wg.Wait()
+	}
+
+	// A PKCS#11 backend this binary was built without is refused first: the
+	// refusal needs only the validated configuration and the build tags, so
+	// it comes before node seal resolution and storage initialization (which
+	// can wait on an operator's unseal) and before the backend-PIN step
+	// (which would ask for a PIN it could not use).
+	if err := s.refusePKCS11NotCompiledIn(); err != nil {
+		cancel()
+		return nil, &ErrServiceInit{Service: "backends", Err: err}
+	}
+	// So is any other backend the configuration uses that is not compiled in,
+	// whichever key names it.
+	if err := refuseBackendsNotCompiledIn(cfg); err != nil {
+		cancel()
+		return nil, &ErrServiceInit{Service: "backends", Err: err}
+	}
+
+	// Apply the configured weak-hash policy to pkg/types, after the refusals
+	// above: the policy is process-wide, so a refused configuration must not
+	// change it for a service already running in this process. This is the
 	// composition root: pkg/types refuses the collision-broken digests until
 	// something applies a configuration, so a deployment that needs SHA-1/MD5
 	// for legacy interop or PKCS#11 conformance gets them only by setting
@@ -818,6 +910,13 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 	// blob over every transport and each of them turns it into a decryption
 	// oracle. FIPS mode ignores the request on the same terms.
 	types.SetAllowLegacyKeyWrap(cfg.Crypto.AllowLegacyKeyWrap)
+
+	// The metrics package collects unless it is told not to. The embedded node
+	// serves requests before Start, so the switch goes off here;
+	// initializeMetrics turns it on for a server with metrics.enabled.
+	if !cfg.Metrics.Enabled {
+		metrics.Disable()
+	}
 
 	// Log the resulting posture so which algorithms this process will perform is
 	// unambiguous in the operator's logs, and name the digests when the operator
@@ -846,41 +945,6 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 			"blob under these mechanisms, so an unwrap success is not evidence the blob came from "+
 			"this service",
 			slog.Any("admitted_key_wrap", types.LegacyKeyWrapNames()))
-	}
-
-	// Create context with cancellation
-	ctx, cancel := context.WithCancel(context.Background())
-
-	s := &Server{
-		config:       cfg,
-		keyProviders: make(map[string]types.KeyProvider),
-		backends:     make(map[string]xkms.Backend),
-		logger:       logger,
-		ctx:          ctx,
-		cancel:       cancel,
-		shutdownCh:   make(chan struct{}),
-	}
-
-	// Apply construction options before any subsystem initializes.
-	for _, opt := range opts {
-		opt(s)
-	}
-
-	// A boot context cancelled during construction cancels s.ctx, which
-	// ends the sealed-window wait; the watch stops when New returns.
-	if s.bootCtx != nil {
-		stopBootWatch := context.AfterFunc(s.bootCtx, cancel)
-		defer stopBootWatch()
-	}
-
-	// A PKCS#11 backend this binary was built without is refused first: the
-	// refusal needs only the validated configuration and the build tags, so
-	// it comes before node seal resolution and storage initialization (which
-	// can wait on an operator's unseal) and before the backend-PIN step
-	// (which would ask for a PIN it could not use).
-	if err := s.refusePKCS11NotCompiledIn(); err != nil {
-		cancel()
-		return nil, &ErrServiceInit{Service: "backends", Err: err}
 	}
 
 	// Decide whether the qrdb node's own barrier encrypts the data plane (the
@@ -1107,8 +1171,7 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 
 	// Build the attestation Verifier's tenant-scoped store and Appraiser;
 	// the XKMSService composition below wires it.
-	appraiserService, _ := xkms.Get()
-	attestationAppraiser, err := s.buildAttestationAppraiser(appraiserService)
+	attestationAppraiser, err := s.buildAttestationAppraiser(s.ownService)
 	if err != nil {
 		cancel()
 		s.closeBackends()
@@ -1175,24 +1238,18 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		return nil, &ErrServiceInit{Service: "first-boot", Err: err}
 	}
 
-	// Wire all subsystems into the XKMSService singleton so it implements
-	// the full embedded.XKMSServicer interface for in-process SDK access.
-	// The resolved service is also captured on the server so the transport
-	// constructors receive it via dependency injection.
-	if svc, err := xkms.Get(); err == nil {
+	// Wire all subsystems into the server's own XKMSService so it implements
+	// the full embedded.XKMSServicer interface for in-process SDK access
+	// (through the singleton, when the server installed it there). The
+	// service is also captured on the server so the transport constructors
+	// receive it via dependency injection.
+	if svc := s.ownService; svc != nil {
 		// The store-backed features publish through the same compose path an
 		// embedding host's module uses. The tenant password manager is built
 		// before the service is published so the REST surface (which reads
 		// s.passwordManager) never observes it half-composed.
 		stores := s.composedStores()
 
-		// Published under the lock: with the unified API server enabled the
-		// embedded node serves module RPCs concurrently with this
-		// composition, and the module resolver reads the reference through
-		// XKMSService.
-		s.mu.Lock()
-		s.xkmsService = svc
-		s.mu.Unlock()
 		s.wireServiceAuthorization(svc)
 		// Those decisions are audited on the transports' sink.
 		svc.SetAuditLogger(s.auditLogger)
@@ -1201,6 +1258,16 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		// form qrdb's certificate-to-tenant rule reads (go-xkms#1240).
 		svc.SetSPIFFETrustDomain(s.TrustDomain())
 		stores.Wire(svc)
+		// Published under the lock, and only once the stores, the key-use
+		// policy store and audit sink among them, are wired: with the
+		// unified API server enabled the embedded node serves module RPCs
+		// concurrently with this composition, and the module resolver reads
+		// the reference through XKMSService. A request that reached the
+		// service before its key policies were wired could be admitted
+		// unchecked.
+		s.mu.Lock()
+		s.xkmsService = svc
+		s.mu.Unlock()
 		if s.tokenIssuer != nil {
 			// So DisableUser/DeleteUser can revoke every refresh-token
 			// session an affected account holds the moment the lifecycle
@@ -1345,6 +1412,7 @@ func (s *Server) composedStores() *compose.Stores {
 		TrustRoots:      s.trustRoots,
 		Devices:         devices,
 		KeyPolicies:     s.keyPolicies,
+		KeyUseAudit:     s.auditLogger,
 		CryptoPolicies:  s.cryptoPolicies,
 		OIDCCredentials: s.oidcCredentials,
 	}
@@ -1510,6 +1578,10 @@ func (s *Server) initializeBackends() error {
 		return &ErrBackendInit{Backend: "phone", Err: err}
 	}
 
+	if err := s.initIMXEdgeLockBackend(); err != nil {
+		return &ErrBackendInit{Backend: "i.MX EdgeLock", Err: err}
+	}
+
 	// FROST initializes last: backends.frost.secret_backend names one of the
 	// backends initialized above, and that types.KeyProvider must already be
 	// registered in s.keyProviders for the FrostBackend to hold each
@@ -1570,20 +1642,23 @@ func (s *Server) initializeKeyStore() error {
 	defaultBackend := xkms.ResolveDefaultBackend(configuredDefault, s.backends)
 	s.defaultBackendName = defaultBackend
 
-	// Initialize the global xkms service with the keystores. The resolved
-	// service is captured on the server in New() and injected into every
-	// transport constructor; the singleton exists for embedded SDK access.
+	// Build the server's own xkms service over its keystores. New() wires
+	// every subsystem into it and injects it into every transport
+	// constructor. It becomes the process-wide service (for embedded SDK
+	// access) only when no other module installed one first; when one is
+	// installed the server serves its own beside it and never wires into,
+	// releases or closes the other module's.
 	serviceConfig := &xkms.ServiceConfig{
 		Backends:       s.backends,
 		DefaultBackend: defaultBackend,
 	}
-	_, noService := xkms.Get()
-	if err := xkms.Initialize(serviceConfig); err != nil {
+	svc, err := xkms.NewService(serviceConfig)
+	if err != nil {
 		return &ErrServiceInit{Service: "xkms service", Err: err}
 	}
-	if noService != nil {
-		// No service before this call: the one Initialize built is ours.
-		s.initializedService, _ = xkms.Get()
+	s.ownService = svc
+	if xkms.Install(svc) {
+		s.initializedService = svc
 	}
 
 	s.logger.Info("xKMS service initialized",
@@ -1999,6 +2074,13 @@ func (s *Server) initializeAuditLogger() error {
 	if s.qrdbAuditSink != nil {
 		s.auditLogger = s.qrdbAuditSink
 		s.logger.Info("Audit logging routed to qrdb chained subsystem")
+		return nil
+	}
+
+	// No hosted node, but the host brought its logger; the host closes it.
+	if s.hostAuditLogger != nil {
+		s.auditLogger = s.hostAuditLogger
+		s.logger.Info("Audit logging routed to the host's audit logger")
 		return nil
 	}
 
@@ -2740,6 +2822,10 @@ func (s *Server) initializeCA() error {
 	if err != nil {
 		return &ErrCAInit{Operation: "open CA database", Err: err}
 	}
+	issuanceLog, unlogged, err := s.caIssuanceLog()
+	if err != nil {
+		return &ErrCAInit{Operation: "open CA issuance log", Err: err}
+	}
 	trustedCA, err := compose.BuildCA(s.ctx, compose.CAParams{
 		Config:          s.config.CA,
 		DAOs:            daos,
@@ -2749,15 +2835,12 @@ func (s *Server) initializeCA() error {
 		TransparencyLog: s.transparencyLog(),
 		AdoptCertStore:  s.adoptStagedClusterCACerts,
 		Logger:          s.logger,
-		// Internal opt-out, never set from configuration: the CA's
-		// fail-closed IssuanceLog (#2661) is not connected to the node's
-		// verifiable log yet, so BuildCA warns on s.logger. The node log
-		// above (TransparencyLog) receives the cert-issued, revoked and
-		// image-signed entries; it turns itself off, and issuance goes on,
-		// for a CA key no log checkpoint can be signed with. Connecting it
-		// as the IssuanceLog, which refuses an issuance it cannot log,
-		// removes this opt-out.
-		UnloggedIssuance: true,
+		// Every certificate the node's CA issues has its cert-issued
+		// entry in the CA database's verifiable log (#2661); a build
+		// without the qrdb_vlog tag has none and issues through the
+		// internal opt-out, which BuildCA warns of.
+		IssuanceLog:      issuanceLog,
+		UnloggedIssuance: unlogged,
 	})
 	if err != nil {
 		return &ErrCAInit{Operation: "build CA", Err: err}
@@ -2777,6 +2860,7 @@ func (s *Server) initializeCA() error {
 			s.logger.Warn("Transparency log: deferred CA issuance entries not appended yet; the next issuance retries", "error", err)
 		}
 	}
+	s.flushPendingRevocations(trustedCA)
 
 	cn := s.config.CA.Identity[0].Subject.CommonName
 	s.logger.Info("CA initialized", "identity", cn)
@@ -2816,6 +2900,64 @@ func (s *Server) initializeCA() error {
 	}
 
 	return nil
+}
+
+// flushPendingRevocations retries first after defaultRevocationLogRetryInterval
+// and then after twice the last wait, up to maxRevocationLogRetryInterval: a log
+// that stays unreachable is not asked forever at the first rate.
+const (
+	defaultRevocationLogRetryInterval = time.Minute
+	maxRevocationLogRetryInterval     = 15 * time.Minute
+)
+
+// nextRevocationLogRetry returns the wait that follows a failed try made after
+// wait.
+func nextRevocationLogRetry(wait time.Duration) time.Duration {
+	return min(2*wait, maxRevocationLogRetryInterval)
+}
+
+// flushPendingRevocations logs the revocations an earlier run recorded and did
+// not log. What the log does not take now is retried, ever less often, until
+// every entry is in it or the server shuts down: a claim a stopped run left
+// on a record lapses only minutes later, and the log may not be up yet.
+func (s *Server) flushPendingRevocations(trustedCA any) {
+	flusher, ok := trustedCA.(interface{ FlushPendingRevocations(context.Context) error })
+	if !ok {
+		return
+	}
+	err := flusher.FlushPendingRevocations(s.ctx)
+	if err == nil {
+		return
+	}
+	s.logger.Warn("Transparency log: revocation entries not appended yet; retrying", "error", err)
+	interval := s.revocationLogRetryInterval
+	if interval <= 0 {
+		interval = defaultRevocationLogRetryInterval
+	}
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		timer := time.NewTimer(interval)
+		defer timer.Stop()
+		for {
+			select {
+			case <-s.ctx.Done():
+				return
+			case <-timer.C:
+			}
+			if err := flusher.FlushPendingRevocations(s.ctx); err != nil {
+				if s.ctx.Err() != nil {
+					return
+				}
+				interval = nextRevocationLogRetry(interval)
+				s.logger.Warn("Transparency log: revocation entries not appended yet; retrying", "retry_in", interval, "error", err)
+				timer.Reset(interval)
+				continue
+			}
+			s.logger.Info("Transparency log: pending revocation entries appended")
+			return
+		}
+	}()
 }
 
 // defaultCAAwaitRetryInterval is the retry interval of awaitIssuedTLSServerCert.
@@ -3249,7 +3391,7 @@ func (s *Server) start() error {
 	// config.Validate guarantees datastore.mode "standalone" + TLS) and
 	// serves the xkms capability plane through the registered
 	// ServiceModule, behind one authentication chain on every transport.
-	// QUIC is HTTP/3 on the REST port, advertised via Alt-Svc.
+	// HTTP/3 on the REST port (advertised via Alt-Svc) follows rest.http3.
 	// The loopback desktop engine is the one NodeServing() deployment
 	// that does NOT reach this node's own listeners (Config.LoopbackDesktop
 	// -- see buildXKMSQRDBConfig): it forces Protocols.REST on but serves
@@ -3260,7 +3402,7 @@ func (s *Server) start() error {
 			"grpc_port", s.config.Server.GRPCPort,
 			"mcp_port", s.config.Server.MCPPort,
 			"unix", s.config.Protocols.Unix,
-			"quic", "http3 on rest_port")
+			"rest_http3", s.config.REST.HTTP3Enabled())
 	}
 
 	// Loopback desktop engine: serve REST on the injected pre-bound
@@ -3343,12 +3485,17 @@ func (s *Server) startWebAuthnSessionSweeper() {
 const keyPurgeInterval = time.Hour
 
 // startKeyPurge purges keys past their deletion date every keyPurgeInterval
-// until Shutdown; each node purges and a purge is idempotent.
+// (keyPurgeEvery when a test sets it) until Shutdown; each node purges and a
+// purge is idempotent.
 func (s *Server) startKeyPurge() {
 	if s.xkmsService == nil {
 		return
 	}
-	ticker := time.NewTicker(keyPurgeInterval)
+	every := s.keyPurgeEvery
+	if every <= 0 {
+		every = keyPurgeInterval
+	}
+	ticker := time.NewTicker(every)
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
@@ -4359,7 +4506,6 @@ func (s *Server) shutdown() error {
 	if s.xkmsService != nil {
 		s.xkmsService.ClearBootstrapListenerKeys()
 	}
-	raftAdv := s.raftClusterAdvertiser
 	metricsSrv := s.metricsServer
 	s.mu.Unlock()
 
@@ -4409,10 +4555,7 @@ func (s *Server) shutdown() error {
 	}
 
 	// Shutdown the Raft cluster-TLS Noise advertiser (first node only)
-	if raftAdv != nil {
-		s.logger.Info("Stopping Raft cluster-TLS advertiser...")
-		raftAdv.Stop()
-	}
+	s.stopRaftClusterAdvertiser()
 
 	// Wait for all goroutines to finish
 	done := make(chan struct{})
@@ -4431,11 +4574,7 @@ func (s *Server) shutdown() error {
 
 	// Close the audit sink this server opened; the node's own sink is closed
 	// with the node.
-	if s.ownedAuditLogger != nil {
-		if err := s.ownedAuditLogger.Close(); err != nil {
-			s.logger.Error("Failed to close audit logger", slog.Any("error", err))
-		}
-	}
+	s.closeOwnedAuditLogger()
 
 	// Close escrow agents
 	if s.escrowRegistry != nil {
@@ -4485,8 +4624,9 @@ func (s *Server) shutdown() error {
 	return nil
 }
 
-// closeBackends closes all key provider connections and, when in use, the
-// shared qrdb storage backend. closeQRDBStorage is idempotent, so callers may
+// closeBackends closes all key provider connections, the audit file this
+// server opened and, when in use, the shared qrdb storage backend.
+// closeQRDBStorage and closeOwnedAuditLogger are idempotent, so callers may
 // invoke closeBackends on any error path without double-close concerns.
 func (s *Server) closeBackends() {
 	s.closeOIDCCredentials()
@@ -4507,13 +4647,31 @@ func (s *Server) closeBackends() {
 	if err := s.closeQRDBStorage(); err != nil {
 		s.logger.Error("Error closing qrdb storage", slog.Any("error", err))
 	}
-	// The singleton this server initialized serves the backends closed
+	// The singleton this server installed serves the backends closed
 	// above: release it, so a failed New or a shutdown leaves no service
-	// pointing at closed backends.
+	// pointing at closed backends. A service another module installed is
+	// not the server's: it stays installed, untouched.
 	if s.initializedService != nil {
 		xkms.Release(s.initializedService)
 		s.initializedService = nil
 	}
+	// Last, so whatever closes above can still audit. Shutdown has closed it
+	// by now; a failed New has not.
+	s.closeOwnedAuditLogger()
+}
+
+// closeOwnedAuditLogger closes the audit file this server opened itself (see
+// initializeAuditLogger), which releases go-qrdb's exclusive lock on it: a
+// later New in this process can open the same trail. It leaves the hosted
+// node's sink and a host's logger alone, and is idempotent.
+func (s *Server) closeOwnedAuditLogger() {
+	if s.ownedAuditLogger == nil {
+		return
+	}
+	if err := s.ownedAuditLogger.Close(); err != nil {
+		s.logger.Error("Failed to close audit logger", slog.Any("error", err))
+	}
+	s.ownedAuditLogger = nil
 }
 
 // closePlatformStoreTPM releases a TPM open made standalone for the platform

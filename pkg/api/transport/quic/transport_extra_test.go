@@ -31,8 +31,6 @@ func fullMockHandler() http.Handler {
 
 		switch {
 		// TCG CA
-		case strings.Contains(path, "/ca/tcg/ek"):
-			respond(transport.IssueEKCertificateResponse{CertificatePEM: []byte("ek-cert"), SerialNumber: "EK1234"})
 		case strings.Contains(path, "/ca/tcg/ak"):
 			respond(transport.IssueAKCertificateResponse{CertificatePEM: []byte("ak-cert"), SerialNumber: "AK1234"})
 		case strings.Contains(path, "/ca/tcg/sign-csr"):
@@ -95,7 +93,7 @@ func fullMockHandler() http.Handler {
 			respond(map[string]interface{}{"id": "t1", "name": "test-tenant"})
 		case strings.Contains(path, "/tenants") && r.Method == http.MethodDelete:
 			w.WriteHeader(http.StatusOK)
-		case path == "/api/v1/tenants":
+		case path == "/api/v1/tenants/":
 			respond(transport.ListTenantsResponse{
 				Tenants: []transport.TenantInfo{{ID: "t1", Name: "test-tenant"}},
 			})
@@ -116,7 +114,7 @@ func fullMockHandler() http.Handler {
 			respond(transport.PasswordStoreStatusResponse{AccessMode: "private", PasswordCount: 5})
 		case strings.Contains(path, "/password-vault/unlock"), strings.Contains(path, "/password-vault/lock"):
 			w.WriteHeader(http.StatusOK)
-		case path == "/api/v1/passwords" && r.Method == http.MethodGet:
+		case path == "/api/v1/passwords/" && r.Method == http.MethodGet:
 			respond(transport.PasswordListResponse{
 				Passwords: []transport.PasswordGetResponse{{ID: "pw-1", Name: "test"}},
 			})
@@ -209,7 +207,7 @@ func fullMockHandler() http.Handler {
 			if r.Method == http.MethodPost {
 				respond(map[string]bool{"success": true})
 			} else {
-				respond(transport.GetCertificateChainResponse{ChainPEM: []string{"cert-pem"}})
+				respond(wire.GetCertChainResponse{CertChainPEM: []string{"cert-pem"}})
 			}
 		case strings.HasPrefix(path, "/api/v1/tls/"):
 			respond(transport.GetTLSCertificateResponse{CertificatePEM: "cert", ChainPEM: []string{"chain"}})
@@ -250,14 +248,6 @@ func newFullMockTransport(t *testing.T) (*Transport, func()) {
 }
 
 // --- TCG CA tests ---
-
-func TestIssueEKCertificate_Connected(t *testing.T) {
-	tr, cleanup := newFullMockTransport(t)
-	defer cleanup()
-	resp, err := tr.IssueEKCertificate(context.Background(), &transport.IssueEKCertificateRequest{CommonName: "test", Organization: "org", EKPublicKey: []byte("ek")})
-	require.NoError(t, err)
-	assert.Equal(t, "EK1234", resp.SerialNumber)
-}
 
 func TestIssueAKCertificate_Connected(t *testing.T) {
 	tr, cleanup := newFullMockTransport(t)

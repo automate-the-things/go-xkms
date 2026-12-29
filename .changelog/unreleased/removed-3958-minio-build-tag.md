@@ -1,0 +1,1 @@
+- **The `minio` build tag and `WITH_MINIO` are gone from the build (#3958).** go-objstore removed its `minio` provider, so the tag selected nothing. An S3-compatible server is reached through the `s3` provider (`WITH_AWS_S3`, tag `awss3`) with its `endpoint` setting. Files: `Makefile`, `docs/crypto-backends/engineering.md`, `docs/architecture/architecture.md`.

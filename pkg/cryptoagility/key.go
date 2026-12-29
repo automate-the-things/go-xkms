@@ -17,6 +17,7 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/rsa"
 	"errors"
 	"fmt"
@@ -119,8 +120,9 @@ func (k *Key) strengthFor(use Use) (int, error) {
 
 // KeyFromPublic returns the Key of a public key, so a policy limits the
 // key a call really uses: an RSA key with its modulus, an ECDSA key with
-// its curve, an Ed25519 key. Names is nil. A key of another type is an
-// error wrapping ErrUnknownAlgorithm, a nil one wrapping ErrInvalidKey.
+// its curve, an Ed25519 key, an ML-DSA key by its parameter set. Names is
+// nil. A key of another type is an error wrapping ErrUnknownAlgorithm, a
+// nil one wrapping ErrInvalidKey.
 func KeyFromPublic(pub crypto.PublicKey) (*Key, error) {
 	switch k := pub.(type) {
 	case *rsa.PublicKey:
@@ -135,6 +137,11 @@ func KeyFromPublic(pub crypto.PublicKey) (*Key, error) {
 		return &Key{Algorithm: Name(types.AlgorithmECDSA), Curve: Name(k.Curve.Params().Name)}, nil
 	case ed25519.PublicKey:
 		return &Key{Algorithm: Name(types.AlgorithmEd25519)}, nil
+	case *mldsa.PublicKey:
+		if k == nil {
+			return nil, fmt.Errorf("%w: no ML-DSA key", ErrInvalidKey)
+		}
+		return &Key{Algorithm: Name(k.Parameters().String())}, nil
 	case nil:
 		return nil, fmt.Errorf("%w: no key", ErrInvalidKey)
 	}
@@ -315,13 +322,15 @@ func (k *Key) canUse(use Use, kind Kind, name Name) bool {
 
 // luks2CipherKeyBits are the volume key sizes go-luks2 formats each LUKS2
 // cipher with: AES-XTS with a 256- or 512-bit key, split into two halves,
-// aes-cbc-essiv:sha256 with a 256-bit key. A keyed LUKS2 cipher check
+// aes-cbc-essiv:sha256 and aes-gcm-random with a 256-bit key. The key of an
+// HMAC integrity mode is not part of the size. A keyed LUKS2 cipher check
 // admits a cipher only under a volume key of one of its sizes (canUse) and
 // rates AES-XTS by the key size's XTS reading (effectiveStrength), as
 // discovery pairs them.
 var luks2CipherKeyBits = map[Name][]int{
 	"aes-xts-plain64":      {256, 512},
 	"aes-cbc-essiv:sha256": {256},
+	"aes-gcm-random":       {256},
 }
 
 // keyAlgorithmOf returns the key algorithm, and for a DHKEM suite the

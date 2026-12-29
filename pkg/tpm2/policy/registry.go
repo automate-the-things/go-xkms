@@ -15,6 +15,7 @@ package policy
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -246,17 +247,19 @@ func (r *Registry) refuseIfPopulated(ctx context.Context, tenant string) error {
 	if err != nil {
 		return err
 	}
-	policies, err := r.ListPolicies(ctx, tenant)
+	policies, strays, err := r.policyRecords(ctx, tenant)
 	if err != nil {
 		return err
 	}
-	if len(objects) == 0 && len(policies) == 0 {
+	if len(objects) == 0 && len(policies) == 0 && len(strays) == 0 {
 		return nil
 	}
-	names := make([]string, 0, len(policies))
+	names := strays
 	for _, p := range policies {
 		names = append(names, p.Name)
 	}
+	slices.Sort(names)
+	names = slices.Compact(names)
 	return &ScopeInUseError{Tenant: xscope.TenantName(tenant), Objects: objects, Policies: names}
 }
 
@@ -312,9 +315,12 @@ func (r *Registry) UpdatePolicy(ctx context.Context, tenant string, p *Policy) e
 	return save(ctx, r.policies, k, &policyEntity{Key: k, Node: r.node, Tenant: name, Policy: *p})
 }
 
-// Policy returns tenant's named policy, or ErrPolicyNotFound.
+// Policy returns tenant's named policy, or ErrPolicyNotFound. A record stored
+// under name that holds a policy of another name is refused with
+// *StoredPolicyError. A policy is read only from the record stored under its
+// own name.
 func (r *Registry) Policy(ctx context.Context, tenant, name string) (*Policy, error) {
-	k, _, err := r.policyKey(tenant, name)
+	k, tenantName, err := r.policyKey(tenant, name)
 	if err != nil {
 		return nil, err
 	}
@@ -325,27 +331,66 @@ func (r *Registry) Policy(ctx context.Context, tenant, name string) (*Policy, er
 	if !found {
 		return nil, ErrPolicyNotFound
 	}
+	if entity.Policy.Name != name {
+		return nil, &StoredPolicyError{Scope: tenantName, Policy: name, Err: errStoredName}
+	}
 	entity.Policy.nameBranches()
 	return &entity.Policy, nil
 }
 
-// ListPolicies returns tenant's named policies, sorted by name.
+// ListPolicies returns tenant's named policies, sorted by name. Like Policy,
+// it takes a policy only from the record stored under its own name.
 func (r *Registry) ListPolicies(ctx context.Context, tenant string) ([]*Policy, error) {
-	_, name, err := r.tenantRoot(tenant)
+	policies, _, err := r.policyRecords(ctx, tenant)
+	return policies, err
+}
+
+// policyRecords returns tenant's policies stored under their own names,
+// sorted by name, and strays, the names of every other policy record of
+// tenant: the name its key gives and the one it holds.
+func (r *Registry) policyRecords(ctx context.Context, tenant string) (policies []*Policy, strays []string, err error) {
+	root, name, err := r.tenantRoot(tenant)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	entities, err := list(ctx, r.policies, policyEntityType, func(e *policyEntity) bool { return e.Node == r.node && e.Tenant == name })
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	out := make([]*Policy, 0, len(entities))
+	policies = make([]*Policy, 0, len(entities))
+	copies := make(map[string]int, len(entities))
 	for _, entity := range entities {
-		entity.Policy.nameBranches()
-		out = append(out, &entity.Policy)
+		p := &entity.Policy
+		if entity.Key != root+p.Name || validName(p.Name) != nil {
+			strays = append(strays, strings.TrimPrefix(entity.Key, root), p.Name)
+			continue
+		}
+		copies[p.Name]++
+		if copies[p.Name] > 1 {
+			continue
+		}
+		p.nameBranches()
+		policies = append(policies, p)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return out, nil
+	// A record copied whole to another key claims the key it was copied from:
+	// only a read by name tells which one the policy's own record is.
+	own := policies[:0]
+	for _, p := range policies {
+		if copies[p.Name] > 1 {
+			strays = append(strays, p.Name)
+			stored, err := r.Policy(ctx, tenant, p.Name)
+			if notStored(err) {
+				continue
+			}
+			if err != nil {
+				return nil, nil, err
+			}
+			p = stored
+		}
+		own = append(own, p)
+	}
+	sort.Slice(own, func(i, j int) bool { return own[i].Name < own[j].Name })
+	return own, strays, nil
 }
 
 // DeletePolicy removes tenant's named policy. It refuses with

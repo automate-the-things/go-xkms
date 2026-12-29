@@ -16,12 +16,25 @@
 package xkms
 
 import (
-	"errors"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend/azurekv"
 	"github.com/stretchr/testify/require"
 )
+
+func init() {
+	cloudFactoryCases = append(cloudFactoryCases, cloudFactoryCase{
+		backend:  BackendAzureKV,
+		settings: map[string]interface{}{"vault_url": "https://myvault.vault.azure.net/"},
+		build: func(settings map[string]interface{}) (cloudFactoryConfig, error) {
+			cfg, err := azureKVFactoryConfig(settings)
+			if err != nil {
+				return cloudFactoryConfig{}, err
+			}
+			return cloudFactoryConfig{validate: cfg.Validate, keyStorage: cfg.KeyStorage, certStorage: cfg.CertStorage}, nil
+		},
+	})
+}
 
 // localAzureVaultURL is a vault_url that is well-formed but names the local
 // development endpoint, so azurekv.Config.Validate's AllowLocalVaultURL gate
@@ -65,19 +78,15 @@ func TestNewAzureKVKeyProvider_AllowLocalVaultURLRefusedByDefault(t *testing.T) 
 
 // TestNewAzureKVKeyProvider_AllowLocalVaultURLTrue proves that
 // "allow_local_vault_url": true reaches azurekv.Config.AllowLocalVaultURL:
-// the local-vault-URL gate no longer fires, so Validate proceeds past it to
-// the next required field (cert storage, which this factory does not set).
-// Asserting progression past the gate, rather than a fully constructed
-// backend, keeps this test independent of that unrelated construction gap.
+// the local-vault-URL gate no longer fires and the backend is constructed.
 func TestNewAzureKVKeyProvider_AllowLocalVaultURLTrue(t *testing.T) {
-	_, err := newAzureKVKeyProvider(map[string]interface{}{
+	kp, err := newAzureKVKeyProvider(map[string]interface{}{
 		"vault_url":             localAzureVaultURL,
 		"allow_local_vault_url": true,
 	})
-	require.Error(t, err)
-	require.False(t, errors.Is(err, azurekv.ErrLocalVaultURLNotAllowed),
-		"allow_local_vault_url=true must bypass the local-vault-URL gate, got %v", err)
-	require.ErrorIs(t, err, azurekv.ErrInvalidConfig)
+	require.NoError(t, err)
+	require.NotNil(t, kp)
+	require.NoError(t, kp.Close())
 }
 
 // TestNewAzureKVKeyProvider_AllowLocalVaultURLInvalidType proves that a

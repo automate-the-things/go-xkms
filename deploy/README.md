@@ -11,14 +11,14 @@ This directory contains service configuration files for deploying go-xkms as a s
 
 2. Copy the binary to the system path:
    ```bash
-   sudo cp bin/xkmsd /usr/bin/
+   sudo cp build/bin/xkmsd /usr/bin/
    sudo chmod 755 /usr/bin/xkmsd
    ```
 
-3. Copy the CLI tool (optional, for administration):
+3. Copy the CLI tool (for administration):
    ```bash
    make build-cli
-   sudo cp bin/xkmsctl /usr/bin/
+   sudo cp build/bin/xkmsctl /usr/bin/
    sudo chmod 755 /usr/bin/xkmsctl
    ```
 
@@ -30,7 +30,9 @@ The service runs as the `xkms` user, which must be able to read
 OpenRC installation below installs the directory `0750 root:xkms` and the
 file from `configs/xkmsd.yaml`).
 
-Edit `/etc/xkms/xkmsd.yaml` to match your environment. See the main documentation for configuration options.
+Edit `/etc/xkms/xkmsd.yaml` to match your environment. Set
+`protocols.rest: true`: the file leaves REST off, and the server is unsealed
+over the REST port. See the main documentation for configuration options.
 
 ## systemd (Debian, Ubuntu, RHEL, Fedora, Arch, etc.)
 
@@ -79,6 +81,8 @@ Edit `/etc/xkms/xkmsd.yaml` to match your environment. See the main documentatio
 
 ### Usage
 
+Run `xkmsd init` before the first start; see [First-Time Setup](#first-time-setup).
+
 ```bash
 # Enable service to start on boot
 sudo systemctl enable xkmsd
@@ -110,7 +114,7 @@ sudo systemctl stop xkmsd
    sudo adduser -S -D -H -h /var/lib/xkms -s /sbin/nologin -G xkms xkms
 
    # Create directories
-   sudo mkdir -p /var/lib/xkms/{keys,certs}
+   sudo mkdir -p /var/lib/xkms/keys /var/lib/xkms/certs
    sudo mkdir -p /var/log/xkms
    sudo mkdir -p /run/xkms
    sudo chown -R xkms:xkms /var/lib/xkms /var/log/xkms /run/xkms
@@ -137,6 +141,8 @@ sudo systemctl stop xkmsd
 
 ### Usage
 
+Run `xkmsd init` before the first start; see [First-Time Setup](#first-time-setup).
+
 ```bash
 # Add to default runlevel
 sudo rc-update add xkms default
@@ -159,23 +165,45 @@ sudo rc-service xkms stop
 
 ## First-Time Setup
 
-After the service is running, you need to initialize the admin user with a FIDO2 security key:
+The commands use the paths of `configs/xkmsd.yaml`, which resolve under
+`/var/lib/xkms`.
 
-1. Ensure you have a FIDO2-compatible security key (YubiKey 5, SoloKey, etc.)
-
-2. Run the admin creation command:
+1. Before the first start, initialize the deployment as the `xkms` user. This
+   creates the first administrator, `admin`, with a client certificate. The
+   Security Officer PIN is also the passphrase that unseals the server:
    ```bash
-   sudo -u xkms xkmsctl admin create --username admin
+   sudo -u xkms sh -c 'cd /var/lib/xkms && exec xkmsd init \
+     --config /etc/xkms/xkmsd.yaml --so-pin "$1" --hostname localhost' sh "$SO_PIN"
    ```
 
-3. Follow the prompts to register your security key.
+2. Start the service. With the `passphrase` barrier strategy it starts sealed.
+   Unseal it, now and after every restart:
+   ```bash
+   sudo curl --cacert /var/lib/xkms/xkms-data/storage/unified-tls/cert.pem \
+     -X POST https://localhost:8443/v1/barrier/unseal \
+     -H "Content-Type: application/json" \
+     -d "{\"secret\": \"$(printf '%s' "$SO_PIN" | base64 -w0)\"}"
+   ```
 
-See the [Admin Guide](../docs/admin.md) for more details on user management.
+3. (Optional) Create another administrator who logs in with a FIDO2 security
+   key or a PIV credential:
+   ```bash
+   sudo xkmsctl --server /var/lib/xkms/xkms-data/xkms.sock \
+     --tls-cert /var/lib/xkms/xkms-data/storage/admin-cert.pem \
+     --tls-key /var/lib/xkms/xkms-data/storage/admin-key.pem \
+     --tls-ca /var/lib/xkms/xkms-data/storage/unified-tls/ca-bundle.pem \
+     admin create alice --email alice@example.com
+   ```
+   The command prints a one-time link. The new administrator redeems it with
+   `xkmsctl user invite redeem`, which enrolls the credential and activates the
+   account.
+
+See the [User Onboarding CLI guide](../docs/user-onboarding/cli.md) for more details on admin enrollment.
 
 ## Security Considerations
 
 - The xkms service runs as a dedicated non-privileged user
-- Private keys are stored with mode 0700 (owner read/write only)
+- The key directory has mode 0700, and key files have mode 0600 (owner only)
 - The service is hardened with systemd security features:
   - NoNewPrivileges
   - ProtectSystem=strict
@@ -234,7 +262,7 @@ scrape, not two.
    ```
    `job_name` must match the `job` label the alert rules in `acme.yml`
    filter on (`up{job="acme"}`, `process_resident_memory_bytes{job="acme"}`,
-   `go_goroutines{job="acme"}`) - rename both together if you use a
+   `go_goroutines{job="acme"}`, `process_cpu_seconds_total{job="acme"}`) - rename both together if you use a
    different job name.
 
 2. Load the rules:
@@ -272,10 +300,8 @@ its own copy (`metrics.RegisterRuntimeCollectors`, called once from
    sudo cat /var/log/xkms/xkms.log
    ```
 
-2. Verify configuration:
-   ```bash
-   sudo -u xkms xkmsd --config /etc/xkms/xkmsd.yaml -version
-   ```
+2. Verify configuration. `xkmsd` checks it at start; the error in the log names
+   the setting, and the `gaps` field lists what an insecure configuration lacks.
 
 3. Check file permissions:
    ```bash

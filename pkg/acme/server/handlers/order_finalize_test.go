@@ -58,6 +58,7 @@ type MockCAForFinalize struct {
 	returnCertWithNilSerial   bool
 	returnCertWithLargeSerial bool
 	lastEKRequest             *ca.CertificateRequest
+	lastEKActivation          string
 	lastSignOptions           *ca.SignOptions
 }
 
@@ -83,8 +84,9 @@ func (m *MockCAForFinalize) SignCSR(_ context.Context, csrPEM []byte, opts *ca.S
 	return cert, nil
 }
 
-func (m *MockCAForFinalize) IssueEKCertificate(_ context.Context, req *ca.CertificateRequest, pubKey crypto.PublicKey) (*x509.Certificate, error) {
+func (m *MockCAForFinalize) IssueEKCertificate(_ context.Context, req *ca.CertificateRequest, pubKey crypto.PublicKey, activation string) (*x509.Certificate, error) {
 	m.lastEKRequest = req
+	m.lastEKActivation = activation
 	if m.shouldFailIssueEK {
 		return nil, caerrors.KeyGenerationFailureError("mock issue EK error")
 	}
@@ -2386,6 +2388,7 @@ type endorse01Fixture struct {
 	account  *entities.ACMEAccount
 	order    *entities.ACMEOrder
 	orderDAO qrdbsdk.GenericDAO[*entities.ACMEOrder]
+	authz    *entities.ACMEAuthorization
 	// endorsementRequest is the encoded QR request finalize presents;
 	// empty sends none.
 	endorsementRequest string
@@ -2420,9 +2423,9 @@ func newEndorse01FixtureValidatedBy(t *testing.T, challengeType string) *endorse
 	orderDAO, err := service.storageFactory.OrderDAO(account.ID)
 	require.NoError(t, err)
 	require.NoError(t, orderDAO.Save(context.Background(), order))
-	authorizeOrder(t, service, account, order, order.Identifiers[0], challengeType)
+	authz := authorizeOrder(t, service, account, order, order.Identifiers[0], challengeType)
 
-	return &endorse01Fixture{service: service, mockCA: mockCA, key: key, account: account, order: order, orderDAO: orderDAO}
+	return &endorse01Fixture{service: service, mockCA: mockCA, key: key, account: account, order: order, orderDAO: orderDAO, authz: authz}
 }
 
 // bindEAB records an endorse-01 external account binding for the fixture's

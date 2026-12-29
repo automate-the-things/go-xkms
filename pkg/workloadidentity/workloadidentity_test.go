@@ -1,82 +1,134 @@
 package workloadidentity
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/sha256"
 	"crypto/x509"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 )
 
+const (
+	testNode  = "spiffe://acme/node/n1"
+	otherNode = "spiffe://acme/node/n2"
+	// infraNode is a node enrolled in another tenant than the identity's.
+	infraNode = "spiffe://infra/node/n1"
+)
+
 var (
 	testNow    = time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
-	launch     = sha256.Sum256([]byte("unit launch"))
-	otherDigit = sha256.Sum256([]byte("other launch"))
+	value      = sha256.Sum256([]byte("instance"))
+	otherValue = sha256.Sum256([]byte("another instance"))
 	registers  = sha256.Sum256([]byte("registers"))
 )
 
+// fakeResults answers as a store does: a result of another node is not
+// found. A test gives it one result of a node, the current one.
 type fakeResults struct {
 	results map[string]Result
 	err     error
 }
 
-func (f fakeResults) Result(_ context.Context, tenant, id string) (Result, error) {
+func (f fakeResults) Result(_ context.Context, node, id string) (Result, error) {
 	if f.err != nil {
 		return Result{}, f.err
 	}
 	r, ok := f.results[id]
-	if !ok || r.Tenant != tenant {
+	if !ok || r.Node != node {
 		return Result{}, ErrResultNotFound
 	}
 	return r, nil
 }
 
-type fakeReleases struct {
-	signed map[string][]byte // service -> digest
-	err    error
+// signedValue is one reference value of a signed set: the service its
+// environment's model names, and the value it lists on a register.
+type signedValue struct {
+	model string
+	pcr   int
+	bank  string
+	value []byte
 }
 
-func (f fakeReleases) Signed(_ context.Context, _, service string, digest []byte) (bool, error) {
+type setID struct{ owner, name string }
+
+type fakeReleases struct {
+	sets  map[setID][]signedValue
+	err   error
+	asked *int
+}
+
+func (f fakeReleases) Signed(_ context.Context, entry LogEntry, service string) (bool, error) {
+	if f.asked != nil {
+		*f.asked++
+	}
 	if f.err != nil {
 		return false, f.err
 	}
-	d, ok := f.signed[service]
-	return ok && string(d) == string(digest), nil
+	for _, v := range f.sets[setID{entry.SetOwner, entry.SetName}] {
+		if v.model == service && v.pcr == entry.PCR && v.bank == entry.Bank && bytes.Equal(v.value, entry.Value) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// webSet is the tenant's signed set "web-1.4", which lists value for the
+// service web.default.
+func webSet() map[setID][]signedValue {
+	return map[setID][]signedValue{
+		{"acme", "web-1.4"}: {{model: "web.default", pcr: 11, bank: "sha256", value: value[:]}},
+	}
+}
+
+func entryOf(v []byte, owner, name string) LogEntry {
+	return LogEntry{PCR: 11, Bank: "sha256", Value: v, SetOwner: owner, SetName: name, Proven: true, Listed: true}
 }
 
 func affirming() Result {
 	return Result{
-		ID:                 "res-1",
-		Tenant:             "acme",
-		Node:               "spiffe://xkms.cluster/node/n1",
-		Affirming:          true,
-		AppraisedAt:        testNow.Add(-5 * time.Minute),
-		ValidUntil:         testNow.Add(55 * time.Minute),
-		LaunchRegisters:    LaunchRegisters{Algorithm: crypto.SHA256, Digest: registers[:]},
-		LaunchMeasurements: [][]byte{otherDigit[:], launch[:]},
+		ID:           "res-1",
+		Node:         testNode,
+		Affirming:    true,
+		EvidenceAt:   testNow.Add(-6 * time.Minute),
+		AppraisedAt:  testNow.Add(-5 * time.Minute),
+		ValidUntil:   testNow.Add(4 * time.Minute),
+		LogRegisters: LogRegisters{Algorithm: crypto.SHA256, Digest: registers[:]},
+		LogEntries:   []LogEntry{entryOf(otherValue[:], "globex", "db-2"), entryOf(value[:], "acme", "web-1.4")},
 	}
 }
 
+func testClock() Option { return WithClock(func() time.Time { return testNow }) }
+
 func gateWith(res Result) *Gate {
-	return NewGate(
-		fakeResults{results: map[string]Result{res.ID: res}},
-		fakeReleases{signed: map[string][]byte{"web.default": launch[:]}},
-		WithClock(func() time.Time { return testNow }),
-	)
+	return NewGate(fakeResults{results: map[string]Result{res.ID: res}}, fakeReleases{sets: webSet()}, testClock())
 }
 
 func attestedRequest() Request {
 	return Request{
-		Tenant:            "acme",
-		Caller:            "spiffe://xkms.cluster/node/n1",
-		Service:           "web.default",
-		ResultID:          "res-1",
-		LaunchMeasurement: launch[:],
-		Required:          true,
+		Tenant:   "acme",
+		Caller:   testNode,
+		Service:  "web.default",
+		ResultID: "res-1",
+		LogValue: value[:],
+		Required: true,
+	}
+}
+
+// wantRefusal checks the error and that no grant came with it.
+func wantRefusal(t *testing.T, g Grant, err, want error) {
+	t.Helper()
+	if !errors.Is(err, want) {
+		t.Fatalf("err = %v, want %v", err, want)
+	}
+	if g.Evidence != nil || g.Lifetime != 0 {
+		t.Fatalf("refusal returned a grant: %+v", g)
 	}
 }
 
@@ -111,22 +163,24 @@ func TestDecide_Refusals(t *testing.T) {
 		req  func(*Request)
 		want error
 	}{
-		{"required without result", nil, func(r *Request) { r.ResultID, r.LaunchMeasurement = "", nil }, ErrSVIDAttestationRequired},
-		{"result without measurement", nil, func(r *Request) { r.LaunchMeasurement = nil }, ErrSVIDAttestationRequired},
-		{"measurement without result", nil, func(r *Request) { r.ResultID = "" }, ErrSVIDAttestationRequired},
+		{"required, neither field", nil, func(r *Request) { r.ResultID, r.LogValue = "", nil }, ErrSVIDAttestationRequired},
 		{"unknown result", nil, func(r *Request) { r.ResultID = "res-404" }, ErrSVIDAttestationNotAffirming},
-		{"other tenant's result", nil, func(r *Request) { r.Tenant = "other" }, ErrSVIDAttestationNotAffirming},
-		{"other node's result", nil, func(r *Request) { r.Caller = "spiffe://xkms.cluster/node/n2" }, ErrSVIDAttestationNotAffirming},
+		{"other node's result", nil, func(r *Request) { r.Caller = otherNode }, ErrSVIDAttestationNotAffirming},
 		{"no caller", nil, func(r *Request) { r.Caller = "" }, ErrSVIDAttestationNotAffirming},
+		{"no caller and a result of no node", func(r *Result) { r.Node = "" }, func(r *Request) { r.Caller = "" }, ErrSVIDAttestationNotAffirming},
 		{"not affirming", func(r *Result) { r.Affirming = false }, nil, ErrSVIDAttestationNotAffirming},
 		{"expired", func(r *Result) { r.ValidUntil = testNow }, nil, ErrSVIDAttestationNotAffirming},
 		{"no validity", func(r *Result) { r.ValidUntil = time.Time{} }, nil, ErrSVIDAttestationNotAffirming},
 		{"appraised in the future", func(r *Result) { r.AppraisedAt = testNow.Add(time.Minute) }, nil, ErrSVIDAttestationNotAffirming},
 		{"no appraisal time", func(r *Result) { r.AppraisedAt = time.Time{} }, nil, ErrSVIDAttestationNotAffirming},
-		{"bad launch registers", func(r *Result) { r.LaunchRegisters.Digest = nil }, nil, ErrSVIDAttestationNotAffirming},
-		{"measurement not in log", func(r *Result) { r.LaunchMeasurements = [][]byte{otherDigit[:]} }, nil, ErrSVIDLaunchMeasurementAbsent},
-		{"empty log", func(r *Result) { r.LaunchMeasurements = nil }, nil, ErrSVIDLaunchMeasurementAbsent},
+		{"evidence from the future", func(r *Result) { r.EvidenceAt = testNow.Add(time.Minute) }, nil, ErrSVIDAttestationNotAffirming},
+		{"no evidence time", func(r *Result) { r.EvidenceAt = time.Time{} }, nil, ErrSVIDAttestationNotAffirming},
+		{"evidence too old", func(r *Result) { r.EvidenceAt = testNow.Add(-31 * time.Minute) }, nil, ErrSVIDAttestationNotAffirming},
+		{"bad log registers", func(r *Result) { r.LogRegisters.Digest = nil }, nil, ErrSVIDAttestationNotAffirming},
+		{"value not in the log", func(r *Result) { r.LogEntries = r.LogEntries[:1] }, nil, ErrSVIDLogValueAbsent},
+		{"empty log", func(r *Result) { r.LogEntries = nil }, nil, ErrSVIDLogValueAbsent},
 		{"release of another service", nil, func(r *Request) { r.Service = "db.default" }, ErrSVIDReleaseNotSigned},
+		{"no tenant and a set of no owner", func(r *Result) { r.LogEntries[1].SetOwner = "" }, func(r *Request) { r.Tenant = "" }, ErrSVIDReleaseNotSigned},
 		{"lifetime over 24h", nil, func(r *Request) { r.Lifetime = 24*time.Hour + time.Second }, ErrSVIDLifetimeInvalid},
 		{"negative lifetime", nil, func(r *Request) { r.Lifetime = -time.Second }, ErrSVIDLifetimeInvalid},
 	}
@@ -140,19 +194,216 @@ func TestDecide_Refusals(t *testing.T) {
 				tc.req(&req)
 			}
 			g, err := gateWith(res).Decide(context.Background(), req)
-			if !errors.Is(err, tc.want) {
-				t.Fatalf("err = %v, want %v", err, tc.want)
-			}
-			if g.Evidence != nil || g.Lifetime != 0 {
-				t.Fatalf("refusal returned a grant: %+v", g)
-			}
+			wantRefusal(t, g, err, tc.want)
 		})
+	}
+}
+
+func TestDecide_ValueNeitherProvenNorListed(t *testing.T) {
+	for name, change := range map[string]func(*LogEntry){
+		"absent":                func(e *LogEntry) { e.Value = otherValue[:] },
+		"proven and not listed": func(e *LogEntry) { e.Listed = false },
+		"listed and not proven": func(e *LogEntry) { e.Proven = false },
+		"neither":               func(e *LogEntry) { e.Proven, e.Listed = false, false },
+	} {
+		t.Run(name, func(t *testing.T) {
+			res := affirming()
+			change(&res.LogEntries[1])
+			g, err := gateWith(res).Decide(context.Background(), attestedRequest())
+			wantRefusal(t, g, err, ErrSVIDLogValueAbsent)
+		})
+	}
+	// Two entries of the value, one only proven and one only listed, are
+	// not one entry that is both.
+	t.Run("split over two entries", func(t *testing.T) {
+		res := affirming()
+		proven, listed := res.LogEntries[1], res.LogEntries[1]
+		proven.Listed, listed.Proven = false, false
+		res.LogEntries = []LogEntry{proven, listed}
+		g, err := gateWith(res).Decide(context.Background(), attestedRequest())
+		wantRefusal(t, g, err, ErrSVIDLogValueAbsent)
+	})
+}
+
+func TestDecide_SetOfAnotherTenantRefused(t *testing.T) {
+	// The other tenant signed a set that names this tenant's service.
+	sets := map[setID][]signedValue{{"globex", "web-1.4"}: webSet()[setID{"acme", "web-1.4"}]}
+	res := affirming()
+	res.LogEntries[1].SetOwner = "globex"
+	asked := 0
+	gate := NewGate(fakeResults{results: map[string]Result{res.ID: res}}, fakeReleases{sets: sets, asked: &asked}, testClock())
+	g, err := gate.Decide(context.Background(), attestedRequest())
+	wantRefusal(t, g, err, ErrSVIDReleaseNotSigned)
+	if asked != 0 {
+		t.Fatalf("another tenant's set was read %d times", asked)
+	}
+	if strings.Contains(err.Error(), "globex") {
+		t.Fatalf("the refusal names the other tenant: %v", err)
+	}
+
+	// The same value under a set of this tenant, later in the log, counts.
+	res.LogEntries = append(res.LogEntries, entryOf(value[:], "acme", "web-1.4"))
+	if _, err := gateWith(res).Decide(context.Background(), attestedRequest()); err != nil {
+		t.Fatalf("value also under the tenant's own set: %v", err)
+	}
+}
+
+func TestDecide_NodeOfAnotherTenantServesThisOne(t *testing.T) {
+	res := affirming()
+	res.Node = infraNode
+	req := attestedRequest()
+	req.Caller = infraNode
+	g, err := gateWith(res).Decide(context.Background(), req)
+	if err != nil {
+		t.Fatalf("Decide: %v", err)
+	}
+	if g.Evidence == nil || g.Evidence.VerdictID != "res-1" {
+		t.Fatalf("evidence = %+v, want result res-1", g.Evidence)
+	}
+}
+
+func TestDecide_SetNamesNoServiceOrAnother(t *testing.T) {
+	for _, tc := range []struct{ name, model, service string }{
+		{"no service", "", "web.default"},
+		{"another service", "db.default", "web.default"},
+		{"the service in another namespace", "web.prod", "web.default"},
+		{"no service, and none asked for", "", ""},
+		{"a model that is no service name", "SEV-SNP", "SEV-SNP"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sets := webSet()
+			sets[setID{"acme", "web-1.4"}][0].model = tc.model
+			gate := NewGate(fakeResults{results: map[string]Result{"res-1": affirming()}}, fakeReleases{sets: sets}, testClock())
+			req := attestedRequest()
+			req.Service = tc.service
+			g, err := gate.Decide(context.Background(), req)
+			wantRefusal(t, g, err, ErrSVIDReleaseNotSigned)
+		})
+	}
+}
+
+func TestDecide_ValueWithdrawnSinceTheResult(t *testing.T) {
+	sets := webSet()
+	asked := 0
+	gate := NewGate(fakeResults{results: map[string]Result{"res-1": affirming()}}, fakeReleases{sets: sets, asked: &asked}, testClock())
+	if _, err := gate.Decide(context.Background(), attestedRequest()); err != nil {
+		t.Fatalf("before the withdrawal: %v", err)
+	}
+	// The result still says the value is listed; the set no longer does.
+	delete(sets, setID{"acme", "web-1.4"})
+	g, err := gate.Decide(context.Background(), attestedRequest())
+	wantRefusal(t, g, err, ErrSVIDReleaseNotSigned)
+
+	// Many instances of one value under one set are one question.
+	res := affirming()
+	for range 50 {
+		res.LogEntries = append(res.LogEntries, res.LogEntries[1])
+	}
+	asked = 0
+	gate = NewGate(fakeResults{results: map[string]Result{"res-1": res}}, fakeReleases{sets: sets, asked: &asked}, testClock())
+	g, err = gate.Decide(context.Background(), attestedRequest())
+	wantRefusal(t, g, err, ErrSVIDReleaseNotSigned)
+	if asked != 1 {
+		t.Fatalf("one set was asked %d times", asked)
+	}
+}
+
+func TestDecide_EvidenceOlderThanHalfTheLifetime(t *testing.T) {
+	for _, lifetime := range []time.Duration{time.Hour, 20 * time.Minute, 24 * time.Hour} {
+		t.Run(lifetime.String(), func(t *testing.T) {
+			req := attestedRequest()
+			req.Lifetime = lifetime
+			res := affirming()
+			res.ValidUntil = testNow.Add(time.Hour)
+
+			res.EvidenceAt = testNow.Add(-lifetime / 2)
+			g, err := gateWith(res).Decide(context.Background(), req)
+			if err != nil || g.Lifetime != lifetime {
+				t.Fatalf("evidence of half the lifetime: %+v, %v", g, err)
+			}
+
+			// A recent appraisal of old evidence does not make it younger.
+			res.EvidenceAt, res.AppraisedAt = testNow.Add(-lifetime/2-time.Second), testNow
+			g, err = gateWith(res).Decide(context.Background(), req)
+			wantRefusal(t, g, err, ErrSVIDAttestationNotAffirming)
+			wantRefusal(t, g, err, ErrSVIDEvidenceTooOld)
+		})
+	}
+
+	// Past its validity a round is wanted too, however long the lifetime.
+	res := affirming()
+	res.ValidUntil = testNow
+	g, err := gateWith(res).Decide(context.Background(), attestedRequest())
+	wantRefusal(t, g, err, ErrSVIDEvidenceTooOld)
+
+	// A round does not help a node that has no standing for another reason.
+	res.Affirming = false
+	g, err = gateWith(res).Decide(context.Background(), attestedRequest())
+	wantRefusal(t, g, err, ErrSVIDAttestationNotAffirming)
+	if errors.Is(err, ErrSVIDEvidenceTooOld) {
+		t.Fatalf("a result that is not affirming asks for a round: %v", err)
+	}
+}
+
+// carelessResults returns what it holds for the identifier, whoever asks.
+type carelessResults struct{ res Result }
+
+func (c carelessResults) Result(context.Context, string, string) (Result, error) { return c.res, nil }
+
+func TestDecide_OneAnswerForUnknownAndForeignResults(t *testing.T) {
+	otherNodes, otherTenants, stale := affirming(), affirming(), affirming()
+	otherNodes.Node = otherNode
+	otherTenants.Node = infraNode
+	stale.Node, stale.Affirming, stale.ValidUntil = otherNode, false, testNow.Add(-time.Hour)
+	want := ""
+	for _, tc := range []struct {
+		name  string
+		store Results
+	}{
+		{"unknown", fakeResults{}},
+		{"unknown, with the store's own words", fakeResults{err: fmt.Errorf("held for %s: %w", otherNode, ErrResultNotFound)}},
+		{"another node's", carelessResults{otherNodes}},
+		{"another tenant's", carelessResults{otherTenants}},
+		{"another node's, not affirming and old", carelessResults{stale}},
+	} {
+		asked := 0
+		g, err := NewGate(tc.store, fakeReleases{sets: webSet(), asked: &asked}, testClock()).Decide(context.Background(), attestedRequest())
+		wantRefusal(t, g, err, ErrSVIDAttestationNotAffirming)
+		if errors.Is(err, ErrResultNotFound) || errors.Is(err, ErrSVIDEvidenceTooOld) {
+			t.Errorf("%s: the error's type tells the cases apart: %v", tc.name, err)
+		}
+		if want == "" {
+			want = err.Error()
+		}
+		if err.Error() != want {
+			t.Errorf("%s: %q, want the one answer %q", tc.name, err, want)
+		}
+		if asked != 0 {
+			t.Errorf("%s: a signed set was read", tc.name)
+		}
+	}
+}
+
+func TestDecide_OneFieldWithoutTheOtherRefused(t *testing.T) {
+	for _, required := range []bool{true, false} {
+		for name, change := range map[string]func(*Request){
+			"result without value": func(r *Request) { r.LogValue = nil },
+			"value without result": func(r *Request) { r.ResultID = "" },
+		} {
+			t.Run(fmt.Sprintf("%s, required %t", name, required), func(t *testing.T) {
+				req := attestedRequest()
+				req.Required = required
+				change(&req)
+				g, err := gateWith(affirming()).Decide(context.Background(), req)
+				wantRefusal(t, g, err, ErrSVIDAttestationRequired)
+			})
+		}
 	}
 }
 
 func TestDecide_NotRequiredWithoutResultIsPlainIssuance(t *testing.T) {
 	req := attestedRequest()
-	req.Required, req.ResultID, req.LaunchMeasurement, req.Lifetime = false, "", nil, 2*time.Hour
+	req.Required, req.ResultID, req.LogValue, req.Lifetime = false, "", nil, 2*time.Hour
 	g, err := gateWith(affirming()).Decide(context.Background(), req)
 	if err != nil {
 		t.Fatalf("Decide: %v", err)
@@ -178,8 +429,7 @@ func TestDecide_NotRequiredStillJudgesACarriedResult(t *testing.T) {
 func TestDecide_RenewalReappraises(t *testing.T) {
 	res := affirming()
 	results := fakeResults{results: map[string]Result{res.ID: res}}
-	gate := NewGate(results, fakeReleases{signed: map[string][]byte{"web.default": launch[:]}},
-		WithClock(func() time.Time { return testNow }))
+	gate := NewGate(results, fakeReleases{sets: webSet()}, testClock())
 	if _, err := gate.Decide(context.Background(), attestedRequest()); err != nil {
 		t.Fatalf("first issuance: %v", err)
 	}
@@ -191,10 +441,250 @@ func TestDecide_RenewalReappraises(t *testing.T) {
 	}
 }
 
+// resultHistory keeps every result of a node, the newest last, and answers
+// for the newest alone.
+type resultHistory map[string][]Result
+
+func (h resultHistory) Result(_ context.Context, node, id string) (Result, error) {
+	if all := h[node]; len(all) > 0 && all[len(all)-1].ID == id {
+		return all[len(all)-1], nil
+	}
+	return Result{}, ErrResultNotFound
+}
+
+func TestDecide_SupersededResultIsUnknown(t *testing.T) {
+	// Both results are affirming and recent; only the older one's log holds
+	// the value.
+	older, newer := affirming(), affirming()
+	older.ID = "res-0"
+	newer.EvidenceAt, newer.AppraisedAt = testNow.Add(-2*time.Minute), testNow.Add(-time.Minute)
+	newer.LogEntries = newer.LogEntries[:1]
+	store := resultHistory{testNode: {older}}
+	asked := 0
+	gate := NewGate(store, fakeReleases{sets: webSet(), asked: &asked}, testClock())
+	req := attestedRequest()
+	req.ResultID = older.ID
+	if _, err := gate.Decide(context.Background(), req); err != nil {
+		t.Fatalf("while it is the current result: %v", err)
+	}
+
+	store[testNode] = append(store[testNode], newer)
+	asked = 0
+	g, err := gate.Decide(context.Background(), req)
+	wantRefusal(t, g, err, ErrSVIDAttestationNotAffirming)
+	if asked != 0 {
+		t.Fatalf("a signed set was read %d times for a superseded result", asked)
+	}
+	_, unknown := NewGate(fakeResults{}, fakeReleases{}, testClock()).Decide(context.Background(), req)
+	if errors.Is(err, ErrSVIDEvidenceTooOld) || err.Error() != unknown.Error() {
+		t.Fatalf("superseded: %v, want the answer for an unknown result: %v", err, unknown)
+	}
+	req.ResultID = newer.ID
+	g, err = gate.Decide(context.Background(), req)
+	wantRefusal(t, g, err, ErrSVIDLogValueAbsent)
+}
+
+// slowReleases takes the given time for each answer.
+type slowReleases struct {
+	fakeReleases
+	now  *time.Time
+	each time.Duration
+}
+
+func (r slowReleases) Signed(ctx context.Context, entry LogEntry, service string) (bool, error) {
+	*r.now = r.now.Add(r.each)
+	return r.fakeReleases.Signed(ctx, entry, service)
+}
+
+func TestDecide_EvidenceExpiresDuringTheDecision(t *testing.T) {
+	for name, change := range map[string]func(*Result, time.Time){
+		"end of the validity": func(r *Result, last time.Time) { r.ValidUntil = last.Add(time.Nanosecond) },
+		"half of the lifetime": func(r *Result, last time.Time) {
+			r.ValidUntil, r.EvidenceAt = testNow.Add(time.Hour), last.Add(-DefaultLifetime/2)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// Two sets are asked, a minute each; only the second lists the
+			// value. The evidence counts until two minutes from now.
+			res := affirming()
+			res.LogEntries = append([]LogEntry{entryOf(value[:], "acme", "web-1.3")}, res.LogEntries...)
+			change(&res, testNow.Add(2*time.Minute))
+			decide := func(each time.Duration) (Grant, error) {
+				now := testNow
+				return NewGate(
+					fakeResults{results: map[string]Result{res.ID: res}},
+					slowReleases{fakeReleases: fakeReleases{sets: webSet()}, now: &now, each: each},
+					WithClock(func() time.Time { return now }),
+				).Decide(context.Background(), attestedRequest())
+			}
+			if _, err := decide(time.Minute); err != nil {
+				t.Fatalf("answers just inside the limit: %v", err)
+			}
+			g, err := decide(time.Minute + time.Nanosecond)
+			wantRefusal(t, g, err, ErrSVIDAttestationNotAffirming)
+			wantRefusal(t, g, err, ErrSVIDEvidenceTooOld)
+		})
+	}
+}
+
+// releasesDuring runs during before it answers, as a signed set that takes its
+// time while something else changes.
+type releasesDuring struct {
+	fakeReleases
+	during func()
+}
+
+func (r releasesDuring) Signed(ctx context.Context, entry LogEntry, service string) (bool, error) {
+	r.during()
+	return r.fakeReleases.Signed(ctx, entry, service)
+}
+
+// storeFunc is a Results of one function.
+type storeFunc func(node, id string) (Result, error)
+
+func (f storeFunc) Result(_ context.Context, node, id string) (Result, error) { return f(node, id) }
+
+// The grant rests on the node's current result as it is after the last signed
+// set was asked.
+func TestDecide_ResultReplacedDuringTheDecision(t *testing.T) {
+	boom := errors.New("store down")
+	change := func(f func(*Result)) func() (Result, error) {
+		return func() (Result, error) {
+			res := affirming()
+			f(&res)
+			return res, nil
+		}
+	}
+	// A store that answers only for the current result does not know the
+	// identifier once a newer result has taken its place.
+	newer := func(f func(*Result)) func() (Result, error) {
+		return func() (Result, error) {
+			res := affirming()
+			res.ID = "res-2"
+			f(&res)
+			return resultHistory{testNode: {affirming(), res}}.Result(context.Background(), testNode, "res-1")
+		}
+	}
+	_, unknown := NewGate(fakeResults{}, fakeReleases{}, testClock()).Decide(context.Background(), attestedRequest())
+	for _, tc := range []struct {
+		name string
+		then func() (Result, error)
+		want error
+		// text is the whole refusal, where one is prescribed.
+		text string
+	}{
+		{"a newer affirming one without the workload", newer(func(r *Result) { r.LogEntries = r.LogEntries[:1] }), ErrSVIDAttestationNotAffirming, unknown.Error()},
+		{"a newer one that is not affirming", newer(func(r *Result) { r.Affirming = false }), ErrSVIDAttestationNotAffirming, unknown.Error()},
+		{"a store that answers with another identifier", change(func(r *Result) { r.ID = "res-2" }), ErrSVIDAttestationNotAffirming, unknown.Error()},
+		{"a store that answers with another node's", change(func(r *Result) { r.Node = otherNode }), ErrSVIDAttestationNotAffirming, unknown.Error()},
+		{"the standing ended", change(func(r *Result) { r.Affirming = false }), ErrSVIDAttestationNotAffirming, ""},
+		{"the workload is gone from the log", change(func(r *Result) { r.LogEntries = r.LogEntries[:1] }), ErrSVIDLogValueAbsent, ""},
+		{"the entry is no longer proven", change(func(r *Result) { r.LogEntries[1].Proven = false }), ErrSVIDLogValueAbsent, ""},
+		{"the entry is no longer listed", change(func(r *Result) { r.LogEntries[1].Listed = false }), ErrSVIDLogValueAbsent, ""},
+		{"the value is under a set that was not asked", change(func(r *Result) { r.LogEntries[1].SetName = "web-1.5" }), ErrSVIDLogValueAbsent, ""},
+		{"the value is on a register that was not asked", change(func(r *Result) { r.LogEntries[1].PCR = 12 }), ErrSVIDLogValueAbsent, ""},
+		{"the store fails", func() (Result, error) { return Result{}, boom }, ErrAppraisalUnavailable, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			current := change(func(*Result) {})
+			gate := NewGate(
+				storeFunc(func(string, string) (Result, error) { return current() }),
+				releasesDuring{fakeReleases{sets: webSet()}, func() { current = tc.then }},
+				testClock(),
+			)
+			g, err := gate.Decide(context.Background(), attestedRequest())
+			wantRefusal(t, g, err, tc.want)
+			if errors.Is(err, ErrSVIDEvidenceTooOld) || errors.Is(err, ErrResultNotFound) {
+				t.Errorf("the refusal says more than it may: %v", err)
+			}
+			if tc.text != "" && err.Error() != tc.text {
+				t.Errorf("refusal = %q, want the one for an unknown result %q", err, tc.text)
+			}
+		})
+	}
+}
+
+// A clock that is set back during the decision does not make evidence from the
+// future look recent.
+func TestDecide_ClockSetBackDuringTheDecision(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		back    time.Duration
+		refused bool
+	}{
+		{"to the appraisal", 5 * time.Minute, false},
+		{"before the appraisal", 5*time.Minute + time.Nanosecond, true},
+		{"before the evidence", 6*time.Minute + time.Nanosecond, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// In the last case only the evidence may lie in the future.
+			res := affirming()
+			if tc.back > 6*time.Minute {
+				res.AppraisedAt = res.EvidenceAt.Add(-time.Minute)
+			}
+			now := testNow
+			gate := NewGate(
+				fakeResults{results: map[string]Result{res.ID: res}},
+				releasesDuring{fakeReleases{sets: webSet()}, func() { now = testNow.Add(-tc.back) }},
+				WithClock(func() time.Time { return now }),
+			)
+			g, err := gate.Decide(context.Background(), attestedRequest())
+			if !tc.refused {
+				if err != nil {
+					t.Fatalf("Decide: %v", err)
+				}
+				return
+			}
+			wantRefusal(t, g, err, ErrSVIDAttestationNotAffirming)
+			if errors.Is(err, ErrSVIDEvidenceTooOld) {
+				t.Fatalf("a time in the future asks for a new round: %v", err)
+			}
+		})
+	}
+}
+
+// Old evidence asks for a new round only when a round would help.
+func TestDecide_OldEvidenceHidesNoOtherFailure(t *testing.T) {
+	boom := errors.New("store down")
+	for age, old := range map[string]func(*Result){
+		"older than half of the lifetime": func(r *Result) {
+			r.EvidenceAt, r.ValidUntil = testNow.Add(-31*time.Minute), testNow.Add(time.Hour)
+		},
+		"past its validity": func(r *Result) { r.ValidUntil = testNow },
+	} {
+		for _, tc := range []struct {
+			name     string
+			res      func(*Result)
+			releases fakeReleases
+			want     error
+		}{
+			{"age alone", nil, fakeReleases{sets: webSet()}, ErrSVIDEvidenceTooOld},
+			{"absent value", func(r *Result) { r.LogEntries = r.LogEntries[:1] }, fakeReleases{sets: webSet()}, ErrSVIDLogValueAbsent},
+			{"withdrawn release", nil, fakeReleases{}, ErrSVIDReleaseNotSigned},
+			{"unreadable signed set", nil, fakeReleases{err: boom}, ErrAppraisalUnavailable},
+			{"registers that do not encode", func(r *Result) { r.LogRegisters.Digest = nil }, fakeReleases{sets: webSet()}, ErrSVIDAttestationNotAffirming},
+		} {
+			t.Run(age+", "+tc.name, func(t *testing.T) {
+				res := affirming()
+				old(&res)
+				if tc.res != nil {
+					tc.res(&res)
+				}
+				gate := NewGate(fakeResults{results: map[string]Result{res.ID: res}}, tc.releases, testClock())
+				g, err := gate.Decide(context.Background(), attestedRequest())
+				wantRefusal(t, g, err, tc.want)
+				if tooOld := errors.Is(err, ErrSVIDEvidenceTooOld); tooOld != (tc.want == ErrSVIDEvidenceTooOld) {
+					t.Fatalf("asks for a new round = %t: %v", tooOld, err)
+				}
+			})
+		}
+	}
+}
+
 func TestDecide_UnreadableStoresRefuse(t *testing.T) {
 	boom := errors.New("store down")
-	clock := WithClock(func() time.Time { return testNow })
-	signed := fakeReleases{signed: map[string][]byte{"web.default": launch[:]}}
+	clock := testClock()
+	signed := fakeReleases{sets: webSet()}
 	ok := fakeResults{results: map[string]Result{"res-1": affirming()}}
 	for name, gate := range map[string]*Gate{
 		"no results store":  NewGate(nil, signed, clock),
