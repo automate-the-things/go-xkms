@@ -56,6 +56,36 @@ func TestNodeAppender_AppendIndexedAnswersTheIndex(t *testing.T) {
 	require.Equal(t, "acme/external", v.created[0].Origin)
 }
 
+// answerVlog answers every append with the same result.
+type answerVlog struct {
+	transport.VlogClient
+	res *vlogwire.AppendResult
+}
+
+func (v answerVlog) VlogAppend(context.Context, *vlogwire.AppendRequest) (*vlogwire.AppendResult, error) {
+	return v.res, nil
+}
+
+type answerClient struct{ v answerVlog }
+
+func (c answerClient) Vlog() transport.VlogClient { return c.v }
+
+func TestNodeAppender_RefusesUnconfirmedAppend(t *testing.T) {
+	for name, res := range map[string]*vlogwire.AppendResult{
+		"no result":   nil,
+		"no entry":    {FirstIndex: 4},
+		"two entries": {FirstIndex: 4, Count: 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := NewNodeAppender(answerClient{answerVlog{res: res}}, NodeAppenderConfig{Tenant: "acme", Keys: newBoundProvider(t)})
+			index, err := a.AppendIndexed(context.Background(), LogExternal, []byte("e"))
+			require.ErrorContains(t, err, "append to external not confirmed")
+			require.Zero(t, index)
+			require.Error(t, a.Append(context.Background(), LogExternal, []byte("e")))
+		})
+	}
+}
+
 func TestNodeAppender_AppendIndexedRefusesUnsupportedKey(t *testing.T) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)

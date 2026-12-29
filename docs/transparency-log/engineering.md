@@ -410,6 +410,10 @@ other is answered as not found, for a system-tenant caller too. A service
 principal acting inside a tenant needs a delegation that tenant issued and is
 refused without one (`ErrNoDelegation`).
 
+**Logs.** The head and both proofs answer for `issuance`, `image-signing`,
+`revocation`, `ceremony`, `external`, `manifest` and `validation-registry`. Any
+other name is refused before the node is asked (`tlog.InvalidLogNameError`).
+
 **Signed head.** The answer is the size and root hash of the current tree and
 the checkpoint over them. When the stored checkpoint is missing or older than
 the tree, the log's own key signs the current head first, so a caller who may
@@ -423,9 +427,11 @@ with `pkg/ca/checkpoint` (`sdk/go/checkpoint`) and the log's public key before
 trusting its size and root, then check the proof (RFC 9162) against that root.
 
 **Refusals.** Every transport takes the status of a refusal from
-`pkg/api/apierrors`, and the Go SDK returns the typed errors
-`sdk/go/transparency_log.go` names on every transport. An unexpected failure
-is answered with a fixed message, and its cause is logged on the server.
+`pkg/api/apierrors`. An embedded client returns the typed errors
+`sdk/go/transparency_log.go` names. A client of a server gets the status and
+the message as its transport's own error, not those types. An unexpected
+failure is answered with a fixed message, and its cause is logged on the
+server.
 
 go-quicbaas is a planned consumer. It appends its admissions, deployments and
 policy changes to the log.

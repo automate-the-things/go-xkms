@@ -32,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
+	"github.com/jeremyhahn/go-xkms/pkg/embeddednode/serviceprincipal"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
@@ -66,6 +67,7 @@ func NewService(t *testing.T, actions ...string) (*xkms.XKMSService, *auth.Autho
 		granted[auth.ResourceTransparencyLog+":"+action] = true
 	}
 	authorizer := auth.NewAuthorizer(granted)
+	serviceprincipal.Option() // registers the principal's grant
 	svc := &xkms.XKMSService{}
 	svc.SetAuthorizer(authorizer)
 	svc.SetTransparencyLog(&xkms.TransparencyLogConfig{
@@ -183,6 +185,9 @@ type node struct {
 }
 
 func (n *node) Vlog() qrdbtransport.VlogClient { return n }
+
+// CallerScopedListing declares that the node acts as the caller on the context.
+func (n *node) CallerScopedListing() bool { return true }
 
 func (n *node) open(ctx context.Context, name string) (*log, error) {
 	l, ok := n.logs[auth.GetIdentity(ctx).TenantID+"/"+name]

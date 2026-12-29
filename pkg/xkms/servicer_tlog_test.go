@@ -15,8 +15,11 @@ package xkms
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -28,6 +31,8 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
+	"github.com/jeremyhahn/go-xkms/pkg/embeddednode/serviceprincipal"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
 
 // tenantVlog is a node log service that keeps each tenant's entries apart by
@@ -44,6 +49,9 @@ type tenantVlog struct {
 }
 
 func (v *tenantVlog) Vlog() qrdbtransport.VlogClient { return v }
+
+// CallerScopedListing declares that the fake acts as the caller on the context.
+func (v *tenantVlog) CallerScopedListing() bool { return true }
 
 func (v *tenantVlog) call(ctx context.Context, op, log string) string {
 	id := auth.GetIdentity(ctx)
@@ -117,6 +125,7 @@ func tlogService(t *testing.T, actions ...string) (*XKMSService, *tenantVlog, co
 		entries: map[string][][]byte{}, callers: map[string]*auth.Identity{},
 		head: &vlogwire.Head{Size: 3, Root: []byte("root"), Checkpoint: []byte("stored"), CheckpointSize: 3},
 	}
+	serviceprincipal.Option() // registers the principal's grant
 	svc := &XKMSService{}
 	svc.SetAuthorizer(auth.NewAuthorizer(granted))
 	svc.SetTransparencyLog(&TransparencyLogConfig{Logs: v, Keys: p256Keys{}, Principal: "xkms"})
@@ -130,7 +139,7 @@ func externalEntry() *transport.TransparencyLogAppendRequest {
 }
 
 func TestAppend_RefusesReservedKinds(t *testing.T) {
-	svc, v, ctx := tlogService(t, auth.ActionAppendExternal)
+	svc, v, ctx := tlogService(t, auth.ActionGet, auth.ActionAppendExternal)
 	for _, kind := range []string{"cert-issued", "image-signed", "revoked", "ca-ceremony"} {
 		_, err := svc.TransparencyLogAppend(ctx, &transport.TransparencyLogAppendRequest{Kind: kind, SHA256: tlogTestSum})
 		var reserved *tlog.ReservedKindError
@@ -144,7 +153,7 @@ func TestAppend_RefusesReservedKinds(t *testing.T) {
 }
 
 func TestAppend_UsesTheCallersIdentity(t *testing.T) {
-	svc, v, ctx := tlogService(t, auth.ActionAppendExternal)
+	svc, v, ctx := tlogService(t, auth.ActionGet, auth.ActionAppendExternal)
 	workload := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "builder", TenantID: "tenant-a"})
 	for _, c := range []context.Context{ctx, workload} {
 		_, err := svc.TransparencyLogAppend(c, externalEntry())
@@ -177,6 +186,33 @@ func TestAppend_UsesTheCallersIdentity(t *testing.T) {
 	require.Equal(t, "spiffe_id", invalid.Field)
 }
 
+// boundUser is a user store that binds every certificate to one account.
+type boundUser auth.MTLSUser
+
+func (u boundUser) GetByCertFingerprint(context.Context, string) (auth.MTLSUser, error) {
+	return auth.MTLSUser(u), nil
+}
+
+func TestAppend_RecordsACertificateUserAsTheUser(t *testing.T) {
+	ca, err := testutil.GenerateTestCA()
+	require.NoError(t, err)
+	client, err := testutil.GenerateTestClientCert(ca, "cert-cn-is-not-the-username")
+	require.NoError(t, err)
+	authn := auth.NewMTLSAuthenticator(&auth.MTLSConfig{
+		UserStore: boundUser{Username: "alice", TenantID: "tenant-a", Enabled: true},
+	})
+	identity, err := authn.AuthenticateHTTP(&http.Request{
+		TLS: &tls.ConnectionState{PeerCertificates: []*x509.Certificate{client.Cert}},
+	})
+	require.NoError(t, err)
+
+	svc, v, _ := tlogService(t, auth.ActionGet, auth.ActionAppendExternal)
+	_, err = svc.TransparencyLogAppend(auth.WithIdentity(context.Background(), identity), externalEntry())
+	require.NoError(t, err)
+	require.Len(t, v.entries["tenant-a/external"], 1)
+	require.Contains(t, string(v.entries["tenant-a/external"][0]), `"spiffe://tenant-a/user/alice"`)
+}
+
 func TestAppend_ManifestAndRegistryKindsNeedTheirPermission(t *testing.T) {
 	actions := map[string]string{
 		tlog.KindExternal:                   "append_external",
@@ -206,7 +242,13 @@ func TestAppend_ManifestAndRegistryKindsNeedTheirPermission(t *testing.T) {
 			require.ErrorIs(t, err, errGrantMissing)
 			require.Empty(t, v.callers)
 
-			svc, _, ctx = tlogService(t, action)
+			// The kind's permission alone does not reach the log either.
+			svc, v, ctx = tlogService(t, action)
+			_, err = svc.TransparencyLogAppend(ctx, req)
+			require.ErrorIs(t, err, errGrantMissing)
+			require.Empty(t, v.callers)
+
+			svc, _, ctx = tlogService(t, auth.ActionGet, action)
 			_, err = svc.TransparencyLogAppend(ctx, req)
 			require.NoError(t, err)
 		})
@@ -214,7 +256,7 @@ func TestAppend_ManifestAndRegistryKindsNeedTheirPermission(t *testing.T) {
 }
 
 func TestAppend_AnswersLogAndIndex(t *testing.T) {
-	svc, v, ctx := tlogService(t, auth.ActionAppendExternal, auth.ActionAppendManifestHead)
+	svc, v, ctx := tlogService(t, auth.ActionGet, auth.ActionAppendExternal, auth.ActionAppendManifestHead)
 	for want := uint64(0); want < 3; want++ {
 		got, err := svc.TransparencyLogAppend(ctx, externalEntry())
 		require.NoError(t, err)
@@ -234,7 +276,7 @@ func TestAppend_AnswersLogAndIndex(t *testing.T) {
 }
 
 func TestAppend_EmbedderUnderATenantsDelegation(t *testing.T) {
-	svc, v, _ := tlogService(t, auth.ActionAppendExternal)
+	svc, v, _ := tlogService(t, auth.ActionGet, auth.ActionAppendExternal)
 	id := qrdbsdk.NewServicePrincipal("quicbaas", "tenant-b", []string{"transparency_log:append_external", "vlog:append"})
 	id.Metadata[delegationSerialKey] = "1f"
 	req := externalEntry()
@@ -264,9 +306,13 @@ func TestAppend_EmbedderWithoutADelegationRefused(t *testing.T) {
 
 // tlogReads calls each reading verb for tenant's external log.
 func tlogReads(svc *XKMSService, ctx context.Context, tenant string) map[string]error {
-	_, head := svc.TransparencyLogHead(ctx, &transport.TransparencyLogHeadRequest{TenantID: tenant, Log: "external"})
-	_, incl := svc.TransparencyLogInclusionProof(ctx, &transport.TransparencyLogInclusionProofRequest{TenantID: tenant, Log: "external", Size: 1})
-	_, cons := svc.TransparencyLogConsistencyProof(ctx, &transport.TransparencyLogConsistencyProofRequest{TenantID: tenant, Log: "external", Size1: 1, Size2: 2})
+	return tlogReadsOf(svc, ctx, tenant, "external")
+}
+
+func tlogReadsOf(svc *XKMSService, ctx context.Context, tenant, log string) map[string]error {
+	_, head := svc.TransparencyLogHead(ctx, &transport.TransparencyLogHeadRequest{TenantID: tenant, Log: log})
+	_, incl := svc.TransparencyLogInclusionProof(ctx, &transport.TransparencyLogInclusionProofRequest{TenantID: tenant, Log: log, Size: 1})
+	_, cons := svc.TransparencyLogConsistencyProof(ctx, &transport.TransparencyLogConsistencyProofRequest{TenantID: tenant, Log: log, Size1: 1, Size2: 2})
 	return map[string]error{"head": head, "inclusion": incl, "consistency": cons}
 }
 
@@ -298,6 +344,25 @@ func TestTransparencyLog_ReadsNeedGet(t *testing.T) {
 	require.Empty(t, v.callers)
 }
 
+func TestTransparencyLog_OnlyManagedLogsAreRead(t *testing.T) {
+	svc, v, ctx := tlogService(t, auth.ActionGet)
+	v.head = &vlogwire.Head{Size: 4, Root: []byte("r4")} // a read would sign it
+	for _, name := range []string{"", "other", "External", "tenant-b/external", tlog.IssuanceLogName} {
+		for verb, err := range tlogReadsOf(svc, ctx, "", name) {
+			var invalid *tlog.InvalidLogNameError
+			require.ErrorAs(t, err, &invalid, "%s of %q", verb, name)
+			require.Equal(t, tlog.InvalidLogNameError{Field: "log", Name: name}, *invalid)
+		}
+	}
+	require.Empty(t, v.callers, "a refused name must not reach the node")
+
+	for _, name := range []string{"issuance", "image-signing", "revocation", "ceremony", "external", "manifest", "validation-registry"} {
+		for verb, err := range tlogReadsOf(svc, ctx, "", name) {
+			require.NoError(t, err, "%s of %q", verb, name)
+		}
+	}
+}
+
 func TestTransparencyLog_NotConfigured(t *testing.T) {
 	svc := &XKMSService{}
 	_, err := svc.TransparencyLogAppend(context.Background(), externalEntry())
@@ -305,6 +370,72 @@ func TestTransparencyLog_NotConfigured(t *testing.T) {
 	for verb, err := range tlogReads(svc, context.Background(), "") {
 		require.ErrorIs(t, err, ErrNotConfigured, verb)
 	}
+}
+
+// dialedLogs declares that it does not act as the caller on the context.
+type dialedLogs struct{ *tenantVlog }
+
+func (dialedLogs) CallerScopedListing() bool { return false }
+
+// undeclaredLogs says nothing about whom it acts as.
+type undeclaredLogs struct{ v *tenantVlog }
+
+func (u undeclaredLogs) Vlog() qrdbtransport.VlogClient { return u.v }
+
+// clientLogs is known by its RBAC client alone, as *qrdbsdk.Client is.
+type clientLogs struct {
+	undeclaredLogs
+	rbac qrdbtransport.RBACClient
+}
+
+func (c clientLogs) RBAC() qrdbtransport.RBACClient { return c.rbac }
+
+// A client that acts as its connection's principal would append and read in
+// that principal's tenant, whoever calls.
+func TestTransparencyLog_ClientNotCallerScopedRefused(t *testing.T) {
+	svc, v, ctx := tlogService(t, auth.ActionGet, auth.ActionAppendExternal)
+	undeclared := undeclaredLogs{v}
+	for name, logs := range map[string]tlog.VlogSource{
+		"none":       nil,
+		"undeclared": undeclared,
+		"dialed":     clientLogs{undeclared, qrdbtransport.NewRemoteRBACClient(nil)},
+		"declares":   dialedLogs{v},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc.SetTransparencyLog(&TransparencyLogConfig{Logs: logs, Keys: p256Keys{}, Principal: "xkms"})
+			errs := tlogReads(svc, ctx, "")
+			_, errs["append"] = svc.TransparencyLogAppend(ctx, externalEntry())
+			for verb, err := range errs {
+				require.ErrorIs(t, err, ErrNotConfigured, verb)
+				require.ErrorContains(t, err, "not caller scoped", verb)
+			}
+			require.Empty(t, v.callers)
+		})
+	}
+
+	// The embedded node's client is the one the server passes.
+	node, err := testutil.NewFirstBootNode(t)
+	require.NoError(t, err)
+	svc.SetTransparencyLog(&TransparencyLogConfig{Logs: node.Client(), Keys: p256Keys{}, Principal: "xkms"})
+	_, err = svc.transparencyLog()
+	require.NoError(t, err)
+}
+
+// The service principal acts with what its grant holds and nothing else.
+func TestTransparencyLog_PrincipalWithoutTheGrantRefused(t *testing.T) {
+	svc, v, ctx := tlogService(t, auth.ActionGet, auth.ActionAppendExternal)
+	svc.SetTransparencyLog(&TransparencyLogConfig{Logs: v, Keys: p256Keys{}, Principal: "ungranted"})
+	v.head = &vlogwire.Head{Size: 4, Root: []byte("r4")}
+	_, headErr := svc.TransparencyLogHead(ctx, &transport.TransparencyLogHeadRequest{Log: "external"})
+	_, appendErr := svc.TransparencyLogAppend(ctx, externalEntry())
+	for action, err := range map[string]error{"sign_head": headErr, "create": appendErr} {
+		var denied *qrdbsdk.PermissionDeniedError
+		require.ErrorAs(t, err, &denied, action)
+		require.Equal(t, "vlog", denied.Resource)
+		require.Equal(t, action, denied.Action)
+	}
+	require.NotContains(t, v.callers, "sign")
+	require.NotContains(t, v.callers, "create")
 }
 
 func TestTransparencyLogHead_SignsTheCurrentTree(t *testing.T) {
