@@ -180,7 +180,9 @@ EK certificate decides which of two kinds of AK certificate this is:
   alone, never against the manufacturers' anchors, and with none of the
   request's intermediates. Its subject must be the one `VTPMEKIssuer` writes,
   the CA must hold a record of issuing that serial for the request's tenant,
-  and it must not be revoked; it is looked up again at completion. A refusal
+  `VTPMEKIssuer` must have recorded that very certificate after it verified
+  the host (`vtpm-ek/<serial>.json` in the revocation store), and it must not
+  be revoked; it is looked up again at completion. A refusal
   is `ErrTCGEKCertUntrusted`, or `ErrCertificateRevoked` for a revoked one. A
   request without a tenant, a certificate without a record, and a tenant or a
   revocation that cannot be read are refused.
@@ -211,9 +213,16 @@ EK certificate decides which of two kinds of AK certificate this is:
 - Every other path refuses a virtual TPM: `EnrollDevice` its EK certificate,
   `IssueLAKCertificate` its AK certificate, the attested-caller gate its
   AK certificate ([attested-peer](../attested-peer/engineering.md)), and
-  `AppraiseHost` and `AppraiseContainer` its AK certificate as a host's. Only
-  the vTPM appraisal, which also requires the host's binding quote, accepts
-  one.
+  `AppraiseHost` and `AppraiseContainer` its AK certificate as a host's.
+- **A quote verdict is not a host verdict.** `AppraiseQuote` accepts the AK
+  certificate of a virtual TPM and can return `Verified=true` without any
+  quote of the host, because the vTPM appraisal
+  (`pkg/attestation/vtpmappraisal`) uses it as one of its steps. That verdict
+  covers the VM's quote only: the AK is certified and the VM's PCR values
+  passed the policy. It does not say on which host the virtual TPM runs. Only
+  the composed vTPM appraisal, which also requires the host's own evidence and
+  its binding quote, proves the binding to the host. A caller that decides
+  about a VM uses that verdict, not the one of `AppraiseQuote`.
 
 Tests: `pkg/ca/tcg_vtpm_ak_test.go`, `pkg/ca/tcg_vtpm_ak_host_test.go`,
 `pkg/ca/tcg_virtual_policy_test.go`, and the whole path with two software TPMs
