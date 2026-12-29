@@ -317,6 +317,7 @@ func TestBackend_MLDSA_RotationSelectsNoVersionOfAnUndeclaredSet(t *testing.T) {
 	err = b.RotateKey(ctx, attrs)
 	require.ErrorIs(t, err, backend.ErrNotSupported)
 	assert.Contains(t, err.Error(), createdName)
+	assert.Contains(t, err.Error(), "disable or destroy it")
 	assert.Contains(t, err.Error(), string(types.QuantumAlgorithmMLDSA87))
 
 	var signedWith []string
