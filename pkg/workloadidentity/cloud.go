@@ -16,25 +16,22 @@ package workloadidentity
 import (
 	"fmt"
 
+	"github.com/jeremyhahn/go-xkms/internal/cloudaccount"
 	"github.com/jeremyhahn/go-xkms/pkg/spiffe"
 )
 
 // KindCloud is the kind of a cloud account's identity. It names no user and
 // no service: spiffe.ParseID does not take it for a tenant principal, so the
 // certificate of a cloud account logs in to nothing here.
-const KindCloud = "cloud"
+const KindCloud = cloudaccount.Kind
 
 // CloudAccountID is the identity a tenant presents to a cloud provider for
 // one of its cloud accounts: spiffe://<tenant>/cloud/<account>. It names no
 // node.
 func CloudAccountID(tenant, account string) (spiffe.WorkloadID, error) {
-	td, err := spiffe.ParseTrustDomain(tenant)
+	id, err := cloudaccount.ID(tenant, account)
 	if err != nil {
-		return spiffe.WorkloadID{}, fmt.Errorf("workloadidentity: tenant of cloud account %q: %w", account, err)
-	}
-	id, err := td.ID(KindCloud, account)
-	if err != nil {
-		return spiffe.WorkloadID{}, fmt.Errorf("workloadidentity: cloud account %q of tenant %q: %w", account, tenant, err)
+		return spiffe.WorkloadID{}, fmt.Errorf("workloadidentity: %w", err)
 	}
 	return id, nil
 }
