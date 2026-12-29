@@ -15,28 +15,28 @@ package client
 
 import "crypto/x509"
 
-// COSEAlgorithm represents a COSE algorithm identifier as defined in RFC 8152
+// COSEAlgorithm represents a COSE algorithm identifier (RFC 9052 §3.1, alg).
 type COSEAlgorithm int
 
-// COSE Algorithm constants as defined in RFC 8152
+// COSE algorithm constants. The registry names the document of each:
 // https://www.iana.org/assignments/cose/cose.xhtml#algorithms
 const (
 	COSEAlgorithmUnknown COSEAlgorithm = 0
 
-	// ECDSA algorithms
+	// ECDSA algorithms (RFC 9053 §2.1)
 	COSEAlgorithmES256 COSEAlgorithm = -7  // ECDSA w/ SHA-256
 	COSEAlgorithmES384 COSEAlgorithm = -35 // ECDSA w/ SHA-384
 	COSEAlgorithmES512 COSEAlgorithm = -36 // ECDSA w/ SHA-512
 
-	// EdDSA algorithm
+	// EdDSA algorithm (RFC 9053 §2.2)
 	COSEAlgorithmEdDSA COSEAlgorithm = -8 // EdDSA
 
-	// RSA PKCS#1 v1.5 algorithms
+	// RSA PKCS#1 v1.5 algorithms (RFC 8812 §2)
 	COSEAlgorithmRS256 COSEAlgorithm = -257 // RSASSA-PKCS1-v1_5 w/ SHA-256
 	COSEAlgorithmRS384 COSEAlgorithm = -258 // RSASSA-PKCS1-v1_5 w/ SHA-384
 	COSEAlgorithmRS512 COSEAlgorithm = -259 // RSASSA-PKCS1-v1_5 w/ SHA-512
 
-	// RSA PSS algorithms
+	// RSA PSS algorithms (RFC 8230 §2)
 	COSEAlgorithmPS256 COSEAlgorithm = -37 // RSASSA-PSS w/ SHA-256
 	COSEAlgorithmPS384 COSEAlgorithm = -38 // RSASSA-PSS w/ SHA-384
 	COSEAlgorithmPS512 COSEAlgorithm = -39 // RSASSA-PSS w/ SHA-512

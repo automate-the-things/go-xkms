@@ -895,7 +895,7 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 	// EK certificate to record. Checked here, before the order moves, so a
 	// device that sends a bad request can correct it and retry.
 	// It must also name the TPM's model and firmware version and the TPM
-	// specification it implements: TCG EK Credential Profile v2.6 §3.2.9 and
+	// specification it implements: TCG EK Credential Profile v2.7 §3.2.9 and
 	// the TPM specification attribute make them mandatory in the EK
 	// certificate, and the CA never defaults them.
 	var endorse01Manufacturer, endorse01Model, endorse01Firmware string

@@ -202,7 +202,7 @@ var registryTable = func() []RegistryEntry {
 	add(RegistryX509, KindKeyWrap,
 		pair{string(types.WrapAES256KWP), "2.16.840.1.101.3.4.1.48"})
 
-	// TLS: RFC 8446 SignatureScheme and NamedGroup; ML-DSA and ML-KEM code
+	// TLS: RFC 9846 SignatureScheme and NamedGroup; ML-DSA and ML-KEM code
 	// points of the IANA TLS registries.
 	add(RegistryTLS, KindSignature,
 		pair{string(types.SigECDSAWithSHA256), "0x0403"},
