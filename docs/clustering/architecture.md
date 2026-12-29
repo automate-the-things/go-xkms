@@ -136,6 +136,8 @@ client write reaches a follower:
   → SDK client: if the answer carries the leader's API address, follows
     the redirect once, re-presenting the caller's OWN credentials to the
     leader (never a server-side forward)
+  → REST/QUIC, one-time input already used up: HTTP 409 "start again",
+    no leader named
 
 xkmsctl cluster / rebalance:
   dials xkmsd's Unix socket (default) or --transport grpc / grpc://
@@ -171,10 +173,16 @@ Redirect behavior: exactly one hop (a second not-leader response is returned
 to the caller rather than chased, so a leadership flap cannot loop); the
 retry reuses the same TLS configuration and credentials; the client's
 configured address is never permanently repointed; a not-leader response
-carrying no API address is returned unchanged (gRPC, REST and QUIC resolve the
+carrying no API address is returned unchanged (gRPC and REST resolve the
 address for every write, and omit it only when the leader or its endpoint is
-unknown); the Unix socket transport
+unknown; QUIC always omits it); the Unix socket transport
 never follows redirects (a local socket client has no network credentials).
+
+A redirect is safe only while the request can be repeated. A follower that has
+consumed a one-time input (a passkey challenge, an invitation, an import token)
+before its write is refused does not name the leader over REST or QUIC: it
+answers `409` and the caller starts again. See
+`pkg/api/rest/leader_redirect.go:refuseSpent`.
 
 ### Advertised API endpoints
 
@@ -182,8 +190,9 @@ For a redirect to be actionable, a client must be able to turn "the leader is
 replica N" into a dialable address. Each node publishes its own
 client-facing API endpoints into the cluster registry, keyed by protocol
 (`rest`, `grpc`, `mcp` — never the Unix socket, which is meaningful only on
-the node that owns it). xkms's QUIC API is HTTP/3 on the REST port, so its
-address is the `rest` one. Values come from the node's own
+the node that owns it). xkms's QUIC API is HTTP/3 on the REST port and has no
+entry of its own; the registry does not say whether a member has `rest.http3`
+on, so a QUIC caller is not given the `rest` address either. Values come from the node's own
 configuration: the host part of `cluster.raft_address` plus each enabled
 protocol's configured port, never the Raft port.
 When that host is a wildcard the node advertises nothing rather than
