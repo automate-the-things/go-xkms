@@ -123,11 +123,51 @@ func serverRaftRunProblems(recipe string, files []raftTestFile) []string {
 	return problems
 }
 
-// serverRaftJobProblems reports each kind of runner on which the build-raft
-// job of ci does not run the target in its raft leg.
+// serverRaftEvents are the runs of ci.yml that need the raft tests of
+// pkg/server. No green run has proved the tree of any of them: a merge group
+// whose tree one has proved may skip the job.
+var serverRaftEvents = []struct {
+	name string
+	ctx  map[string]any
+}{
+	{"on a ready pull request with ci:full", map[string]any{
+		"github.event_name":                       "pull_request",
+		"github.ref":                              "refs/pull/1/merge",
+		"github.event.pull_request.draft":         false,
+		"github.event.pull_request.labels.*.name": pushArray{items: []string{"ci:full"}},
+	}},
+	{"in a merge group", map[string]any{
+		"github.event_name": "merge_group",
+		"github.ref":        "refs/heads/gh-readonly-queue/main/pr-1-0",
+	}},
+	{"on a push to main", map[string]any{
+		"github.event_name": "push",
+		"github.ref":        "refs/heads/main",
+	}},
+}
+
+// serverRaftContext is what a raft leg of the job sees in the event on a
+// runner of the environment env. toolchain is the result of the job that
+// builds the toolchain image, which is skipped when the image exists.
+func serverRaftContext(event map[string]any, env, leg, toolchain string) map[string]any {
+	return withContext(event, map[string]any{
+		"github.server_url":                 "https://github.com",
+		"needs.preflight.result":            "success",
+		"needs.preflight.outputs.verdict":   "run",
+		"needs.preflight.outputs.docs_push": "false",
+		"needs.preflight.outputs.mq_skip":   "",
+		"needs.toolchain.result":            toolchain,
+		"runner.environment":                env,
+		"matrix.tags":                       leg,
+	})
+}
+
+// serverRaftJobProblems reports each event and kind of runner in which the
+// build-raft job of ci does not run the target in its raft leg.
 func serverRaftJobProblems(ci []byte) []string {
 	var wf struct {
 		Jobs map[string]struct {
+			If       string `yaml:"if"`
 			Strategy struct {
 				Matrix struct {
 					Tags []string `yaml:"tags"`
@@ -146,25 +186,35 @@ func serverRaftJobProblems(ci []byte) []string {
 	job := wf.Jobs[serverRaftJob]
 	call := regexp.MustCompile(`(?m)(^|")[ \t]*make ` + serverRaftTarget + `("|$)`)
 	var problems []string
-	for _, env := range []string{"github-hosted", "self-hosted"} {
-		runs := false
-		for _, leg := range job.Strategy.Matrix.Tags {
-			if !slices.Contains(strings.Fields(leg), "raft") {
-				continue
-			}
-			for _, s := range job.Steps {
-				if !call.MatchString(s.Run) || s.ContinueOnError != nil {
-					continue
-				}
-				holds, err := evalCondition(s.If, map[string]any{"runner.environment": env, "matrix.tags": leg})
-				if err != nil {
-					problems = append(problems, fmt.Sprintf("ci.yml: %s: %v", serverRaftJob, err))
-				}
-				runs = runs || holds
+	holds := func(what, cond string, ctx map[string]any) bool {
+		v, err := pushEval(cond, ctx)
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("ci.yml: %s: %s if %q: %v", serverRaftJob, what, cond, err))
+			return false
+		}
+		return pushTruthy(v)
+	}
+	runs := func(ctx map[string]any, leg string) bool {
+		if !slices.Contains(strings.Fields(leg), "raft") || !holds("job", job.If, ctx) {
+			return false
+		}
+		for _, s := range job.Steps {
+			if call.MatchString(s.Run) && s.ContinueOnError == nil && holds("step", s.If, ctx) {
+				return true
 			}
 		}
-		if !runs {
-			problems = append(problems, fmt.Sprintf("ci.yml: no raft leg of %s runs make %s on a %s runner", serverRaftJob, serverRaftTarget, env))
+		return false
+	}
+	for _, event := range serverRaftEvents {
+		for _, env := range []string{"github-hosted", "self-hosted"} {
+			for _, toolchain := range []string{"success", "skipped"} {
+				if !slices.ContainsFunc(job.Strategy.Matrix.Tags, func(leg string) bool {
+					return runs(serverRaftContext(event.ctx, env, leg, toolchain), leg)
+				}) {
+					problems = append(problems, fmt.Sprintf("ci.yml: no raft leg of %s runs make %s %s on a %s runner (toolchain job: %s)",
+						serverRaftJob, serverRaftTarget, event.name, env, toolchain))
+				}
+			}
 		}
 	}
 	return problems
@@ -216,7 +266,9 @@ func TestServerRaftProblems_CanFail(t *testing.T) {
 		t.Fatalf("file without raft: ok %t, err %v", ok, err)
 	}
 	const recipe = "go test -v -race -timeout 10m -tags='raft tpm_simulator' -run '^(TestA_)' ./pkg/server/\n"
-	const ci = "jobs:\n  build-raft:\n    strategy:\n      matrix:\n        tags: [\"codec_json\", \"raft codec_json\"]\n    steps:\n" +
+	const ci = "jobs:\n  build-raft:\n" +
+		"    if: ${{ !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('[\"success\",\"skipped\"]'), needs.toolchain.result) && needs.preflight.outputs.docs_push != 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && !contains(needs.preflight.outputs.mq_skip, ',build-raft,') }}\n" +
+		"    strategy:\n      matrix:\n        tags: [\"codec_json\", \"raft codec_json\"]\n    steps:\n" +
 		"      - if: ${{ runner.environment == 'github-hosted' && matrix.tags == 'raft codec_json' }}\n        run: scripts/in-toolchain-image.sh \"$I\" \"make test-server-raft\"\n" +
 		"      - if: ${{ runner.environment == 'self-hosted' && matrix.tags == 'raft codec_json' }}\n        run: make test-server-raft\n"
 	problems := func(recipe, ci string) []string {
@@ -238,6 +290,13 @@ func TestServerRaftProblems_CanFail(t *testing.T) {
 		"raft leg gone":     {", \"raft codec_json\"]", "]", "on a github-hosted runner"},
 		"failure let pass":  {"        run: make test-server-raft", "        continue-on-error: true\n        run: make test-server-raft", "on a self-hosted runner"},
 		"job gone":          {"  build-raft:", "  other:", "on a github-hosted runner"},
+		"no push to main":   {"github.event_name != 'pull_request' ||", "github.event_name == 'merge_group' ||", "on a push to main"},
+		"no merge group":    {"github.event_name != 'pull_request' ||", "github.event_name == 'push' ||", "in a merge group"},
+		"no ci:full label":  {" || contains(github.event.pull_request.labels.*.name, 'ci:full')", "", "on a ready pull request with ci:full"},
+		"another label":     {"'ci:full'", "'ci'", "on a ready pull request with ci:full"},
+		"image not rebuilt": {",\"skipped\"", "", "(toolchain job: skipped)"},
+		"job switched off":  {"!cancelled()", "false", "on a push to main"},
+		"unknown context":   {"!cancelled()", "vars.RAFT != 'off'", "unknown context vars.RAFT"},
 	} {
 		p := problems(strings.Replace(recipe, tc.old, tc.new, 1), strings.Replace(ci, tc.old, tc.new, 1))
 		if !slices.ContainsFunc(p, func(s string) bool { return strings.Contains(s, tc.want) }) {
