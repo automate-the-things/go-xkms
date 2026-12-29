@@ -14,7 +14,9 @@
 package keypolicy
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"reflect"
 	"sort"
 	"strings"
@@ -51,6 +53,10 @@ type Store struct {
 	records qrdbsdk.GenericDAO[*Entity]
 	claims  qrdbsdk.GenericDAO[*claimEntity]
 
+	// swaps is the record DAO guarded writes go through: it compares the
+	// bytes a record is stored in (storedBytesStore).
+	swaps qrdbsdk.GenericDAO[*Entity]
+
 	// locks holds one *sync.Mutex per record name.
 	locks sync.Map
 }
@@ -68,13 +74,58 @@ func NewStore(daos *qrdbsdk.DAOFactory) (*Store, error) {
 	if err != nil {
 		return nil, &StoreError{Op: "open", Key: DatabaseName, Err: err}
 	}
-	return &Store{records: records, claims: claims}, nil
+	swaps := records
+	if kv, ok := daos.KVStoreForPartition(DatabaseName, 0).(qrdbsdk.AtomicKVStore); ok {
+		if swaps, err = newRecordDAO(dao.NewStoreFactory(storedBytesStore{kv})); err != nil {
+			return nil, &StoreError{Op: "open", Key: DatabaseName, Err: err}
+		}
+	}
+	return &Store{records: records, claims: claims, swaps: swaps}, nil
 }
 
 // newRecordDAO builds the record DAO: entity IDs derive from Name.
 func newRecordDAO(daos *qrdbsdk.DAOFactory) (qrdbsdk.GenericDAO[*Entity], error) {
 	return dao.New(daos, DatabaseName, entityType, newEntity,
 		qrdbsdk.WithIDGenerator(qrdbsdk.NewCryptoFieldHashGenerator("Name")))
+}
+
+// storedBytesStore is the store under the DAO of guarded record writes. That
+// DAO names the expected record by its encoding, but a record another
+// writer stored in another spelling (whitespace, an unescaped <, another
+// field order) decodes to the same record and never has those bytes.
+type storedBytesStore struct {
+	qrdbsdk.AtomicKVStore
+}
+
+// CompareAndSwap stores next while the record under key is the one expected
+// encodes, in whatever bytes it is stored: the guard of the write is the
+// bytes read back, so a write that lands in between still fails it. A
+// record with a member this build has no field for is refused with an error,
+// since next would drop the member.
+func (s storedBytesStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	swapped, err := s.AtomicKVStore.CompareAndSwap(ctx, key, expected, next)
+	if swapped || err != nil {
+		return swapped, err
+	}
+	stored, err := s.Get(ctx, key)
+	if err != nil || stored == nil || bytes.Equal(stored, expected) {
+		return false, err
+	}
+	var e Entity
+	if err := json.Unmarshal(stored, &e); err != nil {
+		return false, err
+	}
+	enc, err := json.Marshal(&e)
+	if err != nil || !bytes.Equal(enc, expected) {
+		return false, err
+	}
+	type plain Entity
+	dec := json.NewDecoder(bytes.NewReader(stored))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(new(plain)); err != nil {
+		return false, err
+	}
+	return s.AtomicKVStore.CompareAndSwap(ctx, key, stored, next)
 }
 
 // TenantSegment returns the tenant segment records of tenant are stored
@@ -159,7 +210,7 @@ func (s *Store) Put(ctx context.Context, tenant string, rec *Record) error {
 		if err := validRelease(&stored.Record, rec); err != nil {
 			return err
 		}
-		swapped, err := s.records.CompareAndSwap(ctx, stored,
+		swapped, err := s.swaps.CompareAndSwap(ctx, stored,
 			&Entity{ID: stored.ID, Name: name, Record: *rec})
 		if err != nil {
 			return &StoreError{Op: "put", Key: name, Err: err}
@@ -177,8 +228,9 @@ func (s *Store) Put(ctx context.Context, tenant string, rec *Record) error {
 // loads it again and decides afresh. A next that sets or changes the
 // release condition to one that does not validate is refused as Put
 // refuses it, before any write; a write that leaves expected's condition as
-// it was and the key no more usable (a usage count, a disable or a
-// revocation) is not judged on it, while one that re-enables the key is.
+// it was and only counts a use, disables or revokes (keepsUnderCondition)
+// is not judged on it, while one that changes anything else or re-enables
+// the key is.
 func (s *Store) CompareAndPut(ctx context.Context, tenant string, expected, next *Record) (swapped bool, err error) {
 	if next == nil {
 		return false, ErrNilRecord
@@ -198,7 +250,7 @@ func (s *Store) CompareAndPut(ctx context.Context, tenant string, expected, next
 		return stored, nil
 	}
 	// The read only finds the record's ID; the swap compares the stored
-	// bytes against expected itself.
+	// record against expected itself.
 	current, err := s.records.GetByNaturalKey(ctx, name)
 	if qrdbsdk.IsDAONotFound(err) {
 		return false, nil
@@ -206,7 +258,7 @@ func (s *Store) CompareAndPut(ctx context.Context, tenant string, expected, next
 	if err != nil {
 		return false, &StoreError{Op: "get", Key: name, Err: err}
 	}
-	swapped, err = s.records.CompareAndSwap(ctx,
+	swapped, err = s.swaps.CompareAndSwap(ctx,
 		&Entity{ID: current.ID, Name: name, Record: *expected},
 		&Entity{ID: current.ID, Name: name, Record: *next})
 	if err != nil {
@@ -221,19 +273,62 @@ func (s *Store) CompareAndPut(ctx context.Context, tenant string, expected, next
 // write path stores only a condition the releaser can judge. A condition
 // that does not validate is kept only while it is prev's, the
 // record next replaces (nil when none is stored), and only by a write that
-// leaves the key no more usable: one that keeps prev's status (a usage
-// count) or retires the key (disabled, revoked, pending deletion). A write
-// that re-enables a key under such a condition is refused for it. A record
-// without a release condition is not checked.
+// changes nothing but what keepsUnderCondition allows. A write that
+// re-enables a key under such a condition, or edits its policy, is refused
+// for it. A record without a release condition is not checked.
 func validRelease(prev, next *Record) error {
 	if next.Policy == nil || next.Policy.Release == nil {
 		return nil
 	}
-	if prev != nil && prev.Policy != nil && reflect.DeepEqual(prev.Policy.Release, next.Policy.Release) &&
-		(next.Status == prev.Status || retiring(next.Status)) {
+	if prev != nil && prev.Policy != nil && prev.Policy.Release.equal(next.Policy.Release) &&
+		keepsUnderCondition(prev, next) {
 		return nil
 	}
 	return next.Policy.Release.validateWrite()
+}
+
+// keepsUnderCondition reports whether next, a record with the release
+// condition of prev, differs from it only in what may still be written under
+// a condition that does not validate:
+//
+//   - usage accounting: the counters, the rotation schedule that uses and
+//     rotations move, and the usage base a given-back release lowers;
+//   - the claim of a deletion, which only takes the key out of use;
+//   - the state of a key next retires (disabled, revoked, pending deletion);
+//   - the creation time and owner of a record that had none.
+//
+// Every other field, a new one included, must be prev's.
+func keepsUnderCondition(prev, next *Record) bool {
+	want := prev.Clone()
+	want.UpdatedAt, want.LastUsedAt = next.UpdatedAt, next.LastUsedAt
+	want.Usage, want.OperationCounts = next.Usage, next.OperationCounts
+	want.Deleting, want.DeletingOwner = next.Deleting, next.DeletingOwner
+	want.DeletingSince, want.DeletingVersion = next.DeletingSince, next.DeletingVersion
+	want.Policy.UsesBase = min(prev.Policy.UsesBase, next.Policy.UsesBase)
+	want.Policy.Release = next.Policy.Release
+	if want.Rotation != nil && next.Rotation != nil && !postpones(prev.Rotation, next.Rotation) {
+		want.Rotation.NextRotation, want.Rotation.Deadline = next.Rotation.NextRotation, next.Rotation.Deadline
+		want.Rotation.SkippedUntil = next.Rotation.SkippedUntil
+		want.Rotation.ScheduledVersion = next.Rotation.ScheduledVersion
+	}
+	if retiring(next.Status) {
+		want.Status, want.PriorStatus = next.Status, next.PriorStatus
+		want.RevokeReason, want.DeletionDate = next.RevokeReason, next.DeletionDate
+	}
+	if prev.CreatedAt == 0 {
+		want.CreatedAt, want.Owner = next.CreatedAt, next.Owner
+	}
+	if len(want.Tags) == 0 && len(next.Tags) == 0 {
+		want.Tags = next.Tags
+	}
+	return reflect.DeepEqual(want, next)
+}
+
+// postpones reports whether next moves the deadline rotation_required
+// enforces past prev's without a rotation to a later key version.
+func postpones(prev, next *Rotation) bool {
+	was, is := prev.RequiredBy(), next.RequiredBy()
+	return was > 0 && (is <= 0 || is > was) && next.ScheduledVersion <= prev.ScheduledVersion
 }
 
 // retiring reports whether status leaves a key releasing nothing.
