@@ -28,6 +28,7 @@ package client
 
 import (
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/rsa"
 	"crypto/tls"
@@ -365,11 +366,16 @@ func (tca *TrustedCA) Serve(ctx context.Context) (runErr error) {
 	// that ran out of time left the run to this one, which has no deadline.
 	// The server goroutines are waited for last, once their servers are closed.
 	var servers sync.WaitGroup
+	// A keystore may read the listener key's password for each handshake.
+	var listenerKey *types.KeyAttributes
 	defer func() {
 		if endErr := tca.shutdownRun(context.Background(), gen); endErr != nil {
 			runErr = errors.Join(runErr, endErr)
 		}
 		servers.Wait()
+		if listenerKey != nil && listenerKey.Password != nil {
+			listenerKey.Password.Clear()
+		}
 	}()
 
 	// Determine HTTPS listen address
@@ -411,7 +417,8 @@ func (tca *TrustedCA) Serve(ctx context.Context) (runErr error) {
 	}
 
 	// Get TLS config from CA (TLS 1.3 enforced)
-	listenerKey, err := tca.listenerKeyAttributes(ctx, certHost)
+	var err error
+	listenerKey, err = tca.listenerKeyAttributes(ctx, certHost)
 	if err != nil {
 		return err
 	}
@@ -783,8 +790,9 @@ const serveContextEndedMsg = "context ended, stopping the ACME servers"
 // listenerKeyAttributes returns the attributes of the key behind the
 // certificate the CA holds for host, the name clients reach the listeners
 // under. The CA files a certificate under its common name, so that name is
-// host; the certificate tells the key's algorithm and the CA's own identity
-// the store that keeps it.
+// host; the certificate tells the key's algorithm, and the CA's keystore what
+// else the key is stored under (see storedListenerKey). The caller clears the
+// password the attributes carry.
 func (tca *TrustedCA) listenerKeyAttributes(ctx context.Context, host string) (*types.KeyAttributes, error) {
 	attrs := &types.KeyAttributes{
 		CN:        host,
@@ -808,7 +816,92 @@ func (tca *TrustedCA) listenerKeyAttributes(ctx context.Context, host string) (*
 	case *rsa.PublicKey:
 		attrs.RSAAttributes = &types.RSAAttributes{KeySize: pub.N.BitLen()}
 	}
-	return attrs, nil
+	return tca.storedListenerKey(ctx, attrs, cert)
+}
+
+// storedListenerKey completes attrs with the tenant, the partition and the
+// store the CA's keystore lists the key of cert under, and with the key's
+// password (see listenerKeyPassword), which the caller clears. Several
+// tenants may hold a key under one name: the listener's is the one whose
+// public key the certificate carries. A keystore that lists no key of that
+// name leaves attrs as they are.
+func (tca *TrustedCA) storedListenerKey(ctx context.Context, attrs *types.KeyAttributes, cert *x509.Certificate) (*types.KeyAttributes, error) {
+	var candidates []*types.KeyAttributes
+	keys := tca.ca.KeyStore()
+	if keys != nil {
+		// A listing that failed in part still names the keys it reached.
+		listed, err := keys.ListKeys(ctx)
+		if err != nil {
+			tca.logger.Warn("the CA keystore could not list all keys", "error", err)
+		}
+		for _, key := range listed {
+			if key == nil || key.CN != attrs.CN || key.KeyType != attrs.KeyType || key.KeyAlgorithm != attrs.KeyAlgorithm {
+				continue
+			}
+			candidate := *attrs
+			candidate.TenantID, candidate.Partition = key.TenantID, key.Partition
+			// A keystore under a name of its own lists its keys with no known store.
+			if key.StoreType != "" && key.StoreType != types.StoreUnknown {
+				candidate.StoreType = key.StoreType
+			}
+			candidates = append(candidates, &candidate)
+		}
+	}
+	if len(candidates) == 0 {
+		return attrs, nil
+	}
+
+	var openErrs error
+	for _, candidate := range candidates {
+		password, err := tca.listenerKeyPassword(ctx, candidate)
+		if err != nil {
+			return nil, err
+		}
+		candidate.Password = password
+		key, err := keys.GetKey(ctx, candidate)
+		if err == nil && holdsPublicKey(key, cert.PublicKey) {
+			return candidate, nil
+		}
+		openErrs = errors.Join(openErrs, err)
+		if password != nil {
+			password.Clear()
+		}
+	}
+	if openErrs != nil {
+		return nil, caerrors.TLSErrorCreate("the key of the listener certificate for %q cannot be opened; "+
+			"a password-protected key is opened with the software keystore password of the CA's issuing identity: %v", attrs.CN, openErrs)
+	}
+	return nil, caerrors.TLSErrorCreate("no key the CA holds for %q belongs to its listener certificate", attrs.CN)
+}
+
+// holdsPublicKey reports whether pub is the public half of key.
+func holdsPublicKey(key crypto.PrivateKey, pub crypto.PublicKey) bool {
+	signer, ok := key.(crypto.Signer)
+	if !ok {
+		return false
+	}
+	held, ok := signer.Public().(interface{ Equal(crypto.PublicKey) bool })
+	return ok && held.Equal(pub)
+}
+
+// listenerKeyPassword returns the password of the listener key key, or nil
+// when the CA's configuration holds none: the software keystore password of
+// the issuing identity, which stands in for every software key without a
+// password of its own. The identity's further keys are the CA's own, so their
+// passwords are not tried. No error holds a password.
+func (tca *TrustedCA) listenerKeyPassword(ctx context.Context, key *types.KeyAttributes) (types.Password, error) {
+	if key.StoreType != types.StoreSoftware {
+		return nil, nil
+	}
+	keystores := tca.ca.IssuingIdentity().Keystores
+	if keystores == nil || keystores.Software == nil {
+		return nil, nil
+	}
+	password, err := types.NewPasswordFromSecretValue(ctx, keystores.Software.Password)
+	if err != nil {
+		return nil, caerrors.TLSErrorCreate("failed to read the password of the listener key for %q: %v", key.CN, err)
+	}
+	return password, nil
 }
 
 // publish runs store under tca.mu if no Shutdown has run since the Serve
