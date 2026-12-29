@@ -117,6 +117,8 @@ boot (raft build, cluster.enabled=true):
   → qrdbnode.NewClusteredNode(..., WithClusterCAKeyProvider(TrustedCA)
     unless operator PEM files are configured; bound in initializeCA)
   → waitForClusterLeader (30s, 250ms poll) before the server reports ready
+  → each feature's named database: opened, or created on raft; one recorded
+    on a local backend stops the start (../datastore/architecture.md)
 
 joiner enrolls over ACME enroll-01 (raft_enrollment.acme.enabled):
   joiner fetches the anchor (raft_enrollment.bootstrap)
@@ -171,9 +173,9 @@ Redirect behavior: exactly one hop (a second not-leader response is returned
 to the caller rather than chased, so a leadership flap cannot loop); the
 retry reuses the same TLS configuration and credentials; the client's
 configured address is never permanently repointed; a not-leader response
-carrying no API address is returned unchanged (gRPC resolves the address for
-every RPC; REST and QUIC only for the attestation appraisal routes, so any
-other REST or QUIC write reaches the caller as a `421`); the Unix socket transport
+carrying no API address is returned unchanged (gRPC, REST and QUIC resolve the
+address for every write, and omit it only when the leader or its endpoint is
+unknown); the Unix socket transport
 never follows redirects (a local socket client has no network credentials).
 
 ### Advertised API endpoints
@@ -181,8 +183,9 @@ never follows redirects (a local socket client has no network credentials).
 For a redirect to be actionable, a client must be able to turn "the leader is
 replica N" into a dialable address. Each node publishes its own
 client-facing API endpoints into the cluster registry, keyed by protocol
-(`rest`, `grpc`, `quic`, `mcp` — never the Unix socket, which is meaningful
-only on the node that owns it). Values come from the node's own
+(`rest`, `grpc`, `mcp` — never the Unix socket, which is meaningful only on
+the node that owns it). xkms's QUIC API is HTTP/3 on the REST port, so its
+address is the `rest` one. Values come from the node's own
 configuration: the host part of `cluster.raft_address` plus each enabled
 protocol's configured port, never the Raft port.
 When that host is a wildcard the node advertises nothing rather than
