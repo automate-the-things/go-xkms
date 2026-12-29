@@ -127,7 +127,9 @@ func (o *Opaque) Public() crypto.PublicKey {
 //
 // A handle signs only with the key whose public half Public returns. Once that
 // key has been rotated or replaced, Sign returns an error matching
-// backend.ErrKeyNotFound: get the key again for a handle to the new one.
+// backend.ErrKeyNotFound: get the key again for a handle to the new one. The
+// same holds for a handle or a provider that shows no complete public key,
+// because then nothing proves that the two keys are the same.
 //
 // See: https://pkg.go.dev/crypto#Signer
 func (o *Opaque) Sign(
@@ -145,7 +147,11 @@ func (o *Opaque) Sign(
 	// The signer is of the key the provider holds now. After a rotation that
 	// is not the key this handle shows, and its signature would not verify
 	// under Public.
-	if !publicKeysEqual(o.pub, signer.Public()) {
+	current := signer.Public()
+	if !completePublicKey(o.pub) || !completePublicKey(current) {
+		return nil, &errs.Wrapped{Msg: "opaque: the key of this handle cannot be told from the provider's key without a complete public key", Err: backend.ErrKeyNotFound}
+	}
+	if !publicKeysEqual(o.pub, current) {
 		return nil, &errs.Wrapped{Msg: "opaque: the key was replaced after this handle was taken", Err: backend.ErrKeyNotFound}
 	}
 
@@ -238,6 +244,43 @@ func (o *Opaque) Digest(data []byte) ([]byte, error) {
 // This includes information about the key type, algorithm, and backend storage.
 func (o *Opaque) KeyAttributes() *types.KeyAttributes {
 	return o.attrs
+}
+
+// completePublicKey reports whether pub holds a key that can be compared: not
+// nil, not a nil pointer in an interface, and no field missing.
+func completePublicKey(pub crypto.PublicKey) bool {
+	switch key := pub.(type) {
+	case nil:
+		return false
+	case *rsa.PublicKey:
+		return key != nil && key.N != nil && key.N.Sign() > 0 && key.E > 0
+	case *ecdsa.PublicKey:
+		return key != nil && !hasNilField(reflect.ValueOf(*key))
+	case ed25519.PublicKey:
+		return len(key) == ed25519.PublicKeySize
+	}
+	switch value := reflect.ValueOf(pub); value.Kind() {
+	case reflect.Pointer, reflect.Map, reflect.Func, reflect.Interface, reflect.Chan:
+		return !value.IsNil()
+	case reflect.Slice:
+		return value.Len() > 0
+	default:
+		return true
+	}
+}
+
+// hasNilField reports whether a field of the struct value is a nil pointer or
+// a nil interface: the curve or a coordinate an elliptic-curve key lacks.
+func hasNilField(value reflect.Value) bool {
+	for i := range value.NumField() {
+		switch field := value.Field(i); field.Kind() {
+		case reflect.Pointer, reflect.Interface:
+			if field.IsNil() {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // publicKeysEqual performs a deep comparison of two public keys.

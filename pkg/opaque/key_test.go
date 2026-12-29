@@ -168,6 +168,68 @@ func TestOpaqueKey_SignsOnlyWithTheKeyItShows(t *testing.T) {
 	}
 }
 
+// TestOpaqueKey_DoesNotSignWithoutACompletePublicKey gives the handle or the
+// signer a public key that is not there or lacks a part. Sign must return an
+// error, not panic, and the signer must not be asked to sign.
+func TestOpaqueKey_DoesNotSignWithoutACompletePublicKey(t *testing.T) {
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate RSA key: %v", err)
+	}
+	ecdsaKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate ECDSA key: %v", err)
+	}
+	edKey, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate Ed25519 key: %v", err)
+	}
+
+	tests := []struct {
+		name     string
+		complete crypto.PublicKey
+		broken   crypto.PublicKey
+	}{
+		{"nil", &rsaKey.PublicKey, nil},
+		{"nil RSA key", &rsaKey.PublicKey, (*rsa.PublicKey)(nil)},
+		{"RSA key without modulus", &rsaKey.PublicKey, &rsa.PublicKey{E: rsaKey.E}},
+		{"RSA key without exponent", &rsaKey.PublicKey, &rsa.PublicKey{N: rsaKey.N}},
+		{"nil ECDSA key", &ecdsaKey.PublicKey, (*ecdsa.PublicKey)(nil)},
+		{"ECDSA key without curve", &ecdsaKey.PublicKey, &ecdsa.PublicKey{}},
+		{"ECDSA key without point", &ecdsaKey.PublicKey, &ecdsa.PublicKey{Curve: elliptic.P256()}},
+		{"nil Ed25519 key", edKey, ed25519.PublicKey(nil)},
+		{"short Ed25519 key", edKey, edKey[:8]},
+		{"nil provider key", &providerPublicKey{"alg", []byte{1}}, (*providerPublicKey)(nil)},
+		{"nil key with Equal", &selfComparingPublicKey{name: "a"}, (*selfComparingPublicKey)(nil)},
+		{"no bytes", []byte{1}, []byte{}},
+	}
+	for _, tt := range tests {
+		for side, keys := range map[string][2]crypto.PublicKey{
+			"signer": {tt.complete, tt.broken},
+			"handle": {tt.broken, tt.complete},
+			"both":   {tt.broken, tt.broken},
+		} {
+			t.Run(tt.name+"/"+side, func(t *testing.T) {
+				signer := &recordingSigner{pub: keys[1]}
+				key := &Opaque{
+					attrs: &types.KeyAttributes{CN: "test-key"},
+					pub:   keys[0],
+					keyStore: &mockKeyStore{
+						signerFunc: func(*types.KeyAttributes) (crypto.Signer, error) { return signer, nil },
+					},
+				}
+				sig, err := key.Sign(rand.Reader, []byte("digest"), crypto.SHA256)
+				if !errors.Is(err, backend.ErrKeyNotFound) {
+					t.Errorf("Sign error = %v, want %v", err, backend.ErrKeyNotFound)
+				}
+				if sig != nil || signer.signed != 0 {
+					t.Errorf("Sign returned %q after %d signer calls, want nothing signed", sig, signer.signed)
+				}
+			})
+		}
+	}
+}
+
 // TestNewOpaqueKey_ValidInputs tests successful creation with valid parameters
 func TestNewOpaqueKey_ValidInputs(t *testing.T) {
 	privKey, err := rsa.GenerateKey(rand.Reader, 2048)
