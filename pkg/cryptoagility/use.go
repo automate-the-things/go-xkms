@@ -147,9 +147,9 @@ const (
 	// UsePackageSignature: the signature algorithm, or hybrid pair, of a
 	// package.
 	UsePackageSignature Use = "package-signature"
-	// UseIPsecKeyExchange: the key exchanges of an IKE proposal between
-	// nodes, each named on its own: an elliptic curve or an ML-KEM
-	// parameter set.
+	// UseIPsecKeyExchange: the key exchange of an IKE proposal between
+	// nodes: an elliptic curve, an ML-KEM parameter set, or the hybrid
+	// P-384+ML-KEM-768, which runs both.
 	UseIPsecKeyExchange Use = "ipsec-key-exchange"
 	// UseIPsecAuthentication: the signature algorithm of an IPsec tunnel
 	// certificate, one the IKE program verifies.
@@ -231,15 +231,18 @@ var useTable = []useInfo{
 	fromName(UseImageSignature, []Kind{KindSignature}, ecdsaMLDSAPair),
 	fromName(UseProvenanceSignature, []Kind{KindSignature}, ecdsaMLDSAPair),
 	fromName(UsePackageSignature, []Kind{KindSignature}, ecdsaMLDSAPair),
-	// Both exchanges of the contract's default, each a name of its own.
-	fromName(UseIPsecKeyExchange, []Kind{KindCurve, KindKeyAlgorithm},
-		Name(types.CurveP384), Name(types.QuantumAlgorithmMLKEM768)),
+	// The default is one proposal that runs both exchanges.
+	fromName(UseIPsecKeyExchange, []Kind{KindCurve, KindKeyAlgorithm, kindKeyExchangePair}, p384MLKEM768Pair),
 	fromName(UseIPsecAuthentication, []Kind{KindSignature}, Name(types.SigECDSAWithSHA384)),
 }
 
 // ecdsaMLDSAPair is the hybrid pair of contract §3: ECDSA with SHA-384 and
 // ML-DSA-65, both required.
 const ecdsaMLDSAPair = Name(string(types.SigECDSAWithSHA384) + hybridSeparator + string(types.QuantumAlgorithmMLDSA65))
+
+// p384MLKEM768Pair is the hybrid key exchange of contract §3 for IPsec:
+// P-384 and ML-KEM-768 in one IKE proposal, both run.
+const p384MLKEM768Pair = Name(string(types.CurveP384) + hybridSeparator + string(types.QuantumAlgorithmMLKEM768))
 
 var useIndex = func() map[Use]useInfo {
 	idx := make(map[Use]useInfo, len(useTable))

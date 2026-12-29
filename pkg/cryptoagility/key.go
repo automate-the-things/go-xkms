@@ -237,7 +237,7 @@ func performs(use Use, kind Kind, name Name) bool {
 }
 
 // ipsecKeyExchanges are the key exchanges an IKE proposal can name: the
-// elliptic-curve groups and the ML-KEM parameter sets.
+// elliptic-curve groups, the ML-KEM parameter sets and the hybrid pair.
 var ipsecKeyExchanges = map[Name]bool{
 	Name(types.CurveP256):                 true,
 	Name(types.CurveP384):                 true,
@@ -246,6 +246,7 @@ var ipsecKeyExchanges = map[Name]bool{
 	Name(types.QuantumAlgorithmMLKEM512):  true,
 	Name(types.QuantumAlgorithmMLKEM768):  true,
 	Name(types.QuantumAlgorithmMLKEM1024): true,
+	p384MLKEM768Pair:                      true,
 }
 
 // certificateSubjectKeys are the subject key algorithms the unit
@@ -283,8 +284,8 @@ func usesRSA(kind Kind, name Name) bool {
 // the use: the name is in Names (nil filters none), and a name that signs
 // or wraps with a key (a signature, a key wrap or a suite) does so with
 // the key's own algorithm, for every use and not only one whose default
-// is the key's algorithm. A name that needs two keys (a hybrid pair or a
-// hybrid KEM), or a KEM no key algorithm names (X25519), is not usable
+// is the key's algorithm. A name that needs two keys (a hybrid pair of
+// signatures or key exchanges, or a hybrid KEM), or a KEM no key algorithm names (X25519), is not usable
 // under a single key. An AEAD runs with a symmetric key of its own size:
 // an AES-n-GCM name needs an n-bit AES key (the ocicrypt default cipher a
 // 256-bit one), and ChaCha20-Poly1305 or XChaCha20-Poly1305 a 256-bit
@@ -300,6 +301,8 @@ func (k *Key) canUse(use Use, kind Kind, name Name) bool {
 		return false
 	}
 	switch kind {
+	case kindKeyExchangePair:
+		return false
 	case KindKeyAlgorithm:
 		return name == k.Algorithm
 	case KindCurve:

@@ -404,6 +404,41 @@ func TestAlgorithms_ImageLayerWrapNeedsADeclaredWrappingKey(t *testing.T) {
 	assert.Equal(t, string(types.WrapAES256KWP), u.Default)
 }
 
+// TestAlgorithms_IPsecDefaultIsTheHybridExchange: discovery names P-384
+// with ML-KEM-768 as the one default of the IPsec key exchange, also where
+// the hybrid class is required, and only where both are supported.
+func TestAlgorithms_IPsecDefaultIsTheHybridExchange(t *testing.T) {
+	const pair = "P-384+ML-KEM-768"
+	exchange := func(op *cryptoagility.Policy, kems ...types.AlgorithmInfo) types.AllowedUse {
+		t.Helper()
+		got, err := allowedAlgorithms(&types.AlgorithmsResponse{
+			Signing:          []types.AlgorithmInfo{{Algorithm: types.AlgorithmECDSA.String(), Curves: []string{string(types.CurveP384)}}},
+			KeyEncapsulation: kems,
+		}, "tenant-a", op, nil, nil, nil)
+		require.NoError(t, err)
+		for _, u := range got.Uses {
+			if u.Use == string(cryptoagility.UseIPsecKeyExchange) {
+				return u
+			}
+		}
+		t.Fatal("no ipsec-key-exchange use")
+		return types.AllowedUse{}
+	}
+	kem := types.AlgorithmInfo{Algorithm: string(types.QuantumAlgorithmMLKEM768), PostQuantum: true}
+	hybrid := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{
+		Use: cryptoagility.UseIPsecKeyExchange, RequiredClass: cryptoagility.ClassHybrid}}}
+
+	u := exchange(nil, kem)
+	assert.Equal(t, pair, u.Default)
+	assert.Equal(t, []string{string(types.QuantumAlgorithmMLKEM768), string(types.CurveP384), pair}, u.Allowed)
+	u = exchange(hybrid, kem)
+	assert.Equal(t, pair, u.Default)
+	assert.Equal(t, []string{pair}, u.Allowed)
+	u = exchange(hybrid)
+	assert.Empty(t, u.Default, "no ML-KEM-768, no pair")
+	assert.Empty(t, u.Allowed)
+}
+
 func TestAlgorithms_LogDefaultIsWhatTheLogSignerProduces(t *testing.T) {
 	// The backends declare every signer key shape the cases use.
 	resp := &types.AlgorithmsResponse{Signing: []types.AlgorithmInfo{
