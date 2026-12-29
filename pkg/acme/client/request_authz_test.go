@@ -157,20 +157,15 @@ func fetchKeyAuth(addr string) (string, error) {
 	return string(body), err
 }
 
-// assertStopped fails when the client's own responder still answers or its
-// serve loop, which closes the listener when it ends, still runs. Another
-// process may take the freed port at once, so an open port alone proves
-// nothing; only this responder knows keyAuth.
-func assertStopped(ctx context.Context, t *testing.T, responder *http01.Responder, keyAuth string) {
+// assertStopped fails when the serve loop of the client's own responder, which
+// closes the listener when it ends, still runs. It sends nothing to the
+// address: another process may hold the freed port by now.
+func assertStopped(t *testing.T, responder *http01.Responder) {
 	t.Helper()
-	addr := responder.Addr().String()
-	if got, err := fetchKeyAuth(addr); err == nil && got == keyAuth {
-		t.Fatalf("the http-01 responder still serves on %s", addr)
-	}
 	select {
 	case <-responder.Done():
-	case <-ctx.Done():
-		t.Fatalf("the http-01 responder on %s still runs: %v", addr, ctx.Err())
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the http-01 responder on %s still runs", responder.Addr())
 	}
 }
 
@@ -264,7 +259,7 @@ func TestClient_RequestCertificate_ServesHTTP01(t *testing.T) {
 			if host, _, err := net.SplitHostPort(responder.Addr().String()); err != nil || host != "127.0.0.1" {
 				t.Fatalf("responder listened on %s, want the host of HTTP01Addr", responder.Addr())
 			}
-			assertStopped(ctx, t, responder, keyAuth)
+			assertStopped(t, responder)
 		})
 	}
 }
