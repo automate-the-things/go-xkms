@@ -355,16 +355,11 @@ func (s *XKMSService) PasswordDelete(ctx context.Context, req *transport.Passwor
 		return ErrNilRequest
 	}
 
-	existing, err := store.Get(req.ID)
-	if err != nil {
-		return err
-	}
-
-	if err := s.checkSharedPasswordOwnership(ctx, existing); err != nil {
-		return err
-	}
-
-	return store.Delete(req.ID)
+	// The store asks about the very entry it deletes: looking req.ID up here
+	// and again in the delete could name two different entries.
+	return store.Delete(req.ID, func(existing *staticpw.StaticPassword) error {
+		return s.checkSharedPasswordOwnership(ctx, existing)
+	})
 }
 
 // PasswordStoreUnlock opens the caller's personal password session with one
