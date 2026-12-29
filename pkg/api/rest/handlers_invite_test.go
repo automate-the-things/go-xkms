@@ -44,6 +44,7 @@ import (
 type inviteHandlerFixture struct {
 	router      *chi.Mux
 	inviteStore *invitetest.Store
+	users       *restMockUserClient
 	userID      uint64
 }
 
@@ -125,7 +126,7 @@ func setupInviteHandlerTest(t *testing.T) *inviteHandlerFixture {
 		r.Post("/{tenant_id}/{token}/piv/activate", s.handleInviteActivatePIV)
 	})
 
-	return &inviteHandlerFixture{router: r, inviteStore: inviteStore, userID: userID}
+	return &inviteHandlerFixture{router: r, inviteStore: inviteStore, users: users, userID: userID}
 }
 
 func TestHandleGetInvite_Success(t *testing.T) {
