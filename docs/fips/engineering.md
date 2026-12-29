@@ -705,7 +705,7 @@ lists every GCM site and how each one behaves in that mode (#23).
 
 | Site | Behaviour under `fips140=only` |
 |---|---|
-| Azure Key Vault symmetric encrypt ([azurekv_symmetric.go:377](../../pkg/backend/azurekv/azurekv_symmetric.go#L377)) | Module nonce. A caller nonce is refused with `ErrArbitraryIVGCMUnavailable`. |
+| Azure Key Vault symmetric encrypt ([azurekv_symmetric.go:382](../../pkg/backend/azurekv/azurekv_symmetric.go#L382)) | Module nonce. A caller nonce is refused with `ErrArbitraryIVGCMUnavailable`. |
 | TPM symmetric encrypt ([symmetric.go:416](../../pkg/tpm2/symmetric.go#L416)) | Same. |
 | Symmetric key provider ([backend.go:899](../../pkg/keyprovider/symmetric/backend.go#L899)) | Same. |
 | Vault BYOK import ([vault_importexport.go:183](../../pkg/backend/vault/vault_importexport.go#L183)) | Vault's BYOK wrap fixes a zero nonce, so the import is refused with `ErrArbitraryIVGCMUnavailable` before `cipher.NewGCM` runs. |
