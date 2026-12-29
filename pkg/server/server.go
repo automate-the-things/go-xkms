@@ -89,6 +89,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/webauthn"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms/migration"
 	sdkssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 )
 
@@ -453,6 +454,10 @@ type Server struct {
 	// keyVersions is the key-version record store. See
 	// initializeKeyVersionStore.
 	keyVersions *keyversion.Store
+
+	// keyMigrations is the key-migration record store. See
+	// initializeKeyMigrationStore.
+	keyMigrations *migration.Store
 
 	// trustRoots is the persisted, purpose-classified trust-root store:
 	// served as the trust_roots module verbs and appraised over by the
@@ -1141,6 +1146,13 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		return nil, &ErrServiceInit{Service: "key version store", Err: err}
 	}
 
+	// Initialize the key-migration record store
+	if err := s.initializeKeyMigrationStore(); err != nil {
+		cancel()
+		s.closeBackends()
+		return nil, &ErrServiceInit{Service: "key migration store", Err: err}
+	}
+
 	// Initialize the persisted trust-root store
 	if err := s.initializeTrustRootStore(); err != nil {
 		cancel()
@@ -1409,6 +1421,7 @@ func (s *Server) composedStores() *compose.Stores {
 		CA:              s.ca,
 		TPMPolicies:     s.tpmPolicies,
 		KeyVersions:     s.keyVersions,
+		KeyMigrations:   s.keyMigrations,
 		TrustRoots:      s.trustRoots,
 		Devices:         devices,
 		KeyPolicies:     s.keyPolicies,
@@ -2213,6 +2226,23 @@ func (s *Server) initializeKeyVersionStore() error {
 	}
 	s.keyVersions = store
 	s.logger.Info("xkms feature on", "feature", compose.FeatureKeyVersions)
+	return nil
+}
+
+// initializeKeyMigrationStore builds the key-migration record store through
+// compose.BuildKeyMigrationStore over its database on the server's
+// datastore, as initializeKeyVersionStore does for key versions.
+func (s *Server) initializeKeyMigrationStore() error {
+	daos, err := s.daoFactory(migration.DatabaseName)
+	if err != nil {
+		return err
+	}
+	store, err := compose.BuildKeyMigrationStore(daos)
+	if err != nil {
+		return &ErrStorageCreate{Resource: "key migration storage", Err: err}
+	}
+	s.keyMigrations = store
+	s.logger.Info("xkms feature on", "feature", compose.FeatureKeyMigrations)
 	return nil
 }
 
