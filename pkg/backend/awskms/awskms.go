@@ -182,8 +182,13 @@ func (b *Backend) initClient(ctx context.Context) error {
 
 	opts = append(opts, awsconfig.WithRegion(b.config.Region))
 
-	// Use static credentials if provided
-	if b.config.AccessKeyID != "" && b.config.SecretAccessKey != "" {
+	// The credential source, when set, is the only credential used; static
+	// credentials are used without one
+	var source aws.CredentialsProvider
+	if b.config.Credentials != nil {
+		source = &sourceProvider{source: b.config.Credentials}
+		opts = append(opts, awsconfig.WithCredentialsProvider(source))
+	} else if b.config.AccessKeyID != "" && b.config.SecretAccessKey != "" {
 		creds := credentials.NewStaticCredentialsProvider(
 			b.config.AccessKeyID,
 			b.config.SecretAccessKey,
@@ -195,6 +200,11 @@ func (b *Backend) initClient(ctx context.Context) error {
 	cfg, err := awsconfig.LoadDefaultConfig(ctx, opts...)
 	if err != nil {
 		return &errs.Wrapped{Msg: "failed to load AWS config", Err: err}
+	}
+	if source != nil {
+		// LoadDefaultConfig put a cache around the source that keeps a
+		// credential without an expiry for ever, also after it was replaced
+		cfg.Credentials = source
 	}
 
 	// Create KMS client with optional endpoint override
