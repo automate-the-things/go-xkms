@@ -101,8 +101,9 @@ Interfaces asserted at compile time: `backend.ImportExportBackend`
 (`sealer.go:30`).
 
 `Capabilities()` reports `types.NewHardwareCapabilities()`
-(`HardwareBacked=true`, `KeyRotation=false`, `SecurityLevel=High`) plus
-`SymmetricEncryption`, `Import` and `Export`. `QuantumSigning` is set from the
+(`HardwareBacked=true`, `SecurityLevel=High`) plus
+`SymmetricEncryption`, `Import` and `Export`. `KeyRotation` is true except on a
+PIV token. `QuantumSigning` is set from the
 token's `C_GetMechanismList` and `C_GetMechanismInfo` output, not a static
 claim: it is true when the token both generates and signs with at least one
 ML-DSA parameter set. `KeyEncapsulation` is

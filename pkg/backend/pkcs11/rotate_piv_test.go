@@ -30,6 +30,39 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
+// TestDiscovery_KeyRotation asks the service, as a client does, whether a token
+// rotates keys: a generic token does, a PIV token does not, also when its slots
+// could not be read.
+func TestDiscovery_KeyRotation(t *testing.T) {
+	for name, tc := range map[string]struct {
+		provision func(*testing.T, string) *pkcs11.Backend
+		rotates   bool
+	}{
+		"generic": {pkcs11.NewProvisionedBackend, true},
+		"piv":     {pkcs11.NewUnreadPIVBackend, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			ks, err := xkms.New(&xkms.BackendConfig{
+				Backend: tc.provision(t, "discover-rotation-"+name), CertStorage: storage.New(),
+			})
+			require.NoError(t, err)
+			svc, err := xkms.NewService(&xkms.ServiceConfig{
+				Backends: map[string]xkms.Backend{"pkcs11": ks},
+			})
+			require.NoError(t, err)
+
+			info, err := svc.GetBackend(ctx, "pkcs11")
+			require.NoError(t, err)
+			require.Equal(t, tc.rotates, info.Capabilities.KeyRotation)
+			listed, err := svc.ListBackends(ctx)
+			require.NoError(t, err)
+			require.Len(t, listed, 1)
+			require.Equal(t, tc.rotates, listed[0].Capabilities.KeyRotation)
+		})
+	}
+}
+
 // TestCompositeRotateKey_PIVTokenWithUnreadSlots rotates through the composite
 // keystore on a PIV token whose slot inventory failed at login. A key's place
 // there is its slot, so nothing may be generated or deleted.
