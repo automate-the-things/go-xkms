@@ -27,8 +27,8 @@ import (
 var returnValueDefine = regexp.MustCompile(`(?m)^#define\s+(CKR_[A-Z0-9_]+)\s+(0x[0-9A-Fa-f]+)U?L?\b`)
 
 // TestNamesCiphertext_MatchesTheHeader classifies every return value the
-// PKCS#11 header defines, by its name there: exactly the three that name the
-// ciphertext are recognised, and the exported constants hold their values.
+// PKCS#11 header defines, by its name there: exactly the four that name the
+// ciphertext are recognised, and the constants hold their values.
 func TestNamesCiphertext_MatchesTheHeader(t *testing.T) {
 	header, err := os.ReadFile(filepath.Join("..", "..", "..", "cmd", "pkcs11-module", "include", "pkcs11t.h"))
 	require.NoError(t, err)
@@ -37,6 +37,7 @@ func TestNamesCiphertext_MatchesTheHeader(t *testing.T) {
 		"CKR_ENCRYPTED_DATA_INVALID":   EncryptedDataInvalid,
 		"CKR_ENCRYPTED_DATA_LEN_RANGE": EncryptedDataLenRange,
 		"CKR_AEAD_DECRYPT_FAILED":      AEADDecryptFailed,
+		"CKR_SIGNATURE_INVALID":        signatureInvalid,
 	}
 
 	values := map[string]uint64{}
