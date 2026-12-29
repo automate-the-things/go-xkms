@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/jeremyhahn/go-xkms/pkg/cloudidentity"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -32,6 +33,14 @@ type Config struct {
 	// Format: https://{vault-name}.vault.azure.net/
 	// Required.
 	VaultURL string `yaml:"vault_url" json:"vault_url" mapstructure:"vault_url"`
+
+	// Credentials supplies the bearer token of the requests for keys and for
+	// secrets. When it is set it is the only credential used: TenantID,
+	// ClientID and ClientSecret are ignored, and a source that refuses fails
+	// the operation instead of falling back to them or to
+	// DefaultAzureCredential. The Azure SDK keeps a token until shortly before
+	// it expires; one without an expiry is asked for again for every request.
+	Credentials cloudidentity.Source `yaml:"-" json:"-" mapstructure:"-"`
 
 	// TenantID is the Azure Active Directory tenant ID.
 	// Optional - if not provided, will use DefaultAzureCredential.
@@ -148,8 +157,8 @@ func (c *Config) String() string {
 		clientSecretMask = "****"
 	}
 
-	return fmt.Sprintf("Azure Key Vault Config{VaultURL: %s, TenantID: %s, ClientID: %s, ClientSecret: %s, Debug: %t}",
-		c.VaultURL, tenantMask, clientIDMask, clientSecretMask, c.Debug)
+	return fmt.Sprintf("Azure Key Vault Config{VaultURL: %s, CredentialSource: %t, TenantID: %s, ClientID: %s, ClientSecret: %s, Debug: %t}",
+		c.VaultURL, c.Credentials != nil, tenantMask, clientIDMask, clientSecretMask, c.Debug)
 }
 
 // isValidVaultURL performs basic validation of Azure Key Vault URL format.
