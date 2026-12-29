@@ -64,6 +64,27 @@ func backendSigner(t *testing.T, key crypto.Signer, algorithm string) (crypto.Me
 	return ms, signs
 }
 
+// TestMapKeyInfoToAttributes_CarriesTheRSAScheme checks that a listed RSA key
+// names the one hash and padding it signs with, and that a key of another
+// family, whose algorithm its curve tells, lists as before.
+func TestMapKeyInfoToAttributes_CarriesTheRSAScheme(t *testing.T) {
+	want := map[string]x509.SignatureAlgorithm{
+		"RS256": x509.SHA256WithRSA, "RS384": x509.SHA384WithRSA, "RS512": x509.SHA512WithRSA,
+		"PS256": x509.SHA256WithRSAPSS, "PS384": x509.SHA384WithRSAPSS, "PS512": x509.SHA512WithRSAPSS,
+		"ES256": 0, "ES384": 0, "ES512": 0, "EdDSA": 0,
+	}
+	for algorithm, scheme := range want {
+		attrs := mapKeyInfoToAttributes(&pairingproto.KeyInfo{KeyID: "k", KeyType: "signing", Algorithm: algorithm})
+		var hash crypto.Hash
+		if scheme != 0 {
+			hash = phoneAlgorithmHashes[algorithm]
+		}
+		if attrs.SignatureAlgorithm != scheme || attrs.Hash != hash {
+			t.Errorf("%s lists as %v with %v, want %v with %v", algorithm, attrs.SignatureAlgorithm, attrs.Hash, scheme, hash)
+		}
+	}
+}
+
 // TestPhoneSigner_PSSOptionsNeedAPSKey checks that every key that is no PS*
 // key refuses PSS options, whatever salt length they name, before anything is
 // sent, and still signs with its own options.

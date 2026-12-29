@@ -44,7 +44,7 @@ import (
 // algorithm, and the hash each algorithm applies to what it signs.
 var phoneKeyAlgorithms = map[string]crypto.Hash{
 	"ES256": crypto.SHA256, "ES384": crypto.SHA384, "RS256": crypto.SHA256,
-	"PS256": crypto.SHA256, "PS384": crypto.SHA384, "PS512": crypto.SHA512,
+	"PS256": crypto.SHA256, "PS384": crypto.SHA384, "PS512": crypto.SHA512, "RS512": crypto.SHA512,
 }
 
 // isPSS reports whether algorithm is one of the phone's RSA-PSS algorithms.
@@ -138,7 +138,7 @@ func setupPhoneService(t *testing.T) (*xkms.XKMSService, *hashingPhone) {
 	_, edKey, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
 	device := &hashingPhone{keys: map[string]crypto.Signer{
-		"ES256": p256, "ES384": p384, "RS256": rsaKey, "PS256": rsaKey, "PS384": rsaKey, "PS512": rsaKey, "EdDSA": edKey,
+		"ES256": p256, "ES384": p384, "RS256": rsaKey, "PS256": rsaKey, "PS384": rsaKey, "PS512": rsaKey, "RS512": rsaKey, "EdDSA": edKey,
 	}}
 
 	provider, err := phone.NewBackend(&phone.Config{
