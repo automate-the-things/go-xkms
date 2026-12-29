@@ -210,9 +210,21 @@ func decodeResult(data []byte) (*AttestationResult, error) {
 	return &result, nil
 }
 
+// decodeQuoteClock reads the clock of a stored ResultRecord and nothing else
+// of it. The clock is a member of the record, outside the versioned result.
+func decodeQuoteClock(data []byte) (QuoteClock, error) {
+	var stored struct {
+		QuoteClock QuoteClock `json:"quote_clock"`
+	}
+	if err := json.Unmarshal(data, &stored); err != nil {
+		return QuoteClock{}, err
+	}
+	return stored.QuoteClock, nil
+}
+
 // decodeRecord decodes a stored ResultRecord. Its result goes through
-// decodeResult first: the subject and the clock of a record of another
-// version are not read either.
+// decodeResult first: a record of another version is refused as such,
+// whatever its subject and its clock look like.
 func decodeRecord(data []byte) (*ResultRecord, error) {
 	var stored struct {
 		Result json.RawMessage `json:"result"`
@@ -280,8 +292,8 @@ func (r *Results) List(ctx context.Context, tenant string) ([]ResultRecord, erro
 
 // Record writes result as the latest of the tenant's attestation key in
 // akCertificate, appraised from a quote taken at quoteClock. A stored
-// result of a newer quote is kept: a replayed older quote is appraised but
-// does not replace it. A result that could not be recorded is an error, and
+// result of a newer quote is kept, also one of another format version: a
+// replayed older quote is appraised but does not replace it. A result that could not be recorded is an error, and
 // one of another format version is ErrUnsupportedResultFormat.
 func (r *Results) Record(ctx context.Context, tenant string, akCertificate []byte, result *AttestationResult, quoteClock QuoteClock) error {
 	return r.recordSubject(ctx, tenant, AttestationSubject(akCertificate), result, quoteClock)
@@ -291,11 +303,14 @@ func (r *Results) Record(ctx context.Context, tenant string, akCertificate []byt
 // subject. The appraisal records under the subject of the leaf DER it
 // verified, so the leaf is never read as PEM a second time.
 //
-// A stored record of another format version is replaced, whatever its clock
-// says. No other format is supported, so it is no result to any reader:
-// Latest refuses it and List leaves it out. Its clock is part of the format
-// this code does not read and orders nothing, and keeping the record would
-// leave the attestation key without a readable result for good.
+// The clock of the stored record is read apart from its result, so a record
+// orders the same whether or not this code can read the result in it: one of
+// another format version is replaced by the appraisal of a quote that is not
+// older, and kept against an older one. Replacing it whatever its clock says
+// would let an older passing appraisal take the place of a newer failing one
+// after a format change. Until a quote that is not older is recorded, Latest
+// refuses the kept record and List leaves it out. A record whose clock cannot
+// be read orders nothing and is replaced.
 func (r *Results) recordSubject(ctx context.Context, tenant, subject string, result *AttestationResult, quoteClock QuoteClock) error {
 	if result == nil {
 		return ErrNilRequest
@@ -319,9 +334,7 @@ func (r *Results) recordSubject(ctx context.Context, tenant, subject string, res
 			return err
 		}
 		if found {
-			// A record that does not decode, one of another format version
-			// included, carries no clock to order by, so it is replaced.
-			if record, err := decodeRecord(existing); err == nil && quoteClock.Before(record.QuoteClock) {
+			if kept, err := decodeQuoteClock(existing); err == nil && quoteClock.Before(kept) {
 				return nil
 			}
 		}
