@@ -57,12 +57,16 @@ const (
 	memberCount    = 3
 	rootCommonName = "cluster-databases test root CA"
 
-	// startBudget bounds the start of a member and the time a new cluster
-	// takes to accept what that start creates, and settleBudget the time
-	// a record takes to reach a member or a write to find a leader. Both are
-	// failure bounds: each wait ends as soon as its condition holds.
-	startBudget  = 3 * time.Minute
-	settleBudget = time.Minute
+	// startBudget bounds the start of a member, featureBudget the time a new
+	// cluster takes to accept what that start creates, and settleBudget the
+	// time a record takes to reach a member or a write to find a leader. All
+	// are failure bounds: each wait ends as soon as its condition holds.
+	// featureBudget is the longest, since a new cluster activates its
+	// features one after the other, each with writes that reach the disk of
+	// a majority, and the verifiable log is not among the first.
+	startBudget   = 3 * time.Minute
+	featureBudget = 6 * time.Minute
+	settleBudget  = time.Minute
 )
 
 // member is one xkmsd of the cluster. srv is nil while it is stopped.
@@ -271,7 +275,7 @@ func (m *member) closeStandIn(t *testing.T) {
 // cluster refuses each until every member has recorded that it supports it;
 // the cluster keeps the record, so the members started later find it.
 func awaitFeatures(ctx context.Context, node *qrdbnode.Node) error {
-	ctx, cancel := context.WithTimeout(ctx, startBudget)
+	ctx, cancel := context.WithTimeout(ctx, featureBudget)
 	defer cancel()
 	ctx, err := node.ServiceContext(ctx)
 	if err != nil {
