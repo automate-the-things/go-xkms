@@ -22,7 +22,9 @@ import (
 	"crypto/rsa"
 	"fmt"
 	"io"
+	"reflect"
 
+	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -123,6 +125,10 @@ func (o *Opaque) Public() crypto.PublicKey {
 // The rand parameter is provided for compatibility with the crypto.Signer
 // interface but may be ignored by deterministic signing schemes or hardware backends.
 //
+// A handle signs only with the key whose public half Public returns. Once that
+// key has been rotated or replaced, Sign returns an error matching
+// backend.ErrKeyNotFound: get the key again for a handle to the new one.
+//
 // See: https://pkg.go.dev/crypto#Signer
 func (o *Opaque) Sign(
 	rand io.Reader,
@@ -134,6 +140,13 @@ func (o *Opaque) Sign(
 	signer, err := o.keyStore.Signer(context.Background(), o.attrs)
 	if err != nil {
 		return nil, err
+	}
+
+	// The signer is of the key the provider holds now. After a rotation that
+	// is not the key this handle shows, and its signature would not verify
+	// under Public.
+	if !publicKeysEqual(o.pub, signer.Public()) {
+		return nil, &errs.Wrapped{Msg: "opaque: the key was replaced after this handle was taken", Err: backend.ErrKeyNotFound}
 	}
 
 	return signer.Sign(rand, digest, opts)
@@ -257,7 +270,13 @@ func publicKeysEqual(a, b crypto.PublicKey) bool {
 		return bytes.Equal(aPub, bPub)
 
 	default:
-		// Fallback to direct comparison for unknown types
-		return a == b
+		// A key type of the standard library or of a provider that compares
+		// itself.
+		if aPub, ok := a.(interface{ Equal(crypto.PublicKey) bool }); ok {
+			return aPub.Equal(b)
+		}
+		// A provider's own type (bytes, or a pointer that is new on every
+		// load) is compared by content.
+		return reflect.DeepEqual(a, b)
 	}
 }

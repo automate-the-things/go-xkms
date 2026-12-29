@@ -1880,8 +1880,7 @@ func (p *typedProvider) RotateKey(ctx context.Context, attrs *types.KeyAttribute
 }
 
 // TestCompositeRotateKey_RefusesAKeyThatIsNotHeldByName rotates keys for which
-// a temporary key would take the old key's place, or could not be removed.
-// Nothing may be generated for them.
+// a temporary key would take the old key's place. Nothing may be generated for them.
 func TestCompositeRotateKey_RefusesAKeyThatIsNotHeldByName(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -1903,10 +1902,10 @@ func TestCompositeRotateKey_RefusesAKeyThatIsNotHeldByName(t *testing.T) {
 			},
 		},
 		{
-			name:  "PKCS#11 secret key",
+			name:  "secret key on a PIV token",
 			attrs: rotationSymmetricAttrs(),
 			wrap: func(p *rotationProvider, _ *types.KeyAttributes) types.KeyProvider {
-				return &typedProvider{rotationProvider: p, typ: types.BackendTypePKCS11}
+				return &slotProvider{rotationProvider: p}
 			},
 		},
 	}
@@ -2048,6 +2047,7 @@ func TestCompositeRotateKey_ProviderRotation(t *testing.T) {
 		{types.BackendTypeSoftware, false, false},
 		{types.BackendTypeSoftware, true, false},
 		{types.BackendTypePKCS11, false, false},
+		{types.BackendTypePKCS11, true, false},
 	}
 	for _, tt := range tests {
 		t.Run(fmt.Sprintf("%s symmetric=%t", tt.typ, tt.symmetric), func(t *testing.T) {
