@@ -272,6 +272,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **validation-registry** — module validations by certificate number, signed and logged — [#3499](../../issues/3499) — open
 - **attestation-manifest** — the layered, signed manifest of a service — [#3500](../../issues/3500), [#4136](../../issues/4136) — open
 - **trust-boundary-statement** — who can read, deny or must be trusted, computed from claims — [#3501](../../issues/3501) — open
+- **tenant-limits** — go-xkms registers certificate authorities, virtual TPMs and ACME accounts as dimensions of a tenant's plan, and certificates have one limit — [#4494](../../issues/4494), [docs/plans/4494.md](docs/plans/4494.md) — blocked: go-qrdb `tenant-plans` (go-qrdb#3741)
 - **tenant-ca-definitions** — a tenant's certificate authorities as definitions: read, update, delete and lookup by name on every transport; a revocation list for each authority; a delete refused while a certificate is valid — [#4125](../../issues/4125), [docs/plans/4125.md](docs/plans/4125.md) — open; consumer go-quicbaas `iac-contract-extended`
 - **manifest-disclosure** — selective disclosure by claim, exact versions to customers by default — [#3503](../../issues/3503) — open
 - **manifest-session-binding** — fresh evidence bound to the serving key and the TLS session — [#3504](../../issues/3504) — open
