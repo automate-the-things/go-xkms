@@ -25,6 +25,10 @@ var (
 
 	// ErrDirRequired is returned when Open is given no directory.
 	ErrDirRequired = errors.New("preseal: a record directory is required")
+
+	// errNoWrappingKey is the cause of an UnsealError for a record that is
+	// JSON but not an entry of this store.
+	errNoWrappingKey = errors.New("preseal: the record has no wrapping key")
 )
 
 // OpenError is returned when the record storage cannot be opened or

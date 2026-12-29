@@ -75,6 +75,41 @@ func TestStore_SimulatorRoundTripsUnderThePlatformPolicy(t *testing.T) {
 	require.Equal(t, []byte("87654321"), pin, "resealing must replace the PIN")
 }
 
+// TestStore_SimulatorKeepsTheCloudCredentialDocuments proves the credential
+// document of each cloud provider, longer than a TPM object holds, comes back
+// unchanged from a reopened store, and that one is not read under the name of
+// another.
+func TestStore_SimulatorKeepsTheCloudCredentialDocuments(t *testing.T) {
+	ctx := context.Background()
+	tpm := openSimulator(t).TPM()
+	dir := t.TempDir()
+	documents := providerDocuments(t)
+
+	store, err := Open(tpm, dir, nil)
+	require.NoError(t, err)
+	for name, document := range documents {
+		require.NoError(t, store.Put(ctx, name, document), name)
+	}
+	require.NoError(t, store.Close())
+
+	reopened, err := Open(tpm, dir, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, reopened.Close()) })
+	for name, document := range documents {
+		got, err := reopened.Get(ctx, name)
+		require.NoError(t, err, name)
+		require.Equal(t, document, got, name)
+	}
+
+	const gcp, azure = "platform-store/platform/gcpkms-credential", "platform-store/platform/azurekv-credential"
+	record, err := reopened.records.Get(ctx, gcp)
+	require.NoError(t, err)
+	require.NoError(t, reopened.records.Put(ctx, azure, record))
+	_, err = reopened.Get(ctx, "platform/azurekv-credential")
+	var unsealErr *UnsealError
+	require.ErrorAs(t, err, &unsealErr)
+}
+
 // TestStore_SimulatorRefusesAfterThePlatformChanges proves a PCR change on
 // the platform policy's PCR makes the TPM refuse the PIN with a typed
 // error, rather than releasing it or failing opaquely.

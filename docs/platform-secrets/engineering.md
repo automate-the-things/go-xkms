@@ -65,9 +65,9 @@ Every name is stored under the internal key prefix `platform-store/`
 |---|---|---|
 | `SecretUserPIN` | `platform/user-pin` | — |
 | `SecretLUKSPassphrase` | `platform/luks-passphrase` | — |
-| `SecretPKCS11PIN` | `platform/pkcs11-pin` | `pkg/pkcs11strategy/sealed_pin.go:54`, `pkg/preseal/store.go:44` |
+| `SecretPKCS11PIN` | `platform/pkcs11-pin` | `pkg/pkcs11strategy/sealed_pin.go:54`, `pkg/preseal/store.go:53` |
 | `SecretTPM2Auth` | `platform/tpm2-auth` | — |
-| `SecretVaultToken` | `platform/vault-token` | `pkg/preseal/store.go:48` |
+| `SecretVaultToken` | `platform/vault-token` | `pkg/preseal/store.go:57` |
 
 A cloud seal with `credential_source: preseal` reads
 `platform/<strategy>-credential` from the pre-barrier store; that name has no
