@@ -559,13 +559,15 @@ func TestBackend_MLDSA_FirstSignSendsNoSigningRequest(t *testing.T) {
 
 // TestBackend_MLDSA_ListKeysReportsTheSetOfThePinnedVersion proves a listed
 // key names the parameter set of the version that signs, not that of the
-// version template, which describes future versions only.
+// version template, which describes future versions only, and names none when
+// that version's public key cannot be read.
 func TestBackend_MLDSA_ListKeysReportsTheSetOfThePinnedVersion(t *testing.T) {
 	ctx := context.Background()
 	for _, tt := range []struct {
 		name      string
 		version   kmspb.CryptoKeyVersion_CryptoKeyVersionAlgorithm
 		template  kmspb.CryptoKeyVersion_CryptoKeyVersionAlgorithm
+		readErr   error
 		quantum   *types.QuantumAttributes
 		signature x509.SignatureAlgorithm
 	}{
@@ -589,6 +591,13 @@ func TestBackend_MLDSA_ListKeysReportsTheSetOfThePinnedVersion(t *testing.T) {
 			quantum:   &types.QuantumAttributes{Algorithm: types.QuantumAlgorithmMLDSA44},
 			signature: x509.MLDSA44,
 		},
+		{
+			name:      "public key read denied",
+			version:   kmspb.CryptoKeyVersion_PQ_SIGN_ML_DSA_65,
+			template:  kmspb.CryptoKeyVersion_PQ_SIGN_ML_DSA_65,
+			readErr:   status.Error(codes.PermissionDenied, "denied"),
+			signature: types.UnsupportedSignatureAlgorithm,
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			client := &MockKMSClient{}
@@ -606,12 +615,18 @@ func TestBackend_MLDSA_ListKeysReportsTheSetOfThePinnedVersion(t *testing.T) {
 			client.ListCryptoKeysFunc = func(context.Context, *kmspb.ListCryptoKeysRequest, ...interface{}) ([]*kmspb.CryptoKey, error) {
 				return []*kmspb.CryptoKey{key}, nil
 			}
+			if tt.readErr != nil {
+				client.GetPublicKeyFunc = func(context.Context, *kmspb.GetPublicKeyRequest, ...interface{}) (*kmspb.PublicKey, error) {
+					return nil, tt.readErr
+				}
+			}
 			b, err := NewBackendWithClient(cfg, client)
 			require.NoError(t, err)
 
 			listed, err := b.ListKeys(ctx)
 			require.NoError(t, err)
 			require.Len(t, listed, 1)
+			assert.Equal(t, "signing", listed[0].CN)
 			assert.Equal(t, tt.quantum, listed[0].QuantumAttributes)
 			assert.Equal(t, tt.signature, listed[0].SignatureAlgorithm)
 		})
