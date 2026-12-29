@@ -272,8 +272,14 @@ func tlsKeyAttrs3061() *types.KeyAttributes {
 	return &types.KeyAttributes{CN: "test-cn", StoreType: types.StoreAWSKMS, KeyType: types.KeyTypeTLS}
 }
 
-// certForKey returns a certificate for key that presents sans.
+// certForKey returns a certificate for key that presents sans and is valid now.
 func certForKey(key *ecdsa.PrivateKey, sans *ca.SubjectAlternativeNames) (*x509.Certificate, error) {
+	return certForKeyUntil(key, sans, time.Now().Add(time.Hour))
+}
+
+// certForKeyUntil is certForKey for a certificate of one day that ends at
+// notAfter.
+func certForKeyUntil(key *ecdsa.PrivateKey, sans *ca.SubjectAlternativeNames, notAfter time.Time) (*x509.Certificate, error) {
 	serial, err := rand.Int(rand.Reader, big.NewInt(1<<62))
 	if err != nil {
 		return nil, err
@@ -281,8 +287,8 @@ func certForKey(key *ecdsa.PrivateKey, sans *ca.SubjectAlternativeNames) (*x509.
 	template := &x509.Certificate{
 		SerialNumber: serial,
 		Subject:      pkix.Name{CommonName: "test-cn"},
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(time.Hour),
+		NotBefore:    notAfter.Add(-24 * time.Hour),
+		NotAfter:     notAfter,
 		DNSNames:     sans.DNS,
 	}
 	for _, ip := range sans.IPs {
