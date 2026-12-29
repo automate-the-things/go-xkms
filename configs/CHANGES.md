@@ -220,19 +220,9 @@ go build -o bin/xkmsd ./cmd/server
 
 ### Production Installation
 
-```bash
-# Install using the provided script
-sudo ./configs/install.sh
-
-# Or manually:
-sudo useradd --system --no-create-home xkms
-sudo mkdir -p /etc/xkms /var/lib/xkms /var/run/xkms
-sudo cp bin/xkmsd /usr/bin/
-sudo cp configs/xkmsd.yaml.example /etc/xkms/xkmsd.yaml
-sudo cp configs/xkmsd.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now xkmsd
-```
+Follow [docs/deployment/single-node.md](../docs/deployment/single-node.md): it
+installs one node from the files of a release, initializes it and starts the
+service.
 
 ### Configuration Reload
 
