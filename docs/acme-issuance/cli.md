@@ -1,13 +1,13 @@
 # ACME Issuance — CLI
 
-> **Status: NORMATIVE** · Feature: `acme-issuance` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `acme-issuance` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 Two binaries cover ACME, on opposite sides of the protocol:
 
 - **`trusted-acme-client`** (`cmd/acme-client`) is the automated client
   side — an ACME client that requests, renews, and deploys certificates.
-  Command groups: `account`, `cert`, `device`, `service`, plus `serve` and
-  `version`.
+  Command groups: `account`, `cert`, `device`, `service`, plus `version` and,
+  in a binary built with the `gui` tag, `serve`.
 - **`xkmsctl acme`** (`cmd/xkmsctl`) is the CA operator's administration
   surface for the ACME server itself — accounts, issued certificates,
   external account bindings (EAB), and CA status/statistics — documented in
@@ -19,44 +19,49 @@ The CA operator's *certificate hierarchy* verbs (`ca sign-csr`, `ca issue`,
 `ca revoke`, `ca crl`) are a separate, non-ACME surface documented at
 [`../certificate-authority/cli.md`](../certificate-authority/cli.md).
 
-## `cactl` is retired, not undocumented
+## No `cactl` binary
 
-Older documentation described a `cactl` binary. **There is no
-`cmd/cactl` in go-xkms and there never was.** `cactl` belonged to a separate
-standalone CA project that was decommissioned in August 2026, its CA
-functionality having been folded into go-xkms as `TrustedCA` and the ACME
-implementation documented here. `trusted-acme-client` is the surviving client.
-
-One former live consequence: `test/integration/cactl` drove a `cactl` binary
-that could not resolve, and the compose file that ran it
-(`test/integration/acme-docker-compose.integration.yml`) built from a
-sibling `go-trusted-ca` checkout that does not exist in this repository.
-go-xkms#949 replaced that test package with `test/integration/acmeadmin`,
-which drives `xkmsctl acme --acme-transport rest` instead, and replaced the
-compose file with `test/integration/acmeadmin/docker-compose.yml`, which
-builds `xkmsd` and `xkmsctl` from this repository.
+go-xkms has no `cactl`; `trusted-acme-client` is the ACME client. The
+integration suite `test/integration/acmeadmin` drives
+`xkmsctl acme --acme-transport rest` against an `xkmsd` that its own
+`docker-compose.yml` builds from this repository.
 
 ## Global flags
 
-Registered on the root command (`cmd/acme-client/main.go:116`):
+Registered on the root command (`cmd/acme-client/main.go:110-112`):
 
 | Flag | Type | Default | Purpose |
 |---|---|---|---|
-| `--config`, `-c` | string | `~/.trusted-acme-client.yaml` | Config file path |
+| `--config`, `-c` | string | the first file found on the search path below | Config file path |
 | `--log-level` | string | `info` | `debug`, `info`, `warn`, `error` |
 | `--log-format` | string | `json` | `json`, `text` |
 
-All three are bound to viper, so the config file and the flags are one
-namespace.
+Without `--config` the client looks for `~/.trusted-acme-client.yaml`, then
+`~/.config/trusted-acme-client/config.yaml`, then
+`/etc/trusted-acme/client-config.yaml` (`pkg/acme/client/service/config.go`,
+`configSearchPaths`). With none of them it runs on its defaults.
+
+`--log-level` is the key `logging.level` and `--log-format` the key
+`logging.format`. An environment variable `ACME_CLIENT_<KEY>` (`.` and `-`
+become `_`, as in `ACME_CLIENT_LOGGING_LEVEL`) overrides the file for a key
+that has a default or a flag, or that the file sets. A flag overrides both. An
+unknown log level is refused.
+
+Without a subcommand, a binary built with the `gui` tag opens the desktop GUI
+when a display is available. Otherwise it prints the help (`runRoot`,
+`cmd/acme-client/main.go:127`).
+
+Each command is its own process and reads the config file at start. No command
+writes the config file.
 
 ## `trusted-acme-client account`
 
 | Verb | Args | Purpose |
 |---|---|---|
-| `account add <name>` | account name | Add an ACME account configuration |
+| `account add <name>` | account name | Check account settings; saves nothing (see below) |
 | `account list` | — | List configured accounts |
 | `account show <name>` | account name | Account detail |
-| `account remove <name>` | account name | Remove an account |
+| `account remove <name>` | account name | Check that an account can be removed: it must exist and no certificate spec may name it. The config file is not changed |
 
 ### `account add <name>`
 
@@ -70,7 +75,7 @@ namespace.
 
 ```
 trusted-acme-client account add prod \
-    --directory https://kms.example.com:8443/api/v1/acme/directory \
+    --directory https://acme.example.com:8443/acme/directory \
     --email ops@example.com \
     --key-algorithm ECDSA --key-curve P-384
 ```
@@ -85,12 +90,40 @@ account loaded from the configuration file
 software key never stands in for a hardware one: an account key is a
 certificate-issuing capability.
 
-`account add` only stores this configuration locally; it makes no ACME
-`newAccount` request. The account is registered with the directory server
-the first time a command that needs an order for it runs — `cert request`,
-`cert renew`, or `device enroll`/`device attest` — and every later command
-reuses the same registration, since it is idempotent server-side (RFC 8555
-§7.3.1).
+`account add` checks these settings, but it does not save them: the account
+exists only until the command ends. It makes no ACME `newAccount` request. To
+use an account in the other commands, write it to the config file:
+
+```yaml
+accounts:
+  prod:
+    directory: https://acme.example.com:8443/acme/directory
+    email: ops@example.com
+    key:
+      algorithm: ECDSA
+      store: software
+      ecc:
+        curve: P-384
+    trusted_roots:              # PEM text of the CA that signed the server's TLS certificate
+      - |
+        -----BEGIN CERTIFICATE-----
+        ...
+        -----END CERTIFICATE-----
+    eab:                        # only when the server requires external account binding
+      kid: <key ID>
+      hmac_key: <MAC key, base64url>
+```
+
+The client does not use the system's trusted roots. Name the CA of an
+`https://` directory in `trusted_roots`. The entries are PEM text, not file
+paths. With `trusted_roots` set, the client refuses plain HTTP for every
+request and redirect.
+
+The account is registered with the directory server when a command that needs
+an order for it runs — `cert request`, `cert renew`, or `device
+enroll`/`device attest`. The account key lives only as long as the process, so
+each such command registers a new account. One long-running process
+(`service start`, `serve`) keeps its account.
 
 ## `trusted-acme-client cert`
 
@@ -102,18 +135,61 @@ name.
 |---|---|---|---|
 | `cert request <name>` | spec name | — | Request a new certificate for the spec |
 | `cert list` | — | `--account <name>` (filter) | List certificates |
-| `cert show <name>` | spec name | — | Certificate detail |
-| `cert renew <name>` | spec name | — | Renew |
-| `cert revoke <name>` | spec name | `--reason <int>` (default `0`) | Revoke — `0` unspecified, `1` keyCompromise, `4` superseded |
-| `cert deploy <name>` | spec name | — | Deploy the issued certificate per the spec |
+| `cert show <name>` | spec name | — | The spec. Certificate details appear only in the process that issued the certificate |
+| `cert renew <name>` | spec name | — | Renew: a new request for the spec, with a new key |
+| `cert revoke <name>` | spec name | `--reason <int>` (default `0`) | Revoke — `0` unspecified, `1` keyCompromise, `3` affiliationChanged, `4` superseded, `5` cessationOfOperation |
+| `cert deploy <name>` | spec name | — | Write the certificate and key to the paths in the spec's `deploy` block |
 
 ```
 trusted-acme-client cert request web-prod
 trusted-acme-client cert list --account prod
 trusted-acme-client cert renew web-prod
-trusted-acme-client cert revoke web-prod --reason 1
-trusted-acme-client cert deploy web-prod
 ```
+
+A certificate spec, and the settings the client answers `http-01` with:
+
+```yaml
+certificates:
+  web-prod:
+    account: prod
+    subject:
+      cn: www.example.com
+    sans:
+      dns: [www.example.com]
+    key:
+      algorithm: ECDSA
+      store: software
+      ecc:
+        curve: P-256
+    challenge: http-01          # the default
+    deploy:
+      cert_path: /etc/web/tls.crt
+      key_path: /etc/web/tls.key
+      post_hook: systemctl reload web
+    renewal:
+      auto: true
+      days_before: 30
+challenge:
+  http01:
+    port: "80"                  # the client's own responder; host is optional
+    # webRoot: /var/www/html    # or: write the token under a running web server
+```
+
+With `webRoot` set, the client writes the token file there and starts no
+responder. The client sets up only `http-01` for a certificate request.
+
+`deploy` needs both paths. The certificate file has mode 0644 and holds the
+leaf followed by the intermediates; the key file has mode 0600. `post_hook`
+runs through `sh -c` after both files are written.
+
+An issued certificate and its key are managed in process memory. `cert request`
+and `cert renew` write both to disk only when the spec has a `deploy` block
+(`cert_path`, `key_path`, optional `post_hook`), so configure one: without it
+the key is lost when the command ends. For the same reason `cert revoke` and
+`cert deploy`, run as commands of their own, fail with
+`ErrNoIssuedCertificate`: their process has issued nothing
+(`pkg/acme/client/service/certificate_manager.go`, `Revoke`, `Deploy`). To
+revoke, the CA operator uses [`xkmsctl acme cert revoke`](#xkmsctl-acme-cert).
 
 ## `trusted-acme-client device`
 
@@ -163,7 +239,9 @@ silently provisioned, by this command.
 `device attest` issues the certificate for a P-256 key the TPM holds under
 the Platform SRK, named by `common-name`. The key is created on the first
 attestation and reused on later ones. The evidence is a TPM2_Certify of that
-key by the IAK, so the IAK certificate must already be installed in the TPM.
+key by the IAK, so the device needs its IAK certificate: run `device enroll`
+first. On a hardware TPM that certificate is kept in `tpm.key-dir`, so set
+`key-dir` when the two commands run as separate processes.
 The evidence certifies a key, not PCR state, so a `pcr-selection` in the spec
 does not reach the attestation.
 
@@ -171,13 +249,15 @@ does not reach the attestation.
 
 | Verb | Purpose |
 |---|---|
-| `service start` | Start the renewal service |
-| `service status` | Renewal service status |
+| `service start` | Run the renewal service in the foreground until it is interrupted. It checks every 24 hours, first 24 hours after the start, and renews specs with `renewal.auto: true` that expire within `renewal.days_before` days. A spec this process has not issued yet is requested at the first check |
+| `service status` | Count the configured certificate specs and those with automatic renewal; it does not ask a running service |
 
 ## `trusted-acme-client serve`
 
-Runs the client's own HTTP surface (used for the GUI and for challenge
-callbacks).
+Runs the client's web UI and REST API as a web service. The verb exists only in
+a binary built with the `gui` tag (`cmd/acme-client/serve.go:14`). It serves no
+challenge callbacks. `--tls-cert` and `--tls-key` are required unless
+`--no-tls` is set.
 
 | Flag | Type | Default |
 |---|---|---|
@@ -216,14 +296,15 @@ Never run `--no-tls` anywhere real. It is in the flag set for local test loops.
 
 ## `trusted-acme-client version`
 
-Prints version, commit and build date.
+Prints version, commit, build date and Go version. It does not read the config
+file.
 
 ## `xkmsctl acme` (admin)
 
 `xkmsctl acme` administers the ACME certificate authority go-xkms hosts.
 xkmsd serves the ACME admin plane as REST under `/admin` and
-`/api/v1/tenants` on its unified mTLS listener (`cmd/xkmsd/admin.go:71`,
-`:91-106`), not on the RFC 8555 listener (`acme.https_addr`). Every verb goes through the
+`/api/v1/tenants` on its unified mTLS listener (`adminRoutes`,
+`cmd/xkmsd/admin.go:67`, and `newAdminModule`, `:99-120`), not on the RFC 8555 listener (`acme.https_addr`). Every verb goes through the
 ACME admin SDK (`sdk/go/acme`, `sdk/go/acme/client/admin`), never through
 `pkg/acme/admin` directly, and the admin API is permission-gated
 (`pkg/acme/admin`'s `PermissionGate`): a caller lacking the required role
@@ -237,17 +318,18 @@ reading the audit trail are platform-only (go-xkms#1225; see
 ### Connecting
 
 The ACME admin plane is not reachable through `xkmsctl`'s usual
-`--server`/`--transport` flags — those address xkmsd. `acme` subcommands
-take their own connection flags instead:
+`--server`/`--transport` flags — those address xkmsd's key and control
+plane. `acme` subcommands take their own connection flags instead:
 
 | Flag | Type | Default | Purpose |
 |---|---|---|---|
-| `--acme-server` | string | — | **required** — address of the ACME admin API (`https://host:8443`, `grpc://host:9443`, `grpcs://host:9443`, `quic://host:9444`, `mcp://host:9444`, `mcps://host:9444`, or a bare `host:port` routed by `--acme-transport`) |
-| `--acme-transport` | string | `grpc` | transport to use when `--acme-server` carries no scheme: `rest`, `grpc`, `quic`, `mcp` (there is no `unix` adapter for the ACME admin plane) |
+| `--acme-server` | string | — | **required** — address of the ACME admin API (`https://host:8443`, `grpc://host:9443`, `grpcs://host:9443`, `quic://host:8443`, `mcp://host:9444`, `mcps://host:9444`, or a bare `host:port` routed by `--acme-transport`) |
+| `--acme-transport` | string | empty, meaning `grpc` | transport to use when `--acme-server` carries no scheme: `rest`, `grpc`, `quic`, `mcp` (there is no `unix` adapter for the ACME admin plane) |
 
 `xkmsctl`'s usual `--tls-cert`/`--tls-key`/`--tls-ca` flags supply client
-TLS material for `grpcs://`/`mcps://`/`quic://` targets or a bare address
-whose transport requires TLS.
+TLS material for `https://`/`grpcs://`/`mcps://`/`quic://` targets or a bare
+address whose transport requires TLS. A `grpc://` target uses TLS too when any
+of these flags is set.
 
 Every transport connects to xkmsd's admin plane. `rest` (`https://`) and
 `quic` (`quic://`) call the admin REST routes (`pkg/acme/admin/routes.go`)
@@ -337,23 +419,23 @@ xkmsctl acme --acme-server https://ca.example.com:8443 stats
 Opens the Wails desktop admin GUI (`pkg/acme/gui/admin`). The verb exists only
 in a binary built with the `gui` tag (`cmd/xkmsctl/acme_gui.go:14`); the
 default `xkmsctl` has no `acme gui`. Build it with `make build-cli-gui`
-(`Makefile:551`), which adds `gui production webkit2_41` to the CLI tags and
+(`Makefile:639`), which adds `gui production webkit2_41` to the CLI tags and
 needs cgo and webkit2gtk-4.1.
 
 It takes the same connection flags as every other `acme` verb and connects
-through the same SDK client (`newACMEClient`, `cmd/xkmsctl/acme.go:247`), with
+through the same SDK client (`connectACMEAdmin`, `cmd/xkmsctl/acme.go:250`), with
 one difference: `--tls-cert` and `--tls-key` are required, because the admin
 API identifies the operator by client certificate
-(`cmd/xkmsctl/acme_gui.go:127`).
+(`cmd/xkmsctl/acme_gui.go:158`).
 
 ```
 xkmsctl --tls-cert admin.crt --tls-key admin.key --tls-ca ca.crt \
     acme --acme-server grpcs://ca.example.com:9443 gui
 ```
 
-`acmeGUIConfig` (`cmd/xkmsctl/acme_gui.go:122`) resolves the flags into the
-admin app's `GUIConfig`: the transport (`rest` for `http(s)://`, `grpc` for
-`grpc(s)://` or a bare address, `quic`, `mcp`; `acme_gui.go:143`), the address
+`acmeGUIConfig` (`cmd/xkmsctl/acme_gui.go:153`) resolves the flags into the
+admin app's `AdminGUIConfig`: the transport (`rest` for `http(s)://`, `grpc` for
+`grpc(s)://` or a bare address, `quic`, `mcp`; `acme_gui.go:174`), the address
 and the TLS files, keeping the window defaults. The window serves the embedded
 admin SPA (`pkg/acme/web/packages/admin/dist`, `acme_gui.go:105`) and the
 admin REST router in-process; no listening socket is opened. `acmeGUI` blocks
@@ -388,5 +470,6 @@ convention (`error: <message>` to stderr, exit `1`).
 in `test/integration/api/commands/commands.go`.** The ACME suites under
 `test/integration/{acme-client,acmeclient,acme-multiprotocol,rfc8555}` exercise
 the protocol and the client library, but the CLI verbs themselves are not in the
-table-driven multiprotocol parity runner. Every verb on this page is therefore
-one side of a pair whose other side is missing.
+table-driven multiprotocol parity runner. Every `trusted-acme-client` verb is
+therefore one side of a pair whose other side is missing. The `xkmsctl acme`
+verbs do have entries there (`ACMECommands`).

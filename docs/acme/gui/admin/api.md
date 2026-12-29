@@ -1,6 +1,6 @@
 # Admin API Reference
 
-> **Status: REFERENCE** · Last verified: 2026-10-21
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Reference for the desktop admin router in `pkg/acme/gui/admin/api/router.go`.
 
 `adminapi.NewRouter(client trustedca.Client, logger, opts...)`
@@ -17,10 +17,12 @@ paths, so one bundle runs against this router and against xkmsd's `/admin-ui`.
 call is not served, if a route is served that the SPA never calls, or if a
 route is not an ACME admin API route.
 
-Two SPA calls are not served yet, because the SDK (`trustedca.Client`) has no
+Two calls of that client are not served, because the SDK (`trustedca.Client`) has no
 operation for them: `GET /admin/audit` (Audit Log view) and
 `PUT /api/v1/tenants/{id}/default-intermediate-ca`. On the desktop they answer
-404; xkmsd serves both.
+404; xkmsd serves both. The shared `setup.ts` and `barrier.ts` clients call
+`/admin/setup/*`, `/admin/barrier/*` and `/admin/algorithms`. This router
+serves none of them, and xkmsd serves only `/admin/algorithms`.
 
 ## Endpoints
 
@@ -44,7 +46,8 @@ Routes are registered at `pkg/acme/gui/admin/api/router.go:45-100`.
 **List query params** (certificates, accounts, orders): `page` (default 1),
 `per_page` (default 20), `status`. Certificates also take `expires_days`, a
 positive day count that keeps only certificates expiring within it; any other
-value is a 400 (`pkg/acme/gui/admin/api/cert_handlers.go:41`).
+value is a 400 (`pkg/acme/gui/admin/api/cert_handlers.go:41`). They also take
+`subject`. Orders also take `account_id`.
 
 **Revoke request** (`pkg/acme/gui/admin/api/cert_handlers.go:28`):
 ```json
@@ -56,7 +59,7 @@ value is a 400 (`pkg/acme/gui/admin/api/cert_handlers.go:41`).
 | Method | Path | Description |
 |--------|------|-------------|
 | GET | `/admin/orders` | List orders (paginated) |
-| GET | `/admin/orders/{id}` | Get order by ID |
+| GET | `/admin/orders/{id}` | Get order by ID; needs `?account_id=`, 400 `INVALID_PARAM` without it |
 
 ### Accounts
 
@@ -68,24 +71,27 @@ value is a 400 (`pkg/acme/gui/admin/api/cert_handlers.go:41`).
 
 ### Tenants
 
-Tenant paths below are relative to `/api/v1`.
+Tenant paths below are relative to `/api/v1`. The collection path has a
+trailing slash.
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | `/tenants` | List tenants; `status` filters on the go-qrdb status (`active`, `suspended`, `disabled`), 400 `INVALID_TENANT_STATUS` for an unknown status |
-| POST | `/tenants` | Create a tenant |
+| GET | `/tenants/` | List tenants; `status` filters on the go-qrdb status (`active`, `suspended`, `disabled`), 400 `INVALID_TENANT_STATUS` for an unknown status |
+| POST | `/tenants/` | Create a tenant |
 | GET | `/tenants/{id}` | Get tenant by ID |
 | PUT | `/tenants/{id}` | Update a tenant |
 | DELETE | `/tenants/{id}` | Delete a tenant |
 | PUT | `/tenants/{id}/status` | Move the tenant to a go-qrdb status (`active`, `suspended`, `disabled`); 400 `INVALID_TENANT_STATUS` for an unknown status, 403 `FORBIDDEN` for a tenant-scoped caller, 409 `TENANT_STATUS_TRANSITION` for a move go-qrdb does not allow, 404 `NOT_FOUND` |
 
 **Create tenant request** (`CreateTenantRequest`,
-`sdk/go/acme/client/admin/types.go:113`; settings fields from
+`sdk/go/acme/client/admin/types.go:115`; settings fields from
 `TenantSettingsInfo`):
 ```json
 {
   "id": "acme-corp",
   "name": "ACME Corporation",
+  "admin_username": "alice",
+  "admin_key_fingerprint": "<64 hex characters>",
   "settings": {
     "max_certificates": 1000,
     "require_eab": true,
@@ -93,6 +99,11 @@ Tenant paths below are relative to `/api/v1`.
   }
 }
 ```
+
+`admin_username` and `admin_key_fingerprint` name the tenant's first admin and
+are required. The fingerprint is the lowercase hex SHA-256 of the admin key's
+DER SubjectPublicKeyInfo. A refused request answers 400 `VALIDATION_ERROR`; an
+existing tenant answers 409 `ALREADY_EXISTS`.
 
 ### Tenant CAs
 
@@ -141,7 +152,7 @@ are omitted when empty:
 { "success": false, "error": { "code": "...", "message": "..." } }
 ```
 
-A list answers `{ "data": [ ... ], "pagination": { } }`. The shared SPA client
+A list answers `{ "success": true, "data": [ ... ], "pagination": { } }`. The shared SPA client
 (`pkg/acme/web/packages/shared/src/api/client.ts`) hands a list to its caller
 with that envelope intact, so the stores read `data` and `pagination`; it
 unwraps `data` only for a single object. `spa_envelope_test.go` checks the
