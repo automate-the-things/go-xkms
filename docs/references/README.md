@@ -5,9 +5,10 @@
 
 Public specification documents this project implements against. Nothing here
 is proprietary; each entry is a publicly published standard, kept locally so
-implementation work does not depend on the publisher's site staying up. A text
-that prints example private keys is linked instead, with its SHA-256: a secret
-scan reports such keys, and a text is kept unchanged or not at all.
+implementation work does not depend on the publisher's site staying up. An
+entry that says no copy is kept links its text instead and gives the SHA-256.
+That is so for a text with example private keys that a secret scan reports,
+among others: a text is kept unchanged or not at all.
 
 Each entry names the document's revision and date, the documents that update
 it, and its verified technical errata. An updating document has a copy here
