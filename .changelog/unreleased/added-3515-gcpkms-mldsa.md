@@ -1,0 +1,1 @@
+- **GCP Cloud KMS signs with ML-DSA (#3515)** — name one existing ML-DSA key per parameter set in `backends.gcpkms.mldsa_probe_keys`, and `xkmsd` generates and signs with ML-DSA keys of those sets in Cloud KMS. It signs with each named key when it starts, and does not start when one fails.
