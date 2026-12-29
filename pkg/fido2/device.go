@@ -247,12 +247,14 @@ func (d *CTAPHIDDevice) sendCommand(cid uint32, cmd byte, data []byte, timeout t
 			return nil, err
 		}
 	case <-ctx.Done():
+		skipped := w.takeLast()
 		d.abandon(w)
-		if cancelPacket == nil || !w.last.Load() {
+		if cancelPacket == nil || skipped {
 			return nil, ErrOperationTimeout
 		}
-		// The key may hold the whole command, and its answer may already be
-		// here. The writer sends the cancel.
+		// The last packet went out or is about to: the key may hold the whole
+		// command, and its answer may already be here. The writer sends the
+		// cancel.
 		d.late = d.startReader(cid, cmd)
 		return d.lateAnswer()
 	}
@@ -294,8 +296,14 @@ type writer struct {
 	result    chan error    // unbuffered: the outcome, while someone waits for it
 	abandoned chan struct{} // closed when nobody does any more
 	ended     chan struct{} // closed once the writer no longer uses the device
-	last      atomic.Bool   // the last packet is the next one, or went out
+	last      atomic.Bool   // taken by takeLast
 }
+
+// takeLast settles, once, whether the last packet goes out. The writer takes it
+// to write that packet, whatever happens after that. A caller that gives the
+// command up takes it so that the packet never goes out. It returns false when
+// the other one was first.
+func (w *writer) takeLast() bool { return w.last.CompareAndSwap(false, true) }
 
 // startWriter writes packets in order and starts none after ctx has ended. When
 // the last packet still goes out after the writer was abandoned, the key holds
@@ -308,7 +316,7 @@ func (d *CTAPHIDDevice) startWriter(ctx context.Context, packets [][]byte, lateC
 	}
 	go func() {
 		defer close(w.ended)
-		err := d.writeAll(ctx, packets, &w.last)
+		err := d.writeAll(ctx, packets, w)
 		select {
 		case w.result <- err:
 		case <-w.abandoned:
@@ -329,13 +337,15 @@ func (d *CTAPHIDDevice) abandon(w *writer) {
 	d.writing = w.ended
 }
 
-// writeAll writes packets in order and starts none after ctx has ended. It sets
-// last before it checks ctx for the last packet, so a caller that sees ctx ended
-// and last unset knows that this packet never goes out.
-func (d *CTAPHIDDevice) writeAll(ctx context.Context, packets [][]byte, last *atomic.Bool) error {
+// writeAll writes packets in order for w and starts none after ctx has ended,
+// except that a last packet it has taken goes out: the caller then waits for the
+// answer. When the caller took it first, writeAll leaves it out.
+func (d *CTAPHIDDevice) writeAll(ctx context.Context, packets [][]byte, w *writer) error {
 	for i, packet := range packets {
-		last.Store(i == len(packets)-1)
 		if ctx.Err() != nil {
+			return ErrOperationTimeout
+		}
+		if i == len(packets)-1 && !w.takeLast() {
 			return ErrOperationTimeout
 		}
 		if _, err := d.device.Write(packet); err != nil {
