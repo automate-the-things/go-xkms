@@ -272,9 +272,13 @@ func TestAppend_EmbedderWithoutADelegationRefused(t *testing.T) {
 
 // tlogReads calls each reading verb for tenant's external log.
 func tlogReads(svc *XKMSService, ctx context.Context, tenant string) map[string]error {
-	_, head := svc.TransparencyLogHead(ctx, &transport.TransparencyLogHeadRequest{TenantID: tenant, Log: "external"})
-	_, incl := svc.TransparencyLogInclusionProof(ctx, &transport.TransparencyLogInclusionProofRequest{TenantID: tenant, Log: "external", Size: 1})
-	_, cons := svc.TransparencyLogConsistencyProof(ctx, &transport.TransparencyLogConsistencyProofRequest{TenantID: tenant, Log: "external", Size1: 1, Size2: 2})
+	return tlogReadsOf(svc, ctx, tenant, "external")
+}
+
+func tlogReadsOf(svc *XKMSService, ctx context.Context, tenant, log string) map[string]error {
+	_, head := svc.TransparencyLogHead(ctx, &transport.TransparencyLogHeadRequest{TenantID: tenant, Log: log})
+	_, incl := svc.TransparencyLogInclusionProof(ctx, &transport.TransparencyLogInclusionProofRequest{TenantID: tenant, Log: log, Size: 1})
+	_, cons := svc.TransparencyLogConsistencyProof(ctx, &transport.TransparencyLogConsistencyProofRequest{TenantID: tenant, Log: log, Size1: 1, Size2: 2})
 	return map[string]error{"head": head, "inclusion": incl, "consistency": cons}
 }
 
@@ -304,6 +308,25 @@ func TestTransparencyLog_ReadsNeedGet(t *testing.T) {
 		require.ErrorIs(t, err, errGrantMissing, verb)
 	}
 	require.Empty(t, v.callers)
+}
+
+func TestTransparencyLog_OnlyManagedLogsAreRead(t *testing.T) {
+	svc, v, ctx := tlogService(t, auth.ActionGet)
+	v.head = &vlogwire.Head{Size: 4, Root: []byte("r4")} // a read would sign it
+	for _, name := range []string{"", "other", "External", "tenant-b/external"} {
+		for verb, err := range tlogReadsOf(svc, ctx, "", name) {
+			var invalid *tlog.InvalidLogNameError
+			require.ErrorAs(t, err, &invalid, "%s of %q", verb, name)
+			require.Equal(t, tlog.InvalidLogNameError{Field: "log", Name: name}, *invalid)
+		}
+	}
+	require.Empty(t, v.callers, "a refused name must not reach the node")
+
+	for _, name := range []string{"issuance", "image-signing", "revocation", "external", "manifest", "validation-registry"} {
+		for verb, err := range tlogReadsOf(svc, ctx, "", name) {
+			require.NoError(t, err, "%s of %q", verb, name)
+		}
+	}
 }
 
 func TestTransparencyLog_NotConfigured(t *testing.T) {
