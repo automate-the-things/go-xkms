@@ -104,7 +104,8 @@ func snapshotAKRequest(request *CertificateRequest) (*CertificateRequest, error)
 		cp.TPMSpecification = &specification
 	}
 	if request.IssuerCert != nil {
-		issuer, err := x509.ParseCertificate(request.IssuerCert.Raw)
+		// The parsed certificate keeps slices of its input.
+		issuer, err := x509.ParseCertificate(slices.Clone(request.IssuerCert.Raw))
 		if err != nil {
 			return nil, &errs.Joined{Lead: ErrInvalidCertificate, Detail: "external issuer certificate", Cause: err}
 		}
