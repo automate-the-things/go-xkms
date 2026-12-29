@@ -1486,7 +1486,7 @@ func newQuantumSigner(family *quantumFamily, pool *SessionPool, pubHandle, privH
 // quantumPublicValue reads the encoded public key (CKA_VALUE) of a post-quantum
 // public key object, in the session that found or made the object. It is nil
 // when there is no such object, handle 0, or the token does not give the
-// value: such a key equals no other. A handle that no longer names an object
+// value: such a key equals no other, and does not sign. A handle that no longer names an object
 // is an error, never a key without a value.
 func quantumPublicValue(ctx *pkcs11.Ctx, session pkcs11.SessionHandle, handle pkcs11.ObjectHandle) ([]byte, error) {
 	if handle == 0 {
@@ -2659,7 +2659,8 @@ func (s *pkcs11MLDSASigner) Sign(_ io.Reader, digest []byte, _ crypto.SignerOpts
 // sign with it: the handle of another session may be invalid here, or name an
 // object that took its place. The public key with the same ID must still have
 // the value this signer shows. It is read after the private key is found, so a
-// pair replaced before or between the two searches is refused.
+// pair replaced before or between the two searches is refused. So is a key
+// whose public value the token does not give: nothing tells it from another.
 func (s *pkcs11MLDSASigner) privateKeyIn(session pkcs11.SessionHandle) (pkcs11.ObjectHandle, error) {
 	find := func(class uint) (pkcs11.ObjectHandle, error) {
 		handle, err := s.pool.FindObjectHandle(session, []*pkcs11.Attribute{
@@ -2685,6 +2686,9 @@ func (s *pkcs11MLDSASigner) privateKeyIn(session pkcs11.SessionHandle) (pkcs11.O
 	value, err := quantumPublicValue(s.pool.Ctx(), session, public)
 	if err != nil {
 		return 0, err
+	}
+	if len(value) == 0 {
+		return 0, &errs.Detail{Err: backend.ErrKeyNotFound, Detail: s.label + ": the token gives no public key to tell this key from another"}
 	}
 	if !bytes.Equal(value, s.publicValue) {
 		return 0, &errs.Detail{Err: backend.ErrKeyNotFound, Detail: s.label + ": the token holds another key under this name"}

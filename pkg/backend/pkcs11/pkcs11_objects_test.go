@@ -1833,11 +1833,14 @@ func TestPkcs11MLDSASigner_SignRejectedByToken(t *testing.T) {
 	attrs := ecdsaKeyAttrs("mldsa-unsupported", elliptic.P256())
 	_, err := b.GenerateKey(context.Background(), attrs)
 	require.NoError(t, err)
+	valueIsPoint(t)
+	value, _ := pointOf(t, b, []byte(createKeyID(attrs)))
 	signer := &pkcs11MLDSASigner{
-		pool:      b.Pool(),
-		label:     createKeyID(attrs),
-		algorithm: "ML-DSA-65",
-		family:    quantumFamilyMLDSA,
+		pool:        b.Pool(),
+		label:       createKeyID(attrs),
+		algorithm:   "ML-DSA-65",
+		family:      quantumFamilyMLDSA,
+		publicValue: value,
 	}
 
 	signature, err := signer.Sign(rand.Reader, []byte("message"), crypto.Hash(0))
