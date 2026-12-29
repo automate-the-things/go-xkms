@@ -148,6 +148,40 @@ RFC 5246. TLS itself is RFC 9846.
       §7.6 Golden Measurements;
     - `pkg/tpm2/storagekey.go` SRK template: §7.5.1 Storage Primary Key
       (SRK) Templates; IDevID keys: §7.4.2.
+- AMD's and Intel's specifications of confidential virtual machines. They are
+  named here and not copied. AMD's two carry a Specification Agreement that
+  forbids copying the text and giving it to others, and Intel's carry no
+  licence to copy. Each entry gives the publisher's address and the SHA-256 of
+  the file read there, so a changed file shows.
+  - AMD publication 58019, "Secure VM Service Module for SEV-SNP Guests",
+    Revision 1.01, March 2026.
+    https://docs.amd.com/v/u/en-US/58019.pdf, SHA-256
+    `fc991157b5b87ccf80efc00f4863995dc33fcf97afef906f218e0e0868c3df6e`.
+    Section 7 gives the attestation calls and the report data, SHA-512 of the
+    nonce and the manifest; section 8.3 the vTPM service's manifest, versions 0
+    and 1. Not yet implemented ([plan 2892](../plans/2892.md), slice 5).
+  - AMD publication 56860, "SEV Secure Nested Paging Firmware ABI
+    Specification", Revision 1.60, November 2026.
+    https://docs.amd.com/v/u/en-US/56860_PUB_SEV_SNP, SHA-256
+    `8a40edc58d4829604671b80cd45581387c95134d2e35c6b948ee29fb4b246d9a`.
+    Section 7.3 gives the attestation report (table 27) that
+    `pkg/attestation/vmevidence/snp.go` reads.
+  - Intel, "Intel TDX Data Center Attestation Primitives (Intel TDX DCAP):
+    Quote Generation Library and Quote Verification Library", Revision 0.9,
+    July 2026.
+    https://download.01.org/intel-sgx/latest/dcap-latest/linux/docs/Intel_TDX_DCAP_Quoting_Library_API.pdf,
+    SHA-256 `b96db0704cf44c53a69a424f1987cc6d13efd1f8d765ea3c0b23e7e96a03bb76`.
+    Appendix A.3 gives the quote of version 4, which
+    `pkg/attestation/vmevidence/tdx.go` reads, and appendix A.4 the quote of
+    version 5. The revision number stays the same from issue to issue: the date
+    and the sum tell them apart.
+  - Intel, "Intel TDX Module Architecture Application Binary Interface (ABI)
+    Reference Specification", 348551-009US, November 2026.
+    https://cdrdv2-public.intel.com/865802/intel-tdx-module-abi-spec-348551009.pdf,
+    SHA-256 `c95f80ba7739047331d8f9963093bd1241b0c6a2af6ea1889a46d4994d696560`.
+    Section 3.9.2 defines the report a quote is made from, and section 3.9.7
+    the measurements and runtime registers of the guest in it. The TDX
+    appraisal of [plan 2892](../plans/2892.md), slice 4.
 - `DWG_Smart-Card_CCID_Rev110.pdf` — USB Implementers Forum, "Universal Serial
   Bus Device Class: Smart Card CCID", revision 1.1, 22 April 2005. No package
   here implements CCID framing; the virtual USB CCID smartcard is part of
