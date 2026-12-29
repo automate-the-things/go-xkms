@@ -69,9 +69,14 @@ func passphraseFactor(t *testing.T, mgr *TenantPasswordStoreManager, stores *tes
 	var found *vaultFactor
 	require.NoError(t, stores.Store("tenant-a").Scan(t.Context(), "", func(_ string, value []byte) error {
 		var r record
-		var f vaultFactor
-		if json.Unmarshal(value, &r) == nil && json.Unmarshal(r.Body, &f) == nil && f.Type == FactorPassphrase {
-			found = &f
+		var factors []*vaultFactor
+		if json.Unmarshal(value, &r) != nil || json.Unmarshal(r.Body, &factors) != nil {
+			return nil
+		}
+		for _, f := range factors {
+			if f.Type == FactorPassphrase {
+				found = f
+			}
 		}
 		return nil
 	}))
