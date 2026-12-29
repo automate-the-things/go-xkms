@@ -20,6 +20,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/jeremyhahn/go-xkms/internal/cloudsource"
 	"github.com/jeremyhahn/go-xkms/pkg/cloudidentity"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
@@ -118,6 +119,12 @@ func (c *Config) Validate() error {
 	// Insecure connections are only permitted against a custom endpoint
 	if c.Insecure && c.Endpoint == "" {
 		return &errs.Detail{Err: ErrInvalidConfig, Detail: "insecure requires a custom endpoint"}
+	}
+
+	// A source that holds nil is not equal to nil: it would pass for the
+	// credential to use and panic at the first request
+	if cloudsource.HoldsNil(c.Credentials) {
+		return &errs.Detail{Err: ErrInvalidConfig, Detail: fmt.Sprintf("the credential source must not be nil, got a nil %T", c.Credentials)}
 	}
 
 	// If credentials file is specified and used, verify it exists
