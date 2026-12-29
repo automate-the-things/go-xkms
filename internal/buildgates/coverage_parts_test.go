@@ -152,6 +152,68 @@ func TestCoveragePartsRunEveryShardOnce(t *testing.T) {
 	}
 }
 
+// runBackendStubs runs make test-backend-stubs over a module of one passing
+// package and, when failing, one failing package, and returns its output.
+func runBackendStubs(t *testing.T, failing bool) (string, error) {
+	t.Helper()
+	dir := t.TempDir()
+	files := map[string]string{
+		"go.mod":            "module example.com/stubs\n\ngo 1.24\n",
+		"good/good.go":      "package good\n\nfunc F() int { return 1 }\n",
+		"good/good_test.go": "package good\n\nimport \"testing\"\n\nfunc TestGood(t *testing.T) { t.Log(\"quiet pass\", F()) }\n",
+	}
+	pkgs := "./good"
+	if failing {
+		pkgs += " ./bad"
+		files["bad/bad.go"] = "package bad\n\nfunc F() int { return 1 }\n"
+		files["bad/bad_test.go"] = "package bad\n\nimport \"testing\"\n\nfunc TestBad(t *testing.T) {\n" +
+			"\tt.Run(\"sub\", func(t *testing.T) { t.Fatal(\"the reason it failed\", F()) })\n}\n"
+	}
+	for name, body := range files {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// TEST_FLAGS=-v leaves out -race and the tags, which this module does not
+	// need; CI= turns off the check of the clone's own tree.
+	cmd := exec.Command("make", "--no-print-directory", "-C", repoRoot, "test-backend-stubs",
+		"GO=go -C "+dir, "TEST_FLAGS=-v", "COVERAGE_DIR="+filepath.Join(dir, "coverage"),
+		"backend_stub_shard_pkg_list=echo "+pkgs)
+	cmd.Env = append(envWithoutGoTestPkgs(), "CI=")
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// TestBackendStubsPrintAFailingTestsMessage: a failed run shows which subtest
+// failed and why, and still fails; a passing run prints no test's output.
+func TestBackendStubsPrintAFailingTestsMessage(t *testing.T) {
+	out, err := runBackendStubs(t, true)
+	if err == nil {
+		t.Errorf("make test-backend-stubs passed with a failing test:\n%s", out)
+	}
+	for _, want := range []string{"--- FAIL: TestBad/sub", "the reason it failed", "ok  \texample.com/stubs/good", "failed with exit code 1"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("make test-backend-stubs with a failing test does not print %q:\n%s", want, out)
+		}
+	}
+	out, err = runBackendStubs(t, false)
+	if err != nil {
+		t.Fatalf("make test-backend-stubs with passing tests: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "ok  \texample.com/stubs/good") {
+		t.Errorf("make test-backend-stubs does not print the passing package:\n%s", out)
+	}
+	for _, noise := range []string{"quiet pass", "TestGood"} {
+		if strings.Contains(out, noise) {
+			t.Errorf("make test-backend-stubs with passing tests prints %q:\n%s", noise, out)
+		}
+	}
+}
+
 // TestCoverageTotalTakesEveryStubProfile keeps one artifact per stub part and
 // coverage-total's shard count equal to the number of parts.
 func TestCoverageTotalTakesEveryStubProfile(t *testing.T) {
