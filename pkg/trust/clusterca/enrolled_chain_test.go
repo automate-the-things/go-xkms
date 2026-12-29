@@ -66,8 +66,11 @@ func siblingIssuerCA(t *testing.T) (issuer ca.TrustedCA, anchorPEM []byte, root 
 // of p: its certificate, then the cluster intermediate and the root.
 func enrolledFrom(t *testing.T, p *Provisioner, issuer ca.TrustedCA, root *x509.Certificate, signer crypto.Signer) *acmeclient.EnrollmentResult {
 	t.Helper()
-	leaf, clusterCert, err := p.issueNodeLeaf(context.Background(), issuer, signer)
+	bundle, err := issuer.CABundle()
 	require.NoError(t, err)
+	leaf, issuers, err := p.issueNodeLeaf(context.Background(), issuer, bundle, signer)
+	require.NoError(t, err)
+	clusterCert := issuers[0]
 	require.Equal(t, clusterIntermediateCN, clusterCert.Subject.CommonName)
 	return &acmeclient.EnrollmentResult{
 		IDevIDCertificate: leaf,
