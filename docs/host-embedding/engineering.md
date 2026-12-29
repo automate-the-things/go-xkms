@@ -11,7 +11,7 @@
 | `Deps` | What a host supplies to `Build`. Only `Service` is required. |
 | `Build(ctx, Deps) (*Stores, error)` | Composes every feature `Deps` has the dependencies for. Fails only on a nil `Service` (`*NilServiceError`). |
 | `Stores` / `(*Stores).Wire(svc)` | The composed stores; `Wire` publishes the non-nil ones into an `*xkms.XKMSService`. |
-| `BuildPasswordStore`, `BuildTenantPasswordManager`, `BuildPlatformStore`, `BuildCredentialService`, `BuildSSHClient`, `BuildCA`, `BuildTPMPolicyService`, `BuildKeyVersionStore`, `BuildKeyPolicyStore`, `BuildTrustRootStore`, `BuildCryptoPolicyStore`, `BuildDeviceRegistry`, `BuildAttestationAppraiser`, `BuildOIDCCredentialService`, `BuildInviteStore` | One builder per store; xkmsd calls them directly. |
+| `BuildPasswordStore`, `BuildTenantPasswordManager`, `BuildPlatformStore`, `BuildCredentialService`, `BuildSSHClient`, `BuildCA`, `BuildTPMPolicyService`, `BuildKeyVersionStore`, `BuildKeyMigrationStore`, `BuildKeyPolicyStore`, `BuildTrustRootStore`, `BuildCryptoPolicyStore`, `BuildDeviceRegistry`, `BuildAttestationAppraiser`, `BuildOIDCCredentialService`, `BuildInviteStore` | One builder per store; xkmsd calls them directly. |
 | `StorageFactory`, `BackendLookup`, `PlatformSealer`, `CAParams` | Builder inputs. |
 | `Feature` + `Feature*` constants | Feature names used in errors and logs. |
 | `Storage*` constants | Persisted store names (`platform-store`, `ca-serials`, `ca-revocations`, `invites`). Renaming one orphans data. |
@@ -133,7 +133,7 @@ with the name from the last column.
 
 | Feature | Needs | `<missing>` |
 |---|---|---|
-| `passwords`, `ssh`, `key-versions`, `key-policies`, `trust-roots`, `crypto-policies`, `devices` | DAO factory | `DAO factory` |
+| `passwords`, `ssh`, `key-versions`, `key-migrations`, `key-policies`, `trust-roots`, `crypto-policies`, `devices` | DAO factory | `DAO factory` |
 | `tenant-passwords` | password store + tenant store resolver | `tenant store resolver` |
 | `pin` | PIN backend | `PIN backend` |
 | `platform-store` | storage + sealer | `storage` / `platform sealer` |
