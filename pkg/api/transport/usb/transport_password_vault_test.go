@@ -13,7 +13,12 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"regexp"
+	"slices"
+	"strconv"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/pairingproto"
@@ -104,20 +109,36 @@ func byteRange(first byte, n int) []byte {
 
 // vectorPhone is a paired fakePhone that records the plaintext of the
 // request it receives and answers with exact plaintext bytes, so a test
-// compares what crosses the Noise session and not a re-encoding of it.
+// compares what crosses the Noise session and not a re-encoding of it. Only
+// the answer's envelope ID is not taken as it is: it becomes the request's,
+// plus idOffset.
 type vectorPhone struct {
 	*fakePhone
-	answer string
-	sent   []byte
+	answer   string
+	idOffset uint64
+	sent     []byte
 }
 
-func (p *vectorPhone) SendAndReceive(_ context.Context, message []byte) ([]byte, error) {
+// envelopeID matches the envelope's ID, a number; a factor's is a string.
+var envelopeID = regexp.MustCompile(`"id":[0-9]+`)
+
+func (p *vectorPhone) Send(_ context.Context, message []byte) error {
 	plaintext, err := p.session.Decrypt(message)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	p.sent = plaintext
-	return p.session.Encrypt([]byte(p.answer))
+	req, err := pairingproto.DecodeRequest(plaintext)
+	if err != nil {
+		return err
+	}
+	id := `"id":` + strconv.FormatUint(req.ID+p.idOffset, 10)
+	reply, err := p.session.Encrypt([]byte(envelopeID.ReplaceAllString(p.answer, id)))
+	if err != nil {
+		return err
+	}
+	p.outbox = append(p.outbox, reply)
+	return nil
 }
 
 // newVectorTransport returns a connected transport whose phone answers every
@@ -413,4 +434,265 @@ func TestPasswordVaultVerbsFailWithoutResultOrSecret(t *testing.T) {
 			})
 		}
 	}
+}
+
+// TestPasswordVaultVerbsRequireACompleteSuccess answers each verb with
+// envelopes that carry neither an error nor the result the verb has.
+func TestPasswordVaultVerbsRequireACompleteSuccess(t *testing.T) {
+	const (
+		factor   = `"factor":{"id":"` + vecFactorPassphrase + `","factor":"passphrase","created_at":"` + vecCreatedAt + `"}`
+		code     = `"recovery_code":"` + vecRecoveryCode + `"`
+		envelope = `{"jsonrpc":"2.0","id":1`
+	)
+	enrolls := []string{"PasswordVaultEnroll", "PasswordVaultRotate", "PasswordVaultRecover"}
+	all := append([]string{"PasswordVaultStatus", "PasswordVaultRemoveFactor"}, enrolls...)
+	cases := []struct {
+		name    string
+		answer  string
+		methods []string
+	}{
+		{"no result and no error", envelope + `}`, all},
+		{"null result", envelope + `,"result":null}`, all},
+		{"null result and null error", envelope + `,"result":null,"error":null}`, all},
+		{"result true", envelope + `,"result":true}`, all},
+		{"result is an array", envelope + `,"result":[]}`, all},
+		{"empty result", envelope + `,"result":{}}`, enrolls},
+		{"code without factor", envelope + `,"result":{` + code + `}}`, enrolls},
+		{"null factor", envelope + `,"result":{"factor":null,` + code + `}}`, enrolls},
+		{"factor without id", envelope + `,"result":{"factor":{"factor":"passphrase"},` + code + `}}`, enrolls},
+		{"factor without type", envelope + `,"result":{"factor":{"id":"` + vecFactorPassphrase + `"},` + code + `}}`, enrolls},
+		{"factor without code", envelope + `,"result":{` + factor + `}}`, []string{"PasswordVaultRecover"}},
+		{"factor with empty code", envelope + `,"result":{` + factor + `,"recovery_code":""}}`, []string{"PasswordVaultRecover"}},
+	}
+
+	for _, verb := range vaultVerbs(t, loadVaultVectors(t)) {
+		for _, tc := range cases {
+			if !slices.Contains(tc.methods, verb.method) {
+				continue
+			}
+			t.Run(verb.name+"/"+tc.name, func(t *testing.T) {
+				tr, _, ok := newVectorTransport(t, tc.answer)
+				if !ok {
+					return
+				}
+				got, err := verb.call(context.Background(), tr)
+				require.ErrorIs(t, err, transport.ErrInvalidResponse)
+				assert.NotErrorIs(t, err, ErrRequestFailed)
+				assert.Nil(t, got, "a result came with the error")
+				assert.NotContains(t, err.Error(), vecRecoveryCode)
+			})
+		}
+	}
+}
+
+// TestRequestRefusesAReplyWithAnotherID answers with the ID of another
+// request: neither the result nor the error of that reply reaches the caller,
+// and the transport, out of step with the phone, is disconnected.
+func TestRequestRefusesAReplyWithAnotherID(t *testing.T) {
+	v := loadVaultVectors(t)
+	answers := map[string]string{
+		"result": byID(t, v.Responses, 7).JSON,
+		"error":  v.Errors[1].JSON,
+	}
+	for name, answer := range answers {
+		t.Run(name, func(t *testing.T) {
+			tr, phone, ok := newVectorTransport(t, answer)
+			if !ok {
+				return
+			}
+			phone.idOffset = 1
+
+			var resp transport.PasswordVaultEnrollResponse
+			err := tr.Request(context.Background(), methodPasswordVaultRecover, nil, &resp)
+			require.ErrorIs(t, err, transport.ErrInvalidResponse)
+			assert.NotErrorIs(t, err, ErrRequestFailed)
+			assert.Zero(t, resp)
+
+			assert.False(t, tr.Healthy(context.Background()))
+			err = tr.Request(context.Background(), methodPasswordVaultStatus, nil, nil)
+			assert.ErrorIs(t, err, ErrNotConnected)
+		})
+	}
+}
+
+// slowPhone answers after delay, or not at all once the context of the
+// receive has ended.
+type slowPhone struct {
+	phoneTransport
+	delay time.Duration
+}
+
+func (p *slowPhone) Receive(ctx context.Context) ([]byte, error) {
+	select {
+	case <-time.After(p.delay):
+		return p.phoneTransport.Receive(ctx)
+	case <-ctx.Done():
+		return nil, context.Cause(ctx)
+	}
+}
+
+// The times of the tests below, on synctest's clock: the ordinary timeout of
+// the transport, and a phone whose user takes longer than that.
+const (
+	ordinaryTimeout = time.Second
+	userDelay       = 3 * time.Second
+)
+
+// slowVerb is a call against a phone that gives it a valid answer.
+type slowVerb struct {
+	name   string
+	answer string
+	call   func(ctx context.Context, tr *Transport) error
+}
+
+// slowVerbs returns the verbs the phone may ask its user about, and all the
+// others.
+func slowVerbs(t *testing.T) (user, ordinary []slowVerb) {
+	t.Helper()
+	v := loadVaultVectors(t)
+	for _, verb := range vaultVerbs(t, v) {
+		user = append(user, slowVerb{verb.name, byID(t, v.Responses, verb.id).JSON, func(ctx context.Context, tr *Transport) error {
+			_, err := verb.call(ctx, tr)
+			return err
+		}})
+	}
+	for _, op := range passwordSealStoreOps() {
+		verb := slowVerb{op.name, `{"jsonrpc":"2.0","id":1,"result":{}}`, op.call}
+		if op.method == methodPasswordStoreUnlock {
+			user = append(user, verb)
+		} else {
+			ordinary = append(ordinary, verb)
+		}
+	}
+	return user, ordinary
+}
+
+// runSlowVerb calls verb against a phone that answers after delay, and
+// returns the call's error and how long it took on synctest's clock. The bool
+// is false when newPairedTransport's is.
+func runSlowVerb(t *testing.T, verb slowVerb, delay time.Duration, newContext func() (context.Context, context.CancelFunc)) (time.Duration, bool, error) {
+	t.Helper()
+	tr, phone, ok := newVectorTransport(t, verb.answer)
+	if !ok {
+		return 0, false, nil
+	}
+	tr.config.Timeout = ordinaryTimeout
+	tr.phoneUSB = &slowPhone{phoneTransport: phone, delay: delay}
+
+	var took time.Duration
+	var err error
+	synctest.Test(t, func(*testing.T) {
+		ctx, cancel := newContext()
+		defer cancel()
+		start := time.Now()
+		err = verb.call(ctx, tr)
+		took = time.Since(start)
+	})
+	return took, true, err
+}
+
+func noDeadline() (context.Context, context.CancelFunc) {
+	return context.WithCancel(context.Background())
+}
+
+// TestUserVerbsOutlastTheOrdinaryTimeout checks that the vault verbs and the
+// unlock wait 120 seconds for a phone that may ask its user first, and that
+// the other verbs keep the transport's timeout.
+func TestUserVerbsOutlastTheOrdinaryTimeout(t *testing.T) {
+	user, ordinary := slowVerbs(t)
+	for _, verb := range user {
+		t.Run(verb.name+"/late answer", func(t *testing.T) {
+			took, ok, err := runSlowVerb(t, verb, userDelay, noDeadline)
+			if !ok {
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, userDelay, took)
+		})
+		t.Run(verb.name+"/no answer", func(t *testing.T) {
+			took, ok, err := runSlowVerb(t, verb, time.Hour, noDeadline)
+			if !ok {
+				return
+			}
+			require.ErrorIs(t, err, transport.ErrConnectionFailed)
+			assert.ErrorContains(t, err, pairingproto.ErrTimeout.Error())
+			assert.Equal(t, 120*time.Second, took)
+		})
+	}
+	for _, verb := range ordinary {
+		t.Run(verb.name+"/late answer", func(t *testing.T) {
+			took, ok, err := runSlowVerb(t, verb, userDelay, noDeadline)
+			if !ok {
+				return
+			}
+			require.ErrorIs(t, err, transport.ErrConnectionFailed)
+			assert.ErrorContains(t, err, pairingproto.ErrTimeout.Error())
+			assert.Equal(t, ordinaryTimeout, took)
+		})
+	}
+}
+
+// TestUserVerbsEndWithTheCaller checks that an earlier deadline or cancel of
+// the caller ends a verb that would wait for the phone's user.
+func TestUserVerbsEndWithTheCaller(t *testing.T) {
+	const early = 2 * ordinaryTimeout
+	contexts := map[string]struct {
+		newContext func() (context.Context, context.CancelFunc)
+		want       error
+	}{
+		"deadline": {func() (context.Context, context.CancelFunc) {
+			return context.WithTimeout(context.Background(), early)
+		}, context.DeadlineExceeded},
+		"cancel": {func() (context.Context, context.CancelFunc) {
+			ctx, cancel := context.WithCancel(context.Background())
+			time.AfterFunc(early, cancel)
+			return ctx, cancel
+		}, context.Canceled},
+	}
+	user, _ := slowVerbs(t)
+	for _, verb := range user {
+		for name, tc := range contexts {
+			t.Run(verb.name+"/"+name, func(t *testing.T) {
+				took, ok, err := runSlowVerb(t, verb, userDelay, tc.newContext)
+				if !ok {
+					return
+				}
+				require.ErrorIs(t, err, transport.ErrConnectionFailed)
+				assert.ErrorContains(t, err, tc.want.Error())
+				assert.Equal(t, early, took)
+			})
+		}
+	}
+}
+
+// TestBusConfigAllowsTheLongestVerb checks that the bus's own timeout, which
+// a longer one of the caller does not extend, does not end a verb early.
+func TestBusConfigAllowsTheLongestVerb(t *testing.T) {
+	for configured, want := range map[time.Duration]time.Duration{
+		0:                120 * time.Second,
+		30 * time.Second: 120 * time.Second,
+		5 * time.Minute:  5 * time.Minute,
+	} {
+		tr, err := NewWithConfig(&transport.Config{Timeout: configured})
+		require.NoError(t, err)
+		assert.Equal(t, want, tr.busConfig().OperationTimeout, "configured %v", configured)
+	}
+}
+
+// TestConnectKeepsTheOrdinaryTimeout connects to a phone that does not answer
+// the handshake.
+func TestConnectKeepsTheOrdinaryTimeout(t *testing.T) {
+	key, ok := requireStaticKey(t)
+	if !ok {
+		return
+	}
+	t.Cleanup(key.Destroy)
+	tr, err := NewWithConfig(&transport.Config{Timeout: 20 * time.Millisecond})
+	require.NoError(t, err)
+	tr.phoneUSB = &slowPhone{phoneTransport: &fakePhone{}, delay: testWait}
+	tr.WithNoiseConfig(&NoiseConfig{LocalStaticPrivateKey: privateKeyBytes(t, key)})
+
+	err = tr.Connect(context.Background())
+	require.ErrorIs(t, err, transport.ErrConnectionFailed)
+	assert.ErrorContains(t, err, pairingproto.ErrTimeout.Error())
 }

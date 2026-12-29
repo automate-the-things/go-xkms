@@ -222,11 +222,11 @@ type failingSendPhone struct {
 	handshakeDone bool
 }
 
-func (f *failingSendPhone) SendAndReceive(ctx context.Context, message []byte) ([]byte, error) {
+func (f *failingSendPhone) Send(ctx context.Context, message []byte) error {
 	if !f.handshakeDone {
-		return f.fakePhone.SendAndReceive(ctx, message)
+		return f.fakePhone.Send(ctx, message)
 	}
-	return nil, errors.New("bus went away")
+	return errors.New("bus went away")
 }
 
 // TestConnectRejectsResidualStateAfterFailedRequest covers the gap between
@@ -330,7 +330,7 @@ func TestCloseDiscardsTheBusTransport(t *testing.T) {
 }
 
 // stalledPhone answers the handshake normally and then blocks inside
-// SendAndReceive until its Close is called, which is what an unresponsive
+// Receive until its Close is called, which is what an unresponsive
 // handset looks like from this side of the bus.
 type stalledPhone struct {
 	*fakePhone
@@ -348,11 +348,18 @@ func newStalledPhone() *stalledPhone {
 	}
 }
 
-func (p *stalledPhone) SendAndReceive(ctx context.Context, message []byte) ([]byte, error) {
+func (p *stalledPhone) Send(ctx context.Context, message []byte) error {
+	if !p.handshook {
+		return p.fakePhone.Send(ctx, message)
+	}
+	return nil
+}
+
+func (p *stalledPhone) Receive(ctx context.Context) ([]byte, error) {
 	// The handshake must complete, or the request never reaches the bus at
 	// all and the test would pass for the wrong reason.
 	if !p.handshook {
-		return p.fakePhone.SendAndReceive(ctx, message)
+		return p.fakePhone.Receive(ctx)
 	}
 
 	p.once.Do(func() { close(p.entered) })
