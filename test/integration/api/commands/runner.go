@@ -353,7 +353,7 @@ func RedactOutput(s string) string { return redactOutput(s) }
 func RedactArgs(args []string) []string { return redactArgs(args) }
 
 // RunCommandWithProtocol executes a CLI command with a specific protocol
-func (r *TestRunner) RunCommandWithProtocol(t *testing.T, protocol ProtocolType, args ...string) (string, string, error) {
+func (r *TestRunner) RunCommandWithProtocol(t testing.TB, protocol ProtocolType, args ...string) (string, string, error) {
 	t.Helper()
 
 	return r.RunCommand(t, r.protocolArgs(protocol, args)...)
@@ -487,7 +487,7 @@ func (r *TestRunner) ExecuteCommand(t *testing.T, cmd CommandDefinition, overrid
 }
 
 // ExecuteCommandWithProtocol runs a command with a specific protocol
-func (r *TestRunner) ExecuteCommandWithProtocol(t *testing.T, protocol ProtocolType, cmd CommandDefinition, overrides map[string]string) (string, string, error) {
+func (r *TestRunner) ExecuteCommandWithProtocol(t testing.TB, protocol ProtocolType, cmd CommandDefinition, overrides map[string]string) (string, string, error) {
 	t.Helper()
 
 	args := r.BuildCommandArgs(cmd, overrides)
@@ -507,7 +507,7 @@ type TestResult struct {
 }
 
 // RunCommandTest runs a single command test and returns the result
-func (r *TestRunner) RunCommandTest(t *testing.T, protocol ProtocolType, cmd CommandDefinition, overrides map[string]string) *TestResult {
+func (r *TestRunner) RunCommandTest(t testing.TB, protocol ProtocolType, cmd CommandDefinition, overrides map[string]string) *TestResult {
 	t.Helper()
 
 	start := time.Now()
