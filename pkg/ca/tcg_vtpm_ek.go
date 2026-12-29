@@ -452,6 +452,7 @@ func (v *VTPMEKIssuer) spec(ctx context.Context, req *VTPMEKRequest, hostDigest 
 		Profile:            profile,
 		Request:            request,
 		ExtraExtensions:    []pkix.Extension{sda},
+		virtualTPM:         true,
 		// The TCG attributes are UTF8String; a plain Go string would be
 		// encoded PrintableString.
 		DirectoryNames: []pkix.Name{{ExtraNames: []pkix.AttributeTypeAndValue{
