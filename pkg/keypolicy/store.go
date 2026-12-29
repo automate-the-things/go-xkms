@@ -146,9 +146,12 @@ func (s storedBytesStore) CompareAndSwap(ctx context.Context, key string, expect
 // next holds the same condition. json.Marshal respells those bytes: it drops
 // whitespace and escapes <, > and &. A member this build has no field for is
 // compared by its bytes (ReleaseCondition.equal), so a respelled one would be
-// another condition to a caller that still holds the record it read.
+// another condition to a caller that still holds the record it read. Bytes
+// that do not decode to the whole condition on their own are not kept: a
+// document that names release twice decodes to both members, and its bytes
+// are the last one's.
 func keepReleaseBytes(stored *Entity, next []byte) ([]byte, error) {
-	if stored.Policy == nil || stored.Policy.Release == nil || stored.Policy.Release.stored == nil {
+	if stored.Policy == nil || stored.Policy.Release == nil || !stored.Policy.Release.unchanged() {
 		return next, nil
 	}
 	enc, err := json.Marshal(stored)
@@ -250,6 +253,8 @@ func (s *Store) Load(ctx context.Context, tenant, backend, keyID string) (rec *R
 // Put stores rec as the record of its key for tenant. A record whose
 // release condition does not validate (validRelease) is refused with an
 // *InvalidReleaseConditionError and the stored record is left as it was.
+// Under such a condition a Put gives no release back either: only
+// CompareAndPut names the record the release was counted in.
 func (s *Store) Put(ctx context.Context, tenant string, rec *Record) error {
 	if rec == nil {
 		return ErrNilRecord
@@ -281,6 +286,11 @@ func (s *Store) Put(ctx context.Context, tenant string, rec *Record) error {
 		}
 		if err := validRelease(&stored.Record, rec); err != nil {
 			return err
+		}
+		// Fewer uses than are stored may be a copy read before the last
+		// release was counted, and not one given back.
+		if rec.Usage.Uses < stored.Usage.Uses {
+			return rec.Policy.Release.validateWrite()
 		}
 		swapped, err := s.swaps.CompareAndSwap(ctx, stored,
 			&Entity{ID: stored.ID, Name: name, Record: *rec})
@@ -402,17 +412,20 @@ func keepsUnderCondition(prev, next *Record) bool {
 // accountsUse reports whether the counters of next are those of prev after
 // uses of the key (Record.UseMetered, ChargeSafety), after one release given
 // back, or after either under a newer version of the key material, which
-// starts the safety counters from zero (Record.Material). Any other change
-// lets a key at its limit be used again: moving the base the safety limit
-// counts from (Usage.RestartSafety), lowering a counter, or going back to an
-// older version.
+// starts the safety counters from zero (Record.Material). Bytes are charged
+// only with an operation, both counted from zero under a newer version. Any
+// other change lets a key at its limit be used again, or spends its limit for
+// no use of it: moving the base the safety limit counts from
+// (Usage.RestartSafety), lowering a counter, or going back to an older
+// version.
 func accountsUse(prev, next *Record) bool {
 	was, is := prev.Usage, next.Usage
 	if is.Version > was.Version {
 		was = Usage{Uses: was.Uses, Version: is.Version}
 	}
 	if is.Version != was.Version || is.OperationsBase != was.OperationsBase || is.BytesBase != was.BytesBase ||
-		is.Operations < was.Operations || is.Bytes < was.Bytes {
+		is.Operations < was.Operations || is.Bytes < was.Bytes ||
+		is.Bytes != was.Bytes && is.Operations == was.Operations {
 		return false
 	}
 	counts := maps.Clone(prev.OperationCounts)
