@@ -19,6 +19,7 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/rsa"
 	"fmt"
 	"io"
@@ -246,8 +247,15 @@ func (o *Opaque) KeyAttributes() *types.KeyAttributes {
 	return o.attrs
 }
 
+// mldsaPublicKey is a public key that is an ML-DSA parameter set and an encoded
+// key, as the quantum provider's is. MLDSA returns an error unless the encoding
+// is a key of the parameter set.
+type mldsaPublicKey interface {
+	MLDSA() (*mldsa.PublicKey, error)
+}
+
 // completePublicKey reports whether pub holds a key that can be compared: not
-// nil, not a nil pointer in an interface, and no field missing.
+// nil, not a nil pointer in an interface, and no part of the key missing.
 func completePublicKey(pub crypto.PublicKey) bool {
 	switch key := pub.(type) {
 	case nil:
@@ -258,9 +266,16 @@ func completePublicKey(pub crypto.PublicKey) bool {
 		return key != nil && !hasNilField(reflect.ValueOf(*key))
 	case ed25519.PublicKey:
 		return len(key) == ed25519.PublicKeySize
+	case mldsaPublicKey:
+		_, err := key.MLDSA()
+		return err == nil
 	}
 	switch value := reflect.ValueOf(pub); value.Kind() {
-	case reflect.Pointer, reflect.Map, reflect.Func, reflect.Interface, reflect.Chan:
+	case reflect.Pointer:
+		return !value.IsNil() && !lacksBytes(value.Elem())
+	case reflect.Struct:
+		return !lacksBytes(value)
+	case reflect.Map, reflect.Func, reflect.Interface, reflect.Chan:
 		return !value.IsNil()
 	case reflect.Slice:
 		return value.Len() > 0
@@ -281,6 +296,21 @@ func hasNilField(value reflect.Value) bool {
 		}
 	}
 	return false
+}
+
+// lacksBytes reports whether value, the target of a provider's own public key
+// type, is its zero value or a struct with an empty slice in a field: a key
+// whose encoding is not there.
+func lacksBytes(value reflect.Value) bool {
+	if value.Kind() != reflect.Struct {
+		return value.IsZero()
+	}
+	for i := range value.NumField() {
+		if field := value.Field(i); field.Kind() == reflect.Slice && field.Len() == 0 {
+			return true
+		}
+	}
+	return value.NumField() > 0 && value.IsZero()
 }
 
 // publicKeysEqual performs a deep comparison of two public keys.
