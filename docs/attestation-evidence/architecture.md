@@ -53,9 +53,9 @@ go-xkms helper packages only, so a CGO-free verifier links it without a TPM.
   `VerifyEventLog` replays one bank and requires every quoted register to
   equal its replayed value, or its reset value when the log never touches it.
 - **IMA measurement lists.** `ParseIMA` parses the Linux kernel's binary list
-  (templates `ima-ng` and `ima-sig`), and `(*IMALog).Replay` finds the point in
-  it at which a quoted register is reached. Entries after that point are
-  counted, not proven.
+  (templates `ima-ng`, `ima-sig`, `ima-modsig` and `ima-buf`), and
+  `(*IMALog).Replay` finds the point in it at which a quoted register is
+  reached. Entries after that point are counted, not proven.
 - **TPM2_Certify** is verified by `pkg/tpm2` `VerifyCertify*`, and IAK /
   IDevID certificates by `pkg/attestation/peer` `VerifyIAK` /
   `VerifyIDevID`. They stay with their types and are re-exported with the

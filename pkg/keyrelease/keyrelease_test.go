@@ -34,13 +34,16 @@ import (
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
+	"github.com/jeremyhahn/go-xkms/pkg/dao"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
 
 const (
@@ -180,9 +183,10 @@ func newFixture(t *testing.T, opts ...Option) *fixture {
 }
 
 // memRecords is a policy record store with keypolicy.Store's guarded
-// write. A strict store, like keypolicy.Store, swaps no record it does not
-// hold; otherwise a guarded write of a record the test never stored first
-// stores expected, so a fixture request passes without seeding and its
+// write: an atomic compare-and-swap of the whole record, strict or not.
+// strict decides only a record the test never stored. A strict store, like
+// keypolicy.Store, swaps none it does not hold; otherwise the write takes
+// expected as stored, so a fixture request passes without seeding and its
 // use is still stored.
 type memRecords struct {
 	mu     sync.Mutex
@@ -613,20 +617,29 @@ func TestJudge_NoExceptionEvidenceIsRefused(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// A stored condition, even one naming "allow_exceptions", refuses a log
-// holding an exception.
+// A stored condition refuses a log holding an exception. One naming
+// "allow_exceptions", a field no build has, releases nothing, with or
+// without an exception.
 func TestJudge_StoredConditionWithoutExceptionsFieldRefuses(t *testing.T) {
 	digest, err := json.Marshal(launchDigest())
 	require.NoError(t, err)
-	var cond keypolicy.ReleaseCondition
-	require.NoError(t, json.Unmarshal([]byte(`{"platform_classes":["`+classCVM+`"],"reference_values":["`+refValues+
-		`"],"launch_measurements":[`+string(digest)+`],"max_evidence_age_seconds":300,"allow_exceptions":true}`), &cond))
+	stored := `{"platform_classes":["` + classCVM + `"],"reference_values":["` + refValues +
+		`"],"launch_measurements":[` + string(digest) + `],"max_evidence_age_seconds":300`
+	var cond, named keypolicy.ReleaseCondition
+	require.NoError(t, json.Unmarshal([]byte(stored+`}`), &cond))
+	require.NoError(t, json.Unmarshal([]byte(stored+`,"allow_exceptions":true}`), &named))
 
 	requireDecision(t, func(rec *keypolicy.Record, a *fakeAppraisal) {
 		rec.Policy.Release = &cond
 		a.exceptions = []string{"secure-boot-disabled"}
 	}, ErrPolicyExceptionPresent)
 	requireDecision(t, func(rec *keypolicy.Record, _ *fakeAppraisal) { rec.Policy.Release = &cond }, nil)
+
+	requireDecision(t, func(rec *keypolicy.Record, a *fakeAppraisal) {
+		rec.Policy.Release = &named
+		a.exceptions = []string{"secure-boot-disabled"}
+	}, ErrNoReleasePolicy)
+	requireDecision(t, func(rec *keypolicy.Record, _ *fakeAppraisal) { rec.Policy.Release = &named }, ErrNoReleasePolicy)
 }
 
 // assertRefused runs a passing request changed by change and checks that
@@ -812,6 +825,53 @@ func TestReleaseKey_ConcurrentReleasesKeepMaxUsageCount(t *testing.T) {
 	assert.Equal(t, uint64(1), rec.Usage.Uses)
 }
 
+// Over keypolicy.Store, the store a server uses, concurrent releases that
+// each read the same record with one use left release the key once: its
+// compare-and-swap is the only guard of the limit.
+func TestReleaseKey_PolicyStoreKeepsMaxUsageCount(t *testing.T) {
+	const n = 4
+	ctx := context.Background()
+	f := newFixture(t)
+	store, err := keypolicy.NewStore(dao.NewStoreFactory(qrdbsdk.NewMemoryKVStore()))
+	require.NoError(t, err)
+	seed := testRecord()
+	seed.Policy.MaxUsageCount = 1
+	require.NoError(t, store.Put(ctx, testTenant, seed))
+	load := func() *keypolicy.Record {
+		rec, found, err := store.Load(ctx, testTenant, seed.Backend, testKeyID)
+		require.NoError(t, err)
+		require.True(t, found)
+		return rec
+	}
+
+	nonces := &barrierNonces{f: f, arrived: make(chan struct{}, n), n: n, wait: 10 * time.Second}
+	reqs := make([]Request, n)
+	releasers := make([]*Releaser, n)
+	for i := range n {
+		reqs[i], _ = f.request(t)
+		reqs[i].Record = load()
+		releasers[i], err = NewReleaser(testRegistry(t), nonces, store, f.sink, WithClock(func() time.Time { return testNow }))
+		require.NoError(t, err)
+	}
+	var wg sync.WaitGroup
+	errs := make([]error, n)
+	for i := range n {
+		wg.Go(func() { _, errs[i] = releasers[i].ReleaseKey(ctx, reqs[i]) })
+	}
+	wg.Wait()
+
+	released := 0
+	for _, err := range errs {
+		if err == nil {
+			released++
+			continue
+		}
+		assert.ErrorIs(t, err, ErrReleaseNotPermitted)
+	}
+	assert.Equal(t, 1, released, "one use left releases the key once")
+	assert.Equal(t, uint64(1), load().Usage.Uses, "one use is stored")
+}
+
 // Two servers that each read a key's record with one use left release it
 // once: the use is stored with a guarded write of the record each read, so
 // the second, whose record the first release changed, releases nothing.
@@ -899,6 +959,64 @@ func TestReleaseKey_ErrNoReleasePolicy(t *testing.T) {
 	assertRefused(t, ErrNoReleasePolicy, func(_ *testing.T, _ *fixture, req *Request, _ *fakeAppraisal) {
 		req.Record.Policy.Release.PlatformClasses = nil
 	})
+}
+
+// A key whose stored condition has a field this build does not know, as a
+// newer build may write, is not released to evidence that meets every field
+// it does know: the restriction nobody checked is not ignored.
+func TestReleaseKey_UnknownStoredConditionFieldReleasesNothing(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	daos := testutil.NewMemoryDAOFactory()
+	store, err := keypolicy.NewStore(daos)
+	require.NoError(t, err)
+	raw, err := dao.New(daos, keypolicy.DatabaseName, "key_policies", func() *keypolicy.Entity { return &keypolicy.Entity{} },
+		qrdbsdk.WithIDGenerator(qrdbsdk.NewCryptoFieldHashGenerator("Name")))
+	require.NoError(t, err)
+	r, err := NewReleaser(testRegistry(t), f.nonces, store, f.sink, WithClock(func() time.Time { return testNow }))
+	require.NoError(t, err)
+
+	release := func(member string) (*Release, *keypolicy.Record, error) {
+		t.Helper()
+		req, _ := f.request(t)
+		rec := req.Record
+		condition, err := json.Marshal(rec.Policy.Release)
+		require.NoError(t, err)
+		condition = append(condition[:len(condition)-1], member+"}"...)
+		rec.Policy.Release = nil
+		doc, err := json.Marshal(&keypolicy.Entity{Name: testTenant + "/" + rec.Backend + "/" + rec.KeyID, Record: *rec})
+		require.NoError(t, err)
+		var fields, policy map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(doc, &fields))
+		require.NoError(t, json.Unmarshal(fields["policy"], &policy))
+		policy["release"] = condition
+		fields["policy"], err = json.Marshal(policy)
+		require.NoError(t, err)
+		doc, err = json.Marshal(fields)
+		require.NoError(t, err)
+		var e keypolicy.Entity
+		require.NoError(t, json.Unmarshal(doc, &e))
+		require.NoError(t, raw.Save(ctx, &e))
+
+		loaded, found, err := store.Load(ctx, testTenant, rec.Backend, rec.KeyID)
+		require.NoError(t, err)
+		require.True(t, found)
+		req.Record = loaded
+		rel, rerr := r.ReleaseKey(ctx, req)
+		after, _, err := store.Load(ctx, testTenant, rec.Backend, rec.KeyID)
+		require.NoError(t, err)
+		return rel, after, rerr
+	}
+
+	rel, after, err := release(`,"min_firmware":"7"`)
+	require.ErrorIs(t, err, ErrNoReleasePolicy)
+	assert.Nil(t, rel)
+	assert.Zero(t, after.Usage.Uses, "a refused release is not a use")
+
+	rel, after, err = release("")
+	require.NoError(t, err, "the evidence meets every known field")
+	assert.NotNil(t, rel)
+	assert.Equal(t, uint64(1), after.Usage.Uses)
 }
 
 func TestReleaseKey_ErrReleaseNonceInvalid(t *testing.T) {
@@ -2176,6 +2294,104 @@ func TestReleaseKeyAuditRunsOutsideTheKeyLock(t *testing.T) {
 	got := f.records.load(t, testTenant, testKeyID)
 	assert.Equal(t, uint64(1), got.Usage.Uses, "only the failed audit's use is given back")
 	assert.Equal(t, uint64(1), got.OperationCounts[keypolicy.OpReleaseKey])
+}
+
+// heldNonces and heldRecords hold the first call they get until release is
+// closed, as a store that does not answer does, and serve every other.
+type heldNonces struct {
+	Nonces
+	first   <-chan struct{}
+	held    chan<- struct{}
+	release <-chan struct{}
+}
+
+func (h heldNonces) Consume(tenant, caller, keyID string, nonce []byte) (time.Time, error) {
+	select {
+	case <-h.first:
+		close(h.held)
+		<-h.release
+	default:
+	}
+	return h.Nonces.Consume(tenant, caller, keyID, nonce)
+}
+
+type heldRecords struct {
+	*memRecords
+	first   <-chan struct{}
+	held    chan<- struct{}
+	release <-chan struct{}
+}
+
+func (h heldRecords) CompareAndPut(ctx context.Context, tenant string, expected, next *keypolicy.Record) (bool, error) {
+	select {
+	case <-h.first:
+		close(h.held)
+		<-h.release
+	default:
+	}
+	return h.memRecords.CompareAndPut(ctx, tenant, expected, next)
+}
+
+// A nonce or record store that does not answer one release delays no other,
+// not even one of the same key, which shares every lock the first takes.
+// The held release decided on the record as it was before the other
+// counted its use, so its own guarded write refuses it and one use is
+// stored.
+func TestReleaseKey_StoresRunOutsideTheKeyLock(t *testing.T) {
+	for _, store := range []string{"nonces", "records"} {
+		t.Run(store, func(t *testing.T) {
+			ctx := context.Background()
+			f := newFixture(t)
+			f.records.strict = true
+			seed, _ := f.request(t)
+			swapped, err := f.records.CompareAndPut(ctx, testTenant, nil, seed.Record)
+			require.NoError(t, err)
+			require.True(t, swapped)
+
+			first, held, release := make(chan struct{}, 1), make(chan struct{}), make(chan struct{})
+			first <- struct{}{}
+			var nonces Nonces = f.nonces
+			var records Records = f.records
+			if store == "nonces" {
+				nonces = heldNonces{f.nonces, first, held, release}
+			} else {
+				records = heldRecords{f.records, first, held, release}
+			}
+			r, err := NewReleaser(testRegistry(t), nonces, records, f.sink, WithClock(func() time.Time { return testNow }))
+			require.NoError(t, err)
+
+			// Both releases share the caller's record.
+			req, _ := f.request(t)
+			req.Record = f.records.load(t, testTenant, testKeyID)
+			other, _ := f.request(t)
+			other.Record = req.Record
+			errs, done := make(chan error, 1), make(chan error, 1)
+			go func() {
+				_, err := r.ReleaseKey(ctx, req)
+				errs <- err
+			}()
+			<-held
+			go func() {
+				_, err := r.ReleaseKey(ctx, other)
+				done <- err
+			}()
+			select {
+			case err := <-done:
+				require.NoError(t, err, "the other release is taken while the store holds the first")
+			case <-time.After(10 * time.Second):
+				close(release)
+				t.Fatal("the other release waited on the held store")
+			}
+
+			close(release)
+			require.ErrorIs(t, <-errs, ErrReleaseNotPermitted, "the record changed since the first release read it")
+			got := f.records.load(t, testTenant, testKeyID)
+			assert.Equal(t, uint64(1), got.Usage.Uses, "one release stored one use")
+			assert.Equal(t, uint64(1), other.Record.Usage.Uses, "the caller's record is the stored one")
+			_, err = f.nonces.Consume(testTenant, testCaller, testKeyID, req.Nonce)
+			assert.ErrorIs(t, err, ErrReleaseNonceInvalid, "the refused release used its nonce up")
+		})
+	}
 }
 
 func TestReleaseKey_AuditNamesTheDecision(t *testing.T) {
