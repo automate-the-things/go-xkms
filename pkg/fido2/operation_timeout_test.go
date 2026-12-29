@@ -135,9 +135,10 @@ type scriptedHID struct {
 	stallAt int32         // the write that blocks, counted from 1; 0 is none
 	release chan struct{} // closed to let that write finish
 
-	cancelErr error        // what a write of CTAPHID_CANCEL fails with
-	closeErr  error        // what Close returns
-	closes    atomic.Int32 // calls of Close
+	cancelErr error         // what a write of CTAPHID_CANCEL fails with
+	closeErr  error         // what Close returns
+	closes    atomic.Int32  // calls of Close
+	closing   chan struct{} // when non-nil, Close returns only once it is closed
 
 	// fileClose makes Close behave as os.File does on a hidraw node: later
 	// writes fail at once, a write already in the kernel runs to its end, and
@@ -215,6 +216,9 @@ func (k *scriptedHID) leaveKernel() {
 
 func (k *scriptedHID) Close() error {
 	k.closes.Add(1)
+	if k.closing != nil {
+		<-k.closing
+	}
 	if !k.fileClose {
 		return errors.Join(k.silentHID.Close(), k.closeErr)
 	}

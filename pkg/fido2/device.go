@@ -77,7 +77,7 @@ const (
 
 // cancelWait bounds what follows a timed-out command, all of it together:
 // sending CTAPHID_CANCEL, waiting for the command's answer, and closing the
-// device while a write is stalled.
+// device. A close with no such deadline ahead of it may take as long by itself.
 const cancelWait = 500 * time.Millisecond
 
 // errChannelInUse refuses a command while an earlier one that timed out still
@@ -109,6 +109,13 @@ var errWriteStalled = &errs.Wrapped{
 	Err: ErrOperationTimeout,
 }
 
+// errCloseStalled reports a device whose own Close has not returned in time,
+// although no write to it is stalled.
+var errCloseStalled = &errs.Wrapped{
+	Msg: "the security key has not finished closing",
+	Err: ErrOperationTimeout,
+}
+
 // CTAPHIDDevice wraps a HID device with CTAP protocol handling. It carries one
 // command at a time and is not safe for concurrent commands.
 type CTAPHIDDevice struct {
@@ -134,7 +141,8 @@ type CTAPHIDDevice struct {
 	writing <-chan struct{}
 
 	// closeBy is cancelWait after the last command's timeout: the one deadline
-	// for its cancel, its late answer, and a close that waits for writing.
+	// for its cancel, its late answer, and the close. It is zero after a command
+	// that ended before its timeout.
 	closeBy time.Time
 
 	// closeOnce starts the one close of device, whichever call asks first.
@@ -222,6 +230,11 @@ func (d *CTAPHIDDevice) sendCommand(cid uint32, cmd byte, data []byte, timeout t
 	d.closeBy = deadline.Add(cancelWait)
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
+	defer func() {
+		if ctx.Err() == nil {
+			d.closeBy = time.Time{} // no timeout, so no deadline follows from it
+		}
+	}()
 
 	var cancelPacket []byte
 	if cmd == CTAPHID_CBOR {
@@ -690,17 +703,18 @@ func (d *CTAPHIDDevice) Ping(data []byte) ([]byte, error) {
 // Close closes the device, once: a repeated Close waits for the same close and
 // returns its result. When a write outlasted its command, the writer keeps the
 // device until that write has returned and the cancel it may owe the key is
-// out; the device is closed after that. Close waits for this at most until
-// cancelWait after the command's timeout, then returns an error that wraps
-// ErrOperationTimeout and leaves the rest to the background.
+// out; the device is closed after that. Close waits until the device is closed,
+// but at most until cancelWait after the command's timeout, then returns an
+// error that wraps ErrOperationTimeout and leaves the rest to the background.
+// When no command timed out, or that moment has passed and no write is stalled,
+// Close waits at most cancelWait from its own start.
 func (d *CTAPHIDDevice) Close() error {
 	return d.closeDevice(true)
 }
 
 // closeDevice starts the close of the device unless an earlier call has, and
-// bounds the wait for a stalled write, which the device's own Close may wait
-// for. With afterWriter the close starts only once the writer has ended,
-// otherwise at once.
+// bounds the wait until the device's own Close has returned. With afterWriter
+// the close starts only once the writer has ended, otherwise at once.
 func (d *CTAPHIDDevice) closeDevice(afterWriter bool) error {
 	writing := d.writing
 	d.closeOnce.Do(func() {
@@ -712,29 +726,54 @@ func (d *CTAPHIDDevice) closeDevice(afterWriter bool) error {
 			}
 			d.closeErr = d.device.Close()
 			if d.closeErr != nil && d.closeLeft.Load() {
-				log.Printf("failed to close the security key after a stalled write: %v", d.closeErr)
+				log.Printf("failed to close the security key in the background: %v", d.closeErr)
 			}
 		}()
 	})
 
-	if writing != nil {
-		bound := time.NewTimer(time.Until(d.closeBy))
-		defer bound.Stop()
-		select {
-		case <-d.closed:
-		case <-writing:
-		case <-bound.C:
-			select {
-			case <-d.closed:
-			case <-writing: // nothing holds the close up any more
-			default:
-				d.closeLeft.Store(true)
-				return errWriteStalled
-			}
-		}
+	bound := time.NewTimer(d.closeWait())
+	defer bound.Stop()
+	select {
+	case <-d.closed:
+		return d.closeErr
+	case <-bound.C:
 	}
-	<-d.closed
-	return d.closeErr
+	select {
+	case <-d.closed: // a close that ended with the deadline still counts
+		return d.closeErr
+	default:
+	}
+	d.closeLeft.Store(true)
+	if d.writeStalled() {
+		return errWriteStalled
+	}
+	return errCloseStalled
+}
+
+// closeWait returns how long a close may take from now: until closeBy, which it
+// shares with the timed-out command. That deadline says nothing about a close
+// when no command timed out, or once it has passed and the writer has ended: a
+// key that closes at once would be reported as stalled. The close then gets
+// cancelWait of its own. A write that is still stalled at closeBy gets no more.
+func (d *CTAPHIDDevice) closeWait() time.Duration {
+	wait := time.Until(d.closeBy)
+	if wait <= 0 && !d.writeStalled() {
+		return cancelWait
+	}
+	return wait
+}
+
+// writeStalled reports whether an abandoned writer still uses the device.
+func (d *CTAPHIDDevice) writeStalled() bool {
+	if d.writing == nil {
+		return false
+	}
+	select {
+	case <-d.writing:
+		return false
+	default:
+		return true
+	}
 }
 
 // Info returns device information
