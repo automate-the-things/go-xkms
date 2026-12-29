@@ -333,7 +333,7 @@ also declares each method's permission:
 | Key safety | `xkms.setKeySafety`, `xkms.clearKeySafety`, `xkms.safetyCheck`, `xkms.safetyReport` |
 | Crypto | `xkms.sign`, `xkms.verify`, `xkms.encrypt`, `xkms.decrypt`, `xkms.asymmetricEncrypt`, `xkms.asymmetricDecrypt`, `xkms.deriveKey`, `xkms.deriveKeyECDH`, `xkms.encryptBatch`, `xkms.decryptBatch`, `xkms.rewrap`, `xkms.generateDataKey`, `xkms.generateWrappedDataKey`, `xkms.generateHMAC`, `xkms.verifyHMAC`, `xkms.generateRandom`, `xkms.hash` |
 | Crypto policy | `crypto.policy.get`, `crypto.policy.set` |
-| Transparency log | `transparency.log.append`, `transparency.log.head`, `transparency.log.inclusion_proof`, `transparency.log.consistency_proof` |
+| Transparency log | `transparency.log.append`, `transparency.log.head`, `transparency.log.inclusion_proof`, `transparency.log.consistency_proof`; on the node the tools `xkms_v1_KeystoreService_TransparencyLogAppend`, `xkms_v1_KeystoreService_TransparencyLogHead`, `xkms_v1_KeystoreService_TransparencyLogInclusionProof`, `xkms_v1_KeystoreService_TransparencyLogConsistencyProof` |
 | OTA image keys | `xkms.createOTAImageKey`, `xkms.rotateOTAImageKey`, `xkms.exportOTAImagePublicKey`, `xkms.signOTAImage` |
 | Paired devices | `device.pair`, `device.revoke`, `device.share`, `device.unshare`, `device.sync` |
 | FROST | `frost.generateKey`, `frost.importKey`, `frost.listKeys`, `frost.getKey`, `frost.deleteKey`, `frost.generateNonces`, `frost.signRound`, `frost.aggregate`, `frost.verify` |

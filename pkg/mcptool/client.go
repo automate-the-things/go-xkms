@@ -236,7 +236,9 @@ func NewClient(cfg *transport.Config, opts ...ClientOption) *Client {
 // mcpclient.NewInProcessClient for an in-process test) as a Client in the
 // connected state, skipping Connect's HTTP dial and MCP handshake. This is a
 // deliberate escape hatch for exactly that scenario, not a general
-// constructor: production callers use NewClient and Connect.
+// constructor: production callers use NewClient and Connect. The refusal of
+// an oversized attestation appraisal before it is sent (see CallTool) belongs
+// to the transport Connect builds, so a supplied session may not have it.
 func NewClientWithSession(cfg *transport.Config, session *mcpclient.Client, opts ...ClientOption) *Client {
 	c := NewClient(cfg, opts...)
 	c.client = session
@@ -425,7 +427,11 @@ func (c *Client) Call(ctx context.Context, method string, params, result interfa
 // a module's gRPC methods (for example
 // trustedca_admin_v1_AdminService_GetStatus), whose arguments are the RPC's
 // request message in protojson form. An empty args sends no arguments.
-// Results and errors are handled exactly as in Call.
+// Results and errors are handled exactly as in Call. On a session made by
+// Connect, an attestation appraisal whose JSON-RPC request is over the MCP
+// listener's limit is not sent: the *ReceiveError then matches
+// *http.MaxBytesError. A session given to NewClientWithSession may use a
+// transport without that check.
 func (c *Client) CallTool(ctx context.Context, tool string, args json.RawMessage, result interface{}) error {
 	if !c.IsConnected() {
 		return ErrNotConnected
@@ -442,7 +448,7 @@ func (c *Client) CallTool(ctx context.Context, tool string, args json.RawMessage
 
 // callTool runs one tool call and decodes its result for Call and CallTool.
 func (c *Client) callTool(ctx context.Context, toolName string, args map[string]any, result interface{}) error {
-	toolResult, err := c.client.CallTool(ctx, mcp.CallToolRequest{
+	toolResult, err := c.client.CallTool(withBodyLimit(ctx, toolName), mcp.CallToolRequest{
 		Params: mcp.CallToolParams{
 			Name:      toolName,
 			Arguments: args,
