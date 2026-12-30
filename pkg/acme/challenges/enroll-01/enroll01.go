@@ -323,6 +323,10 @@ func (a *Activation) Record(identifierType, keyAuthorization string) (*entities.
 // 2. Starts HTTP server to handle challenge and activation requests
 // 3. Returns packed CSR for transmission to ACME server
 //
+// The server holds its port when Setup returns. It stops after the first
+// successful activation, or on SIGINT or SIGTERM, and then leaves no goroutine
+// and no signal handler behind. When Setup fails nothing is left running.
+//
 // Parameters:
 //   - listenAddr: the address the challenge server binds, passed to
 //     net.Listen verbatim ("127.0.0.1:8080", ":8080"); a bare port ("8080")
@@ -332,7 +336,7 @@ func (a *Activation) Record(identifierType, keyAuthorization string) (*entities.
 //
 // Returns:
 //   - Packed TCG-CSR-IDEVID as byte array
-//   - error if setup fails
+//   - error if setup fails, including when the address cannot be bound
 //
 // The HTTP server will handle two endpoints:
 // - GET /.well-known/acme-challenge/{token}: Returns packed CSR
@@ -368,7 +372,9 @@ func Setup(
 		return nil, err
 	}
 
-	startServer(listenAddress(listenAddr), tpm, packedCSR)
+	if err := startServer(listenAddress(listenAddr), tpm, packedCSR); err != nil {
+		return nil, err
+	}
 
 	return packedCSR, nil
 }
@@ -384,8 +390,15 @@ func listenAddress(listenAddr string) string {
 	return ":" + listenAddr
 }
 
-// startServer initializes the HTTP server and starts listening for incoming requests.
-func startServer(addr string, tpm TrustedPlatformModule, packedCSR []byte) {
+// startServer binds addr and serves the challenge on it in the background. A
+// failed bind is returned, with nothing started. The server's goroutines and
+// its signal handler are gone once it has stopped, whatever stopped it.
+func startServer(addr string, tpm TrustedPlatformModule, packedCSR []byte) error {
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		return &errs.Wrapped{Msg: "enroll-01: cannot bind the challenge server", Err: err}
+	}
+
 	// Create local server and shutdown state to avoid race conditions
 	var shutdownOnce sync.Once
 
@@ -403,21 +416,27 @@ func startServer(addr string, tpm TrustedPlatformModule, packedCSR []byte) {
 	mux.HandleFunc(secretPath, activateCredentialHandlerWithShutdown(tpm, server, &shutdownOnce))
 	server.Handler = mux
 
+	// Take the signals before returning, so one that arrives right after
+	// Setup already shuts the server down.
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
+
 	// Start the HTTP server in a separate goroutine
+	stopped := make(chan struct{})
 	go func() {
-		log.Printf("Starting HTTP server on %s for enroll-01 challenge", addr)
-		listener, err := net.Listen("tcp", addr)
-		if err != nil {
-			log.Printf("ERROR: Failed to listen on %s: %v", addr, err)
-			return
-		}
-		if err := server.Serve(listener); err != nil && err != http.ErrServerClosed {
+		defer close(stopped)
+		log.Printf("Starting HTTP server on %s for enroll-01 challenge", listener.Addr())
+		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Printf("ERROR: HTTP server error: %v", err)
 		}
 	}()
 
 	// Handle graceful shutdown on interrupt signals
-	go handleShutdownWithServer(server, &shutdownOnce)
+	go func() {
+		defer signal.Stop(signals)
+		handleShutdownWithServer(server, &shutdownOnce, signals, stopped)
+	}()
+	return nil
 }
 
 // activateCredentialHandlerWithShutdown returns the HTTP handler for credential activation
@@ -518,13 +537,7 @@ func activateCredentialHandlerWithShutdown(
 
 		// Initiate server shutdown after successful activation (if server provided)
 		if server != nil && shutdownOnce != nil {
-			go shutdownOnce.Do(func() {
-				ctx, cancel := context.WithTimeout(context.Background(), serverShutdownTimeout)
-				defer cancel()
-				if err := server.Shutdown(ctx); err != nil {
-					log.Printf("WARNING: Server shutdown failed: %v", err)
-				}
-			})
+			go shutdownOnce.Do(func() { shutDown(server) })
 		}
 	}
 }
@@ -554,26 +567,36 @@ func challengeHandlerHTTPx(packedCSR []byte) http.HandlerFunc {
 	}
 }
 
-// handleShutdownWithServer listens for OS interrupt signals and gracefully shuts down the server.
-func handleShutdownWithServer(server *http.Server, shutdownOnce *sync.Once) {
+// handleShutdownWithServer shuts the server down gracefully when a signal
+// arrives, and returns without doing so once stopped is closed: the server
+// ended by itself and there is nothing left to shut down.
+func handleShutdownWithServer(
+	server *http.Server,
+	shutdownOnce *sync.Once,
+	signals <-chan os.Signal,
+	stopped <-chan struct{}) {
+
 	if server == nil || shutdownOnce == nil {
 		return
 	}
 
-	// Create a channel to receive OS signals
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
+	select {
+	case sig := <-signals:
+		log.Printf("Received signal: %v. Initiating shutdown...", sig)
+		shutdownOnce.Do(func() { shutDown(server) })
+	case <-stopped:
+	}
+}
 
-	// Block until a signal is received
-	sig := <-sigChan
-	log.Printf("Received signal: %v. Initiating shutdown...", sig)
-
-	// Initiate server shutdown
-	shutdownOnce.Do(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), serverShutdownTimeout)
-		defer cancel()
-		if err := server.Shutdown(ctx); err != nil {
-			log.Printf("WARNING: Server shutdown failed: %v", err)
+// shutDown stops the server, giving requests in flight serverShutdownTimeout
+// to finish before their connections are closed.
+func shutDown(server *http.Server) {
+	ctx, cancel := context.WithTimeout(context.Background(), serverShutdownTimeout)
+	defer cancel()
+	if err := server.Shutdown(ctx); err != nil {
+		log.Printf("WARNING: Server shutdown failed: %v", err)
+		if err := server.Close(); err != nil {
+			log.Printf("WARNING: Server close failed: %v", err)
 		}
-	})
+	}
 }
