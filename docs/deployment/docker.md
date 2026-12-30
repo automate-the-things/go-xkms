@@ -165,7 +165,9 @@ Make-built image once it exists.
 
 QUIC has no port of its own: it is HTTP/3 served on the REST port above,
 advertised via the `Alt-Svc` response header. There is no separate QUIC
-server package or container profile.
+server package or container profile. With `rest.http3: false`
+(`XKMS_REST_HTTP3=false`) the REST port is TCP only: no UDP socket is bound
+and no `Alt-Svc` header is sent, so there is nothing to publish over UDP.
 
 ### Docker Compose Ports
 

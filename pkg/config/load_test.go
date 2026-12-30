@@ -160,6 +160,81 @@ func TestLoad_EnvValueOfWrongTypeIsRejected(t *testing.T) {
 	}
 }
 
+// TestLoad_RESTHTTP3DefaultAndPrecedence pins rest.http3 (#2653): absent
+// means the REST port serves HTTP/3, the file can turn it off, the
+// XKMS_REST_HTTP3 environment variable wins over the file in both
+// directions, and a value that is not a boolean is refused.
+func TestLoad_RESTHTTP3DefaultAndPrecedence(t *testing.T) {
+	const fileOff = "rest:\n  http3: false\n"
+	const fileOn = "rest:\n  http3: true\n"
+
+	cases := []struct {
+		name string
+		file string
+		env  string // "" leaves XKMS_REST_HTTP3 unset
+		want bool
+	}{
+		{name: "absent is on", want: true},
+		{name: "file true is on", file: fileOn, want: true},
+		{name: "file false is off", file: fileOff, want: false},
+		{name: "env false wins over file true", file: fileOn, env: "false", want: false},
+		{name: "env true wins over file false", file: fileOff, env: "true", want: true},
+		{name: "env false without file key", env: "false", want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.env != "" {
+				t.Setenv("XKMS_REST_HTTP3", tc.env)
+			}
+			cfg, err := Load(writeConfigBody(t, "", tc.file))
+			if err != nil {
+				t.Fatalf("Load() error = %v", err)
+			}
+			if got := cfg.REST.HTTP3Enabled(); got != tc.want {
+				t.Fatalf("REST.HTTP3Enabled() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+
+	t.Run("empty env is off, over file true", func(t *testing.T) {
+		t.Setenv("XKMS_REST_HTTP3", "")
+		for _, file := range []string{"", fileOn} {
+			cfg, err := Load(writeConfigBody(t, "", file))
+			if err != nil {
+				t.Fatalf("Load() with file %q error = %v", file, err)
+			}
+			if cfg.REST.HTTP3Enabled() {
+				t.Fatalf("REST.HTTP3Enabled() with file %q = true, want false for an empty variable", file)
+			}
+		}
+	})
+	t.Run("non-boolean env is refused", func(t *testing.T) {
+		t.Setenv("XKMS_REST_HTTP3", "sometimes")
+		cfg, err := Load(writeConfigBody(t, "", ""))
+		if err == nil {
+			t.Fatalf("Load() error = nil, cfg = %+v; want a decode error", cfg)
+		}
+	})
+	t.Run("non-boolean file value is refused", func(t *testing.T) {
+		cfg, err := Load(writeConfigBody(t, "", "rest:\n  http3: sometimes\n"))
+		if err == nil {
+			t.Fatalf("Load() error = nil, cfg = %+v; want a decode error", cfg)
+		}
+	})
+}
+
+// TestRESTConfig_HTTP3EnabledZeroValue pins that a Config built in Go
+// without Load (rest.http3 nil) still serves HTTP/3.
+func TestRESTConfig_HTTP3EnabledZeroValue(t *testing.T) {
+	if !(RESTConfig{}).HTTP3Enabled() {
+		t.Fatal("RESTConfig{}.HTTP3Enabled() = false, want true")
+	}
+	off := false
+	if (RESTConfig{HTTP3: &off}).HTTP3Enabled() {
+		t.Fatal("HTTP3Enabled() with http3 false = true, want false")
+	}
+}
+
 // TestLoad_MalformedFileIsRejected proves the viper-backed reader still
 // surfaces a parse error for a file that is not YAML.
 func TestLoad_MalformedFileIsRejected(t *testing.T) {

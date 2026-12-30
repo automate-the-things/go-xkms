@@ -419,7 +419,7 @@ func (s *XKMSService) checkKeyPolicy(ctx context.Context, k *versionedKey, op ke
 		rec = rec.Clone()
 		counted := rec.Usage.Version
 		if rec.Material(k.record.Current) && rec.Usage.Version != counted && (counted != 0 || rec.Usage.Version > 1) {
-			rotationReconciled(rec, versionCreatedAt(k, now))
+			rotationReconciled(rec, rec.Usage.Version, versionCreatedAt(k, now))
 		}
 	}
 	return rec.Check(callerSubject(ctx), op, 0, now)
