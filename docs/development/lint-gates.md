@@ -33,7 +33,7 @@ The `checks` part runs `.github/scripts/disk-usage-test.sh`,
 
 ### Lint Gates job
 
-The `lint-gates` job runs `make lint-gates` (`Makefile:5069`) beside the Lint
+The `lint-gates` job runs `make lint-gates` (`Makefile:5306`) beside the Lint
 job. Its prerequisites, in order:
 
 | Order | Gate | Make target | What it enforces |
