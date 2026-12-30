@@ -314,26 +314,29 @@ func TestDiscoverAlgorithms_WithConfiguredBackend(t *testing.T) {
 	Reset()
 	t.Cleanup(Reset)
 
-	// Wire a real KeyProvider (not the nil-backend mockKeyStore) under the
-	// "software" name so GetBackendCapabilities can call Capabilities()
-	// without panicking on a nil interface, exercising the success path of
-	// DiscoverAlgorithms end to end (SupportedBackends -> GetBackendCapabilities
-	// -> BuildAlgorithmsResponse).
-	software := newMockKeyStoreWithSealer("software", types.BackendTypeSoftware)
+	// Wire the real software backend, built by the registered factory, so
+	// the success path of DiscoverAlgorithms runs end to end
+	// (SupportedBackends -> GetBackendCapabilities -> BuildAlgorithmsResponse)
+	// over the capabilities a production backend declares.
 	err := Initialize(&ServiceConfig{
 		KeyUseAudit:    audittest.Discard{},
-		Backends:       map[string]Backend{"software": software},
+		Backends:       map[string]Backend{"software": newRealSoftwareBackend(t)},
 		DefaultBackend: "software",
 	})
 	require.NoError(t, err)
 
-	resp := DiscoverAlgorithms()
-	require.NotNil(t, resp)
-
-	// Confirm the capability lookup for the registered backend actually
-	// succeeds (mockSealerBackend.Capabilities() returns a zero-value
-	// Capabilities{}, so it contributes no algorithms, but must not error).
 	caps, err := GetBackendCapabilities("software")
 	require.NoError(t, err)
-	assert.Equal(t, types.Capabilities{}, caps)
+	assert.True(t, caps.QuantumSigning)
+	assert.True(t, caps.KeyEncapsulation)
+
+	resp := DiscoverAlgorithms()
+	require.NotNil(t, resp)
+	for _, name := range []string{"ML-DSA-44", "ML-DSA-65", "ML-DSA-87"} {
+		assertAlgorithm(t, resp.Signing, name, []string{"software"}, true)
+		assert.Contains(t, resp.Signatures, name)
+	}
+	for _, name := range []string{"ML-KEM-768", "ML-KEM-1024"} {
+		assertAlgorithm(t, resp.KeyEncapsulation, name, []string{"software"}, true)
+	}
 }

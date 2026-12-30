@@ -242,7 +242,10 @@ func TestAdminRPCPermissions_OnlyListTenantsDepartsFromDescriptor(t *testing.T) 
 // caller needs tenants:list:cross on both and, on the unified listener,
 // the declared tenants:list as well, so a role holding only
 // tenants:list:cross is admitted on the standalone listener alone. No role is
-// admitted on the unified listener and refused on the standalone one.
+// admitted on the unified listener and refused on the standalone one. The
+// difference is kept on purpose (docs/acme-issuance/api.md);
+// TestUnifiedAPIServer_E2E_ListTenantsGrants (pkg/server) runs the real
+// unified listeners.
 func TestListTenants_EffectivePermissionsPerListener(t *testing.T) {
 	full := adminv1.AdminService_ListTenants_FullMethodName
 	declared := adminRPCPermissions[full]

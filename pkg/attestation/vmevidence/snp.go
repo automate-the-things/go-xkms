@@ -99,7 +99,7 @@ func (v *Verifier) verifySNP(report []byte, chain [][]byte, nonce []byte) (*Resu
 		ReportedTCB: binary.LittleEndian.Uint64(report[snpOffReportedTCB:]),
 		ChipID:      bytes.Clone(report[snpOffChipID : snpOffChipID+snpChipIDLen]),
 		Leaf:        leaf,
-		Chain:       path,
+		chain:       path,
 	}
 	copy(res.ReportData[:], report[snpOffReportData:])
 	if v.coll != nil {

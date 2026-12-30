@@ -18,10 +18,15 @@ package cluster
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport/rest"
 )
 
 // TestCluster_AsymEncryptDecrypt_AcrossNodes proves asymmetric encryption round
@@ -71,6 +76,58 @@ func TestCluster_AsymEncryptDecrypt_AcrossNodes(t *testing.T) {
 		t.Fatalf("decrypt on follower returned %q, want %q", pt2, plaintext)
 	}
 	t.Logf("asymmetric encrypt/decrypt round-trips both directions across the cluster")
+}
+
+// TestCluster_FollowerWriteReachesTheLeader proves a write sent to a follower
+// over REST names the leader's API address, and that the Go client, pointed at
+// the follower, completes the write: the key exists on every node.
+func TestCluster_FollowerWriteReachesTheLeader(t *testing.T) {
+	nodes := nodeURLs(t)
+	ctx := context.Background()
+	waitAllReady(t, ctx, nodes)
+	leader := waitLeader(t, ctx, nodes)
+	follower := followerURL(t, ctx, nodes, leader)
+
+	rawID := fmt.Sprintf("cluster-redirect-raw-%d", time.Now().UnixNano())
+	code, body, err := genKey(ctx, follower, cryptoKeySpecs[0], rawID)
+	if err != nil || code != http.StatusMisdirectedRequest {
+		t.Fatalf("gen key on follower %s: status=%d err=%v body=%s", follower, code, err, body)
+	}
+	var refusal struct {
+		LeaderAPIAddress string `json:"leader_api_address"`
+	}
+	if err := json.Unmarshal(body, &refusal); err != nil {
+		t.Fatalf("decode the follower's refusal: %v body=%s", err, body)
+	}
+	if want := strings.TrimPrefix(leader, "https://"); refusal.LeaderAPIAddress != want {
+		t.Fatalf("follower named leader API address %q, want %q", refusal.LeaderAPIAddress, want)
+	}
+
+	httpTransport, ok := clientFor(follower).Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("client for %s has no TLS transport", follower)
+	}
+	cfg := transport.DefaultConfig()
+	cfg.Address = follower
+	cfg.TLSEnabled = true
+	cfg.TLSConfig = httpTransport.TLSClientConfig.Clone()
+	client, err := rest.NewWithConfig(cfg)
+	if err != nil {
+		t.Fatalf("new REST client: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+	if err := client.Connect(ctx); err != nil {
+		t.Fatalf("connect to follower %s: %v", follower, err)
+	}
+
+	keyID := fmt.Sprintf("cluster-redirect-%d", time.Now().UnixNano())
+	spec := cryptoKeySpecs[0]
+	if _, err := client.GenerateKey(ctx, &transport.GenerateKeyRequest{
+		KeyID: keyID, Backend: backendName, KeyType: spec.purpose, Algorithm: spec.algorithm, Curve: spec.curve,
+	}); err != nil {
+		t.Fatalf("generate key through follower %s: %v", follower, err)
+	}
+	waitKeyReplicated(t, ctx, nodes, keyID)
 }
 
 // TestCluster_RotateReplication proves a key MUTATION (rotation) replicates: the

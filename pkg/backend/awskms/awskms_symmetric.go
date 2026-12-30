@@ -59,9 +59,25 @@ func (k *awsKMSSymmetricKey) Raw() ([]byte, error) {
 
 // awsKMSSymmetricEncrypter implements types.SymmetricEncrypter using AWS KMS.
 type awsKMSSymmetricEncrypter struct {
-	backend *Backend
-	keyID   string
-	attrs   *types.KeyAttributes
+	backend    *Backend
+	keyID      string
+	trackingID string // the key's ID in the AEAD safety tracker
+	attrs      *types.KeyAttributes
+}
+
+// trackingKeyID returns the ID the AEAD safety tracker counts the key of
+// attrs under. KeyAttributes.ID names the algorithm, so it is built with the
+// algorithm the key's record stores: a key created under another name than
+// aes256-gcm, which ListKeys no longer reports, keeps the count it has
+// (go-xkms#3266).
+func trackingKeyID(attrs *types.KeyAttributes, metadata map[string]interface{}) string {
+	stored, ok := metadata["algorithm"].(string)
+	if !ok || stored == "" || !attrs.IsSymmetric() {
+		return attrs.ID()
+	}
+	tracked := *attrs
+	tracked.SymmetricAlgorithm = types.SymmetricAlgorithm(stored)
+	return tracked.ID()
 }
 
 // GenerateSymmetricKey generates a new symmetric key in AWS KMS.
@@ -100,9 +116,12 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 		return nil, &errs.Detail{Err: backend.ErrInvalidKeyType, Detail: fmt.Sprintf("attributes specify asymmetric algorithm: %s", attrs.KeyAlgorithm)}
 	}
 
-	// AWS KMS only supports 256-bit symmetric keys (AES-256-GCM)
-	if attrs.SymmetricAlgorithm.KeySize() != 256 {
-		return nil, &errs.Detail{Err: backend.ErrNotSupported, Detail: fmt.Sprintf("AWS KMS only supports AES-256 symmetric keys, got: %d bits", attrs.SymmetricAlgorithm.KeySize())}
+	// A SYMMETRIC_DEFAULT key is AES-256-GCM. Any other algorithm, of 256
+	// bits or not, is refused: the key created would be AES-256-GCM under
+	// another name, and the AES-GCM invocation limit would not be applied to
+	// it (go-xkms#3266).
+	if attrs.SymmetricAlgorithm != types.SymmetricAES256GCM {
+		return nil, &errs.Detail{Err: backend.ErrNotSupported, Detail: fmt.Sprintf("AWS KMS only supports AES-256-GCM symmetric keys, got: %s", attrs.SymmetricAlgorithm)}
 	}
 
 	// Check if key already exists in the tenant, including a key created
@@ -290,7 +309,7 @@ func (b *Backend) SymmetricEncrypter(ctx context.Context, attrs *types.KeyAttrib
 	if err != nil {
 		return nil, err
 	}
-	_, _, _, exists, err := b.readRecord(ctx, ref)
+	_, _, metadata, exists, err := b.readRecord(ctx, ref)
 	if err != nil {
 		return nil, err
 	}
@@ -299,9 +318,10 @@ func (b *Backend) SymmetricEncrypter(ctx context.Context, attrs *types.KeyAttrib
 	}
 
 	return &awsKMSSymmetricEncrypter{
-		backend: b,
-		keyID:   keyID,
-		attrs:   attrs,
+		backend:    b,
+		keyID:      keyID,
+		trackingID: trackingKeyID(attrs, metadata),
+		attrs:      attrs,
 	}, nil
 }
 
@@ -338,12 +358,9 @@ func (e *awsKMSSymmetricEncrypter) Encrypt(plaintext []byte, opts *types.Encrypt
 		return nil, err
 	}
 
-	// Get key ID for tracking
-	keyID := e.attrs.ID()
-
 	// STEP 1: Check bytes limit before encryption
 	if e.backend.tracker != nil {
-		if err := e.backend.tracker.IncrementBytes(keyID, int64(len(plaintext))); err != nil {
+		if err := e.backend.tracker.IncrementBytes(e.trackingID, int64(len(plaintext))); err != nil {
 			return nil, &errs.Affix{Prefix: "AEAD safety check failed: ", Err: err, Suffix: " (consider rotating this key)"}
 		}
 	}

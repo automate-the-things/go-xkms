@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/crypto/kdf"
 	"github.com/jeremyhahn/go-xkms/sdk/go/secure"
 )
 
@@ -37,7 +38,7 @@ func TestVaultFactorKEK_DerivesStableKey(t *testing.T) {
 		secret, err := secure.NewSecret(t.Context(), []byte("RECOVERYSECRET"))
 		require.NoError(t, err)
 		defer secret.Destroy()
-		kek, err := f.kek(t.Context(), secret)
+		kek, err := f.kek(t.Context(), kdf.NewFIPSAwareHasher(), secret)
 		require.NoError(t, err)
 		return kek
 	}
@@ -48,7 +49,7 @@ func TestVaultFactorKEK_DerivesStableKey(t *testing.T) {
 }
 
 // TestVaultFactorKEK_RejectsBadInput proves a nil secret, an unknown factor
-// type and an unparameterised passphrase factor all fail closed.
+// type and a passphrase factor without a derivation all fail closed.
 func TestVaultFactorKEK_RejectsBadInput(t *testing.T) {
 	secret, err := secure.NewSecret(t.Context(), []byte("secret"))
 	require.NoError(t, err)
@@ -56,15 +57,16 @@ func TestVaultFactorKEK_RejectsBadInput(t *testing.T) {
 
 	var cryptoErr *VaultCryptoError
 
-	kek, err := factorOf(FactorRecovery).kek(t.Context(), nil)
+	kek, err := factorOf(FactorRecovery).kek(t.Context(), kdf.NewFIPSAwareHasher(), nil)
 	assert.True(t, errors.As(err, &cryptoErr))
 	assert.Nil(t, kek)
 
-	kek, err = factorOf(FactorType("bogus")).kek(t.Context(), secret)
+	kek, err = factorOf(FactorType("bogus")).kek(t.Context(), kdf.NewFIPSAwareHasher(), secret)
 	assert.ErrorIs(t, err, ErrVaultInvalidCredential)
 	assert.Nil(t, kek)
 
-	kek, err = factorOf(FactorPassphrase).kek(t.Context(), secret)
+	kek, err = factorOf(FactorPassphrase).kek(t.Context(), kdf.NewFIPSAwareHasher(), secret)
 	assert.True(t, errors.As(err, &cryptoErr))
+	assert.ErrorIs(t, err, errVaultNoKeyDerivation)
 	assert.Nil(t, kek)
 }
