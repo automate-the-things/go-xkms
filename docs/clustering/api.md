@@ -79,9 +79,9 @@ service principal, so the answer does not depend on the caller's rights.
   the follower cannot resolve the address, for example during an election, and
   always over QUIC.
 - The Go SDK's SSH client (`sdk/go/client/ssh`) and login client
-  (`xkms.LoginClient`) follow the REST redirect in the same way. Both take the
-  leader's address from an answer of the configured server only, not from a
-  host that an HTTP redirect led to.
+  (`xkms.LoginClient`) follow the REST redirect in the same way. These two and
+  the SDK client over REST take the leader's address from an answer of the
+  configured server only, not from a host that an HTTP redirect led to.
 - A REST or QUIC request that used up a one-time input before the follower's
   write was refused is not redirected, because the leader would refuse the
   same input. It answers `409 Conflict` without leader headers, and the message
@@ -92,13 +92,18 @@ service principal, so the answer does not depend on the caller's rights.
   | passkey registration (SDK and browser routes) | passkey not saved | add the passkey again when signed in; a new account must be deleted by an administrator before its address can register again |
   | passkey registration (SDK and browser routes) | passkey saved, no token issued | sign in with the new passkey |
   | invitation, passkey | passkey not saved | start again with the same invitation |
-  | invitation, passkey | passkey saved, account not activated | an administrator deletes the account and sends a new invitation |
+  | invitation, passkey | passkey saved, account confirmed as not activated | an administrator deletes the account and sends a new invitation |
+  | invitation, passkey | passkey saved, state of the account not known | sign in with the new passkey; if that is refused, an administrator checks the account |
+  | invitation, passkey | account activated or disabled by another request, new passkey not removed | an administrator checks the passkeys of the account |
   | invitation, passkey or PIV | account active, invitation not marked as redeemed | sign in |
   | peer attestation | challenge used up | start again from the first step |
   | key import or unwrap | import token used up | start again from the first step |
+  | key import (Cloud KMS, Vault, PKCS#11) | key created in the external store, its record not saved | remove the key or key version from that store, then start again from the first step |
   | OIDC credential | authorization code or refresh token used up at the provider | log in again |
 
-  An import whose token is not used up answers `421` as any other write. A used-up refresh token answers `401`: the caller signs in again.
+  An import that left its token usable and no key in the external store answers
+  `421` as any other write. The `409` for an import has the same message in both
+  cases of the table. A used-up refresh token answers `401`: the caller signs in again.
 - The SDK client follows a not-leader response **once**; a second one is
   returned to the caller unchanged rather than chased, so a leadership flap
   cannot cause a redirect loop.

@@ -184,8 +184,9 @@ A redirect is safe only while the request can be repeated. A follower that has
 consumed a one-time input (a passkey challenge, an attestation challenge, an
 import token) before its write is refused does not name the leader over REST or
 QUIC: it answers `409`, and the message names the step that is left to the
-caller. See `pkg/api/rest/leader_redirect.go:refuseSpent`; the answers to a
-passkey registration are in `internal/passkeyreg`.
+caller. The same holds for an import that left a key in an external key store.
+See `pkg/api/rest/leader_redirect.go:refuseSpent`; the answers to a passkey
+registration and to an invitation are in `internal/passkeyreg`.
 
 ### Advertised API endpoints
 
