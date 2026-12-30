@@ -1687,9 +1687,9 @@ func (b *Backend) checkRotationTemplate(ctx context.Context, keyID string) error
 	})
 	if err != nil {
 		if status.Code(err) == codes.NotFound {
-			return &errs.Detail{Err: backend.ErrKeyNotFound, Detail: fmt.Sprintf("%s: %v", keyID, err)}
+			return fmt.Errorf("%w: %s: %w", backend.ErrKeyNotFound, keyID, err)
 		}
-		return &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("%s: %v", keyID, err)}
+		return fmt.Errorf("%w: %s: %w", ErrKeyRetrievalFailed, keyID, err)
 	}
 	set, ok := mldsaSetOf(cryptoKey.GetVersionTemplate().GetAlgorithm())
 	if ok && !slices.Contains(b.mldsaOffered, set.name) {

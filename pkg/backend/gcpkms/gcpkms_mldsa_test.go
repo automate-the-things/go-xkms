@@ -271,6 +271,9 @@ func TestBackend_MLDSA_RotationRefusesAnUndeclaredTemplate(t *testing.T) {
 			err = b.RotateKey(ctx, attrs)
 			require.ErrorIs(t, err, tt.want)
 			assert.Contains(t, err.Error(), tt.detail)
+			if tt.readErr != nil {
+				assert.ErrorIs(t, err, tt.readErr, "the cause must stay in the error chain")
+			}
 			assert.Equal(t, created, client.createCalls, "a refused rotation must not create a version")
 
 			client.GetCryptoKeyFunc = nil
