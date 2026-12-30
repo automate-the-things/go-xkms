@@ -1122,6 +1122,39 @@ func TestParallelProjectProblems_CanFail(t *testing.T) {
 	}
 }
 
+// TestCleanTestContainersFailsOnTheRemoteSDKProject holds that the target
+// fails, and prints what docker said, when the project of
+// integration-test-sdk-go-remote cannot be removed: that project has no compose
+// file directory of its own, so the cleanup script never reaches it.
+func TestCleanTestContainersFailsOnTheRemoteSDKProject(t *testing.T) {
+	const said = "cannot remove the remote SDK stack"
+	for _, tt := range []struct {
+		name, exit string
+		fails      bool
+	}{
+		{"removed", "0", false},
+		{"not removed", "1", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			env, log := harnessFakeDockerPS(t, "true ;; compose) case \"$*\" in *-sdk-go-remote\\ down\\ -v*) echo '"+said+"' >&2; exit "+tt.exit+" ;; esac")
+			out, err := runMakeReal(t, env, "clean-test-containers", "IT_PROJECT="+harnessCleanupProject, "BUILD_DIR="+t.TempDir())
+			calls, readErr := os.ReadFile(log)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if !strings.Contains(string(calls), "-p "+harnessCleanupProject+"-sdk-go-remote down -v") {
+				t.Fatalf("the remote SDK project was not taken down:\n%s", calls)
+			}
+			if (err != nil) != tt.fails {
+				t.Errorf("clean-test-containers error = %v, want one: %v\n%s", err, tt.fails, out)
+			}
+			if strings.Contains(out, said) != tt.fails {
+				t.Errorf("docker's own message printed = %v, want %v:\n%s", !tt.fails, tt.fails, out)
+			}
+		})
+	}
+}
+
 func TestComposeSuiteProblems_CanFail(t *testing.T) {
 	mk := "API_COMPOSE := cd x && $(call compose,api)\n" +
 		"SSH_COMPOSE := cd x && $(call compose,api-ssh)\n" +
