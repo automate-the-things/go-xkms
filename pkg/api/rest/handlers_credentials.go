@@ -23,6 +23,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/server/credentials"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
@@ -92,6 +93,8 @@ var credentialErrorStatusMap = map[error]int{
 	// The platform-scope refusal (xkms.TenantBindingError) unwraps to
 	// go-qrdb's unknown-tenant sentinel and answers as a genuine miss.
 	qrdbsdk.ErrTenantMissing: http.StatusNotFound,
+	// A context with no identity is refused (go-xkms#2664).
+	auth.ErrUnauthenticated: http.StatusUnauthorized,
 }
 
 // CredentialHandlers provides HTTP handlers for the credential management API.

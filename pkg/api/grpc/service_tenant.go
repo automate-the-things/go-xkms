@@ -60,6 +60,9 @@ var tenantErrorToGRPC = map[error]codes.Code{
 	// with an error that unwraps to it (xkms.TenantBindingError); both are
 	// NotFound so a foreign tenant reads exactly like a missing one.
 	qrdbsdk.ErrTenantMissing: codes.NotFound,
+
+	// A context with no identity is refused (go-xkms#2664).
+	auth.ErrUnauthenticated: codes.Unauthenticated,
 }
 
 // barrierRegistry is the registry tenant operations resolve through.
