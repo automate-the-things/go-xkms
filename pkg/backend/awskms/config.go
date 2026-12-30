@@ -152,9 +152,8 @@ func (c *Config) Validate() error {
 		return &errs.Detail{Err: ErrInvalidRegion, Detail: c.Region}
 	}
 
-	// If static credentials are provided, both access key and secret must be present
-	if (c.AccessKeyID != "" && c.SecretAccessKey == "") ||
-		(c.AccessKeyID == "" && c.SecretAccessKey != "") {
+	// If static credentials are provided and used, both access key and secret must be present
+	if c.Credentials == nil && (c.AccessKeyID == "") != (c.SecretAccessKey == "") {
 		return &errs.Detail{Err: ErrInvalidConfig, Detail: "both access_key_id and secret_access_key must be provided together"}
 	}
 

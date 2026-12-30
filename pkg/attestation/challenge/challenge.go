@@ -217,7 +217,8 @@ func (i *Issuer) Issue(ctx context.Context, tenant string, binding Binding) (*No
 func (i *Issuer) put(ctx context.Context, key string, binding Binding) (*record, error) {
 	var stored []byte
 	for range storeAttempts {
-		issued := i.now().UTC()
+		start := i.now()
+		issued := start.UTC()
 		rec := record{Binding: binding, IssuedAt: issued, ExpiresAt: issued.Add(i.lifetime)}
 		data, err := json.Marshal(rec)
 		if err != nil {
@@ -226,14 +227,23 @@ func (i *Issuer) put(ctx context.Context, key string, binding Binding) (*record,
 		if err := i.write(ctx, key, stored, data); err != nil {
 			return nil, err
 		}
-		// A clock that was set back during the write would leave more than
-		// one lifetime.
-		if took := i.now().Sub(issued); took >= 0 && took <= i.lifetime/writeShare {
+		// Two intervals, because the wall clock may be set during the write.
+		// The first, by the monotonic reading where the clock has one, says
+		// how long the store took. The second, by the wall clock alone, says
+		// how much of the lifetime is gone for whoever judges the stored
+		// expiry: more than one lifetime is left when it is negative.
+		done := i.now()
+		if i.inShare(done.Sub(start)) && i.inShare(done.Round(0).Sub(start.Round(0))) {
 			return &rec, nil
 		}
 		stored = data
 	}
 	return nil, errors.New("attestation challenge: store nonce: the store is too slow for the lifetime")
+}
+
+// inShare reports whether took is an interval a write may take.
+func (i *Issuer) inShare(took time.Duration) bool {
+	return took >= 0 && took <= i.lifetime/writeShare
 }
 
 // write replaces the record stored under key with next, or creates it when
@@ -348,7 +358,8 @@ func (i *Issuer) lostUse(ctx context.Context, key string) error {
 // reclaims a few on each call; Sweep reclaims them all, for a periodic
 // task: it returns without an error only after a pass over the records that
 // found none expired and left none that expired before the pass ended. A
-// cancelled context stops it with the context's error. A removed nonce is
+// cancelled context stops it with the context's error, joined to the store's
+// when a step failed as well. A removed nonce is
 // still refused: Use reports it unknown.
 func (i *Issuer) Sweep(ctx context.Context, tenant string) (int, error) {
 	if err := validateTenant(tenant); err != nil {
@@ -358,13 +369,17 @@ func (i *Issuer) Sweep(ctx context.Context, tenant string) (int, error) {
 	for {
 		pass, err := i.sweepAll(ctx, tenant)
 		removed += pass.removed
-		if err != nil {
+		// A context cancelled during the last step of the pass is met by no
+		// later one, and the store may have failed that step with an error of
+		// its own: the caller gets both.
+		ctxErr := ctx.Err()
+		switch {
+		case err != nil && ctxErr != nil && !errors.Is(err, ctxErr):
+			return removed, fmt.Errorf("%w: %w", err, ctxErr)
+		case err != nil:
 			return removed, err
-		}
-		// A context cancelled during the last read of the pass is met by no
-		// later step.
-		if err := ctx.Err(); err != nil {
-			return removed, fmt.Errorf("attestation challenge: remove expired nonces: %w", err)
+		case ctxErr != nil:
+			return removed, fmt.Errorf("attestation challenge: remove expired nonces: %w", ctxErr)
 		}
 		if pass.expired == 0 && (pass.next.IsZero() || i.now().Before(pass.next)) {
 			return removed, nil

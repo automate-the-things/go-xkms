@@ -69,8 +69,9 @@ type Datastore struct {
 //   - "remote" dials an already-running qrdb cluster at
 //     cfg.Datastore.Remote.Address, via DialRemote.
 //
-// With cfg.Cluster.Enabled the rule of a clustered node holds here too: every
-// named database is on Raft (WithClustered).
+// Open never builds a clustered node, so it refuses a cfg with
+// cfg.Cluster.Enabled. embeddednode.NewNode builds one; New then takes its
+// client, with WithClustered.
 //
 // The Datastore owns the node or client it built; Close releases it.
 func Open(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*Datastore, error) {
@@ -80,6 +81,9 @@ func Open(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*Datast
 	mode := strings.ToLower(strings.TrimSpace(cfg.Datastore.Mode))
 	if mode == "" {
 		mode = "standalone"
+	}
+	if cfg.Cluster.Enabled {
+		return nil, &ErrOpenDatastore{Mode: mode, Err: errOpenClustered}
 	}
 
 	switch mode {
@@ -97,7 +101,7 @@ func Open(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*Datast
 		// The node is this datastore's own, so its calls run as the node's
 		// service principal, exactly as xkmsd's datastore over its node does.
 		return openDatastore(mode, node.Client(), cfg.Datastore, node,
-			WithCallContext(node.ServiceContext), WithClustered(cfg.Cluster.Enabled))
+			WithCallContext(node.ServiceContext))
 
 	case "remote":
 		client, err := DialRemote(ctx, cfg.Datastore.Remote)
