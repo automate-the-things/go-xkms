@@ -96,6 +96,60 @@ func TestServerThroughTheSDK(t *testing.T) {
 	}
 }
 
+// TestServerThroughTheSDKNeedsNoCallerIdentity (#2664): the embedder opens
+// its datastore, then builds the server and provisions a key from a context
+// with no identity. The server reaches the key service and its token state as
+// the platform through internal/platformcaller, so neither call is refused.
+func TestServerThroughTheSDKNeedsNoCallerIdentity(t *testing.T) {
+	dir := t.TempDir()
+	keyStorage, err := xkms.NewFileStorageBackend(filepath.Join(dir, "keys"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	certStorage, err := xkms.NewFileStorageBackend(filepath.Join(dir, "certs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ds, err := xkms.OpenDatastore(platformCtx(), xkms.DatastoreConfig{Engine: "memory", Path: filepath.Join(dir, "state")},
+		slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ds.Close() })
+	if _, err := ds.DatabaseKVStore(platformCtx(), signserver.StateDatabase); err != nil {
+		t.Fatal(err)
+	}
+	provider, err := xkms.NewSoftwareBackend(&xkms.SoftwareBackendConfig{KeyStorage: keyStorage})
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend, err := xkms.NewServiceBackend(&xkms.ServiceBackendConfig{Backend: provider, CertStorage: certStorage})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	srv, err := signserver.New(context.Background(), signserver.Config{
+		SocketPath:  filepath.Join(dir, "sock"),
+		AllowedUIDs: []uint32{uint32(os.Geteuid())},
+		Backends:    map[string]xkms.ServiceBackend{"software": backend},
+		StateDAOs:   ds.DAOFactory(),
+		Slots:       []signserver.Slot{{Token: "ike", Keys: []string{"vtep"}}},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	key, err := srv.CreateKey(context.Background(), signserver.KeyRequest{
+		Token: "ike", Label: "vtep", ID: []byte{1}, Curve: "P-256", Backend: "software",
+		UserPIN: "user-pin-1234", SOPIN: "so-pin-5678",
+	})
+	if err != nil {
+		t.Fatalf("CreateKey: %v", err)
+	}
+	if !key.Created || key.PublicKey == nil {
+		t.Fatalf("unexpected key %+v", key)
+	}
+}
+
 func TestNewRefusesAnEmptyAllowlist(t *testing.T) {
 	_, err := signserver.New(platformCtx(), signserver.Config{SocketPath: "/nonexistent/sock"})
 	if !errors.Is(err, signserver.ErrNoAllowedPeers) {

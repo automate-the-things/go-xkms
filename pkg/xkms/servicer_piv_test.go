@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -271,8 +272,29 @@ func TestInitPIVCASignFunc_SignCSRErrorPropagates(t *testing.T) {
 	err = svc.InitPIVCASignFunc()
 	require.NoError(t, err)
 
-	certPEM, chainPEM, err := pivManager.caSignFunc(context.Background(), []byte("dummy-csr"), "piv-authentication", 30)
+	certPEM, chainPEM, err := pivManager.caSignFunc(systemCtx(), []byte("dummy-csr"), "piv-authentication", 30)
 	require.Error(t, err)
+	assert.Contains(t, err.Error(), "csr rejected")
 	assert.Nil(t, certPEM)
 	assert.Nil(t, chainPEM)
+}
+
+// TestInitPIVCASignFunc_NoIdentityRefused proves the ca-signed PIV path
+// signs only for an identified caller: a context with no identity is
+// refused with auth.ErrUnauthenticated before the CA is asked (#2664).
+func TestInitPIVCASignFunc_NoIdentityRefused(t *testing.T) {
+	ResetPIV()
+	err := InitializePIV(&PIVManagerConfig{})
+	require.NoError(t, err)
+	t.Cleanup(ResetPIV)
+
+	ca := &mockCA{signCSRCert: createSelfSignedCert(t), cert: createSelfSignedCert(t), signCSRTenant: "unset"}
+	svc := setupServiceWithCA(t, ca)
+	require.NoError(t, svc.InitPIVCASignFunc())
+
+	certPEM, chainPEM, err := pivManager.caSignFunc(context.Background(), []byte("dummy-csr"), "piv-authentication", 30)
+	require.ErrorIs(t, err, auth.ErrUnauthenticated)
+	assert.Nil(t, certPEM)
+	assert.Nil(t, chainPEM)
+	assert.Equal(t, "unset", ca.signCSRTenant, "the CA is never asked to sign")
 }
