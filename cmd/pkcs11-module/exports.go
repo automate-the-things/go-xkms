@@ -2231,6 +2231,22 @@ func signMessageContext(pParameter C.CK_VOID_PTR, ulParameterLen C.CK_ULONG, sig
 	}
 }
 
+// unreadableContext is a message context the module refuses. A Next call that
+// names it ends the active message.
+func unreadableContext() ([]byte, bool) { return nil, false }
+
+// endSignMessage ends the active message of a C_SignMessageNext call whose
+// arguments are refused before the module sees them (v3.2 section 5.14.4). The
+// message-based process stays, and without an active message nothing changes.
+func endSignMessage(hSession C.CK_SESSION_HANDLE) {
+	module.GetGlobalModule().SignMessageNext(module.SessionHandle(hSession), nil, false, unreadableContext)
+}
+
+// endVerifyMessage is endSignMessage for C_VerifyMessageNext (section 5.16.4).
+func endVerifyMessage(hSession C.CK_SESSION_HANDLE) {
+	module.GetGlobalModule().VerifyMessageNext(module.SessionHandle(hSession), nil, nil, false, unreadableContext)
+}
+
 // gcmMessageParams reads a CK_GCM_MESSAGE_PARAMS out of the message functions'
 // pParameter.
 //
@@ -2780,12 +2796,14 @@ func C_SignMessageNext(hSession C.CK_SESSION_HANDLE, pParameter C.CK_VOID_PTR, u
 	defer recoverCKRV(&rv)
 
 	if crv := rejectSignMessageParam(pParameter, ulParameterLen); crv != C.CKR_OK {
+		endSignMessage(hSession)
 		return crv
 	}
 
 	// Convert data
 	data, ok := cBytes(unsafe.Pointer(pData), ulDataLen)
 	if !ok {
+		endSignMessage(hSession)
 		return C.CKR_ARGUMENTS_BAD
 	}
 
@@ -2906,12 +2924,14 @@ func C_VerifyMessageNext(hSession C.CK_SESSION_HANDLE, pParameter C.CK_VOID_PTR,
 	defer recoverCKRV(&rv)
 
 	if crv := rejectSignMessageParam(pParameter, ulParameterLen); crv != C.CKR_OK {
+		endVerifyMessage(hSession)
 		return crv
 	}
 
 	// Convert data
 	data, ok := cBytes(unsafe.Pointer(pData), ulDataLen)
 	if !ok {
+		endVerifyMessage(hSession)
 		return C.CKR_ARGUMENTS_BAD
 	}
 
@@ -2924,6 +2944,7 @@ func C_VerifyMessageNext(hSession C.CK_SESSION_HANDLE, pParameter C.CK_VOID_PTR,
 	final := pSignature != nil
 	signature, ok := cBytes(unsafe.Pointer(pSignature), ulSignatureLen)
 	if !ok {
+		endVerifyMessage(hSession)
 		return C.CKR_ARGUMENTS_BAD
 	}
 

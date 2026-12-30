@@ -5518,7 +5518,8 @@ func (m *Module) startMessage(sessionHandle SessionHandle, opType OperationType,
 //
 // messageContext is at most one reader with the meaning it has for
 // SignMessageBegin. The first part may name the context when SignMessageBegin
-// named none. Any other context is refused with CKR_ARGUMENTS_BAD.
+// named none. Any other context is refused with CKR_ARGUMENTS_BAD, which ends
+// the message; the message-based process stays.
 //
 // The signature of the last part is kept until the caller releases it, so the
 // final call can be repeated to collect it (v3.2 §5.2).
@@ -5572,7 +5573,7 @@ func (m *Module) activeMessageOperation(sessionHandle SessionHandle, opType Oper
 //
 // Such a call collects the signature: it is final and repeats the last part, or
 // gives none. Any other part is not covered by the kept signature, so the call
-// is refused with CKR_ARGUMENTS_BAD and the signature stays.
+// is refused with CKR_ARGUMENTS_BAD, which ends the message.
 func (m *Module) continueSignMessage(sessionHandle SessionHandle, part []byte, final bool, messageContext []func() ([]byte, bool)) (signature []byte, kept bool, rv CK_RV) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -5588,6 +5589,7 @@ func (m *Module) continueSignMessage(sessionHandle SessionHandle, part []byte, f
 		return nil, false, CKR_OK
 	}
 	if !final || (len(part) != 0 && !isLastSignPart(opState, part)) {
+		releaseResult(session, OperationSign)
 		return nil, false, CKR_ARGUMENTS_BAD
 	}
 	return copyBytes(opState.Result), true, CKR_OK

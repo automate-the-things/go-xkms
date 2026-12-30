@@ -15,6 +15,7 @@ package module
 
 import (
 	"bytes"
+	"fmt"
 	"testing"
 
 	"github.com/cloudflare/circl/sign/mldsa/mldsa65"
@@ -179,6 +180,61 @@ func TestMessageBegin_ClassicalMechanism(t *testing.T) {
 	assert.Equal(t, CKR_OK, rv)
 }
 
+// TestMessageNext_RefusalEndsTheMessage proves a refused Next ends its message
+// and nothing else: no later Next finishes it, and the process takes the next
+// message, whose signature and verdict cover its own parts and context only.
+func TestMessageNext_RefusalEndsTheMessage(t *testing.T) {
+	m, _ := transportWatchingModule(t)
+	defer m.Finalize()
+	session := loginAsNormalUser(t, m)
+	pub, priv := generatePQCKeyPair(t, m, session, CKM_ML_DSA_KEY_PAIR_GEN, "mldsa-refused",
+		parameterSetAttribute(CKP_ML_DSA_65))
+	publicKey := objectAttribute(t, m, pub, CKA_VALUE)
+	message := []byte("one message")
+	malformed := func() ([]byte, bool) { return nil, false }
+
+	refusals := map[string]struct {
+		parameter func() ([]byte, bool)
+		want      CK_RV
+	}{
+		"another context":     {parameter: givenContext("second"), want: CKR_ARGUMENTS_BAD},
+		"malformed parameter": {parameter: malformed, want: CKR_MECHANISM_PARAM_INVALID},
+	}
+	for name, refusal := range refusals {
+		for _, parts := range []int{0, 1} {
+			t.Run(fmt.Sprintf("%s after %d parts", name, parts), func(t *testing.T) {
+				require.Equal(t, CKR_OK, m.MessageSignInit(session, &Mechanism{Type: CKM_ML_DSA}, priv))
+				require.Equal(t, CKR_OK, m.SignMessageBegin(session, givenContext("first")))
+				for range parts {
+					_, rv := m.SignMessageNext(session, []byte("stale part"), false)
+					require.Equal(t, CKR_OK, rv)
+				}
+				_, rv := m.SignMessageNext(session, message, false, refusal.parameter)
+				assert.Equal(t, refusal.want, rv)
+				_, rv = m.SignMessageNext(session, message, true)
+				assert.Equal(t, CKR_OPERATION_NOT_INITIALIZED, rv)
+
+				require.Equal(t, CKR_OK, m.SignMessageBegin(session, givenContext("second")))
+				signature, rv := m.SignMessageNext(session, message, true)
+				require.Equal(t, CKR_OK, rv)
+				assert.True(t, circlVerifyMLDSA65Context(t, publicKey, message, []byte("second"), signature))
+				require.Equal(t, CKR_OK, m.MessageSignFinal(session))
+
+				require.Equal(t, CKR_OK, m.MessageVerifyInit(session, &Mechanism{Type: CKM_ML_DSA}, pub))
+				require.Equal(t, CKR_OK, m.VerifyMessageBegin(session, givenContext("first")))
+				for range parts {
+					require.Equal(t, CKR_OK, m.VerifyMessageNext(session, []byte("stale part"), nil, false))
+				}
+				assert.Equal(t, refusal.want, m.VerifyMessageNext(session, message, nil, false, refusal.parameter))
+				assert.Equal(t, CKR_OPERATION_NOT_INITIALIZED, m.VerifyMessageNext(session, message, signature, true))
+				require.Equal(t, CKR_OK, m.VerifyMessageBegin(session, givenContext("second")))
+				assert.Equal(t, CKR_OK, m.VerifyMessageNext(session, message, signature, true))
+				require.Equal(t, CKR_OK, m.MessageVerifyFinal(session))
+			})
+		}
+	}
+}
+
 func TestQuantumSign_AdditionalContext(t *testing.T) {
 	message := []byte("signed under a context")
 	context := []byte("tls13")
@@ -260,14 +316,17 @@ func TestQuantumSign_AdditionalContext(t *testing.T) {
 		require.Equal(t, CKR_OK, rv)
 		assertContext(t, kept, []byte("message"))
 
-		_, rv = m.SignMessageNext(session, message[5:], true, givenContext("other"))
-		assert.Equal(t, CKR_ARGUMENTS_BAD, rv)
 		for _, part := range [][]byte{message[5:], nil} {
 			again, rv := m.SignMessageNext(session, part, true, givenContext("message"))
 			require.Equal(t, CKR_OK, rv)
 			assert.Equal(t, kept, again)
 		}
-		startNextMessage(t, m, session, OperationSign)
+
+		// Naming another context ends the message and drops the signature.
+		_, rv = m.SignMessageNext(session, message[5:], true, givenContext("other"))
+		assert.Equal(t, CKR_ARGUMENTS_BAD, rv)
+		_, rv = m.SignMessageNext(session, message[5:], true, givenContext("message"))
+		assert.Equal(t, CKR_OPERATION_NOT_INITIALIZED, rv)
 
 		signature, rv := m.SignMessage(session, message)
 		require.Equal(t, CKR_OK, rv)

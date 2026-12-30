@@ -267,7 +267,11 @@ func startQuantumMessage(session *Session, opState *OperationState, multiPart bo
 //
 // A message is signed or verified under one context, so once a call named it, a
 // part is buffered or the result is kept, a call that names another context is
-// refused with CKR_ARGUMENTS_BAD and changes nothing.
+// refused with CKR_ARGUMENTS_BAD.
+//
+// A refusal ends the active message (v3.2 §5.14.4, §5.16.4): its parts, its
+// context and a kept signature are dropped, and the message-based process takes
+// the next message.
 func continueQuantumMessage(session *Session, opState *OperationState, messageContext []func() ([]byte, bool)) CK_RV {
 	if !opState.messageActive {
 		return CKR_OPERATION_NOT_INITIALIZED
@@ -277,10 +281,12 @@ func continueQuantumMessage(session *Session, opState *OperationState, messageCo
 	}
 	named, rv := readQuantumMessageContext(opState, messageContext[0])
 	if rv != CKR_OK {
+		releaseResult(session, opState.Type)
 		return rv
 	}
 	current, _ := quantumMessageContexts(opState)
 	if (opState.contextNamed || opState.MultiPart || opState.ResultReady) && !bytes.Equal(*current, named) {
+		releaseResult(session, opState.Type)
 		return CKR_ARGUMENTS_BAD
 	}
 	*current = named
