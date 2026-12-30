@@ -38,6 +38,9 @@ func (s *Service) GetCredentialStrategy(ctx context.Context, _ *pb.GetCredential
 	}
 	strategy, err := s.xkmsService.GetCredentialStrategy(ctx)
 	if err != nil {
+		if st := unauthenticatedStatus(err); st != nil {
+			return nil, st
+		}
 		if errors.Is(err, xkms.ErrNotConfigured) {
 			return nil, status.Error(codes.Unavailable, err.Error())
 		}

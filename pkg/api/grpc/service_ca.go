@@ -173,6 +173,9 @@ func (s *Service) SignCSR(ctx context.Context, req *pb.SignCSRRequest) (*pb.Sign
 // issue is PermissionDenied, a foreign tenant reads as NotFound, and anything
 // else is the CA failure it always was.
 func mapSignCSRError(ctx context.Context, xkmsService *xkms.XKMSService, err error) error {
+	if st := unauthenticatedStatus(err); st != nil {
+		return st
+	}
 	var validation *xkms.ErrValidation
 	switch {
 	case errors.As(err, &validation):
@@ -268,7 +271,7 @@ func (s *Service) RevokeCertificate(ctx context.Context, req *pb.RevokeCertifica
 		Reason:       int(req.GetReason()),
 	})
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "failed to revoke certificate: %v", err)
+		return nil, status.Errorf(caCode(err, codes.Internal), "failed to revoke certificate: %v", err)
 	}
 
 	return &pb.RevokeCertificateResponse{

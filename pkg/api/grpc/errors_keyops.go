@@ -117,6 +117,9 @@ var keyOpSentinelCodes = []struct {
 // wrapping either way, so the classification is unchanged by which path the
 // error took.
 func mapKeyOpError(ctx context.Context, xkmsService *xkms.XKMSService, err error) error {
+	if st := unauthenticatedStatus(err); st != nil {
+		return st
+	}
 	if err == nil {
 		return nil
 	}
@@ -202,6 +205,9 @@ func mapKeyOpError(ctx context.Context, xkmsService *xkms.XKMSService, err error
 // capability boundaries this project asks a backend to report precisely,
 // such as AWS KMS's ErrExportNotSupported -- was flattened to codes.Internal.
 func mapImportExportError(msg string, err error) error {
+	if st := unauthenticatedStatus(err); st != nil {
+		return st
+	}
 	if class, ok := apierrors.ClassOf(apierrors.ImportExportSentinelClasses, err); ok {
 		return status.Errorf(grpcCodeForClass(class), "%s: %v", msg, err)
 	}
