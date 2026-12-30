@@ -582,6 +582,10 @@ func TestRun_ConfigRefused(t *testing.T) {
 	type refusal struct{ name, body, want string }
 	cases := []refusal{
 		{"unknown key", file("") + "operater_policy: p.json\n", "operater_policy"},
+		{"policy in a second document", file("") + "---\noperator_policy: p.json\n", "more than one YAML document"},
+		{"empty second document", file("") + "---\n", "more than one YAML document"},
+		{"document after an end marker", file("") + "...\n---\noperator_policy: p.json\n", "more than one YAML document"},
+		{"malformed second document", file("") + "---\noperator_policy: [p.json\n", "after the first YAML document"},
 		{"max_token_lifetime not a duration", file("max_token_lifetime") + "max_token_lifetime: soon\n", `max_token_lifetime "soon"`},
 	}
 	for _, l := range lines {
@@ -597,6 +601,35 @@ func TestRun_ConfigRefused(t *testing.T) {
 		})
 	}
 	t.Run("no -config", func(t *testing.T) { refused(t, nil, "-config is required", sock) })
+}
+
+// TestLoadConfig_OneDocument accepts one document however it is marked: a
+// start marker, an end marker and a comment after it are not a second one.
+func TestLoadConfig_OneDocument(t *testing.T) {
+	const body = "server: \"localhost:1\"\n" +
+		"tls: {cert: c.pem, key: k.pem, ca: ca.pem}\n" +
+		"key: sa-signer\n" +
+		"max_token_lifetime: 24h\n" +
+		"socket: signer.sock\n"
+	for _, tc := range []struct{ name, body string }{
+		{"plain", body},
+		{"start marker", "---\n" + body},
+		{"end marker and a comment after it", body + "...\n# the end\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := filepath.Join(t.TempDir(), "signer.yaml")
+			if err := os.WriteFile(config, []byte(tc.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := loadConfig(config)
+			if err != nil {
+				t.Fatalf("loadConfig: %v", err)
+			}
+			if cfg.Key != "sa-signer" || cfg.Socket != "signer.sock" {
+				t.Fatalf("loadConfig read key %q and socket %q", cfg.Key, cfg.Socket)
+			}
+		})
+	}
 }
 
 // refused checks that run with args fails with an error holding want and
