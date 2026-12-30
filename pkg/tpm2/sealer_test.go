@@ -520,20 +520,6 @@ func passwordBytes(t *testing.T, pw types.Password) []byte {
 // two operations sharing one KeyAttributes each resolve their own password:
 // the first ending, and wiping its stand-in, never empties the password the
 // second is still using.
-// freshUnsealTPM returns a new copy of the secret on each unseal, as a TPM
-// does; the plain mock hands out one slice, which the first wipe zeroes.
-type freshUnsealTPM struct{ *mockTPMForPassword }
-
-func (m *freshUnsealTPM) Unseal(ctx context.Context, sealed *types.SealedData, opts *types.UnsealOptions) ([]byte, error) {
-	b, err := m.mockTPMForPassword.Unseal(ctx, sealed, opts)
-	return append([]byte(nil), b...), err
-}
-
-func (m *freshUnsealTPM) UnsealKey(keyAttrs *types.KeyAttributes, backend store.KeyBackend) ([]byte, error) {
-	b, err := m.mockTPMForPassword.UnsealKey(keyAttrs, backend)
-	return append([]byte(nil), b...), err
-}
-
 func TestResolveSealAuth_SharedAttributesKeepEachOperationsPassword(t *testing.T) {
 	pw := NewPlatformPassword(slog.Default(),
 		&freshUnsealTPM{&mockTPMForPassword{unsealData: []byte("platform-secret")}},
