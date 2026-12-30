@@ -122,7 +122,9 @@ A stored factor keeps the server's finding as `key_use`, which
 `HKDF-SHA256(DEK, "xkms/staticpw/vault/v1/key-use")` that binds it to tenant,
 user and factor; a finding whose tag does not match counts as none. The session
 remembers the factor whose secret opened it, and the rule judges that one, not a
-factor enrolled or rotated since. `ScopedStore` asks the rule before each use
+factor enrolled or rotated since. Under either rule `RemoveFactor` ends the
+session once the factor that opened it is removed; the next call on a personal
+entry answers `ErrStoreLocked`. `ScopedStore` asks the rule before each use
 of the personal store. `UnlockUser` succeeds with a factor that does not pass;
 the session then answers `ErrVaultFactorNotAllowed` on personal entries,
 `RotateFactor` and `RemoveFactor`. `certificate` and `tpm` factors have no

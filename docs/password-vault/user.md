@@ -65,7 +65,8 @@ unlocks with your passphrase, or with *Use recovery code*, which takes the code
 and a new passphrase and shows your next code. While unlocked, *Vault factors*
 lists your factors and lets you add a passphrase or a passkey, change a
 passphrase, or remove a factor (the last unlock factor, and the recovery code,
-cannot be removed). *Create with a passkey*, *Unlock with passkey* and
+cannot be removed). Removing the factor you unlocked with locks your vault;
+unlock it with one that remains. *Create with a passkey*, *Unlock with passkey* and
 *Recover with a new passkey* use your security key or platform passkey; a
 browser or key without the WebAuthn PRF extension is told so, and you use your
 passphrase instead.

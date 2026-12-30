@@ -14,8 +14,12 @@
 package staticpw
 
 import (
+	"context"
+	"errors"
+	"sync/atomic"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -114,4 +118,158 @@ func TestSessionFactor_Rotation(t *testing.T) {
 	_, err = store.Get(id)
 	require.NoError(t, err)
 	requireLocked(t, mgr, false)
+}
+
+// openedByKey is a vault under rule with two factors that pass every rule, a
+// card and the passkey "cred-1", opened with the card. It returns the store of
+// the session and the ID of a personal entry in it.
+func openedByKey(t *testing.T, mgr *TenantPasswordStoreManager, book *ruleBook, root *maker, rule FactorRule) (card, key *EnrollResult, store Store, id string) {
+	t.Helper()
+	book.set(ruleTenant, FactorRuleAny)
+	holder, cred := root.pinCard(t)
+	card = enrollRule(t, mgr, ruleTenant, cred)
+	key = enrollRule(t, mgr, ruleTenant, root.pinPasskey(t, "cred-1", 7))
+	require.NoError(t, mgr.LockUser(ruleTenant, ruleUser))
+	book.set(ruleTenant, rule)
+	require.NoError(t, mgr.UnlockUser(t.Context(), ruleTenant, ruleUser, openWith(t, holder, card.Factor)))
+	store = ruleStore(t, mgr, ruleTenant)
+	return card, key, store, addPersonal(t, store)
+}
+
+// requireHeldStoreEnded requires a store resolved before its session ended to
+// read and write no personal entry, as after LockUser. personalID is the ID of
+// a stored one.
+func requireHeldStoreEnded(t *testing.T, store Store, personalID string) {
+	t.Helper()
+	held, ok := store.(*ScopedStore)
+	require.True(t, ok)
+	require.ErrorIs(t, held.Add(entry("late", false)), ErrStoreLocked)
+	_, err := held.personal.Get(personalID)
+	require.ErrorIs(t, err, ErrStoreLocked)
+	_, err = held.ListByScope(ScopePersonal)
+	require.ErrorIs(t, err, ErrStoreLocked)
+	_, err = held.Get(personalID)
+	require.Error(t, err)
+}
+
+// TestSessionFactor_OpeningFactorRemoved proves a session ends with the factor
+// that opened it, under either rule, and the factor that remains opens the
+// same entries.
+func TestSessionFactor_OpeningFactorRemoved(t *testing.T) {
+	for _, rule := range []FactorRule{FactorRuleAny, FactorRuleKeyWithPIN} {
+		t.Run(string(rule), func(t *testing.T) {
+			mgr, book, root := ruleFixture(t)
+			card, key, store, id := openedByKey(t, mgr, book, root, rule)
+
+			require.NoError(t, mgr.RemoveFactor(t.Context(), ruleTenant, ruleUser, card.Factor.ID))
+			requireLocked(t, mgr, true)
+			requireHeldStoreEnded(t, store, id)
+			assert.Equal(t, []string{key.Factor.ID}, factorIDs(t, mgr))
+
+			require.NoError(t, mgr.UnlockUser(t.Context(), ruleTenant, ruleUser, passkey(t, "cred-1", 7)))
+			got, err := ruleStore(t, mgr, ruleTenant).Get(id)
+			require.NoError(t, err)
+			assert.Equal(t, "personal-entry", got.Name)
+		})
+	}
+}
+
+// TestSessionFactor_OtherFactorRemoved proves the removal of a factor that did
+// not open the session leaves it open.
+func TestSessionFactor_OtherFactorRemoved(t *testing.T) {
+	for _, rule := range []FactorRule{FactorRuleAny, FactorRuleKeyWithPIN} {
+		t.Run(string(rule), func(t *testing.T) {
+			mgr, book, root := ruleFixture(t)
+			_, key, store, id := openedByKey(t, mgr, book, root, rule)
+			require.NoError(t, mgr.RemoveFactor(t.Context(), ruleTenant, ruleUser, key.Factor.ID))
+			requireLocked(t, mgr, false)
+			_, err := store.Get(id)
+			require.NoError(t, err)
+		})
+	}
+	t.Run("in the session of a first enrolment", func(t *testing.T) {
+		mgr, _, _ := ruleFixture(t)
+		first := enrollRule(t, mgr, ruleTenant, pass(t, ruleUser))
+		enrollRule(t, mgr, ruleTenant, passkey(t, "cred-1", 7))
+		store := ruleStore(t, mgr, ruleTenant)
+		id := addPersonal(t, store)
+		require.NoError(t, mgr.RemoveFactor(t.Context(), ruleTenant, ruleUser, first.Factor.ID))
+		requireLocked(t, mgr, false)
+		_, err := store.Get(id)
+		require.NoError(t, err)
+	})
+}
+
+// TestSessionFactor_RefusedRemoval proves a removal that is refused leaves the
+// session open.
+func TestSessionFactor_RefusedRemoval(t *testing.T) {
+	for _, rule := range []FactorRule{FactorRuleAny, FactorRuleKeyWithPIN} {
+		t.Run(string(rule), func(t *testing.T) {
+			mgr, book, root := ruleFixture(t)
+			card, key, store, id := openedByKey(t, mgr, book, root, rule)
+			require.NoError(t, mgr.RemoveFactor(t.Context(), ruleTenant, ruleUser, key.Factor.ID))
+			status, err := mgr.VaultStatus(t.Context(), ruleTenant, ruleUser)
+			require.NoError(t, err)
+			var recoveryID string
+			for _, f := range status.Factors {
+				if f.Type == FactorRecovery {
+					recoveryID = f.ID
+				}
+			}
+			require.NotEmpty(t, recoveryID)
+
+			for factorID, want := range map[string]error{
+				card.Factor.ID: ErrVaultLastFactor,
+				recoveryID:     ErrVaultRecoveryFactor,
+				"missing":      ErrVaultFactorNotFound,
+			} {
+				require.ErrorIs(t, mgr.RemoveFactor(t.Context(), ruleTenant, ruleUser, factorID), want)
+				requireLocked(t, mgr, false)
+				_, err := store.Get(id)
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
+// errSwapFailed is the failure failingSwaps reports.
+var errSwapFailed = errors.New("swap failed")
+
+// failingSwaps is every tenant's store; it replaces no record while broken.
+type failingSwaps struct {
+	*qrdbsdk.MemoryKVStore
+	broken atomic.Bool
+}
+
+func (s *failingSwaps) Resolve(context.Context, string) (qrdbsdk.KVStore, error) { return s, nil }
+
+func (s *failingSwaps) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	if s.broken.Load() {
+		return false, errSwapFailed
+	}
+	return s.MemoryKVStore.CompareAndSwap(ctx, key, expected, next)
+}
+
+// TestSessionFactor_FailedSave proves a removal that was not stored leaves the
+// session open, and the factor enrolled.
+func TestSessionFactor_FailedSave(t *testing.T) {
+	root := newMaker(t)
+	book := &ruleBook{rules: map[string]FactorRule{}}
+	book.file(root.cert)
+	stores := &failingSwaps{MemoryKVStore: qrdbsdk.NewMemoryKVStore()}
+	mgr, err := NewTenantPasswordStoreManager(stores, newTestStore(t), WithPasskeyRelyingParty(testRelyingParty),
+		WithVaultFactorRule(book.rule), WithAuthenticatorMakerRoots(book))
+	require.NoError(t, err)
+	card, key, store, id := openedByKey(t, mgr, book, root, FactorRuleKeyWithPIN)
+
+	stores.broken.Store(true)
+	require.ErrorIs(t, mgr.RemoveFactor(t.Context(), ruleTenant, ruleUser, card.Factor.ID), errSwapFailed)
+	requireLocked(t, mgr, false)
+	_, err = store.Get(id)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{card.Factor.ID, key.Factor.ID}, factorIDs(t, mgr))
+
+	stores.broken.Store(false)
+	require.NoError(t, mgr.RemoveFactor(t.Context(), ruleTenant, ruleUser, card.Factor.ID))
+	requireLocked(t, mgr, true)
 }

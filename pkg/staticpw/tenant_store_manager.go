@@ -768,6 +768,10 @@ func (m *TenantPasswordStoreManager) rotateFactor(ctx context.Context, state *te
 // the recovery factor cannot be removed, and the last passphrase or passkey
 // cannot be removed. Neither can the last factor the tenant's rule allows, and
 // a session the rule does not allow removes none (ErrVaultFactorNotAllowed).
+//
+// Removing the factor the session was opened with ends that session, whatever
+// the rule: the user opens the vault with a factor that remains. A removal that
+// is refused or not stored leaves the session open.
 func (m *TenantPasswordStoreManager) RemoveFactor(ctx context.Context, tenantID, userID, id string) error {
 	state, err := m.userState(ctx, tenantID, userID)
 	if err != nil {
@@ -803,7 +807,13 @@ func (m *TenantPasswordStoreManager) removeFactor(ctx context.Context, state *te
 	if !unlocks || !policy.keepsPassing(read.factors, id) {
 		return ErrVaultLastFactor
 	}
-	return keyring.save(ctx, read, remaining)
+	if err := keyring.save(ctx, read, remaining); err != nil {
+		return err
+	}
+	if session.openedWith != nil && session.openedWith.ID == id {
+		state.endSession(userID)
+	}
+	return nil
 }
 
 // openVault returns the keyring, what it holds and the open session of

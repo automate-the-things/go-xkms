@@ -285,7 +285,8 @@ them:
   lost. The code is one-time: recovery replaces it with a new one, shown once.
   It does not unlock on its own.
 - **Removal** refuses the recovery factor and the last unlock factor
-  (passphrase, passkey or key factor).
+  (passphrase, passkey or key factor). Removing the factor that opened the
+  session ends the session; removing another one leaves it open.
 - **Lock** zeroes the DEK; sealing the tenant barrier ends every session and
   zeroes every DEK.
 - **A tenant's rule** can narrow which factors open the vault ("The tenant's

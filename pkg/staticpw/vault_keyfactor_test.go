@@ -237,7 +237,7 @@ func TestKeyFactor_RotateAndRemove(t *testing.T) {
 	require.NoError(t, mgr.UnlockUser(ctx, "tenant-a", "alice", cred))
 
 	require.NoError(t, mgr.RemoveFactor(ctx, "tenant-a", "alice", rotated.Factor.ID))
-	require.NoError(t, mgr.LockUser("tenant-a", "alice"))
+	require.ErrorIs(t, mgr.LockUser("tenant-a", "alice"), ErrStoreAlreadyLocked, "the session ended with its factor")
 	assert.ErrorIs(t, mgr.UnlockUser(ctx, "tenant-a", "alice", cred), ErrVaultCredentialRejected)
 }
 
