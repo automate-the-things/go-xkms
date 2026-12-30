@@ -146,7 +146,7 @@ type acmeServer struct {
 	storageFactory storage.Factory
 
 	// tenants is the store of the tenants' local records. The ACME handlers
-	// read endorse-01's RequireEndorseEvidence from it and the admin surface
+	// read endorse-01's WaiveEndorseEvidence from it and the admin surface
 	// writes it there, so both sides share this one store (go-xkms#2819).
 	tenants qrdbsdk.GenericDAO[*acmeentities.Tenant]
 
@@ -302,7 +302,7 @@ func startACMEServer(srv *server.Server, cfg *config.Config, logger *slog.Logger
 	if err != nil {
 		return nil, &acmeInitError{Stage: "create storage factory", Err: err}
 	}
-	// The tenants' local records (endorse-01's RequireEndorseEvidence among
+	// The tenants' local records (endorse-01's WaiveEndorseEvidence among
 	// their settings) are the storage factory's tenant store, the one the
 	// admin service writes.
 	tenants, err := storageFactory.TenantDAO()

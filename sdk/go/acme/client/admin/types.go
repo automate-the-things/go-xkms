@@ -91,9 +91,11 @@ type TenantSettingsInfo struct {
 	AllowEndorse01          bool                  `json:"allow_endorse_01,omitempty"`
 	AllowEnroll01           bool                  `json:"allow_enroll_01,omitempty"`
 	ComplianceConfig        *ComplianceConfigInfo `json:"compliance_config,omitempty"`
-	// RequireEndorseEvidence makes endorse-01 refuse an answer without
-	// hardware evidence. Nil in an update keeps the stored value.
-	RequireEndorseEvidence *bool `json:"require_endorse_evidence,omitempty"`
+	// WaiveEndorseEvidence lets endorse-01 accept an answer without hardware
+	// evidence, which is otherwise required. Changing it needs the permission
+	// acme_endorsements:waive_evidence. Nil in an update keeps the stored
+	// value.
+	WaiveEndorseEvidence *bool `json:"waive_endorse_evidence,omitempty"`
 }
 
 // ComplianceConfigInfo represents compliance configuration for certificate issuance.

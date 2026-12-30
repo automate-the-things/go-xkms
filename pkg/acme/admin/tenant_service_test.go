@@ -239,26 +239,26 @@ func TestTenantAwareAdminService_UpdateTenant_PartialUpdate(t *testing.T) {
 	assert.Equal(t, "New Name Only", updated.Name)
 }
 
-// The endorse-01 evidence requirement travels through the settings API both
+// The endorse-01 evidence waiver travels through the settings API both
 // ways, and an update of another setting that leaves it out keeps it
 // (#3265).
-func TestTenantAwareAdminService_UpdateTenant_KeepsEvidenceRequirement(t *testing.T) {
+func TestTenantAwareAdminService_UpdateTenant_KeepsEvidenceWaiver(t *testing.T) {
 	service := newTenantAwareTestService(t)
-	ctx := context.Background()
-	required := true
+	ctx := allowEvidenceWaiver(service)
+	waived := true
 
 	_, err := service.CreateTenant(ctx, CreateTenantRequest{
 		AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(),
 		ID:       "tenant-evidence-setting",
 		Name:     "Evidence",
-		Settings: &TenantSettingsInfo{RequireEndorseEvidence: &required},
+		Settings: &TenantSettingsInfo{WaiveEndorseEvidence: &waived},
 	})
 	require.NoError(t, err)
 	got, err := service.GetTenant(ctx, "tenant-evidence-setting")
 	require.NoError(t, err)
 	require.NotNil(t, got.Settings)
-	require.NotNil(t, got.Settings.RequireEndorseEvidence)
-	assert.True(t, *got.Settings.RequireEndorseEvidence)
+	require.NotNil(t, got.Settings.WaiveEndorseEvidence)
+	assert.True(t, *got.Settings.WaiveEndorseEvidence)
 
 	updated, err := service.UpdateTenant(ctx, "tenant-evidence-setting", UpdateTenantRequest{
 		Name:     "Evidence",
@@ -267,17 +267,17 @@ func TestTenantAwareAdminService_UpdateTenant_KeepsEvidenceRequirement(t *testin
 	require.NoError(t, err)
 	require.NotNil(t, updated.Settings)
 	assert.Equal(t, 10, updated.Settings.MaxCertificates)
-	require.NotNil(t, updated.Settings.RequireEndorseEvidence)
-	assert.True(t, *updated.Settings.RequireEndorseEvidence, "an unrelated settings update cleared the evidence requirement")
+	require.NotNil(t, updated.Settings.WaiveEndorseEvidence)
+	assert.True(t, *updated.Settings.WaiveEndorseEvidence, "an unrelated settings update cleared the evidence waiver")
 
 	off := false
 	updated, err = service.UpdateTenant(ctx, "tenant-evidence-setting", UpdateTenantRequest{
 		Name:     "Evidence",
-		Settings: &TenantSettingsInfo{RequireEndorseEvidence: &off},
+		Settings: &TenantSettingsInfo{WaiveEndorseEvidence: &off},
 	})
 	require.NoError(t, err)
-	require.NotNil(t, updated.Settings.RequireEndorseEvidence)
-	assert.False(t, *updated.Settings.RequireEndorseEvidence)
+	require.NotNil(t, updated.Settings.WaiveEndorseEvidence)
+	assert.False(t, *updated.Settings.WaiveEndorseEvidence)
 }
 
 // ============================================================================

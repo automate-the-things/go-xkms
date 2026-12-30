@@ -272,11 +272,11 @@ type Params struct {
 	EndorseDeviceIDMetaKey string
 
 	// EndorseEvidence verifies the hardware evidence an endorse-01 answer
-	// carries. Nil refuses any evidence, and so any tenant whose
-	// RequireEndorseEvidence setting is on.
+	// carries. Nil refuses any evidence, and so every endorse-01 answer but
+	// those of a tenant whose WaiveEndorseEvidence setting is on.
 	EndorseEvidence *EndorseEvidence
 
-	// Tenants holds the tenant records whose settings (RequireEndorseEvidence)
+	// Tenants holds the tenant records whose settings (WaiveEndorseEvidence)
 	// govern endorse-01. Nil uses the StorageFactory's TenantDAO when it is a
 	// storage.TenantAwareFactory; with neither, an account of a named tenant
 	// is refused endorse-01, since its setting cannot be read.

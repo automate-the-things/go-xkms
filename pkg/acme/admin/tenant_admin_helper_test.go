@@ -19,10 +19,13 @@ import (
 	"log/slog"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/audit"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/kms/backendkms"
 	acmestorage "github.com/jeremyhahn/go-xkms/pkg/acme/storage"
 	acmeobjstore "github.com/jeremyhahn/go-xkms/pkg/acme/storage/objstore"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
@@ -78,6 +81,13 @@ func mustTenantAwareAdminService(
 	svc.SetTenantCAKeys(newSoftwareTenantCAKeys(t))
 	withTenantRecordStore(t, svc)
 	return svc
+}
+
+// allowEvidenceWaiver wires svc so that every authenticated caller may change
+// a tenant's WaiveEndorseEvidence, and returns the context of one.
+func allowEvidenceWaiver(svc *TenantAwareAdminService) context.Context {
+	svc.SetEvidenceWaiverControl(NewPermissionGate(auth.NewAuthorizer(nil), slog.Default()), &audit.NoOpLogger{})
+	return auth.WithIdentity(context.Background(), &auth.Identity{Subject: "platform-admin", TenantID: qrdbsdk.SystemTenantID})
 }
 
 // withTenantRecordStore gives svc an in-memory tenant record store if it has

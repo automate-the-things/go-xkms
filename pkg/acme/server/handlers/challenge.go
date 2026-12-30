@@ -457,6 +457,7 @@ func (s *RestService) ChallengeHandler(w http.ResponseWriter, r *http.Request) {
 				challenge.Status = common.StatusInvalid
 				challenge.Error = challengeProblem(verifyErr)
 			} else {
+				recordEndorseEvidence(challenge, endorseEvidence)
 				validationSuccessful = true
 			}
 

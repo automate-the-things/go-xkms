@@ -19,8 +19,11 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
 	"github.com/jeremyhahn/go-xkms/pkg/staticpw"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -45,6 +48,8 @@ func TestHandleTenantError_AllCases(t *testing.T) {
 		{"TenantAlreadyUnsealed", seal.ErrTenantAlreadyUnsealed, http.StatusConflict},
 		{"InvalidCredentials", seal.ErrInvalidCredentials, http.StatusUnauthorized},
 		{"NilSystemBarrier", seal.ErrNilSystemBarrier, http.StatusServiceUnavailable},
+		{"RefusedSetting", &xkms.TenantRecordError{Op: "create tenant record", TenantID: "t1", Err: &qrdbsdk.PermissionDeniedError{}}, http.StatusForbidden},
+		{"SettingWithNoCaller", &xkms.TenantRecordError{Op: "create tenant record", TenantID: "t1", Err: auth.ErrUnauthenticated}, http.StatusUnauthorized},
 		{"Unknown", errors.New("unknown"), http.StatusInternalServerError},
 	}
 
