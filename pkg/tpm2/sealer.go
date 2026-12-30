@@ -491,17 +491,29 @@ func (tpm *TPM2) UnsealKey(
 // runSealOperation runs a seal or unseal on attrs, the attributes lockForKey
 // returned for keyAttrs. The end function of lockForKey is deferred, so it
 // copies the outputs on attrs to keyAttrs also while a panic unwinds. An
-// operation that did not return has no outputs: attrs then gets the caller's
-// values back before the end function runs, and keyAttrs stays as it was.
+// operation that did not return hands no outputs back: output fields newly set
+// on a separate copy attrs get the caller's values back before the end
+// function runs.
+//
+// A seal without SealData generates it. While a panic unwinds nobody takes it
+// over, so it is wiped first, and dropped so that no later seal of the same
+// attributes takes the wiped bytes for a secret. Data the caller supplied is
+// never wiped.
 func runSealOperation[T any](
 	keyAttrs, attrs *types.KeyAttributes,
 	operation func() (T, error)) (T, error) {
 
+	generates := attrs != nil && attrs.SealData == nil
 	returned := false
 	defer func() {
-		if !returned {
-			copySealOutputs(attrs, keyAttrs)
+		if returned {
+			return
 		}
+		if generates && attrs.SealData != nil {
+			attrs.SealData.Clear()
+			attrs.SealData = nil
+		}
+		copySealOutputs(attrs, keyAttrs)
 	}()
 	result, err := operation()
 	returned = true
@@ -570,8 +582,9 @@ func resolveSealAuth(keyAttrs *types.KeyAttributes) (*types.KeyAttributes, func(
 // copySealOutputs hands the attributes a seal operation filled in on its
 // resolved copy (the TPM attributes and the sealed data) back to the
 // caller's attributes; the caller's passwords are never touched. A seal or
-// unseal hands them back once it has returned, with or without an error, and
-// never when a panic cut it short (see runSealOperation).
+// unseal hands them back once it has returned, with or without an error. When
+// it panics, fields newly set on a separate copy of the attributes are not
+// handed back (see runSealOperation).
 func copySealOutputs(dst, src *types.KeyAttributes) {
 	if dst == nil || src == nil || dst == src {
 		return
