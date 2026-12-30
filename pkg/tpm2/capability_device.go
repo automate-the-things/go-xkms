@@ -40,7 +40,8 @@ import (
 //
 // The zero value is not usable; obtain one from TPM2.Capabilities.
 type DeviceCapabilities struct {
-	algorithms map[tpm2.TPMAlgID]struct{}
+	// algorithms holds the attributes the TPM reports for each algorithm.
+	algorithms map[tpm2.TPMAlgID]tpm2.TPMAAlgorithm
 	curves     map[tpm2.TPMECCCurve]struct{}
 }
 
@@ -101,6 +102,28 @@ func curveName(curve tpm2.TPMECCCurve) string {
 // identifier, the order TPM_CAP_ALGS reports them in.
 func (c *DeviceCapabilities) algorithmIDs() []tpm2.TPMAlgID {
 	return slices.Sorted(maps.Keys(c.algorithms))
+}
+
+// hashIDs returns the hash algorithms the TPM implements, in ascending order of
+// identifier. The TPM's own attributes tell them apart, so a hash this build
+// cannot compute is listed too.
+func (c *DeviceCapabilities) hashIDs() []tpm2.TPMAlgID {
+	var hashes []tpm2.TPMAlgID
+	for _, alg := range c.algorithmIDs() {
+		if isHashAlgorithm(c.algorithms[alg]) {
+			hashes = append(hashes, alg)
+		}
+	}
+	return hashes
+}
+
+// isHashAlgorithm reports whether attrs are those of a hash algorithm: the hash
+// attribute and no other. An algorithm that is built on a hash (HMAC, a mask
+// generation or key derivation function) sets another one beside it (TCG TPM
+// 2.0 Library Part 2, section 8.2).
+func isHashAlgorithm(attrs tpm2.TPMAAlgorithm) bool {
+	return attrs.Hash && !attrs.Asymmetric && !attrs.Symmetric && !attrs.Object &&
+		!attrs.Signing && !attrs.Encrypting && !attrs.Method
 }
 
 // curveIDs returns the ECC curves the TPM implements in ascending order of
@@ -227,8 +250,8 @@ type cachedRSAKeyBits struct {
 // queryAlgorithms reads TPM_CAP_ALGS, following the moreData flag so a device
 // with more algorithms than fit in one response is read completely (TCG TPM 2.0
 // Library Part 3, section 30.2).
-func queryAlgorithms(t transport.TPM) (map[tpm2.TPMAlgID]struct{}, error) {
-	result := make(map[tpm2.TPMAlgID]struct{})
+func queryAlgorithms(t transport.TPM) (map[tpm2.TPMAlgID]tpm2.TPMAAlgorithm, error) {
+	result := make(map[tpm2.TPMAlgID]tpm2.TPMAAlgorithm)
 	property := uint32(0)
 	for {
 		resp, err := tpm2.GetCapability{
@@ -247,7 +270,7 @@ func queryAlgorithms(t transport.TPM) (map[tpm2.TPMAlgID]struct{}, error) {
 			return result, nil
 		}
 		for _, prop := range props.AlgProperties {
-			result[prop.Alg] = struct{}{}
+			result[prop.Alg] = prop.AlgProperties
 		}
 		if !resp.MoreData {
 			return result, nil

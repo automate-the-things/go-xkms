@@ -43,6 +43,10 @@ func TestSignatureProfile_Simulator(t *testing.T) {
 	profile, err := h.TPM.SignatureProfile()
 	require.NoError(t, err)
 	assert.Contains(t, profile.Hashes, tpm2.TPMAlgSHA256)
+	for _, alg := range profile.Hashes {
+		_, err := alg.Hash()
+		assert.NoError(t, err, "the simulator has no hash Go lacks, 0x%04x is none", uint16(alg))
+	}
 	assert.Contains(t, profile.Curves, tpm2.TPMECCNistP256)
 	assert.Contains(t, profile.RSAKeyBits, 2048)
 	assert.Contains(t, profile.TLS13, tls.ECDSAWithP256AndSHA256)

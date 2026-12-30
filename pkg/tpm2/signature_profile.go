@@ -29,7 +29,7 @@ import (
 // signatures a TLS 1.3 peer accepts.
 type SignatureProfile struct {
 	// Hashes are the hash algorithms the TPM implements, in ascending order
-	// of identifier.
+	// of identifier, whether or not this build can compute them.
 	Hashes []tpm2.TPMAlgID
 
 	// Curves are the ECC curves the TPM implements, in ascending order of
@@ -117,12 +117,7 @@ func (tpm *TPM2) SignatureProfile() (*SignatureProfile, error) {
 	}
 
 	caps := entry.caps
-	profile := &SignatureProfile{Curves: caps.curveIDs()}
-	for _, alg := range caps.algorithmIDs() {
-		if _, err := alg.Hash(); err == nil {
-			profile.Hashes = append(profile.Hashes, alg)
-		}
-	}
+	profile := &SignatureProfile{Hashes: caps.hashIDs(), Curves: caps.curveIDs()}
 	if caps.SupportsAlgorithm(tpm2.TPMAlgRSA) {
 		if profile.RSAKeyBits, err = tpm.rsaKeyBitsOn(t); err != nil {
 			return nil, err
