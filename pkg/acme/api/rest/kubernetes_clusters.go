@@ -23,23 +23,39 @@ import (
 // CreateKubernetesClusterCAs makes the CAs of one of the tenant's Kubernetes
 // clusters.
 func (a *Adapter) CreateKubernetesClusterCAs(ctx context.Context, tenantID string, req *admin.KubernetesClusterCAsRequest) (*admin.KubernetesClusterCAs, error) {
-	return a.kubernetesClusterCAs(ctx, http.MethodPost, api.KubernetesClustersPath(tenantID), req)
+	path, err := api.KubernetesClustersPath(tenantID)
+	if err != nil {
+		return nil, err
+	}
+	return a.kubernetesClusterCAs(ctx, http.MethodPost, path, req)
 }
 
 // GetKubernetesClusterCAs returns the CAs of one of the tenant's clusters.
 func (a *Adapter) GetKubernetesClusterCAs(ctx context.Context, tenantID, cluster string) (*admin.KubernetesClusterCAs, error) {
-	return a.kubernetesClusterCAs(ctx, http.MethodGet, api.KubernetesClusterPath(tenantID, cluster), nil)
+	path, err := api.KubernetesClusterPath(tenantID, cluster)
+	if err != nil {
+		return nil, err
+	}
+	return a.kubernetesClusterCAs(ctx, http.MethodGet, path, nil)
 }
 
 // RotateKubernetesClusterCAs replaces the CAs of one of the tenant's clusters.
 func (a *Adapter) RotateKubernetesClusterCAs(ctx context.Context, tenantID string, req *admin.KubernetesClusterCAsRequest) (*admin.KubernetesClusterCAs, error) {
-	return a.kubernetesClusterCAs(ctx, http.MethodPost, api.KubernetesClusterPath(tenantID, req.ClusterName)+"/rotate", req)
+	path, err := api.KubernetesClusterPath(tenantID, req.ClusterName)
+	if err != nil {
+		return nil, err
+	}
+	return a.kubernetesClusterCAs(ctx, http.MethodPost, path+"/rotate", req)
 }
 
 // DeleteKubernetesClusterCAs revokes the CAs of one of the tenant's clusters
 // and destroys their keys.
 func (a *Adapter) DeleteKubernetesClusterCAs(ctx context.Context, tenantID, cluster string) error {
-	return a.doKubernetesRequest(ctx, http.MethodDelete, api.KubernetesClusterPath(tenantID, cluster), nil, nil)
+	path, err := api.KubernetesClusterPath(tenantID, cluster)
+	if err != nil {
+		return err
+	}
+	return a.doKubernetesRequest(ctx, http.MethodDelete, path, nil, nil)
 }
 
 // kubernetesClusterCAs sends one Kubernetes cluster CA request that is

@@ -253,6 +253,9 @@ func resolveAdminURL(baseURL string, key routeKey, req interface{}) string {
 		if id == "" {
 			return ""
 		}
+		if strings.Contains(info.template, "/kubernetes/clusters") && !kubernetesPathSegment(field, id) {
+			return ""
+		}
 		// Each value is one path segment: a "/", "?" or "#" in it cannot
 		// change the route the request reaches.
 		path = strings.Replace(path, "{"+field+"}", url.PathEscape(id), 1)
@@ -262,6 +265,22 @@ func resolveAdminURL(baseURL string, key routeKey, req interface{}) string {
 		return ""
 	}
 	return baseURL + path + query
+}
+
+// kubernetesPathSegment reports whether value may stand for field in the path
+// of a Kubernetes cluster CA route: a cluster name the server admits, or a
+// tenant ID that is one plain path segment. Escaping is not enough here: a
+// router cleans the decoded path and redirects to the result, and an HTTP
+// client follows a redirected DELETE with a GET.
+func kubernetesPathSegment(field, value string) bool {
+	if field != "cluster_name" {
+		return value != "." && value != ".." && url.PathEscape(value) == value
+	}
+	valid := value != "" && len(value) <= 49 && value[0] != '-' && value[len(value)-1] != '-'
+	for _, c := range value {
+		valid = valid && (c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-')
+	}
+	return valid
 }
 
 // isAdminRoute returns true if the service name is an admin service.

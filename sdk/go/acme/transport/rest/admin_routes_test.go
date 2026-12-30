@@ -263,8 +263,8 @@ func TestAdminRoutes_PathBuilders(t *testing.T) {
 		{
 			name:     "Kubernetes cluster CA rotate",
 			routeKey: "admin.tenant.ca/rotateKubernetesClusterCAs",
-			request:  map[string]interface{}{"tenantId": "tenant-2", "cluster_name": "a/b"},
-			wantPath: baseURL + "/api/v1/tenants/tenant-2/kubernetes/clusters/a%2Fb/rotate",
+			request:  map[string]interface{}{"tenantId": "tenant-2", "cluster_name": "prod-1"},
+			wantPath: baseURL + "/api/v1/tenants/tenant-2/kubernetes/clusters/prod-1/rotate",
 		},
 	}
 
