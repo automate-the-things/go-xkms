@@ -779,7 +779,9 @@ var _ types.KeyAdopter = (*Backend)(nil)
 // name CreateKey gave it; it must be enabled and have the spec and usage
 // attrs ask for, else ErrAdoptedKeyMismatch and no record is written. With
 // no key under the alias it returns ErrKeyNotFound. A key whose record is
-// still present needs no adoption. AdoptKey never creates a KMS key.
+// still present needs no adoption. An ML-DSA key of a set Capabilities does
+// not declare is refused with backend.ErrNotSupported, with a record or
+// without. AdoptKey never creates a KMS key.
 func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) error {
 	if attrs == nil {
 		return backend.ErrInvalidAttributes
@@ -799,7 +801,12 @@ func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) erro
 		return err
 	}
 	defer func() { _ = lease.Unlock(ctx) }()
-	if _, _, _, found, err := b.readRecord(ctx, ref); err != nil || found {
+	_, _, _, found, err := b.readRecord(ctx, ref)
+	if err != nil {
+		return err
+	}
+	if found {
+		_, err = b.signatureKeyID(ctx, attrs)
 		return err
 	}
 
@@ -830,11 +837,16 @@ func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) erro
 	case md.KeyUsage != wantUsage:
 		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("%s has usage %s, want %s", aliasName, md.KeyUsage, wantUsage)}
 	}
+	if err := b.checkMLDSASet(attrs, mldsaSetOfSpec(md.KeySpec)); err != nil {
+		return err
+	}
 	return b.writeKeyRecord(ctx, ref, attrs, aws.ToString(md.KeyId), aliasName, wantSpec, wantUsage)
 }
 
 // Sign signs a digest using the KMS key. An ML-DSA key signs the message
 // itself: digest is then the message, of at most mldsaMaxMessageSize bytes.
+// It is refused with backend.ErrNotSupported when Capabilities does not
+// declare its set, and with backend.ErrInvalidKeyType when attrs name another.
 func (b *Backend) Sign(attrs *types.KeyAttributes, digest []byte) ([]byte, error) {
 	if attrs == nil {
 		return nil, backend.ErrInvalidAttributes
@@ -845,7 +857,7 @@ func (b *Backend) Sign(attrs *types.KeyAttributes, digest []byte) ([]byte, error
 		return nil, err
 	}
 
-	keyID, err := b.getKeyID(ctx, attrs)
+	keyID, err := b.signatureKeyID(ctx, attrs)
 	if err != nil {
 		return nil, err
 	}
@@ -872,7 +884,8 @@ func (b *Backend) Sign(attrs *types.KeyAttributes, digest []byte) ([]byte, error
 }
 
 // Verify verifies a signature using the KMS key. For an ML-DSA key digest is
-// the message itself, of at most mldsaMaxMessageSize bytes.
+// the message itself, of at most mldsaMaxMessageSize bytes. It refuses the
+// ML-DSA keys Sign refuses.
 func (b *Backend) Verify(attrs *types.KeyAttributes, digest, signature []byte) error {
 	if attrs == nil {
 		return backend.ErrInvalidAttributes
@@ -883,7 +896,7 @@ func (b *Backend) Verify(attrs *types.KeyAttributes, digest, signature []byte) e
 		return err
 	}
 
-	keyID, err := b.getKeyID(ctx, attrs)
+	keyID, err := b.signatureKeyID(ctx, attrs)
 	if err != nil {
 		return err
 	}
@@ -954,24 +967,32 @@ func (b *Backend) OperatorSealKeyID() string {
 // transient storage failure would risk every caller talking to a different
 // KMS key than the one actually recorded, with nothing surfaced to say so.
 func (b *Backend) getKeyID(ctx context.Context, attrs *types.KeyAttributes) (string, error) {
+	keyID, _, err := b.getKeyIDAndSpec(ctx, attrs)
+	return keyID, err
+}
+
+// getKeyIDAndSpec is getKeyID that also returns the key spec of the record,
+// empty when there is no record or the record names none.
+func (b *Backend) getKeyIDAndSpec(ctx context.Context, attrs *types.KeyAttributes) (string, awstypes.KeySpec, error) {
 	ref, err := newKeyRef(attrs)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	_, _, metadata, found, err := b.readRecord(ctx, ref)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if !found {
-		return ref.alias(), nil
+		return ref.alias(), "", nil
 	}
 
 	keyID, ok := metadata["key_id"].(string)
 	if !ok {
-		return "", &errs.Detail{Err: ErrMetadataStorage, Detail: fmt.Sprintf("metadata record for %s is missing key_id", ref)}
+		return "", "", &errs.Detail{Err: ErrMetadataStorage, Detail: fmt.Sprintf("metadata record for %s is missing key_id", ref)}
 	}
+	spec, _ := metadata["key_spec"].(string)
 
-	return keyID, nil
+	return keyID, awstypes.KeySpec(spec), nil
 }
 
 // tenantKeySegment is the reserved leading segment under which this backend
@@ -1645,7 +1666,8 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 	return allKeys, nil
 }
 
-// Signer returns a crypto.Signer for the key identified by attrs.
+// Signer returns a crypto.Signer for the key identified by attrs. It refuses
+// the ML-DSA keys Backend.Sign refuses.
 func (b *Backend) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypto.Signer, error) {
 	if attrs == nil {
 		return nil, backend.ErrInvalidAttributes
@@ -1681,10 +1703,9 @@ func (b *Backend) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypt
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to parse public key", Err: err}
 	}
-	if attrs.QuantumAttributes != nil {
-		if set, ok := mldsaParameterSet(publicKey); !ok || set != attrs.QuantumAttributes.Algorithm {
-			return nil, &errs.Detail{Err: backend.ErrInvalidKeyType, Detail: fmt.Sprintf("the KMS key is not an %s key", attrs.QuantumAttributes.Algorithm)}
-		}
+	set, _ := mldsaParameterSet(publicKey)
+	if err := b.checkMLDSASet(attrs, set); err != nil {
+		return nil, err
 	}
 
 	return &kmsSigner{
@@ -2261,6 +2282,54 @@ func mldsaParameterSet(publicKey crypto.PublicKey) (types.QuantumAlgorithm, bool
 	default:
 		return "", false
 	}
+}
+
+// mldsaSetOfSpec returns the ML-DSA parameter set of an AWS KMS key spec, and
+// the empty set for any other spec.
+func mldsaSetOfSpec(spec awstypes.KeySpec) types.QuantumAlgorithm {
+	for set, mldsaSpec := range mldsaKeySpecs {
+		if mldsaSpec == spec {
+			return set
+		}
+	}
+	return ""
+}
+
+// checkMLDSASet decides whether a KMS key of the ML-DSA parameter set set,
+// empty for a key of another kind, may be used for attrs. A set the probe did
+// not prove is refused with backend.ErrNotSupported, also when attrs name
+// none; a key of another set than attrs name with backend.ErrInvalidKeyType.
+func (b *Backend) checkMLDSASet(attrs *types.KeyAttributes, set types.QuantumAlgorithm) error {
+	if set != "" && !slices.Contains(b.mldsaSets, set) {
+		return &errs.Detail{Err: backend.ErrNotSupported, Detail: fmt.Sprintf("the KMS key is an %s key, and no key in mldsa_probe_keys proved that parameter set", set)}
+	}
+	if attrs.QuantumAttributes != nil && attrs.QuantumAttributes.Algorithm != set {
+		return &errs.Detail{Err: backend.ErrInvalidKeyType, Detail: fmt.Sprintf("the KMS key is not an %s key", attrs.QuantumAttributes.Algorithm)}
+	}
+	return nil
+}
+
+// signatureKeyID is getKeyID for a key that signs or verifies: it refuses the
+// key checkMLDSASet refuses. The record holds the key's spec, so AWS KMS is
+// asked only when attrs name a parameter set and no record tells the key's.
+// Without either, AWS KMS itself refuses a classical algorithm for an ML-DSA
+// key.
+func (b *Backend) signatureKeyID(ctx context.Context, attrs *types.KeyAttributes) (string, error) {
+	keyID, spec, err := b.getKeyIDAndSpec(ctx, attrs)
+	if err != nil {
+		return "", err
+	}
+	if spec == "" && attrs.QuantumAttributes != nil {
+		// Signer checks the set of the public key.
+		if _, err := b.Signer(ctx, attrs); err != nil {
+			return "", err
+		}
+		return keyID, nil
+	}
+	if err := b.checkMLDSASet(attrs, mldsaSetOfSpec(spec)); err != nil {
+		return "", err
+	}
+	return keyID, nil
 }
 
 // probeMLDSA finds out which ML-DSA parameter sets the account offers: it
