@@ -28,6 +28,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/acme"
+
+	"github.com/jeremyhahn/go-xkms/pkg/acme/client"
 )
 
 // claimsOf runs use on the claims of cfg, through a store handle of its own.
@@ -184,9 +186,21 @@ func TestCertificateManager_PendingRevocationSurvivesARestart(t *testing.T) {
 // ordered in its place until the server answers.
 func TestCertificateManager_AnswerOfARevocation(t *testing.T) {
 	ctx := context.Background()
-	// Without a status the connection ends before the answer.
-	for _, status := range []int{http.StatusForbidden, 0} {
-		t.Run(strconv.Itoa(status), func(t *testing.T) {
+	const problem = "application/problem+json"
+	for _, tt := range []struct {
+		name              string
+		status            int
+		contentType, body string
+		refused           bool
+	}{
+		{"unauthorized", http.StatusForbidden, problem, `{"type":"urn:ietf:params:acme:error:unauthorized","detail":"refused"}`, true},
+		{"bad reason", http.StatusBadRequest, problem, `{"type":"urn:ietf:params:acme:error:badRevocationReason","detail":"refused"}`, true},
+		{"malformed", http.StatusBadRequest, problem, `{"type":"urn:ietf:params:acme:error:malformed","detail":"refused"}`, false},
+		{"proxy", http.StatusForbidden, "text/html", "<h1>Forbidden</h1>", false},
+		// Without a status the connection ends before the answer.
+		{"no answer", 0, "", "", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
 			a := newTestAuthority(t, 24*time.Hour)
 			serve := a.Config.Handler
 			a.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -194,24 +208,23 @@ func TestCertificateManager_AnswerOfARevocation(t *testing.T) {
 					serve.ServeHTTP(w, r)
 					return
 				}
-				if status == 0 {
+				if tt.status == 0 {
 					panic(http.ErrAbortHandler)
 				}
-				w.Header().Set("Content-Type", "application/problem+json")
-				w.WriteHeader(status)
-				_, _ = w.Write([]byte(`{"type":"urn:ietf:params:acme:error:unauthorized","detail":"refused"}`))
+				w.Header().Set("Content-Type", tt.contentType)
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(tt.body))
 			})
 			cm := managerOf(t, commandConfig(a, t.TempDir()))
 			_, err := cm.Request(ctx, "web")
 			require.NoError(t, err)
 			require.Error(t, cm.Revoke(ctx, "web", 0))
 
-			refused := status == http.StatusForbidden
 			info, err := cm.Show(ctx, "web")
 			require.NoError(t, err)
-			assert.Equal(t, !refused, info.revoked)
+			assert.Equal(t, !tt.refused, info.revoked)
 			_, err = cm.Request(ctx, "web")
-			if refused {
+			if tt.refused {
 				require.NoError(t, err)
 				return
 			}
@@ -224,7 +237,15 @@ func TestCertificateManager_AnswerOfARevocation(t *testing.T) {
 
 // TestIsRefusal checks which failures say that the certificate is still good.
 func TestIsRefusal(t *testing.T) {
-	assert.True(t, isRefusal(fmt.Errorf("revoke: %w", &acme.Error{StatusCode: http.StatusForbidden})))
+	assert.True(t, isRefusal(fmt.Errorf("revoke: %w", &acme.Error{StatusCode: http.StatusForbidden, ProblemType: client.ErrTypeUnauthorized})))
+	assert.True(t, isRefusal(&acme.Error{StatusCode: http.StatusBadRequest, ProblemType: client.ErrTypeBadRevocationReason}))
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusRequestTimeout} {
+		assert.False(t, isRefusal(&acme.Error{StatusCode: status}), "%d without a problem document", status)
+	}
+	for _, problem := range []string{"badNonce", "malformed", "accountDoesNotExist", "userActionRequired"} {
+		assert.False(t, isRefusal(&acme.Error{StatusCode: http.StatusBadRequest, ProblemType: "urn:ietf:params:acme:error:" + problem}), problem)
+	}
+	assert.False(t, isRefusal(&acme.Error{StatusCode: http.StatusInternalServerError, ProblemType: client.ErrTypeUnauthorized}))
 	assert.False(t, isRefusal(&acme.Error{StatusCode: http.StatusTooManyRequests}))
 	assert.False(t, isRefusal(&acme.Error{StatusCode: http.StatusInternalServerError}))
 	assert.False(t, isRefusal(context.DeadlineExceeded))

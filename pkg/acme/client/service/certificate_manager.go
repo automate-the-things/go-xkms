@@ -29,7 +29,6 @@ import (
 	"log/slog"
 	mathrand "math/rand/v2"
 	"net"
-	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -698,13 +697,24 @@ func (cm *certificateManager) Revoke(ctx context.Context, name string, reason in
 	return cm.forgetRevoked(ctx, current)
 }
 
-// isRefusal reports whether err is the server's answer that it does not revoke
-// the certificate, and no failure on the way or in the server. A server that
-// limits the rate has not decided.
+// isRefusal reports whether err is the server's decision not to revoke this
+// certificate. Two problem types of RFC 8555, section 6.7, are one:
+//
+//   - unauthorized: the account may not revoke the certificate (section 7.6).
+//   - badRevocationReason: the server does not revoke for the reason given. A
+//     later request gives the same reason, so its answer would be the same.
+//
+// Every other answer leaves open whether the certificate is revoked or will be.
+// badNonce, rateLimited and userActionRequired ask for another try,
+// accountDoesNotExist and malformed are about the request and not about the
+// certificate, and an answer without a type may come from a proxy. alreadyRevoked
+// does not get here, since the ACME client takes it for success.
 func isRefusal(err error) bool {
 	var answer *acme.Error
-	return errors.As(err, &answer) && answer.StatusCode >= 400 && answer.StatusCode < 500 &&
-		answer.StatusCode != http.StatusTooManyRequests
+	if !errors.As(err, &answer) || answer.StatusCode < 400 || answer.StatusCode >= 500 {
+		return false
+	}
+	return answer.ProblemType == client.ErrTypeUnauthorized || answer.ProblemType == client.ErrTypeBadRevocationReason
 }
 
 // settleRevocation finishes a revocation of the certificate of name that was
