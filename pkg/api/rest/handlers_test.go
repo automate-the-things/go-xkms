@@ -370,7 +370,7 @@ func TestGetBackendHandler(t *testing.T) {
 func TestGenerateKeyHandler(t *testing.T) {
 	t.Run("returns error for invalid JSON", func(t *testing.T) {
 		ctx := newTestHandlerContext()
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/keys", strings.NewReader("invalid json"))
+		req := systemCallerRequest(http.MethodPost, "/api/v1/keys", strings.NewReader("invalid json"))
 		w := httptest.NewRecorder()
 
 		ctx.GenerateKeyHandler(w, req)
@@ -381,7 +381,7 @@ func TestGenerateKeyHandler(t *testing.T) {
 	t.Run("returns error for missing key_id", func(t *testing.T) {
 		ctx := newTestHandlerContext()
 		body := `{"backend": "test", "key_type": "rsa"}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/keys", strings.NewReader(body))
+		req := systemCallerRequest(http.MethodPost, "/api/v1/keys", strings.NewReader(body))
 		w := httptest.NewRecorder()
 
 		ctx.GenerateKeyHandler(w, req)
@@ -397,7 +397,7 @@ func TestGenerateKeyHandler(t *testing.T) {
 	t.Run("returns error for invalid key_id", func(t *testing.T) {
 		ctx := newTestHandlerContext()
 		body := `{"key_id": "../../../etc/passwd", "backend": "test", "key_type": "rsa"}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/keys", strings.NewReader(body))
+		req := systemCallerRequest(http.MethodPost, "/api/v1/keys", strings.NewReader(body))
 		w := httptest.NewRecorder()
 
 		ctx.GenerateKeyHandler(w, req)
@@ -408,7 +408,7 @@ func TestGenerateKeyHandler(t *testing.T) {
 	t.Run("returns error for missing backend", func(t *testing.T) {
 		ctx := newTestHandlerContext()
 		body := `{"key_id": "test-key", "key_type": "rsa"}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/keys", strings.NewReader(body))
+		req := systemCallerRequest(http.MethodPost, "/api/v1/keys", strings.NewReader(body))
 		w := httptest.NewRecorder()
 
 		ctx.GenerateKeyHandler(w, req)
@@ -419,7 +419,7 @@ func TestGenerateKeyHandler(t *testing.T) {
 	t.Run("returns error for invalid backend name", func(t *testing.T) {
 		ctx := newTestHandlerContext()
 		body := `{"key_id": "test-key", "backend": "INVALID_BACKEND!", "key_type": "rsa"}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/keys", strings.NewReader(body))
+		req := systemCallerRequest(http.MethodPost, "/api/v1/keys", strings.NewReader(body))
 		w := httptest.NewRecorder()
 
 		ctx.GenerateKeyHandler(w, req)
@@ -430,7 +430,7 @@ func TestGenerateKeyHandler(t *testing.T) {
 	t.Run("returns error for missing key_type", func(t *testing.T) {
 		ctx := newTestHandlerContext()
 		body := `{"key_id": "test-key", "backend": "test"}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/keys", strings.NewReader(body))
+		req := systemCallerRequest(http.MethodPost, "/api/v1/keys", strings.NewReader(body))
 		w := httptest.NewRecorder()
 
 		ctx.GenerateKeyHandler(w, req)
@@ -442,7 +442,7 @@ func TestGenerateKeyHandler(t *testing.T) {
 		setupTestService(t, "test-backend")
 		ctx := newTestHandlerContext()
 		body := `{"key_id": "test-key", "backend": "nonexistent", "key_type": "rsa", "algorithm": "rsa"}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/keys", strings.NewReader(body))
+		req := systemCallerRequest(http.MethodPost, "/api/v1/keys", strings.NewReader(body))
 		w := httptest.NewRecorder()
 
 		ctx.GenerateKeyHandler(w, req)
@@ -455,7 +455,7 @@ func TestGenerateKeyHandler(t *testing.T) {
 		ctx := newTestHandlerContext()
 
 		body := `{"key_id": "rsa-key", "backend": "test-backend", "key_type": "rsa", "algorithm": "rsa", "key_size": 2048}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/keys", strings.NewReader(body))
+		req := systemCallerRequest(http.MethodPost, "/api/v1/keys", strings.NewReader(body))
 		w := httptest.NewRecorder()
 
 		ctx.GenerateKeyHandler(w, req)
@@ -475,7 +475,7 @@ func TestGenerateKeyHandler(t *testing.T) {
 		ctx := newTestHandlerContext()
 
 		body := `{"key_id": "ecdsa-key", "backend": "test-backend", "key_type": "ecdsa", "algorithm": "ecdsa", "curve": "P256"}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/keys", strings.NewReader(body))
+		req := systemCallerRequest(http.MethodPost, "/api/v1/keys", strings.NewReader(body))
 		w := httptest.NewRecorder()
 
 		ctx.GenerateKeyHandler(w, req)
@@ -494,7 +494,7 @@ func TestGenerateKeyHandler(t *testing.T) {
 		ctx := newTestHandlerContext()
 
 		body := `{"key_id": "ed25519-key", "backend": "test-backend", "key_type": "ed25519", "algorithm": "ed25519"}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/keys", strings.NewReader(body))
+		req := systemCallerRequest(http.MethodPost, "/api/v1/keys", strings.NewReader(body))
 		w := httptest.NewRecorder()
 
 		ctx.GenerateKeyHandler(w, req)
@@ -513,7 +513,7 @@ func TestGenerateKeyHandler(t *testing.T) {
 		ctx := newTestHandlerContext()
 
 		body := `{"key_id": "unknown-key", "backend": "test-backend", "key_type": "unknown", "algorithm": "unknown"}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/keys", strings.NewReader(body))
+		req := systemCallerRequest(http.MethodPost, "/api/v1/keys", strings.NewReader(body))
 		w := httptest.NewRecorder()
 
 		ctx.GenerateKeyHandler(w, req)

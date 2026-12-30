@@ -15,7 +15,6 @@ package rest
 
 import (
 	"bytes"
-	"context"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -73,7 +72,7 @@ func TestCredentialHandleSubmit_Success(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/credentials/submit", bytes.NewReader(body))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/credentials/submit", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 
@@ -157,7 +156,7 @@ func TestCredentialHandleSubmit_InvalidBase64(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/credentials/submit", bytes.NewReader(body))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/credentials/submit", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 
@@ -178,7 +177,7 @@ func TestCredentialHandleSubmit_AlreadySubmitted(t *testing.T) {
 	require.NoError(t, err)
 
 	// First submission succeeds.
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/credentials/submit", bytes.NewReader(body))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/credentials/submit", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 	handlers.HandleSubmit(rec, req)
@@ -190,7 +189,7 @@ func TestCredentialHandleSubmit_AlreadySubmitted(t *testing.T) {
 		Value: base64.StdEncoding.EncodeToString([]byte("other")),
 	})
 	require.NoError(t, err)
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/credentials/submit", bytes.NewReader(body))
+	req = systemCallerRequest(http.MethodPost, "/api/v1/credentials/submit", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	rec = httptest.NewRecorder()
 	handlers.HandleSubmit(rec, req)
@@ -314,7 +313,7 @@ func TestMapCredentialError_KnownCodes(t *testing.T) {
 func TestCredentialHandleList_Empty(t *testing.T) {
 	handlers := credTestHandlers(t)
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/credentials", nil)
+	req := systemCallerRequest(http.MethodGet, "/api/v1/credentials", nil)
 	w := httptest.NewRecorder()
 	handlers.HandleList(w, req)
 
@@ -333,9 +332,9 @@ func TestCredentialHandleList_ReportsSubmittedNames(t *testing.T) {
 	svc := credTestService(t)
 	handlers := NewCredentialHandlers(credentialServiceOver(svc), initTestLogger())
 
-	require.NoError(t, svc.SubmitCredential(context.Background(), "pkcs11-user-pin", []byte("secret-value")))
+	require.NoError(t, svc.SubmitCredential(systemCallerCtx(), "pkcs11-user-pin", []byte("secret-value")))
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/credentials", nil)
+	req := systemCallerRequest(http.MethodGet, "/api/v1/credentials", nil)
 	w := httptest.NewRecorder()
 	handlers.HandleList(w, req)
 
@@ -353,9 +352,9 @@ func TestCredentialHandleList_NeverLeaksValues(t *testing.T) {
 	handlers := NewCredentialHandlers(credentialServiceOver(svc), initTestLogger())
 
 	const secret = "TOP-SECRET-PIN-VALUE"
-	require.NoError(t, svc.SubmitCredential(context.Background(), "pkcs11-user-pin", []byte(secret)))
+	require.NoError(t, svc.SubmitCredential(systemCallerCtx(), "pkcs11-user-pin", []byte(secret)))
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/credentials", nil)
+	req := systemCallerRequest(http.MethodGet, "/api/v1/credentials", nil)
 	w := httptest.NewRecorder()
 	handlers.HandleList(w, req)
 

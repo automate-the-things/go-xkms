@@ -314,7 +314,7 @@ func doJSONRequest(t *testing.T, handler http.HandlerFunc, method, path string, 
 	} else {
 		reqBody = bytes.NewBuffer(nil)
 	}
-	req := httptest.NewRequest(method, path, reqBody)
+	req := systemCallerRequest(method, path, reqBody)
 	w := httptest.NewRecorder()
 	handler(w, req)
 	return w

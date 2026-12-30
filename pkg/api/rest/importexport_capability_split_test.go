@@ -215,7 +215,7 @@ func TestImportKeyHandler_ReachableWithoutExportSupport(t *testing.T) {
 	ctx := newTestHandlerContext()
 
 	body := `{"backend": "import-only", "key_id": "imported-key", "key_type": "rsa", "wrapped_key": "dGVzdA==", "algorithm": "RSAES_OAEP_SHA_256"}`
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/import", strings.NewReader(body))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/import", strings.NewReader(body))
 	w := httptest.NewRecorder()
 
 	ctx.ImportKeyHandler(w, req)
