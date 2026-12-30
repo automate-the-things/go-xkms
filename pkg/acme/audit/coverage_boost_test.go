@@ -98,12 +98,22 @@ func (w *countingWriter) Close() error {
 	return nil
 }
 
+// newlineCutter takes everything but the last byte of a write and fails.
+type newlineCutter struct{ calls int }
+
+func (w *newlineCutter) Write(p []byte) (int, error) {
+	w.calls++
+	return len(p) - 1, errForcedWrite
+}
+
+func (w *newlineCutter) Close() error { return nil }
+
 // TestCoverageBoost_WriteEvent_NewlineWriteError tests writeEvent when the
-// newline write (second Write call) fails.
+// event is written and its newline is not. Both are one write.
 func TestCoverageBoost_WriteEvent_NewlineWriteError(t *testing.T) {
-	cw := &countingWriter{failAfter: 1} // First write succeeds, second fails
+	cutter := &newlineCutter{}
 	logger := &FileAuditLogger{
-		writer:  cw,
+		writer:  cutter,
 		codec:   DefaultCodec(),
 		buffer:  make(chan *AuditEvent, 10),
 		enabled: true,
@@ -113,7 +123,8 @@ func TestCoverageBoost_WriteEvent_NewlineWriteError(t *testing.T) {
 
 	err := logger.writeEvent(event)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "write event newline")
+	assert.Contains(t, err.Error(), "write event data")
+	assert.Equal(t, 1, cutter.calls)
 }
 
 // TestCoverageBoost_DrainBuffer_WriteError tests drainBuffer when writeEvent
