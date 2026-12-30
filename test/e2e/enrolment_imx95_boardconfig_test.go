@@ -95,6 +95,36 @@ func TestBoardACMESection_LoadsOnShippedConfig(t *testing.T) {
 	checkLabResolver(t, a.CAADNSServer)
 }
 
+// TestBoardACMESection_EnablesTheAttestedChallenges proves the section offers
+// what the script's endorse and enroll steps order with, beside http-01, and
+// that xkmsd still accepts it. The external account binding endorse-01 asks
+// for stays required.
+func TestBoardACMESection_EnablesTheAttestedChallenges(t *testing.T) {
+	cfg, err := config.Load(boardACMEConfig(t))
+	if err != nil {
+		t.Fatalf("config.Load with the board ACME section: %v", err)
+	}
+	if gaps := cfg.ComplianceGaps(); len(gaps) != 0 {
+		t.Fatalf("xkmsd would refuse to start: %v", gaps)
+	}
+	a := cfg.ACME
+	if a == nil || !a.Enabled {
+		t.Fatal("the board section does not enable ACME")
+	}
+	if !a.Challenges.Endorse01 {
+		t.Error("endorse-01 is off: the endorse step has no challenge")
+	}
+	if !a.Challenges.Enroll01 {
+		t.Error("enroll-01 is off: the enroll step has no challenge")
+	}
+	if !a.Challenges.HTTP01 {
+		t.Error("the attested challenges replaced http-01")
+	}
+	if a.EndorseEABRequired != nil && !*a.EndorseEABRequired {
+		t.Error("the section waives the external account binding of endorse-01")
+	}
+}
+
 // checkLabResolver fails unless addr, the board's caa_dns_server, is a
 // host:port on a private or loopback address: the lab resolver that sees the
 // private zone's CAA records. Unset, the server asks a public resolver
