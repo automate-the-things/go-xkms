@@ -68,6 +68,9 @@ func writeInviteError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, xkms.ErrInviteUnusable):
 		writeInviteUnusable(w)
+	case errors.Is(err, xkms.ErrInviteActivated):
+		logWithheldError(w, err, http.StatusConflict)
+		writeError(w, xkms.ErrInviteActivated, http.StatusConflict)
 	case errors.As(err, &certDecode):
 		writeError(w, err, http.StatusBadRequest)
 	case errors.As(err, &certRejected):

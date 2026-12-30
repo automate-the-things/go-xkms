@@ -523,6 +523,7 @@ func TestInviteRedeemRefusedAfterActivation(t *testing.T) {
 			f.svc.SetInviteStore(followerInviteStore{InviteStore: f.svc.inviteStore})
 
 			err := activate(t, f, token)
+			require.ErrorIs(t, err, ErrInviteActivated)
 			require.ErrorContains(t, err, "sign in")
 			_, notLeader := AsNotLeader(err)
 			assert.False(t, notLeader)
