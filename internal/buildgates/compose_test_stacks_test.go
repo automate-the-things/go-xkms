@@ -71,6 +71,47 @@ func leavesCheckout(p string) bool {
 // service, leaves the checkout, and a service of the root Dockerfile's image
 // names no PKCS#11 library but lib. It returns the problems and the number of
 // library settings it compared.
+// stackBuild is what the checks read of a compose build.
+type stackBuild struct {
+	Context            string    `yaml:"context"`
+	Dockerfile         string    `yaml:"dockerfile"`
+	AdditionalContexts yaml.Node `yaml:"additional_contexts"`
+}
+
+// parseStackBuild reads a build in its long form or as the context alone.
+func parseStackBuild(n yaml.Node) (stackBuild, error) {
+	var b stackBuild
+	switch n.Kind {
+	case 0:
+		return b, nil
+	case yaml.ScalarNode:
+		b.Context = n.Value
+		return b, nil
+	}
+	err := n.Decode(&b)
+	return b, err
+}
+
+// merge returns b with the context and the Dockerfile that a later file names.
+// Compose keeps those that it does not.
+func (b stackBuild) merge(later stackBuild) stackBuild {
+	if later.Context != "" {
+		b.Context = later.Context
+	}
+	if later.Dockerfile != "" {
+		b.Dockerfile = later.Dockerfile
+	}
+	return b
+}
+
+// ofRootDockerfile reports whether the merged build is the root Dockerfile's.
+func (b stackBuild) ofRootDockerfile() bool {
+	if b.Dockerfile == "" {
+		b.Dockerfile = "Dockerfile"
+	}
+	return path.Join(b.Context, b.Dockerfile) == "Dockerfile"
+}
+
 func testStackProblems(files []string, content map[string]string, lib string) ([]string, int, error) {
 	type service struct {
 		Build       yaml.Node   `yaml:"build"`
@@ -78,7 +119,7 @@ func testStackProblems(files []string, content map[string]string, lib string) ([
 		Environment yaml.Node   `yaml:"environment"`
 	}
 	var problems []string
-	rootImage := map[string]bool{}
+	builds := map[string]stackBuild{}
 	env := map[string]map[string]string{}
 	for _, f := range files {
 		var doc struct {
@@ -88,25 +129,15 @@ func testStackProblems(files []string, content map[string]string, lib string) ([
 			return nil, 0, fmt.Errorf("parse %s: %w", f, err)
 		}
 		for name, svc := range doc.Services {
-			var build struct {
-				Context            string    `yaml:"context"`
-				Dockerfile         string    `yaml:"dockerfile"`
-				AdditionalContexts yaml.Node `yaml:"additional_contexts"`
+			build, err := parseStackBuild(svc.Build)
+			if err != nil {
+				return nil, 0, fmt.Errorf("%s service %s: its build does not parse: %w", f, name, err)
 			}
-			switch svc.Build.Kind {
-			case 0:
-			case yaml.ScalarNode:
-				build.Context = svc.Build.Value
-			default:
-				if err := svc.Build.Decode(&build); err != nil {
-					return nil, 0, fmt.Errorf("%s service %s: its build does not parse: %w", f, name, err)
-				}
+			if svc.Build.Tag == "!override" || svc.Build.Tag == "!reset" {
+				delete(builds, name)
 			}
-			if svc.Build.Kind != 0 {
-				if build.Dockerfile == "" {
-					build.Dockerfile = "Dockerfile"
-				}
-				rootImage[name] = path.Join(build.Context, build.Dockerfile) == "Dockerfile"
+			if svc.Build.Kind != 0 && svc.Build.Tag != "!reset" {
+				builds[name] = builds[name].merge(build)
 				contexts := []string{build.Context}
 				for _, c := range stackPairs(build.AdditionalContexts, "=") {
 					contexts = append(contexts, c)
@@ -136,7 +167,7 @@ func testStackProblems(files []string, content map[string]string, lib string) ([
 	}
 	compared := 0
 	for name, vars := range env {
-		if !rootImage[name] {
+		if build, ok := builds[name]; !ok || !build.ofRootDockerfile() {
 			continue
 		}
 		for k, v := range vars {
@@ -365,6 +396,11 @@ func TestComposeTestStackCheckCatchesARegression(t *testing.T) {
 	}{
 		{"a correct stack", "{build: ., volumes: ['.:/workspace', 'tokens:/tokens', '/run/x:/x'], environment: [PKCS11_LIBRARY=" + lib + "]}", "{restart: 'no'}", 0},
 		{"another image's library", "{build: {context: test/docker/softhsm}, environment: [PKCS11_LIBRARY=" + other + "]}", "{}", 0},
+		{"another image's library with an overlay's build arguments", "{build: {context: test/docker/softhsm}, environment: [PKCS11_LIBRARY=" + other + "]}", "{build: {args: {A: b}}}", 0},
+		{"the root image's library with an overlay's build arguments", "{build: ., environment: [PKCS11_LIBRARY=" + other + "]}", "{build: {args: {A: b}}}", 1},
+		{"another Dockerfile with an overlay's root context", "{build: {context: test/docker/softhsm, dockerfile: Dockerfile}, environment: [PKCS11_LIBRARY=" + other + "]}", "{build: {context: .}}", 1},
+		{"an overlay that overrides the build", "{build: {context: test/docker/softhsm}, environment: [PKCS11_LIBRARY=" + other + "]}", "{build: !override {args: {A: b}}}", 1},
+		{"an overlay that resets the build", "{build: ., environment: [PKCS11_LIBRARY=" + other + "]}", "{build: !reset null}", 0},
 		{"a context above the root", "{build: {context: ..}}", "{}", 1},
 		{"a short context above the root", "{build: ./../x}", "{}", 1},
 		{"a named context above the root", "{build: {context: ., additional_contexts: {scripts: ../scripts}}}", "{}", 1},
