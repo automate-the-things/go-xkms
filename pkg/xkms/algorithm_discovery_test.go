@@ -170,6 +170,32 @@ func TestAlgorithms_DefaultIsWhatTheUseSelects(t *testing.T) {
 	}
 }
 
+// TestAlgorithms_NoChannelGroupUntilAChannelAppliesTheUse: no server or
+// client chooses its TLS group by the channel key-exchange use yet, so
+// discovery reports the use with no group and no default, also where a
+// backend declares keys on a curve that shares its name with a group. The
+// curve stays a certificate curve, and a policy can name the use.
+func TestAlgorithms_NoChannelGroupUntilAChannelAppliesTheUse(t *testing.T) {
+	resp := &types.AlgorithmsResponse{Signing: []types.AlgorithmInfo{
+		{Algorithm: types.AlgorithmECDSA.String(), Curves: []string{string(types.CurveP384)}},
+	}, Signatures: []string{string(types.SigECDSAWithSHA384)}}
+	for _, operator := range []*cryptoagility.Policy{nil, {Uses: []cryptoagility.UsePolicy{
+		{Use: cryptoagility.UseChannelKeyExchange, RequiredClass: cryptoagility.ClassHybrid},
+	}}} {
+		got, err := allowedAlgorithms(resp, "tenant-a", operator, nil, nil, nil)
+		require.NoError(t, err)
+		byUse := make(map[string]types.AllowedUse)
+		for _, u := range got.Uses {
+			byUse[u.Use] = u
+		}
+		channel, listed := byUse[string(cryptoagility.UseChannelKeyExchange)]
+		assert.True(t, listed, "discovery lists the use")
+		assert.Empty(t, channel.Allowed)
+		assert.Empty(t, channel.Default)
+		assert.Equal(t, []string{string(types.CurveP384)}, byUse[string(cryptoagility.UseUnitCertificateCurve)].Allowed)
+	}
+}
+
 // issuerRecordsFake resolves each tenant's signing CA certificate, fails
 // with the error errs holds for a tenant, or reports a tenant it has
 // neither for as having no issuer (ErrCertNotFound).
@@ -467,7 +493,7 @@ func TestAlgorithms_KeyDerivedUsesListWhatTheirSignerProduces(t *testing.T) {
 	assert.Equal(t, []string{string(types.SigECDSAWithSHA256), string(types.SigECDSAWithSHA384),
 		string(types.SigECDSAWithSHA512), string(types.SigEd25519), string(types.SigSHA256WithRSA)},
 		byUse[string(cryptoagility.UseCertificateIssuerSignature)], "certificate issuer")
-	assert.Contains(t, byUse[string(cryptoagility.UseSignedDocument)], string(types.SigSHA256WithRSAPSS),
+	assert.Contains(t, byUse[string(cryptoagility.UseKeyServiceSignature)], string(types.SigSHA256WithRSAPSS),
 		"a use whose default is a name keeps the whole inventory")
 }
 
@@ -1197,15 +1223,15 @@ func TestAlgorithms_KeyStrengthIsBoundByTheDeclaredKeys(t *testing.T) {
 			string(types.SigSHA256WithRSAPSS), string(types.SigSHA512WithRSAPSS),
 			string(types.SigECDSAWithSHA256), string(types.SigECDSAWithSHA384), string(types.SigEd25519),
 		}
-		op := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{Use: cryptoagility.UseSignedDocument, MinStrength: minStrength}}}
+		op := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{Use: cryptoagility.UseKeyServiceSignature, MinStrength: minStrength}}}
 		got, err := allowedAlgorithms(resp, "tenant-a", op, nil, nil, nil)
 		require.NoError(t, err)
 		for _, u := range got.Uses {
-			if u.Use == string(cryptoagility.UseSignedDocument) {
+			if u.Use == string(cryptoagility.UseKeyServiceSignature) {
 				return u.Allowed
 			}
 		}
-		t.Fatal("no signed-document use")
+		t.Fatal("no key-service-signature use")
 		return nil
 	}
 	rsaOnly := func(sizes ...int) *types.AlgorithmsResponse {

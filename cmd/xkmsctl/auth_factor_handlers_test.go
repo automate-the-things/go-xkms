@@ -275,8 +275,11 @@ func resetAuthFlags(t *testing.T) {
 // descendants to its registered default value.
 func resetCmdFlagsRecursive(cmd *cobra.Command) {
 	cmd.Flags().VisitAll(func(f *pflag.Flag) {
-		_ = f.Value.Set(f.DefValue)
 		f.Changed = false
+		if isRootFlag(f) {
+			return
+		}
+		_ = f.Value.Set(f.DefValue)
 	})
 	for _, child := range cmd.Commands() {
 		resetCmdFlagsRecursive(child)
