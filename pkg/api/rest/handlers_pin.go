@@ -20,7 +20,6 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
-	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
@@ -352,9 +351,6 @@ func handlePINError(w http.ResponseWriter, err error) {
 		writeError(w, err, http.StatusUnauthorized)
 	case errors.Is(err, qrdbsdk.ErrPINStateCorrupted):
 		writeError(w, err, http.StatusInternalServerError)
-	// A context with no identity is refused (go-xkms#2664).
-	case errors.Is(err, auth.ErrUnauthenticated):
-		writeError(w, err, http.StatusUnauthorized)
 	// A tenant-scoped caller is refused every PIN operation as not-found.
 	case errors.Is(err, qrdbsdk.ErrTenantMissing):
 		writeError(w, err, http.StatusNotFound)
