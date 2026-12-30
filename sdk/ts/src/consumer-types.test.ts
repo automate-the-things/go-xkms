@@ -87,6 +87,30 @@ out.clients = [typeof sdk.createClient({ baseURL: 'https://xkms.example.com' }).
 console.log(JSON.stringify(out));
 `;
 
+/**
+ * ENROLL reads the device enrollment challenge as a consumer does. The literal
+ * compiles only when the type has exactly the three fields the server sends,
+ * and each @ts-expect-error fails the compile if a removed field returns.
+ */
+const ENROLL = `
+import type { EnrollDeviceResponse, XkmsClient } from '@go-xkms/sdk';
+export const challenge: EnrollDeviceResponse = {
+  enrollment_id: 'enr-1',
+  credential_blob: 'YmxvYg==',
+  encrypted_secret: 'c2VjcmV0',
+};
+export async function enroll(client: XkmsClient): Promise<string[]> {
+  const res = await client.ca.enrollDevice({ common_name: 'tpm-1', packed_csr: 'Q1NS' });
+  // @ts-expect-error the challenge carries no IAK certificate
+  void res.iak_cert_der;
+  // @ts-expect-error the challenge carries no IDevID certificate
+  void res.idevid_cert_der;
+  // @ts-expect-error the server never sends the secret in the clear
+  void res.plain_secret;
+  return [res.enrollment_id, res.credential_blob, res.encrypted_secret];
+}
+`;
+
 describe('package consumers', () => {
   let dir = '';
   let build = '';
@@ -103,6 +127,16 @@ describe('package consumers', () => {
   it('type-check against a clean build', () => {
     expect(build).toBe('');
     expect(run([tsc, '-p', join(dir, 'tsconfig.json')], dir)).toBe('');
+  }, 120_000);
+
+  it('type the enrollment challenge with the fields the server sends and no others', () => {
+    expect(build).toBe('');
+    writeFileSync(join(dir, 'consumer', 'enroll.ts'), ENROLL);
+    writeFileSync(
+      join(dir, 'tsconfig.enroll.json'),
+      JSON.stringify({ extends: join(root, 'tsconfig.consumer.json'), files: ['consumer/enroll.ts'] }),
+    );
+    expect(run([tsc, '-p', join(dir, 'tsconfig.enroll.json')], dir)).toBe('');
   }, 120_000);
 
   it('import and require each entry point of a clean build in Node', () => {

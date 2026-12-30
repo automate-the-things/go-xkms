@@ -159,8 +159,8 @@ func TestAppraise_FirmwareLogExtendingRegister10BesideAnUnjudgedList(t *testing.
 	var list []byte
 	list = binary.LittleEndian.AppendUint32(list, 10)
 	list = append(list, bytes.Repeat([]byte{0x22}, 20)...)
-	list = binary.LittleEndian.AppendUint32(list, uint32(len("ima-buf")))
-	list = append(list, "ima-buf"...)
+	list = binary.LittleEndian.AppendUint32(list, uint32(len("ima-ngv2")))
+	list = append(list, "ima-ngv2"...)
 	list = binary.LittleEndian.AppendUint32(list, 4)
 	list = append(list, 0, 0, 0, 0)
 
@@ -221,11 +221,11 @@ func TestAppraise_AlteredTemplateDigestFails(t *testing.T) {
 // signed claim counts it in entries and unjudged.
 func TestAppraise_UnsupportedSuffixCountsItsFirstEntry(t *testing.T) {
 	nonce := []byte("ima-nonce")
-	imaBuf := func(list []byte) []byte {
+	unsupported := func(list []byte) []byte {
 		list = binary.LittleEndian.AppendUint32(list, 10)
 		list = append(list, bytes.Repeat([]byte{0x22}, 20)...)
-		list = binary.LittleEndian.AppendUint32(list, uint32(len("ima-buf")))
-		list = append(list, "ima-buf"...)
+		list = binary.LittleEndian.AppendUint32(list, uint32(len("ima-ngv2")))
+		list = append(list, "ima-ngv2"...)
 		list = binary.LittleEndian.AppendUint32(list, 4)
 		return append(list, 0, 0, 0, 0)
 	}
@@ -233,13 +233,13 @@ func TestAppraise_UnsupportedSuffixCountsItsFirstEntry(t *testing.T) {
 
 	list, pcr10 := genuineIMAList()
 	parsed := 1 + len(imaTestFiles)
-	result := w.appraiseIMA(t, withPCR(10, pcr10), imaBuf(list), nonce, nonce)
+	result := w.appraiseIMA(t, withPCR(10, pcr10), unsupported(list), nonce, nonce)
 	m := result.IMAMeasurements
 	if m == nil || m.Entries != parsed+1 || m.Proven != parsed || m.Unjudged != 1 {
 		t.Fatalf("measurements = %+v, want %d entries, %d proven and the unsupported one unjudged", m, parsed+1, parsed)
 	}
 
-	result = w.appraiseIMA(t, imaBoot(), imaBuf(nil), nonce, nonce)
+	result = w.appraiseIMA(t, imaBoot(), unsupported(nil), nonce, nonce)
 	if m := result.IMAMeasurements; m == nil || m.Entries != 1 || m.Unjudged != 1 {
 		t.Fatalf("measurements = %+v, want the unsupported entry counted", m)
 	}
