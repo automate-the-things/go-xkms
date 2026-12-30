@@ -276,6 +276,32 @@ func TestRequireResidentKey_RefusalAlwaysRecorded(t *testing.T) {
 		require.Equal(t, 1, strings.Count(own.String(), warning), own.String())
 		require.Empty(t, logs.String())
 	})
+	atError := func(own *bytes.Buffer) *slog.Logger {
+		return slog.New(slog.NewTextHandler(own, &slog.HandlerOptions{Level: slog.LevelError}))
+	}
+	t.Run("configured logger drops warnings", func(t *testing.T) {
+		logs := captureDefaultLog(t)
+		var own bytes.Buffer
+		refuse(t, nil, atError(&own))
+		require.Equal(t, 1, strings.Count(logs.String(), warning), logs.String())
+		require.Empty(t, own.String())
+	})
+	t.Run("configured logger drops warnings, failed audit write", func(t *testing.T) {
+		logs := captureDefaultLog(t)
+		var own bytes.Buffer
+		refuse(t, &refusalAuditLogger{recordingAuditLogger: recordingAuditLogger{failWith: errors.New("audit down")}}, atError(&own))
+		require.Equal(t, 1, strings.Count(logs.String(), warning), logs.String())
+		require.Contains(t, own.String(), "audit down", "the configured logger takes the error")
+	})
+	t.Run("configured logger drops warnings, audited", func(t *testing.T) {
+		logs := captureDefaultLog(t)
+		var own bytes.Buffer
+		audit := &refusalAuditLogger{}
+		refuse(t, audit, atError(&own))
+		require.Len(t, audit.refused, 1)
+		require.Empty(t, logs.String())
+		require.Empty(t, own.String())
+	})
 }
 
 // TestRequireResidentKey_ExistingCredentialStillSignsIn proves the setting

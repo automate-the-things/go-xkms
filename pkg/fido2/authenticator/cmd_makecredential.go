@@ -14,6 +14,7 @@
 package authenticator
 
 import (
+	"context"
 	"crypto/x509"
 	"errors"
 	"fmt"
@@ -976,8 +977,8 @@ func refusesNonResidentCredential(data []byte, requireResidentKey bool) bool {
 // The request is refused as it is, never changed into a resident one: the
 // relying party would not know it holds a discoverable credential.
 //
-// A refusal always leaves a record. With no Config.Logger, and no audit logger
-// that recorded it, the warning goes to the process-wide slog logger.
+// A refusal that no audit logger recorded is a warning in Config.Logger, or in
+// the process-wide slog logger when Config.Logger is nil or drops warnings.
 func (a *Authenticator) refuseNonResidentCredential(req *MakeCredentialRequest, requireResidentKey bool) error {
 	if !requireResidentKey || req.Options["rk"] {
 		return nil
@@ -995,22 +996,27 @@ func (a *Authenticator) refuseNonResidentCredential(req *MakeCredentialRequest, 
 		audited = auditErr == nil
 	}
 
-	logger := a.logger
-	if logger == nil {
-		if audited {
-			return ErrOperationDenied
-		}
-		logger = slog.Default()
+	const refused = "MakeCredential refused: the credential is not resident"
+	rp := slog.String("rp", req.RP.ID)
+	if !audited {
+		a.loggerFor(slog.LevelWarn).Warn(refused, rp, slog.String("setting", setting))
+	} else if a.logger != nil {
+		a.logger.Warn(refused, rp, slog.String("setting", setting))
 	}
-	logger.Warn("MakeCredential refused: the credential is not resident",
-		slog.String("rp", req.RP.ID),
-		slog.String("setting", setting))
 	if auditErr != nil {
-		logger.Error("MakeCredential refusal could not be audited",
-			slog.String("rp", req.RP.ID),
-			slog.String("error", auditErr.Error()))
+		a.loggerFor(slog.LevelError).Error("MakeCredential refusal could not be audited",
+			rp, slog.String("error", auditErr.Error()))
 	}
 	return ErrOperationDenied
+}
+
+// loggerFor returns the configured logger when it takes records of the level,
+// and the process-wide slog logger when there is none or it drops them.
+func (a *Authenticator) loggerFor(level slog.Level) *slog.Logger {
+	if a.logger != nil && a.logger.Enabled(context.Background(), level) {
+		return a.logger
+	}
+	return slog.Default()
 }
 
 // shouldCreateDiscoverable determines if a discoverable credential should be created.

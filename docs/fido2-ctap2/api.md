@@ -115,10 +115,10 @@ logger also has the method `LogCredentialRefused(rpID, setting string) error`.
 When the method returns an error, the registration is still refused.
 
 A refusal is also a warning in the authenticator's `Config.Logger`, with the
-same two values. When `Config.Logger` is nil and no audit logger recorded the
-refusal, because none is set, it lacks the method or the method failed, the
-warning goes to `slog.Default()`. A virtual device passes its own `Logger` to
-the authenticator it creates.
+same two values. When `Config.Logger` is nil or drops warnings (its level is
+above `WARN`), and no audit logger recorded the refusal, because none is set, it
+lacks the method or the method failed, the warning goes to `slog.Default()`. A
+virtual device passes its own `Logger` to the authenticator it creates.
 
 ## Error mapping
 

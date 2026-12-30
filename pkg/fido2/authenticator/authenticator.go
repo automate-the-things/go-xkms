@@ -444,7 +444,8 @@ type credentialRefusalAuditor interface {
 //
 // receives one call for each registration Config.RequireResidentKey refuses.
 // Without that method, or when it fails, a refusal is still written as a
-// warning: to Config.Logger, or to slog.Default() when that is nil.
+// warning: to Config.Logger, or to slog.Default() when that is nil or does not
+// take warnings.
 func (a *Authenticator) SetAuditLogger(logger AuditLogger) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
