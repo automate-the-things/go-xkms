@@ -1636,6 +1636,40 @@ func TestDeleteTenant_OutcomeUnknown(t *testing.T) {
 	}
 }
 
+// go-qrdb deletes the tenant and answers an error, and the tenant is made again
+// before this replica looks: what it releases is the earlier tenant's alone.
+func TestDeleteTenant_MadeAgainAfterCommit(t *testing.T) {
+	ctx := platformCtx()
+	for name, deleter := range tenantDeleters {
+		t.Run(name, func(t *testing.T) {
+			f := newInspectionFixture(t)
+			svc, tenants := f.liveTenant(t)
+			accounts, err := f.factory.AccountDAO()
+			require.NoError(t, err)
+			other := f.replica(t)
+			other.SetTenantService(tenants)
+			var made *InspectionCAInfo
+			tenants.beforeDelete = func() {
+				tenants.beforeDelete = nil
+				assert.NoError(t, tenants.fakeTenantServicer.DeleteTenant(ctx, inspectedTenant))
+				createInspectedTenant(t, other)
+				made, err = other.CreateInspectionCA(ctx, inspectedTenant, CreateInspectionCARequest{CommonName: "second"})
+				assert.NoError(t, err)
+				assert.NoError(t, accounts.Save(ctx, &entities.ACMEAccount{ID: 606, TenantID: inspectedTenant, Key: "new"}))
+				tenants.deleteErr = context.DeadlineExceeded
+			}
+			require.ErrorContains(t, deleter(svc, tenants)(ctx, inspectedTenant), context.DeadlineExceeded.Error())
+			require.Contains(t, tenants.tenants, inspectedTenant)
+			assert.Equal(t, 1, f.keyCount(t))
+			assert.Equal(t, 1, countAll(t, accounts))
+			record := tenantRecord(t, svc, inspectedTenant)
+			assert.Empty(t, record.InspectionHolds)
+			require.NotNil(t, record.InspectionCA)
+			assert.Equal(t, made.ID, record.InspectionCA.ID)
+		})
+	}
+}
+
 // Two deletions of one tenant overlap, on one service or on two over one
 // store. The first one's failure lifts its own hold and leaves the second's.
 func TestDeleteTenant_Overlapping(t *testing.T) {
