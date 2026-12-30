@@ -44,13 +44,15 @@ type SignatureProfile struct {
 	// signatures with a salt as long as the digest, the only salt TLS 1.3
 	// allows (RFC 9846, section 4.3.3). It is false for a TPM that does not
 	// list RSA-PSS, for one that lists it and makes another salt, and for one
-	// that accepts it with no TLS 1.3 hash on an RSA key of 2048 bits or more.
+	// that accepts it, or signs with it, with no TLS 1.3 hash on an RSA key of
+	// 2048 bits or more.
 	RSAPSS bool
 
 	// TLS13 are the TLS 1.3 signature schemes a key made on this TPM can
 	// serve: ECDSA with P-256, P-384 and P-521, then RSA-PSS with SHA-256,
 	// SHA-384 and SHA-512. The TPM accepted the curve and hash, or the RSA-PSS
-	// hash, of each one. It is a list of what is possible, not an order of
+	// hash, of each one, and did not refuse it in the test signature. It is a
+	// list of what is possible, not an order of
 	// preference, and is empty for a TPM that cannot sign a handshake.
 	TLS13 []tls.SignatureScheme
 }
@@ -144,12 +146,18 @@ func (tpm *TPM2) SignatureProfile() (*SignatureProfile, error) {
 		if err != nil {
 			return nil, err
 		}
-		// One signature, with a hash and size the TPM accepts, tells how it
-		// chooses its salt.
-		if len(pss) > 0 {
-			if profile.RSAPSS, err = testRSAPSS(t, pss[0].hash, pss[0].keyBits); err != nil {
+		// The first signature the TPM completes tells how it chooses its salt.
+		// A refusal says nothing about the salt and only ends that scheme.
+		for len(pss) > 0 {
+			result, err := testRSAPSS(t, pss[0].hash, pss[0].keyBits)
+			if err != nil {
 				return nil, err
 			}
+			if result != pssRefused {
+				profile.RSAPSS = result == pssDigestSalt
+				break
+			}
+			pss = pss[1:]
 		}
 		if profile.RSAPSS {
 			for _, s := range pss {
@@ -265,6 +273,23 @@ func acceptedPSSSchemes(t transport.TPM, caps *DeviceCapabilities, rsaKeyBits []
 	return schemes, nil
 }
 
+// pssResult is what a TPM did with an RSA-PSS test signature.
+type pssResult int
+
+const (
+	// pssUnknown: the test failed and says nothing about RSA-PSS.
+	pssUnknown pssResult = iota
+	// pssRefused: the TPM refused the scheme with this hash. It may still sign
+	// with another one.
+	pssRefused
+	// pssOtherSalt: the TPM made a sound signature with a salt TLS 1.3 does
+	// not allow. It chooses the salt the same way for every hash.
+	pssOtherSalt
+	// pssDigestSalt: the TPM made a sound signature with a salt as long as the
+	// digest.
+	pssDigestSalt
+)
+
 // testRSAPSS makes one RSA-PSS signature with a throwaway key and reports
 // whether its salt is as long as the digest.
 //
@@ -273,14 +298,14 @@ func acceptedPSSSchemes(t transport.TPM, caps *DeviceCapabilities, rsaKeyBits []
 // by password, which takes no session slot. The key is flushed on every path.
 // It fixes no scheme, so a refusal to create it is never a refusal of RSA-PSS.
 //
-// The result is false when the TPM makes another salt, or refuses the scheme
-// although it lists it. Every other failure is an error.
+// A TPM can refuse the scheme although it lists it and TPM2_TestParms accepted
+// it, which is a result of its own. Every other failure is an error.
 //
 // All TPM commands that hold a transient object stand in this function.
-func testRSAPSS(t transport.TPM, hashAlg tpm2.TPMAlgID, keyBits int) (ok bool, err error) {
+func testRSAPSS(t transport.TPM, hashAlg tpm2.TPMAlgID, keyBits int) (result pssResult, err error) {
 	hash, err := hashAlg.Hash()
 	if err != nil {
-		return false, err
+		return pssUnknown, err
 	}
 	h := hash.New()
 	h.Write([]byte("go-xkms RSA-PSS test signature"))
@@ -310,18 +335,18 @@ func testRSAPSS(t transport.TPM, hashAlg tpm2.TPMAlgID, keyBits int) (ok bool, e
 		}),
 	}.Execute(t)
 	if err != nil {
-		return false, &errs.Joined{Lead: errPSSTestKey, Detail: "create", Cause: err}
+		return pssUnknown, &errs.Joined{Lead: errPSSTestKey, Detail: "create", Cause: err}
 	}
 	defer func() {
 		if flushErr := flushTestKey(t, key.ObjectHandle); flushErr != nil {
-			ok = false
+			result = pssUnknown
 			err = errors.Join(err, &errs.Joined{Lead: errPSSTestKey, Detail: "flush", Cause: flushErr})
 		}
 	}()
 
 	public, err := rsaPublicKey(key.OutPublic)
 	if err != nil {
-		return false, &errs.Joined{Lead: errPSSTestKey, Detail: "public area", Cause: err}
+		return pssUnknown, &errs.Joined{Lead: errPSSTestKey, Detail: "public area", Cause: err}
 	}
 
 	signed, err := tpm2.Sign{
@@ -338,27 +363,27 @@ func testRSAPSS(t transport.TPM, hashAlg tpm2.TPMAlgID, keyBits int) (ok bool, e
 		Validation: tpm2.TPMTTKHashCheck{Tag: tpm2.TPMSTHashCheck},
 	}.Execute(t)
 	if errors.Is(err, tpm2.TPMRCScheme) {
-		return false, nil
+		return pssRefused, nil
 	}
 	if err != nil {
-		return false, &errs.Joined{Lead: errPSSTestSign, Cause: err}
+		return pssUnknown, &errs.Joined{Lead: errPSSTestSign, Cause: err}
 	}
 	signature, err := signed.Signature.Signature.RSAPSS()
 	if err != nil {
-		return false, &errs.Joined{Lead: errPSSTestSign, Cause: err}
+		return pssUnknown, &errs.Joined{Lead: errPSSTestSign, Cause: err}
 	}
 
 	if rsa.VerifyPSS(public, hash, digest, signature.Sig.Buffer,
 		&rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash}) == nil {
-		return true, nil
+		return pssDigestSalt, nil
 	}
 	// The signature is either sound with another salt, which is an answer
 	// about RSA-PSS, or it is not a signature at all, which is not.
 	if err := rsa.VerifyPSS(public, hash, digest, signature.Sig.Buffer,
 		&rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthAuto}); err != nil {
-		return false, &errs.Joined{Lead: errPSSTestVerify, Cause: err}
+		return pssUnknown, &errs.Joined{Lead: errPSSTestVerify, Cause: err}
 	}
-	return false, nil
+	return pssOtherSalt, nil
 }
 
 // flushTestKey flushes the key of the test signature, once. A TPM that declines

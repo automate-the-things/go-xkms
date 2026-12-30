@@ -66,6 +66,8 @@ type profileDevice struct {
 	// verdict, when set, answers TPM2_TestParms for a signature scheme with a
 	// hash and an RSA size or a curve.
 	verdict func(scheme, hash tpm2.TPMAlgID, param uint16) tpm2.TPMRC
+	// signVerdict, when set, answers TPM2_Sign for a hash.
+	signVerdict func(hash tpm2.TPMAlgID) tpm2.TPMRC
 	// fail answers a command with the response code instead of running it.
 	fail map[tpm2.TPMCC]tpm2.TPMRC
 	// garbage makes the signature one that verifies under no salt length.
@@ -199,11 +201,16 @@ func (d *profileDevice) sign(cmd []byte) ([]byte, error) {
 	if len(digest) != hash.Size() {
 		return profileResponse(profileRCSize, nil), nil
 	}
+	d.testHash = hash
+	if d.signVerdict != nil {
+		if rc := d.signVerdict(hashAlg); rc != tpm2.TPMRCSuccess {
+			return profileResponse(rc, nil), nil
+		}
+	}
 	key, err := profileTestKey()
 	if err != nil {
 		return nil, err
 	}
-	d.testHash = hash
 	signature := signPSS(key, d.testHash, digest, cmp.Or(d.saltLen, len(digest)))
 	if d.garbage {
 		signature[len(signature)-1] ^= 1
@@ -283,7 +290,7 @@ func TestProfileDevice_SignsWithTheHashOfTheCommand(t *testing.T) {
 		return tpm2.Sign{
 			KeyHandle: tpm2.AuthHandle{Handle: profileTestKeyHandle, Name: tpm2.TPM2BName{Buffer: []byte("name")},
 				Auth: tpm2.PasswordAuth(nil)},
-			Digest:    tpm2.TPM2BDigest{Buffer: make([]byte, digestLen)},
+			Digest: tpm2.TPM2BDigest{Buffer: make([]byte, digestLen)},
 			InScheme: tpm2.TPMTSigScheme{Scheme: scheme,
 				Details: tpm2.NewTPMUSigScheme(scheme, &tpm2.TPMSSchemeHash{HashAlg: hash})},
 			Validation: tpm2.TPMTTKHashCheck{Tag: tpm2.TPMSTHashCheck},
@@ -469,6 +476,67 @@ func TestSignatureProfile_ListsTheCombinationsTheDeviceAccepts(t *testing.T) {
 			assert.Equal(t, tc.hash != 0, profile.RSAPSS)
 			assert.Equal(t, tc.hash, device.testHash, "hash of the test signature")
 			assert.Equal(t, tc.keyBits, device.testKeyBits, "size of the test key")
+		})
+	}
+}
+
+// TestSignatureProfile_ARefusedHashEndsOnlyItsScheme: a TPM that refuses the
+// test signature with one hash is asked for the next, and only the refused
+// schemes are missing. A completed signature with another salt ends the search.
+func TestSignatureProfile_ARefusedHashEndsOnlyItsScheme(t *testing.T) {
+	for name, tc := range map[string]struct {
+		refused []tpm2.TPMAlgID
+		saltLen int
+		pss     []tls.SignatureScheme
+		signs   int
+		last    crypto.Hash // of the last test signature
+	}{
+		"SHA-256 refused": {
+			refused: []tpm2.TPMAlgID{tpm2.TPMAlgSHA256},
+			pss:     []tls.SignatureScheme{tls.PSSWithSHA384, tls.PSSWithSHA512},
+			signs:   2, last: crypto.SHA384,
+		},
+		"SHA-256 and SHA-384 refused": {
+			refused: []tpm2.TPMAlgID{tpm2.TPMAlgSHA256, tpm2.TPMAlgSHA384},
+			pss:     []tls.SignatureScheme{tls.PSSWithSHA512},
+			signs:   3, last: crypto.SHA512,
+		},
+		"every hash refused": {
+			refused: []tpm2.TPMAlgID{tpm2.TPMAlgSHA256, tpm2.TPMAlgSHA384, tpm2.TPMAlgSHA512},
+			signs:   3, last: crypto.SHA512,
+		},
+		"SHA-256 refused, then the long salt": {
+			refused: []tpm2.TPMAlgID{tpm2.TPMAlgSHA256}, saltLen: maxPSSSalt - 16,
+			signs: 2, last: crypto.SHA384,
+		},
+		"the long salt": {
+			saltLen: maxPSSSalt,
+			signs:   1, last: crypto.SHA256,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			device := fullProfileDevice()
+			device.algorithms = slices.DeleteFunc(device.algorithms, func(a tpm2.TPMAlgID) bool { return a == tpm2.TPMAlgECDSA })
+			device.saltLen = tc.saltLen
+			device.signVerdict = func(hash tpm2.TPMAlgID) tpm2.TPMRC {
+				if slices.Contains(tc.refused, hash) {
+					return profileRCScheme
+				}
+				return tpm2.TPMRCSuccess
+			}
+			profile, err := bareTPM(device).SignatureProfile()
+			require.NoError(t, err)
+			assert.Equal(t, tc.pss, profile.TLS13)
+			assert.Equal(t, len(tc.pss) > 0, profile.RSAPSS)
+			assert.Equal(t, tc.last, device.testHash)
+			signs := 0
+			for _, cc := range device.sent {
+				if cc == tpm2.TPMCCSign {
+					signs++
+				}
+			}
+			assert.Equal(t, tc.signs, signs, "test signatures")
+			assert.Empty(t, device.loaded, "a test key was left in the TPM")
 		})
 	}
 }
