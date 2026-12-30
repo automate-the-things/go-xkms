@@ -18,13 +18,18 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	xkmsmcp "github.com/jeremyhahn/go-xkms/pkg/api/mcp"
+	grpctransport "github.com/jeremyhahn/go-xkms/pkg/api/transport/grpc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 )
 
 // verbCase is one transport verb under test: the MCP method it must call,
@@ -141,6 +146,10 @@ func assertVerbsCallTheTool(t *testing.T, cases map[string]verbCase) {
 	t.Helper()
 	answers := make(map[string]json.RawMessage, len(cases))
 	for _, c := range cases {
+		if isDerivedRPC(c.method) {
+			answers[c.method] = filledReplyJSON(t, c.method)
+			continue
+		}
 		data, err := json.Marshal(c.answer)
 		require.NoError(t, err)
 		answers[c.method] = data
@@ -154,12 +163,42 @@ func assertVerbsCallTheTool(t *testing.T, cases map[string]verbCase) {
 		t.Run(name, func(t *testing.T) {
 			got, err := c.call(context.Background(), tr)
 			require.NoError(t, err)
-			assert.Equal(t, c.answer, got)
-			want, err := json.Marshal(c.req)
-			require.NoError(t, err)
-			assert.JSONEq(t, string(want), string(rec.paramsOf(c.method)))
+			if !isDerivedRPC(c.method) {
+				assert.Equal(t, c.answer, got)
+				want, err := json.Marshal(c.req)
+				require.NoError(t, err)
+				assert.JSONEq(t, string(want), string(rec.paramsOf(c.method)))
+				return
+			}
+			// The verb calls its RPC's derived tool with the request the
+			// gRPC transport sends for it, and reads the tool's reply into
+			// the result the gRPC transport reads from the same reply.
+			conn := &replyConn{t: t}
+			ref := reflect.ValueOf(grpctransport.NewWithClient(tr.config, pb.NewKeystoreServiceClient(conn))).MethodByName(name)
+			require.True(t, ref.IsValid(), "the gRPC transport has no verb %s", name)
+			out := ref.Call([]reflect.Value{reflect.ValueOf(context.Background()), reflect.ValueOf(c.req)})
+			require.Nil(t, out[len(out)-1].Interface(), "gRPC transport %s", name)
+			if len(out) == 2 {
+				assert.Equal(t, out[0].Interface(), got)
+			} else {
+				assert.Nil(t, got)
+			}
+
+			rpc, wantReq := conn.last()
+			require.Equal(t, c.method, rpc, "the gRPC transport's %s calls another RPC", name)
+			params := rec.paramsOf(c.method)
+			require.NotNil(t, params, "%s did not call the tool of RPC %s", name, c.method)
+			gotReq := newMessage(t, keystoreMethod(t, c.method).Input())
+			require.NoError(t, protojson.Unmarshal(params, gotReq))
+			assert.True(t, proto.Equal(wantReq, gotReq), "request of %s: want %v, got %v", name, wantReq, gotReq)
 		})
 	}
+}
+
+// isDerivedRPC reports whether method names a KeystoreService RPC (served as
+// its derived tool) rather than a hand-registered tool ("xkms.algorithms").
+func isDerivedRPC(method string) bool {
+	return !strings.Contains(method, ".")
 }
 
 // assertVerbsServerRefusal checks that a tool refusal reaches the caller as

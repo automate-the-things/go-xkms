@@ -118,7 +118,8 @@ func RegisterRoleGrants() {
 // holder of passwords:administer_shared, which the service enforces
 // (XKMSService.checkSharedPasswordOwnership); without passwords:delete an
 // owner could not delete even their own entry. It also holds the
-// peer_attestation pair, peerAttestationPermissions.
+// peer_attestation pair, peerAttestationPermissions, and the connect probes,
+// connectProbePermissions.
 func userPermissions() []qrdbsdk.Permission {
 	perms := []qrdbsdk.Permission{
 		qrdbsdk.PermissionPasswordsWrite,
@@ -127,7 +128,23 @@ func userPermissions() []qrdbsdk.Permission {
 		qrdbsdk.Permission(auth.ResourceOIDCCredentials + ":" + auth.ActionList),
 		qrdbsdk.Permission(auth.ResourceOIDCCredentials + ":" + auth.ActionToken),
 	}
+	perms = append(perms, connectProbePermissions()...)
 	return append(perms, peerAttestationPermissions()...)
+}
+
+// connectProbePermissions returns the permissions of the two KeystoreService
+// probes every client calls whatever its role: keys:health (Health), which
+// the gRPC and Unix transports' Connect calls before returning
+// (pkg/api/transport/grpc, pkg/api/transport/unix) and `xkmsctl server
+// health` calls, and keys:algorithms (Algorithms), the capability list
+// `xkmsctl algorithms` reads. Neither reads tenant data. Without the grant
+// only Admin and Owner could connect over gRPC on the unified server. The
+// User role holds them directly and Operator through auditorPermissions.
+func connectProbePermissions() []qrdbsdk.Permission {
+	return []qrdbsdk.Permission{
+		xkms.PermissionKeysHealth,
+		xkms.PermissionKeysAlgorithms,
+	}
 }
 
 // peerAttestationPermissions returns the attested-caller verbs' permissions
@@ -164,18 +181,20 @@ func operatorPermissions() []qrdbsdk.Permission {
 // listener's public keys, TPM policies (including comparing one with the
 // live PCRs, which changes nothing) and the platform trust roots. They are
 // state visibility, which qrdb also gives Auditor for its own resources
-// (seal:status, ca:read, keys:get). oidc_credentials:get stays off Auditor:
-// it returns an in-flight device login's user code, which completes that
-// login.
+// (seal:status, ca:read, keys:get), plus the connect probes
+// (connectProbePermissions) every client needs. oidc_credentials:get stays
+// off Auditor: it returns an in-flight device login's user code, which
+// completes that login.
 func auditorPermissions() []qrdbsdk.Permission {
-	return []qrdbsdk.Permission{
-		qrdbsdk.Permission(auth.ResourceBootstrap + ":" + auth.ActionRead),
-		qrdbsdk.Permission(auth.ResourceTPMPolicy + ":" + auth.ActionGet),
-		qrdbsdk.Permission(auth.ResourceTPMPolicy + ":" + auth.ActionList),
-		qrdbsdk.Permission(auth.ResourceTPMPolicy + ":" + auth.ActionVerify),
-		qrdbsdk.Permission(auth.ResourceTrustRoots + ":" + auth.ActionList),
-		qrdbsdk.Permission(auth.ResourceTrustRoots + ":" + auth.ActionGet),
-	}
+	return append(connectProbePermissions(),
+		qrdbsdk.Permission(auth.ResourceBootstrap+":"+auth.ActionRead),
+		qrdbsdk.Permission(auth.ResourceTPMPolicy+":"+auth.ActionGet),
+		qrdbsdk.Permission(auth.ResourceTPMPolicy+":"+auth.ActionList),
+		qrdbsdk.Permission(auth.ResourceTPMPolicy+":"+auth.ActionVerify),
+		qrdbsdk.Permission(auth.ResourceTrustRoots+":"+auth.ActionList),
+		qrdbsdk.Permission(auth.ResourceTrustRoots+":"+auth.ActionGet),
+		qrdbsdk.Permission(auth.ResourceCryptoPolicy+":"+auth.ActionGet),
+	)
 }
 
 // governancePermissions returns the xkms-owned permissions of the governance
@@ -207,6 +226,8 @@ func governancePermissions() []qrdbsdk.Permission {
 		qrdbsdk.Permission(auth.ResourceTrustRoots + ":" + auth.ActionImport),
 		qrdbsdk.Permission(auth.ResourceTrustRoots + ":" + auth.ActionUpdate),
 		qrdbsdk.Permission(auth.ResourceTrustRoots + ":" + auth.ActionDelete),
+		qrdbsdk.Permission(auth.ResourceCryptoPolicy + ":" + auth.ActionGet),
+		qrdbsdk.Permission(auth.ResourceCryptoPolicy + ":" + auth.ActionUpdate),
 		qrdbsdk.Permission(auth.ResourceTrust + ":" + auth.ActionPublishDANE),
 		qrdbsdk.Permission(auth.ResourceTrust + ":" + auth.ActionAutoImportAIA),
 		xkms.PermissionPasswordsAdministerShared,

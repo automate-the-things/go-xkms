@@ -210,6 +210,9 @@ func TestBackend_Verify_Results(t *testing.T) {
 				return
 			}
 			assert.ErrorIs(t, err, tt.wantErr)
+			// Only a verdict is a rejection; a failed call is a fault.
+			assert.Equal(t, errors.Is(tt.wantErr, ErrSignatureFailed), errors.Is(err, backend.ErrSignatureInvalid),
+				"a rejection is marked backend.ErrSignatureInvalid and a fault is not")
 		})
 	}
 }

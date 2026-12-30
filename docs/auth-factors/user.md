@@ -1,6 +1,6 @@
 # Auth Factors — User Guide
 
-> **Status: NORMATIVE** · Feature: `auth-factors` · Repo: `go-xkms` · Last verified: 2026-10-11
+> **Status: NORMATIVE** · Feature: `auth-factors` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## What a "factor" is here
 
@@ -53,7 +53,7 @@ and bind it to the user through the identity plane.
 ## Using them
 
 ```
-xkmsctl fido2 authenticate
+xkmsctl fido2 authenticate --credential-id <id> --salt <salt>
 ```
 
 Or, from the desktop companion, headlessly — which is what agents and CI use:

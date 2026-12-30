@@ -13,14 +13,18 @@
 
 // Package luks re-exports go-xkms's canonical LUKS surface: the FIPS-aware
 // volume configuration and lifecycle manager, its production go-luks2
-// backed Executor, and the TPM 2.0 passphrase sealer with its configurable
-// storage parent (Platform SRK or Shared SRK). Downstream consumers
-// (go-quicbaas SDK shims, go-trusted-platform's LUKS backend, xkey) reach
-// LUKS + TPM sealing through this package instead of importing
-// go-xkms/pkg/luks directly.
+// backed Executor, the TPM 2.0 passphrase sealer with its configurable
+// storage parent (Platform SRK or Shared SRK), and key release: a volume
+// whose keyslot credential a key service releases on the node's evidence.
+// Downstream consumers (go-quicbaas SDK shims, go-trusted-platform's LUKS
+// backend, xkey) reach LUKS, TPM sealing and key release through this
+// package instead of importing go-xkms/pkg/luks directly.
 package luks
 
-import pkgluks "github.com/jeremyhahn/go-xkms/pkg/luks"
+import (
+	"github.com/jeremyhahn/go-xkms/pkg/keyrelease"
+	pkgluks "github.com/jeremyhahn/go-xkms/pkg/luks"
+)
 
 // =============================================================================
 // Volume configuration + lifecycle
@@ -134,6 +138,123 @@ var (
 
 	// DecodeTPMSealBlobs reverses EncodeTPMSealBlobs.
 	DecodeTPMSealBlobs = pkgluks.DecodeTPMSealBlobs
+)
+
+// =============================================================================
+// Key release
+// =============================================================================
+
+type (
+	// KeyReleaseRequest names the key whose release is the credential and
+	// the release policy it was enrolled under.
+	KeyReleaseRequest = pkgluks.KeyReleaseRequest
+
+	// ReleaseFunc is the node's ReleaseKey call: it presents the node's
+	// evidence and returns the Release, or a *RefusalError.
+	ReleaseFunc = pkgluks.ReleaseFunc
+
+	// Release is a key wrapped to the attested node, which a ReleaseFunc
+	// returns.
+	Release = keyrelease.Release
+
+	// RefusalError is the key service's refusal, which a ReleaseFunc
+	// returns when the evidence is refused.
+	RefusalError = keyrelease.RefusalError
+
+	// Recipient opens a Release wrapped to the key the node's evidence
+	// binds.
+	Recipient = pkgluks.Recipient
+
+	// HPKERecipient is the Recipient for a P-256 private key held in
+	// process.
+	HPKERecipient = pkgluks.HPKERecipient
+
+	// ReleaseProvider is the go-luks2 KeyProvider whose passphrase is a
+	// ReleaseKey call.
+	ReleaseProvider = pkgluks.ReleaseProvider
+
+	// VolumeParams are the algorithm parameters of a released-key volume.
+	VolumeParams = pkgluks.VolumeParams
+
+	// VolumePolicy is the allowed set the volume algorithms are limited to.
+	VolumePolicy = pkgluks.VolumePolicy
+)
+
+const (
+	// TokenTypeKeyRelease is the LUKS2 token type of a keyslot whose
+	// credential is released.
+	TokenTypeKeyRelease = pkgluks.TokenTypeKeyRelease
+
+	// DefaultVolumeCipher is the volume cipher when neither the caller nor
+	// policy names one.
+	DefaultVolumeCipher = pkgluks.DefaultVolumeCipher
+
+	// IntegrityNone is the integrity mode of a volume without block
+	// integrity, and the default.
+	IntegrityNone = pkgluks.IntegrityNone
+
+	// IntegrityHMACSHA256 is an HMAC-SHA256 over each sector beside AES-XTS.
+	IntegrityHMACSHA256 = pkgluks.IntegrityHMACSHA256
+
+	// IntegrityHMACSHA512 is an HMAC-SHA512 over each sector beside AES-XTS.
+	IntegrityHMACSHA512 = pkgluks.IntegrityHMACSHA512
+
+	// IntegrityAEAD is AES-256-GCM, which FIPS 140-3 mode refuses.
+	IntegrityAEAD = pkgluks.IntegrityAEAD
+)
+
+var (
+	// NewHPKERecipient constructs the Recipient for a P-256 private key.
+	NewHPKERecipient = pkgluks.NewHPKERecipient
+
+	// NewReleaseProvider constructs the provider for a key identifier under
+	// a release policy.
+	NewReleaseProvider = pkgluks.NewReleaseProvider
+
+	// ProviderFromToken constructs the provider a key-release token
+	// describes.
+	ProviderFromToken = pkgluks.ProviderFromToken
+
+	// FormatWithRelease creates a LUKS2 container whose only keyslot opens
+	// with the released credential.
+	FormatWithRelease = pkgluks.FormatWithRelease
+
+	// Enroll adds a released credential to a volume whose volume key the
+	// caller has already recovered.
+	Enroll = pkgluks.Enroll
+
+	// UnlockWithRelease recovers the volume key with the released
+	// credential.
+	UnlockWithRelease = pkgluks.UnlockWithRelease
+
+	// ActivateWithRelease unlocks a volume with its released credential and
+	// maps it through dm-crypt.
+	ActivateWithRelease = pkgluks.ActivateWithRelease
+
+	// RotateRelease replaces the released credential and leaves the volume
+	// key and the data as they are.
+	RotateRelease = pkgluks.RotateRelease
+)
+
+var (
+	// ErrReleaseRefused wraps every failure to obtain the credential from
+	// the release service.
+	ErrReleaseRefused = pkgluks.ErrReleaseRefused
+
+	// ErrInvalidRelease reports a release that does not match the requested
+	// key or cannot be opened.
+	ErrInvalidRelease = pkgluks.ErrInvalidRelease
+
+	// ErrNoReleaseToken reports a volume without a key-release token.
+	ErrNoReleaseToken = pkgluks.ErrNoReleaseToken
+
+	// ErrInvalidReleaseToken reports a key-release token whose members are
+	// missing or malformed.
+	ErrInvalidReleaseToken = pkgluks.ErrInvalidReleaseToken
+
+	// ErrAlgorithmNotAllowed reports a volume parameter outside the allowed
+	// set.
+	ErrAlgorithmNotAllowed = pkgluks.ErrAlgorithmNotAllowed
 )
 
 // =============================================================================

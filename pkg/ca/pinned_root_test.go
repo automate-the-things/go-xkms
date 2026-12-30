@@ -74,11 +74,12 @@ func newPinnedRootCA(t *testing.T, s *pinnedRootStores, pin string) *CA {
 	config.ExpectedRootSPKI = pin
 
 	caIface, err := NewFromMultiIdentityConfig(&MultiIdentityParams{
-		Config:          config,
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       s.certs,
+		Config:           config,
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        s.certs,
 	})
 	require.NoError(t, err)
 	concrete, ok := caIface.(*CA)

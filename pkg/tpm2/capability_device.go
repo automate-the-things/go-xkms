@@ -98,26 +98,49 @@ func curveName(curve tpm2.TPMECCCurve) string {
 // The answer is a property of the silicon and firmware and cannot change while
 // the device is open, so it is read once and cached; every later capability
 // check is a map lookup rather than another pair of TPM commands.
+//
+// The cache is bound to the transport it was read on (see cachedCaps): an
+// answer read from a TPM that Open replaced while the query ran is not
+// served for the new one.
 func (tpm *TPM2) Capabilities() (*DeviceCapabilities, error) {
-	if cached := tpm.deviceCaps.Load(); cached != nil {
-		return cached, nil
+	// The transport is pinned for the whole query: its commands all reach
+	// one TPM, and the generation read under the pin is that TPM's.
+	t, release := tpm.pinTransport()
+	defer release()
+	gen := tpm.transportGen.Load()
+	if cached := tpm.deviceCaps.Load(); cached != nil && cached.gen == gen {
+		return cached.caps, nil
 	}
-	if tpm.transport == nil {
+	if t == nil {
 		return nil, ErrTransportNotInitialized
 	}
 
-	algorithms, err := queryAlgorithms(tpm.transport)
+	algorithms, err := queryAlgorithms(t)
 	if err != nil {
 		return nil, err
 	}
-	curves, err := queryECCCurves(tpm.transport)
+	curves, err := queryECCCurves(t)
 	if err != nil {
 		return nil, err
 	}
 
 	caps := &DeviceCapabilities{algorithms: algorithms, curves: curves}
-	tpm.deviceCaps.Store(caps)
+	tpm.deviceCaps.Store(&cachedCaps{gen: gen, caps: caps})
 	return caps, nil
+}
+
+// cachedCaps is a DeviceCapabilities answer and the transport generation
+// (TPM2.transportGen) it was read under.
+type cachedCaps struct {
+	gen  uint64
+	caps *DeviceCapabilities
+}
+
+// cachedRSAKeyBits is a SupportedRSAKeyBits answer and the transport
+// generation it was read under.
+type cachedRSAKeyBits struct {
+	gen  uint64
+	bits []int
 }
 
 // queryAlgorithms reads TPM_CAP_ALGS, following the moreData flag so a device
@@ -200,10 +223,15 @@ const capabilityPageSize = 100
 // anything (TCG TPM 2.0 Library Part 3, section 30.3). Asking it is how a
 // modulus size is learned from the device instead of assumed.
 func (tpm *TPM2) SupportsParameters(parms tpm2.TPMTPublicParms) bool {
-	if tpm.transport == nil {
+	return supportsParameters(tpm.transport, parms)
+}
+
+// supportsParameters asks the TPM on t whether it accepts parms.
+func supportsParameters(t transport.TPM, parms tpm2.TPMTPublicParms) bool {
+	if t == nil {
 		return false
 	}
-	_, err := tpm2.TestParms{Parameters: parms}.Execute(tpm.transport)
+	_, err := tpm2.TestParms{Parameters: parms}.Execute(t)
 	return err == nil
 }
 
@@ -214,9 +242,17 @@ func (tpm *TPM2) SupportsParameters(parms tpm2.TPMTPublicParms) bool {
 // is recorded, so the result describes the silicon rather than this package's
 // expectations. The answer cannot change while the device is open and is cached
 // after the first call.
+//
+// Like Capabilities, the cache is bound to the transport generation the
+// sizes were read under.
 func (tpm *TPM2) SupportedRSAKeyBits() []int {
-	if cached := tpm.rsaKeyBits.Load(); cached != nil {
-		return *cached
+	// Every size is probed on one pinned transport: the answer never
+	// combines sizes from two TPMs.
+	t, release := tpm.pinTransport()
+	defer release()
+	gen := tpm.transportGen.Load()
+	if cached := tpm.rsaKeyBits.Load(); cached != nil && cached.gen == gen {
+		return cached.bits
 	}
 
 	supported := make([]int, 0, len(definedRSAKeyBits))
@@ -232,12 +268,12 @@ func (tpm *TPM2) SupportedRSAKeyBits() []int {
 				},
 			),
 		}
-		if tpm.SupportsParameters(parms) {
+		if supportsParameters(t, parms) {
 			supported = append(supported, keyBits)
 		}
 	}
 
-	tpm.rsaKeyBits.Store(&supported)
+	tpm.rsaKeyBits.Store(&cachedRSAKeyBits{gen: gen, bits: supported})
 	return supported
 }
 

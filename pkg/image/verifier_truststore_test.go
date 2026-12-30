@@ -21,7 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
-	"github.com/jeremyhahn/go-xkms/pkg/testutil"
+	"github.com/jeremyhahn/go-xkms/pkg/internal/daotestutil"
 )
 
 // The trust-roots store plugs into VerifierConfig as is, with no adapter.
@@ -46,9 +46,10 @@ func addRoot(t *testing.T, store *truststore.FileStore, root *x509.Certificate, 
 func storeVerifier(t *testing.T, f *signerFixture, store *truststore.FileStore) *Verifier {
 	t.Helper()
 	verifier, err := NewVerifier(&VerifierConfig[truststore.CertPurpose]{
-		Registry: f.client,
-		Roots:    store,
-		Purpose:  truststore.PurposeImageSigner,
+		Registry:    f.client,
+		Roots:       store,
+		Purpose:     truststore.PurposeImageSigner,
+		Revocations: &testRevocations{},
 	})
 	require.NoError(t, err)
 	return verifier
@@ -61,16 +62,17 @@ func TestVerifier_VerifyImage_PersistedTrustRootStore(t *testing.T) {
 	f := newSignerFixture(t, registryConfig{referrers: true})
 	f.pushAttestation(t, f.validAttestation(t))
 
-	store, err := truststore.NewDAOStore(testutil.NewMemoryDAOFactory())
+	store, err := truststore.NewDAOStore(daotestutil.NewGuardedMemoryDAOFactory(t))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
 	require.NoError(t, store.Add(t.Context(), f.pki.certificate,
 		&truststore.AddCertificateOptions{Purpose: truststore.PurposeImageSigner}))
 
 	verifier, err := NewVerifier(&VerifierConfig[truststore.CertPurpose]{
-		Registry: f.client,
-		Roots:    store,
-		Purpose:  truststore.PurposeImageSigner,
+		Registry:    f.client,
+		Roots:       store,
+		Purpose:     truststore.PurposeImageSigner,
+		Revocations: &testRevocations{},
 	})
 	require.NoError(t, err)
 
@@ -85,16 +87,17 @@ func TestVerifier_VerifyImage_PersistedTrustRootStoreOtherPurpose(t *testing.T) 
 	f := newSignerFixture(t, registryConfig{referrers: true})
 	f.pushAttestation(t, f.validAttestation(t))
 
-	store, err := truststore.NewDAOStore(testutil.NewMemoryDAOFactory())
+	store, err := truststore.NewDAOStore(daotestutil.NewGuardedMemoryDAOFactory(t))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
 	require.NoError(t, store.Add(t.Context(), f.pki.certificate,
 		&truststore.AddCertificateOptions{Purpose: truststore.PurposeUserCA}))
 
 	verifier, err := NewVerifier(&VerifierConfig[truststore.CertPurpose]{
-		Registry: f.client,
-		Roots:    store,
-		Purpose:  truststore.PurposeImageSigner,
+		Registry:    f.client,
+		Roots:       store,
+		Purpose:     truststore.PurposeImageSigner,
+		Revocations: &testRevocations{},
 	})
 	require.NoError(t, err)
 

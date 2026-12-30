@@ -69,8 +69,11 @@ func New(base storage.Backend, rootKeyPath string, logger *slog.Logger) (*Contro
 
 // Unseal makes the private key material readable using the user PIN as the
 // barrier passphrase. It initializes the barrier on first use, so the first
-// user login keys the store; subsequent logins just unseal. Both "already
-// initialized" and "already unsealed" are benign and tolerated.
+// user login keys the store; subsequent logins just unseal. "Already
+// initialized" is benign and tolerated. "Already unsealed" is not proof the
+// caller knows the PIN: the barrier reports it before it reads the
+// credential, so the PIN is then checked against the live root key and one
+// that does not open it is refused, with the barrier left as it was.
 func (c *Controller) Unseal(passphrase []byte) (err error) {
 	ctx := context.Background()
 	creds, credErr := seal.CredentialsFor(ctx, passphrase)
@@ -82,10 +85,11 @@ func (c *Controller) Unseal(passphrase []byte) (err error) {
 	if initErr := c.barrier.Initialize(ctx, creds); initErr != nil && !isAlreadyInitialized(initErr) {
 		return initErr
 	}
-	if unsealErr := c.barrier.Unseal(ctx, creds); unsealErr != nil && !isAlreadyUnsealed(unsealErr) {
-		return unsealErr
+	unsealErr := c.barrier.Unseal(ctx, creds)
+	if isAlreadyUnsealed(unsealErr) {
+		return c.barrier.VerifyCredentials(ctx, creds)
 	}
-	return nil
+	return unsealErr
 }
 
 // Seal drops the unsealed key from memory. Sealing an already-sealed barrier is

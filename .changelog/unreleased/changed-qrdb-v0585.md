@@ -1,0 +1,1 @@
+- **TPM2 simulator access is serialised.** One command/response pair runs on the TPM2 transport at a time, and seal and unseal run one at a time, so concurrent callers no longer read each other's responses or exhaust the simulator's session and object slots.

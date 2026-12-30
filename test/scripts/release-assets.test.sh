@@ -93,15 +93,72 @@ V=9.9.9-alpha
 
 # --- expected: the matrix ---------------------------------------------------
 section "expected"
-eq "the matrix is 16 assets (2 arch x 2 binaries x 2 variants x file+sha256)" "16" "$("$SCRIPT" expected "$V" | wc -l | tr -d ' ')"
+eq "the matrix is 24 assets (2 arch x 3 binaries x 2 variants x file+sha256)" "24" "$("$SCRIPT" expected "$V" | wc -l | tr -d ' ')"
 true_ "a FIPS xkmsd for arm64 is expected" grep -qx "xkmsd-$V-linux-arm64-fips.sha256" <<<"$("$SCRIPT" expected "$V")"
+eq "the Kubernetes KMS plugin is expected for every arch and variant, file+sha256" "xkms-kubernetes-kms-$V-linux-amd64
+xkms-kubernetes-kms-$V-linux-amd64-fips
+xkms-kubernetes-kms-$V-linux-amd64-fips.sha256
+xkms-kubernetes-kms-$V-linux-amd64.sha256
+xkms-kubernetes-kms-$V-linux-arm64
+xkms-kubernetes-kms-$V-linux-arm64-fips
+xkms-kubernetes-kms-$V-linux-arm64-fips.sha256
+xkms-kubernetes-kms-$V-linux-arm64.sha256" "$("$SCRIPT" expected "$V" | grep "^xkms-kubernetes-kms-" | LC_ALL=C sort)"
+# release.yml's build-binaries names the binaries twice: the "for binary
+# in ..." loop of "Prepare release assets" renames them, and the files
+# array of "Upload release assets" is what it uploads. Each list is
+# compared with the expected set on its own, so a binary added to or
+# dropped from either one and not the expected set (or the other way
+# round) fails the release run at verify-complete, and fails here first.
+WF="$ROOT/.github/workflows/release.yml"
+WF_BINARIES=$(python3 - "$WF" <<'PY'
+import re, sys
+names = set()
+for line in open(sys.argv[1]):
+    m = re.match(r"\s*for binary in ([A-Za-z0-9 _-]+); do\s*$", line)
+    if m:
+        names.update(m.group(1).split())
+print("\n".join(sorted(names)))
+PY
+)
+# Every asset the upload step's files array names, rendered for both
+# arches and both variants with the version under test.
+WF_UPLOADS=$(python3 - "$WF" "$V" <<'PY'
+import re, shlex, sys
+lines = open(sys.argv[1]).read().splitlines()
+version = sys.argv[2]
+step = [i for i, l in enumerate(lines) if re.match(r"\s*- name: Upload release assets\s*$", l)]
+if len(step) != 1:
+    sys.exit(f"want one 'Upload release assets' step, got {len(step)}")
+start = next((i for i in range(step[0] + 1, len(lines)) if re.match(r"\s*files=\(\s*$", lines[i])), None)
+if start is None:
+    sys.exit("no files=( array in the upload step")
+entries = []
+for l in lines[start + 1:]:
+    if re.match(r"\s*\)\s*$", l):
+        break
+    entries.extend(shlex.split(l))
+else:
+    sys.exit("files=( array is not closed")
+out = set()
+for arch in ("amd64", "arm64"):
+    for suffix in ("", "-fips"):
+        for e in entries:
+            out.add(e.replace("${V}", version).replace("${A}", arch).replace("${SUFFIX}", suffix))
+print("\n".join(sorted(out)))
+PY
+)
+EXPECTED_BINARIES=$("$SCRIPT" expected "$V" | grep -v "\.sha256$" | python3 -c 'import sys; v = "-" + sys.argv[1] + "-linux-"; print("\n".join(sorted({l.split(v)[0] for l in sys.stdin.read().split()})))' "$V")
+true_ "release.yml names its renamed binaries in a for-binary loop" test -n "$WF_BINARIES"
+eq "the expected set names exactly the binaries release.yml renames" "$WF_BINARIES" "$EXPECTED_BINARIES"
+true_ "release.yml's upload step names its assets in a files array" test -n "$WF_UPLOADS"
+eq "the expected set is exactly the assets release.yml's upload step sends" "$WF_UPLOADS" "$("$SCRIPT" expected "$V" | LC_ALL=C sort)"
 false_ "xkey is not a release asset here (it ships from go-xkey)" grep -q "^xkey-" <<<"$("$SCRIPT" expected "$V")"
 
 # --- verify: names what is missing, and only that ----------------------------
 section "verify"
 OUT=$("$SCRIPT" verify "$V" 2>&1); RC=$?
 eq "an empty release fails verify" "1" "$RC"
-eq "every expected asset is named missing" "16" "$(grep -c '^missing: ' <<<"$OUT")"
+eq "every expected asset is named missing" "24" "$(grep -c '^missing: ' <<<"$OUT")"
 while read -r n; do printf 'sha256 of %s\n' "$n" > "$ASSETS/$n"; done < <("$SCRIPT" expected "$V")
 rm -f "$ASSETS/xkmsd-$V-linux-arm64-fips" "$ASSETS/xkmsctl-$V-linux-arm64.sha256"
 OUT=$("$SCRIPT" verify "$V" 2>&1); RC=$?
@@ -111,10 +168,10 @@ missing: xkmsd-$V-linux-arm64-fips" "$(grep '^missing: ' <<<"$OUT" | sort)"
 printf 'x\n' > "$ASSETS/xkmsd-$V-linux-arm64-fips"; printf 'x\n' > "$ASSETS/xkmsctl-$V-linux-arm64.sha256"
 OUT=$("$SCRIPT" verify "$V" 2>&1); RC=$?
 eq "a complete release passes verify" "0" "$RC"
-eq "list sees all 16" "16" "$("$SCRIPT" list | wc -l | tr -d ' ')"
+eq "list sees all 24" "24" "$("$SCRIPT" list | wc -l | tr -d ' ')"
 
 # --- verify-complete: the final-gate form, matrix + checksums.txt, no extras --
-# (go-xkms#1026). Picks up right where "verify" left off: all 16 matrix
+# (go-xkms#1026). Picks up right where "verify" left off: all 24 matrix
 # assets present, no checksums.txt yet -- exactly the state create-checksums
 # is in right before it decides whether to build checksums.txt.
 section "verify-complete"
@@ -124,19 +181,19 @@ eq "names exactly checksums.txt as missing" "missing: checksums.txt" "$(grep '^m
 printf 'master\n' > "$ASSETS/checksums.txt"
 OUT=$("$SCRIPT" verify-complete "$V" 2>&1); RC=$?
 eq "matrix + checksums.txt passes verify-complete" "0" "$RC"
-eq "states the exact count" "1" "$(grep -c '17 asset' <<<"$OUT")"
+eq "states the exact count" "1" "$(grep -c '25 asset' <<<"$OUT")"
 printf 'stray\n' > "$ASSETS/xkmsd-$V-linux-mips.sha256"
 OUT=$("$SCRIPT" verify-complete "$V" 2>&1); RC=$?
 eq "an asset outside the matrix fails verify-complete" "1" "$RC"
 eq "names it as unexpected, not missing" "unexpected: xkmsd-$V-linux-mips.sha256" "$(grep '^unexpected: ' <<<"$OUT")"
 rm -f "$ASSETS/xkmsd-$V-linux-mips.sha256" "$ASSETS/checksums.txt"
-eq "state restored to the 16-asset matrix for the sections below" "16" "$("$SCRIPT" list | wc -l | tr -d ' ')"
+eq "state restored to the 24-asset matrix for the sections below" "24" "$("$SCRIPT" list | wc -l | tr -d ' ')"
 
 # --- download: honours the glob and the token ---------------------------------
 section "download"
 D="$STUB/dl"
 "$SCRIPT" download "$D" '*.sha256' >/dev/null
-eq "the glob selects the eight checksum files" "8" "$(ls "$D" | wc -l | tr -d ' ')"
+eq "the glob selects the twelve checksum files" "12" "$(ls "$D" | wc -l | tr -d ' ')"
 eq "a downloaded file is byte-identical to the asset" "$(cat "$ASSETS/xkmsctl-$V-linux-amd64.sha256")" "$(cat "$D/xkmsctl-$V-linux-amd64.sha256")"
 false_ "a wrong token is refused" env RELEASE_TOKEN=wrong "$SCRIPT" list
 
@@ -161,7 +218,7 @@ eq "identical asset: no request; differing: DELETE then POST; absent: POST" \
 	"DELETE $REPLACED_ID xkmsd-$V-linux-amd64
 POST xkmsd-$V-linux-amd64
 POST checksums.txt" "$(cat "$LOG")"
-eq "the release now carries 17 assets" "17" "$("$SCRIPT" list | wc -l | tr -d ' ')"
+eq "the release now carries 25 assets" "25" "$("$SCRIPT" list | wc -l | tr -d ' ')"
 : > "$LOG"
 "$SCRIPT" upload "$W/checksums.txt" >/dev/null 2>&1
 # The stub stores every POST body as the bytes "uploaded", so the second
@@ -283,7 +340,7 @@ GH=(env PATH="$STUB/bin:$PATH" RELEASE_API="https://api.github.com")
 while read -r n; do printf 'sha256 of %s\n' "$n" > "$GH_ASSETS/$n"; done < <("$SCRIPT" expected "$V")
 
 section "github: list and verify"
-eq "list sees all 16 through the GitHub API root" "16" "$("${GH[@]}" "$SCRIPT" list | wc -l | tr -d ' ')"
+eq "list sees all 24 through the GitHub API root" "24" "$("${GH[@]}" "$SCRIPT" list | wc -l | tr -d ' ')"
 true_ "a complete release passes verify" "${GH[@]}" "$SCRIPT" verify "$V"
 
 section "only the contracted environment is read"
@@ -294,14 +351,14 @@ STRAY_FORGE=RELEASE_"FORGE"; STRAY_UPLOAD=RELEASE_"UPLOAD_API"
 true_ "an unknown forge override is ignored, not refused" "${GH[@]}" "${STRAY_FORGE}=bitbucket" "$SCRIPT" list
 OD="$STUB/override-dl"; : > "$CURL_LOG"
 env PATH="$STUB/bin:$PATH" "${STRAY_FORGE}=github" "${STRAY_UPLOAD}=http://127.0.0.1:1/nowhere" "$SCRIPT" download "$OD" '*.sha256' >/dev/null 2>&1
-eq "a Gitea root with a github forge override still downloads all eight checksum files" "8" "$(ls "$OD" 2>/dev/null | wc -l | tr -d ' ')"
+eq "a Gitea root with a github forge override still downloads all twelve checksum files" "12" "$(ls "$OD" 2>/dev/null | wc -l | tr -d ' ')"
 eq "every Gitea call stays under RELEASE_API or its browser URLs" "" "$(grep -v "^http://127.0.0.1:${PORT}/" "$CURL_LOG")"
 true_ "a Gitea download reads the browser URL" grep -q "^http://127.0.0.1:${PORT}/dl/" "$CURL_LOG"
 
 section "github: download by asset id"
 GD="$STUB/gh-dl"; : > "$GH_LOG"
 "${GH[@]}" "$SCRIPT" download "$GD" '*.sha256' >/dev/null 2>&1
-eq "the glob selects the eight checksum files" "8" "$(ls "$GD" 2>/dev/null | wc -l | tr -d ' ')"
+eq "the glob selects the twelve checksum files" "12" "$(ls "$GD" 2>/dev/null | wc -l | tr -d ' ')"
 eq "a downloaded file is byte-identical to the asset" "$(cat "$GH_ASSETS/xkmsctl-$V-linux-amd64.sha256")" "$(cat "$GD/xkmsctl-$V-linux-amd64.sha256" 2>/dev/null)"
 eq "no download went to the browser URL" "" "$(cat "$GH_LOG")"
 
@@ -327,7 +384,7 @@ POST xkmsd-$V-linux-amd64
 POST checksums.txt" "$(cat "$GH_LOG")"
 eq "the upload body is the raw file, not a multipart form" "master" "$(cat "$GH_ASSETS/checksums.txt" 2>/dev/null)"
 eq "the replaced asset carries the rebuilt bytes" "rebuilt" "$(cat "$GH_ASSETS/xkmsd-$V-linux-amd64" 2>/dev/null)"
-eq "the release now carries 17 assets" "17" "$("${GH[@]}" "$SCRIPT" list | wc -l | tr -d ' ')"
+eq "the release now carries 25 assets" "25" "$("${GH[@]}" "$SCRIPT" list | wc -l | tr -d ' ')"
 : > "$GH_LOG"
 OUT=$("${GH[@]}" "$SCRIPT" upload "$GW/checksums.txt" 2>&1); RC=$?
 eq "a re-run of an uploaded asset succeeds" "0" "$RC"
@@ -342,6 +399,134 @@ eq "it reached the GitHub uploads endpoint" "POST override.txt" "$(cat "$GH_LOG"
 eq "the upload went to uploads.github.com, nowhere else" \
 	"https://uploads.github.com/repos/o/r/releases/1/assets?name=override.txt" \
 	"$(grep -v '^https://api.github.com/' "$CURL_LOG")"
+
+# --- verify-images: the registry's answer, from a stand-in docker -----------
+# A docker shim first on PATH answers `buildx imagetools inspect --raw REF`
+# from $IMG/<name>: `.json` is the answer, `.err` a failure's stderr, `.hang`
+# an answer that never comes, `.flaky` one failure before the answer. sleep
+# is recorded, not slept, and timeout records the script's limit but waits
+# one second, and only for an answer that hangs: a loaded runner can take a
+# second to start any other.
+IMG="$STUB/images"; IMG_LOG="$STUB/images.log"; WAIT_LOG="$STUB/waits.log"
+mkdir -p "$IMG" "$STUB/img-bin"
+REAL_SLEEP=$(command -v sleep); REAL_TIMEOUT=$(command -v timeout)
+cat > "$STUB/img-bin/docker" <<SH
+#!/usr/bin/env bash
+echo "\$*" >> "$IMG_LOG"
+[ "\$1 \$2 \$3 \$4" = "buildx imagetools inspect --raw" ] && [ \$# -eq 5 ] || { echo "stand-in: unexpected: \$*" >&2; exit 64; }
+name=\${5##*/}; name=\${name%%:*}
+if [ -e "$IMG/\$name.flaky" ]; then rm "$IMG/\$name.flaky"; echo "ERROR: 503 Service Unavailable" >&2; exit 1; fi
+if [ -e "$IMG/\$name.hang" ]; then exec "$REAL_SLEEP" 60; fi
+if [ -e "$IMG/\$name.err" ]; then cat "$IMG/\$name.err" >&2; exit 1; fi
+if [ -e "$IMG/\$name.json" ]; then cat "$IMG/\$name.json"; exit 0; fi
+echo "ERROR: \$5: not found" >&2; exit 1
+SH
+cat > "$STUB/img-bin/sleep" <<SH
+#!/usr/bin/env bash
+echo "sleep \$1" >> "$WAIT_LOG"
+SH
+cat > "$STUB/img-bin/timeout" <<SH
+#!/usr/bin/env bash
+echo "timeout \$1" >> "$WAIT_LOG"
+limit=\$1; shift
+name=\${!#}; name=\${name##*/}; name=\${name%%:*}
+[ ! -e "$IMG/\$name.hang" ] || limit=1
+exec "$REAL_TIMEOUT" "\$limit" "\$@"
+SH
+chmod +x "$STUB/img-bin/"*
+SRV_IMG=registry.example.invalid/o/xkms-server
+CLI_IMG=registry.example.invalid/o/xkms-cli
+# image_index NAME ARCH... — the registry has NAME as an index of those
+# architectures plus the attestation entry buildx adds.
+image_index() {
+	local name=$1 arch entries='{"platform":{"os":"unknown","architecture":"unknown"}}'; shift
+	for arch in "$@"; do entries="$entries,{\"platform\":{\"os\":\"linux\",\"architecture\":\"$arch\"}}"; done
+	printf '{"schemaVersion":2,"manifests":[%s]}\n' "$entries" > "$IMG/$name.json"
+}
+images_reset() { rm -f "$IMG"/*; : > "$IMG_LOG"; : > "$WAIT_LOG"; image_index xkms-server amd64 arm64; image_index xkms-cli amd64 arm64; }
+# verify_images [ENV...] — sets OUT (stdout), ERR (stderr) and RC. No
+# RELEASE_* setting is passed: the subcommand needs none.
+verify_images() {
+	OUT=$(env -u RELEASE_API -u RELEASE_REPO -u RELEASE_TAG -u RELEASE_TOKEN -u PER_PUSH PATH="$STUB/img-bin:$PATH" "$@" \
+		"$SCRIPT" verify-images "$V" "$SRV_IMG" "$CLI_IMG" 2>"$STUB/images.err"); RC=$?
+	ERR=$(cat "$STUB/images.err")
+}
+OK_SRV="ok: $SRV_IMG:$V (linux/amd64 linux/arm64)"
+OK_CLI="ok: $CLI_IMG:$V (linux/amd64 linux/arm64)"
+REPAIR="gh workflow run release.yml --ref main -f tag=v$V"
+
+section "verify-images: both present"
+images_reset; verify_images
+eq "it passes" "0" "$RC"
+eq "it names both images and the summary" "$OK_SRV
+$OK_CLI
+release v$V: every container image is in the registry for linux/amd64 linux/arm64" "$OUT"
+eq "it asked for each image once, at the version" "buildx imagetools inspect --raw $SRV_IMG:$V
+buildx imagetools inspect --raw $CLI_IMG:$V" "$(cat "$IMG_LOG")"
+
+section "verify-images: one image missing"
+images_reset; rm "$IMG/xkms-cli.json"; verify_images
+eq "it fails" "1" "$RC"
+eq "one line names the missing image" "$OK_SRV
+missing: $CLI_IMG:$V" "$OUT"
+eq "the repair command is printed" "  $REPAIR" "$(grep "gh workflow run" <<<"$ERR")"
+true_ "the failure says the repair moves latest" grep -q "moves the images' \"latest\" tag to $V" <<<"$ERR"
+verify_images PER_PUSH=true
+eq "a per-push tag's repair command carries per_push" "  $REPAIR -f per_push=true" "$(grep "gh workflow run" <<<"$ERR")"
+images_reset; rm "$IMG"/*.json; verify_images
+eq "two missing images are two lines" "missing: $SRV_IMG:$V
+missing: $CLI_IMG:$V" "$OUT"
+
+section "verify-images: one platform missing"
+images_reset; image_index xkms-server amd64; verify_images
+eq "it fails" "1" "$RC"
+eq "one line names the image and the platform" "missing: $SRV_IMG:$V linux/arm64
+$OK_CLI" "$OUT"
+true_ "the repair command is printed" grep -qF "$REPAIR" <<<"$ERR"
+images_reset; echo '{"manifests":[]}' > "$IMG/xkms-server.json"; verify_images
+eq "an index without entries fails" "1" "$RC"
+eq "it lacks every expected platform" "missing: $SRV_IMG:$V linux/amd64
+missing: $SRV_IMG:$V linux/arm64
+$OK_CLI" "$OUT"
+
+section "verify-images: a registry error is not an answer"
+images_reset; echo "ERROR: unexpected status from HEAD request: 403 Forbidden" > "$IMG/xkms-server.err"; verify_images
+eq "it fails" "1" "$RC"
+eq "the error is named as one, and the other image is still checked" \
+	"error: $SRV_IMG:$V: registry error (exit 1): ERROR: unexpected status from HEAD request: 403 Forbidden; 3 attempts, image state unknown
+$OK_CLI" "$OUT"
+eq "three bounded attempts with a wait between them" "timeout 30
+sleep 5
+timeout 30
+sleep 10
+timeout 30
+timeout 30" "$(cat "$WAIT_LOG")"
+true_ "the repair command is printed" grep -qF "$REPAIR" <<<"$ERR"
+images_reset; echo "exec: docker-credential-x: executable file not found in PATH" > "$IMG/xkms-server.err"; verify_images
+true_ "a 'not found' about anything but the image is an error, not a missing image" grep -q "^error: $SRV_IMG:$V: registry error" <<<"$OUT"
+images_reset; : > "$IMG/xkms-server.flaky"; verify_images
+eq "an error that passes on the second attempt does not fail the check" "0" "$RC"
+
+section "verify-images: no answer in time"
+images_reset; : > "$IMG/xkms-cli.hang"; verify_images
+eq "it fails" "1" "$RC"
+eq "the timeout is named" "$OK_SRV
+error: $CLI_IMG:$V: no answer from the registry within 30s; 3 attempts, image state unknown" "$OUT"
+
+section "verify-images: an answer that cannot be read"
+images_reset; echo "<html>busy</html>" > "$IMG/xkms-cli.json"; verify_images
+eq "it fails" "1" "$RC"
+eq "an answer that is not JSON is named" "$OK_SRV
+error: $CLI_IMG:$V: unreadable answer from the registry (not JSON); 3 attempts, image state unknown" "$OUT"
+images_reset; : > "$IMG/xkms-cli.json"; verify_images
+true_ "an empty answer is unreadable too" grep -q "^error: $CLI_IMG:$V: unreadable answer" <<<"$OUT"
+images_reset; echo '{"schemaVersion":2,"config":{}}' > "$IMG/xkms-cli.json"; verify_images
+true_ "a single manifest, which names no platform, is not read as present" \
+	grep -qF "error: $CLI_IMG:$V: unreadable answer from the registry (JSON, but not a multi-platform image index)" <<<"$OUT"
+
+section "verify-images: usage"
+"$SCRIPT" verify-images "$V" >/dev/null 2>&1
+eq "no image name is a usage error, not a pass" "2" "$?"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

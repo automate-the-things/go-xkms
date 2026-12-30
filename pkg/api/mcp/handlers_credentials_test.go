@@ -18,10 +18,12 @@ import (
 	"encoding/json"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	credentialspkg "github.com/jeremyhahn/go-xkms/pkg/server/credentials"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	sdkssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
@@ -148,6 +150,40 @@ func TestInvokeMethod_Credentials_Success(t *testing.T) {
 
 	t.Run("strategy", func(t *testing.T) {
 		result, err := server.InvokeMethod(context.Background(), "credentials.strategy", json.RawMessage(`{}`))
+		require.NoError(t, err)
+		resp, ok := result.(*transport.CredentialStrategyResponse)
+		require.True(t, ok)
+		assert.Equal(t, credentialspkg.StrategyManual, resp.Strategy)
+	})
+}
+
+// TestInvokeMethod_CredentialStrategy_PlatformScoped proves credentials.strategy
+// is platform-scoped like credentials.submit (#3387): the seal and credential
+// strategy is platform-global state, so a tenant-scoped caller that passed the
+// permission gate is refused as not found, while a system-tenant caller is
+// answered.
+func TestInvokeMethod_CredentialStrategy_PlatformScoped(t *testing.T) {
+	server := createTestServer(t)
+	defer cleanupXKMS()
+	svc, err := credentialspkg.New(&credentialspkg.Config{Strategy: credentialspkg.StrategyManual}, nil, nil, nil)
+	require.NoError(t, err)
+	server.xkmsService.SetCredentialService(svc)
+
+	t.Run("tenant caller", func(t *testing.T) {
+		ctx := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "tenant-admin", TenantID: "tenant-a"})
+		result, err := server.InvokeMethod(ctx, "credentials.strategy", json.RawMessage(`{}`))
+		require.Error(t, err)
+		assert.Nil(t, result)
+
+		var keyErr *KeyOpError
+		require.ErrorAs(t, err, &keyErr)
+		assert.Equal(t, sdkssh.JSONRPCCodeNotFound, keyErr.Code)
+		assert.ErrorIs(t, err, qrdbsdk.ErrTenantMissing)
+	})
+
+	t.Run("system caller", func(t *testing.T) {
+		ctx := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "so", TenantID: qrdbsdk.SystemTenantID})
+		result, err := server.InvokeMethod(ctx, "credentials.strategy", json.RawMessage(`{}`))
 		require.NoError(t, err)
 		resp, ok := result.(*transport.CredentialStrategyResponse)
 		require.True(t, ok)

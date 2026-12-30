@@ -650,6 +650,17 @@ func hostCeremonyUsers(hc *HostConfig) func(tenantID string) qrdbtransport.UserC
 	}
 }
 
+// hostAuthUserStore returns the certificate user store of a host's PIV
+// login: the node's own user service when the host supplies it
+// (HostConfig.CertUserService), through the store constructor xkmsd uses,
+// else the host's qrdb client.
+func hostAuthUserStore(hc *HostConfig) auth.UserStore {
+	if hc.CertUserService != nil {
+		return auth.NewNodeServiceUserStore(hc.CertUserService)
+	}
+	return auth.NewQRDBUserStore(hc.QRDBClient.Users())
+}
+
 // hostTenantCallContext binds a host's tenant relying parties' user calls:
 // the confined ceremony users carry their own tenant context, otherwise the
 // calls run on the host's service call context, as the system one does.
@@ -872,6 +883,16 @@ type HostConfig struct {
 	// parties on QRDBClient.Users() under ServiceCallContext.
 	CeremonyUserService func() auth.CeremonyUserService
 
+	// CertUserService returns the embedded qrdb node's own user service
+	// (Node.UserService), read at each lookup, which PIV login
+	// (POST /api/v1/auth/login/piv) resolves a certificate's user on, as
+	// xkmsd does (auth.NewNodeServiceUserStore). The login route has no
+	// caller, and a node with authorization required refuses a caller-less
+	// client read. Only that certificate lookup uses it: no other module
+	// route reaches the user service through it. Requires QRDBClient. Nil
+	// keeps the lookup on QRDBClient.Users().
+	CertUserService func() auth.CertUserResolver
+
 	// WebAuthnCredentialStoreDecorator wraps the qrdb-backed credential
 	// store the WebAuthn relying party persists passkeys through, letting
 	// the composing host add its own side effects (an identity-plane auth
@@ -1030,7 +1051,7 @@ func NewHostServer(ctx context.Context, hc *HostConfig) (*Server, error) {
 	}
 
 	if hc.QRDBClient != nil {
-		cfg.AuthUserStore = auth.NewQRDBUserStore(hc.QRDBClient.Users())
+		cfg.AuthUserStore = hostAuthUserStore(hc)
 		// Invitation lookup and activation of a tenant account run on the
 		// tenant-confined ceremony users, as xkmsd wires them (pkg/server).
 		if ceremony := hostCeremonyUsers(hc); ceremony != nil {

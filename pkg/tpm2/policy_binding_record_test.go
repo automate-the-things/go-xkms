@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -80,6 +81,11 @@ func (r recordResolver) Approvals(string, string) ([]*PolicyApproval, error) {
 }
 
 // recordBinding returns a binding record of recordPolicy carrying approvals.
+// deployedBindingVersion is the binding record version deployed readers
+// take. A test pins a record to it, never to store.TPMPolicyBindingVersion,
+// which a change could move along with the writer.
+const deployedBindingVersion uint8 = 3
+
 func recordBinding(t *testing.T, approvals ...*PolicyApproval) *store.TPMPolicyBinding {
 	t.Helper()
 	binding := &store.TPMPolicyBinding{
@@ -193,6 +199,15 @@ func TestBindingApprovals(t *testing.T) {
 	assert.Equal(t, tpm2.Marshal(first.AuthorityPublic), authority)
 	assert.Len(t, approvals, 2)
 
+	// A revoked branch has no approval: the record of a policy approved in
+	// part carries the approved branches' approvals alone, one entry each,
+	// and no empty entry a version 3 reader would refuse.
+	authority, approvals, err = bindingApprovals(recordResolver{approvals: []*PolicyApproval{second}}, recordScope, recordPolicy)
+	require.NoError(t, err)
+	assert.Equal(t, tpm2.Marshal(second.AuthorityPublic), authority)
+	require.Len(t, approvals, 1)
+	assert.NotEmpty(t, approvals[0])
+
 	for name, r := range map[string]recordResolver{
 		"revoked":           {err: &errs.Detail{Err: ErrPolicyRevoked, Detail: recordPolicy}},
 		"no approvals":      {},
@@ -207,12 +222,24 @@ func TestBindingApprovals(t *testing.T) {
 	failure := errors.New("registry down")
 	_, _, err = bindingApprovals(recordResolver{err: failure}, recordScope, recordPolicy)
 	assert.ErrorIs(t, err, failure)
-	_, _, err = bindingApprovals(recordResolver{approvals: []*PolicyApproval{nil}}, recordScope, recordPolicy)
-	assert.ErrorIs(t, err, ErrInvalidPolicyApproval)
+	_, _, err = bindingApprovals(recordResolver{approvals: []*PolicyApproval{nil, second}}, recordScope, recordPolicy)
+	assert.ErrorIs(t, err, ErrInvalidPolicyApproval, "a nil approval")
 	long := recordApproval(recordAuthority(1))
 	long.PolicyRef = make([]byte, maxApprovalField+1)
 	_, _, err = bindingApprovals(recordResolver{approvals: []*PolicyApproval{long}}, recordScope, recordPolicy)
 	assert.ErrorIs(t, err, ErrInvalidPolicyApproval)
+}
+
+// TestPolicyApproval_ResolverContract pins the fields of PolicyApproval, the
+// public resolver contract the SDK re-exports: an approval names the branch
+// it approves, so a resolver supplies no branch position.
+func TestPolicyApproval_ResolverContract(t *testing.T) {
+	typ := reflect.TypeOf(PolicyApproval{})
+	fields := make([]string, 0, typ.NumField())
+	for i := range typ.NumField() {
+		fields = append(fields, typ.Field(i).Name)
+	}
+	assert.Equal(t, []string{"HashAlg", "Branch", "Counter", "Epoch", "PolicyRef", "AuthorityPublic", "Signature", "Index"}, fields)
 }
 
 // TestRefreshPolicyBinding proves a refresh rewrites a record's approvals
@@ -280,6 +307,30 @@ func TestStaticPolicyResolver(t *testing.T) {
 	assert.ErrorIs(t, err, ErrPolicyBindingUnknown)
 	_, err = r.Approvals("other", recordPolicy)
 	assert.ErrorIs(t, err, ErrPolicyBindingUnknown)
+
+	// A record of a policy approved in part (its first branch revoked)
+	// carries its approved branch alone, at the version every deployed
+	// reader takes, and answers it with no nil entry.
+	later := recordApproval(recordAuthority(1))
+	partial := recordBinding(t, later)
+	partialRecord := marshalRecord(t, partial)
+	// Deployed readers take version 3 alone, and refuse an empty approval
+	// entry: the record is pinned to that version and form, not to the
+	// constant a later change could move with the writer.
+	require.Equal(t, deployedBindingVersion, partialRecord[4], "a version 3 reader takes the record")
+	decoded, err := store.UnmarshalTPMPolicyBinding(partialRecord)
+	require.NoError(t, err)
+	require.Len(t, decoded.Approvals, 1, "the revoked branch has no entry")
+	for _, entry := range decoded.Approvals {
+		assert.NotEmpty(t, entry, "a version 3 reader refuses an empty entry")
+	}
+	r, err = NewStaticPolicyResolver(partialRecord)
+	require.NoError(t, err)
+	approvals, err = r.Approvals(recordScope, recordPolicy)
+	require.NoError(t, err)
+	require.Len(t, approvals, 1)
+	require.NotNil(t, approvals[0])
+	assert.Equal(t, tpm2.Marshal(later.Signature), tpm2.Marshal(approvals[0].Signature))
 
 	empty, err := NewStaticPolicyResolver()
 	require.NoError(t, err)

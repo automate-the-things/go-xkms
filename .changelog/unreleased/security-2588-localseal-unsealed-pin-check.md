@@ -1,0 +1,1 @@
+- **An unsealed PKCS#11 token store checks the PIN it is handed.** The offline module's at-rest barrier no longer accepts any PIN once it is unsealed: a PIN that does not open the barrier is refused, and the barrier and its PIN stay as they were.

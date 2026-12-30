@@ -16,10 +16,13 @@ package pbconv
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
@@ -216,7 +219,9 @@ func DeleteAttestationReferenceValuesRequestFromProto(r *pb.DeleteAttestationRef
 	return &transport.DeleteAttestationReferenceValuesRequest{Name: r.GetName()}
 }
 
-// AppraiseAttestationQuoteRequestToProto converts an appraisal request.
+// AppraiseAttestationQuoteRequestToProto converts an appraisal request. An
+// absent IMA measurement list is unset on the wire and an empty one is set
+// and empty, so the server judges an empty list as malformed evidence.
 func AppraiseAttestationQuoteRequestToProto(r *transport.AppraiseAttestationQuoteRequest) *pb.AppraiseAttestationQuoteRequest {
 	if r == nil {
 		return nil
@@ -232,6 +237,7 @@ func AppraiseAttestationQuoteRequestToProto(r *transport.AppraiseAttestationQuot
 		ReferenceValues:  r.ReferenceValues,
 		PcrBank:          r.PCRBank,
 		LaunchLog:        launchLogToProto(r.LaunchLog),
+		ImaLog:           r.IMALog,
 	}
 }
 
@@ -290,6 +296,7 @@ func AppraiseAttestationQuoteRequestFromProto(r *pb.AppraiseAttestationQuoteRequ
 		ReferenceValues:  r.GetReferenceValues(),
 		PCRBank:          r.GetPcrBank(),
 		LaunchLog:        launchLogFromProto(r.GetLaunchLog()),
+		IMALog:           r.GetImaLog(),
 	}
 }
 
@@ -327,6 +334,7 @@ func AttestationResultToProto(r *transport.AttestationResult) *pb.AttestationRes
 			Kind: x.Kind, Grant: x.Grant, ImageDigest: x.ImageDigest,
 		})
 	}
+	out.LaunchCoverage = r.LaunchCoverage
 	for _, c := range r.Checks {
 		out.Checks = append(out.Checks, &pb.AttestationAppraisalCheck{
 			Name: c.Name, Outcome: string(c.Outcome), Reason: c.Reason,
@@ -338,7 +346,101 @@ func AttestationResultToProto(r *transport.AttestationResult) *pb.AttestationRes
 			Digest: p.Digest, IssuedAt: timeToProto(p.IssuedAt),
 		})
 	}
+	out.FirmwareStages = stagesToProto(r.FirmwareStages)
+	out.BootStages = stagesToProto(r.BootStages)
+	out.UefiFirmware = stagesToProto(r.UEFIFirmware)
+	out.UefiBoot = stagesToProto(r.UEFIBoot)
+	out.ImaMeasurements = imaMeasurementsToProto(r.IMAMeasurements)
+	out.ImaPolicyExceptions = r.IMAPolicyExceptions
 	return out
+}
+
+// imaMeasurementsToProto converts the claim ima_measurements; a nil claim,
+// a result whose request carried no list, is unset on the wire.
+func imaMeasurementsToProto(m *appraisal.IMAMeasurements) *pb.AttestationIMAMeasurements {
+	if m == nil {
+		return nil
+	}
+	return &pb.AttestationIMAMeasurements{
+		Class:                m.Class,
+		Unanchored:           m.Unanchored,
+		Entries:              int64(m.Entries),
+		Proven:               int64(m.Proven),
+		Unjudged:             int64(m.Unjudged),
+		OtherRegister:        int64(m.OtherRegister),
+		Matched:              int64(m.Matched),
+		Excused:              int64(m.Excused),
+		BootAggregate:        m.BootAggregate,
+		Forged:               m.Forged,
+		Unknown:              m.Unknown,
+		Uncompared:           m.Uncompared,
+		Violations:           int64(m.Violations),
+		ViolationPathsListed: m.ViolationPathsListed,
+		Omitted:              int64(m.Omitted),
+		// The list supplies the name, so it may hold bytes a protobuf
+		// string refuses. Each becomes U+FFFD, as encoding/json writes it.
+		UnsupportedTemplate: string([]rune(m.UnsupportedTemplate)),
+	}
+}
+
+// imaMeasurementsFromProto converts the claim ima_measurements back; an
+// unset claim is nil.
+func imaMeasurementsFromProto(m *pb.AttestationIMAMeasurements) *appraisal.IMAMeasurements {
+	if m == nil {
+		return nil
+	}
+	return &appraisal.IMAMeasurements{
+		Class:                m.GetClass(),
+		Unanchored:           m.GetUnanchored(),
+		Entries:              int(m.GetEntries()),
+		Proven:               int(m.GetProven()),
+		Unjudged:             int(m.GetUnjudged()),
+		OtherRegister:        int(m.GetOtherRegister()),
+		Matched:              int(m.GetMatched()),
+		Excused:              int(m.GetExcused()),
+		BootAggregate:        m.GetBootAggregate(),
+		Forged:               m.GetForged(),
+		Unknown:              m.GetUnknown(),
+		Uncompared:           m.GetUncompared(),
+		Violations:           int(m.GetViolations()),
+		ViolationPathsListed: m.GetViolationPathsListed(),
+		Omitted:              int(m.GetOmitted()),
+		UnsupportedTemplate:  m.GetUnsupportedTemplate(),
+	}
+}
+
+// stagesToProto converts a stage list; an unset register or position stays
+// unset, apart from position 0.
+func stagesToProto(stages appraisal.StageList) []*pb.AttestationStageClaim {
+	var out []*pb.AttestationStageClaim
+	for _, c := range stages {
+		out = append(out, &pb.AttestationStageClaim{
+			Stage: c.Stage, Class: c.Class, Register: cloneU32(c.Register), Position: cloneU32(c.Position),
+			Algorithm: c.Algorithm, Digest: c.Digest, Report: c.Report, Contents: c.Contents,
+		})
+	}
+	return out
+}
+
+// stagesFromProto converts a proto stage list.
+func stagesFromProto(stages []*pb.AttestationStageClaim) appraisal.StageList {
+	var out appraisal.StageList
+	for _, c := range stages {
+		out = append(out, appraisal.StageClaim{
+			Stage: c.GetStage(), Class: c.GetClass(), Register: cloneU32(c.Register), Position: cloneU32(c.Position),
+			Algorithm: c.GetAlgorithm(), Digest: c.GetDigest(), Report: c.GetReport(), Contents: c.GetContents(),
+		})
+	}
+	return out
+}
+
+// cloneU32 copies an optional value, keeping nil apart from zero.
+func cloneU32(v *uint32) *uint32 {
+	if v == nil {
+		return nil
+	}
+	c := *v
+	return &c
 }
 
 // AttestationResultFromProto converts a proto attestation result.
@@ -375,6 +477,7 @@ func AttestationResultFromProto(r *pb.AttestationResult) *transport.AttestationR
 			Kind: x.GetKind(), Grant: x.GetGrant(), ImageDigest: x.GetImageDigest(),
 		})
 	}
+	out.LaunchCoverage = r.GetLaunchCoverage()
 	for _, c := range r.GetChecks() {
 		out.Checks = append(out.Checks, appraisal.AppraisalCheck{
 			Name: c.GetName(), Outcome: appraisal.AppraisalOutcome(c.GetOutcome()), Reason: c.GetReason(),
@@ -386,6 +489,12 @@ func AttestationResultFromProto(r *pb.AttestationResult) *transport.AttestationR
 			Digest: p.GetDigest(), IssuedAt: timeFromProto(p.GetIssuedAt()),
 		})
 	}
+	out.FirmwareStages = stagesFromProto(r.GetFirmwareStages())
+	out.BootStages = stagesFromProto(r.GetBootStages())
+	out.UEFIFirmware = stagesFromProto(r.GetUefiFirmware())
+	out.UEFIBoot = stagesFromProto(r.GetUefiBoot())
+	out.IMAMeasurements = imaMeasurementsFromProto(r.GetImaMeasurements())
+	out.IMAPolicyExceptions = r.GetImaPolicyExceptions()
 	return out
 }
 
@@ -477,28 +586,79 @@ func (c AttestationAppraisalClient) DeleteAttestationReferenceValues(ctx context
 	return err
 }
 
+// defaultMessageLimitBytes is the largest message a gRPC or Unix socket
+// server receives unless it is configured with another limit.
+const defaultMessageLimitBytes = 4 << 20
+
+// addAppraiseRequestSize adds the size of msg and of its IMA list to the
+// ResourceExhausted a server answered it with, when msg is over the default
+// message limit. The status keeps its code, the server's text, which names
+// the limit that server has, and its details. Any other error is returned
+// unchanged: a rate limit answers a smaller request with the same code.
+func addAppraiseRequestSize(err error, msg *pb.AppraiseAttestationQuoteRequest) error {
+	st, ok := status.FromError(err)
+	if !ok || st.Code() != codes.ResourceExhausted {
+		return err
+	}
+	size := proto.Size(msg)
+	if size <= defaultMessageLimitBytes {
+		return err
+	}
+	sized := st.Proto()
+	sized.Message = fmt.Sprintf("%s: the attestation request is %d bytes (IMA list %d bytes)",
+		st.Message(), size, len(msg.GetImaLog()))
+	return status.ErrorProto(sized)
+}
+
 // AppraiseAttestationQuote appraises a TPM quote and returns the
-// attestation result.
+// attestation result. The server refuses evidence over its message limit;
+// the error then names the size of the request and of the IMA list.
 func (c AttestationAppraisalClient) AppraiseAttestationQuote(ctx context.Context, req *transport.AppraiseAttestationQuoteRequest) (*transport.AttestationResult, error) {
 	if req == nil {
 		return nil, ErrNilRequest
 	}
-	resp, err := c.Client.AppraiseAttestationQuote(ctx, AppraiseAttestationQuoteRequestToProto(req))
+	msg := AppraiseAttestationQuoteRequestToProto(req)
+	resp, err := c.Client.AppraiseAttestationQuote(ctx, msg)
 	if err != nil {
-		return nil, EvidenceRefusalFromStatus(err)
+		return nil, EvidenceRefusalFromStatus(addAppraiseRequestSize(err, msg))
 	}
-	// A server that predates launch logs drops the field unread and
-	// answers as though none was sent; its result never judged the log.
-	if req.LaunchLog != nil && !judgedLaunchLog(resp) {
+	// A result without a launch-log check never judged the log. A server
+	// that predates launch logs answers so: it drops the field unread.
+	if req.LaunchLog != nil && !judgedLaunchLog(resp) && !forgedBeforeLaunchLog(resp) {
 		return nil, ErrLaunchLogNotAppraised
 	}
-	return AttestationResultFromProto(resp), nil
+	result := AttestationResultFromProto(resp)
+	// The same holds for the IMA list, whose response must also not be
+	// verified beside a list that did not pass.
+	if err := appraisal.CheckIMALogAcknowledged(req, result); err != nil {
+		return nil, err
+	}
+	return result, nil
 }
 
 // ErrLaunchLogNotAppraised is returned when a quote was sent with a launch
-// log and the server's result carries no launch-log check: the server does
-// not read launch logs, so its result proves nothing about the launches.
-var ErrLaunchLogNotAppraised = errors.New("pbconv: the server did not appraise the launch log; it predates launch-log appraisal")
+// log and the server's result carries no launch-log check: such a result
+// proves nothing about the launches, whatever the server's version. Only a
+// forged-quote verdict is returned without that check.
+var ErrLaunchLogNotAppraised = errors.New("pbconv: the server's result carries no launch-log check")
+
+// launchLogResultFormatVersion is the first result format version, the one
+// launch-log appraisal shipped with: a server that writes none predates it.
+const launchLogResultFormatVersion = 1
+
+// forgedBeforeLaunchLog reports whether resp is the verdict on a forged
+// quote from a server that reads launch logs. The first of them ended a
+// forged quote's appraisal before its launch-log check; that verdict trusts
+// nothing, so it keeps its classification and its identifier. The quote
+// check itself must say forged: CryptographicFailure sums up every check, so
+// a forged baseline under a passing quote sets it too. No other result is
+// exempt, whatever its format version.
+func forgedBeforeLaunchLog(resp *pb.AttestationResult) bool {
+	return resp.GetFormatVersion() >= launchLogResultFormatVersion && resp.GetCryptographicFailure() && !resp.GetVerified() &&
+		slices.ContainsFunc(resp.GetChecks(), func(c *pb.AttestationAppraisalCheck) bool {
+			return c.GetName() == appraisal.AppraisalCheckQuote && c.GetOutcome() == string(appraisal.AppraisalForged)
+		})
+}
 
 // judgedLaunchLog reports whether resp carries the launch-log check every
 // appraisal of a quote sent with a launch log reports.

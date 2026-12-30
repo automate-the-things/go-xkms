@@ -54,7 +54,7 @@ func TestValidVTPMBoundary(t *testing.T) {
 			t.Errorf("%q is not valid", b)
 		}
 	}
-	for _, b := range []string{"", "paravisor:", "paravisor", "Hypervisor", "hypervisor ", "in-guest", "svsm"} {
+	for _, b := range []string{"", "paravisor:", "paravisor: ", "paravisor:\t", "paravisor: \n ", "paravisor", "Hypervisor", "hypervisor ", "in-guest", "svsm"} {
 		if ValidVTPMBoundary(b) {
 			t.Errorf("%q is valid", b)
 		}

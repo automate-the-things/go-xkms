@@ -1,0 +1,36 @@
+# Dependency licence allowlist (owner rulings 2121 and 2122, 2026-12-22).
+# Each entry is an SPDX licence identifier. MPL-2.0 is allowed at file level.
+MIT
+BSD-2-Clause
+BSD-3-Clause
+Apache-2.0
+ISC
+MPL-2.0
+
+# Owner-approved exceptions
+# Each exception must record the dependency, its licence, where it is linked,
+# the reason for the exception, and the owner's approval reference.
+#
+# The entries below cover these two modules only; AGPL-3.0 stays off the list
+# for every other dependency.
+#
+# Dependency: github.com/jeremyhahn/go-qrdb, every version released under the
+#   new licence.
+# Licence: AGPL-3.0, or go-qrdb's commercial licence.
+# Linked: the go-xkms module (pkg/server and pkg/xkms import it, and the go-qrdb
+#   SDK builds on it) and, as an indirect requirement, the sdk/go module; in the
+#   xkmsd, xkmsctl, xkms-kubernetes-kms, acme-client and pkcs11-module binaries
+#   and the example programs of both modules.
+# Reason: the QRDB engines, embedded or distributed, that persist go-xkms's one
+#   global datastore.
+# Approval: owner ruling 2160.
+#
+# Dependency: github.com/jeremyhahn/go-qrdb/sdk/go, every version released under
+#   the new licence.
+# Licence: AGPL-3.0, or go-qrdb's commercial licence.
+# Linked: the go-xkms and sdk/go modules; in the xkmsd, xkmsctl,
+#   xkms-kubernetes-kms, acme-client and pkcs11-module binaries and the example
+#   programs of both modules.
+# Reason: the go-qrdb client and DAO factory through which every go-xkms feature
+#   reaches the datastore.
+# Approval: owner ruling 2160.

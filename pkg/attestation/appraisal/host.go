@@ -80,10 +80,18 @@ type HostEvidence struct {
 	LaunchLog []MeasurementLogEntry
 
 	// launchPCRsFromLog is set when LaunchPCRs were read off the submitted
-	// launch log rather than named by a trusted caller or the Appraiser's
-	// launch registers: a quoted launch register the log omits is then
-	// never examined, so the log proves no launches.
+	// launch log, not named by a trusted caller or the Appraiser. They steer
+	// that log's replay alone, not the boot replay or the baseline, and the
+	// log proves no launches: a launch register it omits is not examined.
 	launchPCRsFromLog bool
+
+	// launchLogSubmitted is set when the evidence was built from a request's
+	// submitted launch log (AppraiseQuote). A launch register left out of
+	// the boot replay without being configured is then reported hidden; one
+	// the log alone names stays in that replay, so it is not hidden. A
+	// trusted caller's LaunchPCRs (AppraiseHost, AppraiseContainer) hide
+	// nothing.
+	launchLogSubmitted bool
 }
 
 // HostAppraisal is the Verifier's verdict on a HostEvidence.
@@ -106,6 +114,10 @@ type HostAppraisal struct {
 	// a replayed launch log proves, and those admitted by an exception.
 	LaunchEntries    []LaunchEntry
 	PolicyExceptions []PolicyException
+
+	// LaunchCoverage is the result's: how much launch history the log
+	// proves (AttestationResult.LaunchCoverage).
+	LaunchCoverage string
 }
 
 // HostAppraisalFailure is one appraisal check that did not pass.
@@ -215,6 +227,7 @@ func (a *Appraiser) AppraiseHost(ctx context.Context, tenant string, ev *HostEvi
 		ResultID:             result.ID,
 		LaunchEntries:        result.LaunchEntries,
 		PolicyExceptions:     result.PolicyExceptions,
+		LaunchCoverage:       result.LaunchCoverage,
 	}
 	for _, check := range result.Checks {
 		if check.Outcome != AppraisalForged && check.Outcome != AppraisalAbsent {

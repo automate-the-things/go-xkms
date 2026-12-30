@@ -1,7 +1,7 @@
 #!/bin/sh
 # apt-deps-test.sh — the test suite for apt-deps.sh.
 #
-# The script has three properties worth a test each, because each is a way
+# The script has five properties worth a test each, because each is a way
 # the step could report success while the job is not in the state it claims:
 #
 #   1. A package that is already present must not reach apt at all. If it
@@ -15,6 +15,8 @@
 #   4. A stalled apt call must not hold the job (#1587). Each call is cut off
 #      at the configured bound, counts as a failed attempt, and the step
 #      still fails naming the packages.
+#   5. APT_DEPS_NO_INSTALL_RECOMMENDS reaches the install call, on a retry
+#      too, and only that call. Without it the calls carry no such option.
 #
 # apt-get, dpkg and dpkg-query are FAKES on a replaced PATH (dpkg only logs
 # the dpkg --configure -a that opens each retry): dpkg-query answers from
@@ -43,6 +45,7 @@ mkdir -p "$work/bin"
 PATH="$work/bin:/usr/bin:/bin"
 export PATH
 export APT_DEPS_BACKOFF=0
+unset APT_DEPS_NO_INSTALL_RECOMMENDS
 export FAKE_STATE="$work/installed"
 export FAKE_LOG="$work/apt.log"
 export FAKE_FAILS="$work/fails"
@@ -147,6 +150,20 @@ check "a first attempt does not run dpkg --configure" sh -c '! grep -q "^dpkg " 
 check "IPv6 skipped on the fetch" grep -q 'Acquire::ForceIPv4=true install' "$FAKE_LOG"
 check "apt's own fetch timeout is set" grep -q 'Acquire::http::Timeout=30 ' "$FAKE_LOG"
 check "apt's own fetch retries are set" grep -q 'Acquire::Retries=3 ' "$FAKE_LOG"
+
+echo "== recommended packages are left out only on request =="
+for unset_value in "" 0; do
+	reset
+	APT_DEPS_NO_INSTALL_RECOMMENDS="$unset_value" run swtpm
+	check "knob '${unset_value}': exit 0" [ "$rc" -eq 0 ]
+	check "knob '${unset_value}': the install call is the plain one" grep -q 'Acquire::ForceIPv4=true install -y swtpm$' "$FAKE_LOG"
+done
+reset
+echo 1 > "$FAKE_FAILS"
+APT_DEPS_NO_INSTALL_RECOMMENDS=1 run swtpm libtss2-dev
+check "knob 1: exit 0 after a retry" [ "$rc" -eq 0 ]
+check "knob 1: both install calls carry the option" [ "$(grep -c ' install -y --no-install-recommends swtpm libtss2-dev$' "$FAKE_LOG")" -eq 2 ]
+check "knob 1: the update calls do not" sh -c '! grep -q "recommends.* update\|update.*recommends" "$FAKE_LOG"'
 
 echo "== a transient failure is retried =="
 reset

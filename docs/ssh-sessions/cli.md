@@ -1,6 +1,6 @@
 # SSH Connect & Console Sessions — CLI
 
-> **Status: NORMATIVE** · Feature: `ssh-sessions` · Repo: `go-xkms` · Last verified: 2026-09-24
+> **Status: NORMATIVE** · Feature: `ssh-sessions` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## No `xkmsctl` surface
 

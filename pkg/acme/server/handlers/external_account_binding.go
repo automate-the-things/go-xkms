@@ -55,17 +55,23 @@ var (
 
 // ExternalAccountBindingVerifier verifies external account binding JWS per RFC 8555 Section 7.3.4.
 type ExternalAccountBindingVerifier struct {
-	eabDAO        qrdbsdk.GenericDAO[*entities.ExternalAccountBinding]
+	bindings      *bindingLookup
 	newAccountURL string
 }
 
-// NewExternalAccountBindingVerifier creates a new verifier instance.
+// NewExternalAccountBindingVerifier creates a verifier over the shared binding
+// store alone: a tenant key identifier is not found.
 func NewExternalAccountBindingVerifier(
 	eabDAO qrdbsdk.GenericDAO[*entities.ExternalAccountBinding],
 	newAccountURL string,
 ) *ExternalAccountBindingVerifier {
+	return newBindingVerifier(sharedBindingLookup(eabDAO), newAccountURL)
+}
+
+// newBindingVerifier creates a verifier that reads bindings through lookup.
+func newBindingVerifier(lookup *bindingLookup, newAccountURL string) *ExternalAccountBindingVerifier {
 	return &ExternalAccountBindingVerifier{
-		eabDAO:        eabDAO,
+		bindings:      lookup,
 		newAccountURL: newAccountURL,
 	}
 }
@@ -122,16 +128,18 @@ func (v *ExternalAccountBindingVerifier) Verify(
 	}
 
 	// Step 3: Look up the binding by key identifier
-	binding, err := v.eabDAO.Get(ctx, entities.StringToEntityID(header.KID))
+	binding, err := v.bindings.get(ctx, header.KID)
 	if err != nil {
-		if qrdbsdk.IsDAONotFound(err) {
+		if errors.Is(err, errBindingNotFound) {
 			return nil, caerrors.NotFoundError("EAB key identifier %s not found", header.KID)
 		}
 		return nil, caerrors.StorageFailureError("failed to retrieve binding: %v", err)
 	}
 
-	// Verify binding is usable
-	if !binding.CanBeUsed() {
+	// Verify binding is usable. A binding the same account key claimed
+	// whose account was never saved is resumed: the caller found no
+	// account for this key, and the MAC below is still checked.
+	if !binding.CanBeUsed() && !pendingClaimOfKey(binding, accountJWK) {
 		if binding.IsExpired() {
 			return nil, storage.ErrExternalAccountBindingExpired
 		}
@@ -188,6 +196,19 @@ func (v *ExternalAccountBindingVerifier) Verify(
 	}
 
 	return binding, nil
+}
+
+// pendingClaimOfKey reports whether binding is the pending claim of the
+// account accountJWK's key names.
+func pendingClaimOfKey(binding *entities.ExternalAccountBinding, accountJWK *jose.JSONWebKey) bool {
+	if accountJWK == nil || accountJWK.Key == nil {
+		return false
+	}
+	accountID, err := AccountIDFromPublicKey(accountJWK.Key)
+	if err != nil {
+		return false
+	}
+	return binding.IsPendingClaimOf(accountID)
 }
 
 // isSymmetricAlgorithm returns true if the algorithm is a symmetric MAC algorithm.

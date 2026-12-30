@@ -21,21 +21,24 @@ import (
 )
 
 const (
-	PurposeGeneral         = truststore.PurposeGeneral
-	PurposeTPMManufacturer = truststore.PurposeTPMManufacturer
-	PurposeAndroidHardware = truststore.PurposeAndroidHardware
-	PurposeUserCA          = truststore.PurposeUserCA
-	PurposeBootstrapCA     = truststore.PurposeBootstrapCA
-	PurposeIDevIDIssuer    = truststore.PurposeIDevIDIssuer
-	PurposeImageSigner     = truststore.PurposeImageSigner
-	PurposeVMVendor        = truststore.PurposeVMVendor
-	PurposeSynced          = truststore.PurposeSynced
+	PurposeGeneral            = truststore.PurposeGeneral
+	PurposeTPMManufacturer    = truststore.PurposeTPMManufacturer
+	PurposeAndroidHardware    = truststore.PurposeAndroidHardware
+	PurposeUserCA             = truststore.PurposeUserCA
+	PurposeBootstrapCA        = truststore.PurposeBootstrapCA
+	PurposeIDevIDIssuer       = truststore.PurposeIDevIDIssuer
+	PurposeImageSigner        = truststore.PurposeImageSigner
+	PurposeVMVendor           = truststore.PurposeVMVendor
+	PurposeAuthenticatorMaker = truststore.PurposeAuthenticatorMaker
+	PurposeSynced             = truststore.PurposeSynced
 )
 
 type (
 	AddCertificateOptions = truststore.AddCertificateOptions
 	CertMetadata          = truststore.CertMetadata
 	CertPurpose           = truststore.CertPurpose
+	// Config selects embedded and external trust anchors.
+	Config = truststore.Config
 	// DAOStore is the persisted trust-root store on a qrdb DAO.
 	DAOStore        = truststore.DAOStore
 	FileStore       = truststore.FileStore
