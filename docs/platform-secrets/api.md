@@ -147,6 +147,7 @@ serve.
 | `SecretsBuffer` | the protected memory a value comes back in; call `Destroy` when done |
 | `Secrets*Request`, `Secrets*Response` | the requests and answers of the two clients |
 | `ErrSecrets*`, `Secrets*Error` | go-qrdb's errors, for `errors.Is` and `errors.As` |
+| `OpenSecrets`, `SecretsConn` | both clients over a connection to a node (`sdk/go/secrets_client.go`) |
 
 A client answers a secret or version that is not there with
 `*SecretsKeyNotFoundError`; `ErrSecretsNotFound` and
@@ -156,13 +157,68 @@ A host that runs the node in its own process gets both clients from
 `HostNode.Secrets()`; see
 [`../host-embedding/api.md`](../host-embedding/api.md#secrets).
 
+### From another process
+
+`OpenSecrets(ctx, *BackendConfig)` connects to the node's own listeners and
+returns a `SecretsConn`: both clients and `Close`.
+
+```go
+conn, err := xkms.OpenSecrets(ctx, &xkms.BackendConfig{
+	Protocol:    xkms.ProtocolGRPC,
+	Address:     "keys.example.com:9443",
+	TLSCAFile:   "ca.pem",
+	TLSCertFile: "app.pem",
+	TLSKeyFile:  "app-key.pem",
+})
+if err != nil {
+	return err
+}
+defer conn.Close()
+
+value, err := conn.CredentialRetrieveBuffer(ctx, "billing/smtp")
+if err != nil {
+	return err
+}
+defer value.Destroy()
+```
+
+| `Protocol` | `Address` | Client certificate | `JWTToken` |
+|---|---|---|---|
+| `rest` | host and port, or an `https` URL | yes | refused |
+| `grpc` | host and port | yes | yes |
+| `unix`, and an empty protocol | the socket's path | yes | yes |
+| `mcp` | host and port, or an `https` URL; `/mcp` when it has no path | yes | refused |
+
+- **TLS always**, the Unix socket included. An address with another scheme is
+  refused with `*SecretsPlaintextError`. Without a CA file, `TLSConfig` or
+  `SPKIPin` the system roots verify the server.
+- **A field that cannot be carried is refused**, not left out:
+  `*SecretsFieldUnsupportedError` for `JWTToken` over `rest` and `mcp`, whose
+  go-qrdb clients take no token, and for `Headers` on every protocol.
+- **Another protocol**, QUIC included, is refused with
+  `*SecretsTransportUnsupportedError`, which matches `ErrUnsupportedProtocol`.
+- **A connection that fails** is a `*SecretsConnectError` around the cause.
+
+A connection grants nothing: go-qrdb checks the caller's `credentials:*`
+permission in the caller's own tenant on each call. Two tenants may each have
+a secret of the same name, and neither sees the other's.
+
+What a call answers over a connection:
+
+| Case | Answer |
+|---|---|
+| no such secret or version | `*SecretsKeyNotFoundError`; over `mcp` a request error with "not found" |
+| the caller lacks the permission | a request error with "permission denied"; it does not match `ErrSecretsAuthorizationDenied` |
+| the secret is soft-deleted | a request error with "credential is deleted", until it is undeleted |
+| the version is destroyed | an error; no undelete brings the value back |
+
 The server keeps records of its own in the same system store: with
 `credentials.seal_strategy: barrier` the backend credential `<name>` is the
 record `xkms-backend.<name>`, and `xkms-internal.` starts the names of the
 server's journals. The clients of `HostNode.Secrets()` refuse every call that
 names such a record with `ErrReservedCredentialName` of
 `pkg/server/credentials`, and leave them out of their lists. The check is part
-of that Go client and of no listener.
+of that Go client and of no listener, so a `SecretsConn` does not have it.
 
 ## Pagination
 

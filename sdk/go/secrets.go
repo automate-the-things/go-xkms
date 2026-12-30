@@ -182,7 +182,8 @@ var (
 	// ErrSecretsSealedValueCorrupt reports a sealed value that does not open.
 	ErrSecretsSealedValueCorrupt = qrdbsdk.ErrSealedValueCorrupt
 	// ErrSecretsAuthorizationDenied refuses a caller without the credentials:*
-	// permission of the call.
+	// permission of the call. errors.Is matches it in process; a client of
+	// OpenSecrets gets the server's own text in a request error.
 	ErrSecretsAuthorizationDenied = qrdbtransport.ErrAuthorizationDenied
 )
 

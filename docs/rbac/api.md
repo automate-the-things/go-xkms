@@ -182,6 +182,12 @@ strategy and the stored credential names are platform-global state, and only
 a platform caller gets them (see
 [`../backend-credentials/api.md`](../backend-credentials/api.md#authorization)).
 
+The table is about go-xkms's own routes. go-qrdb's secrets service, which the
+same listeners serve and `OpenSecrets` of `sdk/go` calls, is not
+platform-global: each verb needs its `credentials:*` permission and works on
+the secrets of the caller's own tenant (see
+[`../platform-secrets/api.md`](../platform-secrets/api.md#the-secrets-service-in-go)).
+
 ## Internal error responses
 
 A denial is not the only response that must not explain itself. Every

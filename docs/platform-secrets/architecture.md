@@ -61,6 +61,13 @@ Rejected alternatives:
 | The daemon's own (system) platform store: composition root, per-strategy sealer resolution, tpm2 platform-policy binding | `pkg/server/platform_store.go` | go-xkms |
 | Wire surface | `pkg/api/rest/seal_store_handlers.go`, `transport.SealStoreService` | go-xkms |
 | CLI | `cmd/xkmsctl/platform.go` | go-xkms |
+| The secrets service: versions, soft delete, destroy, per tenant | go-qrdb's credential store | **go-qrdb** |
+| Go access to that service: `HostNode.Secrets()` in process, `OpenSecrets` over a connection | `pkg/server/host_node.go`, `sdk/go/secrets_client.go` | go-xkms |
+
+The secrets service is a second store beside the platform store. xkmsd adds no
+route, method or permission for it: go-qrdb's own `/v1/credentials` routes,
+RPCs and MCP tools are served on xkmsd's listeners, and `OpenSecrets` calls
+those. QUIC and USB do not serve them.
 
 xkmsd's own platform store is sealed by the strategy
 `credentials.seal_strategy` names. `tpm2`, `awskms`, `gcpkms` and `azurekv`
