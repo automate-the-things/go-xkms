@@ -42,7 +42,8 @@ func serveTransparencyLog(servicer transport.TransparencyLogServicer, proto int,
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req.ProtoMajor = proto
 	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, req.WithContext(auth.WithIdentity(req.Context(), tlogtest.Caller())))
+	leader, _ := servicer.(leaderEndpointResolver)
+	router.ServeHTTP(&errorLogWriter{ResponseWriter: rec, request: req, leader: leader}, req.WithContext(auth.WithIdentity(req.Context(), tlogtest.Caller())))
 	return rec
 }
 
