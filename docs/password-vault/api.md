@@ -129,10 +129,10 @@ the factors, PRF and the recovery code) is in
 [architecture.md](architecture.md#design-decisions-15-the-vault-over-usb).
 
 The USB transport carries the five vault verbs that `transport.Client`
-declares (`pkg/api/transport/client.go:512`-`528`), as every other transport
-does (`pkg/api/transport/usb/transport_password_vault.go:71`-`127`). They use
+declares (`pkg/api/transport/client.go:509`-`525`), as every other transport
+does (`pkg/api/transport/usb/transport_password_vault.go:88`-`146`). They use
 the same envelope as `PasswordStoreUnlock`
-(`pkg/api/transport/usb/transport.go:855`-`857`). The method name is the
+(`pkg/api/transport/usb/transport.go:852`-`854`). The method name is the
 servicer verb verbatim, the params are the `transport` request type, and the
 result decodes into the `transport` response type
 (`pkg/api/transport/types.go`), as the table shows. This is the desktop side
@@ -141,11 +141,11 @@ does not serve a verb refuses it with an error.
 
 | Verb | JSON-RPC method | Params | Result |
 |---|---|---|---|
-| Vault status | `PasswordVaultStatus` | none (`client.go:512`) | `PasswordVaultStatusResponse` (`types.go:2073`) |
-| Enroll factor | `PasswordVaultEnroll` | `PasswordVaultEnrollRequest` (`types.go:2086`) | `PasswordVaultEnrollResponse` (`types.go:2092`) |
-| Rotate factor | `PasswordVaultRotate` | `PasswordVaultRotateRequest` (`types.go:2099`) | `PasswordVaultEnrollResponse` |
-| Remove factor | `PasswordVaultRemoveFactor` | `PasswordVaultRemoveFactorRequest` (`types.go:2105`) | an empty object; the call returns only an error (`client.go:524`) |
-| Recover | `PasswordVaultRecover` | `PasswordVaultRecoverRequest` (`types.go:2111`) | `PasswordVaultEnrollResponse` |
+| Vault status | `PasswordVaultStatus` | none (`client.go:509`) | `PasswordVaultStatusResponse` (`types.go:2059`) |
+| Enroll factor | `PasswordVaultEnroll` | `PasswordVaultEnrollRequest` (`types.go:2072`) | `PasswordVaultEnrollResponse` (`types.go:2078`) |
+| Rotate factor | `PasswordVaultRotate` | `PasswordVaultRotateRequest` (`types.go:2085`) | `PasswordVaultEnrollResponse` |
+| Remove factor | `PasswordVaultRemoveFactor` | `PasswordVaultRemoveFactorRequest` (`types.go:2091`) | an empty object; the call returns only an error (`client.go:521`) |
+| Recover | `PasswordVaultRecover` | `PasswordVaultRecoverRequest` (`types.go:2097`) | `PasswordVaultEnrollResponse` |
 
 The phone may ask its user first, for at most 60 seconds, so these five verbs
 and `PasswordStoreUnlock` have 120 seconds, for sending the request and
@@ -154,7 +154,11 @@ with. Every other verb keeps the configured timeout, for each of the two. An
 earlier deadline or cancel of the caller ends any call that holds the
 transport. The transport carries one call at a time: a call that waits behind
 another one does not notice its deadline or cancel until it holds the transport
-itself, and its 120 seconds start only then.
+itself, and its 120 seconds start only then. If its deadline or cancel came
+while it waited, it still tries to send its request. That send fails, the call
+returns `transport.ErrConnectionFailed`, and the transport is disconnected:
+later calls return `usb.ErrNotConnected` until the caller closes it and
+connects again.
 
 A reply must carry the `id` of its request, once and spelled exactly so. One
 with another `id`, with an `id` that cannot be read, that names it twice, or
