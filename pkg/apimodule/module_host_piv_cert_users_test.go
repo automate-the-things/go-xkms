@@ -277,8 +277,15 @@ func TestModule_WithCertUserService_Refusals(t *testing.T) {
 	})
 
 	t.Run("expired binding", func(t *testing.T) {
-		expired := h.provision(t, "acme", "expired", time.Now().Add(time.Second))
-		time.Sleep(2 * time.Second)
+		// The binding carries whole seconds: expire it on a whole second
+		// several seconds out, prove it logs in, then wait until the clock
+		// is a whole second past its expiry. Each login is a fresh request
+		// with no session, so the refusal comes from the expiry alone.
+		notAfter := time.Now().Add(5 * time.Second).Truncate(time.Second)
+		expired := h.provision(t, "acme", "expired", notAfter)
+		w := h.login(t, expired, "")
+		require.Equal(t, http.StatusOK, w.Code, "the binding logs in before it expires: %s", w.Body.String())
+		time.Sleep(time.Until(notAfter.Add(time.Second)))
 		assert.Equal(t, http.StatusUnauthorized, h.login(t, expired, "").Code)
 	})
 

@@ -8,9 +8,9 @@ import (
 	"github.com/google/go-tpm/tpm2"
 )
 
-// TestSized drives the size-prefixed field reader directly, on every
+// TestCut2B drives the size-prefixed field reader directly, on every
 // boundary of its two length checks.
-func TestSized(t *testing.T) {
+func TestCut2B(t *testing.T) {
 	cases := []struct {
 		name        string
 		in          []byte
@@ -26,7 +26,7 @@ func TestSized(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			field, rest, ok := sized(tc.in)
+			field, rest, ok := cut2B(tc.in)
 			if ok != tc.ok {
 				t.Fatalf("ok = %v, want %v", ok, tc.ok)
 			}

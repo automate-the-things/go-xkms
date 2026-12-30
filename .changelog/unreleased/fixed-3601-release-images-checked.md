@@ -1,0 +1,1 @@
+A release that lacks a container image now fails its check: the last job of the release workflow asks the registry for the server and the CLI image at the release's version, requires linux/amd64 and linux/arm64, names each one missing and prints the command that repairs the release (#3601).

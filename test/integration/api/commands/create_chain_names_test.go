@@ -1,6 +1,8 @@
 package commands
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
 	"fmt"
 	"slices"
 	"strings"
@@ -129,6 +131,41 @@ func TestCreateChains_PerTransportNames(t *testing.T) {
 			if reason, skip := MatrixSkipReason(cmd, ProtocolEmbedded, nil); !skip || reason != chain.reason {
 				t.Errorf("%s on embedded: skip=%v reason=%q, want %q", name, skip, reason, chain.reason)
 			}
+		}
+	}
+}
+
+// TestUserBindCert_ThumbprintPerTransportAndRun pins that user bind-cert binds
+// its own certificate thumbprint on every server transport and in every run: a
+// thumbprint belongs to one user of a tenant, and the transports share a server.
+func TestUserBindCert_ThumbprintPerTransportAndRun(t *testing.T) {
+	all := AllCommands()
+	i := slices.IndexFunc(all, func(c CommandDefinition) bool { return c.Name == "user-bind-cert" })
+	if i < 0 {
+		t.Fatal("no command user-bind-cert")
+	}
+	cmd := all[i]
+	runner := &TestRunner{}
+	dir := t.TempDir()
+
+	seen := map[string]string{}
+	for _, runID := range []int64{1, 2} {
+		for _, p := range serverTransports {
+			cell := fmt.Sprintf("%s run %d", p, runID)
+			argv := runner.BuildCommandArgs(cmd, commandOverrides(cmd, p, runID, uniqueKeyIDs(runID), dir, nil))
+			flag := slices.Index(argv, "--thumbprint")
+			if flag < 0 || flag+1 >= len(argv) {
+				t.Fatalf("%s: argv %q has no --thumbprint value", cell, argv)
+			}
+			thumbprint := argv[flag+1]
+			raw, err := base64.RawURLEncoding.DecodeString(thumbprint)
+			if err != nil || len(raw) != sha256.Size {
+				t.Errorf("%s: --thumbprint %q is not a base64url SHA-256 digest (err=%v, %d bytes)", cell, thumbprint, err, len(raw))
+			}
+			if other, dup := seen[thumbprint]; dup {
+				t.Errorf("%s and %s bind the same thumbprint %q", other, cell, thumbprint)
+			}
+			seen[thumbprint] = cell
 		}
 	}
 }

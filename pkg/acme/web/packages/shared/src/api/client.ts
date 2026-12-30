@@ -13,20 +13,29 @@ import { parseJSONLossless } from './lossless-json';
 // Error type
 // ---------------------------------------------------------------------------
 
+// Plain fields, not parameter properties: the admin GUI's node --test suite
+// loads this module through Node's type stripping, which refuses them.
 export class ApiClientError extends Error {
-  constructor(
-    public readonly status: number,
-    public readonly code: string,
-    message: string,
-  ) {
+  readonly status: number;
+  readonly code: string;
+
+  constructor(status: number, code: string, message: string) {
     super(message);
     this.name = 'ApiClientError';
+    this.status = status;
+    this.code = code;
   }
 }
 
 // ---------------------------------------------------------------------------
 // Client
 // ---------------------------------------------------------------------------
+
+/** Per-request decoding options. */
+export interface RequestOptions {
+  /** Members whose integer values beyond 2^53 decode as their decimal text. */
+  wideIds?: readonly string[];
+}
 
 export class ApiClient {
   private authToken: string | null = null;
@@ -46,8 +55,13 @@ export class ApiClient {
   // Public helpers
   // -----------------------------------------------------------------------
 
-  async get<T>(path: string, params?: Record<string, unknown>): Promise<T> {
-    return this.request<T>('GET', path, undefined, params);
+  /**
+   * GET path. wideIds names the response members that carry 64-bit
+   * identifiers (lossless-json.ts): only their values may decode as
+   * strings; every other field decodes as JSON.parse does.
+   */
+  async get<T>(path: string, params?: Record<string, unknown>, opts?: RequestOptions): Promise<T> {
+    return this.request<T>('GET', path, undefined, params, opts);
   }
 
   async post<T>(path: string, body?: unknown): Promise<T> {
@@ -109,6 +123,7 @@ export class ApiClient {
     path: string,
     body?: unknown,
     params?: Record<string, unknown>,
+    opts?: RequestOptions,
   ): Promise<T> {
     const url = this.buildUrl(path, params);
 
@@ -122,10 +137,10 @@ export class ApiClient {
     }
 
     const res = await fetch(url, init);
-    return this.handleResponse<T>(res);
+    return this.handleResponse<T>(res, opts?.wideIds);
   }
 
-  private async handleResponse<T>(res: Response): Promise<T> {
+  private async handleResponse<T>(res: Response, wideIds?: readonly string[]): Promise<T> {
     // Handle 204 No Content
     if (res.status === 204) {
       return undefined as unknown as T;
@@ -133,8 +148,10 @@ export class ApiClient {
 
     let json: ApiResponse<T>;
     try {
-      // Not res.json(): 64-bit IDs beyond 2^53 would round (lossless-json.ts).
-      json = parseJSONLossless(await res.text()) as ApiResponse<T>;
+      // Not res.json() for a call naming wideIds: 64-bit IDs beyond 2^53
+      // would round (lossless-json.ts).
+      const text = await res.text();
+      json = (wideIds?.length ? parseJSONLossless(text, wideIds) : JSON.parse(text)) as ApiResponse<T>;
     } catch (_e) {
       throw new ApiClientError(
         res.status,

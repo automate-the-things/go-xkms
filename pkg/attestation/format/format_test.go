@@ -1,0 +1,228 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package format_test
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
+)
+
+// entry returns a valid test entry whose verifier returns produced.
+func entry(name format.Name, class string, produced map[string]claims.Class) format.Entry {
+	return format.Entry{
+		Name:         name,
+		Class:        class,
+		RootPurposes: []string{"ak-root"},
+		Claims:       map[string]claims.Class{"ak_certificate_pem": claims.ClassEndorsed, "pcrs": claims.ClassMeasured},
+		Verifier: format.VerifierFunc(func(context.Context, format.Evidence) (*format.Result, error) {
+			return &format.Result{Claims: produced, Detail: "ok"}, nil
+		}),
+	}
+}
+
+// requireNamed asserts err is a *format.Error wrapping want and naming name.
+func requireNamed(t *testing.T, err error, want error, name format.Name) {
+	t.Helper()
+	require.ErrorIs(t, err, want)
+	var fe *format.Error
+	require.True(t, errors.As(err, &fe), "%v is not a *format.Error", err)
+	assert.Equal(t, name, fe.Format)
+	assert.Contains(t, err.Error(), string(name))
+}
+
+func TestRegistry_UnknownFormatIsNamed(t *testing.T) {
+	reg := format.NewRegistry()
+	require.NoError(t, reg.Register(entry("test/known", "tpm", nil)))
+
+	_, err := reg.Lookup("test/edgelock")
+	requireNamed(t, err, format.ErrUnknownFormat, "test/edgelock")
+
+	_, err = reg.Verify(context.Background(), format.Evidence{Format: "test/edgelock"})
+	requireNamed(t, err, format.ErrUnknownFormat, "test/edgelock")
+
+	_, ok := reg.Class("test/edgelock")
+	assert.False(t, ok)
+
+	// An empty registry accepts nothing: a build without a format refuses it.
+	_, err = format.NewRegistry().Verify(context.Background(), format.Evidence{Format: "test/known"})
+	requireNamed(t, err, format.ErrUnknownFormat, "test/known")
+
+	// A nil registry refuses, never panics or accepts.
+	var none *format.Registry
+	_, err = none.Lookup("test/known")
+	requireNamed(t, err, format.ErrUnknownFormat, "test/known")
+}
+
+func TestRegistry_RefusesSecondClassForAFormat(t *testing.T) {
+	reg := format.NewRegistry()
+	require.NoError(t, reg.Register(entry("test/report", "sev-snp", nil)))
+
+	err := reg.Register(entry("test/report", "tdx", nil))
+	requireNamed(t, err, format.ErrClassConflict, "test/report")
+
+	err = reg.Register(entry("test/report", "sev-snp", nil))
+	requireNamed(t, err, format.ErrDuplicateFormat, "test/report")
+
+	class, ok := reg.Class("test/report")
+	require.True(t, ok)
+	assert.Equal(t, "sev-snp", class, "the first registration stands")
+}
+
+func TestRegistry_RefusesEntryWithoutClaimDeclarations(t *testing.T) {
+	reg := format.NewRegistry()
+	e := entry("test/bare", "tpm", nil)
+	e.Claims = nil
+	requireNamed(t, reg.Register(e), format.ErrNoClaimDeclarations, "test/bare")
+	e.Claims = map[string]claims.Class{}
+	requireNamed(t, reg.Register(e), format.ErrNoClaimDeclarations, "test/bare")
+	_, err := reg.Lookup("test/bare")
+	requireNamed(t, err, format.ErrUnknownFormat, "test/bare")
+}
+
+func TestRegistry_RefusesInvalidEntry(t *testing.T) {
+	cases := map[string]func(*format.Entry){
+		"blank name":        func(e *format.Entry) { e.Name = " " },
+		"blank class":       func(e *format.Entry) { e.Class = "" },
+		"unknown claim":     func(e *format.Entry) { e.Claims["no_such_claim"] = claims.ClassMeasured },
+		"class not allowed": func(e *format.Entry) { e.Claims["pcrs"] = claims.ClassEndorsed },
+		"blank purpose":     func(e *format.Entry) { e.RootPurposes = []string{""} },
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			reg := format.NewRegistry()
+			e := entry("test/x", "tpm", nil)
+			mutate(&e)
+			require.ErrorIs(t, reg.Register(e), format.ErrInvalidEntry)
+			assert.Empty(t, reg.Names())
+		})
+	}
+}
+
+func TestRegistry_UndeclaredClaimIsRefused(t *testing.T) {
+	ctx := context.Background()
+	cases := map[string]map[string]claims.Class{
+		"a claim not declared":        {"pcrs": claims.ClassMeasured, "boot_state": claims.ClassMeasured},
+		"a claim under another class": {"ak_certificate_pem": claims.ClassVerified},
+	}
+	for name, produced := range cases {
+		t.Run(name, func(t *testing.T) {
+			reg := format.NewRegistry()
+			require.NoError(t, reg.Register(entry("test/quote", "tpm", produced)))
+			res, err := reg.Verify(ctx, format.Evidence{Format: "test/quote"})
+			requireNamed(t, err, format.ErrUndeclaredClaim, "test/quote")
+			assert.Nil(t, res)
+		})
+	}
+
+	t.Run("declared claims pass", func(t *testing.T) {
+		reg := format.NewRegistry()
+		produced := map[string]claims.Class{"pcrs": claims.ClassMeasured}
+		require.NoError(t, reg.Register(entry("test/quote", "tpm", produced)))
+		res, err := reg.Verify(ctx, format.Evidence{Format: "test/quote"})
+		require.NoError(t, err)
+		assert.Equal(t, "ok", res.Detail)
+	})
+}
+
+func TestRegistry_VerifierRefusals(t *testing.T) {
+	ctx := context.Background()
+	reg := format.NewRegistry()
+
+	noVerifier := entry("test/nover", "android", nil)
+	noVerifier.Verifier = nil
+	require.NoError(t, reg.Register(noVerifier))
+	_, err := reg.Verify(ctx, format.Evidence{Format: "test/nover"})
+	requireNamed(t, err, format.ErrNoVerifier, "test/nover")
+
+	nilResult := entry("test/nilres", "tpm", nil)
+	nilResult.Verifier = format.VerifierFunc(func(context.Context, format.Evidence) (*format.Result, error) { return nil, nil })
+	require.NoError(t, reg.Register(nilResult))
+	_, err = reg.Verify(ctx, format.Evidence{Format: "test/nilres"})
+	requireNamed(t, err, format.ErrNoResult, "test/nilres")
+
+	sentinel := errors.New("bad evidence")
+	failing := entry("test/fail", "tpm", nil)
+	var seen format.Evidence
+	failing.Verifier = format.VerifierFunc(func(_ context.Context, ev format.Evidence) (*format.Result, error) {
+		seen = ev
+		return nil, sentinel
+	})
+	require.NoError(t, reg.Register(failing))
+	_, err = reg.Verify(ctx, format.Evidence{Format: "test/fail", Nonce: []byte{1, 2}, Body: "body"})
+	require.ErrorIs(t, err, sentinel, "the verifier's own error is kept")
+	assert.Equal(t, []byte{1, 2}, seen.Nonce)
+	assert.Equal(t, "body", seen.Body)
+}
+
+func TestRegistry_ExceptionRecordingIsDeclared(t *testing.T) {
+	reg := format.NewRegistry()
+	require.NoError(t, reg.Register(appraisal.LaunchLogEntry()))
+
+	assert.True(t, reg.StartsAtBoot(appraisal.LaunchLogFormat))
+	assert.True(t, reg.RecordsExceptions(appraisal.LaunchLogFormat))
+
+	// A format that declares nothing is read as not recording them.
+	require.NoError(t, reg.Register(entry("test/silent-log", "tpm", nil)))
+	assert.False(t, reg.StartsAtBoot("test/silent-log"))
+	assert.False(t, reg.RecordsExceptions("test/silent-log"))
+	assert.False(t, reg.RecordsExceptions("test/unregistered"))
+	assert.False(t, reg.RecordsExceptions(""))
+}
+
+func TestRegistry_NamesAndRootPurposes(t *testing.T) {
+	reg := format.NewRegistry()
+	a := entry("test/b", "tpm", nil)
+	a.RootPurposes = []string{"ek-root", "ak-root"}
+	b := entry("test/a", "dice", nil)
+	b.RootPurposes = []string{"ak-root"}
+	require.NoError(t, reg.Register(a))
+	require.NoError(t, reg.Register(b))
+	assert.Equal(t, []format.Name{"test/a", "test/b"}, reg.Names())
+	assert.Equal(t, []string{"ak-root", "ek-root"}, reg.RootPurposes())
+
+	// The registry keeps its own copy of an entry.
+	got, err := reg.Lookup("test/b")
+	require.NoError(t, err)
+	got.Claims["boot_state"] = claims.ClassMeasured
+	got.RootPurposes[0] = "changed"
+	assert.Equal(t, []string{"ak-root", "ek-root"}, reg.RootPurposes())
+	again, err := reg.Lookup("test/b")
+	require.NoError(t, err)
+	assert.NotContains(t, again.Claims, "boot_state")
+}
+
+func TestRegistry_ConcurrentUse(t *testing.T) {
+	reg := format.NewRegistry()
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = reg.Register(entry(format.Name("test/"+string(rune('a'+i))), "tpm", nil))
+			_, _ = reg.Verify(context.Background(), format.Evidence{Format: "test/a"})
+			_ = reg.Names()
+		}()
+	}
+	wg.Wait()
+	assert.Len(t, reg.Names(), 8)
+}
