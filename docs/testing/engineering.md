@@ -695,7 +695,8 @@ paths.
 Every `integration-test-*` target runs in a shard or is listed, with the reason,
 in `unshardedSuites` (`internal/buildgates/unsharded_suites_test.go`); a new
 target in neither fails that test. A target whose prerequisites all run in a
-shard is covered by them only when its own recipe runs no tests. `make -j`
+shard is covered by them only when its own recipe is empty, or does nothing but
+print and make covered suites. `make -j`
 runs the suites `integration-test` names side by side, so no two of them use one
 compose project, the devcontainer's apart; `integration-test-sdk-go-remote` runs
 the API stack under a project of its own.
