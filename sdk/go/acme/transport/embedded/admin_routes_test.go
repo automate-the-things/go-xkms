@@ -260,6 +260,34 @@ func TestAdminRoutes_RequestInvokesHandler(t *testing.T) {
 	}
 }
 
+// TestAdminRoutes_KubernetesClusterCAMethods verifies that each cluster CA
+// handler receives the HTTP method its operation is documented with.
+func TestAdminRoutes_KubernetesClusterCAMethods(t *testing.T) {
+	t.Parallel()
+
+	adminSvc := newMockAdminService()
+	tr, err := NewTransport(&transport.Config{}, WithService(newMockRestService()), WithAdminService(adminSvc))
+	if err != nil {
+		t.Fatalf("NewTransport() error = %v", err)
+	}
+	defer tr.Close()
+
+	for method, want := range map[string]string{
+		"createKubernetesClusterCAs": http.MethodPost,
+		"getKubernetesClusterCAs":    http.MethodGet,
+		"rotateKubernetesClusterCAs": http.MethodPost,
+		"deleteKubernetesClusterCAs": http.MethodDelete,
+	} {
+		adminSvc.lastMethod = ""
+		if _, err := tr.Request(context.Background(), "admin.tenant.ca", method, map[string]string{"tenantId": "t1", "cluster_name": "prod"}); err != nil {
+			t.Fatalf("%s: Request() error = %v", method, err)
+		}
+		if adminSvc.lastMethod != want {
+			t.Errorf("%s: the handler received %q, want %q", method, adminSvc.lastMethod, want)
+		}
+	}
+}
+
 // TestAdminRoutes_WithoutAdminService verifies that admin routes are not registered when no admin service is provided.
 func TestAdminRoutes_WithoutAdminService(t *testing.T) {
 	t.Parallel()
