@@ -17,8 +17,14 @@ package awskms
 
 import (
 	"context"
+	"crypto/mldsa"
+	"crypto/x509"
+	"fmt"
+	"sync"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
+	awstypes "github.com/aws/aws-sdk-go-v2/service/kms/types"
 )
 
 // KMSClient defines the interface for AWS KMS operations.
@@ -49,6 +55,8 @@ type KMSClient interface {
 
 // MockKMSClient is a mock implementation of the KMSClient interface for testing.
 // Each operation can be customized by setting the corresponding function field.
+// Without one, CreateKey creates ML-DSA keys, and CreateAlias, GetPublicKey,
+// Sign and Verify serve the keys it created; every other call answers nil.
 type MockKMSClient struct {
 	CreateKeyFunc              func(ctx context.Context, params *kms.CreateKeyInput, optFns ...func(*kms.Options)) (*kms.CreateKeyOutput, error)
 	SignFunc                   func(ctx context.Context, params *kms.SignInput, optFns ...func(*kms.Options)) (*kms.SignOutput, error)
@@ -62,12 +70,92 @@ type MockKMSClient struct {
 	RotateKeyOnDemandFunc      func(ctx context.Context, params *kms.RotateKeyOnDemandInput, optFns ...func(*kms.Options)) (*kms.RotateKeyOnDemandOutput, error)
 	GetParametersForImportFunc func(ctx context.Context, params *kms.GetParametersForImportInput, optFns ...func(*kms.Options)) (*kms.GetParametersForImportOutput, error)
 	ImportKeyMaterialFunc      func(ctx context.Context, params *kms.ImportKeyMaterialInput, optFns ...func(*kms.Options)) (*kms.ImportKeyMaterialOutput, error)
+
+	// refuseMLDSA makes CreateKey refuse ML-DSA keys as an account without
+	// the offer does.
+	refuseMLDSA bool
+
+	mldsaMu      sync.Mutex // guards mldsaKeys and mldsaAliases
+	mldsaKeys    map[string]*mldsa.PrivateKey
+	mldsaAliases map[string]string
+}
+
+// mockMLDSAParameters maps the ML-DSA key specs to their parameter sets.
+var mockMLDSAParameters = map[awstypes.KeySpec]mldsa.Parameters{
+	awstypes.KeySpecMlDsa44: mldsa.MLDSA44(),
+	awstypes.KeySpecMlDsa65: mldsa.MLDSA65(),
+	awstypes.KeySpecMlDsa87: mldsa.MLDSA87(),
+}
+
+// createMLDSAKey creates and keeps an ML-DSA key.
+func (m *MockKMSClient) createMLDSAKey(spec awstypes.KeySpec, usage awstypes.KeyUsageType) (*kms.CreateKeyOutput, error) {
+	if m.refuseMLDSA {
+		return nil, &awstypes.UnsupportedOperationException{Message: aws.String("key spec " + string(spec) + " is not offered")}
+	}
+	if usage != awstypes.KeyUsageTypeSignVerify {
+		return nil, &awstypes.InvalidKeyUsageException{Message: aws.String("key usage " + string(usage))}
+	}
+	key, err := mldsa.GenerateKey(mockMLDSAParameters[spec])
+	if err != nil {
+		return nil, err
+	}
+
+	m.mldsaMu.Lock()
+	defer m.mldsaMu.Unlock()
+	if m.mldsaKeys == nil {
+		m.mldsaKeys = make(map[string]*mldsa.PrivateKey)
+	}
+	id := fmt.Sprintf("00000000-0000-4000-8000-%012x", len(m.mldsaKeys)+1)
+	m.mldsaKeys[id] = key
+	return &kms.CreateKeyOutput{KeyMetadata: &awstypes.KeyMetadata{
+		KeyId:    aws.String(id),
+		KeySpec:  spec,
+		KeyUsage: usage,
+		KeyState: awstypes.KeyStateEnabled,
+	}}, nil
+}
+
+// mldsaKey returns the ML-DSA key under a key ID or an alias, nil for none.
+func (m *MockKMSClient) mldsaKey(id string) *mldsa.PrivateKey {
+	m.mldsaMu.Lock()
+	defer m.mldsaMu.Unlock()
+	if target, ok := m.mldsaAliases[id]; ok {
+		id = target
+	}
+	return m.mldsaKeys[id]
+}
+
+// aliasMLDSAKey records an alias of a kept ML-DSA key and reports whether
+// there is such a key.
+func (m *MockKMSClient) aliasMLDSAKey(alias, id string) bool {
+	m.mldsaMu.Lock()
+	defer m.mldsaMu.Unlock()
+	if m.mldsaKeys[id] == nil {
+		return false
+	}
+	if m.mldsaAliases == nil {
+		m.mldsaAliases = make(map[string]string)
+	}
+	m.mldsaAliases[alias] = id
+	return true
+}
+
+// checkMLDSARequest refuses what AWS KMS refuses for an ML-DSA key: another
+// signing algorithm, a digest, and a message over the size limit.
+func checkMLDSARequest(algorithm awstypes.SigningAlgorithmSpec, messageType awstypes.MessageType, message []byte) error {
+	if algorithm != awstypes.SigningAlgorithmSpecMlDsaShake256 || messageType != awstypes.MessageTypeRaw || len(message) > 4096 {
+		return &awstypes.InvalidKeyUsageException{Message: aws.String(fmt.Sprintf("%s over %s of %d bytes", algorithm, messageType, len(message)))}
+	}
+	return nil
 }
 
 // CreateKey mocks the CreateKey operation.
 func (m *MockKMSClient) CreateKey(ctx context.Context, params *kms.CreateKeyInput, optFns ...func(*kms.Options)) (*kms.CreateKeyOutput, error) {
 	if m.CreateKeyFunc != nil {
 		return m.CreateKeyFunc(ctx, params, optFns...)
+	}
+	if _, ok := mockMLDSAParameters[params.KeySpec]; ok {
+		return m.createMLDSAKey(params.KeySpec, params.KeyUsage)
 	}
 	return nil, nil
 }
@@ -77,6 +165,16 @@ func (m *MockKMSClient) Sign(ctx context.Context, params *kms.SignInput, optFns 
 	if m.SignFunc != nil {
 		return m.SignFunc(ctx, params, optFns...)
 	}
+	if key := m.mldsaKey(aws.ToString(params.KeyId)); key != nil {
+		if err := checkMLDSARequest(params.SigningAlgorithm, params.MessageType, params.Message); err != nil {
+			return nil, err
+		}
+		signature, err := key.Sign(nil, params.Message, nil)
+		if err != nil {
+			return nil, err
+		}
+		return &kms.SignOutput{KeyId: params.KeyId, Signature: signature, SigningAlgorithm: params.SigningAlgorithm}, nil
+	}
 	return nil, nil
 }
 
@@ -85,6 +183,15 @@ func (m *MockKMSClient) Verify(ctx context.Context, params *kms.VerifyInput, opt
 	if m.VerifyFunc != nil {
 		return m.VerifyFunc(ctx, params, optFns...)
 	}
+	if key := m.mldsaKey(aws.ToString(params.KeyId)); key != nil {
+		if err := checkMLDSARequest(params.SigningAlgorithm, params.MessageType, params.Message); err != nil {
+			return nil, err
+		}
+		if err := mldsa.Verify(key.PublicKey(), params.Message, params.Signature, nil); err != nil {
+			return nil, &awstypes.KMSInvalidSignatureException{Message: aws.String(err.Error())}
+		}
+		return &kms.VerifyOutput{KeyId: params.KeyId, SignatureValid: true, SigningAlgorithm: params.SigningAlgorithm}, nil
+	}
 	return nil, nil
 }
 
@@ -92,6 +199,13 @@ func (m *MockKMSClient) Verify(ctx context.Context, params *kms.VerifyInput, opt
 func (m *MockKMSClient) GetPublicKey(ctx context.Context, params *kms.GetPublicKeyInput, optFns ...func(*kms.Options)) (*kms.GetPublicKeyOutput, error) {
 	if m.GetPublicKeyFunc != nil {
 		return m.GetPublicKeyFunc(ctx, params, optFns...)
+	}
+	if key := m.mldsaKey(aws.ToString(params.KeyId)); key != nil {
+		der, err := x509.MarshalPKIXPublicKey(key.PublicKey())
+		if err != nil {
+			return nil, err
+		}
+		return &kms.GetPublicKeyOutput{KeyId: params.KeyId, PublicKey: der, KeyUsage: awstypes.KeyUsageTypeSignVerify}, nil
 	}
 	return nil, nil
 }
@@ -116,6 +230,9 @@ func (m *MockKMSClient) DescribeKey(ctx context.Context, params *kms.DescribeKey
 func (m *MockKMSClient) CreateAlias(ctx context.Context, params *kms.CreateAliasInput, optFns ...func(*kms.Options)) (*kms.CreateAliasOutput, error) {
 	if m.CreateAliasFunc != nil {
 		return m.CreateAliasFunc(ctx, params, optFns...)
+	}
+	if m.aliasMLDSAKey(aws.ToString(params.AliasName), aws.ToString(params.TargetKeyId)) {
+		return &kms.CreateAliasOutput{}, nil
 	}
 	return nil, nil
 }
