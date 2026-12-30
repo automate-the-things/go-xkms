@@ -16,7 +16,7 @@ func (p emptyPIN) WithBytes(fn func([]byte) error) error {
 }
 
 // TestOpen_KeyRefused: each way a key can be other than the provider asks is
-// refused under its own name, and the login is ended.
+// refused under its own name, and the login ends with the sessions.
 func TestOpen_KeyRefused(t *testing.T) {
 	set := func(kind ulong, value ...byte) func(*fakeToken) {
 		return func(f *fakeToken) { f.objects[0][kind] = value }
@@ -61,7 +61,8 @@ func TestOpen_KeyRefused(t *testing.T) {
 			require.ErrorIs(t, err, tc.reason)
 			require.Contains(t, err.Error(), "a100b2", "the error names the CKA_ID")
 			require.Equal(t, 1, m.calls[fnLogin])
-			require.Equal(t, 1, m.calls[fnLogout])
+			require.Zero(t, m.calls[fnLogout])
+			require.False(t, m.tokens[0].loggedIn)
 			if tc.attribute == "" {
 				var selection *KeySelectionError
 				require.ErrorAs(t, err, &selection)
