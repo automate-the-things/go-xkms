@@ -184,9 +184,8 @@ func TestDilithium2Integration_InvalidSignatures(t *testing.T) {
 	// Test modified message
 	modifiedMessage := []byte("Modified message")
 	valid, err := d.Verify(modifiedMessage, signature, pubKey, nil)
-	if err == nil {
-		assert.False(t, valid, "Modified message should not verify")
-	}
+	require.NoError(t, err)
+	assert.False(t, valid, "Modified message should not verify")
 
 	// Test corrupted signature (flip bits)
 	corruptedSig := make([]byte, len(signature))
@@ -196,9 +195,8 @@ func TestDilithium2Integration_InvalidSignatures(t *testing.T) {
 	corruptedSig[len(corruptedSig)-1] ^= 0xFF
 
 	valid, err = d.Verify(message, corruptedSig, pubKey, nil)
-	if err == nil {
-		assert.False(t, valid, "Corrupted signature should not verify")
-	}
+	require.NoError(t, err)
+	assert.False(t, valid, "Corrupted signature should not verify")
 
 	// Test wrong public key
 	d2, err := dilithium2.New()
@@ -209,9 +207,8 @@ func TestDilithium2Integration_InvalidSignatures(t *testing.T) {
 	require.NoError(t, err)
 
 	valid, err = d.Verify(message, signature, wrongPubKey, nil)
-	if err == nil {
-		assert.False(t, valid, "Wrong public key should not verify")
-	}
+	require.NoError(t, err)
+	assert.False(t, valid, "Wrong public key should not verify")
 }
 
 // TestDilithium2Integration_ConcurrentOperations tests thread safety

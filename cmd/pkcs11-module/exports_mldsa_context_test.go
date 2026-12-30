@@ -15,6 +15,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/binary"
 	"math"
 	"reflect"
 	"runtime"
@@ -32,19 +33,40 @@ const (
 	hedgePreferred        = 0
 	hedgeRequired         = 1
 	deterministicRequired = 2
-
-	// signContextSize is sizeof(CK_SIGN_ADDITIONAL_CONTEXT) on LP64.
-	signContextSize = 24
 )
+
+// signContextLayout is where a caller of this platform puts the fields of
+// CK_SIGN_ADDITIONAL_CONTEXT. It is stated here a second time, in Go, so that
+// the layout of the C header is checked against something other than itself.
+//
+// CK_ULONG is an unsigned long: four bytes on Windows, where the structure is
+// packed, and as wide as a pointer elsewhere.
+func signContextLayout(goos string) (ulong, context, length, size int) {
+	const pointer = int(unsafe.Sizeof(uintptr(0)))
+	ulong = pointer
+	if goos == "windows" {
+		ulong = 4
+	}
+	return ulong, ulong, ulong + pointer, 2*ulong + pointer
+}
+
+var signContextULong, signContextPointerOffset, signContextLengthOffset, signContextSize = signContextLayout(runtime.GOOS)
+
+// putSignContextULong writes a CK_ULONG field of the structure.
+func putSignContextULong(buf []byte, offset int, v uint64) {
+	var field [8]byte
+	binary.LittleEndian.PutUint64(field[:], v)
+	copy(buf[offset:offset+signContextULong], field[:])
+}
 
 // signContextBuf lays out a CK_SIGN_ADDITIONAL_CONTEXT.
 func signContextBuf(t testing.TB, hedge uint64, context []byte) []byte {
 	buf := newAlignedBuf(signContextSize)
-	putULong(buf, 0, hedge)
+	putSignContextULong(buf, 0, hedge)
 	if len(context) != 0 {
-		putPtr(t, buf, 8, bytePtr(context))
+		putPtr(t, buf, signContextPointerOffset, bytePtr(context))
 	}
-	putULong(buf, 16, uint64(len(context)))
+	putSignContextULong(buf, signContextLengthOffset, uint64(len(context)))
 	return buf
 }
 
@@ -168,21 +190,55 @@ func messageBeginViaC(fn any, session module.SessionHandle, param []byte) module
 	return module.CK_RV(out[0].Uint())
 }
 
+// TestSignContextLayout checks the size and the offsets of
+// CK_SIGN_ADDITIONAL_CONTEXT that the module reads against those of each
+// platform. The compiler checks the same sums in the C header, so a build for
+// another platform fails where this test does not run.
+func TestSignContextLayout(t *testing.T) {
+	type layout struct{ ulong, context, length, size int }
+	pointer := int(unsafe.Sizeof(uintptr(0)))
+	platforms := map[string]layout{
+		"windows": {ulong: 4, context: 4, length: 4 + pointer, size: 8 + pointer},
+		"linux":   {ulong: pointer, context: pointer, length: 2 * pointer, size: 3 * pointer},
+		"darwin":  {ulong: pointer, context: pointer, length: 2 * pointer, size: 3 * pointer},
+	}
+	for goos, want := range platforms {
+		var got layout
+		got.ulong, got.context, got.length, got.size = signContextLayout(goos)
+		if got != want {
+			t.Errorf("%s: layout = %+v, want %+v", goos, got, want)
+		}
+	}
+
+	if got := mechanismParameterDecoders[module.CKM_ML_DSA].StructSize; int(got) != signContextSize {
+		t.Fatalf("sizeof(CK_SIGN_ADDITIONAL_CONTEXT) = %d, want %d on %s", got, signContextSize, runtime.GOOS)
+	}
+	context := []byte("tls")
+	buf := signContextBuf(t, deterministicRequired, context)
+	hedge, pointerField, length := signContextFields(unsafe.Pointer(&buf[0]))
+	runtime.KeepAlive(buf)
+	if hedge != deterministicRequired || pointerField != bytePtr(context) || int(length) != len(context) {
+		t.Fatalf("fields = %d, %p, %d, want %d, %p, %d",
+			hedge, pointerField, length, deterministicRequired, bytePtr(context), len(context))
+	}
+}
+
 func TestDecodeSignAdditionalContext(t *testing.T) {
 	longest := bytes.Repeat([]byte{7}, 255)
 	nullContext := newAlignedBuf(signContextSize)
-	putULong(nullContext, 16, 4)
+	putSignContextULong(nullContext, signContextLengthOffset, 4)
 	unaddressable := signContextBuf(t, hedgePreferred, []byte("ctx"))
-	putULong(unaddressable, 16, math.MaxUint64)
+	putSignContextULong(unaddressable, signContextLengthOffset, math.MaxUint64)
 
 	cases := map[string]struct {
-		buf    []byte
-		want   []byte
-		wantOK bool
+		buf       []byte
+		want      []byte
+		wantHedge int
+		wantOK    bool
 	}{
 		"hedge preferred":          {buf: signContextBuf(t, hedgePreferred, []byte("tls")), want: []byte("tls"), wantOK: true},
-		"hedge required":           {buf: signContextBuf(t, hedgeRequired, []byte("tls")), want: []byte("tls"), wantOK: true},
-		"deterministic required":   {buf: signContextBuf(t, deterministicRequired, []byte("tls")), want: []byte("tls"), wantOK: true},
+		"hedge required":           {buf: signContextBuf(t, hedgeRequired, []byte("tls")), want: []byte("tls"), wantHedge: hedgeRequired, wantOK: true},
+		"deterministic required":   {buf: signContextBuf(t, deterministicRequired, []byte("tls")), want: []byte("tls"), wantHedge: deterministicRequired, wantOK: true},
 		"empty context":            {buf: signContextBuf(t, hedgePreferred, nil), wantOK: true},
 		"longest context":          {buf: signContextBuf(t, hedgePreferred, longest), want: longest, wantOK: true},
 		"context over 255 bytes":   {buf: signContextBuf(t, hedgePreferred, append(longest, 7))},
@@ -200,9 +256,14 @@ func TestDecodeSignAdditionalContext(t *testing.T) {
 			if !ok {
 				return
 			}
-			context, isBytes := got.([]byte)
-			if !isBytes || !bytes.Equal(context, tt.want) {
+			param, isParam := got.(*signAdditionalContext)
+			if !isParam || !bytes.Equal(param.SignContext(), tt.want) {
 				t.Fatalf("context = %v, want %v", got, tt.want)
+			}
+			if param.HedgeRequired() != (tt.wantHedge == hedgeRequired) ||
+				param.DeterministicRequired() != (tt.wantHedge == deterministicRequired) {
+				t.Fatalf("hedge required = %v, deterministic required = %v, want variant %d",
+					param.HedgeRequired(), param.DeterministicRequired(), tt.wantHedge)
 			}
 		})
 	}
@@ -386,7 +447,7 @@ func TestMLDSAMessage_NullParameterWithLength(t *testing.T) {
 	call := func(fn any, rest func(ft reflect.Type) []reflect.Value) module.CK_RV {
 		fv := reflect.ValueOf(fn)
 		ft := fv.Type()
-		args := []reflect.Value{scalarOf(ft, 0, uint64(session)), reflect.Zero(ft.In(1)), scalarOf(ft, 2, signContextSize)}
+		args := []reflect.Value{scalarOf(ft, 0, uint64(session)), reflect.Zero(ft.In(1)), scalarOf(ft, 2, uint64(signContextSize))}
 		out := fv.Call(append(args, rest(ft)...))
 		return module.CK_RV(out[0].Uint())
 	}
@@ -434,8 +495,9 @@ func signMessagePartViaC(session module.SessionHandle, param, part []byte) modul
 }
 
 // TestMLDSASignMessageNext_ContextIsFixedByFirstPart proves a message that has a
-// part keeps its context and its parts: a call that names another context is
-// refused, and the signature covers every part under the first context.
+// part keeps its context: a call that names another context is refused and ends
+// the message. Its parts and its kept signature are gone, and the message-based
+// process signs the next message.
 func TestMLDSASignMessageNext_ContextIsFixedByFirstPart(t *testing.T) {
 	m, session := newCryptoFixture(t)
 	_, priv, valid := generateMLDSAKeyPairViaC(t, m, session)
@@ -476,12 +538,7 @@ func TestMLDSASignMessageNext_ContextIsFixedByFirstPart(t *testing.T) {
 				}
 			}
 
-			if _, rv := signMessageParamViaC(C_SignMessageNext, session, other, last, mldsa65.SignatureSize); rv != module.CKR_ARGUMENTS_BAD {
-				t.Fatalf("C_SignMessageNext under another context = %s, want CKR_ARGUMENTS_BAD", rv)
-			}
-			if rv := signMessagePartViaC(session, other, last); rv != module.CKR_ARGUMENTS_BAD {
-				t.Fatalf("C_SignMessageNext(part) under another context = %s, want CKR_ARGUMENTS_BAD", rv)
-			}
+			// A Begin inside the message is refused and leaves it as it is.
 			if rv := messageBeginViaC(C_SignMessageBegin, session, other); rv != module.CKR_ARGUMENTS_BAD {
 				t.Fatalf("C_SignMessageBegin under another context = %s, want CKR_ARGUMENTS_BAD", rv)
 			}
@@ -489,6 +546,23 @@ func TestMLDSASignMessageNext_ContextIsFixedByFirstPart(t *testing.T) {
 				t.Fatalf("C_SignMessageBegin inside a message = %s, want CKR_OPERATION_ACTIVE", rv)
 			}
 
+			if _, rv := signMessageParamViaC(C_SignMessageNext, session, other, last, mldsa65.SignatureSize); rv != module.CKR_ARGUMENTS_BAD {
+				t.Fatalf("C_SignMessageNext under another context = %s, want CKR_ARGUMENTS_BAD", rv)
+			}
+			if rv := signMessagePartViaC(session, other, last); rv != module.CKR_OPERATION_NOT_INITIALIZED {
+				t.Fatalf("C_SignMessageNext(part) after the refusal = %s, want CKR_OPERATION_NOT_INITIALIZED", rv)
+			}
+			if _, rv := signMessageParamViaC(C_SignMessageNext, session, sameContext, last, mldsa65.SignatureSize); rv != module.CKR_OPERATION_NOT_INITIALIZED {
+				t.Fatalf("C_SignMessageNext(last part) after the refusal = %s, want CKR_OPERATION_NOT_INITIALIZED", rv)
+			}
+
+			// A fresh message with the same parts is signed under its own context.
+			if rv := messageBeginViaC(C_SignMessageBegin, session, param); rv != module.CKR_OK {
+				t.Fatalf("C_SignMessageBegin after the refusal = %s, want CKR_OK", rv)
+			}
+			if rv := signMessagePartViaC(session, nil, first); rv != module.CKR_OK {
+				t.Fatalf("C_SignMessageNext(first part) of the fresh message = %s, want CKR_OK", rv)
+			}
 			signature, rv := signMessageParamViaC(C_SignMessageNext, session, sameContext, last, mldsa65.SignatureSize)
 			if rv != module.CKR_OK {
 				t.Fatalf("C_SignMessageNext(last part) = %s, want CKR_OK", rv)
@@ -514,8 +588,9 @@ func TestMLDSASignMessageNext_ContextIsFixedByFirstPart(t *testing.T) {
 }
 
 // TestMLDSASignMessageNext_CollectsWithoutThePart proves the call that collects
-// a kept signature may leave the last part out, and that a different part is
-// refused because the signature does not cover it.
+// a kept signature may leave the last part out, and that a different or a
+// further part is refused and ends the message, because the signature does not
+// cover it.
 func TestMLDSASignMessageNext_CollectsWithoutThePart(t *testing.T) {
 	m, session := newCryptoFixture(t)
 	_, priv, valid := generateMLDSAKeyPairViaC(t, m, session)
@@ -524,21 +599,38 @@ func TestMLDSASignMessageNext_CollectsWithoutThePart(t *testing.T) {
 	if rv := messageInitViaC(t, C_MessageSignInit, session, buildCMechanism(module.CKM_ML_DSA), priv); rv != module.CKR_OK {
 		t.Fatalf("C_MessageSignInit = %s, want CKR_OK", rv)
 	}
-	if rv := messageBeginViaC(C_SignMessageBegin, session, nil); rv != module.CKR_OK {
-		t.Fatalf("C_SignMessageBegin = %s, want CKR_OK", rv)
+	// queried is a message whose length query was made.
+	queried := func(t *testing.T) {
+		t.Helper()
+		if rv := messageBeginViaC(C_SignMessageBegin, session, nil); rv != module.CKR_OK {
+			t.Fatalf("C_SignMessageBegin = %s, want CKR_OK", rv)
+		}
+		if rv := signMessagePartViaC(session, nil, first); rv != module.CKR_OK {
+			t.Fatalf("C_SignMessageNext(first part) = %s, want CKR_OK", rv)
+		}
+		if _, rv := signMessageParamViaC(C_SignMessageNext, session, nil, last, 0); rv != module.CKR_OK {
+			t.Fatalf("C_SignMessageNext length query = %s, want CKR_OK", rv)
+		}
 	}
-	if rv := signMessagePartViaC(session, nil, first); rv != module.CKR_OK {
-		t.Fatalf("C_SignMessageNext(first part) = %s, want CKR_OK", rv)
+	assertEnded := func(t *testing.T) {
+		t.Helper()
+		if _, rv := signMessageParamViaC(C_SignMessageNext, session, nil, nil, mldsa65.SignatureSize); rv != module.CKR_OPERATION_NOT_INITIALIZED {
+			t.Fatalf("C_SignMessageNext after the refusal = %s, want CKR_OPERATION_NOT_INITIALIZED", rv)
+		}
 	}
-	if _, rv := signMessageParamViaC(C_SignMessageNext, session, nil, last, 0); rv != module.CKR_OK {
-		t.Fatalf("C_SignMessageNext length query = %s, want CKR_OK", rv)
-	}
+
+	queried(t)
 	if _, rv := signMessageParamViaC(C_SignMessageNext, session, nil, []byte("other part"), mldsa65.SignatureSize); rv != module.CKR_ARGUMENTS_BAD {
 		t.Fatalf("C_SignMessageNext(another part) = %s, want CKR_ARGUMENTS_BAD", rv)
 	}
+	assertEnded(t)
+	queried(t)
 	if rv := signMessagePartViaC(session, nil, last); rv != module.CKR_ARGUMENTS_BAD {
 		t.Fatalf("C_SignMessageNext(one more part) = %s, want CKR_ARGUMENTS_BAD", rv)
 	}
+	assertEnded(t)
+
+	queried(t)
 	signature, rv := signMessageParamViaC(C_SignMessageNext, session, nil, nil, mldsa65.SignatureSize)
 	if rv != module.CKR_OK || !valid(append(bytes.Clone(first), last...), "", signature) {
 		t.Fatalf("C_SignMessageNext without the part = %s, want CKR_OK and a signature over both parts", rv)
@@ -546,7 +638,7 @@ func TestMLDSASignMessageNext_CollectsWithoutThePart(t *testing.T) {
 }
 
 // TestMLDSAVerifyMessageNext_ContextIsFixedByFirstPart proves a message under
-// verification keeps its context and its parts as well.
+// verification keeps its context as well, and that naming another one ends it.
 func TestMLDSAVerifyMessageNext_ContextIsFixedByFirstPart(t *testing.T) {
 	m, session := newCryptoFixture(t)
 	pub, priv, _ := generateMLDSAKeyPairViaC(t, m, session)
@@ -569,15 +661,122 @@ func TestMLDSAVerifyMessageNext_ContextIsFixedByFirstPart(t *testing.T) {
 	if rv := verifyMessageParamViaC(C_VerifyMessageNext, session, param, first, nil); rv != module.CKR_OK {
 		t.Fatalf("C_VerifyMessageNext(first part) = %s, want CKR_OK", rv)
 	}
+	if rv := messageBeginViaC(C_VerifyMessageBegin, session, other); rv != module.CKR_ARGUMENTS_BAD {
+		t.Fatalf("C_VerifyMessageBegin under another context = %s, want CKR_ARGUMENTS_BAD", rv)
+	}
 	if rv := verifyMessageParamViaC(C_VerifyMessageNext, session, other, last, signature); rv != module.CKR_ARGUMENTS_BAD {
 		t.Fatalf("C_VerifyMessageNext under another context = %s, want CKR_ARGUMENTS_BAD", rv)
 	}
-	if rv := messageBeginViaC(C_VerifyMessageBegin, session, other); rv != module.CKR_ARGUMENTS_BAD {
-		t.Fatalf("C_VerifyMessageBegin under another context = %s, want CKR_ARGUMENTS_BAD", rv)
+	if rv := verifyMessageParamViaC(C_VerifyMessageNext, session, nil, last, signature); rv != module.CKR_OPERATION_NOT_INITIALIZED {
+		t.Fatalf("C_VerifyMessageNext(last part) after the refusal = %s, want CKR_OPERATION_NOT_INITIALIZED", rv)
+	}
+
+	// The process verifies a fresh message with the same parts.
+	if rv := messageBeginViaC(C_VerifyMessageBegin, session, param); rv != module.CKR_OK {
+		t.Fatalf("C_VerifyMessageBegin after the refusal = %s, want CKR_OK", rv)
+	}
+	if rv := verifyMessageParamViaC(C_VerifyMessageNext, session, nil, first, nil); rv != module.CKR_OK {
+		t.Fatalf("C_VerifyMessageNext(first part) of the fresh message = %s, want CKR_OK", rv)
 	}
 	if rv := verifyMessageParamViaC(C_VerifyMessageNext, session, nil, last, signature); rv != module.CKR_OK {
 		t.Fatalf("C_VerifyMessageNext(last part) = %s, want CKR_OK", rv)
 	}
+}
+
+// TestMessageNext_RefusedArgumentsEndTheMessage proves a Next call whose
+// arguments are refused before the module sees them ends the message too, for a
+// mechanism with a context and for one without.
+func TestMessageNext_RefusedArgumentsEndTheMessage(t *testing.T) {
+	m, session := newCryptoFixture(t)
+	mldsaPub, mldsaPriv, _ := generateMLDSAKeyPairViaC(t, m, session)
+	rsaPub, rsaPriv := generateRSAKeyPairViaC(t, session)
+	data := []byte("a part")
+
+	// next calls a Next function with a part of the given address and length.
+	next := func(fn any, param []byte, paramLen int, part, signature reflect.Value, partLen, lastArg uint64) module.CK_RV {
+		fv := reflect.ValueOf(fn)
+		ft := fv.Type()
+		last := reflect.Zero(ft.In(6))
+		if lastArg != 0 {
+			last = scalarOf(ft, 6, lastArg)
+		}
+		if !part.IsValid() {
+			part = reflect.Zero(ft.In(3))
+		}
+		if !signature.IsValid() {
+			signature = reflect.Zero(ft.In(5))
+		}
+		out := fv.Call([]reflect.Value{scalarOf(ft, 0, uint64(session)), messageParamPtr(param, ft),
+			scalarOf(ft, 2, uint64(paramLen)), part, scalarOf(ft, 4, partLen), signature, last})
+		runtime.KeepAlive(param)
+		return module.CK_RV(out[0].Uint())
+	}
+	var none reflect.Value
+	short := newAlignedBuf(signContextSize - 8)
+	refusals := map[string]struct {
+		call       func(fn any) module.CK_RV
+		want       module.CK_RV
+		verifyOnly bool
+	}{
+		"short parameter": {want: module.CKR_MECHANISM_PARAM_INVALID, call: func(fn any) module.CK_RV {
+			return next(fn, short, len(short), none, none, 0, 0)
+		}},
+		"NULL parameter with a length": {want: module.CKR_ARGUMENTS_BAD, call: func(fn any) module.CK_RV {
+			return next(fn, nil, signContextSize, none, none, 0, 0)
+		}},
+		"NULL part with a length": {want: module.CKR_ARGUMENTS_BAD, call: func(fn any) module.CK_RV {
+			return next(fn, nil, 0, none, none, 4, 0)
+		}},
+		"NULL signature with a length": {verifyOnly: true, want: module.CKR_ARGUMENTS_BAD, call: func(fn any) module.CK_RV {
+			return next(fn, nil, 0, none, none, 0, 4)
+		}},
+	}
+
+	flows := []struct {
+		name              string
+		init, begin, next any
+		final             any
+		mechanism         module.MechanismType
+		key               module.ObjectHandle
+		verify            bool
+	}{
+		{"ML-DSA sign", C_MessageSignInit, C_SignMessageBegin, C_SignMessageNext, C_MessageSignFinal, module.CKM_ML_DSA, mldsaPriv, false},
+		{"RSA sign", C_MessageSignInit, C_SignMessageBegin, C_SignMessageNext, C_MessageSignFinal, module.CKM_SHA256_RSA_PKCS, rsaPriv, false},
+		{"ML-DSA verify", C_MessageVerifyInit, C_VerifyMessageBegin, C_VerifyMessageNext, C_MessageVerifyFinal, module.CKM_ML_DSA, mldsaPub, true},
+		{"RSA verify", C_MessageVerifyInit, C_VerifyMessageBegin, C_VerifyMessageNext, C_MessageVerifyFinal, module.CKM_SHA256_RSA_PKCS, rsaPub, true},
+	}
+	for _, flow := range flows {
+		for name, refusal := range refusals {
+			if refusal.verifyOnly && !flow.verify {
+				continue
+			}
+			t.Run(flow.name+"/"+name, func(t *testing.T) {
+				part := func() module.CK_RV {
+					return next(flow.next, nil, 0, setBufferPtr(data, reflect.TypeOf(flow.next), 3), none, uint64(len(data)), 0)
+				}
+				if rv := messageInitViaC(t, flow.init, session, buildCMechanism(flow.mechanism), flow.key); rv != module.CKR_OK {
+					t.Fatalf("init = %s, want CKR_OK", rv)
+				}
+				defer messageFinalViaC(t, flow.final, session)
+				if rv := messageBeginViaC(flow.begin, session, nil); rv != module.CKR_OK {
+					t.Fatalf("Begin = %s, want CKR_OK", rv)
+				}
+				if rv := part(); rv != module.CKR_OK {
+					t.Fatalf("Next = %s, want CKR_OK", rv)
+				}
+				if rv := refusal.call(flow.next); rv != refusal.want {
+					t.Fatalf("refused Next = %s, want %s", rv, refusal.want)
+				}
+				if rv := part(); rv != module.CKR_OPERATION_NOT_INITIALIZED {
+					t.Fatalf("Next after the refusal = %s, want CKR_OPERATION_NOT_INITIALIZED", rv)
+				}
+				if rv := messageBeginViaC(flow.begin, session, nil); rv != module.CKR_OK {
+					t.Fatalf("Begin after the refusal = %s, want CKR_OK", rv)
+				}
+			})
+		}
+	}
+	runtime.KeepAlive(data)
 }
 
 // TestRSASignMessageNext_TwoCallForm proves the last C_SignMessageNext follows

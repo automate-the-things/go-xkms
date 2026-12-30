@@ -1032,12 +1032,22 @@ typedef CK_ULONG CK_HEDGE_TYPE;
 
 /* ML-DSA signature parameters (v3.2 section 6.67.5,
  * CK_SIGN_ADDITIONAL_CONTEXT). Absence of this parameter (NULL pParameter)
- * selects the empty FIPS 204 context and CKH_HEDGE_PREFERRED. */
+ * selects the empty FIPS 204 context and CKH_HEDGE_PREFERRED.
+ *
+ * Cryptoki packs its structures to one byte on Windows and nowhere else. This
+ * one is packed because callers there lay it out so. Its fields can be
+ * misaligned then: Go code reads them through a C function. */
+#ifdef _WIN32
+#pragma pack(push, 1)
+#endif
 typedef struct CK_SIGN_ADDITIONAL_CONTEXT {
     CK_HEDGE_TYPE hedgeVariant;
     CK_BYTE_PTR pContext;
     CK_ULONG ulContextLen;
 } CK_SIGN_ADDITIONAL_CONTEXT;
+#ifdef _WIN32
+#pragma pack(pop)
+#endif
 
 typedef CK_SIGN_ADDITIONAL_CONTEXT *CK_SIGN_ADDITIONAL_CONTEXT_PTR;
 

@@ -2498,7 +2498,7 @@ func TestPkcs11QuantumPublicKey(t *testing.T) {
 
 // TestPkcs11MLDSASigner_Public verifies the Public() method of pkcs11MLDSASigner.
 func TestPkcs11MLDSASigner_Public(t *testing.T) {
-	t.Run("returns pkcs11QuantumPublicKey on first call", func(t *testing.T) {
+	t.Run("returns pkcs11MLDSAPublicKey on first call", func(t *testing.T) {
 		signer := &pkcs11MLDSASigner{
 			pool:          &SessionPool{},
 			publicHandle:  pkcs11.ObjectHandle(1),
@@ -2513,9 +2513,9 @@ func TestPkcs11MLDSASigner_Public(t *testing.T) {
 			t.Fatal("Public() returned nil")
 		}
 
-		qpk, ok := pubKey.(*pkcs11QuantumPublicKey)
+		qpk, ok := pubKey.(*pkcs11MLDSAPublicKey)
 		if !ok {
-			t.Fatalf("Public() returned %T, want *pkcs11QuantumPublicKey", pubKey)
+			t.Fatalf("Public() returned %T, want *pkcs11MLDSAPublicKey", pubKey)
 		}
 
 		if qpk.Algorithm() != "ML-DSA-44" {
