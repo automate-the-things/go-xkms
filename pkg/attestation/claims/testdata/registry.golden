@@ -10,10 +10,12 @@ layer firmware
   pcrs type=indexed_digest classes=[measured] default=customer floor=member mandatory=true
   security_events type=bytes classes=[measured] default=party floor=party mandatory=false
   firmware_stages type=stage_list classes=[measured endorsed] default=customer floor=member mandatory=false
+  uefi_firmware type=stage_list classes=[measured] default=party floor=party mandatory=false
 layer boot
   event_log type=bytes classes=[measured] default=party floor=party mandatory=false
   boot_state type=string classes=[measured verified] default=member floor=public mandatory=false
   boot_stages type=stage_list classes=[measured endorsed] default=customer floor=member mandatory=false
+  uefi_boot type=stage_list classes=[measured] default=party floor=party mandatory=false
 layer os
   ima_measurements type=object classes=[measured declared] default=party floor=party mandatory=false
   ima_policy_exceptions type=string_list classes=[endorsed] default=party floor=party mandatory=false

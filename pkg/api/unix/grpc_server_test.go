@@ -30,7 +30,10 @@ import (
 // assigned the gRPC server field, replacing a socket-existence poll followed
 // by a fixed "additional wait" sleep: the socket file appears (net.Listen)
 // before the gRPC server field is assigned (grpc.NewServer under s.mu), so
-// polling the socket alone does not prove the field is set yet.
+// polling the socket alone does not prove the field is set yet. The field also
+// proves the socket accepts connections, since Start assigns it only after
+// net.Listen returned: no probe connection is needed, and none is made, because
+// callers count this listener's peers and connections.
 func waitForGRPCServerReady(t *testing.T, server *GRPCServer, socketPath string) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)

@@ -15,12 +15,21 @@ package quic
 
 import (
 	"context"
+	"crypto/tls"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
 	"testing"
+	"time"
 
+	"github.com/quic-go/quic-go/http3"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/rest/wire"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 )
 
 // TestAttestationAppraisal_RefusesANilRequest refuses a nil request before
@@ -80,4 +89,186 @@ func TestAttestationAppraisal_NotConnected(t *testing.T) {
 	for name, call := range calls {
 		t.Run(name, func(t *testing.T) { assert.ErrorIs(t, call(), ErrNotConnected) })
 	}
+}
+
+// TestAttestationAppraisal_RoundTrip sends every operation to a real HTTP/3
+// listener and checks the request the server read and the response the
+// transport decoded.
+func TestAttestationAppraisal_RoundTrip(t *testing.T) {
+	const (
+		endorsementJSON = `{"name":"root","kind":"ak-root","certificate_pem":"cGVt","created_at":"2026-01-02T03:04:05Z"}`
+		valuesJSON      = `{"name":"golden","manifest_id":"m1","signer":"release","pcr_indices":[0,7],"stored_at":"2026-01-02T03:04:05Z"}`
+	)
+	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	endorsement := &transport.AttestationEndorsement{
+		Name: "root", Kind: appraisal.EndorsementAKRoot, CertificatePEM: []byte("pem"), CreatedAt: at,
+	}
+	values := &transport.AttestationReferenceValues{
+		Name: "golden", ManifestID: "m1", Signer: "release", PCRIndices: []uint32{0, 7}, StoredAt: at,
+	}
+
+	cases := []struct {
+		name        string
+		status      int
+		response    string
+		call        func(context.Context, *Transport) (any, error)
+		wantRequest string
+		wantBody    string
+		want        any
+	}{
+		{
+			name: "put endorsement", status: http.StatusOK, response: endorsementJSON,
+			call: func(ctx context.Context, tr *Transport) (any, error) {
+				return tr.PutAttestationEndorsement(ctx, &transport.PutAttestationEndorsementRequest{
+					Name: "root", Kind: appraisal.EndorsementAKRoot, CertificatePEM: []byte("pem"),
+				})
+			},
+			wantRequest: "PUT /api/v1/attestation/endorsements",
+			wantBody:    `{"name":"root","kind":"ak-root","certificate_pem":"cGVt"}`,
+			want:        endorsement,
+		},
+		{
+			name: "list endorsements", status: http.StatusOK, response: `{"endorsements":[` + endorsementJSON + `]}`,
+			call: func(ctx context.Context, tr *Transport) (any, error) {
+				return tr.ListAttestationEndorsements(ctx, &transport.ListAttestationEndorsementsRequest{Kind: appraisal.EndorsementAKRoot})
+			},
+			wantRequest: "GET /api/v1/attestation/endorsements?kind=ak-root",
+			want: &transport.ListAttestationEndorsementsResponse{
+				Endorsements: []*transport.AttestationEndorsement{endorsement},
+			},
+		},
+		{
+			name: "delete endorsement", status: http.StatusNoContent,
+			call: func(ctx context.Context, tr *Transport) (any, error) {
+				return nil, tr.DeleteAttestationEndorsement(ctx, &transport.DeleteAttestationEndorsementRequest{Name: "root"})
+			},
+			wantRequest: "DELETE /api/v1/attestation/endorsements?name=root",
+		},
+		{
+			name: "put reference values", status: http.StatusOK, response: valuesJSON,
+			call: func(ctx context.Context, tr *Transport) (any, error) {
+				return tr.PutAttestationReferenceValues(ctx, &transport.PutAttestationReferenceValuesRequest{
+					Name: "golden", SignedCoRIM: []byte("corim"),
+				})
+			},
+			wantRequest: "PUT /api/v1/attestation/reference-values",
+			wantBody:    `{"name":"golden","signed_corim":"Y29yaW0="}`,
+			want:        values,
+		},
+		{
+			name: "get reference values", status: http.StatusOK, response: valuesJSON,
+			call: func(ctx context.Context, tr *Transport) (any, error) {
+				return tr.GetAttestationReferenceValues(ctx, &transport.GetAttestationReferenceValuesRequest{Name: "golden"})
+			},
+			wantRequest: "GET /api/v1/attestation/reference-values/entry?name=golden",
+			want:        values,
+		},
+		{
+			name: "list reference values", status: http.StatusOK, response: `{"reference_values":[` + valuesJSON + `]}`,
+			call: func(ctx context.Context, tr *Transport) (any, error) {
+				return tr.ListAttestationReferenceValues(ctx)
+			},
+			wantRequest: "GET /api/v1/attestation/reference-values",
+			want: &transport.ListAttestationReferenceValuesResponse{
+				ReferenceValues: []*transport.AttestationReferenceValues{values},
+			},
+		},
+		{
+			name: "delete reference values", status: http.StatusNoContent,
+			call: func(ctx context.Context, tr *Transport) (any, error) {
+				return nil, tr.DeleteAttestationReferenceValues(ctx, &transport.DeleteAttestationReferenceValuesRequest{Name: "golden"})
+			},
+			wantRequest: "DELETE /api/v1/attestation/reference-values/entry?name=golden",
+		},
+		{
+			name: "appraise", status: http.StatusOK,
+			response: `{"id":"r1","platform_class":"tpm","verified":true,"reference_values":"golden","manifest_id":"m1"}`,
+			call: func(ctx context.Context, tr *Transport) (any, error) {
+				return tr.AppraiseAttestationQuote(ctx, &transport.AppraiseAttestationQuoteRequest{
+					AKCertificatePEM: []byte("pem"), Quote: []byte("quote"), Signature: []byte("sig"),
+					Nonce: []byte("nonce"), PCRs: map[uint32][]byte{7: []byte("pcr")}, ReferenceValues: "golden",
+				})
+			},
+			wantRequest: "POST /api/v1/attestation/appraise",
+			wantBody: `{"ak_certificate_pem":"cGVt","quote":"cXVvdGU=","signature":"c2ln","nonce":"bm9uY2U=",` +
+				`"pcrs":{"7":"cGNy"},"reference_values":"golden"}`,
+			want: &transport.AttestationResult{
+				ID: "r1", PlatformClass: "tpm", Verified: true, ReferenceValues: "golden", ManifestID: "m1",
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			tr, requests := connectAppraisalHTTP3(ctx, t, tc.status, tc.response)
+
+			got, err := tc.call(ctx, tr)
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+			require.Len(t, requests, 1)
+			req := <-requests
+			assert.Equal(t, tc.wantRequest, req.line)
+			assert.Equal(t, 3, req.protoMajor)
+			if tc.wantBody == "" {
+				assert.Empty(t, req.body)
+				return
+			}
+			assert.JSONEq(t, tc.wantBody, req.body)
+		})
+	}
+}
+
+// appraisalRequest is what the HTTP/3 server read of one request.
+type appraisalRequest struct {
+	line       string
+	body       string
+	protoMajor int
+}
+
+// connectAppraisalHTTP3 returns a transport connected to an HTTP/3 server that
+// gives every request but the health probe the same answer, and the requests
+// that server read.
+func connectAppraisalHTTP3(ctx context.Context, t *testing.T, status int, response string) (*Transport, <-chan appraisalRequest) {
+	t.Helper()
+	ca := newTestCA(t)
+	requests := make(chan appraisalRequest, 4)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) { writeHealthy(w) })
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		requests <- appraisalRequest{line: r.Method + " " + r.URL.RequestURI(), body: string(body), protoMajor: r.ProtoMajor}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, response)
+	})
+
+	udpConn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	require.NoError(t, err)
+	srv := &http3.Server{
+		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{ca.issue(t, "server", true)}},
+		Handler:   mux,
+	}
+	go func() { _ = srv.Serve(udpConn) }()
+	t.Cleanup(func() {
+		_ = srv.Close()
+		_ = udpConn.Close()
+	})
+
+	addr, ok := udpConn.LocalAddr().(*net.UDPAddr)
+	require.True(t, ok)
+	cfg := transport.DefaultConfig()
+	cfg.Address = fmt.Sprintf("127.0.0.1:%d", addr.Port)
+	cfg.TLSEnabled = true
+	cfg.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: ca.pool()}
+	tr, err := NewWithConfig(cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tr.Close() })
+	require.NoError(t, tr.Connect(ctx))
+	return tr, requests
 }

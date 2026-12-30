@@ -360,14 +360,14 @@ v0.49.0-alpha, which predates the move).
   (`pkg/attestation/format`), read on each store, so a format registered at
   start brings its own root kind; a root kind needs a CA certificate. They
   are managed with `PutEndorsement`, `ListEndorsements` and
-  `DeleteEndorsement` (`pkg/attestation/appraisal/verifier.go:665`, `:785`,
-  `:864`).
-- **Reference values.** `PutReferenceValues` (`verifier.go:875`) stores a
+  `DeleteEndorsement` (`pkg/attestation/appraisal/verifier.go:676`, `:796`,
+  `:875`).
+- **Reference values.** `PutReferenceValues` (`verifier.go:886`) stores a
   signed CoRIM only if a stored reference-signer verifies it; otherwise it
   returns `ErrReferenceValuesRejected`. `GetReferenceValues`,
-  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:1033`,
-  `:1042`, `:1055`) read and remove them.
-- **Quote appraisal.** `AppraiseQuote` (`verifier.go:1067`) runs four checks:
+  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:1044`,
+  `:1053`, `:1066`) read and remove them.
+- **Quote appraisal.** `AppraiseQuote` (`verifier.go:1078`) runs four checks:
   the AK certificate, the quote, the event log and the baseline. Each check
   reports `pass`, `forged`, `absent` or `skipped`. The result is verified only
   if every check that ran passed and none was absent. A request that carries
@@ -397,8 +397,8 @@ v0.49.0-alpha, which predates the move).
   container launch's evidence. go-xkms has no container runtime; the embedder
   that launches the container calls these with the tenant directly.
   Planned (`docs/plans/2625.md`): the host appraisal, the registers a set
-  covers and whether a set admits a value on a register are served verbs, for
-  a node whose Verifier runs on another machine.
+  covers and whether a set admits a value on a register (`ReferenceAdmits`)
+  are served verbs, for a node whose Verifier runs on another machine.
 - **Launch log.** A host's launch (measurement) log is judged by its own
   chain first: a broken sequence or hash chain is `forged` even when no quote
   verified or the quoted PCR set is refused. A sound log with no verified
@@ -408,11 +408,13 @@ v0.49.0-alpha, which predates the move).
   bank and index, the registers that were replayed and the logged registers
   no quote vouches for. A register in another bank is never reported as
   quoted, and a bank name no TPM holds is not repeated. Planned
-  (`docs/plans/2625.md`): the check is one of any log over a register. An
-  entry carries content go-xkms does not read and names the signed set it is
-  checked against, by owner and name. A log that does not replay to its
-  register fails the boot result. Each entry is reported as proven or not and
-  listed or not, with its measured bytes; an entry its set does not list
+  (`docs/plans/2625.md`): the check is one of any log over a register,
+  `measurement-log`. An entry carries content go-xkms does not read
+  (`content`) and names the signed set it is checked against, by owner and
+  name (`set_owner`, `set_name`). A log that does not replay to its
+  register fails the boot result. Each entry is reported in `log_entries` as
+  proven or not (`proven`) and listed or not (`listed`), with its measured
+  bytes; an entry its set does not list
   fails no layer of the node and counts in the result of layer `unit`, which
   the composing host supplies. A composing host adds its own check of the
   measured bytes to the format registry.
@@ -465,11 +467,11 @@ certificate chains to.
   implements it by returning the public half of the tenant key from the
   backend's signer. That works for non-extractable cloud KMS keys too.
 - **CoRIM.** A reference-values record that names a `Repository`
-  (`pkg/attestation/appraisal/verifier.go:176`, `:195`) verifies under that
+  (`pkg/attestation/appraisal/verifier.go:171`, `:190`) verifies under that
   repository's signing key alone (`verifyRepositoryCoRIM`,
-  `signing_keys.go:269`), on store (`verifier.go:850`), again on
-  appraisal (`verifier.go:1879`, `host.go:162`) and on launch approval
-  (`ApproveLaunch`, `verifier.go:2140`). A CoRIM signed by any other
+  `signing_keys.go:269`), on store (`verifier.go:901`), again on
+  appraisal (`verifier.go:1931`, `host.go:162`) and on launch approval
+  (`ApproveLaunch`, `verifier.go:2179`). A CoRIM signed by any other
   key is refused with a `*SignerRefusedError` (`ErrSigningKeyRefused`)
   inside a `*ReferenceValuesRejectedError`. Records with no repository still
   verify against the tenant's `reference-signer` endorsements.
@@ -520,7 +522,7 @@ is a library call.
 - **On demand.** `Engine.Reattest` (pkg/attestation/continuous/engine.go:184)
   draws a fresh 32-byte nonce, asks the `EvidenceSource` for a quote over it,
   sets the request's nonce to the one it issued, and appraises the evidence
-  with `Appraiser.AppraiseQuote` (pkg/attestation/appraisal/verifier.go:1027).
+  with `Appraiser.AppraiseQuote` (pkg/attestation/appraisal/verifier.go:1078).
 - **Bound to the enrolled key.** Before appraisal, `bindDevice`
   (pkg/attestation/continuous/engine.go:274) compares the public key of the
   evidence's AK certificate with the key `EnrolledKeys`
@@ -576,7 +578,7 @@ covered:
 | `vm` | the six steps of [vTPM layer appraisal](#vtpm-layer-appraisal) | `hardware` (the host's result), `instance-identity` (steps 2 to 4), `executables` and `configuration` (step 5) |
 
 Planned (`docs/plans/2625.md`): the `boot` layer rests on the log replaying to
-its register, and not on the listing of the log's entries.
+its register (`measurement-log`), and not on the listing of the log's entries.
 
 Each result carries:
 
@@ -858,7 +860,8 @@ The Verifier runs in four ways, over one record of each device (SPEC row
 
 `xkms-verifierd` is planned (`docs/plans/4106.md`). It serves attestation and
 nothing else, keeps nothing on its own disk, and signs results with a key of
-its own under a certificate of the deployment's CA.
+its own under a certificate of the deployment's CA, of the profile
+`attestation-result`.
 
 In every way a device's Challenge and Submit travel on one TLS 1.3 connection
 that ends in the Verifier's process, because the quote is bound to that

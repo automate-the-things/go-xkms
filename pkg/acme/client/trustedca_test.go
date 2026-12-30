@@ -94,6 +94,18 @@ func waitForListener(t *testing.T, addr string) {
 	})
 }
 
+// waitForServers blocks until Serve has stored every server it runs: the ACME
+// server, and the admin server when the configuration enables it.
+func waitForServers(t *testing.T, tca *TrustedCA) {
+	t.Helper()
+
+	waitFor(t, "Serve to store its servers", func() bool {
+		tca.mu.RLock()
+		defer tca.mu.RUnlock()
+		return tca.acmeServer != nil && (!tca.config.Admin.Enabled || tca.adminServer != nil)
+	})
+}
+
 func getAvailablePort(t *testing.T) int {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -543,8 +555,8 @@ func TestTrustedCA_Serve_ContextCancellation(t *testing.T) {
 		done <- tca.Serve(ctx)
 	}()
 
-	// Give it a moment to start
-	time.Sleep(50 * time.Millisecond)
+	// Cancel a Serve that has stored its server, not one still in setup
+	waitForServers(t, tca)
 
 	// Cancel context
 	cancel()
@@ -968,8 +980,8 @@ func TestTrustedCA_Serve_MultiTenantWithAdmin(t *testing.T) {
 		done <- tca.Serve(ctx)
 	}()
 
-	// Give servers time to start and execute the multi-tenant admin registration path
-	time.Sleep(100 * time.Millisecond)
+	// The admin server is stored only after the multi-tenant admin registration path ran
+	waitForServers(t, tca)
 
 	cancel()
 
@@ -1006,7 +1018,7 @@ func TestTrustedCA_Serve_SingleTenantAdminPath(t *testing.T) {
 		done <- tca.Serve(ctx)
 	}()
 
-	time.Sleep(100 * time.Millisecond)
+	waitForServers(t, tca)
 	cancel()
 
 	select {
@@ -1042,7 +1054,7 @@ func TestTrustedCA_Serve_AddressFallbackFromConfig(t *testing.T) {
 		done <- tca.Serve(ctx)
 	}()
 
-	time.Sleep(100 * time.Millisecond)
+	waitForServers(t, tca)
 	cancel()
 
 	select {
@@ -1078,7 +1090,7 @@ func TestTrustedCA_Serve_ExternalURLFallback(t *testing.T) {
 		done <- tca.Serve(ctx)
 	}()
 
-	time.Sleep(100 * time.Millisecond)
+	waitForServers(t, tca)
 	cancel()
 
 	select {
@@ -1116,7 +1128,7 @@ func TestTrustedCA_Serve_AdminAddressFallback(t *testing.T) {
 		done <- tca.Serve(ctx)
 	}()
 
-	time.Sleep(100 * time.Millisecond)
+	waitForServers(t, tca)
 	cancel()
 
 	select {
@@ -1292,7 +1304,7 @@ func TestTrustedCA_Serve_WithExplicitAddresses(t *testing.T) {
 		done <- tca.Serve(ctx)
 	}()
 
-	time.Sleep(100 * time.Millisecond)
+	waitForServers(t, tca)
 	cancel()
 
 	select {
@@ -1329,7 +1341,7 @@ func TestTrustedCA_Serve_QRDBWithoutMultiTenant(t *testing.T) {
 		done <- tca.Serve(ctx)
 	}()
 
-	time.Sleep(100 * time.Millisecond)
+	waitForServers(t, tca)
 	cancel()
 
 	select {
@@ -1689,8 +1701,8 @@ func TestTrustedCA_Shutdown_ACMEOnlyError(t *testing.T) {
 		done <- tca.Serve(ctx)
 	}()
 
-	// Wait for server to start
-	time.Sleep(150 * time.Millisecond)
+	// Wait for the server Shutdown must stop
+	waitForServers(t, tca)
 
 	// Use past deadline to force error
 	pastCtx, pastCancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))

@@ -629,6 +629,10 @@ type Server struct {
 	// certificates retries the TLS server certificate (#3405); zero is
 	// defaultCAAwaitRetryInterval.
 	caAwaitRetryInterval time.Duration
+	// revocationLogRetryInterval is how often revocation entries the
+	// transparency log did not take at start are retried; zero is
+	// defaultRevocationLogRetryInterval.
+	revocationLogRetryInterval time.Duration
 	// ensureTLSCertFn and upgradeTLSCertFn, when a test sets them, replace
 	// ensureTLSServerCert and upgradeUnifiedTLSCert in the post-import worker
 	// (awaitIssuedTLSServerCert).
@@ -2848,6 +2852,7 @@ func (s *Server) initializeCA() error {
 			s.logger.Warn("Transparency log: deferred CA issuance entries not appended yet; the next issuance retries", "error", err)
 		}
 	}
+	s.flushPendingRevocations(trustedCA)
 
 	cn := s.config.CA.Identity[0].Subject.CommonName
 	s.logger.Info("CA initialized", "identity", cn)
@@ -2887,6 +2892,52 @@ func (s *Server) initializeCA() error {
 	}
 
 	return nil
+}
+
+// defaultRevocationLogRetryInterval is the retry interval of
+// flushPendingRevocations.
+const defaultRevocationLogRetryInterval = time.Minute
+
+// flushPendingRevocations logs the revocations an earlier run recorded and did
+// not log. What the log does not take now is retried on an interval until
+// every entry is in it or the server shuts down: a claim a stopped run left
+// on a record lapses only minutes later, and the log may not be up yet.
+func (s *Server) flushPendingRevocations(trustedCA any) {
+	flusher, ok := trustedCA.(interface{ FlushPendingRevocations(context.Context) error })
+	if !ok {
+		return
+	}
+	err := flusher.FlushPendingRevocations(s.ctx)
+	if err == nil {
+		return
+	}
+	s.logger.Warn("Transparency log: revocation entries not appended yet; retrying", "error", err)
+	interval := s.revocationLogRetryInterval
+	if interval <= 0 {
+		interval = defaultRevocationLogRetryInterval
+	}
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-s.ctx.Done():
+				return
+			case <-ticker.C:
+			}
+			if err := flusher.FlushPendingRevocations(s.ctx); err != nil {
+				if s.ctx.Err() != nil {
+					return
+				}
+				s.logger.Warn("Transparency log: revocation entries not appended yet; retrying", "error", err)
+				continue
+			}
+			s.logger.Info("Transparency log: pending revocation entries appended")
+			return
+		}
+	}()
 }
 
 // defaultCAAwaitRetryInterval is the retry interval of awaitIssuedTLSServerCert.

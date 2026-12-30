@@ -126,6 +126,27 @@ const (
 	StageEndorsed = xkmsappraisal.StageEndorsed
 	StageAbsent   = xkmsappraisal.StageAbsent
 	StageUnlisted = xkmsappraisal.StageUnlisted
+	// StageUnclassified is an event of a PC or UEFI log that nothing
+	// authenticated places in a stage.
+	StageUnclassified = xkmsappraisal.StageUnclassified
+
+	// The stage names of a PC or UEFI log's claims.
+	UEFIStageFirstMeasurement    = xkmsappraisal.UEFIStageFirstMeasurement
+	UEFIStageFirmware            = xkmsappraisal.UEFIStageFirmware
+	UEFIStageOptionROM           = xkmsappraisal.UEFIStageOptionROM
+	UEFIStageSecureBoot          = xkmsappraisal.UEFIStageSecureBoot
+	UEFIStagePlatformKey         = xkmsappraisal.UEFIStagePlatformKey
+	UEFIStageKeyExchangeKey      = xkmsappraisal.UEFIStageKeyExchangeKey
+	UEFIStageSignatureDB         = xkmsappraisal.UEFIStageSignatureDB
+	UEFIStageForbiddenDB         = xkmsappraisal.UEFIStageForbiddenDB
+	UEFIStageSecureBootConfig    = xkmsappraisal.UEFIStageSecureBootConfig
+	UEFIStageSecureBootAuthority = xkmsappraisal.UEFIStageSecureBootAuthority
+	UEFIStageUnifiedKernelImage  = xkmsappraisal.UEFIStageUnifiedKernelImage
+	UEFIStageSectionPrefix       = xkmsappraisal.UEFIStageSectionPrefix
+	UEFIStagePCRPolicySigner     = xkmsappraisal.UEFIStagePCRPolicySigner
+	UEFIStageKernel              = xkmsappraisal.UEFIStageKernel
+	UEFIStageCommandLine         = xkmsappraisal.UEFIStageCommandLine
+	UEFIStageInitrd              = xkmsappraisal.UEFIStageInitrd
 
 	BaselineSourceSigned = xkmsappraisal.BaselineSourceSigned
 	EvidenceRefusedCode  = xkmsappraisal.EvidenceRefusedCode

@@ -328,6 +328,7 @@ others:
 |-------------|----:|-------|
 | tag-id | 0 | The image's tag-id, equal to the tag-id of the image's reference CoSWID (§7). |
 | tag-version | 12 | The reference's tag-version; the Verifier refuses any other (`AppraiseLayers`, `TestEATProfile_TagVersionMustMatchReference`). |
+| software-version | 13 | `.102.2` only, required: the image's version, text of 1 to 255 bytes, equal to the software-version of the image's reference CoSWID. RFC 9393 section 2.4 requires the item of a tag that is not a corpus, patch or supplemental tag, and the evidence tag is none of them. |
 | software-name | 1 | `"tfw"` |
 | entity | 2 | `{entity-name (31): "tfw", role (33): tag-creator (1)}` |
 | evidence | 3 | `.102.2`: `{file (17): file-entry / [2* file-entry]}`, one layer a bare file-entry, two or more a list (RFC 9393's one-or-more rule); `.102.1`: `{file (17): [+ file-entry]}` |

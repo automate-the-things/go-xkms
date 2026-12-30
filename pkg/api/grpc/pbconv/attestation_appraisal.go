@@ -347,6 +347,8 @@ func AttestationResultToProto(r *transport.AttestationResult) *pb.AttestationRes
 	}
 	out.FirmwareStages = stagesToProto(r.FirmwareStages)
 	out.BootStages = stagesToProto(r.BootStages)
+	out.UefiFirmware = stagesToProto(r.UEFIFirmware)
+	out.UefiBoot = stagesToProto(r.UEFIBoot)
 	return out
 }
 
@@ -357,7 +359,7 @@ func stagesToProto(stages appraisal.StageList) []*pb.AttestationStageClaim {
 	for _, c := range stages {
 		out = append(out, &pb.AttestationStageClaim{
 			Stage: c.Stage, Class: c.Class, Register: cloneU32(c.Register), Position: cloneU32(c.Position),
-			Algorithm: c.Algorithm, Digest: c.Digest, Report: c.Report,
+			Algorithm: c.Algorithm, Digest: c.Digest, Report: c.Report, Contents: c.Contents,
 		})
 	}
 	return out
@@ -369,7 +371,7 @@ func stagesFromProto(stages []*pb.AttestationStageClaim) appraisal.StageList {
 	for _, c := range stages {
 		out = append(out, appraisal.StageClaim{
 			Stage: c.GetStage(), Class: c.GetClass(), Register: cloneU32(c.Register), Position: cloneU32(c.Position),
-			Algorithm: c.GetAlgorithm(), Digest: c.GetDigest(), Report: c.GetReport(),
+			Algorithm: c.GetAlgorithm(), Digest: c.GetDigest(), Report: c.GetReport(), Contents: c.GetContents(),
 		})
 	}
 	return out
@@ -431,6 +433,8 @@ func AttestationResultFromProto(r *pb.AttestationResult) *transport.AttestationR
 	}
 	out.FirmwareStages = stagesFromProto(r.GetFirmwareStages())
 	out.BootStages = stagesFromProto(r.GetBootStages())
+	out.UEFIFirmware = stagesFromProto(r.GetUefiFirmware())
+	out.UEFIBoot = stagesFromProto(r.GetUefiBoot())
 	return out
 }
 
