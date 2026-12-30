@@ -269,7 +269,7 @@ Each is refused before the CA is called, so the order stays `ready`.
 
 An enroll-01 order finalized with a TCG-CSR-IDEVID is signed by
 `SignTCGCSRIDevID`, which issues two certificates
-(`pkg/acme/server/handlers/order_finalize.go:2087-2119`). The certificate the
+(`pkg/acme/server/handlers/order_finalize.go:2092-2124`). The certificate the
 order then serves is one PEM bundle, in this order:
 
 1. the IAK certificate, Common Name `ca.IAKCommonName` (`iak-` prefix,
@@ -278,7 +278,7 @@ order then serves is one PEM bundle, in this order:
    `ProdModel` and `ProdSerial` (`order_finalize.go:1957`);
 3. the issuing chain (`appendIssuingChain`). When the cluster CA that
    `raft_enrollment.cluster_ca_cn` names signed, the chain is that CA and its
-   parents up to the root (`appendIssuerPath`).
+   parents up to the root (`clusterIssuerPath`), read before the CA signs.
 
 The parsed enrollment data goes to any `OrderFinalizeHooks` as
 `TCGEnrollmentData`.
