@@ -169,6 +169,13 @@ func TestUnifiedAPIServer_E2E_NonAdminRolesConnectOverGRPC(t *testing.T) {
 // its config and the CA file its TLS certificate chains to.
 func startGateTestServer(t *testing.T, opts ...Option) (*Server, *config.Config, string) {
 	t.Helper()
+	return startGateTestServerWith(t, func(*config.Config) {}, opts...)
+}
+
+// startGateTestServerWith is startGateTestServer with change applied to the
+// config before the server is built.
+func startGateTestServerWith(t *testing.T, change func(*config.Config), opts ...Option) (*Server, *config.Config, string) {
+	t.Helper()
 	tempDir := t.TempDir()
 	ports := reserveLoopbackPorts(t, 4)
 	certFile, keyFile, caFile := createTestTLSFiles(t)
@@ -208,6 +215,8 @@ func startGateTestServer(t *testing.T, opts ...Option) (*Server, *config.Config,
 			}},
 		},
 	}
+
+	change(cfg)
 
 	ports.Release(t)
 	server, err := newServerWithCleanup(t, cfg, opts...)

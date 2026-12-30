@@ -189,6 +189,12 @@ existing name is the only update path and it discards the previous value.
 
 ## Test strategy
 
+- **Secrets service client** — `sdk/go/secrets_client_test.go` covers what
+  `OpenSecrets` refuses, the TLS it builds and the token on every call.
+  `pkg/server/secrets_transports_e2e_test.go` runs a node and drives the
+  service over REST, gRPC, the Unix socket, MCP and in process: the round
+  trip with versions and soft delete, two tenants with one name, a caller
+  without the permission, and a destroyed version that stays gone.
 - **Unit** — `pkg/seal/platform_store_test.go`,
   `platform_store_tenant_test.go`, `platform_sealer_test.go`.
 - **Transport** — `pkg/api/rest/seal_store_handlers_test.go`.
