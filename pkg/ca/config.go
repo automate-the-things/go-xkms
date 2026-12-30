@@ -772,6 +772,23 @@ func (id *Identity) ToKeyAttributes(ctx context.Context) (*types.KeyAttributes, 
 	return attrs, nil
 }
 
+// inheritedMisfit reports whether algo is the one DefaultKeyConfig names and a
+// key of keyAlgorithm cannot sign with it. A configuration made from the
+// default with only its key algorithm changed carries such a name. The name
+// itself does not tell whether it was inherited or written: every misfit with
+// another name was written.
+func inheritedMisfit(algo x509.SignatureAlgorithm, keyAlgorithm x509.PublicKeyAlgorithm) bool {
+	inherited, err := types.ParseSignatureAlgorithm(string(DefaultKeyConfig()[0].SignatureAlgorithm))
+	return err == nil && algo == inherited && !signatureAlgorithmFits(algo, keyAlgorithm)
+}
+
+// signatureAlgorithmFits reports whether a key of keyAlgorithm signs with
+// algo. One of no known key algorithm is left to the signer to refuse.
+func signatureAlgorithmFits(algo x509.SignatureAlgorithm, keyAlgorithm x509.PublicKeyAlgorithm) bool {
+	signs, err := types.KeyAlgorithmFromSignatureAlgorithm(algo)
+	return err != nil || signs == keyAlgorithm
+}
+
 // GetSignatureAlgorithm returns the appropriate x509.SignatureAlgorithm
 // for the identity's primary key configuration.
 func (id *Identity) GetSignatureAlgorithm() (x509.SignatureAlgorithm, error) {
