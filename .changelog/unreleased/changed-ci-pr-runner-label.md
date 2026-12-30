@@ -1,0 +1,1 @@
+- **CI jobs of pull requests can be kept off the merge queue's runners.** With the repository variable `CI_PR_RUNNER_LABEL` set, a self-hosted job of a pull request or of a push to main also asks for that runner label; a merge queue run never does. Unset, nothing changes.

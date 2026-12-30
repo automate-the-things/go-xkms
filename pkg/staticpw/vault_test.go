@@ -351,9 +351,9 @@ func TestVault_InvalidCredentials(t *testing.T) {
 // user's keyring does not open there, even with the right secret.
 func TestVault_WrapsAreBoundToTheirUser(t *testing.T) {
 	daos := newMemoryDAOs()
-	alice, err := newVaultKeyring(daos, "tenant-a", "alice", cheapKDFParams)
+	alice, err := newVaultKeyring(daos, "tenant-a", "alice")
 	require.NoError(t, err)
-	bob, err := newVaultKeyring(daos, "tenant-a", "bob", cheapKDFParams)
+	bob, err := newVaultKeyring(daos, "tenant-a", "bob")
 	require.NoError(t, err)
 
 	dek := bytes.Repeat([]byte{7}, dekLength)

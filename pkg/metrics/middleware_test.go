@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -351,6 +352,111 @@ func TestConnectionTrackerWhenDisabled(t *testing.T) {
 	}
 
 	tracker.Close()
+}
+
+// activeConnections returns the active-connection gauge of protocol.
+func activeConnections(protocol string) float64 {
+	return testutil.ToFloat64(ActiveConnections.WithLabelValues(protocol))
+}
+
+// TestConnectionTracker_Toggle switches metrics off and on around the life of
+// a connection. The gauge counts open connections, so a connection lowers it
+// exactly when it raised it, whatever the switch says when it closes.
+func TestConnectionTracker_Toggle(t *testing.T) {
+	t.Cleanup(Enable)
+
+	t.Run("disabled while open", func(t *testing.T) {
+		Enable()
+		ActiveConnections.Reset()
+
+		tracker := NewConnectionTracker(ProtocolUnix)
+		if got := activeConnections(ProtocolUnix); got != 1 {
+			t.Fatalf("active connections after open = %v, want 1", got)
+		}
+		Disable()
+		tracker.Close()
+		Enable()
+
+		if got := activeConnections(ProtocolUnix); got != 0 {
+			t.Errorf("active connections after close = %v, want 0", got)
+		}
+	})
+
+	t.Run("enabled while open", func(t *testing.T) {
+		Disable()
+		ActiveConnections.Reset()
+
+		tracker := NewConnectionTracker(ProtocolUnix)
+		Enable()
+		tracker.Close()
+
+		if got := activeConnections(ProtocolUnix); got != 0 {
+			t.Errorf("active connections after close = %v, want 0", got)
+		}
+	})
+
+	t.Run("closed twice", func(t *testing.T) {
+		Enable()
+		ActiveConnections.Reset()
+
+		tracker := NewConnectionTracker(ProtocolUnix)
+		tracker.Close()
+		tracker.Close()
+
+		if got := activeConnections(ProtocolUnix); got != 0 {
+			t.Errorf("active connections after two closes = %v, want 0", got)
+		}
+	})
+}
+
+// TestMiddleware_ToggleDuringRequest switches metrics off while a request is
+// in its handler: the request still gives its active connection back.
+func TestMiddleware_ToggleDuringRequest(t *testing.T) {
+	t.Cleanup(Enable)
+
+	tests := []struct {
+		name     string
+		protocol string
+		serve    func(t *testing.T, during func())
+	}{
+		{"http", ProtocolHTTP, func(_ *testing.T, during func()) {
+			h := HTTPMiddleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { during() }))
+			h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/test", nil))
+		}},
+		{"grpc unary", ProtocolGRPC, func(t *testing.T, during func()) {
+			_, err := GRPCUnaryServerInterceptor()(context.Background(), nil,
+				&grpc.UnaryServerInfo{FullMethod: "/test.Service/Method"},
+				func(context.Context, any) (any, error) { during(); return nil, nil })
+			if err != nil {
+				t.Fatalf("unary call: %v", err)
+			}
+		}},
+		{"grpc stream", ProtocolGRPC, func(t *testing.T, during func()) {
+			err := GRPCStreamServerInterceptor()(nil, &mockServerStream{},
+				&grpc.StreamServerInfo{FullMethod: "/test.Service/StreamMethod"},
+				func(any, grpc.ServerStream) error { during(); return nil })
+			if err != nil {
+				t.Fatalf("stream call: %v", err)
+			}
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			Enable()
+			ActiveConnections.Reset()
+
+			tt.serve(t, func() {
+				if got := activeConnections(tt.protocol); got != 1 {
+					t.Errorf("active connections during the request = %v, want 1", got)
+				}
+				Disable()
+			})
+
+			if got := activeConnections(tt.protocol); got != 0 {
+				t.Errorf("active connections after the request = %v, want 0", got)
+			}
+		})
+	}
 }
 
 func TestProtocolConstants(t *testing.T) {

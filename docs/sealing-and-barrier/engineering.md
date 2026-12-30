@@ -1,6 +1,6 @@
 # Sealing and Barrier — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `sealing-and-barrier` · Repo: `go-xkms` · Last verified: 2026-10-13
+> **Status: NORMATIVE** · Feature: `sealing-and-barrier` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## Exported surface — `pkg/seal`
 
@@ -49,6 +49,7 @@ DefaultQuorumTTL   = qrdbsdk.DefaultQuorumTTL    // go-quicraft, via go-qrdb
 ```go
 func ProbeStrategies(opts AutodetectOptions) (available []StrategyID, result *AutodetectResult)
 func BuildBestStrategy(opts AutodetectOptions) *AutodetectResult
+func OpenTPM2Strategy(opts AutodetectOptions) (*AutodetectResult, error)
 
 func (r *AutodetectResult) HardwareAvailable() bool
 func (r *AutodetectResult) Close() error
@@ -57,7 +58,7 @@ func (r *AutodetectResult) Close() error
 ### Cloud KMS strategy composition (`cloud_provision.go`, go-xkms#757)
 
 The ONE function `xkmsd` (`pkg/embeddednode/node_seal_cloud.go`, for the
-node seal) and `xkey` (`go-xkms/xkey`, which has no backend/provider
+node seal) and `xkey` (the go-xkey repository, which has no backend/provider
 registry of its own) both call to turn an already-constructed cloud KMS
 backend into a `CloudKMSStrategy`:
 
@@ -205,11 +206,11 @@ node's `BarrierRegistry()`. They serve xkey and tests.
 
 The passphrase and Shamir strategies are go-qrdb's, reached through two
 re-exports. `NewSoftwareStrategy` is go-qrdb's *deferred* constructor
-(`pkg/seal/strategy_software.go:46`): it reads the passphrase from
+(`pkg/seal/strategy_software.go:47`): it reads the passphrase from
 `Credentials.Secret` at each seal and unseal. The bound constructor is not
 re-exported, because it ignores the credentials it is handed (go-qrdb#157).
 `NewShamirStrategy(threshold, total)` delegates to go-qrdb
-(`pkg/seal/barrier_adapter.go:250`).
+(`pkg/seal/barrier_adapter.go:285`).
 
 A hardware or cloud strategy whose backend refuses to unseal the root key
 returns `*RootKeyUnsealError{Strategy, Err}`. It unwraps to go-qrdb's
@@ -228,7 +229,7 @@ type ResolvedNodeSeal struct {
 }
 
 func ResolveNodeSeal(cfg *config.Config, logger *slog.Logger) (ResolvedNodeSeal, error)
-func NodeSealOptions(res ResolvedNodeSeal) ([]qrdbnode.NodeOption, []qrdbsdk.ServerOption, error)
+func NodeSealOptions(res ResolvedNodeSeal) ([]qrdbnode.NodeOption, []qrdbserver.ServerOption, error)
 const CloudNodeSealSubdir = "node-seal"
 ```
 
@@ -236,7 +237,8 @@ const CloudNodeSealSubdir = "node-seal"
 `barrier.enabled`. It builds the configured strategy: `tpm2` from the
 platform TPM, `pkcs11` with the PIN released from the pre-barrier store,
 the cloud strategies from their backend over
-`<datastore.path>/node-seal/<strategy>`, and `vault` with its token released
+`<datastore.path>/node-seal/<strategy>` with the credential of the named
+source (see "Cloud seal credential" below), and `vault` with its token released
 from the pre-barrier store. `none`, `passphrase` and `shamir` leave
 `Strategy` nil; go-qrdb builds those itself. A cloud strategy not compiled
 into the binary (its build tag is absent) is a `*NodeSealError`.
@@ -246,7 +248,7 @@ enabled seal it returns `node.WithTenantIsolation`,
 `node.WithDefaultTenantEntitlements` (every isolation mode, dedicated Raft,
 volume storage, dedicated WAL and system-managed auto-unseal) and, with a
 strategy, `node.WithSealStrategy` plus the server option
-`sdk.WithStrategyRegistry` holding the same strategy, so a per-tenant
+`qrdbserver.WithStrategyRegistry` holding the same strategy, so a per-tenant
 barrier can be sealed by it. A registry failure is a `*NodeSealError`;
 nothing is logged and skipped. `OpenEmbeddedNode` and `pkg/server` both
 call it.
@@ -286,7 +288,7 @@ xkms's sealers. The platform sealed-secret store is built on it
 `types.Sealer`; keys stay in the clear so `List` and `Exists` need no unseal.
 It encrypts values, not a volume — for the volume see [`../luks/`](../luks/).
 Production callers: the platform store over a `PlatformSealer`
-(`pkg/compose/builders.go:144`) and the pre-barrier store over the PCR-policy
+(`pkg/compose/builders.go:360`) and the pre-barrier store over the PCR-policy
 TPM sealer (`pkg/preseal/store.go:97`).
 
 - `New(inner, sealer, sealOpts)` wraps `ErrSealerNotAvailable` when `inner`
@@ -309,7 +311,7 @@ TPM sealer (`pkg/preseal/store.go:97`).
   straight into locked go-enclave pages and compared in constant time; it
   needs a sealer implementing `types.UnsealerInto` and returns
   `ErrUnsealIntoUnsupported` otherwise, with no heap fallback
-  (`backend_compareanddelete.go:237`).
+  (`backend_compareanddelete.go:244`).
 - Sentinels (`pkg/storage/sealed/errors.go:20`–`53`): `ErrSealFailed`,
   `ErrUnsealFailed`, `ErrSealerNotAvailable`, `ErrMarshalFailed`,
   `ErrUnmarshalFailed`, `ErrGuardEnclaveFailed`, `ErrUnsealIntoUnsupported`,
@@ -317,7 +319,7 @@ TPM sealer (`pkg/preseal/store.go:97`).
 
 ### go-enclave provider bridge — `pkg/enclaveprovider` (go-xkms#1415)
 
-go-enclave (v0.8) defines the provider seam its `Sealer` keys sit behind and
+go-enclave defines the provider seam its `Sealer` keys sit behind and
 ships only a software provider. This package is the hardware side of that
 seam, over any `types.Sealer` — TPM 2.0, PKCS#11, AWS KMS, GCP Cloud KMS,
 Azure Key Vault, Vault Transit or the software backend:
@@ -398,30 +400,30 @@ then refuses to continue if a tracer is already attached.
 
 Every binary calls it first thing in `main`, before any protected memory
 exists, and treats any error as fatal (print, exit 1): `xkmsd`
-(`cmd/xkmsd/main.go:56`), `xkmsctl` (`cmd/xkmsctl/main.go:26`),
-`trusted-acme-client` (`cmd/acme-client/main.go:137`), `xkey`
+(`cmd/xkmsd/main.go:57`), `xkmsctl` (`cmd/xkmsctl/main.go:27`),
+`trusted-acme-client` (`cmd/acme-client/main.go:143`), `xkey`
 (`go-xkey/cmd/xkey/main.go:42`) and `e2eprobe` (`go-xkey/cmd/e2eprobe/main.go:93`).
 
 The PKCS#11 module has no `main`. It hardens the host application once, on
-its first `C_Initialize` (`cmd/pkcs11-module/exports.go:216`,
+its first `C_Initialize` (`cmd/pkcs11-module/exports.go:218`,
 `cmd/pkcs11-module/harden.go:38`), which returns `CKR_GENERAL_ERROR` on
 failure (`harden.go:41`). `C_Initialize` is the call the standard requires
 before any PIN or key reaches the module; a library constructor would run
 in every process that merely loads it.
 
 To attach a debugger, set `QRDB_SECURE_ALLOW_PROCESS_INSPECTION=true`
-(`secure.AllowProcessInspectionEnv`, `secure.go:119`). The process stays
+(`secure.AllowProcessInspectionEnv`, `sdk/go/secure/secure.go:119`). The process stays
 inspectable and logs a warning. In FIPS 140-3 mode the opt-out is refused
 (`ProcessInspectionOptOutRefusedError`), and a value `strconv.ParseBool`
 rejects is a `ProcessInspectionOptOutError` rather than either answer
-(`secure.go:90`–`102`).
+(`sdk/go/secure/secure.go:94`–`98`).
 
 ### Other components
 
-`barrier_putifabsent.go` (CAS init),
+`barrier_putifabsent.go` (`BarrierBackend`, the barrier as a `storage.Backend`),
 `hardware_encryptor.go`, `platform_sealer.go`, `platform_store.go`,
 `platform_store_tenant.go`, `secret_sealer.go`, `audit.go`, `config.go`,
-`errors.go`, `policy/`.
+`errors.go`.
 
 `sealedRootKeyVersion` (`strategy.go`) is the format version stamped into
 `SealedRootKey` blobs.
@@ -433,8 +435,9 @@ rejects is a `ProcessInspectionOptOutError` rather than either answer
   downgrade is the failure mode this rule exists to prevent.
 - **Autodetection is a caller's request, not a default.** `ProbeStrategies` and
   `BuildBestStrategy` are called deliberately.
-- **Barrier initialization is compare-and-swap.** `barrier_putifabsent.go`
-  ensures two concurrent inits cannot produce two root keys.
+- **A conditional write through the barrier is decided by the store under it.**
+  `BarrierBackend` (`barrier_putifabsent.go`) passes `PutIfAbsent` to the
+  barrier, which encrypts the value and leaves the decision to its base store.
 - **Sealed blobs are versioned.** `sealedRootKeyVersion` governs the format;
   changing the layout without bumping it makes old blobs unreadable with no
   diagnosis.
@@ -447,13 +450,16 @@ rejects is a `ProcessInspectionOptOutError` rather than either answer
   the platform barrier.
 - **Data-level sealing stays inside the caller's tenant** (go-xkms#1228).
   `XKMSService.Seal` / `Unseal` resolve the backend with
-  `resolveTenantBackend` (`pkg/xkms/servicer_seal.go:157`, `:237`) and find
-  a named key among that tenant's keys (`sealingKey`, `:131`). The tenant
+  `resolveTenantBackendWithName` (`pkg/xkms/servicer_seal.go:219`, `:312`) and find
+  a named key among that tenant's keys (`sealingKey`, `:103`). The tenant
   view stamps its tenant on the sealing key's attributes
-  (`pkg/xkms/backend_tenant.go:243`, `:258`), so the default sealing key is
-  per tenant with no configuration, storage or migration of its own, and
-  refuses TPM 2.0, whose blobs are not bound to any key (`sealBound`,
-  `pkg/xkms/backend_tenant.go:227`). REST, gRPC and MCP call the service and
+  (`pkg/xkms/backend_tenant.go:303`, `:323`), so the default sealing key is
+  per tenant with no configuration, storage or migration of its own. It
+  refuses a TPM 2.0 backend unless that backend reports
+  `TenantBoundSealing()` (`sealBound`, `pkg/xkms/backend_tenant.go:284`),
+  which it does once the TPM policy service is installed as its scope
+  provider (`pkg/compose/builders.go:648`): each tenant's objects are then
+  under that tenant's own storage parent. REST, gRPC and MCP call the service and
   never a backend's `Seal` directly; the per-instance `SealWithBackend` /
   `UnsealWithBackend` pass-throughs they used are deleted.
 - **Concurrency.** Strategies are safe for concurrent seal/unseal; device access
@@ -550,8 +556,8 @@ nil options.
 ## Configuration
 
 Strategy is chosen at initialization and recorded with the sealed root key. The
-CLI's `--barrier-strategy` defaults to `passphrase`
-(`cmd/xkmsctl/barrier.go:1236`) — note that this is the *CLI's* default for an
+`--barrier-strategy` flag of `xkmsd init` defaults to `passphrase`
+(`cmd/xkmsd/init.go:276`) — this is the *command's* default for an
 interactive init, not an implicit library preference order.
 
 Per-strategy credentials:
@@ -560,18 +566,57 @@ Per-strategy credentials:
 |---|---|
 | `tpm2` | platform/TPM authorization, plus PCR policy where configured |
 | `pkcs11` | the token user PIN; for the node seal and xkey's barrier, the PIN sealed in the pre-barrier store (see below) |
-| `awskms` / `gcpkms` / `azurekv` / `vault` | the provider's own ambient credential chain by default, from the **process's** environment — `xkmsd`'s or `xkey`'s, whichever builds the strategy (go-xkms#757); an explicit credential is a `*types.SecretValue` config reference, never a literal |
+| `awskms` / `gcpkms` / `azurekv` in `xkmsd` | the source `backends.<strategy>.credential_source` names, and no other (see below) |
+| `awskms` / `gcpkms` / `azurekv` in `xkey`, and `vault` | the provider's own ambient credential chain by default, from the **process's** environment (go-xkms#757); an explicit credential is a `*types.SecretValue` config reference, never a literal |
 | `passphrase` | a passphrase |
 | `shamir` | M-of-N shares |
 | `none` | none — encryption disabled |
 
-A TPM2 sealed object is bound to a named TPM policy (`pkg/tpm2/policy`, [`../tpm-policies/`](../tpm-policies/)) through `SealRequest.TPMPolicy`; the old PCR-selection seal fields were removed because they bound nothing.
+A TPM2 sealed object is bound to a named TPM policy (`pkg/tpm2/policy`, [`../tpm-policies/`](../tpm-policies/)) through `SealRequest.TPMPolicy`.
+
+**Cloud seal credential.** `backends.<awskms|gcpkms|azurekv>.credential_source`
+names where the node seal (`barrier.strategy`) and the platform secret store
+(`credentials.seal_strategy`) of that provider take their credential. It has no
+default. The section's other credential keys and the environment of the process
+are not read for a seal.
+
+| Value | Credential |
+|---|---|
+| `instance` | the identity the provider gives the machine, from its metadata service (`cloudidentity.NewInstanceSource`): the EC2 instance role over IMDSv2, the service account attached to the VM, or the managed identity of the Azure VM |
+| `preseal` | the secret `platform/<strategy>-credential` in the pre-barrier store, released by this machine's TPM |
+| absent, or any other | the start is refused with an error that names the setting (`*embeddednode.NodeSealError`, or `*ErrPlatformStoreStrategyUnavailable` for the platform secret store) |
+
+What `preseal` expects under each name:
+
+| Name | Content |
+|---|---|
+| `platform/awskms-credential` | JSON with `access_key_id`, `secret_access_key` and, if there is one, `session_token` |
+| `platform/gcpkms-credential` | the service account's JSON key file |
+| `platform/azurekv-credential` | JSON with `tenant_id`, `client_id` and `client_secret` |
+
+No `xkmsd` verb stores these. A program does, through `OpenPreseal` and `Put`
+(`sdk/go/preseal.go`), on the machine that will boot and while `xkmsd` is
+stopped.
+
+Limits of `instance`:
+
+- A Google token has the access scopes the VM was created with; they must
+  include `cloud-platform` or `cloudkms`.
+- On Azure, a VM with several user-assigned identities and no system-assigned
+  one is refused, because no setting picks one of them.
+- A metadata service that refuses or does not answer fails the start. The
+  request is not repeated.
+
+The seal serves the running node too (tenant barriers, the platform secret
+store), so its credential is needed after the unseal. A stored AWS key is
+released again for each request and not kept. Tokens and instance credentials
+are kept in memory until they expire or the node closes.
 
 **PKCS#11 node seal and the pre-barrier store (go-xkms#677).** With
 `barrier.strategy: pkcs11`, `embeddednode.ResolveNodeSeal`
 (`pkg/embeddednode/embedded_node.go`) calls `resolvePKCS11NodeSeal`
-(`pkg/embeddednode/node_seal_pkcs11.go`) and returns a PKCS#11 node seal. It
-never falls back to the "not yet wired" warning path. The steps are:
+(`pkg/embeddednode/node_seal_pkcs11.go`) and returns a PKCS#11 node seal. The
+steps are:
 
 1. `embeddednode.OpenPreseal` opens the TPM that `backends.tpm2` configures,
    and the store in `<datastore.path>/preseal` (`PresealSubdir`).
@@ -587,7 +632,7 @@ xkey's barrier takes the same path through
 `sdk/go.BuildPKCS11StrategyWithSealedPIN`, with key CN `xkey-barrier-pkcs11`.
 
 `pkg/preseal` surface: `Open(tpm, dir, logger)`, `New(tpm, records, logger)`,
-`(*Store).Put/Get/Close`, and `PKCS11PIN`. `TPM` is `types.Sealer` plus
+`(*Store).Put/Get/Close`, and the secret names `PKCS11PIN` and `VaultToken`. `TPM` is `types.Sealer` plus
 `PlatformSRKAttributes()`. `New` refuses a TPM with no enrolled Platform SRK
 (`*PlatformSRKError`), because go-xkms seals under no other parent.
 
@@ -630,7 +675,7 @@ Tests:
 **TPM2 key directory.** The node-barrier flip's `tpm2` strategy
 (`pkg/server/node_seal.go`'s `resolveNodeSeal`) and the platform store's
 `tpm2` credential strategy (`pkg/server/platform_store.go`) persist their key
-blobs under `<Storage.Path>/tpm2-keys`, resolved by
+blobs under `<datastore.path>/tpm2-keys`, resolved by
 `embeddednode.ResolveTPM2KeyDir` (`Server.resolveTPM2KeyDir` delegates to
 it): those keys must exist before the datastore they
 unseal. The general TPM2 backend (`pkg/server/backend_tpm2.go`), when it opens
@@ -639,14 +684,14 @@ its own TPM, keeps its key blobs as `TPMBlob` entities in the datastore's
 directory is never resolved relative
 to the process's working directory: a caller that constructs `*config.Config`
 programmatically — an embedded/library use of `pkg/server` that never runs
-`config.Config.Validate` — gets a typed `*ErrConfigRequired{Field:
-"storage.path", Backend: "tpm2"}` (wrapped in `*NodeSealError` from
+`config.Config.Validate` — gets a typed `*ErrDatastorePathRequired{Reason:
+"the TPM2 seal key directory"}` (wrapped in `*NodeSealError` from
 `resolveNodeSeal`) instead of a
 cwd-relative `tpm2-keys` directory (go-xkms#609).
 
 **Running the `tpm2` barrier strategy and `backends.tpm2.enabled: true`
 together.** When both are configured, `resolveNodeSeal` opens the TPM exactly
-once (via `pkg/seal.BuildBestStrategy`) and `initTPM2Backend` builds the
+once (via `pkg/seal.OpenTPM2Strategy`) and `initTPM2Backend` builds the
 general-purpose TPM2 backend over that SAME open —
 `tpm2backend.NewBackendWithTPM`, keyed off `Server.nodeSealTPM` — rather than
 opening the device a second time; a swtpm-backed simulator hangs on a second
@@ -662,7 +707,7 @@ used). Before go-xkms#795,
 `NewBackendWithTPM` failed closed with a typed `*ErrInvalidConfig` ("KeyBackend
 is nil") wrapped in `*ErrBackendCreate`, and a deployment enabling both
 settings could never start; that error is now reachable only from a genuinely
-missing or invalid key-storage configuration (e.g. `storage.path` unset),
+missing or invalid key-storage configuration (e.g. `datastore.path` unset),
 checked by `resolveTPM2KeyDir` before either code path touches the shared
 backend.
 
@@ -672,19 +717,10 @@ The `SealedRootKey` blob is persisted by **go-qrdb**; go-xkms produces and
 consumes it. `pkg/sealblobstore` holds sealed blobs for the secret-sealing
 paths, and `pkg/seal/platform_store.go` holds platform secrets.
 
-The seal store is **fully implemented** across all transports:
-- **Embedded** (`BarrierService`, `SealService` in `pkg/seal`)
-- **REST** (`/api/v1/barrier/*`, `/api/v1/seal`) with RBAC on every route
-  (permissions: `seal:bootstrap`, `seal:unseal`, `seal:seal`, `seal:status`,
-  `seal:initialize-shamir`, `barrier:unseal-share`, `seal:rekey`,
-  `seal:generate-recovery`, `seal:recover-with-keys`, `seal:rotate-root-key`,
-  `seal:enable-encryption`, `keys:encrypt`, `keys:decrypt`, `keys:get`)
-- **gRPC / Unix** (`xkmsv1.KeystoreService.Seal*` methods)
-- **QUIC** (same routes as REST)
-- **MCP** (`xkms.seal`, `xkms.unseal`, `xkms.canSeal`)
-- **USB** — documented structural exception; not a native transport.
-
-RBAC is applied on every route: data sealing requires `keys:encrypt`/`keys:decrypt`.
+Data-level sealing stores nothing: the caller keeps the sealed value. It is
+served on the embedded transport, REST, gRPC / Unix, QUIC and MCP; the routes
+and permissions are in [`api.md`](api.md) §"Data-level sealing". The barrier
+has no xkms route.
 
 Migration: bump `sealedRootKeyVersion` for any format change and handle the old
 version on read. A root key that cannot be unsealed is unrecoverable data loss,
@@ -744,28 +780,27 @@ so this is the one compatibility rule in the repo with no workaround.
   record that fails to parse and one that parses but lacks `key_id`.
 - **Composition** — `hardware_compose_test.go` covers registration into qrdb's
   registry.
-- **Concurrency** — `mock_putifabsent_test.go` covers the CAS init path.
 - **Tenant isolation** — `tenant_volume_isolation_test.go`,
   `tenant_metadata_store_test.go`.
-- **Transport** — `pkg/api/rest/handlers_barrier_shamir.go` and
-  `handlers_seal_test.go`; `pkg/api/grpc/service_barrier_shamir.go`.
+- **Transport** — `pkg/api/rest/handlers_seal_test.go` and
+  `pkg/api/mcp/handlers_seal_test.go`.
 - **M-of-N unseal with hardware-factor holders** —
   `pkg/init/mofn_unseal_hw_factor_test.go` (go-xkms#1355). It sets up a
   2-of-3 Shamir system barrier whose share holders are enrolled through
   go-qrdb's ceremony (`go-qrdb/sdk/go`) against the node's own factor registry
-  (`factor.NewNodeRegistry`, `pkg/factor/registry.go:114`, which
-  `server.NewNodeFactorRegistry`, `pkg/server/server.go:1778`, returns;
-  `newMofnRig`, `pkg/init/mofn_unseal_hw_factor_test.go:84`). The three
+  (`factor.NewNodeRegistry`, `pkg/factor/registry.go:106`, which
+  `server.NewNodeFactorRegistry`, `pkg/server/server.go:2473`, returns;
+  `newMofnRig`, `pkg/init/mofn_unseal_hw_factor_test.go:82`). The three
   holders authenticate through the xkms PIV factor (software PIV key
   generator), through mTLS, and through the xkms PKCS#11 factor (its own P-256
   token key). Every holder claims its share, bound by
   `qrdbsdk.CertThumbprint`, before the barrier is sealed.
-  `TestMofNUnseal_HardwareFactorHolderCompletesQuorum` (`:266`) unseals with
+  `TestMofNUnseal_HardwareFactorHolderCompletesQuorum` (`:261`) unseals with
   the PIV and mTLS holders.
-  `TestMofNUnseal_InvalidHardwareFactorAssertionIsRefused` (`:285`) shows
+  `TestMofNUnseal_InvalidHardwareFactorAssertionIsRefused` (`:280`) shows
   that a PIV assertion signed by a key other than the enrolled one is refused
   and its share is not counted.
-  `TestMofNUnseal_MismatchedMTLSCertificateIsRefused` (`:313`) shows the same
+  `TestMofNUnseal_MismatchedMTLSCertificateIsRefused` (`:308`) shows the same
   for an mTLS holder that presents a certificate, and signs with a key, other
   than the enrolled one.
 - **Node registry and mTLS share holders** — the node registry carries `piv`,
@@ -777,7 +812,7 @@ so this is the one compatibility rule in the repo with no workaround.
   nonce, so in the node registry it refused every ceremony mTLS holder.
   `factor.NewDefaultRegistry`, which keeps the xkms `mtls` factor, serves only
   administrator enrolment. `TestNewNodeRegistry_LeavesMTLSToQRDB`
-  (`pkg/factor/registry_test.go:47`) pins the set.
+  (`pkg/factor/registry_test.go:48`) pins the set.
 - **Sealed-data authentication** — one `sealer_authentication_test.go` per
   backend (`pkg/backend/{awskms,gcpkms,azurekv,vault,pkcs11,software}`,
   `pkg/keyprovider/pkcs8`), `pkg/seal/sealed_data_authentication_test.go`,

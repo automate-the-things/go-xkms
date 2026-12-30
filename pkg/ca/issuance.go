@@ -187,6 +187,12 @@ func (iss *Issuer) Template(spec *CertificateSpec) (*x509.Certificate, error) {
 	if spec.Profile == nil {
 		return nil, &errs.Detail{Err: ErrInvalidProfile, Detail: "certificate profile required"}
 	}
+	// A Kubernetes CA issues only the Kubernetes profiles, whatever profile
+	// the caller names and whichever path builds the certificate
+	// (docs/kubernetes-pki).
+	if err := checkKubernetesCARoleUse(spec.Profile, iss.Certificate); err != nil {
+		return nil, err
+	}
 
 	template := &x509.Certificate{
 		SerialNumber:       spec.Serial,
@@ -323,7 +329,9 @@ func (iss *Issuer) Issue(randReader io.Reader, spec *CertificateSpec) (*x509.Cer
 		return nil, err
 	}
 
-	sign := iss.Sign
+	// Template has checked the profile against the issuer, so the
+	// certificate is signed without Sign's refusal of a Kubernetes CA.
+	sign := iss.sign
 	if iss.Linter != nil {
 		sign = iss.lintAndSign
 	}
@@ -355,7 +363,22 @@ func (iss *Issuer) Issue(randReader io.Reader, spec *CertificateSpec) (*x509.Cer
 // Returns ErrInvalidIssuer when the issuer has no signer, ErrInvalidCertificate
 // when template is nil, and an error wrapping ErrSigningFailed when the
 // signature cannot be produced.
+//
+// Sign takes no profile, so it refuses an issuer that is a Kubernetes CA
+// (checkKubernetesCARoleUse with no profile): such a CA issues only through Issue, whose Template
+// checks the profile (docs/kubernetes-pki).
 func (iss *Issuer) Sign(randReader io.Reader, template *x509.Certificate, publicKey crypto.PublicKey) ([]byte, error) {
+	if iss != nil {
+		if err := checkKubernetesCARoleUse(nil, iss.Certificate); err != nil {
+			return nil, err
+		}
+	}
+	return iss.sign(randReader, template, publicKey)
+}
+
+// sign is Sign without the Kubernetes CA refusal, for Issue, whose Template
+// has already checked the profile against the issuer.
+func (iss *Issuer) sign(randReader io.Reader, template *x509.Certificate, publicKey crypto.PublicKey) ([]byte, error) {
 	if iss == nil || iss.Signer == nil {
 		return nil, ErrInvalidIssuer
 	}
@@ -385,7 +408,7 @@ func (iss *Issuer) Sign(randReader io.Reader, template *x509.Certificate, public
 
 // isEndorsementIssuer reports whether cert is an EK-only issuing CA: a CA
 // certificate carrying tcg-kp-EKCertificate in its extended key usage (TCG
-// EK Credential Profile v2.6 §3.2.16).
+// EK Credential Profile v2.7 §3.2.16).
 func isEndorsementIssuer(cert *x509.Certificate) bool {
 	return cert != nil && cert.IsCA && hasUnknownEKU(cert.UnknownExtKeyUsage, OIDTCGKpEKCertificate)
 }
@@ -551,6 +574,7 @@ func certificateRequestFromTemplate(template *x509.Certificate, opts *SignOption
 		request.IssuerCert = opts.IssuerCert
 		request.SPIFFETrustDomain = opts.SPIFFETrustDomain
 		request.TenantID = opts.TenantID
+		request.KubernetesReservedIdentity = opts.KubernetesReservedIdentity
 		request.SPIFFEKind = opts.SPIFFEKind
 		request.SPIFFEName = opts.SPIFFEName
 		request.ExtraExtensions = opts.ExtraExtensions
@@ -596,6 +620,7 @@ func certificateRequestFromSpec(
 		request.IssuerCert = opts.IssuerCert
 		request.SPIFFETrustDomain = opts.SPIFFETrustDomain
 		request.TenantID = opts.TenantID
+		request.KubernetesReservedIdentity = opts.KubernetesReservedIdentity
 		request.SPIFFEKind = opts.SPIFFEKind
 		request.SPIFFEName = opts.SPIFFEName
 		request.ExtraExtensions = opts.ExtraExtensions

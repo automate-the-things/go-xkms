@@ -136,10 +136,12 @@ func (c *Client) fetchNonce(ctx context.Context, nonceURL string) (string, error
 // server's problem as an *acme.Error and the Replay-Nonce the refusal
 // carried.
 func (c *Client) postFinalize(ctx context.Context, url, kid, nonce string, payload []byte) (string, error) {
-	opaque := cryptosigner.Opaque(c.accountSigner)
+	// Read once: a rollover may replace the account key while this runs.
+	accountSigner := c.AccountSigner()
+	opaque := cryptosigner.Opaque(accountSigner)
 	algs := opaque.Algs()
 	if len(algs) == 0 {
-		return "", fmt.Errorf("account key %T has no JWS algorithm", c.accountSigner.Public())
+		return "", fmt.Errorf("account key %T has no JWS algorithm", accountSigner.Public())
 	}
 	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: algs[0], Key: opaque}, &jose.SignerOptions{
 		NonceSource: staticNonce(nonce),

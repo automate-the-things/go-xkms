@@ -13,7 +13,10 @@
 
 package image
 
-import "errors"
+import (
+	"errors"
+	"time"
+)
 
 // Reference errors.
 var (
@@ -203,7 +206,38 @@ var (
 	// ErrSigningKeyMismatch indicates an attestation signed by a key other
 	// than the one that signs the image's repository.
 	ErrSigningKeyMismatch = errors.New("image: attestation is not signed by the repository's signing key")
+
+	// ErrRevocationsRequired indicates a verifier without a revocation
+	// source: it could not tell a revoked signer from a valid one, so it is
+	// refused rather than verifying without the check.
+	ErrRevocationsRequired = errors.New("image: revocation source is required")
+
+	// ErrSignerRevoked indicates an attestation that is not proven to have
+	// been signed before its signing certificate was revoked. The error is a
+	// *SignerRevokedError, which carries the revocation time.
+	ErrSignerRevoked = errors.New("image: signing certificate is revoked")
 )
+
+// SignerRevokedError refuses an attestation whose signing certificate was
+// revoked at or before the time the attestation is known to have been
+// signed. It matches ErrSignerRevoked.
+type SignerRevokedError struct {
+	// RevokedAt is the revocation time the RevocationSource reported.
+	RevokedAt time.Time
+
+	// Subject is the revoked signing certificate's subject.
+	Subject string
+}
+
+// Error names the revoked certificate and its revocation time.
+func (e *SignerRevokedError) Error() string {
+	return ErrSignerRevoked.Error() + ": " + e.Subject + " at " + e.RevokedAt.UTC().Format(time.RFC3339)
+}
+
+// Unwrap returns ErrSignerRevoked.
+func (e *SignerRevokedError) Unwrap() error {
+	return ErrSignerRevoked
+}
 
 // Timestamp errors.
 var (

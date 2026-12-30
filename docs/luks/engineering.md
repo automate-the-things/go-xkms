@@ -1,6 +1,6 @@
 # LUKS (root module) — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `luks` · Repo: `go-xkms` · Last verified: 2026-09-30
+> **Status: NORMATIVE** · Feature: `luks` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 Design rationale: [`architecture.md`](architecture.md). This document is the
 exported surface, config keys, errors, and test inventory for `pkg/luks`.
@@ -13,8 +13,8 @@ volume operations with automatic KDF selection based on the runtime FIPS
 policy and exposes an Executor interface so callers can supply
 platform-specific implementations (or test mocks)."
 
-Re-exported as type/value aliases (no added logic) by `sdk/go/luks`
-(`sdk/go/luks/luks.go`); this is the only sanctioned import path from
+Re-exported, except for the key release part, as type/value aliases (no
+added logic) by `sdk/go/luks` (`sdk/go/luks/luks.go`); this is the only sanctioned import path from
 outside the root module, including `xkey`.
 
 ## Volume lifecycle
@@ -48,13 +48,13 @@ behavior:
 
 | Method | Behavior |
 |---|---|
-| `Create` | Refuses `ErrVolumeAlreadyExists` if the container file already exists. Runs `EnsureKeyringAvailable`. Creates the parent directory, then the sparse container file with `O_EXCL`. Attaches a loop device, formats (`KDFType`/`PBKDFIterTime` from `VolumeConfig`), unlocks, creates the filesystem, locks, detaches. Every step's failure is a typed `*ExecutorError` and unwinds everything created so far (loop device detached, container file removed) except a format that already succeeded (a detach failure after a successful format leaves the container on disk, not removed). |
-| `Unlock` | Refuses `ErrVolumeNotFound` if the container file does not exist. Runs `EnsureKeyringAvailable`. Attaches a loop device and opens the LUKS mapping. A failed `go-luks2.Unlock` detaches the loop device it just attached before returning. |
-| `Lock` | Closes the LUKS mapping, then resolves and detaches the loop device via `go-luks2.FindLoopDevice` (not a cached handle) — a no-op, not an error, when no loop device is found. |
-| `Mount` | Creates the mount point directory, mounts, then `chmod 0700`s the mount point (undoing whatever mode a freshly formatted filesystem's root inode left behind); a failed `chmod` unmounts before returning. |
+| `Create` | Refuses `ErrVolumeAlreadyExists` if the container file already exists. Runs `EnsureKeyringAvailable`. Creates the parent directory, then the sparse container file with `O_EXCL`. Attaches a loop device, formats (`KDFType`/`PBKDFIterTime` from `VolumeConfig`), unlocks, creates the filesystem, locks, detaches. Every step's failure is a typed `*ExecutorError` and unwinds everything created so far (loop device detached, container file removed). Only a failure of the last two steps, the lock or the detach, leaves the formatted container file on disk. |
+| `Unlock` | Refuses `ErrVolumeNotFound` if the container file does not exist. Runs `EnsureKeyringAvailable`. Attaches a loop device and opens the LUKS mapping. A failed unlock detaches the loop device it just attached before returning. |
+| `Lock` | Closes the LUKS mapping, then resolves and detaches the loop device via go-luks2's `loop.Find` (not a cached handle) — a no-op, not an error, when no loop device is found. |
+| `Mount` | Creates the mount point directory, finds the mapping, mounts it, then `chmod 0700`s the mount point (undoing whatever mode a freshly formatted filesystem's root inode left behind); a failed `chmod` unmounts before returning. |
 | `Unmount` | Unmounts the mount point. |
-| `IsMounted` | `go-luks2.IsMounted` on the mount point; an error from the kernel check reports `false`, not an error — `Executor.IsMounted` has no error return (see package-level `IsMounted` below for the error-returning form). |
-| `IsUnlocked` | `go-luks2.IsUnlocked` on the mapper name. |
+| `IsMounted` | go-luks2's `filesystem.IsMounted` on the mount point; an error from the kernel check reports `false`, not an error — `Executor.IsMounted` has no error return (see package-level `IsMounted` below for the error-returning form). |
+| `IsUnlocked` | go-luks2's `dmcrypt.Lookup` on the mapper name; a lookup that fails for any reason reports `false`. |
 
 ### Package-level free functions — `pkg/luks/executor.go`
 
@@ -62,13 +62,16 @@ behavior:
 func IsLUKSVolume(path string) bool
 func IsMounted(mountPoint string) (bool, error)
 func IsUnlocked(mapperName string) bool
+func EnsureKeyringAvailable() error // pkg/luks/keyring.go
 ```
 
 `IsLUKSVolume` reads the first 6 bytes of a file and compares against the
 LUKS2 magic (`LUKS` + `0xba 0xbe`); any read failure or short file reports
 `false`. `IsMounted` is the error-returning form of the mount check (used by
 `xkey.Volume.IsMounted` and anywhere else that must distinguish "not
-mounted" from "could not determine").
+mounted" from "could not determine"). `EnsureKeyringAvailable` adds and
+releases one key in the kernel keyring and reports a `*KeyringError` when it
+cannot; the result is never cached.
 
 ### `Manager` — `pkg/luks/manager.go`
 
@@ -94,6 +97,8 @@ mounted" from "could not determine").
 | `MapperName` | `string` | Device-mapper name under `/dev/mapper/` | yes — same | none |
 | `KDF` | `KDFType` (`"argon2id"` \| `"pbkdf2"`) | Key-derivation function for LUKS keyslot processing | no | `DefaultKDF()` via `SetDefaults` |
 | `PBKDFIterTime` | `int` | PBKDF2 iteration time in milliseconds | no | `2000` |
+
+`PBKDFIterTime` applies to PBKDF2 only; go-luks2 ignores it for Argon2id.
 
 `Validate()`: `ErrInvalidConfig` for any empty required field; `ErrInvalidKDF`
 if `KDF` is non-empty and not one of `validKDFs`.
@@ -182,35 +187,38 @@ func (s *TPMSealer) UnsealPassphrase(ctx context.Context, token *luks2.Token) ([
     by `pkg/tpm2` configuration, not chosen per call). Resolves
     `PlatformSRKAttributes()`, builds `KeyAttributes{CN, Parent,
     TPMPolicy: types.TPMPolicyPlatform}` (no password), calls
-    `tpm.Seal`. Token: `XKMSTPMTokenType`, `TPM2Blob`, `TPM2KeyHandle`.
+    `tpm.Seal`. Token: `XKMSTPMTokenType`, `tpm2-blob`,
+    `tpm2-key-handle`.
   - `SealParentSSRK`: resolves `SSRKAttributes()`, computes a PolicyPCR
     digest over `pcrs` (bank from construction), builds
     `KeyAttributes{CN, Parent}` (no `TPMPolicy`, no password), calls
     `tpm.Seal` with `types.SealOptions.AuthPolicy` set to the computed
     digest.
-    Token: `TPMTokenType`, `TPM2Blob`, `TPM2PCRBank`, `TPM2PCRs`,
-    `TPM2KeyHandle`, `TPM2PolicyHash`.
+    Token: `TPMTokenType`, `tpm2-blob`, `tpm2-pcr-bank`, `tpm2-pcrs`,
+    `tpm2-key-handle`, `tpm2-policy-hash`.
   - Both paths generate the 32-byte passphrase with `crypto/rand`. The
     sealed object carries no password: `pkg/tpm2` clears its
     `UserWithAuth`, so only a policy session unseals it — see
     architecture.md §"No empty-auth bypass".
 - `UnsealPassphrase(ctx, token)`:
   - Dispatches on `s.Parent()`, not `token.Type`.
-  - `SealParentPSRK`: decodes `token.TPM2Blob`, resolves
-    `PlatformSRKAttributes()`, builds `KeyAttributes{CN, Parent, TPMPolicy:
+  - `SealParentPSRK`: resolves `PlatformSRKAttributes()`, decodes the
+    token's `tpm2-blob`, builds `KeyAttributes{CN, Parent, TPMPolicy:
     types.TPMPolicyPlatform}` (no password — the PCR branch of the platform
     policy is what's expected to satisfy it), calls `tpm.Unseal`.
   - `SealParentSSRK`: always `ErrTPMSSRKUnsealUnsupported`, without
     decoding the token or touching `tpm`.
-  - `nil` token → `ErrTPMInvalidToken`.
+  - `nil` token → `ErrTPMInvalidToken`, for either parent.
+  - Never panics: a panic below the unseal is recovered and returned as
+    `ErrTPMUnsealFailed`.
 
 ### Token — `*luks2.Token` (`github.com/jeremyhahn/go-luks2/pkg/luks2`)
 
-No longer a `pkg/luks`-local type. Fields this package populates:
-`Type`, `TPM2Blob`, `TPM2PCRBank`, `TPM2PCRs`, `TPM2KeyHandle`,
-`TPM2PolicyHash`. `Keyslots` is left for the caller to fill in once it knows
+No longer a `pkg/luks`-local type. This package sets `Type` and, in
+`Members`, the JSON members `tpm2-blob`, `tpm2-pcr-bank`, `tpm2-pcrs`,
+`tpm2-key-handle` and `tpm2-policy-hash`. `Keyslots` is left for the caller to fill in once it knows
 which LUKS2 keyslot the sealed passphrase was added to
-(`go-luks2.AddKey`/`ImportToken`).
+(`luks2.Volume.AddKeyslot`/`AddToken`).
 
 ### `TPMSealResult` — `pkg/luks/tpm.go`
 
@@ -234,6 +242,15 @@ Unchanged wire format: `base64(uint32BE(len(public)) | public | private)`.
 `DecodeTPMSealBlobs` returns `ErrTPMInvalidToken` for invalid base64, a
 too-short payload, or a length prefix that overruns the buffer.
 
+## Key release
+
+`ReleaseProvider`, `HPKERecipient`, `VolumeParams`, `VolumePolicy`,
+`FormatWithRelease`, `Enroll`, `UnlockWithRelease`, `ActivateWithRelease` and
+`RotateRelease` are described in
+[`../luks-key-release/README.md`](../luks-key-release/README.md). Their errors
+are in `pkg/luks/keyrelease.go`: `ErrReleaseRefused`, `ErrInvalidRelease`,
+`ErrNoReleaseToken`, `ErrInvalidReleaseToken`, `ErrAlgorithmNotAllowed`.
+
 ## Errors — `pkg/luks/errors.go`
 
 | Sentinel / type | Raised by |
@@ -251,7 +268,7 @@ too-short payload, or a length prefix that overruns the buffer.
 | `ErrTPMPCRSelectionNotSupported` | `SealPassphrase` under `SealParentPSRK` with a non-empty `pcrs` |
 | `ErrTPMPolicyFailed` | `SealPassphrase` under `SealParentSSRK`, when `computePCRPolicyDigest` fails |
 | `ErrTPMSealFailed` | `SealPassphrase`, on `rand.Read`, secure-buffer construction, or `tpm.Seal` failure |
-| `ErrTPMUnsealFailed` | `UnsealPassphrase` under `SealParentPSRK`, on `tpm.Unseal` failure |
+| `ErrTPMUnsealFailed` | `UnsealPassphrase` under `SealParentPSRK`, on `tpm.Unseal` failure. It also covers a panic raised beneath the unseal, which `UnsealPassphrase` recovers |
 | `ErrTPMSSRKUnsealUnsupported` | `UnsealPassphrase` under `SealParentSSRK`, always |
 | `ErrTPMInvalidToken` | `UnsealPassphrase` (nil token, bad blob), `DecodeTPMSealBlobs` |
 
@@ -262,10 +279,9 @@ too-short payload, or a length prefix that overruns the buffer.
 ## Config surface
 
 There is **no** `pkg/config` (xkmsd YAML/env/flag) binding for any
-`VolumeConfig`/`TPMSealerConfig` field. Both carry `yaml`/`json`/
-`mapstructure` struct tags for future config-file wiring, following this
-codebase's convention for config structs, but nothing currently loads them
-from a file — they are plain Go struct fields set by the embedding caller.
+`VolumeConfig`/`TPMSealerConfig` field. `TPMSealerConfig` carries `yaml`/
+`json`/`mapstructure` struct tags (`parent`, `pcr-bank`); `VolumeConfig`
+carries none. Nothing currently loads either from a file — they are plain Go struct fields set by the embedding caller.
 
 ## Tests
 
@@ -279,6 +295,12 @@ from a file — they are plain Go struct fields set by the embedding caller.
 - `executor_test.go` — `LibExecutor`'s full fault-injection matrix against
   faked `go-luks2` package vars (no real loop device, dm-crypt or mount),
   plus the package-level `IsLUKSVolume`/`IsMounted`/`IsUnlocked` functions.
+- `executor_budget_test.go`, `executor_enclave_test.go` — the passphrase is
+  held in locked memory, and a refusal by the process budget is returned.
+- `errors_test.go` — the error messages.
+- `fips_mode_test.go` — a helper for the tests that depend on the FIPS mode.
+- `keyrelease_test.go`, `keyrelease_policy_test.go` — format, unlock, rotate
+  and refusal of a released-key volume, with and without a crypto policy.
 - `keyring_test.go` — `EnsureKeyringAvailable`'s typed-error and
   probe-every-call behavior.
 - `tpm_test.go` — `TPMSealer` construction, dispatch and error propagation
@@ -291,4 +313,6 @@ from a file — they are plain Go struct fields set by the embedding caller.
 
 Run `GOWORK=off go test ./pkg/luks/...` for the non-simulator suite; add
 `-tags "codec_cbor codec_json codec_msgpack tpm_simulator frost"` for the
-full CI matrix including the TPM round trips.
+TPM round trips. `test/integration/luks/` and
+`test/integration/luks-key-release/` hold the suites that use a real loop
+device and dm-crypt mapping.

@@ -521,6 +521,99 @@ func (e ErrNoIssuedCertificate) Error() string {
 	return fmt.Sprintf("acme-client-service: no issued certificate for spec %q — call Request first", e.Name)
 }
 
+// certificateRecordError reports the record of an issued certificate that the
+// client could not read or write. It is never an answer to whether a
+// certificate was issued.
+type certificateRecordError struct {
+	Op   string
+	Name string
+	Err  error
+}
+
+func (e certificateRecordError) Error() string {
+	return fmt.Sprintf("acme-client-service: cannot %s the record of certificate %q: %s", e.Op, e.Name, e.Err.Error())
+}
+
+func (e certificateRecordError) Unwrap() error {
+	return e.Err
+}
+
+// unrecordedCertificateError reports a certificate that the server issued and
+// the client could not record. The serial number, in hexadecimal, is what the
+// operator has left to find the certificate by.
+type unrecordedCertificateError struct {
+	Name   string
+	Serial string
+	Err    error
+}
+
+func (e unrecordedCertificateError) Error() string {
+	return fmt.Sprintf("acme-client-service: the server issued certificate %q with serial number %s, but it was not recorded: %s", e.Name, e.Serial, e.Err.Error())
+}
+
+func (e unrecordedCertificateError) Unwrap() error {
+	return e.Err
+}
+
+// revokedCertificateRecordError reports a certificate that the server has
+// revoked and whose record the client could not delete. When Err holds a
+// certificateRecordError with the Op "mark", the record does not say either that
+// the certificate is revoked. The serial number is in hexadecimal.
+type revokedCertificateRecordError struct {
+	Name   string
+	Serial string
+	Err    error
+}
+
+func (e revokedCertificateRecordError) Error() string {
+	return fmt.Sprintf("acme-client-service: certificate %q with serial number %s is revoked, but its record was not deleted: %s", e.Name, e.Serial, e.Err.Error())
+}
+
+func (e revokedCertificateRecordError) Unwrap() error {
+	return e.Err
+}
+
+// revokedCertificateError reports a certificate that is not deployed because it
+// is revoked. The serial number is in hexadecimal.
+type revokedCertificateError struct {
+	Name   string
+	Serial string
+}
+
+func (e revokedCertificateError) Error() string {
+	return fmt.Sprintf("acme-client-service: certificate %q with serial number %s is revoked", e.Name, e.Serial)
+}
+
+// unusableDeployedFileError reports a deployed file that is not read back.
+type unusableDeployedFileError struct {
+	Path   string
+	Reason string
+}
+
+func (e unusableDeployedFileError) Error() string {
+	return fmt.Sprintf("acme-client-service: cannot use %s: %s", e.Path, e.Reason)
+}
+
+// keyNotKeptError reports an issued certificate whose private key ended with
+// the process that requested it.
+type keyNotKeptError struct {
+	Name string
+}
+
+func (e keyNotKeptError) Error() string {
+	return fmt.Sprintf("acme-client-service: the private key of certificate %q was not kept after the command that requested it", e.Name)
+}
+
+// deploymentClaimedError reports a certificate that another process orders or
+// deploys at this moment.
+type deploymentClaimedError struct {
+	Name string
+}
+
+func (e deploymentClaimedError) Error() string {
+	return fmt.Sprintf("acme-client-service: another process is deploying certificate %q", e.Name)
+}
+
 // ErrDeviceSpecNotFound indicates the device spec name was not found.
 type ErrDeviceSpecNotFound struct {
 	Name string

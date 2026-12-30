@@ -134,6 +134,10 @@ var (
 	}
 )
 
+// ErrKeyExportable is returned when a key that must never leave its backend is
+// asked of a backend that cannot hold it as non-exportable.
+var ErrKeyExportable = errors.New("kms: the key backend cannot hold the key as non-exportable")
+
 // NewError creates a new error with the given code and message.
 func NewError(code ErrorCode, message string) *Error {
 	return &Error{

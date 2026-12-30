@@ -31,6 +31,7 @@ type partsWorkflow struct {
 		Steps []struct {
 			Name string            `yaml:"name"`
 			Uses string            `yaml:"uses"`
+			If   string            `yaml:"if"`
 			With map[string]string `yaml:"with"`
 			Run  string            `yaml:"run"`
 		} `yaml:"steps"`
@@ -168,10 +169,15 @@ func TestCoverageTotalTakesEveryStubProfile(t *testing.T) {
 	if uploads != 1 {
 		t.Errorf("ci.yml: coverage has %d stub profile upload steps, want 1", uploads)
 	}
-	downloads := 0
+	downloads, retries := 0, 0
 	for _, s := range wf.Jobs["coverage-total"].Steps {
 		if strings.HasPrefix(s.Uses, "actions/download-artifact@") && s.With["pattern"] == "coverage-stubs-*" {
-			downloads++
+			// v1.86.3: a retry runs only after its forge's first try failed.
+			if strings.Contains(s.If, "steps.dl_stubs_") && strings.Contains(s.If, ".outcome != 'success'") {
+				retries++
+			} else {
+				downloads++
+			}
 			if s.With["merge-multiple"] != "true" || s.With["path"] != "build/coverage" {
 				t.Errorf("ci.yml: %s: merge-multiple %q path %q, want true and build/coverage", s.Name, s.With["merge-multiple"], s.With["path"])
 			}
@@ -180,11 +186,138 @@ func TestCoverageTotalTakesEveryStubProfile(t *testing.T) {
 	if downloads != 2 {
 		t.Errorf("ci.yml: coverage-total downloads coverage-stubs-* in %d steps, want 2 (one per forge)", downloads)
 	}
+	if retries != 2 {
+		t.Errorf("ci.yml: coverage-total retries the coverage-stubs-* download in %d steps, want 2 (one per forge)", retries)
+	}
 	total := wf.stepRun(t, "coverage-total", "make coverage-total (merge and the threshold)")
 	for _, want := range []string{"COVERAGE_STUB_PROFILE=given", fmt.Sprintf("BACKEND_STUB_SHARDS=%d", ciStubShards)} {
 		if !regexp.MustCompile(regexp.QuoteMeta(want) + `\b`).MatchString(total) {
 			t.Errorf("ci.yml: make coverage-total does not pass %s: %s", want, total)
 		}
+	}
+}
+
+// runCoverageTotal runs make coverage-total on two prepared unit shards and
+// two prepared stub profiles in a temporary directory, and returns its output
+// and the merged profile ("" when none was written). args override the valid
+// shard counts.
+func runCoverageTotal(t *testing.T, args ...string) (out, merged string, err error) {
+	t.Helper()
+	dir := t.TempDir()
+	files := map[string]string{
+		"shards/shard-1.pkgs": "example.com/a\n",
+		"shards/shard-2.pkgs": "example.com/b\n",
+	}
+	for i, name := range []string{"shards/shard-1.out", "shards/shard-2.out", "backend-stubs-1.out", "backend-stubs-2.out"} {
+		files[name] = "mode: atomic\n" + coverageTotalBlock(i)
+	}
+	for _, i := range []string{"1", "2"} {
+		files["shards/all-"+i+".pkgs"] = "example.com/a\nexample.com/b\n"
+	}
+	for name, body := range files {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// MAKE=echo make keeps the per-package report from running; CI= turns off
+	// the check of the clone's own tree, which is not this test's subject.
+	cmd := exec.Command("make", append([]string{"--no-print-directory", "-C", repoRoot, "coverage-total",
+		"COVERAGE_DIR=" + dir, "COVERAGE_THRESHOLD=0", "COVERAGE_LANE_PROFILES=", noRecursiveMake,
+		"COVERAGE_SHARDS=2", "COVERAGE_STUB_PROFILE=given", "BACKEND_STUB_SHARDS=2"}, args...)...)
+	cmd.Env = append(envWithoutGoTestPkgs(), "CI=")
+	b, err := cmd.CombinedOutput()
+	profile, readErr := os.ReadFile(filepath.Join(dir, "coverage.out"))
+	if readErr != nil && !os.IsNotExist(readErr) {
+		t.Fatal(readErr)
+	}
+	return string(b), string(profile), err
+}
+
+// coverageTotalBlock is the one coverage block of prepared profile i, on a
+// line no other prepared profile names.
+func coverageTotalBlock(i int) string {
+	return fmt.Sprintf("github.com/jeremyhahn/go-xkms/pkg/correlation/correlation.go:%d.1,%d.2 1 1\n", 43+i, 43+i)
+}
+
+func TestCoverageTotalMergesEveryProfile(t *testing.T) {
+	out, merged, err := runCoverageTotal(t)
+	if err != nil {
+		t.Fatalf("make coverage-total with valid shard counts: %v\n%s", err, out)
+	}
+	want := "mode: atomic\n"
+	for i := range 4 {
+		want += coverageTotalBlock(i)
+	}
+	if merged != want {
+		t.Errorf("make coverage-total merged\n%swant\n%s", merged, want)
+	}
+}
+
+// TestCoverageTotalRefusesABadShardCount: with a count that is not a positive
+// number a merge loop runs over nothing, so the target must stop before it
+// reads or writes a profile. The message is matched whole: a later check
+// names the variable too. MARKER is a file the value's own command would
+// create: the count is data, so no shell may run it.
+func TestCoverageTotalRefusesABadShardCount(t *testing.T) {
+	for _, name := range []string{"COVERAGE_SHARDS", "BACKEND_STUB_SHARDS"} {
+		for _, value := range []string{"0", "x", "1x", "-1", "", "2'; touch MARKER; '", "2\"`touch MARKER`\""} {
+			t.Run(name+"="+value, func(t *testing.T) {
+				marker := filepath.Join(t.TempDir(), "marker")
+				value := strings.ReplaceAll(value, "MARKER", marker)
+				out, merged, err := runCoverageTotal(t, name+"="+value)
+				if err == nil {
+					t.Errorf("make coverage-total %s=%q succeeded:\n%s", name, value, out)
+				}
+				if want := name + "='" + value + "' is not a positive number"; !strings.Contains(out, want) {
+					t.Errorf("make coverage-total %s=%q does not say %q:\n%s", name, value, want, out)
+				}
+				if merged != "" {
+					t.Errorf("make coverage-total %s=%q wrote a merged profile:\n%s", name, value, merged)
+				}
+				if _, err := os.Stat(marker); !os.IsNotExist(err) {
+					t.Errorf("make coverage-total %s=%q ran the command in the value (stat of its marker file: %v)", name, value, err)
+				}
+			})
+		}
+	}
+}
+
+// TestCoverageTotalIgnoresTheStubCountWithoutStubProfiles: the count is not
+// used unless COVERAGE_STUB_PROFILE=given.
+func TestCoverageTotalIgnoresTheStubCountWithoutStubProfiles(t *testing.T) {
+	out, merged, err := runCoverageTotal(t, "COVERAGE_STUB_PROFILE=", "BACKEND_STUB_SHARDS=0")
+	if err != nil {
+		t.Fatalf("make coverage-total without stub profiles: %v\n%s", err, out)
+	}
+	if want := "mode: atomic\n" + coverageTotalBlock(0) + coverageTotalBlock(1); merged != want {
+		t.Errorf("make coverage-total merged\n%swant\n%s", merged, want)
+	}
+}
+
+// TestCoverageTotalReadsTheStubSwitchAsData: a COVERAGE_STUB_PROFILE that is
+// not exactly "given" merges the unit profiles alone, and a command in it is
+// never run. The two values end a single-quoted and a double-quoted shell
+// string, so each finds the expansion of the setting inside its own quotes.
+func TestCoverageTotalReadsTheStubSwitchAsData(t *testing.T) {
+	for _, value := range []string{"given'; touch MARKER; '", "given\"`touch MARKER`\""} {
+		t.Run(value, func(t *testing.T) {
+			marker := filepath.Join(t.TempDir(), "marker")
+			value := strings.ReplaceAll(value, "MARKER", marker)
+			out, merged, err := runCoverageTotal(t, "COVERAGE_STUB_PROFILE="+value)
+			if err != nil {
+				t.Errorf("make coverage-total COVERAGE_STUB_PROFILE=%q: %v\n%s", value, err, out)
+			}
+			if want := "mode: atomic\n" + coverageTotalBlock(0) + coverageTotalBlock(1); merged != want {
+				t.Errorf("make coverage-total COVERAGE_STUB_PROFILE=%q merged\n%swant\n%s", value, merged, want)
+			}
+			if _, err := os.Stat(marker); !os.IsNotExist(err) {
+				t.Errorf("make coverage-total COVERAGE_STUB_PROFILE=%q ran the command in the value (stat of its marker file: %v)", value, err)
+			}
+		})
 	}
 }
 
