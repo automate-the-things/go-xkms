@@ -10,6 +10,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -102,6 +104,64 @@ func TestEvidenceWaiver_EachChangeIsAuditedWithBothValues(t *testing.T) {
 	assert.False(t, w.stored(t).Settings.WaiveEndorseEvidence)
 
 	assert.Equal(t, []auditRecord{waiverRecord(false, true), waiverRecord(true, false)}, w.trail.records)
+}
+
+// unflushedTrail is an audit trail that takes every event and fails to bring
+// it to disk.
+type unflushedTrail struct {
+	*recordingAudit
+	err error
+}
+
+func (l *unflushedTrail) Flush() error { return l.err }
+
+// TestEvidenceWaiver_AppliesOnlyWhenOnDisk proves that a change the trail has
+// queued but could not write is refused, and is recorded as not stored.
+func TestEvidenceWaiver_AppliesOnlyWhenOnDisk(t *testing.T) {
+	t.Run("a flush that fails", func(t *testing.T) {
+		errDisk := errors.New("test: the disk is full")
+		w := newWaiverSetup(t, waivePermission)
+		w.service.SetEvidenceWaiverControl(w.gate, &unflushedTrail{recordingAudit: w.trail, err: errDisk})
+
+		err := w.set(true)
+
+		require.ErrorIs(t, err, errDisk)
+		var unwritten *audit.ErrAuditWriteFailed
+		require.ErrorAs(t, err, &unwritten)
+		assert.Equal(t, "Waiver", w.stored(t).Name)
+		assert.False(t, waivesEvidence(w.stored(t).Settings))
+		require.Len(t, w.trail.records, 2)
+		assert.Equal(t, waiverRecord(false, true), w.trail.records[0])
+		assert.Equal(t, audit.ResultFailure, w.trail.records[1].result)
+	})
+
+	t.Run("a log file that cannot be written", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "audit")
+		cfg := &audit.Config{
+			Enabled: true, LogPath: filepath.Join(dir, "audit.log"),
+			MaxSizeMB: 1, MaxAgeDays: 1, MaxBackups: 1, BufferSize: 16, FlushIntervalSeconds: 60,
+		}
+		trail, err := audit.NewFileAuditLogger(cfg)
+		require.NoError(t, err)
+		t.Cleanup(func() { assert.NoError(t, trail.Close()) })
+		w := newWaiverSetup(t, waivePermission)
+		w.service.SetEvidenceWaiverControl(w.gate, trail)
+		// The trail opens its file on the first write; a file in place of
+		// its directory makes that write fail after the event was queued.
+		require.NoError(t, os.RemoveAll(dir))
+		require.NoError(t, os.WriteFile(dir, nil, 0o600))
+
+		require.Error(t, w.set(true))
+		assert.False(t, waivesEvidence(w.stored(t).Settings))
+
+		require.NoError(t, os.Remove(dir))
+		require.NoError(t, os.Mkdir(dir, 0o700))
+		require.NoError(t, w.set(true), "the trail works again")
+		assert.True(t, waivesEvidence(w.stored(t).Settings))
+		written, err := os.ReadFile(cfg.LogPath)
+		require.NoError(t, err)
+		assert.Contains(t, string(written), string(audit.EventEvidenceWaiverChanged), "on disk when the update returns")
+	})
 }
 
 func TestEvidenceWaiver_RefusedChangeAppliesNothing(t *testing.T) {
