@@ -125,7 +125,7 @@ func TestRotateDueKeys_SameAdvancedTickRotatesOnce(t *testing.T) {
 	tick := time.Now().Add(3 * time.Hour) // the interval is one hour
 
 	for i, want := range [][]string{{"aead"}, nil} {
-		rotated, err := svc.RotateDueKeys(context.Background(), "", tick)
+		rotated, err := svc.RotateDueKeys(systemCtx(), "", tick)
 		require.NoError(t, err)
 		assert.Equal(t, want, rotated, "call %d", i)
 	}
@@ -169,12 +169,12 @@ func TestRotateDueKeys_LimitedTickDoesNotStarveOverdueKeys(t *testing.T) {
 
 	// Each tick is two hours on: more than the one-hour interval, so every
 	// key rotated on one tick is due again on the next.
-	rotated, err := svc.RotateDueKeys(context.Background(), "", start)
+	rotated, err := svc.RotateDueKeys(systemCtx(), "", start)
 	require.NoError(t, err)
 	require.Len(t, rotated, maxRotationsPerTick)
 	require.NotContains(t, rotated, last, "the first tick leaves one key")
 
-	rotated, err = svc.RotateDueKeys(context.Background(), "", start.Add(2*time.Hour))
+	rotated, err = svc.RotateDueKeys(systemCtx(), "", start.Add(2*time.Hour))
 	require.NoError(t, err)
 	require.Len(t, rotated, maxRotationsPerTick)
 	assert.Equal(t, last, rotated[0], "the oldest due date goes first")
@@ -202,7 +202,7 @@ func TestRotateDueKeys_ReconciliationKeepsAnInstalledSchedule(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, uint32(2), rotationOf(t, svc, "aead").ScheduledVersion)
 
-	rotated, err := svc.RotateDueKeys(context.Background(), "", time.Now())
+	rotated, err := svc.RotateDueKeys(systemCtx(), "", time.Now())
 	require.NoError(t, err)
 	assert.Equal(t, []string{"aead"}, rotated, "the requested due date holds")
 	assert.Equal(t, []uint32{1, 2, 3}, versionsOf(t, svc, "aead"))
@@ -280,9 +280,9 @@ func TestRotateDueKeys_DueCheckUnderTheClaimStopsAPausedNode(t *testing.T) {
 	paused := false
 	here.rotationJudged = func(string) {
 		paused = true
-		other, otherErr = elsewhere.RotateDueKeys(context.Background(), "", now)
+		other, otherErr = elsewhere.RotateDueKeys(systemCtx(), "", now)
 	}
-	mine, err := here.RotateDueKeys(context.Background(), "", now)
+	mine, err := here.RotateDueKeys(systemCtx(), "", now)
 	require.True(t, paused, "the node judged the key due before the other rotated it")
 	require.NoError(t, otherErr)
 	require.NoError(t, err, "finding the key rotated under the claim is not an error")
@@ -344,10 +344,10 @@ func TestRotateDueKeys_UnresolvedDeletionIsSkipped(t *testing.T) {
 	// A first rotation whose bookkeeping fails leaves the reconciliation
 	// open, which the next tick would otherwise finish first.
 	kv.conflict.Store(true)
-	_, err := svc.RotateDueKeys(context.Background(), "", time.Now())
+	_, err := svc.RotateDueKeys(systemCtx(), "", time.Now())
 	kv.conflict.Store(false)
 	require.NoError(t, err)
-	k, err := svc.resolveKeyIn(context.Background(), "software", "aead")
+	k, err := svc.resolveKeyIn(systemCtx(), "software", "aead")
 	require.NoError(t, err)
 	_, err = svc.updatePolicyRecord(context.Background(), k, func(rec *keypolicy.Record, _ time.Time) error {
 		rec.Deleting, rec.DeletingOwner, rec.DeletingSince = true, "dead-deletion", 1
@@ -355,7 +355,7 @@ func TestRotateDueKeys_UnresolvedDeletionIsSkipped(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	rotated, err := svc.RotateDueKeys(context.Background(), "", time.Now().Add(time.Hour))
+	rotated, err := svc.RotateDueKeys(systemCtx(), "", time.Now().Add(time.Hour))
 	require.NoError(t, err)
 	assert.Empty(t, rotated)
 	assert.Equal(t, []uint32{1, 2}, versionsOf(t, svc, "aead"))
@@ -648,14 +648,14 @@ func TestKeyRotationPolicy_RotationBeforeTheWriteKeepsTheDate(t *testing.T) {
 			})
 			require.NoError(t, err)
 
-			rotated, err := here.RotateDueKeys(context.Background(), "", time.Now())
+			rotated, err := here.RotateDueKeys(systemCtx(), "", time.Now())
 			require.NoError(t, err)
 			assert.Empty(t, rotated)
 			got := rotationOf(t, here, "k")
 			assert.Equal(t, want, got.NextRotation, "the date asked for holds")
 			assert.Equal(t, uint32(2), got.ScheduledVersion)
 
-			rotated, err = here.RotateDueKeys(context.Background(), "", time.Unix(want, 0))
+			rotated, err = here.RotateDueKeys(systemCtx(), "", time.Unix(want, 0))
 			require.NoError(t, err)
 			assert.Equal(t, []string{"k"}, rotated, "the key rotates on the date asked for")
 		})
@@ -736,7 +736,7 @@ func TestKeyRotationPolicy_IntervalOverflow(t *testing.T) {
 	storeUnboundedInterval(t, svc, "aead")
 	now := time.Now()
 	for i, want := range [][]string{{"aead"}, nil} {
-		rotated, err := svc.RotateDueKeys(context.Background(), "", now)
+		rotated, err := svc.RotateDueKeys(systemCtx(), "", now)
 		require.NoError(t, err)
 		assert.Equal(t, want, rotated, "tick %d", i)
 	}
@@ -753,7 +753,7 @@ func TestRotateDueKeys_SkipIntervalOverflow(t *testing.T) {
 	saveCert(t, svc, "tls")
 	storeUnboundedInterval(t, svc, "tls")
 
-	rotated, err := svc.RotateDueKeys(context.Background(), "", time.Now())
+	rotated, err := svc.RotateDueKeys(systemCtx(), "", time.Now())
 	require.NoError(t, err)
 	assert.Empty(t, rotated)
 	assert.Equal(t, int64(math.MaxInt64), rotationOf(t, svc, "tls").SkippedUntil, "the retry time saturates")
@@ -764,7 +764,7 @@ func TestRotateDueKeys_SkipIntervalOverflow(t *testing.T) {
 // interval was bounded may hold.
 func storeUnboundedInterval(t *testing.T, svc *XKMSService, keyID string) {
 	t.Helper()
-	k, err := svc.resolveKeyIn(context.Background(), "software", keyID)
+	k, err := svc.resolveKeyIn(systemCtx(), "software", keyID)
 	require.NoError(t, err)
 	_, err = svc.updatePolicyRecord(context.Background(), k, func(rec *keypolicy.Record, now time.Time) error {
 		rec.Rotation = &keypolicy.Rotation{Enabled: true, AutoRotate: true, IntervalSeconds: math.MaxInt64 - 10, NextRotation: now.Add(-time.Minute).Unix()}
