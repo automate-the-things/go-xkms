@@ -346,8 +346,9 @@ type TPM2 struct {
 	// defined size to TPM2_TestParms.
 	rsaKeyBits atomic.Pointer[cachedRSAKeyBits]
 	// fillMu lets one caller at a time read the TPM into the caches above; a
-	// caller that waited for it looks at the cache again. It is taken after
-	// the transport is pinned, and nothing that holds it replaces or closes
+	// caller that waited for it looks at the cache again. The order is the
+	// operation lock, for a reader that takes it, then the pin of the
+	// transport, then fillMu; nothing that holds fillMu replaces or closes
 	// the transport.
 	fillMu sync.Mutex
 	// transportGen counts the transports Open installed and Close ended; the
