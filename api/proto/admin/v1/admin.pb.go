@@ -931,8 +931,10 @@ type EABDeviceInfo struct {
 	TpmManufacturer    string                 `protobuf:"bytes,5,opt,name=tpm_manufacturer,json=tpmManufacturer,proto3" json:"tpm_manufacturer,omitempty"`
 	TpmFirmwareVersion string                 `protobuf:"bytes,6,opt,name=tpm_firmware_version,json=tpmFirmwareVersion,proto3" json:"tpm_firmware_version,omitempty"`
 	Metadata           map[string]string      `protobuf:"bytes,7,rep,name=metadata,proto3" json:"metadata,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	// Id of the device's hardware, as its attestation evidence reports it.
+	HardwareId    string `protobuf:"bytes,8,opt,name=hardware_id,json=hardwareId,proto3" json:"hardware_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *EABDeviceInfo) Reset() {
@@ -1012,6 +1014,13 @@ func (x *EABDeviceInfo) GetMetadata() map[string]string {
 		return x.Metadata
 	}
 	return nil
+}
+
+func (x *EABDeviceInfo) GetHardwareId() string {
+	if x != nil {
+		return x.HardwareId
+	}
+	return ""
 }
 
 type EABInfo struct {
@@ -3628,7 +3637,7 @@ const file_api_proto_admin_proto_rawDesc = "" +
 	"\atenants\x18\x01 \x03(\v2\x1e.trustedca.admin.v1.TenantInfoR\atenants\x12>\n" +
 	"\n" +
 	"pagination\x18\x02 \x01(\v2\x1e.trustedca.admin.v1.PaginationR\n" +
-	"pagination\"\xfa\x02\n" +
+	"pagination\"\x9b\x03\n" +
 	"\rEABDeviceInfo\x12\x1b\n" +
 	"\tdevice_id\x18\x01 \x01(\tR\bdeviceId\x12\"\n" +
 	"\fmanufacturer\x18\x02 \x01(\tR\fmanufacturer\x12\x14\n" +
@@ -3636,7 +3645,9 @@ const file_api_proto_admin_proto_rawDesc = "" +
 	"\x12ek_public_key_hash\x18\x04 \x01(\tR\x0fekPublicKeyHash\x12)\n" +
 	"\x10tpm_manufacturer\x18\x05 \x01(\tR\x0ftpmManufacturer\x120\n" +
 	"\x14tpm_firmware_version\x18\x06 \x01(\tR\x12tpmFirmwareVersion\x12K\n" +
-	"\bmetadata\x18\a \x03(\v2/.trustedca.admin.v1.EABDeviceInfo.MetadataEntryR\bmetadata\x1a;\n" +
+	"\bmetadata\x18\a \x03(\v2/.trustedca.admin.v1.EABDeviceInfo.MetadataEntryR\bmetadata\x12\x1f\n" +
+	"\vhardware_id\x18\b \x01(\tR\n" +
+	"hardwareId\x1a;\n" +
 	"\rMetadataEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xdf\x03\n" +

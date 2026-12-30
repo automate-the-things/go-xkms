@@ -964,6 +964,7 @@ func pbToDeviceInfo(d *pb.EABDeviceInfo) *admin.EABDeviceInfoDTO {
 		EKPublicKeyHash:    d.EkPublicKeyHash,
 		TPMManufacturer:    d.TpmManufacturer,
 		TPMFirmwareVersion: d.TpmFirmwareVersion,
+		HardwareID:         d.HardwareId,
 		Metadata:           d.Metadata,
 	}
 }
@@ -979,6 +980,7 @@ func deviceInfoToPb(d *admin.EABDeviceInfoDTO) *pb.EABDeviceInfo {
 		EkPublicKeyHash:    d.EKPublicKeyHash,
 		TpmManufacturer:    d.TPMManufacturer,
 		TpmFirmwareVersion: d.TPMFirmwareVersion,
+		HardwareId:         d.HardwareID,
 		Metadata:           d.Metadata,
 	}
 }
