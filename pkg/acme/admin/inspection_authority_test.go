@@ -39,11 +39,13 @@ import (
 	"github.com/stretchr/testify/require"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	db "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-xkms/internal/keyslot"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/kms"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/kms/backendkms"
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -872,12 +874,26 @@ type hookedTenants struct {
 	// deleteErr fails a deletion, which then does not commit.
 	deleteErr error
 	afterGet  func()
+	// getErr fails every read, and afterCreate runs once a tenant is made.
+	getErr      error
+	afterCreate func()
 }
 
 func (h *hookedTenants) GetTenant(ctx context.Context, tenantID string) (*qrdbsdk.ServiceTenantInfo, error) {
+	if h.getErr != nil {
+		return nil, h.getErr
+	}
 	info, err := h.fakeTenantServicer.GetTenant(ctx, tenantID)
 	if h.afterGet != nil {
 		h.afterGet()
+	}
+	return info, err
+}
+
+func (h *hookedTenants) CreateTenant(ctx context.Context, id, name string, isolation qrdbsdk.TenantIsolationType, opts ...qrdbsdk.CreateTenantOption) (*qrdbsdk.ServiceTenantInfo, error) {
+	info, err := h.fakeTenantServicer.CreateTenant(ctx, id, name, isolation, opts...)
+	if err == nil && h.afterCreate != nil {
+		h.afterCreate()
 	}
 	return info, err
 }
@@ -1444,4 +1460,390 @@ func TestInspectionCA_BackendDefersDeletion(t *testing.T) {
 		require.NotNil(t, kept)
 		assert.Equal(t, "revoked", string(kept.Status))
 	}
+}
+
+// inspectedHoldings gives the live tenant a role of its own and a root CA, the
+// things its deletion releases, and returns how many of each are left.
+func (f *inspectionFixture) inspectedHoldings(t *testing.T, svc *TenantAwareAdminService) (left func() (roles, keys int)) {
+	t.Helper()
+	_, err := svc.CreateTenantRole(context.Background(), inspectedTenant, &db.CreateRoleRequest{Name: "inspected-role", Permissions: []string{"keys:get"}})
+	require.NoError(t, err)
+	_, err = svc.CreateTenantRootCA(platformCtx(), inspectedTenant, CreateTenantRootCARequest{CommonName: "Inspected Root", KeyAlgorithm: "ECDSA"})
+	require.NoError(t, err)
+	left = func() (roles, keys int) {
+		t.Helper()
+		listed, err := f.qrdb.Roles().ListRoles(qrdbsdk.ContextWithTenant(context.Background(), inspectedTenant), &db.ListRolesRequest{TenantID: inspectedTenant})
+		require.NoError(t, err)
+		for _, role := range listed.Roles {
+			if role.Name == "inspected-role" {
+				roles++
+			}
+		}
+		return roles, f.keyCount(t)
+	}
+	roles, keys := left()
+	require.Equal(t, []int{1, 1}, []int{roles, keys})
+	return left
+}
+
+// afterRead runs do once, behind the nth answer to a read of the tenant.
+func (h *hookedTenants) afterRead(n int, do func()) {
+	h.afterGet = func() {
+		if n--; n == 0 {
+			h.afterGet = nil
+			do()
+		}
+	}
+}
+
+// Another replica deletes the tenant while this one prepares its deletion:
+// nothing of it comes back, no record is left that would keep a later tenant
+// from its authority, and nothing is asked of go-qrdb.
+func TestDeleteTenant_GoneDuringPreparation(t *testing.T) {
+	ctx := platformCtx()
+	for name, deleter := range tenantDeleters {
+		for reads, why := range map[int]string{1: "before its record is held", 2: "after it was found alive"} {
+			t.Run(name+"/"+why, func(t *testing.T) {
+				f := newInspectionFixture(t)
+				svc, tenants := f.liveTenant(t)
+				left := f.inspectedHoldings(t, svc)
+				other := f.replica(t)
+				other.SetTenantService(tenants)
+				tenants.afterRead(reads, func() {
+					assert.NoError(t, other.DeleteTenant(ctx, inspectedTenant))
+					tenants.beforeDelete = func() { t.Error("a tenant that is gone was deleted by its ID") }
+				})
+				err := deleter(svc, tenants)(ctx, inspectedTenant)
+				if reads == 1 {
+					assert.Error(t, err, "the other replica left nothing to delete")
+				} else {
+					assert.NoError(t, err, "the record this deletion wrote is removed")
+				}
+				record, err := svc.TenantRecord(ctx, inspectedTenant)
+				require.NoError(t, err)
+				assert.Nil(t, record)
+				roles, keys := left()
+				assert.Equal(t, []int{0, 0}, []int{roles, keys})
+
+				tenants.beforeDelete = nil
+				createInspectedTenant(t, svc)
+				_, err = svc.CreateInspectionCA(ctx, inspectedTenant, CreateInspectionCARequest{CommonName: "next"})
+				require.NoError(t, err)
+			})
+		}
+	}
+}
+
+// Another replica deletes the tenant and makes one again under its ID while
+// this one prepares the deletion: the new tenant stays with all it has, and the
+// caller is told that its tenant was replaced.
+func TestDeleteTenant_ReplacedDuringPreparation(t *testing.T) {
+	ctx := platformCtx()
+	for name, deleter := range tenantDeleters {
+		for reads, why := range map[int]string{1: "before its record is held", 2: "after it was found alive"} {
+			t.Run(name+"/"+why, func(t *testing.T) {
+				f := newInspectionFixture(t)
+				svc, tenants := f.liveTenant(t)
+				first := *tenants.tenants[inspectedTenant]
+				other := f.replica(t)
+				other.SetTenantService(tenants)
+				accounts, err := f.factory.AccountDAO()
+				require.NoError(t, err)
+				var made *InspectionCAInfo
+				var left func() (roles, keys int)
+				tenants.afterRead(reads, func() {
+					assert.NoError(t, other.DeleteTenant(ctx, inspectedTenant))
+					createInspectedTenant(t, other)
+					left = f.inspectedHoldings(t, other)
+					made, err = other.CreateInspectionCA(ctx, inspectedTenant, CreateInspectionCARequest{CommonName: "second"})
+					assert.NoError(t, err)
+					assert.NoError(t, accounts.Save(ctx, &entities.ACMEAccount{ID: 603, TenantID: inspectedTenant, Key: "new"}))
+				})
+				err = deleter(svc, tenants)(ctx, inspectedTenant)
+				require.ErrorContains(t, err, "another one made under its ID meanwhile")
+				if name == "admin" {
+					require.ErrorIs(t, err, ErrTenantReplaced)
+				}
+
+				second := tenants.tenants[inspectedTenant]
+				require.NotNil(t, second, "the replacement stays")
+				assert.False(t, second.CreatedAt.Equal(first.CreatedAt))
+				roles, keys := left()
+				assert.Equal(t, []int{1, 2}, []int{roles, keys})
+				assert.Equal(t, 1, countAll(t, accounts))
+				record := tenantRecord(t, svc, inspectedTenant)
+				assert.Empty(t, record.InspectionHolds)
+				require.NotNil(t, record.InspectionCA)
+				assert.Equal(t, made.ID, record.InspectionCA.ID)
+				assert.Equal(t, entities.CAStatusActive, record.InspectionCA.Status)
+
+				require.NoError(t, deleter(svc, tenants)(ctx, inspectedTenant), "asked again, the deletion is of the new tenant")
+				assert.NotContains(t, tenants.tenants, inspectedTenant)
+			})
+		}
+	}
+}
+
+// While a failed deletion may still take effect the tenant keeps its hold and
+// everything it has. Once it took effect a repeated deletion releases it all.
+func TestDeleteTenant_OutcomeUnknown(t *testing.T) {
+	errCut, errUnread := errors.New("connection cut"), errors.New("tenant service down")
+	for name, deleter := range tenantDeleters {
+		for why, tc := range map[string]struct {
+			deleteErr, getErr error
+			cancel            bool
+		}{
+			"timed out":              {deleteErr: fmt.Errorf("delete: %w", context.DeadlineExceeded)},
+			"torn down in part":      {deleteErr: &qrdbsdk.TenantTeardownError{TenantID: inspectedTenant, Err: errCut}},
+			"tenant cannot be read":  {deleteErr: errCut, getErr: errUnread},
+			"caller gone meanwhile":  {deleteErr: errCut, cancel: true},
+			"cancelled in the store": {deleteErr: fmt.Errorf("delete: %w", context.Canceled)},
+		} {
+			t.Run(name+"/"+why, func(t *testing.T) {
+				f := newInspectionFixture(t)
+				svc, tenants := f.liveTenant(t)
+				left := f.inspectedHoldings(t, svc)
+				ctx, cancel := context.WithCancel(platformCtx())
+				defer cancel()
+				tenants.beforeDelete = func() {
+					tenants.deleteErr, tenants.getErr = tc.deleteErr, tc.getErr
+					if tc.cancel {
+						cancel()
+					}
+				}
+				require.ErrorContains(t, deleter(svc, tenants)(ctx, inspectedTenant), tc.deleteErr.Error())
+				tenants.beforeDelete, tenants.deleteErr, tenants.getErr = nil, nil, nil
+
+				roles, keys := left()
+				assert.Equal(t, []int{1, 1}, []int{roles, keys}, "nothing is released on doubt")
+				assert.Len(t, tenantRecord(t, svc, inspectedTenant).InspectionHolds, 1)
+				_, err := svc.CreateInspectionCA(platformCtx(), inspectedTenant, CreateInspectionCARequest{CommonName: "x"})
+				require.ErrorIs(t, err, ErrTenantDeleted)
+
+				// go-qrdb commits after all, and the deletion is asked for again
+				// of a service that knows nothing of the first.
+				require.NoError(t, tenants.fakeTenantServicer.DeleteTenant(ctx, inspectedTenant))
+				again := f.replica(t)
+				again.SetTenantService(tenants)
+				require.NoError(t, deleter(again, tenants)(platformCtx(), inspectedTenant))
+				roles, keys = left()
+				assert.Equal(t, []int{0, 0}, []int{roles, keys})
+				record, err := svc.TenantRecord(platformCtx(), inspectedTenant)
+				require.NoError(t, err)
+				assert.Nil(t, record)
+			})
+		}
+	}
+}
+
+// Two deletions of one tenant overlap, on one service or on two over one
+// store. The first one's failure lifts its own hold and leaves the second's.
+func TestDeleteTenant_Overlapping(t *testing.T) {
+	ctx := platformCtx()
+	errDown := errors.New("tenant deletion down")
+	for name, deleter := range tenantDeleters {
+		for _, services := range []int{1, 2} {
+			t.Run(fmt.Sprintf("%s/services=%d", name, services), func(t *testing.T) {
+				f := newInspectionFixture(t)
+				svc, tenants := f.liveTenant(t)
+				other := svc
+				if services == 2 {
+					other = f.replica(t)
+					other.SetTenantService(tenants)
+				}
+				begun, goOn, second := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+				var calls atomic.Int32
+				tenants.beforeDelete = func() {
+					if calls.Add(1) == 2 {
+						close(begun)
+						<-goOn
+						return
+					}
+					go func() { second <- deleter(other, tenants)(ctx, inspectedTenant) }()
+					<-begun
+					assert.Len(t, tenantRecord(t, svc, inspectedTenant).InspectionHolds, 2)
+					tenants.deleteErr = errDown
+				}
+				require.ErrorContains(t, deleter(svc, tenants)(ctx, inspectedTenant), errDown.Error())
+
+				assert.Len(t, tenantRecord(t, svc, inspectedTenant).InspectionHolds, 1)
+				_, err := svc.CreateInspectionCA(ctx, inspectedTenant, CreateInspectionCARequest{CommonName: "x"})
+				assert.ErrorIs(t, err, ErrTenantDeleted, "the second deletion is still under way")
+				tenants.deleteErr = nil
+				close(goOn)
+				require.NoError(t, <-second)
+				assert.NotContains(t, tenants.tenants, inspectedTenant)
+				assert.Zero(t, f.keyCount(t))
+				record, err := svc.TenantRecord(ctx, inspectedTenant)
+				require.NoError(t, err)
+				assert.Nil(t, record)
+			})
+		}
+	}
+}
+
+// The deletion of a key that a stopped creator made is interrupted after the
+// backend deleted it. A service that knows nothing of the creator, and finds no
+// key any more, finishes.
+func TestInspectionCA_LateKeyDeletionInterrupted(t *testing.T) {
+	ctx := callerCtx(inspectedTenant)
+	f := newInspectionFixture(t)
+	creator := f.replica(t)
+	creator.SetTenantCAKeys(&faultyKeys{Service: f.keys, afterCreate: runtime.Goexit})
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		_, _ = creator.CreateInspectionCA(ctx, inspectedTenant, CreateInspectionCARequest{CommonName: "x"})
+	}()
+	<-stopped
+	require.Equal(t, 1, f.keyCount(t))
+
+	first := f.replica(t)
+	first.SetTenantCAKeys(&faultyKeys{Service: f.keys, deletedErr: errDeleteDown})
+	require.ErrorIs(t, first.DestroyInspectionCA(ctx, inspectedTenant), errDeleteDown)
+	require.Zero(t, f.keyCount(t))
+	kept := tenantRecord(t, first, inspectedTenant).InspectionCA
+	require.NotNil(t, kept)
+	assert.Equal(t, entities.CAStatusRevoked, kept.Status)
+	assert.Nil(t, kept.CreatingUntil)
+
+	require.NoError(t, f.replica(t).DestroyInspectionCA(ctx, inspectedTenant))
+	assert.Nil(t, tenantRecord(t, first, inspectedTenant).InspectionCA)
+}
+
+// A key recorded before backends were named is found and deleted though the
+// backend makes no key of its size today.
+func TestInspectionCA_RecordedKeyNoLongerGenerated(t *testing.T) {
+	ctx := callerCtx(inspectedTenant)
+	f := newInspectionFixture(t)
+	svc := f.replica(t)
+	_, err := svc.CreateInspectionCA(ctx, inspectedTenant, CreateInspectionCARequest{CommonName: "x", KeyAlgorithm: "RSA-3072"})
+	require.NoError(t, err)
+	oldRecord(t, svc, inspectedTenant)
+
+	provider, err := software.NewBackend(&software.Config{KeyStorage: f.keyStorage})
+	require.NoError(t, err)
+	today, err := xkms.New(&xkms.BackendConfig{Backend: limitedProvider{sealedProvider{provider}, types.KeyAlgorithms{RSAKeySizes: []int{2048}}}, CertStorage: f.certStorage})
+	require.NoError(t, err)
+	keys := backendkms.NewForBackend(today)
+	_, _, err = keys.NonExportableBackend(ctx, inspectedTenant, "RSA-3072")
+	require.ErrorIs(t, err, kms.ErrInvalidInput)
+	svc.SetTenantCAKeys(keys)
+	require.NoError(t, svc.DestroyInspectionCA(ctx, inspectedTenant))
+	assert.Zero(t, f.keyCount(t))
+	assert.Nil(t, tenantRecord(t, svc, inspectedTenant).InspectionCA)
+}
+
+// The server's default backend changes from the one that holds the key to
+// another and back while the authority is destroyed. The record names the one
+// that holds the key, or none, and never the other.
+func TestInspectionCA_DefaultBackendChangesAndReturns(t *testing.T) {
+	ctx := callerCtx(inspectedTenant)
+	for at := 1; at <= 3; at++ {
+		t.Run(fmt.Sprintf("changed for answer %d", at), func(t *testing.T) {
+			f, elsewhere := newInspectionFixture(t), newInspectionFixture(t)
+			svc := f.replica(t)
+			answers, changed := 0, 0
+			svc.SetTenantCAKeys(backendkms.New(func() (xkms.Backend, error) {
+				if answers++; answers == changed {
+					return namedBackend{elsewhere.base, "second"}, nil
+				}
+				return namedBackend{f.base, "first"}, nil
+			}))
+			_, err := svc.CreateInspectionCA(ctx, inspectedTenant, CreateInspectionCARequest{CommonName: "x"})
+			require.NoError(t, err)
+			oldRecord(t, svc, inspectedTenant)
+
+			answers, changed = 0, at
+			if err := svc.DestroyInspectionCA(ctx, inspectedTenant); err != nil {
+				require.ErrorIs(t, err, kms.ErrKeyBackendChanged)
+				assert.Contains(t, []string{"", "software:first"}, tenantRecord(t, svc, inspectedTenant).InspectionCA.KeyBackend)
+				assert.Equal(t, 1, f.keyCount(t))
+				require.NoError(t, svc.DestroyInspectionCA(ctx, inspectedTenant), "the backend is back")
+			} else {
+				require.Less(t, answers, at, "the backend that changed was asked")
+			}
+			assert.Zero(t, f.keyCount(t))
+			assert.Nil(t, tenantRecord(t, svc, inspectedTenant).InspectionCA)
+		})
+	}
+}
+
+// The core creation removes what an earlier tenant left before go-qrdb makes
+// the new one, and nothing after: what is written once the tenant is there is
+// the new tenant's.
+func TestCreateTenant_CoreCleansBeforeCreation(t *testing.T) {
+	ctx := platformCtx()
+	f := newInspectionFixture(t)
+	svc, tenants := f.liveTenant(t)
+	_, err := svc.CreateInspectionCA(ctx, inspectedTenant, CreateInspectionCARequest{CommonName: "first"})
+	require.NoError(t, err)
+	keys := &faultyKeys{Service: f.keys, deleteErr: errDeleteDown}
+	svc.SetTenantCAKeys(keys)
+	require.ErrorIs(t, svc.DeleteTenant(ctx, inspectedTenant), errDeleteDown)
+	accounts, err := f.factory.AccountDAO()
+	require.NoError(t, err)
+	require.NoError(t, accounts.Save(ctx, &entities.ACMEAccount{ID: 604, TenantID: inspectedTenant, Key: "left"}))
+
+	core := &xkms.XKMSService{}
+	core.SetTenantRecords(svc)
+	core.SetTenantService(tenants)
+	create := func() error {
+		_, err := core.CreateTenantWithAdmin(ctx, &transport.CreateTenantRequest{ID: inspectedTenant, Name: "Inspected"},
+			xkms.TenantFirstAdmin{Username: testAdminUsername, KeyFingerprint: testAdminKeyFingerprint()}, nil)
+		return err
+	}
+	require.ErrorIs(t, create(), errDeleteDown)
+	assert.NotContains(t, tenants.tenants, inspectedTenant, "no tenant is made while the earlier one's key is left")
+
+	keys.deleteErr = nil
+	tenants.afterCreate = func() {
+		assert.Zero(t, countAll(t, accounts), "the earlier tenant's account is gone")
+		assert.Zero(t, f.keyCount(t), "and so is its key")
+		assert.NoError(t, accounts.Save(ctx, &entities.ACMEAccount{ID: 605, TenantID: inspectedTenant, Key: "new"}))
+	}
+	require.NoError(t, create())
+	kept, err := accounts.Get(ctx, 605)
+	require.NoError(t, err, "the new tenant's account stays")
+	assert.Equal(t, "new", kept.Key)
+	assert.Equal(t, 1, countAll(t, accounts))
+	assert.Nil(t, tenantRecord(t, svc, inspectedTenant).InspectionCA)
+}
+
+// A caller that goes away once the deletion has committed does not keep the
+// tenant's roles, keys and record alive.
+func TestDeleteTenant_CallerGoneAfterCommit(t *testing.T) {
+	for name, deleter := range tenantDeleters {
+		t.Run(name, func(t *testing.T) {
+			f := newInspectionFixture(t)
+			svc, tenants := f.liveTenant(t)
+			_, err := svc.CreateInspectionCA(platformCtx(), inspectedTenant, CreateInspectionCARequest{CommonName: "x"})
+			require.NoError(t, err)
+			require.NoError(t, svc.DestroyInspectionCA(platformCtx(), inspectedTenant))
+			left := f.inspectedHoldings(t, svc)
+			svc.tenantDAO = contextTenantDAO{svc.tenantDAO}
+			ctx, cancel := context.WithCancel(platformCtx())
+			defer cancel()
+			tenants.beforeDelete = cancel
+			require.NoError(t, deleter(svc, tenants)(ctx, inspectedTenant))
+			roles, keys := left()
+			assert.Equal(t, []int{0, 0}, []int{roles, keys})
+			record, err := svc.TenantRecord(platformCtx(), inspectedTenant)
+			require.NoError(t, err)
+			assert.Nil(t, record)
+		})
+	}
+}
+
+// contextTenantDAO answers nothing to a context that has ended, as a store
+// behind a network does.
+type contextTenantDAO struct {
+	qrdbsdk.GenericDAO[*entities.Tenant]
+}
+
+func (d contextTenantDAO) Get(ctx context.Context, id uint64) (*entities.Tenant, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return d.GenericDAO.Get(ctx, id)
 }
