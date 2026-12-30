@@ -741,7 +741,7 @@ are the same for all nine (`pkg/xkms/register_settings.go`):
 
 | Key | Type | Backend | Without it |
 |---|---|---|---|
-| `leases` | `leaselock.Leases`, which a go-qrdb node implements | awskms | key changes are serialized in one process only |
+| `leases` | `leaselock.Leases`, which go-qrdb's coordination service implements | awskms | key changes are serialized in one process only |
 | `daos` | `*qrdbsdk.DAOFactory` for the backend's database | tpm2, frost | tpm2 uses `key_storage`; frost keeps its state in memory |
 | `tpm` and `tpm_key_backend` | `tpm2.TrustedPlatformModule` and `store.KeyBackend`, always both | tpm2 | the factory opens the TPM. A TPM the host handed in stays open when the backend is closed. |
 | `secret_backend_provider` | `types.SealingKeyProvider` that `secret_backend` names | frost | a PKCS#8 backend in memory seals the shares |
