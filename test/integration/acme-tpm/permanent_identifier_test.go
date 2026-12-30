@@ -260,7 +260,7 @@ func TestEndorse01_ChallengeValidation(t *testing.T) {
 	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err, "Failed to generate ECDSA key")
 
-	accountURL, err := createAccount(client, serverURL, privateKey, []string{"mailto:endorse01-test@example.com"})
+	accountURL, err := createAccountInTenant(client, serverURL, privateKey, []string{"mailto:endorse01-test@example.com"}, newWaivedTenant(t))
 	require.NoError(t, err, "Failed to create account")
 
 	orderReq := OrderRequest{

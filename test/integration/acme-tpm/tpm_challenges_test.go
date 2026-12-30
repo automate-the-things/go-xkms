@@ -214,7 +214,8 @@ func TestEndorse01Challenge(t *testing.T) {
 		privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 		require.NoError(t, err, "Failed to generate ECDSA key")
 
-		accountURL, err := createAccount(client, serverURL, privateKey, []string{"mailto:endorse@example.com"})
+		tenant := newWaivedTenant(t)
+		accountURL, err := createAccountInTenant(client, serverURL, privateKey, []string{"mailto:endorse@example.com"}, tenant)
 		require.NoError(t, err, "Failed to create account")
 		t.Logf("✓ Account created: %s", accountURL)
 
@@ -471,7 +472,7 @@ func TestEndorse01Challenge(t *testing.T) {
 			EndorsementRequest string `json:"endorsementRequest"`
 		}{
 			CSR:                base64URLEncode(csrDER),
-			EndorsementRequest: approvedEndorsementRequest(t, ekPublicKey),
+			EndorsementRequest: approvedEndorsementRequest(t, tenant.id, ekPublicKey),
 		}
 
 		resp, err = sendJWSRequest(client, order.Finalize, finalizeReq, privateKey, accountURL, nonce)
