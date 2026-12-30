@@ -35,7 +35,6 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/encoding"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
-	"github.com/jeremyhahn/go-xkms/pkg/signing/dsse"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -225,16 +224,7 @@ func (s *Signer) SignImage(ctx context.Context, ref string, opts *SignOptions) (
 	if err := checkValidity(s.certificate, time.Now()); err != nil {
 		return nil, err
 	}
-	algorithm, err := envelopeAlgorithm(s.signer.Public())
-	if err != nil {
-		return nil, err
-	}
-	envelopeSigner, err := dsse.NewSigner(s.signer, dsse.SignOptions{
-		Algorithm: algorithm,
-		Use:       cryptoagility.UseSignedDocument,
-		Operator:  s.operatorPolicy,
-		Tenant:    s.tenantPolicy,
-	})
+	envelopeSigner, err := newEnvelopeSigner(s.signer, s.operatorPolicy, s.tenantPolicy)
 	if err != nil {
 		return nil, err
 	}

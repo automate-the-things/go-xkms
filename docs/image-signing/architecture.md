@@ -22,9 +22,13 @@ the certificate's first OU (`RequestCodeSigningCertificate`,
 2. Writes an in-toto statement with that digest as its subject
    (`pkg/image/dsse.go:253`).
 3. Wraps the statement in a DSSE envelope signed over the PAE
-   (`pkg/image/dsse.go:115`, `:161`). RSA, P-224 and P-256 keys sign
+   (`newEnvelopeSigner`, `pkg/image/dsse.go`). P-224 and P-256 keys sign
    SHA-256(PAE), P-384 and P-521 keys sign SHA-384(PAE) and SHA-512(PAE), and
-   other curves are refused; Ed25519 signs the PAE itself (`pkg/image/dsse.go:134`).
+   other curves are refused; Ed25519 signs the PAE itself. An RSA key signs
+   PKCS#1 v1.5 over SHA-256(PAE), which cosign verifies, unless its backend
+   fixes another padding or hash or a crypto policy does not permit it: then
+   the first of SHA-384, SHA-512 and RSA-PSS that both allow. An RSA envelope
+   whose statement names no algorithm is verified as PKCS#1 v1.5 over SHA-256.
    Verification of a P-384 or P-521 envelope also accepts a SHA-256(PAE)
    signature, so envelopes signed before the per-curve digest still verify
    (`pkg/image/dsse.go:195`).

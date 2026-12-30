@@ -302,6 +302,7 @@ func TestNewSigner_Refuses(t *testing.T) {
 		"another key type":     {p256, signOptions(nameRS256), ErrAlgorithm},
 		"backend fixes PSS":    {fixedPSS, signOptions(nameRS256), ErrAlgorithm},
 		"backend fixes a hash": {fixedSHA512, signOptions(nameRS256), ErrAlgorithm},
+		"backend fixes PKCS1":  {fixedSHA512, signOptions(namePS512), ErrAlgorithm},
 		"no use":               {p256, SignOptions{Algorithm: nameES256}, cryptoagility.ErrNoAllowedAlgorithm},
 		"outside the operator policy": {p256, SignOptions{Algorithm: nameES256, Use: cryptoagility.UseSignedDocument,
 			Operator: documentPolicy(cryptoagility.UsePolicy{Allowed: []cryptoagility.Name{nameES384}})}, cryptoagility.ErrNoAllowedAlgorithm},
