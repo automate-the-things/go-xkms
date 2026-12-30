@@ -36,6 +36,17 @@ func simulatedHandler(t *testing.T, pin string) (*FIDO2Handler, *authenticatorSi
 	return handler, mockDev.sim
 }
 
+// expectedUnlockKey is the key UnlockWithKey must return for a salt: the
+// authenticator keys the hmac-secret output with CredRandom, which never
+// leaves the simulator, and the platform runs that output through the KDF.
+func expectedUnlockKey(t *testing.T, sim *authenticatorSim, salt []byte) []byte {
+	t.Helper()
+
+	key, err := GenerateDerivedKey(sim.hmacOutput(salt))
+	require.NoError(t, err)
+	return key
+}
+
 // TestDeriveHMACSecret_ReturnsTheRawOutput proves the handler returns the
 // authenticator's hmac-secret output itself -- HMAC-SHA-256(CredRandom,
 // salt), computed inside the simulator from a secret that never leaves it --
