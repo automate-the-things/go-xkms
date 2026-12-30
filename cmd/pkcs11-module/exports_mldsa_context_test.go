@@ -15,6 +15,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/binary"
 	"math"
 	"reflect"
 	"runtime"
@@ -32,19 +33,40 @@ const (
 	hedgePreferred        = 0
 	hedgeRequired         = 1
 	deterministicRequired = 2
-
-	// signContextSize is sizeof(CK_SIGN_ADDITIONAL_CONTEXT) on LP64.
-	signContextSize = 24
 )
+
+// signContextLayout is where a caller of this platform puts the fields of
+// CK_SIGN_ADDITIONAL_CONTEXT. It is stated here a second time, in Go, so that
+// the layout of the C header is checked against something other than itself.
+//
+// CK_ULONG is an unsigned long: four bytes on Windows, where the structure is
+// packed, and as wide as a pointer elsewhere.
+func signContextLayout(goos string) (ulong, context, length, size int) {
+	const pointer = int(unsafe.Sizeof(uintptr(0)))
+	ulong = pointer
+	if goos == "windows" {
+		ulong = 4
+	}
+	return ulong, ulong, ulong + pointer, 2*ulong + pointer
+}
+
+var signContextULong, signContextPointerOffset, signContextLengthOffset, signContextSize = signContextLayout(runtime.GOOS)
+
+// putSignContextULong writes a CK_ULONG field of the structure.
+func putSignContextULong(buf []byte, offset int, v uint64) {
+	var field [8]byte
+	binary.LittleEndian.PutUint64(field[:], v)
+	copy(buf[offset:offset+signContextULong], field[:])
+}
 
 // signContextBuf lays out a CK_SIGN_ADDITIONAL_CONTEXT.
 func signContextBuf(t testing.TB, hedge uint64, context []byte) []byte {
 	buf := newAlignedBuf(signContextSize)
-	putULong(buf, 0, hedge)
+	putSignContextULong(buf, 0, hedge)
 	if len(context) != 0 {
-		putPtr(t, buf, 8, bytePtr(context))
+		putPtr(t, buf, signContextPointerOffset, bytePtr(context))
 	}
-	putULong(buf, 16, uint64(len(context)))
+	putSignContextULong(buf, signContextLengthOffset, uint64(len(context)))
 	return buf
 }
 
@@ -168,12 +190,45 @@ func messageBeginViaC(fn any, session module.SessionHandle, param []byte) module
 	return module.CK_RV(out[0].Uint())
 }
 
+// TestSignContextLayout checks the size and the offsets of
+// CK_SIGN_ADDITIONAL_CONTEXT that the module reads against those of each
+// platform. The compiler checks the same sums in the C header, so a build for
+// another platform fails where this test does not run.
+func TestSignContextLayout(t *testing.T) {
+	type layout struct{ ulong, context, length, size int }
+	pointer := int(unsafe.Sizeof(uintptr(0)))
+	platforms := map[string]layout{
+		"windows": {ulong: 4, context: 4, length: 4 + pointer, size: 8 + pointer},
+		"linux":   {ulong: pointer, context: pointer, length: 2 * pointer, size: 3 * pointer},
+		"darwin":  {ulong: pointer, context: pointer, length: 2 * pointer, size: 3 * pointer},
+	}
+	for goos, want := range platforms {
+		var got layout
+		got.ulong, got.context, got.length, got.size = signContextLayout(goos)
+		if got != want {
+			t.Errorf("%s: layout = %+v, want %+v", goos, got, want)
+		}
+	}
+
+	if got := mechanismParameterDecoders[module.CKM_ML_DSA].StructSize; int(got) != signContextSize {
+		t.Fatalf("sizeof(CK_SIGN_ADDITIONAL_CONTEXT) = %d, want %d on %s", got, signContextSize, runtime.GOOS)
+	}
+	context := []byte("tls")
+	buf := signContextBuf(t, deterministicRequired, context)
+	hedge, pointerField, length := signContextFields(unsafe.Pointer(&buf[0]))
+	runtime.KeepAlive(buf)
+	if hedge != deterministicRequired || pointerField != bytePtr(context) || int(length) != len(context) {
+		t.Fatalf("fields = %d, %p, %d, want %d, %p, %d",
+			hedge, pointerField, length, deterministicRequired, bytePtr(context), len(context))
+	}
+}
+
 func TestDecodeSignAdditionalContext(t *testing.T) {
 	longest := bytes.Repeat([]byte{7}, 255)
 	nullContext := newAlignedBuf(signContextSize)
-	putULong(nullContext, 16, 4)
+	putSignContextULong(nullContext, signContextLengthOffset, 4)
 	unaddressable := signContextBuf(t, hedgePreferred, []byte("ctx"))
-	putULong(unaddressable, 16, math.MaxUint64)
+	putSignContextULong(unaddressable, signContextLengthOffset, math.MaxUint64)
 
 	cases := map[string]struct {
 		buf    []byte
@@ -365,7 +420,7 @@ func TestMLDSAMessage_NullParameterWithLength(t *testing.T) {
 	call := func(fn any, rest func(ft reflect.Type) []reflect.Value) module.CK_RV {
 		fv := reflect.ValueOf(fn)
 		ft := fv.Type()
-		args := []reflect.Value{scalarOf(ft, 0, uint64(session)), reflect.Zero(ft.In(1)), scalarOf(ft, 2, signContextSize)}
+		args := []reflect.Value{scalarOf(ft, 0, uint64(session)), reflect.Zero(ft.In(1)), scalarOf(ft, 2, uint64(signContextSize))}
 		out := fv.Call(append(args, rest(ft)...))
 		return module.CK_RV(out[0].Uint())
 	}

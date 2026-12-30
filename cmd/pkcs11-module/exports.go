@@ -24,8 +24,29 @@ package main
 /*
 #cgo CFLAGS: -I${SRCDIR}/include
 #include "pkcs11.h"
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
+
+// CK_SIGN_ADDITIONAL_CONTEXT has no padding on any platform: on Windows because
+// it is packed, elsewhere because CK_ULONG is as wide as a pointer.
+_Static_assert(offsetof(CK_SIGN_ADDITIONAL_CONTEXT, hedgeVariant) == 0,
+	"hedgeVariant is not the first field");
+_Static_assert(offsetof(CK_SIGN_ADDITIONAL_CONTEXT, pContext) == sizeof(CK_ULONG),
+	"pContext does not follow hedgeVariant");
+_Static_assert(offsetof(CK_SIGN_ADDITIONAL_CONTEXT, ulContextLen) == sizeof(CK_ULONG) + sizeof(void *),
+	"ulContextLen does not follow pContext");
+_Static_assert(sizeof(CK_SIGN_ADDITIONAL_CONTEXT) == 2 * sizeof(CK_ULONG) + sizeof(void *),
+	"CK_SIGN_ADDITIONAL_CONTEXT has padding");
+
+// The fields are read here because cgo cannot name a misaligned field.
+static inline void xkms_get_sign_context(const void *parameter,
+	CK_HEDGE_TYPE *hedgeVariant, void **context, CK_ULONG *contextLen) {
+	const CK_SIGN_ADDITIONAL_CONTEXT *params = parameter;
+	*hedgeVariant = params->hedgeVariant;
+	*context = params->pContext;
+	*contextLen = params->ulContextLen;
+}
 */
 import "C"
 
@@ -3488,16 +3509,23 @@ func decodeSignAdditionalContext(pParameter unsafe.Pointer) (any, bool) {
 // which answers CKH_HEDGE_PREFERRED and CKH_HEDGE_REQUIRED alike. The signing
 // entry points refuse the third with requiresDeterministicMLDSA.
 func readSignAdditionalContext(pParameter unsafe.Pointer) ([]byte, bool) {
-	cParams := (*C.CK_SIGN_ADDITIONAL_CONTEXT)(pParameter)
-	switch cParams.hedgeVariant {
+	hedgeVariant, contextPtr, contextLen := signContextFields(pParameter)
+	switch hedgeVariant {
 	case C.CKH_HEDGE_PREFERRED, C.CKH_HEDGE_REQUIRED, C.CKH_DETERMINISTIC_REQUIRED:
 	default:
 		return nil, false
 	}
-	if cParams.ulContextLen > maxSignContextLen {
+	if contextLen > maxSignContextLen {
 		return nil, false
 	}
-	return cBytes(unsafe.Pointer(cParams.pContext), cParams.ulContextLen)
+	return cBytes(contextPtr, contextLen)
+}
+
+// signContextFields reads the fields of a CK_SIGN_ADDITIONAL_CONTEXT, which are
+// misaligned on Windows.
+func signContextFields(pParameter unsafe.Pointer) (hedgeVariant C.CK_HEDGE_TYPE, context unsafe.Pointer, contextLen C.CK_ULONG) {
+	C.xkms_get_sign_context(pParameter, &hedgeVariant, &context, &contextLen)
+	return hedgeVariant, context, contextLen
 }
 
 // requiresDeterministicMLDSA reports whether a CK_SIGN_ADDITIONAL_CONTEXT asks
@@ -3505,7 +3533,8 @@ func readSignAdditionalContext(pParameter unsafe.Pointer) ([]byte, bool) {
 // deterministic signature or fail" (v3.2 section 6.67.5). The module signs
 // hedged, so a signing call has to fail. A verification ignores the variant.
 func requiresDeterministicMLDSA(pParameter unsafe.Pointer) bool {
-	return (*C.CK_SIGN_ADDITIONAL_CONTEXT)(pParameter).hedgeVariant == C.CKH_DETERMINISTIC_REQUIRED
+	hedgeVariant, _, _ := signContextFields(pParameter)
+	return hedgeVariant == C.CKH_DETERMINISTIC_REQUIRED
 }
 
 // convertCSignMechanismToGo is convertCMechanismToGo for the functions that

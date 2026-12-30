@@ -16,6 +16,7 @@
 package pkcs11
 
 /*
+#include <stddef.h>
 #include <stdlib.h>
 
 // xkms_sign_additional_context is CK_SIGN_ADDITIONAL_CONTEXT of PKCS#11 v3.2
@@ -32,6 +33,15 @@ typedef struct {
 #ifdef _WIN32
 #pragma pack(pop)
 #endif
+
+// No platform pads the structure: on Windows it is packed, elsewhere unsigned
+// long is as wide as a pointer.
+_Static_assert(offsetof(xkms_sign_additional_context, pContext) == sizeof(unsigned long),
+	"pContext does not follow hedgeVariant");
+_Static_assert(offsetof(xkms_sign_additional_context, ulContextLen) == sizeof(unsigned long) + sizeof(void *),
+	"ulContextLen does not follow pContext");
+_Static_assert(sizeof(xkms_sign_additional_context) == 2 * sizeof(unsigned long) + sizeof(void *),
+	"xkms_sign_additional_context has padding");
 
 // The fields are set here because cgo cannot name a misaligned field.
 static void xkms_set_sign_context(xkms_sign_additional_context *params,

@@ -19,6 +19,8 @@ import (
 	"context"
 	"crypto"
 	"crypto/mldsa"
+	"encoding/binary"
+	"runtime"
 	"strings"
 	"testing"
 	"unsafe"
@@ -39,6 +41,63 @@ type signAdditionalContext struct {
 	hedgeVariant uint
 	context      unsafe.Pointer
 	contextLen   uint
+}
+
+// signContextLayout is where a token of a platform reads the fields of
+// CK_SIGN_ADDITIONAL_CONTEXT. CK_ULONG is an unsigned long: four bytes on
+// Windows, where Cryptoki packs the structure, and as wide as a pointer
+// elsewhere.
+func signContextLayout(goos string) (ulong, context, length, size int) {
+	const pointer = int(unsafe.Sizeof(uintptr(0)))
+	ulong = pointer
+	if goos == "windows" {
+		ulong = 4
+	}
+	return ulong, ulong, ulong + pointer, 2*ulong + pointer
+}
+
+// readSignContext reads a structure laid out for this platform. It reports
+// false when raw is not one.
+func readSignContext(raw []byte) (parameter signAdditionalContext, ok bool) {
+	ulong, contextAt, lengthAt, size := signContextLayout(runtime.GOOS)
+	if len(raw) != size {
+		return parameter, false
+	}
+	readULong := func(offset int) uint {
+		var field [8]byte
+		copy(field[:], raw[offset:offset+ulong])
+		return uint(binary.LittleEndian.Uint64(field[:]))
+	}
+	parameter.hedgeVariant = readULong(0)
+	parameter.contextLen = readULong(lengthAt)
+	pointerField := unsafe.Slice((*byte)(unsafe.Pointer(&parameter.context)), unsafe.Sizeof(parameter.context))
+	copy(pointerField, raw[contextAt:lengthAt])
+	return parameter, true
+}
+
+// TestSignContextLayout checks the size and the offsets of the structure the
+// backend builds against those of each platform.
+func TestSignContextLayout(t *testing.T) {
+	type layout struct{ ulong, context, length, size int }
+	pointer := int(unsafe.Sizeof(uintptr(0)))
+	for goos, want := range map[string]layout{
+		"windows": {ulong: 4, context: 4, length: 4 + pointer, size: 8 + pointer},
+		"linux":   {ulong: pointer, context: pointer, length: 2 * pointer, size: 3 * pointer},
+		"darwin":  {ulong: pointer, context: pointer, length: 2 * pointer, size: 3 * pointer},
+	} {
+		var got layout
+		got.ulong, got.context, got.length, got.size = signContextLayout(goos)
+		assert.Equal(t, want, got, goos)
+	}
+
+	require.NoError(t, withMLDSAMechanism(CKM_ML_DSA, "tls", func(mechanism *pkcs11.Mechanism) error {
+		parameter, ok := readSignContext(mechanism.Parameter)
+		require.True(t, ok, "the parameter is %d bytes on %s", len(mechanism.Parameter), runtime.GOOS)
+		assert.EqualValues(t, ckhHedgePreferred, parameter.hedgeVariant)
+		require.EqualValues(t, len("tls"), parameter.contextLen)
+		assert.Equal(t, "tls", string(unsafe.Slice((*byte)(parameter.context), parameter.contextLen)))
+		return nil
+	}))
 }
 
 // signInitCall is what one C_SignInit was given.
@@ -62,11 +121,10 @@ func recordSignInit(t *testing.T) *[]signInitCall {
 		}
 		call := signInitCall{mechanism: mechanisms[0].Mechanism}
 		if raw := mechanisms[0].Parameter; len(raw) > 0 {
-			var parameter signAdditionalContext
-			if !assert.Len(t, raw, int(unsafe.Sizeof(parameter)), "the parameter must be one CK_SIGN_ADDITIONAL_CONTEXT") {
+			parameter, ok := readSignContext(raw)
+			if !assert.True(t, ok, "the parameter must be one CK_SIGN_ADDITIONAL_CONTEXT") {
 				return pkcs11.Error(pkcs11.CKR_MECHANISM_PARAM_INVALID)
 			}
-			copy(unsafe.Slice((*byte)(unsafe.Pointer(&parameter)), len(raw)), raw)
 			call.hasParameter = true
 			call.hedgeVariant = parameter.hedgeVariant
 			call.context = string(unsafe.Slice((*byte)(parameter.context), parameter.contextLen))
