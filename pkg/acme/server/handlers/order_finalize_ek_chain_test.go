@@ -49,6 +49,8 @@ type ekChainRun struct {
 	// preHookEK and finalizeHookEK are the EK certificates the pre-issuance
 	// and the finalize hooks received, one entry per call.
 	preHookEK, finalizeHookEK []*x509.Certificate
+	// preSignHookEK are those the pre-sign extension hook received.
+	preSignHookEK []*x509.Certificate
 	// auditedEK is the EK name of each enrollment in the audit trail.
 	auditedEK []any
 	// issued is the number of issued certificates in the audit trail.
@@ -80,6 +82,11 @@ func finalizeWithEKCert(t *testing.T, ekCert []byte, withPreHook bool) ekChainRu
 			return nil
 		})
 	}
+	service.preSignHooks = NewOrderPreSignHookRegistry()
+	service.preSignHooks.Register(func(ctx *OrderPreSignHookContext) ([]pkix.Extension, error) {
+		run.preSignHookEK = append(run.preSignHookEK, ctx.TCGData.EKCertificate)
+		return nil, nil
+	})
 	service.params.OrderFinalizeHooks = NewOrderFinalizeHookRegistry()
 	service.params.OrderFinalizeHooks.Register(func(ctx *OrderFinalizeHookContext) error {
 		run.finalizeHookEK = append(run.finalizeHookEK, ctx.TCGData.EKCertificate)
@@ -172,6 +179,9 @@ func TestFinalizeTCGCSR_ReadsEKCertificateAsTheChallengeDoes(t *testing.T) {
 					require.Len(t, run.preHookEK, 1)
 					assert.Equal(t, leaf, run.preHookEK[0].Raw, "the pre-issuance hook gets the leaf")
 				}
+				require.Len(t, run.preSignHookEK, 1)
+				require.NotNil(t, run.preSignHookEK[0], "the pre-sign hook gets an EK certificate")
+				assert.Equal(t, leaf, run.preSignHookEK[0].Raw, "the pre-sign hook gets the leaf")
 				require.Len(t, run.finalizeHookEK, 1)
 				assert.Equal(t, leaf, run.finalizeHookEK[0].Raw, "the finalize hook gets the leaf")
 				assert.Equal(t, []any{ekChainEKName}, run.auditedEK, "the audit trail names the leaf")
@@ -202,6 +212,7 @@ func TestFinalizeTCGCSR_UnreadableEKCertificateSignsNothing(t *testing.T) {
 			require.ErrorAs(t, run.err, &problem)
 			assert.Equal(t, common.BadCSR("").Type, problem.Type)
 			assert.False(t, run.signed, "the CA must not be asked to sign")
+			assert.Empty(t, run.preSignHookEK)
 			assert.Empty(t, run.finalizeHookEK)
 			assert.Empty(t, run.auditedEK)
 			assert.Zero(t, run.issued)

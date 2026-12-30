@@ -2056,6 +2056,7 @@ func (s *RestService) finalizeTCGCSR(
 				ProductModel:        string(tcgCSR.CsrContents.ProdModel),
 				ProductSerial:       string(tcgCSR.CsrContents.ProdSerial),
 				PermanentIdentifier: idevidCN,
+				EKCertificate:       ekcert,
 			},
 		}
 		extraExts, hookErr := s.preSignHooks.Execute(preSignCtx)
