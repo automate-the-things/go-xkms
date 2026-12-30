@@ -21,7 +21,10 @@ import (
 	"errors"
 	"math"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
@@ -554,6 +557,31 @@ func TestStatus_KeyThatCannotSealIsUnhealthy(t *testing.T) {
 		wantUnhealthy(t, ctx, p, "other bytes")
 	})
 
+	t.Run("does not open", func(t *testing.T) {
+		p := pluginOver(t, &alteredClient{Client: setup(t).client, encrypted: func(r *transport.EncryptResponse) {
+			r.Tag[0] ^= 1
+		}}, "cluster-kek")
+		wantUnhealthy(t, ctx, p, "cluster-kek", "cannot open what it sealed")
+	})
+
+	t.Run("disabled before its turn to seal", func(t *testing.T) {
+		reads, seals := 0, 0
+		p := pluginOver(t, &alteredClient{
+			Client:        setup(t).client,
+			beforeEncrypt: func() error { seals++; return nil },
+			listed: func(r *transport.ListKeyVersionsResponse) {
+				if reads++; reads == 2 {
+					r.KeyStatus = string(transport.KeyStatusDisabled)
+				}
+			},
+		}, "cluster-kek")
+		wantUnhealthy(t, ctx, p, "cluster-kek", "not enabled")
+		if reads != 2 || seals != 0 {
+			t.Fatalf("Status read the version %d times and sealed %d times, want 2 and 0", reads, seals)
+		}
+		wantHealthy(t, ctx, p, "cluster-kek/1")
+	})
+
 	t.Run("a passing fault is not remembered", func(t *testing.T) {
 		fault := errors.New("connection reset")
 		p := pluginOver(t, &alteredClient{Client: setup(t).client, beforeEncrypt: func() error { return fault }}, "cluster-kek")
@@ -595,6 +623,219 @@ func TestStatus_KeyThatCannotSealIsUnhealthy(t *testing.T) {
 		}}, "cluster-kek")
 		wantHealthy(t, ctx, p, "cluster-kek/2")
 	})
+
+	t.Run("another version than the current one seals", func(t *testing.T) {
+		ks := setup(t)
+		ks.rotate(t, "cluster-kek")
+		seals := 0
+		p := pluginOver(t, &alteredClient{
+			Client:        ks.client,
+			beforeEncrypt: func() error { seals++; return nil },
+			listed:        func(r *transport.ListKeyVersionsResponse) { r.CurrentVersion = 1 },
+		}, "cluster-kek")
+		wantUnhealthy(t, ctx, p, "cluster-kek/1 was current", "cluster-kek/2 sealed")
+		if seals != currentAttempts {
+			t.Fatalf("one Status sealed %d times, want %d", seals, currentAttempts)
+		}
+	})
+}
+
+// heldProof is a plugin whose key was just rotated to version 2 and whose
+// first Status under that version is held in its Encrypt.
+type heldProof struct {
+	p *Service
+	// rotate rotates the key and returns the new version.
+	rotate func() uint32
+	// first is the answer of the held Status.
+	first <-chan *service.StatusResponse
+	// release lets the held Encrypt go on.
+	release func()
+	// encrypts counts the Encrypt calls that reached go-xkms' client since
+	// the rotation; again gets a mark for each one after the first.
+	encrypts atomic.Int32
+	again    chan struct{}
+	// listed gets a mark each time a Status has read the current version:
+	// as its last step before the proof, and again when its turn comes. The
+	// two marks of the held Status are taken.
+	listed chan struct{}
+}
+
+// heldCalls is more than the calls any test makes on a heldProof.
+const heldCalls = 64
+
+// holdProof starts a heldProof. The held Encrypt fails with fault, unless
+// that is nil, once it is released.
+func holdProof(t *testing.T, fault error) *heldProof {
+	t.Helper()
+	ks, _ := newGovernedKeyService(t)
+	ks.newKey(t, "cluster-kek", "aes256-gcm")
+	client := &alteredClient{Client: ks.client}
+	h := &heldProof{
+		p:      pluginOver(t, client, "cluster-kek"),
+		again:  make(chan struct{}, heldCalls),
+		listed: make(chan struct{}, heldCalls),
+	}
+	wantHealthy(t, caller(), h.p, "cluster-kek/1")
+	ks.rotate(t, "cluster-kek")
+
+	held, released := make(chan struct{}), make(chan struct{})
+	h.release = sync.OnceFunc(func() { close(released) })
+	t.Cleanup(h.release)
+	client.beforeEncrypt = func() error {
+		if h.encrypts.Add(1) > 1 {
+			h.again <- struct{}{}
+			return nil
+		}
+		close(held)
+		<-released
+		return fault
+	}
+	client.listed = func(*transport.ListKeyVersionsResponse) { h.listed <- struct{}{} }
+	h.rotate = func() uint32 { return ks.rotate(t, "cluster-kek") }
+	h.first = h.status(caller())
+	receive(t, held, "the first Encrypt")
+	receive(t, h.listed, "the first version read")
+	receive(t, h.listed, "the version read before the seal")
+	return h
+}
+
+// status calls Status in the background and returns where its answer comes.
+func (h *heldProof) status(ctx context.Context) <-chan *service.StatusResponse {
+	answer := make(chan *service.StatusResponse, 1)
+	go func() {
+		st, err := h.p.Status(ctx)
+		if err != nil {
+			st = &service.StatusResponse{Healthz: "Status returned an error: " + err.Error()}
+		}
+		answer <- st
+	}()
+	return answer
+}
+
+// wantNoOtherEncrypt checks that no call but the held one seals: a Status
+// that does not wait for the held proof does so at once.
+func (h *heldProof) wantNoOtherEncrypt(t *testing.T) {
+	t.Helper()
+	select {
+	case <-h.again:
+		t.Fatal("a second Encrypt reached go-xkms while the first proof ran")
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+// wantEncrypts checks how many Encrypt calls reached go-xkms' client.
+func (h *heldProof) wantEncrypts(t *testing.T, want int32) {
+	t.Helper()
+	if n := h.encrypts.Load(); n != want {
+		t.Fatalf("%d Encrypt calls reached go-xkms, want %d", n, want)
+	}
+}
+
+// receive returns the next value of c, or fails the test when none comes.
+func receive[T any](t *testing.T, c <-chan T, what string) T {
+	t.Helper()
+	select {
+	case v := <-c:
+		return v
+	case <-time.After(10 * time.Second):
+		t.Fatalf("%s did not come", what)
+		panic("unreachable")
+	}
+}
+
+// wantProven checks that an answer is healthy under version 2.
+func wantProven(t *testing.T, st *service.StatusResponse) {
+	t.Helper()
+	if st.Healthz != Healthy || st.KeyID != "cluster-kek/2" {
+		t.Fatalf("Status = %+v, want healthy with key_id cluster-kek/2", st)
+	}
+}
+
+// Status calls that overlap after a rotation prove the new version once.
+func TestStatus_OverlappingCallsProveOnce(t *testing.T) {
+	h := holdProof(t, nil)
+	var waiters []<-chan *service.StatusResponse
+	for range 8 {
+		waiters = append(waiters, h.status(caller()))
+	}
+	for range waiters {
+		receive(t, h.listed, "a waiter's version read")
+	}
+	h.wantNoOtherEncrypt(t)
+	h.release()
+	wantProven(t, receive(t, h.first, "the first answer"))
+	for _, w := range waiters {
+		wantProven(t, receive(t, w, "a waiter's answer"))
+	}
+	h.wantEncrypts(t, 1)
+}
+
+// A rotation that overtakes the held proof leaves every waiting Status with
+// the version it read before. The held Encrypt seals under version 3 and is
+// the proof of it, so one Encrypt answers all of them.
+func TestStatus_WaitersUseTheProofOfARotatedVersion(t *testing.T) {
+	h := holdProof(t, nil)
+	answers := []<-chan *service.StatusResponse{h.first}
+	for range 8 {
+		answers = append(answers, h.status(caller()))
+	}
+	for range answers[1:] {
+		receive(t, h.listed, "a waiter's version read")
+	}
+	h.wantNoOtherEncrypt(t)
+	if v := h.rotate(); v != 3 {
+		t.Fatalf("rotation made version %d, want 3", v)
+	}
+	h.release()
+	for _, a := range answers {
+		if st := receive(t, a, "an answer"); st.Healthz != Healthy || st.KeyID != "cluster-kek/3" {
+			t.Errorf("Status = %+v, want healthy with key_id cluster-kek/3", st)
+		}
+	}
+	h.wantEncrypts(t, 1)
+	wantHealthy(t, caller(), h.p, "cluster-kek/3")
+	h.wantEncrypts(t, 1)
+}
+
+// A Status whose context ends while another proves the version answers with
+// that context's error and leaves the running proof alone.
+func TestStatus_WaiterStopsWithItsContext(t *testing.T) {
+	h := holdProof(t, nil)
+	ctx, cancel := context.WithCancel(caller())
+	defer cancel()
+	waiter := h.status(ctx)
+	receive(t, h.listed, "the waiter's version read")
+	h.wantNoOtherEncrypt(t)
+	cancel()
+	st := receive(t, waiter, "the waiter's answer")
+	if !strings.Contains(st.Healthz, context.Canceled.Error()) || st.KeyID != "" {
+		t.Fatalf("Status = %+v, want unhealthy with %q", st, context.Canceled)
+	}
+	if _, err := h.p.prove(ctx, keyID{name: "cluster-kek", version: 2}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("prove = %v, want the context's error", err)
+	}
+
+	h.release()
+	wantProven(t, receive(t, h.first, "the first answer"))
+	wantHealthy(t, caller(), h.p, "cluster-kek/2")
+	h.wantEncrypts(t, 1)
+}
+
+// A failed proof does not count for the Status that waited for it: that one
+// proves the version itself, and its success is remembered.
+func TestStatus_WaiterProvesAfterAFailedProof(t *testing.T) {
+	h := holdProof(t, errors.New("connection reset"))
+	waiter := h.status(caller())
+	receive(t, h.listed, "the waiter's version read")
+	h.wantNoOtherEncrypt(t)
+	h.release()
+	if st := receive(t, h.first, "the first answer"); !strings.Contains(st.Healthz, "connection reset") || st.KeyID != "" {
+		t.Fatalf("Status = %+v, want unhealthy with the failed Encrypt", st)
+	}
+	wantProven(t, receive(t, waiter, "the waiter's answer"))
+	h.wantEncrypts(t, 2)
+	wantHealthy(t, caller(), h.p, "cluster-kek/2")
+	h.wantEncrypts(t, 2)
 }
 
 // A listed key that is not an AEAD key opens nothing, and go-xkms is never

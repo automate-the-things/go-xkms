@@ -23,6 +23,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"io"
+	"math/big"
 	"testing"
 
 	enclave "github.com/jeremyhahn/go-enclave"
@@ -240,6 +241,78 @@ func TestPasswordScopedSigner_RefusesAKeyOtherThanItsOwn(t *testing.T) {
 	swapped := &passwordScopedSigner{pub: pinned.Public(), open: open(other)}
 	_, err = swapped.Sign(rand.Reader, digest[:], crypto.SHA256)
 	require.Error(t, err, "Sign must refuse a key other than the one Public reports")
+	_, err = crypto.SignMessage(swapped, rand.Reader, []byte("pinned key"), crypto.SHA256)
+	require.ErrorIs(t, err, ErrCAKeyChanged, "SignMessage must refuse it as well")
+}
+
+var errDigestOnly = errors.New("test: this signer needs the whole message")
+
+// messageOnlyBackend wraps a real backend whose signers hash the message
+// themselves and refuse a digest, as a phone key's does.
+type messageOnlyBackend struct{ xkms.Backend }
+
+func (b messageOnlyBackend) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypto.Signer, error) {
+	signer, err := b.Backend.Signer(ctx, attrs)
+	if err != nil {
+		return nil, err
+	}
+	return messageOnlySigner{signer}, nil
+}
+
+type messageOnlySigner struct{ key crypto.Signer }
+
+func (s messageOnlySigner) Public() crypto.PublicKey { return s.key.Public() }
+
+func (s messageOnlySigner) Sign(io.Reader, []byte, crypto.SignerOpts) ([]byte, error) {
+	return nil, errDigestOnly
+}
+
+func (s messageOnlySigner) SignMessage(r io.Reader, msg []byte, opts crypto.SignerOpts) ([]byte, error) {
+	return crypto.SignMessage(s.key, r, msg, opts)
+}
+
+// TestCA_KeyThatSignsWholeMessages proves a CA whose key hashes the message
+// itself issues certificates that verify, through the CA and through its
+// password-scoped signer, and that a digest keeps the key's refusal.
+func TestCA_KeyThatSignsWholeMessages(t *testing.T) {
+	ctx := context.Background()
+	backend, _ := newPKCS8CABackend(t)
+	root := passwordProtectedIdentity(t, rootIdentity("Message CA"), "message-key-password")
+	parent, err := NewParentCA(&Params{
+		Identity:           []Identity{root},
+		KeyStore:           backend,
+		BackendForStore:    singleBackendFactory(backend),
+		RevocationStore:    storage.NewMemory(),
+		UnloggedIssuance:   true,
+		CertStore:          newInMemoryCertStore(t),
+		RequireKeyPassword: true,
+	})
+	require.NoError(t, err)
+	require.NoError(t, parent.Init(ctx))
+	ca, ok := parent.(*CA)
+	require.True(t, ok, "NewParentCA must return a *CA")
+	for st, b := range ca.keystoreMap {
+		ca.keystoreMap[st] = messageOnlyBackend{b}
+	}
+	scoped, issuer, err := ca.IssuerForIdentity(ctx, "Message CA")
+	require.NoError(t, err)
+	require.IsType(t, &passwordScopedSigner{}, scoped)
+
+	leaf, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	for name, signer := range map[string]crypto.Signer{"CA": ca, "scoped signer": scoped} {
+		t.Run(name, func(t *testing.T) {
+			der, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{SerialNumber: big.NewInt(2)}, issuer, leaf.Public(), signer)
+			require.NoError(t, err)
+			cert, err := x509.ParseCertificate(der)
+			require.NoError(t, err)
+			require.NoError(t, cert.CheckSignatureFrom(issuer))
+
+			digest := sha256.Sum256([]byte("digest"))
+			_, err = signer.Sign(rand.Reader, digest[:], crypto.SHA256)
+			require.ErrorIs(t, err, errDigestOnly)
+		})
+	}
 }
 
 // TestCA_RepeatedSignKeepsParentPasswordsBounded proves the per-lookup and

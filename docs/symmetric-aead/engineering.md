@@ -224,9 +224,9 @@ and exposes it through `types.SymmetricKeyProviderWithTracking.GetTracker()`
 | software | `pkg/backend/software/config.go:38` | `software.go:1322` |
 | PKCS#11 | `pkg/backend/pkcs11/config.go:86` | `pkcs11_symmetric.go:975` |
 | TPM2 | `pkg/backend/tpm2/config.go:93`, `pkg/tpm2/config.go:434` | `pkg/backend/tpm2/backend.go:1351` |
-| AWS KMS | `pkg/backend/awskms/config.go:79` | `awskms_symmetric.go:443` |
-| Azure Key Vault | `pkg/backend/azurekv/config.go:76` | `azurekv_symmetric.go:551` |
-| GCP KMS | `pkg/backend/gcpkms/config.go:82` | `gcpkms.go:2120` |
+| AWS KMS | `pkg/backend/awskms/config.go:89` | `awskms_symmetric.go:443` |
+| Azure Key Vault | `pkg/backend/azurekv/config.go:85` | `azurekv_symmetric.go:556` |
+| GCP KMS | `pkg/backend/gcpkms/config.go:93` | `gcpkms.go:2132` |
 | Vault Transit | `pkg/backend/vault/config.go:66` | `vault_symmetric.go:465` |
 | quantum | `pkg/keyprovider/quantum/backend.go:61` | — |
 
