@@ -50,6 +50,7 @@ import (
 	acmemetrics "github.com/jeremyhahn/go-xkms/pkg/acme/server/metrics"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/storage"
 	acmeobjstore "github.com/jeremyhahn/go-xkms/pkg/acme/storage/objstore"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	nativeca "github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/compose"
@@ -333,8 +334,16 @@ func startACMEServer(srv *server.Server, cfg *config.Config, logger *slog.Logger
 	health := qrdbsdk.NewHealthChecker()
 	health.RegisterCheck(datastore.HealthCheckName, ds.HealthCheck)
 
+	// The server's evidence formats judge every attestation it is sent:
+	// device-attest-01 at the challenge and at finalization, and endorse-01
+	// hardware evidence against the hardware roots of its trust-root store.
+	formats, err := compose.BuildAttestationFormats()
+	if err != nil {
+		return nil, &acmeInitError{Stage: "build evidence formats", Err: err}
+	}
+
 	// Build the challenge verifiers based on configured challenge types.
-	challengeMap, attestingVerifiers := buildChallengeMap(acmeCfg.Challenges, acmeCfg.Resilience, breakers, deviceAttest)
+	challengeMap, attestingVerifiers := buildChallengeMap(acmeCfg.Challenges, acmeCfg.Resilience, breakers, formats, deviceAttest)
 
 	// When cluster ACME enrollment is active, register the pre-sign hook that
 	// stamps the SPIFFE node identity (spiffe://<trust-domain>/node/<raft-addr>)
@@ -406,13 +415,6 @@ func startACMEServer(srv *server.Server, cfg *config.Config, logger *slog.Logger
 	ctPolicy, err := acmeCfg.CT.PolicyConfig()
 	if err != nil {
 		return nil, &acmeInitError{Stage: "build CT policy", Sentinel: ErrACMECTConfig, Err: err}
-	}
-
-	// endorse-01 hardware evidence is checked by the server's evidence
-	// formats against the hardware roots of its trust-root store.
-	formats, err := compose.BuildAttestationFormats()
-	if err != nil {
-		return nil, &acmeInitError{Stage: "build evidence formats", Err: err}
 	}
 
 	// Construct the REST service that implements all ACME HTTP handlers.
@@ -695,7 +697,8 @@ func (a *acmeServer) Shutdown(ctx context.Context) error {
 // wrapping. A nil breakers leaves both verifiers unwrapped.
 //
 // deviceAttest is the device-attest-01 trust policy from
-// buildDeviceAttestVerifier; nil leaves the challenge unregistered.
+// buildDeviceAttestVerifier; nil leaves the challenge unregistered. formats is
+// the server's registry, whose formats are the only ones it accepts.
 // http01DialPort, when set, replaces the port the http-01 verifier dials
 // (RFC 8555 §8.3 fixes it at 80). Only tests set it, so a real-server
 // issuance test points the verifier at an ephemeral loopback listener
@@ -706,6 +709,7 @@ func buildChallengeMap(
 	cfg config.ACMEChallengesConfig,
 	resilience config.ACMEResilienceConfig,
 	breakers *circuitbreaker.Manager,
+	formats *format.Registry,
 	deviceAttest acmesdk.ACMEDeviceAttest01Verifier,
 ) (map[string]common.ChallengeVerifierFunc, map[string]common.AttestingVerifier) {
 	// One challenge-validation client serves every verifier that contacts a
@@ -742,7 +746,11 @@ func buildChallengeMap(
 	// quicbaas) enables them identically. The verifiers encapsulate the CA
 	// type-assertion + Verify. They make no outbound call a breaker protects,
 	// so they are not wrapped.
-	attesting := acmesdk.ACMEAttestingVerifiers(client, cfg.Enroll01, cfg.Endorse01, deviceAttest)
+	// device-attest-01 is built here over the server's own format registry.
+	attesting := acmesdk.ACMEAttestingVerifiers(client, cfg.Enroll01, cfg.Endorse01, nil)
+	if deviceAttest != nil {
+		attesting[common.ChallengeTypeDeviceAttest01] = handlers.NewDeviceAttestVerifierIn(formats, deviceAttest)
+	}
 	return acmeserver.WrapChallengeVerifiers(m, resilience, breakers), attesting
 }
 
