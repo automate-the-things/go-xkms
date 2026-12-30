@@ -130,9 +130,9 @@ the factors, PRF and the recovery code) is in
 
 The USB transport carries the five vault verbs that `transport.Client`
 declares (`pkg/api/transport/client.go:512`-`528`), as every other transport
-does (`pkg/api/transport/usb/transport_password_vault.go:31`-`72`). They use
+does (`pkg/api/transport/usb/transport_password_vault.go:69`-`107`). They use
 the same envelope as `PasswordStoreUnlock`
-(`pkg/api/transport/usb/transport.go:740`-`742`). The method name is the
+(`pkg/api/transport/usb/transport.go:816`-`818`). The method name is the
 servicer verb verbatim, the params are the `transport` request type, and the
 result decodes into the `transport` response type
 (`pkg/api/transport/types.go`), as the table shows. This is the desktop side
@@ -144,8 +144,22 @@ does not serve a verb refuses it with an error.
 | Vault status | `PasswordVaultStatus` | none (`client.go:512`) | `PasswordVaultStatusResponse` (`types.go:2073`) |
 | Enroll factor | `PasswordVaultEnroll` | `PasswordVaultEnrollRequest` (`types.go:2086`) | `PasswordVaultEnrollResponse` (`types.go:2092`) |
 | Rotate factor | `PasswordVaultRotate` | `PasswordVaultRotateRequest` (`types.go:2099`) | `PasswordVaultEnrollResponse` |
-| Remove factor | `PasswordVaultRemoveFactor` | `PasswordVaultRemoveFactorRequest` (`types.go:2105`) | none (`client.go:524`) |
+| Remove factor | `PasswordVaultRemoveFactor` | `PasswordVaultRemoveFactorRequest` (`types.go:2105`) | an empty object; the call returns only an error (`client.go:524`) |
 | Recover | `PasswordVaultRecover` | `PasswordVaultRecoverRequest` (`types.go:2111`) | `PasswordVaultEnrollResponse` |
+
+The phone may ask its user first, for at most 60 seconds, so the desktop waits
+120 seconds for the answer to these five verbs and to `PasswordStoreUnlock`,
+whatever timeout the transport is configured with. Every other verb keeps the
+configured timeout. An earlier deadline or cancel of the caller ends any call.
+
+A reply must carry the `id` of its request. One with another `id` is refused
+with `transport.ErrInvalidResponse` before its result or error is read, and the
+transport is then disconnected: close it and connect again.
+
+A success carries a `result` that is a JSON object. For enroll, rotate and
+recover it holds the `factor` with its `id` and type, and for recover also the
+`recovery_code` that replaces the spent one. A reply without an `error` that
+lacks any of these is `transport.ErrInvalidResponse`.
 
 The params are the JSON shapes above: a `PasswordVaultCredential` embedded
 flat, with `factor_id` on rotate and remove and `recovery_code` on recover.

@@ -803,8 +803,13 @@ session pool and PIN handling are in
 
 | Surface | Keys |
 |---|---|
-| `xkmsd` | `enabled`, `region`, `access_key`, `secret_key`, `endpoint`, `key_id` (`pkg/config/config.go:1276`) |
+| `xkmsd` | `enabled`, `region`, `access_key`, `secret_key`, `endpoint`, `key_id`, `credential_source` (`pkg/config/config.go:1276`) |
 | SDK | `region`, `access_key_id`, `secret_access_key`, `session_token`, `credential_source`, `endpoint`, `key_id`, `key_storage`, `cert_storage` (`pkg/xkms/register_awskms.go`) |
+
+In `xkmsd`, `credential_source` of this and of the two sections below is
+`instance` or `preseal` and serves only a seal
+([`../sealing-and-barrier/engineering.md`](../sealing-and-barrier/engineering.md)
+§"Cloud seal credential"). The backend itself does not read it.
 
 `key_id` names an existing CMK for the barrier seal key. It accepts a key ID,
 key ARN, alias name or alias ARN.
@@ -841,7 +846,7 @@ SHA-1 when the OAEP options ask for it. AWS KMS has no PKCS#1 v1.5 decryption.
 
 | Surface | Keys |
 |---|---|
-| `xkmsd` | `enabled`, `project_id`, `location`, `key_ring`, `credentials_file` (`pkg/config/config.go:1296`) |
+| `xkmsd` | `enabled`, `project_id`, `location`, `key_ring`, `credentials_file`, `credential_source` (`pkg/config/config.go:1303`) |
 | SDK | `project_id`, `location_id`, `key_ring_id`, `credentials_file`, `credential_source`, `endpoint`, `insecure`, `key_storage`, `cert_storage` (`pkg/xkms/register_gcpkms.go`) |
 
 `Validate` (`pkg/backend/gcpkms/config.go:98`) checks the following:
@@ -884,7 +889,7 @@ the decrypter options.
 
 | Surface | Keys |
 |---|---|
-| `xkmsd` | `enabled`, `vault_url`, `tenant_id`, `client_id`, `client_secret`, `allow_local_vault_url` (`pkg/config/config.go:1305`) |
+| `xkmsd` | `enabled`, `vault_url`, `tenant_id`, `client_id`, `client_secret`, `allow_local_vault_url`, `credential_source` (`pkg/config/config.go:1319`) |
 | SDK | `vault_url`, `tenant_id`, `client_id`, `client_secret`, `credential_source`, `allow_local_vault_url`, `key_storage`, `cert_storage` (`pkg/xkms/register_azurekv.go`) |
 
 `Validate` (`pkg/backend/azurekv/config.go:90`) requires a well-formed
