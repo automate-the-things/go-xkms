@@ -370,14 +370,14 @@ written here for the move (`e0953c105`).
   (`pkg/attestation/format`), read on each store, so a format registered at
   start brings its own root kind; a root kind needs a CA certificate. They
   are managed with `PutEndorsement`, `ListEndorsements` and
-  `DeleteEndorsement` (`pkg/attestation/appraisal/verifier.go:732`, `:852`,
-  `:931`).
-- **Reference values.** `PutReferenceValues` (`verifier.go:942`) stores a
+  `DeleteEndorsement` (`pkg/attestation/appraisal/verifier.go:733`, `:853`,
+  `:932`).
+- **Reference values.** `PutReferenceValues` (`verifier.go:943`) stores a
   signed CoRIM only if a stored reference-signer verifies it; otherwise it
   returns `ErrReferenceValuesRejected`. `GetReferenceValues`,
-  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:1100`,
-  `:1109`, `:1122`) read and remove them.
-- **Quote appraisal.** `AppraiseQuote` (`verifier.go:1134`) runs four checks:
+  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:1101`,
+  `:1110`, `:1123`) read and remove them.
+- **Quote appraisal.** `AppraiseQuote` (`verifier.go:1135`) runs four checks:
   the AK certificate, the quote, the event log and the baseline. Each check
   reports `pass`, `forged`, `absent` or `skipped`. The result is verified only
   if every check that ran passed and none was absent. A request that carries
@@ -411,8 +411,10 @@ written here for the move (`e0953c105`).
   Its launch coverage says how much launch history the log proves:
   `since-boot`, `since-reset` when a launch register is one of PCRs 16 to
   23 (a process can reset 16 and 23 during a boot, a dynamic launch 17 to
-  22), or `unproven`; it is unset without a launch log. A log whose anchor
-  is not the register's reset value is `forged`, so it proves nothing.
+  22), or `unproven`; it is unset without a launch log. A log that names a
+  register or bank outside the verified replay, if only by an anchor, is
+  `unproven`. A log whose anchor on a replayed register is not the
+  register's reset value is `forged`, so it proves nothing.
   An Appraiser with a results store keeps every result under its identifier
   (`Results.Get`), besides the latest result of each attestation key.
 - **Hosts and containers.** `AppraiseHost` (`pkg/attestation/appraisal/host.go:204`)
@@ -497,9 +499,9 @@ certificate chains to.
 - **CoRIM.** A reference-values record that names a `Repository`
   (`pkg/attestation/appraisal/verifier.go:171`, `:190`) verifies under that
   repository's signing key alone (`verifyRepositoryCoRIM`,
-  `signing_keys.go:269`), on store (`verifier.go:957`), again on
-  appraisal (`verifier.go:2005`, `host.go:166`) and on launch approval
-  (`ApproveLaunch`, `verifier.go:2253`). A CoRIM signed by any other
+  `signing_keys.go:269`), on store (`verifier.go:958`), again on
+  appraisal (`verifier.go:2004`, `host.go:166`) and on launch approval
+  (`ApproveLaunch`, `verifier.go:2252`). A CoRIM signed by any other
   key is refused with a `*SignerRefusedError` (`ErrSigningKeyRefused`)
   inside a `*ReferenceValuesRejectedError`. Records with no repository still
   verify against the tenant's `reference-signer` endorsements.
@@ -550,7 +552,7 @@ is a library call.
 - **On demand.** `Engine.Reattest` (pkg/attestation/continuous/engine.go:198)
   draws a fresh 32-byte nonce, asks the `EvidenceSource` for a quote over it,
   sets the request's nonce to the one it issued, and appraises the evidence
-  with `Appraiser.AppraiseQuote` (pkg/attestation/appraisal/verifier.go:1134).
+  with `Appraiser.AppraiseQuote` (pkg/attestation/appraisal/verifier.go:1135).
 - **Bound to the enrolled key.** Before appraisal, `bindDevice`
   (pkg/attestation/continuous/engine.go:288) compares the public key of the
   evidence's AK certificate with the key `EnrolledKeys`
@@ -885,7 +887,9 @@ disclosure levels and whether it is mandatory.
   its sunset day, in UTC. `MeasuredTie` makes the `measured` tie: it refuses an
   endorsement-key certificate whose root class is not `hardware-rooted`, one
   that does not state the model and the firmware version once each in a single
-  `directoryName` of its subject alternative name, and a model and firmware
+  `directoryName` of its subject alternative name, one whose subject
+  alternative name is malformed (an element that is no general name, or a
+  `directoryName` that is not encoded correctly), and a model and firmware
   version that are not, exactly as the certificate writes them, one of the
   record's tested versions. `Check` compares a `measured` tie again with the
   record it looks up, so a tie to a version that the record no longer lists is

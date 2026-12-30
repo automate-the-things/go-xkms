@@ -1075,7 +1075,7 @@ func (s *XKMSService) Verify(ctx context.Context, req *transport.VerifyRequest) 
 // admission as it always has.
 func (s *XKMSService) verifyRefusal(ctx context.Context, k *versionedKey, req *transport.VerifyRequest) error {
 	operator, tenant, err := s.enforcedCryptoPolicies(ctx)
-	if err != nil || !cryptoagility.ListsUse(cryptoagility.UseSignedDocument, operator, tenant) {
+	if err != nil || !cryptoagility.ListsUse(cryptoagility.UseKeyServiceSignature, operator, tenant) {
 		return nil
 	}
 	versions, err := k.trialVersions(req.KeyVersion)

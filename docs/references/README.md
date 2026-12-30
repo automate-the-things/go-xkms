@@ -296,6 +296,23 @@ RFC 5246. TLS itself is RFC 9846.
   (`docs/content/spec/auth/token.md` at tag `v3.0.0`, 3 April 2025). The `401` challenge,
   token request and `Bearer` retry `remote_digest` follows when a registry
   asks for a token (GHCR, Gitea).
+- Web Authentication and CTAP, by link and digest: no copy is kept here. The
+  digest is the SHA-256 of the HTML file as the publisher served it on
+  2026-12-29.
+  - W3C "Web Authentication: An API for accessing Public Key Credentials
+    Level 3", W3C Recommendation, 25 August 2026,
+    https://www.w3.org/TR/2026/REC-webauthn-3-20260825/, SHA-256
+    `157030c980d44a3ce4b1ec5bcfaa16790c7dfefac20709af6ed2b11c7120970b`.
+    `pkg/attestation/keyuse` verifies a registration in the attestation
+    statement format `packed` with the certificates of the authenticator's
+    maker, and reads the user verification flag of its authenticator data
+    (SPEC row `vault-factor-rule`, [plan 4132](../plans/4132.md)).
+  - FIDO Alliance "Client to Authenticator Protocol (CTAP)", version 2.3,
+    Proposed Standard, 26 February 2026,
+    https://fidoalliance.org/specs/fido-v2.3-ps-20260226/fido-client-to-authenticator-protocol-v2.3-ps-20260226.html,
+    SHA-256 `5426f9d2420991b3d33532bffe1272356b20420085ac4ddfabb5becbf3f4f393`.
+    Its extension `hmac-secret` gives one output with user verification and
+    another without, on which the vault passkey of plan 4132 relies.
 - `suit/` — the IETF SUIT manifest and its algorithm profiles, indexed in
   [suit/README.md](suit/README.md).
 - `rats/` — the IETF RATS, EAT, CoRIM, CMW, CSR-attestation and ACME
