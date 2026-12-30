@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"reflect"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/audit"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
@@ -15,14 +16,15 @@ import (
 )
 
 // errEvidenceWaiverUnaudited refuses a change of WaiveEndorseEvidence on a
-// service with no audit trail: the change could not be recorded.
-var errEvidenceWaiverUnaudited = errors.New("admin: the endorse-01 evidence waiver cannot be changed without an audit trail")
+// service with no enabled audit trail: the change could not be recorded.
+var errEvidenceWaiverUnaudited = errors.New("admin: the endorse-01 evidence waiver cannot be changed without an enabled audit trail")
 
 // SetEvidenceWaiverControl wires what a change of a tenant's
 // WaiveEndorseEvidence setting needs: the gate that decides the caller's
 // acme_endorsements:waive_evidence permission, and the trail each change is
-// recorded in with its old and new value. Until both are set, every change
-// of the setting is refused; the other tenant settings are not affected.
+// recorded in with its old and new value. Until both are set, and while the
+// trail is disabled, every change of the setting is refused; the other tenant
+// settings are not affected.
 func (s *TenantAwareAdminService) SetEvidenceWaiverControl(gate *PermissionGate, trail audit.AuditLogger) {
 	s.waiverControl.Store(&evidenceWaiverControl{gate: gate, trail: trail})
 }
@@ -32,6 +34,18 @@ func (s *TenantAwareAdminService) SetEvidenceWaiverControl(gate *PermissionGate,
 type evidenceWaiverControl struct {
 	gate  *PermissionGate
 	trail audit.AuditLogger
+}
+
+// audited reports whether there is a trail that keeps what it is given. A nil
+// pointer in the interface is no trail.
+func (c evidenceWaiverControl) audited() bool {
+	if c.trail == nil {
+		return false
+	}
+	if v := reflect.ValueOf(c.trail); v.Kind() == reflect.Pointer && v.IsNil() {
+		return false
+	}
+	return c.trail.Enabled()
 }
 
 // evidenceWaiverChange is one request's change of a tenant's
@@ -69,8 +83,8 @@ func waivesEvidence(settings *entities.TenantSettings) bool {
 }
 
 // permit refuses the change from old when the caller does not hold
-// acme_endorsements:waive_evidence or there is no trail to record it in. A
-// request that leaves the setting as it is needs neither.
+// acme_endorsements:waive_evidence or no enabled trail records it. A request
+// that leaves the setting as it is needs neither.
 func (c *evidenceWaiverChange) permit(ctx context.Context, old bool) error {
 	if c.want == nil || *c.want == old {
 		return nil
@@ -79,7 +93,7 @@ func (c *evidenceWaiverChange) permit(ctx context.Context, old bool) error {
 		c.refused = err
 		return err
 	}
-	if c.control.trail == nil {
+	if !c.control.audited() {
 		c.refused = errEvidenceWaiverUnaudited
 		return c.refused
 	}
