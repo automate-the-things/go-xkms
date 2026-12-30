@@ -818,6 +818,7 @@ func convertAdminTenantToProto(t *admin.TenantInfo) *adminv1.TenantInfo {
 			RequireEab:              t.Settings.RequireEAB,
 			AllowEndorse_01:         t.Settings.AllowEndorse01,
 			AllowEnroll_01:          t.Settings.AllowEnroll01,
+			WaiveEndorseEvidence:    t.Settings.WaiveEndorseEvidence,
 		}
 	}
 
@@ -844,6 +845,7 @@ func convertProtoSettingsToAdmin(s *adminv1.TenantSettings) *admin.TenantSetting
 		RequireEAB:              s.RequireEab,
 		AllowEndorse01:          s.AllowEndorse_01,
 		AllowEnroll01:           s.AllowEnroll_01,
+		WaiveEndorseEvidence:    s.WaiveEndorseEvidence,
 	}
 }
 
@@ -860,6 +862,7 @@ func convertProtoSettingsToAdminInfo(s *adminv1.TenantSettings) *admin.TenantSet
 		RequireEAB:              s.RequireEab,
 		AllowEndorse01:          s.AllowEndorse_01,
 		AllowEnroll01:           s.AllowEnroll_01,
+		WaiveEndorseEvidence:    s.WaiveEndorseEvidence,
 	}
 }
 
