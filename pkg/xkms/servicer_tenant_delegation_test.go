@@ -524,7 +524,7 @@ func TestDeleteTenant_ChangedWhilePrepared(t *testing.T) {
 			svc := &XKMSService{}
 			svc.SetTenantRecords(records)
 			svc.SetTenantService(&answeringTenants{
-				orderedTenants: orderedTenants{fakeTenantServicer: &fakeTenantServicer{}, records: records},
+				orderedTenants: orderedTenants{fakeTenantServicer: &fakeTenantServicer{}, records: records, onDelete: func() error { return nil }},
 				answers:        []*qrdbsdk.ServiceTenantInfo{alive, tc.after},
 			})
 			require.ErrorIs(t, svc.DeleteTenant(context.Background(), "acme"), tc.want)
