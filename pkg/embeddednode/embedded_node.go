@@ -331,6 +331,9 @@ func EmbeddedNodeStorageConfig(cfg *config.Config, sealRes ResolvedNodeSeal) *qr
 	dataDir := absDatastorePath(cfg.Datastore.Path)
 	qcfg.Raft.DataDir = dataDir
 
+	// 0 stays 0: go-qrdb applies its own default.
+	qcfg.Storage.MaxOpenHomes = cfg.Datastore.MaxOpenHomes
+
 	// Engine selects the local qrdb database backend directly from the
 	// global datastore configuration -- never hardcoded. An empty Engine (a
 	// caller that skipped Validate) falls back to the same

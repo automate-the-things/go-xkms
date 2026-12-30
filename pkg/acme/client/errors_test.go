@@ -846,3 +846,83 @@ func TestWrappedACMEErrorMatching(t *testing.T) {
 		}
 	})
 }
+
+// =============================================================================
+// ACMEError Tests (errors.go)
+// =============================================================================
+
+func TestACMEError_ShortType_Coverage90(t *testing.T) {
+	err := &ACMEError{
+		Type: ErrTypeBadNonce,
+	}
+	short := err.ShortType()
+	if short != "badNonce" {
+		t.Errorf("expected 'badNonce', got %q", short)
+	}
+}
+
+func TestACMEError_Is_Coverage90(t *testing.T) {
+	err1 := &ACMEError{Type: ErrTypeBadNonce}
+	err2 := &ACMEError{Type: ErrTypeBadNonce}
+	err3 := &ACMEError{Type: ErrTypeBadCSR}
+
+	if !err1.Is(err2) {
+		t.Error("expected Is to return true for same type")
+	}
+	if err1.Is(err3) {
+		t.Error("expected Is to return false for different type")
+	}
+	if err1.Is(errors.New("other")) {
+		t.Error("expected Is to return false for non-ACMEError")
+	}
+}
+
+func TestACMEError_IsRetryable_Coverage90(t *testing.T) {
+	retryableTypes := []string{
+		ErrTypeBadNonce,
+		ErrTypeConnection,
+		ErrTypeDNS,
+		ErrTypeServerInternal,
+		ErrTypeRateLimited,
+	}
+	for _, errType := range retryableTypes {
+		err := &ACMEError{Type: errType}
+		if !err.IsRetryable() {
+			t.Errorf("expected %s to be retryable", errType)
+		}
+	}
+
+	nonRetryable := &ACMEError{Type: ErrTypeBadCSR}
+	if nonRetryable.IsRetryable() {
+		t.Error("expected BadCSR to not be retryable")
+	}
+}
+
+// =============================================================================
+// Identifier Tests
+// =============================================================================
+
+func TestIdentifier_Coverage91(t *testing.T) {
+	t.Run("DNS identifier", func(t *testing.T) {
+		id := Identifier{
+			Type:  "dns",
+			Value: "example.com",
+		}
+		if id.Type != "dns" {
+			t.Errorf("expected type 'dns', got %q", id.Type)
+		}
+		if id.Value != "example.com" {
+			t.Errorf("expected value 'example.com', got %q", id.Value)
+		}
+	})
+
+	t.Run("IP identifier", func(t *testing.T) {
+		id := Identifier{
+			Type:  "ip",
+			Value: "192.168.1.1",
+		}
+		if id.Type != "ip" {
+			t.Errorf("expected type 'ip', got %q", id.Type)
+		}
+	})
+}

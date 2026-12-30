@@ -22,6 +22,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -466,7 +467,7 @@ func TestAlgorithms_KeyDerivedUsesListWhatTheirSignerProduces(t *testing.T) {
 	assert.Equal(t, []string{string(types.SigECDSAWithSHA256), string(types.SigECDSAWithSHA384),
 		string(types.SigECDSAWithSHA512), string(types.SigEd25519), string(types.SigSHA256WithRSA)},
 		byUse[string(cryptoagility.UseCertificateIssuerSignature)], "certificate issuer")
-	assert.Contains(t, byUse[string(cryptoagility.UseSignedDocument)], string(types.SigSHA256WithRSAPSS),
+	assert.Contains(t, byUse[string(cryptoagility.UseKeyServiceSignature)], string(types.SigSHA256WithRSAPSS),
 		"a use whose default is a name keeps the whole inventory")
 }
 
@@ -646,13 +647,26 @@ func formatResponse() *types.AlgorithmsResponse {
 	}
 }
 
+// luks2CiphersAndModes are the LUKS2 ciphers and integrity modes discovery
+// lists: in FIPS 140-3 mode without "aead" and its cipher.
+func luks2CiphersAndModes() (ciphers, modes []string) {
+	if fips140.Enabled() {
+		return []string{"aes-cbc-essiv:sha256", "aes-xts-plain64"},
+			[]string{"hmac(sha256)", "hmac(sha512)", "none"}
+	}
+	return []string{"aes-cbc-essiv:sha256", "aes-gcm-random", "aes-xts-plain64"},
+		[]string{"aead", "hmac(sha256)", "hmac(sha512)", "none"}
+}
+
 // assertFormatKinds asserts a discovery response lists the five format
-// kinds, without Argon2 in FIPS 140-3 mode (go-luks2 refuses it there).
+// kinds, without Argon2, "aead" and its cipher in FIPS 140-3 mode
+// (go-luks2 refuses them there).
 func assertFormatKinds(t *testing.T, resp *types.AlgorithmsResponse) {
 	t.Helper()
-	assert.Equal(t, []string{"aes-cbc-essiv:sha256", "aes-xts-plain64"}, resp.LUKS2Ciphers)
+	ciphers, modes := luks2CiphersAndModes()
+	assert.Equal(t, ciphers, resp.LUKS2Ciphers)
 	assert.Equal(t, []string{"256", "512"}, resp.LUKS2KeySizes)
-	assert.Equal(t, []string{"none"}, resp.LUKS2Integrity)
+	assert.Equal(t, modes, resp.LUKS2Integrity)
 	assert.Empty(t, resp.OCICryptCiphers, "no image-layer encryption implementation publishes an ocicrypt cipher")
 	kdfs := []string{"argon2i", "argon2id", "pbkdf2"}
 	if fips140.Enabled() {
@@ -721,10 +735,12 @@ func TestAlgorithms_LUKS2UsesListTheImplementedValues(t *testing.T) {
 		return out
 	}
 	uses := byUse(nil)
-	assert.Equal(t, []string{"aes-cbc-essiv:sha256", "aes-xts-plain64"}, uses[string(cryptoagility.UseLUKS2Cipher)].Allowed)
+	ciphers, modes := luks2CiphersAndModes()
+	assert.Equal(t, ciphers, uses[string(cryptoagility.UseLUKS2Cipher)].Allowed)
 	assert.Equal(t, "aes-xts-plain64", uses[string(cryptoagility.UseLUKS2Cipher)].Default)
 	assert.Equal(t, []string{"256", "512"}, uses[string(cryptoagility.UseLUKS2KeySize)].Allowed)
-	assert.Equal(t, []string{"none"}, uses[string(cryptoagility.UseLUKS2Integrity)].Allowed)
+	assert.Equal(t, modes, uses[string(cryptoagility.UseLUKS2Integrity)].Allowed)
+	assert.Equal(t, "none", uses[string(cryptoagility.UseLUKS2Integrity)].Default)
 	kdfs := []string{"argon2i", "argon2id", "pbkdf2"}
 	if fips140.Enabled() {
 		kdfs = []string{"pbkdf2"}
@@ -741,8 +757,81 @@ func TestAlgorithms_LUKS2UsesListTheImplementedValues(t *testing.T) {
 	retired := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{
 		Use: cryptoagility.UseLUKS2Cipher, Retired: []cryptoagility.Retirement{{Name: "aes-xts-plain64"}}}}}
 	cipher := byUse(retired)[string(cryptoagility.UseLUKS2Cipher)]
-	assert.Equal(t, []string{"aes-cbc-essiv:sha256"}, cipher.Allowed)
+	assert.NotContains(t, cipher.Allowed, "aes-xts-plain64")
 	assert.Equal(t, "aes-cbc-essiv:sha256", cipher.Default, "a retired format default is not the default")
+}
+
+// TestAlgorithms_LUKS2CipherGoesWithTheIntegrityMode: discovery lists a
+// cipher only with a mode go-luks2 formats it with, and a mode only with
+// such a cipher. The integrity default is "none"; where the policies refuse
+// it no default is reported, since a volume gets a mode only when the caller
+// names it.
+func TestAlgorithms_LUKS2CipherGoesWithTheIntegrityMode(t *testing.T) {
+	allow := func(use cryptoagility.Use, names ...cryptoagility.Name) cryptoagility.UsePolicy {
+		return cryptoagility.UsePolicy{Use: use, Allowed: names}
+	}
+	hmacs := []string{"hmac(sha256)", "hmac(sha512)"}
+	xts, cbc, gcm := "aes-xts-plain64", "aes-cbc-essiv:sha256", "aes-gcm-random"
+	for name, tc := range map[string]struct {
+		uses                       []cryptoagility.UsePolicy
+		ciphers, modes             []string
+		cipherDefault, modeDefault string
+		notFIPS                    bool
+	}{
+		"mode none": {
+			uses:    []cryptoagility.UsePolicy{allow(cryptoagility.UseLUKS2Integrity, "none")},
+			ciphers: []string{cbc, xts}, modes: []string{"none"}, cipherDefault: xts, modeDefault: "none",
+		},
+		"an HMAC mode": {
+			uses:    []cryptoagility.UsePolicy{allow(cryptoagility.UseLUKS2Integrity, "hmac(sha256)", "hmac(sha512)")},
+			ciphers: []string{xts}, modes: hmacs,
+		},
+		"an HMAC mode without its cipher": {
+			uses: []cryptoagility.UsePolicy{
+				allow(cryptoagility.UseLUKS2Integrity, "hmac(sha256)"),
+				allow(cryptoagility.UseLUKS2Cipher, "aes-cbc-essiv:sha256"),
+			},
+			ciphers: []string{}, modes: []string{},
+		},
+		"mode aead": {
+			uses:    []cryptoagility.UsePolicy{allow(cryptoagility.UseLUKS2Integrity, "aead")},
+			ciphers: []string{gcm}, modes: []string{"aead"}, notFIPS: true,
+		},
+		"cipher aes-gcm-random": {
+			uses:    []cryptoagility.UsePolicy{allow(cryptoagility.UseLUKS2Cipher, "aes-gcm-random")},
+			ciphers: []string{gcm}, modes: []string{"aead"}, notFIPS: true,
+		},
+		"the GCM cipher is no default beside none": {
+			uses: []cryptoagility.UsePolicy{
+				allow(cryptoagility.UseLUKS2Cipher, "aes-gcm-random", "aes-xts-plain64"),
+				allow(cryptoagility.UseLUKS2KeySize, "256"),
+			},
+			ciphers: []string{gcm, xts}, modes: []string{"aead", "hmac(sha256)", "hmac(sha512)", "none"},
+			cipherDefault: xts, modeDefault: "none", notFIPS: true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := allowedAlgorithms(formatResponse(), "tenant-a", &cryptoagility.Policy{Uses: tc.uses}, nil, nil, nil)
+			require.NoError(t, err)
+			if tc.notFIPS && fips140.Enabled() {
+				tc.ciphers = slices.DeleteFunc(slices.Clone(tc.ciphers), func(n string) bool { return n == gcm })
+				tc.modes = slices.DeleteFunc(slices.Clone(tc.modes), func(n string) bool { return n == "aead" })
+				if len(tc.ciphers) == 0 {
+					tc.modes = []string{}
+				}
+			}
+			for _, u := range got.Uses {
+				switch cryptoagility.Use(u.Use) {
+				case cryptoagility.UseLUKS2Cipher:
+					assert.Equal(t, tc.ciphers, u.Allowed)
+					assert.Equal(t, tc.cipherDefault, u.Default)
+				case cryptoagility.UseLUKS2Integrity:
+					assert.Equal(t, tc.modes, u.Allowed)
+					assert.Equal(t, tc.modeDefault, u.Default)
+				}
+			}
+		})
+	}
 }
 
 // TestAlgorithms_LUKS2CipherAndKeySizeDefaultsAreCompatible: the cipher
@@ -805,6 +894,7 @@ func TestAlgorithms_LUKS2CipherAndKeySizeDefaultsAreCompatible(t *testing.T) {
 	assert.Equal(t, 256, luks2PairStrength("aes-xts-plain64", "512"))
 	assert.Equal(t, 128, luks2PairStrength("aes-xts-plain64", "256"))
 	assert.Equal(t, 256, luks2PairStrength("aes-cbc-essiv:sha256", "256"))
+	assert.Equal(t, 256, luks2PairStrength("aes-gcm-random", "256"))
 }
 
 // With no permitted key size the cipher default cannot format a volume,
@@ -823,9 +913,12 @@ func TestAlgorithms_LUKS2NoDefaultWithoutAPermittedPartner(t *testing.T) {
 		}
 		return cipher, size
 	}
-	retire := func(use cryptoagility.Use, name string) *cryptoagility.Policy {
-		return &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{
-			Use: use, Retired: []cryptoagility.Retirement{{Name: cryptoagility.Name(name)}}}}}
+	retire := func(use cryptoagility.Use, names ...cryptoagility.Name) *cryptoagility.Policy {
+		up := cryptoagility.UsePolicy{Use: use}
+		for _, n := range names {
+			up.Retired = append(up.Retired, cryptoagility.Retirement{Name: n})
+		}
+		return &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{up}}
 	}
 	cipher, size := luks2(retire(cryptoagility.UseLUKS2KeySize, "256"), retire(cryptoagility.UseLUKS2KeySize, "512"))
 	require.Empty(t, size.Allowed, "every key size retired")
@@ -833,7 +926,7 @@ func TestAlgorithms_LUKS2NoDefaultWithoutAPermittedPartner(t *testing.T) {
 	assert.Empty(t, size.Default)
 
 	cipher, size = luks2(retire(cryptoagility.UseLUKS2Cipher, "aes-xts-plain64"),
-		retire(cryptoagility.UseLUKS2Cipher, "aes-cbc-essiv:sha256"))
+		retire(cryptoagility.UseLUKS2Cipher, "aes-cbc-essiv:sha256", "aes-gcm-random"))
 	require.Empty(t, cipher.Allowed, "every cipher retired")
 	assert.Empty(t, cipher.Default)
 	assert.Empty(t, size.Default, "no cipher to format the key size with")
@@ -1104,15 +1197,15 @@ func TestAlgorithms_KeyStrengthIsBoundByTheDeclaredKeys(t *testing.T) {
 			string(types.SigSHA256WithRSAPSS), string(types.SigSHA512WithRSAPSS),
 			string(types.SigECDSAWithSHA256), string(types.SigECDSAWithSHA384), string(types.SigEd25519),
 		}
-		op := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{Use: cryptoagility.UseSignedDocument, MinStrength: minStrength}}}
+		op := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{Use: cryptoagility.UseKeyServiceSignature, MinStrength: minStrength}}}
 		got, err := allowedAlgorithms(resp, "tenant-a", op, nil, nil, nil)
 		require.NoError(t, err)
 		for _, u := range got.Uses {
-			if u.Use == string(cryptoagility.UseSignedDocument) {
+			if u.Use == string(cryptoagility.UseKeyServiceSignature) {
 				return u.Allowed
 			}
 		}
-		t.Fatal("no signed-document use")
+		t.Fatal("no key-service-signature use")
 		return nil
 	}
 	rsaOnly := func(sizes ...int) *types.AlgorithmsResponse {

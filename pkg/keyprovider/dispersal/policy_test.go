@@ -65,7 +65,7 @@ func TestCryptoPolicy_New(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tb, attrs, pub := newTestBackend(t, elliptic.P256())
-			mk, err := NewBackendManifestKey(t.Context(), tb, attrs, pub)
+			mk, err := NewBackendManifestKey(t.Context(), tb, attrs, pub, measuredCustody(pub))
 			require.NoError(t, err)
 			// A refusal that reached the key would report errBroken.
 			tb.fail.Store(tc.want != nil)

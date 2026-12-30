@@ -752,6 +752,18 @@ type DatastoreConfig struct {
 	// all. Not used for datastore mode "remote".
 	Path string `yaml:"path"`
 
+	// MaxOpenHomes limits how many tenant homes a standalone node keeps open
+	// at once. A tenant home is the tenant's own store on this node, apart
+	// from every other tenant's; one that no request, lease or watch uses is
+	// closed and opened again on its next use. When every open home is in
+	// use, a request to another tenant fails until one is free. It is
+	// go-qrdb's storage.max_open_homes: 0, the default, keeps go-qrdb's own
+	// default (128 at the version go.mod requires), and the "memory" engine
+	// has no such limit. Only applies when Mode is "standalone"; Validate
+	// refuses any other value than 0 with Mode "remote", since no node runs
+	// in this process then.
+	MaxOpenHomes int `yaml:"max_open_homes"`
+
 	// Mode selects the datastore topology: "standalone" (default) hosts the
 	// qrdb engine in this process; "remote" dials an already-running qrdb
 	// cluster instead (see Remote).
@@ -773,6 +785,10 @@ type DatastoreConfig struct {
 	// language, only a per-name override of the one thing go-qrdb itself
 	// lets a database choose independently of the datastore's default
 	// engine. See docs/datastore/architecture.md.
+	//
+	// On a clustered node (ClusterConfig.Enabled) every named database is on
+	// Raft and Engine does not apply to it; Validate refuses an entry whose
+	// Backend is set to anything else (ErrClusteredDatabaseBackend).
 	Databases []qrdbsdk.DaemonDatabaseConfig `yaml:"databases"`
 }
 
@@ -1290,6 +1306,12 @@ type AWSKMSConfig struct {
 	// alias name, or an alias ARN. Optional -- when empty, xkmsd creates and
 	// persists a new CMK (go-xkms#839, go-xkms#842).
 	KeyID string `yaml:"key_id,omitempty"`
+
+	// MLDSAProbeKeys names one existing ML-DSA key for each parameter set to
+	// be used, each as a key ID, key ARN or alias. xkmsd signs with each key
+	// at start, and a key that fails stops the start. Optional -- when empty,
+	// the backend offers no ML-DSA.
+	MLDSAProbeKeys []string `yaml:"mldsa_probe_keys,omitempty"`
 }
 
 // GCPKMSConfig contains GCP KMS backend settings
@@ -1299,6 +1321,12 @@ type GCPKMSConfig struct {
 	Location    string `yaml:"location"`
 	KeyRing     string `yaml:"key_ring"`
 	Credentials string `yaml:"credentials_file"`
+
+	// MLDSAProbeKeys names one existing key per ML-DSA parameter set the
+	// backend is to offer, each by the full resource name of a key version.
+	// xkmsd signs with each when it starts, and does not start when one
+	// fails. Empty offers no post-quantum parameter set.
+	MLDSAProbeKeys []string `yaml:"mldsa_probe_keys,omitempty"`
 }
 
 // AzureKVConfig contains Azure Key Vault backend settings
@@ -1576,6 +1604,9 @@ func (c *Config) Validate() error {
 		mode = "standalone"
 	}
 	c.Datastore.Mode = mode
+	if c.Datastore.MaxOpenHomes < 0 {
+		return &errs.Message{Msg: fmt.Sprintf("invalid datastore.max_open_homes: %d (must not be negative; 0 keeps go-qrdb's default)", c.Datastore.MaxOpenHomes)}
+	}
 	switch mode {
 	case "standalone":
 		// A standalone datastore hosts the embedded qrdb node in this
@@ -1599,6 +1630,11 @@ func (c *Config) Validate() error {
 		case "rest", "grpc":
 		default:
 			return &errs.Message{Msg: fmt.Sprintf("invalid datastore.remote.transport: %s (must be rest or grpc)", c.Datastore.Remote.Transport)}
+		}
+		// The limit is a setting of the go-qrdb node this process hosts, and
+		// a remote datastore hosts none.
+		if c.Datastore.MaxOpenHomes != 0 {
+			return &errs.Message{Msg: fmt.Sprintf("datastore.max_open_homes requires datastore.mode \"standalone\" (it limits the tenant homes the embedded qrdb node keeps open); got %d with datastore.mode \"remote\"", c.Datastore.MaxOpenHomes)}
 		}
 		// The CA never issues without an entry in its transparency log
 		// (#2661), and that log is kept on the go-qrdb node this process
@@ -1922,6 +1958,9 @@ func (c *Config) Validate() error {
 		}
 		if !strings.EqualFold(c.Datastore.Mode, "standalone") {
 			return &errs.Message{Msg: fmt.Sprintf("cluster.enabled requires datastore.mode \"standalone\" (got %q)", c.Datastore.Mode)}
+		}
+		if err := c.Datastore.validateClusteredDatabases(); err != nil {
+			return err
 		}
 		if c.Cluster.NodeID == 0 {
 			return &errs.Message{Msg: "cluster.node_id is required and must be non-zero"}

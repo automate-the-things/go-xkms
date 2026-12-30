@@ -566,6 +566,7 @@ var (
 	NewTLSPeerProfile                = pkgca.NewTLSPeerProfile
 	NewEmailProfile                  = pkgca.NewEmailProfile
 	NewCodeSigningProfile            = pkgca.NewCodeSigningProfile
+	NewDocumentSigningProfile        = pkgca.NewDocumentSigningProfile
 	NewOCSPResponderProfile          = pkgca.NewOCSPResponderProfile
 	NewTimestampingProfile           = pkgca.NewTimestampingProfile
 	NewConfigBuilder                 = pkgca.NewConfigBuilder
@@ -588,6 +589,7 @@ var (
 	VerifyTBSDeterminism              = pkgca.VerifyTBSDeterminism
 	VerifyWithOptions                 = pkgca.VerifyWithOptions
 	VerifyChain                       = pkgca.VerifyChain
+	VerifyDocumentSigningChain        = pkgca.VerifyDocumentSigningChain
 	VerifyAgainstCRL                  = pkgca.VerifyAgainstCRL
 	VerifyCertificateSignature        = pkgca.VerifyCertificateSignature
 	VerifyCertificateAgainstPublicKey = pkgca.VerifyCertificateAgainstPublicKey
@@ -717,6 +719,12 @@ const (
 	// codeSigning only, 365-day default and 460-day maximum lifetime.
 	ProfileNameCodeSigning = pkgca.ProfileNameCodeSigning
 
+	// ProfileNameDocumentSigning issues certificates for keys that sign
+	// documents (RFC 9336): code-signing's request rules and lifetimes, with
+	// id-kp-documentSigning as the only extended key usage.
+	// VerifyDocumentSigningChain requires that usage of a chain.
+	ProfileNameDocumentSigning = pkgca.ProfileNameDocumentSigning
+
 	// ProfileNameTLSPeer issues one certificate for a peer that both serves
 	// and dials mutual TLS: serverAuth+clientAuth, names from the request,
 	// never a CA, the client profile's tenant checks and default lifetime.
@@ -802,6 +810,7 @@ var (
 	ErrCACARequestNotPermitted      = pkgca.ErrCARequestNotPermitted
 	ErrCAKeyUsageNotPermitted       = pkgca.ErrKeyUsageNotPermitted
 	ErrCAExtKeyUsageNotPermitted    = pkgca.ErrExtKeyUsageNotPermitted
+	ErrCANotDocumentSigning         = pkgca.ErrNotDocumentSigning
 	ErrCABoundKeyNotFound           = pkgca.ErrBoundKeyNotFound
 	ErrCABoundKeyMismatch           = pkgca.ErrBoundKeyMismatch
 	ErrCATenantRequired             = pkgca.ErrTenantRequired
