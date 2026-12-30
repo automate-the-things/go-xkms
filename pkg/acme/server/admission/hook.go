@@ -235,7 +235,7 @@ func cloneBinding(binding any) (any, error) {
 		return cloneStoredBinding(b), nil
 	case *entities.ExternalAccountBinding:
 		if b == nil {
-			return b, nil
+			return binding, nil
 		}
 		c := cloneStoredBinding(*b)
 		return &c, nil
@@ -295,7 +295,7 @@ func (j jsonCloner) clone(value any) (any, error) {
 		return v, nil
 	case map[string]any:
 		if v == nil {
-			return v, nil
+			return value, nil
 		}
 		self := jsonContainer{data: reflect.ValueOf(v).Pointer(), length: -1}
 		if err := j.enter(self); err != nil {

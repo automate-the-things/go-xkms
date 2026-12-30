@@ -462,10 +462,12 @@ func (l *FileAuditLogger) writeEventLocked(event *AuditEvent) error {
 		return caerrors.SerializationFailureError("audit: failed to marshal event: %v", err)
 	}
 
-	line := append(data, '\n')
+	line := make([]byte, 0, len(data)+2)
 	if l.torn {
-		line = append([]byte{'\n'}, line...)
+		line = append(line, '\n')
 	}
+	line = append(line, data...)
+	line = append(line, '\n')
 
 	n, err := l.writer.Write(line)
 	if n > 0 {
