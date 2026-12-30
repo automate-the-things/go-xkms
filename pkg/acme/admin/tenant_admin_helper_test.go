@@ -83,10 +83,15 @@ func mustTenantAwareAdminService(
 	return svc
 }
 
+// enabledTrail is an audit trail that is switched on and keeps nothing.
+type enabledTrail struct{ audit.NoOpLogger }
+
+func (*enabledTrail) Enabled() bool { return true }
+
 // allowEvidenceWaiver wires svc so that every authenticated caller may change
 // a tenant's WaiveEndorseEvidence, and returns the context of one.
 func allowEvidenceWaiver(svc *TenantAwareAdminService) context.Context {
-	svc.SetEvidenceWaiverControl(NewPermissionGate(auth.NewAuthorizer(nil), slog.Default()), &audit.NoOpLogger{})
+	svc.SetEvidenceWaiverControl(NewPermissionGate(auth.NewAuthorizer(nil), slog.Default()), &enabledTrail{})
 	return auth.WithIdentity(context.Background(), &auth.Identity{Subject: "platform-admin", TenantID: qrdbsdk.SystemTenantID})
 }
 

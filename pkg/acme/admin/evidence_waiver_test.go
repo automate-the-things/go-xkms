@@ -126,6 +126,18 @@ func TestEvidenceWaiver_RefusedChangeAppliesNothing(t *testing.T) {
 			breaks: func(w *waiverSetup) { w.service.SetEvidenceWaiverControl(w.gate, nil) },
 			check:  func(t *testing.T, err error) { assert.ErrorIs(t, err, errEvidenceWaiverUnaudited) },
 		},
+		"with audit logging off": {
+			grants: []string{waivePermission},
+			breaks: func(w *waiverSetup) { w.service.SetEvidenceWaiverControl(w.gate, audit.NewNoOpLogger()) },
+			check:  func(t *testing.T, err error) { assert.ErrorIs(t, err, errEvidenceWaiverUnaudited) },
+		},
+		"with a nil pointer for a trail": {
+			grants: []string{waivePermission},
+			breaks: func(w *waiverSetup) {
+				w.service.SetEvidenceWaiverControl(w.gate, (*audit.FileAuditLogger)(nil))
+			},
+			check: func(t *testing.T, err error) { assert.ErrorIs(t, err, errEvidenceWaiverUnaudited) },
+		},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
