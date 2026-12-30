@@ -270,7 +270,8 @@ func loadPolicy(key, path string) (*cryptoagility.Policy, error) {
 }
 
 // loadConfig reads and checks the configuration file; unknown keys are
-// refused so a misspelt key never falls back to a default.
+// refused so a misspelt key never falls back to a default. A second YAML
+// document is refused too: its settings would otherwise be ignored.
 func loadConfig(path string) (*Config, error) {
 	b, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
@@ -281,6 +282,13 @@ func loadConfig(path string) (*Config, error) {
 	var cfg Config
 	if err := dec.Decode(&cfg); err != nil {
 		return nil, fmt.Errorf("config %s: %w", path, err)
+	}
+	var next yaml.Node
+	switch err := dec.Decode(&next); {
+	case err == nil:
+		return nil, fmt.Errorf("config %s: more than one YAML document", path)
+	case !errors.Is(err, io.EOF):
+		return nil, fmt.Errorf("config %s: after the first YAML document: %w", path, err)
 	}
 	required := []struct{ name, value string }{
 		{"server", cfg.Server},
