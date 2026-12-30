@@ -14,6 +14,8 @@
 package xkms
 
 import (
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	pkgxkms "github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
@@ -38,6 +40,14 @@ type EmbeddedServiceConfig struct {
 	// under KeyDir/attestation.
 	KeyStorage StorageBackend
 
+	// KeyUseAudit is the go-qrdb audit sink every key-use decision is
+	// written to, supplied by the host. When nil, none is installed and every
+	// key use fails closed with ErrKeyUseAuditNotConfigured; a key use never
+	// runs unaudited. A host that keeps its trail in process passes a go-qrdb
+	// ring buffer (qrdbsdk.NewAuditRingBuffer); one that keeps it past the
+	// process passes qrdbsdk.NewAuditFileLogger.
+	KeyUseAudit qrdbsdk.NodeAuditLogger
+
 	// KeyVersions is the key-version store the service rotates and states
 	// keys through. Nil leaves key versions unconfigured.
 	KeyVersions *KeyVersionStore
@@ -56,6 +66,11 @@ type EmbeddedServiceConfig struct {
 	// reports no DEKs.
 	DEKs DEKClient
 }
+
+// embeddedPublished runs the moment NewEmbeddedService has published the
+// package singleton, where another goroutine's pkgxkms.Get can first see
+// it; tests replace it to make a first use there.
+var embeddedPublished = func() {}
 
 // NewEmbeddedService builds and initializes the in-process XKMS service with a
 // file-backed software backend, returning the servicer. Pass the result to
@@ -94,7 +109,7 @@ func NewEmbeddedService(cfg EmbeddedServiceConfig) (XKMSServicer, error) {
 
 	// The appraisal store is the last fallible storage setup; build it before
 	// the service singleton is published so a failure leaves none behind.
-	appraisalStore, err := newEmbeddedAttestationStore(cfg.KeyDir + "/attestation")
+	appraisalStore, appraisalResults, err := newEmbeddedAttestationStore(cfg.KeyDir + "/attestation")
 	if err != nil {
 		return nil, err
 	}
@@ -109,20 +124,27 @@ func NewEmbeddedService(cfg EmbeddedServiceConfig) (XKMSServicer, error) {
 	if err := pkgxkms.Initialize(&pkgxkms.ServiceConfig{
 		Backends:       map[string]pkgxkms.Backend{name: keystore},
 		DefaultBackend: name,
+		// Only this process reaches the embedded servicer, so a key use
+		// that binds no identity is the local service's.
+		LocalService: true,
+		// The host's sink is part of the construction, so the singleton is
+		// never visible without it; with none, every key use fails closed
+		// with ErrKeyUseAuditNotConfigured.
+		KeyUseAudit: cfg.KeyUseAudit,
+		// The version and policy stores are part of the construction too,
+		// so no key use (a revoked key's included) runs before they are
+		// in place.
+		KeyVersions: cfg.KeyVersions,
+		KeyPolicies: cfg.KeyPolicies,
 	}); err != nil {
 		return nil, err
 	}
+	embeddedPublished()
 
 	svc, err := pkgxkms.Get()
 	if err != nil {
 		pkgxkms.Reset()
 		return nil, err
-	}
-	if cfg.KeyVersions != nil {
-		svc.SetKeyVersionStore(cfg.KeyVersions)
-	}
-	if cfg.KeyPolicies != nil {
-		svc.SetKeyPolicyStore(cfg.KeyPolicies)
 	}
 	if cfg.AuditLogger != nil {
 		svc.SetAuditLogger(cfg.AuditLogger)
@@ -130,7 +152,7 @@ func NewEmbeddedService(cfg EmbeddedServiceConfig) (XKMSServicer, error) {
 	if cfg.DEKs != nil {
 		svc.SetDEKStatusSource(cfg.DEKs)
 	}
-	appraiser, err := NewAttestationAppraiser(appraisalStore, WithAttestationSigningKeySource(svc))
+	appraiser, err := NewAttestationAppraiser(appraisalStore, WithAttestationSigningKeySource(svc), WithAttestationResults(appraisalResults))
 	if err != nil {
 		pkgxkms.Reset()
 		return nil, err
@@ -141,16 +163,31 @@ func NewEmbeddedService(cfg EmbeddedServiceConfig) (XKMSServicer, error) {
 
 // newEmbeddedAttestationStore builds the persistent appraisal store under dir
 // that the attestation Verifier's Appraiser uses, the way xkmsd does.
-func newEmbeddedAttestationStore(dir string) (*AttestationAppraisalStore, error) {
+func newEmbeddedAttestationStore(dir string) (*AttestationAppraisalStore, *AttestationResults, error) {
 	backend, err := NewFileStorageBackend(dir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	daos, err := NewBackendDAOFactory(backend)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return NewAttestationAppraisalStore(AttestationAppraisalStoreConfig{DAOs: daos})
+	store, err := NewAttestationAppraisalStore(AttestationAppraisalStoreConfig{DAOs: daos})
+	if err != nil {
+		return nil, nil, err
+	}
+	// Results are kept in the same database, as xkmsd keeps them
+	// (compose.BuildAttestationAppraiser), so a result an appraisal
+	// returned is still found after the service reopens.
+	resultStore, err := NewAttestationDAOResultStore(daos)
+	if err != nil {
+		return nil, nil, err
+	}
+	results, err := NewAttestationResults(resultStore)
+	if err != nil {
+		return nil, nil, err
+	}
+	return store, results, nil
 }
 
 // NewEmbeddedClient is a one-call convenience that builds the embedded service

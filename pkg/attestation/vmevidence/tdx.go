@@ -5,11 +5,13 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/binary"
 	"encoding/pem"
 	"fmt"
 	"math/big"
 
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/collateral"
 	"github.com/jeremyhahn/go-xkms/pkg/enclaveprovider/confidentialvm"
 )
 
@@ -23,6 +25,8 @@ const (
 	tdxOffSigDataLen = tdxOffBody + tdxBodySize // also the end of the signed bytes
 	tdxOffSigData    = tdxOffSigDataLen + 4
 
+	tdxBodyOffTEETCBSVN  = 0
+	tdxTEETCBSVNLen      = 16
 	tdxBodyOffMRTD       = 136
 	tdxMRTDLen           = 48
 	tdxBodyOffReportData = 520
@@ -49,6 +53,7 @@ const (
 	qeReportOffAttributes = 48  // FLAGS u64, then XFRM u64
 	qeReportOffMRSigner   = 128 // 32 bytes
 	qeReportOffISVProdID  = 256 // u16
+	qeReportOffISVSVN     = 258 // u16
 
 	// Intel's TD Quoting Enclave identity (Intel PCS, enclave identity
 	// "TD_QE"): its ISVPRODID, its MISCSELECT, and its ATTRIBUTES FLAGS
@@ -95,10 +100,11 @@ func (v *Verifier) verifyTDX(quote []byte, chain [][]byte, nonce []byte) (*Resul
 	if len(chain) != 0 && !equalChains(chain, q.pckChain) {
 		return nil, fmt.Errorf("%w: the caller's chain is not the quote's PCK chain", ErrChain)
 	}
-	leaf, err := v.verifyChain(q.pckChain, confidentialvm.FormatTDXQuote)
+	path, err := v.verifyChain(q.pckChain, confidentialvm.FormatTDXQuote)
 	if err != nil {
 		return nil, err
 	}
+	leaf := path[0]
 	pck, ok := leaf.PublicKey.(*ecdsa.PublicKey)
 	if !ok || pck.Curve != elliptic.P256() {
 		return nil, fmt.Errorf("%w: the PCK key is not ECDSA P-256", ErrEvidenceSignature)
@@ -127,9 +133,47 @@ func (v *Verifier) verifyTDX(quote []byte, chain [][]byte, nonce []byte) (*Resul
 		Format:      confidentialvm.FormatTDXQuote,
 		Measurement: bytes.Clone(q.body[tdxBodyOffMRTD : tdxBodyOffMRTD+tdxMRTDLen]),
 		Leaf:        leaf,
+		chain:       path,
 	}
 	copy(res.ReportData[:], q.body[tdxBodyOffReportData:])
+	if v.coll != nil {
+		status, err := v.checkTDXCollateral(q, path)
+		if err != nil {
+			return nil, err
+		}
+		res.CollateralChecked = true
+		res.TCBStatus = status
+	}
 	return res, nil
+}
+
+// checkTDXCollateral checks the quote against the tenant's collateral: the
+// PCK path against Intel's lists, the platform's TCB against the TCB info
+// for its FMSPC, and the QE report against the TD QE identity. It returns
+// the platform's TCB status.
+func (v *Verifier) checkTDXCollateral(q *tdxQuote, path []*x509.Certificate) (string, error) {
+	now := v.now()
+	if err := v.coll.CheckRevocation(collateral.VendorIntel, path, now); err != nil {
+		return "", err
+	}
+	root := path[len(path)-1]
+	var teeTCBSVN [tdxTEETCBSVNLen]byte
+	copy(teeTCBSVN[:], q.body[tdxBodyOffTEETCBSVN:])
+	status, err := v.coll.CheckTDXPlatform(path[0], teeTCBSVN, root, now)
+	if err != nil {
+		return "", err
+	}
+	qe := collateral.QEReport{
+		MiscSelect: binary.LittleEndian.Uint32(q.qeReport[qeReportOffMiscSelect:]),
+		ISVProdID:  binary.LittleEndian.Uint16(q.qeReport[qeReportOffISVProdID:]),
+		ISVSVN:     binary.LittleEndian.Uint16(q.qeReport[qeReportOffISVSVN:]),
+	}
+	copy(qe.Attributes[:], q.qeReport[qeReportOffAttributes:])
+	copy(qe.MRSigner[:], q.qeReport[qeReportOffMRSigner:])
+	if _, err := v.coll.CheckTDQE(qe, root, now); err != nil {
+		return "", err
+	}
+	return status, nil
 }
 
 // parseTDXQuote splits a version 4 TDX quote whose certification data is a
@@ -285,8 +329,8 @@ func checkTDXBinding(q *tdxQuote) error {
 // checkQEIdentity checks that the PCK-signed QE report is from Intel's TD
 // Quoting Enclave, not a debug build of it: its MRSIGNER and ISVPRODID, its
 // MISCSELECT, and its ATTRIBUTES FLAGS under Intel's mask. These constants
-// need no collateral; the QE's ISVSVN against Intel's TCB levels is
-// appraisal (#2892).
+// need no collateral; the QE's ISVSVN against Intel's TCB levels is read
+// from the tenant's collateral (checkTDXCollateral).
 func checkQEIdentity(report []byte) error {
 	if !bytes.Equal(report[qeReportOffMRSigner:qeReportOffMRSigner+len(intelTDQEMRSigner)], intelTDQEMRSigner[:]) {
 		return fmt.Errorf("%w: MRSIGNER %x is not Intel's TD QE", ErrQEIdentity, report[qeReportOffMRSigner:qeReportOffMRSigner+len(intelTDQEMRSigner)])

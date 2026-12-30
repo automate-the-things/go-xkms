@@ -141,8 +141,8 @@ var (
 // curve, does not verify ([ErrSignature]); a request nonce that is not
 // opts.Nonce, or an empty opts.Nonce ([ErrNonce]); a VM report that is not an SNP
 // report or a version-4 TD quote ([ErrVMReport]); and a VM report whose
-// report data is not [ReportData] of the requester nonce and ev: the nonce
-// followed by [EvidenceDigest] of ev ([ErrUnbound]), so a VM report binds
+// report data is not the requester nonce followed by the evidence digest of
+// ev the package documentation defines ([ErrUnbound]), so a VM report binds
 // only the one GPU report it was asked for, never another GPU report under
 // the same challenge; and, when opts.VerifyVMReport is set, a VM report it does
 // not verify ([ErrVMReport], wrapping its error).
@@ -178,7 +178,7 @@ func Verify(ev Evidence, vm VMReport, opts Options) (*Claims, error) {
 	if subtle.ConstantTimeCompare(reportData[:NonceSize], ex.nonce[:]) != 1 {
 		return nil, ErrUnbound
 	}
-	digest := EvidenceDigest(ev)
+	digest := evidenceDigest(ev)
 	if subtle.ConstantTimeCompare(reportData[NonceSize:], digest[:]) != 1 {
 		return nil, ErrUnbound
 	}
@@ -199,17 +199,17 @@ func Verify(ev Evidence, vm VMReport, opts Options) (*Claims, error) {
 	}, nil
 }
 
-// evidenceDigestLabel separates [EvidenceDigest] from every other use of
+// evidenceDigestLabel separates [evidenceDigest] from every other use of
 // SHA-256 over the same bytes.
 const evidenceDigestLabel = "go-xkms gpu-evidence report-data v1\x00"
 
-// EvidenceDigest is the SHA-256 commitment to ev a VM report carries: over a
+// evidenceDigest is the SHA-256 commitment to ev a VM report carries: over a
 // domain label, then the request, the signed response and each certificate
 // of the chain, leaf first, each preceded by its length as a big-endian
 // uint64, the certificates preceded by their count. It commits to the
 // measurements, the nonce, the signature and the device key, so two GPU
 // reports that differ in any of them have different digests.
-func EvidenceDigest(ev Evidence) [sha256.Size]byte {
+func evidenceDigest(ev Evidence) [sha256.Size]byte {
 	h := sha256.New()
 	h.Write([]byte(evidenceDigestLabel))
 	var n [8]byte
@@ -230,15 +230,15 @@ func EvidenceDigest(ev Evidence) [sha256.Size]byte {
 	return out
 }
 
-// ReportData is the 64-byte report data a confidential VM asks its platform
+// boundReportData is the 64-byte report data a confidential VM asks its platform
 // to attest over to bind ev, the GPU report it requested with nonce: the
-// nonce followed by [EvidenceDigest] of ev. A guest gets ev from its GPU
-// first, then requests its SNP report or TD quote over ReportData; a VM
+// nonce followed by [evidenceDigest] of ev. A guest gets ev from its GPU
+// first, then requests its SNP report or TD quote over boundReportData; a VM
 // report verifier checks the VM report over the same bytes.
-func ReportData(nonce [NonceSize]byte, ev Evidence) [2 * NonceSize]byte {
+func boundReportData(nonce [NonceSize]byte, ev Evidence) [2 * NonceSize]byte {
 	var out [2 * NonceSize]byte
 	copy(out[:NonceSize], nonce[:])
-	d := EvidenceDigest(ev)
+	d := evidenceDigest(ev)
 	copy(out[NonceSize:], d[:])
 	return out
 }

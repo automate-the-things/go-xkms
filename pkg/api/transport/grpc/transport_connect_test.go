@@ -243,10 +243,6 @@ func (s *errorKeystoreServer) IsRevoked(_ context.Context, _ *pb.IsRevokedReques
 	return nil, status.Error(codes.Internal, "is revoked failed")
 }
 
-func (s *errorKeystoreServer) IssueEKCertificate(_ context.Context, _ *pb.IssueEKCertificateRequest) (*pb.IssueEKCertificateResponse, error) {
-	return nil, status.Error(codes.Internal, "issue ek cert failed")
-}
-
 func (s *errorKeystoreServer) IssueAKCertificate(_ context.Context, _ *pb.IssueAKCertificateRequest) (*pb.IssueAKCertificateResponse, error) {
 	return nil, status.Error(codes.Internal, "issue ak cert failed")
 }
@@ -742,12 +738,17 @@ func TestDeleteCertificate_ServerError(t *testing.T) {
 	err := tr.DeleteCertificate(context.Background(), "software", "k1")
 	require.Error(t, err)
 }
+
+// TestCertificateExists_ServerError proves a server failure is reported, not
+// read as "no certificate".
 func TestCertificateExists_ServerError(t *testing.T) {
 	tr, cleanup := newErrorBufconnTransport(t)
 	defer cleanup()
 
 	exists, err := tr.CertificateExists(context.Background(), "software", "k1")
-	require.NoError(t, err)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "certificate exists failed", "the transport names the failed call")
+	assert.Contains(t, err.Error(), "cert exists failed", "the server's error is kept, not read as \"no certificate\"")
 	assert.False(t, exists)
 }
 
@@ -932,14 +933,6 @@ func TestIsRevoked_ServerError(t *testing.T) {
 	defer cleanup()
 
 	_, err := tr.IsRevoked(context.Background(), &transport.IsRevokedRequest{SerialNumber: "1234"})
-	require.Error(t, err)
-}
-
-func TestIssueEKCertificate_ServerError(t *testing.T) {
-	tr, cleanup := newErrorBufconnTransport(t)
-	defer cleanup()
-
-	_, err := tr.IssueEKCertificate(context.Background(), &transport.IssueEKCertificateRequest{CommonName: "test"})
 	require.Error(t, err)
 }
 

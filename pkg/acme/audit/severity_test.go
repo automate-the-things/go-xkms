@@ -30,6 +30,7 @@ func TestEventType_Severity_KnownSecurityEvents(t *testing.T) {
 		EventChallengeFailed,
 		EventAccountKeyChanged,
 		EventTPMEnrollment,
+		EventAdmissionDecided,
 	} {
 		t.Run(string(e), func(t *testing.T) {
 			assert.Equal(t, SeveritySecurity, e.Severity())

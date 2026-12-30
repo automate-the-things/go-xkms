@@ -19,6 +19,7 @@ import (
 	"context"
 	"crypto"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -418,10 +419,9 @@ func TestAWSKMSFloci(t *testing.T) {
 			require.NoError(t, err, "Failed to delete key")
 
 			// Verify deletion took effect: Delete schedules key deletion,
-			// which transitions the key to PendingDeletion. Real AWS also
-			// rejects all cryptographic operations in this state, but the
-			// Floci emulator does not yet enforce key state on Sign, so the
-			// key state itself is the portable contract to assert.
+			// which transitions the key to PendingDeletion. Real AWS and the
+			// pinned emulator (floci 2.3.0) reject all cryptographic
+			// operations in this state; the key state itself is asserted here.
 			desc, err := kmsClient.DescribeKey(context.Background(), &kms.DescribeKeyInput{
 				KeyId: aws.String(keyID),
 			})
@@ -607,10 +607,10 @@ func TestAWSKMSFloci(t *testing.T) {
 			require.True(t, ok, "Public key should be RSA")
 
 			// Verify the PSS signature through the KMS Verify API.
-			// KNOWN EMULATOR BUG: Floci produces an invalid PSS encoding for
-			// MessageType=DIGEST sign requests (RAW works; DIGEST+PKCS1 works),
-			// so local rsa.VerifyPSS fails against it. Restore the local
-			// verification below once the upstream fix ships:
+			// Older emulator versions produced an invalid PSS encoding for
+			// MessageType=DIGEST sign requests, which a local rsa.VerifyPSS
+			// refuses. The pinned one (floci 2.3.0) encodes the digest with a
+			// raw PSS signer, so the local verification can be added:
 			//   err = rsa.VerifyPSS(rsaPub, crypto.SHA256, digest, signature, pssOpts)
 			verifyOut, err := kmsClient.Verify(context.Background(), &kms.VerifyInput{
 				KeyId:            aws.String(keyID),
@@ -1229,6 +1229,125 @@ func TestAWSKMSFloci(t *testing.T) {
 
 			// Cleanup
 			_ = b.Delete(attrs)
+		})
+	})
+
+	// ========================================================================
+	// ML-DSA Tests
+	// ========================================================================
+	t.Run("MLDSA", func(t *testing.T) {
+		// Each parameter set the backend maps, with the service's key spec.
+		sets := []struct {
+			algorithm types.QuantumAlgorithm
+			keySpec   awstypes.KeySpec
+		}{
+			{types.QuantumAlgorithmMLDSA44, awstypes.KeySpecMlDsa44},
+			{types.QuantumAlgorithmMLDSA65, awstypes.KeySpecMlDsa65},
+			{types.QuantumAlgorithmMLDSA87, awstypes.KeySpecMlDsa87},
+		}
+		attrsFor := func(cn string, algorithm types.QuantumAlgorithm) *types.KeyAttributes {
+			return &types.KeyAttributes{
+				CN:                cn,
+				KeyType:           backend.KEY_TYPE_SIGNING,
+				StoreType:         backend.STORE_AWSKMS,
+				QuantumAttributes: &types.QuantumAttributes{Algorithm: algorithm},
+			}
+		}
+		startBackend := func(t *testing.T, probeKeys ...string) *awskms.Backend {
+			t.Helper()
+			started, err := awskms.NewBackendWithClient(&awskms.Config{
+				Region:         region,
+				KeyStorage:     storage.New(),
+				CertStorage:    storage.New(),
+				MLDSAProbeKeys: probeKeys,
+			}, kmsClient)
+			require.NoError(t, err, "Failed to start a backend with probe keys %v", probeKeys)
+			t.Cleanup(func() { assert.NoError(t, started.Close()) })
+			return started
+		}
+		// createProbeKey stands in for the administrator: the backend itself
+		// never creates a key to find out what the account offers.
+		createProbeKey := func(t *testing.T, keySpec awstypes.KeySpec) string {
+			t.Helper()
+			created, err := kmsClient.CreateKey(ctx, &kms.CreateKeyInput{
+				KeySpec:  keySpec,
+				KeyUsage: awstypes.KeyUsageTypeSignVerify,
+			})
+			require.NoError(t, err, "The emulator must create a key of spec %s", keySpec)
+			require.NotNil(t, created.KeyMetadata)
+			require.Equal(t, keySpec, created.KeyMetadata.KeySpec)
+			return aws.ToString(created.KeyMetadata.KeyId)
+		}
+
+		for _, set := range sets {
+			t.Run(string(set.algorithm), func(t *testing.T) {
+				b := startBackend(t, createProbeKey(t, set.keySpec))
+				caps := b.Capabilities()
+				assert.True(t, caps.QuantumSigning)
+				require.Equal(t, []types.QuantumAlgorithm{set.algorithm}, caps.KeyAlgorithms.MLDSA)
+				for _, other := range sets {
+					if other.algorithm != set.algorithm {
+						_, err := b.GenerateKey(ctx, attrsFor("test-mldsa-undeclared", other.algorithm))
+						require.ErrorIs(t, err, backend.ErrNotSupported)
+					}
+				}
+
+				attrs := attrsFor("test-mldsa-"+string(set.algorithm), set.algorithm)
+				_, err := b.GenerateKey(ctx, attrs)
+				require.NoError(t, err, "Failed to generate a key of a declared set")
+				signer, err := b.Signer(ctx, attrs)
+				require.NoError(t, err)
+				public, ok := signer.Public().(*mldsa.PublicKey)
+				require.True(t, ok, "Expected *mldsa.PublicKey, got %T", signer.Public())
+				assert.Equal(t, string(set.algorithm), public.Parameters().String())
+
+				message := []byte("test message for ML-DSA signing")
+				changedMessage := []byte("test message for ML-DSA signinG")
+				bySigner, err := signer.Sign(rand.Reader, message, crypto.Hash(0))
+				require.NoError(t, err, "Failed to sign with the signer")
+				byBackend, err := b.Sign(attrs, message)
+				require.NoError(t, err, "Failed to sign with the backend")
+
+				for _, signature := range [][]byte{bySigner, byBackend} {
+					require.NoError(t, b.Verify(attrs, message, signature))
+					require.NoError(t, mldsa.Verify(public, message, signature, nil))
+
+					require.ErrorIs(t, b.Verify(attrs, changedMessage, signature), awskms.ErrSignatureFailed)
+					require.Error(t, mldsa.Verify(public, changedMessage, signature, nil))
+
+					changedSignature := append([]byte(nil), signature...)
+					changedSignature[0] ^= 0xFF
+					require.ErrorIs(t, b.Verify(attrs, message, changedSignature), awskms.ErrSignatureFailed)
+					require.Error(t, mldsa.Verify(public, message, changedSignature, nil))
+				}
+			})
+		}
+
+		t.Run("AllSetsNamed", func(t *testing.T) {
+			var probeKeys []string
+			var named []types.QuantumAlgorithm
+			for _, set := range sets {
+				probeKeys = append(probeKeys, createProbeKey(t, set.keySpec))
+				named = append(named, set.algorithm)
+			}
+			b := startBackend(t, probeKeys...)
+			assert.ElementsMatch(t, named, b.Capabilities().KeyAlgorithms.MLDSA)
+		})
+
+		// The emulator offers ML-DSA here too: what the backend declares
+		// follows the named keys and not the account.
+		t.Run("NoKeyNamed", func(t *testing.T) {
+			b := startBackend(t)
+			caps := b.Capabilities()
+			assert.False(t, caps.QuantumSigning)
+			assert.False(t, caps.KeyEncapsulation)
+			assert.Empty(t, caps.KeyAlgorithms.MLDSA)
+			assert.Empty(t, caps.KeyAlgorithms.MLKEM)
+			for _, set := range sets {
+				key, err := b.GenerateKey(ctx, attrsFor("test-mldsa-no-key-named", set.algorithm))
+				require.ErrorIs(t, err, backend.ErrNotSupported)
+				assert.Nil(t, key)
+			}
 		})
 	})
 }

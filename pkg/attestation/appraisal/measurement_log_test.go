@@ -30,6 +30,47 @@ func expectedExtend(register, measurement []byte) []byte {
 	return next[:]
 }
 
+// A launch entry replays only when its fields are the one encoding of its
+// measured bytes: digests that are not canonical, or a label with a
+// control character, are refused even when the measurement matches them.
+func TestCheckLaunchEntry_RefusesAmbiguousFields(t *testing.T) {
+	base := measuredEntry("web", "")
+	if err := checkLaunchEntry(&base); err != nil {
+		t.Fatalf("canonical entry: %v", err)
+	}
+	other := "sha256:" + strings.Repeat("0d", sha256.Size)
+	cases := map[string]func(e *MeasurementLogEntry){
+		"image holds the config": func(e *MeasurementLogEntry) {
+			e.ImageDigest = e.ImageDigest + "\x00" + other
+		},
+		"config holds the image": func(e *MeasurementLogEntry) { e.ConfigDigest = other + "\x00" + e.ConfigDigest },
+		"uppercase hex":          func(e *MeasurementLogEntry) { e.ImageDigest = strings.ToUpper(e.ImageDigest) },
+		"short digest":           func(e *MeasurementLogEntry) { e.ConfigDigest = "sha256:abcd" },
+		"unknown algorithm":      func(e *MeasurementLogEntry) { e.ImageDigest = "md5:" + strings.Repeat("0", 32) },
+		"no algorithm":           func(e *MeasurementLogEntry) { e.ImageDigest = strings.Repeat("0", 64) },
+		"NUL in label":           func(e *MeasurementLogEntry) { e.TrustLabel = "web\x00prod" },
+	}
+	for name, mutate := range cases {
+		e := base
+		mutate(&e)
+		e.Measurement = LaunchMeasurementRecord(e.ImageDigest, e.ConfigDigest, e.PolicyDigest, e.TrustLabel)
+		if err := checkLaunchEntry(&e); err == nil {
+			t.Fatalf("%s: an ambiguous launch entry was accepted", name)
+		}
+	}
+	// The two spellings the refusal exists for encode the same bytes.
+	a := LaunchMeasurementRecord(base.ImageDigest+"\x00"+other, base.ConfigDigest, base.PolicyDigest, "web")
+	b := LaunchMeasurementRecord(base.ImageDigest, other+"\x00"+base.ConfigDigest, base.PolicyDigest, "web")
+	if !bytes.Equal(a, b) {
+		t.Fatal("the delimiter-shifted fields no longer collide; the test no longer covers the finding")
+	}
+	for _, alg := range []string{"sha384:" + strings.Repeat("ab", 48), "sha512:" + strings.Repeat("ab", 64)} {
+		if !canonicalDigest(alg) {
+			t.Fatalf("%s is canonical", alg)
+		}
+	}
+}
+
 func TestLaunchMeasurementRecord_Bytes(t *testing.T) {
 	got := LaunchMeasurementRecord("sha256:aa", "sha256:bb", "sha256:cc", "prod")
 	want := []byte("quicbaas-container-launch/v2\x00sha256:aa\x00sha256:bb\x00sha256:cc\x00prod")
@@ -132,6 +173,55 @@ func TestMeasurementLog_Record(t *testing.T) {
 			func() error { t.Fatal("extended a register not at reset"); return nil })
 		if !errors.Is(err, ErrMeasurementRegisterNotReset) || len(log.Entries()) != 0 {
 			t.Fatalf("Record = %v with %d entries, want ErrMeasurementRegisterNotReset and none", err, len(log.Entries()))
+		}
+	})
+
+	// The writer refuses what its own replay would refuse, before the
+	// irreversible extend: the register is never read nor extended.
+	t.Run("EntryTheReplayRefusesIsNeverExtended", func(t *testing.T) {
+		// remeasure gives an entry the measurement of its changed fields,
+		// so only the changed field is what Record refuses.
+		remeasure := func(e *MeasurementLogEntry) {
+			e.Measurement = LaunchMeasurementRecord(e.ImageDigest, e.ConfigDigest, e.PolicyDigest, e.TrustLabel)
+		}
+		alter := map[string]func(*MeasurementLogEntry){
+			"NoImageDigest":     func(e *MeasurementLogEntry) { e.ImageDigest = ""; remeasure(e) },
+			"NoConfigDigest":    func(e *MeasurementLogEntry) { e.ConfigDigest = ""; remeasure(e) },
+			"OtherPolicyDigest": func(e *MeasurementLogEntry) { e.PolicyDigest = e.ConfigDigest; remeasure(e) },
+			"NulInTrustLabel":   func(e *MeasurementLogEntry) { e.TrustLabel = "a\x00b"; remeasure(e) },
+			"TabInTrustLabel":   func(e *MeasurementLogEntry) { e.TrustLabel = "web\tapp"; remeasure(e) },
+			"NonCanonicalDigest": func(e *MeasurementLogEntry) {
+				e.ImageDigest = strings.ToUpper(e.ImageDigest)
+				remeasure(e)
+			},
+			"OtherMeasurement":  func(e *MeasurementLogEntry) { e.Measurement = []byte("other") },
+			"GrantNotInPolicy":  func(e *MeasurementLogEntry) { e.AllowUnsigned = "grant" },
+			"OtherRegister":     func(e *MeasurementLogEntry) { e.PCR = 17 },
+			"BankWithoutReplay": func(e *MeasurementLogEntry) { e.Bank = "sha1" },
+			"UnknownBank":       func(e *MeasurementLogEntry) { e.Bank = "md5" },
+		}
+		for name, change := range alter {
+			t.Run(name, func(t *testing.T) {
+				entry := measuredEntry("a", "")
+				change(&entry)
+				log := NewMeasurementLog()
+				_, err := log.Record(entry,
+					func() ([]byte, error) { t.Fatal("register read for a refused entry"); return nil, nil },
+					func() error { t.Fatal("register extended with a refused entry"); return nil })
+				if err == nil || len(log.Entries()) != 0 {
+					t.Fatalf("Record = %v with %d entries, want a refusal and none", err, len(log.Entries()))
+				}
+			})
+		}
+	})
+
+	t.Run("BaseOfAnotherBankIsNotExtended", func(t *testing.T) {
+		log := NewMeasurementLog()
+		var refused *MeasurementLogError
+		_, err := log.Record(measuredEntry("a", ""), func() ([]byte, error) { return make([]byte, 48), nil },
+			func() error { t.Fatal("extended on a base the replay refuses"); return nil })
+		if !errors.As(err, &refused) || len(log.Entries()) != 0 {
+			t.Fatalf("Record = %v with %d entries, want a *MeasurementLogError and none", err, len(log.Entries()))
 		}
 	})
 

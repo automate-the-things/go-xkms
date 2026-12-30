@@ -1,0 +1,13 @@
+# Golden sealed blob (enclave provider envelope, version 1, purpose "sealed-root") of
+# docs/SPEC.md row public-surface-stability: fullSealedData sealed under
+# testKey by pkg/enclaveprovider/envelope_golden_test.go, as hex, 32 bytes a
+# line, each line prefixed with its byte offset. Regenerate with
+# -update-envelope-golden; from the release-candidate freeze new code must
+# still read this blob.
+
+0000 584b455001020000000474706d32000000087365616c2d6b65790000000a6369
+0020 7068657274657874000000056e6f6e6365000000037461670000000777726170
+0040 706564000000067075626c696300000007707269766174650000000700000002
+0060 000000076177733a63747800000007636f6e746578740000000a74706d3a6861
+0080 6e646c650000000a307838313030303030324006f86cb8b2778a72c937466686
+00a0 3ca23ce46e5a42a4ff05179d256a6751b876

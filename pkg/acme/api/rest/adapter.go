@@ -153,13 +153,8 @@ func parseErrorBody(statusCode int, body []byte) error {
 	if len(body) > 0 {
 		err := json.Unmarshal(body, &problem)
 		if err == nil {
-			switch problem.Type {
-			case admin.ProblemTypeTenantStatusUnsupported:
-				return admin.TenantStatusUnsupported()
-			case admin.ProblemTypeTenantStatusInvalid:
-				return invalidTenantStatusFromDetail(problem.Detail)
-			case admin.ProblemTypeTenantStatusTransition:
-				return tenantStatusTransitionFromDetail(problem.Detail)
+			if typed := admin.TenantStatusProblem(problem.Type, problem.Detail); typed != nil {
+				return typed
 			}
 		}
 		if err == nil && problem.Detail != "" {
@@ -167,30 +162,6 @@ func parseErrorBody(statusCode int, body []byte) error {
 		}
 	}
 	return caerrors.ConnectionFailureError("request failed with status %d: %s", statusCode, string(body))
-}
-
-// invalidTenantStatusFromDetail rebuilds the invalid-status refusal from the
-// problem detail the admin handler writes (the error's own text). A detail
-// that does not carry the refused value leaves it empty.
-func invalidTenantStatusFromDetail(detail string) *admin.InvalidTenantStatusError {
-	out := &admin.InvalidTenantStatusError{}
-	var value string
-	if _, err := fmt.Sscanf(detail, "admin: invalid tenant status %q", &value); err == nil {
-		out.Value = value
-	}
-	return out
-}
-
-// tenantStatusTransitionFromDetail rebuilds the refused-move error from the
-// problem detail the admin handler writes (the error's own text). A detail
-// that does not carry the tenant and both statuses leaves the fields empty.
-func tenantStatusTransitionFromDetail(detail string) *admin.TenantStatusTransitionError {
-	out := &admin.TenantStatusTransitionError{}
-	var tenantID, from, to string
-	if _, err := fmt.Sscanf(detail, "admin: tenant %q cannot move from status %q to %q", &tenantID, &from, &to); err == nil {
-		out.TenantID, out.From, out.To = tenantID, from, to
-	}
-	return out
 }
 
 // decodeResponse reads the response body, checks for errors using HTTP status
@@ -594,7 +565,8 @@ func (a *Adapter) DeleteTenantRole(ctx context.Context, tenantID, roleID string)
 
 // ListTenantRoles lists all roles for a tenant.
 func (a *Adapter) ListTenantRoles(ctx context.Context, tenantID string, req *db.ListRolesRequest) (*db.ListRolesResponse, error) {
-	resp, err := a.doRequest(ctx, http.MethodGet, fmt.Sprintf("/api/v1/tenants/%s/roles", tenantID), nil)
+	path := fmt.Sprintf("/api/v1/tenants/%s/roles?page=%d&page_size=%d", tenantID, req.Page, req.PageSize)
+	resp, err := a.doRequest(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -667,7 +639,8 @@ func (a *Adapter) DeleteTenantUser(ctx context.Context, tenantID, userID string)
 
 // ListTenantUsers lists all users for a tenant.
 func (a *Adapter) ListTenantUsers(ctx context.Context, tenantID string, req *db.ListUsersRequest) (*db.ListUsersResponse, error) {
-	resp, err := a.doRequest(ctx, http.MethodGet, fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), nil)
+	path := fmt.Sprintf("/api/v1/tenants/%s/users?page=%d&page_size=%d", tenantID, req.Page, req.PageSize)
+	resp, err := a.doRequest(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, err
 	}

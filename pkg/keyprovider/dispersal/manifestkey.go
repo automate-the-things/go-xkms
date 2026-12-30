@@ -316,12 +316,15 @@ func (*BackendManifestKey) sealed() {}
 // that is not hardware-backed, and a key the backend itself does not record
 // as non-exportable: the backend must implement [types.KeyCustodyReporter]
 // and report the key object attrs resolves to (the one its ECDH and
-// deletion use; for PKCS#11 CKA_EXTRACTABLE false, CKA_SENSITIVE true,
-// CKA_NEVER_EXTRACTABLE true and CKA_ALWAYS_SENSITIVE true on a hardware
-// slot; for a TPM fixedTPM and sensitiveDataOrigin on the loaded object)
-// explicitly non-exportable, and any other answer, missing evidence
-// included, refuses the key, so the private key has no copy outside the
-// backend. A backend that does not implement [types.KeyCustodyReporter] is
+// deletion use) explicitly non-exportable and held in hardware the backend
+// has trusted evidence of (see [types.KeyCustodyNonExportable]). Object
+// attributes alone are not enough: CKA_EXTRACTABLE false, CKA_SENSITIVE
+// true, CKA_NEVER_EXTRACTABLE true and CKA_ALWAYS_SENSITIVE true on a
+// PKCS#11 object, or fixedTPM and sensitiveDataOrigin on a TPM object, say
+// the key never leaves the module, not that the module is hardware, and a
+// slot's CKF_HW flag is the module's own claim. Any other answer, missing
+// evidence and [types.KeyCustodySoftwareNonExportable] included, refuses the
+// key, so the private key has no copy outside a verified hardware backend. A backend that does not implement [types.KeyCustodyReporter] is
 // refused. Custody is checked here, once: the key holds no backend object
 // handle, and every later ECDH and deletion resolves the key object again by
 // the same identity. It proves

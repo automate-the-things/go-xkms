@@ -367,7 +367,8 @@ if [ "${#pending[@]}" -gt 0 ] || [ "${#nested[@]}" -gt 0 ]; then
 	rules=$(mktemp)
 	evalmk=$(mktemp)
 	binreach=$(mktemp)
-	trap 'rm -f "$deps" "$bins" "$suites" "$rules" "$evalmk" "$binreach"' EXIT
+	golerr=$(mktemp)
+	trap 'rm -f "$deps" "$bins" "$suites" "$rules" "$evalmk" "$binreach" "$golerr"' EXIT
 	# The binaries each suite builds, the -tags of every go test line that
 	# runs a suite (with its rule's targets), and the rules' prerequisites.
 	if [ -f Makefile ]; then
@@ -422,8 +423,11 @@ if [ "${#pending[@]}" -gt 0 ] || [ "${#nested[@]}" -gt 0 ]; then
 	# suite's nested suites are not known to run. A change in, or a package
 	# reached only through, a nested suite the target does not run is ALL.
 	pat_nested=0
-	if [ -n "$pfeat" ] && env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL make -n -s --no-print-directory \
-		"integration-test-$pfeat" 2>/dev/null | grep -qF -- "test/integration/$pfeat/..."; then
+	# No writer is piped into a reader that stops at its first match, here or
+	# below: under pipefail the writer's SIGPIPE turns a match into a miss
+	# (#3289).
+	if [ -n "$pfeat" ] && dry=$(env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL make -n -s --no-print-directory \
+		"integration-test-$pfeat" 2>/dev/null) && grep -qF -- "test/integration/$pfeat/..." <<<"$dry"; then
 		pat_nested=1
 	fi
 	uncovered=$(find test/integration -mindepth 3 -name '*_test.go' ! -path '*/testdata/*' 2>/dev/null |
@@ -469,7 +473,7 @@ if [ "${#pending[@]}" -gt 0 ] || [ "${#nested[@]}" -gt 0 ]; then
 	# itself (union over its go test lines); P and U suites run under the
 	# integration-test-% tags.
 	suite_tags=
-	if printf '%s\n' "$plan" | grep -q $'\tE\t'; then
+	if grep -q $'\tE\t' <<<"$plan"; then
 		{
 			printf '__touched_suite_tags:\n\t@:\n'
 			while IFS=$'\t' read -r feat kind expr; do
@@ -500,7 +504,7 @@ if [ "${#pending[@]}" -gt 0 ] || [ "${#nested[@]}" -gt 0 ]; then
 	groups=$(for fd in test/integration/*/; do
 		feat=$(basename "$fd")
 		is_feature "$feat" || continue
-		t=$(printf '%s\n' "$suite_tags" | awk -F'\t' -v f="$feat" '$1 == f { print $2; exit }')
+		t=$(awk -F'\t' -v f="$feat" '$1 == f { print $2; exit }' <<<"$suite_tags")
 		printf '%s\t%s\n' "${t:-$tags}" "$feat"
 	done | LC_ALL=C sort | awk -F'\t' '
 		$1 != p { if (NR > 1) print p "\t" l; p = $1; l = $2; next }
@@ -513,10 +517,19 @@ if [ "${#pending[@]}" -gt 0 ] || [ "${#nested[@]}" -gt 0 ]; then
 		for feat in $flist; do
 			pats+=("./test/integration/$feat/...")
 		done
-		if ! go list -e -deps -test -tags "$t" \
+		# go list exits 0 when it cannot write its stdout (a full disk), so
+		# it writes to a pipe here and the shell's own write is checked: a
+		# graph cut short would drop suites instead of running them.
+		printf -- '--- go list -tags %s\n' "$t" >>"$golerr"
+		if ! out=$(go list -e -deps -test -tags "$t" \
 			-f '{{if not .Standard}}{{.Dir}}{{"\t"}}{{.ImportPath}}{{"\t"}}{{join .Deps " "}}{{"\t"}}{{if or .TestGoFiles .XTestGoFiles}}T{{end}}{{"\t"}}{{if or .Error .DepsErrors}}E{{end}}{{end}}' \
-			"${pats[@]}" >>"$deps" 2>/dev/null; then
+			"${pats[@]}" 2>>"$golerr"); then
 			echo "$0: go list -tags $t failed; every feature runs" >&2
+			print_all
+			exit 0
+		fi
+		if [ -n "$out" ] && ! printf '%s\n' "$out" >>"$deps"; then
+			echo "$0: the go list -tags $t graph could not be written; every feature runs" >&2
 			print_all
 			exit 0
 		fi
@@ -537,8 +550,18 @@ if [ "${#pending[@]}" -gt 0 ] || [ "${#nested[@]}" -gt 0 ]; then
 		}' "$deps" | LC_ALL=C sort -u)
 	while IFS=$'\t' read -r t flist; do
 		for feat in $flist; do
-			if ! printf '%s\n' "$tested" | grep -qxF -- "$feat"; then
+			if ! grep -qxF -- "$feat" <<<"$tested"; then
 				echo "$0: no test of test/integration/$feat builds under -tags $t; every feature runs" >&2
+				# What go list said of that suite, for a run that should not
+				# have got here (#3289): its packages' dir, import path, T
+				# and E fields, then go list's stderr.
+				{
+					echo "$0: go list lines of test/integration/$feat:"
+					awk -F'\t' -v d="$top/test/integration/$feat" \
+						'$1 == d || substr($1, 1, length(d) + 1) == d "/" { print "  " $1 "\t" $2 "\t" $4 "\t" $5 }' "$deps"
+					echo "$0: go list stderr:"
+					head -n 40 "$golerr" | sed 's/^/  /'
+				} >&2
 				print_all
 				exit 0
 			fi
@@ -626,7 +649,7 @@ if [ "${#pending[@]}" -gt 0 ] || [ "${#nested[@]}" -gt 0 ]; then
 			print_all
 			exit 0
 		fi
-		if printf '%s\n' "$bl" | grep -q $'\tE$'; then
+		if grep -q $'\tE$' <<<"$bl"; then
 			echo "$0: $bin does not load completely under -tags $btags; every feature runs" >&2
 			print_all
 			exit 0

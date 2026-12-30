@@ -15,8 +15,6 @@ import (
 // TDX 1.0 report body of a version 4 quote (Intel TDX DCAP Quote Generation
 // Library and Quote Verification Library, Appendix A.3.2).
 const (
-	tdxBodyOffTEETCBSVN    = 0
-	tdxTEETCBSVNLen        = 16
 	tdxBodyOffTDAttributes = 120
 	tdxBodyOffMRConfigID   = 184
 	tdxMRConfigIDLen       = 48
@@ -27,9 +25,6 @@ const (
 	// tdxAttributeDebug is TDATTRIBUTES bit 0 (TUD.DEBUG): the TD is
 	// debuggable and its memory is readable by the host.
 	tdxAttributeDebug = 1 << 0
-
-	// qeReportOffISVSVN is the QE report's ISVSVN, after its ISVPRODID.
-	qeReportOffISVSVN = qeReportOffISVProdID + 2
 )
 
 // TDXReference is what AppraiseTDX holds a TD quote to.

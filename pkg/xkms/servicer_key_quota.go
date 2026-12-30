@@ -7,13 +7,17 @@ import (
 	"maps"
 	"sync"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 )
 
+// keyQuotaResource names the quota resource ErrKeyQuota reports; it is the
+// keys resource of go-qrdb's tenant quotas.
+const keyQuotaResource = "keys"
+
 // ErrKeyQuota is returned when creating a key would exceed the tenant's
-// go-qrdb MaxKeys quota.
+// go-qrdb MaxKeys quota. Err is the SDK's *qrdbsdk.QuotaExceededError, so
+// errors.As reaches the tenant, resource, current usage and limit.
 type ErrKeyQuota struct {
 	TenantID string
 	Err      error
@@ -24,7 +28,7 @@ func (e *ErrKeyQuota) Error() string {
 	return fmt.Sprintf("key quota exceeded for tenant %q: %v", e.TenantID, e.Err)
 }
 
-// Unwrap returns go-qrdb's quota error.
+// Unwrap returns the SDK quota error.
 func (e *ErrKeyQuota) Unwrap() error { return e.Err }
 
 // keyQuota serialises key reservations per tenant and counts the creations
@@ -90,8 +94,8 @@ func (s *XKMSService) reserveKey(ctx context.Context) (done func(), err error) {
 	held, err := s.tenantKeyCount(ctx, tenantID)
 	if err == nil {
 		if current := held + slot.inFlight; current >= limit {
-			err = &ErrKeyQuota{TenantID: tenantID, Err: &quota.ExceededError{
-				TenantID: tenantID, Resource: quota.ResourceKeys, Current: current, Limit: limit,
+			err = &ErrKeyQuota{TenantID: tenantID, Err: &qrdbsdk.QuotaExceededError{
+				TenantID: tenantID, Resource: keyQuotaResource, Current: current, Limit: limit, Requested: 1,
 			}}
 		}
 	}
@@ -153,7 +157,7 @@ func (s *XKMSService) tenantKeyCount(ctx context.Context, tenantID string) (int6
 			return 0, &ErrOperationWrap{Sentinel: ErrOperationFailed, Err: err}
 		}
 		for _, attrs := range keys {
-			if attrs == nil || recordTenant(attrs.TenantID) != tenantID {
+			if attrs == nil || !isServiceKey(attrs) || recordTenant(attrs.TenantID) != tenantID {
 				continue
 			}
 			keyID, _, ok := keyversion.Parse(attrs.CN)

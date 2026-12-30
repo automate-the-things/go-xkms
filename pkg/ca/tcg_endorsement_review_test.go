@@ -57,14 +57,15 @@ func newMemoryTestCertStore(t *testing.T) certstore.CertStore {
 func reloadClusterTestCA(t *testing.T, cfg *MultiIdentityCAConfig, backend xkms.Backend, cs certstore.CertStore) (*CA, error) {
 	t.Helper()
 	reloaded := &CA{
-		config:          cfg,
-		keyStore:        backend,
-		keystoreMap:     map[types.StoreType]xkms.Backend{types.StoreSoftware: backend},
-		certStore:       cs,
-		revocationStore: storage.NewMemory(),
-		revocations:     make(map[string]*RevocationInfo),
-		serialGen:       NewSerialGenerator(NewMemoryStorage()),
-		profiles:        NewDefaultProfileRegistry(),
+		config:           cfg,
+		keyStore:         backend,
+		keystoreMap:      map[types.StoreType]xkms.Backend{types.StoreSoftware: backend},
+		certStore:        cs,
+		revocationStore:  storage.NewMemory(),
+		unloggedIssuance: true,
+		revocations:      make(map[string]*RevocationInfo),
+		serialGen:        NewSerialGenerator(NewMemoryStorage()),
+		profiles:         NewDefaultProfileRegistry(),
 	}
 	return reloaded, reloaded.Load(context.Background())
 }
@@ -139,12 +140,12 @@ func TestIssueEKCertificate_ExternalIssuerPurposeChecked(t *testing.T) {
 
 	t.Run("generic CA refused", func(t *testing.T) {
 		request := createTestCertRequest(t, signerKey, createSelfSignedCACert(t, signerKey))
-		_, err := testCA.IssueEKCertificate(context.Background(), request, generateTestECDSAKey(t).Public())
+		_, err := issueEKActivated(t, testCA, context.Background(), request, generateTestECDSAKey(t).Public())
 		require.ErrorIs(t, err, ErrEndorsementIssuerPurpose)
 	})
 	t.Run("signer key differs from the issuer's", func(t *testing.T) {
 		request := createTestCertRequest(t, signerKey, createSelfSignedEndorsementCACert(t, generateTestECDSAKey(t)))
-		_, err := testCA.IssueEKCertificate(context.Background(), request, generateTestECDSAKey(t).Public())
+		_, err := issueEKActivated(t, testCA, context.Background(), request, generateTestECDSAKey(t).Public())
 		require.ErrorIs(t, err, ErrEndorsementIssuerPurpose)
 	})
 }
@@ -244,10 +245,11 @@ func TestNewHierarchicalCA_RoutesKeysPerIdentity(t *testing.T) {
 	rootCN := cfg.Identity[0].Subject.CommonName
 
 	trusted, err := NewHierarchicalCA(&MultiIdentityParams{
-		Config:          cfg,
-		KeyStore:        rootBackend,
-		CertStore:       newMemoryTestCertStore(t),
-		RevocationStore: storage.NewMemory(),
+		Config:           cfg,
+		KeyStore:         rootBackend,
+		CertStore:        newMemoryTestCertStore(t),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
 		BackendForStore: func(cn string, _ types.StoreType) (xkms.Backend, error) {
 			if cn == rootCN {
 				return rootBackend, nil
@@ -281,11 +283,12 @@ func TestNewHierarchicalCA_RequiresStores(t *testing.T) {
 	backend := newMemoryTestBackend(t)
 	params := func() *MultiIdentityParams {
 		return &MultiIdentityParams{
-			Config:          defaultEndorsementTestConfig(),
-			KeyStore:        backend,
-			CertStore:       newMemoryTestCertStore(t),
-			RevocationStore: storage.NewMemory(),
-			BackendForStore: func(string, types.StoreType) (xkms.Backend, error) { return backend, nil },
+			Config:           defaultEndorsementTestConfig(),
+			KeyStore:         backend,
+			CertStore:        newMemoryTestCertStore(t),
+			RevocationStore:  storage.NewMemory(),
+			UnloggedIssuance: true,
+			BackendForStore:  func(string, types.StoreType) (xkms.Backend, error) { return backend, nil },
 		}
 	}
 

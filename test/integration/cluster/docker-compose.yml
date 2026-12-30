@@ -31,6 +31,7 @@ services:
         - VERSION=${VERSION:-0.0.1-test}
       secrets:
         - gomodauth
+        - apt_proxy
     image: go-xkms-cluster-node:${XKMS_IMAGE_TAG:-latest}
     hostname: node1
     # Boot-time cluster formation can outlast a single attempt when sibling
@@ -247,6 +248,7 @@ services:
       dockerfile: test/integration/cluster/Dockerfile.test
       secrets:
         - gomodauth
+        - apt_proxy
     image: go-xkms-cluster-test:${XKMS_IMAGE_TAG:-latest}
     # The nodes boot sealed (passphrase barrier) and turn healthy only once
     # unsealed, which is this container's first job (TestMain), so it waits
@@ -308,5 +310,9 @@ networks:
     driver: bridge
 
 secrets:
+  # Ruling 888: the pool's LAN package caches as BuildKit secrets, which no
+  # layer and no history entry keeps; unset on a hosted runner, each is empty.
+  apt_proxy:
+    environment: DEVCACHE_APT_PROXY
   gomodauth:
     file: ../../../build/docker/devcontainer/gomodauth.env

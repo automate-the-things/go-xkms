@@ -63,12 +63,12 @@ func (s *Server) initializeTokenIssuer() error {
 		AccessTTL:        accessTTL,
 		RefreshTTL:       refreshTTL,
 		QRDBClient:       s.qrdbClient,
-		CallContext:      rest.CallContextFunc(s.serviceCallContext()),
 		StoreCallContext: s.refreshStoreCallContext(),
+		UserCallContext:  s.refreshUserCallContext(),
 		Logger:           s.logger,
 		Retry:            retryNotLeader,
 		SystemTenant:     webAuthnSystemTenant,
-		TenantUsers:      s.ceremonyUsers,
+		TenantUsers:      s.ceremonyUsers(),
 		// Refresh re-checks tenant admission (active record) as login does.
 		TenantExists: func(ctx context.Context, tenantID string) (bool, error) {
 			x := s.XKMSService()

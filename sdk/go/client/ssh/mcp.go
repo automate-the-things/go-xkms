@@ -14,78 +14,51 @@
 // MCP (Model Context Protocol) transport for the SSH SDK client.
 //
 // NewMCP dials the unified qrdb MCP server's Streamable HTTP endpoint and
-// returns a Client that issues ssh.keys.*, ssh.knownHosts.*, and
-// ssh.authorizedKeys.* calls as MCP "tools/call" requests, using
-// pkg/mcptool.Client for the connection, TLS/mTLS setup, protocol handshake,
-// tool-call framing, and go-qrdb qrdbsdk.MCPErrorEnvelope decoding — the same
-// machinery pkg/api/transport/mcp.Transport uses to reach that server for
-// the rest of the xkms SDK. This package builds on pkg/mcptool rather than
-// on pkg/api/transport/mcp directly because pkg/api/mcp's Server holds an
-// sdk/go/client/ssh.Client for its own SSH sub-system (Config.SSHClient):
-// importing pkg/api/transport/mcp here would cycle back through it, since
-// that package imports pkg/api/mcp for its xkms-specific error-code
-// classification. pkg/mcptool is the shared leaf both packages depend on
-// instead of duplicating the session and tool-call code — see its doc
-// comment.
+// returns a Client that calls the KeystoreService SSH RPCs through the MCP
+// tools go-qrdb derives from them (xkms_v1_KeystoreService_SSHSign, ...).
+// The sub-clients are the gRPC transport's own (grpc.go): mcpConn, a
+// grpc.ClientConnInterface, carries each unary call as one tool call. So a
+// request reaches the same server handler over MCP as over gRPC, and the
+// checks gRPC makes on the client (host-key and authorized-key Verify, the
+// owner rule of AuthorizedKeys.Get, Emit) are made here the same way.
 //
-// There is deliberately no second hand-rolled MCP client here: the raw
-// line-framed JSON-RPC-over-TCP plane this package spoke previously was
-// retired with pkg/api/mcp's standalone listener (see that package's doc
-// comment), and this client now reaches the sole remaining MCP surface, the
-// unified server's tool-call plane.
+// pkg/mcptool.Client owns the connection, TLS/mTLS setup, protocol
+// handshake, tool-call framing and MCP error envelope decoding. This package
+// builds on pkg/mcptool rather than on pkg/api/transport/mcp because the
+// latter imports pkg/api/mcp, whose Server holds an sdk/go/client/ssh.Client.
 //
 // # Error classification
 //
-// call (below) reconstructs this package's own typed errors --
-// *NotFoundError, *DuplicateError, *MismatchError, *InvalidRequestError,
-// *NotImplementedError, *AuthError -- from a failed call's
-// *mcptool.RPCError.WireCode, the raw go-qrdb qrdbsdk.MCPCode classification,
-// mirroring how the REST transport's decodeErrorResponse reconstructs them
-// from an HTTP status, and how sdk/go/client/ssh/mcp_status.go's
-// JSONRPCCodeForError classifies the same store errors for the (now
-// retired) raw JSON-RPC framing. The server's mapSSHError
-// (pkg/api/mcp/errors_ssh.go) delegates to that same shared classify()
-// table (rest_status_dispatch.go) via JSONRPCCodeForError, and
-// pkg/apimodule's keyOpCodeToWire carries JSONRPCCodeNotFound/Duplicate/
-// Mismatch onto qrdbsdk.MCPCodeNotFound/CodeAlreadyExists/CodeFailedPrecondition
-// respectively (go-xkms#792) -- so a not-found, a duplicate, and a host-key
-// mismatch each reach this client as their own distinct WireCode, not one
-// shared bucket.
-//
-// The one real gap: go-qrdb's qrdbsdk.MCPErrorEnvelope carries only Code, Status,
-// Message, and Tool (pkg/mcptool, "the accepted wire-contract bridge
-// import" -- this SDK does not own that contract to extend it), where the
-// REST transport's JSON error body also carries Resource/Host/Expected/
-// Received. *NotFoundError/*DuplicateError reconstruct with Message but no
-// Resource; *MismatchError has no Message field at all, so
-// mcpKnownHostsClient.Verify fills in Host and Received from its own
-// parameters (it already has both without the server's help) and Expected
-// has no substitute -- it is the one field MCP genuinely cannot carry
-// today. See classifyMCPError's doc comment for the mechanics.
+// A failed call is a *ProtocolError naming the tool, with this package's
+// typed error (*NotFoundError, *DuplicateError, *InvalidRequestError,
+// *NotImplementedError, *AuthError, *ServerError) in its chain, rebuilt from
+// the envelope's wire code by classifyMCPError. The envelope carries only a
+// code and a message, so Resource is empty. A host-key mismatch is found by
+// the client-side Verify and is a complete *MismatchError.
 //
 // Session.Dial is supported: it resolves the signing and host-key-
 // verification RPCs over MCP, then dials the target SSH host directly from
-// this process — it needs no bidirectional stream from the MCP connection.
-// Console is not supported over this transport — an interactive console
-// needs a stateful bidirectional byte stream that MCP tool calls do not
-// model.
+// this process. Console is not supported over this transport: an interactive
+// console needs a stateful bidirectional byte stream that MCP tool calls do
+// not model.
 package ssh
 
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
-	"io"
-	"net"
 	"strings"
 
-	gossh "golang.org/x/crypto/ssh"
+	"google.golang.org/grpc"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	apitransport "github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/mcptool"
-	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 )
 
 // MCPOptions configures the MCP transport Client. Only Addr is required;
@@ -147,7 +120,10 @@ func newMCPContext(ctx context.Context, opts MCPOptions) (Client, error) {
 		return nil, errors.Join(&ProtocolError{Message: "health check after connect", Err: err}, closeWithin(ctx, client.Close))
 	}
 
-	return &mcpClient{client: client}, nil
+	return &mcpClient{
+		client: client,
+		svc:    pb.NewKeystoreServiceClient(&mcpConn{client: client}),
+	}, nil
 }
 
 // closeWithin runs close and returns its error, or ctx's error once ctx is
@@ -168,18 +144,19 @@ func closeWithin(ctx context.Context, close func() error) error {
 // mcpClient — top-level Client.
 // ----------------------------------------------------------------------------
 
-// mcpClient is the MCP-transport SSH Client. It forwards every call through
-// a pkg/mcptool.Client, which owns the Streamable HTTP session.
+// mcpClient is the MCP-transport SSH Client: the gRPC sub-clients over an
+// mcpConn, and the pkg/mcptool.Client that owns the Streamable HTTP session.
 type mcpClient struct {
 	client *mcptool.Client
+	svc    pb.KeystoreServiceClient
 }
 
-func (c *mcpClient) Keys() KeysClient             { return &mcpKeysClient{c: c} }
-func (c *mcpClient) KnownHosts() KnownHostsClient { return &mcpKnownHostsClient{c: c} }
+func (c *mcpClient) Keys() KeysClient             { return &grpcKeysClient{svc: c.svc} }
+func (c *mcpClient) KnownHosts() KnownHostsClient { return &grpcKnownHostsClient{svc: c.svc} }
 func (c *mcpClient) AuthorizedKeys() AuthorizedKeysClient {
-	return &mcpAuthorizedKeysClient{c: c}
+	return &grpcAuthorizedKeysClient{svc: c.svc}
 }
-func (c *mcpClient) Session() SessionClient { return &mcpSessionClient{c: c} }
+func (c *mcpClient) Session() SessionClient { return &grpcSessionClient{svc: c.svc} }
 
 // Console is unsupported over MCP: a tool call cannot carry an interactive
 // byte stream.
@@ -191,43 +168,75 @@ func (c *mcpClient) Close() error {
 	return c.client.Close()
 }
 
-// call invokes method as an MCP tool call and unmarshals the result into
-// out. out may be nil when the caller does not need the response body. Any
-// failure from the underlying client (connection, protocol, or tool-level)
-// is wrapped in a *ProtocolError so callers keep a single error type to
-// match against; classifyMCPError (below) reconstructs this package's own
-// typed error as .Err when the failure is a classified *mcptool.RPCError,
-// so errors.As also reaches *NotFoundError/*DuplicateError/*MismatchError-
-// adjacent conditions (as *InvalidRequestError; see the package doc
-// comment), *AuthError, or *NotImplementedError. An unclassified failure
-// (*mcptool.ReceiveError, *mcptool.MarshalError, *mcptool.UnmarshalError,
-// *mcptool.EnvelopeMissingError, or mcptool.ErrNotConnected) is wrapped
-// unchanged, exactly as before.
-func (c *mcpClient) call(ctx context.Context, method string, params, out interface{}) error {
-	if err := c.client.Call(ctx, method, params, out); err != nil {
-		return &ProtocolError{Message: method, Err: classifyMCPError(err)}
+// ----------------------------------------------------------------------------
+// mcpConn — KeystoreService RPCs as derived MCP tool calls.
+// ----------------------------------------------------------------------------
+
+var (
+	// derivedToolNamer turns "service/method" into the tool name go-qrdb
+	// derives for that RPC: every "." and "/" becomes "_".
+	derivedToolNamer = strings.NewReplacer(".", "_", "/", "_")
+
+	// toolResultDecoder ignores fields a later server added.
+	toolResultDecoder = protojson.UnmarshalOptions{DiscardUnknown: true}
+
+	// errMCPStreamingUnsupported is returned by mcpConn.NewStream: a derived
+	// tool is one request and one result.
+	errMCPStreamingUnsupported = errors.New("streaming RPCs have no MCP tool")
+	// errMCPNotProtoMessage is returned when Invoke is handed a request or
+	// reply that is not a protobuf message.
+	errMCPNotProtoMessage = errors.New("request and reply must be protobuf messages")
+)
+
+// mcpConn is a grpc.ClientConnInterface whose unary calls are calls of the
+// MCP tool go-qrdb derives from the RPC: the request message in protojson is
+// the tool's arguments, its protojson text result is the reply. Every
+// failure is a *ProtocolError naming the tool, which mapGRPCError hands to
+// the caller unchanged.
+type mcpConn struct {
+	client *mcptool.Client
+}
+
+// Invoke performs the unary RPC method as a call of its derived MCP tool.
+func (c *mcpConn) Invoke(ctx context.Context, method string, args, reply any, _ ...grpc.CallOption) error {
+	tool := derivedToolNamer.Replace(strings.TrimPrefix(method, "/"))
+	req, ok := args.(proto.Message)
+	if !ok {
+		return &ProtocolError{Message: tool, Err: &mcptool.MarshalError{Operation: "request", Err: errMCPNotProtoMessage}}
+	}
+	resp, ok := reply.(proto.Message)
+	if !ok {
+		return &ProtocolError{Message: tool, Err: &mcptool.UnmarshalError{Operation: "result", Err: errMCPNotProtoMessage}}
+	}
+	params, err := protojson.Marshal(req)
+	if err != nil {
+		return &ProtocolError{Message: tool, Err: &mcptool.MarshalError{Operation: "request", Err: err}}
+	}
+
+	var result json.RawMessage
+	if err := c.client.CallTool(ctx, tool, params, &result); err != nil {
+		return &ProtocolError{Message: tool, Err: classifyMCPError(err)}
+	}
+	if len(result) == 0 {
+		proto.Reset(resp)
+		return nil
+	}
+	if err := toolResultDecoder.Unmarshal(result, resp); err != nil {
+		return &ProtocolError{Message: tool, Err: &mcptool.UnmarshalError{Operation: "result", Err: err}}
 	}
 	return nil
 }
 
-// classifyMCPError reconstructs this package's typed errors from a
-// *mcptool.RPCError's WireCode, mirroring decodeErrorResponse's HTTP-status
-// switch (rest.go) for the MCP transport and JSONRPCCodeForError's table
-// (mcp_status.go) in reverse. A non-*RPCError failure (or an *RPCError
-// whose WireCode this switch does not recognize) is returned unchanged.
-//
-// go-qrdb's qrdbsdk.MCPErrorEnvelope (pkg/mcptool) carries only Code, Status,
-// Message, and Tool -- there is no room for the Resource/Host/Expected/
-// Received detail the REST transport's richer JSON error body carries, and
-// this SDK does not own that contract to extend it (see pkg/mcptool's doc
-// comment: it is "the accepted wire-contract bridge import"). So
-// *NotFoundError and *DuplicateError here carry Message but not Resource,
-// and *MismatchError -- which has no Message field at all, only Host/
-// Expected/Received -- comes back with none of its fields set; Host and
-// Received are populated by the one call site that can supply them locally
-// (mcpKnownHostsClient.Verify, which already knows both without the
-// server's help), and Expected has no substitute: it is the one piece of
-// this error class MCP genuinely cannot carry today.
+// NewStream refuses: KeystoreService has no streaming RPC, and go-qrdb
+// derives no MCP tool for one.
+func (c *mcpConn) NewStream(_ context.Context, _ *grpc.StreamDesc, method string, _ ...grpc.CallOption) (grpc.ClientStream, error) {
+	return nil, &ProtocolError{Message: method, Err: errMCPStreamingUnsupported}
+}
+
+// classifyMCPError rebuilds this package's typed errors from a
+// *mcptool.RPCError's WireCode, the MCP form of the RPC's gRPC status code.
+// A non-*RPCError failure, or an *RPCError whose WireCode this switch does
+// not name, is returned unchanged.
 func classifyMCPError(err error) error {
 	var rpcErr *mcptool.RPCError
 	if !errors.As(err, &rpcErr) {
@@ -242,15 +251,14 @@ func classifyMCPError(err error) error {
 		return &NotImplementedError{Transport: "mcp", Op: rpcErr.Message}
 	case qrdbsdk.MCPCodeUnavailable:
 		return &ServerError{StatusCode: 503, Message: rpcErr.Message}
+	case qrdbsdk.MCPCodeFailedPrecondition:
+		// As over gRPC: a capability the server lacks, never a host-key
+		// mismatch, which Verify finds on the client.
+		return &ServerError{Message: rpcErr.Message}
 	case qrdbsdk.MCPCodeNotFound:
 		return &NotFoundError{Message: rpcErr.Message}
 	case qrdbsdk.MCPCodeAlreadyExists:
 		return &DuplicateError{Message: rpcErr.Message}
-	case qrdbsdk.MCPCodeFailedPrecondition:
-		// See the doc comment above: Host/Received are filled in by
-		// mcpKnownHostsClient.Verify from its own parameters, not from the
-		// wire; Expected has no source.
-		return &MismatchError{}
 	case qrdbsdk.MCPCodeInvalidArgument:
 		return &InvalidRequestError{Message: rpcErr.Message}
 	default:
@@ -258,426 +266,7 @@ func classifyMCPError(err error) error {
 	}
 }
 
-// ----------------------------------------------------------------------------
-// Wire types (unexported) — must match the JSON tags in
-// pkg/api/mcp/types_ssh.go and pkg/api/mcp/handlers_ssh.go exactly.
-// ----------------------------------------------------------------------------
-
-// mcpImportWire is the JSON body for ssh.keys.import.
-type mcpImportWire struct {
-	Scope      string `json:"scope"`
-	Owner      string `json:"owner"`
-	Name       string `json:"name"`
-	PEM        []byte `json:"pem"`
-	Comment    string `json:"comment,omitempty"`
-	Passphrase []byte `json:"passphrase,omitempty"`
-}
-
-// mcpSignParams is the JSON body for ssh.keys.sign.
-type mcpSignParams struct {
-	Scope     string `json:"scope"`
-	Owner     string `json:"owner"`
-	Name      string `json:"name"`
-	Digest    []byte `json:"digest"`
-	Algorithm string `json:"algorithm,omitempty"`
-}
-
-// mcpSignResult mirrors SSHSignResult / gossh.Signature fields.
-type mcpSignResult struct {
-	Format string `json:"format"`
-	Blob   []byte `json:"blob"`
-	Rest   []byte `json:"rest,omitempty"`
-}
-
-// mcpKeyList is the envelope returned by ssh.keys.list.
-type mcpKeyList struct {
-	Items []*Key `json:"items"`
-}
-
-// mcpPinList is the envelope returned by ssh.knownHosts.list.
-type mcpPinList struct {
-	Items []*Pin `json:"items"`
-}
-
-// mcpAuthorizedList is the envelope returned by ssh.authorizedKeys.list.
-type mcpAuthorizedList struct {
-	Items []*AuthorizedEntry `json:"items"`
-}
-
-// mcpEmitResult mirrors SSHEmitResult.
-type mcpEmitResult struct {
-	Line string `json:"line"`
-}
-
-// mcpAuthorizedGetParams is the JSON body for ssh.authorizedKeys.get.
-type mcpAuthorizedGetParams struct {
-	Scope string `json:"scope"`
-	Owner string `json:"owner"`
-	Name  string `json:"name"`
-}
-
-// mcpAuthorizedRemoveParams is the JSON body for
-// ssh.authorizedKeys.remove.
-type mcpAuthorizedRemoveParams struct {
-	Scope string `json:"scope"`
-	Owner string `json:"owner"`
-	Name  string `json:"name"`
-}
-
-// mcpKnownHostVerifyParams is the JSON body for ssh.knownHosts.verify.
-// PublicKey is the presented host key as an authorized_keys-format line.
-type mcpKnownHostVerifyParams struct {
-	Scope     string `json:"scope"`
-	Owner     string `json:"owner"`
-	Host      string `json:"host"`
-	PublicKey string `json:"public_key"`
-}
-
-// mcpAuthVerifyParams is the JSON body for ssh.authorizedKeys.verify.
-type mcpAuthVerifyParams struct {
-	Scope       string `json:"scope"`
-	Owner       string `json:"owner"`
-	Fingerprint string `json:"fingerprint"`
-	Algorithm   string `json:"algorithm,omitempty"`
-}
-
-// ----------------------------------------------------------------------------
-// Keys sub-client.
-// ----------------------------------------------------------------------------
-
-// mcpKeysClient implements KeysClient over MCP.
-type mcpKeysClient struct {
-	c *mcpClient
-}
-
-// Generate calls ssh.keys.generate.
-func (k *mcpKeysClient) Generate(ctx context.Context, req GenerateRequest) (*Key, error) {
-	var out Key
-	if err := k.c.call(ctx, "ssh.keys.generate", req, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-// Import calls ssh.keys.import. When provider is non-nil the passphrase
-// is fetched and included in the wire body as raw bytes; it is wiped
-// from the local buffer before the call returns regardless of outcome.
-func (k *mcpKeysClient) Import(ctx context.Context, req ImportRequest, provider secure.PassphraseProvider) (*Key, error) {
-	body := mcpImportWire{
-		Scope:   req.Scope,
-		Owner:   req.Owner,
-		Name:    req.Name,
-		PEM:     req.PEM,
-		Comment: req.Comment,
-	}
-	if provider != nil {
-		buf, err := provider.Passphrase(ctx, "SSH key passphrase: ")
-		if err != nil {
-			return nil, err
-		}
-		pass, err := secure.CopyOut(buf)
-		buf.Destroy()
-		if err != nil {
-			return nil, err
-		}
-		// body.Passphrase is this same slice, so the wipe covers what the
-		// call marshaled, on every path out of Import.
-		defer secure.Wipe(pass)
-		body.Passphrase = pass
-	}
-	var out Key
-	if err := k.c.call(ctx, "ssh.keys.import", body, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-// Get calls ssh.keys.get.
-func (k *mcpKeysClient) Get(ctx context.Context, req GetKeyRequest) (*Key, error) {
-	var out Key
-	if err := k.c.call(ctx, "ssh.keys.get", req, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-// List calls ssh.keys.list.
-func (k *mcpKeysClient) List(ctx context.Context, req ListKeysRequest) ([]*Key, error) {
-	var out mcpKeyList
-	if err := k.c.call(ctx, "ssh.keys.list", req, &out); err != nil {
-		return nil, err
-	}
-	return out.Items, nil
-}
-
-// Delete calls ssh.keys.delete.
-func (k *mcpKeysClient) Delete(ctx context.Context, req DeleteKeyRequest) error {
-	return k.c.call(ctx, "ssh.keys.delete", req, nil)
-}
-
-// ExportPublic calls ssh.keys.export.
-func (k *mcpKeysClient) ExportPublic(ctx context.Context, req ExportRequest) (*PublicKey, error) {
-	var out PublicKey
-	if err := k.c.call(ctx, "ssh.keys.export", req, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-// Signer constructs a remote-signer proxy. The public key is fetched
-// once via ExportPublic; subsequent Sign calls forward the digest to
-// the server via ssh.keys.sign.
-func (k *mcpKeysClient) Signer(ctx context.Context, req GetKeyRequest) (gossh.Signer, error) {
-	pub, err := k.ExportPublic(ctx, ExportRequest(req))
-	if err != nil {
-		return nil, err
-	}
-	sshPub, err := parseExportedPublicKey(pub.Line)
-	if err != nil {
-		return nil, err
-	}
-	return &mcpSigner{
-		c:     k.c,
-		scope: req.Scope,
-		owner: req.Owner,
-		name:  req.Name,
-		pub:   sshPub,
-	}, nil
-}
-
-// mcpSigner forwards Sign calls to the MCP server's ssh.keys.sign
-// method. PublicKey is cached at construction time.
-type mcpSigner struct {
-	c     *mcpClient
-	scope string
-	owner string
-	name  string
-	pub   gossh.PublicKey
-}
-
-// PublicKey returns the cached public key.
-func (s *mcpSigner) PublicKey() gossh.PublicKey { return s.pub }
-
-// Sign forwards the digest to the server and returns the assembled
-// gossh.Signature. The rand parameter is ignored — signing is
-// performed server-side.
-func (s *mcpSigner) Sign(rand io.Reader, data []byte) (*gossh.Signature, error) {
-	return s.SignContextWithAlgorithm(context.Background(), rand, data, "")
-}
-
-// SignContext is Sign under ctx.
-func (s *mcpSigner) SignContext(ctx context.Context, rand io.Reader, data []byte) (*gossh.Signature, error) {
-	return s.SignContextWithAlgorithm(ctx, rand, data, "")
-}
-
-// SignWithAlgorithm implements ssh.AlgorithmSigner: the server signs data
-// with algorithm, or the key's default when algorithm is empty.
-func (s *mcpSigner) SignWithAlgorithm(rand io.Reader, data []byte, algorithm string) (*gossh.Signature, error) {
-	return s.SignContextWithAlgorithm(context.Background(), rand, data, algorithm)
-}
-
-// SignContextWithAlgorithm is SignWithAlgorithm under ctx.
-func (s *mcpSigner) SignContextWithAlgorithm(ctx context.Context, _ io.Reader, data []byte, algorithm string) (*gossh.Signature, error) {
-	if err := CheckSignatureAlgorithm(s.pub, algorithm); err != nil {
-		return nil, err
-	}
-	var result mcpSignResult
-	if err := s.c.call(ctx, "ssh.keys.sign", mcpSignParams{
-		Scope:     s.scope,
-		Owner:     s.owner,
-		Name:      s.name,
-		Digest:    data,
-		Algorithm: algorithm,
-	}, &result); err != nil {
-		if refusal, ok := mcpSignRefusal(err, algorithm); ok {
-			return nil, refusal
-		}
-		return nil, err
-	}
-	return checkRemoteSignature(s.pub, data, algorithm, &gossh.Signature{
-		Format: result.Format,
-		Blob:   result.Blob,
-		Rest:   result.Rest,
-	})
-}
-
-// ----------------------------------------------------------------------------
-// KnownHosts sub-client.
-// ----------------------------------------------------------------------------
-
-// mcpKnownHostsClient implements KnownHostsClient over MCP.
-type mcpKnownHostsClient struct {
-	c *mcpClient
-}
-
-// Add calls ssh.knownHosts.add.
-func (k *mcpKnownHostsClient) Add(ctx context.Context, req AddKnownHostRequest) error {
-	return k.c.call(ctx, "ssh.knownHosts.add", req, nil)
-}
-
-// List calls ssh.knownHosts.list.
-func (k *mcpKnownHostsClient) List(ctx context.Context, req ListKnownHostsRequest) ([]*Pin, error) {
-	var out mcpPinList
-	if err := k.c.call(ctx, "ssh.knownHosts.list", req, &out); err != nil {
-		return nil, err
-	}
-	return out.Items, nil
-}
-
-// Remove calls ssh.knownHosts.remove.
-func (k *mcpKnownHostsClient) Remove(ctx context.Context, req RemoveKnownHostRequest) error {
-	return k.c.call(ctx, "ssh.knownHosts.remove", req, nil)
-}
-
-// Verify sends the presented host public key, in authorized_keys
-// format, to ssh.knownHosts.verify. The server parses it and compares
-// it against the stored pin's full public key via the canonical
-// known_hosts.Verify — the fingerprint is never trusted from the wire.
-// A mismatch on the server side is surfaced as a *ProtocolError wrapping a
-// *MismatchError.
-//
-// classifyMCPError cannot populate *MismatchError's Host/Expected/Received
-// fields from the wire (go-qrdb's qrdbsdk.MCPErrorEnvelope has no room for them;
-// see mcp.go's package doc comment), so Verify fills in Host and Received
-// itself here -- it already has both from its own parameters, no server
-// round-trip needed. Expected (the pin's actual stored key) has no
-// substitute and stays empty; that is a real, documented gap, not an
-// oversight.
-func (k *mcpKnownHostsClient) Verify(ctx context.Context, scope, owner, host string, received gossh.PublicKey) error {
-	if received == nil {
-		return &NilInputError{Field: "received"}
-	}
-	params := mcpKnownHostVerifyParams{
-		Scope:     scope,
-		Owner:     owner,
-		Host:      host,
-		PublicKey: strings.TrimRight(string(gossh.MarshalAuthorizedKey(received)), "\n"),
-	}
-	err := k.c.call(ctx, "ssh.knownHosts.verify", params, nil)
-	if err == nil {
-		return nil
-	}
-	var mismatchErr *MismatchError
-	if errors.As(err, &mismatchErr) {
-		mismatchErr.Host = host
-		mismatchErr.Received = gossh.FingerprintSHA256(received)
-	}
-	return err
-}
-
-// Callback returns an ssh.HostKeyCallback that delegates to Verify for
-// each inbound host key. The callback strips the port suffix that
-// x/crypto/ssh adds to the hostname before comparing against stored
-// pins.
-func (k *mcpKnownHostsClient) Callback(ctx context.Context, scope, owner string) gossh.HostKeyCallback {
-	return func(hostname string, _ net.Addr, key gossh.PublicKey) error {
-		return k.Verify(ctx, scope, owner, stripCallbackPort(hostname), key)
-	}
-}
-
-// ----------------------------------------------------------------------------
-// AuthorizedKeys sub-client.
-// ----------------------------------------------------------------------------
-
-// mcpAuthorizedKeysClient implements AuthorizedKeysClient over MCP.
-type mcpAuthorizedKeysClient struct {
-	c *mcpClient
-}
-
-// Add calls ssh.authorizedKeys.add.
-func (a *mcpAuthorizedKeysClient) Add(ctx context.Context, req AddAuthorizedKeyRequest) error {
-	return a.c.call(ctx, "ssh.authorizedKeys.add", req, nil)
-}
-
-// Get calls ssh.authorizedKeys.get.
-func (a *mcpAuthorizedKeysClient) Get(ctx context.Context, scope, owner, name string) (*AuthorizedEntry, error) {
-	var out AuthorizedEntry
-	if err := a.c.call(ctx, "ssh.authorizedKeys.get", mcpAuthorizedGetParams{
-		Scope: scope,
-		Owner: owner,
-		Name:  name,
-	}, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-// List calls ssh.authorizedKeys.list.
-func (a *mcpAuthorizedKeysClient) List(ctx context.Context, req ListAuthorizedKeysRequest) ([]*AuthorizedEntry, error) {
-	var out mcpAuthorizedList
-	if err := a.c.call(ctx, "ssh.authorizedKeys.list", req, &out); err != nil {
-		return nil, err
-	}
-	return out.Items, nil
-}
-
-// Remove calls ssh.authorizedKeys.remove.
-func (a *mcpAuthorizedKeysClient) Remove(ctx context.Context, scope, owner, name string) error {
-	return a.c.call(ctx, "ssh.authorizedKeys.remove", mcpAuthorizedRemoveParams{
-		Scope: scope,
-		Owner: owner,
-		Name:  name,
-	}, nil)
-}
-
-// Emit calls ssh.authorizedKeys.emit.
-func (a *mcpAuthorizedKeysClient) Emit(ctx context.Context, req EmitRequest) (string, error) {
-	var out mcpEmitResult
-	if err := a.c.call(ctx, "ssh.authorizedKeys.emit", req, &out); err != nil {
-		return "", err
-	}
-	return out.Line, nil
-}
-
-// Verify computes the SHA-256 fingerprint of received and calls
-// ssh.authorizedKeys.verify with it. The matching AuthorizedEntry is
-// returned on success.
-func (a *mcpAuthorizedKeysClient) Verify(ctx context.Context, scope, owner string, received gossh.PublicKey) (*AuthorizedEntry, error) {
-	if received == nil {
-		return nil, &NilInputError{Field: "received"}
-	}
-	var out AuthorizedEntry
-	if err := a.c.call(ctx, "ssh.authorizedKeys.verify", mcpAuthVerifyParams{
-		Scope:       scope,
-		Owner:       owner,
-		Fingerprint: gossh.FingerprintSHA256(received),
-		Algorithm:   received.Type(),
-	}, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-// ----------------------------------------------------------------------------
-// Session sub-client.
-// ----------------------------------------------------------------------------
-
-// mcpSessionClient implements SessionClient over MCP. Dial needs no
-// bidirectional stream from the MCP connection: it only uses MCP for the
-// signing and host-key-verification RPCs, then dials the SSH connection
-// directly from this process. Only Console needs a persistent byte stream
-// (see mcpClient.Console), which MCP tool calls cannot carry.
-type mcpSessionClient struct {
-	c *mcpClient
-}
-
-// Dial resolves the authentication key to a forward-signing proxy and the
-// target host to a wire-verified callback, both over MCP, then dials the
-// SSH connection directly from this process. See dialNetworkSession for the
-// shared implementation and its host-key trust model.
-func (s *mcpSessionClient) Dial(ctx context.Context, req SessionDialRequest) (Session, error) {
-	return dialNetworkSession(ctx, &mcpKeysClient{c: s.c}, &mcpKnownHostsClient{c: s.c}, req)
-}
-
-// ----------------------------------------------------------------------------
-// Compile-time interface checks.
-// ----------------------------------------------------------------------------
-
 var (
-	_ Client               = (*mcpClient)(nil)
-	_ KeysClient           = (*mcpKeysClient)(nil)
-	_ KnownHostsClient     = (*mcpKnownHostsClient)(nil)
-	_ AuthorizedKeysClient = (*mcpAuthorizedKeysClient)(nil)
-	_ SessionClient        = (*mcpSessionClient)(nil)
-	_ gossh.Signer         = (*mcpSigner)(nil)
+	_ Client                   = (*mcpClient)(nil)
+	_ grpc.ClientConnInterface = (*mcpConn)(nil)
 )

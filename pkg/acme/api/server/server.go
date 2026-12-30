@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/gorilla/mux"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	db "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	adminv1 "github.com/jeremyhahn/go-xkms/api/proto/admin/v1"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/admin"
@@ -239,11 +240,12 @@ func (s *MultiProtocolServer) initMCPHandlers() {
 		"admin.disableAccount": {adminv1.AdminService_DisableAccount_FullMethodName, s.mcpDisableAccount},
 
 		// Tenant operations
-		"admin.createTenant": {adminv1.AdminService_CreateTenant_FullMethodName, s.mcpCreateTenant},
-		"admin.getTenant":    {adminv1.AdminService_GetTenant_FullMethodName, s.mcpGetTenant},
-		"admin.updateTenant": {adminv1.AdminService_UpdateTenant_FullMethodName, s.mcpUpdateTenant},
-		"admin.deleteTenant": {adminv1.AdminService_DeleteTenant_FullMethodName, s.mcpDeleteTenant},
-		"admin.listTenants":  {adminv1.AdminService_ListTenants_FullMethodName, s.mcpListTenants},
+		"admin.createTenant":       {adminv1.AdminService_CreateTenant_FullMethodName, s.mcpCreateTenant},
+		"admin.getTenant":          {adminv1.AdminService_GetTenant_FullMethodName, s.mcpGetTenant},
+		"admin.updateTenant":       {adminv1.AdminService_UpdateTenant_FullMethodName, s.mcpUpdateTenant},
+		"admin.updateTenantStatus": {adminv1.AdminService_UpdateTenantStatus_FullMethodName, s.mcpUpdateTenantStatus},
+		"admin.deleteTenant":       {adminv1.AdminService_DeleteTenant_FullMethodName, s.mcpDeleteTenant},
+		"admin.listTenants":        {adminv1.AdminService_ListTenants_FullMethodName, s.mcpListTenants},
 
 		// EAB operations
 		"admin.createEAB": {adminv1.AdminService_CreateEAB_FullMethodName, s.mcpCreateEAB},
@@ -386,6 +388,38 @@ func (s *MultiProtocolServer) mcpUpdateTenant(ctx context.Context, params json.R
 		Name:     p.Name,
 		Settings: p.Settings,
 	})
+}
+
+// mcpUpdateTenantStatus moves a tenant to a go-qrdb tenant status. Params
+// that are missing or of the wrong JSON type answer -32602; a system-tenant
+// caller naming another tenant needs tenants:update:cross, as REST requires
+// (authorizeTenantReach). A committed move answers an explicit empty result,
+// so a JSON-RPC client sees the success it carries.
+func (s *MultiProtocolServer) mcpUpdateTenantStatus(ctx context.Context, params json.RawMessage) (interface{}, error) {
+	if s.tenantService == nil {
+		return nil, caerrors.InternalServerError("tenant service not available")
+	}
+	var p struct {
+		TenantID string `json:"tenantId"`
+		Status   string `json:"status"`
+	}
+	if err := json.Unmarshal(params, &p); err != nil {
+		return nil, fmt.Errorf("%w: %s", errMCPInvalidParams, err.Error())
+	}
+	if p.TenantID == "" {
+		return nil, fmt.Errorf("%w: tenantId is required", errMCPInvalidParams)
+	}
+	if err := authorizeTenantReach(ctx, s.gate, adminv1.AdminService_UpdateTenantStatus_FullMethodName,
+		p.TenantID, qrdbsdk.PermissionTenantsUpdateCross); err != nil {
+		return nil, err
+	}
+	if err := s.tenantService.UpdateTenantStatus(ctx, p.TenantID, p.Status); err != nil {
+		if caerrors.IsType(err, caerrors.Malformed) {
+			return nil, fmt.Errorf("%w: %s", errMCPInvalidParams, err.Error())
+		}
+		return nil, err
+	}
+	return struct{}{}, nil
 }
 
 func (s *MultiProtocolServer) mcpDeleteTenant(ctx context.Context, params json.RawMessage) (interface{}, error) {
@@ -808,7 +842,10 @@ func (s *MultiProtocolServer) startGRPC(_ context.Context) error {
 		WithPermissionGate(s.gate),
 	)
 
-	// Error channel for listener failures
+	// Each started listener sends one result when its Serve returns: nil after
+	// a stop, else the error. The buffer holds both, so no sender waits when
+	// startGRPC has already returned.
+	listeners := 0
 	listenerErrs := make(chan error, 2)
 
 	// Start TCP listener with TLS (if configured)
@@ -847,10 +884,14 @@ func (s *MultiProtocolServer) startGRPC(_ context.Context) error {
 
 		s.logger.Info("gRPC server listening on TCP", slog.String("address", s.config.GRPCAddr))
 
+		listeners++
 		go func() {
-			if err := grpcServer.Serve(tcpListener); err != nil {
+			// ErrServerStopped: the server was stopped before Serve was reached.
+			if err := grpcServer.Serve(tcpListener); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 				listenerErrs <- caerrors.ConnectionFailureError("gRPC TCP listener error: %v", err)
+				return
 			}
+			listenerErrs <- nil
 		}()
 	}
 
@@ -907,17 +948,24 @@ func (s *MultiProtocolServer) startGRPC(_ context.Context) error {
 			slog.String("path", s.config.GRPCUnixPath),
 			slog.String("mode", fmt.Sprintf("%04o", s.config.GRPCUnixMode)))
 
+		listeners++
 		go func() {
-			if err := grpcUnixServer.Serve(unixListener); err != nil {
+			// ErrServerStopped: the server was stopped before Serve was reached.
+			if err := grpcUnixServer.Serve(unixListener); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 				listenerErrs <- caerrors.ConnectionFailureError("gRPC Unix listener error: %v", err)
+				return
 			}
+			listenerErrs <- nil
 		}()
 	}
 
-	// Wait for any listener errors (blocking)
-	// The server runs until GracefulStop is called
-	err := <-listenerErrs
-	return err
+	// Block until every started listener has ended, or the first one fails.
+	for range listeners {
+		if err := <-listenerErrs; err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // startHTTPUnix starts the HTTP/REST server on a Unix domain socket.
@@ -1146,6 +1194,25 @@ func (s *MultiProtocolServer) handleMCP(w http.ResponseWriter, r *http.Request) 
 		case errors.Is(err, admin.ErrUnauthorized):
 			code = -32002
 			message = "Unauthorized"
+		case errors.Is(err, admin.ErrTenantStatusInvalid),
+			errors.Is(err, errMCPInvalidParams):
+			code = -32602
+			message = "Invalid params"
+		case errors.Is(err, auth.ErrUnauthenticated):
+			s.writeMCPError(w, req.ID, -32002, "Unauthorized", nil)
+			return
+		case errors.Is(err, errTenantReachDenied):
+			// The denial reason stays server-side, like an authorization
+			// denial before dispatch.
+			s.logMCPError(r, req.Method, "ACME admin MCP request denied", err)
+			s.writeMCPError(w, req.ID, -32003, "Forbidden", nil)
+			return
+		case errors.As(err, new(*admin.PlatformScopeError)):
+			code = -32003
+			message = "Forbidden"
+		case errors.Is(err, admin.ErrTenantStatusTransition):
+			code = -32004
+			message = "Conflict"
 		default:
 			// An unclassified fault: its text is withheld from the client
 			// and logged server-side instead (go-xkms#1118).

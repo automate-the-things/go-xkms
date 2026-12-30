@@ -42,6 +42,11 @@ var (
 	// to decide whether generating a replacement key is safe.
 	ErrKeyRetrievalFailed = errors.New("gcpkms: key retrieval failed")
 
+	// ErrAdoptedKeyMismatch is returned by AdoptKey when the Cloud KMS key
+	// of that name is not the key asked for: another purpose or another
+	// algorithm. No record is written for it.
+	ErrAdoptedKeyMismatch = errors.New("gcpkms: the Cloud KMS key of that name is not the key asked for")
+
 	// ErrUnsupportedKeyType is returned when an unsupported key type is requested.
 	ErrUnsupportedKeyType = errors.New("gcpkms: unsupported key type")
 
@@ -95,3 +100,19 @@ var (
 	// version whose name does not end in a numeric version ID.
 	ErrInvalidVersionName = errors.New("gcpkms: invalid crypto key version name")
 )
+
+// MLDSAProbeError is returned when a key named in Config.MLDSAProbeKeys does
+// not prove that the account signs with ML-DSA: it cannot be read, it is no
+// ML-DSA key, or its signature does not verify. The backend does not start.
+type MLDSAProbeError struct {
+	// Key is the resource name of the key version, as configured.
+	Key string
+	// Err is what went wrong with it.
+	Err error
+}
+
+func (e *MLDSAProbeError) Error() string {
+	return "gcpkms: ML-DSA probe key " + e.Key + ": " + e.Err.Error()
+}
+
+func (e *MLDSAProbeError) Unwrap() error { return e.Err }

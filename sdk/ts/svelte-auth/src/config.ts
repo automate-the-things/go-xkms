@@ -25,6 +25,7 @@
 import type {
   AuthMeResponse,
   AuthValidateResponse,
+  CapabilitiesResponse,
   TokenResponse,
   WebAuthnAuthResponse,
   WebAuthnBeginLoginRequest,
@@ -79,9 +80,10 @@ export interface AuthClientHost {
    * login panel intersects these with what the credential provider can do, so
    * a method the server has disabled is never offered. Optional because a
    * host that predates the endpoint — or a test fake — still satisfies the
-   * interface; when absent, every provider method is offered.
+   * interface; when absent, every provider method is offered. Partial because
+   * an older server may omit a flag, which the panel reads as enabled.
    */
-  capabilities?: { get(): Promise<Record<string, boolean>> };
+  capabilities?: { get(): Promise<Partial<CapabilitiesResponse>> };
 }
 
 /** Default localStorage key prefix ("xkms" → xkms_token / xkms_refresh_token). */

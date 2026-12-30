@@ -784,29 +784,83 @@ func TestAdapterDoRequest(t *testing.T) {
 }
 
 // TestTenantOperations tests tenant-related adapter methods.
-// TestListTenants_StatusFilterRefused: the tenant status filter is refused
-// with the typed error before any request is sent (SPEC.md:129).
-func TestListTenants_StatusFilterRefused(t *testing.T) {
-	a := &Adapter{}
-	_, _, err := a.ListTenants(context.Background(), &admin.ListTenantsRequest{Page: 1, PerPage: 10, Status: "suspended"})
-	if !errors.Is(err, admin.ErrTenantStatusUnsupported) {
-		t.Fatalf("error %v is not ErrTenantStatusUnsupported", err)
+// tenantStatusAdapter answers every request with status and body and records
+// the last request and its body.
+func tenantStatusAdapter(t *testing.T, code int, body string) (*Adapter, *http.Request, *[]byte) {
+	t.Helper()
+	got := &http.Request{}
+	gotBody := new([]byte)
+	a := &Adapter{
+		baseURL: "https://localhost:9444",
+		httpClient: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			*got = *r
+			if r.Body != nil {
+				b, err := io.ReadAll(r.Body)
+				if err != nil {
+					return nil, err
+				}
+				*gotBody = b
+			}
+			return &http.Response{
+				StatusCode: code,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(body)),
+			}, nil
+		})},
 	}
-	var ufe *admin.UnsupportedFieldError
-	if !errors.As(err, &ufe) || ufe.Field != "status" {
-		t.Fatalf("error %v is not an UnsupportedFieldError for status", err)
+	return a, got, gotBody
+}
+
+// TestListTenants_StatusFilterSent: the tenant status filter goes to the
+// server as the status query key.
+func TestListTenants_StatusFilterSent(t *testing.T) {
+	a, got, _ := tenantStatusAdapter(t, http.StatusOK, `{"tenants":[{"id":"tenant-1"}]}`)
+	tenants, _, err := a.ListTenants(context.Background(), &admin.ListTenantsRequest{Page: 1, PerPage: 10, Status: "suspended"})
+	if err != nil {
+		t.Fatalf("ListTenants() err = %v", err)
+	}
+	if s := got.URL.Query().Get("status"); s != "suspended" {
+		t.Fatalf("status query = %q, want %q", s, "suspended")
+	}
+	if len(tenants) != 1 || tenants[0].ID != "tenant-1" {
+		t.Fatalf("tenants = %v, want tenant-1", tenants)
 	}
 }
 
-func TestUpdateTenantStatus_Refused(t *testing.T) {
-	a := &Adapter{}
-	err := a.UpdateTenantStatus(context.Background(), "tenant-1", "suspended")
-	if !errors.Is(err, admin.ErrTenantStatusUnsupported) {
-		t.Fatalf("error %v is not ErrTenantStatusUnsupported", err)
+// TestUpdateTenantStatus_Sent: a status set is a PUT of {"status"} to the
+// tenant's status path.
+func TestUpdateTenantStatus_Sent(t *testing.T) {
+	a, got, gotBody := tenantStatusAdapter(t, http.StatusNoContent, "")
+	if err := a.UpdateTenantStatus(context.Background(), "tenant-1", "suspended"); err != nil {
+		t.Fatalf("UpdateTenantStatus() err = %v", err)
 	}
-	var ufe *admin.UnsupportedFieldError
-	if !errors.As(err, &ufe) || ufe.Field != "status" {
-		t.Fatalf("error %v is not an UnsupportedFieldError for status", err)
+	if got.Method != http.MethodPut || got.URL.Path != "/api/v1/tenants/tenant-1/status" {
+		t.Fatalf("request = %s %s, want PUT /api/v1/tenants/tenant-1/status", got.Method, got.URL.Path)
+	}
+	var body admin.UpdateTenantStatusRequest
+	if err := json.Unmarshal(*gotBody, &body); err != nil || body.Status != "suspended" {
+		t.Fatalf("body = %s (%v), want status suspended", *gotBody, err)
+	}
+}
+
+// TestTenantStatus_ProblemsTyped: the tenant-status-invalid and
+// tenant-status-transition problems come back as the typed errors.
+func TestTenantStatus_ProblemsTyped(t *testing.T) {
+	invalid := `{"type":"` + admin.ProblemTypeTenantStatusInvalid + `","title":"Bad Request","detail":"admin: invalid tenant status \"deleted\"; allowed: active, suspended, disabled","status":400}`
+	a, _, _ := tenantStatusAdapter(t, http.StatusBadRequest, invalid)
+	_, _, err := a.ListTenants(context.Background(), &admin.ListTenantsRequest{Status: "deleted"})
+	var ise *admin.InvalidTenantStatusError
+	if !errors.As(err, &ise) || ise.Value != "deleted" {
+		t.Fatalf("ListTenants() err = %v, want *InvalidTenantStatusError for \"deleted\"", err)
+	}
+
+	transition := `{"type":"` + admin.ProblemTypeTenantStatusTransition + `","title":"Conflict","detail":"admin: tenant \"tenant-1\" cannot move from status \"disabled\" to \"suspended\"","status":409}`
+	a, _, _ = tenantStatusAdapter(t, http.StatusConflict, transition)
+	err = a.UpdateTenantStatus(context.Background(), "tenant-1", "suspended")
+	var tte *admin.TenantStatusTransitionError
+	want := admin.TenantStatusTransitionError{TenantID: "tenant-1", From: "disabled", To: "suspended"}
+	if !errors.As(err, &tte) || *tte != want {
+		t.Fatalf("UpdateTenantStatus() err = %v, want %v", err, want)
 	}
 }
 
@@ -2767,7 +2821,7 @@ func TestAdapterURLPaths(t *testing.T) {
 		},
 		{
 			name:        "ListTenantRoles URL",
-			expectedURL: "https://localhost:9444/api/v1/tenants/t1/roles?page=2&per_page=25",
+			expectedURL: "https://localhost:9444/api/v1/tenants/t1/roles?page=2&page_size=25",
 			execute: func(a *Adapter) error {
 				_, err := a.ListTenantRoles(context.Background(), "t1", &db.ListRolesRequest{Page: 2, PageSize: 25})
 				return err
@@ -2798,7 +2852,7 @@ func TestAdapterURLPaths(t *testing.T) {
 		},
 		{
 			name:        "ListTenantUsers URL",
-			expectedURL: "https://localhost:9444/api/v1/tenants/t1/users?page=1&per_page=20",
+			expectedURL: "https://localhost:9444/api/v1/tenants/t1/users?page=1&page_size=20",
 			execute: func(a *Adapter) error {
 				_, err := a.ListTenantUsers(context.Background(), "t1", &db.ListUsersRequest{Page: 1, PageSize: 20})
 				return err

@@ -16,10 +16,10 @@ package grpc
 import (
 	"context"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/api/grpc/pbconv"
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
-	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
@@ -35,7 +35,7 @@ func (s *Service) Rewrap(ctx context.Context, req *pb.RewrapRequest) (*pb.Rewrap
 	if in.Source == nil {
 		in.Source = &transport.DecryptRequest{}
 	}
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionDecrypt, in.Source.KeyID); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysDecrypt, in.Source.KeyID); err != nil {
 		return nil, err
 	}
 	return keyVersionCall(ctx, s, func(x *xkms.XKMSService) (*pb.RewrapResponse, error) {
@@ -49,7 +49,7 @@ func (s *Service) Rewrap(ctx context.Context, req *pb.RewrapRequest) (*pb.Rewrap
 
 // EncryptBatch implements KeystoreService.EncryptBatch.
 func (s *Service) EncryptBatch(ctx context.Context, req *pb.EncryptBatchRequest) (*pb.EncryptBatchResponse, error) {
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionEncrypt, req.GetKeyId()); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysEncrypt, req.GetKeyId()); err != nil {
 		return nil, err
 	}
 	in := pbconv.EncryptBatchRequestFromProto(req)
@@ -64,7 +64,7 @@ func (s *Service) EncryptBatch(ctx context.Context, req *pb.EncryptBatchRequest)
 
 // DecryptBatch implements KeystoreService.DecryptBatch.
 func (s *Service) DecryptBatch(ctx context.Context, req *pb.DecryptBatchRequest) (*pb.DecryptBatchResponse, error) {
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionDecrypt, req.GetKeyId()); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysDecrypt, req.GetKeyId()); err != nil {
 		return nil, err
 	}
 	in := pbconv.DecryptBatchRequestFromProto(req)
@@ -79,7 +79,7 @@ func (s *Service) DecryptBatch(ctx context.Context, req *pb.DecryptBatchRequest)
 
 // GenerateDataKey implements KeystoreService.GenerateDataKey.
 func (s *Service) GenerateDataKey(ctx context.Context, req *pb.GenerateDataKeyRequest) (*pb.GenerateDataKeyResponse, error) {
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionEncrypt, req.GetKeyId()); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysEncrypt, req.GetKeyId()); err != nil {
 		return nil, err
 	}
 	in := pbconv.GenerateDataKeyRequestFromProto(req)
@@ -94,7 +94,7 @@ func (s *Service) GenerateDataKey(ctx context.Context, req *pb.GenerateDataKeyRe
 
 // GenerateWrappedDataKey implements KeystoreService.GenerateWrappedDataKey.
 func (s *Service) GenerateWrappedDataKey(ctx context.Context, req *pb.GenerateDataKeyRequest) (*pb.GenerateWrappedDataKeyResponse, error) {
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionEncrypt, req.GetKeyId()); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysEncrypt, req.GetKeyId()); err != nil {
 		return nil, err
 	}
 	in := pbconv.GenerateDataKeyRequestFromProto(req)
@@ -109,7 +109,7 @@ func (s *Service) GenerateWrappedDataKey(ctx context.Context, req *pb.GenerateDa
 
 // GenerateHMAC implements KeystoreService.GenerateHMAC.
 func (s *Service) GenerateHMAC(ctx context.Context, req *pb.GenerateHMACRequest) (*pb.GenerateHMACResponse, error) {
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionSign, req.GetKeyId()); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysSign, req.GetKeyId()); err != nil {
 		return nil, err
 	}
 	in := pbconv.GenerateHMACRequestFromProto(req)
@@ -124,7 +124,7 @@ func (s *Service) GenerateHMAC(ctx context.Context, req *pb.GenerateHMACRequest)
 
 // VerifyHMAC implements KeystoreService.VerifyHMAC.
 func (s *Service) VerifyHMAC(ctx context.Context, req *pb.VerifyHMACRequest) (*pb.VerifyHMACResponse, error) {
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionVerify, req.GetKeyId()); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysVerify, req.GetKeyId()); err != nil {
 		return nil, err
 	}
 	in := pbconv.VerifyHMACRequestFromProto(req)
@@ -139,7 +139,7 @@ func (s *Service) VerifyHMAC(ctx context.Context, req *pb.VerifyHMACRequest) (*p
 
 // GenerateRandom implements KeystoreService.GenerateRandom.
 func (s *Service) GenerateRandom(ctx context.Context, req *pb.GenerateRandomRequest) (*pb.GenerateRandomResponse, error) {
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionVerify, ""); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysVerify, ""); err != nil {
 		return nil, err
 	}
 	return keyVersionCall(ctx, s, func(x *xkms.XKMSService) (*pb.GenerateRandomResponse, error) {
@@ -153,7 +153,7 @@ func (s *Service) GenerateRandom(ctx context.Context, req *pb.GenerateRandomRequ
 
 // Hash implements KeystoreService.Hash.
 func (s *Service) Hash(ctx context.Context, req *pb.HashRequest) (*pb.HashResponse, error) {
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionVerify, ""); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysVerify, ""); err != nil {
 		return nil, err
 	}
 	return keyVersionCall(ctx, s, func(x *xkms.XKMSService) (*pb.HashResponse, error) {

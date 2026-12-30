@@ -101,4 +101,40 @@ var (
 	// must supply Keys explicitly -- e.g. pkg/server's tpm2 DAO factory, or
 	// an SDK/library caller's datastore handle.
 	ErrKeysRequired = errors.New("tpm2: key store is required")
+
+	// ErrPersistentHandleOccupied indicates GenerateKey was asked to keep a
+	// key at a persistent handle that already holds an object. The existing
+	// object is never evicted or overwritten.
+	ErrPersistentHandleOccupied = errors.New("tpm2: persistent handle already occupied")
+
+	// ErrPersistentKeyMismatch indicates the object at a persistent handle is
+	// not a signing key of the algorithm and size the key attributes name.
+	ErrPersistentKeyMismatch = errors.New("tpm2: persistent handle holds a different key")
+
+	// ErrPersistentHandleTenant indicates a tenant-scoped key asked for a
+	// persistent handle. Persistent handles are a TPM-wide namespace, so only
+	// system keys may use them.
+	ErrPersistentHandleTenant = errors.New("tpm2: persistent handles are reserved for system keys")
+
+	// ErrPersistentKeyOwnership indicates a delete of a key at a persistent
+	// handle that has no record of the handle and the TPM Name of the object
+	// put there: what the handle holds cannot be shown to be that key, so
+	// it is never evicted.
+	ErrPersistentKeyOwnership = errors.New("tpm2: persistent key ownership cannot be established")
+
+	// ErrPersistentRecordCorrupt indicates a persistent handle record that
+	// cannot be decoded.
+	ErrPersistentRecordCorrupt = errors.New("tpm2: persistent handle record is corrupt")
+
+	// ErrPersistentKeyUsage indicates GenerateKey was asked to keep at a
+	// persistent handle a key that is not an unrestricted signing key (an
+	// encryption, encapsulation or attestation key): lookup and deletion of
+	// a persistent key accept only an unrestricted signing key.
+	ErrPersistentKeyUsage = errors.New("tpm2: only an unrestricted signing key can be kept at a persistent handle")
+
+	// ErrPersistentKeyECDH indicates DeriveKeyECDH was asked to use a key
+	// kept at a persistent handle. Such a key is a signing key, and ECDH
+	// would load the object from its blobs, not the one at the handle that
+	// custody and deletion judge.
+	ErrPersistentKeyECDH = errors.New("tpm2: ECDH refused for a key kept at a persistent handle")
 )

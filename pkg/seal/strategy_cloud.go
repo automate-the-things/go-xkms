@@ -37,8 +37,8 @@ var _ SealingStrategy = (*CloudKMSStrategy)(nil)
 //
 // When an optional types.SymmetricEncrypter is provided, barrier data
 // operations use the cloud KMS for symmetric encryption where keys are
-// managed by the cloud provider. Without it, a software DEK is derived
-// from the root key as fallback.
+// managed by the cloud provider. Without it, BarrierEncryptor returns
+// (nil, nil) and the barrier derives its own DEK.
 type CloudKMSStrategy struct {
 	id        StrategyID
 	sealer    types.Sealer
@@ -57,8 +57,8 @@ type CloudKMSStrategy struct {
 // SealRootKey and UnsealRootKey return ErrNoSealingKey rather than delegating
 // to a backend that would reject the request.
 //
-// The encryptor may be nil; in that case, BarrierEncryptor falls back to
-// software-derived DEK encryption.
+// The encryptor may be nil; in that case, BarrierEncryptor returns
+// (nil, nil) and the barrier derives its own DEK.
 func NewCloudKMSStrategy(
 	id StrategyID,
 	sealer types.Sealer,

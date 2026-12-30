@@ -1,314 +1,128 @@
-# Go-TrustedCA Integration Tests
+# ACME Integration Tests
 
-Comprehensive Docker-based integration tests for the go-trusted-ca Certificate Authority implementation.
+Integration tests for the ACME server, the ACME client and the ACME admin plane.
 
 ## Overview
 
-This test suite provides complete end-to-end testing of **all 66 methods** in the `CertificateAuthority` interface using real Docker containers, real storage backends, real certificates, and real cryptographic operations.
+The suites are folders under `test/integration/`. Some have a make target that
+starts their containers. The others are Go packages or browser tests that you
+start by hand.
 
-## Test Files
-
-### Phase 1: Core Certificate Operations
-**File:** `ca_phase1_integration_test.go`
-
-Tests 19 core CA methods:
-- Certificate issuance (RSA, ECDSA, Ed25519)
-- Certificate signing requests (CSR)
-- TPM certificates (EK, AK)
-- TLS integration (certificates, bundles, configurations)
-- Certificate revocation
-- Certificate verification
-- crypto.Signer interface implementation
-
-### Phase 2: Trust Chain & Storage
-**File:** `ca_phase2_integration_test.go`
-
-Tests 22 trust chain and storage methods:
-- Certificate store operations
-- Trust chain building
-- CA bundles and cert pools
-- Cross-signing operations
-- PEM import/export
-- Advanced signing operations
-
-### Phase 3: Platform Integration & Attestation
-**File:** `ca_phase3_integration_test.go`
-
-Tests 25 platform and TPM attestation methods:
-- Platform key storage integration
-- Configuration getters
-- Initialization and loading
-- TPM attestation (quotes, PCRs, event logs)
-- Concurrent operations
-- Error handling
-- Complete end-to-end workflows
-
-### Test Fixtures & Helpers
-**File:** `ca_fixtures.go`
-
-Provides test utilities:
-- `NewTestCA()` - Creates test CA with in-memory storage
-- Certificate request builders
-- Mock TPM data generators
-- Test key pair generators
-- Common assertion helpers
-
-### RFC 8555 Compliance Tests
-**Files:** `rfc8555_*_test.go`
-
-ACME protocol compliance tests following RFC 8555 specification.
+| Folder | What it tests | Build tags | Make target |
+|---|---|---|---|
+| `challenges/enroll01/`, `challenges/endorse01/` | The two TPM challenges against a running ACME server, without a TPM | `integration` | `integration-test-challenges` |
+| `acme-tpm/` | Device enrolment and attestation against swtpm and a running ACME server | `integration`, `tpm2` | `integration-test-acme-tpm` |
+| `acmeadmin/` | `xkmsctl acme` and `xkmsctl tenant` against a running `xkmsd` | `integration` | `integration-test-acmeadmin` |
+| `rfc8555/` | RFC 8555 sections 6.2 to 8.1: nonces, errors, accounts, orders, key authorizations | none | none |
+| `acme-admin/` | The admin service: tenants, tenant CA, EAB, roles, users | `integration` | none |
+| `acme-multiprotocol/` | The admin adapters over REST, gRPC, QUIC, MCP and gRPC on a Unix socket | `integration`, `grpc` for the gRPC adapters | none |
+| `acmeclient/` | The ACME client binary: accounts, certificates, renewal, revocation, service | `integration`; `tpm2` for the device tests | none |
+| `acmeserver/` | Endpoints, admin API and web page of a running ACME server | `integration` | none |
+| `challenges/dns01/`, `challenges/http01/` | The DNS-01 and HTTP-01 challenges | `integration`; `dns01_e2e` and `http01_e2e` for the end-to-end tests | none |
+| `acme-client/playwright/`, `acme-server/playwright/` | The client and admin web pages in a browser | none (Playwright) | none |
 
 ## Running Tests
 
-### Local Testing (Unit-Style with Real CA)
+### With Docker
+
+Run these from the repository root:
 
 ```bash
-# Run all CA integration tests
-go test -tags=local -v ./test/integration/
-
-# Run specific phase
-go test -tags=local -v ./test/integration/ -run TestPhase1_
-go test -tags=local -v ./test/integration/ -run TestPhase2_
-go test -tags=local -v ./test/integration/ -run TestPhase3_
-
-# Run specific test
-go test -tags=local -v ./test/integration/ -run TestPhase1_IssueCertificate
+make integration-test-challenges   # enroll-01 and endorse-01, no TPM
+make integration-test-acme-tpm     # ACME server and swtpm
+make integration-test-acmeadmin    # xkmsctl against xkmsd over REST, gRPC, QUIC and MCP
 ```
 
-### Docker Integration Testing
+`make integration-test` includes `integration-test-challenges`. It does not
+include the other two.
+
+Each target removes its containers and volumes when it ends.
+
+### Without Docker
+
+The `rfc8555` package needs no server and no build tag:
 
 ```bash
-# Run full Docker integration suite
-make integration-test
+go test -v ./test/integration/rfc8555/...
 
-# Or manually with docker-compose
-cd $HOME/sources/go-trusted-ca/test/integration
-docker-compose -f docker-compose.integration.yml up --build --abort-on-container-exit
-
-# View logs after failure
-docker-compose -f docker-compose.integration.yml logs acme-server
-docker-compose -f docker-compose.integration.yml logs integration-tests
-
-# Clean up
-docker-compose -f docker-compose.integration.yml down -v
+# Run a specific test
+go test -v ./test/integration/rfc8555/ -run TestNonce_ReplayRejected
 ```
 
-### Makefile Targets
+### Against a Running Server
+
+These packages read the address of the server from the environment.
+
+`acmeserver`:
+
+- `ACME_SERVER_BASE_URL`: base URL of the ACME server (default `https://localhost:8443`)
+- `ACME_ADMIN_BASE_URL`: base URL of the admin API (default `https://localhost:9443`)
+- `ACME_SERVER_CA_FILE`: CA certificate that signed the server certificate
+
+`acmeclient`:
+
+- `ACME_CLIENT_BIN`: path of the client binary, built from `cmd/acme-client`
+- `ACME_SERVER_URL`: ACME directory URL (default `https://localhost:8443/directory`)
+- `ACME_TEST_EMAIL`, `ACME_TEST_DOMAIN`: account and certificate values
+
+`acme-multiprotocol`:
+
+- `TRUSTED_CA_ADMIN_API_ENABLED`: must be `true`
+- `TRUSTED_CA_REST_URL`: REST address
+- `TRUSTED_CA_GRPC_ADDR`, `TRUSTED_CA_QUIC_ADDR`, `TRUSTED_CA_MCP_ADDR`, `TRUSTED_CA_GRPC_UNIX_PATH`: a protocol is tested only when its variable is set
+- `TRUSTED_CA_TLS_CERT`, `TRUSTED_CA_TLS_KEY`, `TRUSTED_CA_TLS_CA`: TLS files
 
 ```bash
-make integration-test              # Run all Docker integration tests
-make integration-test-rfc8555      # Run RFC 8555 compliance tests
-make integration-test-ca           # Run CA-specific tests (if implemented)
+go test -v -tags=integration ./test/integration/acmeserver/...
 ```
+
+### DNS-01 and HTTP-01 End-to-End Stacks
+
+`challenges/dns01/docker-compose.dns01.yml` and
+`challenges/http01/docker-compose.http01.yml` build from Dockerfiles in a
+separate `go-trusted-ca` checkout. This repository does not contain those files,
+so the two stacks do not build from this repository alone.
 
 ## Test Infrastructure
 
-### Docker Compose
-**File:** `test/integration/docker-compose.integration.yml`
+| File | Services |
+|---|---|
+| `challenges/docker-compose.yml` | `acme-server`, `test` |
+| `acme-tpm/docker-compose.yml` | `tpm-simulator`, `acme-server`, `test` |
+| `acmeadmin/docker-compose.yml` | `xkmsd`, `test` |
 
-Two-container setup:
-- `acme-server`: ACME CA server under test
-- `integration-tests`: Test runner with comprehensive test suite
-
-### Dockerfiles
-- `test/Dockerfile.server` - ACME server image
-- `test/Dockerfile.integration` - Test runner image
-
-### Test Runner Script
-**File:** `test/scripts/run-integration-tests.sh`
-
-Handles:
-- Server health checks
-- Test execution
-- Result collection
-- Error reporting
-
-## Test Coverage
-
-See [COVERAGE.md](./COVERAGE.md) for detailed coverage matrix.
-
-**Summary:**
-- **66/66 CA interface methods tested (100%)**
-- **150+ individual test cases**
-- **50+ test functions**
-- **3 comprehensive workflow tests**
-- **Concurrent operation testing**
-- **Error handling testing**
-
-## Requirements
-
-### Local Testing
-- Go 1.21 or higher
-- No external dependencies (uses in-memory storage)
-
-### Docker Testing
-- Docker 20.10+
-- Docker Compose v2.0+
-- 2GB RAM minimum
-- Network access for image downloads
-
-## Architecture
-
-### Storage Backends
-Tests use in-memory storage backends:
-- **Key Storage:** go-xkms with PKCS#8 backend (memory)
-- **Certificate Storage:** go-objstore local backend (tmpfs)
-
-### Cryptographic Algorithms
-- RSA-2048, RSA-4096
-- ECDSA P-256, P-384
-- Ed25519 (where supported)
-
-### Certificate Types
-- Leaf certificates (TLS server, client)
-- CA certificates (root, intermediate, sub-CA)
-- TPM certificates (EK, AK)
-- Cross-signed certificates
-
-## Test Patterns
-
-### Basic Test Pattern
-```go
-func TestPhase1_MethodName(t *testing.T) {
-    caInstance, cleanup := NewTestCA(t)
-    defer cleanup()
-
-    t.Run("SubTestName", func(t *testing.T) {
-        // Arrange
-        request := TestCertificateRequest("test.example.com")
-
-        // Act
-        result, err := caInstance.MethodName(request)
-
-        // Assert
-        require.NoError(t, err)
-        assert.NotNil(t, result)
-    })
-}
-```
-
-### Workflow Test Pattern
-```go
-t.Run("CompleteWorkflow", func(t *testing.T) {
-    // 1. Issue certificate
-    cert, err := caInstance.IssueCertificate(request)
-    require.NoError(t, err)
-
-    // 2. Verify it was issued
-    issued, err := caInstance.Issued(cn)
-    require.NoError(t, err)
-    assert.True(t, issued)
-
-    // 3. Retrieve it
-    retrieved, err := caInstance.Certificate(attrs)
-    require.NoError(t, err)
-
-    // 4. Use in TLS
-    tlsCert, err := caInstance.TLSCertificate(attrs)
-    require.NoError(t, err)
-
-    // 5. Revoke it
-    err = caInstance.Revoke(cert, false)
-    require.NoError(t, err)
-})
-```
+The `acme-server` service of the first two runs `xkmsd` with
+`acme-tpm/config.acme-tpm.yaml`. `acme-tpm/certgen` writes its TLS certificate
+before the start.
 
 ## Debugging
 
-### Enable Verbose Output
+The make targets remove the stack when they end. To keep it, start it by hand.
+The build secret file must exist first:
+
 ```bash
-go test -tags=local -v ./test/integration/ -run TestName
+make stage-gomodauth
+cd test/integration/challenges
+docker compose up -d --build acme-server
+docker compose logs -f acme-server
+
+# Run the tests
+docker compose run --build --rm test
+
+# Clean up
+docker compose down -v
 ```
-
-### Check Docker Logs
-```bash
-# Server logs
-docker logs acme-integration-server
-
-# Test logs
-docker logs acme-integration-tests
-
-# Follow logs in real-time (from test/integration directory)
-docker-compose -f docker-compose.integration.yml logs -f
-```
-
-### Run Tests in Docker with Shell Access
-```bash
-# Start containers (from test/integration directory)
-docker-compose -f docker-compose.integration.yml up -d acme-server
-
-# Wait for server to be healthy
-docker exec acme-integration-server wget -q -O- http://localhost:8080/acme/directory
-
-# Run tests interactively
-docker-compose run integration-tests /bin/bash
-# Inside container:
-cd /workspace/go-trusted-ca
-go test -tags=local -v ./test/integration/ -run TestPhase1_
-```
-
-## Continuous Integration
-
-These tests are designed for CI/CD:
-- ✅ Isolated Docker containers
-- ✅ No external dependencies
-- ✅ Deterministic results
-- ✅ Fast execution (< 5 minutes)
-- ✅ Clear pass/fail status
-- ✅ Comprehensive logging
-
-### CI/CD Integration Example
-
-```yaml
-# .github/workflows/integration-tests.yml
-jobs:
-  integration-test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v3
-      - name: Run Integration Tests
-        run: make integration-test
-```
-
-## Known Limitations
-
-1. **TPM Attestation**: Mock data used (no real TPM simulator)
-2. **External CRL/AIA**: No external HTTP servers for testing distribution
-3. **HSM Integration**: Only PKCS#8 backend tested (no PKCS#11)
-4. **Performance Tests**: Limited to basic concurrency testing
-
-## Future Enhancements
-
-- [ ] Add TPM simulator container for real attestation testing
-- [ ] Add mock HTTP server for AIA/CRL distribution testing
-- [ ] Add PKCS#11 HSM testing with SoftHSM
-- [ ] Add performance benchmarks
-- [ ] Add chaos/fault injection testing
-- [ ] Add certificate renewal testing
-- [ ] Add OCSP responder testing
 
 ## Contributing
 
-When adding new CA methods:
-1. Add tests to appropriate phase file
-2. Create fixtures in `ca_fixtures.go` if needed
-3. Update `COVERAGE.md` with new method coverage
-4. Ensure Docker tests pass
-5. Document any new requirements
+1. Put a test in the folder of the suite it belongs to.
+2. Give a test that needs a service the `integration` build tag.
+3. Follow the [integration test conventions](ACME-CLAUDE.md).
+4. Update this page when a folder, target or variable changes.
 
 ## References
 
-- [CA Interface](../../pkg/ca/interface.go)
-- [CA Implementation](../../pkg/ca/ca.go)
-- [ACME RFC 8555](https://tools.ietf.org/html/rfc8555)
+- [CA implementation](../../pkg/ca/ca.go)
+- [Integration tests](README.md)
+- [ACME RFC 8555](https://www.rfc-editor.org/rfc/rfc8555)
 - [TCG TPM 2.0 Keys for Device Identity](https://trustedcomputinggroup.org/resource/tpm-2-0-keys-for-device-identity-and-attestation/)
-- [go-xkms](https://github.com/jeremyhahn/go-xkms)
-- [go-objstore](https://github.com/jeremyhahn/go-objstore)
-
-## Support
-
-For issues or questions:
-1. Check test logs in `/var/log/tests/integration.log`
-2. Review Docker container logs
-3. Run with `-v` flag for verbose output
-4. Check [COVERAGE.md](./COVERAGE.md) for test details

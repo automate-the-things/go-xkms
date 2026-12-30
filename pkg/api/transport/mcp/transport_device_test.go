@@ -16,6 +16,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
+
+	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	xkmsmcp "github.com/jeremyhahn/go-xkms/pkg/api/mcp"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 )
@@ -39,7 +43,7 @@ func (c *deviceCalls) get(method string) (json.RawMessage, bool) {
 	return p, ok
 }
 
-// deviceMCPServer answers device.pair and device.revoke, recording the params
+// deviceMCPServer answers the PairDevice and RevokeDevice tools, recording the params
 // each call carried; a revoke of deniedID is refused as the server refuses a
 // caller without device:revoke.
 func deviceMCPServer(t *testing.T, got *deviceCalls, deniedID string) *Transport {
@@ -50,23 +54,21 @@ func deviceMCPServer(t *testing.T, got *deviceCalls, deniedID string) *Transport
 		case "health":
 			d, _ := json.Marshal(map[string]string{"status": "ok"})
 			return jsonrpcResponse{Result: d}
-		case "device.pair":
-			var p xkmsmcp.PairDeviceParams
-			if err := json.Unmarshal(req.Params, &p); err != nil {
+		case "PairDevice":
+			var p pb.PairDeviceRequest
+			if err := protoParams(req, &p); err != nil {
 				return jsonrpcResponse{ErrorText: err.Error(), Envelope: qrdbsdk.MCPCodeInvalidArgument}
 			}
-			d, _ := json.Marshal(xkmsmcp.DeviceResult{ID: p.ID})
-			return jsonrpcResponse{Result: d}
-		case "device.revoke":
-			var p xkmsmcp.RevokeDeviceParams
-			if err := json.Unmarshal(req.Params, &p); err != nil {
+			return protoResult(&pb.PairDeviceResponse{Id: p.GetId()})
+		case "RevokeDevice":
+			var p pb.RevokeDeviceRequest
+			if err := protoParams(req, &p); err != nil {
 				return jsonrpcResponse{ErrorText: err.Error(), Envelope: qrdbsdk.MCPCodeInvalidArgument}
 			}
-			if p.ID == deniedID {
+			if p.GetId() == deniedID {
 				return jsonrpcResponse{ErrorText: "device:revoke required", Envelope: qrdbsdk.MCPCodePermissionDenied}
 			}
-			d, _ := json.Marshal(xkmsmcp.DeviceResult(p))
-			return jsonrpcResponse{Result: d}
+			return protoResult(&pb.RevokeDeviceResponse{Id: p.GetId()})
 		}
 		return jsonrpcResponse{ErrorText: "unexpected method " + req.Method, Envelope: qrdbsdk.MCPCodeUnimplemented}
 	})
@@ -95,11 +97,11 @@ func TestPairDevice_SendsServerParams(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "phone-1", resp.ID)
 
-	var sent xkmsmcp.PairDeviceParams
-	require.NoError(t, json.Unmarshal(mustCall(t, got, "device.pair"), &sent))
-	assert.Equal(t, xkmsmcp.PairDeviceParams{
-		ID: "phone-1", Name: "Phone", IdentityKey: []byte{1, 2, 3}, AttestationProtocolVersion: 2,
-	}, sent)
+	var sent pb.PairDeviceRequest
+	require.NoError(t, protojson.Unmarshal(mustCall(t, got, "PairDevice"), &sent))
+	assert.True(t, proto.Equal(&pb.PairDeviceRequest{
+		Id: "phone-1", Name: "Phone", IdentityKey: []byte{1, 2, 3}, AttestationProtocolVersion: 2,
+	}, &sent), "sent %v", &sent)
 }
 
 // TestPairDevice_NilRequestRefused proves a nil request never reaches the
@@ -110,7 +112,7 @@ func TestPairDevice_NilRequestRefused(t *testing.T) {
 
 	_, err := tr.PairDevice(context.Background(), nil)
 	require.ErrorIs(t, err, transport.ErrInvalidRequest)
-	_, called := got.get("device.pair")
+	_, called := got.get("PairDevice")
 	assert.False(t, called)
 }
 
@@ -122,9 +124,9 @@ func TestRevokeDevice_SendsIDAndSurfacesRefusal(t *testing.T) {
 	tr := deviceMCPServer(t, got, "denied")
 
 	require.NoError(t, tr.RevokeDevice(context.Background(), "phone-1"))
-	var sent xkmsmcp.RevokeDeviceParams
-	require.NoError(t, json.Unmarshal(mustCall(t, got, "device.revoke"), &sent))
-	assert.Equal(t, "phone-1", sent.ID)
+	var sent pb.RevokeDeviceRequest
+	require.NoError(t, protojson.Unmarshal(mustCall(t, got, "RevokeDevice"), &sent))
+	assert.Equal(t, "phone-1", sent.GetId())
 
 	err := tr.RevokeDevice(context.Background(), "denied")
 	var rpcErr *RPCError

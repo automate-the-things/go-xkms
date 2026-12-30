@@ -42,6 +42,14 @@ func requireKeyQuotaRefusal(t *testing.T, err error) {
 	require.ErrorAs(t, err, &qerr)
 	assert.Contains(t, qerr.Error(), "key quota exceeded for tenant "+`"`+qerr.TenantID+`"`)
 	require.Error(t, qerr.Unwrap(), "the refusal must carry the quota cause")
+	var sdkErr *qrdbsdk.QuotaExceededError
+	require.ErrorAs(t, err, &sdkErr, "the cause must be the SDK quota error")
+	assert.Equal(t, qerr.TenantID, sdkErr.TenantID)
+	assert.Equal(t, keyQuotaResource, sdkErr.Resource)
+	assert.Positive(t, sdkErr.Limit)
+	assert.GreaterOrEqual(t, sdkErr.Current, sdkErr.Limit)
+	assert.Equal(t, int64(1), sdkErr.Requested)
+	assert.True(t, qrdbsdk.IsQuotaExceeded(err), "the SDK's quota check must match the refusal")
 }
 
 func TestKeyQuota_GenerateKeyCountsOneKey(t *testing.T) {

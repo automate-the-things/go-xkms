@@ -197,15 +197,38 @@ type SignRequest struct {
 	// again under the same name as a different kind of store never signs for
 	// a caller that checked the old one. Empty skips the check.
 	KeyStore string `json:"key_store,omitempty"`
+	// KeyVersion, when set, names the version the caller checked, as
+	// ListKeyVersions reported it. The service refuses to sign
+	// (keyversion.ErrVersionConflict) unless it is the key's current version,
+	// so a rotation between the caller's check and the signature never signs
+	// with a version the caller did not check. Zero signs with the current
+	// version.
+	KeyVersion uint32 `json:"key_version,omitempty"`
+	// SignatureAlgorithm, when set, names the signing scheme the caller
+	// checked, as a cryptographic agility signature name
+	// (types.SignatureAlgorithmName: "ECDSA-SHA256", "SHA256-RSA",
+	// "SHA256-RSA-PSS", "Ed25519"). The service refuses to sign
+	// (keyversion.ErrVersionConflict) unless the scheme the request selects
+	// on the current version (its Padding and Hash), and the scheme that
+	// version records when it fixes one, is that one. Empty skips the check.
+	SignatureAlgorithm string `json:"signature_algorithm,omitempty"`
 }
 
 // SignResponse contains the signature.
 type SignResponse struct {
+	// Signature is ASN.1 DER for an ECDSA key, on every backend; only
+	// SignOTAImage answers in the fixed-width r || s form.
 	Signature []byte `json:"signature"`
 	Algorithm string `json:"algorithm,omitempty"`
 	// KeyVersion is the key version that produced the signature: always the
 	// current one. It is metadata beside the signature, never inside it.
 	KeyVersion uint32 `json:"key_version,omitempty"`
+	// Hash is the digest function an RSA or ECDSA signature covers
+	// ("SHA-256", "SHA-384", ...), the one Verify needs: the request's,
+	// or for an omitted hash the default the crypto-agility policies
+	// permit. Empty for a scheme that hashes nothing first (Ed25519,
+	// ML-DSA) and for an RSA digest signed under "NONE".
+	Hash string `json:"hash,omitempty"`
 }
 
 // VerifyRequest contains parameters for signature verification.
@@ -1556,22 +1579,6 @@ type IsRevokedResponse struct {
 
 // TCG CA Operations
 
-// IssueEKCertificateRequest contains parameters for issuing an EK certificate.
-type IssueEKCertificateRequest struct {
-	CommonName   string `json:"common_name"`
-	Organization string `json:"organization,omitempty"`
-	EKPublicKey  []byte `json:"ek_public_key"` // DER-encoded public key
-	// TenantID optionally scopes this operation to a specific tenant.
-	TenantID string `json:"tenant_id,omitempty"`
-}
-
-// IssueEKCertificateResponse contains the issued EK certificate.
-type IssueEKCertificateResponse struct {
-	CertificateDER []byte `json:"certificate_der"`
-	CertificatePEM []byte `json:"certificate_pem"`
-	SerialNumber   string `json:"serial_number"`
-}
-
 // IssueAKCertificateRequest contains parameters for issuing an AK certificate.
 type IssueAKCertificateRequest struct {
 	CommonName   string `json:"common_name"`
@@ -2257,7 +2264,11 @@ type TPMPolicy struct {
 	// Approved reports whether every branch holds an approval; it is false
 	// after a revoke until the next update. Epoch is the revocation-counter
 	// value the approvals were signed at, and AuthorityGeneration the policy
-	// authority that signed them.
+	// authority that signed them. A policy approved in part, after an
+	// update restored one branch of a revoked policy, reports Approved false
+	// with the Epoch and AuthorityGeneration of its approved branches: it
+	// is revoked only when Epoch is 0 too. Each branch's own Approved says
+	// which branches work.
 	Approved            bool   `json:"approved"`
 	Epoch               uint64 `json:"epoch,omitempty"`
 	AuthorityGeneration uint64 `json:"authority_generation,omitempty"`
@@ -2471,4 +2482,10 @@ type (
 
 	// AlgorithmsResponse groups the supported algorithms by purpose.
 	AlgorithmsResponse = types.AlgorithmsResponse
+
+	// AllowedAlgorithms is an authenticated caller's tenant's allowed set.
+	AllowedAlgorithms = types.AllowedAlgorithms
+
+	// AllowedUse is the allowed set of one use.
+	AllowedUse = types.AllowedUse
 )

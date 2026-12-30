@@ -25,7 +25,7 @@ const aptFallbackDef = `aptx() { aptx1() { if [ "$1" = update ]; then timeout 30
 // TestAptRunsFallBackUpstream pins every apt_proxy RUN to aptFallbackDef and
 // to calling apt-get only through it.
 func TestAptRunsFallBackUpstream(t *testing.T) {
-	for _, f := range aptBuilt {
+	for _, f := range aptDockerfiles(t) {
 		df := readCacheFile(t, f)
 		n := 0
 		for _, run := range cacheRun.FindAllString(df, -1) {

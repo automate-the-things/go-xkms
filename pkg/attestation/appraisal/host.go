@@ -21,6 +21,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/jeremyhahn/go-xkms/pkg/scope"
 )
 
 // HostEvidence is bound host TPM evidence: a quote, the PCR values bound to
@@ -37,6 +39,15 @@ type HostEvidence struct {
 	// endorsed AK root, issuer first, without the leaf. Optional: an AK the
 	// endorsed root issued directly needs none.
 	AKIntermediates []*x509.Certificate
+
+	// EKCertificate is the endorsement key certificate of the host's TPM
+	// and EKIntermediates the CA certificates delivered with it, issuer
+	// first, without the leaf. Optional: as AppraiseQuoteRequest's
+	// EKCertificatePEM, the appraisal ties it to AKCertificate and reads the
+	// stored result's root class from the two certificates only, so a host
+	// with a manufacturer-issued EK can store an affirming hardware layer.
+	EKCertificate   *x509.Certificate
+	EKIntermediates []*x509.Certificate
 
 	// Nonce is the qualifying data the quote is bound to.
 	Nonce []byte
@@ -67,6 +78,20 @@ type HostEvidence struct {
 	// LaunchPCRs register in PCRBank and refuses evidence whose quoted
 	// value the log does not reproduce. Nil below the measured tier.
 	LaunchLog []MeasurementLogEntry
+
+	// launchPCRsFromLog is set when LaunchPCRs were read off the submitted
+	// launch log, not named by a trusted caller or the Appraiser. They steer
+	// that log's replay alone, not the boot replay or the baseline, and the
+	// log proves no launches: a launch register it omits is not examined.
+	launchPCRsFromLog bool
+
+	// launchLogSubmitted is set when the evidence was built from a request's
+	// submitted launch log (AppraiseQuote). A launch register left out of
+	// the boot replay without being configured is then reported hidden; one
+	// the log alone names stays in that replay, so it is not hidden. A
+	// trusted caller's LaunchPCRs (AppraiseHost, AppraiseContainer) hide
+	// nothing.
+	launchLogSubmitted bool
 }
 
 // HostAppraisal is the Verifier's verdict on a HostEvidence.
@@ -80,6 +105,19 @@ type HostAppraisal struct {
 
 	// Failures lists the checks that did not pass, in evaluation order.
 	Failures []HostAppraisalFailure
+
+	// ResultID identifies the attestation result of the appraisal, kept
+	// under it when the Appraiser has a results store.
+	ResultID string
+
+	// LaunchEntries and PolicyExceptions are the result's: the launches
+	// a replayed launch log proves, and those admitted by an exception.
+	LaunchEntries    []LaunchEntry
+	PolicyExceptions []PolicyException
+
+	// LaunchCoverage is the result's: how much launch history the log
+	// proves (AttestationResult.LaunchCoverage).
+	LaunchCoverage string
 }
 
 // HostAppraisalFailure is one appraisal check that did not pass.
@@ -156,6 +194,8 @@ func (a *Appraiser) AppraiseHost(ctx context.Context, tenant string, ev *HostEvi
 	if ev == nil {
 		return nil, ErrNilRequest
 	}
+	// The empty tenant is the system tenant, as in AppraiseQuote.
+	tenant = scope.TenantName(tenant)
 	req := &AppraiseQuoteRequest{
 		Quote:           ev.Quoted,
 		Signature:       ev.Signature,
@@ -169,15 +209,25 @@ func (a *Appraiser) AppraiseHost(ctx context.Context, tenant string, ev *HostEvi
 		return nil, err
 	}
 	req.AKCertificatePEM = chainPEM
+	if ev.EKCertificate != nil {
+		req.EKCertificatePEM = ekChainPEM(ev.EKCertificate, ev.EKIntermediates)
+	}
 	req.PCRBank, req.LaunchLog = ev.PCRBank, ev.LaunchLog
-	result, divergences, launchDivergences, err := a.appraiseQuote(ctx, tenant, req, ev)
+	result, divergences, launchDivergences, latest, err := a.appraiseQuote(ctx, tenant, req, ev)
 	if err != nil {
+		return nil, err
+	}
+	if err := a.finish(ctx, tenant, result, latest); err != nil {
 		return nil, err
 	}
 
 	appraisal := &HostAppraisal{
 		Verified:             result.Verified,
 		CryptographicFailure: result.CryptographicFailure,
+		ResultID:             result.ID,
+		LaunchEntries:        result.LaunchEntries,
+		PolicyExceptions:     result.PolicyExceptions,
+		LaunchCoverage:       result.LaunchCoverage,
 	}
 	for _, check := range result.Checks {
 		if check.Outcome != AppraisalForged && check.Outcome != AppraisalAbsent {
@@ -223,6 +273,18 @@ func akChainPEM(leaf *x509.Certificate, intermediates []*x509.Certificate) ([]by
 		chainPEM = append(chainPEM, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})...)
 	}
 	return chainPEM, nil
+}
+
+// ekChainPEM encodes the EK certificate leaf and then its intermediates as
+// PEM; a nil intermediate is left out, so it simply builds no path.
+func ekChainPEM(leaf *x509.Certificate, intermediates []*x509.Certificate) []byte {
+	chainPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leaf.Raw})
+	for _, cert := range intermediates {
+		if cert != nil {
+			chainPEM = append(chainPEM, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})...)
+		}
+	}
+	return chainPEM
 }
 
 // ReferenceBankUncoveredError indicates the named reference values hold no

@@ -100,6 +100,7 @@ func (s *AdminService) ListCertificates(ctx context.Context, req ListCertificate
 	}
 
 	// Filter certificates
+	now := time.Now()
 	filteredCerts := make([]*entities.ACMECertificate, 0)
 	for _, cert := range allCerts {
 		// Filter by status
@@ -115,10 +116,12 @@ func (s *AdminService) ListCertificates(ctx context.Context, req ListCertificate
 			}
 		}
 
-		// Filter by expiration days
+		// Filter by expiration days. The window is judged on the leaf; a
+		// record whose leaf does not parse never matches: it would take a
+		// page slot and a count and then render as nothing (#3207).
 		if req.ExpiresDays > 0 {
-			daysUntilExpiry := int(time.Until(cert.ExpiresAt).Hours() / 24)
-			if daysUntilExpiry > req.ExpiresDays {
+			leaf, err := parsePEMCertificate(cert.PEM)
+			if err != nil || !expiresWithin(leaf.NotAfter, now, req.ExpiresDays) {
 				continue
 			}
 		}
@@ -787,6 +790,32 @@ func convertToOrderInfo(order *entities.ACMEOrder) *OrderInfo {
 		Certificate: order.Certificate,
 		CreatedAt:   time.Now(), // Note: ACMEOrder doesn't have CreatedAt, using current time
 	}
+}
+
+// expiresWithin reports whether a certificate whose signed leaf has
+// notAfter is still valid at now and expires no later than days whole days
+// after now. Callers pass the leaf's NotAfter, not the stored ExpiresAt: that
+// is the issuance time plus 90 days for every certificate, whatever its real
+// lifetime (a one-hour X.509-SVID among them).
+func expiresWithin(notAfter, now time.Time, days int) bool {
+	if !notAfter.After(now) {
+		return false
+	}
+	// Whole seconds, then whole days: the interval does not have to fit a
+	// time.Duration (292 years), at which time.Time.Sub saturates and
+	// days*24h wraps.
+	secs := notAfter.Unix() - now.Unix()
+	nanos := notAfter.Nanosecond() - now.Nanosecond()
+	if nanos < 0 {
+		secs--
+		nanos += int(time.Second)
+	}
+	const daySecs = 24 * 60 * 60
+	whole, window := secs/daySecs, int64(days)
+	if whole != window {
+		return whole < window
+	}
+	return secs%daySecs == 0 && nanos == 0
 }
 
 func parsePEMCertificate(pemData string) (*x509.Certificate, error) {
