@@ -18,10 +18,13 @@ package pkcs11
 import (
 	"context"
 	"crypto"
+	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/x509"
 	"encoding/asn1"
 	"errors"
+	"math/big"
 	"testing"
 
 	"github.com/miekg/pkcs11"
@@ -275,12 +278,16 @@ func TestQuantumPublicValue_ReadsTheObject(t *testing.T) {
 
 // standInMLDSA has the token treat P-256 key pairs as ML-DSA-65 ones, which
 // SoftHSM does not have: it generates them, reports them as ML-DSA keys and
-// gives them the public value read returns.
+// gives them the public value read returns. A signature is checked as an ECDSA
+// one.
 func standInMLDSA(t *testing.T, b *Backend, read func(ctx *pkcs11.Ctx, session pkcs11.SessionHandle, public pkcs11.ObjectHandle) ([]byte, error)) *types.KeyAttributes {
 	t.Helper()
 	prevGenerate, prevRead := ctxGenerateQuantumKeyPair, ctxReadPublicValue
 	prevType, prevFactory := quantumFamilyMLDSA.keyType, signerFactories[pkcs11.CKK_EC]
+	prevVerifier := quantumVerifier
+	quantumVerifier = p256Verifier
 	t.Cleanup(func() {
+		quantumVerifier = prevVerifier
 		ctxGenerateQuantumKeyPair, ctxReadPublicValue = prevGenerate, prevRead
 		quantumFamilyMLDSA.keyType, signerFactories[pkcs11.CKK_EC] = prevType, prevFactory
 	})
@@ -319,15 +326,46 @@ func standInMLDSA(t *testing.T, b *Backend, read func(ctx *pkcs11.Ctx, session p
 	return attrs
 }
 
+// p256Verifier is quantumVerifier for the value of a stand-in key: readPoint's
+// EC point, and the token's r and s side by side.
+func p256Verifier(value []byte) (func(message, signature []byte) error, error) {
+	var point []byte
+	if _, err := asn1.Unmarshal(value, &point); err != nil {
+		return nil, err
+	}
+	public, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), point)
+	if err != nil {
+		return nil, err
+	}
+	return func(message, signature []byte) error {
+		half := len(signature) / 2
+		if !ecdsa.Verify(public, message, new(big.Int).SetBytes(signature[:half]), new(big.Int).SetBytes(signature[half:])) {
+			return errToken
+		}
+		return nil
+	}, nil
+}
+
+// signWithECDSA has the token sign with a stand-in key for real.
+func signWithECDSA(t *testing.T) {
+	t.Helper()
+	prev := ctxSignInit
+	ctxSignInit = func(ctx *pkcs11.Ctx, session pkcs11.SessionHandle, _ []*pkcs11.Mechanism, key pkcs11.ObjectHandle) error {
+		return ctx.SignInit(session, []*pkcs11.Mechanism{pkcs11.NewMechanism(pkcs11.CKM_ECDSA, nil)}, key)
+	}
+	t.Cleanup(func() { ctxSignInit = prev })
+}
+
 // valueIsPoint has the token give the EC point of a public key as its value.
 func valueIsPoint(t *testing.T) {
 	t.Helper()
-	prev := ctxReadPublicValue
+	prev, prevVerifier := ctxReadPublicValue, quantumVerifier
+	quantumVerifier = p256Verifier
 	ctxReadPublicValue = func(ctx *pkcs11.Ctx, session pkcs11.SessionHandle, public pkcs11.ObjectHandle) ([]*pkcs11.Attribute, error) {
 		value, err := readPoint(ctx, session, public)
 		return []*pkcs11.Attribute{{Type: pkcs11.CKA_VALUE, Value: value}}, err
 	}
-	t.Cleanup(func() { ctxReadPublicValue = prev })
+	t.Cleanup(func() { ctxReadPublicValue, quantumVerifier = prev, prevVerifier })
 }
 
 // pointOf returns the value valueIsPoint gives the public key with the CKA_ID
@@ -535,6 +573,71 @@ func TestQuantumSigner_TwoPairsWithOneID(t *testing.T) {
 	_, private = addSecondPair(t, b, attrs)
 	destroyObject(t, b, private)
 	refused("two public keys")
+}
+
+// TestQuantumSigner_HalvesOfTwoPairs leaves one public and one private key
+// under the CKA_ID, each from another pair. Both searches find one object and
+// the public value is the one the signer shows, so only the signature tells
+// that the private key is another.
+func TestQuantumSigner_HalvesOfTwoPairs(t *testing.T) {
+	ctx := context.Background()
+	b := newProvisionedBackend(t, "quantum-halves")
+	attrs := standInMLDSA(t, b, readPoint)
+	signWithECDSA(t)
+	message := []byte("message")
+	sign := func(signer crypto.Signer) ([]byte, error) { return signer.Sign(nil, message, crypto.Hash(0)) }
+
+	generated, err := b.GenerateKey(ctx, attrs)
+	require.NoError(t, err)
+	first, ok := generated.(*pkcs11MLDSASigner)
+	require.True(t, ok)
+	signature, err := sign(first)
+	require.NoError(t, err)
+	verify, err := p256Verifier(first.publicValue)
+	require.NoError(t, err)
+	require.NoError(t, verify(message, signature))
+
+	public, _ := addSecondPair(t, b, attrs)
+	destroyObject(t, b, public)
+	destroyObject(t, b, first.privateHandle)
+	require.Len(t, pairObjects(t, b, attrs), 2)
+	found, err := b.Signer(ctx, attrs)
+	require.NoError(t, err)
+	for name, signer := range map[string]crypto.Signer{"retained": first, "found": found} {
+		signature, err = sign(signer)
+		require.ErrorIs(t, err, backend.ErrKeyNotFound, name)
+		assert.Nil(t, signature, name)
+	}
+}
+
+// TestMLDSAVerifier checks a signature under its own key of each parameter
+// set, and refuses another key, another message and a value that is no key.
+func TestMLDSAVerifier(t *testing.T) {
+	message := []byte("message")
+	for _, set := range mldsaParameterSets {
+		t.Run(string(set.algorithm), func(t *testing.T) {
+			key, err := mldsa.GenerateKey(set.parameters())
+			require.NoError(t, err)
+			other, err := mldsa.GenerateKey(set.parameters())
+			require.NoError(t, err)
+			signature, err := key.Sign(nil, message, crypto.Hash(0))
+			require.NoError(t, err)
+			value := key.PublicKey().Bytes()
+			require.Len(t, value, int(set.publicKeySize))
+
+			verify, err := quantumVerifier(value)
+			require.NoError(t, err)
+			require.NoError(t, verify(message, signature))
+			require.Error(t, verify([]byte("another"), signature))
+			verify, err = quantumVerifier(other.PublicKey().Bytes())
+			require.NoError(t, err)
+			require.Error(t, verify(message, signature))
+			_, err = quantumVerifier(value[1:])
+			require.Error(t, err)
+		})
+	}
+	_, err := quantumVerifier(nil)
+	require.Error(t, err)
 }
 
 // TestVerifyQuantum_VerifiesWithTheKeyItShows verifies through a public key

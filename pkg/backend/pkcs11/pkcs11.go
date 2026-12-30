@@ -22,6 +22,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/hex"
@@ -418,6 +419,37 @@ func (b *Backend) keySlotLocked() (uint, error) {
 	return b.resolveSlot()
 }
 
+// mldsaParameterSets lists the ML-DSA parameter sets of FIPS 204, smallest
+// first. The size of the encoded public key tells one from another.
+var mldsaParameterSets = []struct {
+	algorithm     types.QuantumAlgorithm
+	publicKeySize uint
+	parameters    func() mldsa.Parameters
+}{
+	{types.QuantumAlgorithmMLDSA44, mldsa.MLDSA44PublicKeySize, mldsa.MLDSA44},
+	{types.QuantumAlgorithmMLDSA65, mldsa.MLDSA65PublicKeySize, mldsa.MLDSA65},
+	{types.QuantumAlgorithmMLDSA87, mldsa.MLDSA87PublicKeySize, mldsa.MLDSA87},
+}
+
+// mldsaVerifier returns the check of an ML-DSA signature under the encoded
+// public key value: CKM_ML_DSA without a parameter signs the message itself,
+// with an empty context. A value that is no ML-DSA public key is an error.
+func mldsaVerifier(value []byte) (func(message, signature []byte) error, error) {
+	for _, set := range mldsaParameterSets {
+		if uint(len(value)) != set.publicKeySize {
+			continue
+		}
+		public, err := mldsa.NewPublicKey(set.parameters(), value)
+		if err != nil {
+			return nil, &errs.Wrapped{Msg: "pkcs11: " + string(set.algorithm) + " public key", Err: err}
+		}
+		return func(message, signature []byte) error {
+			return mldsa.Verify(public, message, signature, nil)
+		}, nil
+	}
+	return nil, &errs.Message{Msg: fmt.Sprintf("pkcs11: no ML-DSA public key has %d bytes", len(value))}
+}
+
 // mldsaSetsInRange returns the ML-DSA parameter sets whose public-key size lies
 // between min and max, both included, smallest first.
 //
@@ -428,14 +460,7 @@ func (b *Backend) keySlotLocked() (uint, error) {
 // detected here.
 func mldsaSetsInRange(min, max uint) []types.QuantumAlgorithm {
 	var sets []types.QuantumAlgorithm
-	for _, set := range []struct {
-		algorithm     types.QuantumAlgorithm
-		publicKeySize uint
-	}{
-		{types.QuantumAlgorithmMLDSA44, 1312},
-		{types.QuantumAlgorithmMLDSA65, 1952},
-		{types.QuantumAlgorithmMLDSA87, 2592},
-	} {
+	for _, set := range mldsaParameterSets {
 		if min <= set.publicKeySize && set.publicKeySize <= max {
 			sets = append(sets, set.algorithm)
 		}
@@ -1924,8 +1949,7 @@ func (b *Backend) Sign(attrs *types.KeyAttributes, digest []byte, opts crypto.Si
 // For Ed25519 the digest argument is the message itself, because Ed25519
 // signs the message rather than a pre-computed digest (RFC 8032 section 4).
 // For ML-DSA the digest argument is likewise the message, and the check runs
-// on the token because Go's standard library has no ML-DSA public key type to
-// verify against in software.
+// on the token.
 func (b *Backend) Verify(attrs *types.KeyAttributes, digest, signature []byte) error {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
@@ -2592,12 +2616,9 @@ func (s *pkcs11MLDSASigner) KMSKey() kmsprovenance.Key {
 }
 
 // Public returns the public key corresponding to the opaque private key.
-// For ML-DSA/ML-KEM, we return a pkcs11QuantumPublicKey wrapper since Go's
-// standard library does not have native types for post-quantum keys.
-//
-// The wrapper carries the session pool as well as the handle, because a
-// post-quantum signature can only be checked by the token: there is no ML-DSA
-// type in Go's standard library to verify it against in software.
+// For ML-DSA/ML-KEM, we return a pkcs11QuantumPublicKey wrapper. It carries the
+// session pool as well as the handle, because Verify checks a post-quantum
+// signature on the token.
 func (s *pkcs11MLDSASigner) Public() crypto.PublicKey {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -2624,6 +2645,12 @@ func (s *pkcs11MLDSASigner) Public() crypto.PublicKey {
 // An ML-KEM key is refused here rather than at the token: FIPS 203 defines a
 // key-encapsulation mechanism, C_SignInit is not defined over CKM_ML_KEM, and
 // a caller is better served by being told that than by CKR_MECHANISM_INVALID.
+//
+// The signature is checked against the public key of this signer before it is
+// returned. The token can hold the public half of one pair and the private half
+// of another under one CKA_ID, and nothing it is bound to say about a private
+// key tells whose it is: CKA_ID is the shared name, CKA_PUBLIC_KEY_INFO may be
+// empty, and the value is sensitive.
 func (s *pkcs11MLDSASigner) Sign(_ io.Reader, digest []byte, _ crypto.SignerOpts) ([]byte, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -2644,6 +2671,10 @@ func (s *pkcs11MLDSASigner) Sign(_ io.Reader, digest []byte, _ crypto.SignerOpts
 		if err != nil {
 			return err
 		}
+		verify, err := quantumVerifier(s.publicValue)
+		if err != nil {
+			return &errs.Joined{Lead: backend.ErrKeyNotFound, Detail: s.label, Cause: err}
+		}
 		if err := ctxSignInit(s.pool.Ctx(), session, []*pkcs11.Mechanism{
 			pkcs11.NewMechanism(s.family.operation, nil),
 		}, key); err != nil {
@@ -2653,6 +2684,9 @@ func (s *pkcs11MLDSASigner) Sign(_ io.Reader, digest []byte, _ crypto.SignerOpts
 		signature, err = s.pool.Ctx().Sign(session, digest)
 		if err != nil {
 			return &errs.Wrapped{Msg: fmt.Sprintf("pkcs11: %s Sign", s.algorithm), Err: err}
+		}
+		if err := verify(digest, signature); err != nil {
+			return &errs.Joined{Lead: backend.ErrKeyNotFound, Detail: s.label + ": the signature of the token's private key is not one of this public key", Cause: err}
 		}
 		return nil
 	})
@@ -2702,6 +2736,8 @@ func onlyKeyObject(pool *SessionPool, session pkcs11.SessionHandle, class uint, 
 // the value this signer shows. It is read after the private key is found, so a
 // pair replaced before or between the two searches is refused. So is a key
 // whose public value the token does not give: nothing tells it from another.
+// That the private key belongs to that public key is not known here; Sign
+// proves it with the signature.
 func (s *pkcs11MLDSASigner) privateKeyIn(session pkcs11.SessionHandle) (pkcs11.ObjectHandle, error) {
 	private, err := onlyKeyObject(s.pool, session, pkcs11.CKO_PRIVATE_KEY, s.label)
 	if err != nil {
