@@ -35,7 +35,8 @@
 #   ATTESTED_IDENTIFIER  name or address at which the board reaches this host
 #                for enroll-01 (default: ACME_IDENTIFIER)
 #   ENROLL01_HOST  address the enroll-01 listener binds (default: all)
-#   ENROLL01_PORT  its port (default 8080)
+#   ENROLL01_PORT  its port (default 8080: xkmsd validates enroll-01 on port
+#                8080, so another port needs a redirect from 8080 on this host)
 #   ENDORSE01_EAB_KID  key ID of the external account binding the board
 #                issued for endorse-01, and
 #   ENDORSE01_EAB_KEY_FILE  the file of its base64url HMAC key: a board asks

@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"gopkg.in/yaml.v3"
@@ -13,9 +14,9 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 )
 
-// boardACMEConfig is the shipped configuration with the board's ACME
-// section from imx95-acme.yaml appended, as the plan asks the board
-// operator to do, written to a temporary file.
+// boardACMEConfig is the shipped configuration with the board's sections of
+// imx95-acme.yaml, as that file asks the board operator to do: acme appended
+// and ca in the place of the shipped one. It is written to a temporary file.
 func boardACMEConfig(t *testing.T) string {
 	t.Helper()
 	shipped, err := os.ReadFile(filepath.Join("..", "..", "configs", "xkmsd.yaml"))
@@ -37,10 +38,10 @@ func boardACMEConfig(t *testing.T) string {
 	if err := yaml.Unmarshal(section, &add); err != nil {
 		t.Fatalf("parse board ACME section: %v", err)
 	}
-	if len(add) != 1 || add["acme"] == nil {
-		t.Fatalf("imx95-acme.yaml must hold the acme section only, got keys %v", keys(add))
+	if len(add) != 2 || add["acme"] == nil || add["ca"] == nil {
+		t.Fatalf("imx95-acme.yaml must hold the acme and the ca section only, got keys %v", keys(add))
 	}
-	doc["acme"] = add["acme"]
+	doc["acme"], doc["ca"] = add["acme"], add["ca"]
 	out, err := yaml.Marshal(doc)
 	if err != nil {
 		t.Fatalf("marshal merged config: %v", err)
@@ -122,6 +123,37 @@ func TestBoardACMESection_EnablesTheAttestedChallenges(t *testing.T) {
 	}
 	if a.EndorseEABRequired != nil && !*a.EndorseEABRequired {
 		t.Error("the section waives the external account binding of endorse-01")
+	}
+}
+
+// TestBoardCASection_AddsOnlyTheEndorsementCA proves the board's ca section
+// keeps the shipped root, with which a board already has its CA, and adds
+// what the attested steps need: the CA that signs endorsement key
+// certificates and a trust anchor for them. That the server issues with it is
+// tested in test/integration/acme-tpm.
+func TestBoardCASection_AddsOnlyTheEndorsementCA(t *testing.T) {
+	shipped, err := config.Load(filepath.Join("..", "..", "configs", "xkmsd.yaml"))
+	if err != nil {
+		t.Fatalf("config.Load of the shipped config: %v", err)
+	}
+	board, err := config.Load(boardACMEConfig(t))
+	if err != nil {
+		t.Fatalf("config.Load with the board sections: %v", err)
+	}
+	if !reflect.DeepEqual(board.CA.RootIdentity(), shipped.CA.RootIdentity()) {
+		t.Error("the board section changes the shipped root")
+	}
+	if got, want := board.CA.IssuingIdentity().Subject.CommonName, shipped.CA.IssuingIdentity().Subject.CommonName; got != want {
+		t.Errorf("the board section changes the issuing CA: %q, want %q", got, want)
+	}
+	if got, want := len(board.CA.Identity), len(shipped.CA.Identity)+1; got != want {
+		t.Errorf("the board section has %d identities, want the shipped ones and one more, %d", got, want)
+	}
+	if board.CA.EndorsementIdentity() == nil {
+		t.Error("no tpm-endorsement CA: endorse-01 has no issuer")
+	}
+	if tcg := board.CA.TCGConfig; tcg == nil || tcg.TrustAnchors == nil || len(tcg.TrustAnchors.ExternalRootPaths) == 0 {
+		t.Error("no trust anchor for endorsement key certificates: enroll-01 refuses each one")
 	}
 }
 
