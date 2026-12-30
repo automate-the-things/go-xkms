@@ -327,7 +327,7 @@ func supportsParameters(t transport.TPM, parms tpm2.TPMTPublicParms) bool {
 // cached: the next call asks again.
 //
 // Like Capabilities, the cache is bound to the transport generation the
-// sizes were read under.
+// sizes were read under. The caller owns the result.
 func (tpm *TPM2) SupportedRSAKeyBits() []int {
 	// Every size is probed on one pinned transport: the answer never
 	// combines sizes from two TPMs.
@@ -337,11 +337,12 @@ func (tpm *TPM2) SupportedRSAKeyBits() []int {
 	if err != nil {
 		return nil
 	}
-	return bits
+	return slices.Clone(bits)
 }
 
 // rsaKeyBitsOn returns the RSA modulus sizes of the TPM on t, a transport the
-// caller has pinned, asking the device when they are not cached.
+// caller has pinned, asking the device when they are not cached. The result is
+// the cached slice: it is copied before it leaves the package.
 func (tpm *TPM2) rsaKeyBitsOn(t transport.TPM) ([]int, error) {
 	gen := tpm.transportGen.Load()
 	if cached := tpm.rsaKeyBits.Load(); cached != nil && cached.gen == gen {
