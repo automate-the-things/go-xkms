@@ -107,6 +107,27 @@ func (k *systemKeySigner) Public() crypto.PublicKey {
 // Sign resolves the key, admits it for keypolicy.OpSign and signs digest
 // with its current version.
 func (k *systemKeySigner) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	signer, err := k.admittedSigner()
+	if err != nil {
+		return nil, err
+	}
+	return signer.Sign(rand, digest, opts)
+}
+
+// SignMessage implements crypto.MessageSigner: it admits the key as Sign
+// does and signs the whole message, for a backend that hashes the message
+// itself (a phone key).
+func (k *systemKeySigner) SignMessage(rand io.Reader, msg []byte, opts crypto.SignerOpts) ([]byte, error) {
+	signer, err := k.admittedSigner()
+	if err != nil {
+		return nil, err
+	}
+	return crypto.SignMessage(signer, rand, msg, messageOpts(opts))
+}
+
+// admittedSigner resolves the key, admits it for keypolicy.OpSign and
+// returns the backend signer of its current version.
+func (k *systemKeySigner) admittedSigner() (crypto.Signer, error) {
 	ctx := context.Background()
 	v, err := k.resolve(ctx)
 	if err != nil {
@@ -115,9 +136,5 @@ func (k *systemKeySigner) Sign(rand io.Reader, digest []byte, opts crypto.Signer
 	if err := k.svc.admitKey(ctx, v, keypolicy.OpSign); err != nil {
 		return nil, err
 	}
-	signer, err := k.currentSigner(ctx, v)
-	if err != nil {
-		return nil, err
-	}
-	return signer.Sign(rand, digest, opts)
+	return k.currentSigner(ctx, v)
 }
