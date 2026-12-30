@@ -30,6 +30,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/big"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -2931,13 +2932,42 @@ func tenantSettingsEntityToInfo(settings *entities.TenantSettings) *TenantSettin
 	return &TenantSettingsInfo{
 		MaxCertificates:         settings.MaxCertificates,
 		MaxAccounts:             settings.MaxAccounts,
-		AllowedKeyAlgorithms:    settings.AllowedKeyAlgorithms,
-		AllowedChallengeTypes:   settings.AllowedChallengeTypes,
+		AllowedKeyAlgorithms:    slices.Clone(settings.AllowedKeyAlgorithms),
+		AllowedChallengeTypes:   slices.Clone(settings.AllowedChallengeTypes),
 		CertificateValidityDays: settings.CertificateValidityDays,
+		ComplianceConfig:        complianceConfigEntityToInfo(settings.ComplianceConfig),
 		RequireEAB:              settings.RequireEAB,
 		AllowEndorse01:          settings.AllowEndorse01,
 		AllowEnroll01:           settings.AllowEnroll01,
 		WaiveEndorseEvidence:    &waiveEvidence,
+	}
+}
+
+// complianceConfigEntityToInfo converts a tenant's compliance settings to
+// their DTO, in a copy of their own.
+func complianceConfigEntityToInfo(config *entities.ComplianceConfig) *ComplianceConfigInfo {
+	if config == nil {
+		return nil
+	}
+	return &ComplianceConfigInfo{
+		Enabled:             config.Enabled,
+		RequireSignedReport: config.RequireSignedReport,
+		CustomPolicyPath:    config.CustomPolicyPath,
+		FailOpen:            config.FailOpen,
+	}
+}
+
+// complianceConfigInfoToEntity converts the DTO of a tenant's compliance
+// settings back, in a copy of their own.
+func complianceConfigInfoToEntity(info *ComplianceConfigInfo) *entities.ComplianceConfig {
+	if info == nil {
+		return nil
+	}
+	return &entities.ComplianceConfig{
+		Enabled:             info.Enabled,
+		RequireSignedReport: info.RequireSignedReport,
+		CustomPolicyPath:    info.CustomPolicyPath,
+		FailOpen:            info.FailOpen,
 	}
 }
 
@@ -2949,9 +2979,10 @@ func tenantSettingsInfoToEntity(info *TenantSettingsInfo) *entities.TenantSettin
 	return &entities.TenantSettings{
 		MaxCertificates:         info.MaxCertificates,
 		MaxAccounts:             info.MaxAccounts,
-		AllowedKeyAlgorithms:    info.AllowedKeyAlgorithms,
-		AllowedChallengeTypes:   info.AllowedChallengeTypes,
+		AllowedKeyAlgorithms:    slices.Clone(info.AllowedKeyAlgorithms),
+		AllowedChallengeTypes:   slices.Clone(info.AllowedChallengeTypes),
 		CertificateValidityDays: info.CertificateValidityDays,
+		ComplianceConfig:        complianceConfigInfoToEntity(info.ComplianceConfig),
 		RequireEAB:              info.RequireEAB,
 		AllowEndorse01:          info.AllowEndorse01,
 		AllowEnroll01:           info.AllowEnroll01,
@@ -2960,12 +2991,20 @@ func tenantSettingsInfoToEntity(info *TenantSettingsInfo) *entities.TenantSettin
 }
 
 // mergeTenantSettings is the settings an update stores: those of info, with
-// the evidence waiver kept from stored when info leaves it out.
+// the evidence waiver and the compliance settings kept from stored when info
+// leaves them out, and the custom metadata, which info cannot carry, always.
 func mergeTenantSettings(stored *entities.TenantSettings, info *TenantSettingsInfo) *entities.TenantSettings {
 	settings := tenantSettingsInfoToEntity(info)
-	if settings != nil && info.WaiveEndorseEvidence == nil && stored != nil {
+	if settings == nil || stored == nil {
+		return settings
+	}
+	if info.WaiveEndorseEvidence == nil {
 		settings.WaiveEndorseEvidence = stored.WaiveEndorseEvidence
 	}
+	if info.ComplianceConfig == nil {
+		settings.ComplianceConfig = stored.ComplianceConfig
+	}
+	settings.CustomMetadata = stored.CustomMetadata
 	return settings
 }
 
