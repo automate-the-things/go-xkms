@@ -135,6 +135,9 @@ func (s *XKMSService) CreateTenantDetail(ctx context.Context, req *transport.Cre
 // go-qrdb runs the admin's binding inside the create and undoes the create when
 // the binding fails.
 func (s *XKMSService) CreateTenantWithAdmin(ctx context.Context, req *transport.CreateTenantRequest, admin TenantFirstAdmin, settings *transport.TenantSettingsInfo) (*transport.TenantDetail, error) {
+	if err := requireIdentity(ctx, "create tenant"); err != nil {
+		return nil, err
+	}
 	if req == nil {
 		return nil, ErrNilRequest
 	}

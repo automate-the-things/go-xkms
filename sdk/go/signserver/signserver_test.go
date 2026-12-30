@@ -76,6 +76,7 @@ func TestServerThroughTheSDK(t *testing.T) {
 		Backends:    map[string]xkms.ServiceBackend{"software": backend},
 		StateDAOs:   ds.DAOFactory(),
 		Slots:       []signserver.Slot{{Token: "ike", Keys: []string{"vtep"}}},
+		KeyUseAudit: audittest.Discard{},
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)

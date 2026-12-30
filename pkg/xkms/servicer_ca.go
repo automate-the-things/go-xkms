@@ -351,9 +351,13 @@ func issuerSignatureAllowed(op, tenant string, issuer *x509.Certificate, operato
 // IssueCertificate apply (refuseOtherIssuer): the operator policy and the
 // tenant's policy must allow a UseCertificateIssuerSignature signature
 // under the issuer's key. A store fault or failed read refuses; a service
-// with no policy store wired retires nothing.
+// with no policy store wired retires nothing. The caller names the tenant, so
+// it must hold platform scope.
 func (s *XKMSService) PermitIssuerSignature(ctx context.Context, tenant string, issuer *x509.Certificate) error {
 	const op = "sign an ACME certificate"
+	if err := requirePlatformScope(ctx, op, tenant); err != nil {
+		return err
+	}
 	name := scope.TenantName(tenant)
 	var operator, tenantPolicy *cryptoagility.Policy
 	store, err := s.cryptoPolicyStore()

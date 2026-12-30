@@ -14,7 +14,6 @@
 package xkms
 
 import (
-	"context"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -33,7 +32,7 @@ import (
 // instance's revocation, ends the trail on the refusal the retry settles:
 // the use's final event is a denial, never the allow written first.
 func TestKeyUseAudit_LostSwapEndsOnTheSettledDecision(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCtx()
 	shared := qrdbsdk.NewMemoryKVStore()
 	kv := &beforeWriteKV{MemoryKVStore: shared}
 	storeA, err := keypolicy.NewStore(dao.NewStoreFactory(kv))
@@ -77,7 +76,7 @@ func TestKeyUseAudit_LostSwapEndsOnTheSettledDecision(t *testing.T) {
 // deletion claim refuses a use as a key-unavailable denial with its own
 // event, and charges nothing to the key.
 func TestKeyUseAudit_DeletionClaimIsAnAuditedDenial(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCtx()
 	store, err := keypolicy.NewStore(dao.NewStoreFactory(qrdbsdk.NewMemoryKVStore()))
 	require.NoError(t, err)
 	svc := setupDeriveService(t)
@@ -121,7 +120,7 @@ func TestKeyUseAudit_DeletionClaimIsAnAuditedDenial(t *testing.T) {
 // instance's rotation, is refused as a use of a version no longer current:
 // the trail ends on that denial and the new version is charged nothing.
 func TestKeyUseAudit_LostSwapToARotationIsRefused(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCtx()
 	shared := qrdbsdk.NewMemoryKVStore()
 	kv := &beforeWriteKV{MemoryKVStore: shared}
 	storeA, err := keypolicy.NewStore(dao.NewStoreFactory(kv))
@@ -178,7 +177,7 @@ func TestKeyUseAudit_LostSwapToARotationIsRefused(t *testing.T) {
 // late charge that loses is written as that use's final event, a
 // safety-limit denial, while the accepted late charge writes no event.
 func TestKeyUseAudit_RefusedLateAEADChargeEndsOnADenial(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCtx()
 	svc := keyManagementService(t)
 	rec := &audittest.Recorder{}
 	svc.SetKeyUseAuditLogger(rec)
@@ -212,7 +211,7 @@ func TestKeyUseAudit_RefusedLateAEADChargeEndsOnADenial(t *testing.T) {
 // ran on version 1, landing after the key was rotated to version 2, is
 // refused and recorded against version 1, never charged to version 2.
 func TestKeyUseAudit_LateAEADChargeAfterRotationIsRefused(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCtx()
 	svc := keyManagementService(t)
 	rec := &audittest.Recorder{}
 	svc.SetKeyUseAuditLogger(rec)

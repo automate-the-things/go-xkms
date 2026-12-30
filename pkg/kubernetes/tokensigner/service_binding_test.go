@@ -473,7 +473,7 @@ func TestFetchKeys_RSAVersionWithdrawnWhenRecordedPSSRetired(t *testing.T) {
 			}
 		}
 	}}
-	svc, err := tokensigner.New(context.Background(), &tokensigner.Config{
+	svc, err := tokensigner.New(systemCallerCtx(), &tokensigner.Config{
 		Client: client, Backend: "software", KeyID: "rsa", MaxTokenLifetime: time.Hour,
 		OperatorPolicy: &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{
 			Use: cryptoagility.UseServiceAccountToken, Retired: []cryptoagility.Retirement{{Name: ps256, VerifyUntil: deadline}},
@@ -512,7 +512,7 @@ func TestFetchKeys_RSAVersionWithheldWhenRecordedPSSOffAllowList(t *testing.T) {
 			}
 		}
 	}}
-	svc, err := tokensigner.New(context.Background(), &tokensigner.Config{
+	svc, err := tokensigner.New(systemCallerCtx(), &tokensigner.Config{
 		Client: client, Backend: "software", KeyID: "rsa", MaxTokenLifetime: time.Hour,
 		OperatorPolicy: &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{
 			Use: cryptoagility.UseServiceAccountToken, Allowed: []cryptoagility.Name{rs256},
@@ -551,7 +551,7 @@ func TestFetchKeys_RS256GraceDoesNotPublishRecordedPSSBelowMinimum(t *testing.T)
 			}
 		}
 	}}
-	svc, err := tokensigner.New(context.Background(), &tokensigner.Config{
+	svc, err := tokensigner.New(systemCallerCtx(), &tokensigner.Config{
 		Client: client, Backend: "software", KeyID: "rsa", MaxTokenLifetime: time.Hour,
 		OperatorPolicy: &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{
 			Use: cryptoagility.UseServiceAccountToken, MinHashOutput: 384,
@@ -597,7 +597,7 @@ func TestFetchKeys_StoredTenantAllowListKeepsRecordedPSSVersion(t *testing.T) {
 			}
 		}
 	}}
-	svc, err := tokensigner.New(context.Background(), &tokensigner.Config{
+	svc, err := tokensigner.New(systemCallerCtx(), &tokensigner.Config{
 		Client: client, Backend: "software", KeyID: "rsa", MaxTokenLifetime: time.Hour,
 		OperatorPolicy: operator, TenantPolicy: tenant,
 	})
