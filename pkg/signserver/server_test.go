@@ -481,3 +481,18 @@ func TestErrorMessagesNameTheOperationAndSlot(t *testing.T) {
 	assert.Equal(t, "signserver: create key: slot ike: "+ErrKeyNotNamed.Error(), err.Error())
 	assert.ErrorIs(t, err, ErrKeyNotNamed)
 }
+
+// TestPlatformStateBindKeepsAnExistingIdentity proves the token-state client
+// binds the platform caller only to a context that carries no identity, as
+// the embedded client does, and keeps an identity already on the context.
+func TestPlatformStateBindKeepsAnExistingIdentity(t *testing.T) {
+	var p platformState
+
+	bound := auth.GetIdentity(p.bind(context.Background()))
+	require.NotNil(t, bound)
+	assert.Equal(t, platformCallerSubject, bound.Subject)
+	assert.True(t, auth.IsPlatformScoped(bound))
+
+	caller := &auth.Identity{Subject: "consumer", TenantID: "tenant-a"}
+	assert.Same(t, caller, auth.GetIdentity(p.bind(auth.WithIdentity(context.Background(), caller))))
+}

@@ -42,8 +42,8 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-xkms/internal/platformcaller"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
-	"github.com/jeremyhahn/go-xkms/pkg/api/transport/embedded"
 	"github.com/jeremyhahn/go-xkms/pkg/api/unix"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/pkcs11/module"
@@ -153,7 +153,7 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 	}
 	service.SetPKCS11StateStore(state)
 
-	client, err := embedded.NewAs(service, platformCaller())
+	client, err := platformcaller.NewEmbedded(service, platformCallerSubject)
 	if err != nil {
 		return nil, &Error{Op: "open in-process transport", Err: err}
 	}
@@ -235,23 +235,28 @@ const platformCallerSubject = "signserver"
 // calls the key service as: Refresh and CreateKey provision and list the
 // slots' keys for the platform, so they run in the system tenant. The key
 // service refuses a context with no identity (#2664); peers reaching the
-// socket carry the identity the listener's peer admission binds.
+// socket carry the identity the listener's peer admission binds. It is
+// built by internal/platformcaller, the one constructor of platform
+// identities that xkmsctl's embedded transport and the offline PKCS#11
+// module use too.
 func platformCaller() *auth.Identity {
-	return &auth.Identity{
-		Subject:  platformCallerSubject,
-		TenantID: qrdbsdk.SystemTenantID,
-	}
+	return platformcaller.Identity(platformCallerSubject)
 }
 
 // platformState is the sign server's token-state client: it calls the key
 // service's token-state store as the platform caller, the account Refresh and
 // CreateKey read and write the slots' token records on. The storage layer
-// reads records without a request context, so the identity is bound here.
+// reads records without a request context, so the identity is bound here
+// when the context carries none; an identity already on the context is
+// kept, as the embedded client does.
 type platformState struct {
 	service *xkms.XKMSService
 }
 
 func (p platformState) bind(ctx context.Context) context.Context {
+	if auth.GetIdentity(ctx) != nil {
+		return ctx
+	}
 	return auth.WithIdentity(ctx, platformCaller())
 }
 

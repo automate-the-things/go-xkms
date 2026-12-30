@@ -14,8 +14,15 @@
 // Package platformcaller opens an in-process client that calls the key
 // service for the platform. The key service refuses a context with no
 // identity (#2664); a host that owns the in-process service and acts for the
-// platform, such as xkmsctl's embedded transport, binds an explicit
-// system-tenant identity through this package.
+// platform -- xkmsctl's embedded transport, the offline PKCS#11 module and
+// the sign server -- binds an explicit system-tenant identity through this
+// package, and keeps an identity already on a call's context.
+//
+// This package being internal is a convention, not a barrier:
+// embedded.NewAs and auth.WithIdentity are exported, so any code linked into
+// a process that holds the service can call it as the platform. Keeping the
+// platform hosts on this one constructor makes them easy to find and review;
+// it does not stop other code in the same process.
 package platformcaller
 
 import (
