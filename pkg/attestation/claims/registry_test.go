@@ -87,6 +87,55 @@ func TestRegistry_OSLayerClaims(t *testing.T) {
 	}
 }
 
+// TestRegistry_ModuleValidationClasses pins the classes of a module
+// validation claim: its tie to the certificate is measured or endorsed, and
+// neither the appraiser's word nor an assertion stands in for one.
+func TestRegistry_ModuleValidationClasses(t *testing.T) {
+	c, ok := Lookup("module.validation")
+	if !ok {
+		t.Fatal("module.validation is not registered")
+	}
+	if c.Layer != LayerProperties {
+		t.Fatalf("module.validation layer %s, want properties", c.Layer)
+	}
+	for _, class := range []Class{ClassMeasured, ClassEndorsed} {
+		if err := Check("module.validation", class); err != nil {
+			t.Fatalf("Check(module.validation, %s) = %v", class, err)
+		}
+	}
+	for _, class := range []Class{ClassVerified, ClassDeclared} {
+		if err := Check("module.validation", class); !errors.Is(err, ErrClassNotAllowed) {
+			t.Fatalf("Check(module.validation, %s) = %v, want ErrClassNotAllowed", class, err)
+		}
+	}
+}
+
+// TestPlacementClaimsEndorsedOnly: only the cloud provider that signed an
+// instance's identity document vouches for where the instance runs. No
+// measuring root records it, the appraiser does not establish it, and the
+// instance's own word for it is no claim, so every other class is refused.
+func TestPlacementClaimsEndorsedOnly(t *testing.T) {
+	for _, name := range []string{"infrastructure_provider", "region", "zone", "instance_family"} {
+		t.Run(name, func(t *testing.T) {
+			c, ok := Lookup(name)
+			if !ok {
+				t.Fatalf("%s is not registered", name)
+			}
+			if c.Layer != LayerNode || c.Type != TypeString || c.Mandatory {
+				t.Errorf("%s = %+v, want an optional string of the node layer", name, c)
+			}
+			if err := Check(name, ClassEndorsed); err != nil {
+				t.Errorf("Check(%s, endorsed) = %v, want nil", name, err)
+			}
+			for _, class := range []Class{ClassMeasured, ClassVerified, ClassDeclared} {
+				if err := Check(name, class); !errors.Is(err, ErrClassNotAllowed) {
+					t.Errorf("Check(%s, %s) = %v, want ErrClassNotAllowed", name, class, err)
+				}
+			}
+		})
+	}
+}
+
 // TestVMLayerServed loads a registry carrying a vm-layer claim and requires
 // ByLayer(LayerVM) to return it: the vm layer sits between node and unit in
 // the layer order, and a claim registered there must be served from it.

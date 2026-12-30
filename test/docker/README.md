@@ -11,22 +11,28 @@ This directory contains Docker configurations for:
 ## Architecture
 
 ### SWTPM Service
-- **Base Image**: Alpine 3.22.1
+- **Base Image**: Alpine 3.24
 - **Build Type**: Multi-stage (builder + runtime)
-- **Ports**: 2321 (TPM commands), 2322 (TPM control)
+- **Ports**: 2321 (TPM commands), 2322 (TPM control) in the container; Docker picks a free host port for each
 - **Components**:
   - libtpms (commit: b4d81572c15b504a4e60b4b46c91d3ec0a92c79e)
   - SWTPM (commit: 665486b8179fef6eba845e8437acd2da6ae2634e)
 - **Security**: Runs as non-root user (tpm:tpm, UID/GID 1000)
 
 ### SoftHSM Service
-- **Base Image**: Alpine 3.22.1
+- **Base Image**: Alpine 3.24
 - **Build Type**: Multi-stage (builder + runtime)
-- **Version**: SoftHSM v2.6.1
+- **Version**: SoftHSM v2.7.0 (pinned in `scripts/build-softhsm.sh`)
 - **Token Storage**: /tokens (persistent volume)
 - **Security**: Runs as non-root user (softhsm:softhsm, UID/GID 1000)
 
 ## Usage
+
+Run these commands from the repository root. The make targets (`make compose-up`,
+`make compose-integration`) use the same `docker-compose.yml` under the project
+name `go-xkms-local-root`. Plain `docker compose` takes the project name from the
+folder, so it does not see a stack that make started. Add
+`-p go-xkms-local-root` to reach that one.
 
 ### Build All Services
 
@@ -65,21 +71,36 @@ docker compose logs -f softhsm
 docker compose run --rm integration-test
 
 # Using test configuration
-docker compose -f docker-compose.yml -f test/docker/docker-compose.test.yml up --abort-on-container-exit
+docker compose -f docker-compose.yml -f test/docker/docker-compose.test.yml up --exit-code-from integration-test integration-test
 
 # Run specific test
-docker compose run --rm integration-test go test -v -run TestTPM ./test/integration/...
+docker compose run --rm integration-test go test -v -tags=integration -run TestGenerateKey_CommonRSA ./test/integration/pkcs8/...
 ```
+
+`test/docker/docker-compose.test.yml` overrides the health check timing and adds a
+`test-runner` service, which runs `make test`. It leaves the command of
+`integration-test` as `docker-compose.yml` sets it:
+
+```bash
+go test -v -tags=integration,pkcs11,codec_cbor,codec_json,codec_msgpack,gms_pure_go \
+  ./test/integration/pkcs8 ./test/integration/crypto ./test/integration/pkcs11
+```
+
+These suites need no more than the TPM simulator and SoftHSM. The other suites
+under `test/integration` need services this stack does not have. Run them with
+their own make targets (`make integration-test-<feature>`). The test configuration
+command above starts `integration-test` with the `swtpm` and `softhsm` services it
+depends on, and exits with the status of `integration-test`.
 
 ### Development Shell
 
 ```bash
-# Start interactive development shell with all services
+# Start interactive development shell with swtpm and softhsm
 docker compose run --rm dev
 
 # Inside the container, you have access to:
 # - SWTPM at tcp://swtpm:2321
-# - SoftHSM library at /usr/local/lib/softhsm/libsofthsm2.so
+# - SoftHSM library at /usr/lib/softhsm/libsofthsm2.so
 ```
 
 ### Stop Services
@@ -94,7 +115,13 @@ docker compose down -v
 
 ## Service Configuration
 
-### SWTPM Environment Variables
+### TPM Environment Variables
+
+Set on the `integration-test` service:
+
+- `SWTPM_HOST`: swtpm (the `crypto` suite connects to port 2321)
+
+Set on the `dev` service:
 
 - `TPM_DEVICE_PATH`: tcp://swtpm:2321
 - `TPM_USE_SIMULATOR`: true
@@ -104,9 +131,15 @@ docker compose down -v
 
 ### SoftHSM Environment Variables
 
+Set on the `softhsm` service:
+
 - `SOFTHSM2_CONF`: /home/softhsm/softhsm2.conf
 - `PKCS11_LIBRARY`: /usr/local/lib/softhsm/libsofthsm2.so
-- `PKCS11_TOKEN`: test-token
+
+Set on the `integration-test` and `dev` services:
+
+- `SOFTHSM2_CONF`: /etc/softhsm/softhsm2.conf
+- `PKCS11_LIBRARY`: /usr/lib/softhsm/libsofthsm2.so
 
 ## Volume Management
 
@@ -123,7 +156,7 @@ docker compose down -v
 # List volumes
 docker volume ls
 
-# Inspect volume
+# Inspect volume (the prefix is the project name; with make it is go-xkms-local-root)
 docker volume inspect go-xkms_swtpm-data
 docker volume inspect go-xkms_softhsm-tokens
 
@@ -140,7 +173,7 @@ docker volume rm go-xkms_swtpm-data go-xkms_softhsm-tokens
 - **Retries**: 5
 
 ### SoftHSM Health Check
-- **Command**: `test -f /usr/local/lib/softhsm/libsofthsm2.so`
+- **Command**: `softhsm2-util --show-slots`
 - **Interval**: 10s
 - **Timeout**: 3s
 - **Retries**: 3
@@ -152,8 +185,8 @@ docker volume rm go-xkms_swtpm-data go-xkms_softhsm-tokens
 docker compose ps
 
 # Check specific service
-docker inspect go-xkms-swtpm --format='{{.State.Health.Status}}'
-docker inspect go-xkms-softhsm --format='{{.State.Health.Status}}'
+docker inspect "$(docker compose ps -q swtpm)" --format='{{.State.Health.Status}}'
+docker inspect "$(docker compose ps -q softhsm)" --format='{{.State.Health.Status}}'
 ```
 
 ## Troubleshooting
@@ -167,8 +200,8 @@ docker compose exec swtpm nc -zv localhost 2321
 # View SWTPM logs
 docker compose logs swtpm
 
-# Test from host
-nc -zv localhost 2321
+# Show the host port that reaches port 2321 in the container
+docker compose port swtpm 2321
 ```
 
 ### SoftHSM Library Issues
@@ -200,33 +233,26 @@ docker compose build --no-cache
 docker compose up -d
 ```
 
-### Port Conflicts
+### Host Ports
 
-If ports 2321 or 2322 are already in use:
+`docker-compose.yml` publishes 2321 and 2322 on free host ports that Docker
+picks, so two stacks do not collide. Ask Compose for the current ones:
 
 ```bash
-# Check what's using the port
-sudo netstat -tlnp | grep 2321
-sudo lsof -i :2321
-
-# Modify docker-compose.yml to use different host ports
-ports:
-  - "12321:2321"  # Use port 12321 on host
-  - "12322:2322"  # Use port 12322 on host
+docker compose port swtpm 2321
+docker compose port swtpm 2322
 ```
 
 ## Performance Optimization
 
 ### Image Size Optimization
-- Multi-stage builds reduce image size by 70-80%
+- Multi-stage builds keep the build tools out of the SWTPM and SoftHSM images
 - Only runtime dependencies included in final image
-- SWTPM image: ~50MB (vs ~200MB without multi-stage)
-- SoftHSM image: ~30MB (vs ~150MB without multi-stage)
 
 ### Build Cache Optimization
 - Layer ordering optimizes cache hits
 - Dependencies installed before source code
-- Test configuration includes Go build/module caches
+- The `test-runner` service of the test configuration has Go build/module caches
 
 ### Network Performance
 - Bridge network for container-to-container communication
@@ -239,11 +265,12 @@ ports:
 All services run as non-root users:
 - SWTPM: tpm (UID 1000)
 - SoftHSM: softhsm (UID 1000)
+- Test and development containers: testuser (UID 1000)
 
 ### Minimal Attack Surface
 - Minimal Alpine base images
 - Only necessary runtime dependencies
-- No unnecessary tools or shells in runtime images
+- No build tools in the runtime images
 
 ### Network Isolation
 - Services communicate via dedicated bridge network
@@ -256,25 +283,10 @@ All services run as non-root users:
 
 ```yaml
 - name: Build Docker images
-  run: docker compose build
+  run: make compose-build
 
 - name: Run integration tests
-  run: |
-    docker compose -f docker-compose.yml -f test/docker/docker-compose.test.yml up \
-      --abort-on-container-exit \
-      --exit-code-from integration-test
-```
-
-### GitLab CI Example
-
-```yaml
-test:
-  image: test/docker/compose:latest
-  services:
-    - docker:dind
-  script:
-    - docker compose build
-    - docker compose -f docker-compose.yml -f test/docker/docker-compose.test.yml up --abort-on-container-exit
+  run: make compose-integration
 ```
 
 ## Best Practices
@@ -290,5 +302,5 @@ test:
 
 - [SWTPM GitHub](https://github.com/stefanberger/swtpm)
 - [libtpms GitHub](https://github.com/stefanberger/libtpms)
-- [SoftHSM GitHub](https://github.com/opendnssec/SoftHSMv2)
+- [SoftHSM GitHub](https://github.com/softhsm/SoftHSMv2)
 - [Docker Compose Documentation](https://docs.docker.com/compose/)

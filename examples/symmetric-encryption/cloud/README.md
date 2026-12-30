@@ -1,6 +1,6 @@
 # Symmetric Encryption Examples
 
-This directory contains comprehensive examples demonstrating symmetric encryption using the go-xkms library. These examples show how to use AES-GCM encryption with both software-based (PKCS#8) and cloud-based Key Management Services (KMS).
+This directory contains comprehensive examples demonstrating symmetric encryption using the go-xkms library. These examples show how to use AES-GCM encryption with both the software symmetric backend and cloud-based Key Management Services (KMS).
 
 ## Overview
 
@@ -13,7 +13,7 @@ Symmetric encryption uses the same key for both encryption and decryption. The g
 
 ## Examples
 
-### 1. Symmetric Backend Encryption (`aes-encryption.go`)
+### 1. Symmetric Backend Encryption ([`../aes/aes-encryption.go`](../aes/aes-encryption.go))
 
 Demonstrates symmetric encryption using the AES backend with local key storage.
 
@@ -25,13 +25,13 @@ Demonstrates symmetric encryption using the AES backend with local key storage.
 
 **Run:**
 ```bash
+cd ../aes
 go run aes-encryption.go
 ```
 
 **Output:**
 ```
-=== Symmetric Encryption Example (AES-256-GCM with Symmetric Backend) ===
-
+=== Symmetric Encryption Example (AES-256-GCM) ===
 Key storage location: /tmp/symmetric-encryption-example
 
 --- Example 1: Basic AES-256 Encryption ---
@@ -42,9 +42,9 @@ Key storage location: /tmp/symmetric-encryption-example
    ✓ Encrypter created
 
 3. Encrypting plaintext: "Hello, World! This is a secret message."
-   ✓ Ciphertext: 4Kj3m9F2xR8pQ7vN1cY6tH5sL0wE9aZ8
-   ✓ Nonce: xY2wQ5mN8kR7pL1t
-   ✓ Tag: 9aF3nM7kL2pR5tY8
+   ✓ Ciphertext: ZOypAsX0gaPbRDohpYe4bSF123GmozzFaib7vaPlRSHFRfXDN91w
+   ✓ Nonce: ZYKaLYeb+Vz1HTR+
+   ✓ Tag: 2Q1DpWKM/PRsUdgwjP9mCA==
 
 4. Decrypting ciphertext...
    ✓ Decrypted: "Hello, World! This is a secret message."
@@ -100,7 +100,7 @@ go build -tags gcpkms
 ```
 
 **Features:**
-- AES-128, AES-192, and AES-256 support
+- AES-256-GCM encryption (GCP KMS symmetric keys are 256-bit)
 - Key material never leaves GCP KMS
 - Additional authenticated data (AAD) support
 - Server-side encryption and decryption
@@ -149,36 +149,33 @@ AAD allows you to authenticate metadata without encrypting it. This is useful fo
 // AAD is authenticated but NOT encrypted
 aad := []byte("user:alice,document:12345,timestamp:2025-11-07")
 
-encrypted, err := encrypter.Encrypt(plaintext, &backend.EncryptOptions{
+encrypted, err := encrypter.Encrypt(plaintext, &types.EncryptOptions{
     AdditionalData: aad,
 })
 
 // Decryption requires matching AAD
-decrypted, err := encrypter.Decrypt(encrypted, &backend.DecryptOptions{
+decrypted, err := encrypter.Decrypt(encrypted, &types.DecryptOptions{
     AdditionalData: aad,
 })
 ```
 
 ### Password Protection
 
-The AES backend supports password-protected key storage using Argon2id:
-- **Key Derivation**: Argon2id with time=1, memory=64MB, threads=4
+The symmetric backend supports password-protected key storage:
+- **Key Derivation**: Argon2id with time=3, memory=64 MiB, threads=4 by default; PBKDF2 in FIPS mode
 - **Encryption**: AES-256-GCM with password-derived key
-- **Format**: `[salt][nonce][ciphertext+tag]`
+- **Format**: `[magic][length][derivation record][nonce][ciphertext+tag]`; the derivation record holds the salt and the parameters
 
 **Example:**
 ```go
-password := backend.StaticPassword([]byte("my-secure-password"))
+password, err := types.NewPassword([]byte("my-secure-password"))
 
-attrs := &backend.KeyAttributes{
-    CN:           "my-key",
-    KeyType:      backend.KEY_TYPE_ENCRYPTION,
-    StoreType:    backend.STORE_SW,
-    KeyAlgorithm: backend.ALG_AES256_GCM,
-    AESAttributes: &backend.AESAttributes{
-        KeySize: 256,
-    },
-    Password: password, // Key encrypted at rest
+attrs := &types.KeyAttributes{
+    CN:                 "my-key",
+    KeyType:            backend.KEY_TYPE_ENCRYPTION,
+    StoreType:          backend.STORE_SW,
+    SymmetricAlgorithm: types.SymmetricAES256GCM,
+    Password:           password, // Key encrypted at rest
 }
 ```
 
@@ -186,7 +183,7 @@ attrs := &backend.KeyAttributes{
 
 | Feature | AWS KMS | GCP KMS | Azure Key Vault |
 |---------|---------|---------|-----------------|
-| Key Sizes | 256-bit only | 128, 192, 256-bit | 128, 192, 256-bit |
+| Key Sizes | 256-bit only | 256-bit only | 128, 192, 256-bit |
 | Encryption Location | Server-side | Server-side | Envelope (hybrid) |
 | Key Export | No | No | No |
 | AAD Support | Yes (EncryptionContext) | Yes | Yes |
@@ -250,27 +247,26 @@ attrs := &backend.KeyAttributes{
 
 ```go
 // Generate or retrieve key
-attrs := &backend.KeyAttributes{
-    CN:           "db-encryption-key",
-    KeyType:      backend.KEY_TYPE_ENCRYPTION,
-    StoreType:    backend.STORE_AWSKMS,
-    KeyAlgorithm: backend.ALG_AES256_GCM,
-    AESAttributes: &backend.AESAttributes{
-        KeySize: 256,
-    },
+attrs := &types.KeyAttributes{
+    CN:                 "db-encryption-key",
+    KeyType:            backend.KEY_TYPE_ENCRYPTION,
+    StoreType:          backend.STORE_AWSKMS,
+    SymmetricAlgorithm: types.SymmetricAES256GCM,
 }
 
-encrypter, err := backend.SymmetricEncrypter(attrs)
+encrypter, err := kmsBackend.SymmetricEncrypter(ctx, attrs)
 
 // Encrypt sensitive field with AAD
 encrypted, err := encrypter.Encrypt(
     []byte(user.SSN),
-    &backend.EncryptOptions{
+    &types.EncryptOptions{
         AdditionalData: []byte(fmt.Sprintf("user:%s,field:ssn", user.ID)),
     },
 )
 
 // Store encrypted.Ciphertext, encrypted.Nonce, encrypted.Tag in database
+// (AWS KMS and GCP KMS leave Nonce and Tag empty: the ciphertext blob holds them).
+// Store encrypted.GCMNonceMode too when it is set (FIPS 140-only mode).
 ```
 
 ### Encrypting Files
@@ -280,7 +276,7 @@ encrypted, err := encrypter.Encrypt(
 data, err := os.ReadFile("sensitive.txt")
 
 // Encrypt with filename in AAD
-encrypted, err := encrypter.Encrypt(data, &backend.EncryptOptions{
+encrypted, err := encrypter.Encrypt(data, &types.EncryptOptions{
     AdditionalData: []byte("file:sensitive.txt,version:1"),
 })
 
@@ -295,23 +291,24 @@ os.WriteFile("sensitive.txt.enc", encryptedData, 0600)
 ```go
 // Encrypt request payload
 payload := []byte(`{"action": "transfer", "amount": 1000}`)
-encrypted, err := encrypter.Encrypt(payload, &backend.EncryptOptions{
+encrypted, err := encrypter.Encrypt(payload, &types.EncryptOptions{
     AdditionalData: []byte("api:v1,endpoint:/transfer,timestamp:2025-11-07"),
 })
 
-// Send encrypted payload
+// Send encrypted payload. Send the nonce and the tag as well when the
+// backend returns them (symmetric backend, Azure Key Vault).
 resp, err := http.Post(url, "application/octet-stream",
     bytes.NewReader(encrypted.Ciphertext))
 ```
 
 ## Troubleshooting
 
-### "Invalid password" error
+### "invalid password or corrupted data" error
 - Ensure you're using the same password for retrieval
 - Check password is correctly loaded from environment/secrets manager
 - Verify key wasn't created with a different password
 
-### "Authentication failed" during decryption
+### "decryption failed (authentication error)" during decryption
 - Verify AAD matches between encryption and decryption
 - Check ciphertext hasn't been corrupted or modified
 - Ensure you're using the correct key
@@ -326,7 +323,6 @@ resp, err := http.Post(url, "application/octet-stream",
 
 - [Crypto Backends Architecture](../../../docs/crypto-backends/architecture.md)
 - [Key Management User Guide](../../../docs/key-management/user.md)
-- [Threat Model](../../../docs/threat-model.md)
 - [Crypto Backends API](../../../docs/crypto-backends/api.md)
 
 ## License

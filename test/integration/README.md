@@ -1,6 +1,6 @@
 # Integration Tests
 
-This directory contains integration tests for all go-xkms backends. Each backend has its own subdirectory with dedicated Docker configuration for isolated testing.
+This directory contains integration tests for the go-xkms backends, the server APIs and other features. Each backend has its own subdirectory with its own `docker-compose.yml`.
 
 ## Structure
 
@@ -11,17 +11,25 @@ test/integration/
 ├── pkcs8/              # Software keys (PKCS#8)
 ├── pkcs11/             # Hardware Security Module (SoftHSM2)
 ├── tpm2/               # Trusted Platform Module 2.0 (simulator)
+├── vtpm-instances/     # Named vTPM instances (swtpm), run as root
 ├── awskms/             # AWS KMS (Floci)
 ├── gcpkms/             # Google Cloud KMS (emulator)
-├── azurekv/            # Azure Key Vault (Azurite)
+├── azurekv/            # Azure Key Vault (mock client)
 ├── vault/              # HashiCorp Vault (Transit engine)
-└── api/                # API integration tests (REST, gRPC, CLI, MCP)
+└── api/                # API and CLI integration tests (Unix, REST, gRPC, QUIC, MCP)
 ```
 
+The tree shows the backend suites and the API suite only. The other folders hold
+suites for single features (for example `storage/`, `frost/`, `fido2/`,
+`cluster/`, `kubernetes/`). `make help` lists their targets. The ACME suites are
+in [ACME-README.md](ACME-README.md).
+
 Each backend directory contains:
-- `*_test.go` - Integration test file
-- `Dockerfile` - Test container configuration
+- `*_test.go` - Integration test files
 - `docker-compose.yml` - Service orchestration
+
+The `test` container of the backend suites is built from the shared
+`test/integration/Dockerfile.suite`.
 
 ## Running Tests
 
@@ -40,23 +48,31 @@ make integration-test-azurekv
 make integration-test-vault
 ```
 
-Or from within a backend directory:
+Or from within a backend directory. The two make targets create the Go build
+cache volume and the build secret file that the compose file names:
 
 ```bash
+make integration-gocache stage-gomodauth
 cd test/integration/pkcs8
-docker-compose up --build --abort-on-container-exit
-docker-compose down -v
+docker compose up --build --abort-on-container-exit
+docker compose down -v
 ```
 
 ### All Backends
 
-Run all integration tests:
+Run all backend suites and most of the feature suites:
 
 ```bash
 make integration-test
 ```
 
+Some suites are not part of it and have their own target, for example
+`make integration-test-cluster` and `make integration-test-api-all`.
+
 ## Backend Details
+
+The ports below are container ports. Docker picks a free host port for each.
+The compose files also pass the tags `codec_cbor codec_json codec_msgpack gms_pure_go`.
 
 ### PKCS#8 (Software Keys)
 - **Service**: None (pure software)
@@ -70,10 +86,16 @@ make integration-test
 - **Port**: N/A (local library)
 
 ### TPM2 (Simulator)
-- **Service**: IBM TPM 2.0 Simulator
+- **Service**: swtpm (software TPM 2.0)
 - **Purpose**: Test TPM 2.0 hardware integration
 - **Tags**: `integration tpm2`
-- **Ports**: 2321 (command), 2322 (platform)
+- **Ports**: 2421 (command), 2422 (control)
+
+### Named vTPM Instances (swtpm)
+- **Service**: None (the suite starts its own swtpm processes in the devcontainer)
+- **Purpose**: Test the vTPM Manager's named instances: encrypted state, QEMU control mode, refusal on another host boot and of a swapped older state
+- **Target**: `make integration-test-vtpm-instances`
+- **Root**: an instance runs as its own user, so the target compiles the suite as the normal user and runs the binary as root; a skipped test fails it
 
 ### AWS KMS (Floci)
 - **Service**: Floci
@@ -87,11 +109,11 @@ make integration-test
 - **Tags**: `integration gcpkms`
 - **Port**: 4588
 
-### Azure Key Vault (Emulator)
-- **Service**: Azure Key Vault Emulator (jamesgoulddev/azure-keyvault-emulator; full /keys API with real sign/verify)
+### Azure Key Vault (Mock Client)
+- **Service**: None (the tests use a mock client)
 - **Purpose**: Test Azure Key Vault integration
 - **Tags**: `integration azurekv`
-- **Port**: 4997
+- **Port**: N/A
 
 ### HashiCorp Vault
 - **Service**: Vault (dev mode)
@@ -102,17 +124,17 @@ make integration-test
 ## Test Isolation
 
 Each backend test runs in complete isolation:
-- Dedicated Docker network per backend
+- Own compose project, and so an own Docker network, per backend
 - Separate service containers
 - Independent test execution
-- Automatic cleanup after tests
+- Automatic cleanup after tests when run with make
 
 ## Best Practices
 
-1. **Always use `docker-compose down -v`** to clean up volumes
+1. **Always use `docker compose down -v`** after a manual run to clean up volumes
 2. **Run tests from project root** using Make targets
 3. **Check service health** before running tests
-4. **Review logs** if tests fail: `docker-compose logs service-name`
+4. **Review logs** if tests fail: `docker compose logs service-name`
 5. **Keep tests idempotent** - they should pass repeatedly
 
 ## Troubleshooting
@@ -122,38 +144,40 @@ Each backend test runs in complete isolation:
 1. Check service health:
    ```bash
    cd test/integration/{backend}
-   docker-compose up -d {service}
-   docker-compose ps
-   docker-compose logs {service}
+   docker compose up -d {service}
+   docker compose ps
+   docker compose logs {service}
    ```
 
 2. Verify network connectivity:
    ```bash
-   docker-compose exec test ping {service}
+   docker compose run --rm test getent hosts {service}
    ```
 
 3. Clean and rebuild:
    ```bash
-   docker-compose down -v
-   docker-compose build --no-cache
-   docker-compose up
+   docker compose down -v
+   docker compose build --no-cache
+   docker compose up
    ```
 
-### Port Conflicts
+### Host Ports
 
-If you see port binding errors, stop conflicting services:
+The backend compose files publish their ports on free host ports, so suites do
+not collide. Ask Compose for the current one:
 ```bash
-# Check what's using the port
-sudo lsof -i :PORT
-# Or use different port in docker-compose.yml
+docker compose port {service} {container-port}
 ```
 
 ### Build Cache Issues
 
-Clear Docker build cache:
+Rebuild the suite image without the cache:
 ```bash
-docker builder prune -a
+docker compose build --no-cache test
 ```
+
+Do not use `docker builder prune -a` for this. It removes the build cache of
+every project on the host.
 
 ## Contributing
 
@@ -161,14 +185,14 @@ When adding new backend tests:
 
 1. Create directory: `test/integration/{backend}/`
 2. Add test file: `{backend}_test.go` with build tag `//go:build integration && {backend}`
-3. Create `Dockerfile` based on existing patterns
-4. Create `docker-compose.yml` with service + test container
+3. Create `docker-compose.yml` with the service and a `test` container built from `test/integration/Dockerfile.suite`
+4. Publish ports as `"0:<port>"` and set no `container_name`
 5. Update root `Makefile` with `integration-test-{backend}` target
-6. Add backend to `integration-test` dependencies
+6. Add backend to the `integration-test` dependencies and to one `integration-test-shard-N`
 7. Update this README
 
 ## References
 
-- [Go Testing](https://golang.org/pkg/testing/)
+- [Go Testing](https://pkg.go.dev/testing)
 - [Docker Compose](https://docs.docker.com/compose/)
 - [Build Tags](https://pkg.go.dev/cmd/go#hdr-Build_constraints)

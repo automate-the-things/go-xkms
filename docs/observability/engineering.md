@@ -1,6 +1,6 @@
 # Observability — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `observability` · Repo: `go-xkms` · Last verified: 2026-09-23
+> **Status: NORMATIVE** · Feature: `observability` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## Exported surface — `pkg/metrics`
 
@@ -20,8 +20,14 @@ const StatusSuccess, StatusError string
 
 func RecordOperation(operation, backend, status string, duration float64)
 func RecordError(operation, backend, errorType string)
+func RecordHTTPRequest(method, status string, duration float64)
+func RecordGRPCRequest(method, status string, duration float64)
 func SetKeysTotal(backend string, count float64)
+func IncrementKeysTotal(backend string) / DecrementKeysTotal(backend string)
 func SetCertsTotal(backend string, count float64)
+func IncrementCertsTotal(backend string) / DecrementCertsTotal(backend string)
+func SetKeysRotationOverdue(count float64)
+func IncrementActiveConnections(protocol string) / DecrementActiveConnections(protocol string)
 func SetBackendHealth(backend string, healthy bool)
 func Enable() / Disable() / IsEnabled() bool
 
@@ -49,14 +55,14 @@ Prometheus collectors (`promauto`-registered `var`s, namespace `xkms`):
 `ActiveConnections`, `HTTPRequestsTotal`, `HTTPRequestDuration`,
 `GRPCRequestsTotal`, `GRPCRequestDuration`, `Goroutines`, `MemoryAllocBytes`,
 `MemorySysBytes`, `GCPauseTotalSeconds`, `KeysTotal`, `CertsTotal`,
-`BackendHealthy`, `ServerUptime`. All exported for direct use by tests
+`KeysRotationOverdue`, `BackendHealthy`, `ServerUptime`. All exported for direct use by tests
 (`testutil.ToFloat64`, `.Write(&dto.Metric{})`) and by any code that needs a
 collector reference rather than a `Record*`/`Set*` call.
 
 `SetKeysTotal`/`SetCertsTotal` publish an absolute value (the periodic
 reconciliation sweep's job); `IncrementKeysTotal`/`DecrementKeysTotal` and
 `IncrementCertsTotal`/`DecrementCertsTotal` adjust by one with no backend
-call (the request path's job) — see architecture.md's "Keys/certs totals"
+call (the job of the request path and of the key purge) — see architecture.md's "Keys/certs totals"
 section for why both exist and neither replaces the other.
 
 ## Internal surface — `pkg/xkms` (unexported, `metrics_instrumentation.go`)
@@ -74,7 +80,8 @@ const metricsAllBackends = "all"
 ```
 
 Every `XKMSService` method in `servicer_key.go`, `servicer_cert.go`,
-`servicer_crypto.go`, and `servicer_ca.go` that maps to an `Op*`/backend
+`servicer_crypto.go`, `servicer_cryptoutil.go`, `servicer_ca.go`,
+`servicer_ca_offline.go`, and `servicer_frost.go` that maps to an `Op*`/backend
 constant above calls `recordServiceOp` via `defer` on named returns — see
 [`architecture.md`](architecture.md) for why `defer` on named returns and not
 a manual call before each `return`.
@@ -85,20 +92,22 @@ Every `Op*` constant, the `XKMSService` method(s) that record it, and the
 `backend` label it is metered under (`req.Backend`/`s.metricsBackendName`
 unless noted). A method that changes `KeysTotal`/`CertsTotal` names which
 backend that gauge update targets, when it differs from the metered backend.
+A certificate-authority method uses the label `"ca"` under every `Op*`, and a
+FROST method the label `"frost"` (`frostMetricsBackend`).
 
 | `Op*` | Servicer method(s) | Metered backend | Keys/certs total |
 |---|---|---|---|
-| `OpGenerate` | `GenerateKey` | request backend | `KeysTotal` incremented (written backend) |
-| `OpStore` | `SaveCertificate` | request backend | `CertsTotal` incremented (written backend); `SaveCertificateChain` does **not** record `OpStore` |
-| `OpGet` | `GetKey`, `GetCertificate`, CA reads | request backend | — |
-| `OpDelete` | `DeleteKey`, `DeleteCertificate` | request backend | `KeysTotal`/`CertsTotal` decremented |
-| `OpList` | `ListKeys`, `ListCertificates` | request backend, or `"all"` for a wildcard listing | — |
-| `OpSign` | `Sign`, CA CSR signing | request backend | — |
-| `OpVerify` | `Verify` | request backend | — |
-| `OpEncrypt` | `Encrypt`, `EncryptAsym` | request backend | — |
-| `OpDecrypt` | `Decrypt` | request backend | — |
+| `OpGenerate` | `GenerateKey`, FROST key generation | request backend | `KeysTotal` incremented (written backend) |
+| `OpStore` | `SaveCertificate`, `SaveCertificateChain` | request backend | `CertsTotal` incremented (written backend) by `SaveCertificate`; `SaveCertificateChain` does **not** change it |
+| `OpGet` | `GetKey`, `GetCertificate`, `CertificateExists`, `GetCertificateChain`, `GetTLSCertificate`, CA reads, FROST key reads | request backend | — |
+| `OpDelete` | `DeleteKey`, `DeleteCertificate`, FROST key deletion | request backend | `CertsTotal` decremented by `DeleteCertificate`. `DeleteKey` schedules the deletion; `PurgeDueKeys` decrements `KeysTotal` when it removes the key |
+| `OpList` | `ListKeys`, `ListCertificates`, `OfflineSigningRequests`, FROST key listing | request backend, or `"all"` for a wildcard listing | — |
+| `OpSign` | `Sign`, `GenerateHMAC`, CA CSR signing, FROST nonces, signing round and aggregation | request backend | — |
+| `OpVerify` | `Verify`, `VerifyHMAC`, FROST verification | request backend | — |
+| `OpEncrypt` | `Encrypt`, `EncryptAsym`, `EncryptBatch` | request backend | — |
+| `OpDecrypt` | `Decrypt`, `DecryptBatch` | request backend | — |
 | `OpExport` | `ExportKey` (BYOK wrapped export) | request backend | — |
-| `OpImport` | `ImportKey` (BYOK wrapped import) | request backend | `KeysTotal` incremented (written backend) |
+| `OpImport` | `ImportKey` (BYOK wrapped import), `ImportIssuedCA`, FROST key import | request backend | `KeysTotal` incremented (written backend) by `ImportKey` |
 | `OpRotate` | `RotateKey` | request backend | — |
 | `OpHealthCheck` | `pkg/server.updateBackendMetrics` (not `XKMSService`) | probed backend | — |
 | `OpIssueCert`, `OpRevokeCert`, `OpGenerateCRL` | CA issuance/revocation/CRL methods | `caMetricsBackend` (`"ca"`) | — |
@@ -123,10 +132,10 @@ backend rather than the target key's backend.
 
 ## Invariants
 
-- **Label cardinality is bounded.** Labels are `operation`, `backend`,
-  `status`, and `error_type` only. `error_type` is a Go type name
+- **Label cardinality is bounded.** The labels of the operation metrics are
+  `operation`, `backend`, `status`, and `error_type` only. `error_type` is a Go type name
   (`errorTypeLabel`), never `err.Error()`; `backend` is a registered backend
-  name, `"ca"`, or `"all"` — never a key ID, common name, or tenant ID. A
+  name, `"ca"`, `"frost"`, or `"all"` — never a key ID, common name, or tenant ID. A
   change that would add a label carrying a caller-supplied value is a
   regression, not a feature.
 - **Every transport is counted exactly once.** Instrumentation lives on
@@ -177,7 +186,8 @@ type MetricsConfig struct {
 }
 ```
 
-`Enabled` gates `pkg/server.initializeMetrics` (enables the package,
+`Path` and `Port` have no default. `Enabled: false` disables the package when
+the server is constructed. `Enabled` gates `pkg/server.initializeMetrics` (enables the package,
 starts the resource collector, seeds backend/keys/certs gauges) and
 `startMetrics`/`startBackendMetrics` (serves `/metrics` and runs the 30
 second periodic refresher, respectively). `metrics.Enable()`/`Disable()` is
@@ -195,9 +205,9 @@ call so a disabled package is a true no-op, not merely an unscraped one.
   `OperationsTotal`/`OperationDuration`/`ErrorsTotal`/`KeysTotal`/`CertsTotal`
   series — the "scrape after driving operations through the service
   boundary" contract, read directly off the shared Prometheus registry
-  rather than through an HTTP round-trip (`/metrics` itself is
-  `promhttp.Handler()`, standard library code with nothing xkms specific to
-  test). `countingBackend` (a `Backend` wrapper counting `ListKeys`/
+  rather than through an HTTP round-trip (`/metrics` itself is a
+  `promhttp` handler over the default registry and the gatherers added with
+  `Server.RegisterMetricsGatherer`). `countingBackend` (a `Backend` wrapper counting `ListKeys`/
   `ListCerts` calls) backs the request-path performance assertions: zero
   extra listing calls from `GenerateKey`/`SaveCertificate`/
   `DeleteCertificate`, and exactly the one `findKeyAttrs` already makes from

@@ -1,0 +1,1 @@
+- **AWS KMS generates ML-DSA keys and signs with them.** Name an existing ML-DSA key for each parameter set in `backends.awskms.mldsa_probe_keys`: the start signs with each key, verifies the signature and offers the parameter sets of these keys, and it stops when a named key fails (#3515).

@@ -1,6 +1,6 @@
 # SSH Agent Sessions — CLI
 
-> **Status: NORMATIVE** · Feature: `ssh-agent-sessions` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `ssh-agent-sessions` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 **No CLI surface: reachable only through the Go SDK (`xkmsssh.StartAgent`).**
 
