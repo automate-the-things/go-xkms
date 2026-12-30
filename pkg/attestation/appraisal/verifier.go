@@ -261,9 +261,9 @@ type AppraiseQuoteRequest struct {
 	// is "", never dropped.
 	IMALog []byte `json:"ima_log,omitzero"`
 
-	// platformTPM requires the attestation key of a platform's own TPM: the
-	// key of a virtual TPM is then not accepted. AppraiseHost sets it.
-	platformTPM bool
+	// boundVirtualTPM accepts the attestation key of a virtual TPM. Only
+	// AppraiseBoundVirtualQuote sets it; no request a caller sends can.
+	boundVirtualTPM bool
 }
 
 // launchEvidence returns the host evidence of a request carrying a launch
@@ -1128,10 +1128,10 @@ func (a *Appraiser) DeleteReferenceValues(ctx context.Context, tenant string, re
 }
 
 // AppraiseQuote appraises TPM quote evidence against the tenant's stored,
-// signed reference values and returns the attestation result. It returns an
-// error only when the request is unusable or the store is unreachable;
-// evidence that fails appraisal is a successful call whose result says
-// Verified=false.
+// signed reference values. It returns an error only when the request is
+// unusable or the store is unreachable; evidence that fails appraisal gives a
+// result with Verified=false. So does a quote by the key of a virtual TPM,
+// which alone does not say what host the TPM is on (AppraiseBoundVirtualQuote).
 func (a *Appraiser) AppraiseQuote(ctx context.Context, tenant string, req *AppraiseQuoteRequest) (*AttestationResult, error) {
 	// The empty tenant is the system tenant: the evidence and both result
 	// records use the one system scope.
@@ -1248,7 +1248,7 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 		// signed results would have a hardware layer, which a virtual TPM
 		// has none of.
 		result.RootClass = rootClass
-		if req.platformTPM && rootClass == claims.RootVirtual {
+		if !req.boundVirtualTPM && rootClass == claims.RootVirtual {
 			akKey, akCheck, anchor = nil, virtualAKCheck(), ""
 		}
 	}

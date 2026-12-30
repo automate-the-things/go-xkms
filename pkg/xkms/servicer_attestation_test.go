@@ -15,14 +15,23 @@ package xkms
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"math/big"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
 
@@ -229,6 +238,50 @@ func TestXKMSService_AttestationVerifier_NotConfigured(t *testing.T) {
 	for name, call := range calls {
 		t.Run(name, func(t *testing.T) {
 			assert.ErrorIs(t, call(), ErrNotConfigured)
+		})
+	}
+}
+
+// A caller of the served appraisal sends no binding quote of a host, so the
+// quote of a virtual TPM is not verified there, also when the request's JSON
+// asks for it. The result still names the virtual root class.
+func TestXKMSService_AppraiseAttestationQuote_VirtualTPMNotVerified(t *testing.T) {
+	f := newVerifierFixture(t)
+	ctx := tenantCtx("acme")
+	f.endorse(t, ctx)
+
+	// local-keygen-ok: a TPM key of the test, made per test.
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	der, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
+		SerialNumber: big.NewInt(time.Now().UnixNano()),
+		Subject:      pkix.Name{CommonName: "virtual attestation key"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		Policies:     []x509.OID{evidence.OIDTCGVerifiedTPMRestrictedPolicy, evidence.OIDVirtualTPMPolicy},
+	}, f.akCA.Certificate, &key.PublicKey, f.akCA.Key)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	f.ak = &appraisaltest.AttestationKey{Certificate: cert, Key: key}
+
+	raw, err := json.Marshal(f.quoteRequest(t))
+	require.NoError(t, err)
+	var fields map[string]any
+	require.NoError(t, json.Unmarshal(raw, &fields))
+	fields["boundVirtualTPM"], fields["bound_virtual_tpm"] = true, true
+	raw, err = json.Marshal(fields)
+	require.NoError(t, err)
+	var asked appraisal.AppraiseQuoteRequest
+	require.NoError(t, json.Unmarshal(raw, &asked))
+
+	for name, req := range map[string]*appraisal.AppraiseQuoteRequest{"plain": f.quoteRequest(t), "asking for it": &asked} {
+		t.Run(name, func(t *testing.T) {
+			result, err := f.svc.AppraiseAttestationQuote(ctx, req)
+			require.NoError(t, err)
+			assert.False(t, result.Verified, "the quote of a virtual TPM alone verified: %+v", result.Checks)
+			assert.Equal(t, claims.RootVirtual, result.RootClass)
 		})
 	}
 }

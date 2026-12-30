@@ -185,10 +185,10 @@ func (a *Appraiser) ReferencePCRs(ctx context.Context, tenant, name string, bank
 	return pcrs, nil
 }
 
-// virtualAKCheck is the ak-certificate check of host evidence quoted with the
-// attestation key of a virtual TPM.
+// virtualAKCheck is the ak-certificate check of evidence quoted with the
+// attestation key of a virtual TPM and no proof of the TPM's host.
 func virtualAKCheck() AppraisalCheck {
-	return absentCheck(AppraisalCheckAKCertificate, "the attestation key is a virtual TPM's: host evidence needs the platform TPM's key")
+	return absentCheck(AppraisalCheckAKCertificate, "the attestation key is a virtual TPM's: its quote alone does not prove the host the TPM is on")
 }
 
 // AppraiseHost appraises host evidence against the tenant's reference values
@@ -214,7 +214,7 @@ func (a *Appraiser) AppraiseHost(ctx context.Context, tenant string, ev *HostEvi
 		PCRs:            ev.PCRs,
 		EventLog:        ev.EventLog,
 		ReferenceValues: ev.ReferenceValues,
-		platformTPM:     true,
+		// boundVirtualTPM stays unset: the key has to be the platform TPM's.
 	}
 	chainPEM, err := akChainPEM(ev.AKCertificate, ev.AKIntermediates)
 	if err != nil {
@@ -378,4 +378,18 @@ func hexDigests(digests [][]byte) string {
 		parts = append(parts, hexOrAbsent(digest))
 	}
 	return strings.Join(parts, "|")
+}
+
+// AppraiseBoundVirtualQuote is AppraiseQuote for a caller that has checked, for
+// this evidence, the host of the virtual TPM and the host's quote that binds
+// the virtual TPM's attestation key: it accepts the key of a virtual TPM, which
+// AppraiseQuote refuses. A Verified result covers the quote of the VM only, so
+// it is no answer to a request that carries no binding quote.
+func (a *Appraiser) AppraiseBoundVirtualQuote(ctx context.Context, tenant string, req *AppraiseQuoteRequest) (*AttestationResult, error) {
+	if req == nil {
+		return nil, ErrNilRequest
+	}
+	bound := *req
+	bound.boundVirtualTPM = true
+	return a.AppraiseQuote(ctx, tenant, &bound)
 }
