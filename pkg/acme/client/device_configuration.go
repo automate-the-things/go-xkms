@@ -269,7 +269,27 @@ func (c *Client) signJWS(url, kid, nonce string, payload []byte) (string, error)
 	if err != nil {
 		return "", fmt.Errorf("acme-client: JWS sign: %w", err)
 	}
-	return object.FullSerialize(), nil
+	serialized := object.FullSerialize()
+	if len(payload) == 0 {
+		// POST-as-GET (RFC 8555 section 6.3) carries "payload": "", which
+		// go-jose's serializer omits; the server needs the member present.
+		return withEmptyPayload(serialized)
+	}
+	return serialized, nil
+}
+
+// withEmptyPayload adds the empty "payload" member to a flattened JWS.
+func withEmptyPayload(serialized string) (string, error) {
+	var envelope map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(serialized), &envelope); err != nil {
+		return "", fmt.Errorf("acme-client: JWS envelope: %w", err)
+	}
+	envelope["payload"] = json.RawMessage(`""`)
+	out, err := json.Marshal(envelope)
+	if err != nil {
+		return "", fmt.Errorf("acme-client: JWS envelope: %w", err)
+	}
+	return string(out), nil
 }
 
 // accountOpaqueSigner adapts the account crypto.Signer, which may live in a

@@ -200,6 +200,7 @@ export interface TenantSettingsInfo {
   require_eab?: boolean;
   allow_endorse_01?: boolean;
   allow_enroll_01?: boolean;
+  waive_endorse_evidence?: boolean;
   compliance_config?: ComplianceConfigInfo;
 }
 

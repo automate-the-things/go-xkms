@@ -34,6 +34,11 @@ type ACMEChallenge struct {
 	// challenge type, and nil until this challenge has validated.
 	DeviceAttestation *DeviceAttestation `yaml:"device-attestation,omitempty" json:"device_attestation,omitempty"`
 
+	// Nonce is the base64url one-time nonce an endorse-01 challenge carries.
+	// Hardware evidence answering the challenge must bind it; the server
+	// clears it on the first answer, so it is never accepted twice.
+	Nonce string `yaml:"nonce,omitempty" json:"nonce,omitempty"`
+
 	// EKActivationID is, for endorse-01, the CA's id of the EK credential
 	// challenge the begin step started on this ACME challenge, and
 	// EKActivationExpires (RFC 3339) when it lapses (#2875). Only a

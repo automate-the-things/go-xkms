@@ -1384,12 +1384,18 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 	// it is audited now rather than after delivery. A finalization hook or a
 	// storage failure below may still abort the response, but it cannot unsign
 	// the certificate, and an audit trail that omitted it would be wrong.
+	var rooting []map[string]interface{}
+	if isEndorse01Order {
+		// Whether the EK was proven to be rooted in hardware is part of the
+		// record (go-xkms#2819).
+		rooting = append(rooting, endorseCertificateDetails(validated))
+	}
 	if auditErr := s.recordAudit(audit.EventCertificateIssued, audit.LogCertificateIssued(auditContext(r), s.auditLog,
 		auditAccountID(account.ID),
 		strconv.FormatUint(order.ID, 10),
 		cert.Subject.CommonName,
 		auditValidityDays(cert),
-		cert.SerialNumber.String())); auditErr != nil {
+		cert.SerialNumber.String(), rooting...)); auditErr != nil {
 		s.failOrder(ctx, orderDAO, order, account, start, w, common.ServerInternal("Failed to record audit event"))
 		return
 	}

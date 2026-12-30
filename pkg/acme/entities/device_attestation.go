@@ -74,6 +74,12 @@ type DeviceAttestation struct {
 	// to equal it and refuses a "dice" record without one. Nil for "tpm".
 	AttestedSPKI []byte `yaml:"attested-spki,omitempty" json:"attested_spki,omitempty"`
 
+	// EvidenceFormat is, for "endorse-01", the format of the hardware
+	// evidence that was verified with the answer. Empty when the answer
+	// carried none, because the tenant waives it (WaiveEndorseEvidence): the
+	// key is then not known to be rooted in hardware (go-xkms#2819).
+	EvidenceFormat string `yaml:"evidence-format,omitempty" json:"evidence_format,omitempty"`
+
 	// EKActivation is, for "endorse-01", the single-use token the CA minted
 	// when the device completed EK credential activation on the challenge
 	// (#2875): finalization passes it to the CA, which issues the EK

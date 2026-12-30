@@ -51,6 +51,11 @@ const (
 	// on them.
 	PurposeVMVendor CertPurpose = "vm-vendor"
 
+	// PurposeHardwareRoot identifies the roots that vouch for a device's
+	// hardware identity in endorse-01 evidence: the root a secure element's
+	// factory certificate chains to.
+	PurposeHardwareRoot CertPurpose = "hardware-root"
+
 	// PurposeAuthenticatorMaker identifies the roots of the makers of PIV
 	// cards and FIDO authenticators. pkg/attestation/keyuse anchors on them
 	// what such a device says of its own keys.
@@ -80,6 +85,7 @@ var validPurposes = map[CertPurpose]bool{
 	PurposeImageSigner:        true,
 	PurposeVMVendor:           true,
 	PurposeAuthenticatorMaker: true,
+	PurposeHardwareRoot:       true,
 	PurposeSynced:             true,
 }
 

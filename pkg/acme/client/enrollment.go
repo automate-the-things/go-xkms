@@ -37,6 +37,7 @@ import (
 	"golang.org/x/crypto/acme"
 
 	deviceattest01 "github.com/jeremyhahn/go-xkms/pkg/acme/challenges/device-attest-01"
+	endorse01 "github.com/jeremyhahn/go-xkms/pkg/acme/challenges/endorse-01"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/deviceconfig"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/endorsement"
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
@@ -126,6 +127,12 @@ type EnrollmentConfig struct {
 	// server matches the configuration template by the device's EK and this
 	// MAC. Empty downloads nothing.
 	MAC string `yaml:"mac,omitempty" json:"mac,omitempty" mapstructure:"mac"`
+
+	// Evidence, when set, answers endorse-01 with hardware evidence
+	// (go-xkms#2819): it is called with the challenge's one-time nonce and
+	// returns the evidence format name and the evidence that binds the
+	// nonce. Nil answers endorse-01 without evidence, as before.
+	Evidence EvidenceFunc `yaml:"-" json:"-" mapstructure:"-"`
 }
 
 // Validate validates the enrollment configuration
@@ -853,7 +860,17 @@ func (c *Client) RequestEndorsementKeyCertificate(ctx context.Context, config *E
 		if !ok {
 			return nil, caerrors.Wrap(caerrors.Malformed, ErrEKActivationUnsupported, "endorsement failed")
 		}
-		if err := c.activateEndorsement(ctx, activator, endorseChallenge); err != nil {
+
+		// With an evidence source, the completing POST also carries hardware
+		// evidence over the challenge's one-time nonce (go-xkms#2819).
+		var evidence *endorse01.Evidence
+		if config.Evidence != nil {
+			evidence, err = c.endorseEvidence(ctx, authzURL, endorseChallenge.URI, ekIdentifier, config.Evidence)
+			if err != nil {
+				return nil, caerrors.InternalServerError("endorsement failed: %v", err)
+			}
+		}
+		if err := c.activateEndorsement(ctx, activator, endorseChallenge, evidence); err != nil {
 			return nil, caerrors.InternalServerError("endorsement failed: EK credential activation: %v", err)
 		}
 
