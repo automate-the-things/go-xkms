@@ -4,36 +4,57 @@ This directory contains configuration files and examples for the xkms daemon (`x
 
 ## Files
 
-- `xkmsd.yaml.example` - Longer commented example. It has no `barrier` or `ca` section, so `xkmsd` refuses it as it is; see the [key reference](../docs/configuration/api.md) for every section
-- `xkmsd.yaml` - Minimal working configuration for development/testing
+- `xkmsd.yaml` - Default xkmsd configuration. It keeps its data in `xkms-data/` under the working directory
+- `xkmsd.yaml.example` - Commented reference of the options. It is not a working configuration: `barrier.enabled` is `false` and there is no `ca` section, so `xkmsd` refuses to start with it
+- `xkmsd-dev.yaml` - Development configuration with debug logging
+- `xkmsd-local.yaml` - Local development without Docker, with its data in `/tmp/xkms-local`
+- `xkmsd-integration.yaml` - Configuration for the integration tests
+- `quicbaasd-integration.yaml` - quicbaasd fixture for `make integration-test-logins-quicbaas`
+- `xkms-client.yaml` - Example configuration for the `xkmsctl` client
 - `xkmsd.service` - Systemd service unit file
+- `install.sh` - Installation script
+- `CHANGES.md` - Notes on the configuration and signal handling of the daemon
 - `README.md` - This file
 
 ## Quick Start
 
 ### Development/Testing
 
-1. Copy the minimal config:
+1. Build the binaries and copy the default config:
    ```bash
+   make build-server build-cli
    cp configs/xkmsd.yaml /tmp/xkmsd-dev.yaml
    ```
 
-2. Provision the data directory once. `XKMS_SO_PIN` is a PIN you choose:
+2. Set `protocols.rest: true` in `/tmp/xkmsd-dev.yaml`. The server is unsealed
+   over the REST port, and the default file leaves REST off.
+
+3. Initialize the deployment. The Security Officer PIN is also the passphrase
+   that unseals the server:
    ```bash
-   export XKMS_SO_PIN='<your SO PIN>'
-   ./bin/xkmsd init --config /tmp/xkmsd-dev.yaml
+   build/bin/xkmsd init --config /tmp/xkmsd-dev.yaml --so-pin "$SO_PIN" --hostname localhost
    ```
 
-3. Start the daemon:
+4. Start the daemon from the same directory:
    ```bash
-   ./bin/xkmsd -c /tmp/xkmsd-dev.yaml
+   build/bin/xkmsd -c /tmp/xkmsd-dev.yaml
    ```
 
-4. Unseal it from another terminal, after every start (HTTP 204 is success):
+5. The server starts sealed. Unseal it from a second terminal, after every start:
    ```bash
-   printf '{"secret":"%s"}' "$(printf '%s' "$XKMS_SO_PIN" | base64 -w0)" |
-     curl -k -X POST -H 'Content-Type: application/json' --data-binary @- \
-       https://127.0.0.1:8443/v1/barrier/unseal
+   curl --cacert xkms-data/storage/unified-tls/cert.pem \
+     -X POST https://localhost:8443/v1/barrier/unseal \
+     -H "Content-Type: application/json" \
+     -d "{\"secret\": \"$(printf '%s' "$SO_PIN" | base64 -w0)\"}"
+   ```
+
+6. List the keys as the administrator that `xkmsd init` created:
+   ```bash
+   build/bin/xkmsctl --server "$PWD/xkms-data/xkms.sock" \
+     --tls-cert xkms-data/storage/admin-cert.pem \
+     --tls-key xkms-data/storage/admin-key.pem \
+     --tls-ca xkms-data/storage/unified-tls/ca-bundle.pem \
+     key list
    ```
 
 ### Production Installation
@@ -57,17 +78,23 @@ This directory contains configuration files and examples for the xkms daemon (`x
    sudo chmod 640 /etc/xkms/xkmsd.yaml
    sudo vi /etc/xkms/xkmsd.yaml  # Customize as needed
    ```
+   Set `protocols.rest: true`, because the server is unsealed over the REST port.
 
 4. Install the binary:
    ```bash
-   sudo cp bin/xkmsd /usr/bin/xkmsd
+   sudo cp build/bin/xkmsd /usr/bin/xkmsd
    sudo chown root:root /usr/bin/xkmsd
    sudo chmod 755 /usr/bin/xkmsd
    ```
 
-5. Install and enable the systemd service. Before its first start, provision
-   the node, and unseal it after each start, as in
-   [First-Time Setup](../deploy/README.md#first-time-setup):
+5. Initialize the deployment as the `xkms` user, in the directory the service
+   runs in:
+   ```bash
+   sudo -u xkms sh -c 'cd /var/lib/xkms && exec xkmsd init \
+     --config /etc/xkms/xkmsd.yaml --so-pin "$1" --hostname localhost' sh "$SO_PIN"
+   ```
+
+6. Install and enable the systemd service:
    ```bash
    sudo cp configs/xkmsd.service /etc/systemd/system/
    sudo systemctl daemon-reload
@@ -75,7 +102,15 @@ This directory contains configuration files and examples for the xkms daemon (`x
    sudo systemctl start xkmsd
    ```
 
-6. Check the service status:
+7. Unseal the server. Do this after every start:
+   ```bash
+   sudo curl --cacert /var/lib/xkms/xkms-data/storage/unified-tls/cert.pem \
+     -X POST https://localhost:8443/v1/barrier/unseal \
+     -H "Content-Type: application/json" \
+     -d "{\"secret\": \"$(printf '%s' "$SO_PIN" | base64 -w0)\"}"
+   ```
+
+8. Check the service status:
    ```bash
    sudo systemctl status xkmsd
    sudo journalctl -u xkmsd -f
@@ -99,7 +134,7 @@ Options:
 
 ## Environment Variables
 
-Precedence is flags > environment > file > defaults
+For configuration keys, precedence is flags > environment > file > defaults
 ([docs/xkmsd-configuration/](../docs/xkmsd-configuration/)). Every key in the
 file resolves from `XKMS_<SECTION>_<KEY>` — the key's path joined by
 underscores and uppercased, e.g. `server.host` → `XKMS_SERVER_HOST`,
@@ -109,11 +144,10 @@ present but empty is a value: `XKMS_SERVER_HOST=` binds every interface even
 when the file pins a host.
 
 ### Server Configuration
-- `XKMS_CONFIG` - Configuration file path; when set, it replaces the `--config` value
+- `XKMS_CONFIG` - Configuration file path. When set, it wins over `--config`. `xkmsd init` does not read it
 - `XKMS_SERVER_HOST` - Server host address
 - `XKMS_SERVER_REST_PORT` - REST API port
 - `XKMS_SERVER_GRPC_PORT` - gRPC server port
-- `XKMS_SERVER_QUIC_PORT` - Checked when `protocols.quic` is on, but not used: HTTP/3 is served on the REST port
 - `XKMS_SERVER_MCP_PORT` - MCP server port
 - `XKMS_REST_HTTP3` - HTTP/3 on the REST port (`true`/`false`, default `true`); `false` binds no UDP socket and sends no `Alt-Svc`
 
@@ -125,7 +159,7 @@ when the file pins a host.
 - `XKMS_LOGGING_FORMAT` - Log format (json, text, console)
 
 ### Storage Configuration
-- `XKMS_DATASTORE_PATH` - Data storage directory
+- `XKMS_DATASTORE_PATH` - Datastore directory
 
 ### RNG Configuration
 - `XKMS_RNG_MODE` - RNG mode (auto, software, tpm2, pkcs11)
@@ -145,10 +179,10 @@ To reload the configuration without restarting:
 ```bash
 sudo systemctl reload xkmsd
 # or
-sudo kill -HUP $(cat /var/run/xkmsd.pid)
+sudo kill -HUP $(pidof xkmsd)
 ```
 
-**Note:** Only the `logging` and `auth` sections are reloaded. Changes to protocols, backends, or network settings require a full restart:
+**Note:** Only the logging and authentication configuration can be reloaded. Changes to protocols, backends, or network settings require a full restart:
 
 ```bash
 sudo systemctl restart xkmsd
@@ -161,14 +195,14 @@ sudo systemctl restart xkmsd
 Enable/disable different communication protocols:
 
 - `unix` - Unix domain socket (recommended for local access)
-- `rest` - REST API over HTTPS (`xkmsd` refuses to serve without TLS)
-- `grpc` - gRPC over TCP
-- `quic` - HTTP/3, on the REST port
+- `rest` - REST API over HTTPS, with HTTP/3 on the same port number unless `rest.http3` is `false`
+- `grpc` - gRPC over TLS
 - `mcp` - Model Context Protocol (JSON-RPC)
 
 ### Unix Socket Protocol
 
-The Unix socket serves gRPC over TLS.
+The Unix socket serves gRPC over TLS. Callers authenticate as they do on the
+network ports. There is no option for another protocol.
 
 ### Backends
 
@@ -186,9 +220,9 @@ Supported key storage backends:
 ### Security Features
 
 - **TLS/mTLS** - Mutual TLS authentication
-- **Rate Limiting** - Login attempts and ACME requests; the `ratelimit` section has no effect
-- **Authentication** - JWT, mTLS, or a composite of them
-- **Audit Logging** - To a file when `auth.audit.enabled` and `auth.audit.path` are set, otherwise the last 1024 records in memory
+- **Rate Limiting** - Request rate limiting per client
+- **Authentication** - JWT or mTLS auth, or both (`composite`)
+- **Audit Logging** - Structured JSON logging
 - **Health Checks** - Kubernetes-compatible health endpoints
 
 ## Troubleshooting
@@ -205,27 +239,33 @@ sudo journalctl -u xkmsd -f
 
 ### Test connectivity
 ```bash
-# REST API, when protocols.rest is on. -k accepts a development root.
+# REST API (needs protocols.rest: true). It answers 503 while the server is sealed.
 curl -k https://localhost:8443/health
 ```
 
-### Validate configuration
-There is no separate check command. `xkmsd` checks the whole configuration when
-it starts, and its log names each setting it refuses.
+### Check the configuration
+
+`xkmsd` checks the configuration when it starts. If it refuses to start, the
+error in the log names the setting. For an insecure configuration, the `gaps`
+field lists each setting to turn on.
+```bash
+sudo journalctl -u xkmsd -e
+```
 
 ### Permission issues
 
-If you encounter permission errors:
+If you encounter permission errors (the paths are those of `configs/xkmsd.yaml`
+under the systemd service):
 
 ```bash
 # Check directory permissions
-ls -la /var/lib/xkms /var/run/xkms
+sudo ls -la /var/lib/xkms /var/lib/xkms/xkms-data
 
 # Check socket permissions
-ls -la /var/run/xkms/xkms.sock
+sudo ls -la /var/lib/xkms/xkms-data/xkms.sock
 
 # Verify user can access socket
-sudo -u xkms stat /var/run/xkms/xkms.sock
+sudo -u xkms stat /var/lib/xkms/xkms-data/xkms.sock
 ```
 
 ## Security Considerations

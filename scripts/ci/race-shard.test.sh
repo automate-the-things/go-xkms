@@ -7,6 +7,9 @@
 #  2. Package discovery fails closed: a failing `go list` fails race-rest-pkgs
 #     instead of handing a partial list to the suite, and the shard and
 #     race-rest lists together cover the discovered set with no overlap.
+#  3. The two parts CI runs coverage-race-rest in (#2837) run every package
+#     and every test once: part rest skips exactly the test part core-profile
+#     selects, and part core-profile fails when that test did not run.
 #
 # Run from anywhere: bash scripts/ci/race-shard.test.sh
 set -u
@@ -112,6 +115,79 @@ if rest FAKE_SCOPE="$scope example.com/m/pkg/ghost"; then
 	fail "race-rest-pkgs passed with a shard package outside the module list"
 else
 	pass "race-rest-pkgs fails when the shards and race-rest do not partition the module"
+fi
+
+# --- 3. the parts rest and core-profile ------------------------------------
+
+# partgo answers go list as fakego does, records each go test and prints the
+# core test's RUN line for a -run of it (unless FAKE_NO_RUN is set).
+core=TestCoreProfile_StartsAndRefusesOptional
+cat > "$tmp/partgo" <<EOF
+#!/usr/bin/env bash
+if [ "\$1" != test ]; then exec "$tmp/fakego" "\$@"; fi
+shift
+sel=all pkgs= nosim=1
+while [ \$# -gt 0 ]; do
+	case "\$1" in
+	-run | -skip) sel="\$1 \$2"; shift ;;
+	-timeout) shift ;;
+	-tags=*tpm_simulator*) nosim= ;;
+	-*) ;;
+	*) pkgs="\$pkgs \$1" ;;
+	esac
+	shift
+done
+[ -n "\$nosim" ] && sel=nosim pkgs=
+echo "\$sel|\$pkgs" >> "$tmp/tests"
+if [ -z "\${FAKE_NO_RUN:-}" ]; then echo "=== RUN   $core"; fi
+EOF
+chmod +x "$tmp/partgo"
+part() {
+	: > "$tmp/tests"
+	env -u CI PATH="$tmp/bin:$PATH" make --no-print-directory coverage-race-rest GO="$tmp/partgo" COVERAGE_DIR="$tmp/cov" \
+		FAKE_MODULE="$module" FAKE_SCOPE="$scope" "$@" >"$tmp/out" 2>&1
+}
+expect_part() {
+	local name=$1 want=$2 got
+	if ! part RACE_REST_PART="$name"; then
+		fail "part $name failed: $(tail -3 "$tmp/out")"
+		return
+	fi
+	got=$(cat "$tmp/tests")
+	if [ "$got" = "$want" ]; then
+		pass "part $name runs what it should"
+	else
+		fail "part $name ran [$got], want [$want]"
+	fi
+}
+restpkgs="example.com/m/internal/x example.com/m/pkg/tpm2"
+expect_part all "all| $restpkgs
+nosim|"
+expect_part rest "-skip ^$core\$| $restpkgs
+nosim|"
+expect_part core-profile "-run ^$core\$| ./internal/buildgates"
+if part RACE_REST_PART=core-profile FAKE_NO_RUN=1; then
+	fail "part core-profile passed although $core did not run"
+else
+	pass "part core-profile fails when $core did not run"
+fi
+if part RACE_REST_PART=other || [ -s "$tmp/tests" ]; then
+	fail "an unknown RACE_REST_PART is accepted"
+else
+	pass "an unknown RACE_REST_PART is refused"
+fi
+# -skip reaches every package, so the name must be declared once, in the
+# package part core-profile runs.
+decl=$(grep -rlE --include='*_test.go' "^func $core\(" cmd examples internal pkg scripts test 2>/dev/null)
+if [ "$decl" = internal/buildgates/core_profile_test.go ]; then
+	pass "$core is declared once, in internal/buildgates"
+else
+	fail "$core is declared in [$decl], want internal/buildgates/core_profile_test.go alone"
+fi
+if make --no-print-directory -s race-rest-pkgs 2>"$tmp/err" | grep -q '/internal/buildgates$'; then
+	pass "race-rest-pkgs holds internal/buildgates, so part rest runs its other tests"
+else
+	fail "race-rest-pkgs does not list internal/buildgates: $(tail -3 "$tmp/err")"
 fi
 
 if [ "$fails" -ne 0 ]; then

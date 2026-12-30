@@ -1,6 +1,6 @@
 # ACME GUIs — Architecture
 
-> **Status: NORMATIVE** · Feature: `acme` · Repo: `go-xkms` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `acme` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 The ACME GUIs are two Svelte 5 single-page apps (admin, client) built once
 and embedded in Go. Each bundle runs unchanged in every host; only the API
@@ -94,8 +94,10 @@ bindings:
 `pkg/acme/gui/admin/app.go`, `pkg/acme/gui/client/app.go`,
 `cmd/acme-client/gui.go`, `cmd/acme-client/serve.go` and
 `cmd/xkmsctl/acme_gui.go` carry `//go:build gui`. Without the tag,
-`trusted-acme-client` returns `ErrGUINotAvailable` for the window and needs
-neither cgo nor WebKit2GTK. `xkmsd` embeds the admin bundle with no tag.
+`trusted-acme-client` has no window and no `serve`, prints its help text when
+run with no subcommand, and needs neither cgo nor WebKit2GTK. A binary whose
+window opens also needs the Wails `production` tag; with `gui` alone Wails
+links a stub. `xkmsd` embeds the admin bundle with no tag.
 
 ## Package layout
 

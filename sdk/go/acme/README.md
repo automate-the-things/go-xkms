@@ -23,7 +23,8 @@ import (
 func main() {
     // Create client via Unix socket (recommended for local)
     client, err := trustedca.NewClient("/var/run/trusted-ca.sock",
-        trustedca.WithUnix("/var/run/trusted-ca.sock"))
+        trustedca.WithUnix("/var/run/trusted-ca.sock"),
+    )
     if err != nil {
         log.Fatal(err)
     }
@@ -37,20 +38,16 @@ func main() {
         log.Fatal(err)
     }
     log.Printf("ACME Directory: %+v", dir.Directory)
-
-    // Create account
-    account, err := client.Account().Create(ctx, &trustedca.CreateAccountRequest{
-        Contact:              []string{"mailto:admin@example.com"},
-        TermsOfServiceAgreed: true,
-    })
-    if err != nil {
-        log.Fatal(err)
-    }
-    log.Printf("Account ID: %s", account.Account.ID)
 }
 ```
 
+The SDK sends a request body as plain JSON. It does not sign a request as a JWS,
+which RFC 8555 requires for ACME POST requests.
+
 ## Connection Options
+
+An `http://` or `https://` address selects REST. Any other address needs a
+transport option: `NewClient` refuses it without one.
 
 ### Unix Socket (Recommended for Local)
 
@@ -66,7 +63,7 @@ An `https://` address selects REST. An address with no scheme and no transport
 option selects gRPC, which `NewClient` refuses.
 
 ```go
-client, err := trustedca.NewClient("https://acme.example.com:8443",
+client, err := trustedca.NewClient("https://acme.example.com:443",
     trustedca.WithTLS(trustedca.TLSConfig{
         CertFile:   "client.crt",
         KeyFile:    "client.key",
@@ -122,33 +119,33 @@ client, err := trustedca.NewClient("embedded://local",
 | `Certificate()` | Certificate operations (get, revoke) |
 | `Directory()` | ACME directory operations |
 | `Nonce()` | Nonce generation |
-| `Admin()` | Admin API: tenants, EAB, accounts, certificates, roles and users |
+| `Admin()` | Admin API operations |
+| `Workflow()` | Combined ACME workflows |
 
 ## Configuration Options
 
 ```go
-client, err := trustedca.NewClient("https://acme.example.com:8443",
+client, err := trustedca.NewClient("https://acme.example.com:443",
     // TLS configuration
     trustedca.WithTLS(trustedca.TLSConfig{
-        CertFile:           "client.crt",
-        KeyFile:            "client.key",
-        CAFile:             "ca.crt",
-        ServerName:         "acme.example.com",
-        InsecureSkipVerify: false, // Never use in production
+        CertFile:   "client.crt",
+        KeyFile:    "client.key",
+        CAFile:     "ca.crt",
+        ServerName: "acme.example.com",
     }),
 
     // Timeouts
     trustedca.WithTimeout(30*time.Second),
     trustedca.WithKeepalive(10*time.Second, 5*time.Second),
 
-    // Retry configuration
+    // Retry configuration (REST only)
     trustedca.WithRetry(3, 100*time.Millisecond),
     trustedca.WithMaxRetryBackoff(30*time.Second),
 
     // Connection pooling (gRPC only)
     trustedca.WithConnectionPool(10, 100),
 
-    // Logging
+    // Logger (stored; no transport writes to it)
     trustedca.WithLogger(slog.Default()),
 )
 ```
@@ -178,10 +175,10 @@ if err != nil {
     }
 
     // Get error details
-    var tcErr *caerrors.CAError
-    if errors.As(err, &tcErr) {
+    var caErr *caerrors.CAError
+    if errors.As(err, &caErr) {
         log.Printf("Operation: %s, Code: %s, Message: %s",
-            tcErr.Op, tcErr.Code, tcErr.Message)
+            caErr.Op, caErr.Code, caErr.Message)
     }
 }
 ```
@@ -190,16 +187,20 @@ if err != nil {
 
 The SDK supports multiple transport protocols:
 
-| Protocol | Port | Use Case |
-|----------|------|----------|
-| gRPC | 9443 | Admin API only, through `admin.NewClient`; `NewClient` refuses gRPC because ACME is HTTP with JWS |
-| REST | 8443 | Web clients, external systems |
-| QUIC | 9444 | Low-latency, mobile clients |
-| Unix | /run/trusted-ca.sock | Local IPC, CLI |
-| MCP | 9445 | AI/LLM integration |
-| Embedded | - | Testing, embedded scenarios |
+| Protocol | Option | Use Case |
+|----------|--------|----------|
+| REST | `WithREST()` | Web clients, external systems |
+| QUIC | `WithQUIC()` | Low-latency, mobile clients |
+| Unix | `WithUnix(path)` | Local IPC, CLI |
+| MCP | `WithMCP()` | AI/LLM integration |
+| Embedded | `WithEmbedded(service)` | Testing, embedded scenarios |
+
+The SDK has no default ports: give the port in the address. gRPC carries only
+the Admin API, not ACME. `NewClient` refuses the gRPC transport.
 
 ## Development
+
+Run these in `sdk/go`:
 
 ```bash
 # Run unit tests
@@ -208,14 +209,8 @@ make test
 # Run linter
 make lint
 
-# Generate coverage report
-make coverage
-
-# Run integration tests
-make integration-test
-
-# Run benchmarks
-make bench
+# Run the tests with coverage
+make test-coverage
 ```
 
 ## License

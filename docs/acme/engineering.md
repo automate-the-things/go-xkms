@@ -1,6 +1,6 @@
 # ACME GUIs — Engineering Guide
 
-> **Status: NORMATIVE** · Feature: `acme` · Repo: `go-xkms` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `acme` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 How to build, develop and test the ACME GUIs: the npm workspace in
 `pkg/acme/web` and the Go hosts in `pkg/acme/gui`, `cmd/acme-client` and
@@ -26,7 +26,8 @@ sudo dnf install gtk3-devel webkit2gtk4.0-devel
 ```
 
 Distributions that ship only WebKit2GTK 4.1 need the `webkit2_41` tag as
-well: `-tags gui,webkit2_41`. `make build-cli-gui` already passes it.
+well: `-tags "gui production webkit2_41"`. `make build-cli-gui` already
+passes it.
 
 ## Building
 
@@ -49,7 +50,8 @@ npm run build     # admin, then client
 | `npm run preview:admin` / `preview:client` | Serve the built bundle |
 | `npm run check` | `svelte-check` on both apps |
 
-No Makefile target builds `pkg/acme/web`.
+No Makefile target builds `pkg/acme/web`. `make test-web` runs the admin
+app's unit tests.
 
 ### Go binaries
 
@@ -64,8 +66,11 @@ make build-cli-gui
 go build -o bin/trusted-acme-client ./cmd/acme-client
 
 # trusted-acme-client with the desktop window and serve
-go build -tags gui -o bin/trusted-acme-client ./cmd/acme-client
+CGO_ENABLED=1 go build -tags "gui production webkit2_41" -o bin/trusted-acme-client ./cmd/acme-client
 ```
+
+The `production` tag is needed for a window that opens: with `-tags gui`
+alone the code compiles, but Wails links a stub instead of a webview.
 
 No Makefile target builds `cmd/acme-client`. `cmd/acme-client/wails.json`
 lets `wails build` run from `cmd/acme-client`; its frontend build command is
@@ -191,7 +196,7 @@ All take props with `export let`, except `StepIndicator`, which uses
 | `FormField` | `label`, `error`, `required`, `hint`, `id` | |
 | `LoadingSpinner` | `size`, `color` | |
 | `Modal` | `open`, `title`, `size`, `closeable` | `close` |
-| `Pagination` | `currentPage`, `totalPages` | page change |
+| `Pagination` | `currentPage`, `totalPages` | `pageChange` |
 | `Sidebar` | `items`, `activeView`, `collapsed`, `title` (default "Trusted CA") | `navigate` |
 | `StatusBadge` | `status` | |
 | `StepIndicator` | `steps`, `currentIndex` | |
@@ -226,11 +231,11 @@ them to the store's class.
 ```bash
 cd pkg/acme/web
 npm run check                              # svelte-check, both apps
-npm --workspace @trustedca/admin test      # node --test test/ (admin only)
+npm -w packages/admin test                 # node --test test/*.test.ts (admin only)
 ```
 
-The admin package's `test` script runs `node --test test/` (order lookup
-and order path tests). The client package has no test script.
+The admin tests cover creating a tenant and looking up an order.
+`make test-web` runs them too. The client package has no test script.
 
 ### Go routers and hosts
 
@@ -246,10 +251,10 @@ router.ServeHTTP(w, req)
 | Test | Checks |
 |------|--------|
 | `pkg/acme/gui/admin/api/admin_api_test.go`, `order_account_test.go` | Admin router handlers |
-| `pkg/acme/gui/client/api/client_api_test.go`, `security_test.go`, `device_handlers_simulator_test.go` | Client router handlers, origin check, device routes |
+| `pkg/acme/gui/client/api/client_api_test.go`, `security_test.go`, `device_handlers_simulator_test.go` (`tpm_simulator`) | Client router handlers, origin check, device routes |
 | `pkg/acme/gui/admin/spa_routes_test.go` (`gui`) | Router serves exactly the paths the admin app calls |
 | `pkg/acme/gui/admin/spa_envelope_test.go` (`gui`) | The embedded bundle keeps the list envelope |
-| `pkg/acme/gui/admin/app_security_test.go` (`gui`) | Desktop host security |
+| `pkg/acme/gui/admin/app_security_test.go`, `pkg/acme/gui/client/app_security_test.go` (`gui`) | Desktop host security |
 
 ```bash
 go test ./pkg/acme/gui/...                                            # no gui tag
@@ -261,21 +266,17 @@ The desktop hosts bind no port, so you cannot `curl` a running window; use
 
 ### Integration
 
-`test/integration/acmeserver/acmeserver_gui_test.go` checks that the admin
-app is served at `/ui/admin/`, falls back to `index.html`, serves static
-assets, and answers 404 for a missing asset:
-
-```bash
-make integration-test-acmeserver
-```
-
-Run it in the devcontainer, as with every integration suite.
+`test/integration/acmeserver/acmeserver_gui_test.go` (`integration` tag)
+requests the admin app at `/ui/admin/`, its client-side routes, static assets
+and a missing asset. The app handler answers `index.html` for any path that
+is not a file, so a missing asset is a 200 with the page. No Makefile target
+runs this package.
 
 ### Build check
 
 ```bash
 cd pkg/acme/web && npm run build && npm run check
-go build -tags gui ./cmd/acme-client
+CGO_ENABLED=1 go build -tags "gui production webkit2_41" ./cmd/acme-client
 make build-cli-gui
 ```
 
@@ -283,7 +284,7 @@ make build-cli-gui
 
 | What you see | What it means | What to do |
 |--------------|---------------|------------|
-| `ErrGUINotAvailable` at run time | Built without `-tags gui` | Rebuild with `-tags gui` |
+| `trusted-acme-client` prints its help text although a display is set | Built without `-tags gui` | Rebuild with the tags above |
 | Link errors about GTK or WebKit | Missing development libraries, or 4.1 only | Install the packages above; add `webkit2_41` for WebKit2GTK 4.1 |
 | cgo errors | cgo disabled or no compiler | `CGO_ENABLED=1` and install `gcc` |
 | Vite cannot resolve `@trustedca/shared` | Stale `node_modules` | `rm -rf node_modules && npm ci && npm run build` |

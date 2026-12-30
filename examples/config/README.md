@@ -6,8 +6,8 @@ This directory contains example configuration files for different go-xkms server
 
 | File | Description | Protocols |
 |------|-------------|-----------|
-| config-default.yaml | Local use on 127.0.0.1 | Unix socket |
-| config-server.yaml | Unified server | REST, gRPC, QUIC, MCP |
+| config-default.yaml | Local use through the Unix socket | Unix socket |
+| config-server.yaml | Unified server | Unix socket, REST, gRPC, QUIC, MCP |
 | config-rest.yaml | REST-only server | REST |
 | config-grpc.yaml | gRPC-only server | gRPC |
 | config-quic.yaml | QUIC-only server | QUIC |
@@ -28,22 +28,20 @@ This directory contains example configuration files for different go-xkms server
    [Docker quick start](../../docs/deployment/user.md#2-create-a-minimal-config)
    for both sections, provisioning and unseal
 
-3. Run the container:
+3. Build the image and run the container:
    ```bash
+   make docker-build-server
    docker run -d \
      -v "$PWD/configs:/etc/xkms:ro" \
-     -v xkms-data:/var/lib/xkms \
-     -p 127.0.0.1:8443:8443 \
+     -p 8443:8443 \
      go-xkms-server:latest
    ```
 
 ### With Docker Compose
 
-1. Copy configs to the appropriate names:
+1. Copy the config to the name the image reads, `/etc/xkms/config.yaml`:
    ```bash
    cp examples/config/config-server.yaml configs/config.yaml
-   cp examples/config/config-rest.yaml configs/config-rest.yaml
-   cp examples/config/config-grpc.yaml configs/config-grpc.yaml
    ```
 
 2. Start services from the repository root (the Makefile has no target for
@@ -104,12 +102,11 @@ auth:
   mtls: true
 
   # Role-based authorization for every transport. Roles and permissions live in
-  # the qrdb identity plane, so this requires datastore.mode "standalone";
-  # otherwise the authorizer cannot be built and every transport would
-  # authorize every request, which the daemon refuses to start with.
+  # the qrdb identity plane, which every deployment has.
   enable_rbac: true
 
-  # JWT example. public_key_file is required for type jwt; the daemon refuses to start without it.
+  # JWT example. public_key_file is required for type jwt; the
+  # daemon refuses to start without it.
   # type: jwt
   # jwt:
   #   public_key_file: /etc/xkms/jwt-public.pem
@@ -137,7 +134,7 @@ backends:
     enabled: true
     library: /usr/lib/softhsm/libsofthsm2.so
     token: xkms-token
-    pin: credential://pkcs11-pin  # A reference, never the PIN itself
+    pin: credential://pkcs11-user-pin
 
   awskms:
     enabled: true
@@ -156,25 +153,34 @@ backends:
     address: https://vault.example.com:8200
 ```
 
-## Environment Variables
+## Secrets
 
-`xkmsd` does not expand `${NAME}` in the file. Leave the AWS keys out and the
-backend uses the default AWS credential chain, which reads the standard
-variables:
+The fields `pin`, `secret_key`, `client_secret` and `token` (Vault) of the
+backends do not take the secret itself. They take a reference to a credential
+that the server holds, `credential://<name>`:
 
 ```yaml
 backends:
   awskms:
     enabled: true
     region: us-east-1
+    access_key: AKIAEXAMPLE
+    secret_key: credential://aws-secret-key
 ```
 
-Then set in Docker:
+`xkmsctl credential submit` gives the server a credential, and
+`xkmsctl credential list` shows the names it holds.
+
+## Environment Variables
+
+An environment variable overrides a key of the file. Its name is `XKMS_` and
+the path of the key in capitals, with `_` between the parts. The file itself
+does not expand `${VAR}`.
 
 ```bash
 docker run -d \
-  -e AWS_ACCESS_KEY_ID=xxx \
-  -e AWS_SECRET_ACCESS_KEY=yyy \
+  -v "$PWD/configs:/etc/xkms:ro" \
+  -e XKMS_LOGGING_LEVEL=debug \
   go-xkms-server:latest
 ```
 
@@ -194,29 +200,29 @@ docker run -d \
      type: mtls
    ```
 
-3. **Use environment variables for secrets**:
+3. **Keep secrets out of config files**:
    - Don't commit credentials to config files
-   - Use Docker secrets, Kubernetes secrets, or env vars
+   - Use `credential://<name>` references (see [Secrets](#secrets))
 
 4. **Limit request rates in front of the server**: `xkmsd` limits login
    attempts and ACME requests only. The `ratelimit` section has no effect.
 
 5. **Mount configs as read-only**:
    ```bash
-   -v $(PWD)/configs:/etc/xkms:ro
+   -v "$PWD/configs:/etc/xkms:ro"
    ```
 
 ## Troubleshooting
 
 ### Invalid config
 
-Run the server in the foreground. It exits at once on an invalid config, and the
-error names the setting:
+The server checks the file when it starts, and stops with an error that names
+the problem. There is no separate validate flag. Run it in the foreground to
+see the error:
 ```bash
 docker run --rm \
   -v "$PWD/configs:/etc/xkms:ro" \
-  go-xkms-server:latest \
-  --config /etc/xkms/config.yaml
+  go-xkms-server:latest
 ```
 
 ### Permission errors

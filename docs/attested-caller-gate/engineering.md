@@ -1,6 +1,6 @@
 # Attested caller gate
 
-> **Status: NORMATIVE** · Feature: `attested-caller-gate` · Repo: `go-xkms` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `attested-caller-gate` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 The gate refuses chosen permissions to a caller that has not proved the state
 of its machine with a TPM quote. It runs after authentication and after RBAC,
@@ -39,7 +39,7 @@ embeds it:
 |---|---|
 | `Mode` | The mode for a module host; empty means `required` |
 | `Quote` | The policy the quote is judged by, PCR values included |
-| `DeviceIdentity` | Optional: also require a DevID certificate. Its roots are the `idevid-issuer` roots of the trust-root store, read live |
+| `DeviceIdentity` | Optional: also require a DevID certificate. Its roots are the `idevid-issuer` roots of the trust-root store, read live. When its own `Anchors` is set as well, the certificate must chain to both |
 | `Permissions` | The permissions the gate covers. Required |
 | `MaxEvidenceAge` | How old accepted evidence may be. Required, above zero |
 
@@ -67,7 +67,8 @@ verified client certificate's public key.
 ## Evidence store and failure
 
 Evidence is kept in the go-qrdb database `peergate`, for at most 100,000
-callers and 24 hours. Until the datastore is bound the gate refuses: it fails
+callers by default. A record older than 24 hours may be evicted when the store
+is full, never while it has room. Until the datastore is bound the gate refuses: it fails
 closed. Typed errors: `ConfigError`, `ModeError`, `PeerCertificateError`,
 `ChallengeError`, `AttestedPeerError`, `CapacityError`, `StoreError`,
 `QuoteError` and `NonceError`.

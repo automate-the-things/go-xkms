@@ -1,6 +1,6 @@
 # Confidential VM appraisal
 
-> **Status: NORMATIVE** · Scope: go-xkms · Last verified: 2026-12-10
+> **Status: NORMATIVE** · Scope: go-xkms · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Scope
@@ -13,7 +13,7 @@ SEV-SNP and TDX are two evidence formats registered behind the Verifier's format
 
 ## Built so far
 
-`AppraiseSNP` (`pkg/attestation/vmevidence/appraise_snp.go`) appraises an SEV-SNP report. Only its tests call it: no server path uses it yet, and no evidence format is registered outside tests. TDX quotes have signature, collateral and nonce checks, but no appraisal against reference values.
+`AppraiseSNP` (`pkg/attestation/vmevidence/appraise_snp.go`) appraises an SEV-SNP report. Only its tests call it: no server path uses it yet, and the server's format registry (`pkg/compose/attestation_formats.go`) holds no confidential-VM format. TDX quotes have signature, collateral and nonce checks, but no appraisal against reference values.
 
 ## Planned
 

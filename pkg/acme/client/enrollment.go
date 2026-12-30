@@ -782,7 +782,7 @@ func (c *Client) RequestEndorsementKeyCertificate(ctx context.Context, config *E
 
 	// Ask for the TPM's manufacturer, model and firmware version to be
 	// recorded in the EK certificate's subjectAltName (TCG EK Credential
-	// Profile v2.6 §3.2.9) and for its TPM specification attribute. A later
+	// Profile v2.7 §3.2.9) and for its TPM specification attribute. A later
 	// enroll-01 names the TPM by its manufacturer (TCG DevID v1 r12 §8.1),
 	// and a TPM that needs endorse-01 has no manufacturer EK certificate to
 	// supply any of them from. The CA refuses a request missing any of them.
@@ -891,7 +891,7 @@ func (c *Client) RequestEndorsementKeyCertificate(ctx context.Context, config *E
 
 	// Create CSR with the account signer (the CA will issue a certificate
 	// for the EK public key based on the order's permanent identifier)
-	csrDER, err := x509.CreateCertificateRequest(rand.Reader, template, c.accountSigner)
+	csrDER, err := x509.CreateCertificateRequest(rand.Reader, template, c.AccountSigner())
 	if err != nil {
 		return nil, caerrors.BadCSRError("endorsement failed: failed to create CSR: %v", err)
 	}

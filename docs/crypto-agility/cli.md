@@ -1,6 +1,6 @@
 # Cryptographic agility — CLI
 
-> **Status: NORMATIVE** · Feature: `crypto-agility` · Repo: `go-xkms` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `crypto-agility` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 Binary: `xkmsctl`. The `crypto-policy` verbs read and replace a crypto policy:
 per use, the algorithms allowed, the minimum strength, the required class and
@@ -59,4 +59,6 @@ write is refused when:
 - `--revision` is not the stored revision, because someone else replaced the
   policy since you read it;
 - a tenant policy allows something the operator's does not;
-- the scope is `operator` and the caller is not a system-tenant identity.
+- the scope is `operator` and the caller is not a system-tenant identity;
+- an operator policy, or the system tenant's own, would leave the CA key, a
+  tenant issuer's key or a backend's sealing key unusable.

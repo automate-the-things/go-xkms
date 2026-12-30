@@ -38,7 +38,7 @@ This threat model describes the product design. The release notes for your versi
 - A cluster of `xkmsd` nodes.
 - Embedded in a platform service.
 - The PKCS#11 module in `memory`, `file` or `remote` mode. `remote` mode talks to `xkmsd`.
-- A client that uses a paired Android phone over USB. The SDK's `usb` transport connects to the phone; `xkmsd` does not listen on USB.
+- A client that reaches an attached Android phone over the `usb` transport (build tag `usb`).
 - Backends: a TPM, PKCS#11 HSMs, cloud KMS services and Vault.
 
 ### Assets
@@ -74,19 +74,19 @@ This threat model describes the product design. The release notes for your versi
   - a compromised client service;
   - an unprivileged local user on the service host;
   - an attacker who has compromised a cloud account;
+  - a server behind a URL that the service is made to fetch.
   - a person who holds a lost or stolen paired phone;
   - a host that poses as an SSH server;
   - an operator of an escrow agent who tries to read the keys it stores;
-  - a URL chosen by an attacker, which the service is made to fetch.
 
 ### Trust boundaries
 
-1. **Network clients to the service:** TLS over the SDK transports, with a client certificate or a bearer token.
-2. **A device to the CA:** TPM or DICE evidence crosses here during ACME challenges.
+1. **Network clients to the service:** mutual TLS over the SDK transports.
+2. **A device to the CA:** TPM evidence crosses here during ACME challenges.
 3. **A local operator to the administration socket.**
 4. **The service to its hardware or cloud backend.**
 5. **The service to go-qrdb,** for authorisation decisions and storage.
-6. **The service to a paired phone:** an encrypted Noise session in which both sides prove their static key.
+6. **A client to an attached phone** over the `usb` transport.
 7. **One cluster node to another:** mutual TLS with certificates from a dedicated certificate authority.
 8. **A local process to the sign server,** over a socket on the same host.
 9. **The service to an outside host:** SSH servers, escrow agents, and hosts named in ACME orders and certificates.
@@ -98,7 +98,8 @@ This threat model describes the product design. The release notes for your versi
 - The PKCS#11 `C_*` functions.
 - Factor registration ceremonies.
 - The administration socket and `xkmsctl`.
-- The MCP endpoint, which serves the service's operations as tools. FIDO2 registration and login are not among them.
+- The outbound HTTP fetches: ACME challenge validation, issuer certificates (AIA) and CRLs.
+- The `usb` transport between a client and an attached phone.
 - Login, and the public pages that redeem an invitation.
 - Device pairing, revocation and sharing.
 - SSH keys and sessions.
@@ -113,14 +114,14 @@ This threat model describes the product design. The release notes for your versi
 | T2 | Elevation of privilege | The CA issues a certificate outside policy: a field that carries authority downstream (OU, SAN, organisation) chosen by the requester. | Issuance profiles. In a tenant's certificate the CA sets the first OU to the tenant ID and removes the other OUs, so the requester cannot choose them. | Downstream products trust these fields for roles and tenancy. | Use separate issuing CAs or profiles per purpose (nodes, agents, administrators). Review profiles before enabling them. |
 | T3 | Elevation of privilege | A tenant uses another tenant's key, SSH key or token state. | The tenant comes from the caller's authenticated identity, not from the request. A request that names another tenant is refused. With access control enabled, go-qrdb also decides each request against the caller's roles. | Without access control, the service does not check roles: every authenticated caller may use the protected operations of its tenant. | Set `auth.enable_rbac: true`. Bind tenant roles narrowly, and review key policies. |
 | T4 | Elevation of privilege | An unintended local user or container reaches the administration socket. | The caller's UID and GID, read from peer credentials, map to a role. | Inside user namespaces, a container's root may map to a host UID. | Set the socket's mode and owner tightly. Do not share the host's PID or user namespace with untrusted containers. Check how UIDs are mapped for containers on the host. |
-| T5 | Information disclosure | Backend credentials are read from configuration or the environment. | A credential can be given as a reference (`credential://<name>`). The service resolves it at start from its sealed credential store. A phone or PIN reference that cannot be resolved is an error, never a literal value. | A literal credential in configuration bypasses this control. | Use references, never literals. Give cloud identities only the permissions they need. |
-| T6 | Spoofing, Denial of service | A PKCS#11 PIN is guessed, or the lockout is reset by restarting the process. | A lockout counter that is charged before the PIN is checked. A damaged counter refuses the login. In `file` and `remote` mode it survives a restart. | A `memory`-mode counter resets on restart, and `memory` is the default. | Set `remote` mode in production. Keep `memory` mode for tests. Give the module's client identity to that one application only. |
-| T7 | Information disclosure | In root-key mode (`ModeRootKey`) the root key and the key-encryption keys stay in the process's memory after one hardware unseal, and a memory disclosure exposes them. | The keys are held in locked memory. Per-operation mode (`ModePerOperation`) keeps the sealing key in the device. | Root-key mode trades exposure for speed, by design. | Use per-operation mode for high-value keys if the device is fast enough. Disable core dumps and encrypt swap on the service host. |
-| T8 | Spoofing | Server-side request forgery: an ACME order or a certificate names a host inside your network, and the service connects to it. | ACME validation, and downloads of issuer certificates and revocation lists, use the same address guard. It checks every address after name resolution, on each connection and redirect, and refuses reserved ranges. Answers are limited in size. | The setting `acme.challenges.allow_private_targets` turns the address check off for ACME validation. | Leave `allow_private_targets` off in production. Restrict the service's outbound network access. |
+| T5 | Information disclosure | Backend credentials are read from configuration or the environment. | The credential fields of the backends (PKCS#11 PIN, AWS secret key, Azure client secret, Vault token) take a reference, `credential://<name>`. The service resolves it once at startup, through the credential service of go-qrdb. A literal value or an unknown scheme in such a field stops the startup. | The resolved value is in the memory of the service. | Store the credentials in go-qrdb and name them by reference. Give cloud identities only the permissions they need. |
+| T6 | Spoofing, Denial of service | A PKCS#11 PIN is brute-forced, or the lockout is bypassed by restarting the process. | A compare-and-swap lockout counter. In `remote` mode it is held in the server. | A `memory`-mode counter resets on restart. | Use `remote` mode in production. Keep `memory` mode for tests. |
+| T7 | Information disclosure | The per-boot sealing mode (`ModeRootKey`) keeps the root key and key-encryption keys in protected memory after one hardware unseal, and they are exposed by a memory disclosure. | Guarded memory. | `ModeRootKey` trades exposure for throughput, by design. | Use `ModePerOperation`, which calls the device for each seal and open, for high-value keys. Disable core dumps and encrypt swap on the service host. |
+| T8 | Spoofing | Server-side request forgery: a certificate order or a certificate names an internal address for the service to fetch. | ACME challenge validation and the AIA and CRL fetches check the address after name resolution, on every connection, redirects included. By default they refuse loopback, private, link-local and metadata addresses. | — | Restrict the service's outbound network access. Leave `acme.challenges.allow_private_targets` at `false`. |
 | T9 | Spoofing | An authenticator registers without attestation, or with an AAGUID outside policy. | WebAuthn and FIDO2 registration into the factor registry. | An AAGUID is a claim, not a proof of the authenticator model. | Relying parties must not base access policy on the AAGUID alone. |
-| T10 | Repudiation | A key operation cannot be traced to the user behind a service. | The audit trail is chained, and an operation whose audit record cannot be written fails. Decisions on the gRPC transport, and sensitive changes made in the service, are audited. Decisions on REST and MCP go to the structured log. | A platform service that calls for a user is recorded as itself. | Enable audit. Collect both the audit trail and the log, and forward them to an external store. Have each service record the user it acts for. |
-| T11 | Denial of service | A key version is removed while data still needs it. | A rotation keeps the older versions. The current version cannot be retired. Deletion protection refuses removal. A scheduled deletion has a waiting time and can be cancelled. | A retired version cannot be recovered. | Turn on deletion protection for important keys. Retire a version only after its data has been re-encrypted. |
-| T12 | Spoofing | A local process opens the USB device node and speaks to a paired phone, or poses as the phone. | The connection is a Noise session that needs the keys from pairing. Without them the client does not connect, and it never falls back to plain text. | — | Use udev rules to restrict the device node to the accounts that need it. |
+| T10 | Repudiation | A key operation cannot be traced to the user behind a service. | Every authorisation decision is audited. | — | Keep audit enabled and forward it to an external store. |
+| T11 | Denial of service | Rotation retires a key version that data still needs. | Key versions. A rotation keeps the older versions. | — | Destroy a key version only after its data has been re-encrypted. |
+| T12 | Elevation of privilege | A local process that can open the USB device node talks to the attached phone. | The session is a Noise XX handshake with the pairing keys; there is no plaintext fallback. Device-node permissions are set by the operating system. | — | Use udev rules to restrict the device node to the account that runs the client. |
 | T13 | Spoofing | A lost, stolen or replaced phone is used to sign with the keys of its owner. | The phone is accepted only if its device record is active and holds the key that the session proved. The record is read again before every request, so a revoked phone is refused at the next one. A revoked device ID cannot be used again. | Signatures made before the revocation are not undone. | Revoke a lost phone at once. |
 | T14 | Elevation of privilege | A user reaches the SSH keys or pins of another user or tenant. | Scope and owner are compared with the authenticated caller, in one place for every transport. A refusal looks the same as a missing item. | Every user of a tenant can address the items shared in that tenant. | Keep personal keys in the user scope. |
 | T15 | Spoofing | A host poses as a known SSH server. | A host key that differs from its pin is always refused. A host without a pin is refused unless the caller confirms it. | The first confirmation is a decision of the user. | Import host-key pins before the first connection. |

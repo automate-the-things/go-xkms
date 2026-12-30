@@ -1,6 +1,6 @@
 # Sealing and Barrier — CLI
 
-> **Status: NORMATIVE** · Feature: `sealing-and-barrier` · Repo: `go-xkms` · Last verified: 2026-10-13
+> **Status: NORMATIVE** · Feature: `sealing-and-barrier` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 Binary: `xkmsctl`. The top-level `seal` / `unseal` / `can-seal` data verbs. Global flags: [`../key-management/cli.md`](../key-management/cli.md).
 
@@ -47,8 +47,15 @@ bytes of data seal with `--aad`.
 
 ```
 xkmsctl seal "secret payload" --backend tpm2 --tpm-policy platform --aad volume=root
-xkmsctl unseal "$SEALED" --backend tpm2 --key-id "$KEY_ID" --aad volume=root
+xkmsctl unseal --backend tpm2 --key-id "$KEY_ID" --aad volume=root \
+  --tpm-public "$TPM_PUBLIC" --tpm-private "$TPM_PRIVATE"
 ```
+
+`seal` prints JSON. On `tpm2` the sealed value is its `tpm_public` and
+`tpm_private` fields, and its `ciphertext` is empty: `unseal` takes both
+areas and no ciphertext, and one area without the other is refused
+(`ErrTPMAreasRequired`). On the other backends pass `ciphertext`, with
+`nonce` and `tag` where they are printed.
 
 An unseal that fails because the backend established that the sealed value
 is wrong — modified, truncated, from another key or backend, or a different
@@ -59,8 +66,8 @@ backend whose own answer is ambiguous (a PKCS#11 token returning
 reports bad data without that prefix.
 
 `--key-id` names one of the calling tenant's keys; without it the tenant's
-own default sealing key is used. A tenant account is refused on `tpm2`
-(see [`api.md`](api.md) §"Data-level sealing is tenant-scoped").
+own default sealing key is used. On `tpm2` a seal creates its object in the
+calling tenant's own scope, and prints the `key_id` the unseal needs (see [`api.md`](api.md) §"Data-level sealing is tenant-scoped").
 
 ## Node seal secrets: `xkmsd seal-pkcs11-pin`, `xkmsd seal-vault-token`
 
@@ -89,8 +96,9 @@ xkmsd seal-vault-token --config /etc/xkmsd/xkmsd.yaml < /run/secrets/vault-token
 ```
 
 Errors: `ErrSealSecretConfigRequired` (no `--config`), `ErrSealSecretEmpty`,
-`ErrSealSecretReadFailed`, or a wrapped `*embeddednode.NodeSealError` naming
-the store or TPM step that failed. A later boot that cannot release the
+`ErrSealSecretReadFailed`, a `*embeddednode.NodeSealError` naming the
+step that failed while the TPM and the store were opened, or a
+`*preseal.SealError` when the seal itself failed. A later boot that cannot release the
 secret fails closed with `*preseal.RefusedError` (the platform PCRs changed)
 or `*preseal.NotFoundError` (the secret was never sealed).
 
@@ -111,8 +119,7 @@ are managed with `xkmsctl tpm policy`; a TPM2 seal binds to one with
 
 ## Exit codes
 
-`0` on success. A sealed barrier is not an error from `barrier status` — it is a
-reported state. A failed seal or unseal is non-zero and never partial.
+`0` on success. A failed seal or unseal is non-zero and never partial.
 
 ## Parity coverage
 

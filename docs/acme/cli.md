@@ -1,6 +1,6 @@
 # ACME GUIs — CLI Reference
 
-> **Status: NORMATIVE** · Feature: `acme` · Repo: `go-xkms` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `acme` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 Three commands start an ACME GUI host. A fourth host, `/admin-ui` on
 `xkmsd`, needs no command beyond starting the server.
@@ -8,8 +8,8 @@ Three commands start an ACME GUI host. A fourth host, `/admin-ui` on
 | Command | Opens | Build |
 |---------|-------|-------|
 | `xkmsctl acme gui` | Admin desktop window | `make build-cli-gui` |
-| `trusted-acme-client` (no subcommand) | Client desktop window | `go build -tags gui ./cmd/acme-client` |
-| `trusted-acme-client serve` | Client app over HTTPS at `/ui/client/` | `go build -tags gui ./cmd/acme-client` |
+| `trusted-acme-client` (no subcommand) | Client desktop window | `go build -tags "gui production webkit2_41" ./cmd/acme-client` |
+| `trusted-acme-client serve` | Client app over HTTPS at `/ui/client/` | the same binary |
 
 ## Admin desktop: `xkmsctl acme gui`
 
@@ -37,28 +37,30 @@ app in a native window, backed by the client service built from the config
 file.
 
 ```bash
-go build -tags gui -o bin/trusted-acme-client ./cmd/acme-client
+CGO_ENABLED=1 go build -tags "gui production webkit2_41" \
+  -o bin/trusted-acme-client ./cmd/acme-client
 ./bin/trusted-acme-client --config ./client.yaml
 ```
 
 | Flag | Meaning |
 |------|---------|
 | `--config`, `-c` | Config file. Default search: `~/.trusted-acme-client.yaml`, `~/.config/trusted-acme-client/config.yaml`, `/etc/trusted-acme/client-config.yaml` |
-| `--log-level` | Log level |
-| `--log-format` | Log format |
+| `--log-level` | `debug`, `info` (default), `warn` or `error` |
+| `--log-format` | `json` (default) or `text` |
 
 Environment variables with the `ACME_CLIENT_` prefix override the file.
 
 The window needs a display. On Linux that means `DISPLAY` or
 `WAYLAND_DISPLAY` is set; on macOS and Windows a display is assumed.
 
-| Refusal | Meaning |
-|---------|---------|
-| `trusted-acme-client: no subcommand specified and no display available.` (then the help text) | No display found |
-| `GUI not available: build with -tags gui to enable desktop mode` | The binary was built without the `gui` tag |
+When it cannot open a window it prints
+`trusted-acme-client: no subcommand specified and no display available.` and
+the help text, and exits 0. A binary built without the `gui` tag always does
+this, even with a display. A window that fails to start is an error with the
+prefix `GUI:` and a non-zero exit.
 
 The same binary runs headless subcommands (`account`, `cert`, `device`,
-`service`, `serve`, `version`); see
+`service`, `serve`, `version`; `serve` needs the `gui` tag); see
 [acme-issuance/cli.md](../acme-issuance/cli.md).
 
 ## Client web host: `trusted-acme-client serve`

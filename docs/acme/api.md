@@ -1,6 +1,6 @@
 # ACME GUIs — API Reference
 
-> **Status: NORMATIVE** · Feature: `acme` · Repo: `go-xkms` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `acme` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 The ACME GUIs talk to Go only over HTTP `fetch()`. Two routers serve them:
 
@@ -85,7 +85,7 @@ Paths are relative to `/api/v1`. The collection path has a trailing slash.
 | Method | Path | Description |
 |--------|------|-------------|
 | GET | `/tenants/` | List tenants; `status` filters on `active`, `suspended` or `disabled`, 400 `INVALID_TENANT_STATUS` for any other value |
-| POST | `/tenants/` | Create a tenant |
+| POST | `/tenants/` | Create a tenant with its first admin |
 | GET | `/tenants/{id}` | Get a tenant |
 | PUT | `/tenants/{id}` | Update a tenant |
 | DELETE | `/tenants/{id}` | Delete a tenant |
@@ -97,6 +97,8 @@ Create tenant request:
 {
   "id": "acme-corp",
   "name": "ACME Corporation",
+  "admin_username": "alice",
+  "admin_key_fingerprint": "<64 hex characters>",
   "settings": {
     "max_certificates": 1000,
     "require_eab": true,
@@ -105,10 +107,16 @@ Create tenant request:
 }
 ```
 
+`admin_username` and `admin_key_fingerprint` are required and name the
+tenant's first admin. The fingerprint is the lowercase hex SHA-256 of the
+admin key's DER SubjectPublicKeyInfo. `settings` is optional. A created tenant
+answers 201; an ID that exists answers 409 `ALREADY_EXISTS`.
+
 Tenant status refusals:
 
 | Status | Code | When |
 |--------|------|------|
+| 400 | `INVALID_REQUEST` | The body is not valid JSON |
 | 400 | `VALIDATION_ERROR` | `status` missing |
 | 400 | `INVALID_TENANT_STATUS` | Not `active`, `suspended` or `disabled` |
 | 403 | `FORBIDDEN` | Caller is not a platform admin |
@@ -128,7 +136,7 @@ Tenant status refusals:
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | `/tenants/{id}/eab` | List EAB credentials |
+| GET | `/tenants/{id}/eab` | List EAB credentials (`page`, `per_page`, `status`, `purpose`) |
 | POST | `/tenants/{id}/eab` | Create an EAB credential |
 | DELETE | `/tenants/{id}/eab/{eabId}` | Delete an EAB credential |
 
@@ -166,29 +174,29 @@ shared app client hands a list to its caller with the envelope intact, and
 unwraps `data` only for a single object.
 
 Error codes the admin router returns: `INVALID_ID`, `INVALID_REQUEST`,
-`INVALID_PARAM`, `VALIDATION_ERROR`, `NOT_FOUND`, `FORBIDDEN`,
-`INVALID_TENANT_STATUS`, `TENANT_STATUS_TRANSITION`, and `FORBIDDEN_ORIGIN`
-from the origin check.
+`INVALID_PARAM`, `VALIDATION_ERROR`, `NOT_FOUND`, `ALREADY_EXISTS`,
+`FORBIDDEN`, `INVALID_TENANT_STATUS`, `TENANT_STATUS_TRANSITION`,
+`INTERNAL_ERROR`, and `FORBIDDEN_ORIGIN` from the origin check.
 
 ## Client API
 
 `clientapi.NewRouter(wf workflow.Workflow, service *service.Service, logger,
 opts...)` serves these routes under `/api/v1`. The desktop app runs it
 in-process with no port bound. `trusted-acme-client serve` serves the same
-router over TCP and TLS, with no workflow.
+router over TCP and TLS. Both pass no workflow.
 
 ### Accounts
 
 | Method | Path | Description |
 |--------|------|-------------|
 | GET | `/accounts` | List configured accounts |
-| POST | `/accounts` | Add an account to the config |
+| POST | `/accounts` | Add an account to the running process |
 | GET | `/accounts/{name}` | Get an account |
 | DELETE | `/accounts/{name}` | Remove an account |
-| POST | `/account/register` | Register through the workflow |
+| POST | `/account/register` | Register through the workflow; 400 in both hosts, which have none |
 
-Add account request (`name`, `email` and `directory` are the core fields;
-the rest are optional):
+Add account request (`name`, `email` and `directory` are required, 400
+without them; the rest are optional):
 
 ```json
 {
@@ -204,6 +212,9 @@ the rest are optional):
 }
 ```
 
+A created account answers 201; a name that is already configured answers 409.
+The account is not written to the config file, so it is gone after a restart.
+
 Register request and response:
 
 ```json
@@ -215,17 +226,18 @@ Register request and response:
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | `/certificates` | List certificates (optional `?account=` filter) |
-| GET | `/certificates/{name}` | Get one managed certificate |
+| GET | `/certificates` | List configured certificate specs (optional `?account=` filter) |
+| GET | `/certificates/{name}` | Get one managed certificate, or its spec when none is managed yet |
 | POST | `/certificates/{name}/deploy` | Deploy a managed certificate |
 | POST | `/certificate/request` | Request a certificate by spec name |
 | POST | `/certificate/renew` | Renew a certificate by spec name |
 | POST | `/certificate/revoke` | Revoke a certificate |
 
 Request and renew take `{ "name": "<spec>" }` and return
-`{ "subject", "notBefore", "notAfter" }`. Revoke takes one of `name`,
-`certFile` or `certificate`, plus an integer `reason`. A certificate entry
-has `name`, `subject`, `account`, `issuedAt`, `expiresAt` and `deployedAt`.
+`{ "subject", "notBefore", "notAfter" }`. Revoke takes `name` and an integer
+`reason`. A managed certificate has `name`, `subject`, `account`, `issuedAt`,
+`expiresAt` and `deployedAt`. The list routes return a map by name:
+`{ "accounts": { } }` and `{ "certificates": { } }`.
 
 ### Device (TPM)
 
@@ -245,7 +257,7 @@ There are no `/config` or `/renewal/*` routes.
 
 ```json
 { "data": { } }
-{ "error": "certificate not found" }
+{ "error": "gui/client/api: show certificate failed: ..." }
 ```
 
 `data` and `error` are omitted when empty. There is no `success` field, and
@@ -264,11 +276,12 @@ The `pkg/acme/gui/guard` middleware wraps both routers:
 - A refused origin gets 403 in the router's own envelope: code
   `FORBIDDEN_ORIGIN` from the admin router, the error string
   `gui/guard: forbidden origin: <origin>` from the client router.
-
-`xkmsd` does not use this guard for `/admin-ui`; its own middleware applies.
 - After the check, `OPTIONS` answers 204.
 - Allowed methods: `GET, POST, PUT, DELETE, OPTIONS`. Allowed headers:
-  `Content-Type, Authorization`. Responses carry `Vary: Origin`.
+  `Content-Type, Authorization`. A response to a request with an `Origin`
+  carries `Vary: Origin`.
+
+`xkmsd` does not use this guard for `/admin-ui`; its own middleware applies.
 
 ## Where to go next
 
