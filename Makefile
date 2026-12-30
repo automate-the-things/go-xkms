@@ -698,7 +698,7 @@ else
 endif
 
 .PHONY: test-web
-## test-web: Type-check and unit-test the SDK and svelte-auth
+## test-web: Type-check and unit-test the SDK, svelte-auth and the ACME admin GUI
 ## Runs under coverage so the 90% thresholds in each vitest config gate the
 ## build — a plain `vitest run` reports no coverage and enforces nothing.
 test-web:
@@ -709,6 +709,8 @@ else
 	@cd $(SDK_TS_DIR) && npm ci --silent && npm run test:coverage
 	@echo "$(CYAN)$(BOLD)→ Testing @go-xkms/svelte-auth...$(RESET)"
 	@cd $(SVELTE_AUTH_DIR) && npm ci --silent && npm run test:coverage
+	@echo "$(CYAN)$(BOLD)→ Testing the ACME admin GUI...$(RESET)"
+	@cd pkg/acme/web/packages/admin && npm test
 	@echo "$(GREEN)✓ web UI tests passed$(RESET)"
 endif
 

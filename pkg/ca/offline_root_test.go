@@ -709,3 +709,13 @@ func TestOfflineRoot_LoadNeverKeysAnImportedChild(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, keys, "no key is generated for an identity that has a certificate")
 }
+
+// TestCA_Load_OfflineRootEmptyStoreIsNotFound: an offline root has no key
+// here to look up, so the first Load over an empty store reports
+// ErrCertificateNotFound, the failure start-up answers with Init
+// (go-xkms#3264).
+func TestCA_Load_OfflineRootEmptyStoreIsNotFound(t *testing.T) {
+	err := newOfflineRootFixture(t).newCA(t).Load(context.Background())
+	require.ErrorIs(t, err, ErrCertificateNotFound)
+	require.NotErrorIs(t, err, ErrCAIncomplete)
+}
