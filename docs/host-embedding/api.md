@@ -56,15 +56,20 @@ node's credential store through `Secrets()`:
 node, err := hostnode.Start(cfg)
 // ...
 ctx = qrdbsdk.WithIdentity(qrdbsdk.ContextWithTenant(ctx, caller.TenantID), caller)
-secrets := node.Secrets() // nil when the datastore is remote
-err = secrets.CredentialStore(ctx, "db-password", value)
+secrets := node.Secrets()
+if secrets == nil {
+    return errors.New("the datastore is remote: this process has no secrets service")
+}
+if err := secrets.CredentialStore(ctx, "db-password", value); err != nil {
+    return err
+}
 
 buf, err := secrets.CredentialRetrieveBuffer(ctx, "db-password") // *xkmssdk.SecretsBuffer
 if err != nil {
     return err
 }
 defer buf.Destroy()
-err = buf.WithBytes(func(value []byte) error { return connect(value) })
+return buf.WithBytes(func(value []byte) error { return connect(value) })
 ```
 
 The context names the caller: its tenant picks the store, and go-qrdb checks
