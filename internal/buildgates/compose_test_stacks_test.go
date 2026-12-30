@@ -478,6 +478,25 @@ var (
 
 // aptInstalls reports whether a command is an apt install with the package
 // among its package arguments.
+// aptOption reads an option word of apt: whether it leaves the package out of
+// the image, and whether it takes the next word as its value. Short options can
+// share a word. One that takes a value ends them: what follows it is the value.
+func aptOption(w string) (dry, value bool) {
+	if strings.HasPrefix(w, "--") {
+		return slices.Contains(aptDryOptions, w), slices.Contains(aptValueOptions, w)
+	}
+	for i, r := range w[1:] {
+		option := "-" + string(r)
+		switch {
+		case slices.Contains(aptDryOptions, option):
+			return true, false
+		case slices.Contains(aptValueOptions, option):
+			return false, i+2 == len(w)
+		}
+	}
+	return false, false
+}
+
 func aptInstalls(command []string, pkg string) bool {
 	for len(command) > 0 && commandPrefix.MatchString(command[0]) {
 		command = command[1:]
@@ -493,11 +512,13 @@ func aptInstalls(command []string, pkg string) bool {
 		switch {
 		case value:
 			value = false
-		case slices.Contains(aptValueOptions, w), strings.HasSuffix(w, ">"), strings.HasSuffix(w, "<"):
+		case strings.HasSuffix(w, ">"), strings.HasSuffix(w, "<"):
 			value = true
-		case slices.Contains(aptDryOptions, w):
-			return false
 		case strings.HasPrefix(w, "-"):
+			var dry bool
+			if dry, value = aptOption(w); dry {
+				return false
+			}
 		case install:
 			named = named || w == pkg
 		case strings.HasPrefix(w, "$"): // options in a variable
@@ -778,6 +799,13 @@ func TestComposeRunnerImageCheckCatchesARegression(t *testing.T) {
 		{"a comment after the install", "FROM a\nRUN apt install -y x # jq\n", false},
 		{"an option's value", "FROM a\nRUN apt install -y -t jq x\n", false},
 		{"a download only", "FROM a\nRUN apt-get install -d jq\n", false},
+		{"a download only in combined options", "FROM a\nRUN apt-get install -yd jq\n", false},
+		{"a simulation in combined options", "FROM a\nRUN apt-get install -ys jq\n", false},
+		{"combined options before the install", "FROM a\nRUN apt-get -qqd install jq\n", false},
+		{"combined options that install", "FROM a\nRUN apt-get install -yqq jq\n", true},
+		{"a release with an s in its option", "FROM a\nRUN apt-get install -y -tstable jq\n", true},
+		{"a setting with a d in combined options", "FROM a\nRUN apt-get install -yodir::x=/d jq\n", true},
+		{"a value after combined options", "FROM a\nRUN apt-get install -yt jq x\n", false},
 		{"another apt command", "FROM a\nRUN apt-get remove install jq\n", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
