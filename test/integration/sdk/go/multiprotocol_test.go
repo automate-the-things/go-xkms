@@ -354,10 +354,20 @@ func testHealth(t *testing.T, ctx context.Context, proto SDKProtocol) {
 	if err != nil {
 		t.Fatalf("Health check failed: %v", err)
 	}
-	if resp.Status != "healthy" {
-		t.Errorf("Expected healthy status, got: %s", resp.Status)
+	// gRPC, Unix and embedded answer with the version. MCP answers with a status
+	// alone, and the host of the REST and QUIC listener answers /health itself,
+	// with its node status "ok" and no version field.
+	wantStatus, hasVersion := "healthy", true
+	switch proto.Name() {
+	case string(ProtocolREST), string(ProtocolQUIC):
+		wantStatus, hasVersion = "ok", false
+	case string(ProtocolMCP):
+		hasVersion = false
 	}
-	if resp.Version == "" {
+	if resp.Status != wantStatus {
+		t.Errorf("Expected status %q, got: %q", wantStatus, resp.Status)
+	}
+	if hasVersion && resp.Version == "" {
 		t.Error("Expected non-empty version")
 	}
 	t.Logf("[%s] Health: status=%s, version=%s", proto.Name(), resp.Status, resp.Version)
@@ -841,11 +851,63 @@ func testImportExport(t *testing.T, ctx context.Context, proto SDKProtocol) {
 		Algorithm: "RSAES_OAEP_SHA_256",
 	})
 	if err != nil {
-		// Export might not be supported - log and continue
-		t.Logf("[%s] ExportKey not supported or failed: %v", proto.Name(), err)
-		return
+		t.Fatalf("ExportKey failed: %v", err)
 	}
-	t.Logf("[%s] ExportKey successful: keyID=%s", proto.Name(), exportResp.KeyID)
+	if len(exportResp.WrappedKeyMaterial) == 0 {
+		t.Fatal("ExportKey returned no wrapped key material")
+	}
+
+	// Import the exported material as a second key
+	importedID := keyID + "-imported"
+	importResp, err := proto.Client().ImportKey(ctx, &xkms.ImportKeyRequest{
+		Backend:            "software",
+		KeyID:              importedID,
+		KeyType:            "ecdsa",
+		Curve:              "P-256",
+		WrappedKeyMaterial: exportResp.WrappedKeyMaterial,
+		Algorithm:          exportResp.Algorithm,
+		ImportToken:        exportResp.ImportToken,
+		Metadata:           exportResp.Metadata,
+	})
+	if err != nil {
+		t.Fatalf("ImportKey failed: %v", err)
+	}
+	defer func() {
+		if _, delErr := proto.Client().DeleteKey(ctx, "software", importedID); delErr != nil {
+			t.Logf("Warning: failed to delete key %s: %v", importedID, delErr)
+		}
+	}()
+	if !importResp.Success {
+		t.Fatalf("ImportKey reported no success: %s", importResp.Message)
+	}
+
+	// The imported key signs, and the exported key verifies
+	testData := []byte("test data to sign with an imported key")
+	signResp, err := proto.Client().Sign(ctx, &xkms.SignRequest{
+		Backend: "software",
+		KeyID:   importedID,
+		Data:    testData,
+		Hash:    "SHA256",
+	})
+	if err != nil {
+		t.Fatalf("Sign with the imported key failed: %v", err)
+	}
+	for data, want := range map[string]bool{string(testData): true, "other data": false} {
+		verifyResp, err := proto.Client().Verify(ctx, &xkms.VerifyRequest{
+			Backend:   "software",
+			KeyID:     keyID,
+			Data:      []byte(data),
+			Signature: signResp.Signature,
+			Hash:      "SHA256",
+		})
+		if err != nil {
+			t.Fatalf("Verify with the exported key failed: %v", err)
+		}
+		if verifyResp.Valid != want {
+			t.Errorf("Verify(%q) with the exported key = %v, want %v", data, verifyResp.Valid, want)
+		}
+	}
+	t.Logf("[%s] Exported, imported and used key %s", proto.Name(), importedID)
 }
 
 func testErrorHandling(t *testing.T, ctx context.Context, proto SDKProtocol) {
