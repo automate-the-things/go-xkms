@@ -227,11 +227,8 @@ func (s *TenantAwareAdminService) kubernetesRoot(ctx context.Context, keys kms.T
 	if err != nil {
 		return nil, nil, err
 	}
-	if tenant == nil || tenant.RootCA == nil {
-		return nil, nil, ErrTenantRootCANotFound
-	}
-	if tenant.RootCA.Status != entities.CAStatusActive {
-		return nil, nil, fmt.Errorf("%w: the tenant's root CA is %s", ErrTenantRootCANotFound, tenant.RootCA.Status)
+	if err := requireKubernetesRoot(tenant, nil); err != nil {
+		return nil, nil, err
 	}
 	cert, signer, err := loadCA(ctx, keys, tenantID, kms.TenantRootCAID, true)
 	if isMissingCAKey(err) {
@@ -240,10 +237,37 @@ func (s *TenantAwareAdminService) kubernetesRoot(ctx context.Context, keys kms.T
 	if err != nil {
 		return nil, nil, caerrors.Wrap(caerrors.StorageFailure, err, "admin: failed to load the tenant's root CA: %s", err)
 	}
+	if err := requireKubernetesRoot(tenant, cert); err != nil {
+		return nil, nil, err
+	}
 	if !time.Now().Before(cert.NotAfter) {
 		return nil, nil, fmt.Errorf("%w: the tenant's root CA has expired", ErrTenantRootCANotFound)
 	}
 	return cert, signer, nil
+}
+
+// requireKubernetesRoot refuses a tenant whose record holds no active root
+// CA, or, when root is given, one whose certificate is not root. The key
+// backend has one slot for the root, so what it holds is not always what the
+// record names, and only the recorded root vouches for a cluster's CAs.
+func requireKubernetesRoot(tenant *entities.Tenant, root *x509.Certificate) error {
+	if tenant == nil || tenant.RootCA == nil {
+		return ErrTenantRootCANotFound
+	}
+	if tenant.RootCA.Status != entities.CAStatusActive {
+		return fmt.Errorf("%w: the tenant's root CA is %s", ErrTenantRootCANotFound, tenant.RootCA.Status)
+	}
+	if root == nil {
+		return nil
+	}
+	recorded, err := parsePEMCertificate(tenant.RootCA.CertificatePEM)
+	if err != nil {
+		return fmt.Errorf("admin: tenant root CA record: %w", err)
+	}
+	if !recorded.Equal(root) {
+		return fmt.Errorf("%w: the root CA in the key backend is not the one the tenant's record names", ErrTenantRootCANotFound)
+	}
+	return nil
 }
 
 // kubernetesTenant reads the tenant record, nil when the tenant has none.
@@ -271,6 +295,11 @@ func (s *TenantAwareAdminService) activateKubernetesCAs(ctx context.Context, mak
 		}
 	}
 	record, err := s.updateTenantRecord(ctx, tenantID, nil, func(tenant *entities.Tenant) error {
+		// A root replaced meanwhile did not issue these CAs: the ones they
+		// would replace stay.
+		if err := requireKubernetesRoot(tenant, maker.root); err != nil {
+			return err
+		}
 		now := time.Now().UTC()
 		activated := 0
 		for _, ica := range kubernetesClusterEntries(tenant, cluster) {
@@ -564,7 +593,7 @@ func kubernetesClusterInfo(tenant *entities.Tenant, cluster string, now time.Tim
 // kubernetesRecordError wraps a tenant record failure, and passes on the
 // refusals the change itself made.
 func kubernetesRecordError(step string, err error) error {
-	for _, refusal := range []error{ErrKubernetesClusterExists, ErrKubernetesClusterNotFound, ErrKubernetesClusterInterrupted, ErrTenantNotFound} {
+	for _, refusal := range []error{ErrKubernetesClusterExists, ErrKubernetesClusterNotFound, ErrKubernetesClusterInterrupted, ErrTenantRootCANotFound, ErrTenantNotFound} {
 		if errors.Is(err, refusal) {
 			return err
 		}

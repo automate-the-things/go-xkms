@@ -173,6 +173,52 @@ func TestClusterCA_NeedsTenantRoot(t *testing.T) {
 	require.ErrorIs(t, err, ErrTenantRootCANotFound, "root CA without a key")
 }
 
+// The pair is issued by the root the tenant's record names: one the backend
+// holds in its place issues nothing, and one replaced while the pair is made
+// leaves the former pair active.
+func TestClusterCA_NeedsTheRecordedRoot(t *testing.T) {
+	ctx := context.Background()
+	f := newInspectionFixture(t)
+	svc := f.replica(t)
+	kubeRoot(t, svc, kubeTenant)
+	kubeRoot(t, svc, boundTenantB)
+	made, err := svc.CreateKubernetesClusterCAs(ctx, kubeTenant, kubeReq("prod"))
+	require.NoError(t, err)
+	keysBefore := f.keyCount(t)
+	own := tenantRecord(t, svc, kubeTenant).RootCA.CertificatePEM
+	replaced := tenantRecord(t, svc, boundTenantB).RootCA.CertificatePEM
+	recordRoot := func(certPEM string) {
+		changeKubeRecord(t, svc, kubeTenant, func(tenant *entities.Tenant) { tenant.RootCA.CertificatePEM = certPEM })
+	}
+	requireRefused := func(why string) {
+		t.Helper()
+		_, err := svc.RotateKubernetesClusterCAs(ctx, kubeTenant, kubeReq("prod"))
+		require.ErrorIs(t, err, ErrTenantRootCANotFound, why)
+		read, err := svc.GetKubernetesClusterCAs(ctx, kubeTenant, "prod")
+		require.NoError(t, err, why)
+		assert.Equal(t, made.ClusterCA.ID, read.ClusterCA.ID, why)
+		assert.Equal(t, made.FrontProxyCA.ID, read.FrontProxyCA.ID, why)
+		assert.Empty(t, read.Previous, why)
+		assert.Equal(t, keysBefore, f.keyCount(t), why)
+	}
+
+	recordRoot(replaced)
+	requireRefused("replaced before the rotation")
+
+	for why, during := range map[string]func(){
+		"replaced during the rotation": func() { recordRoot(replaced) },
+		"revoked during the rotation": func() {
+			changeKubeRecord(t, svc, kubeTenant, func(tenant *entities.Tenant) { tenant.RootCA.Status = entities.CAStatusRevoked })
+		},
+	} {
+		changeKubeRecord(t, svc, kubeTenant, func(tenant *entities.Tenant) {
+			tenant.RootCA.CertificatePEM, tenant.RootCA.Status = own, entities.CAStatusActive
+		})
+		svc.SetTenantCAKeys(&faultyKeys{TenantCAKeys: f.keys, beforeStore: during})
+		requireRefused(why)
+	}
+}
+
 func TestClusterCA_NeverDefaultIssuer(t *testing.T) {
 	ctx := context.Background()
 	f := newInspectionFixture(t)
