@@ -258,6 +258,84 @@ func TestIsRefusal(t *testing.T) {
 	assert.False(t, isRefusal(context.DeadlineExceeded))
 }
 
+// revocationPending makes the revocation of the certificate of web pending.
+func revocationPending(t *testing.T, cm *certificateManager, reason int) {
+	t.Helper()
+	ctx := context.Background()
+	records, err := openIssuedCertificates(cm.config)
+	require.NoError(t, err)
+	stored, err := records.load(ctx, "web")
+	require.NoError(t, err)
+	require.NotNil(t, stored)
+	require.NoError(t, records.setPending(ctx, stored, &pendingRevocation{Reason: reason, RequestedAt: time.Now().UTC()}))
+	require.NoError(t, records.close())
+}
+
+// pausingAccounts is an AccountManager that runs before each time it is asked for
+// a client.
+type pausingAccounts struct {
+	AccountManager
+	before func()
+}
+
+func (m *pausingAccounts) Client(ctx context.Context, name string) (*client.Client, error) {
+	m.before()
+	return m.AccountManager.Client(ctx, name)
+}
+
+// TestCertificateManager_LostClaimIsNotARevocation: a process whose claim went
+// to another while the server answered its revocation, or before its order, says
+// so. It orders nothing and leaves the record to the other.
+func TestCertificateManager_LostClaimIsNotARevocation(t *testing.T) {
+	ctx := context.Background()
+	request := func(cm *certificateManager) error {
+		_, err := cm.Request(ctx, "web")
+		return err
+	}
+	for _, tt := range []struct {
+		name    string
+		pending bool
+		use     func(*certificateManager) error
+	}{
+		{"revoke", true, func(cm *certificateManager) error { return cm.Revoke(ctx, "web", 1) }},
+		{"request after a revocation", true, request},
+		{"request", false, request},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			a := newTestAuthority(t, 24*time.Hour)
+			dir := t.TempDir()
+			late, other := managerOf(t, commandConfig(a, dir)), managerOf(t, commandConfig(a, dir))
+			_, err := late.Request(ctx, "web")
+			require.NoError(t, err)
+			takeOver := func() {
+				leaseEnds(t, other.config)
+				_, release, err := other.claimDeployment(ctx, "web")
+				if assert.NoError(t, err) {
+					t.Cleanup(release)
+				}
+			}
+			if tt.pending {
+				revocationPending(t, late, 1)
+				a.onRevocation(takeOver)
+			} else {
+				late.accounts = &pausingAccounts{AccountManager: late.accounts, before: takeOver}
+			}
+
+			err = tt.use(late)
+			var lost deploymentClaimLostError
+			require.ErrorAs(t, err, &lost)
+			var kept revokedCertificateRecordError
+			assert.NotErrorAs(t, err, &kept)
+			var pending pendingRevocationError
+			assert.NotErrorAs(t, err, &pending)
+			assert.Equal(t, int64(1), a.issued.Load(), "nothing is ordered")
+			info, err := other.Show(ctx, "web")
+			require.NoError(t, err)
+			assert.Equal(t, tt.pending, info.revoked)
+		})
+	}
+}
+
 // TestCertificateManager_LateWriteChangesNothing: a process whose claim went to
 // another while it was held up writes neither the record nor a file.
 func TestCertificateManager_LateWriteChangesNothing(t *testing.T) {

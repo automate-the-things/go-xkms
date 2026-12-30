@@ -392,6 +392,11 @@ func (cm *certificateManager) Request(ctx context.Context, name string) (*CertRe
 	if err := cm.settleRevocation(ctx, previous); err != nil {
 		return nil, err
 	}
+	// The server may have taken long over the revocation. A process that has taken
+	// over since orders the replacement itself.
+	if err := cm.checkClaim(ctx, name); err != nil {
+		return nil, err
+	}
 	chain, err := chainreq.Request(ctx, acmeClient, certReq)
 	if err != nil {
 		return nil, err
@@ -720,14 +725,18 @@ func isRefusal(err error) bool {
 // settleRevocation finishes a revocation of the certificate of name that was
 // asked for and has no recorded outcome. An order comes after it, because the new
 // record replaces the one that knows of the revocation. A server that refuses the
-// revocation has answered, and does not hold up the replacement.
+// revocation has answered, and does not hold up the replacement. A claim that was
+// lost meanwhile does: the error is then that one.
 func (cm *certificateManager) settleRevocation(ctx context.Context, record *issuedCertificateRecord) error {
 	if record == nil || record.PendingRevocation == nil || record.RevokedAt != nil {
 		return nil
 	}
 	err := cm.Revoke(ctx, record.Name, record.PendingRevocation.Reason)
+	var lost deploymentClaimLostError
 	var kept revokedCertificateRecordError
 	switch {
+	case errors.As(err, &lost):
+		return err
 	case err == nil, errors.As(err, &kept):
 		return nil
 	case isRefusal(err):
@@ -742,7 +751,8 @@ func (cm *certificateManager) settleRevocation(ctx context.Context, record *issu
 // forgetRevoked drops the key of the certificate of current, which the server
 // has revoked, and deletes its record. A record that cannot be deleted is marked
 // as revoked. When that fails too, the pending revocation still keeps every
-// process from deploying its certificate.
+// process from deploying its certificate. When the claim is lost, the record is
+// left to the process that has it, and the error is the deploymentClaimLostError.
 func (cm *certificateManager) forgetRevoked(ctx context.Context, current *issued) error {
 	// A caller that gives up now must not leave the record behind.
 	ctx = context.WithoutCancel(ctx)
@@ -752,13 +762,17 @@ func (cm *certificateManager) forgetRevoked(ctx context.Context, current *issued
 	err := cm.updateIssued(ctx, "delete", name, func(records *issuedCertificateStore) error {
 		return records.remove(ctx, current.record)
 	})
-	if err == nil {
-		return nil
+	var lost deploymentClaimLostError
+	if err == nil || errors.As(err, &lost) {
+		return err
 	}
 	if current.record.RevokedAt == nil {
 		err = errors.Join(err, cm.updateIssued(ctx, "mark", name, func(records *issuedCertificateStore) error {
 			return records.markRevoked(ctx, current.record, time.Now())
 		}))
+		if errors.As(err, &lost) {
+			return err
+		}
 	}
 	return revokedCertificateRecordError{Name: name, Serial: cert.SerialNumber.Text(16), Err: err}
 }
