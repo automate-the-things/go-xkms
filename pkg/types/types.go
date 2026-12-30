@@ -346,6 +346,21 @@ func isBuiltinStoreType(st StoreType) bool {
 	}
 }
 
+// IsKMSStore reports whether store keeps its private keys out of the process,
+// behind a TPM, a PKCS#11 token or a cloud KMS. The software store, whose keys
+// sign in process memory, and every other store are not KMS stores.
+//
+// A store type is only a name: it proves where a key is held when a backend
+// states it, not when a caller does.
+func IsKMSStore(store StoreType) bool {
+	switch store {
+	case StoreTPM2, StorePKCS11, StoreAWSKMS, StoreGCPKMS, StoreAzureKV:
+		return true
+	default:
+		return false
+	}
+}
+
 // ParseStoreType converts a string to a StoreType.
 // Returns StoreUnknown if the string is not a valid store type.
 func ParseStoreType(s string) StoreType {
