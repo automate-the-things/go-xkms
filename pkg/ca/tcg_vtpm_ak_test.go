@@ -697,7 +697,7 @@ func TestAKActivation_PlatformAKHasNoVirtualPolicy(t *testing.T) {
 	assertAKResidencyPolicies(t, cert)
 	assert.Equal(t, f.request.Subject.CommonName, cert.Subject.CommonName)
 	// The check before storage refuses such a certificate for a virtual TPM.
-	require.ErrorIs(t, requireVirtualAKPolicy(cert), ErrVTPMAKVirtualPolicyMissing)
+	require.ErrorIs(t, requireAKPolicies(cert, true), ErrVTPMAKVirtualPolicyMissing)
 }
 
 // The endorsement intermediate is a configured anchor, so only the virtual
