@@ -43,7 +43,7 @@
 
 ### `pkg/quantum/*` — per-algorithm primitives
 
-Six packages, one per (algorithm, parameter set) pair, each exporting `New()
+Six ML-KEM and ML-DSA packages, one per (algorithm, parameter set) pair, each exporting `New()
 (*T, error)`, `Create(seed []byte) (*T, error)`, `Clean()`,
 `ExportSecretKey() []byte`, and the operation methods for its family
 (`GenerateKeyPair`/`Encapsulate`/`Decapsulate` for KEM;
@@ -60,14 +60,48 @@ Six packages, one per (algorithm, parameter set) pair, each exporting `New()
 | `pkg/quantum/mldsa65` | `"ML-DSA-65"` | `mldsa.PrivateKeySize` (32) | stdlib `crypto/mldsa` |
 | `pkg/quantum/mldsa87` | `"ML-DSA-87"` | `mldsa.PrivateKeySize` (32) | stdlib `crypto/mldsa` |
 
-Only `mlkem512.New`/`Create` gate on `crypto/fips140.Enabled()` and return
-`ErrFIPSMode`; the other five packages carry no FIPS check of their own
-because their stdlib callee refuses unsupported algorithms itself.
+Of these six, only `mlkem512.New`/`Create` gate on `crypto/fips140.Enabled()`
+and return `ErrFIPSMode`; the other five packages carry no FIPS check of their
+own because their stdlib callee refuses unsupported algorithms itself.
+
+`pkg/quantum/slhdsa` is one package for all twelve parameter sets of FIPS 205,
+over `cloudflare/circl`. Every constructor takes a `ParameterSet`, whose value
+is the standard name (`slhdsa.SHA2_128s` is `"SLH-DSA-SHA2-128s"`); there is no
+default, and any other name is refused with `ErrInvalidParameterSet`.
+
+- `New(set) (*SLHDSA, error)`, then `GenerateKeyPair() ([]byte, error)`,
+  creates a key; `Create(set, secretKey) (*SLHDSA, error)` restores one from
+  `ExportSecretKey()`. The exported form is the whole FIPS 205 private key
+  (64, 96 or 128 bytes), not a seed. `Create` computes the public root again,
+  at the cost of one key generation, and refuses a key whose public half is not
+  its own with `ErrInvalidSecretKey`.
+- `ExportSecretKey() ([]byte, error)` returns a copy the caller must wipe. It
+  returns `ErrNotInitialized` when the instance holds no key, and the cause
+  when the sealed key cannot be read. The six packages above return only a
+  slice.
+- `Sign(message, contextString) ([]byte, error)` makes a hedged signature of
+  the message itself (pure SLH-DSA; there is no pre-hash form). Each call opens
+  the sealed private key and builds a CIRCL key for that call alone; when the
+  sealed key cannot be opened it returns `ErrSignatureFailed` with the cause.
+- `ParsePublicKey(set, publicKey) (*PublicKey, error)` and `PublicKey()` return
+  the type that verifies: `Verify(message, signature, contextString) (bool,
+  error)`. A context string above 255 bytes is refused with
+  `ErrContextTooLong`.
+- `New`, `Create` and `ParsePublicKey` return `ErrFIPSMode` in FIPS mode, so
+  verification is refused there too.
 
 Every package's `Clean()` is safe to call more than once, on a zero value,
 and on a nil receiver — callers do not need to guard it. Every seed is held
 in an `sdk/go/secure.Secret` mlocked enclave, opened only for the instant
 `ExportSecretKey` needs it, and wiped by `Clean`.
+
+An SLH-DSA private key is held in such a `Secret` too, and an `SLHDSA` keeps it
+nowhere else: once the secret is destroyed, the instance can neither sign nor
+export. `Sign` and `ExportSecretKey` open it and destroy the opened buffer
+before they return. CIRCL has no way to wipe a key, so the copies it makes on
+the heap while it generates, restores (`Create`) or signs are only dropped:
+they stay in memory until the garbage collector reuses it. `Clean` does not
+reach them.
 
 ## Invariants
 
@@ -105,8 +139,8 @@ values, never inline `fmt.Errorf`. The backend-level sentinels:
 | `ErrEncapsulationFailed`, `ErrDecapsulationFailed` | ML-KEM operation failure |
 | `ErrNotInitialized` | operation on a `Clean()`-ed or zero-value key |
 
-`pkg/quantum/mlkem512.ErrFIPSMode` is the one sentinel specific to that
-package; the sibling packages have no equivalent because they never refuse
+`ErrFIPSMode` exists only in `pkg/quantum/mlkem512` and `pkg/quantum/slhdsa`;
+the sibling packages have no equivalent because they never refuse
 independently of their stdlib callee.
 
 ## Configuration
@@ -135,7 +169,10 @@ identical, already-acknowledged situation in
 
 ## What is absent, half-built, or misdescribed
 
-- **SLH-DSA, HSS/LMS, XMSS: mechanism constants only, no implementation,
+- **SLH-DSA is a Go package only.** `pkg/quantum/slhdsa` generates keys, signs
+  and verifies, but `pkg/keyprovider/quantum` has no SLH-DSA key and the
+  PKCS#11 module still refuses its SLH-DSA mechanisms.
+- **HSS/LMS, XMSS: mechanism constants only, no implementation,
   anywhere in this repository** — not in `pkg/quantum`, not in
   `pkg/keyprovider/quantum`, not behind the PKCS#11 module's advertised
   mechanisms. See [`architecture.md`](architecture.md) for the exact
@@ -183,9 +220,11 @@ identical, already-acknowledged situation in
 — ML-DSA keygen/sign, ML-KEM encap/decap, encryption),
 `test-quantum-software`, `test-quantum-pkcs11`, `test-quantum-pkcs11-module`,
 `test-quantum-ca`, and `test-quantum-primitives` (Makefile:1728-1767). Each
-`pkg/quantum/<algo>` package carries its own `*_test.go`, and `mlkem512` and
-`mldsa65` additionally carry `fips_test.go`: the first tests that ML-KEM-512
-is refused in FIPS mode, the second that ML-DSA-65 works there.
+`pkg/quantum/<algo>` package carries its own `*_test.go`, and `mlkem512`,
+`mldsa65` and `slhdsa` additionally carry `fips_test.go`: the first and the last
+test that ML-KEM-512 and SLH-DSA are refused in FIPS mode, the second that
+ML-DSA-65 works there. `slhdsa` checks its verdicts and keys against NIST ACVP
+vectors (`pkg/quantum/slhdsa/testdata/README.md`).
 `pkg/keyprovider/quantum/kat_test.go` runs a known-answer test of the AES-GCM
 ciphertext; `aead_tracking_test.go` and `encryption_test.go` exercise
 the `MLKEMPrivateKey.Encrypt`/`Decrypt` + tracker integration.

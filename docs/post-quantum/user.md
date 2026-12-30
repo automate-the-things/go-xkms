@@ -9,7 +9,8 @@
 | See which PQC algorithms a server supports | `xkmsctl algorithms` — see [`cli.md`](cli.md) |
 | Generate an ML-DSA or ML-KEM key from a client/server deployment | Not available over REST/gRPC/QUIC/MCP/`xkmsctl` — see [`api.md`](api.md) |
 | Generate and use an ML-DSA or ML-KEM key today | Embed go-xkms as a Go library (below), or go through the PKCS#11 module — see [`../pkcs11-provider-module/user.md`](../pkcs11-provider-module/user.md) |
-| Get SLH-DSA, HSS/LMS, or XMSS | Not implemented anywhere in this repository |
+| Sign or verify with SLH-DSA today | Call the Go package `pkg/quantum/slhdsa` (below); no backend, server or PKCS#11 path reaches it yet |
+| Get HSS/LMS or XMSS | Not implemented anywhere in this repository |
 
 ## Check what a server supports
 
@@ -93,10 +94,41 @@ Under `GODEBUG=fips140=only`:
   because it depends on `cloudflare/circl`, which the FIPS module boundary
   cannot see or certify. If your deployment must run FIPS-only, do not
   select ML-KEM-512; use ML-KEM-768 or ML-KEM-1024 instead.
-- SLH-DSA/HSS/XMSS were never available in the first place, in or out of
-  FIPS mode.
+- SLH-DSA refuses as well, verification included (`slhdsa.ErrFIPSMode`), for
+  the same reason.
+- HSS/XMSS were never available in the first place, in or out of FIPS mode.
 
-## If you need SLH-DSA, HSS/LMS, or XMSS
+## If you need SLH-DSA
+
+`pkg/quantum/slhdsa` generates keys, signs and verifies with every FIPS 205
+parameter set. You store the private key yourself: the quantum backend does not
+hold SLH-DSA keys yet, and the PKCS#11 module refuses the SLH-DSA mechanisms at
+`*Init`. `ExportSecretKey` returns the private key or an error; wipe the copy
+once it is stored. `slhdsa.Create` restores the signer from it.
+
+```go
+signer, err := slhdsa.New(slhdsa.SHA2_128s)
+if err != nil {
+	return err
+}
+defer signer.Clean()
+publicKey, err := signer.GenerateKeyPair()
+if err != nil {
+	return err
+}
+signature, err := signer.Sign(message, nil)
+if err != nil {
+	return err
+}
+
+key, err := slhdsa.ParsePublicKey(slhdsa.SHA2_128s, publicKey)
+if err != nil {
+	return err
+}
+ok, err := key.Verify(message, signature, nil)
+```
+
+## If you need HSS/LMS or XMSS
 
 None of these are implemented in this repository today — not in the Go
 primitives, not in the PKCS#11 module (its mechanism constants exist for

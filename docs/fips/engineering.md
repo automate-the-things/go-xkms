@@ -161,13 +161,14 @@ Module and the toolchain cannot refuse it for us.
 
 ### Crypto the standard library cannot see
 
-Three algorithms have no Go standard library implementation and use
+Four algorithms have no Go standard library implementation and use
 `github.com/cloudflare/circl`, a library outside the module boundary that the
 standard library therefore cannot refuse on its own:
 
 | Algorithm | Package | Why CIRCL |
 |-----------|---------|-----------|
 | ML-KEM-512 | `pkg/quantum/mlkem512` | `crypto/mlkem` implements only the 768 and 1024 parameter sets |
+| SLH-DSA (all twelve FIPS 205 parameter sets) | `pkg/quantum/slhdsa` | the standard library has no SLH-DSA |
 | Blind RSA (issuing and requesting anonymous tokens) | `pkg/anontoken` | `crypto/rsa` has no blind signature protocol |
 | Ed448 (checking DNSSEC signatures) | `pkg/dnssec` | the standard library has no Ed448 |
 
@@ -175,6 +176,8 @@ standard library therefore cannot refuse on its own:
 seam: both refuse with `ErrFIPSMode` when `crypto/fips140.Enabled()` is true,
 before any CIRCL call runs. Every other exported method operates on an
 already-constructed `*MLKEM512`, so gating construction is sufficient.
+`pkg/quantum/slhdsa` refuses the same way in `New`, `Create` and
+`ParsePublicKey`, so SLH-DSA verification is refused in FIPS mode as well.
 
 `pkg/anontoken` refuses issuance and token requests with its own `ErrFIPSMode`
 when `crypto/fips140.Enabled()` is true. Verifying a token is RSASSA-PSS from the
@@ -299,6 +302,7 @@ The FIPS strategy is consumed by several subsystems:
 | AEAD auto-selection | Forces AES-256-GCM over ChaCha20-Poly1305 ([AEAD Auto-Selection](../symmetric-aead/engineering.md#algorithm-auto-selection--pkgcryptoaeadautogo)) |
 | Key-ID grammar | `pkg/validation` and `pkg/xkms` (`keyid.go`) validate spelling only; algorithm approval is enforced by the stdlib crypto package a caller reaches for, not here |
 | ML-KEM-512 | `pkg/quantum/mlkem512.New`/`.Create` refuse with `ErrFIPSMode` under `crypto/fips140.Enabled()`, since CIRCL is outside the module boundary the stdlib polices (see [Crypto the standard library cannot see](#crypto-the-standard-library-cannot-see)) |
+| SLH-DSA | `pkg/quantum/slhdsa.New`/`.Create`/`.ParsePublicKey` refuse with `ErrFIPSMode` for the same reason |
 | PKCS#11 authenticated wrapping | When the runtime withholds arbitrary-IV GCM, `C_WrapKeyAuthenticated` seals only under a token-generated IV and the full 128-bit tag, and `C_UnwrapKeyAuthenticated` opens only the full tag; anything else is `CKR_MECHANISM_PARAM_INVALID` (see [AEAD construction](#aead-construction)) |
 
 Under `fips140=only`, `pkg/pkcs11/module` seals `CKM_AES_GCM` only under an IV

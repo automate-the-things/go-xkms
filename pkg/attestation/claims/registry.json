@@ -34,6 +34,7 @@
     {"name": "vtpm.boundary", "type": "string", "layer": "vm", "classes": ["verified"], "default": "member", "floor": "public", "mandatory": false},
     {"name": "vtpm.generation", "type": "int", "layer": "vm", "classes": ["verified"], "default": "member", "floor": "public", "mandatory": false},
     {"name": "host.class", "type": "string", "layer": "vm", "classes": ["verified"], "default": "member", "floor": "public", "mandatory": false},
-    {"name": "host.result", "type": "string", "layer": "vm", "classes": ["verified"], "default": "member", "floor": "public", "mandatory": false}
+    {"name": "host.result", "type": "string", "layer": "vm", "classes": ["verified"], "default": "member", "floor": "public", "mandatory": false},
+    {"name": "module.validation", "type": "object", "layer": "properties", "classes": ["measured", "endorsed"], "default": "member", "floor": "public", "mandatory": false}
   ]
 }

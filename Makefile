@@ -644,11 +644,11 @@ build-cli-gui:
 	@echo "$(GREEN)✓ CLI binary built with GUI: $(BIN_DIR)/xkmsctl$(RESET)"
 
 .PHONY: build-kubernetes-kms
-## build-kubernetes-kms: Build the Kubernetes KMS v2 plugin xkms-kubernetes-kms (pure Go, tag kubernetes)
+## build-kubernetes-kms: Build the Kubernetes KMS v2 plugin xkms-kubernetes-kms (pure Go, tags kubernetes and gms_pure_go)
 build-kubernetes-kms:
 	@echo "$(CYAN)$(BOLD)→ Building xkms-kubernetes-kms...$(RESET)"
 	@mkdir -p $(BIN_DIR)
-	@CGO_ENABLED=0 $(GO) build -buildvcs=false -tags "$(call go_tags,kubernetes)" -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/xkms-kubernetes-kms ./cmd/xkms-kubernetes-kms
+	@CGO_ENABLED=0 $(GO) build -buildvcs=false -tags "$(call go_tags,kubernetes gms_pure_go)" -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/xkms-kubernetes-kms ./cmd/xkms-kubernetes-kms
 	@echo "$(GREEN)✓ Plugin binary built: $(BIN_DIR)/xkms-kubernetes-kms$(RESET)"
 
 .PHONY: build-server

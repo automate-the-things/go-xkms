@@ -41,4 +41,5 @@ layer vm
 layer unit
 layer application
 layer properties
+  module.validation type=object classes=[measured endorsed] default=member floor=public mandatory=false
 layer declarations

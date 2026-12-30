@@ -19,14 +19,24 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/jeremyhahn/go-xkms/internal/acmetestutil"
 	svc "github.com/jeremyhahn/go-xkms/pkg/acme/client/service"
 	"github.com/jeremyhahn/go-xkms/sdk/go/acme/workflow"
 )
@@ -67,9 +77,30 @@ func (f *fakeWorkflow) RevokeCertificate(ctx context.Context, req *workflow.Revo
 // Helpers
 // =============================================================================
 
+// emptyState is the state directory of every service makeConfig describes. No
+// test issues a certificate into it, so nothing is ever recorded there.
+var emptyState string
+
+// TestMain gives the package's services a state directory of their own, so no
+// test reads the machine's client state.
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "acme-client-api-")
+	if err != nil {
+		slog.Error("create the test state directory", "error", err)
+		os.Exit(1)
+	}
+	emptyState = dir
+	code := m.Run()
+	if err := os.RemoveAll(dir); err != nil {
+		slog.Error("remove the test state directory", "error", err)
+	}
+	os.Exit(code)
+}
+
 // makeConfig returns a minimal *svc.Config with optional accounts and certs.
 func makeConfig(accounts map[string]*svc.AccountConfig, certs map[string]*svc.CertificateSpec) *svc.Config {
 	cfg := svc.DefaultConfig()
+	cfg.Storage.Options["path"] = emptyState
 	if accounts != nil {
 		cfg.Accounts = accounts
 	}
@@ -626,6 +657,98 @@ func TestGetCertificate_NotFound(t *testing.T) {
 	rec := doRequest(emptyRouter(), http.MethodGet, "/api/v1/certificates/nonexistent", nil)
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("expected 404, got %d", rec.Code)
+	}
+}
+
+// TestGetCertificate_UnreadableStoreIsAServerError: a store that cannot be
+// read is neither 404 nor the specification.
+func TestGetCertificate_UnreadableStoreIsAServerError(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := makeConfig(nil, map[string]*svc.CertificateSpec{
+		"web": {Account: "acc", Subject: svc.SubjectConfig{CN: "web.example.com"}},
+	})
+	cfg.Storage.Options["path"] = filepath.Join(file, "state")
+	router := NewRouter(nil, makeSvcFromConfig(cfg), slog.Default())
+
+	for _, name := range []string{"web", "nonexistent"} {
+		rec := doRequest(router, http.MethodGet, "/api/v1/certificates/"+name, nil)
+		if rec.Code != http.StatusInternalServerError {
+			t.Errorf("%s: expected 500, got %d: %s", name, rec.Code, rec.Body.String())
+		}
+		if strings.Contains(rec.Body.String(), "web.example.com") {
+			t.Errorf("%s: the answer holds the specification: %s", name, rec.Body.String())
+		}
+	}
+}
+
+// TestGetCertificate_IssuedByAnotherProcess: the API answers with the
+// certificate another service issued into the same state directory, with its
+// specification and after the specification was removed.
+func TestGetCertificate_IssuedByAnotherProcess(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "web.example.com"},
+		NotBefore:    time.Now().Add(-time.Minute),
+		NotAfter:     time.Now().Add(time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := testutil.NewFakeACMEDirectory(t, []string{"http-01"}, [][]byte{der})
+
+	softwareKey := &svc.KeyConfig{Algorithm: "ECDSA", Store: "software", ECC: &svc.ECCConfig{Curve: "P-256"}}
+	accounts := map[string]*svc.AccountConfig{
+		"acc": {DirectoryURL: server.DirectoryURL(), Email: "test@example.com", Key: softwareKey},
+	}
+	certs := map[string]*svc.CertificateSpec{
+		"web": {Account: "acc", Subject: svc.SubjectConfig{CN: "web.example.com"}, Key: softwareKey, Challenge: "http-01"},
+	}
+	state := t.TempDir()
+	service := func(certs map[string]*svc.CertificateSpec) *svc.Service {
+		cfg := makeConfig(accounts, certs)
+		cfg.Storage.Options["path"] = state
+		cfg.Challenge.HTTP01.Port = ""
+		return makeSvcFromConfig(cfg)
+	}
+	if _, err := service(certs).Certificates().Request(context.Background(), "web"); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, configured := range map[string]map[string]*svc.CertificateSpec{
+		"with its specification": certs,
+		"specification removed":  nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := doRequest(NewRouter(nil, service(configured), slog.Default()), http.MethodGet, "/api/v1/certificates/web", nil)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+			}
+			var resp struct {
+				Data certInfoResponse `json:"data"`
+			}
+			if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+				t.Fatal(err)
+			}
+			got := resp.Data
+			want := certInfoResponse{
+				Name:      "web",
+				Subject:   "web.example.com",
+				Account:   "acc",
+				IssuedAt:  template.NotBefore.UTC().Format(time.RFC3339),
+				ExpiresAt: template.NotAfter.UTC().Format(time.RFC3339),
+			}
+			if got != want {
+				t.Errorf("got %+v, want %+v", got, want)
+			}
+		})
 	}
 }
 

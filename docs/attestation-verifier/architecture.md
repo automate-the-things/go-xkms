@@ -486,9 +486,9 @@ certificate chains to.
   inside a `*ReferenceValuesRejectedError`. Records with no repository still
   verify against the tenant's `reference-signer` endorsements.
 - **Images.** `image.VerifierConfig.SigningKeys`
-  (`pkg/image/verifier.go:63`) takes a `SigningKeyResolver`;
+  (`pkg/image/verifier.go:83`) takes a `SigningKeyResolver`;
   `Appraiser.TenantSigningKeys(tenant)` (`signing_keys.go:248`) is one.
-  `VerifyImage` resolves the repository's key (`pkg/image/verifier.go:206`) and refuses
+  `VerifyImage` resolves the repository's key (`pkg/image/verifier.go:238`) and refuses
   an attestation whose signing certificate carries another key with
   `image.ErrSigningKeyMismatch`. The certificate must still chain to the
   configured roots. Image signers and manifest signers are no endorsement
@@ -857,6 +857,15 @@ disclosure levels and whether it is mandatory.
   the signed manifest's `manifest_id`, `profile`, `signer`, `not_before` and
   `not_after` are `endorsed`; the HSM's security-event record is a
   `firmware`-layer claim about the device.
+- **Module validation.** `module.validation` (layer `properties`) says that a
+  key's module holds a FIPS 140-3 or Common Criteria certificate. Its class is
+  that of the tie to the certificate: `measured`, from the model and firmware
+  version of an endorsement-key certificate, or `endorsed`, by a provider.
+  `validationregistry.Check` (`pkg/attestation/validationregistry`) refuses a
+  claim without a certificate number or a tie, and one whose record is absent,
+  not `active` or past its sunset date. The record counts as active through
+  its sunset day, in UTC. Nothing produces the claim yet, and the signed
+  registry that holds the records is not built (#3499).
 
 The loaded registry is not exported: `Lookup`, `ByLayer` and `Check` read
 it and hand out copies, so a caller cannot change what `Check` allows.

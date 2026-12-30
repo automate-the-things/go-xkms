@@ -18,6 +18,8 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -175,5 +177,156 @@ func TestListen_CloseLeavesAReplacementAlone(t *testing.T) {
 	}
 	if err := dial(path); err != nil {
 		t.Fatalf("closing the first listener removed the second's socket: %v", err)
+	}
+}
+
+// leaveStale leaves the socket of a server that died at path.
+func leaveStale(t *testing.T, path string) {
+	t.Helper()
+	stale, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale.SetUnlinkOnClose(false)
+	if err := stale.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestListen_ConcurrentStartsOneWins(t *testing.T) {
+	path := socketPath(t)
+	leaveStale(t, path)
+
+	const starts = 32
+	listeners := make([]net.Listener, starts)
+	errs := make([]error, starts)
+	begin := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range starts {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-begin
+			listeners[i], errs[i] = Listen(path)
+		}()
+	}
+	close(begin)
+	wg.Wait()
+
+	won := 0
+	for i, l := range listeners {
+		if errs[i] == nil {
+			won++
+			t.Cleanup(func() { _ = l.Close() })
+			serve(l)
+			continue
+		}
+		if !errors.Is(errs[i], ErrInUse) {
+			t.Errorf("start %d: %v, want ErrInUse", i, errs[i])
+		}
+	}
+	if won != 1 {
+		t.Fatalf("%d starts listen, want 1", won)
+	}
+	if err := dial(path); err != nil {
+		t.Fatalf("the winner does not answer: %v", err)
+	}
+}
+
+func TestListen_OnlyARefusedDialIsStale(t *testing.T) {
+	for name, cause := range map[string]error{
+		"time-out":       os.ErrDeadlineExceeded,
+		"permission":     os.NewSyscallError("connect", syscall.EACCES),
+		"too many files": os.NewSyscallError("socket", syscall.EMFILE),
+		"full backlog":   os.NewSyscallError("connect", syscall.EAGAIN),
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := socketPath(t)
+			serve(listen(t, path))
+			before, err := os.Lstat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			l, err := listenProbe(path, func(string) (net.Conn, error) {
+				return nil, &net.OpError{Op: "dial", Net: "unix", Err: cause}
+			})
+			if err == nil {
+				_ = l.Close()
+				t.Fatal("Listen took over a socket it could not probe")
+			}
+			if !errors.Is(err, ErrUndetermined) || !errors.Is(err, cause) {
+				t.Fatalf("Listen: %v, want ErrUndetermined with the cause", err)
+			}
+			after, err := os.Lstat(path)
+			if err != nil {
+				t.Fatalf("the socket was removed: %v", err)
+			}
+			if !os.SameFile(before, after) {
+				t.Fatal("the socket was replaced")
+			}
+			if err := dial(path); err != nil {
+				t.Fatalf("the live socket stopped answering: %v", err)
+			}
+		})
+	}
+}
+
+func TestLockDir_WaitIsBounded(t *testing.T) {
+	dir := t.TempDir()
+	held, err := lockDir(dir, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l, err := lockDir(dir, 20*time.Millisecond); err == nil {
+		_ = l.close()
+		t.Fatal("the lock was taken twice")
+	} else if !errors.Is(err, ErrUndetermined) {
+		t.Fatalf("lockDir: %v, want ErrUndetermined", err)
+	}
+	if err := held.close(); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	again, err := lockDir(dir, 0)
+	if err != nil {
+		t.Fatalf("the released lock is still taken: %v", err)
+	}
+	if err := again.close(); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+}
+
+// Close must not check and remove the socket while another start holds the
+// directory: that start could put its own socket there in between.
+func TestListen_CloseWaitsForTheLock(t *testing.T) {
+	path := socketPath(t)
+	l := listen(t, path)
+	serve(l)
+
+	lock, err := lockDir(filepath.Dir(path), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := make(chan error, 1)
+	go func() { closed <- l.Close() }()
+	select {
+	case err := <-closed:
+		t.Errorf("Close did not wait for the lock: %v", err)
+	case <-time.After(50 * time.Millisecond):
+		if err := dial(path); err != nil {
+			t.Errorf("the socket went away while the lock was held: %v", err)
+		}
+	}
+	if err := lock.close(); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	if t.Failed() {
+		return
+	}
+	if err := <-closed; err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("after Close the socket is still there: %v", err)
 	}
 }
