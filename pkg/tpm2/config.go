@@ -673,7 +673,7 @@ func eccAttributesFromConfig(config *store.ECCConfig) (*types.ECCAttributes, err
 // EKAttributesFromConfig builds the EK's key attributes from its config. The
 // CertHandle is the index the EK's key type resolves to (configuredEKCertIndex),
 // so an ECC P-256 EK that keeps the RSA default 0x01C00002 reads its
-// certificate at 0x01C0000A (TCG EK Credential Profile v2.1 §2.2.1.4).
+// certificate at 0x01C0000A (TCG EK Credential Profile v2.7 §2.2.2).
 func EKAttributesFromConfig(config EKConfig, policyDigest *tpm2.TPM2BDigest, idevidConfig *IDevIDConfig) (*types.KeyAttributes, error) {
 
 	if config.CN == "" {

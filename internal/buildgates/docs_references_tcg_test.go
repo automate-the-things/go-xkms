@@ -31,19 +31,19 @@ var tcgReferenceDocs = []struct {
 }{
 	{"TCG-TPM-2.0-Keys-for-Device-Identity-and-Attestation-v1.00-r12.pdf", "Version 1.00 Revision 12", "8 October 2021", ""},
 	{"TPM-2.0-Keys-for-Device-Identity-and-Attestation-v1.10r9_pub.pdf", "Version 1.1", "23 April 2025", ""},
-	{"TCG-EK-Credential-Profile-for-TPM-Family-2.0-Level-0-v2.6.pdf", "Version 2.6", "4 December 2024", ""},
+	{"TCG-EK-Credential-Profile-for-TPM-Family-2.0-Level-0-v2.7.pdf", "Version 2.7", "16 March 2026", ""},
 	{"TCG-Virtualized-Trusted-Platform-Architecture-v1.0-r0.26.pdf", "Version 1.0 Revision 0.26", "27 September 2011", ""},
-	{"TCG-Platform-Attribute-Credential-Profile-v1.0-r16.pdf", "Version 1.0 Revision 16", "16 January 2018", ""},
-	{"TCG-Platform-Attribute-Credential-Profile-v1.0-r16-Errata-v1.0.pdf", "Errata Version 1.0", "5 February 2018", ""},
+	{"TCG-Platform-Certificate-Profile-v2.1.pdf", "Version 2.1", "12 January 2026", ""},
 	{"TCG-TPM-v2.0-Provisioning-Guidance-v1.0-r1.0.pdf", "Version 1.0 Revision 1.0", "15 March 2017", tcgProvisioningGuidanceLicence},
 }
 
-// readmeEntry returns the README list entry that names file: the text from
+// readmeEntry returns the README list entry that names file, not a table row
+// that does: the text from
 // the line naming it up to the next sibling or parent list item.
 func readmeEntry(readme, file string) string {
 	lines := strings.Split(readme, "\n")
 	for i, l := range lines {
-		if !strings.Contains(l, "`"+file+"`") {
+		if strings.HasPrefix(l, "|") || !strings.Contains(l, "`"+file+"`") {
 			continue
 		}
 		indent := len(l) - len(strings.TrimLeft(l, " "))
@@ -123,7 +123,7 @@ func TestTCGDevIDv110r9IsPublished(t *testing.T) {
 // names the go-xkms code it governs with its sections.
 func TestTCGEKProfileGovernsProfiles(t *testing.T) {
 	raw := docsPathsRead(t, "docs/references/README.md")
-	entry := readmeEntry(raw, "TCG-EK-Credential-Profile-for-TPM-Family-2.0-Level-0-v2.6.pdf")
+	entry := readmeEntry(raw, "TCG-EK-Credential-Profile-for-TPM-Family-2.0-Level-0-v2.7.pdf")
 	for _, want := range []string{"`pkg/ca/profiles.go`", "§3.2.9", "§3.2.15", "§3.2.16", "`pkg/tpm2`", "§2.2.2"} {
 		if !strings.Contains(entry, want) {
 			t.Errorf("EK Credential Profile entry lacks %q", want)

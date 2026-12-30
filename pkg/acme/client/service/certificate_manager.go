@@ -14,22 +14,35 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
 	"log/slog"
+	mathrand "math/rand/v2"
 	"net"
 	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
 	"sync"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"golang.org/x/crypto/acme"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/client"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/client/internal/chainreq"
+	"github.com/jeremyhahn/go-xkms/sdk/go/secure"
 )
 
 // Compile-time interface check.
@@ -47,13 +60,19 @@ type CertificateManager interface {
 	Revoke(ctx context.Context, name string, reason int) error
 
 	// Deploy writes the managed certificate and key to the paths configured in the spec.
+	// The key is held only by the manager that requested the certificate: any
+	// other fails with ErrDeployFailed and writes nothing.
 	Deploy(ctx context.Context, name string) error
 
 	// List returns certificate specs, optionally filtered by account name.
 	List(accountFilter string) map[string]*CertificateSpec
 
-	// Show returns metadata about a managed certificate.
-	Show(name string) (*ManagedCertInfo, error)
+	// Show returns metadata about a managed certificate, read from the
+	// client's state, also when its spec was removed from the configuration.
+	// It returns ErrNoIssuedCertificate for a spec with no issued certificate
+	// and ErrCertSpecNotFound for a name with neither. Any other error means
+	// that the state could not be read, and says nothing about the certificate.
+	Show(ctx context.Context, name string) (*ManagedCertInfo, error)
 }
 
 // CertResult holds the outcome of a certificate request or renewal.
@@ -63,7 +82,10 @@ type CertResult struct {
 	KeyPEM      []byte
 }
 
-// ManagedCertInfo holds metadata about an issued certificate.
+// ManagedCertInfo holds metadata about an issued certificate. Spec names the
+// account the certificate was issued under. When the spec was removed from the
+// configuration, it holds only that account and what the certificate says.
+// KeyPEM is set only by the manager that requested the certificate.
 type ManagedCertInfo struct {
 	Name        string
 	Spec        *CertificateSpec
@@ -73,15 +95,34 @@ type ManagedCertInfo struct {
 	IssuedAt    time.Time
 	ExpiresAt   time.Time
 	DeployedAt  *time.Time
+
+	// revoked says that the server has revoked the certificate and that its
+	// record could not be deleted.
+	revoked bool
 }
 
-// certificateManager is the concrete implementation of CertificateManager.
+// certificateManager is the concrete implementation of CertificateManager. The
+// stored record of a certificate is the truth: the manager reads it at each
+// use, since another process may have replaced it, and keeps no copy.
 type certificateManager struct {
 	config   *Config
 	accounts AccountManager
 	deployer *Deployer
 	logger   *slog.Logger
-	managed  sync.Map // map[string]*ManagedCertInfo
+	keys     sync.Map // map[string]*heldKey, by spec name
+	lease    time.Duration
+
+	// revoked has the hash of each certificate this process has revoked and
+	// whose record is not deleted, for a store that refuses the mark too.
+	revoked sync.Map // map[[sha256.Size]byte]struct{}
+}
+
+// heldKey is the private key of a certificate this process requested, with the
+// certificate it belongs to. A record that names another certificate, one that
+// another process has renewed since, has no key here.
+type heldKey struct {
+	certificate [sha256.Size]byte
+	pem         []byte
 }
 
 // NewCertificateManager creates a new CertificateManager backed by the given
@@ -98,6 +139,107 @@ func NewCertificateManager(
 		accounts: accounts,
 		deployer: deployer,
 		logger:   logger,
+		lease:    deploymentClaimLease,
+	}
+}
+
+// claimKey is the context key of a deployment claim that is held.
+type claimKey struct {
+	manager *certificateManager
+	name    string
+}
+
+// claimDeployment claims the order and the deployment of the spec name across
+// processes. It returns the context the claimed work runs under, which ends
+// before the claim could pass to another process, and the function that gives
+// the claim up. It returns a deploymentClaimedError while another holder lives.
+// A spec without a deploy section needs no claim, and neither does work that
+// runs under one already.
+func (cm *certificateManager) claimDeployment(ctx context.Context, name string) (context.Context, func(), error) {
+	key := claimKey{manager: cm, name: name}
+	spec, ok := cm.config.Certificates[name]
+	if !ok || spec.Deploy == nil || ctx.Value(key) != nil {
+		return ctx, func() {}, nil
+	}
+
+	claim := &deploymentClaim{Holder: rand.Text(), Name: name}
+	for attempt := range deploymentClaimAttempts {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return nil, nil, ctx.Err()
+			case <-time.After(deploymentClaimPause + mathrand.N(2*deploymentClaimPause)):
+			}
+		}
+		// The work ends a third of the lease early, which leaves room for a
+		// write that is slow and for clocks that differ.
+		ends := time.Now().Add(cm.lease - cm.lease/3)
+		held := false
+		if err := withDeploymentClaims(cm.config, func(claims qrdbsdk.GenericDAO[*deploymentClaim]) (err error) {
+			held, err = takeClaim(ctx, claims, claim, cm.lease)
+			return err
+		}); err != nil {
+			return nil, nil, certificateRecordError{Op: "claim", Name: name, Err: err}
+		}
+		if held {
+			work, release := cm.keepClaim(context.WithValue(ctx, key, true), claim, ends)
+			return work, release, nil
+		}
+	}
+	return nil, nil, deploymentClaimedError{Name: name}
+}
+
+// keepClaim renews claim until the returned function gives it up. The returned
+// context is canceled at ends, which each renewal moves on.
+func (cm *certificateManager) keepClaim(ctx context.Context, claim *deploymentClaim, ends time.Time) (context.Context, func()) {
+	work, cancel := context.WithCancel(ctx)
+	storeCtx := context.WithoutCancel(ctx)
+	expiry := time.AfterFunc(time.Until(ends), func() {
+		cm.logger.ErrorContext(storeCtx, "the deployment claim could not be renewed, stopping the deployment",
+			slog.String("name", claim.Name),
+		)
+		cancel()
+	})
+
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		ticker := time.NewTicker(cm.lease / 4)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-work.Done():
+				return
+			case <-ticker.C:
+			}
+			renewed := time.Now()
+			claim.Expires = renewed.Add(cm.lease).UTC()
+			if err := withDeploymentClaims(cm.config, func(claims qrdbsdk.GenericDAO[*deploymentClaim]) error {
+				return claims.Save(storeCtx, claim)
+			}); err != nil {
+				cm.logger.WarnContext(storeCtx, "renewing the deployment claim failed",
+					slog.String("name", claim.Name), slog.String("error", err.Error()),
+				)
+				continue
+			}
+			expiry.Reset(time.Until(renewed.Add(cm.lease - cm.lease/3)))
+		}
+	}()
+
+	return work, func() {
+		close(stop)
+		<-stopped
+		expiry.Stop()
+		cancel()
+		if err := withDeploymentClaims(cm.config, func(claims qrdbsdk.GenericDAO[*deploymentClaim]) error {
+			return claims.Delete(storeCtx, claim)
+		}); err != nil {
+			cm.logger.WarnContext(storeCtx, "the deployment claim was not deleted and ends with its lease",
+				slog.String("name", claim.Name), slog.String("error", err.Error()),
+			)
+		}
 	}
 }
 
@@ -111,6 +253,17 @@ func (cm *certificateManager) Request(ctx context.Context, name string) (*CertRe
 	if spec.Key == nil {
 		return nil, ErrMissingKeyConfig{Context: name}
 	}
+	if err := checkCertificateKeyStore(name, spec.Key); err != nil {
+		return nil, err
+	}
+
+	// With a deploy section the claim covers the order too: a certificate that
+	// is recorded and not yet deployed must not look unfinished to others.
+	ctx, release, err := cm.claimDeployment(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 
 	acmeClient, err := cm.accounts.Client(ctx, spec.Account)
 	if err != nil {
@@ -142,34 +295,29 @@ func (cm *certificateManager) Request(ctx context.Context, name string) (*CertRe
 		cm.serveHTTP01(certReq)
 	}
 
-	chain, err := chainreq.Request(ctx, acmeClient, certReq)
-	if err != nil {
-		return nil, err
-	}
-	cert := chain[0]
-
-	// The deployed PEM carries the intermediates after the leaf, so a
-	// relying party that trusts only the root can still build the path.
-	var certPEM []byte
-	for _, c := range chain {
-		certPEM = append(certPEM, encodeCertPEM(c)...)
-	}
-
 	keyPEM, err := encodeKeyPEM(certKey)
 	if err != nil {
 		return nil, err
 	}
 
-	info := &ManagedCertInfo{
-		Name:        name,
-		Spec:        spec,
-		Certificate: cert,
-		CertPEM:     certPEM,
-		KeyPEM:      keyPEM,
-		IssuedAt:    cert.NotBefore,
-		ExpiresAt:   cert.NotAfter,
+	// The record this one replaces is read before the order: a state that
+	// cannot be read cannot be written either, and must cost no certificate.
+	// The store is not held open while the server works on the order.
+	if err := cm.checkRecordReadable(ctx, name); err != nil {
+		return nil, err
 	}
-	cm.managed.Store(name, info)
+	chain, err := chainreq.Request(ctx, acmeClient, certReq)
+	if err != nil {
+		return nil, err
+	}
+	cert := chain[0]
+	// A caller that gives up now must not lose the certificate it paid for.
+	if err := cm.updateIssued("write", name, func(records *issuedCertificateStore) error {
+		return records.save(context.WithoutCancel(ctx), newIssuedCertificateRecord(name, spec.Account, chain))
+	}); err != nil {
+		return nil, unrecordedCertificateError{Name: name, Serial: cert.SerialNumber.Text(16), Err: err}
+	}
+	cm.keys.Store(name, &heldKey{certificate: sha256.Sum256(cert.Raw), pem: keyPEM})
 
 	cm.logger.InfoContext(ctx, "certificate issued",
 		slog.String("name", name),
@@ -185,9 +333,145 @@ func (cm *certificateManager) Request(ctx context.Context, name string) (*CertRe
 
 	return &CertResult{
 		Certificate: cert,
-		CertPEM:     certPEM,
+		CertPEM:     encodeChainPEM(chain),
 		KeyPEM:      keyPEM,
 	}, nil
+}
+
+// checkCertificateKeyStore refuses a key store the client has no backend for,
+// by the rule for account keys: a software key never stands in for the store
+// the specification names.
+func checkCertificateKeyStore(name string, keyCfg *KeyConfig) error {
+	if !softwareAccountKeyStores[strings.ToLower(keyCfg.Store)] {
+		return ErrInvalidCertSpec{
+			Name:   name,
+			Reason: fmt.Sprintf("key store %q is not supported for certificate keys (supported: software, file)", keyCfg.Store),
+		}
+	}
+	return nil
+}
+
+// checkRecordReadable reports whether the record of name can be read. A name
+// with no record is readable.
+func (cm *certificateManager) checkRecordReadable(ctx context.Context, name string) error {
+	records, err := openIssuedCertificates(cm.config)
+	if err != nil {
+		return certificateRecordError{Op: "read", Name: name, Err: err}
+	}
+	defer cm.closeRecords(ctx, records)
+
+	if _, err := records.load(ctx, name); err != nil {
+		return certificateRecordError{Op: "read", Name: name, Err: err}
+	}
+	return nil
+}
+
+// closeRecords closes a store nothing was written to, so a failure costs no
+// record and is only logged.
+func (cm *certificateManager) closeRecords(ctx context.Context, records *issuedCertificateStore) {
+	if err := records.close(); err != nil {
+		cm.logger.WarnContext(ctx, "closing the client state failed", slog.String("error", err.Error()))
+	}
+}
+
+// issued is a record as it was read, with its certificates decoded.
+type issued struct {
+	record *issuedCertificateRecord
+	chain  []*x509.Certificate
+}
+
+// readIssued reads the record of name. It returns ErrNoIssuedCertificate for a
+// spec with no record, ErrCertSpecNotFound for a name in neither place, and a
+// certificateRecordError when the record could not be read.
+func (cm *certificateManager) readIssued(ctx context.Context, name string) (*issued, error) {
+	records, err := openIssuedCertificates(cm.config)
+	if err != nil {
+		return nil, certificateRecordError{Op: "read", Name: name, Err: err}
+	}
+	defer cm.closeRecords(ctx, records)
+
+	record, err := records.load(ctx, name)
+	if err != nil {
+		return nil, certificateRecordError{Op: "read", Name: name, Err: err}
+	}
+	if record == nil {
+		if _, ok := cm.config.Certificates[name]; ok {
+			return nil, ErrNoIssuedCertificate{Name: name}
+		}
+		return nil, ErrCertSpecNotFound{Name: name}
+	}
+	chain, err := record.certificates()
+	if err != nil {
+		return nil, certificateRecordError{Op: "read", Name: name, Err: err}
+	}
+	return &issued{record: record, chain: chain}, nil
+}
+
+// updateIssued changes the record of name with update.
+func (cm *certificateManager) updateIssued(op, name string, update func(*issuedCertificateStore) error) error {
+	records, err := openIssuedCertificates(cm.config)
+	if err == nil {
+		err = errors.Join(update(records), records.close())
+	}
+	if err != nil {
+		return certificateRecordError{Op: op, Name: name, Err: err}
+	}
+	return nil
+}
+
+// keyFor returns the private key of cert, issued for the spec name, or nil when
+// another process requested it.
+func (cm *certificateManager) keyFor(name string, cert *x509.Certificate) []byte {
+	if val, ok := cm.keys.Load(name); ok {
+		if held := val.(*heldKey); held.certificate == sha256.Sum256(cert.Raw) {
+			return held.pem
+		}
+	}
+	return nil
+}
+
+// dropKey forgets the private key of cert, issued for the spec name. The key of
+// another certificate, one that has replaced cert since, stays.
+func (cm *certificateManager) dropKey(name string, cert *x509.Certificate) {
+	if val, ok := cm.keys.Load(name); ok && val.(*heldKey).certificate == sha256.Sum256(cert.Raw) {
+		cm.keys.CompareAndDelete(name, val)
+	}
+}
+
+// isRevoked reports whether the certificate of current is known to be revoked,
+// by its record or by this process.
+func (cm *certificateManager) isRevoked(current *issued) bool {
+	_, here := cm.revoked.Load(sha256.Sum256(current.record.Certificate))
+	return here || current.record.RevokedAt != nil
+}
+
+// issuedSpec returns the configured spec of name with the account the
+// certificate was issued under. For a spec that was removed, it returns what
+// the record and the certificate say.
+func (cm *certificateManager) issuedSpec(name, account string, cert *x509.Certificate) *CertificateSpec {
+	if spec, ok := cm.config.Certificates[name]; ok {
+		current := *spec
+		current.Account = account
+		return &current
+	}
+	spec := &CertificateSpec{
+		Account: account,
+		Subject: SubjectConfig{
+			CN:           cert.Subject.CommonName,
+			Organization: cert.Subject.Organization,
+			Country:      cert.Subject.Country,
+			Province:     cert.Subject.Province,
+			Locality:     cert.Subject.Locality,
+		},
+		SANs: SANsConfig{DNS: cert.DNSNames, Email: cert.EmailAddresses},
+	}
+	for _, ip := range cert.IPAddresses {
+		spec.SANs.IP = append(spec.SANs.IP, ip.String())
+	}
+	for _, uri := range cert.URIs {
+		spec.SANs.URI = append(spec.SANs.URI, uri.String())
+	}
+	return spec
 }
 
 // serveHTTP01 wires the configured http-01 solver into req, so the server's
@@ -267,65 +551,135 @@ func (cm *certificateManager) Renew(ctx context.Context, name string) (*CertResu
 // Revoke revokes the managed certificate for the named spec with the given reason code.
 // Returns ErrCertSpecNotFound when the spec does not exist in the configuration,
 // and ErrNoIssuedCertificate when the spec exists but no certificate has been
-// issued yet (i.e., Request has not been called successfully).
+// issued yet (i.e., Request has not been called successfully). A certificate
+// that was revoked but whose record could not be deleted is an error of its own.
+// Its record is then marked as revoked. Calling Revoke again deletes a marked
+// record and asks no server. A record that could not be marked either is revoked
+// again: the ACME client takes a server's alreadyRevoked answer for success, and
+// any other refusal leaves the record. The mark is part of the record of the
+// revoked certificate. When a replacement was issued since, Revoke acts on that.
 func (cm *certificateManager) Revoke(ctx context.Context, name string, reason int) error {
-	val, ok := cm.managed.Load(name)
-	if !ok {
-		if _, specExists := cm.config.Certificates[name]; specExists {
-			return ErrNoIssuedCertificate{Name: name}
-		}
-		return ErrCertSpecNotFound{Name: name}
+	current, err := cm.readIssued(ctx, name)
+	if err != nil {
+		return err
 	}
-	info := val.(*ManagedCertInfo)
+	cert := current.chain[0]
+	if current.record.RevokedAt != nil {
+		return cm.forgetRevoked(ctx, current)
+	}
 
-	acmeClient, err := cm.accounts.Client(ctx, info.Spec.Account)
+	acmeClient, err := cm.accounts.Client(ctx, current.record.Account)
 	if err != nil {
 		return err
 	}
 
-	if err := acmeClient.RevokeCertificate(ctx, info.Certificate, acme.CRLReasonCode(reason)); err != nil {
+	if err := acmeClient.RevokeCertificate(ctx, cert, acme.CRLReasonCode(reason)); err != nil {
 		return err
 	}
 
-	cm.managed.Delete(name)
-
 	cm.logger.InfoContext(ctx, "certificate revoked",
 		slog.String("name", name),
-		slog.String("subject", info.Certificate.Subject.CommonName),
+		slog.String("subject", cert.Subject.CommonName),
 		slog.Int("reason", reason),
 	)
 
-	return nil
+	return cm.forgetRevoked(ctx, current)
+}
+
+// forgetRevoked drops the key of the certificate of current, which the server
+// has revoked, and deletes its record. A record that cannot be deleted is marked
+// as revoked, so that no process deploys its certificate. This process does not
+// deploy it either way.
+func (cm *certificateManager) forgetRevoked(ctx context.Context, current *issued) error {
+	// A caller that gives up now must not leave the record behind.
+	ctx = context.WithoutCancel(ctx)
+	name, cert := current.record.Name, current.chain[0]
+	hash := sha256.Sum256(cert.Raw)
+	cm.revoked.Store(hash, struct{}{})
+	cm.dropKey(name, cert)
+
+	err := cm.updateIssued("delete", name, func(records *issuedCertificateStore) error {
+		return records.remove(ctx, current.record)
+	})
+	if err == nil {
+		cm.revoked.Delete(hash)
+		return nil
+	}
+	if current.record.RevokedAt == nil {
+		err = errors.Join(err, cm.updateIssued("mark", name, func(records *issuedCertificateStore) error {
+			return records.markRevoked(ctx, current.record, time.Now())
+		}))
+	}
+	return revokedCertificateRecordError{Name: name, Serial: cert.SerialNumber.Text(16), Err: err}
 }
 
 // Deploy writes the managed certificate and key to the paths configured in the spec.
-// Returns ErrCertSpecNotFound when the spec does not exist in the configuration,
-// and ErrNoIssuedCertificate when the spec exists but no certificate has been
-// issued yet (i.e., Request has not been called successfully).
+// Returns ErrCertSpecNotFound when the name has neither a spec nor an issued
+// certificate, and ErrNoIssuedCertificate when the spec exists but no
+// certificate has been issued yet. Returns ErrDeployFailed, before anything is
+// written, when the spec has no deploy section, when the certificate is revoked
+// and when another process requested it, because the key ended with that process.
+// It fails as well while another process orders or deploys a certificate for the
+// spec.
 func (cm *certificateManager) Deploy(ctx context.Context, name string) error {
-	val, ok := cm.managed.Load(name)
-	if !ok {
-		if _, specExists := cm.config.Certificates[name]; specExists {
-			return ErrNoIssuedCertificate{Name: name}
-		}
-		return ErrCertSpecNotFound{Name: name}
+	ctx, release, err := cm.claimDeployment(ctx, name)
+	if err != nil {
+		return err
 	}
-	info := val.(*ManagedCertInfo)
+	defer release()
 
-	if info.Spec.Deploy == nil {
+	current, err := cm.readIssued(ctx, name)
+	if err != nil {
+		return err
+	}
+
+	spec, ok := cm.config.Certificates[name]
+	if !ok || spec.Deploy == nil {
 		return ErrDeployFailed{
 			CertName: name,
 			Err:      ErrNothingToDeploy{Name: name},
 		}
 	}
+	if cm.isRevoked(current) {
+		return ErrDeployFailed{
+			CertName: name,
+			Err:      revokedCertificateError{Name: name, Serial: current.chain[0].SerialNumber.Text(16)},
+		}
+	}
+	keyPEM := cm.keyFor(name, current.chain[0])
+	if keyPEM == nil {
+		return ErrDeployFailed{
+			CertName: name,
+			Err:      keyNotKeptError{Name: name},
+		}
+	}
 
-	if err := cm.deployer.Deploy(ctx, info.CertPEM, info.KeyPEM, info.Spec.Deploy); err != nil {
+	return cm.deployIssued(ctx, current, keyPEM, spec.Deploy)
+}
+
+// deployIssued deploys the certificate of current with its private key and
+// records the deploy time.
+func (cm *certificateManager) deployIssued(ctx context.Context, current *issued, keyPEM []byte, deploy *DeployConfig) error {
+	name := current.record.Name
+	// The deployed PEM carries the intermediates after the leaf, so a
+	// relying party that trusts only the root can still build the path.
+	if err := cm.deployer.Deploy(ctx, encodeChainPEM(current.chain), keyPEM, deploy); err != nil {
 		return err
 	}
 
 	now := time.Now()
-	info.DeployedAt = &now
-	cm.managed.Store(name, info)
+	recorded := false
+	if err := cm.updateIssued("write the deploy time to", name, func(records *issuedCertificateStore) (err error) {
+		recorded, err = records.markDeployed(ctx, current.record, now)
+		return err
+	}); err != nil {
+		return err
+	}
+	if !recorded {
+		cm.logger.WarnContext(ctx, "the certificate was replaced while it was deployed",
+			slog.String("name", name),
+		)
+	}
 
 	cm.logger.InfoContext(ctx, "certificate deployed",
 		slog.String("name", name),
@@ -333,6 +687,130 @@ func (cm *certificateManager) Deploy(ctx context.Context, name string) error {
 	)
 
 	return nil
+}
+
+// deployFromDisk finishes a deployment that wrote both files and then failed or
+// was cut off, when the key ended with its process. It takes the key from the
+// key file and deploys again, which writes the same files and runs the post hook.
+// It reports false, and does nothing, when the files are not the recorded
+// certificate and its key.
+func (cm *certificateManager) deployFromDisk(ctx context.Context, name string) (bool, error) {
+	ctx, release, err := cm.claimDeployment(ctx, name)
+	if err != nil {
+		return false, err
+	}
+	defer release()
+
+	current, err := cm.readIssued(ctx, name)
+	if err != nil {
+		return false, err
+	}
+	spec, ok := cm.config.Certificates[name]
+	if !ok || spec.Deploy == nil || cm.isRevoked(current) {
+		return false, nil
+	}
+	keyPEM, err := deployedKey(spec.Deploy, current.chain)
+	if err != nil {
+		cm.logger.WarnContext(ctx, "the deployed files cannot be used to finish the deployment",
+			slog.String("name", name), slog.String("error", err.Error()),
+		)
+		return false, nil
+	}
+	if keyPEM == nil {
+		return false, nil
+	}
+	defer secure.Wipe(keyPEM)
+	cm.logger.InfoContext(ctx, "certificate is on disk already, finishing its deployment",
+		slog.String("name", name),
+	)
+	return true, cm.deployIssued(ctx, current, keyPEM, spec.Deploy)
+}
+
+// maxDeployedFile is the size up to which a deployed file is read back.
+const maxDeployedFile = 1 << 20
+
+// deployedKey returns the content of the key file of deploy, which the caller
+// wipes, or nil unless the certificate file holds chain and the key belongs to
+// its first certificate.
+func deployedKey(deploy *DeployConfig, chain []*x509.Certificate) ([]byte, error) {
+	certPEM, err := readDeployedFile(deploy.CertPath, false)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil || !bytes.Equal(certPEM, encodeChainPEM(chain)) {
+		return nil, err
+	}
+	keyPEM, err := readDeployedFile(deploy.KeyPath, true)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !isKeyOf(keyPEM, chain[0]) {
+		secure.Wipe(keyPEM)
+		return nil, nil
+	}
+	return keyPEM, nil
+}
+
+// readDeployedFile reads a regular file of a bounded size. A private file must
+// give no access to group and others, where the system has such modes: a key
+// that others could read is replaced and not deployed again.
+func readDeployedFile(path string, private bool) ([]byte, error) {
+	path = filepath.Clean(path)
+	// Opening a named pipe would wait for a writer, so the type comes first.
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, unusableDeployedFileError{Path: path, Reason: "it is not a regular file"}
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
+
+	info, err = file.Stat()
+	switch {
+	case err != nil:
+		return nil, err
+	case !info.Mode().IsRegular():
+		return nil, unusableDeployedFileError{Path: path, Reason: "it is not a regular file"}
+	case info.Size() > maxDeployedFile:
+		return nil, unusableDeployedFileError{Path: path, Reason: "it is too large"}
+	case private && runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0:
+		return nil, unusableDeployedFileError{Path: path, Reason: "it is open to group or others"}
+	}
+	// One buffer of the file's size: a buffer that grows leaves copies behind.
+	content := make([]byte, info.Size())
+	if _, err := io.ReadFull(file, content); err != nil {
+		secure.Wipe(content)
+		return nil, err
+	}
+	return content, nil
+}
+
+// isKeyOf reports whether keyPEM, as encodeKeyPEM writes it, is the private key
+// of cert.
+func isKeyOf(keyPEM []byte, cert *x509.Certificate) bool {
+	block, _ := pem.Decode(keyPEM)
+	if block == nil {
+		return false
+	}
+	defer secure.Wipe(block.Bytes)
+	key, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+	if err != nil {
+		return false
+	}
+	signer, ok := key.(crypto.Signer)
+	if !ok {
+		return false
+	}
+	public, ok := signer.Public().(interface{ Equal(crypto.PublicKey) bool })
+	return ok && public.Equal(cert.PublicKey)
 }
 
 // List returns certificate specs, optionally filtered by account name.
@@ -352,12 +830,23 @@ func (cm *certificateManager) List(accountFilter string) map[string]*Certificate
 }
 
 // Show returns metadata about a managed certificate.
-func (cm *certificateManager) Show(name string) (*ManagedCertInfo, error) {
-	val, ok := cm.managed.Load(name)
-	if !ok {
-		return nil, ErrCertSpecNotFound{Name: name}
+func (cm *certificateManager) Show(ctx context.Context, name string) (*ManagedCertInfo, error) {
+	current, err := cm.readIssued(ctx, name)
+	if err != nil {
+		return nil, err
 	}
-	return val.(*ManagedCertInfo), nil
+	cert := current.chain[0]
+	return &ManagedCertInfo{
+		Name:        name,
+		Spec:        cm.issuedSpec(name, current.record.Account, cert),
+		Certificate: cert,
+		CertPEM:     encodeChainPEM(current.chain),
+		KeyPEM:      cm.keyFor(name, cert),
+		IssuedAt:    current.record.IssuedAt,
+		ExpiresAt:   cert.NotAfter,
+		DeployedAt:  current.record.DeployedAt,
+		revoked:     cm.isRevoked(current),
+	}, nil
 }
 
 // buildCSR creates a DER-encoded CSR from a CertificateSpec and signing key.
@@ -404,6 +893,15 @@ func encodeCertPEM(cert *x509.Certificate) []byte {
 		Type:  "CERTIFICATE",
 		Bytes: cert.Raw,
 	})
+}
+
+// encodeChainPEM encodes a certificate chain to PEM bytes in its order.
+func encodeChainPEM(chain []*x509.Certificate) []byte {
+	var out []byte
+	for _, cert := range chain {
+		out = append(out, encodeCertPEM(cert)...)
+	}
+	return out
 }
 
 // encodeKeyPEM encodes a crypto.Signer private key to PKCS8 PEM bytes.
