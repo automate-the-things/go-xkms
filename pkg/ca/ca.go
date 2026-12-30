@@ -525,7 +525,8 @@ func signatureAlgorithmToName(algo x509.SignatureAlgorithm) types.SignatureAlgor
 // checkSignatureAlgorithmNames refuses a configured signature algorithm that no
 // parser knows, at any key of the identities. Key attributes cannot carry the
 // name: a misspelled one would become an unset algorithm there, and the CA
-// would sign with the one that fits the key.
+// would sign with the one that fits the key. It then refuses one that does not
+// fit its key (checkSignatureAlgorithmsFit).
 func checkSignatureAlgorithmNames(identities []Identity) error {
 	for i := range identities {
 		for _, key := range identities[i].Keys {
@@ -535,6 +536,35 @@ func checkSignatureAlgorithmNames(identities []Identity) error {
 			if _, err := types.ParseSignatureAlgorithm(string(key.SignatureAlgorithm)); err != nil {
 				return &errs.Wrapped{Msg: fmt.Sprintf(
 					"signature algorithm %q of CA identity %q", key.SignatureAlgorithm, identities[i].Subject.CommonName), Err: err}
+			}
+		}
+	}
+	return checkSignatureAlgorithmsFit(identities)
+}
+
+// checkSignatureAlgorithmsFit refuses with ErrInvalidConfig a signature
+// algorithm named for a key that cannot sign with it, at any key of the
+// identities. The one DefaultKeyConfig names passes: a configuration made from
+// the default carries it beside a key of another algorithm, and its issuer
+// signs with the one that fits (issuerSignatureAlgorithm). A name no parser
+// knows passes too; checkSignatureAlgorithmNames and Init refuse it.
+func checkSignatureAlgorithmsFit(identities []Identity) error {
+	for i := range identities {
+		for _, key := range identities[i].Keys {
+			if key == nil || key.SignatureAlgorithm == "" {
+				continue
+			}
+			algo, err := types.ParseSignatureAlgorithm(string(key.SignatureAlgorithm))
+			if err != nil {
+				continue
+			}
+			keyAlgorithm, err := types.ParseKeyAlgorithm(string(key.KeyAlgorithm))
+			if err != nil {
+				continue
+			}
+			if !signatureAlgorithmFits(algo, keyAlgorithm) && !inheritedMisfit(algo, keyAlgorithm) {
+				return &errs.Detail{Err: ErrInvalidConfig, Detail: fmt.Sprintf(
+					"signature algorithm %s does not fit the %s key of CA identity %q", algo, keyAlgorithm, identities[i].Subject.CommonName)}
 			}
 		}
 	}
@@ -694,6 +724,9 @@ func New(params *Params) (TrustedCA, error) {
 
 	// Convert the flat CAConfig to a MultiIdentityCAConfig for internal use
 	multiConfig := caConfigToMultiIdentity(params.Config, params.KeyAttributes)
+	if err := checkSignatureAlgorithmsFit(multiConfig.Identity); err != nil {
+		return nil, err
+	}
 	if err := carryKeyPassword(context.Background(), multiConfig.IssuingIdentity(), params.KeyAttributes); err != nil {
 		return nil, err
 	}
@@ -2832,8 +2865,9 @@ func (ca *CA) createSingleIntermediateCertificate(
 
 // issuerSignatureAlgorithm returns the algorithm the issuer of sc signs with:
 // the one configured for the identity whose key signs, or the default of the
-// key when none is configured. A key bound to one scheme, such as a TPM or
-// KMS key restricted to RSA-PSS, signs with no other.
+// key when none is configured or the configured one is DefaultKeyConfig's and
+// the key cannot sign with it. A key bound to one scheme, such as a TPM or KMS
+// key restricted to RSA-PSS, signs with no other.
 //
 // ownKey is true when the CA's own key signs. A signer the caller supplies
 // belongs to the configured identity of the issuer certificate's name when
@@ -2862,7 +2896,15 @@ func (ca *CA) issuerSignatureAlgorithm(sc *signContext, ownKey bool) (x509.Signa
 	if identity == nil || len(identity.Keys) == 0 || identity.Keys[0].SignatureAlgorithm == "" {
 		return determineSignatureAlgorithm(sc.signer.Public()), nil
 	}
-	return identity.GetSignatureAlgorithm()
+	configured, err := identity.GetSignatureAlgorithm()
+	if err != nil {
+		return x509.UnknownSignatureAlgorithm, err
+	}
+	derived := determineSignatureAlgorithm(sc.signer.Public())
+	if signs, err := types.KeyAlgorithmFromSignatureAlgorithm(derived); err == nil && inheritedMisfit(configured, signs) {
+		return derived, nil
+	}
+	return configured, nil
 }
 
 // determineSignatureAlgorithm returns the appropriate signature algorithm for the given public key.
