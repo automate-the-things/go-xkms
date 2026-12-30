@@ -92,6 +92,8 @@ func TestCertSaveChainCmd_StoresEveryCertificate(t *testing.T) {
 	leaf := makeSelfSignedCert(t, "leaf")
 	intermediate := makeSelfSignedCert(t, "intermediate")
 	root := makeSelfSignedCert(t, "root")
+	markerComment := []byte("# Copy from -----BEGIN CERTIFICATE----- onward\n" +
+		"# and stop after -----END CERTIFICATE----- at the latest\n")
 
 	for name, tc := range map[string]struct {
 		files []string
@@ -116,6 +118,28 @@ func TestCertSaveChainCmd_StoresEveryCertificate(t *testing.T) {
 				[]byte("subject=leaf\n"), leaf, []byte("\nsubject=root\n"), root, []byte("\n \t\r\n"))},
 			want:  []string{"leaf", "root"},
 			count: "(2 certificates)",
+		},
+		"a comment before the first certificate names the markers": {
+			files: []string{writeChainFile(t, "marker-first.pem", markerComment, leaf, root)},
+			want:  []string{"leaf", "root"},
+			count: "(2 certificates)",
+		},
+		"a comment between two certificates names the markers": {
+			files: []string{writeChainFile(t, "marker-between.pem", leaf, markerComment, root)},
+			want:  []string{"leaf", "root"},
+			count: "(2 certificates)",
+		},
+		"a bare fingerprint before a certificate": {
+			files: []string{writeChainFile(t, "fingerprint.pem",
+				leaf, bytes.Repeat([]byte("0a"), 32), []byte("\n"), root)},
+			want:  []string{"leaf", "root"},
+			count: "(2 certificates)",
+		},
+		"CRLF line ends": {
+			files: []string{writeChainFile(t, "crlf.pem",
+				bytes.ReplaceAll(bytes.Join([][]byte{leaf, intermediate, root}, nil), []byte("\n"), []byte("\r\n")))},
+			want:  []string{"leaf", "intermediate", "root"},
+			count: "(3 certificates)",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -142,6 +166,14 @@ func TestCertSaveChainCmd_RefusesWhatItCannotStore(t *testing.T) {
 	badBase64 := []byte("-----BEGIN CERTIFICATE-----\n!!!!\n-----END CERTIFICATE-----\n")
 	badBegin := bytes.Replace(root, []byte("-----BEGIN"), []byte("----BEGIN"), 1)
 
+	middle := makeSelfSignedCert(t, "intermediate")
+	shortDashes := bytes.ReplaceAll(middle, []byte("\n-----END"), []byte("\n----END"))
+	shortDashes = bytes.Replace(shortDashes, []byte("-----BEGIN"), []byte("----BEGIN"), 1)
+	longDashes := bytes.ReplaceAll(middle, []byte("-----"), []byte("------"))
+	noBoundaries := bytes.Replace(middle, []byte("-----BEGIN CERTIFICATE-----\n"), nil, 1)
+	noBoundaries = bytes.Replace(noBoundaries, []byte("-----END CERTIFICATE-----\n"), nil, 1)
+	require.NotContains(t, string(noBoundaries), "-----")
+
 	for name, parts := range map[string][][]byte{
 		"empty file":                         {},
 		"private key after the certificate":  {leaf, keyPEM},
@@ -151,6 +183,9 @@ func TestCertSaveChainCmd_RefusesWhatItCannotStore(t *testing.T) {
 		"second block does not parse":        {leaf, notDER},
 		"damaged block between two good":     {leaf, badBase64, root},
 		"damaged BEGIN line between two":     {leaf, badBegin, root},
+		"both lines one dash short":          {leaf, shortDashes, root},
+		"both lines one dash long":           {leaf, longDashes, root},
+		"both lines removed":                 {leaf, noBoundaries, root},
 	} {
 		t.Run(name, func(t *testing.T) {
 			good := writeChainFile(t, "good.pem", leaf)
