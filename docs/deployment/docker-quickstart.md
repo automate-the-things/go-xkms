@@ -20,7 +20,7 @@ make docker-build-server
 ```
 
 This tags `go-xkms-server:<VERSION>` and `go-xkms-server:latest`
-(`Makefile:4421`). Build through Make rather than with a bare `docker build`:
+(`Makefile:4599`). Build through Make rather than with a bare `docker build`:
 the target stages the private-module credential and hands it to BuildKit as
 the `gomodauth` secret (see [docker.md](docker.md#building-images)).
 
