@@ -67,6 +67,9 @@ func (h *PKCS11StateHandlers) decode(w http.ResponseWriter, r *http.Request, dst
 
 func (h *PKCS11StateHandlers) respond(w http.ResponseWriter, resp interface{}, err error) {
 	if err != nil {
+		if writeUnauthenticated(w, err) {
+			return
+		}
 		if redirectNotLeader(w, err) {
 			return
 		}

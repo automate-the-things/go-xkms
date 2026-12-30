@@ -14,6 +14,7 @@
 package rest
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -21,8 +22,19 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 )
+
+// refusingPasswords is a password servicer whose status read fails with err.
+type refusingPasswords struct {
+	PasswordServicer
+	err error
+}
+
+func (p refusingPasswords) PasswordStoreStatus(context.Context) (*transport.PasswordStoreStatusResponse, error) {
+	return nil, p.err
+}
 
 // TestUnauthenticatedStatus_EveryHandlerGroup proves every handler group's
 // error writer answers a call the service refused for carrying no identity
@@ -45,6 +57,17 @@ func TestUnauthenticatedStatus_EveryHandlerGroup(t *testing.T) {
 		"password unlock":      passwordWriteUnlockError,
 		"password lock":        passwordWriteLockError,
 		"platform store":       func(w http.ResponseWriter, err error) { platformStoreWriteServiceError(w, err, "failed") },
+		"password status": func(w http.ResponseWriter, err error) {
+			r := httptest.NewRequest(http.MethodGet, "/", http.NoBody)
+			NewPasswordHandlers(refusingPasswords{err: err}).writeStatus(w, r, "ok", "failed")
+		},
+		"PKCS#11 state": func(w http.ResponseWriter, err error) {
+			NewPKCS11StateHandlers(nil).respond(w, nil, err)
+		},
+		"attestation appraisal": func(w http.ResponseWriter, err error) {
+			respondAppraisal(w, struct{}{}, err, http.StatusOK)
+		},
+		"attestation appraisal delete": respondAppraisalDeleted,
 	}
 	for name, write := range writers {
 		t.Run(name, func(t *testing.T) {
