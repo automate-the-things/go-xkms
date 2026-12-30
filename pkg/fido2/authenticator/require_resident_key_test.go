@@ -542,6 +542,50 @@ func TestRequireResidentKey_ConfigKeys(t *testing.T) {
 	require.True(t, fromJSON.RequireResidentKey)
 }
 
+// TestPolicyManager_EditInPlaceAfterSigning proves that a signed policy does
+// not share its lists with the configuration: a change of one element is a
+// mismatch that names the field, with either constructor.
+func TestPolicyManager_EditInPlaceAfterSigning(t *testing.T) {
+	provider, err := NewSoftwarePolicyProvider(make([]byte, 32))
+	require.NoError(t, err)
+	managers := map[string]func(*testing.T, *Config) *PolicyManager{
+		"NewPolicyManager": func(_ *testing.T, cfg *Config) *PolicyManager {
+			return NewPolicyManager(cfg, provider)
+		},
+		"NewAuthenticator": func(t *testing.T, cfg *Config) *PolicyManager {
+			cfg.Storage = NewMemoryStorage()
+			cfg.UserPresenceHandler = NewAutoGrantHandler()
+			cfg.PolicyIntegrityProvider = provider
+			auth, err := NewAuthenticator(cfg)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = auth.Close() })
+			return auth.PolicyManager()
+		},
+	}
+	edits := map[string]func(*Config){
+		"transports":          func(cfg *Config) { cfg.Transports[0] = "edited" },
+		"supportedAlgorithms": func(cfg *Config) { cfg.SupportedAlgorithms[0]-- },
+	}
+	for name, newManager := range managers {
+		for field, edit := range edits {
+			t.Run(name+"/"+field, func(t *testing.T) {
+				cfg := DefaultConfig()
+				cfg.Transports = []string{"usb", "nfc"}
+				manager := newManager(t, cfg)
+				state := NewAuthenticatorState()
+				require.NoError(t, manager.Sign(state))
+
+				edit(cfg)
+
+				diag, err := manager.Verify(state)
+				require.ErrorIs(t, err, ErrPolicyTampered)
+				require.Len(t, diag.Mismatches, 1)
+				require.Equal(t, field, diag.Mismatches[0].Field)
+			})
+		}
+	}
+}
+
 func TestRequireResidentKey_PolicyDocument(t *testing.T) {
 	provider, err := NewSoftwarePolicyProvider(make([]byte, 32))
 	require.NoError(t, err)
