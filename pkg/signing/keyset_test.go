@@ -470,7 +470,7 @@ func TestKeySet_UnreadablePublicKeyFails(t *testing.T) {
 // RSA key bound to PSS publishes as PS256, never RS256, and a scheme that
 // does not fit the key, or has no JOSE name, fails the set.
 func TestKeySet_AlgorithmFollowsTheSignatureScheme(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	client := newKeySetService(t)
 	if _, err := client.GenerateKey(ctx, &transport.GenerateKeyRequest{
 		KeyID: "rsa", Backend: "software", KeyType: "signing", Algorithm: "rsa", KeySize: 2048,
