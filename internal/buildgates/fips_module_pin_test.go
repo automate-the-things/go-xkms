@@ -93,8 +93,8 @@ func TestReleaseBuildsFIPSOnThePinnedModule(t *testing.T) {
 	if len(exports) != 1 || exports[0][1] != fipsModulePin {
 		t.Errorf("build-binaries exports %v, want GOFIPS140=%s once", exports, fipsModulePin)
 	}
-	if !strings.Contains(build.Run, `FIPS_TAG=",fips"`) || strings.Count(build.Run, "${FIPS_TAG}") != 2 {
-		t.Error("the FIPS leg does not add the fips build tag to both of its tag lists")
+	if !strings.Contains(build.Run, `FIPS_TAG=",fips"`) || strings.Count(build.Run, "${FIPS_TAG}") != 3 {
+		t.Error("the FIPS leg does not add the fips build tag to all three of its tag lists")
 	}
 
 	at := func(sub string) int {
