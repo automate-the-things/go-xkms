@@ -193,12 +193,12 @@ func TestEscrow_PartialFailure(t *testing.T) {
 	svc := &XKMSService{}
 	svc.SetEscrowRegistry(registry)
 
-	receipts, err := svc.EscrowKey(context.Background(), &escrow.EscrowRequest{KeyID: "k1", WrappedKey: []byte("wrapped")})
+	receipts, err := svc.EscrowKey(systemCtx(), &escrow.EscrowRequest{KeyID: "k1", WrappedKey: []byte("wrapped")})
 	assert.ErrorIs(t, err, escrow.ErrAgentUnavailable)
 	require.Len(t, receipts, 1)
 	assert.Equal(t, "xkms", receipts[0].Agent)
 
-	records, err := svc.ListEscrowed(context.Background())
+	records, err := svc.ListEscrowed(systemCtx())
 	assert.ErrorIs(t, err, escrow.ErrAuthenticationFailed)
 	require.Len(t, records, 1)
 	assert.Equal(t, "k1", records[0].KeyID)
