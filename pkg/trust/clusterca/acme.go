@@ -98,7 +98,8 @@ func (p *Provisioner) resultFromCache(ctx context.Context, leafChainPEM, anchorP
 	if needsRenewal(leaf, time.Now()) {
 		return nil, &errs.Message{Msg: fmt.Sprintf("clusterca: cached node certificate expires %s (inside renewal window)", leaf.NotAfter)}
 	}
-	if err := p.verifyLeafAgainstAnchor(leaf, append(intermediates, anchorIntermediates(anchorPEM)...), anchorPEM); err != nil {
+	path, err := p.verifyLeafAgainstAnchor(leaf, append(intermediates, anchorIntermediates(anchorPEM)...), anchorPEM)
+	if err != nil {
 		return nil, err
 	}
 
@@ -110,7 +111,7 @@ func (p *Provisioner) resultFromCache(ctx context.Context, leafChainPEM, anchorP
 		return nil, &ErrAnchorMismatch{Reason: "cached certificate public key does not match the backend-held node key"}
 	}
 
-	tlsCert, err := signerCertificate(certsToPEM(leaf), completeIssuerChain(intermediates, anchorIntermediates(anchorPEM)), signer)
+	tlsCert, err := signerCertificate(certsToPEM(leaf), path, signer)
 	if err != nil {
 		return nil, err
 	}
@@ -253,11 +254,12 @@ func (p *Provisioner) provisionFirstNode(ctx context.Context) (*Result, error) {
 
 	// The presented chain carries the issuer and every ancestor below the
 	// root, so peers that trust only the root verify it (#3426).
-	var chain []*x509.Certificate
-	if issuerCert != nil && issuerCert.CheckSignatureFrom(issuerCert) != nil {
-		chain = completeIssuerChain([]*x509.Certificate{issuerCert}, anchorIntermediates(anchorPEM))
+	known := anchorIntermediates(anchorPEM)
+	if issuerCert != nil {
+		known = append(known, issuerCert)
 	}
-	if err := p.verifyLeafAgainstAnchor(leaf, chain, anchorPEM); err != nil {
+	chain, err := p.verifyLeafAgainstAnchor(leaf, known, anchorPEM)
+	if err != nil {
 		return nil, err
 	}
 
@@ -645,17 +647,17 @@ func (p *Provisioner) adoptEnrollment(enrollment *acmeclient.EnrollmentResult, a
 		return nil, &ErrAnchorMismatch{Reason: "acme enrollment returned no IDevID certificate"}
 	}
 	known := append(anchorIntermediates(anchorPEM), anchorIntermediates(certsToPEM(enrollment.Chain...))...)
-	chain := completeIssuerChain([]*x509.Certificate{leaf}, known)
-	if err := p.verifyLeafAgainstAnchor(leaf, chain[1:], anchorPEM); err != nil {
+	path, err := p.verifyLeafAgainstAnchor(leaf, known, anchorPEM)
+	if err != nil {
 		return nil, err
 	}
 	if !publicKeysEqual(leaf.PublicKey, signer.Public()) {
 		return nil, &ErrAnchorMismatch{Reason: "acme enrollment certificate public key does not match the TPM IDevID key"}
 	}
-	if err := p.cacheIdentity(certsToPEM(chain...), anchorPEM); err != nil {
+	if err := p.cacheIdentity(certsToPEM(append([]*x509.Certificate{leaf}, path...)...), anchorPEM); err != nil {
 		return nil, err
 	}
-	return signerCertificate(certsToPEM(leaf), chain[1:], signer)
+	return signerCertificate(certsToPEM(leaf), path, signer)
 }
 
 // newACMEClient builds an ACME client that trusts exactly the fetched
