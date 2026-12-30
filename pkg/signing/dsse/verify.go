@@ -33,8 +33,9 @@ type VerifyOptions struct {
 
 	// Unnamed are the algorithms tried for a payload that has no member
 	// signatureAlgorithm, such as one cosign wrote or one made before the
-	// member existed. With none such a payload is refused. A payload that
-	// has the member is never judged by them.
+	// member existed. One for a key of another type is passed over; an
+	// unknown name is an error. With none that fits the key such a payload
+	// is refused. A payload that has the member is never judged by them.
 	Unnamed []cryptoagility.Name
 }
 
@@ -43,8 +44,9 @@ type VerifyOptions struct {
 // algorithm is the one the payload names, never one the key suggests, and it
 // is checked against the key and the policies before any signature is.
 //
-// A payload that names no algorithm, or one that does not fit publicKey,
-// matches ErrSignatureInvalid and ErrAlgorithm. When the policies permit no
+// A payload that names an algorithm that does not fit publicKey, or that
+// names none when no Unnamed algorithm fits it, matches ErrSignatureInvalid
+// and ErrAlgorithm. When the policies permit no
 // algorithm the refusal is returned and nothing is verified. Once a
 // signature was tried the error is ErrSignatureInvalid, and the refusal of
 // another of the Unnamed algorithms is only in its text.
@@ -74,9 +76,14 @@ func Verify(env *Envelope, publicKey crypto.PublicKey, opts VerifyOptions) (Sign
 	// Each name is judged by the policies on its own.
 	now := time.Now()
 	permitted := make([]algorithm, 0, len(names))
-	var refusals []error
+	var misfits, refusals []error
 	for _, name := range names {
 		alg, err := algorithmFor(name, publicKey)
+		if _, known := algorithms[name]; err != nil && known && !named {
+			// One of the caller's algorithms, for a key of another type.
+			misfits = append(misfits, err)
+			continue
+		}
 		if err != nil {
 			return Signature{}, &errs.Joined{Lead: ErrSignatureInvalid, Cause: err}
 		}
@@ -85,6 +92,9 @@ func Verify(env *Envelope, publicKey crypto.PublicKey, opts VerifyOptions) (Sign
 			continue
 		}
 		permitted = append(permitted, alg)
+	}
+	if len(misfits) == len(names) {
+		return Signature{}, &errs.Joined{Lead: ErrSignatureInvalid, Cause: errors.Join(misfits...)}
 	}
 	refused := errors.Join(refusals...)
 	if len(permitted) == 0 {

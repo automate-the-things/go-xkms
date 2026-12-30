@@ -519,6 +519,39 @@ func TestVerify_Unnamed(t *testing.T) {
 	}
 }
 
+// TestVerify_UnnamedTriesEachThatFits checks that an algorithm for a key of
+// another type does not end the search for a payload that names none.
+func TestVerify_UnnamedTriesEachThatFits(t *testing.T) {
+	keys := map[cryptoagility.Name]crypto.Signer{
+		nameES256: newECDSAKey(t, elliptic.P256()), nameRS256: newRSAKey(t),
+		nameEd25519: newEd25519Key(t), nameMLDSA65: newMLDSAKey(t, mldsa.MLDSA65()),
+	}
+	every := []cryptoagility.Name{nameES384, namePS256, nameES256, nameRS256, nameEd25519, nameMLDSA65}
+	for name, key := range keys {
+		t.Run(string(name), func(t *testing.T) {
+			env := signWith(t, key, name, []byte("{}"))
+			require.NoError(t, verify(env, key.Public(), every...))
+
+			others := slices.DeleteFunc(slices.Clone(every), func(other cryptoagility.Name) bool {
+				return algorithms[other].key == algorithms[name].key
+			})
+			err := verify(env, key.Public(), others...)
+			require.ErrorIs(t, err, ErrSignatureInvalid)
+			require.ErrorIs(t, err, ErrAlgorithm, "none fits the key")
+
+			err = verify(env, key.Public(), name, "ML-DSA-60")
+			require.ErrorIs(t, err, ErrAlgorithm, "an unknown name is the caller's mistake")
+
+			_, err = Verify(env, key.Public(), VerifyOptions{Use: cryptoagility.UseSignedDocument, Unnamed: append(others, name),
+				Operator: documentPolicy(cryptoagility.UsePolicy{Allowed: others[:1]})})
+			require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm, "the one that fits is outside the policy")
+
+			err = verify(signWith(t, key, name, naming(others[0])), key.Public(), every...)
+			require.ErrorIs(t, err, ErrAlgorithm, "a name the payload gives is not passed over")
+		})
+	}
+}
+
 func TestVerify_Errors(t *testing.T) {
 	key := newECDSAKey(t, elliptic.P256())
 	env := signWith(t, key, nameES256, []byte("{}"))
