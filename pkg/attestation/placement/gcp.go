@@ -58,9 +58,9 @@ func verifyGCP(doc Document, nonce []byte, set keySet, now time.Time) (Claims, e
 	if err != nil {
 		return Claims{}, fmt.Errorf("GCP token: %w", err)
 	}
-	var token gcpToken
-	if err := json.Unmarshal(payload, &token); err != nil {
-		return Claims{}, fmt.Errorf("%w: GCP token payload: %w", ErrMalformed, err)
+	token, err := readGCPToken(payload)
+	if err != nil {
+		return Claims{}, err
 	}
 	if token.Issuer != gcpIssuer {
 		return Claims{}, fmt.Errorf("%w: GCP token issuer is %q", ErrForged, token.Issuer)
@@ -76,6 +76,46 @@ func verifyGCP(doc Document, nonce []byte, set keySet, now time.Time) (Claims, e
 		return Claims{}, fmt.Errorf("%w: GCP token has no google.compute_engine member", ErrMalformed)
 	}
 	return Claims{InfrastructureProvider: ProviderGCP, Zone: token.Google.ComputeEngine.Zone}, nil
+}
+
+// readGCPToken reads the members of a token's payload the verifier relies on.
+// Each is read by its exact name, so a member in another case neither states
+// nor clears a claim. A registered claim that is stated as null is refused: it
+// is not an omitted one.
+func readGCPToken(payload []byte) (gcpToken, error) {
+	// A map, because a struct field would also match a name in other case.
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &members); err != nil {
+		return gcpToken{}, fmt.Errorf("%w: GCP token payload: %w", ErrMalformed, err)
+	}
+	var token gcpToken
+	for _, claim := range []struct {
+		name string
+		into any
+	}{
+		{"iss", &token.Issuer},
+		{"aud", &token.Audience},
+		{"exp", &token.Expiry},
+		{"iat", &token.IssuedAt},
+		{"nbf", &token.NotBefore},
+	} {
+		stated, ok := members[claim.name]
+		if !ok {
+			continue
+		}
+		if string(stated) == "null" {
+			return gcpToken{}, fmt.Errorf("%w: GCP token states %s as null", ErrMalformed, claim.name)
+		}
+		if err := json.Unmarshal(stated, claim.into); err != nil {
+			return gcpToken{}, fmt.Errorf("%w: GCP token claim %s: %w", ErrMalformed, claim.name, err)
+		}
+	}
+	if stated, ok := members["google"]; ok {
+		if err := json.Unmarshal(stated, &token.Google); err != nil {
+			return gcpToken{}, fmt.Errorf("%w: GCP token claim google: %w", ErrMalformed, err)
+		}
+	}
+	return token, nil
 }
 
 // verifyRS256 checks a compact JWS signed RS256 with the key of set its
