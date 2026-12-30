@@ -910,6 +910,25 @@ func TestPasswordHandlers_NoIdentityIsUnauthorized(t *testing.T) {
 	assert.Empty(t, f.list(t, user(qrdbsdk.SystemTenantID, "admin"), "").Passwords)
 }
 
+// With no tenant manager configured, an identity is served by the system
+// store, which no tenant user sees once a manager is.
+func TestPasswordHandlers_IdentityUsesSystemStore(t *testing.T) {
+	t.Parallel()
+
+	stores, systemStore, manager := testPasswordSetup(t)
+	svc := &xkms.XKMSService{}
+	svc.SetPasswordStore(systemStore)
+	f := &passwordFixture{svc: svc, stores: stores, manager: manager, router: passwordRouter(NewPasswordHandlers(svc))}
+	admin := user(qrdbsdk.SystemTenantID, "admin")
+	id := f.add(t, admin, "internal", false)
+
+	assert.Equal(t, "internal", f.detail(t, admin, id).Name)
+
+	svc.SetPasswordStoreManager(manager)
+	assert.Empty(t, f.list(t, user(tenantA, userA), "").Passwords)
+	assert.Empty(t, f.list(t, admin, "").Passwords)
+}
+
 func TestPasswordHandlers_StoreClosed(t *testing.T) {
 	t.Parallel()
 
