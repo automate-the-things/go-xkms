@@ -94,10 +94,12 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
+	"github.com/jeremyhahn/go-xkms/internal/kmsprovenance"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/ct"
 	backendpkg "github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
 	"github.com/jeremyhahn/go-xkms/pkg/certstore"
+	"github.com/jeremyhahn/go-xkms/pkg/scope"
 	"github.com/jeremyhahn/go-xkms/pkg/spiffe"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/tpm2"
@@ -475,7 +477,10 @@ type CA struct {
 var _ TrustedCA = (*CA)(nil)
 
 // signatureAlgorithmToName converts an x509.SignatureAlgorithm to a
-// types.SignatureAlgorithmName for use in KeyConfig serialization.
+// types.SignatureAlgorithmName for use in KeyConfig serialization. An unset
+// algorithm stays unset, so that Identity.GetSignatureAlgorithm derives it from
+// the key. One without a name here keeps its number as its name, which no
+// parser knows: signing with it is refused instead of replaced.
 func signatureAlgorithmToName(algo x509.SignatureAlgorithm) types.SignatureAlgorithmName {
 	switch algo {
 	case x509.MD2WithRSA:
@@ -510,9 +515,30 @@ func signatureAlgorithmToName(algo x509.SignatureAlgorithm) types.SignatureAlgor
 		return types.SigECDSAWithSHA512
 	case x509.PureEd25519:
 		return types.SigEd25519
+	case x509.UnknownSignatureAlgorithm:
+		return ""
 	default:
-		return types.SigECDSAWithSHA256
+		return types.SignatureAlgorithmName(algo.String())
 	}
+}
+
+// checkSignatureAlgorithmNames refuses a configured signature algorithm that no
+// parser knows, at any key of the identities. Key attributes cannot carry the
+// name: a misspelled one would become an unset algorithm there, and the CA
+// would sign with the one that fits the key.
+func checkSignatureAlgorithmNames(identities []Identity) error {
+	for i := range identities {
+		for _, key := range identities[i].Keys {
+			if key == nil || key.SignatureAlgorithm == "" {
+				continue
+			}
+			if _, err := types.ParseSignatureAlgorithm(string(key.SignatureAlgorithm)); err != nil {
+				return &errs.Wrapped{Msg: fmt.Sprintf(
+					"signature algorithm %q of CA identity %q", key.SignatureAlgorithm, identities[i].Subject.CommonName), Err: err}
+			}
+		}
+	}
+	return nil
 }
 
 // caConfigToMultiIdentity converts a flat CAConfig to a MultiIdentityCAConfig
@@ -660,6 +686,9 @@ func New(params *Params) (TrustedCA, error) {
 	}
 
 	if err := params.Validate(); err != nil {
+		return nil, err
+	}
+	if err := checkSignatureAlgorithmNames(params.Identity); err != nil {
 		return nil, err
 	}
 
@@ -824,6 +853,10 @@ func NewFromMultiIdentityConfig(mp *MultiIdentityParams) (TrustedCA, error) {
 	if err := mp.Config.Validate(); err != nil {
 		return nil, err
 	}
+	// Before flattening too, which drops every key but the issuing one.
+	if err := checkSignatureAlgorithmNames(mp.Config.Identity); err != nil {
+		return nil, err
+	}
 	// Before flattening: a second root selected as the issuer would be
 	// served in place of the configured offline root.
 	if err := checkSingleOfflineRoot(mp.Config); err != nil {
@@ -919,6 +952,9 @@ func NewHierarchicalCA(mp *MultiIdentityParams) (TrustedCA, error) {
 		return nil, ErrInvalidConfig
 	}
 	if err := mp.Config.Validate(); err != nil {
+		return nil, err
+	}
+	if err := checkSignatureAlgorithmNames(mp.Config.Identity); err != nil {
 		return nil, err
 	}
 	if err := checkSingleOfflineRoot(mp.Config); err != nil {
@@ -1548,6 +1584,25 @@ func (ca *CA) Public() crypto.PublicKey {
 //
 // Thread-safe: Yes
 func (ca *CA) Sign(randReader io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	return ca.signWith(func(signer crypto.Signer) ([]byte, error) {
+		return signer.Sign(randReader, digest, opts)
+	})
+}
+
+// SignMessage implements crypto.MessageSigner: it signs the whole message
+// with the CA's private key. A CA key whose backend hashes the message itself
+// (a phone key) signs only this way; for any other key it is Sign over the
+// message's digest.
+//
+// Thread-safe: Yes
+func (ca *CA) SignMessage(randReader io.Reader, msg []byte, opts crypto.SignerOpts) ([]byte, error) {
+	return ca.signWith(func(signer crypto.Signer) ([]byte, error) {
+		return signMessage(signer, randReader, msg, opts)
+	})
+}
+
+// signWith runs sign on the CA's signer.
+func (ca *CA) signWith(sign func(crypto.Signer) ([]byte, error)) ([]byte, error) {
 	if err := ca.resumeAwaiting(context.Background(), true); err != nil {
 		return nil, err
 	}
@@ -1557,9 +1612,9 @@ func (ca *CA) Sign(randReader io.Reader, digest []byte, opts crypto.SignerOpts) 
 		return nil, &errs.Detail{Err: ErrSigningFailed, Detail: fmt.Sprintf("%v", err)}
 	}
 
-	signature, err := signer.Sign(randReader, digest, opts)
+	signature, err := sign(signer)
 	if err != nil {
-		return nil, &errs.Detail{Err: ErrSigningFailed, Detail: fmt.Sprintf("%v", err)}
+		return nil, &errs.Joined{Lead: ErrSigningFailed, Cause: err}
 	}
 
 	return signature, nil
@@ -1852,6 +1907,29 @@ type passwordScopedSigner struct {
 func (s *passwordScopedSigner) Public() crypto.PublicKey { return s.pub }
 
 func (s *passwordScopedSigner) Sign(r io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	return s.sign(func(signer crypto.Signer) ([]byte, error) {
+		return signer.Sign(r, digest, opts)
+	})
+}
+
+// SignMessage implements crypto.MessageSigner, for a CA key whose backend
+// hashes the message itself (a phone key).
+func (s *passwordScopedSigner) SignMessage(r io.Reader, msg []byte, opts crypto.SignerOpts) ([]byte, error) {
+	return s.sign(func(signer crypto.Signer) ([]byte, error) {
+		return signMessage(signer, r, msg, opts)
+	})
+}
+
+// signMessage is crypto.SignMessage, with no options read as no hash.
+func signMessage(signer crypto.Signer, r io.Reader, msg []byte, opts crypto.SignerOpts) ([]byte, error) {
+	if opts == nil {
+		opts = crypto.Hash(0)
+	}
+	return crypto.SignMessage(signer, r, msg, opts)
+}
+
+// sign opens the CA key, checks it is the pinned one and runs signWith on it.
+func (s *passwordScopedSigner) sign(signWith func(crypto.Signer) ([]byte, error)) ([]byte, error) {
 	signer, owned, err := s.open()
 	defer owned.clear()
 	if err != nil {
@@ -1863,7 +1941,7 @@ func (s *passwordScopedSigner) Sign(r io.Reader, digest []byte, opts crypto.Sign
 	if !ok || !pub.Equal(s.pub) {
 		return nil, ErrCAKeyChanged
 	}
-	return signer.Sign(r, digest, opts)
+	return signWith(signer)
 }
 
 // RootMismatchError reports a root CA key or root certificate whose public
@@ -2183,6 +2261,24 @@ func (ca *CA) initSecondaryKeys(ctx context.Context, identity *Identity) error {
 	return nil
 }
 
+// rootSignatureAlgorithm is the algorithm the root signs itself with. One that
+// a key of keyAlgorithm cannot sign with is refused with ErrInvalidConfig.
+func rootSignatureAlgorithm(root *Identity, keyAlgorithm x509.PublicKeyAlgorithm) (x509.SignatureAlgorithm, error) {
+	sigAlgo, err := root.GetSignatureAlgorithm()
+	if err != nil {
+		return x509.UnknownSignatureAlgorithm, err
+	}
+	signs, err := types.KeyAlgorithmFromSignatureAlgorithm(sigAlgo)
+	if err != nil {
+		return x509.UnknownSignatureAlgorithm, err
+	}
+	if signs != keyAlgorithm {
+		return x509.UnknownSignatureAlgorithm, &errs.Detail{Err: ErrInvalidConfig, Detail: fmt.Sprintf(
+			"signature algorithm %s does not fit the %s key of root %q", sigAlgo, keyAlgorithm, root.Subject.CommonName)}
+	}
+	return sigAlgo, nil
+}
+
 // createRootCertificate generates a self-signed root CA certificate.
 // Must be called with mu held (write lock).
 func (ca *CA) createRootCertificate(ctx context.Context) error {
@@ -2203,6 +2299,13 @@ func (ca *CA) createRootCertificate(ctx context.Context) error {
 		return &errs.Wrapped{Msg: "failed to get root key attributes", Err: err}
 	}
 	defer owned.clear()
+
+	// An algorithm that cannot sign with the root key is refused before a
+	// key or a serial number is made for it.
+	sigAlgo, err := rootSignatureAlgorithm(rootIdentity, attrs.KeyAlgorithm)
+	if err != nil {
+		return &errs.Wrapped{Msg: "failed to determine signature algorithm", Err: err}
+	}
 
 	// Get existing key or generate a new one (idempotent operation). A
 	// pinned root is only ever found, never generated, and is checked
@@ -2227,12 +2330,6 @@ func (ca *CA) createRootCertificate(ctx context.Context) error {
 	serial, err := ca.serialGen.Generate(ctx)
 	if err != nil {
 		return &errs.Wrapped{Msg: "failed to generate serial number", Err: err}
-	}
-
-	// Determine signature algorithm
-	sigAlgo, err := rootIdentity.GetSignatureAlgorithm()
-	if err != nil {
-		return &errs.Wrapped{Msg: "failed to determine signature algorithm", Err: err}
 	}
 
 	// A root is a self-signed CA certificate: a nil Issuer.Certificate makes
@@ -2811,23 +2908,115 @@ func (ca *CA) signCSR(ctx context.Context, csrPEM []byte, opts *SignOptions, req
 		return nil, err
 	}
 
-	// Parse the CSR
+	csr, err := parseSignedCSR(csrPEM)
+	if err != nil {
+		return nil, err
+	}
+
+	return ca.signVerifiedCSR(ctx, csr, opts, request)
+}
+
+// parseSignedCSR parses a PEM certificate request and checks its signature,
+// the requester's proof that it holds the key. Any failure is ErrInvalidCSR.
+func parseSignedCSR(csrPEM []byte) (*x509.CertificateRequest, error) {
 	block, _ := pem.Decode(csrPEM)
 	if block == nil || block.Type != "CERTIFICATE REQUEST" {
 		return nil, ErrInvalidCSR
 	}
-
 	csr, err := x509.ParseCertificateRequest(block.Bytes)
 	if err != nil {
 		return nil, &errs.Detail{Err: ErrInvalidCSR, Detail: fmt.Sprintf("%v", err)}
 	}
-
-	// Verify CSR signature
 	if err := csr.CheckSignature(); err != nil {
 		return nil, &errs.Detail{Err: ErrInvalidCSR, Detail: fmt.Sprintf("invalid CSR signature: %v", err)}
 	}
+	return csr, nil
+}
 
-	return ca.signVerifiedCSR(ctx, csr, opts, request)
+// SignPublisherCSR signs a certificate request under the publisher profile.
+// It is the only entry that does: every other issuing path refuses that
+// profile with ErrPublisherProfileRefused.
+//
+// The caller must have consumed a validated ACME dns-01 authorization for the
+// DNS name csrPEM requests; the CA cannot check that. What it does check is
+// the key: opts.BoundKey names a key of the CA's keystore, in the tenant
+// opts.TenantID, that a KMS store holds (types.IsKMSStore) and that is the
+// request's key. The store is the one the key's backend states, never the
+// store type opts.BoundKey gives.
+//
+// opts.Profile is not read, and opts is not changed.
+//
+// Returns:
+//   - ErrPublisherKeyResidency if opts names no bound key, or its backend
+//     does not state that a KMS store holds it
+//   - ErrBoundKeyNotFound if the keystore holds no such key, or the key is
+//     another tenant's
+//   - ErrBoundKeyMismatch if the bound key is not the request's
+//   - ErrInvalidCSR if the request is malformed or has an invalid signature
+//   - ErrTenantRequired if opts names no tenant
+//   - the publisher profile's refusals and the errors of SignCSR
+//
+// Thread-safe: Yes
+func (ca *CA) SignPublisherCSR(ctx context.Context, csrPEM []byte, opts *SignOptions) (*x509.Certificate, error) {
+	if opts == nil || opts.BoundKey == nil {
+		return nil, &errs.Detail{Err: ErrPublisherKeyResidency, Detail: "no bound key is named"}
+	}
+	// A backend may complete the attributes it is given, so the caller's
+	// options and key attributes are copied.
+	boundKey := *opts.BoundKey
+	publisherOpts := *opts
+	publisherOpts.BoundKey = &boundKey
+	publisherOpts.resolvedProfile = NewPublisherProfile()
+
+	// Another tenant's key gets the answer a missing key gets.
+	if scope.TenantName(boundKey.TenantID) != scope.TenantName(opts.TenantID) {
+		return nil, &errs.Detail{Err: ErrBoundKeyNotFound, Detail: boundKey.CN}
+	}
+	csr, err := parseSignedCSR(csrPEM)
+	if err != nil {
+		return nil, err
+	}
+	if err := ca.checkKMSResidency(ctx, csr, boundKey); err != nil {
+		return nil, err
+	}
+	return ca.signCSR(ctx, csrPEM, &publisherOpts, nil)
+}
+
+// kmsKeySigner is the signer of a KMS backend, which states the store that
+// holds its key. A software key's signer is the private key itself and has no
+// such statement.
+type kmsKeySigner interface {
+	crypto.Signer
+	KMSKey() kmsprovenance.Key
+}
+
+// checkKMSResidency refuses csr unless its public key is the key attrs names
+// and that key's backend states that a KMS store holds it. The statement is
+// compared with the request's key itself, so a key replaced under the same
+// name after this check is refused by checkBoundKey.
+func (ca *CA) checkKMSResidency(ctx context.Context, csr *x509.CertificateRequest, attrs types.KeyAttributes) error {
+	if ca.keyStore == nil {
+		return ErrKeyStoreRequired
+	}
+	signer, err := ca.keyStore.Signer(ctx, &attrs)
+	if errors.Is(err, backendpkg.ErrKeyNotFound) {
+		return &errs.Detail{Err: ErrBoundKeyNotFound, Detail: attrs.CN}
+	}
+	if err != nil {
+		return &errs.Wrapped{Msg: "ca: open bound key " + attrs.CN, Err: err}
+	}
+	kms, ok := signer.(kmsKeySigner)
+	if !ok {
+		return &errs.Detail{Err: ErrPublisherKeyResidency, Detail: "no backend states which store holds bound key " + attrs.CN}
+	}
+	key := kms.KMSKey()
+	if store := key.Store(); !types.IsKMSStore(store) {
+		return &errs.Detail{Err: ErrPublisherKeyResidency, Detail: fmt.Sprintf("bound key %s is held in store %q", attrs.CN, store)}
+	}
+	if key.Signer() == nil {
+		return &errs.Detail{Err: ErrPublisherKeyResidency, Detail: "the backend names no signer for bound key " + attrs.CN}
+	}
+	return matchBoundKey(csr, key.Signer().Public(), attrs.CN)
 }
 
 // resolveIssuanceProfile looks name up once and refuses it with
@@ -2836,21 +3025,27 @@ func (ca *CA) signCSR(ctx context.Context, csrPEM []byte, opts *SignOptions, req
 // key without proof that it is resident in a TPM, so attestation key
 // certificates are issued only by device enrollment, which loads those
 // profiles itself and never reaches the generic paths (owner ruling 2026,
-// #3013). An empty name resolves to no profile; a failed lookup is returned.
+// #3013). The tcg-ek profile is refused the same way, with
+// ErrEKProfileRefused: an EK certificate is issued only by
+// IssueEKCertificate, which takes a completed credential activation and loads
+// the profile itself (#2876). An empty name resolves to no profile; a failed lookup is returned.
 // The provider returned is the one the caller must issue under: a second
 // lookup could answer differently once the alias is re-registered.
 //
 // The publisher profile is refused here too (ErrPublisherProfileRefused),
 // by its name, whatever the case, and by a registry key resolving to it:
 // a publisher certificate names a DNS name whose control only a validated
-// ACME dns-01 authorization proves, and no issuance path consumes one yet
-// (docs/SPEC.md publisher-identity).
+// ACME dns-01 authorization proves, so it is issued only by SignPublisherCSR,
+// which loads the profile itself (docs/SPEC.md publisher-identity).
 func (ca *CA) resolveIssuanceProfile(name string) (ProfileProvider, error) {
 	if isPublisherProfileName(name) {
 		return nil, ErrPublisherProfileRefused
 	}
 	if isAKProfileName(name) {
 		return nil, ErrAKProfileRefused
+	}
+	if isEKProfileName(name) {
+		return nil, ErrEKProfileRefused
 	}
 	if name == "" {
 		return nil, nil
@@ -2864,6 +3059,9 @@ func (ca *CA) resolveIssuanceProfile(name string) (ProfileProvider, error) {
 	}
 	if isAKProfileName(provider.Name()) {
 		return nil, ErrAKProfileRefused
+	}
+	if isEKProfileName(provider.Name()) {
+		return nil, ErrEKProfileRefused
 	}
 	if isPublisherProfileName(provider.Name()) {
 		return nil, ErrPublisherProfileRefused
@@ -2903,6 +3101,12 @@ func isAKProfileName(name string) bool {
 		return true
 	}
 	return false
+}
+
+// isEKProfileName reports whether name is the tcg-ek profile name, whatever
+// the case or surrounding space.
+func isEKProfileName(name string) bool {
+	return strings.ToLower(strings.TrimSpace(name)) == ProfileNameTCGEndorsementKey
 }
 
 // signVerifiedCSR issues a certificate for a certificate request whose key
@@ -3165,13 +3369,19 @@ func (ca *CA) checkBoundKey(ctx context.Context, csr *x509.CertificateRequest, a
 	if !ok {
 		return &errs.Detail{Err: ErrInvalidKeyAlgorithm, Detail: "bound key " + attrs.CN + " does not expose a public key"}
 	}
-	want, err := x509.MarshalPKIXPublicKey(signer.Public())
+	return matchBoundKey(csr, signer.Public(), attrs.CN)
+}
+
+// matchBoundKey refuses csr unless its public key is public, the public key
+// of the bound key named cn, compared as marshalled SubjectPublicKeyInfo.
+func matchBoundKey(csr *x509.CertificateRequest, public crypto.PublicKey, cn string) error {
+	want, err := x509.MarshalPKIXPublicKey(public)
 	if err != nil {
-		return &errs.Detail{Err: ErrInvalidKeyAlgorithm, Detail: fmt.Sprintf("bound key %s: %v", attrs.CN, err)}
+		return &errs.Detail{Err: ErrInvalidKeyAlgorithm, Detail: fmt.Sprintf("bound key %s: %v", cn, err)}
 	}
 	got, err := x509.MarshalPKIXPublicKey(csr.PublicKey)
 	if err != nil || !bytes.Equal(got, want) {
-		return &errs.Detail{Err: ErrBoundKeyMismatch, Detail: attrs.CN}
+		return &errs.Detail{Err: ErrBoundKeyMismatch, Detail: cn}
 	}
 	return nil
 }

@@ -340,7 +340,7 @@ before this layout must be regenerated.
   over `certifyInfo` to verify under the IAK's certified public key, the
   attestation to carry `TPM_GENERATED_VALUE`, and the certified Name to match
   the LAK's public area. The issued certificate follows the WebAuthn Level 2
-  §8.3.1 profile (`ca.NewTCGLocalAttestationKeyProfile`, `pkg/ca/profiles.go:817`):
+  §8.3.1 profile (`ca.NewTCGLocalAttestationKeyProfile`, `pkg/ca/profiles.go:819`):
   empty Subject, a critical subjectAltName directoryName carrying
   tcg-at-tpmManufacturer/tpmModel/tpmVersion, the tcg-kp-AIKCertificate EKU
   alone (no TLS purposes, no TCG certificate policies — this is not a TCG
@@ -1005,9 +1005,11 @@ package has its own targets: `make test-tpm2-simulator` (the whole package
 under `codec_cbor codec_json codec_msgpack tpm_simulator`, bounded at
 `TPM2_SIMULATOR_TIMEOUT`, default 20 minutes, against a run of about 90
 seconds on a workstation), `make coverage-tpm2-simulator` (mocks and tests
-excluded from the profile) and `make bench-tpm2-simulator`. The CI job
-`tpm2-simulator` runs the first on every push and pull request; the simulator
-is cgo and links `-lcrypto`, so the job installs `libssl-dev`.
+excluded from the profile), `make test-tpm2-simulator-fips` (the suite again
+under `GODEBUG=fips140=only`, with `pkg/backend/tpm2`, `pkg/ca`, `pkg/xkms` and
+the TPM tests of the ACME handlers) and `make bench-tpm2-simulator`. CI's coverage job runs the
+coverage and FIPS targets in its lanes part (`make coverage-lanes`). The
+simulator is cgo and links `-lcrypto`.
 
 ## Observability
 

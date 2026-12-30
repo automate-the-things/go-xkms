@@ -50,6 +50,7 @@ import (
 	"time"
 
 	"github.com/gorilla/mux"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	clusterenroll "github.com/jeremyhahn/go-qrdb/sdk/go/clusterenroll"
 	qrdbstorage "github.com/jeremyhahn/go-qrdb/sdk/go/storage"
 	"github.com/stretchr/testify/assert"
@@ -81,8 +82,9 @@ const (
 	challengePort = "8080"
 
 	// iakCertHandle is the NV index the joiner's IAK certificate is
-	// installed at once enroll-01 issues it.
-	iakCertHandle = 0x01C90010
+	// installed at once enroll-01 issues it: the index pkg/tpm2 keeps for it.
+	// 0x01C90010 to 0x01C9001A hold the DevID delegation policies.
+	iakCertHandle = 0x01C90001
 )
 
 // cluster is a running first node: the membership it serves, the directory
@@ -295,6 +297,8 @@ func serverCertificate(t *testing.T, tcgCA ca.TCGCA) tls.Certificate {
 		&ca.SignOptions{
 			KeyUsage:    x509.KeyUsageDigitalSignature,
 			ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+			// The cluster CA's own server is a system certificate.
+			TenantID: qrdbsdk.SystemTenantID,
 		})
 	require.NoError(t, err)
 	caCert, err := tcgCA.CACertificate()

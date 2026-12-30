@@ -55,7 +55,7 @@ Applies to every clustered *write* endpoint (`POST /api/v1/keys`, `POST
 
 | Transport | Mechanism |
 |---|---|
-| REST | HTTP `421 Misdirected Request`. Headers `X-XKMS-Shard-ID`, `X-XKMS-Leader-ID`, `X-XKMS-Leader-Address`, `X-XKMS-Leader-API-Address` (`X-XKMS-Shard-ID` is always sent; each leader header is omitted, never emitted empty, when unresolved). JSON body: `{"error": "...", "shard_id": N, "leader_id": N, "leader_address": "...", "leader_api_address": "..."}` (`NotLeaderResponse`, `pkg/api/rest/errors.go`); the two addresses are omitted when unknown. Only the attestation appraisal routes resolve the leader API address (`redirectToLeader`, `pkg/api/rest/handlers_attestation_appraisal.go`); every other route answers without it. |
+| REST | HTTP `421 Misdirected Request`. Headers `X-XKMS-Shard-ID`, `X-XKMS-Leader-ID`, `X-XKMS-Leader-Address`, `X-XKMS-Leader-API-Address` (`X-XKMS-Shard-ID` is always sent; each leader header is omitted, never emitted empty, when unresolved). JSON body: `{"error": "...", "shard_id": N, "leader_id": N, "leader_address": "...", "leader_api_address": "..."}` (`NotLeaderResponse`, `pkg/api/rest/errors.go`); the two addresses are omitted when unknown. Every route resolves the leader API address in one place (`redirectNotLeader`, `pkg/api/rest/leader_redirect.go`). |
 | gRPC | `codes.FailedPrecondition` status, with an `ErrorInfo` detail: `Reason: "NOT_LEADER"`, `Domain: "xkms.cluster"`, `Metadata: {shard_id, leader_id, leader_address, leader_api_address?}` (`pkg/api/grpc/errors.go:notLeaderStatus`). |
 | QUIC | Same `421` mapping as REST — QUIC is HTTP/3 served on the unified REST listener, not a separate server package. |
 | MCP | No dedicated translation — verified absent: `pkg/api/mcp` calls neither `AsNotLeader` nor constructs an `ErrNotLeader`-aware response. A write against a follower reaches the same servicer-level `xkms.ErrNotLeader`, but MCP surfaces it through its generic error path (the error's plain text), without the structured shard/leader metadata REST and gRPC attach. |
@@ -65,15 +65,17 @@ API endpoint. `leader_api_address` is the address to dial to reach the
 leader over the **same** API protocol the failed request used, resolved via
 `XKMSService.ClusterLeaderEndpoint(ctx, protocol)`
 (`pkg/xkms/servicer_cluster.go`); it is empty (and omitted) when the leader
-has advertised nothing for that protocol. gRPC resolves it for every RPC.
-REST and QUIC resolve it only for the attestation appraisal routes.
+has advertised nothing for that protocol. Every gRPC RPC and every REST and
+QUIC route resolves it. QUIC resolves to the leader's REST endpoint, because
+HTTP/3 shares the REST port. The follower looks the address up as its own
+service principal, so the answer does not depend on the caller's rights.
 
 ## Redirect behavior
 
 - The SDK client follows a not-leader response that carries
   `leader_api_address`. Without that address it returns the not-leader error
-  to the caller, who must send the write to the leader. This is the case for
-  every REST and QUIC write outside the attestation appraisal routes.
+  to the caller, who must send the write to the leader. This is the case when
+  the follower cannot resolve the address, for example during an election.
 - The SDK client follows a not-leader response **once**; a second one is
   returned to the caller unchanged rather than chased, so a leadership flap
   cannot cause a redirect loop.

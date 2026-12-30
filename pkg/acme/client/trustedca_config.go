@@ -99,7 +99,8 @@ type TCAACMEConfig struct {
 	// HTTPSAddr is the address to listen on for ACME requests (HTTPS, TLS 1.3).
 	HTTPSAddr string `yaml:"https_addr" json:"https_addr"`
 
-	// ExternalURL is the external URL of the ACME server.
+	// ExternalURL is the external URL of the ACME server: https, with a host
+	// and without a user, a query or a fragment.
 	ExternalURL string `yaml:"external_url" json:"external_url"`
 
 	// TermsOfService is the URL to the terms of service.
@@ -285,9 +286,10 @@ func (c *TrustedCAConfig) resolveAuditLogPath() error {
 // listen address (AdvertisedURL) when neither the WithExternalURL option nor
 // this field is set, so a bind-address-only deployment is a config Validate
 // must accept (go-xkms#140). When ExternalURL is set, it must be a valid
-// HTTPS URL with a host: Validate cannot see whether WithExternalURL will
-// supply a value at construction time, so it only enforces the format of
-// what the operator actually wrote here.
+// HTTPS URL with a host and without a user, a query or a fragment: Validate
+// cannot see whether WithExternalURL will supply a value at construction
+// time, so it only enforces the format of what the operator actually wrote
+// here. New holds the option to the same shape.
 //
 // CAIdentifiers is required: RFC 8555 Section 8.1 requires this CA to check
 // CAA (RFC 8659) records before issuing, and without at least one identity
@@ -297,15 +299,8 @@ func (a *TCAACMEConfig) Validate() error {
 		return errors.MalformedError("acme.https_addr is required")
 	}
 	if a.ExternalURL != "" {
-		parsed, err := url.Parse(a.ExternalURL)
-		if err != nil {
-			return errors.MalformedError("acme.external_url is not a valid URL: %s", a.ExternalURL)
-		}
-		if !strings.EqualFold(parsed.Scheme, "https") {
-			return errors.MalformedError("acme.external_url must use https scheme, got %q", parsed.Scheme)
-		}
-		if parsed.Host == "" {
-			return errors.MalformedError("acme.external_url must include a host")
+		if err := validateExternalURL("acme.external_url", a.ExternalURL); err != nil {
+			return err
 		}
 	}
 	if len(a.CAIdentifiers) == 0 {
@@ -318,6 +313,36 @@ func (a *TCAACMEConfig) Validate() error {
 		return err
 	}
 	return a.CT.Validate()
+}
+
+// validateExternalURL checks the shape of an advertised server URL: https,
+// with a host, and without a user, a query or a fragment, because every
+// resource URL of the directory is this URL with a path added. name is what
+// the errors call the setting. No error repeats the URL, which may hold a
+// password.
+func validateExternalURL(name, raw string) error {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return errors.MalformedError("%s is not a valid URL", name)
+	}
+	if !strings.EqualFold(parsed.Scheme, "https") {
+		return errors.MalformedError("%s must use https scheme, got %q", name, parsed.Scheme)
+	}
+	if parsed.Hostname() == "" {
+		return errors.MalformedError("%s must include a host", name)
+	}
+	if parsed.User != nil {
+		return errors.MalformedError("%s must not include a user", name)
+	}
+	// url.Parse drops an empty fragment, so the separators are looked for in
+	// the URL as it was written.
+	if strings.Contains(raw, "#") {
+		return errors.MalformedError("%s must not include a fragment", name)
+	}
+	if strings.Contains(raw, "?") {
+		return errors.MalformedError("%s must not include a query", name)
+	}
+	return nil
 }
 
 // Validate validates the TLS configuration.
