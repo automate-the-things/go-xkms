@@ -1,6 +1,6 @@
 # Trust Roots — API
 
-> **Status: NORMATIVE** · Feature: `trust-roots` · Repo: `go-xkms` · Last verified: 2026-10-15
+> **Status: NORMATIVE** · Feature: `trust-roots` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 Design: [`architecture.md`](architecture.md). Service: `XKMSService`
 (`pkg/xkms/servicer_trust_roots.go`), which every transport calls.
@@ -25,7 +25,7 @@ unknown-tenant not-found (`xkms.TenantBindingError`) before the store is read.
   `pkg/api/grpc/proto/xkmsv1/xkms.proto:978-1001`. MCP methods:
   `pkg/api/mcp/server.go:531-535`, each registered with its permission.
 - QUIC serves the REST routes over HTTP/3; the embedded transport calls
-  `XKMSService` directly. The USB transport (the xkey Android companion)
+  `XKMSService` directly, and the MCP client transport calls the MCP methods. The USB transport (the xkey Android companion)
   answers `usb.ErrNotSupported` for the whole family.
 - The client side is `transport.TrustRootService`, part of `transport.Client`
   (`pkg/api/transport/client.go:642`). The REST and QUIC clients share
@@ -35,6 +35,9 @@ unknown-tenant not-found (`xkms.TenantBindingError`) before the store is read.
   (`pkg/apimodule/module_scopes.go:262-266`).
 - The list is sorted by subject and unpaged: the store holds anchors, not
   issued certificates.
+- List and get answer with the roots in effect. When a signed trust-root list
+  replaced the roots of a purpose, they show the list's roots, with source
+  `root-list`. See [architecture.md](architecture.md#signed-trust-root-lists).
 
 ## Schema
 
@@ -43,7 +46,7 @@ unknown-tenant not-found (`xkms.TenantBindingError`) before the store is read.
 | Field | JSON | Meaning |
 |---|---|---|
 | `Fingerprint` | `fingerprint` | lowercase hex SHA-256 of the DER certificate, 64 characters |
-| `Purpose` | `purpose` | `general`, `user-ca`, `bootstrap-ca`, `tpm-manufacturer`, `android-hardware`, `idevid-issuer`, `image-signer`, `vm-vendor`, or `synced` for a quarantined root |
+| `Purpose` | `purpose` | `general`, `user-ca`, `bootstrap-ca`, `tpm-manufacturer`, `android-hardware`, `idevid-issuer`, `image-signer`, `vm-vendor`, `authenticator-maker`, or `synced` for a quarantined root |
 | `Subject`, `Issuer`, `Algorithm` | `subject`, `issuer`, `algorithm` | from the certificate |
 | `NotBefore`, `NotAfter`, `AddedAt` | `not_before`, `not_after`, `added_at` | RFC 3339, UTC |
 | `Source` | `source` | where the root came from, when known |
@@ -67,7 +70,7 @@ Status codes: list, get, import and quarantine answer `200`; remove answers
 |---|---|---|---|
 | Tenant-scoped caller; unknown fingerprint | 404 | `NotFound` | not found |
 | Malformed fingerprint, purpose, certificate or body | 400 | `InvalidArgument` | invalid params |
-| Change to a root a signed trust-root list manages, or an import to a purpose the list replaces | 409 | `FailedPrecondition` | internal error |
+| Change a signed list rules out: importing another root into a purpose a list replaced, reclassifying or removing a root a list carries, or removing a quarantined root a list carries. Quarantine is never refused for this reason | 409 | `FailedPrecondition` | internal error |
 | Store not composed or closed | 503 | `Unavailable` | service unavailable |
 | Missing permission | 403 | `PermissionDenied` | permission denied |
 

@@ -1,6 +1,6 @@
 # TPM Policies — User Guide
 
-> **Status: NORMATIVE** · Feature: `tpm-policies` · Repo: `go-xkms` · Last verified: 2026-10-17
+> **Status: NORMATIVE** · Feature: `tpm-policies` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 A TPM policy names the conditions under which many TPM keys and sealed objects
 may be used. The common one is a platform state — a set of PCRs and their
@@ -36,6 +36,14 @@ condition of its own).
    revoke of it reports success and changes nothing, and its next
    re-approval approves every branch. Before such a downgrade, revoke the
    policy with this release.
+   An update or a re-approval refuses a policy whose stored record is not one
+   that creating a policy stores, and approves nothing. Bind its objects to a
+   new policy.
+   A policy created by a release that did not sign its branches keeps working
+   and can be updated while the branch is approved. Once it is revoked,
+   nothing proves which branches it was created with, so it cannot be approved
+   again: create a new policy before you revoke it if its objects are still
+   needed.
 6. A policy can be deleted only when nothing is bound to it;
    `xkmsctl tpm policy objects boot` lists what is.
 
@@ -101,7 +109,8 @@ That path is gone: whoever controls the platform at update time could approve
 it. To move a deployment:
 
 1. Configure the reference signer whose CoRIMs you trust: on xkmsd,
-   `backends.tpm2.reference_signer`; in xKey local mode, the PEM public key in
+   `backends.tpm2.reference_signer`; in xKey local mode, the PEM public key
+   (or the CA certificates the signer's certificate chains to) in
    `tpm-reference-signer.pem` in the data directory, owned by the user xKey
    runs as and not writable by group or others. Without it every signed
    update is refused.

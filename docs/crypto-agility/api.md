@@ -1,6 +1,6 @@
 # Cryptographic agility — API
 
-> **Status: NORMATIVE** · Feature: `crypto-agility` · Repo: `go-xkms` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `crypto-agility` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 Two operations read and replace a crypto policy. What a policy means is
 [`engineering.md`](engineering.md#4-policy).
@@ -27,8 +27,8 @@ The body of the `PUT`:
 | `revision` | uint64 | the revision the write replaces; `0` when none is stored |
 | `policy` | object | the new policy document |
 
-REST decodes the body strictly: an unknown field, or data after the object, is
-refused with 400. A misspelled allow-list is therefore never dropped, which
+REST, QUIC and MCP decode the request strictly: an unknown field, or data after
+the object, is refused (REST and QUIC answer 400, MCP invalid params). A misspelled allow-list is therefore never dropped, which
 would allow every supported name.
 
 Both operations return `scope`, `tenant` (empty for the operator policy),
@@ -63,10 +63,38 @@ Use names: `key-release-wrap`, `evidence-binding-digest`,
 
 | Condition | Class |
 |---|---|
-| The server has no crypto policy store | unavailable |
+| The server has no crypto policy store, or could not open it | unavailable |
 | Empty request, unknown scope or invalid policy | invalid argument |
 | `revision` is not the stored one | failed precondition |
 | Another tenant is named, or a tenant writes the operator policy | not found |
+
+A policy is invalid when it lists a use twice, names an unknown use, class or
+algorithm, sets a minimum out of range, or is a tenant policy that allows
+something the operator's does not. A write of the operator policy, or of the
+system tenant's own policy, is also refused as an invalid argument when a key
+the service depends on could no longer be used: the CA key, which also signs
+the transparency log's heads, a tenant issuer's key, or the sealing key of a
+backend. The error names the key.
+
+## Where a policy applies
+
+The key operations check the operator's and the tenant's policy before a key is
+used:
+
+| Operation | Use |
+|---|---|
+| Sign, verify, and creating a signing key | `signed-document` |
+| Encrypt, decrypt, and creating a secret key | `stored-secret` |
+| Wrap and unwrap a key | `key-service-wrap` |
+
+A name outside a policy is refused as an invalid argument. A retired name still verifies, decrypts and
+unwraps until its `verify_until`, and is refused after it. A server keeps the
+policies it read for 30 seconds. A write takes effect at once in the server
+that made it, and within 30 seconds in every other server of a cluster.
+
+The algorithm discovery response (`Algorithms`) gives an authenticated caller
+the names its tenant may use and the default of each use, in `allowed`. The
+field is absent when the set cannot be computed.
 
 ## Go SDK
 
@@ -88,8 +116,8 @@ next, err := client.CryptoPolicySet(ctx, &xkms.CryptoPolicySetRequest{
 
 | Group | Names |
 |---|---|
-| Identifiers | `Name`, `Kind`, `Identifier`, `ParseName`, `Lookup`, `Identifiers`, `Strength` |
+| Identifiers | `Name`, `Kind`, `Identifier`, `ParseName`, `Lookup`, `Identifiers`, `LUKS2Identifiers`, `FormatIdentifiers`, `Strength`, `HashOutput` |
 | Classes, suites and hybrids | `Class`, `ParseClass`, `ClassOf`, `Suite`, `ParseSuite`, `Hybrid`, `ParseHybrid` |
 | Wire registries | `Registry`, `RegistryEntry`, `RegistryEntries`, `ToRegistry`, `FromRegistry` |
 | Uses and choice | `Use`, `Uses`, `ParseUse`, `ListsUse`, `Set`, `NewSet`, `DefaultSource`, `Allowed`, `Choose`, `Negotiate` |
-| Policy | `Policy`, `UsePolicy`, `Retirement`, `Key`, `Permit`, `PermitVerify` |
+| Policy | `Policy`, `UsePolicy`, `Retirement`, `MaxPolicyBits`, `Key`, `KeyFromPublic`, `Permit`, `PermitVerify`, `PermitAny`, `RSAModulusPermitted` |

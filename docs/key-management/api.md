@@ -1,6 +1,6 @@
 # Key Management — API
 
-> **Status: NORMATIVE** · Feature: `key-management` · Repo: `go-xkms` · Last verified: 2026-10-18
+> **Status: NORMATIVE** · Feature: `key-management` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## How the six transports are shaped
 
@@ -41,17 +41,17 @@ route exists on both paths with the same permission by construction.
 
 The same table bounds every request body. `BodyLimitMiddleware`
 (`pkg/api/rest/middleware_bodylimit.go:67`) is installed on each route on both
-mounts — `registerRoutes` (`pkg/api/rest/server.go:724,759`) and `BindRoute`
+mounts — `registerRoutes` (`pkg/api/rest/server.go:602,639`) and `BindRoute`
 (`pkg/api/rest/module_support.go:43`) — with the route's
-`RouteSpec.MaxBodyBytes` (`routes.go:81`): 1 MiB (`DefaultMaxBodyBytes`,
-`middleware_bodylimit.go:29`) unless the route carries caller data. Sign,
-verify, encrypt, decrypt, seal and unseal take `BulkMaxBodyBytes`, 4 MiB
-(`:35`, `routes.go:118`), in line with the gRPC transports' 4 MiB receive
+`RouteSpec.MaxBodyBytes` (`routes.go:119`): 1 MiB (`DefaultMaxBodyBytes`,
+`middleware_bodylimit.go:29`) unless the route carries caller data. Sign, verify,
+encrypt, decrypt, seal, unseal and `/keys/derive` take `BulkMaxBodyBytes`, 4 MiB
+(`:35`, `routes.go:186`), in line with the gRPC transports' 4 MiB receive
 limit. A body over the bound is answered 413 with a `RequestTooLargeError`
 naming the bound, whether the client declared its length or streamed it: a
 streamed overflow replaces the handler's own error response
 (`middleware_bodylimit.go:113`). The listener also sets `ReadHeaderTimeout`,
-10 s by default (`server.go:336,638`).
+10 s by default (`server.go:308,505`).
 
 The REST rate limiters (`ratelimit.Middleware`, `pkg/ratelimit/ratelimit.go:246`)
 key on `TrustedProxies.ClientIP` (`pkg/ratelimit/clientip.go:102`): the
@@ -92,22 +92,43 @@ clients; while full it refuses new clients until idle ones are cleaned up.
 | Export key | `POST /api/v1/keys/{id}/export` | `ExportKey` | same as REST | `xkms.exportKey` | `ExportKey` | `keys:export` |
 | Export raw material | `POST /api/v1/keys/{id}/export-material` | `ExportKeyMaterial` | same as REST | `xkms.exportKeyMaterial` | `ExportKeyMaterial` | `keys:export` |
 | Copy key | `POST /api/v1/keys/copy` | `CopyKey` | same as REST | `xkms.copyKey` | `CopyKey` | `keys:create` |
-| Wrap (material in) | `POST /api/v1/keys/wrap` | `WrapKey` | same as REST | `xkms.wrapKey` | `WrapKey` | `keys:encrypt` |
-| Unwrap (material in) | `POST /api/v1/keys/unwrap` | `UnwrapKey` | same as REST | `xkms.unwrapKey` | `UnwrapKey` | `keys:decrypt` |
+| Wrap (material in) | `POST /api/v1/keys/wrap` | `WrapKey` | same as REST | `xkms.wrapKey` | `WrapKey` | `keys:wrap` |
+| Unwrap (material in) | `POST /api/v1/keys/unwrap` | `UnwrapKey` | same as REST | `xkms.unwrapKey` | `UnwrapKey` | `keys:unwrap` |
 | Wrap by ID | `POST /api/v1/keys/wrap-by-id` | `WrapKeyByID` | same as REST | `xkms.wrapKeyByID` | `WrapKeyByID` | `keys:wrap` |
 | Unwrap by ID | `POST /api/v1/keys/unwrap-by-id` | `UnwrapKeyByID` | same as REST | `xkms.unwrapKeyByID` | `UnwrapKeyByID` | `keys:unwrap` |
 | Derive (ECDH) | `POST /api/v1/keys/derive-ecdh` | `DeriveKeyECDH` | same as REST | `xkms.deriveKeyECDH` | `DeriveKeyECDH` | `keys:derive` |
-| Derive (KDF) | **MISSING — docs/13** | `DeriveKey` | **MISSING — docs/13** | `xkms.deriveKey` | `DeriveKey` | `keys:derive` |
-| Derive ECDH (secure) | **MISSING — docs/13** | `DeriveKeyECDHSecure` | **MISSING — docs/13** | **MISSING — docs/13** | — | — |
+| Derive (KDF) | `POST /api/v1/keys/derive` | `DeriveKey` | same as REST | `xkms.deriveKey` | `DeriveKey` | `keys:derive` |
+| Derive ECDH (secure) | **MISSING — docs/13** | declared only: `Unimplemented` | **MISSING — docs/13** | **MISSING — docs/13** | — | — |
 | Attest key | `POST /api/v1/attest` | `AttestKey` | same as REST | `xkms.attestKey` | `AttestKey` | `keys:get` |
 | Health | `GET /health`, `/health/live`, `/health/ready`, `/health/startup` | `Health` | same as REST | `health` | `Health` | public |
 | Capabilities | `GET /api/v1/capabilities` | **MISSING — docs/13** | same as REST | **MISSING — docs/13** | — | public |
+
+`DeleteKey` does not destroy the key at once: it schedules the deletion with the
+default window, and is refused when no policy store is configured. Scheduling
+and cancelling a deletion, revoking and re-enabling a key, key and rotation
+policies, batches, data keys, HMAC, random bytes and rewrap are in
+[`../key-policy-and-crypto/README.md`](../key-policy-and-crypto/README.md).
 
 Sign, encrypt and encrypt-asym report the key version they used as
 `key_version`; verify, decrypt and unseal accept one, and every operation that
 names a key resolves it through its versions. The fields, the version each
 operation chooses and the errors are in
 [`../tpm-policies/api.md`](../tpm-policies/api.md), "Key versions".
+
+An ECDSA `signature` that sign returns is ASN.1 DER on every backend and every
+transport. A backend whose device answers in the raw `r || s` form converts it
+in its own signer; a reply that is still not DER, or whose `r` or `s` is outside
+`[1, n-1]`, is refused with `ErrSignatureEncoding`
+(`checkECDSASignatureEncoding` in `pkg/xkms/servicer_crypto.go`) and never
+returned. Only `SignOTAImage`, below, answers in the fixed-width form.
+
+Before anything is signed, `checkSignerFamily` compares the key the backend's
+signer holds with the algorithm the key is listed under. A key listed as ECDSA
+whose signer reports no ECDSA public key with a curve order is refused with
+`ErrSignatureEncoding`, since `n` is then unknown. A key listed as Ed25519, RSA
+or ML-DSA whose signer holds a key of another family is refused with
+`keyversion.ErrVersionConflict`, except an ECDSA key listed as RSA: it signs,
+and its signature is checked as above.
 
 ### Per-board OTA image keys
 
@@ -128,12 +149,12 @@ COSE_Key with `kid` = the key id, base64 in JSON). A board with no key
 returns 404 on REST and a key-not-found error on MCP. Reading a public key
 takes `keys:get`, the same as `xkms.getPublicKey`. The REST backend comes
 from the `backend` query parameter. The REST route is at
-`pkg/api/rest/routes.go:197` (handler `pkg/api/rest/handlers_ota_image.go:134`),
-the MCP method at `pkg/api/mcp/server.go:275` (handler
-`pkg/api/mcp/handlers_ota_image.go:97`), and the server-side method on
-`transport.Servicer` at `pkg/api/transport/servicer.go:124`. The gRPC RPC
-is at `pkg/api/grpc/proto/xkmsv1/xkms.proto:78` (service method
-`pkg/api/grpc/service_ota_image.go:120`), and the client method on
+`pkg/api/rest/routes.go:215` (handler `pkg/api/rest/handlers_ota_image.go:131`),
+the MCP method at `pkg/api/mcp/server.go:278` (handler
+`pkg/api/mcp/handlers_ota_image.go:96`), and the server-side method on
+`transport.Servicer` at `pkg/api/transport/servicer.go:157`. The gRPC RPC
+is at `pkg/api/grpc/proto/xkmsv1/xkms.proto:80` (service method
+`pkg/api/grpc/service_ota_image.go:118`), and the client method on
 `transport.Client` at `pkg/api/transport/client.go:79`, carried by every
 client transport (gRPC, Unix, embedded, REST, QUIC and MCP). `xkmsctl key
 ota-image export <board-id>` calls it (`cmd/xkmsctl/key_ota_image.go:73`).
@@ -145,15 +166,16 @@ Where each call is defined:
   `qrdbsdk.PermissionKeys*` constant. Sign uses the bulk body limit
   (`permQRDBBulk`, `:216`).
 - gRPC: the RPCs and their permissions are at
-  `pkg/api/grpc/proto/xkmsv1/xkms.proto:66-80`. Unix carries the same RPCs
-  over its socket (`pkg/api/transport/unix/transport.go:475`, `:498`,
-  `:525`).
+  `pkg/api/grpc/proto/xkmsv1/xkms.proto:66-88`. Unix carries the same RPCs
+  over its socket (`pkg/api/transport/unix/transport.go:485`, `:508`,
+  `:535`, `:560`).
 - QUIC: the client sends the REST paths over HTTP/3
-  (`pkg/api/transport/quic/transport.go:949`, `:971`, `:993`).
-- MCP: the tools are registered at `pkg/api/mcp/server.go:273-275`.
+  (`pkg/api/transport/quic/transport.go:959`, `:981`, `:1003`,
+  `:1024`).
+- MCP: the tools are registered at `pkg/api/mcp/server.go:275-278`.
 - SDK: the methods are on `transport.Client`
-  (`pkg/api/transport/client.go:71-79`). `sdk/go` re-exports the request
-  types (`sdk/go/xkms.go:347-348`).
+  (`pkg/api/transport/client.go:71-83`). `sdk/go` re-exports the request
+  types (`sdk/go/xkms.go:348-350`).
 
 Every call names the key by the board id, and the permission is checked on
 the board's key ID, `ota-image-<board-id>`.
@@ -162,8 +184,8 @@ the board's key ID, `ota-image-<board-id>`.
 
 | Transport | Create / rotate | Sign |
 |---|---|---|
-| REST | board in `{board}`; body `{"backend", "algorithm"}` (`pkg/api/rest/handlers_ota_image.go:29-33`) | body `{"backend", "data", "data_is_digest"}` (`:37-42`) |
-| gRPC | `OTAImageKeyRequest {board_id, backend, algorithm}` (`xkms.proto:1327-1333`) | `SignOTAImageRequest {board_id, backend, data, data_is_digest}` (`:1336-1342`) |
+| REST | board in `{board}`; body `{"backend", "algorithm"}` (`pkg/api/rest/handlers_ota_image.go:28-32`) | body `{"backend", "data", "data_is_digest"}` (`:36-41`) |
+| gRPC | `OTAImageKeyRequest {board_id, backend, algorithm}` (`xkms.proto:1717-1723`) | `SignOTAImageRequest {board_id, backend, data, data_is_digest}` (`:1738-1744`) |
 | MCP | `{board_id, backend, algorithm}` (`pkg/api/mcp/handlers_ota_image.go:24-29`) | `{board_id, backend, data, data_is_digest}` (`:32-38`) |
 
 `algorithm` is optional. It must be `ES256`, and empty selects it.
@@ -171,11 +193,11 @@ the board's key ID, `ota-image-<board-id>`.
 **Responses.**
 
 - Create returns the generate-key response. Over REST it is `201 Created`
-  (`handlers_ota_image.go:93-98`).
+  (`handlers_ota_image.go:90-95`).
 - Rotate returns the rotate-key response, with the new `key_version` and
-  `certificate_reissue_required` (`:121-129`).
+  `certificate_reissue_required` (`:117-125`).
 - Sign returns `signature`, `algorithm` and the `key_version` that signed
-  (`:153-157`). `signature` is the RFC 9053 §2.1 fixed-width `r || s`
+  (`:173-178`). `signature` is the RFC 9053 §2.1 fixed-width `r || s`
   (64 bytes for ES256), the OTA_AUTH encoding, not ASN.1 DER.
   Every transport carries those bytes unchanged. Every other signature,
   including the generic sign on the same key, stays DER.
@@ -186,31 +208,31 @@ The errors are in
 ### Encrypt's RSA fallback is PKCS#1 v1.5, and is refused by default
 
 `Encrypt` dispatches on the named key's type: a symmetric key uses the
-backend's AEAD (`pkg/xkms/servicer_crypto.go:613`); an RSA key falls back to
-raw PKCS#1 v1.5 encryption (`pkg/xkms/servicer_crypto.go:699`), the
+backend's AEAD (`pkg/xkms/servicer_crypto.go:1395`); an RSA key falls back to
+raw PKCS#1 v1.5 encryption (`pkg/xkms/servicer_crypto.go:1449`), the
 construction `CKM_RSA_PKCS` names. PKCS#1 v1.5 authenticates nothing and its
 conformance check is the Bleichenbacher/Marvin decryption oracle (RFC 8017
 §7.2.2), so this fallback is refused
-(`pkg/xkms/servicer_crypto.go:689`) unless `crypto.allow_legacy_key_wrap: true`
+(`pkg/xkms/servicer_crypto.go:1443`) unless `crypto.allow_legacy_key_wrap: true`
 is set — the same operator setting that gates the matching
-`WrapKeyByID` mechanism (`pkg/xkms/servicer_wrapkey.go:105`). A caller that
+`WrapKeyByID` mechanism (`pkg/xkms/servicer_wrapkey.go:199`). A caller that
 needs to encrypt under an RSA key should call `EncryptAsym`
-(`pkg/xkms/servicer_crypto.go:856`, `POST /api/v1/keys/{id}/encrypt-asym`)
+(`pkg/xkms/servicer_crypto.go:1747`, `POST /api/v1/keys/{id}/encrypt-asym`)
 instead: RSA-OAEP is unconditionally available and requires no configuration
 change.
 
 ### Decrypt's RSA fallback (PKCS#1 v1.5) is refused by default, symmetric with Encrypt
 
 `Decrypt` mirrors `Encrypt`'s split: a symmetric key uses the backend's AEAD
-(`pkg/xkms/servicer_crypto.go:788`); an RSA key falls back to
-`crypto.Decrypter.Decrypt` (`pkg/xkms/servicer_crypto.go:844`) under the
+(`pkg/xkms/servicer_crypto.go:1609`); an RSA key falls back to
+`crypto.Decrypter.Decrypt` (`pkg/xkms/servicer_crypto.go:1641`) under the
 padding named on the request's `padding` field ("" or `"pkcs1v15"` for
 PKCS#1 v1.5, `"oaep"` for RSA-OAEP). Until go-xkms#1283, this was the one
 PKCS#1 v1.5 construction in the service that ran unconditionally: `Encrypt`'s
 matching fallback, `WrapKeyByID`'s `CKM_RSA_PKCS` mechanism and `UnwrapKeyByID`
 all refused it by default, but `Decrypt` performed it regardless of policy.
 
-`asymDecrypterOpts` (`pkg/xkms/servicer_crypto.go:917`) now applies the same
+`asymDecrypterOpts` (`pkg/xkms/servicer_crypto.go:1714`) now applies the same
 gate: PKCS#1 v1.5 — named explicitly or left unnamed, since an unnamed padding
 still means PKCS#1 v1.5 — is refused unless `crypto.allow_legacy_key_wrap:
 true` is set, the same setting `Encrypt`'s fallback and the wrap/unwrap RPCs
@@ -222,7 +244,7 @@ produced. A caller who wants RSA-OAEP over `Decrypt` names it explicitly
 side of the same round trip.
 
 A bad ciphertext under PKCS#1 v1.5 or RSA-OAEP reports one uniform,
-undifferentiated failure (`pkg/xkms/servicer_crypto.go:871`,
+undifferentiated failure (`pkg/xkms/servicer_crypto.go:1668`,
 `wrapAsymDecryptError`), discarding whatever diagnostic text the backend's own
 `crypto.Decrypter` attached: PKCS#1 v1.5's conformance check is the
 Bleichenbacher/Marvin decryption oracle and RSA-OAEP's decoding check is the
@@ -263,9 +285,8 @@ that both ran against the process-default keystore whatever the caller named.
 `tenant_id` is **not** an MCP field on any of these calls — the tenant comes
 from the authenticated identity, and supplying one on the wire is an error.
 
-Still outstanding: `CopyKeyParams` carries `hash` and `aes_key_size` that
-`transport.CopyKeyRequest` cannot express, so no caller of this transport can
-set them (#155).
+`CopyKeyParams` also accepts `hash` and `aes_key_size`. The handler ignores
+both: a copy takes its attributes from the source key.
 
 ### The REST body spells the same fields the same way as MCP
 
@@ -294,9 +315,9 @@ have worked; the REST body also now carries `partition`, `metadata` and
 ### The key lifecycle RPCs are service adapters on every transport (go-xkms#1218)
 
 `GetKey`, `ListKeys`, `DeleteKey`, `RotateKey`, `ExportKey` and `CopyKey` on
-REST (`pkg/api/rest/handlers.go:327`, `:369`, `:522`, `:557`, `:1600`,
-`:1660`) and gRPC (`pkg/api/grpc/service.go:430`, `:469`, `:594`, `:625`,
-`:1500`, `:1675`) validate their request, authorize it, and call the
+REST (`pkg/api/rest/handlers.go:335`, `:294`, `:492`, `:526`, `:1306`,
+`:1365`) and gRPC (`pkg/api/grpc/service.go:475`, `:436`, `:611`, `:642`,
+`:1247`, `:1420`) validate their request, authorize it, and call the
 matching `XKMSService` method; they never touch a backend. So do MCP and the
 embedded transport.
 
@@ -312,15 +333,16 @@ keys, and gRPC let any tenant read and list them.
 
 **`CopyKey` semantics.** A copy is the same key under a new name: the
 destination takes the source key's algorithm, size, curve, hash and partition
-(`pkg/xkms/servicer_key.go:566`), and — since go-xkms#1223 —
+(`pkg/xkms/servicer_key.go:862`), and — since go-xkms#1223 —
 `types.ValidateRSAKeySize` refuses a source whose RSA modulus is below 2048
-bits before the export/import runs (`pkg/xkms/servicer_key.go:614`), reported
+bits before the export/import runs (`pkg/xkms/servicer_key.go:997`), reported
 as `400` / `InvalidArgument` on every transport through the same
 `*xkms.ErrValidation` path every other key-op validation failure uses. The
 copy lands in the caller's tenant in the destination backend, and the
 material is wrapped for the destination's own import parameters
 (`ExportKeyTo`). The copy request has no `key_type`, `key_size` or `curve` on
-any transport. `hash` and `aes_key_size` are on MCP's `CopyKeyParams` only.
+any transport. MCP's `CopyKeyParams` accepts `hash` and `aes_key_size` and
+ignores them.
 
 **Wire changes.** Response shapes are unchanged except:
 
@@ -363,7 +385,7 @@ reaches the handlers' pre-go-xkms#1216 local implementation
 `GenerateKey` does (go-xkms#1204) as part of building the key's attributes,
 so no transport-level `types.KeyAttributes.Validate()` call is needed
 anymore. See
-[engineering.md § Import/export capability resolution is split by direction](engineering.md#importexport-capability-resolution-is-split-by-direction-go-xkms1216)
+[engineering.md § Import/export capability resolution is split by direction](engineering.md#importexport-capability-resolution-is-split-by-direction)
 for the capability-resolution detail.
 
 | Transport | field |
@@ -448,9 +470,10 @@ the caller's own tenant.
 | Retire one | `RetireKeyVersion` | `POST /api/v1/keys/{id}/versions/{version}/retire` (`keys:delete`) | `xkms.retireKeyVersion` | `key version retire <key-id> <version>` |
 | Enable all | `EnableAllKeyVersions` | `POST /api/v1/keys/{id}/versions/enable-all` (`keys:rotate`) | `xkms.enableAllKeyVersions` | `key version enable-all <key-id>` |
 | Disable all | `DisableAllKeyVersions` | `POST /api/v1/keys/{id}/versions/disable-all` (`keys:rotate`) | `xkms.disableAllKeyVersions` | `key version disable-all <key-id>` |
+| Rotate every key of the tenant | `RotateScopeKeys` | `POST /api/v1/keys/rotate-all` (`keys:rotate`) | `xkms.rotateScopeKeys` | `key rotate-all` |
 
 `pkg/api/grpc.Service` implements them in `pkg/api/grpc/service_key_version.go`;
-QUIC and the Unix socket carry the same RPCs. The client contract is
+the Unix socket carries the same RPCs and QUIC the REST routes. The client contract is
 `transport.KeyVersionService` (`pkg/api/transport/client.go`, aliased in
 `sdk/go/transport`). The current version cannot be disabled or retired, and a
 retired version cannot be enabled again: retiring deletes that version's key
@@ -458,11 +481,11 @@ material, which is why it needs `keys:delete`.
 
 ### Additional gRPC-only surface
 
-`UseResidentKey`, `DestroyResidentKey` and `GenerateEphemeralECDH` are declared
-on `KeystoreService` in `pkg/api/grpc/proto/xkmsv1/xkms.proto`, but
+`UseResidentKey`, `DestroyResidentKey`, `GenerateEphemeralECDH` and
+`DeriveKeyECDHSecure` are declared on `KeystoreService` in `pkg/api/grpc/proto/xkmsv1/xkms.proto`, but
 `pkg/api/grpc.Service` does not implement them, so a call returns
 `codes.Unimplemented`. They have no REST/QUIC/MCP counterpart and no CLI verb.
-Key agreement on the served surface is `DeriveECDH`
+Key agreement on the served surface is `DeriveKeyECDH`
 (`POST /api/v1/keys/derive-ecdh`, `key derive-ecdh`).
 
 ## Request and response schemas
@@ -488,7 +511,8 @@ shared type set.
 | `ErrKeyAlreadyExists` | 409 | `AlreadyExists` | error object |
 | unknown method | 404 | `Unimplemented` | JSON-RPC `-32601` |
 | backend failure | 500 | `Internal` | error object |
-| subsystem not configured | 501 | `Unimplemented` | error object |
+| subsystem not configured (`ErrNotConfigured`) | 503 | `Unavailable` | JSON-RPC `-32004` (`ErrCodeServiceUnavailable`) |
+| backend lacks the operation (`ErrOperationNotSupported`) | 501 | `Unimplemented` | JSON-RPC `-32601` |
 | backend name not registered, or failing name validation (MCP-side check) | — | — | JSON-RPC `-32602`, `ErrInvalidBackend` |
 
 The mapping is implemented once per transport in `errors_keyops.go`
@@ -507,7 +531,7 @@ and a `*qrdbsdk.UserNotFoundError` surfaced by `user.get`,
 username — matching go-qrdb's own gRPC/QUIC/MCP-wire classification of that
 type ("lower layers win"). `pkg/apimodule/module_mcp_errors.go`'s
 `keyOpCodeToWire` already carried the `sdkssh.JSONRPCCodeNotFound →
-wire.CodeNotFound` row (added for SSH); no new row was needed once the
+qrdbsdk.MCPCodeNotFound` row (added for SSH); no new row was needed once the
 key/backend/user paths started producing that code too.
 
 ### The real MCP tool surface carries go-qrdb's wire classification (#791)
@@ -526,15 +550,15 @@ compute (`*KeyOpError.Code`; see `errors_keyops.go`, `authz.go`, `tenant.go`)
 reached the caller. `mcpToolHandler` now unwraps a `*KeyOpError` (`errors.As`)
 and renders it as go-qrdb's own MCP wire contract instead of inventing a
 parallel one: the tool result's `structuredContent` carries a
-`wire.ErrorEnvelope` (`code`, `status`, `message`, `tool`) — the exact shape
+error envelope from `qrdbsdk.NewMCPErrorEnvelope` (`code`, `status`, `message`, `tool`) — the exact shape
 go-qrdb's own MCP server produces for its own tools
 (`go-qrdb/pkg/api/mcp/status.go`'s `toolErrorResult`) and the shape go-qrdb's
 own SDK client (`sdk/go/transport/mcp`) already decodes. An `InvokeMethod`
 failure that is not a `*KeyOpError` renders as a generic, undetailed internal
-fault (`wire.CodeInternal`, message `"xkms: internal error"`) rather than
+fault (`qrdbsdk.MCPCodeInternal`, message `"xkms: internal error"`) rather than
 leaking its text to the caller.
 
-| `KeyOpError.Code` (`pkg/api/mcp`, JSON-RPC numbering) | go-qrdb `wire.Code` |
+| `KeyOpError.Code` (`pkg/api/mcp`, JSON-RPC numbering) | `qrdbsdk.MCPCode` (names without the `MCP` prefix) |
 |---|---|
 | `ErrCodeParseError` (-32700) | `CodeInvalidArgument` (-32012) |
 | `ErrCodeInvalidRequest` (-32600) | `CodeInvalidArgument` (-32012) |
@@ -545,29 +569,32 @@ leaking its text to the caller.
 | `ErrCodeForbidden` (-32003) | `CodePermissionDenied` (-32003) |
 | `ErrCodeServiceUnavailable` (-32004) | `CodeUnavailable` (-32006) |
 | `sdkssh.JSONRPCCodeNotFound` (-32001; `sdk/go/client/ssh/mcp_status.go`, reused outside the SSH sub-system since go-xkms#814 — see "Status and error mapping" above) | `CodeNotFound` (-32004) |
+| `sdkssh.JSONRPCCodeDuplicate` | `CodeAlreadyExists` |
+| `sdkssh.JSONRPCCodeMismatch` | `CodeFailedPrecondition` |
 
 **Closed (#797)**: xkms's own SDK client for this surface
 (`pkg/api/transport/mcp.Transport`) now reads `structuredContent` instead of
 classifying a tool failure by matching keywords in the error text. `rpcCall`
-runs every failing tool result through `classifyToolError` (`status.go`),
-which decodes the envelope with `wire.DecodeErrorPayload` and maps its
-`wire.Code` back onto the JSON-RPC error codes `*RPCError.Code` has always
+runs every failing tool result through `pkg/mcptool`'s client, which decodes
+the envelope with `qrdbsdk.DecodeMCPErrorPayload`; `classifyWireCode`
+(`status.go`) maps its `qrdbsdk.MCPCode` back onto the JSON-RPC error codes `*RPCError.Code` has always
 carried — the same fail-open pattern go-qrdb's own SDK client replaced with
 this envelope (go-qrdb#438), adopted here rather than reinvented. The
 previous `newToolError`/`toolErrorCode` keyword matcher, and the legacy
 "`JSON-RPC error <code>: <message>`" text-embedded-code fallback it also
 carried, are both deleted; there is no text fallback left.
 
-| go-qrdb `wire.Code` | `*RPCError.Code` (`pkg/api/mcp`, JSON-RPC numbering) |
+| `qrdbsdk.MCPCode` (names without the `MCP` prefix) | `*RPCError.Code` (`pkg/api/mcp`, JSON-RPC numbering) |
 |---|---|
 | `CodeUnauthenticated` (-32001) | `ErrCodeUnauthorized` (-32002) |
 | `CodePermissionDenied` (-32003) | `ErrCodeForbidden` (-32003) |
 | `CodeNotFound` (-32004) | `sdkssh.JSONRPCCodeNotFound` (-32001) |
 | `CodeUnavailable` (-32006) | `ErrCodeServiceUnavailable` (-32004) |
 | `CodeInvalidArgument` (-32012) | `ErrCodeInvalidParams` (-32602) |
+| `CodeAlreadyExists`, `CodeFailedPrecondition` | `ErrCodeInvalidParams` (-32602) |
 | `CodeUnimplemented` (-32014) | `ErrCodeMethodNotFound` (-32601) |
 | `CodeInternal` (-32603) | `ErrCodeInternalError` (-32603) |
-| any other code (`CodeDeadlineExceeded`, `CodeResourceExhausted`, `CodeFailedPrecondition`, `CodeCanceled`, `CodeAlreadyExists`, `CodeAborted`, `CodeOutOfRange`, `CodeDataLoss`, `CodeUnknown`, or a number this build predates) | `ErrCodeInternalError` (-32603), same floor `mapKeyOpError` uses server-side |
+| any other code (`CodeDeadlineExceeded`, `CodeResourceExhausted`, `CodeCanceled`, `CodeAborted`, `CodeOutOfRange`, `CodeDataLoss`, `CodeUnknown`, or a number this build predates) | `ErrCodeInternalError` (-32603), same floor `mapKeyOpError` uses server-side |
 
 A missing key, backend or user is not found on this transport:
 `xkms.ErrKeyNotFound` and `xkms.ErrBackendNotFound` (`errors_keyops.go`'s
@@ -588,7 +615,7 @@ contract.
 
 Every MCP handler returns a `*KeyOpError` for every failure path.
 `pkg/apimodule/module_mcp.go`'s `mcpToolHandler` unwraps `*KeyOpError`
-(`errors.As`); anything else renders as the generic `wire.CodeInternal` /
+(`errors.As`); anything else renders as the generic `qrdbsdk.MCPCodeInternal` /
 `"xkms: internal error"` floor described above.
 
 **Shared classification tables.** `pkg/api/apierrors` (`apierrors.go`,
@@ -603,13 +630,12 @@ their own wire vocabulary with a small, total, package-local map
 (`classToGRPCCode` / `classToJSONRPCCode`).
 
 CA (`errors_cert.go`'s `mapCAError`) does **not** read a shared table:
-gRPC's own classification for it (`pkg/api/grpc/service_ca.go`) is not
-sentinel-driven — each RPC pre-validates its own request fields and checks a
-package-level CA instance for nil, then reports any servicer failure as a
-fixed `codes.Internal`. MCP's function reproduces the same wire *outcome* by
-checking the sentinels its own call path can produce
-(`xkms.ErrNotConfigured`, `*xkms.ErrValidation`, `xkms.ErrNilRequest`,
-`xkms.ErrNilData`).
+gRPC (`pkg/api/grpc/service_ca.go`) checks the request fields and that a CA is
+configured, then maps the refusals of `SignCSR` and `IssueCertificate` with
+`mapSignCSRError` and `mapIssueCertificateError`; any other failure is
+`codes.Internal`. A profile's refusal of the request is `InvalidArgument`
+(MCP `ErrCodeInvalidParams`). An attestation-key or publisher profile asked
+for through generic issuance is `PermissionDenied` (MCP `ErrCodeForbidden`).
 
 Certificate storage and data-level sealing are adapters over the service on
 every transport, so they classify through each transport's `mapKeyOpError`
@@ -618,9 +644,9 @@ like every other key operation.
 | Family | Sentinel(s) | MCP code | gRPC code |
 |---|---|---|---|
 | wrap/unwrap/export | `backend.ErrExportNotSupported`, `ErrImportNotSupported` | `ErrCodeMethodNotFound` | `Unimplemented` |
-| wrap/unwrap/export | `backend.ErrAsymmetricKeyExportNotAllowed` | `ErrCodeInvalidParams` | `InvalidArgument` |
+| wrap/unwrap/export | `backend.ErrAsymmetricKeyExportNotAllowed`, `backend.ErrCallerNonceNotSupported`, `xkms.ErrWrapTargetNotSymmetric` | `ErrCodeInvalidParams` | `InvalidArgument` |
 | wrap/unwrap/export | `backend.ErrKeyNotExportable` | `ErrCodeForbidden` | `PermissionDenied` |
-| PIV | `xkms.ErrPIVBackendNotFound`, `ErrPIVKeyNotFound` | `sdkssh.JSONRPCCodeNotFound` | `NotFound` |
+| PIV | `xkms.ErrPIVBackendNotFound`, `ErrPIVKeyNotFound`, `qrdbsdk.ErrTenantMissing` | `sdkssh.JSONRPCCodeNotFound` | `NotFound` |
 | PIV | `xkms.ErrPIVInvalidAlgorithm`, `ErrPIVInvalidSlot`, `ErrPIVInvalidFormat` | `ErrCodeInvalidParams` | `InvalidArgument` |
 | PIV | `xkms.ErrPIVNotInitialized` | `ErrCodeInternalError` (no JSON-RPC FailedPrecondition) | `FailedPrecondition` |
 | CA / cert | `xkms.ErrNotConfigured` (`mapCAError`) | `ErrCodeServiceUnavailable` | `Unavailable` (nil CA instance check) |
@@ -658,16 +684,20 @@ transports (`mapSealStoreError` in `pkg/api/grpc/service_seal_store.go` and
 | `xkms.ErrNilRequest` | `ClassInvalidArgument` | `ErrCodeInvalidParams` | `InvalidArgument` |
 | `seal.ErrSecretNotFound` | `ClassNotFound` | `sdkssh.JSONRPCCodeNotFound` | `NotFound` |
 | `seal.ErrInvalidSecretName` | `ClassInvalidArgument` | `ErrCodeInvalidParams` | `InvalidArgument` |
+| `xkms.ErrReservedSecretName` | `ClassPermissionDenied` | `ErrCodeForbidden` | `PermissionDenied` |
+| `qrdbsdk.ErrTenantMissing` | `ClassNotFound` | `sdkssh.JSONRPCCodeNotFound` | `NotFound` |
 | `seal.ErrResealFailed` | `ClassInternal` | `ErrCodeInternalError` | `Internal` |
 
 With no `xkmsService` wired, each handler returns `ErrSealStoreNotConfigured`,
 which is `xkms.ErrNotConfigured` and classifies the same way.
 
-Credential submission classifies locally: the gRPC transport has no
-counterpart. `pkg/api/mcp/handlers_credentials.go`'s `credentialSentinelCodes`
-maps `ErrEmptyCredentialName` / `ErrEmptyCredentialValue` to
-`ErrCodeInvalidParams`, `ErrCredentialAlreadySubmitted` to
-`sdkssh.JSONRPCCodeDuplicate`, `ErrCredentialNotFound` to
+Credential submission is on REST and MCP only; gRPC serves the credential
+strategy (`GetCredentialStrategy`, `pkg/api/grpc/service_credentials.go`). MCP
+classifies both locally. `pkg/api/mcp/handlers_credentials.go`'s `credentialSentinelCodes`
+maps `ErrEmptyCredentialName`, `ErrEmptyCredentialValue`,
+`xkms.ErrNilRequest` and `xkms.ErrInvalidEncoding` to `ErrCodeInvalidParams`, `ErrCredentialAlreadySubmitted` to
+`sdkssh.JSONRPCCodeDuplicate`, `ErrCredentialNotFound` and
+`qrdbsdk.ErrTenantMissing` (a tenant-scoped caller) to
 `sdkssh.JSONRPCCodeNotFound` and `xkms.ErrNotConfigured` to
 `ErrCodeServiceUnavailable`; any other error is `ErrCodeInternalError`.
 
@@ -692,8 +722,6 @@ maps `ErrEmptyCredentialName` / `ErrEmptyCredentialValue` to
 error that is not a `*KeyOpError`.
 `TestEveryHandler_MalformedParamsAreInvalidParams` does the same for
 malformed JSON.
-production trigger, rather than continuing to rely on the bug this issue
-fixes to stay reproducible.
 
 ## Pagination
 
@@ -733,9 +761,9 @@ collision remains in the tree, documented as it ships.
 | REST | `rest_port: 8443` | `sdk/go/options.go` `DefaultRESTAddress = "http://localhost:8443"` — agrees |
 | gRPC | `grpc_port: 9443` | `DefaultGRPCAddress = "localhost:9443"` — agrees |
 | QUIC | `quic_port: 8444` | `DefaultQUICAddress = "localhost:8444"` — agrees |
-| MCP | `mcp_port: 9444` | `pkg/config` `DefaultMCPPort = 9444`; `DefaultMCPAddress = "localhost:9444"`, and `pkg/api/mcp/server.go:175` defaults to `localhost:9444` — agrees |
-| Noise bootstrap | `noise_port: 8447` in `configs/xkmsd-local.yaml` only | `pkg/trust/bootstrap/bootstrap.go:98` `DefaultNoisePort = "8445"` — no collision with MCP |
-| **ACME QUIC** | — | `pkg/acme/api/server/server.go:49` `DefaultQUICPort = 9444` — **collides with the SDK's MCP default** |
+| MCP | `mcp_port: 9444` | `pkg/config` `DefaultMCPPort = 9444` (`pkg/config/config.go:316`); `DefaultMCPAddress = "localhost:9444"` — agrees |
+| Noise bootstrap | `noise_port: 8447` in `configs/xkmsd-local.yaml` only | `pkg/trust/bootstrap/bootstrap.go:103` `DefaultNoisePort = "8445"` — no collision with MCP |
+| **ACME QUIC** | — | `pkg/acme/api/server/server.go:52` `DefaultQUICPort = 9444` — **collides with the SDK's MCP default** |
 
 Do not enable ACME QUIC on its default port on a node that serves MCP on 9444.
 

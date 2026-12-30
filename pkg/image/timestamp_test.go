@@ -18,6 +18,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"math"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -338,6 +339,83 @@ func TestVerifyTimestamp_Malformed(t *testing.T) {
 			info, err := VerifyTimestamp(response, data, pki.pool)
 			require.ErrorIs(t, err, ErrInvalidTimestamp)
 			assert.Nil(t, info)
+		})
+	}
+}
+
+func TestVerifyTimestamp_Accuracy(t *testing.T) {
+	pki := newTestPKI(t)
+	key := newECDSAKey(t)
+	certificate := pki.timestamping(t, key.Public())
+	data := []byte("signature")
+
+	tests := map[string]struct {
+		accuracy accuracy
+		want     time.Duration
+		refused  bool
+	}{
+		"absent":                       {},
+		"seconds":                      {accuracy: accuracy{Seconds: 5}, want: 5 * time.Second},
+		"smallest fractions":           {accuracy: accuracy{Millis: big.NewInt(1), Micros: big.NewInt(1)}, want: 1001 * time.Microsecond},
+		"largest fractions":            {accuracy: accuracy{Millis: big.NewInt(999), Micros: big.NewInt(999)}, want: 999999 * time.Microsecond},
+		"largest exact":                {accuracy: accuracy{Seconds: maxAccuracySeconds}, want: time.Duration(maxAccuracySeconds) * time.Second},
+		"longer than exact":            {accuracy: accuracy{Seconds: maxAccuracySeconds + 1}, want: math.MaxInt64},
+		"most seconds":                 {accuracy: accuracy{Seconds: math.MaxInt64}, want: math.MaxInt64},
+		"negative seconds":             {accuracy: accuracy{Seconds: -1}, refused: true},
+		"zero millis":                  {accuracy: accuracy{Millis: big.NewInt(0)}, refused: true},
+		"negative millis":              {accuracy: accuracy{Millis: big.NewInt(-1)}, refused: true},
+		"millis over a second":         {accuracy: accuracy{Millis: big.NewInt(1000)}, refused: true},
+		"zero micros":                  {accuracy: accuracy{Micros: big.NewInt(0)}, refused: true},
+		"negative micros":              {accuracy: accuracy{Micros: big.NewInt(-1)}, refused: true},
+		"micros over a milli":          {accuracy: accuracy{Micros: big.NewInt(1000)}, refused: true},
+		"huge micros":                  {accuracy: accuracy{Micros: new(big.Int).Lsh(big.NewInt(1), 64)}, refused: true},
+		"bad millis with most seconds": {accuracy: accuracy{Seconds: math.MaxInt64, Millis: big.NewInt(1000)}, refused: true},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			info := newTSTInfo(data, time.Now())
+			info.Accuracy = tt.accuracy
+			response, err := timestampResponse(key, certificate, info, &tokenOptions{})
+			require.NoError(t, err)
+
+			verified, err := VerifyTimestamp(response, data, pki.pool)
+			if tt.refused {
+				require.ErrorIs(t, err, ErrInvalidTimestamp)
+				assert.Nil(t, verified)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, verified.accuracy)
+			assert.True(t, info.GenTime.Equal(verified.Time), "Time stays the token's genTime")
+		})
+	}
+}
+
+func TestTimestampInfo_Before(t *testing.T) {
+	cutoff := time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC)
+	tests := map[string]struct {
+		early    time.Duration // how long genTime is before cutoff
+		accuracy time.Duration
+		cutoff   time.Time
+		want     bool
+	}{
+		"no accuracy, before":      {early: time.Nanosecond, cutoff: cutoff, want: true},
+		"no accuracy, on it":       {cutoff: cutoff},
+		"no accuracy, after":       {early: -time.Second, cutoff: cutoff},
+		"millis end before":        {early: 500 * time.Millisecond, accuracy: 499 * time.Millisecond, cutoff: cutoff, want: true},
+		"millis end on it":         {early: 500 * time.Millisecond, accuracy: 500 * time.Millisecond, cutoff: cutoff},
+		"millis cross it":          {early: 500 * time.Millisecond, accuracy: 501 * time.Millisecond, cutoff: cutoff},
+		"micros end before":        {early: 500 * time.Microsecond, accuracy: 499 * time.Microsecond, cutoff: cutoff, want: true},
+		"micros end on it":         {early: 500 * time.Microsecond, accuracy: 500 * time.Microsecond, cutoff: cutoff},
+		"micros cross it":          {early: 500 * time.Microsecond, accuracy: 501 * time.Microsecond, cutoff: cutoff},
+		"longest accuracy":         {early: time.Hour, accuracy: math.MaxInt64, cutoff: cutoff},
+		"longest, distant cutoff":  {accuracy: math.MaxInt64, cutoff: cutoff.AddDate(1000, 0, 0)},
+		"zero cutoff, no accuracy": {},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			info := &TimestampInfo{Time: cutoff.Add(-tt.early), accuracy: tt.accuracy}
+			assert.Equal(t, tt.want, info.before(tt.cutoff))
 		})
 	}
 }

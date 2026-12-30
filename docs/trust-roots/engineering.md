@@ -1,6 +1,6 @@
 # Trust Roots — Engineering
 
-> **Status: NORMATIVE** · Feature: `trust-roots` · Repo: `go-xkms` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `trust-roots` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## Exported surface
 
@@ -8,18 +8,25 @@
 
 | Name | Where | Contract |
 |---|---|---|
-| `NewDAOStore(*qrdbsdk.DAOFactory) (*DAOStore, error)` | `dao_store.go:92` | opens the `trust_roots` database; a DAO failure is `ErrDAOCreation` |
+| `NewDAOStore(*qrdbsdk.DAOFactory) (*DAOStore, error)` | `dao_store.go:92` | opens the `trust_roots` database; a DAO failure, or a storage without guarded batches, is `ErrDAOCreation` |
 | `(*DAOStore).Add` | `dao_store.go:168` | classifies with `ClassifyCertificate` unless `opts.Purpose` is set; a held certificate is `ErrCertificateExists`; the write is compare-and-swap guarded |
 | `(*DAOStore).ImportPEM` | `dao_store.go:467` | adds every `CERTIFICATE` block; returns `ImportResult{Added, Skipped}`, held certificates counted as skipped |
 | `(*DAOStore).SeedConfig` | `dao_store.go:345` | imports the attestation config's roots at startup, apart from `Add`: a held root keeps its purpose (a quarantine wins) and is marked `config_seeded`; a removal tombstone refuses the seed; every root is validated before any write, and all the seed's writes commit in one guarded batch, so a failed seed publishes nothing |
 | `ErrConfigSeedConflict` | `dao_store.go:478` | the config import's batch lost to a writer changing a record it read on every attempt (bounded by `maxConfigSeedAttempts`); a cancelled context returns its own error |
+| `ErrStoreConflict` | `dao_store.go:484` | a write lost its compare-and-swap to another writer on every attempt |
 | `(*DAOStore).SetPurpose` | `dao_store.go:513` | reclassifies one root; quarantine is `SetPurpose(…, PurposeSynced)` |
 | `(*DAOStore).Anchors` | `dao_store.go:659` | the certificates of an anchor purpose; `ErrNotAnchorPurpose` for `synced` |
 | `(*DAOStore).CertificatesByPurpose` | `dao_store.go:927` | `truststore.PurposeLister` (`import.go:111`), the interface every reader takes; classifies only, so an anchoring reader refuses `synced` itself |
 | `(*DAOStore).Get`, `GetByPurpose`, `List`, `Delete`, `Page`, `Close` | `dao_store.go:671-1563` | read, filter, list, remove (a tombstone), cursor-page, close |
 | `ClassifyCertificate` | `classify.go:62` | purpose from the certificate's contents |
-| `ParsePurpose`, `IsValidPurpose`, `IsAnchorPurpose` | `types.go:82-96` | the taxonomy checks |
+| `ParsePurpose`, `IsValidPurpose`, `IsAnchorPurpose` | `types.go:88-102` | the taxonomy checks |
 | `Fingerprint` | `truststore.go:116` | lowercase hex SHA-256 of the DER certificate |
+| `(*DAOStore).ApplyRootList(ctx, RootListAuthority, signed)` | `rootlist_dao.go:93` | verifies a signed list and replaces the roots of its purpose; see [architecture.md](architecture.md#signed-trust-root-lists) |
+| `(*DAOStore).RootListPosition`, `RootListPositions` | `rootlist_dao.go:244`, `:257` | the position of the held list of one purpose, or of every held list |
+| `(*DAOStore).RemovedFingerprints` | `dao_store.go:1023` | the fingerprints of withdrawn roots |
+| `RootListAuthority`, `RootList`, `RootListEnvelope`, `RootListPosition` | `rootlist.go:68-103` | the authority, the payload, the DSSE envelope and the held position |
+| `RootListPAE`, `RootListPayloadType` | `rootlist.go:124`, `:35` | the bytes an authority signs, and the payload type |
+| `ErrRootListUnsigned`, `ErrRootListAuthority`, `ErrRootListStale`, `ErrRootListInvalid` | `rootlist.go:43-57` | no signature; another key or purpose than the authority's; not newer than the held list; malformed |
 
 `pkg/xkms`: `SetTrustRootStore`, `TrustRootStore` and the five
 `TrustRoot*` methods (`servicer_trust_roots.go:34-158`), the
@@ -60,11 +67,12 @@ One table, `apierrors.TrustRootSentinelClasses`
 | `xkms.ErrNilRequest`, `ErrInvalidCertificate`, `ErrInvalidFingerprint`, `ErrInvalidPurpose` | InvalidArgument | 400 | `InvalidArgument` | invalid params |
 | `ErrCertificateNotFound` | NotFound | 404 | `NotFound` | not found |
 | `ErrCertificateExists` | AlreadyExists | 409 | `AlreadyExists` | duplicate |
-| `errTrustRootListManaged` (`pkg/api/apierrors/trust_root.go:22`): a change to a root a signed trust-root list manages, or an import to a purpose the list replaces | FailedPrecondition | 409 | `FailedPrecondition` | internal error |
+| a change to a root a signed list manages | FailedPrecondition | 409 | `FailedPrecondition` | internal error |
 | tenant-scoped caller (`*xkms.TenantBindingError`, unwraps to `qrdbsdk.ErrTenantMissing`) | NotFound | 404 | `NotFound` | not found |
 
 A malformed REST import body is 400 before the service is called. Anything
-unclassified is an internal error.
+unclassified is an internal error, `ErrStoreConflict` and
+`ErrConfigSeedConflict` included.
 
 ## Configuration
 
@@ -81,6 +89,10 @@ re-imported at the next start). Both are `omitempty`: a record written before
 they existed compares equal in the DAO's compare-and-swap. No migration: the
 store starts empty.
 
+The same database holds `trust_root_lists`, one record per purpose with the
+held signed list, and `trust_root_write_guard`, the record every write of the
+store is guarded by.
+
 ## Permissions
 
 `trust_roots` (`pkg/auth/permissions.go:131`) with `list`, `get`, `import`,
@@ -89,7 +101,7 @@ store starts empty.
 `pkg/apimodule/module_scopes.go:259-266`). All five are governance
 permissions (`governancePermissions`, `module_grants.go:211`, `:224-228`), granted to
 go-qrdb's built-in Admin role with the other module permissions
-(`module_grants.go:97`); Auditor, and Operator through it, hold `list` and
+(`module_grants.go:101`); Auditor, and Operator through it, hold `list` and
 `get` only (`module_grants.go:194-195`, `:175`). User holds none.
 
 ## Test strategy

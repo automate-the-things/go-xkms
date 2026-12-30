@@ -77,6 +77,7 @@ func main() {
 | gRPC | `grpc://`, `grpcs://` | High-performance RPC |
 | REST | `http://`, `https://` | HTTP/HTTPS REST API |
 | QUIC | `quic://` | HTTP/3 over QUIC |
+| MCP | `mcp://`, `mcps://` | Model Context Protocol over Streamable HTTP |
 | Embedded | N/A | Direct in-process calls |
 
 ## Protocol Examples
@@ -114,11 +115,12 @@ client, _ := xkms.NewFromURL("https://localhost:8443")
 
 ```go
 client, _ := xkms.New(&xkms.BackendConfig{
-    Protocol: xkms.ProtocolGRPC,
-    Address:  "localhost:9443",
+    Protocol:   xkms.ProtocolGRPC,
+    Address:    "localhost:9443",
+    TLSEnabled: true,
 })
 // or
-client, _ := xkms.NewFromURL("grpc://localhost:9443")
+client, _ := xkms.NewFromURL("grpcs://localhost:9443")
 ```
 
 ### QUIC
@@ -145,7 +147,7 @@ client, _ := xkms.NewEmbedded(service)
 
 ```go
 // Use WithSPKIPin for trust-on-first-use without requiring a CA certificate.
-// Obtain the pin via: xkmsctl bootstrap spki show-pin --cert-file cert.pem
+// Obtain the pin via: xkmsctl bootstrap spki show-pin --cert-file <server certificate>
 client, _ := xkms.NewWithOptions(
     xkms.WithProtocol(xkms.ProtocolREST),
     xkms.WithAddress("https://localhost:8443"),
@@ -182,7 +184,7 @@ client, _ := xkms.New(&xkms.BackendConfig{
 
 | Backend | Type | Description |
 |---------|------|-------------|
-| `software` | Software | PKCS#8 file-based keys |
+| `software` | Software | Asymmetric (PKCS#8) and symmetric keys held in software |
 | `pkcs11` | Hardware | HSM/Smart card via PKCS#11 |
 | `tpm2` | Hardware | TPM 2.0 module |
 | `awskms` | Cloud | AWS Key Management Service |
@@ -190,13 +192,15 @@ client, _ := xkms.New(&xkms.BackendConfig{
 | `azurekv` | Cloud | Azure Key Vault |
 | `vault` | Software | HashiCorp Vault |
 | `quantum` | Software | Post-quantum (ML-DSA, ML-KEM) |
-| `threshold` | Software | Threshold cryptography |
 | `frost` | Software | FROST signatures (RFC 9591) |
+
+The server answers for a backend only when its build includes it. `software`
+and `tpm2` are always compiled in. The others need the build tag of the same
+name: `pkcs11`, `awskms`, `gcpkms`, `azurekv`, `vault`, `quantum`, `frost`.
 
 ## API Coverage
 
-The client covers the XKMSService API. These are its most used methods; the full
-catalogue is [docs/architecture/api.md](../../docs/architecture/api.md).
+The client covers these groups of operations, among others:
 
 ### Lifecycle
 - `Connect()` - Establish connection
@@ -327,18 +331,22 @@ fmt.Printf("Locked: %v, Attempts: %d/%d\n", lockout.IsLocked, lockout.FailedAtte
 
 ## Error Handling
 
+Each transport package has its own `ErrNotConnected`. For a REST client:
+
 ```go
+import "github.com/jeremyhahn/go-xkms/sdk/go/transport/rest"
+
 resp, err := client.GetKey(ctx, "software", "my-key")
 if err != nil {
-    if errors.Is(err, xkms.ErrNotConnected) {
-        // Handle not connected
-    }
-    if errors.Is(err, xkms.ErrKeyNotFound) {
-        // Handle key not found
+    if errors.Is(err, rest.ErrNotConnected) {
+        // The client is not connected
     }
     // Handle other errors
 }
 ```
+
+The REST transport returns an error response of the server as a message with
+the server's text. It does not match `xkms.ErrKeyNotFound`.
 
 ## License
 

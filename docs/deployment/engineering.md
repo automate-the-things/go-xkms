@@ -1,6 +1,6 @@
 # Docker Deployment Guide
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Scope: the six Dockerfiles, `docker-compose.production.yml` and the development compose environment.
 
 This guide covers building and deploying go-xkms using Docker containers.
@@ -12,8 +12,11 @@ go-xkms has six Dockerfiles for deployment images:
 1. **Dockerfile.server** - Unified server (all protocols: REST, gRPC, QUIC, MCP)
 2. **Dockerfile.rest** - REST-only server
 3. **Dockerfile.grpc** - gRPC-only server
-4. **Dockerfile.quic** - Builds the same `xkmsd` binary as the other images.
-   QUIC is HTTP/3 on the REST port, so this image has no listener of its own
+4. **Dockerfile.quic** - Builds the same `xkmsd` binary as the other images;
+   with the standalone QUIC server package removed, QUIC now rides the REST
+   listener as HTTP/3, so this profile no longer isolates a distinct
+   listener the way REST-only/gRPC-only/MCP-only do. `protocols.quic` alone
+   opens no port: set `protocols.rest: true`
 5. **Dockerfile.mcp** - MCP-only server
 6. **Dockerfile.cli** - CLI tool
 
@@ -49,23 +52,23 @@ make docker-build-cli     # CLI tool
 
 ### Run Containers
 
-Run an image with `docker run`, or start its service from
-`docker-compose.production.yml` (see below). Provision the data volume first
-and unseal the server after each start, as the
-[quick start](user.md#docker-quick-start) shows:
+There are no `docker-run-*` targets. Run an image with `docker run`, or start
+its service from `docker-compose.production.yml` (see below). The data volume
+must be initialized once with `xkmsd init`, and a `passphrase` barrier is
+unsealed after every start: [docker-quickstart.md](docker-quickstart.md) shows
+both steps.
 
 ```bash
 # Unified server (all protocols)
 docker run -d --name xkms-server \
-  -p 127.0.0.1:8443:8443 -p 127.0.0.1:8443:8443/udp \
-  -p 127.0.0.1:9443:9443 -p 127.0.0.1:9444:9444 \
-  -v "$PWD/configs:/etc/xkms:ro" \
+  -p 8443:8443 -p 9443:9443 -p 9444:9444 \
+  -v $PWD/configs:/etc/xkms:ro \
   -v xkms-data:/var/lib/xkms \
   go-xkms-server:latest
 ```
 
 Each image is tagged `go-xkms-<profile>:<VERSION>` and
-`go-xkms-<profile>:latest`.
+`go-xkms-<profile>:latest` (`Makefile:4420-4507`).
 
 ## Docker Compose
 
@@ -103,6 +106,10 @@ build them itself (see "Building Images" below for why):
 ```bash
 # Build the images the compose file references
 make docker-build-all
+
+# Initialize the unified server's volume (once)
+docker compose -f docker-compose.production.yml run --rm -e XKMS_SO_PIN \
+  xkms-server init --config /etc/xkms/config.yaml --admin-factor mtls
 
 # Start production services
 docker compose -f docker-compose.production.yml up -d
@@ -171,6 +178,8 @@ QUIC image and the compose file publish 8444/udp, where nothing listens.
 With `rest.http3: false` (`XKMS_REST_HTTP3=false`) the REST port is TCP only:
 no UDP socket is bound and no `Alt-Svc` header is sent, so there is nothing to
 publish over UDP.
+To reach HTTP/3 from outside the container, publish the port for UDP as well
+(`-p 8443:8443/udp`).
 
 ### Docker Compose Ports
 
@@ -178,12 +187,16 @@ When running multiple services, ports are mapped to avoid conflicts:
 
 | Service | External Port | Internal Port |
 |---------|--------------|---------------|
-| Unified Server (REST + QUIC/HTTP3) | 8443 | 8443 |
+| Unified Server (REST, TCP only) | 8443 | 8443 |
 | Unified Server (gRPC) | 9443 | 9443 |
 | Unified Server (MCP)  | 9444 | 9444 |
 | REST-only | 8445 | 8443 |
 | gRPC-only | 9445 | 9443 |
 | MCP-only  | 9446 | 9444 |
+
+The compose file also publishes `8444/udp` (unified server) and `8446` to
+`8444/udp` (`xkms-quic`). Nothing listens on 8444: HTTP/3 uses the REST port,
+which the compose file publishes for TCP only.
 
 ## Configuration
 
@@ -194,9 +207,8 @@ Dockerfile's `CMD`):
 
 ```bash
 docker run -d \
-  -v "$PWD/configs:/etc/xkms:ro" \
-  -v xkms-data:/var/lib/xkms \
-  -p 127.0.0.1:8443:8443 \
+  -v $PWD/configs:/etc/xkms:ro \
+  -p 8443:8443 \
   go-xkms-server:latest
 ```
 
@@ -216,18 +228,19 @@ Mount volumes for persistent data:
 ```bash
 docker run -d \
   -v xkms-data:/var/lib/xkms \
-  -v "$PWD/configs:/etc/xkms:ro" \
+  -v $PWD/configs:/etc/xkms:ro \
   go-xkms-server:latest
 ```
 
 ## Configuration Files
 
-The [quick start](user.md#2-create-a-minimal-config) has a complete
-REST-only configuration. `xkmsd` refuses to start unless `barrier.enabled`,
-`tls.enabled`, `auth.enabled` (with a real `auth.type`) and `ca` are all set,
-so keep those sections in every variant and change only the listeners.
+Create the configuration in `configs/`:
 
 ### Unified Server
+
+Take the complete sample from
+[docker-quickstart.md](docker-quickstart.md#2-create-a-config) and turn on the
+other protocols:
 
 ```yaml
 server:
@@ -237,35 +250,42 @@ server:
   mcp_port: 9444
 
 protocols:
-  rest: true
+  unix: false
+  rest: true    # also serves HTTP/3 unless rest.http3 is false
   grpc: true
-  quic: true
   mcp: true
+```
 
-# ... tls, auth, barrier, ca, datastore and backends as in the quick start
+`protocols.quic` and `server.quic_port` open no listener.
+
+The files in `examples/config/` (`config-server.yaml`, `config-rest.yaml`,
+`config-grpc.yaml`, ...) show the protocol settings, but have no `barrier` and
+no `ca` section: `xkmsd` refuses them until you add both. Whatever
+the file is called on the host, the container reads it as
+`/etc/xkms/config.yaml`.
+
+### REST-only
+
+```yaml
+protocols:
+  unix: false
+  rest: true
+  grpc: false
+  mcp: false
 ```
 
 ### gRPC-only
 
 ```yaml
-server:
-  host: 0.0.0.0
-  rest_port: 8443    # still used by the sealed window
-  grpc_port: 9443
-
 protocols:
+  unix: false
   rest: false
   grpc: true
-  quic: false
   mcp: false
-
-# ... tls, auth, barrier, ca, datastore and backends as in the quick start
 ```
 
-Whatever the file is called on the host, the container reads it as
-`/etc/xkms/config.yaml`. The files in `examples/config/` show more options.
-None of them has a `barrier` or a `ca` section, so `xkmsd` refuses them until
-you add both.
+With REST off, the REST unseal route is not served. Use a hardware barrier
+strategy (`tpm2` or `pkcs11`), which unseals unattended, or keep REST on.
 
 ### Sealed Start
 
@@ -287,9 +307,9 @@ server Dockerfiles declare no `ARG`, so their binaries report version `dev`.
 ## Multi-Architecture Builds and Registry Publishing
 
 There are no Make targets for multi-architecture builds or for pushing
-images. The `docker-build-*` targets build for the local architecture and
-load the result into the local Docker image store; tag and push with
-`docker` yourself:
+images. The server Dockerfiles compile for `linux/amd64` only; `Dockerfile.cli`
+compiles for the builder's architecture. The targets load the result into the
+local Docker image store; tag and push with `docker` yourself:
 
 ```bash
 docker tag go-xkms-server:latest ghcr.io/your-org/go-xkms-server:latest
@@ -302,8 +322,12 @@ Published release images are built by `.github/workflows/release.yml`; see
 ## Health Checks
 
 Every server image declares a `HEALTHCHECK`. The unified and REST images
-probe `curl -fsSk https://localhost:8443/health`; the gRPC, QUIC
-and MCP images look for their port in `netstat` output. A sealed server fails the REST probe until it is unsealed.
+probe `curl -fsSk https://localhost:8443/health` (`Dockerfile.server:137`,
+`Dockerfile.rest:128`); the gRPC, QUIC and MCP images look for their port in
+`netstat` output (`Dockerfile.grpc:124`, `Dockerfile.quic:124`,
+`Dockerfile.mcp:124`). A sealed node answers `/health` with 503, so the unified
+and REST containers are `unhealthy` until the node is unsealed. The QUIC image
+looks for UDP port 8444, which nothing opens, so it always reports `unhealthy`.
 
 ```bash
 # Check container health
@@ -321,7 +345,12 @@ curl -k https://localhost:8443/health
 
 ### Non-Root User
 
-The server images run as `appuser` and the CLI image as `xkms`, both UID 1000.
+The server images run as the non-root user `appuser`, the CLI image as `xkms`
+(both UID 1000):
+
+```dockerfile
+USER appuser
+```
 
 ### TLS/mTLS
 
@@ -338,6 +367,12 @@ tls:
     - /etc/xkms/client-ca.crt
 ```
 
+With a CA configured, which `xkmsd` requires, the daemon serves the certificate
+its CA issued for `tls.server_cn`; `cert_file` and `key_file` are only the
+fallback. With `require_and_verify` a client without a certificate cannot
+connect, the image's health probe included; `verify` checks a certificate when
+one is given.
+
 ### Secrets Management
 
 Never commit secrets to the repository. Use:
@@ -349,7 +384,7 @@ Never commit secrets to the repository. Use:
 ```bash
 docker run -d \
   -v /secure/path/certs:/etc/xkms/certs:ro \
-  -v "$PWD/configs:/etc/xkms:ro" \
+  -v $PWD/configs:/etc/xkms:ro \
   go-xkms-server:latest
 ```
 
@@ -456,8 +491,38 @@ the targets above (see "Building Images").
 
 ## Examples
 
-The [user guide](user.md#docker-quick-start) covers building, provisioning,
-starting and unsealing the server images.
+### Running Unified Server
+
+```bash
+# Build image
+make docker-build-server
+
+# Create configs/config.yaml, run `init` and unseal the node after the start:
+# see docker-quickstart.md, steps 2 to 4
+
+# Run container
+docker run -d --name xkms \
+  -p 127.0.0.1:8443:8443 -p 127.0.0.1:9443:9443 \
+  -v "$PWD/configs:/etc/xkms:ro" \
+  -v xkms-data:/var/lib/xkms \
+  go-xkms-server:latest
+
+# Check health (503 until the node is unsealed)
+curl -k https://localhost:8443/health
+
+# View logs
+docker logs -f xkms
+```
+
+### Running REST-Only Server
+
+```bash
+make docker-build-rest
+docker compose -f docker-compose.production.yml up -d xkms-rest
+
+# Access REST API
+curl -k https://localhost:8445/health
+```
 
 ### Using CLI Tool
 
@@ -470,13 +535,13 @@ make docker-build-cli
 
 # Run CLI command
 docker run --rm \
-  -v "$PWD/configs:/etc/xkms:ro" \
+  -v $PWD/configs:/etc/xkms:ro \
   go-xkms-cli:latest \
   key list --help
 
 # Interactive shell
 docker run -it --rm \
-  -v "$PWD/configs:/etc/xkms:ro" \
+  -v $PWD/configs:/etc/xkms:ro \
   --entrypoint sh \
   go-xkms-cli:latest
 ```

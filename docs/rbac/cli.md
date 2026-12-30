@@ -1,6 +1,6 @@
 # RBAC — CLI
 
-> **Status: NORMATIVE** · Feature: `rbac` · Repo: `go-xkms` · Last verified: 2026-09-24
+> **Status: NORMATIVE** · Feature: `rbac` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 Binary: `xkmsctl`. There is no `xkmsctl role` command group — verified
 absent from `cmd/xkmsctl/`. Role **assignment** happens as one flag on user
@@ -36,12 +36,12 @@ override it, because an administrator is by definition the `admin` role.
 Both groups accept `--storage-path` (default `$XKMS_STORAGE_PATH`, then
 `/var/lib/xkms`). `list`, `get <username>`, `delete <username>`,
 `disable <username>`, `enable <username>` and `status` exist in both and take no
-other flags. The last administrator cannot be deleted.
+other flags.
 
 | Verb | Flags | Purpose |
 |---|---|---|
 | `user register <username>` | `--email` (**required**), `--display-name`, `--role` | Create a pending account and print its one-time invitation |
-| `user invite redeem <link-or-token>` | `--tenant-id` (required with a bare token), `--method` (`fido2`, the default, or `piv`), `--piv-cert-file` (for `piv`), `--device`, `--user-verification`, `--timeout` (`30s`), `--pin-stdin`, `--pin` | Enroll the first credential and activate the account |
+| `user invite redeem <link-or-token>` | `--tenant-id` (required with a bare token), `--method` (`fido2`, the default, or `piv`), `--piv-cert-file` (for `piv`), `--device`, `--user-verification`, `--timeout` (`30s`), `--origin`, `--pin-stdin`, `--pin` | Enroll the first credential and activate the account |
 | `user login <email>` | `--tenant` (empty: the system tenant), `--device`, `--user-verification`, `--timeout` (`30s`), `--origin`, `--pin-stdin`, `--pin` | Sign in with a FIDO2 key and print a token |
 | `user credentials <username>` | | List the user's FIDO2 credentials |
 | `user update <username>` | exactly one of `--enable`, `--disable` | Enable or disable the account |

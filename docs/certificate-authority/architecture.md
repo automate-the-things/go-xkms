@@ -1,6 +1,6 @@
 # Certificate Authority — Architecture
 
-> **Status: NORMATIVE** · Feature: `certificate-authority` · Repo: `go-xkms` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `certificate-authority` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## The problem
 
@@ -161,19 +161,19 @@ the node that issued the certificate.
 Every revocation reader goes through one read path, and every one of them
 fails closed (go-xkms#1116):
 
-- **Single serial** — `CA.lookupRevocation` (`pkg/ca/ca_extensions.go:1558`)
+- **Single serial** — `CA.lookupRevocation` (`pkg/ca/ca_extensions.go:1637`)
   checks this instance's in-memory map, then reads through to
-  `revocationStore`. `IsRevoked` (`pkg/ca/ca.go:3719`) — and so `Verify`
-  (`pkg/ca/ca.go:3582`) and `VerifyPeerCertificate` (`pkg/ca/tls.go:508`,
-  `:544`) — and the OCSP responder's `checkCertificateStatus`
-  (`pkg/ca/ocsp.go:242`) all call it. A certificate revoked on one node is
-  therefore refused by `Verify` on every node that shares the store.
+  `revocationStore`. `IsRevoked` (`pkg/ca/ca.go:3975`) — and so `Verify`
+  (`pkg/ca/ca.go:3838`) and `VerifyPeerCertificate` (`pkg/ca/tls.go:527`,
+  `:563`) — and the OCSP responder's `checkCertificateStatus`
+  (`pkg/ca/ocsp.go:242`) all call it. A certificate revoked on one
+  node is therefore refused by `Verify` on every node that shares the store.
 - **Full set** — `CA.loadPersistedRevocations`
-  (`pkg/ca/ca_extensions.go:1590`) scans every record in `revocationStore`
-  into the map. `Load` runs it at startup (`pkg/ca/ca.go:1409`), and
+  (`pkg/ca/ca_extensions.go:1703`) scans every record in `revocationStore`
+  into the map. `Load` runs it at startup (`pkg/ca/ca.go:1490`), and
   `generateAndPersistCRL` runs it before building a CRL
-  (`pkg/ca/crl_persistence.go:285`), so the shared `crl/<ski>` artifact holds
-  the revocations of every node, whichever node builds it.
+  (`pkg/ca/crl_persistence.go:285`), so the shared `crl/<ski>` artifact
+  holds the revocations of every node, whichever node builds it.
 
 A store hit on the single-serial path is cached in the map; a miss never is.
 Revocation is permanent here — there is no un-revoke or certificate-hold
@@ -304,7 +304,7 @@ Root CA  (self-signed)
 |---|---|---|
 | Root CA | the intermediates only | DevID v1.10 §5.7 Fig. 7, the owner's root |
 | Intermediate CA (issuing) | TLS leaves, AK, IAK and IDevID certificates | DevID v1.10 §5.7 Fig. 7, the IAK/IDevID issuer |
-| TPM Endorsement CA | EK certificates | EK Credential Profile v2.6 §2.2 (the TPM manufacturer / endorsement issuer role) and §3.2.16 (EKU tcg-kp-EKCertificate) |
+| TPM Endorsement CA | EK certificates | EK Credential Profile v2.7 §2.2 (the TPM manufacturer / endorsement issuer role) and §3.2.16 (EKU tcg-kp-EKCertificate) |
 
 The endorsement intermediate is the identity whose `purpose` is
 `tpm-endorsement`. `Validate` refuses a configuration that selects it as the
@@ -371,8 +371,8 @@ endorsement identity is built whole (`NewFromMultiIdentityConfig` hands it to
   capped at 64 KiB for a certificate and 32 MiB for a CRL
   (`netguard.ReadLimited`, `pki_fetch.go:137`). The AIA walk also verifies
   that each fetched certificate signed the certificate that named it
-  (`trust_chain_extensions.go:340`), ends on a repeated certificate
-  (`:335`), and refuses a walk more than five issuers deep (`:320`), so an
+  (`trust_chain_extensions.go:332`), ends on a repeated certificate
+  (`:327`), and refuses a walk more than five issuers deep (`:312`), so an
   AIA URL can neither plant an unrelated certificate in the store nor loop
   forever.
 - **Multi-keystore CAs** (`pkg/ca`, tested by `pkg/ca/multi_keystore*_test.go`) let one CA identity hold

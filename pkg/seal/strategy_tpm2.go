@@ -55,8 +55,8 @@ func credentialPassword(ctx context.Context, creds Credentials) (types.Password,
 //
 // When an optional types.SymmetricEncrypter is provided, barrier data
 // operations use hardware-backed symmetric encryption where keys never
-// leave the TPM. Without it, a software DEK is derived from the root key
-// as fallback.
+// leave the TPM. Without it, BarrierEncryptor returns (nil, nil) and the
+// barrier derives its own DEK.
 type TPM2Strategy struct {
 	sealer    types.Sealer
 	encryptor types.SymmetricEncrypter
@@ -65,7 +65,7 @@ type TPM2Strategy struct {
 // NewTPM2Strategy creates a TPM2Strategy backed by the given sealer and
 // an optional hardware encryptor. The sealer may be nil; in that case,
 // Available() returns false. The encryptor may be nil; in that case,
-// BarrierEncryptor falls back to software-derived DEK encryption.
+// BarrierEncryptor returns (nil, nil) and the barrier derives its own DEK.
 func NewTPM2Strategy(sealer types.Sealer, encryptor types.SymmetricEncrypter) *TPM2Strategy {
 	return &TPM2Strategy{
 		sealer:    sealer,

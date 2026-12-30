@@ -39,9 +39,8 @@ try {
 
 Domain clients: `health`, `capabilities`, `auth`, `backends`, `keys`, `certs`,
 `seal`, `frost`, `pin`, `piv`, `ca`, `tenants`, `passwords`,
-`oidcCredentials`, `platform`, `tpmPolicies`, `credentials`,
-`signingKeys`, `attestation`, `users`, `ssh`. There is no crypto-policy client.
-Every request/response type mirrors the Go
+`oidcCredentials`, `signingKeys`, `attestation`, `platform`, `tpmPolicies`,
+`credentials`, `users`, `ssh`. Every request/response type mirrors the Go
 DTO json tags exactly; Go `[]byte` members are standard-base64 strings.
 
 `keys.versions` lists, enables, disables, retires and rotates key versions
@@ -98,7 +97,7 @@ refreshed), `google`, `microsoft`, `okta`, `auth0`, `keycloak`.
 - WebAuthn ceremonies: `auth.webAuthnRegisterBegin/Finish` (an account's
   first passkey), `auth.webAuthnAddCredentialBegin` (a further passkey for the
   signed-in account; finish with `webAuthnRegisterFinish`),
-  `auth.webAuthnBeginLogin/FinishLogin`, session correlation via the
+  `auth.webAuthnBeginLogin/webAuthnFinishLogin`, session correlation via the
   `X-Session-Id` header, with `parseCreationOptions`,
   `parseRequestOptions`, `encodeAttestationResponse`,
   `encodeAssertionResponse` bridging the browser credential API.
@@ -133,6 +132,10 @@ import { SSHConsoleClient } from '@go-xkms/sdk/ssh-console';
 const client = new SSHConsoleClient({ fontSize: 13 });
 client.onError = (msg) => console.error(msg);
 client.onClose = () => console.log('session ended');
+// Without this callback a host key that needs confirmation is refused.
+client.onHostKey = (prompt, respond) => {
+  if (prompt.mode === 'confirm') respond(confirm(`Trust ${prompt.fingerprint}?`));
+};
 
 // `url` comes from the host app (xkey's loopback service) and already carries
 // a one-time token.
@@ -145,8 +148,8 @@ client.fit();
 client.dispose();
 ```
 
-`@xterm/xterm` and `@xterm/addon-fit` are peer-style dependencies the consuming
-app provides (the bundle keeps them external).
+`@xterm/xterm` and `@xterm/addon-fit` are dependencies of the package and are
+installed with it. The bundle keeps them external.
 
 ## WebSocket protocol
 
@@ -159,10 +162,10 @@ running in the client-side host app:
 | **binary** | client→server | keystrokes (stdin) |
 | **binary** | server→client | terminal output (stdout) |
 | **text** `{"type":"resize","rows":R,"cols":C}` | client→server | window resize |
+| **text** `{"type":"hostkey","host":"...","key_type":"...","fingerprint":"...","known":false,"mode":"confirm"}` | server→client | host key; `mode` is `confirm` (the server waits for an answer) or `notify` |
+| **text** `{"type":"hostkey-response","accept":true}` | client→server | answer to a `confirm` host key |
 | **text** `{"type":"error","message":"..."}` | server→client | error |
 | **text** `{"type":"exit"}` | server→client | session ended |
-| **text** `{"type":"hostkey","host":"...","key_type":"...","fingerprint":"...","known":false,"mode":"confirm"}` | server→client | the SSH server's host key; `mode` is `confirm` or `notify` |
-| **text** `{"type":"hostkey-response","accept":true}` | client→server | the answer to a host key in `confirm` mode |
 
 The pure helpers `parseControl`, `encodeResize` and `encodeHostKeyResponse` implement the text-frame
 encoding and are tested independently of the DOM.
