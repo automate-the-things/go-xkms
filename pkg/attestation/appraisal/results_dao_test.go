@@ -84,7 +84,7 @@ func TestDAOResultStore_KeepIsInsertOnly(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := range n {
 		wg.Go(func() {
-			errs[i] = results.Keep(ctx, "acme", &appraisal.AttestationResult{ID: "r1", ReferenceValues: string(rune('a' + i))})
+			errs[i] = results.Keep(ctx, "acme", &appraisal.AttestationResult{FormatVersion: appraisal.ResultFormatVersion, ID: "r1", ReferenceValues: string(rune('a' + i))})
 		})
 	}
 	wg.Wait()
@@ -119,7 +119,7 @@ func TestDAOResultStore_RecordKeepsTheNewestVerdict(t *testing.T) {
 	errs := make([]error, n)
 	for i := range n {
 		wg.Go(func() {
-			errs[i] = results.Record(ctx, "acme", ak, &appraisal.AttestationResult{ID: string(rune('a' + i))},
+			errs[i] = results.Record(ctx, "acme", ak, &appraisal.AttestationResult{FormatVersion: appraisal.ResultFormatVersion, ID: string(rune('a' + i))},
 				appraisal.QuoteClock{Clock: uint64(i + 1)})
 		})
 	}
@@ -152,7 +152,7 @@ func TestResults_KeepRefusesANonAtomicStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = results.Keep(context.Background(), "acme", &appraisal.AttestationResult{ID: "r1"})
+	err = results.Keep(context.Background(), "acme", &appraisal.AttestationResult{FormatVersion: appraisal.ResultFormatVersion, ID: "r1"})
 	if !errors.Is(err, appraisal.ErrResultKeepNotAtomic) {
 		t.Fatalf("Keep = %v, want ErrResultKeepNotAtomic", err)
 	}
@@ -269,7 +269,7 @@ func TestNewDAOResultStore_BlockedDatastore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := results.Keep(ctx, "acme", &appraisal.AttestationResult{ID: "r1"}); err != nil {
+	if err := results.Keep(ctx, "acme", &appraisal.AttestationResult{FormatVersion: appraisal.ResultFormatVersion, ID: "r1"}); err != nil {
 		t.Fatalf("Keep once the datastore answers: %v", err)
 	}
 }
@@ -299,7 +299,7 @@ func TestNewDAOResultStore_LeavesNothingInAPrefixedBackend(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := results.Keep(ctx, "acme", &appraisal.AttestationResult{ID: "r1"}); err != nil {
+	if err := results.Keep(ctx, "acme", &appraisal.AttestationResult{FormatVersion: appraisal.ResultFormatVersion, ID: "r1"}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -357,7 +357,7 @@ func TestNewAppraiser_AsksTheResultStoresClient(t *testing.T) {
 			if !errors.Is(err, appraisal.ErrResultKeepNotAtomic) || !errors.Is(err, appraisal.ErrInvalidConfig) || app != nil {
 				t.Fatalf("NewAppraiser = %v, %v, want ErrResultKeepNotAtomic as a configuration error", app, err)
 			}
-			if err := results.Keep(ctx, "acme", &appraisal.AttestationResult{ID: "r1"}); !errors.Is(err, appraisal.ErrResultKeepNotAtomic) {
+			if err := results.Keep(ctx, "acme", &appraisal.AttestationResult{FormatVersion: appraisal.ResultFormatVersion, ID: "r1"}); !errors.Is(err, appraisal.ErrResultKeepNotAtomic) {
 				t.Fatalf("Keep = %v, want ErrResultKeepNotAtomic", err)
 			}
 		})
