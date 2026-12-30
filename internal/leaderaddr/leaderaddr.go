@@ -19,7 +19,9 @@ package leaderaddr
 
 import (
 	"net"
+	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
@@ -29,24 +31,48 @@ import (
 // address. It is absent when a repeat at the leader cannot succeed.
 const Header = "X-XKMS-Leader-API-Address"
 
-// BaseURL returns the base URL of the leader at addr, a bare "host:port", with
-// the scheme of base, the URL the refused request was sent to. An address that
-// is not a bare host:port is an error: a request with credentials is not sent
-// to a guessed target.
+// BaseURL returns the base URL of the leader at addr with the scheme of base,
+// the URL the refused request was sent to. addr is a host name or an IP literal,
+// IPv6 in brackets and without a zone, and a decimal port from 1 to 65535.
+// Anything else is an error: a request with credentials is not sent to a
+// guessed target.
 func BaseURL(base, addr string) (string, error) {
-	if strings.Contains(addr, "://") {
-		return "", &errs.Message{Msg: "must be a bare host:port, not a URL"}
-	}
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
 		return "", err
 	}
-	if host == "" || port == "" {
-		return "", &errs.Message{Msg: "host and port must both be present"}
+	if !validHost(host) {
+		return "", &errs.Message{Msg: "the host must be a bare host name or IP address"}
+	}
+	number, err := strconv.ParseUint(port, 10, 16)
+	if err != nil || number == 0 {
+		return "", &errs.Message{Msg: "the port must be a number from 1 to 65535"}
+	}
+	// SplitHostPort also takes brackets around a name.
+	hostPort := net.JoinHostPort(host, strconv.FormatUint(number, 10))
+	if hostPort != addr {
+		return "", &errs.Message{Msg: "must be a bare host:port"}
 	}
 	u, err := url.Parse(base)
 	if err != nil {
 		return "", err
 	}
-	return u.Scheme + "://" + addr, nil
+	return (&url.URL{Scheme: u.Scheme, Host: hostPort}).String(), nil
 }
+
+// validHost reports whether host is an IP address without a zone or a host
+// name. A name may hold an underscore, as container names do.
+func validHost(host string) bool {
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return ip.Zone() == ""
+	}
+	for label := range strings.SplitSeq(host, ".") {
+		if label == "" || strings.Trim(label, nameChars) != "" {
+			return false
+		}
+	}
+	return true
+}
+
+// nameChars are the characters of a host name label.
+const nameChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"
