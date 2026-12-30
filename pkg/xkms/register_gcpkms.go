@@ -23,11 +23,8 @@ package xkms
 
 import (
 	"context"
-	"fmt"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend/gcpkms"
-	"github.com/jeremyhahn/go-xkms/pkg/cloudidentity"
-	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -73,18 +70,12 @@ func gcpKMSFactoryConfig(config map[string]interface{}) (*gcpkms.Config, error) 
 	if err != nil {
 		return nil, err
 	}
-	gcpConfig := &gcpkms.Config{KeyStorage: keyStorage, CertStorage: certStorage}
-
-	if v, present := config["credential_source"]; present {
-		source, ok := v.(cloudidentity.Source)
-		if !ok {
-			return nil, &errs.Detail{
-				Err:    ErrInvalidBackendConfigValue,
-				Detail: fmt.Sprintf("%s: credential_source must be a cloudidentity.Source, got %T", BackendGCPKMS, v),
-			}
-		}
-		gcpConfig.Credentials = source
+	source, err := cloudCredentialSource(config, BackendGCPKMS)
+	if err != nil {
+		return nil, err
 	}
+	gcpConfig := &gcpkms.Config{KeyStorage: keyStorage, CertStorage: certStorage, Credentials: source}
+
 	if projectID, ok := config["project_id"].(string); ok {
 		gcpConfig.ProjectID = projectID
 	}
