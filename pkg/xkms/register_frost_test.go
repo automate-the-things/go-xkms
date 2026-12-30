@@ -53,8 +53,8 @@ func TestNewFROSTKeyProvider_PlaintextDenied(t *testing.T) {
 func TestNewFROSTKeyProvider_ThresholdAboveTotalReturnsNil(t *testing.T) {
 	kp, err := newFROSTKeyProvider(map[string]interface{}{
 		"allow_plaintext_keys": true,
-		"threshold":            4,
-		"total":                3,
+		"default_threshold":    4,
+		"default_total":        3,
 	})
 	require.Error(t, err)
 	require.True(t, kp == nil, "the factory must return a nil KeyProvider, got %#v", kp)
@@ -77,8 +77,8 @@ func TestNewFROSTKeyProvider_AllowPlaintextKeys_GenerateAndSign(t *testing.T) {
 	newParticipant := func(participantID int) *frost.FrostBackend {
 		kp, err := newFROSTKeyProvider(map[string]interface{}{
 			"allow_plaintext_keys": true,
-			"threshold":            2,
-			"total":                2,
+			"default_threshold":    2,
+			"default_total":        2,
 			"participant_id":       participantID,
 		})
 		require.NoError(t, err)
