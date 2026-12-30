@@ -39,6 +39,7 @@ type fakeTenantServicer struct {
 	createReturn         *qrdbsdk.ServiceTenantInfo
 
 	getReturn  *qrdbsdk.ServiceTenantInfo
+	getErr     error
 	listReturn []qrdbsdk.ServiceTenantInfo
 
 	deletedID string
@@ -66,7 +67,7 @@ func (f *fakeTenantServicer) CreateTenant(_ context.Context, id, name string, is
 }
 
 func (f *fakeTenantServicer) GetTenant(_ context.Context, _ string) (*qrdbsdk.ServiceTenantInfo, error) {
-	return f.getReturn, nil
+	return f.getReturn, f.getErr
 }
 
 func (f *fakeTenantServicer) ListTenants(_ context.Context) ([]qrdbsdk.ServiceTenantInfo, error) {
@@ -247,6 +248,83 @@ func TestDeleteTenant_ReleasesOnlyAfterCommit(t *testing.T) {
 	require.NoError(t, svc.DeleteTenant(context.Background(), "acme"))
 	assert.Equal(t, "acme", fake.deletedID)
 	assert.True(t, records.released, "a committed delete must release the tenant's CA data")
+}
+
+// endedRecords are records that cannot be prepared or read when told so, and
+// that count the ends of deletions.
+type endedRecords struct {
+	releaseRecords
+	unprepared bool
+	readErr    error
+	ended      int
+}
+
+func (r *endedRecords) PrepareTenantRelease(ctx context.Context, id string) func(context.Context) {
+	if r.unprepared {
+		return nil
+	}
+	return r.releaseRecords.PrepareTenantRelease(ctx, id)
+}
+
+func (r *endedRecords) TenantRecord(context.Context, string) (*transport.TenantRecord, error) {
+	return nil, r.readErr
+}
+
+func (r *endedRecords) DeleteTenantRecord(context.Context, string) error {
+	r.ended++
+	return nil
+}
+
+// While the tenant records are awaited, a deletion would leave the tenant's CA
+// keys: it is refused and can be repeated.
+func TestDeleteTenant_RecordsAwaited(t *testing.T) {
+	fake := &fakeTenantServicer{getReturn: &qrdbsdk.ServiceTenantInfo{ID: "acme"}}
+	svc := &XKMSService{}
+	svc.SetTenantService(fake)
+	svc.AwaitTenantRecords()
+	require.ErrorIs(t, svc.DeleteTenant(context.Background(), "acme"), ErrTenantRecordsPending)
+	assert.Empty(t, fake.deletedID)
+
+	records := &releaseRecords{}
+	svc.SetTenantRecords(records)
+	require.NoError(t, svc.DeleteTenant(context.Background(), "acme"))
+	assert.Equal(t, "acme", fake.deletedID)
+	assert.True(t, records.released)
+}
+
+// A record that cannot be read is reported as such, never as a tenant that
+// does not exist.
+func TestDeleteTenant_RecordReadFailureIsNotMissing(t *testing.T) {
+	unreadable := errors.New("record store down")
+	svc := &XKMSService{}
+	svc.SetTenantRecords(&endedRecords{readErr: unreadable})
+	svc.SetTenantService(&fakeTenantServicer{getErr: qrdbsdk.ErrTenantMissing})
+
+	err := svc.DeleteTenant(context.Background(), "acme")
+	require.ErrorIs(t, err, unreadable)
+	var recordErr *TenantRecordError
+	require.ErrorAs(t, err, &recordErr)
+	assert.NotErrorIs(t, err, qrdbsdk.ErrTenantMissing)
+	assert.False(t, qrdbsdk.IsNotFound(err))
+}
+
+// Records that cannot be prepared stop the deletion before it begins, and a
+// deletion that fails is ended in the records.
+func TestDeleteTenant_RecordsPreparedAndEnded(t *testing.T) {
+	fake := &fakeTenantServicer{getReturn: &qrdbsdk.ServiceTenantInfo{ID: "acme"}}
+	records := &endedRecords{unprepared: true}
+	svc := &XKMSService{}
+	svc.SetTenantRecords(records)
+	svc.SetTenantService(fake)
+	require.ErrorIs(t, svc.DeleteTenant(context.Background(), "acme"), errTenantNotPrepared)
+	assert.Empty(t, fake.deletedID)
+
+	failure := errors.New("delete did not commit")
+	records.unprepared = false
+	svc.SetTenantService(failingDeleteTenants{fakeTenantServicer: fake, err: failure})
+	require.ErrorIs(t, svc.DeleteTenant(context.Background(), "acme"), failure)
+	assert.Equal(t, 1, records.ended)
+	assert.False(t, records.released)
 }
 
 func TestUpdateTenantEntitlements_Delegates(t *testing.T) {

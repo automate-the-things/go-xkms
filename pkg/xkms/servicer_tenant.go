@@ -49,11 +49,21 @@ type TenantRecords interface {
 	// The returned release removes it, best-effort, and is called only
 	// after the tenant's deletion has committed. It removes nothing a
 	// tenant made again under the ID meanwhile holds.
+	//
+	// It may also hold new CA data off until the deletion has ended. A nil
+	// release says that this failed: the tenant must not be deleted.
 	PrepareTenantRelease(ctx context.Context, tenantID string) (release func(context.Context))
 	// DeleteTenantRecord removes the record of a deleted tenant, never that
-	// of a tenant made again under the ID.
+	// of a tenant made again under the ID. It ends the deletion that
+	// PrepareTenantRelease began, so it is also called when that deletion
+	// failed: a tenant that still exists keeps its record and may get new
+	// CA data again.
 	DeleteTenantRecord(ctx context.Context, tenantID string) error
 }
+
+// errTenantNotPrepared is returned when the tenant records could not be
+// readied for a tenant's deletion, which then did not begin.
+var errTenantNotPrepared = errors.New("the tenant's records could not be prepared; nothing is deleted, delete the tenant again")
 
 // TenantEndorsementRecords is the optional part of TenantRecords that reads
 // a tenant's TPM endorsement intermediate CAs, split into active and
@@ -315,7 +325,9 @@ func tenantDetail(ctx context.Context, records TenantRecords, tenant transport.T
 // With tenant records wired, what the CA keeps for the tenant is released
 // before the tenant is deleted and its record removed after; a record that
 // cannot be removed is reported as a *TenantRecordError, the tenant itself
-// being gone; deleting the tenant again then removes the record alone.
+// being gone; deleting the tenant again then removes the record alone. While
+// the records are awaited (AwaitTenantRecords) nothing is deleted and
+// ErrTenantRecordsPending is returned: the tenant's CA keys would be left.
 //
 // Requires the composed TenantService; returns ErrTenantServiceNotConfigured
 // otherwise.
@@ -330,6 +342,10 @@ func (s *XKMSService) DeleteTenant(ctx context.Context, tenantID string) error {
 		return ErrTenantServiceNotConfigured
 	}
 
+	if err := s.tenantRecordsAwaited(); err != nil {
+		return err
+	}
+
 	// The tenant's CA data is inventoried first and released only once the
 	// deletion has committed: a failed delete keeps a live tenant's CA keys.
 	records := s.tenantRecords.load()
@@ -342,6 +358,12 @@ func (s *XKMSService) DeleteTenant(ctx context.Context, tenantID string) error {
 			return err
 		}
 		release = records.PrepareTenantRelease(ctx, tenantID)
+		if release == nil {
+			// The records keep the cause; a record that cannot be read
+			// is the likely one, and names itself here.
+			_, err := records.TenantRecord(ctx, tenantID)
+			return &TenantRecordError{Op: "prepare tenant deletion", TenantID: tenantID, Err: errors.Join(errTenantNotPrepared, err)}
+		}
 	}
 	deleteErr := s.tenantService.DeleteTenant(ctx, tenantID)
 	if deleteErr != nil {
@@ -350,6 +372,11 @@ func (s *XKMSService) DeleteTenant(ctx context.Context, tenantID string) error {
 		// so a tenant made again under the ID inherits nothing.
 		if _, err := s.tenantService.GetTenant(ctx, tenantID); err == nil ||
 			(!errors.Is(err, qrdbsdk.ErrTenantMissing) && !qrdbsdk.IsNotFound(err)) {
+			if records != nil {
+				// The deletion has ended. The caller gets its error, not
+				// that of the records, which end by themselves in time.
+				_ = records.DeleteTenantRecord(context.WithoutCancel(ctx), tenantID)
+			}
 			return deleteErr
 		}
 	}
@@ -364,11 +391,12 @@ func (s *XKMSService) DeleteTenant(ctx context.Context, tenantID string) error {
 
 // finishTenantDeletion removes the record an earlier deletion of tenantID,
 // which go-qrdb no longer holds, had to leave. It returns missing when there
-// is none.
+// is none. A record that cannot be read is no missing tenant: its error is
+// returned alone, so that no transport answers not-found.
 func finishTenantDeletion(ctx context.Context, records TenantRecords, tenantID string, missing error) error {
 	record, err := records.TenantRecord(ctx, tenantID)
 	if err != nil {
-		return errors.Join(missing, &TenantRecordError{Op: "read tenant record", TenantID: tenantID, Err: err})
+		return &TenantRecordError{Op: "read tenant record", TenantID: tenantID, Err: err}
 	}
 	if record == nil {
 		return missing
