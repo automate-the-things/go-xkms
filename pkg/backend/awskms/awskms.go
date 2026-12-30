@@ -18,6 +18,7 @@ package awskms
 import (
 	"context"
 	"crypto"
+	"crypto/mldsa"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/json"
@@ -64,6 +65,11 @@ type Backend struct {
 	// zero).
 	locks     *leaselock.Locker
 	leaseWait time.Duration
+
+	// mldsaSets are the ML-DSA parameter sets of the Config.MLDSAProbeKeys
+	// that passed the probe. The constructor sets it; nothing changes it
+	// afterwards.
+	mldsaSets []types.QuantumAlgorithm
 }
 
 // kmsSigner implements the crypto.Signer interface using AWS KMS.
@@ -96,6 +102,8 @@ type kmsDecrypter struct {
 
 // NewBackend creates a new AWS KMS backend instance.
 // It initializes the AWS KMS client with the provided configuration.
+// With Config.MLDSAProbeKeys set it calls AWS KMS to probe them, and a key
+// that fails stops it with a *MLDSAProbeError.
 func NewBackend(config *Config) (*Backend, error) {
 	if err := config.Validate(); err != nil {
 		return nil, &errs.Wrapped{Msg: "config validation failed", Err: err}
@@ -113,6 +121,9 @@ func NewBackend(config *Config) (*Backend, error) {
 	}
 	if config.Leases != nil {
 		b.locks = leaselock.New(config.Leases, lifecycleLockPrefix, 0)
+	}
+	if err := b.probeMLDSA(context.Background()); err != nil {
+		return nil, err
 	}
 
 	return b, nil
@@ -138,6 +149,9 @@ func NewBackendWithClient(config *Config, client KMSClient) (*Backend, error) {
 	}
 	if config.Leases != nil {
 		b.locks = leaselock.New(config.Leases, lifecycleLockPrefix, 0)
+	}
+	if err := b.probeMLDSA(context.Background()); err != nil {
+		return nil, err
 	}
 
 	return b, nil
@@ -168,8 +182,13 @@ func (b *Backend) initClient(ctx context.Context) error {
 
 	opts = append(opts, awsconfig.WithRegion(b.config.Region))
 
-	// Use static credentials if provided
-	if b.config.AccessKeyID != "" && b.config.SecretAccessKey != "" {
+	// The credential source, when set, is the only credential used; static
+	// credentials are used without one
+	var source aws.CredentialsProvider
+	if b.config.Credentials != nil {
+		source = &sourceProvider{source: b.config.Credentials}
+		opts = append(opts, awsconfig.WithCredentialsProvider(source))
+	} else if b.config.AccessKeyID != "" && b.config.SecretAccessKey != "" {
 		creds := credentials.NewStaticCredentialsProvider(
 			b.config.AccessKeyID,
 			b.config.SecretAccessKey,
@@ -181,6 +200,11 @@ func (b *Backend) initClient(ctx context.Context) error {
 	cfg, err := awsconfig.LoadDefaultConfig(ctx, opts...)
 	if err != nil {
 		return &errs.Wrapped{Msg: "failed to load AWS config", Err: err}
+	}
+	if source != nil {
+		// LoadDefaultConfig put a cache around the source that keeps a
+		// credential without an expiry for ever, also after it was replaced
+		cfg.Credentials = source
 	}
 
 	// Create KMS client with optional endpoint override
@@ -569,14 +593,14 @@ func (b *Backend) Close() error {
 // CreateKey creates a new KMS key with the specified attributes.
 // Returns the key ID of the created key.
 //
-// Capabilities declares no post-quantum parameter set, so attributes that name
-// one are refused with backend.ErrNotSupported before anything is created in
-// KMS, whatever classical KeyAlgorithm they also carry.
+// Attributes that name a post-quantum parameter set Capabilities does not
+// declare are refused with backend.ErrNotSupported before anything is created
+// in KMS, whatever classical KeyAlgorithm they also carry.
 func (b *Backend) CreateKey(attrs *types.KeyAttributes) (string, error) {
 	if attrs == nil {
 		return "", backend.ErrInvalidAttributes
 	}
-	if attrs.QuantumAttributes != nil {
+	if attrs.QuantumAttributes != nil && !slices.Contains(b.mldsaSets, attrs.QuantumAttributes.Algorithm) {
 		return "", &errs.Detail{Err: backend.ErrNotSupported, Detail: fmt.Sprintf("post-quantum key generation: %s", attrs.QuantumAttributes.Algorithm)}
 	}
 
@@ -767,7 +791,8 @@ func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) erro
 	return b.writeKeyRecord(ctx, ref, attrs, aws.ToString(md.KeyId), aliasName, wantSpec, wantUsage)
 }
 
-// Sign signs a digest using the KMS key.
+// Sign signs a digest using the KMS key. An ML-DSA key signs the message
+// itself: digest is then the message, of at most mldsaMaxMessageSize bytes.
 func (b *Backend) Sign(attrs *types.KeyAttributes, digest []byte) ([]byte, error) {
 	if attrs == nil {
 		return nil, backend.ErrInvalidAttributes
@@ -786,11 +811,15 @@ func (b *Backend) Sign(attrs *types.KeyAttributes, digest []byte) ([]byte, error
 	if err != nil {
 		return nil, err
 	}
+	messageType, err := signedMessageType(signingAlgorithm, digest)
+	if err != nil {
+		return nil, err
+	}
 
 	output, err := b.client.Sign(ctx, &kms.SignInput{
 		KeyId:            aws.String(keyID),
 		Message:          digest,
-		MessageType:      awstypes.MessageTypeDigest,
+		MessageType:      messageType,
 		SigningAlgorithm: signingAlgorithm,
 	})
 	if err != nil {
@@ -800,7 +829,8 @@ func (b *Backend) Sign(attrs *types.KeyAttributes, digest []byte) ([]byte, error
 	return output.Signature, nil
 }
 
-// Verify verifies a signature using the KMS key.
+// Verify verifies a signature using the KMS key. For an ML-DSA key digest is
+// the message itself, of at most mldsaMaxMessageSize bytes.
 func (b *Backend) Verify(attrs *types.KeyAttributes, digest, signature []byte) error {
 	if attrs == nil {
 		return backend.ErrInvalidAttributes
@@ -819,11 +849,15 @@ func (b *Backend) Verify(attrs *types.KeyAttributes, digest, signature []byte) e
 	if err != nil {
 		return err
 	}
+	messageType, err := signedMessageType(signingAlgorithm, digest)
+	if err != nil {
+		return err
+	}
 
 	output, err := b.client.Verify(ctx, &kms.VerifyInput{
 		KeyId:            aws.String(keyID),
 		Message:          digest,
-		MessageType:      awstypes.MessageTypeDigest,
+		MessageType:      messageType,
 		Signature:        signature,
 		SigningAlgorithm: signingAlgorithm,
 	})
@@ -1180,9 +1214,24 @@ var eccKeySpecs = map[string]awstypes.KeySpec{
 	"P-521": awstypes.KeySpecEccNistP521,
 }
 
+// mldsaKeySpecs maps the ML-DSA parameter sets to AWS KMS key specs.
+var mldsaKeySpecs = map[types.QuantumAlgorithm]awstypes.KeySpec{
+	types.QuantumAlgorithmMLDSA44: awstypes.KeySpecMlDsa44,
+	types.QuantumAlgorithmMLDSA65: awstypes.KeySpecMlDsa65,
+	types.QuantumAlgorithmMLDSA87: awstypes.KeySpecMlDsa87,
+}
+
 // getKeySpec converts types.KeyAttributes to AWS KMS KeySpec: symmetric key
-// types get SYMMETRIC_DEFAULT and RSA or ECDSA keys get asymmetricKeySpec.
+// types get SYMMETRIC_DEFAULT and RSA, ECDSA or ML-DSA keys get
+// asymmetricKeySpec. An ML-DSA key only signs, so a key type that encrypts is
+// refused for it.
 func (b *Backend) getKeySpec(attrs *types.KeyAttributes) (awstypes.KeySpec, error) {
+	if attrs.QuantumAttributes != nil {
+		if b.getKeyUsage(attrs.KeyType) != awstypes.KeyUsageTypeSignVerify {
+			return "", &errs.Detail{Err: backend.ErrInvalidKeyType, Detail: fmt.Sprintf("%s key of type %s", attrs.QuantumAttributes.Algorithm, attrs.KeyType)}
+		}
+		return asymmetricKeySpec(attrs)
+	}
 	// Check if this is a symmetric key request
 	// KEY_TYPE_SIGNING can be used for HMAC symmetric keys
 	if attrs.KeyType == backend.KEY_TYPE_SECRET ||
@@ -1200,6 +1249,13 @@ func (b *Backend) getKeySpec(attrs *types.KeyAttributes) (awstypes.KeySpec, erro
 // ECCAttributes, defaulting to RSA_2048 and ECC_NIST_P256 when unset; a size
 // or curve AWS KMS does not offer returns ErrInvalidKeySpec.
 func asymmetricKeySpec(attrs *types.KeyAttributes) (awstypes.KeySpec, error) {
+	if attrs.QuantumAttributes != nil {
+		spec, ok := mldsaKeySpecs[attrs.QuantumAttributes.Algorithm]
+		if !ok {
+			return "", &errs.Detail{Err: ErrInvalidKeySpec, Detail: string(attrs.QuantumAttributes.Algorithm)}
+		}
+		return spec, nil
+	}
 	switch attrs.KeyAlgorithm {
 	case x509.RSA:
 		keySize := types.RSAKeySize2048
@@ -1239,6 +1295,13 @@ func (b *Backend) getKeyUsage(keyType types.KeyType) awstypes.KeyUsageType {
 
 // getSigningAlgorithm returns the appropriate KMS signing algorithm for the key attributes.
 func (b *Backend) getSigningAlgorithm(attrs *types.KeyAttributes) (awstypes.SigningAlgorithmSpec, error) {
+	if attrs.QuantumAttributes != nil {
+		if _, ok := mldsaKeySpecs[attrs.QuantumAttributes.Algorithm]; !ok {
+			return "", &errs.Detail{Err: backend.ErrInvalidAlgorithm, Detail: string(attrs.QuantumAttributes.Algorithm)}
+		}
+		return awstypes.SigningAlgorithmSpecMlDsaShake256, nil
+	}
+
 	// Determine hash algorithm (default to SHA256 if not specified)
 	hash := attrs.Hash
 	if hash == 0 {
@@ -1293,12 +1356,15 @@ func (b *Backend) Capabilities() types.Capabilities {
 		Import:              true,  // AWS KMS supports key import via wrapping
 		Export:              false, // AWS KMS does not allow key extraction
 		SecurityLevel:       types.SecurityLevelMedium,
+		QuantumSigning:      len(b.mldsaSets) > 0,
 		// getKeySpec creates every RSA size and NIST curve in rsaKeySpecs and
-		// eccKeySpecs, plus SYMMETRIC_DEFAULT (AES-256-GCM) keys.
+		// eccKeySpecs, plus SYMMETRIC_DEFAULT (AES-256-GCM) keys. ML-DSA is
+		// declared only for the sets the probe proved (probeMLDSA).
 		KeyAlgorithms: types.KeyAlgorithms{
 			RSAKeySizes: []int{types.RSAKeySize2048, types.RSAKeySize3072, types.RSAKeySize4096},
 			ECDSACurves: []string{"P-256", "P-384", "P-521"},
 			Symmetric:   []types.SymmetricAlgorithm{types.SymmetricAES256GCM},
+			MLDSA:       slices.Clone(b.mldsaSets),
 		},
 	}
 }
@@ -1497,6 +1563,12 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 				attrs.KeyAlgorithm = x509.RSA
 			case awstypes.KeySpecEccNistP256, awstypes.KeySpecEccNistP384, awstypes.KeySpecEccNistP521:
 				attrs.KeyAlgorithm = x509.ECDSA
+			case awstypes.KeySpecMlDsa44:
+				attrs.QuantumAttributes = &types.QuantumAttributes{Algorithm: types.QuantumAlgorithmMLDSA44}
+			case awstypes.KeySpecMlDsa65:
+				attrs.QuantumAttributes = &types.QuantumAttributes{Algorithm: types.QuantumAlgorithmMLDSA65}
+			case awstypes.KeySpecMlDsa87:
+				attrs.QuantumAttributes = &types.QuantumAttributes{Algorithm: types.QuantumAlgorithmMLDSA87}
 			case awstypes.KeySpecSymmetricDefault:
 				// Without an algorithm the key reads as asymmetric, and a
 				// rotation would look for a public key it has none of. A
@@ -1566,6 +1638,11 @@ func (b *Backend) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypt
 	publicKey, err := x509.ParsePKIXPublicKey(pubKeyOutput.PublicKey)
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to parse public key", Err: err}
+	}
+	if attrs.QuantumAttributes != nil {
+		if set, ok := mldsaParameterSet(publicKey); !ok || set != attrs.QuantumAttributes.Algorithm {
+			return nil, &errs.Detail{Err: backend.ErrInvalidKeyType, Detail: fmt.Sprintf("the KMS key is not an %s key", attrs.QuantumAttributes.Algorithm)}
+		}
 	}
 
 	return &kmsSigner{
@@ -1671,7 +1748,8 @@ func (b *Backend) resetTracking(ctx context.Context, attrs *types.KeyAttributes)
 	return b.tracker.ResetTracking(trackingKeyID(attrs, metadata))
 }
 
-// Public returns the public key corresponding to the KMS signing key.
+// Public returns the public key corresponding to the KMS signing key, a
+// *mldsa.PublicKey for an ML-DSA key.
 func (s *kmsSigner) Public() crypto.PublicKey {
 	return s.publicKey
 }
@@ -1685,13 +1763,20 @@ func (s *kmsSigner) Public() crypto.PublicKey {
 // cases. This lets a single Signer correctly serve callers that request
 // different padding/hash combinations, and rejects combinations AWS KMS
 // cannot serve instead of silently signing with the wrong algorithm.
+//
+// An ML-DSA key signs the message itself: digest is then the message, of at
+// most mldsaMaxMessageSize bytes, and opts names no hash and no context.
 func (s *kmsSigner) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
 	ctx := context.Background()
 	if err := s.backend.initClient(ctx); err != nil {
 		return nil, err
 	}
 
-	signingAlg, err := awsSigningAlgorithm(s.attrs.KeyAlgorithm, opts)
+	signingAlg, err := s.signingAlgorithm(opts)
+	if err != nil {
+		return nil, err
+	}
+	messageType, err := signedMessageType(signingAlg, digest)
 	if err != nil {
 		return nil, err
 	}
@@ -1699,7 +1784,7 @@ func (s *kmsSigner) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts) 
 	output, err := s.backend.client.Sign(ctx, &kms.SignInput{
 		KeyId:            aws.String(s.keyID),
 		Message:          digest,
-		MessageType:      awstypes.MessageTypeDigest,
+		MessageType:      messageType,
 		SigningAlgorithm: signingAlg,
 	})
 	if err != nil {
@@ -2073,4 +2158,135 @@ func (b *Backend) mapWrappingAlgorithm(algorithm backend.WrappingAlgorithm) (aws
 	default:
 		return "", &errs.Detail{Err: backend.ErrInvalidAlgorithm, Detail: fmt.Sprintf("unsupported wrapping algorithm: %s", algorithm)}
 	}
+}
+
+// mldsaMaxMessageSize is the longest message, in bytes, the AWS KMS Sign and
+// Verify operations take.
+const mldsaMaxMessageSize = 4096
+
+// mldsaProbeTimeout bounds the probe of one key, so an AWS KMS that does not
+// answer cannot hold the start.
+const mldsaProbeTimeout = 30 * time.Second
+
+// mldsaProbeMessage is the message the probe signs.
+const mldsaProbeMessage = "go-xkms mldsa_probe_keys round trip"
+
+// signedMessageType returns how message is handed to AWS KMS under algorithm:
+// ML-DSA signs the message itself, every other algorithm a digest. An ML-DSA
+// message longer than AWS KMS takes is refused with backend.ErrNotSupported;
+// hashing it first would make a signature over something else.
+func signedMessageType(algorithm awstypes.SigningAlgorithmSpec, message []byte) (awstypes.MessageType, error) {
+	if algorithm != awstypes.SigningAlgorithmSpecMlDsaShake256 {
+		return awstypes.MessageTypeDigest, nil
+	}
+	if len(message) > mldsaMaxMessageSize {
+		return "", &errs.Detail{Err: backend.ErrNotSupported, Detail: fmt.Sprintf("AWS KMS signs an ML-DSA message of at most %d bytes, not %d", mldsaMaxMessageSize, len(message))}
+	}
+	return awstypes.MessageTypeRaw, nil
+}
+
+// signingAlgorithm returns the AWS KMS signing algorithm for the signer's key
+// and opts. AWS KMS signs ML-DSA messages under the empty context and has no
+// pre-hash form, so options that ask for either are refused.
+func (s *kmsSigner) signingAlgorithm(opts crypto.SignerOpts) (awstypes.SigningAlgorithmSpec, error) {
+	if _, ok := s.publicKey.(*mldsa.PublicKey); !ok {
+		return awsSigningAlgorithm(s.attrs.KeyAlgorithm, opts)
+	}
+	if o, ok := opts.(*mldsa.Options); ok {
+		if o != nil && o.Context != "" {
+			return "", &errs.Detail{Err: ErrInvalidAlgorithm, Detail: "AWS KMS does not support an ML-DSA context"}
+		}
+	} else if opts != nil && opts.HashFunc() != 0 {
+		return "", &errs.Detail{Err: ErrInvalidAlgorithm, Detail: fmt.Sprintf("ML-DSA signs the message, not a %s digest", opts.HashFunc())}
+	}
+	return awstypes.SigningAlgorithmSpecMlDsaShake256, nil
+}
+
+// mldsaParameterSet returns the parameter set of an ML-DSA public key, and
+// false for any other key.
+func mldsaParameterSet(publicKey crypto.PublicKey) (types.QuantumAlgorithm, bool) {
+	key, ok := publicKey.(*mldsa.PublicKey)
+	if !ok {
+		return "", false
+	}
+	switch key.Parameters() {
+	case mldsa.MLDSA44():
+		return types.QuantumAlgorithmMLDSA44, true
+	case mldsa.MLDSA65():
+		return types.QuantumAlgorithmMLDSA65, true
+	case mldsa.MLDSA87():
+		return types.QuantumAlgorithmMLDSA87, true
+	default:
+		return "", false
+	}
+}
+
+// probeMLDSA finds out which ML-DSA parameter sets the account offers: it
+// signs with each key of Config.MLDSAProbeKeys and verifies the signature
+// under the key's public key. The sets of the keys go into b.mldsaSets. The
+// first key that fails ends the probe with a *MLDSAProbeError. It creates no
+// key, and with none named it makes no call.
+func (b *Backend) probeMLDSA(ctx context.Context) error {
+	if len(b.config.MLDSAProbeKeys) == 0 {
+		return nil
+	}
+	if err := b.initClient(ctx); err != nil {
+		return err
+	}
+	for _, keyID := range b.config.MLDSAProbeKeys {
+		set, err := b.probeMLDSAKey(ctx, keyID)
+		if err != nil {
+			return &MLDSAProbeError{KeyID: keyID, Err: err}
+		}
+		if !slices.Contains(b.mldsaSets, set) {
+			b.mldsaSets = append(b.mldsaSets, set)
+		}
+	}
+	slices.Sort(b.mldsaSets)
+	return nil
+}
+
+// probeMLDSAKey runs the round trip of probeMLDSA with one key and returns
+// its parameter set.
+func (b *Backend) probeMLDSAKey(ctx context.Context, keyID string) (types.QuantumAlgorithm, error) {
+	ctx, cancel := context.WithTimeout(ctx, mldsaProbeTimeout)
+	defer cancel()
+
+	described, err := b.client.GetPublicKey(ctx, &kms.GetPublicKeyInput{KeyId: aws.String(keyID)})
+	if err != nil {
+		return "", &errs.Joined{Lead: ErrKeyRetrievalFailed, Cause: err}
+	}
+	if described == nil {
+		return "", &errs.Detail{Err: ErrMalformedResponse, Detail: "GetPublicKey returned no public key"}
+	}
+	publicKey, err := x509.ParsePKIXPublicKey(described.PublicKey)
+	if err != nil {
+		return "", &errs.Joined{Lead: ErrKeyRetrievalFailed, Detail: "failed to parse public key", Cause: err}
+	}
+	key, ok := publicKey.(*mldsa.PublicKey)
+	if !ok {
+		return "", &errs.Detail{Err: ErrUnsupportedKeyType, Detail: fmt.Sprintf("a key of spec %s is no ML-DSA key", described.KeySpec)}
+	}
+	set, ok := mldsaParameterSet(key)
+	if !ok {
+		return "", &errs.Detail{Err: ErrUnsupportedKeyType, Detail: key.Parameters().String()}
+	}
+
+	message := []byte(mldsaProbeMessage)
+	signed, err := b.client.Sign(ctx, &kms.SignInput{
+		KeyId:            aws.String(keyID),
+		Message:          message,
+		MessageType:      awstypes.MessageTypeRaw,
+		SigningAlgorithm: awstypes.SigningAlgorithmSpecMlDsaShake256,
+	})
+	if err != nil {
+		return "", &errs.Wrapped{Msg: "KMS sign operation failed", Err: err}
+	}
+	if signed == nil {
+		return "", &errs.Detail{Err: ErrMalformedResponse, Detail: "Sign returned no signature"}
+	}
+	if err := mldsa.Verify(key, message, signed.Signature, nil); err != nil {
+		return "", &errs.Joined{Lead: ErrSignatureFailed, Cause: err}
+	}
+	return set, nil
 }
