@@ -30,6 +30,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -494,9 +495,204 @@ func TestStoreSource_ReaderReturnsNothing_Error(t *testing.T) {
 	}
 }
 
+// switchReader holds one document, or fails with err. A credential service
+// holds a channel, which synctest binds to the bubble that made it.
+type switchReader struct {
+	document string
+	err      error
+}
+
+func (r *switchReader) RetrieveCredentialBuffer(context.Context, string) (*secure.Buffer, error) {
+	if r.err != nil {
+		return nil, r.err
+	}
+	return secure.NewBufferFromBytes([]byte(r.document))
+}
+
+// switchEndpoint is a token endpoint that answers in memory, so that a test
+// can run it on synctest's clock. With err set it cannot be reached.
+type switchEndpoint struct {
+	answer http.HandlerFunc
+	err    error
+}
+
+func (e *switchEndpoint) RoundTrip(req *http.Request) (*http.Response, error) {
+	if e.err != nil {
+		return nil, e.err
+	}
+	rec := httptest.NewRecorder()
+	e.answer(rec, req)
+	return rec.Result(), nil
+}
+
+func answerWith(status int, body string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body)
+	}
+}
+
+// refreshFixture is a store source that holds the token "held", which lives
+// for an hour and has four minutes left: the next call refreshes it.
+type refreshFixture struct {
+	reader   *switchReader
+	endpoint *switchEndpoint
+	source   cloudidentity.Source
+	document string
+	scope    string
+}
+
+// eachRefresh runs test on a refreshFixture for each provider whose key is
+// traded for a token.
+func eachRefresh(t *testing.T, test func(t *testing.T, f *refreshFixture)) {
+	t.Helper()
+	gcpDocument, _ := gcpKeyFile(t, "key-1")
+	for _, tc := range []struct {
+		provider        cloudidentity.Provider
+		document, scope string
+	}{
+		{cloudidentity.ProviderGCP, gcpDocument, gcpScope},
+		{cloudidentity.ProviderAzure, azureDocument("s3cr3t"), azureScope},
+	} {
+		t.Run(string(tc.provider), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := &refreshFixture{
+					reader: &switchReader{document: tc.document},
+					endpoint: &switchEndpoint{answer: func(w http.ResponseWriter, _ *http.Request) {
+						answerToken(w, "held", 3600)
+					}},
+					document: tc.document,
+					scope:    tc.scope,
+				}
+				f.source = newSource(t, f.reader, tc.provider, f.endpoint)
+				f.wantToken(t, "held")
+				time.Sleep(56 * time.Minute)
+				test(t, f)
+			})
+		})
+	}
+}
+
+func (f *refreshFixture) wantToken(t *testing.T, want string) {
+	t.Helper()
+	if got := string(mustCredential(t, f.source, f.scope).Token); got != want {
+		t.Errorf("token = %q, want %q", got, want)
+	}
+}
+
+// wantFailure asks for a credential and returns the error it must get.
+func (f *refreshFixture) wantFailure(t *testing.T) error {
+	t.Helper()
+	cred, err := f.source.Credential(t.Context(), f.scope)
+	if cred != nil || err == nil {
+		t.Fatalf("Credential = %v, %v, want the failure of the refresh", cred, err)
+	}
+	return err
+}
+
+func TestStoreSource_KeyGone_EndsHeldToken(t *testing.T) {
+	errStore := errors.New("store unreachable")
+	for name, tc := range map[string]struct {
+		breakKey func(f *refreshFixture)
+		check    func(err error) bool
+	}{
+		"deleted": {
+			func(f *refreshFixture) { f.reader.err = credentials.ErrCredentialNotFound },
+			func(err error) bool { return errors.Is(err, credentials.ErrCredentialNotFound) },
+		},
+		"malformed": {
+			func(f *refreshFixture) { f.reader.document = `{}` },
+			func(err error) bool { return strings.Contains(err.Error(), "is not a valid") },
+		},
+		"refused": {
+			func(f *refreshFixture) {
+				f.endpoint.answer = answerWith(http.StatusUnauthorized, `{"error":"invalid_client"}`)
+			},
+			func(err error) bool {
+				var refused *cloudidentity.AuthError
+				return errors.As(err, &refused) && refused.Account == account
+			},
+		},
+		"store unreachable": {
+			func(f *refreshFixture) { f.reader.err = errStore },
+			func(err error) bool { return errors.Is(err, errStore) },
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			eachRefresh(t, func(t *testing.T, f *refreshFixture) {
+				tc.breakKey(f)
+				for range 2 {
+					if err := f.wantFailure(t); !tc.check(err) {
+						t.Errorf("err = %v, want the cause of the failed refresh", err)
+					}
+				}
+
+				// The held token is gone: an outage does not bring it back.
+				f.reader.document, f.reader.err = f.document, nil
+				f.endpoint.err = errors.New("no route")
+				f.wantFailure(t)
+			})
+		})
+	}
+}
+
+func TestStoreSource_EndpointGivesNoVerdict_ServesHeldTokenUntilExpiry(t *testing.T) {
+	for name, fail := range map[string]func(e *switchEndpoint){
+		"unreachable": func(e *switchEndpoint) { e.err = errors.New("no route") },
+		"outage":      func(e *switchEndpoint) { e.answer = answerWith(http.StatusServiceUnavailable, "") },
+		"rate limit":  func(e *switchEndpoint) { e.answer = answerWith(http.StatusTooManyRequests, "") },
+		"no token":    func(e *switchEndpoint) { e.answer = answerWith(http.StatusOK, `{}`) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			eachRefresh(t, func(t *testing.T, f *refreshFixture) {
+				fail(f.endpoint)
+				f.wantToken(t, "held")
+				f.wantToken(t, "held")
+
+				time.Sleep(4 * time.Minute) // The held token has expired.
+				if err := f.wantFailure(t); errors.Is(err, cloudidentity.ErrAuthentication) {
+					t.Errorf("%v is reported as a refusal", err)
+				}
+
+				f.endpoint.err = nil
+				f.endpoint.answer = func(w http.ResponseWriter, _ *http.Request) { answerToken(w, "next", 3600) }
+				f.wantToken(t, "next")
+			})
+		})
+	}
+}
+
+// valueReader and funcReader are readers that are no pointers.
+type valueReader struct{}
+
+func (valueReader) RetrieveCredentialBuffer(context.Context, string) (*secure.Buffer, error) {
+	return nil, nil
+}
+
+type funcReader func() (*secure.Buffer, error)
+
+func (f funcReader) RetrieveCredentialBuffer(context.Context, string) (*secure.Buffer, error) {
+	return f()
+}
+
+func TestNewStoreSource_AcceptsReaderThatIsNoPointer(t *testing.T) {
+	for name, reader := range map[string]cloudidentity.CredentialReader{
+		"value":    valueReader{},
+		"function": funcReader(func() (*secure.Buffer, error) { return nil, nil }),
+	} {
+		if source, err := cloudidentity.NewStoreSource(reader, cloudidentity.ProviderAWS, account, stored); source == nil || err != nil {
+			t.Errorf("%s: NewStoreSource = %v, %v, want a source", name, source, err)
+		}
+	}
+}
+
 func TestNewStoreSource_RefusesIncompleteArguments(t *testing.T) {
 	if _, err := cloudidentity.NewStoreSource(nil, cloudidentity.ProviderAWS, account, stored); !errors.Is(err, cloudidentity.ErrNoSource) {
 		t.Errorf("nil reader: err = %v, want ErrNoSource", err)
+	}
+	var none *credentials.Service
+	if source, err := cloudidentity.NewStoreSource(none, cloudidentity.ProviderAWS, account, stored); source != nil || !errors.Is(err, cloudidentity.ErrNoSource) {
+		t.Errorf("nil *credentials.Service: NewStoreSource = %v, %v, want ErrNoSource", source, err)
 	}
 	for name, args := range map[string][3]string{
 		"unknown provider": {"vault", account, stored},

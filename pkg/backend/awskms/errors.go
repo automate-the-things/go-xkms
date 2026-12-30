@@ -90,3 +90,25 @@ var (
 	// ErrInvalidKeyID is returned when the key ID format is invalid.
 	ErrInvalidKeyID = errors.New("awskms: invalid key ID")
 )
+
+// MLDSAProbeError stops the start of a backend because a key named in
+// Config.MLDSAProbeKeys failed the probe. Err is ErrUnsupportedKeyType when
+// the key is no ML-DSA key and ErrSignatureFailed when its signature does not
+// verify; otherwise it wraps what AWS KMS answered.
+type MLDSAProbeError struct {
+	// KeyID is the key as the configuration names it.
+	KeyID string
+
+	// Err is why the key failed.
+	Err error
+}
+
+// Error implements the error interface.
+func (e *MLDSAProbeError) Error() string {
+	return "awskms: mldsa_probe_keys: key " + e.KeyID + ": " + e.Err.Error()
+}
+
+// Unwrap returns why the key failed.
+func (e *MLDSAProbeError) Unwrap() error {
+	return e.Err
+}

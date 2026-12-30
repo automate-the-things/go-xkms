@@ -586,12 +586,12 @@ func ReplayMeasurementLog(entries []MeasurementLogEntry, pcr int, bank string) (
 }
 
 // launchCoverage is the coverage of ev's launch log once it replayed to
-// every register of ev.LaunchPCRs. It is unproven when the log holds a launch
+// every register of ev.LaunchPCRs. It is unproven when the log holds an entry
 // that replay did not judge, or does not start a register with an anchor at
 // its reset value; else since boot only when no register can be reset during
 // a boot.
 func launchCoverage(ev *HostEvidence) string {
-	if !everyLaunchReplayed(ev) {
+	if !everyEntryReplayed(ev) {
 		return LaunchCoverageUnproven
 	}
 	for _, index := range ev.LaunchPCRs {
@@ -605,12 +605,14 @@ func launchCoverage(ev *HostEvidence) string {
 	return LaunchCoverageSinceBoot
 }
 
-// everyLaunchReplayed reports whether every launch of ev's log is on a
-// register ev replays (ev.LaunchPCRs), in the quoted bank.
-func everyLaunchReplayed(ev *HostEvidence) bool {
+// everyEntryReplayed reports whether every entry of ev's log is on a register
+// ev replays (ev.LaunchPCRs), in the quoted bank. An anchor counts as a launch
+// does: it names a register whose history no quote vouches for, and its base
+// may be a value launches the log leaves out had already extended.
+func everyEntryReplayed(ev *HostEvidence) bool {
 	return !slices.ContainsFunc(ev.LaunchLog, func(e MeasurementLogEntry) bool {
-		return e.Kind == MeasurementLogLaunch && (e.Bank != ev.PCRBank ||
-			!slices.ContainsFunc(ev.LaunchPCRs, func(index uint32) bool { return int(index) == e.PCR }))
+		return e.Bank != ev.PCRBank ||
+			!slices.ContainsFunc(ev.LaunchPCRs, func(index uint32) bool { return int(index) == e.PCR })
 	})
 }
 

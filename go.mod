@@ -35,11 +35,11 @@ require (
 	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674
 	github.com/hashicorp/vault/api v1.23.0
 	github.com/jeremyhahn/go-codec v1.5.1-alpha
-	github.com/jeremyhahn/go-enclave v0.13.17-alpha
+	github.com/jeremyhahn/go-enclave v0.13.23-alpha
 	github.com/jeremyhahn/go-frost v0.3.1-alpha
-	github.com/jeremyhahn/go-luks2 v1.0.38-alpha
-	github.com/jeremyhahn/go-qrdb v0.59.41-alpha
-	github.com/jeremyhahn/go-qrdb/sdk/go v0.59.41-alpha
+	github.com/jeremyhahn/go-luks2 v1.0.45-alpha
+	github.com/jeremyhahn/go-qrdb v0.59.82-alpha
+	github.com/jeremyhahn/go-qrdb/sdk/go v0.59.82-alpha
 	github.com/jeremyhahn/go-truststrap v0.7.1-alpha
 	github.com/jeremyhahn/go-xkms/sdk/go v0.70.0-alpha
 	github.com/kevinburke/ssh_config v1.6.0

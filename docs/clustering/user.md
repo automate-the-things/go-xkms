@@ -128,6 +128,18 @@ appears. If more than one sets `join: false`, the cluster may not form
 correctly. Bring the bootstrapper up first, confirm it is healthy, then
 bring up the joiners.
 
+Every member serves every named database: the CA's records, the trust roots,
+the key versions and the rest are replicated, whatever `datastore.engine`
+says. A member opens them only once the cluster has a leader. It waits up to 30
+seconds for one and then stops, reporting "no leader elected for shard 1
+within 30s"; start it again when the other members are up. It then reads the
+list of recorded databases, and does not start when one of them is on another
+backend, whether or not a feature uses it; the error names each.
+
+A cluster formed by a build that kept these databases on single members does
+not start on this one. Set it up again: see
+[Datastore troubleshooting](../datastore/user.md#troubleshooting).
+
 ## Securing the Raft channel
 
 Raft peer traffic is a separate network channel from the client APIs. By
@@ -276,13 +288,11 @@ xkmsctl rebalance execute --plan plan.json   # run it later, verbatim
 
 It depends on the transport.
 
-- **gRPC:** the `xkmsctl`/SDK client is redirected to the current leader
-  automatically and retries once with your own credentials. You see the write
-  succeed, not the redirect.
-- **REST and QUIC:** only the attestation appraisal routes name an address
-  the client can follow. Any other write returns the not-leader error (HTTP
-  `421`), with the leader's replica ID and Raft address when they are known.
-  Send the write to that node yourself.
+- **gRPC, REST and QUIC:** the `xkmsctl`/SDK client is redirected to the
+  current leader automatically and retries once with your own credentials. You
+  see the write succeed, not the redirect. While no leader is known, for
+  example during an election, you get the not-leader error instead: send the
+  write again.
 - **Unix socket:** the client never follows a redirect.
 
 This is different from a load balancer forwarding your request
@@ -294,8 +304,10 @@ server-side: your identity is what reaches the leader, not the follower's.
 |---|---|---|
 | "clustering requires building with -tags raft" | you're running a non-`raft` binary | rebuild with `-tags raft` |
 | joining nodes hang at startup | the bootstrapper isn't healthy yet, or everyone set `join: true` | confirm the bootstrapper (`join: false`) is up first |
+| "no leader elected for shard ... within 30s" | too few members were up to elect a leader | bring the other members up, then start this one again |
+| "database ... is recorded on backend ..., which one member alone serves" | the cluster was formed by an earlier build | set the cluster up again on empty data directories |
 | "cluster.peers must include this node's own node_id" | the bootstrapper's own `node_id=address` is missing from `peers` | add it |
-| a not-leader error you see directly (not auto-retried) | you're on the Unix socket transport, or the write went over REST or QUIC | retry against the leader yourself (`xkmsctl cluster status` names it), or use gRPC |
+| a not-leader error you see directly (not auto-retried) | you're on the Unix socket transport, or the node could not name the leader's API address, for example during an election | send the write again, or send it to the leader yourself (`xkmsctl cluster status` names it) |
 | `cluster add`/`remove` fails with a conflict | you ran it against a standalone (non-clustered) node | there's no Raft group to modify on a standalone node |
 | raft_tls partially set, server won't start | all three of `ca_cert_file`/`cert_file`/`key_file` must be set together | set all three, or remove all three and let the TrustedCA issue them |
 
