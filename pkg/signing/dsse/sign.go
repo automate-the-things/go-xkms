@@ -59,7 +59,10 @@ func NewSigner(handle crypto.Signer, opts SignOptions) (*Signer, error) {
 	if handle == nil {
 		return nil, &errs.Detail{Err: ErrUnsupportedKey, Detail: "no signer"}
 	}
-	publicKey := handle.Public()
+	publicKey, err := standardKey(handle.Public())
+	if err != nil {
+		return nil, err
+	}
 	alg, err := algorithmFor(opts.Algorithm, publicKey)
 	if err != nil {
 		return nil, err

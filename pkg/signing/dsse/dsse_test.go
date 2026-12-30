@@ -14,11 +14,13 @@
 package dsse
 
 import (
+	"context"
 	"crypto"
 	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
@@ -35,6 +37,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
+	"github.com/jeremyhahn/go-xkms/pkg/keyprovider/quantum"
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -79,6 +83,13 @@ func newECDSAKey(t *testing.T, curve elliptic.Curve) *ecdsa.PrivateKey {
 func newEd25519Key(t *testing.T) ed25519.PrivateKey {
 	t.Helper()
 	_, key, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	return key
+}
+
+func newMLDSAKey(t *testing.T, params mldsa.Parameters) *mldsa.PrivateKey {
+	t.Helper()
+	key, err := mldsa.GenerateKey(params)
 	require.NoError(t, err)
 	return key
 }
@@ -240,7 +251,8 @@ func TestSigner_SignStatement(t *testing.T) {
 	p256, p384, p521 := newECDSAKey(t, elliptic.P256()), newECDSAKey(t, elliptic.P384()), newECDSAKey(t, elliptic.P521())
 	keys := map[cryptoagility.Name]crypto.Signer{
 		nameES256: p256, nameES384: p384, nameES512: p521, nameEd25519: newEd25519Key(t),
-		nameRS256: newRSAKey(t), nameRS384: newRSAKey(t), nameRS512: newRSAKey(t),
+		nameMLDSA65: newMLDSAKey(t, mldsa.MLDSA65()),
+		nameRS256:   newRSAKey(t), nameRS384: newRSAKey(t), nameRS512: newRSAKey(t),
 		namePS256: newRSAKey(t), namePS384: newRSAKey(t), namePS512: newRSAKey(t),
 	}
 	require.Len(t, keys, len(algorithms), "every algorithm is tested")
@@ -285,7 +297,7 @@ func TestNewSigner_Refuses(t *testing.T) {
 		"key agreement key":    {failingSigner{public: exchange.PublicKey()}, signOptions(nameES256), ErrUnsupportedKey},
 		"unknown curve":        {failingSigner{public: &ecdsa.PublicKey{}}, signOptions(nameES256), ErrUnsupportedKey},
 		"no algorithm":         {p256, signOptions(""), ErrAlgorithm},
-		"unknown algorithm":    {p256, signOptions("ML-DSA-65"), ErrAlgorithm},
+		"unknown algorithm":    {p256, signOptions("ML-DSA-60"), ErrAlgorithm},
 		"hybrid pair":          {p256, signOptions("ML-DSA-65+ECDSA-SHA256"), ErrAlgorithm},
 		"another key type":     {p256, signOptions(nameRS256), ErrAlgorithm},
 		"backend fixes PSS":    {fixedPSS, signOptions(nameRS256), ErrAlgorithm},
@@ -321,6 +333,7 @@ func TestMalformedKey(t *testing.T) {
 	offCurve := p256
 	offCurve.Y = new(big.Int).Add(p256.Y, big.NewInt(1))
 	ed := newEd25519Key(t).Public().(ed25519.PublicKey)
+	mldsaKey := newMLDSAKey(t, mldsa.MLDSA65()).PublicKey().Bytes()
 
 	tests := map[string]struct {
 		public crypto.PublicKey
@@ -337,6 +350,11 @@ func TestMalformedKey(t *testing.T) {
 		"nil Ed25519 key":        {ed25519.PublicKey(nil), nameEd25519},
 		"Ed25519 key, too short": {ed[:len(ed)-1], nameEd25519},
 		"Ed25519 key, too long":  {append(slices.Clone(ed), 0), nameEd25519},
+		"nil ML-DSA key":         {(*mldsa.PublicKey)(nil), nameMLDSA65},
+		"zero ML-DSA key":        {&mldsa.PublicKey{}, nameMLDSA65},
+		"nil backend key":        {(*quantum.MLDSAPublicKey)(nil), nameMLDSA65},
+		"backend key, no bytes":  {&quantum.MLDSAPublicKey{Algorithm: string(nameMLDSA65)}, nameMLDSA65},
+		"backend key, too short": {&quantum.MLDSAPublicKey{Algorithm: string(nameMLDSA65), Key: mldsaKey[:len(mldsaKey)-1]}, nameMLDSA65},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -355,6 +373,84 @@ func TestMalformedKey(t *testing.T) {
 				require.ErrorIs(t, err, ErrUnsupportedKey)
 			}
 		})
+	}
+}
+
+// newMLDSAHandle returns the signing handle of a new key of the quantum
+// backend, whose public key is a *quantum.MLDSAPublicKey.
+func newMLDSAHandle(t *testing.T, algorithm types.QuantumAlgorithm) crypto.Signer {
+	t.Helper()
+	store, err := storage.NewMemoryBackend()
+	require.NoError(t, err)
+	backend, err := quantum.New(store)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = backend.Close() })
+	attrs := &types.KeyAttributes{
+		CN:                "dsse",
+		KeyType:           types.KeyTypeSigning,
+		StoreType:         types.StoreQuantum,
+		QuantumAttributes: &types.QuantumAttributes{Algorithm: algorithm},
+	}
+	_, err = backend.GenerateKey(context.Background(), attrs)
+	require.NoError(t, err)
+	handle, err := backend.Signer(context.Background(), attrs)
+	require.NoError(t, err)
+	return handle
+}
+
+// TestSignVerify_MLDSA65 signs with a real backend's key and verifies under
+// both forms of its public key. The policies judge the name and the key.
+func TestSignVerify_MLDSA65(t *testing.T) {
+	handle := newMLDSAHandle(t, types.QuantumAlgorithmMLDSA65)
+	backendKey := handle.Public().(*quantum.MLDSAPublicKey)
+	standard, err := backendKey.MLDSA()
+	require.NoError(t, err)
+
+	allows := documentPolicy(cryptoagility.UsePolicy{Allowed: []cryptoagility.Name{nameMLDSA65}})
+	opts := signOptions(nameMLDSA65)
+	opts.Operator, opts.Tenant = allows, allows
+	signer, err := NewSigner(handle, opts)
+	require.NoError(t, err)
+	env, err := signer.SignStatement(testStatement())
+	require.NoError(t, err)
+	parsed, err := ParseStatement(env.Payload)
+	require.NoError(t, err)
+	assert.Equal(t, nameMLDSA65, parsed.SignatureAlgorithm)
+	require.NoError(t, mldsa.Verify(standard, PAE(env.PayloadType, env.Payload), env.Signatures[0].Sig, nil),
+		"the key signs the message itself, with no context")
+
+	refuses := documentPolicy(cryptoagility.UsePolicy{Allowed: []cryptoagility.Name{nameES256}})
+	stronger := documentPolicy(cryptoagility.UsePolicy{MinStrength: 256})
+	otherSet := newMLDSAHandle(t, types.QuantumAlgorithmMLDSA87)
+	otherStandard, err := otherSet.Public().(*quantum.MLDSAPublicKey).MLDSA()
+	require.NoError(t, err)
+	for form, public := range map[string]crypto.PublicKey{"backend key": backendKey, "standard key": standard} {
+		t.Run(form, func(t *testing.T) {
+			_, err := Verify(env, public, VerifyOptions{Use: cryptoagility.UseSignedDocument, Operator: allows, Tenant: allows})
+			require.NoError(t, err)
+
+			tampered := *env
+			tampered.PayloadType = "application/json"
+			require.ErrorIs(t, verify(&tampered, public), ErrSignatureInvalid)
+
+			for _, policy := range []*cryptoagility.Policy{refuses, stronger} {
+				_, err = Verify(env, public, VerifyOptions{Use: cryptoagility.UseSignedDocument, Operator: policy})
+				require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
+				opts := signOptions(nameMLDSA65)
+				opts.Tenant = policy
+				_, err = NewSigner(failingSigner{public: public}, opts)
+				require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
+			}
+		})
+	}
+
+	// A key of another parameter set has another name.
+	for _, public := range []crypto.PublicKey{otherSet.Public(), otherStandard} {
+		require.ErrorIs(t, verify(env, public), ErrAlgorithm)
+		_, err = NewSigner(failingSigner{public: public}, signOptions(nameMLDSA65))
+		require.ErrorIs(t, err, ErrAlgorithm)
+		_, err = NewSigner(failingSigner{public: public}, signOptions("ML-DSA-87"))
+		require.ErrorIs(t, err, ErrAlgorithm)
 	}
 }
 
@@ -452,7 +548,7 @@ func TestVerify_AnySignature(t *testing.T) {
 // replaced by one the key suggests.
 func TestVerify_RefusesNameThatDoesNotFitKey(t *testing.T) {
 	key := newECDSAKey(t, elliptic.P256())
-	for _, name := range []cryptoagility.Name{nameRS256, nameEd25519, "ML-DSA-65", "ML-DSA-65+ECDSA-SHA256", "ecdsa-sha256", "none"} {
+	for _, name := range []cryptoagility.Name{nameRS256, nameEd25519, nameMLDSA65, "ML-DSA-87", "ML-DSA-65+ECDSA-SHA256", "ecdsa-sha256", "none"} {
 		t.Run(string(name), func(t *testing.T) {
 			err := verify(signWith(t, key, nameES256, naming(name)), key.Public(), nameES256)
 			require.ErrorIs(t, err, ErrSignatureInvalid)
