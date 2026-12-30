@@ -36,12 +36,12 @@ var phoneKeyNames = map[string]types.SignatureAlgorithmName{
 	"EdDSA": types.SigEd25519,
 }
 
-// allowSignatures limits signed documents to the allowed names.
+// allowSignatures limits key-service signatures to the allowed names.
 func allowSignatures(t *testing.T, svc *xkms.XKMSService, allowed ...types.SignatureAlgorithmName) {
 	t.Helper()
 	store, err := policystore.New(testutil.NewMemoryDAOFactory())
 	require.NoError(t, err)
-	use := cryptoagility.UsePolicy{Use: cryptoagility.UseSignedDocument}
+	use := cryptoagility.UsePolicy{Use: cryptoagility.UseKeyServiceSignature}
 	for _, name := range allowed {
 		use.Allowed = append(use.Allowed, cryptoagility.Name(name))
 	}
