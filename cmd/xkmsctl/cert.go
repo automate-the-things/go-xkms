@@ -24,6 +24,7 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -31,9 +32,11 @@ import (
 	"math/big"
 	"net"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	client "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fsutil"
@@ -429,18 +432,34 @@ const (
 	// is certificate data: two full lines of a PEM block. It is less than any
 	// certificate needs, and more than a SHA-512 digest in base64.
 	pemDataLimit = 128
+
+	// certHeaderChars is the number of base64 characters that hold the longest
+	// start of a certificate that beginsCertificate reads.
+	certHeaderChars = 24
 )
+
+// pemLabelStarts are the starts of the labels of blocks that hold certificates.
+// They tell a boundary line without a space from a word such as ENDPOINT.
+var pemLabelStarts = [][]byte{[]byte("CERT"), []byte("X509"), []byte("TRUSTED"), []byte("PKCS"), []byte("CMS")}
 
 // holdsOneBlock reports whether text, which pem.Decode consumed to return one
 // block, holds one BEGIN and one END boundary line, and no certificate data
 // before the BEGIN line, neither in base64 nor in binary. CR ends a line too:
 // pem.Decode does not see a block written with it.
+//
+// Base64 data is found in two ways. The start of a certificate is found by its
+// structure, at any line width and also when the rest is cut off. Data that
+// lost its start has no structure to look for: it is found by its amount, in
+// lines of pemDataWordLen characters or more. Not found is a piece without its
+// start that is shorter than pemDataLimit or in narrower lines, and a start
+// with other letters or digits inside its first certHeaderChars characters.
 func holdsOneBlock(text []byte) bool {
 	// Text has no NUL byte. A DER certificate and UTF-16 text do.
 	if bytes.IndexByte(text, 0) >= 0 {
 		return false
 	}
 	var begins, ends, data int
+	var chars []byte // the base64 characters before the BEGIN line
 	for line := range bytes.FieldsFuncSeq(text, func(r rune) bool { return r == '\n' || r == '\r' }) {
 		line = bytes.TrimSpace(line)
 		switch pemBoundaryWord(line) {
@@ -455,52 +474,143 @@ func holdsOneBlock(text []byte) bool {
 		if data = countPEMData(data, line); data >= pemDataLimit {
 			return false
 		}
+		for _, c := range line {
+			if isBase64Char(rune(c)) {
+				chars = append(chars, c)
+			}
+		}
 	}
-	return begins == 1 && ends == 1
+	return begins == 1 && ends == 1 && !holdsCertificateStart(chars)
 }
 
 // pemBoundaryWord returns BEGIN or END when the whole line is a PEM boundary
 // line: dashes, the word, a label, and dashes. Any number of dashes on either
-// side counts, as long as there is one, so that a damaged line is still seen.
-// It returns "" for any other line, also for a sentence that names a marker.
+// side counts, as long as there is one, and any white space after the word, so
+// that a damaged line is still seen. Without white space the label must start
+// as one of pemLabelStarts. It returns "" for any other line, also for a
+// sentence that names a marker.
 func pemBoundaryWord(line []byte) string {
 	core := bytes.Trim(line, "-")
 	if len(core) == len(line) {
 		return ""
 	}
-	word, label, _ := bytes.Cut(core, []byte(" "))
-	if bytes.Contains(label, []byte("--")) {
-		return "" // text follows the closing dashes
-	}
-	if w := string(word); w == "BEGIN" || w == "END" {
-		return w
+	for _, word := range []string{"BEGIN", "END"} {
+		label, found := bytes.CutPrefix(core, []byte(word))
+		if !found {
+			continue
+		}
+		if bytes.Contains(label, []byte("--")) {
+			return "" // text follows the closing dashes
+		}
+		if len(bytes.TrimLeftFunc(label, unicode.IsSpace)) < len(label) || len(label) == 0 || startsPEMLabel(label) {
+			return word
+		}
 	}
 	return ""
 }
 
+// startsPEMLabel reports whether label starts as one of pemLabelStarts.
+func startsPEMLabel(label []byte) bool {
+	return slices.ContainsFunc(pemLabelStarts, func(start []byte) bool { return bytes.HasPrefix(label, start) })
+}
+
+// holdsCertificateStart reports whether a certificate in base64 starts anywhere
+// in chars, which holds base64 characters only. It decodes a fixed number of
+// characters at each place that can be a start, so the work is linear.
+func holdsCertificateStart(chars []byte) bool {
+	var der [certHeaderChars / 4 * 3]byte
+	for i := range chars {
+		// A SEQUENCE with a long length is 0x30 0x8n, in base64 "MI".
+		if !bytes.HasPrefix(chars[i:], []byte("MI")) {
+			continue
+		}
+		head := chars[i:min(i+certHeaderChars, len(chars))]
+		n, err := base64.StdEncoding.Decode(der[:], head[:len(head)/4*4])
+		if err == nil && beginsCertificate(der[:n]) {
+			return true
+		}
+	}
+	return false
+}
+
+// beginsCertificate reports whether der begins as an X.509 certificate does: a
+// SEQUENCE, in it the shorter SEQUENCE of the signed part, and in that the
+// version (2 or 3) and the tag of the serial number, or that tag at once for
+// version 1. The end of the certificate does not have to be there.
+func beginsCertificate(der []byte) bool {
+	outerHeader, outer := derSequence(der)
+	if outer < 0x80 {
+		return false // no signature fits
+	}
+	signed := der[outerHeader:]
+	innerHeader, inner := derSequence(signed)
+	if innerHeader == 0 || innerHeader+inner >= outer {
+		return false
+	}
+	fields := signed[innerHeader:]
+	return bytes.HasPrefix(fields, []byte{0x02}) ||
+		bytes.HasPrefix(fields, []byte{0xa0, 0x03, 0x02, 0x01, 0x01, 0x02}) ||
+		bytes.HasPrefix(fields, []byte{0xa0, 0x03, 0x02, 0x01, 0x02, 0x02})
+}
+
+// derSequence returns the size of the header of the DER SEQUENCE that der
+// begins with, and the length of the content the header states. Both are 0 when
+// der begins with no SEQUENCE header, or one that states 16 MiB or more.
+func derSequence(der []byte) (header, content int) {
+	if len(der) < 2 || der[0] != 0x30 {
+		return 0, 0
+	}
+	if der[1] < 0x80 {
+		return 2, int(der[1])
+	}
+	header = 2 + int(der[1]-0x80)
+	if header < 3 || header > 5 || len(der) < header {
+		return 0, 0
+	}
+	for _, b := range der[2:header] {
+		content = content<<8 | int(b)
+	}
+	return header, content
+}
+
 // countPEMData adds the base64 characters of line to count, the number that
 // the lines before it ended with, and returns the new number. It stops at
-// pemDataLimit. A word that is no PEM data starts the count again: a short one,
-// or a digest in hexadecimal. So does padding, which ends a base64 value.
+// pemDataLimit. What is no PEM data starts the count again: a short word, a
+// digest in hexadecimal, and a URL or a file name, whose path is made of base64
+// characters too. So does padding, which ends a base64 value.
 func countPEMData(count int, line []byte) int {
-	for len(line) > 0 {
-		n := bytes.IndexFunc(line, func(r rune) bool { return !isBase64Char(r) })
+	for field := range bytes.FieldsSeq(line) {
+		if bytes.Contains(field, []byte("://")) || bytes.IndexByte(field, '.') >= 0 {
+			count = 0
+			continue
+		}
+		if count = countPEMField(count, field); count >= pemDataLimit {
+			return count
+		}
+	}
+	return count
+}
+
+// countPEMField does the work of countPEMData for a field without white space.
+func countPEMField(count int, field []byte) int {
+	for len(field) > 0 {
+		n := bytes.IndexFunc(field, func(r rune) bool { return !isBase64Char(r) })
 		switch n {
 		case 0:
-			if line[0] == '=' {
+			if field[0] == '=' {
 				count = 0
 			}
-			line = line[1:]
+			field = field[1:]
 			continue
 		case -1:
-			n = len(line)
+			n = len(field)
 		}
-		if n < pemDataWordLen || isHexWord(line[:n]) {
+		if n < pemDataWordLen || isHexWord(field[:n]) {
 			count = 0
 		} else if count += n; count >= pemDataLimit {
 			return count
 		}
-		line = line[n:]
+		field = field[n:]
 	}
 	return count
 }
