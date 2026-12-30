@@ -412,8 +412,10 @@ written here for the move (`e0953c105`).
   Its launch coverage says how much launch history the log proves:
   `since-boot`, `since-reset` when a launch register is one of PCRs 16 to
   23 (a process can reset 16 and 23 during a boot, a dynamic launch 17 to
-  22), or `unproven`; it is unset without a launch log. A log whose anchor
-  is not the register's reset value is `forged`, so it proves nothing.
+  22), or `unproven`; it is unset without a launch log. A log that names a
+  register or bank outside the verified replay, if only by an anchor, is
+  `unproven`. A log whose anchor on a replayed register is not the
+  register's reset value is `forged`, so it proves nothing.
   An Appraiser with a results store keeps every result under its identifier
   (`Results.Get`), besides the latest result of each attestation key.
 - **Hosts and containers.** `AppraiseHost` (`pkg/attestation/appraisal/host.go:193`)
