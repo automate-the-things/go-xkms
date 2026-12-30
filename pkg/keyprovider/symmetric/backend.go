@@ -1367,6 +1367,16 @@ func (b *Backend) GetImportParameters(ctx context.Context, attrs *types.KeyAttri
 	}
 	b.mu.RUnlock()
 
+	return b.importParameters(ctx, attrs, algorithm)
+}
+
+// importParameters is GetImportParameters' core, without the closed check.
+// ExportKey calls it directly rather than calling GetImportParameters,
+// because ExportKey already checked b.closed under its own b.mu.RLock();
+// GetImportParameters' closed check takes b.mu.RLock() too, and a read lock
+// taken again by its holder waits for good once a writer has asked for the
+// lock in between.
+func (b *Backend) importParameters(ctx context.Context, attrs *types.KeyAttributes, algorithm backend.WrappingAlgorithm) (*backend.ImportParameters, error) {
 	if attrs == nil {
 		return nil, &errs.Detail{Err: backend.ErrInvalidAttributes, Detail: "attributes cannot be nil"}
 	}
@@ -1642,8 +1652,10 @@ func (b *Backend) ExportKey(ctx context.Context, attrs *types.KeyAttributes, alg
 		return nil, err
 	}
 
-	// Generate import parameters for wrapping
-	params, err := b.GetImportParameters(ctx, attrs, algorithm)
+	// Generate import parameters for wrapping. This calls the core directly,
+	// not the public GetImportParameters, which would take b.mu.RLock()
+	// again -- see importParameters' doc comment.
+	params, err := b.importParameters(ctx, attrs, algorithm)
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to generate import parameters", Err: err}
 	}
