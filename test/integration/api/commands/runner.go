@@ -99,6 +99,10 @@ type TestRunner struct {
 	ClientCert string
 	ClientKey  string
 	Token      string
+
+	// embeddedKeyDir is the temporary key directory of a runner without a
+	// KeyDir; see embeddedKeyDirPath.
+	embeddedKeyDir string
 }
 
 // NewTestRunner creates a new test runner with default configuration
@@ -329,9 +333,8 @@ func (r *TestRunner) RunCommandWithProtocol(t *testing.T, protocol ProtocolType,
 
 // protocolArgs prefixes args with the flags that select protocol: the
 // server URL and TLS CA for a network transport, or --transport embedded
-// and the runner's key directory for embedded (each once: a RequiresLocal
-// command already carries --transport embedded, a RequiresKeyDir one its
-// --key-dir).
+// and a key directory for embedded (each once: a RequiresLocal command
+// already carries --transport embedded, a RequiresKeyDir one its --key-dir).
 func (r *TestRunner) protocolArgs(protocol ProtocolType, args []string) []string {
 	prefixArgs := []string{}
 
@@ -339,8 +342,8 @@ func (r *TestRunner) protocolArgs(protocol ProtocolType, args []string) []string
 		if !slices.Contains(args, "--transport") {
 			prefixArgs = append(prefixArgs, "--transport", "embedded")
 		}
-		if r.KeyDir != "" && !slices.Contains(args, "--key-dir") {
-			prefixArgs = append(prefixArgs, "--key-dir", r.KeyDir)
+		if !slices.Contains(args, "--key-dir") {
+			prefixArgs = append(prefixArgs, "--key-dir", r.embeddedKeyDirPath())
 		}
 		return append(prefixArgs, args...)
 	}
@@ -375,6 +378,26 @@ func (r *TestRunner) protocolArgs(protocol ProtocolType, args []string) []string
 	}
 
 	return append(prefixArgs, args...)
+}
+
+// embeddedKeyDirPath returns the runner's KeyDir or, without one, a temporary
+// directory made on first use and kept for the runner's life. The CLI's own
+// default is relative to the working directory, so an embedded command without
+// --key-dir would write its keystore into the source tree. The directory is
+// left to the system's temporary-file cleanup: a runner outlives the subtests
+// that share it, so no single test can remove it.
+func (r *TestRunner) embeddedKeyDirPath() string {
+	if r.KeyDir != "" {
+		return r.KeyDir
+	}
+	if r.embeddedKeyDir == "" {
+		dir, err := os.MkdirTemp("", "xkms-it-keys-")
+		if err != nil {
+			panic(fmt.Sprintf("test runner: no temporary key directory: %v", err))
+		}
+		r.embeddedKeyDir = dir
+	}
+	return r.embeddedKeyDir
 }
 
 // BuildCommandArgs builds the full argument list for a command definition
@@ -549,6 +572,9 @@ func (r *TestRunner) RunAllCommandsForProtocol(t *testing.T, protocol ProtocolTy
 	}
 	if err := seedTLSPeerCSR(workDir); err != nil {
 		t.Fatalf("seed tls-peer request: %v", err)
+	}
+	if err := seedDocumentSigningCSR(workDir); err != nil {
+		t.Fatalf("seed document-signing request: %v", err)
 	}
 	if err := SeedAdminCertificate(workDir); err != nil {
 		t.Fatalf("seed admin certificate: %v", err)

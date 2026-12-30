@@ -426,12 +426,14 @@ func TestRotateDueKeys_SkipsPinnedAndCertifiedKeys(t *testing.T) {
 	// Once the skip's interval has passed the key is judged again, and a
 	// rotation clears the skip.
 	later := now.Add(2 * time.Hour)
+	setClock(svc, later)
 	_, err = svc.RotateDueKeys(systemCtx(), "", later)
 	require.NoError(t, err)
 	assert.Greater(t, rotationOf(t, svc, "tls").SkippedUntil, later.Unix(), "the certified key is skipped again")
 	b, err := svc.LookupBackend("software")
 	require.NoError(t, err)
 	require.NoError(t, b.DeleteCert(context.Background(), "tls"))
+	setClock(svc, later.Add(2*time.Hour))
 	rotated, err = svc.RotateDueKeys(systemCtx(), "", later.Add(2*time.Hour))
 	require.NoError(t, err)
 	assert.Contains(t, rotated, "tls", "a key no longer certified is rotated")
@@ -522,6 +524,34 @@ func TestRotateAllDueKeys_FailedScanKeepsTheOverdueGauge(t *testing.T) {
 	kv.failing.Store(false)
 	setScheduledRotation(t, svc, "bad", false, time.Now().Add(-time.Minute))
 	_, err = svc.RotateAllDueKeys(context.Background(), time.Now())
+	require.NoError(t, err)
+	assert.Equal(t, 0.0, testutil.ToFloat64(metrics.KeysRotationOverdue))
+}
+
+// A refused tick, ahead of the process clock, judged no key: the overdue
+// gauge keeps the last complete tick's count though nothing is due any
+// more, and the next tick at the real time publishes again (#3266).
+func TestRotateAllDueKeys_TickAheadKeepsTheOverdueGauge(t *testing.T) {
+	shared := setupDeriveService(t).backends["software"]
+	svc := schedulerService(t, &failGenerateBackend{Backend: shared, failing: "bad"})
+	now := time.Now()
+	setClock(svc, now)
+	genKey(t, svc, "", "bad", "ed25519", 0)
+	setScheduledRotation(t, svc, "bad", true, now.Add(-time.Minute))
+	metrics.Enable()
+
+	_, err := svc.RotateAllDueKeys(context.Background(), now)
+	require.ErrorContains(t, err, "injected generate failure")
+	require.Equal(t, 1.0, testutil.ToFloat64(metrics.KeysRotationOverdue))
+
+	setScheduledRotation(t, svc, "bad", false, now.Add(-time.Minute))
+	rotated, err := svc.RotateAllDueKeys(context.Background(), now.AddDate(5, 0, 0))
+	var ahead *RotationTickAheadError
+	require.ErrorAs(t, err, &ahead)
+	assert.Zero(t, rotated)
+	assert.Equal(t, 1.0, testutil.ToFloat64(metrics.KeysRotationOverdue), "the last complete count is kept")
+
+	_, err = svc.RotateAllDueKeys(context.Background(), now)
 	require.NoError(t, err)
 	assert.Equal(t, 0.0, testutil.ToFloat64(metrics.KeysRotationOverdue))
 }
