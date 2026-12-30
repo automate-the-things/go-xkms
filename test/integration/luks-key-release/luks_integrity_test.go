@@ -38,10 +38,11 @@ import (
 
 // requireRoot skips the test when it does not run as root: the loop device
 // and the dm-crypt and dm-integrity mappings all need it.
+// make integration-test-luks-key-release-root runs the suite as root.
 func requireRoot(t *testing.T) {
 	t.Helper()
 	if os.Geteuid() != 0 {
-		t.Skip("integration test requires root (loop device, dm-crypt, dm-integrity)")
+		t.Skip("integration test requires root (loop device, dm-crypt, dm-integrity); run it via `make integration-test-luks-key-release-root`")
 	}
 }
 
