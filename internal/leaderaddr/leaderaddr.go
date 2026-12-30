@@ -70,7 +70,9 @@ func validHost(host string) bool {
 	if ip, err := netip.ParseAddr(host); err == nil {
 		return ip.Zone() == ""
 	}
-	for label := range strings.SplitSeq(host, ".") {
+	// One final dot marks an absolute name; the name before it must not be empty,
+	// and the loop refuses it if it is.
+	for label := range strings.SplitSeq(strings.TrimSuffix(host, "."), ".") {
 		if label == "" || strings.Trim(label, nameChars) != "" {
 			return false
 		}
