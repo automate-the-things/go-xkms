@@ -21,6 +21,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"log/slog"
 	"net/http/httptest"
 	"os"
@@ -30,6 +31,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-tpm/tpm2"
+	"github.com/google/go-tpm/tpm2/transport"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbstorage "github.com/jeremyhahn/go-qrdb/sdk/go/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
@@ -229,14 +232,178 @@ func requireIssuedFor(t *testing.T, work, name, chainFile string, root *x509.Cer
 	return cert
 }
 
+// The persistent handles of the program's keys.
+const (
+	enrolEKHandle     = tpm2.TPMHandle(0x81010001)
+	enrolSRKHandle    = tpm2.TPMHandle(0x81000001)
+	enrolIAKHandle    = tpm2.TPMHandle(0x81020001)
+	enrolIDevIDHandle = tpm2.TPMHandle(0x81010003)
+)
+
+// onSwtpm runs fn on the suite's swtpm. The swtpm serves one connection at a
+// time, so it is closed before the program opens its own.
+func onSwtpm(t *testing.T, fn func(transport.TPM)) {
+	t.Helper()
+	conn := NewSwtpmConnection(t, "attested-enrol")
+	defer func() { require.NoError(t, conn.conn.Close()) }()
+	fn(conn.transport)
+}
+
+// handleName returns the name of the key at handle, nil when it is free.
+func handleName(t *testing.T, tpm transport.TPM, handle tpm2.TPMHandle) []byte {
+	t.Helper()
+	public, err := tpm2.ReadPublic{ObjectHandle: handle}.Execute(tpm)
+	if errors.Is(err, tpm2.TPMRCHandle) {
+		return nil
+	}
+	require.NoError(t, err)
+	return public.Name.Buffer
+}
+
+func freeHandle(t *testing.T, tpm transport.TPM, handle tpm2.TPMHandle) {
+	t.Helper()
+	name := handleName(t, tpm, handle)
+	if name == nil {
+		return
+	}
+	_, err := tpm2.EvictControl{
+		Auth:             tpm2.TPMRHOwner,
+		ObjectHandle:     &tpm2.NamedHandle{Handle: handle, Name: tpm2.TPM2BName{Buffer: name}},
+		PersistentHandle: handle,
+	}.Execute(tpm)
+	require.NoError(t, err)
+}
+
+// occupyHandle stores at handle a storage key of the owner hierarchy, which
+// is none of the program's, and returns its name.
+func occupyHandle(t *testing.T, tpm transport.TPM, handle tpm2.TPMHandle) []byte {
+	t.Helper()
+	freeHandle(t, tpm, handle)
+	key, err := tpm2.CreatePrimary{
+		PrimaryHandle: tpm2.TPMRHOwner,
+		InPublic:      tpm2.New2B(tpm2.ECCSRKTemplate),
+	}.Execute(tpm)
+	require.NoError(t, err)
+	_, err = tpm2.EvictControl{
+		Auth:             tpm2.TPMRHOwner,
+		ObjectHandle:     &tpm2.NamedHandle{Handle: key.ObjectHandle, Name: key.Name},
+		PersistentHandle: handle,
+	}.Execute(tpm)
+	require.NoError(t, err)
+	_, err = tpm2.FlushContext{FlushHandle: key.ObjectHandle}.Execute(tpm)
+	require.NoError(t, err)
+	return key.Name.Buffer
+}
+
+// startWithoutDeviceKeys frees the IAK and IDevID handles, which other tests
+// of the suite fill with keys of their own, now and when the test ends.
+func startWithoutDeviceKeys(t *testing.T) {
+	t.Helper()
+	free := func() {
+		onSwtpm(t, func(tpm transport.TPM) {
+			freeHandle(t, tpm, enrolIAKHandle)
+			freeHandle(t, tpm, enrolIDevIDHandle)
+		})
+	}
+	free()
+	t.Cleanup(free)
+}
+
+// buildAttestedEnrol returns the path of the built program.
+func buildAttestedEnrol(t *testing.T) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "attestedenrol")
+	require.NoError(t, xkmsdtest.Build(filepath.Join("..", "..", ".."), "", bin, "./test/e2e/attestedenrol"))
+	return bin
+}
+
+// runWithoutServer runs steps that end before they call an ACME server.
+func runWithoutServer(t *testing.T, bin, work string, steps ...string) (string, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, bin, append([]string{
+		"-tpm", swtpmCommandAddress(), "-work", work, "-mac", cliDeviceConfigMAC,
+		"-directory", "https://127.0.0.1:1/directory", "-ca", filepath.Join(work, "no-ca.pem"),
+		"-identifier", "127.0.0.1", "-timeout", "1m",
+	}, steps...)...).CombinedOutput()
+	return string(out), err
+}
+
+// TestAttestedEnrolProgram_RefusesAnotherKeysHandle verifies that a key that
+// is not the program's stays where it is: the step that needs its handle
+// fails and names the handle.
+func TestAttestedEnrolProgram_RefusesAnotherKeysHandle(t *testing.T) {
+	RequireSwtpm(t)
+	bin := buildAttestedEnrol(t)
+	for _, tc := range []struct {
+		name, step, text string
+		handle           tpm2.TPMHandle
+	}{
+		{"IDevID", "enroll", "handle 0x81010003", enrolIDevIDHandle},
+		{"IAK", "request", "handle 0x81020001", enrolIAKHandle},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			startWithoutDeviceKeys(t)
+			var before, after []byte
+			onSwtpm(t, func(tpm transport.TPM) { before = occupyHandle(t, tpm, tc.handle) })
+
+			out, err := runWithoutServer(t, bin, t.TempDir(), tc.step)
+			require.Error(t, err, out)
+			require.Contains(t, out, tc.text)
+			require.Contains(t, out, "holds another key")
+
+			onSwtpm(t, func(tpm transport.TPM) { after = handleName(t, tpm, tc.handle) })
+			require.Equal(t, before, after, "the other key must stay at its handle")
+		})
+	}
+}
+
+// TestAttestedEnrolProgram_CreatesOnlyMissingKeys verifies that each of the
+// EK, SRK and IAK is looked for on its own: the one that is gone comes back,
+// and the others are the keys they were.
+func TestAttestedEnrolProgram_CreatesOnlyMissingKeys(t *testing.T) {
+	RequireSwtpm(t)
+	bin := buildAttestedEnrol(t)
+	startWithoutDeviceKeys(t)
+	handles := []tpm2.TPMHandle{enrolEKHandle, enrolSRKHandle, enrolIAKHandle}
+	names := func() (all [][]byte) {
+		onSwtpm(t, func(tpm transport.TPM) {
+			for _, handle := range handles {
+				all = append(all, handleName(t, tpm, handle))
+			}
+		})
+		return all
+	}
+	out, err := runWithoutServer(t, bin, t.TempDir(), "request")
+	require.NoError(t, err, out)
+	before := names()
+	for i, name := range before {
+		require.NotNil(t, name, "the first run made no key at 0x%x", uint32(handles[i]))
+	}
+	for i, missing := range handles {
+		onSwtpm(t, func(tpm transport.TPM) { freeHandle(t, tpm, missing) })
+		out, err := runWithoutServer(t, bin, t.TempDir(), "request")
+		require.NoError(t, err, "without the key at 0x%x: %s", uint32(missing), out)
+		after := names()
+		require.NotNil(t, after[i], "the key at 0x%x was not made again", uint32(missing))
+		for j := range handles {
+			if j != i {
+				require.Equal(t, before[j], after[j], "the key at 0x%x changed", uint32(handles[j]))
+			}
+		}
+		before = after
+	}
+}
+
 // TestAttestedEnrolProgram_EndorseThenEnroll runs test/e2e/attestedenrol on
 // the suite's swtpm: endorse-01 is refused until an admin approved the
 // program's endorsement request, and then gives the TPM an EK certificate
 // with which enroll-01 issues its IAK and IDevID certificates.
 func TestAttestedEnrolProgram_EndorseThenEnroll(t *testing.T) {
 	RequireSwtpm(t)
-	bin := filepath.Join(t.TempDir(), "attestedenrol")
-	require.NoError(t, xkmsdtest.Build(filepath.Join("..", "..", ".."), "", bin, "./test/e2e/attestedenrol"))
+	bin := buildAttestedEnrol(t)
+	startWithoutDeviceKeys(t)
 	suite := newAttestedEnrolSuite(t)
 	work := t.TempDir()
 	caFile := filepath.Join(t.TempDir(), "tls-root.pem")
@@ -290,4 +457,10 @@ func TestAttestedEnrolProgram_EndorseThenEnroll(t *testing.T) {
 	idevid := requireIssuedFor(t, work, "idevid", "enroll-chain.pem", suite.Root)
 	require.NotEqual(t, iak.PublicKey, idevid.PublicKey, "the IAK and the IDevID are two keys")
 	require.NotEqual(t, ek.PublicKey, iak.PublicKey, "the IAK is not the endorsement key")
+
+	// The IDevID the first enrolment left at its handle is the program's own.
+	stdout, stderr, err = run("enroll")
+	require.NoError(t, err, "enroll again: %s%s", stdout, stderr)
+	again := requireIssuedFor(t, work, "idevid", "enroll-chain.pem", suite.Root)
+	require.Equal(t, idevid.PublicKey, again.PublicKey, "the second enrolment certifies the same IDevID")
 }
