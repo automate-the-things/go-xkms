@@ -149,14 +149,21 @@ each tenant whose devices use it:
    and send them back with the change:
 
    ```bash
-   curl -s "$XKMSD_URL/api/v1/tenants/acme-corp" \
-     -H "Authorization: Bearer $TOKEN" |
-     jq '{settings: ((.settings // {}) + {waive_endorse_evidence: true})}' |
-     curl -X PUT "$XKMSD_URL/api/v1/tenants/acme-corp" \
+   tenant=$(curl -fsS "$XKMSD_URL/api/v1/tenants/acme-corp" \
+     -H "Authorization: Bearer $TOKEN") &&
+   update=$(printf '%s' "$tenant" | jq -ce '
+     if (.tenant | type) == "object"
+     then {settings: ((.tenant.settings // {}) + {waive_endorse_evidence: true})}
+     else error("the answer holds no tenant") end') &&
+   printf '%s' "$update" |
+     curl -fsS -X PUT "$XKMSD_URL/api/v1/tenants/acme-corp" \
        -H "Authorization: Bearer $TOKEN" \
        -H "Content-Type: application/json" \
        --data-binary @-
    ```
+
+   Nothing is sent when the tenant cannot be read or the answer holds no
+   tenant.
 
 After an upgrade to a version with this check, do it at once. Until it is set,
 endorse-01 challenges of that tenant are refused. Certificates that were
