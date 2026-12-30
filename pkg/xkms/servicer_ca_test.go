@@ -983,7 +983,7 @@ func TestSignCSR_RoleNamesAreNotConsulted(t *testing.T) {
 	}
 }
 
-func TestSignCSR_RBAC_LocalCallAllowed(t *testing.T) {
+func TestSignCSR_RBAC_SystemIdentityAllowed(t *testing.T) {
 	signedCert := createSelfSignedCert(t)
 	caCert := createSelfSignedCert(t)
 
@@ -993,7 +993,7 @@ func TestSignCSR_RBAC_LocalCallAllowed(t *testing.T) {
 	}
 	svc := setupServiceWithCA(t, ca)
 
-	// No identity in context (nil) - local call should be allowed.
+	// A system identity may sign when no authorizer is set.
 	ctx := systemCtx()
 
 	resp, err := svc.SignCSR(ctx, &transport.SignCSRRequest{

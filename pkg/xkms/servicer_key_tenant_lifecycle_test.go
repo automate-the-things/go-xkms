@@ -88,17 +88,17 @@ func TestListKeys_ConfinedToTheCallersTenant(t *testing.T) {
 	}
 }
 
-// TestListKeys_PlatformScopeSeesEveryTenant pins tenantScopes' rule: no
-// identity, and an identity in the reserved system tenant, are the platform
-// scope and list every tenant's keys.
+// TestListKeys_PlatformScopeSeesEveryTenant pins tenantScopes' rule: a
+// system identity, one in the reserved system tenant, is the platform scope
+// and lists every tenant's keys.
 func TestListKeys_PlatformScopeSeesEveryTenant(t *testing.T) {
 	svc := setupDeriveService(t)
 	storeExportableRSAKey(t, svc, "acme", "acme-key")
 	storeExportableRSAKey(t, svc, "globex", "globex-key")
 
 	for name, ctx := range map[string]context.Context{
-		"no identity":     systemCtx(),
-		"system identity": identityCtx(qrdbsdk.SystemTenantID),
+		"system identity":             systemCtx(),
+		"caller in the system tenant": identityCtx(qrdbsdk.SystemTenantID),
 	} {
 		resp, err := svc.ListKeys(ctx, "software")
 		require.NoError(t, err, name)

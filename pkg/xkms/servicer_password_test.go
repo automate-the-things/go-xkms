@@ -1193,8 +1193,8 @@ func TestCheckSharedPasswordOwnership_PersonalSkipped(t *testing.T) {
 	assert.NoError(t, svc.checkSharedPasswordOwnership(sharedPasswordCtx("bob"), pw))
 }
 
-func TestCheckSharedPasswordOwnership_NilIdentity(t *testing.T) {
-	// No identity in context means the caller cannot modify a shared password.
+func TestCheckSharedPasswordOwnership_SystemIdentity(t *testing.T) {
+	// A system identity that does not own a shared password cannot modify it.
 	svc := setupServiceWithPasswordStore(t)
 	err := svc.checkSharedPasswordOwnership(systemCtx(), alicesSharedPassword())
 	assert.ErrorIs(t, err, staticpw.ErrNotOwner)
