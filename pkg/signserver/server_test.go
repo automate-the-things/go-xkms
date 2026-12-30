@@ -524,7 +524,7 @@ func TestPlatformStateBindKeepsAnExistingIdentity(t *testing.T) {
 	bound := auth.GetIdentity(p.bind(context.Background()))
 	require.NotNil(t, bound)
 	assert.Equal(t, platformCallerSubject, bound.Subject)
-	assert.True(t, auth.IsPlatformScoped(bound))
+	assert.True(t, auth.IsCrossTenant(bound))
 
 	caller := &auth.Identity{Subject: "consumer", TenantID: "tenant-a"}
 	assert.Same(t, caller, auth.GetIdentity(p.bind(auth.WithIdentity(context.Background(), caller))))

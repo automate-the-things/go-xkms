@@ -89,13 +89,13 @@ func callUnauthenticated(tr *Transport, m reflect.Method) (refused bool, desc st
 }
 
 // TestCallContext_EveryMethodCarriesTheCaller proves every transport method
-// hands the service the transport's caller: a transport built with NewAs
+// hands the service the transport's caller: a transport with a default caller
 // over a service that checks identity first has no method the service
 // refuses as unauthenticated, while the same calls over a transport built
 // with New are refused.
 func TestCallContext_EveryMethodCarriesTheCaller(t *testing.T) {
 	caller := &auth.Identity{Subject: "embedded-host", TenantID: qrdbsdk.SystemTenantID}
-	withCaller, err := NewAs(&xkms.XKMSService{}, caller)
+	withCaller, err := newWithCaller(&xkms.XKMSService{}, caller)
 	require.NoError(t, err)
 	without, err := New(&xkms.XKMSService{})
 	require.NoError(t, err)

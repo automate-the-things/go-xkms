@@ -52,7 +52,7 @@ func (s *XKMSService) tenantTPMService(ctx context.Context, op, tenantID string)
 	if tenantID == "" {
 		return nil, ErrTenantIDRequired
 	}
-	if !auth.IsPlatformScoped(auth.GetIdentity(ctx)) {
+	if !auth.IsCrossTenant(auth.GetIdentity(ctx)) {
 		return nil, refuseTenant(ctx, op, tenantID)
 	}
 	svc := s.tpmPolicies.load()

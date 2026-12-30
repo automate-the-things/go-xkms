@@ -21,9 +21,23 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/internal/platformcaller/defaultcaller"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 )
+
+// newWithCaller opens a transport whose default caller is caller, through the
+// hook internal/platformcaller uses.
+func newWithCaller(service XKMSServicer, caller *auth.Identity) (*Transport, error) {
+	tr, err := New(service)
+	if err != nil {
+		return nil, err
+	}
+	if err := defaultcaller.Bind(tr, caller); err != nil {
+		return nil, err
+	}
+	return tr, nil
+}
 
 // callerService records the identity and the audit actor a call reaches the
 // service with.
@@ -67,7 +81,7 @@ func TestCallContext_MarksEveryCallLocalAndKeepsItsCaller(t *testing.T) {
 			svc := &callerService{}
 			tr, err := New(svc)
 			if tt.transport != nil {
-				tr, err = NewAs(svc, tt.transport)
+				tr, err = newWithCaller(svc, tt.transport)
 			}
 			require.NoError(t, err)
 
@@ -79,10 +93,18 @@ func TestCallContext_MarksEveryCallLocalAndKeepsItsCaller(t *testing.T) {
 	}
 }
 
-// TestNewAs_KeepsItsOwnCopyOfTheCaller proves a change the host makes to its
-// identity after NewAs, to a field or inside a slice or map, does not reach
+// TestBindCaller_RefusesNoCallerAndOtherClients proves the hook binds an
+// identity, and only to an embedded transport.
+func TestBindCaller_RefusesNoCallerAndOtherClients(t *testing.T) {
+	_, err := newWithCaller(&mockService{}, nil)
+	require.ErrorIs(t, err, errNilCaller)
+	require.ErrorIs(t, defaultcaller.Bind(nil, &auth.Identity{Subject: "embedded-host"}), errNotEmbedded)
+}
+
+// TestBindCaller_KeepsItsOwnCopyOfTheCaller proves a change the host makes to
+// its identity after it is bound, to a field or inside a slice or map, does not reach
 // the transport's calls.
-func TestNewAs_KeepsItsOwnCopyOfTheCaller(t *testing.T) {
+func TestBindCaller_KeepsItsOwnCopyOfTheCaller(t *testing.T) {
 	newCaller := func() *auth.Identity {
 		id := &auth.Identity{
 			Subject:          "embedded-host",
@@ -98,7 +120,7 @@ func TestNewAs_KeepsItsOwnCopyOfTheCaller(t *testing.T) {
 	}
 	caller := newCaller()
 	svc := &callerService{}
-	tr, err := NewAs(svc, caller)
+	tr, err := newWithCaller(svc, caller)
 	require.NoError(t, err)
 
 	caller.TenantID = "tenant-x"
