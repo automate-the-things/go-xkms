@@ -19,6 +19,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"slices"
 )
 
 // PolicyFields are the SO-controlled fields within AuthenticatorState
@@ -128,7 +129,8 @@ func signedSchemaVersion(signed *PolicyFields) int {
 
 // ExtractPolicyFields extracts the HMAC-covered policy fields from the
 // authenticator configuration. These are the SO-controlled parameters
-// that affect the authenticator's security posture.
+// that affect the authenticator's security posture. The lists are copied: a
+// signed snapshot must not change with the configuration it is compared to.
 func ExtractPolicyFields(cfg *Config) *PolicyFields {
 	// SOPINMaxRetries is a compile-time constant: Config carries no field for
 	// it, so it is the same on both sides of every comparison and cannot
@@ -146,7 +148,7 @@ func ExtractPolicyFields(cfg *Config) *PolicyFields {
 		MaxResidentCredentials:      cfg.MaxResidentCredentials,
 		EnableCredentialManagement:  cfg.EnableCredentialManagement,
 		EnableEnterpriseAttestation: cfg.EnableEnterpriseAttestation,
-		Transports:                  cfg.Transports,
+		Transports:                  slices.Clone(cfg.Transports),
 		RequireUserPresence:         cfg.RequireUserPresence,
 		EnableUserIntentCheck:       cfg.EnableUserIntentCheck,
 		AttestationFormat:           cfg.AttestationFormat,
@@ -154,7 +156,7 @@ func ExtractPolicyFields(cfg *Config) *PolicyFields {
 		EnableResidentKey:           cfg.EnableResidentKey,
 		RequireResidentKey:          cfg.RequireResidentKey,
 		EnableHMACSecret:            cfg.EnableHMACSecret,
-		SupportedAlgorithms:         cfg.SupportedAlgorithms,
+		SupportedAlgorithms:         slices.Clone(cfg.SupportedAlgorithms),
 		AAGUID:                      hex.EncodeToString(cfg.AAGUID[:]),
 	}
 }

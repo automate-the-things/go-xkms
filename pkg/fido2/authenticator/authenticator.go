@@ -20,7 +20,6 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime/debug"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -391,15 +390,11 @@ func NewAuthenticator(config *Config) (*Authenticator, error) {
 }
 
 // policyFields returns the policy fields as they stand now, read under the lock
-// that guards configuration changes. The slices are copied: a signed snapshot
-// outlives the lock. The caller must not hold a.mu.
+// that guards configuration changes. The caller must not hold a.mu.
 func (a *Authenticator) policyFields() *PolicyFields {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	fields := ExtractPolicyFields(a.config)
-	fields.Transports = slices.Clone(fields.Transports)
-	fields.SupportedAlgorithms = slices.Clone(fields.SupportedAlgorithms)
-	return fields
+	return ExtractPolicyFields(a.config)
 }
 
 // SetPINVerifier sets the external PIN verifier for the authenticator.
