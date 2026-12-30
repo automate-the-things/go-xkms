@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/flynn/noise"
+	"github.com/jeremyhahn/go-xkms/pkg/testing/fipstest"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/curve25519"
 )
@@ -28,12 +29,17 @@ import (
 func TestAndroidCompatibility(t *testing.T) {
 	// Generate Go's static key
 	goStaticPriv, _ := hex.DecodeString("1000000000000000000000000000000000000000000000000000000000000001")
-	goStaticPub, _ := curve25519.X25519(goStaticPriv, curve25519.Basepoint)
+	goStaticPub, err := curve25519.X25519(goStaticPriv, curve25519.Basepoint)
+	if !fipstest.OutsideFIPSAfterRefusal(t, err, nil) {
+		return
+	}
+	require.NoError(t, err)
 	t.Logf("Go static: pub=%x", goStaticPub)
 
 	// Generate Android's static key (simulated)
 	androidStaticPriv, _ := hex.DecodeString("2000000000000000000000000000000000000000000000000000000000000002")
-	androidStaticPub, _ := curve25519.X25519(androidStaticPriv, curve25519.Basepoint)
+	androidStaticPub, err := curve25519.X25519(androidStaticPriv, curve25519.Basepoint)
+	require.NoError(t, err)
 	t.Logf("Android static: pub=%x", androidStaticPub)
 
 	// Create Go's handshake state (initiator)
@@ -113,7 +119,11 @@ func TestNoiseEmptyPayloadBehavior(t *testing.T) {
 	cipherSuite := noise.NewCipherSuite(noise.DH25519, noise.CipherChaChaPoly, noise.HashSHA256)
 
 	// Initiator
-	initKey, _ := noise.DH25519.GenerateKeypair(nil)
+	initKey, err := noise.DH25519.GenerateKeypair(nil)
+	if !fipstest.OutsideFIPSAfterRefusal(t, err, nil) {
+		return
+	}
+	require.NoError(t, err)
 	initConfig := noise.Config{
 		CipherSuite:   cipherSuite,
 		Pattern:       noise.HandshakeXX,
@@ -124,7 +134,8 @@ func TestNoiseEmptyPayloadBehavior(t *testing.T) {
 	require.NoError(t, err)
 
 	// Responder
-	respKey, _ := noise.DH25519.GenerateKeypair(nil)
+	respKey, err := noise.DH25519.GenerateKeypair(nil)
+	require.NoError(t, err)
 	respConfig := noise.Config{
 		CipherSuite:   cipherSuite,
 		Pattern:       noise.HandshakeXX,
@@ -152,8 +163,10 @@ func TestNoiseEmptyPayloadBehavior(t *testing.T) {
 	t.Logf("  - encrypted empty payload: %d bytes", len(msg2)-80)
 
 	// Try with explicit empty payload
-	respHS2, _ := noise.NewHandshakeState(respConfig)
-	respHS2.ReadMessage(nil, msg1)
+	respHS2, err := noise.NewHandshakeState(respConfig)
+	require.NoError(t, err)
+	_, _, _, err = respHS2.ReadMessage(nil, msg1)
+	require.NoError(t, err)
 	msg2WithEmptyPayload, _, _, err := respHS2.WriteMessage(nil, []byte{}) // Explicit empty slice
 	require.NoError(t, err)
 	t.Logf("msg2 with explicit empty payload: %d bytes", len(msg2WithEmptyPayload))
