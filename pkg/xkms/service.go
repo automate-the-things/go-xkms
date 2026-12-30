@@ -149,6 +149,9 @@ type XKMSService struct {
 	// rotationJudged, when set by a test, runs after the scheduler has judged
 	// a key due and before the rotation takes the key's claim.
 	rotationJudged func(keyID string)
+	// processClock, when set by a test, is the process clock the rotation
+	// scheduler reads (processNow); nil reads time.Now.
+	processClock func() time.Time
 	// deletionAskedHook, when set by a test, runs after a deletion has read the
 	// key's current version and before it waits for the version lock.
 	deletionAskedHook func(keyID string)
