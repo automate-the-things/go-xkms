@@ -25,8 +25,9 @@
 //
 // The TPM has no default, and the in-memory simulator is refused: the
 // certificates are about a TPM that is still there after the program ends.
-// The program creates the TPM's EK, SRK and IAK when they are absent and
-// never clears the TPM. All it writes goes to the work directory, where a
+// The program creates those of the TPM's EK, SRK and IAK that are absent. It
+// never clears the TPM, and it evicts no key of others: a persistent handle it
+// needs that holds another key stops it with an error naming the handle. All it writes goes to the work directory, where a
 // later run with the same TPM finds the account key and the EK certificate.
 package main
 
@@ -278,6 +279,8 @@ func run(ctx context.Context, o *options, stdout, stderr io.Writer) (err error) 
 type attestedTPM struct {
 	*client.XKMSTPMAdapter
 	factory   *xkmssdk.TPMStorageFactory
+	module    xkmssdk.TrustedPlatformModule
+	config    *xkmssdk.TPMConfig
 	iakPublic []byte
 	idevidPub []byte
 	// ekIssuers is the PEM of the CA certificates between the EK certificate
@@ -326,8 +329,10 @@ func openTPM(o *options, logger *slog.Logger) (*attestedTPM, error) {
 		CertStore: store.NewBlobCertStore(logger, factory.KeyBackend()),
 		Logger:    logger,
 	})
-	if errors.Is(err, xkmssdk.ErrTPMNotInitialized) && tpm != nil {
-		err = createIdentityKeys(tpm, cfg)
+	// A TPM without an EK is reported as not initialized. One with an EK may
+	// still lack the other keys, so each is looked for on its own.
+	if tpm != nil && (err == nil || errors.Is(err, xkmssdk.ErrTPMNotInitialized)) {
+		err = ensureIdentityKeys(tpm, cfg)
 	}
 	if err != nil {
 		if tpm != nil {
@@ -338,34 +343,9 @@ func openTPM(o *options, logger *slog.Logger) (*attestedTPM, error) {
 	return &attestedTPM{
 		XKMSTPMAdapter: client.NewXKMSTPMAdapter(tpm, factory.KeyBackend()),
 		factory:        factory,
+		module:         tpm,
+		config:         cfg,
 	}, nil
-}
-
-// createIdentityKeys creates the EK, SRK and IAK of a TPM that has none. It
-// is not the library's Provision, which clears the TPM first.
-func createIdentityKeys(tpm xkmssdk.TrustedPlatformModule, cfg *xkmssdk.TPMConfig) error {
-	ek, err := xkmssdk.EKAttributesFromConfig(*cfg.EK, nil, nil)
-	if err != nil {
-		return err
-	}
-	if err := tpm.CreateEK(ek); err != nil {
-		return err
-	}
-	// CreateEK leaves the module's own view of the EK empty; this reads it
-	// back from the TPM.
-	if _, err := tpm.EKAttributes(); err != nil {
-		return err
-	}
-	srk, err := xkmssdk.SRKAttributesFromConfig(*cfg.SSRK)
-	if err != nil {
-		return err
-	}
-	srk.Parent = ek
-	if err := tpm.CreateSRK(srk); err != nil {
-		return err
-	}
-	_, err = tpm.CreateIAK(ek, nil)
-	return err
 }
 
 // describe says which TPM the run is about and writes its EK public key.
@@ -493,6 +473,10 @@ func (p *program) endorse(ctx context.Context) error {
 
 // enroll runs enroll-01 with the EK certificate the endorse step installed.
 func (p *program) enroll(ctx context.Context) error {
+	// Before the order: a TPM that cannot take the IDevID needs none.
+	if err := checkIDevIDSlot(p.device.module, p.device.config); err != nil {
+		return err
+	}
 	if _, err := p.device.EKCertificate(); err != nil {
 		return errors.Join(errNotEndorsed, err)
 	}
