@@ -67,9 +67,20 @@ func integrationFeatureDirs(t *testing.T) []string {
 	return dirs
 }
 
-// makeRecipe returns the recipe lines of the first rule for target (tab
-// lines and the ifeq/else/endif lines between them), skipping target-specific
-// variable assignments, and whether the rule exists.
+// cutRecipe splits what follows the colon of a rule line into the
+// prerequisites and the recipe written after a ";".
+func cutRecipe(rest string) (prereqs, recipe string) {
+	prereqs, recipe, _ = strings.Cut(rest, ";")
+	if list, _, comment := strings.Cut(prereqs, "#"); comment {
+		return list, ""
+	}
+	return prereqs, recipe
+}
+
+// makeRecipe returns the recipe lines of the first rule for target (the
+// recipe after a ";" on the rule line, the tab lines and the ifeq/else/endif
+// lines between them), skipping target-specific variable assignments, and
+// whether the rule exists. A line continued with a backslash is kept whole.
 func makeRecipe(makefile, target string) (string, bool) {
 	lines := strings.Split(makefile, "\n")
 	for i, line := range lines {
@@ -77,13 +88,22 @@ func makeRecipe(makefile, target string) (string, bool) {
 		if !ok || pullTargetVar.MatchString(rest) {
 			continue
 		}
+		next := i + 1
+		for ; strings.HasSuffix(rest, "\\") && next < len(lines); next++ {
+			rest += "\n" + lines[next]
+		}
 		var b strings.Builder
-		for _, r := range lines[i+1:] {
-			if !strings.HasPrefix(r, "\t") && !makeConditional.MatchString(r) {
+		if _, inline := cutRecipe(rest); strings.TrimSpace(inline) != "" {
+			b.WriteString("\t" + strings.TrimSpace(inline) + "\n")
+		}
+		continued := false
+		for _, r := range lines[next:] {
+			if !continued && !strings.HasPrefix(r, "\t") && !makeConditional.MatchString(r) {
 				break
 			}
 			b.WriteString(r)
 			b.WriteString("\n")
+			continued = strings.HasSuffix(r, "\\")
 		}
 		return b.String(), true
 	}
