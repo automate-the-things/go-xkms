@@ -224,7 +224,7 @@ func TestLookupUsesTheReadableKeysOfAnIncompleteListing(t *testing.T) {
 
 	// Every other caller needs the whole list.
 	listing.err = unreadable
-	_, err = svc.ListKeys(ctx, "hsm")
+	_, err = svc.ListKeys(systemCtx(), "hsm")
 	require.ErrorIs(t, err, unreadable)
 	_, err = svc.tenantKeyCount(ctx, "")
 	require.ErrorIs(t, err, unreadable)
