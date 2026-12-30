@@ -252,6 +252,64 @@ func TestBackend_MLDSA_SignRefusesWhatCloudKMSCannotSign(t *testing.T) {
 	require.ErrorIs(t, err, backend.ErrNotSupported)
 }
 
+// TestBackend_MLDSA_RefusesAnswersThatFailTheirChecksum proves a public key or
+// a signature that Cloud KMS returned with a checksum that does not match, and
+// a signature over a message whose checksum it did not confirm, are refused.
+// Only the checksum is wrong in each answer, so no other check refuses it.
+func TestBackend_MLDSA_RefusesAnswersThatFailTheirChecksum(t *testing.T) {
+	ctx := context.Background()
+	client := &MockKMSClient{}
+	probeKey := addProbeKey(t, client, "probe", kmspb.CryptoKeyVersion_PQ_SIGN_ML_DSA_44)
+	b, err := NewBackendWithClient(mldsaTestConfig(probeKey), client)
+	require.NoError(t, err)
+	attrs := mldsaAttrs("signing", types.QuantumAlgorithmMLDSA44)
+	_, err = b.GenerateKey(ctx, attrs)
+	require.NoError(t, err)
+	signer, err := b.Signer(ctx, attrs)
+	require.NoError(t, err)
+	message := []byte("message")
+	_, err = signer.Sign(nil, message, nil)
+	require.NoError(t, err)
+
+	for _, tt := range []struct {
+		name  string
+		alter func(resp *kmspb.AsymmetricSignResponse)
+		want  string
+	}{
+		{"signature", func(resp *kmspb.AsymmetricSignResponse) { resp.SignatureCrc32C.Value++ }, "signature checksum mismatch"},
+		{"message", func(resp *kmspb.AsymmetricSignResponse) { resp.VerifiedDataCrc32C = false }, "did not confirm the message checksum"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			client.AsymmetricSignFunc = func(_ context.Context, req *kmspb.AsymmetricSignRequest, _ ...interface{}) (*kmspb.AsymmetricSignResponse, error) {
+				resp, err := client.signMLDSA(client.mldsaKeys[req.Name], req)
+				if err == nil {
+					tt.alter(resp)
+				}
+				return resp, err
+			}
+			t.Cleanup(func() { client.AsymmetricSignFunc = nil })
+
+			signature, err := signer.Sign(nil, message, nil)
+			require.ErrorContains(t, err, tt.want)
+			assert.Nil(t, signature)
+		})
+	}
+
+	t.Run("public key", func(t *testing.T) {
+		pub, err := client.GetPublicKey(ctx, &kmspb.GetPublicKeyRequest{Name: probeKey, PublicKeyFormat: kmspb.PublicKey_NIST_PQC})
+		require.NoError(t, err)
+		pub.PublicKey.Crc32CChecksum.Value++
+		client.GetPublicKeyFunc = func(context.Context, *kmspb.GetPublicKeyRequest, ...interface{}) (*kmspb.PublicKey, error) {
+			return pub, nil
+		}
+		t.Cleanup(func() { client.GetPublicKeyFunc = nil })
+
+		altered, err := b.Signer(ctx, attrs)
+		require.ErrorContains(t, err, "public key checksum mismatch")
+		assert.Nil(t, altered)
+	})
+}
+
 // TestBackend_MLDSA_NotOffered_DeclaresClassicalOnly proves a backend with no
 // probe key, in a project Cloud KMS does not offer ML-DSA to, starts, declares
 // classical algorithms only, refuses ML-DSA before any request, and still
