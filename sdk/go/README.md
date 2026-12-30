@@ -135,9 +135,34 @@ client, _ := xkms.NewFromURL("quic://localhost:8444")
 ### Embedded (In-Process)
 
 ```go
+import (
+    xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+    "github.com/jeremyhahn/go-xkms/sdk/go/auth"
+)
+
 service := myXKMSService // implements XKMSServicer
 client, _ := xkms.NewEmbedded(service)
+
+// No transport authenticates an in-process call, so the caller names itself.
+ctx := auth.WithIdentity(context.Background(), &auth.Identity{
+    Subject:  "my-app",
+    TenantID: "tenant-1",
+})
+resp, err := client.GenerateKey(ctx, &xkms.GenerateKeyRequest{
+    KeyID:     "my-key",
+    Backend:   "software",
+    KeyType:   "signing",
+    Algorithm: "EC",
+    Curve:     "P-256",
+})
 ```
+
+The client carries no identity of its own, whether it comes from `NewEmbedded`
+or `NewEmbeddedClient`: bind one on the context of each call. A key, certificate
+or other tenant operation called without one is refused with
+`ErrUnauthenticated` of `github.com/jeremyhahn/go-xkms/pkg/auth`, which
+`errors.Is` matches. Set `TenantID` to the caller's tenant: an empty one is
+read as the system tenant, which is the platform scope.
 
 ## TLS Configuration
 
