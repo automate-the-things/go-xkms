@@ -94,10 +94,20 @@ type Evidence struct {
 	Body []byte
 	// Signature is the platform's signature over Body.
 	Signature []byte
+	// Certificates are the certificates of the key that signs Body, DER,
+	// leaf first, where Body does not hold them. It is empty when the key
+	// has none; a Verifier that needs a chain to its trust anchor refuses
+	// such evidence.
+	Certificates [][]byte
 	// Bank is the hash algorithm of the bank Values were read from.
 	Bank crypto.Hash
 	// Values are the register values Body binds, by register index.
 	Values map[int][]byte
+	// Index is the index in Values of the register launches are extended
+	// into; every other value is a further register Body covers. It is nil
+	// for a class whose register has no index (report-bound). Like Class it
+	// is a label: a Verifier replays the log to Values[*Index].
+	Index *int
 	// EventLog is the platform's own event log, as the platform reports it.
 	// It is empty when the platform has none the caller can read. It is not
 	// signed: a Verifier replays it to Values.

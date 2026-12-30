@@ -17,10 +17,14 @@ import (
 	"bytes"
 	"context"
 	"crypto"
+	"crypto/x509"
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+
+	gotpm "github.com/google/go-tpm/tpm2"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
@@ -53,6 +57,9 @@ type TPMDevice interface {
 	Quote(pcrs []uint, nonce []byte) (tpm2.Quote, error)
 	// IAKAttributes describes the attestation key Quote signs with.
 	IAKAttributes() (*types.KeyAttributes, error)
+	// IAKCertificate returns the attestation key's certificate. A key that
+	// has none is tpm2.ErrIAKCertNotFound.
+	IAKCertificate() (*x509.Certificate, error)
 }
 
 // TPMConfig configures the tpm backend. It holds no class and no boundary:
@@ -210,6 +217,9 @@ func (r *tpmRegister) Evidence(ctx context.Context, nonce []byte) (*Evidence, er
 			return nil, err
 		}
 		if raced == nil {
+			if ev.Certificates, err = r.certificates(); err != nil {
+				return nil, err
+			}
 			return ev, nil
 		}
 	}
@@ -251,6 +261,7 @@ func (r *tpmRegister) quote(nonce []byte) (ev *Evidence, raced, err error) {
 	if err := parsed.VerifyPCRValues(values); err != nil {
 		return nil, err, nil
 	}
+	index := int(r.pcr) // #nosec G115 -- NewTPMBackend refuses a PCR above 15
 	return &Evidence{
 		Class:     r.Class(),
 		Boundary:  r.Boundary(),
@@ -259,8 +270,42 @@ func (r *tpmRegister) quote(nonce []byte) (ev *Evidence, raced, err error) {
 		Signature: bytes.Clone(quoted.Signature),
 		Bank:      r.bank,
 		Values:    values,
+		Index:     &index,
 		EventLog:  bytes.Clone(quoted.EventLog),
 	}, nil, nil
+}
+
+// certificates returns the attestation key's certificate, DER, or none when
+// the key was never given one. A certificate that cannot be read, or that
+// names another key than the one that signs the quote, is refused.
+func (r *tpmRegister) certificates() ([][]byte, error) {
+	cert, err := r.device.IAKCertificate()
+	// TPM_RC_HANDLE: the NV index configured for the certificate was never
+	// written.
+	if errors.Is(err, tpm2.ErrIAKCertNotFound) || errors.Is(err, tpm2.ErrCertStoreNotConfigured) || errors.Is(err, gotpm.TPMRCHandle) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, tpmError(ErrDevice, "read the attestation key's certificate", err)
+	}
+	if cert == nil {
+		return nil, tpmError(ErrDevice, "the TPM returned no certificate for the attestation key", nil)
+	}
+	attrs, err := r.device.IAKAttributes()
+	if err != nil {
+		return nil, tpmError(ErrDevice, "read the attestation key", err)
+	}
+	if attrs == nil || attrs.TPMAttributes == nil {
+		return nil, tpmError(ErrDevice, "the TPM has no attestation key", nil)
+	}
+	key, err := x509.ParsePKIXPublicKey(attrs.TPMAttributes.PublicKeyBytes)
+	if err != nil {
+		return nil, tpmError(ErrDevice, "parse the attestation key", err)
+	}
+	if pub, ok := cert.PublicKey.(interface{ Equal(crypto.PublicKey) bool }); !ok || !pub.Equal(key) {
+		return nil, tpmError(ErrEvidence, "the certificate is of another key than the attestation key", nil)
+	}
+	return [][]byte{bytes.Clone(cert.Raw)}, nil
 }
 
 // read returns the values of pcrs in the register's bank.
