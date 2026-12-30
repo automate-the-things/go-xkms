@@ -129,7 +129,6 @@ var canonicalCapabilities = map[string]capability{
 	"ca.tcg.enrollComplete": {GRPC: "CompleteDeviceEnrollment", MCP: "xkms.ca.tcg.enroll-complete", REST: "POST /api/v1/ca/tcg/enroll/complete"},
 	// Disabled by owner ruling 2026: the standalone AK certificate command issues without TPM-residency proof (#3013).
 	// "ca.tcg.issueAK":            {GRPC: "IssueAKCertificate", MCP: "xkms.ca.tcg.issue-ak", REST: "POST /api/v1/ca/tcg/ak"},
-	"ca.tcg.issueEK":            {GRPC: "IssueEKCertificate", MCP: "xkms.ca.tcg.issue-ek", REST: "POST /api/v1/ca/tcg/ek"},
 	"ca.tcg.issueLAK":           {GRPC: "IssueLAKCertificate", MCP: "xkms.ca.tcg.issue-lak", REST: "POST /api/v1/ca/tcg/lak"},
 	"ca.tcg.signCSR":            {GRPC: "SignTCGCSR", MCP: "xkms.ca.tcg.sign-csr", REST: "POST /api/v1/ca/tcg/sign-csr"},
 	"certs.delete":              {GRPC: "DeleteCert", MCP: "xkms.deleteCert", REST: "DELETE /api/v1/certs/{id}"},
@@ -156,7 +155,7 @@ var canonicalCapabilities = map[string]capability{
 	"keys.copy":                 {GRPC: "CopyKey", MCP: "xkms.copyKey", REST: "POST /api/v1/keys/copy"},
 	"keys.decrypt":              {GRPC: "Decrypt", MCP: "xkms.decrypt", REST: "POST /api/v1/keys/{id}/decrypt"},
 	"keys.delete":               {GRPC: "DeleteKey", MCP: "xkms.deleteKey", REST: "DELETE /api/v1/keys/{id}"},
-	"keys.derive":               {GRPC: "DeriveKey", MCP: "xkms.deriveKey", REST: ""},
+	"keys.derive":               {GRPC: "DeriveKey", MCP: "xkms.deriveKey", REST: "POST /api/v1/keys/derive"},
 	"keys.deriveECDH":           {GRPC: "DeriveKeyECDH", MCP: "xkms.deriveKeyECDH", REST: "POST /api/v1/keys/derive-ecdh"},
 	"keys.encrypt":              {GRPC: "Encrypt", MCP: "xkms.encrypt", REST: "POST /api/v1/keys/{id}/encrypt"},
 	"keys.encryptAsym":          {GRPC: "EncryptAsym", MCP: "xkms.asymmetricEncrypt", REST: "POST /api/v1/keys/{id}/encrypt-asym"},

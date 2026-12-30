@@ -10,6 +10,14 @@ import (
 
 const vtpmInstancesTarget = "integration-test-vtpm-instances"
 
+// rootSuiteTargets maps each target that runs its suite as root to the
+// directory of that suite.
+var rootSuiteTargets = map[string]string{
+	vtpmInstancesTarget: "./test/integration/vtpm-instances",
+	// SPEC row luks-key-release: a modified block fails to read (#4064).
+	"integration-test-luks-key-release-root": "./test/integration/luks-key-release",
+}
+
 // runRootSuite runs scripts/run-root-suite.sh as uid (a fake id on PATH)
 // over a test binary that prints out and exits with code. It returns the
 // script's output, its error and the binary's path.
@@ -66,10 +74,10 @@ func TestRootSuiteRefusesANormalUser(t *testing.T) {
 	}
 }
 
-// runVTPMInstancesFromHost runs the target outside the devcontainer against a
+// runRootTargetFromHost runs target outside the devcontainer against a
 // docker that logs its calls and fails the exec of a go command with goExit.
 // It returns make's output, the devcontainer's `bash -c` calls and the error.
-func runVTPMInstancesFromHost(t *testing.T, goExit string) (string, []string, error) {
+func runRootTargetFromHost(t *testing.T, target, goExit string) (string, []string, error) {
 	t.Helper()
 	dir := t.TempDir()
 	log := filepath.Join(dir, "docker.log")
@@ -81,7 +89,7 @@ func runVTPMInstancesFromHost(t *testing.T, goExit string) (string, []string, er
 		}
 	}
 	env = append(env, "MAKEFLAGS=", "MFLAGS=", "MAKELEVEL=", "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	out, err := runMakeReal(t, env, vtpmInstancesTarget, "IT_PROJECT=go-xkms-ci-7-1-8", "GOMODAUTH_FILE="+filepath.Join(dir, "gomodauth.env"))
+	out, err := runMakeReal(t, env, target, "IT_PROJECT=go-xkms-ci-7-1-8", "GOMODAUTH_FILE="+filepath.Join(dir, "gomodauth.env"))
 	logged, readErr := os.ReadFile(log)
 	if readErr != nil {
 		t.Fatalf("docker was never called: %v\n%s", readErr, out)
@@ -95,30 +103,34 @@ func runVTPMInstancesFromHost(t *testing.T, goExit string) (string, []string, er
 	return out, execs, err
 }
 
-// TestVTPMInstancesTargetRunsOnlyTheBinaryAsRoot holds that the normal user
+// TestRootSuiteTargetsRunOnlyTheBinaryAsRoot holds that the normal user
 // compiles the suite and root runs nothing but the compiled binary: a go
 // command run as root leaves files the normal user cannot write in the caches.
-func TestVTPMInstancesTargetRunsOnlyTheBinaryAsRoot(t *testing.T) {
-	out, execs, err := runVTPMInstancesFromHost(t, "0")
-	if err != nil {
-		t.Fatalf("%s failed: %v\n%s", vtpmInstancesTarget, err, out)
-	}
-	if len(execs) != 2 {
-		t.Fatalf("want a build and a run in the devcontainer, got %q", execs)
-	}
-	build, run := execs[0], execs[1]
-	if strings.Contains(build, "--user") || !strings.Contains(build, " test -c ") || !strings.Contains(build, "./test/integration/vtpm-instances") {
-		t.Errorf("the build is not a go test -c of the suite as the normal user: %s", build)
-	}
-	if !strings.Contains(run, " exec -T --user 0:0 ") || !strings.Contains(run, "scripts/run-root-suite.sh "+vtpmInstancesTarget+" ") {
-		t.Errorf("the run is not scripts/run-root-suite.sh as root: %s", run)
-	}
-	if strings.Contains(run, " test -c ") || strings.Contains(run, "go test") {
-		t.Errorf("root runs a go command: %s", run)
-	}
+func TestRootSuiteTargetsRunOnlyTheBinaryAsRoot(t *testing.T) {
+	for target, dir := range rootSuiteTargets {
+		t.Run(target, func(t *testing.T) {
+			out, execs, err := runRootTargetFromHost(t, target, "0")
+			if err != nil {
+				t.Fatalf("%s failed: %v\n%s", target, err, out)
+			}
+			if len(execs) != 2 {
+				t.Fatalf("want a build and a run in the devcontainer, got %q", execs)
+			}
+			build, run := execs[0], execs[1]
+			if strings.Contains(build, "--user") || !strings.Contains(build, " test -c ") || !strings.Contains(build, dir) {
+				t.Errorf("the build is not a go test -c of the suite as the normal user: %s", build)
+			}
+			if !strings.Contains(run, " exec -T --user 0:0 ") || !strings.Contains(run, "scripts/run-root-suite.sh "+target+" ") {
+				t.Errorf("the run is not scripts/run-root-suite.sh as root: %s", run)
+			}
+			if strings.Contains(run, " test -c ") || strings.Contains(run, "go test") {
+				t.Errorf("root runs a go command: %s", run)
+			}
 
-	out, execs, err = runVTPMInstancesFromHost(t, "1")
-	if err == nil || len(execs) != 1 {
-		t.Fatalf("a failed build did not stop the target: err = %v, execs %q\n%s", err, execs, out)
+			out, execs, err = runRootTargetFromHost(t, target, "1")
+			if err == nil || len(execs) != 1 {
+				t.Fatalf("a failed build did not stop the target: err = %v, execs %q\n%s", err, execs, out)
+			}
+		})
 	}
 }

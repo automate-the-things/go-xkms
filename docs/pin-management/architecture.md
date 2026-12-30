@@ -120,6 +120,31 @@ operation:
 - **Lockout is a real, sometimes terminal, state.** A PKCS#11 token that
   exhausts its retry counter is permanently unusable. `GetLockoutStatus` is not
   informational decoration.
+- **The lockout after wrong PINs is per backend.** A backend that has a lockout of
+  its own is the mechanism for its PIN: go-xkms counts nothing there and sets no
+  number. The software store's lockout is a software one, built once, in go-qrdb's
+  software PIN backend; go-xkms adds no count of its own to it. There is no setting for the number of wrong PINs.
+
+  | Who checks the PIN | Who limits wrong PINs | What go-xkms does |
+  |---|---|---|
+  | a TPM | the TPM. The user PIN is the authorization of a storage key under dictionary-attack protection | reads the counter, the limit and the recovery time and shows them; resets the counter with the lockout authorization. It never sets the TPM's limits: they are the ones the TPM has |
+  | a PKCS#11 token | the token | passes the token's refusal on. It sets no limit and reads no counter |
+  | a FIDO2 security key | the key | reads the attempts left and shows them after a wrong PIN |
+  | go-xkms's software store | go-qrdb's software PIN backend (go-qrdb#3733): five wrong PINs in a row lock the PIN, and each further wrong PIN doubles the lock, up to one hour | passes the first lock down, `pin.lockout_duration` (#4420): five minutes unless set, from one minute to one hour; a value outside is refused at start. It counts nothing |
+  | go-xkms's own PKCS#11 module | the module: three wrong PINs in a row, for the user PIN and for the Security Officer PIN | the number is fixed |
+  | go-xkms's own FIDO2 authenticator | the authenticator: eight by default, for the PIN and for the Security Officer PIN | eight is the most CTAP allows |
+
+  The key backends (`pkg/backend`, `pkg/keyprovider`) and the case each is:
+
+  | Key backend | PIN | Lockout |
+  |---|---|---|
+  | `tpm2` | the user PIN | the TPM's dictionary-attack lockout |
+  | `pkcs11` | the user PIN and the Security Officer PIN of the token, module or card | the token's own PIN counter |
+  | `phone` | the PINs of the phone, which the phone checks | the phone's own; go-xkms passes the refusal on |
+  | `software`, `symmetric`, `quantum`, `frost`, the PKCS#8 store | none of their own. A PIN in front of them is the PIN service's | that of the PIN service's backend: the TPM's, the token's or the software lockout |
+  | `imxedgelock` | none | none |
+  | `awskms`, `gcpkms`, `azurekv`, `vault` | none: the service authenticates go-xkms by its credentials | none |
+
 - **`ResetLockout` requires the lockout authorization**, which is a different
   and higher credential than the user PIN.
 - **The selected strategy is a security property.** A deployment that expected
