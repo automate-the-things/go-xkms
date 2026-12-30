@@ -65,6 +65,7 @@ func TestSignCSR_MapsSPIFFEKindRefusals(t *testing.T) {
 			Kind: spiffe.KindService, Permission: "certs:issue_service", Err: errors.New("denied"),
 		}, codes.PermissionDenied},
 		{"foreign tenant", qrdbsdk.ErrTenantMissing, codes.NotFound},
+		{"ak profile refused", &xkms.ErrCAOperation{Operation: "sign csr", Err: ca.ErrAKProfileRefused}, codes.PermissionDenied},
 		{"ca failure", errors.New("sign failed"), codes.Internal},
 	}
 	for _, tt := range tests {
@@ -73,6 +74,34 @@ func TestSignCSR_MapsSPIFFEKindRefusals(t *testing.T) {
 			svc.SetCA(&mockCASignCSR{err: tt.err})
 
 			_, err := svc.SignCSR(context.Background(), &pb.SignCSRRequest{CsrPem: []byte("csr")})
+			st, ok := status.FromError(err)
+			require.True(t, ok)
+			assert.Equal(t, tt.want, st.Code())
+		})
+	}
+}
+
+// TestIssueCertificate_AKProfileRefusedIsPermissionDenied proves generic
+// issuance refusing an AK profile reaches the wire as PermissionDenied, a
+// permanent policy refusal, not Internal (owner ruling 2026, #3140); any
+// other CA failure stays Internal.
+func TestIssueCertificate_AKProfileRefusedIsPermissionDenied(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want codes.Code
+	}{
+		{"ak profile refused", &xkms.ErrCAOperation{Operation: "issue certificate", Err: ca.ErrAKProfileRefused}, codes.PermissionDenied},
+		{"ca failure", errors.New("issue failed"), codes.Internal},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			svc := NewService(nil, nil, nil)
+			svc.SetCA(&mockCAIssue{err: tt.err})
+
+			_, err := svc.IssueCertificate(context.Background(), &pb.IssueCertificateRequest{
+				CommonName: "ak", Profile: "tcg-ak",
+			})
 			st, ok := status.FromError(err)
 			require.True(t, ok)
 			assert.Equal(t, tt.want, st.Code())

@@ -2370,17 +2370,43 @@ func (ca *CA) signCSR(ctx context.Context, csrPEM []byte, opts *SignOptions, req
 	return ca.signVerifiedCSR(ctx, csr, opts, request)
 }
 
-// refuseAKProfile returns ErrAKProfileRefused when name selects the tcg-ak or
-// tcg-iak profile. Generic issuance takes a public key without proof that it
-// is resident in a TPM, so attestation key certificates are issued only by
-// device enrollment, which loads those profiles itself and never reaches the
-// generic paths (owner ruling 2026, #3013).
-func refuseAKProfile(name string) error {
+// resolveIssuanceProfile looks name up once and refuses it with
+// ErrAKProfileRefused when it is the tcg-ak or tcg-iak profile, by its name
+// or by a registry key resolving to either. Generic issuance takes a public
+// key without proof that it is resident in a TPM, so attestation key
+// certificates are issued only by device enrollment, which loads those
+// profiles itself and never reaches the generic paths (owner ruling 2026,
+// #3013). An empty name resolves to no profile; a failed lookup is returned.
+// The provider returned is the one the caller must issue under: a second
+// lookup could answer differently once the alias is re-registered.
+func (ca *CA) resolveIssuanceProfile(name string) (ProfileProvider, error) {
+	if isAKProfileName(name) {
+		return nil, ErrAKProfileRefused
+	}
+	if name == "" {
+		return nil, nil
+	}
+	provider, err := ca.Profiles().Get(name)
+	if err != nil {
+		return nil, err
+	}
+	if provider == nil {
+		return nil, ErrProfileNotFound
+	}
+	if isAKProfileName(provider.Name()) {
+		return nil, ErrAKProfileRefused
+	}
+	return provider, nil
+}
+
+// isAKProfileName reports whether name is the tcg-ak or tcg-iak profile name,
+// whatever the case or surrounding space.
+func isAKProfileName(name string) bool {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case ProfileNameTCGAttestationKey, ProfileNameTCGInitialAK:
-		return ErrAKProfileRefused
+		return true
 	}
-	return nil
+	return false
 }
 
 // signVerifiedCSR issues a certificate for a certificate request whose key
@@ -2393,9 +2419,17 @@ func (ca *CA) signVerifiedCSR(ctx context.Context, csr *x509.CertificateRequest,
 	if err := checkCSRFleetAgentClaim(csr); err != nil {
 		return nil, err
 	}
+	// The profile is resolved once: a caller that already resolved and checked
+	// it passes the provider on, so a re-registered alias cannot change it.
+	var profile ProfileProvider
 	if opts != nil {
-		if err := refuseAKProfile(opts.Profile); err != nil {
-			return nil, err
+		profile = opts.resolvedProfile
+		if profile == nil {
+			resolved, err := ca.resolveIssuanceProfile(opts.Profile)
+			if err != nil {
+				return nil, err
+			}
+			profile = resolved
 		}
 	}
 
@@ -2468,13 +2502,7 @@ func (ca *CA) signVerifiedCSR(ctx context.Context, csr *x509.CertificateRequest,
 	// Resolve the requested profile. Its key usage, extended key usage and
 	// default validity seed the template here; the profile's Apply runs once
 	// the template is complete so extensions it owns land on the certificate.
-	var profile ProfileProvider
-	if opts != nil && opts.Profile != "" {
-		resolved, err := ca.Profiles().Get(opts.Profile)
-		if err != nil {
-			return nil, err
-		}
-		profile = resolved
+	if profile != nil {
 		keyUsage = profile.KeyUsage()
 		extKeyUsage = profile.ExtKeyUsage()
 		if opts.ValidityDays == 0 {
@@ -2870,7 +2898,10 @@ func (ca *CA) IssueCertificateWithProfile(ctx context.Context, request *Certific
 	if !ca.initialized.Load() {
 		return nil, ErrNotInitialized
 	}
-	if err := refuseAKProfile(profile); err != nil {
+	// The profile is resolved once, here, and the provider checked is the one
+	// signing applies: no key is generated for a profile that is refused.
+	resolvedProfile, err := ca.resolveIssuanceProfile(profile)
+	if err != nil {
 		return nil, err
 	}
 
@@ -2905,6 +2936,7 @@ func (ca *CA) IssueCertificateWithProfile(ctx context.Context, request *Certific
 		SPIFFEKind:        request.SPIFFEKind,
 		SPIFFEName:        request.SPIFFEName,
 		ExtraExtensions:   request.ExtraExtensions,
+		resolvedProfile:   resolvedProfile,
 	}
 
 	// Sign the CSR, forwarding the originating request so the profile sees the
