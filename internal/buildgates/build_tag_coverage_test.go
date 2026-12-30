@@ -108,9 +108,10 @@ func lintPasses(t *testing.T) []lintPass {
 	return append(passes, narrowVetPasses(t, "")...)
 }
 
-// vetCommand is a command of VET_PASSES that starts with cd, as make -n vet
-// prints it: one quoted word of the scripts/run-passes.sh line.
-var vetCommand = regexp.MustCompile(`'(cd [^']*)'`)
+// vetCommand is a command of VET_PASSES that runs in a directory it changes to,
+// as make -n vet prints it: one quoted word of the scripts/run-passes.sh line,
+// from its cd on, after the check of the LINT_BASE scope.
+var vetCommand = regexp.MustCompile(`'[^']*; (cd [^']*)'`)
 
 // wholeModuleVet is a vet_module_pass command: a whole module, which
 // lintPasses reads from the tag sets.
@@ -470,7 +471,7 @@ func TestSwtpmLintPassFollowsTheScope(t *testing.T) {
 				if err := os.WriteFile(scope, []byte("#!/bin/sh\necho '"+tt.scope+"'\n"), 0o700); err != nil {
 					t.Fatal(err)
 				}
-				args = append(args, "LINT_BASE=HEAD", "LINT_SCOPE="+scope)
+				args = append(args, "LINT_BASE=HEAD", "LINT_SCOPE_SCRIPT="+scope)
 			}
 			t.Setenv("PATH", filepath.Dir(lint)+string(os.PathListSeparator)+os.Getenv("PATH"))
 			runGoTestPkgsMake(t, args...)

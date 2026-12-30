@@ -40,13 +40,15 @@ func init() {
 //   - "session_token" (string): AWS session token (optional)
 //   - "endpoint" (string): Custom KMS endpoint (optional, for the Floci emulator)
 //   - "key_id" (string): Default KMS key ID or ARN (optional)
+//   - "credential_source" (cloudidentity.Source): supplies the credential; when it is
+//     there, no other credential is used (optional)
 //   - "key_storage" (storage.Backend): where key metadata is kept (optional, in memory if absent)
 //   - "cert_storage" (storage.Backend): required by the backend's Validate, which only
 //     checks that it is there; the keystore saves certificates elsewhere, see
 //     AutoConfig.BackendConfigs (optional, in memory if absent)
 //
-// A "key_storage" or "cert_storage" that is present but nil or of another type
-// fails with ErrInvalidBackendConfigValue.
+// A "credential_source", "key_storage" or "cert_storage" that is present but nil
+// or of another type fails with ErrInvalidBackendConfigValue.
 func newAWSKMSKeyProvider(config map[string]interface{}) (types.KeyProvider, error) {
 	cfg, err := awsKMSFactoryConfig(config)
 	if err != nil {
@@ -66,7 +68,11 @@ func awsKMSFactoryConfig(config map[string]interface{}) (*awskms.Config, error) 
 	if err != nil {
 		return nil, err
 	}
-	awsConfig := &awskms.Config{KeyStorage: keyStorage, CertStorage: certStorage}
+	source, err := cloudCredentialSource(config, BackendAWSKMS)
+	if err != nil {
+		return nil, err
+	}
+	awsConfig := &awskms.Config{KeyStorage: keyStorage, CertStorage: certStorage, Credentials: source}
 
 	if region, ok := config["region"].(string); ok {
 		awsConfig.Region = region
