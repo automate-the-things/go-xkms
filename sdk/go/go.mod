@@ -7,6 +7,7 @@ require (
 	github.com/google/go-tpm v0.9.8
 	github.com/gorilla/mux v1.8.1
 	github.com/jeremyhahn/go-enclave v0.13.23-alpha
+	github.com/jeremyhahn/go-luks2 v1.0.45-alpha
 	github.com/jeremyhahn/go-qrdb/sdk/go v0.59.82-alpha
 	github.com/jeremyhahn/go-truststrap v0.7.1-alpha
 	github.com/jeremyhahn/go-xkms v0.70.0-alpha
@@ -136,7 +137,6 @@ require (
 	github.com/jchv/go-winloader v0.0.0-20250406163304-c1995be93bd1 // indirect
 	github.com/jeremyhahn/go-codec v1.5.1-alpha // indirect
 	github.com/jeremyhahn/go-frost v0.3.1-alpha // indirect
-	github.com/jeremyhahn/go-luks2 v1.0.45-alpha // indirect
 	github.com/jeremyhahn/go-objstore v0.9.2-alpha // indirect
 	github.com/jeremyhahn/go-qrdb v0.59.82-alpha // indirect
 	github.com/jeremyhahn/go-quicraft v1.0.0-rc.2 // indirect
@@ -247,7 +247,7 @@ require (
 	google.golang.org/api v0.319.0 // indirect
 	google.golang.org/genproto v0.0.0-20261123191846-1e707ab9fbc2 // indirect
 	google.golang.org/genproto/googleapis/api v0.0.0-20261208174415-ec42e8b014cb // indirect
-	google.golang.org/genproto/googleapis/rpc v0.0.0-20261208174415-ec42e8b014cb // indirect
+	google.golang.org/genproto/googleapis/rpc v0.0.0-20261221170044-6871568f69e5 // indirect
 	gopkg.in/natefinch/lumberjack.v2 v2.2.1 // indirect
 	gopkg.in/src-d/go-errors.v1 v1.0.0 // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
