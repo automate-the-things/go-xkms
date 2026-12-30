@@ -45,10 +45,69 @@ func stackDocs(files []string, content map[string]string) ([]*yaml.Node, error) 
 		if doc.Kind == yaml.DocumentNode {
 			doc = doc.Content[0]
 		}
+		doc, err := resolveAliases(doc, nil)
+		if err != nil {
+			return nil, fmt.Errorf("parse %s: %w", f, err)
+		}
 		applyStackTags(doc, nil, docs)
 		docs = append(docs, doc)
 	}
 	return docs, nil
+}
+
+// resolveAliases returns a copy of n without aliases and merge keys. Each use
+// of an anchor gets a copy of its own, so that a tag applied to one user leaves
+// the others alone. within holds the anchors n is part of.
+func resolveAliases(n *yaml.Node, within []*yaml.Node) (*yaml.Node, error) {
+	if n.Kind == yaml.AliasNode {
+		if slices.Contains(within, n.Alias) {
+			return nil, fmt.Errorf("line %d: the anchor %s holds itself", n.Line, n.Value)
+		}
+		return resolveAliases(n.Alias, append(slices.Clone(within), n.Alias))
+	}
+	resolved := *n
+	resolved.Anchor = ""
+	resolved.Content = nil
+	var merges []*yaml.Node
+	for i, e := range n.Content {
+		merged := n.Kind == yaml.MappingNode && n.Content[i-i%2].Tag == "!!merge"
+		if merged && i%2 == 0 {
+			continue
+		}
+		e, err := resolveAliases(e, within)
+		if err != nil {
+			return nil, err
+		}
+		switch {
+		case !merged:
+			resolved.Content = append(resolved.Content, e)
+		case e.Kind == yaml.SequenceNode:
+			merges = append(merges, e.Content...)
+		default:
+			merges = append(merges, e)
+		}
+	}
+	for _, m := range merges {
+		if m.Kind != yaml.MappingNode {
+			return nil, fmt.Errorf("line %d: a merge key takes a mapping or a list of mappings", m.Line)
+		}
+		mergeStackKeys(&resolved, m)
+	}
+	return &resolved, nil
+}
+
+// mergeStackKeys adds the keys of from that n does not have: a key beside the
+// merge, and one of an earlier merge, wins.
+func mergeStackKeys(n, from *yaml.Node) {
+	for i := 0; i+1 < len(from.Content); i += 2 {
+		held := false
+		for j := 0; j+1 < len(n.Content); j += 2 {
+			held = held || n.Content[j].Value == from.Content[i].Value
+		}
+		if !held {
+			n.Content = append(n.Content, from.Content[i], from.Content[i+1])
+		}
+	}
 }
 
 // applyStackTags applies the tags below n, whose keys from the root of its file
@@ -68,9 +127,6 @@ func applyStackTags(n *yaml.Node, at []string, earlier []*yaml.Node) {
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		key, value := n.Content[i], n.Content[i+1]
 		tag := value.Tag
-		if value.Kind == yaml.AliasNode {
-			tag = value.Alias.Tag
-		}
 		below := append(slices.Clone(at), key.Value)
 		if tag == "!reset" || tag == "!override" {
 			for _, doc := range earlier {
@@ -562,6 +618,56 @@ func TestComposeTestStackCheckCatchesARegression(t *testing.T) {
 
 // TestComposeCheckoutMountCheckCatchesARegression: only a bind mount of the
 // checkout root at /workspace passes, read after the overlay is merged.
+// TestComposeStackTagBelowAnAlias: a tag of the overlay reaches a service that
+// is built from an anchor, and only that service: u, the second user of the
+// anchor, keeps the library that is not installed.
+func TestComposeStackTagBelowAnAlias(t *testing.T) {
+	const lib = "/usr/lib/softhsm/libsofthsm2.so"
+	const other = "/usr/local/lib/softhsm/libsofthsm2.so"
+	const common = "x-common: &common {build: ., environment: {PKCS11_LIBRARY: " + other + "}}\n"
+	const reset = "services: {s: {environment: !reset {}}}"
+	for _, c := range []struct {
+		name, base, overlay string
+	}{
+		{"an alias", common + "services: {s: *common, u: *common}", reset},
+		{"an alias of the first service", "services: {u: &u {build: ., environment: [PKCS11_LIBRARY=" + other + "]}, s: *u}", reset},
+		{"an alias of a later user", "services: {s: &s {build: ., environment: [PKCS11_LIBRARY=" + other + "]}, u: *s}", reset},
+		{"a merge", common + "services: {s: {<<: *common, restart: 'no'}, u: {<<: *common}}", reset},
+		{"a merge of a list", "x-image: &image {build: .}\n" + common + "services: {s: {<<: [*image, *common]}, u: {<<: [*image, *common]}}", reset},
+		{"a merge of a merge", common + "x-more: &more {<<: *common, restart: 'no'}\nservices: {s: {<<: *more}, u: {<<: *more}}", reset},
+		{"an alias below the service", "x-env: &env {PKCS11_LIBRARY: " + other + "}\nservices: {s: {build: ., environment: *env}, u: {build: ., environment: *env}}", "services: {s: {environment: {PKCS11_LIBRARY: !reset null}}}"},
+		{"an override", common + "services: {s: *common, u: *common}", "services: {s: {environment: !override {X: y}}}"},
+		{"a tag in the overlay's own anchor", common + "services: {s: *common, u: *common}", "x-none: &none {environment: !reset {}}\nservices: {s: *none}"},
+		{"a tag in the overlay's own merge", common + "services: {s: *common, u: *common}", "x-none: &none {environment: !reset {}}\nservices: {s: {<<: *none}}"},
+		{"a key beside the merge", common + "services: {s: {<<: *common, environment: {PKCS11_LIBRARY: " + lib + "}}, u: *common}", "services: {}"},
+		{"a key of the first merge in a list", "x-lib: &lib {environment: {PKCS11_LIBRARY: " + lib + "}}\n" + common + "services: {s: {<<: [*lib, *common]}, u: *common}", "services: {}"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			content := map[string]string{"base": c.base, "overlay": c.overlay}
+			problems, _, err := testStackProblems([]string{"base", "overlay"}, content, lib)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(problems) != 1 || !strings.HasPrefix(problems[0], "service u sets PKCS11_LIBRARY=") {
+				t.Errorf("got problems %q; want one, the library of service u", problems)
+			}
+		})
+	}
+	for _, c := range []struct {
+		name, base string
+	}{
+		{"an anchor that holds itself", "services: {s: &s {build: ., environment: *s}}"},
+		{"an anchor that merges itself", "services: {s: &s {<<: *s}}"},
+		{"a merge of a word", "services: {s: {<<: x}}"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if _, _, err := testStackProblems([]string{"base"}, map[string]string{"base": c.base}, lib); err == nil {
+				t.Error("got no error")
+			}
+		})
+	}
+}
+
 func TestComposeCheckoutMountCheckCatchesARegression(t *testing.T) {
 	for _, c := range []struct {
 		name, base, overlay string
