@@ -19,6 +19,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rsa"
 	_ "crypto/sha256" // registers SHA-256
 	_ "crypto/sha512" // registers SHA-384 and SHA-512
@@ -37,6 +38,13 @@ import (
 // its signature algorithm.
 const algorithmMember = "signatureAlgorithm"
 
+// ML-DSA-65 (FIPS 204) signs the message itself with an empty context. Its
+// name is its key algorithm too: a key has one parameter set.
+const (
+	nameMLDSA65 = cryptoagility.Name(types.QuantumAlgorithmMLDSA65)
+	keyMLDSA65  = types.KeyAlgorithmString(types.QuantumAlgorithmMLDSA65)
+)
+
 // algorithm is how one signature algorithm name signs.
 type algorithm struct {
 	key  types.KeyAlgorithmString
@@ -51,6 +59,8 @@ var algorithms = map[cryptoagility.Name]algorithm{
 	cryptoagility.Name(types.SigECDSAWithSHA384):  {key: types.AlgorithmECDSA, hash: crypto.SHA384},
 	cryptoagility.Name(types.SigECDSAWithSHA512):  {key: types.AlgorithmECDSA, hash: crypto.SHA512},
 	cryptoagility.Name(types.SigEd25519):          {key: types.AlgorithmEd25519},
+
+	nameMLDSA65:                                   {key: keyMLDSA65},
 	cryptoagility.Name(types.SigSHA256WithRSA):    {key: types.AlgorithmRSA, hash: crypto.SHA256},
 	cryptoagility.Name(types.SigSHA384WithRSA):    {key: types.AlgorithmRSA, hash: crypto.SHA384},
 	cryptoagility.Name(types.SigSHA512WithRSA):    {key: types.AlgorithmRSA, hash: crypto.SHA512},
@@ -59,9 +69,26 @@ var algorithms = map[cryptoagility.Name]algorithm{
 	cryptoagility.Name(types.SigSHA512WithRSAPSS): {key: types.AlgorithmRSA, hash: crypto.SHA512, pss: true},
 }
 
-// keyAlgorithm returns the key algorithm of publicKey. A key that is nil, or
-// that no signature can verify under, is ErrUnsupportedKey, so nothing after
-// this check meets one.
+// standardKey returns publicKey as the standard library's type. Only an
+// ML-DSA key has another form, that of the backend that holds it, which the
+// policies do not read. Any other key is returned as it is.
+func standardKey(publicKey crypto.PublicKey) (crypto.PublicKey, error) {
+	backendKey, ok := publicKey.(interface {
+		MLDSA() (*mldsa.PublicKey, error)
+	})
+	if !ok {
+		return publicKey, nil
+	}
+	key, err := backendKey.MLDSA()
+	if err != nil {
+		return nil, &errs.Joined{Lead: ErrUnsupportedKey, Detail: "ml-dsa: malformed public key", Cause: err}
+	}
+	return key, nil
+}
+
+// keyAlgorithm returns the key algorithm of publicKey, a standardKey. A key
+// that is nil, or that no signature can verify under, is ErrUnsupportedKey,
+// so nothing after this check meets one.
 func keyAlgorithm(publicKey crypto.PublicKey) (types.KeyAlgorithmString, error) {
 	switch key := publicKey.(type) {
 	case *rsa.PublicKey:
@@ -90,6 +117,11 @@ func keyAlgorithm(publicKey crypto.PublicKey) (types.KeyAlgorithmString, error) 
 			return "", &errs.Detail{Err: ErrUnsupportedKey, Detail: "ed25519: public key of " + strconv.Itoa(len(key)) + " bytes"}
 		}
 		return types.AlgorithmEd25519, nil
+	case *mldsa.PublicKey:
+		if key == nil || *key == (mldsa.PublicKey{}) {
+			return "", &errs.Detail{Err: ErrUnsupportedKey, Detail: "ml-dsa: malformed public key"}
+		}
+		return types.KeyAlgorithmString(key.Parameters().String()), nil
 	}
 	return "", &errs.Detail{Err: ErrUnsupportedKey, Detail: fmt.Sprintf("%T", publicKey)}
 }

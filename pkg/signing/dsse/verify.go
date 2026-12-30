@@ -52,6 +52,10 @@ func Verify(env *Envelope, publicKey crypto.PublicKey, opts VerifyOptions) (Sign
 	if env == nil || len(env.Signatures) == 0 {
 		return Signature{}, ErrUnsigned
 	}
+	publicKey, err := standardKey(publicKey)
+	if err != nil {
+		return Signature{}, err
+	}
 	if _, err := keyAlgorithm(publicKey); err != nil {
 		return Signature{}, err
 	}
