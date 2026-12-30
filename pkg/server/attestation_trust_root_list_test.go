@@ -20,6 +20,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/internal/daotestutil"
+	"github.com/jeremyhahn/go-xkms/pkg/signing/dsse"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
@@ -33,12 +34,12 @@ func signedTrustRootList(t *testing.T, key *ecdsa.PrivateKey, cert *x509.Certifi
 	}
 	payload, err := json.Marshal(list)
 	require.NoError(t, err)
-	digest := sha256.Sum256(truststore.RootListPAE(payload))
+	digest := sha256.Sum256(dsse.PAE(truststore.RootListPayloadType, payload))
 	sig, err := ecdsa.SignASN1(rand.Reader, key, digest[:])
 	require.NoError(t, err)
-	signed, err := json.Marshal(truststore.RootListEnvelope{
+	signed, err := json.Marshal(dsse.Envelope{
 		PayloadType: truststore.RootListPayloadType, Payload: payload,
-		Signatures: []truststore.RootListSignatureItem{{KeyID: truststore.Fingerprint(cert), Sig: sig}},
+		Signatures: []dsse.Signature{{KeyID: truststore.Fingerprint(cert), Sig: sig}},
 	})
 	require.NoError(t, err)
 	return signed

@@ -14,6 +14,7 @@
 package truststore
 
 import (
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
@@ -24,10 +25,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/internal/trustrootlist"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
+	"github.com/jeremyhahn/go-xkms/pkg/signing/dsse"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // RootListPayloadType is the DSSE payload type of a signed trust-root list
@@ -56,6 +59,10 @@ var (
 	// sequence or a root that is not a CA certificate.
 	ErrRootListInvalid = errors.New("truststore: invalid trust-root list")
 
+	// errNoAuthoritySignature is the cause of ErrRootListAuthority for a
+	// list with no signature whose keyid is the authority's.
+	errNoAuthoritySignature = errors.New("truststore: no signature names the authority")
+
 	// errRootListManaged is returned for a removal or reclassification of
 	// a root a held signed list carries, or of a root of a purpose a list
 	// replaced: only a newer signed list changes those roots.
@@ -83,20 +90,9 @@ type RootList struct {
 	IssuedAt time.Time `json:"issued_at"`
 	// Roots are the DER certificates of the purpose's roots.
 	Roots [][]byte `json:"roots"`
-}
-
-// RootListEnvelope is a DSSE envelope over a RootList.
-type RootListEnvelope struct {
-	PayloadType string                  `json:"payloadType"`
-	Payload     []byte                  `json:"payload"`
-	Signatures  []RootListSignatureItem `json:"signatures"`
-}
-
-// RootListSignatureItem is one DSSE signature. KeyID is the SHA-256
-// fingerprint of the signer's certificate.
-type RootListSignatureItem struct {
-	KeyID string `json:"keyid"`
-	Sig   []byte `json:"sig"`
+	// SignatureAlgorithm names the algorithm the list is signed with
+	// (dsse.Verify). It is empty in a list that names none.
+	SignatureAlgorithm cryptoagility.Name `json:"signatureAlgorithm,omitempty"`
 }
 
 // RootListPosition records which list a purpose's roots came from.
@@ -119,13 +115,6 @@ type RootListPositioner interface {
 	RootListPositions() ([]RootListPosition, error)
 }
 
-// RootListPAE is the DSSE pre-authentication encoding an authority signs:
-// "DSSEv1" SP LEN(type) SP type SP LEN(body) SP body.
-func RootListPAE(payload []byte) []byte {
-	out := "DSSEv1 " + strconv.Itoa(len(RootListPayloadType)) + " " + RootListPayloadType + " " + strconv.Itoa(len(payload)) + " "
-	return append([]byte(out), payload...)
-}
-
 // verifiedRootList is a list whose signature the authority's key verified.
 type verifiedRootList struct {
 	list     RootList
@@ -144,30 +133,16 @@ func verifyRootList(authority RootListAuthority, signed []byte) (*verifiedRootLi
 	if !IsAnchorPurpose(authority.Purpose) {
 		return nil, &DetailError{Err: ErrNotAnchorPurpose, Detail: fmt.Sprintf(": root list authority purpose %q", authority.Purpose)}
 	}
-	var env RootListEnvelope
-	if err := json.Unmarshal(signed, &env); err != nil {
-		return nil, &SentinelCauseError{Sentinel: ErrRootListInvalid, Cause: fmt.Errorf("decode envelope: %w", err)}
-	}
-	if env.PayloadType != RootListPayloadType {
-		return nil, &DetailError{Err: ErrRootListInvalid, Detail: fmt.Sprintf(": payload type %q", env.PayloadType)}
-	}
-	if len(env.Signatures) == 0 {
+	env, err := dsse.Parse(signed, RootListPayloadType)
+	if errors.Is(err, dsse.ErrUnsigned) {
 		return nil, ErrRootListUnsigned
 	}
-	authorityID := Fingerprint(authority.Certificate)
-	pae := RootListPAE(env.Payload)
-	verified := false
-	for _, sig := range env.Signatures {
-		if sig.KeyID != authorityID || len(sig.Sig) == 0 {
-			continue
-		}
-		if verifyAuthoritySignature(authority.Certificate, pae, sig.Sig) == nil {
-			verified = true
-			break
-		}
+	if err != nil {
+		return nil, &SentinelCauseError{Sentinel: ErrRootListInvalid, Cause: err}
 	}
-	if !verified {
-		return nil, &DetailError{Err: ErrRootListAuthority, Detail: ": authority " + authorityID}
+	authorityID := Fingerprint(authority.Certificate)
+	if err := verifyAuthoritySignature(authority.Certificate, env); err != nil {
+		return nil, &SentinelCauseError{Sentinel: ErrRootListAuthority, Cause: fmt.Errorf("authority %s: %w", authorityID, err)}
 	}
 
 	var list RootList
@@ -214,32 +189,52 @@ func verifyRootList(authority RootListAuthority, signed []byte) (*verifiedRootLi
 	}, nil
 }
 
-// verifyAuthoritySignature checks sig over msg with the authority
-// certificate's key: ECDSA (SHA-256 on P-256, SHA-384 on P-384, SHA-512 on
-// P-521), Ed25519 or RSA-PSS over SHA-256. Any other key is refused.
-func verifyAuthoritySignature(cert *x509.Certificate, msg, sig []byte) error {
-	var algo x509.SignatureAlgorithm
-	switch key := cert.PublicKey.(type) {
+// verifyAuthoritySignature checks that one of env's signatures whose keyid is
+// the fingerprint of cert verifies under its key, with the algorithm the list
+// names. A list that names none, as lists made before the member did, is
+// verified with the key's own algorithm (unnamedListAlgorithm).
+func verifyAuthoritySignature(cert *x509.Certificate, env *dsse.Envelope) error {
+	unnamed, err := unnamedListAlgorithm(cert.PublicKey)
+	if err != nil {
+		return err
+	}
+	id := Fingerprint(cert)
+	byAuthority := *env
+	byAuthority.Signatures = nil
+	for _, sig := range env.Signatures {
+		if sig.KeyID == id && len(sig.Sig) != 0 {
+			byAuthority.Signatures = append(byAuthority.Signatures, sig)
+		}
+	}
+	if len(byAuthority.Signatures) == 0 {
+		return errNoAuthoritySignature
+	}
+	_, err = dsse.Verify(&byAuthority, cert.PublicKey, dsse.VerifyOptions{
+		Use:     cryptoagility.UseSignedDocument,
+		Unnamed: []cryptoagility.Name{unnamed},
+	})
+	return err
+}
+
+// unnamedListAlgorithm returns the algorithm of a list that names none:
+// ECDSA with SHA-256 on P-256, SHA-384 on P-384 and SHA-512 on P-521,
+// Ed25519, or RSA-PSS over SHA-256. Any other key is no authority's.
+func unnamedListAlgorithm(publicKey crypto.PublicKey) (cryptoagility.Name, error) {
+	switch key := publicKey.(type) {
 	case *ecdsa.PublicKey:
 		switch key.Curve {
 		case elliptic.P256():
-			algo = x509.ECDSAWithSHA256
+			return cryptoagility.Name(types.SigECDSAWithSHA256), nil
 		case elliptic.P384():
-			algo = x509.ECDSAWithSHA384
+			return cryptoagility.Name(types.SigECDSAWithSHA384), nil
 		case elliptic.P521():
-			algo = x509.ECDSAWithSHA512
-		default:
-			return fmt.Errorf("truststore: unsupported authority curve %s", key.Curve.Params().Name)
+			return cryptoagility.Name(types.SigECDSAWithSHA512), nil
 		}
+		return "", fmt.Errorf("truststore: unsupported authority curve %s", key.Curve.Params().Name)
 	case ed25519.PublicKey:
-		algo = x509.PureEd25519
+		return cryptoagility.Name(types.SigEd25519), nil
 	case *rsa.PublicKey:
-		algo = x509.SHA256WithRSAPSS
-	default:
-		return fmt.Errorf("truststore: unsupported authority key %T", cert.PublicKey)
+		return cryptoagility.Name(types.SigSHA256WithRSAPSS), nil
 	}
-	if err := cert.CheckSignature(algo, msg, sig); err != nil {
-		return fmt.Errorf("truststore: verify root list signature: %w", err)
-	}
-	return nil
+	return "", fmt.Errorf("truststore: unsupported authority key %T", publicKey)
 }
