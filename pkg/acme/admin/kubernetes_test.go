@@ -607,9 +607,9 @@ type slowKeys struct {
 	create func(ctx context.Context, make func() (crypto.Signer, error)) (crypto.Signer, error)
 }
 
-func (k *slowKeys) CreateCAKey(ctx context.Context, tenantID, caID string, algo x509.PublicKeyAlgorithm) (crypto.Signer, error) {
+func (k *slowKeys) CreateCAKey(ctx context.Context, tenantID, caID, algorithm string, permit func(crypto.PublicKey) error) (crypto.Signer, error) {
 	return k.create(ctx, func() (crypto.Signer, error) {
-		return k.TenantCAKeys.CreateCAKey(context.WithoutCancel(ctx), tenantID, caID, algo)
+		return k.TenantCAKeys.CreateCAKey(context.WithoutCancel(ctx), tenantID, caID, algorithm, permit)
 	})
 }
 

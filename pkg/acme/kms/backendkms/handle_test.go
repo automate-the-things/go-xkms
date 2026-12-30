@@ -18,7 +18,6 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/x509"
 	"testing"
 	"time"
 
@@ -37,7 +36,7 @@ import (
 func TestHandle_PublicKeyIsACopy(t *testing.T) {
 	ctx := context.Background()
 	svc := NewForBackend(newSoftwareBase(t))
-	created, err := svc.CreateCAKey(ctx, "t-pub", kms.TenantRootCAID, x509.ECDSA)
+	created, err := svc.CreateCAKey(ctx, "t-pub", kms.TenantRootCAID, "ECDSA", nil)
 	require.NoError(t, err)
 	found, err := svc.CASigner(ctx, "t-pub", kms.TenantRootCAID)
 	require.NoError(t, err)
@@ -80,7 +79,7 @@ func (b *stalledListBackend) ListKeys(ctx context.Context) ([]*types.KeyAttribut
 func TestHandle_SignLookupIsBounded(t *testing.T) {
 	base := &stalledListBackend{Backend: newSoftwareBase(t)}
 	svc := NewForBackend(base)
-	signer, err := svc.CreateCAKey(context.Background(), "t-stall", kms.TenantRootCAID, x509.ECDSA)
+	signer, err := svc.CreateCAKey(context.Background(), "t-stall", kms.TenantRootCAID, "ECDSA", nil)
 	require.NoError(t, err)
 	svc.lookupTimeout = 20 * time.Millisecond
 	base.stalled = true

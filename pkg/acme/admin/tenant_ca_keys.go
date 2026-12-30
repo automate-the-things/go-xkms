@@ -62,7 +62,7 @@ func (s *TenantAwareAdminService) createCAKey(ctx context.Context, tenantID, caI
 	if keys == nil {
 		return nil, ErrTenantCAKeysNotConfigured
 	}
-	signer, err := keys.CreateCAKey(ctx, tenantID, caID, algo)
+	signer, err := keys.CreateCAKey(ctx, tenantID, caID, algo.String(), nil)
 	if err != nil {
 		return nil, fmt.Errorf("admin: create tenant %s CA %s key: %w", tenantID, caID, err)
 	}

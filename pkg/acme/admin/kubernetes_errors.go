@@ -30,6 +30,7 @@ var kubernetesClusterRefusals = []error{
 	ErrKubernetesClusterExists,
 	ErrKubernetesClusterNotFound,
 	ErrKubernetesClusterInterrupted,
+	ErrKubernetesKeyAlgorithmNotAllowed,
 	ErrTenantRootCANotFound,
 	ErrTenantNotFound,
 	ErrTenantCAKeysNotConfigured,

@@ -63,11 +63,11 @@ func TestListSigningKeys_OwnTenantOnly(t *testing.T) {
 	require.NoError(t, err)
 	svc := NewForBackend(base)
 
-	_, err = svc.CreateCAKey(ctx, "acme", kms.TenantRootCAID, x509.ECDSA)
+	_, err = svc.CreateCAKey(ctx, "acme", kms.TenantRootCAID, "ECDSA", nil)
 	require.NoError(t, err)
-	_, err = svc.CreateCAKey(ctx, "acme-x", kms.TenantRootCAID, x509.ECDSA)
+	_, err = svc.CreateCAKey(ctx, "acme-x", kms.TenantRootCAID, "ECDSA", nil)
 	require.NoError(t, err)
-	_, err = svc.CreateCAKey(ctx, "acme-x", "issuing-1", x509.ECDSA)
+	_, err = svc.CreateCAKey(ctx, "acme-x", "issuing-1", "ECDSA", nil)
 	require.NoError(t, err)
 
 	keys, err := svc.ListSigningKeys(ctx, "acme")
@@ -123,11 +123,11 @@ func TestListSigningKeys_HashedNames(t *testing.T) {
 	inspection := kms.TenantInspectionCAIDPrefix + "0123456789abcdef"
 	public := map[string]crypto.PublicKey{}
 	for _, caID := range []string{kms.TenantRootCAID, "int-1", inspection} {
-		signer, err := NewForBackend(base).CreateCAKey(ctx, tenant, caID, x509.ECDSA)
+		signer, err := NewForBackend(base).CreateCAKey(ctx, tenant, caID, "ECDSA", nil)
 		require.NoError(t, err)
 		public[caID] = signer.Public()
 	}
-	_, err := NewForBackend(base).CreateCAKey(ctx, tenant[1:], "int-1", x509.ECDSA)
+	_, err := NewForBackend(base).CreateCAKey(ctx, tenant[1:], "int-1", "ECDSA", nil)
 	require.NoError(t, err)
 
 	svc := NewForBackend(base)
@@ -178,9 +178,9 @@ func TestCreateCAKey_RefusesFixedSlotBackend(t *testing.T) {
 	t.Cleanup(unregister)
 	svc := NewForBackend(base)
 
-	_, err = svc.CreateCAKey(ctx, "acme", kms.TenantRootCAID, x509.ECDSA)
+	_, err = svc.CreateCAKey(ctx, "acme", kms.TenantRootCAID, "ECDSA", nil)
 	require.ErrorIs(t, err, ErrFixedSlot)
-	_, err = svc.CreateCAKey(ctx, "acme", "int-issuing-1", x509.ECDSA)
+	_, err = svc.CreateCAKey(ctx, "acme", "int-issuing-1", "ECDSA", nil)
 	require.ErrorIs(t, err, ErrFixedSlot)
 	keys, err := base.ListKeys(ctx)
 	require.NoError(t, err)
@@ -271,7 +271,7 @@ func TestCreateCAKey_ConcurrentCreationsMakeOneKey(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if _, err := svc.CreateCAKey(ctx, "acme", kms.TenantRootCAID, x509.ECDSA); err == nil {
+			if _, err := svc.CreateCAKey(ctx, "acme", kms.TenantRootCAID, "ECDSA", nil); err == nil {
 				ok.Add(1)
 			}
 		}()
@@ -298,7 +298,7 @@ func TestCASigner_NeverHandsOutThePrivateKey(t *testing.T) {
 	svc := NewForBackend(newSoftwareBase(t))
 	for _, alg := range []x509.PublicKeyAlgorithm{x509.ECDSA, x509.RSA, x509.Ed25519} {
 		tenant := "t-" + alg.String()
-		created, err := svc.CreateCAKey(ctx, tenant, kms.TenantRootCAID, alg)
+		created, err := svc.CreateCAKey(ctx, tenant, kms.TenantRootCAID, alg.String(), nil)
 		require.NoError(t, err)
 		found, err := svc.CASigner(ctx, tenant, kms.TenantRootCAID)
 		require.NoError(t, err)
@@ -318,7 +318,7 @@ func TestCASigner_NeverHandsOutThePrivateKey(t *testing.T) {
 func TestCASigner_StopsSigningAfterDeleteCA(t *testing.T) {
 	ctx := context.Background()
 	svc := NewForBackend(newSoftwareBase(t))
-	created, err := svc.CreateCAKey(ctx, "t-del", kms.TenantRootCAID, x509.ECDSA)
+	created, err := svc.CreateCAKey(ctx, "t-del", kms.TenantRootCAID, "ECDSA", nil)
 	require.NoError(t, err)
 	found, err := svc.CASigner(ctx, "t-del", kms.TenantRootCAID)
 	require.NoError(t, err)
@@ -357,14 +357,14 @@ func TestCreateCAKey_SignerFailureLeavesNoKey(t *testing.T) {
 	b.fail.Store(true)
 	svc := NewForBackend(b)
 
-	_, err := svc.CreateCAKey(ctx, "acme", kms.TenantRootCAID, x509.ECDSA)
+	_, err := svc.CreateCAKey(ctx, "acme", kms.TenantRootCAID, "ECDSA", nil)
 	require.Error(t, err)
 	keys, err := base.ListKeys(ctx)
 	require.NoError(t, err)
 	assert.Empty(t, keys, "a key whose signer failed must not be left behind")
 
 	b.fail.Store(false)
-	_, err = svc.CreateCAKey(ctx, "acme", kms.TenantRootCAID, x509.ECDSA)
+	_, err = svc.CreateCAKey(ctx, "acme", kms.TenantRootCAID, "ECDSA", nil)
 	require.NoError(t, err, "a retry after a signer failure must create the key")
 }
 
@@ -393,11 +393,11 @@ func (u *untaggedListBackend) ListKeys(ctx context.Context) ([]*types.KeyAttribu
 func TestCASigner_FindsKeyListedWithoutTenant(t *testing.T) {
 	ctx := context.Background()
 	svc := NewForBackend(&untaggedListBackend{Backend: newSoftwareBase(t)})
-	_, err := svc.CreateCAKey(ctx, "acme", kms.TenantRootCAID, x509.ECDSA)
+	_, err := svc.CreateCAKey(ctx, "acme", kms.TenantRootCAID, "ECDSA", nil)
 	require.NoError(t, err)
 	_, err = svc.CASigner(ctx, "acme", kms.TenantRootCAID)
 	require.NoError(t, err)
-	_, err = svc.CreateCAKey(ctx, "acme", kms.TenantRootCAID, x509.ECDSA)
+	_, err = svc.CreateCAKey(ctx, "acme", kms.TenantRootCAID, "ECDSA", nil)
 	require.Error(t, err, "an existing key must be found and the creation refused")
 	_, err = svc.CASigner(ctx, "other", kms.TenantRootCAID)
 	require.ErrorIs(t, err, kms.ErrKeyNotFound, "another tenant must not find the key")
