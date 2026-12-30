@@ -70,6 +70,20 @@ func (m *mockTPMForPassword) RandomSource() io.Reader {
 	return rand.Reader
 }
 
+// freshUnsealTPM returns a new copy of the secret on each unseal, as a TPM
+// does; the plain mock hands out one slice, which the first wipe zeroes.
+type freshUnsealTPM struct{ *mockTPMForPassword }
+
+func (m *freshUnsealTPM) Unseal(ctx context.Context, sealed *types.SealedData, opts *types.UnsealOptions) ([]byte, error) {
+	b, err := m.mockTPMForPassword.Unseal(ctx, sealed, opts)
+	return append([]byte(nil), b...), err
+}
+
+func (m *freshUnsealTPM) UnsealKey(keyAttrs *types.KeyAttributes, backend store.KeyBackend) ([]byte, error) {
+	b, err := m.mockTPMForPassword.UnsealKey(keyAttrs, backend)
+	return append([]byte(nil), b...), err
+}
+
 // mockKeyBackendForPassword implements store.KeyBackend for testing
 type mockKeyBackendForPassword struct {
 	store.KeyBackend
