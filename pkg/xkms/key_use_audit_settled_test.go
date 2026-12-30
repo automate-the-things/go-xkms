@@ -256,7 +256,7 @@ func TestKeyUseAudit_LateAEADChargeAfterRotationIsRefused(t *testing.T) {
 // again: another instance recorded version 2 meanwhile and has not moved the
 // policy record to it, so the record and the cached key still name version 1.
 func TestKeyUseAudit_LateAEADChargeRetryReadsTheCommittedVersion(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCtx()
 	shared := qrdbsdk.NewMemoryKVStore()
 	kv := &beforeWriteKV{MemoryKVStore: shared}
 	storeA, err := keypolicy.NewStore(dao.NewStoreFactory(kv))
@@ -317,7 +317,7 @@ func (s *unreadableKV) Get(ctx context.Context, key string) ([]byte, error) {
 // TestMeterLateAt_UnreadableVersionRecordRefuses pins that a late charge
 // whose version record cannot be read is refused, and charges nothing.
 func TestMeterLateAt_UnreadableVersionRecordRefuses(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCtx()
 	svc := keyManagementService(t)
 	kv := &unreadableKV{MemoryKVStore: qrdbsdk.NewMemoryKVStore()}
 	versions, err := keyversion.NewStore(dao.NewStoreFactory(kv))

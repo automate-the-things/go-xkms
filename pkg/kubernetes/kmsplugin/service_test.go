@@ -57,7 +57,7 @@ func TestService_EveryRequestNamesTheBackend(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	st, err := p.Status(ctx)
 	if err != nil || st.Healthz != Healthy {
