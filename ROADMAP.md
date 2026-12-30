@@ -311,6 +311,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 
 ### Standards watch
 
+- draft-ietf-suit-manifest pinned at -38 and draft-ietf-suit-mti at -23, both in the RFC Editor's queue ([docs/references/suit/](docs/references/suit/README.md)); `pkg/selfdefence`.
 - draft-ietf-rats-corim pinned at -11 ([docs/references/rats/](docs/references/rats/README.md)); `pkg/attestation/refvalue`.
 - draft-ietf-lamps-csr-attestation pinned at -29 ([docs/references/rats/](docs/references/rats/README.md)); `pkg/ca`, `pkg/acme`.
 - draft-ietf-acme-device-attest pinned at -10 ([docs/references/rats/](docs/references/rats/README.md)); `pkg/acme/challenges/device-attest-01`.

@@ -27,6 +27,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
+	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/storage"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -513,4 +514,98 @@ func TestCertificateHandler_NoCollisionServesRequestedCertificate(t *testing.T) 
 
 	require.Equal(t, http.StatusOK, resp.Code)
 	assert.Equal(t, certificate.PEM, resp.Body.String())
+}
+
+func TestCertificateHandler_InvalidIDFormat_90(t *testing.T) {
+	service, _, cleanup := setupTestService90(t)
+	defer cleanup()
+
+	t.Run("Non-numeric certificate ID", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/acme/cert/abc-123", nil)
+		req = mux.SetURLVars(req, map[string]string{"id": "abc-123"})
+		rr := httptest.NewRecorder()
+
+		service.CertificateHandler(rr, req)
+
+		assert.Equal(t, http.StatusBadRequest, rr.Code)
+	})
+}
+
+// MockStorageFactoryWithFailingCertDAO fails certificate DAO creation
+type MockStorageFactoryWithFailingCertDAO struct {
+	storage.Factory
+	failCertDAO bool
+}
+
+func (m *MockStorageFactoryWithFailingCertDAO) CertificateDAO() (qrdbsdk.GenericDAO[*entities.ACMECertificate], error) {
+	if m.failCertDAO {
+		return nil, caerrors.StorageFailureError("mock cert DAO creation failure")
+	}
+	return m.Factory.CertificateDAO()
+}
+
+func TestCertificateHandler_DAOCreationError(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	mockFactory := &MockStorageFactoryWithFailingCertDAO{
+		Factory:     service.storageFactory,
+		failCertDAO: true,
+	}
+	service.storageFactory = mockFactory
+
+	url := fmt.Sprintf("%s/acme/cert/12345", service.baseRESTURI)
+	req := httptest.NewRequest(http.MethodGet, url, nil)
+	req = mux.SetURLVars(req, map[string]string{"id": "12345"})
+
+	resp := httptest.NewRecorder()
+	service.CertificateHandler(resp, req)
+
+	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
+}
+
+func TestCertificateHandler_EmptyIDError(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	url := service.baseRESTURI + "/acme/cert/"
+	req := httptest.NewRequest(http.MethodGet, url, nil)
+	req = mux.SetURLVars(req, map[string]string{"id": ""})
+
+	resp := httptest.NewRecorder()
+	service.CertificateHandler(resp, req)
+
+	assertErrorType(t, resp, common.ErrTypeMalformedError, http.StatusBadRequest)
+}
+
+func TestCertificateHandlerNotFound(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	// Request non-existent certificate
+	url := "https://acme.test.example.com/acme/cert/999999999999"
+	req := createJWSRequest(t, service, key, url, nil, true, account.ID)
+	req = mux.SetURLVars(req, map[string]string{"id": "999999999999"})
+
+	rr := httptest.NewRecorder()
+	service.CertificateHandler(rr, req)
+
+	// Should return not found or bad request
+	assert.True(t, rr.Code == http.StatusNotFound || rr.Code == http.StatusBadRequest)
+}
+
+func TestCertificateHandlerInvalidID(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	req := httptest.NewRequest(http.MethodGet, "https://acme.test.example.com/acme/cert/invalid", nil)
+	req = mux.SetURLVars(req, map[string]string{"id": "not-a-number"})
+
+	rr := httptest.NewRecorder()
+	service.CertificateHandler(rr, req)
+
+	assert.Equal(t, http.StatusBadRequest, rr.Code)
 }

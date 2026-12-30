@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"hash"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -278,16 +279,40 @@ func chainDigest(prev []byte, e *MeasurementLogEntry) []byte {
 // must be the reset value (all zero), which is appended as an anchor ahead
 // of the launch. A register that is not at reset, with no log that replays
 // to it, refuses the launch with ErrMeasurementRegisterNotReset before any
-// extend.
+// extend. An entry its own replay would refuse is refused before readBase
+// or extend runs: an unknown bank with a *PCRBankUnavailableError, and a
+// non-canonical digest, a control character in the trust label, or a policy
+// digest or measurement its fields do not produce with a
+// *MeasurementLogError. So is a base that is not a digest of the bank,
+// before extend runs. An extend cannot be undone, and every later replay of
+// the register would fail on it.
 func (l *MeasurementLog) Record(entry MeasurementLogEntry, readBase func() ([]byte, error), extend func() error) (MeasurementLogEntry, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
+	newHash, err := pcrBankHash(entry.Bank)
+	if err != nil {
+		return MeasurementLogEntry{}, err
+	}
+	first := !l.usesRegister(entry.PCR, entry.Bank)
+	entry.Kind = MeasurementLogLaunch
+	entry.Measurement = append([]byte(nil), entry.Measurement...)
+	entry.Sequence = uint64(len(l.entries))
+	if first {
+		entry.Sequence++ // the anchor goes ahead of the launch
+	}
+	if err := checkLaunchEntry(&entry); err != nil {
+		return MeasurementLogEntry{}, err
+	}
+
 	var anchor *MeasurementLogEntry
-	if !l.usesRegister(entry.PCR, entry.Bank) {
+	if first {
 		base, err := readBase()
 		if err != nil {
 			return MeasurementLogEntry{}, err
+		}
+		if len(base) != newHash().Size() {
+			return MeasurementLogEntry{}, &MeasurementLogError{Sequence: entry.Sequence - 1, Reason: "anchor base is not a " + entry.Bank + " digest"}
 		}
 		if !isZeroDigest(base) {
 			return MeasurementLogEntry{}, ErrMeasurementRegisterNotReset
@@ -305,8 +330,6 @@ func (l *MeasurementLog) Record(entry MeasurementLogEntry, readBase func() ([]by
 	if anchor != nil {
 		l.appendLocked(*anchor)
 	}
-	entry.Kind = MeasurementLogLaunch
-	entry.Measurement = append([]byte(nil), entry.Measurement...)
 	return l.appendLocked(entry), nil
 }
 
@@ -560,6 +583,46 @@ func ReplayMeasurementLog(entries []MeasurementLogEntry, pcr int, bank string) (
 		started = true
 	}
 	return value, nil
+}
+
+// launchCoverage is the coverage of ev's launch log once it replayed to
+// every register of ev.LaunchPCRs. It is unproven when the log holds a launch
+// that replay did not judge, or does not start a register with an anchor at
+// its reset value; else since boot only when no register can be reset during
+// a boot.
+func launchCoverage(ev *HostEvidence) string {
+	if !everyLaunchReplayed(ev) {
+		return LaunchCoverageUnproven
+	}
+	for _, index := range ev.LaunchPCRs {
+		if !anchoredAtReset(ev, index) {
+			return LaunchCoverageUnproven
+		}
+	}
+	if resettableLaunchRegister(ev.LaunchPCRs) {
+		return LaunchCoverageSinceReset
+	}
+	return LaunchCoverageSinceBoot
+}
+
+// everyLaunchReplayed reports whether every launch of ev's log is on a
+// register ev replays (ev.LaunchPCRs), in the quoted bank.
+func everyLaunchReplayed(ev *HostEvidence) bool {
+	return !slices.ContainsFunc(ev.LaunchLog, func(e MeasurementLogEntry) bool {
+		return e.Kind == MeasurementLogLaunch && (e.Bank != ev.PCRBank ||
+			!slices.ContainsFunc(ev.LaunchPCRs, func(index uint32) bool { return int(index) == e.PCR }))
+	})
+}
+
+// anchoredAtReset reports whether the first entry of ev's log on register
+// index in the quoted bank is an anchor holding the register's reset value.
+// ReplayMeasurementLog refuses an anchor at another value but replays a log
+// that starts with a launch, which states no reset.
+func anchoredAtReset(ev *HostEvidence, index uint32) bool {
+	first := slices.IndexFunc(ev.LaunchLog, func(e MeasurementLogEntry) bool {
+		return e.PCR == int(index) && e.Bank == ev.PCRBank
+	})
+	return first >= 0 && ev.LaunchLog[first].Kind == MeasurementLogAnchor && atResetValue(ev.LaunchLog[first].Base)
 }
 
 // isZeroDigest reports whether b is a non-empty register value of all zero

@@ -135,10 +135,10 @@ name.
 |---|---|---|---|
 | `cert request <name>` | spec name | — | Request a new certificate for the spec |
 | `cert list` | — | `--account <name>` (filter) | List certificates |
-| `cert show <name>` | spec name | — | The spec. Certificate details appear only in the process that issued the certificate |
+| `cert show <name>` | spec name | — | Certificate detail, also of one an earlier command issued |
 | `cert renew <name>` | spec name | — | Renew: a new request for the spec, with a new key |
 | `cert revoke <name>` | spec name | `--reason <int>` (default `0`) | Revoke — `0` unspecified, `1` keyCompromise, `3` affiliationChanged, `4` superseded, `5` cessationOfOperation |
-| `cert deploy <name>` | spec name | — | Write the certificate and key to the paths in the spec's `deploy` block |
+| `cert deploy <name>` | spec name | — | Write the certificate and key to the paths in the spec's `deploy` block. Fails while the key is not kept, see below |
 
 ```
 trusted-acme-client cert request web-prod
@@ -182,14 +182,34 @@ responder. The client sets up only `http-01` for a certificate request.
 leaf followed by the intermediates; the key file has mode 0600. `post_hook`
 runs through `sh -c` after both files are written.
 
-An issued certificate and its key are managed in process memory. `cert request`
-and `cert renew` write both to disk only when the spec has a `deploy` block
-(`cert_path`, `key_path`, optional `post_hook`), so configure one: without it
-the key is lost when the command ends. For the same reason `cert revoke` and
-`cert deploy`, run as commands of their own, fail with
-`ErrNoIssuedCertificate`: their process has issued nothing
-(`pkg/acme/client/service/certificate_manager.go`, `Revoke`, `Deploy`). To
-revoke, the CA operator uses [`xkmsctl acme cert revoke`](#xkmsctl-acme-cert).
+**What is kept between commands.** `cert request` and `cert renew` write one
+record for each spec to the store the `storage` block names: the certificate,
+its chain, the account, and when it was issued and deployed. `cert show`, the
+REST API and the renewal service read that record, so they see what another
+command issued. A renewal replaces it. The record outlives its spec: `cert
+show` still shows the certificate of a spec that was removed from the
+configuration.
+
+**The private key is not kept.** It ends with the command that requested the
+certificate. Give the spec a `deploy` section, and `cert request` and `cert
+renew` write the certificate and its key to the configured paths before they
+end. Without one, both commands say that the key was not kept. A later `cert
+deploy` fails with `ErrDeployFailed` and writes nothing.
+
+| Case | Result |
+|---|---|
+| The spec has no issued certificate | `cert show` prints the spec as `not yet issued`. `cert revoke` and `cert deploy` fail with `ErrNoIssuedCertificate` |
+| The state cannot be read | `cert show` fails. The renewal service reports the error and orders nothing. `GET /api/v1/certificates/{name}` answers 500 |
+| `key.store` is not `software` or `file` | `cert request` and `cert renew` fail before an order is made. An empty value is refused too |
+| The state cannot be read before the order | `cert request` and `cert renew` fail before an order is made |
+| The certificate was issued but could not be recorded | The command fails, and the error gives the certificate's serial number in hexadecimal |
+
+`cert revoke`, run as a command of its own, finds the record but fails. The
+account key is not kept either, so the command signs with a new one, and
+`xkmsd` refuses a key that holds no authorization for the certificate's names
+(`pkg/acme/server/handlers/revoke_cert.go`, `authorizeRevocation`). The record
+stays. To revoke, the CA operator uses
+[`xkmsctl acme cert revoke`](#xkmsctl-acme-cert).
 
 ## `trusted-acme-client device`
 

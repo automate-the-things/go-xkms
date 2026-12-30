@@ -152,7 +152,7 @@ type GRPCConfig struct {
 
 	// CA is the CA servicer forwarded to the keystore gRPC service (via
 	// grpcinternal.Service.SetCA) so CA RPCs (GetCACertificate, SignCSR,
-	// IssueCertificate, the TCG EK/AK/enroll variants, ...) are served over
+	// IssueCertificate, the TCG sign-CSR/enroll variants, ...) are served over
 	// the unix socket. Optional; when nil those RPCs return
 	// codes.Unavailable, mirroring the REST transport's Config.CA gate
 	// (go-xkms#951).

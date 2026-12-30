@@ -33,9 +33,13 @@ import (
 //	u32  template name length, then the name
 //	u32  template data length, then the data
 //
-// For the templates ima-ng and ima-sig the template data is a series of
-// fields, each a u32 length then its bytes: d-ng ("<algo>:\0" then the file
-// digest), n-ng (the path with its terminating NUL) and, for ima-sig, sig.
+// For the templates this package reads the template data is a series of
+// fields, each a u32 length then its bytes. Every one starts with d-ng
+// ("<algo>:\0" then the digest) and n-ng (the name with its terminating
+// NUL); ima-sig adds sig, ima-modsig adds sig, d-modsig (as d-ng, the
+// digest of the file without its appended signature) and modsig (that
+// signature), and ima-buf adds buf (the measured buffer). The kernel writes
+// d-modsig and modsig empty for a file without an appended signature.
 // The kernel extends each bank with the bank's hash of the template data;
 // a violation entry carries an all-zero template digest and is extended as
 // all 0xFF bytes. The SHA-1 template digest in the list is checked against
@@ -63,9 +67,22 @@ const (
 
 // The templates whose data the parser reads.
 const (
-	IMATemplateNG  = "ima-ng"
-	IMATemplateSig = "ima-sig"
+	IMATemplateNG     = "ima-ng"
+	IMATemplateSig    = "ima-sig"
+	IMATemplateModsig = "ima-modsig"
+	// IMATemplateBuf is the template of a measured buffer, not of a file:
+	// its entry's Path is the buffer's name (kexec-cmdline, for one).
+	IMATemplateBuf = "ima-buf"
 )
+
+// imaTemplateFields is the number of fields of each template the parser
+// reads.
+var imaTemplateFields = map[string]int{
+	IMATemplateNG:     2,
+	IMATemplateSig:    3,
+	IMATemplateModsig: 5,
+	IMATemplateBuf:    3,
+}
 
 var (
 	// ErrIMAMalformed reports a measurement list that cannot be parsed.
@@ -76,9 +93,9 @@ var (
 	// whether the list is genuine.
 	ErrIMALimit = errors.New("evidence: IMA measurement list is over the parser's limits")
 
-	// ErrIMATemplate reports an entry whose template is not ima-ng or
-	// ima-sig; the error names the template.
-	ErrIMATemplate = errors.New("evidence: IMA template is not ima-ng or ima-sig")
+	// ErrIMATemplate reports an entry whose template is not ima-ng,
+	// ima-sig, ima-modsig or ima-buf; the error names the template.
+	ErrIMATemplate = errors.New("evidence: IMA template is not ima-ng, ima-sig, ima-modsig or ima-buf")
 
 	// ErrIMAReplay reports a list in which no point reaches the quoted
 	// register value: an entry was altered, removed or moved.
@@ -96,7 +113,8 @@ var (
 
 // IMATemplateError is the ErrIMATemplate of one entry: it names the entry
 // and its template, so a caller can report a genuine list of an
-// unsupported template (ima-buf, for one) as unsupported, not as forged.
+// unsupported template (the legacy ima, for one) as unsupported, not as
+// forged.
 type IMATemplateError struct {
 	// Entry is the entry's position in the list, from 0.
 	Entry int
@@ -123,7 +141,9 @@ var imaFileHash = map[string]crypto.Hash{
 type IMAEntry struct {
 	// PCR is the register the entry was extended into.
 	PCR int
-	// Template is the template name, ima-ng or ima-sig.
+	// Template is the template name, one of the IMATemplate constants, as
+	// the list supplies it. Neither the entry's template digest nor the
+	// register covers it: Kind says what the entry measures.
 	Template string
 	// Data is the template data, which the register's bank hashes.
 	Data []byte
@@ -131,16 +151,90 @@ type IMAEntry struct {
 	// FileHash is that algorithm, or 0 when it is not SHA-1 or SHA-2.
 	FileHashName string
 	FileHash     crypto.Hash
-	// FileDigest is the file's digest.
+	// FileDigest is the digest of the file, its appended signature
+	// included, or of the buffer of an ima-buf entry.
 	FileDigest []byte
-	// Path is the file's path, exactly as the kernel wrote it.
+	// Path is the file's path, or the buffer's name in an ima-buf entry,
+	// exactly as the kernel wrote it.
 	Path string
-	// Signature is the ima-sig signature field; nil for ima-ng.
+	// Signature is the signature field of an ima-sig or ima-modsig entry,
+	// empty when the file carries none; nil for the other templates.
 	Signature []byte
+	// ModsigHashName, ModsigHash and ModsigDigest are, in an ima-modsig
+	// entry of a file with an appended signature, the digest of the file
+	// without that signature, named as FileHashName and FileHash name the
+	// file's; Modsig is the signature. All are zero otherwise. None of them
+	// is verified against the file or the signature.
+	ModsigHashName string
+	ModsigHash     crypto.Hash
+	ModsigDigest   []byte
+	Modsig         []byte
+	// Buffer is the measured buffer of an ima-buf entry, as the list
+	// records it; nil for the other templates.
+	Buffer []byte
 	// Violation is set when the kernel could not know the file's digest (the
 	// file was open for writing while it was read).
 	Violation bool
 }
+
+// IMAEntryKind is what an entry measures: a file or a buffer.
+type IMAEntryKind int
+
+const (
+	// IMAKindUnknown: the entry's data fits a file and a buffer alike.
+	IMAKindUnknown IMAEntryKind = iota
+	// IMAKindFile: the entry measures a file.
+	IMAKindFile
+	// IMAKindBuffer: the entry measures a buffer.
+	IMAKindBuffer
+)
+
+// Kind reports what the entry measures, from its template data alone. The
+// list's template name is not covered by the quote, and ima-sig and ima-buf
+// data have the same three fields, so either name can be written over the
+// other; the result is the same under both. A file's third field is empty or
+// a signature the kernel took from an extended attribute, whose first byte
+// is its type. A buffer's is the measured buffer, which the kernel never
+// records empty and whose digest is the entry's own. An entry both fit is
+// IMAKindUnknown. The other templates have field counts of their own and
+// measure files.
+func (e *IMAEntry) Kind() IMAEntryKind {
+	var field []byte
+	switch e.Template {
+	case IMATemplateNG, IMATemplateModsig:
+		return IMAKindFile
+	case IMATemplateSig:
+		field = e.Signature
+	case IMATemplateBuf:
+		field = e.Buffer
+	default:
+		return IMAKindUnknown
+	}
+	if len(field) == 0 {
+		return IMAKindFile
+	}
+	// A digest this process cannot compute rules nothing out.
+	if e.FileHash.Available() {
+		h := e.FileHash.New()
+		h.Write(field)
+		if !bytes.Equal(h.Sum(nil), e.FileDigest) {
+			return IMAKindFile
+		}
+	}
+	switch field[0] {
+	case imaXattrDigsig, imaXattrPortableDigsig, imaXattrVerityDigsig:
+		return IMAKindUnknown
+	}
+	return IMAKindBuffer
+}
+
+// The types of the signatures the kernel records in a sig field
+// (security/integrity/integrity.h, enum evm_ima_xattr_type).
+const (
+	imaXattrDigsig         = 3 // EVM_IMA_XATTR_DIGSIG
+	imaXattrPortableDigsig = 5 // EVM_XATTR_PORTABLE_DIGSIG
+	imaXattrVerityDigsig   = 6 // IMA_VERITY_DIGSIG
+)
 
 // IMALog is a parsed measurement list.
 type IMALog struct {
@@ -177,8 +271,8 @@ type IMAReplay struct {
 
 // ParseIMA parses the kernel's binary measurement list. It refuses a list
 // over MaxIMASize bytes or MaxIMAEntries entries (ErrIMALimit), an empty list, and any
-// template but ima-ng and ima-sig. On an entry of another template the
-// error is an *IMATemplateError and, when entries precede it, the log of
+// template but ima-ng, ima-sig, ima-modsig and ima-buf. On an entry of
+// another template the error is an *IMATemplateError and, when entries precede it, the log of
 // those entries is returned with it; on any other error the log is nil.
 // A process that refuses SHA-1 (GODEBUG=fips140=only) cannot check the
 // template digests: the error is then ErrIMAUnavailable, never a panic.
@@ -277,13 +371,8 @@ func (r *imaReader) entry(n int) (*IMAEntry, error) {
 	// The template is checked before any of its data is read: the legacy
 	// ima template writes its digest where ima-ng writes the data length,
 	// so its bytes must never be read as one.
-	var fields int
-	switch string(name) {
-	case IMATemplateNG:
-		fields = 2
-	case IMATemplateSig:
-		fields = 3
-	default:
+	fields, ok := imaTemplateFields[string(name)]
+	if !ok {
 		return nil, &IMATemplateError{Entry: n, Template: string(name)}
 	}
 	dataLen, err := r.u32(n, "template data length")
@@ -294,7 +383,7 @@ func (r *imaReader) entry(n int) (*IMAEntry, error) {
 	if err != nil {
 		return nil, err
 	}
-	// The entry owns its template data: Data, FileDigest and Signature are
+	// The entry owns its template data: Data and every field below are
 	// slices of this copy, never of the caller's buffer, so reusing the
 	// buffer cannot change what the replay hashes or what was reported.
 	data = bytes.Clone(data)
@@ -341,10 +430,28 @@ func imaTemplateDigest(data []byte) (sum []byte, err error) {
 	return h.Sum(nil), nil
 }
 
-// parseFields reads the d-ng, n-ng and, for ima-sig, sig fields of data.
+// digestField reads a digest field, d-ng or d-modsig: the algorithm's name,
+// ":", a NUL and the digest, whose length must be the algorithm's when it is
+// one this package knows (hash is 0 otherwise).
+func digestField(field []byte, what string, start, n int) (name string, hash crypto.Hash, digest []byte, err error) {
+	algo, digest, ok := bytes.Cut(field, []byte{':', 0})
+	if !ok || len(algo) == 0 {
+		return "", 0, nil, imaFail(start, n, what+" field does not name its algorithm")
+	}
+	name = string(algo)
+	if h, known := imaFileHash[name]; known {
+		if len(digest) != h.Size() {
+			return "", 0, nil, imaFail(start, n, what+" digest length does not match "+name)
+		}
+		hash = h
+	}
+	return name, hash, digest, nil
+}
+
+// parseFields reads the fields of data, the template data of e.Template.
 func (e *IMAEntry) parseFields(data []byte, fields, start, n int) error {
 	fr := &imaReader{data: data}
-	var values [3][]byte
+	var values [5][]byte
 	for i := range fields {
 		l, err := fr.u32(n, "template field length")
 		if err != nil {
@@ -360,18 +467,10 @@ func (e *IMAEntry) parseFields(data []byte, fields, start, n int) error {
 		return imaFail(start, n, "template data holds bytes after its fields")
 	}
 
-	algo, digest, ok := bytes.Cut(values[0], []byte{':', 0})
-	if !ok || len(algo) == 0 {
-		return imaFail(start, n, "d-ng field does not name its algorithm")
+	var err error
+	if e.FileHashName, e.FileHash, e.FileDigest, err = digestField(values[0], "d-ng", start, n); err != nil {
+		return err
 	}
-	e.FileHashName = string(algo)
-	if h, known := imaFileHash[e.FileHashName]; known {
-		if len(digest) != h.Size() {
-			return imaFail(start, n, "file digest length does not match "+e.FileHashName)
-		}
-		e.FileHash = h
-	}
-	e.FileDigest = digest
 
 	if len(values[1]) > MaxIMAPath {
 		return imaFail(start, n, "n-ng field is over "+strconv.Itoa(MaxIMAPath)+" bytes")
@@ -381,11 +480,25 @@ func (e *IMAEntry) parseFields(data []byte, fields, start, n int) error {
 		return imaFail(start, n, "n-ng field is not a NUL-terminated name")
 	}
 	e.Path = string(path)
-	if fields == 3 {
+	switch e.Template {
+	case IMATemplateSig:
 		e.Signature = values[2]
-		if e.Signature == nil {
-			e.Signature = []byte{}
+	case IMATemplateBuf:
+		e.Buffer = values[2]
+	case IMATemplateModsig:
+		e.Signature = values[2]
+		// The kernel writes the two fields of an appended signature
+		// together, or both empty.
+		if (len(values[3]) == 0) != (len(values[4]) == 0) {
+			return imaFail(start, n, "d-modsig and modsig fields are not both present")
 		}
+		if len(values[3]) == 0 {
+			return nil
+		}
+		if e.ModsigHashName, e.ModsigHash, e.ModsigDigest, err = digestField(values[3], "d-modsig", start, n); err != nil {
+			return err
+		}
+		e.Modsig = values[4]
 	}
 	return nil
 }

@@ -15,6 +15,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -130,10 +131,21 @@ func (ro *RenewalOrchestrator) CheckAndRenew(ctx context.Context) []RenewalResul
 			continue
 		}
 
-		info, err := ro.certificates.Show(name)
+		info, err := ro.certificates.Show(ctx, name)
+		var notIssued ErrNoIssuedCertificate
+		if err != nil && !errors.As(err, &notIssued) {
+			// Whether a certificate was issued is unknown. An order now would
+			// be repeated at every check for as long as the state is unreadable.
+			ro.logger.ErrorContext(ctx, "certificate state cannot be read, not renewing",
+				slog.String("name", name),
+				slog.String("error", err.Error()),
+			)
+			results = append(results, RenewalResult{Name: name, Error: err})
+			continue
+		}
 		if err != nil {
-			// Certificate not yet managed; attempt initial request via renewal.
-			ro.logger.InfoContext(ctx, "certificate not yet managed, renewing",
+			// Certificate not yet issued; attempt initial request via renewal.
+			ro.logger.InfoContext(ctx, "certificate not yet issued, renewing",
 				slog.String("name", name),
 			)
 			_, renewErr := ro.certificates.Renew(ctx, name)

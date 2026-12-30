@@ -22,17 +22,20 @@ import (
 	"crypto/fips140"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/binary"
 	"errors"
 	"io"
 	"log/slog"
 	"sync"
 	"testing"
+	"time"
 
 	pkgtpm2 "github.com/jeremyhahn/go-xkms/pkg/tpm2"
 	"github.com/jeremyhahn/go-xkms/pkg/tpm2/store"
 	"github.com/jeremyhahn/go-xkms/pkg/tpm2/tpm2test"
 
 	libtpm2 "github.com/google/go-tpm/tpm2"
+	"github.com/google/go-tpm/tpm2/transport"
 	"github.com/stretchr/testify/require"
 )
 
@@ -49,6 +52,13 @@ var simLock sync.Mutex
 // sealed objects, so this is sufficient to exercise both SealParentPSRK and
 // SealParentSSRK.
 func newLUKSSimHarness(t *testing.T) *pkgtpm2.TPM2 {
+	t.Helper()
+	return newLUKSSimHarnessOn(t, func(sim transport.TPM) transport.TPM { return sim })
+}
+
+// newLUKSSimHarnessOn is newLUKSSimHarness with the TPM2 speaking to the
+// simulator through the transport wrap returns.
+func newLUKSSimHarnessOn(t *testing.T, wrap func(transport.TPM) transport.TPM) *pkgtpm2.TPM2 {
 	t.Helper()
 	simLock.Lock()
 	sim, err := pkgtpm2.OpenSimulator()
@@ -97,7 +107,7 @@ func newLUKSSimHarness(t *testing.T) *pkgtpm2.TPM2 {
 		Logger:    logger,
 		Config:    config,
 		Backend:   storageFactory.KeyBackend(),
-		Transport: sim.Transport(),
+		Transport: wrap(sim.Transport()),
 		FQDN:      "luks-test.example.com",
 	}
 
@@ -170,6 +180,67 @@ func TestTPMSealer_PSRK_UnsealUnderFIPS140Only(t *testing.T) {
 		require.True(t, bytes.Equal(unsealed, passphrase), "the unsealed passphrase must be the sealed one")
 		return nil
 	}))
+}
+
+// unsealPanicTransport panics in place of sending the next TPM2_Unseal while
+// it is armed, and disarms itself.
+type unsealPanicTransport struct {
+	transport.TPM
+	armed bool
+}
+
+// Send implements transport.TPM. The command code follows the two-byte tag and
+// the four-byte size.
+func (p *unsealPanicTransport) Send(input []byte) ([]byte, error) {
+	if p.armed && libtpm2.TPMCC(binary.BigEndian.Uint32(input[6:10])) == libtpm2.TPMCCUnseal {
+		p.armed = false
+		panic("panic beneath TPM2_Unseal")
+	}
+	return p.TPM.Send(input)
+}
+
+// TestTPMSealer_PSRK_UnsealAfterRecoveredPanic proves a panic beneath an
+// unseal is returned as ErrTPMUnsealFailed and leaves the same TPM2 able to
+// unseal the same token.
+func TestTPMSealer_PSRK_UnsealAfterRecoveredPanic(t *testing.T) {
+	var faulty *unsealPanicTransport
+	tpm := newLUKSSimHarnessOn(t, func(sim transport.TPM) transport.TPM {
+		faulty = &unsealPanicTransport{TPM: sim}
+		return faulty
+	})
+	s, err := NewTPMSealer(tpm, TPMSealerConfig{Parent: SealParentPSRK})
+	require.NoError(t, err)
+
+	res, err := s.SealPassphrase(context.Background(), nil)
+	require.NoError(t, err)
+	defer res.Passphrase.Destroy()
+
+	faulty.armed = true
+	unsealed, err := s.UnsealPassphrase(context.Background(), res.Token)
+	require.ErrorIs(t, err, ErrTPMUnsealFailed)
+	require.ErrorContains(t, err, "panic beneath TPM2_Unseal")
+	require.Nil(t, unsealed)
+	require.False(t, faulty.armed, "the panic must have been raised")
+
+	type result struct {
+		passphrase []byte
+		err        error
+	}
+	done := make(chan result, 1)
+	go func() {
+		passphrase, err := s.UnsealPassphrase(context.Background(), res.Token)
+		done <- result{passphrase: passphrase, err: err}
+	}()
+	select {
+	case got := <-done:
+		require.NoError(t, got.err)
+		require.NoError(t, res.Passphrase.WithBytes(func(passphrase []byte) error {
+			require.True(t, bytes.Equal(got.passphrase, passphrase), "the unsealed passphrase must be the sealed one")
+			return nil
+		}))
+	case <-time.After(2 * time.Minute):
+		require.FailNow(t, "the unseal after a recovered panic did not return")
+	}
 }
 
 // TestTPMSealer_PSRK_Seal_PolicyBindsPCRState proves that extending a

@@ -26,6 +26,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"math/big"
 	"strings"
 	"time"
 
@@ -40,6 +41,8 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/metrics"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/validation"
+	"golang.org/x/crypto/cryptobyte"
+	cryptobyte_asn1 "golang.org/x/crypto/cryptobyte/asn1"
 )
 
 // defaultECDHKeyLength is the derived-key length in bytes used when a
@@ -300,7 +303,8 @@ func wrapOperationError(fallback error, detail string, err error) error {
 // Sign signs data using the specified key.
 // For Ed25519 keys, pure signing is used (no pre-hashing).
 // For RSA keys, PKCS#1 v1.5 padding is used unless the request selects
-// RSA-PSS. For ECDSA keys, ASN.1 signing is used.
+// RSA-PSS. For ECDSA keys, the signature is ASN.1 DER on every backend; a
+// backend's reply in another encoding is refused with ErrSignatureEncoding.
 // The data is hashed with the specified hash algorithm before signing,
 // unless the request's Hash is the "NONE" sentinel or DataIsDigest is set, in
 // which case the caller-supplied bytes are signed directly (PKCS#11's raw
@@ -754,6 +758,9 @@ func signWithSigner(signer crypto.Signer, attrs *types.KeyAttributes, req *trans
 	if err != nil {
 		return nil, wrapOperationError(ErrSigningFailed, "", err)
 	}
+	if err := checkECDSASignatureEncoding(sig, attrs.KeyAlgorithm, signer.Public()); err != nil {
+		return nil, &ErrOperationWrap{Sentinel: ErrSigningFailed, Err: err}
+	}
 
 	resp := &transport.SignResponse{
 		Signature: sig,
@@ -765,6 +772,40 @@ func signWithSigner(signer crypto.Signer, attrs *types.KeyAttributes, req *trans
 		resp.Hash = h.String()
 	}
 	return resp, nil
+}
+
+// checkECDSASignatureEncoding refuses an ECDSA signature that is not the DER
+// form of Ecdsa-Sig-Value (RFC 3279 section 2.2.3): one SEQUENCE of exactly two
+// INTEGERs with nothing after it, r and s each in [1, n-1] for the key's curve.
+// It converts nothing: a raw r || s names no encoding of its own, so a backend
+// whose device answers that way converts it in its own signer. A key that is
+// not ECDSA passes.
+func checkECDSASignatureEncoding(sig []byte, alg x509.PublicKeyAlgorithm, public crypto.PublicKey) error {
+	pub, isECDSA := public.(*ecdsa.PublicKey)
+	if !isECDSA && alg != x509.ECDSA {
+		return nil
+	}
+
+	var inner cryptobyte.String
+	input := cryptobyte.String(sig)
+	r, s := new(big.Int), new(big.Int)
+	if !input.ReadASN1(&inner, cryptobyte_asn1.SEQUENCE) || !input.Empty() ||
+		!inner.ReadASN1Integer(r) || !inner.ReadASN1Integer(s) || !inner.Empty() {
+		return &ErrOperationWrap{
+			Sentinel: ErrSignatureEncoding,
+			Detail:   fmt.Sprintf("the backend's %d-byte reply is not a SEQUENCE of r and s", len(sig)),
+		}
+	}
+
+	inRange := r.Sign() > 0 && s.Sign() > 0
+	if inRange && pub != nil && pub.Curve != nil {
+		n := pub.Curve.Params().N
+		inRange = r.Cmp(n) < 0 && s.Cmp(n) < 0
+	}
+	if !inRange {
+		return &ErrOperationWrap{Sentinel: ErrSignatureEncoding, Detail: "r or s is outside [1, n-1]"}
+	}
+	return nil
 }
 
 // signEd25519Variant signs message under the Ed25519ctx or Ed25519ph

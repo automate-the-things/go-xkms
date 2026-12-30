@@ -7,6 +7,7 @@ package ca
 
 import (
 	"errors"
+	"io/fs"
 
 	"github.com/jeremyhahn/go-xkms/pkg/certsubject"
 )
@@ -360,6 +361,20 @@ func (e *ErrWeakSignatureAlgorithmDetail) Unwrap() error {
 	return ErrWeakSignatureAlgorithm
 }
 
+// profileRefusedError is the refusal of a profile the CA never issues through
+// generic issuance. It matches fs.ErrPermission, so pkg/xkms, which this
+// package imports and which therefore cannot name the refusals, tells one from
+// a profile name that merely does not resolve.
+type profileRefusedError struct {
+	msg string
+}
+
+// Error implements the error interface.
+func (e *profileRefusedError) Error() string { return e.msg }
+
+// Is reports whether target is fs.ErrPermission.
+func (e *profileRefusedError) Is(target error) bool { return target == fs.ErrPermission }
+
 // ErrIdentityNotFound indicates no configured CA identity matches the
 // requested common name.
 type ErrIdentityNotFound struct {
@@ -579,13 +594,18 @@ var (
 	// tcg-ak or tcg-iak profile: an attestation key certificate is issued
 	// only through device enrollment, which proves the key is TPM-resident
 	// (owner ruling 2026, #3013).
-	ErrAKProfileRefused = errors.New("ca: attestation key profiles are issued only through device enrollment")
+	ErrAKProfileRefused error = &profileRefusedError{msg: "ca: attestation key profiles are issued only through device enrollment"}
+	// ErrEKProfileRefused is returned when generic issuance names the tcg-ek
+	// profile, by its name or by a registry key resolving to it: no generic
+	// path takes the credential activation an EK certificate needs (TCG EK
+	// Credential Profile v2.6 §2.2), so the refusal is permanent (#2876).
+	ErrEKProfileRefused error = &profileRefusedError{msg: "ca: the endorsement key profile is not issued through generic issuance; use ACME endorse-01"}
 	// ErrPublisherProfileRefused is returned when issuance names the
 	// publisher profile, by its name or by a registry key resolving to it: a
 	// publisher certificate is issued only for a DNS name a validated ACME
 	// dns-01 authorization proves, which no issuance path consumes yet
 	// (docs/SPEC.md publisher-identity).
-	ErrPublisherProfileRefused = errors.New("ca: the publisher profile is issued only after an ACME dns-01 validation of its name")
+	ErrPublisherProfileRefused error = &profileRefusedError{msg: "ca: the publisher profile is issued only after an ACME dns-01 validation of its name"}
 	// ErrTCGAKResidencyRequired is returned when an AK certificate, which
 	// carries the tcg-cap-verifiedTPMResidency and
 	// tcg-cap-verifiedTPMRestricted policy OIDs, is requested without proof

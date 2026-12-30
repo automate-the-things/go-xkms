@@ -644,11 +644,11 @@ build-cli-gui:
 	@echo "$(GREEN)✓ CLI binary built with GUI: $(BIN_DIR)/xkmsctl$(RESET)"
 
 .PHONY: build-kubernetes-kms
-## build-kubernetes-kms: Build the Kubernetes KMS v2 plugin xkms-kubernetes-kms (pure Go, tag kubernetes)
+## build-kubernetes-kms: Build the Kubernetes KMS v2 plugin xkms-kubernetes-kms (pure Go, tags kubernetes and gms_pure_go)
 build-kubernetes-kms:
 	@echo "$(CYAN)$(BOLD)→ Building xkms-kubernetes-kms...$(RESET)"
 	@mkdir -p $(BIN_DIR)
-	@CGO_ENABLED=0 $(GO) build -buildvcs=false -tags "$(call go_tags,kubernetes)" -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/xkms-kubernetes-kms ./cmd/xkms-kubernetes-kms
+	@CGO_ENABLED=0 $(GO) build -buildvcs=false -tags "$(call go_tags,kubernetes gms_pure_go)" -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/xkms-kubernetes-kms ./cmd/xkms-kubernetes-kms
 	@echo "$(GREEN)✓ Plugin binary built: $(BIN_DIR)/xkms-kubernetes-kms$(RESET)"
 
 .PHONY: build-server
@@ -1852,10 +1852,11 @@ test-rand-all: test-rand test-rand-tpm2
 # test-go greps `pkg/tpm2$` OUT of its package list, so nothing in this
 # package -- the TCG specification vectors, the CSR structure test, the
 # provisioning fail-closed tests -- runs under `make test`. These targets are
-# the single entry point for the suite, and the CI job `tpm2-simulator` calls
-# the first one. CI's coverage job runs the second (through coverage-lanes)
-# for coverage-total's per-package report. The simulator is cgo (go-tpm-tools links -lcrypto), so the
-# suite runs without -race: measured at ~90 s on a workstation without it, and
+# the single entry point for the suite. No CI job calls the first one: CI's
+# coverage job runs the same suite through coverage-lanes, with coverage
+# (coverage-tpm2-simulator, for coverage-total's per-package report) and in
+# FIPS-only mode (test-tpm2-simulator-fips). The simulator is cgo
+# (go-tpm-tools links -lcrypto), so the suite runs without -race: measured at ~90 s on a workstation without it, and
 # the 20-minute timeout bounds a loaded runner rather than a healthy run.
 TPM2_SIMULATOR_TAGS := codec_cbor codec_json codec_msgpack tpm_simulator
 TPM2_SIMULATOR_TIMEOUT ?= 20m
@@ -1866,6 +1867,22 @@ test-tpm2-simulator:
 	@echo "$(CYAN)→ Testing tpm2 package on the simulator...$(RESET)"
 	@$(GO) test -timeout $(TPM2_SIMULATOR_TIMEOUT) -tags="$(call go_tags,$(TPM2_SIMULATOR_TAGS))" ./pkg/tpm2/...
 	@echo "$(GREEN)✓ tpm2 simulator tests passed$(RESET)"
+
+# The same suite in FIPS-only mode (docs/SPEC.md, row tpm2; #2875): every TPM
+# path of pkg/tpm2 and pkg/backend/tpm2, then all of pkg/ca (EK, AK, IDevID,
+# LAK and device enrollment issuance with it), then the ACME handler tests
+# named for TCG, EK, AK, IDevID, endorse-01 or enrollment. That package cannot
+# run whole: some of its finalize tests reach the pre-signing lint, which
+# panics in this mode (docs/fips/engineering.md). A refused primitive panics, so it fails
+# the run. CI runs it through coverage-lanes.
+.PHONY: test-tpm2-simulator-fips
+## test-tpm2-simulator-fips: Run the TPM simulator suites under GODEBUG=fips140=only
+test-tpm2-simulator-fips:
+	@echo "$(CYAN)→ Testing the TPM paths on the simulator under GODEBUG=fips140=only...$(RESET)"
+	@GODEBUG=fips140=only $(GO) test -timeout $(TPM2_SIMULATOR_TIMEOUT) -tags="$(call go_tags,$(TPM2_SIMULATOR_TAGS))" ./pkg/tpm2/... ./pkg/backend/tpm2/...
+	@GODEBUG=fips140=only $(GO) test -timeout $(TPM2_SIMULATOR_TIMEOUT) -tags="$(call go_tags,$(TEST_TAGS))" ./pkg/ca
+	@GODEBUG=fips140=only $(GO) test -timeout $(TPM2_SIMULATOR_TIMEOUT) -tags="$(call go_tags,$(TEST_TAGS))" -run 'TCG|E[Kk]|AK|IDevID|Endorse|Enroll' ./pkg/acme/server/handlers
+	@echo "$(GREEN)✓ TPM simulator tests passed under fips140=only$(RESET)"
 
 .PHONY: coverage-tpm2-simulator
 ## coverage-tpm2-simulator: Generate a pkg/tpm2 coverage report from the simulator suite
@@ -1913,6 +1930,35 @@ test-enclaveprovider-swtpm:
 		-tags="$(call go_tags,swtpm)" ./pkg/enclaveprovider/tpm/; \
 	rc=$$?; [ $$rc -eq 0 ] || { echo "swtpm log (last 50 lines):"; tail -n 50 "$$state/swtpm.log"; }; exit $$rc
 	@echo "$(GREEN)✓ enclaveprovider/tpm swtpm tests passed$(RESET)"
+
+# pkg/enclaveprovider/pkcs11, the PKCS#11 module loader, without cgo.
+#
+# The tests build testdata/layout_module.c with the C compiler of the target
+# and have it read back every structure Go hands it, so the layout is proven
+# against C on each architecture: amd64 as it is, arm64 with the cross compiler
+# and under qemu's user-mode emulation. A missing compiler or emulator fails the
+# target. The CI job `hsm-device`, which has both, calls it.
+# `ENCLAVEPROVIDER_PKCS11_LAYOUT_ARCHES=amd64` runs the one half.
+ENCLAVEPROVIDER_PKCS11_LAYOUT_ARCHES ?= amd64 arm64
+ENCLAVEPROVIDER_PKCS11_LAYOUT_TIMEOUT ?= 10m
+ENCLAVEPROVIDER_PKCS11_LAYOUT_CC_amd64 ?= gcc
+ENCLAVEPROVIDER_PKCS11_LAYOUT_CC_arm64 ?= $(HSM_DEVICE_CC)
+ENCLAVEPROVIDER_PKCS11_LAYOUT_EXEC_amd64 ?=
+ENCLAVEPROVIDER_PKCS11_LAYOUT_EXEC_arm64 ?= qemu-aarch64 -L /usr/aarch64-linux-gnu
+
+.PHONY: test-enclaveprovider-pkcs11-layout
+## test-enclaveprovider-pkcs11-layout: Prove the PKCS#11 loader's layout against C without cgo (amd64, and arm64 under qemu)
+test-enclaveprovider-pkcs11-layout: $(ENCLAVEPROVIDER_PKCS11_LAYOUT_ARCHES:%=test-enclaveprovider-pkcs11-layout-%)
+	@echo "$(GREEN)✓ enclaveprovider/pkcs11 layout tests passed ($(ENCLAVEPROVIDER_PKCS11_LAYOUT_ARCHES))$(RESET)"
+
+.PHONY: test-enclaveprovider-pkcs11-layout-amd64 test-enclaveprovider-pkcs11-layout-arm64
+test-enclaveprovider-pkcs11-layout-amd64 test-enclaveprovider-pkcs11-layout-arm64: test-enclaveprovider-pkcs11-layout-%:
+	@echo "$(CYAN)→ Testing the enclaveprovider/pkcs11 layout on $*...$(RESET)"
+	@for tool in "$(firstword $(ENCLAVEPROVIDER_PKCS11_LAYOUT_CC_$*))" "$(firstword $(ENCLAVEPROVIDER_PKCS11_LAYOUT_EXEC_$*))"; do \
+		[ -z "$$tool" ] || command -v "$$tool" >/dev/null 2>&1 || { echo "$$tool not found (Ubuntu/Debian: gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user)" >&2; exit 1; }; \
+	done
+	@GOOS=linux GOARCH=$* CGO_ENABLED=0 CC="$(ENCLAVEPROVIDER_PKCS11_LAYOUT_CC_$*)" $(GO) test -count=1 \
+		-timeout $(ENCLAVEPROVIDER_PKCS11_LAYOUT_TIMEOUT) -exec "$(ENCLAVEPROVIDER_PKCS11_LAYOUT_EXEC_$*)" ./pkg/enclaveprovider/pkcs11/
 
 # Packages that only exist, or only compile their production code paths,
 # behind the `pkcs11` build tag (issue #703): pkg/backend/pkcs11,
@@ -1963,8 +2009,8 @@ COVERAGE_LANE_OUTS := $(COVERAGE_DIR)/tpm2-simulator.out $(COVERAGE_DIR)/pkcs11-
 COVERAGE_LANE_PROFILES ?=
 
 .PHONY: coverage-lanes
-## coverage-lanes: Run the tpm2 simulator and pkcs11-tagged suites with coverage (COVERAGE_LANE_OUTS)
-coverage-lanes: $(COVERAGE_LANES)
+## coverage-lanes: Run the tpm2 simulator and pkcs11-tagged suites with coverage (COVERAGE_LANE_OUTS), and the TPM suites under fips140=only
+coverage-lanes: $(COVERAGE_LANES) test-tpm2-simulator-fips
 
 .PHONY: coverage-lanes-given
 ## coverage-lanes-given: Fail unless COVERAGE_LANE_OUTS hold the profiles another job's coverage-lanes wrote
@@ -4663,7 +4709,7 @@ compose-build-softhsm:
 ## compose-test-integration: Run integration tests with test-specific config
 compose-test-integration:
 	@echo "$(CYAN)$(BOLD)→ Running integration tests with test configuration...$(RESET)"
-	@$(call compose,root) -f docker-compose.yml -f test/docker/docker-compose.test.yml up --abort-on-container-exit
+	@$(call compose,root) -f docker-compose.yml -f test/docker/docker-compose.test.yml up --exit-code-from integration-test integration-test
 	@echo "$(GREEN)$(BOLD)✓ Integration tests complete!$(RESET)"
 
 .PHONY: compose-logs
@@ -4887,40 +4933,84 @@ lint_parallel_flag = $(if $(filter-out 1,$(LINT_JOBS)), --allow-parallel-runners
 # module's tag set, exactly as the per-module case of the targets always did.
 lint_module_tags = $(call go_tags,$(LINT_TAGS_root))
 vet_module_tags = $(call go_tags,$(LINT_TAGS_root)$(comma)$(VET_BUILD_TAGS))
-# A lint pass reads the recipe's LINT_BASE scope from its environment:
+# LINT_SCOPE_SH is the shell of the lint and vet recipes that reads the
+# LINT_BASE scope (see LINT_BASE below) and exports it to their passes, so
+# both targets check the same packages.
+define LINT_SCOPE_SH
+lint_base="$(LINT_BASE)"; \
+	if [ -z "$$lint_base" ] && lb_file=$$(git rev-parse --git-path $(LINT_BASE_FILE) 2>/dev/null) && [ -f "$$lb_file" ]; then \
+		lb_head=""; lb_base=""; \
+		read -r lb_head lb_base <"$$lb_file" || true; \
+		if [ -n "$$lb_head" ] && [ "$$lb_head" = "$$(git rev-parse HEAD 2>/dev/null)" ]; then \
+			lint_base=$$lb_base; \
+		else \
+			echo "$(YELLOW)  ⚠ $$lb_file names another HEAD: ignored, every module is checked$(RESET)"; \
+		fi; \
+	fi; \
+	LINT_SCOPED=""; LINT_SCOPE_PKGS=""; LINT_SCOPE_MODS=" "; \
+	if [ -n "$$lint_base" ]; then \
+		if ! scope=$$($(LINT_SCOPE_SCRIPT) "$$lint_base" HEAD $(filter-out .,$(LINT_MODULES))); then \
+			echo "$(YELLOW)  ⚠ scripts/lint-scope.sh failed: every module is checked$(RESET)"; \
+		elif [ "$$scope" = ALL ]; then \
+			echo "$(CYAN)  → lint scope from $$lint_base: ALL, every module$(RESET)"; \
+		else \
+			LINT_SCOPED=1; \
+			for e in $$scope; do \
+				case "$$e" in \
+					pkg:*) LINT_SCOPE_PKGS="$$LINT_SCOPE_PKGS ./$${e#pkg:}" ;; \
+					module:*) LINT_SCOPE_MODS="$$LINT_SCOPE_MODS$${e#module:} " ;; \
+					*) echo "$(RED)✗ scripts/lint-scope.sh printed [$$e]$(RESET)"; exit 1 ;; \
+				esac; \
+			done; \
+			echo "$(CYAN)  → lint scope from $$lint_base: root packages:$${LINT_SCOPE_PKGS:- none}; nested modules:$$LINT_SCOPE_MODS$(RESET)"; \
+		fi; \
+	fi; \
+	export LINT_SCOPED LINT_SCOPE_PKGS LINT_SCOPE_MODS
+endef
+
+# A pass reads the recipe's LINT_BASE scope from its environment:
 # LINT_SCOPED is 1 when a scope applies, LINT_SCOPE_PKGS holds its root
 # packages and LINT_SCOPE_MODS its nested modules (each space-delimited).
+# lint_scope_dirs names each package as ./<dir> from the repository root, not by
+# its absolute .Dir: $$dirs is expanded unquoted, and the checkout's own path may
+# hold a space (lint-scope.sh prints ALL for a package directory that does).
 # lint_root_cmd lints the root module under tag set $(1) with environment
 # $(2): in a scope, the scope's packages that build under those tags (none,
 # and the pass passes, when none does); else GO_LINT_PKGS, or every package.
 # lint_nested_cmd lints module $(1) whole under tag set $(2), unless a scope
-# applies that leaves it out.
-lint_root_cmd = dirs="$(lint_pkgs)"; if [ -n "$$LINT_SCOPED" ]; then dirs=""; if [ -n "$$LINT_SCOPE_PKGS" ]; then dirs=$$($(2) $(GO) list -e$(if $(1), -tags $(1)) -f "{{if or .GoFiles .CgoFiles .TestGoFiles .XTestGoFiles}}{{.Dir}}{{end}}" $$LINT_SCOPE_PKGS) || exit 1; fi; if [ -z "$$dirs" ]; then echo "    no package in the scope"; exit 0; fi; fi; $(2) "$$GOLANGCI_LINT_BIN" run $$dirs$(lint_parallel_flag)$(if $(1), --build-tags $(1))
-lint_nested_cmd = [ -z "$$LINT_SCOPED" ] || case "$$LINT_SCOPE_MODS" in *" $(1) "*) ;; *) echo "    not in the scope"; exit 0 ;; esac; cd $(1) && "$$GOLANGCI_LINT_BIN" run$(lint_parallel_flag)$(if $(2), --build-tags $(2))
+# applies that leaves it out. vet_root_cmd and vet_nested_cmd are the same for
+# go vet, except that GO_LINT_PKGS does not narrow them.
+lint_scope_dirs = if [ -n "$$LINT_SCOPED" ]; then dirs=""; if [ -n "$$LINT_SCOPE_PKGS" ]; then dirs=$$($(2) $(GO) list -e$(if $(1), -tags $(1)) -f "{{if or .GoFiles .CgoFiles .TestGoFiles .XTestGoFiles}}.{{slice .Dir (len .Module.Dir)}}{{end}}" $$LINT_SCOPE_PKGS) || exit 1; fi; if [ -z "$$dirs" ]; then echo "    no package in the scope"; exit 0; fi; fi
+lint_scope_mod = [ -z "$$LINT_SCOPED" ] || case "$$LINT_SCOPE_MODS" in *" $(1) "*) ;; *) echo "    not in the scope"; exit 0 ;; esac
+lint_root_cmd = dirs="$(lint_pkgs)"; $(call lint_scope_dirs,$(1),$(2)); $(2) "$$GOLANGCI_LINT_BIN" run $$dirs$(lint_parallel_flag)$(if $(1), --build-tags $(1))
+lint_nested_cmd = $(call lint_scope_mod,$(1)); cd $(1) && "$$GOLANGCI_LINT_BIN" run$(lint_parallel_flag)$(if $(2), --build-tags $(2))
+vet_root_cmd = dirs=./...; $(call lint_scope_dirs,$(1),$(2)); $(2) $(GO) vet$(if $(1), -tags $(1)) $$dirs
+vet_nested_cmd = $(call lint_scope_mod,$(1)); cd $(1) && $(GO) vet$(if $(2), -tags $(2)) ./...
 lint_module_pass = 'golangci-lint ($(1))$(if $(2), [tags: $(2)])' '$(2)' '$(if $(filter .,$(1)),$(call lint_root_cmd,$(2),),$(call lint_nested_cmd,$(1),$(2)))'
 lint_root_pass = 'golangci-lint (.) [tags: $(1)]' '$(1)' '$(call lint_root_cmd,$(1),CGO_ENABLED=1)'
-vet_module_pass = 'go vet ($(1))$(if $(2), [tags: $(2)])' '$(2)' 'cd $(1) && $(GO) vet$(if $(2), -tags $(2)) ./...'
-vet_root_pass = 'go vet (.) [tags: $(1)]' '$(1)' 'CGO_ENABLED=1 $(GO) vet -tags $(1) ./...'
+vet_module_pass = 'go vet ($(1))$(if $(2), [tags: $(2)])' '$(2)' '$(if $(filter .,$(1)),$(call vet_root_cmd,$(2),),$(call vet_nested_cmd,$(1),$(2)))'
+vet_root_pass = 'go vet (.) [tags: $(1)]' '$(1)' '$(call vet_root_cmd,$(1),CGO_ENABLED=1)'
 
 # The four passes of each target, in order: every LINT_MODULES module, then
 # the root module under its backend and its raft tag set. lint and vet take
-# only LINT_PART's half of them (LINT_PART_MODULES, LINT_PART_ROOT_SETS), and
-# GO_LINT_PKGS, or a LINT_BASE scope, narrows its passes.
+# only LINT_PART's half of them (LINT_PART_MODULES, LINT_PART_ROOT_SETS). A
+# LINT_BASE scope narrows the passes of both; GO_LINT_PKGS narrows lint's.
 LINT_PASSES = $(foreach m,$(LINT_PART_MODULES),$(call lint_module_pass,$(m),$(call lint_module_tags,$(m)))) $(foreach t,$(if $(filter backends,$(LINT_PART_ROOT_SETS)),$(call go_tags,$(LINT_TAGS_root_backends))) $(if $(filter raft,$(LINT_PART_ROOT_SETS)),$(call go_tags,$(LINT_TAGS_root_raft))),$(call lint_root_pass,$(t)))
 VET_PASSES = $(foreach m,$(LINT_PART_MODULES),$(call vet_module_pass,$(m),$(call vet_module_tags,$(m)))) $(foreach t,$(if $(filter backends,$(LINT_PART_ROOT_SETS)),$(call go_tags,$(LINT_TAGS_root_backends)$(comma)$(VET_BUILD_TAGS))) $(if $(filter raft,$(LINT_PART_ROOT_SETS)),$(call go_tags,$(LINT_TAGS_root_raft)$(comma)$(VET_BUILD_TAGS))),$(call vet_root_pass,$(t)))
 
 .PHONY: vet
-## vet: Run go vet across every module (LINT_MODULES), plus the root module's backend and raft tag sets, VET_JOBS at a time (LINT_PART=1|2: the same half of the passes as lint's; empty runs every pass)
+## vet: Run go vet across every module (LINT_MODULES), plus the root module's backend and raft tag sets, VET_JOBS at a time (LINT_PART=1|2: the same half of the passes as lint's; empty runs every pass; LINT_BASE=<rev> vets only that diff's scope, as in lint)
 # CI runs `make vet LINT_PART=N` after `make lint LINT_PART=N` in the same
 # lint leg, on the build cache golangci-lint warmed (#2961): part 1 vets the
 # root module and its backends pass, part 2 the other modules and the root
-# module's raft pass. Each pass's command and tags are those of the full run.
+# module's raft pass. Each pass's command and tags are those of the full run. On a pull request it vets the scope lint checks (#2801).
 vet:
 	@echo "$(CYAN)$(BOLD)→ Running go vet (VET_JOBS=$(VET_JOBS))...$(RESET)"
 	@# go vet re-reads cgo files by the paths in the cached cgo output. Under
 	@# -trimpath clones share that entry, and its paths are those of the clone
 	@# that wrote it (#4038): vet without the flag, as lint does.
 	@export GOFLAGS="$(filter-out -trimpath,$(GOFLAGS))"; \
+	$(LINT_SCOPE_SH); \
 	if ! scripts/run-passes.sh $(VET_JOBS) $(VET_PASSES); then \
 		echo "$(RED)$(BOLD)✗ go vet failed$(RESET)"; \
 		exit 1; \
@@ -5025,11 +5115,12 @@ check-doc-citations:
 lint-gates: fmt-check check-insecure-tls check-public-literals check-test-helpers proto-check check-doc-citations test-buildgates
 	@echo "$(GREEN)$(BOLD)✓ Lint gates passed$(RESET)"
 
-# LINT_BASE (go-xkms#2801, owner ruling 1931) scopes golangci-lint to a pull
-# request's diff: set to a revision, `make lint` lints only what
+# LINT_BASE (go-xkms#2801, owner ruling 1931) scopes golangci-lint and go vet
+# to a pull request's diff: set to a revision, `make lint` and `make vet` check only what
 # scripts/lint-scope.sh prints for LINT_BASE..HEAD -- the root packages
-# scripts/touched-packages.sh selects for unit tests (each changed package and
-# its direct importers), under every root tag set, plus each nested module in
+# scripts/touched-packages.sh selects (each changed package and its direct
+# importers, those under test/integration/ included, and the directories of
+# changed test/integration tests), under every root tag set, plus each nested module in
 # LINT_MODULES that the diff changes or that imports a selected package, whole
 # -- or ALL, and then every module as with LINT_BASE unset. actionlint always
 # runs whole. A scope replaces GO_LINT_PKGS (below) and applies within the
@@ -5041,6 +5132,8 @@ lint-gates: fmt-check check-insecure-tls check-public-literals check-test-helper
 # or a file left by an earlier run on a reused runner, lints every module.
 LINT_BASE ?=
 LINT_BASE_FILE := ci-lint-base
+# LINT_SCOPE_SCRIPT prints that scope; a test puts its own in its place.
+LINT_SCOPE_SCRIPT := scripts/lint-scope.sh
 
 # GO_LINT_PKGS narrows lint's root-module runs to the named packages (CI's
 # affected-package selection, defaulting to GO_TEST_PKGS): set, golangci-lint
@@ -5050,12 +5143,11 @@ LINT_BASE_FILE := ci-lint-base
 GO_LINT_PKGS ?= $(GO_TEST_PKGS)
 lint_pkgs = $(strip $(GO_LINT_PKGS))
 
-# LINT_PART splits lint's five golangci-lint passes in two, which CI runs as
-# parallel jobs (in series, the six passes there were then took 15 to 21 min,
-# xkey's included): 1 is actionlint and the
-# root module under its own and its backend tags, 2 is sdk/go
-# and the root module under its raft tags. Empty, the default,
-# runs all of them; the two parts together run each pass once.
+# LINT_PART splits lint's four golangci-lint passes (and vet's) in two, which
+# CI runs as parallel jobs: 1 is actionlint and the root module under its own
+# and its backend tags, 2 is sdk/go and the root module under its raft tags.
+# Empty, the default, runs all of them; the two parts together run each pass
+# once.
 LINT_PART ?=
 ifeq ($(LINT_PART),)
 LINT_PART_MODULES := $(LINT_MODULES)
@@ -5090,35 +5182,7 @@ lint: $(if $(filter 2,$(LINT_PART)),,actionlint)
 		RUN_PASSES_AFTER='.github/scripts/disk-usage.sh "after golangci-lint $$1"'; \
 		export RUN_PASSES_BEFORE RUN_PASSES_AFTER; \
 	fi; \
-	lint_base="$(LINT_BASE)"; \
-	if [ -z "$$lint_base" ] && lb_file=$$(git rev-parse --git-path $(LINT_BASE_FILE) 2>/dev/null) && [ -f "$$lb_file" ]; then \
-		lb_head=""; lb_base=""; \
-		read -r lb_head lb_base <"$$lb_file" || true; \
-		if [ -n "$$lb_head" ] && [ "$$lb_head" = "$$(git rev-parse HEAD 2>/dev/null)" ]; then \
-			lint_base=$$lb_base; \
-		else \
-			echo "$(YELLOW)  ⚠ $$lb_file names another HEAD: ignored, every module is linted$(RESET)"; \
-		fi; \
-	fi; \
-	LINT_SCOPED=""; LINT_SCOPE_PKGS=""; LINT_SCOPE_MODS=" "; \
-	if [ -n "$$lint_base" ]; then \
-		if ! scope=$$(scripts/lint-scope.sh "$$lint_base" HEAD $(filter-out .,$(LINT_MODULES))); then \
-			echo "$(YELLOW)  ⚠ scripts/lint-scope.sh failed: every module is linted$(RESET)"; \
-		elif [ "$$scope" = ALL ]; then \
-			echo "$(CYAN)  → lint scope from $$lint_base: ALL, every module$(RESET)"; \
-		else \
-			LINT_SCOPED=1; \
-			for e in $$scope; do \
-				case "$$e" in \
-					pkg:*) LINT_SCOPE_PKGS="$$LINT_SCOPE_PKGS ./$${e#pkg:}" ;; \
-					module:*) LINT_SCOPE_MODS="$$LINT_SCOPE_MODS$${e#module:} " ;; \
-					*) echo "$(RED)✗ scripts/lint-scope.sh printed [$$e]$(RESET)"; exit 1 ;; \
-				esac; \
-			done; \
-			echo "$(CYAN)  → lint scope from $$lint_base: root packages:$${LINT_SCOPE_PKGS:- none}; nested modules:$$LINT_SCOPE_MODS$(RESET)"; \
-		fi; \
-	fi; \
-	export LINT_SCOPED LINT_SCOPE_PKGS LINT_SCOPE_MODS; \
+	$(LINT_SCOPE_SH); \
 	if ! scripts/run-passes.sh $(LINT_JOBS) $(LINT_PASSES); then \
 		echo "$(RED)$(BOLD)✗ Linting failed$(RESET)"; \
 		exit 1; \
@@ -5601,9 +5665,10 @@ integration-test-api-up:
 	@$(API_COMPOSE) down -v --remove-orphans 2>/dev/null || true
 	@$(API_COMPOSE) up -d xkms-server swtpm softhsm
 	@echo "$(GREEN)✓ API test environment started$(RESET)"
-	@echo "$(CYAN)REST API: http://localhost:8443$(RESET)"
-	@echo "$(CYAN)gRPC:     localhost:9443$(RESET)"
-	@echo "$(CYAN)MCP:      localhost:9444$(RESET)"
+	@echo "$(CYAN)No port is published to the host; inside the compose network:$(RESET)"
+	@echo "$(CYAN)REST API: https://xkms-server:8443$(RESET)"
+	@echo "$(CYAN)gRPC:     xkms-server:9443$(RESET)"
+	@echo "$(CYAN)MCP:      xkms-server:9444$(RESET)"
 
 .PHONY: integration-test-api-down
 ## integration-test-api-down: Stop API test environment
