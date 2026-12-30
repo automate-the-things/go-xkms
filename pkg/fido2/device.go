@@ -257,7 +257,7 @@ func (d *CTAPHIDDevice) writePackets(ctx context.Context, packets [][]byte, late
 		case written <- err:
 		case <-abandoned:
 			if err == nil && lateCancel != nil {
-				logCancelFailure(d.writeAll(context.Background(), [][]byte{lateCancel}))
+				logCancelFailure(d.writeAll(context.WithoutCancel(ctx), [][]byte{lateCancel}))
 			}
 		}
 	}()
