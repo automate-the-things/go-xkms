@@ -874,7 +874,7 @@ func perTransportNames(protocol ProtocolType, runID int64) map[string]string {
 		baseCertThumbprint:    base64.RawURLEncoding.EncodeToString(thumbprint[:]),
 		"it-user@example.com": fmt.Sprintf("it-user-%s-%d@example.com", protocol, runID),
 	}
-	for _, base := range []string{"it-tenant", "it-user", "it-oidc", "it-credential", "it-admin", "it-tenant-admin"} {
+	for _, base := range []string{"it-tenant", "it-user", "it-oidc", "it-credential", "it-admin", "it-tenant-admin", matrixSecret} {
 		names[base] = fmt.Sprintf("%s-%s-%d", base, protocol, runID)
 	}
 	return names

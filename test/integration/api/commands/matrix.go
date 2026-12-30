@@ -28,7 +28,7 @@ func CommandFamilies() []CommandCategory {
 		CategoryUser, CategoryAdmin, CategorySealing, CategoryCA,
 		CategoryPolicy, CategoryTenant, CategoryAuth, CategoryCredential,
 		CategoryOIDC, CategoryPassword, CategoryPIN, CategoryPIV,
-		CategoryPlatform, CategoryServer, CategoryAlgorithms,
+		CategoryPlatform, CategorySecret, CategoryServer, CategoryAlgorithms,
 		CategoryCluster, CategoryRebalance, CategoryBootstrap, CategoryACME,
 		CategorySSH, CategoryPKCS11, CategoryAttestation, CategoryCryptoPolicy,
 	}

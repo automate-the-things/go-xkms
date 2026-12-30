@@ -60,7 +60,7 @@ Rejected alternatives:
 | The barrier doing the sealing (per-tenant stores; the `barrier` credential strategy bypasses the platform store entirely) | go-qrdb | **go-qrdb** |
 | The daemon's own (system) platform store: composition root, per-strategy sealer resolution, tpm2 platform-policy binding | `pkg/server/platform_store.go` | go-xkms |
 | Wire surface | `pkg/api/rest/seal_store_handlers.go`, `transport.SealStoreService` | go-xkms |
-| CLI | `cmd/xkmsctl/platform.go` | go-xkms |
+| CLI | `cmd/xkmsctl/platform.go`, `cmd/xkmsctl/secret.go` | go-xkms |
 | The secrets service: versions, soft delete, destroy, per tenant | go-qrdb's credential store | **go-qrdb** |
 | Go access to that service: `HostNode.Secrets()` in process, `OpenSecrets` over a connection | `pkg/server/host_node.go`, `sdk/go/secrets_client.go` | go-xkms |
 

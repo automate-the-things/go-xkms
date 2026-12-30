@@ -50,6 +50,7 @@ const (
 	CategoryPIN        CommandCategory = "pin"
 	CategoryPIV        CommandCategory = "piv"
 	CategoryPlatform   CommandCategory = "platform"
+	CategorySecret     CommandCategory = "secret"
 	CategoryServer     CommandCategory = "server"
 	CategoryAlgorithms CommandCategory = "algorithms"
 	CategoryCluster    CommandCategory = "cluster"
@@ -248,6 +249,7 @@ func AllCommands() []CommandDefinition {
 		ServerCommands(),
 		AlgorithmsCommands(),
 		PlatformCommands(),
+		SecretCommands(),
 		ClusterCommands(),
 		RebalanceCommands(),
 		BootstrapCommands(),
