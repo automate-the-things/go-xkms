@@ -30,7 +30,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/dice"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
+	"github.com/jeremyhahn/go-xkms/pkg/compose"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	acmesdk "github.com/jeremyhahn/go-xkms/sdk/go/acme"
 )
@@ -199,6 +202,42 @@ func TestBuildDeviceAttestVerifier_DICEFailsClosedWithoutARegistry(t *testing.T)
 	_, err = anchored.VerifyRegisteredDevice(context.Background(), leaf, keyAuth)
 	if !errors.Is(err, acmesdk.ACMEErrDeviceNotAuthorized) || !errors.Is(err, acmesdk.ACMEErrNoDeviceResolver) {
 		t.Fatalf("err = %v, want ACMEErrDeviceNotAuthorized wrapping ACMEErrNoDeviceResolver", err)
+	}
+}
+
+// TestBuildChallengeMap_DeviceAttestUsesTheServersFormats proves the
+// device-attest-01 verifier xkmsd registers judges evidence by the registry
+// it is handed: a format left out of it is refused as unknown, and one it
+// holds is refused, here, only for its evidence.
+func TestBuildChallengeMap_DeviceAttestUsesTheServersFormats(t *testing.T) {
+	payload, err := acmesdk.ACMEEncodeDeviceAttestRequest(&acmesdk.ACMEDeviceAttestObject{
+		Format:       string(acmesdk.ACMEDeviceAttestFormatDICE),
+		AttStatement: acmesdk.ACMEDeviceAttestStatement{X5c: []interface{}{[]byte("not a certificate")}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	composed, err := compose.BuildAttestationFormats()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tt := range map[string]struct {
+		formats *format.Registry
+		unknown bool
+	}{
+		"composed at start":  {formats: composed},
+		"without the format": {formats: format.NewRegistry(), unknown: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, attesting := buildChallengeMap(config.ACMEChallengesConfig{DeviceAttest01: true},
+				config.ACMEResilienceConfig{}, nil, tt.formats, testDeviceAttestVerifier(t))
+			_, err := attesting[common.ChallengeTypeDeviceAttest01].VerifyAttested(nil, nil, common.AttestationChallenge{
+				IdentifierType: common.AuthzTypePermanentIdentifier, KeyAuthorization: "token.thumbprint", Payload: payload,
+			})
+			if err == nil || errors.Is(err, format.ErrUnknownFormat) != tt.unknown {
+				t.Fatalf("err = %v, want a refusal, as an unknown format: %t", err, tt.unknown)
+			}
+		})
 	}
 }
 
