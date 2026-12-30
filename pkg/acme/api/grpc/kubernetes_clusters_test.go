@@ -61,6 +61,10 @@ func (m *mockAdminServiceClient) RotateKubernetesClusterCAs(ctx context.Context,
 	return m.kubernetes.answer(ctx, in)
 }
 
+func (m *mockAdminServiceClient) SweepKubernetesClusterCAs(ctx context.Context, in *pb.SweepKubernetesClusterCAsRequest, _ ...grpc.CallOption) (*pb.KubernetesClusterCAs, error) {
+	return m.kubernetes.answer(ctx, in)
+}
+
 func (m *mockAdminServiceClient) DeleteKubernetesClusterCAs(ctx context.Context, in *pb.DeleteKubernetesClusterCAsRequest, _ ...grpc.CallOption) (*emptypb.Empty, error) {
 	_, err := m.kubernetes.answer(ctx, in)
 	return &emptypb.Empty{}, err
@@ -74,6 +78,9 @@ func kubernetesCalls(adapter *Adapter) map[string]func() (*admin.KubernetesClust
 		"create": func() (*admin.KubernetesClusterCAs, error) { return adapter.CreateKubernetesClusterCAs(ctx, "t1", req) },
 		"get":    func() (*admin.KubernetesClusterCAs, error) { return adapter.GetKubernetesClusterCAs(ctx, "t1", "prod") },
 		"rotate": func() (*admin.KubernetesClusterCAs, error) { return adapter.RotateKubernetesClusterCAs(ctx, "t1", req) },
+		"sweep": func() (*admin.KubernetesClusterCAs, error) {
+			return adapter.SweepKubernetesClusterCAs(ctx, "t1", "prod")
+		},
 		"delete": func() (*admin.KubernetesClusterCAs, error) {
 			return nil, adapter.DeleteKubernetesClusterCAs(ctx, "t1", "prod")
 		},
@@ -86,6 +93,7 @@ func TestAdapter_KubernetesClusterCAs_PassesRequestAndAnswer(t *testing.T) {
 		"create": &pb.CreateKubernetesClusterCAsRequest{TenantId: "t1", ClusterName: "prod", ValidityYears: 3, KeyAlgorithm: "ECDSA-P384"},
 		"get":    &pb.GetKubernetesClusterCAsRequest{TenantId: "t1", ClusterName: "prod"},
 		"rotate": &pb.RotateKubernetesClusterCAsRequest{TenantId: "t1", ClusterName: "prod", ValidityYears: 3, KeyAlgorithm: "ECDSA-P384"},
+		"sweep":  &pb.SweepKubernetesClusterCAsRequest{TenantId: "t1", ClusterName: "prod"},
 		"delete": &pb.DeleteKubernetesClusterCAsRequest{TenantId: "t1", ClusterName: "prod"},
 	}
 	want := &admin.KubernetesClusterCAs{
@@ -95,7 +103,8 @@ func TestAdapter_KubernetesClusterCAs_PassesRequestAndAnswer(t *testing.T) {
 			KeyAlgorithm: "ECDSA-P256", NotBefore: issued, NotAfter: issued.AddDate(3, 0, 0),
 			Status: "active", CertificatePEM: "PEM", CreatedAt: issued,
 		},
-		Previous: []*admin.KubernetesCAInfo{{ID: "ca-0"}},
+		Previous:        []*admin.KubernetesCAInfo{{ID: "ca-0"}},
+		PendingDeletion: []*admin.KubernetesCAInfo{{ID: "ca-old"}},
 	}
 	for op, request := range requests {
 		t.Run(op, func(t *testing.T) {
@@ -106,7 +115,8 @@ func TestAdapter_KubernetesClusterCAs_PassesRequestAndAnswer(t *testing.T) {
 					KeyAlgorithm: "ECDSA-P256", NotBefore: timestamppb.New(issued), NotAfter: timestamppb.New(issued.AddDate(3, 0, 0)),
 					Status: "active", CertificatePem: "PEM", CreatedAt: timestamppb.New(issued),
 				},
-				Previous: []*pb.KubernetesCAInfo{{Id: "ca-0"}},
+				Previous:        []*pb.KubernetesCAInfo{{Id: "ca-0"}},
+				PendingDeletion: []*pb.KubernetesCAInfo{{Id: "ca-old"}},
 			}}}
 			got, err := kubernetesCalls(newTestAdapter(client, "token"))[op]()
 			require.NoError(t, err)

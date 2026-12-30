@@ -37,6 +37,9 @@ func kubernetesCalls(client TenantCAClient, tenantID, cluster string) map[string
 		"rotateKubernetesClusterCAs": func() (*KubernetesClusterCAs, error) {
 			return client.RotateKubernetesClusterCAs(ctx, tenantID, req)
 		},
+		"sweepKubernetesClusterCAs": func() (*KubernetesClusterCAs, error) {
+			return client.SweepKubernetesClusterCAs(ctx, tenantID, cluster)
+		},
 		"deleteKubernetesClusterCAs": func() (*KubernetesClusterCAs, error) {
 			return nil, client.DeleteKubernetesClusterCAs(ctx, tenantID, cluster)
 		},
@@ -48,7 +51,8 @@ func TestTenantCAClient_KubernetesClusterCAs(t *testing.T) {
 	var sent interface{}
 	client := newTenantCAClient(&mockTransport{requestFunc: func(_ context.Context, s, m string, req interface{}) (interface{}, error) {
 		service, method, sent = s, m, req
-		return map[string]interface{}{"cluster_name": "prod", "front_proxy_ca": map[string]interface{}{"id": "ca-2"}}, nil
+		return map[string]interface{}{"cluster_name": "prod", "front_proxy_ca": map[string]interface{}{"id": "ca-2"},
+			"pending_deletion": []interface{}{map[string]interface{}{"id": "ca-old"}}}, nil
 	}})
 	for want, call := range kubernetesCalls(client, "t1", "prod") {
 		t.Run(want, func(t *testing.T) {
@@ -62,7 +66,8 @@ func TestTenantCAClient_KubernetesClusterCAs(t *testing.T) {
 			}
 			assert.Equal(t, wantReq, sent)
 			if want[0] != 'd' {
-				assert.Equal(t, &KubernetesClusterCAs{ClusterName: "prod", FrontProxyCA: &KubernetesCAInfo{ID: "ca-2"}}, cas)
+				assert.Equal(t, &KubernetesClusterCAs{ClusterName: "prod", FrontProxyCA: &KubernetesCAInfo{ID: "ca-2"},
+					PendingDeletion: []*KubernetesCAInfo{{ID: "ca-old"}}}, cas)
 			}
 		})
 	}

@@ -359,6 +359,11 @@ func buildAdminRouteMap() map[string]RouteInfo {
 			PathBuilder: kubernetesPath("/api/v1/tenants/{tenantId}/kubernetes/clusters/{cluster_name}/rotate", "tenantId", "cluster_name"),
 			ExtractID:   true,
 		},
+		"admin.tenant.ca/sweepKubernetesClusterCAs": {
+			Method:      MethodPOST,
+			PathBuilder: kubernetesPath("/api/v1/tenants/{tenantId}/kubernetes/clusters/{cluster_name}/sweep", "tenantId", "cluster_name"),
+			ExtractID:   true,
+		},
 		"admin.tenant.ca/deleteKubernetesClusterCAs": {
 			Method:      MethodDELETE,
 			PathBuilder: kubernetesPath("/api/v1/tenants/{tenantId}/kubernetes/clusters/{cluster_name}", "tenantId", "cluster_name"),

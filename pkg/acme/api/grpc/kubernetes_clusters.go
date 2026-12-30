@@ -76,6 +76,19 @@ func (a *Adapter) RotateKubernetesClusterCAs(ctx context.Context, tenantID strin
 	return kubernetesClusterCAsFromPb(resp), nil
 }
 
+// SweepKubernetesClusterCAs deletes the keys of replaced CAs that an earlier
+// rotation could not delete.
+func (a *Adapter) SweepKubernetesClusterCAs(ctx context.Context, tenantID, cluster string) (*admin.KubernetesClusterCAs, error) {
+	resp, err := a.client.SweepKubernetesClusterCAs(a.withAuth(ctx), &pb.SweepKubernetesClusterCAsRequest{
+		TenantId:    tenantID,
+		ClusterName: cluster,
+	})
+	if err != nil {
+		return nil, kubernetesGRPCError(err)
+	}
+	return kubernetesClusterCAsFromPb(resp), nil
+}
+
 // DeleteKubernetesClusterCAs revokes the CAs of one of the tenant's clusters
 // and destroys their keys.
 func (a *Adapter) DeleteKubernetesClusterCAs(ctx context.Context, tenantID, cluster string) error {
@@ -117,6 +130,9 @@ func kubernetesClusterCAsFromPb(msg *pb.KubernetesClusterCAs) *admin.KubernetesC
 	}
 	for _, previous := range msg.GetPrevious() {
 		cas.Previous = append(cas.Previous, kubernetesCAFromPb(previous))
+	}
+	for _, pending := range msg.GetPendingDeletion() {
+		cas.PendingDeletion = append(cas.PendingDeletion, kubernetesCAFromPb(pending))
 	}
 	return cas
 }

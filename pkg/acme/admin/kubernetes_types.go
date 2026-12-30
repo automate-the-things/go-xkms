@@ -86,6 +86,10 @@ type KubernetesClusterCAs struct {
 	// expired. They issue nothing; the cluster keeps trusting them until the
 	// certificates they issued are renewed.
 	Previous []*KubernetesCAInfo `json:"previous,omitempty"`
+	// PendingDeletion holds the CAs that issue nothing but whose key the key
+	// backend still holds, because deleting it failed.
+	// SweepKubernetesClusterCAs deletes those keys.
+	PendingDeletion []*KubernetesCAInfo `json:"pending_deletion,omitempty"`
 }
 
 // kubernetesIssuerRegistry is a CA that checks the issuer of a Kubernetes

@@ -35,6 +35,7 @@ var kubernetesMCPMethods = map[string]string{
 	"create": "admin.createKubernetesClusterCAs",
 	"get":    "admin.getKubernetesClusterCAs",
 	"rotate": "admin.rotateKubernetesClusterCAs",
+	"sweep":  "admin.sweepKubernetesClusterCAs",
 	"delete": "admin.deleteKubernetesClusterCAs",
 }
 

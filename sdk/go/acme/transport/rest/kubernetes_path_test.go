@@ -57,6 +57,7 @@ func TestKubernetesClusterCAs_MalformedNameIsNotSent(t *testing.T) {
 		"createKubernetesClusterCAs": "POST " + clusters,
 		"getKubernetesClusterCAs":    "GET " + clusters + "/prod",
 		"rotateKubernetesClusterCAs": "POST " + clusters + "/prod/rotate",
+		"sweepKubernetesClusterCAs":  "POST " + clusters + "/prod/sweep",
 		"deleteKubernetesClusterCAs": "DELETE " + clusters + "/prod",
 	} {
 		t.Run(method, func(t *testing.T) {

@@ -251,6 +251,7 @@ func (s *MultiProtocolServer) initMCPHandlers() {
 		"admin.createKubernetesClusterCAs": {adminv1.AdminService_CreateKubernetesClusterCAs_FullMethodName, s.mcpCreateKubernetesClusterCAs},
 		"admin.getKubernetesClusterCAs":    {adminv1.AdminService_GetKubernetesClusterCAs_FullMethodName, s.mcpGetKubernetesClusterCAs},
 		"admin.rotateKubernetesClusterCAs": {adminv1.AdminService_RotateKubernetesClusterCAs_FullMethodName, s.mcpRotateKubernetesClusterCAs},
+		"admin.sweepKubernetesClusterCAs":  {adminv1.AdminService_SweepKubernetesClusterCAs_FullMethodName, s.mcpSweepKubernetesClusterCAs},
 		"admin.deleteKubernetesClusterCAs": {adminv1.AdminService_DeleteKubernetesClusterCAs_FullMethodName, s.mcpDeleteKubernetesClusterCAs},
 
 		// EAB operations

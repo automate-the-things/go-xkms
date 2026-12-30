@@ -162,6 +162,9 @@ func (m *mockAdminService) GetKubernetesClusterCAsHandler(w http.ResponseWriter,
 func (m *mockAdminService) RotateKubernetesClusterCAsHandler(w http.ResponseWriter, r *http.Request) {
 	m.writeAdminResponse(w, r)
 }
+func (m *mockAdminService) SweepKubernetesClusterCAsHandler(w http.ResponseWriter, r *http.Request) {
+	m.writeAdminResponse(w, r)
+}
 func (m *mockAdminService) DeleteKubernetesClusterCAsHandler(w http.ResponseWriter, r *http.Request) {
 	m.writeAdminResponse(w, r)
 }
@@ -225,6 +228,7 @@ func TestAdminRoutes_AllRegistered(t *testing.T) {
 		{service: "admin.tenant.ca", method: "createKubernetesClusterCAs"},
 		{service: "admin.tenant.ca", method: "getKubernetesClusterCAs"},
 		{service: "admin.tenant.ca", method: "rotateKubernetesClusterCAs"},
+		{service: "admin.tenant.ca", method: "sweepKubernetesClusterCAs"},
 		{service: "admin.tenant.ca", method: "deleteKubernetesClusterCAs"},
 	}
 
@@ -276,6 +280,7 @@ func TestAdminRoutes_KubernetesClusterCAMethods(t *testing.T) {
 		"createKubernetesClusterCAs": http.MethodPost,
 		"getKubernetesClusterCAs":    http.MethodGet,
 		"rotateKubernetesClusterCAs": http.MethodPost,
+		"sweepKubernetesClusterCAs":  http.MethodPost,
 		"deleteKubernetesClusterCAs": http.MethodDelete,
 	} {
 		adminSvc.lastMethod = ""

@@ -17,6 +17,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -64,6 +65,9 @@ func TestKubernetesClusterCAs_OverREST(t *testing.T) {
 		"POST " + clusters + "/prod/rotate": func() (*admin.KubernetesClusterCAs, error) {
 			return ca.RotateKubernetesClusterCAs(ctx, "t1", req)
 		},
+		"POST " + clusters + "/prod/sweep": func() (*admin.KubernetesClusterCAs, error) {
+			return ca.SweepKubernetesClusterCAs(ctx, "t1", "prod")
+		},
 		"DELETE " + clusters + "/prod": func() (*admin.KubernetesClusterCAs, error) {
 			return nil, ca.DeleteKubernetesClusterCAs(ctx, "t1", "prod")
 		},
@@ -78,7 +82,11 @@ func TestKubernetesClusterCAs_OverREST(t *testing.T) {
 				assert.Equal(t, "ca-1", cas.ClusterCA.ID)
 			}
 			if want[:4] == "POST" {
-				assert.JSONEq(t, `{"tenantId":"t1","cluster_name":"prod","validity_years":3,"key_algorithm":"ECDSA-P384"}`, body)
+				wantBody := `{"tenantId":"t1","cluster_name":"prod","validity_years":3,"key_algorithm":"ECDSA-P384"}`
+				if strings.HasSuffix(want, "/sweep") {
+					wantBody = `{"tenantId":"t1","cluster_name":"prod"}`
+				}
+				assert.JSONEq(t, wantBody, body)
 			}
 
 			code = http.StatusNotImplemented

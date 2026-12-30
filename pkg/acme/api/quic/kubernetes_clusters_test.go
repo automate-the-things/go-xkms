@@ -71,6 +71,9 @@ func kubernetesCalls(adapter *Adapter) map[string]func() (*admin.KubernetesClust
 		"create": func() (*admin.KubernetesClusterCAs, error) { return adapter.CreateKubernetesClusterCAs(ctx, "t1", req) },
 		"get":    func() (*admin.KubernetesClusterCAs, error) { return adapter.GetKubernetesClusterCAs(ctx, "t1", "prod") },
 		"rotate": func() (*admin.KubernetesClusterCAs, error) { return adapter.RotateKubernetesClusterCAs(ctx, "t1", req) },
+		"sweep": func() (*admin.KubernetesClusterCAs, error) {
+			return adapter.SweepKubernetesClusterCAs(ctx, "t1", "prod")
+		},
 		"delete": func() (*admin.KubernetesClusterCAs, error) {
 			return nil, adapter.DeleteKubernetesClusterCAs(ctx, "t1", "prod")
 		},
@@ -80,11 +83,13 @@ func kubernetesCalls(adapter *Adapter) map[string]func() (*admin.KubernetesClust
 func TestKubernetesClusterCAs_RequestAndAnswer(t *testing.T) {
 	const clusters = "/api/v1/tenants/t1/kubernetes/clusters"
 	const body = `{"cluster_name":"prod","validity_years":3,"key_algorithm":"ECDSA-P384"}`
-	want := &admin.KubernetesClusterCAs{ClusterName: "prod", ClusterCA: &admin.KubernetesCAInfo{ID: "ca-1"}}
+	want := &admin.KubernetesClusterCAs{ClusterName: "prod", ClusterCA: &admin.KubernetesCAInfo{ID: "ca-1"},
+		PendingDeletion: []*admin.KubernetesCAInfo{{ID: "ca-old"}}}
 	for op, sent := range map[string][3]string{
 		"create": {http.MethodPost, clusters, body},
 		"get":    {http.MethodGet, clusters + "/prod", ""},
 		"rotate": {http.MethodPost, clusters + "/prod/rotate", body},
+		"sweep":  {http.MethodPost, clusters + "/prod/sweep", ""},
 		"delete": {http.MethodDelete, clusters + "/prod", ""},
 	} {
 		t.Run(op, func(t *testing.T) {
@@ -170,6 +175,11 @@ func (k *kubernetesRouter) RotateKubernetesClusterCAs(_ context.Context, tenantI
 	return &admin.KubernetesClusterCAs{ClusterName: req.ClusterName}, nil
 }
 
+func (k *kubernetesRouter) SweepKubernetesClusterCAs(_ context.Context, tenantID, cluster string) (*admin.KubernetesClusterCAs, error) {
+	k.reached = append(k.reached, "sweep "+tenantID+" "+cluster)
+	return &admin.KubernetesClusterCAs{ClusterName: cluster}, nil
+}
+
 func (k *kubernetesRouter) DeleteKubernetesClusterCAs(_ context.Context, tenantID, cluster string) error {
 	k.reached = append(k.reached, "delete "+tenantID+" "+cluster)
 	return nil
@@ -187,6 +197,10 @@ func TestKubernetesClusterCAs_MalformedNameReachesNoCluster(t *testing.T) {
 		},
 		"rotate": func(a *Adapter, tenantID, cluster string) error {
 			_, err := a.RotateKubernetesClusterCAs(ctx, tenantID, &admin.KubernetesClusterCAsRequest{ClusterName: cluster})
+			return err
+		},
+		"sweep": func(a *Adapter, tenantID, cluster string) error {
+			_, err := a.SweepKubernetesClusterCAs(ctx, tenantID, cluster)
 			return err
 		},
 		"delete": func(a *Adapter, tenantID, cluster string) error {

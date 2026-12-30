@@ -221,10 +221,14 @@ func (s *TenantAwareAdminService) makeKubernetesClusterCAs(ctx context.Context, 
 		slog.String("cluster_ca_id", made[0].ID),
 		slog.String("front_proxy_ca_id", made[1].ID))
 	// The new CAs are active and the replaced ones already issue nothing. A
-	// replaced key that could not be deleted is named by the record until the
-	// next rotation or the deletion removes it.
-	if err := s.sweepKubernetesCAs(context.WithoutCancel(ctx), maker.keys, tenantID, req.ClusterName); err != nil {
-		s.logger.Error("failed to delete the key of a replaced Kubernetes CA; the next rotation or the deletion retries",
+	// replaced key that could not be deleted is named by the record, and so by
+	// the answer, until a sweep, the next rotation or the deletion removes it.
+	swept, err := s.sweepKubernetesCAs(context.WithoutCancel(ctx), maker.keys, tenantID, req.ClusterName)
+	if swept != nil {
+		record = swept
+	}
+	if err != nil {
+		s.logger.Error("failed to delete the key of a replaced Kubernetes CA; sweep the cluster's CAs to retry",
 			slog.String("tenant_id", tenantID),
 			slog.String("cluster", req.ClusterName),
 			slog.String("error", err.Error()))
@@ -380,10 +384,10 @@ func (s *TenantAwareAdminService) requireKubernetesReservation(ctx context.Conte
 }
 
 // make generates the key of the reserved CA, of the algorithm its
-// KeyAlgorithm names once the backend and the policy accept it, and issues its certificate under
-// the tenant's root, and fills authority with both. After a key creation that
-// failed, and so may yet finish in the backend, authority's NotAfter is the
-// end of the reservation's hold.
+// KeyAlgorithm names once the backend and the policy accept it, issues its
+// certificate under the tenant's root, and fills authority with both. After a
+// key creation that failed, and so may yet finish in the backend, authority's
+// NotAfter is the end of the reservation's hold.
 func (m kubernetesMaker) make(ctx context.Context, tenantID string, authority *entities.TenantIntermediateCA, profile ca.ProfileProvider) error {
 	refused := false
 	signer, err := m.keys.CreateCAKey(ctx, tenantID, authority.ID, authority.KeyAlgorithm, func(key crypto.PublicKey) error {
@@ -535,7 +539,7 @@ func (s *TenantAwareAdminService) abandonKubernetesCAs(ctx context.Context, keys
 	if failed != nil {
 		return nil, failed
 	}
-	if err := s.sweepKubernetesCAs(ctx, keys, tenantID, cluster); err != nil {
+	if _, err := s.sweepKubernetesCAs(ctx, keys, tenantID, cluster); err != nil {
 		return nil, fmt.Errorf("admin: clear the failed Kubernetes CAs; delete the cluster's CAs to remove them: %w", err)
 	}
 	return nil, nil
@@ -545,11 +549,12 @@ func (s *TenantAwareAdminService) abandonKubernetesCAs(ctx context.Context, keys
 // no longer, and then drops from the record those whose certificate has
 // expired, or whose hold is over when they never had one. An entry names its
 // key until the key is gone. A held entry's key is deleted at every sweep,
-// since it may have been made after the last.
-func (s *TenantAwareAdminService) sweepKubernetesCAs(ctx context.Context, keys kms.TenantCAKeys, tenantID, cluster string) error {
+// since it may have been made after the last. The record is returned as the
+// sweep left it, or nil when it could not be written.
+func (s *TenantAwareAdminService) sweepKubernetesCAs(ctx context.Context, keys kms.TenantCAKeys, tenantID, cluster string) (*entities.Tenant, error) {
 	tenant, err := s.kubernetesTenant(ctx, tenantID)
 	if err != nil || tenant == nil {
-		return err
+		return nil, err
 	}
 	// Read before the keys are deleted: a hold that ends meanwhile lasts
 	// until the next sweep.
@@ -566,7 +571,7 @@ func (s *TenantAwareAdminService) sweepKubernetesCAs(ctx context.Context, keys k
 		}
 		deleted[ica.ID] = true
 	}
-	if _, err := s.updateTenantRecord(ctx, tenantID, nil, func(tenant *entities.Tenant) error {
+	record, err := s.updateTenantRecord(ctx, tenantID, nil, func(tenant *entities.Tenant) error {
 		for _, ica := range kubernetesClusterEntries(tenant, cluster) {
 			if deleted[ica.ID] {
 				ica.KeyID = ""
@@ -578,10 +583,14 @@ func (s *TenantAwareAdminService) sweepKubernetesCAs(ctx context.Context, keys k
 		})
 		tenant.UpdatedAt = now
 		return nil
-	}); err != nil && !errors.Is(err, ErrTenantNotFound) && !isNotFoundError(err) {
-		failed = errors.Join(failed, kubernetesRecordError("clear", err))
+	})
+	if err != nil {
+		record = nil
+		if !errors.Is(err, ErrTenantNotFound) && !isNotFoundError(err) {
+			failed = errors.Join(failed, kubernetesRecordError("clear", err))
+		}
 	}
-	return failed
+	return record, failed
 }
 
 // GetKubernetesClusterCAs returns the CAs of one of the tenant's clusters, or
@@ -602,6 +611,37 @@ func (s *TenantAwareAdminService) GetKubernetesClusterCAs(ctx context.Context, t
 		}
 	}
 	return nil, ErrKubernetesClusterNotFound
+}
+
+// SweepKubernetesClusterCAs deletes the keys of the cluster's CAs that issue
+// no longer, for a rotation that could not: the CAs PendingDeletion names. It
+// touches no active CA and none that is being created, may be repeated, and
+// succeeds when nothing is pending. An error means that a key may still be
+// there. Like a deletion it does not ask for an active tenant, since it only
+// removes keys nothing uses. ErrKubernetesClusterNotFound means what it means
+// to GetKubernetesClusterCAs.
+func (s *TenantAwareAdminService) SweepKubernetesClusterCAs(ctx context.Context, tenantID, cluster string) (*KubernetesClusterCAs, error) {
+	if err := admitKubernetesCluster(ctx, "sweep Kubernetes cluster CAs", tenantID, cluster); err != nil {
+		return nil, err
+	}
+	keys := s.tenantCAKeys()
+	if keys == nil {
+		return nil, ErrTenantCAKeysNotConfigured
+	}
+
+	s.caCreateMu.Lock()
+	defer s.caCreateMu.Unlock()
+
+	if _, err := s.GetKubernetesClusterCAs(ctx, tenantID, cluster); err != nil {
+		return nil, err
+	}
+	if _, err := s.sweepKubernetesCAs(ctx, keys, tenantID, cluster); err != nil {
+		return nil, fmt.Errorf("admin: not all keys of the cluster's replaced CAs are deleted yet; sweep them again: %w", err)
+	}
+	s.logger.Info("Kubernetes cluster CAs swept",
+		slog.String("tenant_id", tenantID),
+		slog.String("cluster", cluster))
+	return s.GetKubernetesClusterCAs(ctx, tenantID, cluster)
 }
 
 // DeleteKubernetesClusterCAs revokes every CA of the cluster and destroys
@@ -646,7 +686,7 @@ func (s *TenantAwareAdminService) DeleteKubernetesClusterCAs(ctx context.Context
 		}
 		return kubernetesRecordError("revoke", err)
 	}
-	if err := s.sweepKubernetesCAs(ctx, keys, tenantID, cluster); err != nil {
+	if _, err := s.sweepKubernetesCAs(ctx, keys, tenantID, cluster); err != nil {
 		return fmt.Errorf("admin: the cluster's CAs are revoked but not all their keys are deleted yet; delete them again: %w", err)
 	}
 	s.logger.Info("Kubernetes cluster CAs deleted",
@@ -713,6 +753,9 @@ func kubernetesClusterInfo(tenant *entities.Tenant, cluster string, now time.Tim
 			}
 		} else if ica.Status == entities.CAStatusPendingRotation && ica.NotAfter.After(now) {
 			info.Previous = append(info.Previous, described)
+		}
+		if !kubernetesCAInUse(ica) && ica.KeyID != "" {
+			info.PendingDeletion = append(info.PendingDeletion, described)
 		}
 	}
 	return info

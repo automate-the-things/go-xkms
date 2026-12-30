@@ -132,6 +132,7 @@ var adminRPCByService = map[string]map[string]string{
 		"createKubernetesClusterCAs": "CreateKubernetesClusterCAs",
 		"getKubernetesClusterCAs":    "GetKubernetesClusterCAs",
 		"rotateKubernetesClusterCAs": "RotateKubernetesClusterCAs",
+		"sweepKubernetesClusterCAs":  "SweepKubernetesClusterCAs",
 		"deleteKubernetesClusterCAs": "DeleteKubernetesClusterCAs",
 	},
 

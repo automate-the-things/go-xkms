@@ -39,10 +39,21 @@ func (statusAdmin) RotateKubernetesClusterCAs(_ context.Context, req *adminv1.Ro
 	}, nil
 }
 
+// SweepKubernetesClusterCAs answers with the tenant and cluster it was asked
+// for, and names a CA whose key is left to delete.
+func (statusAdmin) SweepKubernetesClusterCAs(_ context.Context, req *adminv1.SweepKubernetesClusterCAsRequest) (*adminv1.KubernetesClusterCAs, error) {
+	return &adminv1.KubernetesClusterCAs{
+		ClusterName:     req.GetClusterName(),
+		ClusterCa:       &adminv1.KubernetesCAInfo{Id: req.GetTenantId()},
+		PendingDeletion: []*adminv1.KubernetesCAInfo{{Id: "ca-old"}},
+	}, nil
+}
+
 // TestKubernetesClusterCAs_OverMCPSession checks that the SDK's request and
 // answer pass through the tool derived from the RPC.
 func TestKubernetesClusterCAs_OverMCPSession(t *testing.T) {
-	got, err := admin.NewClient(newAdminMCPTransport(t)).TenantCA().RotateKubernetesClusterCAs(context.Background(), "t1",
+	client := admin.NewClient(newAdminMCPTransport(t))
+	got, err := client.TenantCA().RotateKubernetesClusterCAs(context.Background(), "t1",
 		&admin.KubernetesClusterCAsRequest{ClusterName: "prod", ValidityYears: 3, KeyAlgorithm: "ECDSA-P384"})
 	require.NoError(t, err)
 	assert.Equal(t, "prod", got.ClusterName)
@@ -54,4 +65,12 @@ func TestKubernetesClusterCAs_OverMCPSession(t *testing.T) {
 	assert.Nil(t, got.FrontProxyCA)
 	require.Len(t, got.Previous, 1)
 	assert.Equal(t, "ca-0", got.Previous[0].ID)
+
+	swept, err := client.TenantCA().SweepKubernetesClusterCAs(context.Background(), "t1", "prod")
+	require.NoError(t, err)
+	assert.Equal(t, &admin.KubernetesClusterCAs{
+		ClusterName:     "prod",
+		ClusterCA:       &admin.KubernetesCAInfo{ID: "t1"},
+		PendingDeletion: []*admin.KubernetesCAInfo{{ID: "ca-old"}},
+	}, swept)
 }

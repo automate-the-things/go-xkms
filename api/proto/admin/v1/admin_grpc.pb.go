@@ -46,6 +46,7 @@ const (
 	AdminService_CreateKubernetesClusterCAs_FullMethodName = "/trustedca.admin.v1.AdminService/CreateKubernetesClusterCAs"
 	AdminService_GetKubernetesClusterCAs_FullMethodName    = "/trustedca.admin.v1.AdminService/GetKubernetesClusterCAs"
 	AdminService_RotateKubernetesClusterCAs_FullMethodName = "/trustedca.admin.v1.AdminService/RotateKubernetesClusterCAs"
+	AdminService_SweepKubernetesClusterCAs_FullMethodName  = "/trustedca.admin.v1.AdminService/SweepKubernetesClusterCAs"
 	AdminService_DeleteKubernetesClusterCAs_FullMethodName = "/trustedca.admin.v1.AdminService/DeleteKubernetesClusterCAs"
 	AdminService_CreateTenantRole_FullMethodName           = "/trustedca.admin.v1.AdminService/CreateTenantRole"
 	AdminService_GetTenantRole_FullMethodName              = "/trustedca.admin.v1.AdminService/GetTenantRole"
@@ -99,6 +100,10 @@ type AdminServiceClient interface {
 	GetKubernetesClusterCAs(ctx context.Context, in *GetKubernetesClusterCAsRequest, opts ...grpc.CallOption) (*KubernetesClusterCAs, error)
 	// RotateKubernetesClusterCAs replaces both CAs of a cluster.
 	RotateKubernetesClusterCAs(ctx context.Context, in *RotateKubernetesClusterCAsRequest, opts ...grpc.CallOption) (*KubernetesClusterCAs, error)
+	// SweepKubernetesClusterCAs deletes the keys of replaced CAs that an earlier
+	// rotation could not delete. The active CAs are not touched, and the call may
+	// be repeated.
+	SweepKubernetesClusterCAs(ctx context.Context, in *SweepKubernetesClusterCAsRequest, opts ...grpc.CallOption) (*KubernetesClusterCAs, error)
 	// DeleteKubernetesClusterCAs revokes the CAs of a cluster and destroys
 	// their keys. go-qrdb defines no permission to delete a CA, so it asks for
 	// the one that revokes an intermediate CA.
@@ -263,6 +268,16 @@ func (c *adminServiceClient) RotateKubernetesClusterCAs(ctx context.Context, in 
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(KubernetesClusterCAs)
 	err := c.cc.Invoke(ctx, AdminService_RotateKubernetesClusterCAs_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *adminServiceClient) SweepKubernetesClusterCAs(ctx context.Context, in *SweepKubernetesClusterCAsRequest, opts ...grpc.CallOption) (*KubernetesClusterCAs, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(KubernetesClusterCAs)
+	err := c.cc.Invoke(ctx, AdminService_SweepKubernetesClusterCAs_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -509,6 +524,10 @@ type AdminServiceServer interface {
 	GetKubernetesClusterCAs(context.Context, *GetKubernetesClusterCAsRequest) (*KubernetesClusterCAs, error)
 	// RotateKubernetesClusterCAs replaces both CAs of a cluster.
 	RotateKubernetesClusterCAs(context.Context, *RotateKubernetesClusterCAsRequest) (*KubernetesClusterCAs, error)
+	// SweepKubernetesClusterCAs deletes the keys of replaced CAs that an earlier
+	// rotation could not delete. The active CAs are not touched, and the call may
+	// be repeated.
+	SweepKubernetesClusterCAs(context.Context, *SweepKubernetesClusterCAsRequest) (*KubernetesClusterCAs, error)
 	// DeleteKubernetesClusterCAs revokes the CAs of a cluster and destroys
 	// their keys. go-qrdb defines no permission to delete a CA, so it asks for
 	// the one that revokes an intermediate CA.
@@ -587,6 +606,9 @@ func (UnimplementedAdminServiceServer) GetKubernetesClusterCAs(context.Context, 
 }
 func (UnimplementedAdminServiceServer) RotateKubernetesClusterCAs(context.Context, *RotateKubernetesClusterCAsRequest) (*KubernetesClusterCAs, error) {
 	return nil, status.Error(codes.Unimplemented, "method RotateKubernetesClusterCAs not implemented")
+}
+func (UnimplementedAdminServiceServer) SweepKubernetesClusterCAs(context.Context, *SweepKubernetesClusterCAsRequest) (*KubernetesClusterCAs, error) {
+	return nil, status.Error(codes.Unimplemented, "method SweepKubernetesClusterCAs not implemented")
 }
 func (UnimplementedAdminServiceServer) DeleteKubernetesClusterCAs(context.Context, *DeleteKubernetesClusterCAsRequest) (*emptypb.Empty, error) {
 	return nil, status.Error(codes.Unimplemented, "method DeleteKubernetesClusterCAs not implemented")
@@ -902,6 +924,24 @@ func _AdminService_RotateKubernetesClusterCAs_Handler(srv interface{}, ctx conte
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(AdminServiceServer).RotateKubernetesClusterCAs(ctx, req.(*RotateKubernetesClusterCAsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AdminService_SweepKubernetesClusterCAs_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SweepKubernetesClusterCAsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AdminServiceServer).SweepKubernetesClusterCAs(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AdminService_SweepKubernetesClusterCAs_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AdminServiceServer).SweepKubernetesClusterCAs(ctx, req.(*SweepKubernetesClusterCAsRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -1342,6 +1382,10 @@ var AdminService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "RotateKubernetesClusterCAs",
 			Handler:    _AdminService_RotateKubernetesClusterCAs_Handler,
+		},
+		{
+			MethodName: "SweepKubernetesClusterCAs",
+			Handler:    _AdminService_SweepKubernetesClusterCAs_Handler,
 		},
 		{
 			MethodName: "DeleteKubernetesClusterCAs",

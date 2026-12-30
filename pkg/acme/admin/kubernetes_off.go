@@ -31,6 +31,11 @@ func (s *TenantAwareAdminService) RotateKubernetesClusterCAs(context.Context, st
 	return nil, ErrKubernetesNotBuiltIn
 }
 
+// SweepKubernetesClusterCAs answers ErrKubernetesNotBuiltIn in this build.
+func (s *TenantAwareAdminService) SweepKubernetesClusterCAs(context.Context, string, string) (*KubernetesClusterCAs, error) {
+	return nil, ErrKubernetesNotBuiltIn
+}
+
 // DeleteKubernetesClusterCAs answers ErrKubernetesNotBuiltIn in this build.
 func (s *TenantAwareAdminService) DeleteKubernetesClusterCAs(context.Context, string, string) error {
 	return ErrKubernetesNotBuiltIn

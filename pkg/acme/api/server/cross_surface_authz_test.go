@@ -52,6 +52,7 @@ var crossSurfaceOperations = []struct {
 	{"create Kubernetes cluster CAs", adminv1.AdminService_CreateKubernetesClusterCAs_FullMethodName, "admin.createKubernetesClusterCAs"},
 	{"get Kubernetes cluster CAs", adminv1.AdminService_GetKubernetesClusterCAs_FullMethodName, "admin.getKubernetesClusterCAs"},
 	{"rotate Kubernetes cluster CAs", adminv1.AdminService_RotateKubernetesClusterCAs_FullMethodName, "admin.rotateKubernetesClusterCAs"},
+	{"sweep Kubernetes cluster CAs", adminv1.AdminService_SweepKubernetesClusterCAs_FullMethodName, "admin.sweepKubernetesClusterCAs"},
 	{"delete Kubernetes cluster CAs", adminv1.AdminService_DeleteKubernetesClusterCAs_FullMethodName, "admin.deleteKubernetesClusterCAs"},
 
 	{"create EAB", adminv1.AdminService_CreateEAB_FullMethodName, "admin.createEAB"},

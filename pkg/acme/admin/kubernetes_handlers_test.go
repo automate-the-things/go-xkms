@@ -46,6 +46,7 @@ var kubernetesRoutes = []kubernetesRoute{
 	{"create", http.MethodPost, kubernetesClustersURL, `{"cluster_name":"prod","validity_years":3,"key_algorithm":"ECDSA-P384"}`, http.StatusCreated, (*TenantHandlers).CreateTenantKubernetesClusterCAs},
 	{"get", http.MethodGet, kubernetesClustersURL + "/prod", "", http.StatusOK, (*TenantHandlers).GetTenantKubernetesClusterCAs},
 	{"rotate", http.MethodPost, kubernetesClustersURL + "/prod/rotate", `{"validity_years":3,"key_algorithm":"ECDSA-P384"}`, http.StatusOK, (*TenantHandlers).RotateTenantKubernetesClusterCAs},
+	{"sweep", http.MethodPost, kubernetesClustersURL + "/prod/sweep", "", http.StatusOK, (*TenantHandlers).SweepTenantKubernetesClusterCAs},
 	{"delete", http.MethodDelete, kubernetesClustersURL + "/prod", "", http.StatusOK, (*TenantHandlers).DeleteTenantKubernetesClusterCAs},
 }
 

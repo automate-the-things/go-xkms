@@ -78,6 +78,7 @@ var adminEndpointRegistry = map[string]EndpointInfo{
 	endpointKey("admin.tenant.ca", "createKubernetesClusterCAs"): {Path: "/api/v1/tenants/{tenantId}/kubernetes/clusters", Method: http.MethodPost, RequiresBody: true},
 	endpointKey("admin.tenant.ca", "getKubernetesClusterCAs"):    {Path: "/api/v1/tenants/{tenantId}/kubernetes/clusters/{cluster_name}", Method: http.MethodGet, RequiresBody: false},
 	endpointKey("admin.tenant.ca", "rotateKubernetesClusterCAs"): {Path: "/api/v1/tenants/{tenantId}/kubernetes/clusters/{cluster_name}/rotate", Method: http.MethodPost, RequiresBody: true},
+	endpointKey("admin.tenant.ca", "sweepKubernetesClusterCAs"):  {Path: "/api/v1/tenants/{tenantId}/kubernetes/clusters/{cluster_name}/sweep", Method: http.MethodPost, RequiresBody: false},
 	endpointKey("admin.tenant.ca", "deleteKubernetesClusterCAs"): {Path: "/api/v1/tenants/{tenantId}/kubernetes/clusters/{cluster_name}", Method: http.MethodDelete, RequiresBody: false},
 }
 

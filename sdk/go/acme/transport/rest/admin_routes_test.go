@@ -82,6 +82,7 @@ func TestAdminRoutes_AllRegistered(t *testing.T) {
 		"admin.tenant.ca/createKubernetesClusterCAs",
 		"admin.tenant.ca/getKubernetesClusterCAs",
 		"admin.tenant.ca/rotateKubernetesClusterCAs",
+		"admin.tenant.ca/sweepKubernetesClusterCAs",
 		"admin.tenant.ca/deleteKubernetesClusterCAs",
 	}
 
@@ -127,6 +128,7 @@ func TestAdminRoutes_HTTPMethods(t *testing.T) {
 		{"admin.tenant.ca/createKubernetesClusterCAs", MethodPOST},
 		{"admin.tenant.ca/getKubernetesClusterCAs", MethodGET},
 		{"admin.tenant.ca/rotateKubernetesClusterCAs", MethodPOST},
+		{"admin.tenant.ca/sweepKubernetesClusterCAs", MethodPOST},
 		{"admin.tenant.ca/deleteKubernetesClusterCAs", MethodDELETE},
 	}
 
@@ -265,6 +267,12 @@ func TestAdminRoutes_PathBuilders(t *testing.T) {
 			routeKey: "admin.tenant.ca/rotateKubernetesClusterCAs",
 			request:  map[string]interface{}{"tenantId": "tenant-2", "cluster_name": "prod-1"},
 			wantPath: baseURL + "/api/v1/tenants/tenant-2/kubernetes/clusters/prod-1/rotate",
+		},
+		{
+			name:     "Kubernetes cluster CA sweep",
+			routeKey: "admin.tenant.ca/sweepKubernetesClusterCAs",
+			request:  map[string]interface{}{"tenantId": "tenant-2", "cluster_name": "prod-1"},
+			wantPath: baseURL + "/api/v1/tenants/tenant-2/kubernetes/clusters/prod-1/sweep",
 		},
 	}
 
