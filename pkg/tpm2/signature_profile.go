@@ -17,6 +17,7 @@ import (
 	"crypto/rsa"
 	"crypto/tls"
 	"errors"
+	"maps"
 	"slices"
 
 	"github.com/google/go-tpm/tpm2"
@@ -55,9 +56,15 @@ type SignatureProfile struct {
 	// list of what is possible, not an order of
 	// preference, and is empty for a TPM that cannot sign a handshake.
 	TLS13 []tls.SignatureScheme
+
+	// RSAPSSKeyBits are the RSA modulus sizes of 2048 bits or more the TPM
+	// accepted for each RSA-PSS scheme of TLS13, in ascending order. A scheme
+	// serves only a key of one of its sizes, and a size of RSAKeyBits need not
+	// be among them. It is nil when TLS13 has no RSA-PSS scheme.
+	RSAPSSKeyBits map[tls.SignatureScheme][]int
 }
 
-// minTLSRSAKeyBits is the smallest RSA key the test signature is made with. A
+// minTLSRSAKeyBits is the smallest RSA key RSA-PSS is tested with. A
 // TPM that makes only smaller keys is recorded as unable to sign RSA-PSS for
 // TLS 1.3.
 const minTLSRSAKeyBits = 2048
@@ -149,7 +156,7 @@ func (tpm *TPM2) SignatureProfile() (*SignatureProfile, error) {
 		// The first signature the TPM completes tells how it chooses its salt.
 		// A refusal says nothing about the salt and only ends that scheme.
 		for len(pss) > 0 {
-			result, err := testRSAPSS(t, pss[0].hash, pss[0].keyBits)
+			result, err := testRSAPSS(t, pss[0].hash, pss[0].keyBits[0])
 			if err != nil {
 				return nil, err
 			}
@@ -160,8 +167,10 @@ func (tpm *TPM2) SignatureProfile() (*SignatureProfile, error) {
 			pss = pss[1:]
 		}
 		if profile.RSAPSS {
+			profile.RSAPSSKeyBits = make(map[tls.SignatureScheme][]int, len(pss))
 			for _, s := range pss {
 				profile.TLS13 = append(profile.TLS13, s.scheme)
+				profile.RSAPSSKeyBits[s.scheme] = s.keyBits
 			}
 		}
 	}
@@ -187,15 +196,21 @@ func (tpm *TPM2) cachedProfile() (*SignatureProfile, error) {
 	return nil, nil
 }
 
-// clone returns a copy that shares no slice with p, so that a caller cannot
-// change the cached profile.
+// clone returns a copy that shares no slice or map with p, so that a caller
+// cannot change the cached profile.
 func (p *SignatureProfile) clone() *SignatureProfile {
+	keyBits := maps.Clone(p.RSAPSSKeyBits)
+	for scheme, bits := range keyBits {
+		keyBits[scheme] = slices.Clone(bits)
+	}
 	return &SignatureProfile{
 		Hashes:     slices.Clone(p.Hashes),
 		Curves:     slices.Clone(p.Curves),
 		RSAKeyBits: slices.Clone(p.RSAKeyBits),
 		RSAPSS:     p.RSAPSS,
 		TLS13:      slices.Clone(p.TLS13),
+
+		RSAPSSKeyBits: keyBits,
 	}
 }
 
@@ -234,16 +249,17 @@ func acceptedECDSASchemes(t transport.TPM, caps *DeviceCapabilities) ([]tls.Sign
 }
 
 // acceptedPSSScheme is an RSA-PSS scheme of TLS 1.3 a TPM accepts, with its
-// hash and the smallest key size the TPM accepts it for.
+// hash and the key sizes the TPM accepts it for: one or more, in ascending
+// order.
 type acceptedPSSScheme struct {
 	scheme  tls.SignatureScheme
 	hash    tpm2.TPMAlgID
-	keyBits int
+	keyBits []int
 }
 
 // acceptedPSSSchemes returns the RSA-PSS schemes of TLS 1.3 the TPM on t
 // accepts for an RSA key of minTLSRSAKeyBits or more. Each hash is offered to
-// it by itself: a TPM that takes one need not take another.
+// it with each size: a TPM that takes one pair need not take another.
 func acceptedPSSSchemes(t transport.TPM, caps *DeviceCapabilities, rsaKeyBits []int) ([]acceptedPSSScheme, error) {
 	if !caps.SupportsAlgorithm(tpm2.TPMAlgRSAPSS) {
 		return nil, nil
@@ -253,6 +269,7 @@ func acceptedPSSSchemes(t transport.TPM, caps *DeviceCapabilities, rsaKeyBits []
 		if !caps.SupportsAlgorithm(s.hash) {
 			continue
 		}
+		var accepted []int
 		for _, keyBits := range rsaKeyBits {
 			if keyBits < minTLSRSAKeyBits {
 				continue
@@ -265,9 +282,11 @@ func acceptedPSSSchemes(t transport.TPM, caps *DeviceCapabilities, rsaKeyBits []
 				return nil, err
 			}
 			if ok {
-				schemes = append(schemes, acceptedPSSScheme{scheme: s.scheme, hash: s.hash, keyBits: keyBits})
-				break
+				accepted = append(accepted, keyBits)
 			}
+		}
+		if len(accepted) > 0 {
+			schemes = append(schemes, acceptedPSSScheme{scheme: s.scheme, hash: s.hash, keyBits: accepted})
 		}
 	}
 	return schemes, nil

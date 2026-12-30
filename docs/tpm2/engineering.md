@@ -137,8 +137,10 @@ before this layout must be regenerated.
   - The hashes are the algorithms the TPM gives the hash attribute and no
     other, including those Go cannot compute (SM3-256).
   - Each TLS 1.3 scheme is offered to `TPM2_TestParms`: an ECDSA curve with its
-    hash, an RSA-PSS hash with each key size until one is accepted. A TPM can
-    have two algorithms and refuse them together.
+    hash, an RSA-PSS hash with each RSA size of 2048 bits or more. A TPM can
+    have two algorithms and refuse them together. `RSAPSSKeyBits` keeps the
+    accepted sizes of each RSA-PSS scheme: a scheme in `TLS13` serves only a
+    key of one of them. The test signature uses the smallest.
   - Each key is flushed once. The transport resends a command the TPM declined
     without running it; after any other error the handle may already belong to
     another object.
