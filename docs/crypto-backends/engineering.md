@@ -489,13 +489,18 @@ The release targets build with the fixed lists `CLI_BUILD_TAGS` and
 `SERVER_BUILD_TAGS` (`Makefile:74-76`, used at `Makefile:948-977`), not with
 the toggles.
 
-The remaining toggles gate no key backend. `WITH_AWS_S3`, `WITH_MINIO`,
+The remaining toggles gate no key backend. `WITH_AWS_S3`,
 `WITH_GCP_STORAGE`, `WITH_AZURE_BLOB`, `WITH_GLACIER` and `WITH_AZURE_ARCHIVE`
-(`Makefile:31-36`) add the go-objstore tags `awss3`, `minio`, `gcpstorage`,
-`azureblob`, `glacier` and `azurearchive` (`Makefile:108-125`) for the
+(`Makefile:42-46`) add the go-objstore tags `awss3`, `gcpstorage`,
+`azureblob`, `glacier` and `azurearchive` (`Makefile:125-139`) for the
 embedded qrdb datastore's object-store and backup targets; `WITH_AWS` also
 sets `WITH_AWS_S3` and `WITH_GLACIER`, `WITH_GCP` sets `WITH_GCP_STORAGE`, and
-`WITH_AZURE` sets `WITH_AZURE_BLOB` and `WITH_AZURE_ARCHIVE` (`Makefile:56-69`).
+`WITH_AZURE` sets `WITH_AZURE_BLOB` and `WITH_AZURE_ARCHIVE` (`Makefile:63-79`).
+An S3-compatible server has no toggle or tag of its own: it is reached through
+go-objstore's `s3` provider (`WITH_AWS_S3`) with the provider's `endpoint`
+setting naming the server's URL, and `forcePathStyle` set to `"true"` when the
+server needs path-style addressing.
+
 The codec tags `codec_cbor codec_json codec_msgpack` are not toggles: they
 seed `BUILD_TAGS` (`Makefile:82`) because the qrdb DAO layer needs them. The
 toggles do not reach `TEST_TAGS` (`Makefile:408`), and a plain `go build`
@@ -503,7 +508,7 @@ outside `make` passes no tags at all. `make show-backends` (`Makefile:4701`)
 prints the key-backend toggles and the resulting `BUILD_TAGS`.
 
 `go-xkey/Makefile` has its own, smaller set: `WITH_PKCS11` (`go-xkey/Makefile:35`)
-and the same six object-store toggles (`go-xkey/Makefile:44-49`), listed in its
+and its own object-store toggles (`go-xkey/Makefile:44-49`), listed in its
 `FEATURE_TOGGLES` (`go-xkey/Makefile:50`), the same three umbrellas over the
 object-store family only (`go-xkey/Makefile:53-57`), and its own `build-full` /
 `build-minimal` (`go-xkey/Makefile:237`, `:242`).

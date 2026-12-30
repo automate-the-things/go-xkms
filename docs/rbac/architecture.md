@@ -21,6 +21,13 @@ xkms contributes exactly one thing: a single authorization seam
 operation, plus the resource/action vocabulary its own routes, RPCs, and
 tools use.
 
+The built-in roles and what they may do in go-qrdb's own families are
+go-qrdb's. A go-qrdb release that changes such a grant is taken as it is:
+go-xkms adds the grants of its own module's permissions
+(`pkg/apimodule/module_grants.go`) and never takes a go-qrdb grant away. The
+test of the role tables names what each role holds, so a change is seen in
+the update that brings it, and the changelog lists it.
+
 Packages that once held a parallel implementation — `pkg/rbac` /
 `pkg/keyrbac`, `pkg/authz` / `pkg/keyauthz`, `pkg/policy` / `pkg/keypolicy`
 — do not exist in this repository (verified absent). Nothing imports them;
