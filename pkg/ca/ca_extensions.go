@@ -844,8 +844,8 @@ func (ca *CA) storeCertificateLocked(ctx context.Context, cert *x509.Certificate
 // storeAKCertificateLocked is storeCertificateLocked for an AK certificate of
 // tenantID. The common name the certificate is stored under does not name the
 // tenant, so a certificate of another tenant stored under it is kept and
-// cert is refused with ErrCertificateAlreadyExists. A certificate of the same
-// tenant is replaced.
+// cert is refused with ErrCertificateAlreadyExists. So is one whose tenant the
+// CA did not record. A certificate of the same tenant is replaced.
 //
 // The issuance lock is this process's own, and the certificate store has no
 // conditional write. The tenant therefore claims the name in the shared
@@ -860,13 +860,14 @@ func (ca *CA) storeAKCertificateLocked(ctx context.Context, cert *x509.Certifica
 		return err
 	}
 	defer unlock()
-	if err := ca.checkStoredAKOwner(ctx, name, tenantID); err != nil {
+	replaces, err := ca.checkStoredAKOwner(ctx, name, tenantID)
+	if err != nil {
 		return err
 	}
-	if err := ca.claimAKName(ctx, name, cert.SerialNumber, tenantID); err != nil {
+	if err := ca.claimAKName(ctx, name, cert.SerialNumber, replaces, tenantID); err != nil {
 		return err
 	}
-	if err := ca.checkStoredAKOwner(ctx, name, tenantID); err != nil {
+	if _, err := ca.checkStoredAKOwner(ctx, name, tenantID); err != nil {
 		return errors.Join(err, ca.releaseAKName(ctx, name, cert.SerialNumber))
 	}
 	// A failed write may still have stored the certificate, so the claim
@@ -875,35 +876,46 @@ func (ca *CA) storeAKCertificateLocked(ctx context.Context, cert *x509.Certifica
 }
 
 // checkStoredAKOwner refuses the certificate-store name name to tenantID
-// while the certificate stored under it is another tenant's, or its tenant
-// cannot be read.
-func (ca *CA) checkStoredAKOwner(ctx context.Context, name, tenantID string) error {
+// while the certificate stored under it is another tenant's, or its tenant is
+// not recorded or cannot be read. It returns the serial of the tenant's own
+// certificate stored there, or nil when there is none.
+func (ca *CA) checkStoredAKOwner(ctx context.Context, name, tenantID string) (*big.Int, error) {
 	stored, err := ca.storedCertificate(name)
 	if err != nil || stored == nil {
-		return err
+		return nil, err
 	}
-	owner, err := ca.storedCertificateOwner(ctx, stored)
+	owner, recorded, err := ca.storedCertificateOwner(ctx, name, stored)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if owner != tenantID {
-		return akNameInUseError()
+	if !recorded || owner != tenantID {
+		return nil, akNameInUseError()
 	}
-	return nil
+	return stored.SerialNumber, nil
 }
 
-// storedCertificateOwner returns the tenant of a stored certificate: the one
-// recorded at its issuance or, for a certificate without a record (one signed
-// with a caller's signer), the first organizational unit of its subject.
-func (ca *CA) storedCertificateOwner(ctx context.Context, cert *x509.Certificate) (string, error) {
+// storedCertificateOwner returns the tenant of cert, stored under name, as
+// this CA recorded it: at its issuance or, for an AK certificate signed with a
+// caller's signer, which has no such record, in the claim on its name. It
+// reports false when neither names the certificate (an imported one, one of
+// the CA hierarchy, one older than the records). The subject is not asked:
+// whoever made the certificate chose it.
+func (ca *CA) storedCertificateOwner(ctx context.Context, name string, cert *x509.Certificate) (string, bool, error) {
+	if ca.revocationStore == nil {
+		return "", false, nil
+	}
 	rec, err := ca.certTenantRecord(ctx, cert.SerialNumber)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if rec != nil {
-		return rec.TenantID, nil
+		return rec.TenantID, true, nil
 	}
-	return firstOrEmpty(cert.Subject.OrganizationalUnit), nil
+	_, claim, err := ca.akNameClaim(ctx, akNameStorageKey(name))
+	if err != nil || claim == nil || !claim.names(cert.SerialNumber) {
+		return "", false, err
+	}
+	return claim.TenantID, true, nil
 }
 
 // storedCertificate returns the certificate the certificate store holds

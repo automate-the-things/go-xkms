@@ -70,13 +70,49 @@ func (p virtualTPMProfile) ValidateTemplate(template *x509.Certificate) error {
 	return nil
 }
 
-// requireVirtualAKPolicy refuses a virtual TPM's AK certificate without the
-// virtual TPM policy.
-func requireVirtualAKPolicy(cert *x509.Certificate) error {
-	if !evidence.HasVirtualTPMPolicy(cert) {
+// requireAKPolicies refuses a signed AK certificate without one of the policies
+// the CA has to assert in it: the two TCG residency policies, whose absence is
+// ErrTCGMandatoryExtension, and for a virtual TPM's key the virtual TPM policy,
+// whose absence is ErrVTPMAKVirtualPolicyMissing. It reads the parsed
+// certificate, because a profile can write the certificatePolicies extension
+// itself and crypto/x509 then drops the policies of the template.
+func requireAKPolicies(cert *x509.Certificate, virtual bool) error {
+	if virtual && !evidence.HasVirtualTPMPolicy(cert) {
 		return &errs.Detail{Err: ErrVTPMAKVirtualPolicyMissing, Detail: "certificate " + cert.Subject.CommonName}
 	}
+	for _, required := range []struct {
+		name   string
+		policy x509.OID
+	}{
+		{"tcg-cap-verifiedTPMResidency", TCGVerifiedTPMResidencyPolicy},
+		{"tcg-cap-verifiedTPMRestricted", TCGVerifiedTPMRestrictedPolicy},
+	} {
+		if !slices.ContainsFunc(cert.Policies, required.policy.Equal) {
+			return &errs.Detail{
+				Err:    ErrTCGMandatoryExtension,
+				Detail: "ak certificate " + cert.Subject.CommonName + " lacks the policy " + required.name,
+			}
+		}
+	}
 	return nil
+}
+
+// virtualAKRequest returns the copy of request the profile of a virtual TPM's
+// AK certificate gets. It carries subject, which the CA wrote, and no
+// alternative names in any of the forms a request can hold them, so a profile
+// that copies names from the request copies none the caller chose.
+func virtualAKRequest(request *CertificateRequest, subject pkix.Name) *CertificateRequest {
+	cp := *request
+	cp.Subject = Subject{
+		CommonName:         subject.CommonName,
+		OrganizationalUnit: firstOrEmpty(subject.OrganizationalUnit),
+	}
+	cp.SANS = nil
+	cp.PermanentID, cp.SPIFFETrustDomain, cp.SPIFFEName = "", "", ""
+	isSAN := func(extension pkix.Extension) bool { return extension.Id.Equal(oidSubjectAltNameExt) }
+	cp.ExtraExtensions = slices.DeleteFunc(slices.Clone(request.ExtraExtensions), isSAN)
+	cp.CSRExtensions = slices.DeleteFunc(slices.Clone(request.CSRExtensions), isSAN)
+	return &cp
 }
 
 // snapshotAKRequest returns a copy of request that shares no field an AK
@@ -259,9 +295,10 @@ func (ca *CA) BeginAKActivation(ctx context.Context, request *CertificateRequest
 // BeginAKActivation verified is a virtual TPM's, the certificate also carries
 // the virtual TPM policy and a subject the CA wrote.
 //
-// The pending activation is removed on every attempt, successful or not:
-// an activation completes at most once, and a wrong secret ends it.
-// tenantID must be the tenant that began the activation.
+// tenantID must be the tenant that began the activation. Every attempt of that
+// tenant removes the pending activation, successful or not: an activation
+// completes at most once, and a wrong secret ends it. An attempt of another
+// tenant leaves it for its owner.
 //
 // Returns ErrTCGActivationSecretRequired if activationID or activatedSecret
 // is empty, ErrTCGEnrollmentNotFound if no pending activation of tenantID
@@ -280,8 +317,8 @@ func (ca *CA) CompleteAKActivation(ctx context.Context, activationID string, act
 		return nil, ErrTCGActivationSecretRequired
 	}
 
-	pending := ca.pendingAKActivations.take(activationID)
-	if pending == nil || pending.tenantID != tenantID || pending.akPublicKey == nil {
+	pending := ca.pendingAKActivations.takeForTenant(activationID, tenantID)
+	if pending == nil || pending.akPublicKey == nil {
 		return nil, ErrTCGEnrollmentNotFound
 	}
 	if !time.Now().Before(pending.expiresAt) {
@@ -340,10 +377,21 @@ const akNameClaimAttempts = 8
 var errAKNameContended = errors.New("the claim on the ak certificate name kept changing")
 
 // persistedAKName is a tenant's claim on the name of an AK certificate.
-// Serial is the certificate the claim was last taken for.
+// Serial is the certificate the claim was last taken for. Replaces has the
+// earlier certificates of the tenant that one may still find stored under the
+// name: the claim is taken before the certificate is stored, and that write
+// can fail.
 type persistedAKName struct {
-	Serial   string `json:"serial"`
-	TenantID string `json:"tenant_id"`
+	Serial   string   `json:"serial"`
+	TenantID string   `json:"tenant_id"`
+	Replaces []string `json:"replaces,omitempty"`
+}
+
+// names reports whether the claim was taken for the certificate serial or for
+// one that replaces it.
+func (c *persistedAKName) names(serial *big.Int) bool {
+	text := serial.Text(10)
+	return c.Serial == text || slices.Contains(c.Replaces, text)
 }
 
 // akNameStorageKey returns the object-store key of the claim on name. A name
@@ -362,16 +410,22 @@ func akNameInUseError() error {
 // claimAKName takes name for the AK certificate serial of tenantID, in one
 // conditional write that every CA process over the store sees. The tenant's
 // own earlier claim is taken over; another tenant's refuses with
-// ErrCertificateAlreadyExists.
+// ErrCertificateAlreadyExists. replaces is the serial of the tenant's
+// certificate stored under name, or nil. The claim keeps naming it, and the
+// certificate of the claim it takes over, until the next one is taken.
 //
 // A CA without a revocation store shares no records with another process: the
 // issuance lock is enough for it, and no claim is taken.
-func (ca *CA) claimAKName(ctx context.Context, name string, serial *big.Int, tenantID string) error {
+func (ca *CA) claimAKName(ctx context.Context, name string, serial, replaces *big.Int, tenantID string) error {
 	if ca.revocationStore == nil {
 		return nil
 	}
 	key := akNameStorageKey(name)
-	claim, err := json.Marshal(persistedAKName{Serial: serial.Text(10), TenantID: tenantID})
+	next := persistedAKName{Serial: serial.Text(10), TenantID: tenantID}
+	if replaces != nil {
+		next.Replaces = []string{replaces.Text(10)}
+	}
+	claim, err := json.Marshal(next)
 	if err != nil {
 		return &errs.Wrapped{Msg: "ca: marshal ak name claim", Err: err}
 	}
@@ -397,7 +451,15 @@ func (ca *CA) claimAKName(ctx context.Context, name string, serial *big.Int, ten
 		if !ok {
 			return &errs.Wrapped{Msg: "ca: take over ak name claim", Err: storage.ErrCompareAndSwapUnsupported}
 		}
-		swapped, _, err := swapper.CompareAndSwap(ctx, key, current, claim)
+		over := next
+		if replaces == nil || held.Serial != replaces.Text(10) {
+			over.Replaces = append(slices.Clone(next.Replaces), held.Serial)
+		}
+		takeover, err := json.Marshal(over)
+		if err != nil {
+			return &errs.Wrapped{Msg: "ca: marshal ak name claim", Err: err}
+		}
+		swapped, _, err := swapper.CompareAndSwap(ctx, key, current, takeover)
 		if err != nil {
 			return &errs.Wrapped{Msg: "ca: take over ak name claim", Err: err}
 		}

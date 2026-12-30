@@ -307,7 +307,7 @@ func TestAKNameClaim_FaultsRefuse(t *testing.T) {
 		t.Run(label, func(t *testing.T) {
 			first.revocationStore = tc.store
 			defer func() { first.revocationStore = working }()
-			require.ErrorIs(t, first.claimAKName(ctx, name, held.SerialNumber, "tenant-a"), tc.want)
+			require.ErrorIs(t, first.claimAKName(ctx, name, held.SerialNumber, nil, "tenant-a"), tc.want)
 			_, err := pendingAK(t, first, "tenant-a", name)()
 			require.ErrorIs(t, err, ErrStorageError)
 			first.revocationStore = working
@@ -330,7 +330,7 @@ func TestAKNameClaim_FaultsRefuse(t *testing.T) {
 	}
 	t.Run("claim malformed", func(t *testing.T) {
 		require.NoError(t, working.Put(ctx, key, []byte("{")))
-		require.Error(t, first.claimAKName(ctx, name, held.SerialNumber, "tenant-a"))
+		require.Error(t, first.claimAKName(ctx, name, held.SerialNumber, nil, "tenant-a"))
 		require.Error(t, first.releaseAKName(ctx, name, held.SerialNumber))
 	})
 }
