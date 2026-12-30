@@ -163,7 +163,12 @@ letters, digits, `/`, `_` and `-`, so neither the root's `cn` nor
 deployment take over both keys. Without it, the server does not start when AWS
 KMS already has the TLS server key, and the error names the key and the setting.
 The server needs the `kms:CreateAlias` permission: it does not start with a TLS
-key that has no alias. The server binary needs the `awskms` build tag.
+key that has no alias. It also needs `kms:ScheduleKeyDeletion`, to delete a key
+that got no alias. Without that permission the start fails with the ID of the
+key left behind. The next time the server makes the TLS key it first tries the
+deletion again, and makes no other key until it succeeds. If the data directory
+is wiped in between, or the server takes over another key, delete the key
+yourself. The server binary needs the `awskms` build tag.
 
 ```yaml
 ca:
