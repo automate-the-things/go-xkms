@@ -25,7 +25,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
-// The package-level Sign and Verify ask the signed-document policies about the
+// The package-level Sign and Verify ask the key-service-signature policies about the
 // key version they use, as the service's Sign and Verify do (permitSignature,
 // permitVerifyKey). With no policy that lists the use nothing is judged.
 
@@ -56,14 +56,14 @@ func helperSignatureRequest(attrs *types.KeyAttributes, hash crypto.Hash, pss *r
 	return r
 }
 
-// signedDocumentsGoverned reports whether a policy of the caller lists the
-// signed-document use.
-func (s *XKMSService) signedDocumentsGoverned(ctx context.Context) (bool, error) {
+// keySignaturesGoverned reports whether a policy of the caller lists the
+// key-service-signature use.
+func (s *XKMSService) keySignaturesGoverned(ctx context.Context) (bool, error) {
 	operator, tenant, err := s.enforcedCryptoPolicies(ctx)
 	if err != nil {
 		return false, err
 	}
-	return cryptoagility.ListsUse(cryptoagility.UseSignedDocument, operator, tenant), nil
+	return cryptoagility.ListsUse(cryptoagility.UseKeyServiceSignature, operator, tenant), nil
 }
 
 // judgedHelperSigner is the policies' judgement of the key version a
@@ -86,7 +86,7 @@ func judgeHelperSigner(ctx context.Context, b Backend, attrs *types.KeyAttribute
 	if err != nil {
 		return judgedHelperSigner{}, err
 	}
-	governed, err := svc.signedDocumentsGoverned(ctx)
+	governed, err := svc.keySignaturesGoverned(ctx)
 	if err != nil || !governed {
 		return judgedHelperSigner{}, err
 	}
@@ -154,7 +154,7 @@ func (j helperVerifyKeys) judge(ctx context.Context, b Backend, attrs *types.Key
 	if err != nil {
 		return err
 	}
-	governed, err := svc.signedDocumentsGoverned(ctx)
+	governed, err := svc.keySignaturesGoverned(ctx)
 	if err != nil || !governed {
 		return err
 	}

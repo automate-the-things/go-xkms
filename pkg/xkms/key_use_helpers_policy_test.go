@@ -63,7 +63,8 @@ func versionAttrs(t *testing.T, svc *XKMSService, keyID string, n uint32) *types
 
 // TestEnforce_HelperVerifyJudgesEachVersion: a version the policy refuses is
 // not tried, one it permits still verifies, and a use left with no version is
-// refused with no event and no signature check.
+// refused with no signature check. No refusal is recorded as a success: the one
+// of a pinned version is a denial of that version.
 func TestEnforce_HelperVerifyJudgesEachVersion(t *testing.T) {
 	e := newPolicyEnforcer(t)
 	ctx := context.Background()
@@ -81,19 +82,23 @@ func TestEnforce_HelperVerifyJudgesEachVersion(t *testing.T) {
 	}
 	rec := &audittest.Recorder{}
 	e.svc.SetKeyUseAuditLogger(rec)
-	e.operator(t, cryptoagility.UseSignedDocument, []string{string(types.SigECDSAWithSHA256)})
+	e.operator(t, cryptoagility.UseKeyServiceSignature, []string{string(types.SigECDSAWithSHA256)})
 
 	require.NoError(t, Verify(ctx, "software:::multi", data, sig, nil), "version 1 is permitted")
 	require.Error(t, Verify(ctx, "software:::multi", []byte("other"), sig, nil))
-	events := len(keyUseEvents(rec, "multi"))
 
+	pinned := &audittest.Recorder{}
+	e.svc.SetKeyUseAuditLogger(pinned)
 	err = Verify(ctx, "software:::multi--v2", data, sig, nil)
 	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm, "a pinned version is judged as itself")
+	requirePolicyDenials(t, pinned, "multi", "2", 1)
 
-	e.operator(t, cryptoagility.UseSignedDocument, []string{string(types.SigEd25519)})
+	e.operator(t, cryptoagility.UseKeyServiceSignature, []string{string(types.SigEd25519)})
+	every := &audittest.Recorder{}
+	e.svc.SetKeyUseAuditLogger(every)
 	err = Verify(ctx, "software:::multi", data, sig, nil)
 	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm, "every version is refused")
-	assert.Len(t, keyUseEvents(rec, "multi"), events, "a use the policy refuses is no success to record")
+	assert.Empty(t, keyUseEvents(every, "multi"), "a use the policy refuses is no success to record")
 }
 
 // TestEnforce_HelperVerifyGrace: a retired algorithm verifies until its grace
@@ -107,9 +112,9 @@ func TestEnforce_HelperVerifyGrace(t *testing.T) {
 	rotate(t, e.svc, "", "multi")
 	name := string(types.SigECDSAWithSHA256)
 
-	e.operator(t, cryptoagility.UseSignedDocument, nil, peRetire(name, time.Now().Add(time.Hour)))
+	e.operator(t, cryptoagility.UseKeyServiceSignature, nil, peRetire(name, time.Now().Add(time.Hour)))
 	require.NoError(t, Verify(ctx, "software:::multi", []byte("d"), sig, nil))
-	e.operator(t, cryptoagility.UseSignedDocument, nil, peRetire(name, time.Now().Add(-time.Hour)))
+	e.operator(t, cryptoagility.UseKeyServiceSignature, nil, peRetire(name, time.Now().Add(-time.Hour)))
 	require.ErrorIs(t, Verify(ctx, "software:::multi", []byte("d"), sig, nil), cryptoagility.ErrAlgorithmRetired)
 }
 
@@ -126,7 +131,7 @@ func TestEnforce_HelperSignJudgesTheVersionUsed(t *testing.T) {
 	require.Equal(t, uint32(3), rotate(t, e.svc, "", "multi"))
 	software := e.svc.backends["software"]
 	rsaKey := versionAttrs(t, e.svc, "rsa", 1)
-	e.operator(t, cryptoagility.UseSignedDocument, []string{string(types.SigECDSAWithSHA256)})
+	e.operator(t, cryptoagility.UseKeyServiceSignature, []string{string(types.SigECDSAWithSHA256)})
 
 	for version, refused := range map[uint32]string{2: "software:::multi--v2", 3: "software:::multi"} {
 		e.svc.backends["software"] = &signerSwapBackend{
@@ -168,7 +173,7 @@ func TestJudgedHelperSigner_RefusesAnotherVersion(t *testing.T) {
 	_, err = ungoverned.open(ctx, b, v2)
 	require.NoError(t, err)
 
-	e.operator(t, cryptoagility.UseSignedDocument, []string{string(types.SigECDSAWithSHA256)})
+	e.operator(t, cryptoagility.UseKeyServiceSignature, []string{string(types.SigECDSAWithSHA256)})
 	judged, err := judgeHelperSigner(ctx, b, v1, &SignOptions{})
 	require.NoError(t, err)
 	_, err = judged.open(ctx, b, v1)
@@ -202,7 +207,7 @@ func TestEnforce_HelpersNameTheirScheme(t *testing.T) {
 		{"RSA-PSS SHA-512", "software:::rsa", crypto.SHA512, pss(crypto.SHA512), cryptoagility.Name(rsaPSSSignatureNames[crypto.SHA512])},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			e.operator(t, cryptoagility.UseSignedDocument, []string{string(tc.scheme)})
+			e.operator(t, cryptoagility.UseKeyServiceSignature, []string{string(tc.scheme)})
 			var sig []byte
 			var err error
 			if tc.pss == nil {
@@ -230,7 +235,7 @@ func TestEnforce_HelpersNameTheirScheme(t *testing.T) {
 					others = append(others, string(other))
 				}
 			}
-			e.operator(t, cryptoagility.UseSignedDocument, others)
+			e.operator(t, cryptoagility.UseKeyServiceSignature, others)
 			_, err = Sign(ctx, tc.kid, data, &SignOptions{Hash: tc.hash, PSSOptions: tc.pss})
 			require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
 			err = Verify(ctx, tc.kid, data, sig, &types.VerifyOpts{Hash: tc.hash, PSSOptions: tc.pss})
@@ -238,7 +243,7 @@ func TestEnforce_HelpersNameTheirScheme(t *testing.T) {
 		})
 	}
 
-	e.operator(t, cryptoagility.UseSignedDocument, []string{
+	e.operator(t, cryptoagility.UseKeyServiceSignature, []string{
 		string(rsaPSSSignatureNames[crypto.SHA256]), string(rsaPSSSignatureNames[crypto.SHA512]),
 	})
 	_, err := Sign(ctx, "software:::rsa", data, &SignOptions{Hash: crypto.SHA256, PSSOptions: pss(crypto.SHA512)})
