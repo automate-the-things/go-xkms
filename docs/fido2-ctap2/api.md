@@ -92,7 +92,8 @@ software authenticator refuse a credential that is not resident:
   stored. The request is never changed into a resident one.
 - Over CTAPHID, the keepalive status of a refused registration is "processing"
   (`0x01`), never "user presence needed" (`0x02`), so the host does not ask for
-  a touch.
+  a touch. The setting is read once for each registration, when the command
+  arrives: a change made after that acts on the next one.
 - Device selection is not affected. The CTAP 2.0 form, a registration with an
   empty `pinUvAuthParam`, creates no credential: it waits for a touch and then
   answers `CTAP2_ERR_PIN_NOT_SET` or `CTAP2_ERR_PIN_INVALID`, as without the
