@@ -1008,8 +1008,6 @@ func createTestHandlerWithDelay(t *testing.T, delay time.Duration) (*CTAPHIDHand
 	return handler, collector
 }
 
-// buildMakeCredentialCBOR constructs a minimal valid MakeCredential CBOR payload
-// (including the CmdMakeCredential command byte prefix).
 // TestCTAPHIDHandler_KeepaliveForRequiredResidentKey checks the packets of a
 // device without a PIN: a registration Config.RequireResidentKey refuses must
 // not tell the host that a touch is needed, and one that will ask must.
@@ -1049,6 +1047,8 @@ func TestCTAPHIDHandler_KeepaliveForRequiredResidentKey(t *testing.T) {
 	}
 }
 
+// buildMakeCredentialCBOR constructs a minimal valid MakeCredential CBOR payload
+// (including the CmdMakeCredential command byte prefix).
 func buildMakeCredentialCBOR(t *testing.T) []byte {
 	t.Helper()
 
