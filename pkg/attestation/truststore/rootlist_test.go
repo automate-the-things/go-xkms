@@ -460,7 +460,7 @@ func TestVerifyRootList_ThroughDSSE(t *testing.T) {
 	for name, signed := range map[string][]byte{
 		"signed with another algorithm than it names": auth.sign(t, naming(es384)),
 		"names an algorithm of another key type":      auth.sign(t, naming(cryptoagility.Name(types.SigEd25519))),
-		"names an unknown algorithm":                  auth.sign(t, naming("ML-DSA-65")),
+		"names an unknown algorithm":                  auth.sign(t, naming("ML-DSA-60")),
 		"keyid of another certificate":                signedBy(es256, Fingerprint(root)),
 		"no keyid":                                    signedBy(es256, ""),
 	} {
@@ -470,6 +470,55 @@ func TestVerifyRootList_ThroughDSSE(t *testing.T) {
 			assert.Nil(t, list)
 		})
 	}
+}
+
+// TestApplyRootList_PolicyRefusesSignature checks that a list whose signature
+// the operator's or the tenant's policy refuses changes nothing: neither the
+// roots nor the position.
+func TestApplyRootList_PolicyRefusesSignature(t *testing.T) {
+	store := newTestDAOTrustStore(t)
+	ctx := context.Background()
+	auth := newTestListAuthority(t, "authority")
+	allows := func(name cryptoagility.Name) *cryptoagility.Policy {
+		return &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{
+			Use: cryptoagility.UseSignedDocument, Allowed: []cryptoagility.Name{name},
+		}}}
+	}
+	permits := allows(cryptoagility.Name(types.SigECDSAWithSHA256))
+	refuses := allows(cryptoagility.Name(types.SigECDSAWithSHA384))
+	under := func(operator, tenant *cryptoagility.Policy) RootListAuthority {
+		a := auth.authority(PurposeTPMManufacturer)
+		a.Operator, a.Tenant = operator, tenant
+		return a
+	}
+
+	held := generateTestCert(t, "Held")
+	pos, err := store.ApplyRootList(ctx, under(permits, permits), auth.signedList(t, PurposeTPMManufacturer, 1, held))
+	require.NoError(t, err)
+
+	newer := auth.signedList(t, PurposeTPMManufacturer, 2, generateTestCert(t, "Newer"))
+	for name, a := range map[string]RootListAuthority{
+		"operator": under(refuses, permits),
+		"tenant":   under(permits, refuses),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := store.ApplyRootList(ctx, a, newer)
+			require.ErrorIs(t, err, ErrRootListAuthority)
+			require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
+
+			roots, err := store.CertificatesByPurpose(PurposeTPMManufacturer)
+			require.NoError(t, err)
+			assert.Equal(t, []string{Fingerprint(held)}, fingerprints(roots))
+			got, ok, err := store.RootListPosition(ctx, PurposeTPMManufacturer)
+			require.NoError(t, err)
+			require.True(t, ok)
+			assert.Equal(t, pos, got)
+		})
+	}
+
+	pos, err = store.ApplyRootList(ctx, under(permits, nil), newer)
+	require.NoError(t, err)
+	assert.Equal(t, uint64(2), pos.Sequence, "the refusals left the sequence free")
 }
 
 func TestApplyRootList_ClosedStore(t *testing.T) {
