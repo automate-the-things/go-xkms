@@ -27,11 +27,12 @@
 // The token is named by its label, its serial number or both, and exactly one
 // must match. The key is named by its CKA_ID, and exactly one secret key must
 // have it. The operator makes the key; the package never makes or changes one.
-// It has to be an AES key of the configured size and a private token object,
-// sensitive and not extractable, that encrypts and decrypts. An attribute the
-// token does not disclose counts as not met. A public object is refused because
-// it can be used without the login. An imported key is accepted when it meets
-// the conditions now, and its value may exist outside the token.
+// It has to be an AES key of the configured size and a token object, sensitive
+// and not extractable, that encrypts and decrypts. An attribute the token does
+// not disclose counts as not met. CKA_PRIVATE is not looked at: a key without
+// it is accepted, and the token may let it be used without the login. An
+// imported key is accepted when it meets the conditions now, and its value may
+// exist outside the token.
 //
 // A login belongs to the process and not to its caller. [Open] accepts one
 // that another part of the program made. Neither [Token.Close] nor a refused
