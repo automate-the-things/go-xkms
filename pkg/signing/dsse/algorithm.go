@@ -55,12 +55,12 @@ type algorithm struct {
 // algorithms are the names this package signs and verifies with. A name it
 // does not hold is refused: a hybrid pair is never read as one of its parts.
 var algorithms = map[cryptoagility.Name]algorithm{
-	cryptoagility.Name(types.SigECDSAWithSHA256):  {key: types.AlgorithmECDSA, hash: crypto.SHA256},
-	cryptoagility.Name(types.SigECDSAWithSHA384):  {key: types.AlgorithmECDSA, hash: crypto.SHA384},
-	cryptoagility.Name(types.SigECDSAWithSHA512):  {key: types.AlgorithmECDSA, hash: crypto.SHA512},
-	cryptoagility.Name(types.SigEd25519):          {key: types.AlgorithmEd25519},
+	cryptoagility.Name(types.SigECDSAWithSHA256): {key: types.AlgorithmECDSA, hash: crypto.SHA256},
+	cryptoagility.Name(types.SigECDSAWithSHA384): {key: types.AlgorithmECDSA, hash: crypto.SHA384},
+	cryptoagility.Name(types.SigECDSAWithSHA512): {key: types.AlgorithmECDSA, hash: crypto.SHA512},
+	cryptoagility.Name(types.SigEd25519):         {key: types.AlgorithmEd25519},
 
-	nameMLDSA65:                                   {key: keyMLDSA65},
+	nameMLDSA65: {key: keyMLDSA65},
 	cryptoagility.Name(types.SigSHA256WithRSA):    {key: types.AlgorithmRSA, hash: crypto.SHA256},
 	cryptoagility.Name(types.SigSHA384WithRSA):    {key: types.AlgorithmRSA, hash: crypto.SHA384},
 	cryptoagility.Name(types.SigSHA512WithRSA):    {key: types.AlgorithmRSA, hash: crypto.SHA512},
