@@ -124,7 +124,9 @@ user and factor; a finding whose tag does not match counts as none. The session
 remembers the factor whose secret opened it, and the rule judges that one, not a
 factor enrolled or rotated since. Under either rule `RemoveFactor` ends the
 session once the factor that opened it is removed; the next call on a personal
-entry answers `ErrStoreLocked`. `ScopedStore` asks the rule before each use
+entry answers `ErrStoreLocked`. A session follows its factor through
+`RotateFactor`, so removing the replacement ends it too; it ends at the rotation
+itself when a key proven to need a PIN gives way to one that is not. `ScopedStore` asks the rule before each use
 of the personal store. `UnlockUser` succeeds with a factor that does not pass;
 the session then answers `ErrVaultFactorNotAllowed` on personal entries,
 `RotateFactor` and `RemoveFactor`. `certificate` and `tpm` factors have no

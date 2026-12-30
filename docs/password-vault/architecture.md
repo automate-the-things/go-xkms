@@ -350,7 +350,8 @@ A tenant's rule (`FactorRule`) says which factors open a person's own vault:
   opens nothing. A credential that does not pass is refused, and the code stays
   valid.
 - **Rotation follows enrollment**, so a passphrase cannot be rotated to another
-  passphrase. The last factor that passes cannot be removed
+  passphrase. Rotating the factor that opened the session keeps the session,
+  unless that key was proven to need a PIN and the new one is not. The last factor that passes cannot be removed
   (`ErrVaultLastFactor`).
 - **Shared entries are not covered:** they have no session and no factor. One
   tenant's rule never reaches another tenant.
