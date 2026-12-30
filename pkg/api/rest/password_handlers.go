@@ -448,6 +448,9 @@ func (h *PasswordHandlers) StatusHandler(w http.ResponseWriter, r *http.Request)
 func (h *PasswordHandlers) writeStatus(w http.ResponseWriter, r *http.Request, message, failMessage string) {
 	status, err := h.servicer.PasswordStoreStatus(r.Context())
 	if err != nil {
+		if redirectNotLeader(w, err) {
+			return
+		}
 		passwordWriteJSONError(w, failMessage, http.StatusInternalServerError)
 		return
 	}
@@ -570,6 +573,9 @@ var passwordServiceErrorMappings = []passwordErrorMapping{
 // the password servicer, falling back to 500 with fallback as the message for
 // an error no mapping names.
 func passwordWriteServiceError(w http.ResponseWriter, err error, fallback string) {
+	if redirectNotLeader(w, err) {
+		return
+	}
 	for _, m := range passwordServiceErrorMappings {
 		if errors.Is(err, m.target) {
 			passwordWriteJSONError(w, m.message, m.status)

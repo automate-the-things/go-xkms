@@ -50,7 +50,8 @@ const resultsEntityType = "attestation_results"
 const maxResultAttempts = 4
 
 var (
-	// ErrResultsConfig is returned by NewResults without a store.
+	// ErrResultsConfig is returned by NewResults without a store, a nil
+	// *DAOResultStore included.
 	ErrResultsConfig = errors.New("attestation results: a result store is required")
 
 	// ErrResultContended reports that the latest result of an attestation
@@ -132,7 +133,7 @@ type Results struct {
 
 // NewResults returns the attestation results kept in store.
 func NewResults(store ResultStore) (*Results, error) {
-	if store == nil {
+	if s, ok := store.(*DAOResultStore); store == nil || ok && s == nil {
 		return nil, ErrResultsConfig
 	}
 	return &Results{store: store}, nil
@@ -470,23 +471,25 @@ func (e *resultEntity) SetEntityID(id uint64) { e.ID = id }
 type DAOResultStore struct {
 	records qrdbsdk.GenericDAO[*resultEntity]
 
-	// unguarded reports that the datastore client has no guarded writes, so
-	// PutIfAbsent and CompareAndSwap would fail on every call.
+	// unguarded reports that the datastore client lacks a guarded write, so
+	// PutIfAbsent or CompareAndSwap would fail on every call.
 	unguarded bool
 }
 
-// guardedWriteProbeTimeout bounds the question NewDAOResultStore asks its
-// datastore.
+// guardedWriteProbeTimeout bounds the questions NewDAOResultStore asks its
+// datastore, both together.
 const guardedWriteProbeTimeout = 2 * time.Second
 
-// guardedWriteProbeKey is the key of the record that question names. No
-// result is kept under it: every result key starts with a tenant name.
+// guardedWriteProbeKey is the key the swap of that question names. No record
+// is stored under it: every key of a DAO starts with its entity type.
 const guardedWriteProbeKey = "/guarded-write-probe"
 
 // NewDAOResultStore opens the result-record DAO on daos. DatabaseName must
-// already be ensured on it. It asks the datastore once whether its client
-// has the guarded writes a kept result needs, so NewAppraiser refuses a
-// store over one that does not (ErrResultKeepNotAtomic).
+// already be ensured on it. It asks the datastore whether its client has the
+// guarded writes of an AtomicResultStore, the insert a kept result needs and
+// the swap, so NewAppraiser refuses a store over one that lacks either
+// (ErrResultKeepNotAtomic). A datastore that does not answer within
+// guardedWriteProbeTimeout is not refused.
 func NewDAOResultStore(daos *qrdbsdk.DAOFactory) (*DAOResultStore, error) {
 	if daos == nil {
 		return nil, &ConfigError{Field: "DAOs", Reason: "is required"}
@@ -496,20 +499,58 @@ func NewDAOResultStore(daos *qrdbsdk.DAOFactory) (*DAOResultStore, error) {
 	if err != nil {
 		return nil, &ConfigError{Field: "DAOs", Reason: "cannot open the " + resultsEntityType + " DAO", Cause: err}
 	}
-	return &DAOResultStore{records: records, unguarded: lacksGuardedWrites(records)}, nil
+	return &DAOResultStore{records: records, unguarded: lacksGuardedWrites(daos.KVStoreForPartition(DatabaseName, 0))}, nil
 }
 
-// lacksGuardedWrites reports whether the client under records has no guarded
-// writes. A store offers them by type whatever its client can do, so it is
-// asked to swap a record that is not there, which stores nothing. Only the
-// answer that it has none counts: a datastore that cannot answer now (sealed,
-// without a leader) may have them, and fails the write itself if not.
-func lacksGuardedWrites(records qrdbsdk.GenericDAO[*resultEntity]) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), guardedWriteProbeTimeout)
-	defer cancel()
-	probe := &resultEntity{ID: 1, Key: guardedWriteProbeKey}
-	_, err := records.CompareAndSwap(ctx, probe, probe)
+// lacksGuardedWrites reports whether store cannot insert a record only where
+// none is, or cannot swap one. A store of the SDK has both methods whatever
+// its client can do, and nothing but a call tells: it answers that its client
+// has none before it looks at the context or the key. So each write is asked
+// on a context that has already ended, which reaches no storage in a store
+// that honours it, and neither can store anything in one that does not:
+//
+//   - The swap names a record that is not there, and would replace a value
+//     with itself.
+//   - The insert names no key, and is asked only of a store that refused the
+//     swap for the ended context. A store that runs a call regardless may put
+//     a prefix before the key and keep the record; its methods are taken at
+//     their word.
+//
+// Only the answer that the write is unsupported counts. A datastore that
+// cannot answer now (sealed, without a leader, blocked) may have both, and
+// fails the write itself if not.
+func lacksGuardedWrites(store qrdbsdk.KVStore) bool {
+	atomic, ok := store.(qrdbsdk.AtomicKVStore)
+	if !ok {
+		return true
+	}
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	probe := []byte("{}")
+	err := askWithin(guardedWriteProbeTimeout, func() error {
+		_, err := atomic.CompareAndSwap(ended, guardedWriteProbeKey, probe, probe)
+		if errors.Is(err, context.Canceled) {
+			_, err = atomic.PutIfAbsent(ended, "", probe)
+		}
+		return err
+	})
 	return errors.Is(err, qrdbsdk.ErrKVAtomicWriteUnsupported)
+}
+
+// askWithin returns the answer of ask, or context.DeadlineExceeded when it
+// gives none within limit. An ask that blocks is left behind and ends when
+// its store lets go of it, so it must not be able to write.
+func askWithin(limit time.Duration, ask func() error) error {
+	answer := make(chan error, 1)
+	go func() { answer <- ask() }()
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	select {
+	case err := <-answer:
+		return err
+	case <-timer.C:
+		return context.DeadlineExceeded
+	}
 }
 
 // Get reads the record under key.
