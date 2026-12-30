@@ -101,11 +101,17 @@ func Verify(env *Envelope, publicKey crypto.PublicKey, opts VerifyOptions) (Sign
 		return Signature{}, refused
 	}
 
+	// The payload is hashed once for each algorithm, however many
+	// signatures the envelope carries.
 	message := PAE(env.PayloadType, env.Payload)
+	digests := make([][]byte, len(permitted))
+	for i, alg := range permitted {
+		digests[i] = alg.digest(message)
+	}
 	var failures []error
 	for _, signature := range env.Signatures {
-		for _, alg := range permitted {
-			err := alg.verify(publicKey, message, signature.Sig)
+		for i, alg := range permitted {
+			err := alg.verify(publicKey, digests[i], signature.Sig)
 			if err == nil {
 				return signature, nil
 			}

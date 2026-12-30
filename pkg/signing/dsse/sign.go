@@ -114,12 +114,12 @@ func (s *Signer) Sign(payloadType string, payload []byte) (*Envelope, error) {
 	if name != s.name {
 		return nil, &errs.Detail{Err: ErrAlgorithm, Detail: "payload names " + strconv.Quote(string(name)) + ", the signer signs " + string(s.name)}
 	}
-	message := PAE(payloadType, payload)
-	signature, err := s.handle.Sign(rand.Reader, s.algorithm.digest(message), s.algorithm.signerOpts())
+	digest := s.algorithm.digest(PAE(payloadType, payload))
+	signature, err := s.handle.Sign(rand.Reader, digest, s.algorithm.signerOpts())
 	if err != nil {
 		return nil, &errs.Joined{Lead: ErrSigningFailed, Cause: err}
 	}
-	if err := s.algorithm.verify(s.publicKey, message, signature); err != nil {
+	if err := s.algorithm.verify(s.publicKey, digest, signature); err != nil {
 		return nil, &errs.Joined{Lead: ErrSigningFailed, Detail: "the signature is not " + string(s.name), Cause: err}
 	}
 	return &Envelope{
