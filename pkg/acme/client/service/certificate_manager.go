@@ -168,7 +168,7 @@ func (cm *certificateManager) claimDeployment(ctx context.Context, name string) 
 			select {
 			case <-ctx.Done():
 				return nil, nil, ctx.Err()
-			case <-time.After(claimPause(rand.Reader, deploymentClaimPause)):
+			case <-time.After(claimPause(claim.Holder, attempt, deploymentClaimPause)):
 			}
 		}
 		// The work ends a third of the lease early, which leaves room for a
@@ -916,14 +916,13 @@ func encodeKeyPEM(key crypto.Signer) ([]byte, error) {
 	}), nil
 }
 
-// claimPause returns a random wait of at least base and less than three times
-// base, so that processes that lost the same claim do not retry in step. When
-// random fails, the wait is base alone: the attempts then stay bounded and the
-// claim itself is still decided by the store.
-func claimPause(random io.Reader, base time.Duration) time.Duration {
-	extra, err := rand.Int(random, big.NewInt(int64(2*base)))
-	if err != nil {
-		return base
-	}
+// claimPause returns the wait of holder before attempt: at least base and less
+// than three times base. It is taken from the hash of both, and the holder is
+// random, so processes that lost the same claim do not retry in step, and the
+// waits of one process differ from attempt to attempt.
+func claimPause(holder string, attempt int, base time.Duration) time.Duration {
+	sum := sha256.Sum256(fmt.Appendf(nil, "%s/%d", holder, attempt))
+	extra := new(big.Int).SetBytes(sum[:])
+	extra.Mod(extra, big.NewInt(int64(2*base)))
 	return base + time.Duration(extra.Int64())
 }
