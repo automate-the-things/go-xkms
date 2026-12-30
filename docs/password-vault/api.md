@@ -156,10 +156,11 @@ transport. The transport carries one call at a time: a call that waits behind
 another one does not notice its deadline or cancel until it holds the transport
 itself, and its 120 seconds start only then.
 
-A reply must carry the `id` of its request. One with another `id`, or whose
-`id` cannot be read, is refused with `transport.ErrInvalidResponse` before its
-result or error is read, and the transport is then disconnected: close it and
-connect again.
+A reply must carry the `id` of its request, once and spelled exactly so. One
+with another `id`, with an `id` that cannot be read, that names it twice, or
+that has it in another spelling such as `ID`, is refused with
+`transport.ErrInvalidResponse` before its result or error is read, and the
+transport is then disconnected: close it and connect again.
 
 A success carries a `result` that is a JSON object. For enroll, rotate and
 recover it holds the `factor` with its `id` and type, and for recover also the
