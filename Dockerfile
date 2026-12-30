@@ -77,7 +77,8 @@ ENV GOTOOLCHAIN=auto
 # Install runtime dependencies. libusb-1.0-0-dev/libicu-dev are cgo build
 # deps of the module graph itself (google/gousb, dolthub/go-icu-regex via
 # go-qrdb), not gated by any backend tag -- this stage is also where the
-# module builds/tests below run.
+# module builds/tests below run. jq is for the script tests of `make test`,
+# which the compose test-runner service runs in this image.
 RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
     p=${APT_PROXY:+-o Acquire::http::Proxy=$APT_PROXY -o Acquire::http::Timeout=30 -o Acquire::Retries=3 -o Dir::Log::History=/dev/null}; \
     aptx() { aptx1() { if [ "$1" = update ]; then timeout 300 apt-get $p "$@"; else timeout 300 apt-get $p -d "$@" && apt-get $p "$@"; fi; }; aptx1 "$@" && return 0; rc=$?; [ -n "$p" ] || return $rc; echo 'apt: the proxy failed, retrying upstream' >&2; p=; [ "$1" = update ] || aptx1 update || return; aptx1 "$@"; }; \
@@ -95,6 +96,7 @@ RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
     libssl3 \
     libusb-1.0-0-dev \
     libicu-dev \
+    jq \
     && rm -rf /var/lib/apt/lists/*
 
 # Remove old libtpms installed by swtpm-libs package
