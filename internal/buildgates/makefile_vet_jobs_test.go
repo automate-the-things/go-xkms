@@ -55,7 +55,7 @@ var vetNarrowPasses = []vetNarrowPass{
 	}},
 	{"1", ".", "windows/amd64", "0", "", []string{
 		"./pkg/enclaveprovider/confidentialvm", "./pkg/enclaveprovider/pkcs11", "./pkg/enclaveprovider/tpm",
-		"./pkg/fido2", "./pkg/fido2/uhid", "./pkg/kubernetes/socket", "./pkg/peercred", "./pkg/ssh/agent",
+		"./pkg/fido2/uhid", "./pkg/kubernetes/socket", "./pkg/peercred", "./pkg/ssh/agent",
 	}},
 	{"1", ".", "windows/amd64", "0", "", []string{"cmd/xkmsctl/key_use_audit_lock_windows.go"}},
 	{"1", ".", "windows/amd64", "0", "", []string{
@@ -64,6 +64,10 @@ var vetNarrowPasses = []vetNarrowPass{
 	}},
 	{"1", ".", "windows/amd64", "0", "", []string{"pkg/api/unix/sockdir.go", "pkg/api/unix/sockdir_other.go"}},
 	{"1", ".", "windows/amd64", "0", "", []string{"pkg/attestation/truststore/os_stub.go"}},
+	{"1", ".", "windows/amd64", "0", "", []string{
+		"pkg/fido2/authdata.go", "pkg/fido2/config.go", "pkg/fido2/ctap2.go",
+		"pkg/fido2/device.go", "pkg/fido2/hid_stub.go", "pkg/fido2/types.go",
+	}},
 	{"1", ".", "windows/amd64", "0", "", []string{"pkg/fido2/authenticator/drain_windows.go"}},
 	{"1", ".", "windows/amd64", "0", "", []string{"pkg/localtpm/reference_signer_other.go"}},
 	{"1", ".", "windows/amd64", "0", "", []string{"pkg/ssh/connect/owner_other.go"}},
