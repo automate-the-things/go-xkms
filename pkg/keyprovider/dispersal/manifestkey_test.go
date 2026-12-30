@@ -18,6 +18,8 @@ import (
 	"crypto/elliptic"
 	"crypto/hpke"
 	"crypto/x509"
+	"errors"
+	"fmt"
 	"reflect"
 	"sync"
 	"sync/atomic"
@@ -136,7 +138,7 @@ func TestCustodyNeedsMeasuredClaims(t *testing.T) {
 		{"storage class endorsed", func(c *CustodyClaims) { c.storageClassClass = claims.ClassEndorsed }, ErrCustodyUnproven},
 		{"storage class without a class", func(c *CustodyClaims) { c.storageClassClass = "" }, ErrCustodyUnproven},
 		{"measured exportable", func(c *CustodyClaims) { c.exportability = types.KeyExportable }, ErrManifestKeyExportable},
-		{"measured of unknown exportability", func(c *CustodyClaims) { c.exportability = types.KeyExportabilityUnknown }, ErrManifestKeyExportable},
+		{"measured of unknown exportability", func(c *CustodyClaims) { c.exportability = types.KeyExportabilityUnknown }, ErrCustodyUnproven},
 		{"measured in firmware", func(c *CustodyClaims) { c.storageClass = types.StorageLocalFirmware }, ErrNotHardwareBacked},
 		{"measured in a cloud HSM", func(c *CustodyClaims) { c.storageClass = types.StorageCloudHSM }, ErrNotHardwareBacked},
 	} {
@@ -150,6 +152,55 @@ func TestCustodyNeedsMeasuredClaims(t *testing.T) {
 	}
 	_, err := NewBackendManifestKey(t.Context(), ka, attrs, pub, measuredCustody(pub))
 	require.NoError(t, err, "the unedited claims are accepted")
+}
+
+// TestCustodyMissingValueIsUnproven: with both classes measured, a value that
+// is empty, unknown or outside its vocabulary leaves the custody unproven,
+// whatever the other value is; only a value that was measured and rules the
+// key out names the property.
+func TestCustodyMissingValueIsUnproven(t *testing.T) {
+	_, _, pub := softwareKey(t, elliptic.P256())
+	exportabilities := []struct {
+		value types.KeyExportability
+		want  error
+	}{
+		{types.KeyNonExportable, nil},
+		{types.KeyExportable, ErrManifestKeyExportable},
+		{types.KeyExportabilityUnknown, ErrCustodyUnproven},
+		{"", ErrCustodyUnproven},
+		{"sealed", ErrCustodyUnproven},
+	}
+	storageClasses := []struct {
+		value types.StorageClass
+		want  error
+	}{
+		{types.StorageLocalHardware, nil},
+		{types.StorageLocalFirmware, ErrNotHardwareBacked},
+		{types.StorageConfidentialGuest, ErrNotHardwareBacked},
+		{types.StorageCloudKMS, ErrNotHardwareBacked},
+		{types.StorageCloudHSM, ErrNotHardwareBacked},
+		{types.StorageSoftware, ErrNotHardwareBacked},
+		{"", ErrCustodyUnproven},
+		{"hardware", ErrCustodyUnproven},
+	}
+	for _, e := range exportabilities {
+		for _, s := range storageClasses {
+			t.Run(fmt.Sprintf("exportability %q storage class %q", e.value, s.value), func(t *testing.T) {
+				want := e.want
+				if want == nil || errors.Is(s.want, ErrCustodyUnproven) {
+					want = s.want
+				}
+				c := measuredCustody(pub)
+				c.exportability, c.storageClass = e.value, s.value
+				err := c.check("k", pub)
+				if want == nil {
+					require.NoError(t, err)
+					return
+				}
+				require.ErrorIs(t, err, want)
+			})
+		}
+	}
 }
 
 // storeTypeWriter is a hardware backend that writes to the attributes each
