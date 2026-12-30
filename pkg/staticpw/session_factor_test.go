@@ -273,3 +273,56 @@ func TestSessionFactor_FailedSave(t *testing.T) {
 	require.NoError(t, mgr.RemoveFactor(t.Context(), ruleTenant, ruleUser, card.Factor.ID))
 	requireLocked(t, mgr, true)
 }
+
+// TestSessionFactor_ReplacementRemoved proves the session of a rotated factor
+// ends with the factor that took its place, also after a second rotation.
+func TestSessionFactor_ReplacementRemoved(t *testing.T) {
+	for _, rule := range []FactorRule{FactorRuleAny, FactorRuleKeyWithPIN} {
+		t.Run(string(rule), func(t *testing.T) {
+			mgr, book, root := ruleFixture(t)
+			card, _, store, id := openedByKey(t, mgr, book, root, rule)
+			current := card.Factor.ID
+			for range 2 {
+				_, next := root.pinCard(t)
+				rotated, err := mgr.RotateFactor(t.Context(), ruleTenant, ruleUser, current, next)
+				require.NoError(t, err)
+				current = rotated.Factor.ID
+				requireLocked(t, mgr, false)
+			}
+
+			require.NoError(t, mgr.RemoveFactor(t.Context(), ruleTenant, ruleUser, current))
+			requireLocked(t, mgr, true)
+			requireHeldStoreEnded(t, store, id)
+		})
+	}
+}
+
+// TestSessionFactor_RotatedToAWeakerKey proves a session does not pass
+// key_with_pin for a key that was rotated to one without evidence.
+func TestSessionFactor_RotatedToAWeakerKey(t *testing.T) {
+	mgr, book, root := ruleFixture(t)
+	card, _, store, id := openedByKey(t, mgr, book, root, FactorRuleAny)
+	_, err := mgr.RotateFactor(t.Context(), ruleTenant, ruleUser, card.Factor.ID, newECHolder(t).enrollCred(t, FactorPIV))
+	require.NoError(t, err)
+
+	book.set(ruleTenant, FactorRuleKeyWithPIN)
+	_, err = store.Get(id)
+	require.Error(t, err)
+	requireLocked(t, mgr, true)
+}
+
+// TestSessionFactor_OtherFactorRotated proves the rotation of a factor that did
+// not open the session, and the removal of its replacement, leave it open.
+func TestSessionFactor_OtherFactorRotated(t *testing.T) {
+	mgr, book, root := ruleFixture(t)
+	_, _, store, id := openedByKey(t, mgr, book, root, FactorRuleAny)
+	_, other := root.pinCard(t)
+	added := enrollRule(t, mgr, ruleTenant, other)
+	rotated, err := mgr.RotateFactor(t.Context(), ruleTenant, ruleUser, added.Factor.ID, newECHolder(t).enrollCred(t, FactorPIV))
+	require.NoError(t, err)
+	requireLocked(t, mgr, false)
+	require.NoError(t, mgr.RemoveFactor(t.Context(), ruleTenant, ruleUser, rotated.Factor.ID))
+	requireLocked(t, mgr, false)
+	_, err = store.Get(id)
+	require.NoError(t, err)
+}

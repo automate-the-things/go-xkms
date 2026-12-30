@@ -75,6 +75,19 @@ type userSession struct {
 	// since is not it, for its key was not used. It is nil in the session a
 	// first enrollment opens, where no factor was used at all.
 	openedWith *vaultFactor
+
+	// factorID is the ID openedWith is enrolled under now: a rotation of that
+	// factor changes it. It is empty when openedWith is nil. The user's key
+	// lock guards it, while openedWith never changes and is read without one.
+	factorID string
+}
+
+// endsWithRotation reports whether a rotation of the factor that opened s to
+// one with the record use ends s: s would go on counting as opened with a key
+// that needs a PIN, and the vault no longer has one in its place.
+func (s *userSession) endsWithRotation(use *keyUseRecord) bool {
+	opener := s.openedWith.KeyUse
+	return opener != nil && opener.NeedsPIN && (use == nil || !use.NeedsPIN)
 }
 
 // end zeroes the DEK and the naming key derived from it. A store still
@@ -501,6 +514,9 @@ func (m *TenantPasswordStoreManager) openSession(state *tenantView, userID strin
 		return err
 	}
 	session := &userSession{dek: dek, names: names, openedWith: usedFactor}
+	if usedFactor != nil {
+		session.factorID = usedFactor.ID
+	}
 	if previous, loaded := state.sessions.Swap(userID, session); loaded {
 		previous.(*userSession).end()
 	}
@@ -711,6 +727,10 @@ func checkUnique(factors []*vaultFactor, cred VaultCredential, replacing *vaultF
 // user's session must be open, and stays one opened with the factor the user
 // unlocked with. The tenant's rule applies as at enrollment:
 // ErrVaultFactorNotAllowed when it does not allow cred or the session.
+//
+// Rotating the factor the session was opened with ends the session when that
+// key was proven to need a PIN and cred is not. Otherwise the session belongs
+// to the new factor from then on: removing that one ends it (RemoveFactor).
 func (m *TenantPasswordStoreManager) RotateFactor(ctx context.Context, tenantID, userID, id string, cred VaultCredential) (*EnrollResult, error) {
 	if err := m.validateEnrollment(ctx, cred); err != nil {
 		return nil, err
@@ -761,6 +781,13 @@ func (m *TenantPasswordStoreManager) rotateFactor(ctx context.Context, state *te
 	if err := keyring.save(ctx, read, append(withoutFactor(read.factors, old.ID), f)); err != nil {
 		return nil, err
 	}
+	if session.factorID == old.ID {
+		if session.endsWithRotation(use) {
+			state.endSession(userID)
+		} else {
+			session.factorID = f.ID
+		}
+	}
 	return &EnrollResult{Factor: f.VaultFactorInfo}, nil
 }
 
@@ -769,9 +796,10 @@ func (m *TenantPasswordStoreManager) rotateFactor(ctx context.Context, state *te
 // cannot be removed. Neither can the last factor the tenant's rule allows, and
 // a session the rule does not allow removes none (ErrVaultFactorNotAllowed).
 //
-// Removing the factor the session was opened with ends that session, whatever
-// the rule: the user opens the vault with a factor that remains. A removal that
-// is refused or not stored leaves the session open.
+// Removing the factor the session was opened with, or the one it was rotated
+// to, ends that session, whatever the rule: the user opens the vault with a
+// factor that remains. A removal that is refused or not stored leaves the
+// session open.
 func (m *TenantPasswordStoreManager) RemoveFactor(ctx context.Context, tenantID, userID, id string) error {
 	state, err := m.userState(ctx, tenantID, userID)
 	if err != nil {
@@ -810,7 +838,7 @@ func (m *TenantPasswordStoreManager) removeFactor(ctx context.Context, state *te
 	if err := keyring.save(ctx, read, remaining); err != nil {
 		return err
 	}
-	if session.openedWith != nil && session.openedWith.ID == id {
+	if session.factorID == id {
 		state.endSession(userID)
 	}
 	return nil
