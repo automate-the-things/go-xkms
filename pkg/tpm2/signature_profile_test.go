@@ -22,6 +22,7 @@ import (
 	"crypto/tls"
 	"encoding/binary"
 	"errors"
+	"maps"
 	"math/big"
 	"slices"
 	"sync"
@@ -328,6 +329,8 @@ func fullProfileDevice() *profileDevice {
 func TestSignatureProfile_StatesWhatTheDeviceSignsForTLS13(t *testing.T) {
 	ecdsa := []tls.SignatureScheme{tls.ECDSAWithP256AndSHA256, tls.ECDSAWithP384AndSHA384, tls.ECDSAWithP521AndSHA512}
 	pss := []tls.SignatureScheme{tls.PSSWithSHA256, tls.PSSWithSHA384, tls.PSSWithSHA512}
+	pssKeyBits := map[tls.SignatureScheme][]int{
+		tls.PSSWithSHA256: {2048, 3072}, tls.PSSWithSHA384: {2048, 3072}, tls.PSSWithSHA512: {2048, 3072}}
 	hashes := []tpm2.TPMAlgID{tpm2.TPMAlgSHA256, tpm2.TPMAlgSHA384, tpm2.TPMAlgSHA512}
 	curves := []tpm2.TPMECCCurve{tpm2.TPMECCNistP256, tpm2.TPMECCNistP384, tpm2.TPMECCNistP521}
 	without := func(d *profileDevice, algs ...tpm2.TPMAlgID) {
@@ -342,7 +345,7 @@ func TestSignatureProfile_StatesWhatTheDeviceSignsForTLS13(t *testing.T) {
 		"every scheme": {
 			change: func(*profileDevice) {},
 			want: SignatureProfile{Hashes: hashes, Curves: curves, RSAKeyBits: []int{2048, 3072},
-				RSAPSS: true, TLS13: slices.Concat(ecdsa, pss)},
+				RSAPSS: true, TLS13: slices.Concat(ecdsa, pss), RSAPSSKeyBits: pssKeyBits},
 			signs: true,
 		},
 		"no RSA-PSS": {
@@ -383,12 +386,12 @@ func TestSignatureProfile_StatesWhatTheDeviceSignsForTLS13(t *testing.T) {
 				d.algorithms = append(d.algorithms, tpm2.TPMAlgSM3256, tpm2.TPMAlgHMAC, tpm2.TPMAlgMGF1)
 			},
 			want: SignatureProfile{Hashes: append(slices.Clone(hashes), tpm2.TPMAlgSM3256), Curves: curves,
-				RSAKeyBits: []int{2048, 3072}, RSAPSS: true, TLS13: slices.Concat(ecdsa, pss)},
+				RSAKeyBits: []int{2048, 3072}, RSAPSS: true, TLS13: slices.Concat(ecdsa, pss), RSAPSSKeyBits: pssKeyBits},
 			signs: true,
 		},
 		"RSA only": {
 			change: func(d *profileDevice) { without(d, tpm2.TPMAlgECC, tpm2.TPMAlgECDSA) },
-			want:   SignatureProfile{Hashes: hashes, RSAKeyBits: []int{2048, 3072}, RSAPSS: true, TLS13: pss},
+			want:   SignatureProfile{Hashes: hashes, RSAKeyBits: []int{2048, 3072}, RSAPSS: true, TLS13: pss, RSAPSSKeyBits: pssKeyBits},
 			signs:  true,
 		},
 		"RSA 1024 only": {
@@ -417,6 +420,10 @@ func TestSignatureProfile_StatesWhatTheDeviceSignsForTLS13(t *testing.T) {
 			if len(got.TLS13) > 0 {
 				got.TLS13[0] = 0
 			}
+			for scheme, bits := range got.RSAPSSKeyBits {
+				bits[0] = 0
+				delete(got.RSAPSSKeyBits, scheme)
+			}
 			again, err := tpm.SignatureProfile()
 			require.NoError(t, err)
 			assert.Equal(t, &tc.want, again)
@@ -433,6 +440,7 @@ func TestSignatureProfile_ListsTheCombinationsTheDeviceAccepts(t *testing.T) {
 	for name, tc := range map[string]struct {
 		verdict func(scheme, hash tpm2.TPMAlgID, param uint16) tpm2.TPMRC
 		tls13   []tls.SignatureScheme
+		sizes   map[tls.SignatureScheme][]int
 		hash    crypto.Hash // of the test signature, 0 for none
 		keyBits int
 	}{
@@ -445,7 +453,8 @@ func TestSignatureProfile_ListsTheCombinationsTheDeviceAccepts(t *testing.T) {
 			},
 			tls13: []tls.SignatureScheme{tls.ECDSAWithP256AndSHA256, tls.ECDSAWithP521AndSHA512,
 				tls.PSSWithSHA384, tls.PSSWithSHA512},
-			hash: crypto.SHA384, keyBits: 2048,
+			sizes: map[tls.SignatureScheme][]int{tls.PSSWithSHA384: {2048, 3072}, tls.PSSWithSHA512: {2048, 3072}},
+			hash:  crypto.SHA384, keyBits: 2048,
 		},
 		"RSA-PSS with the larger key only": {
 			verdict: func(scheme, _ tpm2.TPMAlgID, param uint16) tpm2.TPMRC {
@@ -455,7 +464,33 @@ func TestSignatureProfile_ListsTheCombinationsTheDeviceAccepts(t *testing.T) {
 				return tpm2.TPMRCSuccess
 			},
 			tls13: []tls.SignatureScheme{tls.PSSWithSHA256, tls.PSSWithSHA384, tls.PSSWithSHA512},
-			hash:  crypto.SHA256, keyBits: 3072,
+			sizes: map[tls.SignatureScheme][]int{
+				tls.PSSWithSHA256: {3072}, tls.PSSWithSHA384: {3072}, tls.PSSWithSHA512: {3072}},
+			hash: crypto.SHA256, keyBits: 3072,
+		},
+		"RSA-PSS with the smaller key only": {
+			verdict: func(scheme, _ tpm2.TPMAlgID, param uint16) tpm2.TPMRC {
+				if scheme == tpm2.TPMAlgECDSA || param == 3072 {
+					return refused
+				}
+				return tpm2.TPMRCSuccess
+			},
+			tls13: []tls.SignatureScheme{tls.PSSWithSHA256, tls.PSSWithSHA384, tls.PSSWithSHA512},
+			sizes: map[tls.SignatureScheme][]int{
+				tls.PSSWithSHA256: {2048}, tls.PSSWithSHA384: {2048}, tls.PSSWithSHA512: {2048}},
+			hash: crypto.SHA256, keyBits: 2048,
+		},
+		"RSA-PSS sizes that differ by hash": {
+			verdict: func(scheme, hash tpm2.TPMAlgID, param uint16) tpm2.TPMRC {
+				if scheme == tpm2.TPMAlgECDSA || hash == tpm2.TPMAlgSHA512 && param == 2048 {
+					return refused
+				}
+				return tpm2.TPMRCSuccess
+			},
+			tls13: []tls.SignatureScheme{tls.PSSWithSHA256, tls.PSSWithSHA384, tls.PSSWithSHA512},
+			sizes: map[tls.SignatureScheme][]int{
+				tls.PSSWithSHA256: {2048, 3072}, tls.PSSWithSHA384: {2048, 3072}, tls.PSSWithSHA512: {3072}},
+			hash: crypto.SHA256, keyBits: 2048,
 		},
 		"no RSA-PSS hash accepted": {
 			verdict: func(scheme, _ tpm2.TPMAlgID, _ uint16) tpm2.TPMRC {
@@ -473,6 +508,7 @@ func TestSignatureProfile_ListsTheCombinationsTheDeviceAccepts(t *testing.T) {
 			profile, err := bareTPM(device).SignatureProfile()
 			require.NoError(t, err)
 			assert.Equal(t, tc.tls13, profile.TLS13)
+			assert.Equal(t, tc.sizes, profile.RSAPSSKeyBits)
 			assert.Equal(t, tc.hash != 0, profile.RSAPSS)
 			assert.Equal(t, tc.hash, device.testHash, "hash of the test signature")
 			assert.Equal(t, tc.keyBits, device.testKeyBits, "size of the test key")
@@ -528,6 +564,7 @@ func TestSignatureProfile_ARefusedHashEndsOnlyItsScheme(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, tc.pss, profile.TLS13)
 			assert.Equal(t, len(tc.pss) > 0, profile.RSAPSS)
+			assert.ElementsMatch(t, tc.pss, slices.Collect(maps.Keys(profile.RSAPSSKeyBits)), "schemes with a key size")
 			assert.Equal(t, tc.last, device.testHash)
 			signs := 0
 			for _, cc := range device.sent {
@@ -947,7 +984,7 @@ func TestCapabilityReads_ConcurrentCallersShareOneRead(t *testing.T) {
 			assert.Equal(t, 3, sent[tpm2.TPMCCGetCapability], "algorithms, curves and FIPS mode")
 			// The RSA sizes are cached by themselves; the schemes are part of
 			// the profile and are offered again after a profile read failed.
-			schemes := len(tls13ECDSASchemes) + len(tls13PSSSchemes)
+			schemes := len(tls13ECDSASchemes) + len(tls13PSSSchemes)*len(device.rsaKeyBits)
 			assert.Equal(t, len(definedRSAKeyBits)+schemes*(1+refusals),
 				sent[tpm2.TPMCCTestParms], "RSA sizes and TLS 1.3 schemes")
 		})
