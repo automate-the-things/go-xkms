@@ -548,7 +548,8 @@ paths:
       description: |
         Replaces the cluster CA and the front-proxy CA with new ones on new
         keys. The replaced CAs issue nothing more and stay listed until they
-        expire. Requires ca:update.
+        expire. A replaced CA whose key could not be deleted is named in
+        `pending_deletion`. Requires ca:update.
       operationId: rotateTenantKubernetesClusterCAs
       parameters:
         - $ref: '#/components/parameters/TenantIdParam'
@@ -576,6 +577,49 @@ paths:
           $ref: '#/components/responses/ProblemNotFound'
         '409':
           description: A deletion or another rotation came between
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '500':
+          $ref: '#/components/responses/ProblemInternalError'
+        '501':
+          description: The host makes no Kubernetes cluster CAs
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+
+  /api/v1/tenants/{tenantId}/kubernetes/clusters/{cluster}/sweep:
+    post:
+      tags:
+        - Tenant CA
+      summary: Delete the keys of a Kubernetes cluster's replaced CAs
+      description: |
+        Deletes the keys that a rotation could not delete, those of the CAs
+        in `pending_deletion`. The CAs in use do not change. It may be
+        repeated, and succeeds when nothing is pending. Requires ca:update.
+      operationId: sweepTenantKubernetesClusterCAs
+      parameters:
+        - $ref: '#/components/parameters/TenantIdParam'
+        - $ref: '#/components/parameters/KubernetesClusterParam'
+      responses:
+        '200':
+          description: The cluster's CAs, with nothing left to delete
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KubernetesClusterCAs'
+        '400':
+          $ref: '#/components/responses/ProblemBadRequest'
+        '401':
+          $ref: '#/components/responses/ProblemUnauthorized'
+        '403':
+          $ref: '#/components/responses/ProblemForbidden'
+        '404':
+          $ref: '#/components/responses/ProblemNotFound'
+        '409':
+          description: The tenant record kept changing during the call
           content:
             application/problem+json:
               schema:
@@ -2319,6 +2363,11 @@ components:
         previous:
           type: array
           description: The unexpired CAs that rotations replaced; they issue nothing
+          items:
+            $ref: '#/components/schemas/KubernetesCAInfo'
+        pending_deletion:
+          type: array
+          description: The replaced CAs whose keys are still to be deleted; absent when there are none
           items:
             $ref: '#/components/schemas/KubernetesCAInfo'
 

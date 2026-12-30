@@ -66,6 +66,7 @@ type TenantService interface {
 	CreateKubernetesClusterCAs(ctx context.Context, tenantID string, req KubernetesClusterCAsRequest) (*KubernetesClusterCAs, error)
 	GetKubernetesClusterCAs(ctx context.Context, tenantID, cluster string) (*KubernetesClusterCAs, error)
 	RotateKubernetesClusterCAs(ctx context.Context, tenantID string, req KubernetesClusterCAsRequest) (*KubernetesClusterCAs, error)
+	SweepKubernetesClusterCAs(ctx context.Context, tenantID, cluster string) (*KubernetesClusterCAs, error)
 	DeleteKubernetesClusterCAs(ctx context.Context, tenantID, cluster string) error
 
 	// Tenant EAB operations

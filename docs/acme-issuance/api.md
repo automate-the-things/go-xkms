@@ -427,7 +427,7 @@ allowed (`server.go:111-121`, `pkg/acme/admin/authz.go:56-60`).
   `admin.getEAB`, `admin.deleteEAB`, `admin.listEABs`;
   `admin.{create,get,update,delete}Role`, `admin.listRoles`;
   `admin.{create,get,update,delete}User`, `admin.listUsers`;
-  `admin.{create,get,rotate,delete}KubernetesClusterCAs`. The two order
+  `admin.{create,get,rotate,sweep,delete}KubernetesClusterCAs`. The two order
   RPCs, `ListOrders` and `GetOrder`, have no MCP method. Each names the `AdminService`
   RPC it mirrors and requires that RPC's permission, so gRPC and MCP need the
   same grant; `MCPToolPermissions` (`mcp_authz.go:30-38`) reports them in
@@ -614,6 +614,7 @@ it route by route (`RegisterRoutes`):
 | `/api/v1/tenants/{id}/kubernetes/clusters` | `POST` | `ca:create` |
 | `/api/v1/tenants/{id}/kubernetes/clusters/{cluster}` | `GET` / `DELETE` | `ca:read` / `ca:update` |
 | `/api/v1/tenants/{id}/kubernetes/clusters/{cluster}/rotate` | `POST` | `ca:update` |
+| `/api/v1/tenants/{id}/kubernetes/clusters/{cluster}/sweep` | `POST` | `ca:update` |
 | `/api/v1/tenants/{id}/eab` | `GET` / `POST` | `acme_eab:list` / `acme_eab:create` |
 | `/api/v1/tenants/{id}/eab/{kid}` | `GET` / `DELETE` | `acme_eab:read` / `acme_eab:delete` |
 | `/api/v1/tenants/{id}/endorsements` | `POST` | `acme_endorsements:approve` |

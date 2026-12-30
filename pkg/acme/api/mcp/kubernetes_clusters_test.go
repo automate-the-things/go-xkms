@@ -49,6 +49,9 @@ func kubernetesCalls(t *testing.T, handler *mockMCPHandler) map[string]func() (*
 		"admin.rotateKubernetesClusterCAs": func() (*admin.KubernetesClusterCAs, error) {
 			return adapter.RotateKubernetesClusterCAs(ctx, "t1", req)
 		},
+		"admin.sweepKubernetesClusterCAs": func() (*admin.KubernetesClusterCAs, error) {
+			return adapter.SweepKubernetesClusterCAs(ctx, "t1", "prod")
+		},
 		"admin.deleteKubernetesClusterCAs": func() (*admin.KubernetesClusterCAs, error) {
 			return nil, adapter.DeleteKubernetesClusterCAs(ctx, "t1", "prod")
 		},

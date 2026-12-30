@@ -758,6 +758,7 @@ func TestHandleMCP_TenantOperations_NoTenantService(t *testing.T) {
 		"admin.createKubernetesClusterCAs",
 		"admin.getKubernetesClusterCAs",
 		"admin.rotateKubernetesClusterCAs",
+		"admin.sweepKubernetesClusterCAs",
 		"admin.deleteKubernetesClusterCAs",
 		"admin.createEAB",
 		"admin.getEAB",

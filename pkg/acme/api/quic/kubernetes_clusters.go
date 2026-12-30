@@ -48,6 +48,16 @@ func (a *Adapter) RotateKubernetesClusterCAs(ctx context.Context, tenantID strin
 	return a.kubernetesClusterCAs(ctx, http.MethodPost, path+"/rotate", req)
 }
 
+// SweepKubernetesClusterCAs deletes the keys of replaced CAs that an earlier
+// rotation could not delete.
+func (a *Adapter) SweepKubernetesClusterCAs(ctx context.Context, tenantID, cluster string) (*admin.KubernetesClusterCAs, error) {
+	path, err := api.KubernetesClusterPath(tenantID, cluster)
+	if err != nil {
+		return nil, err
+	}
+	return a.kubernetesClusterCAs(ctx, http.MethodPost, path+"/sweep", nil)
+}
+
 // DeleteKubernetesClusterCAs revokes the CAs of one of the tenant's clusters
 // and destroys their keys.
 func (a *Adapter) DeleteKubernetesClusterCAs(ctx context.Context, tenantID, cluster string) error {

@@ -65,6 +65,7 @@ func TestAdminRoutes_AllRegistered(t *testing.T) {
 		{"admin.tenant.ca", "createKubernetesClusterCAs"},
 		{"admin.tenant.ca", "getKubernetesClusterCAs"},
 		{"admin.tenant.ca", "rotateKubernetesClusterCAs"},
+		{"admin.tenant.ca", "sweepKubernetesClusterCAs"},
 		{"admin.tenant.ca", "deleteKubernetesClusterCAs"},
 	}
 
@@ -104,6 +105,7 @@ func TestAdminRoutes_HTTPMethods(t *testing.T) {
 		{"admin.tenant.ca", "createKubernetesClusterCAs", http.MethodPost},
 		{"admin.tenant.ca", "getKubernetesClusterCAs", http.MethodGet},
 		{"admin.tenant.ca", "rotateKubernetesClusterCAs", http.MethodPost},
+		{"admin.tenant.ca", "sweepKubernetesClusterCAs", http.MethodPost},
 		{"admin.tenant.ca", "deleteKubernetesClusterCAs", http.MethodDelete},
 	}
 
@@ -147,6 +149,7 @@ func TestAdminRoutes_Paths(t *testing.T) {
 		{"admin.tenant.ca", "createKubernetesClusterCAs", "/api/v1/tenants/{tenantId}/kubernetes/clusters"},
 		{"admin.tenant.ca", "getKubernetesClusterCAs", "/api/v1/tenants/{tenantId}/kubernetes/clusters/{cluster_name}"},
 		{"admin.tenant.ca", "rotateKubernetesClusterCAs", "/api/v1/tenants/{tenantId}/kubernetes/clusters/{cluster_name}/rotate"},
+		{"admin.tenant.ca", "sweepKubernetesClusterCAs", "/api/v1/tenants/{tenantId}/kubernetes/clusters/{cluster_name}/sweep"},
 		{"admin.tenant.ca", "deleteKubernetesClusterCAs", "/api/v1/tenants/{tenantId}/kubernetes/clusters/{cluster_name}"},
 	}
 

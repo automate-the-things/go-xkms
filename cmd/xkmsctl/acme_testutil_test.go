@@ -255,6 +255,9 @@ func (f *acmeFakeAdminServicer) GetKubernetesClusterCAsHandler(w http.ResponseWr
 func (f *acmeFakeAdminServicer) RotateKubernetesClusterCAsHandler(w http.ResponseWriter, r *http.Request) {
 	f.dispatch("RotateKubernetesClusterCAsHandler")(w, r)
 }
+func (f *acmeFakeAdminServicer) SweepKubernetesClusterCAsHandler(w http.ResponseWriter, r *http.Request) {
+	f.dispatch("SweepKubernetesClusterCAsHandler")(w, r)
+}
 func (f *acmeFakeAdminServicer) DeleteKubernetesClusterCAsHandler(w http.ResponseWriter, r *http.Request) {
 	f.dispatch("DeleteKubernetesClusterCAsHandler")(w, r)
 }

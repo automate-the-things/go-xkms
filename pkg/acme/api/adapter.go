@@ -88,6 +88,9 @@ type TenantCAAdapter interface {
 	GetKubernetesClusterCAs(ctx context.Context, tenantID, cluster string) (*admin.KubernetesClusterCAs, error)
 	// RotateKubernetesClusterCAs replaces the CAs of one of the tenant's clusters.
 	RotateKubernetesClusterCAs(ctx context.Context, tenantID string, req *admin.KubernetesClusterCAsRequest) (*admin.KubernetesClusterCAs, error)
+	// SweepKubernetesClusterCAs deletes the keys of replaced CAs that an earlier
+	// rotation could not delete. The active CAs are not touched.
+	SweepKubernetesClusterCAs(ctx context.Context, tenantID, cluster string) (*admin.KubernetesClusterCAs, error)
 	// DeleteKubernetesClusterCAs revokes the CAs of one of the tenant's clusters and destroys their keys.
 	DeleteKubernetesClusterCAs(ctx context.Context, tenantID, cluster string) error
 }

@@ -57,6 +57,12 @@ func (m *mockTenantService) RotateKubernetesClusterCAs(_ context.Context, tenant
 	return k.cas, k.err
 }
 
+func (m *mockTenantService) SweepKubernetesClusterCAs(_ context.Context, tenantID, cluster string) (*KubernetesClusterCAs, error) {
+	k := &m.kubernetes
+	k.op, k.tenantID, k.cluster = "sweep", tenantID, cluster
+	return k.cas, k.err
+}
+
 func (m *mockTenantService) DeleteKubernetesClusterCAs(_ context.Context, tenantID, cluster string) error {
 	k := &m.kubernetes
 	k.op, k.tenantID, k.cluster = "delete", tenantID, cluster

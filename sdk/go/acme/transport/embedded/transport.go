@@ -237,7 +237,7 @@ func (t *Transport) createHTTPRequest(ctx context.Context, service, method strin
 // adminHTTPMethod returns the appropriate HTTP method for admin operations.
 func (t *Transport) adminHTTPMethod(service, method string) string {
 	switch method {
-	case "create", "revoke", "createRootCA", "createIntermediateCA", "createKubernetesClusterCAs", "rotateKubernetesClusterCAs":
+	case "create", "revoke", "createRootCA", "createIntermediateCA", "createKubernetesClusterCAs", "rotateKubernetesClusterCAs", "sweepKubernetesClusterCAs":
 		return http.MethodPost
 	case "update", "updateStatus", "updateIntermediateCAStatus":
 		return http.MethodPut

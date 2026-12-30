@@ -90,6 +90,23 @@ func (h *TenantHandlers) RotateTenantKubernetesClusterCAs(w http.ResponseWriter,
 	writeJSON(w, http.StatusOK, cas)
 }
 
+// SweepTenantKubernetesClusterCAs handles POST
+// /api/v1/tenants/{id}/kubernetes/clusters/{cluster}/sweep. It reads no body.
+func (h *TenantHandlers) SweepTenantKubernetesClusterCAs(w http.ResponseWriter, r *http.Request) {
+	const op = "sweep Kubernetes cluster CAs"
+	vars := mux.Vars(r)
+	tenantID, cluster := vars["id"], vars["cluster"]
+	if !h.checkTenantAccess(w, r, op, tenantID) {
+		return
+	}
+	cas, err := h.service.SweepKubernetesClusterCAs(r.Context(), tenantID, cluster)
+	if err != nil {
+		h.writeKubernetesError(w, op, tenantID, cluster, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, cas)
+}
+
 // DeleteTenantKubernetesClusterCAs handles DELETE /api/v1/tenants/{id}/kubernetes/clusters/{cluster}
 func (h *TenantHandlers) DeleteTenantKubernetesClusterCAs(w http.ResponseWriter, r *http.Request) {
 	const op = "delete Kubernetes cluster CAs"

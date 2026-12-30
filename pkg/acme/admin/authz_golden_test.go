@@ -64,6 +64,7 @@ var goldenAdminPermissions = map[string]string{
 	"DeleteTenantKubernetesClusterCAs": "ca:update",
 	"GetTenantKubernetesClusterCAs":    "ca:read",
 	"RotateTenantKubernetesClusterCAs": "ca:update",
+	"SweepTenantKubernetesClusterCAs":  "ca:update",
 
 	"ApproveTenantEndorsement":         "acme_endorsements:approve",
 	"CreateTenantEAB":                  "acme_eab:create",

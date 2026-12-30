@@ -78,6 +78,12 @@ service AdminService {
   rpc RotateKubernetesClusterCAs(RotateKubernetesClusterCAsRequest) returns (KubernetesClusterCAs) {
     option (qrdb.v1.permission) = "ca:update";
   }
+  // SweepKubernetesClusterCAs deletes the keys of replaced CAs that an earlier
+  // rotation could not delete. The active CAs are not touched, and the call may
+  // be repeated.
+  rpc SweepKubernetesClusterCAs(SweepKubernetesClusterCAsRequest) returns (KubernetesClusterCAs) {
+    option (qrdb.v1.permission) = "ca:update";
+  }
   // DeleteKubernetesClusterCAs revokes the CAs of a cluster and destroys
   // their keys. go-qrdb defines no permission to delete a CA, so it asks for
   // the one that revokes an intermediate CA.
@@ -349,6 +355,9 @@ message KubernetesClusterCAs {
   // previous holds the CAs that rotations replaced and that have not expired.
   // They issue nothing.
   repeated KubernetesCAInfo previous = 4;
+  // pending_deletion holds the CAs that issue nothing but whose key could not
+  // be deleted yet. SweepKubernetesClusterCAs deletes those keys.
+  repeated KubernetesCAInfo pending_deletion = 5;
 }
 
 message CreateKubernetesClusterCAsRequest {
@@ -376,6 +385,11 @@ message RotateKubernetesClusterCAsRequest {
   // key_algorithm is the algorithm of both new keys; empty keeps the algorithm
   // of the CA each one replaces.
   string key_algorithm = 4;
+}
+
+message SweepKubernetesClusterCAsRequest {
+  string tenant_id = 1;
+  string cluster_name = 2;
 }
 
 message DeleteKubernetesClusterCAsRequest {

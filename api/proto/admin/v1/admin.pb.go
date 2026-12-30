@@ -1664,9 +1664,12 @@ type KubernetesClusterCAs struct {
 	FrontProxyCa *KubernetesCAInfo      `protobuf:"bytes,3,opt,name=front_proxy_ca,json=frontProxyCa,proto3" json:"front_proxy_ca,omitempty"`
 	// previous holds the CAs that rotations replaced and that have not expired.
 	// They issue nothing.
-	Previous      []*KubernetesCAInfo `protobuf:"bytes,4,rep,name=previous,proto3" json:"previous,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Previous []*KubernetesCAInfo `protobuf:"bytes,4,rep,name=previous,proto3" json:"previous,omitempty"`
+	// pending_deletion holds the CAs that issue nothing but whose key could not
+	// be deleted yet. SweepKubernetesClusterCAs deletes those keys.
+	PendingDeletion []*KubernetesCAInfo `protobuf:"bytes,5,rep,name=pending_deletion,json=pendingDeletion,proto3" json:"pending_deletion,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *KubernetesClusterCAs) Reset() {
@@ -1723,6 +1726,13 @@ func (x *KubernetesClusterCAs) GetFrontProxyCa() *KubernetesCAInfo {
 func (x *KubernetesClusterCAs) GetPrevious() []*KubernetesCAInfo {
 	if x != nil {
 		return x.Previous
+	}
+	return nil
+}
+
+func (x *KubernetesClusterCAs) GetPendingDeletion() []*KubernetesCAInfo {
+	if x != nil {
+		return x.PendingDeletion
 	}
 	return nil
 }
@@ -1923,6 +1933,58 @@ func (x *RotateKubernetesClusterCAsRequest) GetKeyAlgorithm() string {
 	return ""
 }
 
+type SweepKubernetesClusterCAsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	TenantId      string                 `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	ClusterName   string                 `protobuf:"bytes,2,opt,name=cluster_name,json=clusterName,proto3" json:"cluster_name,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SweepKubernetesClusterCAsRequest) Reset() {
+	*x = SweepKubernetesClusterCAsRequest{}
+	mi := &file_api_proto_admin_proto_msgTypes[25]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SweepKubernetesClusterCAsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SweepKubernetesClusterCAsRequest) ProtoMessage() {}
+
+func (x *SweepKubernetesClusterCAsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_admin_proto_msgTypes[25]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SweepKubernetesClusterCAsRequest.ProtoReflect.Descriptor instead.
+func (*SweepKubernetesClusterCAsRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_admin_proto_rawDescGZIP(), []int{25}
+}
+
+func (x *SweepKubernetesClusterCAsRequest) GetTenantId() string {
+	if x != nil {
+		return x.TenantId
+	}
+	return ""
+}
+
+func (x *SweepKubernetesClusterCAsRequest) GetClusterName() string {
+	if x != nil {
+		return x.ClusterName
+	}
+	return ""
+}
+
 type DeleteKubernetesClusterCAsRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	TenantId      string                 `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
@@ -1933,7 +1995,7 @@ type DeleteKubernetesClusterCAsRequest struct {
 
 func (x *DeleteKubernetesClusterCAsRequest) Reset() {
 	*x = DeleteKubernetesClusterCAsRequest{}
-	mi := &file_api_proto_admin_proto_msgTypes[25]
+	mi := &file_api_proto_admin_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1945,7 +2007,7 @@ func (x *DeleteKubernetesClusterCAsRequest) String() string {
 func (*DeleteKubernetesClusterCAsRequest) ProtoMessage() {}
 
 func (x *DeleteKubernetesClusterCAsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_admin_proto_msgTypes[25]
+	mi := &file_api_proto_admin_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1958,7 +2020,7 @@ func (x *DeleteKubernetesClusterCAsRequest) ProtoReflect() protoreflect.Message 
 
 // Deprecated: Use DeleteKubernetesClusterCAsRequest.ProtoReflect.Descriptor instead.
 func (*DeleteKubernetesClusterCAsRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_admin_proto_rawDescGZIP(), []int{25}
+	return file_api_proto_admin_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *DeleteKubernetesClusterCAsRequest) GetTenantId() string {
@@ -1990,7 +2052,7 @@ type Role struct {
 
 func (x *Role) Reset() {
 	*x = Role{}
-	mi := &file_api_proto_admin_proto_msgTypes[26]
+	mi := &file_api_proto_admin_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2002,7 +2064,7 @@ func (x *Role) String() string {
 func (*Role) ProtoMessage() {}
 
 func (x *Role) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_admin_proto_msgTypes[26]
+	mi := &file_api_proto_admin_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2015,7 +2077,7 @@ func (x *Role) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Role.ProtoReflect.Descriptor instead.
 func (*Role) Descriptor() ([]byte, []int) {
-	return file_api_proto_admin_proto_rawDescGZIP(), []int{26}
+	return file_api_proto_admin_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *Role) GetId() string {
@@ -2078,7 +2140,7 @@ type CreateTenantRoleRequest struct {
 
 func (x *CreateTenantRoleRequest) Reset() {
 	*x = CreateTenantRoleRequest{}
-	mi := &file_api_proto_admin_proto_msgTypes[27]
+	mi := &file_api_proto_admin_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2090,7 +2152,7 @@ func (x *CreateTenantRoleRequest) String() string {
 func (*CreateTenantRoleRequest) ProtoMessage() {}
 
 func (x *CreateTenantRoleRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_admin_proto_msgTypes[27]
+	mi := &file_api_proto_admin_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2103,7 +2165,7 @@ func (x *CreateTenantRoleRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateTenantRoleRequest.ProtoReflect.Descriptor instead.
 func (*CreateTenantRoleRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_admin_proto_rawDescGZIP(), []int{27}
+	return file_api_proto_admin_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *CreateTenantRoleRequest) GetTenantId() string {
@@ -2137,7 +2199,7 @@ type GetTenantRoleRequest struct {
 
 func (x *GetTenantRoleRequest) Reset() {
 	*x = GetTenantRoleRequest{}
-	mi := &file_api_proto_admin_proto_msgTypes[28]
+	mi := &file_api_proto_admin_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2149,7 +2211,7 @@ func (x *GetTenantRoleRequest) String() string {
 func (*GetTenantRoleRequest) ProtoMessage() {}
 
 func (x *GetTenantRoleRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_admin_proto_msgTypes[28]
+	mi := &file_api_proto_admin_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2162,7 +2224,7 @@ func (x *GetTenantRoleRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetTenantRoleRequest.ProtoReflect.Descriptor instead.
 func (*GetTenantRoleRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_admin_proto_rawDescGZIP(), []int{28}
+	return file_api_proto_admin_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *GetTenantRoleRequest) GetTenantId() string {
@@ -2191,7 +2253,7 @@ type UpdateTenantRoleRequest struct {
 
 func (x *UpdateTenantRoleRequest) Reset() {
 	*x = UpdateTenantRoleRequest{}
-	mi := &file_api_proto_admin_proto_msgTypes[29]
+	mi := &file_api_proto_admin_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2203,7 +2265,7 @@ func (x *UpdateTenantRoleRequest) String() string {
 func (*UpdateTenantRoleRequest) ProtoMessage() {}
 
 func (x *UpdateTenantRoleRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_admin_proto_msgTypes[29]
+	mi := &file_api_proto_admin_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2216,7 +2278,7 @@ func (x *UpdateTenantRoleRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateTenantRoleRequest.ProtoReflect.Descriptor instead.
 func (*UpdateTenantRoleRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_admin_proto_rawDescGZIP(), []int{29}
+	return file_api_proto_admin_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *UpdateTenantRoleRequest) GetTenantId() string {
@@ -2257,7 +2319,7 @@ type DeleteTenantRoleRequest struct {
 
 func (x *DeleteTenantRoleRequest) Reset() {
 	*x = DeleteTenantRoleRequest{}
-	mi := &file_api_proto_admin_proto_msgTypes[30]
+	mi := &file_api_proto_admin_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2269,7 +2331,7 @@ func (x *DeleteTenantRoleRequest) String() string {
 func (*DeleteTenantRoleRequest) ProtoMessage() {}
 
 func (x *DeleteTenantRoleRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_admin_proto_msgTypes[30]
+	mi := &file_api_proto_admin_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2282,7 +2344,7 @@ func (x *DeleteTenantRoleRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteTenantRoleRequest.ProtoReflect.Descriptor instead.
 func (*DeleteTenantRoleRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_admin_proto_rawDescGZIP(), []int{30}
+	return file_api_proto_admin_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *DeleteTenantRoleRequest) GetTenantId() string {
@@ -2310,7 +2372,7 @@ type ListTenantRolesRequest struct {
 
 func (x *ListTenantRolesRequest) Reset() {
 	*x = ListTenantRolesRequest{}
-	mi := &file_api_proto_admin_proto_msgTypes[31]
+	mi := &file_api_proto_admin_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2322,7 +2384,7 @@ func (x *ListTenantRolesRequest) String() string {
 func (*ListTenantRolesRequest) ProtoMessage() {}
 
 func (x *ListTenantRolesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_admin_proto_msgTypes[31]
+	mi := &file_api_proto_admin_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2335,7 +2397,7 @@ func (x *ListTenantRolesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListTenantRolesRequest.ProtoReflect.Descriptor instead.
 func (*ListTenantRolesRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_admin_proto_rawDescGZIP(), []int{31}
+	return file_api_proto_admin_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *ListTenantRolesRequest) GetTenantId() string {
@@ -2370,7 +2432,7 @@ type ListTenantRolesResponse struct {
 
 func (x *ListTenantRolesResponse) Reset() {
 	*x = ListTenantRolesResponse{}
-	mi := &file_api_proto_admin_proto_msgTypes[32]
+	mi := &file_api_proto_admin_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2382,7 +2444,7 @@ func (x *ListTenantRolesResponse) String() string {
 func (*ListTenantRolesResponse) ProtoMessage() {}
 
 func (x *ListTenantRolesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_admin_proto_msgTypes[32]
+	mi := &file_api_proto_admin_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2395,7 +2457,7 @@ func (x *ListTenantRolesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListTenantRolesResponse.ProtoReflect.Descriptor instead.
 func (*ListTenantRolesResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_admin_proto_rawDescGZIP(), []int{32}
+	return file_api_proto_admin_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *ListTenantRolesResponse) GetRoles() []*Role {
@@ -2435,7 +2497,7 @@ type User struct {
 
 func (x *User) Reset() {
 	*x = User{}
-	mi := &file_api_proto_admin_proto_msgTypes[33]
+	mi := &file_api_proto_admin_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2447,7 +2509,7 @@ func (x *User) String() string {
 func (*User) ProtoMessage() {}
 
 func (x *User) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_admin_proto_msgTypes[33]
+	mi := &file_api_proto_admin_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2460,7 +2522,7 @@ func (x *User) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use User.ProtoReflect.Descriptor instead.
 func (*User) Descriptor() ([]byte, []int) {
-	return file_api_proto_admin_proto_rawDescGZIP(), []int{33}
+	return file_api_proto_admin_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *User) GetId() string {
@@ -2530,7 +2592,7 @@ type CreateTenantUserRequest struct {
 
 func (x *CreateTenantUserRequest) Reset() {
 	*x = CreateTenantUserRequest{}
-	mi := &file_api_proto_admin_proto_msgTypes[34]
+	mi := &file_api_proto_admin_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2542,7 +2604,7 @@ func (x *CreateTenantUserRequest) String() string {
 func (*CreateTenantUserRequest) ProtoMessage() {}
 
 func (x *CreateTenantUserRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_admin_proto_msgTypes[34]
+	mi := &file_api_proto_admin_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2555,7 +2617,7 @@ func (x *CreateTenantUserRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateTenantUserRequest.ProtoReflect.Descriptor instead.
 func (*CreateTenantUserRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_admin_proto_rawDescGZIP(), []int{34}
+	return file_api_proto_admin_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *CreateTenantUserRequest) GetTenantId() string {
@@ -2589,7 +2651,7 @@ type GetTenantUserRequest struct {
 
 func (x *GetTenantUserRequest) Reset() {
 	*x = GetTenantUserRequest{}
-	mi := &file_api_proto_admin_proto_msgTypes[35]
+	mi := &file_api_proto_admin_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2601,7 +2663,7 @@ func (x *GetTenantUserRequest) String() string {
 func (*GetTenantUserRequest) ProtoMessage() {}
 
 func (x *GetTenantUserRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_admin_proto_msgTypes[35]
+	mi := &file_api_proto_admin_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2614,7 +2676,7 @@ func (x *GetTenantUserRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetTenantUserRequest.ProtoReflect.Descriptor instead.
 func (*GetTenantUserRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_admin_proto_rawDescGZIP(), []int{35}
+	return file_api_proto_admin_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *GetTenantUserRequest) GetTenantId() string {
@@ -2643,7 +2705,7 @@ type UpdateTenantUserRequest struct {
 
 func (x *UpdateTenantUserRequest) Reset() {
 	*x = UpdateTenantUserRequest{}
-	mi := &file_api_proto_admin_proto_msgTypes[36]
+	mi := &file_api_proto_admin_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2655,7 +2717,7 @@ func (x *UpdateTenantUserRequest) String() string {
 func (*UpdateTenantUserRequest) ProtoMessage() {}
 
 func (x *UpdateTenantUserRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_admin_proto_msgTypes[36]
+	mi := &file_api_proto_admin_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2668,7 +2730,7 @@ func (x *UpdateTenantUserRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateTenantUserRequest.ProtoReflect.Descriptor instead.
 func (*UpdateTenantUserRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_admin_proto_rawDescGZIP(), []int{36}
+	return file_api_proto_admin_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *UpdateTenantUserRequest) GetTenantId() string {
@@ -2709,7 +2771,7 @@ type DeleteTenantUserRequest struct {
 
 func (x *DeleteTenantUserRequest) Reset() {
 	*x = DeleteTenantUserRequest{}
-	mi := &file_api_proto_admin_proto_msgTypes[37]
+	mi := &file_api_proto_admin_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2721,7 +2783,7 @@ func (x *DeleteTenantUserRequest) String() string {
 func (*DeleteTenantUserRequest) ProtoMessage() {}
 
 func (x *DeleteTenantUserRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_admin_proto_msgTypes[37]
+	mi := &file_api_proto_admin_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2734,7 +2796,7 @@ func (x *DeleteTenantUserRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteTenantUserRequest.ProtoReflect.Descriptor instead.
 func (*DeleteTenantUserRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_admin_proto_rawDescGZIP(), []int{37}
+	return file_api_proto_admin_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *DeleteTenantUserRequest) GetTenantId() string {
@@ -2762,7 +2824,7 @@ type ListTenantUsersRequest struct {
 
 func (x *ListTenantUsersRequest) Reset() {
 	*x = ListTenantUsersRequest{}
-	mi := &file_api_proto_admin_proto_msgTypes[38]
+	mi := &file_api_proto_admin_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2774,7 +2836,7 @@ func (x *ListTenantUsersRequest) String() string {
 func (*ListTenantUsersRequest) ProtoMessage() {}
 
 func (x *ListTenantUsersRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_admin_proto_msgTypes[38]
+	mi := &file_api_proto_admin_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2787,7 +2849,7 @@ func (x *ListTenantUsersRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListTenantUsersRequest.ProtoReflect.Descriptor instead.
 func (*ListTenantUsersRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_admin_proto_rawDescGZIP(), []int{38}
+	return file_api_proto_admin_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *ListTenantUsersRequest) GetTenantId() string {
@@ -2822,7 +2884,7 @@ type ListTenantUsersResponse struct {
 
 func (x *ListTenantUsersResponse) Reset() {
 	*x = ListTenantUsersResponse{}
-	mi := &file_api_proto_admin_proto_msgTypes[39]
+	mi := &file_api_proto_admin_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2834,7 +2896,7 @@ func (x *ListTenantUsersResponse) String() string {
 func (*ListTenantUsersResponse) ProtoMessage() {}
 
 func (x *ListTenantUsersResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_admin_proto_msgTypes[39]
+	mi := &file_api_proto_admin_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2847,7 +2909,7 @@ func (x *ListTenantUsersResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListTenantUsersResponse.ProtoReflect.Descriptor instead.
 func (*ListTenantUsersResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_admin_proto_rawDescGZIP(), []int{39}
+	return file_api_proto_admin_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *ListTenantUsersResponse) GetUsers() []*User {
@@ -2887,7 +2949,7 @@ type CertificateInfo struct {
 
 func (x *CertificateInfo) Reset() {
 	*x = CertificateInfo{}
-	mi := &file_api_proto_admin_proto_msgTypes[40]
+	mi := &file_api_proto_admin_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2899,7 +2961,7 @@ func (x *CertificateInfo) String() string {
 func (*CertificateInfo) ProtoMessage() {}
 
 func (x *CertificateInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_admin_proto_msgTypes[40]
+	mi := &file_api_proto_admin_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2912,7 +2974,7 @@ func (x *CertificateInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CertificateInfo.ProtoReflect.Descriptor instead.
 func (*CertificateInfo) Descriptor() ([]byte, []int) {
-	return file_api_proto_admin_proto_rawDescGZIP(), []int{40}
+	return file_api_proto_admin_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *CertificateInfo) GetSerialNumber() string {
@@ -2984,7 +3046,7 @@ type ListCertificatesRequest struct {
 
 func (x *ListCertificatesRequest) Reset() {
 	*x = ListCertificatesRequest{}
-	mi := &file_api_proto_admin_proto_msgTypes[41]
+	mi := &file_api_proto_admin_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2996,7 +3058,7 @@ func (x *ListCertificatesRequest) String() string {
 func (*ListCertificatesRequest) ProtoMessage() {}
 
 func (x *ListCertificatesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_admin_proto_msgTypes[41]
+	mi := &file_api_proto_admin_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3009,7 +3071,7 @@ func (x *ListCertificatesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListCertificatesRequest.ProtoReflect.Descriptor instead.
 func (*ListCertificatesRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_admin_proto_rawDescGZIP(), []int{41}
+	return file_api_proto_admin_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *ListCertificatesRequest) GetPage() int32 {
@@ -3057,7 +3119,7 @@ type ListCertificatesResponse struct {
 
 func (x *ListCertificatesResponse) Reset() {
 	*x = ListCertificatesResponse{}
-	mi := &file_api_proto_admin_proto_msgTypes[42]
+	mi := &file_api_proto_admin_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3069,7 +3131,7 @@ func (x *ListCertificatesResponse) String() string {
 func (*ListCertificatesResponse) ProtoMessage() {}
 
 func (x *ListCertificatesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_admin_proto_msgTypes[42]
+	mi := &file_api_proto_admin_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3082,7 +3144,7 @@ func (x *ListCertificatesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListCertificatesResponse.ProtoReflect.Descriptor instead.
 func (*ListCertificatesResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_admin_proto_rawDescGZIP(), []int{42}
+	return file_api_proto_admin_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *ListCertificatesResponse) GetCertificates() []*CertificateInfo {
@@ -3108,7 +3170,7 @@ type GetCertificateRequest struct {
 
 func (x *GetCertificateRequest) Reset() {
 	*x = GetCertificateRequest{}
-	mi := &file_api_proto_admin_proto_msgTypes[43]
+	mi := &file_api_proto_admin_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3120,7 +3182,7 @@ func (x *GetCertificateRequest) String() string {
 func (*GetCertificateRequest) ProtoMessage() {}
 
 func (x *GetCertificateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_admin_proto_msgTypes[43]
+	mi := &file_api_proto_admin_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3133,7 +3195,7 @@ func (x *GetCertificateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetCertificateRequest.ProtoReflect.Descriptor instead.
 func (*GetCertificateRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_admin_proto_rawDescGZIP(), []int{43}
+	return file_api_proto_admin_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *GetCertificateRequest) GetSerial() string {
@@ -3153,7 +3215,7 @@ type RevokeCertificateRequest struct {
 
 func (x *RevokeCertificateRequest) Reset() {
 	*x = RevokeCertificateRequest{}
-	mi := &file_api_proto_admin_proto_msgTypes[44]
+	mi := &file_api_proto_admin_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3165,7 +3227,7 @@ func (x *RevokeCertificateRequest) String() string {
 func (*RevokeCertificateRequest) ProtoMessage() {}
 
 func (x *RevokeCertificateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_admin_proto_msgTypes[44]
+	mi := &file_api_proto_admin_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3178,7 +3240,7 @@ func (x *RevokeCertificateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RevokeCertificateRequest.ProtoReflect.Descriptor instead.
 func (*RevokeCertificateRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_admin_proto_rawDescGZIP(), []int{44}
+	return file_api_proto_admin_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *RevokeCertificateRequest) GetSerial() string {
@@ -3210,7 +3272,7 @@ type AccountInfo struct {
 
 func (x *AccountInfo) Reset() {
 	*x = AccountInfo{}
-	mi := &file_api_proto_admin_proto_msgTypes[45]
+	mi := &file_api_proto_admin_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3222,7 +3284,7 @@ func (x *AccountInfo) String() string {
 func (*AccountInfo) ProtoMessage() {}
 
 func (x *AccountInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_admin_proto_msgTypes[45]
+	mi := &file_api_proto_admin_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3235,7 +3297,7 @@ func (x *AccountInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AccountInfo.ProtoReflect.Descriptor instead.
 func (*AccountInfo) Descriptor() ([]byte, []int) {
-	return file_api_proto_admin_proto_rawDescGZIP(), []int{45}
+	return file_api_proto_admin_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *AccountInfo) GetId() uint64 {
@@ -3298,7 +3360,7 @@ type ListAccountsRequest struct {
 
 func (x *ListAccountsRequest) Reset() {
 	*x = ListAccountsRequest{}
-	mi := &file_api_proto_admin_proto_msgTypes[46]
+	mi := &file_api_proto_admin_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3310,7 +3372,7 @@ func (x *ListAccountsRequest) String() string {
 func (*ListAccountsRequest) ProtoMessage() {}
 
 func (x *ListAccountsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_admin_proto_msgTypes[46]
+	mi := &file_api_proto_admin_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3323,7 +3385,7 @@ func (x *ListAccountsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAccountsRequest.ProtoReflect.Descriptor instead.
 func (*ListAccountsRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_admin_proto_rawDescGZIP(), []int{46}
+	return file_api_proto_admin_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *ListAccountsRequest) GetPage() int32 {
@@ -3357,7 +3419,7 @@ type ListAccountsResponse struct {
 
 func (x *ListAccountsResponse) Reset() {
 	*x = ListAccountsResponse{}
-	mi := &file_api_proto_admin_proto_msgTypes[47]
+	mi := &file_api_proto_admin_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3369,7 +3431,7 @@ func (x *ListAccountsResponse) String() string {
 func (*ListAccountsResponse) ProtoMessage() {}
 
 func (x *ListAccountsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_admin_proto_msgTypes[47]
+	mi := &file_api_proto_admin_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3382,7 +3444,7 @@ func (x *ListAccountsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAccountsResponse.ProtoReflect.Descriptor instead.
 func (*ListAccountsResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_admin_proto_rawDescGZIP(), []int{47}
+	return file_api_proto_admin_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *ListAccountsResponse) GetAccounts() []*AccountInfo {
@@ -3408,7 +3470,7 @@ type GetAccountRequest struct {
 
 func (x *GetAccountRequest) Reset() {
 	*x = GetAccountRequest{}
-	mi := &file_api_proto_admin_proto_msgTypes[48]
+	mi := &file_api_proto_admin_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3420,7 +3482,7 @@ func (x *GetAccountRequest) String() string {
 func (*GetAccountRequest) ProtoMessage() {}
 
 func (x *GetAccountRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_admin_proto_msgTypes[48]
+	mi := &file_api_proto_admin_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3433,7 +3495,7 @@ func (x *GetAccountRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetAccountRequest.ProtoReflect.Descriptor instead.
 func (*GetAccountRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_admin_proto_rawDescGZIP(), []int{48}
+	return file_api_proto_admin_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *GetAccountRequest) GetAccountId() uint64 {
@@ -3452,7 +3514,7 @@ type DisableAccountRequest struct {
 
 func (x *DisableAccountRequest) Reset() {
 	*x = DisableAccountRequest{}
-	mi := &file_api_proto_admin_proto_msgTypes[49]
+	mi := &file_api_proto_admin_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3464,7 +3526,7 @@ func (x *DisableAccountRequest) String() string {
 func (*DisableAccountRequest) ProtoMessage() {}
 
 func (x *DisableAccountRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_admin_proto_msgTypes[49]
+	mi := &file_api_proto_admin_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3477,7 +3539,7 @@ func (x *DisableAccountRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DisableAccountRequest.ProtoReflect.Descriptor instead.
 func (*DisableAccountRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_admin_proto_rawDescGZIP(), []int{49}
+	return file_api_proto_admin_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *DisableAccountRequest) GetAccountId() uint64 {
@@ -3504,7 +3566,7 @@ type OrderInfo struct {
 
 func (x *OrderInfo) Reset() {
 	*x = OrderInfo{}
-	mi := &file_api_proto_admin_proto_msgTypes[50]
+	mi := &file_api_proto_admin_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3516,7 +3578,7 @@ func (x *OrderInfo) String() string {
 func (*OrderInfo) ProtoMessage() {}
 
 func (x *OrderInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_admin_proto_msgTypes[50]
+	mi := &file_api_proto_admin_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3529,7 +3591,7 @@ func (x *OrderInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OrderInfo.ProtoReflect.Descriptor instead.
 func (*OrderInfo) Descriptor() ([]byte, []int) {
-	return file_api_proto_admin_proto_rawDescGZIP(), []int{50}
+	return file_api_proto_admin_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *OrderInfo) GetId() uint64 {
@@ -3607,7 +3669,7 @@ type ListOrdersRequest struct {
 
 func (x *ListOrdersRequest) Reset() {
 	*x = ListOrdersRequest{}
-	mi := &file_api_proto_admin_proto_msgTypes[51]
+	mi := &file_api_proto_admin_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3619,7 +3681,7 @@ func (x *ListOrdersRequest) String() string {
 func (*ListOrdersRequest) ProtoMessage() {}
 
 func (x *ListOrdersRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_admin_proto_msgTypes[51]
+	mi := &file_api_proto_admin_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3632,7 +3694,7 @@ func (x *ListOrdersRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListOrdersRequest.ProtoReflect.Descriptor instead.
 func (*ListOrdersRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_admin_proto_rawDescGZIP(), []int{51}
+	return file_api_proto_admin_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *ListOrdersRequest) GetPage() int32 {
@@ -3673,7 +3735,7 @@ type ListOrdersResponse struct {
 
 func (x *ListOrdersResponse) Reset() {
 	*x = ListOrdersResponse{}
-	mi := &file_api_proto_admin_proto_msgTypes[52]
+	mi := &file_api_proto_admin_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3685,7 +3747,7 @@ func (x *ListOrdersResponse) String() string {
 func (*ListOrdersResponse) ProtoMessage() {}
 
 func (x *ListOrdersResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_admin_proto_msgTypes[52]
+	mi := &file_api_proto_admin_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3698,7 +3760,7 @@ func (x *ListOrdersResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListOrdersResponse.ProtoReflect.Descriptor instead.
 func (*ListOrdersResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_admin_proto_rawDescGZIP(), []int{52}
+	return file_api_proto_admin_proto_rawDescGZIP(), []int{53}
 }
 
 func (x *ListOrdersResponse) GetOrders() []*OrderInfo {
@@ -3725,7 +3787,7 @@ type GetOrderRequest struct {
 
 func (x *GetOrderRequest) Reset() {
 	*x = GetOrderRequest{}
-	mi := &file_api_proto_admin_proto_msgTypes[53]
+	mi := &file_api_proto_admin_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3737,7 +3799,7 @@ func (x *GetOrderRequest) String() string {
 func (*GetOrderRequest) ProtoMessage() {}
 
 func (x *GetOrderRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_admin_proto_msgTypes[53]
+	mi := &file_api_proto_admin_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3750,7 +3812,7 @@ func (x *GetOrderRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetOrderRequest.ProtoReflect.Descriptor instead.
 func (*GetOrderRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_admin_proto_rawDescGZIP(), []int{53}
+	return file_api_proto_admin_proto_rawDescGZIP(), []int{54}
 }
 
 func (x *GetOrderRequest) GetOrderId() uint64 {
@@ -3783,7 +3845,7 @@ type CAStatus struct {
 
 func (x *CAStatus) Reset() {
 	*x = CAStatus{}
-	mi := &file_api_proto_admin_proto_msgTypes[54]
+	mi := &file_api_proto_admin_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3795,7 +3857,7 @@ func (x *CAStatus) String() string {
 func (*CAStatus) ProtoMessage() {}
 
 func (x *CAStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_admin_proto_msgTypes[54]
+	mi := &file_api_proto_admin_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3808,7 +3870,7 @@ func (x *CAStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CAStatus.ProtoReflect.Descriptor instead.
 func (*CAStatus) Descriptor() ([]byte, []int) {
-	return file_api_proto_admin_proto_rawDescGZIP(), []int{54}
+	return file_api_proto_admin_proto_rawDescGZIP(), []int{55}
 }
 
 func (x *CAStatus) GetIdentity() string {
@@ -3884,7 +3946,7 @@ type CAStats struct {
 
 func (x *CAStats) Reset() {
 	*x = CAStats{}
-	mi := &file_api_proto_admin_proto_msgTypes[55]
+	mi := &file_api_proto_admin_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3896,7 +3958,7 @@ func (x *CAStats) String() string {
 func (*CAStats) ProtoMessage() {}
 
 func (x *CAStats) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_admin_proto_msgTypes[55]
+	mi := &file_api_proto_admin_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3909,7 +3971,7 @@ func (x *CAStats) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CAStats.ProtoReflect.Descriptor instead.
 func (*CAStats) Descriptor() ([]byte, []int) {
-	return file_api_proto_admin_proto_rawDescGZIP(), []int{55}
+	return file_api_proto_admin_proto_rawDescGZIP(), []int{56}
 }
 
 func (x *CAStats) GetTotalCertificates() int32 {
@@ -4145,13 +4207,14 @@ const file_api_proto_admin_proto_rawDesc = "" +
 	"\x0fcertificate_pem\x18\t \x01(\tR\x0ecertificatePem\x129\n" +
 	"\n" +
 	"created_at\x18\n" +
-	" \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\"\x8c\x02\n" +
+	" \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\"\xdd\x02\n" +
 	"\x14KubernetesClusterCAs\x12!\n" +
 	"\fcluster_name\x18\x01 \x01(\tR\vclusterName\x12C\n" +
 	"\n" +
 	"cluster_ca\x18\x02 \x01(\v2$.trustedca.admin.v1.KubernetesCAInfoR\tclusterCa\x12J\n" +
 	"\x0efront_proxy_ca\x18\x03 \x01(\v2$.trustedca.admin.v1.KubernetesCAInfoR\ffrontProxyCa\x12@\n" +
-	"\bprevious\x18\x04 \x03(\v2$.trustedca.admin.v1.KubernetesCAInfoR\bprevious\"\xaf\x01\n" +
+	"\bprevious\x18\x04 \x03(\v2$.trustedca.admin.v1.KubernetesCAInfoR\bprevious\x12O\n" +
+	"\x10pending_deletion\x18\x05 \x03(\v2$.trustedca.admin.v1.KubernetesCAInfoR\x0fpendingDeletion\"\xaf\x01\n" +
 	"!CreateKubernetesClusterCAsRequest\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12!\n" +
 	"\fcluster_name\x18\x02 \x01(\tR\vclusterName\x12%\n" +
@@ -4164,7 +4227,10 @@ const file_api_proto_admin_proto_rawDesc = "" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12!\n" +
 	"\fcluster_name\x18\x02 \x01(\tR\vclusterName\x12%\n" +
 	"\x0evalidity_years\x18\x03 \x01(\x05R\rvalidityYears\x12#\n" +
-	"\rkey_algorithm\x18\x04 \x01(\tR\fkeyAlgorithm\"c\n" +
+	"\rkey_algorithm\x18\x04 \x01(\tR\fkeyAlgorithm\"b\n" +
+	" SweepKubernetesClusterCAsRequest\x12\x1b\n" +
+	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12!\n" +
+	"\fcluster_name\x18\x02 \x01(\tR\vclusterName\"c\n" +
 	"!DeleteKubernetesClusterCAsRequest\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12!\n" +
 	"\fcluster_name\x18\x02 \x01(\tR\vclusterName\"\xbf\x01\n" +
@@ -4334,7 +4400,7 @@ const file_api_proto_admin_proto_rawDesc = "" +
 	"\x0factive_accounts\x18\x06 \x01(\x05R\x0eactiveAccounts\x12!\n" +
 	"\ftotal_orders\x18\a \x01(\x05R\vtotalOrders\x12%\n" +
 	"\x0epending_orders\x18\b \x01(\x05R\rpendingOrders\x12)\n" +
-	"\x10completed_orders\x18\t \x01(\x05R\x0fcompletedOrders2\xd0\x1d\n" +
+	"\x10completed_orders\x18\t \x01(\x05R\x0fcompletedOrders2\xdd\x1e\n" +
 	"\fAdminService\x12k\n" +
 	"\fCreateTenant\x12'.trustedca.admin.v1.CreateTenantRequest\x1a\x1e.trustedca.admin.v1.TenantInfo\"\x12\xc2\xf3\x18\x0etenants:create\x12c\n" +
 	"\tGetTenant\x12$.trustedca.admin.v1.GetTenantRequest\x1a\x1e.trustedca.admin.v1.TenantInfo\"\x10\xc2\xf3\x18\ftenants:read\x12k\n" +
@@ -4348,7 +4414,8 @@ const file_api_proto_admin_proto_rawDesc = "" +
 	"\bListEABs\x12#.trustedca.admin.v1.ListEABsRequest\x1a$.trustedca.admin.v1.ListEABsResponse\"\x11\xc2\xf3\x18\racme_eab:list\x12\x8c\x01\n" +
 	"\x1aCreateKubernetesClusterCAs\x125.trustedca.admin.v1.CreateKubernetesClusterCAsRequest\x1a(.trustedca.admin.v1.KubernetesClusterCAs\"\r\xc2\xf3\x18\tca:create\x12\x84\x01\n" +
 	"\x17GetKubernetesClusterCAs\x122.trustedca.admin.v1.GetKubernetesClusterCAsRequest\x1a(.trustedca.admin.v1.KubernetesClusterCAs\"\v\xc2\xf3\x18\aca:read\x12\x8c\x01\n" +
-	"\x1aRotateKubernetesClusterCAs\x125.trustedca.admin.v1.RotateKubernetesClusterCAsRequest\x1a(.trustedca.admin.v1.KubernetesClusterCAs\"\r\xc2\xf3\x18\tca:update\x12z\n" +
+	"\x1aRotateKubernetesClusterCAs\x125.trustedca.admin.v1.RotateKubernetesClusterCAsRequest\x1a(.trustedca.admin.v1.KubernetesClusterCAs\"\r\xc2\xf3\x18\tca:update\x12\x8a\x01\n" +
+	"\x19SweepKubernetesClusterCAs\x124.trustedca.admin.v1.SweepKubernetesClusterCAsRequest\x1a(.trustedca.admin.v1.KubernetesClusterCAs\"\r\xc2\xf3\x18\tca:update\x12z\n" +
 	"\x1aDeleteKubernetesClusterCAs\x125.trustedca.admin.v1.DeleteKubernetesClusterCAsRequest\x1a\x16.google.protobuf.Empty\"\r\xc2\xf3\x18\tca:update\x12k\n" +
 	"\x10CreateTenantRole\x12+.trustedca.admin.v1.CreateTenantRoleRequest\x1a\x18.trustedca.admin.v1.Role\"\x10\xc2\xf3\x18\froles:create\x12c\n" +
 	"\rGetTenantRole\x12(.trustedca.admin.v1.GetTenantRoleRequest\x1a\x18.trustedca.admin.v1.Role\"\x0e\xc2\xf3\x18\n" +
@@ -4391,7 +4458,7 @@ func file_api_proto_admin_proto_rawDescGZIP() []byte {
 	return file_api_proto_admin_proto_rawDescData
 }
 
-var file_api_proto_admin_proto_msgTypes = make([]protoimpl.MessageInfo, 58)
+var file_api_proto_admin_proto_msgTypes = make([]protoimpl.MessageInfo, 59)
 var file_api_proto_admin_proto_goTypes = []any{
 	(*Pagination)(nil),                        // 0: trustedca.admin.v1.Pagination
 	(*TenantInfo)(nil),                        // 1: trustedca.admin.v1.TenantInfo
@@ -4418,162 +4485,166 @@ var file_api_proto_admin_proto_goTypes = []any{
 	(*CreateKubernetesClusterCAsRequest)(nil), // 22: trustedca.admin.v1.CreateKubernetesClusterCAsRequest
 	(*GetKubernetesClusterCAsRequest)(nil),    // 23: trustedca.admin.v1.GetKubernetesClusterCAsRequest
 	(*RotateKubernetesClusterCAsRequest)(nil), // 24: trustedca.admin.v1.RotateKubernetesClusterCAsRequest
-	(*DeleteKubernetesClusterCAsRequest)(nil), // 25: trustedca.admin.v1.DeleteKubernetesClusterCAsRequest
-	(*Role)(nil),                              // 26: trustedca.admin.v1.Role
-	(*CreateTenantRoleRequest)(nil),           // 27: trustedca.admin.v1.CreateTenantRoleRequest
-	(*GetTenantRoleRequest)(nil),              // 28: trustedca.admin.v1.GetTenantRoleRequest
-	(*UpdateTenantRoleRequest)(nil),           // 29: trustedca.admin.v1.UpdateTenantRoleRequest
-	(*DeleteTenantRoleRequest)(nil),           // 30: trustedca.admin.v1.DeleteTenantRoleRequest
-	(*ListTenantRolesRequest)(nil),            // 31: trustedca.admin.v1.ListTenantRolesRequest
-	(*ListTenantRolesResponse)(nil),           // 32: trustedca.admin.v1.ListTenantRolesResponse
-	(*User)(nil),                              // 33: trustedca.admin.v1.User
-	(*CreateTenantUserRequest)(nil),           // 34: trustedca.admin.v1.CreateTenantUserRequest
-	(*GetTenantUserRequest)(nil),              // 35: trustedca.admin.v1.GetTenantUserRequest
-	(*UpdateTenantUserRequest)(nil),           // 36: trustedca.admin.v1.UpdateTenantUserRequest
-	(*DeleteTenantUserRequest)(nil),           // 37: trustedca.admin.v1.DeleteTenantUserRequest
-	(*ListTenantUsersRequest)(nil),            // 38: trustedca.admin.v1.ListTenantUsersRequest
-	(*ListTenantUsersResponse)(nil),           // 39: trustedca.admin.v1.ListTenantUsersResponse
-	(*CertificateInfo)(nil),                   // 40: trustedca.admin.v1.CertificateInfo
-	(*ListCertificatesRequest)(nil),           // 41: trustedca.admin.v1.ListCertificatesRequest
-	(*ListCertificatesResponse)(nil),          // 42: trustedca.admin.v1.ListCertificatesResponse
-	(*GetCertificateRequest)(nil),             // 43: trustedca.admin.v1.GetCertificateRequest
-	(*RevokeCertificateRequest)(nil),          // 44: trustedca.admin.v1.RevokeCertificateRequest
-	(*AccountInfo)(nil),                       // 45: trustedca.admin.v1.AccountInfo
-	(*ListAccountsRequest)(nil),               // 46: trustedca.admin.v1.ListAccountsRequest
-	(*ListAccountsResponse)(nil),              // 47: trustedca.admin.v1.ListAccountsResponse
-	(*GetAccountRequest)(nil),                 // 48: trustedca.admin.v1.GetAccountRequest
-	(*DisableAccountRequest)(nil),             // 49: trustedca.admin.v1.DisableAccountRequest
-	(*OrderInfo)(nil),                         // 50: trustedca.admin.v1.OrderInfo
-	(*ListOrdersRequest)(nil),                 // 51: trustedca.admin.v1.ListOrdersRequest
-	(*ListOrdersResponse)(nil),                // 52: trustedca.admin.v1.ListOrdersResponse
-	(*GetOrderRequest)(nil),                   // 53: trustedca.admin.v1.GetOrderRequest
-	(*CAStatus)(nil),                          // 54: trustedca.admin.v1.CAStatus
-	(*CAStats)(nil),                           // 55: trustedca.admin.v1.CAStats
-	nil,                                       // 56: trustedca.admin.v1.EABDeviceInfo.MetadataEntry
-	nil,                                       // 57: trustedca.admin.v1.CreateEABRequest.MetadataEntry
-	(*timestamppb.Timestamp)(nil),             // 58: google.protobuf.Timestamp
-	(*emptypb.Empty)(nil),                     // 59: google.protobuf.Empty
+	(*SweepKubernetesClusterCAsRequest)(nil),  // 25: trustedca.admin.v1.SweepKubernetesClusterCAsRequest
+	(*DeleteKubernetesClusterCAsRequest)(nil), // 26: trustedca.admin.v1.DeleteKubernetesClusterCAsRequest
+	(*Role)(nil),                              // 27: trustedca.admin.v1.Role
+	(*CreateTenantRoleRequest)(nil),           // 28: trustedca.admin.v1.CreateTenantRoleRequest
+	(*GetTenantRoleRequest)(nil),              // 29: trustedca.admin.v1.GetTenantRoleRequest
+	(*UpdateTenantRoleRequest)(nil),           // 30: trustedca.admin.v1.UpdateTenantRoleRequest
+	(*DeleteTenantRoleRequest)(nil),           // 31: trustedca.admin.v1.DeleteTenantRoleRequest
+	(*ListTenantRolesRequest)(nil),            // 32: trustedca.admin.v1.ListTenantRolesRequest
+	(*ListTenantRolesResponse)(nil),           // 33: trustedca.admin.v1.ListTenantRolesResponse
+	(*User)(nil),                              // 34: trustedca.admin.v1.User
+	(*CreateTenantUserRequest)(nil),           // 35: trustedca.admin.v1.CreateTenantUserRequest
+	(*GetTenantUserRequest)(nil),              // 36: trustedca.admin.v1.GetTenantUserRequest
+	(*UpdateTenantUserRequest)(nil),           // 37: trustedca.admin.v1.UpdateTenantUserRequest
+	(*DeleteTenantUserRequest)(nil),           // 38: trustedca.admin.v1.DeleteTenantUserRequest
+	(*ListTenantUsersRequest)(nil),            // 39: trustedca.admin.v1.ListTenantUsersRequest
+	(*ListTenantUsersResponse)(nil),           // 40: trustedca.admin.v1.ListTenantUsersResponse
+	(*CertificateInfo)(nil),                   // 41: trustedca.admin.v1.CertificateInfo
+	(*ListCertificatesRequest)(nil),           // 42: trustedca.admin.v1.ListCertificatesRequest
+	(*ListCertificatesResponse)(nil),          // 43: trustedca.admin.v1.ListCertificatesResponse
+	(*GetCertificateRequest)(nil),             // 44: trustedca.admin.v1.GetCertificateRequest
+	(*RevokeCertificateRequest)(nil),          // 45: trustedca.admin.v1.RevokeCertificateRequest
+	(*AccountInfo)(nil),                       // 46: trustedca.admin.v1.AccountInfo
+	(*ListAccountsRequest)(nil),               // 47: trustedca.admin.v1.ListAccountsRequest
+	(*ListAccountsResponse)(nil),              // 48: trustedca.admin.v1.ListAccountsResponse
+	(*GetAccountRequest)(nil),                 // 49: trustedca.admin.v1.GetAccountRequest
+	(*DisableAccountRequest)(nil),             // 50: trustedca.admin.v1.DisableAccountRequest
+	(*OrderInfo)(nil),                         // 51: trustedca.admin.v1.OrderInfo
+	(*ListOrdersRequest)(nil),                 // 52: trustedca.admin.v1.ListOrdersRequest
+	(*ListOrdersResponse)(nil),                // 53: trustedca.admin.v1.ListOrdersResponse
+	(*GetOrderRequest)(nil),                   // 54: trustedca.admin.v1.GetOrderRequest
+	(*CAStatus)(nil),                          // 55: trustedca.admin.v1.CAStatus
+	(*CAStats)(nil),                           // 56: trustedca.admin.v1.CAStats
+	nil,                                       // 57: trustedca.admin.v1.EABDeviceInfo.MetadataEntry
+	nil,                                       // 58: trustedca.admin.v1.CreateEABRequest.MetadataEntry
+	(*timestamppb.Timestamp)(nil),             // 59: google.protobuf.Timestamp
+	(*emptypb.Empty)(nil),                     // 60: google.protobuf.Empty
 }
 var file_api_proto_admin_proto_depIdxs = []int32{
 	3,  // 0: trustedca.admin.v1.TenantInfo.root_ca:type_name -> trustedca.admin.v1.TenantRootCAInfo
 	4,  // 1: trustedca.admin.v1.TenantInfo.intermediate_cas:type_name -> trustedca.admin.v1.TenantIntermediateCAInfo
 	2,  // 2: trustedca.admin.v1.TenantInfo.settings:type_name -> trustedca.admin.v1.TenantSettings
-	58, // 3: trustedca.admin.v1.TenantInfo.created_at:type_name -> google.protobuf.Timestamp
-	58, // 4: trustedca.admin.v1.TenantInfo.updated_at:type_name -> google.protobuf.Timestamp
-	58, // 5: trustedca.admin.v1.TenantRootCAInfo.not_before:type_name -> google.protobuf.Timestamp
-	58, // 6: trustedca.admin.v1.TenantRootCAInfo.not_after:type_name -> google.protobuf.Timestamp
-	58, // 7: trustedca.admin.v1.TenantRootCAInfo.created_at:type_name -> google.protobuf.Timestamp
-	58, // 8: trustedca.admin.v1.TenantIntermediateCAInfo.not_before:type_name -> google.protobuf.Timestamp
-	58, // 9: trustedca.admin.v1.TenantIntermediateCAInfo.not_after:type_name -> google.protobuf.Timestamp
-	58, // 10: trustedca.admin.v1.TenantIntermediateCAInfo.created_at:type_name -> google.protobuf.Timestamp
-	58, // 11: trustedca.admin.v1.TenantIntermediateCAInfo.updated_at:type_name -> google.protobuf.Timestamp
+	59, // 3: trustedca.admin.v1.TenantInfo.created_at:type_name -> google.protobuf.Timestamp
+	59, // 4: trustedca.admin.v1.TenantInfo.updated_at:type_name -> google.protobuf.Timestamp
+	59, // 5: trustedca.admin.v1.TenantRootCAInfo.not_before:type_name -> google.protobuf.Timestamp
+	59, // 6: trustedca.admin.v1.TenantRootCAInfo.not_after:type_name -> google.protobuf.Timestamp
+	59, // 7: trustedca.admin.v1.TenantRootCAInfo.created_at:type_name -> google.protobuf.Timestamp
+	59, // 8: trustedca.admin.v1.TenantIntermediateCAInfo.not_before:type_name -> google.protobuf.Timestamp
+	59, // 9: trustedca.admin.v1.TenantIntermediateCAInfo.not_after:type_name -> google.protobuf.Timestamp
+	59, // 10: trustedca.admin.v1.TenantIntermediateCAInfo.created_at:type_name -> google.protobuf.Timestamp
+	59, // 11: trustedca.admin.v1.TenantIntermediateCAInfo.updated_at:type_name -> google.protobuf.Timestamp
 	2,  // 12: trustedca.admin.v1.CreateTenantRequest.settings:type_name -> trustedca.admin.v1.TenantSettings
 	2,  // 13: trustedca.admin.v1.UpdateTenantRequest.settings:type_name -> trustedca.admin.v1.TenantSettings
 	1,  // 14: trustedca.admin.v1.ListTenantsResponse.tenants:type_name -> trustedca.admin.v1.TenantInfo
 	0,  // 15: trustedca.admin.v1.ListTenantsResponse.pagination:type_name -> trustedca.admin.v1.Pagination
-	56, // 16: trustedca.admin.v1.EABDeviceInfo.metadata:type_name -> trustedca.admin.v1.EABDeviceInfo.MetadataEntry
+	57, // 16: trustedca.admin.v1.EABDeviceInfo.metadata:type_name -> trustedca.admin.v1.EABDeviceInfo.MetadataEntry
 	12, // 17: trustedca.admin.v1.EABInfo.device_info:type_name -> trustedca.admin.v1.EABDeviceInfo
-	58, // 18: trustedca.admin.v1.EABInfo.created_at:type_name -> google.protobuf.Timestamp
-	58, // 19: trustedca.admin.v1.EABInfo.used_at:type_name -> google.protobuf.Timestamp
-	58, // 20: trustedca.admin.v1.EABInfo.expires_at:type_name -> google.protobuf.Timestamp
+	59, // 18: trustedca.admin.v1.EABInfo.created_at:type_name -> google.protobuf.Timestamp
+	59, // 19: trustedca.admin.v1.EABInfo.used_at:type_name -> google.protobuf.Timestamp
+	59, // 20: trustedca.admin.v1.EABInfo.expires_at:type_name -> google.protobuf.Timestamp
 	12, // 21: trustedca.admin.v1.CreateEABRequest.device_info:type_name -> trustedca.admin.v1.EABDeviceInfo
-	57, // 22: trustedca.admin.v1.CreateEABRequest.metadata:type_name -> trustedca.admin.v1.CreateEABRequest.MetadataEntry
-	58, // 23: trustedca.admin.v1.CreateEABResponse.expires_at:type_name -> google.protobuf.Timestamp
+	58, // 22: trustedca.admin.v1.CreateEABRequest.metadata:type_name -> trustedca.admin.v1.CreateEABRequest.MetadataEntry
+	59, // 23: trustedca.admin.v1.CreateEABResponse.expires_at:type_name -> google.protobuf.Timestamp
 	13, // 24: trustedca.admin.v1.ListEABsResponse.eabs:type_name -> trustedca.admin.v1.EABInfo
 	0,  // 25: trustedca.admin.v1.ListEABsResponse.pagination:type_name -> trustedca.admin.v1.Pagination
-	58, // 26: trustedca.admin.v1.KubernetesCAInfo.not_before:type_name -> google.protobuf.Timestamp
-	58, // 27: trustedca.admin.v1.KubernetesCAInfo.not_after:type_name -> google.protobuf.Timestamp
-	58, // 28: trustedca.admin.v1.KubernetesCAInfo.created_at:type_name -> google.protobuf.Timestamp
+	59, // 26: trustedca.admin.v1.KubernetesCAInfo.not_before:type_name -> google.protobuf.Timestamp
+	59, // 27: trustedca.admin.v1.KubernetesCAInfo.not_after:type_name -> google.protobuf.Timestamp
+	59, // 28: trustedca.admin.v1.KubernetesCAInfo.created_at:type_name -> google.protobuf.Timestamp
 	20, // 29: trustedca.admin.v1.KubernetesClusterCAs.cluster_ca:type_name -> trustedca.admin.v1.KubernetesCAInfo
 	20, // 30: trustedca.admin.v1.KubernetesClusterCAs.front_proxy_ca:type_name -> trustedca.admin.v1.KubernetesCAInfo
 	20, // 31: trustedca.admin.v1.KubernetesClusterCAs.previous:type_name -> trustedca.admin.v1.KubernetesCAInfo
-	26, // 32: trustedca.admin.v1.ListTenantRolesResponse.roles:type_name -> trustedca.admin.v1.Role
-	33, // 33: trustedca.admin.v1.ListTenantUsersResponse.users:type_name -> trustedca.admin.v1.User
-	58, // 34: trustedca.admin.v1.CertificateInfo.not_before:type_name -> google.protobuf.Timestamp
-	58, // 35: trustedca.admin.v1.CertificateInfo.not_after:type_name -> google.protobuf.Timestamp
-	58, // 36: trustedca.admin.v1.CertificateInfo.issued_at:type_name -> google.protobuf.Timestamp
-	40, // 37: trustedca.admin.v1.ListCertificatesResponse.certificates:type_name -> trustedca.admin.v1.CertificateInfo
-	0,  // 38: trustedca.admin.v1.ListCertificatesResponse.pagination:type_name -> trustedca.admin.v1.Pagination
-	58, // 39: trustedca.admin.v1.AccountInfo.created_at:type_name -> google.protobuf.Timestamp
-	45, // 40: trustedca.admin.v1.ListAccountsResponse.accounts:type_name -> trustedca.admin.v1.AccountInfo
-	0,  // 41: trustedca.admin.v1.ListAccountsResponse.pagination:type_name -> trustedca.admin.v1.Pagination
-	58, // 42: trustedca.admin.v1.OrderInfo.created_at:type_name -> google.protobuf.Timestamp
-	50, // 43: trustedca.admin.v1.ListOrdersResponse.orders:type_name -> trustedca.admin.v1.OrderInfo
-	0,  // 44: trustedca.admin.v1.ListOrdersResponse.pagination:type_name -> trustedca.admin.v1.Pagination
-	58, // 45: trustedca.admin.v1.CAStatus.started_at:type_name -> google.protobuf.Timestamp
-	5,  // 46: trustedca.admin.v1.AdminService.CreateTenant:input_type -> trustedca.admin.v1.CreateTenantRequest
-	6,  // 47: trustedca.admin.v1.AdminService.GetTenant:input_type -> trustedca.admin.v1.GetTenantRequest
-	7,  // 48: trustedca.admin.v1.AdminService.UpdateTenant:input_type -> trustedca.admin.v1.UpdateTenantRequest
-	8,  // 49: trustedca.admin.v1.AdminService.UpdateTenantStatus:input_type -> trustedca.admin.v1.UpdateTenantStatusRequest
-	9,  // 50: trustedca.admin.v1.AdminService.DeleteTenant:input_type -> trustedca.admin.v1.DeleteTenantRequest
-	10, // 51: trustedca.admin.v1.AdminService.ListTenants:input_type -> trustedca.admin.v1.ListTenantsRequest
-	14, // 52: trustedca.admin.v1.AdminService.CreateEAB:input_type -> trustedca.admin.v1.CreateEABRequest
-	16, // 53: trustedca.admin.v1.AdminService.GetEAB:input_type -> trustedca.admin.v1.GetEABRequest
-	17, // 54: trustedca.admin.v1.AdminService.DeleteEAB:input_type -> trustedca.admin.v1.DeleteEABRequest
-	18, // 55: trustedca.admin.v1.AdminService.ListEABs:input_type -> trustedca.admin.v1.ListEABsRequest
-	22, // 56: trustedca.admin.v1.AdminService.CreateKubernetesClusterCAs:input_type -> trustedca.admin.v1.CreateKubernetesClusterCAsRequest
-	23, // 57: trustedca.admin.v1.AdminService.GetKubernetesClusterCAs:input_type -> trustedca.admin.v1.GetKubernetesClusterCAsRequest
-	24, // 58: trustedca.admin.v1.AdminService.RotateKubernetesClusterCAs:input_type -> trustedca.admin.v1.RotateKubernetesClusterCAsRequest
-	25, // 59: trustedca.admin.v1.AdminService.DeleteKubernetesClusterCAs:input_type -> trustedca.admin.v1.DeleteKubernetesClusterCAsRequest
-	27, // 60: trustedca.admin.v1.AdminService.CreateTenantRole:input_type -> trustedca.admin.v1.CreateTenantRoleRequest
-	28, // 61: trustedca.admin.v1.AdminService.GetTenantRole:input_type -> trustedca.admin.v1.GetTenantRoleRequest
-	29, // 62: trustedca.admin.v1.AdminService.UpdateTenantRole:input_type -> trustedca.admin.v1.UpdateTenantRoleRequest
-	30, // 63: trustedca.admin.v1.AdminService.DeleteTenantRole:input_type -> trustedca.admin.v1.DeleteTenantRoleRequest
-	31, // 64: trustedca.admin.v1.AdminService.ListTenantRoles:input_type -> trustedca.admin.v1.ListTenantRolesRequest
-	34, // 65: trustedca.admin.v1.AdminService.CreateTenantUser:input_type -> trustedca.admin.v1.CreateTenantUserRequest
-	35, // 66: trustedca.admin.v1.AdminService.GetTenantUser:input_type -> trustedca.admin.v1.GetTenantUserRequest
-	36, // 67: trustedca.admin.v1.AdminService.UpdateTenantUser:input_type -> trustedca.admin.v1.UpdateTenantUserRequest
-	37, // 68: trustedca.admin.v1.AdminService.DeleteTenantUser:input_type -> trustedca.admin.v1.DeleteTenantUserRequest
-	38, // 69: trustedca.admin.v1.AdminService.ListTenantUsers:input_type -> trustedca.admin.v1.ListTenantUsersRequest
-	41, // 70: trustedca.admin.v1.AdminService.ListCertificates:input_type -> trustedca.admin.v1.ListCertificatesRequest
-	43, // 71: trustedca.admin.v1.AdminService.GetCertificate:input_type -> trustedca.admin.v1.GetCertificateRequest
-	44, // 72: trustedca.admin.v1.AdminService.RevokeCertificate:input_type -> trustedca.admin.v1.RevokeCertificateRequest
-	46, // 73: trustedca.admin.v1.AdminService.ListAccounts:input_type -> trustedca.admin.v1.ListAccountsRequest
-	48, // 74: trustedca.admin.v1.AdminService.GetAccount:input_type -> trustedca.admin.v1.GetAccountRequest
-	49, // 75: trustedca.admin.v1.AdminService.DisableAccount:input_type -> trustedca.admin.v1.DisableAccountRequest
-	51, // 76: trustedca.admin.v1.AdminService.ListOrders:input_type -> trustedca.admin.v1.ListOrdersRequest
-	53, // 77: trustedca.admin.v1.AdminService.GetOrder:input_type -> trustedca.admin.v1.GetOrderRequest
-	59, // 78: trustedca.admin.v1.AdminService.GetStatus:input_type -> google.protobuf.Empty
-	59, // 79: trustedca.admin.v1.AdminService.GetStats:input_type -> google.protobuf.Empty
-	1,  // 80: trustedca.admin.v1.AdminService.CreateTenant:output_type -> trustedca.admin.v1.TenantInfo
-	1,  // 81: trustedca.admin.v1.AdminService.GetTenant:output_type -> trustedca.admin.v1.TenantInfo
-	1,  // 82: trustedca.admin.v1.AdminService.UpdateTenant:output_type -> trustedca.admin.v1.TenantInfo
-	59, // 83: trustedca.admin.v1.AdminService.UpdateTenantStatus:output_type -> google.protobuf.Empty
-	59, // 84: trustedca.admin.v1.AdminService.DeleteTenant:output_type -> google.protobuf.Empty
-	11, // 85: trustedca.admin.v1.AdminService.ListTenants:output_type -> trustedca.admin.v1.ListTenantsResponse
-	15, // 86: trustedca.admin.v1.AdminService.CreateEAB:output_type -> trustedca.admin.v1.CreateEABResponse
-	13, // 87: trustedca.admin.v1.AdminService.GetEAB:output_type -> trustedca.admin.v1.EABInfo
-	59, // 88: trustedca.admin.v1.AdminService.DeleteEAB:output_type -> google.protobuf.Empty
-	19, // 89: trustedca.admin.v1.AdminService.ListEABs:output_type -> trustedca.admin.v1.ListEABsResponse
-	21, // 90: trustedca.admin.v1.AdminService.CreateKubernetesClusterCAs:output_type -> trustedca.admin.v1.KubernetesClusterCAs
-	21, // 91: trustedca.admin.v1.AdminService.GetKubernetesClusterCAs:output_type -> trustedca.admin.v1.KubernetesClusterCAs
-	21, // 92: trustedca.admin.v1.AdminService.RotateKubernetesClusterCAs:output_type -> trustedca.admin.v1.KubernetesClusterCAs
-	59, // 93: trustedca.admin.v1.AdminService.DeleteKubernetesClusterCAs:output_type -> google.protobuf.Empty
-	26, // 94: trustedca.admin.v1.AdminService.CreateTenantRole:output_type -> trustedca.admin.v1.Role
-	26, // 95: trustedca.admin.v1.AdminService.GetTenantRole:output_type -> trustedca.admin.v1.Role
-	26, // 96: trustedca.admin.v1.AdminService.UpdateTenantRole:output_type -> trustedca.admin.v1.Role
-	59, // 97: trustedca.admin.v1.AdminService.DeleteTenantRole:output_type -> google.protobuf.Empty
-	32, // 98: trustedca.admin.v1.AdminService.ListTenantRoles:output_type -> trustedca.admin.v1.ListTenantRolesResponse
-	33, // 99: trustedca.admin.v1.AdminService.CreateTenantUser:output_type -> trustedca.admin.v1.User
-	33, // 100: trustedca.admin.v1.AdminService.GetTenantUser:output_type -> trustedca.admin.v1.User
-	33, // 101: trustedca.admin.v1.AdminService.UpdateTenantUser:output_type -> trustedca.admin.v1.User
-	59, // 102: trustedca.admin.v1.AdminService.DeleteTenantUser:output_type -> google.protobuf.Empty
-	39, // 103: trustedca.admin.v1.AdminService.ListTenantUsers:output_type -> trustedca.admin.v1.ListTenantUsersResponse
-	42, // 104: trustedca.admin.v1.AdminService.ListCertificates:output_type -> trustedca.admin.v1.ListCertificatesResponse
-	40, // 105: trustedca.admin.v1.AdminService.GetCertificate:output_type -> trustedca.admin.v1.CertificateInfo
-	59, // 106: trustedca.admin.v1.AdminService.RevokeCertificate:output_type -> google.protobuf.Empty
-	47, // 107: trustedca.admin.v1.AdminService.ListAccounts:output_type -> trustedca.admin.v1.ListAccountsResponse
-	45, // 108: trustedca.admin.v1.AdminService.GetAccount:output_type -> trustedca.admin.v1.AccountInfo
-	59, // 109: trustedca.admin.v1.AdminService.DisableAccount:output_type -> google.protobuf.Empty
-	52, // 110: trustedca.admin.v1.AdminService.ListOrders:output_type -> trustedca.admin.v1.ListOrdersResponse
-	50, // 111: trustedca.admin.v1.AdminService.GetOrder:output_type -> trustedca.admin.v1.OrderInfo
-	54, // 112: trustedca.admin.v1.AdminService.GetStatus:output_type -> trustedca.admin.v1.CAStatus
-	55, // 113: trustedca.admin.v1.AdminService.GetStats:output_type -> trustedca.admin.v1.CAStats
-	80, // [80:114] is the sub-list for method output_type
-	46, // [46:80] is the sub-list for method input_type
-	46, // [46:46] is the sub-list for extension type_name
-	46, // [46:46] is the sub-list for extension extendee
-	0,  // [0:46] is the sub-list for field type_name
+	20, // 32: trustedca.admin.v1.KubernetesClusterCAs.pending_deletion:type_name -> trustedca.admin.v1.KubernetesCAInfo
+	27, // 33: trustedca.admin.v1.ListTenantRolesResponse.roles:type_name -> trustedca.admin.v1.Role
+	34, // 34: trustedca.admin.v1.ListTenantUsersResponse.users:type_name -> trustedca.admin.v1.User
+	59, // 35: trustedca.admin.v1.CertificateInfo.not_before:type_name -> google.protobuf.Timestamp
+	59, // 36: trustedca.admin.v1.CertificateInfo.not_after:type_name -> google.protobuf.Timestamp
+	59, // 37: trustedca.admin.v1.CertificateInfo.issued_at:type_name -> google.protobuf.Timestamp
+	41, // 38: trustedca.admin.v1.ListCertificatesResponse.certificates:type_name -> trustedca.admin.v1.CertificateInfo
+	0,  // 39: trustedca.admin.v1.ListCertificatesResponse.pagination:type_name -> trustedca.admin.v1.Pagination
+	59, // 40: trustedca.admin.v1.AccountInfo.created_at:type_name -> google.protobuf.Timestamp
+	46, // 41: trustedca.admin.v1.ListAccountsResponse.accounts:type_name -> trustedca.admin.v1.AccountInfo
+	0,  // 42: trustedca.admin.v1.ListAccountsResponse.pagination:type_name -> trustedca.admin.v1.Pagination
+	59, // 43: trustedca.admin.v1.OrderInfo.created_at:type_name -> google.protobuf.Timestamp
+	51, // 44: trustedca.admin.v1.ListOrdersResponse.orders:type_name -> trustedca.admin.v1.OrderInfo
+	0,  // 45: trustedca.admin.v1.ListOrdersResponse.pagination:type_name -> trustedca.admin.v1.Pagination
+	59, // 46: trustedca.admin.v1.CAStatus.started_at:type_name -> google.protobuf.Timestamp
+	5,  // 47: trustedca.admin.v1.AdminService.CreateTenant:input_type -> trustedca.admin.v1.CreateTenantRequest
+	6,  // 48: trustedca.admin.v1.AdminService.GetTenant:input_type -> trustedca.admin.v1.GetTenantRequest
+	7,  // 49: trustedca.admin.v1.AdminService.UpdateTenant:input_type -> trustedca.admin.v1.UpdateTenantRequest
+	8,  // 50: trustedca.admin.v1.AdminService.UpdateTenantStatus:input_type -> trustedca.admin.v1.UpdateTenantStatusRequest
+	9,  // 51: trustedca.admin.v1.AdminService.DeleteTenant:input_type -> trustedca.admin.v1.DeleteTenantRequest
+	10, // 52: trustedca.admin.v1.AdminService.ListTenants:input_type -> trustedca.admin.v1.ListTenantsRequest
+	14, // 53: trustedca.admin.v1.AdminService.CreateEAB:input_type -> trustedca.admin.v1.CreateEABRequest
+	16, // 54: trustedca.admin.v1.AdminService.GetEAB:input_type -> trustedca.admin.v1.GetEABRequest
+	17, // 55: trustedca.admin.v1.AdminService.DeleteEAB:input_type -> trustedca.admin.v1.DeleteEABRequest
+	18, // 56: trustedca.admin.v1.AdminService.ListEABs:input_type -> trustedca.admin.v1.ListEABsRequest
+	22, // 57: trustedca.admin.v1.AdminService.CreateKubernetesClusterCAs:input_type -> trustedca.admin.v1.CreateKubernetesClusterCAsRequest
+	23, // 58: trustedca.admin.v1.AdminService.GetKubernetesClusterCAs:input_type -> trustedca.admin.v1.GetKubernetesClusterCAsRequest
+	24, // 59: trustedca.admin.v1.AdminService.RotateKubernetesClusterCAs:input_type -> trustedca.admin.v1.RotateKubernetesClusterCAsRequest
+	25, // 60: trustedca.admin.v1.AdminService.SweepKubernetesClusterCAs:input_type -> trustedca.admin.v1.SweepKubernetesClusterCAsRequest
+	26, // 61: trustedca.admin.v1.AdminService.DeleteKubernetesClusterCAs:input_type -> trustedca.admin.v1.DeleteKubernetesClusterCAsRequest
+	28, // 62: trustedca.admin.v1.AdminService.CreateTenantRole:input_type -> trustedca.admin.v1.CreateTenantRoleRequest
+	29, // 63: trustedca.admin.v1.AdminService.GetTenantRole:input_type -> trustedca.admin.v1.GetTenantRoleRequest
+	30, // 64: trustedca.admin.v1.AdminService.UpdateTenantRole:input_type -> trustedca.admin.v1.UpdateTenantRoleRequest
+	31, // 65: trustedca.admin.v1.AdminService.DeleteTenantRole:input_type -> trustedca.admin.v1.DeleteTenantRoleRequest
+	32, // 66: trustedca.admin.v1.AdminService.ListTenantRoles:input_type -> trustedca.admin.v1.ListTenantRolesRequest
+	35, // 67: trustedca.admin.v1.AdminService.CreateTenantUser:input_type -> trustedca.admin.v1.CreateTenantUserRequest
+	36, // 68: trustedca.admin.v1.AdminService.GetTenantUser:input_type -> trustedca.admin.v1.GetTenantUserRequest
+	37, // 69: trustedca.admin.v1.AdminService.UpdateTenantUser:input_type -> trustedca.admin.v1.UpdateTenantUserRequest
+	38, // 70: trustedca.admin.v1.AdminService.DeleteTenantUser:input_type -> trustedca.admin.v1.DeleteTenantUserRequest
+	39, // 71: trustedca.admin.v1.AdminService.ListTenantUsers:input_type -> trustedca.admin.v1.ListTenantUsersRequest
+	42, // 72: trustedca.admin.v1.AdminService.ListCertificates:input_type -> trustedca.admin.v1.ListCertificatesRequest
+	44, // 73: trustedca.admin.v1.AdminService.GetCertificate:input_type -> trustedca.admin.v1.GetCertificateRequest
+	45, // 74: trustedca.admin.v1.AdminService.RevokeCertificate:input_type -> trustedca.admin.v1.RevokeCertificateRequest
+	47, // 75: trustedca.admin.v1.AdminService.ListAccounts:input_type -> trustedca.admin.v1.ListAccountsRequest
+	49, // 76: trustedca.admin.v1.AdminService.GetAccount:input_type -> trustedca.admin.v1.GetAccountRequest
+	50, // 77: trustedca.admin.v1.AdminService.DisableAccount:input_type -> trustedca.admin.v1.DisableAccountRequest
+	52, // 78: trustedca.admin.v1.AdminService.ListOrders:input_type -> trustedca.admin.v1.ListOrdersRequest
+	54, // 79: trustedca.admin.v1.AdminService.GetOrder:input_type -> trustedca.admin.v1.GetOrderRequest
+	60, // 80: trustedca.admin.v1.AdminService.GetStatus:input_type -> google.protobuf.Empty
+	60, // 81: trustedca.admin.v1.AdminService.GetStats:input_type -> google.protobuf.Empty
+	1,  // 82: trustedca.admin.v1.AdminService.CreateTenant:output_type -> trustedca.admin.v1.TenantInfo
+	1,  // 83: trustedca.admin.v1.AdminService.GetTenant:output_type -> trustedca.admin.v1.TenantInfo
+	1,  // 84: trustedca.admin.v1.AdminService.UpdateTenant:output_type -> trustedca.admin.v1.TenantInfo
+	60, // 85: trustedca.admin.v1.AdminService.UpdateTenantStatus:output_type -> google.protobuf.Empty
+	60, // 86: trustedca.admin.v1.AdminService.DeleteTenant:output_type -> google.protobuf.Empty
+	11, // 87: trustedca.admin.v1.AdminService.ListTenants:output_type -> trustedca.admin.v1.ListTenantsResponse
+	15, // 88: trustedca.admin.v1.AdminService.CreateEAB:output_type -> trustedca.admin.v1.CreateEABResponse
+	13, // 89: trustedca.admin.v1.AdminService.GetEAB:output_type -> trustedca.admin.v1.EABInfo
+	60, // 90: trustedca.admin.v1.AdminService.DeleteEAB:output_type -> google.protobuf.Empty
+	19, // 91: trustedca.admin.v1.AdminService.ListEABs:output_type -> trustedca.admin.v1.ListEABsResponse
+	21, // 92: trustedca.admin.v1.AdminService.CreateKubernetesClusterCAs:output_type -> trustedca.admin.v1.KubernetesClusterCAs
+	21, // 93: trustedca.admin.v1.AdminService.GetKubernetesClusterCAs:output_type -> trustedca.admin.v1.KubernetesClusterCAs
+	21, // 94: trustedca.admin.v1.AdminService.RotateKubernetesClusterCAs:output_type -> trustedca.admin.v1.KubernetesClusterCAs
+	21, // 95: trustedca.admin.v1.AdminService.SweepKubernetesClusterCAs:output_type -> trustedca.admin.v1.KubernetesClusterCAs
+	60, // 96: trustedca.admin.v1.AdminService.DeleteKubernetesClusterCAs:output_type -> google.protobuf.Empty
+	27, // 97: trustedca.admin.v1.AdminService.CreateTenantRole:output_type -> trustedca.admin.v1.Role
+	27, // 98: trustedca.admin.v1.AdminService.GetTenantRole:output_type -> trustedca.admin.v1.Role
+	27, // 99: trustedca.admin.v1.AdminService.UpdateTenantRole:output_type -> trustedca.admin.v1.Role
+	60, // 100: trustedca.admin.v1.AdminService.DeleteTenantRole:output_type -> google.protobuf.Empty
+	33, // 101: trustedca.admin.v1.AdminService.ListTenantRoles:output_type -> trustedca.admin.v1.ListTenantRolesResponse
+	34, // 102: trustedca.admin.v1.AdminService.CreateTenantUser:output_type -> trustedca.admin.v1.User
+	34, // 103: trustedca.admin.v1.AdminService.GetTenantUser:output_type -> trustedca.admin.v1.User
+	34, // 104: trustedca.admin.v1.AdminService.UpdateTenantUser:output_type -> trustedca.admin.v1.User
+	60, // 105: trustedca.admin.v1.AdminService.DeleteTenantUser:output_type -> google.protobuf.Empty
+	40, // 106: trustedca.admin.v1.AdminService.ListTenantUsers:output_type -> trustedca.admin.v1.ListTenantUsersResponse
+	43, // 107: trustedca.admin.v1.AdminService.ListCertificates:output_type -> trustedca.admin.v1.ListCertificatesResponse
+	41, // 108: trustedca.admin.v1.AdminService.GetCertificate:output_type -> trustedca.admin.v1.CertificateInfo
+	60, // 109: trustedca.admin.v1.AdminService.RevokeCertificate:output_type -> google.protobuf.Empty
+	48, // 110: trustedca.admin.v1.AdminService.ListAccounts:output_type -> trustedca.admin.v1.ListAccountsResponse
+	46, // 111: trustedca.admin.v1.AdminService.GetAccount:output_type -> trustedca.admin.v1.AccountInfo
+	60, // 112: trustedca.admin.v1.AdminService.DisableAccount:output_type -> google.protobuf.Empty
+	53, // 113: trustedca.admin.v1.AdminService.ListOrders:output_type -> trustedca.admin.v1.ListOrdersResponse
+	51, // 114: trustedca.admin.v1.AdminService.GetOrder:output_type -> trustedca.admin.v1.OrderInfo
+	55, // 115: trustedca.admin.v1.AdminService.GetStatus:output_type -> trustedca.admin.v1.CAStatus
+	56, // 116: trustedca.admin.v1.AdminService.GetStats:output_type -> trustedca.admin.v1.CAStats
+	82, // [82:117] is the sub-list for method output_type
+	47, // [47:82] is the sub-list for method input_type
+	47, // [47:47] is the sub-list for extension type_name
+	47, // [47:47] is the sub-list for extension extendee
+	0,  // [0:47] is the sub-list for field type_name
 }
 
 func init() { file_api_proto_admin_proto_init() }
@@ -4587,7 +4658,7 @@ func file_api_proto_admin_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_proto_admin_proto_rawDesc), len(file_api_proto_admin_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   58,
+			NumMessages:   59,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

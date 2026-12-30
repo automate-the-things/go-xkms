@@ -358,6 +358,9 @@ func (s *stubAdapter) GetKubernetesClusterCAs(ctx context.Context, tenantID stri
 func (s *stubAdapter) RotateKubernetesClusterCAs(ctx context.Context, tenantID string, req *admin.KubernetesClusterCAsRequest) (*admin.KubernetesClusterCAs, error) {
 	return nil, errNotImplemented(s.protocol)
 }
+func (s *stubAdapter) SweepKubernetesClusterCAs(ctx context.Context, tenantID string, cluster string) (*admin.KubernetesClusterCAs, error) {
+	return nil, errNotImplemented(s.protocol)
+}
 func (s *stubAdapter) DeleteKubernetesClusterCAs(ctx context.Context, tenantID string, cluster string) error {
 	return errNotImplemented(s.protocol)
 }

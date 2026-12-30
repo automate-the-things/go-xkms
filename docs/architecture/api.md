@@ -300,7 +300,7 @@ Defined in `api/proto/admin.proto:29` and served by the ACME server
 | EAB | `CreateEAB`, `GetEAB`, `DeleteEAB`, `ListEABs` |
 | Tenant roles | `CreateTenantRole`, `GetTenantRole`, `UpdateTenantRole`, `DeleteTenantRole`, `ListTenantRoles` |
 | Tenant users | `CreateTenantUser`, `GetTenantUser`, `UpdateTenantUser`, `DeleteTenantUser`, `ListTenantUsers` |
-| Kubernetes cluster CAs | `CreateKubernetesClusterCAs`, `GetKubernetesClusterCAs`, `RotateKubernetesClusterCAs`, `DeleteKubernetesClusterCAs` |
+| Kubernetes cluster CAs | `CreateKubernetesClusterCAs`, `GetKubernetesClusterCAs`, `RotateKubernetesClusterCAs`, `SweepKubernetesClusterCAs`, `DeleteKubernetesClusterCAs` |
 | Certificates | `ListCertificates`, `GetCertificate`, `RevokeCertificate` |
 | Accounts | `ListAccounts`, `GetAccount`, `DisableAccount` |
 | Orders | `ListOrders`, `GetOrder` |

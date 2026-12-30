@@ -72,6 +72,19 @@ func (s *adminServiceServer) RotateKubernetesClusterCAs(ctx context.Context, req
 	return kubernetesClusterCAsToProto(cas), nil
 }
 
+// SweepKubernetesClusterCAs deletes the keys of replaced CAs that an earlier
+// rotation could not delete.
+func (s *adminServiceServer) SweepKubernetesClusterCAs(ctx context.Context, req *adminv1.SweepKubernetesClusterCAsRequest) (*adminv1.KubernetesClusterCAs, error) {
+	if s.tenantService == nil {
+		return nil, status.Error(codes.Unimplemented, "tenant service not available")
+	}
+	cas, err := s.tenantService.SweepKubernetesClusterCAs(ctx, req.TenantId, req.ClusterName)
+	if err != nil {
+		return nil, s.kubernetesErrorToGRPC(ctx, adminv1.AdminService_SweepKubernetesClusterCAs_FullMethodName, err)
+	}
+	return kubernetesClusterCAsToProto(cas), nil
+}
+
 // DeleteKubernetesClusterCAs revokes the CAs of one of the tenant's clusters
 // and destroys their keys.
 func (s *adminServiceServer) DeleteKubernetesClusterCAs(ctx context.Context, req *adminv1.DeleteKubernetesClusterCAsRequest) (*emptypb.Empty, error) {
@@ -119,6 +132,9 @@ func kubernetesClusterCAsToProto(cas *admin.KubernetesClusterCAs) *adminv1.Kuber
 	}
 	for _, previous := range cas.Previous {
 		msg.Previous = append(msg.Previous, kubernetesCAToProto(previous))
+	}
+	for _, pending := range cas.PendingDeletion {
+		msg.PendingDeletion = append(msg.PendingDeletion, kubernetesCAToProto(pending))
 	}
 	return msg
 }

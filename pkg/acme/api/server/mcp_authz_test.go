@@ -104,6 +104,7 @@ var mcpAuthzCases = []mcpAuthzCase{
 	mcpPermCase("admin.createKubernetesClusterCAs", qrdbsdk.PermissionCACreate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor),
 	mcpPermCase("admin.getKubernetesClusterCAs", qrdbsdk.PermissionCARead, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameUser),
 	mcpPermCase("admin.rotateKubernetesClusterCAs", qrdbsdk.PermissionCAUpdate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor),
+	mcpPermCase("admin.sweepKubernetesClusterCAs", qrdbsdk.PermissionCAUpdate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor),
 	mcpPermCase("admin.deleteKubernetesClusterCAs", qrdbsdk.PermissionCAUpdate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor),
 
 	mcpPermCase("admin.createEAB", qrdbsdk.PermissionACMEEABCreate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator),

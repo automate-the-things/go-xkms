@@ -63,6 +63,7 @@ type AdminServicer interface {
 	CreateKubernetesClusterCAsHandler(w http.ResponseWriter, r *http.Request)
 	GetKubernetesClusterCAsHandler(w http.ResponseWriter, r *http.Request)
 	RotateKubernetesClusterCAsHandler(w http.ResponseWriter, r *http.Request)
+	SweepKubernetesClusterCAsHandler(w http.ResponseWriter, r *http.Request)
 	DeleteKubernetesClusterCAsHandler(w http.ResponseWriter, r *http.Request)
 }
 
@@ -140,6 +141,7 @@ func (t *Transport) initAdminHandlers() {
 		{service: "admin.tenant.ca", method: "createKubernetesClusterCAs"}: t.adminService.CreateKubernetesClusterCAsHandler,
 		{service: "admin.tenant.ca", method: "getKubernetesClusterCAs"}:    t.adminService.GetKubernetesClusterCAsHandler,
 		{service: "admin.tenant.ca", method: "rotateKubernetesClusterCAs"}: t.adminService.RotateKubernetesClusterCAsHandler,
+		{service: "admin.tenant.ca", method: "sweepKubernetesClusterCAs"}:  t.adminService.SweepKubernetesClusterCAsHandler,
 		{service: "admin.tenant.ca", method: "deleteKubernetesClusterCAs"}: t.adminService.DeleteKubernetesClusterCAsHandler,
 	}
 

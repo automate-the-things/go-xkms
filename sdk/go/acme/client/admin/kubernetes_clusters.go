@@ -53,6 +53,10 @@ type KubernetesClusterCAs struct {
 	FrontProxyCA *KubernetesCAInfo `json:"front_proxy_ca,omitempty"`
 	// Previous lists the CAs earlier rotations replaced.
 	Previous []*KubernetesCAInfo `json:"previous,omitempty"`
+	// PendingDeletion holds the CAs that issue nothing but whose key the key
+	// backend still holds, because deleting it failed.
+	// SweepKubernetesClusterCAs deletes those keys.
+	PendingDeletion []*KubernetesCAInfo `json:"pending_deletion,omitempty"`
 }
 
 // kubernetesClusterTransportRequest names the tenant and the cluster, and on
@@ -83,6 +87,11 @@ func (c *tenantCAClient) RotateKubernetesClusterCAs(ctx context.Context, tenantI
 		return nil, errors.NewInvalidInput(op, "request cannot be nil")
 	}
 	return c.kubernetesClusterCAs(ctx, op, "rotateKubernetesClusterCAs", tenantID, *req)
+}
+
+func (c *tenantCAClient) SweepKubernetesClusterCAs(ctx context.Context, tenantID, cluster string) (*KubernetesClusterCAs, error) {
+	return c.kubernetesClusterCAs(ctx, "admin.tenant.ca.SweepKubernetesClusterCAs", "sweepKubernetesClusterCAs",
+		tenantID, KubernetesClusterCAsRequest{ClusterName: cluster})
 }
 
 func (c *tenantCAClient) DeleteKubernetesClusterCAs(ctx context.Context, tenantID, cluster string) error {

@@ -30,5 +30,7 @@ func TestKubernetesClusterCAs_NotBuiltIn(t *testing.T) {
 	require.ErrorIs(t, err, ErrKubernetesNotBuiltIn)
 	_, err = svc.RotateKubernetesClusterCAs(ctx, "t", KubernetesClusterCAsRequest{ClusterName: "prod"})
 	require.ErrorIs(t, err, ErrKubernetesNotBuiltIn)
+	_, err = svc.SweepKubernetesClusterCAs(ctx, "t", "prod")
+	require.ErrorIs(t, err, ErrKubernetesNotBuiltIn)
 	require.ErrorIs(t, svc.DeleteKubernetesClusterCAs(ctx, "t", "prod"), ErrKubernetesNotBuiltIn)
 }

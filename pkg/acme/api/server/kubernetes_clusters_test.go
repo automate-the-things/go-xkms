@@ -62,6 +62,12 @@ func (m *mockTenantService) RotateKubernetesClusterCAs(_ context.Context, tenant
 	return k.cas, k.err
 }
 
+func (m *mockTenantService) SweepKubernetesClusterCAs(_ context.Context, tenantID, cluster string) (*admin.KubernetesClusterCAs, error) {
+	k := &m.kubernetes
+	k.op, k.tenantID, k.cluster = "sweep", tenantID, cluster
+	return k.cas, k.err
+}
+
 func (m *mockTenantService) DeleteKubernetesClusterCAs(_ context.Context, tenantID, cluster string) error {
 	k := &m.kubernetes
 	k.op, k.tenantID, k.cluster = "delete", tenantID, cluster
@@ -82,6 +88,9 @@ func kubernetesGRPCCalls(svc *adminServiceServer) map[string]func() (*adminv1.Ku
 		"rotate": func() (*adminv1.KubernetesClusterCAs, error) {
 			return svc.RotateKubernetesClusterCAs(ctx, &adminv1.RotateKubernetesClusterCAsRequest{TenantId: "t1", ClusterName: "prod", ValidityYears: 3, KeyAlgorithm: "ECDSA-P384"})
 		},
+		"sweep": func() (*adminv1.KubernetesClusterCAs, error) {
+			return svc.SweepKubernetesClusterCAs(ctx, &adminv1.SweepKubernetesClusterCAsRequest{TenantId: "t1", ClusterName: "prod"})
+		},
 		"delete": func() (*adminv1.KubernetesClusterCAs, error) {
 			_, err := svc.DeleteKubernetesClusterCAs(ctx, &adminv1.DeleteKubernetesClusterCAsRequest{TenantId: "t1", ClusterName: "prod"})
 			return nil, err
@@ -100,8 +109,9 @@ func TestGRPC_KubernetesClusterCAs_PassesRequestAndAnswer(t *testing.T) {
 					KeyAlgorithm: "ECDSA-P256", NotBefore: issued, NotAfter: issued.AddDate(3, 0, 0),
 					Status: "active", CertificatePEM: "PEM", CreatedAt: issued,
 				},
-				FrontProxyCA: &admin.KubernetesCAInfo{ID: "ca-2"},
-				Previous:     []*admin.KubernetesCAInfo{{ID: "ca-0"}},
+				FrontProxyCA:    &admin.KubernetesCAInfo{ID: "ca-2"},
+				Previous:        []*admin.KubernetesCAInfo{{ID: "ca-0"}},
+				PendingDeletion: []*admin.KubernetesCAInfo{{ID: "ca-old"}},
 			}}}
 			got, err := kubernetesGRPCCalls(&adminServiceServer{tenantService: tenants})[op]()
 			require.NoError(t, err)
@@ -127,6 +137,8 @@ func TestGRPC_KubernetesClusterCAs_PassesRequestAndAnswer(t *testing.T) {
 			assert.Nil(t, got.GetFrontProxyCa().GetNotAfter(), "a CA without a certificate has no validity")
 			require.Len(t, got.GetPrevious(), 1)
 			assert.Equal(t, "ca-0", got.GetPrevious()[0].GetId())
+			require.Len(t, got.GetPendingDeletion(), 1)
+			assert.Equal(t, "ca-old", got.GetPendingDeletion()[0].GetId())
 		})
 	}
 }

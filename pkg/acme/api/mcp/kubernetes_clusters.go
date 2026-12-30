@@ -23,6 +23,7 @@ const (
 	methodCreateKubernetesClusterCAs = "admin.createKubernetesClusterCAs"
 	methodGetKubernetesClusterCAs    = "admin.getKubernetesClusterCAs"
 	methodRotateKubernetesClusterCAs = "admin.rotateKubernetesClusterCAs"
+	methodSweepKubernetesClusterCAs  = "admin.sweepKubernetesClusterCAs"
 	methodDeleteKubernetesClusterCAs = "admin.deleteKubernetesClusterCAs"
 )
 
@@ -61,6 +62,16 @@ func (a *Adapter) RotateKubernetesClusterCAs(ctx context.Context, tenantID strin
 	return &result, nil
 }
 
+// SweepKubernetesClusterCAs deletes the keys of replaced CAs that an earlier
+// rotation could not delete.
+func (a *Adapter) SweepKubernetesClusterCAs(ctx context.Context, tenantID, cluster string) (*admin.KubernetesClusterCAs, error) {
+	var result admin.KubernetesClusterCAs
+	if err := a.call(ctx, methodSweepKubernetesClusterCAs, map[string]string{"tenantId": tenantID, "cluster_name": cluster}, &result); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
 // DeleteKubernetesClusterCAs revokes the CAs of one of the tenant's clusters
 // and destroys their keys.
 func (a *Adapter) DeleteKubernetesClusterCAs(ctx context.Context, tenantID, cluster string) error {
@@ -73,7 +84,7 @@ func (a *Adapter) DeleteKubernetesClusterCAs(ctx context.Context, tenantID, clus
 func kubernetesRPCError(method string, rpcErr *JSONRPCError) error {
 	switch method {
 	case methodCreateKubernetesClusterCAs, methodGetKubernetesClusterCAs,
-		methodRotateKubernetesClusterCAs, methodDeleteKubernetesClusterCAs:
+		methodRotateKubernetesClusterCAs, methodSweepKubernetesClusterCAs, methodDeleteKubernetesClusterCAs:
 	default:
 		return nil
 	}

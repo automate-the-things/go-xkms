@@ -212,6 +212,7 @@ func tenantRoutes() []route[*TenantHandlers] {
 		tenantPermissionRoute("GET", "/{id}/kubernetes/clusters/{cluster}", qrdbsdk.PermissionCARead, (*TenantHandlers).GetTenantKubernetesClusterCAs),
 		tenantPermissionRoute("DELETE", "/{id}/kubernetes/clusters/{cluster}", qrdbsdk.PermissionCAUpdate, (*TenantHandlers).DeleteTenantKubernetesClusterCAs),
 		tenantPermissionRoute("POST", "/{id}/kubernetes/clusters/{cluster}/rotate", qrdbsdk.PermissionCAUpdate, (*TenantHandlers).RotateTenantKubernetesClusterCAs),
+		tenantPermissionRoute("POST", "/{id}/kubernetes/clusters/{cluster}/sweep", qrdbsdk.PermissionCAUpdate, (*TenantHandlers).SweepTenantKubernetesClusterCAs),
 
 		// External Account Bindings. acme_eab:create is the "endorser"
 		// authority; a deployment that needs an endorse-only principal

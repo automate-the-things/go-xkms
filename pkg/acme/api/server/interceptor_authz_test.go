@@ -123,6 +123,7 @@ func TestAdminRPCPermissions_EveryRPCDeclaresItsPermission(t *testing.T) {
 		adminv1.AdminService_CreateKubernetesClusterCAs_FullMethodName: "ca:create",
 		adminv1.AdminService_GetKubernetesClusterCAs_FullMethodName:    "ca:read",
 		adminv1.AdminService_RotateKubernetesClusterCAs_FullMethodName: "ca:update",
+		adminv1.AdminService_SweepKubernetesClusterCAs_FullMethodName:  "ca:update",
 		adminv1.AdminService_DeleteKubernetesClusterCAs_FullMethodName: "ca:update",
 
 		adminv1.AdminService_CreateTenant_FullMethodName:       "tenants:create",
@@ -445,6 +446,7 @@ var grpcAuthzCases = []grpcAuthzCase{
 	grpcPermCase(adminv1.AdminService_CreateKubernetesClusterCAs_FullMethodName, qrdbsdk.PermissionCACreate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor),
 	grpcPermCase(adminv1.AdminService_GetKubernetesClusterCAs_FullMethodName, qrdbsdk.PermissionCARead, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameUser),
 	grpcPermCase(adminv1.AdminService_RotateKubernetesClusterCAs_FullMethodName, qrdbsdk.PermissionCAUpdate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor),
+	grpcPermCase(adminv1.AdminService_SweepKubernetesClusterCAs_FullMethodName, qrdbsdk.PermissionCAUpdate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor),
 	grpcPermCase(adminv1.AdminService_DeleteKubernetesClusterCAs_FullMethodName, qrdbsdk.PermissionCAUpdate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor),
 
 	grpcPermCase(adminv1.AdminService_CreateEAB_FullMethodName, qrdbsdk.PermissionACMEEABCreate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator),

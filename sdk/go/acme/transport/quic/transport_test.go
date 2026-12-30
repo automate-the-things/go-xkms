@@ -364,6 +364,7 @@ func TestRouteMapCompleteness(t *testing.T) {
 		{"admin.tenant.ca", "createKubernetesClusterCAs"},
 		{"admin.tenant.ca", "getKubernetesClusterCAs"},
 		{"admin.tenant.ca", "rotateKubernetesClusterCAs"},
+		{"admin.tenant.ca", "sweepKubernetesClusterCAs"},
 		{"admin.tenant.ca", "deleteKubernetesClusterCAs"},
 	}
 

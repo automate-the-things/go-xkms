@@ -56,6 +56,10 @@ type TenantCAClient interface {
 	// clusters. The answer lists the CAs it replaced as Previous.
 	RotateKubernetesClusterCAs(ctx context.Context, tenantID string, req *KubernetesClusterCAsRequest) (*KubernetesClusterCAs, error)
 
+	// SweepKubernetesClusterCAs deletes the keys of replaced CAs that an earlier
+	// rotation could not delete. The active CAs are not touched.
+	SweepKubernetesClusterCAs(ctx context.Context, tenantID, cluster string) (*KubernetesClusterCAs, error)
+
 	// DeleteKubernetesClusterCAs revokes the CAs of one of the tenant's
 	// clusters and destroys their keys.
 	DeleteKubernetesClusterCAs(ctx context.Context, tenantID, cluster string) error

@@ -99,6 +99,26 @@ func (s *MultiProtocolServer) mcpRotateKubernetesClusterCAs(ctx context.Context,
 	return cas, nil
 }
 
+// mcpSweepKubernetesClusterCAs deletes the keys of replaced CAs that an
+// earlier rotation could not delete.
+func (s *MultiProtocolServer) mcpSweepKubernetesClusterCAs(ctx context.Context, params json.RawMessage) (interface{}, error) {
+	if s.tenantService == nil {
+		return nil, caerrors.InternalServerError("tenant service not available")
+	}
+	var p struct {
+		TenantID    string `json:"tenantId"`
+		ClusterName string `json:"cluster_name"`
+	}
+	if err := json.Unmarshal(params, &p); err != nil {
+		return nil, fmt.Errorf("%w: %s", errMCPInvalidParams, err.Error())
+	}
+	cas, err := s.tenantService.SweepKubernetesClusterCAs(ctx, p.TenantID, p.ClusterName)
+	if err != nil {
+		return nil, mcpKubernetesError(err)
+	}
+	return cas, nil
+}
+
 // mcpDeleteKubernetesClusterCAs revokes the CAs of one of the tenant's clusters
 // and destroys their keys.
 func (s *MultiProtocolServer) mcpDeleteKubernetesClusterCAs(ctx context.Context, params json.RawMessage) (interface{}, error) {
