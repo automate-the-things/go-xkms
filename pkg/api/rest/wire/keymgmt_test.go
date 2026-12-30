@@ -194,6 +194,20 @@ func TestKeyManagementClient_Routes(t *testing.T) {
 	}
 }
 
+// TestKeyManagementClient_SetKeySafetyBody proves the client sends the
+// limits, warning_percent and rotate_at_percent under their wire names.
+func TestKeyManagementClient_SetKeySafetyBody(t *testing.T) {
+	rec := &recordingRequester{response: `{"key_id":"a b"}`}
+	c := KeyManagementClient{Do: rec.do}
+	resp, err := c.SetKeySafety(context.Background(), &transport.SetKeySafetyRequest{Backend: "software", KeyID: "a b", MaxOperations: 10, MaxBytes: 4096, WarningPercent: 70, RotateAtPercent: 90})
+	require.NoError(t, err)
+	assert.Equal(t, "a b", resp.KeyID)
+	assert.Equal(t, map[string]any{
+		"backend": "software", "key_id": "a b", "max_operations": 10.0, "max_bytes": 4096.0,
+		"warning_percent": 70.0, "rotate_at_percent": 90.0,
+	}, rec.last().body)
+}
+
 // TestKeyManagementClient_Errors proves each method refuses a nil request
 // and surfaces a failed request and an undecodable response.
 func TestKeyManagementClient_Errors(t *testing.T) {

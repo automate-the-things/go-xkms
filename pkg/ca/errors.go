@@ -603,9 +603,14 @@ var (
 	// ErrPublisherProfileRefused is returned when issuance names the
 	// publisher profile, by its name or by a registry key resolving to it: a
 	// publisher certificate is issued only for a DNS name a validated ACME
-	// dns-01 authorization proves, which no issuance path consumes yet
+	// dns-01 authorization proves, and only through SignPublisherCSR
 	// (docs/SPEC.md publisher-identity).
 	ErrPublisherProfileRefused error = &profileRefusedError{msg: "ca: the publisher profile is issued only after an ACME dns-01 validation of its name"}
+	// ErrPublisherKeyResidency is returned by SignPublisherCSR when nothing
+	// proves that the certificate request's key is held in a KMS store: no
+	// bound key is named, or the backend that holds it does not state that
+	// it is one (types.IsKMSStore), as the software backend never does.
+	ErrPublisherKeyResidency = errors.New("ca: a publisher certificate requires a key held in a kms store")
 	// ErrTCGAKResidencyRequired is returned when an AK certificate, which
 	// carries the tcg-cap-verifiedTPMResidency and
 	// tcg-cap-verifiedTPMRestricted policy OIDs, is requested without proof
