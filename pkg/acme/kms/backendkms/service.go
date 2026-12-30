@@ -30,6 +30,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -288,6 +290,47 @@ func (k keySpec) fits(pub crypto.PublicKey) bool {
 	return false
 }
 
+// String names the spec's algorithm with its curve or size.
+func (k keySpec) String() string {
+	switch k.alg {
+	case x509.ECDSA:
+		return fmt.Sprintf("ECDSA P-%d", k.size())
+	case x509.RSA:
+		return fmt.Sprintf("RSA-%d", k.size())
+	}
+	return k.alg.String()
+}
+
+// declaredIn reports whether a backend that declares the given key algorithms
+// makes keys of the spec.
+func (k keySpec) declaredIn(declared types.KeyAlgorithms) bool {
+	switch k.alg {
+	case x509.ECDSA:
+		return slices.Contains(declared.ECDSACurves, fmt.Sprintf("P-%d", k.size()))
+	case x509.RSA:
+		return slices.Contains(declared.RSAKeySizes, k.size())
+	case x509.Ed25519:
+		return declared.Ed25519
+	}
+	return false
+}
+
+// placeholder returns a public key that has the spec's algorithm and size and
+// nothing else: it belongs to no private key.
+func (k keySpec) placeholder() crypto.PublicKey {
+	switch k.alg {
+	case x509.ECDSA:
+		curve := k.curve
+		if curve == nil {
+			curve = elliptic.P256()
+		}
+		return &ecdsa.PublicKey{Curve: curve}
+	case x509.RSA:
+		return &rsa.PublicKey{N: new(big.Int).Lsh(big.NewInt(1), uint(k.size()-1)), E: 65537}
+	}
+	return make(ed25519.PublicKey, ed25519.PublicKeySize)
+}
+
 // listedSize is the RSA modulus or curve size a listed key names, or 0 when
 // the listing does not say.
 func listedSize(attrs *types.KeyAttributes) int {
@@ -300,10 +343,31 @@ func listedSize(attrs *types.KeyAttributes) int {
 	return 0
 }
 
-// CreateCAKey generates a tenant CA's signing key in the backend. A key that
-// already exists under the name is refused, never replaced.
-func (s *Service) CreateCAKey(ctx context.Context, tenantID, caID string, algorithm x509.PublicKeyAlgorithm) (crypto.Signer, error) {
-	return s.createKey(ctx, tenantID, caID, keySpec{alg: algorithm})
+// CreateCAKey generates a tenant CA's signing key in the backend, once the
+// backend declares the algorithm and permit, when given, accepts it. A key
+// that already exists under the name is refused, never replaced.
+func (s *Service) CreateCAKey(ctx context.Context, tenantID, caID, algorithm string, permit func(crypto.PublicKey) error) (crypto.Signer, error) {
+	spec, err := parseAlgorithm(algorithm)
+	if err != nil {
+		return nil, err
+	}
+	b, err := s.tenant(tenantID, caID)
+	if err != nil {
+		return nil, err
+	}
+	provider := b.base.KeyProvider()
+	if provider == nil {
+		return nil, ErrBackendUnavailable
+	}
+	if !spec.declaredIn(provider.Capabilities().KeyAlgorithms) {
+		return nil, fmt.Errorf("%w: the key backend makes no %s key", kms.ErrInvalidInput, spec)
+	}
+	if permit != nil {
+		if err := permit(spec.placeholder()); err != nil {
+			return nil, err
+		}
+	}
+	return s.createKeyIn(ctx, b, tenantID, caID, spec)
 }
 
 // createKey generates a tenant CA's signing key of the given algorithm, size

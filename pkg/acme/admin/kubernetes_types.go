@@ -42,6 +42,9 @@ var (
 	// ErrKubernetesClusterInterrupted means a deletion or another rotation
 	// came between the start and the end of a creation or rotation.
 	ErrKubernetesClusterInterrupted = errors.New("admin: the cluster's CAs were deleted or rotated while these were being created")
+	// ErrKubernetesKeyAlgorithmNotAllowed means the crypto policies of the
+	// tenant forbid the key algorithm the new CAs would have.
+	ErrKubernetesKeyAlgorithmNotAllowed = errors.New("admin: the crypto policy does not allow this key algorithm for the cluster's CAs; name an allowed key_algorithm")
 )
 
 // KubernetesClusterCAsRequest asks for the CAs of one Kubernetes cluster.
@@ -52,6 +55,10 @@ type KubernetesClusterCAsRequest struct {
 	// ValidityYears is the life of both CAs; 0 means 5 years. Neither CA
 	// outlives the tenant's root CA.
 	ValidityYears int `json:"validity_years,omitempty"`
+	// KeyAlgorithm names the key algorithm of both CAs with its curve or
+	// size, such as "ECDSA-P384". Empty means ECDSA on P-256 for new CAs, and
+	// for a rotation the algorithm of the CAs it replaces.
+	KeyAlgorithm string `json:"key_algorithm,omitempty"`
 }
 
 // KubernetesCAInfo describes one CA of a Kubernetes cluster.

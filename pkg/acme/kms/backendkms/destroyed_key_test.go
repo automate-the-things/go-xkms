@@ -137,9 +137,9 @@ func TestCreateCAKey_DestroyedRetainedKeyIsRenewed(t *testing.T) {
 	t.Cleanup(func() { _ = base.Close() })
 	svc := NewForBackend(base)
 
-	first, err := svc.CreateCAKey(ctx, "gcp-tenant", kms.TenantRootCAID, x509.ECDSA)
+	first, err := svc.CreateCAKey(ctx, "gcp-tenant", kms.TenantRootCAID, "ECDSA", nil)
 	require.NoError(t, err)
-	_, err = svc.CreateCAKey(ctx, "gcp-tenant", kms.TenantRootCAID, x509.ECDSA)
+	_, err = svc.CreateCAKey(ctx, "gcp-tenant", kms.TenantRootCAID, "ECDSA", nil)
 	require.Error(t, err, "a live key is never replaced")
 	assert.Zero(t, provider.rotations)
 
@@ -149,10 +149,10 @@ func TestCreateCAKey_DestroyedRetainedKeyIsRenewed(t *testing.T) {
 	require.NotEmpty(t, keys, "the fake keeps the deleted key's resource listed")
 	require.NoError(t, svc.DeleteCA(ctx, "gcp-tenant", kms.TenantRootCAID), "deleting a destroyed key again is a no-op")
 
-	_, err = svc.CreateCAKey(ctx, "gcp-tenant", kms.TenantRootCAID, x509.RSA)
+	_, err = svc.CreateCAKey(ctx, "gcp-tenant", kms.TenantRootCAID, "RSA", nil)
 	require.ErrorIs(t, err, kms.ErrInvalidInput, "the retained resource keeps its algorithm")
 
-	second, err := svc.CreateCAKey(ctx, "gcp-tenant", kms.TenantRootCAID, x509.ECDSA)
+	second, err := svc.CreateCAKey(ctx, "gcp-tenant", kms.TenantRootCAID, "ECDSA", nil)
 	require.NoError(t, err, "a deleted CA is created again under the same tenant ID")
 	assert.Equal(t, 1, provider.rotations)
 	digest := make([]byte, 32)

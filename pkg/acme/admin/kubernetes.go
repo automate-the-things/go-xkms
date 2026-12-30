@@ -17,7 +17,9 @@ package admin
 import (
 	"context"
 	"crypto"
+	"crypto/ecdsa"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/hex"
@@ -33,6 +35,7 @@ import (
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/kms"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 )
 
 const (
@@ -80,8 +83,11 @@ type kubernetesMaker struct {
 }
 
 // CreateKubernetesClusterCAs makes the cluster CA and the front-proxy CA of
-// one of the tenant's Kubernetes clusters, each with a P-256 key of its own
-// that stays in the tenant's key backend. Both are issued by the tenant's own
+// one of the tenant's Kubernetes clusters, each with a key of its own that
+// stays in the tenant's key backend: of req.KeyAlgorithm, or on P-256 when it
+// names none. An algorithm the backend lacks is malformed input, one the
+// tenant's crypto policy forbids is ErrKubernetesKeyAlgorithmNotAllowed, and
+// neither leaves a key or a reservation. Both are issued by the tenant's own
 // root CA: a tenant without one is refused with ErrTenantRootCANotFound. A
 // cluster name that already has CAs is refused with
 // ErrKubernetesClusterExists on every replica, since the names are reserved
@@ -102,7 +108,9 @@ func (s *TenantAwareAdminService) CreateKubernetesClusterCAs(ctx context.Context
 // their keys are deleted, but Get still returns their certificates until they
 // expire, for the cluster to trust both while its certificates are renewed.
 // Until the new CAs are active the old ones keep issuing. A rotation that
-// never finished is superseded by the next.
+// never finished is superseded by the next. Without req.KeyAlgorithm each new
+// CA keeps the key algorithm of the one it replaces, which the policy must
+// still permit.
 func (s *TenantAwareAdminService) RotateKubernetesClusterCAs(ctx context.Context, tenantID string, req KubernetesClusterCAsRequest) (*KubernetesClusterCAs, error) {
 	return s.makeKubernetesClusterCAs(ctx, "rotate Kubernetes cluster CAs", tenantID, req, func(existing []*entities.TenantIntermediateCA) error {
 		if !slices.ContainsFunc(existing, func(ica *entities.TenantIntermediateCA) bool { return ica.Status == entities.CAStatusActive }) {
@@ -167,11 +175,19 @@ func (s *TenantAwareAdminService) makeKubernetesClusterCAs(ctx context.Context, 
 		})
 	}
 	if _, err := s.updateTenantRecord(ctx, tenantID, nil, func(tenant *entities.Tenant) error {
-		if err := admit(kubernetesClusterEntries(tenant, req.ClusterName)); err != nil {
+		existing := kubernetesClusterEntries(tenant, req.ClusterName)
+		if err := admit(existing); err != nil {
 			return err
 		}
 		for _, ica := range made {
 			reserved := *ica
+			ica.KeyAlgorithm = req.KeyAlgorithm
+			if i := slices.IndexFunc(existing, func(old *entities.TenantIntermediateCA) bool {
+				return old.Status == entities.CAStatusActive && old.Purpose == ica.Purpose
+			}); i >= 0 && req.KeyAlgorithm == "" {
+				ica.KeyAlgorithm = existing[i].KeyAlgorithm
+			}
+			reserved.KeyAlgorithm = ""
 			tenant.IntermediateCAs = append(tenant.IntermediateCAs, &reserved)
 		}
 		tenant.UpdatedAt = now
@@ -363,13 +379,28 @@ func (s *TenantAwareAdminService) requireKubernetesReservation(ctx context.Conte
 	return nil
 }
 
-// make generates the key of the reserved CA and issues its certificate under
+// make generates the key of the reserved CA, of the algorithm its
+// KeyAlgorithm names once the backend and the policy accept it, and issues its certificate under
 // the tenant's root, and fills authority with both. After a key creation that
 // failed, and so may yet finish in the backend, authority's NotAfter is the
 // end of the reservation's hold.
 func (m kubernetesMaker) make(ctx context.Context, tenantID string, authority *entities.TenantIntermediateCA, profile ca.ProfileProvider) error {
-	signer, err := m.keys.CreateCAKey(ctx, tenantID, authority.ID, x509.ECDSA)
-	if err != nil {
+	refused := false
+	signer, err := m.keys.CreateCAKey(ctx, tenantID, authority.ID, authority.KeyAlgorithm, func(key crypto.PublicKey) error {
+		err := m.permitKey(ctx, tenantID, &x509.Certificate{
+			Subject:            pkix.Name{CommonName: authority.CommonName},
+			PublicKeyAlgorithm: publicKeyAlgorithm(key),
+			PublicKey:          key,
+		})
+		refused = err != nil
+		return err
+	})
+	switch {
+	case refused:
+		return err
+	case errors.Is(err, kms.ErrInvalidInput):
+		return wrapInputError("key_algorithm", err.Error())
+	case err != nil:
 		authority.NotAfter = authority.CreatedAt.Add(kubernetesReservationHold)
 		return fmt.Errorf("admin: create the key of the %s: %w", authority.CommonName, err)
 	}
@@ -403,8 +434,10 @@ func (m kubernetesMaker) make(ctx context.Context, tenantID string, authority *e
 	if err != nil {
 		return caerrors.Wrap(caerrors.SigningFailure, err, "admin: failed to issue the %s: %s", authority.CommonName, err)
 	}
-	if err := m.permit(ctx, tenantID, cert); err != nil {
-		return fmt.Errorf("admin: the key algorithm of the %s: %w", authority.CommonName, err)
+	// The policy answered for the algorithm before the key was made; this
+	// asks it about the key the backend returned.
+	if err := m.permitKey(ctx, tenantID, cert); err != nil {
+		return err
 	}
 	if err := m.keys.StoreCACertificate(ctx, tenantID, authority.ID, cert); err != nil {
 		return caerrors.Wrap(caerrors.StorageFailure, err, "admin: failed to store the certificate of the %s: %s", authority.CommonName, err)
@@ -415,6 +448,31 @@ func (m kubernetesMaker) make(ctx context.Context, tenantID string, authority *e
 	authority.NotAfter = cert.NotAfter
 	authority.CertificatePEM = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}))
 	return nil
+}
+
+// permitKey asks the tenant's crypto policy about the key of cert. A policy
+// that forbids its algorithm is ErrKubernetesKeyAlgorithmNotAllowed; one that
+// cannot be read is another error.
+func (m kubernetesMaker) permitKey(ctx context.Context, tenantID string, cert *x509.Certificate) error {
+	err := m.permit(ctx, tenantID, cert)
+	if errors.Is(err, cryptoagility.ErrNoAllowedAlgorithm) {
+		return fmt.Errorf("%w: the %s: %w", ErrKubernetesKeyAlgorithmNotAllowed, cert.Subject.CommonName, err)
+	}
+	if err != nil {
+		return fmt.Errorf("admin: the key algorithm of the %s: %w", cert.Subject.CommonName, err)
+	}
+	return nil
+}
+
+// publicKeyAlgorithm is the X.509 algorithm of a tenant CA's key.
+func publicKeyAlgorithm(key crypto.PublicKey) x509.PublicKeyAlgorithm {
+	switch key.(type) {
+	case *ecdsa.PublicKey:
+		return x509.ECDSA
+	case *rsa.PublicKey:
+		return x509.RSA
+	}
+	return x509.Ed25519
 }
 
 // abandonKubernetesCAs removes the keys and reservations of a creation or

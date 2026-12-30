@@ -55,7 +55,12 @@ const TenantInspectionCAIDPrefix = "inspection-"
 // outside the backend: the signers it returns sign inside it.
 type TenantCAKeys interface {
 	// CreateCAKey generates the signing key of a tenant CA in the backend.
-	CreateCAKey(ctx context.Context, tenantID, caID string, algorithm x509.PublicKeyAlgorithm) (crypto.Signer, error)
+	// algorithm names the key algorithm with its size or curve; empty means
+	// ECDSA on P-256. One the backend does not declare is refused with an
+	// error wrapping ErrInvalidInput. permit, when not nil, is then asked
+	// with a placeholder public key of that algorithm, and an error of it is
+	// the answer. No key is made before both have passed.
+	CreateCAKey(ctx context.Context, tenantID, caID, algorithm string, permit func(crypto.PublicKey) error) (crypto.Signer, error)
 
 	// CreateNonExportableCAKey generates the signing key of a tenant CA in
 	// the backend, for a CA whose key must never leave it. algorithm names
