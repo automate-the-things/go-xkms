@@ -237,6 +237,15 @@ type OperationState struct {
 	// message-based functions set without starting a multiple-part operation.
 	MultiPart bool
 
+	// messageActive reports that C_SignMessageBegin or C_VerifyMessageBegin
+	// started a message that has not ended. MultiPart cannot say so, because the
+	// message has no part before the first *Next call.
+	messageActive bool
+
+	// contextNamed reports that a call named the context of the active message.
+	// Until then the first part may name it.
+	contextNamed bool
+
 	// lastPartLen is the length of the last part a multi-part signature took.
 	// The part itself is the end of the message the crypto operation buffers.
 	lastPartLen int

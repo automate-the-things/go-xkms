@@ -125,6 +125,60 @@ func TestSign_BackendRetryUnderAnotherMessage(t *testing.T) {
 	assert.NotEqual(t, kept, signature)
 }
 
+// TestMessageBegin_RefusedWhileAMessageIsActive proves a message is active from
+// its Begin on, before it has a part: a second Begin and a one-part call are
+// refused and leave the context of the message as it is.
+func TestMessageBegin_RefusedWhileAMessageIsActive(t *testing.T) {
+	m, _ := transportWatchingModule(t)
+	defer m.Finalize()
+	session := loginAsNormalUser(t, m)
+	pub, priv := generatePQCKeyPair(t, m, session, CKM_ML_DSA_KEY_PAIR_GEN, "mldsa-begin",
+		parameterSetAttribute(CKP_ML_DSA_65))
+	message := []byte("one message")
+
+	require.Equal(t, CKR_OK, m.MessageSignInit(session, &Mechanism{Type: CKM_ML_DSA}, priv))
+	_, rv := m.SignMessageNext(session, message, false)
+	assert.Equal(t, CKR_OPERATION_NOT_INITIALIZED, rv, "a part without a Begin")
+
+	require.Equal(t, CKR_OK, m.SignMessageBegin(session, givenContext("first")))
+	assert.Equal(t, CKR_ARGUMENTS_BAD, m.SignMessageBegin(session, givenContext("second")))
+	assert.Equal(t, CKR_OPERATION_ACTIVE, m.SignMessageBegin(session, givenContext("first")))
+	assert.Equal(t, CKR_OPERATION_ACTIVE, m.SignMessageBegin(session, nil))
+	_, rv = m.SignMessage(session, message)
+	assert.Equal(t, CKR_OPERATION_ACTIVE, rv)
+	signature, rv := m.SignMessageNext(session, message, true)
+	require.Equal(t, CKR_OK, rv)
+	assert.True(t, circlVerifyMLDSA65Context(t, objectAttribute(t, m, pub, CKA_VALUE), message, []byte("first"), signature))
+
+	// The message is active until its signature is collected.
+	assert.Equal(t, CKR_OPERATION_ACTIVE, m.SignMessageBegin(session, nil))
+	require.Equal(t, CKR_OK, m.ReleaseOperationResult(session, OperationSign))
+	require.Equal(t, CKR_OK, m.SignMessageBegin(session, givenContext("second")))
+	require.Equal(t, CKR_OK, m.MessageSignFinal(session))
+
+	require.Equal(t, CKR_OK, m.MessageVerifyInit(session, &Mechanism{Type: CKM_ML_DSA}, pub))
+	assert.Equal(t, CKR_OPERATION_NOT_INITIALIZED,
+		m.VerifyMessageNext(session, message, nil, false), "a part without a Begin")
+	require.Equal(t, CKR_OK, m.VerifyMessageBegin(session, givenContext("first")))
+	assert.Equal(t, CKR_ARGUMENTS_BAD, m.VerifyMessageBegin(session, givenContext("second")))
+	assert.Equal(t, CKR_OPERATION_ACTIVE, m.VerifyMessageBegin(session, nil))
+	assert.Equal(t, CKR_OPERATION_ACTIVE, m.VerifyMessage(session, message, signature))
+	assert.Equal(t, CKR_OK, m.VerifyMessageNext(session, message, signature, true))
+	require.Equal(t, CKR_OK, m.VerifyMessageBegin(session, givenContext("second")))
+	require.Equal(t, CKR_OK, m.MessageVerifyFinal(session))
+}
+
+// TestMessageBegin_ClassicalMechanism is the same for a mechanism that has no
+// context.
+func TestMessageBegin_ClassicalMechanism(t *testing.T) {
+	m, session, priv := signingModuleWithRealCrypto(t)
+	require.Equal(t, CKR_OK, m.MessageSignInit(session, &Mechanism{Type: CKM_ECDSA}, priv))
+	require.Equal(t, CKR_OK, m.SignMessageBegin(session, nil))
+	assert.Equal(t, CKR_OPERATION_ACTIVE, m.SignMessageBegin(session, nil))
+	_, rv := m.SignMessageNext(session, bytes.Repeat([]byte{1}, 32), true)
+	assert.Equal(t, CKR_OK, rv)
+}
+
 func TestQuantumSign_AdditionalContext(t *testing.T) {
 	message := []byte("signed under a context")
 	context := []byte("tls13")
@@ -164,8 +218,7 @@ func TestQuantumSign_AdditionalContext(t *testing.T) {
 	t.Run("a context named by one message ends with it", func(t *testing.T) {
 		require.Equal(t, CKR_OK, m.MessageSignInit(session, mldsaContextMechanism(context), priv))
 
-		require.Equal(t, CKR_OK, m.SignMessageBegin(session, givenContext("one message")))
-		signature, rv := m.SignMessage(session, message)
+		signature, rv := m.SignMessage(session, message, givenContext("one message"))
 		require.Equal(t, CKR_OK, rv)
 		assertContext(t, signature, []byte("one message"))
 		startNextMessage(t, m, session, OperationSign)
@@ -185,8 +238,7 @@ func TestQuantumSign_AdditionalContext(t *testing.T) {
 	t.Run("a kept signature is not given out under another context", func(t *testing.T) {
 		require.Equal(t, CKR_OK, m.MessageSignInit(session, &Mechanism{Type: CKM_ML_DSA}, priv))
 		sign := func(name string) []byte {
-			require.Equal(t, CKR_OK, m.SignMessageBegin(session, givenContext(name)))
-			signature, rv := m.SignMessage(session, message)
+			signature, rv := m.SignMessage(session, message, givenContext(name))
 			require.Equal(t, CKR_OK, rv)
 			assertContext(t, signature, []byte(name))
 			return signature
@@ -201,6 +253,7 @@ func TestQuantumSign_AdditionalContext(t *testing.T) {
 
 	t.Run("a multi-part message gives one signature until it is collected", func(t *testing.T) {
 		require.Equal(t, CKR_OK, m.MessageSignInit(session, mldsaContextMechanism(context), priv))
+		require.Equal(t, CKR_OK, m.SignMessageBegin(session, nil))
 		_, rv := m.SignMessageNext(session, message[:5], false, givenContext("message"))
 		require.Equal(t, CKR_OK, rv)
 		kept, rv := m.SignMessageNext(session, message[5:], true)
@@ -245,11 +298,11 @@ func TestQuantumSign_AdditionalContext(t *testing.T) {
 	t.Run("other mechanism refuses the parameter unread", func(t *testing.T) {
 		rsaState := &OperationState{Type: OperationSign, Mechanism: CKM_RSA_PKCS, CryptoOp: &SignOperation{}}
 		sess := mustSession(t, m, session)
-		assert.Equal(t, CKR_MECHANISM_PARAM_INVALID, setQuantumMessageContext(sess, rsaState, func() ([]byte, bool) {
+		assert.Equal(t, CKR_MECHANISM_PARAM_INVALID, startQuantumMessage(sess, rsaState, false, func() ([]byte, bool) {
 			t.Error("the parameter was read")
 			return nil, true
 		}))
-		assert.Equal(t, CKR_OK, setQuantumMessageContext(sess, rsaState, nil))
+		assert.Equal(t, CKR_OK, startQuantumMessage(sess, rsaState, false, nil))
 	})
 
 	assert.False(t, client.signCalled, "no ML-DSA signature may come from the transport")
@@ -299,8 +352,7 @@ func TestQuantumVerify_AdditionalContext(t *testing.T) {
 
 	t.Run("a context named by one message ends with it", func(t *testing.T) {
 		require.Equal(t, CKR_OK, m.MessageVerifyInit(session, &Mechanism{Type: CKM_ML_DSA}, pub))
-		require.Equal(t, CKR_OK, m.VerifyMessageBegin(session, givenContext(string(context))))
-		assert.Equal(t, CKR_OK, m.VerifyMessage(session, message, signature))
+		assert.Equal(t, CKR_OK, m.VerifyMessage(session, message, signature, givenContext(string(context))))
 		assert.Equal(t, CKR_SIGNATURE_INVALID, m.VerifyMessage(session, message, signature))
 		require.Equal(t, CKR_OK, m.MessageVerifyFinal(session))
 	})

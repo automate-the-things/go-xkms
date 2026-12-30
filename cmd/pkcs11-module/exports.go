@@ -2730,12 +2730,8 @@ func C_SignMessage(hSession C.CK_SESSION_HANDLE, pParameter C.CK_VOID_PTR, ulPar
 
 	// Each message names its own context, or none to use the one of the init
 	// call. Both calls of the two-call pattern name it again.
-	if mrv := module.GetGlobalModule().SignMessageBegin(
-		module.SessionHandle(hSession), signMessageContext(pParameter, ulParameterLen, true)); mrv != module.CKR_OK {
-		return C.CK_RV(mrv)
-	}
-
-	signature, mrv := module.GetGlobalModule().SignMessage(module.SessionHandle(hSession), data)
+	signature, mrv := module.GetGlobalModule().SignMessage(module.SessionHandle(hSession), data,
+		signMessageContext(pParameter, ulParameterLen, true))
 	if mrv != module.CKR_OK {
 		return C.CK_RV(mrv)
 	}
@@ -2888,12 +2884,8 @@ func C_VerifyMessage(hSession C.CK_SESSION_HANDLE, pParameter C.CK_VOID_PTR, ulP
 
 	// Each message names its own context, or none to use the one of the init
 	// call.
-	if mrv := module.GetGlobalModule().VerifyMessageBegin(
-		module.SessionHandle(hSession), signMessageContext(pParameter, ulParameterLen, false)); mrv != module.CKR_OK {
-		return C.CK_RV(mrv)
-	}
-
-	mrv := module.GetGlobalModule().VerifyMessage(module.SessionHandle(hSession), data, signature)
+	mrv := module.GetGlobalModule().VerifyMessage(module.SessionHandle(hSession), data, signature,
+		signMessageContext(pParameter, ulParameterLen, false))
 	return C.CK_RV(mrv)
 }
 
