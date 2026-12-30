@@ -78,28 +78,25 @@ func refuseSpentImport(w http.ResponseWriter, err error) bool {
 	return errors.As(err, &spent) && refuseSpent(w, err)
 }
 
-// leaderAPIAddress resolves the leader's endpoint for the protocol the
-// request arrived on: QUIC is HTTP/3 on these handlers, REST otherwise. It is
-// empty when w carries no resolver or the endpoint is unknown; a failed
-// lookup is logged and does not change the 421.
+// leaderAPIAddress resolves the leader's REST endpoint. It is empty when w
+// carries no resolver or the endpoint is unknown; a failed lookup is logged and
+// does not change the 421. It is always empty for a request over HTTP/3: the
+// leader serves HTTP/3 only where its rest.http3 is on, and the cluster does
+// not publish that setting.
 func leaderAPIAddress(w http.ResponseWriter) string {
 	ew := findErrorLogWriter(w)
-	if ew == nil || ew.leader == nil {
+	if ew == nil || ew.leader == nil || ew.request.ProtoMajor == 3 {
 		return ""
 	}
-	protocol := transport.APIProtocolREST
-	if ew.request.ProtoMajor == 3 {
-		protocol = transport.APIProtocolQUIC
-	}
 	ctx := ew.request.Context()
-	addr, err := ew.leader.ClusterLeaderEndpoint(ctx, protocol)
+	addr, err := ew.leader.ClusterLeaderEndpoint(ctx, transport.APIProtocolREST)
 	if err != nil {
 		logger := ew.logger
 		if logger == nil {
 			logger = slog.Default()
 		}
 		logger.WarnContext(ctx, "rest: leader endpoint not resolved for a not-leader response",
-			slog.String("protocol", protocol), slog.Any("error", err))
+			slog.Any("error", err))
 		return ""
 	}
 	return addr

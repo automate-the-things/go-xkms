@@ -106,20 +106,19 @@ func generateKeyRequest() *http.Request {
 }
 
 // TestGenerateKey_FollowerNamesTheLeader proves a write refused by a follower
-// is answered with 421 and the leader's API address, for REST and for QUIC
-// (HTTP/3 on the same handlers), and that a leader the node cannot name costs
-// the address and never the 421.
+// is answered with 421 and the leader's API address, and that HTTP/3 or a
+// leader the node cannot name costs the address and never the 421.
 func TestGenerateKey_FollowerNamesTheLeader(t *testing.T) {
 	cases := []struct {
 		name         string
 		protoMajor   int
 		leader       *scriptedLeader
-		wantProtocol string
+		wantProtocol any
 		wantAddr     string
 	}{
 		{"rest", 1, &scriptedLeader{addr: "10.0.0.2:8443"}, transport.APIProtocolREST, "10.0.0.2:8443"},
 		{"http2", 2, &scriptedLeader{addr: "10.0.0.2:8443"}, transport.APIProtocolREST, "10.0.0.2:8443"},
-		{"quic", 3, &scriptedLeader{addr: "10.0.0.2:8443"}, transport.APIProtocolQUIC, "10.0.0.2:8443"},
+		{"http3", 3, &scriptedLeader{addr: "10.0.0.2:8443"}, nil, ""},
 		{"lookup fails", 1, &scriptedLeader{err: &errs.Message{Msg: "no leader"}}, transport.APIProtocolREST, ""},
 	}
 	for _, tc := range cases {
