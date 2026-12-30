@@ -108,7 +108,7 @@ func TestSignCSR_DocumentSigning(t *testing.T) {
 	require.True(t, ok, "the CA serves the service's CA interface")
 	service := &xkms.XKMSService{}
 	service.SetCA(serviceCA)
-	tr, err := NewAs(service, &auth.Identity{Subject: "embedded-host", TenantID: qrdbsdk.SystemTenantID})
+	tr, err := newWithCaller(service, &auth.Identity{Subject: "embedded-host", TenantID: qrdbsdk.SystemTenantID})
 	require.NoError(t, err)
 
 	resp, err := tr.SignCSR(context.Background(), &transport.SignCSRRequest{

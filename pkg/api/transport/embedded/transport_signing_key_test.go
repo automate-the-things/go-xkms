@@ -29,7 +29,7 @@ import (
 // TestSigningKey_CallsTheService proves every signing-key method reaches the
 // service: one with no Verifier answers each with ErrNotConfigured.
 func TestSigningKey_CallsTheService(t *testing.T) {
-	tr, err := NewAs(&xkms.XKMSService{}, &auth.Identity{Subject: "embedded-host", TenantID: qrdbsdk.SystemTenantID})
+	tr, err := newWithCaller(&xkms.XKMSService{}, &auth.Identity{Subject: "embedded-host", TenantID: qrdbsdk.SystemTenantID})
 	require.NoError(t, err)
 	for name, call := range signingkeytest.Calls(context.Background(), tr) {
 		t.Run(name, func(t *testing.T) { assert.ErrorIs(t, call(), xkms.ErrNotConfigured) })

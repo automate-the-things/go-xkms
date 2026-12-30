@@ -92,7 +92,7 @@ func requireIdentity(ctx context.Context, op string) error {
 
 // callerTenant reports the tenant a tenant-scoped caller is confined to, and
 // whether the caller is confined at all. A platform-scoped identity
-// (auth.IsPlatformScoped: an empty tenant or the reserved system tenant) is
+// (auth.IsCrossTenant: an empty tenant or the reserved system tenant) is
 // not confined. A context with no identity is refused with
 // auth.ErrUnauthenticated: every admin transport authenticates before it
 // reaches the service and publishes the identity it resolved, and an
@@ -102,7 +102,7 @@ func callerTenant(ctx context.Context) (string, bool, error) {
 	if identity == nil {
 		return "", false, auth.ErrUnauthenticated
 	}
-	if auth.IsPlatformScoped(identity) {
+	if auth.IsCrossTenant(identity) {
 		return "", false, nil
 	}
 	return identity.TenantID, true, nil

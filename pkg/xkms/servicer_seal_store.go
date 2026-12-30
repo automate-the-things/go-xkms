@@ -23,7 +23,7 @@ import (
 // SealStoreServicer defines operations for the platform-sealed secret store.
 //
 // The platform store holds platform-global secrets sealed by the system
-// barrier, so every method is platform-scoped (auth.IsPlatformScoped,
+// barrier, so every method is platform-scoped (auth.IsCrossTenant,
 // go-xkms#1226): a tenant-scoped caller is refused with a *TenantBindingError
 // that reads as not-found, before the store is touched.
 //

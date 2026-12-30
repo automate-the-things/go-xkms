@@ -22,7 +22,7 @@ import (
 )
 
 // The PIV methods operate the server's own PIV card, platform-global
-// hardware, so each is platform-scoped (auth.IsPlatformScoped, go-xkms#1227): a
+// hardware, so each is platform-scoped (auth.IsCrossTenant, go-xkms#1227): a
 // tenant-scoped caller is refused with a *TenantBindingError that reads as
 // not-found, before the card is touched.
 
