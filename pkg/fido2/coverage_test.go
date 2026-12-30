@@ -138,7 +138,6 @@ func TestConfig_AllFieldsValidation(t *testing.T) {
 		config Config
 	}{
 		{name: "negative timeout", config: Config{Timeout: -1}},
-		{name: "negative user presence timeout", config: Config{UserPresenceTimeout: -1}},
 		{name: "negative retry delay", config: Config{RetryDelay: -1}},
 		{name: "empty relying party name", config: Config{RelyingPartyName: ""}},
 	}

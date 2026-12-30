@@ -17,9 +17,23 @@ import (
 	"bytes"
 	"crypto/x509/pkix"
 	"encoding/binary"
+	"fmt"
+	"math"
+
+	"golang.org/x/crypto/cryptobyte"
 
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
 )
+
+// invalidSCTError reports an SCT or SCT list that RFC 6962 §3.2 and §3.3 do
+// not allow. It matches ErrInvalidSCT under errors.Is.
+func invalidSCTError(format string, args ...any) error {
+	return &caerrors.TrustedCAError{
+		Type:   caerrors.SerializationFailure,
+		Detail: fmt.Sprintf(format, args...),
+		Cause:  ErrInvalidSCT,
+	}
+}
 
 // MakeSCTListExtension creates the SCT list extension for embedding in certificates.
 // The extension is encoded per RFC 6962 Section 3.3.
@@ -45,11 +59,19 @@ func MakeSCTListExtension(scts []SignedCertificateTimestamp) (pkix.Extension, er
 	for i := range scts {
 		serialized, err := SerializeSCT(&scts[i])
 		if err != nil {
-			return pkix.Extension{}, caerrors.SerializationFailureError("SCT %d encoding failed: %v", i, err)
+			return pkix.Extension{}, &caerrors.TrustedCAError{
+				Type:   caerrors.SerializationFailure,
+				Detail: fmt.Sprintf("SCT %d encoding failed: %v", i, err),
+				Cause:  err,
+			}
 		}
 		serializedSCTs = append(serializedSCTs, serialized)
 		// 2 bytes for length prefix + serialized SCT
 		totalLen += 2 + len(serialized)
+	}
+	// The list's length also bounds each SCT's.
+	if totalLen > math.MaxUint16 {
+		return pkix.Extension{}, invalidSCTError("SCT encoding failed: list of %d bytes exceeds %d", totalLen, math.MaxUint16)
 	}
 
 	// Build the SCT list
@@ -146,6 +168,12 @@ func SerializeSCT(sct *SignedCertificateTimestamp) ([]byte, error) {
 	if sct == nil {
 		return nil, ErrNilInput
 	}
+	if len(sct.Extensions) > math.MaxUint16 {
+		return nil, invalidSCTError("SCT encoding failed: extensions of %d bytes exceed %d", len(sct.Extensions), math.MaxUint16)
+	}
+	if len(sct.Signature.Signature) > math.MaxUint16 {
+		return nil, invalidSCTError("SCT encoding failed: signature of %d bytes exceeds %d", len(sct.Signature.Signature), math.MaxUint16)
+	}
 
 	buf := new(bytes.Buffer)
 
@@ -184,72 +212,45 @@ func SerializeSCT(sct *SignedCertificateTimestamp) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// DeserializeSCT deserializes an SCT from its wire format.
+// DeserializeSCT deserializes an SCT from its wire format, which must hold
+// all of data. A shorter or longer SCT fails with ErrInvalidSCT.
 func DeserializeSCT(data []byte) (*SignedCertificateTimestamp, error) {
-	if len(data) < 47 { // Minimum: 1 + 32 + 8 + 2 + 1 + 1 + 2 = 47 bytes
-		return nil, ErrInvalidSCT
-	}
-
-	r := bytes.NewReader(data)
+	var (
+		version, hashAlg, sigAlg uint8
+		extensions, signature    cryptobyte.String
+	)
 	sct := &SignedCertificateTimestamp{}
 
-	// Version (1 byte)
-	version, err := r.ReadByte()
-	if err != nil {
-		return nil, caerrors.SerializationFailureError("SCT decoding failed: reading version: %v", err)
+	in := cryptobyte.String(data)
+	if !in.ReadUint8(&version) ||
+		!in.CopyBytes(sct.LogID[:]) ||
+		!in.ReadUint64(&sct.Timestamp) ||
+		!in.ReadUint16LengthPrefixed(&extensions) ||
+		!in.ReadUint8(&hashAlg) ||
+		!in.ReadUint8(&sigAlg) ||
+		!in.ReadUint16LengthPrefixed(&signature) {
+		return nil, invalidSCTError("SCT decoding failed: SCT truncated")
 	}
+	if !in.Empty() {
+		return nil, invalidSCTError("SCT decoding failed: %d bytes after the SCT", len(in))
+	}
+
 	sct.Version = Version(version)
-
-	// LogID (32 bytes)
-	if _, err := r.Read(sct.LogID[:]); err != nil {
-		return nil, caerrors.SerializationFailureError("SCT decoding failed: reading log ID: %v", err)
+	if !extensions.Empty() {
+		sct.Extensions = bytes.Clone(extensions)
 	}
-
-	// Timestamp (8 bytes)
-	if err := binary.Read(r, binary.BigEndian, &sct.Timestamp); err != nil {
-		return nil, caerrors.SerializationFailureError("SCT decoding failed: reading timestamp: %v", err)
+	sct.Signature = DigitallySigned{
+		HashAlgorithm: HashAlgorithm(hashAlg),
+		SigAlgorithm:  SignatureAlgorithm(sigAlg),
+		Signature:     bytes.Clone(signature),
 	}
-
-	// Extensions (2 bytes length + data)
-	var extLen uint16
-	if err := binary.Read(r, binary.BigEndian, &extLen); err != nil {
-		return nil, caerrors.SerializationFailureError("SCT decoding failed: reading extensions length: %v", err)
-	}
-	if extLen > 0 {
-		sct.Extensions = make([]byte, extLen)
-		if _, err := r.Read(sct.Extensions); err != nil {
-			return nil, caerrors.SerializationFailureError("SCT decoding failed: reading extensions: %v", err)
-		}
-	}
-
-	// Hash algorithm (1 byte)
-	hashAlg, err := r.ReadByte()
-	if err != nil {
-		return nil, caerrors.SerializationFailureError("SCT decoding failed: reading hash algorithm: %v", err)
-	}
-	sct.Signature.HashAlgorithm = HashAlgorithm(hashAlg)
-
-	// Signature algorithm (1 byte)
-	sigAlg, err := r.ReadByte()
-	if err != nil {
-		return nil, caerrors.SerializationFailureError("SCT decoding failed: reading signature algorithm: %v", err)
-	}
-	sct.Signature.SigAlgorithm = SignatureAlgorithm(sigAlg)
-
-	// Signature (2 bytes length + data)
-	var sigLen uint16
-	if err := binary.Read(r, binary.BigEndian, &sigLen); err != nil {
-		return nil, caerrors.SerializationFailureError("SCT decoding failed: reading signature length: %v", err)
-	}
-	sct.Signature.Signature = make([]byte, sigLen)
-	if _, err := r.Read(sct.Signature.Signature); err != nil {
-		return nil, caerrors.SerializationFailureError("SCT decoding failed: reading signature: %v", err)
-	}
-
 	return sct, nil
 }
 
-// ParseSCTList parses an SCT list extension value into individual SCTs.
+// ParseSCTList parses an SCT list extension value into individual SCTs. The
+// list holds at least one SCT (RFC 6962 §3.3). A list that is cut short, or
+// that has bytes after the end of the OCTET STRING, the list or an SCT, fails
+// with ErrInvalidSCT, and no SCT is returned from it.
 func ParseSCTList(data []byte) ([]SignedCertificateTimestamp, error) {
 	if len(data) == 0 {
 		return nil, ErrNilInput
@@ -264,54 +265,35 @@ func ParseSCTList(data []byte) ([]SignedCertificateTimestamp, error) {
 		}
 	}
 
-	if len(data) < 2 {
-		return nil, ErrInvalidSCT
+	in := cryptobyte.String(data)
+	var list cryptobyte.String
+	if !in.ReadUint16LengthPrefixed(&list) {
+		return nil, invalidSCTError("SCT decoding failed: SCT list truncated")
 	}
-
-	r := bytes.NewReader(data)
-
-	// Read total length
-	var totalLen uint16
-	if err := binary.Read(r, binary.BigEndian, &totalLen); err != nil {
-		return nil, caerrors.SerializationFailureError("SCT decoding failed: reading total length: %v", err)
+	if !in.Empty() {
+		return nil, invalidSCTError("SCT decoding failed: %d bytes after the SCT list", len(in))
 	}
-
-	if int(totalLen) > r.Len() {
-		return nil, caerrors.MalformedError("invalid SCT: declared length %d exceeds data length %d",
-			totalLen, r.Len())
+	if list.Empty() {
+		return nil, invalidSCTError("SCT decoding failed: SCT list is empty")
 	}
 
 	var scts []SignedCertificateTimestamp
-
-	// Read each SCT
-	bytesRead := 0
-	for bytesRead < int(totalLen) {
-		// Read SCT length
-		var sctLen uint16
-		if err := binary.Read(r, binary.BigEndian, &sctLen); err != nil {
-			return nil, caerrors.SerializationFailureError("SCT decoding failed: reading SCT length: %v", err)
+	for !list.Empty() {
+		var serialized cryptobyte.String
+		if !list.ReadUint16LengthPrefixed(&serialized) {
+			return nil, invalidSCTError("SCT decoding failed: SCT %d runs past the end of the list", len(scts))
 		}
-		bytesRead += 2
-
-		// Read SCT data
-		sctData := make([]byte, sctLen)
-		if _, err := r.Read(sctData); err != nil {
-			return nil, caerrors.SerializationFailureError("SCT decoding failed: reading SCT data: %v", err)
-		}
-		bytesRead += int(sctLen)
-
-		// Parse the SCT
-		sct, err := DeserializeSCT(sctData)
+		sct, err := DeserializeSCT(serialized)
 		if err != nil {
 			return nil, err
 		}
 		scts = append(scts, *sct)
 	}
-
 	return scts, nil
 }
 
-// unwrapOctetString removes the ASN.1 OCTET STRING wrapper.
+// unwrapOctetString removes the ASN.1 OCTET STRING wrapper, which must hold
+// all of data.
 func unwrapOctetString(data []byte) ([]byte, error) {
 	if len(data) < 2 {
 		return nil, ErrInvalidSCT
@@ -323,26 +305,30 @@ func unwrapOctetString(data []byte) ([]byte, error) {
 
 	// Parse length
 	length := int(data[1])
-	offset := 2
+	content := data[2:]
 
 	if length&0x80 != 0 {
 		// Multi-byte length
 		numBytes := length & 0x7f
-		if len(data) < offset+numBytes {
+		if len(content) < numBytes {
 			return nil, ErrInvalidSCT
 		}
 		length = 0
-		for i := 0; i < numBytes; i++ {
-			length = length<<8 | int(data[offset])
-			offset++
+		for _, b := range content[:numBytes] {
+			length = length<<8 | int(b)
+			// Refuse here, before a longer length can overflow.
+			if length > len(data) {
+				return nil, ErrInvalidSCT
+			}
 		}
+		content = content[numBytes:]
 	}
 
-	if len(data) < offset+length {
+	if len(content) != length {
 		return nil, ErrInvalidSCT
 	}
 
-	return data[offset : offset+length], nil
+	return content, nil
 }
 
 // HasPrecertPoison checks if a certificate contains the precert poison extension.
@@ -355,25 +341,26 @@ func HasPrecertPoison(extensions []pkix.Extension) bool {
 	return false
 }
 
-// ValidatePrecertPoison validates the precert poison extension.
-// Returns nil if valid, an error otherwise.
+// ValidatePrecertPoison requires exactly one precert poison extension,
+// critical and with an ASN.1 NULL value (RFC 6962 §3.1). It fails with
+// ErrPrecertPoisonMissing when there is none, and with
+// ErrPrecertPoisonInvalid for a second one or any other form.
 func ValidatePrecertPoison(extensions []pkix.Extension) error {
+	found := false
 	for _, ext := range extensions {
-		if ext.Id.Equal(OIDPrecertPoison) {
-			// Must be critical
-			if !ext.Critical {
-				return ErrPrecertPoisonInvalid
-			}
-
-			// Value must be ASN.1 NULL (0x05 0x00)
-			if len(ext.Value) != 2 || ext.Value[0] != 0x05 || ext.Value[1] != 0x00 {
-				return ErrPrecertPoisonInvalid
-			}
-
-			return nil
+		if !ext.Id.Equal(OIDPrecertPoison) {
+			continue
 		}
+		// NULL is 0x05 0x00
+		if found || !ext.Critical || !bytes.Equal(ext.Value, []byte{0x05, 0x00}) {
+			return ErrPrecertPoisonInvalid
+		}
+		found = true
 	}
-	return ErrPrecertPoisonMissing
+	if !found {
+		return ErrPrecertPoisonMissing
+	}
+	return nil
 }
 
 // HasSCTList checks if a certificate contains the SCT list extension.

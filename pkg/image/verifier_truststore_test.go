@@ -46,9 +46,10 @@ func addRoot(t *testing.T, store *truststore.FileStore, root *x509.Certificate, 
 func storeVerifier(t *testing.T, f *signerFixture, store *truststore.FileStore) *Verifier {
 	t.Helper()
 	verifier, err := NewVerifier(&VerifierConfig[truststore.CertPurpose]{
-		Registry: f.client,
-		Roots:    store,
-		Purpose:  truststore.PurposeImageSigner,
+		Registry:    f.client,
+		Roots:       store,
+		Purpose:     truststore.PurposeImageSigner,
+		Revocations: &testRevocations{},
 	})
 	require.NoError(t, err)
 	return verifier
@@ -68,9 +69,10 @@ func TestVerifier_VerifyImage_PersistedTrustRootStore(t *testing.T) {
 		&truststore.AddCertificateOptions{Purpose: truststore.PurposeImageSigner}))
 
 	verifier, err := NewVerifier(&VerifierConfig[truststore.CertPurpose]{
-		Registry: f.client,
-		Roots:    store,
-		Purpose:  truststore.PurposeImageSigner,
+		Registry:    f.client,
+		Roots:       store,
+		Purpose:     truststore.PurposeImageSigner,
+		Revocations: &testRevocations{},
 	})
 	require.NoError(t, err)
 
@@ -92,9 +94,10 @@ func TestVerifier_VerifyImage_PersistedTrustRootStoreOtherPurpose(t *testing.T) 
 		&truststore.AddCertificateOptions{Purpose: truststore.PurposeUserCA}))
 
 	verifier, err := NewVerifier(&VerifierConfig[truststore.CertPurpose]{
-		Registry: f.client,
-		Roots:    store,
-		Purpose:  truststore.PurposeImageSigner,
+		Registry:    f.client,
+		Roots:       store,
+		Purpose:     truststore.PurposeImageSigner,
+		Revocations: &testRevocations{},
 	})
 	require.NoError(t, err)
 
