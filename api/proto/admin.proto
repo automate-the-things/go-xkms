@@ -245,6 +245,8 @@ message EABDeviceInfo {
   string tpm_manufacturer = 5;
   string tpm_firmware_version = 6;
   map<string, string> metadata = 7;
+  // Id of the device's hardware, as its attestation evidence reports it.
+  string hardware_id = 8;
 }
 
 message EABInfo {

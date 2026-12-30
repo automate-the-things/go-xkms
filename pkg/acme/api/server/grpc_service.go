@@ -874,6 +874,7 @@ func convertProtoDeviceInfoToAdmin(d *adminv1.EABDeviceInfo) *admin.EABDeviceInf
 		EKPublicKeyHash:    d.EkPublicKeyHash,
 		TPMManufacturer:    d.TpmManufacturer,
 		TPMFirmwareVersion: d.TpmFirmwareVersion,
+		HardwareID:         d.HardwareId,
 		Metadata:           d.Metadata,
 	}
 }
@@ -902,6 +903,7 @@ func convertAdminEABToProto(e *admin.EABInfo) *adminv1.EABInfo {
 			EkPublicKeyHash:    e.DeviceInfo.EKPublicKeyHash,
 			TpmManufacturer:    e.DeviceInfo.TPMManufacturer,
 			TpmFirmwareVersion: e.DeviceInfo.TPMFirmwareVersion,
+			HardwareId:         e.DeviceInfo.HardwareID,
 			Metadata:           e.DeviceInfo.Metadata,
 		}
 	}
