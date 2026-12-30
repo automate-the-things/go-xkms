@@ -468,7 +468,7 @@ const ProfileNameTPMEndorsementCA = "tpm-endorsement-ca"
 // NewTPMEndorsementCAProfile creates the profile of the TPM endorsement
 // intermediate, the CA that issues EK certificates only. Its key usage is the
 // CA profile's; its extended key usage is tcg-kp-EKCertificate (2.23.133.8.1)
-// alone: TCG EK Credential Profile v2.6 §3.2.16 lets an issuing CA that
+// alone: TCG EK Credential Profile v2.7 §3.2.16 lets an issuing CA that
 // signs only EK certificates carry the OID. Issuer.Sign refuses any non-EK
 // certificate under such an issuer (ErrEndorsementIssuerEKOnly).
 func NewTPMEndorsementCAProfile() ProfileProvider {
@@ -667,7 +667,7 @@ func tcgAIKCertificateExtKeyUsage() []asn1.ObjectIdentifier {
 const tcgValidityDays = 0
 
 // NewTCGEndorsementKeyProfile creates the profile for TPM endorsement key
-// certificates per the TCG EK Credential Profile v2.6.
+// certificates per the TCG EK Credential Profile v2.7.
 //
 // Key usage follows the endorsement key's algorithm (§3.2.15): keyAgreement
 // only for an ECC EK, which is used in an ECDH key exchange, and
@@ -694,7 +694,7 @@ type tcgEndorsementKeyProfile struct {
 }
 
 // Apply sets the EK certificate's key usage from the template's public key
-// (TCG EK Credential Profile v2.6 §3.2.15) and its extended key usage to
+// (TCG EK Credential Profile v2.7 §3.2.15) and its extended key usage to
 // tcg-kp-EKCertificate only (§3.2.16). A template with no public key, or with a
 // key that is neither RSA nor ECC, is refused with ErrInvalidProfile: an EK
 // certificate is never issued with a guessed key usage.
@@ -714,7 +714,7 @@ func (p *tcgEndorsementKeyProfile) Apply(template *x509.Certificate, request *Ce
 	return nil
 }
 
-// tcgEndorsementKeyUsage is the key usage TCG EK Credential Profile v2.6
+// tcgEndorsementKeyUsage is the key usage TCG EK Credential Profile v2.7
 // §3.2.15 assigns an endorsement key of the given algorithm.
 func tcgEndorsementKeyUsage(pub any) (x509.KeyUsage, error) {
 	switch pub.(type) {

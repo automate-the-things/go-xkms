@@ -134,6 +134,106 @@ func TestCachingSource_ExpiredAndRefused_ReturnsError(t *testing.T) {
 	})
 }
 
+// TestCachingSource_LateCaller holds a caller up between the publication of an
+// outcome and its delivery: the outcome is judged when the caller takes it.
+func TestCachingSource_LateCaller(t *testing.T) {
+	denied := errors.New("denied")
+	const left = time.Minute // what remains of the credential at publication
+
+	tests := []struct {
+		name   string
+		source func() *fakeSource
+		before time.Duration // from the first exchange to the second; 0: only one
+		want   error         // what a caller that comes too late gets
+	}{
+		{
+			name: "held credential after a failed refresh",
+			source: func() *fakeSource {
+				return &fakeSource{answer: func(_ context.Context, n int, scope string) (*Credential, error) {
+					if n > 1 {
+						return nil, &AuthError{Provider: ProviderGCP, Account: "prod", Err: denied}
+					}
+					return issue(n, scope), nil
+				}}
+			},
+			before: lifetime - left,
+			want:   denied,
+		},
+		{
+			name: "new credential",
+			source: func() *fakeSource {
+				return &fakeSource{answer: func(_ context.Context, n int, scope string) (*Credential, error) {
+					cred := issue(n, scope)
+					cred.Expires = time.Now().Add(left)
+					return cred, nil
+				}}
+			},
+			want: errExpired,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := NewCachingSource(tt.source(), margin).(*cachingSource)
+				if tt.before > 0 {
+					wantToken(t, s, "a", "token-1-a")
+					time.Sleep(tt.before)
+				}
+
+				// Two callers share the exchange and take its outcome by hand.
+				ex := &exchange{done: make(chan struct{}), refs: 2}
+				s.inFlight["a"] = ex
+				s.run(t.Context(), "a", ex)
+
+				time.Sleep(left - time.Second)
+				cred, abandoned, err := s.take(ex)
+				if err != nil || abandoned || cred == nil || string(cred.Token) != "token-1-a" {
+					t.Errorf("in time: got %v, %t, %v, want the credential", cred, abandoned, err)
+				}
+
+				time.Sleep(time.Second)
+				cred, abandoned, err = s.take(ex)
+				var refused *AuthError
+				if !errors.Is(err, tt.want) || !errors.As(err, &refused) || refused.Account != "prod" {
+					t.Errorf("too late: err = %v, want an *AuthError for prod caused by %v", err, tt.want)
+				}
+				if cred != nil || abandoned {
+					t.Errorf("too late: got %v, %t, want no credential", cred, abandoned)
+				}
+			})
+		})
+	}
+}
+
+// The caller that ran the refresh gave up, and the held credential covers its
+// waiters only while it lasts: later ones ask again.
+func TestCachingSource_LateCaller_AbandonedRefresh(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := NewCachingSource(&fakeSource{answer: func(ctx context.Context, n int, scope string) (*Credential, error) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			return issue(n, scope), nil
+		}}, margin).(*cachingSource)
+		wantToken(t, s, "a", "token-1-a")
+		time.Sleep(lifetime - time.Second)
+
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		ex := &exchange{done: make(chan struct{}), refs: 2}
+		s.inFlight["a"] = ex
+		s.run(ctx, "a", ex)
+
+		if cred, abandoned, err := s.take(ex); cred == nil || abandoned || err != nil {
+			t.Errorf("in time: got %v, %t, %v, want the held credential", cred, abandoned, err)
+		}
+		time.Sleep(time.Second)
+		if cred, abandoned, _ := s.take(ex); cred != nil || !abandoned {
+			t.Errorf("too late: got %v, %t, want an abandoned exchange", cred, abandoned)
+		}
+	})
+}
+
 func TestCachingSource_ScopesAreSeparate(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := NewCachingSource(issuing(), margin)
@@ -289,6 +389,26 @@ func TestAuthError_NamesAccount(t *testing.T) {
 	}
 	if strings.Contains(msg, "hunter2") {
 		t.Errorf("message %q carries the cause's text", msg)
+	}
+}
+
+// responseError is a provider error that exports what it was sent.
+type responseError struct{ Body string }
+
+func (e *responseError) Error() string { return "refused: " + e.Body }
+
+func TestAuthError_JSONLeavesCauseOut(t *testing.T) {
+	err := &AuthError{Provider: ProviderAWS, Account: "prod", Err: &responseError{Body: "hunter2"}}
+	encoded, jsonErr := json.Marshal(err)
+	if jsonErr != nil {
+		t.Fatal(jsonErr)
+	}
+	if out := string(encoded); strings.Contains(out, "hunter2") || !strings.Contains(out, `"aws"`) || !strings.Contains(out, `"prod"`) {
+		t.Errorf("JSON = %s, want the provider and the account without the cause", out)
+	}
+	var cause *responseError
+	if !errors.As(err, &cause) || cause.Body != "hunter2" {
+		t.Errorf("errors.As found %+v, want the cause", cause)
 	}
 }
 

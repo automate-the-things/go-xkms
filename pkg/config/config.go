@@ -773,6 +773,10 @@ type DatastoreConfig struct {
 	// language, only a per-name override of the one thing go-qrdb itself
 	// lets a database choose independently of the datastore's default
 	// engine. See docs/datastore/architecture.md.
+	//
+	// On a clustered node (ClusterConfig.Enabled) every named database is on
+	// Raft and Engine does not apply to it; Validate refuses an entry whose
+	// Backend is set to anything else (ErrClusteredDatabaseBackend).
 	Databases []qrdbsdk.DaemonDatabaseConfig `yaml:"databases"`
 }
 
@@ -1290,6 +1294,12 @@ type AWSKMSConfig struct {
 	// alias name, or an alias ARN. Optional -- when empty, xkmsd creates and
 	// persists a new CMK (go-xkms#839, go-xkms#842).
 	KeyID string `yaml:"key_id,omitempty"`
+
+	// MLDSAProbeKeys names one existing ML-DSA key for each parameter set to
+	// be used, each as a key ID, key ARN or alias. xkmsd signs with each key
+	// at start, and a key that fails stops the start. Optional -- when empty,
+	// the backend offers no ML-DSA.
+	MLDSAProbeKeys []string `yaml:"mldsa_probe_keys,omitempty"`
 }
 
 // GCPKMSConfig contains GCP KMS backend settings
@@ -1299,6 +1309,12 @@ type GCPKMSConfig struct {
 	Location    string `yaml:"location"`
 	KeyRing     string `yaml:"key_ring"`
 	Credentials string `yaml:"credentials_file"`
+
+	// MLDSAProbeKeys names one existing key per ML-DSA parameter set the
+	// backend is to offer, each by the full resource name of a key version.
+	// xkmsd signs with each when it starts, and does not start when one
+	// fails. Empty offers no post-quantum parameter set.
+	MLDSAProbeKeys []string `yaml:"mldsa_probe_keys,omitempty"`
 }
 
 // AzureKVConfig contains Azure Key Vault backend settings
@@ -1922,6 +1938,9 @@ func (c *Config) Validate() error {
 		}
 		if !strings.EqualFold(c.Datastore.Mode, "standalone") {
 			return &errs.Message{Msg: fmt.Sprintf("cluster.enabled requires datastore.mode \"standalone\" (got %q)", c.Datastore.Mode)}
+		}
+		if err := c.Datastore.validateClusteredDatabases(); err != nil {
+			return err
 		}
 		if c.Cluster.NodeID == 0 {
 			return &errs.Message{Msg: "cluster.node_id is required and must be non-zero"}

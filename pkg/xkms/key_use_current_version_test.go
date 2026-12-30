@@ -24,6 +24,8 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/audit"
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // dropCurrentVersion rotates keyID and deletes the new current version's
@@ -79,6 +81,50 @@ func TestKeyUseAudit_MissingCurrentVersionIsOneDenial(t *testing.T) {
 // service's own ExportKey and CopyKey decide a key's exportability inside
 // the audited decision: a key that may not leave its backend is one
 // policy_denied event, never an allow followed by the backend's refusal.
+// TestKeyUseAudit_SignOnAMissingCurrentVersionIsOneDenial pins that the
+// checks Sign makes before admission keep the denial of a missing current
+// version: under an active signed-document policy, and with a pinned scheme
+// or version, the refusal is still one version_unavailable event and charges
+// no use.
+func TestKeyUseAudit_SignOnAMissingCurrentVersionIsOneDenial(t *testing.T) {
+	scheme := string(types.SigECDSAWithSHA256)
+	for name, tc := range map[string]struct {
+		policy  bool
+		request transport.SignRequest
+	}{
+		"active policy":                     {policy: true},
+		"pinned scheme":                     {request: transport.SignRequest{SignatureAlgorithm: scheme}},
+		"pinned version":                    {request: transport.SignRequest{KeyVersion: 2}},
+		"active policy and a pinned scheme": {policy: true, request: transport.SignRequest{SignatureAlgorithm: scheme}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newAdmissionPolicyEnforcer(t)
+			genKey(t, e.svc, "", "gone-sign", "ecdsa", 0)
+			sign(t, e.svc, "gone-sign", []byte("d"))
+			dropCurrentVersion(t, e.svc, "gone-sign")
+			if tc.policy {
+				e.operator(t, cryptoagility.UseSignedDocument, []string{scheme})
+			}
+			rec := &audittest.Recorder{}
+			e.svc.SetKeyUseAuditLogger(rec)
+			usage := keyUsageOf(t, e.svc, "gone-sign")
+
+			req := tc.request
+			req.Backend, req.KeyID, req.Data = "software", "gone-sign", []byte("d")
+			_, err := e.svc.Sign(context.Background(), &req)
+			var missing *KeyVersionMissingError
+			require.ErrorAs(t, err, &missing)
+
+			events := keyUseEvents(rec, "gone-sign")
+			require.Len(t, events, 1)
+			assert.Equal(t, audit.OutcomeDeny, events[0].Outcome)
+			assert.Equal(t, KeyUseReasonVersionUnavailable, events[0].Details["reason"])
+			assert.Equal(t, "2", events[0].Details["version"])
+			assert.Equal(t, usage, keyUsageOf(t, e.svc, "gone-sign"), "a refused use charges nothing")
+		})
+	}
+}
+
 func TestKeyUseAudit_ServiceExportOfAnUnexportableKeyIsADenial(t *testing.T) {
 	ctx := context.Background()
 	svc := admissionService(t)

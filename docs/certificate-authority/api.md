@@ -104,7 +104,7 @@ were removed with no backward compatibility: the route answers 404, the RPC
 `-32602` (invalid params, "tool not found"), as for any unknown tool. They already
 refused every call (go-xkms#2875), because the request carried no completed
 credential activation, which the CA requires before it issues an EK
-certificate (TCG EK Credential Profile v2.6 §2.2). EK certificates come only from
+certificate (TCG EK Credential Profile v2.7 §2.2). EK certificates come only from
 ACME `endorse-01` (see [`acme-issuance`](../acme-issuance/engineering.md)) and
 from two in-process Go paths, one for a TPM and one for a vTPM:
 
@@ -126,7 +126,7 @@ from two in-process Go paths, one for a TPM and one for a vTPM:
 
 | Capability | REST | gRPC / Unix | QUIC | MCP | Embedded | Auth / permission |
 |---|---|---|---|---|---|---|
-| Issue AK certificate from a bare public key: disabled, because a public key is no TPM-residency proof (go-xkms#3013, #3140). No listener serves it, so it is answered as an unknown method on every transport, whatever the caller's permissions | `POST /api/v1/ca/tcg/ak` is not registered: 404 or 405, as any absent route | `IssueAKCertificate` is declared in xkms.v1 but not registered: `Unimplemented`, as an unknown RPC | same as REST | not offered | `IssueAKCertificate` returns `transport.ErrMethodNotFound`, connected or not | — |
+| Issue AK certificate from a bare public key: disabled, because a public key is no TPM-residency proof (go-xkms#3013, #3140). No listener serves it, so it is answered as an unknown method on every transport, whatever the caller's permissions. Use the two device enrollment calls below | `POST /api/v1/ca/tcg/ak` is not registered: 404 or 405, as any absent route | `IssueAKCertificate` is declared in xkms.v1 but not registered: `Unimplemented`, as an unknown RPC | same as REST | not offered | `IssueAKCertificate` returns `transport.ErrMethodNotFound`, connected or not | — |
 | Issue AK certificate after credential activation against a verified EK | **MISSING** | **MISSING** | **MISSING** | **MISSING** | **MISSING** — in process only, `(*ca.CA).BeginAKActivation` then `CompleteAKActivation` (`pkg/ca/tcg_ak_activation.go`) | — |
 | Sign TCG CSR | `POST /api/v1/ca/tcg/sign-csr` | `SignTCGCSR` | same as REST | `xkms.ca.tcg.sign-csr` | `SignTCGCSR` | `certs:issue` |
 | Enroll device (returns an activation challenge, no certificate) | `POST /api/v1/ca/tcg/enroll` | `EnrollDevice` | same as REST | `xkms.ca.tcg.enroll` | `EnrollDevice` | `certs:issue` |

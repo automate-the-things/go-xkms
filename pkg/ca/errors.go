@@ -502,7 +502,7 @@ var (
 
 	// ErrTCGEKTPMIdentityRequired indicates an EK certificate request that
 	// does not name the TPM's manufacturer, model and firmware version, which
-	// TCG EK Credential Profile v2.6 §3.2.9 makes mandatory in the EK
+	// TCG EK Credential Profile v2.7 §3.2.9 makes mandatory in the EK
 	// certificate's subjectAltName.
 	ErrTCGEKTPMIdentityRequired = errors.New("ca: tcg ek certificate requires the tpm manufacturer, model and firmware version")
 
@@ -598,7 +598,7 @@ var (
 	// ErrEKProfileRefused is returned when generic issuance names the tcg-ek
 	// profile, by its name or by a registry key resolving to it: no generic
 	// path takes the credential activation an EK certificate needs (TCG EK
-	// Credential Profile v2.6 §2.2), so the refusal is permanent (#2876).
+	// Credential Profile v2.7 §2.2), so the refusal is permanent (#2876).
 	ErrEKProfileRefused error = &profileRefusedError{msg: "ca: the endorsement key profile is not issued through generic issuance; use ACME endorse-01"}
 	// ErrPublisherProfileRefused is returned when issuance names the
 	// publisher profile, by its name or by a registry key resolving to it: a

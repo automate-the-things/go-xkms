@@ -20,6 +20,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
@@ -27,6 +28,7 @@ import (
 	"encoding/pem"
 	"io/fs"
 	"math/big"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -464,6 +466,145 @@ func TestRenewalOrchestrator_UnreadableStoreOrdersNothing(t *testing.T) {
 	assert.Equal(t, "web", results[0].Name)
 	assert.False(t, results[0].Renewed)
 	requireStoreError(t, results[0].Error)
+}
+
+// deployedPair fails unless the files of deploy hold the certificate want and
+// the key that matches it.
+func deployedPair(t *testing.T, deploy *DeployConfig, want *x509.Certificate) {
+	t.Helper()
+	pair, err := tls.LoadX509KeyPair(deploy.CertPath, deploy.KeyPath)
+	require.NoError(t, err)
+	assert.Equal(t, want.Raw, pair.Certificate[0])
+}
+
+// TestRenewalOrchestrator_FinishesAFailedDeployment: a certificate that was
+// recorded and not deployed is not taken for done. The process that holds its
+// key deploys it again and orders nothing; a new one orders a replacement.
+func TestRenewalOrchestrator_FinishesAFailedDeployment(t *testing.T) {
+	ctx := context.Background()
+	for _, restarted := range []bool{false, true} {
+		t.Run("restarted "+strconv.FormatBool(restarted), func(t *testing.T) {
+			authority := newTestAuthority(t, 60*24*time.Hour)
+			dir, out := t.TempDir(), t.TempDir()
+			// A regular file in the place of the target directory fails the
+			// deployment, whoever runs the test.
+			target := filepath.Join(out, "tls")
+			require.NoError(t, os.WriteFile(target, []byte("x"), 0o600))
+			deploy := &DeployConfig{
+				CertPath: filepath.Join(target, "cert.pem"),
+				KeyPath:  filepath.Join(target, "key.pem"),
+			}
+			service := func() *RenewalOrchestrator {
+				cfg := renewed(commandConfig(authority, dir), 30)
+				cfg.Certificates["web"].Deploy = deploy
+				return NewRenewalOrchestrator(cfg, newCommand(t, cfg).Certificates(), testLogger())
+			}
+
+			ro := service()
+			first := ro.CheckAndRenew(ctx)
+			require.Len(t, first, 1)
+			var failed ErrDeployFailed
+			require.ErrorAs(t, first[0].Error, &failed)
+			info, err := ro.certificates.Show(ctx, "web")
+			require.NoError(t, err)
+			require.Nil(t, info.DeployedAt)
+
+			orders := int64(1)
+			if restarted {
+				ro = service()
+				orders = 2
+			} else {
+				again := ro.CheckAndRenew(ctx)
+				require.Len(t, again, 1)
+				require.ErrorAs(t, again[0].Error, &failed, "a deployment that fails again is reported")
+			}
+			require.NoError(t, os.Remove(target))
+
+			second := ro.CheckAndRenew(ctx)
+			require.Len(t, second, 1)
+			require.NoError(t, second[0].Error)
+			assert.Equal(t, restarted, second[0].Renewed)
+			assert.Equal(t, orders, authority.issued.Load())
+
+			info, err = ro.certificates.Show(ctx, "web")
+			require.NoError(t, err)
+			require.NotNil(t, info.DeployedAt)
+			deployedPair(t, deploy, info.Certificate)
+			assert.Empty(t, service().CheckAndRenew(ctx), "a deployed certificate is left alone")
+			assert.Equal(t, orders, authority.issued.Load())
+		})
+	}
+}
+
+// TestCertificateManager_RevokeRetriesTheCleanup: when the server revoked the
+// certificate and the record could not be deleted, the error says both. A later
+// call that the server answers with alreadyRevoked deletes the record, also
+// after the specification was removed. Any other refusal leaves it.
+func TestCertificateManager_RevokeRetriesTheCleanup(t *testing.T) {
+	ctx := context.Background()
+	a := newTestAuthority(t, 24*time.Hour)
+	cfg := commandConfig(a, t.TempDir())
+	usable, broken := cfg.Storage, unusableState(t)
+
+	refusal := ""
+	serve := a.Config.Handler
+	a.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/revoke-cert" {
+			serve.ServeHTTP(w, r)
+			return
+		}
+		if refusal == "" {
+			cfg.Storage = broken // the store breaks once the server has revoked
+			serve.ServeHTTP(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"type":"urn:ietf:params:acme:error:` + refusal + `","detail":"refused"}`))
+	})
+
+	cm := newCertTestManager(t, cfg)
+	_, err := cm.Request(ctx, "web")
+	require.NoError(t, err)
+
+	err = cm.Revoke(ctx, "web", 0)
+	requireStoreError(t, err)
+	assert.ErrorContains(t, err, `certificate "web" with serial number a1 is revoked, but its record was not deleted`)
+
+	cfg.Storage = usable
+	refusal = "unauthorized"
+	err = cm.Revoke(ctx, "web", 0)
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "is revoked")
+	_, err = cm.Show(ctx, "web")
+	require.NoError(t, err, "the record stays after another refusal")
+
+	delete(cfg.Certificates, "web")
+	refusal = "alreadyRevoked"
+	require.NoError(t, cm.Revoke(ctx, "web", 0))
+	_, err = cm.Show(ctx, "web")
+	var notFound ErrCertSpecNotFound
+	require.ErrorAs(t, err, &notFound, "the record is deleted")
+}
+
+// TestCertificateManager_StoreIsNotHeldOpenDuringTheOrder: the store is opened
+// again for the new record, and when that fails the error gives the serial
+// number of the certificate the server issued.
+func TestCertificateManager_StoreIsNotHeldOpenDuringTheOrder(t *testing.T) {
+	a := newTestAuthority(t, 24*time.Hour)
+	cfg := commandConfig(a, t.TempDir())
+	broken := unusableState(t)
+	issue := a.certs
+	a.SetCertsFromCSR(func(csr []byte) ([][]byte, error) {
+		cfg.Storage = broken
+		return issue(csr)
+	})
+
+	result, err := newCertTestManager(t, cfg).Request(context.Background(), "web")
+	require.Nil(t, result)
+	requireStoreError(t, err)
+	assert.ErrorContains(t, err, "serial number a1,")
+	assert.Equal(t, int64(1), a.issued.Load())
 }
 
 // TestCertificateManager_DeployInALaterServiceWritesNothing: the key ended

@@ -1852,10 +1852,11 @@ test-rand-all: test-rand test-rand-tpm2
 # test-go greps `pkg/tpm2$` OUT of its package list, so nothing in this
 # package -- the TCG specification vectors, the CSR structure test, the
 # provisioning fail-closed tests -- runs under `make test`. These targets are
-# the single entry point for the suite, and the CI job `tpm2-simulator` calls
-# the first one. CI's coverage job runs the second (through coverage-lanes)
-# for coverage-total's per-package report. The simulator is cgo (go-tpm-tools links -lcrypto), so the
-# suite runs without -race: measured at ~90 s on a workstation without it, and
+# the single entry point for the suite. No CI job calls the first one: CI's
+# coverage job runs the same suite through coverage-lanes, with coverage
+# (coverage-tpm2-simulator, for coverage-total's per-package report) and in
+# FIPS-only mode (test-tpm2-simulator-fips). The simulator is cgo
+# (go-tpm-tools links -lcrypto), so the suite runs without -race: measured at ~90 s on a workstation without it, and
 # the 20-minute timeout bounds a loaded runner rather than a healthy run.
 TPM2_SIMULATOR_TAGS := codec_cbor codec_json codec_msgpack tpm_simulator
 TPM2_SIMULATOR_TIMEOUT ?= 20m
@@ -1866,6 +1867,22 @@ test-tpm2-simulator:
 	@echo "$(CYAN)→ Testing tpm2 package on the simulator...$(RESET)"
 	@$(GO) test -timeout $(TPM2_SIMULATOR_TIMEOUT) -tags="$(call go_tags,$(TPM2_SIMULATOR_TAGS))" ./pkg/tpm2/...
 	@echo "$(GREEN)✓ tpm2 simulator tests passed$(RESET)"
+
+# The same suite in FIPS-only mode (docs/SPEC.md, row tpm2; #2875): every TPM
+# path of pkg/tpm2 and pkg/backend/tpm2, then all of pkg/ca (EK, AK, IDevID,
+# LAK and device enrollment issuance with it), then the ACME handler tests
+# named for TCG, EK, AK, IDevID, endorse-01 or enrollment. That package cannot
+# run whole: some of its finalize tests reach the pre-signing lint, which
+# panics in this mode (docs/fips/engineering.md). A refused primitive panics, so it fails
+# the run. CI runs it through coverage-lanes.
+.PHONY: test-tpm2-simulator-fips
+## test-tpm2-simulator-fips: Run the TPM simulator suites under GODEBUG=fips140=only
+test-tpm2-simulator-fips:
+	@echo "$(CYAN)→ Testing the TPM paths on the simulator under GODEBUG=fips140=only...$(RESET)"
+	@GODEBUG=fips140=only $(GO) test -timeout $(TPM2_SIMULATOR_TIMEOUT) -tags="$(call go_tags,$(TPM2_SIMULATOR_TAGS))" ./pkg/tpm2/... ./pkg/backend/tpm2/...
+	@GODEBUG=fips140=only $(GO) test -timeout $(TPM2_SIMULATOR_TIMEOUT) -tags="$(call go_tags,$(TEST_TAGS))" ./pkg/ca
+	@GODEBUG=fips140=only $(GO) test -timeout $(TPM2_SIMULATOR_TIMEOUT) -tags="$(call go_tags,$(TEST_TAGS))" -run 'TCG|E[Kk]|AK|IDevID|Endorse|Enroll' ./pkg/acme/server/handlers
+	@echo "$(GREEN)✓ TPM simulator tests passed under fips140=only$(RESET)"
 
 .PHONY: coverage-tpm2-simulator
 ## coverage-tpm2-simulator: Generate a pkg/tpm2 coverage report from the simulator suite
@@ -1992,8 +2009,8 @@ COVERAGE_LANE_OUTS := $(COVERAGE_DIR)/tpm2-simulator.out $(COVERAGE_DIR)/pkcs11-
 COVERAGE_LANE_PROFILES ?=
 
 .PHONY: coverage-lanes
-## coverage-lanes: Run the tpm2 simulator and pkcs11-tagged suites with coverage (COVERAGE_LANE_OUTS)
-coverage-lanes: $(COVERAGE_LANES)
+## coverage-lanes: Run the tpm2 simulator and pkcs11-tagged suites with coverage (COVERAGE_LANE_OUTS), and the TPM suites under fips140=only
+coverage-lanes: $(COVERAGE_LANES) test-tpm2-simulator-fips
 
 .PHONY: coverage-lanes-given
 ## coverage-lanes-given: Fail unless COVERAGE_LANE_OUTS hold the profiles another job's coverage-lanes wrote
@@ -3780,8 +3797,8 @@ integration-test-cli:
 	@test -d $(API_TEST_DIR) || (echo "$(RED)ERROR: API test directory not found: $(API_TEST_DIR)$(RESET)" && exit 1)
 	@cd $(API_TEST_DIR) && $(call compose,api) down -v >/dev/null 2>&1 || true
 	$(if $(SUITE_BUILD),@cd $(API_TEST_DIR) && $(call compose,api) build)
-	@cd $(API_TEST_DIR) && trap '$(call compose,api) down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM && \
-		$(call compose,api) run --rm integration-tests
+	@trap '$(API_STACK_TEARDOWN)' EXIT INT TERM ; \
+		$(API_COMPOSE) run --rm integration-tests
 	@echo "$(GREEN)✓ CLI integration tests complete$(RESET)"
 
 .PHONY: integration-test-cli-local
@@ -3883,6 +3900,27 @@ integration-test-kms-key-state:
 ## integration-test-luks-key-release: Run the LUKS key-release suite: format, unlock, rotate and refusal of a volume whose keyslot credential attested-key-release releases (runs in devcontainer)
 integration-test-luks-key-release:
 	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration $(BUILD_TAGS))' ./test/integration/luks-key-release/... -timeout 10m,integration-test-luks-key-release)
+
+# integration-test-luks-key-release runs as the normal user: it skips the test
+# that changes a block behind the mapping, and maps no enrolled volume, since
+# loop devices, dm-crypt and dm-integrity need root. This target runs the whole suite as root, so that a
+# skip fails it. It is a target of its own because the host must have those
+# devices, which the workers of integration-test-feature do not. As for
+# integration-test-vtpm-instances, root runs only the compiled binary.
+LUKS_KEY_RELEASE_TEST_BIN := $(BIN_DIR)/luks-key-release.test
+
+.PHONY: integration-test-luks-key-release-root-build
+## integration-test-luks-key-release-root-build: Compile the LUKS key-release suite as the normal user (runs in devcontainer)
+integration-test-luks-key-release-root-build:
+	$(call run_in_devcontainer,mkdir -p $(BIN_DIR) && $(GO) test -c -tags='$(call go_tags,integration $(BUILD_TAGS))' -o $(LUKS_KEY_RELEASE_TEST_BIN) ./test/integration/luks-key-release,integration-test-luks-key-release-root-build)
+
+luks_key_release_root = $(MAKE) --no-print-directory integration-test-luks-key-release-root-build || exit 1; exec_user=0:0
+
+.PHONY: integration-test-luks-key-release-root
+## integration-test-luks-key-release-root: Run the LUKS key-release suite as root: also an enrolled volume is mapped and keeps its data, and a modified block of a volume with an integrity mode fails to read; a skipped test fails it; needs a host with loop devices, dm-crypt and dm-integrity (runs in devcontainer)
+integration-test-luks-key-release-root:
+	@echo "$(CYAN)$(BOLD)→ Running LUKS key-release integration tests as root...$(RESET)"
+	$(call run_in_devcontainer,bash scripts/run-root-suite.sh integration-test-luks-key-release-root $(LUKS_KEY_RELEASE_TEST_BIN),integration-test-luks-key-release-root,$(luks_key_release_root))
 
 # A named vTPM instance runs as its own user, which only root can switch to, so
 # this suite runs as root. The normal user compiles the test binary and root runs
@@ -4954,13 +4992,16 @@ endef
 # A pass reads the recipe's LINT_BASE scope from its environment:
 # LINT_SCOPED is 1 when a scope applies, LINT_SCOPE_PKGS holds its root
 # packages and LINT_SCOPE_MODS its nested modules (each space-delimited).
+# lint_scope_dirs names each package as ./<dir> from the repository root, not by
+# its absolute .Dir: $$dirs is expanded unquoted, and the checkout's own path may
+# hold a space (lint-scope.sh prints ALL for a package directory that does).
 # lint_root_cmd lints the root module under tag set $(1) with environment
 # $(2): in a scope, the scope's packages that build under those tags (none,
 # and the pass passes, when none does); else GO_LINT_PKGS, or every package.
 # lint_nested_cmd lints module $(1) whole under tag set $(2), unless a scope
 # applies that leaves it out. vet_root_cmd and vet_nested_cmd are the same for
 # go vet, except that GO_LINT_PKGS does not narrow them.
-lint_scope_dirs = if [ -n "$$LINT_SCOPED" ]; then dirs=""; if [ -n "$$LINT_SCOPE_PKGS" ]; then dirs=$$($(2) $(GO) list -e$(if $(1), -tags $(1)) -f "{{if or .GoFiles .CgoFiles .TestGoFiles .XTestGoFiles}}{{.Dir}}{{end}}" $$LINT_SCOPE_PKGS) || exit 1; fi; if [ -z "$$dirs" ]; then echo "    no package in the scope"; exit 0; fi; fi
+lint_scope_dirs = if [ -n "$$LINT_SCOPED" ]; then dirs=""; if [ -n "$$LINT_SCOPE_PKGS" ]; then dirs=$$($(2) $(GO) list -e$(if $(1), -tags $(1)) -f "{{if or .GoFiles .CgoFiles .TestGoFiles .XTestGoFiles}}.{{slice .Dir (len .Module.Dir)}}{{end}}" $$LINT_SCOPE_PKGS) || exit 1; fi; if [ -z "$$dirs" ]; then echo "    no package in the scope"; exit 0; fi; fi
 lint_scope_mod = [ -z "$$LINT_SCOPED" ] || case "$$LINT_SCOPE_MODS" in *" $(1) "*) ;; *) echo "    not in the scope"; exit 0 ;; esac
 lint_root_cmd = dirs="$(lint_pkgs)"; $(call lint_scope_dirs,$(1),$(2)); $(2) "$$GOLANGCI_LINT_BIN" run $$dirs$(lint_parallel_flag)$(if $(1), --build-tags $(1))
 lint_nested_cmd = $(call lint_scope_mod,$(1)); cd $(1) && "$$GOLANGCI_LINT_BIN" run$(lint_parallel_flag)$(if $(2), --build-tags $(2))
@@ -5098,8 +5139,9 @@ lint-gates: fmt-check check-insecure-tls check-public-literals check-test-helper
 # LINT_BASE (go-xkms#2801, owner ruling 1931) scopes golangci-lint and go vet
 # to a pull request's diff: set to a revision, `make lint` and `make vet` check only what
 # scripts/lint-scope.sh prints for LINT_BASE..HEAD -- the root packages
-# scripts/touched-packages.sh selects for unit tests (each changed package and
-# its direct importers), under every root tag set, plus each nested module in
+# scripts/touched-packages.sh selects (each changed package and its direct
+# importers, those under test/integration/ included, and the directories of
+# changed test/integration tests), under every root tag set, plus each nested module in
 # LINT_MODULES that the diff changes or that imports a selected package, whole
 # -- or ALL, and then every module as with LINT_BASE unset. actionlint always
 # runs whole. A scope replaces GO_LINT_PKGS (below) and applies within the

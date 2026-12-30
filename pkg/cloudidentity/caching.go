@@ -38,7 +38,7 @@ type exchange struct {
 	refs      int         // callers still to take the outcome
 	abandoned bool        // the caller that ran it gave up: ask again
 	cred      *Credential // the outcome, wiped when refs drops to zero
-	err       error
+	err       error       // beside a cred: the failed refresh that cred stands in for
 }
 
 // NewCachingSource returns a Source that serves the credential source last
@@ -46,7 +46,8 @@ type exchange struct {
 // is within margin. Concurrent callers of one scope share one exchange.
 //
 // While a refresh fails, the held credential is served until it expires; from
-// then on the failure is returned. A credential with no expiry is not held, so
+// then on the failure is returned. Expiry is judged as each caller is served,
+// so one that was held up gets an error and no expired credential. A credential with no expiry is not held, so
 // one rotated behind source is taken up by the next call. A negative margin
 // counts as zero. With a nil source every call returns ErrNoSource.
 func NewCachingSource(source Source, margin time.Duration) Source {
@@ -128,7 +129,9 @@ func (s *cachingSource) run(ctx context.Context, scope string, ex *exchange) {
 }
 
 // settle turns what the wrapped source returned into the outcome of the
-// exchange, and holds a new credential. The caller holds s.mu.
+// exchange, and holds a new credential. When the refresh failed and a held
+// credential stands in, it returns both that credential and the failure. The
+// caller holds s.mu.
 func (s *cachingSource) settle(scope string, cred *Credential, err error) (*Credential, error) {
 	switch {
 	case err != nil:
@@ -137,7 +140,7 @@ func (s *cachingSource) settle(scope string, cred *Credential, err error) (*Cred
 		err = errNoCredential
 	case !cred.usable(0):
 		cred.Zero()
-		err = &AuthError{Provider: cred.Provider, Account: cred.Account, Err: errExpired}
+		err = expired(cred)
 	}
 
 	// Nothing that has expired stays in memory, whatever its scope.
@@ -150,10 +153,11 @@ func (s *cachingSource) settle(scope string, cred *Credential, err error) (*Cred
 
 	held := s.held[scope]
 	if err != nil {
+		err = fmt.Errorf("cloudidentity: credential for scope %q: %w", scope, err)
 		if held != nil {
-			return held.clone(), nil
+			return held.clone(), err
 		}
-		return nil, fmt.Errorf("cloudidentity: credential for scope %q: %w", scope, err)
+		return nil, err
 	}
 	if held != nil {
 		held.Zero()
@@ -165,15 +169,25 @@ func (s *cachingSource) settle(scope string, cred *Credential, err error) (*Cred
 	return cred, nil
 }
 
-// take returns the caller's own copy of the outcome of ex.
+// take returns the caller's own copy of the outcome of ex. The credential may
+// have expired since it was published: the caller then gets the error of the
+// refresh it stood in for, or one that says it expired.
 func (s *cachingSource) take(ex *exchange) (cred *Credential, abandoned bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	defer s.release(ex)
-	if ex.cred != nil {
-		cred = ex.cred.clone()
+	switch {
+	case ex.cred != nil && ex.cred.usable(0):
+		return ex.cred.clone(), false, nil
+	case ex.cred != nil && ex.err == nil:
+		return nil, false, expired(ex.cred)
 	}
-	return cred, ex.abandoned, ex.err
+	return nil, ex.abandoned, ex.err
+}
+
+// expired returns the error for a credential that is past its expiry.
+func expired(cred *Credential) error {
+	return &AuthError{Provider: cred.Provider, Account: cred.Account, Err: errExpired}
 }
 
 // release drops one caller of ex and wipes the outcome after the last one.

@@ -175,26 +175,19 @@ func (cm *certificateManager) Request(ctx context.Context, name string) (*CertRe
 
 	// The record this one replaces is read before the order: a state that
 	// cannot be read cannot be written either, and must cost no certificate.
-	records, err := openIssuedCertificates(cm.config)
-	if err != nil {
-		return nil, certificateRecordError{Op: "read", Name: name, Err: err}
-	}
-	if _, err := records.load(ctx, name); err != nil {
-		cm.closeRecords(ctx, records)
-		return nil, certificateRecordError{Op: "read", Name: name, Err: err}
+	// The store is not held open while the server works on the order.
+	if err := cm.checkRecordReadable(ctx, name); err != nil {
+		return nil, err
 	}
 	chain, err := chainreq.Request(ctx, acmeClient, certReq)
 	if err != nil {
-		cm.closeRecords(ctx, records)
 		return nil, err
 	}
 	cert := chain[0]
 	// A caller that gives up now must not lose the certificate it paid for.
-	err = errors.Join(
-		records.save(context.WithoutCancel(ctx), newIssuedCertificateRecord(name, spec.Account, chain)),
-		records.close(),
-	)
-	if err != nil {
+	if err := cm.updateIssued("write", name, func(records *issuedCertificateStore) error {
+		return records.save(context.WithoutCancel(ctx), newIssuedCertificateRecord(name, spec.Account, chain))
+	}); err != nil {
 		return nil, unrecordedCertificateError{Name: name, Serial: cert.SerialNumber.Text(16), Err: err}
 	}
 	cm.keys.Store(name, heldKey{certificate: sha256.Sum256(cert.Raw), pem: keyPEM})
@@ -227,6 +220,21 @@ func checkCertificateKeyStore(name string, keyCfg *KeyConfig) error {
 			Name:   name,
 			Reason: fmt.Sprintf("key store %q is not supported for certificate keys (supported: software, file)", keyCfg.Store),
 		}
+	}
+	return nil
+}
+
+// checkRecordReadable reports whether the record of name can be read. A name
+// with no record is readable.
+func (cm *certificateManager) checkRecordReadable(ctx context.Context, name string) error {
+	records, err := openIssuedCertificates(cm.config)
+	if err != nil {
+		return certificateRecordError{Op: "read", Name: name, Err: err}
+	}
+	defer cm.closeRecords(ctx, records)
+
+	if _, err := records.load(ctx, name); err != nil {
+		return certificateRecordError{Op: "read", Name: name, Err: err}
 	}
 	return nil
 }
@@ -401,7 +409,10 @@ func (cm *certificateManager) Renew(ctx context.Context, name string) (*CertResu
 // Revoke revokes the managed certificate for the named spec with the given reason code.
 // Returns ErrCertSpecNotFound when the spec does not exist in the configuration,
 // and ErrNoIssuedCertificate when the spec exists but no certificate has been
-// issued yet (i.e., Request has not been called successfully).
+// issued yet (i.e., Request has not been called successfully). A certificate
+// that was revoked but whose record could not be deleted is an error of its own.
+// Calling Revoke again then deletes the record: the ACME client takes a server's
+// alreadyRevoked answer for success, and any other refusal leaves the record.
 func (cm *certificateManager) Revoke(ctx context.Context, name string, reason int) error {
 	current, err := cm.readIssued(ctx, name)
 	if err != nil {
@@ -427,7 +438,7 @@ func (cm *certificateManager) Revoke(ctx context.Context, name string, reason in
 	if err := cm.updateIssued("delete", name, func(records *issuedCertificateStore) error {
 		return records.remove(ctx, current.record)
 	}); err != nil {
-		return err
+		return revokedCertificateRecordError{Name: name, Serial: cert.SerialNumber.Text(16), Err: err}
 	}
 	cm.keys.Delete(name)
 	return nil

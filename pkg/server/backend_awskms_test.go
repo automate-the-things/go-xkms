@@ -53,3 +53,21 @@ func TestAWSKMSBackendConfig_PassesValidate(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []byte("cert"), cert)
 }
+
+// TestAWSKMSBackendConfig_MLDSAProbeKeys proves backends.awskms.mldsa_probe_keys
+// reaches the backend, which probes the keys at start.
+func TestAWSKMSBackendConfig_MLDSAProbeKeys(t *testing.T) {
+	keys := []string{"alias/mldsa-65", "1234abcd-12ab-34cd-56ef-1234567890ab"}
+	s := newMinimalServer(t, &config.Config{})
+	s.config.Backends.AWSKMS = &config.AWSKMSConfig{
+		Enabled:        true,
+		Region:         "us-east-1",
+		MLDSAProbeKeys: keys,
+	}
+	s.setSharedStorage(storage.New())
+
+	cfg, err := s.awsKMSBackendConfig()
+	require.NoError(t, err)
+	assert.Equal(t, keys, cfg.MLDSAProbeKeys)
+	require.NoError(t, cfg.Validate())
+}

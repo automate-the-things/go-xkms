@@ -27,9 +27,10 @@
 // be covered by a current, complete CRL the ARK signed that does not list it
 // (a delta CRL, one with an issuing distribution point, marked critical or
 // not, and one with any other critical extension, on the list or on any of
-// its entries, are refused), any further intermediate of the chain must be
-// covered in the same way by a CRL of its own issuer, and the
-// signing VCEK or VLEK must not be on a CRL of its issuer when the cache
+// its entries, are refused), any further intermediate of the chain, and a
+// signing certificate that is not a VCEK issued by the product's ASK or a
+// VLEK issued by its ASVK, must be covered in the same way by a CRL of its
+// own issuer, and the signing VCEK or VLEK must not be on a CRL of its issuer when the cache
 // holds one (AMD publishes none, so a revoked VCEK or VLEK is then not
 // detected by a list). A CRL whose issuer lacks the CRL Sign key usage, or
 // has no Key Usage extension, is refused. The published ASK and ASVK

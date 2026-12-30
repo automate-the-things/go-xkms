@@ -155,7 +155,13 @@ attestation semantics are in [`../tpm2/cli.md`](../tpm2/cli.md).
 There is no `ca tcg issue-ek`: an EK certificate comes only from the ACME
 challenge `endorse-01` (see [`../acme-issuance/cli.md`](../acme-issuance/cli.md)).
 There is no `ca tcg issue-ak`: an AK certificate from a bare public key is
-not issued (see [api.md](api.md#tcg-enrollment-tcgcaservice)).
+not issued. Use `ca tcg enroll`, then `ca tcg enroll-complete` (see
+[api.md](api.md#tcg-enrollment-tcgcaservice)). Both commands print only the
+sizes of what they receive (`ca tcg enroll` also prints the enrollment ID).
+To keep the data, give `--output <dir>`: `ca tcg enroll --output <dir>` writes
+`credential_blob.bin` and `encrypted_secret.bin`, and
+`ca tcg enroll-complete --output <dir>` writes `iak_cert.der` and
+`idevid_cert.der`.
 
 ## `xkmsctl cert`
 
