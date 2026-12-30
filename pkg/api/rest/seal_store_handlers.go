@@ -269,6 +269,9 @@ func platformStoreWriteServiceError(w http.ResponseWriter, err error, fallback s
 	if writeUnauthenticated(w, err) {
 		return
 	}
+	if redirectNotLeader(w, err) {
+		return
+	}
 	if errors.Is(err, qrdbsdk.ErrTenantMissing) {
 		platformStoreWriteJSONError(w, err.Error(), http.StatusNotFound)
 		return

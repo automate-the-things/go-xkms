@@ -87,11 +87,12 @@ standalone node, and appends the caller's `ExtraServerOptions` and
 re-exports the builder as `NewDaemonNode` / `DaemonOptions` /
 `DaemonNodeResult` (`sdk/go/daemon.go`).
 
-Both builds append `serviceprincipal.Option()` to the caller's
-`NodeOptions.NodeOptions` (a copy; the caller's slice is untouched), so
-every node — standalone, single-member and multi-member clustered — carries
-xkms's service principal `xkms`, audited as `qrdb-service:xkms`. Its grant
-is process-wide and identical on every member, so a call xkms makes on
+Both builds append xkms's service principal to the caller's
+`NodeOptions.NodeOptions` (a copy; the caller's slice is untouched):
+`serviceprincipal.Option()` on a standalone node, audited as
+`qrdb-service:xkms`, and `serviceprincipal.ClusteredOption()` on a clustered
+one, single-member or not, audited as `qrdb-service:xkms-cluster-member`. A
+member's grant is identical on every member, so a call xkms makes on
 its own behalf behaves the same whichever member makes it. The grant and
 the call sites that run as it are in `docs/datastore/engineering.md`.
 

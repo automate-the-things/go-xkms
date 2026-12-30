@@ -143,8 +143,13 @@ func writeError(w http.ResponseWriter, err error, statusCode int) {
 
 // writeErrorWithMessage writes an error response with a custom message. The
 // error field is scrubbed exactly as writeError scrubs it; message is always
-// a caller-chosen literal and is written as given.
+// a caller-chosen literal and is written as given. A not-leader error is
+// answered with the redirect to the leader (redirectNotLeader) whatever
+// statusCode the caller chose.
 func writeErrorWithMessage(w http.ResponseWriter, err error, message string, statusCode int) {
+	if redirectNotLeader(w, err) {
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(statusCode)
 
@@ -278,15 +283,10 @@ func mapErrorToStatusCode(err error) int {
 }
 
 // handleError is a convenience function that maps the error to a status code
-// and writes the error response. A clustered not-leader condition is handled
-// specially: it is surfaced as 421 Misdirected Request with the leader's Raft
-// coordinates so the client can retry against the leader.
+// and writes the error response. A clustered not-leader condition is a 421
+// naming the leader, as for every writeError caller.
 func handleError(w http.ResponseWriter, err error) {
 	if writeUnauthenticated(w, err) {
-		return
-	}
-	if nl, ok := xkms.AsNotLeader(err); ok {
-		writeNotLeader(w, nl)
 		return
 	}
 	statusCode := mapErrorToStatusCode(err)
@@ -295,7 +295,7 @@ func handleError(w http.ResponseWriter, err error) {
 
 // NotLeaderResponse is the JSON body returned for a clustered not-leader
 // condition. It carries the leader's Raft coordinates, and — when resolvable
-// — the leader's dialable REST address, so the client can retry the write
+// — the leader's dialable API address, so the client can retry the write
 // against the current leader without out-of-band knowledge of the topology.
 type NotLeaderResponse struct {
 	Error            string `json:"error"`
@@ -308,7 +308,7 @@ type NotLeaderResponse struct {
 // writeNotLeader writes a 421 Misdirected Request response for a clustered
 // write that reached a follower. The leader's Raft address (when known) is
 // echoed in the X-XKMS-Leader-Address header and the JSON body; the leader's
-// dialable REST address (when resolved by the caller) is echoed in the
+// dialable API address (when resolved by redirectNotLeader) is echoed in the
 // X-XKMS-Leader-API-Address header and the JSON body. Neither header is ever
 // emitted empty: an unresolved value is simply omitted, which callers treat
 // as "unknown" rather than "empty string".

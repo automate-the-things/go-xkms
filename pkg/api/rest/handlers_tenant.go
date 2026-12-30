@@ -355,6 +355,9 @@ func handleTenantError(w http.ResponseWriter, err error) {
 	if writeUnauthenticated(w, err) {
 		return
 	}
+	if redirectNotLeader(w, err) {
+		return
+	}
 	var firstAdminErr *xkms.FirstAdminRequiredError
 	switch {
 	case errors.As(err, &firstAdminErr),

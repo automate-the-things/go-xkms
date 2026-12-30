@@ -64,10 +64,6 @@ func writeDeviceError(w http.ResponseWriter, err error) {
 	if writeUnauthenticated(w, err) {
 		return
 	}
-	if nl, ok := xkms.AsNotLeader(err); ok {
-		writeNotLeader(w, nl)
-		return
-	}
 	writeClassifiedError(w, err, apierrors.DeviceClassOf)
 }
 

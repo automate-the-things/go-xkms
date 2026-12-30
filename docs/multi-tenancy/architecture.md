@@ -88,6 +88,10 @@ itself:
   scope (`ScopeSelf`, `ScopeTenantOnly`, `ScopeCross`) decides which tenant an
   identity may exercise it in; the object scope then decides which objects in
   that tenant it reaches. See [`../rbac/architecture.md`](../rbac/architecture.md#permission-tenancy-scopes).
+- **A tenant's objects rest in the tenant's own store**, behind that tenant's
+  own seal, whatever their scope: SPEC row `tenant-own-store` (planned,
+  [`../plans/4480.md`](../plans/4480.md)). The system tenant's store holds the
+  system's own objects and what places, routes and retires a tenant.
 - **The platform store stays system scope.** The sealed platform store
   (`SealStore*` on `XKMSService`, served by `seal.SealedPlatformStore`, which
   `compose.BuildPlatformStore` builds over a `sealedstorage` view;
