@@ -19,6 +19,10 @@ import (
 // service with no enabled audit trail: the change could not be recorded.
 var errEvidenceWaiverUnaudited = errors.New("admin: the endorse-01 evidence waiver cannot be changed without an enabled audit trail")
 
+// errEvidenceWaiverContended fails an update that names WaiveEndorseEvidence
+// when another writer changed the setting while the update was applied.
+var errEvidenceWaiverContended = errors.New("admin: the endorse-01 evidence waiver was changed by another request meanwhile")
+
 // SetEvidenceWaiverControl wires what a change of a tenant's
 // WaiveEndorseEvidence setting needs: the gate that decides the caller's
 // acme_endorsements:waive_evidence permission, and the trail each change is
@@ -59,8 +63,8 @@ type evidenceWaiverChange struct {
 	// out, which keeps the stored one.
 	want *bool
 
-	// refused is why the change was not permitted or not audited.
-	refused error
+	// old is the stored value the request was judged against.
+	old bool
 
 	// recorded is set once the change is in the audit trail.
 	recorded bool
@@ -90,12 +94,10 @@ func (c *evidenceWaiverChange) permit(ctx context.Context, old bool) error {
 		return nil
 	}
 	if err := c.control.gate.Authorize(ctx, auth.ResourceACMEEndorsements, auth.ActionWaiveEvidence); err != nil {
-		c.refused = err
 		return err
 	}
 	if !c.control.audited() {
-		c.refused = errEvidenceWaiverUnaudited
-		return c.refused
+		return errEvidenceWaiverUnaudited
 	}
 	return nil
 }
@@ -110,36 +112,49 @@ func (c *evidenceWaiverChange) permitStored(ctx context.Context) error {
 	if err != nil && !isNotFoundError(err) {
 		return caerrors.StorageFailureError("admin: failed to read the tenant record: %s", err)
 	}
-	if err != nil || stored == nil {
-		return c.permit(ctx, false)
+	if err == nil && stored != nil {
+		if stored.Status == entities.TenantStatusDeleted {
+			return ErrTenantDeleted
+		}
+		c.old = waivesEvidence(stored.Settings)
 	}
-	return c.permit(ctx, waivesEvidence(stored.Settings))
+	return c.permit(ctx, c.old)
 }
 
-// record permits the change from old and puts it in the audit trail, before
-// it is stored. A change that cannot be audited is not made. A store that
-// asks again after losing to a concurrent writer gets no second record.
-func (c *evidenceWaiverChange) record(ctx context.Context, old bool) error {
-	if err := c.permit(ctx, old); err != nil {
+// record permits the change from the value it was judged against and puts it
+// in the audit trail, before anything is stored. A change that cannot be
+// audited is not made.
+func (c *evidenceWaiverChange) record(ctx context.Context) error {
+	if err := c.permit(ctx, c.old); err != nil {
 		return err
 	}
-	if c.want == nil || *c.want == old || c.recorded {
+	if c.want == nil || *c.want == c.old {
 		return nil
 	}
-	if err := c.log(ctx, old, nil); err != nil {
-		c.refused = err
+	if err := c.log(ctx, c.old, nil); err != nil {
 		return err
 	}
 	c.recorded = true
 	return nil
 }
 
-// notStored records that the audited change was then not stored.
+// unchanged refuses to store the request over a setting another writer
+// changed since the request was judged: neither the permission nor the audit
+// record covers a change from the value stored now.
+func (c *evidenceWaiverChange) unchanged(settings *entities.TenantSettings) error {
+	if c.want != nil && waivesEvidence(settings) != c.old {
+		return errEvidenceWaiverContended
+	}
+	return nil
+}
+
+// notStored records that the audited change was then not stored, also when
+// the caller hung up meanwhile.
 func (c *evidenceWaiverChange) notStored(ctx context.Context, cause error) {
 	if !c.recorded {
 		return
 	}
-	if err := c.log(ctx, !*c.want, cause); err != nil {
+	if err := c.log(context.WithoutCancel(ctx), c.old, cause); err != nil {
 		c.service.logger.Error("failed to audit an evidence waiver change that was not stored",
 			slog.String("tenant_id", c.tenantID),
 			slog.String("error", err.Error()))
