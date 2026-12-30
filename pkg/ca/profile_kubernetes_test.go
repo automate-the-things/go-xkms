@@ -20,6 +20,7 @@ import (
 	"crypto"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/fips140"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -628,26 +629,46 @@ func TestKubernetesProfiles_KeyPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	smallRSA, err := rsa.GenerateKey(rand.Reader, 1024)
-	if err != nil {
-		t.Fatal(err)
+	// The RSA-1024 key and its request are the client's, not the server's, so
+	// they are made outside FIPS 140-only enforcement, which refuses both.
+	// SignCSR runs in the mode of the process.
+	var smallRSACSR []byte
+	fips140.WithoutEnforcement(func() {
+		smallRSA, err := rsa.GenerateKey(rand.Reader, 1024)
+		if err != nil {
+			t.Fatal(err)
+		}
+		smallRSACSR = kubeCSR(t, smallRSA, pkix.Name{}, nil, nil, nil)
+	})
+	// Under enforcement the check of the request's own signature refuses the
+	// short RSA key before the profile's key policy is asked.
+	smallRSAErr := ErrUnsupportedProfileKey
+	if fips140.Enforced() {
+		smallRSAErr = ErrInvalidCSR
 	}
-	refused := map[string]crypto.Signer{"ed25519": edKey, "p521": newECKey(t, elliptic.P521()), "rsa1024": smallRSA}
-	for name, key := range refused {
+	refused := map[string]struct {
+		csr  []byte
+		want error
+	}{
+		"ed25519": {kubeCSR(t, edKey, pkix.Name{}, nil, nil, nil), ErrUnsupportedProfileKey},
+		"p521":    {kubeCSR(t, newECKey(t, elliptic.P521()), pkix.Name{}, nil, nil, nil), ErrUnsupportedProfileKey},
+		"rsa1024": {smallRSACSR, smallRSAErr},
+	}
+	for name, tc := range refused {
 		t.Run("client "+name, func(t *testing.T) {
-			_, err := c.SignCSR(context.Background(), kubeCSR(t, key, pkix.Name{}, nil, nil, nil), &SignOptions{
+			_, err := c.SignCSR(context.Background(), tc.csr, &SignOptions{
 				TenantID: testTenant, Signer: k.key, IssuerCert: k.cert, Profile: ProfileNameKubernetesClient, RawSubject: kubeClientSubject(t, "alice", nil),
 			})
-			if !errors.Is(err, ErrUnsupportedProfileKey) {
-				t.Fatalf("err = %v, want ErrUnsupportedProfileKey", err)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("err = %v, want %v", err, tc.want)
 			}
 		})
 		t.Run("serving "+name, func(t *testing.T) {
-			_, err := c.SignCSR(context.Background(), kubeCSR(t, key, pkix.Name{}, nil, nil, nil), &SignOptions{
+			_, err := c.SignCSR(context.Background(), tc.csr, &SignOptions{
 				TenantID: testTenant, Signer: k.key, IssuerCert: k.cert, Profile: ProfileNameKubernetesServing, SANS: &SubjectAlternativeNames{DNS: []string{"kube-apiserver"}},
 			})
-			if !errors.Is(err, ErrUnsupportedProfileKey) {
-				t.Fatalf("err = %v, want ErrUnsupportedProfileKey", err)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("err = %v, want %v", err, tc.want)
 			}
 		})
 	}

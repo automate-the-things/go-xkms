@@ -160,7 +160,7 @@ func (b *Backend) Seal(ctx context.Context, data []byte, opts *types.SealOptions
 // CKR_GENERAL_ERROR is the specification's unrecoverable token error; a
 // module that also returns it for a GCM tag mismatch (SoftHSM v2) reports a
 // tampered ciphertext without the sentinel, because the code alone cannot
-// tell the tag check from a token fault (see ciphertextRejections).
+// tell the tag check from a token fault (see ckr.NamesCiphertext).
 func (b *Backend) Unseal(ctx context.Context, sealed *types.SealedData, opts *types.UnsealOptions) ([]byte, error) {
 	if sealed == nil {
 		return nil, &errs.Message{Msg: "sealed data is required"}
