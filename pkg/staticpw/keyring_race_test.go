@@ -113,6 +113,25 @@ func TestTwoServers_LastTwoPassingFactors(t *testing.T) {
 	err := s.a.RemoveFactor(ctx, ruleTenant, ruleUser, first.Factor.ID)
 	require.ErrorIs(t, err, ErrVaultLastFactor)
 	assert.ElementsMatch(t, []string{passphrase.Factor.ID, first.Factor.ID}, factorIDs(t, s.a))
+	// The attempt that lost the race removed nothing, so its session goes on.
+	requireLocked(t, s.a, false)
+}
+
+// TestTwoServers_OpeningFactorRemovedOnRetry proves a removal decided again
+// after a lost race ends the session of the factor it removes.
+func TestTwoServers_OpeningFactorRemovedOnRetry(t *testing.T) {
+	s := newTwoServers(t)
+	first := enrollRule(t, s.a, ruleTenant, pass(t, ruleUser))
+	second := enrollRule(t, s.a, ruleTenant, passkey(t, "cred-1", 7))
+	s.unlock(t, func() VaultCredential { return pass(t, ruleUser) })
+	var third *EnrollResult
+	s.onceBetween(func() {
+		requireLocked(t, s.a, false)
+		third = enrollRule(t, s.b, ruleTenant, passkey(t, "cred-2", 9))
+	})
+	require.NoError(t, s.a.RemoveFactor(t.Context(), ruleTenant, ruleUser, first.Factor.ID))
+	requireLocked(t, s.a, true)
+	assert.ElementsMatch(t, []string{second.Factor.ID, third.Factor.ID}, factorIDs(t, s.a))
 }
 
 // TestTwoServers_LastTwoFactors is the same for the last two factors of any

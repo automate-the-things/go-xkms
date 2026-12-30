@@ -68,6 +68,7 @@ REST, gRPC, QUIC, MCP and embedded:
 | credential unwraps no factor | rejected (REST 401, gRPC Unauthenticated) — never says which part was wrong |
 | factor ID unknown | not found (REST 404) |
 | removing the last unlock factor | refused (REST 409, gRPC FailedPrecondition) |
+| removing the factor that opened the session | removed, and the session ends: personal operations answer `ErrStoreLocked` (REST 423) until the next unlock |
 | enrolling a passkey credential already enrolled | refused (REST 409, gRPC AlreadyExists) |
 | enrolling a key already enrolled (any key factor type), without evidence its factor lacks | `ErrVaultKeyExists` (REST 409, gRPC AlreadyExists, MCP duplicate) |
 | a passkey enrolled for another relying party than the server's | `ErrVaultRelyingPartyMismatch` (REST 400, gRPC InvalidArgument) |
