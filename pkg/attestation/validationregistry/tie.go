@@ -48,8 +48,9 @@ type attributeSET []asn1.RawValue
 // ErrEKNotHardwareRooted. A certificate is refused with ErrNoTie unless exactly
 // one directoryName carries the model or the firmware version, and carries each
 // of them once. A malformed subject alternative name is refused the same way,
-// also where the fault is not in the model or the firmware version: a
-// directoryName that is not constructed, or an attribute with a field after its
+// also where the fault is not in the model or the firmware version: a general
+// name that is constructed where its kind is primitive or the reverse, a relative
+// distinguished name without an attribute, or an attribute with a field after its
 // value. A version rec does not list is refused with ErrNotTested.
 //
 // MeasuredTie does not judge whether rec is active: Check does, and it compares
@@ -92,10 +93,10 @@ func (t Tie) testedBy(rec Record) error {
 // not use certstore.ParseTCGAttributes, which merges the attributes of every
 // name and so can yield a pair that no name states. It refuses, with ErrNoTie,
 // a second name that carries either attribute, and a subject alternative name
-// that does not decode to its last byte: one with an element that is no general
-// name, with a directoryName that is not constructed, or with a directoryName
-// that decodeName refuses. The content of the other kinds of general name is
-// not read.
+// that is malformed: one with an element that is no general name, with a general
+// name that is constructed where its kind is primitive or the reverse, or with a
+// directoryName that decodeName refuses. The content of the other kinds of
+// general name is not read.
 func certificateVersion(ek *x509.Certificate) (TestedVersion, error) {
 	if ek == nil {
 		return TestedVersion{}, fmt.Errorf("%w: no certificate", ErrNoTie)
@@ -114,13 +115,14 @@ func certificateVersion(ek *x509.Certificate) (TestedVersion, error) {
 				return TestedVersion{}, fmt.Errorf("%w: class %d tag %d is no general name",
 					ErrNoTie, name.Class, name.Tag)
 			}
+			if name.IsCompound != constructedGeneralName(name.Tag) {
+				return TestedVersion{}, fmt.Errorf("%w: general name with tag %d: constructed is %t, want %t",
+					ErrNoTie, name.Tag, name.IsCompound, !name.IsCompound)
+			}
 			if name.Tag != tagDirectoryName {
 				continue
 			}
 			// The tag is explicit, so it holds the encoding of the name.
-			if !name.IsCompound {
-				return TestedVersion{}, fmt.Errorf("%w: directoryName is not constructed", ErrNoTie)
-			}
 			rdns, err := decodeName(name.Bytes)
 			if err != nil {
 				return TestedVersion{}, fmt.Errorf("%w: directoryName: %w", ErrNoTie, err)
@@ -141,9 +143,26 @@ func certificateVersion(ek *x509.Certificate) (TestedVersion, error) {
 	return found[0], nil
 }
 
+// constructedGeneralName reports whether DER encodes the general name with the
+// context-specific tag as a constructed value. The tags are implicit (RFC 5280,
+// appendix A.2), so a name has the form of its type: otherName (0), x400Address
+// (3) and ediPartyName (5) are sequences, and the others are strings or an
+// object identifier. The tag of directoryName is explicit, because its type is a
+// choice, and so is constructed as well.
+func constructedGeneralName(tag int) bool {
+	switch tag {
+	case 0, 3, tagDirectoryName, 5:
+		return true
+	default:
+		return false
+	}
+}
+
 // decodeName decodes the name der holds and refuses any byte that is not part
 // of it. Decoding into a pkix.RDNSequence would not: the asn1 package passes
-// over the fields of a sequence that the struct it fills does not have.
+// over the fields of a sequence that the struct it fills does not have. It also
+// refuses a relative distinguished name that holds no attribute: RFC 5280,
+// appendix A.1, defines it as a set of at least one.
 func decodeName(der []byte) (pkix.RDNSequence, error) {
 	var sets []attributeSET
 	if err := unmarshalAll(der, &sets); err != nil {
@@ -151,6 +170,9 @@ func decodeName(der []byte) (pkix.RDNSequence, error) {
 	}
 	name := make(pkix.RDNSequence, 0, len(sets))
 	for _, set := range sets {
+		if len(set) == 0 {
+			return nil, errors.New("a relative distinguished name without an attribute")
+		}
 		rdn := make(pkix.RelativeDistinguishedNameSET, 0, len(set))
 		for _, raw := range set {
 			attr, err := decodeAttribute(raw.FullBytes)
