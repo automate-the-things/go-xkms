@@ -27,7 +27,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
-	mathrand "math/rand/v2"
+	"math/big"
 	"net"
 	"net/url"
 	"os"
@@ -168,7 +168,7 @@ func (cm *certificateManager) claimDeployment(ctx context.Context, name string) 
 			select {
 			case <-ctx.Done():
 				return nil, nil, ctx.Err()
-			case <-time.After(deploymentClaimPause + mathrand.N(2*deploymentClaimPause)):
+			case <-time.After(claimPause(rand.Reader, deploymentClaimPause)):
 			}
 		}
 		// The work ends a third of the lease early, which leaves room for a
@@ -914,4 +914,16 @@ func encodeKeyPEM(key crypto.Signer) ([]byte, error) {
 		Type:  "PRIVATE KEY",
 		Bytes: der,
 	}), nil
+}
+
+// claimPause returns a random wait of at least base and less than three times
+// base, so that processes that lost the same claim do not retry in step. When
+// random fails, the wait is base alone: the attempts then stay bounded and the
+// claim itself is still decided by the store.
+func claimPause(random io.Reader, base time.Duration) time.Duration {
+	extra, err := rand.Int(random, big.NewInt(int64(2*base)))
+	if err != nil {
+		return base
+	}
+	return base + time.Duration(extra.Int64())
 }
