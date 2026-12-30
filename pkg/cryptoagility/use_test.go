@@ -121,6 +121,19 @@ func TestUseDefaults_Contract(t *testing.T) {
 		{"luks2-integrity", DefaultFromFormat, nil, "none"},
 		{"stored-secret", DefaultFromName, []Name{"AES-256-GCM"}, ""},
 		{"key-service-wrap", DefaultFromName, []Name{"AES_256_KWP", "RSAES_OAEP_SHA_256"}, ""},
+		{"channel-key-exchange", DefaultFromName, []Name{channelGroupDefault()}, ""},
+		{"seed-signature", DefaultFromName, []Name{"ECDSA-SHA384"}, ""},
+		{"device-policy-statement", DefaultFromName, []Name{"Ed25519"}, ""},
+		{"reference-value", DefaultFromName, []Name{"ECDSA-SHA384"}, ""},
+		{"key-service-signature", DefaultFromName, []Name{"ECDSA-SHA384"}, ""},
+		{"dpop-proof", DefaultFromName, []Name{"ECDSA-SHA256"}, ""},
+		{"access-token-signature", DefaultFromName, []Name{"ECDSA-SHA384+ML-DSA-65"}, ""},
+		{"id-token-signature", DefaultFromName, []Name{"ECDSA-SHA384+ML-DSA-65"}, ""},
+		{"image-signature", DefaultFromName, []Name{"ECDSA-SHA384+ML-DSA-65"}, ""},
+		{"provenance-signature", DefaultFromName, []Name{"ECDSA-SHA384+ML-DSA-65"}, ""},
+		{"package-signature", DefaultFromName, []Name{"ECDSA-SHA384+ML-DSA-65"}, ""},
+		{"ipsec-key-exchange", DefaultFromName, []Name{"P-384", "ML-KEM-768"}, ""},
+		{"ipsec-authentication", DefaultFromName, []Name{"ECDSA-SHA384"}, ""},
 	}
 	uses := Uses()
 	if len(uses) != len(contract) {
@@ -158,7 +171,7 @@ func TestUses_TheContractsRows(t *testing.T) {
 		"image-layer-key-wrap",         // Image layer key wrap (image-key-wrap)
 		"state-data-key",               // OpenTofu state and plan data key (state-key-provider)
 		"image-layer-cipher",           // Image layer cipher (ocicrypt format default)
-		"signed-document",              // Signed documents
+		"signed-document",              // Signed documents in DSSE
 		"unit-certificate-key",         // Unit and node certificates: key algorithm
 		"unit-certificate-curve",       // Unit and node certificates: curve
 		"certificate-issuer-signature", // Certificate issuer signature (the issuer key)
@@ -170,6 +183,19 @@ func TestUses_TheContractsRows(t *testing.T) {
 		"luks2-integrity",              // LUKS2 integrity mode
 		"stored-secret",                // Stored secrets and sealed blobs
 		"key-service-wrap",             // Wrapping between keys in the key service
+		"channel-key-exchange",         // TLS and QUIC channels: key-exchange group
+		"seed-signature",               // Seeds
+		"device-policy-statement",      // Device-share policy statement
+		"reference-value",              // Reference values
+		"key-service-signature",        // Signing with a key in the key service
+		"dpop-proof",                   // Proofs of possession
+		"access-token-signature",       // Access tokens
+		"id-token-signature",           // ID tokens
+		"image-signature",              // Image signatures
+		"provenance-signature",         // Provenance
+		"package-signature",            // Packages
+		"ipsec-key-exchange",           // IPsec between nodes: the key exchange
+		"ipsec-authentication",         // IPsec between nodes: the tunnel certificate's signature
 	}
 	got := Uses()
 	if len(got) != len(want) {
@@ -209,6 +235,12 @@ func TestUseKindOf(t *testing.T) {
 		{UseTransparencyLogSignature, Name(types.QuantumAlgorithmMLDSA65), KindSignature, nil},
 		{UseImageLayerCipher, Name(types.AEADAES256GCM), KindAEAD, nil},
 		{UseLUKS2Cipher, Name(types.AEADAES256GCM), 0, ErrUnknownAlgorithm},
+		{UseChannelKeyExchange, Name(types.CurveP256), KindKeyExchangeGroup, nil},
+		{UseChannelKeyExchange, Name(types.QuantumAlgorithmMLKEM1024), 0, ErrUnknownAlgorithm},
+		{UseUnitCertificateCurve, "X25519MLKEM768", 0, ErrUnknownAlgorithm},
+		{UseIPsecKeyExchange, "P-384", KindCurve, nil},
+		{UseIPsecKeyExchange, "ML-KEM-768", KindKeyAlgorithm, nil},
+		{UseAccessTokenSignature, "ECDSA-SHA384+ML-DSA-65", KindSignature, nil},
 		{Use("no-such-use"), Name(types.HashSHA256), 0, ErrUnknownUse},
 	} {
 		got, err := tc.use.KindOf(tc.name)
@@ -295,6 +327,23 @@ func TestChoose_KeyDerivedUseWithoutKeyHasNoDefault(t *testing.T) {
 	for _, u := range []Use{UseCertificateIssuerSignature, UseTransparencyLogSignature} {
 		if got, err := Choose(u, allowed, nil, nil, nil); !errors.Is(err, ErrNoAllowedAlgorithm) {
 			t.Errorf("%s: Choose with no key = %q, %v; want ErrNoAllowedAlgorithm", u, got, err)
+		}
+	}
+}
+
+// TestAllowed_IPsecKeyExchangeNamesExchangesOnly: an IPsec key exchange is
+// an elliptic-curve group or an ML-KEM parameter set, never a signing key
+// algorithm or curve.
+func TestAllowed_IPsecKeyExchangeNamesExchangesOnly(t *testing.T) {
+	got := mustAllowed(t, UseIPsecKeyExchange, supportedAll(), nil, nil, nil)
+	for _, n := range []Name{"P-384", "ML-KEM-768"} {
+		if !got.Contains(n) {
+			t.Errorf("allowed %v lacks %s", got, n)
+		}
+	}
+	for _, n := range []Name{"RSA", "ECDSA", "Ed25519", "ML-DSA-65"} {
+		if got.Contains(n) {
+			t.Errorf("allowed %v holds %s, no key exchange", got, n)
 		}
 	}
 }
@@ -430,6 +479,63 @@ func luks2KDFDefault() string {
 		return "pbkdf2"
 	}
 	return "argon2id"
+}
+
+// channelGroupDefault is the hybrid group a channel uses when neither side
+// states a preference: the P-256 one in FIPS 140 mode, the X25519 one
+// otherwise.
+func channelGroupDefault() Name {
+	if fips140.Enabled() {
+		return "SecP256r1MLKEM768"
+	}
+	return "X25519MLKEM768"
+}
+
+// supportedGroups is the supported set of key-exchange groups as a caller
+// builds it from the identifier table: every group, less one outside the
+// FIPS module in FIPS 140 mode.
+func supportedGroups() Set {
+	s := NewSet()
+	for _, id := range Identifiers() {
+		if id.Kind != KindKeyExchangeGroup || (id.OutsideFIPSModule && fips140.Enabled()) {
+			continue
+		}
+		s[id.Name] = struct{}{}
+	}
+	return s
+}
+
+// TestUse_ChannelKeyExchangeDefault: the use's default is the hybrid group
+// of the mode the process runs in, and in FIPS 140 mode the allowed set
+// has no X25519 group.
+func TestUse_ChannelKeyExchangeDefault(t *testing.T) {
+	want := channelGroupDefault()
+	if got := UseChannelKeyExchange.Defaults(); !slices.Equal(got, []Name{want}) {
+		t.Errorf("Defaults() = %v, want [%s]", got, want)
+	}
+	if got := UseChannelKeyExchange.DefaultSource(); got != DefaultFromName {
+		t.Errorf("DefaultSource() = %s, want %s", got, DefaultFromName)
+	}
+	if class, err := ClassOf(KindKeyExchangeGroup, want); err != nil || class != ClassHybrid {
+		t.Errorf("ClassOf(%s) = %s, %v; want hybrid", want, class, err)
+	}
+	allowed := mustAllowed(t, UseChannelKeyExchange, supportedGroups(), nil, nil, nil)
+	if got, err := Choose(UseChannelKeyExchange, allowed, nil, nil, nil); err != nil || got != want {
+		t.Errorf("Choose = %q, %v; want %q", got, err, want)
+	}
+	groups := []Name{"MLKEM1024", "P-256", "P-384", "P-521", "SecP256r1MLKEM768", "SecP384r1MLKEM1024", "X25519MLKEM768"}
+	if !fips140.Enabled() {
+		groups = append(groups, "X25519")
+	}
+	slices.Sort(groups)
+	if got := sortedNames(allowed); !slices.Equal(got, groups) {
+		t.Errorf("allowed = %v, want %v", got, groups)
+	}
+	// A policy that takes the default away leaves the strongest group.
+	policy := &Policy{Uses: []UsePolicy{{Use: UseChannelKeyExchange, Allowed: []Name{"P-256", "SecP384r1MLKEM1024"}}}}
+	if got, err := Choose(UseChannelKeyExchange, allowed, policy, nil, nil); err != nil || got != "SecP384r1MLKEM1024" {
+		t.Errorf("Choose without the default = %q, %v; want SecP384r1MLKEM1024", got, err)
+	}
 }
 
 // TestChoose_LUKS2KeySizeAndKDFDefaults: the LUKS2 key size and KDF

@@ -69,7 +69,7 @@ type CryptoPolicyDocument struct {
 
 // CryptoPolicyUse limits one use (pkg/cryptoagility.UsePolicy).
 type CryptoPolicyUse struct {
-	// Use is a use name of contract §3, such as "signed-document".
+	// Use is a use name of contract §3, such as "key-service-signature".
 	Use string `json:"use"`
 	// Allowed is the allow-list; empty means every supported name.
 	Allowed []string `json:"allowed,omitempty"`
