@@ -73,11 +73,29 @@ const (
 	CIDBroadcast  = 0xFFFFFFFF
 )
 
-// CTAPHIDDevice wraps a HID device with CTAP protocol handling
+// cancelWait bounds what follows a timed-out command: sending CTAPHID_CANCEL
+// and waiting for the cancelled command's answer.
+const cancelWait = 500 * time.Millisecond
+
+// errChannelInUse refuses a command while an earlier one that timed out still
+// uses the device. It wraps ErrOperationTimeout: the caller could not be
+// served because of that timeout.
+var errChannelInUse = &errs.Wrapped{
+	Msg: "the security key has not ended the previous request",
+	Err: ErrOperationTimeout,
+}
+
+// CTAPHIDDevice wraps a HID device with CTAP protocol handling. It carries one
+// command at a time and is not safe for concurrent commands.
 type CTAPHIDDevice struct {
 	device HIDDevice
 	cid    uint32
 	config *Config
+
+	// inUse is non-nil after a command timed out. It is closed once the
+	// goroutine that command left behind no longer uses device, and never
+	// closed when a write stalled: what the key received is then unknown.
+	inUse <-chan struct{}
 }
 
 // NewCTAPHIDDevice creates a new CTAP HID device
@@ -124,23 +142,111 @@ func (d *CTAPHIDDevice) init() error {
 	return nil
 }
 
-// sendCommand sends a CTAPHID command and waits for response
+// sendCommand sends a CTAPHID command and waits for its response. timeout
+// covers both the writes and the wait. A command that times out returns
+// ErrOperationTimeout, at most cancelWait after the timeout.
+//
+// A timed-out CTAPHID_CBOR command is cancelled on the key, whatever CTAP
+// command it carries, so that a later touch does not complete a request the
+// caller has given up. No other command is: CTAP 2.1 section 11.2.9.1.5
+// defines CTAPHID_CANCEL for the processing of a CTAPHID_CBOR request only,
+// and CTAPHID_INIT has no channel of its own to cancel on.
 func (d *CTAPHIDDevice) sendCommand(cid uint32, cmd byte, data []byte, timeout time.Duration) ([]byte, error) {
-	// Create HID packets
-	packets := d.createPackets(cid, cmd, data)
-
-	// Send all packets
-	for _, packet := range packets {
-		if _, err := d.device.Write(packet); err != nil {
-			return nil, &errs.Wrapped{Msg: "failed to write HID packet", Err: err}
+	if d.inUse != nil {
+		select {
+		case <-d.inUse:
+			d.inUse = nil
+		default:
+			return nil, errChannelInUse
 		}
 	}
 
-	// Read response with timeout
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	return d.readResponse(ctx, cid)
+	var cancelPacket []byte
+	if cmd == CTAPHID_CBOR {
+		cancelPacket = d.createPackets(cid, CTAPHID_CANCEL, nil)[0]
+	}
+	if err := d.writePackets(ctx, d.createPackets(cid, cmd, data), cancelPacket); err != nil {
+		return nil, err
+	}
+
+	resp, err := d.readResponse(ctx, cid)
+	if d.inUse != nil && cancelPacket != nil {
+		d.cancelCommand(cancelPacket)
+	}
+	return resp, err
+}
+
+// writePackets writes packets in order until ctx ends. When a write outlasts
+// ctx, it returns ErrOperationTimeout and gives the device up: no packet
+// follows the stalled one. The exception is a command whose last packet still
+// goes out after that, which the key therefore holds in full: lateCancel, when
+// non-nil, is then written to end it.
+func (d *CTAPHIDDevice) writePackets(ctx context.Context, packets [][]byte, lateCancel []byte) error {
+	written := make(chan error)
+	abandoned := make(chan struct{})
+
+	go func() {
+		err := d.writeAll(ctx, packets)
+		select {
+		case written <- err:
+		case <-abandoned:
+			if err == nil && lateCancel != nil {
+				logCancelFailure(d.writeAll(context.Background(), [][]byte{lateCancel}))
+			}
+		}
+	}()
+
+	select {
+	case err := <-written:
+		return err
+	case <-ctx.Done():
+		close(abandoned)
+		d.inUse = make(chan struct{})
+		return ErrOperationTimeout
+	}
+}
+
+// writeAll writes packets in order and starts none after ctx has ended.
+func (d *CTAPHIDDevice) writeAll(ctx context.Context, packets [][]byte) error {
+	for _, packet := range packets {
+		if ctx.Err() != nil {
+			return ErrOperationTimeout
+		}
+		if _, err := d.device.Write(packet); err != nil {
+			return &errs.Wrapped{Msg: "failed to write HID packet", Err: err}
+		}
+	}
+	return nil
+}
+
+// cancelCommand sends cancelPacket for the command that timed out, then waits
+// for the key to answer that command. CTAPHID_CANCEL has no answer of its own;
+// the cancelled command answers CTAP2_ERR_KEEPALIVE_CANCEL, which the reader
+// the command left behind consumes. cancelWait bounds both steps.
+func (d *CTAPHIDDevice) cancelCommand(cancelPacket []byte) {
+	ctx, cancel := context.WithTimeout(context.Background(), cancelWait)
+	defer cancel()
+
+	answered := d.inUse
+	if err := d.writePackets(ctx, [][]byte{cancelPacket}, nil); err != nil {
+		logCancelFailure(err)
+		return
+	}
+	select {
+	case <-answered:
+	case <-ctx.Done():
+	}
+}
+
+// logCancelFailure logs a CTAPHID_CANCEL that was not sent. The command it was
+// meant for has already failed with ErrOperationTimeout.
+func logCancelFailure(err error) {
+	if err != nil {
+		log.Printf("failed to cancel the timed-out security key request: %v", err)
+	}
 }
 
 // createPackets creates CTAPHID packets from payload
@@ -188,26 +294,30 @@ func (d *CTAPHIDDevice) createPackets(cid uint32, cmd byte, data []byte) [][]byt
 	return packets
 }
 
-// readResponse reads CTAPHID response packets
+// readResponse reads CTAPHID response packets until ctx ends. On a timeout its
+// reader still waits for the key, and d.inUse reports when that has ended.
 func (d *CTAPHIDDevice) readResponse(ctx context.Context, expectedCID uint32) ([]byte, error) {
-	done := make(chan struct {
+	var (
 		data []byte
 		err  error
-	}, 1)
-
+	)
+	ended := make(chan struct{})
 	go func() {
-		data, err := d.readResponseSync(expectedCID)
-		done <- struct {
-			data []byte
-			err  error
-		}{data, err}
+		defer close(ended)
+		data, err = d.readResponseSync(expectedCID)
 	}()
 
 	select {
+	case <-ended:
+		return data, err
 	case <-ctx.Done():
+		select {
+		case <-ended: // an answer that came with the deadline still counts
+			return data, err
+		default:
+		}
+		d.inUse = ended
 		return nil, ErrOperationTimeout
-	case result := <-done:
-		return result.data, result.err
 	}
 }
 

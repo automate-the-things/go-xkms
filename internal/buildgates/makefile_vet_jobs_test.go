@@ -11,15 +11,17 @@ import (
 )
 
 // vetJobsPass is one go vet pass of `make vet`: the module directory it runs
-// in, its -tags value ("" for none) and the CGO_ENABLED it runs with.
+// in, its -tags value ("" for none), the CGO_ENABLED it runs with and the
+// packages it names.
 type vetJobsPass struct {
 	dir  string
 	tags string
 	cgo  string
+	pkgs string
 }
 
 func (p vetJobsPass) String() string {
-	return p.dir + "|CGO_ENABLED=" + p.cgo + "|" + p.tags
+	return p.dir + "|CGO_ENABLED=" + p.cgo + "|" + p.tags + "|" + p.pkgs
 }
 
 // vetJobsCgo is the CGO_ENABLED runVet gives make. The module passes inherit
@@ -69,14 +71,14 @@ func expectedVetPasses(t *testing.T, part string) []vetJobsPass {
 	var passes []vetJobsPass
 	for _, m := range modules {
 		if part == "" || (part == "1") == (m == ".") {
-			passes = append(passes, vetJobsPass{m, root, vetJobsCgo})
+			passes = append(passes, vetJobsPass{m, root, vetJobsCgo, "./..."})
 		}
 	}
 	if part != "2" {
-		passes = append(passes, vetJobsPass{".", backends, "1"})
+		passes = append(passes, vetJobsPass{".", backends, "1", "./..."})
 	}
 	if part != "1" {
-		passes = append(passes, vetJobsPass{".", raft, "1"})
+		passes = append(passes, vetJobsPass{".", raft, "1", "./..."})
 	}
 	return passes
 }
@@ -118,18 +120,28 @@ exit 0
 }
 
 // runVet runs `make vet` with the fake go and returns its output, the passes
-// it ran in the order they started, and make's error.
+// it ran in the order they started, and make's error. It runs without a
+// LINT_BASE scope, whatever the clone's git directory holds.
 func runVet(t *testing.T, jobs, part, failOn string, extraEnv ...string) (string, []vetJobsPass, error) {
+	t.Helper()
+	return runVetArgs(t, []string{"VET_JOBS=" + jobs, "LINT_PART=" + part, "LINT_BASE="}, failOn, extraEnv...)
+}
+
+// runVetArgs is runVet with make's variables given by the caller.
+func runVetArgs(t *testing.T, args []string, failOn string, extraEnv ...string) (string, []vetJobsPass, error) {
 	t.Helper()
 	env, logPath := fakeGoVet(t)
 	env = append(env, "FAKE_VET_FAIL="+failOn, "CGO_ENABLED="+vetJobsCgo)
-	cmd := exec.Command("make", "vet", "VET_JOBS="+jobs, "LINT_PART="+part)
+	cmd := exec.Command("make", append([]string{"vet", "LINT_BASE_FILE=vet-jobs-test-no-lint-base"}, args...)...)
 	cmd.Dir = repoRoot
 	cmd.Env = lintJobsMakeEnv(append(env, extraEnv...)...)
 	out, runErr := cmd.CombinedOutput()
 	data, err := os.ReadFile(logPath)
+	if os.IsNotExist(err) {
+		return string(out), nil, runErr // no go vet ran
+	}
 	if err != nil {
-		t.Fatalf("make vet VET_JOBS=%s LINT_PART=%s ran no go vet: %v\n%s", jobs, part, err, out)
+		t.Fatal(err)
 	}
 	absRoot, err := filepath.Abs(repoRoot)
 	if err != nil {
@@ -146,17 +158,17 @@ func runVet(t *testing.T, jobs, part, failOn string, extraEnv ...string) (string
 			t.Fatal(err)
 		}
 		// go vet keeps only the last -tags it is given, so a pass is exactly
-		// one -tags and the whole module.
+		// one -tags and its packages.
 		args := strings.Fields(fields[2])
 		tags := ""
-		if len(args) == 4 && args[1] == "-tags" {
+		if len(args) > 3 && args[1] == "-tags" {
 			tags = args[2]
 			args = slices.Delete(args, 1, 3)
 		}
-		if !slices.Equal(args, []string{"vet", "./..."}) {
-			t.Errorf("make vet VET_JOBS=%s LINT_PART=%s ran go %q, want go vet [-tags TAGS] ./...", jobs, part, fields[2])
+		if len(args) < 2 || slices.ContainsFunc(args[1:], func(a string) bool { return strings.HasPrefix(a, "-") }) {
+			t.Errorf("make vet %v ran go %q, want go vet [-tags TAGS] PACKAGES", cmd.Args[2:], fields[2])
 		}
-		passes = append(passes, vetJobsPass{filepath.ToSlash(rel), tags, fields[1]})
+		passes = append(passes, vetJobsPass{filepath.ToSlash(rel), tags, fields[1], strings.Join(args[1:], " ")})
 	}
 	return string(out), passes, runErr
 }
@@ -199,6 +211,52 @@ func TestVetJobsRunsEveryPass(t *testing.T) {
 		if !slices.Equal(parts, full) {
 			t.Errorf("make vet VET_JOBS=%s: LINT_PART=1 and 2 together ran %q, want the full run %q", jobs, parts, full)
 		}
+	}
+}
+
+// TestVetScope: with a LINT_BASE, make vet checks what lint-scope.sh prints:
+// the root passes vet the scope's packages, a nested module runs only when it
+// is in the scope, and ALL, or a script that fails, is every module (#2801).
+func TestVetScope(t *testing.T) {
+	absRoot, err := filepath.Abs(repoRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	full := expectedVetPasses(t, "")
+	scoped := func(nested bool) (want []vetJobsPass) {
+		for _, p := range full {
+			if p.dir == "." {
+				p.pkgs = filepath.Join(absRoot, "internal/buildgates")
+			} else if !nested {
+				continue
+			}
+			want = append(want, p)
+		}
+		return want
+	}
+	for _, tc := range []struct {
+		name, script string
+		want         []vetJobsPass
+	}{
+		{"package", "echo pkg:internal/buildgates", scoped(false)},
+		{"package and module", "echo pkg:internal/buildgates; echo module:sdk/go", scoped(true)},
+		{"nothing", "exit 0", nil},
+		{"ALL", "echo ALL", full},
+		{"failure", "exit 1", full},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			script := filepath.Join(t.TempDir(), "scope")
+			if err := os.WriteFile(script, []byte("#!/bin/sh\n"+tc.script+"\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			out, got, runErr := runVetArgs(t, []string{"VET_JOBS=3", "LINT_PART=", "LINT_BASE=HEAD", "LINT_SCOPE_SCRIPT=" + script}, "")
+			if runErr != nil {
+				t.Fatalf("make vet: %v\n%s", runErr, out)
+			}
+			if g, w := sortedVetPasses(got), sortedVetPasses(tc.want); !slices.Equal(g, w) {
+				t.Errorf("make vet ran %q, want %q\n%s", g, w, out)
+			}
+		})
 	}
 }
 
