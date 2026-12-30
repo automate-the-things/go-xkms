@@ -44,8 +44,8 @@ The same table bounds every request body. `BodyLimitMiddleware`
 mounts — `registerRoutes` (`pkg/api/rest/server.go:602,639`) and `BindRoute`
 (`pkg/api/rest/module_support.go:43`) — with the route's
 `RouteSpec.MaxBodyBytes` (`routes.go:119`): 1 MiB (`DefaultMaxBodyBytes`,
-`middleware_bodylimit.go:29`) unless the route carries caller data. Sign,
-verify, encrypt, decrypt, seal and unseal take `BulkMaxBodyBytes`, 4 MiB
+`middleware_bodylimit.go:29`) unless the route carries caller data. Sign, verify,
+encrypt, decrypt, seal, unseal and `/keys/derive` take `BulkMaxBodyBytes`, 4 MiB
 (`:35`, `routes.go:186`), in line with the gRPC transports' 4 MiB receive
 limit. A body over the bound is answered 413 with a `RequestTooLargeError`
 naming the bound, whether the client declared its length or streamed it: a
@@ -97,7 +97,7 @@ clients; while full it refuses new clients until idle ones are cleaned up.
 | Wrap by ID | `POST /api/v1/keys/wrap-by-id` | `WrapKeyByID` | same as REST | `xkms.wrapKeyByID` | `WrapKeyByID` | `keys:wrap` |
 | Unwrap by ID | `POST /api/v1/keys/unwrap-by-id` | `UnwrapKeyByID` | same as REST | `xkms.unwrapKeyByID` | `UnwrapKeyByID` | `keys:unwrap` |
 | Derive (ECDH) | `POST /api/v1/keys/derive-ecdh` | `DeriveKeyECDH` | same as REST | `xkms.deriveKeyECDH` | `DeriveKeyECDH` | `keys:derive` |
-| Derive (KDF) | **MISSING — docs/13** | `DeriveKey` | **MISSING — docs/13** | `xkms.deriveKey` | `DeriveKey` | `keys:derive` |
+| Derive (KDF) | `POST /api/v1/keys/derive` | `DeriveKey` | same as REST | `xkms.deriveKey` | `DeriveKey` | `keys:derive` |
 | Derive ECDH (secure) | **MISSING — docs/13** | declared only: `Unimplemented` | **MISSING — docs/13** | **MISSING — docs/13** | — | — |
 | Attest key | `POST /api/v1/attest` | `AttestKey` | same as REST | `xkms.attestKey` | `AttestKey` | `keys:get` |
 | Health | `GET /health`, `/health/live`, `/health/ready`, `/health/startup` | `Health` | same as REST | `health` | `Health` | public |
@@ -121,6 +121,14 @@ in its own signer; a reply that is still not DER, or whose `r` or `s` is outside
 `[1, n-1]`, is refused with `ErrSignatureEncoding`
 (`checkECDSASignatureEncoding` in `pkg/xkms/servicer_crypto.go`) and never
 returned. Only `SignOTAImage`, below, answers in the fixed-width form.
+
+Before anything is signed, `checkSignerFamily` compares the key the backend's
+signer holds with the algorithm the key is listed under. A key listed as ECDSA
+whose signer reports no ECDSA public key with a curve order is refused with
+`ErrSignatureEncoding`, since `n` is then unknown. A key listed as Ed25519, RSA
+or ML-DSA whose signer holds a key of another family is refused with
+`keyversion.ErrVersionConflict`, except an ECDSA key listed as RSA: it signs,
+and its signature is checked as above.
 
 ### Per-board OTA image keys
 
@@ -200,31 +208,31 @@ The errors are in
 ### Encrypt's RSA fallback is PKCS#1 v1.5, and is refused by default
 
 `Encrypt` dispatches on the named key's type: a symmetric key uses the
-backend's AEAD (`pkg/xkms/servicer_crypto.go:1327`); an RSA key falls back to
-raw PKCS#1 v1.5 encryption (`pkg/xkms/servicer_crypto.go:1381`), the
+backend's AEAD (`pkg/xkms/servicer_crypto.go:1395`); an RSA key falls back to
+raw PKCS#1 v1.5 encryption (`pkg/xkms/servicer_crypto.go:1449`), the
 construction `CKM_RSA_PKCS` names. PKCS#1 v1.5 authenticates nothing and its
 conformance check is the Bleichenbacher/Marvin decryption oracle (RFC 8017
 §7.2.2), so this fallback is refused
-(`pkg/xkms/servicer_crypto.go:1375`) unless `crypto.allow_legacy_key_wrap: true`
+(`pkg/xkms/servicer_crypto.go:1443`) unless `crypto.allow_legacy_key_wrap: true`
 is set — the same operator setting that gates the matching
 `WrapKeyByID` mechanism (`pkg/xkms/servicer_wrapkey.go:199`). A caller that
 needs to encrypt under an RSA key should call `EncryptAsym`
-(`pkg/xkms/servicer_crypto.go:1679`, `POST /api/v1/keys/{id}/encrypt-asym`)
+(`pkg/xkms/servicer_crypto.go:1747`, `POST /api/v1/keys/{id}/encrypt-asym`)
 instead: RSA-OAEP is unconditionally available and requires no configuration
 change.
 
 ### Decrypt's RSA fallback (PKCS#1 v1.5) is refused by default, symmetric with Encrypt
 
 `Decrypt` mirrors `Encrypt`'s split: a symmetric key uses the backend's AEAD
-(`pkg/xkms/servicer_crypto.go:1541`); an RSA key falls back to
-`crypto.Decrypter.Decrypt` (`pkg/xkms/servicer_crypto.go:1573`) under the
+(`pkg/xkms/servicer_crypto.go:1609`); an RSA key falls back to
+`crypto.Decrypter.Decrypt` (`pkg/xkms/servicer_crypto.go:1641`) under the
 padding named on the request's `padding` field ("" or `"pkcs1v15"` for
 PKCS#1 v1.5, `"oaep"` for RSA-OAEP). Until go-xkms#1283, this was the one
 PKCS#1 v1.5 construction in the service that ran unconditionally: `Encrypt`'s
 matching fallback, `WrapKeyByID`'s `CKM_RSA_PKCS` mechanism and `UnwrapKeyByID`
 all refused it by default, but `Decrypt` performed it regardless of policy.
 
-`asymDecrypterOpts` (`pkg/xkms/servicer_crypto.go:1646`) now applies the same
+`asymDecrypterOpts` (`pkg/xkms/servicer_crypto.go:1714`) now applies the same
 gate: PKCS#1 v1.5 — named explicitly or left unnamed, since an unnamed padding
 still means PKCS#1 v1.5 — is refused unless `crypto.allow_legacy_key_wrap:
 true` is set, the same setting `Encrypt`'s fallback and the wrap/unwrap RPCs
@@ -236,7 +244,7 @@ produced. A caller who wants RSA-OAEP over `Decrypt` names it explicitly
 side of the same round trip.
 
 A bad ciphertext under PKCS#1 v1.5 or RSA-OAEP reports one uniform,
-undifferentiated failure (`pkg/xkms/servicer_crypto.go:1600`,
+undifferentiated failure (`pkg/xkms/servicer_crypto.go:1668`,
 `wrapAsymDecryptError`), discarding whatever diagnostic text the backend's own
 `crypto.Decrypter` attached: PKCS#1 v1.5's conformance check is the
 Bleichenbacher/Marvin decryption oracle and RSA-OAEP's decoding check is the
@@ -753,7 +761,7 @@ collision remains in the tree, documented as it ships.
 | REST | `rest_port: 8443` | `sdk/go/options.go` `DefaultRESTAddress = "http://localhost:8443"` — agrees |
 | gRPC | `grpc_port: 9443` | `DefaultGRPCAddress = "localhost:9443"` — agrees |
 | QUIC | `quic_port: 8444` | `DefaultQUICAddress = "localhost:8444"` — agrees |
-| MCP | `mcp_port: 9444` | `pkg/config` `DefaultMCPPort = 9444`; `DefaultMCPAddress = "localhost:9444"` — agrees |
+| MCP | `mcp_port: 9444` | `pkg/config` `DefaultMCPPort = 9444` (`pkg/config/config.go:316`); `DefaultMCPAddress = "localhost:9444"` — agrees |
 | Noise bootstrap | `noise_port: 8447` in `configs/xkmsd-local.yaml` only | `pkg/trust/bootstrap/bootstrap.go:103` `DefaultNoisePort = "8445"` — no collision with MCP |
 | **ACME QUIC** | — | `pkg/acme/api/server/server.go:52` `DefaultQUICPort = 9444` — **collides with the SDK's MCP default** |
 
