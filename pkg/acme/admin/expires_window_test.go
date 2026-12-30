@@ -70,7 +70,7 @@ func TestAdminService_ListCertificates_ExpiresDaysUsesLeafNotAfter(t *testing.T)
 // parse is neither counted nor given a page slot: one such record does not
 // produce an empty page with total 1 (#3207).
 func TestAdminService_ListCertificates_ExpiresDaysExcludesUnrenderable(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -92,7 +92,7 @@ func TestAdminService_ListCertificates_ExpiresDaysExcludesUnrenderable(t *testin
 // does not wrap into the past: a certificate expiring tomorrow stays listed
 // and an expired one stays out (#3207).
 func TestAdminService_ListCertificates_ExpiresDaysOverflow(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
