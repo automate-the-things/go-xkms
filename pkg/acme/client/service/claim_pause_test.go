@@ -14,45 +14,37 @@
 package service
 
 import (
-	"bytes"
 	"crypto/rand"
-	"errors"
 	"testing"
-	"testing/iotest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 )
 
-// TestClaimPause_StaysInBounds covers every value a small base allows: the
-// wait is in [base, 3*base), and both ends of that range occur.
-func TestClaimPause_StaysInBounds(t *testing.T) {
+// TestClaimPause_EveryOffset covers every wait a small base allows, with an
+// attempt for each: the wait is in [base, 3*base), and both ends occur.
+func TestClaimPause_EveryOffset(t *testing.T) {
 	const base = 2 * time.Nanosecond
-	seen := make(map[time.Duration]int)
-	for range 2000 {
-		seen[claimPause(rand.Reader, base)]++
+	for attempt, want := range map[int]time.Duration{1: 2, 6: 3, 8: 4, 2: 5} {
+		assert.Equal(t, want, claimPause("HOLDER", attempt, base), "attempt %d", attempt)
 	}
-	for pause := range seen {
-		assert.GreaterOrEqual(t, pause, base)
-		assert.Less(t, pause, 3*base)
-	}
-	assert.Len(t, seen, int(2*base), "every wait in the range occurs")
 }
 
-// TestClaimPause_DeploymentClaim checks the bounds for the pause in use.
+// TestClaimPause_DeploymentClaim checks the pause in use: it stays in its
+// bounds, and neither two attempts nor two holders wait equally long.
 func TestClaimPause_DeploymentClaim(t *testing.T) {
-	assert.Equal(t, deploymentClaimPause, claimPause(bytes.NewReader(make([]byte, 64)), deploymentClaimPause),
-		"the smallest random part is zero")
+	seen := make(map[time.Duration]string)
+	for _, holder := range []string{"HOLDER-A", "HOLDER-B"} {
+		for attempt := 1; attempt < deploymentClaimAttempts; attempt++ {
+			pause := claimPause(holder, attempt, deploymentClaimPause)
+			assert.Empty(t, seen[pause], "%s waits as long at attempt %d", holder, attempt)
+			seen[pause] = holder
+			assert.Equal(t, pause, claimPause(holder, attempt, deploymentClaimPause), "the wait needs no other input")
+		}
+	}
 	for range 1000 {
-		pause := claimPause(rand.Reader, deploymentClaimPause)
+		pause := claimPause(rand.Text(), 1, deploymentClaimPause)
 		assert.GreaterOrEqual(t, pause, deploymentClaimPause)
 		assert.Less(t, pause, 3*deploymentClaimPause)
 	}
-}
-
-// TestClaimPause_RandomSourceFails checks that a failing random source leaves
-// the base pause and not none.
-func TestClaimPause_RandomSourceFails(t *testing.T) {
-	failing := iotest.ErrReader(errors.New("no randomness"))
-	assert.Equal(t, deploymentClaimPause, claimPause(failing, deploymentClaimPause))
 }
