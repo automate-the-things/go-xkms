@@ -445,7 +445,9 @@ func TestPolicySetters_Concurrent(t *testing.T) {
 	}
 	for name, read := range readers {
 		reading.Go(func() {
-			for range 10 {
+			// Few rounds: each registration and sign-in keeps locked memory,
+			// and all tests of the package share one limit.
+			for range 2 {
 				if err := read(); err != nil {
 					t.Errorf("%s: %v", name, err)
 				}
@@ -480,7 +482,7 @@ func TestPolicySetters_ConcurrentWithPIN(t *testing.T) {
 			auth.SetEnableUserIntentCheck(i%2 == 0)
 		}
 	})
-	for range 20 {
+	for range 5 {
 		_, err := auth.ProcessCBOR(CmdMakeCredential, makeCredential)
 		require.ErrorIs(t, err, ErrPINRequired)
 		_, err = auth.ProcessCBOR(CmdGetAssertion, getAssertion)
