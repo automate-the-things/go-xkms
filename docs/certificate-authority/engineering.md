@@ -932,7 +932,9 @@ What a key service adds to this:
 
 - AWS KMS: the TLS key must get its alias. When the alias is taken, the backend
   schedules the deletion of the key it just made and startup fails with
-  `ErrKeyAlreadyExists`. Other keys may still go without an alias, with a
+  `ErrKeyAlreadyExists`. When the deletion fails too, the error carries both
+  causes and the ID of the key, and the backend stores that ID: the next create
+  under the same name deletes this key first, or fails. Other keys may still go without an alias, with a
   warning in the log.
 - Azure Key Vault: a key of type `TLS` is used in the version its record names,
   not in the newest one. `RotateKey` moves the record to the new version. A
