@@ -144,7 +144,7 @@ func TestRotateDueKeys_SameAdvancedTickRotatesOnce(t *testing.T) {
 	setClock(svc, now)
 	k, err := svc.resolveKeyIn(systemCtx(), "software", "aead")
 	require.NoError(t, err)
-	_, err = svc.updatePolicyRecord(context.Background(), k, func(rec *keypolicy.Record, _ time.Time) error {
+	_, err = svc.updatePolicyRecord(systemCtx(), k, func(rec *keypolicy.Record, _ time.Time) error {
 		rec.Rotation = &keypolicy.Rotation{Enabled: true, AutoRotate: true, IntervalSeconds: 10, NextRotation: now.Add(-time.Minute).Unix()}
 		return nil
 	})
