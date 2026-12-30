@@ -108,6 +108,19 @@ const (
 	UseLUKS2KDF                   = pkgca.UseLUKS2KDF
 	UseLUKS2Integrity             = pkgca.UseLUKS2Integrity
 
+	UseSeedSignature         = pkgca.UseSeedSignature
+	UseDevicePolicyStatement = pkgca.UseDevicePolicyStatement
+	UseReferenceValue        = pkgca.UseReferenceValue
+	UseKeyServiceSignature   = pkgca.UseKeyServiceSignature
+	UseDPoPProof             = pkgca.UseDPoPProof
+	UseAccessTokenSignature  = pkgca.UseAccessTokenSignature
+	UseIDTokenSignature      = pkgca.UseIDTokenSignature
+	UseImageSignature        = pkgca.UseImageSignature
+	UseProvenanceSignature   = pkgca.UseProvenanceSignature
+	UsePackageSignature      = pkgca.UsePackageSignature
+	UseIPsecKeyExchange      = pkgca.UseIPsecKeyExchange
+	UseIPsecAuthentication   = pkgca.UseIPsecAuthentication
+
 	// MaxPolicyBits is the largest minimum a policy may set, in bits.
 	MaxPolicyBits = pkgca.MaxPolicyBits
 )
