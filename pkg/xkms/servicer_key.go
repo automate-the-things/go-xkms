@@ -62,11 +62,11 @@ func (s *XKMSService) GenerateKey(ctx context.Context, req *transport.GenerateKe
 		return nil, err
 	}
 	start := time.Now()
-	backendName := ""
+	backendName, metricsBackend := "", ""
 	if req != nil {
-		backendName = s.metricsBackendName(req.Backend)
+		backendName, metricsBackend = s.operationBackend(req.Backend)
 	}
-	defer func() { recordServiceOp(metrics.OpGenerate, backendName, start, err) }()
+	defer func() { recordServiceOp(metrics.OpGenerate, metricsBackend, start, err) }()
 
 	if req == nil {
 		return nil, ErrNilConfig
@@ -824,11 +824,11 @@ func (s *XKMSService) CopyKey(ctx context.Context, req *transport.CopyKeyRequest
 		return nil, err
 	}
 	start := time.Now()
-	destBackend := ""
+	destBackend, metricsBackend := "", ""
 	if req != nil {
-		destBackend = s.metricsBackendName(req.DestBackend)
+		destBackend, metricsBackend = s.operationBackend(req.DestBackend)
 	}
-	defer func() { recordServiceOp(metrics.OpCopyKey, destBackend, start, err) }()
+	defer func() { recordServiceOp(metrics.OpCopyKey, metricsBackend, start, err) }()
 
 	if req == nil {
 		return nil, ErrNilConfig
@@ -844,8 +844,8 @@ func (s *XKMSService) CopyKey(ctx context.Context, req *transport.CopyKeyRequest
 	if sourceBackend == "" {
 		sourceBackend = s.defaultBackendName()
 	}
-	// destBackend was already resolved above, before the guard clauses, for
-	// the metrics label -- s.metricsBackendName applies the same
+	// destBackend was already resolved above, before the guard clauses, with
+	// its metrics label -- s.operationBackend applies the same
 	// empty-string-to-default resolution used here.
 
 	scopedTenant, err := scopedTenantIDFromContext(ctx)

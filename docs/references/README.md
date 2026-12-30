@@ -182,6 +182,17 @@ implementation work does not depend on the publisher's site staying up.
   RFC 7517 §4 JWK whose EC members follow RFC 7518 §6.2.1 and whose `alg` is
   RFC 7518 §3.4 `ES256`. Its `kid` (§4.5) is `jwk.SPKIKeyID`, the value every
   session token's `kid` header carries.
+- `rfc-8554.txt`, `rfc-9858.txt` — IETF RFC 8554, "Leighton-Micali Hash-Based
+  Signatures", and RFC 9858, "Additional Parameter Sets for HSS/LMS Hash-Based
+  Signatures", copied verbatim from https://www.rfc-editor.org/rfc/rfc8554.txt
+  and https://www.rfc-editor.org/rfc/rfc9858.txt. `pkg/quantum/hsslms` verifies
+  the signatures of RFC 8554 §4 to §6 with the parameter sets of both, and its
+  `testdata/` holds the vectors of RFC 8554 Appendix F and RFC 9858 Appendix A.
+- `NIST.SP.800-208.pdf` — NIST SP 800-208, "Recommendation for Stateful
+  Hash-Based Signature Schemes", October 2020. §4 gives the LMS and HSS
+  parameter sets `pkg/quantum/hsslms` accepts and requires one hash function
+  for a whole HSS key; §8.1 allows signing only in a hardware module that keeps
+  the private key, which is why the package only verifies.
 - `rfc-9111.txt` — IETF RFC 9111, "HTTP Caching". The caching rules that
   `pkg/attestation/android/statuslist_http.go` applies to the Android
   attestation status list.

@@ -203,6 +203,8 @@ deploy` fails with `ErrDeployFailed` and writes nothing.
 | `key.store` is not `software` or `file` | `cert request` and `cert renew` fail before an order is made. An empty value is refused too |
 | The state cannot be read before the order | `cert request` and `cert renew` fail before an order is made |
 | The certificate was issued but could not be recorded | The command fails, and the error gives the certificate's serial number in hexadecimal |
+| The certificate was recorded but its deployment did not finish | The command fails. For a spec with `renewal.auto: true` and a `deploy` section, the renewal service deploys the certificate again while it holds the key, and orders a replacement when the key is gone |
+| The certificate was revoked but its record could not be deleted | `cert revoke` fails, and the error says that the certificate is revoked. The record still reads as issued |
 
 `cert revoke`, run as a command of its own, finds the record but fails. The
 account key is not kept either, so the command signs with a new one, and
@@ -269,7 +271,7 @@ does not reach the attestation.
 
 | Verb | Purpose |
 |---|---|
-| `service start` | Run the renewal service in the foreground until it is interrupted. It checks every 24 hours, first 24 hours after the start, and renews specs with `renewal.auto: true` that expire within `renewal.days_before` days. A spec this process has not issued yet is requested at the first check |
+| `service start` | Run the renewal service in the foreground until it is interrupted. It checks every 24 hours, first 24 hours after the start, and renews specs with `renewal.auto: true` that expire within `renewal.days_before` days. A spec with `renewal.auto: true` and no issued record is requested at the first check; a certificate that another process issued has a record and is not requested again. A certificate that was issued but never deployed is finished at a check, see [above](#trusted-acme-client-cert) |
 | `service status` | Count the configured certificate specs and those with automatic renewal; it does not ask a running service |
 
 ## `trusted-acme-client serve`

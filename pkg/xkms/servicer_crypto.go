@@ -26,6 +26,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"math/big"
 	"strings"
 	"time"
 
@@ -40,6 +41,8 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/metrics"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/validation"
+	"golang.org/x/crypto/cryptobyte"
+	cryptobyte_asn1 "golang.org/x/crypto/cryptobyte/asn1"
 )
 
 // defaultECDHKeyLength is the derived-key length in bytes used when a
@@ -300,7 +303,8 @@ func wrapOperationError(fallback error, detail string, err error) error {
 // Sign signs data using the specified key.
 // For Ed25519 keys, pure signing is used (no pre-hashing).
 // For RSA keys, PKCS#1 v1.5 padding is used unless the request selects
-// RSA-PSS. For ECDSA keys, ASN.1 signing is used.
+// RSA-PSS. For ECDSA keys, the signature is ASN.1 DER on every backend; a
+// backend's reply in another encoding is refused with ErrSignatureEncoding.
 // The data is hashed with the specified hash algorithm before signing,
 // unless the request's Hash is the "NONE" sentinel or DataIsDigest is set, in
 // which case the caller-supplied bytes are signed directly (PKCS#11's raw
@@ -335,7 +339,7 @@ func (s *XKMSService) Sign(ctx context.Context, req *transport.SignRequest) (res
 	}
 	judged, err := s.permitSignature(ctx, k, signatureRequest{hash: req.Hash, padding: req.Padding, data: req.Data, variant: req.PreHash || len(req.Context) > 0})
 	if err != nil {
-		return nil, err
+		return nil, s.refuseSign(ctx, k, err)
 	}
 	if judged.hash != "" {
 		chosen := *req
@@ -348,7 +352,7 @@ func (s *XKMSService) Sign(ctx context.Context, req *transport.SignRequest) (res
 	// before its use is counted), and once more after: the version that
 	// signs is the one checked last.
 	if err := checkSignPins(req, k); err != nil {
-		return nil, err
+		return nil, s.refuseSign(ctx, k, err)
 	}
 	// A pinned scheme is checked on the signer that will sign, before the
 	// use is counted: a backend that resolves its key again for the signer
@@ -366,7 +370,7 @@ func (s *XKMSService) Sign(ctx context.Context, req *transport.SignRequest) (res
 	} else if req.SignatureAlgorithm != "" {
 		cur, err := k.current()
 		if err != nil {
-			return nil, err
+			return nil, s.refuseSign(ctx, k, err)
 		}
 		if signer, err = pinnedSigner(ctx, k.backend, cur.attrs, req); err != nil {
 			return nil, err
@@ -403,6 +407,22 @@ func (s *XKMSService) Sign(ctx context.Context, req *transport.SignRequest) (res
 	}
 	resp.KeyVersion = cur.number
 	return resp, nil
+}
+
+// refuseSign returns the error a Sign call refused before admission fails
+// with. A missing or unusable version is a key-use denial: the refusal goes
+// through admission, which audits it, with a check that returns cause, so
+// the use is refused even when a rotation has made a version usable since.
+// Admission may refuse the use for a reason of its own, which it audits and
+// this returns. Any other cause is returned as it is, with no event.
+func (s *XKMSService) refuseSign(ctx context.Context, k *versionedKey, cause error) error {
+	if _, reason, _ := keyUseDecision(cause); reason != KeyUseReasonVersionUnavailable {
+		return cause
+	}
+	if err := s.admitKeyChecked(ctx, k, keypolicy.OpSign, func(*versionedKey) error { return cause }); err != nil {
+		return err
+	}
+	return cause
 }
 
 // testHookSignBeforeAdmit, when set by a test, runs in Sign between the
@@ -754,6 +774,9 @@ func signWithSigner(signer crypto.Signer, attrs *types.KeyAttributes, req *trans
 	if err != nil {
 		return nil, wrapOperationError(ErrSigningFailed, "", err)
 	}
+	if err := checkECDSASignatureEncoding(sig, attrs.KeyAlgorithm, signer.Public()); err != nil {
+		return nil, &ErrOperationWrap{Sentinel: ErrSigningFailed, Err: err}
+	}
 
 	resp := &transport.SignResponse{
 		Signature: sig,
@@ -765,6 +788,40 @@ func signWithSigner(signer crypto.Signer, attrs *types.KeyAttributes, req *trans
 		resp.Hash = h.String()
 	}
 	return resp, nil
+}
+
+// checkECDSASignatureEncoding refuses an ECDSA signature that is not the DER
+// form of Ecdsa-Sig-Value (RFC 3279 section 2.2.3): one SEQUENCE of exactly two
+// INTEGERs with nothing after it, r and s each in [1, n-1] for the key's curve.
+// It converts nothing: a raw r || s names no encoding of its own, so a backend
+// whose device answers that way converts it in its own signer. A key that is
+// not ECDSA passes.
+func checkECDSASignatureEncoding(sig []byte, alg x509.PublicKeyAlgorithm, public crypto.PublicKey) error {
+	pub, isECDSA := public.(*ecdsa.PublicKey)
+	if !isECDSA && alg != x509.ECDSA {
+		return nil
+	}
+
+	var inner cryptobyte.String
+	input := cryptobyte.String(sig)
+	r, s := new(big.Int), new(big.Int)
+	if !input.ReadASN1(&inner, cryptobyte_asn1.SEQUENCE) || !input.Empty() ||
+		!inner.ReadASN1Integer(r) || !inner.ReadASN1Integer(s) || !inner.Empty() {
+		return &ErrOperationWrap{
+			Sentinel: ErrSignatureEncoding,
+			Detail:   fmt.Sprintf("the backend's %d-byte reply is not a SEQUENCE of r and s", len(sig)),
+		}
+	}
+
+	inRange := r.Sign() > 0 && s.Sign() > 0
+	if inRange && pub != nil && pub.Curve != nil {
+		n := pub.Curve.Params().N
+		inRange = r.Cmp(n) < 0 && s.Cmp(n) < 0
+	}
+	if !inRange {
+		return &ErrOperationWrap{Sentinel: ErrSignatureEncoding, Detail: "r or s is outside [1, n-1]"}
+	}
+	return nil
 }
 
 // signEd25519Variant signs message under the Ed25519ctx or Ed25519ph
@@ -858,14 +915,18 @@ func (s *XKMSService) Verify(ctx context.Context, req *transport.VerifyRequest) 
 		return nil, err
 	}
 	// The audit event names the version that verified the signature; a
-	// signature no version verifies records every version tried.
+	// signature no version verifies records every version tried. A named
+	// version is judged again inside the decision, so one the policies
+	// refuse by then is an audited denial that charges no use.
 	var refused error
-	err = s.admitKeyRun(ctx, k, keypolicy.OpVerify, keyUse{requested: req.KeyVersion, trial: true}, func() (string, error) {
+	use := keyUse{requested: req.KeyVersion, trial: true, check: func(keyVersion) error { return s.verifyRefusal(ctx, k, req) }}
+	err = s.admitKeyRun(ctx, k, keypolicy.OpVerify, use, func() (string, error) {
 		versions, err := k.trialVersions(req.KeyVersion)
 		if err != nil {
 			return "", err
 		}
 		var first *transport.VerifyResponse
+		var checked []uint32
 		for _, v := range versions {
 			// Each version is judged by the public key it verifies with. A
 			// version the policies refuse is not tried, so a signature by a
@@ -873,22 +934,23 @@ func (s *XKMSService) Verify(ctx context.Context, req *transport.VerifyRequest) 
 			// refusal only when no version is permitted.
 			pubKey, err := verificationKey(ctx, k.backend, v.attrs)
 			if err != nil {
-				return "", err
+				return keyVersionList(checked...), err
 			}
 			for _, hash := range s.verifyHashes(ctx, k.backend, v.attrs, pubKey, req) {
 				tried := withVerifyHash(req, hash)
 				if err := s.permitVerifyKey(ctx, v.attrs, pubKey, verifySignatureRequest(tried)); err != nil {
 					if !isPolicyRefusal(err) {
-						return "", err
+						return keyVersionList(checked...), err
 					}
 					if refused == nil {
 						refused = err
 					}
 					continue
 				}
+				checked = append(checked, v.number)
 				result, err := verifyWith(k.backend, v.attrs, pubKey, tried)
 				if err != nil {
-					return "", err
+					return keyVersionList(checked...), err
 				}
 				if result.Valid {
 					result.KeyVersion = v.number
@@ -904,8 +966,12 @@ func (s *XKMSService) Verify(ctx context.Context, req *transport.VerifyRequest) 
 				}
 			}
 		}
+		if len(checked) == 0 && refused != nil {
+			// The policies refused every version: nothing was tried.
+			return "", refused
+		}
 		resp = first
-		return "", nil
+		return keyVersionList(checked...), nil
 	})
 	if err != nil {
 		return nil, err
@@ -1429,8 +1495,12 @@ func (s *XKMSService) Decrypt(ctx context.Context, req *transport.DecryptRequest
 	// enabled version; that version is resolved inside the decision, so a
 	// key with several enabled versions is an audited denial.
 	authenticated := decryptionAuthenticated(k.representative(), req)
-	err = s.admitKeyRun(ctx, k, keypolicy.OpDecrypt, keyUse{requested: req.KeyVersion, trial: authenticated, single: !authenticated}, func() (string, error) {
-		opened, err := decryptVersioned(ctx, k, req, s.permitDecryptVersion(ctx, req.Mode))
+	// The one version of a call that is no trial is judged inside the
+	// decision: a refused one is an audited denial that charges no use.
+	permit := s.permitDecryptVersion(ctx, req.Mode)
+	use := keyUse{requested: req.KeyVersion, trial: authenticated, single: !authenticated, check: permit}
+	err = s.admitKeyRun(ctx, k, keypolicy.OpDecrypt, use, func() (string, error) {
+		opened, err := decryptVersioned(ctx, k, req, permit)
 		if err != nil {
 			return "", err
 		}

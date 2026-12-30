@@ -671,15 +671,28 @@ func TestGetCertificate_UnreadableStoreIsAServerError(t *testing.T) {
 		"web": {Account: "acc", Subject: svc.SubjectConfig{CN: "web.example.com"}},
 	})
 	cfg.Storage.Options["path"] = filepath.Join(file, "state")
-	router := NewRouter(nil, makeSvcFromConfig(cfg), slog.Default())
+	var logBuf bytes.Buffer
+	router := NewRouter(nil, makeSvcFromConfig(cfg), slog.New(slog.NewTextHandler(&logBuf, nil)))
 
 	for _, name := range []string{"web", "nonexistent"} {
+		logBuf.Reset()
 		rec := doRequest(router, http.MethodGet, "/api/v1/certificates/"+name, nil)
 		if rec.Code != http.StatusInternalServerError {
 			t.Errorf("%s: expected 500, got %d: %s", name, rec.Code, rec.Body.String())
 		}
 		if strings.Contains(rec.Body.String(), "web.example.com") {
 			t.Errorf("%s: the answer holds the specification: %s", name, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), "the certificate's record could not be read") {
+			t.Errorf("%s: the answer does not say what failed: %s", name, rec.Body.String())
+		}
+		for _, internal := range []string{file, "acme-client-service", "not a directory"} {
+			if strings.Contains(rec.Body.String(), internal) {
+				t.Errorf("%s: the answer holds the internal cause %q: %s", name, internal, rec.Body.String())
+			}
+		}
+		if !strings.Contains(logBuf.String(), file) {
+			t.Errorf("%s: the log does not hold the cause: %s", name, logBuf.String())
 		}
 	}
 }

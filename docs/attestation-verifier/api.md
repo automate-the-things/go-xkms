@@ -96,7 +96,7 @@ on every other signing call.
 
 The appraisal verbs of `XKMSService` (`pkg/xkms/servicer_attestation.go`)
 are served over REST, QUIC, MCP, gRPC, the Unix socket and the embedded transport. Routes are declared at
-`pkg/api/rest/routes.go:529-537`, handled in
+`pkg/api/rest/routes.go:530-538`, handled in
 `pkg/api/rest/handlers_attestation_appraisal.go:152-238` and called through
 `pkg/api/rest/wire/attestation_appraisal.go:55-148`. Every sdk/go `Client` carries them
 (`transport.Client` embeds `AttestationAppraisalService`, re-exported at
@@ -137,7 +137,7 @@ application).
 
 A quote request may carry the TPM's EK certificate. It is not a check of its
 own: with the AK certificate it decides the result's `root_class`
-(`pkg/attestation/appraisal/verifier.go:1462`). An EK certificate the AK
+(`pkg/attestation/appraisal/verifier.go:1526`). An EK certificate the AK
 certificate does not name is not used.
 
 ### Appraise request
@@ -154,7 +154,7 @@ certificate does not name is not used.
 | `event_log` | no | TCG crypto-agile event log |
 | `pcr_bank` | no | bank the PCRs were quoted in; read with `launch_log` |
 | `launch_log` | no | node measurement log; each quoted register it logs launches on is judged as a launch register |
-| `ima_log` | no | kernel binary IMA list (`ima-ng`, `ima-sig`), proven against quoted register 10; the gRPC client refuses a request that carries it, use REST or QUIC |
+| `ima_log` | no | kernel binary IMA list (`ima-ng`, `ima-sig`, `ima-modsig`, `ima-buf`), proven against quoted register 10; the gRPC client refuses a request that carries it, use REST or QUIC |
 
 An absent `launch_log` or `ima_log` is not the same as an empty one: an empty
 one is evidence and is judged.
@@ -168,7 +168,7 @@ and classifies errors with the shared table below
 (`pkg/api/grpc/service_attestation_appraisal.go:65-77`). The Unix socket
 registers the same `Service` (`pkg/api/unix/grpc_server.go:346`). The gRPC and
 Unix transports call the RPCs through `pbconv.AttestationAppraisalClient`
-(`pkg/api/grpc/pbconv/attestation_appraisal.go:447`), from
+(`pkg/api/grpc/pbconv/attestation_appraisal.go:450`), from
 `pkg/api/transport/grpc/transport_attestation_appraisal.go:39-110` and
 `pkg/api/transport/unix/transport_attestation_appraisal.go:39-110`.
 

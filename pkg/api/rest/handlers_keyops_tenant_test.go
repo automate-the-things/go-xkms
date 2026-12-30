@@ -86,6 +86,14 @@ func TestKeyOpsHandlers_RejectBodySuppliedTenant(t *testing.T) {
 			}, "tenant-b"),
 		},
 		{
+			name:    "derive",
+			handler: func(h *HandlerContext) http.HandlerFunc { return h.DeriveKeyHandler },
+			path:    "/api/v1/keys/derive",
+			body: withTenantID(t, &transport.DeriveKeyRequest{
+				Algorithm: "HKDF", InputKeyMaterial: []byte("ikm"),
+			}, "tenant-b"),
+		},
+		{
 			name:    "derive-ecdh",
 			handler: func(h *HandlerContext) http.HandlerFunc { return h.DeriveKeyECDHHandler },
 			path:    "/api/v1/keys/derive-ecdh",

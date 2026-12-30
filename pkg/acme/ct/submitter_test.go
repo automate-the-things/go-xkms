@@ -22,6 +22,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -250,6 +251,114 @@ func TestHTTPLogSubmitter_SubmitPrecert(t *testing.T) {
 				assert.ErrorAs(t, err, &caErr)
 			})
 		}
+	})
+}
+
+func TestSubmitPrecert_EmptyURL(t *testing.T) {
+	log := LogGroup{Name: "Test Log", PublicKey: newP256Key(t).Public(), Enabled: true}
+	_, err := NewHTTPLogSubmitter(nil).SubmitPrecert(context.Background(), []byte("precert"), nil, log)
+	assert.ErrorIs(t, err, ErrLogURLInvalid)
+	assert.ErrorIs(t, err, ErrInvalidLogConfig)
+}
+
+func TestSubmitPrecert_ChainLength(t *testing.T) {
+	ca, caKey := newTestCA(t, "Test CA")
+	entry := newTestPrecert(t, ca, caKey, nil, nil)
+	log := newTestCTLog(t, newP256Key(t), entry)
+	group := log.group()
+	submitter := NewHTTPLogSubmitter(nil)
+
+	group.MaxChainLength = len(entry.chain)
+	_, err := submitter.SubmitPrecert(context.Background(), entry.der, entry.chain, group)
+	assert.ErrorIs(t, err, ErrCTSubmissionFailed)
+	assert.ErrorContains(t, err, "MaxChainLength")
+	assert.Zero(t, log.requests.Load())
+
+	// The precertificate counts, so the chain and one more is the limit.
+	group.MaxChainLength = len(entry.chain) + 1
+	_, err = submitter.SubmitPrecert(context.Background(), entry.der, entry.chain, group)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, log.requests.Load())
+}
+
+// TestSubmitPrecert_Response covers what a log can do with the response
+// other than answer.
+func TestSubmitPrecert_Response(t *testing.T) {
+	ca, caKey := newTestCA(t, "Test CA")
+	entry := newTestPrecert(t, ca, caKey, nil, nil)
+	submitter := NewHTTPLogSubmitter(nil)
+	submit := func(t *testing.T, ctx context.Context, handler http.HandlerFunc) error {
+		t.Helper()
+		server := httptest.NewServer(handler)
+		t.Cleanup(server.Close)
+		log := LogGroup{URL: server.URL, PublicKey: newP256Key(t).Public(), Enabled: true}
+		_, err := submitter.SubmitPrecert(ctx, entry.der, entry.chain, log)
+		return err
+	}
+	// stall sends the response header, reports it, then never sends a body.
+	stall := func(sent func()) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			assert.NoError(t, http.NewResponseController(w).Flush())
+			sent()
+			<-r.Context().Done()
+		}
+	}
+
+	t.Run("larger than the limit", func(t *testing.T) {
+		err := submit(t, context.Background(), func(w http.ResponseWriter, r *http.Request) {
+			// The client may close the connection before it is all written.
+			_, _ = w.Write([]byte(strings.Repeat(" ", maxResponseSize+1)))
+		})
+		assert.ErrorIs(t, err, ErrCTSubmissionFailed)
+		assert.ErrorContains(t, err, "response larger than 262144 bytes")
+	})
+
+	t.Run("error status and larger than the limit", func(t *testing.T) {
+		err := submit(t, context.Background(), func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			// The client may close the connection before it is all written.
+			_, _ = w.Write([]byte(strings.Repeat("x", maxResponseSize+1)))
+		})
+		require.ErrorContains(t, err, "HTTP 503")
+		assert.NotContains(t, err.Error(), "response larger than")
+		assert.Less(t, len(err.Error()), 2*maxErrorText)
+	})
+
+	t.Run("error text is cut", func(t *testing.T) {
+		err := submit(t, context.Background(), func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, strings.Repeat("x", 64<<10), http.StatusBadRequest)
+		})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "HTTP 400")
+		assert.Less(t, len(err.Error()), 2*maxErrorText)
+	})
+
+	t.Run("deadline while reading", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		defer cancel()
+		err := submit(t, ctx, stall(func() {}))
+		assert.ErrorIs(t, err, ErrCTSubmissionTimeout)
+		assert.ErrorIs(t, err, context.DeadlineExceeded)
+	})
+
+	t.Run("cancelled while reading", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		err := submit(t, ctx, stall(cancel))
+		assert.ErrorIs(t, err, context.Canceled)
+		assert.NotErrorIs(t, err, ErrCTSubmissionTimeout)
+	})
+
+	t.Run("bytes after the signature", func(t *testing.T) {
+		log := newTestCTLog(t, newP256Key(t), entry)
+		log.edit = func(resp *addPrecertChainResponse) {
+			sig, err := base64.StdEncoding.DecodeString(resp.Signature)
+			assert.NoError(t, err)
+			resp.Signature = base64.StdEncoding.EncodeToString(append(sig, 0x00))
+		}
+		_, err := submitter.SubmitPrecert(context.Background(), entry.der, entry.chain, log.group())
+		assert.ErrorIs(t, err, ErrInvalidSCT)
 	})
 }
 

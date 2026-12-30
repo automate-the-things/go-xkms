@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
@@ -292,6 +293,24 @@ func resultIDKey(tenant, id string) (string, error) {
 	return tenant + resultIDSegment + id, nil
 }
 
+// keeps reports whether Keep can keep a result: its store has the
+// conditional writes a kept result needs.
+func (r *Results) keeps() bool {
+	_, ok := r.atomicStore()
+	return ok
+}
+
+// atomicStore returns the store with its conditional writes, and false when
+// it has none: a DAOResultStore always has the methods, but not always a
+// datastore client that can serve them.
+func (r *Results) atomicStore() (AtomicResultStore, bool) {
+	if s, ok := r.store.(*DAOResultStore); ok && s.unguarded {
+		return nil, false
+	}
+	atomic, ok := r.store.(AtomicResultStore)
+	return atomic, ok
+}
+
 // Keep stores result under its own identifier, result.ID, for the tenant.
 // Unlike Record it keeps every result, not the latest per attestation key:
 // an audit record or a relying party reads back the exact result a decision
@@ -312,7 +331,7 @@ func (r *Results) Keep(ctx context.Context, tenant string, result *AttestationRe
 	// Only an atomic insert keeps the promise that a kept result is never
 	// replaced: a read then a write lets two Keeps of one identifier both
 	// succeed.
-	atomic, ok := r.store.(AtomicResultStore)
+	atomic, ok := r.atomicStore()
 	if !ok {
 		return ErrResultKeepNotAtomic
 	}
@@ -450,10 +469,24 @@ func (e *resultEntity) SetEntityID(id uint64) { e.ID = id }
 // endorsements and reference values.
 type DAOResultStore struct {
 	records qrdbsdk.GenericDAO[*resultEntity]
+
+	// unguarded reports that the datastore client has no guarded writes, so
+	// PutIfAbsent and CompareAndSwap would fail on every call.
+	unguarded bool
 }
 
+// guardedWriteProbeTimeout bounds the question NewDAOResultStore asks its
+// datastore.
+const guardedWriteProbeTimeout = 2 * time.Second
+
+// guardedWriteProbeKey is the key of the record that question names. No
+// result is kept under it: every result key starts with a tenant name.
+const guardedWriteProbeKey = "/guarded-write-probe"
+
 // NewDAOResultStore opens the result-record DAO on daos. DatabaseName must
-// already be ensured on it.
+// already be ensured on it. It asks the datastore once whether its client
+// has the guarded writes a kept result needs, so NewAppraiser refuses a
+// store over one that does not (ErrResultKeepNotAtomic).
 func NewDAOResultStore(daos *qrdbsdk.DAOFactory) (*DAOResultStore, error) {
 	if daos == nil {
 		return nil, &ConfigError{Field: "DAOs", Reason: "is required"}
@@ -463,7 +496,20 @@ func NewDAOResultStore(daos *qrdbsdk.DAOFactory) (*DAOResultStore, error) {
 	if err != nil {
 		return nil, &ConfigError{Field: "DAOs", Reason: "cannot open the " + resultsEntityType + " DAO", Cause: err}
 	}
-	return &DAOResultStore{records: records}, nil
+	return &DAOResultStore{records: records, unguarded: lacksGuardedWrites(records)}, nil
+}
+
+// lacksGuardedWrites reports whether the client under records has no guarded
+// writes. A store offers them by type whatever its client can do, so it is
+// asked to swap a record that is not there, which stores nothing. Only the
+// answer that it has none counts: a datastore that cannot answer now (sealed,
+// without a leader) may have them, and fails the write itself if not.
+func lacksGuardedWrites(records qrdbsdk.GenericDAO[*resultEntity]) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), guardedWriteProbeTimeout)
+	defer cancel()
+	probe := &resultEntity{ID: 1, Key: guardedWriteProbeKey}
+	_, err := records.CompareAndSwap(ctx, probe, probe)
+	return errors.Is(err, qrdbsdk.ErrKVAtomicWriteUnsupported)
 }
 
 // Get reads the record under key.
