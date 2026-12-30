@@ -35,6 +35,9 @@ type errorLogWriter struct {
 	http.ResponseWriter
 	logger  *slog.Logger
 	request *http.Request
+	// leader resolves the leader's API endpoint for a not-leader response
+	// (redirectNotLeader); nil when the server has no service.
+	leader leaderEndpointResolver
 }
 
 // Unwrap returns the underlying ResponseWriter, following the
@@ -42,12 +45,17 @@ type errorLogWriter struct {
 func (w *errorLogWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // errorLogMiddleware wraps the ResponseWriter in an errorLogWriter bound to
-// the request and s.logger. It is installed on both REST mounts: setupRouter
+// the request, s.logger and the service that resolves the cluster leader. It is
+// installed on both REST mounts: setupRouter
 // (the legacy loopback router) and BindRoute (the unified API server).
 func (s *Server) errorLogMiddleware() func(http.Handler) http.Handler {
+	var leader leaderEndpointResolver
+	if s.xkmsService != nil {
+		leader = s.xkmsService
+	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			next.ServeHTTP(&errorLogWriter{ResponseWriter: w, logger: s.logger, request: r}, r)
+			next.ServeHTTP(&errorLogWriter{ResponseWriter: w, logger: s.logger, request: r, leader: leader}, r)
 		})
 	}
 }

@@ -48,7 +48,6 @@ func TestRunFIDO2ListDevices_DelegatesToWithWriter(t *testing.T) {
 
 	mockHandler := &mockFIDO2Handler{devices: []fido2.Device{}}
 	fido2HandlerFactory = createMockFIDO2HandlerFactory(mockHandler, nil)
-	globalConfig = NewConfig()
 	globalConfig.OutputFormat = "text"
 
 	// runFIDO2ListDevices writes to os.Stdout; just verify it doesn't panic
@@ -67,7 +66,6 @@ func TestRunFIDO2WaitDevice_DelegatesToWithWriter(t *testing.T) {
 		},
 	}
 	fido2HandlerFactory = createMockFIDO2HandlerFactory(mockHandler, nil)
-	globalConfig = NewConfig()
 	globalConfig.OutputFormat = "text"
 
 	cmd := &cobra.Command{}
@@ -98,7 +96,6 @@ func TestRunFIDO2Register_DelegatesToWithWriter(t *testing.T) {
 		},
 	}
 	fido2HandlerFactory = createMockFIDO2HandlerFactory(mockHandler, nil)
-	globalConfig = NewConfig()
 	globalConfig.OutputFormat = "text"
 
 	cmd := &cobra.Command{}
@@ -119,7 +116,6 @@ func TestRunFIDO2Authenticate_DelegatesToWithWriter(t *testing.T) {
 		derivedKey: []byte("derived-key-data-1234567890123456"),
 	}
 	fido2HandlerFactory = createMockFIDO2HandlerFactory(mockHandler, nil)
-	globalConfig = NewConfig()
 	globalConfig.OutputFormat = "text"
 
 	cmd := &cobra.Command{}
@@ -143,7 +139,6 @@ func TestRunFIDO2Info_DelegatesToWithWriter(t *testing.T) {
 		},
 	}
 	fido2HandlerFactory = createMockFIDO2HandlerFactory(mockHandler, nil)
-	globalConfig = NewConfig()
 	globalConfig.OutputFormat = "text"
 
 	cmd := &cobra.Command{}

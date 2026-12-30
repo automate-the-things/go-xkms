@@ -197,7 +197,7 @@ with PSS only; a PKCS#1 v1.5 request for one, the default padding, is refused.
 
 A phone key signs under one name. The Sign servicer gives a request that names
 no hash the hash of the key's algorithm (SHA-384 for PS384 and for a P-384
-key), and Verify tries it too. The `signed-document` policy judges that name: a
+key), and Verify tries it too. The `key-service-signature` policy judges that name: a
 policy that forbids it refuses the key, whatever else it allows. A new phone
 RSA key is judged as the RS256, RS384 or RS512 key it becomes.
 
@@ -810,7 +810,7 @@ session pool and PIN handling are in
 key ARN, alias name or alias ARN.
 
 `Validate` (`pkg/backend/awskms/config.go:131`) requires a well-formed `region`.
-The access-key pair must be set together or not at all.
+Without a source, the access-key pair must be set together or not at all.
 
 **Credentials.** With `Config.Credentials` set (SDK key `credential_source`, a
 `cloudidentity.Source`), each request is signed with the key that source
@@ -888,13 +888,14 @@ the decrypter options.
 | SDK | `vault_url`, `tenant_id`, `client_id`, `client_secret`, `credential_source`, `allow_local_vault_url`, `key_storage`, `cert_storage` (`pkg/xkms/register_azurekv.go`) |
 
 `Validate` (`pkg/backend/azurekv/config.go:90`) requires a well-formed
-`vault_url`. Tenant, client ID and client secret must be set together or not
-at all.
+`vault_url`. Without a source, tenant, client ID and client secret must be set
+together or not at all.
 
 **Credentials.** With `Config.Credentials` set (SDK key `credential_source`, a
 `cloudidentity.Source`), the requests for keys and for secrets carry the token
 that source returns for the scope the vault names, and no other credential is
-used (`tokenCredential`, `pkg/backend/azurekv/credentials.go`). Without a source,
+used (`tokenCredential`, `pkg/backend/azurekv/credentials.go`). The service
+principal is ignored, and the SDK factory seals no `client_secret`. Without a source,
 a complete service principal uses `ClientSecretCredential`
 (`pkg/backend/azurekv/azurekv.go:261`). Otherwise `DefaultAzureCredential` is
 used (`azurekv.go:320`).
