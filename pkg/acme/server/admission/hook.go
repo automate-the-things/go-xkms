@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
@@ -239,7 +240,7 @@ func cloneBinding(binding any) (any, error) {
 		c := cloneStoredBinding(*b)
 		return &c, nil
 	default:
-		return cloneJSON(b)
+		return jsonCloner{}.clone(b)
 	}
 }
 
@@ -265,9 +266,30 @@ func clonePointer[T any](p *T) *T {
 	return &c
 }
 
-// cloneJSON returns a deep copy of value, which holds only what encoding/json
+// jsonContainer identifies an object or a list: where its data is and, for a
+// list, how long it is. An object has the length -1.
+type jsonContainer struct {
+	data   uintptr
+	length int
+}
+
+// jsonCloner copies decoded JSON. It holds the containers around the value
+// being copied, so that one that contains itself is found.
+type jsonCloner map[jsonContainer]struct{}
+
+// enter adds c to the containers around the next value. It returns an error
+// when c is one of them already.
+func (j jsonCloner) enter(c jsonContainer) error {
+	if _, inside := j[c]; inside {
+		return fmt.Errorf("%w: external account binding contains itself", ErrInvalidRequest)
+	}
+	j[c] = struct{}{}
+	return nil
+}
+
+// clone returns a deep copy of value, which holds only what encoding/json
 // decodes into an any.
-func cloneJSON(value any) (any, error) {
+func (j jsonCloner) clone(value any) (any, error) {
 	switch v := value.(type) {
 	case nil, bool, float64, string, json.Number:
 		return v, nil
@@ -275,9 +297,14 @@ func cloneJSON(value any) (any, error) {
 		if v == nil {
 			return v, nil
 		}
+		self := jsonContainer{data: reflect.ValueOf(v).Pointer(), length: -1}
+		if err := j.enter(self); err != nil {
+			return nil, err
+		}
+		defer delete(j, self)
 		c := make(map[string]any, len(v))
 		for key, member := range v {
-			copied, err := cloneJSON(member)
+			copied, err := j.clone(member)
 			if err != nil {
 				return nil, err
 			}
@@ -285,12 +312,17 @@ func cloneJSON(value any) (any, error) {
 		}
 		return c, nil
 	case []any:
-		if v == nil {
-			return v, nil
+		if len(v) == 0 {
+			return slices.Clone(v), nil
 		}
+		self := jsonContainer{data: reflect.ValueOf(v).Pointer(), length: len(v)}
+		if err := j.enter(self); err != nil {
+			return nil, err
+		}
+		defer delete(j, self)
 		c := make([]any, len(v))
 		for i, element := range v {
-			copied, err := cloneJSON(element)
+			copied, err := j.clone(element)
 			if err != nil {
 				return nil, err
 			}
