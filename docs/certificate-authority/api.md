@@ -104,7 +104,7 @@ were removed with no backward compatibility: the route answers 404, the RPC
 `-32602` (invalid params, "tool not found"), as for any unknown tool. They already
 refused every call (go-xkms#2875), because the request carried no completed
 credential activation, which the CA requires before it issues an EK
-certificate (TCG EK Credential Profile v2.6 §2.2). EK certificates come only from
+certificate (TCG EK Credential Profile v2.7 §2.2). EK certificates come only from
 ACME `endorse-01` (see [`acme-issuance`](../acme-issuance/engineering.md)) and
 from two in-process Go paths, one for a TPM and one for a vTPM:
 

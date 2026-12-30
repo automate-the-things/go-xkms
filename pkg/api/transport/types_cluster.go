@@ -33,7 +33,8 @@ var (
 	// APIProtocolGRPC names the gRPC API.
 	APIProtocolGRPC = string(qrdbsdk.APIProtocolGRPC)
 
-	// APIProtocolQUIC names the native QUIC API.
+	// APIProtocolQUIC names xkms's QUIC API, which is HTTP/3 on the REST
+	// port: the server resolves it to the leader's REST endpoint.
 	APIProtocolQUIC = string(qrdbsdk.APIProtocolQUIC)
 
 	// APIProtocolMCP names the Model Context Protocol API.

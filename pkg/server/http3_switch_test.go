@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -32,6 +33,10 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
+
+// http3SwitchRequestLimit ends a single request whose server never answers; it
+// is no measure of speed, so it leaves a loaded machine ample time.
+const http3SwitchRequestLimit = 30 * time.Second
 
 // http3SwitchServer is a started unified API server with REST on, and the
 // handles the rest.http3 tests (#2653) probe it with.
@@ -113,12 +118,14 @@ func startHTTP3SwitchServer(t *testing.T, http3Enabled *bool) *http3SwitchServer
 		base:     fmt.Sprintf("https://localhost:%d", restPort),
 		pool:     pool,
 		client: &http.Client{
-			Timeout: 2 * time.Second,
+			Timeout: http3SwitchRequestLimit,
 			Transport: &http.Transport{
 				TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
 			},
 		},
 	}
+	// Four request limits: a request that runs into its own limit leaves room
+	// for others.
 	require.Eventually(t, func() bool {
 		resp, derr := s.client.Get(s.base + "/health")
 		if derr != nil {
@@ -126,7 +133,7 @@ func startHTTP3SwitchServer(t *testing.T, http3Enabled *bool) *http3SwitchServer
 		}
 		_ = resp.Body.Close()
 		return true
-	}, 10*time.Second, 100*time.Millisecond, "unified server never became reachable on the REST port")
+	}, 4*http3SwitchRequestLimit, 100*time.Millisecond, "unified server never became reachable on the REST port")
 	return s
 }
 
@@ -225,9 +232,18 @@ func TestServer_HTTP3OnServesQUIC(t *testing.T) {
 				assert.Contains(t, altSvc, "h3", "%s must advertise HTTP/3 via Alt-Svc", path)
 			}
 
-			h3 := &http3.Transport{TLSClientConfig: &tls.Config{RootCAs: srv.pool, MinVersion: tls.VersionTLS13}}
+			h3 := &http3.Transport{
+				TLSClientConfig: &tls.Config{RootCAs: srv.pool, MinVersion: tls.VersionTLS13},
+				// Unset, quic-go gives up a handshake after 5 seconds without a
+				// packet. The keep-alive is the http3 default, which a config of
+				// our own replaces.
+				QUICConfig: &quic.Config{
+					HandshakeIdleTimeout: http3SwitchRequestLimit,
+					KeepAlivePeriod:      10 * time.Second,
+				},
+			}
 			t.Cleanup(func() { _ = h3.Close() })
-			h3Client := &http.Client{Timeout: 2 * time.Second, Transport: h3}
+			h3Client := &http.Client{Timeout: http3SwitchRequestLimit, Transport: h3}
 			resp, err := h3Client.Get(srv.base + "/api/v1/algorithms")
 			require.NoError(t, err, "an HTTP/3 client must reach the REST port")
 			_ = resp.Body.Close()

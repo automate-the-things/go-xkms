@@ -1006,8 +1006,8 @@ under `codec_cbor codec_json codec_msgpack tpm_simulator`, bounded at
 `TPM2_SIMULATOR_TIMEOUT`, default 20 minutes, against a run of about 90
 seconds on a workstation), `make coverage-tpm2-simulator` (mocks and tests
 excluded from the profile), `make test-tpm2-simulator-fips` (the suite again
-under `GODEBUG=fips140=only`, with `pkg/backend/tpm2`, the CA's TCG issuance
-and endorse-01) and `make bench-tpm2-simulator`. CI's coverage job runs the
+under `GODEBUG=fips140=only`, with `pkg/backend/tpm2`, `pkg/ca`, `pkg/xkms` and
+the TPM tests of the ACME handlers) and `make bench-tpm2-simulator`. CI's coverage job runs the
 coverage and FIPS targets in its lanes part (`make coverage-lanes`). The
 simulator is cgo and links `-lcrypto`.
 
