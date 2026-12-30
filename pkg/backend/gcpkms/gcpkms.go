@@ -470,6 +470,13 @@ func (b *Backend) GenerateKey(ctx context.Context, attrs *types.KeyAttributes) (
 		return nil, backend.ErrInvalidAttributes
 	}
 
+	// Capabilities declares no post-quantum parameter set. Refuse one here,
+	// before KeyAlgorithm is read: a classical key must not be created in
+	// place of the post-quantum key asked for.
+	if attrs.QuantumAttributes != nil {
+		return nil, &errs.Detail{Err: backend.ErrNotSupported, Detail: fmt.Sprintf("post-quantum key generation: %s", attrs.QuantumAttributes.Algorithm)}
+	}
+
 	var err error
 	switch attrs.KeyAlgorithm {
 	case x509.RSA:

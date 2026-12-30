@@ -24,6 +24,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/json"
@@ -3730,9 +3731,18 @@ func NewVerifier(opts *VerifyOpts) Verifier {
 	return &SimpleVerifier{opts: opts}
 }
 
-// Verify verifies a signature against a digest. When opts.IntegrityCheck is
-// set, a successful signature check is followed by a check of digest against
-// the checksum opts.ChecksumProvider recorded for opts.BlobCN at sign time.
+// mldsaPublicKey is an ML-DSA public key of a backend's own type
+// (quantum.MLDSAPublicKey), as a crypto/mldsa key.
+type mldsaPublicKey interface {
+	MLDSA() (*mldsa.PublicKey, error)
+}
+
+// Verify verifies a signature against a digest; for an Ed25519 or ML-DSA key
+// digest is the message itself. An ML-DSA signature is verified under the
+// empty context, and opts.Hash must be zero for it. When opts.IntegrityCheck
+// is set, a successful signature check is followed by a check of digest
+// against the checksum opts.ChecksumProvider recorded for opts.BlobCN at sign
+// time.
 func (v *SimpleVerifier) Verify(publicKey crypto.PublicKey, digest, signature []byte) error {
 	if publicKey == nil {
 		return &errs.Message{Msg: "public key is nil"}
@@ -3754,6 +3764,14 @@ func (v *SimpleVerifier) Verify(publicKey crypto.PublicKey, digest, signature []
 		if !ed25519.Verify(pub, digest, signature) {
 			sigErr = &errs.Message{Msg: "Ed25519 signature verification failed"}
 		}
+	case *mldsa.PublicKey:
+		sigErr = v.verifyMLDSA(pub, digest, signature)
+	case mldsaPublicKey:
+		key, err := pub.MLDSA()
+		if err != nil {
+			return err
+		}
+		sigErr = v.verifyMLDSA(key, digest, signature)
 	default:
 		return &errs.Message{Msg: fmt.Sprintf("unsupported public key type: %T", publicKey)}
 	}
@@ -3765,6 +3783,19 @@ func (v *SimpleVerifier) Verify(publicKey crypto.PublicKey, digest, signature []
 		return v.verifyIntegrity(digest)
 	}
 
+	return nil
+}
+
+// verifyMLDSA verifies an ML-DSA signature over message under the empty
+// context. A hash in the options says message is a digest, which an ML-DSA key
+// does not sign.
+func (v *SimpleVerifier) verifyMLDSA(key *mldsa.PublicKey, message, signature []byte) error {
+	if v.opts.Hash != 0 {
+		return &errs.Message{Msg: fmt.Sprintf("ML-DSA verifies the message, not a %v digest", v.opts.Hash)}
+	}
+	if err := mldsa.Verify(key, message, signature, nil); err != nil {
+		return &errs.Wrapped{Msg: "ML-DSA signature verification failed", Err: err}
+	}
 	return nil
 }
 

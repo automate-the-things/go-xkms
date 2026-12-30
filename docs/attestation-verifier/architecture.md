@@ -229,10 +229,12 @@ CSR arrives with AttestationFormat/AttestationChain/AttestationNonce set
 
   → verifyCSRAttestation                    (pkg/xkms/servicer_ca.go:306)
       attestationVerifierFor(format) — fails closed if format unconfigured
-      verifier.VerifyChainAnchored(stmt, opts)   — chain structure + anchoring
+      verifier.VerifyChainAnchored(stmt, opts)   — chain structure + anchoring;
+                                                   for dice also dice.Verify: P-256 device
+                                                   keys, nonce (required) and claims set
       → enforceAttestationInvariants           (servicer_ca_attestpolicy.go:76)
           builds Evidence{Format, Leaf, SubjectSPKI, ExpectedChallenge}
-          attestation.VerifyInvariants(ev)       — binding + challenge
+          attestation.VerifyInvariants(ev)       — binding to the CSR key + challenge
       → (android-key-attestation only) verifyAndroidCSRAttestation — deployment policy
 
   → issue, or refuse with a typed error
@@ -768,8 +770,13 @@ disclosure levels and whether it is mandatory.
 - **Classes.** `measured` (recorded by a measuring root), `verified`
   (checked by the appraiser), `endorsed` (vouched for by a signer) or
   `declared` (asserted by whoever supplied it). `Check(name, class)` refuses
-  a class the claim does not allow, and accepts a name the registry does not
-  know only as `declared`.
+  a class the claim does not allow, and refuses a name the registry does not
+  know in every class, `declared` included.
+- **Reserved prefix.** Names that begin with `declared.` are reserved for
+  signed declarations (SPEC row `manifest-declarations`, #3502, not built
+  yet), which are never registry claims. A registry that names a claim under
+  the prefix is refused at load, and `Check` refuses such a name for every
+  class.
 - **Disclosure.** Each claim has a default level and a floor, the widest
   level policy may open it to, from the widest to the narrowest: `public`,
   `member`, `customer`, `party`. The floor never sits above the default.
