@@ -208,7 +208,7 @@ func (b *Backend) initClient(ctx context.Context) error {
 	}
 
 	// Create KMS client with optional endpoint override
-	var clientOpts []func(*kms.Options)
+	clientOpts := []func(*kms.Options){withoutPooledSecrets}
 	if b.config.Endpoint != "" {
 		clientOpts = append(clientOpts, func(o *kms.Options) {
 			o.BaseEndpoint = aws.String(b.config.Endpoint)
