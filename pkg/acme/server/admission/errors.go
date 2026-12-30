@@ -34,8 +34,9 @@ var (
 	ErrEmptyHookVersion = errors.New("admission: hook has no version")
 
 	// ErrInvalidRequest is returned when Decide is asked without an order, an
-	// account or one of the three points. No hook is asked.
-	ErrInvalidRequest = errors.New("admission: request needs a point, an order and an account")
+	// account or one of the three points, or about an account whose external
+	// account binding cannot be copied for a hook. No hook is asked.
+	ErrInvalidRequest = errors.New("admission: invalid request")
 
 	// ErrInvalidAnswer is the cause of a *HookFailedError when the hook
 	// returned an answer that is none of the four.

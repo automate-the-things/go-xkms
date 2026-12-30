@@ -16,8 +16,9 @@ package admission
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
-	"reflect"
+	"maps"
 	"slices"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
@@ -140,20 +141,24 @@ type Hook interface {
 	Admit(ctx context.Context, req Request) (Decision, error)
 }
 
-// clone returns a copy of r for one hook.
-func (r Request) clone() Request {
+// clone returns a copy of r for one hook. The error wraps ErrInvalidRequest.
+func (r Request) clone() (Request, error) {
+	binding, err := cloneBinding(r.Account.ExternalAccountBinding)
+	if err != nil {
+		return Request{}, err
+	}
 	r.Order = cloneOrder(r.Order)
 
 	account := *r.Account
 	account.Contact = slices.Clone(account.Contact)
-	account.ExternalAccountBinding = cloneBinding(account.ExternalAccountBinding)
+	account.ExternalAccountBinding = binding
 	r.Account = &account
 
 	r.ValidatedChallenges = slices.Clone(r.ValidatedChallenges)
 	for i := range r.ValidatedChallenges {
 		r.ValidatedChallenges[i].Device = cloneDevice(r.ValidatedChallenges[i].Device)
 	}
-	return r
+	return r, nil
 }
 
 // cloneOrder returns a deep copy of order.
@@ -214,54 +219,85 @@ func cloneDevice(device *entities.DeviceAttestation) *entities.DeviceAttestation
 	return &c
 }
 
-// cloneBinding returns a deep copy of an account's external account binding,
-// which has no fixed type: decoded JSON, raw JSON or a struct.
-func cloneBinding(binding any) any {
-	if binding == nil {
-		return nil
+// cloneBinding returns a deep copy of an account's external account binding.
+// The field has no type of its own, so the types it can hold are listed here:
+// decoded JSON, which the server stores, raw JSON, the JWS a client sends and
+// the binding an administrator created. Any other is refused, because a copy
+// could share data the server still uses.
+func cloneBinding(binding any) (any, error) {
+	switch b := binding.(type) {
+	case json.RawMessage:
+		return slices.Clone(b), nil
+	case *entities.ExternalAccountBindingJWS:
+		return clonePointer(b), nil
+	case entities.ExternalAccountBinding:
+		return cloneStoredBinding(b), nil
+	case *entities.ExternalAccountBinding:
+		if b == nil {
+			return b, nil
+		}
+		c := cloneStoredBinding(*b)
+		return &c, nil
+	default:
+		return cloneJSON(b)
 	}
-	return cloneValue(reflect.ValueOf(binding)).Interface()
 }
 
-// cloneValue returns a deep copy of v. Unexported struct fields are copied as
-// they are: a hook cannot reach them.
-func cloneValue(v reflect.Value) reflect.Value {
-	c := reflect.New(v.Type()).Elem()
-	c.Set(v)
-	switch v.Kind() {
-	case reflect.Interface:
-		if !v.IsNil() {
-			c.Set(cloneValue(v.Elem()))
-		}
-	case reflect.Pointer:
-		if !v.IsNil() {
-			c.Set(reflect.New(v.Type().Elem()))
-			c.Elem().Set(cloneValue(v.Elem()))
-		}
-	case reflect.Slice:
-		if !v.IsNil() {
-			c.Set(reflect.MakeSlice(v.Type(), v.Len(), v.Len()))
-		}
-		for i := range v.Len() {
-			c.Index(i).Set(cloneValue(v.Index(i)))
-		}
-	case reflect.Array:
-		for i := range v.Len() {
-			c.Index(i).Set(cloneValue(v.Index(i)))
-		}
-	case reflect.Map:
-		if !v.IsNil() {
-			c.Set(reflect.MakeMapWithSize(v.Type(), v.Len()))
-		}
-		for _, key := range v.MapKeys() {
-			c.SetMapIndex(key, cloneValue(v.MapIndex(key)))
-		}
-	case reflect.Struct:
-		for i := range v.NumField() {
-			if v.Type().Field(i).IsExported() {
-				c.Field(i).Set(cloneValue(v.Field(i)))
-			}
-		}
+// cloneStoredBinding returns a deep copy of b.
+func cloneStoredBinding(b entities.ExternalAccountBinding) entities.ExternalAccountBinding {
+	b.Contact = slices.Clone(b.Contact)
+	b.UsedAt = clonePointer(b.UsedAt)
+	b.ExpiresAt = clonePointer(b.ExpiresAt)
+	b.Metadata = maps.Clone(b.Metadata)
+	b.DeviceInfo = clonePointer(b.DeviceInfo)
+	if b.DeviceInfo != nil {
+		b.DeviceInfo.Metadata = maps.Clone(b.DeviceInfo.Metadata)
 	}
-	return c
+	return b
+}
+
+// clonePointer returns a pointer to a copy of *p, or nil.
+func clonePointer[T any](p *T) *T {
+	if p == nil {
+		return nil
+	}
+	c := *p
+	return &c
+}
+
+// cloneJSON returns a deep copy of value, which holds only what encoding/json
+// decodes into an any.
+func cloneJSON(value any) (any, error) {
+	switch v := value.(type) {
+	case nil, bool, float64, string, json.Number:
+		return v, nil
+	case map[string]any:
+		if v == nil {
+			return v, nil
+		}
+		c := make(map[string]any, len(v))
+		for key, member := range v {
+			copied, err := cloneJSON(member)
+			if err != nil {
+				return nil, err
+			}
+			c[key] = copied
+		}
+		return c, nil
+	case []any:
+		if v == nil {
+			return v, nil
+		}
+		c := make([]any, len(v))
+		for i, element := range v {
+			copied, err := cloneJSON(element)
+			if err != nil {
+				return nil, err
+			}
+			c[i] = copied
+		}
+		return c, nil
+	default:
+		return nil, fmt.Errorf("%w: external account binding holds a %T", ErrInvalidRequest, v)
+	}
 }
