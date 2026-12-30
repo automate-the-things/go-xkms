@@ -136,7 +136,7 @@ func TestKeyVerbs_JudgedUnderTheirOwnUse(t *testing.T) {
 		call func(newKeyID string) error
 	}{
 		{"Sign", func(string) error {
-			_, err := e.svc.Sign(context.Background(), &transport.SignRequest{Backend: "software", KeyID: "signer", Data: []byte("d"), Hash: "SHA-256"})
+			_, err := e.svc.Sign(systemCtx(), &transport.SignRequest{Backend: "software", KeyID: "signer", Data: []byte("d"), Hash: "SHA-256"})
 			return err
 		}},
 		{"Verify", func(string) error {
