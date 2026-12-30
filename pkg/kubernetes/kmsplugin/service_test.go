@@ -1150,6 +1150,14 @@ func TestStatus_ProvenVersionWaitsForARunningProof(t *testing.T) {
 	h.wantEncrypts(t, 1)
 }
 
+// deafClient is a client whose version reads do not notice that their context
+// has ended, so that only the plugin's own check can stop a call.
+type deafClient struct{ Client }
+
+func (c deafClient) ListKeyVersions(ctx context.Context, req *transport.ListKeyVersionsRequest) (*transport.ListKeyVersionsResponse, error) {
+	return c.Client.ListKeyVersions(context.WithoutCancel(ctx), req)
+}
+
 // Failing proofs of other calls that overtake every version read of a Status
 // keep it reading only until its context ends, and it spends no key use.
 func TestStatus_FailingProofsKeepNoCallBeyondItsContext(t *testing.T) {
@@ -1161,7 +1169,7 @@ func TestStatus_FailingProofsKeepNoCallBeyondItsContext(t *testing.T) {
 	var p *Service
 	reads, seals, inOther := 0, 0, false
 	p = pluginOver(t, &alteredClient{
-		Client:        ks.client,
+		Client:        deafClient{ks.client},
 		beforeEncrypt: func() error { seals++; return errors.New("connection reset") },
 		listed: func(*transport.ListKeyVersionsResponse) {
 			if inOther || reads > cancelAt {
