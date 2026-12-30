@@ -1869,20 +1869,25 @@ test-tpm2-simulator:
 	@$(GO) test -timeout $(TPM2_SIMULATOR_TIMEOUT) -tags="$(call go_tags,$(TPM2_SIMULATOR_TAGS))" ./pkg/tpm2/...
 	@echo "$(GREEN)✓ tpm2 simulator tests passed$(RESET)"
 
+# The ACME handler tests test-tpm2-simulator-fips runs: those named for TCG
+# issuance, endorse-01, enrollment, device attestation, or the compliance hooks
+# over PCRs, quotes, event logs and device profiles.
+TPM2_FIPS_HANDLER_TESTS := TCG|TPM|PCR|E[Kk]|AK|IDevID|Endorse|Enroll|Attestation|DeviceAttest|DeviceProfile|AgainstProfile|DeviceConfiguration|EventLog|EventType|SpecIDEvent|LegacyEvent|CryptoAgileEvent|Quote|AlgorithmStringToID|ComplianceHooks
+
 # The same suite in FIPS-only mode (docs/SPEC.md, row tpm2; #2875): every TPM
 # path of pkg/tpm2 and pkg/backend/tpm2, then all of pkg/ca (EK, AK, IDevID,
-# LAK and device enrollment issuance with it), then the ACME handler tests
-# named for TCG, EK, AK, IDevID, endorse-01 or enrollment. That package cannot
-# run whole: some of its finalize tests reach the pre-signing lint, which
-# panics in this mode (docs/fips/engineering.md). A refused primitive panics, so it fails
-# the run. CI runs it through coverage-lanes.
+# LAK and device enrollment issuance with it) and of pkg/xkms (the service on a
+# TPM backend), then TPM2_FIPS_HANDLER_TESTS. The handler package cannot run
+# whole: its finalize tests that reach the pre-signing lint, attested device
+# issuance among them, panic in this mode (docs/fips/engineering.md). An
+# unhandled refusal fails the run. CI runs it through coverage-lanes.
 .PHONY: test-tpm2-simulator-fips
 ## test-tpm2-simulator-fips: Run the TPM simulator suites under GODEBUG=fips140=only
 test-tpm2-simulator-fips:
 	@echo "$(CYAN)→ Testing the TPM paths on the simulator under GODEBUG=fips140=only...$(RESET)"
 	@GODEBUG=fips140=only $(GO) test -timeout $(TPM2_SIMULATOR_TIMEOUT) -tags="$(call go_tags,$(TPM2_SIMULATOR_TAGS))" ./pkg/tpm2/... ./pkg/backend/tpm2/...
-	@GODEBUG=fips140=only $(GO) test -timeout $(TPM2_SIMULATOR_TIMEOUT) -tags="$(call go_tags,$(TEST_TAGS))" ./pkg/ca
-	@GODEBUG=fips140=only $(GO) test -timeout $(TPM2_SIMULATOR_TIMEOUT) -tags="$(call go_tags,$(TEST_TAGS))" -run 'TCG|E[Kk]|AK|IDevID|Endorse|Enroll' ./pkg/acme/server/handlers
+	@GODEBUG=fips140=only $(GO) test -timeout $(TPM2_SIMULATOR_TIMEOUT) -tags="$(call go_tags,$(TEST_TAGS))" ./pkg/ca ./pkg/xkms
+	@GODEBUG=fips140=only $(GO) test -timeout $(TPM2_SIMULATOR_TIMEOUT) -tags="$(call go_tags,$(TEST_TAGS))" -run "$(TPM2_FIPS_HANDLER_TESTS)" ./pkg/acme/server/handlers
 	@echo "$(GREEN)✓ TPM simulator tests passed under fips140=only$(RESET)"
 
 .PHONY: coverage-tpm2-simulator
@@ -4093,13 +4098,14 @@ coverage-aesgcm:
 	@$(GO) tool cover -func=$(COVERAGE_DIR)/aesgcm.out | grep total
 
 .PHONY: coverage-fips
-## coverage-fips: Generate pkg/crypto/fips coverage report, merged across the
-## default and GODEBUG=fips140=on lanes (go-xkms#706)
-# DefaultKDF/DefaultLUKSKDF select their branch on crypto/fips140.Enabled(),
+## coverage-fips: Generate the pkg/crypto/fips and pkg/cryptoagility coverage
+## report, merged across the default and GODEBUG=fips140=on lanes (go-xkms#706)
+# DefaultKDF/DefaultLUKSKDF and the default key-exchange group of a channel
+# (pkg/cryptoagility) select their branch on crypto/fips140.Enabled(),
 # runtime module STATE that is fixed for the life of the process (#219), not a
 # build tag -- so a single `go test` run only ever exercises the branch
 # matching whatever GODEBUG=fips140 was, or was not, set to when it started.
-# This runs the package's tests twice, once under each state, and merges the
+# This runs the packages' tests twice, once under each state, and merges the
 # two -coverprofile outputs by concatenating the second's body under the
 # first's "mode:" header: `go tool cover` sums per-block hit counts for
 # identical file:line blocks that appear more than once in one profile, so
@@ -4107,8 +4113,8 @@ coverage-aesgcm:
 # for the same nested-path reason as coverage-aesgcm above.
 coverage-fips:
 	@mkdir -p $(COVERAGE_DIR)
-	@$(GO) test -timeout $(UNIT_TEST_TIMEOUT) $(TAG_FLAGS) -coverprofile=$(COVERAGE_DIR)/fips.out -covermode=atomic ./pkg/crypto/fips/...
-	@GODEBUG=fips140=on $(GO) test -timeout $(UNIT_TEST_TIMEOUT) $(TAG_FLAGS) -coverprofile=$(COVERAGE_DIR)/fips-fips140on.out -covermode=atomic ./pkg/crypto/fips/...
+	@$(GO) test -timeout $(UNIT_TEST_TIMEOUT) $(TAG_FLAGS) -coverprofile=$(COVERAGE_DIR)/fips.out -covermode=atomic ./pkg/crypto/fips/... ./pkg/cryptoagility/...
+	@GODEBUG=fips140=on $(GO) test -timeout $(UNIT_TEST_TIMEOUT) $(TAG_FLAGS) -coverprofile=$(COVERAGE_DIR)/fips-fips140on.out -covermode=atomic ./pkg/crypto/fips/... ./pkg/cryptoagility/...
 	@{ head -1 $(COVERAGE_DIR)/fips.out; tail -n +2 $(COVERAGE_DIR)/fips.out; tail -n +2 $(COVERAGE_DIR)/fips-fips140on.out; } > $(COVERAGE_DIR)/fips-merged.out
 	@mv $(COVERAGE_DIR)/fips-merged.out $(COVERAGE_DIR)/fips.out
 	@$(GO) tool cover -html=$(COVERAGE_DIR)/fips.out -o $(COVERAGE_DIR)/fips.html
