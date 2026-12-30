@@ -25,6 +25,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"strings"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
@@ -54,28 +55,39 @@ var (
 // This enables JWT signing with hardware-backed keys (TPM, PKCS11, PKCS8)
 // that implement the crypto.Signer interface.
 type SigningMethodSigner struct {
-	algorithm     string
-	hash          crypto.Hash
-	keyAttributes *types.KeyAttributes
-	isPSS         bool
+	algorithm string
+	hash      crypto.Hash // zero for EdDSA alone
+	isPSS     bool
 }
 
 // NewSigningMethodSigner creates a new SigningMethod for crypto.Signer keys.
-// The signing algorithm is determined from the key attributes.
+// The signing algorithm is determined from the key attributes, and the hash
+// from the algorithm (RFC 7518 Section 3.1): attributes that leave Hash unset
+// get the algorithm's hash, and attributes that name a different one are
+// refused with ErrInvalidSignatureAlgorithm. EdDSA takes no hash. The
+// algorithm alone decides the signature form; KeyAlgorithm is not read.
 func NewSigningMethodSigner(keyAttrs *types.KeyAttributes) (*SigningMethodSigner, error) {
 	isPSS := false
 	algorithm, err := AlgorithmFromKeyAttributes(keyAttrs)
 	if err != nil {
 		return nil, err
 	}
+	hash := hashForAlgorithm(algorithm)
+	if keyAttrs.Hash != 0 && keyAttrs.Hash != hash {
+		want := "no hash"
+		if hash != 0 {
+			want = hash.String()
+		}
+		return nil, fmt.Errorf("%w: %s uses %s, the key attributes name %s",
+			ErrInvalidSignatureAlgorithm, algorithm, want, keyAttrs.Hash)
+	}
 	if len(algorithm) > 0 && algorithm[0] == 'P' {
 		isPSS = true
 	}
 	return &SigningMethodSigner{
-		algorithm:     algorithm,
-		hash:          keyAttrs.Hash,
-		keyAttributes: keyAttrs,
-		isPSS:         isPSS,
+		algorithm: algorithm,
+		hash:      hash,
+		isPSS:     isPSS,
 	}, nil
 }
 
@@ -88,7 +100,7 @@ func (sm *SigningMethodSigner) Alg() string {
 // For Ed25519, returns the raw message (Ed25519 signs unhashed).
 func (sm *SigningMethodSigner) Digest(signingString string) ([]byte, error) {
 	// Ed25519 signs raw message
-	if sm.keyAttributes.KeyAlgorithm == x509.Ed25519 {
+	if sm.hash == 0 {
 		return []byte(signingString), nil
 	}
 	hash := sm.hash.New()
@@ -109,7 +121,7 @@ func (sm *SigningMethodSigner) Sign(signingString string, key interface{}) ([]by
 	}
 
 	// Ed25519 signs raw message (unhashed)
-	if sm.keyAttributes.KeyAlgorithm == x509.Ed25519 {
+	if sm.hash == 0 {
 		return signer.Sign(rand.Reader, []byte(signingString), crypto.Hash(0))
 	}
 
@@ -141,7 +153,7 @@ func (sm *SigningMethodSigner) Sign(signingString string, key interface{}) ([]by
 	// (software ecdsa, TPM, PKCS#11) or occasionally raw already (some cloud
 	// KMS backends); normalize to raw so every standards-compliant verifier
 	// — including golang-jwt's ES methods — accepts the token.
-	if sm.keyAttributes.KeyAlgorithm == x509.ECDSA {
+	if strings.HasPrefix(sm.algorithm, "ES") {
 		return ECDSASignatureForDigest(sig, signer.Public(), digest)
 	}
 	return sig, nil
@@ -155,7 +167,7 @@ func (sm *SigningMethodSigner) Verify(signingString string, signature []byte, ke
 	}
 
 	// Ed25519 verifies raw message (unhashed)
-	if sm.keyAttributes.KeyAlgorithm == x509.Ed25519 {
+	if sm.hash == 0 {
 		edKey, ok := publicKey.(ed25519.PublicKey)
 		if !ok {
 			return ErrInvalidKey
@@ -318,7 +330,11 @@ func verifyECDSAP1363(pub *ecdsa.PublicKey, digest, sig []byte) bool {
 }
 
 // AlgorithmFromKeyAttributes determines the JWT algorithm string from key attributes.
+// Nil attributes are refused with ErrInvalidSignatureAlgorithm.
 func AlgorithmFromKeyAttributes(keyAttrs *types.KeyAttributes) (string, error) {
+	if keyAttrs == nil {
+		return "", fmt.Errorf("%w: key attributes are nil", ErrInvalidSignatureAlgorithm)
+	}
 	switch keyAttrs.SignatureAlgorithm {
 	case x509.PureEd25519:
 		return "EdDSA", nil
@@ -342,6 +358,21 @@ func AlgorithmFromKeyAttributes(keyAttrs *types.KeyAttributes) (string, error) {
 		return "RS512", nil
 	default:
 		return "", ErrInvalidSignatureAlgorithm
+	}
+}
+
+// hashForAlgorithm returns the hash a JWS algorithm name fixes, or zero for
+// EdDSA, which signs the message unhashed.
+func hashForAlgorithm(algorithm string) crypto.Hash {
+	switch {
+	case strings.HasSuffix(algorithm, "256"):
+		return crypto.SHA256
+	case strings.HasSuffix(algorithm, "384"):
+		return crypto.SHA384
+	case strings.HasSuffix(algorithm, "512"):
+		return crypto.SHA512
+	default:
+		return 0
 	}
 }
 

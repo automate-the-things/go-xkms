@@ -37,6 +37,9 @@
 // Target.SealKey (SealKeySymmetric, SealKeyNone); the default seals under a
 // generated asymmetric key, as the software backend does.
 //
+// A backend whose attestation is not an AttestationStatement that names the
+// key by its public key sets Target.CheckAttestation.
+//
 // The suite deletes every key it creates, so it can run against a live key
 // service.
 package conformance
@@ -89,6 +92,12 @@ type Target struct {
 	// WrapAlgorithm wraps the key material of the Import and Export sections.
 	// Empty selects DefaultWrapAlgorithm.
 	WrapAlgorithm backend.WrappingAlgorithm
+
+	// CheckAttestation checks what AttestKey returned for the key and nonce
+	// it was given. Nil selects CheckAttestationStatement; a backend whose
+	// statement is another type, or whose signed data names the key by
+	// digest, sets its own.
+	CheckAttestation func(statement any, key crypto.PublicKey, nonce []byte) error
 }
 
 // SealKey selects the key the Sealing section names in SealOptions and
@@ -131,10 +140,17 @@ type suite struct {
 	sealKey   SealKey
 
 	wrapAlgorithm backend.WrappingAlgorithm
+
+	checkAttestation func(statement any, key crypto.PublicKey, nonce []byte) error
 }
 
 // Run runs every section of the suite against target as subtests of t. Each
 // section is named after the Capabilities field it proves.
+//
+// The Import section registers the deletion of a key before it calls
+// ImportKey, so that a key an import stored before it failed is deleted too.
+// DeleteKey of a key that was never stored must therefore return nil or
+// backend.ErrKeyNotFound; any other error fails the run.
 func Run(t *testing.T, target Target) {
 	t.Helper()
 	if target.New == nil {
@@ -158,6 +174,8 @@ func Run(t *testing.T, target Target) {
 		sealKey:   target.SealKey,
 
 		wrapAlgorithm: target.WrapAlgorithm,
+
+		checkAttestation: target.CheckAttestation,
 	}
 	if s.wrapAlgorithm == "" {
 		s.wrapAlgorithm = DefaultWrapAlgorithm
@@ -181,6 +199,10 @@ func Run(t *testing.T, target Target) {
 	t.Run("Import", s.importKey)
 	t.Run("Export", s.export)
 	t.Run("KeyAgreement", s.keyAgreement)
+	t.Run("ECIES", s.ecies)
+	t.Run("Attestation", s.attestation)
+	t.Run("HardwareBacked", s.hardwareBacked)
+	t.Run("SecurityLevel", s.securityLevel)
 }
 
 // ctx returns a context bounded by the suite's per-call timeout.
@@ -189,12 +211,6 @@ func (s *suite) ctx(t *testing.T) context.Context {
 	ctx, cancel := context.WithTimeout(context.Background(), s.timeout)
 	t.Cleanup(cancel)
 	return ctx
-}
-
-// shape is one asymmetric key shape the backend declares.
-type shape struct {
-	name  string
-	attrs func(cn string, keyType types.KeyType) (*types.KeyAttributes, error)
 }
 
 // asymmetricShapes lists every RSA, ECDSA and Ed25519 shape the backend
@@ -265,14 +281,15 @@ func (s *suite) ed25519KeyShape() shape {
 	}
 }
 
-// x25519KeyShape is the X25519 key-agreement key.
+// x25519KeyShape is the X25519 key. Its only use is key agreement, so its key
+// type is always the encryption one.
 func (s *suite) x25519KeyShape() shape {
 	return shape{
 		name: "X25519",
-		attrs: func(cn string, keyType types.KeyType) (*types.KeyAttributes, error) {
+		attrs: func(cn string, _ types.KeyType) (*types.KeyAttributes, error) {
 			return &types.KeyAttributes{
 				CN:               cn,
-				KeyType:          keyType,
+				KeyType:          backend.KEY_TYPE_ENCRYPTION,
 				StoreType:        s.storeType,
 				X25519Attributes: &types.X25519Attributes{},
 			}, nil
@@ -325,36 +342,48 @@ func uniqueCN(t *testing.T, section string) string {
 	return "conformance-" + section + "-" + hex.EncodeToString(b)
 }
 
-// generate creates a key of shape sh for keyType and deletes it when t
-// ends. The deletion is registered as soon as GenerateKey succeeds, before
-// the key is checked, so a key a failing check rejects is still deleted from
-// a live key service.
-func (s *suite) generate(t *testing.T, sh shape, section string, keyType types.KeyType) (*types.KeyAttributes, crypto.PrivateKey) {
+// generate creates a key of shape sh for keyType, deletes it when t ends,
+// and returns its attributes and identity. The deletion is registered as soon
+// as the backend reports success, before the key is checked, so a key a
+// failing check rejects is still deleted from a live key service.
+func (s *suite) generate(t *testing.T, sh shape, section string, keyType types.KeyType) (*types.KeyAttributes, crypto.PublicKey) {
 	t.Helper()
-	attrs, key, err := s.tryGenerate(t, sh, section, keyType)
+	attrs, _, id := s.generateKey(t, sh, section, keyType)
+	return attrs, id
+}
+
+// generateKey is generate that also returns the key as the backend returned
+// it.
+func (s *suite) generateKey(t *testing.T, sh shape, section string, keyType types.KeyType) (*types.KeyAttributes, any, crypto.PublicKey) {
+	t.Helper()
+	attrs, key, id, err := s.tryGenerate(t, sh, section, keyType)
 	if err != nil {
 		t.Fatalf("conformance: %v", err)
 	}
-	return attrs, key
+	return attrs, key, id
 }
 
-// tryGenerate is generate for a shape the backend may refuse: it returns
-// the refusal, and a nil key, as an error.
-func (s *suite) tryGenerate(t *testing.T, sh shape, section string, keyType types.KeyType) (*types.KeyAttributes, crypto.PrivateKey, error) {
+// tryGenerate is generateKey for a shape the backend may refuse: it returns
+// the refusal, a nil key and a key of another shape as an error.
+func (s *suite) tryGenerate(t *testing.T, sh shape, section string, keyType types.KeyType) (*types.KeyAttributes, any, crypto.PublicKey, error) {
 	t.Helper()
 	attrs, err := sh.attrs(uniqueCN(t, section), keyType)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	key, err := s.kp.GenerateKey(s.ctx(t), attrs)
+	key, err := s.create(s.ctx(t), sh, attrs)
 	if err != nil {
-		return nil, nil, fmt.Errorf("GenerateKey %s: %w", sh.name, err)
+		return nil, nil, nil, fmt.Errorf("%s %s: %w", sh.op("GenerateKey"), sh.name, err)
 	}
 	t.Cleanup(func() { s.cleanupKey(t, attrs) })
 	if key == nil {
-		return nil, nil, fmt.Errorf("GenerateKey %s returned a nil key and no error", sh.name)
+		return nil, nil, nil, fmt.Errorf("%s %s returned a nil key and no error", sh.op("GenerateKey"), sh.name)
 	}
-	return attrs, key, nil
+	id, err := sh.identity(key)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("%s %s: %w", sh.op("GenerateKey"), sh.name, err)
+	}
+	return attrs, key, id, nil
 }
 
 // cleanupKey deletes a key the suite created, tolerating one a section
@@ -367,16 +396,6 @@ func (s *suite) cleanupKey(t *testing.T, attrs *types.KeyAttributes) {
 	}
 }
 
-// publicKey returns the public half of a private key the backend returned.
-func publicKey(t *testing.T, key crypto.PrivateKey) crypto.PublicKey {
-	t.Helper()
-	pub, err := publicHalf(key)
-	if err != nil {
-		t.Fatalf("conformance: %v", err)
-	}
-	return pub
-}
-
 // publicHalf returns the public half of a key a backend generated.
 func publicHalf(key crypto.PrivateKey) (crypto.PublicKey, error) {
 	if k, ok := key.(interface{ Public() crypto.PublicKey }); ok {
@@ -385,22 +404,39 @@ func publicHalf(key crypto.PrivateKey) (crypto.PublicKey, error) {
 	return nil, fmt.Errorf("key of type %T has no public half", key)
 }
 
-// samePublicKey reports whether two public keys are equal.
+// samePublicKey reports whether two key identities are equal.
 func samePublicKey(a, b crypto.PublicKey) bool {
+	if k, ok := a.(*x25519.PublicKeyStorage); ok {
+		// The wrapper has no Equal of its own.
+		other, ok := b.(*x25519.PublicKeyStorage)
+		return ok && k.PublicKey().Equal(other.PublicKey())
+	}
+	if k, ok := b.(interface {
+		MLDSA() (*mldsa.PublicKey, error)
+	}); ok {
+		// A backend's own ML-DSA type, as mldsaPublicKey accepts it.
+		key, err := k.MLDSA()
+		if err != nil || key == nil {
+			return false
+		}
+		b = key
+	}
 	eq, ok := a.(interface{ Equal(crypto.PublicKey) bool })
 	return ok && eq.Equal(b)
 }
 
 // keys proves the Keys capability: every backend generates, reads, lists
-// and deletes a key of each declared shape, and reports a missing key with
-// backend.ErrKeyNotFound.
+// and deletes a key of each declared shape, asymmetric, post-quantum,
+// symmetric or X25519, and reports a missing key with backend.ErrKeyNotFound. The key
+// read must be the key generated: by its identity, or by use when it is a
+// symmetric key that does not show its bytes.
 func (s *suite) keys(t *testing.T) {
 	if !s.caps.Keys {
 		t.Fatal("conformance: Capabilities().Keys is false; every key backend stores keys")
 	}
-	shapes := s.asymmetricShapes()
+	shapes := s.shapes()
 	if len(shapes) == 0 {
-		t.Fatal("conformance: Capabilities().KeyAlgorithms declares no asymmetric key shape")
+		t.Fatal("conformance: Capabilities() declares no key shape the suite can generate")
 	}
 
 	t.Run("MissingKey", func(t *testing.T) {
@@ -409,27 +445,34 @@ func (s *suite) keys(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = s.kp.GetKey(s.ctx(t), attrs)
-		if !errors.Is(err, backend.ErrKeyNotFound) {
-			t.Fatalf("conformance: GetKey of a key never created: got %v, want backend.ErrKeyNotFound", err)
+		if _, err := s.read(s.ctx(t), sh, attrs); !errors.Is(err, backend.ErrKeyNotFound) {
+			t.Fatalf("conformance: %s of a key never created: got %v, want backend.ErrKeyNotFound", sh.op("GetKey"), err)
 		}
 	})
 
 	for _, sh := range shapes {
-		sh := sh
 		t.Run(sh.name, func(t *testing.T) {
-			attrs, key := s.generate(t, sh, "keys", backend.KEY_TYPE_TLS)
-			pub := publicKey(t, key)
-			if err := checkShape(sh.name, pub); err != nil {
-				t.Fatal(err)
+			get := sh.op("GetKey")
+			attrs, id := s.generate(t, sh, "keys", backend.KEY_TYPE_TLS)
+			var generated types.SymmetricEncrypter
+			if isOpaque(id) {
+				var err error
+				if generated, err = s.encrypter(t, attrs); err != nil {
+					t.Fatalf("conformance: after %s: %v", sh.op("GenerateKey"), err)
+				}
 			}
 
-			got, err := s.kp.GetKey(s.ctx(t), attrs)
+			got, err := s.read(s.ctx(t), sh, attrs)
 			if err != nil {
-				t.Fatalf("conformance: GetKey %s after GenerateKey: %v", sh.name, err)
+				t.Fatalf("conformance: %s %s after %s: %v", get, sh.name, sh.op("GenerateKey"), err)
 			}
-			if !samePublicKey(pub, publicKey(t, got)) {
-				t.Fatalf("conformance: GetKey %s returned a different key from GenerateKey", sh.name)
+			if !samePublicKey(id, got) {
+				t.Fatalf("conformance: %s %s returned a different key from %s", get, sh.name, sh.op("GenerateKey"))
+			}
+			if isOpaque(id) {
+				if err := s.sameKeyByUse(t, sh, attrs, generated); err != nil {
+					t.Fatalf("conformance: %s after %s: %v", sh.name, get, err)
+				}
 			}
 
 			listed, err := s.kp.ListKeys(s.ctx(t))
@@ -443,8 +486,8 @@ func (s *suite) keys(t *testing.T) {
 			if err := s.kp.DeleteKey(s.ctx(t), attrs); err != nil {
 				t.Fatalf("conformance: DeleteKey %s: %v", sh.name, err)
 			}
-			if _, err := s.kp.GetKey(s.ctx(t), attrs); !errors.Is(err, backend.ErrKeyNotFound) {
-				t.Fatalf("conformance: GetKey %s after DeleteKey: got %v, want backend.ErrKeyNotFound", sh.name, err)
+			if _, err := s.read(s.ctx(t), sh, attrs); !errors.Is(err, backend.ErrKeyNotFound) {
+				t.Fatalf("conformance: %s %s after DeleteKey: got %v, want backend.ErrKeyNotFound", get, sh.name, err)
 			}
 		})
 	}
@@ -455,18 +498,26 @@ func checkShape(name string, pub crypto.PublicKey) error {
 	switch k := pub.(type) {
 	case *rsa.PublicKey:
 		if want := fmt.Sprintf("RSA-%d", k.N.BitLen()); want != name {
-			return fmt.Errorf("conformance: generated %s, want %s", want, name)
+			return fmt.Errorf("generated %s, want %s", want, name)
 		}
 	case *ecdsa.PublicKey:
 		if want := "ECDSA-" + k.Curve.Params().Name; want != name {
-			return fmt.Errorf("conformance: generated %s, want %s", want, name)
+			return fmt.Errorf("generated %s, want %s", want, name)
 		}
 	case ed25519.PublicKey:
 		if name != "Ed25519" {
-			return fmt.Errorf("conformance: generated Ed25519, want %s", name)
+			return fmt.Errorf("generated Ed25519, want %s", name)
+		}
+	case *x25519.PublicKeyStorage:
+		if name != "X25519" {
+			return fmt.Errorf("generated X25519, want %s", name)
+		}
+	case *ecdh.PublicKey:
+		if name != "X25519" || k.Curve() != ecdh.X25519() {
+			return fmt.Errorf("generated a %s key-agreement key, want %s", k.Curve(), name)
 		}
 	default:
-		return fmt.Errorf("conformance: generated a %T public key, want %s", pub, name)
+		return fmt.Errorf("generated a %T public key, want %s", pub, name)
 	}
 	return nil
 }
@@ -481,11 +532,12 @@ func listsCN(listed []*types.KeyAttributes, cn string) bool {
 }
 
 // signing proves the Signing capability: a claimed backend signs with
-// every declared shape and the signature verifies under the public key; a
+// every declared asymmetric shape, or with every declared ML-DSA set when it
+// has no other signing key, and the signature verifies under the public key; a
 // denying backend refuses Signer with the typed unsupported error.
 func (s *suite) signing(t *testing.T) {
 	if !s.caps.Signing {
-		sh, ok := s.firstShape()
+		sh, ok := s.anyShape()
 		if !ok {
 			t.Fatal("conformance: no declared key shape to drive the Signing denial")
 		}
@@ -496,31 +548,35 @@ func (s *suite) signing(t *testing.T) {
 		}
 		return
 	}
-	for _, sh := range s.asymmetricShapes() {
-		sh := sh
+	shapes := s.asymmetricShapes()
+	if len(shapes) == 0 {
+		shapes = s.quantumShapes(s.caps.KeyAlgorithms.MLDSA)
+	}
+	if len(shapes) == 0 {
+		t.Fatal("conformance: Signing is claimed but KeyAlgorithms declares no key shape that signs")
+	}
+	for _, sh := range shapes {
 		t.Run(sh.name, func(t *testing.T) {
-			attrs, key := s.generate(t, sh, "sign", backend.KEY_TYPE_SIGNING)
-			signer, err := s.kp.Signer(s.ctx(t), attrs)
-			if err != nil {
-				t.Fatalf("conformance: Signer %s: %v", sh.name, err)
-			}
-			if err := signAndVerify(signer, publicKey(t, key)); err != nil {
+			attrs, id := s.generate(t, sh, "sign", backend.KEY_TYPE_SIGNING)
+			if err := s.use(t, sh, attrs, id); err != nil {
 				t.Fatalf("conformance: %s: %v", sh.name, err)
 			}
 		})
 	}
 }
 
-// signAndVerify signs a fixed message with signer and verifies the
-// signature under signer's public key.
-// signAndVerify signs a fixed message with signer and verifies the
-// signature under want, the public key of the key the caller asked to sign
-// with: a signer of some other key fails, whatever public key it reports.
-// An ECDSA digest uses the hash its curve's size pairs with (SHA-256 for
-// P-256, SHA-384 for P-384, SHA-512 for P-521), which a key service that
+// signAndVerify signs a fixed message with signer, of a key of shape sh, and
+// verifies the signature under want, the identity of the key the caller asked
+// to sign with: a signer of some other key fails, whatever public key it
+// reports. An ECDSA digest uses the hash its curve's size pairs with (SHA-256
+// for P-256, SHA-384 for P-384, SHA-512 for P-521), which a key service that
 // fixes the hash per curve requires.
-func signAndVerify(signer crypto.Signer, want crypto.PublicKey) error {
-	if !samePublicKey(want, signer.Public()) {
+func signAndVerify(sh shape, signer crypto.Signer, want crypto.PublicKey) error {
+	got, err := sh.identity(signer)
+	if err != nil {
+		return fmt.Errorf("the signer's key: %w", err)
+	}
+	if !samePublicKey(want, got) {
 		return errors.New("the signer reports a public key other than the requested key's")
 	}
 	msg := []byte("go-xkms backend conformance")
@@ -532,6 +588,17 @@ func signAndVerify(signer crypto.Signer, want crypto.PublicKey) error {
 		}
 		if !ed25519.Verify(pub, msg, sig) {
 			return errors.New("the Ed25519 signature does not verify under the requested key")
+		}
+	case *mldsa.PublicKey:
+		sig, err := signer.Sign(rand.Reader, msg, crypto.Hash(0))
+		if err != nil {
+			return fmt.Errorf("sign: %w", err)
+		}
+		if err := mldsa.Verify(pub, msg, sig, nil); err != nil {
+			return fmt.Errorf("the ML-DSA signature does not verify under the requested key: %w", err)
+		}
+		if err := mldsa.Verify(pub, []byte("another message"), sig, nil); err == nil {
+			return errors.New("the ML-DSA signature verifies for another message")
 		}
 	case *ecdsa.PublicKey:
 		hash := ecdsaHash(pub)
@@ -577,9 +644,6 @@ func digestOf(hash crypto.Hash, msg []byte) []byte {
 }
 
 // decryption proves the Decryption capability: a claimed backend decrypts
-// an RSA-OAEP ciphertext made under the public key of a declared RSA shape;
-// a denying backend refuses Decrypter with the typed unsupported error.
-// decryption proves the Decryption capability: a claimed backend decrypts
 // an RSA-OAEP ciphertext made under the public key GenerateKey returned for
 // an encryption key of a declared RSA shape, and its Decrypter reports that
 // key; a denying backend refuses Decrypter with the typed unsupported error.
@@ -587,7 +651,7 @@ func (s *suite) decryption(t *testing.T) {
 	if !s.caps.Decryption {
 		sh, ok := s.rsaShape()
 		if !ok {
-			sh, ok = s.firstShape()
+			sh, ok = s.anyShape()
 		}
 		if !ok {
 			t.Fatal("conformance: no declared key shape to drive the Decryption denial")
@@ -612,20 +676,13 @@ func (s *suite) decryption(t *testing.T) {
 // backend's Decrypter, a message encrypted under its public key.
 func (s *suite) oaepRoundTrip(t *testing.T, sh shape) error {
 	t.Helper()
-	attrs, key, err := s.tryGenerate(t, sh, "decrypt", backend.KEY_TYPE_ENCRYPTION)
+	attrs, _, id, err := s.tryGenerate(t, sh, "decrypt", backend.KEY_TYPE_ENCRYPTION)
 	if err != nil {
 		return err
 	}
-	half, err := publicHalf(key)
-	if err != nil {
-		return err
-	}
-	pub, ok := half.(*rsa.PublicKey)
+	pub, ok := id.(*rsa.PublicKey)
 	if !ok {
-		return fmt.Errorf("GenerateKey %s returned a %T public key", sh.name, half)
-	}
-	if err := checkShape(sh.name, pub); err != nil {
-		return err
+		return fmt.Errorf("GenerateKey %s returned a %T public key", sh.name, id)
 	}
 	dec, err := s.kp.Decrypter(s.ctx(t), attrs)
 	if err != nil {
@@ -650,19 +707,31 @@ func (s *suite) oaepRoundTrip(t *testing.T, sh shape) error {
 }
 
 // keyRotation proves the KeyRotation capability: a claimed backend rotates
-// a key and the key still signs or decrypts afterwards; a denying backend
-// refuses RotateKey with the typed unsupported error.
-// keyRotation proves the KeyRotation capability: a claimed backend rotates
-// a key to new key material, so GetKey afterwards returns a different public
-// key and the key's Signer signs under it; a denying backend refuses
-// RotateKey with the typed unsupported error.
+// a key to new key material, so reading it afterwards returns a different key
+// of the same shape that still does its work; a denying backend refuses
+// RotateKey with the typed unsupported error. A claimed backend also rotates
+// a key of every ML-KEM set it declares, whose work is decapsulation.
 func (s *suite) keyRotation(t *testing.T) {
-	sh, ok := s.firstShape()
+	sh, ok := s.anyShape()
 	if !ok {
 		t.Fatal("conformance: no declared key shape to drive KeyRotation")
 	}
-	attrs, key := s.generate(t, sh, "rotate", backend.KEY_TYPE_SIGNING)
-	before := publicKey(t, key)
+	s.rotate(t, sh)
+	if !s.caps.KeyRotation {
+		return
+	}
+	for _, kem := range s.quantumShapes(s.caps.KeyAlgorithms.MLKEM) {
+		if kem.name == sh.name {
+			continue
+		}
+		t.Run(kem.name, func(t *testing.T) { s.rotate(t, kem) })
+	}
+}
+
+// rotate drives RotateKey for a key of shape sh.
+func (s *suite) rotate(t *testing.T, sh shape) {
+	t.Helper()
+	attrs, before := s.generate(t, sh, "rotate", backend.KEY_TYPE_SIGNING)
 	err := s.kp.RotateKey(s.ctx(t), attrs)
 	if !s.caps.KeyRotation {
 		if !IsUnsupported(err) {
@@ -673,44 +742,36 @@ func (s *suite) keyRotation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("conformance: RotateKey %s: %v", sh.name, err)
 	}
-	rotated, err := s.kp.GetKey(s.ctx(t), attrs)
+	after, err := s.read(s.ctx(t), sh, attrs)
 	if err != nil {
-		t.Fatalf("conformance: GetKey %s after RotateKey: %v", sh.name, err)
+		t.Fatalf("conformance: %s %s after RotateKey: %v", sh.op("GetKey"), sh.name, err)
 	}
-	after := publicKey(t, rotated)
+	if isOpaque(before) || isOpaque(after) {
+		t.Fatalf("conformance: KeyRotation is claimed but the %s key does not show its bytes, so nothing shows the rotation changed it", sh.name)
+	}
 	if samePublicKey(before, after) {
-		t.Fatalf("conformance: RotateKey %s left the key unchanged: GetKey returns the public key from before the rotation", sh.name)
+		t.Fatalf("conformance: RotateKey %s left the key unchanged: %s returns the key from before the rotation", sh.name, sh.op("GetKey"))
 	}
-	if err := checkShape(sh.name, after); err != nil {
-		t.Fatalf("conformance: GetKey %s after RotateKey: %v", sh.name, err)
-	}
-	if s.caps.Signing {
-		signer, err := s.kp.Signer(s.ctx(t), attrs)
-		if err != nil {
-			t.Fatalf("conformance: Signer %s after RotateKey: %v", sh.name, err)
-		}
-		if err := signAndVerify(signer, after); err != nil {
-			t.Fatalf("conformance: %s after RotateKey: %v", sh.name, err)
-		}
+	if err := s.use(t, sh, attrs, after); err != nil {
+		t.Fatalf("conformance: %s after RotateKey: %v", sh.name, err)
 	}
 }
 
 // symmetricEncryption proves the SymmetricEncryption capability: a claimed
 // backend implements types.SymmetricKeyProvider and round-trips every
 // declared symmetric algorithm, refusing a tampered ciphertext; a denying
-// backend that implements the interface refuses GenerateSymmetricKey with
-// the typed unsupported error.
+// backend declares no symmetric algorithm and, when it implements the
+// interface, refuses GenerateSymmetricKey with the typed unsupported error.
 func (s *suite) symmetricEncryption(t *testing.T) {
-	skp, implements := s.kp.(types.SymmetricKeyProvider)
+	_, implements := s.kp.(types.SymmetricKeyProvider)
 	if !s.caps.SymmetricEncryption {
+		if algs := s.caps.KeyAlgorithms.Symmetric; len(algs) > 0 {
+			t.Fatalf("conformance: SymmetricEncryption is denied but KeyAlgorithms declares symmetric %v", algs)
+		}
 		if !implements {
 			return
 		}
-		attrs := s.symmetricAttrs(t, types.SymmetricAES256GCM)
-		_, err := skp.GenerateSymmetricKey(s.ctx(t), attrs)
-		if err == nil {
-			s.cleanupKey(t, attrs)
-		}
+		_, _, _, err := s.tryGenerate(t, s.symmetricShape(types.SymmetricAES256GCM), "symmetric", backend.KEY_TYPE_SECRET)
 		if !IsUnsupported(err) {
 			t.Fatalf("conformance: SymmetricEncryption is denied but GenerateSymmetricKey returned %v, want the typed unsupported error", err)
 		}
@@ -719,12 +780,10 @@ func (s *suite) symmetricEncryption(t *testing.T) {
 	if !implements {
 		t.Fatalf("conformance: SymmetricEncryption is claimed but %T does not implement types.SymmetricKeyProvider", s.kp)
 	}
-	algs := s.caps.KeyAlgorithms.Symmetric
-	if len(algs) == 0 {
+	if len(s.caps.KeyAlgorithms.Symmetric) == 0 {
 		t.Fatal("conformance: SymmetricEncryption is claimed but KeyAlgorithms declares no symmetric algorithm")
 	}
-	for _, alg := range algs {
-		alg := alg
+	for _, alg := range s.caps.KeyAlgorithms.Symmetric {
 		t.Run(string(alg), func(t *testing.T) {
 			if err := s.symmetricRoundTrip(t, alg); err != nil {
 				t.Fatalf("conformance: %v", err)
@@ -737,57 +796,13 @@ func (s *suite) symmetricEncryption(t *testing.T) {
 // encrypted and checks that a tampered ciphertext is refused.
 func (s *suite) symmetricRoundTrip(t *testing.T, alg types.SymmetricAlgorithm) error {
 	t.Helper()
-	skp, ok := s.kp.(types.SymmetricKeyProvider)
-	if !ok {
-		return fmt.Errorf("%T does not implement types.SymmetricKeyProvider", s.kp)
-	}
-	attrs := s.symmetricAttrs(t, alg)
-	if _, err := skp.GenerateSymmetricKey(s.ctx(t), attrs); err != nil {
-		return fmt.Errorf("GenerateSymmetricKey %s: %w", alg, err)
-	}
-	t.Cleanup(func() { s.cleanupKey(t, attrs) })
-	enc, err := skp.SymmetricEncrypter(s.ctx(t), attrs)
+	attrs, _, _, err := s.tryGenerate(t, s.symmetricShape(alg), "symmetric", backend.KEY_TYPE_SECRET)
 	if err != nil {
-		return fmt.Errorf("SymmetricEncrypter %s: %w", alg, err)
+		return err
 	}
-	msg := []byte("go-xkms backend conformance")
-	aad := []byte("conformance-aad")
-	sealed, err := enc.Encrypt(msg, &types.EncryptOptions{AdditionalData: aad})
-	if err != nil {
-		return fmt.Errorf("encrypt %s: %w", alg, err)
-	}
-	got, err := enc.Decrypt(sealed, &types.DecryptOptions{AdditionalData: aad})
-	if err != nil {
-		return fmt.Errorf("decrypt %s: %w", alg, err)
-	}
-	if !bytes.Equal(got, msg) {
-		return fmt.Errorf("decrypt %s returned %q, want %q", alg, got, msg)
-	}
-	tampered := *sealed
-	tampered.Ciphertext = append([]byte(nil), sealed.Ciphertext...)
-	tampered.Ciphertext[0] ^= 0x01
-	if _, err := enc.Decrypt(&tampered, &types.DecryptOptions{AdditionalData: aad}); err == nil {
-		return fmt.Errorf("decrypt %s accepted a tampered ciphertext", alg)
-	}
-	return nil
+	return s.roundTrip(t, attrs)
 }
 
-// symmetricAttrs names a fresh symmetric key of algorithm alg.
-func (s *suite) symmetricAttrs(t *testing.T, alg types.SymmetricAlgorithm) *types.KeyAttributes {
-	t.Helper()
-	return &types.KeyAttributes{
-		CN:                 uniqueCN(t, "symmetric"),
-		KeyType:            backend.KEY_TYPE_SECRET,
-		StoreType:          s.storeType,
-		SymmetricAlgorithm: alg,
-	}
-}
-
-// sealing proves the Sealing capability: a claimed backend implements
-// types.Sealer, reports CanSeal, and unseals what it sealed under a key it
-// generated, refusing a tampered payload; a denying backend that implements
-// the interface reports CanSeal false or refuses Seal with the typed
-// unsupported error.
 // sealing proves the Sealing capability: a claimed backend implements
 // types.Sealer, reports CanSeal, and unseals what it sealed under the key
 // Target.SealKey selects, refusing the sealed data with any one of its
@@ -856,19 +871,11 @@ func (s *suite) sealKeyAttrs(t *testing.T) *types.KeyAttributes {
 	case SealKeyNone:
 		return nil
 	case SealKeySymmetric:
-		skp, ok := s.kp.(types.SymmetricKeyProvider)
-		if !ok {
-			t.Fatalf("conformance: Target.SealKey is SealKeySymmetric but %T does not implement types.SymmetricKeyProvider", s.kp)
+		shapes := s.symmetricShapes()
+		if len(shapes) == 0 {
+			t.Fatalf("conformance: Target.SealKey is SealKeySymmetric but %T claims and declares no symmetric algorithm it can generate", s.kp)
 		}
-		algs := s.caps.KeyAlgorithms.Symmetric
-		if len(algs) == 0 {
-			t.Fatal("conformance: Target.SealKey is SealKeySymmetric but KeyAlgorithms declares no symmetric algorithm")
-		}
-		attrs := s.symmetricAttrs(t, algs[0])
-		if _, err := skp.GenerateSymmetricKey(s.ctx(t), attrs); err != nil {
-			t.Fatalf("conformance: GenerateSymmetricKey %s for sealing: %v", algs[0], err)
-		}
-		t.Cleanup(func() { s.cleanupKey(t, attrs) })
+		attrs, _ := s.generate(t, shapes[0], "seal", backend.KEY_TYPE_SECRET)
 		return attrs
 	case SealKeyAsymmetric:
 		sh, ok := s.firstShape()
@@ -940,34 +947,13 @@ type Decapsulator interface {
 	Decapsulate(ciphertext []byte) (sharedSecret []byte, err error)
 }
 
-// quantumAttrs names a fresh post-quantum key of algorithm alg.
-func (s *suite) quantumAttrs(t *testing.T, section string, keyType types.KeyType, alg types.QuantumAlgorithm) *types.KeyAttributes {
-	t.Helper()
-	return &types.KeyAttributes{
-		CN:                uniqueCN(t, section),
-		KeyType:           keyType,
-		StoreType:         s.storeType,
-		QuantumAttributes: &types.QuantumAttributes{Algorithm: alg},
-	}
-}
-
-// generateQuantum creates a post-quantum key and deletes it when t ends.
-func (s *suite) generateQuantum(t *testing.T, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
-	t.Helper()
-	key, err := s.kp.GenerateKey(s.ctx(t), attrs)
-	if err == nil {
-		t.Cleanup(func() { s.cleanupKey(t, attrs) })
-	}
-	return key, err
-}
-
 // quantumSigning proves the QuantumSigning capability: a claimed backend
 // generates an ML-DSA key of each declared set, of which there is at
 // least one, and its Signer's signature verifies under FIPS 204 and fails
 // for another message. The Signer signs under the context *mldsa.Options
-// carries and refuses options that name a hash. A denying backend declares
-// no ML-DSA set and refuses to generate an ML-DSA key with the typed
-// unsupported error.
+// carries and refuses options that name a hash (see checkMLDSAOptions). A
+// denying backend declares no ML-DSA set and refuses to generate an ML-DSA
+// key with the typed unsupported error.
 func (s *suite) quantumSigning(t *testing.T) {
 	algs := s.caps.KeyAlgorithms.MLDSA
 	if !s.caps.QuantumSigning {
@@ -975,7 +961,7 @@ func (s *suite) quantumSigning(t *testing.T) {
 			t.Fatalf("conformance: QuantumSigning is denied but KeyAlgorithms declares ML-DSA %v", algs)
 		}
 		alg := types.QuantumAlgorithmMLDSA65
-		_, err := s.generateQuantum(t, s.quantumAttrs(t, "nomldsa", backend.KEY_TYPE_TLS, alg))
+		_, _, _, err := s.tryGenerate(t, s.quantumShape(alg), "nomldsa", backend.KEY_TYPE_TLS)
 		if !IsUnsupported(err) {
 			t.Fatalf("conformance: QuantumSigning is denied but GenerateKey %s returned %v, want the typed unsupported error", alg, err)
 		}
@@ -984,65 +970,14 @@ func (s *suite) quantumSigning(t *testing.T) {
 	if len(algs) == 0 {
 		t.Fatalf("conformance: QuantumSigning is claimed but KeyAlgorithms.MLDSA declares none of %v", mldsaShapes)
 	}
-	for _, alg := range algs {
-		t.Run(string(alg), func(t *testing.T) {
-			signer, pub, err := s.mldsaRoundTrip(t, alg)
-			if err != nil {
+	for _, sh := range s.quantumShapes(algs) {
+		t.Run(sh.name, func(t *testing.T) {
+			attrs, id := s.generate(t, sh, "mldsa", backend.KEY_TYPE_TLS)
+			if err := s.use(t, sh, attrs, id); err != nil {
 				t.Fatalf("conformance: %v", err)
-			}
-
-			msg := []byte("go-xkms backend conformance")
-			inContext := &mldsa.Options{Context: "go-xkms conformance"}
-			sig, err := signer.Sign(rand.Reader, msg, inContext)
-			if err != nil {
-				t.Fatalf("conformance: Sign %s with a context: %v", alg, err)
-			}
-			if err := mldsa.Verify(pub, msg, sig, inContext); err != nil {
-				t.Fatalf("conformance: the %s signature does not verify under its context: %v", alg, err)
-			}
-			for _, other := range []*mldsa.Options{nil, {Context: "another context"}} {
-				if err := mldsa.Verify(pub, msg, sig, other); err == nil {
-					t.Fatalf("conformance: the %s signature verifies under a context other than its own", alg)
-				}
-			}
-
-			digest := sha256.Sum256(msg)
-			if _, err := signer.Sign(rand.Reader, digest[:], crypto.SHA256); err == nil {
-				t.Fatalf("conformance: the %s signer signs a SHA-256 digest, want a refusal: ML-DSA signs the message", alg)
 			}
 		})
 	}
-}
-
-// mldsaRoundTrip generates an ML-DSA key of set alg and verifies its
-// Signer's signature under FIPS 204. It returns the Signer and the key's
-// public half.
-func (s *suite) mldsaRoundTrip(t *testing.T, alg types.QuantumAlgorithm) (crypto.Signer, *mldsa.PublicKey, error) {
-	t.Helper()
-	attrs := s.quantumAttrs(t, "mldsa", backend.KEY_TYPE_TLS, alg)
-	if _, err := s.generateQuantum(t, attrs); err != nil {
-		return nil, nil, fmt.Errorf("GenerateKey %s: %w", alg, err)
-	}
-	signer, err := s.kp.Signer(s.ctx(t), attrs)
-	if err != nil {
-		return nil, nil, fmt.Errorf("signer %s: %w", alg, err)
-	}
-	pub, err := mldsaPublicKey(alg, signer.Public())
-	if err != nil {
-		return nil, nil, fmt.Errorf("%s public key: %w", alg, err)
-	}
-	msg := []byte("go-xkms backend conformance")
-	sig, err := signer.Sign(rand.Reader, msg, crypto.Hash(0))
-	if err != nil {
-		return nil, nil, fmt.Errorf("sign %s: %w", alg, err)
-	}
-	if err := mldsa.Verify(pub, msg, sig, nil); err != nil {
-		return nil, nil, fmt.Errorf("the %s signature does not verify: %w", alg, err)
-	}
-	if err := mldsa.Verify(pub, []byte("another message"), sig, nil); err == nil {
-		return nil, nil, fmt.Errorf("the %s signature verifies for another message", alg)
-	}
-	return signer, pub, nil
 }
 
 // mldsaParameters maps a declared ML-DSA set to its FIPS 204 parameters.
@@ -1058,8 +993,33 @@ func mldsaParameters(alg types.QuantumAlgorithm) (mldsa.Parameters, error) {
 	return mldsa.Parameters{}, fmt.Errorf("conformance: %q is not an ML-DSA parameter set", alg)
 }
 
-// mldsaPublicKey returns the FIPS 204 public key of pub: a *mldsa.PublicKey,
-// a key that converts to one (MLDSA()), or one that encodes itself (Bytes()).
+// checkMLDSAOptions proves signer, of an ML-DSA key of the set alg whose
+// public half is pub, honours its options: it signs under the context
+// *mldsa.Options carries, so that the signature verifies under no other, and
+// it refuses a digest with options that name a hash.
+func checkMLDSAOptions(t *testing.T, alg types.QuantumAlgorithm, signer crypto.Signer, pub *mldsa.PublicKey) {
+	t.Helper()
+	msg := []byte("go-xkms backend conformance")
+	inContext := &mldsa.Options{Context: "go-xkms conformance"}
+	sig, err := signer.Sign(rand.Reader, msg, inContext)
+	if err != nil {
+		t.Fatalf("conformance: Sign %s with a context: %v", alg, err)
+	}
+	if err := mldsa.Verify(pub, msg, sig, inContext); err != nil {
+		t.Fatalf("conformance: the %s signature does not verify under its context: %v", alg, err)
+	}
+	for _, other := range []*mldsa.Options{nil, {Context: "another context"}} {
+		if err := mldsa.Verify(pub, msg, sig, other); err == nil {
+			t.Fatalf("conformance: the %s signature verifies under a context other than its own", alg)
+		}
+	}
+
+	digest := sha256.Sum256(msg)
+	if _, err := signer.Sign(rand.Reader, digest[:], crypto.SHA256); err == nil {
+		t.Fatalf("conformance: the %s signer signs a SHA-256 digest, want a refusal: ML-DSA signs the message", alg)
+	}
+}
+
 // mldsaPublicKey returns the FIPS 204 public key of pub: a *mldsa.PublicKey,
 // a key that converts to one (MLDSA()), or one that encodes itself
 // (Bytes()). The key must be of the declared parameter set alg: a key of
@@ -1107,7 +1067,7 @@ func (s *suite) keyEncapsulation(t *testing.T) {
 			t.Fatalf("conformance: KeyEncapsulation is denied but KeyAlgorithms declares ML-KEM %v", algs)
 		}
 		alg := types.QuantumAlgorithmMLKEM768
-		_, err := s.generateQuantum(t, s.quantumAttrs(t, "nomlkem", backend.KEY_TYPE_ENCRYPTION, alg))
+		_, _, _, err := s.tryGenerate(t, s.quantumShape(alg), "nomlkem", backend.KEY_TYPE_ENCRYPTION)
 		if !IsUnsupported(err) {
 			t.Fatalf("conformance: KeyEncapsulation is denied but GenerateKey %s returned %v, want the typed unsupported error", alg, err)
 		}
@@ -1129,33 +1089,36 @@ func (s *suite) keyEncapsulation(t *testing.T) {
 // it the shared secret of a ciphertext made under its public half.
 func (s *suite) mlkemRoundTrip(t *testing.T, alg types.QuantumAlgorithm) error {
 	t.Helper()
-	key, err := s.generateQuantum(t, s.quantumAttrs(t, "mlkem", backend.KEY_TYPE_ENCRYPTION, alg))
+	_, key, id, err := s.tryGenerate(t, s.quantumShape(alg), "mlkem", backend.KEY_TYPE_ENCRYPTION)
 	if err != nil {
-		return fmt.Errorf("GenerateKey %s: %w", alg, err)
+		return err
 	}
 	dec, ok := key.(Decapsulator)
 	if !ok {
 		return fmt.Errorf("the %s key of type %T cannot decapsulate", alg, key)
 	}
-	pub, err := publicHalf(key)
-	if err != nil {
-		return err
-	}
+	return checkDecapsulation(alg, id, dec)
+}
+
+// checkDecapsulation reports an error unless dec recovers the shared secret
+// of a ciphertext made under pub, a key of the parameter set alg, and does
+// not recover it from a tampered one.
+func checkDecapsulation(alg types.QuantumAlgorithm, pub crypto.PublicKey, dec Decapsulator) error {
 	ct, want, err := mlkemEncapsulate(alg, pub)
 	if err != nil {
 		return fmt.Errorf("encapsulate under the %s public key: %w", alg, err)
 	}
 	got, err := dec.Decapsulate(ct)
 	if err != nil {
-		return fmt.Errorf("decapsulate %s: %w", alg, err)
+		return fmt.Errorf("decapsulate with the %s key: %w", alg, err)
 	}
 	if !bytes.Equal(got, want) {
-		return fmt.Errorf("decapsulate %s recovered a different shared secret", alg)
+		return fmt.Errorf("decapsulating with the %s key recovered a different shared secret", alg)
 	}
-	tampered := append([]byte(nil), ct...)
+	tampered := bytes.Clone(ct)
 	tampered[0] ^= 0x01
 	if other, err := dec.Decapsulate(tampered); err == nil && bytes.Equal(other, want) {
-		return fmt.Errorf("decapsulate %s recovered the shared secret from a tampered ciphertext", alg)
+		return fmt.Errorf("decapsulating with the %s key recovered the shared secret from a tampered ciphertext", alg)
 	}
 	return nil
 }
@@ -1219,7 +1182,7 @@ func (s *suite) keyAlgorithms(t *testing.T) {
 	t.Run("RSAKeySizes", func(t *testing.T) {
 		checkField(t, "RSAKeySizes", rsaShapes, algs.RSAKeySizes, func(t *testing.T, size int) (string, error) {
 			sh := s.rsaKeyShape(size)
-			err := s.signRoundTrip(t, sh)
+			err := s.signRoundTrip(t, sh, backend.KEY_TYPE_SIGNING)
 			if err == nil {
 				return sh.name, nil
 			}
@@ -1233,12 +1196,12 @@ func (s *suite) keyAlgorithms(t *testing.T) {
 	t.Run("ECDSACurves", func(t *testing.T) {
 		checkField(t, "ECDSACurves", ecdsaShapes, algs.ECDSACurves, func(t *testing.T, curve string) (string, error) {
 			sh := s.ecdsaKeyShape(curve)
-			return sh.name, s.signRoundTrip(t, sh)
+			return sh.name, s.signRoundTrip(t, sh, backend.KEY_TYPE_SIGNING)
 		})
 	})
 	t.Run("Ed25519", func(t *testing.T) {
 		checkFlag(t, "Ed25519", algs.Ed25519, func(t *testing.T) error {
-			return s.signRoundTrip(t, s.ed25519KeyShape())
+			return s.signRoundTrip(t, s.ed25519KeyShape(), backend.KEY_TYPE_SIGNING)
 		})
 	})
 	t.Run("X25519", func(t *testing.T) {
@@ -1251,8 +1214,7 @@ func (s *suite) keyAlgorithms(t *testing.T) {
 	})
 	t.Run("MLDSA", func(t *testing.T) {
 		checkField(t, "MLDSA", mldsaShapes, algs.MLDSA, func(t *testing.T, alg types.QuantumAlgorithm) (string, error) {
-			_, _, err := s.mldsaRoundTrip(t, alg)
-			return string(alg), err
+			return string(alg), s.signRoundTrip(t, s.quantumShape(alg), backend.KEY_TYPE_TLS)
 		})
 	})
 	t.Run("MLKEM", func(t *testing.T) {
@@ -1298,26 +1260,19 @@ func checkDeclared(t *testing.T, field, name string, declared bool, err error) {
 	}
 }
 
-// signRoundTrip generates a signing key of shape sh and verifies its
+// signRoundTrip generates a key of shape sh for keyType and verifies its
 // Signer's signature under the generated public key.
-func (s *suite) signRoundTrip(t *testing.T, sh shape) error {
+func (s *suite) signRoundTrip(t *testing.T, sh shape, keyType types.KeyType) error {
 	t.Helper()
-	attrs, key, err := s.tryGenerate(t, sh, "shape", backend.KEY_TYPE_SIGNING)
+	attrs, _, id, err := s.tryGenerate(t, sh, "shape", keyType)
 	if err != nil {
-		return err
-	}
-	pub, err := publicHalf(key)
-	if err != nil {
-		return err
-	}
-	if err := checkShape(sh.name, pub); err != nil {
 		return err
 	}
 	signer, err := s.kp.Signer(s.ctx(t), attrs)
 	if err != nil {
 		return fmt.Errorf("signer %s: %w", sh.name, err)
 	}
-	return signAndVerify(signer, pub)
+	return signAndVerify(sh, signer, id)
 }
 
 // x25519RoundTrip generates two X25519 keys and derives the same shared
@@ -1333,11 +1288,7 @@ func (s *suite) x25519RoundTrip(t *testing.T) error {
 	var attrs [2]*types.KeyAttributes
 	var pubs [2]crypto.PublicKey
 	for i := range attrs {
-		a, key, err := s.tryGenerate(t, s.x25519KeyShape(), "x25519", backend.KEY_TYPE_ENCRYPTION)
-		if err != nil {
-			return err
-		}
-		pub, err := publicHalf(key)
+		a, _, pub, err := s.tryGenerate(t, s.x25519KeyShape(), "x25519", backend.KEY_TYPE_ENCRYPTION)
 		if err != nil {
 			return err
 		}

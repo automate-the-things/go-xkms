@@ -36,6 +36,12 @@ func TestUnsealFromBlobs_EveryCommandFailurePropagates(t *testing.T) {
 			password:       func(*testing.T) types.Password { return nil },
 			flushes:        []int{-3, -2, -1},
 		},
+		{
+			name:           "platform policy and password",
+			platformPolicy: true,
+			password:       func(t *testing.T) types.Password { return mustPassword(t, []byte("object-password")) },
+			flushes:        []int{-3, -2, -1},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -76,6 +76,8 @@ var (
 
 	// ErrTPMUnsealFailed is returned when the TPM2_Unseal command fails
 	// (most commonly because current PCR state does not match the policy).
+	// It also covers a panic raised beneath the unseal, which
+	// UnsealPassphrase recovers and returns as this error.
 	ErrTPMUnsealFailed = errors.New("luks: tpm unseal failed")
 
 	// ErrTPMInvalidToken is returned when the TPM LUKS token could not be

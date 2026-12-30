@@ -311,6 +311,10 @@ var (
 	// ErrSigningFailed indicates signing operation failed.
 	ErrSigningFailed = errors.New("keystore: signing failed")
 
+	// ErrSignatureEncoding indicates a backend answered an ECDSA sign with
+	// bytes that are not the ASN.1 DER form of a signature by the key.
+	ErrSignatureEncoding = errors.New("keystore: ECDSA signature is not ASN.1 DER")
+
 	// ErrVerificationFailed indicates verification operation failed.
 	ErrVerificationFailed = errors.New("keystore: verification failed")
 

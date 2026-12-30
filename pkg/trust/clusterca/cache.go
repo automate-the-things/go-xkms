@@ -14,7 +14,6 @@
 package clusterca
 
 import (
-	"bytes"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -191,36 +190,4 @@ func anchorRootsPEM(anchorPEM []byte) []byte {
 		}
 	}
 	return certsToPEM(roots...)
-}
-
-// completeIssuerChain extends a presented chain (leaf issuer first) with the
-// ancestors of its last certificate found among pool, up to but excluding the
-// self-signed root, so a peer that trusts only the root can verify it.
-func completeIssuerChain(chain []*x509.Certificate, pool []*x509.Certificate) []*x509.Certificate {
-	if len(chain) == 0 {
-		return chain
-	}
-	out := append([]*x509.Certificate(nil), chain...)
-	seen := func(c *x509.Certificate) bool {
-		for _, have := range out {
-			if have.Equal(c) {
-				return true
-			}
-		}
-		return false
-	}
-	for cur := out[len(out)-1]; ; {
-		var parent *x509.Certificate
-		for _, c := range pool {
-			if !seen(c) && bytes.Equal(c.RawSubject, cur.RawIssuer) && cur.CheckSignatureFrom(c) == nil {
-				parent = c
-				break
-			}
-		}
-		if parent == nil {
-			return out
-		}
-		out = append(out, parent)
-		cur = parent
-	}
 }

@@ -1,4 +1,4 @@
-import type { HttpCore } from '../http.js';
+import { type HttpCore } from '../http.js';
 import type { BindUserCertRequest, CreateUserRequest, ListUserCredentialsResponse, ListUsersResponse, UserInfo, UserStatusResponse } from '../types/users.js';
 /** User management (backed by the embedded qrdb node). */
 export declare class UsersClient {

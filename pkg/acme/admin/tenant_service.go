@@ -148,6 +148,11 @@ type TenantAwareAdminService struct {
 	// (SetTenantCAKeys). Without it no tenant CA is made.
 	caKeys kms.TenantCAKeys
 
+	// issuerPolicy is the crypto policy check a new inspection authority's
+	// certificate must pass (SetIssuerSignaturePolicy). Without it none
+	// is made.
+	issuerPolicy IssuerSignaturePolicy
+
 	// firstAdminBinder returns the go-qrdb binder that creates a new tenant's
 	// first admin; wired by SetFirstAdminBinder. Unset, CreateTenant names no
 	// binder and go-qrdb refuses the create.

@@ -400,5 +400,133 @@ eq "the upload went to uploads.github.com, nowhere else" \
 	"https://uploads.github.com/repos/o/r/releases/1/assets?name=override.txt" \
 	"$(grep -v '^https://api.github.com/' "$CURL_LOG")"
 
+# --- verify-images: the registry's answer, from a stand-in docker -----------
+# A docker shim first on PATH answers `buildx imagetools inspect --raw REF`
+# from $IMG/<name>: `.json` is the answer, `.err` a failure's stderr, `.hang`
+# an answer that never comes, `.flaky` one failure before the answer. sleep
+# is recorded, not slept, and timeout records the script's limit but waits
+# one second, and only for an answer that hangs: a loaded runner can take a
+# second to start any other.
+IMG="$STUB/images"; IMG_LOG="$STUB/images.log"; WAIT_LOG="$STUB/waits.log"
+mkdir -p "$IMG" "$STUB/img-bin"
+REAL_SLEEP=$(command -v sleep); REAL_TIMEOUT=$(command -v timeout)
+cat > "$STUB/img-bin/docker" <<SH
+#!/usr/bin/env bash
+echo "\$*" >> "$IMG_LOG"
+[ "\$1 \$2 \$3 \$4" = "buildx imagetools inspect --raw" ] && [ \$# -eq 5 ] || { echo "stand-in: unexpected: \$*" >&2; exit 64; }
+name=\${5##*/}; name=\${name%%:*}
+if [ -e "$IMG/\$name.flaky" ]; then rm "$IMG/\$name.flaky"; echo "ERROR: 503 Service Unavailable" >&2; exit 1; fi
+if [ -e "$IMG/\$name.hang" ]; then exec "$REAL_SLEEP" 60; fi
+if [ -e "$IMG/\$name.err" ]; then cat "$IMG/\$name.err" >&2; exit 1; fi
+if [ -e "$IMG/\$name.json" ]; then cat "$IMG/\$name.json"; exit 0; fi
+echo "ERROR: \$5: not found" >&2; exit 1
+SH
+cat > "$STUB/img-bin/sleep" <<SH
+#!/usr/bin/env bash
+echo "sleep \$1" >> "$WAIT_LOG"
+SH
+cat > "$STUB/img-bin/timeout" <<SH
+#!/usr/bin/env bash
+echo "timeout \$1" >> "$WAIT_LOG"
+limit=\$1; shift
+name=\${!#}; name=\${name##*/}; name=\${name%%:*}
+[ ! -e "$IMG/\$name.hang" ] || limit=1
+exec "$REAL_TIMEOUT" "\$limit" "\$@"
+SH
+chmod +x "$STUB/img-bin/"*
+SRV_IMG=registry.example.invalid/o/xkms-server
+CLI_IMG=registry.example.invalid/o/xkms-cli
+# image_index NAME ARCH... — the registry has NAME as an index of those
+# architectures plus the attestation entry buildx adds.
+image_index() {
+	local name=$1 arch entries='{"platform":{"os":"unknown","architecture":"unknown"}}'; shift
+	for arch in "$@"; do entries="$entries,{\"platform\":{\"os\":\"linux\",\"architecture\":\"$arch\"}}"; done
+	printf '{"schemaVersion":2,"manifests":[%s]}\n' "$entries" > "$IMG/$name.json"
+}
+images_reset() { rm -f "$IMG"/*; : > "$IMG_LOG"; : > "$WAIT_LOG"; image_index xkms-server amd64 arm64; image_index xkms-cli amd64 arm64; }
+# verify_images [ENV...] — sets OUT (stdout), ERR (stderr) and RC. No
+# RELEASE_* setting is passed: the subcommand needs none.
+verify_images() {
+	OUT=$(env -u RELEASE_API -u RELEASE_REPO -u RELEASE_TAG -u RELEASE_TOKEN -u PER_PUSH PATH="$STUB/img-bin:$PATH" "$@" \
+		"$SCRIPT" verify-images "$V" "$SRV_IMG" "$CLI_IMG" 2>"$STUB/images.err"); RC=$?
+	ERR=$(cat "$STUB/images.err")
+}
+OK_SRV="ok: $SRV_IMG:$V (linux/amd64 linux/arm64)"
+OK_CLI="ok: $CLI_IMG:$V (linux/amd64 linux/arm64)"
+REPAIR="gh workflow run release.yml --ref main -f tag=v$V"
+
+section "verify-images: both present"
+images_reset; verify_images
+eq "it passes" "0" "$RC"
+eq "it names both images and the summary" "$OK_SRV
+$OK_CLI
+release v$V: every container image is in the registry for linux/amd64 linux/arm64" "$OUT"
+eq "it asked for each image once, at the version" "buildx imagetools inspect --raw $SRV_IMG:$V
+buildx imagetools inspect --raw $CLI_IMG:$V" "$(cat "$IMG_LOG")"
+
+section "verify-images: one image missing"
+images_reset; rm "$IMG/xkms-cli.json"; verify_images
+eq "it fails" "1" "$RC"
+eq "one line names the missing image" "$OK_SRV
+missing: $CLI_IMG:$V" "$OUT"
+eq "the repair command is printed" "  $REPAIR" "$(grep "gh workflow run" <<<"$ERR")"
+true_ "the failure says the repair moves latest" grep -q "moves the images' \"latest\" tag to $V" <<<"$ERR"
+verify_images PER_PUSH=true
+eq "a per-push tag's repair command carries per_push" "  $REPAIR -f per_push=true" "$(grep "gh workflow run" <<<"$ERR")"
+images_reset; rm "$IMG"/*.json; verify_images
+eq "two missing images are two lines" "missing: $SRV_IMG:$V
+missing: $CLI_IMG:$V" "$OUT"
+
+section "verify-images: one platform missing"
+images_reset; image_index xkms-server amd64; verify_images
+eq "it fails" "1" "$RC"
+eq "one line names the image and the platform" "missing: $SRV_IMG:$V linux/arm64
+$OK_CLI" "$OUT"
+true_ "the repair command is printed" grep -qF "$REPAIR" <<<"$ERR"
+images_reset; echo '{"manifests":[]}' > "$IMG/xkms-server.json"; verify_images
+eq "an index without entries fails" "1" "$RC"
+eq "it lacks every expected platform" "missing: $SRV_IMG:$V linux/amd64
+missing: $SRV_IMG:$V linux/arm64
+$OK_CLI" "$OUT"
+
+section "verify-images: a registry error is not an answer"
+images_reset; echo "ERROR: unexpected status from HEAD request: 403 Forbidden" > "$IMG/xkms-server.err"; verify_images
+eq "it fails" "1" "$RC"
+eq "the error is named as one, and the other image is still checked" \
+	"error: $SRV_IMG:$V: registry error (exit 1): ERROR: unexpected status from HEAD request: 403 Forbidden; 3 attempts, image state unknown
+$OK_CLI" "$OUT"
+eq "three bounded attempts with a wait between them" "timeout 30
+sleep 5
+timeout 30
+sleep 10
+timeout 30
+timeout 30" "$(cat "$WAIT_LOG")"
+true_ "the repair command is printed" grep -qF "$REPAIR" <<<"$ERR"
+images_reset; echo "exec: docker-credential-x: executable file not found in PATH" > "$IMG/xkms-server.err"; verify_images
+true_ "a 'not found' about anything but the image is an error, not a missing image" grep -q "^error: $SRV_IMG:$V: registry error" <<<"$OUT"
+images_reset; : > "$IMG/xkms-server.flaky"; verify_images
+eq "an error that passes on the second attempt does not fail the check" "0" "$RC"
+
+section "verify-images: no answer in time"
+images_reset; : > "$IMG/xkms-cli.hang"; verify_images
+eq "it fails" "1" "$RC"
+eq "the timeout is named" "$OK_SRV
+error: $CLI_IMG:$V: no answer from the registry within 30s; 3 attempts, image state unknown" "$OUT"
+
+section "verify-images: an answer that cannot be read"
+images_reset; echo "<html>busy</html>" > "$IMG/xkms-cli.json"; verify_images
+eq "it fails" "1" "$RC"
+eq "an answer that is not JSON is named" "$OK_SRV
+error: $CLI_IMG:$V: unreadable answer from the registry (not JSON); 3 attempts, image state unknown" "$OUT"
+images_reset; : > "$IMG/xkms-cli.json"; verify_images
+true_ "an empty answer is unreadable too" grep -q "^error: $CLI_IMG:$V: unreadable answer" <<<"$OUT"
+images_reset; echo '{"schemaVersion":2,"config":{}}' > "$IMG/xkms-cli.json"; verify_images
+true_ "a single manifest, which names no platform, is not read as present" \
+	grep -qF "error: $CLI_IMG:$V: unreadable answer from the registry (JSON, but not a multi-platform image index)" <<<"$OUT"
+
+section "verify-images: usage"
+"$SCRIPT" verify-images "$V" >/dev/null 2>&1
+eq "no image name is a usage error, not a pass" "2" "$?"
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
