@@ -90,7 +90,8 @@ func TestModule_HostMount_AuthDisabledAllowsInvite(t *testing.T) {
 // TestModule_HostMount_NilTenantTargetKeepsAuthDisabled: a host with
 // authentication disabled hands over a nil tenant-target authorizer and
 // sets no authorizer of its own; the module keeps authorization disabled,
-// so an invitation its transport admitted is not refused.
+// so an invitation its transport admitted is not refused, even from a
+// caller holding no role at all.
 func TestModule_HostMount_NilTenantTargetKeepsAuthDisabled(t *testing.T) {
 	client := newHostNodeClient(t)
 	h := mountLikeHost(t, client)
@@ -98,7 +99,8 @@ func TestModule_HostMount_NilTenantTargetKeepsAuthDisabled(t *testing.T) {
 	h.svc.SetUserClients(client.Users(), client.Roles())
 	h.module.hostStores(h.svc)
 
-	_, err := h.svc.CreateUser(context.Background(), &transport.CreateUserRequest{
+	caller := &auth.Identity{Subject: "roleless", TenantID: qrdbsdk.SystemTenantID}
+	_, err := h.svc.CreateUser(auth.WithIdentity(context.Background(), caller), &transport.CreateUserRequest{
 		Username: "invitee",
 		Email:    "invitee@example.com",
 		TenantID: qrdbsdk.SystemTenantID,
