@@ -18,12 +18,15 @@ import (
 	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit"
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
@@ -64,7 +67,8 @@ func versionAttrs(t *testing.T, svc *XKMSService, keyID string, n uint32) *types
 // TestEnforce_HelperVerifyJudgesEachVersion: a version the policy refuses is
 // not tried, one it permits still verifies, and a use left with no version is
 // refused with no signature check. No refusal is recorded as a success: the one
-// of a pinned version is a denial of that version.
+// of a pinned version is a denial of that version, the one of every version a
+// single denial that names them all.
 func TestEnforce_HelperVerifyJudgesEachVersion(t *testing.T) {
 	e := newPolicyEnforcer(t)
 	ctx := context.Background()
@@ -98,7 +102,73 @@ func TestEnforce_HelperVerifyJudgesEachVersion(t *testing.T) {
 	e.svc.SetKeyUseAuditLogger(every)
 	err = Verify(ctx, "software:::multi", data, sig, nil)
 	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm, "every version is refused")
-	assert.Empty(t, keyUseEvents(every, "multi"), "a use the policy refuses is no success to record")
+	requirePolicyDenials(t, every, "multi", "2,1", 1)
+}
+
+// TestKeyUseAudit_HelperVerifyRecordsItsDecision: a package-level Verify that
+// tries every version of a key leaves one event. With every version refused by
+// the policy it is a denial that charges no use, with one permitted it is the
+// use of that version, and with the policies unreadable there is no decision to
+// record.
+func TestKeyUseAudit_HelperVerifyRecordsItsDecision(t *testing.T) {
+	fault := errors.New("injected fault")
+	ecdsa := string(types.SigECDSAWithSHA256)
+	for name, tc := range map[string]struct {
+		// swapped makes version 2 hold an RSA key, which only a policy that
+		// lists ECDSA refuses on its own.
+		swapped bool
+		allowed []string
+		retired []transport.CryptoPolicyRetirement
+		fault   bool
+		want    error
+	}{
+		"every version refused":        {allowed: []string{string(types.SigEd25519)}, want: cryptoagility.ErrNoAllowedAlgorithm},
+		"every version past its grace": {retired: []transport.CryptoPolicyRetirement{peRetire(ecdsa, time.Now().Add(-time.Hour))}, want: cryptoagility.ErrAlgorithmRetired},
+		"one refused, one permitted":   {swapped: true, allowed: []string{ecdsa}},
+		"the policies cannot be read":  {allowed: []string{ecdsa}, fault: true, want: fault},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newAdmissionPolicyEnforcer(t)
+			ctx := context.Background()
+			genKey(t, e.svc, "", "multi", "ecdsa", 0)
+			genKey(t, e.svc, "", "rsa", "rsa", 2048)
+			sig, err := Sign(ctx, "software:::multi", []byte("d"), nil)
+			require.NoError(t, err)
+			require.Equal(t, uint32(2), rotate(t, e.svc, "", "multi"))
+			if tc.swapped {
+				e.svc.backends["software"] = versionSwapBackend{
+					Backend: e.svc.backends["software"],
+					cn:      versionAttrs(t, e.svc, "multi", 2).CN,
+					other:   versionAttrs(t, e.svc, "rsa", 1),
+				}
+			}
+			e.operator(t, cryptoagility.UseKeyServiceSignature, tc.allowed, tc.retired...)
+			if tc.fault {
+				e.svc.cryptoPolicyFault.Store(&fault)
+			}
+			rec := &audittest.Recorder{}
+			e.svc.SetKeyUseAuditLogger(rec)
+			usage := keyUsageOf(t, e.svc, "multi")
+
+			err = Verify(ctx, "software:::multi", []byte("d"), sig, nil)
+
+			if tc.want == nil {
+				require.NoError(t, err)
+				events := keyUseEvents(rec, "multi")
+				require.Len(t, events, 1)
+				assert.Equal(t, audit.OutcomeAllow, events[0].Outcome)
+				assert.Equal(t, "1", events[0].Details["version"])
+				return
+			}
+			require.ErrorIs(t, err, tc.want)
+			assert.Equal(t, usage, keyUsageOf(t, e.svc, "multi"), "a use that did not take place charges nothing")
+			if tc.fault {
+				assert.Empty(t, keyUseEvents(rec, "multi"), "no decision was made")
+				return
+			}
+			requirePolicyDenials(t, rec, "multi", "2,1", 1)
+		})
+	}
 }
 
 // TestEnforce_HelperVerifyGrace: a retired algorithm verifies until its grace

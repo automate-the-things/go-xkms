@@ -1,0 +1,1 @@
+- The package-level Verify records a denial when the crypto policy refuses every version of the key: one key-use event with the outcome `deny` and the reason `policy_denied`. The refusal was returned to the caller and left no event (#2405).
