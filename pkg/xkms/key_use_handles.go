@@ -114,6 +114,38 @@ type gatedSigner struct{ gatedKeyHandle }
 // decision, before the use is charged: a handle whose key changed spends
 // none of the replacement key's allowance.
 func (s gatedSigner) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	return s.sign(uint64(len(digest)), func(signer crypto.Signer) ([]byte, error) {
+		return signer.Sign(rand, digest, opts)
+	})
+}
+
+// SignMessage implements crypto.MessageSigner: it signs the whole message as
+// one gated use of the handle's key, for a backend that hashes the message
+// itself (a phone key). Any other backend signer is given the digest, as by
+// Sign, and the use is charged as Sign's is.
+func (s gatedSigner) SignMessage(rand io.Reader, msg []byte, opts crypto.SignerOpts) ([]byte, error) {
+	opts = messageOpts(opts)
+	charge := uint64(len(msg))
+	if h := opts.HashFunc(); h.Available() {
+		charge = uint64(h.Size())
+	}
+	return s.sign(charge, func(signer crypto.Signer) ([]byte, error) {
+		return crypto.SignMessage(signer, rand, msg, opts)
+	})
+}
+
+// messageOpts returns opts, or crypto.Hash(0) for none: crypto.SignMessage
+// reads the hash of the options it is given.
+func messageOpts(opts crypto.SignerOpts) crypto.SignerOpts {
+	if opts == nil {
+		return crypto.Hash(0)
+	}
+	return opts
+}
+
+// sign runs signWith on the handle's checked backend signer as one gated use
+// that charges size bytes.
+func (s gatedSigner) sign(size uint64, signWith func(crypto.Signer) ([]byte, error)) ([]byte, error) {
 	var (
 		checked crypto.Signer
 		sig     []byte
@@ -134,9 +166,9 @@ func (s gatedSigner) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts)
 			return errKeyHandleKeyChanged
 		}
 		var err error
-		sig, err = checked.Sign(rand, digest, opts)
+		sig, err = signWith(checked)
 		return err
-	}, uint64(len(digest)))
+	}, size)
 	if err != nil {
 		return nil, err
 	}

@@ -100,7 +100,7 @@ func TestStore_RoundTripsTheStateDataKeyAndEveryMinimum(t *testing.T) {
 	want := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{
 		{Use: cryptoagility.UseStateDataKey, Allowed: []cryptoagility.Name{cryptoagility.Name(types.AEADAES256GCM)}},
 		{Use: cryptoagility.UseStoredSecret, Allowed: []cryptoagility.Name{cryptoagility.Name(types.AEADChaCha20Poly1305)}},
-		{Use: cryptoagility.UseSignedDocument, MinStrength: 128, MinRSAModulus: 3072, MinHashOutput: 384},
+		{Use: cryptoagility.UseKeyServiceSignature, MinStrength: 128, MinRSAModulus: 3072, MinHashOutput: 384},
 	}}
 	_, err := store.PutOperator(ctx, 0, want)
 	require.NoError(t, err)
@@ -123,7 +123,7 @@ func TestStore_RefusesAMinimumOutOfRange(t *testing.T) {
 	store := newStore(t)
 	ctx := context.Background()
 	_, err := store.PutOperator(ctx, 0, &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{
-		{Use: cryptoagility.UseSignedDocument, MinStrength: cryptoagility.MaxPolicyBits + 1},
+		{Use: cryptoagility.UseKeyServiceSignature, MinStrength: cryptoagility.MaxPolicyBits + 1},
 	}})
 	require.ErrorIs(t, err, cryptoagility.ErrInvalidPolicy)
 	got, err := store.Operator(ctx)
@@ -206,10 +206,10 @@ func TestWithin(t *testing.T) {
 // on the real key (cryptoagility.RSAModulusPermitted).
 func TestWithin_RSANamesUnderAMinimumModulus(t *testing.T) {
 	operator := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{
-		{Use: cryptoagility.UseSignedDocument, MinRSAModulus: 3072},
+		{Use: cryptoagility.UseKeyServiceSignature, MinRSAModulus: 3072},
 	}}
 	tenant := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{
-		{Use: cryptoagility.UseSignedDocument, Allowed: []cryptoagility.Name{
+		{Use: cryptoagility.UseKeyServiceSignature, Allowed: []cryptoagility.Name{
 			cryptoagility.Name(types.SigSHA384WithRSAPSS), cryptoagility.Name(types.SigSHA256WithRSA)}},
 	}}
 	assert.NoError(t, Within(tenant, operator))
@@ -221,10 +221,10 @@ func TestWithin_RSANamesUnderAMinimumModulus(t *testing.T) {
 // keeps below the minimum stays refused.
 func TestWithin_RSANamesUnderAMinimumStrength(t *testing.T) {
 	operator := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{
-		{Use: cryptoagility.UseSignedDocument, MinStrength: 128},
+		{Use: cryptoagility.UseKeyServiceSignature, MinStrength: 128},
 	}}
 	tenant := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{
-		{Use: cryptoagility.UseSignedDocument, Allowed: []cryptoagility.Name{
+		{Use: cryptoagility.UseKeyServiceSignature, Allowed: []cryptoagility.Name{
 			cryptoagility.Name(types.SigSHA384WithRSAPSS), cryptoagility.Name(types.SigSHA256WithRSA)}},
 	}}
 	assert.NoError(t, Within(tenant, operator))

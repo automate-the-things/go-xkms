@@ -281,6 +281,38 @@ func TestSubmitPrecert_ChainLength(t *testing.T) {
 	assert.EqualValues(t, 1, log.requests.Load())
 }
 
+// TestSubmitPrecert_ChainLengthAfterContextEnds verifies an ended context is
+// reported before a chain over the log's limit.
+func TestSubmitPrecert_ChainLengthAfterContextEnds(t *testing.T) {
+	ca, caKey := newTestCA(t, "Test CA")
+	entry := newTestPrecert(t, ca, caKey, nil, nil)
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	expired, cancelExpired := context.WithDeadline(context.Background(), time.Unix(0, 0))
+	defer cancelExpired()
+
+	for _, tt := range []struct {
+		name    string
+		ctx     context.Context
+		want    error
+		timeout bool
+	}{
+		{"cancelled", cancelled, context.Canceled, false},
+		{"expired", expired, context.DeadlineExceeded, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			log := newTestCTLog(t, newP256Key(t), entry)
+			group := log.group()
+			group.MaxChainLength = len(entry.chain)
+
+			_, err := NewHTTPLogSubmitter(nil).SubmitPrecert(tt.ctx, entry.der, entry.chain, group)
+			assert.ErrorIs(t, err, tt.want)
+			assert.Equal(t, tt.timeout, errors.Is(err, ErrCTSubmissionTimeout))
+			assert.Zero(t, log.requests.Load())
+		})
+	}
+}
+
 // TestSubmitPrecert_Response covers what a log can do with the response
 // other than answer.
 func TestSubmitPrecert_Response(t *testing.T) {
