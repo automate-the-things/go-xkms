@@ -17,7 +17,6 @@ package kmsplugin
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"math"
 	"strings"
@@ -53,7 +52,7 @@ func TestEncrypt_KeyIDEqualsStatus(t *testing.T) {
 	ks := newKeyService(t)
 	ks.newKey(t, "cluster-kek", "aes256-gcm")
 	p := ks.plugin(t, "cluster-kek")
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	check := func(want string) *service.EncryptResponse {
 		t.Helper()
@@ -97,7 +96,7 @@ func TestDecrypt_UnlistedKeyRefused(t *testing.T) {
 	ks := newKeyService(t)
 	ks.newKey(t, "old-kek", "aes256-gcm")
 	ks.newKey(t, "new-kek", "chacha20-poly1305")
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	old, err := ks.plugin(t, "old-kek").Encrypt(ctx, "uid", seed())
 	if err != nil {
@@ -136,7 +135,7 @@ func TestLimits(t *testing.T) {
 	ks.newKey(t, longest, "xchacha20-poly1305")
 	ks.rotate(t, longest)
 	p := ks.plugin(t, longest)
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	enc, err := p.Encrypt(ctx, "uid", seed())
 	if err != nil {
@@ -175,7 +174,7 @@ func TestLimits(t *testing.T) {
 }
 
 func TestStatus_Unhealthy(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	unhealthy := func(t *testing.T, p *Service) {
 		t.Helper()
 		st, err := p.Status(ctx)
