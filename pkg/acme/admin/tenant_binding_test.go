@@ -25,8 +25,10 @@ package admin
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"testing"
 	"time"
@@ -908,4 +910,35 @@ func TestWriteIdentityError_PermissionDenied(t *testing.T) {
 	rec = httptest.NewRecorder()
 	writeIdentityError(rec, ErrUserNotFound, "Failed to update user")
 	assert.Equal(t, http.StatusNotFound, rec.Code, "a miss is still not-found")
+}
+
+// TestTenantIAM_AnotherTenantRefused proves every tenant role and user method
+// refuses a tenant-scoped caller naming another tenant, and that the refusal
+// is go-qrdb's own: go-xkms makes no tenant decision there.
+func TestTenantIAM_AnotherTenantRefused(t *testing.T) {
+	ctx := callerCtx(boundTenantA)
+	svc := reflect.ValueOf(newBindingFixture(t).svc)
+	for _, name := range []string{
+		"CreateTenantRole", "GetTenantRole", "ListTenantRoles", "UpdateTenantRole", "DeleteTenantRole",
+		"CreateTenantUser", "GetTenantUser", "ListTenantUsers", "UpdateTenantUser", "DeleteTenantUser",
+	} {
+		fn := svc.MethodByName(name)
+		ft := fn.Type()
+		args := []reflect.Value{reflect.ValueOf(ctx), reflect.ValueOf(boundTenantB)}
+		for i := 2; i < ft.NumIn(); i++ {
+			if ft.In(i).Kind() == reflect.Pointer {
+				args = append(args, reflect.New(ft.In(i).Elem()))
+			} else {
+				// A role or user ID. It parses as either, so the call
+				// reaches go-qrdb.
+				args = append(args, reflect.ValueOf("1"))
+			}
+		}
+		outs := fn.Call(args)
+		err, _ := outs[len(outs)-1].Interface().(error)
+		var denied *qrdbsdk.PermissionDeniedError
+		if !errors.As(err, &denied) {
+			t.Errorf("%s served tenant-b to a tenant-a caller: err = %v", name, err)
+		}
+	}
 }
