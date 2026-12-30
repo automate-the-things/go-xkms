@@ -27,7 +27,7 @@ This infrastructure provides production-ready containerized testing environments
 │  │              │  │              │  │  - softhsm (healthy) │  │
 │  │ User: tpm    │  │ User: softhsm│  │                      │  │
 │  │ UID:  1000   │  │ UID:  1000   │  │ Env:                 │  │
-│  └──────┬───────┘  └──────┬───────┘  │  TPM_DEVICE_PATH     │  │
+│  └──────┬───────┘  └──────┬───────┘  │  SWTPM_HOST          │  │
 │         │                 │          │  PKCS11_LIBRARY      │  │
 │         │                 │          └──────────┬───────────┘  │
 │         │                 │                     │              │
@@ -100,20 +100,16 @@ This infrastructure provides production-ready containerized testing environments
 - User: testuser (UID 1000)
 - Depends on: SWTPM (healthy), SoftHSM (healthy)
 - Volumes: Source code, tokens, TPM state
-- Environment: Full TPM and PKCS#11 configuration
+- Suites: `pkcs8`, `crypto` and `pkcs11` under `test/integration`
+- Environment: the simulator host, the PKCS#11 library and its configuration
 
 **Environment Variables**:
 ```bash
 # TPM Configuration
-TPM_DEVICE_PATH=tcp://swtpm:2321
-TPM_USE_SIMULATOR=true
-TPM_SIM_HOST=swtpm
-TPM_SIM_PORT=2321
-TPM2TOOLS_TCTI=mssim:host=swtpm,port=2321
+SWTPM_HOST=swtpm
 
 # PKCS#11 Configuration
-PKCS11_LIBRARY=/usr/local/lib/softhsm/libsofthsm2.so
-PKCS11_TOKEN=test-token
+PKCS11_LIBRARY=/usr/lib/softhsm/libsofthsm2.so
 SOFTHSM2_CONF=/etc/softhsm/softhsm2.conf
 ```
 
@@ -127,7 +123,6 @@ test/docker/
 │   ├── Dockerfile              # SoftHSM multi-stage build
 │   └── softhsm2.conf           # SoftHSM configuration
 ├── docker-compose.test.yml     # Test-specific configuration
-├── test-infrastructure.sh      # Infrastructure validation script
 ├── README.md                   # Full documentation
 ├── quickstart.md               # Quick start guide
 └── docker-infrastructure.md    # This file
@@ -181,6 +176,9 @@ docker compose ps
 # Run the integration tests
 docker compose run --rm integration-test
 
+# Run tests with test config
+docker compose -f docker-compose.yml -f test/docker/docker-compose.test.yml up --exit-code-from integration-test integration-test
+
 # Stop and clean
 docker compose down -v
 ```
@@ -214,20 +212,6 @@ All services run as non-root:
 
 ## Testing
 
-### Validation Script
-
-`test/docker/test-infrastructure.sh` does not run through on this commit: it stops
-at its first test, and it looks for the Dockerfiles in `docker/`, not in
-`test/docker/`. Use the manual tests below. The script has tests for:
-- Docker installation
-- Image builds
-- Service startup
-- Health checks
-- Port accessibility
-- Volume creation
-- Network configuration
-- Log output
-
 ### Manual Testing
 
 ```bash
@@ -258,7 +242,7 @@ make compose-up                 # Start every service of docker-compose.yml
 make compose-down               # Stop services and remove volumes
 make compose-test               # Run unit tests
 make compose-integration        # Run integration tests
-make compose-test-integration   # Start both compose files (see below)
+make compose-test-integration   # Run integration tests with the test configuration (see below)
 make compose-dev                # Development shell
 make compose-logs               # View all logs
 make compose-logs-swtpm         # View SWTPM logs
@@ -267,9 +251,12 @@ make compose-ps                 # Show service status
 make compose-clean              # Remove containers, networks and volumes
 ```
 
-`make compose-test-integration` adds `docker-compose.test.yml`. Its
-`integration-test` service runs `make integration-test`, which needs Docker, and
-the test image has none. Use `make compose-integration` to run the tests.
+`make compose-test-integration` loads `docker-compose.test.yml` after
+`docker-compose.yml` and starts `integration-test` with the `swtpm` and `softhsm`
+services it depends on. `integration-test` runs the `pkcs8`, `crypto` and `pkcs11`
+suites, which need no other service, and Compose exits with its status, so the
+target fails when the tests fail. The other suites have make targets of their own
+(`make integration-test-<feature>`).
 
 ### GitHub Actions Example
 
@@ -350,7 +337,7 @@ To update to newer versions:
 1. Edit `test/docker/swtpm/Dockerfile` - update commit hash
 2. Edit `scripts/build-softhsm.sh` - update `SOFTHSM_VERSION` and `SOFTHSM_SHA256`
 3. Rebuild: `docker compose -p go-xkms-local-root build --no-cache`
-4. Test: `make compose-integration`
+4. Test: `make compose-integration` or `make compose-test-integration`
 5. Commit changes
 
 ### Monitoring
