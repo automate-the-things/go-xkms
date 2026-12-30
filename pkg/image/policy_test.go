@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
+	"github.com/jeremyhahn/go-xkms/pkg/signing/dsse"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -212,15 +213,14 @@ func TestCryptoPolicy_Unreadable(t *testing.T) {
 func TestVerifyEnvelope_CryptoPolicyJudgesEachDigest(t *testing.T) {
 	future, past := time.Now().Add(time.Hour), time.Now().Add(-time.Hour)
 	key := newP384Key(t)
-	current, err := signEnvelope(key, PayloadTypeInToto, []byte("{}"))
+	current := signUnnamed(t, key, []byte("{}"))
+	signature, err := key.Sign(rand.Reader, sha256Sum(dsse.PAE(dsse.PayloadTypeInToto, []byte("{}"))), crypto.SHA256)
 	require.NoError(t, err)
-	signature, err := key.Sign(rand.Reader, sha256Sum(PAE(PayloadTypeInToto, []byte("{}"))), crypto.SHA256)
-	require.NoError(t, err)
-	legacy := &Envelope{PayloadType: PayloadTypeInToto, Payload: []byte("{}"), Signatures: []EnvelopeSignature{{Sig: signature}}}
+	legacy := &dsse.Envelope{PayloadType: dsse.PayloadTypeInToto, Payload: []byte("{}"), Signatures: []dsse.Signature{{Sig: signature}}}
 
 	cases := []struct {
 		name   string
-		env    *Envelope
+		env    *dsse.Envelope
 		policy *cryptoagility.Policy
 		want   error
 	}{
@@ -234,7 +234,7 @@ func TestVerifyEnvelope_CryptoPolicyJudgesEachDigest(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			require.ErrorIs(t, verifyEnvelope(tc.env, key.Public(), tc.policy), tc.want)
+			require.ErrorIs(t, verifyImageEnvelope(tc.env, key.Public(), tc.policy, nil), tc.want)
 		})
 	}
 
@@ -246,7 +246,7 @@ func TestVerifyEnvelope_CryptoPolicyJudgesEachDigest(t *testing.T) {
 		onlyNames(nameES256):                    cryptoagility.ErrNoAllowedAlgorithm,
 		retiredName(nameES384, nameES256, past): cryptoagility.ErrAlgorithmRetired,
 	} {
-		err = verifyEnvelope(current, otherKey, policy)
+		err = verifyImageEnvelope(current, otherKey, policy, nil)
 		require.ErrorIs(t, err, ErrSignatureInvalid)
 		require.NotErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
 		require.NotErrorIs(t, err, cryptoagility.ErrAlgorithmRetired)
@@ -254,7 +254,7 @@ func TestVerifyEnvelope_CryptoPolicyJudgesEachDigest(t *testing.T) {
 	}
 
 	// With nothing allowed the refusal comes before any verification.
-	err = verifyEnvelope(current, newP384Key(t).Public(), onlyNames(nameEd25519))
+	err = verifyImageEnvelope(current, newP384Key(t).Public(), onlyNames(nameEd25519), nil)
 	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
 	require.NotErrorIs(t, err, ErrSignatureInvalid)
 }

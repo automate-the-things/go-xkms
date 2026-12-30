@@ -16,6 +16,7 @@ package xkms
 import (
 	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
 	"github.com/jeremyhahn/go-xkms/pkg/image"
+	"github.com/jeremyhahn/go-xkms/pkg/signing/dsse"
 )
 
 // Container image signing re-exported from pkg/image so SDK consumers sign
@@ -59,10 +60,10 @@ type (
 	ImageVerificationResult = image.VerificationResult
 
 	// ImageStatement is an in-toto statement naming the signed image.
-	ImageStatement = image.Statement
+	ImageStatement = dsse.Statement
 
 	// ImageStatementSubject is one subject of an ImageStatement.
-	ImageStatementSubject = image.Subject
+	ImageStatementSubject = dsse.Subject
 
 	// ImageAttestation is a DSSE attestation as stored in a registry.
 	ImageAttestation = image.Attestation

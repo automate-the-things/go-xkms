@@ -43,6 +43,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/dao"
+	"github.com/jeremyhahn/go-xkms/pkg/signing/dsse"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/storage/file"
 	"github.com/jeremyhahn/go-xkms/pkg/storage/kvadapter"
@@ -148,9 +149,9 @@ func listPayload(t *testing.T, sequence uint64, roots ...*x509.Certificate) []by
 	return payload
 }
 
-func envelope(t *testing.T, payload []byte, sigs ...truststore.RootListSignatureItem) []byte {
+func envelope(t *testing.T, payload []byte, sigs ...dsse.Signature) []byte {
 	t.Helper()
-	out, err := json.Marshal(truststore.RootListEnvelope{
+	out, err := json.Marshal(dsse.Envelope{
 		PayloadType: truststore.RootListPayloadType, Payload: payload, Signatures: sigs,
 	})
 	require.NoError(t, err)
@@ -161,10 +162,10 @@ func envelope(t *testing.T, payload []byte, sigs ...truststore.RootListSignature
 func (a listAuthority) signed(t *testing.T, sequence uint64, roots ...*x509.Certificate) []byte {
 	t.Helper()
 	payload := listPayload(t, sequence, roots...)
-	digest := sha256.Sum256(truststore.RootListPAE(payload))
+	digest := sha256.Sum256(dsse.PAE(truststore.RootListPayloadType, payload))
 	sig, err := a.key.Sign(rand.Reader, digest[:], crypto.SHA256)
 	require.NoError(t, err)
-	return envelope(t, payload, truststore.RootListSignatureItem{KeyID: truststore.Fingerprint(a.cert), Sig: sig})
+	return envelope(t, payload, dsse.Signature{KeyID: truststore.Fingerprint(a.cert), Sig: sig})
 }
 
 func fingerprints(certs []*x509.Certificate) []string {
@@ -253,7 +254,7 @@ func TestTrustRootListSync_RefusedListsChangeNothing(t *testing.T) {
 
 	offered := newRoot(t, "Offered")
 	otherSigned := other.signed(t, 6, offered)
-	var forged truststore.RootListEnvelope
+	var forged dsse.Envelope
 	require.NoError(t, json.Unmarshal(otherSigned, &forged))
 	forged.Signatures[0].KeyID = truststore.Fingerprint(auth.cert)
 	forgedKeyID, err := json.Marshal(forged)
