@@ -610,7 +610,9 @@ jobs:
 
           # A workflow_dispatch repair may build a tag cut before the signer
           # existed (#3073); a tag that has its directory must build it. A FIPS
-          # leg adds the fips tag here too: the signer links go-truststrap.
+          # leg adds the fips tag here too: the signer links go-truststrap. It
+          # takes no gms_pure_go: it does not link go-mysql-server, whose regex
+          # engine that tag selects.
           if [ -d ./cmd/xkms-kubernetes-signer ]; then
             echo "Building xkms-kubernetes-signer..."
             CGO_ENABLED=0 go build -buildvcs=false -ldflags="${LDFLAGS% -linkmode external*}" -tags=kubernetes${FIPS_TAG} \
