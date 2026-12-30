@@ -446,7 +446,9 @@ func checkCustody(ctx context.Context, ka types.KeyAgreementProvider, attrs *typ
 }
 
 // check refuses the key cn, whose public half is pub, unless the claims are
-// about it and prove it non-exportable and in local hardware.
+// about it and prove it non-exportable and in local hardware. Claims that
+// leave either property open are refused with [ErrCustodyUnproven]; a
+// property error says the measurement itself rules the key out.
 func (c CustodyClaims) check(cn string, pub *ecdh.PublicKey) error {
 	if c.key == nil || !pub.Equal(c.key) {
 		return fmt.Errorf("%w: key %q: the custody claims are not about this key", ErrCustodyUnproven, cn)
@@ -456,6 +458,19 @@ func (c CustodyClaims) check(cn string, pub *ecdh.PublicKey) error {
 	}
 	if c.storageClassClass != claims.ClassMeasured {
 		return fmt.Errorf("%w: key %q: storage class is of class %q", ErrCustodyUnproven, cn, c.storageClassClass)
+	}
+	// A value that is missing or determines nothing is no measurement: it is
+	// refused as unproven before a value that was measured is judged.
+	switch c.exportability {
+	case types.KeyNonExportable, types.KeyExportable:
+	default:
+		return fmt.Errorf("%w: key %q: exportability is %q", ErrCustodyUnproven, cn, c.exportability)
+	}
+	switch c.storageClass {
+	case types.StorageLocalHardware, types.StorageLocalFirmware, types.StorageConfidentialGuest,
+		types.StorageCloudKMS, types.StorageCloudHSM, types.StorageSoftware:
+	default:
+		return fmt.Errorf("%w: key %q: storage class is %q", ErrCustodyUnproven, cn, c.storageClass)
 	}
 	if c.exportability != types.KeyNonExportable {
 		return fmt.Errorf("%w: key %q is measured %q", ErrManifestKeyExportable, cn, c.exportability)
