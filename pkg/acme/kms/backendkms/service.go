@@ -462,15 +462,14 @@ func checkNonExportable(ctx context.Context, b *tenantView, reporter types.KeyCu
 	}
 	// The tenant the scoped view generated the key under.
 	attrs.TenantID = b.tenantID
-	custody, err := reporter.KeyCustody(ctx, attrs)
+	report, err := reporter.KeyCustody(ctx, attrs)
 	if err != nil {
 		return fmt.Errorf("%w: read the key's custody: %w", kms.ErrKeyExportable, err)
 	}
-	switch custody {
-	case types.KeyCustodyNonExportable, types.KeyCustodySoftwareNonExportable:
-		return nil
+	if report.Exportability != types.KeyNonExportable {
+		return fmt.Errorf("%w: backend reports the key's exportability as %q", kms.ErrKeyExportable, report.Exportability)
 	}
-	return fmt.Errorf("%w: backend reports the key's custody as %s", kms.ErrKeyExportable, custody)
+	return nil
 }
 
 // createKeyIn is createKey in the tenant's view b.

@@ -50,12 +50,12 @@ func (p declaredProvider) Capabilities() types.Capabilities {
 // do, and keeps the attributes it was asked about.
 type reportingProvider struct {
 	declaredProvider
-	custody types.KeyCustody
+	custody types.KeyCustodyReport
 	err     error
 	asked   *types.KeyAttributes
 }
 
-func (p *reportingProvider) KeyCustody(_ context.Context, attrs *types.KeyAttributes) (types.KeyCustody, error) {
+func (p *reportingProvider) KeyCustody(_ context.Context, attrs *types.KeyAttributes) (types.KeyCustodyReport, error) {
 	p.asked = attrs
 	return p.custody, p.err
 }
@@ -90,13 +90,16 @@ func TestCreateNonExportableCAKey_Refused(t *testing.T) {
 			return declaredProvider{KeyProvider: softwareProvider(t), exports: true}
 		},
 		"reports exportable": func(t *testing.T) types.KeyProvider {
-			return &reportingProvider{declaredProvider: sw(t), custody: types.KeyCustodyExportable}
+			return &reportingProvider{declaredProvider: sw(t), custody: types.KeyCustodyReport{StorageClass: types.StorageLocalHardware, Exportability: types.KeyExportable}}
 		},
 		"reports unknown": func(t *testing.T) types.KeyProvider {
-			return &reportingProvider{declaredProvider: sw(t), custody: types.KeyCustodyUnknown}
+			return &reportingProvider{declaredProvider: sw(t), custody: types.KeyCustodyReport{StorageClass: types.StorageLocalHardware, Exportability: types.KeyExportabilityUnknown}}
+		},
+		"reports no exportability": func(t *testing.T) types.KeyProvider {
+			return &reportingProvider{declaredProvider: sw(t), custody: types.KeyCustodyReport{StorageClass: types.StorageLocalHardware}}
 		},
 		"custody read fails": func(t *testing.T) types.KeyProvider {
-			return &reportingProvider{declaredProvider: sw(t), custody: types.KeyCustodyNonExportable, err: errToken}
+			return &reportingProvider{declaredProvider: sw(t), custody: types.KeyCustodyReport{StorageClass: types.StorageLocalHardware, Exportability: types.KeyNonExportable}, err: errToken}
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -123,10 +126,10 @@ func TestCreateNonExportableCAKey_Accepted(t *testing.T) {
 			return declaredProvider{KeyProvider: softwareProvider(t)}
 		},
 		"reports non-exportable": func(t *testing.T) types.KeyProvider {
-			return &reportingProvider{declaredProvider: declaredProvider{KeyProvider: softwareProvider(t), exports: true}, custody: types.KeyCustodyNonExportable}
+			return &reportingProvider{declaredProvider: declaredProvider{KeyProvider: softwareProvider(t), exports: true}, custody: types.KeyCustodyReport{StorageClass: types.StorageLocalHardware, Exportability: types.KeyNonExportable}}
 		},
 		"reports non-exportable in software": func(t *testing.T) types.KeyProvider {
-			return &reportingProvider{declaredProvider: declaredProvider{KeyProvider: softwareProvider(t)}, custody: types.KeyCustodySoftwareNonExportable}
+			return &reportingProvider{declaredProvider: declaredProvider{KeyProvider: softwareProvider(t)}, custody: types.KeyCustodyReport{StorageClass: types.StorageSoftware, Exportability: types.KeyNonExportable}}
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

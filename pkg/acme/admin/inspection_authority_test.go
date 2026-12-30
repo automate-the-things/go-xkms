@@ -55,8 +55,8 @@ const inspectedTenant = "tenant-inspected"
 // non-exportable, as a PKCS#11 token does.
 type sealedProvider struct{ types.KeyProvider }
 
-func (sealedProvider) KeyCustody(context.Context, *types.KeyAttributes) (types.KeyCustody, error) {
-	return types.KeyCustodySoftwareNonExportable, nil
+func (sealedProvider) KeyCustody(context.Context, *types.KeyAttributes) (types.KeyCustodyReport, error) {
+	return types.KeyCustodyReport{StorageClass: types.StorageSoftware, Exportability: types.KeyNonExportable}, nil
 }
 
 // inspectionFixture is one tenant record store and one key backend, which any
