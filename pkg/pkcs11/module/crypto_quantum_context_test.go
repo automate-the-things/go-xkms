@@ -38,6 +38,16 @@ func mldsaContextMechanism(context []byte) *Mechanism {
 	return &Mechanism{Type: CKM_ML_DSA, TypedParameter: context}
 }
 
+// hedgeChoice is a decoded CK_SIGN_ADDITIONAL_CONTEXT with a hedge choice.
+type hedgeChoice struct {
+	context               []byte
+	hedged, deterministic bool
+}
+
+func (c hedgeChoice) SignContext() []byte         { return c.context }
+func (c hedgeChoice) HedgeRequired() bool         { return c.hedged }
+func (c hedgeChoice) DeterministicRequired() bool { return c.deterministic }
+
 // givenContext is the per-message parameter of a well-formed structure.
 func givenContext(context string) func() ([]byte, bool) {
 	return func() ([]byte, bool) { return []byte(context), true }
@@ -233,6 +243,74 @@ func TestMessageNext_RefusalEndsTheMessage(t *testing.T) {
 			})
 		}
 	}
+}
+
+// TestQuantumSign_HedgeChoice starts a signature with each hedge choice, on a
+// key the module signs with itself and on one a backend holds.
+func TestQuantumSign_HedgeChoice(t *testing.T) {
+	message, context := []byte("signed with a hedge choice"), []byte("tls13")
+
+	m, client := transportWatchingModule(t)
+	defer m.Finalize()
+	session := loginAsNormalUser(t, m)
+	pub, priv := generatePQCKeyPair(t, m, session, CKM_ML_DSA_KEY_PAIR_GEN, "mldsa-hedge",
+		parameterSetAttribute(CKP_ML_DSA_65))
+	publicKey := objectAttribute(t, m, pub, CKA_VALUE)
+	mechanism := func(choice hedgeChoice) *Mechanism {
+		return &Mechanism{Type: CKM_ML_DSA, Parameter: []byte{1}, TypedParameter: choice}
+	}
+
+	t.Run("in-process key hedges a required hedge", func(t *testing.T) {
+		sign := func() []byte {
+			require.Equal(t, CKR_OK, m.SignInit(session, mechanism(hedgeChoice{context: context, hedged: true}), priv))
+			signature, rv := m.Sign(session, message)
+			require.Equal(t, CKR_OK, rv)
+			require.Equal(t, CKR_OK, m.FinishOperation(session, OperationSign))
+			require.True(t, circlVerifyMLDSA65Context(t, publicKey, message, context, signature))
+			return signature
+		}
+		assert.NotEqual(t, sign(), sign(), "two hedged signatures of one message differ")
+	})
+
+	t.Run("in-process key refuses a required deterministic signature", func(t *testing.T) {
+		deterministic := mechanism(hedgeChoice{deterministic: true})
+		assert.Equal(t, CKR_MECHANISM_PARAM_INVALID, m.SignInit(session, deterministic, priv))
+		assert.Equal(t, CKR_MECHANISM_PARAM_INVALID, m.MessageSignInit(session, deterministic, priv))
+	})
+
+	t.Run("key held by a backend", func(t *testing.T) {
+		remote := &Object{Class: CKO_PRIVATE_KEY, KeyType: CKK_ML_DSA, KeyID: "remote"}
+		sess := mustSession(t, m, session)
+		for name, choice := range map[string]hedgeChoice{
+			"hedge required":         {hedged: true},
+			"deterministic required": {deterministic: true},
+		} {
+			handled, rv := m.quantumSignInit(sess, mechanism(choice), priv, remote)
+			assert.True(t, handled, "%s: the transport would drop the choice", name)
+			assert.Equal(t, CKR_MECHANISM_PARAM_INVALID, rv, name)
+		}
+		handled, rv := m.quantumSignInit(sess, mechanism(hedgeChoice{}), priv, remote)
+		assert.False(t, handled, "a preferred hedge leaves the key to the transport")
+		assert.Equal(t, CKR_OK, rv)
+
+		remoteState := &OperationState{Type: OperationSign, Mechanism: CKM_ML_DSA, CryptoOp: &SignOperation{}}
+		assert.Equal(t, CKR_MECHANISM_PARAM_INVALID,
+			startQuantumMessage(sess, remoteState, false, givenContext("")))
+	})
+
+	t.Run("verification ignores the choice", func(t *testing.T) {
+		remote := &Object{Class: CKO_PUBLIC_KEY, KeyType: CKK_ML_DSA, KeyID: "remote"}
+		for _, choice := range []hedgeChoice{{hedged: true}, {deterministic: true}} {
+			require.Equal(t, CKR_OK, m.VerifyInit(session, mechanism(choice), pub))
+			require.Equal(t, CKR_OK, m.FinishOperation(session, OperationVerify))
+
+			handled, rv := m.quantumVerifyInit(mustSession(t, m, session), mechanism(choice), pub, remote)
+			assert.False(t, handled)
+			assert.Equal(t, CKR_OK, rv)
+		}
+	})
+
+	assert.False(t, client.signCalled, "no signature may come from the transport")
 }
 
 func TestQuantumSign_AdditionalContext(t *testing.T) {

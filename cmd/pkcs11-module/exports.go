@@ -1369,7 +1369,7 @@ func C_SignInit(hSession C.CK_SESSION_HANDLE, pMechanism C.CK_MECHANISM_PTR, hKe
 		return C.CK_RV(terminateInitOperation(module.SessionHandle(hSession), module.OperationSign))
 	}
 
-	mech, paramRV := convertCSignMechanismToGo(pMechanism)
+	mech, paramRV := convertCMechanismToGo(pMechanism)
 	if paramRV != C.CKR_OK {
 		return paramRV
 	}
@@ -2718,7 +2718,7 @@ func C_MessageSignInit(hSession C.CK_SESSION_HANDLE, pMechanism C.CK_MECHANISM_P
 	if pMechanism == nil {
 		return C.CK_RV(terminateInitOperation(module.SessionHandle(hSession), module.OperationSign))
 	}
-	mech, paramRV := convertCSignMechanismToGo(pMechanism)
+	mech, paramRV := convertCMechanismToGo(pMechanism)
 	if paramRV != C.CKR_OK {
 		return paramRV
 	}
@@ -3503,14 +3503,36 @@ func decodeEdDSAParams(pParameter unsafe.Pointer) (any, bool) {
 // maxSignContextLen is the longest context string FIPS 204 allows.
 const maxSignContextLen = 255
 
-// decodeSignAdditionalContext reads CK_SIGN_ADDITIONAL_CONTEXT (v3.2 section
-// 6.67.5) into the FIPS 204 context the module signs or verifies under.
+// signAdditionalContext is a decoded CK_SIGN_ADDITIONAL_CONTEXT (v3.2 section
+// 6.67.5). The module reads it through its methods and decides from the key
+// whether it can keep the hedge choice.
+type signAdditionalContext struct {
+	context      []byte
+	hedgeVariant C.CK_HEDGE_TYPE
+}
+
+// SignContext returns the FIPS 204 context string.
+func (c *signAdditionalContext) SignContext() []byte { return c.context }
+
+// HedgeRequired reports CKH_HEDGE_REQUIRED.
+func (c *signAdditionalContext) HedgeRequired() bool {
+	return c.hedgeVariant == C.CKH_HEDGE_REQUIRED
+}
+
+// DeterministicRequired reports CKH_DETERMINISTIC_REQUIRED.
+func (c *signAdditionalContext) DeterministicRequired() bool {
+	return c.hedgeVariant == C.CKH_DETERMINISTIC_REQUIRED
+}
+
+// decodeSignAdditionalContext reads a CK_SIGN_ADDITIONAL_CONTEXT into a
+// *signAdditionalContext.
 func decodeSignAdditionalContext(pParameter unsafe.Pointer) (any, bool) {
 	context, ok := readSignAdditionalContext(pParameter)
 	if !ok {
 		return nil, false
 	}
-	return context, true
+	hedgeVariant, _, _ := signContextFields(pParameter)
+	return &signAdditionalContext{context: context, hedgeVariant: hedgeVariant}, true
 }
 
 // readSignAdditionalContext copies the context out of a
@@ -3518,9 +3540,10 @@ func decodeSignAdditionalContext(pParameter unsafe.Pointer) (any, bool) {
 // specification does not define, a context over 255 bytes, and a length with no
 // buffer behind it.
 //
-// The hedge variant is checked but not returned: the module always signs hedged,
-// which answers CKH_HEDGE_PREFERRED and CKH_HEDGE_REQUIRED alike. The signing
-// entry points refuse the third with requiresDeterministicMLDSA.
+// The hedge variant is checked but not returned. A mechanism's parameter carries
+// it to the module in a signAdditionalContext. A message's parameter reaches only
+// keys the module signs with itself, always hedged, so signMessageContext has the
+// deterministic variant alone to refuse.
 func readSignAdditionalContext(pParameter unsafe.Pointer) ([]byte, bool) {
 	hedgeVariant, contextPtr, contextLen := signContextFields(pParameter)
 	switch hedgeVariant {
@@ -3548,21 +3571,6 @@ func signContextFields(pParameter unsafe.Pointer) (hedgeVariant C.CK_HEDGE_TYPE,
 func requiresDeterministicMLDSA(pParameter unsafe.Pointer) bool {
 	hedgeVariant, _, _ := signContextFields(pParameter)
 	return hedgeVariant == C.CKH_DETERMINISTIC_REQUIRED
-}
-
-// convertCSignMechanismToGo is convertCMechanismToGo for the functions that
-// start a signature. It also refuses a CKM_ML_DSA parameter that asks for a
-// deterministic signature.
-func convertCSignMechanismToGo(pMechanism C.CK_MECHANISM_PTR) (*module.Mechanism, C.CK_RV) {
-	mech, rv := convertCMechanismToGo(pMechanism)
-	if rv != C.CKR_OK || mech == nil {
-		return mech, rv
-	}
-	if mech.Type == module.CKM_ML_DSA && len(mech.Parameter) != 0 &&
-		requiresDeterministicMLDSA(unsafe.Pointer(pMechanism.pParameter)) {
-		return nil, C.CKR_MECHANISM_PARAM_INVALID
-	}
-	return mech, C.CKR_OK
 }
 
 // convertCMechanismToGo converts a C mechanism to a Go mechanism, returning the

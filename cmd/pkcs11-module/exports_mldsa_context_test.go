@@ -231,13 +231,14 @@ func TestDecodeSignAdditionalContext(t *testing.T) {
 	putSignContextULong(unaddressable, signContextLengthOffset, math.MaxUint64)
 
 	cases := map[string]struct {
-		buf    []byte
-		want   []byte
-		wantOK bool
+		buf       []byte
+		want      []byte
+		wantHedge int
+		wantOK    bool
 	}{
 		"hedge preferred":          {buf: signContextBuf(t, hedgePreferred, []byte("tls")), want: []byte("tls"), wantOK: true},
-		"hedge required":           {buf: signContextBuf(t, hedgeRequired, []byte("tls")), want: []byte("tls"), wantOK: true},
-		"deterministic required":   {buf: signContextBuf(t, deterministicRequired, []byte("tls")), want: []byte("tls"), wantOK: true},
+		"hedge required":           {buf: signContextBuf(t, hedgeRequired, []byte("tls")), want: []byte("tls"), wantHedge: hedgeRequired, wantOK: true},
+		"deterministic required":   {buf: signContextBuf(t, deterministicRequired, []byte("tls")), want: []byte("tls"), wantHedge: deterministicRequired, wantOK: true},
 		"empty context":            {buf: signContextBuf(t, hedgePreferred, nil), wantOK: true},
 		"longest context":          {buf: signContextBuf(t, hedgePreferred, longest), want: longest, wantOK: true},
 		"context over 255 bytes":   {buf: signContextBuf(t, hedgePreferred, append(longest, 7))},
@@ -255,9 +256,14 @@ func TestDecodeSignAdditionalContext(t *testing.T) {
 			if !ok {
 				return
 			}
-			context, isBytes := got.([]byte)
-			if !isBytes || !bytes.Equal(context, tt.want) {
+			param, isParam := got.(*signAdditionalContext)
+			if !isParam || !bytes.Equal(param.SignContext(), tt.want) {
 				t.Fatalf("context = %v, want %v", got, tt.want)
+			}
+			if param.HedgeRequired() != (tt.wantHedge == hedgeRequired) ||
+				param.DeterministicRequired() != (tt.wantHedge == deterministicRequired) {
+				t.Fatalf("hedge required = %v, deterministic required = %v, want variant %d",
+					param.HedgeRequired(), param.DeterministicRequired(), tt.wantHedge)
 			}
 		})
 	}

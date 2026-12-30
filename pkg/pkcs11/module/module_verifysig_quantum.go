@@ -140,11 +140,23 @@ func holdsOwnQuantumSignatureMaterial(mechanism *Mechanism, keyObj *Object) bool
 		IsMLDSAMechanism(mechanism.Type) && keyObj.KeyID == ""
 }
 
+// signAdditionalContext is a decoded CK_SIGN_ADDITIONAL_CONTEXT, the parameter
+// of CKM_ML_DSA (PKCS#11 v3.2 section 6.67.5). The C boundary supplies it.
+type signAdditionalContext interface {
+	// SignContext is the FIPS 204 context string.
+	SignContext() []byte
+	// HedgeRequired reports CKH_HEDGE_REQUIRED: hedge the signature or fail.
+	HedgeRequired() bool
+	// DeterministicRequired reports CKH_DETERMINISTIC_REQUIRED: make a
+	// deterministic signature or fail.
+	DeterministicRequired() bool
+}
+
 // mldsaMechanismContext returns the context string an ML-DSA mechanism names, or
 // nil when it carries no parameter.
 //
-// The C ABI decodes CK_SIGN_ADDITIONAL_CONTEXT into TypedParameter as the
-// context bytes. A parameter that is present but not decoded is refused rather
+// TypedParameter is a signAdditionalContext, or the context bytes alone when the
+// caller leaves the hedging to the token. A parameter that is present but not decoded is refused rather
 // than ignored: the caller would otherwise get a signature over the empty
 // context and no word that the one it named was dropped.
 func mldsaMechanismContext(mechanism *Mechanism) ([]byte, CK_RV) {
@@ -154,11 +166,33 @@ func mldsaMechanismContext(mechanism *Mechanism) ([]byte, CK_RV) {
 		}
 		return nil, CKR_OK
 	}
-	context, ok := mechanism.TypedParameter.([]byte)
-	if !ok || len(context) > maxMLDSAContextSize {
+	var context []byte
+	switch parameter := mechanism.TypedParameter.(type) {
+	case []byte:
+		context = parameter
+	case signAdditionalContext:
+		context = parameter.SignContext()
+	default:
+		return nil, CKR_MECHANISM_PARAM_INVALID
+	}
+	if len(context) > maxMLDSAContextSize {
 		return nil, CKR_MECHANISM_PARAM_INVALID
 	}
 	return copyBytes(context), CKR_OK
+}
+
+// honoursHedgeChoice reports whether a signature with this key can be made the
+// way the mechanism's parameter requires.
+//
+// The module signs hedged in process, so it keeps a required hedge there and can
+// make no deterministic signature. A backend is asked over a transport whose
+// request has no field for the choice, so nothing can be promised for its key.
+func honoursHedgeChoice(mechanism *Mechanism, inProcess bool) bool {
+	parameter, ok := mechanism.TypedParameter.(signAdditionalContext)
+	if !ok {
+		return true
+	}
+	return !parameter.DeterministicRequired() && (inProcess || !parameter.HedgeRequired())
 }
 
 // claimQuantumSignature decides how an ML-DSA mechanism is handled on a key,
@@ -167,8 +201,9 @@ func mldsaMechanismContext(mechanism *Mechanism) ([]byte, CK_RV) {
 //
 // A key that names a backend key is left to the transport, whose request has no
 // field for a context. A context on such a key is refused here, because passing
-// it on would drop it.
-func claimQuantumSignature(mechanism *Mechanism, keyObj *Object) (context []byte, claimed bool, rv CK_RV) {
+// it on would drop it. A signature is refused for a hedge choice that cannot be
+// kept; a verification ignores the choice (v3.2 section 6.67.5).
+func claimQuantumSignature(mechanism *Mechanism, keyObj *Object, signing bool) (context []byte, claimed bool, rv CK_RV) {
 	if mechanism == nil || keyObj == nil || !IsMLDSAMechanism(mechanism.Type) {
 		return nil, false, CKR_OK
 	}
@@ -176,7 +211,11 @@ func claimQuantumSignature(mechanism *Mechanism, keyObj *Object) (context []byte
 	if rv != CKR_OK {
 		return nil, true, rv
 	}
-	if !holdsOwnQuantumSignatureMaterial(mechanism, keyObj) {
+	inProcess := holdsOwnQuantumSignatureMaterial(mechanism, keyObj)
+	if signing && !honoursHedgeChoice(mechanism, inProcess) {
+		return nil, true, CKR_MECHANISM_PARAM_INVALID
+	}
+	if !inProcess {
 		if len(context) != 0 {
 			return nil, true, CKR_MECHANISM_PARAM_INVALID
 		}
@@ -316,7 +355,7 @@ func (m *Module) quantumCryptoManager() (*QuantumCryptoManager, bool) {
 // answer here must finalize it, exactly as it does for a transport-path
 // failure.
 func (m *Module) quantumSignInit(session *Session, mechanism *Mechanism, keyHandle ObjectHandle, keyObj *Object) (bool, CK_RV) {
-	context, claimed, rv := claimQuantumSignature(mechanism, keyObj)
+	context, claimed, rv := claimQuantumSignature(mechanism, keyObj, true)
 	if !claimed || rv != CKR_OK {
 		return claimed, rv
 	}
@@ -437,7 +476,7 @@ func (m *Module) quantumSignFinal(session *Session, opState *OperationState) ([]
 // quantumVerifyInit completes C_VerifyInit for a public key that holds its own
 // ML-DSA material, and is the exact counterpart of quantumSignInit.
 func (m *Module) quantumVerifyInit(session *Session, mechanism *Mechanism, keyHandle ObjectHandle, keyObj *Object) (bool, CK_RV) {
-	context, claimed, rv := claimQuantumSignature(mechanism, keyObj)
+	context, claimed, rv := claimQuantumSignature(mechanism, keyObj, false)
 	if !claimed || rv != CKR_OK {
 		return claimed, rv
 	}
