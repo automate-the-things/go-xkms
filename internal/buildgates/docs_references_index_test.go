@@ -244,7 +244,7 @@ func (r *itemReader) start(body string, indent, depth int, boxed bool) {
 	marker := itemMarker.FindString(body)
 	block, ends := blockStart(body)
 	switch {
-	case continues && textUnderline.MatchString(body) && !(r.definitions && thematicBreak.MatchString(body)):
+	case continues && textUnderline.MatchString(body) && (!r.definitions || !thematicBreak.MatchString(body)):
 		r.refuse("an underline of text", body)
 		r.add(body)
 		r.paragraph = false
