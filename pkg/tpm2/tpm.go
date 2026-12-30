@@ -495,6 +495,11 @@ func NewTPM2(params *Params) (TrustedPlatformModule, error) {
 		}
 	}
 
+	live := liveTransportFor(tpmTransport)
+	if l, ok := live.(*liveTransport); ok && params.Transport == nil {
+		l.opened = newOpenedTransport(sim, device)
+	}
+
 	tpm := &TPM2{
 		algID:         algID,
 		storageCloser: params.StorageCloser,
@@ -509,7 +514,7 @@ func NewTPM2(params *Params) (TrustedPlatformModule, error) {
 		// hash:         hash,
 		simulator: sim,
 		tracker:   tracker,
-		transport: liveTransportFor(tpmTransport),
+		transport: live,
 		// A transport the caller supplied is the caller's: Open never
 		// replaces it with one its Config names (a tenant vTPM's Config
 		// copies the system TPM's).
@@ -627,6 +632,7 @@ func (tpm *TPM2) installTransport(t transport.TPM, sim SimulatorInterface, conn 
 	}
 	old := replacedResources{simulator: tpm.simulator, conn: tpm.conn, device: tpm.device}
 	live.inner = t
+	live.opened = newOpenedTransport(sim, device)
 	tpm.simulator, tpm.conn, tpm.device = sim, conn, device
 	// The generation moves with the transport, under the same lock: an
 	// operation that pinned a transport reads the generation of that one.
@@ -659,6 +665,50 @@ func (tpm *TPM2) installTransport(t transport.TPM, sim SimulatorInterface, conn 
 type liveTransport struct {
 	mu    sync.RWMutex
 	inner transport.TPM
+
+	// opened records what this TPM opened inner on. It is swapped with
+	// inner under mu, and nil when a caller supplied inner or Close closed
+	// it.
+	opened *openedTransport
+}
+
+// openedTransport records one transport this TPM opened, at the moment it
+// was opened: the TPM's Config is the caller's to change and may name
+// another endpoint by the time it is read. Each open makes a record of its
+// own, so the pointer tells one transport from its replacement.
+type openedTransport struct {
+	// sameHost says the transport is the in-process simulator or a TPM
+	// character device. A network connection or a Unix socket is not known
+	// to end on this host.
+	sameHost bool
+}
+
+// newOpenedTransport records the transport held by sim or device, or by a
+// connection when both are nil.
+func newOpenedTransport(sim SimulatorInterface, device *os.File) *openedTransport {
+	return &openedTransport{sameHost: sim != nil || device != nil}
+}
+
+// Opened returns what names the transport commands reach the TPM over now,
+// and whether that transport is known to end on this host. The name is
+// comparable and differs after every open, so a caller that reads it before
+// and after its commands knows whether one transport carried them all. It is
+// nil, and the place unknown, for a transport a caller supplied and for a
+// closed one. The TPM 2.0 backend reads it through TPM2.Transport.
+func (l *liveTransport) Opened() (name any, sameHost bool) {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	if l.opened == nil {
+		return nil, false
+	}
+	return l.opened, l.opened.sameHost
+}
+
+// forgetOpened drops the record of the transport Close is about to close.
+func (l *liveTransport) forgetOpened() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.opened = nil
 }
 
 // Send sends cmd on the current inner transport.
@@ -1323,6 +1373,9 @@ func (tpm *TPM2) Close() error {
 		for _, handle := range activeHandles {
 			tpm.flushSilent(handle)
 		}
+	}
+	if live, ok := tpm.transport.(*liveTransport); ok {
+		live.forgetOpened()
 	}
 
 	if tpm.device != nil {
