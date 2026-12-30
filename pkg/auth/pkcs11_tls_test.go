@@ -266,6 +266,14 @@ func (m *authMockClient) RevokeCertificate(context.Context, *transport.RevokeCer
 func (m *authMockClient) GenerateCRL(context.Context, *transport.GenerateCRLRequest) (*transport.GenerateCRLResponse, error) {
 	return &transport.GenerateCRLResponse{}, nil
 }
+
+func (m *authMockClient) OfflineSigningRequests(_ context.Context, _ *transport.OfflineSigningRequestsRequest) (*transport.OfflineSigningRequestsResponse, error) {
+	return &transport.OfflineSigningRequestsResponse{}, nil
+}
+
+func (m *authMockClient) ImportIssuedCA(_ context.Context, _ *transport.ImportIssuedCARequest) (*transport.ImportIssuedCAResponse, error) {
+	return &transport.ImportIssuedCAResponse{}, nil
+}
 func (m *authMockClient) IsRevoked(context.Context, *transport.IsRevokedRequest) (*transport.IsRevokedResponse, error) {
 	return &transport.IsRevokedResponse{}, nil
 }

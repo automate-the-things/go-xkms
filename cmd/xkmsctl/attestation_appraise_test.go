@@ -19,6 +19,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -162,6 +163,63 @@ func TestAttestationAppraiseCmd_Verified(t *testing.T) {
 	assert.True(t, got.Verified)
 	assert.Equal(t, "manifest-42", got.ManifestID)
 	assert.Len(t, got.Checks, 2)
+}
+
+func TestAttestationAppraiseCmd_Stages(t *testing.T) {
+	ev := writeAppraiseEvidence(t)
+	var result client.AttestationAppraisalResult
+	require.NoError(t, json.Unmarshal([]byte(`{
+		"verified": true,
+		"reference_values": "rv1",
+		"firmware_stages": [
+			{"stage": "boot-rom", "class": "endorsed", "algorithm": "sha256", "digest": "sLCw", "report": "ak-certificate"},
+			{"stage": "trusted-firmware", "class": "measured", "register": 0, "position": 1, "algorithm": "sha256", "digest": "AgIC"},
+			{"class": "unlisted", "register": 0, "position": 2, "algorithm": "sha256", "digest": "Dg4O"},
+			{"class": "unlisted", "register": 7}
+		],
+		"boot_stages": [
+			{"stage": "kernel", "class": "measured", "register": 4, "position": 0, "algorithm": "sha256", "digest": "BAQE"}
+		]
+	}`), &result))
+
+	mock := &mockAppraiseClient{result: &result}
+	out, _, code := runEndorsementCmd(t, mock, attestationAppraiseCmd, "text", nil, appraiseFlags(ev))
+	assert.Equal(t, -1, code)
+	assert.Contains(t, out, "Firmware stage boot-rom: endorsed by ak-certificate (sha256 b0b0b0)")
+	assert.Contains(t, out, "Firmware stage trusted-firmware: measured at PCR 0 event 1 (sha256 020202)")
+	assert.Contains(t, out, "Firmware event at PCR 0 event 2: unlisted (sha256 0e0e0e)")
+	// A claim by register alone still names its register.
+	assert.Contains(t, out, "Firmware events at PCR 7: unlisted")
+	assert.Contains(t, out, "Boot stage kernel: measured at PCR 4 event 0 (sha256 040404)")
+
+	mock = &mockAppraiseClient{result: &result}
+	out, _, code = runEndorsementCmd(t, mock, attestationAppraiseCmd, "json", nil, appraiseFlags(ev))
+	assert.Equal(t, -1, code)
+	var got client.AttestationAppraisalResult
+	require.NoError(t, json.Unmarshal([]byte(out), &got))
+	assert.Len(t, got.FirmwareStages, 4)
+	assert.Len(t, got.BootStages, 1)
+}
+
+// A stage name with a control character prints escaped, on one line, and
+// travels unchanged in JSON.
+func TestAttestationAppraiseCmd_StageNameControlCharacters(t *testing.T) {
+	ev := writeAppraiseEvidence(t)
+	name := "loader\nFirmware stage forged: measured\x1b[2K"
+	result := client.AttestationAppraisalResult{Verified: true, ReferenceValues: "rv1", FirmwareStages: client.AttestationStageList{{Stage: name, Class: "absent"}}}
+
+	out, _, code := runEndorsementCmd(t, &mockAppraiseClient{result: &result}, attestationAppraiseCmd, "text", nil, appraiseFlags(ev))
+	assert.Equal(t, -1, code)
+	assert.Contains(t, out, "Firmware stage "+strconv.Quote(name)+": absent")
+	assert.NotContains(t, out, "\nFirmware stage forged")
+	assert.NotContains(t, out, "\x1b")
+
+	out, _, code = runEndorsementCmd(t, &mockAppraiseClient{result: &result}, attestationAppraiseCmd, "json", nil, appraiseFlags(ev))
+	assert.Equal(t, -1, code)
+	var got client.AttestationAppraisalResult
+	require.NoError(t, json.Unmarshal([]byte(out), &got))
+	require.Len(t, got.FirmwareStages, 1)
+	assert.Equal(t, name, got.FirmwareStages[0].Stage)
 }
 
 func TestAttestationAppraiseCmd_NotVerified(t *testing.T) {

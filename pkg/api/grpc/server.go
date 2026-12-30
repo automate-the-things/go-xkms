@@ -92,6 +92,12 @@ func NewServer(cfg *ServerConfig) (*Server, error) {
 
 	// Create service with authorizer, audit logger, and xkms service
 	service := NewService(cfg.Authorizer, cfg.AuditLogger, cfg.XKMSService)
+	// The configured service is the CA servicer when it composed a CA, as
+	// pkg/apimodule binds it: without this the CA RPCs, the offline-root
+	// ones among them, answered Unavailable on a standalone server (#3400).
+	if cfg.XKMSService != nil && cfg.XKMSService.CA() != nil {
+		service.SetCA(cfg.XKMSService)
+	}
 
 	// Create server instance for interceptor access
 	server := &Server{

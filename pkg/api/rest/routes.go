@@ -366,6 +366,8 @@ func Routes() []RouteSpec {
 	permQRDBIf("POST", "/ca/issue", qrdbsdk.PermissionCertsIssue, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleIssueCertificate })
 	permQRDBIf("POST", "/ca/revoke", qrdbsdk.PermissionCertsRevoke, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleRevokeCertificate })
 	permQRDBIf("POST", "/ca/crl", qrdbsdk.PermissionCertsRead, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleGenerateCRL })
+	permQRDBIf("GET", "/ca/offline/requests", qrdbsdk.PermissionCertsRead, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleOfflineSigningRequests })
+	permQRDBIf("POST", "/ca/offline/import", qrdbsdk.PermissionCertsIssue, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleImportIssuedCA })
 	session("GET", "/ca/crl", hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleGetCRL })
 	permQRDBIf("GET", "/ca/revoked/{serial}", qrdbsdk.PermissionCertsRead, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleIsRevoked })
 	permQRDBIf("POST", "/ca/tcg/ek", qrdbsdk.PermissionCertsIssue, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleIssueEKCertificate })

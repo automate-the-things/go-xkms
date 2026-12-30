@@ -368,6 +368,8 @@ var mockToolMethods = []string{
 	"xkms.ca.certificate",
 	"xkms.ca.crl",
 	"xkms.ca.is-revoked",
+	"xkms.ca.offline-import",
+	"xkms.ca.offline-requests",
 	"xkms.ca.issue",
 	"xkms.canSeal",
 	"xkms.ca.revoke",

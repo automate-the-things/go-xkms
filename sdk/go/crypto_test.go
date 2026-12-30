@@ -739,6 +739,14 @@ func (n *noopClient) RevokeCertificate(context.Context, *transport.RevokeCertifi
 func (n *noopClient) GenerateCRL(context.Context, *transport.GenerateCRLRequest) (*transport.GenerateCRLResponse, error) {
 	return nil, nil
 }
+
+func (n *noopClient) OfflineSigningRequests(_ context.Context, _ *transport.OfflineSigningRequestsRequest) (*transport.OfflineSigningRequestsResponse, error) {
+	return &transport.OfflineSigningRequestsResponse{}, nil
+}
+
+func (n *noopClient) ImportIssuedCA(_ context.Context, _ *transport.ImportIssuedCARequest) (*transport.ImportIssuedCAResponse, error) {
+	return &transport.ImportIssuedCAResponse{}, nil
+}
 func (n *noopClient) IsRevoked(context.Context, *transport.IsRevokedRequest) (*transport.IsRevokedResponse, error) {
 	return nil, nil
 }

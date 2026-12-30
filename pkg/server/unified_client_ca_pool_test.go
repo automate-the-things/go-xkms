@@ -32,6 +32,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 )
 
@@ -150,6 +151,44 @@ func TestUnifiedClientCAPool_NoConfiguredClientCAs_ExactlyBundle(t *testing.T) {
 
 	_, err = otherCert.Verify(x509.VerifyOptions{Roots: pool})
 	assert.Error(t, err, "a root outside the bundle must not verify")
+}
+
+// TestUnifiedClientCAPool_BundleIntermediateIsNotAnAnchor proves only the
+// bundle's root anchors the pool: an intermediate in the pool would let a
+// chain end at it and skip the constraints the root puts on it (#3061).
+func TestUnifiedClientCAPool_BundleIntermediateIsNotAnAnchor(t *testing.T) {
+	rootKey, rootCert, rootPEM := generateCAKeyAndCert(t, "bundle-root")
+	interKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	template := &x509.Certificate{
+		SerialNumber:          big.NewInt(2),
+		Subject:               pkix.Name{CommonName: "bundle-intermediate"},
+		NotBefore:             time.Now().Add(-time.Minute),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, rootCert, &interKey.PublicKey, rootKey)
+	require.NoError(t, err)
+	interCert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	bundlePEM := append(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), rootPEM...)
+	leaf := issueLeafCertSignedBy(t, interCert, interKey, "client")
+
+	// Only an offline hierarchy narrows the pool to roots (#3413).
+	s := newTLSTestServer(t, &config.Config{CA: &ca.MultiIdentityCAConfig{
+		Identity: []ca.Identity{{IsRoot: true, CertificateFile: "root.pem"}},
+	}})
+	pool, err := s.unifiedClientCAPool(fakeBundleSource{pem: bundlePEM})
+	require.NoError(t, err)
+
+	_, err = leaf.Verify(x509.VerifyOptions{Roots: pool})
+	require.Error(t, err, "a leaf without its intermediate must not verify: the intermediate is no anchor")
+	intermediates := x509.NewCertPool()
+	intermediates.AddCert(interCert)
+	_, err = leaf.Verify(x509.VerifyOptions{Roots: pool, Intermediates: intermediates})
+	require.NoError(t, err, "the chain through the intermediate ends at the root")
 }
 
 // TestUnifiedClientCAPool_MalformedClientCAsFile_TypedError proves a

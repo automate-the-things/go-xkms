@@ -187,12 +187,12 @@ func newKey(t *testing.T, c sdk.Client, name string) {
 	}
 }
 
-// startPlugin writes the plugin's one configuration file for tenant, runs
-// the binary's run, and returns a KMS v2 client on its socket.
-func startPlugin(t *testing.T, x *xkmsd, tenant, encryptKey string, decryptKeys ...string) kmsapi.KeyManagementServiceClient {
+// writeConfig writes the plugin's one configuration file for tenant and
+// returns its path and the socket it names.
+func writeConfig(t *testing.T, x *xkmsd, tenant, encryptKey string, decryptKeys ...string) (config, socket string) {
 	t.Helper()
 	cert, key := x.credential(t, tenant)
-	socket := filepath.Join(t.TempDir(), "kms.sock")
+	socket = filepath.Join(t.TempDir(), "kms.sock")
 	var b strings.Builder
 	fmt.Fprintf(&b, "server: %q\n", x.addr)
 	fmt.Fprintf(&b, "tls:\n  cert: %q\n  key: %q\n  ca: %q\n", cert, key, filepath.Join(x.dir, "ca.pem"))
@@ -204,10 +204,18 @@ func startPlugin(t *testing.T, x *xkmsd, tenant, encryptKey string, decryptKeys 
 		}
 	}
 	fmt.Fprintf(&b, "socket: %q\n", socket)
-	config := filepath.Join(t.TempDir(), "xkms-kubernetes-kms.yaml")
+	config = filepath.Join(t.TempDir(), "xkms-kubernetes-kms.yaml")
 	if err := os.WriteFile(config, []byte(b.String()), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	return config, socket
+}
+
+// startPlugin writes the plugin's one configuration file for tenant, runs
+// the binary's run, and returns a KMS v2 client on its socket.
+func startPlugin(t *testing.T, x *xkmsd, tenant, encryptKey string, decryptKeys ...string) kmsapi.KeyManagementServiceClient {
+	t.Helper()
+	config, socket := writeConfig(t, x, tenant, encryptKey, decryptKeys...)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -357,6 +365,18 @@ func TestRun_OtherTenantsKeyNotFound(t *testing.T) {
 	own := startPlugin(t, x, tenantB, "b-kek")
 	if st, err := own.Status(ctx, &kmsapi.StatusRequest{}); err != nil || st.Healthz != kmsplugin.Healthy {
 		t.Fatalf("tenant B's plugin on its own key: %v %v", st, err)
+	}
+}
+
+// TestRun_NoStoredRecordFlags: the binary only serves the socket; it has
+// no stored-record check, which no SPEC row names.
+func TestRun_NoStoredRecordFlags(t *testing.T) {
+	for _, flag := range []string{"-check-stored", "-want-key-id", "-provider"} {
+		var out bytes.Buffer
+		err := run(context.Background(), []string{"-config", "/nonexistent/config.yaml", flag, "x"}, &out)
+		if err == nil || !strings.Contains(err.Error(), "flag provided but not defined: "+flag) {
+			t.Errorf("run %s = %v; want the flag refused as undefined", flag, err)
+		}
 	}
 }
 

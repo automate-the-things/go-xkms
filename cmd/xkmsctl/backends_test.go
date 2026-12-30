@@ -464,6 +464,14 @@ func (m *mockBackendsClient) GenerateCRL(ctx context.Context, req *transport.Gen
 	return nil, nil
 }
 
+func (m *mockBackendsClient) OfflineSigningRequests(_ context.Context, _ *transport.OfflineSigningRequestsRequest) (*transport.OfflineSigningRequestsResponse, error) {
+	return &transport.OfflineSigningRequestsResponse{}, nil
+}
+
+func (m *mockBackendsClient) ImportIssuedCA(_ context.Context, _ *transport.ImportIssuedCARequest) (*transport.ImportIssuedCAResponse, error) {
+	return &transport.ImportIssuedCAResponse{}, nil
+}
+
 func (m *mockBackendsClient) IsRevoked(ctx context.Context, req *transport.IsRevokedRequest) (*transport.IsRevokedResponse, error) {
 	return nil, nil
 }

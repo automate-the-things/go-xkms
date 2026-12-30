@@ -181,8 +181,15 @@ export const signedResult: AttestationResult = {
   boot_state: 'verified',
   key_origin: 'generated',
   root_class: 'hardware-rooted',
+  firmware_stages: [
+    { stage: 'boot-rom', class: 'absent' },
+    { stage: 'trusted-firmware', class: 'measured', register: 0, position: 0, algorithm: 'sha256', digest: 'AQ==' },
+  ],
+  boot_stages: [{ class: 'unlisted', register: 4 }],
   appraised_at: '2026-01-01T00:00:00Z',
   results: ['eyJhbGciOiJFUzI1NiJ9.e30.sig'],
 };
+
+export const firstPosition: number | undefined = signedResult.firmware_stages?.[1]?.position;
 
 export const firstResult: string | undefined = signedResult.results?.[0];

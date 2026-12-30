@@ -627,6 +627,28 @@ func (t *Transport) GenerateCRL(ctx context.Context, req *transport.GenerateCRLR
 	return t.service.GenerateCRL(t.callContext(ctx), req)
 }
 
+// OfflineSigningRequests lists the signing requests of the children of an
+// offline root still waiting for their certificate, through the in-process
+// service.
+func (t *Transport) OfflineSigningRequests(ctx context.Context, req *transport.OfflineSigningRequestsRequest) (*transport.OfflineSigningRequestsResponse, error) {
+	if !t.connected {
+		return nil, ErrNotConnected
+	}
+	return t.service.OfflineSigningRequests(ctx, req)
+}
+
+// ImportIssuedCA imports one CA certificate the offline root signed,
+// through the in-process service.
+func (t *Transport) ImportIssuedCA(ctx context.Context, req *transport.ImportIssuedCARequest) (*transport.ImportIssuedCAResponse, error) {
+	if !t.connected {
+		return nil, ErrNotConnected
+	}
+	if req == nil {
+		return nil, transport.ErrInvalidRequest
+	}
+	return t.service.ImportIssuedCA(ctx, req)
+}
+
 // IsRevoked checks if a certificate is revoked.
 func (t *Transport) IsRevoked(ctx context.Context, req *transport.IsRevokedRequest) (*transport.IsRevokedResponse, error) {
 	if !t.connected {

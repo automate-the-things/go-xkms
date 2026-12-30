@@ -84,6 +84,14 @@ type HostEvidence struct {
 	// launch registers: a quoted launch register the log omits is then
 	// never examined, so the log proves no launches.
 	launchPCRsFromLog bool
+
+	// launchLogSubmitted is set when the evidence was built from a request's
+	// submitted launch log (AppraiseQuote), whether or not the Appraiser's
+	// launch registers were added to it: a register the log alone names is
+	// then left out of the boot replay unproven, and its boot events are
+	// reported hidden. A trusted caller's LaunchPCRs (AppraiseHost,
+	// AppraiseContainer) hide nothing.
+	launchLogSubmitted bool
 }
 
 // HostAppraisal is the Verifier's verdict on a HostEvidence.

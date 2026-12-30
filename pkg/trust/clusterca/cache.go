@@ -14,6 +14,7 @@
 package clusterca
 
 import (
+	"bytes"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -162,4 +163,64 @@ func anchorIntermediates(anchorPEM []byte) []*x509.Certificate {
 		}
 	}
 	return intermediates
+}
+
+// anchorRootsPEM returns the self-signed certificates of an anchor bundle, in
+// PEM: the only certificates a node trusts as anchors. The bundle's
+// intermediates are chain material for building a presented chain, never
+// anchors, so an offline root's name constraints bind every node certificate
+// (#3426).
+func anchorRootsPEM(anchorPEM []byte) []byte {
+	var roots []*x509.Certificate
+	rest := anchorPEM
+	for {
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil {
+			break
+		}
+		if block.Type != "CERTIFICATE" {
+			continue
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			continue
+		}
+		if cert.CheckSignatureFrom(cert) == nil {
+			roots = append(roots, cert)
+		}
+	}
+	return certsToPEM(roots...)
+}
+
+// completeIssuerChain extends a presented chain (leaf issuer first) with the
+// ancestors of its last certificate found among pool, up to but excluding the
+// self-signed root, so a peer that trusts only the root can verify it.
+func completeIssuerChain(chain []*x509.Certificate, pool []*x509.Certificate) []*x509.Certificate {
+	if len(chain) == 0 {
+		return chain
+	}
+	out := append([]*x509.Certificate(nil), chain...)
+	seen := func(c *x509.Certificate) bool {
+		for _, have := range out {
+			if have.Equal(c) {
+				return true
+			}
+		}
+		return false
+	}
+	for cur := out[len(out)-1]; ; {
+		var parent *x509.Certificate
+		for _, c := range pool {
+			if !seen(c) && bytes.Equal(c.RawSubject, cur.RawIssuer) && cur.CheckSignatureFrom(c) == nil {
+				parent = c
+				break
+			}
+		}
+		if parent == nil {
+			return out
+		}
+		out = append(out, parent)
+		cur = parent
+	}
 }

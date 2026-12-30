@@ -287,6 +287,10 @@ func bootstrapDurableAdmin(ctx context.Context, caInstance initialize.CeremonyCA
 	if err := xkmsserver.PersistAdminCredential(env.dataDir, fbResult, env.logger); err != nil {
 		return &WrappedError{Sentinel: ErrAdminCredentialPersistFailed, Err: err}
 	}
+	// admin-cert.pem carries the intermediates to the CA root (#3405).
+	if err := xkmsserver.CompleteAdminCredentialFrom(env.dataDir, caInstance, env.logger); err != nil {
+		return &WrappedError{Sentinel: ErrAdminCredentialPersistFailed, Err: err}
+	}
 
 	// Resolving the administrator and persisting its factors is xkms's own
 	// work, so it runs as the node's service principal; the embedded client

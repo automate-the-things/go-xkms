@@ -91,6 +91,15 @@ func mapCAError(err error) error {
 	if errors.Is(err, ca.ErrTCGEnrollmentNotFound) || errors.Is(err, ca.ErrTCGEnrollmentExpired) {
 		return &KeyOpError{Code: sdkssh.JSONRPCCodeNotFound, Err: err}
 	}
+	// A CA under an offline root (SPEC row ca-continuity): a certificate it
+	// does not wait for, or a CA with nothing to import, is the caller's
+	// error.
+	if errors.Is(err, ca.ErrIssuedCARefused) || errors.Is(err, ca.ErrNotOfflineRoot) {
+		return &KeyOpError{Code: ErrCodeInvalidParams, Err: err}
+	}
+	if errors.Is(err, xkms.ErrNotSupported) {
+		return &KeyOpError{Code: ErrCodeServiceUnavailable, Err: err}
+	}
 	if errors.Is(err, ca.ErrTCGActivationSecretRequired) {
 		return &KeyOpError{Code: ErrCodeInvalidParams, Err: err}
 	}
