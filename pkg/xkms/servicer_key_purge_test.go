@@ -95,8 +95,11 @@ func TestRunKeyPurgePurgesOnEachTick(t *testing.T) {
 
 	ticks := make(chan time.Time)
 	done := make(chan struct{})
+	// The scheduler's context carries no identity: the sweep binds its own.
+	sched, stop := context.WithCancel(context.Background())
+	defer stop()
 	go func() {
-		svc.RunKeyPurge(ctx, ticks)
+		svc.RunKeyPurge(sched, ticks)
 		close(done)
 	}()
 
@@ -110,7 +113,7 @@ func TestRunKeyPurgePurgesOnEachTick(t *testing.T) {
 	_, err = svc.GetKey(ctx, "software", "signer")
 	assert.True(t, errors.Is(err, ErrKeyNotFound), "a due tick purges the key: err = %v", err)
 
-	cancel()
+	stop()
 	select {
 	case <-done:
 	case <-time.After(10 * time.Second):

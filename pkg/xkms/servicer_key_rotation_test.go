@@ -254,7 +254,8 @@ func TestRunKeyRotation_RotatesOnEachTickUntilCancelled(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	ctx, cancel := context.WithCancel(systemCtx())
+	// The scheduler's context carries no identity: the sweep binds its own.
+	ctx, cancel := context.WithCancel(context.Background())
 	ticks := make(chan time.Time)
 	done := make(chan struct{})
 	go func() {
