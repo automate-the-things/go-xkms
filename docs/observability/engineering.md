@@ -222,10 +222,17 @@ call so a disabled package is a true no-op, not merely an unscraped one.
   one call of each per backend per sweep; and a drift-reconciliation case
   (the gauge is deliberately set to a wrong value, then the sweep corrects
   it to the real count).
+- `pkg/apimodule/module_metrics_test.go` — registers `Module` and
+  `AdminModule` on a real registrar and asserts that every HTTP route counts a
+  request once, and that a gRPC method counts a network call but neither a
+  unix socket call nor an MCP tool call.
+- `pkg/server/unified_api_metrics_e2e_test.go` — the same against a running
+  unified server, with a real client per transport, including the
+  active-connection gauge while a request runs.
 - `pkg/api/unix/connection_tracker_test.go` — dials a real client connection
   through the Unix listener's `grpc.StatsHandler` and asserts
   `ActiveConnections{protocol="unix"}` increments on connect and decrements
   on close.
 
-Run: `go test ./pkg/metrics/... ./pkg/xkms/... ./pkg/server/... ./pkg/api/unix/...`
+Run: `go test ./pkg/metrics/... ./pkg/xkms/... ./pkg/apimodule/... ./pkg/server/... ./pkg/api/unix/...`
 (root module, `GOWORK=off`).

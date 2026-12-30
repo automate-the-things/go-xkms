@@ -1,6 +1,6 @@
 # Kubernetes PKI
 
-> **Status: NORMATIVE** · Scope: go-xkms · Last verified: 2026-12-10
+> **Status: NORMATIVE** · Scope: go-xkms · Last verified: 2026-12-16
 > Conflicts with this document are defects. Fix them here first.
 
 ## Scope
@@ -10,3 +10,30 @@ A tenant that runs the Kubernetes API on the trusted platform gets its cluster's
 ## Acceptance
 
 Behind the `kubernetes` build tag, off by default in go-xkms. Per tenant cluster, `TrustedCA` issues a cluster intermediate and a front-proxy CA under the tenant CA, each confined to the `kubernetes-client` and `kubernetes-serving` profiles instead of name constraints. `kubernetes-client` takes the user and its groups from the issuer, never the CSR, and writes them as CN and a multi-valued O with the tenant in OU[0] and no SAN; `kubernetes-serving` takes DNS and IP names from the issuer and asserts server authentication. Key types follow each profile's key policy. Algorithms are negotiated per the cryptographic agility contract ([crypto-agility/engineering.md](../crypto-agility/engineering.md)); default: `ECDSA` on `P-256`. Both are ACME order profiles and renew through ARI. A group in the reserved set (`system:masters`) needs its own permission. Acceptance: an unmodified API server authenticates a client certificate as the user and groups named, and a CSR that names its own groups is refused.
+
+## Trust boundaries
+
+- **Tenant.** The API server's x509 authenticator reads only the subject CN (the user) and O (the groups); it never reads OU. OU[0] carries the tenant for go-xkms itself: `SignCSR` writes the caller's tenant there, replacing any OU the issuer named, so a certificate never carries another tenant's OU[0]; `kubernetes-client` refuses an issuance without a tenant, and revocation and audit key on OU[0]. Isolation between tenants at the API server comes from the per-cluster intermediate: a cluster's `--client-ca-file` and front-proxy CA name only its own cluster intermediate and front-proxy CA, never the tenant CA, the root or any CA that signs for another tenant. A cluster that trusted a CA signing for several tenants would accept any tenant's certificate for any user or group its RBAC grants.
+- **Issuer.** Both profiles issue only under a Kubernetes CA of the issuing tenant, never under the CA's own key: the caller signs with that CA's key (`SignOptions.Signer`) under its certificate (`SignOptions.IssuerCert`). `IssuerCert` must be a CA allowed to sign certificates, hold the signer's key, name the issuing tenant as its one OU and carry exactly one role marker (below). It must also be a certificate this CA issued: its signature checks against the CA's issuing certificate, it is inside its validity, it is not revoked, and the CA's record of its serial names the request's tenant. Issue each Kubernetes CA through `SignCSR` with the tenant's `TenantID` so that the record exists; `IssueSubordinateCA` records no tenant, and a CA issued that way is refused. Anything else is refused (`ErrKubernetesIssuer`).
+- **Serving names.** The operator must give each cluster its own serving CA (or its own cluster CA, when that one serves): two clusters never share a serving CA. go-xkms does not and cannot check this, because the in-cluster names (`kubernetes.default.svc`, the first service IP such as `10.96.0.1`) are the same in every cluster and go-xkms does not see which clusters trust which CA. `kubernetes-serving` therefore does not bind its DNS names and IP addresses to a cluster; each cluster's serving CA is the only issuer of that cluster's serving certificates, and the cluster's clients trust only it. A front-proxy CA never issues serving certificates; this one is enforced through the role marker.
+- **Reserved identities.** A user or group in the `system:` or `kubeadm:` namespace (`system:masters`, `system:nodes`, `system:node:<name>`, `system:kube-controller-manager`, `system:kube-scheduler`, `kubeadm:cluster-admins`) needs `SignOptions.KubernetesReservedIdentity`, the issuer's own permission, on top of the permission to issue `kubernetes-client`. The API server checks no revocation of client certificates: a client certificate stays valid until it expires, whatever go-xkms revokes. A certificate that names a reserved identity, and every certificate under a front-proxy CA, therefore lives at most 24 hours (`ErrValidityExceedsProfile`). RBAC can grant any privilege to any name, so this set covers only the names privileged on every cluster or every kubeadm-built one. Which other users and groups a caller may name is the issuer's decision, made before it calls `SignCSR`.
+- **Extensions.** The CSR contributes its key only: its extensions are never copied. An issuer-supplied extension that would replace the profile's key usage, extended key usage or basic constraints is refused, and so is a pre-encoded subject alternative name: `kubernetes-serving` names come only from the issuer's DNS names and IP addresses.
+
+## Kubernetes CA roles
+
+Each Kubernetes CA carries its role as a certificate policy in its own certificate, under the go-xkms arc `1.3.6.1.4.1.29377.101.27`:
+
+| Role | Policy OID |
+|---|---|
+| cluster | `1.3.6.1.4.1.29377.101.27.1` |
+| front-proxy | `1.3.6.1.4.1.29377.101.27.2` |
+| serving | `1.3.6.1.4.1.29377.101.27.3` |
+
+The issuer puts the policy in the CA's certificate when it issues the CA. At issue time, both profiles read the role from `IssuerCert`. An issuer with no role, with two roles or with an unknown child of the arc is refused (`ErrKubernetesIssuer`). A role allows these profiles:
+
+| Profile | cluster CA | front-proxy CA | serving CA |
+|---|---|---|---|
+| `kubernetes-client` | issues; a reserved identity needs the permission | issues only with the reserved-identity permission (`ErrKubernetesReservedIdentity`) | refused (`ErrKubernetesIssuer`) |
+| `kubernetes-serving` | issues | refused (`ErrKubernetesIssuer`) | issues |
+
+A front-proxy CA's clients are the API server's aggregation proxy, which asserts any user through request headers, so each of its certificates needs the reserved-identity permission.

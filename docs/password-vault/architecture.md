@@ -105,12 +105,12 @@ factors: the tenant barrier key alone opens nothing.
 personal entry ──AES-256-GCM(DEK, aad = storage key)──▶ tenant barrier
 storage key    = {tenant}/staticpw/users/{subject}/HMAC(K_names, name)   K_names = HKDF(DEK)
 DEK ──wrapped, once per factor──▶ {tenant}/staticpw-vault/users/{subject}/factors/{id}
-      passphrase: KEK = Argon2id(passphrase, salt)          64 MiB, t=3, p=4 (kdf.DefaultParams)
+      passphrase: KEK = password hasher(passphrase, record) Argon2id, or PBKDF2 in FIPS mode
       passkey:    KEK = HKDF-SHA256(hmac-secret output, salt) FIDO2 hmac-secret / WebAuthn PRF
       recovery:   KEK = HKDF-SHA256(recovery code, salt)    160-bit code, one-time
       piv / certificate / tpm (key factors):
                   KEK = HKDF-SHA256(S, salt, info|fingerprint) S sealed to the key (pkg/vaultkey)
-      wrap = AES-256-GCM(KEK, DEK, aad = tenant|subject|factor id)
+      wrap = AES-256-GCM(KEK, DEK, aad = tenant|subject|factor id, and a passphrase factor's |record)
 ```
 
 - **Enrollment.** A user enrolls a passphrase, a passkey, or both. The first
@@ -322,17 +322,13 @@ one.
    entry (`go-xkey/cmd/xkey/cmd/xkmsd_client.go:141`-`150`), so the row adds a
    `usb://` scheme that routes `xkey password` commands to
    `sdk/go/transport/usb`. Without that scheme the methods would have no
-   caller, which is the gap #15 reported. USB vault traffic stays out of
-   the product until the go-trusted-platform needs are met (owner item
-   148 (a), ruling 130): nothing here is dev-complete before
-   go-trusted-platform, and this decision is the design that ships after
-   that.
+   caller, which is the gap #15 reported.
 3. **A real vault on the phone, not a gate.** The USB transport proxies to
    the phone's embedded xkmsd (`pkg/api/transport/usb/transport.go:80`).
    That xkmsd runs `pkg/staticpw`'s personal vault unchanged: a random
-   32-byte DEK (`pkg/staticpw/vault.go:109`) seals the user's entries. The
+   32-byte DEK (`pkg/staticpw/vault.go:108`) seals the user's entries. The
    DEK is wrapped once per factor with AES-256-GCM under a KEK derived from
-   that factor's secret (`vault.go:554`-`570`). The phone's encrypted store
+   that factor's secret (`vault.go:562`-`582`). The phone's encrypted store
    (Android Keystore-backed) stays the layer below, as the tenant barrier
    is on a server. A Keystore gate in front of the store is rejected for
    the reason a barrier-only wrap is rejected above: the device key alone
@@ -350,7 +346,7 @@ one.
    pairing devices.
 5. **Neither side verifies PRF as a separate check.** As on a server, the
    32-byte hmac-secret output is key material. It is checked by the KEK's
-   HKDF (`vault.go:562`) and the AES-GCM unwrap, which refuses a wrong
+   HKDF (`vault.go:574`) and the AES-GCM unwrap, which refuses a wrong
    secret (`ErrVaultCredentialRejected`). The desktop evaluates hmac-secret
    with `pkg/vaultpasskey`, with user verification required ("Passkey salt
    handling" above). The phone advertises its xkmsd's configured
@@ -359,19 +355,19 @@ one.
    the key.
 6. **Every factor `pkg/staticpw` takes.** These are passphrase, passkey,
    PIV, certificate and TPM, plus the recovery code
-   (`vault.go:74`-`86`). For a key factor the phone only seals S to the
+   (`vault.go:73`-`85`). For a key factor the phone only seals S to the
    enrolled public key (`vaultkey.Seal`, "Key factors" above). The private
    key operation runs on the desktop's token through `pkg/vaulttoken`, so
    PIV, certificate and TPM need no hardware on the phone. The phone refuses
-   what `VaultCredential.validate` refuses (`vault.go:264`-`305`):
+   what `VaultCredential.validate` refuses (`vault.go:257`-`298`):
    enrolling the recovery factor gets `ErrVaultRecoveryFactor`, and an
    unknown factor or malformed secret gets `ErrVaultInvalidCredential`.
 7. **The recovery code is `pkg/staticpw`'s.** It is 20 random bytes
-   (160 bits, `vault.go:111`), base32 without padding, in groups of four
-   joined by `-` (`vault.go:586`-`601`). It is read case-insensitively,
-   with `-` and spaces ignored (`vault.go:605`-`614`). It is one-time,
+   (160 bits, `vault.go:110`), base32 without padding, in groups of four
+   joined by `-` (`vault.go:598`-`613`). It is read case-insensitively,
+   with `-` and spaces ignored (`vault.go:617`-`626`). It is one-time,
    and the KEK is `HKDF-SHA256(code, salt, "xkms/staticpw/vault/v1/recovery")`
-   (`vault.go:117`). A code minted on a server and one minted on the phone
+   (`vault.go:116`). A code minted on a server and one minted on the phone
    have the same format.
 
 ### JSON-RPC error code ranges
@@ -492,9 +488,9 @@ session gate are enforced once.
   Shared entries keep the public `GenerateID` scheme: every tenant user reads
   them, so there is no per-user key to MAC with.
 - **A factor is only as strong as its secret.** A passphrase is stretched
-  with Argon2id but can be guessed offline by anyone holding the barrier key
-  and the wrapped DEK; a passkey's hmac-secret output and the recovery code
-  are 256 and 160 bits and cannot.
+  by the password hasher but can be guessed offline by anyone holding the
+  barrier key and the wrapped DEK; a passkey's hmac-secret output and the
+  recovery code are 256 and 160 bits and cannot.
 - **Scope and sharing are access control, not organisation.** `--shared` shares
   an entry with the tenant; `--scope own|shared|all` chooses what a listing
   reveals. There is no team-scoped sharing: a user-group model belongs to

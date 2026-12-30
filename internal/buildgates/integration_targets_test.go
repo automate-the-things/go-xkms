@@ -68,11 +68,13 @@ func integrationFeatureDirs(t *testing.T) []string {
 }
 
 // makeRecipe returns the recipe lines of the first rule for target (tab
-// lines and the ifeq/else/endif lines between them) and whether it exists.
+// lines and the ifeq/else/endif lines between them), skipping target-specific
+// variable assignments, and whether the rule exists.
 func makeRecipe(makefile, target string) (string, bool) {
 	lines := strings.Split(makefile, "\n")
 	for i, line := range lines {
-		if !strings.HasPrefix(line, target+":") {
+		rest, ok := strings.CutPrefix(line, target+":")
+		if !ok || pullTargetVar.MatchString(rest) {
 			continue
 		}
 		var b strings.Builder

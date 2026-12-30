@@ -321,39 +321,34 @@ func TestCertificateEdgeCases(t *testing.T) {
 	})
 }
 
-// TestStringHelperEdgeCases tests edge cases for string helper functions
-func TestStringHelperEdgeCases(t *testing.T) {
-	t.Run("ContainsWithSpecialCharacters", func(t *testing.T) {
-		if !contains("test\nwith\nnewlines", "with") {
-			t.Fatal("Should find 'with' in string with newlines")
-		}
-		if !contains("test\twith\ttabs", "with") {
-			t.Fatal("Should find 'with' in string with tabs")
-		}
-	})
+// TestPasswordErrorMatching tests where in an error message isPasswordError
+// finds a password error pattern.
+func TestPasswordErrorMatching(t *testing.T) {
+	tests := []struct {
+		name     string
+		errMsg   string
+		expected bool
+	}{
+		{"PatternAtEnd", "failed to decrypt: incorrect password", true},
+		{"PatternAtStart", "incorrect password for key", true},
+		{"PatternInMiddle", "asn1: tags don't match (16 vs 2)", true},
+		{"PatternIsWholeMessage", "tags don't match", true},
+		{"PatternBetweenNewlines", "decrypt\nincorrect password\nabort", true},
+		{"PatternBetweenTabs", "decrypt\tincorrect password\tabort", true},
+		{"PatternInLongMessage", "this is a very long message with many words and characters before the incorrect password text and more after it", true},
+		{"PatternAbsent", "hello world", false},
+		{"MessageIsPrefixOfPattern", "incorrect pass", false},
+		{"OtherCase", "Incorrect Password", false},
+		{"EmptyMessage", "", false},
+	}
 
-	t.Run("IndexOfAtBoundaries", func(t *testing.T) {
-		// Test finding at the very end
-		if indexOf("hello world", "world") != 6 {
-			t.Fatal("Should find 'world' at position 6")
-		}
-		// Test finding at the very beginning
-		if indexOf("hello world", "hello") != 0 {
-			t.Fatal("Should find 'hello' at position 0")
-		}
-		// Test exact match
-		if indexOf("test", "test") != 0 {
-			t.Fatal("Should find exact match at position 0")
-		}
-	})
-
-	t.Run("IndexOfWithLongStrings", func(t *testing.T) {
-		longString := "this is a very long string with many words and characters that we want to search through"
-		// The actual index is 47, not 50
-		if indexOf(longString, "characters") != 47 {
-			t.Fatalf("Expected index 47, got %d", indexOf(longString, "characters"))
-		}
-	})
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := isPasswordError(&testError{msg: tt.errMsg}); got != tt.expected {
+				t.Fatalf("Expected %v, got %v for error: %q", tt.expected, got, tt.errMsg)
+			}
+		})
+	}
 }
 
 // TestPKCS8EdgeCases tests edge cases for PKCS8 encoding/decoding

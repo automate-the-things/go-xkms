@@ -192,13 +192,48 @@ func recordTenant(tenantID string) string {
 	return tenantID
 }
 
+// isSecretKey reports whether attrs describes a symmetric key.
+func isSecretKey(attrs *types.KeyAttributes) bool {
+	return attrs.IsSymmetric() ||
+		(attrs.KeyType == types.KeyTypeSecret && attrs.KeyAlgorithm == x509.UnknownPublicKeyAlgorithm && attrs.QuantumAttributes == nil)
+}
+
+// keyNameHolders returns keys without the secret keys whose name a key pair
+// of the same tenant has. A backend may hold both under one name; the key pair
+// has the name, with every version of it, whatever order the backend lists
+// them in. A full Key ID still reaches the secret key, and one that selects
+// both is refused as ambiguous (see versionsSelected).
+func keyNameHolders(keys []*types.KeyAttributes) []*types.KeyAttributes {
+	group := func(attrs *types.KeyAttributes) keyGroup {
+		return keyGroup{tenant: recordTenant(attrs.TenantID), keyID: keyversion.BaseKeyID(attrs.CN)}
+	}
+	pairs := make(map[keyGroup]struct{})
+	for _, attrs := range keys {
+		if attrs != nil && !isSecretKey(attrs) {
+			pairs[group(attrs)] = struct{}{}
+		}
+	}
+	holders := make([]*types.KeyAttributes, 0, len(keys))
+	for _, attrs := range keys {
+		if attrs == nil {
+			continue
+		}
+		if _, taken := pairs[group(attrs)]; taken && isSecretKey(attrs) {
+			continue
+		}
+		holders = append(holders, attrs)
+	}
+	return holders
+}
+
 // versionsIn collects the backend keys in keys that are versions of keyID
 // and belong to tenant ("" is the system tenant). The same key ID can belong
-// to more than one tenant on an unscoped view; only tenant's are kept.
+// to more than one tenant on an unscoped view; only tenant's are kept. A key
+// pair keeps the name from a secret key (see keyNameHolders).
 func versionsIn(keys []*types.KeyAttributes, keyID, tenant string) map[uint32]*types.KeyAttributes {
 	present := make(map[uint32]*types.KeyAttributes)
-	for _, attrs := range keys {
-		if attrs == nil || recordTenant(attrs.TenantID) != tenant {
+	for _, attrs := range keyNameHolders(keys) {
+		if recordTenant(attrs.TenantID) != tenant {
 			continue
 		}
 		n := uint32(1)
@@ -927,6 +962,9 @@ func (s *XKMSService) rotateKeyAt(ctx context.Context, b Backend, backendName, k
 			}
 		}
 		return nil, release(err)
+	}
+	if s.versionCommittedHook != nil {
+		s.versionCommittedHook(keyID)
 	}
 	// The new version is committed: the rotation has happened whatever
 	// follows. A failure to move the usage counters to it is logged, not

@@ -24,30 +24,42 @@ Platform version: `0.67.0-alpha` (`VERSION`).
 
 | Surface | Version | Defined in | Guard |
 |---|---|---|---|
-| `sdk/go` exported API (module `github.com/jeremyhahn/go-xkms/sdk/go`) | `0.67.0-alpha` (lockstep with the root module) | `sdk/go/go.mod`, `sdk/go/` | patch-growth check only (see [Go API guard](#go-api-guard)) |
-| Root module `github.com/jeremyhahn/go-xkms` exported API (`pkg/`) | `0.67.0-alpha` | `go.mod`, `pkg/` | patch-growth check only (see [Go API guard](#go-api-guard)) |
+| `sdk/go` exported API (module `github.com/jeremyhahn/go-xkms/sdk/go`) | `0.67.0-alpha` (lockstep with the root module) | `sdk/go/go.mod`, `sdk/go/` | patch releases only: no added, removed or changed name (see [Go API guard](#go-api-guard)) |
+| Root module `github.com/jeremyhahn/go-xkms` exported API (`pkg/`) | `0.67.0-alpha` | `go.mod`, `pkg/` | patch releases only: no added, removed or changed name (see [Go API guard](#go-api-guard)) |
 
 These are the only two Go modules (`go.mod`, `sdk/go/go.mod`).
 
 #### Go API guard
 
-What `scripts/release-alpha.sh` enforces today is a **patch-growth check**:
-when the release is a patch bump and the current tag exists, it builds
-`scripts/exportsurface`, lists the exported names of both modules at that
-tag and at the release tree, and refuses the release if any name was
-**added** (`+` lines). Nothing else is checked:
+What `scripts/release-alpha.sh` enforces today is a **patch check**: when the
+release is a patch bump and the current tag exists, it builds
+`scripts/exportsurface`, compares the exported Go API of both modules at that
+tag with the release tree, and refuses the release if any exported name was
 
-- a **removed** exported name (`-` lines) passes the gate;
+- **added** (`+` lines),
+- **removed** (`-` lines), or
+- **changed** (`~` lines, with the old and the new form).
+
+`exportsurface` records each exported name with its declaration, struct fields
+and interface methods among them. A changed function signature, field type,
+interface method, type parameter, variable type or constant value is a change;
+a renamed parameter, a comment, formatting or a move within the package is
+not.
+
+What the check does not see:
+
 - a minor or major bump, or a release with no baseline tag, skips the
-  comparison entirely;
-- `exportsurface` records names only (`<module>:<pkg>.<name>`,
-  struct fields and interface methods among them), not types or signatures,
-  so a changed type, function signature or field type passes.
+  comparison entirely. Until the freeze a minor release may change any
+  surface;
+- `exportsurface` reads source and resolves no types. It cannot see a type
+  inferred from a function call, a constant's value taken from another package,
+  or a change inside an unexported type that an exported name leads to. The
+  full list is in
+  [What a source reader cannot see](../release-engineering/engineering.md#what-a-source-reader-cannot-see).
 
-**Gap:** there is no Go API breaking-change guard yet. The row's
-"no removal and no incompatible change within a major version" needs a
-check that refuses removals on every non-major bump and compares
-signatures, not names.
+**Gap:** no Go API guard covers a minor release yet. From the freeze, the row's
+"no removal and no incompatible change within a major version" needs a check
+that refuses a removed or changed name on every non-major bump.
 
 ### Wire APIs
 

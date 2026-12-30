@@ -72,14 +72,9 @@ func (h *AttestationAppraisalHandlers) redirectToLeader(w http.ResponseWriter, r
 }
 
 // respondAppraisal writes resp with status, or the response of err
-// classified through apierrors.AttestationAppraisalClassOf.
+// classified through apierrors.AttestationAppraisalClassOf. The caller has
+// already answered a not-leader error through redirectToLeader.
 func respondAppraisal[R any](w http.ResponseWriter, resp R, err error, status int) {
-	// A write on a follower is redirected to the leader before any store
-	// failure is redacted.
-	if nl, ok := xkms.AsNotLeader(err); ok {
-		writeNotLeader(w, nl)
-		return
-	}
 	if errors.Is(err, appraisal.ErrEvidenceRefused) {
 		writeEvidenceRefused(w, err)
 		return
@@ -117,12 +112,9 @@ func writeEvidenceRefused(w http.ResponseWriter, err error) {
 	_ = json.NewEncoder(w).Encode(resp)
 }
 
-// respondAppraisalDeleted writes 204, or the response of err.
+// respondAppraisalDeleted writes 204, or the response of err. As for
+// respondAppraisal, a not-leader error does not reach it.
 func respondAppraisalDeleted(w http.ResponseWriter, err error) {
-	if nl, ok := xkms.AsNotLeader(err); ok {
-		writeNotLeader(w, nl)
-		return
-	}
 	if err != nil {
 		writeClassifiedError(w, appraisalClientError(w, err), apierrors.AttestationAppraisalClassOf)
 		return

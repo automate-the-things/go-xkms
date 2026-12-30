@@ -1,0 +1,1 @@
+The TypeScript SDK types the answer of `capabilities.get()` as the server sends it: the new `CapabilitiesResponse` has `version`, `webauthn_enabled`, `piv_login_enabled` and `ui_enabled`, where the type before was a map of booleans. The package no longer ships the declarations of its test helpers (#3845).

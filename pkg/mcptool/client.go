@@ -62,7 +62,6 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
-	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/trust/bootstrap"
 )
 
@@ -274,8 +273,21 @@ func (c *Client) Connect(ctx context.Context) error {
 	httpTransport := newStreamableHTTP(baseURL, &http.Transport{TLSClientConfig: tlsConfig}, c.requestHeaders())
 	mcpClient := mcpclient.NewClient(httpTransport)
 
+	if err := openSession(ctx, mcpClient); err != nil {
+		return err
+	}
+
+	c.client = mcpClient
+	c.connected = true
+	return nil
+}
+
+// openSession starts mcpClient's transport and negotiates the MCP protocol
+// version. Its error matches ErrConnectionFailed and the cause; a failed
+// negotiation closes mcpClient, and an error of that close is matched too.
+func openSession(ctx context.Context, mcpClient *mcpclient.Client) error {
 	if startErr := mcpClient.Start(ctx); startErr != nil {
-		return &errs.Detail{Err: ErrConnectionFailed, Detail: fmt.Sprintf("%v", startErr)}
+		return fmt.Errorf("%w: %w", ErrConnectionFailed, startErr)
 	}
 
 	initReq := mcp.InitializeRequest{
@@ -287,13 +299,10 @@ func (c *Client) Connect(ctx context.Context) error {
 	}
 	if _, initErr := mcpClient.Initialize(ctx, initReq); initErr != nil {
 		if closeErr := mcpClient.Close(); closeErr != nil {
-			return &errs.Detail{Err: ErrConnectionFailed, Detail: fmt.Sprintf("initialize failed: %v (close error: %v)", initErr, closeErr)}
+			return fmt.Errorf("%w: initialize failed: %w (close error: %w)", ErrConnectionFailed, initErr, closeErr)
 		}
-		return &errs.Detail{Err: ErrConnectionFailed, Detail: fmt.Sprintf("initialize failed: %v", initErr)}
+		return fmt.Errorf("%w: initialize failed: %w", ErrConnectionFailed, initErr)
 	}
-
-	c.client = mcpClient
-	c.connected = true
 	return nil
 }
 

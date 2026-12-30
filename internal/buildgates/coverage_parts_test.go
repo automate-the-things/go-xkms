@@ -31,6 +31,7 @@ type partsWorkflow struct {
 		Steps []struct {
 			Name string            `yaml:"name"`
 			Uses string            `yaml:"uses"`
+			If   string            `yaml:"if"`
 			With map[string]string `yaml:"with"`
 			Run  string            `yaml:"run"`
 		} `yaml:"steps"`
@@ -168,10 +169,15 @@ func TestCoverageTotalTakesEveryStubProfile(t *testing.T) {
 	if uploads != 1 {
 		t.Errorf("ci.yml: coverage has %d stub profile upload steps, want 1", uploads)
 	}
-	downloads := 0
+	downloads, retries := 0, 0
 	for _, s := range wf.Jobs["coverage-total"].Steps {
 		if strings.HasPrefix(s.Uses, "actions/download-artifact@") && s.With["pattern"] == "coverage-stubs-*" {
-			downloads++
+			// v1.86.3: a retry runs only after its forge's first try failed.
+			if strings.Contains(s.If, "steps.dl_stubs_") && strings.Contains(s.If, ".outcome != 'success'") {
+				retries++
+			} else {
+				downloads++
+			}
 			if s.With["merge-multiple"] != "true" || s.With["path"] != "build/coverage" {
 				t.Errorf("ci.yml: %s: merge-multiple %q path %q, want true and build/coverage", s.Name, s.With["merge-multiple"], s.With["path"])
 			}
@@ -179,6 +185,9 @@ func TestCoverageTotalTakesEveryStubProfile(t *testing.T) {
 	}
 	if downloads != 2 {
 		t.Errorf("ci.yml: coverage-total downloads coverage-stubs-* in %d steps, want 2 (one per forge)", downloads)
+	}
+	if retries != 2 {
+		t.Errorf("ci.yml: coverage-total retries the coverage-stubs-* download in %d steps, want 2 (one per forge)", retries)
 	}
 	total := wf.stepRun(t, "coverage-total", "make coverage-total (merge and the threshold)")
 	for _, want := range []string{"COVERAGE_STUB_PROFILE=given", fmt.Sprintf("BACKEND_STUB_SHARDS=%d", ciStubShards)} {

@@ -11,7 +11,19 @@
 //  2. Commercial License
 //     Contact licensing@automatethethings.com for commercial licensing options.
 
-/** Test-only fake fetch. Not exported from the package entry point. */
+/** Test-only helpers. Not exported from the package entry point. */
+
+/** hex encodes bytes as lower-case hex. */
+export function hex(bytes: Uint8Array): string {
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** unhex decodes a hex string. */
+export function unhex(s: string): Uint8Array {
+  const out = new Uint8Array(s.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(s.slice(2 * i, 2 * i + 2), 16);
+  return out;
+}
 
 export interface RecordedCall {
   url: string;

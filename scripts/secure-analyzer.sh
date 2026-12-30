@@ -6,18 +6,20 @@
 # module. Called by `make secure-analyzer`; `make secure-analyzer-selftest`
 # uses --build and --build-symtool directly (see secure-analyzer-selftest.sh).
 #
-#   secure-analyzer.sh --build <abs-out>           build the analyzer at <abs-out>
+#   secure-analyzer.sh --build <abs-out> [<dir>]   build the analyzer at <abs-out>, to vet
+#                                                  <dir> (default: the checkout; see build_tool)
 #   secure-analyzer.sh --build-symtool <abs-out>   build the symbol helper at <abs-out>
 #   secure-analyzer.sh --sweep                     build both + sweep + report
 #
 # WHY THIS EXISTS (go-xkms#549)
 #
 # go-qrdb's pkg/secure/analyzer is a complete, unit-tested go/analysis pass
-# enforcing three rules on sensitive-material handling (raw memguard imports,
-# ssh.ParsePrivateKey, string/[]byte holder fields) -- but an analyzer
+# enforcing five rules on sensitive-material handling (raw memguard imports,
+# ssh.ParsePrivateKey, string/[]byte holder fields, string(...) of protected
+# bytes, copies of protected bytes that are never wiped) -- but an analyzer
 # enforces nothing where its make target does not run, and nothing in
 # go-qrdb reaches into this repository. Before this script go-xkms's
-# compliance with those three rules was unmeasured, not known-good.
+# compliance with those rules was unmeasured, not known-good.
 #
 # TWO TRAPS THIS SCRIPT EXISTS TO AVOID, both measured while sizing #549:
 #
@@ -92,17 +94,28 @@ SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) ||
 # build_tool compiles the singlechecker to an ABSOLUTE path.
 #
 # Absolute because the sweep cd's into each module before invoking go vet, so
-# a relative -vettool path resolves against the wrong directory for three of
-# the four modules -- and go vet reports that as a tool it could not start,
-# not as a clean sweep, which is at least loud. Still not worth relying on
-# the difference.
+# a relative -vettool path resolves against the wrong directory for the
+# module that is not at the root -- and go vet reports that as a tool it
+# could not start, not as a clean sweep, which is at least loud. Still not
+# worth relying on the difference.
+#
+# $2 is the directory the tool will vet, the checkout by default. go vet
+# caches a package's findings with the path they were first reported at, and
+# its cache key names the source and the tool but not the directory. On a Go
+# cache another checkout or an earlier scratch directory has used, it replays
+# that directory's absolute paths, which match no allowlist entry and cannot
+# be opened. The build tag below names the directory; Go records it in the
+# binary, go vet keys on the binary's hash, and so findings are replayed only
+# for the directory they were found in.
 build_tool() {
 	[ -n "${1:-}" ] || die "secure-analyzer: --build needs an output path"
 	case "$1" in
 	/*) ;;
 	*) die "secure-analyzer: output path must be absolute, got [$1]" ;;
 	esac
-	(cd "$ROOT" && $GO build -o "$1" "$TOOL_PKG") ||
+	vetkey=$(printf '%s' "${2:-$ROOT}" | cksum | tr ' ' '_') && [ -n "$vetkey" ] ||
+		die "secure-analyzer: could not derive the tool's key from ${2:-$ROOT}"
+	(cd "$ROOT" && $GO build -tags "securecheck_dir_$vetkey" -o "$1" "$TOOL_PKG") ||
 		die "secure-analyzer: the analyzer itself does not build." \
 			"  Nothing downstream of this is a measurement of the tree."
 	[ -x "$1" ] || die "secure-analyzer: build reported success but produced no executable at $1"
@@ -125,7 +138,7 @@ build_symtool() {
 
 case "${1:---sweep}" in
 --build)
-	build_tool "${2:-}"
+	build_tool "${2:-}" "${3:-}"
 	exit 0
 	;;
 --build-symtool)
@@ -194,7 +207,7 @@ run_rung() {
 	process_diagnostics "$out" "$prefix" "$ROOT/$module"
 }
 
-echo "secure-analyzer: securecheck rules 1-7, every module, every declared combination"
+echo "secure-analyzer: securecheck rules 1-5, every module, every declared combination"
 set -- $RUNGS
 while [ $# -ge 2 ]; do
 	run_rung "$1" "$2"

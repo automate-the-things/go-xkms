@@ -296,6 +296,12 @@ func NewAuthenticator(config *Config) (*Authenticator, error) {
 	// requiring state deletion.
 	state.AAGUID = config.AAGUID
 
+	// A PIN whose record cannot be used here is refused now. The state would
+	// otherwise open, and only the PIN would seem to be wrong.
+	if err := checkPINRecords(state); err != nil {
+		return nil, err
+	}
+
 	a := &Authenticator{
 		config:               config,
 		storage:              storage,

@@ -212,7 +212,7 @@ func (s *RestService) NewAccountHandler(w http.ResponseWriter, r *http.Request) 
 		Contact:                req.Contact,
 		TermsOfServiceAgreed:   req.TermsOfServiceAgreed,
 		ExternalAccountBinding: req.ExternalAccountBinding,
-		Orders:                 fmt.Sprintf("%s/acme/account/%d/orders", s.baseRESTURI, accountID),
+		Orders:                 s.ordersURL(accountID),
 		Key:                    string(serializedKey),
 		CreatedAt:              time.Now(),
 	}

@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -1361,36 +1362,36 @@ func mapKeyBackendError(err error) error {
 		return nil
 	}
 
-	errStr := err.Error()
+	errStr := lowerASCII(err.Error())
 
-	// Map specific error patterns to CTAP2 errors.
+	// Map specific error patterns, all in lower case, to CTAP2 errors.
 	// We use string matching because the phone package cannot be imported
 	// without creating a circular dependency.
 	switch {
-	case contains(errStr, "key not found"),
-		contains(errStr, "not found"),
-		contains(errStr, "does not exist"):
+	case strings.Contains(errStr, "key not found"),
+		strings.Contains(errStr, "not found"),
+		strings.Contains(errStr, "does not exist"):
 		// Key doesn't exist on the backend - this is a credential lookup failure
 		return ErrNoCredentials
 
-	case contains(errStr, "user cancelled"),
-		contains(errStr, "cancelled"),
-		contains(errStr, "denied"):
+	case strings.Contains(errStr, "user cancelled"),
+		strings.Contains(errStr, "cancelled"),
+		strings.Contains(errStr, "denied"):
 		// User cancelled the operation on the phone
 		return ErrOperationDenied
 
-	case contains(errStr, "biometric"),
-		contains(errStr, "verification failed"):
+	case strings.Contains(errStr, "biometric"),
+		strings.Contains(errStr, "verification failed"):
 		// Biometric verification failed
 		return ErrOperationDenied
 
-	case contains(errStr, "timeout"),
-		contains(errStr, "timed out"):
+	case strings.Contains(errStr, "timeout"),
+		strings.Contains(errStr, "timed out"):
 		// Operation timed out
 		return ErrOperationDenied
 
-	case contains(errStr, "not connected"),
-		contains(errStr, "connection failed"):
+	case strings.Contains(errStr, "not connected"),
+		strings.Contains(errStr, "connection failed"):
 		// Connection issue with backend
 		return ErrCryptoError
 
@@ -1400,36 +1401,14 @@ func mapKeyBackendError(err error) error {
 	}
 }
 
-// contains is a helper for case-insensitive substring matching.
-func contains(s, substr string) bool {
-	return len(s) >= len(substr) && (s == substr ||
-		len(substr) > 0 && containsLower(s, substr))
-}
-
-// containsLower performs case-insensitive contains check.
-func containsLower(s, substr string) bool {
-	// Simple lowercase comparison for common patterns
-	sl := toLower(s)
-	subsl := toLower(substr)
-	for i := 0; i <= len(sl)-len(subsl); i++ {
-		if sl[i:i+len(subsl)] == subsl {
-			return true
+// lowerASCII lowers the ASCII letters of s only.
+func lowerASCII(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= 'A' && r <= 'Z' {
+			return r + ('a' - 'A')
 		}
-	}
-	return false
-}
-
-// toLower converts a string to lowercase (ASCII only for error matching).
-func toLower(s string) string {
-	b := make([]byte, len(s))
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if c >= 'A' && c <= 'Z' {
-			c += 'a' - 'A'
-		}
-		b[i] = c
-	}
-	return string(b)
+		return r
+	}, s)
 }
 
 // GetAssertionOptions contains optional parameters for the public GetAssertion API.

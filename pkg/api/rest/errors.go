@@ -29,21 +29,20 @@ import (
 
 // Common errors
 var (
-	ErrInvalidRequest      = errors.New("invalid request")
-	ErrInvalidBackend      = errors.New("invalid backend")
-	ErrInvalidKeyType      = errors.New("invalid key type")
-	ErrMissingAlgorithm    = errors.New("missing algorithm")
-	ErrMissingKeyID        = errors.New("missing key_id")
-	ErrMissingBackend      = errors.New("missing backend parameter")
-	ErrMissingData         = errors.New("missing data")
-	ErrMissingCiphertext   = errors.New("missing ciphertext")
-	ErrInvalidKeyVersion   = errors.New("invalid key version: must be a positive integer")
-	ErrBackendNotFound     = errors.New("backend not found")
-	ErrInternalError       = errors.New("internal server error")
-	ErrUnauthorized        = errors.New("unauthorized")
-	ErrForbidden           = errors.New("forbidden")
-	ErrServiceUnavailable  = errors.New("service unavailable")
-	ErrSealingNotSupported = errors.New("backend does not support sealing operations")
+	ErrInvalidRequest     = errors.New("invalid request")
+	ErrInvalidBackend     = errors.New("invalid backend")
+	ErrInvalidKeyType     = errors.New("invalid key type")
+	ErrMissingAlgorithm   = errors.New("missing algorithm")
+	ErrMissingKeyID       = errors.New("missing key_id")
+	ErrMissingBackend     = errors.New("missing backend parameter")
+	ErrMissingData        = errors.New("missing data")
+	ErrMissingCiphertext  = errors.New("missing ciphertext")
+	ErrInvalidKeyVersion  = errors.New("invalid key version: must be a positive integer")
+	ErrBackendNotFound    = errors.New("backend not found")
+	ErrInternalError      = errors.New("internal server error")
+	ErrUnauthorized       = errors.New("unauthorized")
+	ErrForbidden          = errors.New("forbidden")
+	ErrServiceUnavailable = errors.New("service unavailable")
 
 	// ErrAuthenticatorRequired is returned by NewServer when Config carries no
 	// Authenticator. The constructor refuses to substitute a NoOp authenticator
@@ -162,7 +161,8 @@ func writeErrorWithMessage(w http.ResponseWriter, err error, message string, sta
 
 // isInternalStatus reports whether statusCode is the server-fault floor
 // whose error text is withheld from the client. Every 5xx status is, except
-// the two this package assigns only to a named, client-facing sentinel:
+// the three this package assigns only to a named, client-facing sentinel:
+// 507 Insufficient Storage (a TPM with no NV space left),
 // 501 Not Implemented (a backend capability boundary such as
 // backend.ErrExportNotSupported or xkms.ErrOperationNotSupported,
 // apierrors.ClassUnimplemented) and 503 Service Unavailable (an unconfigured
@@ -173,7 +173,8 @@ func writeErrorWithMessage(w http.ResponseWriter, err error, message string, sta
 func isInternalStatus(statusCode int) bool {
 	return statusCode >= http.StatusInternalServerError &&
 		statusCode != http.StatusNotImplemented &&
-		statusCode != http.StatusServiceUnavailable
+		statusCode != http.StatusServiceUnavailable &&
+		statusCode != http.StatusInsufficientStorage
 }
 
 // clientErrorText returns the text an error response may carry for err at
@@ -250,8 +251,7 @@ func mapErrorToStatusCode(err error) int {
 		errors.Is(err, ErrMissingCiphertext),
 		errors.Is(err, backend.ErrInvalidKeyType),
 		errors.Is(err, backend.ErrInvalidKeyPartition),
-		errors.Is(err, backend.ErrAsymmetricKeyExportNotAllowed),
-		errors.Is(err, ErrSealingNotSupported):
+		errors.Is(err, backend.ErrAsymmetricKeyExportNotAllowed):
 		return http.StatusBadRequest
 	case errors.Is(err, storage.ErrAlreadyExists):
 		return http.StatusConflict
@@ -262,9 +262,10 @@ func mapErrorToStatusCode(err error) int {
 	// so no key or operation on this backend was ever going to succeed here
 	// -- is a capability boundary, not a fault: 501, matching how
 	// xkms.ErrOperationNotSupported is reported by mapKeyOpError for the same
-	// reason on the crypto RPCs.
+	// reason on the crypto RPCs. So is a backend that cannot seal.
 	case errors.Is(err, backend.ErrExportNotSupported),
-		errors.Is(err, backend.ErrImportNotSupported):
+		errors.Is(err, backend.ErrImportNotSupported),
+		errors.Is(err, xkms.ErrSealingNotSupported):
 		return http.StatusNotImplemented
 	// A specific key that exists but was not created with Exportable=true is
 	// a policy refusal on that key, not a missing backend capability: 403,

@@ -55,8 +55,7 @@ The capabilities you will care about most:
 
   Secret fields in `xkmsd` config are `credential://` references. Each
   backend's keys are listed in
-  [`engineering.md`](engineering.md#per-backend-configuration). Read its
-  **defect** note before enabling a cloud backend.
+  [`engineering.md`](engineering.md#per-backend-configuration).
 - **phone** — a paired xkey-android device.
 
 ## "That backend is not compiled in"

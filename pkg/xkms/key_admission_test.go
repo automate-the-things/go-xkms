@@ -171,8 +171,8 @@ func setPolicy(t *testing.T, svc *XKMSService, keyID string, usages ...transport
 }
 
 // TestKeyUse_AdmittedThroughTheKeyPolicy proves every key-use path refuses
-// a revoked or disabled key and one whose policy does not allow the
-// operation, so revocation is terminal and no path bypasses the policy.
+// a revoked or disabled key, one pending deletion and one whose policy does
+// not allow the operation, so revocation is terminal and no path bypasses the policy.
 func TestKeyUse_AdmittedThroughTheKeyPolicy(t *testing.T) {
 	for _, tc := range admissionCases() {
 		t.Run(tc.name, func(t *testing.T) {
@@ -198,6 +198,14 @@ func TestKeyUse_AdmittedThroughTheKeyPolicy(t *testing.T) {
 				var unavailable *keypolicy.KeyUnavailableError
 				require.ErrorAs(t, call(), &unavailable)
 				assert.Equal(t, keypolicy.StatusDisabled, unavailable.Status)
+			})
+			t.Run("pending deletion", func(t *testing.T) {
+				svc := admissionService(t)
+				call := tc.prepare(t, svc)
+				require.NoError(t, svc.DeleteKey(context.Background(), "software", tc.keyID))
+				var unavailable *keypolicy.KeyUnavailableError
+				require.ErrorAs(t, call(), &unavailable)
+				assert.Equal(t, keypolicy.StatusPendingDeletion, unavailable.Status)
 			})
 			t.Run("operation not allowed", func(t *testing.T) {
 				svc := admissionService(t)

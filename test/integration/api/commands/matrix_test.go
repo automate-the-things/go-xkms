@@ -16,6 +16,7 @@ package commands
 import (
 	"crypto/sha256"
 	"encoding/base64"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -545,6 +546,32 @@ func TestMatrix_UserCredentialCells(t *testing.T) {
 	creds := defs["user-credentials"]
 	if !slices.Contains(creds.SkipWhenOutputContains, "has no credentials") || creds.SkipWhenReason != ReasonUserNoWebAuthnCredential {
 		t.Errorf("user-credentials: SkipWhenOutputContains=%v SkipWhenReason=%q, want the no-WebAuthn-credential skip", creds.SkipWhenOutputContains, creds.SkipWhenReason)
+	}
+}
+
+// TestMatrix_UserBindCertThumbprintPerRun: a thumbprint binds one user, and
+// go test runs the protocol packages side by side against one server, so
+// every transport and every run binds a digest of its own.
+func TestMatrix_UserBindCertThumbprintPerRun(t *testing.T) {
+	cmd := matrixCommand(t, "user-bind-cert")
+	holder := map[string]string{}
+	for _, p := range serverCellTransports {
+		for _, runID := range []int64{1, 2} {
+			cell := fmt.Sprintf("%s run %d", p, runID)
+			argv := (&TestRunner{}).BuildCommandArgs(cmd, commandOverrides(cmd, p, runID, uniqueKeyIDs(runID), t.TempDir(), nil))
+			i := slices.Index(argv, "--thumbprint")
+			if i < 0 || i+1 >= len(argv) {
+				t.Fatalf("%s: argv %q passes no --thumbprint", cell, argv)
+			}
+			thumb := argv[i+1]
+			if raw, err := base64.RawURLEncoding.DecodeString(thumb); err != nil || len(raw) != sha256.Size {
+				t.Errorf("%s: --thumbprint %q is not a base64url SHA-256 digest (err=%v, %d bytes)", cell, thumb, err, len(raw))
+			}
+			if other, taken := holder[thumb]; taken {
+				t.Errorf("%s binds the thumbprint %s binds: %q", cell, other, thumb)
+			}
+			holder[thumb] = cell
+		}
 	}
 }
 

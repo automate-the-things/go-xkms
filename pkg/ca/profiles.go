@@ -93,6 +93,7 @@ func (r *defaultProfileRegistry) registerBuiltinProfiles() {
 		NewIPsecVTEPProfile(),
 		NewX509SVIDProfile(),
 	}
+	profiles = append(profiles, buildTagProfiles()...)
 
 	for _, profile := range profiles {
 		r.profiles[strings.ToLower(profile.Name())] = profile

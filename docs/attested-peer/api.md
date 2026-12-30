@@ -34,7 +34,7 @@ srv, err := server.New(cfg, server.WithAttestedCallerPolicy(peergate.GatePolicy{
     Quote:          peer.Policy{Anchors: akRoots, Baseline: baseline, RequiredPCRs: []int{10}},
     DeviceIdentity: &peer.DevIDPolicy{Anchors: deviceRoots}, // optional
     Permissions:    []qrdbsdk.Permission{...},
-    MaxEvidenceAge: 15 * time.Minute,
+    MaxEvidenceAge: 10 * time.Minute,
 }))
 ```
 
@@ -58,7 +58,7 @@ module, err := xkms.NewServiceModule(resolve,
         Mode:           xkms.AttestedCallerRequired,
         Quote:          xkms.PeerPolicy{Anchors: akRoots, Baseline: baseline},
         Permissions:    gated,
-        MaxEvidenceAge: 15 * time.Minute,
+        MaxEvidenceAge: 10 * time.Minute,
     }))
 node, err := qrdbnode.NewStandaloneNode(ctx, cfg, serverOpts,
     qrdbnode.WithPeerAttestationGate(module.PeerAttestationGate()))

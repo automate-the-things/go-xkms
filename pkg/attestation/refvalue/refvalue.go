@@ -54,6 +54,7 @@ import (
 	cose "github.com/veraison/go-cose"
 	"github.com/veraison/swid"
 
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
 
@@ -72,6 +73,16 @@ type VerifyOptions struct {
 
 	// Now is the verification time. The zero value means time.Now().
 	Now time.Time
+
+	// OperatorPolicy and TenantPolicy are the cryptographic agility policies
+	// the signature's algorithm and key are checked against, as a signed
+	// document (cryptoagility.UseSignedDocument), before the signature is
+	// verified: a retired algorithm verifies until its VerifyUntil, then
+	// fails with cryptoagility.ErrAlgorithmRetired, and one a policy leaves
+	// out fails with cryptoagility.ErrNoAllowedAlgorithm. An invalid policy
+	// is an error; a nil one limits nothing.
+	OperatorPolicy *cryptoagility.Policy
+	TenantPolicy   *cryptoagility.Policy
 }
 
 // Manifest is a verified CoRIM's identity and reference values.
@@ -548,6 +559,15 @@ func VerifySigned(data []byte, opts VerifyOptions) (*Manifest, error) {
 			return nil, err
 		}
 		key = leaf
+	}
+	if opts.OperatorPolicy != nil || opts.TenantPolicy != nil {
+		alg, err := signatureAlgorithm(data)
+		if err != nil {
+			return nil, err
+		}
+		if err := permitSignature(alg, key, now, opts.OperatorPolicy, opts.TenantPolicy); err != nil {
+			return nil, err
+		}
 	}
 	if err := signed.Verify(key); err != nil {
 		return nil, &errs.Joined{Lead: ErrSignature, Cause: err}

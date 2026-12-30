@@ -41,7 +41,10 @@ func TestCITemplateV161MainPushGroup(t *testing.T) {
 		t.Fatalf("read %s: %v", ciWorkflow, err)
 	}
 	for _, want := range []*regexp.Regexp{
-		regexp.MustCompile(`\A# ci-template: v1\.86\.1 — canonical CI for all first-party Go repos\.\n# v1\.86\.1 \(`),
+		regexp.MustCompile(`\A# ci-template: v1\.87\.0 — canonical CI for all first-party Go repos\.\n# CI_PR_RUNNER_LABEL \(ci-template v1\.88\.0, [^\n]*\n(?:# [^\n]*\n){4}# CI_QUEUE_RUNNER_LABEL \(ci-template v1\.89\.0, [^\n]*\n(?:# [^\n]*\n){6}# The two suites that import PyYAML, which the queue runners do not have, run\n# in the always-hosted job template-harness\.\n# v1\.87\.0 \(`),
+		regexp.MustCompile(`(?m)^# v1\.86\.3 \(`),
+		regexp.MustCompile(`(?m)^# v1\.86\.2: `),
+		regexp.MustCompile(`(?m)^# v1\.86\.1 \(`),
 		regexp.MustCompile(`(?m)^# v1\.85\.0 \(`),
 		regexp.MustCompile(`(?m)^# v1\.84\.0 \(`),
 		regexp.MustCompile(`(?m)^# v1\.83\.1 \(`),

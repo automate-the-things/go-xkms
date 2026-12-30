@@ -182,6 +182,29 @@ func TestPendingDeletionKey_VerifyRefused(t *testing.T) {
 	assert.Equal(t, keypolicy.StatusPendingDeletion, unavailable.Status)
 }
 
+// TestPendingDeletionKey_EncryptDecryptRefused proves a key pending deletion
+// neither encrypts nor opens what it sealed before.
+func TestPendingDeletionKey_EncryptDecryptRefused(t *testing.T) {
+	svc := keyManagementService(t)
+	ctx := context.Background()
+
+	sealed, err := svc.Encrypt(ctx, &transport.EncryptRequest{Backend: "software", KeyID: "aead", Plaintext: []byte("payload")})
+	require.NoError(t, err)
+	require.NoError(t, svc.DeleteKey(ctx, "software", "aead"))
+
+	_, err = svc.Encrypt(ctx, &transport.EncryptRequest{Backend: "software", KeyID: "aead", Plaintext: []byte("payload")})
+	var unavailable *keypolicy.KeyUnavailableError
+	require.ErrorAs(t, err, &unavailable)
+	assert.Equal(t, keypolicy.StatusPendingDeletion, unavailable.Status)
+
+	_, err = svc.Decrypt(ctx, &transport.DecryptRequest{
+		Backend: "software", KeyID: "aead", Ciphertext: sealed.Ciphertext, Nonce: sealed.Nonce, Tag: sealed.Tag, GCMNonceMode: sealed.GCMNonceMode,
+	})
+	unavailable = nil
+	require.ErrorAs(t, err, &unavailable)
+	assert.Equal(t, keypolicy.StatusPendingDeletion, unavailable.Status)
+}
+
 func TestPendingDeletionKey_RotateRefused(t *testing.T) {
 	svc := keyManagementService(t)
 	ctx := systemCtx()
