@@ -14,7 +14,6 @@
 package mcp
 
 import (
-	"context"
 	"errors"
 	"testing"
 
@@ -33,7 +32,7 @@ func TestMapTenantError_RefusedTenantIDIsInvalidParams(t *testing.T) {
 		t.Run(id, func(t *testing.T) {
 			svc := &xkms.XKMSService{}
 			svc.SetSPIFFETrustDomain("cluster.example")
-			_, err := svc.CreateTenantDetail(context.Background(), &transport.CreateTenantRequest{ID: id, Name: "Tenant"}, nil)
+			_, err := svc.CreateTenantDetail(systemCallerCtx(), &transport.CreateTenantRequest{ID: id, Name: "Tenant"}, nil)
 			require.Error(t, err)
 
 			var kerr *KeyOpError
