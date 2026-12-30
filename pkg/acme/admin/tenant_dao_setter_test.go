@@ -1,7 +1,6 @@
 package admin
 
 import (
-	"context"
 	"log/slog"
 	"testing"
 
@@ -16,7 +15,7 @@ import (
 // TestTenantAwareAdminService_SetTenantDAO_StoresSettingsBesidePlainFactory
 // proves xkmsd's wiring: over a plain (non-tenant-aware) storage factory, the
 // tenant store passed to SetTenantDAO is where the endorse-01 evidence
-// setting the admin API writes lands, so the ACME handler reading the same
+// waiver the admin API writes lands, so the ACME handler reading the same
 // store enforces it.
 func TestTenantAwareAdminService_SetTenantDAO_StoresSettingsBesidePlainFactory(t *testing.T) {
 	kv, err := kvadapter.New(xkmsstorage.NewMemory())
@@ -32,20 +31,20 @@ func TestTenantAwareAdminService_SetTenantDAO_StoresSettingsBesidePlainFactory(t
 	svc.SetTenantService(newFakeTenantServicer())
 	svc.SetTenantDAO(tenants)
 
-	ctx := context.Background()
-	required := true
+	ctx := allowEvidenceWaiver(svc)
+	waived := true
 	_, err = svc.CreateTenant(ctx, CreateTenantRequest{
 		AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(),
 		ID:       "tenant-wired",
 		Name:     "Wired",
-		Settings: &TenantSettingsInfo{RequireEndorseEvidence: &required},
+		Settings: &TenantSettingsInfo{WaiveEndorseEvidence: &waived},
 	})
 	require.NoError(t, err)
 
 	stored, err := tenants.Get(ctx, entities.StringToEntityID("tenant-wired"))
 	require.NoError(t, err)
 	require.NotNil(t, stored.Settings)
-	require.True(t, stored.Settings.RequireEndorseEvidence)
+	require.True(t, stored.Settings.WaiveEndorseEvidence)
 
 	svc.SetTenantDAO(nil)
 	require.NotNil(t, svc.tenantDAO, "a nil store must not unset the wired one")

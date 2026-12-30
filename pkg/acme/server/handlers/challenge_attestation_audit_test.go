@@ -163,6 +163,7 @@ func TestChallengeHandler_EndorseAttestation_EmitsAuditEvent_OnSuccess(t *testin
 
 	key := generateTestKey(t)
 	account := createTestAccount(t, service, key)
+	waiveEvidence(t, service, account)
 
 	identifier := entities.ACMEIdentifier{Type: common.AuthzTypePermanentIdentifier, Value: "device-endorse-1"}
 	order := createTestOrderWithIdentifiers(t, service, account, []entities.ACMEIdentifier{identifier})
@@ -201,6 +202,7 @@ func TestChallengeHandler_EndorseAttestation_AuditWriteFailure_FailsChallenge(t 
 
 	key := generateTestKey(t)
 	account := createTestAccount(t, service, key)
+	waiveEvidence(t, service, account)
 
 	identifier := entities.ACMEIdentifier{Type: common.AuthzTypePermanentIdentifier, Value: "device-endorse-2"}
 	order := createTestOrderWithIdentifiers(t, service, account, []entities.ACMEIdentifier{identifier})

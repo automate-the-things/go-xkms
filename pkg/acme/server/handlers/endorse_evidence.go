@@ -14,6 +14,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	endorse01 "github.com/jeremyhahn/go-xkms/pkg/acme/challenges/endorse-01"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
@@ -67,29 +68,74 @@ type endorseEvidenceRecord struct {
 
 // endorseAuditDetails is the detail map of a successful attestation
 // challenge's audit event; an endorse-01 answer with evidence adds the
-// format, the device and the factory record it matched.
+// format, the device and the factory record it matched, and one accepted
+// without says that no evidence was required.
 func endorseAuditDetails(challengeType string, ev *endorseEvidenceRecord) map[string]interface{} {
 	details := map[string]interface{}{"challenge_type": challengeType}
 	if ev != nil {
 		details["evidence_format"] = ev.format
 		details["hardware_id"] = ev.hardwareID
 		details["factory_record"] = ev.bindingID
+	} else if IsEndorseChallengeType(challengeType) {
+		details[auditHardwareEvidence] = evidenceNotRequired
 	}
 	return details
+}
+
+// The audit detail that tells how the hardware evidence of an endorse-01
+// certificate stands, and its two values.
+const (
+	auditHardwareEvidence = "hardware_evidence"
+	evidenceVerified      = "verified"
+	evidenceNotRequired   = "not required"
+)
+
+// recordEndorseEvidence keeps on a validated endorse-01 challenge which
+// evidence was verified with it, for the certificate's audit record.
+func recordEndorseEvidence(challenge *entities.ACMEChallenge, ev *endorseEvidenceRecord) {
+	if ev != nil && challenge.DeviceAttestation != nil {
+		challenge.DeviceAttestation.EvidenceFormat = ev.format
+	}
+}
+
+// endorseCertificateDetails is what the audit record of an endorse-01
+// certificate says about hardware evidence: the verified format, or that none
+// was required. A challenge that recorded no verified evidence reads as the
+// latter, so a certificate is never recorded as rooted in hardware without it.
+func endorseCertificateDetails(validated *validatedAttestations) map[string]interface{} {
+	none := map[string]interface{}{auditHardwareEvidence: evidenceNotRequired}
+	if validated == nil {
+		return none
+	}
+	verified := ""
+	for _, challenge := range validated.challenges[common.ChallengeTypeEndorse01] {
+		if challenge.DeviceAttestation == nil || challenge.DeviceAttestation.EvidenceFormat == "" {
+			return none
+		}
+		verified = challenge.DeviceAttestation.EvidenceFormat
+	}
+	if verified == "" {
+		return none
+	}
+	return map[string]interface{}{
+		auditHardwareEvidence: evidenceVerified,
+		"evidence_format":     verified,
+	}
 }
 
 // errTenantUnresolved is the cause of a refusal when an account names a
 // tenant whose settings cannot be read.
 var errTenantUnresolved = errors.New("the account's tenant cannot be resolved")
 
-// endorseEvidenceRequired reports whether account's tenant requires hardware
-// evidence for endorse-01. Only an account with no tenant has no such
-// setting. An account naming a tenant the server has no record of, or a
+// endorseEvidenceRequired reports whether endorse-01 requires hardware
+// evidence of account: always, unless the account's tenant waives it
+// (WaiveEndorseEvidence). An account with no tenant has no such setting, so it
+// is required. An account naming a tenant the server has no record of, or a
 // server with no tenant store, is refused: its setting is unknown, and
 // skipping the check would let it pass without evidence.
 func (s *RestService) endorseEvidenceRequired(ctx context.Context, account *entities.ACMEAccount) (bool, error) {
 	if account == nil || account.TenantID == "" {
-		return false, nil
+		return true, nil
 	}
 	tenantDAO := s.tenants
 	if tenantDAO == nil {
@@ -113,7 +159,7 @@ func (s *RestService) endorseEvidenceRequired(ctx context.Context, account *enti
 	if tenant == nil {
 		return false, fmt.Errorf("tenant %q: %w", account.TenantID, errTenantUnresolved)
 	}
-	return tenant.Settings != nil && tenant.Settings.RequireEndorseEvidence, nil
+	return tenant.Settings == nil || !tenant.Settings.WaiveEndorseEvidence, nil
 }
 
 // endorseEvidenceBinding resolves the External Account Binding of account
@@ -129,9 +175,10 @@ func (s *RestService) endorseEvidenceBinding(ctx context.Context, account *entit
 }
 
 // checkEndorseEvidence applies go-xkms#2819 to an endorse-01 answer. With no
-// evidence it refuses only when the tenant requires evidence; otherwise
-// endorse-01 is unchanged. Evidence, when present, spends the challenge
-// nonce whatever the outcome, must vouch for identifier, must verify under a
+// evidence it refuses, unless the account's tenant waives the evidence: the
+// binding and the EK activation then decide alone. Evidence, when present,
+// is checked whether or not it is required: it spends the challenge nonce
+// whatever the outcome, must vouch for identifier, must verify under a
 // hardware-root anchor over that nonce, and must name the device the factory
 // record (binding) holds.
 func (s *RestService) checkEndorseEvidence(
@@ -149,10 +196,10 @@ func (s *RestService) checkEndorseEvidence(
 	answer, present, parseErr := endorse01.ParseEvidence(payload)
 	// ParseEvidence reports a payload that does not decode as present, so
 	// malformed evidence is refused below and only the explicit empty
-	// answer takes the legacy path.
+	// answer can be waived.
 	if !present {
 		if required {
-			return nil, evidenceRefused("the tenant requires hardware evidence", nil)
+			return nil, evidenceRefused("endorse-01 requires hardware evidence", nil)
 		}
 		return nil, nil
 	}

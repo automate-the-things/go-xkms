@@ -176,7 +176,7 @@ type endorseEvidenceSetup struct {
 
 // newEndorseEvidenceSetup builds an endorse-01 challenge whose EAB factory
 // record names evidenceHardwareID, a hardware root that vouches for that
-// device, and a tenant whose RequireEndorseEvidence setting is require.
+// device, and a tenant that waived the evidence unless required.
 func newEndorseEvidenceSetup(t *testing.T, required bool) *endorseEvidenceSetup {
 	t.Helper()
 	setup := newEndorseChallengeSetup(t, hashOf)
@@ -189,14 +189,7 @@ func newEndorseEvidenceSetup(t *testing.T, required bool) *endorseEvidenceSetup 
 	binding.DeviceInfo.HardwareID = evidenceHardwareID
 	require.NoError(t, eabDAO.Save(ctx, binding))
 
-	tenants := newMockTenantDAO()
-	tenant := &entities.Tenant{ID: "tenant-evidence", Settings: &entities.TenantSettings{RequireEndorseEvidence: required}}
-	require.NoError(t, tenants.Save(ctx, tenant))
-	setup.service.storageFactory = &evidenceTenantFactory{Factory: setup.service.storageFactory, tenants: tenants}
-	setup.account.TenantID = tenant.ID
-	accountDAO, err := setup.service.storageFactory.AccountDAO()
-	require.NoError(t, err)
-	require.NoError(t, accountDAO.Save(ctx, setup.account))
+	setup.joinTenant(t, "tenant-evidence", !required)
 
 	ca := newTestHardwareCA(t)
 	roots, err := truststore.NewBackendStore(xkmsstorage.NewMemory(), "trust/")
@@ -434,7 +427,7 @@ func TestEndorse_NonceIsUsedOnce(t *testing.T) {
 	})
 }
 
-func TestEndorse_RequiredAndMissingIsRefused(t *testing.T) {
+func TestEndorse_MissingEvidenceIsRefused(t *testing.T) {
 	t.Run("no evidence", func(t *testing.T) {
 		setup := newEndorseEvidenceSetup(t, true)
 
@@ -466,24 +459,87 @@ func TestEndorse_RequiredAndMissingIsRefused(t *testing.T) {
 	})
 }
 
-func TestEndorse_WithoutTheSettingIsUnchanged(t *testing.T) {
-	t.Run("tenant without the setting validates with no evidence", func(t *testing.T) {
-		setup := newEndorseEvidenceSetup(t, false)
+// TestEndorse_BindingAloneIsRefused proves an EAB that names the EK certifies
+// no key by itself: only a tenant's own waiver lets it, so neither a tenant
+// that said nothing nor an account of no tenant gets through on it.
+func TestEndorse_BindingAloneIsRefused(t *testing.T) {
+	refused := func(t *testing.T, setup *endorseChallengeSetup) {
+		t.Helper()
+		_, challenge := setup.run(t)
+		assert.Equal(t, common.StatusInvalid, challenge.Status)
+		require.NotNil(t, challenge.Error)
+		assert.Contains(t, fmt.Sprint(challenge.Error), "requires hardware evidence")
+	}
 
-		resp, challenge := setup.post(t, nil)
-
-		require.Equal(t, 200, resp.Code, resp.Body.String())
-		assert.Equal(t, common.StatusValid, challenge.Status)
-	})
-
-	t.Run("no tenant at all validates with no evidence", func(t *testing.T) {
+	t.Run("a tenant that did not waive it", func(t *testing.T) {
 		setup := newEndorseChallengeSetup(t, hashOf)
-
-		resp, challenge := setup.run(t)
-
-		require.Equal(t, 200, resp.Code, resp.Body.String())
-		assert.Equal(t, common.StatusValid, challenge.Status)
+		setup.joinTenant(t, "tenant-default", false)
+		refused(t, setup)
 	})
+
+	t.Run("a tenant with no settings", func(t *testing.T) {
+		setup := newEndorseChallengeSetup(t, hashOf)
+		tenants := setup.service.storageFactory.(*evidenceTenantFactory).tenants
+		require.NoError(t, tenants.Save(context.Background(), &entities.Tenant{ID: "tenant-bare"}))
+		setup.setTenant(t, "tenant-bare")
+		refused(t, setup)
+	})
+
+	t.Run("an account of no tenant", func(t *testing.T) {
+		setup := newEndorseChallengeSetup(t, hashOf)
+		setup.setTenant(t, "")
+		refused(t, setup)
+	})
+}
+
+func TestEndorse_TenantOptOutAcceptsBindingAlone(t *testing.T) {
+	setup := newEndorseEvidenceSetup(t, false)
+
+	resp, challenge := setup.post(t, nil)
+
+	require.Equal(t, 200, resp.Code, resp.Body.String())
+	assert.Equal(t, common.StatusValid, challenge.Status)
+}
+
+// One tenant's waiver, in the same store, changes nothing for another.
+func TestEndorse_OptOutIsPerTenant(t *testing.T) {
+	setup := newEndorseEvidenceSetup(t, false)
+	setup.joinTenant(t, "tenant-other", false)
+
+	_, challenge := setup.post(t, nil)
+
+	assert.Equal(t, common.StatusInvalid, challenge.Status)
+	require.NotNil(t, challenge.Error)
+	assert.Contains(t, fmt.Sprint(challenge.Error), "requires hardware evidence")
+
+	setup.reopen(t)
+	setup.setTenant(t, "tenant-evidence")
+	_, challenge = setup.post(t, nil)
+	assert.Equal(t, common.StatusValid, challenge.Status, "the tenant that waived it is still answered")
+}
+
+// A waiver lets evidence be left out, not be wrong.
+func TestEndorse_OptOutStillRefusesBadEvidence(t *testing.T) {
+	bad := map[string]func(*testing.T, *endorseEvidenceSetup) interface{}{
+		"another device": func(t *testing.T, s *endorseEvidenceSetup) interface{} {
+			return s.ca.device(t, "device-0002").evidence(t, s.nonce, s.identifier)
+		},
+		"an untrusted root": func(t *testing.T, s *endorseEvidenceSetup) interface{} {
+			return newTestHardwareCA(t).device(t, evidenceHardwareID).evidence(t, s.nonce, s.identifier)
+		},
+		"a format alone": func(*testing.T, *endorseEvidenceSetup) interface{} {
+			return map[string]string{"format": string(testHardwareFormat)}
+		},
+	}
+	for name, evidence := range bad {
+		t.Run(name, func(t *testing.T) {
+			setup := newEndorseEvidenceSetup(t, false)
+
+			_, challenge := setup.post(t, evidence(t, setup))
+
+			assert.Equal(t, common.StatusInvalid, challenge.Status)
+		})
+	}
 }
 
 // TestEndorse_UnresolvedTenantIsRefused proves an account of a named tenant
@@ -529,7 +585,7 @@ func TestEndorse_UnresolvedTenantIsRefused(t *testing.T) {
 		assert.Contains(t, fmt.Sprint(challenge.Error), "requires hardware evidence")
 	})
 
-	t.Run("the injected tenant store without the setting validates", func(t *testing.T) {
+	t.Run("the injected tenant store with the waiver validates", func(t *testing.T) {
 		setup := newEndorseEvidenceSetup(t, false)
 		setup.service.tenants = plainFactory(setup).tenants
 

@@ -185,6 +185,11 @@ func (h *TenantHandlers) UpdateTenant(w http.ResponseWriter, r *http.Request) {
 			writeTenantNotFound(w)
 			return
 		}
+		var denied *qrdbsdk.PermissionDeniedError
+		if errors.As(err, &denied) || errors.Is(err, auth.ErrUnauthenticated) {
+			writePermissionDenied(w)
+			return
+		}
 		h.logger.Error("failed to update tenant", slog.String("id", tenantID), slog.String("error", err.Error()))
 		writeProblem(w, http.StatusInternalServerError, "urn:trusted-ca:error:internal", "Failed to update tenant")
 		return
