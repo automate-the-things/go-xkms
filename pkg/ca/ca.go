@@ -3687,6 +3687,16 @@ func (ca *CA) issueSignedSpec(
 		return nil, err
 	}
 
+	// The bound key was compared with the request's before the signature. A
+	// key deleted or replaced since, by a caller that does not hold its
+	// issuance lock, leaves a certificate for a key that is gone: it is
+	// dropped here, before any log, record or store names it.
+	if opts != nil && opts.BoundKey != nil {
+		if err := ca.checkBoundKey(ctx, csr, opts.BoundKey); err != nil {
+			return nil, err
+		}
+	}
+
 	// The cert-issued entry is written before the certificate is stored or
 	// returned: a certificate whose entry could not be written is refused.
 	// A precertificate is signed by this CA's key, so it is logged too
