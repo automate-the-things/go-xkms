@@ -33,6 +33,7 @@ import (
 
 	"github.com/google/go-tpm/tpm2"
 	"github.com/google/go-tpm/tpm2/transport"
+	enroll01 "github.com/jeremyhahn/go-xkms/pkg/acme/challenges/enroll-01"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/client/service"
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
@@ -346,6 +347,16 @@ func (s *SwtpmConnection) GetTCGCSR() *xkmssdk.TCG_CSR_IDEVID {
 // GetPackedCSR returns the packed TCG-CSR-IDEVID bytes
 func (s *SwtpmConnection) GetPackedCSR() []byte {
 	return s.packedCSR
+}
+
+// EnrollActivation returns what an enroll-01 credential activation proves about
+// this TPM: its EK certificate and the IAK its TCG-CSR-IDEVID carries. Call it
+// after CreateIDevID.
+func (s *SwtpmConnection) EnrollActivation() *enroll01.Activation {
+	return &enroll01.Activation{
+		EKCertificate: s.ekCert,
+		AttestPub:     s.tcgCSR.CsrContents.AttestPub,
+	}
 }
 
 // GetEKCertificate returns the EK certificate

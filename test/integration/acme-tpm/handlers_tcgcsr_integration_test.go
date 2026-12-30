@@ -37,6 +37,7 @@ import (
 
 	"github.com/gorilla/mux"
 	qrdbstorage "github.com/jeremyhahn/go-qrdb/sdk/go/storage"
+	enroll01 "github.com/jeremyhahn/go-xkms/pkg/acme/challenges/enroll-01"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
@@ -71,9 +72,6 @@ func TestFinalizeTCGCSR_Success(t *testing.T) {
 	// Create device identifier
 	deviceID := fmt.Sprintf("test-device-%d", time.Now().Unix())
 
-	// Create order with permanent-identifier for enroll-01
-	order := createTestOrderWithPermanentID(t, service, account.ID, deviceID)
-
 	// Connect to swtpm and generate real TCG-CSR-IDEVID
 	swtpm := NewSwtpmConnection(t, deviceID)
 	defer swtpm.Close()
@@ -88,6 +86,9 @@ func TestFinalizeTCGCSR_Success(t *testing.T) {
 	qualifyingData := []byte("test-qualifying-data")
 	err = swtpm.CreateIDevID(qualifyingData)
 	require.NoError(t, err, "Failed to create IDevID")
+
+	// Create the order enroll-01 validated for this TPM
+	order := createTestOrderWithPermanentID(t, service, account.ID, deviceID, swtpm.EnrollActivation())
 
 	packedCSR := swtpm.GetPackedCSR()
 	require.NotEmpty(t, packedCSR, "Packed CSR should not be empty")
@@ -179,7 +180,11 @@ func TestFinalizeTCGCSR_InvalidCSRData(t *testing.T) {
 	account := createTestAccountForService(t, service, key)
 
 	deviceID := "test-invalid-csr"
-	order := createTestOrderWithPermanentID(t, service, account.ID, deviceID)
+	_, ekCert := swtpmTestEKIssuer()
+	order := createTestOrderWithPermanentID(t, service, account.ID, deviceID, &enroll01.Activation{
+		EKCertificate: ekCert,
+		AttestPub:     []byte("activated-iak-public-area"),
+	})
 
 	// Create payload with invalid CSR data
 	payload := handlers.OrderFinalizeRequest{
@@ -214,7 +219,6 @@ func TestFinalizeTCGCSR_VerificationFailure(t *testing.T) {
 	account := createTestAccountForService(t, service, key)
 
 	deviceID := fmt.Sprintf("test-verify-fail-%d", time.Now().Unix())
-	order := createTestOrderWithPermanentID(t, service, account.ID, deviceID)
 
 	// Generate a valid TCG-CSR but with tampered data
 	swtpm := NewSwtpmConnection(t, deviceID)
@@ -229,6 +233,7 @@ func TestFinalizeTCGCSR_VerificationFailure(t *testing.T) {
 	err = swtpm.CreateIDevID([]byte("original-qualifying-data"))
 	require.NoError(t, err)
 
+	order := createTestOrderWithPermanentID(t, service, account.ID, deviceID, swtpm.EnrollActivation())
 	packedCSR := swtpm.GetPackedCSR()
 	require.NotEmpty(t, packedCSR)
 
@@ -328,7 +333,6 @@ func TestFinalizeTCGCSR_WithOrderFinalizeHooks(t *testing.T) {
 	account := createTestAccountForService(t, service, key)
 
 	deviceID := fmt.Sprintf("test-hooks-%d", time.Now().Unix())
-	order := createTestOrderWithPermanentID(t, service, account.ID, deviceID)
 
 	// Generate TCG-CSR
 	swtpm := NewSwtpmConnection(t, deviceID)
@@ -343,6 +347,7 @@ func TestFinalizeTCGCSR_WithOrderFinalizeHooks(t *testing.T) {
 	err = swtpm.CreateIDevID([]byte("hook-test-data"))
 	require.NoError(t, err)
 
+	order := createTestOrderWithPermanentID(t, service, account.ID, deviceID, swtpm.EnrollActivation())
 	packedCSR := swtpm.GetPackedCSR()
 
 	payload := handlers.OrderFinalizeRequest{
@@ -390,7 +395,6 @@ func TestFinalizeTCGCSR_HookFailure(t *testing.T) {
 	account := createTestAccountForService(t, service, key)
 
 	deviceID := fmt.Sprintf("test-hook-fail-%d", time.Now().Unix())
-	order := createTestOrderWithPermanentID(t, service, account.ID, deviceID)
 
 	swtpm := NewSwtpmConnection(t, deviceID)
 	defer swtpm.Close()
@@ -404,6 +408,7 @@ func TestFinalizeTCGCSR_HookFailure(t *testing.T) {
 	err = swtpm.CreateIDevID([]byte("hook-fail-test"))
 	require.NoError(t, err)
 
+	order := createTestOrderWithPermanentID(t, service, account.ID, deviceID, swtpm.EnrollActivation())
 	packedCSR := swtpm.GetPackedCSR()
 
 	payload := handlers.OrderFinalizeRequest{
@@ -646,8 +651,10 @@ func createTestAccountForService(t *testing.T, service *handlers.RestService, ke
 }
 
 // createTestOrderWithPermanentID creates an ACME order with a permanent-identifier
-// identifier in READY status, suitable for enroll-01 challenge finalization.
-func createTestOrderWithPermanentID(t *testing.T, service *handlers.RestService, accountID uint64, permanentID string) *entities.ACMEOrder {
+// identifier in READY status, whose authorization an enroll-01 challenge
+// validated for the TPM activation names. The challenge carries the record the
+// server itself persists for that activation.
+func createTestOrderWithPermanentID(t *testing.T, service *handlers.RestService, accountID uint64, permanentID string, activation *enroll01.Activation) *entities.ACMEOrder {
 	t.Helper()
 
 	ctx := context.Background()
@@ -658,16 +665,50 @@ func createTestOrderWithPermanentID(t *testing.T, service *handlers.RestService,
 	orderID, err := handlers.GenerateID()
 	require.NoError(t, err, "Failed to generate order ID")
 
+	authzID, err := handlers.GenerateID()
+	require.NoError(t, err, "Failed to generate authorization ID")
+	challengeID, err := handlers.GenerateID()
+	require.NoError(t, err, "Failed to generate challenge ID")
+
+	record, err := activation.Record(common.AuthzTypePermanentIdentifier, "test-key-authorization")
+	require.NoError(t, err, "Failed to record the enroll-01 activation")
+
+	identifier := entities.ACMEIdentifier{Type: common.AuthzTypePermanentIdentifier, Value: permanentID}
+	expires := time.Now().Add(24 * time.Hour).Format(time.RFC3339)
+	authzURL := fmt.Sprintf("https://acme.test.example.com/acme/authz/%d", authzID)
+
+	authzDAO, err := service.GetStorageFactory().AuthorizationDAO(accountID)
+	require.NoError(t, err)
+	err = authzDAO.Save(ctx, &entities.ACMEAuthorization{
+		ID:         authzID,
+		Identifier: identifier,
+		Status:     common.StatusValid,
+		Expires:    expires,
+		AccountID:  accountID,
+		OrderID:    orderID,
+		URL:        authzURL,
+		Challenges: []entities.ACMEChallenge{{
+			ID:                challengeID,
+			Type:              common.ChallengeTypeEnroll01,
+			Status:            common.StatusValid,
+			Token:             fmt.Sprintf("test-token-%d", challengeID),
+			AccountID:         accountID,
+			AuthorizationID:   authzID,
+			URL:               fmt.Sprintf("https://acme.test.example.com/acme/challenge/%d", challengeID),
+			DeviceAttestation: record,
+		}},
+	})
+	require.NoError(t, err)
+
 	order := &entities.ACMEOrder{
-		ID:     orderID,
-		Status: common.StatusReady,
-		Identifiers: []entities.ACMEIdentifier{
-			{Type: common.AuthzTypePermanentIdentifier, Value: permanentID},
-		},
-		Expires:   time.Now().Add(24 * time.Hour).Format(time.RFC3339),
-		AccountID: accountID,
-		URL:       fmt.Sprintf("https://acme.test.example.com/acme/order/%d", orderID),
-		Finalize:  fmt.Sprintf("https://acme.test.example.com/acme/order/%d/finalize", orderID),
+		ID:             orderID,
+		Status:         common.StatusReady,
+		Identifiers:    []entities.ACMEIdentifier{identifier},
+		Authorizations: []string{authzURL},
+		Expires:        expires,
+		AccountID:      accountID,
+		URL:            fmt.Sprintf("https://acme.test.example.com/acme/order/%d", orderID),
+		Finalize:       fmt.Sprintf("https://acme.test.example.com/acme/order/%d/finalize", orderID),
 	}
 
 	err = orderDAO.Save(ctx, order)
