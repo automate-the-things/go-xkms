@@ -15,7 +15,9 @@ package wire
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -24,6 +26,28 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 )
+
+// TestAttestationAppraisalClient_RefusesEvidenceOverTheBodyLimit: a request
+// whose JSON body fills the limit is sent, and one byte more is refused
+// before any request, with the limit named.
+func TestAttestationAppraisalClient_RefusesEvidenceOverTheBodyLimit(t *testing.T) {
+	req := &transport.AppraiseAttestationQuoteRequest{ReferenceValues: "r", IMALog: make([]byte, 3<<20-3<<10)}
+	body, err := json.Marshal(req)
+	require.NoError(t, err)
+	req.ReferenceValues = strings.Repeat("r", 1+maxAppraiseBodyBytes-len(body))
+
+	rec := &recordingRequester{response: `{"checks":[{"name":"ima-log","outcome":"pass"}]}`}
+	c := AttestationAppraisalClient{Do: rec.do}
+	_, err = c.AppraiseAttestationQuote(t.Context(), req)
+	require.NoError(t, err, "a body of exactly the limit is sent")
+	require.Len(t, rec.requests, 1)
+
+	req.ReferenceValues += "r"
+	_, err = c.AppraiseAttestationQuote(t.Context(), req)
+	require.ErrorIs(t, err, errAppraiseRequestTooLarge)
+	assert.ErrorContains(t, err, "the limit is 4194304 bytes")
+	assert.Len(t, rec.requests, 1, "a body over the limit is not sent")
+}
 
 // TestAttestationAppraisalClient_Routes pins every Verifier call to the
 // method, path and JSON body the REST server routes.

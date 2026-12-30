@@ -960,7 +960,7 @@ func TestClient_RequestEndorsementKeyCertificate_FullFlow(t *testing.T) {
 	assert.Equal(t, testTPMManufacturer, manufacturer)
 
 	// It also names the TPM's model and firmware version (TCG EK Credential
-	// Profile v2.6 §3.2.9) and carries its TPM specification attribute,
+	// Profile v2.7 §3.2.9) and carries its TPM specification attribute,
 	// which the CA refuses to default.
 	model, firmware, err := ca.TCGTPMModelFromCSR(csr)
 	require.NoError(t, err)
@@ -1066,7 +1066,7 @@ func (m *manufacturerlessTPM) TPMManufacturer() (string, error) {
 // TestClient_RequestEndorsementKeyCertificate_TPMDescriptionUnavailable: a
 // TPM that cannot report its model, firmware version and TPM specification
 // is refused before an order is opened, because the CA refuses an EK
-// certificate request without them (TCG EK Credential Profile v2.6 §3.2.9).
+// certificate request without them (TCG EK Credential Profile v2.7 §3.2.9).
 func TestClient_RequestEndorsementKeyCertificate_TPMDescriptionUnavailable(t *testing.T) {
 	server := newFullACMEMockServer(t)
 	defer server.Close()
