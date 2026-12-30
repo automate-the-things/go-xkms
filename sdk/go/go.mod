@@ -6,8 +6,8 @@ require (
 	github.com/go-chi/chi/v5 v5.5.0
 	github.com/google/go-tpm v0.9.8
 	github.com/gorilla/mux v1.8.1
-	github.com/jeremyhahn/go-enclave v0.13.17-alpha
-	github.com/jeremyhahn/go-qrdb/sdk/go v0.59.41-alpha
+	github.com/jeremyhahn/go-enclave v0.13.23-alpha
+	github.com/jeremyhahn/go-qrdb/sdk/go v0.59.82-alpha
 	github.com/jeremyhahn/go-truststrap v0.7.1-alpha
 	github.com/jeremyhahn/go-xkms v0.70.0-alpha
 	github.com/mark3labs/mcp-go v1.10.0
@@ -136,9 +136,9 @@ require (
 	github.com/jchv/go-winloader v0.0.0-20250406163304-c1995be93bd1 // indirect
 	github.com/jeremyhahn/go-codec v1.5.1-alpha // indirect
 	github.com/jeremyhahn/go-frost v0.3.1-alpha // indirect
-	github.com/jeremyhahn/go-luks2 v1.0.38-alpha // indirect
+	github.com/jeremyhahn/go-luks2 v1.0.45-alpha // indirect
 	github.com/jeremyhahn/go-objstore v0.9.2-alpha // indirect
-	github.com/jeremyhahn/go-qrdb v0.59.41-alpha // indirect
+	github.com/jeremyhahn/go-qrdb v0.59.82-alpha // indirect
 	github.com/jeremyhahn/go-quicraft v1.0.0-rc.2 // indirect
 	github.com/jeroenrinzema/psql-wire v0.20.0 // indirect
 	github.com/jmespath/go-jmespath v0.4.0 // indirect

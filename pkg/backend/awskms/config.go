@@ -69,6 +69,15 @@ type Config struct {
 	//   - "alias/my-key" (key alias)
 	KeyID string `yaml:"key_id,omitempty" json:"key_id,omitempty" mapstructure:"key_id"`
 
+	// MLDSAProbeKeys names one existing ML-DSA key for each parameter set to
+	// be used, each in one of the forms KeyID takes. At start the backend
+	// signs with each key and verifies the signature, and Capabilities
+	// declares the parameter sets of these keys; a key that fails stops the
+	// start with a *MLDSAProbeError. The credentials need kms:GetPublicKey
+	// and kms:Sign on them. No key is created to find out.
+	// Optional - when empty, no post-quantum parameter set is declared.
+	MLDSAProbeKeys []string `yaml:"mldsa_probe_keys,omitempty" json:"mldsa_probe_keys,omitempty" mapstructure:"mldsa_probe_keys"`
+
 	// Debug enables debug logging for AWS SDK operations.
 	Debug bool `yaml:"debug,omitempty" json:"debug,omitempty" mapstructure:"debug"`
 
@@ -143,9 +152,8 @@ func (c *Config) Validate() error {
 		return &errs.Detail{Err: ErrInvalidRegion, Detail: c.Region}
 	}
 
-	// If static credentials are provided, both access key and secret must be present
-	if (c.AccessKeyID != "" && c.SecretAccessKey == "") ||
-		(c.AccessKeyID == "" && c.SecretAccessKey != "") {
+	// If static credentials are provided and used, both access key and secret must be present
+	if c.Credentials == nil && (c.AccessKeyID == "") != (c.SecretAccessKey == "") {
 		return &errs.Detail{Err: ErrInvalidConfig, Detail: "both access_key_id and secret_access_key must be provided together"}
 	}
 
@@ -163,6 +171,11 @@ func (c *Config) Validate() error {
 	// time the barrier resolves the key (DescribeKey in GetSymmetricKey).
 	if c.KeyID != "" && !isValidKeyID(c.KeyID) {
 		return &errs.Detail{Err: ErrInvalidKeyID, Detail: c.KeyID}
+	}
+	for _, keyID := range c.MLDSAProbeKeys {
+		if !isValidKeyID(keyID) {
+			return &errs.Detail{Err: ErrInvalidKeyID, Detail: fmt.Sprintf("mldsa_probe_keys: %q", keyID)}
+		}
 	}
 
 	for cn, tenant := range c.LegacyTenantKeys {
