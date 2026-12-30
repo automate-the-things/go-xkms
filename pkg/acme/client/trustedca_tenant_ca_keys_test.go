@@ -18,9 +18,11 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/admin"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/kms/backendkms"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/storage/objstore"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	xkmsstorage "github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/storage/kvadapter"
@@ -55,7 +57,10 @@ func TestTrustedCA_MultiTenantTenantCAKeysFromKMSService(t *testing.T) {
 	tenants := tca.TenantService()
 	require.NotNil(t, tenants)
 
-	info, err := tenants.CreateTenantRootCA(context.Background(), "library-tenant", admin.CreateTenantRootCARequest{
+	platform := auth.WithIdentity(context.Background(), &auth.Identity{
+		Subject: "library-host", TenantID: qrdbsdk.SystemTenantID,
+	})
+	info, err := tenants.CreateTenantRootCA(platform, "library-tenant", admin.CreateTenantRootCARequest{
 		CommonName: "Library Root", KeyAlgorithm: "ECDSA",
 	})
 	require.NoError(t, err, "the WithKMSService key service makes the tenant CA key")
