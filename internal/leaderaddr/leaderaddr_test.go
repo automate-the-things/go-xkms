@@ -14,6 +14,8 @@
 package leaderaddr_test
 
 import (
+	"net/http"
+	"net/url"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -63,6 +65,34 @@ func TestBaseURL(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
+		})
+	}
+}
+
+func TestFromResponse(t *testing.T) {
+	const leader = "10.0.0.5:9443"
+	for _, tt := range []struct {
+		name, base, answered string
+		status               int
+		want                 string
+	}{
+		{"same origin", "https://follower:8443/proxy", "https://follower:8443/other", http.StatusMisdirectedRequest, leader},
+		{"default https port", "https://Follower", "https://follower:443/", http.StatusMisdirectedRequest, leader},
+		{"default http port", "http://follower:80", "HTTP://follower/", http.StatusMisdirectedRequest, leader},
+		{"other host", "https://follower:8443", "https://elsewhere:8443/", http.StatusMisdirectedRequest, ""},
+		{"other port", "https://follower:8443", "https://follower:9443/", http.StatusMisdirectedRequest, ""},
+		{"other scheme", "https://follower:8443", "http://follower:8443/", http.StatusMisdirectedRequest, ""},
+		{"other status", "https://follower:8443", "https://follower:8443/", http.StatusConflict, ""},
+		{"base is no URL", "://", "https://follower:8443/", http.StatusMisdirectedRequest, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			answered, err := url.Parse(tt.answered)
+			require.NoError(t, err)
+			require.Equal(t, tt.want, leaderaddr.FromResponse(tt.base, &http.Response{
+				StatusCode: tt.status,
+				Header:     http.Header{http.CanonicalHeaderKey(leaderaddr.Header): {leader}},
+				Request:    &http.Request{URL: answered},
+			}))
 		})
 	}
 }

@@ -113,3 +113,45 @@ func TestREST_FollowerRefusalNotFollowed(t *testing.T) {
 		assert.Zero(t, lastCalls.Load())
 	})
 }
+
+// TestREST_LeaderNamedByAnotherOriginNotFollowed proves a server an HTTP
+// redirect leads to cannot name where the caller's token and body go next.
+func TestREST_LeaderNamedByAnotherOriginNotFollowed(t *testing.T) {
+	last, lastCalls := newSSHFollower(t, "")
+	elsewhere, elsewhereCalls := newSSHFollower(t, strings.TrimPrefix(last, "http://"))
+	configured := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, elsewhere+r.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(configured.Close)
+
+	_, err := newSSHClient(t, configured.URL).Keys().Generate(context.Background(),
+		sdkssh.GenerateRequest{Scope: "user", Owner: "alice", Name: "deploy"})
+	var refused *sdkssh.ServerError
+	require.ErrorAs(t, err, &refused)
+	assert.Equal(t, http.StatusMisdirectedRequest, refused.StatusCode)
+	assert.EqualValues(t, 1, elsewhereCalls.Load())
+	assert.Zero(t, lastCalls.Load())
+}
+
+// TestREST_RepeatKeepsTheRedirectPolicy proves the caller's own redirect policy
+// also holds for the request repeated at the leader.
+func TestREST_RepeatKeepsTheRedirectPolicy(t *testing.T) {
+	last, lastCalls := newSSHFollower(t, "")
+	leader := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, last+r.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(leader.Close)
+	follower, _ := newSSHFollower(t, strings.TrimPrefix(leader.URL, "http://"))
+	client, err := sdkssh.NewREST(sdkssh.RESTOptions{BaseURL: follower, AuthToken: "caller", HTTPClient: &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}})
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, client.Close()) })
+
+	_, err = client.Keys().Generate(context.Background(),
+		sdkssh.GenerateRequest{Scope: "user", Owner: "alice", Name: "deploy"})
+	var refused *sdkssh.ServerError
+	require.ErrorAs(t, err, &refused)
+	assert.Equal(t, http.StatusTemporaryRedirect, refused.StatusCode)
+	assert.Zero(t, lastCalls.Load())
+}

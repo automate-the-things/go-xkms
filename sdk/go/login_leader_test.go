@@ -98,3 +98,27 @@ func TestLoginClient_FollowerRefusalNotFollowed(t *testing.T) {
 		})
 	}
 }
+
+// TestLoginClient_LeaderNamedByAnotherOriginNotFollowed proves a server an HTTP
+// redirect leads to cannot name where the refresh token goes next.
+func TestLoginClient_LeaderNamedByAnotherOriginNotFollowed(t *testing.T) {
+	pool := x509.NewCertPool()
+	last, lastCalls := newLoginFollower(t, pool, "")
+	elsewhere, elsewhereCalls := newLoginFollower(t, pool, last[len("https://"):])
+	configured := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, elsewhere+r.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	configured.TLS = &tls.Config{MinVersion: tls.VersionTLS13}
+	configured.StartTLS()
+	t.Cleanup(configured.Close)
+	pool.AddCert(configured.Certificate())
+	c, err := NewLoginClient(LoginClientConfig{BaseURL: configured.URL, RootCAs: pool})
+	require.NoError(t, err)
+
+	_, err = c.Refresh(context.Background(), "rt")
+	var refused *LoginClientError
+	require.ErrorAs(t, err, &refused)
+	assert.Equal(t, http.StatusMisdirectedRequest, refused.Status)
+	assert.EqualValues(t, 1, elsewhereCalls.Load())
+	assert.Zero(t, lastCalls.Load())
+}
