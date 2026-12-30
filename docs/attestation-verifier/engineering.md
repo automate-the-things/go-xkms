@@ -265,7 +265,7 @@ Tests:
 | `image.SigningKeyResolver`, `VerifierConfig.SigningKeys` | interface, field | `pkg/image/verifier.go:99`, `:83` |
 
 `sdk/go` re-exports these under an `Attestation` prefix
-(`sdk/go/attestation_appraisal.go:56`, `:162`–`:185`, `:313`–`:338`), plus
+(`sdk/go/attestation_appraisal.go:56`, `:166`–`:189`, `:320`–`:345`), plus
 `ImageSigningKeyResolver`, `NewRepositoryImageSigner` and
 `ErrImageSigningKeyMismatch` (`sdk/go/image.go:136`, `:163`, `:234`).
 
