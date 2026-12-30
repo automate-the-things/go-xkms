@@ -75,8 +75,9 @@ implements `ca.IssuanceLog` over go-qrdb's `VlogClient`:
   `serial` (hex), `profile` and `tenant` when set. An append must answer one
   entry written; any other answer, and every list, create or append error,
   refuses the issuance.
-- Calls run under the node's service context (`qrdb-service:xkms`) bound to
-  the system tenant; the principal holds `vlog:list`, `vlog:create`, `vlog:append`
+- Calls run under the node's service context (`qrdb-service:xkms`, on a
+  cluster member `qrdb-service:xkms-cluster-member`) bound to the system
+  tenant; the principal holds `vlog:list`, `vlog:create`, `vlog:append`
   and `vlog:get`.
 - go-qrdb compiles its log service only with the `qrdb_vlog` build tag. The
   Makefile's `CORE_TAGS`, `SERVER_BUILD_TAGS`, `ALL_TAGS` and `TEST_TAGS`

@@ -255,13 +255,14 @@ call in `pkg/ca` (`issuance.go:402`); `Issue` (`issuance.go:326`) is
 
 ### Built-in profiles
 
-`NewDefaultProfileRegistry` (`profiles.go:62`, filled by
-`registerBuiltinProfiles` at `profiles.go:74`) registers, keyed by lowercase
+`NewDefaultProfileRegistry` (`profiles.go:63`, filled by
+`registerBuiltinProfiles` at `profiles.go:75`) registers, keyed by lowercase
 name: `server`, `client`, `tls-peer` (`ProfileNameTLSPeer`,
-`profile_tlspeer.go:28`), `code-signing`, `publisher`, `email`, `ocsp-responder`,
-`timestamping`, `ca` (`ProfileNameCA`, `profiles.go:409`), `acme-leaf`
-(`ProfileNameACMELeaf`, `profiles.go:511`), the TCG set `tcg-ek`, `tcg-ak`,
-`tcg-iak`, `tcg-idevid`, `tcg-lak` (`profiles.go:564-568`),
+`profile_tlspeer.go:28`), `code-signing`, `document-signing`
+(`ProfileNameDocumentSigning`, `profile_documentsigning.go:29`), `publisher`,
+`email`, `ocsp-responder`, `timestamping`, `ca` (`ProfileNameCA`, `profiles.go:411`), `acme-leaf`
+(`ProfileNameACMELeaf`, `profiles.go:513`), the TCG set `tcg-ek`, `tcg-ak`,
+`tcg-iak`, `tcg-idevid`, `tcg-lak` (`profiles.go:566-570`),
 `fido2-attestation` (`profile_fido2.go:42`), `dice-idevid`
 (`profile_dice.go:38`), `ipsec-vtep` and `x509-svid`
 (`profile_ipsec_svid.go:35`, `:38`).
@@ -270,13 +271,13 @@ name: `server`, `client`, `tls-peer` (`ProfileNameTLSPeer`,
 id-kp-timeStamping alone, as RFC 3161 section 2.3 requires of a TSA
 certificate and as the image verifier enforces. crypto/x509 encodes the
 extension it derives from `ExtKeyUsage` non-critical, so the profile's
-`Apply` (`profiles.go:387`) supplies its own in `ExtraExtensions`, replacing
+`Apply` (`profiles.go:389`) supplies its own in `ExtraExtensions`, replacing
 any already there.
 
 A CA's registry is `(*CA).Profiles()` (`ca_extensions.go:348`).
 `ProfileRegistry.Register(name, profile)` (`interface.go:842`, implemented at
-`profiles.go:111`) adds or replaces a profile; `NewProfileBuilder`
-(`profiles.go:847`) with `WithKeyUsage`, `AsCA` and `Build` composes one.
+`profiles.go:113`) adds or replaces a profile; `NewProfileBuilder`
+(`profiles.go:849`) with `WithKeyUsage`, `AsCA` and `Build` composes one.
 
 **TLS peer profile.** `tls-peer` (`NewTLSPeerProfile` at
 `profile_tlspeer.go:63`) issues one certificate for a peer that both serves
@@ -347,6 +348,38 @@ if errors.Is(err, xkms.ErrCABoundKeyMismatch) {
 }
 ```
 
+**Document-signing profile.** `document-signing` (`NewDocumentSigningProfile`
+at `profile_documentsigning.go:80`) certifies a key that signs documents. It
+holds a request to the rules of `code-signing`: the subject is one common name,
+there are no SANs, basic constraints are asserted with cA false, the key usage
+is digitalSignature, and the lifetime is 365 days by default and 460 at most.
+The extended key usage is id-kp-documentSigning alone (1.3.6.1.5.5.7.3.36,
+RFC 9336 section 3). The certificate therefore fails where code signing or TLS
+is required, and theirs fails where document signing is.
+
+The refusals are those of the table above, with documentSigning in place of
+codeSigning. The issuing call is held to them too: names, a CA certificate,
+or an extension supplied in place of one the profile sets
+(`ErrProfileExtensionOverride`) are refused. When the CA generates the key, a
+refused request leaves none behind.
+
+`VerifyDocumentSigningChain(cert, intermediates, roots)`
+(`profile_documentsigning.go:209`) is the relying party's check. crypto/x509
+has no constant for this usage and never judges it, so `VerifyChain` and
+`VerifyWithOptions` cannot require it. The call returns the valid chains, or:
+
+| Condition | Error |
+|---|---|
+| `roots` is nil or empty; the system roots are never used | `ErrRootNotFound` |
+| the certificate lacks documentSigning (any-usage does not count) or digitalSignature, or is a CA | `ErrNotDocumentSigning` (`profile_documentsigning.go:43`) |
+| an issuing certificate restricts its usages to neither documentSigning nor any usage | `ErrNotDocumentSigning` |
+| the certificate is outside its validity now | `ErrCertificateExpired`, `ErrCertificateNotYetValid` |
+
+It does not check revocation; use `VerifyAgainstCRL` for that. The SDK exports
+the profile and the call as `xkms.ProfileNameDocumentSigning`,
+`xkms.NewDocumentSigningProfile`, `xkms.VerifyDocumentSigningChain` and
+`xkms.ErrCANotDocumentSigning`.
+
 ### TCG naming and defaults
 
 Hosts using `sdk/go/acme` (package `trustedca`) configure
@@ -379,7 +412,7 @@ where `truststore` is `sdk/go/truststore`. The SDK re-exports the CA's
 ### Revocation, OCSP and TLS helpers
 
 - `VerifyAgainstCRL(cert, crlDER) (bool, error)` (`revocation.go:412`,
-  SDK alias `sdk/go/ca.go:591`) checks one certificate against a DER CRL the
+  SDK alias `sdk/go/ca.go:593`) checks one certificate against a DER CRL the
   caller already holds.
 - `OCSPResponderConfig` (`ocsp.go:71`): `CacheTTL`, `NextUpdate` (default 7
   days) and `MaxCacheEntries`, which bounds the response cache because a
@@ -474,7 +507,7 @@ A standard form was considered first. None fits:
 | `ErrFleetAgentClaimAbsent`, `ErrFleetAgentClaimMalformed`, `ErrFleetAgentClaimUntrusted` | verifier outcomes (`:55-64`) |
 
 `sdk/go` re-exports these names as `OIDFleetAgent`, `VerifyFleetAgentClaim` and
-`ErrCAFleetAgentClaim*` (`sdk/go/ca.go:813-826`). `FleetAgent` comes through
+`ErrCAFleetAgentClaim*` (`sdk/go/ca.go:822-835`). `FleetAgent` comes through
 the `TrustedCASignOptions` alias.
 
 Fleet agent invariants:
@@ -539,7 +572,8 @@ e-mail addresses are valid tenant names and are not SPIFFE path segments.
   - TCG EK, AK, IAK and IDevID (`pkg/ca/tcg.go:238`, `:431`, `:661`, `:694`)
     take `CertificateRequest.TenantID`;
   - the xkms servicers pass the authenticated caller's tenant (`callerTenant`,
-    `pkg/xkms/servicer_ca_tcg.go:56`, `:127`, `:158`, `pkg/xkms/servicer_piv.go:135`,
+    `pkg/xkms/servicer_ca_tcg.go:96`, `:127`, `:159`, `:202`,
+    `pkg/xkms/servicer_piv.go:135`,
     and `SignCSR`'s `SignCSRWithSPIFFE` call in `pkg/xkms/servicer_ca.go`);
   - the init ceremony passes go-qrdb's `SignCSROptions.TenantID`
     (`pkg/init/ca_adapter.go:97`) or the system tenant (`:131`), first-boot
@@ -795,8 +829,8 @@ same auxiliary-wiring pattern `SetSSHClient` already used. Before this fix,
 `SetCA`/`SetCABundler` were package-level functions writing a single
 process-wide global that no production composition root ever called, so
 every CA RPC (`GetCACertificate`, `SignCSR`, `IssueCertificate`,
-`RevokeCertificate`, `GenerateCRL`, `IsRevoked`, and the TCG EK/AK/enroll
-variants) answered `codes.Unavailable` over `unix://`, `grpc://` and
+`RevokeCertificate`, `GenerateCRL`, `IsRevoked`, and the TCG CSR and
+enrollment calls) answered `codes.Unavailable` over `unix://`, `grpc://` and
 `grpcs://` regardless of whether a CA was configured. REST was unaffected —
 `pkg/api/rest`'s `Config.CA` was always per-`Server`.
 
@@ -1262,8 +1296,40 @@ not be checked where the hardware's writes serialize. A test pins this
   being silently replaced).
 - **Parity** — `CommandDefinition` entries exist for `ca-bundle`,
   `ca-certificate`, `ca-crl`, `ca-issue`, `ca-revoke`, `ca-sign-csr`,
-  `ca-sign-csr-tls-peer`, `ca-status`, `cert-get`, `cert-list`, `tls-get`,
+  `ca-sign-csr-document-signing`, `ca-sign-csr-tls-peer`, `ca-status`,
+  `cert-get`, `cert-list`, `tls-get`,
   `tls-cert-save`, `tls-chain-save`, `tls-cert-delete`.
+
+### CA continuity across a wipe
+
+`test/integration/cacontinuity` proves the `ca-continuity` row. Each case
+starts a real `xkmsd`, keeps its trust file, issues a leaf, deletes the data
+directory and starts `xkmsd` again from the same configuration, now with
+`ca.expected-root-spki` set to the first root (`proveContinuity`). The case
+passes when:
+
+- a client with the old trust file accepts the new REST and gRPC certificates;
+- the old leaf verifies against the root the new server publishes;
+- the root key is the same. With the offline root, every intermediate key is
+  also new, so the wipe really happened.
+
+| Test | Root key held in |
+|---|---|
+| `TestSoftHSMRootSurvivesWipe` | a SoftHSM token (`pkcs11`) |
+| `TestTPMRootSurvivesWipe` | a persistent handle of an swtpm (`tpm2`) |
+| `TestAWSKMSRootSurvivesWipe` | an AWS KMS emulator (`awskms`, `custody: external`) |
+| `TestOfflineRootSurvivesWipe` | the test process; `xkmsd` has the certificate only |
+| `TestPinnedSoftwareRootRefusesToStart` | the data directory: the pinned server must refuse to start |
+
+Run it with `make integration-test-ca-continuity`; CI runs it in integration
+shard 8. A case whose service is missing fails and names the variable it needs.
+
+The cluster CA has its own custody choice (`pkg/trust/clusterca`,
+`clusterStrategyDeps` in `pkg/server/cluster_ca_strategy.go`), and this suite
+does not cover it. The `hsm` strategy signs through the configured `pkcs11`
+backend, and `tpm-kek` wraps the replicated key under a seed sealed to each
+node's TPM, not at a persistent handle. No cluster strategy reaches AWS KMS or
+an offline root; the default, `barrier`, keeps the key in the replicated store.
 
 ### Overlay profile tests
 

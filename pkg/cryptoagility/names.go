@@ -85,7 +85,9 @@ const (
 	// KindLUKS2KDF: the key-derivation functions of a LUKS2 keyslot
 	// (go-luks2 KDFType).
 	KindLUKS2KDF
-	// KindLUKS2Integrity: the integrity modes of a LUKS2 data segment.
+	// KindLUKS2Integrity: the integrity modes of a LUKS2 data segment, as
+	// its header writes them ("hmac(sha256)"), and "none" for a segment
+	// that has none.
 	KindLUKS2Integrity
 	// KindOCICryptCipher: the layer ciphers of the ocicrypt image format
 	// ("AES_256_CTR_HMAC_SHA256", its default).
@@ -221,18 +223,24 @@ var identifierTable = func() []Identifier {
 
 // luks2Identifiers are the LUKS2 header values pkg/luks accepts, as
 // go-luks2 formats them: its cipher table (aes-xts-plain64 with a 256- or
-// 512-bit key, aes-cbc-essiv:sha256 with a 256-bit key), its keyslot KDFs
-// and integrity "none". They are names of their LUKS2 kinds for a policy,
-// not entries of contract §1, so Identifiers does not list them. go-luks2
-// refuses Argon2 in FIPS 140-3 mode.
+// 512-bit key, aes-cbc-essiv:sha256 with a 256-bit key, aes-gcm-random with
+// a 256-bit key), its keyslot KDFs and its integrity modes, with "none" for
+// a segment without one. The HMAC modes go with aes-xts-plain64, and "aead"
+// with aes-gcm-random, which has no other mode. They are names of their
+// LUKS2 kinds for a policy, not entries of contract §1, so Identifiers does
+// not list them. go-luks2 refuses Argon2 in FIPS 140-3 mode, and "aead" with
+// its cipher: random-IV AES-GCM under one key across every sector of a disk
+// exceeds the invocation bound of SP 800-38D.
 var luks2Identifiers = func() []Identifier {
 	var t []Identifier
 	t = append(t, entries(KindLUKS2Cipher, ClassNone, "aes-xts-plain64", "aes-cbc-essiv:sha256")...)
+	t = append(t, Identifier{Kind: KindLUKS2Cipher, Name: "aes-gcm-random", OutsideFIPSModule: true})
 	t = append(t, entries(KindLUKS2KeySize, ClassNone, "256", "512")...)
 	t = append(t, Identifier{Kind: KindLUKS2KDF, Name: "argon2id", OutsideFIPSModule: true},
 		Identifier{Kind: KindLUKS2KDF, Name: "argon2i", OutsideFIPSModule: true},
 		Identifier{Kind: KindLUKS2KDF, Name: "pbkdf2"})
-	t = append(t, entries(KindLUKS2Integrity, ClassNone, "none")...)
+	t = append(t, entries(KindLUKS2Integrity, ClassNone, "none", "hmac(sha256)", "hmac(sha512)")...)
+	t = append(t, Identifier{Kind: KindLUKS2Integrity, Name: "aead", OutsideFIPSModule: true})
 	return t
 }()
 

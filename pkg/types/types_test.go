@@ -73,6 +73,20 @@ func TestStoreType_IsValid(t *testing.T) {
 	}
 }
 
+func TestIsKMSStore(t *testing.T) {
+	kms := []StoreType{StoreTPM2, StorePKCS11, StoreAWSKMS, StoreGCPKMS, StoreAzureKV}
+	for _, store := range kms {
+		assert.True(t, IsKMSStore(store), "store %q", store)
+	}
+	others := []StoreType{
+		StoreSoftware, StoreVault, StoreQuantum, StoreFrost, StorePhone, StoreIMXEdgeLock, StoreUnknown,
+		"", "TPM2", " tpm2", "custom",
+	}
+	for _, store := range others {
+		assert.False(t, IsKMSStore(store), "store %q", store)
+	}
+}
+
 func TestParseStoreType(t *testing.T) {
 	tests := []struct {
 		name string
