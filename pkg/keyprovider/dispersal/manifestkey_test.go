@@ -89,6 +89,7 @@ func TestCustodyFromBackend(t *testing.T) {
 		{"backend has no evidence", &custodyBackend{KeyAgreementProvider: hardwareBackend{soft}, custody: hardwareReport(types.KeyExportabilityUnknown)}, ErrCustodyUnknown},
 		{"backend gives an empty report", &custodyBackend{KeyAgreementProvider: hardwareBackend{soft}}, ErrCustodyUnknown},
 		{"backend reports no storage class", &custodyBackend{KeyAgreementProvider: hardwareBackend{soft}, custody: types.KeyCustodyReport{Exportability: types.KeyNonExportable}}, ErrCustodyUnknown},
+		{"backend reports a storage class outside the vocabulary", &custodyBackend{KeyAgreementProvider: hardwareBackend{soft}, custody: types.KeyCustodyReport{StorageClass: "hardware", Exportability: types.KeyNonExportable}}, ErrCustodyUnknown},
 		{"backend reports the key in software", &custodyBackend{KeyAgreementProvider: hardwareBackend{soft}, custody: types.KeyCustodyReport{StorageClass: types.StorageSoftware, Exportability: types.KeyNonExportable}}, ErrNotHardwareBacked},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
