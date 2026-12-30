@@ -232,7 +232,7 @@ func TestPKCS11Backend_MLDSAContext(t *testing.T) {
 }
 
 // TestPKCS11Backend_MLDSAPublicKey reads the public key of a token key as the
-// standard library's type, and refuses to do so for an ML-KEM key.
+// standard library's type, which an ML-KEM key does not offer.
 func TestPKCS11Backend_MLDSAPublicKey(t *testing.T) {
 	b := newModuleBackend(t)
 
@@ -257,8 +257,9 @@ func TestPKCS11Backend_MLDSAPublicKey(t *testing.T) {
 			public:       pkcs11.CKA_ENCRYPT,
 		})
 
-		public, err := mldsaPublicKey(t, signer)
-		require.ErrorIs(t, err, backendpkcs11.ErrUnsupportedKeyAlgorithm)
-		require.Nil(t, public)
+		_, ok := signer.Public().(interface {
+			MLDSA() (*mldsa.PublicKey, error)
+		})
+		require.False(t, ok, "%T is taken for an ML-DSA key", signer.Public())
 	})
 }
