@@ -382,7 +382,11 @@ func overwriteOnly(t *testing.T, store *appraisaltest.MemoryStore, data string) 
 // signedLayerToken is a compact JWS whose payload carries jti and layer;
 // GetLayer reads it without verifying, so the signature is a placeholder.
 func signedLayerToken(jti, layer string) string {
-	payload := `{"jti":"` + jti + `","layer":"` + layer + `"}`
+	return signedPayloadToken(`{"jti":"` + jti + `","layer":"` + layer + `"}`)
+}
+
+// signedPayloadToken is a compact JWS of payload with a placeholder signature.
+func signedPayloadToken(payload string) string {
 	return "eyJhbGciOiJFUzI1NiJ9." + base64.RawURLEncoding.EncodeToString([]byte(payload)) + ".c2ln"
 }
 
@@ -471,6 +475,47 @@ func TestResults_GetLayerChecksTheTokenUnderTheLayerKey(t *testing.T) {
 			}
 			if err != nil || !found || got.ID != tc.wantID || len(got.Results) != 1 || got.Results[0] != vm {
 				t.Fatalf("GetLayer = %+v, %v, %v; want the one vm token of record %s", got, found, err, tc.wantID)
+			}
+		})
+	}
+}
+
+// The identifier of a layer's token counts under the exact member name jti
+// only: a payload with another spelling of it names no layer, whatever the
+// order of the two and whatever each holds, so the layer is read from the
+// record of the whole appraisal or not found.
+func TestResults_GetLayerRefusesAnotherSpellingOfTheID(t *testing.T) {
+	ctx := context.Background()
+	const id = "0102030405060708090a0b0c0d0e0f10"
+	layerID := appraisal.LayerResultID(id, "vm")
+	otherID := appraisal.LayerResultID("b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2", "vm")
+	vm := signedLayerToken(layerID, "vm")
+	for name, payload := range map[string]string{
+		"only another spelling":                `{"JTI":"` + layerID + `","layer":"vm"}`,
+		"the layer, then another in JTI":       `{"jti":"` + layerID + `","JTI":"` + otherID + `","layer":"vm"}`,
+		"another in JTI, then the layer":       `{"JTI":"` + otherID + `","jti":"` + layerID + `","layer":"vm"}`,
+		"another, then the layer in JTI":       `{"jti":"` + otherID + `","JTI":"` + layerID + `","layer":"vm"}`,
+		"the layer in JTI, then another":       `{"JTI":"` + layerID + `","jti":"` + otherID + `","layer":"vm"}`,
+		"the layer, then the layer in Jti too": `{"jti":"` + layerID + `","Jti":"` + layerID + `","layer":"vm"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			results := newResults(t, appraisaltest.NewMemoryStore())
+			kept := currentResult(layerID)
+			kept.Results = []string{signedPayloadToken(payload)}
+			if err := results.Keep(ctx, formatTenant, kept); err != nil {
+				t.Fatalf("Keep the layer: %v", err)
+			}
+			if got, found, err := results.GetLayer(ctx, formatTenant, id, "vm"); err != nil || found || got != nil {
+				t.Errorf("GetLayer = %+v, %v, %v; want none", got, found, err)
+			}
+			whole := currentResult(id)
+			whole.Results = []string{signedPayloadToken(payload), vm}
+			if err := results.Keep(ctx, formatTenant, whole); err != nil {
+				t.Fatalf("Keep the appraisal: %v", err)
+			}
+			got, found, err := results.GetLayer(ctx, formatTenant, id, "vm")
+			if err != nil || !found || got.ID != id || len(got.Results) != 1 || got.Results[0] != vm {
+				t.Errorf("GetLayer = %+v, %v, %v; want the one sound vm token of the whole record", got, found, err)
 			}
 		})
 	}

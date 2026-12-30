@@ -552,8 +552,10 @@ func narrowToLayer(record *AttestationResult, id string) (*AttestationResult, bo
 
 // signedResultClaims reads the jti of a signed layer result (a compact JWS)
 // without verifying the signature: it only picks a layer out of a record
-// this store kept, and the reader verifies the token it is handed. A token
-// that does not decode has none.
+// this store kept, and the reader verifies the token it is handed. The jti
+// counts under its exact member name only: a payload with another spelling
+// of it, beside the exact one too, has none, and neither has a token that
+// does not decode.
 func signedResultClaims(token string) string {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
@@ -563,13 +565,15 @@ func signedResultClaims(token string) string {
 	if err != nil {
 		return ""
 	}
-	var claims struct {
-		ID string `json:"jti"`
-	}
-	if json.Unmarshal(payload, &claims) != nil {
+	members, err := exactMembers(payload, "jti")
+	if err != nil {
 		return ""
 	}
-	return claims.ID
+	id := ""
+	if json.Unmarshal(members["jti"], &id) != nil {
+		return ""
+	}
+	return id
 }
 
 // resultEntity is the DAO entity of one stored result record.
