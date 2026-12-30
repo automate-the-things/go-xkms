@@ -33,7 +33,57 @@ const (
 	// NoToken answers a registration whose passkey was saved but that issued no
 	// token.
 	NoToken = "the passkey was saved but no token was issued, sign in with the new passkey"
+
+	// InviteNotSaved answers the passkey of an invitation that was not saved.
+	// The invitation can be used again.
+	InviteNotSaved = "the passkey was not saved, start again from the first step with the same invitation"
+
+	// InvitePending answers an invitation whose passkey was saved and whose
+	// account is known to be pending still. The invitation enrols only an
+	// account without a passkey, so it cannot be used again.
+	InvitePending = "the passkey was saved but the account was not activated, " +
+		"an administrator has to delete the account and invite you again"
+
+	// InviteUnconfirmed answers an invitation whose passkey was saved and whose
+	// account may be active.
+	InviteUnconfirmed = "the passkey was saved but it is not known whether the account was activated: " +
+		"sign in with the new passkey, and if that is refused, ask an administrator to check the account"
+
+	// InviteNotWithdrawn answers an invitation whose account another request
+	// activated or disabled, and whose passkey could not be removed again.
+	InviteNotWithdrawn = "the account was already activated or disabled and the new passkey could not be removed, " +
+		"ask an administrator to check the passkeys of the account"
 )
+
+// InviteError marks a failure of an invitation after its passkey was saved. It
+// reads as its cause.
+type InviteError struct {
+	// Answer is what the invited person reads: InvitePending only where a read
+	// after the failure confirmed that state, InviteUnconfirmed or
+	// InviteNotWithdrawn otherwise.
+	Answer string
+	// Err is why the invitation failed.
+	Err error
+}
+
+// Error implements the error interface.
+func (e *InviteError) Error() string { return e.Err.Error() }
+
+// Unwrap returns the cause.
+func (e *InviteError) Unwrap() error { return e.Err }
+
+// InviteAnswer returns the answer to the passkey of an invitation that failed
+// with err because this node is not the leader, and "" for any other error.
+func InviteAnswer(err error) string {
+	if FollowerAnswer(err) == "" {
+		return ""
+	}
+	var invite *InviteError
+	if errors.As(err, &invite) {
+		return invite.Answer
+	}
+	return InviteNotSaved
+}
 
 // FollowerAnswer returns the answer to a registration that failed with err
 // because this node is not the leader, and "" for any other error. The ceremony

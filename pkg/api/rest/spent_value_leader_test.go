@@ -29,6 +29,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -314,7 +315,7 @@ func TestInvitePasskey_FollowerNamesTheStepLeft(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			path, id := invite()
 			refuse()
-			assertConflict(t, finishPasskey(t, f.router, rpID, path, ""), errInviteNotActivated.Error())
+			assertConflict(t, finishPasskey(t, f.router, rpID, path, ""), passkeyreg.InvitePending)
 
 			svc.SetUserClients(users, &restMockRoleClient{})
 			svc.SetWebAuthn(leader)
@@ -324,6 +325,80 @@ func TestInvitePasskey_FollowerNamesTheStepLeft(t *testing.T) {
 			rec := finishPasskey(t, f.router, rpID, path, "")
 			assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 			require.NoError(t, users.DeleteUser(t.Context(), id))
+		})
+	}
+}
+
+// unsureUsers refuses to activate an account with refusal, and after that
+// cannot read it.
+type unsureUsers struct {
+	qrdbtransport.UserClient
+	refusal error
+	refused atomic.Bool
+}
+
+func (u *unsureUsers) ActivatePending(context.Context, uint64) (*qrdbtransport.User, error) {
+	u.refused.Store(true)
+	return nil, u.refusal
+}
+
+func (u *unsureUsers) GetUser(ctx context.Context, id uint64) (*qrdbtransport.User, error) {
+	if u.refused.Load() {
+		return nil, errScrubMarker
+	}
+	return u.UserClient.GetUser(ctx, id)
+}
+
+// keptCredentials is a passkey store that cannot remove a passkey.
+type keptCredentials struct {
+	pkgwebauthn.CredentialStore
+}
+
+func (keptCredentials) Delete(context.Context, []byte) error { return errNotLeaderTest() }
+
+// unreadInvites is an invitation store that fails every lookup after the first.
+type unreadInvites struct {
+	xkms.InviteStore
+	lookups atomic.Int32
+}
+
+func (s *unreadInvites) Lookup(ctx context.Context, tenantID, token string) (*qrdbsdk.InviteEntity, error) {
+	if s.lookups.Add(1) > 1 {
+		return nil, errNotLeaderTest()
+	}
+	return s.InviteStore.Lookup(ctx, tenantID, token)
+}
+
+// TestInvitePasskey_UnconfirmedAccountIsNotToBeDeleted checks the failures of an
+// invitation after which the account may be active: the answer says what is
+// known, and does not have an administrator delete the account.
+func TestInvitePasskey_UnconfirmedAccountIsNotToBeDeleted(t *testing.T) {
+	const rpID = "example.com"
+	for name, tc := range map[string]struct {
+		fail   func(*testing.T, *inviteHandlerFixture, *xkms.XKMSService)
+		answer string
+	}{
+		"invitation not read": {func(_ *testing.T, f *inviteHandlerFixture, svc *xkms.XKMSService) {
+			svc.SetInviteStore(&unreadInvites{InviteStore: f.inviteStore})
+		}, passkeyreg.InviteNotSaved},
+		"account not read again": {func(_ *testing.T, f *inviteHandlerFixture, svc *xkms.XKMSService) {
+			svc.SetUserClients(&unsureUsers{UserClient: f.users, refusal: errNotLeaderTest()}, &restMockRoleClient{})
+		}, passkeyreg.InviteUnconfirmed},
+		"passkey not withdrawn": {func(t *testing.T, f *inviteHandlerFixture, svc *xkms.XKMSService) {
+			stores := webauthntest.NewStoresFor(t, f.users)
+			svc.SetWebAuthn(newRegistrationWebAuthn(t, rpID, stores.Users, keptCredentials{CredentialStore: stores.Credentials}, nil))
+			svc.SetUserClients(&unsureUsers{UserClient: f.users, refusal: &qrdbtransport.AccountNotPendingError{ID: f.userID}}, &restMockRoleClient{})
+		}, passkeyreg.InviteNotWithdrawn},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := setupInviteHandlerTest(t)
+			svc, err := xkms.Get()
+			require.NoError(t, err)
+			tc.fail(t, f, svc)
+
+			rec := finishPasskey(t, f.router, rpID, "/invites/system/"+f.token(t)+"/fido2", "")
+			assertConflict(t, rec, tc.answer)
+			assert.NotContains(t, rec.Body.String(), "delete")
 		})
 	}
 }
