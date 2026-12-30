@@ -16,6 +16,7 @@ import (
 	"context"
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
@@ -23,6 +24,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -41,8 +43,12 @@ import (
 // phoneKeyAlgorithms are the keys the mock phone holds, named by their
 // algorithm, and the hash each algorithm applies to what it signs.
 var phoneKeyAlgorithms = map[string]crypto.Hash{
-	"ES256": crypto.SHA256, "ES384": crypto.SHA384, "RS256": crypto.SHA256, "PS256": crypto.SHA256,
+	"ES256": crypto.SHA256, "ES384": crypto.SHA384, "RS256": crypto.SHA256,
+	"PS256": crypto.SHA256, "PS384": crypto.SHA384, "PS512": crypto.SHA512,
 }
+
+// isPSS reports whether algorithm is one of the phone's RSA-PSS algorithms.
+func isPSS(algorithm string) bool { return strings.HasPrefix(algorithm, "PS") }
 
 // hashingPhone is a mock phone that signs as Android does: it hashes the
 // bytes it receives and signs that digest.
@@ -100,7 +106,12 @@ func (p *hashingPhone) SendRequest(_ context.Context, req *pairingproto.Request)
 	return &pairingproto.Response{JSONRPC: pairingproto.JSONRPCVersion, ID: req.ID, Result: json.RawMessage(data)}, nil
 }
 
+// phoneDigest is what the phone's key signs: the digest of data, or data
+// itself for EdDSA, which has no hash.
 func phoneDigest(algorithm string, data []byte) []byte {
+	if algorithm == "EdDSA" {
+		return data
+	}
 	h := phoneKeyAlgorithms[algorithm].New()
 	h.Write(data)
 	return h.Sum(nil)
@@ -108,26 +119,10 @@ func phoneDigest(algorithm string, data []byte) []byte {
 
 func phoneSignerOpts(algorithm string) crypto.SignerOpts {
 	h := phoneKeyAlgorithms[algorithm]
-	if algorithm == "PS256" {
+	if isPSS(algorithm) {
 		return &rsa.PSSOptions{Hash: h, SaltLength: rsa.PSSSaltLengthEqualsHash}
 	}
 	return h
-}
-
-// pssListingPhone is the phone backend with the RSA attributes of its PS256
-// key filled in: the backend's own listing reports no key algorithm for a PSS
-// key, and the service refuses PSS padding for a key it does not know as RSA.
-type pssListingPhone struct{ *phone.Backend }
-
-func (p pssListingPhone) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) {
-	keys, err := p.Backend.ListKeys(ctx)
-	for _, attrs := range keys {
-		if attrs.CN == "PS256" {
-			attrs.KeyAlgorithm = x509.RSA
-			attrs.RSAAttributes = &types.RSAAttributes{KeySize: 2048}
-		}
-	}
-	return keys, err
 }
 
 // setupPhoneService registers a phone backend over a hashing mock phone as
@@ -140,7 +135,11 @@ func setupPhoneService(t *testing.T) (*xkms.XKMSService, *hashingPhone) {
 	require.NoError(t, err)
 	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
-	device := &hashingPhone{keys: map[string]crypto.Signer{"ES256": p256, "ES384": p384, "RS256": rsaKey, "PS256": rsaKey}}
+	_, edKey, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	device := &hashingPhone{keys: map[string]crypto.Signer{
+		"ES256": p256, "ES384": p384, "RS256": rsaKey, "PS256": rsaKey, "PS384": rsaKey, "PS512": rsaKey, "EdDSA": edKey,
+	}}
 
 	provider, err := phone.NewBackend(&phone.Config{
 		Transport:      phone.TransportBLE,
@@ -149,7 +148,7 @@ func setupPhoneService(t *testing.T) (*xkms.XKMSService, *hashingPhone) {
 		PhoneStaticKey: "cafebabe05060708",
 	}, device)
 	require.NoError(t, err)
-	b, err := xkms.New(&xkms.BackendConfig{Backend: pssListingPhone{provider}, CertStorage: storagemocks.NewMockCertStorage()})
+	b, err := xkms.New(&xkms.BackendConfig{Backend: provider, CertStorage: storagemocks.NewMockCertStorage()})
 	require.NoError(t, err)
 
 	xkms.Reset()
@@ -172,8 +171,8 @@ func verifyPhoneSignature(t *testing.T, device *hashingPhone, algorithm string, 
 	case *ecdsa.PublicKey:
 		assert.True(t, ecdsa.VerifyASN1(pub, digest, sig), "the ECDSA signature does not verify")
 	case *rsa.PublicKey:
-		if algorithm == "PS256" {
-			assert.NoError(t, rsa.VerifyPSS(pub, phoneKeyAlgorithms[algorithm], digest, sig, nil))
+		if isPSS(algorithm) {
+			assert.NoError(t, rsa.VerifyPSS(pub, phoneKeyAlgorithms[algorithm], digest, sig, &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash}))
 			return
 		}
 		assert.NoError(t, rsa.VerifyPKCS1v15(pub, phoneKeyAlgorithms[algorithm], digest, sig))
@@ -193,7 +192,7 @@ func TestPhoneKey_SignsTheMessage(t *testing.T) {
 
 			req := &transport.SignRequest{Backend: "phone", KeyID: algorithm, Data: message, Hash: h.String()}
 			opts := &xkms.SignOptions{Hash: h}
-			if algorithm == "PS256" {
+			if isPSS(algorithm) {
 				req.Padding = "pss"
 				opts.PSSOptions = &rsa.PSSOptions{Hash: h, SaltLength: rsa.PSSSaltLengthEqualsHash}
 			}
@@ -241,13 +240,13 @@ func TestPhoneKey_RefusesADigest(t *testing.T) {
 			digest := phoneDigest(algorithm, []byte("a message the caller hashed"))
 
 			req := &transport.SignRequest{Backend: "phone", KeyID: algorithm, Data: digest, Hash: h.String(), DataIsDigest: true}
-			if algorithm == "PS256" {
+			if isPSS(algorithm) {
 				req.Padding = "pss"
 			}
 			_, err := svc.Sign(ctx, req)
 			require.ErrorIs(t, err, backend.ErrInvalidAlgorithm)
 
-			if algorithm != "PS256" { // the service itself refuses PSS without a hash
+			if !isPSS(algorithm) { // the service itself refuses PSS without a hash
 				_, err = svc.Sign(ctx, &transport.SignRequest{Backend: "phone", KeyID: algorithm, Data: digest, Hash: "NONE"})
 				require.ErrorIs(t, err, backend.ErrInvalidAlgorithm)
 			}
@@ -257,8 +256,8 @@ func TestPhoneKey_RefusesADigest(t *testing.T) {
 			_, err = signer.Sign(rand.Reader, digest, phoneSignerOpts(algorithm))
 			require.ErrorIs(t, err, backend.ErrInvalidAlgorithm)
 
-			if algorithm == "PS256" { // two hashes named: neither says how to hash the message
-				_, err = xkms.Sign(ctx, algorithm, []byte("message"), &xkms.SignOptions{Hash: h, PSSOptions: &rsa.PSSOptions{Hash: crypto.SHA384}})
+			if isPSS(algorithm) { // two hashes named: neither says how to hash the message
+				_, err = xkms.Sign(ctx, algorithm, []byte("message"), &xkms.SignOptions{Hash: h, PSSOptions: &rsa.PSSOptions{Hash: crypto.SHA224}})
 				require.ErrorIs(t, err, backend.ErrInvalidAlgorithm)
 			}
 
@@ -270,9 +269,78 @@ func TestPhoneKey_RefusesADigest(t *testing.T) {
 // TestPhoneKey_SignsCertificateRequest checks that crypto/x509 makes a
 // certificate request and a self-signed certificate that verify with a signer
 // handle of a phone key.
+// TestPhoneKey_Ed25519RefusesANamedHash checks that a hash named for an
+// Ed25519 phone key is refused through both entry points before anything
+// reaches the phone, and that a request that names none signs.
+func TestPhoneKey_Ed25519RefusesANamedHash(t *testing.T) {
+	svc, device := setupPhoneService(t)
+	ctx := context.Background()
+	message := []byte("a message no hash applies to")
+
+	for _, h := range []crypto.Hash{crypto.SHA256, crypto.SHA512} {
+		_, err := svc.Sign(ctx, &transport.SignRequest{Backend: "phone", KeyID: "EdDSA", Data: message, Hash: h.String()})
+		require.ErrorIs(t, err, backend.ErrInvalidAlgorithm)
+		_, err = xkms.Sign(ctx, "EdDSA", message, &xkms.SignOptions{Hash: h})
+		require.ErrorIs(t, err, backend.ErrInvalidAlgorithm)
+	}
+	_, err := svc.Sign(ctx, &transport.SignRequest{Backend: "phone", KeyID: "EdDSA", Data: message, Hash: "no-such-hash"})
+	require.ErrorIs(t, err, xkms.ErrInvalidHashFunction)
+	require.Empty(t, device.signed, "a refused hash reached the phone")
+
+	pub := device.keys["EdDSA"].Public().(ed25519.PublicKey)
+	for _, hash := range []string{"", "NONE"} {
+		resp, err := svc.Sign(ctx, &transport.SignRequest{Backend: "phone", KeyID: "EdDSA", Data: message, Hash: hash})
+		require.NoError(t, err)
+		assert.True(t, ed25519.Verify(pub, message, resp.Signature))
+	}
+	sig, err := xkms.Sign(ctx, "EdDSA", message, nil)
+	require.NoError(t, err)
+	assert.True(t, ed25519.Verify(pub, message, sig))
+}
+
+// TestPhoneKey_PSSSaltLength checks that a PSS request signs when it names
+// the salt length the phone uses or none, and is refused through both entry
+// points before anything reaches the phone when it names another.
+func TestPhoneKey_PSSSaltLength(t *testing.T) {
+	message := []byte("a message signed with a salt")
+	for _, algorithm := range []string{"PS256", "PS384", "PS512"} {
+		t.Run(algorithm, func(t *testing.T) {
+			svc, device := setupPhoneService(t)
+			ctx := context.Background()
+			h := phoneKeyAlgorithms[algorithm]
+			sign := func(salt int) ([2][]byte, [2]error) {
+				var sigs [2][]byte
+				var errs [2]error
+				resp, err := svc.Sign(ctx, &transport.SignRequest{Backend: "phone", KeyID: algorithm, Data: message, Hash: h.String(), Padding: "pss", SaltLength: salt})
+				if errs[0] = err; err == nil {
+					sigs[0] = resp.Signature
+				}
+				sigs[1], errs[1] = xkms.Sign(ctx, algorithm, message, &xkms.SignOptions{Hash: h, PSSOptions: &rsa.PSSOptions{Hash: h, SaltLength: salt}})
+				return sigs, errs
+			}
+
+			for _, salt := range []int{1, h.Size() - 1, h.Size() + 1, -2} {
+				_, errs := sign(salt)
+				require.ErrorIs(t, errs[0], backend.ErrInvalidAlgorithm, "salt length %d", salt)
+				require.ErrorIs(t, errs[1], backend.ErrInvalidAlgorithm, "salt length %d", salt)
+			}
+			require.Empty(t, device.signed, "a refused salt length reached the phone")
+
+			for _, salt := range []int{rsa.PSSSaltLengthAuto, rsa.PSSSaltLengthEqualsHash, h.Size()} {
+				sigs, errs := sign(salt)
+				require.NoError(t, errs[0], "salt length %d", salt)
+				require.NoError(t, errs[1], "salt length %d", salt)
+				verifyPhoneSignature(t, device, algorithm, message, sigs[0])
+				verifyPhoneSignature(t, device, algorithm, message, sigs[1])
+			}
+		})
+	}
+}
+
 func TestPhoneKey_SignsCertificateRequest(t *testing.T) {
 	algorithms := map[string]x509.SignatureAlgorithm{
 		"ES256": x509.ECDSAWithSHA256, "ES384": x509.ECDSAWithSHA384, "RS256": x509.SHA256WithRSA, "PS256": x509.SHA256WithRSAPSS,
+		"PS384": x509.SHA384WithRSAPSS, "PS512": x509.SHA512WithRSAPSS,
 	}
 	for name, algorithm := range algorithms {
 		t.Run(name, func(t *testing.T) {
