@@ -15,18 +15,11 @@ package file
 
 import (
 	"context"
-	"time"
+	"errors"
 
+	"github.com/jeremyhahn/go-xkms/internal/dirlock"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
-
-// lockPollInterval bounds how long withCrossProcessLock waits between
-// attempts to acquire the advisory lock. The critical sections it protects
-// are an engine open or a handful of small reads and writes, not a
-// long-held section, so a short fixed poll keeps contention latency low
-// without the complexity of a blocking lock call plus a second mechanism (a
-// signal, or a watcher goroutine) to make it obey ctx.
-const lockPollInterval = time.Millisecond
 
 // withCrossProcessLock runs fn while holding an exclusive advisory lock on
 // the store directory dir. It guards every write this package performs --
@@ -51,32 +44,24 @@ const lockPollInterval = time.Millisecond
 // with no separate in-process mutex to keep paired with the lock calls.
 //
 // The lock releases the moment the holding handle closes, including on
-// process exit. openDirLock documents what each platform locks.
+// process exit. dirlock.Open documents what each platform locks.
 func withCrossProcessLock(ctx context.Context, dir string, fn func() error) error {
-	lock, err := openDirLock(dir)
+	lock, err := dirlock.Open(dir)
 	if err != nil {
 		return &errs.Wrapped{Msg: "file storage: failed to open store directory for locking", Err: err}
 	}
-	defer func() { _ = lock.close() }()
+	defer func() { _ = lock.Close() }()
 
-	for {
-		acquired, lockErr := lock.tryLock()
-		if lockErr != nil {
-			return &errs.Wrapped{Msg: "file storage: failed to acquire cross-process lock", Err: lockErr}
+	if err := lock.Lock(ctx); err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return &errs.Wrapped{Msg: "file storage: acquiring cross-process lock", Err: err}
 		}
-		if acquired {
-			break
-		}
-		select {
-		case <-ctx.Done():
-			return &errs.Wrapped{Msg: "file storage: acquiring cross-process lock", Err: ctx.Err()}
-		case <-time.After(lockPollInterval):
-		}
+		return &errs.Wrapped{Msg: "file storage: failed to acquire cross-process lock", Err: err}
 	}
 	// Unlocked explicitly, ahead of the deferred close above, so release is
 	// deterministic the instant fn returns rather than left to close/GC
 	// ordering.
-	defer func() { _ = lock.unlock() }()
+	defer func() { _ = lock.Unlock() }()
 
 	return fn()
 }
