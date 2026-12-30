@@ -358,6 +358,7 @@ func (b *Backend) Capabilities() types.Capabilities {
 
 // Get retrieves data for a key with the specified attributes and extension.
 // For Azure Key Vault, this retrieves the public key or metadata associated with the key.
+// The public key of a TLS key is that of the version its record names, the one it signs with.
 func (b *Backend) Get(attrs *types.KeyAttributes, extension types.FSExtension) ([]byte, error) {
 	if attrs == nil {
 		return nil, &errs.Message{Msg: "attributes cannot be nil"}
@@ -379,7 +380,11 @@ func (b *Backend) Get(attrs *types.KeyAttributes, extension types.FSExtension) (
 
 	// For public key extensions, retrieve from Azure Key Vault
 	if extension == backend.FSEXT_PUBLIC_PKCS1 || extension == backend.FSEXT_PUBLIC_PEM {
-		pubKey, err := b.client.GetPublicKey(ctx, attrs.CN, "")
+		version, err := b.recordedVersion(ctx, attrs)
+		if err != nil {
+			return nil, err
+		}
+		pubKey, err := b.client.GetPublicKey(ctx, attrs.CN, version)
 		if err != nil {
 			return nil, &errs.Detail{Err: backend.ErrFileNotFound, Detail: fmt.Sprintf("failed to get public key: %v", err)}
 		}
