@@ -284,6 +284,52 @@ func isUnixSocketAvailable(socketPath string) bool {
 	return true
 }
 
+// caseLimit bounds the connection of a protocol, and each of its cases. Every
+// one starts with the whole limit, however long those before it took.
+const caseLimit = 30 * time.Second
+
+// setupWithin connects proto within limit.
+func setupWithin(t *testing.T, proto SDKProtocol, limit time.Duration) error {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	return proto.Setup(t, ctx)
+}
+
+// runCase runs fn as the subtest name, with a context of its own that ends
+// after limit.
+func runCase(t *testing.T, proto SDKProtocol, limit time.Duration, name string, fn func(*testing.T, context.Context, SDKProtocol)) {
+	t.Helper()
+	t.Run(name, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), limit)
+		defer cancel()
+		fn(t, ctx, proto)
+	})
+}
+
+// TestSDKMultiProtocolRemoteCaseLimit holds that a case which hangs is ended
+// by its limit, and that the case after it still has the whole limit.
+func TestSDKMultiProtocolRemoteCaseLimit(t *testing.T) {
+	const limit = 50 * time.Millisecond
+	for _, name := range []string{"hangs", "next"} {
+		start := time.Now()
+		runCase(t, newEmbeddedProtocol(), limit, name, func(t *testing.T, ctx context.Context, _ SDKProtocol) {
+			deadline, ok := ctx.Deadline()
+			if !ok {
+				t.Fatal("the case runs without a limit")
+			}
+			if deadline.Before(start.Add(limit)) {
+				t.Errorf("the case has %v of its %v left at its start", deadline.Sub(start), limit)
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(caseLimit):
+				t.Error("the limit did not end the case")
+			}
+		})
+	}
+}
+
 // TestSDKMultiProtocol tests the SDK using the embedded protocol.
 // This test runs in the devcontainer where no remote servers are available.
 // Remote protocol tests are covered by TestSDKMultiProtocolRemote which
@@ -291,27 +337,24 @@ func isUnixSocketAvailable(socketPath string) bool {
 func TestSDKMultiProtocol(t *testing.T) {
 	proto := newEmbeddedProtocol()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
 	if !proto.IsAvailable(t) {
 		t.Fatalf("Embedded protocol must always be available")
 	}
 
-	if err := proto.Setup(t, ctx); err != nil {
+	if err := setupWithin(t, proto, caseLimit); err != nil {
 		t.Fatalf("Embedded protocol setup failed: %v", err)
 	}
 	defer proto.Teardown(t)
 
 	// Run test groups
-	t.Run("health", func(t *testing.T) { testHealth(t, ctx, proto) })
-	t.Run("backends", func(t *testing.T) { testBackends(t, ctx, proto) })
-	t.Run("key_lifecycle", func(t *testing.T) { testKeyLifecycle(t, ctx, proto) })
-	t.Run("sign_verify", func(t *testing.T) { testSignVerify(t, ctx, proto) })
-	t.Run("encrypt_decrypt", func(t *testing.T) { testEncryptDecrypt(t, ctx, proto) })
-	t.Run("seal_unseal", func(t *testing.T) { testSealUnseal(t, ctx, proto) })
-	t.Run("certificates", func(t *testing.T) { testCertificates(t, ctx, proto) })
-	t.Run("error_handling", func(t *testing.T) { testErrorHandling(t, ctx, proto) })
+	runCase(t, proto, caseLimit, "health", testHealth)
+	runCase(t, proto, caseLimit, "backends", testBackends)
+	runCase(t, proto, caseLimit, "key_lifecycle", testKeyLifecycle)
+	runCase(t, proto, caseLimit, "sign_verify", testSignVerify)
+	runCase(t, proto, caseLimit, "encrypt_decrypt", testEncryptDecrypt)
+	runCase(t, proto, caseLimit, "seal_unseal", testSealUnseal)
+	runCase(t, proto, caseLimit, "certificates", testCertificates)
+	runCase(t, proto, caseLimit, "error_handling", testErrorHandling)
 }
 
 // TestSDKMultiProtocolRemote runs the full test suite against all remote protocols.
@@ -324,25 +367,22 @@ func TestSDKMultiProtocolRemote(t *testing.T) {
 				t.Fatalf("%s server not available at %s", proto.Name(), proto.address)
 			}
 
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-
-			if err := proto.Setup(t, ctx); err != nil {
+			if err := setupWithin(t, proto, caseLimit); err != nil {
 				t.Fatalf("%s setup failed: %v", proto.Name(), err)
 			}
 			defer proto.Teardown(t)
 
 			// Run comprehensive test suite
-			t.Run("health", func(t *testing.T) { testHealth(t, ctx, proto) })
-			t.Run("backends", func(t *testing.T) { testBackends(t, ctx, proto) })
-			t.Run("key_lifecycle", func(t *testing.T) { testKeyLifecycle(t, ctx, proto) })
-			t.Run("sign_verify", func(t *testing.T) { testSignVerify(t, ctx, proto) })
-			t.Run("encrypt_decrypt", func(t *testing.T) { testEncryptDecrypt(t, ctx, proto) })
-			t.Run("seal_unseal", func(t *testing.T) { testSealUnseal(t, ctx, proto) })
-			t.Run("certificates", func(t *testing.T) { testCertificates(t, ctx, proto) })
-			t.Run("key_rotation", func(t *testing.T) { testKeyRotation(t, ctx, proto) })
-			t.Run("import_export", func(t *testing.T) { testImportExport(t, ctx, proto) })
-			t.Run("error_handling", func(t *testing.T) { testErrorHandling(t, ctx, proto) })
+			runCase(t, proto, caseLimit, "health", testHealth)
+			runCase(t, proto, caseLimit, "backends", testBackends)
+			runCase(t, proto, caseLimit, "key_lifecycle", testKeyLifecycle)
+			runCase(t, proto, caseLimit, "sign_verify", testSignVerify)
+			runCase(t, proto, caseLimit, "encrypt_decrypt", testEncryptDecrypt)
+			runCase(t, proto, caseLimit, "seal_unseal", testSealUnseal)
+			runCase(t, proto, caseLimit, "certificates", testCertificates)
+			runCase(t, proto, caseLimit, "key_rotation", testKeyRotation)
+			runCase(t, proto, caseLimit, "import_export", testImportExport)
+			runCase(t, proto, caseLimit, "error_handling", testErrorHandling)
 		})
 	}
 }
