@@ -190,8 +190,6 @@ func mapSignCSRError(ctx context.Context, xkmsService *xkms.XKMSService, err err
 		return status.Error(codes.InvalidArgument, err.Error())
 	case errors.Is(err, qrdbsdk.ErrTenantMissing):
 		return status.Error(codes.NotFound, err.Error())
-	case errors.Is(err, auth.ErrUnauthenticated):
-		return status.Error(codes.Unauthenticated, err.Error())
 	}
 	return wrapWriteError(ctx, xkmsService, err, codes.Internal, "failed to sign CSR: %v", err)
 }
@@ -313,7 +311,7 @@ func (s *Service) RevokeCertificate(ctx context.Context, req *pb.RevokeCertifica
 		if st := unauthenticatedStatus(err); st != nil {
 			return nil, st
 		}
-		return nil, status.Errorf(caCode(err, codes.Internal), "failed to revoke certificate: %v", err)
+		return nil, status.Errorf(codes.Internal, "failed to revoke certificate: %v", err)
 	}
 
 	return &pb.RevokeCertificateResponse{
