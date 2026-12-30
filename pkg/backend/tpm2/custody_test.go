@@ -32,19 +32,26 @@ func TestObjectCustody(t *testing.T) {
 	sealed := tpm2.TPMAObject{FixedTPM: true, SensitiveDataOrigin: true}
 	device := configTPM{config: &pkgtpm2.Config{Device: "/dev/tpmrm0"}}
 	sim := configTPM{config: &pkgtpm2.Config{UseSimulator: true}}
+	tcp := configTPM{config: &pkgtpm2.Config{CommandAddress: "127.0.0.1:2321"}}
+	elsewhere := func(e types.KeyExportability) types.KeyCustodyReport {
+		r := softwareReport(e)
+		r.Locality = types.KeyLocalityUnknown
+		return r
+	}
 	for _, tc := range []struct {
 		name  string
 		attrs tpm2.TPMAObject
 		tpm   pkgtpm2.TrustedPlatformModule
-		want  types.KeyCustody
+		want  types.KeyCustodyReport
 		err   error
 	}{
-		{"generated and fixed on a device", sealed, device, types.KeyCustodyUnknown, errCustodyProvenance},
-		{"generated and fixed on a simulator", sealed, sim, types.KeyCustodySoftwareNonExportable, nil},
-		{"imported on a device", tpm2.TPMAObject{FixedTPM: true}, device, types.KeyCustodyExportable, nil},
-		{"duplicable on a device", tpm2.TPMAObject{SensitiveDataOrigin: true}, device, types.KeyCustodyExportable, nil},
-		{"duplicable on a simulator", tpm2.TPMAObject{SensitiveDataOrigin: true}, sim, types.KeyCustodyExportable, nil},
-		{"duplicable without a config", tpm2.TPMAObject{SensitiveDataOrigin: true}, configTPM{}, types.KeyCustodyExportable, nil},
+		{"generated and fixed on a device", sealed, device, types.KeyCustodyReport{}, errCustodyProvenance},
+		{"generated and fixed on a simulator", sealed, sim, softwareReport(types.KeyNonExportable), nil},
+		{"imported on a device", tpm2.TPMAObject{FixedTPM: true}, device, softwareReport(types.KeyExportable), nil},
+		{"duplicable on a device", tpm2.TPMAObject{SensitiveDataOrigin: true}, device, softwareReport(types.KeyExportable), nil},
+		{"duplicable on a simulator", tpm2.TPMAObject{SensitiveDataOrigin: true}, sim, softwareReport(types.KeyExportable), nil},
+		{"duplicable without a config", tpm2.TPMAObject{SensitiveDataOrigin: true}, configTPM{}, elsewhere(types.KeyExportable), nil},
+		{"generated and fixed on a TCP simulator", sealed, tcp, elsewhere(types.KeyNonExportable), nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := objectCustody(tpm2.TPMTPublic{Type: tpm2.TPMAlgECC, ObjectAttributes: tc.attrs}, tc.tpm)
@@ -87,8 +94,18 @@ func TestKeyCustodyRefusesPersistentHandle(t *testing.T) {
 	if !errors.Is(err, errCustodyPersistentHandle) {
 		t.Fatalf("KeyCustody err = %v, want errCustodyPersistentHandle", err)
 	}
-	if got != types.KeyCustodyUnknown {
-		t.Fatalf("KeyCustody = %v, want %v", got, types.KeyCustodyUnknown)
+	if got != (types.KeyCustodyReport{}) {
+		t.Fatalf("KeyCustody = %v, want %v", got, types.KeyCustodyReport{})
+	}
+}
+
+// softwareReport is the report of a key on a TPM of this host that nothing
+// shows to be more than software.
+func softwareReport(exportability types.KeyExportability) types.KeyCustodyReport {
+	return types.KeyCustodyReport{
+		StorageClass:  types.StorageSoftware,
+		Locality:      types.KeyLocalitySameHost,
+		Exportability: exportability,
 	}
 }
 
@@ -181,19 +198,19 @@ func (o objectTPM) ReadHandle(tpm2.TPMHandle) (tpm2.TPM2BName, tpm2.TPMTPublic, 
 
 // TestKeyCustodyReportsExportableOnAnyTPM: an imported or duplicable object
 // had a copy outside the TPM whatever answers on the transport, so its
-// custody is KeyCustodyExportable on a TPM of unknown provenance as well;
+// custody is exportable on a TPM of unknown provenance as well;
 // provenance is asked only of a sealed object (#3216).
 func TestKeyCustodyReportsExportableOnAnyTPM(t *testing.T) {
 	device := &pkgtpm2.Config{Device: "/dev/tpmrm0"}
 	for _, tc := range []struct {
 		name  string
 		attrs tpm2.TPMAObject
-		want  types.KeyCustody
+		want  types.KeyCustodyReport
 		err   error
 	}{
-		{"duplicable", tpm2.TPMAObject{SensitiveDataOrigin: true, Decrypt: true}, types.KeyCustodyExportable, nil},
-		{"imported", tpm2.TPMAObject{FixedTPM: true, Decrypt: true}, types.KeyCustodyExportable, nil},
-		{"sealed", tpm2.TPMAObject{FixedTPM: true, SensitiveDataOrigin: true, Decrypt: true}, types.KeyCustodyUnknown, errCustodyProvenance},
+		{"duplicable", tpm2.TPMAObject{SensitiveDataOrigin: true, Decrypt: true}, softwareReport(types.KeyExportable), nil},
+		{"imported", tpm2.TPMAObject{FixedTPM: true, Decrypt: true}, softwareReport(types.KeyExportable), nil},
+		{"sealed", tpm2.TPMAObject{FixedTPM: true, SensitiveDataOrigin: true, Decrypt: true}, types.KeyCustodyReport{}, errCustodyProvenance},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := &Backend{tpm: objectTPM{
@@ -256,8 +273,8 @@ func TestKeyCustodyRefusesObjectsDeleteKeyCannotUnseal(t *testing.T) {
 			pub:     tpm2.TPMTPublic{Type: tpm2.TPMAlgKeyedHash, ObjectAttributes: sealed},
 		}}
 		got, err := b.KeyCustody(context.Background(), &types.KeyAttributes{CN: "k"})
-		if err != nil || got != types.KeyCustodyExportable {
-			t.Fatalf("KeyCustody of a sealed data object = %v, %v; want %v", got, err, types.KeyCustodyExportable)
+		if err != nil || got != softwareReport(types.KeyExportable) {
+			t.Fatalf("KeyCustody of a sealed data object = %v, %v; want %v", got, err, softwareReport(types.KeyExportable))
 		}
 	}
 }

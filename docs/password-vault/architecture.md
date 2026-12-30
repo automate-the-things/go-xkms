@@ -316,7 +316,7 @@ one.
    `PasswordVaultRecover`. These are the `transport.Client` verbs
    (`pkg/api/transport/client.go:512`-`528`), sent verbatim as the USB
    transport sends its other password methods
-   (`pkg/api/transport/usb/transport.go:88`-`96`).
+   (`pkg/api/transport/usb/transport.go:89`-`97`).
 2. **USB vault traffic is in the product.** The desktop caller is the xkey
    CLI. Its vault commands already take a `PasswordStoreClientService`
    (`go-xkey/cmd/xkey/cmd/password.go:105`-`117`), which the USB transport

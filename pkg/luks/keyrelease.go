@@ -651,7 +651,9 @@ func ActivateWithRelease(ctx context.Context, v *luks2.Volume, release ReleaseFu
 // the old keyslot is removed leaves the old credential working. The
 // policies limit the new keyslot as they limit Enroll, before any release is
 // called, and the opening of the volume as they limit UnlockWithRelease. The
-// new token records the integrity mode of the header, as Enroll's does.
+// new token records the integrity mode of the header, as Enroll's does. The
+// header is read again once v is open: when its mode is no longer the one read
+// first, nothing is written and the error is ErrInvalidReleaseToken.
 func RotateRelease(ctx context.Context, v *luks2.Volume, next *ReleaseProvider, kdf luks2.KDFParams, policies ...*cryptoagility.Policy) (luks2.Enrollment, error) {
 	if v == nil || next == nil {
 		return luks2.Enrollment{}, fmt.Errorf("%w: nil volume or provider", ErrInvalidConfig)
@@ -671,6 +673,12 @@ func RotateRelease(ctx context.Context, v *luks2.Volume, next *ReleaseProvider, 
 		return luks2.Enrollment{}, err
 	}
 	defer key.Destroy()
+	// The volume may have been replaced since the first check, while the
+	// release was called. next keeps the mode of the first header, which must
+	// be that of the volume now open; go-luks2 binds key to it.
+	if next, err = providerForVolume(ctx, v, next, policies); err != nil {
+		return luks2.Enrollment{}, err
+	}
 	enr, err := v.Enroll(ctx, key, next, luks2.KeyslotParams{KDF: kdf})
 	if err != nil {
 		return luks2.Enrollment{}, fmt.Errorf("luks: enroll rotated key %q on %s: %w", next.keyID, v.Path(), err)

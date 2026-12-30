@@ -19,6 +19,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -40,6 +41,15 @@ const (
 	ProtocolQUIC     ProtocolType = "quic"
 	ProtocolMCP      ProtocolType = "mcp"
 	ProtocolEmbedded ProtocolType = "embedded"
+)
+
+const (
+	// defaultCommandTimeout is the deadline of one CLI command when the
+	// runner sets none. It leaves room for an RSA key on a slow runner.
+	defaultCommandTimeout = 2 * time.Minute
+	// commandWaitDelay bounds the wait for the output pipes once the command
+	// has exited or was ended: a child it left behind can hold them open.
+	commandWaitDelay = 5 * time.Second
 )
 
 // AllProtocols returns the protocols of the per-protocol command tests.
@@ -78,15 +88,21 @@ type TestRunner struct {
 	MCPAddr        string
 	KeyDir         string
 	Backend        string
-	Timeout        time.Duration
-	Verbose        bool
-	TLSCACert      string
+	// Timeout is the deadline of each CLI command; zero or less means
+	// defaultCommandTimeout, never no deadline.
+	Timeout   time.Duration
+	Verbose   bool
+	TLSCACert string
 	// ClientCert, ClientKey and Token identify the caller on every remote
 	// transport: the server refuses anonymous (adaptive) auth. The API stack
 	// supplies the first-boot admin credential through KEYSTORE_TLS_CERT/KEY.
 	ClientCert string
 	ClientKey  string
 	Token      string
+
+	// embeddedKeyDir is the temporary key directory of a runner without a
+	// KeyDir; see embeddedKeyDirPath.
+	embeddedKeyDir string
 }
 
 // NewTestRunner creates a new test runner with default configuration
@@ -103,7 +119,7 @@ func NewTestRunner() *TestRunner {
 		MCPAddr:        getEnv("KEYSTORE_MCP_ADDR", "localhost:9444"),
 		KeyDir:         "",
 		Backend:        "software",
-		Timeout:        30 * time.Second,
+		Timeout:        defaultCommandTimeout,
 		Verbose:        getEnv("VERBOSE", "") != "",
 		TLSCACert:      getEnv("KEYSTORE_TLS_CA", "/etc/xkms/certs/ca.crt"),
 		ClientCert:     getEnv("KEYSTORE_TLS_CERT", ""),
@@ -124,7 +140,7 @@ func (r *TestRunner) WithBackend(backend string) *TestRunner {
 	return r
 }
 
-// WithTimeout sets a custom timeout
+// WithTimeout sets the deadline of each CLI command
 func (r *TestRunner) WithTimeout(timeout time.Duration) *TestRunner {
 	r.Timeout = timeout
 	return r
@@ -172,8 +188,11 @@ func (r *TestRunner) IsCLIAvailable(t *testing.T) bool {
 		return false
 	}
 
-	cmd := exec.Command(r.CLIBinPath, "version")
-	return cmd.Run() == nil
+	_, _, err := r.runBinary("version")
+	if err != nil {
+		t.Logf("CLI version check: %v", err)
+	}
+	return err == nil
 }
 
 // RequireCLI checks if CLI is available and skips the test if not.
@@ -186,25 +205,67 @@ func (r *TestRunner) RequireCLI(t *testing.T) {
 	}
 }
 
-// RunCommand executes a CLI command and returns stdout, stderr, and error
+// RunCommand executes a CLI command and returns stdout, stderr, and error.
+// A command that runs past r.Timeout is ended; the error then names the
+// command, with its credentials masked, and the limit, and wraps
+// context.DeadlineExceeded. A command that exits non-zero returns its
+// *exec.ExitError unchanged.
 func (r *TestRunner) RunCommand(t testing.TB, args ...string) (string, string, error) {
 	t.Helper()
 
-	cmd := exec.Command(r.CLIBinPath, args...)
+	stdout, stderr, err := r.runBinary(args...)
+
+	if r.Verbose {
+		t.Logf("Command: %s %s", r.CLIBinPath, strings.Join(redactArgs(args), " "))
+		t.Logf("Stdout: %s", redactOutput(stdout))
+		t.Logf("Stderr: %s", redactOutput(stderr))
+	}
+
+	return stdout, stderr, err
+}
+
+// runBinary runs the CLI binary under the runner's deadline and returns what
+// it printed, also when it was ended.
+func (r *TestRunner) runBinary(args ...string) (string, string, error) {
+	limit := r.Timeout
+	if limit <= 0 {
+		limit = defaultCommandTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, r.CLIBinPath, args...)
+	cmd.WaitDelay = commandWaitDelay
 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
 	err := cmd.Run()
+	return stdout.String(), stderr.String(), r.commandError(ctx, limit, args, err)
+}
 
-	if r.Verbose {
-		t.Logf("Command: %s %s", r.CLIBinPath, strings.Join(redactArgs(args), " "))
-		t.Logf("Stdout: %s", redactOutput(stdout.String()))
-		t.Logf("Stderr: %s", redactOutput(stderr.String()))
+// commandError names the command in the error of one that was ended at its
+// deadline or whose output pipes stayed open after it exited. Every other
+// error is returned as it is, the exit status of a failed command included.
+func (r *TestRunner) commandError(ctx context.Context, limit time.Duration, args []string, err error) error {
+	if err == nil {
+		return nil
 	}
-
-	return stdout.String(), stderr.String(), err
+	// A command that exited by itself has an exit code; one ended by a
+	// signal has -1.
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && exitErr.ExitCode() >= 0 {
+		return err
+	}
+	line := strings.Join(redactArgs(append([]string{r.CLIBinPath}, args...)), " ")
+	switch {
+	case errors.Is(err, exec.ErrWaitDelay):
+		return fmt.Errorf("command %q exited, but its output was still held open %s later: %w", line, commandWaitDelay, err)
+	case ctx.Err() != nil:
+		return fmt.Errorf("command %q did not finish within its limit of %s and was ended: %w", line, limit, ctx.Err())
+	}
+	return err
 }
 
 // secretFlags are the CLI flags whose values are credentials; verbose logs
@@ -272,9 +333,8 @@ func (r *TestRunner) RunCommandWithProtocol(t *testing.T, protocol ProtocolType,
 
 // protocolArgs prefixes args with the flags that select protocol: the
 // server URL and TLS CA for a network transport, or --transport embedded
-// and the runner's key directory for embedded (each once: a RequiresLocal
-// command already carries --transport embedded, a RequiresKeyDir one its
-// --key-dir).
+// and a key directory for embedded (each once: a RequiresLocal command
+// already carries --transport embedded, a RequiresKeyDir one its --key-dir).
 func (r *TestRunner) protocolArgs(protocol ProtocolType, args []string) []string {
 	prefixArgs := []string{}
 
@@ -282,8 +342,8 @@ func (r *TestRunner) protocolArgs(protocol ProtocolType, args []string) []string
 		if !slices.Contains(args, "--transport") {
 			prefixArgs = append(prefixArgs, "--transport", "embedded")
 		}
-		if r.KeyDir != "" && !slices.Contains(args, "--key-dir") {
-			prefixArgs = append(prefixArgs, "--key-dir", r.KeyDir)
+		if !slices.Contains(args, "--key-dir") {
+			prefixArgs = append(prefixArgs, "--key-dir", r.embeddedKeyDirPath())
 		}
 		return append(prefixArgs, args...)
 	}
@@ -318,6 +378,26 @@ func (r *TestRunner) protocolArgs(protocol ProtocolType, args []string) []string
 	}
 
 	return append(prefixArgs, args...)
+}
+
+// embeddedKeyDirPath returns the runner's KeyDir or, without one, a temporary
+// directory made on first use and kept for the runner's life. The CLI's own
+// default is relative to the working directory, so an embedded command without
+// --key-dir would write its keystore into the source tree. The directory is
+// left to the system's temporary-file cleanup: a runner outlives the subtests
+// that share it, so no single test can remove it.
+func (r *TestRunner) embeddedKeyDirPath() string {
+	if r.KeyDir != "" {
+		return r.KeyDir
+	}
+	if r.embeddedKeyDir == "" {
+		dir, err := os.MkdirTemp("", "xkms-it-keys-")
+		if err != nil {
+			panic(fmt.Sprintf("test runner: no temporary key directory: %v", err))
+		}
+		r.embeddedKeyDir = dir
+	}
+	return r.embeddedKeyDir
 }
 
 // BuildCommandArgs builds the full argument list for a command definition
@@ -492,6 +572,9 @@ func (r *TestRunner) RunAllCommandsForProtocol(t *testing.T, protocol ProtocolTy
 	}
 	if err := seedTLSPeerCSR(workDir); err != nil {
 		t.Fatalf("seed tls-peer request: %v", err)
+	}
+	if err := seedDocumentSigningCSR(workDir); err != nil {
+		t.Fatalf("seed document-signing request: %v", err)
 	}
 	if err := SeedAdminCertificate(workDir); err != nil {
 		t.Fatalf("seed admin certificate: %v", err)
