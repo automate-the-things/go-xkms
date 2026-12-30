@@ -1290,6 +1290,12 @@ type AWSKMSConfig struct {
 	// alias name, or an alias ARN. Optional -- when empty, xkmsd creates and
 	// persists a new CMK (go-xkms#839, go-xkms#842).
 	KeyID string `yaml:"key_id,omitempty"`
+
+	// MLDSAProbeKeys names one existing ML-DSA key for each parameter set to
+	// be used, each as a key ID, key ARN or alias. xkmsd signs with each key
+	// at start, and a key that fails stops the start. Optional -- when empty,
+	// the backend offers no ML-DSA.
+	MLDSAProbeKeys []string `yaml:"mldsa_probe_keys,omitempty"`
 }
 
 // GCPKMSConfig contains GCP KMS backend settings
