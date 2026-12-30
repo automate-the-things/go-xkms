@@ -325,7 +325,6 @@ func TestOpen_OtherKeysRefused_OnSoftHSM(t *testing.T) {
 		"another size":  {softAESKeyGen, fakeObject{ckaValueLen: number(16)}, "CKA_VALUE_LEN"},
 		"encrypts only": {softAESKeyGen, fakeObject{ckaDecrypt: {0}}, "CKA_DECRYPT"},
 		"decrypts only": {softAESKeyGen, fakeObject{ckaEncrypt: {0}}, "CKA_ENCRYPT"},
-		"not private":   {softAESKeyGen, fakeObject{ckaPrivate: {0}}, "CKA_PRIVATE"},
 	} {
 		t.Run(name, func(t *testing.T) { refuseSoftKey(t, tc.kind, tc.change, tc.attribute) })
 	}
@@ -343,6 +342,17 @@ func TestOpen_OtherKeysRefused_OnSoftHSM(t *testing.T) {
 		s.generate(t, softAESKeyGen, nil)
 		require.ErrorIs(t, s.refuse(t, s.config(t)), ErrKeyAmbiguous)
 	})
+}
+
+// TestOpen_KeyNotPrivate_OnSoftHSM: a key without CKA_PRIVATE is accepted.
+func TestOpen_KeyNotPrivate_OnSoftHSM(t *testing.T) {
+	s := newSoft(t)
+	s.generate(t, softAESKeyGen, fakeObject{ckaPrivate: {0}})
+	token, err := Open(context.Background(), s.config(t))
+	require.NoError(t, err)
+	require.Equal(t, fakeKeyID, token.key.id)
+	require.NoError(t, token.Close())
+	s.must(t, fnLogout, uintptr(s.session))
 }
 
 func refuseSoftKey(t *testing.T, kind ulong, change fakeObject, attribute string) {

@@ -78,7 +78,6 @@ func checkKey(module cryptoki, session, object ulong, id []byte, bits int) error
 		{"CKA_KEY_TYPE", ckaKeyType, false, ckkAES},
 		{"CKA_VALUE_LEN", ckaValueLen, false, ulong(bits / 8)},
 		{"CKA_TOKEN", ckaToken, true, yes},
-		{"CKA_PRIVATE", ckaPrivate, true, yes}, // the login protects private objects only
 		{"CKA_SENSITIVE", ckaSensitive, true, yes},
 		{"CKA_EXTRACTABLE", ckaExtractable, true, no},
 		{"CKA_ENCRYPT", ckaEncrypt, true, yes},

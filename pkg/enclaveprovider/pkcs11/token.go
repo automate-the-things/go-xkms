@@ -96,8 +96,8 @@ type Token struct {
 // It never makes a key and never changes one.
 //
 // It refuses a key that is not an AES key of the configured size, is no token
-// object, is not private, is extractable or not sensitive, or does not both
-// encrypt and decrypt ([KeyRefusedError]). An attribute the token does not
+// object, is extractable or not sensitive, or does not both encrypt and
+// decrypt ([KeyRefusedError]). An attribute the token does not
 // disclose counts as not met.
 //
 // It reads the token's label, serial number and login flags again once its
