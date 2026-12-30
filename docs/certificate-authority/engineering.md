@@ -539,7 +539,8 @@ e-mail addresses are valid tenant names and are not SPIFFE path segments.
   - TCG EK, AK, IAK and IDevID (`pkg/ca/tcg.go:238`, `:431`, `:661`, `:694`)
     take `CertificateRequest.TenantID`;
   - the xkms servicers pass the authenticated caller's tenant (`callerTenant`,
-    `pkg/xkms/servicer_ca_tcg.go:56`, `:127`, `:158`, `pkg/xkms/servicer_piv.go:135`,
+    `pkg/xkms/servicer_ca_tcg.go:96`, `:127`, `:159`, `:202`,
+    `pkg/xkms/servicer_piv.go:135`,
     and `SignCSR`'s `SignCSRWithSPIFFE` call in `pkg/xkms/servicer_ca.go`);
   - the init ceremony passes go-qrdb's `SignCSROptions.TenantID`
     (`pkg/init/ca_adapter.go:97`) or the system tenant (`:131`), first-boot
@@ -795,8 +796,8 @@ same auxiliary-wiring pattern `SetSSHClient` already used. Before this fix,
 `SetCA`/`SetCABundler` were package-level functions writing a single
 process-wide global that no production composition root ever called, so
 every CA RPC (`GetCACertificate`, `SignCSR`, `IssueCertificate`,
-`RevokeCertificate`, `GenerateCRL`, `IsRevoked`, and the TCG EK/AK/enroll
-variants) answered `codes.Unavailable` over `unix://`, `grpc://` and
+`RevokeCertificate`, `GenerateCRL`, `IsRevoked`, and the TCG CSR and
+enrollment calls) answered `codes.Unavailable` over `unix://`, `grpc://` and
 `grpcs://` regardless of whether a CA was configured. REST was unaffected —
 `pkg/api/rest`'s `Config.CA` was always per-`Server`.
 
@@ -1264,6 +1265,37 @@ not be checked where the hardware's writes serialize. A test pins this
   `ca-certificate`, `ca-crl`, `ca-issue`, `ca-revoke`, `ca-sign-csr`,
   `ca-sign-csr-tls-peer`, `ca-status`, `cert-get`, `cert-list`, `tls-get`,
   `tls-cert-save`, `tls-chain-save`, `tls-cert-delete`.
+
+### CA continuity across a wipe
+
+`test/integration/cacontinuity` proves the `ca-continuity` row. Each case
+starts a real `xkmsd`, keeps its trust file, issues a leaf, deletes the data
+directory and starts `xkmsd` again from the same configuration, now with
+`ca.expected-root-spki` set to the first root (`proveContinuity`). The case
+passes when:
+
+- a client with the old trust file accepts the new REST and gRPC certificates;
+- the old leaf verifies against the root the new server publishes;
+- the root key is the same. With the offline root, every intermediate key is
+  also new, so the wipe really happened.
+
+| Test | Root key held in |
+|---|---|
+| `TestSoftHSMRootSurvivesWipe` | a SoftHSM token (`pkcs11`) |
+| `TestTPMRootSurvivesWipe` | a persistent handle of an swtpm (`tpm2`) |
+| `TestAWSKMSRootSurvivesWipe` | an AWS KMS emulator (`awskms`, `custody: external`) |
+| `TestOfflineRootSurvivesWipe` | the test process; `xkmsd` has the certificate only |
+| `TestPinnedSoftwareRootRefusesToStart` | the data directory: the pinned server must refuse to start |
+
+Run it with `make integration-test-ca-continuity`; CI runs it in integration
+shard 8. A case whose service is missing fails and names the variable it needs.
+
+The cluster CA has its own custody choice (`pkg/trust/clusterca`,
+`clusterStrategyDeps` in `pkg/server/cluster_ca_strategy.go`), and this suite
+does not cover it. The `hsm` strategy signs through the configured `pkcs11`
+backend, and `tpm-kek` wraps the replicated key under a seed sealed to each
+node's TPM, not at a persistent handle. No cluster strategy reaches AWS KMS or
+an offline root; the default, `barrier`, keeps the key in the replicated store.
 
 ### Overlay profile tests
 

@@ -56,6 +56,10 @@ The capabilities you will care about most:
   - **azurekv** — a service principal, or `DefaultAzureCredential`.
   - **vault** — a token; Vault has no other auth method here.
 
+  A program that embeds the SDK can give awskms, gcpkms and azurekv a
+  `cloudidentity.Source` instead, as the setting `credential_source`. The
+  backend then uses only that source's credential and none of the above.
+
   Secret fields in `xkmsd` config are `credential://` references. Each
   backend's keys are listed in
   [`engineering.md`](engineering.md#per-backend-configuration).
@@ -71,13 +75,18 @@ of the PKCS#11 provider module.
 
 If you configure a backend the binary does not have:
 
-- **`xkmsd`** logs `… backend enabled in config but not compiled in` and
-  starts without it. If that backend is also `default_backend`, the server
-  does not start. A configured `pkcs11` or `frost` backend, or an RNG
-  whose `rng.mode` or `rng.fallback_mode` is `pkcs11`, stops the server
-  instead with `server: backend not compiled in: … (use -tags …)`: a restart
+- **`xkmsd`** refuses to start, with an error such as
+  `xkms: backend "vault" is not compiled into this binary; build with WITH_VAULT=1 (build tag "vault")`.
+  This covers an enabled `awskms`, `gcpkms`, `azurekv`, `vault` or `frost`
+  section, and such a backend named by `default_backend`,
+  `backends.frost.secret_backend`, `barrier.strategy`,
+  `credentials.seal_strategy` or, in a cluster of more than one member without
+  `raft_tls` files, `cluster.raft_enrollment.key_backend`. A configured `pkcs11` backend, or an RNG whose
+  `rng.mode` or `rng.fallback_mode` is `pkcs11`, is refused with
+  `server: backend not compiled in: PKCS#11 (use -tags pkcs11)`. A restart
   with that configuration leaves the daemon down until you rebuild or change
-  the configuration.
+  the configuration. `xkmsd init` refuses the same configurations before it
+  writes anything.
 - **An application using the SDK** (`xkms.AutoInitialize`) refuses to start
   with an error such as
   `xkms: backend "vault" is not compiled into this binary; build with WITH_VAULT=1 (build tag "vault")`.

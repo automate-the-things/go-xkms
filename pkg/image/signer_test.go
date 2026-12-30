@@ -78,13 +78,17 @@ func (f *signerFixture) signer(t *testing.T, key crypto.Signer, timestamper Time
 }
 
 // verifier returns a Verifier of f's registry configured by cfg, trusting
-// f's PKI unless cfg names other roots.
+// f's PKI unless cfg names other roots, with nothing revoked unless cfg names
+// a revocation source.
 func (f *signerFixture) verifier(t *testing.T, cfg VerifierConfig[purpose]) *Verifier {
 	t.Helper()
 	cfg.Registry = f.client
 	cfg.Purpose = testPurpose
 	if cfg.Roots == nil {
 		cfg.Roots = f.pki.roots()
+	}
+	if cfg.Revocations == nil {
+		cfg.Revocations = &testRevocations{}
 	}
 	verifier, err := NewVerifier(&cfg)
 	require.NoError(t, err)

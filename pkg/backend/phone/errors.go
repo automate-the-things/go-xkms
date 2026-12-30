@@ -95,7 +95,12 @@ var (
 	// ErrInvalidResponse indicates the phone returned an invalid or unexpected response.
 	ErrInvalidResponse = errors.New("phone backend: invalid response")
 
-	// ErrSigningFailed indicates the phone failed to sign the digest.
+	// ErrDigestNotSupported indicates a signing request that holds only a
+	// digest: the phone hashes what it signs, so it needs the whole message
+	// (crypto.MessageSigner).
+	ErrDigestNotSupported = errors.New("phone backend: signing a digest is not supported, the phone needs the whole message")
+
+	// ErrSigningFailed indicates the phone failed to sign the message.
 	ErrSigningFailed = errors.New("phone backend: signing failed")
 
 	// ErrNilBackend indicates the signer was created with a nil backend reference.

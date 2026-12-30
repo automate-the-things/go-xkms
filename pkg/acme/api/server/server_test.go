@@ -3290,3 +3290,29 @@ func TestConvertAdminTenantToProto_WithAllTimestamps(t *testing.T) {
 	assert.NotNil(t, result.IntermediateCas[0].CreatedAt)
 	assert.NotNil(t, result.IntermediateCas[0].UpdatedAt)
 }
+
+func TestCov90_MCP_GetStats_InternalError(t *testing.T) {
+	mockAdmin := &mockAdminService{
+		getStatsErr: errors.New("stats unavailable"),
+	}
+	server := newTestServer(mockAdmin, nil)
+
+	mcpReq := MCPRequest{
+		JSONRPC: "2.0",
+		Method:  "admin.getStats",
+		ID:      1,
+	}
+	body, _ := json.Marshal(mcpReq)
+
+	req := mcpAuthenticatedRequest(httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewBuffer(body)))
+	rec := httptest.NewRecorder()
+
+	server.handleMCP(rec, req)
+
+	var resp MCPResponse
+	err := json.NewDecoder(rec.Body).Decode(&resp)
+	require.NoError(t, err)
+
+	assert.NotNil(t, resp.Error)
+	assert.Equal(t, -32603, resp.Error.Code)
+}
