@@ -22,7 +22,9 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
+	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 )
 
 // TestUnauthenticatedStatus_EveryHandlerGroup proves every handler group's
@@ -60,4 +62,62 @@ func TestUnauthenticatedStatus_EveryHandlerGroup(t *testing.T) {
 		})
 	}
 	assert.NoError(t, unauthenticatedStatus(fmt.Errorf("other")), "other errors are left to the group's mapper")
+}
+
+// refusingCA answers every CA call the way the service answers a call that
+// carries no caller identity.
+type refusingCA struct{}
+
+func (refusingCA) refuse(op string) error { return fmt.Errorf("%s: %w", op, auth.ErrUnauthenticated) }
+
+func (c refusingCA) GetCACertificate(context.Context, *transport.GetCACertificateRequest) (*transport.GetCACertificateResponse, error) {
+	return nil, c.refuse("get ca certificate")
+}
+
+func (c refusingCA) SignCSR(context.Context, *transport.SignCSRRequest) (*transport.SignCSRResponse, error) {
+	return nil, c.refuse("sign csr")
+}
+
+func (c refusingCA) IssueCertificate(context.Context, *transport.IssueCertificateRequest) (*transport.IssueCertificateResponse, error) {
+	return nil, c.refuse("issue certificate")
+}
+
+func (c refusingCA) RevokeCertificate(context.Context, *transport.RevokeCertificateRequest) (*transport.RevokeCertificateResponse, error) {
+	return nil, c.refuse("revoke certificate")
+}
+
+func (c refusingCA) GenerateCRL(context.Context, *transport.GenerateCRLRequest) (*transport.GenerateCRLResponse, error) {
+	return nil, c.refuse("generate crl")
+}
+
+func (c refusingCA) IsRevoked(context.Context, *transport.IsRevokedRequest) (*transport.IsRevokedResponse, error) {
+	return nil, c.refuse("is revoked")
+}
+
+// TestCAHandlers_NoIdentityIsUnauthenticated proves every CA handler answers
+// a CA refusal for a missing identity as codes.Unauthenticated once a CA is
+// configured, never Internal.
+func TestCAHandlers_NoIdentityIsUnauthenticated(t *testing.T) {
+	s := &Service{}
+	s.SetCA(refusingCA{})
+	ctx := context.Background()
+	calls := map[string]func() error{
+		"GetCACertificate": func() error { _, err := s.GetCACertificate(ctx, &pb.GetCACertificateRequest{}); return err },
+		"SignCSR":          func() error { _, err := s.SignCSR(ctx, &pb.SignCSRRequest{CsrPem: []byte("csr")}); return err },
+		"IssueCertificate": func() error {
+			_, err := s.IssueCertificate(ctx, &pb.IssueCertificateRequest{CommonName: "cn"})
+			return err
+		},
+		"RevokeCertificate": func() error {
+			_, err := s.RevokeCertificate(ctx, &pb.RevokeCertificateRequest{SerialNumber: "0a"})
+			return err
+		},
+		"GenerateCRL": func() error { _, err := s.GenerateCRL(ctx, &pb.GenerateCRLRequest{}); return err },
+		"IsRevoked":   func() error { _, err := s.IsRevoked(ctx, &pb.IsRevokedRequest{SerialNumber: "0a"}); return err },
+	}
+	for name, call := range calls {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, codes.Unauthenticated, status.Code(call()))
+		})
+	}
 }
