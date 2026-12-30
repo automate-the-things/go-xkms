@@ -1205,7 +1205,7 @@ func (h *HandlerContext) UnwrapKeyHandler(w http.ResponseWriter, r *http.Request
 		Metadata:           req.Metadata,
 	})
 	if err != nil {
-		if len(req.ImportToken) > 0 && refuseSpent(w, err) {
+		if refuseSpentImport(w, err) {
 			return
 		}
 		mapKeyOpError(w, err)
@@ -1287,7 +1287,7 @@ func (h *HandlerContext) ImportKeyHandler(w http.ResponseWriter, r *http.Request
 		Sensitive:          req.Sensitive,
 	})
 	if err != nil {
-		if len(req.ImportToken) > 0 && refuseSpent(w, err) {
+		if refuseSpentImport(w, err) {
 			return
 		}
 		mapKeyOpError(w, err)
