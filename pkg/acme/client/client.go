@@ -1215,7 +1215,7 @@ func (c *Client) RevokeCertificate(ctx context.Context, cert *x509.Certificate, 
 
 	err := c.client.RevokeCert(ctx, nil, cert.Raw, reason)
 	if err != nil {
-		return caerrors.InternalServerError("failed to revoke certificate: %v", err)
+		return caerrors.Wrap(caerrors.InternalServer, err, "failed to revoke certificate: %v", err)
 	}
 
 	c.logger.Info("successfully revoked certificate", slog.String("subject", cert.Subject.CommonName))
