@@ -1,6 +1,6 @@
 # FIDO2 / CTAP2 Client — API
 
-> **Status: NORMATIVE** · Feature: `fido2-ctap2` · Repo: `go-xkms` · Last verified: 2026-08-19
+> **Status: NORMATIVE** · Feature: `fido2-ctap2` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 Transport shapes: [`../key-management/api.md`](../key-management/api.md)
 §"How the six transports are shaped".
@@ -23,13 +23,24 @@ party serves, and (b) the FIDO2 auth factor. Both are documented elsewhere:
 |---|---|---|
 | Construct a handler | `fido2.NewHandler(cfg, enumerator)` · `NewHandlerWithLogger(...)` | — |
 | List authenticators | `Handler.ListDevices()` | CTAPHID enumeration |
-| Wait for insertion | `Handler.WaitForDevice(ctx)` | HID hotplug |
+| Wait for insertion | `Handler.WaitForDevice(ctx)` | CTAPHID enumeration, polled every 500 ms |
 | Enroll a credential | `Handler.EnrollKey(cfg)` | CTAP2 `authenticatorMakeCredential` |
 | Assert + derive a key | `Handler.UnlockWithKey(cfg)` | CTAP2 `authenticatorGetAssertion` + `hmac-secret` |
-| Release the device | `Handler.Close()` | — |
+| Assert + get the raw `hmac-secret` output | `Handler.DeriveHMACSecret(cfg)` | the same as `UnlockWithKey` |
+| Run a WebAuthn registration | `ParseWebAuthnRegistrationOptions(optionsJSON, origin)`, then `FIDO2Handler.RegisterWebAuthn(opts)` | CTAP2 `authenticatorMakeCredential` |
+| Run a WebAuthn login | `FIDO2Handler.Assert(ctx, req)` · `AssertWithOptionsAndOrigin(ctx, optionsJSON, origin)` · `AuthenticateWebAuthn(opts)` | CTAP2 `authenticatorGetAssertion` |
+| Pin later ceremonies to one device | `FIDO2Handler.BindDevice(path)` | — |
+| Compute the salt a browser sends for a `prf` evaluation | `WebAuthnPRFSalt(salt)` | — |
+| Close the handler | `Handler.Close()` | — (each ceremony opens and closes its own device) |
 
 Config builders: `DefaultEnrollmentConfig(userName)`,
-`DefaultAuthenticationConfig(credentialID, salt)`.
+`DefaultAuthenticationConfig(credentialID, salt)`. The salt is exactly 32 bytes.
+When `EnrollmentConfig` has no salt, `EnrollKey` draws a random one and returns
+it in the result.
+
+`EnrollmentConfig`, `AuthenticationConfig`, `WebAuthnRegistrationOptions`,
+`WebAuthnAuthenticationOptions` and `WebAuthnAssertionRequest` each have an
+optional `PIN` (`*secure.Secret`) for a key that has a PIN set.
 
 Device layer: `HIDDevice`, `HIDDeviceEnumerator`, `CTAPHIDDevice`,
 `NewCTAPHIDDevice(device, config)`.
@@ -38,7 +49,7 @@ Device layer: `HIDDevice`, `HIDDeviceEnumerator`, `CTAPHIDDevice`,
 
 | Command | Package file | Purpose |
 |---|---|---|
-| `authenticatorGetInfo` | `ctap2.go` | capabilities, backing `xkmsctl fido2 info` |
+| `authenticatorGetInfo` | `ctap2.go` | capabilities, read before each ceremony: `hmac-secret` support, PIN protocol, options |
 | `authenticatorMakeCredential` | `ctap2.go` | enrollment |
 | `authenticatorGetAssertion` | `ctap2.go` | authentication and `hmac-secret` derivation |
 | `authenticatorClientPIN` | `pinuvauth.go` | PIN token exchange for user verification |
@@ -53,11 +64,23 @@ For completeness, the places FIDO2 does reach the network:
 
 | Capability | REST | gRPC / Unix | QUIC | MCP | Embedded |
 |---|---|---|---|---|---|
-| WebAuthn registration ceremony | `POST /api/v1/webauthn/registration/begin` · `/finish` | `BeginRegistration` · `FinishRegistration` | same as REST | **MISSING — docs/13** | `FIDO2Service.*` |
-| WebAuthn authentication ceremony | `POST /api/v1/webauthn/login/begin` · `/finish` | `BeginAuthentication` · `FinishAuthentication` | same as REST | **MISSING — docs/13** | `FIDO2Service.*` |
+| WebAuthn registration ceremony | `POST /api/v1/webauthn/registration/begin` · `/finish` | `BeginRegistration` · `FinishRegistration` | same as REST | excluded; see [`../webauthn/api.md`](../webauthn/api.md) | `FIDO2Service.*` |
+| WebAuthn authentication ceremony | `POST /api/v1/webauthn/login/begin` · `/finish` | `BeginAuthentication` · `FinishAuthentication` | same as REST | excluded | `FIDO2Service.*` |
 
 The SDK also exposes `sdk/go/fido2` and `sdk/go/fido2_hid.go` for callers that
 want the local-device surface through the SDK rather than the package.
+
+These packages are the other side: a software authenticator.
+
+| Package | Purpose | Constructors and main types |
+|---|---|---|
+| `sdk/go/fido2/authenticator` | The authenticator, its CTAPHID handlers and its storage | `NewAuthenticator`, `Config`, `NewAuthenticatorState`, `NewCTAPHIDHandler`, `NewHIDDispatcher`, `NewInteractiveHandler`, `NewAutoGrantHandler`, `NewMemoryStorage`, `NewBackendStorage`, `NewMemoryRPPolicyStore`, `NewBackendRPPolicyStore` |
+| `sdk/go/fido2/keybackend` | Where the authenticator's keys live | `FIDO2KeyBackend`, `NewBackendAdapter`, `NewCompositeBackend`, `NewTPM2AttestingBackend`, `ValidateAttestationCertificate` |
+| `sdk/go/fido2/uhid` | A virtual HID device on Linux | `Open`, `Device`, `CreateConfig`, `DefaultCreateConfig` |
+| `sdk/go/fido2/virtualdevice` | An in-process device for the handler | `NewNativeVirtualDevice`, `NewNativeVirtualDeviceEnumerator`, `NewBackendStorage` |
+
+`NewAutoGrantHandler` approves every request with no user; use it only where
+that is intended, such as tests.
 
 ## Error mapping
 
@@ -76,8 +99,5 @@ Not applicable. `ListDevices()` returns the devices attached to this machine.
 CTAP2 is a FIDO Alliance standard; version negotiation is
 `authenticatorGetInfo`, not something go-xkms defines.
 
-**BREAKING (2026-09-22):** the `hmac-secret` derivation used to have a second,
-insecure form selected by `--legacy-hmac-derivation`. That mode, the flag, and
-`DerivationModeLegacyInsecure` have been deleted outright; the CTAP 2.1 §12.5
-derivation is the only one. `hmac_secret_derivation_test.go` is the suite that
-keeps it honest.
+The CTAP 2.1 §12.5 `hmac-secret` derivation is the only one.
+`hmac_secret_derivation_test.go` is the suite that keeps it honest.

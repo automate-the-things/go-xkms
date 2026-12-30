@@ -8,9 +8,11 @@
 # with it set, a merge_group run under `balanced` takes the merge queue runners
 # first and goes hosted only as overflow: when a job that asks for the label
 # waited past OW and longer than the oldest queued hosted job. lint and image
-# follow that pick in merge_group; preflight, gitleaks and queue-sweep take a
-# queue runner when the label is `merge-queue`, with no hosted overflow. Unset,
-# or any other event, changes nothing. runner-select-tests.py part M.
+# follow that pick in merge_group. Unset, or any other event, changes nothing.
+# runner-select-tests.py part M.
+# ci-template v1.89.1, taken ahead of the full catch-up: preflight, gitleaks and
+# queue-sweep are hosted in every event, whatever the label holds: they have no
+# overflow, and every job waits for preflight.
 # The two suites that import PyYAML, which the queue runners do not have, run
 # in the always-hosted job template-harness.
 # v1.87.0 (owner order 2026-12-26): a push to main whose diff from the
@@ -928,9 +930,9 @@ jobs:
     # v1.76 (Tenant Agent order 17:34Z, item 412): ubuntu-latest on every
     # event. The v1.65/v1.66 CI_RUNNER_POOL=balanced placement and the
     # CI_PREFLIGHT_RUNS_ON fallback described above are withdrawn here.
-    # v1.89.0: a merge_group run with CI_QUEUE_RUNNER_LABEL `merge-queue` starts
-    # on a merge queue unit; every job of the group waits for this one.
-    runs-on: ${{ github.event_name == 'merge_group' && vars.CI_QUEUE_RUNNER_LABEL == 'merge-queue' && fromJSON('["self-hosted","linux","x64","bigdisk","merge-queue"]') || 'ubuntu-latest' }}   # v1.89.0
+    # v1.89.1: so too in a merge_group run; v1.89.0's merge queue unit is
+    # withdrawn (no overflow, and every job of the group waits for this one).
+    runs-on: ubuntu-latest   # v1.76
     # v1.26: a draft PR runs no CI; every job that needs this one skips with it.
     # v1.67: no job-level `if:`. A draft's run reaches the hold step, which
     # holds it (verdict `held`), so CI Gate reports it held, not failed.
@@ -1382,8 +1384,15 @@ jobs:
             echo "runner: $r; runner_docker: $rd; runner_integration: $ri"
             { echo "runner=$r"; echo "runner_docker=$rd"; echo "runner_integration=$ri"; } >> "$GITHUB_OUTPUT"
           }
-          # hosted <why>: no count, so the default, with the reason shown.
+          # hosted <why>: no count, so the default, with the reason shown. A
+          # merge_group run with a valid queue label takes the queue runners
+          # instead: a count that cannot be read is no overflow (#3734).
           hosted() {
+            if [ "$EVENT" = merge_group ] && [ -n "$QEXTRA" ]; then
+              echo "::warning::runner selection: $1; an unreadable count is no overflow, so this merge queue run takes the queue runners"
+              emit "$(selfhosted bigdisk)" "$(selfhosted bigdisk-docker)" "$(selfhosted bigdisk-docker)"
+              exit 0
+            fi
             echo "::warning::runner selection: $1; every job of this run but Integration takes the GitHub-hosted default, ubuntu-latest; Integration keeps bigdisk-docker (Tenant order 2026-11-27 17:18Z) (ci-template v1.54, ruling 1137)"
             emit "$HOSTED" "$HOSTED" "$HOSTED"
             exit 0
@@ -4543,6 +4552,9 @@ jobs:
     # PKCS#11 module suite (4, 5 and 6) builds libxkms_pkcs11.so once, about
     # 190 s. Estimated minutes with both: 1 8.8, 2 9.1, 3 9.2, 4 9.1, 5 9.1,
     # 6 9.0, 7 (challenges alone) 5.3, 8 8.9, 9 (cli alone) 9.2; none over 10.
+    # vtpm-instances (#2888) joined group 8 after that run and is not in its
+    # estimate: its tests take about 3 s, plus one test binary build in the
+    # devcontainer that initceremony has started there.
     strategy:
       fail-fast: false
       matrix:
@@ -4562,7 +4574,7 @@ jobs:
           - shard: 7
             suites: integration-test-challenges
           - shard: 8
-            suites: integration-test-awskms integration-test-frost integration-test-initceremony
+            suites: integration-test-awskms integration-test-frost integration-test-initceremony integration-test-vtpm-instances
           - shard: 9
             suites: integration-test-cli
           - shard: 10
@@ -6430,7 +6442,8 @@ jobs:
   # same packages and tags, on both tiers, and CI Gate needs coverage.
 
   # CUSTOMIZE (go-xkms #2961): one job for the two device test steps that
-  # the enclaveprovider-swtpm and hsm-device jobs ran apart, both unchanged:
+  # the enclaveprovider-swtpm and hsm-device jobs ran apart, both unchanged,
+  # and for the PKCS#11 loader, which needs the same arm64 tools:
   # - pkg/enclaveprovider/tpm conformance tests against swtpm
   #   (`make test-enclaveprovider-swtpm`, #2775): in the run's one toolchain
   #   image (v1.85.0) on a hosted runner, natively on the bigdisk pool.
@@ -6441,6 +6454,10 @@ jobs:
   #   tests then run as arm64 binaries under qemu user-mode emulation. On a
   #   hosted runner the job installs the cross compiler and qemu with apt; a
   #   bigdisk runner must already carry them.
+  # - SPEC row pkcs11-key-protector (#4157): `make
+  #   test-enclaveprovider-pkcs11-layout` runs the tests of
+  #   pkg/enclaveprovider/pkcs11 with CGO_ENABLED=0 on amd64 and, with the
+  #   same cross compiler and qemu, on arm64.
   # Full tier: CI Gate checks it as `full`. Routing as the hsm-device job
   # had: ubuntu-latest on GitHub, where the swtpm tests take their hosted
   # path (the toolchain image), and bigdisk off it, as both jobs had. The
@@ -6660,6 +6677,9 @@ jobs:
           CC: aarch64-linux-gnu-gcc
         run: go test -exec 'qemu-aarch64 -L /usr/aarch64-linux-gnu' -timeout 20m -count=1 -run 'TestHSMDeviceNode' ./pkg/server/
 
+      - name: Prove the PKCS#11 loader's layout without cgo (amd64, and arm64 under emulation)
+        run: make test-enclaveprovider-pkcs11-layout
+
       - name: Tear down
         if: always() && runner.environment == 'github-hosted'
         run: rm -f "$RUNNER_TEMP/gomodauth.env"
@@ -6711,13 +6731,13 @@ jobs:
   # a mismatch fails the job. Any finding fails it, with the secret redacted
   # in the log. A repository's .gitleaks.toml and .gitleaksignore at the
   # root are read; a change to either is reviewed like code. Hosted on
-  # github.com (a merge queue unit in merge_group, v1.89.0), `batch` off it, with a read-only token and no credentials
+  # github.com, `batch` off it, with a read-only token and no credentials
   # persisted. CI Gate checks it as `diff`: required on pull_request and
   # merge_group, skipped on every other event.
   gitleaks:
     name: Gitleaks [pull request diff]
     needs: [preflight]
-    runs-on: ${{ github.event_name == 'merge_group' && vars.CI_QUEUE_RUNNER_LABEL == 'merge-queue' && fromJSON('["self-hosted","linux","x64","bigdisk","merge-queue"]') || github.server_url == 'https://github.com' && 'ubuntu-latest' || 'batch' }}   # v1.89.0: a queue unit in merge_group; v1.80: else hosted
+    runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'batch' }}   # v1.80: hosted, as template-harness
     if: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && !contains(needs.preflight.outputs.mq_skip, ',gitleaks,') }}
     timeout-minutes: 10
     permissions:
@@ -7000,7 +7020,7 @@ jobs:
   # nothing out and runs no repository code. Not in CI Gate's needs.
   queue-sweep:
     name: Queue sweep [merge_group, v1.86.0]
-    runs-on: ${{ github.event_name == 'merge_group' && vars.CI_QUEUE_RUNNER_LABEL == 'merge-queue' && fromJSON('["self-hosted","linux","x64","bigdisk","merge-queue"]') || 'ubuntu-latest' }}   # v1.89.0: a queue unit; API calls only
+    runs-on: ubuntu-latest   # v1.86.0: hosted, API calls only
     if: ${{ github.event_name == 'merge_group' && github.server_url == 'https://github.com' }}
     timeout-minutes: 5
     permissions:

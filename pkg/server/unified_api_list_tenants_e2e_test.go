@@ -42,6 +42,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/apimodule"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/mcptool"
+	"github.com/jeremyhahn/go-xkms/pkg/testing/fipstest"
 )
 
 // listTenantsStub is the tenant service behind the AdminService of
@@ -69,6 +70,10 @@ func (s *listTenantsStub) ListTenants(context.Context, admin.ListTenantsRequest)
 // (TestListTenants_EffectivePermissionsPerListener, pkg/acme/api/server).
 // That difference is kept on purpose (docs/acme-issuance/api.md).
 func TestUnifiedAPIServer_E2E_ListTenantsGrants(t *testing.T) {
+	// In FIPS mode go-qrdb separates duties and its admin cannot create a role.
+	if !fipstest.OutsideFIPS(t) {
+		return
+	}
 	const (
 		listOwn     = qrdbsdk.Permission("tenants:list")
 		listAll     = qrdbsdk.PermissionTenantsListCross

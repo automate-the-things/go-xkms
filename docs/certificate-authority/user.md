@@ -1,6 +1,6 @@
 # Certificate Authority — User Guide
 
-> **Status: NORMATIVE** · Feature: `certificate-authority` · Repo: `go-xkms` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `certificate-authority` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## Prerequisites
 
@@ -64,6 +64,7 @@ xkmsctl ca crl --output current.crl
 ```
 
 Reason codes are RFC 5280's; `1` is `keyCompromise`, `0` is unspecified.
+The CA refuses `7` and any number above `10`: RFC 5280 does not assign them.
 Revocation is not retroactive to anything already trusting the certificate —
 publish the fresh CRL where relying parties actually read it, or revocation has
 no effect in practice.
@@ -110,11 +111,25 @@ called `web-tls` without affecting each other. A key ID cannot contain `/`.
 
 ## Enrolling a device with a TPM
 
-For hardware whose identity is a TPM endorsement key, the flow is EK
-certificate → AK certificate → device enrollment, all under `ca tcg` on the
-API side. The evidence is stored with the CA and can be verified later. Details
-and the attestation semantics are in
-[`../tpm2/user.md`](../tpm2/user.md).
+For hardware whose identity is a TPM endorsement key, the attestation key
+certificate comes from device enrollment. No call issues one from a public key
+alone, because that is no proof the key is in a TPM. Enrollment takes two calls:
+
+1. `ca tcg enroll` (`POST /api/v1/ca/tcg/enroll`) sends the device's packed CSR
+   and returns an enrollment ID and a challenge only that TPM can answer. It
+   issues no certificate.
+2. The device recovers the secret with TPM2_ActivateCredential, and
+   `ca tcg enroll-complete` (`POST /api/v1/ca/tcg/enroll/complete`) sends it
+   back within five minutes. The CA then issues the attestation key (IAK) and
+   device identity (IDevID) certificates.
+
+The EK certificate comes from the TPM's manufacturer or from the ACME challenge
+`endorse-01`: the CA does not issue one from a bare public key, and `ca tcg`
+issues no EK certificate and no standalone AK certificate.
+
+The calls on every transport are in
+[`api.md`](api.md#tcg-enrollment-tcgcaservice), and the attestation semantics
+are in [`../tpm2/user.md`](../tpm2/user.md).
 
 Before any device can enroll an IAK/IDevID (`ca tcg enroll`), the CA needs at
 least one TPM-manufacturer trust anchor configured under
@@ -147,7 +162,7 @@ constraint binds only the trust domain.
 
 | What you see | What it means | What to do |
 |---|---|---|
-| CA verbs return "not implemented" | no CA configured on this server | server-side configuration |
+| CA verbs return "not implemented" or 404 | no CA configured on this server | server-side configuration |
 | "not initialized" | the CA exists in config but was never created | run the init ceremony |
 | certificate validates locally but peers reject it | wrong profile, or the peer got an unfiltered bundle | re-issue with the right `--profile`; for mixed-algorithm CAs give the peer the filtered bundle |
 | chain building fails on the far end | the peer does not have the intermediate | ship the chain, not just the leaf |

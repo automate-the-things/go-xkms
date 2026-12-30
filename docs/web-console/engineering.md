@@ -1,6 +1,6 @@
 # Web Console — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `web-console` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `web-console` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## Exported surface
 
@@ -66,11 +66,12 @@ func (i *Instance) Close(ctx context.Context) error
 ```
 
 `Launch` pre-binds `127.0.0.1:0`, forces `cfg.Protocols = ProtocolsConfig{REST: true}`
-and `cfg.Server.Host = "127.0.0.1"`, composes a `auth.NewStaticTokenAuthenticator`
-(identity `desktop-owner`, tenant `system`, role `admin`) ahead of the
+and `cfg.Server.Host = "127.0.0.1"`, composes an `auth.NewStaticTokenAuthenticator`
+(bound to the go-qrdb user `admin` in the `system` tenant, with that user's
+current roles) ahead of the
 configured authenticator via `auth.NewCompositeAuthenticator`, constructs
 `server.New(cfg, server.WithAuthenticatorDecorator(decorator))`, and starts
-it in a goroutine. Typed error: `LaunchError{Reason, Err}`.
+it before it returns. Typed error: `LaunchError{Reason, Err}`.
 
 ### The desktop shell (`xkms-console`)
 
@@ -84,13 +85,13 @@ The Wails shell ([`web/desktop`](https://github.com/automate-the-things/xkms-con
   coarse so an anonymous scanner cannot fingerprint the deployment further.
 - `GET /api/v1/auth/me` (authenticated) — identity, `roles`, a `permissions`
   map of every resource:action the caller holds, from qrdb's
-  `RBACClient.ListPermissions` (`auth.Authorizer.ListPermissions`, which drops
-  cross-tenant permissions for a tenant identity and tenant-only ones for the
-  system tenant; RBAC-disabled deployments return every registered
+  `RBACClient.ListOwnPermissions` (`auth.Authorizer.ListPermissions`, which
+  returns the names go-qrdb lists for the caller in its tenant and refuses a
+  client that does not answer for the caller; RBAC-disabled deployments return every registered
   permission), and a
   `capabilities` map from `capabilityFlags()` (`webauthn`, `piv_login`,
   `rbac`, `ca`, `tenants`, `passwords`, `platform`,
-  `tpm_policies`, `oidc_credentials`, `cluster`, `ssh`, `frost`, `factors`).
+  `tpm_policies`, `oidc_credentials`, `cluster`, `ssh`, `frost`).
 - `POST /api/v1/auth/login/piv`, `POST /api/v1/auth/refresh`,
   `GET /api/v1/auth/validate`, `POST /api/v1/auth/logout`.
 

@@ -629,8 +629,8 @@ type Server struct {
 	// certificates retries the TLS server certificate (#3405); zero is
 	// defaultCAAwaitRetryInterval.
 	caAwaitRetryInterval time.Duration
-	// revocationLogRetryInterval is how often revocation entries the
-	// transparency log did not take at start are retried; zero is
+	// revocationLogRetryInterval is the first wait before revocation entries
+	// the transparency log did not take at start are retried; zero is
 	// defaultRevocationLogRetryInterval.
 	revocationLogRetryInterval time.Duration
 	// ensureTLSCertFn and upgradeTLSCertFn, when a test sets them, replace
@@ -834,7 +834,66 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 	// Setup logging
 	logger := setupLogger(cfg.Logging)
 
-	// Apply the configured weak-hash policy to pkg/types. This is the
+	// Create context with cancellation
+	ctx, cancel := context.WithCancel(context.Background())
+
+	s := &Server{
+		config:       cfg,
+		keyProviders: make(map[string]types.KeyProvider),
+		backends:     make(map[string]xkms.Backend),
+		logger:       logger,
+		ctx:          ctx,
+		cancel:       cancel,
+		shutdownCh:   make(chan struct{}),
+	}
+
+	// Apply construction options before any subsystem initializes.
+	for _, opt := range opts {
+		opt(s)
+	}
+
+	// The host's modules, whichever option brought them, are checked before
+	// anything is started.
+	if err := checkHostModules(s.extraModules); err != nil {
+		cancel()
+		return nil, err
+	}
+
+	// A boot context cancelled during construction cancels s.ctx, which
+	// ends the sealed-window wait; the watch stops when New returns.
+	if s.bootCtx != nil {
+		stopBootWatch := context.AfterFunc(s.bootCtx, cancel)
+		defer stopBootWatch()
+	}
+
+	// From here a failed step's cancel also waits for the goroutines
+	// construction started (the waits for an offline CA's certificates), so
+	// none uses the storage or the audit logger after New has returned.
+	cancelCtx := cancel
+	cancel = func() {
+		cancelCtx()
+		s.wg.Wait()
+	}
+
+	// A PKCS#11 backend this binary was built without is refused first: the
+	// refusal needs only the validated configuration and the build tags, so
+	// it comes before node seal resolution and storage initialization (which
+	// can wait on an operator's unseal) and before the backend-PIN step
+	// (which would ask for a PIN it could not use).
+	if err := s.refusePKCS11NotCompiledIn(); err != nil {
+		cancel()
+		return nil, &ErrServiceInit{Service: "backends", Err: err}
+	}
+	// So is any other backend the configuration uses that is not compiled in,
+	// whichever key names it.
+	if err := refuseBackendsNotCompiledIn(cfg); err != nil {
+		cancel()
+		return nil, &ErrServiceInit{Service: "backends", Err: err}
+	}
+
+	// Apply the configured weak-hash policy to pkg/types, after the refusals
+	// above: the policy is process-wide, so a refused configuration must not
+	// change it for a service already running in this process. This is the
 	// composition root: pkg/types refuses the collision-broken digests until
 	// something applies a configuration, so a deployment that needs SHA-1/MD5
 	// for legacy interop or PKCS#11 conformance gets them only by setting
@@ -886,57 +945,6 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 			"blob under these mechanisms, so an unwrap success is not evidence the blob came from "+
 			"this service",
 			slog.Any("admitted_key_wrap", types.LegacyKeyWrapNames()))
-	}
-
-	// Create context with cancellation
-	ctx, cancel := context.WithCancel(context.Background())
-
-	s := &Server{
-		config:       cfg,
-		keyProviders: make(map[string]types.KeyProvider),
-		backends:     make(map[string]xkms.Backend),
-		logger:       logger,
-		ctx:          ctx,
-		cancel:       cancel,
-		shutdownCh:   make(chan struct{}),
-	}
-
-	// Apply construction options before any subsystem initializes.
-	for _, opt := range opts {
-		opt(s)
-	}
-
-	// The host's modules, whichever option brought them, are checked before
-	// anything is started.
-	if err := checkHostModules(s.extraModules); err != nil {
-		cancel()
-		return nil, err
-	}
-
-	// A boot context cancelled during construction cancels s.ctx, which
-	// ends the sealed-window wait; the watch stops when New returns.
-	if s.bootCtx != nil {
-		stopBootWatch := context.AfterFunc(s.bootCtx, cancel)
-		defer stopBootWatch()
-	}
-
-	// From here a failed step's cancel also waits for the goroutines
-	// construction started (the waits for an offline CA's certificates), so
-	// none uses the storage or the audit logger after New has returned.
-	cancelCtx := cancel
-	cancel = func() {
-		cancelCtx()
-		s.wg.Wait()
-	}
-
-	// A PKCS#11 backend this binary was built without is refused first: the
-	// refusal needs only the validated configuration and the build tags, so
-	// it comes before node seal resolution and storage initialization (which
-	// can wait on an operator's unseal) and before the backend-PIN step
-	// (which would ask for a PIN it could not use).
-	if err := s.refusePKCS11NotCompiledIn(); err != nil {
-		cancel()
-		return nil, &ErrServiceInit{Service: "backends", Err: err}
 	}
 
 	// Decide whether the qrdb node's own barrier encrypts the data plane (the
@@ -2894,12 +2902,22 @@ func (s *Server) initializeCA() error {
 	return nil
 }
 
-// defaultRevocationLogRetryInterval is the retry interval of
-// flushPendingRevocations.
-const defaultRevocationLogRetryInterval = time.Minute
+// flushPendingRevocations retries first after defaultRevocationLogRetryInterval
+// and then after twice the last wait, up to maxRevocationLogRetryInterval: a log
+// that stays unreachable is not asked forever at the first rate.
+const (
+	defaultRevocationLogRetryInterval = time.Minute
+	maxRevocationLogRetryInterval     = 15 * time.Minute
+)
+
+// nextRevocationLogRetry returns the wait that follows a failed try made after
+// wait.
+func nextRevocationLogRetry(wait time.Duration) time.Duration {
+	return min(2*wait, maxRevocationLogRetryInterval)
+}
 
 // flushPendingRevocations logs the revocations an earlier run recorded and did
-// not log. What the log does not take now is retried on an interval until
+// not log. What the log does not take now is retried, ever less often, until
 // every entry is in it or the server shuts down: a claim a stopped run left
 // on a record lapses only minutes later, and the log may not be up yet.
 func (s *Server) flushPendingRevocations(trustedCA any) {
@@ -2919,19 +2937,21 @@ func (s *Server) flushPendingRevocations(trustedCA any) {
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
+		timer := time.NewTimer(interval)
+		defer timer.Stop()
 		for {
 			select {
 			case <-s.ctx.Done():
 				return
-			case <-ticker.C:
+			case <-timer.C:
 			}
 			if err := flusher.FlushPendingRevocations(s.ctx); err != nil {
 				if s.ctx.Err() != nil {
 					return
 				}
-				s.logger.Warn("Transparency log: revocation entries not appended yet; retrying", "error", err)
+				interval = nextRevocationLogRetry(interval)
+				s.logger.Warn("Transparency log: revocation entries not appended yet; retrying", "retry_in", interval, "error", err)
+				timer.Reset(interval)
 				continue
 			}
 			s.logger.Info("Transparency log: pending revocation entries appended")
@@ -4486,7 +4506,6 @@ func (s *Server) shutdown() error {
 	if s.xkmsService != nil {
 		s.xkmsService.ClearBootstrapListenerKeys()
 	}
-	raftAdv := s.raftClusterAdvertiser
 	metricsSrv := s.metricsServer
 	s.mu.Unlock()
 
@@ -4536,10 +4555,7 @@ func (s *Server) shutdown() error {
 	}
 
 	// Shutdown the Raft cluster-TLS Noise advertiser (first node only)
-	if raftAdv != nil {
-		s.logger.Info("Stopping Raft cluster-TLS advertiser...")
-		raftAdv.Stop()
-	}
+	s.stopRaftClusterAdvertiser()
 
 	// Wait for all goroutines to finish
 	done := make(chan struct{})

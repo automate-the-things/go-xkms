@@ -1,6 +1,6 @@
 # Clustering — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `clustering` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `clustering` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## Exported surface
 
@@ -14,8 +14,8 @@ type ClusterConfig struct {
 	DeploymentID  uint64               `yaml:"deployment_id"`
 	RaftAddress   string               `yaml:"raft_address"`
 	ListenAddress string               `yaml:"listen_address"`
-	AdvertiseHost string               `yaml:"advertise_host"`
 	Peers         string               `yaml:"peers"`
+	MemberIdentities string            `yaml:"member_identities"`
 	Join          bool                 `yaml:"join"`
 	RaftTLS       RaftTLSConfig        `yaml:"raft_tls"`
 	RaftEnrollment RaftEnrollmentConfig `yaml:"raft_enrollment"`
@@ -77,8 +77,13 @@ A multi-member cluster resolves its Raft mTLS material through
 `ErrNilRaftMTLSResolver` (`pkg/embeddednode/node_errors.go`), because there is
 no built-in path that would write a cluster CA key to disk. NewNode passes
 the material to go-qrdb with `qrdbnode.WithRaftMTLS`; `NodeResult.Advertiser`
-hands that advertiser's lifecycle to the caller. `OpenEmbeddedNode` layers the
-deployment's seal posture and storage config over `NewNode`. The SDK
+hands that advertiser's lifecycle to the caller, and a build that fails stops
+the advertiser itself, also when the resolver returned it with an error.
+`pkg/server` stops it with the node, after a failed boot as well as on
+`Shutdown`. `OpenEmbeddedNode` layers the
+deployment's seal posture and storage config over `NewNode`; it always opens a
+standalone node, and appends the caller's `ExtraServerOptions` and
+`ExtraNodeOptions` last, so they override the options it derives. The SDK
 re-exports the builder as `NewDaemonNode` / `DaemonOptions` /
 `DaemonNodeResult` (`sdk/go/daemon.go`).
 
@@ -147,10 +152,10 @@ control plane (`pkg/permission/constants.go` in go-qrdb: `AdminStatus`,
 ## Invariants
 
 - **Clustering requires the `raft` build tag at compile time**, and
-  `storage.backend: "qrdb"` at config time. Neither is optional; the
+  `datastore.mode: "standalone"` at config time. Neither is optional; the
   non-raft build refuses `cluster.enabled=true` outright
   (`ErrClusterRequiresRaftBuild`), and `Config.Validate` refuses
-  `cluster.enabled=true` with any backend other than `"qrdb"`.
+  `cluster.enabled=true` with any other `datastore.mode`.
 - **A raft-tagged binary without `cluster.enabled` still runs standalone.**
   The tag adds capability; it does not change default behavior.
 - **Multi-node Raft always requires mTLS.** `resolveRaftMTLS` is consulted
@@ -160,7 +165,7 @@ control plane (`pkg/permission/constants.go` in go-qrdb: `AdminStatus`,
   node the Raft transport replicates — using it would be circular
   (`ClusterConfig.RaftTLS` doc comment).
 - **Exactly one redirect hop.** The SDK client follows a not-leader response
-  once; a second one is returned to the caller rather than chased, so a
+  that carries the leader's API address once; a second one is returned to the caller rather than chased, so a
   leadership flap cannot loop.
 - **The Unix socket transport never follows redirects** — a local socket
   client has no network credentials to re-present to a remote leader, so it
@@ -168,12 +173,17 @@ control plane (`pkg/permission/constants.go` in go-qrdb: `AdminStatus`,
 - **`waitForClusterLeader` gates readiness only when `Cluster.Enabled`.**
   Standalone nodes never wait on a leader election.
 
+- **Boot-time writes wait out a leader change.** The first-boot and TLS
+  server certificate writes go through `retryNotLeader`
+  (`pkg/server/leader_retry.go`): a not-leader refusal is retried for up to
+  90 s, with a backoff from 250 ms to 2 s.
+
 ## Error semantics
 
 | Condition | Type / mechanism | Notes |
 |---|---|---|
 | `cluster.enabled` on a non-`raft` build | `ErrClusterRequiresRaftBuild` (`pkg/embeddednode/node_errors.go`) | "embeddednode: clustering requires building with -tags raft" |
-| `cluster.enabled` with a non-`qrdb` storage backend | `Config.Validate` error | "cluster.enabled requires storage.backend \"qrdb\"" |
+| `cluster.enabled` with `datastore.mode` other than `standalone` | `Config.Validate` error | "cluster.enabled requires datastore.mode \"standalone\"" |
 | `node_id` unset / `raft_address` unset / `peers` empty or malformed | `Config.Validate` error, or `*errs.Message` from `ClusterConfig.Members()` | e.g. `"cluster: peer %q is not in nodeID=address form"` |
 | bootstrapping node's own `node_id` missing from `peers` (when `join=false`) | `Config.Validate` error | must list itself when bootstrapping |
 | partial `raft_tls` (one or two of the three PEM paths set) | `ErrClusterRaftTLSIncomplete` (`pkg/config/config.go`) | all three or none |
@@ -187,17 +197,17 @@ control plane (`pkg/permission/constants.go` in go-qrdb: `AdminStatus`,
 
 | Field | YAML Key | Env Var | Type | Description |
 |-------|----------|---------|------|-------------|
-| Enabled | `enabled` | `XKMS_CLUSTER_ENABLED` | bool | Turns on Raft clustering. Requires `Storage.Backend == "qrdb"`. |
+| Enabled | `enabled` | `XKMS_CLUSTER_ENABLED` | bool | Turns on Raft clustering. Requires `Datastore.Mode == "standalone"`. |
 | NodeID | `node_id` | `XKMS_CLUSTER_NODE_ID` | uint64 | This node's unique Raft replica ID within the shard. Must be non-zero and unique across the cluster. |
 | ShardID | `shard_id` | `XKMS_CLUSTER_SHARD_ID` | uint64 | The Raft shard (group) identifier. Defaults to 1. |
-| DeploymentID | `deployment_id` | (config only) | uint64 | Isolates clusters that share a network. Optional; defaults to 0. |
+| DeploymentID | `deployment_id` | `XKMS_CLUSTER_DEPLOYMENT_ID` | uint64 | Isolates clusters that share a network. Optional; defaults to 0. |
 | RaftAddress | `raft_address` | `XKMS_CLUSTER_RAFT_ADDRESS` | string | This node's advertised address for Raft peer communication. |
 | ListenAddress | `listen_address` | `XKMS_CLUSTER_LISTEN_ADDRESS` | string | The address to bind for Raft communication. Defaults to `RaftAddress`. |
-| AdvertiseHost | `advertise_host` | (config only) | string | Host/IP clients use to reach this node's xkms APIs. Defaults to the host portion of `raft_address`. |
 | Peers | `peers` | `XKMS_CLUSTER_PEERS` | string | Comma-separated `nodeID=address` list of initial members. |
+| MemberIdentities | `member_identities` | `XKMS_CLUSTER_MEMBER_IDENTITIES` | string | Comma-separated `nodeID=spki:<sha256-hex>` list of the other members' Raft identities. A bootstrapping node names every initial member, a joining node at least one existing member. |
 | Join | `join` | `XKMS_CLUSTER_JOIN` | bool | `false` bootstraps a new cluster; `true` joins an existing one. |
 | RaftTLS.{CACertFile,CertFile,KeyFile} | `raft_tls.*` | `XKMS_CLUSTER_RAFT_TLS_*` | string | Raft peer mTLS material; all three or none (`ErrClusterRaftTLSIncomplete` on a partial set). |
-| RaftEnrollment.* | `raft_enrollment.*` | (config only, mostly) | — | Auto-provisioned Raft mTLS — see user.md. |
+| RaftEnrollment.* | `raft_enrollment.*` | `XKMS_CLUSTER_RAFT_ENROLLMENT_*` | — | Auto-provisioned Raft mTLS — see user.md. |
 
 Environment variables follow the `XKMS_<PATH>` rule (nesting joined by
 underscores). Confirmed in real deployment fixtures
@@ -206,17 +216,15 @@ underscores). Confirmed in real deployment fixtures
 `XKMS_CLUSTER_RAFT_ADDRESS`, `XKMS_CLUSTER_LISTEN_ADDRESS`,
 `XKMS_CLUSTER_PEERS`, `XKMS_CLUSTER_JOIN`,
 `XKMS_CLUSTER_RAFT_TLS_CA_CERT_FILE`, `_CERT_FILE`, `_KEY_FILE`.
-`deployment_id`, `advertise_host`, and every `raft_enrollment.*` field are
-config-file-only in the fixtures examined (no environment variable observed
-in use), though the general `XKMS_<PATH>` rule would still resolve them if
-set.
+Every other `cluster.*` key resolves by the same rule (`registerEnvKeys`,
+`pkg/config/load.go`).
 
-### Validation (`pkg/config`, `Config.Validate`, ~line 1579)
+### Validation (`Config.Validate`, `pkg/config/config.go:1919-1950`)
 
 ```go
 if c.Cluster.Enabled {
 	// ShardID defaults to 1 if zero.
-	// storage.backend must equal "qrdb" (case-insensitive).
+	// datastore.mode must equal "standalone" (case-insensitive).
 	// NodeID must be non-zero.
 	// RaftAddress must be non-empty.
 	// Peers must parse and be non-empty.
@@ -261,10 +269,36 @@ pre-sign hook `handlers.NewClusterNodeURISANHook(trustDomain, members)`
 hold, and otherwise adds nothing:
 
 - the order is a TCG-CSR-IDEVID order;
+- the order carries one identifier and one authorization. The CSR may answer
+  any `enroll-01` activation of its order, so with two devices the address
+  could be one device's and the certified key the other's. A joiner orders one;
 - `enroll-01` is the order's only validated challenge
   (`OrderPreSignHookContext.ValidatedChallenges`), so a TPM proved the key;
 - the order's `permanent-identifier` is exactly one of the configured member
   addresses — host **and** port.
+
+The hook grants the URI as a name, in `OrderPreSignHookContext.URIs`, and
+returns no extension. The CA encodes it in the IDevID's one `subjectAltName`
+extension, beside the two otherNames of TCG DevID v1 r12 §8.1; the IAK
+certificate does not carry it. A hook that returns a finished `subjectAltName`
+extension instead gets no certificate: the CA refuses it beside otherNames
+(`pkg/ca/issuance.go`).
+
+A name that a hook granted is in the certificate, or there is no certificate.
+`withURISANs` (`hooks_urisan.go`) hands the names to the CA for a
+TCG-CSR-IDEVID order and for an ordinary order. It aborts finalization before
+anything is signed in two cases:
+
+- a granted URI is nil, not absolute (as with an empty trust domain) or not an
+  IA5String;
+- a URI was granted and any hook returned a `subjectAltName` extension, which
+  would take the place of the names.
+
+The delivered chain is the IAK certificate, the IDevID certificate, then the
+issuer that signed them and its parents up to the root. With
+`raft_enrollment.cluster_ca_cn` set that issuer may be a sibling of the
+CA's default issuer, so the server follows its own path (`appendIssuerPath`,
+`order_finalize.go`) and not the CA bundle, which is the default issuer's chain.
 
 `cmd/xkmsd` registers the hook only when `cluster.enabled` and
 `raft_enrollment.acme.enabled` are both set, with `members` taken from
@@ -278,6 +312,12 @@ leaf without that URI fails the join with `*clusterca.ErrSPIFFEMismatch`
 `enroll-01` dials the identifier's **host** on the challenge port (default
 `8080`, `raft_enrollment.acme.challenge_port`), never the Raft port; the
 identity it compares and records stays the full `host:port`.
+
+The joiner takes intermediates from the bootstrapped anchor and from the
+delivered chain (`adoptEnrollment`), and caches and presents its leaf with the
+ones on its path. The roots of the bootstrapped anchor stay the only trust
+anchors: a chain that ends at another root fails with
+`*clusterca.ErrAnchorMismatch`, whatever root was delivered with it.
 
 A joiner's `key_backend: tpm2` resolves through `NewNodeLocalBackends` to a
 backend that exposes the shared TPM (`tpmNodeBackend`,
@@ -336,7 +376,7 @@ Every node's data is the same replicated `qrdb` datastore described in
 clustering does not add a second store. The cluster CA's own bootstrap
 keystore is the one exception — it must exist **before** the replicated
 datastore does, so it lives node-local under
-`<Storage.Path>/cluster-ca` (`clusterCACacheSubdir`,
+`<datastore.path>/cluster-ca` (`clusterCACacheSubdir`,
 `pkg/server/cluster_ca_adopt.go`) in every TrustedCA mode, protected by the
 seal strategies above rather than the barrier. The CA keys stay in that
 sealed keystore and are used only through the TrustedCA's `crypto.Signer`; no
@@ -344,9 +384,8 @@ mode writes a `ca-key.pem`.
 
 ## Test strategy
 
-- **Unit** — `pkg/config/cluster_test.go`; `pkg/server/cluster_advertise_test.go`,
-  `cluster_ca_strategy_test.go`, `qrdb_node_cluster_test.go`,
-  `qrdb_node_cluster_hw_test.go`, `qrdb_node_cluster_acme_test.go`,
+- **Unit** — `pkg/config/cluster_test.go`; `pkg/server/cluster_ca_strategy_test.go`, `qrdb_node_cluster_test.go`,
+  `qrdb_node_cluster_acme_test.go`,
   `node_seal_test.go`, `node_seal_simulator_test.go`,
   `tenant_node_barrier_test.go`; `pkg/embeddednode/node_standalone_test.go`,
   `node_options_test.go` (a standalone node starts and round-trips a write),
@@ -365,9 +404,8 @@ mode writes a `ca-key.pem`.
 - **Integration** (`test/integration/cluster/`) — `cluster_test.go`,
   `cluster_cas_test.go`, `cluster_crypto_test.go`, `cluster_crypto_ops_test.go`,
   `cluster_resilience_test.go` (leader failover, node restart/rejoin),
-  `standalone_test.go`, `cluster_rest_api_test.go` (the 3-node cluster and
-  standalone harnesses, proving the REST surface's status/members agree
-  with go-qrdb's own `/peers` admin-plane view); driven by
+  `standalone_test.go` (the standalone harness); membership and leadership
+  are read from the node's admin-plane `/peers`; driven by
   `docker-compose.yml` (3 nodes) and `Dockerfile.xkmsd` (builds with
   `-tags "raft pkcs8 codec_cbor codec_json codec_msgpack"`).
 - **Makefile target** — `integration-test-cluster`: "Run 3-node Raft cluster +
@@ -376,9 +414,13 @@ mode writes a `ca-key.pem`.
   restart/rejoin catch-up, standalone lifecycle)".
 - **Node identity from enroll-01** — unit:
   `pkg/acme/server/handlers/hooks_urisan_test.go` (member, non-member,
-  other challenge, port mismatch), `challenge_dial_host_test.go` (enroll-01
-  dials the identifier's host), `cmd/xkmsd/acme_test.go` (hook registration),
-  `pkg/trust/clusterca/acme_tpm_sim_test.go`
+  other challenge, port mismatch, second authorization),
+  `cluster_member_san_test.go` (certificates issued through the hook and a CA
+  together: one `subjectAltName`, two devices, the signing issuer's chain, and
+  the hook results that abort finalization), `challenge_dial_host_test.go`
+  (enroll-01 dials the identifier's host), `cmd/xkmsd/acme_test.go` (hook registration),
+  `pkg/trust/clusterca/enrolled_chain_test.go` (a sibling cluster issuer,
+  another root, another key), `pkg/trust/clusterca/acme_tpm_sim_test.go`
   (`TestNodeLocalBackends_ReusesSharedTPMForHardwareKeys`, `tpm_simulator`
   tag). Integration: `test/integration/clusterca/` — a first node advertises
   the anchor, and a joiner with a simulated TPM enrolls over enroll-01 against

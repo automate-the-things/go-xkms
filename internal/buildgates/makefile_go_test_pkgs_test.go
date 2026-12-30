@@ -223,6 +223,22 @@ func TestUnitTestPkgsBuildWithBatchRaceTags(t *testing.T) {
 	}
 }
 
+// TestUnitTestPkgsRaceJobRunsTheKubernetesPlugin asserts batch.yml's RACE_TAGS
+// carry the kubernetes tag and that make unit-test-pkgs, under them, lists the
+// KMS v2 plugin's packages, so the race job runs their tests (#3071).
+func TestUnitTestPkgsRaceJobRunsTheKubernetesPlugin(t *testing.T) {
+	raceTags := batchRaceTags(t)
+	if !slices.Contains(strings.Fields(raceTags), "kubernetes") {
+		t.Errorf("batch.yml's RACE_TAGS %q has no kubernetes tag", raceTags)
+	}
+	got := nonEmptyLines(runGoTestPkgsMake(t, "unit-test-pkgs", "RACE_TAGS="+raceTags))
+	for _, pkg := range kubernetesOnlyPkgs {
+		if !slices.Contains(got, pkg) {
+			t.Errorf("make unit-test-pkgs RACE_TAGS=%q leaves out %s", raceTags, pkg)
+		}
+	}
+}
+
 func TestGoTestPkgsSelectionListsExactlyThosePackages(t *testing.T) {
 	want := goListPkgs(t, strings.Fields(goTestPkgsPair)...)
 	if len(want) != 2 {
@@ -376,13 +392,13 @@ func TestGoTestPkgsLintLintsEveryModule(t *testing.T) {
 		if calls, err := os.ReadFile(called); err == nil {
 			t.Fatalf("make -n lint %s%q ran actionlint:\n%s", sel, goTestPkgsPair, calls)
 		}
-		_, loop, ok := strings.Cut(out, "for m in ")
-		if !ok {
-			t.Fatalf("make -n lint %s%q printed no module loop:\n%s", sel, goTestPkgsPair, out)
-		}
-		loop, _, _ = strings.Cut(loop, ";")
-		if got := strings.Fields(loop); strings.Join(got, " ") != strings.Join(want, " ") {
-			t.Errorf("make -n lint %s%q lints modules %v, want every LINT_MODULES module %v", sel, goTestPkgsPair, got, want)
+		// Each pass reaches scripts/run-passes.sh labelled
+		// 'golangci-lint (<module>)', so every LINT_MODULES module must be
+		// named there whatever the selection.
+		for _, m := range want {
+			if !strings.Contains(out, "'golangci-lint ("+m+")") {
+				t.Errorf("make -n lint %s%q does not lint module %s, want every LINT_MODULES module %v", sel, goTestPkgsPair, m, want)
+			}
 		}
 	}
 }

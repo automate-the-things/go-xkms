@@ -1,6 +1,6 @@
 # Attestation Verifier — API
 
-> **Status: NORMATIVE** · Feature: `attestation-verifier` · Module: `go-xkms` · Last verified: 2026-12-04
+> **Status: NORMATIVE** · Feature: `attestation-verifier` · Module: `go-xkms` · Last verified: 2026-12-27
 
 Transport shapes:
 [`../key-management/api.md`](../key-management/api.md).
@@ -11,23 +11,24 @@ Transport shapes:
 (its `appraisal` subpackage's signing-key and appraisal verbs do; see
 [below](#repository-signing-keys) and
 [the appraisal section](#endorsements-reference-values-and-quote-appraisal)).
-It runs inside the handler for one existing capability — `SignCSR` — gating
-whether that call succeeds, not exposing a new one. The route itself is
+It runs inside existing capabilities — `SignCSR`, TCG device enrollment and
+the ACME `device-attest-01` challenge — gating whether they succeed, not
+exposing a new one. The route itself is
 documented in [`../certificate-authority/api.md`](../certificate-authority/api.md):
 
 | Capability | REST | gRPC / Unix | QUIC | MCP | Embedded | Auth |
 |---|---|---|---|---|---|---|
-| Sign CSR | `POST /api/v1/ca/sign-csr` | `SignCSR` | same as REST | **MISSING — docs/13** | `SignCSR` | `certs:generate` |
+| Sign CSR | `POST /api/v1/ca/sign-csr` | `SignCSR` | same as REST | `xkms.ca.sign-csr` | `SignCSR` | `certs:issue` |
 
 ## The fields this feature reads on that request
 
-`transport.SignCSRRequest` (`pkg/api/transport/types.go:1327-1333`) carries
-four optional fields, present on every transport that reaches `SignCSR`
+`transport.SignCSRRequest` (`pkg/api/transport/types.go:1505-1509`) carries
+five optional fields, present on every transport that reaches `SignCSR`
 because they live on the shared request struct, not a REST-only body:
 
 | Field | JSON | Meaning |
 |---|---|---|
-| `AttestationFormat` | `attestation_format` | wire format tag: `"tpm2"`, `"yubikey-piv"`, `"android-key-attestation"` |
+| `AttestationFormat` | `attestation_format` | wire format tag: `"tpm2"`, `"yubikey-piv"`, `"android-key-attestation"`, `"dice"` |
 | `AttestationChain` | `attestation_chain` | leaf-first DER certificate chain |
 | `AttestationData` | `attestation_data` | format-specific evidence (carried through; not read by this feature — see below) |
 | `AttestationSig` | `attestation_sig` | signature over `AttestationData` (likewise carried through, not read here) |
@@ -39,7 +40,7 @@ format with no configured verifier is `ErrAttestationFormatNotConfigured` if
 *some* formats are configured, or `ErrAttestationNotConfigured` if *none*
 are — the distinction exists so an operator can tell "this deployment has no
 attestation anchors at all" from "this deployment has anchors, but not for
-what you sent" (`servicer_ca.go:306-318`).
+what you sent" (`pkg/xkms/servicer_ca.go:528-544`).
 
 `AttestationData`/`AttestationSig` are accepted on the wire but not consumed
 by `verifyCSRAttestation`/`enforceAttestationInvariants` — those two fields
@@ -66,9 +67,9 @@ Appraiser wired, each returns `ErrNotConfigured`.
 
 USB returns `ErrNotSupported`. A repository path contains slashes
 (`"org/app"`), so the REST routes take it as the `repository` query
-parameter (`pkg/api/rest/wire/signing_key.go:16`–`:30`). The gRPC methods
-are `pkg/api/grpc/proto/xkmsv1/xkms.proto:1020`–`:1047`. MCP routes them in
-`pkg/api/mcp/server.go:556`–`:561`. The TypeScript SDK serves them as
+parameter (`pkg/api/rest/wire/signing_key.go:16-30`). The gRPC methods
+are `pkg/api/grpc/proto/xkmsv1/xkms.proto:1105`–`:1134`. MCP routes them in
+`pkg/api/mcp/server.go:562`–`:567`. The TypeScript SDK serves them as
 `client.signingKeys` (`sdk/ts/src/clients/signingKey.ts`).
 
 Fields (JSON): a binding is `repository`, `key_id`, `backend` (omitted when
@@ -82,25 +83,30 @@ the release key `release-signing`.
 | caller lacks the permission | `ErrSigningKeyForbidden` | permission denied (403) |
 | bad repository path, key ID or backend; nil request | `ErrInvalidRepository`, `ErrInvalidSigningKey`, `ErrNilRequest` | invalid argument (400) |
 | get or delete of an unbound repository | `ErrRecordNotFound` | not found (404) |
+| store failure | `ErrStoreUnavailable` | unavailable (503) |
+| signing with a key or backend that does not exist | `xkms.ErrKeyNotFound`, `xkms.ErrBackendNotFound` | not found (404) |
+| signing a CoRIM that does not parse | `refvalue.ErrMalformed` | invalid argument (400) |
+| signing with a key type COSE cannot use, or a bound key version that is gone or changed | `refvalue.ErrUnsupportedKey`, `KeyVersionMissingError`, `RepositorySigningKeyChangedError` | failed precondition (409) |
 
-The classes come from `apierrors.SigningKeySentinelClasses`
-(`pkg/api/apierrors/tables.go:335`).
+The classes come from `apierrors.SigningKeyClassOf`
+(`pkg/api/apierrors/tables.go:370`); a key-policy refusal has the class it has
+on every other signing call.
 
 ## Endorsements, reference values and quote appraisal
 
 The appraisal verbs of `XKMSService` (`pkg/xkms/servicer_attestation.go`)
 are served over REST, QUIC, MCP, gRPC, the Unix socket and the embedded transport. Routes are declared at
-`pkg/api/rest/routes.go:518-530`, handled in
-`pkg/api/rest/handlers_attestation_appraisal.go:73-128` and called through
-`pkg/api/rest/wire/attestation_appraisal.go:53-132`. Every sdk/go `Client` carries them
+`pkg/api/rest/routes.go:530-538`, handled in
+`pkg/api/rest/handlers_attestation_appraisal.go:152-238` and called through
+`pkg/api/rest/wire/attestation_appraisal.go:55-148`. Every sdk/go `Client` carries them
 (`transport.Client` embeds `AttestationAppraisalService`, re-exported at
 `sdk/go/attestation_appraisal.go:38`). A write sent to a follower is answered
 with the leader redirect before any other error.
 QUIC rides the same REST wire client
-(`pkg/api/transport/quic/transport_attestation_appraisal.go:26-32`). MCP
-routes the tools in `pkg/api/mcp/server.go:572-579`, handles them in
-`pkg/api/mcp/handlers_attestation_appraisal.go:36-113` and calls them from
-`pkg/api/transport/mcp/transport_attestation_appraisal.go:32-110`.
+(`pkg/api/transport/quic/transport_attestation_appraisal.go:27-32`). MCP
+routes the tools in `pkg/api/mcp/server.go:571-578`, handles them in
+`pkg/api/mcp/handlers_attestation_appraisal.go:55-115` and calls them from
+`pkg/api/transport/mcp/transport_attestation_appraisal.go:45-91`.
 
 | Method and path | Verb | REST | gRPC / Unix | QUIC | MCP | Embedded | Auth |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -114,33 +120,57 @@ routes the tools in `pkg/api/mcp/server.go:572-579`, handles them in
 | `POST /api/v1/attestation/appraise` | `AppraiseAttestationQuote` | yes | yes | same as REST | `attestation.appraise` | yes | `attestation_verifier:verify` |
 
 An MCP delete returns its request; the MCP error codes follow the same
-classes (`pkg/api/mcp/handlers_attestation_appraisal.go:42-50`); a refused
+classes (`pkg/api/mcp/handlers_attestation_appraisal.go:43-52`); a refused
 evidence error's message starts with `EVIDENCE_REFUSED: `.
 
 USB: a USB device holds no tenant endorsements or reference values, so each
 of the 8 verbs returns `ErrNotSupported`
-(`pkg/api/transport/usb/transport_attestation_appraisal.go:29-67`).
+(`pkg/api/transport/usb/transport_attestation_appraisal.go:30-67`).
 
 ### Device evidence
 
-The Verifier appraises quotes only. It does not appraise Android key
-attestation chains or TPM EK certificates: no library method and no verb
-does, and the `android-root` and `ek-root` endorsement kinds are stored for
-the relying party's own use of `pkg/attestation` (`VerifyAndroidDeviceKey`,
-which requires an allow-listed application).
+The Verifier appraises TPM quotes. It does not appraise Android key
+attestation chains: no library method and no verb does, and the
+`android-root` endorsement kind is stored for the relying party's own use of
+`pkg/attestation` (`VerifyAndroidDeviceKey`, which requires an allow-listed
+application).
+
+A quote request may carry the TPM's EK certificate. It is not a check of its
+own: with the AK certificate it decides the result's `root_class`
+(`pkg/attestation/appraisal/verifier.go:1526`). An EK certificate the AK
+certificate does not name is not used.
+
+### Appraise request
+
+`AppraiseQuoteRequest` (`pkg/attestation/appraisal/verifier.go:211-262`):
+
+| JSON | Required | Meaning |
+| --- | --- | --- |
+| `ak_certificate_pem` | yes | AK certificate, leaf first, then its intermediates |
+| `quote`, `signature`, `nonce` | yes | marshaled `TPMS_ATTEST`, the AK's signature over it, and the qualifying data it must carry |
+| `pcrs` | yes | the values read for the quoted selection |
+| `reference_values` | yes | name of the stored reference values |
+| `ek_certificate_pem` | no | EK certificate, leaf first, then its intermediates |
+| `event_log` | no | TCG crypto-agile event log |
+| `pcr_bank` | no | bank the PCRs were quoted in; read with `launch_log` |
+| `launch_log` | no | node measurement log; each quoted register it logs launches on is judged as a launch register |
+| `ima_log` | no | kernel binary IMA list (`ima-ng`, `ima-sig`, `ima-modsig`, `ima-buf`), proven against quoted register 10; the gRPC client refuses a request that carries it, use REST or QUIC |
+
+An absent `launch_log` or `ima_log` is not the same as an empty one: an empty
+one is evidence and is judged.
 
 ### gRPC and the Unix socket
 
-The gRPC RPCs are declared at `pkg/api/grpc/proto/xkmsv1/xkms.proto:1049-1089`,
+The gRPC RPCs are declared at `pkg/api/grpc/proto/xkmsv1/xkms.proto:1138-1177`,
 each with a `qrdb.v1.permission` option equal to the Auth column above. The
-`Service` serves them at `pkg/api/grpc/service_attestation_appraisal.go:83-197`
+`Service` serves them at `pkg/api/grpc/service_attestation_appraisal.go:84-197`
 and classifies errors with the shared table below
-(`pkg/api/grpc/service_attestation_appraisal.go:64-76`). The Unix socket
-registers the same `Service` (`pkg/api/unix/grpc_server.go:337`). The gRPC and
+(`pkg/api/grpc/service_attestation_appraisal.go:65-77`). The Unix socket
+registers the same `Service` (`pkg/api/unix/grpc_server.go:346`). The gRPC and
 Unix transports call the RPCs through `pbconv.AttestationAppraisalClient`
-(`pkg/api/grpc/pbconv/attestation_appraisal.go:304`), from
-`pkg/api/transport/grpc/transport_attestation_appraisal.go:27-110` and
-`pkg/api/transport/unix/transport_attestation_appraisal.go:27-110`.
+(`pkg/api/grpc/pbconv/attestation_appraisal.go:450`), from
+`pkg/api/transport/grpc/transport_attestation_appraisal.go:39-110` and
+`pkg/api/transport/unix/transport_attestation_appraisal.go:39-110`.
 
 | RPC | Request | Response | Permission |
 | --- | --- | --- | --- |
@@ -176,11 +206,11 @@ server is built with an `XKMSService`; a service without an Appraiser answers
 | `qrdbsdk.PermissionDeniedError` (the service's own authorization check) | PermissionDenied | 403, under a fixed message without the authorizer's reason |
 
 The table is `apierrors.AttestationAppraisalSentinelClasses`
-(`pkg/api/apierrors/tables.go:383-406`); REST, MCP and gRPC all classify
-through `apierrors.AttestationAppraisalClassOf` (`pkg/api/apierrors/tables.go:411`).
+(`pkg/api/apierrors/tables.go:398-421`); REST, MCP and gRPC all classify
+through `apierrors.AttestationAppraisalClassOf` (`pkg/api/apierrors/tables.go:425`).
 A store failure is shown as the bare `ErrStoreUnavailable` and a signer
 refusal without the bound key ID (`apierrors.AttestationAppraisalClientError`,
-`pkg/api/apierrors/tables.go:420`).
+`pkg/api/apierrors/tables.go:435`).
 
 ## Host and container evidence (embedded)
 
@@ -199,38 +229,68 @@ entry in `AKIntermediates` is refused with `ErrInvalidAKIntermediate`.
 [`../key-management/api.md`](../key-management/api.md). This folder does not
 repeat that row.
 
+## Go SDK packages
+
+| Package | Purpose | Constructors and main types |
+|---|---|---|
+| `sdk/go/attestation/appraisal` | Appraises evidence in process; links no client transport or server package | `NewAppraiser`, `NewStore`, `NewMeasurementLog`, `NewResults`, `NewDAOResultStore`, `Appraiser`, `AppraisalCheck`, `AppraisalOutcome`, `AppraiseQuoteRequest`, `ContainerEvidence`, `AttestationResult`, `Endorsement`, `EvidenceRefusedError` |
+| `sdk/go/attestation/android` | Android key attestation | `SecurityLevel`, `SecurityLevelSoftware`, `SecurityLevelTrustedEnvironment`, `SecurityLevelStrongBox`, `StatusList`, `ErrNonceMismatch` |
+| `sdk/go/userverify` | One-time local user verification: a challenge is answered once and expires | `NewChallenge`, `Challenge`, `Verify`, `ChallengeLifetime`, `ErrChallengeAnswered`, `ErrChallengeExpired`, `ErrNonceFailed`, `ErrVerificationFailed`, `ErrIncomplete` |
+
 ## Error mapping
 
-| Condition | Sentinel | HTTP-equivalent shape |
+None of these sentinels has a row of its own in the REST and gRPC error
+tables, so REST answers 500 (`pkg/api/rest/handlers_ca.go:401`) and gRPC
+answers `Internal` (`pkg/api/grpc/service_ca.go:175`). An embedded caller
+tests them with `errors.Is`.
+
+| Condition | Sentinel | REST |
 |---|---|---|
-| no attestation anchors configured for any format | `ErrAttestationNotConfigured` | 400-class, `errs.Detail` |
-| anchors configured, but not for the requested format | `ErrAttestationFormatNotConfigured` | 400-class |
-| empty attestation chain | `ErrAttestationVerificationFailed` | 400-class |
-| chain fails to parse, or fails structural/anchoring validation | `ErrAttestationVerificationFailed` (wrapping `VerifyChainAnchored`'s cause, e.g. `ErrNoTrustAnchors`/`ErrChainNotAnchored`) | 400-class |
-| evidence does not bind to the CSR's key | `ErrAttestationKeyNotBound` (wraps `attestation.ErrKeyNotBound`) | 400-class |
-| challenge does not match / format cannot carry one but got one (formats other than `dice`) | `ErrAttestationStale` (wraps `attestation.ErrStaleEvidence`) | 400-class |
-| `dice`: the nonce does not match, or the request carries none | `ErrAttestationStale` (wraps `dice.ErrNonceMismatch` or `dice.ErrNonceRequired`) | 400-class |
-| `dice`: the leaf carries no claims set | `ErrAttestationVerificationFailed` (wraps `dice.ErrUccsEvidenceNotFound`); `AllowUnboundAttestationFormats(true)` does not cover it | 400-class |
-| format's binding mechanism cannot be checked with the evidence given | `ErrAttestationUnbindableFormat` (wraps `attestation.ErrBindingUnavailable`, unless `AllowUnboundAttestationFormats(true)` is set) | 400-class |
-| a verifier registered with no trust anchors | `ErrAttestationVerifierInvalid` — refused at `SetAttestationVerifiers`, before any request can hit it | fatal at server startup, not a request-time error |
+| no attestation anchors configured for any format | `ErrAttestationNotConfigured` | 500 |
+| anchors configured, but not for the requested format | `ErrAttestationFormatNotConfigured` | 500 |
+| empty attestation chain | `ErrAttestationVerificationFailed` | 500 |
+| chain fails to parse, or fails structural/anchoring validation | `ErrAttestationVerificationFailed` (wrapping `VerifyChainAnchored`'s cause, e.g. `ErrNoTrustAnchors`/`ErrChainNotAnchored`) | 500 |
+| evidence does not bind to the CSR's key | `ErrAttestationKeyNotBound` (wraps `attestation.ErrKeyNotBound`) | 500 |
+| challenge does not match / format cannot carry one but got one (formats other than `dice`) | `ErrAttestationStale` (wraps `attestation.ErrStaleEvidence`) | 500 |
+| `dice`: the nonce does not match, or the request carries none | `ErrAttestationStale` (wraps `dice.ErrNonceMismatch` or `dice.ErrNonceRequired`) | 500 |
+| `dice`: the leaf carries no claims set | `ErrAttestationVerificationFailed` (wraps `dice.ErrUccsEvidenceNotFound`); `AllowUnboundAttestationFormats(true)` does not cover it | 500 |
+| format's binding mechanism cannot be checked with the evidence given | `ErrAttestationUnbindableFormat` (wraps `attestation.ErrBindingUnavailable`, unless `AllowUnboundAttestationFormats(true)` is set) | 500 |
+| Android: no enrollment policy set | `ErrAndroidPolicyNotConfigured` | 500 |
+| Android: the attesting application is not on the policy's allow-list, or the list is empty | `ErrAndroidAttestationAppDenied` | 500 |
+| Android: verified boot is required and not attested | `ErrAndroidAttestationBootState` | 500 |
+| a verifier registered with no trust anchors and no trust store behind it | `ErrAttestationVerifierInvalid` — refused at `SetAttestationVerifiers`, before any request can hit it | fatal at server startup, not a request-time error |
 
-## A second route also calls this feature
+A verifier backed by the trust store (`tpm2`, `android-key-attestation`) may
+start with no root. It refuses every attestation until one is imported
+(`pkg/xkms/servicer_ca.go:451`).
 
-`POST /api/v1/ca/tcg/sign-csr` (`SignTCGCSR`,
-[`../certificate-authority/api.md`](../certificate-authority/api.md)) calls
-`attestation.VerifyInvariants` too, for the TPM2 format specifically
-(`pkg/ca/tcg.go:379-390`) — the TCG-CSR-IDEVID carrier and the generic
-`SignCSR` carrier above both answer to the same gate, by design (see
-[`architecture.md`](architecture.md)). Failures there surface as
-`ca.ErrTCGCSRVerificationFailed` (`pkg/ca/errors.go:289`), not the
+A CSR with Android evidence also needs an `AndroidEnrollmentPolicy`, set in
+process with `SetAndroidEnrollmentPolicy`
+(`pkg/xkms/servicer_ca_androidkey.go:127`). It has no configuration key and
+the shipped server does not set one, so only a program that embeds the
+service can accept Android CSR attestation.
+
+## Other routes that call this feature
+
+TCG device enrollment calls `attestation.VerifyInvariants` too, for the TPM2
+format specifically (`CA.SignTCGCSRIDevID`, `pkg/ca/tcg.go:579-590`) — the
+TCG-CSR-IDEVID carrier and the generic `SignCSR` carrier above both answer to
+the same gate, by design (see [`architecture.md`](architecture.md)). It is
+reached by `POST /api/v1/ca/tcg/enroll/complete`
+(`pkg/ca/tcg_enrollment.go:208`) and by ACME order finalization
+(`pkg/acme/server/handlers/order_finalize.go:2087`). The one-step
+`POST /api/v1/ca/tcg/sign-csr` never issues: it is refused with
+`ca.ErrTCGActivationRequired` (`pkg/ca/service_adapter.go:234`). Failures of
+the gate surface as `ca.ErrTCGCSRVerificationFailed`
+(`pkg/ca/errors.go:410`), not the
 `ca:`-prefixed `pkg/xkms` sentinels in the table above — same underlying
 `pkg/attestation` cause (`ErrKeyNotBound`/`ErrStaleEvidence`/
 `ErrUnknownFormat`/`ErrBindingUnavailable`), different wrapper, because the
-two routes live in different packages (`pkg/ca` vs `pkg/xkms`). This TCG
+two carriers live in different packages (`pkg/ca` vs `pkg/xkms`). This TCG
 carrier supplies no `ExpectedChallenge` — its certification is produced when
 the IDevID is created, before a CA picks a challenge; freshness there comes
 from credential activation and the quote instead
-(`pkg/ca/tcg.go:375-378`).
+(`pkg/ca/tcg.go:575-578`).
 
 ## Versioning
 
@@ -238,6 +298,6 @@ Nothing here is versioned independently — these fields ride on `SignCSR`'s
 own request/response shape and its own compatibility rules
 ([`../certificate-authority/api.md`](../certificate-authority/api.md)). The
 attestation format vocabulary (`tpm2`, `yubikey-piv`,
-`android-key-attestation`) is additive: a new format needs a new
+`android-key-attestation`, `dice`) is additive: a new format needs a new
 `formatProfile` entry in `pkg/attestation/invariants.go` and a config entry
 in `attestation.formats`, not a wire-shape change.
