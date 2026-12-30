@@ -49,6 +49,9 @@ const namedKeyCallers = 8
 // namedKeyTarget is the common name of the key the benchmarks address.
 const namedKeyTarget = "bench-target"
 
+// namedKeyWriter is the common name of the key writeKeysMeanwhile writes.
+const namedKeyWriter = "bench-writer"
+
 // namedKeyAttrs returns the attributes of key i of a store of mixed types:
 // ECDSA, Ed25519, AES and ML-DSA in turn.
 func namedKeyAttrs(cn string, i int) *types.KeyAttributes {
@@ -68,6 +71,25 @@ func namedKeyAttrs(cn string, i int) *types.KeyAttributes {
 	return attrs
 }
 
+// storedNamedKeyAttrs returns the attributes of key i of the store
+// newNamedKeyStore fills; key 0 is the target.
+func storedNamedKeyAttrs(i int) *types.KeyAttributes {
+	if i == 0 {
+		return namedKeyAttrs(namedKeyTarget, 0)
+	}
+	return namedKeyAttrs(fmt.Sprintf("bench-%d", i), i)
+}
+
+// createStoredNamedKeys creates the first n keys of the store.
+func createStoredNamedKeys(ctx context.Context, be *SoftwareBackend, n int) error {
+	for i := range n {
+		if err := createNamedKey(ctx, be, storedNamedKeyAttrs(i)); err != nil {
+			return fmt.Errorf("create key %d: %w", i, err)
+		}
+	}
+	return nil
+}
+
 // createNamedKey creates the key attrs describe.
 func createNamedKey(ctx context.Context, be *SoftwareBackend, attrs *types.KeyAttributes) error {
 	if attrs.IsSymmetric() {
@@ -82,7 +104,7 @@ func createNamedKey(ctx context.Context, be *SoftwareBackend, attrs *types.KeyAt
 // keys keys, the target among them, and others records that are no keys.
 // The backend sees the store through a prefix, as it does in the server,
 // where the records of every other subsystem are in the same store.
-func newNamedKeyStore(b *testing.B, keys, others int) *SoftwareBackend {
+func newNamedKeyStore(b testing.TB, keys, others int) *SoftwareBackend {
 	b.Helper()
 	ctx := context.Background()
 	store, err := file.New(b.TempDir())
@@ -108,13 +130,8 @@ func newNamedKeyStore(b *testing.B, keys, others int) *SoftwareBackend {
 			b.Errorf("Close: %v", err)
 		}
 	})
-	if err := createNamedKey(ctx, be, namedKeyAttrs(namedKeyTarget, 0)); err != nil {
-		b.Fatalf("create the target: %v", err)
-	}
-	for i := 1; i < keys; i++ {
-		if err := createNamedKey(ctx, be, namedKeyAttrs(fmt.Sprintf("bench-%d", i), i)); err != nil {
-			b.Fatalf("create key %d: %v", i, err)
-		}
+	if err := createStoredNamedKeys(ctx, be, keys); err != nil {
+		b.Fatal(err)
 	}
 	return be
 }
@@ -229,7 +246,7 @@ func writeKeysMeanwhile(b *testing.B, be *SoftwareBackend) func() {
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		for !stop.Load() {
-			attrs := namedKeyAttrs("bench-writer", 0)
+			attrs := namedKeyAttrs(namedKeyWriter, 0)
 			if err := createNamedKey(ctx, be, attrs); err != nil {
 				b.Errorf("create meanwhile: %v", err)
 				return
@@ -271,48 +288,111 @@ func BenchmarkNamedKey(b *testing.B) {
 					runNamedKeyCallers(b, be, 1, op.run)
 				})
 			}
-			b.Run("delete/callers=1", func(b *testing.B) { benchmarkDeleteNamedKey(b, be, 1) })
+			b.Run("delete/callers=1", func(b *testing.B) { benchmarkDeleteNamedKey(b, be, size.keys, 1) })
 			b.Run(fmt.Sprintf("delete/callers=%d", namedKeyCallers), func(b *testing.B) {
-				benchmarkDeleteNamedKey(b, be, namedKeyCallers)
+				benchmarkDeleteNamedKey(b, be, size.keys, namedKeyCallers)
 			})
 			b.Run("delete/writer", func(b *testing.B) {
 				stop := writeKeysMeanwhile(b, be)
 				defer stop()
-				benchmarkDeleteNamedKey(b, be, 1)
+				benchmarkDeleteNamedKey(b, be, size.keys, 1)
 			})
 		})
 	}
 }
 
-// benchmarkDeleteNamedKey deletes one named key per caller and iteration.
-// The keys are created between the rounds with the timer stopped. It reports
-// namedKeyWaitMetric beside ns/op, which is the time of a round.
-func benchmarkDeleteNamedKey(b *testing.B, be *SoftwareBackend, callers int) {
+// checkNamedKeyCount fails unless the store holds want keys, the one of
+// writeKeysMeanwhile not counted.
+func checkNamedKeyCount(ctx context.Context, be *SoftwareBackend, want int) error {
+	listed, err := be.ListKeys(ctx)
+	if err != nil {
+		return err
+	}
+	got := 0
+	for _, attrs := range listed {
+		if attrs.CN != namedKeyWriter {
+			got++
+		}
+	}
+	if got != want {
+		return fmt.Errorf("the store holds %d keys, want %d", got, want)
+	}
+	return nil
+}
+
+// deleteStoredNamedKeys has each of callers callers delete one key of a store
+// of keys keys, caller c key c, and returns the sum of the times they took.
+func deleteStoredNamedKeys(ctx context.Context, be *SoftwareBackend, keys, callers int) (time.Duration, error) {
+	if keys < callers {
+		return 0, fmt.Errorf("a store of %d keys has no key for each of %d callers", keys, callers)
+	}
+	return timeNamedKeyCallers(callers, 1, func(caller int) error {
+		attrs, err := resolveNamedKey(ctx, be, storedNamedKeyAttrs(caller).CN)
+		if err != nil {
+			return err
+		}
+		return be.DeleteKey(ctx, attrs)
+	})
+}
+
+// benchmarkDeleteNamedKey deletes one named key per caller and iteration from
+// a store of keys keys. The deleted keys are among those keys, so each round
+// starts with keys of them; they are created again between the rounds with
+// the timer stopped. It reports namedKeyWaitMetric beside ns/op, which is the
+// time of a round.
+func benchmarkDeleteNamedKey(b *testing.B, be *SoftwareBackend, keys, callers int) {
 	b.Helper()
 	ctx := context.Background()
+	if err := checkNamedKeyCount(ctx, be, keys); err != nil {
+		b.Fatal(err)
+	}
 	var total time.Duration
+	b.ResetTimer()
 	for range b.N {
+		wait, err := deleteStoredNamedKeys(ctx, be, keys, callers)
 		b.StopTimer()
-		for c := range callers {
-			if err := createNamedKey(ctx, be, namedKeyAttrs(fmt.Sprintf("bench-delete-%d", c), 0)); err != nil {
-				b.Fatal(err)
-			}
-		}
-		b.StartTimer()
-		wait, err := timeNamedKeyCallers(callers, 1, func(caller int) error {
-			attrs, err := resolveNamedKey(ctx, be, fmt.Sprintf("bench-delete-%d", caller))
-			if err != nil {
-				return err
-			}
-			return be.DeleteKey(ctx, attrs)
-		})
 		if err != nil {
 			b.Fatal(err)
 		}
 		total += wait
+		if err := createStoredNamedKeys(ctx, be, callers); err != nil {
+			b.Fatal(err)
+		}
+		b.StartTimer()
 	}
 	b.StopTimer()
+	if err := checkNamedKeyCount(ctx, be, keys); err != nil {
+		b.Fatal(err)
+	}
 	reportNamedKeyWait(b, total, callers)
+}
+
+// TestDeleteStoredNamedKeys checks that the keys the callers delete are among
+// the advertised ones, and that a store with fewer keys than callers is refused.
+func TestDeleteStoredNamedKeys(t *testing.T) {
+	const keys = 10
+	ctx := context.Background()
+	be := newNamedKeyStore(t, keys, 0)
+	for _, callers := range []int{1, namedKeyCallers} {
+		if err := checkNamedKeyCount(ctx, be, keys); err != nil {
+			t.Fatalf("callers=%d, before the round: %v", callers, err)
+		}
+		if _, err := deleteStoredNamedKeys(ctx, be, keys, callers); err != nil {
+			t.Fatal(err)
+		}
+		if err := checkNamedKeyCount(ctx, be, keys-callers); err != nil {
+			t.Fatalf("callers=%d, after the round: %v", callers, err)
+		}
+		if err := createStoredNamedKeys(ctx, be, callers); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := checkNamedKeyCount(ctx, be, keys); err != nil {
+		t.Fatalf("after the last round: %v", err)
+	}
+	if _, err := deleteStoredNamedKeys(ctx, be, namedKeyCallers-1, namedKeyCallers); err == nil {
+		t.Error("a store with fewer keys than callers was accepted")
+	}
 }
 
 // TestTimeNamedKeyCallers checks that the callers are timed one by one: caller c
