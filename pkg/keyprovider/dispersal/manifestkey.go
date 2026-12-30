@@ -427,22 +427,38 @@ func checkCustody(ctx context.Context, ka types.KeyAgreementProvider, attrs *typ
 	if err != nil {
 		return fmt.Errorf("%w: key %q: %w", ErrCustodyUnknown, cn, err)
 	}
-	switch report.Exportability {
-	case types.KeyNonExportable:
-	case types.KeyExportable:
-		return fmt.Errorf("%w: backend reports key %q exportable", ErrManifestKeyExportable, cn)
-	default:
+	// A value outside its vocabulary makes the report unknown, whatever the
+	// other value says: both are checked before either is judged.
+	if !statesExportability(report.Exportability) {
 		return fmt.Errorf("%w: backend reports key %q exportability %q", ErrCustodyUnknown, cn, report.Exportability)
 	}
-	switch report.StorageClass {
-	case types.StorageLocalHardware, types.StorageLocalFirmware, types.StorageConfidentialGuest,
-		types.StorageCloudKMS, types.StorageCloudHSM:
-		return nil
-	case types.StorageSoftware:
-		return fmt.Errorf("%w: backend %q holds key %q in software", ErrNotHardwareBacked, ka.Type(), cn)
-	default:
+	if !statesStorageClass(report.StorageClass) {
 		return fmt.Errorf("%w: backend reports key %q in storage class %q", ErrCustodyUnknown, cn, report.StorageClass)
 	}
+	if report.Exportability != types.KeyNonExportable {
+		return fmt.Errorf("%w: backend reports key %q exportable", ErrManifestKeyExportable, cn)
+	}
+	if report.StorageClass == types.StorageSoftware {
+		return fmt.Errorf("%w: backend %q holds key %q in software", ErrNotHardwareBacked, ka.Type(), cn)
+	}
+	return nil
+}
+
+// statesExportability reports whether e says that a key is exportable or that
+// it is not; an unknown, empty or other value says neither.
+func statesExportability(e types.KeyExportability) bool {
+	return e == types.KeyNonExportable || e == types.KeyExportable
+}
+
+// statesStorageClass reports whether c is in the vocabulary of
+// [types.StorageClass].
+func statesStorageClass(c types.StorageClass) bool {
+	switch c {
+	case types.StorageLocalHardware, types.StorageLocalFirmware, types.StorageConfidentialGuest,
+		types.StorageCloudKMS, types.StorageCloudHSM, types.StorageSoftware:
+		return true
+	}
+	return false
 }
 
 // check refuses the key cn, whose public half is pub, unless the claims are
@@ -461,15 +477,10 @@ func (c CustodyClaims) check(cn string, pub *ecdh.PublicKey) error {
 	}
 	// A value that is missing or determines nothing is no measurement: it is
 	// refused as unproven before a value that was measured is judged.
-	switch c.exportability {
-	case types.KeyNonExportable, types.KeyExportable:
-	default:
+	if !statesExportability(c.exportability) {
 		return fmt.Errorf("%w: key %q: exportability is %q", ErrCustodyUnproven, cn, c.exportability)
 	}
-	switch c.storageClass {
-	case types.StorageLocalHardware, types.StorageLocalFirmware, types.StorageConfidentialGuest,
-		types.StorageCloudKMS, types.StorageCloudHSM, types.StorageSoftware:
-	default:
+	if !statesStorageClass(c.storageClass) {
 		return fmt.Errorf("%w: key %q: storage class is %q", ErrCustodyUnproven, cn, c.storageClass)
 	}
 	if c.exportability != types.KeyNonExportable {
