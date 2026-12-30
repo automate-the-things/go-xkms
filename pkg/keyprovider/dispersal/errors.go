@@ -34,7 +34,8 @@ var (
 
 	// ErrCustodyUnproven is returned when the custody claims given for the
 	// manifest key are missing, are about another key, or are not of class
-	// measured. A backend's report is not a claim of any class.
+	// measured. A backend's report is not a claim of any class, and claims
+	// come only from a verification, which go-xkms does not run yet.
 	ErrCustodyUnproven = errors.New("dispersal: manifest key custody is not proven by measured claims")
 
 	// ErrManifestKeyMismatch is returned when the manifest key's public half
