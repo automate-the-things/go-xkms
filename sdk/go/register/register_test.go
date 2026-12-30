@@ -17,13 +17,24 @@ import (
 	"errors"
 	"testing"
 
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/register"
 )
+
+// The SDK's TPM is a device of the tpm backend as it is.
+var _ register.TPMDevice = (*xkms.TPM2)(nil)
 
 func TestUnknownClassIsATypedError(t *testing.T) {
 	_, err := register.NewRegistry().Open(t.Context(), register.ClassTDXRTMR)
 	var e *register.Error
 	if !errors.As(err, &e) || !errors.Is(err, register.ErrUnknownClass) || e.Class != register.ClassTDXRTMR {
 		t.Fatalf("Open = %v, want an *Error naming the unknown class", err)
+	}
+}
+
+func TestTPMBackendRefusesAResettablePCR(t *testing.T) {
+	_, err := register.NewTPMBackend(register.TPMConfig{Device: (*xkms.TPM2)(nil), PCR: 23})
+	if !errors.Is(err, register.ErrInvalidConfig) {
+		t.Fatalf("NewTPMBackend = %v, want ErrInvalidConfig", err)
 	}
 }

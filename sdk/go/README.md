@@ -250,6 +250,14 @@ The SDK provides 100% coverage of the XKMSService API:
 - `Unseal()` - Unseal data
 - `CanSeal()` - Check sealing capability
 
+### Measurement register (package `sdk/go/register`)
+One interface a launch is measured into, whatever the platform. Backends are registered by class; `tpm` (a PCR of a TPM device) is the one available today. The class and the boundary come from the backend and cannot be set.
+- `NewRegistry()`, `Registry.Register()`, `Registry.Open()` - Register backends and open a register by class; an unknown class is `ErrUnknownClass`
+- `NewTPMBackend()` - The `tpm` backend over a `TPM2`; the register is PCR 0 to 15, in the bank the attestation key quotes
+- `Register.Extend()` - Hash data and extend it into the register
+- `Register.Read()` - Read the register's value
+- `Register.Evidence()` - Signed evidence over a nonce, with the values it binds and the event log
+
 ### PIV (Personal Identity Verification)
 - `ListPIVSlots()` - List all PIV slots and their status
 - `GetPIVCertificate()` - Get certificate from a PIV slot
