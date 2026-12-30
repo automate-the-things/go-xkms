@@ -21,6 +21,7 @@ import (
 	"crypto/mldsa"
 	"crypto/sha256"
 	"crypto/x509"
+	"errors"
 	"testing"
 
 	"cloud.google.com/go/kms/apiv1/kmspb"
@@ -30,6 +31,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/cloudidentity"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
@@ -558,6 +560,31 @@ func TestBackend_MLDSA_FailedProbeStopsTheStart(t *testing.T) {
 			require.ErrorIs(t, err, tt.want)
 		})
 	}
+}
+
+// TestBackend_MLDSA_ProbeUsesOnlyTheCredentialSource proves the startup probe
+// authenticates with Config.Credentials: a source that refuses stops the start
+// with an error that names the probe key and the account.
+func TestBackend_MLDSA_ProbeUsesOnlyTheCredentialSource(t *testing.T) {
+	const probeKey = "projects/project/locations/global/keyRings/ring/cryptoKeys/probe/cryptoKeyVersions/1"
+	cause := errors.New("the token exchange was denied")
+	endpoint, _, trust := startKMSServer(t, true)
+	cfg := sourceConfig(t, endpoint, sourceFunc(func(context.Context, string) (*cloudidentity.Credential, error) {
+		return nil, &cloudidentity.AuthError{Provider: cloudidentity.ProviderGCP, Account: testAccount, Err: cause}
+	}))
+	cfg.MLDSAProbeKeys = []string{probeKey}
+
+	b, err := newBackend(t.Context(), cfg, trust...)
+	require.Error(t, err)
+	assert.Nil(t, b)
+	var failed *MLDSAProbeError
+	require.ErrorAs(t, err, &failed)
+	assert.Equal(t, probeKey, failed.Key)
+	require.ErrorIs(t, err, ErrKeyRetrievalFailed)
+	var refused *cloudidentity.AuthError
+	require.ErrorAs(t, err, &refused)
+	assert.Equal(t, testAccount, refused.Account)
+	require.ErrorIs(t, err, cause)
 }
 
 // TestBackend_MLDSA_ProbeOfAProjectWithoutTheOfferFails proves a named key does
