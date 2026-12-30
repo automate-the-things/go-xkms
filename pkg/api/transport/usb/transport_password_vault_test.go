@@ -130,8 +130,9 @@ type vectorPhone struct {
 	sent     []byte
 }
 
-// envelopeID matches the envelope's ID, a number; a factor's is a string.
-var envelopeID = regexp.MustCompile(`"id":[0-9]+`)
+// envelopeID matches the envelope's ID, a number, however its member is
+// spelled; a factor's is a string.
+var envelopeID = regexp.MustCompile(`(?i)("id"):[0-9]+`)
 
 func (p *vectorPhone) Send(_ context.Context, message []byte) error {
 	plaintext, err := p.session.Decrypt(message)
@@ -143,7 +144,7 @@ func (p *vectorPhone) Send(_ context.Context, message []byte) error {
 	if err != nil {
 		return err
 	}
-	id := `"id":` + strconv.FormatUint(req.ID+p.idOffset, 10)
+	id := `${1}:` + strconv.FormatUint(req.ID+p.idOffset, 10)
 	reply, err := p.session.Encrypt([]byte(envelopeID.ReplaceAllString(p.answer, id)))
 	if err != nil {
 		return err
@@ -584,6 +585,34 @@ func TestRequestRefusesAReplyWithAnotherID(t *testing.T) {
 			require.ErrorIs(t, err, transport.ErrInvalidResponse)
 			assert.NotErrorIs(t, err, ErrRequestFailed)
 			assert.Zero(t, resp)
+
+			assert.False(t, tr.Healthy(context.Background()))
+			err = tr.Request(context.Background(), methodPasswordVaultStatus, nil, nil)
+			assert.ErrorIs(t, err, ErrNotConnected)
+		})
+	}
+}
+
+// TestRequestRefusesAReplyWithoutOneExactID answers with the request's own
+// ID, but in a member that is repeated or not spelled "id": such a reply is
+// refused like one with another ID.
+func TestRequestRefusesAReplyWithoutOneExactID(t *testing.T) {
+	answers := map[string]string{
+		"other spelling after":  `{"jsonrpc":"2.0","id":1,"ID":1,"result":{}}`,
+		"other spelling before": `{"jsonrpc":"2.0","Id":1,"id":1,"result":{}}`,
+		"other spelling alone":  `{"jsonrpc":"2.0","ID":1,"result":{}}`,
+		"named twice":           `{"jsonrpc":"2.0","id":1,"id":1,"result":{}}`,
+		"error named twice":     `{"jsonrpc":"2.0","id":1,"error":{"code":-32045,"message":"refused"},"id":1}`,
+	}
+	for name, answer := range answers {
+		t.Run(name, func(t *testing.T) {
+			tr, _, ok := newVectorTransport(t, answer)
+			if !ok {
+				return
+			}
+			err := tr.Request(context.Background(), methodPasswordVaultStatus, nil, nil)
+			require.ErrorIs(t, err, transport.ErrInvalidResponse)
+			assert.NotErrorIs(t, err, ErrRequestFailed)
 
 			assert.False(t, tr.Healthy(context.Background()))
 			err = tr.Request(context.Background(), methodPasswordVaultStatus, nil, nil)
