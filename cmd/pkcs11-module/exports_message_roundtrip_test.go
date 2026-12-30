@@ -1067,6 +1067,9 @@ func TestCSignMessageNext_FinalQueryModeAndBufferTooSmall(t *testing.T) {
 		if rv := messageInitViaC(t, C_MessageSignInit, session, buildCMechanism(module.CKM_SHA256_RSA_PKCS), priv); rv != module.CKR_OK {
 			t.Fatalf("C_MessageSignInit = %s, want CKR_OK", rv)
 		}
+		if rv := messageBeginViaC(C_SignMessageBegin, session, nil); rv != module.CKR_OK {
+			t.Fatalf("C_SignMessageBegin = %s, want CKR_OK", rv)
+		}
 		fn := reflect.ValueOf(C_SignMessageNext)
 		ft := fn.Type()
 		queryLen := reflect.New(ft.In(6).Elem())
@@ -1097,6 +1100,9 @@ func TestCSignMessageNext_FinalQueryModeAndBufferTooSmall(t *testing.T) {
 	t.Run("buffer too small", func(t *testing.T) {
 		if rv := messageInitViaC(t, C_MessageSignInit, session, buildCMechanism(module.CKM_SHA256_RSA_PKCS), priv); rv != module.CKR_OK {
 			t.Fatalf("C_MessageSignInit = %s, want CKR_OK", rv)
+		}
+		if rv := messageBeginViaC(C_SignMessageBegin, session, nil); rv != module.CKR_OK {
+			t.Fatalf("C_SignMessageBegin = %s, want CKR_OK", rv)
 		}
 		fn := reflect.ValueOf(C_SignMessageNext)
 		ft := fn.Type()

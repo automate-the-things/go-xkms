@@ -33,11 +33,13 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
 	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
+	"github.com/jeremyhahn/go-xkms/pkg/signing"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/miekg/pkcs11"
 	"github.com/stretchr/testify/assert"
@@ -256,8 +258,17 @@ func TestQuantumKey_GeneratedIdentifierIsUsable(t *testing.T) {
 			assert.Equal(t, string(id), quantum.label)
 			assert.Equal(t, pkcs11.ObjectHandle(12), quantum.privateHandle)
 
-			public, ok := signer.Public().(*pkcs11QuantumPublicKey)
-			require.True(t, ok, "a post-quantum key must expose a post-quantum public key")
+			var public *pkcs11QuantumPublicKey
+			switch key := signer.Public().(type) {
+			case *pkcs11MLDSAPublicKey:
+				require.True(t, family.signs, "an ML-KEM key must not expose an ML-DSA public key")
+				public = &key.pkcs11QuantumPublicKey
+			case *pkcs11MLKEMPublicKey:
+				require.False(t, family.signs, "an ML-DSA key must not expose an ML-KEM public key")
+				public = &key.pkcs11QuantumPublicKey
+			default:
+				require.Failf(t, "not a post-quantum public key", "%T", key)
+			}
 			assert.Equal(t, pkcs11.ObjectHandle(11), public.Handle())
 			assert.Equal(t, string(algorithm), public.Algorithm())
 			assert.Same(t, family, public.family)
@@ -542,7 +553,7 @@ func TestVerifyPublicKey_RoutesPostQuantumKeys(t *testing.T) {
 	t.Run("ml-dsa-goes-to-the-token", func(t *testing.T) {
 		// No session pool, so verifyQuantum is identifiable by the point at
 		// which it stops: it got as far as needing the token.
-		public := &pkcs11QuantumPublicKey{algorithm: "ML-DSA-65", family: quantumFamilyMLDSA}
+		public := &pkcs11MLDSAPublicKey{pkcs11QuantumPublicKey{algorithm: "ML-DSA-65", family: quantumFamilyMLDSA}}
 
 		err := verifyPublicKey(public, attrs, []byte("message"), []byte("signature"))
 		require.Error(t, err)
@@ -552,7 +563,7 @@ func TestVerifyPublicKey_RoutesPostQuantumKeys(t *testing.T) {
 	})
 
 	t.Run("ml-kem-is-refused-as-a-key-type", func(t *testing.T) {
-		public := &pkcs11QuantumPublicKey{algorithm: "ML-KEM-768", family: quantumFamilyMLKEM}
+		public := &pkcs11MLKEMPublicKey{pkcs11QuantumPublicKey{algorithm: "ML-KEM-768", family: quantumFamilyMLKEM}}
 
 		err := verifyPublicKey(public, attrs, []byte("message"), []byte("signature"))
 		require.ErrorIs(t, err, backend.ErrInvalidKeyType)
@@ -564,6 +575,29 @@ func TestVerifyPublicKey_RoutesPostQuantumKeys(t *testing.T) {
 		require.ErrorIs(t, err, backend.ErrInvalidKeyType)
 		assert.Contains(t, err.Error(), "unsupported key type for verification")
 	})
+}
+
+// TestPostQuantumHandles_ClassifiedThroughSigning proves pkg/signing takes the
+// handle of an ML-DSA key for ML-DSA, and the handle of an ML-KEM key, which
+// signs nothing, for no signature algorithm.
+func TestPostQuantumHandles_ClassifiedThroughSigning(t *testing.T) {
+	tests := []struct {
+		algorithm string
+		family    *quantumFamily
+		want      x509.PublicKeyAlgorithm
+		signs     bool
+	}{
+		{algorithm: "ML-DSA-65", family: quantumFamilyMLDSA, want: x509.MLDSA, signs: true},
+		{algorithm: "ML-KEM-768", family: quantumFamilyMLKEM, want: x509.UnknownPublicKeyAlgorithm},
+	}
+	for _, tt := range tests {
+		t.Run(tt.algorithm, func(t *testing.T) {
+			signer, err := signing.NewSigner(&pkcs11MLDSASigner{algorithm: tt.algorithm, family: tt.family})
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, signer.GetKeyAlgorithm())
+			assert.Equal(t, tt.signs, signer.SupportsHashAlgorithm(0))
+		})
+	}
 }
 
 // TestIsSignatureRejection proves a signature the token examined and rejected

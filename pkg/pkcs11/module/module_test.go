@@ -4596,6 +4596,7 @@ func TestSignMessageNextExtended(t *testing.T) {
 		rv := m.SignInit(handle, &Mechanism{Type: CKM_RSA_PKCS}, keyHandle)
 		require.Equal(t, CKR_OK, rv)
 
+		require.Equal(t, CKR_OK, m.SignMessageBegin(handle, nil))
 		result, rv := m.SignMessageNext(handle, []byte("data-part1"), false)
 		assert.Equal(t, CKR_OK, rv)
 		assert.Nil(t, result) // Non-final should return nil
@@ -4607,6 +4608,8 @@ func TestSignMessageNextExtended(t *testing.T) {
 
 		rv := m.SignInit(handle, &Mechanism{Type: CKM_RSA_PKCS}, keyHandle)
 		require.Equal(t, CKR_OK, rv)
+
+		require.Equal(t, CKR_OK, m.SignMessageBegin(handle, nil))
 
 		// First part
 		_, rv = m.SignMessageNext(handle, []byte("data-part1"), false)
@@ -4638,6 +4641,7 @@ func TestVerifyMessageNextExtended(t *testing.T) {
 		rv := m.VerifyInit(handle, &Mechanism{Type: CKM_RSA_PKCS}, keyHandle)
 		require.Equal(t, CKR_OK, rv)
 
+		require.Equal(t, CKR_OK, m.VerifyMessageBegin(handle, nil))
 		rv = m.VerifyMessageNext(handle, []byte("data-part1"), nil, false)
 		assert.Equal(t, CKR_OK, rv)
 	})
@@ -4648,6 +4652,8 @@ func TestVerifyMessageNextExtended(t *testing.T) {
 
 		rv := m.VerifyInit(handle, &Mechanism{Type: CKM_RSA_PKCS}, keyHandle)
 		require.Equal(t, CKR_OK, rv)
+
+		require.Equal(t, CKR_OK, m.VerifyMessageBegin(handle, nil))
 
 		// First part without signature
 		rv = m.VerifyMessageNext(handle, []byte("data-part1"), nil, false)

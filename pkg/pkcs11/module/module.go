@@ -37,6 +37,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/asn1"
 	"encoding/binary"
@@ -3143,6 +3144,14 @@ func cacheResult(session *Session, opType OperationType, result []byte) {
 	}
 }
 
+// bindResult records the digest of the message a cached result was made from.
+func bindResult(session *Session, opType OperationType, message [sha256.Size]byte) {
+	if op := session.GetOperationByType(opType); op != nil {
+		op.resultMessage = message
+		session.SetOperationByType(opType, op)
+	}
+}
+
 // releaseResult discards a cached terminal result and rearms the underlying
 // crypto operation, so the next call processes its own input instead of
 // replaying the previous output.
@@ -3162,9 +3171,10 @@ func releaseResult(session *Session, opType OperationType) {
 	enclave.Wipe(op.Result)
 	op.Result = nil
 	op.ResultReady = false
+	op.resultMessage = [sha256.Size]byte{}
 	op.MultiPart = false
 	op.messageActive = false
-	op.messageDigest = nil
+	op.contextNamed = false
 	if cryptoOp, ok := op.CryptoOp.(CryptoOperation); ok && cryptoOp != nil {
 		cryptoOp.Reset()
 	}
@@ -3617,9 +3627,17 @@ func (m *Module) signLocked(sessionHandle SessionHandle, data []byte) ([]byte, C
 
 	// A repeated call after a length query returns the same signature without
 	// re-running the backend operation. It follows the authorization check
-	// rather than preceding it; see cachedResult.
-	if signature, ok := cachedResult(session, OperationSign); ok {
-		return signature, CKR_OK
+	// rather than preceding it; see cachedResult. A call that gives another
+	// message signs that one: the signature kept is not over its bytes.
+	message := sha256.Sum256(data)
+	if signature, ok := cachedResult(session, OperationSign); ok && !opState.MultiPart {
+		if opState.resultMessage == message {
+			return signature, CKR_OK
+		}
+		releaseResult(session, OperationSign)
+		if opState = session.GetOperationByType(OperationSign); opState == nil {
+			return nil, CKR_OPERATION_NOT_INITIALIZED
+		}
 	}
 
 	// C_Sign must follow C_SignInit with no intervening C_SignUpdate: it
@@ -3652,6 +3670,7 @@ func (m *Module) signLocked(sessionHandle SessionHandle, data []byte) ([]byte, C
 			m.finalizeOperationType(sm, sessionHandle, OperationSign)
 			return nil, rv
 		}
+		bindResult(session, OperationSign, message)
 		return signature, CKR_OK
 	}
 
@@ -3679,6 +3698,7 @@ func (m *Module) signLocked(sessionHandle SessionHandle, data []byte) ([]byte, C
 	// The operation stays active until the caller confirms it received the
 	// signature with FinishOperation.
 	cacheResult(session, OperationSign, signature)
+	bindResult(session, OperationSign, message)
 
 	return signature, CKR_OK
 }
@@ -5441,38 +5461,24 @@ func (m *Module) MessageSignInit(sessionHandle SessionHandle, mechanism *Mechani
 // Implements C_SignMessage behavior per PKCS#11 v3.0 specification.
 //
 // messageContext is at most one reader with the meaning it has for
-// SignMessageBegin. The signature is kept until the caller releases it, and a
-// repeated call for the same message under the same context returns it again; a
-// call for any other message signs that one.
-//
-// The call is a message of its own. While SignMessageBegin has one active it is
-// refused with CKR_ARGUMENTS_BAD when it names another context and with
-// CKR_OPERATION_ACTIVE otherwise (v3.2 §5.14.3), and the active message goes on.
+// SignMessageBegin. The call is refused as a second SignMessageBegin is while a
+// multiple-part message is active.
 func (m *Module) SignMessage(sessionHandle SessionHandle, data []byte, messageContext ...func() ([]byte, bool)) ([]byte, CK_RV) {
 	if !m.initialized.Load() {
 		return nil, CKR_CRYPTOKI_NOT_INITIALIZED
 	}
 
+	// One lock covers both steps, so that no other call sets a context between
+	// the one this message names and its signature.
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	session, opState, rv := m.activeMessageOperation(sessionHandle, OperationSign)
-	if rv != CKR_OK {
-		return nil, rv
-	}
-	if rv := startOnePartMessage(session, opState, data, messageContext); rv != CKR_OK {
+	if rv := m.startMessageLocked(sessionHandle, OperationSign, false, messageContext...); rv != CKR_OK {
 		return nil, rv
 	}
 
-	signature, rv := m.signLocked(sessionHandle, data)
-	if rv != CKR_OK {
-		return nil, rv
-	}
-	if signed := session.GetOperationByType(OperationSign); signed != nil {
-		signed.messageDigest = onePartMessageDigest(data)
-		session.SetOperationByType(OperationSign, signed)
-	}
-	return signature, CKR_OK
+	// SignMessage is equivalent to calling Sign for a single-part operation
+	return m.signLocked(sessionHandle, data)
 }
 
 // SignMessageBegin begins a multiple-part message signing operation.
@@ -5483,35 +5489,52 @@ func (m *Module) SignMessage(sessionHandle SessionHandle, data []byte, messageCo
 // and the message uses the context of the init call. Only a CKM_ML_DSA operation
 // takes one; any other refuses it with CKR_MECHANISM_PARAM_INVALID unread.
 //
-// The message is active from this call until its signature is collected, and
-// keeps its parts, its context and its signature that long: another call is
-// refused with CKR_ARGUMENTS_BAD when it names another context and with
-// CKR_OPERATION_ACTIVE otherwise.
+// The message is active from this call until its signature is collected. A
+// second call in between is refused, with CKR_ARGUMENTS_BAD when it names
+// another context and with CKR_OPERATION_ACTIVE otherwise, and leaves the
+// message as it is.
 func (m *Module) SignMessageBegin(sessionHandle SessionHandle, messageContext func() ([]byte, bool)) CK_RV {
 	if !m.initialized.Load() {
 		return CKR_CRYPTOKI_NOT_INITIALIZED
 	}
 
-	// The operation should already be initialized via MessageSignInit. This
-	// validates the state and sets the context of the message, which is a write
-	// to the operation and so takes the lock exclusively.
+	return m.startMessage(sessionHandle, OperationSign, true, messageContext)
+}
+
+// startMessage starts a message of the process MessageSignInit or
+// MessageVerifyInit began. It sets the context of the message, which is a write
+// to the operation and so takes the lock exclusively.
+func (m *Module) startMessage(sessionHandle SessionHandle, opType OperationType, multiPart bool, messageContext ...func() ([]byte, bool)) CK_RV {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	session, opState, rv := m.activeMessageOperation(sessionHandle, OperationSign)
+	return m.startMessageLocked(sessionHandle, opType, multiPart, messageContext...)
+}
+
+// startMessageLocked is startMessage for a caller that holds m.mu.
+func (m *Module) startMessageLocked(sessionHandle SessionHandle, opType OperationType, multiPart bool, messageContext ...func() ([]byte, bool)) CK_RV {
+	session, opState, rv := m.activeMessageOperation(sessionHandle, opType)
 	if rv != CKR_OK {
 		return rv
 	}
 
-	return beginMessage(session, opState, messageContext)
+	var parameter func() ([]byte, bool)
+	if len(messageContext) != 0 {
+		parameter = messageContext[0]
+	}
+	return startQuantumMessage(session, opState, multiPart, parameter)
 }
 
 // SignMessageNext continues a multiple-part message signing operation.
 // Implements C_SignMessageNext behavior per PKCS#11 v3.0 specification.
 //
+// Only a message SignMessageBegin started can be continued; without one the
+// call is refused with CKR_OPERATION_NOT_INITIALIZED.
+//
 // messageContext is at most one reader with the meaning it has for
-// SignMessageBegin. It sets the context of a message that has no part yet, and
-// is refused with CKR_ARGUMENTS_BAD when a later call names another one.
+// SignMessageBegin. The first part may name the context when SignMessageBegin
+// named none. Any other context is refused with CKR_ARGUMENTS_BAD, which ends
+// the message; the message-based process stays.
 //
 // The signature of the last part is kept until the caller releases it, so the
 // final call can be repeated to collect it (v3.2 §5.2).
@@ -5565,7 +5588,7 @@ func (m *Module) activeMessageOperation(sessionHandle SessionHandle, opType Oper
 //
 // Such a call collects the signature: it is final and repeats the last part, or
 // gives none. Any other part is not covered by the kept signature, so the call
-// is refused with CKR_ARGUMENTS_BAD and the signature stays.
+// is refused with CKR_ARGUMENTS_BAD, which ends the message.
 func (m *Module) continueSignMessage(sessionHandle SessionHandle, part []byte, final bool, messageContext []func() ([]byte, bool)) (signature []byte, kept bool, rv CK_RV) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -5574,18 +5597,14 @@ func (m *Module) continueSignMessage(sessionHandle SessionHandle, part []byte, f
 	if rv != CKR_OK {
 		return nil, false, rv
 	}
-	// The signature a one-part message left behind does not cover this part.
-	if opState.ResultReady && !opState.MultiPart {
-		releaseResult(session, OperationSign)
-		opState.Result, opState.ResultReady, opState.messageDigest = nil, false, nil
-	}
-	if rv := continueQuantumMessage(opState, messageContext); rv != CKR_OK {
+	if rv := continueQuantumMessage(session, opState, messageContext); rv != CKR_OK {
 		return nil, false, rv
 	}
 	if !opState.MultiPart || !opState.ResultReady {
 		return nil, false, CKR_OK
 	}
 	if !final || (len(part) != 0 && !isLastSignPart(opState, part)) {
+		releaseResult(session, OperationSign)
 		return nil, false, CKR_ARGUMENTS_BAD
 	}
 	return copyBytes(opState.Result), true, CKR_OK
@@ -5645,14 +5664,13 @@ func (m *Module) MessageVerifyInit(sessionHandle SessionHandle, mechanism *Mecha
 // VerifyMessage verifies a signature on a single message.
 // Implements C_VerifyMessage behavior per PKCS#11 v3.0 specification.
 //
-// messageContext has the meaning it has for SignMessage, and the call is refused
-// in the same way while VerifyMessageBegin has a message active (v3.2 §5.16.3).
+// messageContext has the meaning it has for SignMessage.
 func (m *Module) VerifyMessage(sessionHandle SessionHandle, data, signature []byte, messageContext ...func() ([]byte, bool)) CK_RV {
 	if !m.initialized.Load() {
 		return CKR_CRYPTOKI_NOT_INITIALIZED
 	}
 
-	if rv := m.startVerifyMessage(sessionHandle, data, messageContext); rv != CKR_OK {
+	if rv := m.startMessage(sessionHandle, OperationVerify, false, messageContext...); rv != CKR_OK {
 		return rv
 	}
 
@@ -5682,19 +5700,6 @@ func (m *Module) VerifyMessage(sessionHandle SessionHandle, data, signature []by
 	}
 
 	return verifyRV
-}
-
-// startVerifyMessage starts the message a VerifyMessage call gives, under the
-// context the call names.
-func (m *Module) startVerifyMessage(sessionHandle SessionHandle, data []byte, messageContext []func() ([]byte, bool)) CK_RV {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	session, opState, rv := m.activeMessageOperation(sessionHandle, OperationVerify)
-	if rv != CKR_OK {
-		return rv
-	}
-	return startOnePartMessage(session, opState, data, messageContext)
 }
 
 // messageOperationBinding returns the operation a message-based process was
@@ -5766,6 +5771,7 @@ func (m *Module) restoreMessageOperation(sessionHandle SessionHandle, opState *O
 	opState.ResultReady = false
 	opState.MultiPart = false
 	opState.messageActive = false
+	opState.contextNamed = false
 
 	session.SetOperationByType(opState.Type, opState)
 
@@ -5781,15 +5787,7 @@ func (m *Module) VerifyMessageBegin(sessionHandle SessionHandle, messageContext 
 		return CKR_CRYPTOKI_NOT_INITIALIZED
 	}
 
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	session, opState, rv := m.activeMessageOperation(sessionHandle, OperationVerify)
-	if rv != CKR_OK {
-		return rv
-	}
-
-	return beginMessage(session, opState, messageContext)
+	return m.startMessage(sessionHandle, OperationVerify, true, messageContext)
 }
 
 // VerifyMessageNext continues a multiple-part message verification operation.
@@ -5859,11 +5857,11 @@ func (m *Module) continueVerifyMessage(sessionHandle SessionHandle, messageConte
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	_, opState, rv := m.activeMessageOperation(sessionHandle, OperationVerify)
+	session, opState, rv := m.activeMessageOperation(sessionHandle, OperationVerify)
 	if rv != CKR_OK {
 		return rv
 	}
-	return continueQuantumMessage(opState, messageContext)
+	return continueQuantumMessage(session, opState, messageContext)
 }
 
 // MessageVerifyFinal finishes a message-based verification operation.
