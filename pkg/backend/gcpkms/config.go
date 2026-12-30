@@ -18,6 +18,7 @@ package gcpkms
 import (
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
@@ -61,6 +62,16 @@ type Config struct {
 	// plaintext gRPC connections to a local emulator. Never enable this
 	// against the real GCP Cloud KMS service.
 	Insecure bool `yaml:"insecure,omitempty" json:"insecure,omitempty" mapstructure:"insecure"`
+
+	// MLDSAProbeKeys names one existing key per ML-DSA parameter set the
+	// backend is to offer, each by the full resource name of a key version:
+	// projects/P/locations/L/keyRings/R/cryptoKeys/K/cryptoKeyVersions/N.
+	// The location must be LocationID, and the project should be ProjectID:
+	// the backend creates its own keys there.
+	// Optional. The backend signs with each key when it starts and offers the
+	// parameter sets of these keys; it does not start when one of them fails.
+	// With none named it offers no post-quantum parameter set.
+	MLDSAProbeKeys []string `yaml:"mldsa_probe_keys,omitempty" json:"mldsa_probe_keys,omitempty" mapstructure:"mldsa_probe_keys"`
 
 	// Debug enables debug logging for KMS operations.
 	Debug bool `yaml:"debug" json:"debug" mapstructure:"debug"`
@@ -116,6 +127,12 @@ func (c *Config) Validate() error {
 		}
 	}
 
+	for _, name := range c.MLDSAProbeKeys {
+		if err := c.validateProbeKey(name); err != nil {
+			return err
+		}
+	}
+
 	// Storage providers are required
 	if c.KeyStorage == nil {
 		return &errs.Detail{Err: ErrInvalidConfig, Detail: "key storage is required"}
@@ -124,6 +141,29 @@ func (c *Config) Validate() error {
 		return &errs.Detail{Err: ErrInvalidConfig, Detail: "cert storage is required"}
 	}
 
+	return nil
+}
+
+// validateProbeKey checks that name is the full resource name of a key
+// version in the configured location. The project is not compared: Cloud KMS
+// accepts a project's number in place of its ID.
+func (c *Config) validateProbeKey(name string) error {
+	parts := strings.Split(name, "/")
+	collections := []string{"projects", "locations", "keyRings", "cryptoKeys", "cryptoKeyVersions"}
+	valid := len(parts) == 2*len(collections)
+	for i := 0; valid && i < len(collections); i++ {
+		valid = parts[2*i] == collections[i] && parts[2*i+1] != ""
+	}
+	if valid {
+		version, err := strconv.Atoi(parts[9])
+		valid = err == nil && version > 0
+	}
+	if !valid {
+		return &errs.Detail{Err: ErrInvalidConfig, Detail: fmt.Sprintf("mldsa_probe_keys: %q is not the full resource name of a key version", name)}
+	}
+	if parts[3] != c.LocationID {
+		return &errs.Detail{Err: ErrInvalidConfig, Detail: fmt.Sprintf("mldsa_probe_keys: %q is not in location %s", name, c.LocationID)}
+	}
 	return nil
 }
 

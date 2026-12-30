@@ -1299,6 +1299,12 @@ type GCPKMSConfig struct {
 	Location    string `yaml:"location"`
 	KeyRing     string `yaml:"key_ring"`
 	Credentials string `yaml:"credentials_file"`
+
+	// MLDSAProbeKeys names one existing key per ML-DSA parameter set the
+	// backend is to offer, each by the full resource name of a key version.
+	// xkmsd signs with each when it starts, and does not start when one
+	// fails. Empty offers no post-quantum parameter set.
+	MLDSAProbeKeys []string `yaml:"mldsa_probe_keys,omitempty"`
 }
 
 // AzureKVConfig contains Azure Key Vault backend settings

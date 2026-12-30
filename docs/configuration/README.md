@@ -95,10 +95,41 @@ attestation:
 ```
 
 Any value but `off` requires `datastore.mode: standalone`, and an unknown value
-fails validation (`pkg/config/config.go:1908-1914`). The policy (anchors, PCR
+fails validation (`pkg/config/config.go:1914-1920`). The policy (anchors, PCR
 baseline, gated permissions, maximum evidence age) is not configuration: the
 embedder passes it with `server.WithAttestedCallerPolicy`. See
 [Attested Peer](../attested-peer/api.md#installing-the-gate).
+
+### GCP Cloud KMS: ML-DSA
+
+`backends.gcpkms.mldsa_probe_keys` names one existing key per ML-DSA parameter
+set the backend is to offer, each by the full resource name of a key version in
+the configured `location`:
+
+```yaml
+backends:
+  gcpkms:
+    enabled: true
+    project_id: my-project
+    location: us-east1
+    key_ring: xkms
+    mldsa_probe_keys:
+      - projects/my-project/locations/us-east1/keyRings/probe/cryptoKeys/ml-dsa-65/cryptoKeyVersions/1
+```
+
+- The algorithm of a key is `PQ_SIGN_ML_DSA_44`, `PQ_SIGN_ML_DSA_65` or
+  `PQ_SIGN_ML_DSA_87`. Use keys of the configured project: the backend creates
+  its own keys there.
+- `xkmsd` signs with each key when it starts, verifies the signature, and offers
+  the parameter sets of these keys. It creates no key for this.
+- A key that cannot be read, is no ML-DSA key or whose signature does not verify
+  stops the start with an error that names the key.
+- With no key named, the backend offers no post-quantum parameter set.
+- An ML-DSA key already in Cloud KMS signs only when a key of its parameter set
+  is named here. Otherwise signing with it is refused as not supported; its
+  public key can still be read and its signatures verified.
+- Cloud KMS signs an ML-DSA message of at most 64 KiB; the backend refuses a
+  longer one.
 
 ### Backend-Specific Configuration
 - [TPM2 Session Encryption](../tpm2/engineering.md#bus-protection) - TPM 2.0 session encryption (always on, not configurable)
