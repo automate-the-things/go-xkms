@@ -5005,10 +5005,11 @@ VET_SDK_TAGGED_PKGS := . ./backend/pkcs11 ./client/ssh ./pairingproto ./softhsmt
 # Files of other platforms, vetted with cgo off. A package that imports go-qrdb
 # cannot be vetted for Windows, where that library does not build, and for
 # Darwin only by compiling all of its dependencies once more. Of such a package
-# (and of vtpm, whose tests alone import go-qrdb) a pass vets the platform's
-# files with the ones they need: comma-joined files, one go vet each.
+# (and of fido2 and vtpm, whose tests alone reach the part of it that does not
+# build) a pass vets the platform's files with the ones they need: comma-joined
+# files, one go vet each.
 VET_WINDOWS_PKGS := ./pkg/enclaveprovider/confidentialvm ./pkg/enclaveprovider/pkcs11 ./pkg/enclaveprovider/tpm \
-	./pkg/fido2 ./pkg/fido2/uhid ./pkg/kubernetes/socket ./pkg/peercred ./pkg/ssh/agent
+	./pkg/fido2/uhid ./pkg/kubernetes/socket ./pkg/peercred ./pkg/ssh/agent
 VET_DARWIN_PKGS := ./pkg/peercred
 vet_files = $(subst $(space),$(comma),$(addprefix $(1)/,$(addsuffix .go,$(2))))
 vet_acme_peercred = $(call vet_files,pkg/acme/api/server,errors interceptor_peercred peercred_transport $(1))
@@ -5016,6 +5017,7 @@ VET_WINDOWS_FILES := cmd/xkmsctl/key_use_audit_lock_windows.go \
 	$(call vet_acme_peercred,peercred_unsupported) \
 	$(call vet_files,pkg/api/unix,sockdir sockdir_other) \
 	pkg/attestation/truststore/os_stub.go \
+	$(call vet_files,pkg/fido2,authdata config ctap2 device hid_stub types) \
 	pkg/fido2/authenticator/drain_windows.go \
 	pkg/localtpm/reference_signer_other.go \
 	pkg/ssh/connect/owner_other.go \
