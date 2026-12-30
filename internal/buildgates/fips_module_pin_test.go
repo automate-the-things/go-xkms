@@ -104,10 +104,16 @@ func TestReleaseBuildsFIPSOnThePinnedModule(t *testing.T) {
 	if check < 0 || upload < 0 || check > upload {
 		t.Fatalf("build-binaries runs the FIPS check at step %d and the upload at step %d, want the check first", check, upload)
 	}
-	for _, bin := range []string{"xkmsctl", "xkmsd", "xkms-kubernetes-kms"} {
+	for _, bin := range []string{"xkmsctl", "xkmsd", "xkms-kubernetes-kms", "xkms-kubernetes-signer"} {
 		if !strings.Contains(job.Steps[check].Run, `"`+bin+`-${V}-${SUFFIX}"`) {
 			t.Errorf("the FIPS check does not read %s", bin)
 		}
+	}
+	if !strings.Contains(job.Steps[check].Run, `check-fips-artifacts.sh "${binaries[@]}"`) {
+		t.Error("the FIPS check does not pass every binary it lists to the script")
+	}
+	if !strings.Contains(job.Steps[check].Run, "if [ -d cmd/xkms-kubernetes-signer ]; then\n") {
+		t.Error("the FIPS check does not ask whether the tag has the signer")
 	}
 
 	for _, line := range strings.Split(text, "\n") {
