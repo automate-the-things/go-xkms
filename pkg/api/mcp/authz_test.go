@@ -756,6 +756,10 @@ var goldenMethodPermissions = map[string]string{
 	"trust.root.quarantine": "trust_roots:update",
 	"trust.root.remove":     "trust_roots:delete",
 
+	// Crypto policies — pkg/api/grpc's CryptoPolicy* RPCs.
+	"crypto.policy.get": "crypto_policy:get",
+	"crypto.policy.set": "crypto_policy:update",
+
 	// Server-side OIDC credentials — pkg/api/grpc's OIDCCredential* RPCs.
 	"oidc.credential.create":       "oidc_credentials:create",
 	"oidc.credential.import":       "oidc_credentials:update",
@@ -894,6 +898,7 @@ func TestMethodPermissions_NoInventedVocabulary(t *testing.T) {
 		auth.ResourceAttestationReferenceValues: {},
 		auth.ResourceAttestationVerifier:        {},
 		auth.ResourceTrustRoots:                 {},
+		auth.ResourceCryptoPolicy:               {},
 		auth.ResourcePeerAttestation:            {},
 		"pin":                                   {}, auth.ResourceTenants: {}, auth.ResourceTenantBarrier: {},
 		"users":             {},

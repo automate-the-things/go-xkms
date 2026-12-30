@@ -622,6 +622,20 @@ type TPMPolicyService interface {
 	TenantVTPMStop(ctx context.Context, tenantID string) (*TenantVTPMStatusResponse, error)
 }
 
+// CryptoPolicyService reads and writes the crypto policies (go-xkms#3211):
+// the operator policy, which bounds every tenant's, and the caller's own
+// tenant policy. A tenant policy wider than the operator's is refused at
+// write, and only a system-tenant caller writes the operator policy.
+type CryptoPolicyService interface {
+	// CryptoPolicyGet returns one policy and its revision; a policy never
+	// written comes back empty at revision 0.
+	CryptoPolicyGet(ctx context.Context, req *CryptoPolicyRequest) (*CryptoPolicy, error)
+
+	// CryptoPolicySet replaces one policy, provided req.Revision is the
+	// stored one, and returns it at its new revision.
+	CryptoPolicySet(ctx context.Context, req *CryptoPolicySetRequest) (*CryptoPolicy, error)
+}
+
 // TrustRootService manages the platform's purpose-classified trust-root
 // store (pkg/attestation/truststore). The store is process-wide, so every
 // operation is system-scope only.
@@ -736,6 +750,7 @@ type Client interface {
 	ReleaseSigningService
 	AttestationAppraisalService
 	TrustRootService
+	CryptoPolicyService
 	OIDCCredentialService
 	TenantService
 	CredentialManagementService

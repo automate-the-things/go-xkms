@@ -910,6 +910,18 @@ var (
 	// endorsement flags".
 	ErrInvalidEndorsementFlags = errors.New("invalid attestation endorsement flags")
 
+	// ErrGetCryptoPolicyFailed is the sentinel error "failed to get the
+	// crypto policy".
+	ErrGetCryptoPolicyFailed = errors.New("failed to get the crypto policy")
+
+	// ErrSetCryptoPolicyFailed is the sentinel error "failed to set the
+	// crypto policy".
+	ErrSetCryptoPolicyFailed = errors.New("failed to set the crypto policy")
+
+	// ErrInvalidCryptoPolicyFlags is the sentinel error "invalid crypto
+	// policy flags".
+	ErrInvalidCryptoPolicyFlags = errors.New("invalid crypto policy flags")
+
 	// ErrPutAttestationReferenceValuesFailed is the sentinel error "failed to
 	// put the attestation reference values".
 	ErrPutAttestationReferenceValuesFailed = errors.New("failed to put the attestation reference values")

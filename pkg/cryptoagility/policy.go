@@ -21,8 +21,13 @@ import (
 )
 
 // ErrInvalidPolicy is returned for a policy whose shape is wrong: a use
-// listed twice, a negative strength or an unknown class.
+// listed twice, a minimum out of range or an unknown class.
 var ErrInvalidPolicy = errors.New("cryptoagility: invalid policy")
+
+// MaxPolicyBits is the largest minimum a policy may set, in bits, for its
+// strength, RSA modulus and hash output alike. Every transport carries
+// values up to it unchanged; a larger one is refused, never narrowed.
+const MaxPolicyBits = 1 << 16
 
 // Policy is an operator or tenant policy of contract §4: per use, the
 // names allowed, the minimum strength, the class required and the names
@@ -41,6 +46,14 @@ type UsePolicy struct {
 	// MinStrength is the minimum security strength in bits (Strength);
 	// zero means none.
 	MinStrength int `json:"min_strength,omitempty"`
+	// MinRSAModulus is the minimum RSA modulus in bits of a key the use
+	// runs with (RSAModulusPermitted); zero means none. An RSA name
+	// leaves the modulus open, so this is judged on the key, not the name.
+	MinRSAModulus int `json:"min_rsa_modulus,omitempty"`
+	// MinHashOutput is the minimum hash output in bits of a name that
+	// names a hash (HashOutput); zero means none. A name without a hash
+	// (Ed25519, ML-DSA, an AEAD) is not limited by it.
+	MinHashOutput int `json:"min_hash_output,omitempty"`
 	// RequiredClass is the class every name must have; ClassNone means
 	// any class.
 	RequiredClass Class `json:"required_class,omitempty"`
@@ -72,8 +85,13 @@ func (p *Policy) Validate() error {
 			return fmt.Errorf("%w: use %s listed twice", ErrInvalidPolicy, up.Use)
 		}
 		seen[up.Use] = true
-		if up.MinStrength < 0 {
-			return fmt.Errorf("%w: use %s: negative minimum strength", ErrInvalidPolicy, up.Use)
+		for _, m := range []struct {
+			what string
+			bits int
+		}{{"strength", up.MinStrength}, {"RSA modulus", up.MinRSAModulus}, {"hash output", up.MinHashOutput}} {
+			if m.bits < 0 || m.bits > MaxPolicyBits {
+				return fmt.Errorf("%w: use %s: minimum %s %d is outside 0 to %d", ErrInvalidPolicy, up.Use, m.what, m.bits, MaxPolicyBits)
+			}
 		}
 		if up.RequiredClass < ClassNone || up.RequiredClass > ClassHybrid {
 			return fmt.Errorf("%w: use %s: class %s", ErrInvalidPolicy, up.Use, up.RequiredClass)
@@ -125,6 +143,11 @@ func (up *UsePolicy) permits(kind Kind, name Name) bool {
 			return false
 		}
 	}
+	if up.MinHashOutput > 0 {
+		if bits, ok := HashOutput(kind, name); ok && bits < up.MinHashOutput {
+			return false
+		}
+	}
 	if up.RequiredClass != ClassNone {
 		class, err := ClassOf(kind, name)
 		if err != nil || class != up.RequiredClass {
@@ -132,6 +155,22 @@ func (up *UsePolicy) permits(kind Kind, name Name) bool {
 		}
 	}
 	return true
+}
+
+// RSAModulusPermitted reports whether an RSA key of modulus bits may be
+// used for the use under the operator and tenant policies: whether it meets
+// the minimum RSA modulus of each (contract §4). A nil policy, or one that
+// does not list the use, sets no minimum.
+func RSAModulusPermitted(use Use, bits int, operator, tenant *Policy) (bool, error) {
+	if _, err := ParseUse(string(use)); err != nil {
+		return false, err
+	}
+	for _, up := range []*UsePolicy{operator.forUse(use), tenant.forUse(use)} {
+		if up != nil && bits < up.MinRSAModulus {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // Allowed returns the allowed set of a call for a use (contract §4): the

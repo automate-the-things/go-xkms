@@ -223,11 +223,12 @@ func setupTestCAWithEndpoints(t *testing.T) *CA {
 	withTestEndorsementIdentity(config)
 
 	caIface, err := NewFromMultiIdentityConfig(&MultiIdentityParams{
-		Config:          config,
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       cs,
+		Config:           config,
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        cs,
 	})
 	require.NoError(t, err)
 	require.NoError(t, caIface.Init(context.Background()))

@@ -127,6 +127,19 @@ func (c Class) String() string {
 	return "Class(" + strconv.Itoa(int(c)) + ")"
 }
 
+// ParseClass returns the class a String form names; "" is ClassNone.
+func ParseClass(s string) (Class, error) {
+	if s == "" {
+		return ClassNone, nil
+	}
+	for c := ClassNone; c <= ClassHybrid; c++ {
+		if c.String() == s {
+			return c, nil
+		}
+	}
+	return ClassNone, fmt.Errorf("%w: unknown class %q", ErrInvalidPolicy, s)
+}
+
 // Identifier is one entry of the identifier table.
 type Identifier struct {
 	Kind  Kind

@@ -58,6 +58,7 @@ func TestSDK_CryptoAgilityAliases(t *testing.T) {
 		{"Lookup", Lookup, pkgca.Lookup},
 		{"ParseName", ParseName, pkgca.ParseName},
 		{"ClassOf", ClassOf, pkgca.ClassOf},
+		{"ParseClass", ParseClass, pkgca.ParseClass},
 		{"ParseSuite", ParseSuite, pkgca.ParseSuite},
 		{"ParseHybrid", ParseHybrid, pkgca.ParseHybrid},
 		{"NewSet", NewSet, pkgca.NewSet},
@@ -123,6 +124,7 @@ func TestSDK_CryptoAgilityAliases(t *testing.T) {
 		{"UseUnitCertificateKey", UseUnitCertificateKey, pkgca.UseUnitCertificateKey},
 		{"UseUnitCertificateCurve", UseUnitCertificateCurve, pkgca.UseUnitCertificateCurve},
 		{"UseServiceAccountToken", UseServiceAccountToken, pkgca.UseServiceAccountToken},
+		{"UseStateDataKey", UseStateDataKey, pkgca.UseStateDataKey},
 		{"UseStoredSecret", UseStoredSecret, pkgca.UseStoredSecret},
 		{"UseKeyServiceWrap", UseKeyServiceWrap, pkgca.UseKeyServiceWrap},
 	} {

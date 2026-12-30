@@ -42,7 +42,7 @@ func TestNewHierarchicalCA_NilParams_B18(t *testing.T) {
 func TestNewHierarchicalCA_NilConfig_B18(t *testing.T) {
 	t.Parallel()
 	backend, cs := newB9Backend(t)
-	_, err := NewHierarchicalCA(&MultiIdentityParams{KeyStore: backend, CertStore: cs})
+	_, err := NewHierarchicalCA(&MultiIdentityParams{UnloggedIssuance: true, KeyStore: backend, CertStore: cs})
 	assert.ErrorIs(t, err, ErrInvalidConfig)
 }
 
@@ -53,11 +53,12 @@ func TestNewHierarchicalCA_InvalidConfig_B18(t *testing.T) {
 	// the underlying error (not necessarily ErrInvalidConfig itself) surfaces
 	// unwrapped from NewHierarchicalCA.
 	_, err := NewHierarchicalCA(&MultiIdentityParams{
-		Config:          &MultiIdentityCAConfig{},
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       cs,
+		Config:           &MultiIdentityCAConfig{},
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        cs,
 	})
 	require.Error(t, err)
 }
@@ -73,11 +74,12 @@ func TestNewHierarchicalCA_PreservesFullTopology_B18(t *testing.T) {
 	cfg := clusterTestConfig()
 
 	got, err := NewHierarchicalCA(&MultiIdentityParams{
-		Config:          cfg,
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       cs,
+		Config:           cfg,
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        cs,
 	})
 	require.NoError(t, err)
 	require.NotNil(t, got)
@@ -117,11 +119,12 @@ func TestNewHierarchicalCA_WithBackendForStore_B18(t *testing.T) {
 	}
 
 	got, err := NewHierarchicalCA(&MultiIdentityParams{
-		Config:          cfg,
-		KeyStore:        backend,
-		RevocationStore: storage.NewMemory(),
-		CertStore:       cs,
-		BackendForStore: factory,
+		Config:           cfg,
+		KeyStore:         backend,
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        cs,
+		BackendForStore:  factory,
 	})
 	require.NoError(t, err)
 	caImpl, ok := got.(*CA)
@@ -147,11 +150,12 @@ func TestNewHierarchicalCA_BackendForStoreError_B18(t *testing.T) {
 	}
 
 	_, err := NewHierarchicalCA(&MultiIdentityParams{
-		Config:          cfg,
-		KeyStore:        backend,
-		RevocationStore: storage.NewMemory(),
-		CertStore:       cs,
-		BackendForStore: factory,
+		Config:           cfg,
+		KeyStore:         backend,
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        cs,
+		BackendForStore:  factory,
 	})
 	require.Error(t, err)
 	assert.ErrorIs(t, err, errFactory)
@@ -169,13 +173,14 @@ func TestNewHierarchicalCA_CustomSerialGenAndProfiles_B18(t *testing.T) {
 	customProfiles := NewDefaultProfileRegistry()
 
 	got, err := NewHierarchicalCA(&MultiIdentityParams{
-		Config:          cfg,
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       cs,
-		SerialGen:       customSerialGen,
-		Profiles:        customProfiles,
+		Config:           cfg,
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        cs,
+		SerialGen:        customSerialGen,
+		Profiles:         customProfiles,
 	})
 	require.NoError(t, err)
 	caImpl, ok := got.(*CA)

@@ -534,6 +534,11 @@ var rpcMethods = map[string]rpcMethod{
 	"trust.root.quarantine": handle(auth.ResourceTrustRoots, auth.ActionUpdate, (*Server).handleTrustRootQuarantine),
 	"trust.root.remove":     handle(auth.ResourceTrustRoots, auth.ActionDelete, (*Server).handleTrustRootRemove),
 
+	// Crypto policies (pkg/cryptoagility/policystore), matching the
+	// gRPC/REST/Unix CryptoPolicy* handlers.
+	"crypto.policy.get": handle(auth.ResourceCryptoPolicy, auth.ActionGet, (*Server).handleCryptoPolicyGet),
+	"crypto.policy.set": handle(auth.ResourceCryptoPolicy, auth.ActionUpdate, (*Server).handleCryptoPolicySet),
+
 	// Server-side OIDC credentials (pkg/oidc/credential) --
 	// pkg/auth.ResourceOIDCCredentials, an xkms-owned resource family scoped
 	// in pkg/apimodule/module_scopes.go. Mirrors the gRPC OIDCCredential*

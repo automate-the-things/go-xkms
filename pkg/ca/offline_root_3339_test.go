@@ -78,11 +78,12 @@ func TestOfflineRoot3339_SecondRootIdentityRefused(t *testing.T) {
 		backend, err := xkms.New(&xkms.BackendConfig{Backend: swBackend, CertStorage: storage.NewMemory()})
 		require.NoError(t, err)
 		_, err = NewFromMultiIdentityConfig(&MultiIdentityParams{
-			Config:          f.config,
-			KeyStore:        backend,
-			BackendForStore: singleBackendFactory(backend),
-			RevocationStore: f.revocations,
-			CertStore:       f.stores.certs,
+			Config:           f.config,
+			KeyStore:         backend,
+			BackendForStore:  singleBackendFactory(backend),
+			RevocationStore:  f.revocations,
+			CertStore:        f.stores.certs,
+			UnloggedIssuance: true,
 		})
 		require.ErrorIs(t, err, ErrInvalidConfig)
 		assert.Contains(t, err.Error(), "Second Root")

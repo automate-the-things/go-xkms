@@ -54,6 +54,7 @@ type XKMSServicer interface {
 	TPMPolicyServicer
 	SigningKeyServicer
 	TrustRootServicer
+	CryptoPolicyServicer
 	OIDCCredentialServicer
 	TenantServicer
 	CredentialManagementServicer
@@ -342,6 +343,13 @@ type TPMPolicyServicer interface {
 // is TrustRootService's: every transport calls through it unchanged.
 type TrustRootServicer interface {
 	TrustRootService
+}
+
+// CryptoPolicyServicer reads and writes the operator and tenant crypto
+// policies. Its method set is CryptoPolicyService's: every transport calls
+// through it unchanged.
+type CryptoPolicyServicer interface {
+	CryptoPolicyService
 }
 
 // EscrowServicer provides external key-escrow operations (pkg/escrow):

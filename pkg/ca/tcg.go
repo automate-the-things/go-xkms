@@ -93,6 +93,11 @@ func (ca *CA) IssueEKCertificate(ctx context.Context, request *CertificateReques
 
 	sigAlg := determineSignatureAlgorithm(signer.Public())
 
+	// No serial is reserved for a certificate this CA could not log (#2661).
+	if err := ca.checkIssuanceLog(); err != nil {
+		return nil, err
+	}
+
 	// Generate serial number
 	serial, err := ca.serialGen.Generate(ctx)
 	if err != nil {
@@ -380,6 +385,11 @@ func (ca *CA) issueAKCertificateNamingEK(ctx context.Context, request *Certifica
 
 	sigAlg := determineSignatureAlgorithm(signer.Public())
 
+	// No serial is reserved for a certificate this CA could not log (#2661).
+	if err := ca.checkIssuanceLog(); err != nil {
+		return nil, err
+	}
+
 	// Generate serial number
 	serial, err := ca.serialGen.Generate(ctx)
 	if err != nil {
@@ -600,6 +610,11 @@ func (ca *CA) SignTCGCSRIDevID(
 	// Build IAK certificate extensions
 	iakExtensions, err := buildIAKExtensions(unpacked, issuerKeyStoreType)
 	if err != nil {
+		return nil, nil, err
+	}
+
+	// No serial is reserved for a certificate this CA could not log (#2661).
+	if err := ca.checkIssuanceLog(); err != nil {
 		return nil, nil, err
 	}
 
@@ -879,12 +894,18 @@ func (ca *CA) issueTCGCertificate(
 	if err != nil {
 		return nil, &errs.Joined{Lead: ErrTCGCertIssuanceFailed, Cause: err}
 	}
-	if !ownSigner {
-		return cert, nil
-	}
 	tenantID := ""
 	if spec.Request != nil {
 		tenantID = spec.Request.TenantID
+	}
+	// The cert-issued entry is written before the certificate is stored or
+	// returned, whichever signer issued it: a certificate whose entry could
+	// not be written is refused.
+	if err := ca.logIssued(ctx, cert, spec.Profile, tenantID); err != nil {
+		return nil, err
+	}
+	if !ownSigner {
+		return cert, nil
 	}
 	if err := ca.recordCertTenant(ctx, cert.SerialNumber, tenantID); err != nil {
 		return nil, err

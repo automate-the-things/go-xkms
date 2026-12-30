@@ -98,7 +98,7 @@ are served over REST, QUIC, MCP, gRPC, the Unix socket and the embedded transpor
 with the leader redirect before any other error.
 QUIC rides the same REST wire client
 (`pkg/api/transport/quic/transport_attestation_appraisal.go:26-32`). MCP
-routes the tools in `pkg/api/mcp/server.go:567-574`, handles them in
+routes the tools in `pkg/api/mcp/server.go:572-579`, handles them in
 `pkg/api/mcp/handlers_attestation_appraisal.go:36-113` and calls them from
 `pkg/api/transport/mcp/transport_attestation_appraisal.go:32-110`.
 

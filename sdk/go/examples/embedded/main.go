@@ -714,6 +714,12 @@ func (*MockXKMSService) OIDCCredentialGet(context.Context, *transport.OIDCCreden
 func (*MockXKMSService) OIDCCredentialList(context.Context, *transport.OIDCCredentialListRequest) (*transport.OIDCCredentialListResponse, error) {
 	return nil, &mockUnsupportedError{capability: "oidc credentials"}
 }
+func (*MockXKMSService) CryptoPolicyGet(context.Context, *transport.CryptoPolicyRequest) (*transport.CryptoPolicy, error) {
+	return nil, &mockUnsupportedError{capability: "crypto policies"}
+}
+func (*MockXKMSService) CryptoPolicySet(context.Context, *transport.CryptoPolicySetRequest) (*transport.CryptoPolicy, error) {
+	return nil, &mockUnsupportedError{capability: "crypto policies"}
+}
 func (*MockXKMSService) TrustRootList(context.Context, *transport.TrustRootListRequest) (*transport.TrustRootListResponse, error) {
 	return nil, &mockUnsupportedError{capability: "trust roots"}
 }

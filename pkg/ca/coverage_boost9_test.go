@@ -87,11 +87,12 @@ func setupEd25519CA(t *testing.T) *CA {
 	config.Identity[0].Keys = b9Ed25519KeyConfig()
 
 	caIface, err := NewFromMultiIdentityConfig(&MultiIdentityParams{
-		Config:          config,
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       cs,
+		Config:           config,
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        cs,
 	})
 	require.NoError(t, err)
 	require.NoError(t, caIface.Init(context.Background()))
@@ -109,7 +110,7 @@ func setupEd25519CA(t *testing.T) *CA {
 // TestSign_NotInitialized exercises the ErrNotInitialized guard at the top of Sign.
 func TestSign_NotInitialized_B9(t *testing.T) {
 	t.Parallel()
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	_, err := ca.Sign(nil, []byte("digest"), nil)
 	assert.ErrorIs(t, err, ErrNotInitialized)
 }
@@ -132,7 +133,7 @@ func TestSign_Success_B9(t *testing.T) {
 // force-marked initialized but has no issuing identity configured.
 func TestSign_GetSignerError_B9(t *testing.T) {
 	t.Parallel()
-	ca := &CA{config: &MultiIdentityCAConfig{}}
+	ca := &CA{unloggedIssuance: true, config: &MultiIdentityCAConfig{}}
 	ca.initialized.Store(true)
 	_, err := ca.Sign(rand.Reader, []byte("payload"), nil)
 	require.Error(t, err)
@@ -204,27 +205,29 @@ func TestLoad_WithIntermediate_B9(t *testing.T) {
 
 	// Init: persists root + intermediate certs to cs.
 	initCA := &CA{
-		config:          config,
-		keyStore:        backend,
-		keystoreMap:     map[types.StoreType]xkms.Backend{types.StoreSoftware: backend},
-		certStore:       cs,
-		revocationStore: storage.NewMemory(),
-		revocations:     make(map[string]*RevocationInfo),
-		serialGen:       NewSerialGenerator(NewMemoryStorage()),
-		profiles:        NewDefaultProfileRegistry(),
+		config:           config,
+		keyStore:         backend,
+		keystoreMap:      map[types.StoreType]xkms.Backend{types.StoreSoftware: backend},
+		certStore:        cs,
+		revocationStore:  storage.NewMemory(),
+		unloggedIssuance: true,
+		revocations:      make(map[string]*RevocationInfo),
+		serialGen:        NewSerialGenerator(NewMemoryStorage()),
+		profiles:         NewDefaultProfileRegistry(),
 	}
 	require.NoError(t, initCA.Init(context.Background()))
 
 	// Load: re-open using same backend/certstore (keys already exist).
 	loadCA := &CA{
-		config:          config,
-		keyStore:        backend,
-		keystoreMap:     map[types.StoreType]xkms.Backend{types.StoreSoftware: backend},
-		certStore:       cs,
-		revocationStore: storage.NewMemory(),
-		revocations:     make(map[string]*RevocationInfo),
-		serialGen:       NewSerialGenerator(NewMemoryStorage()),
-		profiles:        NewDefaultProfileRegistry(),
+		config:           config,
+		keyStore:         backend,
+		keystoreMap:      map[types.StoreType]xkms.Backend{types.StoreSoftware: backend},
+		certStore:        cs,
+		revocationStore:  storage.NewMemory(),
+		unloggedIssuance: true,
+		revocations:      make(map[string]*RevocationInfo),
+		serialGen:        NewSerialGenerator(NewMemoryStorage()),
+		profiles:         NewDefaultProfileRegistry(),
 	}
 	err := loadCA.Load(context.Background())
 	require.NoError(t, err)
@@ -243,26 +246,28 @@ func TestLoad_RootKeyNotFound_B9(t *testing.T) {
 	config.Identity[0].Keys[0].KeyType = "CA"
 
 	initCA := &CA{
-		config:      config,
-		keyStore:    initBackend,
-		keystoreMap: map[types.StoreType]xkms.Backend{types.StoreSoftware: initBackend},
-		certStore:   cs,
-		revocations: make(map[string]*RevocationInfo),
-		serialGen:   NewSerialGenerator(NewMemoryStorage()),
-		profiles:    NewDefaultProfileRegistry(),
+		unloggedIssuance: true,
+		config:           config,
+		keyStore:         initBackend,
+		keystoreMap:      map[types.StoreType]xkms.Backend{types.StoreSoftware: initBackend},
+		certStore:        cs,
+		revocations:      make(map[string]*RevocationInfo),
+		serialGen:        NewSerialGenerator(NewMemoryStorage()),
+		profiles:         NewDefaultProfileRegistry(),
 	}
 	require.NoError(t, initCA.Init(context.Background()))
 
 	// Use a fresh empty backend (no keys) but same certstore (cert exists).
 	emptyBackend, _ := newB9Backend(t)
 	loadCA := &CA{
-		config:      config,
-		keyStore:    emptyBackend, // keys missing here
-		keystoreMap: map[types.StoreType]xkms.Backend{types.StoreSoftware: emptyBackend},
-		certStore:   cs,
-		revocations: make(map[string]*RevocationInfo),
-		serialGen:   NewSerialGenerator(NewMemoryStorage()),
-		profiles:    NewDefaultProfileRegistry(),
+		unloggedIssuance: true,
+		config:           config,
+		keyStore:         emptyBackend, // keys missing here
+		keystoreMap:      map[types.StoreType]xkms.Backend{types.StoreSoftware: emptyBackend},
+		certStore:        cs,
+		revocations:      make(map[string]*RevocationInfo),
+		serialGen:        NewSerialGenerator(NewMemoryStorage()),
+		profiles:         NewDefaultProfileRegistry(),
 	}
 	err := loadCA.Load(context.Background())
 	require.Error(t, err)
@@ -335,13 +340,14 @@ func TestCreateRootCertificate_WithSANsAndURLs_B9(t *testing.T) {
 	// Use the direct CA struct with the multi-identity config so that
 	// createRootCertificate reads SANS and URL fields from rootIdentity.
 	ca := &CA{
-		config:      config,
-		keyStore:    backend,
-		keystoreMap: map[types.StoreType]xkms.Backend{types.StoreSoftware: backend},
-		certStore:   cs,
-		revocations: make(map[string]*RevocationInfo),
-		serialGen:   NewSerialGenerator(NewMemoryStorage()),
-		profiles:    NewDefaultProfileRegistry(),
+		unloggedIssuance: true,
+		config:           config,
+		keyStore:         backend,
+		keystoreMap:      map[types.StoreType]xkms.Backend{types.StoreSoftware: backend},
+		certStore:        cs,
+		revocations:      make(map[string]*RevocationInfo),
+		serialGen:        NewSerialGenerator(NewMemoryStorage()),
+		profiles:         NewDefaultProfileRegistry(),
 	}
 	require.NoError(t, ca.Init(context.Background()))
 
@@ -367,12 +373,13 @@ func TestNewCA_RootOnly_B9(t *testing.T) {
 	cfg.Identity[0].Keys[0].KeyType = "CA"
 
 	params := &Params{
-		Identity:        cfg.Identity,
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       cs,
-		SerialGen:       NewSerialGenerator(NewMemoryStorage()),
+		Identity:         cfg.Identity,
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        cs,
+		SerialGen:        NewSerialGenerator(NewMemoryStorage()),
 	}
 	root, intermediate, err := NewCA(context.Background(), params)
 	require.NoError(t, err)
@@ -392,12 +399,13 @@ func TestNewCA_WithIntermediate_B9(t *testing.T) {
 	cfg.Identity[1].Keys[0].KeyType = "CA"
 
 	params := &Params{
-		Identity:        cfg.Identity,
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       cs,
-		SerialGen:       NewSerialGenerator(NewMemoryStorage()),
+		Identity:         cfg.Identity,
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        cs,
+		SerialGen:        NewSerialGenerator(NewMemoryStorage()),
 	}
 	root, intermediate, err := NewCA(context.Background(), params)
 	require.NoError(t, err)
@@ -486,12 +494,13 @@ func TestNewParentCA_Success_B9(t *testing.T) {
 	cfg.Identity[0].Keys[0].KeyType = "CA"
 
 	params := &Params{
-		Identity:        cfg.Identity,
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       cs,
-		SerialGen:       NewSerialGenerator(NewMemoryStorage()),
+		Identity:         cfg.Identity,
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        cs,
+		SerialGen:        NewSerialGenerator(NewMemoryStorage()),
 	}
 	root, err := NewParentCA(params)
 	require.NoError(t, err)
@@ -562,9 +571,10 @@ func TestResolveStores_CertStoreFactory_B9(t *testing.T) {
 	backend, cs := newB9Backend(t)
 
 	p := &Params{
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
 		CertStoreFactory: func(cn string) (certstore.CertStore, error) {
 			return cs, nil
 		},
@@ -580,9 +590,10 @@ func TestResolveStores_CertStoreFactoryError_B9(t *testing.T) {
 	backend, _ := newB9Backend(t)
 
 	p := &Params{
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
 		CertStoreFactory: func(cn string) (certstore.CertStore, error) {
 			return nil, errors.New("certstore factory failure")
 		},
@@ -597,9 +608,10 @@ func TestResolveStores_CertStoreFactoryNil_B9(t *testing.T) {
 	backend, _ := newB9Backend(t)
 
 	p := &Params{
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
 		CertStoreFactory: func(cn string) (certstore.CertStore, error) {
 			return nil, nil
 		},
@@ -616,10 +628,11 @@ func TestResolveStores_ObjectStoreFactory_B9(t *testing.T) {
 	objStore := qrdbstorage.NewMemoryStorage()
 
 	p := &Params{
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       cs,
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        cs,
 		ObjectStoreFactory: ObjectStoreFactoryFunc(func(cn string) (qrdbstorage.Storage, error) {
 			return objStore, nil
 		}),
@@ -635,10 +648,11 @@ func TestResolveStores_ObjectStoreFactoryError_B9(t *testing.T) {
 	backend, cs := newB9Backend(t)
 
 	p := &Params{
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       cs,
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        cs,
 		ObjectStoreFactory: ObjectStoreFactoryFunc(func(cn string) (qrdbstorage.Storage, error) {
 			return nil, errors.New("objstore factory failure")
 		}),
@@ -919,13 +933,14 @@ func TestCreateIntermediateCertificates_WithSANsAndURLs_B9(t *testing.T) {
 	config.Identity[1].IssuingCertificateURLs = []string{"http://aia.example.com/int.crt"}
 
 	ca := &CA{
-		config:      config,
-		keyStore:    backend,
-		keystoreMap: map[types.StoreType]xkms.Backend{types.StoreSoftware: backend},
-		certStore:   cs,
-		revocations: make(map[string]*RevocationInfo),
-		serialGen:   NewSerialGenerator(NewMemoryStorage()),
-		profiles:    NewDefaultProfileRegistry(),
+		unloggedIssuance: true,
+		config:           config,
+		keyStore:         backend,
+		keystoreMap:      map[types.StoreType]xkms.Backend{types.StoreSoftware: backend},
+		certStore:        cs,
+		revocations:      make(map[string]*RevocationInfo),
+		serialGen:        NewSerialGenerator(NewMemoryStorage()),
+		profiles:         NewDefaultProfileRegistry(),
 	}
 	require.NoError(t, ca.Init(context.Background()))
 	require.NotNil(t, ca.intermediateCert)
@@ -1010,8 +1025,9 @@ func TestLoadPersistedRevocations_InvalidSerial_B9(t *testing.T) {
 	t.Parallel()
 	backend := storage.NewMemory()
 	ca := &CA{
-		revocationStore: backend,
-		revocations:     make(map[string]*RevocationInfo),
+		revocationStore:  backend,
+		unloggedIssuance: true,
+		revocations:      make(map[string]*RevocationInfo),
 	}
 	// Store a record with a non-numeric serial that SetString will reject.
 	badJSON := []byte(`{"serial":"not-a-number","reason":0,"revoked_at":"2024-01-01T00:00:00Z"}`)

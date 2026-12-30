@@ -58,6 +58,117 @@ func mustAllowed(t *testing.T, use Use, supported Set, operator, tenant *Policy,
 	return got
 }
 
+// TestAllowed_MinHashOutput: a minimum hash output drops the hashes, the
+// signatures over a digest and the suites whose hash is shorter, and leaves
+// a name that names no hash.
+func TestAllowed_MinHashOutput(t *testing.T) {
+	op := &Policy{Uses: []UsePolicy{{Use: UseEvidenceBindingDigest, MinHashOutput: 384}}}
+	got := mustAllowed(t, UseEvidenceBindingDigest, supportedAll(), op, nil, nil)
+	if got.Contains(Name(types.HashSHA256)) || !got.Contains(Name(types.HashSHA384)) || !got.Contains(Name(types.HashSHA512)) {
+		t.Errorf("hashes = %v, want SHA-384 and longer only", sortedNames(got))
+	}
+
+	op = &Policy{Uses: []UsePolicy{{Use: UseSignedDocument, MinHashOutput: 384}}}
+	got = mustAllowed(t, UseSignedDocument, supportedAll(), op, nil, nil)
+	for _, n := range []Name{Name(types.SigECDSAWithSHA256), Name(types.SigSHA256WithRSAPSS), Name(types.SigSHA256WithRSA)} {
+		if got.Contains(n) {
+			t.Errorf("%s allowed under a 384-bit hash minimum", n)
+		}
+	}
+	for _, n := range []Name{Name(types.SigECDSAWithSHA384), Name(types.SigSHA512WithRSAPSS), Name(types.SigEd25519)} {
+		if !got.Contains(n) {
+			t.Errorf("%s refused under a 384-bit hash minimum", n)
+		}
+	}
+
+	// The tenant's minimum narrows too.
+	tn := &Policy{Uses: []UsePolicy{{Use: UseKeyReleaseWrap, MinHashOutput: 384}}}
+	got = mustAllowed(t, UseKeyReleaseWrap, supportedAll(), nil, tn, nil)
+	if got.Contains(suiteP256) || !got.Contains(suiteP384) {
+		t.Errorf("suites = %v, want the HKDF-SHA-384 suite and not the HKDF-SHA-256 one", sortedNames(got))
+	}
+}
+
+// TestHashOutput names the hash of each kind of name, and no hash for a name
+// without one.
+func TestHashOutput(t *testing.T) {
+	for _, tc := range []struct {
+		kind Kind
+		name Name
+		bits int
+		ok   bool
+	}{
+		{KindHash, Name(types.HashSHA3_384), 384, true},
+		{KindSignature, Name(types.SigSHA512WithRSA), 512, true},
+		{KindSignature, "ECDSA-SHA384+ML-DSA-65", 384, true},
+		{KindKeyWrap, Name(types.WrapRSAOAEPSHA256), 256, true},
+		{KindSuite, suiteP384, 384, true},
+		{KindSignature, Name(types.SigEd25519), 0, false},
+		{KindAEAD, Name(types.AEADAES256GCM), 0, false},
+		{KindSuite, "not a suite", 0, false},
+	} {
+		bits, ok := HashOutput(tc.kind, tc.name)
+		if bits != tc.bits || ok != tc.ok {
+			t.Errorf("HashOutput(%s, %q) = %d, %v; want %d, %v", tc.kind, tc.name, bits, ok, tc.bits, tc.ok)
+		}
+	}
+}
+
+// TestRSAModulusPermitted: an RSA key under either policy's minimum modulus
+// is refused; no policy, or a use the policy does not list, sets none.
+func TestRSAModulusPermitted(t *testing.T) {
+	op := &Policy{Uses: []UsePolicy{{Use: UseSignedDocument, MinRSAModulus: 3072}}}
+	tn := &Policy{Uses: []UsePolicy{{Use: UseSignedDocument, MinRSAModulus: 4096}}}
+	for _, tc := range []struct {
+		name   string
+		use    Use
+		bits   int
+		op, tn *Policy
+		want   bool
+	}{
+		{"no policy", UseSignedDocument, 1024, nil, nil, true},
+		{"operator floor met", UseSignedDocument, 3072, op, nil, true},
+		{"under the operator floor", UseSignedDocument, 2048, op, nil, false},
+		{"under the tenant floor", UseSignedDocument, 3072, op, tn, false},
+		{"both met", UseSignedDocument, 4096, op, tn, true},
+		{"use not listed", UseServiceAccountToken, 2048, op, tn, true},
+	} {
+		got, err := RSAModulusPermitted(tc.use, tc.bits, tc.op, tc.tn)
+		if err != nil || got != tc.want {
+			t.Errorf("%s: RSAModulusPermitted = %v, %v; want %v", tc.name, got, err, tc.want)
+		}
+	}
+	if _, err := RSAModulusPermitted("no-such-use", 4096, nil, nil); !errors.Is(err, ErrUnknownUse) {
+		t.Errorf("unknown use: err = %v, want ErrUnknownUse", err)
+	}
+}
+
+// TestValidate_MinimaInRange: every minimum is refused below zero and above
+// MaxPolicyBits, and accepted at both ends.
+func TestValidate_MinimaInRange(t *testing.T) {
+	set := []func(*UsePolicy, int){
+		func(up *UsePolicy, v int) { up.MinStrength = v },
+		func(up *UsePolicy, v int) { up.MinRSAModulus = v },
+		func(up *UsePolicy, v int) { up.MinHashOutput = v },
+	}
+	for i, f := range set {
+		for _, v := range []int{-1, MaxPolicyBits + 1} {
+			up := UsePolicy{Use: UseSignedDocument}
+			f(&up, v)
+			if err := (&Policy{Uses: []UsePolicy{up}}).Validate(); !errors.Is(err, ErrInvalidPolicy) {
+				t.Errorf("minimum %d = %d: err = %v, want ErrInvalidPolicy", i, v, err)
+			}
+		}
+		for _, v := range []int{0, MaxPolicyBits} {
+			up := UsePolicy{Use: UseSignedDocument}
+			f(&up, v)
+			if err := (&Policy{Uses: []UsePolicy{up}}).Validate(); err != nil {
+				t.Errorf("minimum %d = %d: %v", i, v, err)
+			}
+		}
+	}
+}
+
 func TestAllowed_NoPolicyIsSupported(t *testing.T) {
 	supported := supportedAll()
 	got := mustAllowed(t, UseKeyReleaseWrap, supported, nil, nil, nil)

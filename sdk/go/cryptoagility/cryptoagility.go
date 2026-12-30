@@ -80,8 +80,12 @@ const (
 	UseUnitCertificateKey    = pkgca.UseUnitCertificateKey
 	UseUnitCertificateCurve  = pkgca.UseUnitCertificateCurve
 	UseServiceAccountToken   = pkgca.UseServiceAccountToken
+	UseStateDataKey          = pkgca.UseStateDataKey
 	UseStoredSecret          = pkgca.UseStoredSecret
 	UseKeyServiceWrap        = pkgca.UseKeyServiceWrap
+
+	// MaxPolicyBits is the largest minimum a policy may set, in bits.
+	MaxPolicyBits = pkgca.MaxPolicyBits
 )
 
 // Functions.
@@ -94,6 +98,8 @@ var (
 	ParseName = pkgca.ParseName
 	// ClassOf returns the class of a name of a kind.
 	ClassOf = pkgca.ClassOf
+	// ParseClass returns the class a String form names; "" is ClassNone.
+	ParseClass = pkgca.ParseClass
 	// ParseSuite parses a key-encapsulation suite name.
 	ParseSuite = pkgca.ParseSuite
 	// ParseHybrid parses a hybrid signature name.
@@ -118,6 +124,11 @@ var (
 	Choose = pkgca.Choose
 	// Strength returns a name's security strength in bits.
 	Strength = pkgca.Strength
+	// HashOutput returns the output in bits of the hash a name names.
+	HashOutput = pkgca.HashOutput
+	// RSAModulusPermitted reports whether an RSA modulus meets a use's
+	// minimum under the operator and tenant policies.
+	RSAModulusPermitted = pkgca.RSAModulusPermitted
 )
 
 // Errors.

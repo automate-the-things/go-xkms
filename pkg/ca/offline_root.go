@@ -863,7 +863,7 @@ func (ca *CA) resumeOfflineHierarchy(ctx context.Context, provision bool) ([]str
 // the winning certificate, so no replica keeps a certificate storage lost.
 func (ca *CA) provisionOfflineDescendant(ctx context.Context, identity *Identity, depth int, parent *x509.Certificate, parentSigner crypto.Signer) (*x509.Certificate, error) {
 	cn := identity.Subject.CommonName
-	cert, err := ca.createSingleIntermediateCertificate(ctx, identity, parent, parentSigner)
+	cert, err := ca.createSingleIntermediateCertificate(ctx, identity, parent, parentSigner, ca)
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: fmt.Sprintf("failed to create intermediate CA %q", cn), Err: err}
 	}

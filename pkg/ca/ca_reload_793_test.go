@@ -74,11 +74,12 @@ func setupTestCAWithoutExplicitKeyType(t *testing.T) (initialized *CA, keyStorag
 	// the exact condition go-xkms#793 reproduces.
 
 	caIface, err := NewFromMultiIdentityConfig(&MultiIdentityParams{
-		Config:          config,
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       cs,
+		Config:           config,
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        cs,
 	})
 	require.NoError(t, err)
 	require.NoError(t, caIface.Init(context.Background()))
@@ -107,12 +108,13 @@ func TestCA_Load_AfterInit_KeyTypeOmittedFromConfig(t *testing.T) {
 	require.NoError(t, err)
 
 	ca2 := &CA{
-		keyStore:        backend,
-		keystoreMap:     ca1.keystoreMap,
-		certStore:       ca1.certStore,
-		config:          ca1.config,
-		revocationStore: ca1.revocationStore,
-		revocations:     make(map[string]*RevocationInfo),
+		keyStore:         backend,
+		keystoreMap:      ca1.keystoreMap,
+		certStore:        ca1.certStore,
+		config:           ca1.config,
+		revocationStore:  ca1.revocationStore,
+		unloggedIssuance: true,
+		revocations:      make(map[string]*RevocationInfo),
 	}
 
 	err = ca2.Load(context.Background())
@@ -145,11 +147,12 @@ func TestCA_Load_NeverInitialized_ReturnsErrCertificateNotFound(t *testing.T) {
 	config.Identity[0].Keys[0].KeyType = "CA"
 
 	caIface, err := NewFromMultiIdentityConfig(&MultiIdentityParams{
-		Config:          config,
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       cs,
+		Config:           config,
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        cs,
 	})
 	require.NoError(t, err)
 
@@ -185,11 +188,12 @@ func TestCA_Load_CorruptPersistedCertificate_DoesNotReportNotFound(t *testing.T)
 	config.Identity[0].Keys[0].KeyType = "CA"
 
 	caIface, err := NewFromMultiIdentityConfig(&MultiIdentityParams{
-		Config:          config,
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       cs,
+		Config:           config,
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        cs,
 	})
 	require.NoError(t, err)
 	require.NoError(t, caIface.Init(context.Background()))
@@ -205,12 +209,13 @@ func TestCA_Load_CorruptPersistedCertificate_DoesNotReportNotFound(t *testing.T)
 	}
 
 	ca2 := &CA{
-		keyStore:        backend,
-		keystoreMap:     caIface.(*CA).keystoreMap,
-		certStore:       cs,
-		config:          config,
-		revocationStore: storage.NewMemory(),
-		revocations:     make(map[string]*RevocationInfo),
+		keyStore:         backend,
+		keystoreMap:      caIface.(*CA).keystoreMap,
+		certStore:        cs,
+		config:           config,
+		revocationStore:  storage.NewMemory(),
+		unloggedIssuance: true,
+		revocations:      make(map[string]*RevocationInfo),
 	}
 
 	err = ca2.Load(context.Background())

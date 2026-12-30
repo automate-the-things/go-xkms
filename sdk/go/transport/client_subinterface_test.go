@@ -406,6 +406,12 @@ func (*stubClient) OIDCCredentialGet(context.Context, *OIDCCredentialRef) (*OIDC
 func (*stubClient) OIDCCredentialList(context.Context, *OIDCCredentialListRequest) (*OIDCCredentialListResponse, error) {
 	panic("stub")
 }
+func (*stubClient) CryptoPolicyGet(context.Context, *CryptoPolicyRequest) (*CryptoPolicy, error) {
+	panic("stub")
+}
+func (*stubClient) CryptoPolicySet(context.Context, *CryptoPolicySetRequest) (*CryptoPolicy, error) {
+	panic("stub")
+}
 func (*stubClient) TrustRootList(context.Context, *TrustRootListRequest) (*TrustRootListResponse, error) {
 	panic("stub")
 }

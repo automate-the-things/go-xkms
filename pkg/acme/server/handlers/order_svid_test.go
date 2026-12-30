@@ -74,8 +74,9 @@ func newSVIDRootCA(t *testing.T) *ca.CA {
 		BackendForStore: func(string, types.StoreType) (xkms.Backend, error) {
 			return backend, nil
 		},
-		RevocationStore: xkmsstorage.NewMemory(),
-		CertStore:       certStore,
+		RevocationStore:  xkmsstorage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        certStore,
 	})
 	require.NoError(t, err)
 	require.NoError(t, root.Init(context.Background()))

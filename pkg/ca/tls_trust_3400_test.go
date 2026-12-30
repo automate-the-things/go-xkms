@@ -114,11 +114,12 @@ func TestTLS_OnlineRootPoolKeepsTheIntermediate(t *testing.T) {
 	backend, err := xkms.New(&xkms.BackendConfig{Backend: swBackend, CertStorage: storage.NewMemory()})
 	require.NoError(t, err)
 	iface, err := NewFromMultiIdentityConfig(&MultiIdentityParams{
-		Config:          DefaultMultiIdentityCAConfigWithIntermediate(),
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       stores.certs,
+		Config:           DefaultMultiIdentityCAConfigWithIntermediate(),
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		CertStore:        stores.certs,
+		UnloggedIssuance: true,
 	})
 	require.NoError(t, err)
 	c, ok := iface.(*CA)

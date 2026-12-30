@@ -76,14 +76,15 @@ func newPartialFixture(t *testing.T, initialize bool) *partialFixture {
 // instance is a fresh *CA over the fixture's stores, as a restart builds.
 func (f *partialFixture) instance() *CA {
 	return &CA{
-		config:          f.cfg,
-		keyStore:        f.backend,
-		keystoreMap:     map[types.StoreType]xkms.Backend{types.StoreSoftware: f.backend},
-		certStore:       f.cs,
-		revocationStore: storage.NewMemory(),
-		revocations:     make(map[string]*RevocationInfo),
-		serialGen:       NewSerialGenerator(NewMemoryStorage()),
-		profiles:        NewDefaultProfileRegistry(),
+		config:           f.cfg,
+		keyStore:         f.backend,
+		keystoreMap:      map[types.StoreType]xkms.Backend{types.StoreSoftware: f.backend},
+		certStore:        f.cs,
+		revocationStore:  storage.NewMemory(),
+		unloggedIssuance: true,
+		revocations:      make(map[string]*RevocationInfo),
+		serialGen:        NewSerialGenerator(NewMemoryStorage()),
+		profiles:         NewDefaultProfileRegistry(),
 	}
 }
 
