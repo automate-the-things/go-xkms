@@ -1,0 +1,127 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package dsse
+
+import (
+	"crypto"
+	"crypto/rand"
+	"encoding/json"
+	"strconv"
+	"time"
+
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
+)
+
+// SignOptions says how a Signer signs.
+type SignOptions struct {
+	// Algorithm is the signature algorithm. It is required: this package
+	// has no default.
+	Algorithm cryptoagility.Name
+
+	// KeyID names the key and its version in each signature. It may be
+	// empty where the key is found another way.
+	KeyID string
+
+	// Use is what the document is, for the policies. It is required.
+	Use cryptoagility.Use
+
+	// Operator and Tenant are the crypto policies in force; a nil one
+	// limits nothing.
+	Operator, Tenant *cryptoagility.Policy
+}
+
+// Signer signs envelopes with one key handle and one algorithm.
+type Signer struct {
+	handle    crypto.Signer
+	publicKey crypto.PublicKey
+	name      cryptoagility.Name
+	algorithm algorithm
+	keyID     string
+}
+
+// NewSigner returns a Signer of handle's key. It does not use the key. An
+// algorithm the key or its backend does not sign with is ErrAlgorithm, one
+// outside a policy cryptoagility.ErrNoAllowedAlgorithm.
+func NewSigner(handle crypto.Signer, opts SignOptions) (*Signer, error) {
+	if handle == nil {
+		return nil, &errs.Detail{Err: ErrUnsupportedKey, Detail: "no signer"}
+	}
+	publicKey := handle.Public()
+	alg, err := algorithmFor(opts.Algorithm, publicKey)
+	if err != nil {
+		return nil, err
+	}
+	if !backendSigns(handle, alg) {
+		return nil, &errs.Detail{Err: ErrAlgorithm, Detail: "the key's backend does not sign " + string(opts.Algorithm)}
+	}
+	if err := permit(opts.Use, opts.Algorithm, publicKey, time.Time{}, opts.Operator, opts.Tenant); err != nil {
+		return nil, err
+	}
+	return &Signer{handle: handle, publicKey: publicKey, name: opts.Algorithm, algorithm: alg, keyID: opts.KeyID}, nil
+}
+
+// backendSigns is false for a handle that says its backend fixes another
+// padding or another hash than alg's PKCS#1 v1.5 signature. A handle that
+// says nothing is found out by Sign, which checks what it returns.
+func backendSigns(handle crypto.Signer, alg algorithm) bool {
+	if alg.key != types.AlgorithmRSA || alg.pss {
+		return true
+	}
+	if p, ok := handle.(interface{ SignsPKCS1v15() bool }); ok && !p.SignsPKCS1v15() {
+		return false
+	}
+	if p, ok := handle.(interface{ SignsPKCS1v15With(crypto.Hash) bool }); ok && !p.SignsPKCS1v15With(alg.hash) {
+		return false
+	}
+	return true
+}
+
+// SignStatement signs a copy of statement that names the Signer's algorithm.
+func (s *Signer) SignStatement(statement Statement) (*Envelope, error) {
+	statement.SignatureAlgorithm = s.name
+	payload, err := json.Marshal(statement)
+	if err != nil {
+		return nil, &errs.Joined{Lead: ErrInvalidStatement, Cause: err}
+	}
+	return s.Sign(PayloadTypeInToto, payload)
+}
+
+// Sign signs payload, a JSON object whose top-level member
+// signatureAlgorithm names the Signer's algorithm; any other payload is
+// ErrAlgorithm and does not use the key. A signature that does not verify,
+// as one of a backend that fixes another padding, is ErrSigningFailed.
+func (s *Signer) Sign(payloadType string, payload []byte) (*Envelope, error) {
+	name, _, err := namedAlgorithm(payload)
+	if err != nil {
+		return nil, err
+	}
+	if name != s.name {
+		return nil, &errs.Detail{Err: ErrAlgorithm, Detail: "payload names " + strconv.Quote(string(name)) + ", the signer signs " + string(s.name)}
+	}
+	message := PAE(payloadType, payload)
+	signature, err := s.handle.Sign(rand.Reader, s.algorithm.digest(message), s.algorithm.signerOpts())
+	if err != nil {
+		return nil, &errs.Joined{Lead: ErrSigningFailed, Cause: err}
+	}
+	if err := s.algorithm.verify(s.publicKey, message, signature); err != nil {
+		return nil, &errs.Joined{Lead: ErrSigningFailed, Detail: "the signature is not " + string(s.name), Cause: err}
+	}
+	return &Envelope{
+		PayloadType: payloadType,
+		Payload:     payload,
+		Signatures:  []Signature{{KeyID: s.keyID, Sig: signature}},
+	}, nil
+}

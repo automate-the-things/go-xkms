@@ -43,6 +43,8 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/internal/kmsprovenance"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
+	"github.com/jeremyhahn/go-xkms/pkg/signing/dsse"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -125,6 +127,33 @@ func (k kmsKey) Sign(random io.Reader, digest []byte, opts crypto.SignerOpts) ([
 // with this signer as the one that signs (image.KMSSigner).
 func (k kmsKey) KMSKey() kmsprovenance.Key {
 	return kmsprovenance.New(k.KeyStore(), k)
+}
+
+// signUnnamed signs payload as pkg/image did before a statement named its
+// algorithm, and as cosign does: with the key's own algorithm, payload as it
+// is.
+func signUnnamed(t *testing.T, key crypto.Signer, payload []byte) *dsse.Envelope {
+	t.Helper()
+	algorithm, err := envelopeAlgorithm(key.Public())
+	require.NoError(t, err)
+	input, hash := dsse.PAE(dsse.PayloadTypeInToto, payload), crypto.Hash(0)
+	switch algorithm {
+	case nameEd25519:
+	case nameES384:
+		hash = crypto.SHA384
+	case cryptoagility.Name(types.SigECDSAWithSHA512):
+		hash = crypto.SHA512
+	default:
+		hash = crypto.SHA256
+	}
+	if hash != 0 {
+		h := hash.New()
+		h.Write(input)
+		input = h.Sum(nil)
+	}
+	signature, err := key.Sign(rand.Reader, input, hash)
+	require.NoError(t, err)
+	return &dsse.Envelope{PayloadType: dsse.PayloadTypeInToto, Payload: payload, Signatures: []dsse.Signature{{Sig: signature}}}
 }
 
 // failingSigner is a crypto.Signer whose key refuses to sign.

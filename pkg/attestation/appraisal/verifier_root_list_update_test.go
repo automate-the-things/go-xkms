@@ -34,6 +34,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/dao"
 	"github.com/jeremyhahn/go-xkms/pkg/internal/rootsnapshot"
+	"github.com/jeremyhahn/go-xkms/pkg/signing/dsse"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/storage/kvadapter"
 )
@@ -77,14 +78,14 @@ func (a *updateListAuthority) list(t testing.TB, sequence uint64, roots ...*x509
 	if err != nil {
 		t.Fatal(err)
 	}
-	digest := sha256.Sum256(truststore.RootListPAE(payload))
+	digest := sha256.Sum256(dsse.PAE(truststore.RootListPayloadType, payload))
 	sig, err := ecdsa.SignASN1(rand.Reader, a.key, digest[:])
 	if err != nil {
 		t.Fatal(err)
 	}
-	signed, err := json.Marshal(truststore.RootListEnvelope{
+	signed, err := json.Marshal(dsse.Envelope{
 		PayloadType: truststore.RootListPayloadType, Payload: payload,
-		Signatures: []truststore.RootListSignatureItem{{KeyID: truststore.Fingerprint(a.cert), Sig: sig}},
+		Signatures: []dsse.Signature{{KeyID: truststore.Fingerprint(a.cert), Sig: sig}},
 	})
 	if err != nil {
 		t.Fatal(err)
