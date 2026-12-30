@@ -467,7 +467,7 @@ func TestAlgorithms_KeyDerivedUsesListWhatTheirSignerProduces(t *testing.T) {
 	assert.Equal(t, []string{string(types.SigECDSAWithSHA256), string(types.SigECDSAWithSHA384),
 		string(types.SigECDSAWithSHA512), string(types.SigEd25519), string(types.SigSHA256WithRSA)},
 		byUse[string(cryptoagility.UseCertificateIssuerSignature)], "certificate issuer")
-	assert.Contains(t, byUse[string(cryptoagility.UseSignedDocument)], string(types.SigSHA256WithRSAPSS),
+	assert.Contains(t, byUse[string(cryptoagility.UseKeyServiceSignature)], string(types.SigSHA256WithRSAPSS),
 		"a use whose default is a name keeps the whole inventory")
 }
 
@@ -1197,15 +1197,15 @@ func TestAlgorithms_KeyStrengthIsBoundByTheDeclaredKeys(t *testing.T) {
 			string(types.SigSHA256WithRSAPSS), string(types.SigSHA512WithRSAPSS),
 			string(types.SigECDSAWithSHA256), string(types.SigECDSAWithSHA384), string(types.SigEd25519),
 		}
-		op := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{Use: cryptoagility.UseSignedDocument, MinStrength: minStrength}}}
+		op := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{Use: cryptoagility.UseKeyServiceSignature, MinStrength: minStrength}}}
 		got, err := allowedAlgorithms(resp, "tenant-a", op, nil, nil, nil)
 		require.NoError(t, err)
 		for _, u := range got.Uses {
-			if u.Use == string(cryptoagility.UseSignedDocument) {
+			if u.Use == string(cryptoagility.UseKeyServiceSignature) {
 				return u.Allowed
 			}
 		}
-		t.Fatal("no signed-document use")
+		t.Fatal("no key-service-signature use")
 		return nil
 	}
 	rsaOnly := func(sizes ...int) *types.AlgorithmsResponse {

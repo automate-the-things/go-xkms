@@ -41,12 +41,12 @@ func NewTransparencyLogHandlers(servicer transport.TransparencyLogServicer) *Tra
 // respondTransparencyLog writes resp, the leader a follower's refusal names,
 // or the response of err classified through
 // apierrors.TransparencyLogClientError.
-func respondTransparencyLog[R any](h *TransparencyLogHandlers, w http.ResponseWriter, r *http.Request, resp R, err error, status int) {
+func respondTransparencyLog[R any](w http.ResponseWriter, resp R, err error, status int) {
 	if err == nil {
 		writeJSON(w, resp, status)
 		return
 	}
-	if redirectToLeader(w, r, h.servicer, err) {
+	if redirectNotLeader(w, err) {
 		return
 	}
 	class, shown, withheld := apierrors.TransparencyLogClientError(err)
@@ -89,7 +89,7 @@ func (h *TransparencyLogHandlers) AppendHandler(w http.ResponseWriter, r *http.R
 		req.Log = log
 	}
 	resp, err := h.servicer.TransparencyLogAppend(r.Context(), &req)
-	respondTransparencyLog(h, w, r, resp, err, http.StatusCreated)
+	respondTransparencyLog(w, resp, err, http.StatusCreated)
 }
 
 // HeadHandler handles GET /api/v1/transparency-log/{log}/head.
@@ -97,7 +97,7 @@ func (h *TransparencyLogHandlers) HeadHandler(w http.ResponseWriter, r *http.Req
 	resp, err := h.servicer.TransparencyLogHead(r.Context(), &transport.TransparencyLogHeadRequest{
 		TenantID: r.URL.Query().Get(wire.TransparencyLogTenantParam), Log: chi.URLParam(r, "log"),
 	})
-	respondTransparencyLog(h, w, r, resp, err, http.StatusOK)
+	respondTransparencyLog(w, resp, err, http.StatusOK)
 }
 
 // InclusionProofHandler handles
@@ -110,7 +110,7 @@ func (h *TransparencyLogHandlers) InclusionProofHandler(w http.ResponseWriter, r
 	resp, err := h.servicer.TransparencyLogInclusionProof(r.Context(), &transport.TransparencyLogInclusionProofRequest{
 		TenantID: r.URL.Query().Get(wire.TransparencyLogTenantParam), Log: chi.URLParam(r, "log"), Index: n[0], Size: n[1],
 	})
-	respondTransparencyLog(h, w, r, resp, err, http.StatusOK)
+	respondTransparencyLog(w, resp, err, http.StatusOK)
 }
 
 // ConsistencyProofHandler handles
@@ -123,5 +123,5 @@ func (h *TransparencyLogHandlers) ConsistencyProofHandler(w http.ResponseWriter,
 	resp, err := h.servicer.TransparencyLogConsistencyProof(r.Context(), &transport.TransparencyLogConsistencyProofRequest{
 		TenantID: r.URL.Query().Get(wire.TransparencyLogTenantParam), Log: chi.URLParam(r, "log"), Size1: n[0], Size2: n[1],
 	})
-	respondTransparencyLog(h, w, r, resp, err, http.StatusOK)
+	respondTransparencyLog(w, resp, err, http.StatusOK)
 }

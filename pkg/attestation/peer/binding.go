@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	// ExporterLabel is the TLS exporter label (RFC 5705 / RFC 8446 §7.5)
+	// ExporterLabel is the TLS exporter label (RFC 5705 / RFC 9846 §7.5)
 	// both ends use to derive the channel binding for an attested-peer
 	// exchange.
 	ExporterLabel = "EXPORTER-attested-peer"
