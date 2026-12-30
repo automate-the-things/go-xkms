@@ -154,32 +154,85 @@ func TestResults_KeepRefusesAnotherFormatVersion(t *testing.T) {
 	}
 }
 
-// A stored record of another format version has no clock this code reads, so
-// a new result replaces it even when its quote clock says it is newer.
-func TestResults_RecordReplacesAnotherFormatVersion(t *testing.T) {
+// A stored record of another format version orders by its quote clock as one
+// of the current version does: an older quote leaves it as it is, and a quote
+// that is not older replaces it.
+func TestResults_RecordOrdersAnotherFormatVersionByItsClock(t *testing.T) {
 	ctx := context.Background()
+	stored := appraisal.QuoteClock{ResetCount: 2, Clock: 200}
 	for name, member := range otherFormats() {
-		for _, atomic := range []bool{true, false} {
-			t.Run(fmt.Sprintf("%s, atomic %v", name, atomic), func(t *testing.T) {
-				memory := appraisaltest.NewMemoryStore()
-				var store appraisal.ResultStore = memory
-				if !atomic {
-					store = plainStore{memory}
-				}
-				results := newResults(t, store)
-				if err := results.Record(ctx, formatTenant, akPEM, currentResult("old"), appraisal.QuoteClock{Clock: 200}); err != nil {
-					t.Fatal(err)
-				}
-				rewriteFormat(t, memory, member)
-				if err := results.Record(ctx, formatTenant, akPEM, currentResult("new"), appraisal.QuoteClock{Clock: 100}); err != nil {
-					t.Fatal(err)
-				}
-				got, found, err := results.Latest(ctx, formatTenant, akPEM)
-				if err != nil || !found || got.Result.ID != "new" || got.QuoteClock.Clock != 100 {
-					t.Fatalf("Latest = %+v, %v, %v; want the new record", got, found, err)
-				}
-			})
+		for _, tc := range []struct {
+			name     string
+			clock    appraisal.QuoteClock
+			replaced bool
+		}{
+			{"older clock", appraisal.QuoteClock{ResetCount: 2, Clock: 100}, false},
+			{"older reset", appraisal.QuoteClock{ResetCount: 1, Clock: 300}, false},
+			{"same quote", stored, true},
+			{"later clock", appraisal.QuoteClock{ResetCount: 2, Clock: 300}, true},
+		} {
+			for _, atomic := range []bool{true, false} {
+				t.Run(fmt.Sprintf("%s, %s, atomic %v", name, tc.name, atomic), func(t *testing.T) {
+					memory := appraisaltest.NewMemoryStore()
+					var store appraisal.ResultStore = memory
+					if !atomic {
+						store = plainStore{memory}
+					}
+					results := newResults(t, store)
+					if err := results.Record(ctx, formatTenant, akPEM, currentResult("old"), stored); err != nil {
+						t.Fatal(err)
+					}
+					rewriteFormat(t, memory, member)
+					_, before := onlyRecord(t, memory)
+					if err := results.Record(ctx, formatTenant, akPEM, currentResult("new"), tc.clock); err != nil {
+						t.Fatal(err)
+					}
+					got, found, err := results.Latest(ctx, formatTenant, akPEM)
+					if tc.replaced {
+						if err != nil || !found || got.Result.ID != "new" || got.QuoteClock != tc.clock {
+							t.Fatalf("Latest = %+v, %v, %v; want the new record", got, found, err)
+						}
+						return
+					}
+					if !errors.Is(err, appraisal.ErrUnsupportedResultFormat) || found || got != nil {
+						t.Fatalf("Latest = %+v, %v, %v; want the newer record kept and refused", got, found, err)
+					}
+					if _, after := onlyRecord(t, memory); !bytes.Equal(after, before) {
+						t.Fatalf("an older quote changed the stored record to %s, want %s", after, before)
+					}
+				})
+			}
 		}
+	}
+}
+
+// A stored record of another format version whose clock cannot be read orders
+// nothing: any new result replaces it.
+func TestResults_RecordReplacesAnUnreadableClock(t *testing.T) {
+	ctx := context.Background()
+	for name, clock := range map[string]string{
+		"no clock":              ``,
+		"clock of another type": `"quote_clock":"200",`,
+		"count of another type": `"quote_clock":{"reset_count":"2","clock":200},`,
+		// Which spelling counts would depend on their order.
+		"clock in another spelling only":        `"QUOTE_CLOCK":{"clock":200},`,
+		"clock in a second spelling":            `"quote_clock":{"clock":50},"QUOTE_CLOCK":{"clock":200},`,
+		"count of the clock, a second spelling": `"quote_clock":{"clock":50,"CLOCK":200},`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := appraisaltest.NewMemoryStore()
+			results := newResults(t, store)
+			if err := results.Record(ctx, formatTenant, akPEM, currentResult("old"), appraisal.QuoteClock{Clock: 200}); err != nil {
+				t.Fatal(err)
+			}
+			overwriteOnly(t, store, fmt.Sprintf(`{%s"result":{"format_version":%d}}`, clock, appraisal.ResultFormatVersion+1))
+			if err := results.Record(ctx, formatTenant, akPEM, currentResult("new"), appraisal.QuoteClock{Clock: 100}); err != nil {
+				t.Fatal(err)
+			}
+			if got, found, err := results.Latest(ctx, formatTenant, akPEM); err != nil || !found || got.Result.ID != "new" {
+				t.Fatalf("Latest = %+v, %v, %v; want the new record", got, found, err)
+			}
+		})
 	}
 }
 
@@ -236,6 +289,82 @@ func TestResults_RefusesARecordThatDoesNotDecode(t *testing.T) {
 }
 
 // overwriteOnly replaces the only record in store with data.
+// otherSpellings are stored results whose format version has another spelling
+// than the exact member name. encoding/json would take each for the member.
+func otherSpellings() map[string]string {
+	current, next := appraisal.ResultFormatVersion, appraisal.ResultFormatVersion+1
+	return map[string]string{
+		"only another spelling":                fmt.Sprintf(`{"FORMAT_VERSION":%d,"id":"r1"}`, current),
+		"only a spelling outside ASCII":        fmt.Sprintf(`{"format_ver\u017fion":%d,"id":"r1"}`, current),
+		"unsupported, then current in another": fmt.Sprintf(`{"format_version":%d,"FORMAT_VERSION":%d,"id":"r1"}`, next, current),
+		"current in another, then unsupported": fmt.Sprintf(`{"FORMAT_VERSION":%d,"format_version":%d,"id":"r1"}`, current, next),
+		"current, then unsupported in another": fmt.Sprintf(`{"format_version":%d,"FORMAT_VERSION":%d,"id":"r1"}`, current, next),
+		"unsupported in another, then current": fmt.Sprintf(`{"FORMAT_VERSION":%d,"format_version":%d,"id":"r1"}`, next, current),
+		"current, then current in another":     fmt.Sprintf(`{"format_version":%d,"Format_Version":%d,"id":"r1"}`, current, current),
+	}
+}
+
+// The format version counts under its exact member name only, and a result
+// that has it under another spelling is refused, whatever the order of the
+// two and whatever version each names.
+func TestResults_RefusesAnotherSpellingOfTheFormatVersion(t *testing.T) {
+	ctx := context.Background()
+	for name, data := range otherSpellings() {
+		t.Run(name, func(t *testing.T) {
+			store := appraisaltest.NewMemoryStore()
+			results := newResults(t, store)
+			if err := results.Keep(ctx, formatTenant, currentResult("r1")); err != nil {
+				t.Fatal(err)
+			}
+			overwriteOnly(t, store, data)
+			if got, found, err := results.Get(ctx, formatTenant, "r1"); !errors.Is(err, appraisal.ErrUnsupportedResultFormat) || found || got != nil {
+				t.Errorf("Get = %+v, %v, %v; want ErrUnsupportedResultFormat and no result", got, found, err)
+			}
+
+			store = appraisaltest.NewMemoryStore()
+			results = newResults(t, store)
+			if err := results.Record(ctx, formatTenant, akPEM, currentResult("r1"), appraisal.QuoteClock{Clock: 1}); err != nil {
+				t.Fatal(err)
+			}
+			overwriteOnly(t, store, `{"subject":"s","result":`+data+`,"quote_clock":{"clock":1}}`)
+			if got, found, err := results.Latest(ctx, formatTenant, akPEM); !errors.Is(err, appraisal.ErrUnsupportedResultFormat) || found || got != nil {
+				t.Errorf("Latest = %+v, %v, %v; want ErrUnsupportedResultFormat and no record", got, found, err)
+			}
+		})
+	}
+}
+
+// The members of the record around the result count under their exact names
+// only too: a second spelling could put another result or another clock in
+// place of the one the exact name holds.
+func TestResults_RefusesAnotherSpellingOfARecordMember(t *testing.T) {
+	ctx := context.Background()
+	current := fmt.Sprintf(`{"format_version":%d,"id":"r1"}`, appraisal.ResultFormatVersion)
+	next := fmt.Sprintf(`{"format_version":%d,"id":"r2"}`, appraisal.ResultFormatVersion+1)
+	for name, data := range map[string]string{
+		"result only in another spelling": `{"subject":"s","RESULT":` + current + `,"quote_clock":{"clock":1}}`,
+		"result in a second spelling":     `{"subject":"s","result":` + next + `,"RESULT":` + current + `,"quote_clock":{"clock":1}}`,
+		"clock in a second spelling":      `{"subject":"s","result":` + current + `,"quote_clock":{"clock":2},"Quote_Clock":{"clock":1}}`,
+		"count in a second spelling":      `{"subject":"s","result":` + current + `,"quote_clock":{"clock":2,"Clock":1}}`,
+		"subject in a second spelling":    `{"subject":"s","Subject":"u","result":` + current + `,"quote_clock":{"clock":1}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := appraisaltest.NewMemoryStore()
+			results := newResults(t, store)
+			if err := results.Record(ctx, formatTenant, akPEM, currentResult("r1"), appraisal.QuoteClock{Clock: 1}); err != nil {
+				t.Fatal(err)
+			}
+			overwriteOnly(t, store, data)
+			if got, found, err := results.Latest(ctx, formatTenant, akPEM); !errors.Is(err, appraisal.ErrUnsupportedResultFormat) || found || got != nil {
+				t.Fatalf("Latest = %+v, %v, %v; want ErrUnsupportedResultFormat and no record", got, found, err)
+			}
+			if list, err := results.List(ctx, formatTenant); err != nil || len(list) != 0 {
+				t.Fatalf("List = %+v, %v; want no record", list, err)
+			}
+		})
+	}
+}
+
 func overwriteOnly(t *testing.T, store *appraisaltest.MemoryStore, data string) {
 	t.Helper()
 	ctx := context.Background()
@@ -288,6 +417,60 @@ func TestResults_GetLayerNeedsTheAppraisalInTheID(t *testing.T) {
 			}
 			if err != nil || !found || len(got.Results) != 1 || got.Results[0] != hardware {
 				t.Fatalf("GetLayer hardware = %+v, %v, %v; want the one hardware token", got, found, err)
+			}
+		})
+	}
+}
+
+// A record kept under the layer's own identifier is that layer only by the
+// jti of its signed result: without it the layer is read from the record of
+// the whole appraisal, and is not found when that has none either.
+func TestResults_GetLayerChecksTheTokenUnderTheLayerKey(t *testing.T) {
+	ctx := context.Background()
+	const id = "0102030405060708090a0b0c0d0e0f10"
+	layerID := appraisal.LayerResultID(id, "vm")
+	vm := signedLayerToken(layerID, "vm")
+	other := signedLayerToken(appraisal.LayerResultID("b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2", "vm"), "vm")
+	boot := signedLayerToken(appraisal.LayerResultID(id, "boot"), "boot")
+	for _, tc := range []struct {
+		name   string
+		layer  []string // the tokens kept under the layer's identifier
+		whole  []string // the tokens kept under the appraisal's, if any
+		wantID string   // the record the layer is read from, "" for none
+	}{
+		{"its token", []string{vm}, nil, layerID},
+		{"its token beside others", []string{other, vm, boot}, nil, layerID},
+		{"its token in both records", []string{vm}, []string{boot, vm}, layerID},
+		{"token of another appraisal", []string{other}, nil, ""},
+		{"token of another layer", []string{boot}, nil, ""},
+		{"no token", nil, nil, ""},
+		{"token of another appraisal, layer in the whole record", []string{other}, []string{boot, vm}, id},
+		{"no token, layer in the whole record", nil, []string{boot, vm}, id},
+		{"no token, layer in neither", nil, []string{boot}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			results := newResults(t, appraisaltest.NewMemoryStore())
+			kept := currentResult(layerID)
+			kept.Results = tc.layer
+			if err := results.Keep(ctx, formatTenant, kept); err != nil {
+				t.Fatalf("Keep the layer: %v", err)
+			}
+			if tc.whole != nil {
+				whole := currentResult(id)
+				whole.Results = tc.whole
+				if err := results.Keep(ctx, formatTenant, whole); err != nil {
+					t.Fatalf("Keep the appraisal: %v", err)
+				}
+			}
+			got, found, err := results.GetLayer(ctx, formatTenant, id, "vm")
+			if tc.wantID == "" {
+				if err != nil || found || got != nil {
+					t.Fatalf("GetLayer = %+v, %v, %v; want none", got, found, err)
+				}
+				return
+			}
+			if err != nil || !found || got.ID != tc.wantID || len(got.Results) != 1 || got.Results[0] != vm {
+				t.Fatalf("GetLayer = %+v, %v, %v; want the one vm token of record %s", got, found, err, tc.wantID)
 			}
 		})
 	}
