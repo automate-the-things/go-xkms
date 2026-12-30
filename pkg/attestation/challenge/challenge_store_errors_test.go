@@ -18,8 +18,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
+	"unsafe"
 )
 
 var errStore = errors.New("store unavailable")
@@ -57,11 +59,11 @@ type faultyStore struct {
 }
 
 func (f *faultyStore) Get(ctx context.Context, key string) ([]byte, bool, error) {
-	if f.getErr != nil {
-		return nil, false, f.getErr
-	}
 	if f.duringGet != nil {
 		f.duringGet()
+	}
+	if f.getErr != nil {
+		return nil, false, f.getErr
 	}
 	if f.honorContext && ctx.Err() != nil {
 		return nil, false, ctx.Err()
@@ -541,7 +543,7 @@ func TestIssue_NeverSweepsTheNonceItReturns(t *testing.T) {
 			store.duringGet, store.afterPut, store.duringCAS = nil, nil, nil
 
 			left := nonce.ExpiresAt.Sub(clk.Now())
-			if left < lifetime-lifetime/writeShare || left > lifetime {
+			if left < 36*time.Second || left > lifetime {
 				t.Fatalf("%v is left of a returned nonce, want %v or at most a tenth less", left, lifetime)
 			}
 			clk.Advance(left - time.Nanosecond)
@@ -551,16 +553,36 @@ func TestIssue_NeverSweepsTheNonceItReturns(t *testing.T) {
 		})
 	}
 
-	for name, took := range map[string]time.Duration{
-		"a store that never answers in time is refused":  lifetime,
-		"a store just over a tenth each time is refused": lifetime/writeShare + time.Nanosecond,
+	// The times are written out: a tenth of the 40 s is 4 s.
+	for _, tc := range []struct {
+		name string
+		// slow is what each write takes, but the fourth, which takes fourth.
+		slow, fourth time.Duration
+		writes       int
+		refused      bool
+	}{
+		{"a store that never answers in time is refused", lifetime, lifetime, 4, true},
+		{"a store just over a tenth each time is refused", 4*time.Second + time.Nanosecond, 4*time.Second + time.Nanosecond, 4, true},
+		{"a fourth write of a tenth after three slow ones", 4*time.Second + time.Nanosecond, 4 * time.Second, 4, false},
+		{"a first write of a tenth", 4 * time.Second, 4 * time.Second, 1, false},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			issuer, store, clk := slowStoreIssuer(t, lifetime)
-			store.afterPut = func() { clk.Advance(took) }
+			writes := 0
+			store.afterPut = func() {
+				if writes++; writes == 4 {
+					clk.Advance(tc.fourth)
+					return
+				}
+				clk.Advance(tc.slow)
+			}
 			store.duringCAS = store.afterPut
-			if nonce, err := issuer.Issue(ctx, "tenant-a", Binding{Caller: "node-1"}); err == nil || nonce != nil {
-				t.Fatalf("Issue = (%v, %v), want a refusal", nonce, err)
+			nonce, err := issuer.Issue(ctx, "tenant-a", Binding{Caller: "node-1"})
+			if refused := err != nil; refused != tc.refused || (nonce == nil) != tc.refused {
+				t.Fatalf("Issue = (%v, %v), want refused = %t", nonce, err, tc.refused)
+			}
+			if writes != tc.writes {
+				t.Fatalf("the store was written %d times, want %d", writes, tc.writes)
 			}
 		})
 	}
@@ -573,6 +595,70 @@ func TestIssue_NeverSweepsTheNonceItReturns(t *testing.T) {
 			t.Fatalf("Issue = (%v, %v), want the store's error", nonce, err)
 		}
 	})
+}
+
+// steppedClock is a clock as time.Now is one: its readings carry a monotonic
+// part, and the wall clock may be set without that part noticing.
+type steppedClock struct {
+	base time.Time
+	// elapsed is the time that passed, and set how far the wall clock was set.
+	elapsed, set time.Duration
+}
+
+// Now returns a reading whose wall clock and monotonic part differ. The time
+// package makes no such value on request, so the monotonic part, the field ext
+// of a Time that carries one, is put in place here; the test checks the result.
+func (c *steppedClock) Now() time.Time {
+	now, elapsed := c.base.Add(c.elapsed+c.set), c.base.Add(c.elapsed)
+	ext, ok := reflect.TypeFor[time.Time]().FieldByName("ext")
+	if !ok || ext.Type.Kind() != reflect.Int64 {
+		panic("time.Time has no field ext of type int64")
+	}
+	*(*int64)(unsafe.Add(unsafe.Pointer(&now), ext.Offset)) = *(*int64)(unsafe.Add(unsafe.Pointer(&elapsed), ext.Offset))
+	return now
+}
+
+// A wall clock that is set during the write hides neither how long the write
+// took nor how much of the stored lifetime is gone.
+func TestIssue_WallClockSetDuringTheWrite(t *testing.T) {
+	const lifetime = 40 * time.Second
+	for _, tc := range []struct {
+		name string
+		// took is how long the first write takes, and set how far the wall
+		// clock is set during it.
+		took, set time.Duration
+		writes    int
+	}{
+		{"not set, a fast write", time.Second, 0, 1},
+		{"set back during a slow write", 10 * time.Second, -9 * time.Second, 2},
+		{"set back before the start of a fast write", time.Second, -2 * time.Second, 2},
+		{"set forward during a fast write", time.Second, 9 * time.Second, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clk := &steppedClock{base: time.Now()}
+			store := &faultyStore{memStore: newMemStore()}
+			issuer := newIssuer(t, store, WithLifetime(lifetime), WithClock(clk.Now))
+			writes := 1
+			store.afterPut = func() {
+				before := clk.Now()
+				clk.elapsed += tc.took
+				clk.set += tc.set
+				after := clk.Now()
+				if took, wall := after.Sub(before), after.Round(0).Sub(before.Round(0)); took != tc.took || wall != tc.took+tc.set {
+					t.Fatalf("the test clock moved by %v and its wall clock by %v, want %v and %v", took, wall, tc.took, tc.took+tc.set)
+				}
+			}
+			store.duringCAS = func() { writes++ }
+			nonce := mustIssue(t, issuer)
+			if writes != tc.writes {
+				t.Fatalf("the store was written %d times, want %d", writes, tc.writes)
+			}
+			left := nonce.ExpiresAt.Sub(clk.Now().Round(0))
+			if left < 36*time.Second || left > lifetime {
+				t.Fatalf("%v is left of a returned nonce, want %v or at most a tenth less", left, lifetime)
+			}
+		})
+	}
 }
 
 // A nonce lapses exactly one configured lifetime after the start of the write
@@ -589,7 +675,8 @@ func TestUse_ExpiresOneLifetimeAfterTheActivation(t *testing.T) {
 	}{
 		{"a first write that takes no time", 0, 0, 0},
 		{"a fast first write", time.Second, time.Second, 0},
-		{"a first write of a tenth", lifetime / writeShare, 0, 0},
+		{"a first write of a tenth", 4 * time.Second, 0, 0},
+		{"a first write of just over a tenth", 4*time.Second + time.Nanosecond, 0, 4*time.Second + time.Nanosecond},
 		{"a retry that takes no time", 5 * time.Second, 0, 5 * time.Second},
 		{"a fast retry", 5 * time.Second, time.Second, 5 * time.Second},
 		{"a clock set back during the first write", -time.Second, time.Second, -time.Second},
@@ -860,6 +947,27 @@ func TestSweep_RemovesMoreThanOnePass(t *testing.T) {
 		}
 		if n := store.len(); n != 2 {
 			t.Fatalf("%d records remain, want 2", n)
+		}
+	})
+
+	t.Run("cancelled while the store fails", func(t *testing.T) {
+		issuer, store, clk := slowStoreIssuer(t, lifetime)
+		for range 3 {
+			mustIssue(t, issuer)
+		}
+		clk.Advance(lifetime)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		reads := 0
+		store.duringGet = func() {
+			if reads++; reads == 2 {
+				cancel()
+				store.getErr = errStore
+			}
+		}
+		removed, err := issuer.Sweep(ctx, "tenant-a")
+		if !errors.Is(err, context.Canceled) || !errors.Is(err, errStore) || removed != 1 {
+			t.Fatalf("Sweep cancelled in a read that fails = (%d, %v), want 1 and both causes", removed, err)
 		}
 	})
 }
