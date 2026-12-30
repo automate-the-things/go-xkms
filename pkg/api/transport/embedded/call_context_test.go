@@ -62,7 +62,7 @@ func callUnauthenticated(tr *Transport, m reflect.Method) (refused bool, desc st
 		if ft.IsVariadic() && i == ft.NumIn()-1 {
 			break
 		}
-		if in.Kind() == reflect.Ptr {
+		if in.Kind() == reflect.Pointer {
 			args = append(args, reflect.New(in.Elem()))
 			continue
 		}
