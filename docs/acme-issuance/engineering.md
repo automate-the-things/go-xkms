@@ -749,10 +749,13 @@ descriptions (draft-aaron-acme-profiles; `pkg/acme/server/handlers/directory.go:
   port, so `0.0.0.0:9443` advertises `https://localhost:9443` and
   `ca.example.com:8443` advertises itself. The standalone client's
   `serve.api_base_url` follows the same rule. Deriving from an address with no
-  port is an `AdvertisedURLError` (#140). A configured URL holds a scheme, a
-  host and at most a port and a path: `validateExternalURL` refuses a user, a
-  query and a fragment, because every resource URL is this URL with a path
-  added (#1667).
+  port is an `AdvertisedURLError` (#140). `TrustedCA.Serve` turns a service
+  name in the listen address into its port number, so `localhost:https`
+  advertises port 443, and refuses a name it cannot resolve. The URL holds a
+  scheme, a host and at most a port and a path, configured or derived:
+  `parseExternalURL` refuses a user, a query and a fragment, because every
+  resource URL is this URL with a path added. It also refuses an IPv6 zone, so
+  a listen address with one needs a configured URL (#1667).
 - **Every return of `TrustedCA.Serve` ends its run.** Whether its context
   ended, a listener failed or the start-up did, `Serve` stops both servers and
   the tenant rate limiter, closes the audit querier and then the audit trail,
@@ -761,23 +764,35 @@ descriptions (draft-aaron-acme-profiles; `pkg/acme/server/handlers/directory.go:
   never stops a run that replaced it. It cancels the audit queries in progress
   before it waits for the requests, so a scan of a long trail does not hold
   it; from then on the run's querier refuses every query with
-  `audit.ErrQueryUnavailable` (#1667).
+  `audit.ErrQueryUnavailable`. An audit trail that fails to close is an error
+  of that run: `Serve` and every `Shutdown` that ended the run or waited for
+  its end return it, and a later run does not (#1667).
 - **A `TrustedCA` run lasts as long as its handlers.** The run counts the
-  requests on both listeners. A `Shutdown(ctx)` that reaches its deadline with
-  one in progress returns an error and leaves the run without listeners but
-  with its audit trail open, so that request can still record its outcome.
+  requests on both listeners, also one whose client has gone. `Shutdown`
+  closes both listeners at once, so a request in progress on one does not keep
+  the other open, and reports the errors of both. A `Shutdown(ctx)` that
+  reaches its deadline with one in progress returns an error and leaves the run
+  without listeners but with its audit trail open, so that request can still
+  record its outcome.
   `Serve` ends the run and returns once the last handler has returned, and
   until then another `Serve` returns `ErrAlreadyStarted` (#1667).
 - **`TrustedCA`'s listeners present the certificate the CA holds for the
   advertised host.** `Serve` asks the CA (`WithCA`) for the certificate whose
-  common name is the host of the external URL, builds the listener's key
-  attributes from it (its key algorithm, a TLS key, the store of the CA's own
-  identity) and passes them to the CA's `TLSConfig`. The CA must therefore
-  hold that certificate and its key before `Serve`: issue it with
+  common name is the host of the external URL and builds the listener's key
+  attributes from it: its key algorithm, a TLS key, and the tenant, partition
+  and store under which the CA's keystore lists the key that belongs to the
+  certificate. When the keystore lists no key under that name, the store is that
+  of the CA's own identity. The attributes go to the CA's `TLSConfig`. A password-protected
+  software key is opened with the software keystore password of the CA's
+  issuing identity, so it needs a CA whose configuration carries the keystore
+  settings. A CA from `ca.New` or `ca.NewFromMultiIdentityConfig` carries none,
+  and `Serve` then returns an error that names this password. The CA must
+  therefore hold that certificate and its key before `Serve`: issue it with
   `IssueCertificate` under that common name, with the host among its subject
   alternative names, and store it with `ImportCertificate`. `Serve` issues
-  none itself and returns an error that names the host when there is none
-  (#1667).
+  none itself and returns an error that names the host when there is none. A
+  store that cannot be read is a different error: `CA.Certificate` returns
+  `ErrCertificateNotFound` only when every store answered (#1667).
 - **`TrustedCA`'s admin listener verifies its clients in the handshake.** With
   no token client (`WithAuthClient`), `Serve` requires a client certificate
   and verifies it against the authority's own root (`TrustedRoot`), whatever
