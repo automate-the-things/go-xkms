@@ -360,6 +360,41 @@ var (
 
 	// ErrVaultLocked: the caller's password session is locked.
 	ErrVaultLocked = errors.New("pairing: password session is locked")
+
+	// The phone-only refusals (#2406), one per phone error code (see
+	// ErrorCodeKeyGenerationFailed and the codes after it). ErrSessionExpired
+	// answers ErrorCodeSessionExpired.
+
+	// ErrKeyGenerationFailed: the phone's key store failed to generate a key.
+	ErrKeyGenerationFailed = errors.New("pairing: phone key generation failed")
+
+	// ErrSigningFailed: the phone's key store failed to sign.
+	ErrSigningFailed = errors.New("pairing: phone signing failed")
+
+	// ErrEncryptionFailed: the phone's key store failed to encrypt.
+	ErrEncryptionFailed = errors.New("pairing: phone encryption failed")
+
+	// ErrStrongBoxUnavailable: the phone has no dedicated secure element.
+	ErrStrongBoxUnavailable = errors.New("pairing: phone has no StrongBox secure element")
+
+	// ErrRateLimited: the phone refused the request as too frequent.
+	ErrRateLimited = errors.New("pairing: phone rate limited the request")
+
+	// ErrExportFailed: the phone failed to export what was asked for.
+	ErrExportFailed = errors.New("pairing: phone export failed")
+
+	// ErrDeviceAttestationRequired: the phone requires device attestation
+	// before it serves the method.
+	ErrDeviceAttestationRequired = errors.New("pairing: phone requires device attestation")
+
+	// ErrPINRequired: the method needs a PIN and none was given.
+	ErrPINRequired = errors.New("pairing: PIN required")
+
+	// ErrPINIncorrect: the PIN given was wrong.
+	ErrPINIncorrect = errors.New("pairing: PIN incorrect")
+
+	// ErrPINLocked: the PIN is blocked after too many wrong attempts.
+	ErrPINLocked = errors.New("pairing: PIN locked")
 )
 
 // vaultErrorCodes lists the vault error codes with their sentinels, the

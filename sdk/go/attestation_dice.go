@@ -394,6 +394,21 @@ var (
 	// the application evidence shape DICEApplicationEvidence reads.
 	ErrDICEMeasurementsShape = dice.ErrMeasurementsShape
 
+	// ErrDICEEATProfileClaims reports a trusted-firmware claims set that
+	// lacks a claim the profile requires or carries one it does not list.
+	ErrDICEEATProfileClaims = dice.ErrEATProfileClaims
+
+	// ErrDICEMalformedOemid reports an oemid claim (258) that is neither an
+	// IANA Private Enterprise Number nor a random 16-byte OEM ID.
+	ErrDICEMalformedOemid = dice.ErrMalformedOemid
+
+	// ErrDICEMalformedHwmodel reports a hwmodel claim (259) that is not a
+	// 3-byte byte string.
+	ErrDICEMalformedHwmodel = dice.ErrMalformedHwmodel
+
+	// ErrDICEDuplicateLayer reports evidence that names one layer twice.
+	ErrDICEDuplicateLayer = dice.ErrDuplicateLayer
+
 	// ErrDICELayerReferenceNotFound reports layer references given for a
 	// device whose claims set carries no trusted-firmware layers, whose
 	// model is not the references' model, or whose tag-id no reference has.

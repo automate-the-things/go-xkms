@@ -271,6 +271,14 @@ func TestDICEErrorsAreTheCanonicalSentinels(t *testing.T) {
 		{"application evidence mismatch", xkms.ErrDICEApplicationEvidenceMismatch, dice.ErrApplicationEvidenceMismatch},
 		{"invalid application reference", xkms.ErrDICEInvalidApplicationReference, dice.ErrInvalidApplicationReference},
 		{"measurements shape", xkms.ErrDICEMeasurementsShape, dice.ErrMeasurementsShape},
+		{"eat profile claims", xkms.ErrDICEEATProfileClaims, dice.ErrEATProfileClaims},
+		{"malformed oemid", xkms.ErrDICEMalformedOemid, dice.ErrMalformedOemid},
+		{"malformed hwmodel", xkms.ErrDICEMalformedHwmodel, dice.ErrMalformedHwmodel},
+		{"duplicate layer", xkms.ErrDICEDuplicateLayer, dice.ErrDuplicateLayer},
+		{"layer reference not found", xkms.ErrDICELayerReferenceNotFound, dice.ErrLayerReferenceNotFound},
+		{"layer set mismatch", xkms.ErrDICELayerSetMismatch, dice.ErrLayerSetMismatch},
+		{"layer mismatch", xkms.ErrDICELayerMismatch, dice.ErrLayerMismatch},
+		{"malformed layer reference", xkms.ErrDICEMalformedLayerReference, dice.ErrMalformedLayerReference},
 	}
 
 	for _, pair := range pairs {

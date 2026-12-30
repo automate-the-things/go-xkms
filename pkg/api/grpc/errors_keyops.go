@@ -118,11 +118,18 @@ var keyOpSentinelCodes = []struct {
 // wrapping either way, so the classification is unchanged by which path the
 // error took.
 func mapKeyOpError(ctx context.Context, xkmsService *xkms.XKMSService, err error) error {
-	if st := unauthenticatedStatus(err); st != nil {
-		return st
-	}
+	// An RSA key refused for its size carries its reason
+	// (pbconv.RSAKeySizeReason), so a client restores the typed error.
+	return pbconv.WithRSAKeySize(mapKeyOpStatus(ctx, xkmsService, err), err)
+}
+
+// mapKeyOpStatus is mapKeyOpError's status, before its details.
+func mapKeyOpStatus(ctx context.Context, xkmsService *xkms.XKMSService, err error) error {
 	if err == nil {
 		return nil
+	}
+	if st := unauthenticatedStatus(err); st != nil {
+		return st
 	}
 
 	if translated, ok := notLeaderStatus(ctx, xkmsService, err); ok {

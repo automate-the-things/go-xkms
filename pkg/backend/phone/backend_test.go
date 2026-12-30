@@ -1369,6 +1369,34 @@ func TestMapRPCError_AllMappedCodes(t *testing.T) {
 		{"OperationDenied", pairingproto.ErrorCodeOperationDenied, ErrProtocolError},
 		{"InvalidPublicKey", pairingproto.ErrorCodeInvalidPublicKey, ErrInvalidPublicKey},
 		{"DecryptFailed", pairingproto.ErrorCodeDecryptFailed, ErrProtocolError},
+		{"KeyGenerationFailed", pairingproto.ErrorCodeKeyGenerationFailed, pairingproto.ErrKeyGenerationFailed},
+		{"SigningFailed", pairingproto.ErrorCodeSigningFailed, pairingproto.ErrSigningFailed},
+		{"EncryptionFailed", pairingproto.ErrorCodeEncryptionFailed, pairingproto.ErrEncryptionFailed},
+		{"StrongBoxUnavailable", pairingproto.ErrorCodeStrongBoxUnavailable, pairingproto.ErrStrongBoxUnavailable},
+		{"SessionExpired", pairingproto.ErrorCodeSessionExpired, pairingproto.ErrSessionExpired},
+		{"RateLimited", pairingproto.ErrorCodeRateLimited, pairingproto.ErrRateLimited},
+		{"ExportFailed", pairingproto.ErrorCodeExportFailed, pairingproto.ErrExportFailed},
+		{"DeviceAttestationRequired", pairingproto.ErrorCodeDeviceAttestationRequired, pairingproto.ErrDeviceAttestationRequired},
+		{"PINRequired", pairingproto.ErrorCodePINRequired, pairingproto.ErrPINRequired},
+		{"PINIncorrect", pairingproto.ErrorCodePINIncorrect, pairingproto.ErrPINIncorrect},
+		{"PINLocked", pairingproto.ErrorCodePINLocked, pairingproto.ErrPINLocked},
+		// Codes the phone reuses from local.verifyUser and the vault.
+		{"BiometricNotEnrolled", pairingproto.ErrorCodeVerifyUserNotEnrolled, pairingproto.ErrUserVerificationNotEnrolled},
+		{"BiometricLockout", pairingproto.ErrorCodeVerifyUserLockout, pairingproto.ErrUserVerificationLockout},
+		{"PairingRequired", pairingproto.ErrorCodeNotPaired, pairingproto.ErrNotPaired},
+		{"VaultNotInitialized", pairingproto.ErrorCodeVaultNotInitialized, pairingproto.ErrVaultNotInitialized},
+		{"VaultCredentialRejected", pairingproto.ErrorCodeVaultCredentialRejected, pairingproto.ErrVaultCredentialRejected},
+		// The vault-only codes the phone does not reuse stay unmapped, as
+		// before the phone-only block.
+		{"VaultInvalidCredential", pairingproto.ErrorCodeVaultInvalidCredential, ErrProtocolError},
+		{"VaultFactorNotFound", pairingproto.ErrorCodeVaultFactorNotFound, ErrProtocolError},
+		{"VaultLastFactor", pairingproto.ErrorCodeVaultLastFactor, ErrProtocolError},
+		{"VaultRecoveryFactor", pairingproto.ErrorCodeVaultRecoveryFactor, ErrProtocolError},
+		{"VaultPasskeyExists", pairingproto.ErrorCodeVaultPasskeyExists, ErrProtocolError},
+		{"VaultKeyExists", pairingproto.ErrorCodeVaultKeyExists, ErrProtocolError},
+		{"VaultRelyingPartyMismatch", pairingproto.ErrorCodeVaultRelyingPartyMismatch, ErrProtocolError},
+		{"VaultPasskeyUnavailable", pairingproto.ErrorCodeVaultPasskeyUnavailable, ErrProtocolError},
+		{"PasswordStoreLocked", pairingproto.ErrorCodeVaultLocked, pairingproto.ErrVaultLocked},
 	}
 
 	for _, tc := range tests {
@@ -1379,6 +1407,18 @@ func TestMapRPCError_AllMappedCodes(t *testing.T) {
 				t.Errorf("expected %v, got %v", tc.expected, err)
 			}
 		})
+	}
+
+	// Every code the backend maps is pinned above, so a mapping added
+	// without a case fails here.
+	tested := make(map[int]bool, len(tests))
+	for _, tc := range tests {
+		tested[tc.code] = true
+	}
+	for code, want := range rpcErrorMapping {
+		if !tested[code] {
+			t.Errorf("code %d (mapped to %v) has no case", code, want)
+		}
 	}
 }
 

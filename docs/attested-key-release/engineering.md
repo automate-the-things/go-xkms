@@ -77,7 +77,6 @@ A field of the key's policy record (`keypolicy.Policy`), **new**: `Release *Rele
 | `PlatformClasses` | list of class names | The result's platform class must be one of these | refused at policy write: at least one class is required |
 | `ReferenceValues` | list of names | The result must have been appraised against one of these stored reference values | refused at policy write |
 | `LaunchMeasurements` | list of digests | Each must appear as a launch entry in the measurement log the evidence covers | no launch condition (a node-level key) |
-| `ForbidExceptions` | bool | The log holds no policy-exception entry since boot | exceptions do not block |
 | `MinTCB` | class-specific TCB value | The reported TCB is at or above it | the reference values' floor applies alone |
 | `MinRootClass` (`min_root_class`) | root class name: `hardware-rooted`, `platform-rooted` or `virtual`, strongest first | The result's root class is at or above it; a result that names no root class releases nothing | `platform-rooted`: never `virtual`, so a condition written before the field existed does not release to a virtual TPM |
 | `VTPMBoundaries` (`vtpm_boundaries`) | list of boundary names: `hypervisor`, `in-guest-svsm`, `in-guest-software`, `paravisor:<provider>` | A `virtual` result's boundary is one of these; a `hypervisor` result must also carry its host's result | refused at policy write when `MinRootClass` is `virtual`; named only when it is |
@@ -125,11 +124,11 @@ In this order; the first failure ends the call with the error named in section 1
 2. The key has a release condition.
 3. The nonce was issued to this caller for this key, is unused and unexpired. It is consumed now.
 4. The envelope's format is a release-target class.
-5. The Verifier appraises the Evidence against the tenant's endorsements, collateral and the reference values the condition names. Every check must pass; an absent check is a failure.
+5. The Verifier appraises the Evidence against the tenant's endorsements, collateral and the reference values the condition names. Every check must pass; an absent check is a failure. The Appraiser's launch-log check fails when the measurement log does not replay to the register values in the evidence, and is absent when a launch register the Appraiser is configured with is not quoted or not recorded in the log; either is refused here with `ErrEvidenceRefused`, before steps 8 and 9, which therefore never see an incomplete replay.
 6. The evidence binds the nonce, the algorithm parameters and the recipient key (section 3), and a suite of the offer is in the allowed set.
 7. The result's platform class is in `PlatformClasses`; its root class is at or above `MinRootClass`; for a `virtual` result, its boundary is in `VTPMBoundaries`; then its TCB meets `MinTCB`.
-8. The measurement log replays to the register values in the evidence, and holds every digest in `LaunchMeasurements`.
-9. With `ForbidExceptions`, the log holds no policy-exception entry.
+8. If the condition has `LaunchMeasurements`, the measurement log step 5 replayed holds every digest in them: each is a launch entry of the result, and an absent log has none. A condition without them checks nothing here; an absent log is then refused in step 9.
+9. The log holds no policy-exception entry since boot. This is part of every release condition and no field of the condition turns it off. The absence of such entries counts only when the measurement log replays to the register values in the evidence, starts at boot and its format is registered as one that records policy exceptions; an absent log, a log the result does not mark as replayed (as when the Appraiser has no launch registers configured), or a log or format that cannot show an exception, is refused, never read as exception-free. (A log that does not replay, or omits a configured launch register, was already refused in step 5.)
 10. The result is stored with its identifier, the key is wrapped (section 8), and a release record is written.
 
 A stored result is affirming for later relying-party decisions until the earliest of: the maximum result age configured for the tenant, a newer result for the same node that is not affirming, or the revocation of the node's identity. A relying party that needs fresher state asks for new Evidence.
@@ -153,12 +152,12 @@ All **new**, typed, mapped on every transport. A refusal never says which refere
 | `ErrReleaseNonceInvalid` | Step 3: unknown, used, expired, or issued to another caller or key |
 | `ErrReleaseClassUnsupported` | Step 4: the format is not registered in this build, or is not a release target |
 | `ErrNoAllowedAlgorithm` | Step 6: no offered suite, or the binding hash, is in the allowed set |
-| `ErrEvidenceRefused` (existing) | Step 5: a check failed or was absent |
+| `ErrEvidenceRefused` (existing) | Step 5: a check failed or was absent, including a measurement log that does not replay to the register values in the evidence or omits a configured launch register |
 | `ErrCollateralUnavailable` | Step 5: vendor collateral is missing or expired |
 | `ErrEvidenceNotBound` | Step 6: the evidence does not bind the nonce or the recipient key |
 | `ErrReleaseClassRefused` | Step 7: the platform class or TCB does not meet the condition; the result names no root class (`root-class-missing`), its root class is below `MinRootClass` (`root-class-below-minimum`), or its vTPM boundary is not in `VTPMBoundaries` (`vtpm-boundary-not-allowed`) |
-| `ErrLaunchMeasurementAbsent` | Step 8: the log does not replay, or a required digest is not in it |
-| `ErrPolicyExceptionPresent` | Step 9 |
+| `ErrLaunchMeasurementAbsent` | Step 8: the condition has `LaunchMeasurements`, and the log is absent or lacks a required digest (an incomplete replay is refused in step 5) |
+| `ErrPolicyExceptionPresent` | Step 9: the log holds a policy-exception entry since boot, or is absent, is not marked as replayed, or cannot show one |
 | `ErrEvidenceStale` | The evidence is older than `MaxEvidenceAge` |
 
 ## 11. What each caller sends

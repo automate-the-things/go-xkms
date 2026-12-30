@@ -110,13 +110,31 @@ func (s *phoneSigner) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) (
 	ctx, cancel := context.WithTimeout(context.Background(), s.backend.config.RequestTimeout)
 	defer cancel()
 
-	resp, err := s.backend.sendLocalRequest(ctx, pairingproto.MethodLocalSign, params)
+	resp, err := s.backend.exchangeLocalRequest(ctx, pairingproto.MethodLocalSign, params)
 	if err != nil {
+		// A Sender's own algorithm refusal stays a capability refusal: keep
+		// it and add the shared sentinel, as for the phone's refusal below.
+		if errors.Is(err, ErrUnsupportedAlgorithm) {
+			return nil, &errs.Joined{Lead: err, Cause: backend.ErrInvalidAlgorithm}
+		}
+		// No reply came (a dropped link, a timeout, a closed backend): the
+		// bare signing failure, as before phone refusals were kept.
+		return nil, ErrSigningFailed
+	}
+	if resp.Error != nil {
+		refusal := mapRPCError(resp.Error)
 		// The phone's own algorithm refusal is a capability refusal, not a
 		// signing failure: keep its cause and add the shared sentinel the
 		// callers map to an unsupported-algorithm reply.
-		if errors.Is(err, ErrUnsupportedAlgorithm) {
-			return nil, &errs.Joined{Lead: err, Cause: backend.ErrInvalidAlgorithm}
+		if errors.Is(refusal, ErrUnsupportedAlgorithm) {
+			return nil, &errs.Joined{Lead: refusal, Cause: backend.ErrInvalidAlgorithm}
+		}
+		// Keep the phone's refusal (a PIN, session or rate-limit answer)
+		// beside ErrSigningFailed, so the caller can act on it. Only the
+		// phone-only codes and the six the phone reuses carry it: a refusal
+		// with any other code stays ErrSigningFailed alone, as it always was.
+		if keepsSigningCause(resp.Error.Code) {
+			return nil, &errs.Joined{Lead: ErrSigningFailed, Cause: refusal}
 		}
 		return nil, ErrSigningFailed
 	}
@@ -134,4 +152,21 @@ func (s *phoneSigner) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) (
 	}
 
 	return result.Signature, nil
+}
+
+// keepsSigningCause reports whether a signing refusal with code keeps the
+// phone's cause beside ErrSigningFailed: the phone-only codes
+// (ErrorCodeKeyGenerationFailed down to ErrorCodePINLocked) and the six codes
+// the phone reuses (-32041 to -32045 and -32054).
+func keepsSigningCause(code int) bool {
+	switch code {
+	case pairingproto.ErrorCodeVerifyUserNotEnrolled,
+		pairingproto.ErrorCodeVerifyUserLockout,
+		pairingproto.ErrorCodeNotPaired,
+		pairingproto.ErrorCodeVaultNotInitialized,
+		pairingproto.ErrorCodeVaultCredentialRejected,
+		pairingproto.ErrorCodeVaultLocked:
+		return true
+	}
+	return code <= pairingproto.ErrorCodeKeyGenerationFailed && code >= pairingproto.ErrorCodePINLocked
 }

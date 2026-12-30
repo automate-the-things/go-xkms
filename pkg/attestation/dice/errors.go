@@ -282,8 +282,8 @@ var (
 	ErrLayerSetMismatch = errors.New("dice: the evidence's layers are not the reference's")
 
 	// ErrLayerMismatch indicates a layer's algorithm or digest differs from
-	// the reference, or the evidence's digest is the all-zero digest, which
-	// never matches.
+	// the reference, the evidence's digest is the all-zero digest, which
+	// never matches, or the evidence's tag-version is not the reference's.
 	ErrLayerMismatch = errors.New("dice: a layer does not match its reference")
 
 	// ErrMalformedLayerReference indicates the reference CoSWID cannot be

@@ -53,3 +53,51 @@ func TestNoPasswordVaultNames(t *testing.T) {
 		}
 	}
 }
+
+// phoneOnlyNames are the phone-only error codes (#2406) and their sentinels.
+// Their wire numbers live in the protocol registry, pkg/pairingproto; no SPEC
+// row names an SDK copy of them, so this package must not export them.
+var phoneOnlyNames = []string{
+	"ErrorCodeKeyGenerationFailed", "ErrKeyGenerationFailed",
+	"ErrorCodeSigningFailed", "ErrSigningFailed",
+	"ErrorCodeEncryptionFailed", "ErrEncryptionFailed",
+	"ErrorCodeStrongBoxUnavailable", "ErrStrongBoxUnavailable",
+	"ErrorCodeSessionExpired",
+	"ErrorCodeRateLimited", "ErrRateLimited",
+	"ErrorCodeExportFailed", "ErrExportFailed",
+	"ErrorCodeDeviceAttestationRequired", "ErrDeviceAttestationRequired",
+	"ErrorCodePINRequired", "ErrPINRequired",
+	"ErrorCodePINIncorrect", "ErrPINIncorrect",
+	"ErrorCodePINLocked", "ErrPINLocked",
+}
+
+// TestNoPhoneOnlyErrorNames pins that the SDK's pairingproto declares none of
+// the phone-only error codes or their sentinels.
+func TestNoPhoneOnlyErrorNames(t *testing.T) {
+	f, err := parser.ParseFile(token.NewFileSet(), "pairingproto.go", nil, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatalf("parse pairingproto.go: %v", err)
+	}
+	declared := make(map[string]bool)
+	for _, decl := range f.Decls {
+		gen, ok := decl.(*ast.GenDecl)
+		if !ok {
+			continue
+		}
+		for _, spec := range gen.Specs {
+			if sp, isValue := spec.(*ast.ValueSpec); isValue {
+				for _, name := range sp.Names {
+					declared[name.Name] = true
+				}
+			}
+		}
+	}
+	if !declared["ErrorCodeUserCancelled"] {
+		t.Fatal("pairingproto.go declares no ErrorCodeUserCancelled: the scan read nothing")
+	}
+	for _, name := range phoneOnlyNames {
+		if declared[name] {
+			t.Errorf("sdk/go/pairingproto exports %s; it belongs to pkg/pairingproto only", name)
+		}
+	}
+}

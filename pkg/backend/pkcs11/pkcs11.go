@@ -29,6 +29,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/jeremyhahn/go-xkms/internal/devicepolicykey"
 	"github.com/jeremyhahn/go-xkms/internal/keyslot"
 	"github.com/jeremyhahn/go-xkms/internal/kmsprovenance"
 	"github.com/jeremyhahn/go-xkms/internal/loginca"
@@ -1357,16 +1358,7 @@ func (b *Backend) GenerateEd25519(attrs *types.KeyAttributes) (crypto.Signer, er
 		pkcs11.NewAttribute(pkcs11.CKA_EC_PARAMS, ed25519OID),
 	}
 
-	privateKeyTemplate := []*pkcs11.Attribute{
-		pkcs11.NewAttribute(pkcs11.CKA_CLASS, pkcs11.CKO_PRIVATE_KEY),
-		pkcs11.NewAttribute(pkcs11.CKA_KEY_TYPE, CKK_EC_EDWARDS),
-		pkcs11.NewAttribute(pkcs11.CKA_TOKEN, true),
-		pkcs11.NewAttribute(pkcs11.CKA_PRIVATE, true),
-		pkcs11.NewAttribute(pkcs11.CKA_SENSITIVE, true),
-		pkcs11.NewAttribute(pkcs11.CKA_SIGN, true),
-		pkcs11.NewAttribute(pkcs11.CKA_LABEL, label),
-		pkcs11.NewAttribute(pkcs11.CKA_ID, id),
-	}
+	privateKeyTemplate := ed25519PrivateKeyTemplate(label, id)
 
 	var pubKey, privKey pkcs11.ObjectHandle
 	err = b.pool.WithSession(func(session pkcs11.SessionHandle) error {
@@ -1389,6 +1381,23 @@ func (b *Backend) GenerateEd25519(attrs *types.KeyAttributes) (crypto.Signer, er
 	}
 
 	return signer, nil
+}
+
+// ed25519PrivateKeyTemplate is the private-key template of a generated
+// Ed25519 key labelled label under CKA_ID id. CKA_EXTRACTABLE is set here,
+// never left to the token's default (see generatedKeySensitive).
+func ed25519PrivateKeyTemplate(label, id []byte) []*pkcs11.Attribute {
+	return []*pkcs11.Attribute{
+		pkcs11.NewAttribute(pkcs11.CKA_CLASS, pkcs11.CKO_PRIVATE_KEY),
+		pkcs11.NewAttribute(pkcs11.CKA_KEY_TYPE, CKK_EC_EDWARDS),
+		pkcs11.NewAttribute(pkcs11.CKA_TOKEN, true),
+		pkcs11.NewAttribute(pkcs11.CKA_PRIVATE, true),
+		pkcs11.NewAttribute(pkcs11.CKA_SENSITIVE, true),
+		pkcs11.NewAttribute(pkcs11.CKA_EXTRACTABLE, generatedKeyExtractable),
+		pkcs11.NewAttribute(pkcs11.CKA_SIGN, true),
+		pkcs11.NewAttribute(pkcs11.CKA_LABEL, label),
+		pkcs11.NewAttribute(pkcs11.CKA_ID, id),
+	}
 }
 
 // GenerateSecretKey generates an AES secret key on the HSM.
@@ -2021,18 +2030,26 @@ func createKeyID(attrs *types.KeyAttributes) string {
 	} else {
 		id = fmt.Sprintf("%s.%s", attrs.CN, strings.ToLower(attrs.KeyAlgorithm.String()))
 	}
-	// Every tenant's login CA key has one CN, so its token ID carries its
-	// tenant: two tenants' login CA keys are two objects. Only that key
-	// takes the scoped ID; every other key keeps the unscoped ID. System
+	// Every tenant's login CA key and device-share policy key has one CN,
+	// so its token ID carries its tenant: two tenants' keys are two
+	// objects, and deleting one never destroys the other. Only those keys
+	// take the scoped ID; every other key keeps the unscoped ID. System
 	// keys are never scoped.
-	if loginca.IsKeyName(attrs.CN) && !scope.IsSystem(attrs.TenantID) {
+	if isTenantScopedKeyName(attrs.CN) && !scope.IsSystem(attrs.TenantID) {
 		id = tenantKeyIDPrefix + attrs.TenantID + "/" + id
 	}
 	return id
 }
 
+// isTenantScopedKeyName reports whether a key named cn takes a
+// tenant-scoped token ID: a login CA key or a device-share policy key, each
+// of which every tenant holds under the same name.
+func isTenantScopedKeyName(cn string) bool {
+	return loginca.IsKeyName(cn) || devicepolicykey.IsKeyName(cn)
+}
+
 // tenantKeyIDPrefix opens the token ID (CKA_ID and CKA_LABEL) of a tenant's
-// login CA key: "tenant=<tenant>/<CN>.<algorithm>".
+// login CA key or device-share policy key: "tenant=<tenant>/<CN>.<algorithm>".
 const tenantKeyIDPrefix = "tenant="
 
 // decodeListedLabel fills ka from a listed key's CKA_KEY_TYPE and CKA_LABEL,
