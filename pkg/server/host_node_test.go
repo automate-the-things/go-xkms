@@ -555,6 +555,15 @@ func TestHostNodeSecrets_TenantFromTheCallersIdentity(t *testing.T) {
 	var denied *qrdbsdk.PermissionDeniedError
 	require.ErrorAs(t, err, &denied)
 
+	// An identity of tenant-a may do what its permissions say and no more:
+	// this one writes to the store and does not read from it.
+	writerA := qrdbsdk.WithIdentity(qrdbsdk.ContextWithTenant(context.Background(), "tenant-a"),
+		e2eServicePrincipal(t, "secrets-writer", "tenant-a", []string{string(qrdbsdk.PermissionCredentialsStore)}))
+	require.NoError(t, secrets.CredentialStore(writerA, "api-token", []byte("token")))
+	denied = nil
+	_, err = secrets.CredentialRetrieveBuffer(writerA, "api-token")
+	require.ErrorAs(t, err, &denied, "the tenant matches, the retrieve permission is missing")
+
 	value, err := secrets.CredentialRetrieveBuffer(callerA, "db-password")
 	require.NoError(t, err)
 	defer value.Destroy()
