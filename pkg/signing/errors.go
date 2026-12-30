@@ -73,4 +73,12 @@ var (
 	// signature scheme does not fit its public key, such as an RSA scheme on
 	// an elliptic-curve key
 	ErrSignatureSchemeMismatch = errors.New("signing: key version signature scheme does not fit its public key")
+
+	// ErrHybridKeyPair indicates a hybrid signer or public key that is not one
+	// RSA, ECDSA or Ed25519 key and one ML-DSA key, in that order
+	ErrHybridKeyPair = errors.New("signing: a hybrid key pair is one classical and one ML-DSA key")
+
+	// ErrHybridSignatureMalformed indicates a hybrid signature that is not two
+	// non-empty length-prefixed signatures and nothing else
+	ErrHybridSignatureMalformed = errors.New("signing: malformed hybrid signature")
 )
