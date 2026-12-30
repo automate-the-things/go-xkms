@@ -454,3 +454,69 @@ func TestClose_LeavesTheLoginOfOthers(t *testing.T) {
 		return err
 	}))
 }
+
+// TestClose_AgainAfterAnError: a Close that could not close a session answers
+// why and keeps the module, and the next one closes that session and no other.
+// No call gets a session in between.
+func TestClose_AgainAfterAnError(t *testing.T) {
+	m := newFake()
+	token := openFake(t, m, fakeConfig(t))
+	m.once[fnCloseSession] = 0x30 // CKR_DEVICE_ERROR
+	err := token.Close()
+	require.True(t, failedWith(err, 0x30), "%v", err)
+	require.Len(t, m.sessions, 1)
+	require.Equal(t, 1, m.users, "the module was given up with a session open")
+	require.ErrorIs(t, token.sessions.use(context.Background(), func(ulong) error { return nil }), ErrClosed)
+
+	require.NoError(t, token.Close())
+	require.Empty(t, m.sessions)
+	require.Zero(t, m.users)
+	require.NoError(t, token.Close())
+	require.Equal(t, defaultSessions+1, m.calls[fnCloseSession])
+}
+
+// TestClose_TwoAtTheSameTime: both return, one of them reports the session
+// that did not close or closes it for the other, and nothing is closed twice.
+func TestClose_TwoAtTheSameTime(t *testing.T) {
+	for name, fails := range map[string]bool{"all close": false, "one fails once": true} {
+		t.Run(name, func(t *testing.T) {
+			m := newFake()
+			token := openFake(t, m, fakeConfig(t))
+			want := defaultSessions
+			if fails {
+				m.once[fnCloseSession] = 0x30 // CKR_DEVICE_ERROR
+				want++
+			}
+			var closes sync.WaitGroup
+			answers := make(chan error, 2)
+			for range 2 {
+				closes.Go(func() { answers <- token.Close() })
+			}
+			closes.Wait()
+			failed := 0
+			for range 2 {
+				if err := <-answers; err != nil {
+					require.True(t, failedWith(err, 0x30), "%v", err)
+					failed++
+				}
+			}
+			require.Equal(t, want-defaultSessions, failed)
+			require.Empty(t, m.sessions)
+			require.Zero(t, m.users)
+			require.Equal(t, want, m.calls[fnCloseSession])
+		})
+	}
+}
+
+// TestOpen_RefusedWithASessionThatDoesNotClose: a refused Open leaves no
+// Token to close again, so it gives the module up and reports both failures.
+func TestOpen_RefusedWithASessionThatDoesNotClose(t *testing.T) {
+	m, config := newFake(), fakeConfig(t)
+	m.tokens[0].objects = nil
+	m.answers[fnCloseSession] = 0x30 // CKR_DEVICE_ERROR
+	token, err := openToken(context.Background(), config, m.load)
+	require.Nil(t, token)
+	require.ErrorIs(t, err, ErrKeyNotFound)
+	require.True(t, failedWith(err, 0x30), "%v", err)
+	require.Zero(t, m.users)
+}

@@ -47,7 +47,9 @@
 //
 // The calls share a bounded number of sessions, no more than the token allows.
 // A call waits for a free one until its context ends. A session whose call
-// failed is replaced.
+// failed is replaced. One that the token does not close is tried again when the
+// next is replaced and by [Token.Close], which can be called again after an
+// error.
 //
 // # The programs that import it
 //
