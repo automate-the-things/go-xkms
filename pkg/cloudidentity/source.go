@@ -15,7 +15,12 @@
 // credential. A cloud key backend, secret backend or DNS-01 provider takes a
 // Source and asks it for a credential; it reads none from configuration.
 //
-// The package imports no provider SDK.
+// The package imports no provider SDK. The identity of a machine
+// (NewInstanceSource) is read as the provider's own page describes it:
+//
+//   - AWS: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instance-metadata-security-credentials.html
+//   - GCP: https://cloud.google.com/compute/docs/access/authenticate-workloads
+//   - Azure: https://learn.microsoft.com/en-us/entra/identity/managed-identities-azure-resources/how-to-use-vm-token
 package cloudidentity
 
 import (
