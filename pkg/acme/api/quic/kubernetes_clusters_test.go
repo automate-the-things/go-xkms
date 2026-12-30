@@ -16,10 +16,15 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	"github.com/gorilla/mux"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -120,10 +125,92 @@ func TestKubernetesClusterCAs_TypedErrors(t *testing.T) {
 	}
 }
 
-// TestKubernetesClusterCAs_NameStaysInItsPathSegment checks that a cluster or
-// tenant name cannot reach another route.
-func TestKubernetesClusterCAs_NameStaysInItsPathSegment(t *testing.T) {
-	transport := &kubernetesTransport{code: http.StatusOK, body: struct{}{}}
-	require.NoError(t, transport.adapter().DeleteKubernetesClusterCAs(context.Background(), "a/b", "../../eab"))
-	assert.Equal(t, "/api/v1/tenants/a%2Fb/kubernetes/clusters/..%2F..%2Feab", transport.path)
+// kubernetesRouter answers requests with the router of the tenant routes,
+// whose tenant service records the cluster calls that reach it.
+type kubernetesRouter struct {
+	admin.TenantService
+	router  *mux.Router
+	sent    int
+	reached []string
+}
+
+func newKubernetesRouter() *kubernetesRouter {
+	k := &kubernetesRouter{router: mux.NewRouter()}
+	admin.NewTenantHandlers(k, slog.New(slog.DiscardHandler)).RegisterAuthorizedRoutes(k.router, k, nil)
+	return k
+}
+
+// Authenticate implements admin.AuthHandler with a caller of tenant t1.
+func (k *kubernetesRouter) Authenticate(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user := &admin.AuthenticatedUser{UserID: "operator", TenantID: "t1"}
+		ctx := context.WithValue(r.Context(), admin.ContextKeyUser, user)
+		next.ServeHTTP(w, r.WithContext(qrdbsdk.ContextWithTenant(ctx, "t1")))
+	})
+}
+
+// RoundTrip implements http.RoundTripper.
+func (k *kubernetesRouter) RoundTrip(r *http.Request) (*http.Response, error) {
+	k.sent++
+	rec := httptest.NewRecorder()
+	k.router.ServeHTTP(rec, r)
+	resp := rec.Result()
+	resp.Request = r
+	return resp, nil
+}
+
+func (k *kubernetesRouter) GetKubernetesClusterCAs(_ context.Context, tenantID, cluster string) (*admin.KubernetesClusterCAs, error) {
+	k.reached = append(k.reached, "get "+tenantID+" "+cluster)
+	return &admin.KubernetesClusterCAs{ClusterName: cluster}, nil
+}
+
+func (k *kubernetesRouter) RotateKubernetesClusterCAs(_ context.Context, tenantID string, req admin.KubernetesClusterCAsRequest) (*admin.KubernetesClusterCAs, error) {
+	k.reached = append(k.reached, "rotate "+tenantID+" "+req.ClusterName)
+	return &admin.KubernetesClusterCAs{ClusterName: req.ClusterName}, nil
+}
+
+func (k *kubernetesRouter) DeleteKubernetesClusterCAs(_ context.Context, tenantID, cluster string) error {
+	k.reached = append(k.reached, "delete "+tenantID+" "+cluster)
+	return nil
+}
+
+// TestKubernetesClusterCAs_MalformedNameReachesNoCluster checks against the
+// real router that a name with dot segments is refused before it is sent: the
+// router would clean it to another cluster's path and redirect there.
+func TestKubernetesClusterCAs_MalformedNameReachesNoCluster(t *testing.T) {
+	ctx := context.Background()
+	for name, call := range map[string]func(*Adapter, string, string) error{
+		"get": func(a *Adapter, tenantID, cluster string) error {
+			_, err := a.GetKubernetesClusterCAs(ctx, tenantID, cluster)
+			return err
+		},
+		"rotate": func(a *Adapter, tenantID, cluster string) error {
+			_, err := a.RotateKubernetesClusterCAs(ctx, tenantID, &admin.KubernetesClusterCAsRequest{ClusterName: cluster})
+			return err
+		},
+		"delete": func(a *Adapter, tenantID, cluster string) error {
+			return a.DeleteKubernetesClusterCAs(ctx, tenantID, cluster)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			k := newKubernetesRouter()
+			adapter := &Adapter{baseURL: "https://xkms.test", httpClient: &http.Client{Transport: k}}
+			for _, names := range [][2]string{
+				{"t1", "other/../prod"}, {"t1", ".."}, {"t1", ""}, {"t1", "Prod"}, {"t1", "-prod"},
+				{"t1", strings.Repeat("a", 50)}, {"other/../t1", "prod"}, {"..", "prod"}, {"", "prod"},
+			} {
+				err := call(adapter, names[0], names[1])
+				assert.True(t, caerrors.IsType(err, caerrors.Malformed), "%q: %v", names, err)
+			}
+			assert.Zero(t, k.sent, "nothing is sent")
+			assert.Empty(t, k.reached)
+			require.NoError(t, call(adapter, "t1", "prod"))
+			assert.Equal(t, []string{name + " t1 prod"}, k.reached)
+		})
+	}
+	k := newKubernetesRouter()
+	adapter := &Adapter{baseURL: "https://xkms.test", httpClient: &http.Client{Transport: k}}
+	_, err := adapter.CreateKubernetesClusterCAs(ctx, "other/../t1", &admin.KubernetesClusterCAsRequest{ClusterName: "prod"})
+	assert.True(t, caerrors.IsType(err, caerrors.Malformed), "%v", err)
+	assert.Zero(t, k.sent, "nothing is sent")
 }

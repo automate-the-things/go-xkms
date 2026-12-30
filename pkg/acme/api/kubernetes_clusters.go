@@ -23,14 +23,39 @@ import (
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
 )
 
-// KubernetesClustersPath is the path of a tenant's Kubernetes clusters.
-func KubernetesClustersPath(tenantID string) string {
-	return TenantPath(tenantID) + "/kubernetes/clusters"
+// maxKubernetesClusterNameLen is the longest cluster name the tenant service
+// admits.
+const maxKubernetesClusterNameLen = 49
+
+// KubernetesClustersPath is the path of a tenant's Kubernetes clusters. It
+// refuses a tenant ID that is no plain path segment: escaping one is not
+// enough, because a router cleans the decoded path and redirects to the
+// result, and an HTTP client follows a redirected DELETE with a GET, whose
+// answer then reads as a deletion.
+func KubernetesClustersPath(tenantID string) (string, error) {
+	if tenantID == "" || tenantID == "." || tenantID == ".." || url.PathEscape(tenantID) != tenantID {
+		return "", caerrors.MalformedError("admin: invalid input - tenant_id: the tenant ID must be one plain path segment")
+	}
+	return TenantPath(tenantID) + "/kubernetes/clusters", nil
 }
 
 // KubernetesClusterPath is the path of one of a tenant's Kubernetes clusters.
-func KubernetesClusterPath(tenantID, cluster string) string {
-	return KubernetesClustersPath(tenantID) + "/" + url.PathEscape(cluster)
+// It refuses a cluster name the tenant service would not admit, for the reason
+// KubernetesClustersPath gives.
+func KubernetesClusterPath(tenantID, cluster string) (string, error) {
+	clusters, err := KubernetesClustersPath(tenantID)
+	if err != nil {
+		return "", err
+	}
+	valid := cluster != "" && len(cluster) <= maxKubernetesClusterNameLen &&
+		cluster[0] != '-' && cluster[len(cluster)-1] != '-'
+	for _, c := range cluster {
+		valid = valid && (c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-')
+	}
+	if !valid {
+		return "", caerrors.MalformedError("admin: invalid input - cluster_name: the cluster name must be 1 to %d lower-case letters, digits or '-', beginning and ending with a letter or digit", maxKubernetesClusterNameLen)
+	}
+	return clusters + "/" + cluster, nil
 }
 
 // KubernetesClusterProblem returns the typed error that the problem document

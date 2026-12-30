@@ -270,6 +270,9 @@ func (t *Transport) Request(ctx context.Context, service, method string, req int
 
 	// Handle path parameters by extracting fields from the request
 	url = substitutePathParams(url, req)
+	if url == "" {
+		return nil, caerrors.NewInvalidInput(op, "failed to build path for "+service+"/"+method)
+	}
 
 	query, err := transport.EncodeQuery(req, endpoint.Query)
 	if err != nil {
@@ -347,7 +350,8 @@ func (t *Transport) Request(ctx context.Context, service, method string, req int
 
 // substitutePathParams replaces path parameter placeholders with values extracted
 // from the request. It supports both map[string]interface{} and struct requests
-// by marshaling to JSON if needed.
+// by marshaling to JSON if needed. It returns "" for a Kubernetes cluster CA
+// path with a value that kubernetesPathSegment refuses.
 func substitutePathParams(url string, req interface{}) string {
 	if req == nil || !strings.Contains(url, "{") {
 		return url
@@ -355,13 +359,7 @@ func substitutePathParams(url string, req interface{}) string {
 
 	// Try map[string]interface{} first (most common in existing ACME code)
 	if reqMap, ok := req.(map[string]interface{}); ok {
-		for key, val := range reqMap {
-			placeholder := "{" + key + "}"
-			if strings.Contains(url, placeholder) {
-				url = strings.ReplaceAll(url, placeholder, neturl.PathEscape(toString(val)))
-			}
-		}
-		return url
+		return substituteFields(url, reqMap)
 	}
 
 	// For struct types (admin requests), marshal to map and substitute
@@ -373,13 +371,41 @@ func substitutePathParams(url string, req interface{}) string {
 	if err := transport.DecodeJSON(data, &m); err != nil {
 		return url
 	}
-	for key, val := range m {
+	return substituteFields(url, m)
+}
+
+// substituteFields replaces the placeholders in url that fields names with
+// their escaped values.
+func substituteFields(url string, fields map[string]interface{}) string {
+	kubernetes := strings.Contains(url, "/kubernetes/clusters")
+	for key, val := range fields {
 		placeholder := "{" + key + "}"
-		if strings.Contains(url, placeholder) {
-			url = strings.ReplaceAll(url, placeholder, neturl.PathEscape(toString(val)))
+		if !strings.Contains(url, placeholder) {
+			continue
 		}
+		value := toString(val)
+		if kubernetes && !kubernetesPathSegment(key, value) {
+			return ""
+		}
+		url = strings.ReplaceAll(url, placeholder, neturl.PathEscape(value))
 	}
 	return url
+}
+
+// kubernetesPathSegment reports whether value may stand for field in the path
+// of a Kubernetes cluster CA route: a cluster name the server admits, or a
+// tenant ID that is one plain path segment. Escaping is not enough here: a
+// router cleans the decoded path and redirects to the result, and an HTTP
+// client follows a redirected DELETE with a GET.
+func kubernetesPathSegment(field, value string) bool {
+	if field != "cluster_name" {
+		return value != "." && value != ".." && neturl.PathEscape(value) == value
+	}
+	valid := value != "" && len(value) <= 49 && value[0] != '-' && value[len(value)-1] != '-'
+	for _, c := range value {
+		valid = valid && (c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-')
+	}
+	return valid
 }
 
 // Conn returns the underlying HTTP client.
