@@ -5,6 +5,7 @@ package pkcs11
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -202,12 +203,17 @@ func (s *softToken) config(t *testing.T) Config {
 	return Config{Module: s.path, TokenLabel: fakeLabel, KeyID: fakeKeyID, PIN: newPIN(t, fakePIN)}
 }
 
-// refuse asserts that Open refuses the token, wipes the PIN, names it in no
-// error and leaves no login.
+// refuse asserts that Open refuses the token, wipes the PIN and names it in no
+// error. A refusal of the key comes after the login, which then stays with the
+// test's own session, and refuse ends it. No other refusal leaves a login.
 func (s *softToken) refuse(t *testing.T, config Config) error {
 	t.Helper()
 	err := s.refuseAnyLogin(t, config)
-	require.Equal(t, softRWPublic, s.state(t), "a refused Open left its login")
+	if errors.Is(err, ErrKeyNotFound) || errors.Is(err, ErrKeyAmbiguous) || errors.Is(err, ErrKeyRefused) {
+		require.Equal(t, softRWUser, s.state(t), "a refused Open logged out")
+		s.must(t, fnLogout, uintptr(s.session))
+	}
+	require.Equal(t, softRWPublic, s.state(t), "a refused Open left a login it did not make")
 	return err
 }
 

@@ -4,9 +4,7 @@ import (
 	"context"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
-	"testing/synctest"
 
 	"github.com/stretchr/testify/require"
 )
@@ -254,17 +252,6 @@ func TestOpen_PINIsWiped(t *testing.T) {
 		requireWiped(t, config.PIN)
 		require.Zero(t, m.calls[fnLogin])
 	})
-
-	t.Run("context while another Open runs", func(t *testing.T) {
-		opening <- struct{}{}
-		defer func() { <-opening }()
-		m, config := newFake(), fakeConfig(t)
-		ctx, cancel := context.WithCancel(context.Background())
-		cancel()
-		_, err := openToken(ctx, config, m.load)
-		require.ErrorIs(t, err, context.Canceled)
-		requireWiped(t, config.PIN)
-	})
 }
 
 // TestOpen_WrongPINIsTriedOnce: a wrong PIN counts against the token's limit.
@@ -276,7 +263,7 @@ func TestOpen_WrongPINIsTriedOnce(t *testing.T) {
 	require.ErrorAs(t, err, &failed)
 	require.Equal(t, TokenError{Function: "C_Login", Value: 0xA0}, *failed)
 	require.Equal(t, 1, m.calls[fnLogin])
-	require.Zero(t, m.calls[fnLogout], "there was no login to end")
+	require.Zero(t, m.calls[fnLogout])
 }
 
 // TestOpen_ProtectedAuthenticationPath: such a token is logged in to with no
@@ -327,15 +314,18 @@ func TestOpen_AlreadyLoggedIn(t *testing.T) {
 	require.True(t, m.tokens[0].loggedIn, "the login of another was ended")
 }
 
-// TestOpen_RefusalEndsItsOwnLogin: a refused Open logs out where it logged
-// in, also when a session of another keeps the token from doing so.
-func TestOpen_RefusalEndsItsOwnLogin(t *testing.T) {
+// TestOpen_RefusalDoesNotLogOut: an Open refused after its login closes its
+// sessions and leaves the login to the others that have one.
+func TestOpen_RefusalDoesNotLogOut(t *testing.T) {
 	m := newFake()
 	m.loginAsAnother()
 	m.tokens[0].loggedIn = false
 	m.tokens[0].objects = nil
 	require.ErrorIs(t, refuseFake(t, m, fakeConfig(t)), ErrKeyNotFound)
-	require.False(t, m.tokens[0].loggedIn)
+	require.Equal(t, 1, m.calls[fnLogin])
+	require.Equal(t, m.calls[fnOpenSession], m.calls[fnCloseSession])
+	require.Zero(t, m.calls[fnLogout])
+	require.True(t, m.tokens[0].loggedIn, "the login was ended for the others too")
 }
 
 // TestOpen_FunctionFails: whichever function fails, Open answers its name and
@@ -358,7 +348,8 @@ func TestOpen_FunctionFails(t *testing.T) {
 }
 
 // TestOpen_ContextEndsDuringTheCall: a call runs to its end, and Open then
-// answers the context's error and ends the login.
+// answers the context's error and closes its sessions, and the login ends with
+// the last of them.
 func TestOpen_ContextEndsDuringTheCall(t *testing.T) {
 	for _, during := range []function{fnLogin, fnGetAttributeValue} {
 		t.Run(functionNames[during], func(t *testing.T) {
@@ -375,51 +366,35 @@ func TestOpen_ContextEndsDuringTheCall(t *testing.T) {
 			require.Nil(t, token)
 			requireWiped(t, config.PIN)
 			require.NotZero(t, m.calls[during])
-			require.Equal(t, 1, m.calls[fnLogout])
+			require.Zero(t, m.calls[fnLogout])
+			require.False(t, m.tokens[0].loggedIn)
 			require.Empty(t, m.sessions)
 			require.Zero(t, m.users)
 		})
 	}
 }
 
-// TestOpen_WaitsForTheOneThatRuns: an Open that starts while another is about
-// to be refused does not accept the login that one then ends.
-func TestOpen_WaitsForTheOneThatRuns(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		// Only a wait on a channel made in the bubble is one synctest.Wait sees.
-		packages := opening
-		opening = make(chan struct{}, 1)
-		defer func() { opening = packages }()
-
-		m, refused, accepted := newFake(), fakeConfig(t), fakeConfig(t)
-		refused.KeyID = []byte("missing")
-		type result struct {
-			token *Token
-			err   error
+// TestOpen_KeepsTheLoginOfARefusedOne: an Open that accepts the login of
+// another one keeps it when that one is then refused.
+func TestOpen_KeepsTheLoginOfARefusedOne(t *testing.T) {
+	m, refused, accepted := newFake(), fakeConfig(t), fakeConfig(t)
+	refused.KeyID = []byte("missing")
+	var second *Token
+	m.before = func(f function) {
+		if f == fnFindObjectsInit {
+			m.before = nil
+			second = openFake(t, m, accepted)
 		}
-		second := make(chan result, 1)
-		var started atomic.Bool
-		m.before = func(f function) {
-			if f != fnFindObjectsInit || !started.CompareAndSwap(false, true) {
-				return
-			}
-			go func() {
-				token, err := openToken(context.Background(), accepted, m.load)
-				second <- result{token, err}
-			}()
-			synctest.Wait()
-			if len(second) != 0 {
-				t.Error("the second Open did not wait")
-			}
-		}
-		token, err := openToken(context.Background(), refused, m.load)
-		require.ErrorIs(t, err, ErrKeyNotFound)
-		require.Nil(t, token)
-		r := <-second
-		require.NoError(t, r.err)
-		require.True(t, m.tokens[0].loggedIn, "the refused Open ended the login of the other")
-		require.NoError(t, r.token.Close())
-	})
+	}
+	token, err := openToken(context.Background(), refused, m.load)
+	require.ErrorIs(t, err, ErrKeyNotFound)
+	require.Nil(t, token)
+	require.Equal(t, 2, m.calls[fnLogin])
+	require.True(t, m.tokens[0].loggedIn, "the refused Open ended the login of the other")
+	require.NoError(t, second.sessions.use(context.Background(), func(session ulong) error {
+		_, err := findKey(second.module, session, fakeKeyID, 256)
+		return err
+	}))
 }
 
 // TestOpen_RefusedBesideAccepted: Opens of one token side by side do not take

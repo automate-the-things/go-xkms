@@ -90,15 +90,7 @@ type Token struct {
 	slot     ulong
 	sessions *sessions
 	key      *key
-	// loggedIn is whether this Token's C_Login made the login, which it did
-	// not where the process was logged in already.
-	loggedIn bool
 }
-
-// opening is held by the one [Open] that runs. A refused Open ends the login
-// it made; were another to run beside it, that one could have accepted the
-// same login and would lose it.
-var opening = make(chan struct{}, 1)
 
 // Open loads the module, finds the token, logs in to it and finds the key.
 // It never makes a key and never changes one.
@@ -116,9 +108,9 @@ var opening = make(chan struct{}, 1)
 // counts against the token's limit. A process that is logged in already stays
 // so, and the PIN is then not compared. The PIN is destroyed on every path.
 //
-// A refused Open closes its sessions and ends the login it made. An Open in
-// the same process waits for the one that runs, until ctx ends. A call inside
-// the module runs to its end; if ctx has ended by then, Open answers its error.
+// A refused Open closes its sessions and does not log out, as [Token.Close]
+// does not. A call inside the module runs to its end; if ctx has ended by then,
+// Open answers its error.
 func Open(ctx context.Context, config Config) (*Token, error) {
 	return openToken(ctx, config, func(path string) (cryptoki, error) {
 		m, err := openModule(path)
@@ -131,17 +123,11 @@ func Open(ctx context.Context, config Config) (*Token, error) {
 
 func openToken(ctx context.Context, config Config, load func(path string) (cryptoki, error)) (*Token, error) {
 	t := &Token{}
-	select {
-	case opening <- struct{}{}:
-		defer func() { <-opening }()
-	case <-ctx.Done():
-		return nil, errors.Join(ctx.Err(), destroyPIN(config.PIN))
-	}
 	err := t.open(ctx, config, load)
 	// The login has the PIN destroyed at once. This is for the refusals
 	// before it; a second Destroy does nothing.
 	if err = errors.Join(err, destroyPIN(config.PIN)); err != nil {
-		return nil, errors.Join(err, t.abandon())
+		return nil, errors.Join(err, t.Close())
 	}
 	return t, nil
 }
@@ -312,7 +298,6 @@ func (t *Token) login(session ulong, pin enclave.ByteAccess) error {
 		if rv == ckrUserAlreadyLoggedIn {
 			return nil
 		}
-		t.loggedIn = rv == ckrOK
 		return answered(fnLogin, rv)
 	}
 	if pin == nil {
@@ -329,17 +314,6 @@ func (t *Token) login(session ulong, pin enclave.ByteAccess) error {
 		})
 	})
 	return errors.Join(err, pin.Destroy())
-}
-
-// abandon closes what a refused [Open] opened, the login it made included.
-func (t *Token) abandon() error {
-	var err error
-	if t.loggedIn {
-		err = t.sessions.use(context.Background(), func(session ulong) error {
-			return answered(fnLogout, t.module.call(fnLogout, uintptr(session)))
-		})
-	}
-	return errors.Join(err, t.Close())
 }
 
 // Close waits for the calls that are in the token, closes this Token's
