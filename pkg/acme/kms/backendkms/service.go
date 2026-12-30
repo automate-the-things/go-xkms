@@ -34,12 +34,16 @@ import (
 	"sync"
 	"time"
 
+	gotpm "github.com/google/go-tpm/tpm2"
+
 	"github.com/jeremyhahn/go-xkms/internal/backenderr"
 	"github.com/jeremyhahn/go-xkms/internal/keyslot"
 	"github.com/jeremyhahn/go-xkms/internal/tenantca"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/kms"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/scope"
+	pkgtpm2 "github.com/jeremyhahn/go-xkms/pkg/tpm2"
+	"github.com/jeremyhahn/go-xkms/pkg/tpm2/store"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
@@ -364,10 +368,59 @@ func custodyReporter(base xkms.Backend) (types.KeyCustodyReporter, error) {
 	return nil, nil
 }
 
+// deletionDeferred refuses with kms.ErrKeyDeletionDeferred a backend whose
+// answer to a deletion does not say that the key is gone. No backend declares
+// this in its capabilities, so its type decides:
+//
+//   - AWS KMS schedules the deletion, 7 days ahead at the earliest, and it can
+//     be cancelled until then.
+//   - Google Cloud KMS sets a key version to DESTROY_SCHEDULED, and it can be
+//     restored until the scheduled time.
+//   - Azure Key Vault moves a deleted key to the vault's deleted keys, from
+//     where it can be recovered until it is purged, which the backend does not
+//     ask for.
+func deletionDeferred(base xkms.Backend) error {
+	switch at := base.KeyProvider().Type(); at {
+	case types.BackendTypeAWSKMS, types.BackendTypeGCPKMS, types.BackendTypeAzureKV:
+		return fmt.Errorf("%w: backend %s", kms.ErrKeyDeletionDeferred, at)
+	}
+	return nil
+}
+
+// tpmProvider is what the TPM 2.0 key provider offers beside
+// types.KeyProvider: its device, and the store of its key blobs.
+type tpmProvider interface {
+	TPM() pkgtpm2.TrustedPlatformModule
+	KeyBackend() store.KeyBackend
+}
+
+// deviceMakes reports whether the device behind base makes keys of spec, which
+// the backend declares. A TPM 2.0 is asked for its curves: the backend declares
+// those it can use, and a device need not have them all. RSA with 2048 bits,
+// the one size it declares, every TPM has. The device of another backend is
+// not asked; it answers when the key is made.
+func deviceMakes(base xkms.Backend, spec keySpec) (bool, error) {
+	p, ok := base.KeyProvider().(tpmProvider)
+	if !ok || spec.alg != x509.ECDSA {
+		return true, nil
+	}
+	device := p.TPM()
+	if device == nil {
+		return false, ErrBackendUnavailable
+	}
+	curves, err := device.SupportedECCCurves()
+	if err != nil {
+		return false, fmt.Errorf("backendkms: read the curves of the TPM: %w", err)
+	}
+	return slices.Contains(curves, "NIST "+spec.curve.Params().Name), nil
+}
+
 // NonExportableBackend returns the identity of the key backend and the full
 // name of algorithm. It refuses a backend that is known to export its keys or
 // that has a fixed key slot, and an algorithm the backend does not declare
-// (types.Capabilities.KeyAlgorithms). A backend that reports the custody of
+// (types.Capabilities.KeyAlgorithms) or its device does not have
+// (deviceMakes). A backend whose deletions are not final is refused too, with
+// kms.ErrKeyDeletionDeferred beside its identity. A backend that reports the custody of
 // its keys is asked of the key itself, by CreateNonExportableCAKey.
 func (s *Service) NonExportableBackend(_ context.Context, algorithm string) (backend, keyAlgorithm string, err error) {
 	spec, err := parseAlgorithm(algorithm)
@@ -384,7 +437,12 @@ func (s *Service) NonExportableBackend(_ context.Context, algorithm string) (bac
 	if !spec.declaredIn(base.KeyProvider().Capabilities().KeyAlgorithms) {
 		return "", "", fmt.Errorf("%w: key backend %s makes no %s key", kms.ErrInvalidInput, identity, spec)
 	}
-	return identity, spec.String(), nil
+	if makes, err := deviceMakes(base, spec); err != nil {
+		return "", "", err
+	} else if !makes {
+		return "", "", fmt.Errorf("%w: the device of key backend %s makes no %s key", kms.ErrInvalidInput, identity, spec)
+	}
+	return identity, spec.String(), deletionDeferred(base)
 }
 
 // CreateNonExportableCAKey generates the signing key of a tenant CA whose key
@@ -406,7 +464,13 @@ func (s *Service) CreateNonExportableCAKey(ctx context.Context, tenantID, caID, 
 	if err != nil {
 		return nil, err
 	}
+	if err := deletionDeferred(b.base); err != nil {
+		return nil, err
+	}
 	signer, err := s.createKeyIn(ctx, b, tenantID, caID, spec)
+	if notMadeByDevice(err) {
+		err = fmt.Errorf("%w: %w", kms.ErrInvalidInput, err)
+	}
 	if err != nil || reporter == nil {
 		return signer, err
 	}
@@ -418,8 +482,15 @@ func (s *Service) CreateNonExportableCAKey(ctx context.Context, tenantID, caID, 
 	return signer, nil
 }
 
+// notMadeByDevice reports whether a key was not generated because the device
+// behind the backend lacks the algorithm, its size or curve. A backend that
+// fails without saying so (PKCS#11) is not recognised.
+func notMadeByDevice(err error) bool {
+	return errors.Is(err, backend.ErrInvalidAlgorithm) || errors.Is(err, pkgtpm2.ErrAlgorithmNotSupported) || errors.Is(err, gotpm.TPMRCCurve)
+}
+
 // DeleteNonExportableCAKey deletes the key CreateNonExportableCAKey made with
-// the same arguments.
+// the same arguments, and a certificate stored under its name.
 func (s *Service) DeleteNonExportableCAKey(ctx context.Context, tenantID, caID, backend, algorithm string) error {
 	spec, err := parseAlgorithm(algorithm)
 	if err != nil {
@@ -429,7 +500,24 @@ func (s *Service) DeleteNonExportableCAKey(ctx context.Context, tenantID, caID, 
 	if err != nil {
 		return err
 	}
+	if err := deleteStoredCert(ctx, b, tenantID, caID); err != nil {
+		return err
+	}
 	return deleteConfirmed(ctx, b, tenantID, caID, spec)
+}
+
+// deleteStoredCert deletes the certificate stored under the name of a tenant
+// CA's key, if there is one.
+func deleteStoredCert(ctx context.Context, b *tenantView, tenantID, caID string) error {
+	name := KeyName(tenantID, caID)
+	if ok, err := b.CertExists(ctx, name); err != nil {
+		return fmt.Errorf("backendkms: tenant %s CA %s certificate: %w", tenantID, caID, err)
+	} else if ok {
+		if err := b.DeleteCert(ctx, name); err != nil {
+			return fmt.Errorf("backendkms: delete tenant %s CA %s certificate: %w", tenantID, caID, err)
+		}
+	}
+	return nil
 }
 
 // deleteConfirmed asks the backend to delete the key by its attributes and
@@ -447,9 +535,53 @@ func deleteConfirmed(ctx context.Context, b *tenantView, tenantID, caID string, 
 		}
 	}
 	if err != nil {
+		if errors.Is(err, store.ErrBlobNotFound) && tpmKeyAbsent(b, attrs, err) {
+			return nil
+		}
 		return fmt.Errorf("backendkms: delete tenant %s CA %s key: %w", tenantID, caID, err)
 	}
 	return nil
+}
+
+// tpmKeyAbsent reports whether the TPM 2.0 key attrs, whose deletion failed
+// with deleteErr because a blob is not there, is wholly absent: a key deleted
+// before, or never made. The provider reads the private blob first, so its
+// error alone does not tell such a key from one whose public blob is left.
+// Both blobs are looked up, in the store whose private blob deleteErr names;
+// a deletion that missed a blob of another object, the parent's say, says
+// nothing of the key.
+func tpmKeyAbsent(b *tenantView, attrs *types.KeyAttributes, deleteErr error) bool {
+	p, ok := b.base.KeyProvider().(tpmProvider)
+	if !ok {
+		return false
+	}
+	var missed *store.BlobReadError
+	if !errors.As(deleteErr, &missed) {
+		return false
+	}
+	// The provider keeps a tenant's keys in the tenant's part of its store,
+	// or in the one store it has when it knows no tenants.
+	stores := []store.KeyBackend{p.KeyBackend()}
+	if shared, ok := p.KeyBackend().(*store.BlobStore); ok {
+		own, err := shared.Tenant(b.tenantID)
+		if err != nil {
+			return false
+		}
+		stores = append(stores, own)
+	}
+	for _, keys := range stores {
+		if keys == nil {
+			continue
+		}
+		_, err := keys.Get(attrs, store.FSEXT_PRIVATE_BLOB)
+		var private *store.BlobReadError
+		if !errors.Is(err, store.ErrBlobNotFound) || !errors.As(err, &private) || private.Name != missed.Name {
+			continue
+		}
+		_, err = keys.Get(attrs, store.FSEXT_PUBLIC_BLOB)
+		return errors.Is(err, store.ErrBlobNotFound)
+	}
+	return false
 }
 
 // checkNonExportable refuses the key named name unless the backend reports,
@@ -704,15 +836,10 @@ func (s *Service) DeleteCA(ctx context.Context, tenantID, caID string) error {
 	if err != nil {
 		return err
 	}
-	name := KeyName(tenantID, caID)
-	if ok, err := b.CertExists(ctx, name); err != nil {
-		return fmt.Errorf("backendkms: tenant %s CA %s certificate: %w", tenantID, caID, err)
-	} else if ok {
-		if err := b.DeleteCert(ctx, name); err != nil {
-			return fmt.Errorf("backendkms: delete tenant %s CA %s certificate: %w", tenantID, caID, err)
-		}
+	if err := deleteStoredCert(ctx, b, tenantID, caID); err != nil {
+		return err
 	}
-	attrs, err := findKey(ctx, b, name)
+	attrs, err := findKey(ctx, b, KeyName(tenantID, caID))
 	if err != nil || attrs == nil {
 		return err
 	}
