@@ -27,6 +27,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/certstore"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/datastore"
+	sshrecords "github.com/jeremyhahn/go-xkms/pkg/ssh/records"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
@@ -118,6 +119,46 @@ func TestClusteredDatabases_ARecordedDatabaseIsReadBack(t *testing.T) {
 	require.ErrorAs(t, err, &local)
 	assert.Equal(t, "one-member", local.Name)
 	assert.Equal(t, "memory", local.Backend)
+}
+
+// TestClusteredDatabases_StartRefusesALocalDatabaseNothingOpens restarts a
+// member that has two databases recorded on a local backend. No feature opens
+// either at start, and the member does not start: the error names both.
+func TestClusteredDatabases_StartRefusesALocalDatabaseNothingOpens(t *testing.T) {
+	xkms.Reset()
+	t.Cleanup(xkms.Reset)
+	cfg := qrdbBarrierConfig(t)
+	cfg.Barrier = config.BarrierConfig{}
+	cfg.Cluster = singleMemberCluster(t)
+
+	server, err := newServerWithCleanup(t, cfg)
+	require.NoError(t, err)
+	callCtx, err := server.qrdbNode.ServiceContext(t.Context())
+	require.NoError(t, err)
+	want := map[string]string{sshrecords.DatabaseName: "pebble", "one-member": "file"}
+	for name, backend := range want {
+		_, err = server.Datastore().Client().Database().CreateDatabase(callCtx,
+			qrdbtransport.CreateDatabaseRequest{Name: name, Backend: backend})
+		require.NoError(t, err)
+	}
+	require.NoError(t, server.Shutdown())
+	xkms.Reset()
+
+	_, err = newServerWithCleanup(t, cfg)
+	var refused *ErrStorageCreate
+	require.ErrorAs(t, err, &refused)
+	joined, ok := refused.Err.(interface{ Unwrap() []error })
+	require.True(t, ok, "one error for each database: %v", refused.Err)
+	got := map[string]string{}
+	for _, cause := range joined.Unwrap() {
+		var local *datastore.ErrDatabaseNotClustered
+		require.ErrorAs(t, cause, &local)
+		got[local.Name] = local.Backend
+	}
+	assert.Equal(t, want, got)
+	for name := range want {
+		assert.ErrorContains(t, err, name)
+	}
 }
 
 // singleMemberCluster returns the configuration of a cluster whose one member

@@ -79,6 +79,11 @@ type NativeVirtualDeviceConfig struct {
 	// EnableResidentKey enables resident key (discoverable credential) support.
 	EnableResidentKey bool
 
+	// RequireResidentKey refuses a credential that is not resident. It needs
+	// EnableResidentKey. Like the other settings here it is not applied to a
+	// pre-existing Authenticator.
+	RequireResidentKey bool
+
 	// EnableCredentialManagement enables credential management commands.
 	EnableCredentialManagement bool
 
@@ -187,6 +192,7 @@ func NewNativeVirtualDevice(config *NativeVirtualDeviceConfig) (*NativeVirtualDe
 		authConfig.EnablePIN = config.EnablePIN
 		authConfig.EnableHMACSecret = config.EnableHMACSecret
 		authConfig.EnableResidentKey = config.EnableResidentKey
+		authConfig.RequireResidentKey = config.RequireResidentKey
 		authConfig.EnableCredentialManagement = config.EnableCredentialManagement
 
 		if len(config.SupportedAlgorithms) > 0 {
