@@ -498,6 +498,61 @@ func TestSignatureProfile_DeviceErrorIsNotAnAnswer(t *testing.T) {
 
 // TestSignatureProfile_IsReadAgainForANewTransport: the profile of the TPM a
 // reopen replaced is not served for the new one.
+// hookedDevice calls before with the command code of each command, before the
+// device runs it.
+type hookedDevice struct {
+	*profileDevice
+	before func(tpm2.TPMCC)
+}
+
+func (d *hookedDevice) Send(cmd []byte) ([]byte, error) {
+	d.before(tpm2.TPMCC(binary.BigEndian.Uint32(cmd[6:10])))
+	return d.profileDevice.Send(cmd)
+}
+
+// TestSignatureProfile_HoldsTheOperationLock: the test key takes one of the
+// object slots an operation reserves, so the lock is held for as long as the
+// key is in the TPM, and is free afterwards.
+func TestSignatureProfile_HoldsTheOperationLock(t *testing.T) {
+	device := &hookedDevice{profileDevice: fullProfileDevice()}
+	tpm := bareTPM(device)
+	free := func() bool {
+		if !tpm.operations.mu.TryLock() {
+			return false
+		}
+		tpm.operations.mu.Unlock()
+		return true
+	}
+	device.before = func(cc tpm2.TPMCC) { assert.False(t, free(), "%v was sent outside the operation lock", cc) }
+
+	_, err := tpm.SignatureProfile()
+	require.NoError(t, err)
+	require.Contains(t, device.sent, tpm2.TPMCCCreatePrimary)
+	assert.True(t, free(), "the read kept the operation lock")
+}
+
+// TestSignatureProfile_CachedReadDoesNotWait: a profile that is cached is
+// returned while another operation holds the lock.
+func TestSignatureProfile_CachedReadDoesNotWait(t *testing.T) {
+	tpm := bareTPM(fullProfileDevice())
+	want, err := tpm.SignatureProfile()
+	require.NoError(t, err)
+
+	defer tpm.lockSessions()()
+	read := make(chan *SignatureProfile, 1)
+	go func() {
+		got, err := tpm.SignatureProfile()
+		assert.NoError(t, err)
+		read <- got
+	}()
+	select {
+	case got := <-read:
+		assert.Equal(t, want, got)
+	case <-time.After(10 * time.Second):
+		t.Fatal("a cached profile waited for the operation lock")
+	}
+}
+
 func TestSignatureProfile_IsReadAgainForANewTransport(t *testing.T) {
 	tpm := bareTPM(fullProfileDevice())
 	profile, err := tpm.SignatureProfile()

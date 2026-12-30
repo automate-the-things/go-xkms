@@ -106,17 +106,24 @@ var tls13PSSSchemes = []struct {
 // it is built from (see cachedCaps); callers that find no profile wait for the
 // one that reads it. A device error is returned and leaves nothing cached: the
 // next call asks again. The caller owns the result.
+//
+// The test key takes an object slot, so the read is an operation like any other
+// and holds the operation lock until the key is flushed (see operationLock). A
+// call that finds the profile cached does not wait for that lock.
 func (tpm *TPM2) SignatureProfile() (*SignatureProfile, error) {
+	if cached, err := tpm.cachedProfile(); err != nil || cached != nil {
+		return cached, err
+	}
+	defer tpm.lockSessions()()
 	// Every command runs on one pinned transport: the profile never combines
-	// two TPMs, and the test key is flushed on the TPM that made it.
+	// two TPMs, and the test key is flushed on the TPM that made it. The pin is
+	// taken under the operation lock: an operation that waited for the lock
+	// with a pin would hold up whoever replaces the transport.
 	t, release := tpm.pinTransport()
 	defer release()
 	entry, err := tpm.capabilitiesOn(t)
 	if err != nil {
 		return nil, err
-	}
-	if cached := entry.profile.Load(); cached != nil {
-		return cached.clone(), nil
 	}
 	tpm.fillMu.Lock()
 	defer tpm.fillMu.Unlock()
@@ -153,6 +160,23 @@ func (tpm *TPM2) SignatureProfile() (*SignatureProfile, error) {
 
 	entry.profile.Store(profile)
 	return profile.clone(), nil
+}
+
+// cachedProfile returns a copy of the profile cached for the current transport,
+// nil when there is none, and an error when there is no transport. It sends no
+// command.
+func (tpm *TPM2) cachedProfile() (*SignatureProfile, error) {
+	t, release := tpm.pinTransport()
+	defer release()
+	if t == nil {
+		return nil, ErrTransportNotInitialized
+	}
+	if entry := tpm.cachedCapabilities(); entry != nil {
+		if cached := entry.profile.Load(); cached != nil {
+			return cached.clone(), nil
+		}
+	}
+	return nil, nil
 }
 
 // clone returns a copy that shares no slice with p, so that a caller cannot

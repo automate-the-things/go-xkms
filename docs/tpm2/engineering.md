@@ -115,7 +115,8 @@ before this layout must be regenerated.
   one round of `TPM2_TestParms`. The answers are cached until the transport is
   replaced or closed; a closed TPM gives none. Callers that find no answer wait
   for the one that reads it (`TPM2.fillMu`, taken after the transport is
-  pinned). A read the device failed is returned as an error by the functions
+  pinned). `SignatureProfile` loads a key, so it holds the operation lock
+  (`session_slots.go`) for the read; a cached profile is returned without it. A read the device failed is returned as an error by the functions
   that have one and is not cached: it is not a "no".
 - **RSA-PSS is measured, not read from the algorithm list.** TLS 1.3 needs a
   PSS salt as long as the digest (RFC 9846 §4.3.3), and a TPM that lists
