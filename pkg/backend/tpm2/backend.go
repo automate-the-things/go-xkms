@@ -906,7 +906,7 @@ func (s *tpm2Signer) Public() crypto.PublicKey {
 // tenant's storage key in the TPM.
 //
 // Only the key Public returns signs. When another key has taken its name or
-// its persistent handle since this signer was made, Sign returns an error
+// its handle since this signer was made, Sign returns an error
 // matching ErrKeyNotFound.
 func (s *tpm2Signer) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts) (_ []byte, err error) {
 	s.backend.mu.RLock()
@@ -927,13 +927,17 @@ func (s *tpm2Signer) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts)
 	}
 	defer func() { err = errors.Join(err, scope.close()) }()
 
-	// A key at a persistent handle signs without its blobs, so the object at
+	// A key at a handle signs without its blobs, so the object at
 	// the handle is checked, and its Name goes with the signing command: the
 	// TPM then refuses an object that another process puts there after the
 	// check.
-	bound, handle := scope.bind(s.attrs), signingHandle(s.attrs)
+	handle, err := signingHandle(s.attrs)
+	if err != nil {
+		return nil, err
+	}
+	bound := scope.bind(s.attrs)
 	if handle != 0 {
-		held, name, _, err := s.backend.persistentObject(s.attrs, handle)
+		held, name, err := s.backend.signingObject(s.attrs, handle)
 		if err != nil {
 			return nil, err
 		}
@@ -983,7 +987,7 @@ func (s *tpm2Signer) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts)
 		// The TPM does not say that it refused the Name, so the handle is
 		// read again.
 		if handle != 0 {
-			if held, readErr := s.backend.persistentPublicKey(s.attrs, handle); readErr != nil {
+			if held, _, readErr := s.backend.signingObject(s.attrs, handle); readErr != nil {
 				err = errors.Join(err, readErr)
 			} else {
 				err = errors.Join(err, s.requireSameKey(held))
