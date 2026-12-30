@@ -183,6 +183,23 @@ func TestEmbeddedNodeStorageConfig_ResolvesRelativeDatastorePath(t *testing.T) {
 	assert.Equal(t, abs, qcfg.Raft.DataDir)
 }
 
+// The limit on open tenant homes reaches go-qrdb unchanged whether or not the
+// node seal is on, and unset stays 0 so go-qrdb applies its own default.
+func TestEmbeddedNodeStorageConfig_MaxOpenHomes(t *testing.T) {
+	for name, sealRes := range map[string]ResolvedNodeSeal{
+		"unsealed": {},
+		"sealed":   {Enabled: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := &config.Config{Datastore: config.DatastoreConfig{Path: t.TempDir()}}
+			assert.Zero(t, EmbeddedNodeStorageConfig(cfg, sealRes).Storage.MaxOpenHomes)
+
+			cfg.Datastore.MaxOpenHomes = 512
+			assert.Equal(t, 512, EmbeddedNodeStorageConfig(cfg, sealRes).Storage.MaxOpenHomes)
+		})
+	}
+}
+
 // On a clean start (the webauthn-browser harness deletes .runtime/storage
 // before init) nothing has created the default volume pool directory, and
 // qrdb's volume Open stats the pool path and refuses a missing one, leaving

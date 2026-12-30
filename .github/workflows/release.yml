@@ -598,13 +598,13 @@ jobs:
             -o /src/dist/xkmsd \
             ./cmd/xkmsd
 
-          # Build the Kubernetes KMS v2 plugin: pure Go, only the kubernetes
-          # tag (the default build links no k8s.io package), plus fips on a
-          # FIPS leg: the plugin links go-truststrap too. It takes the
+          # Build the Kubernetes KMS v2 plugin: pure Go, with the tags of
+          # the Makefile's build-kubernetes-kms: kubernetes (the default build
+          # links no k8s.io package) and gms_pure_go, plus fips on a FIPS leg: the plugin links go-truststrap too. It takes the
           # version stamps of LDFLAGS above, without the cgo build's external
           # static link flags, which a CGO_ENABLED=0 build cannot use.
           echo "Building xkms-kubernetes-kms..."
-          CGO_ENABLED=0 go build -buildvcs=false -ldflags="${LDFLAGS% -linkmode external*}" -tags=kubernetes${FIPS_TAG} \
+          CGO_ENABLED=0 go build -buildvcs=false -ldflags="${LDFLAGS% -linkmode external*}" -tags=kubernetes,gms_pure_go${FIPS_TAG} \
             -o /src/dist/xkms-kubernetes-kms \
             ./cmd/xkms-kubernetes-kms
 
