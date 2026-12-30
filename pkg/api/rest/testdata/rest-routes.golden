@@ -121,7 +121,6 @@ POST /api/v1/ca/issue auth=permission perm=certs:issue
 POST /api/v1/ca/offline/import auth=permission perm=certs:issue
 POST /api/v1/ca/revoke auth=permission perm=certs:revoke
 POST /api/v1/ca/sign-csr auth=permission perm=certs:issue
-POST /api/v1/ca/tcg/ek auth=permission perm=certs:issue
 POST /api/v1/ca/tcg/enroll auth=permission perm=certs:issue
 POST /api/v1/ca/tcg/enroll/complete auth=permission perm=certs:issue
 POST /api/v1/ca/tcg/lak auth=permission perm=certs:issue

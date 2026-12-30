@@ -417,6 +417,43 @@ func TestAuthorizeMethod_UnknownMethod_StillMethodNotFound(t *testing.T) {
 	assert.Equal(t, ErrCodeMethodNotFound, resp.Error.Code)
 }
 
+// TestIssueEKTool_Removed proves a caller holding certs:issue cannot obtain
+// an EK certificate through this package's JSON-RPC dispatcher
+// (go-xkms#2876): the xkms.ca.tcg.issue-ek method is unknown and answers
+// -32601, while its sibling xkms.ca.tcg.sign-csr on the same grant still
+// reaches its handler. What a client of the MCP port sees is tested in
+// pkg/server (TestUnifiedAPIServer_E2E_IssueEKToolRemoved).
+//
+// TCG EK Credential Profile for TPM Family 2.0, Version 2.6, §2.2: the
+// issuer of an EK credential must satisfy itself that the EK is resident in
+// a genuine TPM before it signs the credential. A certs:issue caller submits
+// a bare public key with no evidence, so the server cannot satisfy that rule;
+// EK certificates come only from ACME endorse-01 and the platform's own
+// in-process path.
+func TestIssueEKTool_Removed(t *testing.T) {
+	svc := setupTestXKMS(t)
+	defer cleanupXKMS()
+
+	rbac := newFakeRBAC("certs:issue")
+	server := newRBACServer(t, svc, rbac)
+
+	_, registered := rpcMethods["xkms.ca.tcg.issue-ek"]
+	assert.False(t, registered, "the EK issuance tool must not be registered")
+
+	resp := call(server, authedCtx(), "xkms.ca.tcg.issue-ek")
+	require.NotNil(t, resp)
+	require.NotNil(t, resp.Error)
+	assert.Equal(t, ErrCodeMethodNotFound, resp.Error.Code)
+	assert.Zero(t, rbac.callCount(), "an unknown tool is refused before any permission check")
+
+	resp = call(server, authedCtx(), "xkms.ca.tcg.sign-csr")
+	require.NotNil(t, resp)
+	if resp.Error != nil {
+		assert.NotEqual(t, ErrCodeMethodNotFound, resp.Error.Code, "control: the TCG CSR tool stays registered")
+	}
+	assert.Equal(t, 1, rbac.callCount(), "control: the TCG CSR tool is gated on certs:issue")
+}
+
 // TestAuthorizeMethod_HealthIsPublic proves liveness stays reachable without a
 // grant, matching the REST RBAC middleware's SkipPaths for /health*.
 func TestAuthorizeMethod_HealthIsPublic(t *testing.T) {
@@ -677,7 +714,6 @@ var goldenMethodPermissions = map[string]string{
 	"xkms.ca.tcg.enroll-complete": "certs:issue",
 	// Disabled by owner ruling 2026: the standalone AK certificate command issues without TPM-residency proof (#3013).
 	// "xkms.ca.tcg.issue-ak":        "certs:issue",
-	"xkms.ca.tcg.issue-ek":  "certs:issue",
 	"xkms.ca.tcg.issue-lak": "certs:issue",
 	"xkms.ca.tcg.sign-csr":  "certs:issue",
 

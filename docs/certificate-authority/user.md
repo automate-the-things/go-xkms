@@ -115,9 +115,10 @@ For hardware whose identity is a TPM endorsement key, the flow has two
 steps. `ca tcg enroll` sends the device's packed CSR and returns a credential
 challenge. The device recovers the secret in its TPM, and `ca tcg
 enroll-complete` sends that secret back; only then does the CA issue the IAK and
-IDevID certificates. The EK certificate comes from the TPM's manufacturer: the
-CA does not issue one from a bare public key. Details
-and the attestation semantics are in
+IDevID certificates. The EK certificate comes from the TPM's manufacturer or
+from the ACME challenge `endorse-01`: the CA does not issue one from a bare
+public key, and `ca tcg` issues no EK certificate and no standalone AK
+certificate. Details and the attestation semantics are in
 [`../tpm2/user.md`](../tpm2/user.md).
 
 Before any device can enroll an IAK/IDevID (`ca tcg enroll`), the CA needs at

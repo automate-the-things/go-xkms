@@ -1,6 +1,6 @@
 import { type HttpCore } from '../http.js';
-import type { EnrollDeviceRequest, EnrollDeviceResponse, GenerateCRLRequest, GenerateCRLResponse, GetCABundleResponse, GetCACertificateResponse, IsRevokedResponse, IssueAKCertificateRequest, IssueAKCertificateResponse, IssueCertificateRequest, IssueCertificateResponse, IssueEKCertificateRequest, IssueEKCertificateResponse, RevokeCertificateRequest, RevokeCertificateResponse, SignCSRRequest, SignCSRResponse, SignTCGCSRRequest, SignTCGCSRResponse } from '../types/ca.js';
-/** TrustedCA operations, including the TCG (TPM EK/AK/IDevID) surface. */
+import type { EnrollDeviceRequest, EnrollDeviceResponse, GenerateCRLRequest, GenerateCRLResponse, GetCABundleResponse, GetCACertificateResponse, IsRevokedResponse, IssueAKCertificateRequest, IssueAKCertificateResponse, IssueCertificateRequest, IssueCertificateResponse, RevokeCertificateRequest, RevokeCertificateResponse, SignCSRRequest, SignCSRResponse, SignTCGCSRRequest, SignTCGCSRResponse } from '../types/ca.js';
+/** TrustedCA operations, including the TCG (TPM AK/IDevID) surface. */
 export declare class CaClient {
     private readonly http;
     constructor(http: HttpCore);
@@ -18,8 +18,6 @@ export declare class CaClient {
     generateCRL(req?: GenerateCRLRequest): Promise<GenerateCRLResponse>;
     /** GET /api/v1/ca/revoked/{serial} */
     isRevoked(serial: string): Promise<IsRevokedResponse>;
-    /** POST /api/v1/ca/tcg/ek */
-    issueEK(req: IssueEKCertificateRequest): Promise<IssueEKCertificateResponse>;
     /** POST /api/v1/ca/tcg/ak */
     issueAK(req: IssueAKCertificateRequest): Promise<IssueAKCertificateResponse>;
     /** POST /api/v1/ca/tcg/sign-csr */
