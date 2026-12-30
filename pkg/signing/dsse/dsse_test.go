@@ -24,6 +24,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math/big"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -310,6 +312,50 @@ func TestNewSigner_Refuses(t *testing.T) {
 	env, err := signer.SignStatement(testStatement())
 	require.NoError(t, err)
 	require.NoError(t, verify(env, rsaKey.Public()))
+}
+
+// TestMalformedKey checks that signing and verification refuse a public key
+// that is nil, of a wrong length or not a point, and do not panic on it.
+func TestMalformedKey(t *testing.T) {
+	p256 := newECDSAKey(t, elliptic.P256()).PublicKey
+	offCurve := p256
+	offCurve.Y = new(big.Int).Add(p256.Y, big.NewInt(1))
+	ed := newEd25519Key(t).Public().(ed25519.PublicKey)
+
+	tests := map[string]struct {
+		public crypto.PublicKey
+		name   cryptoagility.Name
+	}{
+		"nil":                    {nil, nameES256},
+		"nil ECDSA key":          {(*ecdsa.PublicKey)(nil), nameES256},
+		"ECDSA key, no point":    {&ecdsa.PublicKey{Curve: elliptic.P256()}, nameES256},
+		"ECDSA key, off curve":   {&offCurve, nameES256},
+		"nil RSA key":            {(*rsa.PublicKey)(nil), nameRS256},
+		"RSA key, no modulus":    {&rsa.PublicKey{E: 65537}, nameRS256},
+		"RSA key, zero modulus":  {&rsa.PublicKey{N: new(big.Int), E: 65537}, nameRS256},
+		"RSA key, no exponent":   {&rsa.PublicKey{N: newRSAKey(t).N}, nameRS256},
+		"nil Ed25519 key":        {ed25519.PublicKey(nil), nameEd25519},
+		"Ed25519 key, too short": {ed[:len(ed)-1], nameEd25519},
+		"Ed25519 key, too long":  {append(slices.Clone(ed), 0), nameEd25519},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			// A policy with a minimum makes the policy check read the key.
+			policy := documentPolicy(cryptoagility.UsePolicy{MinRSAModulus: 2048})
+
+			opts := signOptions(tt.name)
+			opts.Operator = policy
+			signer, err := NewSigner(failingSigner{public: tt.public}, opts)
+			require.ErrorIs(t, err, ErrUnsupportedKey)
+			assert.Nil(t, signer)
+
+			for _, payload := range [][]byte{naming(tt.name), []byte("{}")} {
+				env := &Envelope{PayloadType: PayloadTypeInToto, Payload: payload, Signatures: []Signature{{Sig: []byte("signature")}}}
+				_, err = Verify(env, tt.public, VerifyOptions{Use: cryptoagility.UseSignedDocument, Operator: policy, Unnamed: []cryptoagility.Name{tt.name}})
+				require.ErrorIs(t, err, ErrUnsupportedKey)
+			}
+		})
+	}
 }
 
 func TestSigner_Sign_Refuses(t *testing.T) {
