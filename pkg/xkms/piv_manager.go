@@ -566,6 +566,9 @@ func pivStore(backendName string) (pivcert.PIVCertificateStorage, error) {
 
 // ListPIVSlots returns the status of all PIV slots for the specified backend.
 func ListPIVSlots(ctx context.Context, req *transport.ListPIVSlotsRequest) (*transport.ListPIVSlotsResponse, error) {
+	if err := requireIdentity(ctx, "list PIV slots"); err != nil {
+		return nil, err
+	}
 	slog.Debug("ListPIVSlots", "backend", req.Backend)
 	store, err := pivStore(req.Backend)
 	if err != nil {
@@ -644,7 +647,10 @@ func ListPIVSlots(ctx context.Context, req *transport.ListPIVSlotsRequest) (*tra
 }
 
 // GetPIVCertificate retrieves a certificate from a PIV slot.
-func GetPIVCertificate(_ context.Context, req *transport.GetPIVCertificateRequest) (*transport.GetPIVCertificateResponse, error) {
+func GetPIVCertificate(ctx context.Context, req *transport.GetPIVCertificateRequest) (*transport.GetPIVCertificateResponse, error) {
+	if err := requireIdentity(ctx, "get PIV certificate"); err != nil {
+		return nil, err
+	}
 	store, err := pivStore(req.Backend)
 	if err != nil {
 		return nil, err
@@ -673,7 +679,10 @@ func GetPIVCertificate(_ context.Context, req *transport.GetPIVCertificateReques
 }
 
 // StorePIVCertificate stores a certificate in a PIV slot.
-func StorePIVCertificate(_ context.Context, req *transport.StorePIVCertificateRequest) error {
+func StorePIVCertificate(ctx context.Context, req *transport.StorePIVCertificateRequest) error {
+	if err := requireIdentity(ctx, "store PIV certificate"); err != nil {
+		return err
+	}
 	store, err := pivStore(req.Backend)
 	if err != nil {
 		return err
@@ -703,7 +712,10 @@ func StorePIVCertificate(_ context.Context, req *transport.StorePIVCertificateRe
 }
 
 // DeletePIVCertificate removes a certificate from a PIV slot.
-func DeletePIVCertificate(_ context.Context, req *transport.DeletePIVCertificateRequest) error {
+func DeletePIVCertificate(ctx context.Context, req *transport.DeletePIVCertificateRequest) error {
+	if err := requireIdentity(ctx, "delete PIV certificate"); err != nil {
+		return err
+	}
 	store, err := pivStore(req.Backend)
 	if err != nil {
 		return err
@@ -734,9 +746,10 @@ func DeletePIVCertificate(_ context.Context, req *transport.DeletePIVCertificate
 //   - "csr": generate key + CSR, return CSR PEM
 //   - "ca-signed": generate key + CSR, sign with CA, store CA-signed cert
 func GeneratePIVKey(ctx context.Context, req *transport.GeneratePIVKeyRequest) (*transport.GeneratePIVKeyResponse, error) {
-	// The caller is checked before any slot key material is generated or
-	// replaced: an identity-free call changes nothing.
-	if err := requireIdentity(ctx, "generate PIV key"); err != nil {
+	// PIV slots are platform hardware: only a platform-scoped caller may
+	// generate or replace slot key material, and the check sits here, where
+	// the key is replaced, so no caller of this function can skip it.
+	if err := requirePlatformScope(ctx, "generate PIV key", ""); err != nil {
 		return nil, err
 	}
 	slot, err := pivcert.ParseSlot(req.Slot)
@@ -878,6 +891,9 @@ func buildPIVCSR(signer crypto.Signer, subject pkix.Name) ([]byte, error) {
 // CSR output). It does NOT generate a new key — the existing key in the
 // backend is used to sign the certificate. Returns the PEM-encoded cert.
 func SelfSignExistingPIVKey(ctx context.Context, backend, slotStr, commonName string, validityDays int) (string, error) {
+	if err := requireIdentity(ctx, "self-sign PIV key"); err != nil {
+		return "", err
+	}
 	slot, err := pivcert.ParseSlot(slotStr)
 	if err != nil {
 		return "", ErrPIVInvalidSlot
@@ -1074,7 +1090,10 @@ func ExportPIVCertificate(ctx context.Context, req *transport.GetPIVCertificateR
 }
 
 // GeneratePIVCSR generates a certificate signing request for a PIV slot key.
-func GeneratePIVCSR(_ context.Context, req *transport.GeneratePIVCSRRequest) (*transport.GeneratePIVCSRResponse, error) {
+func GeneratePIVCSR(ctx context.Context, req *transport.GeneratePIVCSRRequest) (*transport.GeneratePIVCSRResponse, error) {
+	if err := requireIdentity(ctx, "generate PIV CSR"); err != nil {
+		return nil, err
+	}
 	_, err := pivStore(req.Backend)
 	if err != nil {
 		return nil, err

@@ -631,7 +631,7 @@ func TestListPIVSlots_Success(t *testing.T) {
 	cert := createPIVTestCert(t)
 	store.certs[pivcert.PIVSlotAuthentication] = cert
 
-	resp, err := ListPIVSlots(context.Background(), &transport.ListPIVSlotsRequest{
+	resp, err := ListPIVSlots(systemCtx(), &transport.ListPIVSlotsRequest{
 		Backend: "software",
 	})
 	require.NoError(t, err)
@@ -651,7 +651,7 @@ func TestListPIVSlots_Success(t *testing.T) {
 func TestListPIVSlots_MissingBackend(t *testing.T) {
 	setupPIVWithStore(t)
 
-	_, err := ListPIVSlots(context.Background(), &transport.ListPIVSlotsRequest{
+	_, err := ListPIVSlots(systemCtx(), &transport.ListPIVSlotsRequest{
 		Backend: "nonexistent",
 	})
 	require.Error(t, err)
@@ -664,7 +664,7 @@ func TestListPIVSlots_StoreListError(t *testing.T) {
 	store := setupPIVWithStore(t)
 	store.listErr = errors.New("list operation failed")
 
-	_, err := ListPIVSlots(context.Background(), &transport.ListPIVSlotsRequest{
+	_, err := ListPIVSlots(systemCtx(), &transport.ListPIVSlotsRequest{
 		Backend: "software",
 	})
 	require.Error(t, err)
@@ -676,7 +676,7 @@ func TestGetPIVCertificate_Success(t *testing.T) {
 	cert := createPIVTestCert(t)
 	store.certs[pivcert.PIVSlotAuthentication] = cert
 
-	resp, err := GetPIVCertificate(context.Background(), &transport.GetPIVCertificateRequest{
+	resp, err := GetPIVCertificate(systemCtx(), &transport.GetPIVCertificateRequest{
 		Backend: "software",
 		Slot:    "9a",
 		Format:  "pem",
@@ -689,7 +689,7 @@ func TestGetPIVCertificate_Success(t *testing.T) {
 func TestGetPIVCertificate_InvalidSlot(t *testing.T) {
 	setupPIVWithStore(t)
 
-	_, err := GetPIVCertificate(context.Background(), &transport.GetPIVCertificateRequest{
+	_, err := GetPIVCertificate(systemCtx(), &transport.GetPIVCertificateRequest{
 		Backend: "software",
 		Slot:    "invalid-slot",
 		Format:  "pem",
@@ -701,7 +701,7 @@ func TestGetPIVCertificate_InvalidSlot(t *testing.T) {
 func TestGetPIVCertificate_InvalidFormat(t *testing.T) {
 	setupPIVWithStore(t)
 
-	_, err := GetPIVCertificate(context.Background(), &transport.GetPIVCertificateRequest{
+	_, err := GetPIVCertificate(systemCtx(), &transport.GetPIVCertificateRequest{
 		Backend: "software",
 		Slot:    "9a",
 		Format:  "pkcs12",
@@ -727,7 +727,7 @@ func TestGetPIVCertificate_ExportError(t *testing.T) {
 	store := setupPIVWithStore(t)
 	store.exportErr = errors.New("export operation failed")
 
-	_, err := GetPIVCertificate(context.Background(), &transport.GetPIVCertificateRequest{
+	_, err := GetPIVCertificate(systemCtx(), &transport.GetPIVCertificateRequest{
 		Backend: "software",
 		Slot:    "9a",
 		Format:  "pem",
@@ -739,7 +739,7 @@ func TestGetPIVCertificate_ExportError(t *testing.T) {
 func TestStorePIVCertificate_Success(t *testing.T) {
 	setupPIVWithStore(t)
 
-	err := StorePIVCertificate(context.Background(), &transport.StorePIVCertificateRequest{
+	err := StorePIVCertificate(systemCtx(), &transport.StorePIVCertificateRequest{
 		Backend:     "software",
 		Slot:        "9a",
 		Certificate: []byte("cert-data"),
@@ -751,7 +751,7 @@ func TestStorePIVCertificate_Success(t *testing.T) {
 func TestStorePIVCertificate_InvalidSlot(t *testing.T) {
 	setupPIVWithStore(t)
 
-	err := StorePIVCertificate(context.Background(), &transport.StorePIVCertificateRequest{
+	err := StorePIVCertificate(systemCtx(), &transport.StorePIVCertificateRequest{
 		Backend:     "software",
 		Slot:        "invalid",
 		Certificate: []byte("cert-data"),
@@ -764,7 +764,7 @@ func TestStorePIVCertificate_InvalidSlot(t *testing.T) {
 func TestStorePIVCertificate_InvalidFormat(t *testing.T) {
 	setupPIVWithStore(t)
 
-	err := StorePIVCertificate(context.Background(), &transport.StorePIVCertificateRequest{
+	err := StorePIVCertificate(systemCtx(), &transport.StorePIVCertificateRequest{
 		Backend:     "software",
 		Slot:        "9a",
 		Certificate: []byte("cert-data"),
@@ -779,7 +779,7 @@ func TestDeletePIVCertificate_Success(t *testing.T) {
 	cert := createPIVTestCert(t)
 	store.certs[pivcert.PIVSlotAuthentication] = cert
 
-	err := DeletePIVCertificate(context.Background(), &transport.DeletePIVCertificateRequest{
+	err := DeletePIVCertificate(systemCtx(), &transport.DeletePIVCertificateRequest{
 		Backend: "software",
 		Slot:    "9a",
 	})
@@ -789,7 +789,7 @@ func TestDeletePIVCertificate_Success(t *testing.T) {
 func TestDeletePIVCertificate_InvalidSlot(t *testing.T) {
 	setupPIVWithStore(t)
 
-	err := DeletePIVCertificate(context.Background(), &transport.DeletePIVCertificateRequest{
+	err := DeletePIVCertificate(systemCtx(), &transport.DeletePIVCertificateRequest{
 		Backend: "software",
 		Slot:    "invalid",
 	})
@@ -1156,7 +1156,7 @@ func TestGeneratePIVCSR_DefaultSubject(t *testing.T) {
 func TestGeneratePIVCSR_InvalidSlot(t *testing.T) {
 	setupPIVWithStore(t)
 
-	_, err := GeneratePIVCSR(context.Background(), &transport.GeneratePIVCSRRequest{
+	_, err := GeneratePIVCSR(systemCtx(), &transport.GeneratePIVCSRRequest{
 		Backend: "software",
 		Slot:    "invalid",
 	})
@@ -1194,7 +1194,7 @@ func TestGeneratePIVCSR_BackendResolverError(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = GeneratePIVCSR(context.Background(), &transport.GeneratePIVCSRRequest{
+	_, err = GeneratePIVCSR(systemCtx(), &transport.GeneratePIVCSRRequest{
 		Backend: "software",
 		Slot:    "9a",
 	})
@@ -1222,7 +1222,7 @@ func TestGeneratePIVCSR_SignerError(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = GeneratePIVCSR(context.Background(), &transport.GeneratePIVCSRRequest{
+	_, err = GeneratePIVCSR(systemCtx(), &transport.GeneratePIVCSRRequest{
 		Backend: "software",
 		Slot:    "9a",
 	})
@@ -1271,7 +1271,7 @@ func TestGeneratePIVCSR_CreateCSRError(t *testing.T) {
 func TestImportPIVCertificate_DelegatesToStore(t *testing.T) {
 	setupPIVWithStore(t)
 
-	err := ImportPIVCertificate(context.Background(), &transport.StorePIVCertificateRequest{
+	err := ImportPIVCertificate(systemCtx(), &transport.StorePIVCertificateRequest{
 		Backend:     "software",
 		Slot:        "9a",
 		Certificate: []byte("cert-data"),
@@ -1285,7 +1285,7 @@ func TestExportPIVCertificate_DelegatesToGetPIVCertificate(t *testing.T) {
 	cert := createPIVTestCert(t)
 	store.certs[pivcert.PIVSlotAuthentication] = cert
 
-	resp, err := ExportPIVCertificate(context.Background(), &transport.GetPIVCertificateRequest{
+	resp, err := ExportPIVCertificate(systemCtx(), &transport.GetPIVCertificateRequest{
 		Backend: "software",
 		Slot:    "9a",
 		Format:  "der",
@@ -1342,7 +1342,7 @@ func TestGetPIVCertificate_DERFormat(t *testing.T) {
 	cert := createPIVTestCert(t)
 	store.certs[pivcert.PIVSlotAuthentication] = cert
 
-	resp, err := GetPIVCertificate(context.Background(), &transport.GetPIVCertificateRequest{
+	resp, err := GetPIVCertificate(systemCtx(), &transport.GetPIVCertificateRequest{
 		Backend: "software",
 		Slot:    "9a",
 		Format:  "DER",
@@ -1892,7 +1892,7 @@ func TestSelfSignExistingPIVKey_KeyUsageMatchesSlotMetadata(t *testing.T) {
 func TestSelfSignExistingPIVKey_InvalidSlot(t *testing.T) {
 	setupPIVAndServiceForSelfSign(t)
 
-	_, err := SelfSignExistingPIVKey(context.Background(), "software", "not-a-slot", "", 30)
+	_, err := SelfSignExistingPIVKey(systemCtx(), "software", "not-a-slot", "", 30)
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrPIVInvalidSlot)
 }
@@ -1901,7 +1901,7 @@ func TestSelfSignExistingPIVKey_ListKeysError(t *testing.T) {
 	_, software := setupPIVAndServiceForSelfSign(t)
 	software.listKeysErr = errors.New("backend unavailable")
 
-	_, err := SelfSignExistingPIVKey(context.Background(), "software", "9a", "", 30)
+	_, err := SelfSignExistingPIVKey(systemCtx(), "software", "9a", "", 30)
 	require.Error(t, err)
 	assert.EqualError(t, err, "backend unavailable")
 }
@@ -1911,7 +1911,7 @@ func TestSelfSignExistingPIVKey_KeyNotFound(t *testing.T) {
 
 	// No key was ever generated with the "piv-9a" CN, so the lookup by slot
 	// CN in the backend's key list comes up empty.
-	_, err := SelfSignExistingPIVKey(context.Background(), "software", "9a", "", 30)
+	_, err := SelfSignExistingPIVKey(systemCtx(), "software", "9a", "", 30)
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrPIVNotInitialized)
 }
