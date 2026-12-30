@@ -46,7 +46,7 @@ const (
 )
 
 var (
-	errFlociEndpointURL  = errors.New("the endpoint is not an http or https URL without user info")
+	errFlociEndpointURL  = errors.New("the endpoint is not an http or https URL without user info, query or fragment")
 	errFlociEndpointHost = errors.New("the endpoint's host is not loopback, localhost or floci")
 	errFlociHealth       = errors.New("the endpoint does not answer as the Floci emulator")
 )
@@ -89,9 +89,9 @@ func resolveFlociEndpoint(ctx context.Context) (string, error) {
 			break
 		}
 	}
-	err := checkFlociURL(endpoint)
+	u, err := checkFlociURL(endpoint)
 	if err == nil {
-		err = checkFlociHealth(ctx, endpoint)
+		err = checkFlociHealth(ctx, u)
 	}
 	if err != nil {
 		return "", fmt.Errorf("%s is refused, set AWS_ENDPOINT_URL to the Floci emulator, such as %s: %w",
@@ -100,30 +100,33 @@ func resolveFlociEndpoint(ctx context.Context) (string, error) {
 	return endpoint, nil
 }
 
-// checkFlociURL refuses an endpoint whose host cannot be the emulator. It
-// sends nothing, and its errors do not repeat the endpoint, which may carry a
-// password.
-func checkFlociURL(endpoint string) error {
+// checkFlociURL parses an endpoint and refuses one whose host cannot be the
+// emulator. It sends nothing, and its errors do not repeat the endpoint, which
+// may carry a password. An empty query or fragment is refused too: url.Parse
+// keeps no trace of a lone "#", so the raw endpoint is searched.
+func checkFlociURL(endpoint string) (*url.URL, error) {
 	u, err := url.Parse(endpoint)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil {
-		return errFlociEndpointURL
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || strings.ContainsAny(endpoint, "?#") {
+		return nil, errFlociEndpointURL
 	}
 	host := u.Hostname()
 	if strings.EqualFold(host, "localhost") || strings.EqualFold(host, "floci") {
-		return nil
+		return u, nil
 	}
 	if addr, err := netip.ParseAddr(host); err == nil && addr.IsLoopback() {
-		return nil
+		return u, nil
 	}
-	return errFlociEndpointHost
+	return nil, errFlociEndpointHost
 }
 
 // checkFlociHealth requires the emulator's own health path to answer 200. It
-// asks the endpoint itself: no proxy, and no redirect followed.
-func checkFlociHealth(ctx context.Context, endpoint string) error {
+// asks the endpoint itself: no proxy, and no redirect followed. The health path
+// is joined to the endpoint's path, so nothing else in the endpoint can take it
+// up.
+func checkFlociHealth(ctx context.Context, endpoint *url.URL) error {
 	ctx, cancel := context.WithTimeout(ctx, flociHealthTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(endpoint, "/")+flociHealthPath, http.NoBody)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.JoinPath(flociHealthPath).String(), http.NoBody)
 	if err != nil {
 		return fmt.Errorf("%w: %w", errFlociHealth, err)
 	}
