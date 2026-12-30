@@ -16,6 +16,7 @@ package xkms
 import (
 	"context"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -27,7 +28,9 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/ca/provider"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // untouchedBackend panics on every method: a verb that asks it anything has
@@ -196,15 +199,41 @@ func TestServiceVerbs_NoIdentityRefusedBeforeAnyRead(t *testing.T) {
 	}
 }
 
-// TestPermitIssuerSignature_TenantCallerRefused proves only the platform may
-// ask how a tenant's policies rate the CA: a tenant is refused, for itself
-// as for another tenant.
-func TestPermitIssuerSignature_TenantCallerRefused(t *testing.T) {
-	svc := &XKMSService{}
-	for _, target := range []string{"tenant-a", "tenant-b"} {
-		err := svc.PermitIssuerSignature(tenantCtx("tenant-a"), target, &x509.Certificate{})
-		requireBindingRefusal(t, err, target)
+// TestPermitIssuerSignature_BindsTheCallersTenant proves the issuer policy
+// answers a tenant caller for its own tenant only, the platform for every
+// tenant, and a context with no identity for none.
+func TestPermitIssuerSignature_BindsTheCallersTenant(t *testing.T) {
+	svc, caCert := newIssuanceService(t)
+	// "" and the reserved name both name the system tenant.
+	foreign := []string{"tenant-b", "", qrdbsdk.SystemTenantID}
+
+	require.NoError(t, svc.PermitIssuerSignature(tenantCtx("tenant-a"), "tenant-a", caCert), "own tenant")
+	for _, target := range foreign {
+		requireBindingRefusal(t, svc.PermitIssuerSignature(tenantCtx("tenant-a"), target, caCert), target)
 	}
+	for _, target := range append(foreign, "tenant-a") {
+		assert.NoError(t, svc.PermitIssuerSignature(systemCtx(), target, caCert), "platform caller for %q", target)
+		for caller, ctx := range identityFreeContexts() {
+			requireUnauthenticated(t, svc.PermitIssuerSignature(ctx, target, caCert), caller+" for "+target)
+		}
+	}
+}
+
+// TestPermitIssuerSignature_OwnTenantPolicyForbidsTheIssuer proves a tenant
+// caller whose tenant's policy retires the issuer's signature is told so, and
+// is not answered as if it had asked about another tenant.
+func TestPermitIssuerSignature_OwnTenantPolicyForbidsTheIssuer(t *testing.T) {
+	svc, caCert := newIssuanceService(t)
+	ctx := tenantCtx("tenant-a")
+	_, err := setCryptoPolicy(ctx, svc, transport.CryptoPolicyScopeTenant, 0, retireIssuerSignature(types.SigECDSAWithSHA256))
+	require.NoError(t, err)
+
+	err = svc.PermitIssuerSignature(ctx, "tenant-a", caCert)
+	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
+	var refused *TenantBindingError
+	assert.False(t, errors.As(err, &refused), "not a binding refusal")
+
+	assert.NoError(t, svc.PermitIssuerSignature(tenantCtx("tenant-b"), "tenant-b", caCert), "another tenant's own policy")
 }
 
 // recordingTenantServicer records the name of each call it receives. A
