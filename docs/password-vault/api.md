@@ -168,7 +168,9 @@ recover it holds the `factor` with its `id` and type, and for recover also the
 lacks any of these is `transport.ErrInvalidResponse`. So is a recovery whose
 new code is the spent one, and a recovery or enrollment whose code is not in
 [the format the vault issues](architecture.md#design-decisions-15-the-vault-over-usb):
-the user would be left with a code that opens nothing.
+the user would be left with a code that opens nothing. An enrollment may omit
+`recovery_code`, as every one after the first does, but an empty or null one is
+refused like any other that is not in that format.
 
 The params are the JSON shapes above: a `PasswordVaultCredential` embedded
 flat, with `factor_id` on rotate and remove and `recovery_code` on recover.
