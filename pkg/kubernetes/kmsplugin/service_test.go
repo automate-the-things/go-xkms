@@ -130,6 +130,7 @@ type alteredClient struct {
 	beforeDecrypt func(version uint32) error
 	decrypted     func(*transport.DecryptResponse)
 	discovered    func(*transport.AlgorithmsResponse)
+	beforeList    func() error
 	listed        func(*transport.ListKeyVersionsResponse)
 }
 
@@ -168,6 +169,11 @@ func (c *alteredClient) Algorithms(ctx context.Context) (*transport.AlgorithmsRe
 }
 
 func (c *alteredClient) ListKeyVersions(ctx context.Context, req *transport.ListKeyVersionsRequest) (*transport.ListKeyVersionsResponse, error) {
+	if c.beforeList != nil {
+		if err := c.beforeList(); err != nil {
+			return nil, err
+		}
+	}
 	resp, err := c.Client.ListKeyVersions(ctx, req)
 	if err == nil && c.listed != nil {
 		c.listed(resp)
@@ -982,7 +988,7 @@ func TestStatus_WaiterStopsWithItsContext(t *testing.T) {
 	if !strings.Contains(st.Healthz, context.Canceled.Error()) || st.KeyID != "" {
 		t.Fatalf("Status = %+v, want unhealthy with %q", st, context.Canceled)
 	}
-	if _, err := h.p.prove(ctx, keyID{name: "cluster-kek", version: 2}); !errors.Is(err, context.Canceled) {
+	if _, err := h.p.prove(ctx, keyID{name: "cluster-kek", version: 2}, h.p.ended.Load()); !errors.Is(err, context.Canceled) {
 		t.Fatalf("prove = %v, want the context's error", err)
 	}
 
@@ -1056,28 +1062,170 @@ func TestStatus_SlowVersionReadHoldsUpNoOtherWaiter(t *testing.T) {
 	}
 }
 
-// A version read that a rotation and its proof overtake is an old one. The
-// call that made it reads again and uses that proof, not a key use of its own.
+// A version read that a rotation and a proof overtake is an old one, although
+// the version it names is the proven one. The call that made it reads again.
+// It uses the other proof when that succeeded, and proves the new version
+// itself when that failed; it never answers with the replaced version.
 func TestStatus_OvertakenVersionReadProvesNothing(t *testing.T) {
+	// Each func returns the answer of a Status whose version read is held
+	// after go-xkms answered it with version 2, which is proven by then.
+	reads := map[string]func(*testing.T, *heldProof) (<-chan *service.StatusResponse, func()){
+		"the first read of a call": func(t *testing.T, h *heldProof) (<-chan *service.StatusResponse, func()) {
+			h.release()
+			wantProven(t, receive(t, h.first, "the first answer"))
+			reached, release := h.holdNextRead(t)
+			answer := h.status(caller())
+			receive(t, reached, "the version read")
+			return answer, release
+		},
+		"the read after a wait": func(t *testing.T, h *heldProof) (<-chan *service.StatusResponse, func()) {
+			waiter := h.status(caller())
+			receive(t, h.listed, "the waiter's version read")
+			h.wantNoOtherEncrypt(t)
+			reached, release := h.holdNextRead(t)
+			h.release()
+			wantProven(t, receive(t, h.first, "the first answer"))
+			receive(t, reached, "the waiter's second version read")
+			return waiter, release
+		},
+	}
+	wantRotated := func(t *testing.T, st *service.StatusResponse) {
+		t.Helper()
+		if st.Healthz != Healthy || st.KeyID != "cluster-kek/3" {
+			t.Fatalf("Status = %+v, want healthy with key_id cluster-kek/3", st)
+		}
+	}
+	for name, hold := range reads {
+		t.Run(name+", newer proof succeeds", func(t *testing.T) {
+			h := holdProof(t, nil)
+			answer, release := hold(t, h)
+			h.rotate()
+			wantRotated(t, receive(t, h.status(caller()), "the answer after the rotation"))
+			h.wantEncrypts(t, 2)
+			release()
+			wantRotated(t, receive(t, answer, "the overtaken answer"))
+			h.wantEncrypts(t, 2)
+			h.wantOpened(t, 2, 3)
+		})
+		t.Run(name+", newer proof fails", func(t *testing.T) {
+			h := holdProof(t, nil)
+			answer, release := hold(t, h)
+			h.rotate()
+			h.openFault <- errors.New("connection reset")
+			if st := receive(t, h.status(caller()), "the answer after the rotation"); !strings.Contains(st.Healthz, "connection reset") || st.KeyID != "" {
+				t.Fatalf("Status = %+v, want unhealthy with the failed Decrypt", st)
+			}
+			h.wantEncrypts(t, 2)
+			release()
+			wantRotated(t, receive(t, answer, "the overtaken answer"))
+			h.wantEncrypts(t, 3)
+			h.wantOpened(t, 2, 3, 3)
+		})
+	}
+}
+
+// A call that read the proven version just before a rotation waits for the
+// proof of the new version that runs now, and does not answer with the old.
+func TestStatus_ProvenVersionWaitsForARunningProof(t *testing.T) {
 	h := holdProof(t, nil)
-	waiter := h.status(caller())
-	receive(t, h.listed, "the waiter's version read")
-	h.wantNoOtherEncrypt(t)
-	reached, release := h.holdNextRead(t)
+	type result struct {
+		id  keyID
+		err error
+	}
+	answer := make(chan result, 1)
+	go func() {
+		id, err := h.p.prove(caller(), keyID{name: "cluster-kek", version: 1}, h.p.ended.Load())
+		answer <- result{id, err}
+	}()
+	select {
+	case got := <-answer:
+		t.Fatalf("prove = %v, %v while the proof of version 2 ran, want it to wait", got.id, got.err)
+	case <-time.After(50 * time.Millisecond):
+	}
 	h.release()
 	wantProven(t, receive(t, h.first, "the first answer"))
-	receive(t, reached, "the waiter's second version read")
+	if got := receive(t, answer, "the answer of prove"); got.err != nil || got.id.version != 2 {
+		t.Fatalf("prove = %v, %v; want cluster-kek/2", got.id, got.err)
+	}
+	h.wantEncrypts(t, 1)
+}
 
-	h.rotate()
-	if st := receive(t, h.status(caller()), "the answer after the rotation"); st.Healthz != Healthy || st.KeyID != "cluster-kek/3" {
-		t.Fatalf("Status = %+v, want healthy with key_id cluster-kek/3", st)
+// Failing proofs of other calls that overtake every version read of a Status
+// keep it reading only until its context ends, and it spends no key use.
+func TestStatus_FailingProofsKeepNoCallBeyondItsContext(t *testing.T) {
+	const cancelAt = 5
+	ks, _ := newGovernedKeyService(t)
+	ks.newKey(t, "cluster-kek", "aes256-gcm")
+	ctx, cancel := context.WithCancel(caller())
+	defer cancel()
+	var p *Service
+	reads, seals, inOther := 0, 0, false
+	p = pluginOver(t, &alteredClient{
+		Client:        ks.client,
+		beforeEncrypt: func() error { seals++; return errors.New("connection reset") },
+		listed: func(*transport.ListKeyVersionsResponse) {
+			if inOther || reads > cancelAt {
+				return
+			}
+			if reads++; reads == cancelAt {
+				cancel()
+			}
+			inOther = true
+			wantUnhealthy(t, caller(), p, "connection reset")
+			inOther = false
+		},
+	}, "cluster-kek")
+	if _, err := p.usable(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("usable = %v, want the context's error", err)
 	}
-	h.wantEncrypts(t, 2)
-	release()
-	if st := receive(t, waiter, "the waiter's answer"); st.Healthz != Healthy || st.KeyID != "cluster-kek/3" {
-		t.Fatalf("Status = %+v, want healthy with key_id cluster-kek/3", st)
+	if reads != cancelAt || seals != cancelAt {
+		t.Fatalf("the Status read the version %d times beside %d seals of the other calls, want %d of each", reads, seals, cancelAt)
 	}
-	h.wantEncrypts(t, 2)
+}
+
+// When the attempt after an overtaken proof fails as well, the answer holds
+// the failed open of the first attempt beside the later error.
+func TestStatus_LaterFailureKeepsTheFailedOpen(t *testing.T) {
+	ctx := caller()
+	first, later := errors.New("open refused"), errors.New("connection reset")
+	for _, step := range []string{"version read", "seal", "open"} {
+		t.Run(step, func(t *testing.T) {
+			ks, _ := newGovernedKeyService(t)
+			ks.newKey(t, "cluster-kek", "aes256-gcm")
+			opens, readsAfter := 0, 0
+			failAt := func(at string) error {
+				if opens > 0 && at == step {
+					return later
+				}
+				return nil
+			}
+			p := pluginOver(t, &alteredClient{
+				Client: ks.client,
+				beforeList: func() error {
+					// The first read after the open confirms the rotation.
+					if opens > 0 {
+						if readsAfter++; readsAfter > 1 {
+							return failAt("version read")
+						}
+					}
+					return nil
+				},
+				beforeEncrypt: func() error { return failAt("seal") },
+				beforeDecrypt: func(uint32) error {
+					if err := failAt("open"); err != nil {
+						return err
+					}
+					opens++
+					ks.rotate(t, "cluster-kek")
+					return first
+				},
+			}, "cluster-kek")
+			_, err := p.usable(ctx)
+			if !errors.Is(err, first) || !errors.Is(err, later) {
+				t.Fatalf("usable = %v, want both %q and %q", err, first, later)
+			}
+		})
+	}
 }
 
 // A listed key that is not an AEAD key opens nothing, and go-xkms is never
