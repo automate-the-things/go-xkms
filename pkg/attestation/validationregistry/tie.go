@@ -14,9 +14,11 @@
 package validationregistry
 
 import (
+	"bytes"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -28,6 +30,14 @@ import (
 // general names of a subject alternative name (RFC 5280, section 4.2.1.6).
 const tagDirectoryName = 4
 
+// tagLastGeneralName is the highest context-specific tag of a general name, that
+// of a registeredID (RFC 5280, section 4.2.1.6).
+const tagLastGeneralName = 8
+
+// attributeSET is a relative name whose attributes are not decoded yet. The
+// asn1 package reads a slice type as a SET when its name ends in "SET".
+type attributeSET []asn1.RawValue
+
 // MeasuredTie ties a TPM to rec by the model and firmware version that its
 // endorsement-key certificate ek states in one directoryName of its subject
 // alternative name. Both must equal those of one tested version of rec,
@@ -37,7 +47,10 @@ const tagDirectoryName = 4
 // claims.RootHardwareRooted makes a tie; any other class is refused with
 // ErrEKNotHardwareRooted. A certificate is refused with ErrNoTie unless exactly
 // one directoryName carries the model or the firmware version, and carries each
-// of them once. A version rec does not list is refused with ErrNotTested.
+// of them once. A malformed subject alternative name is refused the same way,
+// also where the fault is not in the model or the firmware version: a
+// directoryName that is not constructed, or an attribute with a field after its
+// value. A version rec does not list is refused with ErrNotTested.
 //
 // MeasuredTie does not judge whether rec is active: Check does, and it compares
 // the tie again with the record the registry then holds.
@@ -78,8 +91,11 @@ func (t Tie) testedBy(rec Record) error {
 // one directoryName of ek's subject alternative name that states them. It does
 // not use certstore.ParseTCGAttributes, which merges the attributes of every
 // name and so can yield a pair that no name states. It refuses, with ErrNoTie,
-// a subject alternative name that does not decode to its last byte, and a
-// second name that carries either attribute.
+// a second name that carries either attribute, and a subject alternative name
+// that does not decode to its last byte: one with an element that is no general
+// name, with a directoryName that is not constructed, or with a directoryName
+// that decodeName refuses. The content of the other kinds of general name is
+// not read.
 func certificateVersion(ek *x509.Certificate) (TestedVersion, error) {
 	if ek == nil {
 		return TestedVersion{}, fmt.Errorf("%w: no certificate", ErrNoTie)
@@ -94,11 +110,19 @@ func certificateVersion(ek *x509.Certificate) (TestedVersion, error) {
 			return TestedVersion{}, fmt.Errorf("%w: subject alternative name: %w", ErrNoTie, err)
 		}
 		for _, name := range names {
-			if name.Class != asn1.ClassContextSpecific || name.Tag != tagDirectoryName {
+			if name.Class != asn1.ClassContextSpecific || name.Tag > tagLastGeneralName {
+				return TestedVersion{}, fmt.Errorf("%w: class %d tag %d is no general name",
+					ErrNoTie, name.Class, name.Tag)
+			}
+			if name.Tag != tagDirectoryName {
 				continue
 			}
-			var rdns pkix.RDNSequence
-			if err := unmarshalAll(name.Bytes, &rdns); err != nil {
+			// The tag is explicit, so it holds the encoding of the name.
+			if !name.IsCompound {
+				return TestedVersion{}, fmt.Errorf("%w: directoryName is not constructed", ErrNoTie)
+			}
+			rdns, err := decodeName(name.Bytes)
+			if err != nil {
 				return TestedVersion{}, fmt.Errorf("%w: directoryName: %w", ErrNoTie, err)
 			}
 			version, stated, err := nameVersion(rdns)
@@ -115,6 +139,54 @@ func certificateVersion(ek *x509.Certificate) (TestedVersion, error) {
 			ErrNoTie, len(found))
 	}
 	return found[0], nil
+}
+
+// decodeName decodes the name der holds and refuses any byte that is not part
+// of it. Decoding into a pkix.RDNSequence would not: the asn1 package passes
+// over the fields of a sequence that the struct it fills does not have.
+func decodeName(der []byte) (pkix.RDNSequence, error) {
+	var sets []attributeSET
+	if err := unmarshalAll(der, &sets); err != nil {
+		return nil, err
+	}
+	name := make(pkix.RDNSequence, 0, len(sets))
+	for _, set := range sets {
+		rdn := make(pkix.RelativeDistinguishedNameSET, 0, len(set))
+		for _, raw := range set {
+			attr, err := decodeAttribute(raw.FullBytes)
+			if err != nil {
+				return nil, fmt.Errorf("attribute: %w", err)
+			}
+			rdn = append(rdn, attr)
+		}
+		name = append(name, rdn)
+	}
+	return name, nil
+}
+
+// decodeAttribute decodes an attribute that is a sequence of its type and its
+// value and nothing else. It refuses a BMPString that ends in a null character,
+// which the asn1 package drops from the string it returns.
+func decodeAttribute(der []byte) (attr pkix.AttributeTypeAndValue, err error) {
+	var fields []asn1.RawValue
+	if err := unmarshalAll(der, &fields); err != nil {
+		return attr, err
+	}
+	if len(fields) != 2 {
+		return attr, fmt.Errorf("%d fields, want a type and a value", len(fields))
+	}
+	if err := unmarshalAll(fields[0].FullBytes, &attr.Type); err != nil {
+		return attr, fmt.Errorf("type: %w", err)
+	}
+	value := fields[1]
+	if err := unmarshalAll(value.FullBytes, &attr.Value); err != nil {
+		return attr, fmt.Errorf("value: %w", err)
+	}
+	if value.Class == asn1.ClassUniversal && value.Tag == asn1.TagBMPString &&
+		bytes.HasSuffix(value.Bytes, []byte{0, 0}) {
+		return attr, errors.New("value: a BMPString that ends in a null character")
+	}
+	return attr, nil
 }
 
 // nameVersion reads the model and firmware version one name states. A name

@@ -752,6 +752,18 @@ type DatastoreConfig struct {
 	// all. Not used for datastore mode "remote".
 	Path string `yaml:"path"`
 
+	// MaxOpenHomes limits how many tenant homes a standalone node keeps open
+	// at once. A tenant home is the tenant's own store on this node, apart
+	// from every other tenant's; one that no request, lease or watch uses is
+	// closed and opened again on its next use. When every open home is in
+	// use, a request to another tenant fails until one is free. It is
+	// go-qrdb's storage.max_open_homes: 0, the default, keeps go-qrdb's own
+	// default (128 at the version go.mod requires), and the "memory" engine
+	// has no such limit. Only applies when Mode is "standalone"; Validate
+	// refuses any other value than 0 with Mode "remote", since no node runs
+	// in this process then.
+	MaxOpenHomes int `yaml:"max_open_homes"`
+
 	// Mode selects the datastore topology: "standalone" (default) hosts the
 	// qrdb engine in this process; "remote" dials an already-running qrdb
 	// cluster instead (see Remote).
@@ -1592,6 +1604,9 @@ func (c *Config) Validate() error {
 		mode = "standalone"
 	}
 	c.Datastore.Mode = mode
+	if c.Datastore.MaxOpenHomes < 0 {
+		return &errs.Message{Msg: fmt.Sprintf("invalid datastore.max_open_homes: %d (must not be negative; 0 keeps go-qrdb's default)", c.Datastore.MaxOpenHomes)}
+	}
 	switch mode {
 	case "standalone":
 		// A standalone datastore hosts the embedded qrdb node in this
@@ -1615,6 +1630,11 @@ func (c *Config) Validate() error {
 		case "rest", "grpc":
 		default:
 			return &errs.Message{Msg: fmt.Sprintf("invalid datastore.remote.transport: %s (must be rest or grpc)", c.Datastore.Remote.Transport)}
+		}
+		// The limit is a setting of the go-qrdb node this process hosts, and
+		// a remote datastore hosts none.
+		if c.Datastore.MaxOpenHomes != 0 {
+			return &errs.Message{Msg: fmt.Sprintf("datastore.max_open_homes requires datastore.mode \"standalone\" (it limits the tenant homes the embedded qrdb node keeps open); got %d with datastore.mode \"remote\"", c.Datastore.MaxOpenHomes)}
 		}
 		// The CA never issues without an entry in its transparency log
 		// (#2661), and that log is kept on the go-qrdb node this process
