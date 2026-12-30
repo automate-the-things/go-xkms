@@ -22,13 +22,34 @@
 //
 //	import (
 //	    "github.com/jeremyhahn/go-xkms/pkg/acme/client"
+//	    "github.com/jeremyhahn/go-xkms/pkg/acme/storage/objstore"
 //	    "github.com/jeremyhahn/go-xkms/pkg/ca"
-//	    "github.com/jeremyhahn/go-xkms/pkg/acme/storage"
+//	    "github.com/jeremyhahn/go-xkms/pkg/datastore"
 //	)
 //
-//	// Create CA and storage
-//	myCA, _ := ca.New(caConfig)
-//	storageFactory, _ := storage.NewFactory(storageConfig)
+//	// Load the CA. ca.New returns a ca.TrustedCA; the ACME server needs the
+//	// TCG certificate profiles too, which ca.TCGCA adds.
+//	loadedCA, err := ca.New(caParams)
+//	if err != nil {
+//	    return err
+//	}
+//	if err := loadedCA.Load(ctx); err != nil {
+//	    return err
+//	}
+//	myCA, ok := loadedCA.(ca.TCGCA)
+//	if !ok {
+//	    return errors.New("the CA does not issue TCG certificates")
+//	}
+//
+//	// Open the datastore and create the ACME storage on it
+//	ds, err := datastore.Open(ctx, cfg, logger)
+//	if err != nil {
+//	    return err
+//	}
+//	storageFactory, err := objstore.NewFactory(ds.DAOFactory())
+//	if err != nil {
+//	    return err
+//	}
 //
 //	// Create TrustedCA instance
 //	tca, err := client.New(
@@ -36,11 +57,12 @@
 //	    client.WithStorageFactory(storageFactory),
 //	    client.WithConfig(config),
 //	)
+//	if err != nil {
+//	    return err
+//	}
 //
-//	// Start serving
-//	ctx, cancel := context.WithCancel(context.Background())
-//	defer cancel()
-//	tca.Serve(ctx)
+//	// Serve until ctx is cancelled
+//	return tca.Serve(ctx)
 //
 // # Multi-Tenant Mode with go-qrdb
 //
