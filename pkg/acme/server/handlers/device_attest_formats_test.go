@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Jeremy Hahn
 // SPDX-License-Identifier: AGPL-3.0-only
 
+//go:build codec_json
+
 package handlers
 
 import (
