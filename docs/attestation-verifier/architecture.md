@@ -887,7 +887,9 @@ disclosure levels and whether it is mandatory.
   its sunset day, in UTC. `MeasuredTie` makes the `measured` tie: it refuses an
   endorsement-key certificate whose root class is not `hardware-rooted`, one
   that does not state the model and the firmware version once each in a single
-  `directoryName` of its subject alternative name, and a model and firmware
+  `directoryName` of its subject alternative name, one whose subject
+  alternative name is malformed (an element that is no general name, or a
+  `directoryName` that is not encoded correctly), and a model and firmware
   version that are not, exactly as the certificate writes them, one of the
   record's tested versions. `Check` compares a `measured` tie again with the
   record it looks up, so a tie to a version that the record no longer lists is
