@@ -101,8 +101,12 @@ func (d *profileDevice) Send(cmd []byte) ([]byte, error) {
 	return profileResponse(tpm2.TPMRCCommandCode, nil), nil
 }
 
-// profileRCValue is TPM_RC_VALUE for parameter 1.
-const profileRCValue = tpm2.TPMRC(0x1c4)
+const (
+	profileRCValue  = tpm2.TPMRC(0x1c4) // TPM_RC_VALUE, parameter 1
+	profileRCSize   = tpm2.TPMRC(0x1d5) // TPM_RC_SIZE, parameter 1
+	profileRCScheme = tpm2.TPMRC(0x2d2) // TPM_RC_SCHEME, parameter 2
+	profileRCHash   = tpm2.TPMRC(0x2c3) // TPM_RC_HASH, parameter 2
+)
 
 // testParms answers for a TPMT_PUBLIC_PARMS: type, symmetric, scheme, the hash
 // of a scheme that is not null, then keyBits or curve.
@@ -175,16 +179,31 @@ func (d *profileDevice) createPrimary(cmd []byte) ([]byte, error) {
 	return profileSessionResponse(binary.BigEndian.AppendUint32(nil, uint32(profileTestKeyHandle)), rsp[8:]), nil
 }
 
+// sign makes an RSA-PSS signature with the hash the command names. As a TPM
+// does, it refuses another scheme, a hash it does not have and a digest that is
+// not as long as that hash.
 func (d *profileDevice) sign(cmd []byte) ([]byte, error) {
-	// header, key handle, authorization area, then the TPM2B_DIGEST.
-	digest := cmd[18+binary.BigEndian.Uint32(cmd[14:18]):]
-	digest = digest[2 : 2+binary.BigEndian.Uint16(digest)]
+	// header, key handle, authorization area, the TPM2B_DIGEST, then the
+	// TPMT_SIG_SCHEME: a scheme and its hash.
+	params := cmd[18+binary.BigEndian.Uint32(cmd[14:18]):]
+	digest := params[2 : 2+binary.BigEndian.Uint16(params)]
+	inScheme := params[2+len(digest):]
+	if tpm2.TPMAlgID(binary.BigEndian.Uint16(inScheme)) != tpm2.TPMAlgRSAPSS {
+		return profileResponse(profileRCScheme, nil), nil
+	}
+	hashAlg := tpm2.TPMAlgID(binary.BigEndian.Uint16(inScheme[2:]))
+	hash, err := hashAlg.Hash()
+	if err != nil || !slices.Contains(d.algorithms, hashAlg) {
+		return profileResponse(profileRCHash, nil), nil
+	}
+	if len(digest) != hash.Size() {
+		return profileResponse(profileRCSize, nil), nil
+	}
 	key, err := profileTestKey()
 	if err != nil {
 		return nil, err
 	}
-	hashes := map[int]crypto.Hash{32: crypto.SHA256, 48: crypto.SHA384, 64: crypto.SHA512}
-	d.testHash = hashes[len(digest)]
+	d.testHash = hash
 	signature := signPSS(key, d.testHash, digest, cmp.Or(d.saltLen, len(digest)))
 	if d.garbage {
 		signature[len(signature)-1] ^= 1
@@ -192,7 +211,7 @@ func (d *profileDevice) sign(cmd []byte) ([]byte, error) {
 	rsp, err := tpm2.MarshalResponse(tpm2.Sign{}, &tpm2.SignResponse{Signature: tpm2.TPMTSignature{
 		SigAlg: tpm2.TPMAlgRSAPSS,
 		Signature: tpm2.NewTPMUSignature(tpm2.TPMAlgRSAPSS, &tpm2.TPMSSignatureRSA{
-			Hash: tpm2.TPMAlgSHA256,
+			Hash: hashAlg,
 			Sig:  tpm2.TPM2BPublicKeyRSA{Buffer: signature},
 		}),
 	}})
@@ -256,6 +275,35 @@ func signPSS(key *rsa.PrivateKey, hash crypto.Hash, digest []byte, saltLen int) 
 // one a TPM makes that fills the encoded message.
 const maxPSSSalt = 256 - sha256.Size - 2
 
+// TestProfileDevice_SignsWithTheHashOfTheCommand: the device under the tests
+// takes the hash from the command and not from the length of the digest, so a
+// profile read that names one hash and sends the digest of another fails.
+func TestProfileDevice_SignsWithTheHashOfTheCommand(t *testing.T) {
+	sign := func(digestLen int, scheme, hash tpm2.TPMAlgID) (*tpm2.SignResponse, error) {
+		return tpm2.Sign{
+			KeyHandle: tpm2.AuthHandle{Handle: profileTestKeyHandle, Name: tpm2.TPM2BName{Buffer: []byte("name")},
+				Auth: tpm2.PasswordAuth(nil)},
+			Digest:    tpm2.TPM2BDigest{Buffer: make([]byte, digestLen)},
+			InScheme: tpm2.TPMTSigScheme{Scheme: scheme,
+				Details: tpm2.NewTPMUSigScheme(scheme, &tpm2.TPMSSchemeHash{HashAlg: hash})},
+			Validation: tpm2.TPMTTKHashCheck{Tag: tpm2.TPMSTHashCheck},
+		}.Execute(fullProfileDevice())
+	}
+	for alg, size := range map[tpm2.TPMAlgID]int{tpm2.TPMAlgSHA256: 32, tpm2.TPMAlgSHA384: 48, tpm2.TPMAlgSHA512: 64} {
+		signed, err := sign(size, tpm2.TPMAlgRSAPSS, alg)
+		require.NoError(t, err)
+		signature, err := signed.Signature.Signature.RSAPSS()
+		require.NoError(t, err)
+		assert.Equal(t, alg, signature.Hash)
+	}
+	_, err := sign(32, tpm2.TPMAlgRSAPSS, tpm2.TPMAlgSHA384)
+	assert.ErrorIs(t, err, tpm2.TPMRCSize)
+	_, err = sign(32, tpm2.TPMAlgRSAPSS, tpm2.TPMAlgSM3256)
+	assert.ErrorIs(t, err, tpm2.TPMRCHash)
+	_, err = sign(32, tpm2.TPMAlgRSASSA, tpm2.TPMAlgSHA256)
+	assert.ErrorIs(t, err, tpm2.TPMRCScheme)
+}
+
 // fullProfileDevice is a device that signs every TLS 1.3 scheme of the table.
 func fullProfileDevice() *profileDevice {
 	return &profileDevice{
@@ -301,7 +349,7 @@ func TestSignatureProfile_StatesWhatTheDeviceSignsForTLS13(t *testing.T) {
 		},
 		"RSA-PSS listed and refused": {
 			change: func(d *profileDevice) {
-				d.fail = map[tpm2.TPMCC]tpm2.TPMRC{tpm2.TPMCCSign: 0x2d2} // TPM_RC_SCHEME, parameter 2
+				d.fail = map[tpm2.TPMCC]tpm2.TPMRC{tpm2.TPMCCSign: profileRCScheme}
 			},
 			want:  SignatureProfile{Hashes: hashes, Curves: curves, RSAKeyBits: []int{2048, 3072}, TLS13: ecdsa},
 			signs: true,
@@ -497,8 +545,6 @@ func TestSignatureProfile_DeviceErrorIsNotAnAnswer(t *testing.T) {
 	}
 }
 
-// TestSignatureProfile_IsReadAgainForANewTransport: the profile of the TPM a
-// reopen replaced is not served for the new one.
 // hookedDevice calls before with the command code of each command, before the
 // transport it wraps sends it.
 type hookedDevice struct {
@@ -555,6 +601,8 @@ func TestSignatureProfile_CachedReadDoesNotWait(t *testing.T) {
 	}
 }
 
+// TestSignatureProfile_IsReadAgainForANewTransport: the profile of the TPM a
+// reopen replaced is not served for the new one.
 func TestSignatureProfile_IsReadAgainForANewTransport(t *testing.T) {
 	tpm := bareTPM(fullProfileDevice())
 	profile, err := tpm.SignatureProfile()
