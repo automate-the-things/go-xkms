@@ -67,6 +67,9 @@ func (h *PKCS11StateHandlers) decode(w http.ResponseWriter, r *http.Request, dst
 
 func (h *PKCS11StateHandlers) respond(w http.ResponseWriter, resp interface{}, err error) {
 	if err != nil {
+		if redirectNotLeader(w, err) {
+			return
+		}
 		// A request fault (missing/malformed token, or a tenant other than the
 		// caller's own) is a client-facing validation message and is returned
 		// as-is at 400. Everything else is a server fault: clientErrorText

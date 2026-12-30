@@ -266,7 +266,7 @@ func (tpm *TPM2) platformPCRBranchSessionOver(pcrs PCRSet, authPolicy []byte) (t
 		// creation PCRs, say) keeps the platform set's session.
 		return tpm.platformPCRBranchSession(authPolicy)
 	}
-	return tpm.PlatformPolicySession(nil)
+	return tpm.platformPolicySession(nil, nil)
 }
 
 // sealPCRSet returns the PCRs the PolicyPCR branch of an object sealed to

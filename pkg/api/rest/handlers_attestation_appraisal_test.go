@@ -107,6 +107,45 @@ func statusOf(err error) int {
 	return -1
 }
 
+// TestAppraiseRoute_ClientAndServerShareTheBodyLimit: the client sends the
+// largest body the appraise route reads and refuses the next byte, so its
+// limit is the route's; the route answers 413 naming the limit to a client
+// that sends more.
+func TestAppraiseRoute_ClientAndServerShareTheBodyLimit(t *testing.T) {
+	limit := findRoute(t, http.MethodPost, wire.AttestationAppraisePath).bodyLimit()
+	var read int64
+	route := BodyLimitMiddleware(limit)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n, err := io.Copy(io.Discard, r.Body)
+		if err != nil {
+			writeError(w, err, http.StatusBadRequest)
+			return
+		}
+		read = n
+		_, _ = io.WriteString(w, `{"checks":[{"name":"ima-log","outcome":"pass"}]}`)
+	}))
+
+	req := &transport.AppraiseAttestationQuoteRequest{ReferenceValues: "r", IMALog: make([]byte, limit/4*3-3<<10)}
+	body, err := json.Marshal(req)
+	require.NoError(t, err)
+	req.ReferenceValues = strings.Repeat("r", 1+int(limit)-len(body))
+	_, err = appraisalClient(t, route).AppraiseAttestationQuote(t.Context(), req)
+	require.NoError(t, err)
+	assert.Equal(t, limit, read, "the route reads a body of exactly the limit")
+
+	read = 0
+	req.ReferenceValues += "r"
+	_, err = appraisalClient(t, route).AppraiseAttestationQuote(t.Context(), req)
+	require.ErrorContains(t, err, fmt.Sprintf("the limit is %d bytes", limit))
+	assert.Equal(t, -1, statusOf(err), "the client refuses before the request")
+
+	body, err = json.Marshal(req)
+	require.NoError(t, err)
+	w := httptest.NewRecorder()
+	route.ServeHTTP(w, httptest.NewRequest(http.MethodPost, wire.AttestationAppraisePath, bytes.NewReader(body)))
+	assertTooLarge(t, w, limit)
+	assert.Zero(t, read)
+}
+
 func acmeIdentity() *auth.Identity {
 	return &auth.Identity{Subject: "verifier-admin", TenantID: "acme", Roles: []string{"admin"}}
 }
