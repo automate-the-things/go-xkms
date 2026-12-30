@@ -32,6 +32,7 @@ import (
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/backend/importtoken"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/webauthntest"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	pkgwebauthn "github.com/jeremyhahn/go-xkms/pkg/webauthn"
@@ -189,11 +190,12 @@ func TestInviteErrorLog_CarriesNoToken(t *testing.T) {
 // no leader, and one without a token still does.
 func TestImportToken_UsedUpTokenNamesNoLeader(t *testing.T) {
 	ks := setupImportExportTestService(t, "test-backend")
+	var refusal error
 	ks.backend.ImportKeyFunc = func(*types.KeyAttributes, *backend.WrappedKeyMaterial) error {
-		return errNotLeaderTest()
+		return refusal
 	}
 	ks.backend.UnwrapKeyFunc = func(*backend.WrappedKeyMaterial, *backend.ImportParameters) ([]byte, error) {
-		return nil, errNotLeaderTest()
+		return nil, refusal
 	}
 	ctx := newTestHandlerContext()
 	wrappingKey, err := json.Marshal(getWrappingPublicKeyPEM(t, ks.backend.wrappingKey))
@@ -208,11 +210,17 @@ func TestImportToken_UsedUpTokenNamesNoLeader(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			body := `{"backend": "test-backend", "wrapped_key": "dGVzdA==", "algorithm": "RSAES_OAEP_SHA_256", ` + tc.fields
+			refusal = &importtoken.SpentError{Err: errNotLeaderTest()}
 			assertStartAgain(t, postToFollower(tc.handler, "/", body+`, "import_token": "dG9rZW4="}`))
 
-			rec := postToFollower(tc.handler, "/", body+"}")
-			assert.Equal(t, http.StatusMisdirectedRequest, rec.Code, rec.Body.String())
-			assert.Equal(t, "10.0.0.2:8443", rec.Header().Get(leaderAPIHeader))
+			// The token of a PKCS#11 import names a wrapping key that outlives
+			// the failure, so the leader can serve the same request.
+			refusal = errNotLeaderTest()
+			for _, token := range []string{`, "import_token": "dG9rZW4="}`, "}"} {
+				rec := postToFollower(tc.handler, "/", body+token)
+				assert.Equal(t, http.StatusMisdirectedRequest, rec.Code, rec.Body.String())
+				assert.Equal(t, "10.0.0.2:8443", rec.Header().Get(leaderAPIHeader))
+			}
 		})
 	}
 }

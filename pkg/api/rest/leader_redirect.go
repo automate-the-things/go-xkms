@@ -15,10 +15,12 @@ package rest
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/backend/importtoken"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
@@ -65,6 +67,15 @@ func refuseSpent(w http.ResponseWriter, err error) bool {
 	logWithheldError(w, err, http.StatusConflict)
 	writeError(w, errStartAgain, http.StatusConflict)
 	return true
+}
+
+// refuseSpentImport is refuseSpent for a request that carries an import token.
+// Only the backend knows whether the failure used the token up: where it did
+// not, the leader may serve the repeat, and the caller answers as for any key
+// operation.
+func refuseSpentImport(w http.ResponseWriter, err error) bool {
+	var spent *importtoken.SpentError
+	return errors.As(err, &spent) && refuseSpent(w, err)
 }
 
 // leaderAPIAddress resolves the leader's endpoint for the protocol the

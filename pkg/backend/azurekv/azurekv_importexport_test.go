@@ -481,6 +481,14 @@ func TestImportKey_WrongAlgorithmRefused(t *testing.T) {
 	if !errors.Is(err, backend.ErrInvalidAlgorithm) {
 		t.Errorf("ImportKey() error does not satisfy errors.Is(err, backend.ErrInvalidAlgorithm): %v", err)
 	}
+	// This refusal took the token; the repeat is refused for want of it.
+	var spent *importtoken.SpentError
+	if !errors.As(err, &spent) {
+		t.Errorf("ImportKey() error = %v, want *importtoken.SpentError", err)
+	}
+	if err = b.ImportKey(context.Background(), attrs, wrapped); errors.As(err, &spent) || !errors.Is(err, backend.ErrKeyNotFound) {
+		t.Errorf("repeated ImportKey() error = %v, want a plain ErrKeyNotFound", err)
+	}
 }
 
 // TestImportKey_TokenSingleUse verifies a second ImportKey call against the
