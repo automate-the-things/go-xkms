@@ -17,10 +17,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
@@ -77,6 +79,26 @@ func (d *interleaved) GetByNaturalKey(ctx context.Context, key string) (*generat
 	e, err := d.GenericDAO.GetByNaturalKey(ctx, key)
 	d.afterRead()
 	return e, err
+}
+
+// submitted is a records DAO that counts the writes Record submits and runs
+// afterWrite after each.
+type submitted struct {
+	qrdbsdk.GenericDAO[*generationEntity]
+	n          int
+	afterWrite func()
+}
+
+func (d *submitted) SaveIfAbsent(ctx context.Context, e *generationEntity) (bool, error) {
+	d.n++
+	defer d.afterWrite()
+	return d.GenericDAO.SaveIfAbsent(ctx, e)
+}
+
+func (d *submitted) CompareAndSwap(ctx context.Context, expected, next *generationEntity) (bool, error) {
+	d.n++
+	defer d.afterWrite()
+	return d.GenericDAO.CompareAndSwap(ctx, expected, next)
 }
 
 var errStoreDown = errors.New("store down")
@@ -254,6 +276,59 @@ func TestGenerations_RecordThatNeverWinsFails(t *testing.T) {
 	})
 }
 
+// A Record whose context has ended reads and writes nothing more: before its
+// first read, after the read, and after a write the store refused.
+func TestGenerations_RecordStopsWhenItsContextEnds(t *testing.T) {
+	for name, c := range map[string]struct {
+		before, generation uint64
+		endAt              string
+		reads, writes      int
+		left               uint64
+	}{
+		"before the read":                        {5, 6, "start", 0, 0, 5},
+		"after the read, first record":           {0, 6, "read", 1, 0, 0},
+		"after the read, equal generation":       {5, 5, "read", 1, 0, 5},
+		"after the read, higher generation":      {5, 6, "read", 1, 0, 5},
+		"after a refused write, first record":    {0, 6, "write", 1, 1, 1},
+		"after a refused write, a higher record": {2, 6, "write", 1, 1, 3},
+	} {
+		t.Run(name, func(t *testing.T) {
+			daos := testutil.NewMemoryDAOFactory()
+			other, r := newGenerationRecords(t, daos), newGenerationRecords(t, daos)
+			if c.before != 0 {
+				mustRecord(t, other, testVM(), c.before)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if c.endAt == "start" {
+				cancel()
+			}
+			reads := 0
+			writes := &submitted{GenericDAO: r.records, afterWrite: func() {
+				if c.endAt == "write" {
+					cancel()
+				}
+			}}
+			r.records = &interleaved{GenericDAO: writes, afterRead: func() {
+				reads++
+				switch c.endAt {
+				case "read":
+					cancel()
+				case "write":
+					mustRecord(t, other, testVM(), c.left)
+				}
+			}}
+			if err := r.Record(ctx, testVM(), c.generation); !errors.Is(err, ErrGenerationStore) || !errors.Is(err, context.Canceled) {
+				t.Errorf("Record = %v, want %v with %v", err, ErrGenerationStore, context.Canceled)
+			}
+			if reads != c.reads || writes.n != c.writes {
+				t.Errorf("Record made %d reads and %d writes, want %d and %d", reads, writes.n, c.reads, c.writes)
+			}
+			wantGeneration(t, other, testVM(), c.left)
+		})
+	}
+}
+
 func TestGenerations_ForgetRemovesTheRecord(t *testing.T) {
 	r := newGenerationRecords(t, testutil.NewMemoryDAOFactory())
 	kept := testVM()
@@ -273,7 +348,8 @@ func TestGenerations_ForgetRemovesTheRecord(t *testing.T) {
 }
 
 // What another caller does between Forget's read and its delete is kept: a
-// VM that was forgotten and started again keeps its new record.
+// VM that was forgotten and started again keeps its new record, unless that
+// has the contents Forget read.
 func TestGenerations_ForgetRemovesOnlyWhatItRead(t *testing.T) {
 	forget := func(t *testing.T, r *GenerationRecords) {
 		t.Helper()
@@ -290,6 +366,10 @@ func TestGenerations_ForgetRemovesOnlyWhatItRead(t *testing.T) {
 			forget(t, other)
 			mustRecord(t, other, testVM(), 1)
 		}, []error{ErrGenerationStore}, 1},
+		"forgotten and started again at the same generation": {func(t *testing.T, other *GenerationRecords, _ *failing) {
+			forget(t, other)
+			mustRecord(t, other, testVM(), 5)
+		}, nil, 0},
 		"started once more": {func(t *testing.T, other *GenerationRecords, _ *failing) {
 			mustRecord(t, other, testVM(), 6)
 		}, []error{ErrGenerationStore}, 6},
@@ -395,6 +475,32 @@ func TestGenerations_StoreFailureIsReported(t *testing.T) {
 }
 
 // storedGeneration returns the one key and value kv holds.
+// storedGenerationKey is where format version 1 keeps testVM's record, as a
+// literal: a record under another key is lost to every member that looks
+// here.
+const storedGenerationKey = "vtpm_generations/11969420966035647452"
+
+// openStored returns the records of a store that holds value as testVM's.
+func openStored(t *testing.T, value []byte) (*GenerationRecords, *qrdbsdk.MemoryKVStore) {
+	t.Helper()
+	kv := qrdbsdk.NewMemoryKVStore()
+	if err := kv.Put(context.Background(), storedGenerationKey, value); err != nil {
+		t.Fatal(err)
+	}
+	return newGenerationRecords(t, dao.NewStoreFactory(kv)), kv
+}
+
+// storedForm returns testVM's record as it is stored, with the given format
+// version and with generation as JSON.
+func storedForm(t *testing.T, version int, generation string) []byte {
+	t.Helper()
+	key, err := generationKey(testVM())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fmt.Appendf(nil, `{"id":11969420966035647452,"format_version":%d,"key":%q,"generation":%s}`, version, key, generation)
+}
+
 func storedGeneration(t *testing.T, kv *qrdbsdk.MemoryKVStore) (key string, value []byte) {
 	t.Helper()
 	records := 0
@@ -424,15 +530,11 @@ func TestGenerations_StoredFormGolden(t *testing.T) {
 	}
 	golden = bytes.TrimSpace(golden)
 
-	// key is where format version 1 keeps testVM's record, as a literal: a
-	// record under another key is lost to every member that looks here.
-	const key = "vtpm_generations/11969420966035647452"
-
 	kv := qrdbsdk.NewMemoryKVStore()
 	mustRecord(t, newGenerationRecords(t, dao.NewStoreFactory(kv)), testVM(), 7)
 	writtenKey, written := storedGeneration(t, kv)
-	if writtenKey != key {
-		t.Errorf("stored key = %q, want %q", writtenKey, key)
+	if writtenKey != storedGenerationKey {
+		t.Errorf("stored key = %q, want %q", writtenKey, storedGenerationKey)
 	}
 	if !bytes.Equal(written, golden) {
 		t.Fatalf("stored record = %s\nwant %s", written, golden)
@@ -440,11 +542,8 @@ func TestGenerations_StoredFormGolden(t *testing.T) {
 
 	open := func(t *testing.T, value []byte) *GenerationRecords {
 		t.Helper()
-		kv := qrdbsdk.NewMemoryKVStore()
-		if err := kv.Put(ctx, key, value); err != nil {
-			t.Fatal(err)
-		}
-		return newGenerationRecords(t, dao.NewStoreFactory(kv))
+		r, _ := openStored(t, value)
+		return r
 	}
 	wantGeneration(t, open(t, golden), testVM(), 7)
 
@@ -471,6 +570,68 @@ func TestGenerations_StoredFormGolden(t *testing.T) {
 			}
 			wantGeneration(t, r, testVM(), 0)
 		})
+	}
+}
+
+// A record is compared with the store by the bytes it is stored in, so one
+// that holds whitespace json.Marshal would not write advances and is
+// removed like any other.
+func TestGenerations_StoredWhitespaceMatches(t *testing.T) {
+	plain := storedForm(t, 1, "7")
+	for name, value := range map[string][]byte{
+		"space after a comma": bytes.Replace(plain, []byte(`,"generation"`), []byte(`, "generation"`), 1),
+		"newline at the end":  append(bytes.Clone(plain), '\n'),
+		"space at the start":  append([]byte(" "), plain...),
+	} {
+		t.Run(name, func(t *testing.T) {
+			// Record tries again for as long as its context is live.
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			r, _ := openStored(t, value)
+			if err := r.Record(ctx, testVM(), 8); err != nil {
+				t.Errorf("Record: %v", err)
+			}
+			wantGeneration(t, r, testVM(), 8)
+
+			r, _ = openStored(t, value)
+			if err := r.Forget(ctx, testVM()); err != nil {
+				t.Errorf("Forget: %v", err)
+			}
+			wantGeneration(t, r, testVM(), 0)
+		})
+	}
+}
+
+// A record of another format version is refused by Record and removed by
+// Forget without its counter being read, and only as it was read.
+func TestGenerations_AnotherVersionIsNotDecoded(t *testing.T) {
+	ctx := context.Background()
+	value := storedForm(t, 2, `"7"`)
+
+	r, kv := openStored(t, value)
+	if err := r.Record(ctx, testVM(), 8); !errors.Is(err, ErrGenerationRecordFormat) {
+		t.Errorf("Record = %v, want %v", err, ErrGenerationRecordFormat)
+	}
+	if _, stored := storedGeneration(t, kv); !bytes.Equal(stored, value) {
+		t.Errorf("after Record the store holds %s, want %s", stored, value)
+	}
+	if err := r.Forget(ctx, testVM()); err != nil {
+		t.Errorf("Forget: %v", err)
+	}
+	wantGeneration(t, r, testVM(), 0)
+
+	r, kv = openStored(t, value)
+	changed := storedForm(t, 2, `"8"`)
+	r.records = &interleaved{GenericDAO: r.records, afterRead: func() {
+		if err := kv.Put(ctx, storedGenerationKey, changed); err != nil {
+			t.Error(err)
+		}
+	}}
+	if err := r.Forget(ctx, testVM()); !errors.Is(err, ErrGenerationStore) {
+		t.Errorf("Forget of a record that changed = %v, want %v", err, ErrGenerationStore)
+	}
+	if _, stored := storedGeneration(t, kv); !bytes.Equal(stored, changed) {
+		t.Errorf("after Forget the store holds %s, want %s", stored, changed)
 	}
 }
 

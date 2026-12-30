@@ -793,9 +793,9 @@ host wrote. A record is keyed by the whole `VMRef`.
 
 | Method | Rule |
 |---|---|
-| `Record` | Writes by compare-and-swap and judges a write that lost again until its context ends, so of concurrent writers the highest generation stays. A context that ends first is `ErrGenerationStore` with the context's error, and nothing was written. The recorded generation is accepted again; a lower one is `ErrGenerationRollback` |
+| `Record` | Writes by compare-and-swap and judges a write that lost again until its context ends, so of concurrent writers the highest generation stays. A context that ends first is `ErrGenerationStore` with the context's error; nothing was written, unless it ended while a write was in flight, whose outcome is then unknown. The recorded generation is accepted again; a lower one is `ErrGenerationRollback` |
 | `Generation` | No record is "not found". A record of another format version, or with no generation, is `ErrGenerationRecordFormat`, and a failed read is `ErrGenerationStore`; step 5 refuses each with `ErrGenerationUnknown` |
-| `Forget` | Removes the record it read, whatever its format version, for whatever deletes the vTPM's state: a VM made again under the same ID starts at generation 1, which `Record` would otherwise refuse. A record that another call removed first is no error; one that changed since the read stays, and the error is `ErrGenerationStore` |
+| `Forget` | Removes the record it read, whatever its format version, for whatever deletes the vTPM's state: a VM made again under the same ID starts at generation 1, which `Record` would otherwise refuse. A record that another call removed first is no error; one whose contents changed since the read stays, and the error is `ErrGenerationStore`. A record made anew at the same generation has the same contents, and is removed |
 
 Generation zero, and a `VMRef` without a tenant, a host EK digest or a VM
 ID, or with a tenant or VM ID that is not UTF-8, is `ErrGenerationInvalid`. The records do not authenticate their
