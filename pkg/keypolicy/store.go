@@ -146,10 +146,10 @@ func (s storedBytesStore) CompareAndSwap(ctx context.Context, key string, expect
 // next holds the same condition. json.Marshal respells those bytes: it drops
 // whitespace and escapes <, > and &. A member this build has no field for is
 // compared by its bytes (ReleaseCondition.equal), so a respelled one would be
-// another condition to a caller that still holds the record it read. Bytes
-// that do not decode to the whole condition on their own are not kept: a
-// document that names release twice decodes to both members, and its bytes
-// are the last one's.
+// another condition to a caller that still holds the record it read. That
+// goes for a document that names release more than once too: its condition is
+// one object with every occurrence's values in their own bytes
+// (wholeCondition), which replaces them all.
 func keepReleaseBytes(stored *Entity, next []byte) ([]byte, error) {
 	if stored.Policy == nil || stored.Policy.Release == nil || !stored.Policy.Release.unchanged() {
 		return next, nil

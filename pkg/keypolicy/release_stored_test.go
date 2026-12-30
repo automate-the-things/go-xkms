@@ -683,9 +683,9 @@ func TestStoreGivesAReleaseBackOnlyOverTheExpectedRecord(t *testing.T) {
 	assert.Equal(t, stale, load())
 }
 
-// A document that names release twice decodes to one condition of both, and
-// the bytes kept are only the last one's. A write of such a record stores the
-// whole condition: a restriction only an earlier member states stays.
+// A document that names release twice decodes to one condition of both, and a
+// write of such a record stores the whole condition: a restriction only an
+// earlier member states stays.
 func TestStoreWritesTheWholeConditionOfARepeatedMember(t *testing.T) {
 	ctx := context.Background()
 	for _, how := range []string{"put", "compare and put"} {
