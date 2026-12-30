@@ -125,6 +125,9 @@ backends:
 - A key that cannot be read, is no ML-DSA key or whose signature does not verify
   stops the start with an error that names the key.
 - With no key named, the backend offers no post-quantum parameter set.
+- An ML-DSA key already in Cloud KMS signs only when a key of its parameter set
+  is named here. Otherwise signing with it is refused as not supported; its
+  public key can still be read and its signatures verified.
 - Cloud KMS signs an ML-DSA message of at most 64 KiB; the backend refuses a
   longer one.
 
