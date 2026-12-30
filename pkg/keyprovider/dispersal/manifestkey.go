@@ -312,19 +312,24 @@ type BackendManifestKey struct {
 
 func (*BackendManifestKey) sealed() {}
 
-// CustodyClaims are the custody claims of one backend key as a Verifier
-// assigned them: the value of each claim and the class its proof earned. They
-// are the caller's input to [NewBackendManifestKey]; a backend's own report
-// ([types.KeyCustodyReport]) carries no class and is never one.
+// CustodyClaims are the custody claims of one backend key as a verification
+// established them: the key they are about, the value of each claim and the
+// class its proof earned. They are the result of a verification and not a
+// statement of the caller: the fields are unexported, so a caller outside
+// this package holds only the zero value, which names no key and which
+// [NewBackendManifestKey] refuses with [ErrCustodyUnproven]. Nothing in
+// go-xkms computes these claims yet, so every CustodyClaims a caller can hold
+// is refused. A backend's own report ([types.KeyCustodyReport]) carries no
+// class and is never one.
 type CustodyClaims struct {
-	// Key is the public half of the key the claims are about.
-	Key *ecdh.PublicKey
+	// key is the public half of the key the claims are about.
+	key *ecdh.PublicKey
 
-	StorageClass      types.StorageClass
-	StorageClassClass claims.Class
+	storageClass      types.StorageClass
+	storageClassClass claims.Class
 
-	Exportability      types.KeyExportability
-	ExportabilityClass claims.Class
+	exportability      types.KeyExportability
+	exportabilityClass claims.Class
 }
 
 // NewBackendManifestKey returns the manifest key attrs names in ka, whose
@@ -342,8 +347,8 @@ type CustodyClaims struct {
 // CKA_ALWAYS_SENSITIVE true on a PKCS#11 object, or fixedTPM and
 // sensitiveDataOrigin on a TPM object) say the key never leaves the module,
 // not that the module is hardware, and a slot's CKF_HW flag is the module's
-// own claim. Nothing in go-xkms computes measured custody claims yet, so no
-// key of a shipped backend is accepted.
+// own claim. Nothing in go-xkms computes measured custody claims yet, and a
+// caller cannot state them (see [CustodyClaims]), so every key is refused.
 //
 // Custody is checked here, once: the key holds no backend object
 // handle, and every later ECDH and deletion resolves the key object again by
@@ -440,20 +445,20 @@ func checkCustody(ctx context.Context, ka types.KeyAgreementProvider, attrs *typ
 // check refuses the key cn, whose public half is pub, unless the claims are
 // about it and prove it non-exportable and in local hardware.
 func (c CustodyClaims) check(cn string, pub *ecdh.PublicKey) error {
-	if c.Key == nil || !pub.Equal(c.Key) {
+	if c.key == nil || !pub.Equal(c.key) {
 		return fmt.Errorf("%w: key %q: the custody claims are not about this key", ErrCustodyUnproven, cn)
 	}
-	if c.ExportabilityClass != claims.ClassMeasured {
-		return fmt.Errorf("%w: key %q: exportability is of class %q", ErrCustodyUnproven, cn, c.ExportabilityClass)
+	if c.exportabilityClass != claims.ClassMeasured {
+		return fmt.Errorf("%w: key %q: exportability is of class %q", ErrCustodyUnproven, cn, c.exportabilityClass)
 	}
-	if c.StorageClassClass != claims.ClassMeasured {
-		return fmt.Errorf("%w: key %q: storage class is of class %q", ErrCustodyUnproven, cn, c.StorageClassClass)
+	if c.storageClassClass != claims.ClassMeasured {
+		return fmt.Errorf("%w: key %q: storage class is of class %q", ErrCustodyUnproven, cn, c.storageClassClass)
 	}
-	if c.Exportability != types.KeyNonExportable {
-		return fmt.Errorf("%w: key %q is measured %q", ErrManifestKeyExportable, cn, c.Exportability)
+	if c.exportability != types.KeyNonExportable {
+		return fmt.Errorf("%w: key %q is measured %q", ErrManifestKeyExportable, cn, c.exportability)
 	}
-	if c.StorageClass != types.StorageLocalHardware {
-		return fmt.Errorf("%w: key %q is measured in storage class %q", ErrNotHardwareBacked, cn, c.StorageClass)
+	if c.storageClass != types.StorageLocalHardware {
+		return fmt.Errorf("%w: key %q is measured in storage class %q", ErrNotHardwareBacked, cn, c.storageClass)
 	}
 	return nil
 }

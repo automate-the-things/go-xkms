@@ -126,18 +126,18 @@ func TestCustodyNeedsMeasuredClaims(t *testing.T) {
 		want error
 	}{
 		{"no claims", func(c *CustodyClaims) { *c = CustodyClaims{} }, ErrCustodyUnproven},
-		{"claims that name no key", func(c *CustodyClaims) { c.Key = nil }, ErrCustodyUnproven},
-		{"claims about another key", func(c *CustodyClaims) { c.Key = other }, ErrCustodyUnproven},
-		{"exportability declared", func(c *CustodyClaims) { c.ExportabilityClass = claims.ClassDeclared }, ErrCustodyUnproven},
-		{"exportability endorsed", func(c *CustodyClaims) { c.ExportabilityClass = claims.ClassEndorsed }, ErrCustodyUnproven},
-		{"exportability without a class", func(c *CustodyClaims) { c.ExportabilityClass = "" }, ErrCustodyUnproven},
-		{"storage class declared", func(c *CustodyClaims) { c.StorageClassClass = claims.ClassDeclared }, ErrCustodyUnproven},
-		{"storage class endorsed", func(c *CustodyClaims) { c.StorageClassClass = claims.ClassEndorsed }, ErrCustodyUnproven},
-		{"storage class without a class", func(c *CustodyClaims) { c.StorageClassClass = "" }, ErrCustodyUnproven},
-		{"measured exportable", func(c *CustodyClaims) { c.Exportability = types.KeyExportable }, ErrManifestKeyExportable},
-		{"measured of unknown exportability", func(c *CustodyClaims) { c.Exportability = types.KeyExportabilityUnknown }, ErrManifestKeyExportable},
-		{"measured in firmware", func(c *CustodyClaims) { c.StorageClass = types.StorageLocalFirmware }, ErrNotHardwareBacked},
-		{"measured in a cloud HSM", func(c *CustodyClaims) { c.StorageClass = types.StorageCloudHSM }, ErrNotHardwareBacked},
+		{"claims that name no key", func(c *CustodyClaims) { c.key = nil }, ErrCustodyUnproven},
+		{"claims about another key", func(c *CustodyClaims) { c.key = other }, ErrCustodyUnproven},
+		{"exportability declared", func(c *CustodyClaims) { c.exportabilityClass = claims.ClassDeclared }, ErrCustodyUnproven},
+		{"exportability endorsed", func(c *CustodyClaims) { c.exportabilityClass = claims.ClassEndorsed }, ErrCustodyUnproven},
+		{"exportability without a class", func(c *CustodyClaims) { c.exportabilityClass = "" }, ErrCustodyUnproven},
+		{"storage class declared", func(c *CustodyClaims) { c.storageClassClass = claims.ClassDeclared }, ErrCustodyUnproven},
+		{"storage class endorsed", func(c *CustodyClaims) { c.storageClassClass = claims.ClassEndorsed }, ErrCustodyUnproven},
+		{"storage class without a class", func(c *CustodyClaims) { c.storageClassClass = "" }, ErrCustodyUnproven},
+		{"measured exportable", func(c *CustodyClaims) { c.exportability = types.KeyExportable }, ErrManifestKeyExportable},
+		{"measured of unknown exportability", func(c *CustodyClaims) { c.exportability = types.KeyExportabilityUnknown }, ErrManifestKeyExportable},
+		{"measured in firmware", func(c *CustodyClaims) { c.storageClass = types.StorageLocalFirmware }, ErrNotHardwareBacked},
+		{"measured in a cloud HSM", func(c *CustodyClaims) { c.storageClass = types.StorageCloudHSM }, ErrNotHardwareBacked},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := measuredCustody(pub)
