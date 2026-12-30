@@ -24,7 +24,6 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
-	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -153,12 +152,18 @@ func TestNewEndorseVerifier(t *testing.T) {
 	verifier := NewEndorseVerifier()
 
 	t.Run("reports the identity the EAB authorized", func(t *testing.T) {
-		attested, err := verifier.VerifyAttested(nil, nil, common.AttestationChallenge{
+		caHandle := newActivatingCA()
+		_, err := caHandle.BeginEKActivation(context.Background(), "", nil, nil)
+		require.NoError(t, err)
+		attested, err := verifier.VerifyAttested(nil, caHandle, common.AttestationChallenge{
 			IdentifierType: common.AuthzTypePermanentIdentifier, IdentifierValue: "the-order-identifier",
 			AuthorizedIdentity: "the-eab-identity",
+			Payload:            mustJSON(t, completePayload(testActivationSecret)),
+			EKActivationID:     testActivationChallengeID,
 		})
 		require.NoError(t, err)
 		assert.Equal(t, "the-eab-identity", attested.Identifier, "the order's own identifier must not stand in for it")
+		assert.Equal(t, "token-for-"+testActivationChallengeID, attested.Attestation.EKActivation)
 	})
 
 	t.Run("with no authorized identity there is nothing to attest", func(t *testing.T) {
@@ -229,6 +234,7 @@ func newEndorseChallengeSetup(t *testing.T, bind func(identifier string) string)
 	service, _, cleanup := setupTestService(t)
 	t.Cleanup(cleanup)
 	service.attestingVerifiers = map[string]common.AttestingVerifier{common.ChallengeTypeEndorse01: NewEndorseVerifier()}
+	service.ca = newActivatingCA()
 
 	key := generateTestKey(t)
 	account := createTestAccount(t, service, key)
@@ -262,18 +268,16 @@ func hashOf(identifier string) string {
 	return hex.EncodeToString(digest[:])
 }
 
+// run answers the challenge as a device does: it begins EK credential
+// activation and, when the server answers, completes it (#2875). The first
+// refusal is returned.
 func (e *endorseChallengeSetup) run(t *testing.T) (*httptest.ResponseRecorder, entities.ACMEChallenge) {
 	t.Helper()
-	url := fmt.Sprintf("%s/acme/challenge/%d", e.service.baseRESTURI, e.authz.Challenges[0].ID)
-	req := createJWSRequest(t, e.service, e.key, url, map[string]interface{}{}, true, e.account.ID)
-	resp := httptest.NewRecorder()
-	e.service.ChallengeHandler(resp, req)
-
-	authzDAO, err := e.service.storageFactory.AuthorizationDAO(e.account.ID)
-	require.NoError(t, err)
-	stored, err := authzDAO.Get(context.Background(), e.authz.ID)
-	require.NoError(t, err)
-	return resp, stored.Challenges[0]
+	resp, challenge := e.post(t, beginPayload())
+	if resp.Code != http.StatusOK {
+		return resp, challenge
+	}
+	return e.post(t, completePayload(testActivationSecret))
 }
 
 // The finding: with the old default (EAB not required) every account was

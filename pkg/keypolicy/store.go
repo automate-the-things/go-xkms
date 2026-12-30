@@ -14,8 +14,13 @@
 package keypolicy
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
+	"maps"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -51,6 +56,10 @@ type Store struct {
 	records qrdbsdk.GenericDAO[*Entity]
 	claims  qrdbsdk.GenericDAO[*claimEntity]
 
+	// swaps is the record DAO guarded writes go through: it compares the
+	// bytes a record is stored in (storedBytesStore).
+	swaps qrdbsdk.GenericDAO[*Entity]
+
 	// locks holds one *sync.Mutex per record name.
 	locks sync.Map
 }
@@ -68,13 +77,127 @@ func NewStore(daos *qrdbsdk.DAOFactory) (*Store, error) {
 	if err != nil {
 		return nil, &StoreError{Op: "open", Key: DatabaseName, Err: err}
 	}
-	return &Store{records: records, claims: claims}, nil
+	swaps := records
+	if kv, ok := daos.KVStoreForPartition(DatabaseName, 0).(qrdbsdk.AtomicKVStore); ok {
+		if swaps, err = newRecordDAO(dao.NewStoreFactory(storedBytesStore{kv})); err != nil {
+			return nil, &StoreError{Op: "open", Key: DatabaseName, Err: err}
+		}
+	}
+	return &Store{records: records, claims: claims, swaps: swaps}, nil
 }
 
 // newRecordDAO builds the record DAO: entity IDs derive from Name.
 func newRecordDAO(daos *qrdbsdk.DAOFactory) (qrdbsdk.GenericDAO[*Entity], error) {
 	return dao.New(daos, DatabaseName, entityType, newEntity,
 		qrdbsdk.WithIDGenerator(qrdbsdk.NewCryptoFieldHashGenerator("Name")))
+}
+
+// storedBytesStore is the store under the DAO of guarded record writes. That
+// DAO names the expected record by its encoding, but a record another
+// writer stored in another spelling (whitespace, an unescaped <, another
+// field order) decodes to the same record and never has those bytes.
+type storedBytesStore struct {
+	qrdbsdk.AtomicKVStore
+}
+
+// CompareAndSwap stores next while the record under key is the one expected
+// encodes, in whatever bytes it is stored: the guard of the write is the
+// bytes read back, so a write that lands in between still fails it, and a
+// deletion that does too. A record with a member this build has no field
+// for is refused with an error, since next would drop the member. A release
+// condition next leaves as it was is stored in the bytes it had
+// (keepReleaseBytes).
+func (s storedBytesStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	swapped, err := s.AtomicKVStore.CompareAndSwap(ctx, key, expected, next)
+	if swapped || err != nil {
+		return swapped, err
+	}
+	stored, err := s.Get(ctx, key)
+	if qrdbsdk.IsNotFound(err) {
+		// Deleted since the first swap. Some stores answer an absent key
+		// with this error, others with no value.
+		return false, nil
+	}
+	if err != nil || stored == nil || bytes.Equal(stored, expected) {
+		return false, err
+	}
+	var e Entity
+	if err := json.Unmarshal(stored, &e); err != nil {
+		return false, err
+	}
+	enc, err := json.Marshal(&e)
+	if err != nil || !bytes.Equal(enc, expected) {
+		return false, err
+	}
+	type plain Entity
+	dec := json.NewDecoder(bytes.NewReader(stored))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(new(plain)); err != nil {
+		return false, err
+	}
+	if next, err = keepReleaseBytes(&e, next); err != nil {
+		return false, err
+	}
+	return s.AtomicKVStore.CompareAndSwap(ctx, key, stored, next)
+}
+
+// keepReleaseBytes returns next, the encoding of the record that replaces
+// stored, with stored's release condition in the bytes it was read in when
+// next holds the same condition. json.Marshal respells those bytes: it drops
+// whitespace and escapes <, > and &. A member this build has no field for is
+// compared by its bytes (ReleaseCondition.equal), so a respelled one would be
+// another condition to a caller that still holds the record it read.
+func keepReleaseBytes(stored *Entity, next []byte) ([]byte, error) {
+	if stored.Policy == nil || stored.Policy.Release == nil || stored.Policy.Release.stored == nil {
+		return next, nil
+	}
+	enc, err := json.Marshal(stored)
+	if err != nil {
+		return nil, err
+	}
+	// Both are read from an encoding, so both spell an unknown member as
+	// json.Marshal does.
+	var was, is Entity
+	if err := errors.Join(json.Unmarshal(enc, &was), json.Unmarshal(next, &is)); err != nil {
+		return nil, err
+	}
+	if is.Policy == nil || !was.Policy.Release.equal(is.Policy.Release) {
+		return next, nil
+	}
+	start, end, err := memberSpan(next, "policy", "release")
+	if err != nil {
+		return nil, err
+	}
+	return slices.Concat(next[:start], stored.Policy.Release.stored, next[end:]), nil
+}
+
+// memberSpan returns where the value at path, a chain of member names, starts
+// and ends in doc, a JSON object json.Marshal encoded that has it.
+func memberSpan(doc []byte, path ...string) (start, end int, err error) {
+	dec := json.NewDecoder(bytes.NewReader(doc))
+	var value json.RawMessage
+	for _, name := range path {
+		if _, err := dec.Token(); err != nil { // the opening brace
+			return 0, 0, err
+		}
+		for {
+			member, err := dec.Token()
+			if err != nil {
+				return 0, 0, err
+			}
+			if member == name {
+				break
+			}
+			if err := dec.Decode(&value); err != nil {
+				return 0, 0, err
+			}
+		}
+	}
+	if err := dec.Decode(&value); err != nil {
+		return 0, 0, err
+	}
+	end = int(dec.InputOffset())
+	return end - len(value), end, nil
 }
 
 // TenantSegment returns the tenant segment records of tenant are stored
@@ -125,7 +248,7 @@ func (s *Store) Load(ctx context.Context, tenant, backend, keyID string) (rec *R
 }
 
 // Put stores rec as the record of its key for tenant. A record whose
-// release condition is invalid is refused with an
+// release condition does not validate (validRelease) is refused with an
 // *InvalidReleaseConditionError and the stored record is left as it was.
 func (s *Store) Put(ctx context.Context, tenant string, rec *Record) error {
 	if rec == nil {
@@ -135,7 +258,7 @@ func (s *Store) Put(ctx context.Context, tenant string, rec *Record) error {
 	if err != nil {
 		return err
 	}
-	if rec.Policy == nil || rec.Policy.Release == nil || rec.Policy.Release.Validate() == nil {
+	if rec.Policy == nil || rec.Policy.Release == nil || rec.Policy.Release.validateWrite() == nil {
 		if err := s.records.Save(ctx, &Entity{Name: name, Record: *rec}); err != nil {
 			return &StoreError{Op: "put", Key: name, Err: err}
 		}
@@ -159,7 +282,7 @@ func (s *Store) Put(ctx context.Context, tenant string, rec *Record) error {
 		if err := validRelease(&stored.Record, rec); err != nil {
 			return err
 		}
-		swapped, err := s.records.CompareAndSwap(ctx, stored,
+		swapped, err := s.swaps.CompareAndSwap(ctx, stored,
 			&Entity{ID: stored.ID, Name: name, Record: *rec})
 		if err != nil {
 			return &StoreError{Op: "put", Key: name, Err: err}
@@ -175,10 +298,11 @@ func (s *Store) Put(ctx context.Context, tenant string, rec *Record) error {
 // as Load reports with found false. swapped is false, with a nil error, when
 // another writer changed the record since expected was read; the caller
 // loads it again and decides afresh. A next that sets or changes the
-// release condition to an invalid one is refused as Put refuses it, before
-// any write; a write that leaves expected's condition as it was and the key
-// no more usable (a usage count, a disable or a revocation) is not judged on
-// it, while one that re-enables the key is.
+// release condition to one that does not validate is refused as Put
+// refuses it, before any write; a write that leaves expected's condition as
+// it was and only counts a use, disables or revokes (keepsUnderCondition)
+// is not judged on it, while one that changes anything else or re-enables
+// the key is.
 func (s *Store) CompareAndPut(ctx context.Context, tenant string, expected, next *Record) (swapped bool, err error) {
 	if next == nil {
 		return false, ErrNilRecord
@@ -198,7 +322,7 @@ func (s *Store) CompareAndPut(ctx context.Context, tenant string, expected, next
 		return stored, nil
 	}
 	// The read only finds the record's ID; the swap compares the stored
-	// bytes against expected itself.
+	// record against expected itself.
 	current, err := s.records.GetByNaturalKey(ctx, name)
 	if qrdbsdk.IsDAONotFound(err) {
 		return false, nil
@@ -206,7 +330,7 @@ func (s *Store) CompareAndPut(ctx context.Context, tenant string, expected, next
 	if err != nil {
 		return false, &StoreError{Op: "get", Key: name, Err: err}
 	}
-	swapped, err = s.records.CompareAndSwap(ctx,
+	swapped, err = s.swaps.CompareAndSwap(ctx,
 		&Entity{ID: current.ID, Name: name, Record: *expected},
 		&Entity{ID: current.ID, Name: name, Record: *next})
 	if err != nil {
@@ -215,23 +339,114 @@ func (s *Store) CompareAndPut(ctx context.Context, tenant string, expected, next
 	return swapped, nil
 }
 
-// validRelease refuses next when its release condition does not validate,
-// so every write path stores only a condition the releaser can judge. A
-// condition that does not validate is kept only while it is prev's, the
+// validRelease refuses next when its release condition does not validate
+// (validateWrite: ReleaseCondition.Validate, the check the releaser
+// applies, and a vTPM boundary named once), so every
+// write path stores only a condition the releaser can judge. A condition
+// that does not validate is kept only while it is prev's, the
 // record next replaces (nil when none is stored), and only by a write that
-// leaves the key no more usable: one that keeps prev's status (a usage
-// count) or retires the key (disabled, revoked, pending deletion). A write
-// that re-enables a key under such a condition is refused for it. A record
-// without a release condition is not checked.
+// changes nothing but what keepsUnderCondition allows. A write that
+// re-enables a key under such a condition, or edits its policy, is refused
+// for it. A record without a release condition is not checked.
 func validRelease(prev, next *Record) error {
 	if next.Policy == nil || next.Policy.Release == nil {
 		return nil
 	}
-	if prev != nil && prev.Policy != nil && reflect.DeepEqual(prev.Policy.Release, next.Policy.Release) &&
-		(next.Status == prev.Status || retiring(next.Status)) {
+	if prev != nil && prev.Policy != nil && prev.Policy.Release.equal(next.Policy.Release) &&
+		keepsUnderCondition(prev, next) {
 		return nil
 	}
-	return next.Policy.Release.Validate()
+	return next.Policy.Release.validateWrite()
+}
+
+// keepsUnderCondition reports whether next, a record with the release
+// condition of prev, differs from it only in what may still be written under
+// a condition that does not validate:
+//
+//   - usage accounting: the counters as a use, a given-back release or a new
+//     key version moves them (accountsUse), the rotation schedule that uses
+//     and rotations move, and the usage base a given-back release lowers;
+//   - the claim of a deletion, which only takes the key out of use;
+//   - the state of a key next retires (disabled, revoked, pending deletion);
+//   - the creation time and owner of a record that had none.
+//
+// Every other field, a new one included, must be prev's.
+func keepsUnderCondition(prev, next *Record) bool {
+	want := prev.Clone()
+	want.UpdatedAt, want.LastUsedAt = next.UpdatedAt, next.LastUsedAt
+	if accountsUse(prev, next) {
+		want.Usage, want.OperationCounts = next.Usage, next.OperationCounts
+	}
+	want.Deleting, want.DeletingOwner = next.Deleting, next.DeletingOwner
+	want.DeletingSince, want.DeletingVersion = next.DeletingSince, next.DeletingVersion
+	want.Policy.UsesBase = min(prev.Policy.UsesBase, next.Policy.UsesBase)
+	want.Policy.Release = next.Policy.Release
+	if want.Rotation != nil && next.Rotation != nil && !postpones(prev.Rotation, next.Rotation) {
+		want.Rotation.NextRotation, want.Rotation.Deadline = next.Rotation.NextRotation, next.Rotation.Deadline
+		want.Rotation.SkippedUntil = next.Rotation.SkippedUntil
+		want.Rotation.ScheduledVersion = next.Rotation.ScheduledVersion
+	}
+	if retiring(next.Status) {
+		want.Status, want.PriorStatus = next.Status, next.PriorStatus
+		want.RevokeReason, want.DeletionDate = next.RevokeReason, next.DeletionDate
+	}
+	if prev.CreatedAt == 0 {
+		want.CreatedAt, want.Owner = next.CreatedAt, next.Owner
+	}
+	if len(want.Tags) == 0 && len(next.Tags) == 0 {
+		want.Tags = next.Tags
+	}
+	return reflect.DeepEqual(want, next)
+}
+
+// accountsUse reports whether the counters of next are those of prev after
+// uses of the key (Record.UseMetered, ChargeSafety), after one release given
+// back, or after either under a newer version of the key material, which
+// starts the safety counters from zero (Record.Material). Any other change
+// lets a key at its limit be used again: moving the base the safety limit
+// counts from (Usage.RestartSafety), lowering a counter, or going back to an
+// older version.
+func accountsUse(prev, next *Record) bool {
+	was, is := prev.Usage, next.Usage
+	if is.Version > was.Version {
+		was = Usage{Uses: was.Uses, Version: is.Version}
+	}
+	if is.Version != was.Version || is.OperationsBase != was.OperationsBase || is.BytesBase != was.BytesBase ||
+		is.Operations < was.Operations || is.Bytes < was.Bytes {
+		return false
+	}
+	counts := maps.Clone(prev.OperationCounts)
+	if is.Uses < was.Uses {
+		if was.Uses--; is != was || counts[OpReleaseKey] == 0 {
+			return false
+		}
+		if counts[OpReleaseKey]--; counts[OpReleaseKey] == 0 {
+			delete(counts, OpReleaseKey)
+		}
+		return maps.Equal(counts, next.OperationCounts)
+	}
+	// No operation may be counted beyond the uses. A use counted for no
+	// operation only spends the limit.
+	uses := is.Uses - was.Uses
+	for op, n := range counts {
+		if next.OperationCounts[op] < n {
+			return false
+		}
+	}
+	for op, n := range next.OperationCounts {
+		if n-counts[op] > uses {
+			return false
+		}
+		uses -= n - counts[op]
+	}
+	return true
+}
+
+// postpones reports whether next moves the deadline rotation_required
+// enforces past prev's without a rotation to a later key version.
+func postpones(prev, next *Rotation) bool {
+	was, is := prev.RequiredBy(), next.RequiredBy()
+	return was > 0 && (is <= 0 || is > was) && next.ScheduledVersion <= prev.ScheduledVersion
 }
 
 // retiring reports whether status leaves a key releasing nothing.

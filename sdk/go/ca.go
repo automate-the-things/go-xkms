@@ -130,6 +130,16 @@ type TrustedCAParams = pkgca.Params
 // a MultiIdentityCAConfig.
 type TrustedCAMultiIdentityParams = pkgca.MultiIdentityParams
 
+// TrustedCAIssuanceLog receives the cert-issued transparency log entry of
+// every certificate a TrustedCA issues (TrustedCAParams.IssuanceLog). An
+// error refuses the issuance.
+type TrustedCAIssuanceLog = pkgca.IssuanceLog
+
+// TrustedCAIssuedEntry is the cert-issued transparency log entry a
+// TrustedCA hands its TrustedCAIssuanceLog: the certificate's SHA-256,
+// serial, profile and tenant.
+type TrustedCAIssuedEntry = pkgca.IssuedEntry
+
 // TrustedCAConfig configures a single CA identity with flat configuration.
 type TrustedCAConfig = pkgca.CAConfig
 
@@ -428,6 +438,18 @@ var (
 	// ErrCertificateAlreadyExists indicates a certificate with the same
 	// subject already exists in the certificate store.
 	ErrCertificateAlreadyExists = pkgca.ErrCertificateAlreadyExists
+
+	// ErrCAIssuanceLogRequired refuses an issuance on a TrustedCA with
+	// neither an IssuanceLog nor UnloggedIssuance.
+	ErrCAIssuanceLogRequired = pkgca.ErrIssuanceLogRequired
+
+	// ErrCAIssuanceLogFailed refuses an issuance whose transparency log
+	// entry could not be written.
+	ErrCAIssuanceLogFailed = pkgca.ErrIssuanceLogFailed
+
+	// ErrCAIssuanceLogConflict refuses a TrustedCA given both an
+	// IssuanceLog and UnloggedIssuance.
+	ErrCAIssuanceLogConflict = pkgca.ErrIssuanceLogConflict
 )
 
 // ---------------------------------------------------------------------------

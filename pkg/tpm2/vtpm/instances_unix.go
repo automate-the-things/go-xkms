@@ -381,7 +381,9 @@ func (m *Manager) instanceParents() error {
 			return err
 		}
 		parent := filepath.Join(root, instancesDir)
-		err := os.Mkdir(parent, 0o711)
+		// Created closed (0700) and opened to 0711 by the Chmod below only
+		// after the type, owner and write-bit checks pass.
+		err := os.Mkdir(parent, 0o700)
 		if err != nil && !errors.Is(err, fs.ErrExist) {
 			return err
 		}

@@ -335,11 +335,12 @@ func (s *Service) SetKeySafety(ctx context.Context, req *pb.SetKeySafetyRequest)
 		return nil, err
 	}
 	in := &transport.SetKeySafetyRequest{
-		Backend:        req.GetBackend(),
-		KeyID:          req.GetKeyId(),
-		MaxOperations:  req.GetMaxOperations(),
-		MaxBytes:       req.GetMaxBytes(),
-		WarningPercent: req.GetWarningPercent(),
+		Backend:         req.GetBackend(),
+		KeyID:           req.GetKeyId(),
+		MaxOperations:   req.GetMaxOperations(),
+		MaxBytes:        req.GetMaxBytes(),
+		WarningPercent:  req.GetWarningPercent(),
+		RotateAtPercent: req.GetRotateAtPercent(),
 	}
 	return keyVersionCall(ctx, s, func(x *xkms.XKMSService) (*pb.SetKeySafetyResponse, error) {
 		resp, err := x.SetKeySafety(ctx, in)

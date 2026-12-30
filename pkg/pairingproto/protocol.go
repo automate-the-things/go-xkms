@@ -15,7 +15,10 @@ package pairingproto
 
 import (
 	"encoding/json"
+	"strings"
 	"sync/atomic"
+	"unicode"
+	"unicode/utf8"
 )
 
 // JSON-RPC 2.0 constants.
@@ -194,6 +197,55 @@ const (
 	// ErrorCodeVaultLocked means a personal operation came while the
 	// caller's password session is locked.
 	ErrorCodeVaultLocked = -32054
+
+	// Phone-only error codes (#2406): refusals the phone's own key store,
+	// session and PIN gate raise, with no desktop equivalent. The phone
+	// names with a desktop equivalent take its number instead:
+	// BiometricNotEnrolled -32041, BiometricLockout -32042, PairingRequired
+	// -32043, VaultNotInitialized -32044, VaultCredentialRejected -32045 and
+	// PasswordStoreLocked -32054.
+
+	// ErrorCodeKeyGenerationFailed means the phone's key store failed to
+	// generate the requested key.
+	ErrorCodeKeyGenerationFailed = -32055
+
+	// ErrorCodeSigningFailed means the phone's key store failed to sign.
+	ErrorCodeSigningFailed = -32056
+
+	// ErrorCodeEncryptionFailed means the phone's key store failed to
+	// encrypt.
+	ErrorCodeEncryptionFailed = -32057
+
+	// ErrorCodeStrongBoxUnavailable means the request asked for a key in a
+	// dedicated secure element (Android StrongBox) the phone does not have.
+	ErrorCodeStrongBoxUnavailable = -32058
+
+	// ErrorCodeSessionExpired means the phone's session with the desktop has
+	// expired; the desktop renegotiates it.
+	ErrorCodeSessionExpired = -32059
+
+	// ErrorCodeRateLimited means the phone refused the request because the
+	// desktop sent too many; the desktop retries later.
+	ErrorCodeRateLimited = -32060
+
+	// ErrorCodeExportFailed means the phone failed to export the key or
+	// data asked for. Distinct from ErrorCodeShareNotExportable, which says
+	// policy forbids the export.
+	ErrorCodeExportFailed = -32061
+
+	// ErrorCodeDeviceAttestationRequired means the phone requires the
+	// desktop to pass device attestation before it serves the method.
+	ErrorCodeDeviceAttestationRequired = -32062
+
+	// ErrorCodePINRequired means the method needs a PIN and none was given.
+	ErrorCodePINRequired = -32063
+
+	// ErrorCodePINIncorrect means the PIN given was wrong.
+	ErrorCodePINIncorrect = -32064
+
+	// ErrorCodePINLocked means the PIN is blocked after too many wrong
+	// attempts.
+	ErrorCodePINLocked = -32065
 )
 
 // requestIDCounter provides unique request IDs.
@@ -423,6 +475,12 @@ var rpcErrorMap = map[int]error{
 	ErrorCodeSyncNotApproved:      ErrSyncNotApproved,
 	// Transport error codes.
 	ErrorCodeMessageTooLarge: ErrMessageTooLarge,
+	// local.verifyUser refusals, which the phone also answers any other
+	// method with (#2406): a biometric not enrolled or locked out, or a
+	// desktop it is not paired with.
+	ErrorCodeVerifyUserNotEnrolled: ErrUserVerificationNotEnrolled,
+	ErrorCodeVerifyUserLockout:     ErrUserVerificationLockout,
+	ErrorCodeNotPaired:             ErrNotPaired,
 	// Password-vault error codes.
 	ErrorCodeVaultNotInitialized:       ErrVaultNotInitialized,
 	ErrorCodeVaultCredentialRejected:   ErrVaultCredentialRejected,
@@ -435,17 +493,64 @@ var rpcErrorMap = map[int]error{
 	ErrorCodeVaultRelyingPartyMismatch: ErrVaultRelyingPartyMismatch,
 	ErrorCodeVaultPasskeyUnavailable:   ErrVaultPasskeyUnavailable,
 	ErrorCodeVaultLocked:               ErrVaultLocked,
+	// Phone-only error codes.
+	ErrorCodeKeyGenerationFailed:       ErrKeyGenerationFailed,
+	ErrorCodeSigningFailed:             ErrSigningFailed,
+	ErrorCodeEncryptionFailed:          ErrEncryptionFailed,
+	ErrorCodeStrongBoxUnavailable:      ErrStrongBoxUnavailable,
+	ErrorCodeSessionExpired:            ErrSessionExpired,
+	ErrorCodeRateLimited:               ErrRateLimited,
+	ErrorCodeExportFailed:              ErrExportFailed,
+	ErrorCodeDeviceAttestationRequired: ErrDeviceAttestationRequired,
+	ErrorCodePINRequired:               ErrPINRequired,
+	ErrorCodePINIncorrect:              ErrPINIncorrect,
+	ErrorCodePINLocked:                 ErrPINLocked,
 }
 
-// MapRPCError maps JSON-RPC error codes to package errors.
+// MapRPCError maps JSON-RPC error codes to package errors. An
+// ErrorCodeOperationDenied refusal keeps the phone's message (see
+// operationDeniedError); every other code maps to its bare sentinel.
 func MapRPCError(rpcErr *RPCError) error {
 	if rpcErr == nil {
 		return nil
+	}
+	if rpcErr.Code == ErrorCodeOperationDenied {
+		return operationDeniedError(rpcErr.Message)
 	}
 	if err, ok := rpcErrorMap[rpcErr.Code]; ok {
 		return err
 	}
 	return ErrProtocolError
+}
+
+// maxPeerMessageLen caps the peer text operationDeniedError keeps, in bytes.
+const maxPeerMessageLen = 256
+
+// operationDeniedError maps an ErrorCodeOperationDenied refusal. The phone
+// answers this code for more than a sharing-policy denial: a locked phone
+// app refuses with "phone app is locked" (#2568), and only the phone's
+// message tells the user to unlock the app. A non-empty message is therefore
+// kept after the sentinel, which errors.Is still matches; an empty one maps
+// to the bare ErrOperationDenied. The message is peer-controlled text, so
+// control characters are dropped and it is cut to maxPeerMessageLen bytes.
+func operationDeniedError(message string) error {
+	message = strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || r == utf8.RuneError {
+			return -1
+		}
+		return r
+	}, message))
+	if len(message) > maxPeerMessageLen {
+		cut := maxPeerMessageLen
+		for cut > 0 && !utf8.RuneStart(message[cut]) {
+			cut--
+		}
+		message = message[:cut]
+	}
+	if message == "" {
+		return ErrOperationDenied
+	}
+	return &DetailError{Err: ErrOperationDenied, Detail: ": phone: " + message}
 }
 
 // Server-side protocol helpers (for handling incoming requests).

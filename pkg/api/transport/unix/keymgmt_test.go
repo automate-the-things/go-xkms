@@ -210,8 +210,8 @@ func keyManagementVerbs() map[string]verbCase {
 			refusal: codes.Internal,
 		},
 		"SetKeySafety": {
-			call:    verb((*Transport).SetKeySafety, &transport.SetKeySafetyRequest{Backend: backend, KeyID: keyID, MaxOperations: 1 << 32, MaxBytes: 1 << 36, WarningPercent: 80}),
-			sent:    &pb.SetKeySafetyRequest{KeyId: keyID, MaxOperations: 1 << 32, MaxBytes: 1 << 36, WarningPercent: 80, Backend: backend},
+			call:    verb((*Transport).SetKeySafety, &transport.SetKeySafetyRequest{Backend: backend, KeyID: keyID, MaxOperations: 1 << 32, MaxBytes: 1 << 36, WarningPercent: 80, RotateAtPercent: 90}),
+			sent:    &pb.SetKeySafetyRequest{KeyId: keyID, MaxOperations: 1 << 32, MaxBytes: 1 << 36, WarningPercent: 80, RotateAtPercent: 90, Backend: backend},
 			reply:   &pb.SetKeySafetyResponse{KeyId: keyID, Timestamp: 1700000000},
 			want:    &transport.KeyManagementResponse{KeyID: keyID, Timestamp: 1700000000},
 			refusal: codes.InvalidArgument,

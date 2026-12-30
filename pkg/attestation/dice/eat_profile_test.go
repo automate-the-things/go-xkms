@@ -159,7 +159,9 @@ func TestEATProfile_VersionChosenByProfile(t *testing.T) {
 
 	t.Run("Verify reads each version by its own rules", func(t *testing.T) {
 		chain := v2Chain(t, tfwProfileOther(t))
-		evidence, err := Verify(chain.certs(), v2Options(chain))
+		opts := v2Options(chain)
+		opts.LayerReferences = tfwImageReference(t)
+		evidence, err := Verify(chain.certs(), opts)
 		require.NoError(t, err)
 		assert.Nil(t, evidence.ClaimsV2)
 		require.NotNil(t, evidence.ClaimsTrustedFirmware)
@@ -332,9 +334,11 @@ func TestEATProfile_LayersMatchReference(t *testing.T) {
 		assert.ErrorIs(t, AppraiseLayers(evidence, []refvalue.SoftwareTag{changed}), ErrLayerMismatch)
 	})
 
-	t.Run("Verify returns the layers for the caller to appraise", func(t *testing.T) {
+	t.Run("Verify returns the layers it appraised", func(t *testing.T) {
 		chain := v2Chain(t, tfwProfileOther(t))
-		got, err := Verify(chain.certs(), v2Options(chain))
+		opts := v2Options(chain)
+		opts.LayerReferences = []LayerReference{tfwModelReference(reference)}
+		got, err := Verify(chain.certs(), opts)
 		require.NoError(t, err)
 		require.NotNil(t, got.ClaimsTrustedFirmware)
 		require.NoError(t, AppraiseModelLayers(got.ClaimsTrustedFirmware, []LayerReference{tfwModelReference(reference)}))
@@ -399,12 +403,12 @@ func TestEATProfile_ReferenceScopedToModel(t *testing.T) {
 		assert.ErrorIs(t, AppraiseModelLayers(claims, []LayerReference{foreign, own}), ErrMalformedLayerReference)
 	})
 
-	t.Run("on the claims Verify returns", func(t *testing.T) {
+	t.Run("by Verify", func(t *testing.T) {
 		chain := v2Chain(t, tfwProfileOther(t))
-		got, err := Verify(chain.certs(), v2Options(chain))
-		require.NoError(t, err)
-		references := []LayerReference{{OEMID: own.OEMID, HWModel: []byte{0x00, 0x0E, 0x04}, Tag: reference}}
-		assert.ErrorIs(t, AppraiseModelLayers(got.ClaimsTrustedFirmware, references), ErrLayerReferenceNotFound)
+		opts := v2Options(chain)
+		opts.LayerReferences = []LayerReference{{OEMID: own.OEMID, HWModel: []byte{0x00, 0x0E, 0x04}, Tag: reference}}
+		_, err := Verify(chain.certs(), opts)
+		assert.ErrorIs(t, err, ErrLayerReferenceNotFound)
 	})
 
 	t.Run("no claims set", func(t *testing.T) {
@@ -595,10 +599,10 @@ func TestEATProfile_DeviceDoesNotSelectItsModel(t *testing.T) {
 		otherSet := tfwProfileOther(t)
 		otherSet[ClaimHwmodel] = coreCBOR(t, []byte{0x00, 0x0E, 0x04})
 		chain := v2Chain(t, otherSet)
-		got, err := Verify(chain.certs(), v2Options(chain))
-		require.NoError(t, err)
-		assert.ErrorIs(t, AppraiseModelLayers(got.ClaimsTrustedFirmware, []LayerReference{own, other}), ErrMalformedLayerReference)
-		assert.ErrorIs(t, AppraiseModelLayers(got.ClaimsTrustedFirmware, []LayerReference{own}), ErrLayerReferenceNotFound)
+		both := v2Options(chain)
+		both.LayerReferences = []LayerReference{own, other}
+		_, err := Verify(chain.certs(), both)
+		assert.ErrorIs(t, err, ErrMalformedLayerReference)
 
 		// Verify itself refuses the device's own model choice: the
 		// measurements match the bound model's reference digest for digest,
@@ -712,11 +716,32 @@ func TestEATProfile_ApplicationReferenceRefusesTrustedFirmware(t *testing.T) {
 		assert.ErrorIs(t, err, ErrApplicationEvidenceMismatch)
 		assert.Nil(t, evidence)
 	})
-	t.Run("no reference leaves the set to its model's appraisal", func(t *testing.T) {
+	t.Run("no reference refuses the set unappraised", func(t *testing.T) {
 		chain := v2Chain(t, other)
 		evidence, err := Verify(chain.certs(), v2Options(chain))
-		require.NoError(t, err)
-		require.NotNil(t, evidence.ClaimsTrustedFirmware)
+		assert.ErrorIs(t, err, ErrLayerReferenceNotFound)
+		assert.Nil(t, evidence)
+	})
+}
+
+// A manifest entry with no file of its own lists its tag-id but is not a
+// reference: evidence naming it is refused as having none, empty layers or
+// not, and two entries with the tag-id stay ambiguous.
+func TestEATProfile_FilelessEntryIsNoReference(t *testing.T) {
+	tagID := coreCBOR(t, []byte("fileless-entry"))
+	fileless := refvalue.SoftwareTag{TagID: tagID, TagVersion: 1}
+	for name, layers := range map[string][]Layer{
+		"no layers": nil,
+		"a layer":   {{FsName: "app", Algorithm: 1, Digest: tfwLayerDigest(0x33)}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			evidence := &LayerEvidence{TagID: tagID, TagVersion: 1, Layers: layers}
+			assert.ErrorIs(t, AppraiseLayers(evidence, []refvalue.SoftwareTag{fileless}), ErrLayerReferenceNotFound)
+		})
+	}
+	t.Run("beside another entry with the tag-id", func(t *testing.T) {
+		evidence := &LayerEvidence{TagID: tagID, TagVersion: 1}
+		assert.ErrorIs(t, AppraiseLayers(evidence, []refvalue.SoftwareTag{fileless, fileless}), ErrMalformedLayerReference)
 	})
 }
 
@@ -791,7 +816,9 @@ func TestEATProfile_OneEncodingPerClaimsSet(t *testing.T) {
 	}
 	t.Run("Verify, the claims in key order", func(t *testing.T) {
 		chain := newTestChain(t, withRawUccs(encode([]int64{ClaimEatNonce, ClaimUeid, ClaimOemid, ClaimHwmodel, ClaimEatProfile, ClaimMeasurements})))
-		evidence, err := Verify(chain.certs(), v2Options(chain))
+		opts := v2Options(chain)
+		opts.LayerReferences = tfwImageReference(t)
+		evidence, err := Verify(chain.certs(), opts)
 		require.NoError(t, err)
 		require.NotNil(t, evidence.ClaimsTrustedFirmware)
 	})

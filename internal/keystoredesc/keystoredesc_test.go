@@ -1,0 +1,60 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+
+package keystoredesc
+
+import (
+	"testing"
+
+	"google.golang.org/grpc"
+
+	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
+)
+
+func TestServiceDesc_OmitsOnlyIssueAKCertificate(t *testing.T) {
+	desc := ServiceDesc()
+	if got, want := len(desc.Methods), len(pb.KeystoreService_ServiceDesc.Methods)-1; got != want {
+		t.Fatalf("methods = %d, want %d", got, want)
+	}
+	disabled := pb.KeystoreService_IssueAKCertificate_FullMethodName
+	for _, md := range desc.Methods {
+		if "/"+desc.ServiceName+"/"+md.MethodName == disabled {
+			t.Fatalf("ServiceDesc registers %s", disabled)
+		}
+	}
+	if desc.ServiceName != pb.KeystoreService_ServiceDesc.ServiceName {
+		t.Fatalf("ServiceName = %q, want %q", desc.ServiceName, pb.KeystoreService_ServiceDesc.ServiceName)
+	}
+}
+
+// ServiceDesc returns its own method table: writing to the returned
+// descriptor's methods leaves the generated KeystoreService table as it was,
+// so filtering never overwrites the generated descriptor in place.
+func TestServiceDesc_DoesNotShareTheGeneratedMethodTable(t *testing.T) {
+	generated := pb.KeystoreService_ServiceDesc.Methods
+	snapshot := make([]string, len(generated))
+	for i, md := range generated {
+		snapshot[i] = md.MethodName
+	}
+
+	desc := ServiceDesc()
+	if len(desc.Methods) == 0 {
+		t.Fatal("ServiceDesc registers no methods")
+	}
+	for i := range desc.Methods {
+		desc.Methods[i].MethodName = "Overwritten"
+	}
+	desc.Methods = append(desc.Methods, grpc.MethodDesc{MethodName: "Appended"})
+
+	if len(generated) != len(snapshot) {
+		t.Fatalf("generated method table has %d methods, want %d", len(generated), len(snapshot))
+	}
+	for i, md := range pb.KeystoreService_ServiceDesc.Methods {
+		if md.MethodName != snapshot[i] {
+			t.Fatalf("generated method %d = %q after writing the returned descriptor, want %q", i, md.MethodName, snapshot[i])
+		}
+	}
+	if again := ServiceDesc(); again.Methods[0].MethodName == "Overwritten" {
+		t.Fatal("a second ServiceDesc returns the overwritten method table")
+	}
+}

@@ -78,7 +78,10 @@ func TestPlatformQuote_PropagatesRandomFailure(t *testing.T) {
 func TestPlatformQuote_PropagatesQuoteFailure(t *testing.T) {
 	h := newSimHarness(t, nil)
 
+	savedIAK := h.TPM.config.IAK
+	t.Cleanup(func() { h.TPM.config.IAK = savedIAK })
 	h.TPM.iakAttrs = nil
+	h.TPM.config.IAK = nil
 
 	_, _, err := h.TPM.PlatformQuote(nil)
 	require.Error(t, err)

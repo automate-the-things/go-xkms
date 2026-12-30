@@ -38,12 +38,12 @@ import (
 // gRPC interceptor and the ACME MCP tools authorize it with: the go-qrdb
 // method option (qrdb.v1.permission, api/proto/admin.proto), read once from
 // the generated descriptor. The unified xkmsd listener authorizes the same
-// service from the same option (qrdb's chain for gRPC,
-// apimodule.AdminModule for MCP), so the descriptor is the one gate on every
-// listener; TestAdminRPCVocabulary_OptionsNameTheSDKConstant holds each
-// option to go-qrdb's qrdbsdk.Permission* constant. The ACME admin REST
-// routes request the same permissions, so a grant means the same thing on
-// every transport.
+// service from the same option (qrdb's chain for gRPC and for the MCP tools
+// go-qrdb derives from it), so every listener declares the same permission;
+// TestAdminRPCVocabulary_OptionsNameTheSDKConstant holds each option to
+// go-qrdb's qrdbsdk.Permission* constant. The one method whose effective
+// permission also depends on the caller is ListTenants (callerPermission and
+// adminServiceServer.authorizeListTenants).
 var adminRPCPermissions = descriptorPermissions(adminv1.File_api_proto_admin_proto)
 
 // descriptorPermissions returns the qrdb.v1.permission option of every method

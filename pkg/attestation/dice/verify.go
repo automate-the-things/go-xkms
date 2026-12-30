@@ -144,8 +144,8 @@ type VerifyOptions struct {
 	// trusted-firmware claims set and appraises its layers against them
 	// with AppraiseModelLayers, refusing any other set with
 	// ErrLayerReferenceNotFound and a layer that differs with
-	// ErrLayerMismatch. Nil leaves the appraisal to the caller, which reads
-	// the layers from Evidence.ClaimsTrustedFirmware.
+	// ErrLayerMismatch. With nil, a trusted-firmware claims set is refused
+	// with ErrLayerReferenceNotFound: it is never returned unappraised.
 	//
 	// Migration: before the references were scoped to a model this field
 	// was []refvalue.SoftwareTag. A caller wraps each tag in a
@@ -153,6 +153,17 @@ type VerifyOptions struct {
 	// registered as (the SDK's DICELayerReference and DICEOEMID); the
 	// device's own claims never choose the model it is appraised against.
 	LayerReferences []LayerReference
+
+	// TierEndorsements are the crypto-tier endorsements the caller holds,
+	// each read from a CoRIM that verified under a signer the caller trusts
+	// to endorse that model (docs/dice-device-identity/eat-profile.md
+	// section 4.4). With a trusted-firmware claims set, Verify appraises the
+	// device's hardware against the endorsement of the model of
+	// LayerReferences and reports it in Evidence.Hardware: none covering
+	// that model is no claim. An unknown tier anywhere in the list is
+	// refused with ErrUnknownCryptoTier, and two different tiers for the
+	// model with ErrConflictingTierEndorsement.
+	TierEndorsements []TierEndorsement
 }
 
 // Evidence is what a verified DICE chain established.
@@ -192,6 +203,13 @@ type Evidence struct {
 	// (VerifyClaimsSetTrustedFirmware), or nil when the leaf carried a
 	// version-1 or version-2 set.
 	ClaimsTrustedFirmware *ClaimsSetTrustedFirmware
+
+	// Hardware is the EAR hardware claim of a trusted-firmware claims set
+	// and the endorsed tier beside it (AppraiseHardware), appraised against
+	// the model of VerifyOptions.LayerReferences and the endorsements of
+	// VerifyOptions.TierEndorsements. It is the zero value, no claim, for
+	// any other claims set: nothing binds such a device to a model.
+	Hardware HardwareAppraisal
 }
 
 // Verify checks a DICE certificate chain and returns what it established.
@@ -322,7 +340,7 @@ func Verify(chain []*x509.Certificate, opts *VerifyOptions) (*Evidence, error) {
 		}
 		// A trusted-firmware claims set's whole-map encoding was held by
 		// ParseClaimsSet, which every reader of the set goes through.
-		claimsV2, claimsTFW, err = verifyProfileClaims(claims, opts)
+		claimsV2, claimsTFW, err = verifyProfileClaims(leaf, claims, opts)
 		if err != nil {
 			return nil, err
 		}
@@ -338,6 +356,11 @@ func Verify(chain []*x509.Certificate, opts *VerifyOptions) (*Evidence, error) {
 	if err := VerifyApplicationReference(claims, opts.ApplicationReference); err != nil {
 		return nil, err
 	}
+	// A trusted-firmware set is always appraised: with no references it is
+	// refused, never returned unappraised.
+	if claimsTFW != nil && opts.LayerReferences == nil {
+		return nil, &errs.Detail{Err: ErrLayerReferenceNotFound, Detail: "the claims set carries trusted-firmware layers and no layer references are given"}
+	}
 
 	flags := OperationalFlags{}
 	if info != nil && info.Flags != nil {
@@ -348,6 +371,17 @@ func Verify(chain []*x509.Certificate, opts *VerifyOptions) (*Evidence, error) {
 	}
 	if err := verifyRootTypePermitted(rootType, opts.PermittedFlags); err != nil {
 		return nil, err
+	}
+
+	// The model the caller registered the device as binds it (section 4.4,
+	// point 2); AppraiseModelLayers has already refused an empty list.
+	var hardware HardwareAppraisal
+	if claimsTFW != nil {
+		bound := &Model{OEMID: opts.LayerReferences[0].OEMID, HWModel: opts.LayerReferences[0].HWModel}
+		hardware, err = AppraiseHardware(claimsTFW, rootType, bound, opts.TierEndorsements)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	// info is non-nil here whenever RequireMeasurement is set: the switch above
@@ -361,7 +395,7 @@ func Verify(chain []*x509.Certificate, opts *VerifyOptions) (*Evidence, error) {
 		return nil, err
 	}
 
-	return &Evidence{TcbInfo: info, Claims: claims, Ueid: ueid, Flags: flags, RootType: rootType, ClaimsV2: claimsV2, ClaimsTrustedFirmware: claimsTFW}, nil
+	return &Evidence{TcbInfo: info, Claims: claims, Ueid: ueid, Flags: flags, RootType: rootType, ClaimsV2: claimsV2, ClaimsTrustedFirmware: claimsTFW, Hardware: hardware}, nil
 }
 
 // VerifyApplicationReference holds a leaf's measurements claim to the

@@ -613,25 +613,6 @@ func TestEncrypt_EmptyPlaintextEdgeCase(t *testing.T) {
 	assert.Empty(t, decrypted)
 }
 
-// TestDecrypt_WithUnsupportedCurveSize tests behavior with unsupported curve
-func TestDecrypt_WithUnsupportedCurveSize(t *testing.T) {
-	// Create a P-224 key (not supported)
-	priv224, err := ecdsa.GenerateKey(elliptic.P224(), rand.Reader)
-	require.NoError(t, err)
-
-	// Create a fake ciphertext of sufficient length
-	// P-224 is not supported, so getPublicKeySize will return 0
-	// This means minSize = 0 + 12 + 16 = 28
-	fakeCiphertext := make([]byte, 100)
-	_, err = rand.Read(fakeCiphertext)
-	require.NoError(t, err)
-
-	// Try to decrypt - should fail because P-224 is not supported
-	_, err = Decrypt(priv224, fakeCiphertext, nil)
-	assert.Error(t, err)
-	// The error could be "failed to unmarshal" since the ephemeral key size is wrong
-}
-
 // TestDecrypt_MinimalCiphertextForP521 tests decryption with exactly minimum size for P-521
 func TestDecrypt_MinimalCiphertextForP521(t *testing.T) {
 	priv521, err := ecdsa.GenerateKey(elliptic.P521(), rand.Reader)

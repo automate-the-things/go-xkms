@@ -36,6 +36,10 @@ var (
 	// key.
 	ErrKeyNotListed = errors.New("kmsplugin: key is not listed for decryption")
 
+	// ErrNotAEAD reports a key whose algorithm is not an AEAD. The plugin
+	// neither seals nor opens under one.
+	ErrNotAEAD = errors.New("kmsplugin: not an AEAD key")
+
 	// ErrAnnotations reports a decrypt request carrying annotations. The
 	// plugin sends none, so a ciphertext that comes back with some is not
 	// one it produced unchanged.

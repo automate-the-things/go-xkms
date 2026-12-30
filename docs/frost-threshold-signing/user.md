@@ -1,6 +1,6 @@
 # FROST Threshold Signing — User Guide
 
-> **Status: NORMATIVE** · Feature: `frost-threshold-signing` · Repo: `go-xkms` · Last verified: 2026-10-12 (#1433)
+> **Status: NORMATIVE** · Feature: `frost-threshold-signing` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## What this is for
 
@@ -31,7 +31,7 @@ A build with FROST support:
 go build -tags frost ./cmd/xkmsctl
 ```
 
-(`make build` alone does not include it — see [`cli.md`](cli.md).)
+(`make build` includes it unless you set `WITH_FROST=0`.)
 
 ## Setting up a 2-of-3 group
 
@@ -125,8 +125,8 @@ xkmsctl frost round2 --key-id treasury-key -m "release v1.2.3" \
   --output share-bob.json
 ```
 
-Anyone (not necessarily a signer) aggregates the shares into the final
-signature and verifies it:
+Any participant whose key directory holds the key, signer or not, aggregates
+the shares into the final signature and verifies it:
 
 ```bash
 xkmsctl frost aggregate --key-id treasury-key -m "release v1.2.3" \
@@ -200,7 +200,7 @@ rather than the CLI's own `openFrostShareBackend`
 — the same fail-closed rule applies one level lower: its internal `pkcs8`
 secret store refuses to persist the wrapping key at all unless you set
 `"allow_plaintext_keys": true` in that backend's config
-(`pkg/xkms/register_frost.go:53`), and you accept that this in-memory,
+(`pkg/xkms/register_frost.go:56`), and you accept that this in-memory,
 per-process store has no other encryption-at-rest layer underneath it (see
 [`engineering.md`](engineering.md)'s "Daemon backend registration" section).
 There is no way to make it silently store the wrapping key in the clear —
@@ -225,11 +225,11 @@ go-xkms#1237.
   encrypted to a recipient key"). Run `frost recipient`, and have the dealer
   generate a new key with `--recipient` for everyone. Delete the old
   plaintext files.
-- **`--key-dir` is per-identity, not per-group.** If you run both `keygen`
-  (dealer) and `import` (participant) commands with the default `--key-dir`,
-  you will overwrite your own participant data with the dealer's export
-  directory contents unless you separate them (`--key-dir` per role, or run
-  each role on a different machine as intended).
+- **`--key-dir` is per-identity, not per-group.** It holds one
+  recipient key, so it can import only the packages encrypted to that key.
+  Give each participant a `--key-dir` of its own, or run each one on a
+  different machine as intended. Dealer-mode `keygen` writes only to
+  `--export-dir`.
 - **`xkmsctl frost` never talks to a server.** `--server` / `--transport`
   are ignored. To keep shares on a server, enable `backends.frost` in
   `xkmsd` and use the network API — see

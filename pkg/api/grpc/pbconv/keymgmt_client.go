@@ -281,11 +281,12 @@ func (c KeyManagementClient) SetKeySafety(ctx context.Context, req *transport.Se
 		return nil, ErrNilRequest
 	}
 	resp, err := c.Client.SetKeySafety(ctx, &pb.SetKeySafetyRequest{
-		KeyId:          req.KeyID,
-		MaxOperations:  req.MaxOperations,
-		MaxBytes:       req.MaxBytes,
-		WarningPercent: req.WarningPercent,
-		Backend:        req.Backend,
+		KeyId:           req.KeyID,
+		MaxOperations:   req.MaxOperations,
+		MaxBytes:        req.MaxBytes,
+		WarningPercent:  req.WarningPercent,
+		RotateAtPercent: req.RotateAtPercent,
+		Backend:         req.Backend,
 	})
 	if err != nil {
 		return nil, err

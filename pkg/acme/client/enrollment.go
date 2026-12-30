@@ -782,7 +782,7 @@ func (c *Client) RequestEndorsementKeyCertificate(ctx context.Context, config *E
 
 	// Ask for the TPM's manufacturer, model and firmware version to be
 	// recorded in the EK certificate's subjectAltName (TCG EK Credential
-	// Profile v2.6 §3.2.9) and for its TPM specification attribute. A later
+	// Profile v2.7 §3.2.9) and for its TPM specification attribute. A later
 	// enroll-01 names the TPM by its manufacturer (TCG DevID v1 r12 §8.1),
 	// and a TPM that needs endorse-01 has no manufacturer EK certificate to
 	// supply any of them from. The CA refuses a request missing any of them.
@@ -846,11 +846,15 @@ func (c *Client) RequestEndorsementKeyCertificate(ctx context.Context, config *E
 			"token", endorseChallenge.Token,
 			"uri", endorseChallenge.URI)
 
-		// Accept the challenge - endorse-01 verification is handled by EAB/server policy
-		// (the verifier returns nil), so no HTTP server setup is needed
-		_, err = c.client.Accept(ctx, endorseChallenge)
-		if err != nil {
-			return nil, caerrors.InternalServerError("endorsement failed: failed to accept challenge: %v", err)
+		// Answer the challenge with EK credential activation (#2875): the
+		// server issues no EK certificate until the TPM proved it holds the
+		// EK. Both steps are POSTs to the challenge, so no listener is opened.
+		activator, ok := config.TPMModule.(EKActivator)
+		if !ok {
+			return nil, caerrors.Wrap(caerrors.Malformed, ErrEKActivationUnsupported, "endorsement failed")
+		}
+		if err := c.activateEndorsement(ctx, activator, endorseChallenge); err != nil {
+			return nil, caerrors.InternalServerError("endorsement failed: EK credential activation: %v", err)
 		}
 
 		c.logger.Debug("endorse-01 challenge accepted, waiting for authorization")
@@ -887,7 +891,7 @@ func (c *Client) RequestEndorsementKeyCertificate(ctx context.Context, config *E
 
 	// Create CSR with the account signer (the CA will issue a certificate
 	// for the EK public key based on the order's permanent identifier)
-	csrDER, err := x509.CreateCertificateRequest(rand.Reader, template, c.accountSigner)
+	csrDER, err := x509.CreateCertificateRequest(rand.Reader, template, c.AccountSigner())
 	if err != nil {
 		return nil, caerrors.BadCSRError("endorsement failed: failed to create CSR: %v", err)
 	}

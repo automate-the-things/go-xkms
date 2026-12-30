@@ -507,3 +507,19 @@ func TestVerifyAcceptsTextLabelsOnLegacyPair(t *testing.T) {
 		t.Fatalf("refused token yielded evidence %+v", ev)
 	}
 }
+
+// TestVerifyAcceptsTextLabelsOnCurrentPair: claims under text labels, which
+// this package does not read, do not stop a current-profile pair from
+// verifying, and the realm profile in claim 265 beside them is still read.
+func TestVerifyAcceptsTextLabelsOnCurrentPair(t *testing.T) {
+	v := newVendor(t)
+	p := newParts(v, t)
+	p.textLabels = true
+	ev, err := Verify(p.build(t), v.options(testChallenge))
+	if err != nil {
+		t.Fatalf("current pair with text-labelled claims: Verify: %v", err)
+	}
+	if ev.PlatformProfile != ProfilePlatform || ev.RealmProfile == "" {
+		t.Fatalf("profiles = %q, %q, want %q and a realm profile", ev.PlatformProfile, ev.RealmProfile, ProfilePlatform)
+	}
+}

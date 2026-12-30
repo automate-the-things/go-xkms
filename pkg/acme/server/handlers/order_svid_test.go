@@ -74,8 +74,9 @@ func newSVIDRootCA(t *testing.T) *ca.CA {
 		BackendForStore: func(string, types.StoreType) (xkms.Backend, error) {
 			return backend, nil
 		},
-		RevocationStore: xkmsstorage.NewMemory(),
-		CertStore:       certStore,
+		RevocationStore:  xkmsstorage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        certStore,
 	})
 	require.NoError(t, err)
 	require.NoError(t, root.Init(context.Background()))
@@ -107,6 +108,16 @@ func setupSVIDService(t *testing.T, tenantDAO *mockTenantDAOSimple) (*RestServic
 		},
 	})
 	require.NoError(t, err)
+	// A provisioned intermediate records its certificate, the one the KMS
+	// slot holds: finalize signs only when the two are the same certificate.
+	tenantPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: tenantCA.Raw}))
+	for _, tenant := range tenantDAO.tenants {
+		for _, intermediate := range tenant.IntermediateCAs {
+			if intermediate.CertificatePEM == "" {
+				intermediate.CertificatePEM = tenantPEM
+			}
+		}
+	}
 
 	purposeKey := svidTenant + "-" + string(kms.KeyPurposeTenantIntermediateCA)
 	service.kmsService = &mockKMSService90{

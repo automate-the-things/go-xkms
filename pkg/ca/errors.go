@@ -7,6 +7,7 @@ package ca
 
 import (
 	"errors"
+	"io/fs"
 
 	"github.com/jeremyhahn/go-xkms/pkg/certsubject"
 )
@@ -34,6 +35,29 @@ var (
 	// creates a root over existing state. The accompanying detail names what
 	// is stored.
 	ErrCAStateExists = errors.New("ca: certificate authority state is already stored")
+
+	// ErrAwaitingIssuedCA is returned by Init and Load of a CA under an
+	// offline root (Identity.CertificateFile) while a child of the root
+	// still waits for the certificate the offline root signs, and joined
+	// with ErrNotInitialized by every operation that needs a working CA.
+	// It is a state, not a failed start: OfflineSigningRequests gives the
+	// requests and ImportIssuedCA takes the signed certificates.
+	ErrAwaitingIssuedCA = errors.New("ca: waiting for the certificates the offline root issues")
+
+	// ErrNotOfflineRoot is returned by OfflineSigningRequests and
+	// ImportIssuedCA on a CA whose root key is on this node.
+	ErrNotOfflineRoot = errors.New("ca: the root is not an offline root")
+
+	// ErrIssuedCARefused is returned by ImportIssuedCA when the certificate
+	// is not one the CA waits for: another key, another root, not a CA, a
+	// path length longer than the identity's, or outside its validity. The
+	// accompanying detail names the reason. Nothing is stored.
+	ErrIssuedCARefused = errors.New("ca: issued CA certificate refused")
+
+	// ErrOfflineRootCertificate is returned by Init when the offline root's
+	// certificate file cannot be read or is not a self-signed CA
+	// certificate for the root identity.
+	ErrOfflineRootCertificate = errors.New("ca: offline root certificate is not usable")
 )
 
 // CSR errors indicate issues with certificate signing requests.
@@ -112,6 +136,9 @@ var (
 	// existing record was readable; errors.Is still matches the wrapped
 	// form.
 	ErrAlreadyRevoked = errors.New("ca: certificate already revoked")
+
+	// ErrRevocationLogPending reports a revocation whose transparency-log append another completer still holds; retry later.
+	ErrRevocationLogPending = errors.New("ca: revocation transparency-log append pending")
 
 	// ErrRevocationRecordCorrupt indicates a persisted revocation record
 	// could not be decoded, or decoded to a serial that does not match the
@@ -334,6 +361,20 @@ func (e *ErrWeakSignatureAlgorithmDetail) Unwrap() error {
 	return ErrWeakSignatureAlgorithm
 }
 
+// profileRefusedError is the refusal of a profile the CA never issues through
+// generic issuance. It matches fs.ErrPermission, so pkg/xkms, which this
+// package imports and which therefore cannot name the refusals, tells one from
+// a profile name that merely does not resolve.
+type profileRefusedError struct {
+	msg string
+}
+
+// Error implements the error interface.
+func (e *profileRefusedError) Error() string { return e.msg }
+
+// Is reports whether target is fs.ErrPermission.
+func (e *profileRefusedError) Is(target error) bool { return target == fs.ErrPermission }
+
 // ErrIdentityNotFound indicates no configured CA identity matches the
 // requested common name.
 type ErrIdentityNotFound struct {
@@ -461,7 +502,7 @@ var (
 
 	// ErrTCGEKTPMIdentityRequired indicates an EK certificate request that
 	// does not name the TPM's manufacturer, model and firmware version, which
-	// TCG EK Credential Profile v2.6 §3.2.9 makes mandatory in the EK
+	// TCG EK Credential Profile v2.7 §3.2.9 makes mandatory in the EK
 	// certificate's subjectAltName.
 	ErrTCGEKTPMIdentityRequired = errors.New("ca: tcg ek certificate requires the tpm manufacturer, model and firmware version")
 
@@ -553,7 +594,23 @@ var (
 	// tcg-ak or tcg-iak profile: an attestation key certificate is issued
 	// only through device enrollment, which proves the key is TPM-resident
 	// (owner ruling 2026, #3013).
-	ErrAKProfileRefused = errors.New("ca: attestation key profiles are issued only through device enrollment")
+	ErrAKProfileRefused error = &profileRefusedError{msg: "ca: attestation key profiles are issued only through device enrollment"}
+	// ErrEKProfileRefused is returned when generic issuance names the tcg-ek
+	// profile, by its name or by a registry key resolving to it: no generic
+	// path takes the credential activation an EK certificate needs (TCG EK
+	// Credential Profile v2.7 §2.2), so the refusal is permanent (#2876).
+	ErrEKProfileRefused error = &profileRefusedError{msg: "ca: the endorsement key profile is not issued through generic issuance; use ACME endorse-01"}
+	// ErrPublisherProfileRefused is returned when issuance names the
+	// publisher profile, by its name or by a registry key resolving to it: a
+	// publisher certificate is issued only for a DNS name a validated ACME
+	// dns-01 authorization proves, and only through SignPublisherCSR
+	// (docs/SPEC.md publisher-identity).
+	ErrPublisherProfileRefused error = &profileRefusedError{msg: "ca: the publisher profile is issued only after an ACME dns-01 validation of its name"}
+	// ErrPublisherKeyResidency is returned by SignPublisherCSR when nothing
+	// proves that the certificate request's key is held in a KMS store: no
+	// bound key is named, or the backend that holds it does not state that
+	// it is one (types.IsKMSStore), as the software backend never does.
+	ErrPublisherKeyResidency = errors.New("ca: a publisher certificate requires a key held in a kms store")
 	// ErrTCGAKResidencyRequired is returned when an AK certificate, which
 	// carries the tcg-cap-verifiedTPMResidency and
 	// tcg-cap-verifiedTPMRestricted policy OIDs, is requested without proof

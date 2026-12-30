@@ -39,12 +39,15 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azkeys"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/importtoken"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
+	"golang.org/x/crypto/cryptobyte"
+	cryptobyte_asn1 "golang.org/x/crypto/cryptobyte/asn1"
 )
 
 // KeyVaultClient defines the interface for Azure Key Vault operations.
@@ -171,6 +174,10 @@ type Backend struct {
 	importTokens *importtoken.Store[*kekBinding]
 	tracker      types.AEADSafetyTracker
 	mu           sync.RWMutex // guards client/secretsClient initialization
+
+	// transport carries the requests of both clients; nil is the SDK's own.
+	// Only a test sets it.
+	transport policy.Transporter
 }
 
 // NewBackend creates a new Azure Key Vault backend instance.
@@ -282,8 +289,16 @@ func (b *Backend) initClient(ctx context.Context) error {
 	}
 
 	var client *azkeys.Client
-
-	if b.hasServicePrincipal() {
+	clientOptions := &azkeys.ClientOptions{ClientOptions: azcore.ClientOptions{Transport: b.transport}}
+	switch {
+	case b.config.Credentials != nil:
+		// The credential source, when set, is the only credential used
+		var err error
+		client, err = azkeys.NewClient(b.config.VaultURL, &tokenCredential{source: b.config.Credentials}, clientOptions)
+		if err != nil {
+			return &errs.Wrapped{Msg: "failed to create Azure Key Vault client", Err: err}
+		}
+	case b.hasServicePrincipal():
 		// Use ClientSecretCredential for service principal authentication
 		// with additional allowed tenants
 		credOptions := &azidentity.ClientSecretCredentialOptions{
@@ -295,11 +310,11 @@ func (b *Backend) initClient(ctx context.Context) error {
 		}
 
 		// Create Azure Key Vault client with ClientSecretCredential
-		client, err = azkeys.NewClient(b.config.VaultURL, cred, nil)
+		client, err = azkeys.NewClient(b.config.VaultURL, cred, clientOptions)
 		if err != nil {
 			return &errs.Wrapped{Msg: "failed to create Azure Key Vault client", Err: err}
 		}
-	} else {
+	default:
 		// Use DefaultAzureCredential for managed identity or other auth methods
 		credOptions := &azidentity.DefaultAzureCredentialOptions{
 			AdditionallyAllowedTenants: []string{"*"},
@@ -310,7 +325,7 @@ func (b *Backend) initClient(ctx context.Context) error {
 		}
 
 		// Create Azure Key Vault client
-		client, err = azkeys.NewClient(b.config.VaultURL, cred, nil)
+		client, err = azkeys.NewClient(b.config.VaultURL, cred, clientOptions)
 		if err != nil {
 			return &errs.Wrapped{Msg: "failed to create Azure Key Vault client", Err: err}
 		}
@@ -561,25 +576,44 @@ func (b *Backend) Sign(attrs *types.KeyAttributes, digest []byte) ([]byte, error
 	}
 
 	if attrs.KeyAlgorithm == x509.ECDSA {
-		return ecdsaResultToDER(resp.Result)
+		return ecdsaResultToDER(resp.Result, algorithm)
 	}
 	return resp.Result, nil
 }
 
-// ecdsaResultToDER normalizes an Azure Key Vault ECDSA signature to ASN.1 DER.
-// Azure returns ES256/384/512 signatures in IEEE-P1363 fixed-width r‖s form, but
-// the crypto.Signer contract (and therefore x509, SSH, and every other consumer)
-// requires ASN.1 DER. Input that is already DER is returned unchanged, so the
-// helper is safe regardless of the client's wire format.
-func ecdsaResultToDER(sig []byte) ([]byte, error) {
-	var probe struct{ R, S *big.Int }
-	if _, err := asn1.Unmarshal(sig, &probe); err == nil {
-		return sig, nil // already ASN.1 DER
+// ecdsaFieldSizes is the size in bytes of r and of s in a signature under
+// each algorithm: the field size of the one curve Key Vault pairs with it.
+var ecdsaFieldSizes = map[azkeys.SignatureAlgorithm]int{
+	azkeys.SignatureAlgorithmES256: 32, // P-256
+	azkeys.SignatureAlgorithmES384: 48, // P-384
+	azkeys.SignatureAlgorithmES512: 66, // P-521
+}
+
+// ecdsaResultToDER normalizes an Azure Key Vault ECDSA signature under
+// algorithm to ASN.1 DER, which the crypto.Signer contract (and therefore
+// x509, SSH, and every other consumer) requires. Key Vault documents one form
+// for the reply, the fixed-width r‖s of RFC 7518 section 3.4, so the length
+// decides and not the first bytes: a reply of exactly twice the curve's field
+// size (64, 96 or 132 bytes) is r‖s, even when it begins with bytes that
+// decode as DER. A DER reply of exactly that length is therefore read as r‖s
+// too; the service sends none, and in DER it takes an r and s that are
+// together some six bytes short. A reply of any other length must be one
+// complete DER SEQUENCE of r and s with nothing after it, which is returned
+// unchanged, or it is refused.
+func ecdsaResultToDER(sig []byte, algorithm azkeys.SignatureAlgorithm) ([]byte, error) {
+	half, ok := ecdsaFieldSizes[algorithm]
+	if !ok {
+		return nil, &errs.Detail{Err: ErrInvalidAlgorithm, Detail: fmt.Sprintf("%s is not an ECDSA algorithm", algorithm)}
 	}
-	if len(sig) == 0 || len(sig)%2 != 0 {
-		return nil, &errs.Message{Msg: fmt.Sprintf("azurekv: unexpected ECDSA signature length %d", len(sig))}
+	if len(sig) != 2*half {
+		var inner cryptobyte.String
+		input := cryptobyte.String(sig)
+		if !input.ReadASN1(&inner, cryptobyte_asn1.SEQUENCE) || !input.Empty() ||
+			!inner.ReadASN1Integer(new(big.Int)) || !inner.ReadASN1Integer(new(big.Int)) || !inner.Empty() {
+			return nil, &errs.Message{Msg: fmt.Sprintf("azurekv: a %d-byte reply is neither the %d-byte r and s of %s nor their DER form", len(sig), 2*half, algorithm)}
+		}
+		return sig, nil
 	}
-	half := len(sig) / 2
 	r := new(big.Int).SetBytes(sig[:half])
 	s := new(big.Int).SetBytes(sig[half:])
 	der, err := asn1.Marshal(struct{ R, S *big.Int }{r, s})
@@ -625,7 +659,7 @@ func (b *Backend) Verify(attrs *types.KeyAttributes, digest, signature []byte) e
 	}
 
 	if resp.Value == nil || !*resp.Value {
-		return ErrSignatureFailed
+		return backend.RejectSignature(ErrSignatureFailed)
 	}
 
 	return nil
@@ -1243,7 +1277,7 @@ func (s *azurekvSigner) Sign(rand io.Reader, digest []byte, opts crypto.SignerOp
 	// Azure returns ECDSA signatures as IEEE-P1363 r‖s; crypto.Signer requires
 	// ASN.1 DER. Normalize so the key works as an x509/SSH signer.
 	if _, ok := s.publicKey.(*ecdsa.PublicKey); ok {
-		return ecdsaResultToDER(resp.Result)
+		return ecdsaResultToDER(resp.Result, algorithm)
 	}
 	return resp.Result, nil
 }

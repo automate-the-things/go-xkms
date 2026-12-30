@@ -38,7 +38,8 @@ type EscrowServicer interface {
 // EscrowKey sends wrapped key material to every configured escrow agent
 // (belt-and-suspenders replication). The caller must have already wrapped
 // the key material with AES-KW or RSA-OAEP: no escrow agent ever receives
-// plaintext key material. Succeeds if at least one agent accepts the key.
+// plaintext key material. When only some agents accept the key, their
+// receipts are returned together with the errors of the others.
 func (s *XKMSService) EscrowKey(ctx context.Context, req *escrow.EscrowRequest) ([]*escrow.EscrowReceipt, error) {
 	if s.escrow == nil {
 		return nil, ErrNotConfigured
@@ -63,7 +64,8 @@ func (s *XKMSService) RecoverKey(ctx context.Context, req *escrow.RecoverRequest
 }
 
 // ListEscrowed returns the aggregated escrow records held across every
-// configured escrow agent.
+// configured escrow agent. When an agent fails, the records of the others are
+// returned together with its error.
 func (s *XKMSService) ListEscrowed(ctx context.Context) ([]escrow.EscrowRecord, error) {
 	if s.escrow == nil {
 		return nil, ErrNotConfigured

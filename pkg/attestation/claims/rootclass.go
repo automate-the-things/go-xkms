@@ -51,8 +51,8 @@ const (
 	BoundaryHypervisor      = "hypervisor"
 	BoundaryInGuestSVSM     = "in-guest-svsm"
 	BoundaryInGuestSoftware = "in-guest-software"
-	// BoundaryParavisorPrefix starts a paravisor boundary; a non-empty
-	// provider follows it.
+	// BoundaryParavisorPrefix starts a paravisor boundary; a provider name
+	// that is not blank or whitespace follows it.
 	BoundaryParavisorPrefix = "paravisor:"
 )
 
@@ -63,7 +63,7 @@ func ValidVTPMBoundary(b string) bool {
 		return true
 	}
 	provider, ok := strings.CutPrefix(b, BoundaryParavisorPrefix)
-	return ok && provider != ""
+	return ok && strings.TrimSpace(provider) != ""
 }
 
 // The host classes: how the host of a virtual TPM protects guest memory.

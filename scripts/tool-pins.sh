@@ -49,6 +49,15 @@ STATICCHECK_VERSION=v0.8.2
 SHELLCHECK_VERSION=v0.11.0
 SHELLCHECK_SHA256_LINUX_AMD64=8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
 SHELLCHECK_SHA256_LINUX_ARM64=12b331c1d2db6b9eb13cfca64306b1b157a86eb69db83023e261eaa7e7c14588
+# The devcontainer's docker CLI, which the Kubernetes harness and the suites
+# drive over the host's socket: the static client of download.docker.com.
+# bookworm's apt docker.io is 20.10 (API 1.41), which a Docker 29 daemon
+# (minimum API 1.44) refuses; this client negotiates the API version with
+# daemons from Docker 25 (API 1.44) to 29. *_SHA256 is that of
+# docker-${DOCKER_CLI_VERSION}.tgz.
+DOCKER_CLI_VERSION=29.10.2
+DOCKER_CLI_SHA256_LINUX_AMD64=6813af07af22b513006ef8c5a06ce9de8e19342274fdd300999ebd11ef5501d9
+DOCKER_CLI_SHA256_LINUX_ARM64=99b00c61e432feedd1c723fb95c9d8b639e7d46948d527346764f467611d205f
 NODE_VERSION=v26.14.0
 NODE_SHA256_LINUX_AMD64=9d71dc178e15eb59247e7acfc863b1ad501d0c8feffbec81ff775d43cfb0e8f1
 NODE_SHA256_LINUX_ARM64=99064162db575e6a4cf77a6c34ea278b41d535808078766ec6ebd833915e872b
@@ -57,6 +66,13 @@ NODE_SHA256_LINUX_ARM64=99064162db575e6a4cf77a6c34ea278b41d535808078766ec6ebd833
 # npm-${NPM_VERSION}.tgz (its sha512 matches the registry dist.integrity).
 NPM_VERSION=11.21.3
 NPM_SHA256=ee5fc68e724c4bdba38db9d96d9c661d4e736e4be7001ae44d2fbbaa52159514
+
+# apksigner, from the Android SDK build-tools, which the Android signing suite
+# runs (test/integration/pkcs11/androidsigning). The SHA-256 is that of
+# build-tools_${ANDROID_BUILD_TOOLS_VERSION}_linux.zip; only the zip's
+# architecture-independent lib/apksigner.jar goes into the image.
+ANDROID_BUILD_TOOLS_VERSION=r36
+ANDROID_BUILD_TOOLS_SHA256=5d9ac77fb6ff43d9da518a337b4fcf8f9097113df531d99ccefe80ef7ce8250b
 
 # Native libraries built from source (release tarballs).
 LIBFIDO2_VERSION=1.16.0

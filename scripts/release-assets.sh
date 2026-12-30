@@ -10,16 +10,20 @@
 #	scripts/release-assets.sh verify          VERSION [NAME...]
 #	scripts/release-assets.sh verify-complete VERSION [NAME...]
 #	scripts/release-assets.sh verify-hashes   VERSION
+#	scripts/release-assets.sh verify-images   VERSION IMAGE...
 #	scripts/release-assets.sh download        DIR [GLOB]
 #	scripts/release-assets.sh upload          FILE...
 #
-# Environment (all required except DRY_RUN; nothing else is read):
+# Environment (all required except DRY_RUN and PER_PUSH; nothing else is
+# read; verify-images reads only PER_PUSH):
 #	RELEASE_API   API root (github.api_url): https://api.github.com on GitHub,
 #	              e.g. http://forge.example.invalid/api/v1 on Gitea
 #	RELEASE_REPO  owner/repo (github.repository)
 #	RELEASE_TAG   the tag whose release is addressed, e.g. v0.11.0-alpha
 #	RELEASE_TOKEN a token allowed to read and write that release's assets
 #	DRY_RUN       when 1, upload prints its decisions and changes nothing
+#	PER_PUSH      when true, the repair command verify-images prints carries
+#	              per_push=true, as release.yml needs for a per-push tag
 # The forge and the upload root are derived from RELEASE_API: the root
 # https://api.github.com is GitHub (uploads to https://uploads.github.com),
 # every other root is a Gitea (uploads under RELEASE_API).
@@ -39,7 +43,7 @@
 # through the API, never against what this run happens to have built.
 set -euo pipefail
 
-usage() { sed -n '3,25p' "$0" >&2; exit 2; }
+usage() { sed -n '3,29p' "$0" >&2; exit 2; }
 
 need_env() {
 	local v
@@ -102,11 +106,13 @@ release_id() {
 
 # expected VERSION — the asset names the build matrix produces. This is the
 # one statement of the matrix outside the workflow; keep it in step with the
-# `include:` list of build-binaries in .github/workflows/release.yml.
+# `include:` list of build-binaries in .github/workflows/release.yml and with
+# the binaries its "for binary in" loop renames and uploads (every matrix leg
+# builds all three). test/scripts/release-assets.test.sh checks the binaries.
 cmd_expected() {
 	local version="$1" arch binary variant
 	for arch in amd64 arm64; do
-		for binary in xkmsctl xkmsd; do
+		for binary in xkmsctl xkmsd xkms-kubernetes-kms; do
 			for variant in "" "-fips"; do
 				echo "${binary}-${version}-linux-${arch}${variant}"
 				echo "${binary}-${version}-linux-${arch}${variant}.sha256"
@@ -256,6 +262,103 @@ cmd_verify_hashes() {
 	echo "release ${RELEASE_TAG}: every pinned asset matches its .sha256"
 }
 
+# The platforms release.yml's build-docker and build-docker-cli push;
+# internal/buildgates/release_images_test.go fails when they differ.
+IMAGE_PLATFORMS=(linux/amd64 linux/arm64)
+# Attempts per image, and the seconds one attempt may take. The waits between
+# attempts are 5 s and 10 s, so an image costs at most 105 s and the pair
+# stays well inside the 10 minutes of verify-release-assets.
+IMAGE_ATTEMPTS=3
+IMAGE_TIMEOUT=30
+
+# image_platforms — reads an image index on stdin and prints its platforms,
+# one os/arch per line. Exit 1 with the reason on stderr when stdin is not
+# JSON or not an image index.
+image_platforms() {
+	python3 -c '
+import json, sys
+try:
+    index = json.load(sys.stdin)
+except ValueError:
+    sys.exit("not JSON")
+entries = index.get("manifests") if isinstance(index, dict) else None
+if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
+    sys.exit("JSON, but not a multi-platform image index")
+for e in entries:
+    p = e.get("platform")
+    if isinstance(p, dict):
+        print("{}/{}".format(p.get("os"), p.get("architecture")))
+'
+}
+
+# verify_image REF — ask the registry for REF. Prints one line per finding
+# and returns 1 unless REF is there for every platform. Only the registry's
+# own "REF: not found" counts as a missing image; every other failure is
+# retried and then named as an error, never read as present or as missing.
+verify_image() {
+	local ref="$1" attempt=0 rc problem platform platforms dir
+	dir="$(mktemp -d)"
+	while :; do
+		attempt=$((attempt + 1))
+		rc=0
+		timeout "$IMAGE_TIMEOUT" docker buildx imagetools inspect --raw "$ref" \
+			>"${dir}/out" 2>"${dir}/err" || rc=$?
+		if [ "$rc" -eq 0 ]; then
+			if platforms="$(image_platforms <"${dir}/out" 2>"${dir}/err")"; then
+				break
+			fi
+			problem="unreadable answer from the registry ($(tail -n 1 "${dir}/err"))"
+		elif [ "$rc" -eq 124 ]; then
+			problem="no answer from the registry within ${IMAGE_TIMEOUT}s"
+		elif grep -qF -- "${ref}: not found" "${dir}/err"; then
+			rm -rf "$dir"
+			echo "missing: ${ref}"
+			return 1
+		else
+			problem="registry error (exit ${rc}): $(tail -n 1 "${dir}/err")"
+		fi
+		if [ "$attempt" -ge "$IMAGE_ATTEMPTS" ]; then
+			rm -rf "$dir"
+			echo "error: ${ref}: ${problem}; ${attempt} attempts, image state unknown"
+			return 1
+		fi
+		sleep $((attempt * 5))
+	done
+	rm -rf "$dir"
+	rc=0
+	for platform in "${IMAGE_PLATFORMS[@]}"; do
+		if ! grep -qx -- "$platform" <<<"$platforms"; then
+			echo "missing: ${ref} ${platform}"
+			rc=1
+		fi
+	done
+	[ "$rc" -ne 0 ] || echo "ok: ${ref} (${IMAGE_PLATFORMS[*]})"
+	return "$rc"
+}
+
+# verify-images VERSION IMAGE... — exit 1 naming every IMAGE (registry/owner/
+# name) the registry lacks at VERSION, or lacks for one of IMAGE_PLATFORMS.
+# It asks the registry and not the job results: a job cancelled after its
+# push has published its image.
+cmd_verify_images() {
+	local version="$1" image rc=0 per_push=""
+	shift
+	for image in "$@"; do
+		verify_image "${image}:${version}" || rc=1
+	done
+	if [ "$rc" -ne 0 ]; then
+		[ "${PER_PUSH:-false}" != true ] || per_push=" -f per_push=true"
+		cat >&2 <<-EOF
+			release v${version}: a container image is missing or could not be checked (listed above)
+			after an "error:" line alone, re-run this job first; to build and push the images again:
+			  gh workflow run release.yml --ref main -f tag=v${version}${per_push}
+			that run also moves the images' "latest" tag to ${version}: if a newer release exists, dispatch the newest one again afterwards
+		EOF
+		return 1
+	fi
+	echo "release v${version}: every container image is in the registry for ${IMAGE_PLATFORMS[*]}"
+}
+
 download_asset() {
 	# download_asset ID URL DEST — on Gitea the download URL honours the
 	# token header; on GitHub a private asset's browser URL does not, so it
@@ -366,6 +469,7 @@ sdk)             [ $# -eq 1 ] || usage; cmd_sdk "$@" ;;
 verify)          [ $# -ge 1 ] || usage; cmd_verify "$@" ;;
 verify-complete) [ $# -ge 1 ] || usage; cmd_verify_complete "$@" ;;
 verify-hashes)   [ $# -eq 1 ] || usage; cmd_verify_hashes "$@" ;;
+verify-images)   [ $# -ge 2 ] || usage; cmd_verify_images "$@" ;;
 hashed)          [ $# -eq 1 ] || usage; cmd_hashed "$@" ;;
 download)        [ $# -ge 1 ] || usage; cmd_download "$@" ;;
 upload)          [ $# -ge 1 ] || usage; cmd_upload "$@" ;;

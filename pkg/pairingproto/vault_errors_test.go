@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/jeremyhahn/go-xkms/pkg/staticpw"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -101,4 +102,40 @@ func TestVaultErrorCode_NotAVaultError(t *testing.T) {
 	_, ok = VaultErrorCode(nil)
 	assert.False(t, ok)
 	assert.ErrorIs(t, MapRPCError(&RPCError{Code: -32999}), ErrProtocolError)
+}
+
+// TestVaultErrorCode_EmbeddedVaultRefusal proves the phone side can encode a
+// refusal of the vault it embeds: the vault refuses with its own typed
+// errors (staticpw), and each must find its wire code, bare or wrapped.
+func TestVaultErrorCode_EmbeddedVaultRefusal(t *testing.T) {
+	cases := []struct {
+		vault error
+		code  int
+	}{
+		{staticpw.ErrVaultNotInitialized, ErrorCodeVaultNotInitialized},
+		{staticpw.ErrVaultCredentialRejected, ErrorCodeVaultCredentialRejected},
+		{staticpw.ErrVaultInvalidCredential, ErrorCodeVaultInvalidCredential},
+		{staticpw.ErrVaultFactorNotFound, ErrorCodeVaultFactorNotFound},
+		{staticpw.ErrVaultLastFactor, ErrorCodeVaultLastFactor},
+		{staticpw.ErrVaultRecoveryFactor, ErrorCodeVaultRecoveryFactor},
+		{staticpw.ErrVaultPasskeyExists, ErrorCodeVaultPasskeyExists},
+		{staticpw.ErrVaultKeyExists, ErrorCodeVaultKeyExists},
+		{staticpw.ErrVaultRelyingPartyMismatch, ErrorCodeVaultRelyingPartyMismatch},
+		{staticpw.ErrVaultPasskeyUnavailable, ErrorCodeVaultPasskeyUnavailable},
+		{staticpw.ErrStoreLocked, ErrorCodeVaultLocked},
+	}
+	for _, tc := range cases {
+		t.Run(tc.vault.Error(), func(t *testing.T) {
+			code, ok := VaultErrorCode(tc.vault)
+			require.True(t, ok, "the vault's refusal has no wire code")
+			assert.Equal(t, tc.code, code)
+
+			code, ok = VaultErrorCode(fmt.Errorf("unlock: %w", tc.vault))
+			require.True(t, ok, "a wrapped vault refusal keeps its code")
+			assert.Equal(t, tc.code, code)
+
+			// The code maps back to the sentinel the desktop matches.
+			assert.ErrorIs(t, MapRPCError(&RPCError{Code: code}), vaultSentinel(t, code))
+		})
+	}
 }

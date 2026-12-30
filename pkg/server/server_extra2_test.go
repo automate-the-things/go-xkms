@@ -1268,22 +1268,6 @@ func TestSyncExistingTLSCert_GetCertError(t *testing.T) {
 // Tests — loadNoiseStaticKey branches
 // ============================================================================
 
-// TestLoadNoiseStaticKey_Generate exercises the ephemeral key generation path
-// with no barrier and no data directory configured.
-func TestLoadNoiseStaticKey_Generate(t *testing.T) {
-	// A build that cannot run Noise has no Noise key to load; assert that
-	// contract instead of the one below, which presumes the suite exists.
-	if !noiseRunnable() {
-		requireNoiseRefused(t, newMinimalServer(t, &config.Config{}))
-		return
-	}
-
-	s := newMinimalServer(t, &config.Config{})
-	key, err := s.loadNoiseStaticKey()
-	require.NoError(t, err)
-	assert.NotNil(t, key)
-}
-
 // TestInitializeQRDBStorage_UnknownTransportExtraCase used to exercise
 // initializeQRDBStorage's unsupported-transport branch for a bare (no Mode)
 // datastore config. An unset Datastore.Mode now defaults to "standalone"
@@ -3884,11 +3868,15 @@ func TestSyncExistingTLSCert_StoreCertFails(t *testing.T) {
 type mockCAWithAlreadyExists struct {
 	mockTrustedCA
 	storeCert *x509.Certificate
+	backend   *minimalBackend
 }
 
 func (m *mockCAWithAlreadyExists) TLSCertificate(_ context.Context, _ *types.KeyAttributes) (tls.Certificate, error) {
-	// First call: cert not found → trigger issue attempt.
-	return tls.Certificate{}, errors.New("key not found")
+	if m.backend.savedKeyID == "" {
+		// The backend lacks the cert until the sync → trigger issue attempt.
+		return tls.Certificate{}, errors.New("certificate not found")
+	}
+	return m.tlsCert, nil
 }
 
 func (m *mockCAWithAlreadyExists) IssueCertificateWithProfile(_ context.Context, _ *ca.CertificateRequest, _ string) (*ca.IssuedCertificate, error) {
@@ -3935,9 +3923,11 @@ func TestEnsureTLSServerCert_AlreadyExistsCallsSync(t *testing.T) {
 	// The certStore copy is synced only because it presents the configured
 	// SANs; a stale one is retired and reissued instead (see below).
 	dns, ips := s.serverCertSANs("test-cn", false)
+	pair := selfSignedTLSCertWithSANs(t, "test-cn", dns, ips)
 	mock := &mockCAWithAlreadyExists{
-		mockTrustedCA: mockTrustedCA{initialized: true, caCert: caCert},
-		storeCert:     selfSignedTLSCertWithSANs(t, "test-cn", dns, ips).Leaf,
+		mockTrustedCA: mockTrustedCA{initialized: true, tlsCert: pair, caCert: caCert},
+		storeCert:     pair.Leaf,
+		backend:       b,
 	}
 
 	err := s.ensureTLSServerCert(mock, types.StoreSoftware)

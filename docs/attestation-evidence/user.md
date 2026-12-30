@@ -1,6 +1,6 @@
 # Attestation Evidence — User Guide
 
-> **Status: NORMATIVE** · Feature: `attestation-evidence` · Repo: `go-xkms` · Last verified: 2026-10-01
+> **Status: NORMATIVE** · Feature: `attestation-evidence` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## Verify a TPM quote from a remote machine
 
@@ -23,7 +23,8 @@ nonce you sent.
 ## Reading failures
 
 `errors.Is(err, evidence.ErrForged)` means the evidence is wrong: treat it
-as an incident. `errors.Is(err, evidence.ErrAbsent)` means a check could
+as an incident. A log that does not parse is neither class:
+`errors.Is(err, evidence.ErrEventLogMalformed)` matches it. `errors.Is(err, evidence.ErrAbsent)` means a check could
 not run (missing nonce, no anchors, an unaccepted bank): fix collection or
 configuration. `err.Error()` names the check and the reason.
 
@@ -31,4 +32,5 @@ configuration. `err.Error()` names the check and the reason.
 
 `ParseEKCertificateChain` accepts the DER certificate or a PEM bundle with
 intermediates; `VerifyEKCertificate` needs the TPM manufacturers' roots.
-There is no mode without anchors.
+There is no mode without anchors. A CA certificate is refused: an endorsement
+key certificate is an end-entity certificate.

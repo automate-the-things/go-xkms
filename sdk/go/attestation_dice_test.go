@@ -30,16 +30,19 @@ import (
 // into the canonical implementation. Assignability in both directions is what
 // rules that out.
 var (
-	_ dice.Evidence         = xkms.DICEEvidence{}
-	_ xkms.DICEEvidence     = dice.Evidence{}
-	_ dice.VerifyOptions    = xkms.DICEVerifyOptions{}
-	_ dice.TcbInfo          = xkms.DICETcbInfo{}
-	_ dice.FWID             = xkms.DICEFWID{}
-	_ dice.OperationalFlags = xkms.DICEOperationalFlags{}
-	_ dice.Ueid             = xkms.DICEUeid{}
-	_ dice.ClaimsSet        = xkms.DICEClaimsSet{}
-	_ dice.LayerReference   = xkms.DICELayerReference{}
-	_ dice.OEMID            = xkms.DICEOEMID{}
+	_ dice.Evidence          = xkms.DICEEvidence{}
+	_ xkms.DICEEvidence      = dice.Evidence{}
+	_ dice.VerifyOptions     = xkms.DICEVerifyOptions{}
+	_ dice.TcbInfo           = xkms.DICETcbInfo{}
+	_ dice.FWID              = xkms.DICEFWID{}
+	_ dice.OperationalFlags  = xkms.DICEOperationalFlags{}
+	_ dice.Ueid              = xkms.DICEUeid{}
+	_ dice.ClaimsSet         = xkms.DICEClaimsSet{}
+	_ dice.LayerReference    = xkms.DICELayerReference{}
+	_ dice.OEMID             = xkms.DICEOEMID{}
+	_ dice.TierEndorsement   = xkms.DICETierEndorsement{}
+	_ dice.Model             = xkms.DICEModel{}
+	_ dice.HardwareAppraisal = xkms.DICEHardwareAppraisal{}
 )
 
 // Every DICEVerifyOptions field is one an SDK consumer can set: a field whose
@@ -51,6 +54,8 @@ func TestDICEVerifyOptionsFieldsAreSettableFromTheSDK(t *testing.T) {
 		xkms.DICEEvidence{}, xkms.DICEVerifyOptions{}, xkms.DICETcbInfo{}, xkms.DICEFWID{},
 		xkms.DICEOperationalFlags{}, xkms.DICEUeid{}, xkms.DICEClaimsSet{}, xkms.DICEClaimsSetV2{},
 		xkms.DICERootType(0), xkms.DICELayerReference{}, xkms.DICEOEMID{}, xkms.DICEClaimsSetTrustedFirmware{},
+		xkms.DICETierEndorsement{}, xkms.DICEModel{}, xkms.DICECryptoTier(0), xkms.DICEHardwareAppraisal{},
+		xkms.DICEHardwareClaim(0),
 	} {
 		aliased[reflect.TypeOf(v)] = true
 	}
@@ -271,6 +276,16 @@ func TestDICEErrorsAreTheCanonicalSentinels(t *testing.T) {
 		{"application evidence mismatch", xkms.ErrDICEApplicationEvidenceMismatch, dice.ErrApplicationEvidenceMismatch},
 		{"invalid application reference", xkms.ErrDICEInvalidApplicationReference, dice.ErrInvalidApplicationReference},
 		{"measurements shape", xkms.ErrDICEMeasurementsShape, dice.ErrMeasurementsShape},
+		{"eat profile claims", xkms.ErrDICEEATProfileClaims, dice.ErrEATProfileClaims},
+		{"malformed oemid", xkms.ErrDICEMalformedOemid, dice.ErrMalformedOemid},
+		{"malformed hwmodel", xkms.ErrDICEMalformedHwmodel, dice.ErrMalformedHwmodel},
+		{"duplicate layer", xkms.ErrDICEDuplicateLayer, dice.ErrDuplicateLayer},
+		{"layer reference not found", xkms.ErrDICELayerReferenceNotFound, dice.ErrLayerReferenceNotFound},
+		{"layer set mismatch", xkms.ErrDICELayerSetMismatch, dice.ErrLayerSetMismatch},
+		{"layer mismatch", xkms.ErrDICELayerMismatch, dice.ErrLayerMismatch},
+		{"malformed layer reference", xkms.ErrDICEMalformedLayerReference, dice.ErrMalformedLayerReference},
+		{"unknown crypto tier", xkms.ErrDICEUnknownCryptoTier, dice.ErrUnknownCryptoTier},
+		{"conflicting tier endorsement", xkms.ErrDICEConflictingTierEndorsement, dice.ErrConflictingTierEndorsement},
 	}
 
 	for _, pair := range pairs {
@@ -278,6 +293,23 @@ func TestDICEErrorsAreTheCanonicalSentinels(t *testing.T) {
 			assert.Same(t, pair.pkg, pair.sdk, "the SDK re-exports a copy rather than the sentinel")
 		})
 	}
+}
+
+func TestDICEAppraiseHardwareIsReachableFromTheSDK(t *testing.T) {
+	model := xkms.DICEModel{OEMID: xkms.DICEOEMID{PEN: 29377}, HWModel: []byte{0x00, 0x0C, 0x04}}
+	claims := &xkms.DICEClaimsSetTrustedFirmware{OEMID: model.OEMID, HWModel: model.HWModel}
+	endorsements := []xkms.DICETierEndorsement{{Model: model, Tier: xkms.DICECryptoTierSecureElement}}
+
+	got, err := xkms.DICEAppraiseHardware(claims, xkms.DICERootTypeHardware, &model, endorsements)
+	require.NoError(t, err)
+	assert.Equal(t, xkms.DICEHardwareAppraisal{Claim: xkms.DICEHardwareAffirming, Endorsed: true, Tier: xkms.DICECryptoTierSecureElement}, got)
+
+	got, err = xkms.DICEAppraiseHardware(claims, xkms.DICERootTypeSoftware, &model, endorsements)
+	require.NoError(t, err)
+	assert.Equal(t, xkms.DICEHardwareContraindicated, got.Claim)
+
+	_, err = xkms.DICEAppraiseHardware(claims, xkms.DICERootTypeHardware, &model, []xkms.DICETierEndorsement{{Model: model, Tier: 6}})
+	require.ErrorIs(t, err, xkms.ErrDICEUnknownCryptoTier)
 }
 
 func TestDICERootTypeIsReachableFromTheSDK(t *testing.T) {

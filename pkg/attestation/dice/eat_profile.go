@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"crypto/subtle"
+	"crypto/x509"
 	"encoding/asn1"
 	"encoding/hex"
 	"slices"
@@ -81,6 +82,11 @@ const (
 
 	// tfwName is the profile's CoSWID software-name and entity-name.
 	tfwName = "tfw"
+
+	// ueidMinLen and ueidMaxLen bound the UEID's length, type byte included:
+	// RFC 9711 §4.2.1's CBOR type is a byte string of 7 to 33 bytes.
+	ueidMinLen = 7
+	ueidMaxLen = 33
 )
 
 // tfwLayerNames are the profile's fs-names in the order a device lists them
@@ -91,6 +97,17 @@ var tfwLayerNames = []string{"boot", "fw", "app", "s", "m7", "ta"}
 // beside the nonce. submods (266) is allowed only for the security-event
 // record.
 var tfwRequiredClaims = []int64{ClaimUeid, ClaimOemid, ClaimHwmodel, ClaimEatProfile, ClaimMeasurements}
+
+// profileDecMode is uccsDecMode with tags allowed: it reads a claims set
+// whole so that checkClaimTags, not the decoder, refuses a tagged claim and
+// names it.
+var profileDecMode = mustUccsDecMode(cbor.DecOptions{
+	DupMapKey:       cbor.DupMapKeyEnforcedAPF,
+	IndefLength:     cbor.IndefLengthForbidden,
+	TagsMd:          cbor.TagsAllowed,
+	UTF8:            cbor.UTF8RejectInvalid,
+	MaxNestedLevels: cborMaxNestedLevels,
+})
 
 // ProfileVersion names the rules a claims set is read by.
 type ProfileVersion int
@@ -287,18 +304,6 @@ type LayerEvidence struct {
 	Layers []Layer
 }
 
-// VerifyClaimsSetTrustedFirmware checks a claims set naming the
-// trusted-firmware profile and returns its claims.
-//
-// The set must carry exactly {10, 256, 258, 259, 265, 273}, plus 266 only for
-// the security-event record, which is checked as version 2 checks it, with
-// securityEventRecord when non-nil. A missing or extra claim is
-// ErrEATProfileClaims. The nonce must be 32 bytes, oemid a PEN or a random
-// 16-byte OEM ID, hwmodel 3 bytes, and measurements one evidence CoSWID of
-// the profile's layers (ParseLayerEvidence).
-//
-// Like VerifyClaimsSetV2 it does not authenticate the set: the caller reads
-// it only from an anchored leaf, as Verify does.
 // canonicalClaimsCBOR refuses a claim, or a whole claims set, that is not in
 // core deterministic encoding (RFC 8949 §4.2.1), so a trusted-firmware claims
 // set has exactly one encoding (§5).
@@ -317,9 +322,22 @@ func canonicalClaimsCBOR(raw []byte, what string) error {
 	return nil
 }
 
-// verifyClaimsSetEncoding refuses a trusted-firmware claims set whose map,
-// as the leaf carries it, is not in core deterministic encoding: claims out
-// of key order, or a header longer than it needs.
+// VerifyClaimsSetTrustedFirmware checks a claims set naming the
+// trusted-firmware profile and returns its claims.
+//
+// The set must carry exactly {10, 256, 258, 259, 265, 273}, plus 266 only for
+// the security-event record, which is checked as version 2 checks it, with
+// securityEventRecord when non-nil. A missing or extra claim is
+// ErrEATProfileClaims. Each claim must be in core deterministic encoding
+// (ErrMalformedClaimsSet), and so must the whole set when ParseClaimsSet read
+// it: the set is held to the encoding it was read from. The nonce must be 32 bytes, the UEID 7 to 33 bytes
+// (ErrMalformedUeid), oemid a PEN or a random 16-byte OEM ID, hwmodel 3 bytes,
+// and measurements one evidence CoSWID of the profile's layers
+// (ParseLayerEvidence). A security-event record given for a set without 266
+// is ErrMalformedSubmods: the record has no digest to be held to.
+//
+// Like VerifyClaimsSetV2 it does not authenticate the set: the caller reads
+// it only from an anchored leaf, as Verify does.
 func VerifyClaimsSetTrustedFirmware(claims *ClaimsSet, securityEventRecord []byte) (*ClaimsSetTrustedFirmware, error) {
 	if claims == nil {
 		return nil, ErrNilClaimsSet
@@ -358,9 +376,19 @@ func VerifyClaimsSetTrustedFirmware(claims *ClaimsSet, securityEventRecord []byt
 		}
 	}
 
+	if claims.nonDeterministic {
+		return nil, &errs.Detail{Err: ErrMalformedClaimsSet, Detail: "the claims set was read from an encoding that is not core deterministic"}
+	}
+
 	ueid, err := claims.Ueid()
 	if err != nil {
 		return nil, err
+	}
+	if len(ueid) < ueidMinLen || len(ueid) > ueidMaxLen {
+		return nil, &errs.Detail{
+			Err:    ErrMalformedUeid,
+			Detail: "the UEID is " + strconv.Itoa(len(ueid)) + " bytes, and RFC 9711 §4.2.1 allows 7 to 33",
+		}
 	}
 	oemid, err := decodeOemid(claims.Other[ClaimOemid])
 	if err != nil {
@@ -384,6 +412,14 @@ func VerifyClaimsSetTrustedFirmware(claims *ClaimsSet, securityEventRecord []byt
 
 	raw, present := claims.Other[ClaimSubmods]
 	if !present {
+		if securityEventRecord != nil {
+			// Only the a6 digest binds a record to this device and this
+			// challenge (§8): a record with nothing to bind it is unverified.
+			return nil, &errs.Detail{
+				Err:    ErrMalformedSubmods,
+				Detail: "a security-event record was supplied and the claims set carries no submods digest to bind it",
+			}
+		}
 		return result, nil
 	}
 	submods, err := decodeSubmods(raw)
@@ -691,6 +727,11 @@ func AppraiseLayers(evidence *LayerEvidence, references []refvalue.SoftwareTag) 
 	if reference == nil {
 		return &errs.Detail{Err: ErrLayerReferenceNotFound, Detail: "tag-id " + hex.EncodeToString(evidence.TagID)}
 	}
+	// A manifest entry with no file of its own, such as a CoSWID whose files
+	// are nested in a directory, lists the tag-id and is not a reference.
+	if len(reference.Files) == 0 {
+		return &errs.Detail{Err: ErrLayerReferenceNotFound, Detail: "tag-id " + hex.EncodeToString(evidence.TagID) + " names a manifest entry with no files"}
+	}
 	// The evidence carries the reference's tag-version (§6): the same tag-id
 	// at another version is another release of the image.
 	if int64(reference.TagVersion) != evidence.TagVersion {
@@ -714,11 +755,15 @@ func AppraiseLayers(evidence *LayerEvidence, references []refvalue.SoftwareTag) 
 		want[file.FsName] = file.Digest
 	}
 
+	// Each reference name is matched once: a layer sent twice cannot stand
+	// in for one the evidence lacks.
 	sameSet := len(want) == len(evidence.Layers)
+	matched := make(map[string]bool, len(want))
 	for _, layer := range evidence.Layers {
-		if _, present := want[layer.FsName]; !present {
+		if _, present := want[layer.FsName]; !present || matched[layer.FsName] {
 			sameSet = false
 		}
+		matched[layer.FsName] = true
 	}
 	if !sameSet {
 		return &errs.Detail{Err: ErrLayerSetMismatch, Detail: "evidence " + layerNames(evidence.Layers) + ", reference " + fileNames(reference.Files)}
@@ -764,10 +809,13 @@ func fileNames(files []refvalue.SoftwareFile) string {
 
 // verifyProfileClaims checks a claims set that carries eat_profile or
 // submods by the rules its profile chooses. A set naming an OID is read by
-// the trusted-firmware rules, its layers left to the caller's appraisal
-// (AppraiseModelLayers); every other set is read by VerifyClaimsSetV2
-// exactly as before.
-func verifyProfileClaims(claims *ClaimsSet, opts *VerifyOptions) (*ClaimsSetV2, *ClaimsSetTrustedFirmware, error) {
+// the trusted-firmware rules: the leaf must carry a P-256 key and be signed
+// with ecdsa-with-SHA256 (§5, §6.3.7) and the claims set's encoding in the
+// leaf must be core deterministic (§6.3.4); its layers are left to the
+// caller's appraisal (AppraiseModelLayers, which Verify runs when
+// VerifyOptions.LayerReferences is set). Every other set is read by
+// VerifyClaimsSetV2 exactly as before.
+func verifyProfileClaims(leaf *x509.Certificate, claims *ClaimsSet, opts *VerifyOptions) (*ClaimsSetV2, *ClaimsSetTrustedFirmware, error) {
 	if !isOIDProfile(claims) {
 		claimsV2, err := VerifyClaimsSetV2(claims, opts.SecurityEventRecord)
 		return claimsV2, nil, err
@@ -776,5 +824,37 @@ func verifyProfileClaims(claims *ClaimsSet, opts *VerifyOptions) (*ClaimsSetV2, 
 	if err != nil {
 		return nil, nil, err
 	}
+	if err := verifyDeviceKey(leaf); err != nil {
+		return nil, nil, err
+	}
+	if err := verifyDeviceSignature(leaf); err != nil {
+		return nil, nil, err
+	}
+	uccs, err := uccsBytesFromCertificate(leaf)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := deterministicClaim(uccs, "the claims set"); err != nil {
+		return nil, nil, err
+	}
 	return nil, claimsTFW, nil
+}
+
+// deterministicClaim refuses data that is not one CBOR item in core
+// deterministic encoding (RFC 8949 §4.2.1), the only encoding the profile
+// accepts (§5, §6.3.4). Tags are read here so the check sees the claim
+// as sent; checkClaimTags refuses them.
+func deterministicClaim(data []byte, what string) error {
+	var decoded any
+	if err := profileDecMode.Unmarshal(data, &decoded); err != nil {
+		return &errs.Joined{Lead: ErrMalformedClaimsSet, Detail: what + " is not one CBOR item", Cause: err}
+	}
+	encoded, err := uccsEncMode.Marshal(decoded)
+	if err != nil {
+		return &errs.Joined{Lead: ErrMalformedClaimsSet, Detail: what + " does not re-encode", Cause: err}
+	}
+	if !bytes.Equal(encoded, data) {
+		return &errs.Detail{Err: ErrMalformedClaimsSet, Detail: what + " is not in core deterministic encoding"}
+	}
+	return nil
 }
