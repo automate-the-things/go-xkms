@@ -78,7 +78,7 @@ func TestGetTLSCertificateWithFullSetup(t *testing.T) {
 
 	t.Run("gets TLS certificate successfully", func(t *testing.T) {
 		// Generate key
-		_, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+		_, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 			KeyId:   "tls-test-key",
 			Backend: "software",
 			KeyType: "rsa", Algorithm: "rsa",
@@ -92,7 +92,7 @@ func TestGetTLSCertificateWithFullSetup(t *testing.T) {
 		cert := createTLSTestCert(t)
 		certPEM := encodeCertToPEM(cert)
 
-		_, err = service.SaveCert(context.Background(), &pb.SaveCertRequest{
+		_, err = service.SaveCert(systemCallerCtx(), &pb.SaveCertRequest{
 			KeyId:   "tls-test-key",
 			CertPem: certPEM,
 		})
@@ -101,7 +101,7 @@ func TestGetTLSCertificateWithFullSetup(t *testing.T) {
 		}
 
 		// Save cert chain
-		_, err = service.SaveCertChain(context.Background(), &pb.SaveCertChainRequest{
+		_, err = service.SaveCertChain(systemCallerCtx(), &pb.SaveCertChainRequest{
 			KeyId:        "tls-test-key",
 			CertChainPem: []string{certPEM},
 		})
@@ -112,7 +112,7 @@ func TestGetTLSCertificateWithFullSetup(t *testing.T) {
 		// Now get TLS certificate - this may still fail at GetTLSCertificate
 		// because the key and cert may not be properly associated, but we're
 		// testing the code path
-		_, err = service.GetTLSCertificate(context.Background(), &pb.GetTLSCertificateRequest{
+		_, err = service.GetTLSCertificate(systemCallerCtx(), &pb.GetTLSCertificateRequest{
 			KeyId:   "tls-test-key",
 			Backend: "software",
 		})
@@ -137,7 +137,7 @@ func TestFindKeyAttributes(t *testing.T) {
 	defer xkms.Reset()
 
 	// Generate a key first
-	_, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "find-attrs-key",
 		Backend: "software",
 		KeyType: "ecdsa", Algorithm: "ecdsa",
@@ -153,7 +153,7 @@ func TestFindKeyAttributes(t *testing.T) {
 			t.Fatalf("Failed to get backend: %v", err)
 		}
 
-		attrs, err := xkms.FindKeyAttributes(context.Background(), ks, "find-attrs-key")
+		attrs, err := xkms.FindKeyAttributes(systemCallerCtx(), ks, "find-attrs-key")
 		if err != nil {
 			t.Fatalf("FindKeyAttributes failed: %v", err)
 		}
@@ -169,7 +169,7 @@ func TestFindKeyAttributes(t *testing.T) {
 			t.Fatalf("Failed to get backend: %v", err)
 		}
 
-		_, err = xkms.FindKeyAttributes(context.Background(), ks, "nonexistent-key")
+		_, err = xkms.FindKeyAttributes(systemCallerCtx(), ks, "nonexistent-key")
 		if err == nil {
 			t.Error("Expected error for nonexistent key")
 		}
@@ -185,7 +185,7 @@ func TestGenerateKeyWithAllCurves(t *testing.T) {
 
 	for _, curve := range curves {
 		t.Run("generates key with curve "+curve, func(t *testing.T) {
-			resp, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+			resp, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 				KeyId:   "curve-test-" + curve,
 				Backend: "software",
 				KeyType: "ecdsa", Algorithm: "ecdsa",
@@ -211,7 +211,7 @@ func TestGenerateKeyWithAllRSASizes(t *testing.T) {
 
 	for _, size := range sizes {
 		t.Run("generates RSA key with size", func(t *testing.T) {
-			resp, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+			resp, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 				KeyId:   "rsa-size-test",
 				Backend: "software",
 				KeyType: "rsa", Algorithm: "rsa",
@@ -378,7 +378,7 @@ func TestGenerateKeyRSADefaultSize(t *testing.T) {
 	defer xkms.Reset()
 
 	t.Run("generates RSA key with default size when not specified", func(t *testing.T) {
-		resp, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+		resp, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 			KeyId:   "rsa-default-size",
 			Backend: "software",
 			KeyType: "rsa", Algorithm: "rsa",
@@ -400,7 +400,7 @@ func TestGenerateKeyECDSADefaultCurve(t *testing.T) {
 	defer xkms.Reset()
 
 	t.Run("generates ECDSA key with default curve when not specified", func(t *testing.T) {
-		resp, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+		resp, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 			KeyId:   "ecdsa-default-curve",
 			Backend: "software",
 			KeyType: "ecdsa", Algorithm: "ecdsa",

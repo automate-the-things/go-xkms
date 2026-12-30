@@ -68,7 +68,7 @@ func TestInvokeMethod_PIVDomainSentinel(t *testing.T) {
 	defer cleanupXKMS()
 
 	params := json.RawMessage(`{"backend": "software"}`)
-	_, err := server.InvokeMethod(context.Background(), "xkms.listPIVSlots", params)
+	_, err := server.InvokeMethod(systemCallerCtx(), "xkms.listPIVSlots", params)
 	require.Error(t, err)
 
 	var keyErr *KeyOpError

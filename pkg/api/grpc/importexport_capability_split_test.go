@@ -299,7 +299,7 @@ func setupCapabilitySplitService(t *testing.T, backendName string, ks xkms.Backe
 func TestGRPC_ImportOnlyBackend_ImportsThroughEveryRPC(t *testing.T) {
 	ks := newGRPCProviderBackedKeyStore(newGRPCImportOnlyProvider(t), types.StoreAWSKMS)
 	service := setupCapabilitySplitService(t, "import-only", ks)
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	params, err := service.GetImportParameters(ctx, &pb.GetImportParametersRequest{
 		KeyId: "grpc-import-only-key", Backend: "import-only",

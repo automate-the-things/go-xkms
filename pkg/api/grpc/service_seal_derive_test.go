@@ -102,7 +102,7 @@ func TestAttestKey_SoftwareBackendDoesNotSupportAttestation(t *testing.T) {
 	defer xkms.Reset()
 
 	// Generate a key first
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:     "attest-test-key",
 		Backend:   "software",
 		Algorithm: "ECDSA",
@@ -111,7 +111,7 @@ func TestAttestKey_SoftwareBackendDoesNotSupportAttestation(t *testing.T) {
 	require.NoError(t, err)
 
 	// Try to attest - software backend doesn't support attestation
-	_, err = svc.AttestKey(context.Background(), &pb.AttestKeyRequest{
+	_, err = svc.AttestKey(systemCallerCtx(), &pb.AttestKeyRequest{
 		Backend: "software",
 		KeyId:   "attest-test-key",
 	})

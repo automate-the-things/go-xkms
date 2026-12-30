@@ -57,7 +57,7 @@ func mcpCall(
 	t.Helper()
 	raw, err := json.Marshal(params)
 	require.NoError(t, err)
-	return handler(context.Background(), &JSONRPCRequest{
+	return handler(systemCallerCtx(), &JSONRPCRequest{
 		JSONRPC: "2.0", Method: method, Params: raw, ID: 1,
 	})
 }
@@ -1020,7 +1020,7 @@ func TestDecodeSignature(t *testing.T) {
 // the condition this test exists to pin.
 func TestHandleVerify_MalformedSignature_WireCodeThroughInvokeMethod(t *testing.T) {
 	server := createTestServer(t)
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	genParamsJSON, err := json.Marshal(GenerateKeyParams{
 		KeyID: "verify-malformed-sig-key", Backend: "software",

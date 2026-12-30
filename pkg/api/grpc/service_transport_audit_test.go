@@ -292,7 +292,7 @@ func TestEncryptAsym_HashNONERefusedNotPanic(t *testing.T) {
 	service := setupExtendedTest(t)
 	defer xkms.Reset()
 
-	_, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "none-hash-key",
 		Backend: "software",
 		KeyType: "rsa", Algorithm: "rsa",
@@ -301,7 +301,7 @@ func TestEncryptAsym_HashNONERefusedNotPanic(t *testing.T) {
 	require.NoError(t, err)
 
 	for _, spelling := range []string{"NONE", "none", "None"} {
-		resp, err := service.EncryptAsym(context.Background(), &pb.EncryptAsymRequest{
+		resp, err := service.EncryptAsym(systemCallerCtx(), &pb.EncryptAsymRequest{
 			KeyId:     "none-hash-key",
 			Backend:   "software",
 			Plaintext: []byte("test data"),
@@ -319,7 +319,7 @@ func TestEncryptAsym_HashNONERefusedNotPanic(t *testing.T) {
 
 	// The service is still serving: the refusals returned, they did not unwind
 	// the goroutine.
-	resp, err := service.EncryptAsym(context.Background(), &pb.EncryptAsymRequest{
+	resp, err := service.EncryptAsym(systemCallerCtx(), &pb.EncryptAsymRequest{
 		KeyId:     "none-hash-key",
 		Backend:   "software",
 		Plaintext: []byte("test data"),
@@ -359,7 +359,7 @@ func TestGenerateKey_SymmetricAlgorithmNames(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.algorithm, func(t *testing.T) {
 			keyID := "sym-" + tc.algorithm
-			resp, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+			resp, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 				KeyId:     keyID,
 				Backend:   "software",
 				KeyType:   "secret",
@@ -370,7 +370,7 @@ func TestGenerateKey_SymmetricAlgorithmNames(t *testing.T) {
 			assert.Empty(t, resp.PublicKeyPem, "a symmetric key has no public half")
 
 			// The cipher the request named is the cipher that was created.
-			list, err := service.ListKeys(context.Background(), &pb.ListKeysRequest{Backend: "software"})
+			list, err := service.ListKeys(systemCallerCtx(), &pb.ListKeysRequest{Backend: "software"})
 			require.NoError(t, err)
 
 			var found bool
@@ -418,7 +418,7 @@ func TestListKeys_KeyTypeRenderedAsName(t *testing.T) {
 	service := setupExtendedTest(t)
 	defer xkms.Reset()
 
-	_, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:     "typed-key",
 		Backend:   "software",
 		KeyType:   "signing",
@@ -427,7 +427,7 @@ func TestListKeys_KeyTypeRenderedAsName(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	list, err := service.ListKeys(context.Background(), &pb.ListKeysRequest{Backend: "software"})
+	list, err := service.ListKeys(systemCallerCtx(), &pb.ListKeysRequest{Backend: "software"})
 	require.NoError(t, err)
 
 	var found bool
@@ -445,7 +445,7 @@ func TestListKeys_KeyTypeRenderedAsName(t *testing.T) {
 	require.True(t, found, "the generated key must be listed")
 
 	// GetKey renders it the same way.
-	got, err := service.GetKey(context.Background(), &pb.GetKeyRequest{
+	got, err := service.GetKey(systemCallerCtx(), &pb.GetKeyRequest{
 		KeyId:   "typed-key",
 		Backend: "software",
 	})

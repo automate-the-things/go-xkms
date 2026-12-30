@@ -126,7 +126,7 @@ func TestInvokeMethod_SealStore_NotConfigured(t *testing.T) {
 			server := createTestServer(t)
 			defer cleanupXKMS()
 
-			_, err := server.InvokeMethod(context.Background(), tc.method, json.RawMessage(tc.params))
+			_, err := server.InvokeMethod(systemCallerCtx(), tc.method, json.RawMessage(tc.params))
 			require.Error(t, err)
 
 			var keyErr *KeyOpError
@@ -208,7 +208,7 @@ func TestInvokeMethod_SealStore_SecretNotFound(t *testing.T) {
 	server.xkmsService.SetPlatformStore(newFakeSealStore())
 
 	t.Run("get", func(t *testing.T) {
-		_, err := server.InvokeMethod(context.Background(), "sealStore.get", json.RawMessage(`{"name":"missing"}`))
+		_, err := server.InvokeMethod(systemCallerCtx(), "sealStore.get", json.RawMessage(`{"name":"missing"}`))
 		require.Error(t, err)
 		var keyErr *KeyOpError
 		require.ErrorAs(t, err, &keyErr)
@@ -217,7 +217,7 @@ func TestInvokeMethod_SealStore_SecretNotFound(t *testing.T) {
 	})
 
 	t.Run("delete", func(t *testing.T) {
-		_, err := server.InvokeMethod(context.Background(), "sealStore.delete", json.RawMessage(`{"name":"missing"}`))
+		_, err := server.InvokeMethod(systemCallerCtx(), "sealStore.delete", json.RawMessage(`{"name":"missing"}`))
 		require.Error(t, err)
 		var keyErr *KeyOpError
 		require.ErrorAs(t, err, &keyErr)
@@ -235,7 +235,7 @@ func TestInvokeMethod_SealStore_CredentialNamespace(t *testing.T) {
 	server.xkmsService.SetPlatformStore(store)
 
 	t.Run("credential refused", func(t *testing.T) {
-		result, err := server.InvokeMethod(context.Background(), "sealStore.get", json.RawMessage(`{"name":"credentials/db-password"}`))
+		result, err := server.InvokeMethod(systemCallerCtx(), "sealStore.get", json.RawMessage(`{"name":"credentials/db-password"}`))
 		assert.Nil(t, result)
 		var keyErr *KeyOpError
 		require.ErrorAs(t, err, &keyErr)
@@ -244,7 +244,7 @@ func TestInvokeMethod_SealStore_CredentialNamespace(t *testing.T) {
 	})
 
 	t.Run("platform secret readable", func(t *testing.T) {
-		result, err := server.InvokeMethod(context.Background(), "sealStore.get", json.RawMessage(`{"name":"vault-token"}`))
+		result, err := server.InvokeMethod(systemCallerCtx(), "sealStore.get", json.RawMessage(`{"name":"vault-token"}`))
 		require.NoError(t, err)
 		resp, ok := result.(*transport.SealStoreGetResponse)
 		require.True(t, ok, "unexpected result type %T", result)
@@ -264,7 +264,7 @@ func TestInvokeMethod_SealStore_ResealFailed(t *testing.T) {
 	store.err = seal.ErrResealFailed
 	server.xkmsService.SetPlatformStore(store)
 
-	_, err := server.InvokeMethod(context.Background(), "sealStore.reseal", json.RawMessage(`{"name":"k"}`))
+	_, err := server.InvokeMethod(systemCallerCtx(), "sealStore.reseal", json.RawMessage(`{"name":"k"}`))
 	require.Error(t, err)
 
 	var keyErr *KeyOpError
@@ -282,13 +282,13 @@ func TestInvokeMethod_SealStore_Success(t *testing.T) {
 	server.xkmsService.SetPlatformStore(newFakeSealStore())
 
 	t.Run("put", func(t *testing.T) {
-		result, err := server.InvokeMethod(context.Background(), "sealStore.put", json.RawMessage(`{"name":"k","secret":"c2VjcmV0"}`))
+		result, err := server.InvokeMethod(systemCallerCtx(), "sealStore.put", json.RawMessage(`{"name":"k","secret":"c2VjcmV0"}`))
 		require.NoError(t, err)
 		require.NotNil(t, result)
 	})
 
 	t.Run("get", func(t *testing.T) {
-		result, err := server.InvokeMethod(context.Background(), "sealStore.get", json.RawMessage(`{"name":"k"}`))
+		result, err := server.InvokeMethod(systemCallerCtx(), "sealStore.get", json.RawMessage(`{"name":"k"}`))
 		require.NoError(t, err)
 		resp, ok := result.(*transport.SealStoreGetResponse)
 		require.True(t, ok)
@@ -296,7 +296,7 @@ func TestInvokeMethod_SealStore_Success(t *testing.T) {
 	})
 
 	t.Run("list", func(t *testing.T) {
-		result, err := server.InvokeMethod(context.Background(), "sealStore.list", json.RawMessage(`{}`))
+		result, err := server.InvokeMethod(systemCallerCtx(), "sealStore.list", json.RawMessage(`{}`))
 		require.NoError(t, err)
 		resp, ok := result.(*transport.SealStoreListResponse)
 		require.True(t, ok)
@@ -304,7 +304,7 @@ func TestInvokeMethod_SealStore_Success(t *testing.T) {
 	})
 
 	t.Run("status", func(t *testing.T) {
-		result, err := server.InvokeMethod(context.Background(), "sealStore.status", json.RawMessage(`{}`))
+		result, err := server.InvokeMethod(systemCallerCtx(), "sealStore.status", json.RawMessage(`{}`))
 		require.NoError(t, err)
 		resp, ok := result.(*transport.SealStoreStatusResponse)
 		require.True(t, ok)
@@ -312,13 +312,13 @@ func TestInvokeMethod_SealStore_Success(t *testing.T) {
 	})
 
 	t.Run("reseal", func(t *testing.T) {
-		result, err := server.InvokeMethod(context.Background(), "sealStore.reseal", json.RawMessage(`{"name":"k"}`))
+		result, err := server.InvokeMethod(systemCallerCtx(), "sealStore.reseal", json.RawMessage(`{"name":"k"}`))
 		require.NoError(t, err)
 		require.NotNil(t, result)
 	})
 
 	t.Run("delete", func(t *testing.T) {
-		result, err := server.InvokeMethod(context.Background(), "sealStore.delete", json.RawMessage(`{"name":"k"}`))
+		result, err := server.InvokeMethod(systemCallerCtx(), "sealStore.delete", json.RawMessage(`{"name":"k"}`))
 		require.NoError(t, err)
 		require.NotNil(t, result)
 	})

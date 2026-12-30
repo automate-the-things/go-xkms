@@ -604,7 +604,7 @@ func TestImportKeySymmetricRoundTripsThroughARealBackend(t *testing.T) {
 	service := setupFinalGapsTest(t)
 	defer xkms.Reset()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	const keyID = "grpc-symmetric-import"
 
 	material := make([]byte, 32)

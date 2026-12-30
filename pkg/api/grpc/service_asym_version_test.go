@@ -14,7 +14,6 @@
 package grpc
 
 import (
-	"context"
 	"testing"
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
@@ -71,7 +70,7 @@ func TestService_EncryptAsym(t *testing.T) {
 	defer xkms.Reset()
 
 	t.Run("returns error for missing key_id", func(t *testing.T) {
-		_, err := service.EncryptAsym(context.Background(), &pb.EncryptAsymRequest{
+		_, err := service.EncryptAsym(systemCallerCtx(), &pb.EncryptAsymRequest{
 			Backend:   "software",
 			Plaintext: []byte("test data"),
 		})
@@ -88,7 +87,7 @@ func TestService_EncryptAsym(t *testing.T) {
 	})
 
 	t.Run("returns error for missing backend", func(t *testing.T) {
-		_, err := service.EncryptAsym(context.Background(), &pb.EncryptAsymRequest{
+		_, err := service.EncryptAsym(systemCallerCtx(), &pb.EncryptAsymRequest{
 			KeyId:     "test-key",
 			Plaintext: []byte("test data"),
 		})
@@ -105,7 +104,7 @@ func TestService_EncryptAsym(t *testing.T) {
 	})
 
 	t.Run("returns error for missing plaintext", func(t *testing.T) {
-		_, err := service.EncryptAsym(context.Background(), &pb.EncryptAsymRequest{
+		_, err := service.EncryptAsym(systemCallerCtx(), &pb.EncryptAsymRequest{
 			KeyId:   "test-key",
 			Backend: "software",
 		})
@@ -122,7 +121,7 @@ func TestService_EncryptAsym(t *testing.T) {
 	})
 
 	t.Run("returns error for nonexistent backend", func(t *testing.T) {
-		_, err := service.EncryptAsym(context.Background(), &pb.EncryptAsymRequest{
+		_, err := service.EncryptAsym(systemCallerCtx(), &pb.EncryptAsymRequest{
 			KeyId:     "test-key",
 			Backend:   "nonexistent",
 			Plaintext: []byte("test data"),
@@ -140,7 +139,7 @@ func TestService_EncryptAsym(t *testing.T) {
 	})
 
 	t.Run("returns error for nonexistent key", func(t *testing.T) {
-		_, err := service.EncryptAsym(context.Background(), &pb.EncryptAsymRequest{
+		_, err := service.EncryptAsym(systemCallerCtx(), &pb.EncryptAsymRequest{
 			KeyId:     "nonexistent-key",
 			Backend:   "software",
 			Plaintext: []byte("test data"),
@@ -159,7 +158,7 @@ func TestService_EncryptAsym(t *testing.T) {
 
 	t.Run("encrypts data with RSA key and default hash", func(t *testing.T) {
 		// Generate RSA key first
-		_, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+		_, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 			KeyId:   "rsa-asym-key",
 			Backend: "software",
 			KeyType: "rsa", Algorithm: "rsa",
@@ -170,7 +169,7 @@ func TestService_EncryptAsym(t *testing.T) {
 		}
 
 		// Encrypt with RSA key
-		resp, err := service.EncryptAsym(context.Background(), &pb.EncryptAsymRequest{
+		resp, err := service.EncryptAsym(systemCallerCtx(), &pb.EncryptAsymRequest{
 			KeyId:     "rsa-asym-key",
 			Backend:   "software",
 			Plaintext: []byte("test data to encrypt"),
@@ -186,7 +185,7 @@ func TestService_EncryptAsym(t *testing.T) {
 
 	t.Run("encrypts data with RSA key and SHA256 hash", func(t *testing.T) {
 		// Generate RSA key first
-		_, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+		_, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 			KeyId:   "rsa-asym-key-sha256",
 			Backend: "software",
 			KeyType: "rsa", Algorithm: "rsa",
@@ -197,7 +196,7 @@ func TestService_EncryptAsym(t *testing.T) {
 		}
 
 		// Encrypt with RSA key using SHA256
-		resp, err := service.EncryptAsym(context.Background(), &pb.EncryptAsymRequest{
+		resp, err := service.EncryptAsym(systemCallerCtx(), &pb.EncryptAsymRequest{
 			KeyId:     "rsa-asym-key-sha256",
 			Backend:   "software",
 			Plaintext: []byte("test data to encrypt"),
@@ -214,7 +213,7 @@ func TestService_EncryptAsym(t *testing.T) {
 
 	t.Run("encrypts data with RSA key and SHA384 hash", func(t *testing.T) {
 		// Generate RSA key first
-		_, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+		_, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 			KeyId:   "rsa-asym-key-sha384",
 			Backend: "software",
 			KeyType: "rsa", Algorithm: "rsa",
@@ -225,7 +224,7 @@ func TestService_EncryptAsym(t *testing.T) {
 		}
 
 		// Encrypt with RSA key using SHA384
-		resp, err := service.EncryptAsym(context.Background(), &pb.EncryptAsymRequest{
+		resp, err := service.EncryptAsym(systemCallerCtx(), &pb.EncryptAsymRequest{
 			KeyId:     "rsa-asym-key-sha384",
 			Backend:   "software",
 			Plaintext: []byte("test data to encrypt"),
@@ -242,7 +241,7 @@ func TestService_EncryptAsym(t *testing.T) {
 
 	t.Run("encrypts data with RSA key and SHA512 hash", func(t *testing.T) {
 		// Generate RSA key first
-		_, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+		_, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 			KeyId:   "rsa-asym-key-sha512",
 			Backend: "software",
 			KeyType: "rsa", Algorithm: "rsa",
@@ -253,7 +252,7 @@ func TestService_EncryptAsym(t *testing.T) {
 		}
 
 		// Encrypt with RSA key using SHA512
-		resp, err := service.EncryptAsym(context.Background(), &pb.EncryptAsymRequest{
+		resp, err := service.EncryptAsym(systemCallerCtx(), &pb.EncryptAsymRequest{
 			KeyId:     "rsa-asym-key-sha512",
 			Backend:   "software",
 			Plaintext: []byte("test data to encrypt"),
@@ -270,7 +269,7 @@ func TestService_EncryptAsym(t *testing.T) {
 
 	t.Run("rejects RSA OAEP with SHA-1 hash", func(t *testing.T) {
 		// Generate RSA key first
-		_, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+		_, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 			KeyId:   "rsa-asym-key-sha1",
 			Backend: "software",
 			KeyType: "rsa", Algorithm: "rsa",
@@ -281,7 +280,7 @@ func TestService_EncryptAsym(t *testing.T) {
 		}
 
 		// SHA-1 OAEP must be rejected — F-14 security policy.
-		_, err = service.EncryptAsym(context.Background(), &pb.EncryptAsymRequest{
+		_, err = service.EncryptAsym(systemCallerCtx(), &pb.EncryptAsymRequest{
 			KeyId:     "rsa-asym-key-sha1",
 			Backend:   "software",
 			Plaintext: []byte("test data to encrypt"),
@@ -298,7 +297,7 @@ func TestService_EncryptAsym(t *testing.T) {
 	// which hash was actually used.
 	t.Run("unknown hash is refused, not defaulted", func(t *testing.T) {
 		// Generate RSA key first
-		_, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+		_, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 			KeyId:   "rsa-asym-key-unknown-hash",
 			Backend: "software",
 			KeyType: "rsa", Algorithm: "rsa",
@@ -308,7 +307,7 @@ func TestService_EncryptAsym(t *testing.T) {
 			t.Fatalf("Failed to generate RSA key: %v", err)
 		}
 
-		resp, err := service.EncryptAsym(context.Background(), &pb.EncryptAsymRequest{
+		resp, err := service.EncryptAsym(systemCallerCtx(), &pb.EncryptAsymRequest{
 			KeyId:     "rsa-asym-key-unknown-hash",
 			Backend:   "software",
 			Plaintext: []byte("test data to encrypt"),
@@ -327,7 +326,7 @@ func TestService_EncryptAsym(t *testing.T) {
 
 	t.Run("returns error for EC key (not supported)", func(t *testing.T) {
 		// Generate EC key first
-		_, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+		_, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 			KeyId:   "ec-asym-key",
 			Backend: "software",
 			KeyType: "ecdsa", Algorithm: "ecdsa",
@@ -338,7 +337,7 @@ func TestService_EncryptAsym(t *testing.T) {
 		}
 
 		// Try to encrypt with EC key (should fail)
-		_, err = service.EncryptAsym(context.Background(), &pb.EncryptAsymRequest{
+		_, err = service.EncryptAsym(systemCallerCtx(), &pb.EncryptAsymRequest{
 			KeyId:     "ec-asym-key",
 			Backend:   "software",
 			Plaintext: []byte("test data to encrypt"),
@@ -362,7 +361,7 @@ func TestService_EncryptAsym(t *testing.T) {
 
 	t.Run("returns error for Ed25519 key (not supported)", func(t *testing.T) {
 		// Generate Ed25519 key first
-		_, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+		_, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 			KeyId:   "ed25519-asym-key",
 			Backend: "software",
 			KeyType: "ed25519", Algorithm: "ed25519",
@@ -372,7 +371,7 @@ func TestService_EncryptAsym(t *testing.T) {
 		}
 
 		// Try to encrypt with Ed25519 key (should fail)
-		_, err = service.EncryptAsym(context.Background(), &pb.EncryptAsymRequest{
+		_, err = service.EncryptAsym(systemCallerCtx(), &pb.EncryptAsymRequest{
 			KeyId:     "ed25519-asym-key",
 			Backend:   "software",
 			Plaintext: []byte("test data to encrypt"),

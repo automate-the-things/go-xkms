@@ -85,7 +85,7 @@ func TestVerifyErrorPaths(t *testing.T) {
 	defer xkms.Reset()
 
 	t.Run("returns error for missing key_id", func(t *testing.T) {
-		_, err := service.Verify(context.Background(), &pb.VerifyRequest{
+		_, err := service.Verify(systemCallerCtx(), &pb.VerifyRequest{
 			Backend:   "software",
 			Data:      []byte("test data"),
 			Signature: []byte("signature"),
@@ -103,7 +103,7 @@ func TestVerifyErrorPaths(t *testing.T) {
 	})
 
 	t.Run("returns error for missing backend", func(t *testing.T) {
-		_, err := service.Verify(context.Background(), &pb.VerifyRequest{
+		_, err := service.Verify(systemCallerCtx(), &pb.VerifyRequest{
 			KeyId:     "test-key",
 			Data:      []byte("test data"),
 			Signature: []byte("signature"),
@@ -123,7 +123,7 @@ func TestVerifyErrorPaths(t *testing.T) {
 	t.Run("returns error for missing data", func(t *testing.T) {
 		// First create an RSA key so we can test the empty data path
 		// (Ed25519 allows empty data per RFC 8032, so we need a non-Ed25519 key)
-		_, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+		_, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 			KeyId:   "test-rsa-for-verify-empty-data",
 			Backend: "software",
 			KeyType: "RSA", Algorithm: "RSA",
@@ -133,7 +133,7 @@ func TestVerifyErrorPaths(t *testing.T) {
 			t.Fatalf("Failed to generate RSA key: %v", err)
 		}
 
-		_, err = service.Verify(context.Background(), &pb.VerifyRequest{
+		_, err = service.Verify(systemCallerCtx(), &pb.VerifyRequest{
 			KeyId:     "test-rsa-for-verify-empty-data",
 			Backend:   "software",
 			Signature: []byte("signature"),
@@ -151,7 +151,7 @@ func TestVerifyErrorPaths(t *testing.T) {
 	})
 
 	t.Run("returns error for missing signature", func(t *testing.T) {
-		_, err := service.Verify(context.Background(), &pb.VerifyRequest{
+		_, err := service.Verify(systemCallerCtx(), &pb.VerifyRequest{
 			KeyId:   "test-key",
 			Backend: "software",
 			Data:    []byte("test data"),
@@ -169,7 +169,7 @@ func TestVerifyErrorPaths(t *testing.T) {
 	})
 
 	t.Run("returns error for non-existent key", func(t *testing.T) {
-		_, err := service.Verify(context.Background(), &pb.VerifyRequest{
+		_, err := service.Verify(systemCallerCtx(), &pb.VerifyRequest{
 			KeyId:     "non-existent-key",
 			Backend:   "software",
 			Data:      []byte("test data"),
@@ -194,7 +194,7 @@ func TestSignErrorPaths(t *testing.T) {
 	defer xkms.Reset()
 
 	t.Run("returns error for missing key_id", func(t *testing.T) {
-		_, err := service.Sign(context.Background(), &pb.SignRequest{
+		_, err := service.Sign(systemCallerCtx(), &pb.SignRequest{
 			Backend: "software",
 			Data:    []byte("test data"),
 		})
@@ -211,7 +211,7 @@ func TestSignErrorPaths(t *testing.T) {
 	})
 
 	t.Run("returns error for missing backend", func(t *testing.T) {
-		_, err := service.Sign(context.Background(), &pb.SignRequest{
+		_, err := service.Sign(systemCallerCtx(), &pb.SignRequest{
 			KeyId: "test-key",
 			Data:  []byte("test data"),
 		})
@@ -230,7 +230,7 @@ func TestSignErrorPaths(t *testing.T) {
 	t.Run("returns error for missing data", func(t *testing.T) {
 		// First create an RSA key so we can test the empty data path
 		// (Ed25519 allows empty data per RFC 8032, so we need a non-Ed25519 key)
-		_, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+		_, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 			KeyId:   "test-rsa-for-empty-data",
 			Backend: "software",
 			KeyType: "RSA", Algorithm: "RSA",
@@ -240,7 +240,7 @@ func TestSignErrorPaths(t *testing.T) {
 			t.Fatalf("Failed to generate RSA key: %v", err)
 		}
 
-		_, err = service.Sign(context.Background(), &pb.SignRequest{
+		_, err = service.Sign(systemCallerCtx(), &pb.SignRequest{
 			KeyId:   "test-rsa-for-empty-data",
 			Backend: "software",
 		})
@@ -257,7 +257,7 @@ func TestSignErrorPaths(t *testing.T) {
 	})
 
 	t.Run("returns error for non-existent key", func(t *testing.T) {
-		_, err := service.Sign(context.Background(), &pb.SignRequest{
+		_, err := service.Sign(systemCallerCtx(), &pb.SignRequest{
 			KeyId:   "non-existent-key",
 			Backend: "software",
 			Data:    []byte("test data"),
@@ -1172,7 +1172,7 @@ func TestVerifyWithEd25519Key(t *testing.T) {
 	defer xkms.Reset()
 
 	// Generate Ed25519 key
-	_, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "ed25519-verify-test",
 		Backend: "software",
 		KeyType: "ed25519", Algorithm: "ed25519",
@@ -1184,7 +1184,7 @@ func TestVerifyWithEd25519Key(t *testing.T) {
 	testData := []byte("test data for ed25519 signature")
 
 	// Sign data
-	signResp, err := service.Sign(context.Background(), &pb.SignRequest{
+	signResp, err := service.Sign(systemCallerCtx(), &pb.SignRequest{
 		KeyId:   "ed25519-verify-test",
 		Backend: "software",
 		Data:    testData,
@@ -1194,7 +1194,7 @@ func TestVerifyWithEd25519Key(t *testing.T) {
 	}
 
 	// Verify signature
-	verifyResp, err := service.Verify(context.Background(), &pb.VerifyRequest{
+	verifyResp, err := service.Verify(systemCallerCtx(), &pb.VerifyRequest{
 		KeyId:     "ed25519-verify-test",
 		Backend:   "software",
 		Data:      testData,
@@ -1216,7 +1216,7 @@ func TestListKeysPagination(t *testing.T) {
 
 	// Generate multiple keys
 	for i := 0; i < 5; i++ {
-		_, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+		_, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 			KeyId:   "pagination-key-" + string(rune('a'+i)),
 			Backend: "software",
 			KeyType: "ecdsa", Algorithm: "ecdsa",
@@ -1228,7 +1228,7 @@ func TestListKeysPagination(t *testing.T) {
 	}
 
 	// Test with limit
-	resp, err := service.ListKeys(context.Background(), &pb.ListKeysRequest{
+	resp, err := service.ListKeys(systemCallerCtx(), &pb.ListKeysRequest{
 		Backend: "software",
 		Limit:   2,
 	})
@@ -1241,7 +1241,7 @@ func TestListKeysPagination(t *testing.T) {
 	}
 
 	// Test with offset
-	resp2, err := service.ListKeys(context.Background(), &pb.ListKeysRequest{
+	resp2, err := service.ListKeys(systemCallerCtx(), &pb.ListKeysRequest{
 		Backend: "software",
 		Offset:  2,
 		Limit:   2,
@@ -1255,7 +1255,7 @@ func TestListKeysPagination(t *testing.T) {
 	}
 
 	// Test with offset beyond total
-	resp3, err := service.ListKeys(context.Background(), &pb.ListKeysRequest{
+	resp3, err := service.ListKeys(systemCallerCtx(), &pb.ListKeysRequest{
 		Backend: "software",
 		Offset:  100,
 		Limit:   10,
@@ -1413,7 +1413,7 @@ func TestSignWithSHA512Hash(t *testing.T) {
 	defer xkms.Reset()
 
 	// Generate RSA key
-	_, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "sha512-sign-test",
 		Backend: "software",
 		KeyType: "rsa", Algorithm: "rsa",
@@ -1424,7 +1424,7 @@ func TestSignWithSHA512Hash(t *testing.T) {
 	}
 
 	// Sign with SHA512
-	resp, err := service.Sign(context.Background(), &pb.SignRequest{
+	resp, err := service.Sign(systemCallerCtx(), &pb.SignRequest{
 		KeyId:   "sha512-sign-test",
 		Backend: "software",
 		Data:    []byte("test data for SHA512"),
@@ -1445,7 +1445,7 @@ func TestVerifyWithSHA512Hash(t *testing.T) {
 	defer xkms.Reset()
 
 	// Generate RSA key
-	_, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "sha512-verify-test",
 		Backend: "software",
 		KeyType: "rsa", Algorithm: "rsa",
@@ -1458,7 +1458,7 @@ func TestVerifyWithSHA512Hash(t *testing.T) {
 	testData := []byte("test data for SHA512 verify")
 
 	// Sign
-	signResp, err := service.Sign(context.Background(), &pb.SignRequest{
+	signResp, err := service.Sign(systemCallerCtx(), &pb.SignRequest{
 		KeyId:   "sha512-verify-test",
 		Backend: "software",
 		Data:    testData,
@@ -1469,7 +1469,7 @@ func TestVerifyWithSHA512Hash(t *testing.T) {
 	}
 
 	// Verify
-	verifyResp, err := service.Verify(context.Background(), &pb.VerifyRequest{
+	verifyResp, err := service.Verify(systemCallerCtx(), &pb.VerifyRequest{
 		KeyId:     "sha512-verify-test",
 		Backend:   "software",
 		Data:      testData,
@@ -1491,7 +1491,7 @@ func TestGenerateKeyWithDefaultKeySize(t *testing.T) {
 	defer xkms.Reset()
 
 	// Generate RSA key with no key size specified
-	resp, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	resp, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "default-keysize-test",
 		Backend: "software",
 		KeyType: "rsa", Algorithm: "rsa",
@@ -1512,7 +1512,7 @@ func TestGenerateKeyECDSAWithDefaultCurve(t *testing.T) {
 	defer xkms.Reset()
 
 	// Generate ECDSA key with no curve specified
-	resp, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	resp, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "default-curve-test",
 		Backend: "software",
 		KeyType: "ecdsa", Algorithm: "ecdsa",
@@ -1532,7 +1532,7 @@ func TestGenerateSymmetricKeyWithAES128(t *testing.T) {
 	service := setupFinalGapsTest(t)
 	defer xkms.Reset()
 
-	resp, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	resp, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:     "aes128-test",
 		Backend:   "software",
 		KeyType:   "symmetric",
@@ -1553,7 +1553,7 @@ func TestGenerateSymmetricKeyWithAES192(t *testing.T) {
 	service := setupFinalGapsTest(t)
 	defer xkms.Reset()
 
-	resp, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	resp, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:     "aes192-test",
 		Backend:   "software",
 		KeyType:   "symmetric",
@@ -1574,7 +1574,7 @@ func TestGenerateSymmetricKeyWithDefaultSize(t *testing.T) {
 	service := setupFinalGapsTest(t)
 	defer xkms.Reset()
 
-	resp, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	resp, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:     "sym-default-size-test",
 		Backend:   "software",
 		KeyType:   "symmetric",
@@ -1596,7 +1596,7 @@ func TestRotateKeyWithRSA(t *testing.T) {
 	defer xkms.Reset()
 
 	// Generate RSA key
-	genResp, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	genResp, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "rsa-rotate-test",
 		Backend: "software",
 		KeyType: "rsa", Algorithm: "rsa",
@@ -1609,7 +1609,7 @@ func TestRotateKeyWithRSA(t *testing.T) {
 	originalPubKey := genResp.PublicKeyPem
 
 	// Rotate the key
-	rotateResp, err := service.RotateKey(context.Background(), &pb.RotateKeyRequest{
+	rotateResp, err := service.RotateKey(systemCallerCtx(), &pb.RotateKeyRequest{
 		KeyId:   "rsa-rotate-test",
 		Backend: "software",
 	})
@@ -1628,7 +1628,7 @@ func TestGetKeyWithRSA(t *testing.T) {
 	defer xkms.Reset()
 
 	// Generate RSA key
-	_, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "get-rsa-test",
 		Backend: "software",
 		KeyType: "rsa", Algorithm: "rsa",
@@ -1639,7 +1639,7 @@ func TestGetKeyWithRSA(t *testing.T) {
 	}
 
 	// Get key
-	resp, err := service.GetKey(context.Background(), &pb.GetKeyRequest{
+	resp, err := service.GetKey(systemCallerCtx(), &pb.GetKeyRequest{
 		KeyId:   "get-rsa-test",
 		Backend: "software",
 	})
@@ -1661,7 +1661,7 @@ func TestSignVerifyWithECDSAP384(t *testing.T) {
 	defer xkms.Reset()
 
 	// Generate ECDSA P384 key
-	_, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "ecdsa-p384-test",
 		Backend: "software",
 		KeyType: "ecdsa", Algorithm: "ecdsa",
@@ -1674,7 +1674,7 @@ func TestSignVerifyWithECDSAP384(t *testing.T) {
 	testData := []byte("test data for ECDSA P384")
 
 	// Sign
-	signResp, err := service.Sign(context.Background(), &pb.SignRequest{
+	signResp, err := service.Sign(systemCallerCtx(), &pb.SignRequest{
 		KeyId:   "ecdsa-p384-test",
 		Backend: "software",
 		Data:    testData,
@@ -1685,7 +1685,7 @@ func TestSignVerifyWithECDSAP384(t *testing.T) {
 	}
 
 	// Verify
-	verifyResp, err := service.Verify(context.Background(), &pb.VerifyRequest{
+	verifyResp, err := service.Verify(systemCallerCtx(), &pb.VerifyRequest{
 		KeyId:     "ecdsa-p384-test",
 		Backend:   "software",
 		Data:      testData,
@@ -1747,7 +1747,7 @@ func TestVerifyWithInvalidSignatureECDSA(t *testing.T) {
 	defer xkms.Reset()
 
 	// Generate ECDSA key
-	_, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "verify-invalid-ecdsa-test",
 		Backend: "software",
 		KeyType: "ecdsa", Algorithm: "ecdsa",
@@ -1760,7 +1760,7 @@ func TestVerifyWithInvalidSignatureECDSA(t *testing.T) {
 	testData := []byte("test data")
 
 	// Sign the data
-	signResp, err := service.Sign(context.Background(), &pb.SignRequest{
+	signResp, err := service.Sign(systemCallerCtx(), &pb.SignRequest{
 		KeyId:   "verify-invalid-ecdsa-test",
 		Backend: "software",
 		Data:    testData,
@@ -1771,7 +1771,7 @@ func TestVerifyWithInvalidSignatureECDSA(t *testing.T) {
 	}
 
 	// Verify with different data (should fail)
-	verifyResp, err := service.Verify(context.Background(), &pb.VerifyRequest{
+	verifyResp, err := service.Verify(systemCallerCtx(), &pb.VerifyRequest{
 		KeyId:     "verify-invalid-ecdsa-test",
 		Backend:   "software",
 		Data:      []byte("different data"),
@@ -1793,7 +1793,7 @@ func TestEncryptWithAsymmetricKey(t *testing.T) {
 	defer xkms.Reset()
 
 	// Generate RSA key (asymmetric)
-	_, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "encrypt-asym-test",
 		Backend: "software",
 		KeyType: "rsa", Algorithm: "rsa",
@@ -1804,7 +1804,7 @@ func TestEncryptWithAsymmetricKey(t *testing.T) {
 	}
 
 	// Try to encrypt with asymmetric key - should fail
-	_, err = service.Encrypt(context.Background(), &pb.EncryptRequest{
+	_, err = service.Encrypt(systemCallerCtx(), &pb.EncryptRequest{
 		KeyId:     "encrypt-asym-test",
 		Backend:   "software",
 		Plaintext: []byte("test data"),
@@ -1826,7 +1826,7 @@ func TestDecryptWithAsymmetricKey(t *testing.T) {
 	defer xkms.Reset()
 
 	// Generate RSA key (asymmetric)
-	_, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "decrypt-asym-test",
 		Backend: "software",
 		KeyType: "rsa", Algorithm: "rsa",
@@ -1837,7 +1837,7 @@ func TestDecryptWithAsymmetricKey(t *testing.T) {
 	}
 
 	// Try to decrypt with asymmetric key - should fail
-	_, err = service.Decrypt(context.Background(), &pb.DecryptRequest{
+	_, err = service.Decrypt(systemCallerCtx(), &pb.DecryptRequest{
 		KeyId:      "decrypt-asym-test",
 		Backend:    "software",
 		Ciphertext: []byte("test data"),
@@ -1859,7 +1859,7 @@ func TestSignWithDefaultHash(t *testing.T) {
 	defer xkms.Reset()
 
 	// Generate RSA key
-	_, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "sign-default-hash-test",
 		Backend: "software",
 		KeyType: "rsa", Algorithm: "rsa",
@@ -1870,7 +1870,7 @@ func TestSignWithDefaultHash(t *testing.T) {
 	}
 
 	// Sign with no hash specified (should default to SHA256)
-	resp, err := service.Sign(context.Background(), &pb.SignRequest{
+	resp, err := service.Sign(systemCallerCtx(), &pb.SignRequest{
 		KeyId:   "sign-default-hash-test",
 		Backend: "software",
 		Data:    []byte("test data"),
@@ -1891,7 +1891,7 @@ func TestVerifyWithDefaultHash(t *testing.T) {
 	defer xkms.Reset()
 
 	// Generate RSA key
-	_, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "verify-default-hash-test",
 		Backend: "software",
 		KeyType: "rsa", Algorithm: "rsa",
@@ -1904,7 +1904,7 @@ func TestVerifyWithDefaultHash(t *testing.T) {
 	testData := []byte("test data")
 
 	// Sign with no hash specified
-	signResp, err := service.Sign(context.Background(), &pb.SignRequest{
+	signResp, err := service.Sign(systemCallerCtx(), &pb.SignRequest{
 		KeyId:   "verify-default-hash-test",
 		Backend: "software",
 		Data:    testData,
@@ -1914,7 +1914,7 @@ func TestVerifyWithDefaultHash(t *testing.T) {
 	}
 
 	// Verify with no hash specified
-	verifyResp, err := service.Verify(context.Background(), &pb.VerifyRequest{
+	verifyResp, err := service.Verify(systemCallerCtx(), &pb.VerifyRequest{
 		KeyId:     "verify-default-hash-test",
 		Backend:   "software",
 		Data:      testData,
@@ -1938,7 +1938,7 @@ func TestSignWithInvalidHash(t *testing.T) {
 	defer xkms.Reset()
 
 	// Generate RSA key
-	_, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "sign-invalid-hash-test",
 		Backend: "software",
 		KeyType: "rsa", Algorithm: "rsa",
@@ -1950,7 +1950,7 @@ func TestSignWithInvalidHash(t *testing.T) {
 
 	for _, hash := range []string{"INVALID_HASH", "MD5", "SHA-1", "RIPEMD-160"} {
 		t.Run(hash, func(t *testing.T) {
-			resp, err := service.Sign(context.Background(), &pb.SignRequest{
+			resp, err := service.Sign(systemCallerCtx(), &pb.SignRequest{
 				KeyId:   "sign-invalid-hash-test",
 				Backend: "software",
 				Data:    []byte("test data"),
@@ -1975,7 +1975,7 @@ func TestVerifyWithWrongHash(t *testing.T) {
 	defer xkms.Reset()
 
 	// Generate RSA key
-	_, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "verify-wrong-hash-test",
 		Backend: "software",
 		KeyType: "rsa", Algorithm: "rsa",
@@ -1988,7 +1988,7 @@ func TestVerifyWithWrongHash(t *testing.T) {
 	testData := []byte("test data")
 
 	// Sign with SHA256
-	signResp, err := service.Sign(context.Background(), &pb.SignRequest{
+	signResp, err := service.Sign(systemCallerCtx(), &pb.SignRequest{
 		KeyId:   "verify-wrong-hash-test",
 		Backend: "software",
 		Data:    testData,
@@ -1999,7 +1999,7 @@ func TestVerifyWithWrongHash(t *testing.T) {
 	}
 
 	// Verify with SHA512 (wrong hash) - should return invalid
-	verifyResp, err := service.Verify(context.Background(), &pb.VerifyRequest{
+	verifyResp, err := service.Verify(systemCallerCtx(), &pb.VerifyRequest{
 		KeyId:     "verify-wrong-hash-test",
 		Backend:   "software",
 		Data:      testData,
@@ -2065,7 +2065,7 @@ func TestListKeyFilteredByType(t *testing.T) {
 	defer xkms.Reset()
 
 	// Generate various key types
-	_, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "filter-rsa-key",
 		Backend: "software",
 		KeyType: "rsa", Algorithm: "rsa",
@@ -2075,7 +2075,7 @@ func TestListKeyFilteredByType(t *testing.T) {
 		t.Fatalf("GenerateKey failed: %v", err)
 	}
 
-	_, err = service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err = service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "filter-ecdsa-key",
 		Backend: "software",
 		KeyType: "ecdsa", Algorithm: "ecdsa",
@@ -2086,7 +2086,7 @@ func TestListKeyFilteredByType(t *testing.T) {
 	}
 
 	// List all keys
-	resp, err := service.ListKeys(context.Background(), &pb.ListKeysRequest{
+	resp, err := service.ListKeys(systemCallerCtx(), &pb.ListKeysRequest{
 		Backend: "software",
 	})
 	if err != nil {

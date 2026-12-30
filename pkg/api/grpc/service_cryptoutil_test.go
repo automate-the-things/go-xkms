@@ -31,7 +31,7 @@ import (
 // random bytes and hashing.
 func TestCryptoUtilityRPCs_EndToEnd(t *testing.T) {
 	s := keyManagementService(t)
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	_, err := s.GenerateKey(ctx, &pb.GenerateKeyRequest{KeyId: "target", Backend: "software", KeyType: "secret", Algorithm: "aes-256-gcm"})
 	require.NoError(t, err)
 

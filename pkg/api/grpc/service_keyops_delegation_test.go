@@ -455,7 +455,7 @@ func TestGRPCUnwrapKeyByID_DelegatesToServiceLayer(t *testing.T) {
 		&wrappingKey.PublicKey, []byte("unwrapped-key-material"), nil)
 	require.NoError(t, wrapErr)
 
-	resp, err := svc.UnwrapKeyByID(context.Background(), &pb.UnwrapKeyByIDRequest{
+	resp, err := svc.UnwrapKeyByID(systemCallerCtx(), &pb.UnwrapKeyByIDRequest{
 		WrappedKey:           realBlob,
 		UnwrappingKeyId:      "kek",
 		UnwrappingKeyBackend: "hardware",

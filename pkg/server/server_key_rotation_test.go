@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -42,7 +41,7 @@ func TestServer_StartsKeyRotation(t *testing.T) {
 	require.NoError(t, err)
 	svc.SetKeyPolicyStore(policies)
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	_, err = svc.GenerateKey(ctx, &transport.GenerateKeyRequest{Backend: "software", KeyID: "scheduled", KeyType: "signing", Algorithm: "ed25519"})
 	require.NoError(t, err)
 	_, err = svc.SetKeyRotationPolicy(ctx, &transport.SetKeyRotationPolicyRequest{
