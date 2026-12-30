@@ -1,0 +1,1 @@
+- **SDK: go-qrdb's service clients.** `sdk/go` exports go-qrdb's `BarrierClient`, `CeremonyClient`, `BackupClient`, `AuditClient` and `InvitationClient` as aliases under their own names.

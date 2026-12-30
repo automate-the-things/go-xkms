@@ -22,13 +22,34 @@
 // github.com/jeremyhahn/go-qrdb/sdk/go directly.
 //
 // Every alias is prefixed with QRDB to avoid name collisions with
-// go-xkms's own types.
+// go-xkms's own types, except the service clients: those keep go-qrdb's own
+// names (row qrdb-commands of docs/SPEC.md).
 
 package xkms
 
 import (
 	qrdb "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
+
+// ==========================================================================
+// Service clients (from sdk/go/transport), under go-qrdb's own names
+// ==========================================================================
+
+// BarrierClient manages the barrier that protects a node's data at rest.
+type BarrierClient = qrdbtransport.BarrierClient
+
+// CeremonyClient runs a node's initialization ceremony.
+type CeremonyClient = qrdbtransport.CeremonyClient
+
+// BackupClient creates, lists, verifies and restores backups.
+type BackupClient = qrdbtransport.BackupClient
+
+// AuditClient writes, queries and verifies the node's audit trail.
+type AuditClient = qrdbtransport.AuditClient
+
+// InvitationClient invites a user and redeems an invitation.
+type InvitationClient = qrdbtransport.InvitationClient
 
 // ==========================================================================
 // Ceremony types (from types_ceremony.go)
