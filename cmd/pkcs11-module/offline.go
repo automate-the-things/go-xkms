@@ -19,6 +19,8 @@ import (
 	"strings"
 	"sync"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-xkms/internal/platformcaller"
 	"github.com/jeremyhahn/go-xkms/pkg/pkcs11/localseal"
 	"github.com/jeremyhahn/go-xkms/pkg/pkcs11/module"
@@ -117,6 +119,10 @@ var (
 	ownedOffline *module.Module
 )
 
+// keyUseAuditRingCapacity is the event capacity of the in-process go-qrdb
+// ring buffer the offline module keeps its key-use trail in.
+const keyUseAuditRingCapacity = 1024
+
 // initializeOffline is C_Initialize for offline mode.
 //
 // PKCS#11 v3.2 §5.4 lets an application call C_Initialize again after
@@ -186,7 +192,9 @@ func buildOfflineModule() (*module.Module, error) {
 	// the `none` strategy the key store is plain (cleartext), matching SoftHSM's
 	// unencrypted default.
 	moduleOpts := []module.ModuleOption{module.WithConfig(cfg)}
-	embeddedCfg := xkmssdk.EmbeddedServiceConfig{KeyDir: keyDir}
+	// The offline module is its own host: it keeps the key-use audit trail
+	// in process, as no audit store is reachable offline.
+	embeddedCfg := xkmssdk.EmbeddedServiceConfig{KeyDir: keyDir, KeyUseAudit: qrdbsdk.NewAuditRingBuffer(keyUseAuditRingCapacity)}
 
 	if offlineSealStrategy() == sealStrategyPass {
 		base, err := filestorage.New(keyDir)

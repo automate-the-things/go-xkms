@@ -32,6 +32,11 @@ var (
 	// WebAuthn registration and authentication are a named exclusion from
 	// the MCP transport by design (issue #193), not an unimplemented tool.
 	ErrIdentityCeremonyExcluded = pkgmcp.ErrIdentityCeremonyExcluded
+
+	// ErrInviteRedemptionExcluded is returned by GetInvite and
+	// ActivateInvitePIV: xkmsd serves invitation redemption on REST and
+	// gRPC only, behind the auth rate limiter, never as an MCP tool.
+	ErrInviteRedemptionExcluded = pkgmcp.ErrInviteRedemptionExcluded
 )
 
 // Typed error re-exports.

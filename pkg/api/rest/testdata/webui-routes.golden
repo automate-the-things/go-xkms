@@ -1,0 +1,18 @@
+# Web UI routes of the xkms REST server (pkg/api/rest, mounted through
+# pkg/webui), UIOptions{Enabled: true, RedirectRoot: true} with the default
+# path prefix. One line per route: METHOD PATH. Guarded by
+# webui_route_golden_test.go (docs/SPEC.md row public-surface-stability).
+# Regenerate with -update-webui-routes; from the version 1 release-candidate
+# freeze a removed or changed line is an incompatible change and is refused.
+CONNECT /ui/*
+DELETE /ui/*
+GET /
+GET /ui
+GET /ui/*
+HEAD /ui/*
+OPTIONS /ui/*
+PATCH /ui/*
+POST /ui/*
+PUT /ui/*
+QUERY /ui/*
+TRACE /ui/*

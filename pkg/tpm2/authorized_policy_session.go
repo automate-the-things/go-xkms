@@ -251,6 +251,9 @@ func (tpm *TPM2) approvedPolicySession(
 	hashAlg := tpm2.TPMAlgID(binding.HashAlg)
 	refusals := make([]error, 0, len(approvals))
 	for i, approval := range approvals {
+		if approval == nil {
+			return nil, noopCloser, &errs.Detail{Err: ErrInvalidPolicyApproval, Detail: "nil approval"}
+		}
 		if err := validateApproval(approval, binding, hashAlg); err != nil {
 			return nil, noopCloser, err
 		}

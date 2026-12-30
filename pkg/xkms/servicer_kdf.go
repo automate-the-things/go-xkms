@@ -15,6 +15,7 @@ package xkms
 
 import (
 	"context"
+	"errors"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/kdf"
@@ -110,18 +111,28 @@ func (s *XKMSService) deriveFromStoredKey(ctx context.Context, req *transport.De
 	if err != nil {
 		return nil, 0, roleLookupError("key", req.KeyID, err)
 	}
-	version, err := k.use(req.KeyVersion)
-	if err != nil {
-		return nil, 0, roleLookupError("key", req.KeyID, err)
+	// The version is selected inside the gate, so a disabled version is an
+	// audited denial and the event names the version the derivation used.
+	var (
+		version    keyVersion
+		derived    []byte
+		versionErr error
+	)
+	err = s.admitKeyRun(ctx, k, keypolicy.OpDeriveKey, keyUse{requested: req.KeyVersion}, func() (string, error) {
+		if version, versionErr = k.use(req.KeyVersion); versionErr != nil {
+			return "", versionErr
+		}
+		var err error
+		if derived, err = deriver.DeriveFromSymmetricKey(ctx, version.attrs, params); err != nil {
+			return keyVersionList(version.number), &ErrOperationWrap{Sentinel: ErrOperationFailed, Detail: "key derivation failed", Err: err}
+		}
+		return keyVersionList(version.number), nil
+	})
+	if versionErr != nil && errors.Is(err, versionErr) {
+		return nil, 0, roleLookupError("key", req.KeyID, versionErr)
 	}
-	if err := s.admitKey(ctx, k, keypolicy.OpDeriveKey); err != nil {
+	if err != nil {
 		return nil, 0, err
 	}
-
-	derived, err := deriver.DeriveFromSymmetricKey(ctx, version.attrs, params)
-	if err != nil {
-		return nil, 0, &ErrOperationWrap{Sentinel: ErrOperationFailed, Detail: "key derivation failed", Err: err}
-	}
-
 	return derived, version.number, nil
 }

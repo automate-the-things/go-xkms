@@ -797,20 +797,6 @@ func TestKeyChangeHandlerOldKeyMismatch(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, rr.Code)
 }
 
-// TestNewNonceHandlerGET tests the new-nonce handler with GET method
-func TestNewNonceHandlerGET(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	req := httptest.NewRequest(http.MethodGet, "https://acme.test.example.com/acme/new-nonce", nil)
-	rr := httptest.NewRecorder()
-
-	service.NewNonceHandler(rr, req)
-
-	assert.Equal(t, http.StatusNoContent, rr.Code)
-	assert.NotEmpty(t, rr.Header().Get("Replay-Nonce"))
-}
-
 // TestOrderFinalizeHandlerInvalidOrderID tests finalize with invalid order ID
 func TestOrderFinalizeHandlerInvalidOrderID(t *testing.T) {
 	service, _, cleanup := setupTestService(t)

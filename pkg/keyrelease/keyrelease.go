@@ -32,6 +32,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/hpke"
+	"crypto/sha512"
 	"crypto/subtle"
 	"crypto/x509"
 	"errors"
@@ -98,11 +99,10 @@ type Appraisal interface {
 	// VTPMBoundary is the boundary of a virtual TPM (a claims boundary
 	// name), or "" for a TPM that is not virtual.
 	VTPMBoundary() string
-	// HostResult names the signed host appraisal a virtual TPM runs on
-	// (the vm layer's host.result claim) by its identifier, "" when there
-	// is none, and reports whether that result is affirming. A hypervisor
-	// vTPM releases only on an identified, affirming host result.
-	HostResult() (id string, affirming bool)
+	// HostResult is the appraisal result of the host a virtual TPM runs on,
+	// as the virtual TPM's signed result carries it, or nil when there is
+	// none.
+	HostResult() *HostAppraisal
 	// LogReplayed is true only when the measurement log replays to the
 	// register values in the evidence.
 	LogReplayed() bool
@@ -118,6 +118,27 @@ type Appraisal interface {
 	// PolicyExceptions lists the policy-exception entries the replayed
 	// log records since boot.
 	PolicyExceptions() []string
+}
+
+// HostAppraisal is the host's appraisal result that a virtual TPM's signed
+// result carries. A hypervisor vTPM releases only when it is verified and
+// affirming, names an approved host class and is rooted no lower than the
+// host minimum.
+type HostAppraisal struct {
+	// ResultID names the host's appraisal result.
+	ResultID string
+	// Verified is true only when the host's appraisal passed every check.
+	Verified bool
+	// Affirming is true only when the host's result is in the affirming
+	// tier: a verified result may still be a warning or contraindicated,
+	// and such a host releases nothing.
+	Affirming bool
+	// HostClass is how the host protects guest memory (a claims host
+	// class name).
+	HostClass string
+	// RootClass is the root class of the host's own TPM (a claims.RootClass
+	// name).
+	RootClass string
 }
 
 // Nonces consumes release nonces (section 3). ChallengeStore is one.
@@ -587,8 +608,8 @@ func (r *Releaser) judge(req Request, now time.Time) (decision, error) {
 	if a.ResultID() == "" {
 		return decision{}, refuse(ErrEvidenceRefused, "result identifier")
 	}
-	if !hostAffirms(a) {
-		return decision{}, refuse(ErrEvidenceRefused, "hypervisor vTPM without an identified, affirming host result")
+	if detail := judgeHostResult(a); detail != "" {
+		return decision{}, refuse(ErrEvidenceRefused, detail)
 	}
 	if !slices.Contains(cond.ReferenceValues, a.ReferenceValues()) {
 		return decision{}, refuse(ErrEvidenceRefused, "reference values")
@@ -605,9 +626,9 @@ func (r *Releaser) judge(req Request, now time.Time) (decision, error) {
 	if hash == "" {
 		hash = DefaultBindingHash
 	}
-	want, err := BindingDigest(Params{BindingHash: hash, Suites: req.Suites}, req.Nonce, req.RecipientPublicKey)
+	want, err := bindingWant(a, Params{BindingHash: hash, Suites: req.Suites}, req.Nonce, req.RecipientPublicKey)
 	if err != nil {
-		return decision{}, refuse(ErrEvidenceNotBound, "binding digest")
+		return decision{}, refuse(ErrEvidenceNotBound, err.Error())
 	}
 	if subtle.ConstantTimeCompare(want, a.KeyBinding()) != 1 {
 		return decision{}, refuse(ErrEvidenceNotBound, "")
@@ -663,28 +684,110 @@ func judgeRootClass(cond *keypolicy.ReleaseCondition, a Appraisal) error {
 	if root == "" {
 		return refuse(ErrReleaseClassRefused, "root-class-missing")
 	}
-	minimum := cond.MinRootClass
-	if minimum == "" {
-		minimum = claims.RootPlatformRooted
-	}
+	minimum := cond.EffectiveMinRootClass()
 	if !root.AtLeast(minimum) {
 		return refuse(ErrReleaseClassRefused, fmt.Sprintf("root-class-below-minimum: %s below %s", root, minimum))
 	}
 	if root == claims.RootVirtual && !slices.Contains(cond.VTPMBoundaries, a.VTPMBoundary()) {
 		return refuse(ErrReleaseClassRefused, "vtpm-boundary-not-allowed: "+a.VTPMBoundary())
 	}
+	if hostVirtual(a) {
+		return judgeHostRootClass(minimum, a.HostResult())
+	}
 	return nil
 }
 
-// hostAffirms reports whether a virtual TPM behind the hypervisor runs on
-// an identified, affirming host result: such a vTPM is only as good as its
-// host. A result that is not a hypervisor vTPM needs none.
-func hostAffirms(a Appraisal) bool {
-	if claims.RootClass(a.RootClass()) != claims.RootVirtual || a.VTPMBoundary() != claims.BoundaryHypervisor {
-		return true
+// hostVirtual reports whether a is a virtual TPM behind the hypervisor,
+// whose release judges its host's result too: such a vTPM is only as good
+// as its host.
+func hostVirtual(a Appraisal) bool {
+	return claims.RootClass(a.RootClass()) == claims.RootVirtual && a.VTPMBoundary() == claims.BoundaryHypervisor
+}
+
+// judgeHostResult judges the host result of a hypervisor vTPM at step 5,
+// failing closed: the result must be present, verified and affirming, and
+// name an approved host class. It returns the failing check, or "" when
+// the host passes or a is not a hypervisor vTPM. The host's root class is
+// judged with the class policy at step 7 (judgeHostRootClass).
+func judgeHostResult(a Appraisal) string {
+	if !hostVirtual(a) {
+		return ""
 	}
-	id, affirming := a.HostResult()
-	return id != "" && affirming
+	host := a.HostResult()
+	if host == nil || host.ResultID == "" {
+		return "hypervisor vTPM without a host result"
+	}
+	if !host.Verified {
+		return fmt.Sprintf("host result %s not verified", host.ResultID)
+	}
+	if !host.Affirming {
+		return fmt.Sprintf("host result %s not affirming", host.ResultID)
+	}
+	if !claims.ValidHostClass(host.HostClass) {
+		return fmt.Sprintf("host result %s: unknown host class %q", host.ResultID, host.HostClass)
+	}
+	return ""
+}
+
+// judgeHostRootClass judges the root class of a hypervisor vTPM's host: it
+// is rooted no lower than the condition's minimum, and never lower than
+// platform-rooted, since a host is never virtual. judgeHostResult has
+// already refused an absent host result.
+func judgeHostRootClass(minimum claims.RootClass, host *HostAppraisal) error {
+	if host == nil {
+		return refuse(ErrEvidenceRefused, "hypervisor vTPM without a host result")
+	}
+	if !minimum.AtLeast(claims.RootPlatformRooted) {
+		minimum = claims.RootPlatformRooted
+	}
+	root := claims.RootClass(host.RootClass)
+	if root == "" {
+		return refuse(ErrReleaseClassRefused, fmt.Sprintf("root-class-missing: host result %s", host.ResultID))
+	}
+	if !root.AtLeast(minimum) {
+		return refuse(ErrReleaseClassRefused, fmt.Sprintf("root-class-below-minimum: host result %s: %s below %s", host.ResultID, root, minimum))
+	}
+	return nil
+}
+
+// vtpmBound is implemented by the appraisal of confidential-VM evidence in
+// its bound-vTPM form (contract §3): the report data binds a vTPM
+// attestation key, and that key certifies the recipient key as a TPM's
+// attestation key does. VTPMAttestationKey returns the DER
+// SubjectPublicKeyInfo of that attestation key, as the Verifier found the
+// chain, or nil when the evidence carries no bound vTPM. VTPMKeyBinding
+// returns the SHA-512 digest of the recipient key (its DER
+// SubjectPublicKeyInfo) that attestation key certified, as the Verifier
+// checked the certification, or nil when none was checked.
+type vtpmBound interface {
+	VTPMAttestationKey() []byte
+	VTPMKeyBinding() []byte
+}
+
+// bindingWant returns the report data the evidence must carry: the
+// VTPMBindingDigest of the vTPM attestation key when the appraisal
+// established a bound vTPM, otherwise the BindingDigest of the recipient
+// key. A bound vTPM releases only to the recipient key its attestation key
+// certified: any other key, or no certification, is an error.
+func bindingWant(a Appraisal, params Params, nonce, recipient []byte) ([]byte, error) {
+	if v, ok := a.(vtpmBound); ok {
+		if ak := v.VTPMAttestationKey(); len(ak) > 0 {
+			sum := sha512.Sum512(recipient)
+			if subtle.ConstantTimeCompare(sum[:], v.VTPMKeyBinding()) != 1 {
+				return nil, errors.New("the vTPM attestation key did not certify the recipient key")
+			}
+			d, err := VTPMBindingDigest(params, nonce, ak)
+			if err != nil {
+				return nil, errors.New("binding digest")
+			}
+			return d, nil
+		}
+	}
+	d, err := BindingDigest(params, nonce, recipient)
+	if err != nil {
+		return nil, errors.New("binding digest")
+	}
+	return d, nil
 }
 
 // negotiate checks the binding hash, chooses the first offered suite in

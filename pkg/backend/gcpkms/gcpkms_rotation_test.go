@@ -195,7 +195,8 @@ func TestBackend_RotateKey_AsymmetricNoPrimaryUpdate(t *testing.T) {
 // TestBackend_Delete_RetainedKeyClassification proves a repeated delete of a
 // retained asymmetric CryptoKey reports backenderr.ErrKeyDestroyed only when
 // every version is confirmed destroyed or scheduled for destruction; a
-// disabled (restorable) version keeps ErrNoUsableVersion.
+// disabled (restorable) version keeps ErrNoUsableVersion. Signer reports the
+// same classification.
 func TestBackend_Delete_RetainedKeyClassification(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -235,6 +236,12 @@ func TestBackend_Delete_RetainedKeyClassification(t *testing.T) {
 			}
 			if calls < 2 {
 				t.Errorf("versions listed %d times, want the resolve and the destroyed check", calls)
+			}
+			// Signer classifies the retained key as Delete does, so a
+			// cleanup that looks the key up first sees it destroyed.
+			_, err = b.Signer(context.Background(), &types.KeyAttributes{CN: "retained"})
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("Signer() error = %v, want %v", err, tc.want)
 			}
 		})
 	}

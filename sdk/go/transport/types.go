@@ -28,6 +28,8 @@ type ListBackendsResponse = pkgtransport.ListBackendsResponse
 // Algorithm discovery types.
 type AlgorithmInfo = pkgtransport.AlgorithmInfo
 type AlgorithmsResponse = pkgtransport.AlgorithmsResponse
+type AllowedAlgorithms = pkgtransport.AllowedAlgorithms
+type AllowedUse = pkgtransport.AllowedUse
 
 // Key management types.
 type GenerateKeyRequest = pkgtransport.GenerateKeyRequest

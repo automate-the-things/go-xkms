@@ -320,6 +320,29 @@ const AttestationEvidenceRefusedCode = appraisal.EvidenceRefusedCode
 // AttestationAppraisalCheckLaunchLog names the launch-log appraisal check.
 const AttestationAppraisalCheckLaunchLog = appraisal.AppraisalCheckLaunchLog
 
+// AttestationAppraisalCheckIMALog names the IMA list appraisal check.
+const AttestationAppraisalCheckIMALog = appraisal.AppraisalCheckIMALog
+
+// ErrAttestationIMALogIgnored is returned to a client that sent an IMA list
+// when the server's response carries no ima-log check: the server did not
+// appraise the list, so its verdict is not accepted.
+var ErrAttestationIMALogIgnored = appraisal.ErrIMALogIgnored
+
+// ErrAttestationIMALogVerdictContradicted is returned to a client that sent
+// an IMA list when the server's response is verified but its ima-log check
+// did not pass: the verdict affirms an os layer the server could not judge,
+// or judged forged, so it is not accepted.
+var ErrAttestationIMALogVerdictContradicted = appraisal.ErrIMALogVerdictContradicted
+
+// CheckAttestationIMALogAcknowledged returns ErrAttestationIMALogIgnored
+// when a request carried an IMA list and the response has no ima-log check.
+var CheckAttestationIMALogAcknowledged = appraisal.CheckIMALogAcknowledged
+
+// AttestationIMAMeasurements is what the appraisal learned from the
+// kernel's IMA list: its class, the boot_aggregate status and the files
+// it judged.
+type AttestationIMAMeasurements = appraisal.IMAMeasurements
+
 // Container launch: the trust level a launch runs under, its launch policy
 // and the launch-approval refusal. AttestationContainerTrustLevel is the
 // container launch tier, distinct from AttestationTrustLevel (key trust).

@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -29,6 +30,8 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
+
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
 
 // newTenantTestTransport creates a REST transport connected to an httptest
@@ -102,6 +105,8 @@ func newTenantTestTransport(t *testing.T) (*Transport, *httptest.Server) {
 		t.Fatal(err)
 	}
 	svc.SetTenantService(tenantSvc)
+	admins := testutil.NewFirstAdminUsers()
+	svc.SetFirstAdminUsers(func() xkms.FirstAdminUserService { return admins })
 
 	handlers, err := restapi.NewTenantHandlers(registry, svc)
 	if err != nil {
@@ -150,7 +155,7 @@ func newTenantTestTransport(t *testing.T) (*Transport, *httptest.Server) {
 func TestTransport_CreateTenant_Success(t *testing.T) {
 	tr, _ := newTenantTestTransport(t)
 
-	resp, err := tr.CreateTenant(context.Background(), &transport.CreateTenantRequest{
+	resp, err := tr.CreateTenant(context.Background(), &transport.CreateTenantRequest{AdminUsername: testutil.FirstBootTenantAdmin, AdminCertPEM: testutil.FirstAdminCertPEM(),
 		ID:   "acme-corp",
 		Name: "Acme Corporation",
 	})
@@ -165,7 +170,7 @@ func TestTransport_CreateTenant_Success(t *testing.T) {
 func TestTransport_CreateTenant_MissingID(t *testing.T) {
 	tr, _ := newTenantTestTransport(t)
 
-	_, err := tr.CreateTenant(context.Background(), &transport.CreateTenantRequest{
+	_, err := tr.CreateTenant(context.Background(), &transport.CreateTenantRequest{AdminUsername: testutil.FirstBootTenantAdmin, AdminCertPEM: testutil.FirstAdminCertPEM(),
 		Name: "No ID",
 	})
 	if err == nil {
@@ -176,7 +181,7 @@ func TestTransport_CreateTenant_MissingID(t *testing.T) {
 func TestTransport_CreateTenant_MissingName(t *testing.T) {
 	tr, _ := newTenantTestTransport(t)
 
-	_, err := tr.CreateTenant(context.Background(), &transport.CreateTenantRequest{
+	_, err := tr.CreateTenant(context.Background(), &transport.CreateTenantRequest{AdminUsername: testutil.FirstBootTenantAdmin, AdminCertPEM: testutil.FirstAdminCertPEM(),
 		ID: "no-name",
 	})
 	if err == nil {
@@ -188,7 +193,7 @@ func TestTransport_CreateTenant_Duplicate(t *testing.T) {
 	tr, _ := newTenantTestTransport(t)
 	ctx := context.Background()
 
-	_, err := tr.CreateTenant(ctx, &transport.CreateTenantRequest{
+	_, err := tr.CreateTenant(ctx, &transport.CreateTenantRequest{AdminUsername: testutil.FirstBootTenantAdmin, AdminCertPEM: testutil.FirstAdminCertPEM(),
 		ID:   "dup-tenant",
 		Name: "Duplicate",
 	})
@@ -196,7 +201,7 @@ func TestTransport_CreateTenant_Duplicate(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err = tr.CreateTenant(ctx, &transport.CreateTenantRequest{
+	_, err = tr.CreateTenant(ctx, &transport.CreateTenantRequest{AdminUsername: testutil.FirstBootTenantAdmin, AdminCertPEM: testutil.FirstAdminCertPEM(),
 		ID:   "dup-tenant",
 		Name: "Duplicate Again",
 	})
@@ -205,11 +210,31 @@ func TestTransport_CreateTenant_Duplicate(t *testing.T) {
 	}
 }
 
+// TestTransport_CreateTenant_WithoutFirstAdminRefused drives the SDK's REST
+// create with no first admin: the server refuses it with the typed
+// first-admin error, the client surfaces that text (test/integration/bootstrap
+// asserts the same against a live xkmsd), and no tenant is left behind.
+func TestTransport_CreateTenant_WithoutFirstAdminRefused(t *testing.T) {
+	tr, _ := newTenantTestTransport(t)
+	ctx := context.Background()
+
+	_, err := tr.CreateTenant(ctx, &transport.CreateTenantRequest{ID: "no-admin", Name: "No Admin"})
+	if err == nil {
+		t.Fatal("expected a create without a first admin to be refused")
+	}
+	if !strings.Contains(err.Error(), "requires its first admin") {
+		t.Fatalf("expected the first-admin refusal, got: %v", err)
+	}
+	if _, err := tr.GetTenant(ctx, "no-admin"); err == nil {
+		t.Fatal("a refused create left the tenant behind")
+	}
+}
+
 func TestTransport_GetTenant_Success(t *testing.T) {
 	tr, _ := newTenantTestTransport(t)
 	ctx := context.Background()
 
-	_, err := tr.CreateTenant(ctx, &transport.CreateTenantRequest{
+	_, err := tr.CreateTenant(ctx, &transport.CreateTenantRequest{AdminUsername: testutil.FirstBootTenantAdmin, AdminCertPEM: testutil.FirstAdminCertPEM(),
 		ID:   "get-tenant",
 		Name: "Get Tenant",
 	})
@@ -251,7 +276,7 @@ func TestTransport_ListTenants_WithTenants(t *testing.T) {
 	tr, _ := newTenantTestTransport(t)
 	ctx := context.Background()
 
-	_, err := tr.CreateTenant(ctx, &transport.CreateTenantRequest{
+	_, err := tr.CreateTenant(ctx, &transport.CreateTenantRequest{AdminUsername: testutil.FirstBootTenantAdmin, AdminCertPEM: testutil.FirstAdminCertPEM(),
 		ID:   "list-tenant-1",
 		Name: "Tenant One",
 	})
@@ -259,7 +284,7 @@ func TestTransport_ListTenants_WithTenants(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err = tr.CreateTenant(ctx, &transport.CreateTenantRequest{
+	_, err = tr.CreateTenant(ctx, &transport.CreateTenantRequest{AdminUsername: testutil.FirstBootTenantAdmin, AdminCertPEM: testutil.FirstAdminCertPEM(),
 		ID:   "list-tenant-2",
 		Name: "Tenant Two",
 	})
@@ -380,7 +405,7 @@ func TestCreateTenant_CollectionRootRequiresTrailingSlash(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = tr.Close() })
 
-	resp, err := tr.CreateTenant(context.Background(), &transport.CreateTenantRequest{
+	resp, err := tr.CreateTenant(context.Background(), &transport.CreateTenantRequest{AdminUsername: testutil.FirstBootTenantAdmin, AdminCertPEM: testutil.FirstAdminCertPEM(),
 		ID:   "real-tenant",
 		Name: "Real Tenant",
 	})

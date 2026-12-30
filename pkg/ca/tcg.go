@@ -64,7 +64,13 @@ var tcgNotAfter = func() time.Time {
 // (multi-tenant mode: the tenant's tpm-endorsement intermediate). Otherwise
 // the CA's TPM endorsement intermediate signs it, never the TLS issuer: a CA
 // without one refuses with ErrEndorsementIssuerNotConfigured.
-func (ca *CA) IssueEKCertificate(ctx context.Context, request *CertificateRequest, ekPubKey crypto.PublicKey) (*x509.Certificate, error) {
+//
+// activation is the token CompleteEKActivation returned once the device
+// answered the credential challenge against ekPubKey: without it, or with a
+// token spent, expired or minted for another key or tenant, nothing is signed
+// (ErrTCGEKActivationRequired, ErrTCGEKActivationMismatch). The CA never
+// signs an EK on its public key alone (#2875).
+func (ca *CA) IssueEKCertificate(ctx context.Context, request *CertificateRequest, ekPubKey crypto.PublicKey, activation string) (*x509.Certificate, error) {
 	// The CA's endorsement issuer is held to its own chain's expiry, never
 	// to the selected TLS issuer's (#3413); a tenant signer has its own.
 	issuerCN := ""
@@ -83,6 +89,18 @@ func (ca *CA) IssueEKCertificate(ctx context.Context, request *CertificateReques
 	case *rsa.PublicKey, *ecdsa.PublicKey:
 	default:
 		return nil, ErrTCGInvalidPublicKey
+	}
+
+	// TCG EK Credential Profile v2.6 §2.2: the issuer must be satisfied the
+	// key is a TPM EK. Credential activation (BeginEKActivation,
+	// CompleteEKActivation) is that proof; the token it minted is spent here
+	// and must name this key and the request's tenant (#2875).
+	tenantID := ""
+	if request != nil {
+		tenantID = request.TenantID
+	}
+	if err := ca.spendEKActivation(ctx, activation, ekPubKey, tenantID); err != nil {
+		return nil, err
 	}
 
 	// Resolve signer and issuer certificate
@@ -241,7 +259,7 @@ func (ca *CA) IssueEKCertificate(ctx context.Context, request *CertificateReques
 	}
 
 	// Store the certificate
-	if err := ca.certStore.StoreCertificate(cert); err != nil {
+	if err := ca.storeCertificateLocked(ctx, cert); err != nil {
 		return nil, &errs.Detail{Err: ErrStorageError, Detail: fmt.Sprintf("%v", err)}
 	}
 
@@ -441,7 +459,7 @@ func (ca *CA) issueAKCertificateNamingEK(ctx context.Context, request *Certifica
 	}
 
 	// Store the certificate
-	if err := ca.certStore.StoreCertificate(cert); err != nil {
+	if err := ca.storeCertificateLocked(ctx, cert); err != nil {
 		return nil, &errs.Detail{Err: ErrStorageError, Detail: fmt.Sprintf("%v", err)}
 	}
 
@@ -718,10 +736,10 @@ func (ca *CA) SignTCGCSRIDevID(
 	// post-signing storage call (ca.go:1349). The two subjects differ (see
 	// iakSubject above), so the second store does not replace the first.
 	if ca.certStore != nil {
-		if storeErr := ca.certStore.StoreCertificate(iakCert); storeErr != nil {
+		if storeErr := ca.storeCertificateLocked(ctx, iakCert); storeErr != nil {
 			return nil, nil, &errs.Detail{Err: ErrTCGCertIssuanceFailed, Detail: fmt.Sprintf("store iak: %v", storeErr)}
 		}
-		if storeErr := ca.certStore.StoreCertificate(idevidCert); storeErr != nil {
+		if storeErr := ca.storeCertificateLocked(ctx, idevidCert); storeErr != nil {
 			return nil, nil, &errs.Detail{Err: ErrTCGCertIssuanceFailed, Detail: fmt.Sprintf("store idevid: %v", storeErr)}
 		}
 	}
@@ -902,6 +920,13 @@ func (ca *CA) issueTCGCertificate(
 	// returned, whichever signer issued it: a certificate whose entry could
 	// not be written is refused.
 	if err := ca.logIssued(ctx, cert, spec.Profile, tenantID); err != nil {
+		return nil, err
+	}
+	profileName := ""
+	if spec.Profile != nil {
+		profileName = spec.Profile.Name()
+	}
+	if err := ca.recordIssued(ctx, cert, profileName, tenantID); err != nil {
 		return nil, err
 	}
 	if !ownSigner {
@@ -1100,7 +1125,7 @@ func (ca *CA) ImportEndorsementKeyCertificate(cert *x509.Certificate) error {
 			"cn", cert.Subject.CommonName)
 	}
 
-	if err := ca.certStore.StoreCertificate(cert); err != nil {
+	if err := ca.storeCertificateLocked(context.Background(), cert); err != nil {
 		return &errs.Detail{Err: ErrStorageError, Detail: fmt.Sprintf("failed to store EK certificate: %v", err)}
 	}
 

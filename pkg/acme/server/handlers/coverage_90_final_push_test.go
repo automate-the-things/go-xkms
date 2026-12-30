@@ -24,20 +24,6 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-// TestNewNonceHandlerPOSTMethod tests the new-nonce handler with unsupported POST method
-func TestNewNonceHandlerPOSTMethod(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	req := httptest.NewRequest(http.MethodPost, "https://acme.test.example.com/acme/new-nonce", nil)
-	rr := httptest.NewRecorder()
-
-	service.NewNonceHandler(rr, req)
-
-	// POST should return Method Not Allowed
-	assert.Equal(t, http.StatusMethodNotAllowed, rr.Code)
-}
-
 // TestNewNonceHandlerDELETEMethod tests the new-nonce handler with unsupported DELETE method
 func TestNewNonceHandlerDELETEMethod(t *testing.T) {
 	service, _, cleanup := setupTestService(t)

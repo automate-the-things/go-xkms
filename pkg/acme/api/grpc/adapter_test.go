@@ -292,7 +292,7 @@ func (m *mockAdminServiceClient) GetStats(ctx context.Context, in *emptypb.Empty
 // Verify mockAdminServiceClient implements the interface
 var _ pb.AdminServiceClient = (*mockAdminServiceClient)(nil)
 
-// Helper to create adapter with mock client
+// Order operations
 func (m *mockAdminServiceClient) ListOrders(ctx context.Context, in *pb.ListOrdersRequest, opts ...grpc.CallOption) (*pb.ListOrdersResponse, error) {
 	if m.listOrdersFunc != nil {
 		return m.listOrdersFunc(ctx, in, opts...)
@@ -404,6 +404,27 @@ func TestCreateTenant_Error(t *testing.T) {
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to create tenant")
+}
+
+// TestCreateTenant_SendsFirstAdmin proves the admin gRPC adapter sends the
+// first admin the request names; without it every create is refused.
+func TestCreateTenant_SendsFirstAdmin(t *testing.T) {
+	var got *pb.CreateTenantRequest
+	mockClient := &mockAdminServiceClient{
+		createTenantFunc: func(_ context.Context, in *pb.CreateTenantRequest, _ ...grpc.CallOption) (*pb.TenantInfo, error) {
+			got = in
+			return &pb.TenantInfo{Id: in.GetId()}, nil
+		},
+	}
+	adapter := newTestAdapter(mockClient, "")
+
+	_, err := adapter.CreateTenant(context.Background(), &admin.CreateTenantRequest{
+		ID: "tenant-1", Name: "Test Tenant", AdminUsername: "alice", AdminKeyFingerprint: "ab12",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, "alice", got.GetAdminUsername())
+	assert.Equal(t, "ab12", got.GetAdminKeyFingerprint())
 }
 
 func TestCreateTenant_NilSettings(t *testing.T) {

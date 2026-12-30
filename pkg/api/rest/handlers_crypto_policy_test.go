@@ -171,6 +171,11 @@ func TestCryptoPolicyREST_MapsErrors(t *testing.T) {
 		{"unknown scope", sys, http.MethodGet, "/api/v1/crypto-policy?scope=bogus", "", http.StatusBadRequest},
 		{"unknown name", sys, http.MethodPut, "/api/v1/crypto-policy", cryptoPolicyBody(t, transport.CryptoPolicyScopeOperator, 1, "MD5"), http.StatusBadRequest},
 		{"malformed body", sys, http.MethodPut, "/api/v1/crypto-policy", "{", http.StatusBadRequest},
+		{"unknown field", sys, http.MethodPut, "/api/v1/crypto-policy", `{"scope":"operator","revision":1,"policy":{"uses":[{"use":"measurement-log-digest","allowed":["SHA-512"]}]},"admin":true}`, http.StatusBadRequest},
+		{"unknown use field", sys, http.MethodPut, "/api/v1/crypto-policy", `{"scope":"operator","revision":1,"policy":{"uses":[{"use":"measurement-log-digest","allowed":["SHA-512"],"max_strength":1}]}}`, http.StatusBadRequest},
+		{"trailing data", sys, http.MethodPut, "/api/v1/crypto-policy", cryptoPolicyBody(t, transport.CryptoPolicyScopeOperator, 1, "SHA-512") + `{}`, http.StatusBadRequest},
+		{"negative min strength", sys, http.MethodPut, "/api/v1/crypto-policy", `{"scope":"operator","revision":1,"policy":{"uses":[{"use":"measurement-log-digest","min_strength":-1}]}}`, http.StatusBadRequest},
+		{"min strength above int32", sys, http.MethodPut, "/api/v1/crypto-policy", `{"scope":"operator","revision":1,"policy":{"uses":[{"use":"measurement-log-digest","min_strength":2147483648}]}}`, http.StatusBadRequest},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -178,6 +183,48 @@ func TestCryptoPolicyREST_MapsErrors(t *testing.T) {
 			assert.Equal(t, tt.status, w.Code, w.Body.String())
 		})
 	}
+}
+
+// TestCryptoPolicyREST_RefusalsLeaveThePolicy proves a refused write, of an
+// out-of-range strength or a body with a field the API does not name,
+// leaves the stored operator policy and its revision as they were.
+func TestCryptoPolicyREST_RefusalsLeaveThePolicy(t *testing.T) {
+	svc := newCryptoPolicyRESTService(t)
+	sys := qrdbsdk.SystemTenantID
+	w := serveCryptoPolicy(t, svc, sys, http.MethodPut, "/api/v1/crypto-policy",
+		cryptoPolicyBody(t, transport.CryptoPolicyScopeOperator, 0, "SHA-384"))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	for _, body := range []string{
+		`{"scope":"operator","revision":1,"policy":{"uses":[{"use":"measurement-log-digest","min_strength":2147483648}]}}`,
+		`{"scope":"operator","revision":1,"policy":{"uses":[]},"extra":1}`,
+	} {
+		w = serveCryptoPolicy(t, svc, sys, http.MethodPut, "/api/v1/crypto-policy", body)
+		require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	}
+
+	w = serveCryptoPolicy(t, svc, sys, http.MethodGet, "/api/v1/crypto-policy?scope=operator", "")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var got transport.CryptoPolicy
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
+	assert.Equal(t, uint64(1), got.Revision)
+	require.NotNil(t, got.Policy)
+	require.Len(t, got.Policy.Uses, 1)
+	assert.Equal(t, []string{"SHA-384"}, got.Policy.Uses[0].Allowed)
+	assert.Zero(t, got.Policy.Uses[0].MinStrength)
+}
+
+// TestCryptoPolicyREST_SetRouteHasABodyLimit proves the write route is
+// registered with a finite body limit (BodyLimitMiddleware), so a large
+// body is refused before the handler decodes it.
+func TestCryptoPolicyREST_SetRouteHasABodyLimit(t *testing.T) {
+	for _, spec := range Routes() {
+		if spec.Resource == auth.ResourceCryptoPolicy && spec.Method == http.MethodPut {
+			assert.Equal(t, DefaultMaxBodyBytes, spec.bodyLimit())
+			return
+		}
+	}
+	t.Fatal("no crypto-policy write route")
 }
 
 // TestCryptoPolicyREST_NotConfigured proves an unwired store answers 503.

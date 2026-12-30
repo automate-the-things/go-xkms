@@ -41,14 +41,13 @@ package mcp
 
 import (
 	"context"
-	"crypto/x509"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"strings"
 
-	xkmsmcp "github.com/jeremyhahn/go-xkms/pkg/api/mcp"
+	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	grpctransport "github.com/jeremyhahn/go-xkms/pkg/api/transport/grpc"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/mcptool"
 )
@@ -64,6 +63,14 @@ var ErrNotSupported = errors.New("operation not supported by this protocol")
 // matching Finish call. Session minting and credential enrolment stay on
 // operator-facing transports.
 var ErrIdentityCeremonyExcluded = errors.New("mcp: WebAuthn registration and authentication are excluded from the MCP transport by design; use the REST or gRPC transport")
+
+// ErrInviteRedemptionExcluded is returned by GetInvite and
+// ActivateInvitePIV (the FIDO2 half answers ErrIdentityCeremonyExcluded).
+// xkmsd does not serve invitation redemption as an MCP tool: its REST routes are unauthenticated
+// behind the auth rate limiter, and go-qrdb's MCP host has no rate limit for
+// a module's anonymous tool, so redemption stays on the REST and gRPC
+// transports.
+var ErrInviteRedemptionExcluded = errors.New("mcp: invitation redemption is excluded from the MCP transport; use the REST or gRPC transport")
 
 // ErrNotConnected is returned when the client is not connected. It is the
 // pkg/mcptool sentinel, re-exported here for callers that only imported this
@@ -139,7 +146,6 @@ var methodMapping = map[string]string{
 	"/api/v1/attest": "xkms.attestKey",
 
 	// Credentials
-	"/api/v1/credentials/submit":   "credentials.submit",
 	"/api/v1/credentials/strategy": "credentials.strategy",
 
 	// PIN Operations
@@ -413,6 +419,20 @@ func (t *Transport) rpcCall(ctx context.Context, method string, params interface
 	return t.core.Call(ctx, method, params, result)
 }
 
+// keystore returns the gRPC transport whose KeystoreService RPCs are this
+// session's derived MCP tools (toolConn): under go-qrdb v0.59 xkmsd serves
+// every protected xkms operation as the tool it derives from the
+// KeystoreService RPC (xkms_v1_KeystoreService_<Rpc>, the request message
+// in protojson as its arguments, authorized by the RPC's permission
+// option), so every non-public verb reuses the gRPC transport's request
+// and response conversion over that connection. Only the public tools
+// (health, xkms.algorithms) are still called through rpcCall. It is built
+// per call so it always uses the current session; on a Transport with no
+// session every RPC is refused with mcptool.ErrNotConnected.
+func (t *Transport) keystore() *grpctransport.Transport {
+	return grpctransport.NewWithClient(t.config, pb.NewKeystoreServiceClient(&toolConn{core: t.core}))
+}
+
 // Health checks the health of the server.
 func (t *Transport) Health(ctx context.Context) (*transport.HealthResponse, error) {
 	var result transport.HealthResponse
@@ -423,22 +443,13 @@ func (t *Transport) Health(ctx context.Context) (*transport.HealthResponse, erro
 }
 
 // ListBackends returns a list of available backends.
-func (t *Transport) ListBackends(ctx context.Context, _ ...transport.ListOption) (*transport.ListBackendsResponse, error) {
-	var result transport.ListBackendsResponse
-	if err := t.rpcCall(ctx, "xkms.listBackends", nil, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+func (t *Transport) ListBackends(ctx context.Context, opts ...transport.ListOption) (*transport.ListBackendsResponse, error) {
+	return t.keystore().ListBackends(ctx, opts...)
 }
 
 // GetBackend returns information about a specific backend.
 func (t *Transport) GetBackend(ctx context.Context, backendID string) (*transport.BackendInfo, error) {
-	params := map[string]string{"backend": backendID}
-	var result transport.BackendInfo
-	if err := t.rpcCall(ctx, "xkms.getBackend", params, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().GetBackend(ctx, backendID)
 }
 
 // Algorithms reports the algorithms the server supports.
@@ -452,393 +463,144 @@ func (t *Transport) Algorithms(ctx context.Context) (*transport.AlgorithmsRespon
 
 // GenerateKey generates a new key.
 func (t *Transport) GenerateKey(ctx context.Context, req *transport.GenerateKeyRequest) (*transport.GenerateKeyResponse, error) {
-	var result transport.GenerateKeyResponse
-	if err := t.rpcCall(ctx, "xkms.generateKey", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().GenerateKey(ctx, req)
 }
 
 // ListKeys returns a list of keys in the specified backend.
-func (t *Transport) ListKeys(ctx context.Context, backend string, _ ...transport.ListOption) (*transport.ListKeysResponse, error) {
-	params := map[string]string{"backend": backend}
-	var result transport.ListKeysResponse
-	if err := t.rpcCall(ctx, "xkms.listKeys", params, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+func (t *Transport) ListKeys(ctx context.Context, backend string, opts ...transport.ListOption) (*transport.ListKeysResponse, error) {
+	return t.keystore().ListKeys(ctx, backend, opts...)
 }
 
 // GetKey returns information about a specific key.
 func (t *Transport) GetKey(ctx context.Context, backend, keyID string) (*transport.GetKeyResponse, error) {
-	params := map[string]string{"key_id": keyID, "backend": backend}
-	var result transport.GetKeyResponse
-	if err := t.rpcCall(ctx, "xkms.getKey", params, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().GetKey(ctx, backend, keyID)
 }
 
 // DeleteKey deletes a key.
 func (t *Transport) DeleteKey(ctx context.Context, backend, keyID string) (*transport.DeleteKeyResponse, error) {
-	params := map[string]string{"key_id": keyID, "backend": backend}
-	var result transport.DeleteKeyResponse
-	if err := t.rpcCall(ctx, "xkms.deleteKey", params, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().DeleteKey(ctx, backend, keyID)
 }
 
 // Sign signs data with the specified key.
 func (t *Transport) Sign(ctx context.Context, req *transport.SignRequest) (*transport.SignResponse, error) {
-	var result transport.SignResponse
-	if err := t.rpcCall(ctx, "xkms.sign", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().Sign(ctx, req)
 }
 
 // Verify verifies a signature.
 func (t *Transport) Verify(ctx context.Context, req *transport.VerifyRequest) (*transport.VerifyResponse, error) {
-	var result transport.VerifyResponse
-	if err := t.rpcCall(ctx, "xkms.verify", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().Verify(ctx, req)
 }
 
 // Encrypt encrypts data with the specified key.
 func (t *Transport) Encrypt(ctx context.Context, req *transport.EncryptRequest) (*transport.EncryptResponse, error) {
-	var result transport.EncryptResponse
-	if err := t.rpcCall(ctx, "xkms.encrypt", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().Encrypt(ctx, req)
 }
 
 // Decrypt decrypts data with the specified key.
 func (t *Transport) Decrypt(ctx context.Context, req *transport.DecryptRequest) (*transport.DecryptResponse, error) {
-	var result transport.DecryptResponse
-	if err := t.rpcCall(ctx, "xkms.decrypt", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().Decrypt(ctx, req)
 }
 
 // EncryptAsym encrypts data with RSA public key (asymmetric encryption).
 func (t *Transport) EncryptAsym(ctx context.Context, req *transport.EncryptAsymRequest) (*transport.EncryptAsymResponse, error) {
-	var result transport.EncryptAsymResponse
-	if err := t.rpcCall(ctx, "xkms.asymmetricEncrypt", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().EncryptAsym(ctx, req)
 }
 
 // DeriveKey derives a key using the specified algorithm and parameters.
 func (t *Transport) DeriveKey(ctx context.Context, req *transport.DeriveKeyRequest) (*transport.DeriveKeyResponse, error) {
-	var result transport.DeriveKeyResponse
-	if err := t.rpcCall(ctx, "xkms.deriveKey", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().DeriveKey(ctx, req)
 }
 
 // DeriveKeyECDH performs ECDH key agreement and derives a key using a KDF.
 func (t *Transport) DeriveKeyECDH(ctx context.Context, req *transport.DeriveKeyECDHRequest) (*transport.DeriveKeyECDHResponse, error) {
-	var result transport.DeriveKeyECDHResponse
-	if err := t.rpcCall(ctx, "xkms.deriveKeyECDH", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().DeriveKeyECDH(ctx, req)
 }
 
 // AttestKey requests key attestation from a backend.
 func (t *Transport) AttestKey(ctx context.Context, req *transport.AttestKeyRequest) (*transport.AttestKeyResponse, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.AttestKeyResponse
-	if err := t.rpcCall(ctx, "xkms.attestKey", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().AttestKey(ctx, req)
 }
 
 // GetCertificate returns the certificate for a key.
 func (t *Transport) GetCertificate(ctx context.Context, backend, keyID string) (*transport.GetCertificateResponse, error) {
-	params := map[string]string{"key_id": keyID, "backend": backend}
-	var result transport.GetCertificateResponse
-	if err := t.rpcCall(ctx, "xkms.getCert", params, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().GetCertificate(ctx, backend, keyID)
 }
 
 // SaveCertificate saves a certificate for a key.
 func (t *Transport) SaveCertificate(ctx context.Context, req *transport.SaveCertificateRequest) error {
-	return t.rpcCall(ctx, "xkms.saveCert", req, nil)
+	return t.keystore().SaveCertificate(ctx, req)
 }
 
 // DeleteCertificate deletes a certificate.
 func (t *Transport) DeleteCertificate(ctx context.Context, backend, keyID string) error {
-	params := map[string]string{"key_id": keyID, "backend": backend}
-	return t.rpcCall(ctx, "xkms.deleteCert", params, nil)
+	return t.keystore().DeleteCertificate(ctx, backend, keyID)
 }
 
 // CertificateExists checks if a certificate exists for a key.
 func (t *Transport) CertificateExists(ctx context.Context, backend, keyID string) (bool, error) {
-	params := map[string]string{"key_id": keyID, "backend": backend}
-	var result struct {
-		Exists bool `json:"exists"`
-	}
-	if err := t.rpcCall(ctx, "xkms.certExists", params, &result); err != nil {
-		return false, err
-	}
-	return result.Exists, nil
+	return t.keystore().CertificateExists(ctx, backend, keyID)
 }
 
-// ImportKey imports a key.
-// ImportKey sends the import to the MCP server.
+// ImportKey sends the import to the MCP server as the derived
+// KeystoreService ImportKey tool, through the gRPC transport's request
+// conversion. The ImportKeyRequest message has no aes_key_size field: a
+// symmetric import naming its size only in AESKeySize sends it as key_size,
+// the fallback the service applies (go-xkms#159).
 //
-// The params value is built field by field into the handler's own
-// xkmsmcp.ImportKeyParams rather than marshalling req directly. Marshalling req
-// looked equivalent and was not: the two structs name the key material
-// differently ("wrapped_key_material" here, "wrapped_key" there), so every
-// import over this transport arrived with no key at all, and aes_key_size,
-// hash and partition were dropped with it (go-xkms#159). Naming the struct
-// makes a rename on either side a compile error instead of a silent runtime
-// break, which is the property the old code lacked.
-//
-// TenantID is deliberately not forwarded: this transport's handlers take the
-// tenant from the authenticated caller (see tenantForRequest in pkg/api/mcp)
-// and reject a wire-supplied one. Stamping it on the imported key is go-xkms
+// TenantID is deliberately not forwarded: the server takes the tenant from
+// the authenticated caller. Stamping it on the imported key is go-xkms
 // #163/#222 and is not settled here.
 func (t *Transport) ImportKey(ctx context.Context, req *transport.ImportKeyRequest) (*transport.ImportKeyResponse, error) {
-	if req == nil {
-		return nil, transport.ErrInvalidRequest
-	}
-
-	params := &xkmsmcp.ImportKeyParams{
-		KeyID:       req.KeyID,
-		Backend:     req.Backend,
-		KeyType:     req.KeyType,
-		KeySize:     req.KeySize,
-		Curve:       req.Curve,
-		WrappedKey:  req.WrappedKeyMaterial,
-		Algorithm:   req.Algorithm,
-		ImportToken: req.ImportToken,
-		Metadata:    req.Metadata,
-		AESKeySize:  req.AESKeySize,
-		Hash:        req.Hash,
-		Partition:   req.Partition,
-		Exportable:  req.Exportable,
-		Sensitive:   req.Sensitive,
-	}
-
-	var result transport.ImportKeyResponse
-	if err := t.rpcCall(ctx, "xkms.importKey", params, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().ImportKey(ctx, req)
 }
 
-// ExportKey exports a key.
 // ExportKey exports a key in wrapped form.
-//
-// The audit in go-xkms#255 found this pair already agreeing, so building the
-// params by name changes nothing that travels. It is done anyway so that a
-// later rename on either side is a compile error rather than a silent drop,
-// which is the failure mode the other four ops were in.
 func (t *Transport) ExportKey(ctx context.Context, req *transport.ExportKeyRequest) (*transport.ExportKeyResponse, error) {
-	if req == nil {
-		return nil, transport.ErrInvalidRequest
-	}
-
-	params := &xkmsmcp.ExportKeyParams{
-		KeyID:     req.KeyID,
-		Backend:   req.Backend,
-		Algorithm: req.Algorithm,
-	}
-
-	var result transport.ExportKeyResponse
-	if err := t.rpcCall(ctx, "xkms.exportKey", params, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().ExportKey(ctx, req)
 }
 
 // RotateKey rotates a key.
 func (t *Transport) RotateKey(ctx context.Context, req *transport.RotateKeyRequest) (*transport.RotateKeyResponse, error) {
-	var result transport.RotateKeyResponse
-	if err := t.rpcCall(ctx, "xkms.rotateKey", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().RotateKey(ctx, req)
 }
 
 // CreateOTAImageKey creates the ES256 OTA image-signing key of one
 // trusted-firmware board.
 func (t *Transport) CreateOTAImageKey(ctx context.Context, req *transport.OTAImageKeyRequest) (*transport.GenerateKeyResponse, error) {
-	var result transport.GenerateKeyResponse
-	if err := t.rpcCall(ctx, "xkms.createOTAImageKey", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().CreateOTAImageKey(ctx, req)
 }
 
 // RotateOTAImageKey creates the next version of a board's OTA image-signing
 // key and makes it current.
 func (t *Transport) RotateOTAImageKey(ctx context.Context, req *transport.OTAImageKeyRequest) (*transport.RotateKeyResponse, error) {
-	var result transport.RotateKeyResponse
-	if err := t.rpcCall(ctx, "xkms.rotateOTAImageKey", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().RotateOTAImageKey(ctx, req)
 }
 
 // ExportOTAImagePublicKey returns the public half of a board's current OTA
-// image-signing key through xkms.exportOTAImagePublicKey.
+// image-signing key.
 func (t *Transport) ExportOTAImagePublicKey(ctx context.Context, req *transport.OTAImageKeyRequest) (*transport.OTAImagePublicKeyResponse, error) {
-	var result transport.OTAImagePublicKeyResponse
-	if err := t.rpcCall(ctx, "xkms.exportOTAImagePublicKey", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().ExportOTAImagePublicKey(ctx, req)
 }
 
 // SignOTAImage signs an OTA image with the current version of its board's
 // key.
 func (t *Transport) SignOTAImage(ctx context.Context, req *transport.OTAImageSignRequest) (*transport.SignResponse, error) {
-	var result transport.SignResponse
-	if err := t.rpcCall(ctx, "xkms.signOTAImage", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().SignOTAImage(ctx, req)
 }
 
-// GetImportParameters gets the parameters needed to import a key.
-// GetImportParameters asks the backend what it will accept for an import.
-//
-// Params are built by name into the handler's own struct, and the result is
-// decoded from the handler's own struct: the two sides carry the wrapping
-// key in different encodings (PEM text here, DER bytes on the contract), so
-// marshalling req and decoding into the contract's response sent the
-// caller's key type nowhere and brought the wrapping key back empty.
+// GetImportParameters asks the backend what it will accept for an import,
+// through the GetImportParameters tool go-qrdb derives: the wrapping key
+// travels as DER bytes, as on the contract.
 func (t *Transport) GetImportParameters(ctx context.Context, req *transport.GetImportParametersRequest) (*transport.GetImportParametersResponse, error) {
 	if req == nil {
 		return nil, transport.ErrInvalidRequest
 	}
-
-	params := &xkmsmcp.GetImportParametersParams{
-		KeyID:     req.KeyID,
-		Backend:   req.Backend,
-		Algorithm: req.Algorithm,
-		KeyType:   req.KeyType,
-		KeySize:   req.KeySize,
-		Curve:     req.Curve,
-	}
-
-	var result xkmsmcp.GetImportParametersResult
-	if err := t.rpcCall(ctx, "xkms.getImportParameters", params, &result); err != nil {
-		return nil, err
-	}
-
-	der, err := pkixDERFromPEM(result.WrappingPublicKeyPEM)
-	if err != nil {
-		return nil, err
-	}
-	resp := &transport.GetImportParametersResponse{
-		WrappingPublicKey: der,
-		ImportToken:       result.ImportToken,
-		Algorithm:         result.Algorithm,
-		KeySpec:           result.KeySpec,
-	}
-	if result.ExpiresAt != nil {
-		resp.ExpiresAt = *result.ExpiresAt
-	}
-	return resp, nil
-}
-
-// ErrWrappingPublicKeyNotPEM is returned when the import parameters carry a
-// wrapping public key that is not a PEM PKIX public key.
-var ErrWrappingPublicKeyNotPEM = errors.New("mcp: wrapping public key in the import parameters is not a PEM PKIX public key")
-
-// WrappingPublicKeyError carries the decode failure behind
-// ErrWrappingPublicKeyNotPEM.
-type WrappingPublicKeyError struct {
-	Err error
-}
-
-func (e *WrappingPublicKeyError) Error() string {
-	return ErrWrappingPublicKeyNotPEM.Error() + ": " + e.Err.Error()
-}
-
-func (e *WrappingPublicKeyError) Unwrap() error { return e.Err }
-
-func (e *WrappingPublicKeyError) Is(target error) bool { return target == ErrWrappingPublicKeyNotPEM }
-
-// pkixDERFromPEM is the inverse of pemEncodePKIXPublicKey: the PEM text the
-// handler returns becomes the DER bytes the contract carries, and no key at
-// all stays no key.
-func pkixDERFromPEM(pemText string) ([]byte, error) {
-	if pemText == "" {
-		return nil, nil
-	}
-	block, _ := pem.Decode([]byte(pemText))
-	if block == nil {
-		return nil, &WrappingPublicKeyError{Err: errors.New("no PEM block")}
-	}
-	if _, err := x509.ParsePKIXPublicKey(block.Bytes); err != nil {
-		return nil, &WrappingPublicKeyError{Err: err}
-	}
-	return block.Bytes, nil
-}
-
-// pemEncodePKIXPublicKey renders a DER-encoded PKIX public key as the PEM text
-// the MCP handlers expect, and returns "" for no key at all.
-//
-// The wrapping public key crosses this boundary in two different encodings:
-// transport.WrapKeyRequest and UnwrapKeyRequest carry DER bytes, while the MCP
-// params carry PEM text that the handler feeds to pem.Decode and
-// x509.ParsePKIXPublicKey. Assigning the DER into the string field marshals it
-// as base64 — non-empty, plausible-looking, and rejected by pem.Decode with a
-// bare "invalid wrapping public key PEM" (go-xkms#255).
-//
-// An empty input yields an empty string rather than an empty PEM block, so an
-// omitted optional key stays omitted instead of becoming a value the handler
-// would try to parse.
-func pemEncodePKIXPublicKey(der []byte) string {
-	if len(der) == 0 {
-		return ""
-	}
-	return string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
+	return t.keystore().GetImportParameters(ctx, req)
 }
 
 // WrapKey wraps key material for secure transport.
-//
-// Params are built by name into the handler's own struct rather than
-// marshalled from req: the two disagree on the wrapping key's field name AND
-// its encoding, so marshalling req sent nothing the handler could read, and
-// dropped backend and key_spec besides. See pemEncodePKIXPublicKey.
 func (t *Transport) WrapKey(ctx context.Context, req *transport.WrapKeyRequest) (*transport.WrapKeyResponse, error) {
-	if req == nil {
-		return nil, transport.ErrInvalidRequest
-	}
-
-	params := &xkmsmcp.WrapKeyParams{
-		KeyMaterial:          req.KeyMaterial,
-		WrappingPublicKeyPEM: pemEncodePKIXPublicKey(req.WrappingPublicKey),
-		ImportToken:          req.ImportToken,
-		Algorithm:            req.Algorithm,
-		Backend:              req.Backend,
-		KeySpec:              req.KeySpec,
-	}
-
-	var result transport.WrapKeyResponse
-	if err := t.rpcCall(ctx, "xkms.wrapKey", params, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().WrapKey(ctx, req)
 }
 
 // UnwrapKey unwraps key material.
@@ -847,58 +609,28 @@ func (t *Transport) WrapKey(ctx context.Context, req *transport.WrapKeyRequest) 
 // "wrapped_key_material" on the request and "wrapped_key" in the params, which
 // is the go-xkms#159 defect repeated verbatim on this path.
 func (t *Transport) UnwrapKey(ctx context.Context, req *transport.UnwrapKeyRequest) (*transport.UnwrapKeyResponse, error) {
-	if req == nil {
-		return nil, transport.ErrInvalidRequest
-	}
-
-	params := &xkmsmcp.UnwrapKeyParams{
-		WrappedKey:        req.WrappedKeyMaterial,
-		Algorithm:         req.Algorithm,
-		ImportToken:       req.ImportToken,
-		WrappingPublicKey: pemEncodePKIXPublicKey(req.WrappingPublicKey),
-		Metadata:          req.Metadata,
-		Backend:           req.Backend,
-		KeySpec:           req.KeySpec,
-	}
-
-	var result transport.UnwrapKeyResponse
-	if err := t.rpcCall(ctx, "xkms.unwrapKey", params, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().UnwrapKey(ctx, req)
 }
 
 // WrapKeyByID wraps a key using another key, both identified by their IDs.
 func (t *Transport) WrapKeyByID(ctx context.Context, req *transport.WrapKeyByIDRequest) (*transport.WrapKeyByIDResponse, error) {
-	var result transport.WrapKeyByIDResponse
-	if err := t.rpcCall(ctx, "xkms.wrapKeyByID", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().WrapKeyByID(ctx, req)
 }
 
 // UnwrapKeyByID unwraps key material and imports it as a new key.
 func (t *Transport) UnwrapKeyByID(ctx context.Context, req *transport.UnwrapKeyByIDRequest) (*transport.UnwrapKeyByIDResponse, error) {
-	var result transport.UnwrapKeyByIDResponse
-	if err := t.rpcCall(ctx, "xkms.unwrapKeyByID", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().UnwrapKeyByID(ctx, req)
 }
 
 // ExportKeyMaterial exports raw symmetric key material.
 func (t *Transport) ExportKeyMaterial(ctx context.Context, req *transport.ExportKeyMaterialRequest) (*transport.ExportKeyMaterialResponse, error) {
-	var result transport.ExportKeyMaterialResponse
-	if err := t.rpcCall(ctx, "xkms.exportKeyMaterial", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().ExportKeyMaterial(ctx, req)
 }
 
 // CopyKey copies a key from one backend to another.
 //
-// Params are built by name so the pair cannot drift. Note what this does NOT
-// fix: xkmsmcp.CopyKeyParams still carries hash and aes_key_size, and
+// It goes through the gRPC transport's request conversion. The legacy
+// xkmsmcp.CopyKeyParams carries hash and aes_key_size, and
 // transport.CopyKeyRequest has no field for either, so no caller of this
 // transport can populate them. That gap is go-xkms#155 and closing it means
 // deciding whether the request struct gains the fields on every transport --
@@ -907,95 +639,42 @@ func (t *Transport) ExportKeyMaterial(ctx context.Context, req *transport.Export
 // threaded through here too, were removed from both structs: the service
 // ignores them and always has (go-xkms#1223).
 func (t *Transport) CopyKey(ctx context.Context, req *transport.CopyKeyRequest) (*transport.CopyKeyResponse, error) {
-	if req == nil {
-		return nil, transport.ErrInvalidRequest
-	}
-
-	params := &xkmsmcp.CopyKeyParams{
-		SourceBackend: req.SourceBackend,
-		SourceKeyID:   req.SourceKeyID,
-		DestBackend:   req.DestBackend,
-		DestKeyID:     req.DestKeyID,
-		Algorithm:     req.Algorithm,
-	}
-
-	var result transport.CopyKeyResponse
-	if err := t.rpcCall(ctx, "xkms.copyKey", params, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().CopyKey(ctx, req)
 }
 
 // ListCertificates lists all certificates in the specified backend.
-func (t *Transport) ListCertificates(ctx context.Context, backend string, _ ...transport.ListOption) (*transport.ListCertificatesResponse, error) {
-	params := map[string]string{"backend": backend}
-	var result transport.ListCertificatesResponse
-	if err := t.rpcCall(ctx, "xkms.listCerts", params, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+func (t *Transport) ListCertificates(ctx context.Context, backend string, opts ...transport.ListOption) (*transport.ListCertificatesResponse, error) {
+	return t.keystore().ListCertificates(ctx, backend, opts...)
 }
 
 // SaveCertificateChain saves a certificate chain for a key.
 func (t *Transport) SaveCertificateChain(ctx context.Context, req *transport.SaveCertificateChainRequest) error {
-	return t.rpcCall(ctx, "xkms.saveCertChain", req, nil)
+	return t.keystore().SaveCertificateChain(ctx, req)
 }
 
 // GetCertificateChain returns the certificate chain for a key.
 func (t *Transport) GetCertificateChain(ctx context.Context, backend, keyID string) (*transport.GetCertificateChainResponse, error) {
-	params := map[string]string{"key_id": keyID, "backend": backend}
-	var result transport.GetCertificateChainResponse
-	if err := t.rpcCall(ctx, "xkms.getCertChain", params, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().GetCertificateChain(ctx, backend, keyID)
 }
 
 // GetTLSCertificate returns the TLS certificate bundle for a key.
 func (t *Transport) GetTLSCertificate(ctx context.Context, backend, keyID string) (*transport.GetTLSCertificateResponse, error) {
-	params := map[string]string{"key_id": keyID, "backend": backend}
-	var result transport.GetTLSCertificateResponse
-	if err := t.rpcCall(ctx, "xkms.getTLSCertificate", params, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().GetTLSCertificate(ctx, backend, keyID)
 }
 
 // Seal seals data using the backend's sealing mechanism.
 func (t *Transport) Seal(ctx context.Context, req *transport.SealRequest) (*transport.SealResponse, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.SealResponse
-	if err := t.rpcCall(ctx, "xkms.seal", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().Seal(ctx, req)
 }
 
 // Unseal unseals previously sealed data.
 func (t *Transport) Unseal(ctx context.Context, req *transport.UnsealRequest) (*transport.UnsealResponse, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.UnsealResponse
-	if err := t.rpcCall(ctx, "xkms.unseal", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().Unseal(ctx, req)
 }
 
 // CanSeal checks if the backend supports sealing operations.
 func (t *Transport) CanSeal(ctx context.Context, backend string) (*transport.CanSealResponse, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	params := map[string]string{"backend": backend}
-	var result transport.CanSealResponse
-	if err := t.rpcCall(ctx, "xkms.canSeal", params, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().CanSeal(ctx, backend)
 }
 
 // WebAuthn/FIDO2 Operations
@@ -1036,9 +715,10 @@ func (t *Transport) FinishAuthentication(ctx context.Context, _ *transport.Finis
 // BeginInviteRegistration/FinishInviteRegistration are excluded for the
 // SAME reason BeginRegistration/FinishRegistration above are: it is a
 // Begin/Finish WebAuthn ceremony, and MCP holds no identity-ceremony state
-// to correlate the two calls. GetInvite and ActivateInvitePIV have no such
-// problem — each is a single call with no ceremony state — so they are
-// real methods (invite.get, invite.pivActivate on the server side).
+// to correlate the two calls. GetInvite and ActivateInvitePIV are single
+// calls, but xkmsd does not serve them as MCP tools either: anonymous, they
+// would run without the auth rate limiter their REST routes sit behind, so
+// they answer ErrInviteRedemptionExcluded.
 
 // BeginInviteRegistration is excluded from the MCP transport by design; see
 // ErrIdentityCeremonyExcluded. It always returns ErrIdentityCeremonyExcluded.
@@ -1052,254 +732,142 @@ func (t *Transport) FinishInviteRegistration(ctx context.Context, _ *transport.F
 	return nil, ErrIdentityCeremonyExcluded
 }
 
-// GetInvite resolves a still-usable invitation's metadata without consuming it.
-func (t *Transport) GetInvite(ctx context.Context, req *transport.GetInviteRequest) (*transport.GetInviteResponse, error) {
-	var result transport.GetInviteResponse
-	if err := t.rpcCall(ctx, "invite.get", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+// GetInvite is not served over MCP; see ErrInviteRedemptionExcluded. It
+// always returns ErrInviteRedemptionExcluded.
+func (t *Transport) GetInvite(context.Context, *transport.GetInviteRequest) (*transport.GetInviteResponse, error) {
+	return nil, ErrInviteRedemptionExcluded
 }
 
-// ActivateInvitePIV activates the account by verifying a presented PIV certificate.
-func (t *Transport) ActivateInvitePIV(ctx context.Context, req *transport.ActivateInvitePIVRequest) (*transport.ActivateInvitePIVResponse, error) {
-	var result transport.ActivateInvitePIVResponse
-	if err := t.rpcCall(ctx, "invite.pivActivate", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+// ActivateInvitePIV is not served over MCP; see ErrInviteRedemptionExcluded.
+// It always returns ErrInviteRedemptionExcluded.
+func (t *Transport) ActivateInvitePIV(context.Context, *transport.ActivateInvitePIVRequest) (*transport.ActivateInvitePIVResponse, error) {
+	return nil, ErrInviteRedemptionExcluded
 }
 
 // CA Operations
 
 // GetCABundle retrieves the CA certificate bundle.
 func (t *Transport) GetCABundle(ctx context.Context, req *transport.GetCABundleRequest) (*transport.GetCABundleResponse, error) {
-	var result transport.GetCABundleResponse
-	if err := t.rpcCall(ctx, "xkms.ca.bundle", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().GetCABundle(ctx, req)
 }
 
 // GetCACertificate retrieves the CA certificate.
 func (t *Transport) GetCACertificate(ctx context.Context, req *transport.GetCACertificateRequest) (*transport.GetCACertificateResponse, error) {
-	var result transport.GetCACertificateResponse
-	if err := t.rpcCall(ctx, "xkms.ca.certificate", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().GetCACertificate(ctx, req)
 }
 
 // SignCSR signs a certificate signing request.
 func (t *Transport) SignCSR(ctx context.Context, req *transport.SignCSRRequest) (*transport.SignCSRResponse, error) {
-	var result transport.SignCSRResponse
-	if err := t.rpcCall(ctx, "xkms.ca.sign-csr", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().SignCSR(ctx, req)
 }
 
 // IssueCertificate issues a new certificate.
 func (t *Transport) IssueCertificate(ctx context.Context, req *transport.IssueCertificateRequest) (*transport.IssueCertificateResponse, error) {
-	var result transport.IssueCertificateResponse
-	if err := t.rpcCall(ctx, "xkms.ca.issue", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().IssueCertificate(ctx, req)
 }
 
 // RevokeCertificate revokes a certificate.
 func (t *Transport) RevokeCertificate(ctx context.Context, req *transport.RevokeCertificateRequest) (*transport.RevokeCertificateResponse, error) {
-	var result transport.RevokeCertificateResponse
-	if err := t.rpcCall(ctx, "xkms.ca.revoke", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().RevokeCertificate(ctx, req)
 }
 
 // GenerateCRL generates a certificate revocation list.
 func (t *Transport) GenerateCRL(ctx context.Context, req *transport.GenerateCRLRequest) (*transport.GenerateCRLResponse, error) {
-	var result transport.GenerateCRLResponse
-	if err := t.rpcCall(ctx, "xkms.ca.crl", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().GenerateCRL(ctx, req)
 }
 
 // OfflineSigningRequests lists the signing requests of the children of an
-// offline root still waiting for their certificate (xkms.ca.offline-requests).
+// offline root still waiting for their certificate, through the derived
+// KeystoreService tool.
 func (t *Transport) OfflineSigningRequests(ctx context.Context, req *transport.OfflineSigningRequestsRequest) (*transport.OfflineSigningRequestsResponse, error) {
-	var result transport.OfflineSigningRequestsResponse
-	if err := t.rpcCall(ctx, "xkms.ca.offline-requests", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().OfflineSigningRequests(ctx, req)
 }
 
-// ImportIssuedCA imports one CA certificate the offline root signed
-// (xkms.ca.offline-import).
+// ImportIssuedCA imports one CA certificate the offline root signed, through
+// the derived KeystoreService tool.
 func (t *Transport) ImportIssuedCA(ctx context.Context, req *transport.ImportIssuedCARequest) (*transport.ImportIssuedCAResponse, error) {
-	if req == nil {
-		return nil, transport.ErrInvalidRequest
-	}
-	var result transport.ImportIssuedCAResponse
-	if err := t.rpcCall(ctx, "xkms.ca.offline-import", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().ImportIssuedCA(ctx, req)
 }
 
 // IsRevoked checks if a certificate is revoked.
 func (t *Transport) IsRevoked(ctx context.Context, req *transport.IsRevokedRequest) (*transport.IsRevokedResponse, error) {
-	var result transport.IsRevokedResponse
-	if err := t.rpcCall(ctx, "xkms.ca.is-revoked", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().IsRevoked(ctx, req)
 }
 
 // TCG CA Operations
 
 // IssueEKCertificate issues an Endorsement Key certificate.
 func (t *Transport) IssueEKCertificate(ctx context.Context, req *transport.IssueEKCertificateRequest) (*transport.IssueEKCertificateResponse, error) {
-	var result transport.IssueEKCertificateResponse
-	if err := t.rpcCall(ctx, "xkms.ca.tcg.issue-ek", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().IssueEKCertificate(ctx, req)
 }
 
 // IssueAKCertificate issues an Attestation Key certificate.
 func (t *Transport) IssueAKCertificate(ctx context.Context, req *transport.IssueAKCertificateRequest) (*transport.IssueAKCertificateResponse, error) {
-	var result transport.IssueAKCertificateResponse
-	if err := t.rpcCall(ctx, "xkms.ca.tcg.issue-ak", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().IssueAKCertificate(ctx, req)
 }
 
 // SignTCGCSR signs a TCG-CSR-IDEVID for device identity enrollment.
 func (t *Transport) SignTCGCSR(ctx context.Context, req *transport.SignTCGCSRRequest) (*transport.SignTCGCSRResponse, error) {
-	var result transport.SignTCGCSRResponse
-	if err := t.rpcCall(ctx, "xkms.ca.tcg.sign-csr", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().SignTCGCSR(ctx, req)
 }
 
 // EnrollDevice performs complete TCG device enrollment.
 func (t *Transport) EnrollDevice(ctx context.Context, req *transport.EnrollDeviceRequest) (*transport.EnrollDeviceResponse, error) {
-	var result transport.EnrollDeviceResponse
-	if err := t.rpcCall(ctx, "xkms.ca.tcg.enroll", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().EnrollDevice(ctx, req)
 }
 
 // CompleteDeviceEnrollment presents the activated secret for a pending
 // enrollment and returns the IAK and IDevID certificates.
 func (t *Transport) CompleteDeviceEnrollment(ctx context.Context, req *transport.CompleteDeviceEnrollmentRequest) (*transport.CompleteDeviceEnrollmentResponse, error) {
-	var result transport.CompleteDeviceEnrollmentResponse
-	if err := t.rpcCall(ctx, "xkms.ca.tcg.enroll-complete", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().CompleteDeviceEnrollment(ctx, req)
 }
 
 // IssueLAKCertificate issues a Local Attestation Key certificate in the
 // WebAuthn Level 2 section 8.3.1 profile (go-xkms#715).
 func (t *Transport) IssueLAKCertificate(ctx context.Context, req *transport.IssueLAKCertificateRequest) (*transport.IssueLAKCertificateResponse, error) {
-	var result transport.IssueLAKCertificateResponse
-	if err := t.rpcCall(ctx, "xkms.ca.tcg.issue-lak", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().IssueLAKCertificate(ctx, req)
 }
 
 // PIV Operations
 
 // ListPIVSlots returns the list of PIV slots and their status.
 func (t *Transport) ListPIVSlots(ctx context.Context, req *transport.ListPIVSlotsRequest) (*transport.ListPIVSlotsResponse, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.ListPIVSlotsResponse
-	if err := t.rpcCall(ctx, "xkms.listPIVSlots", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().ListPIVSlots(ctx, req)
 }
 
 // GetPIVCertificate retrieves the certificate from a PIV slot.
 func (t *Transport) GetPIVCertificate(ctx context.Context, req *transport.GetPIVCertificateRequest) (*transport.GetPIVCertificateResponse, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.GetPIVCertificateResponse
-	if err := t.rpcCall(ctx, "xkms.getPIVCertificate", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().GetPIVCertificate(ctx, req)
 }
 
 // StorePIVCertificate stores a certificate into a PIV slot.
 func (t *Transport) StorePIVCertificate(ctx context.Context, req *transport.StorePIVCertificateRequest) error {
-	if !t.IsConnected() {
-		return ErrNotConnected
-	}
-	return t.rpcCall(ctx, "xkms.storePIVCertificate", req, nil)
+	return t.keystore().StorePIVCertificate(ctx, req)
 }
 
 // DeletePIVCertificate removes the certificate from a PIV slot.
 func (t *Transport) DeletePIVCertificate(ctx context.Context, req *transport.DeletePIVCertificateRequest) error {
-	if !t.IsConnected() {
-		return ErrNotConnected
-	}
-	return t.rpcCall(ctx, "xkms.deletePIVCertificate", req, nil)
+	return t.keystore().DeletePIVCertificate(ctx, req)
 }
 
 // GeneratePIVKey generates a new key pair in a PIV slot.
 func (t *Transport) GeneratePIVKey(ctx context.Context, req *transport.GeneratePIVKeyRequest) (*transport.GeneratePIVKeyResponse, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.GeneratePIVKeyResponse
-	if err := t.rpcCall(ctx, "xkms.generatePIVKey", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().GeneratePIVKey(ctx, req)
 }
 
 // ImportPIVCertificate imports a certificate into a PIV slot.
 func (t *Transport) ImportPIVCertificate(ctx context.Context, req *transport.StorePIVCertificateRequest) error {
-	if !t.IsConnected() {
-		return ErrNotConnected
-	}
-	return t.rpcCall(ctx, "xkms.importPIVCertificate", req, nil)
+	return t.keystore().ImportPIVCertificate(ctx, req)
 }
 
 // ExportPIVCertificate exports the certificate from a PIV slot.
 func (t *Transport) ExportPIVCertificate(ctx context.Context, req *transport.GetPIVCertificateRequest) (*transport.GetPIVCertificateResponse, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.GetPIVCertificateResponse
-	if err := t.rpcCall(ctx, "xkms.exportPIVCertificate", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().ExportPIVCertificate(ctx, req)
 }
 
 // GeneratePIVCSR generates a Certificate Signing Request for a PIV slot key.
 func (t *Transport) GeneratePIVCSR(ctx context.Context, req *transport.GeneratePIVCSRRequest) (*transport.GeneratePIVCSRResponse, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.GeneratePIVCSRResponse
-	if err := t.rpcCall(ctx, "xkms.generatePIVCSR", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().GeneratePIVCSR(ctx, req)
 }
 
 // Barrier Operations
@@ -1307,295 +875,158 @@ func (t *Transport) GeneratePIVCSR(ctx context.Context, req *transport.GenerateP
 // BootstrapListenerKeys returns the running trust-bootstrap listener's
 // public static keys.
 func (t *Transport) BootstrapListenerKeys(ctx context.Context) (*transport.BootstrapListenerKeysResponse, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.BootstrapListenerKeysResponse
-	if err := t.rpcCall(ctx, "bootstrap.showKeys", nil, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().BootstrapListenerKeys(ctx)
 }
 
 // PIN Operations
 
 // SetSOPIN sets the Security Officer PIN.
 func (t *Transport) SetSOPIN(ctx context.Context, req *transport.SetSOPINRequest) error {
-	if !t.IsConnected() {
-		return ErrNotConnected
-	}
-	return t.rpcCall(ctx, "xkms.setSOPIN", req, nil)
+	return t.keystore().SetSOPIN(ctx, req)
 }
 
 // SetUserPIN sets the user PIN.
 func (t *Transport) SetUserPIN(ctx context.Context, req *transport.SetUserPINRequest) error {
-	if !t.IsConnected() {
-		return ErrNotConnected
-	}
-	return t.rpcCall(ctx, "xkms.setUserPIN", req, nil)
+	return t.keystore().SetUserPIN(ctx, req)
 }
 
 // ChangeSOPIN changes the Security Officer PIN.
 func (t *Transport) ChangeSOPIN(ctx context.Context, req *transport.ChangeSOPINRequest) error {
-	if !t.IsConnected() {
-		return ErrNotConnected
-	}
-	return t.rpcCall(ctx, "xkms.changeSOPIN", req, nil)
+	return t.keystore().ChangeSOPIN(ctx, req)
 }
 
 // ChangeUserPIN changes the user PIN.
 func (t *Transport) ChangeUserPIN(ctx context.Context, req *transport.ChangeUserPINRequest) error {
-	if !t.IsConnected() {
-		return ErrNotConnected
-	}
-	return t.rpcCall(ctx, "xkms.changeUserPIN", req, nil)
+	return t.keystore().ChangeUserPIN(ctx, req)
 }
 
 // VerifySOPIN verifies the Security Officer PIN.
 func (t *Transport) VerifySOPIN(ctx context.Context, req *transport.VerifySOPINRequest) error {
-	if !t.IsConnected() {
-		return ErrNotConnected
-	}
-	return t.rpcCall(ctx, "xkms.verifySOPIN", req, nil)
+	return t.keystore().VerifySOPIN(ctx, req)
 }
 
 // VerifyUserPIN verifies the user PIN.
 func (t *Transport) VerifyUserPIN(ctx context.Context, req *transport.VerifyUserPINRequest) error {
-	if !t.IsConnected() {
-		return ErrNotConnected
-	}
-	return t.rpcCall(ctx, "xkms.verifyUserPIN", req, nil)
+	return t.keystore().VerifyUserPIN(ctx, req)
 }
 
 // GetLockoutStatus returns the current PIN lockout status.
 func (t *Transport) GetLockoutStatus(ctx context.Context) (*transport.LockoutStatusResponse, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.LockoutStatusResponse
-	if err := t.rpcCall(ctx, "xkms.getLockoutStatus", nil, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().GetLockoutStatus(ctx)
 }
 
 // ResetLockout resets the PIN lockout counter.
 func (t *Transport) ResetLockout(ctx context.Context, req *transport.ResetLockoutRequest) error {
-	if !t.IsConnected() {
-		return ErrNotConnected
-	}
-	return t.rpcCall(ctx, "xkms.resetLockout", req, nil)
+	return t.keystore().ResetLockout(ctx, req)
 }
 
 // Password Store Operations
 
 // PasswordAdd adds a new static password.
 func (t *Transport) PasswordAdd(ctx context.Context, req *transport.PasswordAddRequest) (*transport.PasswordAddResponse, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.PasswordAddResponse
-	if err := t.rpcCall(ctx, "password.add", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().PasswordAdd(ctx, req)
 }
 
 // PasswordGet retrieves a password entry.
 func (t *Transport) PasswordGet(ctx context.Context, req *transport.PasswordGetRequest) (*transport.PasswordGetResponse, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.PasswordGetResponse
-	if err := t.rpcCall(ctx, "password.get", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().PasswordGet(ctx, req)
 }
 
 // PasswordList lists password entries.
 func (t *Transport) PasswordList(ctx context.Context, req *transport.PasswordListRequest) (*transport.PasswordListResponse, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.PasswordListResponse
-	if err := t.rpcCall(ctx, "password.list", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().PasswordList(ctx, req)
 }
 
 // PasswordUpdate updates a password entry.
 func (t *Transport) PasswordUpdate(ctx context.Context, req *transport.PasswordUpdateRequest) error {
-	if !t.IsConnected() {
-		return ErrNotConnected
-	}
-	return t.rpcCall(ctx, "password.update", req, nil)
+	return t.keystore().PasswordUpdate(ctx, req)
 }
 
 // PasswordDelete deletes a password entry.
 func (t *Transport) PasswordDelete(ctx context.Context, req *transport.PasswordDeleteRequest) error {
-	if !t.IsConnected() {
-		return ErrNotConnected
-	}
-	return t.rpcCall(ctx, "password.delete", req, nil)
+	return t.keystore().PasswordDelete(ctx, req)
 }
 
 // PasswordStoreUnlock unlocks the password store.
 func (t *Transport) PasswordStoreUnlock(ctx context.Context, req *transport.PasswordStoreUnlockRequest) error {
-	if !t.IsConnected() {
-		return ErrNotConnected
-	}
-	return t.rpcCall(ctx, "password.unlock", req, nil)
+	return t.keystore().PasswordStoreUnlock(ctx, req)
 }
 
 // PasswordStoreLock locks the password store.
 func (t *Transport) PasswordStoreLock(ctx context.Context) error {
-	if !t.IsConnected() {
-		return ErrNotConnected
-	}
-	return t.rpcCall(ctx, "password.lock", nil, nil)
+	return t.keystore().PasswordStoreLock(ctx)
 }
 
 // PasswordStoreStatus returns the password store status.
 func (t *Transport) PasswordStoreStatus(ctx context.Context) (*transport.PasswordStoreStatusResponse, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.PasswordStoreStatusResponse
-	if err := t.rpcCall(ctx, "password.status", nil, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().PasswordStoreStatus(ctx)
 }
 
 // PasswordStoreSetAccessMode sets the password store access mode.
 func (t *Transport) PasswordStoreSetAccessMode(ctx context.Context, req *transport.PasswordStoreSetAccessModeRequest) error {
-	if !t.IsConnected() {
-		return ErrNotConnected
-	}
-	return t.rpcCall(ctx, "password.setAccessMode", req, nil)
+	return t.keystore().PasswordStoreSetAccessMode(ctx, req)
 }
 
 // PasswordGenerate generates a random password.
 func (t *Transport) PasswordGenerate(ctx context.Context, req *transport.PasswordGenerateRequest) (*transport.PasswordGenerateResponse, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.PasswordGenerateResponse
-	if err := t.rpcCall(ctx, "password.generate", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().PasswordGenerate(ctx, req)
 }
 
 // PasswordVaultStatus describes the caller's personal vault.
 func (t *Transport) PasswordVaultStatus(ctx context.Context) (*transport.PasswordVaultStatusResponse, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.PasswordVaultStatusResponse
-	if err := t.rpcCall(ctx, "password.vault.status", nil, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().PasswordVaultStatus(ctx)
 }
 
 // PasswordVaultEnroll enrolls a passphrase or passkey on the caller's vault.
 func (t *Transport) PasswordVaultEnroll(ctx context.Context, req *transport.PasswordVaultEnrollRequest) (*transport.PasswordVaultEnrollResponse, error) {
-	return t.passwordVaultCall(ctx, "password.vault.enroll", req)
+	return t.keystore().PasswordVaultEnroll(ctx, req)
 }
 
 // PasswordVaultRotate replaces the secret of one of the caller's factors.
 func (t *Transport) PasswordVaultRotate(ctx context.Context, req *transport.PasswordVaultRotateRequest) (*transport.PasswordVaultEnrollResponse, error) {
-	return t.passwordVaultCall(ctx, "password.vault.rotate", req)
+	return t.keystore().PasswordVaultRotate(ctx, req)
 }
 
 // PasswordVaultRemoveFactor removes one of the caller's factors.
 func (t *Transport) PasswordVaultRemoveFactor(ctx context.Context, req *transport.PasswordVaultRemoveFactorRequest) error {
-	if !t.IsConnected() {
-		return ErrNotConnected
-	}
-	return t.rpcCall(ctx, "password.vault.removeFactor", req, nil)
+	return t.keystore().PasswordVaultRemoveFactor(ctx, req)
 }
 
 // PasswordVaultRecover uses the caller's recovery code to enroll a new factor.
 func (t *Transport) PasswordVaultRecover(ctx context.Context, req *transport.PasswordVaultRecoverRequest) (*transport.PasswordVaultEnrollResponse, error) {
-	return t.passwordVaultCall(ctx, "password.vault.recover", req)
-}
-
-// passwordVaultCall invokes a vault method whose result is an enrollment.
-func (t *Transport) passwordVaultCall(ctx context.Context, method string, params any) (*transport.PasswordVaultEnrollResponse, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.PasswordVaultEnrollResponse
-	if err := t.rpcCall(ctx, method, params, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().PasswordVaultRecover(ctx, req)
 }
 
 // Platform Store Operations
 
 // SealStorePut stores a secret in the platform-sealed store.
 func (t *Transport) SealStorePut(ctx context.Context, req *transport.SealStorePutRequest) error {
-	if !t.IsConnected() {
-		return ErrNotConnected
-	}
-	return t.rpcCall(ctx, "sealStore.put", req, nil)
+	return t.keystore().SealStorePut(ctx, req)
 }
 
 // SealStoreGet retrieves a secret from the platform-sealed store.
 func (t *Transport) SealStoreGet(ctx context.Context, req *transport.SealStoreGetRequest) (*transport.SealStoreGetResponse, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.SealStoreGetResponse
-	if err := t.rpcCall(ctx, "sealStore.get", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().SealStoreGet(ctx, req)
 }
 
 // SealStoreDelete deletes a secret from the platform-sealed store.
 func (t *Transport) SealStoreDelete(ctx context.Context, req *transport.SealStoreDeleteRequest) error {
-	if !t.IsConnected() {
-		return ErrNotConnected
-	}
-	return t.rpcCall(ctx, "sealStore.delete", req, nil)
+	return t.keystore().SealStoreDelete(ctx, req)
 }
 
 // SealStoreList lists all stored secret names in the platform-sealed store.
 func (t *Transport) SealStoreList(ctx context.Context) (*transport.SealStoreListResponse, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.SealStoreListResponse
-	if err := t.rpcCall(ctx, "sealStore.list", nil, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().SealStoreList(ctx)
 }
 
 // SealStoreReseal reseals a secret with the current platform sealing key.
 func (t *Transport) SealStoreReseal(ctx context.Context, req *transport.SealStoreResealRequest) error {
-	if !t.IsConnected() {
-		return ErrNotConnected
-	}
-	return t.rpcCall(ctx, "sealStore.reseal", req, nil)
+	return t.keystore().SealStoreReseal(ctx, req)
 }
 
 // SealStoreStatus returns the platform-sealed store status.
 func (t *Transport) SealStoreStatus(ctx context.Context) (*transport.SealStoreStatusResponse, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.SealStoreStatusResponse
-	if err := t.rpcCall(ctx, "sealStore.status", nil, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().SealStoreStatus(ctx)
 }
 
 // External key escrow (pkg/escrow) is embedded-only (go-xkms#692): its RBAC
@@ -1605,462 +1036,208 @@ func (t *Transport) SealStoreStatus(ctx context.Context) (*transport.SealStoreSt
 
 // Key Version Operations
 //
-// Each method calls the MCP tool of the same operation (xkms.*KeyVersion*,
-// xkms.rotateScopeKeys) with the transport request as its parameters.
+// Each method calls the KeystoreService tool go-qrdb derives for the
+// operation (see keystore).
 
 // ListKeyVersions lists a key's versions.
 func (t *Transport) ListKeyVersions(ctx context.Context, req *transport.ListKeyVersionsRequest) (*transport.ListKeyVersionsResponse, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.ListKeyVersionsResponse
-	if err := t.rpcCall(ctx, "xkms.listKeyVersions", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().ListKeyVersions(ctx, req)
 }
 
 // EnableKeyVersion enables a version of a key.
 func (t *Transport) EnableKeyVersion(ctx context.Context, req *transport.KeyVersionRequest) (*transport.KeyVersionStateResponse, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.KeyVersionStateResponse
-	if err := t.rpcCall(ctx, "xkms.enableKeyVersion", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().EnableKeyVersion(ctx, req)
 }
 
 // DisableKeyVersion disables a version of a key.
 func (t *Transport) DisableKeyVersion(ctx context.Context, req *transport.KeyVersionRequest) (*transport.KeyVersionStateResponse, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.KeyVersionStateResponse
-	if err := t.rpcCall(ctx, "xkms.disableKeyVersion", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().DisableKeyVersion(ctx, req)
 }
 
 // RetireKeyVersion retires a version of a key.
 func (t *Transport) RetireKeyVersion(ctx context.Context, req *transport.KeyVersionRequest) (*transport.KeyVersionStateResponse, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.KeyVersionStateResponse
-	if err := t.rpcCall(ctx, "xkms.retireKeyVersion", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().RetireKeyVersion(ctx, req)
 }
 
 // EnableAllKeyVersions enables every disabled version of a key.
 func (t *Transport) EnableAllKeyVersions(ctx context.Context, req *transport.AllKeyVersionsRequest) (*transport.AllKeyVersionsResponse, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.AllKeyVersionsResponse
-	if err := t.rpcCall(ctx, "xkms.enableAllKeyVersions", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().EnableAllKeyVersions(ctx, req)
 }
 
 // DisableAllKeyVersions disables every non-current version of a key.
 func (t *Transport) DisableAllKeyVersions(ctx context.Context, req *transport.AllKeyVersionsRequest) (*transport.AllKeyVersionsResponse, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.AllKeyVersionsResponse
-	if err := t.rpcCall(ctx, "xkms.disableAllKeyVersions", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().DisableAllKeyVersions(ctx, req)
 }
 
 // RotateScopeKeys rotates every key of a tenant.
 func (t *Transport) RotateScopeKeys(ctx context.Context, req *transport.RotateScopeKeysRequest) (*transport.RotateScopeKeysResponse, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.RotateScopeKeysResponse
-	if err := t.rpcCall(ctx, "xkms.rotateScopeKeys", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().RotateScopeKeys(ctx, req)
 }
 
 // TPM Policy Operations
 //
-// Each method calls the MCP tool of the same operation (tpm.policy.*,
-// tpm.object.policy, tpm.authority.rotate, xkms.*TenantTPMMode and
-// xkms.tenantVTPM*) with the transport request as its parameters.
+// Each method calls the KeystoreService tool go-qrdb derives for the
+// operation (see keystore).
 
 // TPMPolicyCreate creates a named TPM policy.
 func (t *Transport) TPMPolicyCreate(ctx context.Context, req *transport.TPMPolicyCreateRequest) (*transport.TPMPolicy, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.TPMPolicy
-	if err := t.rpcCall(ctx, "tpm.policy.create", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().TPMPolicyCreate(ctx, req)
 }
 
 // TPMPolicyGet returns a named TPM policy.
 func (t *Transport) TPMPolicyGet(ctx context.Context, req *transport.TPMPolicyRequest) (*transport.TPMPolicy, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.TPMPolicy
-	if err := t.rpcCall(ctx, "tpm.policy.get", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().TPMPolicyGet(ctx, req)
 }
 
 // TPMPolicyList returns a tenant's TPM policies.
 func (t *Transport) TPMPolicyList(ctx context.Context, req *transport.TPMPolicyListRequest) (*transport.TPMPolicyListResponse, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.TPMPolicyListResponse
-	if err := t.rpcCall(ctx, "tpm.policy.list", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().TPMPolicyList(ctx, req)
 }
 
 // TPMPolicyUpdate re-captures a TPM policy, or updates one branch from
 // signed reference values, and re-approves it.
 func (t *Transport) TPMPolicyUpdate(ctx context.Context, req *transport.TPMPolicyUpdateRequest) (*transport.TPMPolicy, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.TPMPolicy
-	if err := t.rpcCall(ctx, "tpm.policy.update", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().TPMPolicyUpdate(ctx, req)
 }
 
 // TPMPolicyRevoke withdraws a TPM policy's approval.
 func (t *Transport) TPMPolicyRevoke(ctx context.Context, req *transport.TPMPolicyRequest) (*transport.TPMPolicy, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.TPMPolicy
-	if err := t.rpcCall(ctx, "tpm.policy.revoke", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().TPMPolicyRevoke(ctx, req)
 }
 
 // TPMPolicyVerify compares a TPM policy's PCR values with the live ones.
 func (t *Transport) TPMPolicyVerify(ctx context.Context, req *transport.TPMPolicyRequest) (*transport.TPMPolicyVerifyResponse, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.TPMPolicyVerifyResponse
-	if err := t.rpcCall(ctx, "tpm.policy.verify", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().TPMPolicyVerify(ctx, req)
 }
 
 // TPMPolicyDelete deletes a TPM policy no object is assigned to.
 func (t *Transport) TPMPolicyDelete(ctx context.Context, req *transport.TPMPolicyDeleteRequest) error {
-	if !t.IsConnected() {
-		return ErrNotConnected
-	}
-	return t.rpcCall(ctx, "tpm.policy.delete", req, nil)
+	return t.keystore().TPMPolicyDelete(ctx, req)
 }
 
 // TPMPolicyObjects lists the objects assigned to a TPM policy.
 func (t *Transport) TPMPolicyObjects(ctx context.Context, req *transport.TPMPolicyRequest) (*transport.TPMPolicyObjectsResponse, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.TPMPolicyObjectsResponse
-	if err := t.rpcCall(ctx, "tpm.policy.objects", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().TPMPolicyObjects(ctx, req)
 }
 
 // TPMPolicySetAutoUnseal sets or clears a TPM policy's auto-unseal mark.
 func (t *Transport) TPMPolicySetAutoUnseal(ctx context.Context, req *transport.TPMPolicyAutoUnsealRequest) (*transport.TPMPolicy, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.TPMPolicy
-	if err := t.rpcCall(ctx, "tpm.policy.autoUnseal", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().TPMPolicySetAutoUnseal(ctx, req)
 }
 
 // TPMPolicySetDescription replaces a TPM policy's description.
 func (t *Transport) TPMPolicySetDescription(ctx context.Context, req *transport.TPMPolicyDescriptionRequest) (*transport.TPMPolicy, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.TPMPolicy
-	if err := t.rpcCall(ctx, "tpm.policy.setDescription", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().TPMPolicySetDescription(ctx, req)
 }
 
 // TPMObjectPolicy returns the TPM policy a key or sealed object was created under.
 func (t *Transport) TPMObjectPolicy(ctx context.Context, req *transport.TPMObjectPolicyRequest) (*transport.TPMObjectPolicyResponse, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.TPMObjectPolicyResponse
-	if err := t.rpcCall(ctx, "tpm.object.policy", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().TPMObjectPolicy(ctx, req)
 }
 
 // TPMPolicyRotateAuthority rotates a tenant's TPM policy authority.
 func (t *Transport) TPMPolicyRotateAuthority(ctx context.Context, req *transport.TPMAuthorityRotateRequest) (*transport.TPMAuthorityRotateResponse, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.TPMAuthorityRotateResponse
-	if err := t.rpcCall(ctx, "tpm.authority.rotate", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().TPMPolicyRotateAuthority(ctx, req)
 }
 
 // GetTenantTPMMode returns a tenant's TPM mode.
 func (t *Transport) GetTenantTPMMode(ctx context.Context, tenantID string) (*transport.TenantTPMModeResponse, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.TenantTPMModeResponse
-	if err := t.rpcCall(ctx, "xkms.getTenantTPMMode", map[string]string{"tenant_id": tenantID}, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().GetTenantTPMMode(ctx, tenantID)
 }
 
 // SetTenantTPMMode changes a tenant's TPM mode.
 func (t *Transport) SetTenantTPMMode(ctx context.Context, req *transport.SetTenantTPMModeRequest) (*transport.TenantTPMModeResponse, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.TenantTPMModeResponse
-	if err := t.rpcCall(ctx, "xkms.setTenantTPMMode", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().SetTenantTPMMode(ctx, req)
 }
 
 // TenantVTPMStatus reports a tenant's virtual TPM.
 func (t *Transport) TenantVTPMStatus(ctx context.Context, tenantID string) (*transport.TenantVTPMStatusResponse, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.TenantVTPMStatusResponse
-	if err := t.rpcCall(ctx, "xkms.tenantVTPMStatus", map[string]string{"tenant_id": tenantID}, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().TenantVTPMStatus(ctx, tenantID)
 }
 
 // TenantVTPMStart starts a tenant's virtual TPM.
 func (t *Transport) TenantVTPMStart(ctx context.Context, tenantID string) (*transport.TenantVTPMStatusResponse, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.TenantVTPMStatusResponse
-	if err := t.rpcCall(ctx, "xkms.tenantVTPMStart", map[string]string{"tenant_id": tenantID}, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().TenantVTPMStart(ctx, tenantID)
 }
 
 // TenantVTPMStop stops a tenant's virtual TPM.
 func (t *Transport) TenantVTPMStop(ctx context.Context, tenantID string) (*transport.TenantVTPMStatusResponse, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.TenantVTPMStatusResponse
-	if err := t.rpcCall(ctx, "xkms.tenantVTPMStop", map[string]string{"tenant_id": tenantID}, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().TenantVTPMStop(ctx, tenantID)
 }
 
 // TrustRootList lists the platform trust roots, optionally of one purpose.
 func (t *Transport) TrustRootList(ctx context.Context, req *transport.TrustRootListRequest) (*transport.TrustRootListResponse, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.TrustRootListResponse
-	if err := t.rpcCall(ctx, "trust.root.list", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().TrustRootList(ctx, req)
 }
 
 // TrustRootGet returns one platform trust root, its PEM included.
 func (t *Transport) TrustRootGet(ctx context.Context, req *transport.TrustRootRequest) (*transport.TrustRoot, error) {
-	return t.trustRootCall(ctx, "trust.root.get", req)
+	return t.keystore().TrustRootGet(ctx, req)
 }
 
 // TrustRootImport adds the certificates of a PEM bundle to the trust roots.
 func (t *Transport) TrustRootImport(ctx context.Context, req *transport.TrustRootImportRequest) (*transport.TrustRootImportResponse, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.TrustRootImportResponse
-	if err := t.rpcCall(ctx, "trust.root.import", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().TrustRootImport(ctx, req)
 }
 
 // TrustRootQuarantine reclassifies a platform trust root as synced.
 func (t *Transport) TrustRootQuarantine(ctx context.Context, req *transport.TrustRootRequest) (*transport.TrustRoot, error) {
-	return t.trustRootCall(ctx, "trust.root.quarantine", req)
+	return t.keystore().TrustRootQuarantine(ctx, req)
 }
 
 // TrustRootRemove deletes a platform trust root.
 func (t *Transport) TrustRootRemove(ctx context.Context, req *transport.TrustRootRequest) error {
-	if !t.IsConnected() {
-		return ErrNotConnected
-	}
-	return t.rpcCall(ctx, "trust.root.remove", req, nil)
-}
-
-// trustRootCall runs method, a call that names a trust root and is
-// answered by one.
-func (t *Transport) trustRootCall(ctx context.Context, method string, req *transport.TrustRootRequest) (*transport.TrustRoot, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.TrustRoot
-	if err := t.rpcCall(ctx, method, req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().TrustRootRemove(ctx, req)
 }
 
 // OIDC Credential Operations
 //
-// Each method calls the oidc.credential.* tool of the same name with the
-// request as its parameters.
+// Each method calls the KeystoreService tool go-qrdb derives for the
+// operation (see keystore).
 
 // OIDCCredentialCreate creates a server-side OIDC credential.
 func (t *Transport) OIDCCredentialCreate(ctx context.Context, req *transport.OIDCCredentialCreateRequest) (*transport.OIDCCredential, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.OIDCCredential
-	if err := t.rpcCall(ctx, "oidc.credential.create", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().OIDCCredentialCreate(ctx, req)
 }
 
 // OIDCCredentialImport imports tokens into an OIDC credential.
 func (t *Transport) OIDCCredentialImport(ctx context.Context, req *transport.OIDCCredentialImportRequest) (*transport.OIDCCredential, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.OIDCCredential
-	if err := t.rpcCall(ctx, "oidc.credential.import", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().OIDCCredentialImport(ctx, req)
 }
 
 // OIDCCredentialGet returns an OIDC credential's public view.
 func (t *Transport) OIDCCredentialGet(ctx context.Context, req *transport.OIDCCredentialRef) (*transport.OIDCCredential, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.OIDCCredential
-	if err := t.rpcCall(ctx, "oidc.credential.get", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().OIDCCredentialGet(ctx, req)
 }
 
 // OIDCCredentialList returns the OIDC credentials of a tenant the caller can see.
 func (t *Transport) OIDCCredentialList(ctx context.Context, req *transport.OIDCCredentialListRequest) (*transport.OIDCCredentialListResponse, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.OIDCCredentialListResponse
-	if err := t.rpcCall(ctx, "oidc.credential.list", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().OIDCCredentialList(ctx, req)
 }
 
 // OIDCCredentialDelete deletes an OIDC credential.
 func (t *Transport) OIDCCredentialDelete(ctx context.Context, req *transport.OIDCCredentialRef) error {
-	if !t.IsConnected() {
-		return ErrNotConnected
-	}
-	return t.rpcCall(ctx, "oidc.credential.delete", req, nil)
+	return t.keystore().OIDCCredentialDelete(ctx, req)
 }
 
 // OIDCCredentialRefresh refreshes an OIDC credential now.
 func (t *Transport) OIDCCredentialRefresh(ctx context.Context, req *transport.OIDCCredentialRef) (*transport.OIDCCredential, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.OIDCCredential
-	if err := t.rpcCall(ctx, "oidc.credential.refresh", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().OIDCCredentialRefresh(ctx, req)
 }
 
 // OIDCCredentialGetAccessToken returns a current access token of an OIDC credential.
 func (t *Transport) OIDCCredentialGetAccessToken(ctx context.Context, req *transport.OIDCCredentialRef) (*transport.OIDCAccessToken, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.OIDCAccessToken
-	if err := t.rpcCall(ctx, "oidc.credential.token", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().OIDCCredentialGetAccessToken(ctx, req)
 }
 
 // OIDCCredentialDeviceStart starts a device login for an OIDC credential.
 func (t *Transport) OIDCCredentialDeviceStart(ctx context.Context, req *transport.OIDCCredentialRef) (*transport.OIDCCredential, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.OIDCCredential
-	if err := t.rpcCall(ctx, "oidc.credential.device.start", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().OIDCCredentialDeviceStart(ctx, req)
 }
 
 // OIDCCredentialDevicePoll polls an OIDC credential's device login once.
 func (t *Transport) OIDCCredentialDevicePoll(ctx context.Context, req *transport.OIDCCredentialRef) (*transport.OIDCCredential, error) {
-	if !t.IsConnected() {
-		return nil, ErrNotConnected
-	}
-	var result transport.OIDCCredential
-	if err := t.rpcCall(ctx, "oidc.credential.device.poll", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().OIDCCredentialDevicePoll(ctx, req)
 }
 
 // BackupService methods (go-xkms#728).
@@ -2075,120 +1252,82 @@ func (t *Transport) OIDCCredentialDevicePoll(ctx context.Context, req *transport
 
 // CreateTenant creates a new tenant.
 func (t *Transport) CreateTenant(ctx context.Context, req *transport.CreateTenantRequest) (*transport.CreateTenantResponse, error) {
-	var result transport.CreateTenantResponse
-	if err := t.rpcCall(ctx, "xkms.createTenant", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().CreateTenant(ctx, req)
 }
 
 // GetTenant retrieves a tenant by ID.
 func (t *Transport) GetTenant(ctx context.Context, tenantID string) (*transport.GetTenantResponse, error) {
-	params := map[string]string{"tenant_id": tenantID}
-	var result transport.GetTenantResponse
-	if err := t.rpcCall(ctx, "xkms.getTenant", params, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().GetTenant(ctx, tenantID)
 }
 
 // ListTenants returns all tenants.
 func (t *Transport) ListTenants(ctx context.Context) (*transport.ListTenantsResponse, error) {
-	var result transport.ListTenantsResponse
-	if err := t.rpcCall(ctx, "xkms.listTenants", nil, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().ListTenants(ctx)
 }
 
 // DeleteTenant deletes a tenant by ID.
 func (t *Transport) DeleteTenant(ctx context.Context, tenantID string) error {
-	params := map[string]string{"tenant_id": tenantID}
-	return t.rpcCall(ctx, "xkms.deleteTenant", params, nil)
+	return t.keystore().DeleteTenant(ctx, tenantID)
 }
 
 // PairDevice pairs req's device into the caller's tenant device registry
 // (device.pair), gated on device:pair.
 func (t *Transport) PairDevice(ctx context.Context, req *transport.PairDeviceRequest) (*transport.PairDeviceResponse, error) {
-	if req == nil {
-		return nil, transport.ErrInvalidRequest
-	}
-	var result transport.PairDeviceResponse
-	if err := t.rpcCall(ctx, "device.pair", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().PairDevice(ctx, req)
 }
 
 // RevokeDevice revokes the caller's tenant's device deviceID
 // (device.revoke), gated on device:revoke.
 func (t *Transport) RevokeDevice(ctx context.Context, deviceID string) error {
-	params := map[string]string{"id": deviceID}
-	return t.rpcCall(ctx, "device.revoke", params, nil)
+	return t.keystore().RevokeDevice(ctx, deviceID)
 }
 
 // ShareDevice grants subject use of the caller's tenant's device deviceID
 // (device.share), gated on device:share.
 func (t *Transport) ShareDevice(ctx context.Context, deviceID, subject string) error {
-	params := map[string]string{"id": deviceID, "subject": subject}
-	return t.rpcCall(ctx, "device.share", params, nil)
+	return t.keystore().ShareDevice(ctx, deviceID, subject)
 }
 
 // UnshareDevice withdraws subject's use of the caller's tenant's device
 // deviceID (device.unshare), gated on device:share.
 func (t *Transport) UnshareDevice(ctx context.Context, deviceID, subject string) error {
-	params := map[string]string{"id": deviceID, "subject": subject}
-	return t.rpcCall(ctx, "device.unshare", params, nil)
+	return t.keystore().UnshareDevice(ctx, deviceID, subject)
 }
 
 // SyncDevices returns the caller's tenant's device records with their shares
 // (device.sync), gated on device:sync.
 func (t *Transport) SyncDevices(ctx context.Context) (*transport.SyncDevicesResponse, error) {
-	var result transport.SyncDevicesResponse
-	if err := t.rpcCall(ctx, "device.sync", struct{}{}, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().SyncDevices(ctx)
 }
 
 // UpdateTenantEntitlements updates a tenant's feature entitlements.
 func (t *Transport) UpdateTenantEntitlements(ctx context.Context, req *transport.UpdateTenantEntitlementsRequest) (*transport.UpdateTenantEntitlementsResponse, error) {
-	var result transport.UpdateTenantEntitlementsResponse
-	if err := t.rpcCall(ctx, "xkms.updateTenantEntitlements", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().UpdateTenantEntitlements(ctx, req)
 }
 
 // UpdateTenantQuotas updates a tenant's resource quotas.
 func (t *Transport) UpdateTenantQuotas(ctx context.Context, req *transport.UpdateTenantQuotasRequest) (*transport.UpdateTenantQuotasResponse, error) {
-	var result transport.UpdateTenantQuotasResponse
-	if err := t.rpcCall(ctx, "xkms.updateTenantQuotas", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().UpdateTenantQuotas(ctx, req)
 }
 
 // Init Ceremony Methods
 
 // Credential Management Methods
 
-// SubmitCredential submits a credential for manual mode.
-func (t *Transport) SubmitCredential(ctx context.Context, req *transport.CredentialSubmitRequest) (*transport.CredentialSubmitResponse, error) {
-	var result transport.CredentialSubmitResponse
-	if err := t.rpcCall(ctx, "credentials.submit", req, &result); err != nil {
-		return nil, err
+// SubmitCredential submits a credential for manual mode. KeystoreService
+// has no RPC for it, so go-qrdb derives no tool and xkmsd serves none over
+// MCP: a connected session is answered ErrNotSupported, as the gRPC
+// transport answers, and no tool is called.
+func (t *Transport) SubmitCredential(_ context.Context, _ *transport.CredentialSubmitRequest) (*transport.CredentialSubmitResponse, error) {
+	if !t.IsConnected() {
+		return nil, ErrNotConnected
 	}
-	return &result, nil
+	return nil, ErrNotSupported
 }
 
 // GetCredentialStrategy returns the configured credential strategy.
 func (t *Transport) GetCredentialStrategy(ctx context.Context) (*transport.CredentialStrategyResponse, error) {
-	var result transport.CredentialStrategyResponse
-	if err := t.rpcCall(ctx, "credentials.strategy", nil, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().GetCredentialStrategy(ctx)
 }
 
 // ==================== User Operations ====================
@@ -2199,69 +1338,44 @@ func (t *Transport) GetCredentialStrategy(ctx context.Context) (*transport.Crede
 // WebAuthn/FIDO2 enrollment itself stays off this transport (#193, see the
 // package doc); these eight cover account lifecycle only.
 
-// bindUserCertParams is the wire shape for user.bindCert: username plus the
-// two fields BindUserCert takes as positional arguments.
-type bindUserCertParams struct {
-	Username     string `json:"username"`
-	Thumbprint   string `json:"thumbprint"`
-	NotAfterUnix int64  `json:"not_after_unix"`
-}
-
 // CreateUser creates a new xkms user.
 func (t *Transport) CreateUser(ctx context.Context, req *transport.CreateUserRequest) (*transport.GetUserResponse, error) {
-	var result transport.GetUserResponse
-	if err := t.rpcCall(ctx, "user.create", req, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().CreateUser(ctx, req)
 }
 
 // ListUsers lists xkms users.
-func (t *Transport) ListUsers(ctx context.Context, _ ...transport.ListOption) (*transport.ListUsersResponse, error) {
-	var result transport.ListUsersResponse
-	if err := t.rpcCall(ctx, "user.list", nil, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+func (t *Transport) ListUsers(ctx context.Context, opts ...transport.ListOption) (*transport.ListUsersResponse, error) {
+	return t.keystore().ListUsers(ctx, opts...)
 }
 
 // GetUser retrieves a user by username.
 func (t *Transport) GetUser(ctx context.Context, username string) (*transport.GetUserResponse, error) {
-	var result transport.GetUserResponse
-	if err := t.rpcCall(ctx, "user.get", map[string]string{"username": username}, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().GetUser(ctx, username)
 }
 
 // DeleteUser deletes a user by username.
 func (t *Transport) DeleteUser(ctx context.Context, username string) error {
-	return t.rpcCall(ctx, "user.delete", map[string]string{"username": username}, nil)
+	return t.keystore().DeleteUser(ctx, username)
 }
 
 // EnableUser enables a user by username.
 func (t *Transport) EnableUser(ctx context.Context, username string) error {
-	return t.rpcCall(ctx, "user.enable", map[string]string{"username": username}, nil)
+	return t.keystore().EnableUser(ctx, username)
 }
 
 // DisableUser disables a user by username.
 func (t *Transport) DisableUser(ctx context.Context, username string) error {
-	return t.rpcCall(ctx, "user.disable", map[string]string{"username": username}, nil)
+	return t.keystore().DisableUser(ctx, username)
 }
 
 // BindUserCert binds an mTLS certificate's SPKI thumbprint to a user.
 func (t *Transport) BindUserCert(ctx context.Context, username, thumbprint string, notAfterUnix int64) error {
-	params := bindUserCertParams{Username: username, Thumbprint: thumbprint, NotAfterUnix: notAfterUnix}
-	return t.rpcCall(ctx, "user.bindCert", params, nil)
+	return t.keystore().BindUserCert(ctx, username, thumbprint, notAfterUnix)
 }
 
 // ListUserCredentials lists the credentials enrolled for a user.
 func (t *Transport) ListUserCredentials(ctx context.Context, username string) (*transport.ListUserCredentialsResponse, error) {
-	var result transport.ListUserCredentialsResponse
-	if err := t.rpcCall(ctx, "user.listCredentials", map[string]string{"username": username}, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return t.keystore().ListUserCredentials(ctx, username)
 }
 
 // Compile-time interface assertion.

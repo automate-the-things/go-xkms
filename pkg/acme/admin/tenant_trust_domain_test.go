@@ -45,7 +45,7 @@ func TestCreateTenant_RefusesNonTrustDomainID(t *testing.T) {
 			svc := mustTenantAwareAdminService(t, nil, nil, nil, slog.Default(), "1.0.0")
 			svc.SetTenantService(fake)
 
-			_, err := svc.CreateTenant(platformCtx(), CreateTenantRequest{ID: tc.id, Name: "Tenant"})
+			_, err := svc.CreateTenant(platformCtx(), CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: tc.id, Name: "Tenant"})
 			require.Error(t, err)
 			assert.True(t, errors.Is(err, caerrors.Malformed), "want an input error, got %v", err)
 			assert.True(t, errors.Is(err, tc.want), "want %v reachable, got %v", tc.want, err)
@@ -62,7 +62,7 @@ func TestCreateTenant_AcceptsTrustDomainID(t *testing.T) {
 			svc := mustTenantAwareAdminService(t, nil, nil, nil, slog.Default(), "1.0.0")
 			svc.SetTenantService(fake)
 
-			info, err := svc.CreateTenant(platformCtx(), CreateTenantRequest{ID: id, Name: "Tenant"})
+			info, err := svc.CreateTenant(platformCtx(), CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: id, Name: "Tenant"})
 			require.NoError(t, err)
 			assert.Equal(t, id, info.ID)
 			assert.Contains(t, fake.tenants, id)
@@ -76,18 +76,18 @@ func TestCreateTenant_RefusesClusterTrustDomain(t *testing.T) {
 	svc.SetTenantService(fake)
 
 	// Without a cluster trust domain the equality check is skipped.
-	_, err := svc.CreateTenant(platformCtx(), CreateTenantRequest{ID: "cluster.example", Name: "Tenant"})
+	_, err := svc.CreateTenant(platformCtx(), CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: "cluster.example", Name: "Tenant"})
 	require.NoError(t, err)
 
 	svc.SetClusterTrustDomain("cluster.example")
 	fake = newFakeTenantServicer()
 	svc.SetTenantService(fake)
-	_, err = svc.CreateTenant(platformCtx(), CreateTenantRequest{ID: "cluster.example", Name: "Tenant"})
+	_, err = svc.CreateTenant(platformCtx(), CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: "cluster.example", Name: "Tenant"})
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, caerrors.Malformed), "want an input error, got %v", err)
 	assert.ErrorIs(t, err, spiffe.ErrTenantIsClusterTrustDomain)
 	assert.Empty(t, fake.tenants, "go-qrdb CreateTenant must not be called on a refusal")
 
-	_, err = svc.CreateTenant(platformCtx(), CreateTenantRequest{ID: "acme", Name: "Tenant"})
+	_, err = svc.CreateTenant(platformCtx(), CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: "acme", Name: "Tenant"})
 	require.NoError(t, err)
 }

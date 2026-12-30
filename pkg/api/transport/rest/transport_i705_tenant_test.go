@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
 
 // This file covers TenantBarrierStatus, UpdateTenantEntitlements and
@@ -31,7 +32,7 @@ func TestTransport_UpdateTenantEntitlements_Success(t *testing.T) {
 	tr, _ := newTenantTestTransport(t)
 	ctx := context.Background()
 
-	_, err := tr.CreateTenant(ctx, &transport.CreateTenantRequest{ID: "acme", Name: "Acme"})
+	_, err := tr.CreateTenant(ctx, &transport.CreateTenantRequest{ID: "acme", Name: "Acme", AdminUsername: testutil.FirstBootTenantAdmin, AdminCertPEM: testutil.FirstAdminCertPEM()})
 	require.NoError(t, err)
 
 	resp, err := tr.UpdateTenantEntitlements(ctx, &transport.UpdateTenantEntitlementsRequest{
@@ -58,7 +59,7 @@ func TestTransport_UpdateTenantQuotas_Success(t *testing.T) {
 	tr, _ := newTenantTestTransport(t)
 	ctx := context.Background()
 
-	_, err := tr.CreateTenant(ctx, &transport.CreateTenantRequest{ID: "acme", Name: "Acme"})
+	_, err := tr.CreateTenant(ctx, &transport.CreateTenantRequest{ID: "acme", Name: "Acme", AdminUsername: testutil.FirstBootTenantAdmin, AdminCertPEM: testutil.FirstAdminCertPEM()})
 	require.NoError(t, err)
 
 	resp, err := tr.UpdateTenantQuotas(ctx, &transport.UpdateTenantQuotasRequest{

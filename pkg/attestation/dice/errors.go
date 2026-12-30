@@ -290,4 +290,13 @@ var (
 	// appraised against: two references share the tag-id, a file has no
 	// sha-256 digest, a fs-name repeats, or a digest is the all-zero digest.
 	ErrMalformedLayerReference = errors.New("dice: malformed layer reference")
+
+	// ErrUnknownCryptoTier indicates a tier endorsement names a crypto tier
+	// this verifier does not know (eat-profile.md section 4.1), so the root
+	// type a device of that tier declares is unknown.
+	ErrUnknownCryptoTier = errors.New("dice: the endorsement names an unknown crypto tier")
+
+	// ErrConflictingTierEndorsement indicates two endorsements of one model
+	// name different crypto tiers.
+	ErrConflictingTierEndorsement = errors.New("dice: the model is endorsed with two crypto tiers")
 )

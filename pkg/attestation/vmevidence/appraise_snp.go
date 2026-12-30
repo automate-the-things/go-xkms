@@ -10,6 +10,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash"
+	"math"
 	"strings"
 	"time"
 
@@ -18,6 +20,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/collateral"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	"github.com/jeremyhahn/go-xkms/pkg/enclaveprovider/confidentialvm"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // SEV-SNP ATTESTATION_REPORT fields the appraisal reads (AMD SEV-SNP
@@ -79,9 +82,13 @@ type SNPReference struct {
 	// CoRIM, only SHA-384 digests (the algorithm the report states) of the
 	// named register refvalue.RegisterSNPMeasurement in a reference value
 	// whose environment is vendor SNPReferenceVendor, model
-	// SNPReferenceModel are launch measurements; a CoRIM naming none, or
-	// naming a register that is not one of refvalue.Registers there,
-	// refuses every report.
+	// SNPReferenceModel or SNPProductModel of the report's product, are
+	// launch measurements; a CoRIM naming none, or naming a register that
+	// is not one of refvalue.Registers, refuses every report. The triple
+	// whose launch measurement matches must accept the rest of the report
+	// on its own: its instance (CHIP_ID), its HOST_DATA
+	// (refvalue.RegisterSNPHostData) and its TCB floor, never values taken
+	// from several triples.
 	ReferenceValues string
 	// VMPL is the Virtual Machine Privilege Level the report must have
 	// been requested from: 0 for an SVSM, which runs below the guest OS.
@@ -90,50 +97,86 @@ type SNPReference struct {
 	// platform rolled back to older firmware is refused, keyed by the AMD
 	// product whose ARK anchors the report's verified chain ("Milan" for
 	// ARK-Milan, "Genoa" for ARK-Genoa): patch levels are product-specific,
-	// so a report is held only to its own product's floor, and a product
-	// with no floor here is refused. A floor with every SPL zero names no
-	// floor and refuses every report.
+	// so a report is held only to its own product's floor. A floor here
+	// tightens, SPL by SPL, the signed minimum of the matching triple (its
+	// launch measurement's MinSVN, honoured only in a triple whose model is
+	// SNPProductModel); a report with neither is refused. A floor with
+	// every SPL zero names no floor and refuses every report.
 	TCBFloors map[string]SNPTCB
 	// HostData, when not nil, is the 32-byte HOST_DATA the report must
 	// carry.
 	HostData []byte
 }
 
-// snpBindingDomain separates the REPORT_DATA digest from every other use
-// of SHA-512 over the same inputs.
-const snpBindingDomain = "go-xkms vmevidence SEV-SNP REPORT_DATA v1"
+// The binding domains of the key-release contract
+// (docs/attested-key-release/engineering.md §3): the REPORT_DATA of a
+// report that vouches for a recipient key, and of one that binds a vTPM's
+// attestation key. ASCII, with no terminator.
+const (
+	BindingDomainKeyRelease = "xkms-key-release-v1"
+	BindingDomainVTPM       = "xkms-vtpm-binding-v1"
+)
 
-// minChallengeLen is the shortest verifier challenge a binding accepts.
-const minChallengeLen = 16
+// bindingNonceSize is the size of the nonce the verifier issues
+// (ReleaseChallenge).
+const bindingNonceSize = 32
 
-// SNPBinding is what an SEV-SNP report's REPORT_DATA binds: the verifier's
-// challenge, the protocol the report is requested for, and the public key
-// of the recipient the guest presents alongside the report. A guest
-// requests its report over ReportData(); the appraisal recomputes it from
-// the challenge the verifier issued and the key presented, so a report
-// passes only for the key it was requested for.
+// bindingHashes are the binding hashes the key-release contract computes, by
+// their canonical names (pkg/types).
+var bindingHashes = map[types.HashName]func() hash.Hash{
+	types.HashSHA384: sha512.New384,
+	types.HashSHA512: sha512.New,
+}
+
+// SNPBinding is what an SEV-SNP report's REPORT_DATA binds, per the
+// key-release contract: the domain, the call's algorithm parameters, the
+// verifier's nonce and the public key the guest presents alongside the
+// report. A guest requests its report over ReportData(); the appraisal
+// recomputes it from the nonce the verifier issued, the parameters it
+// negotiated and the key presented, so a report passes only for the key it
+// was requested for, under the parameters it was requested with.
 type SNPBinding struct {
-	// Challenge is the verifier's fresh nonce, at least 16 bytes.
+	// Domain is BindingDomainKeyRelease, or BindingDomainVTPM when Key is
+	// a vTPM's attestation key.
+	Domain string
+	// Hash is the negotiated binding hash by its canonical name
+	// (types.HashSHA384 or types.HashSHA512); empty is the default,
+	// SHA-512.
+	Hash types.HashName
+	// Suites is the caller's key-encapsulation suite offer, in its order;
+	// empty when the caller offered none.
+	Suites []string
+	// Challenge is the verifier's 32-byte nonce.
 	Challenge []byte
-	// Protocol names the protocol and its parameters, for example
-	// "ek-issuance/v1"; it must not be empty.
-	Protocol string
-	// RecipientKey is the public key the report vouches for.
+	// RecipientKey is the public key the report vouches for: the
+	// recipient key, or the vTPM attestation key.
 	RecipientKey crypto.PublicKey
 }
 
-// ReportData returns the 64-byte REPORT_DATA b binds: SHA-512 over the
-// domain label, then the challenge, the protocol and the recipient key's
-// PKIX DER, each preceded by its length as a big-endian uint32. A binding
-// with no challenge (or one under 16 bytes), no protocol or no recipient
-// key is refused with ErrUnbound.
+// ReportData returns the 64-byte REPORT_DATA b binds, the contract's
+// binding digest H(Domain || P || nonce || SPKI) right-padded with zeros,
+// where H is the binding hash, SPKI the key's DER SubjectPublicKeyInfo and
+// P the canonical encoding of the algorithm parameters: the hash's
+// canonical name, then the number of offered suites, then each suite in
+// offer order, every name preceded by its length and every length and the
+// count a big-endian uint16. A binding with an unknown domain or hash, a
+// nonce of other than 32 bytes, an empty or over-long name, or no key is
+// refused with ErrUnbound.
 func (b SNPBinding) ReportData() ([reportDataSize]byte, error) {
 	var out [reportDataSize]byte
-	if len(b.Challenge) < minChallengeLen {
-		return out, fmt.Errorf("%w: challenge of %d bytes, want at least %d", ErrUnbound, len(b.Challenge), minChallengeLen)
+	if b.Domain != BindingDomainKeyRelease && b.Domain != BindingDomainVTPM {
+		return out, fmt.Errorf("%w: domain %q", ErrUnbound, b.Domain)
 	}
-	if b.Protocol == "" {
-		return out, fmt.Errorf("%w: no protocol", ErrUnbound)
+	name := b.Hash
+	if name == "" {
+		name = types.HashSHA512
+	}
+	newHash, ok := bindingHashes[name]
+	if !ok {
+		return out, fmt.Errorf("%w: binding hash %q", ErrUnbound, b.Hash)
+	}
+	if len(b.Challenge) != bindingNonceSize {
+		return out, fmt.Errorf("%w: nonce of %d bytes, want %d", ErrUnbound, len(b.Challenge), bindingNonceSize)
 	}
 	if b.RecipientKey == nil {
 		return out, fmt.Errorf("%w: no recipient key", ErrUnbound)
@@ -142,24 +185,48 @@ func (b SNPBinding) ReportData() ([reportDataSize]byte, error) {
 	if err != nil {
 		return out, fmt.Errorf("%w: recipient key: %w", ErrUnbound, err)
 	}
-	h := sha512.New()
-	for _, field := range [][]byte{[]byte(snpBindingDomain), b.Challenge, []byte(b.Protocol), spki} {
-		var n [4]byte
-		binary.BigEndian.PutUint32(n[:], uint32(len(field)))
-		h.Write(n[:])
-		h.Write(field)
+	params, err := bindingParams(string(name), b.Suites)
+	if err != nil {
+		return out, err
 	}
+	h := newHash()
+	h.Write([]byte(b.Domain))
+	h.Write(params)
+	h.Write(b.Challenge)
+	h.Write(spki)
 	copy(out[:], h.Sum(nil))
 	return out, nil
+}
+
+// bindingParams is the canonical encoding P of the binding hash name and
+// the suite offer: each name length-prefixed, the suites counted, every
+// length and the count a big-endian uint16.
+func bindingParams(hashName string, suites []string) ([]byte, error) {
+	if len(suites) > math.MaxUint16 {
+		return nil, fmt.Errorf("%w: %d suites offered", ErrUnbound, len(suites))
+	}
+	p := binary.BigEndian.AppendUint16(nil, uint16(len(hashName)))
+	p = append(p, hashName...)
+	p = binary.BigEndian.AppendUint16(p, uint16(len(suites)))
+	for _, s := range suites {
+		if s == "" || len(s) > math.MaxUint16 {
+			return nil, fmt.Errorf("%w: suite name of %d bytes", ErrUnbound, len(s))
+		}
+		p = binary.BigEndian.AppendUint16(p, uint16(len(s)))
+		p = append(p, s...)
+	}
+	return p, nil
 }
 
 // SNPCollateral is a tenant's cache of SEV-SNP appraisal collateral, filled
 // ahead of appraisal: AppraiseSNP reads it and makes no network call.
 type SNPCollateral interface {
-	// AMDCRL returns the DER certificate revocation list AMD's KDS
-	// publishes for product ("Milan", "Genoa"), signed by that product's
-	// ARK, as the tenant's cache holds it: nil when none is cached.
-	AMDCRL(ctx context.Context, product string) ([]byte, error)
+	// AMDCRLs returns every DER certificate revocation list the tenant's
+	// cache holds for product ("Milan", "Genoa"): the one the product's ARK
+	// signs, which covers the ASK and ASVK, and the ones an ASK or ASVK
+	// signs, which cover the VCEKs and VLEKs it issued. Nil when none is
+	// cached.
+	AMDCRLs(ctx context.Context, product string) ([][]byte, error)
 	// ReferenceValues returns the signed CoRIM (COSE_Sign1) the tenant
 	// stores under name: nil when none is stored.
 	ReferenceValues(ctx context.Context, name string) ([]byte, error)
@@ -192,21 +259,24 @@ type SNPAppraisal struct {
 
 // AppraiseSNP verifies an SEV-SNP report as Verify does, then appraises it
 // against ref: the guest policy must not allow debugging, the report must
-// come from ref.VMPL, its REPORTED_TCB must be at or above, in every SPL,
-// the floor ref.TCBFloors names for the AMD product whose ARK anchors its
-// chain, its launch measurement must be one of those the tenant's
-// reference values ref.ReferenceValues state, and its HOST_DATA must equal
-// ref.HostData when that is set. The REPORT_DATA must
-// equal binding.ReportData(): the verifier's challenge, the protocol and
-// the recipient key presented with the report, so the same report never
-// passes for another key.
+// come from ref.VMPL, its HOST_DATA must equal ref.HostData when that is
+// set, and one triple of the tenant's reference values ref.ReferenceValues
+// must accept it whole: its launch measurement, then in that same triple
+// its instance, its HOST_DATA and its TCB floor (the triple's signed
+// minimum, tightened by the floor ref.TCBFloors names for the AMD product
+// whose ARK anchors its chain). The REPORT_DATA must equal
+// binding.ReportData(): the key-release contract's binding digest of the
+// verifier's nonce, the negotiated algorithm parameters and the key
+// presented with the report, so the same report never passes for another
+// key or under other parameters.
 //
 // coll is the tenant's cached collateral; the appraisal makes no network
-// call. The AMD CRL coll holds for the report's product must be signed by
-// the product's ARK that anchors the chain, current at the time of the
-// appraisal, and must list no certificate of the chain: missing, stale or
-// unauthenticated collateral is refused with ErrCollateral, a revoked chain
-// member with ErrRevoked.
+// call. Every certificate of the chain below the ARK, the report-signing
+// VCEK or VLEK included, must be covered by a CRL coll holds for the
+// report's product, issued and signed by that certificate's issuer in the
+// chain and current at the time of the appraisal, that does not list it:
+// missing, stale or unauthenticated collateral is refused with
+// ErrCollateral, a revoked chain member with ErrRevoked.
 //
 // The Verifier must also hold the tenant's collateral view
 // (WithCollateral), so Verify has checked the chain against it: without
@@ -243,33 +313,29 @@ func (v *Verifier) AppraiseSNP(ctx context.Context, coll SNPCollateral, report [
 	if vmpl != ref.VMPL {
 		return nil, fmt.Errorf("%w: report from VMPL %d, want %d", ErrVMPL, vmpl, ref.VMPL)
 	}
-	product, err := snpProduct(res.Chain)
+	product, err := snpProduct(res.chain)
 	if err != nil {
 		return nil, err
 	}
-	if err := checkSNPRevocation(ctx, coll, product, res.Chain, v.now()); err != nil {
+	if err := checkSNPRevocation(ctx, coll, product, res.chain, v.now()); err != nil {
 		return nil, err
-	}
-	floor, ok := ref.TCBFloors[product]
-	if !ok {
-		return nil, fmt.Errorf("%w: no TCB floor for AMD product %q", ErrReference, product)
 	}
 	tcb := snpTCBFromReported(res.ReportedTCB)
-	if below := tcb.belowFloor(floor); below != "" {
-		return nil, fmt.Errorf("%w: %s %s", ErrTCBBelowFloor, product, below)
+	hostData := report[snpOffHostData : snpOffHostData+snpHostDataLen]
+	if ref.HostData != nil && subtle.ConstantTimeCompare(hostData, ref.HostData) != 1 {
+		return nil, fmt.Errorf("%w: HOST_DATA %x", ErrHostData, hostData)
 	}
-	measurements, err := v.snpMeasurements(ctx, coll, ref.ReferenceValues)
+	triples, err := v.snpMeasurements(ctx, coll, ref.ReferenceValues)
 	if err != nil {
 		return nil, err
 	}
-	if !oneOf(res.Measurement, measurements) {
-		return nil, fmt.Errorf("%w: launch measurement %x", ErrMeasurement, res.Measurement)
+	var policyFloor *SNPTCB
+	if floor, ok := ref.TCBFloors[product]; ok {
+		policyFloor = &floor
 	}
-	if ref.HostData != nil {
-		got := report[snpOffHostData : snpOffHostData+snpHostDataLen]
-		if subtle.ConstantTimeCompare(got, ref.HostData) != 1 {
-			return nil, fmt.Errorf("%w: HOST_DATA %x", ErrHostData, got)
-		}
+	ev := snpTripleEvidence{product: product, measurement: res.Measurement, chipID: res.ChipID, hostData: hostData, tcb: tcb}
+	if err := matchSNPTriples(ref.ReferenceValues, triples, ev, policyFloor); err != nil {
+		return nil, err
 	}
 	return &SNPAppraisal{Result: res, TCB: tcb, VMPL: vmpl, Product: product}, nil
 }
@@ -279,9 +345,6 @@ func (v *Verifier) AppraiseSNP(ctx context.Context, coll SNPCollateral, report [
 func checkSNPReference(ref SNPReference) error {
 	if ref.ReferenceValues == "" {
 		return fmt.Errorf("%w: no reference values named", ErrReference)
-	}
-	if len(ref.TCBFloors) == 0 {
-		return fmt.Errorf("%w: no TCB floor", ErrReference)
 	}
 	for product, floor := range ref.TCBFloors {
 		if floor == (SNPTCB{}) {
@@ -309,42 +372,53 @@ func snpProduct(chain []*x509.Certificate) (string, error) {
 	return product, nil
 }
 
-// checkSNPRevocation refuses a verified SEV-SNP chain unless coll holds a
-// CRL for product that the chain's ARK signed, that is current at now, and
-// that lists no member of the chain the ARK issued (the ASK or ASVK).
+// checkSNPRevocation refuses a verified SEV-SNP chain unless every member
+// below its root (the report-signing VCEK or VLEK, and the ASK or ASVK that
+// issued it) is covered by a CRL coll holds for product: one issued and
+// signed by the member's issuer in the chain, current at now, that does not
+// list the member. A cached CRL naming a chain member's issuer that does
+// not authenticate, or is not current, is refused rather than skipped.
 func checkSNPRevocation(ctx context.Context, coll SNPCollateral, product string, chain []*x509.Certificate, now time.Time) error {
-	der, err := coll.AMDCRL(ctx, product)
+	ders, err := coll.AMDCRLs(ctx, product)
 	if err != nil {
-		return fmt.Errorf("%w: read the %s CRL: %w", ErrCollateral, product, err)
+		return fmt.Errorf("%w: read the %s CRLs: %w", ErrCollateral, product, err)
 	}
-	if len(der) == 0 {
+	if len(ders) == 0 {
 		return fmt.Errorf("%w: no %s CRL is cached", ErrCollateral, product)
 	}
-	crl, err := x509.ParseRevocationList(der)
-	if err != nil {
-		return fmt.Errorf("%w: %s CRL: %w", ErrCollateral, product, err)
-	}
-	ark := chain[len(chain)-1]
-	if !bytes.Equal(crl.RawIssuer, ark.RawSubject) {
-		return fmt.Errorf("%w: %s CRL issued by %q, not the chain's %q", ErrCollateral, product, crl.Issuer, ark.Subject)
-	}
-	if err := crl.CheckSignatureFrom(ark); err != nil {
-		return fmt.Errorf("%w: %s CRL signature: %w", ErrCollateral, product, err)
-	}
-	if now.Before(crl.ThisUpdate) {
-		return fmt.Errorf("%w: %s CRL not valid before %s", ErrCollateral, product, crl.ThisUpdate.UTC().Format(time.RFC3339))
-	}
-	if crl.NextUpdate.IsZero() || !now.Before(crl.NextUpdate) {
-		return fmt.Errorf("%w: %s CRL stale since %s", ErrCollateral, product, crl.NextUpdate.UTC().Format(time.RFC3339))
-	}
-	for _, cert := range chain[:len(chain)-1] {
-		if !bytes.Equal(cert.RawIssuer, crl.RawIssuer) {
-			continue
+	crls := make([]*x509.RevocationList, 0, len(ders))
+	for _, der := range ders {
+		crl, err := x509.ParseRevocationList(der)
+		if err != nil {
+			return fmt.Errorf("%w: %s CRL: %w", ErrCollateral, product, err)
 		}
-		for _, entry := range crl.RevokedCertificateEntries {
-			if entry.SerialNumber != nil && entry.SerialNumber.Cmp(cert.SerialNumber) == 0 {
-				return fmt.Errorf("%w: %q serial %s is on the %s CRL", ErrRevoked, cert.Subject.CommonName, cert.SerialNumber, product)
+		crls = append(crls, crl)
+	}
+	for i, cert := range chain[:len(chain)-1] {
+		issuer := chain[i+1]
+		covered := false
+		for _, crl := range crls {
+			if !bytes.Equal(crl.RawIssuer, issuer.RawSubject) {
+				continue
 			}
+			if err := crl.CheckSignatureFrom(issuer); err != nil {
+				return fmt.Errorf("%w: %s CRL of %q: signature: %w", ErrCollateral, product, issuer.Subject.CommonName, err)
+			}
+			if now.Before(crl.ThisUpdate) {
+				return fmt.Errorf("%w: %s CRL of %q not valid before %s", ErrCollateral, product, issuer.Subject.CommonName, crl.ThisUpdate.UTC().Format(time.RFC3339))
+			}
+			if crl.NextUpdate.IsZero() || !now.Before(crl.NextUpdate) {
+				return fmt.Errorf("%w: %s CRL of %q stale since %s", ErrCollateral, product, issuer.Subject.CommonName, crl.NextUpdate.UTC().Format(time.RFC3339))
+			}
+			for _, entry := range crl.RevokedCertificateEntries {
+				if entry.SerialNumber != nil && entry.SerialNumber.Cmp(cert.SerialNumber) == 0 {
+					return fmt.Errorf("%w: %q serial %s is on the %s CRL of %q", ErrRevoked, cert.Subject.CommonName, cert.SerialNumber, product, issuer.Subject.CommonName)
+				}
+			}
+			covered = true
+		}
+		if !covered {
+			return fmt.Errorf("%w: no current %s CRL of %q covers %q", ErrCollateral, product, issuer.Subject.CommonName, cert.Subject.CommonName)
 		}
 	}
 	return nil
@@ -352,9 +426,10 @@ func checkSNPRevocation(ctx context.Context, coll SNPCollateral, product string,
 
 // snpMeasurements reads the signed CoRIM coll stores under name, verifies it
 // now against the tenant's current reference signers (the CA certificates
-// as x5chain anchors, then each pinned key), and returns its SHA-384 SEV-SNP
-// launch measurements.
-func (v *Verifier) snpMeasurements(ctx context.Context, coll SNPCollateral, name string) ([][]byte, error) {
+// as x5chain anchors, then each pinned key), and returns its SEV-SNP
+// reference-value triples: vendor SNPReferenceVendor, model
+// SNPReferenceModel or an SNPProductModel.
+func (v *Verifier) snpMeasurements(ctx context.Context, coll SNPCollateral, name string) ([]refvalue.ReferenceValue, error) {
 	signed, err := coll.ReferenceValues(ctx, name)
 	if err != nil {
 		return nil, fmt.Errorf("%w: read reference values %q: %w", ErrReference, name, err)
@@ -392,22 +467,152 @@ func (v *Verifier) snpMeasurements(ctx context.Context, coll SNPCollateral, name
 		}
 	}
 	if manifest == nil {
-		return nil, fmt.Errorf("%w: reference values %q: %w", ErrReferenceSigner, name, errors.Join(failures...))
+		joined := errors.Join(failures...)
+		if errors.Is(joined, refvalue.ErrRegisterName) {
+			// A signed document naming an unknown register is refused at
+			// admission: the reference, not its signer, is wrong.
+			return nil, fmt.Errorf("%w: reference values %q: %w", ErrReference, name, joined)
+		}
+		return nil, fmt.Errorf("%w: reference values %q: %w", ErrReferenceSigner, name, joined)
 	}
-	snp := &refvalue.Manifest{}
+	var out []refvalue.ReferenceValue
 	for _, rv := range manifest.ReferenceValues {
-		if rv.Environment.Vendor == SNPReferenceVendor && rv.Environment.Model == SNPReferenceModel {
-			snp.ReferenceValues = append(snp.ReferenceValues, rv)
+		if rv.Environment.Vendor == SNPReferenceVendor && (rv.Environment.Model == SNPReferenceModel || strings.HasPrefix(rv.Environment.Model, SNPReferenceModel+"/")) {
+			out = append(out, rv)
 		}
 	}
-	out, err := snp.RegisterDigests(refvalue.RegisterSNPMeasurement, crypto.SHA384)
-	if err != nil {
-		return nil, fmt.Errorf("%w: reference values %q: %w", ErrReference, name, err)
-	}
-	if len(out) == 0 {
-		return nil, fmt.Errorf("%w: reference values %q name no SHA-384 SEV-SNP launch measurement", ErrReference, name)
-	}
 	return out, nil
+}
+
+// SNPProductModel is the environment model of a reference-value triple
+// scoped to one AMD product ("Milan", "Genoa"): only such a triple may state
+// a signed TCB minimum, because TCB layouts are product-specific.
+func SNPProductModel(product string) string {
+	return SNPReferenceModel + "/" + product
+}
+
+// snpTripleEvidence is what a reference-value triple is matched against.
+type snpTripleEvidence struct {
+	product     string
+	measurement []byte
+	chipID      []byte
+	hostData    []byte
+	tcb         SNPTCB
+}
+
+// matchSNPTriples affirms ev when one SEV-SNP triple of the signed
+// reference values accepts it whole: its SHA-384 launch measurement, then,
+// in that same triple, its instance selector, its HOST_DATA and its TCB
+// floor. The floor is the triple's signed minimum, tightened SPL by SPL by
+// the caller's policy floor for the product; with neither the triple
+// accepts nothing. A triple scoped by a selector the appraisal cannot
+// evaluate accepts nothing.
+func matchSNPTriples(name string, triples []refvalue.ReferenceValue, ev snpTripleEvidence, policyFloor *SNPTCB) error {
+	var firstErr error
+	launches := 0
+	for _, rv := range triples {
+		if rv.Environment.Model != SNPReferenceModel && rv.Environment.Model != SNPProductModel(ev.product) {
+			continue // another product's triple
+		}
+		one := &refvalue.Manifest{ReferenceValues: []refvalue.ReferenceValue{rv}}
+		digests, err := one.RegisterDigests(refvalue.RegisterSNPMeasurement, crypto.SHA384)
+		if err != nil {
+			return fmt.Errorf("%w: reference values %q: %w", ErrReference, name, err)
+		}
+		launches += len(digests)
+		if !oneOf(ev.measurement, digests) {
+			continue
+		}
+		err = checkSNPTriple(name, rv, one, ev, policyFloor)
+		if err == nil {
+			return nil
+		}
+		if firstErr == nil {
+			firstErr = err
+		}
+	}
+	if firstErr != nil {
+		return firstErr
+	}
+	if launches == 0 {
+		return fmt.Errorf("%w: reference values %q name no SHA-384 SEV-SNP launch measurement for %s", ErrReference, name, ev.product)
+	}
+	return fmt.Errorf("%w: launch measurement %x", ErrMeasurement, ev.measurement)
+}
+
+// checkSNPTriple checks the rest of a triple whose launch measurement ev
+// matched: its selectors, its HOST_DATA and its TCB floor.
+func checkSNPTriple(name string, rv refvalue.ReferenceValue, one *refvalue.Manifest, ev snpTripleEvidence, policyFloor *SNPTCB) error {
+	env := rv.Environment
+	if env.Layer != nil || env.Index != nil || env.Group != "" {
+		return fmt.Errorf("%w: reference values %q: a triple scoped by a selector the appraisal cannot evaluate", ErrReference, name)
+	}
+	if env.Instance != "" {
+		if env.InstanceType != "bytes" {
+			return fmt.Errorf("%w: reference values %q: instance of type %q cannot be evaluated", ErrReference, name, env.InstanceType)
+		}
+		if subtle.ConstantTimeCompare(env.InstanceBytes, ev.chipID) != 1 {
+			return fmt.Errorf("%w: reference values %q are for instance %x", ErrInstance, name, env.InstanceBytes)
+		}
+	}
+	regs, err := one.Registers()
+	if err != nil {
+		return fmt.Errorf("%w: reference values %q: %w", ErrReference, name, err)
+	}
+	if hd := regs[refvalue.RegisterSNPHostData]; len(hd) > 0 {
+		matched := false
+		for _, m := range hd {
+			if len(m.RawValue) != snpHostDataLen {
+				return fmt.Errorf("%w: reference values %q: host data of %d bytes, want %d", ErrReference, name, len(m.RawValue), snpHostDataLen)
+			}
+			if subtle.ConstantTimeCompare(m.RawValue, ev.hostData) == 1 {
+				matched = true
+			}
+		}
+		if !matched {
+			return fmt.Errorf("%w: HOST_DATA %x", ErrHostData, ev.hostData)
+		}
+	}
+	floor, err := snpTripleFloor(name, env, regs[refvalue.RegisterSNPMeasurement], ev.product, policyFloor)
+	if err != nil {
+		return err
+	}
+	if below := ev.tcb.belowFloor(floor); below != "" {
+		return fmt.Errorf("%w: %s %s", ErrTCBBelowFloor, ev.product, below)
+	}
+	return nil
+}
+
+// snpTripleFloor is a triple's TCB floor: the highest signed minimum its
+// launch measurements state (MinSVN, a TCB_VERSION as the report packs it),
+// raised SPL by SPL to the policy floor, which can only tighten it. A
+// signed minimum is honoured only in a triple scoped to the product
+// (SNPProductModel); with no floor at all the triple accepts nothing.
+func snpTripleFloor(name string, env refvalue.Environment, launches []refvalue.Measurement, product string, policyFloor *SNPTCB) (SNPTCB, error) {
+	var floor SNPTCB
+	signed := false
+	for _, m := range launches {
+		if m.MinSVN == nil {
+			continue
+		}
+		if env.Model != SNPProductModel(product) {
+			return floor, fmt.Errorf("%w: reference values %q: a TCB minimum in a triple that names no AMD product", ErrReference, name)
+		}
+		floor = floor.raise(snpTCBFromReported(*m.MinSVN))
+		signed = true
+	}
+	if policyFloor != nil {
+		floor = floor.raise(*policyFloor)
+	}
+	if !signed && policyFloor == nil {
+		return floor, fmt.Errorf("%w: no TCB floor for AMD product %q", ErrReference, product)
+	}
+	return floor, nil
+}
+
+// raise returns the SPL-wise maximum of t and o.
+func (t SNPTCB) raise(o SNPTCB) SNPTCB {
+	return SNPTCB{Bootloader: max(t.Bootloader, o.Bootloader), TEE: max(t.TEE, o.TEE), SNP: max(t.SNP, o.SNP), Microcode: max(t.Microcode, o.Microcode)}
 }
 
 func oneOf(got []byte, want [][]byte) bool {

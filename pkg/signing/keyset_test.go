@@ -26,6 +26,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport/embedded"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
@@ -64,6 +65,7 @@ func newKeySetService(t *testing.T) transport.Client {
 		t.Fatal(err)
 	}
 	svc.SetKeyPolicyStore(policies)
+	svc.SetKeyUseAuditLogger(&audittest.Recorder{})
 	client, err := embedded.New(svc)
 	if err != nil {
 		t.Fatal(err)

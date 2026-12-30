@@ -163,12 +163,16 @@ func TestTPMBranch_Converts(t *testing.T) {
 	require.ErrorIs(t, err, pkgtpm2.ErrInvalidPolicyLocality)
 }
 
-// TestPolicy_Approved proves a policy is approved only when every branch
-// holds an approval.
+// TestPolicy_Approved proves a policy is approved while any branch holds an
+// approval, and a branch only when its own approval is present.
 func TestPolicy_Approved(t *testing.T) {
 	two := []Branch{pcrBranch(), authValueBranch()}
 	assert.True(t, (&Policy{Branches: two, Approvals: []*Approval{{}, {}}}).approved())
-	assert.False(t, (&Policy{Branches: two, Approvals: []*Approval{{}, nil}}).approved())
+	partial := &Policy{Branches: two, Approvals: []*Approval{nil, {}}}
+	assert.True(t, partial.approved(), "a policy restored in part is approved")
+	assert.False(t, partial.approvedAt(0))
+	assert.True(t, partial.approvedAt(1))
+	assert.False(t, (&Policy{Branches: two, Approvals: []*Approval{nil, nil}}).approved())
 	assert.False(t, (&Policy{Branches: two, Approvals: []*Approval{{}}}).approved())
 	assert.False(t, (&Policy{}).approved())
 	assert.False(t, (&Policy{Branches: []Branch{pcrBranch()}}).hasAuthValueCondition())

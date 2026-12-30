@@ -627,6 +627,7 @@ func TestBackend_Verify_RealToken(t *testing.T) {
 		var msg *errs.Message
 		require.ErrorAs(t, err, &msg)
 		assert.Equal(t, "signature verification failed", msg.Msg)
+		require.ErrorIs(t, err, backend.ErrSignatureInvalid, "a rejected signature is marked as one")
 	})
 
 	t.Run("rsa-requires-a-stated-signature-algorithm", func(t *testing.T) {

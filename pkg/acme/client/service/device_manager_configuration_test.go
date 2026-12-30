@@ -55,13 +55,27 @@ func newDeviceConfigTestServer(t *testing.T, mac string, template []byte) *testu
 	return server
 }
 
-func deviceConfigTestSpec(port, mac string) *DeviceSpec {
+func deviceConfigTestSpec(mac string) *DeviceSpec {
 	return &DeviceSpec{
 		Account:    "acct",
 		CommonName: "device-under-test",
 		Identifier: "device-under-test",
 		MAC:        mac,
-		Challenge:  DeviceChallengeConfig{Port: port, Timeout: 30 * time.Second},
+		// Port 0 on loopback: the kernel assigns a free port when
+		// enrollment binds, so no port is chosen first and released for
+		// another process to take. The fake ACME server never dials it.
+		Challenge: DeviceChallengeConfig{ListenHost: "127.0.0.1", Port: "0", Timeout: 30 * time.Second},
+	}
+}
+
+// TestDeviceConfigTestSpec_ChallengePortAssignedAtBind pins that the device
+// configuration tests never pick a challenge port ahead of enrollment: a
+// port chosen by listening and closing is free only until another process
+// takes it, so enrollment's bind could fail with "address already in use".
+func TestDeviceConfigTestSpec_ChallengePortAssignedAtBind(t *testing.T) {
+	spec := deviceConfigTestSpec(deviceConfigTestMAC)
+	if spec.Challenge.Port != "0" || spec.Challenge.ListenHost != "127.0.0.1" {
+		t.Fatalf("challenge listen = %q:%q, want 127.0.0.1:0", spec.Challenge.ListenHost, spec.Challenge.Port)
 	}
 }
 
@@ -72,7 +86,7 @@ func TestDeviceManager_Enroll_DownloadsTheDeviceConfiguration(t *testing.T) {
 	template := []byte("hostname: device-under-test\n")
 	server := newDeviceConfigTestServer(t, deviceConfigTestMAC, template)
 	// Another spelling of the same MAC.
-	dm := newDeviceTestManager(t, server.DirectoryURL(), deviceConfigTestSpec("19811", "02-00-5E-10-00-01"))
+	dm := newDeviceTestManager(t, server.DirectoryURL(), deviceConfigTestSpec("02-00-5E-10-00-01"))
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -93,7 +107,7 @@ func TestDeviceManager_Enroll_DownloadsTheDeviceConfiguration(t *testing.T) {
 // recorded as enrolled.
 func TestDeviceManager_Enroll_NoDeviceConfigurationIssuesNothing(t *testing.T) {
 	server := newDeviceConfigTestServer(t, deviceConfigTestMACOther, []byte("other device"))
-	dm := newDeviceTestManager(t, server.DirectoryURL(), deviceConfigTestSpec("19812", deviceConfigTestMAC))
+	dm := newDeviceTestManager(t, server.DirectoryURL(), deviceConfigTestSpec(deviceConfigTestMAC))
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -128,7 +142,7 @@ func TestDeviceManager_Enroll_DownloadFailureKeepsTheCertificates(t *testing.T) 
 		}
 		return [][]byte{iakDER, idevid}, nil
 	})
-	dm := newDeviceTestManager(t, server.DirectoryURL(), deviceConfigTestSpec("19813", deviceConfigTestMAC))
+	dm := newDeviceTestManager(t, server.DirectoryURL(), deviceConfigTestSpec(deviceConfigTestMAC))
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()

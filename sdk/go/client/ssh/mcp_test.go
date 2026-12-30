@@ -37,55 +37,53 @@ import (
 )
 
 // ----------------------------------------------------------------------------
-// Fake MCP server: a real mcp-go Streamable HTTP server exposing the ssh.*
-// tool surface, matching what the unified qrdb MCP server serves in
-// production (pkg/apimodule.RegisterMCP registers one tool per
-// xkmsmcp.ModuleMethods() entry, dispatching to pkg/api/mcp.Server.
-// InvokeMethod, whose SSH errors pass through mapSSHError onto a real
-// go-qrdb qrdbsdk.MCPErrorEnvelope). sdkssh.NewMCP reaches this exact tool-call
-// framing through pkg/mcptool, so this fixture is the same shape as
-// pkg/mcptool's own client_test.go newTestServer / pkg/api/transport/mcp's
-// startMockServer.
+// Fake MCP server: a real mcp-go Streamable HTTP server exposing the SSH
+// tools go-qrdb derives from KeystoreService, with canned answers. The
+// round trip against the real service is in mcp_dial_test.go.
 // ----------------------------------------------------------------------------
 
-// sshMethods is every JSON-RPC method the SDK's MCP SSH client calls, plus
-// "health". Each is pre-registered as an MCP tool at server construction
-// (mcp-go has no wildcard tool registration), so tests toggle behavior
-// through fakeMCPServer.handle/ok/fail rather than registering tools
-// per-test.
+// sshMethods is every KeystoreService RPC the SDK's SSH client calls, plus
+// the hand-registered "health" tool. Each is pre-registered as an MCP tool at
+// server construction (mcp-go has no wildcard tool registration), so tests
+// toggle behavior through fakeMCPServer.handle/ok/fail rather than
+// registering tools per-test.
 var sshMethods = []string{
 	"health",
-	"ssh.keys.generate",
-	"ssh.keys.import",
-	"ssh.keys.get",
-	"ssh.keys.list",
-	"ssh.keys.delete",
-	"ssh.keys.export",
-	"ssh.keys.sign",
-	"ssh.knownHosts.add",
-	"ssh.knownHosts.list",
-	"ssh.knownHosts.remove",
-	"ssh.knownHosts.verify",
-	"ssh.authorizedKeys.add",
-	"ssh.authorizedKeys.get",
-	"ssh.authorizedKeys.list",
-	"ssh.authorizedKeys.remove",
-	"ssh.authorizedKeys.emit",
-	"ssh.authorizedKeys.verify",
+	"SSHGenerateKey",
+	"SSHImportKey",
+	"SSHGetKey",
+	"SSHListKeys",
+	"SSHDeleteKey",
+	"SSHExportPublic",
+	"SSHSign",
+	"SSHAddKnownHost",
+	"SSHListKnownHosts",
+	"SSHRemoveKnownHost",
+	"SSHAddAuthorizedKey",
+	"SSHListAuthorizedKeys",
+	"SSHRemoveAuthorizedKey",
 }
 
-// mcpCall is one recorded tool call as it arrived, decoded back to its
-// JSON-RPC method name and params.
+// fakeToolName is the tool that serves method: the derived tool of an RPC,
+// or the health tool.
+func fakeToolName(method string) string {
+	if method == "health" {
+		return mcptool.ToolName(method)
+	}
+	return "xkms_v1_KeystoreService_" + method
+}
+
+// mcpCall is one recorded tool call as it arrived: its RPC name and
+// arguments.
 type mcpCall struct {
 	Method string
 	Params json.RawMessage
 }
 
-// mcpHandler produces the JSON-RPC-shaped result for a method. A non-empty
+// mcpHandler produces the protojson-shaped result for a method. A non-empty
 // message makes the server answer with a tool-level error instead; when
 // code is non-zero (not qrdbsdk.MCPCodeOK) the error also carries a go-qrdb
-// qrdbsdk.MCPErrorEnvelope, exactly as the real server's mapSSHError-backed
-// dispatch does.
+// qrdbsdk.MCPErrorEnvelope, as go-qrdb answers a failed RPC.
 type mcpHandler func(params json.RawMessage) (result interface{}, message string, code qrdbsdk.MCPCode)
 
 type fakeMCPServer struct {
@@ -120,11 +118,10 @@ func newFakeMCPServer(t *testing.T) *fakeMCPServer {
 	mcpSrv := mcpserver.NewMCPServer("xkms-ssh-test", "1.0.0")
 	for _, method := range sshMethods {
 		method := method
-		mcpSrv.AddTool(mcpgo.Tool{Name: mcptool.ToolName(method)}, func(_ context.Context, req mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
-			paramsJSON, _ := req.GetArguments()["params_json"].(string)
-			var params json.RawMessage
-			if paramsJSON != "" {
-				params = json.RawMessage(paramsJSON)
+		mcpSrv.AddTool(mcpgo.Tool{Name: fakeToolName(method)}, func(_ context.Context, req mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
+			params, err := json.Marshal(req.GetArguments())
+			if err != nil {
+				return nil, err
 			}
 
 			s.mu.Lock()
@@ -138,21 +135,21 @@ func newFakeMCPServer(t *testing.T) *fakeMCPServer {
 			}
 			if !hasHandler {
 				res := mcpgo.NewToolResultError("method not found: " + method)
-				res.StructuredContent = qrdbsdk.NewMCPErrorEnvelope(mcptool.ToolName(method), qrdbsdk.MCPCodeUnimplemented, "method not found: "+method)
+				res.StructuredContent = qrdbsdk.NewMCPErrorEnvelope(fakeToolName(method), qrdbsdk.MCPCodeUnimplemented, "method not found: "+method)
 				return res, nil
 			}
 			result, message, code := handler(params)
 			if message != "" {
 				res := mcpgo.NewToolResultError(message)
 				if code != qrdbsdk.MCPCodeOK {
-					res.StructuredContent = qrdbsdk.NewMCPErrorEnvelope(mcptool.ToolName(method), code, message)
+					res.StructuredContent = qrdbsdk.NewMCPErrorEnvelope(fakeToolName(method), code, message)
 				}
 				return res, nil
 			}
 			body, err := json.Marshal(result)
 			if err != nil {
 				res := mcpgo.NewToolResultError(err.Error())
-				res.StructuredContent = qrdbsdk.NewMCPErrorEnvelope(mcptool.ToolName(method), qrdbsdk.MCPCodeInternal, err.Error())
+				res.StructuredContent = qrdbsdk.NewMCPErrorEnvelope(fakeToolName(method), qrdbsdk.MCPCodeInternal, err.Error())
 				return res, nil
 			}
 			return mcpgo.NewToolResultText(string(body)), nil
@@ -186,8 +183,8 @@ func (s *fakeMCPServer) ok(method string, result interface{}) {
 	s.handle(method, func(json.RawMessage) (interface{}, string, qrdbsdk.MCPCode) { return result, "", qrdbsdk.MCPCodeOK })
 }
 
-// fail registers method to answer with a coded tool error, exactly as the
-// real server's mapSSHError-backed dispatch classifies an SSH failure.
+// fail registers method to answer with a coded tool error, as
+// go-qrdb answers a failed RPC.
 func (s *fakeMCPServer) fail(method string, code qrdbsdk.MCPCode, message string) {
 	s.handle(method, func(json.RawMessage) (interface{}, string, qrdbsdk.MCPCode) { return nil, message, code })
 }
@@ -293,7 +290,7 @@ func TestNewMCP_DialFailure(t *testing.T) {
 }
 
 // TestNewMCP_HealthCheckPerformed pins the connect-time health probe: without
-// it, a server that never serves the ssh.* tools would only be detected on
+// it, a server that never serves its tools would only be detected on
 // the first real call.
 func TestNewMCP_HealthCheckPerformed(t *testing.T) {
 	srv := newFakeMCPServer(t)
@@ -328,7 +325,7 @@ func TestNewMCP_HealthCheckFailureIsFatal(t *testing.T) {
 // how many calls preceded it.
 func TestMCP_RepeatedCallsReachServer(t *testing.T) {
 	srv := newFakeMCPServer(t)
-	srv.ok("ssh.keys.list", map[string]interface{}{"items": []interface{}{}})
+	srv.ok("SSHListKeys", map[string]interface{}{"keys": []interface{}{}})
 	client := newMCPFixture(t, srv)
 
 	for i := 0; i < 3; i++ {
@@ -340,12 +337,12 @@ func TestMCP_RepeatedCallsReachServer(t *testing.T) {
 	calls := srv.allCalls()
 	listCalls := 0
 	for _, c := range calls {
-		if c.Method == "ssh.keys.list" {
+		if c.Method == "SSHListKeys" {
 			listCalls++
 		}
 	}
 	if listCalls != 3 {
-		t.Errorf("server saw %d ssh.keys.list calls, want 3", listCalls)
+		t.Errorf("server saw %d SSHListKeys calls, want 3", listCalls)
 	}
 }
 
@@ -367,7 +364,7 @@ func TestMCPClose_Idempotent(t *testing.T) {
 
 func TestMCP_ServerErrorBecomesProtocolError(t *testing.T) {
 	srv := newFakeMCPServer(t)
-	srv.fail("ssh.keys.get", qrdbsdk.MCPCodeInvalidArgument, "key not found")
+	srv.fail("SSHGetKey", qrdbsdk.MCPCodeInvalidArgument, "key not found")
 	client := newMCPFixture(t, srv)
 
 	_, err := client.Keys().Get(context.Background(), sdkssh.GetKeyRequest{Name: "ghost"})
@@ -395,7 +392,7 @@ func TestMCP_ServerErrorBecomesProtocolError(t *testing.T) {
 // Resource stays empty; Message survives intact.
 func TestMCP_NotFoundCodeBecomesNotFoundError(t *testing.T) {
 	srv := newFakeMCPServer(t)
-	srv.fail("ssh.keys.get", qrdbsdk.MCPCodeNotFound, "ssh/keys: key not found: ghost")
+	srv.fail("SSHGetKey", qrdbsdk.MCPCodeNotFound, "ssh/keys: key not found: ghost")
 	client := newMCPFixture(t, srv)
 
 	_, err := client.Keys().Get(context.Background(), sdkssh.GetKeyRequest{Name: "ghost"})
@@ -412,7 +409,7 @@ func TestMCP_NotFoundCodeBecomesNotFoundError(t *testing.T) {
 // authorized_keys "Add called twice" case, which REST reports as 409.
 func TestMCP_DuplicateCodeBecomesDuplicateError(t *testing.T) {
 	srv := newFakeMCPServer(t)
-	srv.fail("ssh.knownHosts.add", qrdbsdk.MCPCodeAlreadyExists, "pin already exists")
+	srv.fail("SSHAddKnownHost", qrdbsdk.MCPCodeAlreadyExists, "pin already exists")
 	client := newMCPFixture(t, srv)
 
 	err := client.KnownHosts().Add(context.Background(), sdkssh.AddKnownHostRequest{
@@ -427,31 +424,25 @@ func TestMCP_DuplicateCodeBecomesDuplicateError(t *testing.T) {
 	}
 }
 
-// TestMCP_MismatchCodeBecomesMismatchError proves a known_hosts host-key
-// mismatch (the MITM-indicating case the issue calls out by name) round-trips
-// as *MismatchError, not a bare *ProtocolError a caller cannot branch on.
-// Host and Received come from Verify's own parameters (mcpKnownHostsClient.
-// Verify fills them in locally -- see mcp.go); Expected has no wire source
-// and stays empty, a real, documented gap rather than a fabrication.
-func TestMCP_MismatchCodeBecomesMismatchError(t *testing.T) {
-	_, sshPub := testPublicKeyLine(t)
+// TestMCP_FailedPreconditionIsAServerError proves a refused precondition is a
+// *ServerError with the server's message, never a *MismatchError: a host-key
+// mismatch is found by Verify on the client.
+func TestMCP_FailedPreconditionIsAServerError(t *testing.T) {
 	srv := newFakeMCPServer(t)
-	srv.fail("ssh.knownHosts.verify", qrdbsdk.MCPCodeFailedPrecondition, "host key mismatch for git.example.com")
+	srv.fail("SSHGenerateKey", qrdbsdk.MCPCodeFailedPrecondition, "backend tpm2 unavailable")
 	client := newMCPFixture(t, srv)
 
-	err := client.KnownHosts().Verify(context.Background(), "user", "alice", "git.example.com", sshPub)
+	_, err := client.Keys().Generate(context.Background(), sdkssh.GenerateRequest{Name: "k"})
+	var srvErr *sdkssh.ServerError
+	if !errors.As(err, &srvErr) {
+		t.Fatalf("expected *ServerError, got %T %v", err, err)
+	}
+	if srvErr.Message != "backend tpm2 unavailable" {
+		t.Errorf("Message = %q", srvErr.Message)
+	}
 	var mismatch *sdkssh.MismatchError
-	if !errors.As(err, &mismatch) {
-		t.Fatalf("expected *MismatchError, got %T %v", err, err)
-	}
-	if mismatch.Host != "git.example.com" {
-		t.Errorf("Host = %q, want %q", mismatch.Host, "git.example.com")
-	}
-	if mismatch.Received != gossh.FingerprintSHA256(sshPub) {
-		t.Errorf("Received = %q, want the presented key's own fingerprint", mismatch.Received)
-	}
-	if mismatch.Expected != "" {
-		t.Errorf("Expected = %q, want empty (the wire has no field for it)", mismatch.Expected)
+	if errors.As(err, &mismatch) {
+		t.Error("a refused precondition must not read as a host-key mismatch")
 	}
 }
 
@@ -461,7 +452,7 @@ func TestMCP_MismatchCodeBecomesMismatchError(t *testing.T) {
 // synthesize additional internal detail the server never sent.
 func TestMCP_UnknownCodeStaysProtocolErrorNotLeaked(t *testing.T) {
 	srv := newFakeMCPServer(t)
-	srv.fail("ssh.keys.get", qrdbsdk.MCPCode(-32099), "opaque failure")
+	srv.fail("SSHGetKey", qrdbsdk.MCPCode(-32099), "opaque failure")
 	client := newMCPFixture(t, srv)
 
 	_, err := client.Keys().Get(context.Background(), sdkssh.GetKeyRequest{Name: "ghost"})
@@ -481,7 +472,7 @@ func TestMCP_UnknownCodeStaysProtocolErrorNotLeaked(t *testing.T) {
 func TestMCP_MalformedResponseBecomesProtocolError(t *testing.T) {
 	srv := newFakeMCPServer(t)
 	srv.mu.Lock()
-	srv.rawResponse["ssh.keys.list"] = "{this is not json"
+	srv.rawResponse["SSHListKeys"] = "{this is not json"
 	srv.mu.Unlock()
 	client := newMCPFixture(t, srv)
 
@@ -503,7 +494,7 @@ func TestMCP_WronglyTypedResultBecomesProtocolError(t *testing.T) {
 	srv := newFakeMCPServer(t)
 	// Well-formed JSON, but the wrong shape for the expected result.
 	srv.mu.Lock()
-	srv.rawResponse["ssh.keys.get"] = `"surprise"`
+	srv.rawResponse["SSHGetKey"] = `"surprise"`
 	srv.mu.Unlock()
 	client := newMCPFixture(t, srv)
 
@@ -520,12 +511,12 @@ func TestMCP_WronglyTypedResultBecomesProtocolError(t *testing.T) {
 
 // TestMCP_UncodedFailureBecomesEnvelopeMissingError proves a tool failure
 // with no go-qrdb wire envelope -- one that did not come from the real
-// server's mapSSHError-backed dispatch -- surfaces as a protocol error, per
+// server's tool dispatch -- surfaces as a protocol error, per
 // the project's no-backward-compatibility rule: there is no text-based
 // fallback classification (go-xkms#797).
 func TestMCP_UncodedFailureBecomesEnvelopeMissingError(t *testing.T) {
 	srv := newFakeMCPServer(t)
-	srv.failUncoded("ssh.keys.get", "boom, no envelope")
+	srv.failUncoded("SSHGetKey", "boom, no envelope")
 	client := newMCPFixture(t, srv)
 
 	_, err := client.Keys().Get(context.Background(), sdkssh.GetKeyRequest{Name: "ghost"})
@@ -544,7 +535,7 @@ func TestMCP_UncodedFailureBecomesEnvelopeMissingError(t *testing.T) {
 // typed error rather than hanging or panicking.
 func TestMCP_ServerUnreachableMidSessionBecomesProtocolError(t *testing.T) {
 	srv := newFakeMCPServer(t)
-	srv.ok("ssh.keys.list", map[string]interface{}{"items": []interface{}{}})
+	srv.ok("SSHListKeys", map[string]interface{}{"keys": []interface{}{}})
 	client := newMCPFixture(t, srv)
 
 	srv.close()
@@ -622,7 +613,7 @@ func TestMCP_WireCodeClassification(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			srv := newFakeMCPServer(t)
-			srv.fail("ssh.keys.get", tt.code, "classified failure")
+			srv.fail("SSHGetKey", tt.code, "classified failure")
 			client := newMCPFixture(t, srv)
 
 			_, err := client.Keys().Get(context.Background(), sdkssh.GetKeyRequest{Name: "k"})
@@ -640,11 +631,11 @@ func TestMCP_WireCodeClassification(t *testing.T) {
 
 func TestMCPKeys_GenerateMethodAndParams(t *testing.T) {
 	srv := newFakeMCPServer(t)
-	srv.ok("ssh.keys.generate", map[string]interface{}{
+	srv.ok("SSHGenerateKey", map[string]interface{}{"key": map[string]interface{}{
 		"scope": "user", "owner": "alice", "name": "laptop",
 		"algorithm": "ed25519", "fingerprint": "SHA256:abc",
-		"backend": "tpm2", "backend_key_id": "ssh-user-alice-laptop",
-	})
+		"backend": "tpm2", "backendKeyId": "ssh-user-alice-laptop",
+	}})
 	client := newMCPFixture(t, srv)
 
 	key, err := client.Keys().Generate(context.Background(), sdkssh.GenerateRequest{
@@ -655,12 +646,12 @@ func TestMCPKeys_GenerateMethodAndParams(t *testing.T) {
 		t.Fatalf("Generate: %v", err)
 	}
 
-	p := paramsOf(t, srv, "ssh.keys.generate")
+	p := paramsOf(t, srv, "SSHGenerateKey")
 	if p["algorithm"] != "rsa" {
 		t.Errorf("wire algorithm = %v", p["algorithm"])
 	}
-	if p["rsa_bits"] != float64(4096) {
-		t.Errorf("wire rsa_bits = %v, want 4096", p["rsa_bits"])
+	if p["rsaBits"] != float64(4096) {
+		t.Errorf("wire rsaBits = %v, want 4096", p["rsaBits"])
 	}
 	if p["backend"] != "tpm2" {
 		t.Errorf("wire backend = %v", p["backend"])
@@ -676,7 +667,7 @@ func TestMCPKeys_GenerateMethodAndParams(t *testing.T) {
 
 func TestMCPKeys_GenerateError(t *testing.T) {
 	srv := newFakeMCPServer(t)
-	srv.fail("ssh.keys.generate", qrdbsdk.MCPCodeInvalidArgument, "unsupported algorithm")
+	srv.fail("SSHGenerateKey", qrdbsdk.MCPCodeInvalidArgument, "unsupported algorithm")
 	client := newMCPFixture(t, srv)
 
 	if _, err := client.Keys().Generate(context.Background(), sdkssh.GenerateRequest{Algorithm: "rot13"}); err == nil {
@@ -686,7 +677,7 @@ func TestMCPKeys_GenerateError(t *testing.T) {
 
 func TestMCPKeys_ImportForwardsPEMWithoutPassphrase(t *testing.T) {
 	srv := newFakeMCPServer(t)
-	srv.ok("ssh.keys.import", map[string]interface{}{"name": "imported"})
+	srv.ok("SSHImportKey", map[string]interface{}{"key": map[string]interface{}{"name": "imported"}})
 	client := newMCPFixture(t, srv)
 
 	pemBytes := []byte("-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----\n")
@@ -700,7 +691,7 @@ func TestMCPKeys_ImportForwardsPEMWithoutPassphrase(t *testing.T) {
 		t.Errorf("Name = %q", key.Name)
 	}
 
-	p := paramsOf(t, srv, "ssh.keys.import")
+	p := paramsOf(t, srv, "SSHImportKey")
 	// With no provider, no passphrase member may appear on the wire.
 	if _, present := p["passphrase"]; present {
 		t.Error("passphrase must be omitted when no provider is supplied")
@@ -710,68 +701,36 @@ func TestMCPKeys_ImportForwardsPEMWithoutPassphrase(t *testing.T) {
 	}
 }
 
-func TestMCPKeys_ImportSendsProviderPassphrase(t *testing.T) {
+// TestMCPKeys_ImportEncryptedPEMRefusalPropagates proves the refusal of an
+// encrypted PEM reaches the caller: the import RPC has no passphrase field,
+// so the provider is not asked and nothing of it is sent.
+func TestMCPKeys_ImportEncryptedPEMRefusalPropagates(t *testing.T) {
 	srv := newFakeMCPServer(t)
-	srv.ok("ssh.keys.import", map[string]interface{}{"name": "imported"})
+	srv.fail("SSHImportKey", qrdbsdk.MCPCodeInvalidArgument, "encrypted PEM needs a passphrase")
 	client := newMCPFixture(t, srv)
 
-	const secret = "correct horse battery staple"
+	asked := false
 	provider := secure.NewCallbackProvider(func(context.Context, string) ([]byte, error) {
-		return []byte(secret), nil
+		asked = true
+		return []byte("secret"), nil
 	})
-
-	if _, err := client.Keys().Import(context.Background(), sdkssh.ImportRequest{
-		Name: "imported", PEM: []byte("pem"),
-	}, provider); err != nil {
-		t.Fatalf("Import: %v", err)
+	_, err := client.Keys().Import(context.Background(), sdkssh.ImportRequest{Name: "k", PEM: []byte("pem")}, provider)
+	var invalidErr *sdkssh.InvalidRequestError
+	if !errors.As(err, &invalidErr) {
+		t.Fatalf("expected *InvalidRequestError, got %T %v", err, err)
 	}
-
-	p := paramsOf(t, srv, "ssh.keys.import")
-	encoded, ok := p["passphrase"].(string)
-	if !ok {
-		t.Fatalf("passphrase missing/not base64 string: %v", p["passphrase"])
+	if asked {
+		t.Error("the provider was asked for a passphrase no request can carry")
 	}
-	// []byte marshals as base64; decode and compare so a truncation bug
-	// (e.g. wrong Size()) is caught.
-	raw, err := json.Marshal(p["passphrase"])
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	var decoded []byte
-	if err := json.Unmarshal(raw, &decoded); err != nil {
-		t.Fatalf("decode passphrase: %v", err)
-	}
-	if string(decoded) != secret {
-		t.Errorf("passphrase on wire = %q, want %q (encoded %q)", decoded, secret, encoded)
-	}
-}
-
-func TestMCPKeys_ImportProviderFailureAborts(t *testing.T) {
-	srv := newFakeMCPServer(t)
-	srv.ok("ssh.keys.import", map[string]interface{}{"name": "imported"})
-	client := newMCPFixture(t, srv)
-
-	wantErr := errors.New("user cancelled")
-	provider := secure.NewCallbackProvider(func(context.Context, string) ([]byte, error) {
-		return nil, wantErr
-	})
-
-	_, err := client.Keys().Import(context.Background(), sdkssh.ImportRequest{
-		Name: "imported", PEM: []byte("pem"),
-	}, provider)
-	if err == nil {
-		t.Fatal("expected the provider failure to abort the import")
-	}
-	// Nothing may have been sent to the server.
-	if srv.lastCall("ssh.keys.import") != nil {
-		t.Error("import must not reach the server when the passphrase prompt fails")
+	if _, present := paramsOf(t, srv, "SSHImportKey")["passphrase"]; present {
+		t.Error("a passphrase argument reached the server")
 	}
 }
 
 func TestMCPKeys_GetAndList(t *testing.T) {
 	srv := newFakeMCPServer(t)
-	srv.ok("ssh.keys.get", map[string]interface{}{"name": "laptop", "algorithm": "ed25519"})
-	srv.ok("ssh.keys.list", map[string]interface{}{"items": []interface{}{
+	srv.ok("SSHGetKey", map[string]interface{}{"key": map[string]interface{}{"name": "laptop", "algorithm": "ed25519"}})
+	srv.ok("SSHListKeys", map[string]interface{}{"keys": []interface{}{
 		map[string]interface{}{"name": "one"},
 		map[string]interface{}{"name": "two"},
 	}})
@@ -784,7 +743,7 @@ func TestMCPKeys_GetAndList(t *testing.T) {
 	if key.Name != "laptop" || key.Algorithm != "ed25519" {
 		t.Errorf("key = %+v", key)
 	}
-	gp := paramsOf(t, srv, "ssh.keys.get")
+	gp := paramsOf(t, srv, "SSHGetKey")
 	if gp["scope"] != "user" || gp["owner"] != "alice" || gp["name"] != "laptop" {
 		t.Errorf("get params = %v", gp)
 	}
@@ -793,7 +752,7 @@ func TestMCPKeys_GetAndList(t *testing.T) {
 	if err != nil {
 		t.Fatalf("List: %v", err)
 	}
-	// The items envelope must be unwrapped, in order.
+	// The keys must come back in order.
 	if len(keys) != 2 || keys[0].Name != "one" || keys[1].Name != "two" {
 		t.Errorf("keys = %+v", keys)
 	}
@@ -801,8 +760,8 @@ func TestMCPKeys_GetAndList(t *testing.T) {
 
 func TestMCPKeys_DeleteAndExport(t *testing.T) {
 	srv := newFakeMCPServer(t)
-	srv.ok("ssh.keys.delete", map[string]interface{}{})
-	srv.ok("ssh.keys.export", map[string]interface{}{
+	srv.ok("SSHDeleteKey", map[string]interface{}{})
+	srv.ok("SSHExportPublic", map[string]interface{}{
 		"algorithm": "ed25519", "line": "ssh-ed25519 AAAA x", "fingerprint": "SHA256:q",
 	})
 	client := newMCPFixture(t, srv)
@@ -812,7 +771,7 @@ func TestMCPKeys_DeleteAndExport(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
-	dp := paramsOf(t, srv, "ssh.keys.delete")
+	dp := paramsOf(t, srv, "SSHDeleteKey")
 	if dp["name"] != "laptop" {
 		t.Errorf("delete params = %v", dp)
 	}
@@ -828,7 +787,7 @@ func TestMCPKeys_DeleteAndExport(t *testing.T) {
 
 func TestMCPKeys_DeleteError(t *testing.T) {
 	srv := newFakeMCPServer(t)
-	srv.fail("ssh.keys.delete", qrdbsdk.MCPCodeInvalidArgument, "no such key")
+	srv.fail("SSHDeleteKey", qrdbsdk.MCPCodeInvalidArgument, "no such key")
 	client := newMCPFixture(t, srv)
 
 	if err := client.Keys().Delete(context.Background(), sdkssh.DeleteKeyRequest{Name: "ghost"}); err == nil {
@@ -839,8 +798,8 @@ func TestMCPKeys_DeleteError(t *testing.T) {
 func TestMCPKeys_SignerForwardsDigest(t *testing.T) {
 	line, sshPub, want := testSignedKeyLine(t, []byte("digest-bytes"))
 	srv := newFakeMCPServer(t)
-	srv.ok("ssh.keys.export", map[string]interface{}{"line": line, "algorithm": "ed25519"})
-	srv.ok("ssh.keys.sign", map[string]interface{}{
+	srv.ok("SSHExportPublic", map[string]interface{}{"line": line, "algorithm": "ed25519"})
+	srv.ok("SSHSign", map[string]interface{}{
 		"format": want.Format,
 		"blob":   want.Blob,
 	})
@@ -864,7 +823,7 @@ func TestMCPKeys_SignerForwardsDigest(t *testing.T) {
 		t.Errorf("signature = %+v", sig)
 	}
 
-	p := paramsOf(t, srv, "ssh.keys.sign")
+	p := paramsOf(t, srv, "SSHSign")
 	var digest []byte
 	rawDigest, _ := json.Marshal(p["digest"])
 	if err := json.Unmarshal(rawDigest, &digest); err != nil {
@@ -873,14 +832,14 @@ func TestMCPKeys_SignerForwardsDigest(t *testing.T) {
 	if string(digest) != "digest-bytes" {
 		t.Errorf("digest on wire = %q", digest)
 	}
-	if p["name"] != "laptop" || p["owner"] != "alice" {
+	if ref, _ := p["key"].(map[string]interface{}); ref["name"] != "laptop" || ref["owner"] != "alice" {
 		t.Errorf("sign addressed the wrong key: %v", p)
 	}
 }
 
 func TestMCPKeys_SignerUnparsablePublicKey(t *testing.T) {
 	srv := newFakeMCPServer(t)
-	srv.ok("ssh.keys.export", map[string]interface{}{"line": "not-a-key"})
+	srv.ok("SSHExportPublic", map[string]interface{}{"line": "not-a-key"})
 	client := newMCPFixture(t, srv)
 
 	_, err := client.Keys().Signer(context.Background(), sdkssh.GetKeyRequest{Name: "laptop"})
@@ -895,7 +854,7 @@ func TestMCPKeys_SignerUnparsablePublicKey(t *testing.T) {
 
 func TestMCPKeys_SignerExportFailure(t *testing.T) {
 	srv := newFakeMCPServer(t)
-	srv.fail("ssh.keys.export", qrdbsdk.MCPCodeInvalidArgument, "no key")
+	srv.fail("SSHExportPublic", qrdbsdk.MCPCodeInvalidArgument, "no key")
 	client := newMCPFixture(t, srv)
 
 	if _, err := client.Keys().Signer(context.Background(), sdkssh.GetKeyRequest{Name: "ghost"}); err == nil {
@@ -906,8 +865,8 @@ func TestMCPKeys_SignerExportFailure(t *testing.T) {
 func TestMCPSigner_SignServerError(t *testing.T) {
 	line, _ := testPublicKeyLine(t)
 	srv := newFakeMCPServer(t)
-	srv.ok("ssh.keys.export", map[string]interface{}{"line": line})
-	srv.fail("ssh.keys.sign", qrdbsdk.MCPCodeInternal, "hardware locked")
+	srv.ok("SSHExportPublic", map[string]interface{}{"line": line})
+	srv.fail("SSHSign", qrdbsdk.MCPCodeInternal, "hardware locked")
 	client := newMCPFixture(t, srv)
 
 	signer, err := client.Keys().Signer(context.Background(), sdkssh.GetKeyRequest{Name: "laptop"})
@@ -925,11 +884,11 @@ func TestMCPSigner_SignServerError(t *testing.T) {
 
 func TestMCPKnownHosts_AddListRemove(t *testing.T) {
 	srv := newFakeMCPServer(t)
-	srv.ok("ssh.knownHosts.add", map[string]interface{}{})
-	srv.ok("ssh.knownHosts.list", map[string]interface{}{"items": []interface{}{
+	srv.ok("SSHAddKnownHost", map[string]interface{}{})
+	srv.ok("SSHListKnownHosts", map[string]interface{}{"pins": []interface{}{
 		map[string]interface{}{"host": "git.example.com", "fingerprint": "SHA256:pin", "source": "tofu"},
 	}})
-	srv.ok("ssh.knownHosts.remove", map[string]interface{}{})
+	srv.ok("SSHRemoveKnownHost", map[string]interface{}{})
 	client := newMCPFixture(t, srv)
 
 	if err := client.KnownHosts().Add(context.Background(), sdkssh.AddKnownHostRequest{
@@ -938,7 +897,7 @@ func TestMCPKnownHosts_AddListRemove(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Add: %v", err)
 	}
-	ap := paramsOf(t, srv, "ssh.knownHosts.add")
+	ap := paramsOf(t, srv, "SSHAddKnownHost")
 	if ap["fingerprint"] != "SHA256:pin" || ap["source"] != "tofu" || ap["algorithm"] != "ssh-ed25519" {
 		t.Errorf("add params = %v", ap)
 	}
@@ -956,7 +915,7 @@ func TestMCPKnownHosts_AddListRemove(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Remove: %v", err)
 	}
-	rp := paramsOf(t, srv, "ssh.knownHosts.remove")
+	rp := paramsOf(t, srv, "SSHRemoveKnownHost")
 	if rp["host"] != "git.example.com" {
 		t.Errorf("remove params = %v", rp)
 	}
@@ -964,7 +923,7 @@ func TestMCPKnownHosts_AddListRemove(t *testing.T) {
 
 func TestMCPKnownHosts_ListError(t *testing.T) {
 	srv := newFakeMCPServer(t)
-	srv.fail("ssh.knownHosts.list", qrdbsdk.MCPCodeInternal, "store offline")
+	srv.fail("SSHListKnownHosts", qrdbsdk.MCPCodeInternal, "store offline")
 	client := newMCPFixture(t, srv)
 
 	if _, err := client.KnownHosts().List(context.Background(), sdkssh.ListKnownHostsRequest{}); err == nil {
@@ -972,28 +931,46 @@ func TestMCPKnownHosts_ListError(t *testing.T) {
 	}
 }
 
-// TestMCPKnownHosts_VerifySendsPresentedKey pins the client-side wire
-// encoding of the presented host key. The server must receive the actual
-// key bytes (authorized_keys format), never a caller-computed fingerprint
-// it would have to trust blindly.
-func TestMCPKnownHosts_VerifySendsPresentedKey(t *testing.T) {
-	line, sshPub := testPublicKeyLine(t)
-	srv := newFakeMCPServer(t)
-	srv.ok("ssh.knownHosts.verify", map[string]interface{}{})
-	client := newMCPFixture(t, srv)
+// pinList answers SSHListKnownHosts with one pin of host to fingerprint.
+func pinList(host, fingerprint string) map[string]interface{} {
+	return map[string]interface{}{"pins": []interface{}{
+		map[string]interface{}{"host": host, "fingerprint": fingerprint},
+	}}
+}
 
-	if err := client.KnownHosts().Verify(context.Background(), "user", "alice", "git.example.com", sshPub); err != nil {
-		t.Fatalf("Verify: %v", err)
+// TestMCPKnownHosts_Verify proves Verify compares the presented key with the
+// pins the server lists for the scope and owner, and fails closed: a wrong
+// pin is a complete *MismatchError and no pin a *NotFoundError.
+func TestMCPKnownHosts_Verify(t *testing.T) {
+	_, sshPub := testPublicKeyLine(t)
+	got := gossh.FingerprintSHA256(sshPub)
+	srv := newFakeMCPServer(t)
+	client := newMCPFixture(t, srv)
+	verify := func() error {
+		return client.KnownHosts().Verify(context.Background(), "user", "alice", "git.example.com", sshPub)
 	}
-	p := paramsOf(t, srv, "ssh.knownHosts.verify")
-	if p["public_key"] != strings.TrimRight(line, "\n") {
-		t.Errorf("public_key = %v, want %v", p["public_key"], strings.TrimRight(line, "\n"))
+
+	srv.ok("SSHListKnownHosts", pinList("git.example.com", got))
+	if err := verify(); err != nil {
+		t.Fatalf("Verify of the pinned key: %v", err)
 	}
-	if _, spoofable := p["fingerprint"]; spoofable {
-		t.Error("wire params must not carry a client-claimed fingerprint")
+	if p := paramsOf(t, srv, "SSHListKnownHosts"); p["scope"] != "user" || p["owner"] != "alice" {
+		t.Errorf("list params = %v", p)
 	}
-	if p["host"] != "git.example.com" {
-		t.Errorf("host = %v", p["host"])
+
+	srv.ok("SSHListKnownHosts", pinList("git.example.com", "SHA256:other"))
+	var mismatch *sdkssh.MismatchError
+	if err := verify(); !errors.As(err, &mismatch) {
+		t.Fatalf("expected *MismatchError, got %T %v", err, err)
+	}
+	if *mismatch != (sdkssh.MismatchError{Host: "git.example.com", Expected: "SHA256:other", Received: got}) {
+		t.Errorf("mismatch = %+v", *mismatch)
+	}
+
+	srv.ok("SSHListKnownHosts", pinList("other.example.com", got))
+	var notFound *sdkssh.NotFoundError
+	if err := verify(); !errors.As(err, &notFound) {
+		t.Fatalf("expected *NotFoundError, got %T %v", err, err)
 	}
 }
 
@@ -1006,48 +983,35 @@ func TestMCPKnownHosts_VerifyRejectsNilKey(t *testing.T) {
 	if !errors.As(err, &nilErr) {
 		t.Fatalf("expected *NilInputError, got %T %v", err, err)
 	}
-	if srv.lastCall("ssh.knownHosts.verify") != nil {
+	if srv.lastCall("SSHListKnownHosts") != nil {
 		t.Error("a nil key must be rejected before any server round-trip")
 	}
 }
 
-// TestMCPKnownHosts_VerifyServerRejectionPropagates proves a server-side
-// host-key mismatch reaches the caller as an error carrying the server's
-// message -- classified as *InvalidRequestError, the same bucket a
-// not-found or duplicate lands on (see mapSSHError's doc comment for why
-// the wire has no dedicated code for it) -- never silent trust.
-func TestMCPKnownHosts_VerifyServerRejectionPropagates(t *testing.T) {
+// TestMCPKnownHosts_VerifyServerErrorPropagates proves a pin list the server
+// refuses is an error to the caller, never silent trust.
+func TestMCPKnownHosts_VerifyServerErrorPropagates(t *testing.T) {
 	_, sshPub := testPublicKeyLine(t)
 	srv := newFakeMCPServer(t)
-	srv.fail("ssh.knownHosts.verify", qrdbsdk.MCPCodeInvalidArgument, "host key mismatch")
+	srv.fail("SSHListKnownHosts", qrdbsdk.MCPCodePermissionDenied, "not allowed")
 	client := newMCPFixture(t, srv)
 
 	err := client.KnownHosts().Verify(context.Background(), "user", "alice", "git.example.com", sshPub)
-	if err == nil {
-		t.Fatal("a server-reported mismatch must not be treated as trust")
-	}
-	if !strings.Contains(err.Error(), "host key mismatch") {
-		t.Errorf("error detail lost: %v", err)
-	}
-	var invalidErr *sdkssh.InvalidRequestError
-	if !errors.As(err, &invalidErr) {
-		t.Fatalf("expected *InvalidRequestError in the chain, got %T %v", err, err)
+	var authErr *sdkssh.AuthError
+	if !errors.As(err, &authErr) || authErr.StatusCode != 403 {
+		t.Fatalf("expected *AuthError{StatusCode:403}, got %T %v", err, err)
 	}
 }
 
 func TestMCPKnownHosts_CallbackStripsPort(t *testing.T) {
 	_, sshPub := testPublicKeyLine(t)
 	srv := newFakeMCPServer(t)
-	srv.ok("ssh.knownHosts.verify", map[string]interface{}{})
+	srv.ok("SSHListKnownHosts", pinList("git.example.com", gossh.FingerprintSHA256(sshPub)))
 	client := newMCPFixture(t, srv)
 
 	cb := client.KnownHosts().Callback(context.Background(), "user", "alice")
 	if err := cb("git.example.com:2222", &net.TCPAddr{}, sshPub); err != nil {
-		t.Fatalf("callback: %v", err)
-	}
-	p := paramsOf(t, srv, "ssh.knownHosts.verify")
-	if p["host"] != "git.example.com" {
-		t.Errorf("host sent as %v; the :port suffix must be stripped", p["host"])
+		t.Fatalf("callback: %v; the :port suffix must be stripped", err)
 	}
 }
 
@@ -1057,12 +1021,11 @@ func TestMCPKnownHosts_CallbackStripsPort(t *testing.T) {
 
 func TestMCPAuthorizedKeys_AddGetListRemove(t *testing.T) {
 	srv := newFakeMCPServer(t)
-	srv.ok("ssh.authorizedKeys.add", map[string]interface{}{})
-	srv.ok("ssh.authorizedKeys.get", map[string]interface{}{"name": "deploy", "line": "ssh-ed25519 AAAA"})
-	srv.ok("ssh.authorizedKeys.list", map[string]interface{}{"items": []interface{}{
+	srv.ok("SSHAddAuthorizedKey", map[string]interface{}{})
+	srv.ok("SSHListAuthorizedKeys", map[string]interface{}{"entries": []interface{}{
 		map[string]interface{}{"name": "deploy", "options": []interface{}{"no-pty"}},
 	}})
-	srv.ok("ssh.authorizedKeys.remove", map[string]interface{}{})
+	srv.ok("SSHRemoveAuthorizedKey", map[string]interface{}{})
 	client := newMCPFixture(t, srv)
 
 	if err := client.AuthorizedKeys().Add(context.Background(), sdkssh.AddAuthorizedKeyRequest{
@@ -1071,7 +1034,7 @@ func TestMCPAuthorizedKeys_AddGetListRemove(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Add: %v", err)
 	}
-	ap := paramsOf(t, srv, "ssh.authorizedKeys.add")
+	ap := paramsOf(t, srv, "SSHAddAuthorizedKey")
 	opts, _ := ap["options"].([]interface{})
 	if len(opts) != 2 {
 		t.Errorf("restriction options lost on the wire: %v", ap["options"])
@@ -1084,8 +1047,8 @@ func TestMCPAuthorizedKeys_AddGetListRemove(t *testing.T) {
 	if entry.Name != "deploy" {
 		t.Errorf("entry = %+v", entry)
 	}
-	gp := paramsOf(t, srv, "ssh.authorizedKeys.get")
-	if gp["scope"] != "service" || gp["owner"] != "svc" || gp["name"] != "deploy" {
+	gp := paramsOf(t, srv, "SSHListAuthorizedKeys")
+	if gp["scope"] != "service" || gp["owner"] != "svc" {
 		t.Errorf("get params = %v", gp)
 	}
 
@@ -1100,25 +1063,38 @@ func TestMCPAuthorizedKeys_AddGetListRemove(t *testing.T) {
 	if err := client.AuthorizedKeys().Remove(context.Background(), "service", "svc", "deploy"); err != nil {
 		t.Fatalf("Remove: %v", err)
 	}
-	rp := paramsOf(t, srv, "ssh.authorizedKeys.remove")
+	rp := paramsOf(t, srv, "SSHRemoveAuthorizedKey")
 	if rp["name"] != "deploy" || rp["scope"] != "service" {
 		t.Errorf("remove params = %v", rp)
 	}
 }
 
-func TestMCPAuthorizedKeys_GetNotFound(t *testing.T) {
+func TestMCPAuthorizedKeys_GetRefusals(t *testing.T) {
 	srv := newFakeMCPServer(t)
-	srv.fail("ssh.authorizedKeys.get", qrdbsdk.MCPCodeInvalidArgument, "no entry")
+	srv.ok("SSHListAuthorizedKeys", map[string]interface{}{"entries": []interface{}{
+		map[string]interface{}{"name": "deploy"},
+	}})
 	client := newMCPFixture(t, srv)
 
-	if _, err := client.AuthorizedKeys().Get(context.Background(), "service", "svc", "ghost"); err == nil {
-		t.Fatal("expected error")
+	_, err := client.AuthorizedKeys().Get(context.Background(), "service", "", "deploy")
+	var invalidErr *sdkssh.InvalidRequestError
+	if !errors.As(err, &invalidErr) {
+		t.Fatalf("no owner: expected *InvalidRequestError, got %T %v", err, err)
+	}
+	if srv.lastCall("SSHListAuthorizedKeys") != nil {
+		t.Error("a lookup without an owner must be refused before any server round-trip")
+	}
+
+	_, err = client.AuthorizedKeys().Get(context.Background(), "service", "svc", "ghost")
+	var notFound *sdkssh.NotFoundError
+	if !errors.As(err, &notFound) {
+		t.Fatalf("expected *NotFoundError, got %T %v", err, err)
 	}
 }
 
 func TestMCPAuthorizedKeys_ListError(t *testing.T) {
 	srv := newFakeMCPServer(t)
-	srv.fail("ssh.authorizedKeys.list", qrdbsdk.MCPCodeInternal, "store offline")
+	srv.fail("SSHListAuthorizedKeys", qrdbsdk.MCPCodeInternal, "store offline")
 	client := newMCPFixture(t, srv)
 
 	if _, err := client.AuthorizedKeys().List(context.Background(), sdkssh.ListAuthorizedKeysRequest{}); err == nil {
@@ -1128,7 +1104,7 @@ func TestMCPAuthorizedKeys_ListError(t *testing.T) {
 
 func TestMCPAuthorizedKeys_RemoveError(t *testing.T) {
 	srv := newFakeMCPServer(t)
-	srv.fail("ssh.authorizedKeys.remove", qrdbsdk.MCPCodeInvalidArgument, "no entry")
+	srv.fail("SSHRemoveAuthorizedKey", qrdbsdk.MCPCodeInvalidArgument, "no entry")
 	client := newMCPFixture(t, srv)
 
 	if err := client.AuthorizedKeys().Remove(context.Background(), "service", "svc", "ghost"); err == nil {
@@ -1137,28 +1113,22 @@ func TestMCPAuthorizedKeys_RemoveError(t *testing.T) {
 }
 
 func TestMCPAuthorizedKeys_Emit(t *testing.T) {
-	srv := newFakeMCPServer(t)
-	srv.ok("ssh.authorizedKeys.emit", map[string]interface{}{"line": "no-pty ssh-ed25519 AAAA restricted"})
-	client := newMCPFixture(t, srv)
+	keyLine, _ := testPublicKeyLine(t)
+	client := newMCPFixture(t, newFakeMCPServer(t))
 
 	line, err := client.AuthorizedKeys().Emit(context.Background(), sdkssh.EmitRequest{
-		PublicKey: "ssh-ed25519 AAAA", Options: []string{"no-pty"}, Comment: "restricted",
+		PublicKey: keyLine, Options: []string{"no-pty"}, Comment: "restricted",
 	})
 	if err != nil {
 		t.Fatalf("Emit: %v", err)
 	}
-	if line != "no-pty ssh-ed25519 AAAA restricted" {
+	if !strings.HasPrefix(line, "no-pty ssh-ed25519 ") || !strings.HasSuffix(strings.TrimSpace(line), " restricted") {
 		t.Errorf("line = %q", line)
-	}
-	p := paramsOf(t, srv, "ssh.authorizedKeys.emit")
-	if p["public_key"] != "ssh-ed25519 AAAA" || p["comment"] != "restricted" {
-		t.Errorf("emit params = %v", p)
 	}
 }
 
 func TestMCPAuthorizedKeys_EmitError(t *testing.T) {
 	srv := newFakeMCPServer(t)
-	srv.fail("ssh.authorizedKeys.emit", qrdbsdk.MCPCodeInvalidArgument, "unparsable public key")
 	client := newMCPFixture(t, srv)
 
 	line, err := client.AuthorizedKeys().Emit(context.Background(), sdkssh.EmitRequest{PublicKey: "junk"})
@@ -1170,10 +1140,12 @@ func TestMCPAuthorizedKeys_EmitError(t *testing.T) {
 	}
 }
 
-func TestMCPAuthorizedKeys_VerifyComputesFingerprint(t *testing.T) {
-	_, sshPub := testPublicKeyLine(t)
+func TestMCPAuthorizedKeys_VerifyMatchesListedKey(t *testing.T) {
+	line, sshPub := testPublicKeyLine(t)
 	srv := newFakeMCPServer(t)
-	srv.ok("ssh.authorizedKeys.verify", map[string]interface{}{"name": "deploy"})
+	srv.ok("SSHListAuthorizedKeys", map[string]interface{}{"entries": []interface{}{
+		map[string]interface{}{"name": "deploy", "line": line},
+	}})
 	client := newMCPFixture(t, srv)
 
 	entry, err := client.AuthorizedKeys().Verify(context.Background(), "service", "svc", sshPub)
@@ -1182,13 +1154,6 @@ func TestMCPAuthorizedKeys_VerifyComputesFingerprint(t *testing.T) {
 	}
 	if entry.Name != "deploy" {
 		t.Errorf("entry = %+v", entry)
-	}
-	p := paramsOf(t, srv, "ssh.authorizedKeys.verify")
-	if p["fingerprint"] != gossh.FingerprintSHA256(sshPub) {
-		t.Errorf("fingerprint = %v", p["fingerprint"])
-	}
-	if p["algorithm"] != sshPub.Type() {
-		t.Errorf("algorithm = %v", p["algorithm"])
 	}
 }
 
@@ -1201,20 +1166,24 @@ func TestMCPAuthorizedKeys_VerifyRejectsNilKey(t *testing.T) {
 	if !errors.As(err, &nilErr) {
 		t.Fatalf("expected *NilInputError, got %T %v", err, err)
 	}
-	if srv.lastCall("ssh.authorizedKeys.verify") != nil {
+	if srv.lastCall("SSHListAuthorizedKeys") != nil {
 		t.Error("a nil key must be rejected before any server round-trip")
 	}
 }
 
-func TestMCPAuthorizedKeys_VerifyRejectionPropagates(t *testing.T) {
+func TestMCPAuthorizedKeys_VerifyRefusesUnlistedKey(t *testing.T) {
 	_, sshPub := testPublicKeyLine(t)
+	otherLine, _ := testPublicKeyLine(t)
 	srv := newFakeMCPServer(t)
-	srv.fail("ssh.authorizedKeys.verify", qrdbsdk.MCPCodeInvalidArgument, "key not authorized")
+	srv.ok("SSHListAuthorizedKeys", map[string]interface{}{"entries": []interface{}{
+		map[string]interface{}{"name": "deploy", "line": otherLine},
+	}})
 	client := newMCPFixture(t, srv)
 
 	entry, err := client.AuthorizedKeys().Verify(context.Background(), "service", "svc", sshPub)
-	if err == nil {
-		t.Fatal("an unauthorized key must not be accepted")
+	var notFound *sdkssh.NotFoundError
+	if !errors.As(err, &notFound) {
+		t.Fatalf("an unauthorized key must be refused as *NotFoundError, got %T %v", err, err)
 	}
 	if entry != nil {
 		t.Error("no entry may be returned on rejection")
@@ -1241,13 +1210,13 @@ func TestMCPConsole_Unsupported(t *testing.T) {
 }
 
 // TestMCPSession_DialPropagatesSignerFailure exercises Session.Dial against
-// the bare fakeMCPServer (no ssh.keys.* handlers registered — see
+// the bare fakeMCPServer (no SSH handlers registered — see
 // mcp_dial_test.go for the genuine end-to-end dial/handshake coverage over a
 // server wired to a real embedded client). Session.Dial resolves the
-// remote-signer proxy through ssh.keys.export before it ever reaches the
+// remote-signer proxy through SSHExportPublic before it ever reaches the
 // target host. The fake server answers that call with a qrdbsdk.MCPCodeUnimplemented
 // envelope for the unregistered method, which the client decodes into a
-// typed *NotImplementedError (go-xkms#769) naming ssh.keys.export: the
+// typed *NotImplementedError (go-xkms#769) naming SSHExportPublic: the
 // signer lookup failed, not Dial.
 func TestMCPSession_DialPropagatesSignerFailure(t *testing.T) {
 	srv := newFakeMCPServer(t)
@@ -1260,7 +1229,7 @@ func TestMCPSession_DialPropagatesSignerFailure(t *testing.T) {
 	if !errors.As(err, &ni) {
 		t.Fatalf("expected *NotImplementedError, got %T %v", err, err)
 	}
-	if !strings.Contains(ni.Error(), "ssh.keys.export") {
+	if !strings.Contains(ni.Error(), "SSHExportPublic") {
 		t.Fatalf("expected the signer lookup to be named, got: %v", ni)
 	}
 }

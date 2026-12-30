@@ -41,6 +41,12 @@ var allowedQRDBPkgSourceImports = map[string][]string{
 	"pkg/xkms/keywrap.go": {qrdbPkgImportPrefix + "keywrap"},
 	// The node option that installs the KEK: server.WithKeyWrapProvider.
 	"pkg/server/keywrap.go": {qrdbPkgImportPrefix + "server"},
+	// The CA transparency log's node appender matches the log service's
+	// *vlog.LogNotFoundError and *vlog.LogExistsError refusals and exposes
+	// vlog.VerifyHead: sdk/go v0.59.1 aliases the head-signer types
+	// (types_vlog.go) but not these three. Drop this entry once sdk/go
+	// re-exports them.
+	"pkg/ca/tlog/node_appender.go": {qrdbPkgImportPrefix + "vlog"},
 }
 
 // goXKMSNestedModules are the directories holding their own go.mod that are

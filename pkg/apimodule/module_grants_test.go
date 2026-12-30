@@ -249,6 +249,21 @@ func TestNewModule_OperatorGrants(t *testing.T) {
 	}
 }
 
+// TestNewModule_EveryRoleHoldsTheConnectProbes proves every built-in role a
+// client runs as holds keys:health and keys:algorithms: the gRPC and Unix
+// transports' Connect calls Health before returning, so a role without
+// keys:health cannot connect at all.
+func TestNewModule_EveryRoleHoldsTheConnectProbes(t *testing.T) {
+	_, err := NewModule(func() *xkms.XKMSService { return nil })
+	require.NoError(t, err)
+
+	for _, role := range []string{qrdbsdk.PermissionRoleAdmin, qrdbsdk.PermissionRoleOperator, qrdbsdk.PermissionRoleUser, qrdbsdk.PermissionRoleAuditor} {
+		for _, perm := range []qrdbsdk.Permission{xkms.PermissionKeysHealth, xkms.PermissionKeysAlgorithms} {
+			assert.True(t, qrdbsdk.HasPermissionRoleGrant(role, perm), "%s must hold %s", role, perm)
+		}
+	}
+}
+
 // TestNewModule_DeclaresGovernanceDutyForOwnedPermissions checks that every
 // governance declaration names a module permission whose duty go-qrdb leaves
 // undeclared -- qrdb declares the duty of its own, and a conflicting

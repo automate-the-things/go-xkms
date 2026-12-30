@@ -140,12 +140,12 @@ func TestIssueEKCertificate_ExternalIssuerPurposeChecked(t *testing.T) {
 
 	t.Run("generic CA refused", func(t *testing.T) {
 		request := createTestCertRequest(t, signerKey, createSelfSignedCACert(t, signerKey))
-		_, err := testCA.IssueEKCertificate(context.Background(), request, generateTestECDSAKey(t).Public())
+		_, err := issueEKActivated(t, testCA, context.Background(), request, generateTestECDSAKey(t).Public())
 		require.ErrorIs(t, err, ErrEndorsementIssuerPurpose)
 	})
 	t.Run("signer key differs from the issuer's", func(t *testing.T) {
 		request := createTestCertRequest(t, signerKey, createSelfSignedEndorsementCACert(t, generateTestECDSAKey(t)))
-		_, err := testCA.IssueEKCertificate(context.Background(), request, generateTestECDSAKey(t).Public())
+		_, err := issueEKActivated(t, testCA, context.Background(), request, generateTestECDSAKey(t).Public())
 		require.ErrorIs(t, err, ErrEndorsementIssuerPurpose)
 	})
 }

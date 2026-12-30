@@ -1,0 +1,1 @@
+CA profile `tls-peer` issues for 398 days at most: a request or template for a longer lifetime is refused with `ErrValidityExceedsProfile` (the default stays 365 days), and a CSR whose basic constraints carry a path length of any value, negative included, is refused with `ErrCARequestNotPermitted` (#3569).

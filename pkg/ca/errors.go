@@ -136,6 +136,9 @@ var (
 	// form.
 	ErrAlreadyRevoked = errors.New("ca: certificate already revoked")
 
+	// ErrRevocationLogPending reports a revocation whose transparency-log append another completer still holds; retry later.
+	ErrRevocationLogPending = errors.New("ca: revocation transparency-log append pending")
+
 	// ErrRevocationRecordCorrupt indicates a persisted revocation record
 	// could not be decoded, or decoded to a serial that does not match the
 	// key it is stored under. Every reader of revocation state fails closed
@@ -577,6 +580,12 @@ var (
 	// only through device enrollment, which proves the key is TPM-resident
 	// (owner ruling 2026, #3013).
 	ErrAKProfileRefused = errors.New("ca: attestation key profiles are issued only through device enrollment")
+	// ErrPublisherProfileRefused is returned when issuance names the
+	// publisher profile, by its name or by a registry key resolving to it: a
+	// publisher certificate is issued only for a DNS name a validated ACME
+	// dns-01 authorization proves, which no issuance path consumes yet
+	// (docs/SPEC.md publisher-identity).
+	ErrPublisherProfileRefused = errors.New("ca: the publisher profile is issued only after an ACME dns-01 validation of its name")
 	// ErrTCGAKResidencyRequired is returned when an AK certificate, which
 	// carries the tcg-cap-verifiedTPMResidency and
 	// tcg-cap-verifiedTPMRestricted policy OIDs, is requested without proof

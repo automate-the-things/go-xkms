@@ -76,7 +76,12 @@ export class TpmPolicyClient {
    */
   update(name: string, tenantId?: string, branchUpdate?: TPMPolicyBranchUpdate): Promise<TPMPolicy> {
     return this.http.request('POST', policyPath(name, 'update'), {
-      body: { tenant_id: tenantId, name, ...branchUpdate },
+      // Only the update's own fields are copied: a branchUpdate object with
+      // extra properties (TypeScript admits them) must never replace the
+      // explicit tenantId or name.
+      body: branchUpdate
+        ? { tenant_id: tenantId, name, branch: branchUpdate.branch, reference_values: branchUpdate.reference_values }
+        : { tenant_id: tenantId, name },
     });
   }
 

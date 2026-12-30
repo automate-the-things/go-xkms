@@ -807,7 +807,10 @@ so this is the one compatibility rule in the repo with no workaround.
   on their mock clients, `pkg/backend/vault` on the Transit double,
   `pkg/backend/pkcs11` on SoftHSM and `pkg/tpm2` on the simulator
   (`enclave_provider*_test.go`). The process-memory residue sweep runs and
-  passes for the software and cloud KMS backends; it is skipped, with the
+  passes for the software and cloud KMS backends (the software run re-executes
+  the test binary under `GODEBUG=asyncpreemptoff=1`, #3537, so a preemption
+  signal cannot leave a decrypt register on the heap-allocated signal stack);
+  it is skipped, with the
   reason recorded, for Vault (the plaintext crosses an HTTP JSON body), the
   in-process TPM simulator, and SoftHSM (an async-preemption signal can save
   its decrypt registers on the Go-allocated signal stack; no copy is found

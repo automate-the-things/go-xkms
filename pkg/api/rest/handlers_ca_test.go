@@ -250,6 +250,32 @@ func TestHandleCA_AKProfileRefusedIsForbidden(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, w.Code, "IssueCertificate")
 }
 
+// A profile's refusal of the request, a lifetime above the tls-peer maximum
+// among them, is the caller's error: both SignCSR and IssueCertificate answer
+// it 400, not as a server fault (docs/certificate-authority/api.md).
+func TestHandleCA_ProfileRefusalIsBadRequest(t *testing.T) {
+	for _, sentinel := range []error{
+		ca.ErrValidityExceedsProfile, ca.ErrInvalidValidity, ca.ErrCARequestNotPermitted,
+		ca.ErrExtKeyUsageNotPermitted, ca.ErrKeyUsageNotPermitted,
+		ca.ErrSubjectNotCommonNameOnly, ca.ErrSubjectAltNameNotPermitted,
+	} {
+		t.Run(sentinel.Error(), func(t *testing.T) {
+			refused := &xkms.ErrCAOperation{Operation: "sign csr", Err: sentinel}
+			h := newTestCAHandlers(&mockCAServicer{signCSRErr: refused})
+			w := httptest.NewRecorder()
+			h.HandleSignCSR(w, httptest.NewRequest(http.MethodPost, "/api/v1/ca/sign-csr",
+				strings.NewReader(`{"csr_pem":"ZGF0YQ==","profile":"tls-peer","validity_days":399}`)))
+			assert.Equal(t, http.StatusBadRequest, w.Code, "SignCSR")
+
+			h = newTestCAHandlers(&mockCAServicer{issueCertErr: refused})
+			w = httptest.NewRecorder()
+			h.HandleIssueCertificate(w, httptest.NewRequest(http.MethodPost, "/api/v1/ca/issue",
+				strings.NewReader(`{"common_name":"peer","profile":"tls-peer","validity_days":399}`)))
+			assert.Equal(t, http.StatusBadRequest, w.Code, "IssueCertificate")
+		})
+	}
+}
+
 func TestHandleRevokeCertificate_Success(t *testing.T) {
 	h := newTestCAHandlers(&mockCAServicer{
 		revokeCertResp: &transport.RevokeCertificateResponse{Success: true},
@@ -276,6 +302,17 @@ func TestHandleRevokeCertificate_MissingSerial(t *testing.T) {
 	w := httptest.NewRecorder()
 	h.HandleRevokeCertificate(w, req)
 	assert.Equal(t, http.StatusBadRequest, w.Code)
+}
+
+func TestHandleRevokeCertificate_UnassignedReason(t *testing.T) {
+	for _, reason := range []string{"7", "11", "-1"} {
+		h := newTestCAHandlers(&mockCAServicer{revokeCertErr: errors.New("must not reach the CA")})
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/ca/revoke",
+			strings.NewReader(`{"serial_number":"abc","reason":`+reason+`}`))
+		w := httptest.NewRecorder()
+		h.HandleRevokeCertificate(w, req)
+		assert.Equal(t, http.StatusBadRequest, w.Code, "reason %s", reason)
+	}
 }
 
 func TestHandleRevokeCertificate_Error(t *testing.T) {
@@ -397,6 +434,7 @@ func TestMapCAError_AllCases(t *testing.T) {
 		{"SPIFFEKindForbidden", &xkms.SPIFFEKindPermissionError{Kind: "svc", Permission: "certs:issue_service", Err: errors.New("denied")}, http.StatusForbidden},
 		{"NoCallerIdentity", auth.ErrUnauthenticated, http.StatusUnauthorized},
 		{"AKProfileRefused", &xkms.ErrCAOperation{Operation: "issue certificate", Err: ca.ErrAKProfileRefused}, http.StatusForbidden},
+		{"PublisherProfileRefused", &xkms.ErrCAOperation{Operation: "sign csr", Err: ca.ErrPublisherProfileRefused}, http.StatusForbidden},
 		{"Unknown", errors.New("unknown"), http.StatusInternalServerError},
 	}
 	for _, tt := range tests {

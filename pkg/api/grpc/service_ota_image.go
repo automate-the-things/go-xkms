@@ -169,5 +169,5 @@ func (s *Service) SignOTAImage(ctx context.Context, req *pb.SignOTAImageRequest)
 		return nil, mapKeyOpError(ctx, s.xkmsService, err)
 	}
 
-	return &pb.SignResponse{Signature: resp.Signature, KeyVersion: resp.KeyVersion}, nil
+	return &pb.SignResponse{Signature: resp.Signature, KeyVersion: resp.KeyVersion, Hash: resp.Hash}, nil
 }

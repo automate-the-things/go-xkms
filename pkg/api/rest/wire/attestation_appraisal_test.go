@@ -108,6 +108,29 @@ func TestAttestationAppraisalClient_Routes(t *testing.T) {
 	}
 }
 
+// TestAttestationAppraisalClient_RequiresIMALogAcknowledged: a client that
+// sent an IMA list refuses a response with no ima-log check, as an older
+// server that ignored the member returns, even a verified one; a response
+// that carries the check, or one to a request with no list, is accepted.
+// The QUIC transport uses this client too.
+func TestAttestationAppraisalClient_RequiresIMALogAcknowledged(t *testing.T) {
+	ctx := context.Background()
+	withList := &transport.AppraiseAttestationQuoteRequest{ReferenceValues: "fw", IMALog: []byte{}}
+
+	ignored := AttestationAppraisalClient{Do: (&recordingRequester{response: `{"verified":true,"checks":[{"name":"quote","outcome":"pass"}]}`}).do}
+	_, err := ignored.AppraiseAttestationQuote(ctx, withList)
+	require.ErrorIs(t, err, appraisal.ErrIMALogIgnored)
+
+	res, err := ignored.AppraiseAttestationQuote(ctx, &transport.AppraiseAttestationQuoteRequest{ReferenceValues: "fw"})
+	require.NoError(t, err)
+	assert.True(t, res.Verified)
+
+	acknowledged := AttestationAppraisalClient{Do: (&recordingRequester{response: `{"verified":false,"checks":[{"name":"ima-log","outcome":"forged"}]}`}).do}
+	res, err = acknowledged.AppraiseAttestationQuote(ctx, withList)
+	require.NoError(t, err)
+	assert.False(t, res.Verified)
+}
+
 // TestAttestationAppraisalClient_DecodesResponses checks each call returns
 // the server's JSON decoded into the transport type.
 func TestAttestationAppraisalClient_DecodesResponses(t *testing.T) {

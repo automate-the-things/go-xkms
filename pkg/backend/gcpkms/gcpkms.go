@@ -858,6 +858,12 @@ func (b *Backend) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypt
 	// is rotated later.
 	keyName, err := b.resolvePrimaryVersionName(ctx, attrs.CN)
 	if err != nil {
+		// A key with no enabled version is told apart as Delete tells it:
+		// backend.ErrKeyDestroyed when every version is destroyed or
+		// scheduled for destruction, the original error otherwise.
+		if errors.Is(err, ErrNoUsableVersion) {
+			return nil, b.destroyedKeyError(ctx, attrs.CN, err)
+		}
 		return nil, err
 	}
 
@@ -978,7 +984,8 @@ func (b *Backend) Verify(attrs *types.KeyAttributes, digest, signature []byte) e
 	}
 
 	if len(signature) == 0 {
-		return &errs.Detail{Err: backend.ErrInvalidAttributes, Detail: "signature is empty"}
+		// An empty signature verifies under no key: a rejection, not a fault.
+		return backend.RejectSignature(&errs.Detail{Err: backend.ErrInvalidAttributes, Detail: "signature is empty"})
 	}
 
 	// Get the public key
@@ -1015,11 +1022,14 @@ func (b *Backend) Verify(attrs *types.KeyAttributes, digest, signature []byte) e
 	switch pub := publicKey.(type) {
 	case *rsa.PublicKey:
 		// RSA verification
-		return rsa.VerifyPKCS1v15(pub, cryptoHash, digest, signature)
+		if err := rsa.VerifyPKCS1v15(pub, cryptoHash, digest, signature); err != nil {
+			return backend.RejectSignature(err)
+		}
+		return nil
 	case *ecdsa.PublicKey:
 		// ECDSA verification
 		if !ecdsa.VerifyASN1(pub, digest, signature) {
-			return &errs.Detail{Err: backend.ErrInvalidAttributes, Detail: "signature verification failed"}
+			return backend.RejectSignature(&errs.Detail{Err: backend.ErrInvalidAttributes, Detail: "signature verification failed"})
 		}
 		return nil
 	default:

@@ -846,11 +846,15 @@ func (c *Client) RequestEndorsementKeyCertificate(ctx context.Context, config *E
 			"token", endorseChallenge.Token,
 			"uri", endorseChallenge.URI)
 
-		// Accept the challenge - endorse-01 verification is handled by EAB/server policy
-		// (the verifier returns nil), so no HTTP server setup is needed
-		_, err = c.client.Accept(ctx, endorseChallenge)
-		if err != nil {
-			return nil, caerrors.InternalServerError("endorsement failed: failed to accept challenge: %v", err)
+		// Answer the challenge with EK credential activation (#2875): the
+		// server issues no EK certificate until the TPM proved it holds the
+		// EK. Both steps are POSTs to the challenge, so no listener is opened.
+		activator, ok := config.TPMModule.(EKActivator)
+		if !ok {
+			return nil, caerrors.Wrap(caerrors.Malformed, ErrEKActivationUnsupported, "endorsement failed")
+		}
+		if err := c.activateEndorsement(ctx, activator, endorseChallenge); err != nil {
+			return nil, caerrors.InternalServerError("endorsement failed: EK credential activation: %v", err)
 		}
 
 		c.logger.Debug("endorse-01 challenge accepted, waiting for authorization")

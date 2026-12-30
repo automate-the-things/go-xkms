@@ -90,7 +90,7 @@ func validateBranches(branches []Branch) ([]Branch, error) {
 	for i, b := range branches {
 		name := b.Name
 		if name == "" {
-			name = "branch-" + strconv.Itoa(i+1)
+			name = defaultBranchName(i)
 		}
 		if !validBranchName(name) {
 			return nil, &InvalidBranchError{Branch: name, Err: ErrInvalidBranchName}
@@ -106,6 +106,11 @@ func validateBranches(branches []Branch) ([]Branch, error) {
 		out[i] = Branch{Name: name, Conditions: conditions}
 	}
 	return out, nil
+}
+
+// defaultBranchName is the name of the unnamed branch at position i.
+func defaultBranchName(i int) string {
+	return "branch-" + strconv.Itoa(i+1)
 }
 
 // validBranchName reports whether name is 1 to maxBranchName letters,

@@ -93,25 +93,23 @@ func TestEKECC_RSAEndorsementKey_Rejected(t *testing.T) {
 func TestEK_NotInitialized_ReturnsTypedError(t *testing.T) {
 	h := newSimHarness(t, nil)
 
-	savedEK := h.TPM.ekAttrs
-	h.TPM.ekAttrs = nil
-	t.Cleanup(func() { h.TPM.ekAttrs = savedEK })
+	// An empty cache alone no longer reads as uninitialized: the accessors
+	// resolve a provisioned key from the TPM (TestReopen_AccessorsResolveTheKeys).
+	// A key that is not configured is.
+	h.TPM.dropHierarchyCache()
+	savedEK, savedIAK, savedIDevID := h.TPM.config.EK, h.TPM.config.IAK, h.TPM.config.IDevID
+	h.TPM.config.EK, h.TPM.config.IAK, h.TPM.config.IDevID = nil, nil, nil
+	t.Cleanup(func() {
+		h.TPM.config.EK, h.TPM.config.IAK, h.TPM.config.IDevID = savedEK, savedIAK, savedIDevID
+	})
 
 	pub, err := h.TPM.EK()
 	assert.Nil(t, pub)
 	assert.ErrorIs(t, err, ErrEKNotInitialized)
 
-	savedIAK := h.TPM.iakAttrs
-	h.TPM.iakAttrs = nil
-	t.Cleanup(func() { h.TPM.iakAttrs = savedIAK })
-
 	iak, err := h.TPM.IAK()
 	assert.Nil(t, iak)
 	assert.ErrorIs(t, err, ErrIAKNotInitialized)
-
-	savedIDevID := h.TPM.idevidAttrs
-	h.TPM.idevidAttrs = nil
-	t.Cleanup(func() { h.TPM.idevidAttrs = savedIDevID })
 
 	idevid, err := h.TPM.IDevID()
 	assert.Nil(t, idevid)

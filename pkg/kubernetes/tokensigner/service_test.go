@@ -37,6 +37,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport/embedded"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
@@ -64,7 +65,7 @@ func newKeyService(t *testing.T) transport.Client {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = backend.Close() })
-	svc, err := xkms.NewService(&xkms.ServiceConfig{Backends: map[string]xkms.Backend{"software": backend}})
+	svc, err := xkms.NewService(&xkms.ServiceConfig{Backends: map[string]xkms.Backend{"software": backend}, KeyUseAudit: audittest.Discard{}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -349,6 +350,7 @@ func TestSign_AlgorithmPolicyDenies(t *testing.T) {
 		return &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{up}}
 	}
 	rsaKey := transport.GenerateKeyRequest{KeyType: "signing", Algorithm: "rsa", KeySize: 2048}
+	rsa4096Key := transport.GenerateKeyRequest{KeyType: "signing", Algorithm: "rsa", KeySize: 4096}
 	ecKey := transport.GenerateKeyRequest{KeyType: "ECDSA", Algorithm: "ECDSA", Curve: "P-256"}
 	for _, tc := range []struct {
 		name             string
@@ -365,6 +367,10 @@ func TestSign_AlgorithmPolicyDenies(t *testing.T) {
 			tenant:   policy(cryptoagility.UsePolicy{Retired: []cryptoagility.Retirement{{Name: name("ES256")}}}), denied: true},
 		{name: "allowed", key: ecKey,
 			operator: policy(cryptoagility.UsePolicy{Allowed: []cryptoagility.Name{name("ES256")}})},
+		{name: "2048-bit RSA key under a 3072-bit minimum modulus", key: rsaKey,
+			operator: policy(cryptoagility.UsePolicy{MinRSAModulus: 3072}), denied: true},
+		{name: "4096-bit RSA key under a 3072-bit minimum modulus", key: rsa4096Key,
+			operator: policy(cryptoagility.UsePolicy{MinRSAModulus: 3072})},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			inner := newKeyService(t)
@@ -469,6 +475,62 @@ func TestFetchKeys_DisabledKeyKeepsEnabledVersions(t *testing.T) {
 		if got := fetchedKeyIDs(t, svc); len(got) != 0 {
 			t.Fatalf("with the key %s FetchKeys %v, want none", revoked, got)
 		}
+	}
+}
+
+// TestFetchKeys_KeyParametersAgainstMinimums: FetchKeys publishes a
+// version only while its own key parameters meet the policies' minimums:
+// an RSA key below the minimum modulus or strength is withheld and one
+// above is published, and an ECDSA key is held to a minimum strength by
+// its curve, not by the algorithm name alone.
+func TestFetchKeys_KeyParametersAgainstMinimums(t *testing.T) {
+	policy := func(up cryptoagility.UsePolicy) *cryptoagility.Policy {
+		up.Use = cryptoagility.UseServiceAccountToken
+		return &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{up}}
+	}
+	rsa2048 := transport.GenerateKeyRequest{KeyType: "signing", Algorithm: "rsa", KeySize: 2048}
+	rsa4096 := transport.GenerateKeyRequest{KeyType: "signing", Algorithm: "rsa", KeySize: 4096}
+	p256 := transport.GenerateKeyRequest{KeyType: "ECDSA", Algorithm: "ECDSA", Curve: "P-256"}
+	p384 := transport.GenerateKeyRequest{KeyType: "ECDSA", Algorithm: "ECDSA", Curve: "P-384"}
+	for _, tc := range []struct {
+		name             string
+		key              transport.GenerateKeyRequest
+		operator, tenant *cryptoagility.Policy
+		published        bool
+	}{
+		{name: "2048-bit RSA key under a 3072-bit minimum modulus", key: rsa2048,
+			operator: policy(cryptoagility.UsePolicy{MinRSAModulus: 3072})},
+		{name: "4096-bit RSA key under a 3072-bit minimum modulus", key: rsa4096,
+			operator: policy(cryptoagility.UsePolicy{MinRSAModulus: 3072}), published: true},
+		{name: "2048-bit RSA key under a 128-bit minimum strength", key: rsa2048,
+			tenant: policy(cryptoagility.UsePolicy{MinStrength: 128})},
+		{name: "4096-bit RSA key under a 128-bit minimum strength", key: rsa4096,
+			tenant: policy(cryptoagility.UsePolicy{MinStrength: 128}), published: true},
+		{name: "P-256 key under a 192-bit minimum strength", key: p256,
+			operator: policy(cryptoagility.UsePolicy{MinStrength: 192})},
+		{name: "P-384 key under a 192-bit minimum strength", key: p384,
+			operator: policy(cryptoagility.UsePolicy{MinStrength: 192}), published: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inner := newKeyService(t)
+			req := tc.key
+			req.KeyID = "sa-signer"
+			generateKey(t, inner, &req)
+			svc, err := tokensigner.New(context.Background(), &tokensigner.Config{
+				Client: inner, Backend: "software", KeyID: "sa-signer", MaxTokenLifetime: time.Hour,
+				OperatorPolicy: tc.operator, TenantPolicy: tc.tenant,
+			})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			got := fetchedKeyIDs(t, svc)
+			if tc.published && strings.Join(got, ",") != "sa-signer/1" {
+				t.Fatalf("FetchKeys %v, want sa-signer/1 published", got)
+			}
+			if !tc.published && len(got) != 0 {
+				t.Fatalf("FetchKeys %v, want the version withheld", got)
+			}
+		})
 	}
 }
 

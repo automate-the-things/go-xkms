@@ -409,11 +409,12 @@ func (p *Provisioner) stageBootstrapCA(ctx context.Context) (CAIssuer, error) {
 		SerialGen:       ca.NewSerialGenerator(ca.NewMemoryStorage()),
 		RevocationStore: storage.NewMemory(),
 		BackendForStore: backendForStore,
-		// Internal opt-out, never set from configuration: no node has a
-		// verifiable-log appender yet, so this CA issues without a
-		// transparency log entry and the warning below says so (#2661).
-		// The slice that connects go-qrdb pkg/vlog as the CA log (SPEC row
-		// transparency-log) removes this opt-out.
+		// Internal opt-out, never set from configuration: this CA runs
+		// before the go-qrdb node exists, so it has no verifiable log and
+		// issues without a transparency log entry; the warning below says
+		// so (#2661). The node's own CA logs every certificate it issues
+		// to the issuance log (pkg/server caIssuanceLog, SPEC row
+		// transparency-log).
 		UnloggedIssuance: true,
 	})
 	if err != nil {

@@ -304,22 +304,6 @@ type LayerEvidence struct {
 	Layers []Layer
 }
 
-// VerifyClaimsSetTrustedFirmware checks a claims set naming the
-// trusted-firmware profile and returns its claims.
-//
-// The set must carry exactly {10, 256, 258, 259, 265, 273}, plus 266 only for
-// the security-event record, which is checked as version 2 checks it, with
-// securityEventRecord when non-nil. A missing or extra claim is
-// ErrEATProfileClaims. Each claim must be in core deterministic encoding
-// (ErrMalformedClaimsSet), and so must the whole set when ParseClaimsSet read
-// it: the set is held to the encoding it was read from. The nonce must be 32 bytes, the UEID 7 to 33 bytes
-// (ErrMalformedUeid), oemid a PEN or a random 16-byte OEM ID, hwmodel 3 bytes,
-// and measurements one evidence CoSWID of the profile's layers
-// (ParseLayerEvidence). A security-event record given for a set without 266
-// is ErrMalformedSubmods: the record has no digest to be held to.
-//
-// Like VerifyClaimsSetV2 it does not authenticate the set: the caller reads
-// it only from an anchored leaf, as Verify does.
 // canonicalClaimsCBOR refuses a claim, or a whole claims set, that is not in
 // core deterministic encoding (RFC 8949 §4.2.1), so a trusted-firmware claims
 // set has exactly one encoding (§5).
@@ -338,9 +322,22 @@ func canonicalClaimsCBOR(raw []byte, what string) error {
 	return nil
 }
 
-// verifyClaimsSetEncoding refuses a trusted-firmware claims set whose map,
-// as the leaf carries it, is not in core deterministic encoding: claims out
-// of key order, or a header longer than it needs.
+// VerifyClaimsSetTrustedFirmware checks a claims set naming the
+// trusted-firmware profile and returns its claims.
+//
+// The set must carry exactly {10, 256, 258, 259, 265, 273}, plus 266 only for
+// the security-event record, which is checked as version 2 checks it, with
+// securityEventRecord when non-nil. A missing or extra claim is
+// ErrEATProfileClaims. Each claim must be in core deterministic encoding
+// (ErrMalformedClaimsSet), and so must the whole set when ParseClaimsSet read
+// it: the set is held to the encoding it was read from. The nonce must be 32 bytes, the UEID 7 to 33 bytes
+// (ErrMalformedUeid), oemid a PEN or a random 16-byte OEM ID, hwmodel 3 bytes,
+// and measurements one evidence CoSWID of the profile's layers
+// (ParseLayerEvidence). A security-event record given for a set without 266
+// is ErrMalformedSubmods: the record has no digest to be held to.
+//
+// Like VerifyClaimsSetV2 it does not authenticate the set: the caller reads
+// it only from an anchored leaf, as Verify does.
 func VerifyClaimsSetTrustedFirmware(claims *ClaimsSet, securityEventRecord []byte) (*ClaimsSetTrustedFirmware, error) {
 	if claims == nil {
 		return nil, ErrNilClaimsSet
@@ -379,11 +376,6 @@ func VerifyClaimsSetTrustedFirmware(claims *ClaimsSet, securityEventRecord []byt
 		}
 	}
 
-	for key, value := range claims.Other {
-		if err := deterministicClaim(value, "claim "+strconv.FormatInt(key, 10)); err != nil {
-			return nil, err
-		}
-	}
 	if claims.nonDeterministic {
 		return nil, &errs.Detail{Err: ErrMalformedClaimsSet, Detail: "the claims set was read from an encoding that is not core deterministic"}
 	}

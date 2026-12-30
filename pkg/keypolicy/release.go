@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -260,9 +261,9 @@ func (c *ReleaseCondition) MaxEvidenceAge() time.Duration {
 	return time.Duration(c.MaxEvidenceAgeSeconds) * time.Second
 }
 
-// effectiveMinRootClass returns MinRootClass, or platform-rooted when it is
+// EffectiveMinRootClass returns MinRootClass, or platform-rooted when it is
 // empty.
-func (c *ReleaseCondition) effectiveMinRootClass() claims.RootClass {
+func (c *ReleaseCondition) EffectiveMinRootClass() claims.RootClass {
 	if c.MinRootClass == "" {
 		return claims.RootPlatformRooted
 	}
@@ -275,7 +276,8 @@ func (c *ReleaseCondition) effectiveMinRootClass() claims.RootClass {
 // repeated launch measurement, a TCB floor for a class it does not admit
 // or with an unnamed or no component, names an unknown root class or vTPM
 // boundary, accepts a virtual result without a boundary, or names a
-// boundary without accepting a virtual result.
+// boundary without accepting a virtual result. A maximum age too
+// large to be a time.Duration is refused too.
 func (c *ReleaseCondition) Validate() error {
 	if c == nil {
 		return &InvalidReleaseConditionError{Reason: "no release condition"}
@@ -297,6 +299,9 @@ func (c *ReleaseCondition) Validate() error {
 	// Launch measurements stored in the old form release nothing until
 	// they are rewritten as digests.
 	if reason := c.legacyLaunchFault(); reason != "" {
+		return &InvalidReleaseConditionError{Reason: reason}
+	}
+	if reason := c.validAge(); reason != "" {
 		return &InvalidReleaseConditionError{Reason: reason}
 	}
 	if reason := c.validRootClass(); reason != "" {
@@ -326,6 +331,19 @@ func (c *ReleaseCondition) Validate() error {
 	return nil
 }
 
+// maxEvidenceAgeSeconds is the largest whole-second maximum evidence age a
+// time.Duration holds; MaxEvidenceAge of a larger one would overflow to a
+// negative duration and refuse every release as stale.
+const maxEvidenceAgeSeconds = int64(math.MaxInt64 / time.Second)
+
+// validAge refuses a maximum evidence age above maxEvidenceAgeSeconds.
+func (c *ReleaseCondition) validAge() string {
+	if c.MaxEvidenceAgeSeconds > maxEvidenceAgeSeconds {
+		return fmt.Sprintf("maximum evidence age %d seconds exceeds %d", c.MaxEvidenceAgeSeconds, maxEvidenceAgeSeconds)
+	}
+	return ""
+}
+
 // validRootClass checks MinRootClass and VTPMBoundaries: a known class, and
 // boundaries named exactly when a virtual result is accepted, each of them
 // known.
@@ -333,7 +351,7 @@ func (c *ReleaseCondition) validRootClass() string {
 	if c.MinRootClass != "" && !c.MinRootClass.Valid() {
 		return fmt.Sprintf("unknown root class %q", c.MinRootClass)
 	}
-	virtual := c.effectiveMinRootClass() == claims.RootVirtual
+	virtual := c.EffectiveMinRootClass() == claims.RootVirtual
 	if virtual && len(c.VTPMBoundaries) == 0 {
 		return "a virtual root class needs at least one vTPM boundary"
 	}
@@ -346,6 +364,24 @@ func (c *ReleaseCondition) validRootClass() string {
 		}
 	}
 	return ""
+}
+
+// validateWrite is Validate with the checks a write adds: a condition
+// written refuses a repeated vTPM boundary. Validate, the check the release
+// applies, does not, so a condition stored with a repeat before writes
+// refused it still releases as it did.
+func (c *ReleaseCondition) validateWrite() error {
+	if err := c.Validate(); err != nil {
+		return err
+	}
+	seen := make(map[string]struct{}, len(c.VTPMBoundaries))
+	for _, b := range c.VTPMBoundaries {
+		if _, dup := seen[b]; dup {
+			return &InvalidReleaseConditionError{Reason: fmt.Sprintf("vTPM boundary %q is repeated", b)}
+		}
+		seen[b] = struct{}{}
+	}
+	return nil
 }
 
 func validNames(what string, names []string) string {

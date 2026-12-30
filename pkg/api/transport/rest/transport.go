@@ -985,12 +985,14 @@ func (t *Transport) ExportKey(ctx context.Context, req *transport.ExportKeyReque
 		return nil, err
 	}
 
-	var resp transport.ExportKeyResponse
+	// The body names the ciphertext "wrapped_key"; map it explicitly
+	// (go-xkms#3282).
+	var resp wire.ExportKeyResponse
 	if err := json.Unmarshal(data, &resp); err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to parse response", Err: err}
 	}
 
-	return &resp, nil
+	return resp.Transport(), nil
 }
 
 // RotateKey rotates a key.
@@ -1255,7 +1257,7 @@ func (t *Transport) ListCertificates(ctx context.Context, backend string, opts .
 func (t *Transport) SaveCertificateChain(ctx context.Context, req *transport.SaveCertificateChainRequest) error {
 	path := fmt.Sprintf("/api/v1/certs/%s/chain?backend=%s", url.PathEscape(req.KeyID), url.QueryEscape(req.Backend))
 
-	_, err := t.DoRawRequest(ctx, http.MethodPost, path, req)
+	_, err := t.DoRawRequest(ctx, http.MethodPost, path, wire.NewSaveCertChainRequest(req))
 	return err
 }
 
@@ -1268,12 +1270,12 @@ func (t *Transport) GetCertificateChain(ctx context.Context, backend, keyID stri
 		return nil, err
 	}
 
-	var resp transport.GetCertificateChainResponse
+	var resp wire.GetCertChainResponse
 	if err := json.Unmarshal(data, &resp); err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to parse response", Err: err}
 	}
 
-	return &resp, nil
+	return resp.Transport(), nil
 }
 
 // GetTLSCertificate returns the TLS certificate bundle for a key.
@@ -2125,7 +2127,9 @@ func (t *Transport) VerifySOPIN(ctx context.Context, req *transport.VerifySOPINR
 	if !t.connected {
 		return ErrNotConnected
 	}
-	_, err := t.DoRawRequest(ctx, http.MethodPost, "/api/v1/pin/so/verify", req)
+	// The handler reads the PIN from "pin" (rest.VerifyPINRequest), not
+	// from the request type's so_pin.
+	_, err := t.DoRawRequest(ctx, http.MethodPost, "/api/v1/pin/so/verify", verifyPINBody{PIN: req.SOPIN})
 	return err
 }
 
@@ -2134,8 +2138,14 @@ func (t *Transport) VerifyUserPIN(ctx context.Context, req *transport.VerifyUser
 	if !t.connected {
 		return ErrNotConnected
 	}
-	_, err := t.DoRawRequest(ctx, http.MethodPost, "/api/v1/pin/user/verify", req)
+	_, err := t.DoRawRequest(ctx, http.MethodPost, "/api/v1/pin/user/verify", verifyPINBody{PIN: req.UserPIN})
 	return err
+}
+
+// verifyPINBody is the body of the REST PIN verify routes
+// (rest.VerifyPINRequest): one "pin" field for the SO and user PIN alike.
+type verifyPINBody struct {
+	PIN string `json:"pin"`
 }
 
 // GetLockoutStatus returns the current PIN lockout status.

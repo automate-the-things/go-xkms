@@ -919,9 +919,22 @@ type TCGCA interface {
 	// Returns ErrNotInitialized if the CA has not been initialized.
 	// Returns ErrTCGInvalidPublicKey if ekPubKey is nil or unsupported.
 	// Returns ErrTCGInvalidIssuer if Signer is set without IssuerCert.
+	// Returns ErrTCGEKActivationRequired without a live activation token from
+	// CompleteEKActivation, and ErrTCGEKActivationMismatch for a token minted
+	// for another key or tenant: no EK is signed on its public key alone.
 	//
 	// Thread-safe: Yes
-	IssueEKCertificate(ctx context.Context, request *CertificateRequest, ekPubKey crypto.PublicKey) (*x509.Certificate, error)
+	IssueEKCertificate(ctx context.Context, request *CertificateRequest, ekPubKey crypto.PublicKey, activation string) (*x509.Certificate, error)
+
+	// BeginEKActivation returns a TPM2_MakeCredential challenge against
+	// ekPub for the activation key activationKeyPublic (a marshalled
+	// TPMT_PUBLIC). The device answers it with TPM2_ActivateCredential.
+	BeginEKActivation(ctx context.Context, tenantID string, ekPub crypto.PublicKey, activationKeyPublic []byte) (*EKActivationChallenge, error)
+
+	// CompleteEKActivation checks the secret the device recovered and returns
+	// the single-use token IssueEKCertificate requires. A challenge completes
+	// at most once.
+	CompleteEKActivation(ctx context.Context, challengeID string, activatedSecret []byte, tenantID string) (string, error)
 
 	// IssueAKCertificate is the direct Attestation Key certificate route and
 	// is refused: an AK certificate carries the TCG policy OIDs for TPM

@@ -183,7 +183,10 @@ func (ca *CA) GetCACertificatePEM() ([]byte, error) {
 // specification, all of which IssueEKCertificate requires (TCG EK
 // Credential Profile v2.6 §3.2.9), so every call fails with
 // ErrTCGEKTPMIdentityRequired: an EK certificate is issued through
-// endorse-01, which reads them from the device's request.
+// endorse-01, which reads them from the device's request. It carries no
+// credential activation either, so it is refused with
+// ErrTCGEKActivationRequired before anything else is checked: the CA never
+// signs an EK on its public key alone (#2875).
 // Thread-safe: Yes
 func (ca *CA) IssueEKCertificateRaw(ctx context.Context, commonName, organization string, ekPubDER []byte, tenantID string) (certDER []byte, err error) {
 	pubKey, err := x509.ParsePKIXPublicKey(ekPubDER)
@@ -199,7 +202,7 @@ func (ca *CA) IssueEKCertificateRaw(ctx context.Context, commonName, organizatio
 		TenantID: tenantID,
 	}
 
-	cert, err := ca.IssueEKCertificate(ctx, request, pubKey)
+	cert, err := ca.IssueEKCertificate(ctx, request, pubKey, "")
 	if err != nil {
 		return nil, err
 	}

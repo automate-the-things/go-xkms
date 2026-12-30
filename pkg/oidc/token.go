@@ -74,6 +74,8 @@ func (t *TokenResponse) GetDPoPKey() (*DPoPKey, error) {
 }
 
 // SetDPoPKey serializes the DPoP key to PEM and stores it on the token response.
+// A key held by a DPoPSigner is refused with ErrDPoPKeyNotExportable, and
+// DPoPKeyPEM is left as it was.
 func (t *TokenResponse) SetDPoPKey(key *DPoPKey) error {
 	if key == nil {
 		return ErrDPoPKeyGeneration

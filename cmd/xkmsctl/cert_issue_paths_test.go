@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -96,6 +97,41 @@ func TestCertIssueCmd_RefusesBadCAMaterial(t *testing.T) {
 			assert.NotContains(t, out, "PRIVATE KEY", "a refused issue prints no key")
 		})
 	}
+}
+
+// TestCertIssueCmd_TLSPeerValidityCap checks that the CLI cannot issue a
+// tls-peer certificate longer than the profile's maximum (398 days) while the
+// maximum itself is issued.
+func TestCertIssueCmd_TLSPeerValidityCap(t *testing.T) {
+	certPath, keyPath, _, _ := writeCAFiles(t)
+
+	out, code, stderr := issueAs(t, "text", certPath, keyPath, verbFlag{"type", "tls-peer"}, verbFlag{"validity", "399"})
+	assert.Equal(t, 1, code)
+	assert.Contains(t, stderr, "exceeds the profile maximum")
+	assert.NotContains(t, out, "PRIVATE KEY", "a refused issue prints no key")
+
+	_, code, stderr = issueAs(t, "text", certPath, keyPath, verbFlag{"type", "tls-peer"}, verbFlag{"validity", "398"})
+	assert.Equal(t, -1, code, stderr)
+}
+
+// TestCertIssueCmd_ValidityOverflowRefused checks that a --validity whose day
+// count would overflow a time.Duration, and wrap to a short or backwards
+// lifetime the tls-peer maximum lets through, is refused before anything is
+// issued, as is a negative one.
+func TestCertIssueCmd_ValidityOverflowRefused(t *testing.T) {
+	certPath, keyPath, _, _ := writeCAFiles(t)
+	for _, days := range []string{"213504", "106752", "-1"} {
+		out, code, stderr := issueAs(t, "text", certPath, keyPath, verbFlag{"type", "tls-peer"}, verbFlag{"validity", days})
+		assert.Equal(t, 1, code, "validity %s", days)
+		assert.Contains(t, stderr, "--validity must be between", "validity %s", days)
+		assert.NotContains(t, out, "PRIVATE KEY", "a refused issue prints no key")
+	}
+
+	now := time.Now()
+	_, err := certificateNotAfter(now, 106751)
+	require.NoError(t, err)
+	_, err = certificateNotAfter(now, 106752)
+	require.ErrorIs(t, err, ErrInvalidValidityDays)
 }
 
 func TestCertIssueCmd_JSONWithSANsInline(t *testing.T) {

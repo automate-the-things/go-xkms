@@ -1,0 +1,1 @@
+`docs/pkcs11-provider-module/android-signing.md` shows how to sign an Android App Bundle and an APK with a key held in go-xkms, through the PKCS#11 module and Java's SunPKCS11 provider. The module now writes to standard error why `C_Initialize` or `C_Login` refused (#3662).

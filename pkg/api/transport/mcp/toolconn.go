@@ -1,0 +1,100 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+
+	"google.golang.org/grpc"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/jeremyhahn/go-xkms/pkg/mcptool"
+)
+
+// derivedToolNamer turns a gRPC full method name's "service/method" form
+// into the MCP tool name go-qrdb v0.59 derives for it: every "." and "/"
+// becomes "_" (xkms.v1.KeystoreService/GetKey ->
+// xkms_v1_KeystoreService_GetKey).
+var derivedToolNamer = strings.NewReplacer(".", "_", "/", "_")
+
+var (
+	toolRequestEncoder = protojson.MarshalOptions{}
+	toolResultDecoder  = protojson.UnmarshalOptions{DiscardUnknown: true}
+
+	// errStreamingUnsupported is returned by toolConn.NewStream: a derived
+	// MCP tool is one request and one result.
+	errStreamingUnsupported = errors.New("mcp: streaming RPCs have no MCP tool")
+	// errNotProtoMessage is returned when Invoke is handed a request or
+	// reply that is not a protobuf message.
+	errNotProtoMessage = errors.New("mcp: request and reply must be protobuf messages")
+)
+
+// derivedToolName maps a gRPC full method name ("/xkms.v1.KeystoreService/GetKey")
+// onto the MCP tool go-qrdb derives for that RPC.
+func derivedToolName(fullMethod string) string {
+	return derivedToolNamer.Replace(strings.TrimPrefix(fullMethod, "/"))
+}
+
+// toolConn is a grpc.ClientConnInterface whose unary calls are MCP tool
+// calls: Invoke calls the tool go-qrdb derives from the RPC, with the
+// request message in protojson as the tool's arguments, and decodes the
+// tool's protojson text result into the reply. A tool error reaches the
+// caller exactly as mcptool.Client classifies it (an *RPCError carrying the
+// envelope's code), so a pb.KeystoreServiceClient built on a toolConn
+// reports server refusals the way this transport always has.
+type toolConn struct {
+	core *mcptool.Client
+}
+
+var _ grpc.ClientConnInterface = (*toolConn)(nil)
+
+// Invoke performs the unary RPC method as a call of its derived MCP tool.
+func (c *toolConn) Invoke(ctx context.Context, method string, args, reply interface{}, _ ...grpc.CallOption) error {
+	req, ok := args.(proto.Message)
+	if !ok {
+		return &MarshalError{Operation: "request", Err: errNotProtoMessage}
+	}
+	resp, ok := reply.(proto.Message)
+	if !ok {
+		return &UnmarshalError{Operation: "result", Err: errNotProtoMessage}
+	}
+
+	params, err := toolRequestEncoder.Marshal(req)
+	if err != nil {
+		return &MarshalError{Operation: "request", Err: err}
+	}
+
+	var result json.RawMessage
+	if err := c.core.CallTool(ctx, derivedToolName(method), params, &result); err != nil {
+		return err
+	}
+	if len(result) == 0 {
+		proto.Reset(resp)
+		return nil
+	}
+	if err := toolResultDecoder.Unmarshal(result, resp); err != nil {
+		return &UnmarshalError{Operation: "result", Err: err}
+	}
+	return nil
+}
+
+// NewStream refuses: KeystoreService has no streaming RPC, and go-qrdb
+// derives no MCP tool for one.
+func (c *toolConn) NewStream(context.Context, *grpc.StreamDesc, string, ...grpc.CallOption) (grpc.ClientStream, error) {
+	return nil, errStreamingUnsupported
+}

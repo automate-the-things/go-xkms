@@ -77,16 +77,16 @@ func (a appraisal) Failure() error {
 	}
 	return errors.New("quote signature does not verify")
 }
-func (a appraisal) ReferenceValues() string         { return refValues }
-func (a appraisal) TCB() keypolicy.TCB              { return nil }
-func (a appraisal) LogReplayed() bool               { return true }
-func (a appraisal) LogFromBoot() bool               { return true }
-func (a appraisal) LogFormat() keyrelease.LogFormat { return logFormat }
-func (a appraisal) LaunchEntries() [][]byte         { return [][]byte{pcr7} }
-func (a appraisal) PolicyExceptions() []string      { return nil }
-func (a appraisal) RootClass() string               { return string(claims.RootHardwareRooted) }
-func (a appraisal) VTPMBoundary() string            { return "" }
-func (a appraisal) HostResult() (string, bool)      { return "", false }
+func (a appraisal) ReferenceValues() string               { return refValues }
+func (a appraisal) TCB() keypolicy.TCB                    { return nil }
+func (a appraisal) LogReplayed() bool                     { return true }
+func (a appraisal) LogFromBoot() bool                     { return true }
+func (a appraisal) LogFormat() keyrelease.LogFormat       { return logFormat }
+func (a appraisal) LaunchEntries() [][]byte               { return [][]byte{pcr7} }
+func (a appraisal) PolicyExceptions() []string            { return nil }
+func (a appraisal) RootClass() string                     { return string(claims.RootHardwareRooted) }
+func (a appraisal) VTPMBoundary() string                  { return "" }
+func (a appraisal) HostResult() *keyrelease.HostAppraisal { return nil }
 func (a appraisal) KeyBinding() []byte {
 	d, err := keyrelease.BindingDigest(keyrelease.Params{BindingHash: keyrelease.DefaultBindingHash}, a.nonce, a.spki)
 	if err != nil {

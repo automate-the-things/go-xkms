@@ -79,4 +79,8 @@ var (
 
 	// ErrHostData reports HOST_DATA other than the reference values name.
 	ErrHostData = errors.New("vmevidence: host data does not match")
+
+	// ErrInstance means the only reference values stating the report's
+	// launch measurement are scoped to another instance (CHIP_ID).
+	ErrInstance = errors.New("vmevidence: reference values are for another instance")
 )

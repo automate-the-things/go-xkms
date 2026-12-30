@@ -51,12 +51,17 @@ func TestTPMPolicyBindingResolver_OutsideTheSDK(t *testing.T) {
 	assert.ErrorIs(t, err, xkms.ErrTPMPolicyUnbound)
 }
 
-// A PCR policy changes only through UpdateBranch and a signed CoRIM, so the
-// SDK service offers no entry point that captures and signs live PCR values.
+// A PCR policy changes only through a signed CoRIM, so the SDK service
+// offers no entry point that captures and signs live PCR values: the
+// UpdatePolicy docs/SPEC.md names is kept in its signed form only, taking
+// the branch and the signed CoRIM as UpdateBranch does.
 func TestTPMPolicyService_NoLiveCaptureUpdate(t *testing.T) {
 	svc := reflect.TypeOf((*xkms.TPMPolicyService)(nil))
-	_, ok := svc.MethodByName("UpdatePolicy")
-	assert.False(t, ok, "TPMPolicyService must not export a live-capture UpdatePolicy")
+	update, ok := svc.MethodByName("UpdatePolicy")
+	require.True(t, ok, "TPMPolicyService keeps the SPEC's UpdatePolicy in its signed form")
+	branch, ok := svc.MethodByName("UpdateBranch")
+	require.True(t, ok)
+	assert.Equal(t, branch.Type, update.Type, "UpdatePolicy takes the branch and signed CoRIM, never only a name")
 	_, ok = svc.MethodByName("UpdateBranch")
 	assert.True(t, ok, "TPMPolicyService updates a PCR branch from a signed CoRIM")
 	_, ok = svc.MethodByName("ReapprovePolicy")

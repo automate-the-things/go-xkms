@@ -27,6 +27,7 @@
 | `ReloginReason`, `ReloginRequired` | `invalid_grant`, `refresh_token_{expired,reused,invalidated}`, HTTP 401, no refresh token |
 | `ParseCodexAuth`, `CodexAuthTokensFile`, `CodexAccountID` | codex `auth.json` import and `chatgptAuthTokens` projection |
 | `ProviderTemplate.{Flows,NoRefresh,TokenLifetime,TokenEncoding,DeviceStyle}`, `SupportsFlow` | Template capabilities; empty `Flows` is the browser login only |
+| `DPoPSigner` (`crypto.MessageSigner`), `NewDPoPKeyFromSigner`, `ErrDPoPKeyNotExportable` | DPoP proofs from a P-256 key held outside the process (TPM, phone). The signer gets the complete JWS signing input through `SignMessage` and hashes it itself; `Sign` is never called. DER or raw `r‖s` is accepted and converted to raw ES256 after it verifies. Serializing such a key returns `ErrDPoPKeyNotExportable` |
 
 Exchange and refresh now need only a token endpoint (`Provider.HasTokenEndpoint`)
 rather than a fully discovered provider; for xkey, whose providers are always

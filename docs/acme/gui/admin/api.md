@@ -72,7 +72,7 @@ Tenant paths below are relative to `/api/v1`.
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | `/tenants` | List tenants |
+| GET | `/tenants` | List tenants; `status` filters on the go-qrdb status (`active`, `suspended`, `disabled`), 400 `INVALID_TENANT_STATUS` for an unknown status |
 | POST | `/tenants` | Create a tenant |
 | GET | `/tenants/{id}` | Get tenant by ID |
 | PUT | `/tenants/{id}` | Update a tenant |

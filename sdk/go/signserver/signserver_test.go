@@ -24,6 +24,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/signserver"
 )
@@ -134,6 +135,7 @@ func TestServerThroughTheSDKNeedsNoCallerIdentity(t *testing.T) {
 		Backends:    map[string]xkms.ServiceBackend{"software": backend},
 		StateDAOs:   ds.DAOFactory(),
 		Slots:       []signserver.Slot{{Token: "ike", Keys: []string{"vtep"}}},
+		KeyUseAudit: audittest.Discard{},
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)

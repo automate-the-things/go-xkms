@@ -30,6 +30,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -373,7 +374,11 @@ func (s *Service) allowed(key signing.PublishedKey) (cryptoagility.Name, error) 
 	if err != nil {
 		return "", &Error{Code: codes.FailedPrecondition, Err: fmt.Errorf("%w: %s signs with %s: %v", ErrAlgorithmUnsupported, key.KeyID, key.Algorithm, err)}
 	}
-	set, err := cryptoagility.Allowed(cryptoagility.UseServiceAccountToken, cryptoagility.NewSet(name), s.operator, s.tenant, nil)
+	pub, err := policyKey(key)
+	if err != nil {
+		return "", err
+	}
+	set, err := cryptoagility.Allowed(cryptoagility.UseServiceAccountToken, cryptoagility.NewSet(name), s.operator, s.tenant, pub)
 	if err != nil {
 		return "", withCode(codes.Internal, err)
 	}
@@ -386,37 +391,109 @@ func (s *Service) allowed(key signing.PublishedKey) (cryptoagility.Name, error) 
 
 // verifiable reports whether the policies still let tokens be verified at
 // now (contract §6) with the version's public key. That is checked for the
-// algorithm the listing records for the version and, for an RSA key, for
-// RS256 as well: the API server verifies every token under an RSA key as
-// RS256, whatever scheme the version records. Each policy must leave each
-// of those names verifiable (verifiableUnder).
+// algorithm the listing records for the version, and for an RSA key for
+// RS256 instead: the API server verifies every token under an RSA key as
+// RS256, whatever scheme the version records (an older version bound to
+// PSS records PS256, which is no token algorithm). Each policy must leave
+// that name verifiable (verifiableUnder). A recorded scheme other than
+// RS256 must in addition stay verifiable as itself under each policy
+// (recordedVerifiable): an allow-list that leaves it out, or a retirement
+// past its grace period, still withdraws the key.
 func (s *Service) verifiable(key signing.PublishedKey, now time.Time) (bool, error) {
-	algs := []string{key.Algorithm}
-	if _, ok := key.PublicKey.(*rsa.PublicKey); ok && key.Algorithm != "RS256" {
-		algs = append(algs, "RS256")
-	}
-	for _, alg := range algs {
-		name, err := cryptoagility.FromRegistry(cryptoagility.RegistryJOSE, cryptoagility.KindSignature, alg)
+	alg := key.Algorithm
+	if _, ok := key.PublicKey.(*rsa.PublicKey); ok && alg != "RS256" {
+		recorded, err := cryptoagility.FromRegistry(cryptoagility.RegistryJOSE, cryptoagility.KindSignature, alg)
 		if err != nil {
 			return false, &Error{Code: codes.FailedPrecondition, Err: fmt.Errorf("%w: %s signs with %s: %v", ErrAlgorithmUnsupported, key.KeyID, alg, err)}
 		}
+		pub, err := policyKey(key)
+		if err != nil {
+			return false, err
+		}
 		for _, p := range []*cryptoagility.Policy{s.operator, s.tenant} {
-			ok, err := verifiableUnder(p, name, now)
+			ok, err := recordedVerifiable(p, recorded, pub, now)
 			if err != nil || !ok {
 				return false, err
 			}
 		}
+		alg = "RS256"
+	}
+	name, err := cryptoagility.FromRegistry(cryptoagility.RegistryJOSE, cryptoagility.KindSignature, alg)
+	if err != nil {
+		return false, &Error{Code: codes.FailedPrecondition, Err: fmt.Errorf("%w: %s signs with %s: %v", ErrAlgorithmUnsupported, key.KeyID, alg, err)}
+	}
+	pub, err := policyKey(key)
+	if err != nil {
+		return false, err
+	}
+	for _, p := range []*cryptoagility.Policy{s.operator, s.tenant} {
+		ok, err := verifiableUnder(p, name, pub, now)
+		if err != nil || !ok {
+			return false, err
+		}
 	}
 	return true, nil
+}
+
+// retiredUnder reports whether p retires name for service-account tokens
+// with no verification grace left at now. A nil policy retires nothing.
+// recordedVerifiable reports whether p leaves the scheme an RSA version
+// records, name, verifiable at now beside RS256: a retirement of name for
+// service-account tokens sets it (verifiable until its VerifyUntil, as
+// verifiableUnder reads one); otherwise name must be on p's allow-list,
+// when p has one, and must meet p's minimums and class under the
+// version's key, pub. Those rate the recorded scheme as RS256 under the
+// same key (same digest, same modulus, both classical), but under p's
+// limits alone: a grace period, retirement or allow-list p gives RS256
+// itself says nothing of the recorded scheme, so an RS256 grace never
+// publishes a recorded scheme that fails p's minimums. A nil policy
+// limits nothing.
+func recordedVerifiable(p *cryptoagility.Policy, name cryptoagility.Name, pub *cryptoagility.Key, now time.Time) (bool, error) {
+	if p == nil {
+		return true, nil
+	}
+	var limits []cryptoagility.UsePolicy
+	for _, up := range p.Uses {
+		if up.Use != cryptoagility.UseServiceAccountToken {
+			continue
+		}
+		for _, r := range up.Retired {
+			if r.Name == name {
+				return now.Before(r.VerifyUntil), nil
+			}
+		}
+		if len(up.Allowed) > 0 && !slices.Contains(up.Allowed, name) {
+			return false, nil
+		}
+		limits = append(limits, cryptoagility.UsePolicy{
+			Use:           up.Use,
+			MinStrength:   up.MinStrength,
+			MinRSAModulus: up.MinRSAModulus,
+			MinHashOutput: up.MinHashOutput,
+			RequiredClass: up.RequiredClass,
+		})
+	}
+	if len(limits) == 0 {
+		return true, nil
+	}
+	rs256, err := cryptoagility.FromRegistry(cryptoagility.RegistryJOSE, cryptoagility.KindSignature, "RS256")
+	if err != nil {
+		return false, withCode(codes.Internal, err)
+	}
+	set, err := cryptoagility.Allowed(cryptoagility.UseServiceAccountToken, cryptoagility.NewSet(rs256), &cryptoagility.Policy{Uses: limits}, nil, pub)
+	if err != nil {
+		return false, withCode(codes.Internal, err)
+	}
+	return set.Contains(rs256), nil
 }
 
 // verifiableUnder reports whether p leaves tokens signed with name
 // verifiable at now: p retires name for service-account tokens with a
 // grace period, Retirement.VerifyUntil, not yet over -- whatever else p
 // says of name, as the retirement is what sets its verification -- or p
-// allows name for new use. A retirement without a grace period ends
+// allows name for new use under the version's key, pub. A retirement without a grace period ends
 // verification with use. A nil policy limits nothing.
-func verifiableUnder(p *cryptoagility.Policy, name cryptoagility.Name, now time.Time) (bool, error) {
+func verifiableUnder(p *cryptoagility.Policy, name cryptoagility.Name, pub *cryptoagility.Key, now time.Time) (bool, error) {
 	if p != nil {
 		for _, up := range p.Uses {
 			if up.Use != cryptoagility.UseServiceAccountToken {
@@ -429,11 +506,25 @@ func verifiableUnder(p *cryptoagility.Policy, name cryptoagility.Name, now time.
 			}
 		}
 	}
-	set, err := cryptoagility.Allowed(cryptoagility.UseServiceAccountToken, cryptoagility.NewSet(name), p, nil, nil)
+	set, err := cryptoagility.Allowed(cryptoagility.UseServiceAccountToken, cryptoagility.NewSet(name), p, nil, pub)
 	if err != nil {
 		return false, withCode(codes.Internal, err)
 	}
 	return set.Contains(name), nil
+}
+
+// policyKey is the version's public key as the policies rate it, so their
+// minimums judge its real RSA modulus or curve, not the smallest modulus
+// go-xkms accepts. A key that cannot be rated signs and verifies nothing.
+func policyKey(key signing.PublishedKey) (*cryptoagility.Key, error) {
+	pub, err := cryptoagility.KeyFromPublic(key.PublicKey)
+	if err == nil {
+		_, err = pub.Strength()
+	}
+	if err != nil {
+		return nil, &Error{Code: codes.FailedPrecondition, Err: fmt.Errorf("%w: %s: %v", ErrAlgorithmUnsupported, key.KeyID, err)}
+	}
+	return pub, nil
 }
 
 // keySet reads the enabled versions of the key in the backend New resolved.

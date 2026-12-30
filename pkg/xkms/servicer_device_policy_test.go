@@ -31,6 +31,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/internal/devicepolicykey"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
@@ -114,22 +115,22 @@ func TestDeviceSharePolicy_SetFetchVerify(t *testing.T) {
 	assert.Equal(t, second.Statement, got.Statement, "served as the exact bytes signed")
 
 	pub := policyKeyOf(t, svc, reader)
-	st, err := devicereg.VerifyPolicy(pub, asSigned(got), "tenant-1", 1)
+	st, err := devicereg.VerifyPolicy(pub, asSigned(got), "tenant-1", 1, nil)
 	require.NoError(t, err)
 	assert.Equal(t, uint64(2), st.Serial)
 	assert.Equal(t, []string{"c"}, st.Policy.Applications)
 	assert.Equal(t, devicereg.PolicyAlgorithmEd25519, st.Algorithm)
 
-	firstSt, err := devicereg.VerifyPolicy(pub, asSigned(first), "tenant-1", 0)
+	firstSt, err := devicereg.VerifyPolicy(pub, asSigned(first), "tenant-1", 0, nil)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"a", "b"}, firstSt.Policy.Applications)
-	_, err = devicereg.VerifyPolicy(pub, asSigned(first), "tenant-1", 2)
+	_, err = devicereg.VerifyPolicy(pub, asSigned(first), "tenant-1", 2, nil)
 	assert.ErrorIs(t, err, devicereg.ErrPolicyRollback, "a lower serial fails")
 
 	changed := asSigned(got)
 	changed.Statement = append([]byte(nil), got.Statement...)
 	changed.Statement[len(changed.Statement)-2] ^= 0x01
-	_, err = devicereg.VerifyPolicy(pub, changed, "tenant-1", 0)
+	_, err = devicereg.VerifyPolicy(pub, changed, "tenant-1", 0, nil)
 	assert.Error(t, err, "a changed byte fails")
 }
 
@@ -165,12 +166,12 @@ func TestDeviceSharePolicy_TenantIsolation(t *testing.T) {
 	require.NoError(t, err)
 	otherPub := policyKeyOf(t, svc, other)
 	assert.NotEqual(t, policyKeyOf(t, svc, ctx), otherPub, "the key is per tenant")
-	_, err = devicereg.VerifyPolicy(otherPub, asSigned(signed), "tenant-1", 0)
+	_, err = devicereg.VerifyPolicy(otherPub, asSigned(signed), "tenant-1", 0, nil)
 	assert.ErrorIs(t, err, devicereg.ErrPolicySignature, "another tenant's key fails")
 
 	got, err := svc.FetchDeviceSharePolicy(other)
 	require.NoError(t, err)
-	st, err := devicereg.VerifyPolicy(otherPub, asSigned(got), "tenant-2", 0)
+	st, err := devicereg.VerifyPolicy(otherPub, asSigned(got), "tenant-2", 0, nil)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"z"}, st.Policy.Applications)
 }
@@ -438,6 +439,60 @@ func TestDeviceSharePolicy_UnexplainedKeyIsRefused(t *testing.T) {
 // TestDeviceSharePolicy_RecordedKeyGoneFailsClosed holds that a write after
 // the recorded key is gone fails, creates no other key, and leaves the
 // policy and its pin unchanged.
+// An exportable key is never used as the tenant's policy key, even when a
+// provisioning record names it with its public key: the policy key is never
+// exported.
+func TestDeviceSharePolicy_ExportableRecordedKeyIsRefused(t *testing.T) {
+	svc, ctx := policyAuthzService(t, permDeviceShare)
+	tenantID, err := scopedTenantIDFromContext(ctx)
+	require.NoError(t, err)
+	b, backendName, err := svc.resolveTenantBackendWithName("", tenantID)
+	require.NoError(t, err)
+	attrs, err := buildKeyAttributes(&transport.GenerateKeyRequest{KeyID: deviceSharePolicyKeyID, KeyType: "signing", Algorithm: "ed25519"}, backendName, b.Type())
+	require.NoError(t, err)
+	attrs.Exportable = true
+	_, err = generateKeyWithAttributes(ctx, b, backendName, attrs)
+	require.NoError(t, err)
+	stored, err := findKeyAttrs(ctx, b, deviceSharePolicyKeyID)
+	require.NoError(t, err)
+	require.True(t, stored.Exportable, "the planted key is exportable")
+	signer, err := b.Signer(ctx, stored)
+	require.NoError(t, err)
+	der, err := x509.MarshalPKIXPublicKey(signer.Public())
+	require.NoError(t, err)
+	require.NoError(t, svc.devices.load().RecordPolicyKey(ctx, devicepolicykey.ProvisioningGrant(), "tenant-1",
+		&devicereg.PolicyKey{Backend: backendName, KeyID: deviceSharePolicyKeyID, PublicKey: der}))
+
+	_, err = svc.SetDeviceSharePolicy(ctx, setPolicyRequest("a"))
+	assert.ErrorIs(t, err, devicereg.ErrPolicyKeyMismatch)
+	_, err = svc.FetchDeviceSharePolicy(ctx)
+	assert.ErrorIs(t, err, devicereg.ErrPolicyNotFound)
+}
+
+// A record that names a key other than the reserved policy key is never
+// used to sign, even when that key exists with the recorded public key.
+func TestDeviceSharePolicy_RecordNamingAnotherKeyIsRefused(t *testing.T) {
+	svc, ctx := policyAuthzService(t, permDeviceShare)
+	tenantID, err := scopedTenantIDFromContext(ctx)
+	require.NoError(t, err)
+	b, backendName, err := svc.resolveTenantBackendWithName("", tenantID)
+	require.NoError(t, err)
+	attrs, err := buildKeyAttributes(&transport.GenerateKeyRequest{KeyID: "user-signing-key", KeyType: "signing", Algorithm: "ed25519"}, backendName, b.Type())
+	require.NoError(t, err)
+	attrs.Exportable = false
+	_, err = generateKeyWithAttributes(ctx, b, backendName, attrs)
+	require.NoError(t, err)
+	stored, err := findKeyAttrs(ctx, b, "user-signing-key")
+	require.NoError(t, err)
+	signer, err := b.Signer(ctx, stored)
+	require.NoError(t, err)
+	der, err := x509.MarshalPKIXPublicKey(signer.Public())
+	require.NoError(t, err)
+
+	_, err = svc.recordedDeviceSharePolicySigner(ctx, &devicereg.PolicyKey{Backend: backendName, KeyID: "user-signing-key", PublicKey: der})
+	assert.ErrorIs(t, err, devicereg.ErrPolicyKeyMismatch)
+}
+
 func TestDeviceSharePolicy_RecordedKeyGoneFailsClosed(t *testing.T) {
 	svc, ctx := policyAuthzService(t, permDeviceShare)
 	_, err := svc.SetDeviceSharePolicy(ctx, setPolicyRequest("a"))

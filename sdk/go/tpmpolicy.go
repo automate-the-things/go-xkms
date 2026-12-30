@@ -100,7 +100,8 @@ type TPMPolicyIndexInfo = tpm2.PolicyIndexInfo
 
 // TPMPolicyBranchApproval is the authority's signed approval of one branch of
 // a named policy, with everything a policy session needs to redeem it.
-// TPMPolicyBindingResolver.Approvals returns one per branch.
+// TPMPolicyBindingResolver.Approvals returns one per approved branch, and
+// never a nil one.
 type TPMPolicyBranchApproval = tpm2.PolicyApproval
 
 // TPMPolicyBindingRecord is the .tpmpolicy binding record of an object bound

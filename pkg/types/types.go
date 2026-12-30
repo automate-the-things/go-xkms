@@ -309,17 +309,18 @@ type StoreType string
 
 const (
 	// Store type constants
-	StoreSoftware StoreType = "software"
-	StorePKCS11   StoreType = "pkcs11"
-	StoreTPM2     StoreType = "tpm2"
-	StoreAWSKMS   StoreType = "awskms"
-	StoreGCPKMS   StoreType = "gcpkms"
-	StoreAzureKV  StoreType = "azurekv"
-	StoreVault    StoreType = "vault"
-	StoreQuantum  StoreType = "quantum"
-	StoreFrost    StoreType = "frost"
-	StorePhone    StoreType = "phone"
-	StoreUnknown  StoreType = "unknown"
+	StoreSoftware    StoreType = "software"
+	StorePKCS11      StoreType = "pkcs11"
+	StoreTPM2        StoreType = "tpm2"
+	StoreAWSKMS      StoreType = "awskms"
+	StoreGCPKMS      StoreType = "gcpkms"
+	StoreAzureKV     StoreType = "azurekv"
+	StoreVault       StoreType = "vault"
+	StoreQuantum     StoreType = "quantum"
+	StoreFrost       StoreType = "frost"
+	StorePhone       StoreType = "phone"
+	StoreIMXEdgeLock StoreType = "imxedgelock" // NXP EdgeLock Enclave (i.MX 95)
+	StoreUnknown     StoreType = "unknown"
 )
 
 // String returns the string representation of the store type.
@@ -337,7 +338,7 @@ func (st StoreType) IsValid() bool {
 // defines itself.
 func isBuiltinStoreType(st StoreType) bool {
 	switch st {
-	case StoreSoftware, StorePKCS11, StoreTPM2, StoreAWSKMS, StoreGCPKMS, StoreAzureKV, StoreVault, StoreQuantum, StoreFrost, StorePhone:
+	case StoreSoftware, StorePKCS11, StoreTPM2, StoreAWSKMS, StoreGCPKMS, StoreAzureKV, StoreVault, StoreQuantum, StoreFrost, StorePhone, StoreIMXEdgeLock:
 		return true
 	default:
 		return false
@@ -369,6 +370,8 @@ func ParseStoreType(s string) StoreType {
 		return StoreFrost
 	case "phone":
 		return StorePhone
+	case "imxedgelock":
+		return StoreIMXEdgeLock
 	default:
 		if IsRegisteredBackendType(BackendType(s)) {
 			return StoreType(s)
@@ -399,6 +402,7 @@ const (
 	BackendTypeSmartCardHSM BackendType = "smartcardhsm" // SmartCard-HSM (Nitrokey HSM, CardContact)
 	BackendTypeYubiKey      BackendType = "yubikey"      // YubiKey PIV
 	BackendTypeSoftHSM      BackendType = "softhsm"      // SoftHSM2 (development/testing)
+	BackendTypeIMXEdgeLock  BackendType = "imxedgelock"  // NXP EdgeLock Enclave (i.MX 95)
 )
 
 // =============================================================================
@@ -2512,8 +2516,12 @@ const (
 
 	// KeyCustodyNonExportable is an explicit answer that the private half
 	// cannot leave the backend and never could, and that the backend holds
-	// it in hardware it has evidence of (for PKCS#11, the module stating
-	// the device performs the key's mechanism, CKF_HW).
+	// it in hardware it has trusted evidence of: provenance verified
+	// against the device manufacturer (for a TPM, an endorsement key
+	// certified by its manufacturer and proven held by the TPM that holds
+	// the key). A device's own statement about itself is no such evidence:
+	// a PKCS#11 module's CKF_HW flag and an opened TPM character device are
+	// both claims a software module or vTPM can make.
 	KeyCustodyNonExportable
 
 	// KeyCustodySoftwareNonExportable is an explicit answer that the

@@ -1,0 +1,562 @@
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+// Package backendkms is the production tenant CA key service: tenant CA
+// signing keys and certificates live in an xkms key backend, scoped to their
+// tenant by xkms.NewTenantScopedBackend and addressed by tenant and CA
+// identifier. The signers it hands out sign inside the backend; no tenant CA
+// key is held in process memory.
+package backendkms
+
+import (
+	"context"
+	"crypto"
+	"crypto/elliptic"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"io"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/jeremyhahn/go-xkms/internal/backenderr"
+	"github.com/jeremyhahn/go-xkms/internal/keyslot"
+	"github.com/jeremyhahn/go-xkms/internal/tenantca"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/kms"
+	"github.com/jeremyhahn/go-xkms/pkg/scope"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
+)
+
+// keyPrefix begins the name of every tenant CA key and certificate. Some
+// backends treat a key's CN as global, so the name carries the tenant too.
+// XKMSService refuses user-addressable operations on names with this prefix.
+const keyPrefix = tenantca.KeyPrefix
+
+// ErrBackendUnavailable is returned when no key backend is bound yet.
+var ErrBackendUnavailable = errors.New("backendkms: no key backend is available for tenant CA keys")
+
+// ErrFixedSlot is returned when the key backend puts every key it generates
+// in one fixed slot, so it cannot hold one key per tenant CA.
+var ErrFixedSlot = errors.New("backendkms: the key backend has a fixed key slot and cannot hold one key per tenant CA")
+
+// ErrUnsupported is returned by key-state operations the backend does not
+// model (a tenant CA key is either present or deleted).
+var ErrUnsupported = errors.New("backendkms: operation not supported")
+
+// Service implements kms.TenantCAKeys and kms.KMSService over an xkms
+// backend.
+type Service struct {
+	resolve func() (xkms.Backend, error)
+	// creating serialises CreateCAKey per key name, so concurrent creations
+	// of one CA cannot both pass the existing-key check and generate.
+	creating nameLocks
+}
+
+// nameLocks is a mutex per key name, held only while a name is in use.
+type nameLocks struct {
+	mu    sync.Mutex
+	names map[string]*nameLock
+}
+
+type nameLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+// lock takes name's mutex and returns its release.
+func (l *nameLocks) lock(name string) func() {
+	l.mu.Lock()
+	if l.names == nil {
+		l.names = make(map[string]*nameLock)
+	}
+	nl := l.names[name]
+	if nl == nil {
+		nl = &nameLock{}
+		l.names[name] = nl
+	}
+	nl.refs++
+	l.mu.Unlock()
+	nl.mu.Lock()
+	return func() {
+		nl.mu.Unlock()
+		l.mu.Lock()
+		nl.refs--
+		if nl.refs == 0 {
+			delete(l.names, name)
+		}
+		l.mu.Unlock()
+	}
+}
+
+var (
+	_ kms.TenantCAKeys = (*Service)(nil)
+	_ kms.KMSService   = (*Service)(nil)
+)
+
+// New returns a service that resolves its backend on each call, so it can be
+// built before the server binds its backends.
+func New(resolve func() (xkms.Backend, error)) *Service {
+	return &Service{resolve: resolve}
+}
+
+// NewForBackend returns a service over one backend.
+func NewForBackend(b xkms.Backend) *Service {
+	return New(func() (xkms.Backend, error) {
+		if b == nil {
+			return nil, ErrBackendUnavailable
+		}
+		return b, nil
+	})
+}
+
+// KeyName is the backend name of a tenant CA's key and certificate:
+// tenant-ca-<length of the tenant>-<tenant>-<CA ID>. Key names admit only
+// letters, digits, '-', '_' and '.', all of which a tenant ID may hold, so no
+// separator alone keeps tenants apart; the length does. No two tenant and CA
+// ID pairs share a name, and KeyName(tenant, "") prefixes the names of that
+// tenant's CAs alone, never those of a tenant whose ID it begins.
+func KeyName(tenantID, caID string) string {
+	name := scope.TenantName(tenantID)
+	return keyPrefix + strconv.Itoa(len(name)) + "-" + name + "-" + caID
+}
+
+// tenantView is a tenant's scoped view of the backend, with the unscoped
+// backend beside it for listing.
+type tenantView struct {
+	*xkms.TenantScopedBackend
+	base     xkms.Backend
+	tenantID string
+}
+
+// listKeys lists the backend's keys unscoped. The tenant-scoped list keeps
+// only keys tagged with the tenant, and some backends (GCP KMS) list keys
+// with no tenant tag, so a tenant CA key is found by its name, which carries
+// the tenant and which only this service may use.
+func (v *tenantView) listKeys(ctx context.Context) ([]*types.KeyAttributes, error) {
+	return v.base.ListKeys(ctx)
+}
+
+func (s *Service) tenant(tenantID, caID string) (*tenantView, error) {
+	if tenantID == "" || caID == "" {
+		return nil, fmt.Errorf("%w: tenant and CA identifier are required", kms.ErrInvalidInput)
+	}
+	if s == nil || s.resolve == nil {
+		return nil, ErrBackendUnavailable
+	}
+	base, err := s.resolve()
+	if err != nil {
+		return nil, err
+	}
+	if base == nil {
+		return nil, ErrBackendUnavailable
+	}
+	// One key per CA needs a backend that stores a key per name. A backend
+	// with a fixed slot (a PIV token configured with a slot) puts every key
+	// in that slot, so an intermediate's generate would overwrite the root
+	// or another tenant's CA key; the login CA factory refuses it the same.
+	if keyslot.Fixed(base.KeyProvider()) {
+		return nil, ErrFixedSlot
+	}
+	return &tenantView{TenantScopedBackend: xkms.NewTenantScopedBackend(base, tenantID), base: base, tenantID: tenantID}, nil
+}
+
+func genAttrs(b *xkms.TenantScopedBackend, name string, spec keySpec) (*types.KeyAttributes, error) {
+	attrs := &types.KeyAttributes{
+		CN:           name,
+		KeyType:      types.KeyTypeSigning,
+		StoreType:    b.Type(),
+		KeyAlgorithm: spec.alg,
+	}
+	switch spec.alg {
+	case x509.ECDSA:
+		curve := spec.curve
+		if curve == nil {
+			curve = elliptic.P256()
+		}
+		attrs.ECCAttributes = &types.ECCAttributes{Curve: curve}
+	case x509.RSA:
+		bits := spec.rsaBits
+		if bits == 0 {
+			bits = 2048
+		}
+		attrs.RSAAttributes = &types.RSAAttributes{KeySize: bits}
+	case x509.Ed25519:
+	default:
+		return nil, fmt.Errorf("%w: unsupported tenant CA key algorithm %s", kms.ErrInvalidInput, spec.alg)
+	}
+	return attrs, nil
+}
+
+// keySpec is a tenant CA key's algorithm with its size or curve. A zero
+// size or nil curve means the default: RSA-2048, P-256.
+type keySpec struct {
+	alg     x509.PublicKeyAlgorithm
+	rsaBits int
+	curve   elliptic.Curve
+}
+
+// CreateCAKey generates a tenant CA's signing key in the backend. A key that
+// already exists under the name is refused, never replaced.
+func (s *Service) CreateCAKey(ctx context.Context, tenantID, caID string, algorithm x509.PublicKeyAlgorithm) (crypto.Signer, error) {
+	return s.createKey(ctx, tenantID, caID, keySpec{alg: algorithm})
+}
+
+// createKey generates a tenant CA's signing key of the given algorithm, size
+// and curve.
+func (s *Service) createKey(ctx context.Context, tenantID, caID string, spec keySpec) (crypto.Signer, error) {
+	b, err := s.tenant(tenantID, caID)
+	if err != nil {
+		return nil, err
+	}
+	name := KeyName(tenantID, caID)
+	unlock := s.creating.lock(name)
+	defer unlock()
+	existing, err := findKey(ctx, b, name)
+	if err != nil {
+		return nil, err
+	}
+	if existing != nil {
+		return s.renewDestroyedKey(ctx, b, tenantID, caID, existing, spec)
+	}
+	attrs, err := genAttrs(b.TenantScopedBackend, name, spec)
+	if err != nil {
+		return nil, err
+	}
+	switch spec.alg {
+	case x509.ECDSA:
+		_, err = b.GenerateECDSA(ctx, attrs)
+	case x509.RSA:
+		_, err = b.GenerateRSA(ctx, attrs)
+	default:
+		_, err = b.GenerateEd25519(ctx, attrs)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("backendkms: generate tenant %s CA %s key: %w", tenantID, caID, err)
+	}
+	signer, err := b.Signer(ctx, attrs)
+	if err != nil {
+		// No caller holds the new key: delete it, so the CA has no key no
+		// one can use and a retry can create it.
+		err = fmt.Errorf("backendkms: tenant %s CA %s signer: %w", tenantID, caID, err)
+		if delErr := b.DeleteKey(ctx, attrs); delErr != nil {
+			err = errors.Join(err, fmt.Errorf("backendkms: delete tenant %s CA %s key: %w", tenantID, caID, delErr))
+		}
+		return nil, err
+	}
+	return opaqueSigner{svc: s, tenantID: tenantID, caID: caID, pub: signer.Public()}, nil
+}
+
+// renewDestroyedKey answers a create for a CA whose key name is already
+// listed. A live key refuses the create. A cloud KMS (GCP) keeps a deleted
+// key's resource listed with every version destroyed, and its name cannot be
+// generated again; the backend reports that key as
+// backenderr.ErrKeyDestroyed. Such a key gets a fresh version through the
+// key provider's own rotation, as the login CA key factory does, so a
+// deleted CA can be created again under the same tenant ID.
+func (s *Service) renewDestroyedKey(ctx context.Context, b *tenantView, tenantID, caID string, existing *types.KeyAttributes, spec keySpec) (crypto.Signer, error) {
+	if _, err := b.Signer(ctx, existing); err == nil {
+		return nil, fmt.Errorf("backendkms: tenant %s CA %s already has a key", tenantID, caID)
+	} else if !errors.Is(err, backenderr.ErrKeyDestroyed) {
+		return nil, fmt.Errorf("backendkms: tenant %s CA %s existing key: %w", tenantID, caID, err)
+	}
+	// The retained resource keeps its algorithm: a new version of it is a
+	// key of the requested algorithm only when the two agree.
+	if existing.KeyAlgorithm != spec.alg {
+		return nil, fmt.Errorf("%w: tenant %s CA %s: the destroyed key's resource is %s, not %s", kms.ErrInvalidInput, tenantID, caID, existing.KeyAlgorithm, spec.alg)
+	}
+	if err := b.base.KeyProvider().RotateKey(ctx, existing); err != nil {
+		return nil, fmt.Errorf("backendkms: new version of destroyed tenant %s CA %s key: %w", tenantID, caID, err)
+	}
+	signer, err := b.Signer(ctx, existing)
+	if err != nil {
+		return nil, fmt.Errorf("backendkms: tenant %s CA %s signer: %w", tenantID, caID, err)
+	}
+	return opaqueSigner{svc: s, tenantID: tenantID, caID: caID, pub: signer.Public()}, nil
+}
+
+// opaqueSigner is a handle on a tenant CA key: its public key and the
+// backend name of the key, never the backend's signer. A backend whose
+// signer is the private key itself (the software backend) hands no caller
+// the key to read, copy or decrypt with, and no handle keeps the key alive:
+// each Sign resolves the key in the backend again, so once DeleteCA removes
+// the key, every handle obtained before stops signing.
+type opaqueSigner struct {
+	svc      *Service
+	tenantID string
+	caID     string
+	pub      crypto.PublicKey
+}
+
+// Public returns the CA key's public key.
+func (o opaqueSigner) Public() crypto.PublicKey { return o.pub }
+
+// Sign signs digest with the CA key the backend holds now under the CA's
+// name, refusing when the key is gone or is no longer the one this handle
+// was made for.
+func (o opaqueSigner) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	signer, err := o.svc.backendSigner(context.Background(), o.tenantID, o.caID)
+	if err != nil {
+		return nil, err
+	}
+	if !samePublicKey(signer.Public(), o.pub) {
+		return nil, fmt.Errorf("%w: tenant %s CA %s key was replaced", kms.ErrKeyNotFound, o.tenantID, o.caID)
+	}
+	return signer.Sign(rand, digest, opts)
+}
+
+// samePublicKey reports whether a and b are the same public key.
+func samePublicKey(a, b crypto.PublicKey) bool {
+	k, ok := a.(interface{ Equal(crypto.PublicKey) bool })
+	return ok && k.Equal(b)
+}
+
+// findKey returns the attributes of the tenant's key named name, or nil when
+// the tenant has none.
+func findKey(ctx context.Context, b *tenantView, name string) (*types.KeyAttributes, error) {
+	keys, err := b.listKeys(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("backendkms: list keys: %w", err)
+	}
+	for _, k := range keys {
+		// A key tagged with another tenant is never this tenant's.
+		if k != nil && k.CN == name && (k.TenantID == "" || k.TenantID == b.tenantID) {
+			return k, nil
+		}
+	}
+	return nil, nil
+}
+
+// CASigner returns a handle on an existing tenant CA key.
+func (s *Service) CASigner(ctx context.Context, tenantID, caID string) (crypto.Signer, error) {
+	signer, err := s.backendSigner(ctx, tenantID, caID)
+	if err != nil {
+		return nil, err
+	}
+	return opaqueSigner{svc: s, tenantID: tenantID, caID: caID, pub: signer.Public()}, nil
+}
+
+// backendSigner returns the backend's signer of an existing tenant CA key.
+// It never leaves this package.
+func (s *Service) backendSigner(ctx context.Context, tenantID, caID string) (crypto.Signer, error) {
+	b, err := s.tenant(tenantID, caID)
+	if err != nil {
+		return nil, err
+	}
+	attrs, err := findKey(ctx, b, KeyName(tenantID, caID))
+	if err != nil {
+		return nil, err
+	}
+	if attrs == nil {
+		return nil, fmt.Errorf("%w: tenant %s CA %s", kms.ErrKeyNotFound, tenantID, caID)
+	}
+	signer, err := b.Signer(ctx, attrs)
+	if err != nil {
+		return nil, fmt.Errorf("backendkms: tenant %s CA %s signer: %w", tenantID, caID, err)
+	}
+	return signer, nil
+}
+
+// StoreCACertificate saves a tenant CA's certificate beside its key.
+func (s *Service) StoreCACertificate(ctx context.Context, tenantID, caID string, cert *x509.Certificate) error {
+	if cert == nil {
+		return fmt.Errorf("%w: certificate is required", kms.ErrInvalidInput)
+	}
+	b, err := s.tenant(tenantID, caID)
+	if err != nil {
+		return err
+	}
+	if err := b.SaveCert(ctx, KeyName(tenantID, caID), cert); err != nil {
+		return fmt.Errorf("backendkms: save tenant %s CA %s certificate: %w", tenantID, caID, err)
+	}
+	return nil
+}
+
+// CACertificate returns a tenant CA's certificate.
+func (s *Service) CACertificate(ctx context.Context, tenantID, caID string) (*x509.Certificate, error) {
+	b, err := s.tenant(tenantID, caID)
+	if err != nil {
+		return nil, err
+	}
+	name := KeyName(tenantID, caID)
+	ok, err := b.CertExists(ctx, name)
+	if err != nil {
+		return nil, fmt.Errorf("backendkms: tenant %s CA %s certificate: %w", tenantID, caID, err)
+	}
+	if !ok {
+		return nil, fmt.Errorf("%w: tenant %s CA %s certificate", kms.ErrNotFound, tenantID, caID)
+	}
+	cert, err := b.GetCert(ctx, name)
+	if err != nil {
+		return nil, fmt.Errorf("backendkms: tenant %s CA %s certificate: %w", tenantID, caID, err)
+	}
+	return cert, nil
+}
+
+// DeleteCA removes a tenant CA's certificate and key.
+func (s *Service) DeleteCA(ctx context.Context, tenantID, caID string) error {
+	b, err := s.tenant(tenantID, caID)
+	if err != nil {
+		return err
+	}
+	name := KeyName(tenantID, caID)
+	if ok, err := b.CertExists(ctx, name); err != nil {
+		return fmt.Errorf("backendkms: tenant %s CA %s certificate: %w", tenantID, caID, err)
+	} else if ok {
+		if err := b.DeleteCert(ctx, name); err != nil {
+			return fmt.Errorf("backendkms: delete tenant %s CA %s certificate: %w", tenantID, caID, err)
+		}
+	}
+	attrs, err := findKey(ctx, b, name)
+	if err != nil || attrs == nil {
+		return err
+	}
+	// A cloud KMS keeps a deleted key's resource listed: a key whose
+	// versions are already destroyed is a key already deleted.
+	if err := b.DeleteKey(ctx, attrs); err != nil && !errors.Is(err, backenderr.ErrKeyDestroyed) {
+		return fmt.Errorf("backendkms: delete tenant %s CA %s key: %w", tenantID, caID, err)
+	}
+	return nil
+}
+
+// purposeCAID maps a KMSService key purpose to the CA identifier it names:
+// the root, the tenant's purpose-addressed intermediate, or the purpose.
+func purposeCAID(purpose kms.KeyPurpose) string {
+	switch purpose {
+	case kms.KeyPurposeTenantRootCA:
+		return kms.TenantRootCAID
+	case kms.KeyPurposeTenantIntermediateCA:
+		return "intermediate"
+	default:
+		return string(purpose)
+	}
+}
+
+func parseAlgorithm(algorithm string) (keySpec, error) {
+	a := strings.NewReplacer("-", "", "_", "").Replace(strings.ToUpper(algorithm))
+	switch a {
+	case "", "EC", "ECDSA", "P256", "ECDSAP256", "ES256":
+		return keySpec{alg: x509.ECDSA, curve: elliptic.P256()}, nil
+	case "P384", "ECDSAP384", "ES384":
+		return keySpec{alg: x509.ECDSA, curve: elliptic.P384()}, nil
+	case "P521", "ECDSAP521", "ES512":
+		return keySpec{alg: x509.ECDSA, curve: elliptic.P521()}, nil
+	case "RSA", "RSA2048":
+		return keySpec{alg: x509.RSA, rsaBits: 2048}, nil
+	case "RSA3072":
+		return keySpec{alg: x509.RSA, rsaBits: 3072}, nil
+	case "RSA4096":
+		return keySpec{alg: x509.RSA, rsaBits: 4096}, nil
+	case "ED25519", "EDDSA":
+		return keySpec{alg: x509.Ed25519}, nil
+	}
+	// A size or curve not listed is refused, never served with another key.
+	return keySpec{}, fmt.Errorf("%w: unsupported key algorithm %q", kms.ErrInvalidInput, algorithm)
+}
+
+// CreateSigningKey creates the key of the tenant CA the purpose names.
+func (s *Service) CreateSigningKey(ctx context.Context, tenantID string, purpose kms.KeyPurpose, algorithm string) (*kms.KeyMetadata, error) {
+	spec, err := parseAlgorithm(algorithm)
+	if err != nil {
+		return nil, err
+	}
+	caID := purposeCAID(purpose)
+	if _, err := s.createKey(ctx, tenantID, caID, spec); err != nil {
+		return nil, err
+	}
+	return &kms.KeyMetadata{KeyID: caID, TenantID: tenantID, Purpose: purpose, Algorithm: spec.alg.String(), Enabled: true}, nil
+}
+
+// GetSigningKey returns the signer of the tenant CA the purpose names.
+func (s *Service) GetSigningKey(ctx context.Context, tenantID string, purpose kms.KeyPurpose) (crypto.Signer, error) {
+	return s.CASigner(ctx, tenantID, purposeCAID(purpose))
+}
+
+// ListSigningKeys lists the tenant's CA keys; KeyID is the CA identifier.
+func (s *Service) ListSigningKeys(ctx context.Context, tenantID string) ([]*kms.KeyMetadata, error) {
+	b, err := s.tenant(tenantID, "list")
+	if err != nil {
+		return nil, err
+	}
+	keys, err := b.listKeys(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("backendkms: list keys: %w", err)
+	}
+	prefix := KeyName(tenantID, "")
+	var out []*kms.KeyMetadata
+	for _, k := range keys {
+		if k == nil || !strings.HasPrefix(k.CN, prefix) {
+			continue
+		}
+		caID := strings.TrimPrefix(k.CN, prefix)
+		purpose := kms.KeyPurposeTenantIntermediateCA
+		if caID == kms.TenantRootCAID {
+			purpose = kms.KeyPurposeTenantRootCA
+		}
+		out = append(out, &kms.KeyMetadata{
+			KeyID:     caID,
+			TenantID:  tenantID,
+			Purpose:   purpose,
+			Algorithm: k.KeyAlgorithm.String(),
+			Enabled:   true,
+		})
+	}
+	return out, nil
+}
+
+// DeleteSigningKey deletes the tenant CA whose identifier is keyID.
+func (s *Service) DeleteSigningKey(ctx context.Context, tenantID string, keyID string) error {
+	return s.DeleteCA(ctx, tenantID, keyID)
+}
+
+// EnableSigningKey is not supported: a tenant CA key is present or deleted.
+func (s *Service) EnableSigningKey(context.Context, string, string) error {
+	return ErrUnsupported
+}
+
+// DisableSigningKey is not supported: a tenant CA key is present or deleted.
+func (s *Service) DisableSigningKey(context.Context, string, string) error {
+	return ErrUnsupported
+}
+
+// StoreCertificate saves the certificate of the tenant CA the purpose names.
+func (s *Service) StoreCertificate(ctx context.Context, tenantID string, purpose kms.KeyPurpose, certDER []byte) error {
+	cert, err := x509.ParseCertificate(certDER)
+	if err != nil {
+		return fmt.Errorf("%w: certificate: %v", kms.ErrInvalidInput, err)
+	}
+	return s.StoreCACertificate(ctx, tenantID, purposeCAID(purpose), cert)
+}
+
+// GetCertificate returns the DER certificate of the tenant CA the purpose
+// names.
+func (s *Service) GetCertificate(ctx context.Context, tenantID string, purpose kms.KeyPurpose) ([]byte, error) {
+	cert, err := s.CACertificate(ctx, tenantID, purposeCAID(purpose))
+	if err != nil {
+		return nil, err
+	}
+	return cert.Raw, nil
+}
+
+// DeleteCertificate deletes the certificate of the tenant CA the purpose
+// names; its key stays.
+func (s *Service) DeleteCertificate(ctx context.Context, tenantID string, purpose kms.KeyPurpose) error {
+	b, err := s.tenant(tenantID, purposeCAID(purpose))
+	if err != nil {
+		return err
+	}
+	if err := b.DeleteCert(ctx, KeyName(tenantID, purposeCAID(purpose))); err != nil {
+		return fmt.Errorf("backendkms: delete tenant %s certificate: %w", tenantID, err)
+	}
+	return nil
+}

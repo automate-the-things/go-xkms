@@ -46,10 +46,10 @@ func testRoleLifecycle(t *testing.T, ctx context.Context, adapter api.AdminAdapt
 	roleName := "test-role-" + string(protocol)
 
 	// Create tenant first
-	_, err := adapter.CreateTenant(ctx, &admin.CreateTenantRequest{
+	_, err := adapter.CreateTenant(ctx, withFirstAdmin(&admin.CreateTenantRequest{
 		ID:   tenantID,
 		Name: "Role Test Tenant (" + string(protocol) + ")",
-	})
+	}))
 	require.NoError(t, err)
 	defer func() { _ = adapter.DeleteTenant(ctx, tenantID) }()
 
@@ -137,10 +137,10 @@ func testRoleWithPermissions(t *testing.T, ctx context.Context, adapter api.Admi
 	tenantID := "perms-role-tenant-" + string(protocol)
 
 	// Create tenant first
-	_, err := adapter.CreateTenant(ctx, &admin.CreateTenantRequest{
+	_, err := adapter.CreateTenant(ctx, withFirstAdmin(&admin.CreateTenantRequest{
 		ID:   tenantID,
 		Name: "Permissions Role Test Tenant",
-	})
+	}))
 	require.NoError(t, err)
 	defer func() { _ = adapter.DeleteTenant(ctx, tenantID) }()
 
@@ -206,10 +206,10 @@ func testMultipleRoles(t *testing.T, ctx context.Context, adapter api.AdminAdapt
 	tenantID := "multi-role-tenant-" + string(protocol)
 
 	// Create tenant first
-	_, err := adapter.CreateTenant(ctx, &admin.CreateTenantRequest{
+	_, err := adapter.CreateTenant(ctx, withFirstAdmin(&admin.CreateTenantRequest{
 		ID:   tenantID,
 		Name: "Multi-Role Test Tenant",
-	})
+	}))
 	require.NoError(t, err)
 	defer func() { _ = adapter.DeleteTenant(ctx, tenantID) }()
 

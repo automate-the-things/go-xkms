@@ -468,8 +468,7 @@ make integration-test
 
 There is no `CONTRIBUTING.md` yet. The contribution guidelines currently live in
 the [Contributing section of the root README](../README.md#contributing), and the
-coding, testing, and documentation rules agents and contributors must follow are
-in [CLAUDE.md](../CLAUDE.md).
+development conventions are in [Development Documentation](development/README.md).
 
 ## License
 

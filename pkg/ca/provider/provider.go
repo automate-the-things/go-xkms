@@ -54,6 +54,19 @@ type OfflineRootCA interface {
 	AwaitingIssuedCA(ctx context.Context) ([]string, error)
 }
 
+// ProfileUsageCA is the part of a CA that resolves an issuance profile name
+// as issuance resolves it, through the CA's profile registry, where a
+// profile can be registered under any name. The concrete ca.CA type
+// satisfies it.
+type ProfileUsageCA interface {
+	// ProfileExtKeyUsage returns the extended key usages of the profile a
+	// certificate issued under name gets: the registered profile's, and
+	// for the empty name the CA's default TLS leaf's (serverAuth and
+	// clientAuth). A name that resolves to no profile issuance would use
+	// is an error.
+	ProfileExtKeyUsage(name string) ([]x509.ExtKeyUsage, error)
+}
+
 // CA defines the Certificate Authority operations that the XKMSService
 // needs. All methods use only stdlib types to avoid import cycles.
 //

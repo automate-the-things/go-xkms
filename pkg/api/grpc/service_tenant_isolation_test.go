@@ -28,6 +28,8 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
+
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
 
 // newTenantServiceWiredXKMS builds an XKMSService backed by go-qrdb's
@@ -35,6 +37,14 @@ import (
 // handlers exercise the servicer-routed (isolation-aware) path rather than the
 // legacy barrier-registry fallback.
 func newTenantServiceWiredXKMS(t *testing.T) *xkms.XKMSService {
+	t.Helper()
+	svc, _ := newTenantServiceWiredXKMSAdmins(t)
+	return svc
+}
+
+// newTenantServiceWiredXKMSAdmins is newTenantServiceWiredXKMS that also
+// returns the user service the new tenants' first admins are created in.
+func newTenantServiceWiredXKMSAdmins(t *testing.T) (*xkms.XKMSService, *testutil.FirstAdminUsers) {
 	t.Helper()
 	ctx := systemCallerCtx()
 
@@ -62,8 +72,10 @@ func newTenantServiceWiredXKMS(t *testing.T) *xkms.XKMSService {
 	svc, err := xkms.Get()
 	require.NoError(t, err)
 	svc.SetTenantService(tenantSvc)
+	admins := testutil.NewFirstAdminUsers()
+	svc.SetFirstAdminUsers(func() xkms.FirstAdminUserService { return admins })
 	t.Cleanup(func() { xkms.Reset() })
-	return svc
+	return svc, admins
 }
 
 // TestCreateTenant_ServicerRoutedIsolation verifies that a CreateTenant gRPC
@@ -73,7 +85,7 @@ func TestCreateTenant_ServicerRoutedIsolation(t *testing.T) {
 	svc := newTenantServiceWiredXKMS(t)
 	grpcSvc := NewService(nil, nil, svc)
 
-	resp, err := grpcSvc.CreateTenant(systemCallerCtx(), &pb.CreateTenantRequest{
+	resp, err := grpcSvc.CreateTenant(systemCallerCtx(), &pb.CreateTenantRequest{AdminUsername: testutil.FirstBootTenantAdmin, AdminKeyFingerprint: testutil.FirstAdminKeyFingerprint(),
 		Id:            "acme",
 		Name:          "Acme Corp",
 		IsolationType: "prefix",
@@ -99,7 +111,7 @@ func TestUpdateTenantEntitlementsAndQuotas_ServicerRouted(t *testing.T) {
 	grpcSvc := NewService(nil, nil, svc)
 	ctx := systemCallerCtx()
 
-	_, err := grpcSvc.CreateTenant(ctx, &pb.CreateTenantRequest{Id: "acme", Name: "Acme", IsolationType: "prefix"})
+	_, err := grpcSvc.CreateTenant(ctx, &pb.CreateTenantRequest{AdminUsername: testutil.FirstBootTenantAdmin, AdminKeyFingerprint: testutil.FirstAdminKeyFingerprint(), Id: "acme", Name: "Acme", IsolationType: "prefix"})
 	require.NoError(t, err)
 
 	entResp, err := grpcSvc.UpdateTenantEntitlements(ctx, &pb.UpdateTenantEntitlementsRequest{
@@ -135,7 +147,7 @@ func TestTenantRPCs_CrossTenantBinding(t *testing.T) {
 	tenantA := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "admin-a", TenantID: "tenant-a"})
 
 	for _, id := range []string{"tenant-a", "tenant-b"} {
-		_, err := grpcSvc.CreateTenant(system, &pb.CreateTenantRequest{Id: id, Name: id, IsolationType: "prefix"})
+		_, err := grpcSvc.CreateTenant(system, &pb.CreateTenantRequest{AdminUsername: testutil.FirstBootTenantAdmin, AdminKeyFingerprint: testutil.FirstAdminKeyFingerprint(), Id: id, Name: id, IsolationType: "prefix"})
 		require.NoError(t, err)
 	}
 

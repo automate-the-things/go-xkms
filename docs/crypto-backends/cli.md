@@ -1,6 +1,6 @@
 # Crypto Backends — CLI
 
-> **Status: NORMATIVE** · Feature: `crypto-backends` · Repo: `go-xkms` · Last verified: 2026-10-11
+> **Status: NORMATIVE** · Feature: `crypto-backends` · Repo: `go-xkms` · Last verified: 2026-12-23
 
 Backends have no command group of their own. They are **selected** by the
 global `--backend` flag on `xkmsctl` and **inspected** through the `backends`
@@ -21,10 +21,10 @@ applies to file-based backends only (`cmd/xkmsctl/root.go:118-121`).
 
 ```
 xkmsctl backends list -o json
-xkmsctl backends get tpm2 -o json
+xkmsctl backends info tpm2 -o json
 ```
 
-`backends get` returns the backend's `types.Capabilities` — `HardwareBacked`,
+`backends info` returns the backend's `types.Capabilities` — `HardwareBacked`,
 `Signing`, `Decryption`, `KeyRotation`, `SymmetricEncryption`, `Sealing`,
 `Import`, `Export`, `KeyAgreement`, `ECIES`, `Attestation`, `QuantumSigning`,
 `KeyEncapsulation`, `SecurityLevel`. Read this before scripting anything that
@@ -75,5 +75,5 @@ xkmsctl backends list      # confirms what the server actually has
 
 `backends-list` has a `CommandDefinition` in
 `test/integration/api/commands/commands.go` and runs on every protocol.
-**Defect:** `backends get` and `algorithms` have no definition — see the note in
+**Defect:** `backends info` and `algorithms` have no definition — see the note in
 [`../key-management/cli.md`](../key-management/cli.md).

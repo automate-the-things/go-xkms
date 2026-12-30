@@ -276,10 +276,12 @@ func (s *Service) Algorithms(ctx context.Context, _ *pb.AlgorithmsRequest) (*pb.
 		return nil, mapKeyOpError(ctx, s.xkmsService, err)
 	}
 
-	return &pb.AlgorithmsResponse{
+	out := &pb.AlgorithmsResponse{
 		Signing:          algorithmInfosToProto(resp.Signing),
 		KeyEncapsulation: algorithmInfosToProto(resp.KeyEncapsulation),
-	}, nil
+	}
+	pbconv.AlgorithmListsToProto(resp, out)
+	return out, nil
 }
 
 // algorithmInfosToProto converts discovery entries to their proto form.
@@ -553,7 +555,7 @@ func (s *Service) Sign(ctx context.Context, req *pb.SignRequest) (*pb.SignRespon
 		return nil, mapKeyOpError(ctx, s.xkmsService, err)
 	}
 
-	return &pb.SignResponse{Signature: resp.Signature, KeyVersion: resp.KeyVersion}, nil
+	return &pb.SignResponse{Signature: resp.Signature, KeyVersion: resp.KeyVersion, Hash: resp.Hash}, nil
 }
 
 // Verify verifies a signature with the specified key

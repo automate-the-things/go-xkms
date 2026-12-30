@@ -268,6 +268,17 @@ type TenantBoundSealer interface {
 // backend with TPM scopes (pkg/tpmpolicy) seals each tenant's objects under
 // that tenant's own storage parent, which no other tenant can authorize, and
 // reports so through TenantBoundSealer.
+// sealNamed refuses a tenant seal or unseal that names no object on a
+// TPM2 base: without KeyAttributes the TPM seals under its own defaults,
+// the system scope's Platform SRK and key store, so the call would leave
+// the tenant.
+func (t *TenantScopedBackend) sealNamed() error {
+	if t.base.Type() == types.StoreTPM2 {
+		return &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "a tenant-scoped TPM seal or unseal names its object in KeyAttributes"}
+	}
+	return nil
+}
+
 func (t *TenantScopedBackend) sealBound() error {
 	if bound, ok := t.base.KeyProvider().(TenantBoundSealer); ok && bound.TenantBoundSealing() {
 		return nil
@@ -291,6 +302,11 @@ func (t *TenantScopedBackend) Seal(ctx context.Context, data []byte, opts *types
 	if err := t.sealBound(); err != nil {
 		return nil, err
 	}
+	if opts == nil || opts.KeyAttributes == nil {
+		if err := t.sealNamed(); err != nil {
+			return nil, err
+		}
+	}
 	if opts == nil {
 		return t.base.Seal(ctx, data, nil)
 	}
@@ -305,6 +321,11 @@ func (t *TenantScopedBackend) Seal(ctx context.Context, data []byte, opts *types
 func (t *TenantScopedBackend) Unseal(ctx context.Context, sealed *types.SealedData, opts *types.UnsealOptions) ([]byte, error) {
 	if err := t.sealBound(); err != nil {
 		return nil, err
+	}
+	if opts == nil || opts.KeyAttributes == nil {
+		if err := t.sealNamed(); err != nil {
+			return nil, err
+		}
 	}
 	if opts == nil {
 		return t.base.Unseal(ctx, sealed, nil)

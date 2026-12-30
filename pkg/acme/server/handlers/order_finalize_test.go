@@ -33,6 +33,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -57,6 +58,7 @@ type MockCAForFinalize struct {
 	returnCertWithNilSerial   bool
 	returnCertWithLargeSerial bool
 	lastEKRequest             *ca.CertificateRequest
+	lastEKActivation          string
 	lastSignOptions           *ca.SignOptions
 }
 
@@ -82,8 +84,9 @@ func (m *MockCAForFinalize) SignCSR(_ context.Context, csrPEM []byte, opts *ca.S
 	return cert, nil
 }
 
-func (m *MockCAForFinalize) IssueEKCertificate(_ context.Context, req *ca.CertificateRequest, pubKey crypto.PublicKey) (*x509.Certificate, error) {
+func (m *MockCAForFinalize) IssueEKCertificate(_ context.Context, req *ca.CertificateRequest, pubKey crypto.PublicKey, activation string) (*x509.Certificate, error) {
 	m.lastEKRequest = req
+	m.lastEKActivation = activation
 	if m.shouldFailIssueEK {
 		return nil, caerrors.KeyGenerationFailureError("mock issue EK error")
 	}
@@ -1478,10 +1481,11 @@ func TestSendFinalizeResponse_Success(t *testing.T) {
 	require.NoError(t, err)
 
 	serialNumber := "d431" // hex encoding of decimal 54321
-	certPEM := []byte("-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----")
+	notAfter := time.Now().Add(365 * 24 * time.Hour).UTC().Truncate(time.Second)
+	certPEM := leafPEMExpiring(t, notAfter)
 
 	w := httptest.NewRecorder()
-	service.sendFinalizeResponse(ctx, orderDAO, order, account, time.Now(), serialNumber, certPEM, nil, w)
+	service.sendFinalizeResponse(ctx, orderDAO, order, account, time.Now(), serialNumber, notAfter, certPEM, nil, w)
 
 	require.Equal(t, http.StatusOK, w.Code)
 
@@ -1514,10 +1518,11 @@ func TestSendFinalizeResponse_FullSerialNotTruncated(t *testing.T) {
 
 	// 128 bits of hex digits: far larger than math.MaxUint64.
 	serialNumber := "ffeeddccbbaa99887766554433221100"
-	certPEM := []byte("-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----")
+	notAfter := time.Now().Add(365 * 24 * time.Hour).UTC().Truncate(time.Second)
+	certPEM := leafPEMExpiring(t, notAfter)
 
 	w := httptest.NewRecorder()
-	service.sendFinalizeResponse(ctx, orderDAO, order, account, time.Now(), serialNumber, certPEM, nil, w)
+	service.sendFinalizeResponse(ctx, orderDAO, order, account, time.Now(), serialNumber, notAfter, certPEM, nil, w)
 
 	require.Equal(t, http.StatusOK, w.Code)
 
@@ -1531,6 +1536,23 @@ func TestSendFinalizeResponse_FullSerialNotTruncated(t *testing.T) {
 	stored, err := certDAO.Get(ctx, entities.StringToEntityID(serialNumber))
 	require.NoError(t, err)
 	assert.Equal(t, serialNumber, stored.Serial)
+	assert.True(t, stored.ExpiresAt.Equal(notAfter), "stored expiry %s, leaf NotAfter %s", stored.ExpiresAt, notAfter)
+}
+
+// leafPEMExpiring is a self-signed certificate PEM whose NotAfter is notAfter.
+func leafPEMExpiring(t *testing.T, notAfter time.Time) []byte {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "leaf.example.com"},
+		NotBefore:    time.Now().Add(-time.Minute),
+		NotAfter:     notAfter,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
+	require.NoError(t, err)
+	return encodeCertificatePEM(der)
 }
 
 func TestOrderFinalizeHandler_MalformedJWS(t *testing.T) {
@@ -1995,6 +2017,8 @@ type MockStorageFactory struct {
 	failCertDAOSave       bool
 	failOrderDAOSave      bool
 	orderDAOSaveCallCount int
+	certDAOCreateCalls    int
+	certSaveCalls         int
 }
 
 func (m *MockStorageFactory) OrderDAO(accountID uint64) (qrdbsdk.GenericDAO[*entities.ACMEOrder], error) {
@@ -2014,6 +2038,7 @@ func (m *MockStorageFactory) OrderDAO(accountID uint64) (qrdbsdk.GenericDAO[*ent
 }
 
 func (m *MockStorageFactory) CertificateDAO() (qrdbsdk.GenericDAO[*entities.ACMECertificate], error) {
+	m.certDAOCreateCalls++
 	if m.failCertDAOCreate {
 		return nil, caerrors.StorageFailureError("mock certificate DAO creation failure")
 	}
@@ -2024,6 +2049,7 @@ func (m *MockStorageFactory) CertificateDAO() (qrdbsdk.GenericDAO[*entities.ACME
 	return &MockCertificateDAO{
 		GenericDAO: dao,
 		failSave:   m.failCertDAOSave,
+		saveCalls:  &m.certSaveCalls,
 	}, nil
 }
 
@@ -2068,10 +2094,12 @@ func (m *MockOrderDAO) Save(ctx context.Context, order *entities.ACMEOrder) erro
 // It embeds the real DAO to delegate all methods and overrides Save.
 type MockCertificateDAO struct {
 	qrdbsdk.GenericDAO[*entities.ACMECertificate]
-	failSave bool
+	failSave  bool
+	saveCalls *int
 }
 
 func (m *MockCertificateDAO) Save(ctx context.Context, cert *entities.ACMECertificate) error {
+	*m.saveCalls++
 	if m.failSave {
 		return caerrors.StorageFailureError("mock certificate save failure")
 	}
@@ -2095,6 +2123,7 @@ func (m *MockCertificateDAO) DeleteIfMatch(_ context.Context, _ *entities.ACMECe
 }
 
 func (m *MockCertificateDAO) SaveIfAbsent(ctx context.Context, cert *entities.ACMECertificate) (bool, error) {
+	*m.saveCalls++
 	if m.failSave {
 		return false, caerrors.StorageFailureError("mock certificate save failure")
 	}
@@ -2122,12 +2151,14 @@ func TestSendFinalizeResponse_CertDAOCreationFailure(t *testing.T) {
 	service.storageFactory = mockFactory
 
 	serialNumber := "3039" // hex encoding of decimal 12345
-	certPEM := []byte("test-cert-pem")
+	notAfter := time.Now().Add(365 * 24 * time.Hour).UTC().Truncate(time.Second)
+	certPEM := leafPEMExpiring(t, notAfter)
 
 	w := httptest.NewRecorder()
-	service.sendFinalizeResponse(ctx, orderDAO, order, account, time.Now(), serialNumber, certPEM, nil, w)
+	service.sendFinalizeResponse(ctx, orderDAO, order, account, time.Now(), serialNumber, notAfter, certPEM, nil, w)
 
 	assertErrorType(t, w, common.ErrTypeServerInternal, http.StatusInternalServerError)
+	assert.Equal(t, 1, mockFactory.certDAOCreateCalls, "the certificate DAO creation failure must be reached")
 }
 
 func TestSendFinalizeResponse_CertSaveFailure(t *testing.T) {
@@ -2151,12 +2182,14 @@ func TestSendFinalizeResponse_CertSaveFailure(t *testing.T) {
 	service.storageFactory = mockFactory
 
 	serialNumber := "3039" // hex encoding of decimal 12345
-	certPEM := []byte("test-cert-pem")
+	notAfter := time.Now().Add(365 * 24 * time.Hour).UTC().Truncate(time.Second)
+	certPEM := leafPEMExpiring(t, notAfter)
 
 	w := httptest.NewRecorder()
-	service.sendFinalizeResponse(ctx, orderDAO, order, account, time.Now(), serialNumber, certPEM, nil, w)
+	service.sendFinalizeResponse(ctx, orderDAO, order, account, time.Now(), serialNumber, notAfter, certPEM, nil, w)
 
 	assertErrorType(t, w, common.ErrTypeServerInternal, http.StatusInternalServerError)
+	assert.Positive(t, mockFactory.certSaveCalls, "the certificate save failure must be reached")
 }
 
 func TestSendFinalizeResponse_OrderSaveFailure(t *testing.T) {
@@ -2200,12 +2233,15 @@ func TestSendFinalizeResponse_OrderSaveFailure(t *testing.T) {
 	}
 
 	serialNumber := "3039" // hex encoding of decimal 12345
-	certPEM := []byte("test-cert-pem")
+	notAfter := time.Now().Add(365 * 24 * time.Hour).UTC().Truncate(time.Second)
+	certPEM := leafPEMExpiring(t, notAfter)
 
 	w := httptest.NewRecorder()
-	service.sendFinalizeResponse(ctx, mockOrderDAO, order, account, time.Now(), serialNumber, certPEM, nil, w)
+	service.sendFinalizeResponse(ctx, mockOrderDAO, order, account, time.Now(), serialNumber, notAfter, certPEM, nil, w)
 
 	assertErrorType(t, w, common.ErrTypeServerInternal, http.StatusInternalServerError)
+	assert.Equal(t, 1, mockFactory.certSaveCalls, "the certificate must be saved before the order save")
+	assert.Equal(t, 1, mockFactory.orderDAOSaveCallCount, "the order save failure must be reached")
 }
 
 func TestOrderFinalizeHandler_OrderDAOCreationFailure(t *testing.T) {
@@ -2352,6 +2388,7 @@ type endorse01Fixture struct {
 	account  *entities.ACMEAccount
 	order    *entities.ACMEOrder
 	orderDAO qrdbsdk.GenericDAO[*entities.ACMEOrder]
+	authz    *entities.ACMEAuthorization
 	// endorsementRequest is the encoded QR request finalize presents;
 	// empty sends none.
 	endorsementRequest string
@@ -2386,9 +2423,9 @@ func newEndorse01FixtureValidatedBy(t *testing.T, challengeType string) *endorse
 	orderDAO, err := service.storageFactory.OrderDAO(account.ID)
 	require.NoError(t, err)
 	require.NoError(t, orderDAO.Save(context.Background(), order))
-	authorizeOrder(t, service, account, order, order.Identifiers[0], challengeType)
+	authz := authorizeOrder(t, service, account, order, order.Identifiers[0], challengeType)
 
-	return &endorse01Fixture{service: service, mockCA: mockCA, key: key, account: account, order: order, orderDAO: orderDAO}
+	return &endorse01Fixture{service: service, mockCA: mockCA, key: key, account: account, order: order, orderDAO: orderDAO, authz: authz}
 }
 
 // bindEAB records an endorse-01 external account binding for the fixture's
@@ -2396,7 +2433,9 @@ func newEndorse01FixtureValidatedBy(t *testing.T, challengeType string) *endorse
 func (f *endorse01Fixture) bindEAB(t *testing.T, manufacturer string) {
 	t.Helper()
 	ctx := context.Background()
-	binding := createTestEABBinding("endorse-kid-"+manufacturer, f.account.ID, entities.EABStatusUsed)
+	// A shared key ID has no tenant prefix, so the manufacturer's "id:" is
+	// left out of it (a colon names a tenant store, go-xkms#3070).
+	binding := createTestEABBinding("endorse-kid-"+strings.TrimPrefix(manufacturer, "id:"), f.account.ID, entities.EABStatusUsed)
 	binding.DeviceInfo = &entities.EABDeviceInfo{TPMManufacturer: manufacturer}
 	eabDAO, err := f.service.storageFactory.ExternalAccountBindingDAO()
 	require.NoError(t, err)

@@ -18,6 +18,8 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/stretchr/testify/assert"
+
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
 
 // Request-validation guards run before the TenantService check, and are
@@ -32,13 +34,13 @@ func TestCreateTenant_NilRequest(t *testing.T) {
 
 func TestCreateTenant_EmptyID(t *testing.T) {
 	svc := &XKMSService{}
-	_, err := svc.CreateTenant(systemCtx(), &transport.CreateTenantRequest{Name: "Acme"})
+	_, err := svc.CreateTenant(systemCtx(), &transport.CreateTenantRequest{AdminUsername: testutil.FirstBootTenantAdmin, AdminCertPEM: testutil.FirstAdminCertPEM(), Name: "Acme"})
 	assert.ErrorIs(t, err, ErrTenantIDRequired)
 }
 
 func TestCreateTenant_EmptyName(t *testing.T) {
 	svc := &XKMSService{}
-	_, err := svc.CreateTenant(systemCtx(), &transport.CreateTenantRequest{ID: "acme"})
+	_, err := svc.CreateTenant(systemCtx(), &transport.CreateTenantRequest{AdminUsername: testutil.FirstBootTenantAdmin, AdminCertPEM: testutil.FirstAdminCertPEM(), ID: "acme"})
 	assert.ErrorIs(t, err, ErrTenantNameRequired)
 }
 
@@ -47,7 +49,7 @@ func TestCreateTenant_EmptyName(t *testing.T) {
 // instead of falling back to direct barrier-registry operations.
 func TestCreateTenant_RequiresTenantService(t *testing.T) {
 	svc := &XKMSService{}
-	_, err := svc.CreateTenant(systemCtx(), &transport.CreateTenantRequest{ID: "acme", Name: "Acme"})
+	_, err := svc.CreateTenant(systemCtx(), &transport.CreateTenantRequest{AdminUsername: testutil.FirstBootTenantAdmin, AdminCertPEM: testutil.FirstAdminCertPEM(), ID: "acme", Name: "Acme"})
 	assert.ErrorIs(t, err, ErrTenantServiceNotConfigured)
 }
 

@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	xkmsmcp "github.com/jeremyhahn/go-xkms/pkg/api/mcp"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 )
@@ -39,18 +40,20 @@ import (
 // rather than against a JSON blob: what matters is that what this transport
 // sends is what the server-side struct actually receives.
 func TestImportKey_ParamsReachTheHandlerStruct(t *testing.T) {
-	var captured xkmsmcp.ImportKeyParams
+	var captured pb.ImportKeyRequest
 
 	addr, cleanup := startMockServer(t, func(req jsonrpcRequest) jsonrpcResponse {
 		if req.Method == "health" {
 			data, _ := json.Marshal(map[string]string{"status": "ok"})
 			return jsonrpcResponse{Result: data}
 		}
-		if err := json.Unmarshal(req.Params, &captured); err != nil {
+		if req.Method != "ImportKey" {
+			return jsonrpcResponse{ErrorText: "unexpected method " + req.Method}
+		}
+		if err := protoParams(req, &captured); err != nil {
 			return jsonrpcResponse{ErrorText: err.Error()}
 		}
-		data, _ := json.Marshal(transport.ImportKeyResponse{Success: true, KeyID: captured.KeyID})
-		return jsonrpcResponse{Result: data}
+		return protoResult(&pb.ImportKeyResponse{Success: true, KeyId: captured.GetKeyId()})
 	})
 	defer cleanup()
 
@@ -81,26 +84,85 @@ func TestImportKey_ParamsReachTheHandlerStruct(t *testing.T) {
 	require.True(t, resp.Success)
 
 	// The fatal one: without the key material the import cannot do anything.
-	assert.Equal(t, material, captured.WrappedKey,
-		"the wrapped key material must reach the handler's params struct")
+	assert.Equal(t, material, captured.GetWrappedKey(),
+		"the wrapped key material must reach the ImportKey request")
 
-	// The fields the mismatch silently dropped alongside it.
-	assert.Equal(t, 256, captured.AESKeySize, "aes_key_size must survive the hop")
-	assert.Equal(t, "SHA-256", captured.Hash, "hash must survive the hop")
-	assert.Equal(t, "p1", captured.Partition, "partition must survive the hop")
+	// The fields the mismatch silently dropped alongside it. aes_key_size
+	// has no ImportKeyRequest field: it travels as key_size when key_size is
+	// unset (TestImportKey_AESKeySizeTravelsAsKeySize).
+	assert.Equal(t, "SHA-256", captured.GetHash(), "hash must survive the hop")
+	assert.Equal(t, "p1", captured.GetPartition(), "partition must survive the hop")
 	require.NotNil(t, captured.Exportable, "exportable must survive the hop, or the control is present in the contract and unreachable")
-	assert.False(t, *captured.Exportable)
-	assert.True(t, captured.Sensitive, "sensitive must survive the hop")
+	assert.False(t, captured.GetExportable())
+	assert.True(t, captured.GetSensitive(), "sensitive must survive the hop")
 
 	// And the fields that already worked must keep working.
-	assert.Equal(t, "software", captured.Backend)
-	assert.Equal(t, "imported.example", captured.KeyID)
-	assert.Equal(t, "symmetric", captured.KeyType)
-	assert.Equal(t, 256, captured.KeySize)
-	assert.Equal(t, "P-256", captured.Curve)
-	assert.Equal(t, "RSAES_OAEP_SHA_256", captured.Algorithm)
-	assert.Equal(t, []byte("token"), captured.ImportToken)
-	assert.Equal(t, map[string]string{"origin": "test"}, captured.Metadata)
+	assert.Equal(t, "software", captured.GetBackend())
+	assert.Equal(t, "imported.example", captured.GetKeyId())
+	assert.Equal(t, "symmetric", captured.GetKeyType())
+	assert.Equal(t, int32(256), captured.GetKeySize())
+	assert.Equal(t, "P-256", captured.GetCurve())
+	assert.Equal(t, "RSAES_OAEP_SHA_256", captured.GetAlgorithm())
+	assert.Equal(t, []byte("token"), captured.GetImportToken())
+	assert.Equal(t, map[string]string{"origin": "test"}, captured.GetMetadata())
+}
+
+// TestImportKey_AESKeySizeTravelsAsKeySize pins that ImportKey over MCP still
+// sends the size a caller names only in aes_key_size. The derived MCP tool
+// carries the KeystoreService ImportKeyRequest message, which has key_size and
+// no aes_key_size field, and the service reads AESKeySize only as the fallback
+// for a symmetric key with no KeySize (pkg/xkms buildImportKeyAttributes): the
+// transport folds it into key_size on that one condition. Dropped, a 128-bit
+// key was imported as the AES-256 default.
+func TestImportKey_AESKeySizeTravelsAsKeySize(t *testing.T) {
+	var captured pb.ImportKeyRequest
+	addr, cleanup := startMockServer(t, func(req jsonrpcRequest) jsonrpcResponse {
+		if req.Method == "health" {
+			data, _ := json.Marshal(map[string]string{"status": "ok"})
+			return jsonrpcResponse{Result: data}
+		}
+		if req.Method != "ImportKey" {
+			return jsonrpcResponse{ErrorText: "unexpected method " + req.Method}
+		}
+		captured.Reset()
+		if err := protoParams(req, &captured); err != nil {
+			return jsonrpcResponse{ErrorText: err.Error()}
+		}
+		return protoResult(&pb.ImportKeyResponse{Success: true, KeyId: captured.GetKeyId()})
+	})
+	defer cleanup()
+
+	tr := connectToMockServer(t, addr)
+	defer tr.Close()
+
+	cases := []struct {
+		name       string
+		keyType    string
+		keySize    int
+		aesKeySize int
+		want       int32
+	}{
+		{name: "symmetric, aes_key_size only", keyType: "symmetric", aesKeySize: 128, want: 128},
+		{name: "aes, aes_key_size only", keyType: "aes", aesKeySize: 192, want: 192},
+		{name: "key_size wins", keyType: "symmetric", keySize: 256, aesKeySize: 128, want: 256},
+		{name: "asymmetric ignores aes_key_size", keyType: "rsa", aesKeySize: 128, want: 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resp, err := tr.ImportKey(context.Background(), &transport.ImportKeyRequest{
+				Backend:            "software",
+				KeyID:              "imported.size",
+				KeyType:            tc.keyType,
+				KeySize:            tc.keySize,
+				AESKeySize:         tc.aesKeySize,
+				WrappedKeyMaterial: []byte{0x01},
+				Algorithm:          "RSAES_OAEP_SHA_256",
+			})
+			require.NoError(t, err)
+			require.True(t, resp.Success)
+			assert.Equal(t, tc.want, captured.GetKeySize())
+		})
+	}
 }
 
 // TestImportKey_ParamsAndRequestAgreeOnFieldNames locks the contract go-xkms

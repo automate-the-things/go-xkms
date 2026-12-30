@@ -25,6 +25,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/secrettest"
 
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	pkcs11backend "github.com/jeremyhahn/go-xkms/pkg/backend/pkcs11"
 	"github.com/jeremyhahn/go-xkms/pkg/pivcert"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -67,6 +68,7 @@ func requirePKCS11PIV(t *testing.T) func() {
 	require.NoError(t, err, "failed to create xkms PKCS11 backend")
 
 	err = xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit: audittest.Discard{},
 		Backends: map[string]xkms.Backend{
 			pivBackendPKCS11: ks,
 		},

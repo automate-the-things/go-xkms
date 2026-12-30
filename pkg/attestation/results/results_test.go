@@ -20,7 +20,9 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -191,6 +193,116 @@ func TestIssuer_LaunchLogJudgedInBootLayer(t *testing.T) {
 	}
 }
 
+// TestIssuer_JudgedIMAListInBootLayer: once a judged IMA list replaces the
+// fixed comparison of register 10, its check is part of the boot layer's
+// basis, so a forged file contraindicates the signed boot result and a
+// list that does not pass never leaves it affirming. An unanchored list,
+// which left register 10 in the fixed comparison, does not change it.
+func TestIssuer_JudgedIMAListInBootLayer(t *testing.T) {
+	iss, _ := newIssuer(t)
+	for name, tc := range map[string]struct {
+		m       *appraisal.IMAMeasurements
+		outcome appraisal.AppraisalOutcome
+		want    Value
+	}{
+		"judged, forged file":   {&appraisal.IMAMeasurements{Class: "measured"}, appraisal.AppraisalForged, ValueContraindicated},
+		"judged, unknown file":  {&appraisal.IMAMeasurements{Class: "measured"}, appraisal.AppraisalAbsent, ValueWarning},
+		"judged, pass":          {&appraisal.IMAMeasurements{Class: "measured"}, appraisal.AppraisalPass, ValueAffirming},
+		"unanchored":            {&appraisal.IMAMeasurements{Class: "declared", Unanchored: true}, appraisal.AppraisalAbsent, ValueAffirming},
+		"unanchored, malformed": {&appraisal.IMAMeasurements{Class: "declared", Unanchored: true}, appraisal.AppraisalForged, ValueContraindicated},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ar := tpmAppraisal()
+			ar.IMAMeasurements = tc.m
+			ar.Checks = append(ar.Checks, check(appraisal.AppraisalCheckIMALog, tc.outcome))
+			rs, err := iss.Results("acme", ar)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(rs) != 3 || rs[1].Layer != LayerBoot || rs[2].Layer != LayerOS {
+				t.Fatalf("results = %+v, want hardware, boot and os layers", rs)
+			}
+			if got := rs[1].TrustVector.Executables; got != tc.want {
+				t.Fatalf("boot executables = %v, want %v (basis %+v)", got, tc.want, rs[1].Basis.Checks)
+			}
+		})
+	}
+}
+
+// TestIssuer_ResultsNameTheirAppraisal: every signed result of an
+// appraisal that issues an os result, that result included, names the
+// appraisal it was issued for, so a relying
+// party ties the os result to the quote and boot results of the same
+// appraisal and an audit finds the stored result.
+func TestIssuer_ResultsNameTheirAppraisal(t *testing.T) {
+	iss, _ := newIssuer(t)
+	ar := tpmAppraisal()
+	ar.ID = "appraisal-1"
+	ar.IMAMeasurements = &appraisal.IMAMeasurements{Class: "measured"}
+	ar.Checks = append(ar.Checks, check(appraisal.AppraisalCheckIMALog, appraisal.AppraisalPass))
+	rs, err := iss.Results("acme", ar)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rs) != 3 || rs[2].Layer != LayerOS {
+		t.Fatalf("results = %+v, want hardware, boot and os layers", rs)
+	}
+	for _, r := range rs {
+		if r.Appraisal != "appraisal-1" {
+			t.Fatalf("%s result names appraisal %q, want %q", r.Layer, r.Appraisal, "appraisal-1")
+		}
+	}
+
+	// An appraisal without an IMA list issues no os result: its results
+	// carry no shared identifier, so their payload is as before (#3471).
+	ar = tpmAppraisal()
+	ar.ID = "appraisal-2"
+	rs, err = iss.Results("acme", ar)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rs {
+		if r.Layer == LayerOS || r.Appraisal != "" {
+			t.Fatalf("%s result names appraisal %q, want no os result and no appraisal", r.Layer, r.Appraisal)
+		}
+		payload, err := json.Marshal(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(payload), `"appraisal"`) {
+			t.Fatalf("%s payload = %s, want no appraisal member", r.Layer, payload)
+		}
+	}
+}
+
+// TestIssuer_ResetRegister10FirmwareContradiction: the appraisal of a quote
+// whose register 10 is at reset while the firmware log extended it returns
+// event-log forged beside an unanchored list (#3395,
+// TestAppraise_ResetRegister10KeepsTheFirmwareComparison). The signed boot
+// result is then contraindicated: the unanchored list leaves the boot
+// layer, the firmware contradiction does not.
+func TestIssuer_ResetRegister10FirmwareContradiction(t *testing.T) {
+	iss, _ := newIssuer(t)
+	ar := tpmAppraisal()
+	for i := range ar.Checks {
+		if ar.Checks[i].Name == appraisal.AppraisalCheckEventLog {
+			ar.Checks[i].Outcome = appraisal.AppraisalForged
+		}
+	}
+	ar.IMAMeasurements = &appraisal.IMAMeasurements{Class: "declared", Unanchored: true}
+	ar.Checks = append(ar.Checks, check(appraisal.AppraisalCheckIMALog, appraisal.AppraisalAbsent))
+	rs, err := iss.Results("acme", ar)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rs) != 3 || rs[1].Layer != LayerBoot {
+		t.Fatalf("results = %+v, want hardware, boot and os layers", rs)
+	}
+	if got := rs[1].TrustVector.Executables; got != ValueContraindicated {
+		t.Fatalf("boot executables = %v, want contraindicated (basis %+v)", got, rs[1].Basis.Checks)
+	}
+}
+
 func TestIssuer_AndroidClassAndHardwareOnly(t *testing.T) {
 	iss, _ := newIssuer(t)
 	ar := &appraisal.AttestationResult{
@@ -236,6 +348,66 @@ func TestIssueAndVerify(t *testing.T) {
 		if r.Layer != layer || r.Status != TierAffirming || r.Class != ClassTPM2 || len(r.Basis.Checks) == 0 {
 			t.Fatalf("verified %s result = %+v", layer, r)
 		}
+	}
+}
+
+// TestIssueAndVerify_OSResult: an appraisal given an IMA list issues a
+// signed os result carrying the list's claims and its check, anchored or
+// not, so an unanchored list and no list never read alike; an appraisal
+// with no list issues none.
+func TestIssueAndVerify_OSResult(t *testing.T) {
+	iss, key := newIssuer(t)
+	for name, tc := range map[string]struct {
+		m       *appraisal.IMAMeasurements
+		outcome appraisal.AppraisalOutcome
+		want    Value
+		status  Tier
+	}{
+		"anchored":   {&appraisal.IMAMeasurements{Class: "measured", Entries: 4, Proven: 4, Matched: 3, BootAggregate: "matched"}, appraisal.AppraisalPass, ValueAffirming, TierAffirming},
+		"unanchored": {&appraisal.IMAMeasurements{Class: "declared", Unanchored: true, Entries: 4, Unjudged: 4}, appraisal.AppraisalAbsent, ValueWarning, TierWarning},
+		"absent":     {nil, "", ValueNoClaim, TierNone},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ar := tpmAppraisal()
+			ar.IMAMeasurements = tc.m
+			if tc.m != nil {
+				ar.Checks = append(ar.Checks, check(appraisal.AppraisalCheckIMALog, tc.outcome))
+				ar.IMAPolicyExceptions = []string{"/var/cache/"}
+			}
+			tokens, err := iss.IssueResults("acme", ar)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var os *Result
+			for _, token := range tokens {
+				r, err := Verify(token, key.Public(), es256, fixedAt.Add(time.Minute))
+				if err != nil {
+					t.Fatalf("Verify: %v", err)
+				}
+				if r.Layer == LayerOS {
+					os = r
+				}
+			}
+			if tc.m == nil {
+				if os != nil || len(tokens) != 2 {
+					t.Fatalf("no list issued %d tokens, os result %+v; want no os result", len(tokens), os)
+				}
+				return
+			}
+			if os == nil {
+				t.Fatalf("issued %d tokens, want an os result", len(tokens))
+			}
+			if os.TrustVector.Executables != tc.want || os.Status != tc.status {
+				t.Fatalf("os executables %v status %v, want %v %v", os.TrustVector.Executables, os.Status, tc.want, tc.status)
+			}
+			if len(os.Basis.Checks) != 1 || os.Basis.Checks[0].Name != appraisal.AppraisalCheckIMALog || os.Basis.Checks[0].Outcome != tc.outcome {
+				t.Fatalf("os basis checks = %+v, want the ima-log check", os.Basis.Checks)
+			}
+			m := os.Basis.IMAMeasurements
+			if m == nil || !reflect.DeepEqual(m, tc.m) || len(os.Basis.IMAPolicyExceptions) != 1 {
+				t.Fatalf("os claims = %+v, %q; want %+v and the exceptions", m, os.Basis.IMAPolicyExceptions, tc.m)
+			}
+		})
 	}
 }
 

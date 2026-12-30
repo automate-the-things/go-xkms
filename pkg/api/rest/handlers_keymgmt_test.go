@@ -27,6 +27,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/rest/wire"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
@@ -40,6 +41,7 @@ func newKeyManagementRESTFixture(t *testing.T) *keyVersionRESTFixture {
 	store, err := keypolicy.NewStore(testutil.NewMemoryDAOFactory())
 	require.NoError(t, err)
 	f.svc.SetKeyPolicyStore(store)
+	f.svc.SetKeyUseAuditLogger(&audittest.Recorder{})
 
 	server := &Server{handlers: f.handlers()}
 	for _, spec := range Routes() {

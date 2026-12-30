@@ -29,6 +29,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/internal/platformcaller"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/tpm2"
@@ -84,6 +85,7 @@ func setupPIVTest(t *testing.T, backendName string) func() {
 
 	// Initialize XKMS service
 	err = xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit: audittest.Discard{},
 		Backends: map[string]xkms.Backend{
 			backendName: ks,
 		},
@@ -153,6 +155,7 @@ func requireTPM2PIV(t *testing.T) func() {
 	require.NoError(t, err, "failed to create software xkms backend")
 
 	err = xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit: audittest.Discard{},
 		Backends: map[string]xkms.Backend{
 			pivBackendTPM2:     ks,
 			pivBackendSoftware: softwareKS,
@@ -726,6 +729,7 @@ func TestIntegration_PIV_MultiBackend(t *testing.T) {
 
 	// Initialize XKMS with all backends
 	err = xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       backends,
 		DefaultBackend: pivBackendSoftware,
 	})

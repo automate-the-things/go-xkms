@@ -45,6 +45,14 @@ func (l *sdkIssuanceLog) AppendIssued(_ context.Context, entry *xkms.TrustedCAIs
 
 func newSDKLoggedCA(t *testing.T, log xkms.TrustedCAIssuanceLog) (xkms.TrustedCA, error) {
 	t.Helper()
+	config := xkms.DefaultMultiIdentityCAConfig()
+	config.Identity[0].Subject.CommonName = "SDK Logged Root CA"
+	config.Identity[0].Keys[0].KeyType = "CA"
+	return newSDKLoggedCAWithConfig(t, config, log)
+}
+
+func newSDKLoggedCAWithConfig(t *testing.T, config *xkms.TrustedCAMultiIdentityConfig, log xkms.TrustedCAIssuanceLog) (xkms.TrustedCA, error) {
+	t.Helper()
 	sw, err := xkms.NewSoftwareBackend(&xkms.SoftwareBackendConfig{KeyStorage: xkms.NewStorageMemory()})
 	if err != nil {
 		t.Fatalf("software backend: %v", err)
@@ -57,10 +65,6 @@ func newSDKLoggedCA(t *testing.T, log xkms.TrustedCAIssuanceLog) (xkms.TrustedCA
 	if err != nil {
 		t.Fatalf("cert store: %v", err)
 	}
-	config := xkms.DefaultMultiIdentityCAConfig()
-	config.Identity[0].Subject.CommonName = "SDK Logged Root CA"
-	config.Identity[0].Keys[0].KeyType = "CA"
-
 	trustedCA, err := xkms.NewTrustedCAFromMultiIdentityConfig(&xkms.TrustedCAMultiIdentityParams{
 		Config:   config,
 		KeyStore: keyStore,
