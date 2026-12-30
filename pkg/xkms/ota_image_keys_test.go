@@ -102,7 +102,7 @@ func TestCreateOTAImageKey_OneKeyPerBoard(t *testing.T) {
 
 func TestCreateOTAImageKey_Errors(t *testing.T) {
 	svc := setupDeriveService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	_, err := svc.CreateOTAImageKey(ctx, nil)
 	assert.ErrorIs(t, err, ErrNilConfig)
@@ -158,7 +158,7 @@ func TestRotateOTAImageKey_OldVersionStillVerifies(t *testing.T) {
 
 func TestRotateOTAImageKey_Errors(t *testing.T) {
 	svc := setupDeriveService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	_, err := svc.RotateOTAImageKey(ctx, nil)
 	assert.ErrorIs(t, err, ErrNilConfig)
@@ -175,7 +175,7 @@ func TestRotateOTAImageKey_Errors(t *testing.T) {
 
 func TestRotateOTAImageKey_RefusesANonES256Key(t *testing.T) {
 	svc := setupDeriveService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 	keyID, err := OTAImageKeyID("cm4")
 	require.NoError(t, err)
 	genKey(t, svc, "", keyID, "rsa", 2048)
@@ -257,7 +257,7 @@ func TestOTAImageKey_NonExtractableBackend(t *testing.T) {
 
 func TestOTAImageKey_NonExtractableBackendRefusesANonES256Key(t *testing.T) {
 	svc := setupNonExtractableService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 	keyID, err := OTAImageKeyID("cm4")
 	require.NoError(t, err)
 	genKey(t, svc, "", keyID, "rsa", 2048)

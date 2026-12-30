@@ -47,7 +47,11 @@ func (s *XKMSService) GetCertificate(ctx context.Context, backendName, keyID str
 	metricsBackend := s.metricsBackendName(backendName)
 	defer func() { recordServiceOp(metrics.OpGet, metricsBackend, start, err) }()
 
-	b, err := s.resolveTenantBackend(backendName, scopedTenantIDFromContext(ctx))
+	scopedTenant, err := scopedTenantIDFromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	b, err := s.resolveTenantBackend(backendName, scopedTenant)
 	if err != nil {
 		return nil, err
 	}
@@ -114,7 +118,11 @@ func (s *XKMSService) DeleteCertificate(ctx context.Context, backendName, keyID 
 	metricsBackend := s.metricsBackendName(backendName)
 	defer func() { recordServiceOp(metrics.OpDelete, metricsBackend, start, err) }()
 
-	b, err := s.resolveTenantBackend(backendName, scopedTenantIDFromContext(ctx))
+	scopedTenant, err := scopedTenantIDFromContext(ctx)
+	if err != nil {
+		return err
+	}
+	b, err := s.resolveTenantBackend(backendName, scopedTenant)
 	if err != nil {
 		return err
 	}
@@ -142,7 +150,11 @@ func (s *XKMSService) CertificateExists(ctx context.Context, backendName, keyID 
 	metricsBackend := s.metricsBackendName(backendName)
 	defer func() { recordServiceOp(metrics.OpGet, metricsBackend, start, err) }()
 
-	b, err := s.resolveTenantBackend(backendName, scopedTenantIDFromContext(ctx))
+	scopedTenant, err := scopedTenantIDFromContext(ctx)
+	if err != nil {
+		return false, err
+	}
+	b, err := s.resolveTenantBackend(backendName, scopedTenant)
 	if err != nil {
 		return false, err
 	}
@@ -164,7 +176,11 @@ func (s *XKMSService) ListCertificates(ctx context.Context, backendName string, 
 	metricsBackend := s.metricsBackendName(backendName)
 	defer func() { recordServiceOp(metrics.OpList, metricsBackend, start, err) }()
 
-	b, err := s.resolveTenantBackend(backendName, scopedTenantIDFromContext(ctx))
+	scopedTenant, err := scopedTenantIDFromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	b, err := s.resolveTenantBackend(backendName, scopedTenant)
 	if err != nil {
 		return nil, err
 	}
@@ -260,7 +276,11 @@ func (s *XKMSService) GetCertificateChain(ctx context.Context, backendName, keyI
 	metricsBackend := s.metricsBackendName(backendName)
 	defer func() { recordServiceOp(metrics.OpGet, metricsBackend, start, err) }()
 
-	b, err := s.resolveTenantBackend(backendName, scopedTenantIDFromContext(ctx))
+	scopedTenant, err := scopedTenantIDFromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	b, err := s.resolveTenantBackend(backendName, scopedTenant)
 	if err != nil {
 		return nil, err
 	}
@@ -295,7 +315,11 @@ func (s *XKMSService) GetTLSCertificate(ctx context.Context, backendName, keyID 
 	metricsBackend := s.metricsBackendName(backendName)
 	defer func() { recordServiceOp(metrics.OpGet, metricsBackend, start, err) }()
 
-	b, err := s.resolveTenantBackend(backendName, scopedTenantIDFromContext(ctx))
+	scopedTenant, err := scopedTenantIDFromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	b, err := s.resolveTenantBackend(backendName, scopedTenant)
 	if err != nil {
 		return nil, err
 	}

@@ -34,10 +34,10 @@ func TestGetCertificate_Success(t *testing.T) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 	cert := createTestCert(t, "cert-key", key)
-	err = software.SaveCert(context.Background(), "cert-key", cert)
+	err = software.SaveCert(systemCtx(), "cert-key", cert)
 	require.NoError(t, err)
 
-	resp, err := svc.GetCertificate(context.Background(), "software", "cert-key")
+	resp, err := svc.GetCertificate(systemCtx(), "software", "cert-key")
 	require.NoError(t, err)
 	assert.Equal(t, "cert-key", resp.KeyID)
 	assert.Contains(t, resp.CertificatePEM, "BEGIN CERTIFICATE")
@@ -111,13 +111,13 @@ func TestDeleteCertificate_Success(t *testing.T) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 	cert := createTestCert(t, "del-cert", key)
-	err = software.SaveCert(context.Background(), "del-cert", cert)
+	err = software.SaveCert(systemCtx(), "del-cert", cert)
 	require.NoError(t, err)
 
-	err = svc.DeleteCertificate(context.Background(), "software", "del-cert")
+	err = svc.DeleteCertificate(systemCtx(), "software", "del-cert")
 	require.NoError(t, err)
 
-	_, err = software.GetCert(context.Background(), "del-cert")
+	_, err = software.GetCert(systemCtx(), "del-cert")
 	require.Error(t, err)
 }
 
@@ -140,10 +140,10 @@ func TestServicerCertificateExists_True(t *testing.T) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 	cert := createTestCert(t, "exists-cert", key)
-	err = software.SaveCert(context.Background(), "exists-cert", cert)
+	err = software.SaveCert(systemCtx(), "exists-cert", cert)
 	require.NoError(t, err)
 
-	exists, err := svc.CertificateExists(context.Background(), "software", "exists-cert")
+	exists, err := svc.CertificateExists(systemCtx(), "software", "exists-cert")
 	require.NoError(t, err)
 	assert.True(t, exists)
 }
@@ -153,7 +153,7 @@ func TestServicerCertificateExists_False(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	exists, err := svc.CertificateExists(context.Background(), "software", "nope")
+	exists, err := svc.CertificateExists(systemCtx(), "software", "nope")
 	require.NoError(t, err)
 	assert.False(t, exists)
 }
@@ -169,10 +169,10 @@ func TestListCertificates_Success(t *testing.T) {
 	require.NoError(t, err)
 	cert1 := createTestCert(t, "list-cert-1", key)
 	cert2 := createTestCert(t, "list-cert-2", key)
-	require.NoError(t, software.SaveCert(context.Background(), "list-cert-1", cert1))
-	require.NoError(t, software.SaveCert(context.Background(), "list-cert-2", cert2))
+	require.NoError(t, software.SaveCert(systemCtx(), "list-cert-1", cert1))
+	require.NoError(t, software.SaveCert(systemCtx(), "list-cert-2", cert2))
 
-	resp, err := svc.ListCertificates(context.Background(), "software")
+	resp, err := svc.ListCertificates(systemCtx(), "software")
 	require.NoError(t, err)
 	assert.Len(t, resp.Certificates, 2)
 }
@@ -182,7 +182,7 @@ func TestListCertificates_Empty(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	resp, err := svc.ListCertificates(context.Background(), "software")
+	resp, err := svc.ListCertificates(systemCtx(), "software")
 	require.NoError(t, err)
 	assert.Empty(t, resp.Certificates)
 }
@@ -234,9 +234,9 @@ func TestGetTLSCertificate_Success(t *testing.T) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 	cert := createTestCert(t, "tls-cert", key)
-	require.NoError(t, software.SaveCert(context.Background(), "tls-cert", cert))
+	require.NoError(t, software.SaveCert(systemCtx(), "tls-cert", cert))
 
-	resp, err := svc.GetTLSCertificate(context.Background(), "software", "tls-cert")
+	resp, err := svc.GetTLSCertificate(systemCtx(), "software", "tls-cert")
 	require.NoError(t, err)
 	assert.Equal(t, "tls-cert", resp.KeyID)
 	assert.Contains(t, resp.CertificatePEM, "BEGIN CERTIFICATE")
@@ -255,12 +255,12 @@ func TestGetTLSCertificate_WithChain(t *testing.T) {
 	require.NoError(t, err)
 	leaf := createTestCert(t, "tls-chain-cert", key)
 	intermediate := createTestCert(t, "tls-chain-intermediate", key)
-	require.NoError(t, software.SaveCert(context.Background(), "tls-chain-cert", leaf))
+	require.NoError(t, software.SaveCert(systemCtx(), "tls-chain-cert", leaf))
 	software.certChain = map[string][]*x509.Certificate{
 		"tls-chain-cert": {intermediate},
 	}
 
-	resp, err := svc.GetTLSCertificate(context.Background(), "software", "tls-chain-cert")
+	resp, err := svc.GetTLSCertificate(systemCtx(), "software", "tls-chain-cert")
 	require.NoError(t, err)
 	assert.Equal(t, "tls-chain-cert", resp.KeyID)
 	assert.Contains(t, resp.CertificatePEM, "BEGIN CERTIFICATE")

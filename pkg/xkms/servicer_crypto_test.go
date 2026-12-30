@@ -38,14 +38,14 @@ func TestSign_ECDSA_Success(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = software.GenerateECDSA(context.Background(), &types.KeyAttributes{
+	_, err = software.GenerateECDSA(systemCtx(), &types.KeyAttributes{
 		CN:            "sign-ecdsa",
 		KeyAlgorithm:  x509.ECDSA,
 		ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()},
 	})
 	require.NoError(t, err)
 
-	resp, err := svc.Sign(context.Background(), &transport.SignRequest{
+	resp, err := svc.Sign(systemCtx(), &transport.SignRequest{
 		Backend: "software",
 		KeyID:   "sign-ecdsa",
 		Data:    []byte("hello world"),
@@ -65,7 +65,7 @@ func TestSign_RefusesAStoreOtherThanTheCallerChecked(t *testing.T) {
 	setupService(t)
 	svc, err := Get()
 	require.NoError(t, err)
-	ctx := context.Background()
+	ctx := systemCtx()
 	attrs := func() *types.KeyAttributes {
 		return &types.KeyAttributes{CN: "image-key", KeyAlgorithm: x509.ECDSA, ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()}}
 	}
@@ -104,7 +104,7 @@ func TestSign_RSA_Success(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = software.GenerateRSA(context.Background(), &types.KeyAttributes{
+	_, err = software.GenerateRSA(systemCtx(), &types.KeyAttributes{
 		CN:           "sign-rsa",
 		KeyAlgorithm: x509.RSA,
 		RSAAttributes: &types.RSAAttributes{
@@ -113,7 +113,7 @@ func TestSign_RSA_Success(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	resp, err := svc.Sign(context.Background(), &transport.SignRequest{
+	resp, err := svc.Sign(systemCtx(), &transport.SignRequest{
 		Backend: "software",
 		KeyID:   "sign-rsa",
 		Data:    []byte("hello world"),
@@ -127,9 +127,9 @@ func TestSign_Ed25519_RoundTrip(t *testing.T) {
 	software, _ := setupService(t)
 	svc, err := Get()
 	require.NoError(t, err)
-	ctx := context.Background()
+	ctx := systemCtx()
 
-	_, err = software.GenerateEd25519(context.Background(), &types.KeyAttributes{
+	_, err = software.GenerateEd25519(systemCtx(), &types.KeyAttributes{
 		CN:           "sign-ed25519",
 		KeyAlgorithm: x509.Ed25519,
 	})
@@ -163,13 +163,13 @@ func TestVerify_Ed25519_InvalidSignature(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = software.GenerateEd25519(context.Background(), &types.KeyAttributes{
+	_, err = software.GenerateEd25519(systemCtx(), &types.KeyAttributes{
 		CN:           "verify-ed25519-bad",
 		KeyAlgorithm: x509.Ed25519,
 	})
 	require.NoError(t, err)
 
-	verifyResp, err := svc.Verify(context.Background(), &transport.VerifyRequest{
+	verifyResp, err := svc.Verify(systemCtx(), &transport.VerifyRequest{
 		Backend:   "software",
 		KeyID:     "verify-ed25519-bad",
 		Data:      []byte("data"),
@@ -187,7 +187,7 @@ func TestSignVerify_Ed25519_DigestRefused(t *testing.T) {
 	software, _ := setupService(t)
 	svc, err := Get()
 	require.NoError(t, err)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	_, err = software.GenerateEd25519(ctx, &types.KeyAttributes{
 		CN:           "ed25519-digest",
@@ -224,7 +224,7 @@ func TestSign_Ed25519ctx_RoundTrip(t *testing.T) {
 	software, _ := setupService(t)
 	svc, err := Get()
 	require.NoError(t, err)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	_, err = software.GenerateEd25519(ctx, &types.KeyAttributes{
 		CN:           "sign-ed25519ctx",
@@ -272,7 +272,7 @@ func TestSign_Ed25519ph_RoundTrip(t *testing.T) {
 	software, _ := setupService(t)
 	svc, err := Get()
 	require.NoError(t, err)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	_, err = software.GenerateEd25519(ctx, &types.KeyAttributes{
 		CN:           "sign-ed25519ph",
@@ -310,7 +310,7 @@ func TestVerify_Ed25519ctx_WrongContextFails(t *testing.T) {
 	software, _ := setupService(t)
 	svc, err := Get()
 	require.NoError(t, err)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	_, err = software.GenerateEd25519(ctx, &types.KeyAttributes{
 		CN:           "sign-ed25519ctx-mismatch",
@@ -394,14 +394,14 @@ func TestVerify_RSA_InvalidSignature(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = software.GenerateRSA(context.Background(), &types.KeyAttributes{
+	_, err = software.GenerateRSA(systemCtx(), &types.KeyAttributes{
 		CN:            "verify-rsa-bad",
 		KeyAlgorithm:  x509.RSA,
 		RSAAttributes: &types.RSAAttributes{KeySize: 2048},
 	})
 	require.NoError(t, err)
 
-	verifyResp, err := svc.Verify(context.Background(), &transport.VerifyRequest{
+	verifyResp, err := svc.Verify(systemCtx(), &transport.VerifyRequest{
 		Backend:   "software",
 		KeyID:     "verify-rsa-bad",
 		Data:      []byte("data"),
@@ -456,9 +456,9 @@ func TestVerify_ECDSA_RoundTrip(t *testing.T) {
 	software, _ := setupService(t)
 	svc, err := Get()
 	require.NoError(t, err)
-	ctx := context.Background()
+	ctx := systemCtx()
 
-	_, err = software.GenerateECDSA(context.Background(), &types.KeyAttributes{
+	_, err = software.GenerateECDSA(systemCtx(), &types.KeyAttributes{
 		CN:            "verify-ecdsa",
 		KeyAlgorithm:  x509.ECDSA,
 		ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()},
@@ -491,14 +491,14 @@ func TestVerify_ECDSA_InvalidSignature(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = software.GenerateECDSA(context.Background(), &types.KeyAttributes{
+	_, err = software.GenerateECDSA(systemCtx(), &types.KeyAttributes{
 		CN:            "verify-bad",
 		KeyAlgorithm:  x509.ECDSA,
 		ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()},
 	})
 	require.NoError(t, err)
 
-	verifyResp, err := svc.Verify(context.Background(), &transport.VerifyRequest{
+	verifyResp, err := svc.Verify(systemCtx(), &transport.VerifyRequest{
 		Backend:   "software",
 		KeyID:     "verify-bad",
 		Data:      []byte("data"),
@@ -513,9 +513,9 @@ func TestVerify_RSA_RoundTrip(t *testing.T) {
 	software, _ := setupService(t)
 	svc, err := Get()
 	require.NoError(t, err)
-	ctx := context.Background()
+	ctx := systemCtx()
 
-	_, err = software.GenerateRSA(context.Background(), &types.KeyAttributes{
+	_, err = software.GenerateRSA(systemCtx(), &types.KeyAttributes{
 		CN:            "verify-rsa",
 		KeyAlgorithm:  x509.RSA,
 		RSAAttributes: &types.RSAAttributes{KeySize: 2048},
@@ -605,14 +605,14 @@ func TestEncryptAsym_RSA_Success(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = software.GenerateRSA(context.Background(), &types.KeyAttributes{
+	_, err = software.GenerateRSA(systemCtx(), &types.KeyAttributes{
 		CN:            "encrypt-rsa",
 		KeyAlgorithm:  x509.RSA,
 		RSAAttributes: &types.RSAAttributes{KeySize: 2048},
 	})
 	require.NoError(t, err)
 
-	resp, err := svc.EncryptAsym(context.Background(), &transport.EncryptAsymRequest{
+	resp, err := svc.EncryptAsym(systemCtx(), &transport.EncryptAsymRequest{
 		Backend:   "software",
 		KeyID:     "encrypt-rsa",
 		Plaintext: []byte("secret message"),
@@ -626,14 +626,14 @@ func TestEncryptAsym_NonRSAKey(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = software.GenerateECDSA(context.Background(), &types.KeyAttributes{
+	_, err = software.GenerateECDSA(systemCtx(), &types.KeyAttributes{
 		CN:            "encrypt-ec",
 		KeyAlgorithm:  x509.ECDSA,
 		ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()},
 	})
 	require.NoError(t, err)
 
-	_, err = svc.EncryptAsym(context.Background(), &transport.EncryptAsymRequest{
+	_, err = svc.EncryptAsym(systemCtx(), &transport.EncryptAsymRequest{
 		Backend:   "software",
 		KeyID:     "encrypt-ec",
 		Plaintext: []byte("secret"),
@@ -684,7 +684,7 @@ func TestDecrypt_OAEPUnnamedHashMatchesTheEncryptHalf(t *testing.T) {
 	ciphertext, err := rsa.EncryptOAEP(sha256.New(), rand.Reader, pub, plaintext, nil)
 	require.NoError(t, err)
 
-	resp, err := svc.Decrypt(context.Background(), &transport.DecryptRequest{
+	resp, err := svc.Decrypt(systemCtx(), &transport.DecryptRequest{
 		Backend:    "software",
 		KeyID:      "oaep-default-digest",
 		Ciphertext: ciphertext,
@@ -712,7 +712,7 @@ func TestDecrypt_OAEPHonoursAnExplicitStrongHash(t *testing.T) {
 	ciphertext, err := rsa.EncryptOAEP(crypto.SHA512.New(), rand.Reader, pub, plaintext, nil)
 	require.NoError(t, err)
 
-	resp, err := svc.Decrypt(context.Background(), &transport.DecryptRequest{
+	resp, err := svc.Decrypt(systemCtx(), &transport.DecryptRequest{
 		Backend:    "software",
 		KeyID:      "oaep-explicit-digest",
 		Ciphertext: ciphertext,
@@ -724,7 +724,7 @@ func TestDecrypt_OAEPHonoursAnExplicitStrongHash(t *testing.T) {
 
 	// The same ciphertext with a different digest named must fail, which is
 	// what proves the name reached rsa.OAEPOptions rather than being ignored.
-	_, err = svc.Decrypt(context.Background(), &transport.DecryptRequest{
+	_, err = svc.Decrypt(systemCtx(), &transport.DecryptRequest{
 		Backend:    "software",
 		KeyID:      "oaep-explicit-digest",
 		Ciphertext: ciphertext,
@@ -767,7 +767,7 @@ func TestDecrypt_OAEPRejectsSHA1(t *testing.T) {
 	}
 
 	for _, name := range []string{"SHA-1", "sha1", "1"} {
-		_, err := svc.Decrypt(context.Background(), &transport.DecryptRequest{
+		_, err := svc.Decrypt(systemCtx(), &transport.DecryptRequest{
 			Backend:    "software",
 			KeyID:      "oaep-sha1-decrypt",
 			Ciphertext: ciphertext,
@@ -794,7 +794,7 @@ func TestDecrypt_OAEPRejectsTheNoneSentinel(t *testing.T) {
 	ciphertext, err := rsa.EncryptOAEP(sha256.New(), rand.Reader, pub, []byte("x"), nil)
 	require.NoError(t, err)
 
-	_, err = svc.Decrypt(context.Background(), &transport.DecryptRequest{
+	_, err = svc.Decrypt(systemCtx(), &transport.DecryptRequest{
 		Backend:    "software",
 		KeyID:      "oaep-none-hash",
 		Ciphertext: ciphertext,
@@ -959,7 +959,7 @@ func TestDeriveKeyECDH_RawIsTheUnmodifiedSharedSecret(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, secret, 32, "P-256 ECDH yields a 32-byte shared secret")
 
-	resp, err := svc.DeriveKeyECDH(context.Background(), &transport.DeriveKeyECDHRequest{
+	resp, err := svc.DeriveKeyECDH(systemCtx(), &transport.DeriveKeyECDHRequest{
 		Backend:       "software",
 		KeyID:         "ecdh-base-key",
 		PeerPublicKey: peer.PublicKey().Bytes(),
@@ -973,7 +973,7 @@ func TestDeriveKeyECDH_RawIsTheUnmodifiedSharedSecret(t *testing.T) {
 	// The same request without the RAW name must not produce the same bytes,
 	// which is what proves the name selected the behaviour rather than the
 	// derivation being a no-op for every algorithm.
-	hkdfResp, err := svc.DeriveKeyECDH(context.Background(), &transport.DeriveKeyECDHRequest{
+	hkdfResp, err := svc.DeriveKeyECDH(systemCtx(), &transport.DeriveKeyECDHRequest{
 		Backend:       "software",
 		KeyID:         "ecdh-base-key",
 		PeerPublicKey: peer.PublicKey().Bytes(),
@@ -998,7 +998,7 @@ func TestDeriveKeyECDH_RawTruncatesFromTheLeadingEnd(t *testing.T) {
 	secret, err := peer.ECDH(tokenPub)
 	require.NoError(t, err)
 
-	resp, err := svc.DeriveKeyECDH(context.Background(), &transport.DeriveKeyECDHRequest{
+	resp, err := svc.DeriveKeyECDH(systemCtx(), &transport.DeriveKeyECDHRequest{
 		Backend:       "software",
 		KeyID:         "ecdh-base-key",
 		PeerPublicKey: peer.PublicKey().Bytes(),
@@ -1043,7 +1043,7 @@ func TestDeriveKeyECDH_RawRefusesInputsItCannotConsume(t *testing.T) {
 	} {
 		req := base()
 		mutate(req)
-		_, err := svc.DeriveKeyECDH(context.Background(), req)
+		_, err := svc.DeriveKeyECDH(systemCtx(), req)
 		require.Error(t, err, "%s supplied with RAW must be refused, not discarded", name)
 		assert.True(t, errors.Is(err, ErrInvalidKeyAttributes), "%s: want ErrInvalidKeyAttributes, got %v", name, err)
 	}
@@ -1052,7 +1052,7 @@ func TestDeriveKeyECDH_RawRefusesInputsItCannotConsume(t *testing.T) {
 	// so it is an error rather than a short or padded key.
 	req := base()
 	req.KeyLength = 64
-	_, err = svc.DeriveKeyECDH(context.Background(), req)
+	_, err = svc.DeriveKeyECDH(systemCtx(), req)
 	require.Error(t, err, "RAW cannot stretch a 32-byte shared secret to 64 bytes")
 }
 
@@ -1232,7 +1232,7 @@ func TestDeriveKeyECDH_BackendWithoutKeyAgreement(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.DeriveKeyECDH(context.Background(), &transport.DeriveKeyECDHRequest{
+	_, err = svc.DeriveKeyECDH(systemCtx(), &transport.DeriveKeyECDHRequest{
 		KeyID:         "ecdsa-key",
 		Backend:       "software",
 		PeerPublicKey: []byte("peer-public-key"),
@@ -1246,7 +1246,7 @@ func TestAttestKey_BackendWithoutAttestation(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.AttestKey(context.Background(), &transport.AttestKeyRequest{
+	_, err = svc.AttestKey(systemCtx(), &transport.AttestKeyRequest{
 		Backend: "software",
 		KeyID:   "some-key",
 	})
@@ -1287,14 +1287,14 @@ func TestEncrypt_BackendNotSymmetric(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = software.GenerateECDSA(context.Background(), &types.KeyAttributes{
+	_, err = software.GenerateECDSA(systemCtx(), &types.KeyAttributes{
 		CN:            "sym-test",
 		KeyAlgorithm:  x509.ECDSA,
 		ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()},
 	})
 	require.NoError(t, err)
 
-	_, err = svc.Encrypt(context.Background(), &transport.EncryptRequest{
+	_, err = svc.Encrypt(systemCtx(), &transport.EncryptRequest{
 		Backend:   "software",
 		KeyID:     "sym-test",
 		Plaintext: []byte("data"),
@@ -1370,7 +1370,7 @@ func TestEncrypt_CBC_UsesRealCBCNotGCM(t *testing.T) {
 	plaintext = plaintext[:32]
 
 	// --- Encrypt direction: service output must decrypt under plain CBC. ---
-	encResp, err := svc.Encrypt(context.Background(), &transport.EncryptRequest{
+	encResp, err := svc.Encrypt(systemCtx(), &transport.EncryptRequest{
 		Backend:   "software",
 		KeyID:     "cbc-key",
 		Plaintext: plaintext,
@@ -1394,7 +1394,7 @@ func TestEncrypt_CBC_UsesRealCBCNotGCM(t *testing.T) {
 	oracleCiphertext := make([]byte, len(plaintext))
 	cipher.NewCBCEncrypter(block, iv).CryptBlocks(oracleCiphertext, plaintext)
 
-	decResp, err := svc.Decrypt(context.Background(), &transport.DecryptRequest{
+	decResp, err := svc.Decrypt(systemCtx(), &transport.DecryptRequest{
 		Backend:    "software",
 		KeyID:      "cbc-key",
 		Ciphertext: oracleCiphertext,
@@ -1436,7 +1436,7 @@ func TestEncrypt_ECB_UsesRealECBNotGCM(t *testing.T) {
 		block.Encrypt(oracleCiphertext[i:i+aes.BlockSize], plaintext[i:i+aes.BlockSize])
 	}
 
-	encResp, err := svc.Encrypt(context.Background(), &transport.EncryptRequest{
+	encResp, err := svc.Encrypt(systemCtx(), &transport.EncryptRequest{
 		Backend:   "software",
 		KeyID:     "cbc-key",
 		Plaintext: plaintext,
@@ -1455,7 +1455,7 @@ func TestEncrypt_ECB_UsesRealECBNotGCM(t *testing.T) {
 	// Decrypt direction: the token must be able to reverse a ciphertext it
 	// did not itself produce, which is what interoperability means and what
 	// the AEAD substitution made impossible.
-	decResp, err := svc.Decrypt(context.Background(), &transport.DecryptRequest{
+	decResp, err := svc.Decrypt(systemCtx(), &transport.DecryptRequest{
 		Backend:    "software",
 		KeyID:      "cbc-key",
 		Ciphertext: oracleCiphertext,
@@ -1474,7 +1474,7 @@ func TestEncrypt_ECB_RejectsUnalignedPlaintext(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.Encrypt(context.Background(), &transport.EncryptRequest{
+	_, err = svc.Encrypt(systemCtx(), &transport.EncryptRequest{
 		Backend:   "software",
 		KeyID:     "cbc-key",
 		Plaintext: bytes.Repeat([]byte{0x01}, aes.BlockSize+1),
@@ -1493,7 +1493,7 @@ func TestEncrypt_UnrecognizedMode_TypedErrorNotGCMFallback(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.Encrypt(context.Background(), &transport.EncryptRequest{
+	_, err = svc.Encrypt(systemCtx(), &transport.EncryptRequest{
 		Backend:   "software",
 		KeyID:     "cbc-key",
 		Plaintext: []byte("0123456789ABCDEF"),
@@ -1526,14 +1526,14 @@ func TestEncrypt_RSA_PKCS1v15_Refused_Default(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = software.GenerateRSA(context.Background(), &types.KeyAttributes{
+	_, err = software.GenerateRSA(systemCtx(), &types.KeyAttributes{
 		CN:            "encrypt-rsa-pkcs1v15-refused",
 		KeyAlgorithm:  x509.RSA,
 		RSAAttributes: &types.RSAAttributes{KeySize: 2048},
 	})
 	require.NoError(t, err)
 
-	_, err = svc.Encrypt(context.Background(), &transport.EncryptRequest{
+	_, err = svc.Encrypt(systemCtx(), &transport.EncryptRequest{
 		Backend:   "software",
 		KeyID:     "encrypt-rsa-pkcs1v15-refused",
 		Plaintext: []byte("must not be PKCS#1 v1.5 encrypted"),
@@ -1554,7 +1554,7 @@ func TestEncrypt_RSA_PKCS1v15_RoundTrip(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = software.GenerateRSA(context.Background(), &types.KeyAttributes{
+	_, err = software.GenerateRSA(systemCtx(), &types.KeyAttributes{
 		CN:            "encrypt-rsa-pkcs1v15",
 		KeyAlgorithm:  x509.RSA,
 		RSAAttributes: &types.RSAAttributes{KeySize: 2048},
@@ -1562,7 +1562,7 @@ func TestEncrypt_RSA_PKCS1v15_RoundTrip(t *testing.T) {
 	require.NoError(t, err)
 
 	plaintext := []byte("wrap me under an RSA KEK")
-	resp, err := svc.Encrypt(context.Background(), &transport.EncryptRequest{
+	resp, err := svc.Encrypt(systemCtx(), &transport.EncryptRequest{
 		Backend:   "software",
 		KeyID:     "encrypt-rsa-pkcs1v15",
 		Plaintext: plaintext,
@@ -1579,7 +1579,7 @@ func TestEncrypt_RSA_PKCS1v15_RoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, resp.Ciphertext)
 
-	decResp, err := svc.Decrypt(context.Background(), &transport.DecryptRequest{
+	decResp, err := svc.Decrypt(systemCtx(), &transport.DecryptRequest{
 		Backend:    "software",
 		KeyID:      "encrypt-rsa-pkcs1v15",
 		Ciphertext: resp.Ciphertext,
@@ -1617,7 +1617,7 @@ func TestDecrypt_RSA_PKCS1v15_Refused_Default(t *testing.T) {
 	require.NoError(t, err)
 
 	for _, padding := range []string{"", "pkcs1v15"} {
-		_, err = svc.Decrypt(context.Background(), &transport.DecryptRequest{
+		_, err = svc.Decrypt(systemCtx(), &transport.DecryptRequest{
 			Backend:    "software",
 			KeyID:      "decrypt-rsa-pkcs1v15-refused",
 			Ciphertext: ciphertext,
@@ -1641,7 +1641,7 @@ func TestEncrypt_RSA_PlaintextTooLarge(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = software.GenerateRSA(context.Background(), &types.KeyAttributes{
+	_, err = software.GenerateRSA(systemCtx(), &types.KeyAttributes{
 		CN:            "encrypt-rsa-toolarge",
 		KeyAlgorithm:  x509.RSA,
 		RSAAttributes: &types.RSAAttributes{KeySize: 2048},
@@ -1649,7 +1649,7 @@ func TestEncrypt_RSA_PlaintextTooLarge(t *testing.T) {
 	require.NoError(t, err)
 
 	oversized := make([]byte, 246)
-	_, err = svc.Encrypt(context.Background(), &transport.EncryptRequest{
+	_, err = svc.Encrypt(systemCtx(), &transport.EncryptRequest{
 		Backend:   "software",
 		KeyID:     "encrypt-rsa-toolarge",
 		Plaintext: oversized,
@@ -1732,14 +1732,14 @@ func TestEncryptAsym_SHA1OAEPRejected(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = software.GenerateRSA(context.Background(), &types.KeyAttributes{
+	_, err = software.GenerateRSA(systemCtx(), &types.KeyAttributes{
 		CN:            "oaep-sha1-reject-key",
 		KeyAlgorithm:  x509.RSA,
 		RSAAttributes: &types.RSAAttributes{KeySize: 2048},
 	})
 	require.NoError(t, err)
 
-	_, err = svc.EncryptAsym(context.Background(), &transport.EncryptAsymRequest{
+	_, err = svc.EncryptAsym(systemCtx(), &transport.EncryptAsymRequest{
 		Backend:   "software",
 		KeyID:     "oaep-sha1-reject-key",
 		Plaintext: []byte("secret"),
@@ -1756,14 +1756,14 @@ func TestEncryptAsym_SHA256OAEPAccepted(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = software.GenerateRSA(context.Background(), &types.KeyAttributes{
+	_, err = software.GenerateRSA(systemCtx(), &types.KeyAttributes{
 		CN:            "oaep-sha256-accept-key",
 		KeyAlgorithm:  x509.RSA,
 		RSAAttributes: &types.RSAAttributes{KeySize: 2048},
 	})
 	require.NoError(t, err)
 
-	resp, err := svc.EncryptAsym(context.Background(), &transport.EncryptAsymRequest{
+	resp, err := svc.EncryptAsym(systemCtx(), &transport.EncryptAsymRequest{
 		Backend:   "software",
 		KeyID:     "oaep-sha256-accept-key",
 		Plaintext: []byte("secret"),
@@ -1780,14 +1780,14 @@ func TestServicerDecrypt_NonDecrypterKey(t *testing.T) {
 
 	// ECDSA keys don't implement crypto.Decrypter, so asymmetric decrypt
 	// fallback should fail
-	_, err = software.GenerateECDSA(context.Background(), &types.KeyAttributes{
+	_, err = software.GenerateECDSA(systemCtx(), &types.KeyAttributes{
 		CN:            "decrypt-ec",
 		KeyAlgorithm:  x509.ECDSA,
 		ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()},
 	})
 	require.NoError(t, err)
 
-	_, err = svc.Decrypt(context.Background(), &transport.DecryptRequest{
+	_, err = svc.Decrypt(systemCtx(), &transport.DecryptRequest{
 		Backend:    "software",
 		KeyID:      "decrypt-ec",
 		Ciphertext: []byte("ciphertext"),
@@ -1801,14 +1801,14 @@ func TestSign_DefaultHash(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = software.GenerateECDSA(context.Background(), &types.KeyAttributes{
+	_, err = software.GenerateECDSA(systemCtx(), &types.KeyAttributes{
 		CN:            "sign-default-hash",
 		KeyAlgorithm:  x509.ECDSA,
 		ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()},
 	})
 	require.NoError(t, err)
 
-	resp, err := svc.Sign(context.Background(), &transport.SignRequest{
+	resp, err := svc.Sign(systemCtx(), &transport.SignRequest{
 		Backend: "software",
 		KeyID:   "sign-default-hash",
 		Data:    []byte("hello"),
@@ -1845,9 +1845,9 @@ func TestDecryptAsym_RSA_OAEPMismatch(t *testing.T) {
 	software, _ := setupService(t)
 	svc, err := Get()
 	require.NoError(t, err)
-	ctx := context.Background()
+	ctx := systemCtx()
 
-	_, err = software.GenerateRSA(context.Background(), &types.KeyAttributes{
+	_, err = software.GenerateRSA(systemCtx(), &types.KeyAttributes{
 		CN:            "decrypt-oaep-mismatch",
 		KeyAlgorithm:  x509.RSA,
 		RSAAttributes: &types.RSAAttributes{KeySize: 2048},
@@ -1990,7 +1990,7 @@ func TestSign_ClassifiesTPM2RawSigningCapabilityRefusalAsNotSupported(t *testing
 	svc, err := Get()
 	require.NoError(t, err)
 
-	priv, err := software.GenerateRSA(context.Background(), &types.KeyAttributes{
+	priv, err := software.GenerateRSA(systemCtx(), &types.KeyAttributes{
 		CN:            "sign-rsa-refuse",
 		KeyAlgorithm:  x509.RSA,
 		RSAAttributes: &types.RSAAttributes{KeySize: 2048},
@@ -2004,7 +2004,7 @@ func TestSign_ClassifiesTPM2RawSigningCapabilityRefusalAsNotSupported(t *testing
 		signer:  &refusingSigner{pub: realSigner.Public(), err: tpm2backend.ErrUnsupportedOperation},
 	}))
 
-	_, err = svc.Sign(context.Background(), &transport.SignRequest{
+	_, err = svc.Sign(systemCtx(), &transport.SignRequest{
 		Backend: "software",
 		KeyID:   "sign-rsa-refuse",
 		Data:    []byte("hello world"),
@@ -2026,7 +2026,7 @@ func TestSign_UnrelatedSigningFailureIsNotClassifiedAsNotSupported(t *testing.T)
 	svc, err := Get()
 	require.NoError(t, err)
 
-	priv, err := software.GenerateRSA(context.Background(), &types.KeyAttributes{
+	priv, err := software.GenerateRSA(systemCtx(), &types.KeyAttributes{
 		CN:            "sign-rsa-fault",
 		KeyAlgorithm:  x509.RSA,
 		RSAAttributes: &types.RSAAttributes{KeySize: 2048},
@@ -2040,7 +2040,7 @@ func TestSign_UnrelatedSigningFailureIsNotClassifiedAsNotSupported(t *testing.T)
 		signer:  &refusingSigner{pub: realSigner.Public(), err: errors.New("hsm session lost")},
 	}))
 
-	_, err = svc.Sign(context.Background(), &transport.SignRequest{
+	_, err = svc.Sign(systemCtx(), &transport.SignRequest{
 		Backend: "software",
 		KeyID:   "sign-rsa-fault",
 		Data:    []byte("hello world"),
@@ -2073,7 +2073,7 @@ func TestDecrypt_ClassifiesCapabilityRefusalGettingDecrypterAsNotSupported(t *te
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = software.GenerateRSA(context.Background(), &types.KeyAttributes{
+	_, err = software.GenerateRSA(systemCtx(), &types.KeyAttributes{
 		CN:            "decrypt-refuse-get",
 		KeyAlgorithm:  x509.RSA,
 		RSAAttributes: &types.RSAAttributes{KeySize: 2048},
@@ -2085,7 +2085,7 @@ func TestDecrypt_ClassifiesCapabilityRefusalGettingDecrypterAsNotSupported(t *te
 		err:     backend.ErrOperationNotSupported,
 	}))
 
-	_, err = svc.Decrypt(context.Background(), &transport.DecryptRequest{
+	_, err = svc.Decrypt(systemCtx(), &transport.DecryptRequest{
 		Backend:    "software",
 		KeyID:      "decrypt-refuse-get",
 		Ciphertext: []byte("irrelevant"),
@@ -2133,7 +2133,7 @@ func TestDecrypt_ClassifiesTPM2CapabilityRefusalDuringDecryptAsNotSupported(t *t
 	svc, err := Get()
 	require.NoError(t, err)
 
-	priv, err := software.GenerateRSA(context.Background(), &types.KeyAttributes{
+	priv, err := software.GenerateRSA(systemCtx(), &types.KeyAttributes{
 		CN:            "decrypt-tpm2-refuse",
 		KeyAlgorithm:  x509.RSA,
 		RSAAttributes: &types.RSAAttributes{KeySize: 2048},
@@ -2147,7 +2147,7 @@ func TestDecrypt_ClassifiesTPM2CapabilityRefusalDuringDecryptAsNotSupported(t *t
 		decrypter: &refusingDecrypter{pub: realSigner.Public(), err: tpm2backend.ErrUnsupportedOperation},
 	}))
 
-	_, err = svc.Decrypt(context.Background(), &transport.DecryptRequest{
+	_, err = svc.Decrypt(systemCtx(), &transport.DecryptRequest{
 		Backend:    "software",
 		KeyID:      "decrypt-tpm2-refuse",
 		Ciphertext: []byte("irrelevant"),
@@ -2177,7 +2177,7 @@ func TestDecrypt_UnrelatedDecryptionFailureIsNotClassifiedAsNotSupported(t *test
 	svc, err := Get()
 	require.NoError(t, err)
 
-	priv, err := software.GenerateRSA(context.Background(), &types.KeyAttributes{
+	priv, err := software.GenerateRSA(systemCtx(), &types.KeyAttributes{
 		CN:            "decrypt-fault",
 		KeyAlgorithm:  x509.RSA,
 		RSAAttributes: &types.RSAAttributes{KeySize: 2048},
@@ -2191,7 +2191,7 @@ func TestDecrypt_UnrelatedDecryptionFailureIsNotClassifiedAsNotSupported(t *test
 		decrypter: &refusingDecrypter{pub: realSigner.Public(), err: errors.New("hsm session lost")},
 	}))
 
-	_, err = svc.Decrypt(context.Background(), &transport.DecryptRequest{
+	_, err = svc.Decrypt(systemCtx(), &transport.DecryptRequest{
 		Backend:    "software",
 		KeyID:      "decrypt-fault",
 		Ciphertext: []byte("irrelevant"),
@@ -2246,7 +2246,7 @@ func TestEncrypt_ClassifiesSymmetricBackendCapabilityRefusalAsNotSupported(t *te
 	require.True(t, ok)
 	store.backend = &encryptRefusalProvider{SymmetricKeyProvider: realProvider, err: backend.ErrOperationNotSupported}
 
-	_, err = svc.Encrypt(context.Background(), &transport.EncryptRequest{
+	_, err = svc.Encrypt(systemCtx(), &transport.EncryptRequest{
 		Backend:   "software",
 		KeyID:     attrs.CN,
 		Plaintext: []byte("data"),
@@ -2267,7 +2267,7 @@ func TestEncrypt_UnrelatedEncryptionFailureIsNotClassifiedAsNotSupported(t *test
 	require.True(t, ok)
 	store.backend = &encryptRefusalProvider{SymmetricKeyProvider: realProvider, err: errors.New("hsm session lost")}
 
-	_, err = svc.Encrypt(context.Background(), &transport.EncryptRequest{
+	_, err = svc.Encrypt(systemCtx(), &transport.EncryptRequest{
 		Backend:   "software",
 		KeyID:     attrs.CN,
 		Plaintext: []byte("data"),
@@ -2306,7 +2306,7 @@ func TestDeriveKey_ClassifiesStoredKeyBackendCapabilityRefusalAsNotSupported(t *
 	require.True(t, ok)
 	store.backend = &derivationRefusalProvider{SymmetricKeyDeriver: realDeriver, err: tpm2backend.ErrUnsupportedOperation}
 
-	_, err = svc.DeriveKey(context.Background(), &transport.DeriveKeyRequest{
+	_, err = svc.DeriveKey(systemCtx(), &transport.DeriveKeyRequest{
 		Backend: "software",
 		KeyID:   attrs.CN,
 		Hash:    "SHA-256",
@@ -2351,7 +2351,7 @@ func TestEncryptAsym_OAEPLabelRoundTrips(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = software.GenerateRSA(context.Background(), &types.KeyAttributes{
+	_, err = software.GenerateRSA(systemCtx(), &types.KeyAttributes{
 		CN:            "oaep-label",
 		KeyAlgorithm:  x509.RSA,
 		RSAAttributes: &types.RSAAttributes{KeySize: 2048},
@@ -2361,7 +2361,7 @@ func TestEncryptAsym_OAEPLabelRoundTrips(t *testing.T) {
 	const label = "tenant-42"
 	plaintext := []byte("secret message")
 
-	encrypted, err := svc.EncryptAsym(context.Background(), &transport.EncryptAsymRequest{
+	encrypted, err := svc.EncryptAsym(systemCtx(), &transport.EncryptAsymRequest{
 		Backend:   "software",
 		KeyID:     "oaep-label",
 		Plaintext: plaintext,
@@ -2370,7 +2370,7 @@ func TestEncryptAsym_OAEPLabelRoundTrips(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	decrypted, err := svc.Decrypt(context.Background(), &transport.DecryptRequest{
+	decrypted, err := svc.Decrypt(systemCtx(), &transport.DecryptRequest{
 		Backend:    "software",
 		KeyID:      "oaep-label",
 		Ciphertext: encrypted.Ciphertext,
@@ -2384,7 +2384,7 @@ func TestEncryptAsym_OAEPLabelRoundTrips(t *testing.T) {
 	// The label is bound into the ciphertext, so decrypting under a different
 	// one must fail. Without this, an implementation that ignored the label on
 	// both halves would satisfy the assertion above.
-	_, err = svc.Decrypt(context.Background(), &transport.DecryptRequest{
+	_, err = svc.Decrypt(systemCtx(), &transport.DecryptRequest{
 		Backend:    "software",
 		KeyID:      "oaep-label",
 		Ciphertext: encrypted.Ciphertext,

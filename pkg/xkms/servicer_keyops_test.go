@@ -198,7 +198,7 @@ func TestExportKeyMaterial_Success(t *testing.T) {
 		SymmetricAlgorithm: types.SymmetricAES256GCM,
 	})
 
-	resp, err := keyOpsService(t).ExportKeyMaterial(context.Background(), &transport.ExportKeyMaterialRequest{
+	resp, err := keyOpsService(t).ExportKeyMaterial(systemCtx(), &transport.ExportKeyMaterialRequest{
 		KeyID:   "aes-key",
 		Backend: "hsm",
 	})
@@ -235,7 +235,7 @@ func TestExportKeyMaterial_KeySizeIsBits(t *testing.T) {
 				SymmetricAlgorithm: tc.algorithm,
 			})
 
-			resp, err := keyOpsService(t).ExportKeyMaterial(context.Background(), &transport.ExportKeyMaterialRequest{
+			resp, err := keyOpsService(t).ExportKeyMaterial(systemCtx(), &transport.ExportKeyMaterialRequest{
 				KeyID:   "sym-key",
 				Backend: "hsm",
 			})
@@ -251,7 +251,7 @@ func TestExportKeyMaterial_ValidationAndLookupFailures(t *testing.T) {
 	provider := newMaterialProvider([]byte("material"))
 	setupKeyOpsService(t, map[string]types.KeyProvider{"hsm": provider})
 	svc := keyOpsService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	t.Run("nil request", func(t *testing.T) {
 		_, err := svc.ExportKeyMaterial(ctx, nil)
@@ -293,7 +293,7 @@ func TestExportKeyMaterial_BackendRefusesRelease(t *testing.T) {
 		SymmetricAlgorithm: types.SymmetricAES256GCM,
 	})
 
-	_, err := keyOpsService(t).ExportKeyMaterial(context.Background(), &transport.ExportKeyMaterialRequest{
+	_, err := keyOpsService(t).ExportKeyMaterial(systemCtx(), &transport.ExportKeyMaterialRequest{
 		KeyID:   "sealed-key",
 		Backend: "hsm",
 	})
@@ -321,7 +321,7 @@ func TestWrapKeyByID_Success(t *testing.T) {
 	})
 	kekKey := addKeyOpsRSAKey(t, stores["kek-be"], &types.KeyAttributes{CN: "kek"})
 
-	resp, err := keyOpsService(t).WrapKeyByID(context.Background(), &transport.WrapKeyByIDRequest{
+	resp, err := keyOpsService(t).WrapKeyByID(systemCtx(), &transport.WrapKeyByIDRequest{
 		WrappingKeyID:      "kek",
 		WrappingKeyBackend: "kek-be",
 		TargetKeyID:        "target-key",
@@ -385,7 +385,7 @@ func TestWrapKeyByID_RoleQualifiedLookupFailures(t *testing.T) {
 		CN: "target-key", KeyType: types.KeyTypeSecret, SymmetricAlgorithm: types.SymmetricAES256GCM, Exportable: true,
 	})
 	svc := keyOpsService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	base := transport.WrapKeyByIDRequest{
 		WrappingKeyID:      "kek",
@@ -440,7 +440,7 @@ func TestWrapKeyByID_BackendCapabilityBoundaries(t *testing.T) {
 		CN: "target-key", KeyType: types.KeyTypeSecret, SymmetricAlgorithm: types.SymmetricAES256GCM, Exportable: true,
 	})
 	svc := keyOpsService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	t.Run("target backend cannot import or export", func(t *testing.T) {
 		_, err := svc.WrapKeyByID(ctx, &transport.WrapKeyByIDRequest{
@@ -484,7 +484,7 @@ func TestWrapKeyByID_TargetKeyNotExportable(t *testing.T) {
 	})
 	addKeyOpsKey(t, stores["kek-be"], &types.KeyAttributes{CN: "kek"})
 
-	_, err := keyOpsService(t).WrapKeyByID(context.Background(), &transport.WrapKeyByIDRequest{
+	_, err := keyOpsService(t).WrapKeyByID(systemCtx(), &transport.WrapKeyByIDRequest{
 		WrappingKeyID:      "kek",
 		WrappingKeyBackend: "kek-be",
 		TargetKeyID:        "target-key",
@@ -635,7 +635,7 @@ func TestUnwrapKeyByID_BackendCapabilityBoundaries(t *testing.T) {
 	kekKey := addKeyOpsRSAKey(t, stores["kek-be"], &types.KeyAttributes{CN: "kek"})
 	addKeyOpsKey(t, stores["kek-be"], &types.KeyAttributes{CN: "ecdsa-kek"})
 	svc := keyOpsService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	// The unwrapping key backend no longer needs backend.ImportExportBackend
 	// -- unwrapKeyMaterial resolves it through the base Backend interface
@@ -674,7 +674,7 @@ func TestUnwrapKeyByID_UnwrappingKeyNotFound(t *testing.T) {
 	setupKeyOpsService(t, map[string]types.KeyProvider{"kek-be": kek, "target-be": target})
 
 	req := newUnwrapRequest()
-	_, err := keyOpsService(t).UnwrapKeyByID(context.Background(), &req)
+	_, err := keyOpsService(t).UnwrapKeyByID(systemCtx(), &req)
 	assert.ErrorIs(t, err, ErrKeyNotFound)
 	var role *ErrRoleLookup
 	require.True(t, errors.As(err, &role))
@@ -837,7 +837,7 @@ func TestAttestKey_Success(t *testing.T) {
 	stores := setupKeyOpsService(t, map[string]types.KeyProvider{"tpm2": provider})
 	addKeyOpsKey(t, stores["tpm2"], &types.KeyAttributes{CN: "idevid", KeyAlgorithm: x509.ECDSA})
 
-	resp, err := keyOpsService(t).AttestKey(context.Background(), &transport.AttestKeyRequest{
+	resp, err := keyOpsService(t).AttestKey(systemCtx(), &transport.AttestKeyRequest{
 		Backend: "tpm2",
 		KeyID:   "idevid",
 		Nonce:   []byte("challenge"),
@@ -861,7 +861,7 @@ func TestAttestKey_ValidationAndLookupFailures(t *testing.T) {
 	provider := newAttestingProvider(testAttestationStatement(t))
 	setupKeyOpsService(t, map[string]types.KeyProvider{"tpm2": provider})
 	svc := keyOpsService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	t.Run("nil request", func(t *testing.T) {
 		_, err := svc.AttestKey(ctx, nil)
@@ -898,7 +898,7 @@ func TestAttestKey_BackendFailures(t *testing.T) {
 		stores := setupKeyOpsService(t, map[string]types.KeyProvider{"tpm2": provider})
 		addKeyOpsKey(t, stores["tpm2"], &types.KeyAttributes{CN: "idevid"})
 
-		_, err := keyOpsService(t).AttestKey(context.Background(), &transport.AttestKeyRequest{
+		_, err := keyOpsService(t).AttestKey(systemCtx(), &transport.AttestKeyRequest{
 			Backend: "tpm2", KeyID: "idevid",
 		})
 		assert.ErrorIs(t, err, ErrAttestationFailed)
@@ -910,7 +910,7 @@ func TestAttestKey_BackendFailures(t *testing.T) {
 		stores := setupKeyOpsService(t, map[string]types.KeyProvider{"tpm2": provider})
 		addKeyOpsKey(t, stores["tpm2"], &types.KeyAttributes{CN: "idevid"})
 
-		_, err := keyOpsService(t).AttestKey(context.Background(), &transport.AttestKeyRequest{
+		_, err := keyOpsService(t).AttestKey(systemCtx(), &transport.AttestKeyRequest{
 			Backend: "tpm2", KeyID: "idevid",
 		})
 		assert.ErrorIs(t, err, ErrAttestationFailed)
@@ -922,7 +922,7 @@ func TestAttestKey_BackendFailures(t *testing.T) {
 		stores := setupKeyOpsService(t, map[string]types.KeyProvider{"tpm2": provider})
 		stores["tpm2"].listKeysErr = errors.New("device busy")
 
-		_, err := keyOpsService(t).AttestKey(context.Background(), &transport.AttestKeyRequest{
+		_, err := keyOpsService(t).AttestKey(systemCtx(), &transport.AttestKeyRequest{
 			Backend: "tpm2", KeyID: "idevid",
 		})
 		require.Error(t, err)
@@ -941,7 +941,7 @@ func TestDeriveKeyECDH_Success(t *testing.T) {
 	stores := setupKeyOpsService(t, map[string]types.KeyProvider{"hsm": provider})
 	addKeyOpsKey(t, stores["hsm"], &types.KeyAttributes{CN: "ecdh-key", KeyAlgorithm: x509.ECDSA})
 
-	resp, err := keyOpsService(t).DeriveKeyECDH(context.Background(), &transport.DeriveKeyECDHRequest{
+	resp, err := keyOpsService(t).DeriveKeyECDH(systemCtx(), &transport.DeriveKeyECDHRequest{
 		KeyID:         "ecdh-key",
 		Backend:       "hsm",
 		PeerPublicKey: []byte("peer-public-key"),
@@ -973,7 +973,7 @@ func TestDeriveKeyECDH_SP800108ParameterMapping(t *testing.T) {
 		stores := setupKeyOpsService(t, map[string]types.KeyProvider{"hsm": provider})
 		addKeyOpsKey(t, stores["hsm"], &types.KeyAttributes{CN: "ecdh-key", KeyAlgorithm: x509.ECDSA})
 
-		_, err := keyOpsService(t).DeriveKeyECDH(context.Background(), &transport.DeriveKeyECDHRequest{
+		_, err := keyOpsService(t).DeriveKeyECDH(systemCtx(), &transport.DeriveKeyECDHRequest{
 			KeyID:         "ecdh-key",
 			Backend:       "hsm",
 			PeerPublicKey: []byte("peer-public-key"),
@@ -996,7 +996,7 @@ func TestDeriveKeyECDH_SP800108ParameterMapping(t *testing.T) {
 		stores := setupKeyOpsService(t, map[string]types.KeyProvider{"hsm": provider})
 		addKeyOpsKey(t, stores["hsm"], &types.KeyAttributes{CN: "ecdh-key", KeyAlgorithm: x509.ECDSA})
 
-		_, err := keyOpsService(t).DeriveKeyECDH(context.Background(), &transport.DeriveKeyECDHRequest{
+		_, err := keyOpsService(t).DeriveKeyECDH(systemCtx(), &transport.DeriveKeyECDHRequest{
 			KeyID:         "ecdh-key",
 			Backend:       "hsm",
 			PeerPublicKey: []byte("peer-public-key"),
@@ -1021,7 +1021,7 @@ func TestDeriveKeyECDH_SP800108ParameterMapping(t *testing.T) {
 		stores := setupKeyOpsService(t, map[string]types.KeyProvider{"hsm": provider})
 		addKeyOpsKey(t, stores["hsm"], &types.KeyAttributes{CN: "ecdh-key", KeyAlgorithm: x509.ECDSA})
 
-		_, err := keyOpsService(t).DeriveKeyECDH(context.Background(), &transport.DeriveKeyECDHRequest{
+		_, err := keyOpsService(t).DeriveKeyECDH(systemCtx(), &transport.DeriveKeyECDHRequest{
 			KeyID:         "ecdh-key",
 			Backend:       "hsm",
 			PeerPublicKey: []byte("peer-public-key"),
@@ -1040,7 +1040,7 @@ func TestDeriveKeyECDH_KDFDefaults(t *testing.T) {
 	stores := setupKeyOpsService(t, map[string]types.KeyProvider{"hsm": provider})
 	addKeyOpsKey(t, stores["hsm"], &types.KeyAttributes{CN: "ecdh-key", KeyAlgorithm: x509.ECDSA})
 
-	_, err := keyOpsService(t).DeriveKeyECDH(context.Background(), &transport.DeriveKeyECDHRequest{
+	_, err := keyOpsService(t).DeriveKeyECDH(systemCtx(), &transport.DeriveKeyECDHRequest{
 		KeyID:         "ecdh-key",
 		Backend:       "hsm",
 		PeerPublicKey: []byte("peer-public-key"),
@@ -1057,7 +1057,7 @@ func TestDeriveKeyECDH_ValidationAndLookupFailures(t *testing.T) {
 	stores := setupKeyOpsService(t, map[string]types.KeyProvider{"hsm": provider})
 	addKeyOpsKey(t, stores["hsm"], &types.KeyAttributes{CN: "rsa-key", KeyAlgorithm: x509.RSA})
 	svc := keyOpsService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	t.Run("nil request", func(t *testing.T) {
 		_, err := svc.DeriveKeyECDH(ctx, nil)
@@ -1117,7 +1117,7 @@ func TestDeriveKeyECDH_BackendFailurePropagates(t *testing.T) {
 	stores := setupKeyOpsService(t, map[string]types.KeyProvider{"hsm": provider})
 	addKeyOpsKey(t, stores["hsm"], &types.KeyAttributes{CN: "ecdh-key", KeyAlgorithm: x509.ECDSA})
 
-	_, err := keyOpsService(t).DeriveKeyECDH(context.Background(), &transport.DeriveKeyECDHRequest{
+	_, err := keyOpsService(t).DeriveKeyECDH(systemCtx(), &transport.DeriveKeyECDHRequest{
 		KeyID:         "ecdh-key",
 		Backend:       "hsm",
 		PeerPublicKey: []byte("peer-public-key"),

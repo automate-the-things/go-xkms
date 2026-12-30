@@ -158,7 +158,7 @@ func TestPKCS11State_SystemCallerUsesTheSystemNamespace(t *testing.T) {
 	_, err := svc.PKCS11StatePut(sysCtx, &transport.PKCS11StatePutRequest{TenantID: qrdbsdk.SystemTenantID, Token: "tok0", Key: "k", Value: []byte("sys")})
 	require.NoError(t, err)
 
-	got, err := svc.PKCS11StateGet(context.Background(), &transport.PKCS11StateGetRequest{Token: "tok0", Key: "k"})
+	got, err := svc.PKCS11StateGet(systemCtx(), &transport.PKCS11StateGetRequest{Token: "tok0", Key: "k"})
 	require.NoError(t, err)
 	assert.True(t, got.Found, "an identity-less caller shares the system namespace")
 

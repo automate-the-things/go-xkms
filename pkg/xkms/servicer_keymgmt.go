@@ -664,7 +664,11 @@ func (s *XKMSService) SafetyCheck(ctx context.Context, req *transport.SafetyChec
 	if req == nil {
 		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "nil safety check request"}
 	}
-	items, err := s.safetyItems(ctx, scopedTenantIDFromContext(ctx))
+	scopedTenant, err := scopedTenantIDFromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	items, err := s.safetyItems(ctx, scopedTenant)
 	if err != nil {
 		return nil, err
 	}
@@ -691,7 +695,11 @@ func (s *XKMSService) SafetyReport(ctx context.Context, req *transport.SafetyRep
 	if !safetyReportFormats[req.Format] {
 		return nil, &InvalidKeyPolicyError{Field: "format", Reason: "want json, table or prometheus"}
 	}
-	items, err := s.safetyItems(ctx, scopedTenantIDFromContext(ctx))
+	scopedTenant, err := scopedTenantIDFromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	items, err := s.safetyItems(ctx, scopedTenant)
 	if err != nil {
 		return nil, err
 	}
@@ -779,7 +787,11 @@ func (s *XKMSService) GetSupportedAlgorithms(ctx context.Context, req *transport
 	if req == nil {
 		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "nil supported algorithms request"}
 	}
-	b, _, err := s.resolveTenantBackendWithName(req.Backend, scopedTenantIDFromContext(ctx))
+	scopedTenant, err := scopedTenantIDFromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	b, _, err := s.resolveTenantBackendWithName(req.Backend, scopedTenant)
 	if err != nil {
 		return nil, err
 	}
@@ -834,7 +846,11 @@ func (s *XKMSService) BackendStatus(ctx context.Context, req *transport.BackendR
 	if req == nil {
 		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "nil backend status request"}
 	}
-	b, _, err := s.resolveTenantBackendWithName(req.Backend, scopedTenantIDFromContext(ctx))
+	scopedTenant, err := scopedTenantIDFromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	b, _, err := s.resolveTenantBackendWithName(req.Backend, scopedTenant)
 	if err != nil {
 		return nil, err
 	}
@@ -885,7 +901,11 @@ func (s *XKMSService) BackendTest(ctx context.Context, req *transport.BackendReq
 	if req == nil {
 		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "nil backend test request"}
 	}
-	b, backendName, err := s.resolveTenantBackendWithName(req.Backend, scopedTenantIDFromContext(ctx))
+	scopedTenant, err := scopedTenantIDFromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	b, backendName, err := s.resolveTenantBackendWithName(req.Backend, scopedTenant)
 	if err != nil {
 		return nil, err
 	}
@@ -897,7 +917,7 @@ func (s *XKMSService) BackendTest(ctx context.Context, req *transport.BackendReq
 	}
 
 	start := time.Now()
-	message, err := backendRoundTrip(ctx, s, b, backendName, scopedTenantIDFromContext(ctx))
+	message, err := backendRoundTrip(ctx, s, b, backendName, scopedTenant)
 	if err != nil {
 		return nil, err
 	}

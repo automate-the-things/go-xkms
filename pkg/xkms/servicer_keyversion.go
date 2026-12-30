@@ -219,7 +219,11 @@ func (s *XKMSService) updateVersions(ctx context.Context, backendName, keyID str
 // record write and still under the key lock (nil for none). The tenant is
 // the caller's, from the ctx identity.
 func (s *XKMSService) updateVersionsThen(ctx context.Context, backendName, keyID string, change func(*versionedKey) (bool, error), then func(*versionedKey) error) (*versionedKey, error) {
-	b, resolvedName, err := s.resolveTenantBackendWithName(backendName, scopedTenantIDFromContext(ctx))
+	scopedTenant, err := scopedTenantIDFromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	b, resolvedName, err := s.resolveTenantBackendWithName(backendName, scopedTenant)
 	if err != nil {
 		return nil, err
 	}

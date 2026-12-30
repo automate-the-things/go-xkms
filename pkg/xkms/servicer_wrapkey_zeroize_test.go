@@ -190,7 +190,7 @@ func TestWrapKeyByID_WipesExportedTargetPlaintext(t *testing.T) {
 		SymmetricAlgorithm: types.SymmetricAES256GCM,
 	})
 
-	resp, err := keyOpsService(t).WrapKeyByID(context.Background(), &transport.WrapKeyByIDRequest{
+	resp, err := keyOpsService(t).WrapKeyByID(systemCtx(), &transport.WrapKeyByIDRequest{
 		WrappingKeyID:      "kek",
 		WrappingKeyBackend: "software",
 		TargetKeyID:        "aes-key",
@@ -230,13 +230,13 @@ func TestWrapKeyByID_LeavesCallerSuppliedMaterialIntact(t *testing.T) {
 		Algorithm:          string(types.WrapRSAOAEPSHA256),
 	}
 
-	first, err := svc.WrapKeyByID(context.Background(), request)
+	first, err := svc.WrapKeyByID(systemCtx(), request)
 	require.NoError(t, err)
 	assert.Equal(t, original, material, "the caller's own buffer must be left alone")
 	assert.Equal(t, original, request.TargetKeyMaterial)
 
 	// The same request must still wrap the same key the second time.
-	second, err := svc.WrapKeyByID(context.Background(), request)
+	second, err := svc.WrapKeyByID(systemCtx(), request)
 	require.NoError(t, err)
 
 	for _, blob := range [][]byte{first.WrappedKey, second.WrappedKey} {

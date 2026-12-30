@@ -34,7 +34,7 @@ import (
 
 func listVersions(t *testing.T, svc *XKMSService, keyID string) *transport.ListKeyVersionsResponse {
 	t.Helper()
-	resp, err := svc.ListKeyVersions(context.Background(), &transport.ListKeyVersionsRequest{Backend: "software", KeyID: keyID})
+	resp, err := svc.ListKeyVersions(systemCtx(), &transport.ListKeyVersionsRequest{Backend: "software", KeyID: keyID})
 	require.NoError(t, err)
 	return resp
 }
@@ -43,7 +43,7 @@ func TestListKeyVersions_ReportsTheKeyStatus(t *testing.T) {
 	svc := keyManagementService(t)
 	assert.Equal(t, string(keypolicy.StatusEnabled), listVersions(t, svc, "signer").KeyStatus)
 
-	_, err := svc.RevokeKey(context.Background(), &transport.RevokeKeyRequest{Backend: "software", KeyID: "signer", Reason: "compromised"})
+	_, err := svc.RevokeKey(systemCtx(), &transport.RevokeKeyRequest{Backend: "software", KeyID: "signer", Reason: "compromised"})
 	require.NoError(t, err)
 	resp := listVersions(t, svc, "signer")
 	assert.Equal(t, string(keypolicy.StatusRevoked), resp.KeyStatus, "a revoked key is listed as revoked")
@@ -53,7 +53,7 @@ func TestListKeyVersions_ReportsTheKeyStatus(t *testing.T) {
 
 func TestListKeyVersions_NonExtractableKeyListsItsPublicKey(t *testing.T) {
 	svc := setupNonExtractableService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 	genKey(t, svc, "", "signer", "ecdsa", 0)
 	_, err := svc.RotateKey(ctx, &transport.RotateKeyRequest{Backend: "software", KeyID: "signer"})
 	require.NoError(t, err)

@@ -35,7 +35,7 @@ func newPKCS11StateService(t *testing.T) *XKMSService {
 
 func TestServicer_PKCS11State_RoundTrip(t *testing.T) {
 	svc := newPKCS11StateService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	_, err := svc.PKCS11StatePut(ctx, &transport.PKCS11StatePutRequest{
 		Token: "tok0", Key: "pkcs11/tokens/0", Value: []byte("state"),
@@ -57,7 +57,7 @@ func TestServicer_PKCS11State_RoundTrip(t *testing.T) {
 
 func TestServicer_PKCS11State_PutIfAbsentAndList(t *testing.T) {
 	svc := newPKCS11StateService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	r1, err := svc.PKCS11StatePutIfAbsent(ctx, &transport.PKCS11StatePutIfAbsentRequest{Token: "tok0", Key: "m", Value: []byte("1")})
 	require.NoError(t, err)
@@ -94,7 +94,7 @@ func TestServicer_PKCS11State_StoreUnavailable(t *testing.T) {
 
 func TestServicer_PKCS11State_CAD_ReleasesOnlyTheObservedValue(t *testing.T) {
 	svc := newPKCS11StateService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	_, err := svc.PKCS11StatePut(ctx, &transport.PKCS11StatePutRequest{
 		Token: "tok0", Key: "pkcs11/markers/claim", Value: []byte("holder-A"),

@@ -39,7 +39,7 @@ func (s *contendedKV) CompareAndSwap(ctx context.Context, key string, expected, 
 // the calls made by both instances, and a call past the safety limit is
 // still refused.
 func TestKeyUse_BusyKeyAdmitsEveryPermittedCall(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCtx()
 	shared := qrdbsdk.NewMemoryKVStore()
 	kv := &contendedKV{MemoryKVStore: shared}
 	storeA, err := keypolicy.NewStore(dao.NewStoreFactory(kv))

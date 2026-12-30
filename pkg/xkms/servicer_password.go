@@ -81,20 +81,24 @@ func (s *XKMSService) resolvePasswordStore(ctx context.Context) (staticpw.Store,
 
 // scopedTenantIDFromContext returns the tenant this request is scoped to, or
 // "" when the caller belongs on the system store: one in the system tenant
-// (an empty TenantID or the reserved system tenant ID) or one with no identity,
-// the in-process path. The system store holds only the system tenant's
+// (an empty TenantID or the reserved system tenant ID). A ctx with no caller
+// identity is refused with auth.ErrUnauthenticated: it never reads as the
+// system scope. In-process callers bind the platform identity. The system store holds only the system tenant's
 // passwords; it is not a view over other tenants'.
 //
 // Returning the raw TenantID for a system caller would hand "system" to the
 // tenant manager, which would then create and operate a per-tenant store
 // literally named "system" alongside the real system store — silently
 // splitting password state in two.
-func scopedTenantIDFromContext(ctx context.Context) string {
-	identity := auth.GetIdentity(ctx)
-	if identity == nil || scope.IsSystem(identity.TenantID) {
-		return ""
+func scopedTenantIDFromContext(ctx context.Context) (string, error) {
+	if err := requireIdentity(ctx, "resolve tenant scope"); err != nil {
+		return "", err
 	}
-	return identity.TenantID
+	identity := auth.GetIdentity(ctx)
+	if scope.IsSystem(identity.TenantID) {
+		return "", nil
+	}
+	return identity.TenantID, nil
 }
 
 // ErrOwnerSharedOverride refuses the shared-password override to a caller

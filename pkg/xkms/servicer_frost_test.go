@@ -184,7 +184,7 @@ func TestFrostService_ListKeys(t *testing.T) {
 	frostGenerate(t, svc, identityCtx(frostTenantA), "a-2")
 	frostGenerate(t, svc, identityCtx(frostTenantA), "a-1")
 	frostGenerate(t, svc, identityCtx(frostTenantB), "b-1")
-	frostGenerate(t, svc, context.Background(), "platform-1")
+	frostGenerate(t, svc, systemCtx(), "platform-1")
 
 	ids := func(keys []FrostKeyInfo) []string {
 		out := make([]string, 0, len(keys))
@@ -201,7 +201,7 @@ func TestFrostService_ListKeys(t *testing.T) {
 	assert.False(t, keys[0].CreatedAt.IsZero(), "CreatedAt is the stored creation time")
 
 	for name, ctx := range map[string]context.Context{
-		"no identity":     context.Background(),
+		"no identity":     systemCtx(),
 		"system identity": identityCtx(qrdbsdk.SystemTenantID),
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -212,9 +212,9 @@ func TestFrostService_ListKeys(t *testing.T) {
 		})
 	}
 
-	_, err = svc.FrostGetKey(context.Background(), "a-1")
+	_, err = svc.FrostGetKey(systemCtx(), "a-1")
 	assert.ErrorIs(t, err, ErrKeyNotFound, "a bare key ID names a platform key")
-	_, err = svc.FrostGetKey(context.Background(), "platform-1")
+	_, err = svc.FrostGetKey(systemCtx(), "platform-1")
 	assert.NoError(t, err)
 }
 
@@ -370,9 +370,9 @@ func TestFrostService_ValidationRefusals(t *testing.T) {
 func TestFrostService_NotConfigured(t *testing.T) {
 	svc := setupDeriveService(t)
 
-	_, err := svc.FrostListKeys(context.Background())
+	_, err := svc.FrostListKeys(systemCtx())
 	assert.ErrorIs(t, err, ErrFrostNotConfigured)
-	_, err = svc.FrostGenerateKey(context.Background(), &FrostGenerateKeyRequest{Threshold: 2, Total: 3, DealerMode: true})
+	_, err = svc.FrostGenerateKey(systemCtx(), &FrostGenerateKeyRequest{Threshold: 2, Total: 3, DealerMode: true})
 	assert.ErrorIs(t, err, ErrFrostNotConfigured, "dealer mode is refused on a deployment without FROST")
 }
 

@@ -50,7 +50,7 @@ func TestSign_PSS_DataIsDigest_SignsTheSuppliedDigest(t *testing.T) {
 	software, _ := setupService(t)
 	svc, err := Get()
 	require.NoError(t, err)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	_, err = software.GenerateRSA(ctx, &types.KeyAttributes{
 		CN:            "pss-prehashed",
@@ -93,7 +93,7 @@ func TestSign_PSS_WithoutDataIsDigest_HashesTheMessage(t *testing.T) {
 	software, _ := setupService(t)
 	svc, err := Get()
 	require.NoError(t, err)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	_, err = software.GenerateRSA(ctx, &types.KeyAttributes{
 		CN:            "pss-hashes",
@@ -131,7 +131,7 @@ func TestVerify_PSS_DataIsDigest_RoundTrip(t *testing.T) {
 	software, _ := setupService(t)
 	svc, err := Get()
 	require.NoError(t, err)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	_, err = software.GenerateRSA(ctx, &types.KeyAttributes{
 		CN:            "pss-roundtrip",
@@ -193,7 +193,7 @@ func TestSign_DataIsDigest_WrongDigestLengthRejected(t *testing.T) {
 	software, _ := setupService(t)
 	svc, err := Get()
 	require.NoError(t, err)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	_, err = software.GenerateRSA(ctx, &types.KeyAttributes{
 		CN:            "prehash-badlen",
@@ -226,7 +226,7 @@ func TestVerify_DataIsDigest_WrongDigestLengthRejected(t *testing.T) {
 	software, _ := setupService(t)
 	svc, err := Get()
 	require.NoError(t, err)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	_, err = software.GenerateRSA(ctx, &types.KeyAttributes{
 		CN:            "prehash-verify-badlen",
