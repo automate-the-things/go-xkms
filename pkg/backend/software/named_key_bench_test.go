@@ -111,6 +111,12 @@ func newNamedKeyStore(b testing.TB, keys, others int) *SoftwareBackend {
 	if err != nil {
 		b.Fatalf("file.New: %v", err)
 	}
+	// The prefix below does not close the store it is a view of.
+	b.Cleanup(func() {
+		if err := store.Close(); err != nil {
+			b.Errorf("close the file store: %v", err)
+		}
+	})
 	for i := range others {
 		if err := store.Put(ctx, fmt.Sprintf("others/%d", i), make([]byte, 512)); err != nil {
 			b.Fatalf("Put: %v", err)
@@ -134,6 +140,22 @@ func newNamedKeyStore(b testing.TB, keys, others int) *SoftwareBackend {
 		b.Fatal(err)
 	}
 	return be
+}
+
+// TestNewNamedKeyStoreCloses checks that the file store is closed with the
+// test or benchmark it was opened for.
+func TestNewNamedKeyStoreCloses(t *testing.T) {
+	ctx := context.Background()
+	var view storage.Backend
+	t.Run("open", func(t *testing.T) {
+		view = newNamedKeyStore(t, 1, 0).storage
+		if _, err := view.List(ctx, ""); err != nil {
+			t.Fatalf("List while open: %v", err)
+		}
+	})
+	if _, err := view.List(ctx, ""); !errors.Is(err, storage.ErrClosed) {
+		t.Errorf("List after the cleanup: error = %v, want %v", err, storage.ErrClosed)
+	}
 }
 
 // resolveNamedKey returns the attributes of the key cn from the listing.
