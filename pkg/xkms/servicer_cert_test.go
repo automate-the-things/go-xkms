@@ -1,7 +1,6 @@
 package xkms
 
 import (
-	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -48,7 +47,7 @@ func TestGetCertificate_NotFound(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.GetCertificate(context.Background(), "software", "nonexistent")
+	_, err = svc.GetCertificate(systemCtx(), "software", "nonexistent")
 	require.Error(t, err)
 }
 
@@ -57,7 +56,7 @@ func TestGetCertificate_InvalidKeyID(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.GetCertificate(context.Background(), "software", "")
+	_, err = svc.GetCertificate(systemCtx(), "software", "")
 	require.Error(t, err)
 }
 
@@ -70,7 +69,7 @@ func TestServicerSaveCertificate_Success(t *testing.T) {
 
 	pemStr, _ := testCertPEM(t)
 
-	err = svc.SaveCertificate(context.Background(), &transport.SaveCertificateRequest{
+	err = svc.SaveCertificate(systemCtx(), &transport.SaveCertificateRequest{
 		Backend:        "software",
 		KeyID:          "save-cert",
 		CertificatePEM: pemStr,
@@ -83,7 +82,7 @@ func TestSaveCertificate_NilRequest(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	err = svc.SaveCertificate(context.Background(), nil)
+	err = svc.SaveCertificate(systemCtx(), nil)
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNilRequest))
 }
@@ -93,7 +92,7 @@ func TestSaveCertificate_InvalidPEM(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	err = svc.SaveCertificate(context.Background(), &transport.SaveCertificateRequest{
+	err = svc.SaveCertificate(systemCtx(), &transport.SaveCertificateRequest{
 		Backend:        "software",
 		KeyID:          "bad-pem",
 		CertificatePEM: "not-valid-pem",
@@ -126,7 +125,7 @@ func TestDeleteCertificate_NotFound(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	err = svc.DeleteCertificate(context.Background(), "software", "ghost")
+	err = svc.DeleteCertificate(systemCtx(), "software", "ghost")
 	require.Error(t, err)
 }
 
@@ -194,7 +193,7 @@ func TestSaveCertificateChain_NilRequest(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	err = svc.SaveCertificateChain(context.Background(), nil)
+	err = svc.SaveCertificateChain(systemCtx(), nil)
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNilRequest))
 }
@@ -204,7 +203,7 @@ func TestSaveCertificateChain_EmptyChain(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	err = svc.SaveCertificateChain(context.Background(), &transport.SaveCertificateChainRequest{
+	err = svc.SaveCertificateChain(systemCtx(), &transport.SaveCertificateChainRequest{
 		Backend:  "software",
 		KeyID:    "chain-key",
 		ChainPEM: []string{},
@@ -220,7 +219,7 @@ func TestGetCertificateChain_NotImplementedInMock(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.GetCertificateChain(context.Background(), "software", "any-key")
+	_, err = svc.GetCertificateChain(systemCtx(), "software", "any-key")
 	require.Error(t, err)
 }
 
@@ -273,7 +272,7 @@ func TestGetTLSCertificate_NotFound(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.GetTLSCertificate(context.Background(), "software", "nope")
+	_, err = svc.GetTLSCertificate(systemCtx(), "software", "nope")
 	require.Error(t, err)
 }
 
@@ -293,7 +292,7 @@ func TestSaveCertificateChain_PassesValidationButMockFails(t *testing.T) {
 	block2 := &pem.Block{Type: "CERTIFICATE", Bytes: cert2.Raw}
 
 	// The PEM parsing succeeds, but the mock's SaveCertChain returns "not implemented"
-	err = svc.SaveCertificateChain(context.Background(), &transport.SaveCertificateChainRequest{
+	err = svc.SaveCertificateChain(systemCtx(), &transport.SaveCertificateChainRequest{
 		Backend:  "software",
 		KeyID:    "chain-key",
 		ChainPEM: []string{string(pem.EncodeToMemory(block1)), string(pem.EncodeToMemory(block2))},
@@ -311,7 +310,7 @@ func TestSaveCertificateChain_InvalidPEMInChain(t *testing.T) {
 	cert := createTestCert(t, "chain-cert", key)
 	block := &pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}
 
-	err = svc.SaveCertificateChain(context.Background(), &transport.SaveCertificateChainRequest{
+	err = svc.SaveCertificateChain(systemCtx(), &transport.SaveCertificateChainRequest{
 		Backend:  "software",
 		KeyID:    "chain-key",
 		ChainPEM: []string{string(pem.EncodeToMemory(block)), "not-valid-pem"},
@@ -324,7 +323,7 @@ func TestSaveCertificateChain_EmptyKeyID(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	err = svc.SaveCertificateChain(context.Background(), &transport.SaveCertificateChainRequest{
+	err = svc.SaveCertificateChain(systemCtx(), &transport.SaveCertificateChainRequest{
 		Backend:  "software",
 		KeyID:    "",
 		ChainPEM: []string{"something"},
@@ -337,7 +336,7 @@ func TestSaveCertificateChain_NonExistentBackend(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	err = svc.SaveCertificateChain(context.Background(), &transport.SaveCertificateChainRequest{
+	err = svc.SaveCertificateChain(systemCtx(), &transport.SaveCertificateChainRequest{
 		Backend:  "nonexistent",
 		KeyID:    "key",
 		ChainPEM: []string{"something"},
@@ -350,7 +349,7 @@ func TestGetCertificateChain_EmptyKeyID(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.GetCertificateChain(context.Background(), "software", "")
+	_, err = svc.GetCertificateChain(systemCtx(), "software", "")
 	require.Error(t, err)
 }
 
@@ -359,7 +358,7 @@ func TestGetCertificateChain_NonExistentBackend(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.GetCertificateChain(context.Background(), "nonexistent", "key")
+	_, err = svc.GetCertificateChain(systemCtx(), "nonexistent", "key")
 	require.Error(t, err)
 }
 
@@ -368,7 +367,7 @@ func TestGetTLSCertificate_EmptyKeyID(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.GetTLSCertificate(context.Background(), "software", "")
+	_, err = svc.GetTLSCertificate(systemCtx(), "software", "")
 	require.Error(t, err)
 }
 
@@ -377,7 +376,7 @@ func TestGetTLSCertificate_NonExistentBackend(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.GetTLSCertificate(context.Background(), "nonexistent", "key")
+	_, err = svc.GetTLSCertificate(systemCtx(), "nonexistent", "key")
 	require.Error(t, err)
 }
 
@@ -386,7 +385,7 @@ func TestGetCertificate_NonExistentBackend(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.GetCertificate(context.Background(), "nonexistent", "key")
+	_, err = svc.GetCertificate(systemCtx(), "nonexistent", "key")
 	require.Error(t, err)
 }
 
@@ -395,7 +394,7 @@ func TestDeleteCertificate_EmptyKeyID(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	err = svc.DeleteCertificate(context.Background(), "software", "")
+	err = svc.DeleteCertificate(systemCtx(), "software", "")
 	require.Error(t, err)
 }
 
@@ -404,7 +403,7 @@ func TestDeleteCertificate_NonExistentBackend(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	err = svc.DeleteCertificate(context.Background(), "nonexistent", "key")
+	err = svc.DeleteCertificate(systemCtx(), "nonexistent", "key")
 	require.Error(t, err)
 }
 
@@ -413,7 +412,7 @@ func TestCertificateExists_NonExistentBackend(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.CertificateExists(context.Background(), "nonexistent", "key")
+	_, err = svc.CertificateExists(systemCtx(), "nonexistent", "key")
 	require.Error(t, err)
 }
 
@@ -422,7 +421,7 @@ func TestListCertificates_NonExistentBackend(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.ListCertificates(context.Background(), "nonexistent")
+	_, err = svc.ListCertificates(systemCtx(), "nonexistent")
 	require.Error(t, err)
 }
 
@@ -431,7 +430,7 @@ func TestSaveCertificate_NonExistentBackend(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	err = svc.SaveCertificate(context.Background(), &transport.SaveCertificateRequest{
+	err = svc.SaveCertificate(systemCtx(), &transport.SaveCertificateRequest{
 		Backend:        "nonexistent",
 		KeyID:          "key",
 		CertificatePEM: "something",
@@ -444,7 +443,7 @@ func TestSaveCertificate_EmptyKeyID(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	err = svc.SaveCertificate(context.Background(), &transport.SaveCertificateRequest{
+	err = svc.SaveCertificate(systemCtx(), &transport.SaveCertificateRequest{
 		Backend:        "software",
 		KeyID:          "",
 		CertificatePEM: "something",
@@ -473,7 +472,7 @@ func TestGetCertificateChain_BackendNotFound(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.GetCertificateChain(context.Background(), "nonexistent", "my-key")
+	_, err = svc.GetCertificateChain(systemCtx(), "nonexistent", "my-key")
 	require.Error(t, err)
 }
 
@@ -482,7 +481,7 @@ func TestGetCertificateChain_EmptyKeyID_Validation(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.GetCertificateChain(context.Background(), "software", "")
+	_, err = svc.GetCertificateChain(systemCtx(), "software", "")
 	require.Error(t, err)
 }
 
@@ -493,7 +492,7 @@ func TestGetTLSCertificate_BackendNotFound(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.GetTLSCertificate(context.Background(), "nonexistent", "my-key")
+	_, err = svc.GetTLSCertificate(systemCtx(), "nonexistent", "my-key")
 	require.Error(t, err)
 }
 
@@ -502,7 +501,7 @@ func TestGetTLSCertificate_EmptyKeyID_Servicer(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.GetTLSCertificate(context.Background(), "software", "")
+	_, err = svc.GetTLSCertificate(systemCtx(), "software", "")
 	require.Error(t, err)
 }
 
@@ -513,6 +512,6 @@ func TestCertificateExists_EmptyKeyID_Servicer(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.CertificateExists(context.Background(), "software", "")
+	_, err = svc.CertificateExists(systemCtx(), "software", "")
 	require.Error(t, err)
 }
