@@ -3634,9 +3634,19 @@ func (m *Module) signLocked(sessionHandle SessionHandle, data []byte) ([]byte, C
 		if opState.resultMessage == message {
 			return signature, CKR_OK
 		}
+		// The release rearms the operation under the context of the init call,
+		// and this message may have named its own.
+		var named []byte
+		current, _ := quantumMessageContexts(opState)
+		if current != nil {
+			named = *current
+		}
 		releaseResult(session, OperationSign)
 		if opState = session.GetOperationByType(OperationSign); opState == nil {
 			return nil, CKR_OPERATION_NOT_INITIALIZED
+		}
+		if current != nil {
+			*current = named
 		}
 	}
 
