@@ -211,7 +211,13 @@ func buildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, 
 	if err != nil {
 		return nil, &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: err}
 	}
-	opts := []appraisal.Option{appraisal.WithResults(results)}
+	formats, err := BuildAttestationFormats()
+	if err != nil {
+		return nil, err
+	}
+	// The endorsement kinds beside reference-signer are the root purposes
+	// of the server's formats.
+	opts := []appraisal.Option{appraisal.WithResults(results), appraisal.WithFormats(formats)}
 	if svc != nil {
 		// The tenant records' TPM endorsement intermediates, read at each
 		// appraisal: xkmsd and Build both compose through here, so an EK

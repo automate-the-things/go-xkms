@@ -35,6 +35,14 @@ condition of its own).
    revoke of it reports success and changes nothing, and its next
    re-approval approves every branch. Before such a downgrade, revoke the
    policy with this release.
+   An update or a re-approval refuses a policy whose stored record is not one
+   that creating a policy stores, and approves nothing. Bind its objects to a
+   new policy.
+   A policy created by a release that did not sign its branches keeps working
+   and can be updated while the branch is approved. Once it is revoked,
+   nothing proves which branches it was created with, so it cannot be approved
+   again: create a new policy before you revoke it if its objects are still
+   needed.
 6. A policy can be deleted only when nothing is bound to it;
    `xkmsctl tpm policy objects boot` lists what is.
 
