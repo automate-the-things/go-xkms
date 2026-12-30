@@ -14,7 +14,6 @@
 package grpc
 
 import (
-	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -78,13 +77,13 @@ func TestSignCSR_DocumentSigning(t *testing.T) {
 	svc := NewService(nil, nil, nil)
 	svc.SetCA(xkmsService)
 
-	resp, err := svc.SignCSR(context.Background(), &pb.SignCSRRequest{
+	resp, err := svc.SignCSR(systemCallerCtx(), &pb.SignCSRRequest{
 		CsrPem: documentSigningCSR(t), Profile: "document-signing",
 	})
 	require.NoError(t, err)
 	requireDocumentSigningCert(t, issuer, resp.GetCertificatePem())
 
-	_, err = svc.SignCSR(context.Background(), &pb.SignCSRRequest{
+	_, err = svc.SignCSR(systemCallerCtx(), &pb.SignCSRRequest{
 		CsrPem: documentSigningCSR(t, "signer.example.com"), Profile: "document-signing",
 	})
 	assert.Equal(t, codes.InvalidArgument, status.Code(err), "%v", err)
