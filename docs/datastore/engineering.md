@@ -769,7 +769,9 @@ key-prefixed view over `Datastore` (`storage.NewPrefixBackend(config.Datastore,
 factory as `config["key_storage"]` (a `storage.Backend`) — the SDK-facing
 equivalent of `"key_dir"` before this batch, which every `register_*.go`
 factory (`register_pkcs8`, `register_software`, `register_symmetric`,
-`register_tpm2`) now reads instead. `pkg/backend/tpm2.Config` has exactly
+`register_tpm2`) now reads instead. A host that builds a backend through its
+factory can also pass `config["daos"]`, a DAO factory of the backend's own
+database (`tpm2`, `frost`). `pkg/backend/tpm2.Config` has exactly
 ONE key store: `Keys`, a `pkg/tpm2/store.BlobStore` keeping every blob as a
 `TPMBlob` entity (natural key `<tenant>/<CN>/<ext>`) in the `tpm2` database
 (`store.DatabaseName`). `register_tpm2` builds it over `key_storage` with
