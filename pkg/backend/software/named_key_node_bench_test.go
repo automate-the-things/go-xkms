@@ -20,10 +20,13 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
@@ -152,10 +155,55 @@ func signNodeKey(ctx context.Context, be *software.SoftwareBackend) error {
 	return backend.ErrKeyNotFound
 }
 
+// nodeKeyWaitMetric is the unit of the time one caller waits for one operation:
+// the mean, over every call of every caller, of the time from the call to its
+// return. ns/op beside it is the time of the whole group for one operation of
+// each caller, paced by the slowest caller. With one caller the two differ
+// only by what the benchmark does around the calls.
+const nodeKeyWaitMetric = "wait-ns/op"
+
+// timeNodeKeyCallers runs op n times from each of callers goroutines at once and
+// returns the sum of the times the single calls took. Each caller adds up its
+// own times and hands them over after its last call, so the callers share
+// nothing while they are measured.
+func timeNodeKeyCallers(callers, n int, op func(caller int) error) (time.Duration, error) {
+	waits := make([]time.Duration, callers)
+	failures := make([]error, callers)
+	var wg sync.WaitGroup
+	for c := range callers {
+		wg.Go(func() {
+			var wait time.Duration
+			for range n {
+				start := time.Now()
+				err := op(c)
+				wait += time.Since(start)
+				if err != nil {
+					failures[c] = err
+					return
+				}
+			}
+			waits[c] = wait
+		})
+	}
+	wg.Wait()
+	var total time.Duration
+	for _, wait := range waits {
+		total += wait
+	}
+	return total, errors.Join(failures...)
+}
+
+// reportNodeKeyWait reports total, the time all calls took together, as the time
+// of one of the b.N calls of each of callers callers.
+func reportNodeKeyWait(b *testing.B, total time.Duration, callers int) {
+	b.Helper()
+	b.ReportMetric(float64(total.Nanoseconds())/float64(callers*b.N), nodeKeyWaitMetric)
+}
+
 // BenchmarkNamedKeyNode measures the listing and the signature with one named
 // key over the embedded node's storage, against the number of keys and of
-// other records in it. Each caller runs b.N operations, so ns/op is the time
-// one caller waits for one operation.
+// other records in it. Each caller runs b.N operations; nodeKeyWaitMetric is
+// reported beside ns/op.
 //
 //	go test -run '^$' -bench NamedKeyNode ./pkg/backend/software
 func BenchmarkNamedKeyNode(b *testing.B) {
@@ -169,21 +217,46 @@ func BenchmarkNamedKeyNode(b *testing.B) {
 				for _, callers := range []int{1, 8} {
 					b.Run(fmt.Sprintf("%s/callers=%d", op.name, callers), func(b *testing.B) {
 						ctx := context.Background()
-						var wg sync.WaitGroup
-						for range callers {
-							wg.Go(func() {
-								for range b.N {
-									if err := op.run(ctx, be); err != nil {
-										b.Error(err)
-										return
-									}
-								}
-							})
+						total, err := timeNodeKeyCallers(callers, b.N, func(int) error { return op.run(ctx, be) })
+						if err != nil {
+							b.Fatal(err)
 						}
-						wg.Wait()
+						reportNodeKeyWait(b, total, callers)
 					})
 				}
 			}
 		})
+	}
+}
+
+// TestTimeNodeKeyCallers checks that the callers are timed one by one: caller c
+// takes c+1 ms for a call, so the group takes 8 ms for a round and the sum of
+// the single waits of a round is 36 ms, on the clock of the bubble.
+func TestTimeNodeKeyCallers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const rounds = 3
+		start := time.Now()
+		total, err := timeNodeKeyCallers(8, rounds, func(caller int) error {
+			time.Sleep(time.Duration(caller+1) * time.Millisecond)
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if group := time.Since(start); group != rounds*8*time.Millisecond {
+			t.Errorf("the group took %v, want %v", group, rounds*8*time.Millisecond)
+		}
+		if want := rounds * 36 * time.Millisecond; total != want {
+			t.Errorf("the calls took %v together, want %v", total, want)
+		}
+	})
+	failure := errors.New("refused")
+	if _, err := timeNodeKeyCallers(2, 1, func(caller int) error {
+		if caller == 1 {
+			return failure
+		}
+		return nil
+	}); !errors.Is(err, failure) {
+		t.Errorf("error = %v, want %v", err, failure)
 	}
 }
