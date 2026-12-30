@@ -577,7 +577,6 @@ func TestVerifyPublicKey_RoutesPostQuantumKeys(t *testing.T) {
 	})
 }
 
-
 // TestPostQuantumHandles_ClassifiedThroughSigning proves pkg/signing takes the
 // handle of an ML-DSA key for ML-DSA, and the handle of an ML-KEM key, which
 // signs nothing, for no signature algorithm.
