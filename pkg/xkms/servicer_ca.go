@@ -360,15 +360,18 @@ func issuerSignatureAllowed(op, tenant string, issuer *x509.Certificate, operato
 
 // PermitIssuerSignature applies to issuer, the CA about to sign a
 // certificate of the named tenant outside the XKMS issuance verbs (ACME
-// finalization, which resolves its own signer), the check SignCSR and
-// IssueCertificate apply (refuseOtherIssuer): the operator policy and the
-// tenant's policy must allow a UseCertificateIssuerSignature signature
+// finalization, which resolves its own signer, and a tenant's inspection
+// authority, which signs itself), the check SignCSR and IssueCertificate
+// apply (refuseOtherIssuer): the operator policy and the tenant's policy
+// must allow a UseCertificateIssuerSignature signature
 // under the issuer's key. A store fault or failed read refuses; a service
-// with no policy store wired retires nothing. The caller names the tenant, so
-// it must hold platform scope.
+// with no policy store wired retires nothing. A caller may name its own tenant;
+// any other tenant, the system tenant ("") included, needs platform scope and
+// is otherwise refused as not found. A context with no identity is refused
+// with auth.ErrUnauthenticated.
 func (s *XKMSService) PermitIssuerSignature(ctx context.Context, tenant string, issuer *x509.Certificate) error {
 	const op = "sign an ACME certificate"
-	if err := requirePlatformScope(ctx, op, tenant); err != nil {
+	if err := admitTenantRecord(ctx, op, tenant); err != nil {
 		return err
 	}
 	name := scope.TenantName(tenant)
