@@ -61,13 +61,38 @@ func (rw *responseWriter) Write(b []byte) (int, error) {
 // http.ResponseController convention.
 func (rw *responseWriter) Unwrap() http.ResponseWriter { return rw.ResponseWriter }
 
-// LoggingMiddleware logs HTTP requests using the configured logger.
+// invitePathPrefix starts the path of every invitation route:
+// /api/v1/invites/{tenant_id}/{token}, with the step after it.
+const invitePathPrefix = "/api/v1/invites/"
+
+// redactInviteToken returns path with the token of an invitation replaced: the
+// token alone lets its holder enrol a credential, so no log may contain it. It
+// reads the path itself, because the request is logged before it is routed.
+func redactInviteToken(path string) string {
+	rest, ok := strings.CutPrefix(path, invitePathPrefix)
+	if !ok {
+		return path
+	}
+	tenant, rest, ok := strings.Cut(rest, "/")
+	if !ok {
+		return path
+	}
+	_, step, ok := strings.Cut(rest, "/")
+	if ok {
+		step = "/" + step
+	}
+	return invitePathPrefix + tenant + "/{token}" + step
+}
+
+// LoggingMiddleware logs HTTP requests using the configured logger. The path of
+// an invitation is logged without its token.
 func (s *Server) LoggingMiddleware() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
 			wrapped := newResponseWriter(w)
 			ctx := r.Context()
+			path := redactInviteToken(r.URL.Path)
 
 			// Get identity from context if available
 			identity := auth.GetIdentity(ctx)
@@ -79,7 +104,7 @@ func (s *Server) LoggingMiddleware() func(http.Handler) http.Handler {
 			// Use context-aware logging to include correlation ID
 			s.logger.DebugContext(ctx, "Request started",
 				slog.String("method", r.Method),
-				slog.String("path", r.URL.Path),
+				slog.String("path", path),
 				slog.String("subject", subject))
 
 			next.ServeHTTP(wrapped, r)
@@ -87,7 +112,7 @@ func (s *Server) LoggingMiddleware() func(http.Handler) http.Handler {
 			duration := time.Since(start)
 			s.logger.InfoContext(ctx, "Request completed",
 				slog.String("method", r.Method),
-				slog.String("path", r.URL.Path),
+				slog.String("path", path),
 				slog.Int("status", wrapped.statusCode),
 				slog.String("duration", duration.String()),
 				slog.String("subject", subject))

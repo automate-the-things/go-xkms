@@ -43,6 +43,7 @@ import (
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-xkms/internal/passkeyreg"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/importtoken"
 	"github.com/jeremyhahn/go-xkms/pkg/ca/provider"
@@ -52,6 +53,7 @@ import (
 	pkgwebauthn "github.com/jeremyhahn/go-xkms/pkg/webauthn"
 	webauthnhttp "github.com/jeremyhahn/go-xkms/pkg/webauthn/http"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
+	xkmsmocks "github.com/jeremyhahn/go-xkms/pkg/xkms/mocks"
 )
 
 // followerCredentials is a passkey store on a node that is not the leader: it
@@ -575,6 +577,41 @@ func TestImportToken_UsedUpTokenNamesNoLeader(t *testing.T) {
 				assert.Equal(t, http.StatusMisdirectedRequest, rec.Code, rec.Body.String())
 				assert.Equal(t, "10.0.0.2:8443", rec.Header().Get(leaderAPIHeader))
 			}
+		})
+	}
+}
+
+// TestRequestLog_CarriesNoInviteToken checks every log entry of the full router
+// for each invitation route: the start and the end of a request name the path
+// with the token replaced, and no entry contains the token.
+func TestRequestLog_CarriesNoInviteToken(t *testing.T) {
+	for name, tc := range map[string]struct{ method, step string }{
+		"read":         {http.MethodGet, ""},
+		"begin fido2":  {http.MethodPost, "/fido2/begin"},
+		"finish fido2": {http.MethodPost, "/fido2/finish"},
+		"activate piv": {http.MethodPost, "/piv/activate"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := setupInviteHandlerTest(t)
+			svc, err := xkms.Get()
+			require.NoError(t, err)
+			var logs bytes.Buffer
+			server, err := NewServer(&Config{
+				Authenticator: auth.NewNoOpAuthenticator(),
+				Backends:      map[string]xkms.Backend{"mem": xkmsmocks.NewMockKeyStore()},
+				XKMSService:   svc,
+				Logger:        slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+			})
+			require.NoError(t, err)
+			token := f.token(t)
+
+			rec := httptest.NewRecorder()
+			server.server.Handler.ServeHTTP(rec, httptest.NewRequest(tc.method, "/api/v1/invites/system/"+token+tc.step, strings.NewReader("{}")))
+			require.NotEqual(t, http.StatusNotFound, rec.Code, rec.Body.String())
+			assert.Equal(t, 2, strings.Count(logs.String(), "path=/api/v1/invites/system/{token}"+tc.step+" "), logs.String())
+			assert.Contains(t, logs.String(), "Request started")
+			assert.Contains(t, logs.String(), "Request completed")
+			assert.NotContains(t, logs.String(), token)
 		})
 	}
 }
