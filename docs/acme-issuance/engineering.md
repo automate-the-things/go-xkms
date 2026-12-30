@@ -1170,15 +1170,19 @@ TCG permanent identifier, `ca.EKCertificatePermanentIdentifier`) and the IAK's
 public area, and `bindEnrollActivation` refuses a TCG-CSR built around any other
 (`ErrEnrollActivationMismatch`).
 
-`endorse-01` attests nothing about the device: an EK is decrypt-only and no
-exchange takes place. Its only control is the External Account Binding, so the
-identity it reports is the EK that binding names, derived by
+An `endorse-01` EK is decrypt-only and signs no evidence. The identity the
+challenge reports is the EK the External Account Binding names, derived by
 `EndorseEABValidator` and handed to `handlers.NewEndorseVerifier`; EAB is
-required unless waived, and a binding that names no EK is refused. There is
-no MakeCredential proof of possession because the exchange has no carrier:
-the order's identifier is the EK, not an address, so there is nothing for the
-server to dial, and a second request on the challenge would change the ACME
-protocol.
+required unless waived, and a binding that names no EK is refused. The answer
+completes an EK credential activation
+([api.md](api.md#endorse-01-credential-activation)), and it carries evidence
+from the device's hardware root ([api.md](api.md#endorse-01-hardware-evidence)).
+`checkEndorseEvidence` (`pkg/acme/server/handlers/endorse_evidence.go`)
+verifies the evidence before the activation is spent, through the node's
+`format.Registry`, and refuses an answer without any unless the account's
+tenant set `WaiveEndorseEvidence`. The verified format is kept on the
+challenge (`DeviceAttestation.EvidenceFormat`) for the certificate's audit
+record.
 Separating the `enroll-01` order identifier from the dial address remains an
 open design question.
 

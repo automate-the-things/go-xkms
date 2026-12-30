@@ -148,6 +148,12 @@ unaudited (`pkg/ca/audit.go`'s `CA.emitAudit`; the attestation gate in
   `failure` and the reason. When the store fails without telling whether it
   wrote and the approval cannot be read back either, that second record's
   reason says that it is unknown whether the approval was stored.
+- Evidence waivers — `EVIDENCE_WAIVER_CHANGED` (a change of a tenant's
+  `waive_endorse_evidence`, `pkg/acme/admin/evidence_waiver.go`), with the
+  caller as the actor and `old_value` and `new_value` in the details. The
+  record is written before the setting is stored; when it cannot be written
+  the change is refused. When the change is then not stored, a second record
+  has the result `failure` and the reason.
 - `pkg/fido2/authenticator` — `OpFIDO2CredentialCreated`
   (`storeCredentialWithPolicy`, the single persist path both `MakeCredential`
   call sites share) and `OpPINSeeded` (`establishPINLocked`, the single path
