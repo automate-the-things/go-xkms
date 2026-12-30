@@ -80,19 +80,25 @@ type InspectionCAKeys interface {
 	// and the full name of algorithm, with its size or curve; empty means
 	// ECDSA on P-256. It makes nothing. A backend known to export its keys
 	// is refused with an error wrapping ErrKeyExportable, and one that
-	// cannot hold a key per CA is refused too. An algorithm the backend
-	// makes no key of is refused with ErrInvalidInput.
+	// cannot hold a key per CA is refused too. An algorithm the backend, or
+	// the device behind it when it can be asked, makes no key of is refused
+	// with ErrInvalidInput. A backend that does not delete a key at once is
+	// refused with an error wrapping ErrKeyDeletionDeferred; backend and
+	// keyAlgorithm are returned beside that one, for a key made there
+	// before this was refused.
 	NonExportableBackend(ctx context.Context, algorithm string) (backend, keyAlgorithm string, err error)
 
 	// CreateNonExportableCAKey generates the signing key of a tenant CA in
 	// backend. A backend that can release the key, or that cannot say it
 	// does not, is refused with an error wrapping ErrKeyExportable; the
 	// error also names a key that could not be deleted again. When backend
-	// is not the one at hand the error wraps ErrKeyBackendChanged.
+	// is not the one at hand the error wraps ErrKeyBackendChanged. When the
+	// device behind the backend turns out not to make such a key the error
+	// wraps ErrInvalidInput, and no key is left.
 	CreateNonExportableCAKey(ctx context.Context, tenantID, caID, backend, algorithm string) (crypto.Signer, error)
 
 	// DeleteNonExportableCAKey deletes the key made with the same
-	// arguments. Nil means that the backend confirmed the deletion, or
+	// arguments, and a certificate stored under its name. Nil means that the backend confirmed the deletion, or
 	// answered that it holds no such key; any other answer is an error.
 	// When backend is not the one at hand the error wraps
 	// ErrKeyBackendChanged and nothing is deleted.

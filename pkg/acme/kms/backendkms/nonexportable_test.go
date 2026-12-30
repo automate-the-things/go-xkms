@@ -19,16 +19,25 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
 	"errors"
+	"fmt"
+	"log/slog"
+	"math/big"
 	"testing"
+	"time"
 
+	gotpm "github.com/google/go-tpm/tpm2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/internal/tenantca"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/kms"
+	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	pkgtpm2 "github.com/jeremyhahn/go-xkms/pkg/tpm2"
+	"github.com/jeremyhahn/go-xkms/pkg/tpm2/store"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
@@ -267,4 +276,203 @@ func TestInspectionCAKey_PurposeAndReservedName(t *testing.T) {
 	require.Len(t, keys, 1)
 	assert.Equal(t, kms.KeyPurposeTenantInspectionCA, keys[0].Purpose)
 	assert.True(t, tenantca.IsKeyName(KeyName("acme", inspectionID)))
+}
+
+// deferredProvider is a backend of a type that only schedules a deletion.
+type deferredProvider struct {
+	declaredProvider
+	at types.BackendType
+}
+
+func (p deferredProvider) Type() types.BackendType { return p.at }
+
+// A backend whose deletion is not final gets no such key. One that has a key
+// from before is still named, and still asked to delete it.
+func TestNonExportableBackend_DeletionDeferred(t *testing.T) {
+	for _, at := range []types.BackendType{types.BackendTypeAWSKMS, types.BackendTypeGCPKMS, types.BackendTypeAzureKV} {
+		t.Run(string(at), func(t *testing.T) {
+			ctx := context.Background()
+			svc, base := serviceOver(t, deferredProvider{declaredProvider: declaredProvider{KeyProvider: softwareProvider(t)}, at: at})
+			identity, full, err := svc.NonExportableBackend(ctx, "")
+			require.ErrorIs(t, err, kms.ErrKeyDeletionDeferred)
+			assert.Equal(t, string(at), identity)
+			assert.Equal(t, "ECDSA-P-256", full)
+			_, err = svc.CreateNonExportableCAKey(ctx, "acme", inspectionID, identity, full)
+			require.ErrorIs(t, err, kms.ErrKeyDeletionDeferred)
+			keys, err := base.ListKeys(ctx)
+			require.NoError(t, err)
+			require.Empty(t, keys, "nothing may be made in a backend that is refused")
+
+			b, err := svc.inspectionView("acme", inspectionID, identity)
+			require.NoError(t, err)
+			spec, err := parseAlgorithm(full)
+			require.NoError(t, err)
+			_, err = svc.createKeyIn(ctx, b, "acme", inspectionID, spec)
+			require.NoError(t, err)
+			keys, err = base.ListKeys(ctx)
+			require.NoError(t, err)
+			require.Len(t, keys, 1)
+			require.NoError(t, svc.DeleteNonExportableCAKey(ctx, "acme", inspectionID, identity, full))
+			keys, err = base.ListKeys(ctx)
+			require.NoError(t, err)
+			assert.Empty(t, keys)
+		})
+	}
+}
+
+// curveDevice is a TPM that answers only which curves it has.
+type curveDevice struct {
+	pkgtpm2.TrustedPlatformModule
+	curves []string
+	err    error
+}
+
+func (d curveDevice) SupportedECCCurves() ([]string, error) { return d.curves, d.err }
+
+// tpmLike keeps the blobs of its keys as the TPM 2.0 backend does, and loads a
+// key before it deletes it: the private blob first, then the public one.
+type tpmLike struct {
+	declaredProvider
+	device pkgtpm2.TrustedPlatformModule
+	blobs  *store.BlobStore
+	parent error
+}
+
+func (p *tpmLike) TPM() pkgtpm2.TrustedPlatformModule { return p.device }
+func (p *tpmLike) KeyBackend() store.KeyBackend       { return p.blobs }
+
+func (p *tpmLike) DeleteKey(_ context.Context, attrs *types.KeyAttributes) error {
+	if p.parent != nil {
+		return p.parent
+	}
+	keys, err := p.blobs.Tenant(attrs.TenantID)
+	if err != nil {
+		return err
+	}
+	for _, ext := range []types.FSExtension{store.FSEXT_PRIVATE_BLOB, store.FSEXT_PUBLIC_BLOB} {
+		if _, err := keys.Get(attrs, ext); err != nil {
+			return err
+		}
+	}
+	return keys.Delete(attrs)
+}
+
+func newTPMLike(t *testing.T) *tpmLike {
+	t.Helper()
+	blobs, err := store.NewBackendBlobStore(slog.New(slog.DiscardHandler), storage.New())
+	require.NoError(t, err)
+	return &tpmLike{declaredProvider: declaredProvider{KeyProvider: softwareProvider(t)}, blobs: blobs}
+}
+
+// A TPM answers a second deletion with "blob not found". That says the key is
+// gone only when neither of its blobs is left, and only of this key's blobs.
+func TestDeleteNonExportableCAKey_TPMKeyAbsent(t *testing.T) {
+	ctx := context.Background()
+	p := newTPMLike(t)
+	svc, _ := serviceOver(t, p)
+	del := func() error {
+		return svc.DeleteNonExportableCAKey(ctx, "acme", inspectionID, softwareIdentity, "ECDSA-P256")
+	}
+	attrs := &types.KeyAttributes{CN: KeyName("acme", inspectionID), TenantID: "acme"}
+	keys, err := p.blobs.Tenant("acme")
+	require.NoError(t, err)
+	save := func(ext types.FSExtension) {
+		t.Helper()
+		require.NoError(t, keys.Save(attrs, []byte("blob"), ext, false))
+	}
+
+	require.NoError(t, del(), "a key that was never made")
+	save(store.FSEXT_PRIVATE_BLOB)
+	save(store.FSEXT_PUBLIC_BLOB)
+	require.NoError(t, del())
+	require.NoError(t, del(), "a key deleted before")
+
+	save(store.FSEXT_PUBLIC_BLOB)
+	require.ErrorIs(t, del(), store.ErrBlobNotFound, "the public blob is left")
+	require.NoError(t, keys.Delete(attrs))
+	save(store.FSEXT_PRIVATE_BLOB)
+	require.ErrorIs(t, del(), store.ErrBlobNotFound, "the private blob is left")
+	require.NoError(t, keys.Delete(attrs))
+
+	_, p.parent = keys.Get(&types.KeyAttributes{CN: "parent", TenantID: "acme"}, store.FSEXT_PRIVATE_BLOB)
+	require.ErrorIs(t, p.parent, store.ErrBlobNotFound)
+	require.ErrorIs(t, del(), store.ErrBlobNotFound, "the blob missed is not the key's")
+}
+
+// A curve the TPM does not have is refused before a key is made, and a TPM
+// that does not answer is not taken for one without it.
+func TestNonExportableBackend_DeviceCurves(t *testing.T) {
+	ctx := context.Background()
+	errDevice := errors.New("device did not answer")
+	p := newTPMLike(t)
+	svc, _ := serviceOver(t, p)
+
+	p.device = curveDevice{curves: []string{"NIST P-256", "BN P-256"}}
+	for _, algorithm := range []string{"", "RSA-2048"} {
+		_, _, err := svc.NonExportableBackend(ctx, algorithm)
+		require.NoError(t, err, "algorithm %q", algorithm)
+	}
+	_, _, err := svc.NonExportableBackend(ctx, "ECDSA-P384")
+	require.ErrorIs(t, err, kms.ErrInvalidInput)
+
+	p.device = curveDevice{err: errDevice}
+	_, _, err = svc.NonExportableBackend(ctx, "ECDSA-P384")
+	require.ErrorIs(t, err, errDevice)
+	require.NotErrorIs(t, err, kms.ErrInvalidInput)
+
+	p.device = nil
+	_, _, err = svc.NonExportableBackend(ctx, "ECDSA-P384")
+	require.ErrorIs(t, err, ErrBackendUnavailable)
+}
+
+// failingProvider makes no key.
+type failingProvider struct {
+	declaredProvider
+	err error
+}
+
+func (p failingProvider) GenerateKey(context.Context, *types.KeyAttributes) (crypto.PrivateKey, error) {
+	return nil, p.err
+}
+
+// A device that turns out not to make such a key is told from one that failed.
+func TestCreateNonExportableCAKey_NotMadeByDevice(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err     error
+		lacking bool
+	}{
+		"algorithm":     {backend.ErrInvalidAlgorithm, true},
+		"TPM algorithm": {pkgtpm2.ErrAlgorithmNotSupported, true},
+		"TPM curve":     {fmt.Errorf("create: %w", gotpm.TPMRCCurve), true},
+		"device failed": {errors.New("device did not answer"), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, _ := serviceOver(t, failingProvider{declaredProvider: declaredProvider{KeyProvider: softwareProvider(t)}, err: tc.err})
+			_, err := svc.CreateNonExportableCAKey(context.Background(), "acme", inspectionID, softwareIdentity, "ECDSA-P384")
+			require.ErrorIs(t, err, tc.err)
+			assert.Equal(t, tc.lacking, errors.Is(err, kms.ErrInvalidInput))
+		})
+	}
+}
+
+// A certificate stored under the key's name goes with the key.
+func TestDeleteNonExportableCAKey_StoredCertificate(t *testing.T) {
+	ctx := context.Background()
+	svc, _ := serviceOver(t, declaredProvider{KeyProvider: softwareProvider(t)})
+	signer, err := svc.CreateNonExportableCAKey(ctx, "acme", inspectionID, softwareIdentity, "")
+	require.NoError(t, err)
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), NotAfter: time.Now().Add(time.Hour)}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, signer.Public(), signer)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	b, err := svc.tenant("acme", inspectionID)
+	require.NoError(t, err)
+	name := KeyName("acme", inspectionID)
+	require.NoError(t, b.SaveCert(ctx, name, cert))
+
+	require.NoError(t, svc.DeleteNonExportableCAKey(ctx, "acme", inspectionID, softwareIdentity, "ECDSA-P256"))
+	ok, err := b.CertExists(ctx, name)
+	require.NoError(t, err)
+	assert.False(t, ok)
 }
