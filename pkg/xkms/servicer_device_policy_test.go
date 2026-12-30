@@ -773,7 +773,9 @@ func TestDeviceSharePolicy_OperatorAlgorithmRefusal(t *testing.T) {
 	deny := []string{string(types.SigECDSAWithSHA256)}
 	e.operator(t, cryptoagility.UseSignedDocument, deny)
 
-	b, _, err := svc.resolveTenantBackendWithName("", scopedTenantIDFromContext(ctx))
+	tenantID, err := scopedTenantIDFromContext(ctx)
+	require.NoError(t, err)
+	b, _, err := svc.resolveTenantBackendWithName("", tenantID)
 	require.NoError(t, err)
 	_, err = svc.SetDeviceSharePolicy(ctx, setPolicyRequest("first"))
 	assert.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
@@ -812,7 +814,9 @@ func TestDeviceSharePolicy_RefusedWriteDeliversPendingCommit(t *testing.T) {
 		},
 		"key gone": {
 			refuse: func(t *testing.T, svc *XKMSService, ctx context.Context) {
-				b, _, err := svc.resolveTenantBackendWithName("", scopedTenantIDFromContext(ctx))
+				tenantID, err := scopedTenantIDFromContext(ctx)
+				require.NoError(t, err)
+				b, _, err := svc.resolveTenantBackendWithName("", tenantID)
 				require.NoError(t, err)
 				attrs, err := findKeyAttrs(ctx, b, deviceSharePolicyKeyID)
 				require.NoError(t, err)

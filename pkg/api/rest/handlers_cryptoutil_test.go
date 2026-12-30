@@ -14,7 +14,6 @@
 package rest
 
 import (
-	"context"
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/json"
@@ -59,7 +58,7 @@ func postCryptoUtil[R any](f *keyVersionRESTFixture, path string, req any) R {
 // seal encrypts plaintext under keyID through the service.
 func (f *keyVersionRESTFixture) seal(keyID, plaintext, aad string) *transport.EncryptResponse {
 	f.t.Helper()
-	sealed, err := f.svc.Encrypt(context.Background(), &transport.EncryptRequest{
+	sealed, err := f.svc.Encrypt(systemCallerCtx(), &transport.EncryptRequest{
 		Backend: "software", KeyID: keyID, Plaintext: []byte(plaintext), AdditionalData: []byte(aad),
 	})
 	require.NoError(f.t, err)
@@ -70,7 +69,7 @@ func (f *keyVersionRESTFixture) seal(keyID, plaintext, aad string) *transport.En
 func (f *keyVersionRESTFixture) open(keyID string, sealed *transport.EncryptResponse, aad string) []byte {
 	f.t.Helper()
 	require.NotNil(f.t, sealed)
-	opened, err := f.svc.Decrypt(context.Background(), &transport.DecryptRequest{
+	opened, err := f.svc.Decrypt(systemCallerCtx(), &transport.DecryptRequest{
 		Backend: "software", KeyID: keyID, Ciphertext: sealed.Ciphertext, Nonce: sealed.Nonce,
 		Tag: sealed.Tag, GCMNonceMode: sealed.GCMNonceMode, AdditionalData: []byte(aad),
 	})
@@ -168,7 +167,7 @@ func TestCryptoUtilREST_GenerateWrappedDataKey(t *testing.T) {
 func TestCryptoUtilREST_GenerateHMAC(t *testing.T) {
 	f := newCryptoUtilRESTFixture(t)
 	req := transport.GenerateHMACRequest{Backend: "software", KeyID: "aead", Data: []byte("message"), Hash: "SHA-512"}
-	want, err := f.svc.GenerateHMAC(context.Background(), &req)
+	want, err := f.svc.GenerateHMAC(systemCallerCtx(), &req)
 	require.NoError(t, err)
 
 	resp := postCryptoUtil[transport.GenerateHMACResponse](f, "/api/v1/keys/aead/hmac", req)
@@ -182,7 +181,7 @@ func TestCryptoUtilREST_GenerateHMAC(t *testing.T) {
 // other data as invalid rather than as an error.
 func TestCryptoUtilREST_VerifyHMAC(t *testing.T) {
 	f := newCryptoUtilRESTFixture(t)
-	mac, err := f.svc.GenerateHMAC(context.Background(), &transport.GenerateHMACRequest{Backend: "software", KeyID: "aead", Data: []byte("message")})
+	mac, err := f.svc.GenerateHMAC(systemCallerCtx(), &transport.GenerateHMACRequest{Backend: "software", KeyID: "aead", Data: []byte("message")})
 	require.NoError(t, err)
 
 	const path = "/api/v1/keys/aead/hmac/verify"
@@ -199,7 +198,7 @@ func TestCryptoUtilREST_VerifyHMAC(t *testing.T) {
 // names version 2.
 func TestCryptoUtilREST_VerifyHMAC_KeyVersion(t *testing.T) {
 	f := newCryptoUtilRESTFixture(t)
-	mac, err := f.svc.GenerateHMAC(context.Background(), &transport.GenerateHMACRequest{Backend: "software", KeyID: "aead", Data: []byte("message")})
+	mac, err := f.svc.GenerateHMAC(systemCallerCtx(), &transport.GenerateHMACRequest{Backend: "software", KeyID: "aead", Data: []byte("message")})
 	require.NoError(t, err)
 	require.Equal(t, uint32(1), mac.KeyVersion)
 	require.Equal(t, uint32(2), f.rotate("aead"))
