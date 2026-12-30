@@ -16,7 +16,6 @@
 package admin
 
 import (
-	"context"
 	"sort"
 	"testing"
 	"time"
@@ -29,7 +28,7 @@ import (
 // window (now, now+days], not the stored ExpiresAt (issuance plus 90 days
 // for every certificate) in whole days (#3137).
 func TestAdminService_ListCertificates_ExpiresDaysUsesLeafNotAfter(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 

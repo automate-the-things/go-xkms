@@ -160,7 +160,7 @@ func TestCertificatePolicy_PlatformProfileReachesTenantCAs(t *testing.T) {
 		"test",
 	)
 
-	ctx := context.Background()
+	ctx := platformCtx()
 	_, err := svc.CreateTenantRootCA(ctx, "tenant-strict", CreateTenantRootCARequest{
 		CommonName:    "Strict Tenant Root CA",
 		KeyAlgorithm:  "ECDSA",

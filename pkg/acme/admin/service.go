@@ -572,7 +572,10 @@ func (s *AdminService) visibleAccounts(ctx context.Context) ([]*entities.ACMEAcc
 		return nil, caerrors.StorageFailureError("failed to get account DAO: %s", err)
 	}
 
-	caller, confined := callerTenant(ctx)
+	caller, confined, err := callerTenant(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var accounts []*entities.ACMEAccount
 	err = accountDAO.ForEachPage(ctx, qrdbsdk.PageQuery{PageSize: 1000}, func(page qrdbsdk.PageResult[*entities.ACMEAccount]) error {
 		for _, account := range page.Entities {
@@ -604,7 +607,11 @@ func (s *AdminService) visibleAccount(ctx context.Context, accountID uint64) (*e
 		}
 		return nil, caerrors.StorageFailureError("failed to get account: %s", err)
 	}
-	if caller, confined := callerTenant(ctx); confined && account.TenantID != caller {
+	caller, confined, err := callerTenant(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if confined && account.TenantID != caller {
 		return nil, ErrAccountNotFound
 	}
 	return account, nil
@@ -615,7 +622,11 @@ func (s *AdminService) visibleAccount(ctx context.Context, accountID uint64) (*e
 // account lookup is made for it; for a tenant-scoped caller an account that
 // does not exist is simply not visible.
 func (s *AdminService) accountVisibleByID(ctx context.Context, accountID uint64) (bool, error) {
-	if _, confined := callerTenant(ctx); !confined {
+	_, confined, err := callerTenant(ctx)
+	if err != nil {
+		return false, err
+	}
+	if !confined {
 		return true, nil
 	}
 	if _, err := s.visibleAccount(ctx, accountID); err != nil {
@@ -657,7 +668,11 @@ func (s *AdminService) visibleCertificates(ctx context.Context) ([]*entities.ACM
 	}
 
 	var owned map[string]struct{}
-	if _, confined := callerTenant(ctx); confined {
+	_, confined, err := callerTenant(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if confined {
 		owned, err = s.ownedCertificateURLs(ctx)
 		if err != nil {
 			return nil, err

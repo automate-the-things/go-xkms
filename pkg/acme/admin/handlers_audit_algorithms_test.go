@@ -83,7 +83,7 @@ func newAuditBackedHandlers(t *testing.T, events ...*audit.AuditEvent) *Handlers
 func listAuditLogs(t *testing.T, h *Handlers, query string) (*httptest.ResponseRecorder, ListResponse) {
 	t.Helper()
 
-	req := httptest.NewRequest(http.MethodGet, "/admin/audit"+query, nil)
+	req := httptest.NewRequest(http.MethodGet, "/admin/audit"+query, nil).WithContext(platformCtx())
 	w := httptest.NewRecorder()
 	h.ListAuditLogs(w, req)
 
@@ -238,7 +238,7 @@ func TestHandlers_ListAuditLogs_EmptyTrailIsGenuine(t *testing.T) {
 func TestHandlers_ListAuditLogs_NotConfigured(t *testing.T) {
 	h := NewHandlers(nil, slog.Default())
 
-	req := httptest.NewRequest(http.MethodGet, "/admin/audit", nil)
+	req := httptest.NewRequest(http.MethodGet, "/admin/audit", nil).WithContext(platformCtx())
 	w := httptest.NewRecorder()
 	h.ListAuditLogs(w, req)
 
@@ -267,7 +267,7 @@ func TestHandlers_ListAuditLogs_BadRequests(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, "/admin/audit"+tt.query, nil)
+			req := httptest.NewRequest(http.MethodGet, "/admin/audit"+tt.query, nil).WithContext(platformCtx())
 			w := httptest.NewRecorder()
 			h.ListAuditLogs(w, req)
 
@@ -295,7 +295,7 @@ func TestHandlers_ListAuditLogs_QueryFailure(t *testing.T) {
 	h := NewHandlers(nil, slog.Default(),
 		WithAuditQuerier(&failingQuerier{err: errors.New("audit: disk failure")}))
 
-	req := httptest.NewRequest(http.MethodGet, "/admin/audit", nil)
+	req := httptest.NewRequest(http.MethodGet, "/admin/audit", nil).WithContext(platformCtx())
 	w := httptest.NewRecorder()
 	h.ListAuditLogs(w, req)
 
@@ -328,7 +328,7 @@ func TestHandlers_ListAuditLogs_ReportsDamagedRecords(t *testing.T) {
 
 	h := NewHandlers(nil, slog.Default(), WithAuditQuerier(querier))
 
-	req := httptest.NewRequest(http.MethodGet, "/admin/audit?event_type=ORDER_CREATED&actor=actor", nil)
+	req := httptest.NewRequest(http.MethodGet, "/admin/audit?event_type=ORDER_CREATED&actor=actor", nil).WithContext(platformCtx())
 	w := httptest.NewRecorder()
 	h.ListAuditLogs(w, req)
 

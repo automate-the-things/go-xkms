@@ -222,10 +222,15 @@ func NewTenantAwareAdminService(
 // Creating a tenant is a platform operation. Every transport gates it with a
 // cross-scoped permission (tenants:create:cross on REST, tenants:create on
 // gRPC); the service still refuses a caller outside the system tenant
-// (qrdbsdk.IdentityIsSystemTenant) with a *PlatformScopeError, so the refusal
-// holds when RBAC is disabled.
+// (auth.IsPlatformScoped) with a *PlatformScopeError, so the refusal holds
+// when RBAC is disabled. A context with no identity is refused with
+// auth.ErrUnauthenticated.
 func (s *TenantAwareAdminService) CreateTenant(ctx context.Context, req CreateTenantRequest) (*TenantInfo, error) {
-	if identity := auth.GetIdentity(ctx); !qrdbsdk.IdentityIsSystemTenant(identity) {
+	identity := auth.GetIdentity(ctx)
+	if identity == nil {
+		return nil, fmt.Errorf("create tenant: %w", auth.ErrUnauthenticated)
+	}
+	if !auth.IsPlatformScoped(identity) {
 		return nil, &PlatformScopeError{Op: "create tenant", CallerTenantID: identity.TenantID}
 	}
 	if req.ID == "" {
@@ -551,7 +556,7 @@ func (s *TenantAwareAdminService) UpdateTenantStatus(ctx context.Context, tenant
 	}
 	// Moving a tenant's status is a platform operation: a tenant-scoped
 	// caller must not suspend, disable or (above all) reactivate itself.
-	if identity := auth.GetIdentity(ctx); !qrdbsdk.IdentityIsSystemTenant(identity) {
+	if identity := auth.GetIdentity(ctx); !auth.IsPlatformScoped(identity) {
 		return &PlatformScopeError{Op: "update tenant status", CallerTenantID: identity.TenantID}
 	}
 	want := qrdbsdk.TenantStatus(status)
@@ -666,7 +671,10 @@ func (s *TenantAwareAdminService) listTenantsQRDB(ctx context.Context, req ListT
 		return nil, nil, caerrors.StorageFailureError("admin: failed to list tenants: %s", err)
 	}
 
-	caller, confined := callerTenant(ctx)
+	caller, confined, err := callerTenant(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
 	infos := make([]*TenantInfo, 0, len(all))
 	for i := range all {
 		qt := all[i]
