@@ -359,7 +359,7 @@ func TestSeal_Validation(t *testing.T) {
 	defer xkms.Reset()
 
 	t.Run("missing backend", func(t *testing.T) {
-		_, err := svc.Seal(context.Background(), &pb.SealRequest{Data: []byte("data")})
+		_, err := svc.Seal(systemCallerCtx(), &pb.SealRequest{Data: []byte("data")})
 		require.Error(t, err)
 		st, ok := status.FromError(err)
 		require.True(t, ok)
@@ -367,7 +367,7 @@ func TestSeal_Validation(t *testing.T) {
 	})
 
 	t.Run("missing data", func(t *testing.T) {
-		_, err := svc.Seal(context.Background(), &pb.SealRequest{Backend: "software"})
+		_, err := svc.Seal(systemCallerCtx(), &pb.SealRequest{Backend: "software"})
 		require.Error(t, err)
 		st, ok := status.FromError(err)
 		require.True(t, ok)
@@ -375,7 +375,7 @@ func TestSeal_Validation(t *testing.T) {
 	})
 
 	t.Run("backend not found for key lookup", func(t *testing.T) {
-		_, err := svc.Seal(context.Background(), &pb.SealRequest{
+		_, err := svc.Seal(systemCallerCtx(), &pb.SealRequest{
 			Backend: "nonexistent", Data: []byte("data"), KeyId: "some-key",
 		})
 		require.Error(t, err)
@@ -392,7 +392,7 @@ func TestUnseal_Validation(t *testing.T) {
 	defer xkms.Reset()
 
 	t.Run("missing backend", func(t *testing.T) {
-		_, err := svc.Unseal(context.Background(), &pb.UnsealRequest{Ciphertext: []byte("data")})
+		_, err := svc.Unseal(systemCallerCtx(), &pb.UnsealRequest{Ciphertext: []byte("data")})
 		require.Error(t, err)
 		st, ok := status.FromError(err)
 		require.True(t, ok)
@@ -400,7 +400,7 @@ func TestUnseal_Validation(t *testing.T) {
 	})
 
 	t.Run("missing ciphertext", func(t *testing.T) {
-		_, err := svc.Unseal(context.Background(), &pb.UnsealRequest{Backend: "software"})
+		_, err := svc.Unseal(systemCallerCtx(), &pb.UnsealRequest{Backend: "software"})
 		require.Error(t, err)
 		st, ok := status.FromError(err)
 		require.True(t, ok)
@@ -408,7 +408,7 @@ func TestUnseal_Validation(t *testing.T) {
 	})
 
 	t.Run("backend not found", func(t *testing.T) {
-		_, err := svc.Unseal(context.Background(), &pb.UnsealRequest{
+		_, err := svc.Unseal(systemCallerCtx(), &pb.UnsealRequest{
 			Backend: "nonexistent", Ciphertext: []byte("data"),
 		})
 		require.Error(t, err)
