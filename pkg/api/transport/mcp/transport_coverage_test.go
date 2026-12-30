@@ -650,17 +650,6 @@ func TestIsRevoked_Connected(t *testing.T) {
 
 // --- TCG CA ---
 
-func TestIssueEKCertificate_Connected(t *testing.T) {
-	addr, cleanup := newCatchAllMCPServer(t)
-	defer cleanup()
-	tr := connectToMockServer(t, addr)
-	defer tr.Close()
-
-	resp, err := tr.IssueEKCertificate(context.Background(), &transport.IssueEKCertificateRequest{})
-	require.NoError(t, err)
-	assert.NotNil(t, resp)
-}
-
 func TestIssueAKCertificate_Connected(t *testing.T) {
 	addr, cleanup := newCatchAllMCPServer(t)
 	defer cleanup()

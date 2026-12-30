@@ -1,22 +1,21 @@
 # User Onboarding (Enrollment Invitations) — CLI
 
-> **Status: NORMATIVE** · Feature: `user-onboarding` · Repo: `go-xkms` · Last verified: 2026-09-29
+> **Status: NORMATIVE** · Feature: `user-onboarding` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## `xkmsctl user register <username> --email <address>`
 
-Creates the account (pending an email login key becomes `LifecyclePending`)
-and prints the one-time activation invitation. It no longer drives a local
-FIDO2 ceremony inline: an administrator cannot enroll a passkey on an
+Creates the account (it stays `LifecyclePending` until the invitation is redeemed)
+and prints the one-time activation invitation. It does not drive a local
+FIDO2 ceremony: an administrator cannot enroll a passkey on an
 invitee's behalf, so enrolling the account's first credential is authorized
-by the invitation, not by having just created the account
-(go-xkms#1294 part B).
+by the invitation, not by having just created the account.
 
 ```
 $ xkmsctl user register alice --email alice@example.com --display-name "Alice"
 No users exist. First user will be administrator.
 Registering new user...
   Username: alice
-  Display Name: alice
+  Display Name: Alice
   Role: admin
 
 User created successfully; activation is pending.
@@ -26,23 +25,27 @@ Activation invitation (shown once — only its digest is stored):
   Link:       https://kms.example.com/ui/#/invite/acme/b64url-secret
   Expires:    2026-09-30T12:00:00Z
 
-Send this link to the invitee, or redeem it yourself via the server's
-REST invite endpoints (docs/user-onboarding/cli.md) to enroll the first
-FIDO2 passkey or PIV credential and activate the account.
+Send this link to the invitee, or redeem it yourself with
+'xkmsctl user invite redeem' to enroll the first FIDO2 passkey or PIV
+credential and activate the account.
 
 Username: alice
 Role: admin
 ```
 
-The first user registered still becomes administrator automatically.
-`--display-name` and `--role` behave as before. `--json` output carries
-`invite_token`, `invite_url`, `invite_expires_at` alongside the usual
-summary fields.
+The first user registered becomes administrator automatically, whatever
+`--role` says. `--display-name` defaults to the username and `--role` to
+`user`; `--role` takes a built-in role (`so`, `admin`, `operator`, `user`,
+`auditor`) or a custom role the tenant holds.
 
-**Removed flags**: `--device`, `--timeout`, `--user-verification`,
-`--pin`/`--pin-stdin`/`--pin-env`, `--origin`, `--rp-id`, `--rp-name` no
-longer apply to this command — nothing here drives a local authenticator any
-more. They remain on `xkmsctl user login`, which is unaffected.
+With `--output json` the command prints a sequence of JSON documents, not one:
+the progress messages, then the invitation (`invite_token`, `invite_url`,
+`invite_expires_at`), then the summary (`success`, `username`, `display_name`,
+`role`, `first_user`, `pending`).
+
+The command drives no local authenticator, so it has no `--device`,
+`--timeout`, `--user-verification`, `--pin`, `--pin-stdin` or `--origin` flag.
+`xkmsctl user login` has them.
 
 ## `xkmsctl user login <email> --tenant <id>`
 
@@ -58,10 +61,9 @@ xkmsctl user login member@example.com --tenant tenant-b
 
 ## `xkmsctl admin create <username> --email <address>`
 
-Same change, for the FIDO2 admin-enrollment method: it creates the account
-and prints the invitation instead of enrolling inline. The `--method mtls`
-path is unaffected — an mTLS admin is created active, with no login key and
-no invitation, exactly as before.
+With the default `--method fido2` it creates the account pending, with the
+admin role, and prints the invitation. With `--method mtls` the admin is created active, with no login key and
+no invitation; `--cert-file` names its certificate.
 
 ```
 $ xkmsctl admin create admin --email admin@example.com
@@ -76,17 +78,14 @@ Activation invitation (shown once — only its digest is stored):
   ...
 ```
 
-**Removed flags** (FIDO2 method only): `--device`, `--timeout`,
-`--user-verification`, `--pin*`, `--origin`, `--rp-id`, `--rp-name`.
-
 ## `xkmsctl user invite redeem <invite-link-or-token>`
 
-Redeems an activation invitation over `xkmsctl`'s default transport (any
-configured transport carries it — invite redemption is a capability on
-every transport, not a REST-only one). It enrolls the invitee's first
-credential and activates the account, in the safe order
-`FinishInviteRegistration` / `ActivateInvitePIV` use server-side: bind
-credential, activate account, redeem invitation.
+Redeems an activation invitation: it enrolls the invitee's first credential
+and activates the account. It uses the transport `--server` names, and MCP does
+not serve it. Over the default Unix socket and over gRPC the caller must be
+authenticated and hold the invitation permissions
+([api.md](api.md), "gRPC / Unix"). An invitee with no credential yet uses an
+`https://` or `quic://` server, where the invitation routes are public.
 
 Accepts either the full invitation link `xkmsctl user register` /
 `xkmsctl admin create` printed (tenant and token both come from the link),
@@ -119,8 +118,10 @@ User ID: 42
 
 Flags: `--tenant-id`, `--method` (`fido2` or `piv`), `--device`,
 `--user-verification`, `--timeout`, `--piv-cert-file`, plus the same
-`--pin`/`--pin-stdin`/`--pin-env` and `--origin`/`--rp-id`/`--rp-name` flags
-`xkmsctl user login` uses for its FIDO2 ceremony.
+`--pin`/`--pin-stdin` and `--origin` flags `xkmsctl user login` uses for its
+FIDO2 ceremony. The PIN can also come from `XKMS_FIDO2_PIN`. `--origin`
+defaults to the origin of an `http://` or `https://` `--server`; with any other
+transport the FIDO2 method needs it. `--timeout` defaults to 30 seconds.
 
 An invalid, expired, already-redeemed, or wrong-tenant invitation, and a
 token that simply does not exist, all fail the same opaque way — the CLI

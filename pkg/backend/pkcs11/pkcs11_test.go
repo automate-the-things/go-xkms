@@ -1994,6 +1994,7 @@ func TestCapabilities_QuantumDetection(t *testing.T) {
 
 		// Simulate that probeQuantumMechanisms detected ML-DSA support
 		b.supportsMLDSA = true
+		b.mldsaSets = mldsaSetsInRange(1312, 2592)
 
 		caps := b.Capabilities()
 
@@ -2042,6 +2043,7 @@ func TestCapabilities_QuantumDetection(t *testing.T) {
 
 		// Simulate full quantum support
 		b.supportsMLDSA = true
+		b.mldsaSets = mldsaSetsInRange(1312, 2592)
 		b.supportsMLKEM = true
 
 		caps := b.Capabilities()
@@ -2110,6 +2112,7 @@ func TestGenerateKey_MLDSA_PKCS11(t *testing.T) {
 
 		// Set ML-DSA support to true to bypass the mechanism check
 		b.supportsMLDSA = true
+		b.mldsaSets = mldsaSetsInRange(1312, 2592)
 
 		attrs := &types.KeyAttributes{
 			CN:           "test-mldsa",
@@ -2136,6 +2139,7 @@ func TestGenerateKey_MLDSA_PKCS11(t *testing.T) {
 
 		// Set quantum support to true
 		b.supportsMLDSA = true
+		b.mldsaSets = mldsaSetsInRange(1312, 2592)
 
 		// Even though KeyAlgorithm is RSA, QuantumAttributes should take priority
 		attrs := &types.KeyAttributes{
@@ -2309,6 +2313,7 @@ func TestGenerateKey_MLDSA_PKCS11(t *testing.T) {
 				// Set context and ML-DSA support
 				b.pool = &SessionPool{}
 				b.supportsMLDSA = true
+				b.mldsaSets = mldsaSetsInRange(1312, 2592)
 
 				attrs := &types.KeyAttributes{
 					CN: "test-" + string(algo),

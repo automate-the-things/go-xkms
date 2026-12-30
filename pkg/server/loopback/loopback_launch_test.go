@@ -30,6 +30,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -164,7 +165,7 @@ func TestLaunch_BindsLoopbackOnly(t *testing.T) {
 	}
 
 	// The listener must be reachable on the loopback address...
-	conn, err := net.DialTimeout("tcp", "127.0.0.1:"+itoa(inst.Port), 2*time.Second)
+	conn, err := net.DialTimeout("tcp", "127.0.0.1:"+strconv.Itoa(inst.Port), 2*time.Second)
 	if err != nil {
 		t.Fatalf("dial 127.0.0.1:%d: %v", inst.Port, err)
 	}
@@ -178,7 +179,7 @@ func TestLaunch_BindsLoopbackOnly(t *testing.T) {
 	// cannot be used for this: Linux refuses it with EADDRINUSE whenever
 	// 127.0.0.1 already holds the port, which would misreport a correct
 	// loopback-only bind as a failure.)
-	if v6Conn, err := net.DialTimeout("tcp", "[::1]:"+itoa(inst.Port), 200*time.Millisecond); err == nil {
+	if v6Conn, err := net.DialTimeout("tcp", "[::1]:"+strconv.Itoa(inst.Port), 200*time.Millisecond); err == nil {
 		_ = v6Conn.Close()
 		t.Fatalf("port %d also answers on [::1]; Launch must bind 127.0.0.1 only, not a wildcard", inst.Port)
 	}
@@ -404,7 +405,7 @@ func TestLaunch_TLSEnabled_UsesHTTPSScheme(t *testing.T) {
 	// with its own plaintext 400 rather than erroring the connection, so
 	// the discriminator is the status code, not a dial/read failure.
 	plainClient := &http.Client{Timeout: 2 * time.Second}
-	plainURL := "http://127.0.0.1:" + itoa(inst.Port) + "/api/v1/backends"
+	plainURL := "http://127.0.0.1:" + strconv.Itoa(inst.Port) + "/api/v1/backends"
 	plainResp, plainErr := plainClient.Get(plainURL)
 	if plainErr == nil {
 		defer func() { _ = plainResp.Body.Close() }()
@@ -532,7 +533,7 @@ func TestLaunch_StartEngineError(t *testing.T) {
 
 	// The listener Launch had already bound must be released on this path,
 	// not leaked: rebinding the same port must succeed.
-	ln, err := net.Listen("tcp", "127.0.0.1:"+itoa(capturedPort))
+	ln, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(capturedPort))
 	if err != nil {
 		t.Fatalf("port %d still bound after a failed start: %v", capturedPort, err)
 	}
@@ -625,7 +626,7 @@ func TestInstance_Close_StopsTheListener(t *testing.T) {
 	// asynchronously so a single immediate dial would be flaky both ways.
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		ln, err := net.Listen("tcp", "127.0.0.1:"+itoa(port))
+		ln, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(port))
 		if err == nil {
 			_ = ln.Close()
 			return

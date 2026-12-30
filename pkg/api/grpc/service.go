@@ -15,7 +15,6 @@ package grpc
 
 import (
 	"context"
-	"crypto"
 	"crypto/x509"
 	"errors"
 	"fmt"
@@ -1728,31 +1727,6 @@ func (s *Service) DeriveKeyECDH(ctx context.Context, req *pb.DeriveKeyECDHReques
 }
 
 // Helper functions
-
-// parseHashAlgorithm resolves a caller-supplied hash algorithm name for this
-// transport. It delegates to xkms.ResolveHash so the wire and the service layer
-// share one hash vocabulary, one default, and one refusal.
-//
-// It used to answer any name it could not resolve with SHA-256 and report
-// success, so a caller that named a misspelled hash — or, once the weak-hash
-// policy landed, MD5 or SHA-1 — received a SHA-256 signature over a digest it
-// never chose, with nothing in the response to say so.
-func parseHashAlgorithm(hash string) (crypto.Hash, error) {
-	h, err := xkms.ResolveHash(hash)
-	if err != nil {
-		return 0, err
-	}
-
-	// xkms.ResolveHash maps the "NONE" sentinel to crypto.Hash(0), meaning
-	// "the caller supplied a pre-built digest; do not hash". The handlers in
-	// this file always hash their input, and crypto.Hash(0).New() panics, so
-	// the sentinel must be rejected here rather than reaching a hasher.
-	if h == 0 {
-		return 0, xkms.ErrInvalidHashFunction
-	}
-
-	return h, nil
-}
 
 // lookupBackend retrieves a backend by name, delegating to s.xkmsService when
 // available. Returns xkms.ErrNotInitialized when the service is not set.

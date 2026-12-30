@@ -49,7 +49,7 @@ RUN git clone https://github.com/stefanberger/libtpms.git && \
 # ambiguous CKR_GENERAL_ERROR, so PKCS#11 tamper could not be classified as
 # types.ErrSealedDataAuthentication (go-xkms#1418).
 COPY scripts/build-softhsm.sh /build/build-softhsm.sh
-RUN DESTDIR=/build/softhsm-install sh /build/build-softhsm.sh
+RUN DESTDIR=/build/softhsm-install sh /build/build-softhsm.sh /usr
 
 # Stage 2: Test runtime environment
 FROM golang:1.27.5-bookworm
@@ -66,7 +66,8 @@ ENV GOTOOLCHAIN=auto
 # Install runtime dependencies. libusb-1.0-0-dev/libicu-dev are cgo build
 # deps of the module graph itself (google/gousb, dolthub/go-icu-regex via
 # go-qrdb), not gated by any backend tag -- this stage is also where the
-# module builds/tests below run.
+# module builds/tests below run. jq is for the script tests of `make test`,
+# which the compose test-runner service runs in this image.
 RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
     p=${APT_PROXY:+-o Acquire::http::Proxy=$APT_PROXY -o Acquire::http::Timeout=30 -o Acquire::Retries=3 -o Dir::Log::History=/dev/null}; \
     aptx() { aptx1() { if [ "$1" = update ]; then timeout 300 apt-get $p "$@"; else timeout 300 apt-get $p -d "$@" && apt-get $p "$@"; fi; }; aptx1 "$@" && return 0; rc=$?; [ -n "$p" ] || return $rc; echo 'apt: the proxy failed, retrying upstream' >&2; p=; [ "$1" = update ] || aptx1 update || return; aptx1 "$@"; }; \
@@ -84,6 +85,7 @@ RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
     libssl3 \
     libusb-1.0-0-dev \
     libicu-dev \
+    jq \
     && rm -rf /var/lib/apt/lists/*
 
 # Remove old libtpms installed by swtpm-libs package
@@ -138,7 +140,9 @@ RUN mkdir -p /workspace \
     /data/storage/tenant-volumes \
     /app/build/bin \
     /var/run/xkms \
+    /tmp/go-cache \
     && chown -R testuser:testuser /workspace \
+    && chown -R testuser:testuser /tmp/go-cache \
     && chown -R testuser:testuser /var/lib/softhsm \
     && chown -R testuser:testuser /var/lib/swtpm \
     && chown -R testuser:testuser /etc/softhsm \

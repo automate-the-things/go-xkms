@@ -51,8 +51,7 @@ func (h *HandlerContext) keyVersionTarget(w http.ResponseWriter, r *http.Request
 		writeError(w, ErrMissingBackend, http.StatusBadRequest)
 		return "", "", false
 	}
-	if h.xkmsService == nil {
-		mapKeyOpError(w, xkms.ErrNotInitialized)
+	if !h.serviceReady(w) {
 		return "", "", false
 	}
 	return keyID, backendID, true
@@ -146,8 +145,7 @@ func (h *HandlerContext) RotateScopeKeysHandler(w http.ResponseWriter, r *http.R
 		mapKeyOpError(w, err)
 		return
 	}
-	if h.xkmsService == nil {
-		mapKeyOpError(w, xkms.ErrNotInitialized)
+	if !h.serviceReady(w) {
 		return
 	}
 	resp, err := h.xkmsService.RotateScopeKeys(r.Context(), &transport.RotateScopeKeysRequest{})
