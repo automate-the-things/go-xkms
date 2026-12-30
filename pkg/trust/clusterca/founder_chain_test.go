@@ -21,6 +21,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/pem"
 	"math/big"
 	"testing"
 	"time"
@@ -161,10 +162,10 @@ func (c storedCertificate) Certificate(context.Context, *types.KeyAttributes) (*
 	return c.cert, nil
 }
 
-// TestIssuerPath_KeyRollover walks from a certificate that the previous key of
+// TestIssuerCertificates_KeyRollover walks from a certificate that the previous key of
 // the same CA signed. Its names are equal, but it is no root: the path goes on
 // to the previous certificate, and fails when that is missing.
-func TestIssuerPath_KeyRollover(t *testing.T) {
+func TestIssuerCertificates_KeyRollover(t *testing.T) {
 	newKey := func() *ecdsa.PrivateKey {
 		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 		require.NoError(t, err)
@@ -192,14 +193,131 @@ func TestIssuerPath_KeyRollover(t *testing.T) {
 	require.Equal(t, rolled.RawSubject, rolled.RawIssuer)
 
 	want := []*x509.Certificate{rolled, previous, root}
-	path, err := issuerPath(context.Background(), storedCertificate{cert: rolled}, rolled, certsToPEM(previous, root))
+	path, err := issuerCertificates(context.Background(), storedCertificate{cert: rolled}, rolled, certsToPEM(previous, root))
 	require.NoError(t, err)
 	assert.Equal(t, want, path, "parent in the bundle")
-	path, err = issuerPath(context.Background(), storedCertificate{cert: previous}, rolled, certsToPEM(root))
+	path, err = issuerCertificates(context.Background(), storedCertificate{cert: previous}, rolled, certsToPEM(root))
 	require.NoError(t, err)
 	assert.Equal(t, want, path, "parent in the store")
 
-	path, err = issuerPath(context.Background(), storedCertificate{cert: rolled}, rolled, certsToPEM(root))
+	path, err = issuerCertificates(context.Background(), storedCertificate{cert: rolled}, rolled, certsToPEM(root))
 	require.ErrorContains(t, err, "cluster")
 	assert.Nil(t, path)
+}
+
+// founderCA is a CA whose named cluster identity is cluster. It reads no
+// stored certificates; storingFounderCA does.
+type founderCA struct {
+	bundle  []byte
+	cluster *testCA
+	signed  int
+}
+
+func (c *founderCA) CABundle() ([]byte, error)                 { return c.bundle, nil }
+func (c *founderCA) CACertificate() (*x509.Certificate, error) { return c.cluster.cert, nil }
+
+func (c *founderCA) IssuerForIdentity(context.Context, string) (crypto.Signer, *x509.Certificate, error) {
+	return c.cluster.key, c.cluster.cert, nil
+}
+
+func (c *founderCA) SignCSR(_ context.Context, csrPEM []byte, opts *ca.SignOptions) (*x509.Certificate, error) {
+	c.signed++
+	block, _ := pem.Decode(csrPEM)
+	csr, err := x509.ParseCertificateRequest(block.Bytes)
+	if err != nil {
+		return nil, err
+	}
+	der, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
+		SerialNumber: big.NewInt(100), Subject: csr.Subject, URIs: csr.URIs,
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(10 * time.Hour),
+		KeyUsage: opts.KeyUsage, ExtKeyUsage: opts.ExtKeyUsage,
+	}, opts.IssuerCert, csr.PublicKey, opts.Signer)
+	if err != nil {
+		return nil, err
+	}
+	return x509.ParseCertificate(der)
+}
+
+// storingFounderCA is a founderCA that stores one certificate under each name
+// and fails the read of any other.
+type storingFounderCA struct {
+	*founderCA
+	stored map[string]*x509.Certificate
+}
+
+func (c storingFounderCA) Certificate(_ context.Context, attrs *types.KeyAttributes) (*x509.Certificate, error) {
+	if cert, ok := c.stored[attrs.CN]; ok {
+		return cert, nil
+	}
+	return nil, ca.ErrCertificateNotFound
+}
+
+// TestProvisionFirstNode_ParentChoice founds a cluster whose issuer has a
+// parent with several certificates over one name and key. The founder presents
+// a usable one wherever it is, and signs nothing when there is none.
+func TestProvisionFirstNode_ParentChoice(t *testing.T) {
+	root := newTestCA(t, pkix.Name{CommonName: "root"}, newTestKey(t), nil, 100*time.Hour)
+	groupKey, group := newTestKey(t), pkix.Name{CommonName: groupIntermediateCN}
+	expired := newTestCA(t, group, groupKey, root, -time.Hour)
+	serverOnly := newTestCA(t, group, groupKey, root, 90*time.Hour, x509.ExtKeyUsageServerAuth)
+	usable := newTestCA(t, group, groupKey, root, 50*time.Hour, bothTLSUsages...)
+	clusterKey, clusterName := newTestKey(t), pkix.Name{CommonName: clusterIntermediateCN}
+	cluster := newTestCA(t, clusterName, clusterKey, usable, 40*time.Hour)
+	expiredCluster := newTestCA(t, clusterName, clusterKey, usable, -time.Hour)
+
+	stored := func(parent *testCA) map[string]*x509.Certificate {
+		return map[string]*x509.Certificate{groupIntermediateCN: parent.cert, "root": root.cert}
+	}
+	emptyStore := map[string]*x509.Certificate{}
+	const notFound, noReader = "certificate not found", "does not read stored certificates"
+
+	for name, tc := range map[string]struct {
+		issuer  *testCA // nil: cluster
+		bundled []*testCA
+		stored  map[string]*x509.Certificate // nil: the CA reads no store
+		wantErr string
+	}{
+		"expired in the bundle, renewal in the store":     {bundled: []*testCA{expired}, stored: stored(usable)},
+		"server-only in the bundle, renewal in the store": {bundled: []*testCA{serverOnly}, stored: stored(usable)},
+		"expired and renewal in the bundle, no reader":    {bundled: []*testCA{expired, usable}},
+		"server-only and renewal in the bundle":           {bundled: []*testCA{serverOnly, usable}, stored: stored(serverOnly)},
+		"usable in the bundle, no reader":                 {bundled: []*testCA{usable}},
+		"usable in the bundle, store fails":               {bundled: []*testCA{usable}, stored: emptyStore},
+		"expired issuer, its renewal in the bundle":       {issuer: expiredCluster, bundled: []*testCA{cluster, usable}},
+		"expired in the bundle, store fails":              {bundled: []*testCA{expired}, stored: emptyStore, wantErr: notFound},
+		"expired in the bundle, no reader":                {bundled: []*testCA{expired}, wantErr: noReader},
+		"expired in the bundle and in the store":          {bundled: []*testCA{expired}, stored: stored(expired), wantErr: "expired"},
+		"server-only in the bundle and in the store": {
+			bundled: []*testCA{serverOnly}, stored: stored(serverOnly), wantErr: "no path allows both",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			founder := &founderCA{cluster: cluster}
+			if tc.issuer != nil {
+				founder.cluster = tc.issuer
+			}
+			for _, c := range append(tc.bundled, root) {
+				founder.bundle = append(founder.bundle, certsToPEM(c.cert)...)
+			}
+			opts := firstNodeOptions(t, t.TempDir(), softwareBackends(t))
+			opts.CA, opts.CAConfig = founder, nil
+			if tc.stored != nil {
+				opts.CA = storingFounderCA{founderCA: founder, stored: tc.stored}
+			}
+			p, err := New(opts, testLogger())
+			require.NoError(t, err)
+
+			res, err := p.Provision(context.Background())
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				require.ErrorContains(t, err, clusterIntermediateCN)
+				assert.Zero(t, founder.signed)
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, res.MTLS.Certificate.Certificate, 3)
+			assert.Equal(t, [][]byte{cluster.cert.Raw, usable.cert.Raw}, res.MTLS.Certificate.Certificate[1:])
+			assert.Equal(t, certsToPEM(root.cert), res.MTLS.CACert)
+		})
+	}
 }

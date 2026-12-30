@@ -138,9 +138,10 @@ func needsRenewal(cert *x509.Certificate, now time.Time) bool {
 	return remaining < total/renewalFraction
 }
 
-// anchorIntermediates returns the non-self-signed certificates from the
-// anchor bundle — the issuing intermediates a node presents alongside its
-// leaf so peers can build the chain to the root.
+// anchorIntermediates returns the certificates of the anchor bundle that are
+// not selfSigned — the issuing intermediates a node presents alongside its
+// leaf so peers can build the chain to the root. Every certificate of a bundle
+// is either here or in anchorRootsPEM, never in both.
 func anchorIntermediates(anchorPEM []byte) []*x509.Certificate {
 	var intermediates []*x509.Certificate
 	rest := anchorPEM
@@ -157,14 +158,14 @@ func anchorIntermediates(anchorPEM []byte) []*x509.Certificate {
 		if err != nil {
 			continue
 		}
-		if cert.CheckSignatureFrom(cert) != nil {
+		if !selfSigned(cert) {
 			intermediates = append(intermediates, cert)
 		}
 	}
 	return intermediates
 }
 
-// anchorRootsPEM returns the self-signed certificates of an anchor bundle, in
+// anchorRootsPEM returns the selfSigned certificates of an anchor bundle, in
 // PEM: the only certificates a node trusts as anchors. The bundle's
 // intermediates are chain material for building a presented chain, never
 // anchors, so an offline root's name constraints bind every node certificate
@@ -185,7 +186,7 @@ func anchorRootsPEM(anchorPEM []byte) []byte {
 		if err != nil {
 			continue
 		}
-		if cert.CheckSignatureFrom(cert) == nil {
+		if selfSigned(cert) {
 			roots = append(roots, cert)
 		}
 	}

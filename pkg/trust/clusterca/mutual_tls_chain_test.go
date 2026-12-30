@@ -146,3 +146,112 @@ func TestAdoptEnrollment_NoPathForBothSides(t *testing.T) {
 	_, _, cached := p.loadCachedIdentity()
 	assert.False(t, cached)
 }
+
+// bothTLSUsages are the extended key usages of a cluster node's certificate.
+var bothTLSUsages = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth}
+
+// newTestKey generates a key for a test certificate.
+func newTestKey(t *testing.T) *ecdsa.PrivateKey {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	return key
+}
+
+// testCA is a CA certificate with its key.
+type testCA struct {
+	cert *x509.Certificate
+	key  *ecdsa.PrivateKey
+}
+
+// newTestCA issues a CA certificate named subject over key, signed by parent
+// or by itself when parent is nil. A negative validFor gives an expired one.
+func newTestCA(t *testing.T, subject pkix.Name, key *ecdsa.PrivateKey, parent *testCA, validFor time.Duration, usages ...x509.ExtKeyUsage) *testCA {
+	t.Helper()
+	serial, err := rand.Int(rand.Reader, big.NewInt(1<<62))
+	require.NoError(t, err)
+	template := &x509.Certificate{
+		SerialNumber: serial, Subject: subject,
+		NotBefore: time.Now().Add(-2 * time.Hour), NotAfter: time.Now().Add(validFor),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign, ExtKeyUsage: usages,
+	}
+	if parent == nil {
+		parent = &testCA{cert: template, key: key}
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, parent.cert, &key.PublicKey, parent.key)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	return &testCA{cert: cert, key: key}
+}
+
+// newNodeLeaf issues the certificate of node uri over pub.
+func (c *testCA) newNodeLeaf(t *testing.T, uri string, pub crypto.PublicKey) *x509.Certificate {
+	t.Helper()
+	nodeURI, err := url.Parse(uri)
+	require.NoError(t, err)
+	der, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
+		SerialNumber: big.NewInt(100), Subject: pkix.Name{CommonName: "node"}, URIs: []*url.URL{nodeURI},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(10 * time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: bothTLSUsages,
+	}, c.cert, pub, c.key)
+	require.NoError(t, err)
+	leaf, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	return leaf
+}
+
+// TestVerifyLeaf_IntermediateSharesParentKey verifies a node below an
+// intermediate that has its parent's key under another name, so its own key
+// verifies its signature. It is no root: the node presents it, and a usage
+// restriction of its parent applies.
+func TestVerifyLeaf_IntermediateSharesParentKey(t *testing.T) {
+	p, signer := joinerWithKey(t)
+	for name, parentUsages := range map[string][]x509.ExtKeyUsage{
+		"parent without restriction":       nil,
+		"parent for server authentication": {x509.ExtKeyUsageServerAuth},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sharedKey := newTestKey(t)
+			root := newTestCA(t, pkix.Name{CommonName: "root"}, newTestKey(t), nil, 100*time.Hour)
+			parent := newTestCA(t, pkix.Name{CommonName: "parent"}, sharedKey, root, 50*time.Hour, parentUsages...)
+			child := newTestCA(t, pkix.Name{CommonName: "child"}, sharedKey, parent, 50*time.Hour)
+			require.NoError(t, child.cert.CheckSignatureFrom(child.cert))
+			bundle := certsToPEM(child.cert, parent.cert, root.cert)
+
+			assert.Equal(t, []*x509.Certificate{child.cert, parent.cert}, anchorIntermediates(bundle))
+			assert.Equal(t, certsToPEM(root.cert), anchorRootsPEM(bundle))
+
+			path, err := p.verifyLeafAgainstAnchor(child.newNodeLeaf(t, p.expectedNodeURI(), signer.Public()),
+				anchorIntermediates(bundle), bundle)
+			if parentUsages == nil {
+				require.NoError(t, err)
+				assert.Equal(t, []*x509.Certificate{child.cert, parent.cert}, path)
+				return
+			}
+			var mismatch *ErrAnchorMismatch
+			require.ErrorAs(t, err, &mismatch)
+			assert.Contains(t, mismatch.Reason, "no path allows both TLS client and TLS server authentication")
+			assert.Nil(t, path)
+		})
+	}
+}
+
+// bundleCA is a CA that only serves its bundle.
+type bundleCA struct {
+	CAIssuer
+	bundle []byte
+}
+
+func (c bundleCA) CABundle() ([]byte, error) { return c.bundle, nil }
+
+// TestBundleRoot_IntermediateSharesRootKey looks up an offline root whose
+// common name and key an intermediate of the bundle has too.
+func TestBundleRoot_IntermediateSharesRootKey(t *testing.T) {
+	root := newTestCA(t, pkix.Name{CommonName: "root"}, newTestKey(t), nil, 100*time.Hour)
+	child := newTestCA(t, pkix.Name{CommonName: "root", Organization: []string{"issuing"}}, root.key, root, 50*time.Hour)
+
+	found, err := bundleRoot(bundleCA{bundle: certsToPEM(child.cert, root.cert)}, "root")
+	require.NoError(t, err)
+	assert.Equal(t, root.cert, found)
+}
