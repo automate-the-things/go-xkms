@@ -33,8 +33,8 @@ var ErrInvalidStrategy = errors.New("credentials: invalid seal strategy")
 var ErrCredentialAlreadySubmitted = errors.New("credentials: credential already submitted")
 
 // ErrReservedCredentialName is returned when an operator submits a
-// credential whose name lies in the server's reserved internal namespace
-// (see InternalPrefix).
+// credential whose name lies in a namespace reserved for the server, and when
+// a host's secrets client names such a record (see Internal).
 var ErrReservedCredentialName = errors.New("credentials: credential name is reserved for the server")
 
 // ErrCredentialNotFound is returned when the requested credential does not

@@ -156,6 +156,14 @@ A host that runs the node in its own process gets both clients from
 `HostNode.Secrets()`; see
 [`../host-embedding/api.md`](../host-embedding/api.md#secrets).
 
+The server keeps records of its own in the same system store: with
+`credentials.seal_strategy: barrier` the backend credential `<name>` is the
+record `xkms-backend.<name>`, and `xkms-internal.` starts the names of the
+server's journals. The clients of `HostNode.Secrets()` refuse every call that
+names such a record with `ErrReservedCredentialName` of
+`pkg/server/credentials`, and leave them out of their lists. The check is part
+of that Go client and of no listener.
+
 ## Pagination
 
 `SealStoreList` returns all names. The platform secret set is small by

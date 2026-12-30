@@ -70,8 +70,10 @@ err = buf.WithBytes(func(value []byte) error { return connect(value) })
 The context names the caller: its tenant picks the store, and go-qrdb checks
 its identity. A call without an identity, with an identity of another tenant,
 or without the `credentials:*` permission of the verb is refused. A tenant
-that has no barrier of its own has no store, and go-qrdb's error says so. The
-names are in
+that has no barrier of its own has no store, and go-qrdb's error says so. A
+name that starts with `xkms-backend.` or `xkms-internal.` is a record of the
+server and not a secret: every call that names one is refused, and lists leave
+them out. The Go names are in
 [`../platform-secrets/api.md`](../platform-secrets/api.md#the-secrets-service-in-go).
 
 ### SDK packages for a host
