@@ -24,7 +24,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-quicraft/pkg/seal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -90,7 +89,7 @@ func TestReadPresealed_SharesTheTPMTheServerHolds(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			_, err := s.nodeSealStrategy.SealRootKey(ctx, make([]byte, 32), seal.Credentials{})
+			_, err := s.nodeSealStrategy.SealRootKey(ctx, make([]byte, 32), xkmsseal.Credentials{})
 			assert.NoError(t, err, step)
 			secret, err := readPlatformPreseal(s, ctx, secretName)
 			assert.NoError(t, err, step)
