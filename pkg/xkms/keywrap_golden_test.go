@@ -311,7 +311,7 @@ func TestKeyBlobGolden_SoftwareBackendUnwrapsTheFIPSBlobWithFIPSOff(t *testing.T
 // different key under the same reference refuses it.
 func assertFIPSKeyBlobUnwraps(t *testing.T, p *KeyWrapProvider) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := systemCtx()
 	golden := readStoredFormatGolden(t, keyBlobSoftwareFIPSGoldenPath)
 
 	var env keyWrapEnvelope
@@ -344,7 +344,7 @@ func TestKeyBlobGolden_ExplicitBlobRefusedUnderFIPSOnly(t *testing.T) {
 	require.Empty(t, env.GCMNonceMode, "the explicit-nonce fixture omits m")
 
 	p := importGoldenWrapKey(t, keyBlobSoftwareWrapKey)
-	_, err := p.Unwrap(context.Background(), keyBlobSoftwareKeyRef, golden)
+	_, err := p.Unwrap(systemCtx(), keyBlobSoftwareKeyRef, golden)
 	require.Error(t, err, "fips140=only must refuse an explicit-nonce key blob")
 }
 

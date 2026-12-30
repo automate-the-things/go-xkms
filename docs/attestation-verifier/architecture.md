@@ -409,7 +409,7 @@ v0.49.0-alpha, which predates the move).
   (`pkg/api/grpc/service_attestation_appraisal.go:90`) and MCP
   (`pkg/api/mcp/server.go:572`). Each gates on the verb's permission and maps
   the Verifier's errors through `apierrors.AttestationAppraisalClassOf`
-  (`pkg/api/apierrors/tables.go:425`). A server with no
+  (`pkg/api/apierrors/tables.go:439`). A server with no
   Appraiser answers unavailable. The client transports carry the verbs over
   unix, REST, QUIC, gRPC, MCP and embedded; USB answers `ErrNotSupported`. The
   eight permissions are self-scoped (`pkg/apimodule/module_scopes.go`), like
