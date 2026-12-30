@@ -688,6 +688,7 @@ func (s *Service) PollDeviceLogin(ctx context.Context, p scope.Principal, ref Re
 	out, err := cur.replace(ctx, next, now)
 	if err != nil {
 		if pollErr == nil {
+			s.logger.Error("oidc credential: tokens of a device login could not be stored", "name", next.Ref.Name, "error", err)
 			return nil, afterRedemption(err)
 		}
 		return nil, err

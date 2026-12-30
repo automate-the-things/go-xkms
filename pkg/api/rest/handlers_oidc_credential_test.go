@@ -14,14 +14,18 @@
 package rest
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -30,6 +34,8 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
+	"github.com/jeremyhahn/go-xkms/pkg/oidc/credential"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil/barriertest"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/oidccredentialtest"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/oidccredentialtest/offline"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -173,6 +179,97 @@ func TestOIDCCredentialREST_MapsErrors(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			w := f.serve("acme", "alice", tt.method, tt.path, tt.body)
 			assert.Equal(t, tt.status, w.Code, w.Body.String())
+		})
+	}
+}
+
+// followerBarriers serves credential barriers of a node that lost the shard
+// leadership once notLeader is set.
+type followerBarriers struct {
+	credential.Barriers
+	notLeader atomic.Bool
+}
+
+func (b *followerBarriers) Barrier(tenantID string) (credential.Backend, error) {
+	inner, err := b.Barriers.Barrier(tenantID)
+	return followerBarrier{Backend: inner, notLeader: &b.notLeader}, err
+}
+
+type followerBarrier struct {
+	credential.Backend
+	notLeader *atomic.Bool
+}
+
+func (b followerBarrier) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	if b.notLeader.Load() {
+		return false, errNotLeaderTest()
+	}
+	return b.Backend.CompareAndSwap(ctx, key, expected, next)
+}
+
+// TestOIDCCredentialREST_LostTokensAskForANewLogin proves the client whose new
+// tokens a follower could not store reads the instruction to log in again and
+// nothing about the store; the server's log carries the cause.
+func TestOIDCCredentialREST_LostTokensAskForANewLogin(t *testing.T) {
+	var idp *httptest.Server
+	idp = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		answer := map[string]any{"access_token": "at-1", "refresh_token": "rt-1", "token_type": "Bearer", "expires_in": 3600}
+		switch r.URL.Path {
+		case "/.well-known/openid-configuration":
+			answer = map[string]any{
+				"issuer": idp.URL, "authorization_endpoint": idp.URL + "/authorize", "token_endpoint": idp.URL + "/token",
+				"jwks_uri": idp.URL + "/jwks", "device_authorization_endpoint": idp.URL + "/device",
+			}
+		case "/device":
+			answer = map[string]any{
+				"device_code": "dev-1", "user_code": "USER-CODE", "verification_uri": idp.URL + "/activate", "expires_in": 600, "interval": 1,
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		assert.NoError(t, json.NewEncoder(w).Encode(answer))
+	}))
+	t.Cleanup(idp.Close)
+
+	registry := barriertest.NewRegistry(t)
+	barriertest.RegisterTenant(t, registry, "acme")
+	barriers := &followerBarriers{Barriers: credential.RegistryBarriers(registry)}
+	var log bytes.Buffer
+	svc, err := credential.New(barriers, credential.WithHTTPClient(idp.Client()), credential.WithLogger(slog.New(slog.NewTextHandler(&log, nil))))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, svc.Close()) })
+	f := &oidcCredentialRESTFixture{t: t, svc: &xkms.XKMSService{}}
+	f.svc.SetOIDCCredentialService(svc)
+
+	expires := time.Now().Add(time.Hour)
+	for route, tokens := range map[string]*transport.OIDCCredentialTokens{
+		"refresh":     {AccessToken: "at-0", RefreshToken: "rt-0", ExpiresAt: &expires},
+		"device/poll": nil,
+	} {
+		t.Run(route, func(t *testing.T) {
+			barriers.notLeader.Store(false)
+			log.Reset()
+			name := strings.ReplaceAll(route, "/", "-")
+			body, err := json.Marshal(transport.OIDCCredentialCreateRequest{
+				OIDCCredentialRef: transport.OIDCCredentialRef{Scope: "tenant", Name: name},
+				Config:            transport.OIDCCredentialConfig{Issuer: idp.URL, ClientID: "client-1", Scopes: []string{"openid", "offline_access"}},
+				Tokens:            tokens,
+			})
+			require.NoError(t, err)
+			rec := f.serve("acme", "alice", http.MethodPost, "/api/v1/oidc/credentials", string(body))
+			require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+			path := "/api/v1/oidc/credentials/tenant/" + name + "/"
+			if tokens == nil {
+				rec = f.serve("acme", "alice", http.MethodPost, path+"device", "")
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			}
+
+			barriers.notLeader.Store(true)
+			rec = f.serve("acme", "alice", http.MethodPost, path+route, "")
+			assert.Equal(t, http.StatusConflict, rec.Code)
+			assertNoLeaderNamed(t, rec)
+			assert.Contains(t, rec.Body.String(), "log in again")
+			assert.NotContains(t, rec.Body.String(), "leader")
+			assert.Contains(t, log.String(), errNotLeaderTest().Error())
 		})
 	}
 }
