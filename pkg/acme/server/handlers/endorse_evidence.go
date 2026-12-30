@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -123,6 +124,91 @@ func endorseCertificateDetails(validated *validatedAttestations) map[string]inte
 	}
 }
 
+// errAuthorizationContended reports that an authorization was changed in
+// storage since it was read, so nothing was written over it.
+var errAuthorizationContended = errors.New("the authorization was changed by another request")
+
+type authorizationDAO = qrdbsdk.GenericDAO[*entities.ACMEAuthorization]
+
+// authorizationSnapshot copies authz as it was read, for the comparison a
+// later write of its challenges is guarded by.
+func authorizationSnapshot(authz *entities.ACMEAuthorization) *entities.ACMEAuthorization {
+	snapshot := *authz
+	snapshot.Challenges = slices.Clone(authz.Challenges)
+	return &snapshot
+}
+
+// swapAuthorization stores next only while storage still holds stored. The
+// compare and the write are one store operation, so it also decides between
+// servers that share the store.
+func swapAuthorization(ctx context.Context, dao authorizationDAO, stored, next *entities.ACMEAuthorization) error {
+	swapped, err := dao.CompareAndSwap(ctx, stored, next)
+	if err != nil {
+		return err
+	}
+	if !swapped {
+		return errAuthorizationContended
+	}
+	return nil
+}
+
+// claimEndorseChallenge moves the pending endorse-01 challenge of authz to
+// processing and takes its nonce out of storage in one step, while storage
+// still holds stored, the authorization as it was read. It returns the nonce,
+// which no other answer can be given. An answer that comes second gets
+// errAuthorizationContended.
+func claimEndorseChallenge(ctx context.Context, dao authorizationDAO, stored, authz *entities.ACMEAuthorization, challenge *entities.ACMEChallenge) (string, error) {
+	nonce := challenge.Nonce
+	challenge.Status = common.StatusProcessing
+	challenge.Nonce = ""
+	for i := range authz.Challenges {
+		if authz.Challenges[i].ID == challenge.ID {
+			authz.Challenges[i] = *challenge
+		}
+	}
+	if err := swapAuthorization(ctx, dao, stored, authz); err != nil {
+		return "", err
+	}
+	return nonce, nil
+}
+
+// reopenEndorseChallenge puts the challenge claimEndorseChallenge claimed on
+// authz back to pending. The claim spent its nonce, so a challenge that had
+// one gets a new one.
+func reopenEndorseChallenge(ctx context.Context, dao authorizationDAO, authz *entities.ACMEAuthorization, challengeID uint64, withNonce bool) error {
+	claimed := authorizationSnapshot(authz)
+	nonce := ""
+	if withNonce {
+		var err error
+		if nonce, err = endorse01.NewNonce(); err != nil {
+			return err
+		}
+	}
+	for i := range authz.Challenges {
+		if authz.Challenges[i].ID == challengeID {
+			authz.Challenges[i].Status = common.StatusPending
+			authz.Challenges[i].Nonce = nonce
+		}
+	}
+	return swapAuthorization(ctx, dao, claimed, authz)
+}
+
+// writeStoredChallenge answers with the challenge as storage holds it now.
+func (s *RestService) writeStoredChallenge(ctx context.Context, w http.ResponseWriter, dao authorizationDAO, authzID, challengeID uint64) {
+	current, err := dao.Get(ctx, authzID)
+	if err != nil {
+		writeError(w, common.ServerInternal("Failed to retrieve authorization"))
+		return
+	}
+	for i := range current.Challenges {
+		if current.Challenges[i].ID == challengeID {
+			s.writeChallengeResponse(w, &current.Challenges[i])
+			return
+		}
+	}
+	writeError(w, common.MalformedError("Challenge not found", nil))
+}
+
 // errTenantUnresolved is the cause of a refusal when an account names a
 // tenant whose settings cannot be read.
 var errTenantUnresolved = errors.New("the account's tenant cannot be resolved")
@@ -177,14 +263,14 @@ func (s *RestService) endorseEvidenceBinding(ctx context.Context, account *entit
 // checkEndorseEvidence applies go-xkms#2819 to an endorse-01 answer. With no
 // evidence it refuses, unless the account's tenant waives the evidence: the
 // binding and the EK activation then decide alone. Evidence, when present,
-// is checked whether or not it is required: it spends the challenge nonce
-// whatever the outcome, must vouch for identifier, must verify under a
-// hardware-root anchor over that nonce, and must name the device the factory
-// record (binding) holds.
+// is checked whether or not it is required: it must vouch for identifier,
+// must verify under a hardware-root anchor over nonce, and must name the
+// device the factory record (binding) holds. nonce is what
+// claimEndorseChallenge took out of storage: it is spent whatever the outcome.
 func (s *RestService) checkEndorseEvidence(
 	ctx context.Context,
 	account *entities.ACMEAccount,
-	challenge *entities.ACMEChallenge,
+	nonce string,
 	identifier string,
 	binding *entities.ExternalAccountBinding,
 	payload []byte,
@@ -204,10 +290,6 @@ func (s *RestService) checkEndorseEvidence(
 		return nil, nil
 	}
 
-	// The nonce is spent by any answer that carries evidence, so a
-	// recorded answer is never accepted twice.
-	nonce := challenge.Nonce
-	challenge.Nonce = ""
 	if parseErr != nil {
 		return nil, evidenceRefused("malformed evidence", parseErr)
 	}

@@ -257,9 +257,9 @@ func completeEndorseActivation(caHandle common.CertificateAuthority, challenge c
 }
 
 // endorseActivationLost reports whether a completion failed because the CA
-// no longer holds its activation: another request consumed it first, or it
-// lapsed. Such a request changes nothing; the challenge keeps the state the
-// request that consumed it wrote.
+// no longer holds its activation. Only the answer that claimed the challenge
+// reaches the CA, so the activation lapsed: such an answer decides nothing and
+// the challenge is pending again.
 func endorseActivationLost(err error) bool {
 	return errors.Is(err, ca.ErrTCGEnrollmentNotFound)
 }
