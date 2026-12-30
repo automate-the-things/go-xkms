@@ -131,14 +131,30 @@ func (l *lyingBackend) GenerateKey(ctx context.Context, attrs *types.KeyAttribut
 		attrs.QuantumAttributes.Algorithm == types.QuantumAlgorithmMLKEM512 {
 		return newMLKEM512Key()
 	}
-	if l.mode == "fips-x25519-other-error" && attrs.X25519Attributes != nil && fips140.Enforced() {
-		return nil, errors.New("some other failure")
+	if attrs.X25519Attributes != nil && fips140.Enforced() {
+		switch l.mode {
+		case "fips-x25519-other-error":
+			return nil, errors.New("some other failure")
+		case "fips-x25519-other-refusal":
+			return nil, gcmRefusal()
+		}
 	}
 	key, err := l.SymmetricKeyProvider.GenerateKey(ctx, l.remap(attrs))
 	if l.mode == "generate-nil-key" && err == nil {
 		return nil, nil
 	}
 	return key, err
+}
+
+// gcmRefusal returns, wrapped, what the module answers under
+// GODEBUG=fips140=only to GCM under a caller's nonce.
+func gcmRefusal() error {
+	block, err := aes.NewCipher(make([]byte, 32))
+	if err != nil {
+		return err
+	}
+	_, err = cipher.NewGCM(block)
+	return fmt.Errorf("wrap the key: %w", err)
 }
 
 // GenerateSymmetricKey refuses, in the symmetric-denied-but-declared mode,
@@ -159,6 +175,8 @@ func (l *lyingBackend) SymmetricEncrypter(ctx context.Context, attrs *types.KeyA
 		return enc, err
 	}
 	switch l.mode {
+	case "fips-chacha-other-refusal":
+		return unrefused{SymmetricEncrypter: enc, err: gcmRefusal()}, nil
 	case "fips-chacha-other-error":
 		return unrefused{SymmetricEncrypter: enc, err: errors.New("some other failure")}, nil
 	case "fips-chacha-accepted", "fips-chacha-accepted-by-device":
@@ -494,13 +512,14 @@ func runSuite(run, mode string, env ...string) ([]byte, error) {
 }
 
 // TestConformance_FIPSOnly proves what the suite requires of a non-approved
-// algorithm under GODEBUG=fips140=only: the module's own refusal from a
-// backend that computes in this process, no error but that one from a device,
+// algorithm under GODEBUG=fips140=only: the module's own refusal of that
+// algorithm from a backend that computes in this process, no error but that one from a device,
 // and in both cases that the same case passes outside the mode.
 func TestConformance_FIPSOnly(t *testing.T) {
 	const (
 		helper  = "TestConformance_LyingHelper"
-		refusal = "want the refusal of a non-approved algorithm"
+		refusal = "want the module's refusal of "
+		gcm     = "crypto/cipher: use of GCM with arbitrary IVs is not allowed in FIPS 140-only mode"
 		rerun   = "under GODEBUG=fips140=off failed"
 	)
 	for _, tc := range []struct {
@@ -510,6 +529,12 @@ func TestConformance_FIPSOnly(t *testing.T) {
 	}{
 		{"fips-x25519-other-error", "Keys|KeyAgreement", []string{
 			helper + "/Keys/X25519 under", helper + "/KeyAgreement/X25519 under", "some other failure", refusal,
+		}},
+		{"fips-x25519-other-refusal", "Keys|KeyAgreement", []string{
+			helper + "/Keys/X25519 under", helper + "/KeyAgreement/X25519 under", gcm, refusal + "X25519",
+		}},
+		{"fips-chacha-other-refusal", "SymmetricEncryption", []string{
+			"/chacha20-poly1305 under", "/xchacha20-poly1305 under", gcm, refusal + "chacha20-poly1305", refusal + "xchacha20-poly1305",
 		}},
 		{"fips-chacha-other-error", "SymmetricEncryption", []string{
 			"/chacha20-poly1305 under", "/xchacha20-poly1305 under", "some other failure", refusal,
