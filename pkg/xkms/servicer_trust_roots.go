@@ -24,7 +24,7 @@ import (
 
 // The TrustRoot* methods serve the platform trust-root store
 // (pkg/attestation/truststore). The store is process-wide, so every method is
-// platform-scoped (auth.IsPlatformScoped): a tenant-scoped caller is refused
+// platform-scoped (auth.IsCrossTenant): a tenant-scoped caller is refused
 // with a *TenantBindingError that reads as not-found, before the store is
 // touched.
 
