@@ -16,6 +16,7 @@ package trustedca
 import (
 	"errors"
 	"net"
+	"reflect"
 
 	endorse01 "github.com/jeremyhahn/go-xkms/pkg/acme/challenges/endorse-01"
 	enroll01 "github.com/jeremyhahn/go-xkms/pkg/acme/challenges/enroll-01"
@@ -80,7 +81,7 @@ func ACMEAttestationVerifiers(client *ACMEChallengeClient, enroll, endorse bool)
 //     carries (the AIK permanentIdentifier, or the DICE Ueid) together with the
 //     verified evidence finalization binds the certificate request's key to
 //     (go-xkms#789, go-xkms#828). It is registered when deviceAttest is
-//     non-nil; deviceAttest is the server's trust policy over the evidence
+//     neither nil nor a nil pointer inside the interface; deviceAttest is the server's trust policy over the evidence
 //     (ACMETrustAnchorVerifier is the configured-anchors implementation).
 //     formats is the server's evidence format registry
 //     (compose.BuildAttestationFormats): a format it does not hold is refused
@@ -138,7 +139,7 @@ func ACMEAttestingVerifiers(client *ACMEChallengeClient, enroll, endorse bool, f
 	if endorse {
 		m[ACMEChallengeTypeEndorse01] = acmehandler.NewEndorseVerifier()
 	}
-	if deviceAttest != nil {
+	if policy := reflect.ValueOf(deviceAttest); policy.IsValid() && (policy.Kind() != reflect.Pointer || !policy.IsNil()) {
 		m[ACMEChallengeTypeDeviceAttest01] = acmehandler.NewDeviceAttestVerifier(formats, deviceAttest)
 	}
 	return m

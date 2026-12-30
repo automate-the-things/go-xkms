@@ -66,7 +66,7 @@ certificate chain) into `Evidence`; `pkg/ca`'s TCG-CSR-IDEVID path
 (`tcg.go:579-590`) adapts the TCG-CSR-IDEVID packed structure (TPM public
 areas and a `TPM2_Certify` structure, no PKCS#10 at all) into the same
 `Evidence` shape, for `FormatTPM2` only. The ACME `device-attest-01` challenge
-(`pkg/acme/challenges/device-attest-01/formats.go:185`, `tpm.go:97`) is the
+(`pkg/acme/challenges/device-attest-01/binding.go:168`, `tpm.go:97`) is the
 third carrier. The code comment at the `pkg/ca` call
 site says this outright: before this gate existed, "each route reached its
 own conclusion by its own route, and they had already drifted apart"
@@ -142,7 +142,7 @@ xkey reaches these only through the SDK aliases in
 
 - `go-xkey/pkg/attestation/device.go:266` (`LoadTrust`, the pairing attestation
   pool);
-- `go-xkey/cmd/xkey/cmd/device_attest.go:262`;
+- `go-xkey/cmd/xkey/cmd/device_attest.go:266`;
 - `go-xkey/cmd/xkey/cmd/device_enroll_phone_ca.go:74`;
 - `go-xkey/cmd/xkey/cmd/tpm_ek.go:402`.
 
@@ -370,15 +370,15 @@ written here for the move (`e0953c105`).
   (`pkg/attestation/format`), read on each store, so a format registered at
   start brings its own root kind; a root kind needs a CA certificate. They
   are managed with `PutEndorsement`, `ListEndorsements` and
-  `DeleteEndorsement` (`pkg/attestation/appraisal/verifier.go:730`, `:867`,
-  `:946`). The ACME `device-attest-01` challenge verifies evidence, and
+  `DeleteEndorsement` (`pkg/attestation/appraisal/verifier.go:730`, `:906`,
+  `:985`). The ACME `device-attest-01` challenge verifies evidence, and
   finalization binds its key, by a registry of the same formats.
-- **Reference values.** `PutReferenceValues` (`verifier.go:957`) stores a
+- **Reference values.** `PutReferenceValues` (`verifier.go:996`) stores a
   signed CoRIM only if a stored reference-signer verifies it; otherwise it
   returns `ErrReferenceValuesRejected`. `GetReferenceValues`,
-  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:1115`,
-  `:1124`, `:1137`) read and remove them.
-- **Quote appraisal.** `AppraiseQuote` (`verifier.go:1149`) runs four checks:
+  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:1154`,
+  `:1163`, `:1176`) read and remove them.
+- **Quote appraisal.** `AppraiseQuote` (`verifier.go:1188`) runs four checks:
   the AK certificate, the quote, the event log and the baseline. Each check
   reports `pass`, `forged`, `absent` or `skipped`. The result is verified only
   if every check that ran passed and none was absent. A request that carries

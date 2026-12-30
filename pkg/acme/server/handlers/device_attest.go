@@ -18,6 +18,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"net"
+	"reflect"
 	"strconv"
 	"strings"
 
@@ -69,9 +70,9 @@ import (
 // rather than asserted from the CA handle because the CA that issues
 // certificates and the roots that vouch for a device are different
 // configuration, and the shipped CA type cannot implement
-// deviceattest01.AttestationVerifier without an import cycle. A nil verifier is
-// refused at verification time with deviceattest01.ErrNoAttestationVerifier,
-// never run without anchors.
+// deviceattest01.AttestationVerifier without an import cycle. A nil verifier,
+// or a nil pointer inside the interface, is refused at verification time with
+// deviceattest01.ErrNoAttestationVerifier, never run without anchors.
 //
 // draft-ietf-acme-device-attest-10's identifier binding is defined for
 // permanent-identifier only, and deviceattest01.VerifiedAttestation.DeviceIdentity
@@ -86,6 +87,9 @@ import (
 // reported, and the same verifier is asked again at finalization
 // (bindDeviceAttestationKey).
 func NewDeviceAttestVerifier(formats *format.Registry, verifier deviceattest01.AttestationVerifier) common.AttestingVerifier {
+	if v := reflect.ValueOf(verifier); v.Kind() == reflect.Pointer && v.IsNil() {
+		verifier = nil
+	}
 	return &deviceAttestVerifier{formats: formats, verifier: verifier}
 }
 

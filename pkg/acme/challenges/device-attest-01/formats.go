@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto/x509"
 	"fmt"
+	"reflect"
 	"sync"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation"
@@ -45,10 +46,11 @@ type Evidence struct {
 // CSRBinder itself, or wraps one that does, names no device, so
 // VerifiedAttestation.DeviceIdentity refuses its evidence.
 type CSRBinder interface {
-	// CSREvidence returns the evidence pkg/attestation's binding gate judges
-	// for the verified attestation and the certificate request whose key must
-	// be the attested key.
-	CSREvidence(v *VerifiedAttestation, csr *x509.CertificateRequest) (*attestation.Evidence, error)
+	// CSREvidence judges the evidence for the certificate request: it returns
+	// nil only when the request's key is the key v attests. It is the whole
+	// of the format's key comparison, and nothing checks the key after it.
+	// BindCSRKeyIn has verified the request's own signature before.
+	CSREvidence(v *VerifiedAttestation, csr *x509.CertificateRequest) error
 }
 
 // bindingVerifier is a format.Verifier that is also a CSRBinder and holds the
@@ -56,33 +58,50 @@ type CSRBinder interface {
 type bindingVerifier struct {
 	format.Verifier
 	identity func(*VerifiedAttestation) (string, error)
-	bind     func(*VerifiedAttestation, *x509.CertificateRequest) (*attestation.Evidence, error)
+	bind     func(*VerifiedAttestation, *x509.CertificateRequest) error
 }
 
 // CSREvidence implements CSRBinder. A format registered without a binding
 // rule binds no key.
-func (b bindingVerifier) CSREvidence(v *VerifiedAttestation, csr *x509.CertificateRequest) (*attestation.Evidence, error) {
+func (b bindingVerifier) CSREvidence(v *VerifiedAttestation, csr *x509.CertificateRequest) error {
 	if b.bind == nil {
-		return nil, &errs.Detail{Err: ErrKeyBindingUnavailable, Detail: string(v.Format) + " has no defined key binding rule"}
+		return &errs.Detail{Err: ErrKeyBindingUnavailable, Detail: string(v.Format) + " has no defined key binding rule"}
 	}
 	return b.bind(v, csr)
 }
 
 // CSRBindingFormatVerifier is FormatVerifier for a format whose key binding
 // completes against the certificate request: the verifier it returns is also
-// a CSRBinder, whose evidence bind builds.
+// a CSRBinder, which answers with bind.
+//
+// bind returns nil only when the certificate request's key is the attested
+// key. The shipped formats answer by pkg/attestation's binding gate
+// (attestation.VerifyInvariants), which knows those formats alone; a format
+// registered beside them compares the key itself.
 //
 // identity reads the device identity from evidence verify accepted: the value
 // the order's permanent-identifier must equal. A format without one names no
 // device, so VerifiedAttestation.DeviceIdentity refuses its evidence. A format
 // without bind still completes its key binding at finalization, where every
-// certificate request is refused with ErrKeyBindingUnavailable.
+// certificate request is refused with ErrKeyBindingUnavailable. A nil verify is
+// refused as FormatVerifier refuses it.
 func CSRBindingFormatVerifier(
 	verify evidenceVerifier,
 	identity func(*VerifiedAttestation) (string, error),
-	bind func(*VerifiedAttestation, *x509.CertificateRequest) (*attestation.Evidence, error),
+	bind func(*VerifiedAttestation, *x509.CertificateRequest) error,
 ) format.Verifier {
+	if verify == nil {
+		return format.VerifierFunc(nil)
+	}
 	return bindingVerifier{Verifier: FormatVerifier(verify), identity: identity, bind: bind}
+}
+
+// holdsNoPolicy reports whether verifier is nil or a nil pointer inside the
+// interface, such as a nil *TrustAnchorVerifier: that compares unequal to nil,
+// and holds no trust policy either.
+func holdsNoPolicy(verifier AttestationVerifier) bool {
+	v := reflect.ValueOf(verifier)
+	return !v.IsValid() || v.Kind() == reflect.Pointer && v.IsNil()
 }
 
 // FormatVerifier adapts a device-attest-01 evidence check to a
@@ -93,13 +112,21 @@ func CSRBindingFormatVerifier(
 // device-attest-01 evidence, when it brings no AttestationVerifier, and when
 // its nonce is not the key authorization in its body: the check answers for
 // the key authorization alone, so another nonce would go unchecked.
+//
+// A nil verify checks nothing: the verifier returned for it is a nil
+// format.VerifierFunc, which format.Registry.Register refuses with
+// format.ErrInvalidEntry. A plain nil would not do, since an entry that is no
+// release target may be registered without a verifier.
 func FormatVerifier(verify evidenceVerifier) format.Verifier {
+	if verify == nil {
+		return format.VerifierFunc(nil)
+	}
 	return format.VerifierFunc(func(ctx context.Context, ev format.Evidence) (*format.Result, error) {
 		in, ok := ev.Body.(*Evidence)
 		if !ok || in == nil || in.Object == nil {
 			return nil, &errs.Detail{Err: ErrInvalidAttestationObject, Detail: fmt.Sprintf("format %q got no device-attest-01 evidence", ev.Format)}
 		}
-		if in.Verifier == nil {
+		if holdsNoPolicy(in.Verifier) {
 			return nil, ErrNoAttestationVerifier
 		}
 		if string(ev.Nonce) != in.KeyAuthorization {
@@ -159,6 +186,10 @@ func (v *VerifiedAttestation) bindsThroughTheCSRIn(formats *format.Registry) boo
 // format's own entry decides how its key binds (CSRBinder), and a format the
 // registry no longer verifies is refused with ErrKeyBindingUnavailable and a
 // *format.Error naming it, never bound by a rule the server dropped.
+//
+// The certificate request's own signature is verified here, for every format
+// and before its rule is asked, so no rule can accept a request whose sender
+// did not show it holds the private key.
 func (v *VerifiedAttestation) BindCSRKeyIn(formats *format.Registry, csr *x509.CertificateRequest) error {
 	if v == nil {
 		return ErrNoVerifiedAttestation
@@ -170,10 +201,6 @@ func (v *VerifiedAttestation) BindCSRKeyIn(formats *format.Registry, csr *x509.C
 	if err != nil {
 		return err
 	}
-	evidence, err := binder.CSREvidence(v, csr)
-	if err != nil {
-		return err
-	}
 	if err := csr.CheckSignature(); err != nil {
 		return &errs.Joined{
 			Lead:   attestation.ErrKeyNotBound,
@@ -182,7 +209,7 @@ func (v *VerifiedAttestation) BindCSRKeyIn(formats *format.Registry, csr *x509.C
 		}
 	}
 
-	return attestation.VerifyInvariants(evidence)
+	return binder.CSREvidence(v, csr)
 }
 
 // The claims the shipped formats declare. A "tpm" or "dice" result carries the
@@ -190,14 +217,15 @@ func (v *VerifiedAttestation) BindCSRKeyIn(formats *format.Registry, csr *x509.C
 const (
 	claimAKCertificate  = "ak_certificate_pem"
 	claimKeyOrigin      = "key_origin"
-	claimRootClass      = "root_class"
 	claimFirmwareStages = "firmware_stages"
 )
 
 // FormatEntries returns the registry entries of the formats device-attest-01
 // verifies: "tpm" (an AIK chain and a TPM2_Certify over the key
-// authorization) and "dice" (a provisioning record and a DICE nonce). The
-// platform class of "dice" is trustzone
+// authorization) and "dice" (a provisioning record and a DICE nonce). "dice"
+// declares no key_origin and no root_class: its evidence identifies the key and
+// says neither where it was made nor how the platform is rooted (diceClaims).
+// The platform class of "dice" is trustzone
 // (docs/attested-key-release/engineering.md section 2).
 func FormatEntries() []format.Entry {
 	return []format.Entry{
@@ -209,17 +237,15 @@ func FormatEntries() []format.Entry {
 				claimAKCertificate: claims.ClassEndorsed,
 				claimKeyOrigin:     claims.ClassVerified,
 			},
-			Verifier: CSRBindingFormatVerifier(verifyTPMAttestation, tpmEvidenceIdentity, tpmCSREvidence),
+			Verifier: CSRBindingFormatVerifier(verifyTPMAttestation, tpmEvidenceIdentity, bindByInvariants(tpmCSREvidence)),
 		},
 		{
 			Name:  format.Name(FormatDICE),
 			Class: "trustzone",
 			Claims: map[string]claims.Class{
-				claimKeyOrigin:      claims.ClassVerified,
-				claimRootClass:      claims.ClassVerified,
 				claimFirmwareStages: claims.ClassMeasured,
 			},
-			Verifier: CSRBindingFormatVerifier(verifyDICEAttestation, diceEvidenceIdentity, diceCSREvidence),
+			Verifier: CSRBindingFormatVerifier(verifyDICEAttestation, diceEvidenceIdentity, bindByInvariants(diceCSREvidence)),
 		},
 	}
 }

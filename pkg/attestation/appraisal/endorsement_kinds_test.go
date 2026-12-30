@@ -143,6 +143,48 @@ func TestAppraiser_StoredEKRootNeedsARegisteredFormat(t *testing.T) {
 	assert.Empty(t, w.rootClassOf(t, w.quoteRequest(t, pemOf(ek))))
 }
 
+// Only a format of TPM evidence lets a TPM quote chain to a stored root. One of
+// another class that declares the same root purposes does not, for the
+// attestation key (ak-root) and for the endorsement key (ek-root) alike.
+func TestAppraiser_AnotherClassAnchorsNoTPMQuote(t *testing.T) {
+	otherClass := func(purposes ...string) format.Entry {
+		return format.Entry{
+			Name: "tpm-like-tee", Class: "test-tee", RootPurposes: purposes,
+			Claims: map[string]claims.Class{"key_origin": claims.ClassVerified},
+		}
+	}
+
+	t.Run("ak-root", func(t *testing.T) {
+		w := newVerifierWorld(t)
+		w.endorse(t)
+		nonce := []byte("class-nonce")
+		formats := format.NewRegistry()
+		require.NoError(t, formats.Register(otherClass(string(EndorsementAKRoot), string(EndorsementEKRoot))))
+		w.app = w.reopen(t, formats)
+		result := w.appraise(t, w.pcrs, nonce, nonce)
+		assert.False(t, result.Verified)
+		assert.Equal(t, AppraisalAbsent, outcomeOf(result, AppraisalCheckAKCertificate))
+		assert.Empty(t, result.TrustAnchor)
+
+		// The TPM format beside it is what anchors the quote.
+		require.NoError(t, formats.Register(LaunchLogEntry()))
+		assert.True(t, w.appraise(t, w.pcrs, nonce, nonce).Verified)
+	})
+
+	t.Run("ek-root", func(t *testing.T) {
+		w := newRootClassWorld(t)
+		ek := issueEK(t, w.manufacturer, false)
+		w.akNamingEK(t, ek, false)
+		formats := formatsAnchoring(t, string(EndorsementAKRoot))
+		require.NoError(t, formats.Register(otherClass(string(EndorsementEKRoot))))
+		w.app = w.reopen(t, formats)
+		assert.Empty(t, w.rootClassOf(t, w.quoteRequest(t, pemOf(ek))))
+
+		require.NoError(t, formats.Register(LaunchLogEntry()))
+		assert.Equal(t, claims.RootHardwareRooted, w.rootClassOf(t, w.quoteRequest(t, pemOf(ek))))
+	})
+}
+
 // A launch log is judged only while its format is registered. One that is not
 // passes no check, is not taken as proof of the launches it lists, and leaves
 // the launch register to the event log's replay.
@@ -254,6 +296,37 @@ func TestAppraiser_UnregisteredLaunchLogCoversNothing(t *testing.T) {
 			require.NoError(t, err)
 			assert.Empty(t, result.LaunchCoverage, "no log was submitted")
 		})
+	}
+}
+
+// The registry is asked before a submitted log is walked: of a log whose
+// format is not registered only the fact that it was submitted is kept, and
+// no launch register is read off it or taken from the configuration.
+func TestAppraiser_UnregisteredLaunchLogIsNotWalked(t *testing.T) {
+	req := &AppraiseQuoteRequest{
+		PCRs:      map[uint32][]byte{16: make([]byte, sha256.Size)},
+		LaunchLog: []MeasurementLogEntry{{Kind: MeasurementLogLaunch, PCR: 16, Bank: "sha256"}},
+	}
+	w := newHostWorld(t)
+	w.app = w.reopen(t, formatsAnchoring(t, string(EndorsementAKRoot)))
+	WithLaunchRegisters(15)(w.app)
+	host, refused := w.app.submittedLaunchLog(req)
+	assert.Equal(t, &HostEvidence{launchLogSubmitted: true}, host)
+	require.Len(t, refused, 1)
+	assert.Equal(t, AppraisalAbsent, refused[0].Outcome)
+
+	registered := formatsAnchoring(t, string(EndorsementAKRoot))
+	require.NoError(t, registered.Register(LaunchLogEntry()))
+	w.app = w.reopen(t, registered)
+	host, refused = w.app.submittedLaunchLog(req)
+	assert.Empty(t, refused)
+	assert.Equal(t, []uint32{16}, host.LaunchPCRs)
+	assert.Equal(t, req.LaunchLog, host.LaunchLog)
+
+	for _, none := range []*AppraiseQuoteRequest{nil, {}} {
+		host, refused = w.app.submittedLaunchLog(none)
+		assert.Nil(t, host)
+		assert.Empty(t, refused)
 	}
 }
 
