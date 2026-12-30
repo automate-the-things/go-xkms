@@ -60,8 +60,9 @@ func newSDKTestCA(t *testing.T) TrustedCA {
 		BackendForStore: func(string, StoreType) (ServiceBackend, error) {
 			return keyStore, nil
 		},
-		RevocationStore: NewStorageMemory(),
-		CertStore:       certs,
+		RevocationStore:  NewStorageMemory(),
+		UnloggedIssuance: true,
+		CertStore:        certs,
 	})
 	if err != nil {
 		t.Fatalf("new CA: %v", err)

@@ -21,10 +21,10 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/api/grpc/pbconv"
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
-	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
@@ -51,7 +51,7 @@ func keyVersionCall[R any](ctx context.Context, s *Service, call func(*xkms.XKMS
 
 // ListKeyVersions lists a key's versions.
 func (s *Service) ListKeyVersions(ctx context.Context, req *pb.ListKeyVersionsRequest) (*pb.ListKeyVersionsResponse, error) {
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionList, req.GetKeyId()); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysList, req.GetKeyId()); err != nil {
 		return nil, err
 	}
 	return keyVersionCall(ctx, s, func(x *xkms.XKMSService) (*pb.ListKeyVersionsResponse, error) {
@@ -67,7 +67,7 @@ func (s *Service) ListKeyVersions(ctx context.Context, req *pb.ListKeyVersionsRe
 
 // EnableKeyVersion enables a version of a key.
 func (s *Service) EnableKeyVersion(ctx context.Context, req *pb.EnableKeyVersionRequest) (*pb.EnableKeyVersionResponse, error) {
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionRotate, req.GetKeyId()); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysRotate, req.GetKeyId()); err != nil {
 		return nil, err
 	}
 	return keyVersionCall(ctx, s, func(x *xkms.XKMSService) (*pb.EnableKeyVersionResponse, error) {
@@ -81,7 +81,7 @@ func (s *Service) EnableKeyVersion(ctx context.Context, req *pb.EnableKeyVersion
 
 // DisableKeyVersion disables a version of a key.
 func (s *Service) DisableKeyVersion(ctx context.Context, req *pb.DisableKeyVersionRequest) (*pb.DisableKeyVersionResponse, error) {
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionRotate, req.GetKeyId()); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysRotate, req.GetKeyId()); err != nil {
 		return nil, err
 	}
 	return keyVersionCall(ctx, s, func(x *xkms.XKMSService) (*pb.DisableKeyVersionResponse, error) {
@@ -95,7 +95,7 @@ func (s *Service) DisableKeyVersion(ctx context.Context, req *pb.DisableKeyVersi
 
 // RetireKeyVersion retires a version of a key, deleting its key material.
 func (s *Service) RetireKeyVersion(ctx context.Context, req *pb.RetireKeyVersionRequest) (*pb.RetireKeyVersionResponse, error) {
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionDelete, req.GetKeyId()); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysDelete, req.GetKeyId()); err != nil {
 		return nil, err
 	}
 	return keyVersionCall(ctx, s, func(x *xkms.XKMSService) (*pb.RetireKeyVersionResponse, error) {
@@ -109,7 +109,7 @@ func (s *Service) RetireKeyVersion(ctx context.Context, req *pb.RetireKeyVersion
 
 // EnableAllKeyVersions enables every disabled version of a key.
 func (s *Service) EnableAllKeyVersions(ctx context.Context, req *pb.EnableAllKeyVersionsRequest) (*pb.EnableAllKeyVersionsResponse, error) {
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionRotate, req.GetKeyId()); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysRotate, req.GetKeyId()); err != nil {
 		return nil, err
 	}
 	return keyVersionCall(ctx, s, func(x *xkms.XKMSService) (*pb.EnableAllKeyVersionsResponse, error) {
@@ -125,7 +125,7 @@ func (s *Service) EnableAllKeyVersions(ctx context.Context, req *pb.EnableAllKey
 
 // DisableAllKeyVersions disables every non-current version of a key.
 func (s *Service) DisableAllKeyVersions(ctx context.Context, req *pb.DisableAllKeyVersionsRequest) (*pb.DisableAllKeyVersionsResponse, error) {
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionRotate, req.GetKeyId()); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysRotate, req.GetKeyId()); err != nil {
 		return nil, err
 	}
 	return keyVersionCall(ctx, s, func(x *xkms.XKMSService) (*pb.DisableAllKeyVersionsResponse, error) {
@@ -142,7 +142,7 @@ func (s *Service) DisableAllKeyVersions(ctx context.Context, req *pb.DisableAllK
 // RotateScopeKeys rotates every key of the caller's tenant, taken from the
 // authenticated identity.
 func (s *Service) RotateScopeKeys(ctx context.Context, req *pb.RotateScopeKeysRequest) (*pb.RotateScopeKeysResponse, error) {
-	if err := s.authorize(ctx, auth.ResourceKeys, auth.ActionRotate, ""); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionKeysRotate, ""); err != nil {
 		return nil, err
 	}
 	return keyVersionCall(ctx, s, func(x *xkms.XKMSService) (*pb.RotateScopeKeysResponse, error) {

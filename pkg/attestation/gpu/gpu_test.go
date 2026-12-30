@@ -23,7 +23,12 @@ import (
 	"crypto/x509/pkix"
 	"encoding/binary"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"math/big"
+	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -175,7 +180,7 @@ func fixture(t *testing.T) (Evidence, [NonceSize]byte, chain) {
 }
 
 func vmReports(nonce [NonceSize]byte, ev Evidence) map[string]VMReport {
-	rd := ReportData(nonce, ev)
+	rd := boundReportData(nonce, ev)
 	return map[string]VMReport{
 		VMFormatSEVSNPReport: {Format: VMFormatSEVSNPReport, Data: snpReport(rd[:])},
 		VMFormatTDXQuote:     {Format: VMFormatTDXQuote, Data: tdxQuote(rd[:])},
@@ -232,7 +237,7 @@ func TestVerifyRefusesUnboundReport(t *testing.T) {
 
 func TestVerify_RefusesReportDataNotCommittingToTheEvidence(t *testing.T) {
 	ev, nonce, c := fixture(t)
-	bound := ReportData(nonce, ev)
+	bound := boundReportData(nonce, ev)
 	cases := map[string][]byte{
 		"nonce zero-padded, no evidence digest": append(append([]byte{}, nonce[:]...), make([]byte, NonceSize)...),
 		"first digest byte changed":             append([]byte{}, bound[:]...),
@@ -303,7 +308,7 @@ func TestVerify_RefusesGPUReportSubstitutedUnderTheSameNonce(t *testing.T) {
 
 func TestEvidenceDigest_CommitsToEveryPart(t *testing.T) {
 	ev, _, _ := fixture(t)
-	base := EvidenceDigest(ev)
+	base := evidenceDigest(ev)
 	flip := func(b []byte, i int) []byte {
 		b = append([]byte{}, b...)
 		b[i] ^= 0x01
@@ -317,12 +322,42 @@ func TestEvidenceDigest_CommitsToEveryPart(t *testing.T) {
 		"boundary shifted": {Request: append(append([]byte{}, ev.Request...), ev.Response[0]), Response: ev.Response[1:], CertChain: ev.CertChain},
 	}
 	for name, v := range variants {
-		if EvidenceDigest(v) == base {
+		if evidenceDigest(v) == base {
 			t.Errorf("%s changed, digest unchanged", name)
 		}
 	}
-	if EvidenceDigest(ev) != base {
+	if evidenceDigest(ev) != base {
 		t.Fatal("digest not deterministic")
+	}
+}
+
+// TestPublicAPI_ExportsOnlyVerify shows the evidence digest and the report
+// data construction are no public API of their own (#3133): the package's
+// only exported function is Verify.
+func TestPublicAPI_ExportsOnlyVerify(t *testing.T) {
+	fset := token.NewFileSet()
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatalf("read package dir: %v", err)
+	}
+	var exported []string
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(fset, name, nil, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", name, err)
+		}
+		for _, d := range f.Decls {
+			if fn, ok := d.(*ast.FuncDecl); ok && fn.Recv == nil && fn.Name.IsExported() {
+				exported = append(exported, fn.Name.Name)
+			}
+		}
+	}
+	if len(exported) != 1 || exported[0] != "Verify" {
+		t.Fatalf("exported functions %v, want only Verify", exported)
 	}
 }
 
@@ -494,7 +529,7 @@ func TestVerifyRefusesUnusableVMReport(t *testing.T) {
 func rawSNPReport(nonce [NonceSize]byte, ev Evidence) VMReport {
 	data := make([]byte, snpReportSize)
 	binary.LittleEndian.PutUint32(data, 2)
-	rd := ReportData(nonce, ev)
+	rd := boundReportData(nonce, ev)
 	copy(data[snpReportDataOffset:], rd[:])
 	return VMReport{Format: VMFormatSEVSNPReport, Data: data}
 }

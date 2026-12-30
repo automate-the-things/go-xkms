@@ -28,6 +28,7 @@ import (
 
 	"github.com/veraison/go-cose"
 
+	"github.com/jeremyhahn/go-xkms/internal/kmsprovenance"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
@@ -160,8 +161,15 @@ func (s *XKMSService) resolutionSigner(ctx context.Context, tenant string, key *
 	if err != nil {
 		return nil, err
 	}
-	// A disabled, revoked or policy-denied key yields no signer.
+	// A disabled, revoked or policy-denied key yields no signer. The
+	// refusal is decided here, so it is recorded here, once, as a denied
+	// use; an admitted signer is charged and audited per Sign.
 	if err := s.checkKeyPolicy(ctx, k, keypolicy.OpSign); err != nil {
+		if outcome, reason, decided := keyUseDecision(err); decided {
+			if aerr := s.auditKeyUse(ctx, k, keypolicy.OpSign, keyUseVersions(k, []keyUse{{}}), outcome, reason); aerr != nil {
+				return nil, aerr
+			}
+		}
 		return nil, err
 	}
 	cur, err := k.current()
@@ -357,6 +365,12 @@ func (o opaqueSigner) KeyStore() types.StoreType {
 	return o.keyStore
 }
 
+// KMSKey returns the backend's proof of the store that holds the key,
+// with this signer as the one that signs (image.KMSSigner).
+func (o opaqueSigner) KMSKey() kmsprovenance.Key {
+	return kmsprovenance.New(o.KeyStore(), o)
+}
+
 // SignsPKCS1v15 reports whether an RSA key signs PKCS#1 v1.5 when given bare
 // hash options: a backend that honours the options does, a fixed-padding one
 // only when its key is recorded as PKCS#1 v1.5. Non-RSA keys report true.
@@ -389,11 +403,23 @@ func (s *XKMSService) checkKeyPolicy(ctx context.Context, k *versionedKey, op ke
 	if store == nil {
 		return nil
 	}
-	rec, _, err := store.Load(ctx, k.tenant, k.backendName, k.keyID)
+	rec, found, err := store.Load(ctx, k.tenant, k.backendName, k.keyID)
 	if err != nil {
 		return err
 	}
-	return rec.Check(callerSubject(ctx), op, 0, time.Now())
+	now := time.Now()
+	if found {
+		// Judge the record as the meter will (meterKeyUseChecked): counters
+		// a rotation moved to k's version, which keyRotated did not
+		// reconcile, move its schedule on, so a key already rotated is not
+		// refused as overdue. The copy is judged, never saved.
+		rec = rec.Clone()
+		counted := rec.Usage.Version
+		if rec.Material(k.record.Current) && rec.Usage.Version != counted && (counted != 0 || rec.Usage.Version > 1) {
+			rotationReconciled(rec, rec.Usage.Version, versionCreatedAt(k, now))
+		}
+	}
+	return rec.Check(callerSubject(ctx), op, 0, now)
 }
 
 // coseAlgorithm picks the COSE algorithm a public key signs a CoRIM with.

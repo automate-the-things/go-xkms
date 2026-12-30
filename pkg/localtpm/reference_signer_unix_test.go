@@ -18,6 +18,7 @@ package localtpm
 import (
 	"io/fs"
 	"os"
+	"path/filepath"
 	"syscall"
 	"testing"
 	"time"
@@ -47,4 +48,25 @@ func TestCheckSignerFileOwner_RefusesAnotherOwner(t *testing.T) {
 	assert.ErrorIs(t, checkSignerFileOwner(signerFileInfo{mode: 0o600, sys: &syscall.Stat_t{Uid: uid + 1}}), ErrReferenceSignerUnsafe)
 	assert.ErrorIs(t, checkSignerFileOwner(signerFileInfo{mode: 0o600, sys: nil}), ErrReferenceSignerUnsafe)
 	assert.ErrorIs(t, checkSignerFileOwner(signerFileInfo{mode: 0o660, sys: &syscall.Stat_t{Uid: uid}}), ErrReferenceSignerUnsafe)
+}
+
+// TestLoadReferenceSigner_RefusesAFIFOWithoutBlocking proves a FIFO in place
+// of the signer file is refused as not a regular file at once: a blocking
+// open would wait for a writer that never comes and hang xKey's startup.
+func TestLoadReferenceSigner_RefusesAFIFOWithoutBlocking(t *testing.T) {
+	dir := t.TempDir()
+	if err := syscall.Mkfifo(filepath.Join(dir, ReferenceSignerFile), 0o600); err != nil {
+		t.Skipf("mkfifo: %v", err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := LoadReferenceSigner(dir)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		assert.ErrorIs(t, err, ErrReferenceSignerUnsafe)
+	case <-time.After(10 * time.Second):
+		t.Fatal("LoadReferenceSigner blocked on a FIFO")
+	}
 }

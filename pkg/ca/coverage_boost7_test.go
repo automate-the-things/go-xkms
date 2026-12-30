@@ -42,7 +42,7 @@ import (
 
 func TestVerifySignature_NotInitialized(t *testing.T) {
 	t.Parallel()
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	err := ca.VerifySignature(&x509.Certificate{})
 	assert.ErrorIs(t, err, ErrNotInitialized)
 }
@@ -226,7 +226,7 @@ func TestVerifyCertificateAgainstPublicKey_UnsupportedKey_B7(t *testing.T) {
 
 func TestDefaultSignatureAlgorithm_NilIdentity_B7(t *testing.T) {
 	t.Parallel()
-	ca := &CA{config: &MultiIdentityCAConfig{}}
+	ca := &CA{unloggedIssuance: true, config: &MultiIdentityCAConfig{}}
 	algo := ca.DefaultSignatureAlgorithm()
 	assert.Equal(t, x509.UnknownSignatureAlgorithm, algo)
 }
@@ -382,7 +382,7 @@ func TestExists_NotFound_B7(t *testing.T) {
 
 func TestTrustedRootCertPool_NotInitialized_B7(t *testing.T) {
 	t.Parallel()
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	_, err := ca.TrustedRootCertPool(nil)
 	assert.ErrorIs(t, err, ErrNotInitialized)
 }
@@ -411,7 +411,7 @@ func TestTrustedRootCertPool_Success_B7(t *testing.T) {
 
 func TestTrustedIntermediateCertPool_NotInitialized_B7(t *testing.T) {
 	t.Parallel()
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	_, err := ca.TrustedIntermediateCertPool(nil)
 	assert.ErrorIs(t, err, ErrNotInitialized)
 }
@@ -457,7 +457,7 @@ func TestTrustedRoot_Success_B7(t *testing.T) {
 
 func TestTrustedIntermediate_NotInitialized_B7(t *testing.T) {
 	t.Parallel()
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	_, err := ca.TrustedIntermediate()
 	assert.ErrorIs(t, err, ErrNotInitialized)
 }

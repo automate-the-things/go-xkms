@@ -21,6 +21,7 @@ import (
 	"strings"
 
 	"github.com/jeremyhahn/go-xkms/internal/leaselock"
+	"github.com/jeremyhahn/go-xkms/pkg/cloudidentity"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -33,6 +34,15 @@ type Config struct {
 	// Region is the AWS region where KMS keys will be managed.
 	// Examples: "us-east-1", "us-west-2", "eu-west-1"
 	Region string `yaml:"region" json:"region" mapstructure:"region"`
+
+	// Credentials supplies the AWS credential each KMS request is signed with.
+	// When it is set it is the only credential used: AccessKeyID,
+	// SecretAccessKey and SessionToken are ignored, and a source that refuses
+	// fails the operation instead of falling back to them or to the IAM role
+	// or environment credentials. The backend asks it for every request and
+	// keeps nothing, so a source that is slow to answer does its own caching
+	// (cloudidentity.NewCachingSource).
+	Credentials cloudidentity.Source `yaml:"-" json:"-" mapstructure:"-"`
 
 	// AccessKeyID is the AWS access key ID.
 	// Optional - if not provided, will use IAM role or environment credentials.
@@ -59,6 +69,15 @@ type Config struct {
 	//   - "alias/my-key" (key alias)
 	KeyID string `yaml:"key_id,omitempty" json:"key_id,omitempty" mapstructure:"key_id"`
 
+	// MLDSAProbeKeys names one existing ML-DSA key for each parameter set to
+	// be used, each in one of the forms KeyID takes. At start the backend
+	// signs with each key and verifies the signature, and Capabilities
+	// declares the parameter sets of these keys; a key that fails stops the
+	// start with a *MLDSAProbeError. The credentials need kms:GetPublicKey
+	// and kms:Sign on them. No key is created to find out.
+	// Optional - when empty, no post-quantum parameter set is declared.
+	MLDSAProbeKeys []string `yaml:"mldsa_probe_keys,omitempty" json:"mldsa_probe_keys,omitempty" mapstructure:"mldsa_probe_keys"`
+
 	// Debug enables debug logging for AWS SDK operations.
 	Debug bool `yaml:"debug,omitempty" json:"debug,omitempty" mapstructure:"debug"`
 
@@ -82,6 +101,38 @@ type Config struct {
 	// serializes a key's alias and metadata changes across the nodes sharing
 	// this KMS account and key store. If nil, a process mutex serializes them.
 	Leases leaselock.Leases `yaml:"-" json:"-" mapstructure:"-"`
+
+	// LegacyTenantKeys names the keys tenants created before keys were
+	// bound to their tenant (go-xkms#2636), whose metadata records are
+	// stored under their bare CN: CN -> the one tenant that owns it. Only
+	// that tenant resolves the record at the bare CN, and only while it
+	// has no key of that name in its own namespace; no other tenant ever
+	// does, and a bare record carrying a tenant_id is refused
+	// (ErrMetadataStorage) instead of being resolved.
+	// A caller with no tenant (the operator) keeps its access to an
+	// assigned CN's bare record: assigning it to a tenant does not take it
+	// away from the unscoped namespace, and ListKeys reports the record
+	// under the tenant it is assigned to.
+	//
+	// A tenant whose CN has a bare record written before binding (one
+	// without tenant_bound) that this map does not list gets
+	// ErrUnassignedLegacyKey, never ErrKeyNotFound, from every lookup and
+	// create of that CN: a get-or-create caller must not replace the old
+	// key with a new one that hides it. Empty (the default): no bare
+	// record is resolved for any tenant.
+	//
+	// Never assign an operator key (one the unscoped caller created, such
+	// as a CA or seal key) here: the tenant it names gets full use of it,
+	// delete included. List operator keys in OperatorKeys instead.
+	LegacyTenantKeys map[string]string `yaml:"legacy_tenant_keys,omitempty" json:"legacy_tenant_keys,omitempty" mapstructure:"legacy_tenant_keys"`
+
+	// OperatorKeys names the bare-CN keys stored before tenant binding
+	// (go-xkms#2636) that belong to the operator (the unscoped caller),
+	// not to any tenant. A tenant never resolves such a record: its
+	// lookups of that CN report ErrKeyNotFound, not ErrUnassignedLegacyKey,
+	// and it may create its own key of that name in its own namespace. A
+	// CN may not be both an operator key and a LegacyTenantKeys entry.
+	OperatorKeys []string `yaml:"operator_keys,omitempty" json:"operator_keys,omitempty" mapstructure:"operator_keys"`
 }
 
 // Validate checks if the configuration is valid and returns an error if not.
@@ -101,9 +152,8 @@ func (c *Config) Validate() error {
 		return &errs.Detail{Err: ErrInvalidRegion, Detail: c.Region}
 	}
 
-	// If static credentials are provided, both access key and secret must be present
-	if (c.AccessKeyID != "" && c.SecretAccessKey == "") ||
-		(c.AccessKeyID == "" && c.SecretAccessKey != "") {
+	// If static credentials are provided and used, both access key and secret must be present
+	if c.Credentials == nil && (c.AccessKeyID == "") != (c.SecretAccessKey == "") {
 		return &errs.Detail{Err: ErrInvalidConfig, Detail: "both access_key_id and secret_access_key must be provided together"}
 	}
 
@@ -121,6 +171,31 @@ func (c *Config) Validate() error {
 	// time the barrier resolves the key (DescribeKey in GetSymmetricKey).
 	if c.KeyID != "" && !isValidKeyID(c.KeyID) {
 		return &errs.Detail{Err: ErrInvalidKeyID, Detail: c.KeyID}
+	}
+	for _, keyID := range c.MLDSAProbeKeys {
+		if !isValidKeyID(keyID) {
+			return &errs.Detail{Err: ErrInvalidKeyID, Detail: fmt.Sprintf("mldsa_probe_keys: %q", keyID)}
+		}
+	}
+
+	for cn, tenant := range c.LegacyTenantKeys {
+		if tenant == "" {
+			return &errs.Detail{Err: ErrInvalidConfig, Detail: fmt.Sprintf("legacy_tenant_keys: key %q names no tenant", cn)}
+		}
+		if _, err := newKeyRef(&types.KeyAttributes{CN: cn}); err != nil || cn == "" {
+			return &errs.Detail{Err: ErrInvalidConfig, Detail: fmt.Sprintf("legacy_tenant_keys: key name %q is not a valid unscoped key name", cn)}
+		}
+		if _, err := newKeyRef(&types.KeyAttributes{CN: cn, TenantID: tenant}); err != nil {
+			return &errs.Joined{Lead: ErrInvalidConfig, Detail: fmt.Sprintf("legacy_tenant_keys: key %q", cn), Cause: err}
+		}
+	}
+	for _, cn := range c.OperatorKeys {
+		if _, err := newKeyRef(&types.KeyAttributes{CN: cn}); err != nil || cn == "" {
+			return &errs.Detail{Err: ErrInvalidConfig, Detail: fmt.Sprintf("operator_keys: key name %q is not a valid unscoped key name", cn)}
+		}
+		if tenant, assigned := c.LegacyTenantKeys[cn]; assigned {
+			return &errs.Detail{Err: ErrInvalidConfig, Detail: fmt.Sprintf("operator_keys: key %q is also assigned to tenant %q in legacy_tenant_keys", cn, tenant)}
+		}
 	}
 
 	return nil
@@ -205,8 +280,8 @@ func (c *Config) String() string {
 		endpointDisplay = c.Endpoint
 	}
 
-	return fmt.Sprintf("AWS KMS Config{Region: %s, AccessKeyID: %s, SecretAccessKey: %s, SessionToken: %s, Endpoint: %s, KeyID: %s, Debug: %t}",
-		c.Region, accessKeyMask, secretKeyMask, sessionTokenMask, endpointDisplay, keyIDDisplay, c.Debug)
+	return fmt.Sprintf("AWS KMS Config{Region: %s, CredentialSource: %t, AccessKeyID: %s, SecretAccessKey: %s, SessionToken: %s, Endpoint: %s, KeyID: %s, Debug: %t}",
+		c.Region, c.Credentials != nil, accessKeyMask, secretKeyMask, sessionTokenMask, endpointDisplay, keyIDDisplay, c.Debug)
 }
 
 // isValidRegion performs basic validation of AWS region format.

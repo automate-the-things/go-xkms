@@ -1,0 +1,151 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package xkms
+
+import (
+	"context"
+	"crypto"
+	"crypto/mldsa"
+	"crypto/sha256"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
+)
+
+// The tests in this file run Sign and Verify with the ML-DSA key peMLDSA
+// makes on the real quantum backend: the key signs the message, never a
+// digest of it (#3509 slice 1).
+
+// pqAttrs names the key peMLDSA generates.
+func pqAttrs() *types.KeyAttributes {
+	return &types.KeyAttributes{
+		CN: "pq", KeyType: types.KeyTypeSigning, StoreType: types.StoreQuantum,
+		QuantumAttributes: &types.QuantumAttributes{Algorithm: types.QuantumAlgorithmMLDSA65},
+	}
+}
+
+// pqPublicKey returns the public key of the key peMLDSA generates.
+func pqPublicKey(t *testing.T, svc *XKMSService) *mldsa.PublicKey {
+	t.Helper()
+	key, err := svc.backends["quantum"].GetKey(context.Background(), pqAttrs())
+	require.NoError(t, err)
+	pub, err := key.(crypto.Signer).Public().(mldsaPublicKey).MLDSA()
+	require.NoError(t, err)
+	return pub
+}
+
+// TestSignVerify_MLDSA_SignsMessage: the service signs an ML-DSA key's
+// request data whole, whatever hash the request names, and reports no hash;
+// any FIPS 204 verifier accepts the signature over the message.
+func TestSignVerify_MLDSA_SignsMessage(t *testing.T) {
+	e, _ := peMLDSA(t)
+	pub := pqPublicKey(t, e.svc)
+	message := []byte("the whole message")
+	digest := sha256.Sum256(message)
+
+	for _, hash := range []string{"", "NONE", "SHA-256"} {
+		t.Run("hash "+hash, func(t *testing.T) {
+			resp, err := e.svc.Sign(context.Background(), &transport.SignRequest{Backend: "quantum", KeyID: "pq", Data: message, Hash: hash})
+			require.NoError(t, err)
+			require.NoError(t, mldsa.Verify(pub, message, resp.Signature, nil), "the signature covers the message")
+			assert.Empty(t, resp.Hash, "ML-DSA hashes nothing first")
+
+			got, err := e.svc.Verify(context.Background(), &transport.VerifyRequest{
+				Backend: "quantum", KeyID: "pq", Data: message, Signature: resp.Signature, Hash: hash,
+			})
+			require.NoError(t, err)
+			assert.True(t, got.Valid)
+			got, err = e.svc.Verify(context.Background(), &transport.VerifyRequest{
+				Backend: "quantum", KeyID: "pq", Data: digest[:], Signature: resp.Signature, Hash: "NONE",
+			})
+			require.NoError(t, err)
+			assert.False(t, got.Valid, "the signature does not cover the digest")
+		})
+	}
+}
+
+// TestSignVerify_MLDSA_DigestRefused: a request that says its data is a
+// digest is refused for an ML-DSA key, on both verbs.
+func TestSignVerify_MLDSA_DigestRefused(t *testing.T) {
+	e, _ := peMLDSA(t)
+	digest := sha256.Sum256([]byte("a message hashed by the caller"))
+
+	_, err := e.svc.Sign(context.Background(), &transport.SignRequest{
+		Backend: "quantum", KeyID: "pq", Data: digest[:], Hash: "SHA-256", DataIsDigest: true,
+	})
+	require.ErrorIs(t, err, ErrInvalidHashFunction)
+
+	_, err = e.svc.Verify(context.Background(), &transport.VerifyRequest{
+		Backend: "quantum", KeyID: "pq", Data: digest[:], Signature: []byte("signature"), Hash: "SHA-256", DataIsDigest: true,
+	})
+	require.ErrorIs(t, err, ErrInvalidHashFunction)
+}
+
+// TestVerify_MLDSA_OpaqueKeyTakesMessage: an ML-DSA key whose public half is
+// an opaque handle is checked by its backend over the message.
+func TestVerify_MLDSA_OpaqueKeyTakesMessage(t *testing.T) {
+	e, _ := peMLDSA(t)
+	message := []byte("the whole message")
+	key, err := e.svc.backends["quantum"].GetKey(context.Background(), pqAttrs())
+	require.NoError(t, err)
+	sig, err := key.(crypto.Signer).Sign(nil, message, crypto.Hash(0))
+	require.NoError(t, err)
+	e.svc.backends["quantum"] = opaqueBackend{Backend: e.svc.backends["quantum"]}
+
+	resp, err := e.svc.Verify(context.Background(), &transport.VerifyRequest{Backend: "quantum", KeyID: "pq", Data: message, Signature: sig})
+	require.NoError(t, err)
+	assert.True(t, resp.Valid)
+
+	signed, err := e.svc.Sign(context.Background(), &transport.SignRequest{Backend: "quantum", KeyID: "pq", Data: message})
+	require.NoError(t, err)
+	resp, err = e.svc.Verify(context.Background(), &transport.VerifyRequest{Backend: "quantum", KeyID: "pq", Data: message, Signature: signed.Signature})
+	require.NoError(t, err)
+	assert.True(t, resp.Valid)
+}
+
+// namedKeyBackend finds the ML-DSA key by its name alone: a key ID string
+// carries no quantum attributes, so the backend it names has to add them.
+type namedKeyBackend struct{ Backend }
+
+func (b namedKeyBackend) GetKey(ctx context.Context, _ *types.KeyAttributes) (crypto.PrivateKey, error) {
+	return b.Backend.GetKey(ctx, pqAttrs())
+}
+
+func (b namedKeyBackend) Signer(ctx context.Context, _ *types.KeyAttributes) (crypto.Signer, error) {
+	return b.Backend.Signer(ctx, pqAttrs())
+}
+
+// TestSignVerifyKID_MLDSA_SignsMessage: the package-level Sign and Verify,
+// which name the key by key ID, sign and verify the message itself, and the
+// integrity check compares the message recorded at sign time.
+func TestSignVerifyKID_MLDSA_SignsMessage(t *testing.T) {
+	e, _ := peMLDSA(t)
+	pub := pqPublicKey(t, e.svc)
+	e.svc.backends["quantum"] = namedKeyBackend{e.svc.backends["quantum"]}
+	ctx := context.Background()
+	const kid = "quantum:signing::pq"
+	message := []byte("the whole message")
+
+	sig, err := Sign(ctx, kid, message, &SignOptions{BlobCN: "blob"})
+	require.NoError(t, err)
+	require.NoError(t, mldsa.Verify(pub, message, sig, nil), "the signature covers the message")
+
+	require.NoError(t, Verify(ctx, kid, message, sig, nil))
+	require.NoError(t, Verify(ctx, kid, message, sig, &types.VerifyOpts{Hash: crypto.SHA256, BlobCN: "blob", IntegrityCheck: true}))
+	require.Error(t, Verify(ctx, kid, []byte("another message"), sig, nil))
+}

@@ -28,13 +28,17 @@ import (
 )
 
 // A tenant's symmetric key stored before an upgrade, under its bare common
-// name, still resolves for that tenant after the upgrade, so ciphertext
-// sealed before it stays decryptable.
+// name, still resolves for that tenant after the upgrade once the operator
+// assigns it to the tenant (Config.LegacyTenantKeys), so ciphertext sealed
+// before it stays decryptable; another tenant never resolves it.
 func TestPreUpgradeTenantSymmetricKey_StillResolves(t *testing.T) {
 	ctx := context.Background()
 	mem, err := storage.NewMemoryBackend()
 	require.NoError(t, err)
-	b, err := NewBackendWithClient(&Config{Region: "us-east-1", KeyStorage: mem, CertStorage: storage.New()}, &MockKMSClient{})
+	b, err := NewBackendWithClient(&Config{
+		Region: "us-east-1", KeyStorage: mem, CertStorage: storage.New(),
+		LegacyTenantKeys: map[string]string{"tenant-seal": "tenant-a"},
+	}, &MockKMSClient{})
 	require.NoError(t, err)
 
 	attrs := &types.KeyAttributes{
@@ -51,4 +55,9 @@ func TestPreUpgradeTenantSymmetricKey_StillResolves(t *testing.T) {
 	enc, err := b.SymmetricEncrypter(ctx, attrs)
 	require.NoError(t, err)
 	require.Equal(t, "pre-upgrade-key", enc.(*awsKMSSymmetricEncrypter).keyID)
+
+	other := *attrs
+	other.TenantID = "tenant-b"
+	_, err = b.SymmetricEncrypter(ctx, &other)
+	require.ErrorIs(t, err, backend.ErrKeyNotFound)
 }

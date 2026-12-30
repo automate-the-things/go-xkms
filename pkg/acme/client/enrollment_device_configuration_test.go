@@ -107,7 +107,8 @@ func TestEnrollDevice_NoDeviceConfigurationEndsEnrollment(t *testing.T) {
 	assert.Nil(t, result, "enroll-01 issues nothing to a device without a configuration")
 	assert.Zero(t, e.server.finalizeCount, "the order is not finalized")
 	assert.Nil(t, tpm.provisionedIAKCert, "no IAK certificate is installed")
-	assert.Len(t, e.seen(), 1, "only the probe: no endorse-01 order is opened")
+	assert.Len(t, e.seen(), 1, "only the probe asks for the device configuration")
+	assert.Equal(t, 1, e.server.orderCount, "the enroll-01 order is the only order: no endorse-01 order is opened before approval")
 	assertHandsToEndorse01(t, noConfig, tpm, mac)
 }
 
@@ -123,7 +124,7 @@ func assertHandsToEndorse01(t *testing.T, noConfig *NoDeviceConfigurationError, 
 	assert.Equal(t, ekDER, req.EKPublic, "the request names the TPM's EK")
 	assert.Equal(t, mac, req.MAC, "the request names the device's MAC")
 	assert.Len(t, req.Nonce, endorsement.NonceSize)
-	assert.Contains(t, noConfig.Error(), noConfig.EndorsementRequest, "the error shows the request")
+	assert.NotContains(t, noConfig.Error(), noConfig.EndorsementRequest, "the error text never carries the request: it reaches logs and HTTP answers")
 	assert.Contains(t, noConfig.Error(), "endorse-01")
 }
 
@@ -201,6 +202,7 @@ func TestEnrollDevice_FinalizeNoDeviceConfigurationIsTyped(t *testing.T) {
 	assert.NotEmpty(t, noConfig.OrderURL)
 	assert.True(t, errors.Is(err, ErrNoDeviceConfiguration), "err = %v", err)
 	assert.Nil(t, result)
+	assert.Equal(t, 1, e.server.orderCount, "the enroll-01 order is the only order: no endorse-01 order is opened before approval")
 	assertHandsToEndorse01(t, noConfig, tpm, mac)
 }
 

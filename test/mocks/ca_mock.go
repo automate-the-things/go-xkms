@@ -753,12 +753,27 @@ func (m *MockCertificateAuthority) CABundleFiltered(storeType types.StoreType, k
 // ========================================================================
 
 // IssueEKCertificate issues an Endorsement Key certificate.
-func (m *MockCertificateAuthority) IssueEKCertificate(ctx context.Context, request *ca.CertificateRequest, ekPubKey crypto.PublicKey) (*x509.Certificate, error) {
+func (m *MockCertificateAuthority) IssueEKCertificate(ctx context.Context, request *ca.CertificateRequest, ekPubKey crypto.PublicKey, activation string) (*x509.Certificate, error) {
 	args := m.Called(request, ekPubKey)
 	if args.Get(0) == nil {
 		return nil, args.Error(1)
 	}
 	return args.Get(0).(*x509.Certificate), args.Error(1)
+}
+
+// BeginEKActivation starts a credential-activation challenge for an EK.
+func (m *MockCertificateAuthority) BeginEKActivation(ctx context.Context, tenantID string, ekPub crypto.PublicKey, activationKeyPublic []byte) (*ca.EKActivationChallenge, error) {
+	args := m.Called(tenantID, ekPub, activationKeyPublic)
+	if args.Get(0) == nil {
+		return nil, args.Error(1)
+	}
+	return args.Get(0).(*ca.EKActivationChallenge), args.Error(1)
+}
+
+// CompleteEKActivation checks the activated secret and returns a token.
+func (m *MockCertificateAuthority) CompleteEKActivation(ctx context.Context, challengeID string, activatedSecret []byte, tenantID string) (string, error) {
+	args := m.Called(challengeID, activatedSecret, tenantID)
+	return args.String(0), args.Error(1)
 }
 
 // IssueAKCertificate issues an Attestation Key certificate.

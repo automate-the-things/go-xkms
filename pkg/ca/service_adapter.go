@@ -176,31 +176,6 @@ func (ca *CA) GetCACertificatePEM() ([]byte, error) {
 	}), nil
 }
 
-// IssueEKCertificateRaw issues an EK certificate using primitive types.
-// ekPubDER is DER-encoded public key bytes. tenantID is the caller's tenant.
-// Thread-safe: Yes
-func (ca *CA) IssueEKCertificateRaw(ctx context.Context, commonName, organization string, ekPubDER []byte, tenantID string) (certDER []byte, err error) {
-	pubKey, err := x509.ParsePKIXPublicKey(ekPubDER)
-	if err != nil {
-		return nil, &errs.Wrapped{Msg: "parse EK public key", Err: err}
-	}
-
-	request := &CertificateRequest{
-		Subject: Subject{
-			CommonName:   commonName,
-			Organization: organization,
-		},
-		TenantID: tenantID,
-	}
-
-	cert, err := ca.IssueEKCertificate(ctx, request, pubKey)
-	if err != nil {
-		return nil, err
-	}
-
-	return cert.Raw, nil
-}
-
 // IssueAKCertificateRaw is the direct AK certificate route over primitive
 // types (REST, gRPC, MCP and the transports reach it). It is refused with
 // ErrTCGAKResidencyRequired, as IssueAKCertificate is: a DER public key is

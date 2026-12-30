@@ -1,4 +1,4 @@
-import type { HttpCore } from '../http.js';
+import { type HttpCore } from '../http.js';
 import type { PageQuery } from '../types/common.js';
 import type { FrostAggregateRequest, FrostAggregateResponse, FrostDeleteKeyResponse, FrostGenerateKeyRequest, FrostGenerateKeyResponse, FrostGenerateNoncesResponse, FrostImportKeyRequest, FrostImportKeyResponse, FrostKeyInfo, FrostListKeysResponse, FrostSignRoundRequest, FrostSignRoundResponse, FrostVerifyRequest, FrostVerifyResponse } from '../types/frost.js';
 /** FROST threshold signatures. */

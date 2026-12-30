@@ -166,7 +166,7 @@ func TestSSHRoutes_TableCoversEveryRoute(t *testing.T) {
 		}
 		registered++
 		assert.Equal(t, RouteAuthPermission, spec.Auth, "%s %s must be permission-gated", spec.Method, spec.Pattern)
-		assert.Equal(t, auth.ResourceSSH, spec.Resource, "%s %s", spec.Method, spec.Pattern)
+		assert.Equal(t, "ssh", spec.Resource, "%s %s", spec.Method, spec.Pattern)
 		assert.Contains(t, sshActions, spec.Action, "%s %s gates on a non-ssh action", spec.Method, spec.Pattern)
 	}
 	assert.Equal(t, len(sshRoutePermissions), registered, "every SSH route must appear in sshRoutePermissions")

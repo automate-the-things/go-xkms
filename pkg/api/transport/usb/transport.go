@@ -40,6 +40,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/pairingproto"
+	"github.com/jeremyhahn/go-xkms/pkg/staticpw"
 	"github.com/jeremyhahn/go-xkms/pkg/trust/bootstrap"
 )
 
@@ -332,7 +333,7 @@ func (t *Transport) Connect(ctx context.Context) error {
 	noise := t.noise
 	if noise == nil || noise.localKey == nil {
 		if noise != nil && noise.loadErr != nil && !errors.Is(noise.loadErr, ErrNoiseNotConfigured) {
-			return &errs.Detail{Err: ErrNoiseNotConfigured, Detail: fmt.Sprintf("%v", noise.loadErr)}
+			return fmt.Errorf("%w: %w", ErrNoiseNotConfigured, noise.loadErr)
 		}
 		return ErrNoiseNotConfigured
 	}
@@ -345,7 +346,7 @@ func (t *Transport) Connect(ctx context.Context) error {
 	// memory, never touching the Go heap in between.
 	localKey, err := bootstrap.CloneNoiseStaticKey(noise.localKey)
 	if err != nil {
-		return &errs.Detail{Err: ErrNoiseNotConfigured, Detail: fmt.Sprintf("%v", err)}
+		return fmt.Errorf("%w: %w", ErrNoiseNotConfigured, err)
 	}
 	// Until the handshake succeeds this key belongs to Connect, and every
 	// failure path below has to release it.
@@ -365,7 +366,7 @@ func (t *Transport) Connect(ctx context.Context) error {
 
 		usb, err := pairingproto.NewUSBTransport(usbCfg)
 		if err != nil {
-			return &errs.Detail{Err: transport.ErrConnectionFailed, Detail: fmt.Sprintf("%v", err)}
+			return fmt.Errorf("%w: %w", transport.ErrConnectionFailed, err)
 		}
 		// Published under busMu, the single lock guarding this field.
 		t.busMu.Lock()
@@ -380,7 +381,7 @@ func (t *Transport) Connect(ctx context.Context) error {
 		// failed instance would be silently reused by every retry — the same
 		// defect Close had, on the other path into it.
 		t.discardPhoneUSB()
-		return &errs.Detail{Err: transport.ErrConnectionFailed, Detail: fmt.Sprintf("%v", err)}
+		return fmt.Errorf("%w: %w", transport.ErrConnectionFailed, err)
 	}
 
 	session, err := bootstrap.NewNoiseSession(&bootstrap.NoiseSessionConfig{
@@ -390,7 +391,7 @@ func (t *Transport) Connect(ctx context.Context) error {
 	})
 	if err != nil {
 		t.discardPhoneUSB()
-		return &errs.Detail{Err: transport.ErrConnectionFailed, Detail: fmt.Sprintf("noise session: %v", err)}
+		return fmt.Errorf("%w: noise session: %w", transport.ErrConnectionFailed, err)
 	}
 
 	// The identity exchange runs on every connection: the phone's stream
@@ -404,7 +405,7 @@ func (t *Transport) Connect(ctx context.Context) error {
 		ExpectedDeviceFingerprint: noise.expectedDeviceFingerprint,
 	}); err != nil {
 		t.discardPhoneUSB()
-		return &errs.Detail{Err: transport.ErrConnectionFailed, Detail: fmt.Sprintf("noise handshake: %v", err)}
+		return fmt.Errorf("%w: noise handshake: %w", transport.ErrConnectionFailed, err)
 	}
 
 	// Publication under mu so a concurrent Request never observes a
@@ -586,10 +587,7 @@ func (t *Transport) Request(ctx context.Context, method string, req, resp interf
 		return &errs.Detail{Err: transport.ErrInvalidResponse, Detail: fmt.Sprintf("failed to decode response: %v", err)}
 	}
 	if rpcResp.Error != nil {
-		return &errs.Detail{
-			Err:    ErrRequestFailed,
-			Detail: fmt.Sprintf("[%d] %s", rpcResp.Error.Code, rpcResp.Error.Message),
-		}
+		return rpcError(rpcResp.Error)
 	}
 
 	if resp != nil {
@@ -599,6 +597,99 @@ func (t *Transport) Request(ctx context.Context, method string, req, resp interf
 	}
 
 	return nil
+}
+
+// vaultErrors maps each password-vault error code of a phone's answer to the
+// vault's own typed error: the one the vault service refuses with behind
+// every other transport, so a caller matches it with errors.Is whatever the
+// transport.
+var vaultErrors = map[int]error{
+	pairingproto.ErrorCodeVaultNotInitialized:       staticpw.ErrVaultNotInitialized,
+	pairingproto.ErrorCodeVaultCredentialRejected:   staticpw.ErrVaultCredentialRejected,
+	pairingproto.ErrorCodeVaultInvalidCredential:    staticpw.ErrVaultInvalidCredential,
+	pairingproto.ErrorCodeVaultFactorNotFound:       staticpw.ErrVaultFactorNotFound,
+	pairingproto.ErrorCodeVaultLastFactor:           staticpw.ErrVaultLastFactor,
+	pairingproto.ErrorCodeVaultRecoveryFactor:       staticpw.ErrVaultRecoveryFactor,
+	pairingproto.ErrorCodeVaultPasskeyExists:        staticpw.ErrVaultPasskeyExists,
+	pairingproto.ErrorCodeVaultKeyExists:            staticpw.ErrVaultKeyExists,
+	pairingproto.ErrorCodeVaultRelyingPartyMismatch: staticpw.ErrVaultRelyingPartyMismatch,
+	pairingproto.ErrorCodeVaultPasskeyUnavailable:   staticpw.ErrVaultPasskeyUnavailable,
+	pairingproto.ErrorCodeVaultLocked:               staticpw.ErrStoreLocked,
+}
+
+// rpcRefusal is a phone's refusal with a verify-user or phone-only code. It
+// matches the *errs.Detail of ErrRequestFailed this transport has always
+// returned for a refusal (the phone's code and message) and the pairingproto
+// sentinel of its code. The type is not exported: callers match the refusal
+// with errors.Is on those sentinels, or errors.As on *errs.Detail. A vault
+// code is a VaultError instead.
+type rpcRefusal struct {
+	code    int
+	message string
+	// causes holds the *errs.Detail of ErrRequestFailed, then the
+	// pairingproto sentinel.
+	causes []error
+}
+
+// Error implements the error interface.
+func (e *rpcRefusal) Error() string {
+	return fmt.Sprintf("%s: %s: [%d] %s", ErrRequestFailed, e.causes[len(e.causes)-1], e.code, e.message)
+}
+
+// Unwrap returns the *errs.Detail of ErrRequestFailed and the pairingproto
+// sentinel.
+func (e *rpcRefusal) Unwrap() []error {
+	return e.causes
+}
+
+// rpcError converts a phone's JSON-RPC error: a code of the verify-user,
+// vault or phone-only blocks (ErrorCodeVerifyUserNotEnrolled down to
+// ErrorCodePINLocked) becomes a VaultError for a vault code, else an
+// rpcRefusal carrying its pairingproto sentinel; any other code,
+// known to pairingproto or not, stays a generic ErrRequestFailed carrying
+// the code and message, as it always has on this transport.
+func rpcError(rpcErr *pairingproto.RPCError) error {
+	mapped := pairingproto.ErrProtocolError
+	if rpcErr.Code <= pairingproto.ErrorCodeVerifyUserNotEnrolled && rpcErr.Code >= pairingproto.ErrorCodePINLocked {
+		mapped = pairingproto.MapRPCError(rpcErr)
+	}
+	if mapped == pairingproto.ErrProtocolError {
+		return &errs.Detail{
+			Err:    ErrRequestFailed,
+			Detail: fmt.Sprintf("[%d] %s", rpcErr.Code, rpcErr.Message),
+		}
+	}
+	if _, ok := vaultErrors[rpcErr.Code]; ok {
+		return &VaultError{Code: rpcErr.Code, Message: rpcErr.Message}
+	}
+	detail := &errs.Detail{
+		Err:    ErrRequestFailed,
+		Detail: fmt.Sprintf("[%d] %s", rpcErr.Code, rpcErr.Message),
+	}
+	return &rpcRefusal{code: rpcErr.Code, message: rpcErr.Message, causes: []error{detail, mapped}}
+}
+
+// VaultError is a phone's password-vault refusal (a code of the vault block,
+// ErrorCodeVaultNotInitialized to ErrorCodeVaultLocked): match it with
+// errors.As to read the phone's code and message. It also matches
+// ErrRequestFailed, the pairingproto sentinel of its code and the vault's
+// typed error.
+type VaultError struct {
+	// Code is the phone's JSON-RPC error code.
+	Code int
+	// Message is the phone's error message.
+	Message string
+}
+
+// Error implements the error interface.
+func (e *VaultError) Error() string {
+	return fmt.Sprintf("%s: %s: [%d] %s", ErrRequestFailed, vaultErrors[e.Code], e.Code, e.Message)
+}
+
+// Unwrap returns ErrRequestFailed, the pairingproto sentinel and the vault's
+// typed error.
+func (e *VaultError) Unwrap() []error {
+	return []error{ErrRequestFailed, pairingproto.MapRPCError(&pairingproto.RPCError{Code: e.Code}), vaultErrors[e.Code]}
 }
 
 // Config returns the transport configuration.

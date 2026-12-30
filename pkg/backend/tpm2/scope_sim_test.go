@@ -30,6 +30,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/crypto/kdf"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/tpmblobtest"
 	pkgtpm2 "github.com/jeremyhahn/go-xkms/pkg/tpm2"
@@ -291,4 +292,53 @@ func TestScopedBackend_ReservedObjectsAreHidden(t *testing.T) {
 	err = f.backend.DeleteKey(f.ctx, &types.KeyAttributes{CN: "tpm-policy-authority-1"})
 	require.ErrorIs(t, err, ErrReservedObject)
 	assert.True(t, f.backend.TenantBoundSealing())
+}
+
+// TestScopedBackend_VTPMInstanceStateKeyIsReserved proves a named vTPM
+// instance's state key, sealed in the system scope by the policy service, is
+// out of reach of the ordinary key and sealing entry points: it is not
+// listed, cannot be deleted or overwritten, and does not unseal, whether the
+// caller names it in KeyAttributes or only by the sealed data's KeyID.
+func TestScopedBackend_VTPMInstanceStateKeyIsReserved(t *testing.T) {
+	f := newScopedFixture(t)
+	tpm, ok := f.backend.TPM().(*pkgtpm2.TPM2)
+	require.True(t, ok)
+	const cn = "vtpm-instance-state-vm1"
+	stateKey := []byte("instance state key")
+	attrs := func() *types.KeyAttributes {
+		return &types.KeyAttributes{CN: cn, StoreType: types.StoreTPM2, Parent: f.backend.SRKAttributes(), TPMPolicy: types.TPMPolicyPlatform}
+	}
+	// The policy service seals the key straight through the TPM, as the
+	// vTPM manager's path does.
+	_, err := tpm.Seal(f.ctx, stateKey, &types.SealOptions{KeyAttributes: attrs()})
+	require.NoError(t, err)
+	stored := &types.SealedData{Backend: types.BackendTypeTPM2, KeyID: cn}
+
+	keys, err := f.backend.ListKeys(f.ctx)
+	require.NoError(t, err)
+	for _, k := range keys {
+		assert.NotEqual(t, cn, k.CN, "the instance's state key is listed")
+	}
+
+	_, err = f.backend.Unseal(f.ctx, stored, &types.UnsealOptions{KeyAttributes: attrs()})
+	require.ErrorIs(t, err, ErrReservedObject, "unseal by KeyAttributes")
+	_, err = f.backend.Unseal(f.ctx, stored, nil)
+	require.ErrorIs(t, err, ErrReservedObject, "unseal by the sealed data's KeyID")
+
+	_, err = f.backend.Seal(f.ctx, []byte("attacker key"), &types.SealOptions{KeyAttributes: attrs()})
+	require.ErrorIs(t, err, ErrReservedObject, "seal over the instance's key")
+
+	_, err = f.backend.GetSymmetricKey(f.ctx, attrs())
+	require.ErrorIs(t, err, ErrReservedObject, "symmetric lookup of the instance's key")
+	_, err = f.backend.SymmetricEncrypter(f.ctx, attrs())
+	require.ErrorIs(t, err, ErrReservedObject, "an encrypter over the instance's key")
+	_, err = f.backend.DeriveFromSymmetricKey(f.ctx, attrs(), &kdf.KDFParams{})
+	require.ErrorIs(t, err, ErrReservedObject, "a derivation from the instance's key")
+
+	err = f.backend.DeleteKey(f.ctx, attrs())
+	require.ErrorIs(t, err, ErrReservedObject)
+
+	plain, err := tpm.Unseal(f.ctx, stored, &types.UnsealOptions{KeyAttributes: attrs()})
+	require.NoError(t, err, "the instance's key survives every refused call")
+	assert.Equal(t, stateKey, plain)
 }

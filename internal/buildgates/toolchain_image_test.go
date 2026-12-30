@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -145,7 +146,7 @@ func TestCIIntegrationPathsV176(t *testing.T) {
 	}
 	ci := string(data)
 	for _, want := range []string{
-		"\n  INTEGRATION_PATTERN: '.'\n",
+		"\n  INTEGRATION_PATTERN: '^(",
 		"      integration_paths: ${{ steps.diff.outputs.integration_paths }}   # v1.76\n",
 		"          docs_only=false lint_gates=true integration_paths=true\n",
 		"          if [ \"$EVENT\" = pull_request ] && [ \"$CI_FULL_TIER\" = true ]; then\n",
@@ -169,6 +170,75 @@ func TestCIIntegrationPathsV176(t *testing.T) {
 	}
 	if i := strings.Index(ci, "id: tcache"); i < 0 || i > strings.Index(ci, "      - name: Build the toolchain image\n") {
 		t.Errorf("%s: the toolchain cache pull must come before the fallback Build the toolchain image", path)
+	}
+}
+
+// TestCIIntegrationPatternNarrowed pins issue #2700 (hosted CI cut 2): a
+// ci:full pull request runs Integration only when a changed file is one the
+// integration tests exercise. The diff step tests each changed path with
+// `grep -qE "$INTEGRATION_PATTERN"`; the pattern uses only ERE syntax that Go's
+// regexp reads the same way, so each case below is what grep decides.
+func TestCIIntegrationPatternNarrowed(t *testing.T) {
+	const path = "../../.github/workflows/ci.yml"
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	m := regexp.MustCompile(`\n  INTEGRATION_PATTERN: '([^'\n]*)'\n`).FindAllStringSubmatch(string(data), -1)
+	if len(m) != 1 {
+		t.Fatalf("%s: want exactly one INTEGRATION_PATTERN env line, found %d", path, len(m))
+	}
+	re, err := regexp.Compile(m[0][1])
+	if err != nil {
+		t.Fatalf("%s: INTEGRATION_PATTERN %q does not compile: %v", path, m[0][1], err)
+	}
+	for _, p := range []string{
+		"test/integration/acmeserver/acme_test.go",
+		"test/integration/compose.suite.yml",
+		"test/docker/swtpm/Dockerfile",
+		"test/mocks/ca_mock.go",
+		"pkg/ca/ca.go",
+		"internal/server/server.go",
+		"cmd/xkmsd/main.go",
+		"api/proto/xkms.proto",
+		"sdk/go/client.go",
+		"web/embed.go",
+		"configs/xkmsd-integration.yaml",
+		"build/docker/Dockerfile.integration",
+		"scripts/go-build-tags.mk",
+		"Makefile",
+		"Dockerfile.server",
+		"docker-compose.yml",
+		".dockerignore",
+		"go.mod",
+		"go.sum",
+		".github/workflows/ci.yml",
+	} {
+		if !re.MatchString(p) {
+			t.Errorf("INTEGRATION_PATTERN misses %s, which the integration tests exercise", p)
+		}
+	}
+	for _, p := range []string{
+		"README.md",
+		"CHANGELOG.md",
+		"ROADMAP.md",
+		"docs/SPEC.md",
+		"changelog.d/ci.md",
+		"examples/client/main.go",
+		"assets/logo.svg",
+		"deploy/systemd/xkmsd.service",
+		"sdk/ts/src/index.ts",
+		"test/e2e/run.sh",
+		"test/lint/lint_test.go",
+		"test/scripts/retry.test.sh",
+		".github/workflows/nightly.yml",
+		".github/workflows/testdata/ci-v184-tests.py",
+		".golangci.yml",
+		"VERSION",
+	} {
+		if re.MatchString(p) {
+			t.Errorf("INTEGRATION_PATTERN matches %s: a ci:full PR touching only it would run Integration", p)
+		}
 	}
 }
 
@@ -502,6 +572,11 @@ func pushEventProblems(ci, ti, script []byte, dir string) []string {
 		"github.server_url": "https://github.com",
 		"github.repository": "owner/repo",
 		"github.workflow":   "CI",
+		// v1.87.0: the diff step reads the push's two commits. This is a push
+		// without a readable previous commit, so every job runs.
+		"github.event.before": strings.Repeat("0", 40),
+		"github.sha":          strings.Repeat("1", 40),
+		"github.token":        "token",
 	}
 	with := func(kv ...any) map[string]any {
 		m := maps.Clone(base)
@@ -560,11 +635,11 @@ func pushEventProblems(ci, ti, script []byte, dir string) []string {
 		}
 	}
 
-	// v1.76: preflight on ubuntu-latest on every event; its diff step keeps
-	// integration_paths true off a pull request.
+	// v1.89.1: preflight on ubuntu-latest on every event, the queue label set
+	// or not; its diff step keeps integration_paths true off a pull request.
 	pre := cw.Jobs["preflight"]
-	if pre.RunsOn.Value != "ubuntu-latest" {
-		problems = append(problems, "ci.yml: preflight runs-on is not ubuntu-latest")
+	if pre.RunsOn.Value != preflightRunsOn {
+		problems = append(problems, "ci.yml: preflight runs-on is not ubuntu-latest on every event")
 	}
 	outputs := map[string]string{}
 	found := false
@@ -617,13 +692,18 @@ func pushEventProblems(ci, ti, script []byte, dir string) []string {
 	if outputs["integration_paths"] != "true" {
 		problems = append(problems, "ci.yml: preflight integration_paths is "+outputs["integration_paths"]+" on a push to main, want true")
 	}
+	if outputs["docs_push"] != "false" {
+		problems = append(problems, "ci.yml: preflight docs_push is "+outputs["docs_push"]+" on a push without a readable previous commit, want false")
+	}
 	needs := with(
 		"needs.preflight.result", "success",
+		"needs.preflight.outputs.docs_push", outputs["docs_push"],
 		"needs.preflight.outputs.verdict", "run",
 		"needs.preflight.outputs.hold", "",
 		"needs.preflight.outputs.docs_only", outputs["docs_only"],
 		"needs.preflight.outputs.lint_gates", outputs["lint_gates"],
 		"needs.preflight.outputs.integration_paths", outputs["integration_paths"],
+		"needs.preflight.outputs.full_paths", outputs["full_paths"],
 		// v1.80: only a merge_group run sets mq_skip; on a push it is empty.
 		"needs.preflight.outputs.mq_skip", "",
 		// v1.85: the toolchain job skips on preflight's hit; the images job
@@ -748,8 +828,8 @@ func TestPushEventMainV177CanFail(t *testing.T) {
 	script := read("../../scripts/ci-image-cache.sh")
 	cases := []struct{ name, file, old, new, want string }{
 		{"tcache gated on pull_request", "ci",
-			"        id: tcache\n        env:\n          GHCR_TOKEN: ",
-			"        id: tcache\n        if: ${{ env.CI_PUBLISH == 'true' && github.event_name == 'pull_request' }}\n        env:\n          GHCR_TOKEN: ",
+			"        if: ${{ needs.preflight.outputs.docs_push != 'true' }}   # v1.87.0\n        id: tcache\n",
+			"        if: ${{ env.CI_PUBLISH == 'true' && github.event_name == 'pull_request' }}\n        id: tcache\n",
 			"step tcache if:"},
 		{"tcache keyed on head_ref", "ci",
 			"          GHCR_TOKEN: ${{ github.server_url",
@@ -758,7 +838,7 @@ func TestPushEventMainV177CanFail(t *testing.T) {
 		{"toolchain-image job gated on pull_request", "ti",
 			"github.event_name == 'push' ||", "github.event_name == 'pull_request' ||",
 			"toolchain-image.yml job"},
-		{"toolchain-image not on push", "ti", "  push:\n    branches: [main]\n", "",
+		{"toolchain-image not on push", "ti", "  push:\n    branches: [main]\n", "  pull_request:\n    branches: [main]\n",
 			"toolchain-image.yml: on: push does not cover main"},
 		{"script keyed on GITHUB_HEAD_REF", "script", "  pull)\n", "  pull)\n    : \"${GITHUB_HEAD_REF:?}\"\n",
 			"ci-image-cache.sh reads the pull-request-only GITHUB_HEAD_REF"},
@@ -782,9 +862,9 @@ func TestPushEventMainV177CanFail(t *testing.T) {
 			"&& github.event_name == 'pull_request' && !(vars.CI_MERGE_QUEUE == 'true'",
 			"CI Gate job"},
 		{"preflight placed by the pull request", "ci",
-			"    runs-on: ubuntu-latest   # v1.76\n",
+			"    runs-on: " + preflightRunsOn + "   # v1.76\n",
 			"    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || 'self-hosted' }}\n",
-			"preflight runs-on is not ubuntu-latest"},
+			"preflight runs-on is not ubuntu-latest on every event"},
 	}
 	if got := pushEventProblems([]byte(ci), []byte(ti), []byte(script), t.TempDir()); len(got) != 0 {
 		t.Fatalf("unmutated workflows: %s", strings.Join(got, "; "))

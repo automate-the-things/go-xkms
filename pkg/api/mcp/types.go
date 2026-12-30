@@ -182,6 +182,11 @@ type SignParams struct {
 	// KeyStore, when set, is the store type the caller requires of the
 	// backend holding the key; the service refuses to sign otherwise.
 	KeyStore string `json:"key_store,omitempty"`
+	// KeyVersion and SignatureAlgorithm, when set, name the key version and
+	// signing scheme the caller checked (transport.SignRequest): the service
+	// refuses to sign with any other, before it signs.
+	KeyVersion         uint32 `json:"key_version,omitempty"`
+	SignatureAlgorithm string `json:"signature_algorithm,omitempty"`
 }
 
 // SignResult represents the result of signing
@@ -193,6 +198,9 @@ type SignResult struct {
 	// KeyVersion is the key version that produced the output: always the
 	// current one.
 	KeyVersion uint32 `json:"key_version,omitempty"`
+	// Hash is the digest function an RSA or ECDSA signature covers, the
+	// one Verify needs (transport.SignResponse.Hash).
+	Hash string `json:"hash,omitempty"`
 }
 
 // VerifyParams represents parameters for verification. Its parameters mirror

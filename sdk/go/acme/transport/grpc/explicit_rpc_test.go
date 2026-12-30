@@ -58,3 +58,20 @@ func TestAdminRequest_UnknownSDKOperationReachesServer(t *testing.T) {
 	require.Len(t, calls, 1)
 	require.Equal(t, "/"+transport.AdminServiceName+"/"+transport.AdminRPC("admin.tenant", "rotateKeys"), calls[0].method)
 }
+
+// TestAdminRequest_TenantStatusUpdateReachesServer pins that the tenant
+// status update, which AdminService now serves as UpdateTenantStatus, is
+// sent over gRPC with its tenant and status rather than refused locally.
+func TestAdminRequest_TenantStatusUpdateReachesServer(t *testing.T) {
+	tr, received := serveCustomService(t)
+
+	_, err := tr.Request(context.Background(), "admin.tenant", "updateStatus",
+		map[string]string{"tenant_id": "t1", "status": "suspended"})
+	require.NoError(t, err, "the tenant status update must reach the server")
+
+	calls := received()
+	require.Len(t, calls, 1)
+	require.Equal(t, "/"+transport.AdminServiceName+"/UpdateTenantStatus", calls[0].method)
+	require.Equal(t, "t1", calls[0].body["tenant_id"])
+	require.Equal(t, "suspended", calls[0].body["status"])
+}

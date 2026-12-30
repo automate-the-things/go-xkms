@@ -1,6 +1,6 @@
 # PIV Smartcard — API
 
-> **Status: NORMATIVE** · Feature: `piv-smartcard` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `piv-smartcard` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 Transport shapes: [`../key-management/api.md`](../key-management/api.md)
 §"How the six transports are shaped".
@@ -29,22 +29,23 @@ the card — `piv:use`. Admin and Owner hold all four by default.
 | PIV login | `POST /api/v1/auth/login/piv` | **MISSING — docs/13** | same as REST | **MISSING — docs/13** | — | **public** |
 
 **PIV is the best-covered hardware feature on MCP** — all eight slot operations
-have methods, unlike PIN (zero) and WebAuthn (zero). The one gap is PIV login,
+have methods; WebAuthn has none. The one gap is PIV login,
 which is an authentication route rather than a slot operation.
 
 **The eight slot operations are platform-scoped** (go-xkms#1227). They
 operate the server's own card, so each `XKMSService` PIV method refuses a
 tenant-scoped caller -- a tenant-local Admin whose self-scoped `piv:*` grants
 pass the RBAC gate included -- before the card is touched
-(`pkg/xkms/servicer_piv.go:31,40,49,58,67,76,85,94`). Every transport calls
+(`pkg/xkms/servicer_piv.go:33,42,51,60,69,78,87,96`). Every transport calls
 those methods and never the package-level PIV functions: REST
 `pkg/api/rest/handlers_piv.go`, gRPC/Unix `pkg/api/grpc/service_piv.go`, MCP
 `pkg/api/mcp/handlers_piv.go`. The answer is the one a missing tenant gets:
-REST `404` (through `handleError`, `pkg/api/rest/errors.go:162`), gRPC
-`NotFound` and MCP `JSONRPCCodeNotFound` (`pkg/api/apierrors/tables.go:71`).
+REST `404` (through `handleError`, `pkg/api/rest/errors.go:209-213`), gRPC
+`NotFound` and MCP `JSONRPCCodeNotFound` (`pkg/api/apierrors/tables.go:133`).
 The SDK-only verbs (`ImportPIVKey`, `SignPIVSlot`, `AttestPIVSlot`,
 `ResetPIVDevice`) are package functions with no network route and are not
-scoped.
+scoped. `sdk/go` exports them as `ImportPIVKey`, `SignPIV`, `AttestPIV` and
+`ResetPIV` (`sdk/go/piv.go:64-98`).
 
 `POST /api/v1/auth/login/piv` sits in `GroupAuthSession`, is `RouteAuthPublic`
 (it *is* the authentication), is gated on `hasIssuer`, and runs behind the login
@@ -75,29 +76,28 @@ on `allow_unattested` when there is no anchor.
 
 **The certificate names the tenant the user is looked up in** (go-xkms#1628).
 The route is public, so no middleware has bound a tenant. `handlePIVLogin`
-(`pkg/api/rest/handlers_auth.go:378`) reads it from the verified login
+(`pkg/api/rest/handlers_auth.go:380`) reads it from the verified login
 certificate with qrdb's `qrdbsdk.TenantFromClientCert`
-(`pkg/api/rest/handlers_auth.go:444`), pinned to
-`PIVLoginOptions.TrustDomain` (`pkg/api/rest/handlers_auth.go:100`). It then
+(`pkg/api/rest/handlers_auth.go:446`), pinned to
+`PIVLoginOptions.TrustDomain` (`pkg/api/rest/handlers_auth.go:102`). It then
 normalises the tenant, binds it with `qrdbsdk.ContextWithTenant`, and resolves
 the SPKI thumbprint within that tenant only. These are the same steps the ACME
-admin plane takes (`pkg/acme/admin/auth_mtls.go:138`, go-xkms#1240):
+admin plane takes (`pkg/acme/admin/auth_mtls.go:143`, go-xkms#1240):
 
-- A SPIFFE tenant SAN (`spiffe://<trust-domain>/tenant/<id>/...`) names the
-  tenant. Failing that, the first Subject OU names it. A certificate that names
-  neither resolves to the system tenant, so the system admin's first-boot login
-  is unchanged.
-- A SPIFFE SAN from another trust domain, or a malformed or ambiguous one, is
+- The first Subject OU and the SPIFFE SAN (`spiffe://<tenant>/<kind>/<name>`)
+  must name the same tenant. The system administrator's certificate names the
+  system tenant in both.
+- A certificate with an OU and no SPIFFE SAN, or whose OU and SAN differ, is
   refused before the user store is read (audit reason
   `certificate tenant refused`).
 - A thumbprint with no binding in the named tenant is refused (`no user
   binding`). A resolved user whose tenant is not the certificate's is also
-  refused (`certificate tenant mismatch`, `pkg/api/rest/handlers_auth.go:463`).
+  refused (`certificate tenant mismatch`, `pkg/api/rest/handlers_auth.go:464`).
   Every refusal answers the same generic 401 `authentication failed`.
 - A tenant named in a header or the request body is never read.
 
 `pkg/server` pins `TrustDomain` to the daemon's own trust domain,
-`Server.TrustDomain()` (`pkg/server/server.go:2687`, `pkg/server/firstboot.go:376`).
+`Server.TrustDomain()` (`pkg/server/server.go:3670`, `pkg/server/firstboot.go:477`).
 A host that composes the REST server itself (`apimodule.WithPIVLogin`) sets
 the field on the `PIVLoginOptions` it passes. If it is left empty, a SPIFFE SAN
 from any trust domain is accepted, which qrdb reserves for tests and
@@ -123,21 +123,33 @@ Go types in `pkg/api/transport/types.go` and `types_piv_ops.go`:
 `GeneratePIVKeyRequest`/`Response`, `GeneratePIVCSRRequest`/`Response`.
 Protobuf counterparts in `xkms.proto`.
 
-`GeneratePIVKeyRequest` (`pkg/api/transport/types.go:1720-1737`) carries,
-besides `backend`, `slot`, `algorithm` and `subject`:
+`GeneratePIVKeyRequest` (`pkg/api/transport/types.go:1770-1787`) carries,
+besides `backend`, `slot` and `algorithm`:
 
 | Field | Meaning | Default |
 |---|---|---|
-| `output_format` | `self-signed`, `public-key`, `csr` or `ca-signed`; anything else is `ErrPIVInvalidOutputFormat` (`pkg/xkms/piv_manager.go:736-744`) | `self-signed` |
+| `output_format` | `self-signed`, `public-key`, `csr` or `ca-signed`; anything else is `ErrPIVInvalidOutputFormat` (`pkg/xkms/piv_manager.go:742-751`) | `self-signed` |
+| `subject` | the common name of the certificate or CSR, taken as it is: `CN=alice,O=Example` becomes one common name, not a distinguished name (`pkg/xkms/piv_manager.go:845-858`) | the slot's name, e.g. `PIV Authentication` |
 | `organization`, `country` | X.509 `O` and `C` of the subject | empty |
 | `validity_days` | certificate lifetime | 3 years CA-signed, 10 years self-signed |
 | `tenant_id` | tenant scope | none |
 
-`GeneratePIVKeyResponse` (`types.go:1740-1746`) always returns `public_key`.
-`certificate` is filled for `self-signed` and `ca-signed`, `csr` for `csr`, and
-`chain_pem` for `ca-signed`. `public-key` and `csr` store nothing in the slot
-(`piv_manager.go:769-800`). The formats are described in
+`GeneratePIVKeyResponse` (`pkg/api/transport/types.go:1790-1796`) always returns `public_key`.
+`certificate` is filled for `self-signed` and `ca-signed`, `csr` for `csr` and
+`ca-signed`, and `chain_pem` for `ca-signed`. `public-key` and `csr` store no certificate
+in the slot (`pkg/xkms/piv_manager.go:783-814`). The formats are described in
 [`engineering.md`](engineering.md) §"Key generation".
+
+**Generating replaces the slot's key.** A second `generate` on the same slot
+deletes the old key and creates a new one
+(`pkg/xkms/piv_keygen_backend.go:147-153`). It is not refused because the slot
+is occupied. If the old key cannot be deleted, the call fails with
+`PIVRekeyError`.
+
+`GeneratePIVCSRRequest` (`pkg/api/transport/types.go:1803-1814`) has the same
+`subject` rule and takes `organization`, `organizational_unit`, `country`,
+`state` and `locality` as fields of their own. An empty `subject` gives the
+common name `PIV Slot <slot>`.
 
 Note the interface shape: `ImportPIVCertificate` takes a
 `*StorePIVCertificateRequest` and `ExportPIVCertificate` takes a
@@ -176,28 +188,32 @@ attestation is likewise available only for slot-generated keys. A key whose
 origin was never recorded reads as unknown and still attests — see
 [`architecture.md`](architecture.md).
 
-`ListPIVSlots` returns `SlotOccupancyInfo` per slot — metadata plus whether the
-slot is occupied. That is the only reliable occupancy source; the three storage
-types share no index.
+`ListPIVSlots` returns one `PIVSlotStatus` per slot, for every defined slot:
+`slot`, `name`, `description`, `has_cert`, `has_key`, and for a stored
+certificate its subject, issuer, algorithm, key size, expiry and fingerprint
+(`pkg/api/transport/types.go:1714-1727`). A slot whose key was generated with
+`public-key` or `csr` shows `has_key` without `has_cert`. That is the only
+reliable occupancy source; the three storage types share no index.
 
 ## Status and error mapping
 
 | Condition | REST | gRPC / Unix | MCP |
 |---|---|---|---|
-| success | 200 | `OK` | `result` |
+| success, read or delete | 200 | `OK` | `result` |
+| success, store, import, generate or CSR | 201 | `OK` | `result` |
 | caller lacks the route's `piv:*` permission | 403 | `PermissionDenied` | error object |
-| invalid slot identifier | 400 | `InvalidArgument` | JSON-RPC `-32602` |
-| slot empty | 404 | `NotFound` | error object |
-| slot occupied on generate | 409 | `AlreadyExists` | error object |
-| certificate chain fails verification | 400 | `InvalidArgument` | error object |
-| device absent / token locked | 503 | `Unavailable` | error object |
-| PIN required | 401 | `Unauthenticated` | error object |
-| TPM NV space exhausted | 507 | `ResourceExhausted` | error object |
+| invalid slot identifier, certificate format or algorithm | 400 | `InvalidArgument` | JSON-RPC `-32602` |
+| unknown backend | 404 | `NotFound` | error object |
+| no PIV manager in the server | 503 | `FailedPrecondition` | error object |
+| no certificate in the slot | 500 | `Internal` | error object |
+| any other error: device absent, token locked, PIN required, storage full, unknown `output_format` | 500 | `Internal` | error object |
 | tenant-scoped caller (platform scope) | 404 | `NotFound` | `JSONRPCCodeNotFound` |
 | no `XKMSService` composed | 503 | `Unavailable` | — (MCP always has one) |
 
-`PIVStorageError` carries the operation and the slot; the transport preserves
-the slot in the message, because "store failed" without it is not actionable.
+The classes are in `handlePIVError` (`pkg/api/rest/handlers_piv.go:415-430`)
+and `PIVSentinelClasses` (`pkg/api/apierrors/tables.go:123-134`).
+`PIVStorageError` carries the operation and the slot. REST does not return the
+text of a 500: the body has a fixed message and the detail is in the server log.
 
 ## Pagination
 

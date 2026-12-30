@@ -219,7 +219,7 @@ func TestCompleteDeviceEnrollment_MissingInputsRefused(t *testing.T) {
 	_, err = ca.CompleteDeviceEnrollment(ctx, "id", nil, request.TenantID)
 	assert.ErrorIs(t, err, ErrTCGActivationSecretRequired)
 
-	uninitialized := &CA{}
+	uninitialized := &CA{unloggedIssuance: true}
 	_, err = uninitialized.CompleteDeviceEnrollment(ctx, "id", activationTestSecret, request.TenantID)
 	assert.ErrorIs(t, err, ErrNotInitialized)
 }

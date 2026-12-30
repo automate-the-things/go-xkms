@@ -66,7 +66,9 @@ type VerifyOptions struct {
 	// (273) must be the application evidence shape (ApplicationEvidence)
 	// and carry exactly these bytes, or Verify refuses the chain with
 	// ErrApplicationEvidenceMismatch. Nil leaves the claim unchecked; any
-	// length other than 32 is ErrInvalidApplicationReference.
+	// length other than 32 is ErrInvalidApplicationReference. A
+	// trusted-firmware claims set is refused when it is set: that profile is
+	// appraised with AppraiseModelLayers, never an application reference.
 	ApplicationReference []byte
 
 	// RequireMeasurement demands that the leaf's DiceTcbInfo carry at least
@@ -136,6 +138,32 @@ type VerifyOptions struct {
 	// and returned decoded in Evidence.ClaimsV2. When it is nil, only the
 	// digest's shape is checked.
 	SecurityEventRecord []byte
+
+	// LayerReferences, when set, are the references of the model the
+	// caller registered the device as. Verify then requires a
+	// trusted-firmware claims set and appraises its layers against them
+	// with AppraiseModelLayers, refusing any other set with
+	// ErrLayerReferenceNotFound and a layer that differs with
+	// ErrLayerMismatch. With nil, a trusted-firmware claims set is refused
+	// with ErrLayerReferenceNotFound: it is never returned unappraised.
+	//
+	// Migration: before the references were scoped to a model this field
+	// was []refvalue.SoftwareTag. A caller wraps each tag in a
+	// LayerReference naming the oemid and hwmodel of the model the device is
+	// registered as (the SDK's DICELayerReference and DICEOEMID); the
+	// device's own claims never choose the model it is appraised against.
+	LayerReferences []LayerReference
+
+	// TierEndorsements are the crypto-tier endorsements the caller holds,
+	// each read from a CoRIM that verified under a signer the caller trusts
+	// to endorse that model (docs/dice-device-identity/eat-profile.md
+	// section 4.4). With a trusted-firmware claims set, Verify appraises the
+	// device's hardware against the endorsement of the model of
+	// LayerReferences and reports it in Evidence.Hardware: none covering
+	// that model is no claim. An unknown tier anywhere in the list is
+	// refused with ErrUnknownCryptoTier, and two different tiers for the
+	// model with ErrConflictingTierEndorsement.
+	TierEndorsements []TierEndorsement
 }
 
 // Evidence is what a verified DICE chain established.
@@ -170,6 +198,18 @@ type Evidence struct {
 	// eat_profile and its verified submodules (VerifyClaimsSetV2), or nil
 	// when the leaf carried a version-1 set.
 	ClaimsV2 *ClaimsSetV2
+
+	// ClaimsTrustedFirmware is what a trusted-firmware claims set states
+	// (VerifyClaimsSetTrustedFirmware), or nil when the leaf carried a
+	// version-1 or version-2 set.
+	ClaimsTrustedFirmware *ClaimsSetTrustedFirmware
+
+	// Hardware is the EAR hardware claim of a trusted-firmware claims set
+	// and the endorsed tier beside it (AppraiseHardware), appraised against
+	// the model of VerifyOptions.LayerReferences and the endorsements of
+	// VerifyOptions.TierEndorsements. It is the zero value, no claim, for
+	// any other claims set: nothing binds such a device to a model.
+	Hardware HardwareAppraisal
 }
 
 // Verify checks a DICE certificate chain and returns what it established.
@@ -192,6 +232,11 @@ type Evidence struct {
 //     or from a leaf signed by LeafSignerKey (ErrClaimsSetV2Unanchored
 //     otherwise), and its profile and submodules
 //     must pass VerifyClaimsSetV2, with SecurityEventRecord when one is set.
+//     4b. A set whose eat_profile is an OID is read by its profile's rules
+//     instead (ClaimsSetProfile): the trusted-firmware OID by
+//     VerifyClaimsSetTrustedFirmware, its layers returned in
+//     Evidence.ClaimsTrustedFirmware for the caller to appraise with
+//     AppraiseModelLayers; any other OID is ErrUnknownEatProfile.
 //  5. The device reports no operational state the verifier refuses: neither
 //     in the leaf's flags nor as a software root of trust -- notSecure or a
 //     software vendorInfo -- on any certificate of the verified path.
@@ -285,6 +330,7 @@ func Verify(chain []*x509.Certificate, opts *VerifyOptions) (*Evidence, error) {
 		return nil, err
 	}
 	var claimsV2 *ClaimsSetV2
+	var claimsTFW *ClaimsSetTrustedFirmware
 	if IsClaimsSetV2(claims) {
 		// The profile and submodules mean something only once the leaf
 		// that carries them descends from a root the operator configured,
@@ -292,13 +338,28 @@ func Verify(chain []*x509.Certificate, opts *VerifyOptions) (*Evidence, error) {
 		if paths == nil && !signerVerified {
 			return nil, ErrClaimsSetV2Unanchored
 		}
-		claimsV2, err = VerifyClaimsSetV2(claims, opts.SecurityEventRecord)
+		// A trusted-firmware claims set's whole-map encoding was held by
+		// ParseClaimsSet, which every reader of the set goes through.
+		claimsV2, claimsTFW, err = verifyProfileClaims(leaf, claims, opts)
 		if err != nil {
+			return nil, err
+		}
+	}
+	if opts.LayerReferences != nil {
+		if claimsTFW == nil {
+			return nil, &errs.Detail{Err: ErrLayerReferenceNotFound, Detail: "layer references are given and the claims set carries no trusted-firmware layers"}
+		}
+		if err := AppraiseModelLayers(claimsTFW, opts.LayerReferences); err != nil {
 			return nil, err
 		}
 	}
 	if err := VerifyApplicationReference(claims, opts.ApplicationReference); err != nil {
 		return nil, err
+	}
+	// A trusted-firmware set is always appraised: with no references it is
+	// refused, never returned unappraised.
+	if claimsTFW != nil && opts.LayerReferences == nil {
+		return nil, &errs.Detail{Err: ErrLayerReferenceNotFound, Detail: "the claims set carries trusted-firmware layers and no layer references are given"}
 	}
 
 	flags := OperationalFlags{}
@@ -312,6 +373,17 @@ func Verify(chain []*x509.Certificate, opts *VerifyOptions) (*Evidence, error) {
 		return nil, err
 	}
 
+	// The model the caller registered the device as binds it (section 4.4,
+	// point 2); AppraiseModelLayers has already refused an empty list.
+	var hardware HardwareAppraisal
+	if claimsTFW != nil {
+		bound := &Model{OEMID: opts.LayerReferences[0].OEMID, HWModel: opts.LayerReferences[0].HWModel}
+		hardware, err = AppraiseHardware(claimsTFW, rootType, bound, opts.TierEndorsements)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	// info is non-nil here whenever RequireMeasurement is set: the switch above
 	// returns ErrTcbInfoNotFound rather than reaching this with a nil.
 	if opts.RequireMeasurement && len(info.FWIDs) == 0 {
@@ -323,7 +395,7 @@ func Verify(chain []*x509.Certificate, opts *VerifyOptions) (*Evidence, error) {
 		return nil, err
 	}
 
-	return &Evidence{TcbInfo: info, Claims: claims, Ueid: ueid, Flags: flags, RootType: rootType, ClaimsV2: claimsV2}, nil
+	return &Evidence{TcbInfo: info, Claims: claims, Ueid: ueid, Flags: flags, RootType: rootType, ClaimsV2: claimsV2, ClaimsTrustedFirmware: claimsTFW, Hardware: hardware}, nil
 }
 
 // VerifyApplicationReference holds a leaf's measurements claim to the
@@ -332,12 +404,21 @@ func Verify(chain []*x509.Certificate, opts *VerifyOptions) (*Evidence, error) {
 // length other than 32 is ErrInvalidApplicationReference. It reads claims
 // only, so a caller re-checking a leaf Verify already accepted (a registry
 // re-query at finalization) need not verify the chain again.
+//
+// A claims set whose eat_profile is an OID (the trusted-firmware profile)
+// is refused against any reference: it is appraised against the layer
+// references of the model the device is registered as (AppraiseModelLayers),
+// and a reference that names no model would accept the model and layers the
+// device states for itself.
 func VerifyApplicationReference(claims *ClaimsSet, reference []byte) error {
 	if reference == nil {
 		return nil
 	}
 	if len(reference) != sha256.Size {
 		return ErrInvalidApplicationReference
+	}
+	if claims != nil && isOIDProfile(claims) {
+		return &errs.Detail{Err: ErrApplicationEvidenceMismatch, Detail: "a trusted-firmware claims set is appraised against its model's layer references, not an application reference"}
 	}
 	var measurements []byte
 	if claims != nil {

@@ -74,6 +74,7 @@ func TestCheckPolicy(t *testing.T) {
 		{name: "usage count left", policy: Policy{MaxUsageCount: 2}, usage: Usage{Uses: 1}, principal: "alice", op: OpSign},
 		{name: "usage count exhausted", policy: Policy{MaxUsageCount: 2}, usage: Usage{Uses: 2}, principal: "alice", op: OpSign, refused: true},
 		{name: "rotation overdue", policy: Policy{RotationRequired: true}, rotation: &Rotation{NextRotation: now.Unix() - 1}, principal: "alice", op: OpSign, refused: true},
+		{name: "rotation overdue and skipped by the scheduler", policy: Policy{RotationRequired: true}, rotation: &Rotation{NextRotation: now.Unix() - 1, SkippedUntil: now.Unix() + 3600}, principal: "alice", op: OpSign, refused: true},
 		{name: "rotation due later", policy: Policy{RotationRequired: true}, rotation: &Rotation{NextRotation: now.Unix() + 60}, principal: "alice", op: OpSign},
 		{name: "rotation required without a schedule", policy: Policy{RotationRequired: true}, principal: "alice", op: OpSign},
 	}

@@ -20,9 +20,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 
 	"github.com/fxamacker/cbor/v2"
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
 
@@ -232,11 +234,15 @@ type AttestationVerifier interface {
 //   - ErrKeyBindingRequired for a format whose binding needs the CSR
 //   - error if verification fails
 func Verify(ctx context.Context, verifier AttestationVerifier, payload []byte, expectedKeyAuth string) error {
-	verified, err := VerifyAttestation(ctx, verifier, payload, expectedKeyAuth)
+	formats, err := defaultFormats()
 	if err != nil {
 		return err
 	}
-	if verified.bindsThroughTheCSR() {
+	verified, err := VerifyAttestationIn(ctx, formats, verifier, payload, expectedKeyAuth)
+	if err != nil {
+		return err
+	}
+	if verified.bindsThroughTheCSRIn(formats) {
 		return &errs.Detail{Err: ErrKeyBindingRequired, Detail: string(verified.Format)}
 	}
 	return nil
@@ -256,6 +262,18 @@ func Verify(ctx context.Context, verifier AttestationVerifier, payload []byte, e
 // ctx bounds the device registry lookup a "dice" attestation is anchored in
 // (RegisteredDeviceVerifier).
 func VerifyAttestation(ctx context.Context, verifier AttestationVerifier, payload []byte, expectedKeyAuth string) (*VerifiedAttestation, error) {
+	formats, err := defaultFormats()
+	if err != nil {
+		return nil, err
+	}
+	return VerifyAttestationIn(ctx, formats, verifier, payload, expectedKeyAuth)
+}
+
+// VerifyAttestationIn is VerifyAttestation over the formats registered in
+// formats: the registry, not a fixed table, decides which formats verify. A
+// format it does not hold is refused with ErrInvalidAttestationFormat and a
+// *format.Error naming the format.
+func VerifyAttestationIn(ctx context.Context, formats *format.Registry, verifier AttestationVerifier, payload []byte, expectedKeyAuth string) (*VerifiedAttestation, error) {
 	if verifier == nil {
 		return nil, ErrNoAttestationVerifier
 	}
@@ -269,17 +287,24 @@ func VerifyAttestation(ctx context.Context, verifier AttestationVerifier, payloa
 	// differ by format -- an AIK chain and a TPM2_Certify over qualifying data,
 	// a provisioning record and a DICE nonce echoed in a certificate extension
 	// -- so the whole check is dispatched rather than assumed to be one of them.
-	format := AttestationFormat(attestObj.Format)
-	verifyEvidence, supported := evidenceVerifiers[format]
-	if !supported {
-		return nil, ErrInvalidAttestationFormat
-	}
-	verified, err := verifyEvidence(ctx, attestObj, verifier, expectedKeyAuth)
+	attFormat := AttestationFormat(attestObj.Format)
+	result, err := formats.Verify(ctx, format.Evidence{
+		Format: format.Name(attFormat),
+		Nonce:  []byte(expectedKeyAuth),
+		Body:   &Evidence{Object: attestObj, Verifier: verifier, KeyAuthorization: expectedKeyAuth},
+	})
 	if err != nil {
+		if errors.Is(err, format.ErrUnknownFormat) || errors.Is(err, format.ErrNoVerifier) {
+			return nil, &errs.Joined{Lead: ErrInvalidAttestationFormat, Detail: "the format is not one this server verifies", Cause: err}
+		}
 		return nil, err
 	}
+	verified, ok := result.Detail.(*VerifiedAttestation)
+	if !ok || verified == nil {
+		return nil, &errs.Detail{Err: ErrInvalidAttestationObject, Detail: fmt.Sprintf("format %q returned no device-attest-01 result", attFormat)}
+	}
 
-	verified.Format = format
+	verified.Format = attFormat
 	verified.KeyAuthorization = expectedKeyAuth
 	if verified.Leaf != nil {
 		verified.LeafDER = verified.Leaf.Raw
@@ -333,15 +358,6 @@ func EncodeAttestationRequest(obj *AttestationObject) ([]byte, error) {
 // against must be the evidence that was actually verified -- not evidence
 // re-fetched later from a device that has moved on.
 type evidenceVerifier func(context.Context, *AttestationObject, AttestationVerifier, string) (*VerifiedAttestation, error)
-
-// evidenceVerifiers dispatches an attestation object to its format's evidence
-// check. It is also the single source of truth for which formats this server
-// can verify, so ValidateAttestationFormat cannot drift away from what Verify
-// is actually able to dispatch.
-var evidenceVerifiers = map[AttestationFormat]evidenceVerifier{
-	FormatTPM:  verifyTPMAttestation,
-	FormatDICE: verifyDICEAttestation,
-}
 
 // verifyTPMAttestation applies the server's policy to a "tpm" attestation
 // object, anchors its AIK chain, and verifies the certification
@@ -398,6 +414,13 @@ func verifyDICEAttestation(ctx context.Context, attestObj *AttestationObject, ve
 	leaf, err := x509.ParseCertificate(leafDER)
 	if err != nil {
 		return nil, caerrors.BadAttestationStatementError("device-attest-01: dice leaf certificate could not be parsed: %v", err)
+	}
+
+	// The trusted-firmware EAT profile is outside device-attest-01, and a
+	// claims set or eat_profile that cannot be read is no evidence: both are
+	// refused here, before any registry verifier appraises the claims set.
+	if err := refuseUnacceptedProfile(leaf); err != nil {
+		return nil, err
 	}
 
 	registry, ok := verifier.(RegisteredDeviceVerifier)
@@ -460,8 +483,18 @@ func ParseAttestationObject(data []byte) (*AttestationObject, error) {
 // Returns:
 //   - true if format is supported, false otherwise
 func ValidateAttestationFormat(format AttestationFormat) bool {
-	_, supported := evidenceVerifiers[format]
-	return supported
+	formats, err := defaultFormats()
+	if err != nil {
+		return false
+	}
+	return ValidateAttestationFormatIn(formats, format)
+}
+
+// ValidateAttestationFormatIn reports whether formats holds attFormat with a
+// verifier.
+func ValidateAttestationFormatIn(formats *format.Registry, attFormat AttestationFormat) bool {
+	entry, err := formats.Lookup(format.Name(attFormat))
+	return err == nil && entry.Verifier != nil
 }
 
 // EncodeAttestationForSubmission encodes an attestation object for ACME submission

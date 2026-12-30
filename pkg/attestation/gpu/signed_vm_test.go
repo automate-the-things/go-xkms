@@ -14,6 +14,7 @@
 package gpu
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -24,6 +25,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/asn1"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"math/big"
 	"testing"
@@ -181,7 +183,7 @@ func (r vmVendorRoots) CertificatesByPurpose(p truststore.CertPurpose) ([]*x509.
 
 // vmVerifier is the Options.VerifyVMReport of a verifier that checks the VM
 // report with vmevidence.Verifier against the store's vm-vendor roots, over
-// the 64-byte report data the verifier expects (ReportData of its own nonce
+// the 64-byte report data the verifier expects (boundReportData of its own nonce
 // and the GPU report) and the VM's certificate chain. It counts calls.
 func vmVerifier(t *testing.T, roots vmVendorRoots, chain [][]byte, reportData [2 * NonceSize]byte, asked *int) func(VMReport) error {
 	t.Helper()
@@ -196,11 +198,48 @@ func vmVerifier(t *testing.T, roots vmVendorRoots, chain [][]byte, reportData [2
 	}
 }
 
+// recordedEvidenceDigest is the evidence digest of the recorded H100 report
+// and chain under the encoding the package documentation defines, computed
+// independently of this package: a guest implementing the documented
+// encoding produces these bytes (#3133).
+const recordedEvidenceDigest = "f013e386d160c95c74880ffac902bd556fa541cc14b466e9f3a12be84b77136a"
+
+// recordedReportData is the 64-byte report data a guest binding the recorded
+// H100 report under nonce asks its platform to attest over: nonce followed
+// by recordedEvidenceDigest, built from the fixed vector and not by the
+// implementation under test. It first asserts the implementation computes
+// the fixed digest for the recording.
+func recordedReportData(t *testing.T, nonce [NonceSize]byte, ev Evidence) [2 * NonceSize]byte {
+	t.Helper()
+	want, err := hex.DecodeString(recordedEvidenceDigest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := evidenceDigest(ev); !bytes.Equal(got[:], want) {
+		t.Fatalf("evidence digest of the recorded H100 report = %x, want %s", got, recordedEvidenceDigest)
+	}
+	var rd [2 * NonceSize]byte
+	copy(rd[:NonceSize], nonce[:])
+	copy(rd[NonceSize:], want)
+	return rd
+}
+
+// TestEvidenceDigest_RecordedH100MatchesFixedVector pins the report-data
+// encoding to a fixed vector: a changed domain label, length encoding or
+// field order fails here, not only in a guest built independently (#3133).
+func TestEvidenceDigest_RecordedH100MatchesFixedVector(t *testing.T) {
+	ev, nonce, _ := recorded(t)
+	want := recordedReportData(t, nonce, ev)
+	if got := boundReportData(nonce, ev); got != want {
+		t.Fatalf("report data = %x, want %x", got, want)
+	}
+}
+
 func TestVerify_RecordedH100ReportBoundToSignedSNPReportYieldsConfidentialClaims(t *testing.T) {
 	ev, nonce, roots := recorded(t)
 	vm := newSNPVM(t)
 	asked := 0
-	rd := ReportData(nonce, ev)
+	rd := recordedReportData(t, nonce, ev)
 	verify := vmVerifier(t, vmVendorRoots{vm.ark}, [][]byte{vm.vcek.Raw, vm.ask.Raw}, rd, &asked)
 	claims, err := Verify(ev, vm.report(t, rd[:]), Options{Roots: roots, Nonce: nonce, VerifyVMReport: verify})
 	if err != nil {
@@ -222,7 +261,7 @@ func TestVerify_RefusesRecordedH100ReportBoundToUnverifiableSNPReport(t *testing
 	vm := newSNPVM(t)
 	other := newSNPVM(t)
 	chain := [][]byte{vm.vcek.Raw, vm.ask.Raw}
-	rd := ReportData(nonce, ev)
+	rd := recordedReportData(t, nonce, ev)
 	forged := vm.report(t, rd[:])
 	forged.Data[tsnpOffMeasurement] ^= 0xFF // a signed byte, after signing
 	cases := map[string]struct {
@@ -255,7 +294,7 @@ func TestVerify_RefusesRecordedH100ReportUnboundToSignedSNPReport(t *testing.T) 
 	other := nonce
 	other[0] ^= 0xFF
 	asked := 0
-	otherRD := ReportData(other, ev)
+	otherRD := recordedReportData(t, other, ev)
 	verify := vmVerifier(t, vmVendorRoots{vm.ark}, [][]byte{vm.vcek.Raw, vm.ask.Raw}, otherRD, &asked)
 	// The SNP report is genuine and over the verifier's nonce, but the GPU
 	// report carries the recorded nonce: the two are not bound.
@@ -283,7 +322,7 @@ func TestVerify_RefusesGPUReportSubstitutedUnderSignedSNPReport(t *testing.T) {
 	// The substitute is genuine: bound to a signed SNP report of its own, it
 	// verifies.
 	asked := 0
-	ownRD := ReportData(nonce, substitute)
+	ownRD := boundReportData(nonce, substitute)
 	verify := vmVerifier(t, vmVendorRoots{vm.ark}, chain, ownRD, &asked)
 	if _, err := Verify(substitute, vm.report(t, ownRD[:]), Options{Roots: device.roots, Nonce: nonce, VerifyVMReport: verify}); err != nil || asked != 1 {
 		t.Fatalf("substitute bound to its own SNP report: %v (asked %d), want verified", err, asked)
@@ -298,7 +337,7 @@ func TestVerify_RefusesGPUReportSubstitutedUnderSignedSNPReport(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			rd := ReportData(nonce, tc.bound)
+			rd := boundReportData(nonce, tc.bound)
 			asked := 0
 			verify := vmVerifier(t, vmVendorRoots{vm.ark}, chain, rd, &asked)
 			claims, err := Verify(tc.presented, vm.report(t, rd[:]), Options{Roots: tc.roots, Nonce: nonce, VerifyVMReport: verify})
