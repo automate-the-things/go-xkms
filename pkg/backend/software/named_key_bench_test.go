@@ -20,10 +20,13 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -158,25 +161,63 @@ func listNamedKeys(ctx context.Context, be *SoftwareBackend) error {
 	return err
 }
 
-// runNamedKeyCallers runs op b.N times from each of callers goroutines, so
-// ns/op is the time one caller waits for one operation.
+// namedKeyWaitMetric is the unit of the time one caller waits for one operation:
+// the mean, over every call of every caller, of the time from the call to its
+// return. ns/op beside it is the time of the whole group for one operation of
+// each caller, paced by the slowest caller. With one caller the two differ
+// only by what the benchmark does around the calls.
+const namedKeyWaitMetric = "wait-ns/op"
+
+// timeNamedKeyCallers runs op n times from each of callers goroutines at once and
+// returns the sum of the times the single calls took. Each caller adds up its
+// own times and hands them over after its last call, so the callers share
+// nothing while they are measured.
+func timeNamedKeyCallers(callers, n int, op func(caller int) error) (time.Duration, error) {
+	waits := make([]time.Duration, callers)
+	failures := make([]error, callers)
+	var wg sync.WaitGroup
+	for c := range callers {
+		wg.Go(func() {
+			var wait time.Duration
+			for range n {
+				start := time.Now()
+				err := op(c)
+				wait += time.Since(start)
+				if err != nil {
+					failures[c] = err
+					return
+				}
+			}
+			waits[c] = wait
+		})
+	}
+	wg.Wait()
+	var total time.Duration
+	for _, wait := range waits {
+		total += wait
+	}
+	return total, errors.Join(failures...)
+}
+
+// reportNamedKeyWait reports total, the time all calls took together, as the time
+// of one of the b.N calls of each of callers callers.
+func reportNamedKeyWait(b *testing.B, total time.Duration, callers int) {
+	b.Helper()
+	b.ReportMetric(float64(total.Nanoseconds())/float64(callers*b.N), namedKeyWaitMetric)
+}
+
+// runNamedKeyCallers runs op b.N times from each of callers goroutines and
+// reports namedKeyWaitMetric beside ns/op.
 func runNamedKeyCallers(b *testing.B, be *SoftwareBackend, callers int, op func(context.Context, *SoftwareBackend) error) {
 	b.Helper()
 	ctx := context.Background()
 	b.ResetTimer()
-	var wg sync.WaitGroup
-	for range callers {
-		wg.Go(func() {
-			for range b.N {
-				if err := op(ctx, be); err != nil {
-					b.Error(err)
-					return
-				}
-			}
-		})
-	}
-	wg.Wait()
+	total, err := timeNamedKeyCallers(callers, b.N, func(int) error { return op(ctx, be) })
 	b.StopTimer()
+	if err != nil {
+		b.Fatal(err)
+	}
+	reportNamedKeyWait(b, total, callers)
 }
 
 // writeKeysMeanwhile creates and deletes a key over and over until the
@@ -244,10 +285,12 @@ func BenchmarkNamedKey(b *testing.B) {
 }
 
 // benchmarkDeleteNamedKey deletes one named key per caller and iteration.
-// The keys are created between the rounds with the timer stopped.
+// The keys are created between the rounds with the timer stopped. It reports
+// namedKeyWaitMetric beside ns/op, which is the time of a round.
 func benchmarkDeleteNamedKey(b *testing.B, be *SoftwareBackend, callers int) {
 	b.Helper()
 	ctx := context.Background()
+	var total time.Duration
 	for range b.N {
 		b.StopTimer()
 		for c := range callers {
@@ -256,18 +299,50 @@ func benchmarkDeleteNamedKey(b *testing.B, be *SoftwareBackend, callers int) {
 			}
 		}
 		b.StartTimer()
-		var wg sync.WaitGroup
-		for c := range callers {
-			wg.Go(func() {
-				attrs, err := resolveNamedKey(ctx, be, fmt.Sprintf("bench-delete-%d", c))
-				if err == nil {
-					err = be.DeleteKey(ctx, attrs)
-				}
-				if err != nil {
-					b.Error(err)
-				}
-			})
+		wait, err := timeNamedKeyCallers(callers, 1, func(caller int) error {
+			attrs, err := resolveNamedKey(ctx, be, fmt.Sprintf("bench-delete-%d", caller))
+			if err != nil {
+				return err
+			}
+			return be.DeleteKey(ctx, attrs)
+		})
+		if err != nil {
+			b.Fatal(err)
 		}
-		wg.Wait()
+		total += wait
+	}
+	b.StopTimer()
+	reportNamedKeyWait(b, total, callers)
+}
+
+// TestTimeNamedKeyCallers checks that the callers are timed one by one: caller c
+// takes c+1 ms for a call, so the group takes 8 ms for a round and the sum of
+// the single waits of a round is 36 ms, on the clock of the bubble.
+func TestTimeNamedKeyCallers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const rounds = 3
+		start := time.Now()
+		total, err := timeNamedKeyCallers(8, rounds, func(caller int) error {
+			time.Sleep(time.Duration(caller+1) * time.Millisecond)
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if group := time.Since(start); group != rounds*8*time.Millisecond {
+			t.Errorf("the group took %v, want %v", group, rounds*8*time.Millisecond)
+		}
+		if want := rounds * 36 * time.Millisecond; total != want {
+			t.Errorf("the calls took %v together, want %v", total, want)
+		}
+	})
+	failure := errors.New("refused")
+	if _, err := timeNamedKeyCallers(2, 1, func(caller int) error {
+		if caller == 1 {
+			return failure
+		}
+		return nil
+	}); !errors.Is(err, failure) {
+		t.Errorf("error = %v, want %v", err, failure)
 	}
 }
