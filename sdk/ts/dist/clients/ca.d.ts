@@ -24,7 +24,10 @@ export declare class CaClient {
     isRevoked(serial: string): Promise<IsRevokedResponse>;
     /** POST /api/v1/ca/tcg/sign-csr */
     signTCGCSR(req: SignTCGCSRRequest): Promise<SignTCGCSRResponse>;
-    /** POST /api/v1/ca/tcg/enroll */
+    /**
+     * POST /api/v1/ca/tcg/enroll — starts device enrollment. The answer is a
+     * challenge for the device's TPM, not a certificate.
+     */
     enrollDevice(req: EnrollDeviceRequest): Promise<EnrollDeviceResponse>;
     /**
      * GET /v1/ca/bootstrap — the unauthenticated go-truststrap bootstrap

@@ -14,7 +14,12 @@
 package client
 
 import (
+	"bytes"
+	"context"
+	"fmt"
+	"log/slog"
 	"testing"
+	"time"
 
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
 	"github.com/stretchr/testify/assert"
@@ -73,4 +78,38 @@ func TestACMEConfigValidate_ExternalURLShape(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestServe_ChecksTheExternalURLOfEachRun proves a run neither publishes nor
+// logs an acme.external_url that was changed after New to one New refuses,
+// and that a change to a valid URL reaches the next run.
+func TestServe_ChecksTheExternalURLOfEachRun(t *testing.T) {
+	cfg := validConfig()
+	cfg.ACME.HTTPSAddr = fmt.Sprintf("127.0.0.1:%d", getAvailablePort(t))
+	cfg.ACME.ExternalURL = "https://first.example.com"
+	var logs bytes.Buffer
+	tca, err := New(
+		WithCA(newMockCA()),
+		WithStorageFactory(newMockStorageFactory()),
+		WithConfig(cfg),
+		WithLogger(slog.New(slog.NewTextHandler(&logs, nil))),
+	)
+	require.NoError(t, err)
+	serveOnce(t, tca, cfg.ACME.HTTPSAddr)
+	require.Contains(t, logs.String(), "external_url=https://first.example.com")
+
+	// A Serve that starts nonetheless ends with this context.
+	logs.Reset()
+	tca.Config().ACME.ExternalURL = "https://operator:s3cret@second.example.com"
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	err = tca.Serve(ctx)
+	require.ErrorIs(t, err, caerrors.Malformed)
+	assert.ErrorContains(t, err, "must not include a user")
+	assert.NotContains(t, err.Error(), "s3cret")
+	assert.NotContains(t, logs.String(), "s3cret")
+
+	tca.Config().ACME.ExternalURL = "https://third.example.com"
+	serveOnce(t, tca, cfg.ACME.HTTPSAddr)
+	assert.Contains(t, logs.String(), "external_url=https://third.example.com")
 }

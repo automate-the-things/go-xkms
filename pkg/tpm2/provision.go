@@ -31,6 +31,7 @@ import (
 // A successful clear drops the cached hierarchy attributes (see
 // dropHierarchyCache); a refused one leaves them, since the TPM is unchanged.
 func (tpm *TPM2) Clear(lockoutAuth []byte) error {
+	defer tpm.lockSessions()()
 	err := tpm.withHierarchyAuth(tpm2.TPMRHLockout, lockoutAuth, encryptNone, func(authHandle tpm2.AuthHandle) error {
 		_, err := tpm2.Clear{AuthHandle: authHandle}.Execute(tpm.transport)
 		return err
@@ -292,6 +293,7 @@ func (tpm *TPM2) factoryResetInternal(ownerAuth []byte, attemptClear bool) error
 		}
 	}
 
+	defer tpm.lockSessions()()
 	var firstErr error
 
 	// Manufacturer-provisioned EKs must be preserved: they are the persistent
@@ -845,6 +847,7 @@ func (tpm *TPM2) ProvisionEKCert(hierarchyAuth, ekCertDER []byte) error {
 	if err != nil {
 		return err
 	}
+	defer tpm.lockSessions()()
 	return tpm.writeEKCertToNV(nvIndex, hierarchyAuth, ekCertDER)
 }
 
@@ -853,7 +856,7 @@ func (tpm *TPM2) ProvisionEKCert(hierarchyAuth, ekCertDER []byte) error {
 // returns that index. The key type comes from the EK config, not from the
 // TPM, so a certificate can be restored before the EK is persisted, and it
 // lands at the index configuredEKCertIndex reads it back from (TCG EK
-// Credential Profile v2.1 §2.2.1.4). It sends no command to the TPM: the
+// Credential Profile v2.7 §2.2.2). It sends no command to the TPM: the
 // cert-handle must lie in the NV index range, and the certificate must be
 // a parseable X.509 certificate that fits an NV index.
 func (tpm *TPM2) checkEKCertForNV(ekCertDER []byte) (tpm2.TPMHandle, error) {
@@ -883,7 +886,7 @@ func (tpm *TPM2) checkEKCertForNV(ekCertDER []byte) (tpm2.TPMHandle, error) {
 }
 
 // ekCertIndexByCurve maps an ECC EK's curve to its EK certificate NV index
-// (TCG EK Credential Profile v2.1 §2.2.1.4). Discovery reads every mapped
+// (TCG EK Credential Profile v2.7 §2.2.2). Discovery reads every mapped
 // index, so a manufacturer's P-384 or P-521 certificate is found; only the
 // provisioning path (ekCertIndex) refuses curves CreateEK cannot make.
 var ekCertIndexByCurve = map[elliptic.Curve]tpm2.TPMHandle{
@@ -900,7 +903,7 @@ var ekCreatableCurves = map[elliptic.Curve]bool{
 
 // ekCertIndex returns the NV index the EK certificate is written to. A
 // configured cert-handle that is a TCG EK certificate index stands for the
-// index the TCG EK Credential Profile v2.1 §2.2.1.4 assigns the EK's key
+// index the TCG EK Credential Profile v2.7 §2.2.2 assigns the EK's key
 // type: 0x01C00002 for an RSA 2048 EK, 0x01C0000A for an ECC NIST P-256 EK,
 // 0x01C00016 for P-384 and 0x01C00018 for P-521. So the RSA default
 // cert-handle never receives an ECC EK's certificate. Any other configured
@@ -950,8 +953,8 @@ func ekCertDiscoveryIndex(configured tpm2.TPMHandle, ekAttrs *types.KeyAttribute
 // configuredEKKeyType returns the key type of the EK that config describes.
 // A config that names no RSA key size or ECC curve gets the default EK
 // template's: EKAttributesFromConfig creates the EK from tpm2.RSAEKTemplate
-// (RSA 2048, TCG EK Credential Profile v2.1 Annex B.3.3, template L-1) or
-// tpm2.ECCEKTemplate (NIST P-256, Annex B.3.4, template L-2).
+// (RSA 2048, TCG EK Credential Profile v2.7 §5.3.3, template L-1) or
+// tpm2.ECCEKTemplate (NIST P-256, §5.3.4, template L-2).
 func configuredEKKeyType(config EKConfig) (*types.KeyAttributes, error) {
 	keyType, err := ekKeyType(config)
 	if err != nil {
@@ -970,7 +973,7 @@ func configuredEKKeyType(config EKConfig) (*types.KeyAttributes, error) {
 // certificate the EK config names before the EK itself exists. It resolves
 // the configured cert-handle by the configured key type with
 // ekCertDiscoveryIndex, so an ECC EK's certificate is found at its TCG index
-// (TCG EK Credential Profile v2.1 §2.2.1.4), P-384 and P-521 included: only
+// (TCG EK Credential Profile v2.7 §2.2.2), P-384 and P-521 included: only
 // the provisioning path (ekCertIndex) refuses those curves. A config whose key type has no
 // TCG index, or does not parse, keeps the configured index: a manufacturer
 // may still have provisioned a certificate there, and the bad key type is
@@ -1032,6 +1035,7 @@ func (tpm *TPM2) ReplaceEKCert(hierarchyAuth, ekCertDER []byte) error {
 	if err != nil {
 		return err
 	}
+	defer tpm.lockSessions()()
 	stored, err := tpm.readEKCertIndex(nvIndex)
 	if err != nil {
 		return err
@@ -1254,6 +1258,7 @@ func pcrSetFromSelection(sel tpm2.TPMLPCRSelection, bank tpm2.TPMAlgID) PCRSet {
 // digest over the platform PCR set as it reads now and caches it as the
 // platform policy digest.
 func (tpm *TPM2) CreatePlatformPolicy() error {
+	defer tpm.lockSessions()()
 
 	hashAlgID, err := ParsePCRBankAlgID(tpm.config.PlatformPCRBank)
 	if err != nil {
