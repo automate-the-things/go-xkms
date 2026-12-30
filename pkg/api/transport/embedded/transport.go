@@ -34,6 +34,8 @@ package embedded
 import (
 	"context"
 	"errors"
+	"maps"
+	"slices"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
@@ -81,7 +83,8 @@ func New(service XKMSServicer, opts ...transport.Option) (*Transport, error) {
 // context a call is given carries no identity. An identity already on the
 // context is kept. A host that owns the in-process service, such as a local
 // operator CLI, names here who it calls as; the service refuses a call that
-// reaches it with no identity.
+// reaches it with no identity. The transport keeps its own copy of caller, so
+// a later change to it does not change who the transport calls as.
 func NewAs(service XKMSServicer, caller *auth.Identity, opts ...transport.Option) (*Transport, error) {
 	if caller == nil {
 		return nil, ErrNilCaller
@@ -90,8 +93,22 @@ func NewAs(service XKMSServicer, caller *auth.Identity, opts ...transport.Option
 	if err != nil {
 		return nil, err
 	}
-	t.caller = caller
+	t.caller = copyIdentity(caller)
 	return t, nil
+}
+
+// copyIdentity returns a copy of id that shares no slice or map with it. The
+// delegation go-qrdb keeps unexported is shared: only go-qrdb can set it, and
+// auth.DelegationOf hands out a copy.
+func copyIdentity(id *auth.Identity) *auth.Identity {
+	c := *id
+	c.Roles = slices.Clone(id.Roles)
+	c.Groups = slices.Clone(id.Groups)
+	c.RoleBindings = slices.Clone(id.RoleBindings)
+	c.ScopePermissions = slices.Clone(id.ScopePermissions)
+	c.Metadata = maps.Clone(id.Metadata)
+	c.Attributes = maps.Clone(id.Attributes)
+	return &c
 }
 
 // callContext marks ctx as a trusted in-process call, so a key use is audited
