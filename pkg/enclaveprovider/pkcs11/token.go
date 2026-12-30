@@ -108,6 +108,10 @@ var opening = make(chan struct{}, 1)
 // encrypt and decrypt ([KeyRefusedError]). An attribute the token does not
 // disclose counts as not met.
 //
+// It reads the token's label, serial number and login flags again once its
+// sessions are open, and refuses a token that changed since it was found
+// ([ErrTokenNotFound]) before the PIN is sent.
+//
 // It calls C_Login once at most, and never again after a wrong PIN, which
 // counts against the token's limit. A process that is logged in already stays
 // so, and the PIN is then not compared. The PIN is destroyed on every path.
@@ -182,6 +186,9 @@ func (t *Token) open(ctx context.Context, config Config, load func(path string) 
 	if t.sessions, err = openSessions(t.module, t.slot, size); err != nil {
 		return err
 	}
+	if err := t.unchanged(info); err != nil {
+		return err
+	}
 	if ownPath || config.PIN != nil {
 		if err := t.sessions.use(ctx, func(session ulong) error { return t.login(session, config.PIN) }); err != nil {
 			return err
@@ -219,12 +226,7 @@ func (t *Token) find(label, serial string) (tokenInfo, error) {
 	var match tokenInfo
 	matches := 0
 	for _, slot := range slots {
-		var info tokenInfo
-		err := withLocked(func(l *tokenInfo) error {
-			rv := t.module.call(fnGetTokenInfo, uintptr(slot), addressOf(l))
-			info = *l
-			return answered(fnGetTokenInfo, rv)
-		})
+		info, err := t.info(slot)
 		if failedWith(err, ckrTokenNotPresent) || failedWith(err, ckrTokenNotRecognized) {
 			continue // it was removed since, or is no PKCS#11 token
 		}
@@ -243,6 +245,35 @@ func (t *Token) find(label, serial string) (tokenInfo, error) {
 		return match, nil
 	default:
 		return tokenInfo{}, &TokenSelectionError{Label: label, Serial: serial, Reason: ErrTokenAmbiguous}
+	}
+}
+
+// info reads what the token in the slot says of itself.
+func (t *Token) info(slot ulong) (info tokenInfo, err error) {
+	err = withLocked(func(l *tokenInfo) error {
+		rv := t.module.call(fnGetTokenInfo, uintptr(slot), addressOf(l))
+		info = *l
+		return answered(fnGetTokenInfo, rv)
+	})
+	return info, err
+}
+
+// unchanged refuses the token in the slot when it is not the one found was
+// read from, or asks for another login. Sessions end with the token they were
+// opened with, so what holds while they are open holds for the login too.
+func (t *Token) unchanged(found tokenInfo) error {
+	now, err := t.info(t.slot)
+	if err != nil {
+		return err
+	}
+	const login = ckfLoginRequired | ckfProtectedAuthenticationPath
+	if now.label == found.label && now.serialNumber == found.serialNumber && now.flags&login == found.flags&login {
+		return nil
+	}
+	return &TokenSelectionError{
+		Label:  string(bytes.TrimRight(found.label[:], " ")),
+		Serial: string(bytes.TrimRight(found.serialNumber[:], " ")),
+		Reason: errTokenChanged,
 	}
 }
 
