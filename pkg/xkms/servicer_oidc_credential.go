@@ -46,6 +46,9 @@ func (s *XKMSService) oidcCaller(ctx context.Context) (*credential.Service, scop
 
 // OIDCCredentialCreate creates an OIDC credential.
 func (s *XKMSService) OIDCCredentialCreate(ctx context.Context, req *transport.OIDCCredentialCreateRequest) (*transport.OIDCCredential, error) {
+	if err := requireIdentity(ctx, "oidc credential create"); err != nil {
+		return nil, err
+	}
 	if req == nil {
 		return nil, ErrNilRequest
 	}
@@ -71,6 +74,9 @@ func (s *XKMSService) OIDCCredentialCreate(ctx context.Context, req *transport.O
 
 // OIDCCredentialImport imports tokens into an OIDC credential.
 func (s *XKMSService) OIDCCredentialImport(ctx context.Context, req *transport.OIDCCredentialImportRequest) (*transport.OIDCCredential, error) {
+	if err := requireIdentity(ctx, "oidc credential import"); err != nil {
+		return nil, err
+	}
 	if req == nil {
 		return nil, ErrNilRequest
 	}
@@ -91,11 +97,17 @@ func (s *XKMSService) OIDCCredentialImport(ctx context.Context, req *transport.O
 
 // OIDCCredentialGet returns an OIDC credential's public view.
 func (s *XKMSService) OIDCCredentialGet(ctx context.Context, req *transport.OIDCCredentialRef) (*transport.OIDCCredential, error) {
+	if err := requireIdentity(ctx, "oidc credential get"); err != nil {
+		return nil, err
+	}
 	return s.oidcCredentialOp(ctx, req, (*credential.Service).Get)
 }
 
 // OIDCCredentialList lists the OIDC credentials the caller can see.
 func (s *XKMSService) OIDCCredentialList(ctx context.Context, req *transport.OIDCCredentialListRequest) (*transport.OIDCCredentialListResponse, error) {
+	if err := requireIdentity(ctx, "oidc credential list"); err != nil {
+		return nil, err
+	}
 	if req == nil {
 		return nil, ErrNilRequest
 	}
@@ -116,6 +128,9 @@ func (s *XKMSService) OIDCCredentialList(ctx context.Context, req *transport.OID
 
 // OIDCCredentialDelete deletes an OIDC credential.
 func (s *XKMSService) OIDCCredentialDelete(ctx context.Context, req *transport.OIDCCredentialRef) error {
+	if err := requireIdentity(ctx, "oidc credential delete"); err != nil {
+		return err
+	}
 	if req == nil {
 		return ErrNilRequest
 	}
@@ -132,12 +147,18 @@ func (s *XKMSService) OIDCCredentialDelete(ctx context.Context, req *transport.O
 
 // OIDCCredentialRefresh refreshes an OIDC credential now.
 func (s *XKMSService) OIDCCredentialRefresh(ctx context.Context, req *transport.OIDCCredentialRef) (*transport.OIDCCredential, error) {
+	if err := requireIdentity(ctx, "oidc credential refresh"); err != nil {
+		return nil, err
+	}
 	return s.oidcCredentialOp(ctx, req, (*credential.Service).Refresh)
 }
 
 // OIDCCredentialGetAccessToken returns a current access token of an OIDC
 // credential.
 func (s *XKMSService) OIDCCredentialGetAccessToken(ctx context.Context, req *transport.OIDCCredentialRef) (*transport.OIDCAccessToken, error) {
+	if err := requireIdentity(ctx, "oidc credential get access token"); err != nil {
+		return nil, err
+	}
 	if req == nil {
 		return nil, ErrNilRequest
 	}
@@ -164,11 +185,17 @@ func (s *XKMSService) OIDCCredentialGetAccessToken(ctx context.Context, req *tra
 
 // OIDCCredentialDeviceStart starts a device login for an OIDC credential.
 func (s *XKMSService) OIDCCredentialDeviceStart(ctx context.Context, req *transport.OIDCCredentialRef) (*transport.OIDCCredential, error) {
+	if err := requireIdentity(ctx, "oidc credential device start"); err != nil {
+		return nil, err
+	}
 	return s.oidcCredentialOp(ctx, req, (*credential.Service).StartDeviceLogin)
 }
 
 // OIDCCredentialDevicePoll polls an OIDC credential's device login once.
 func (s *XKMSService) OIDCCredentialDevicePoll(ctx context.Context, req *transport.OIDCCredentialRef) (*transport.OIDCCredential, error) {
+	if err := requireIdentity(ctx, "oidc credential device poll"); err != nil {
+		return nil, err
+	}
 	return s.oidcCredentialOp(ctx, req, (*credential.Service).PollDeviceLogin)
 }
 

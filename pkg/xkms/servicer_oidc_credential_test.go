@@ -41,7 +41,7 @@ func oidcTestService(t *testing.T) (*XKMSService, context.Context) {
 	require.NoError(t, err)
 	svc.SetOIDCCredentialService(creds)
 	t.Cleanup(func() { svc.SetOIDCCredentialService(nil) })
-	ctx := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "alice", TenantID: "acme"})
+	ctx := auth.WithIdentity(systemCtx(), &auth.Identity{Subject: "alice", TenantID: "acme"})
 	return svc, ctx
 }
 
@@ -50,7 +50,7 @@ func TestOIDCCredential_NotConfigured(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 	svc.SetOIDCCredentialService(nil)
-	ctx := context.Background()
+	ctx := systemCtx()
 	ref := &transport.OIDCCredentialRef{Scope: "user", Name: "x"}
 
 	_, err = svc.OIDCCredentialGet(ctx, ref)
@@ -144,7 +144,7 @@ func TestOIDCCredential_RefusesOtherUsersAndBadScopes(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	bob := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "bob", TenantID: "acme"})
+	bob := auth.WithIdentity(systemCtx(), &auth.Identity{Subject: "bob", TenantID: "acme"})
 	_, err = svc.OIDCCredentialGetAccessToken(bob, &transport.OIDCCredentialRef{Scope: "user", Owner: "alice", Name: "mine"})
 	assert.ErrorIs(t, err, scope.ErrRefused)
 
