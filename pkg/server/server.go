@@ -3237,9 +3237,6 @@ func (s *Server) ensureTLSServerCert(xkmsCA tlsBootstrapCA, keystoreType types.S
 	if err != nil {
 		return &ErrTLSCertOp{Operation: "issue TLS server certificate", Err: err}
 	}
-	if _, err := s.adoptTLSServerKey(xkmsCA, request.KeyAttributes, keystoreType); err != nil {
-		return err
-	}
 	if err := s.checkTLSServerKey(xkmsCA, request.KeyAttributes, keystoreType, issued.Certificate); err != nil {
 		return err
 	}
@@ -3281,10 +3278,9 @@ func (s *Server) tlsServerBackend(xkmsCA tlsBootstrapCA, keystoreType types.Stor
 }
 
 // adoptTLSServerKey writes back the lost metadata record of the key attrs
-// names, for which the TLS server certificate was just issued. A remote key
-// service keeps that key through a wipe of the data directory and issuance
-// finds it there by name, but the TLS certificate is loaded through the
-// record: without it the server would present its bootstrap certificate for
+// names. A remote key service keeps that key through a wipe of the data
+// directory and issuance would find it there by name, but the TLS certificate
+// is loaded through the record: without it the server would present its bootstrap certificate for
 // good (go-xkms#3061). It reports whether the key has a record now: it was
 // not adopted when the CA's key is not in external custody, the backend
 // cannot adopt keys or the key service holds no such key, and none of these
@@ -3345,9 +3341,9 @@ func (s *Server) checkTLSIssuance(xkmsCA tlsBootstrapCA, request *ca.Certificate
 // name. Whoever made the key, the record says whose it is, so it is asked for
 // once more: a key service may refuse a second key of the name or answer with
 // the one it has, and another node of this cluster may have been first. A
-// server that takes over keys adopts one that is there. It returns the
-// attributes to issue with, which are nil for a backend that cannot tell
-// whose a key is.
+// server that takes over keys adopts one that is there, and fails when it
+// cannot. It returns the attributes to issue with, which are nil for a backend
+// that cannot tell whose a key is.
 func (s *Server) claimTLSServerKey(xkmsCA tlsBootstrapCA, serverCN string, keystoreType types.StoreType) (*types.KeyAttributes, error) {
 	backend, err := s.tlsServerBackend(xkmsCA, keystoreType)
 	if err != nil {
@@ -3363,15 +3359,19 @@ func (s *Server) claimTLSServerKey(xkmsCA tlsBootstrapCA, serverCN string, keyst
 	}
 	switch {
 	case err != nil && s.takesOverKeys():
-		// The record comes first, as it says which version of the key
-		// issuance signs with. Without one now, issuance takes the key as
-		// it finds it and what stands in the way is reported after it.
+		// The record says which version of the key the server signs with, so
+		// nothing is issued before there is one: a certificate for another
+		// version would be kept and never load. A key service that does not
+		// answer stops the start here, and the next one tries again.
+		failed := []error{err}
 		for _, attrs := range candidates {
-			if adopted, err := s.adoptTLSServerKey(xkmsCA, attrs, keystoreType); err == nil && adopted {
-				return attrs, nil
+			adopted, err := s.adoptTLSServerKey(xkmsCA, attrs, keystoreType)
+			if adopted {
+				return s.ownedTLSServerKey(backend, candidates)
 			}
+			failed = append(failed, err)
 		}
-		return nil, nil
+		return nil, errors.Join(failed...)
 	case err != nil || owned != nil:
 		return owned, err
 	}
@@ -3480,33 +3480,39 @@ func (s *Server) ownedTLSServerKey(backend xkms.Backend, candidates []*types.Key
 }
 
 // ownsKey reports whether this deployment has a record of the key attrs names,
-// and fails where ownedTLSServerKey does. A lookup that fails
-// for another reason than a missing key is an error, but a backend that
-// cannot look a key up counts as having it.
+// and fails where ownedTLSServerKey does. A lookup that fails for another
+// reason than a missing key is an error, but a backend that cannot look a key
+// up counts as having it. For a server that takes over keys a destroyed key is
+// none, so that a new one is made.
 func (s *Server) ownsKey(backend xkms.Backend, attrs *types.KeyAttributes) (bool, error) {
-	_, err := backend.GetKey(s.ctx, attrs)
+	_, lookupErr := backend.GetKey(s.ctx, attrs)
+	noRecord := errors.Is(lookupErr, backendpkg.ErrKeyNotFound)
 	switch {
-	case err == nil, errors.Is(err, backendpkg.ErrNotSupported),
-		errors.Is(err, backendpkg.ErrOperationNotSupported), errors.Is(err, xkms.ErrNotSupported):
+	case lookupErr == nil, errors.Is(lookupErr, backendpkg.ErrNotSupported),
+		errors.Is(lookupErr, backendpkg.ErrOperationNotSupported), errors.Is(lookupErr, xkms.ErrNotSupported):
 		return true, nil
-	case !errors.Is(err, backendpkg.ErrKeyNotFound):
-		return false, &ErrTLSCertOp{Operation: "look up TLS server key " + strconv.Quote(attrs.CN), Err: err}
+	case !noRecord && !s.takesOverKeys():
+		return false, &ErrTLSCertOp{Operation: "look up TLS server key " + strconv.Quote(attrs.CN), Err: lookupErr}
 	}
-	_, err = backend.Signer(s.ctx, attrs)
+	// The signer asks where the key is held, and says what the lookup may hide
+	// about why it cannot read the key.
+	_, err := backend.Signer(s.ctx, attrs)
 	switch {
-	case errors.Is(err, backendpkg.ErrKeyNotFound):
+	case noRecord && errors.Is(err, backendpkg.ErrKeyNotFound),
+		s.takesOverKeys() && errors.Is(err, backenderr.ErrKeyDestroyed):
 		return false, nil
+	case !noRecord:
+		return false, &ErrTLSCertOp{Operation: "look up TLS server key " + strconv.Quote(attrs.CN), Err: errors.Join(lookupErr, err)}
 	case err != nil:
 		return false, &ErrTLSCertOp{Operation: "look up TLS server key " + strconv.Quote(attrs.CN), Err: err}
-	default:
-		return false, &ErrTLSCertOp{
-			Operation: "use TLS server key " + strconv.Quote(attrs.CN),
-			Err: &errs.Detail{
-				Err: backendpkg.ErrKeyAlreadyExists,
-				Detail: "the key service holds this key but this deployment has no record of it; " +
-					"set custody: external on the key of the selected CA identity to take it over, or set another tls.server_cn",
-			},
-		}
+	}
+	detail := "the key service holds this key but this deployment has no record of it"
+	if !s.takesOverKeys() {
+		detail += "; set custody: external on the key of the selected CA identity to take it over, or set another tls.server_cn"
+	}
+	return false, &ErrTLSCertOp{
+		Operation: "use TLS server key " + strconv.Quote(attrs.CN),
+		Err:       &errs.Detail{Err: backendpkg.ErrKeyAlreadyExists, Detail: detail},
 	}
 }
 
