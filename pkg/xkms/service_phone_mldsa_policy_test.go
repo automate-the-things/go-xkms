@@ -360,7 +360,10 @@ func TestEnforce_PhoneMLDSA_KeyIDHelpers(t *testing.T) {
 				return
 			}
 			require.ErrorIs(t, err, tc.verify)
-			assert.Len(t, rec.Events(), events, "no use is recorded")
+			recorded := rec.Events()
+			require.Len(t, recorded, events+1, "the refusal is one event")
+			assert.Equal(t, audit.OutcomeDeny, recorded[events].Outcome, "no use is recorded")
+			assert.Equal(t, xkms.KeyUseReasonPolicyDenied, recorded[events].Details["reason"])
 		})
 	}
 }

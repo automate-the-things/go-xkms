@@ -205,9 +205,14 @@ func gateHelperAttrsUseChecked(ctx context.Context, b Backend, attrs *types.KeyA
 		}
 		if check != nil && use.trial {
 			// The gate has no one version to check for a trial, so its
-			// versions are checked here. A refusal ends the use: the gate
-			// writes no event and charges nothing.
+			// versions are checked here. When the policy refuses every one,
+			// the gate records its refusal as the use's one denial and
+			// charges nothing. Any other error leaves the use undecided:
+			// the gate returns it, writes no event and charges nothing.
 			versions, err = permittedVersions(versions, func(v keyVersion) error { return check(b, v.attrs) })
+			if isPolicyRefusal(err) {
+				return "", err
+			}
 			if err != nil {
 				return "", &keyUseAuditFailure{err: err}
 			}
