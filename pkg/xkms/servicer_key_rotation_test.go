@@ -142,7 +142,7 @@ func TestRotateDueKeys_SameAdvancedTickRotatesOnce(t *testing.T) {
 	svc, _ := policyKVService(t)
 	now := time.Now()
 	setClock(svc, now)
-	k, err := svc.resolveKeyIn(context.Background(), "software", "aead")
+	k, err := svc.resolveKeyIn(systemCtx(), "software", "aead")
 	require.NoError(t, err)
 	_, err = svc.updatePolicyRecord(context.Background(), k, func(rec *keypolicy.Record, _ time.Time) error {
 		rec.Rotation = &keypolicy.Rotation{Enabled: true, AutoRotate: true, IntervalSeconds: 10, NextRotation: now.Add(-time.Minute).Unix()}
@@ -172,7 +172,7 @@ func TestRotateDueKeys_TickAheadOfTheClockRefused(t *testing.T) {
 	setScheduledRotation(t, svc, "aead", true, due)
 	tick := now.AddDate(5, 0, 0)
 
-	rotated, err := svc.RotateDueKeys(context.Background(), "", tick)
+	rotated, err := svc.RotateDueKeys(systemCtx(), "", tick)
 	var ahead *RotationTickAheadError
 	require.ErrorAs(t, err, &ahead)
 	assert.True(t, ahead.Tick.Equal(tick), "the error names the tick")
@@ -181,7 +181,7 @@ func TestRotateDueKeys_TickAheadOfTheClockRefused(t *testing.T) {
 	assert.Equal(t, uint32(1), currentVersion(t, svc, "aead"))
 	assert.Equal(t, due.Unix(), rotationOf(t, svc, "aead").NextRotation, "the schedule is untouched")
 
-	rotated, err = svc.RotateDueKeys(context.Background(), "", now)
+	rotated, err = svc.RotateDueKeys(systemCtx(), "", now)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"aead"}, rotated)
 	assert.Equal(t, now.Add(time.Hour).Unix(), rotationOf(t, svc, "aead").NextRotation, "one interval after the real time")
@@ -195,13 +195,13 @@ func TestRotateDueKeys_TickAtTheLeadLimit(t *testing.T) {
 	setClock(svc, now)
 	setScheduledRotation(t, svc, "aead", true, now.Add(-time.Minute))
 
-	rotated, err := svc.RotateDueKeys(context.Background(), "", now.Add(time.Minute+time.Second))
+	rotated, err := svc.RotateDueKeys(systemCtx(), "", now.Add(time.Minute+time.Second))
 	var ahead *RotationTickAheadError
 	require.ErrorAs(t, err, &ahead)
 	assert.Empty(t, rotated)
 	assert.Equal(t, uint32(1), currentVersion(t, svc, "aead"))
 
-	rotated, err = svc.RotateDueKeys(context.Background(), "", now.Add(time.Minute))
+	rotated, err = svc.RotateDueKeys(systemCtx(), "", now.Add(time.Minute))
 	require.NoError(t, err)
 	assert.Equal(t, []string{"aead"}, rotated)
 	assert.Equal(t, uint32(2), currentVersion(t, svc, "aead"))
