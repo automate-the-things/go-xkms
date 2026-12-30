@@ -130,7 +130,7 @@ in APIs, backend key IDs and CNs; it is not where the asset is stored. Storage
 follows the xkms-wide scope layout (`pkg/scope`,
 [`../multi-tenancy/architecture.md`](../multi-tenancy/architecture.md#ownership-scopes)),
 built in one place, `pkg/ssh/scope/layout.go` (`Kind.RecordPath`,
-`ListPrefix`, `Kind.Match`), so the three stores never re-derive it:
+with `ValidateFilter` for a listing's scope and owner), so the three stores never re-derive it:
 
 ```
 {tenant}/ssh/shared/<kind>/<name>             scope=tenant
@@ -266,7 +266,7 @@ caller can feed `Record.Name` straight back into `Get`/`Remove`.
 
 REST and MCP both expose dedicated `known-hosts verify` and
 `authorized-keys emit`/`verify` operations as server-side calls. gRPC does
-not — `proto/xkmsv1/xkms.proto` defines `SSHAddKnownHost`,
+not — `pkg/api/grpc/proto/xkmsv1/xkms.proto` defines `SSHAddKnownHost`,
 `SSHListKnownHosts`, `SSHRemoveKnownHost`, `SSHAddAuthorizedKey`,
 `SSHListAuthorizedKeys`, `SSHRemoveAuthorizedKey`, but no
 `SSHVerifyKnownHost`/`SSHEmitAuthorizedKey`/`SSHVerifyAuthorizedKey`. The

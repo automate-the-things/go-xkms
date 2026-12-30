@@ -72,15 +72,14 @@ itself and its tests — a transport calls `EscrowServicer`, never the registry
 or an agent directly. Every method returns `xkms.ErrNotConfigured` when no
 registry has been set (escrow disabled or not configured) and
 `xkms.ErrNilRequest` for a nil request argument, matching every other
-servicer in the package (see `servicer_seal_store.go`, `servicer_custodian.go`
-for the same two guards).
+servicer in the package (see `servicer_seal_store.go` for the same
+two guards).
 
 Request/response types are `pkg/escrow`'s own domain types
 (`EscrowRequest`, `EscrowReceipt`, `RecoverRequest`, `RecoverResponse`,
 `EscrowRecord`) — they already carry the JSON tags and `Validate()` methods a
 wire contract needs, so the servicer does not re-declare them under
-`pkg/api/transport`. This mirrors `CustodianGroupServicer`, which passes
-qrdb's own transport types through unchanged rather than wrapping them.
+`pkg/api/transport`; that package aliases them (`types_escrow.go`).
 
 ## Daemon wiring — `pkg/config`, `pkg/server`
 

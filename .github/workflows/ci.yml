@@ -1382,8 +1382,15 @@ jobs:
             echo "runner: $r; runner_docker: $rd; runner_integration: $ri"
             { echo "runner=$r"; echo "runner_docker=$rd"; echo "runner_integration=$ri"; } >> "$GITHUB_OUTPUT"
           }
-          # hosted <why>: no count, so the default, with the reason shown.
+          # hosted <why>: no count, so the default, with the reason shown. A
+          # merge_group run with a valid queue label takes the queue runners
+          # instead: a count that cannot be read is no overflow (#3734).
           hosted() {
+            if [ "$EVENT" = merge_group ] && [ -n "$QEXTRA" ]; then
+              echo "::warning::runner selection: $1; an unreadable count is no overflow, so this merge queue run takes the queue runners"
+              emit "$(selfhosted bigdisk)" "$(selfhosted bigdisk-docker)" "$(selfhosted bigdisk-docker)"
+              exit 0
+            fi
             echo "::warning::runner selection: $1; every job of this run but Integration takes the GitHub-hosted default, ubuntu-latest; Integration keeps bigdisk-docker (Tenant order 2026-11-27 17:18Z) (ci-template v1.54, ruling 1137)"
             emit "$HOSTED" "$HOSTED" "$HOSTED"
             exit 0

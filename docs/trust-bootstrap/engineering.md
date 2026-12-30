@@ -638,8 +638,9 @@ file in the data directory otherwise. See Configuration above.
   (`//go:build fips`) asserts the FIPS claims with the real probe:
   `make test-trust-bootstrap-fips` is the lane, and it executes a real P-256
   handshake against a real listener. The package also passes under
-  `GOFIPS140=v1.0.0 GODEBUG=fips140=only`, the mechanism the release
-  artifact actually uses.
+  `GOFIPS140=v1.26.0 GODEBUG=fips140=only`, the module the FIPS release
+  artifact pins, with the `fips` tag that artifact is built with
+  (`make test-fips`).
 - **Unit** — `bootstrap_test.go`, `bootstrap_fetch_test.go`,
   `bootstrap_tofu_test.go`, `bootstrap_auto_tofu_gaps_test.go` (the auto-chain
   TOFU-exclusion behaviour has its own suite, because that is the rule most

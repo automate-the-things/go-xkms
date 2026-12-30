@@ -19,6 +19,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,6 +27,8 @@ import (
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/pkg/seal"
 )
 
 // awaitEvent waits for an event of typ, failing the test after a bound.
@@ -106,6 +109,40 @@ func TestSchedulerOnlyLeaderRefreshes(t *testing.T) {
 	e.importDue(t, alice, shared("second"))
 	ev := awaitEvent(t, followerEvents, EventRefreshed)
 	assert.Equal(t, "second", ev.Ref.Name)
+}
+
+// extraTenants is a Barriers that also lists tenants without a barrier.
+type extraTenants struct {
+	Barriers
+	extra []string
+}
+
+func (b extraTenants) Tenants() []string { return append(b.Barriers.Tenants(), b.extra...) }
+
+// TestRefreshDueLeavesOutATenantWithoutABarrier proves a tenant that exists
+// without a barrier of its own does not fail a refresh round: the registry
+// does not list it, and a listing that does is skipped at that tenant. The
+// other tenants are still refreshed.
+func TestRefreshDueLeavesOutATenantWithoutABarrier(t *testing.T) {
+	const noBarrier = "shared-barrier"
+	e := newEnv(t)
+	registered := RegistryBarriers(e.registry)
+	assert.NotContains(t, registered.Tenants(), noBarrier)
+	_, err := e.svc.Get(context.Background(), user(noBarrier, 7), shared("codex"))
+	require.ErrorIs(t, err, seal.ErrTenantNotFound)
+
+	for name, barriers := range map[string]Barriers{
+		"not listed": registered,
+		"listed":     extraTenants{Barriers: registered, extra: []string{noBarrier}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e.svc.barriers = barriers
+			e.importDue(t, user(tenantA, 7), shared("due-"+strings.ReplaceAll(name, " ", "-")))
+			n, err := e.svc.RefreshDue(context.Background())
+			require.NoError(t, err)
+			assert.Equal(t, 1, n, "the other tenants are still refreshed")
+		})
+	}
 }
 
 // waitHeld waits until key is held in leases.

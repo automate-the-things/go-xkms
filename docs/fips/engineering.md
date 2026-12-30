@@ -60,7 +60,7 @@ GODEBUG=fips140=on ./xkmsd
 GODEBUG=fips140=only ./xkmsd
 
 # Enable FIPS mode at build time (module active by default, no GODEBUG needed)
-GOFIPS140=latest go build ./cmd/xkmsd
+GOFIPS140=v1.26.0 go build -tags fips ./cmd/xkmsd
 ```
 
 ## Build provenance
@@ -95,6 +95,40 @@ purposes (KDF selection below, the AEAD selector, PKCS#11 mechanism
 advertisement — see [FIPS Mode Detection](#fips-mode-detection)
 above). It does not decide whether a given *algorithm* may run. That decision
 belongs to the Go standard library — see "Algorithm enforcement" below.
+
+## FIPS release artifacts
+
+The release binaries whose names end in `-fips` (`xkmsctl`, `xkmsd` and
+`xkms-kubernetes-kms`, linux/amd64 and linux/arm64) are described by one
+sentence, and by no other:
+
+> Built on the Go Cryptographic Module v1.26.0, NIST certificate 5581, run in its approved mode.
+
+`release.yml` builds them with `GOFIPS140=v1.26.0`, `CGO_ENABLED=0` and the
+`fips` build tag, which compiles go-truststrap's X25519 handshake out. The pin
+is an exact version because `latest`, `inprocess` and `certified` move with the
+toolchain. `GOFIPS140_FIPS` in the Makefile has the same default, so
+`make build-pkcs11-module-fips` builds on the same module.
+
+Before the upload, `scripts/check-fips-artifacts.sh` reads each binary's build
+information (`go version -m`) and fails the release unless every `-fips` binary
+records `GOFIPS140=v1.26.0` (the toolchain appends the start of the module's
+checksum) and every other binary records no module. A standard artifact claims
+nothing; it can still be started with `GODEBUG=fips140=only`.
+
+The certificate's tested configurations are the systems in Table 3 of its
+[security policy](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf).
+For Linux on amd64 and arm64 they are named distributions on named hardware,
+among them Red Hat Enterprise Linux 9 and 10, SUSE Linux Enterprise Server 16.0,
+Oracle Linux 9, Amazon Linux 2023 and an Alpine Linux 3.22 image. A `-fips`
+binary also runs on Linux systems outside that table, and the release notes say
+that the tested configurations do not include them.
+
+`make test-fips` runs the packages in `FIPS_TEST_PKGS` built as the FIPS
+artifacts are, with `GODEBUG=fips140=only`, on the pinned module. Run it again
+with `GOFIPS140_FIPS=latest` for the module in the toolchain's source tree. A
+test of an algorithm the module refuses re-runs itself with `fips140=off`
+(`pkg/testing/fipstest`).
 
 ## Algorithm enforcement
 

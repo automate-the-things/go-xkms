@@ -76,8 +76,11 @@ xkms.
 ```bash
 xkmsctl --backend pkcs11 key generate demo-key \
   --key-type signing --key-algorithm ecdsa --curve P-256
-xkmsctl --backend pkcs11 key sign demo-key --data-file payload.bin
+xkmsctl --backend pkcs11 key sign demo-key "$(base64 -w0 payload.bin)"
 ```
+
+`key sign` signs the bytes of its `<data>` argument as given: here, the base64
+text of `payload.bin`.
 
 Confirm on the device side that the private half is genuinely not readable:
 

@@ -34,11 +34,11 @@ require (
 	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674
 	github.com/hashicorp/vault/api v1.23.0
 	github.com/jeremyhahn/go-codec v1.5.1-alpha
-	github.com/jeremyhahn/go-enclave v0.13.0-alpha
+	github.com/jeremyhahn/go-enclave v0.13.17-alpha
 	github.com/jeremyhahn/go-frost v0.3.1-alpha
-	github.com/jeremyhahn/go-luks2 v1.0.3-rc.1
-	github.com/jeremyhahn/go-qrdb v0.59.1-alpha
-	github.com/jeremyhahn/go-qrdb/sdk/go v0.59.1-alpha
+	github.com/jeremyhahn/go-luks2 v1.0.38-alpha
+	github.com/jeremyhahn/go-qrdb v0.59.41-alpha
+	github.com/jeremyhahn/go-qrdb/sdk/go v0.59.41-alpha
 	github.com/jeremyhahn/go-truststrap v0.7.1-alpha
 	github.com/jeremyhahn/go-xkms/sdk/go v0.70.0-alpha
 	github.com/kevinburke/ssh_config v1.6.0
@@ -176,7 +176,7 @@ require (
 	github.com/jackc/pgx/v5 v5.13.0 // indirect
 	github.com/jchv/go-winloader v0.0.0-20250406163304-c1995be93bd1 // indirect
 	github.com/jeremyhahn/go-objstore v0.9.2-alpha // indirect
-	github.com/jeremyhahn/go-quicraft v0.24.3-alpha // indirect
+	github.com/jeremyhahn/go-quicraft v1.0.0-rc.2 // indirect
 	github.com/jeroenrinzema/psql-wire v0.20.0 // indirect
 	github.com/jmespath/go-jmespath v0.4.0 // indirect
 	github.com/klauspost/compress v1.20.4 // indirect

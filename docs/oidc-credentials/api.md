@@ -91,7 +91,7 @@ The single classification is `apierrors.OIDCCredentialClassOf`:
 | NotFound | 404 | `NotFound` | no such credential; unknown tenant |
 | AlreadyExists | 409 | `AlreadyExists` | name taken |
 | PermissionDenied | 403 | `PermissionDenied` | another user's personal credential; another tenant |
-| FailedPrecondition | 409 | `FailedPrecondition` | `relogin_required`, `expired`, no login yet, not refreshable, no device login, flow not supported by the template, lost compare-and-swap, device login denied/expired |
+| FailedPrecondition | 409 | `FailedPrecondition` | `relogin_required`, `expired`, no login yet, not refreshable, no device login, flow not supported by the template, lost compare-and-swap, device login denied/expired, tenant without a barrier of its own |
 | Unavailable | 503 | `Unavailable` | service not configured, barrier sealed, provider unreachable during a forced refresh |
 | DataLoss | 500 | `DataLoss` | an undecodable record |
 

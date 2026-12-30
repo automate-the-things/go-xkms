@@ -154,11 +154,15 @@ knowing before reading the fix:
 The system tenant is not a scope: a system-scoped caller resolves against the
 unscoped backend and sees every key, which is what the control plane needs.
 
-Still outstanding: the FROST paths (`pkg/api/grpc/service_frost.go`, build tag
-`frost`) carry the same inline CN scan. They cannot use this helper as written,
-because `getFrostBackend()` resolves to the concrete key **provider** and so
-unwraps any tenant scoping — the same structural problem as #163. Tracked
-separately rather than guessed at here.
+The FROST operations (build tag `frost`) do not use this helper, because they
+address the FROST key provider directly rather than a backend. They are scoped
+in the service layer instead: each `XKMSService` FROST method that takes a key
+ID resolves it inside the tenant of the caller's identity (`frostKeyAttrs`,
+`pkg/xkms/servicer_frost.go`), so a key held by another tenant answers
+`ErrKeyNotFound`, the same as a key that does not exist. `FrostListKeys`
+returns only the caller's tenant's keys. A platform-scoped caller lists every
+tenant's FROST keys, but a key ID it names resolves in the platform
+namespace.
 
 ## Request and response schemas
 
@@ -179,7 +183,7 @@ Tenant barrier status is the same `BarrierStatus` shape as the system barrier.
 | Condition | REST | gRPC / Unix | MCP |
 |---|---|---|---|
 | success | 200 | `OK` | `result` |
-| caller lacks the route's permission | 403 | `PermissionDenied` | JSON-RPC error with `wire.CodePermissionDenied` (`ErrCodeForbidden`) |
+| caller lacks the route's permission | 403 | `PermissionDenied` | JSON-RPC error `-32003` (`ErrCodeForbidden`) |
 | tenant barrier sealed (from `status`) | 200 | `OK` | `result` |
 | isolation mode not entitled | 403 | `PermissionDenied` | JSON-RPC internal error |
 | quota exceeded | 429 | `ResourceExhausted` | JSON-RPC internal error |

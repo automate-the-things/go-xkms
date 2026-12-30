@@ -281,6 +281,11 @@ dependencies. With the native development packages installed on the host,
 `XKMS_NATIVE_BUILD=1 make build-server` builds in place instead.
 `make build-local` builds the CLI and the `libxkms` shared library.
 
+Each release also carries prebuilt Linux binaries for amd64 and arm64. The ones
+whose names end in `-fips` are the FIPS artifacts:
+Built on the Go Cryptographic Module v1.26.0, NIST certificate 5581, run in its approved mode.
+See [FIPS release artifacts](docs/fips/engineering.md#fips-release-artifacts).
+
 See [deploy/README.md](deploy/README.md) for systemd and OpenRC service installation.
 
 ---

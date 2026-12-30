@@ -949,7 +949,7 @@ The suite is unusually large and deliberately structured:
   so the raw-transport callers use it too:
   `session_transport_simulator_test.go` (the transport-level entry points,
   including a salt key the TPM refuses to flush),
-  `pkg/luks/tpm_bus_simulator_test.go`,
+  `symmetric_psrk_simulator_test.go`,
   `pkg/storage/hardware/tpm2_cert_storage_bus_test.go` and
   `pkg/backend/tpm2/importexport_bus_sim_test.go`. The
   integration counterpart, `test/integration/tpm2/capture_test.go`, runs the

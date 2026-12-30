@@ -38,6 +38,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/testing/fipstest"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -331,6 +332,9 @@ func TestWrapUsesConfiguredSuite(t *testing.T) {
 		t.Run(tc.suite, func(t *testing.T) {
 			mk, _, _ := backendKey(t, tc.curve)
 			p, err := New(t.Context(), Config{Suite: tc.suite, ManifestKey: mk})
+			if tc.aead.ID() == hpke.ChaCha20Poly1305().ID() && !fipstest.OutsideFIPSAfterRefusal(t, err, nil) {
+				return
+			}
 			require.NoError(t, err)
 			require.Equal(t, tc.suite, p.Suite().String())
 

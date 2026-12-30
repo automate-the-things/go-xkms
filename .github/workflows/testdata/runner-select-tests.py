@@ -91,7 +91,9 @@ also fails a case whose curl command line carries the token.
      queue units first, whatever the hosted share, the caps and the other
      events' self-hosted jobs say; hosted is the overflow, only when a job
      that asks for the queue label has waited past OW and longer than the
-     oldest queued hosted job. No label, or another event: unchanged.
+     oldest queued hosted job. A count that cannot be read is no overflow:
+     the queue lists too, with a warning (#3734). No label, an invalid one,
+     or another event: unchanged.
      go-xkms: under the overflow runner_integration keeps the bigdisk-docker
      queue list, as the integration image build does not fit a hosted disk.
 
@@ -701,6 +703,25 @@ case("M9 pull request, the queue label set, hosted below its share: hosted first
 case("M10 merge_group, CI_RUNNER_POOL=hosted: every job hosted, no count", pool(), HOSTED, HOSTED, [], [MF, MO], calls=0, integ=HOSTED, pool="hosted", **MQ)
 case("M11 merge_group, an invalid label, hosted below its share: hosted first, as before",
      pool(h=2), HOSTED, HOSTED, [HF], [MF, MO], integ=HOSTED, event="merge_group", ref=QREF, ql='bad","x')
+# #3734: a count that cannot be read is no overflow.
+R403 = [["runs?status=queued", 403, '{"message":"Resource not accessible by integration"}']]
+MU, MH = "this merge queue run takes the queue runners", "takes the GitHub-hosted default"
+case("M12 merge_group, a 403 on the run list: the queue lists, Integration too, with a warning naming why",
+     R403, QSELF, QSELF_D, ["::warning::runner selection: the Actions API gave no complete run list", "403", MU, V82], [MH, MO], integ=QSELF_D, **MQ)
+case("M13 merge_group, a 500 on a job list: the queue lists, Integration too, with a warning naming why",
+     pool(h=1)[:2] + [["runs/101/jobs", 500, "{}"]], QSELF, QSELF_D,
+     ["::warning::runner selection: the Actions API gave no complete job list", "500", MU, V82], [MH, MO], integ=QSELF_D, **MQ)
+case("M14 merge_group, a job list that cannot be counted: the queue lists, Integration too, with a warning naming why",
+     pool(h=1)[:2] + [["runs/101/jobs", 200, '{"total_count":1,"jobs":[7]}']], QSELF, QSELF_D,
+     ["::warning::runner selection: the job list could not be counted", MU, V82], [MH, MO], integ=QSELF_D, **MQ)
+case("M15 merge_group, the label unset, a 403 on the run list: hosted, as before",
+     R403, HOSTED, HOSTED, ["::warning::", "no complete run list", "403", MH], [MU], integ=HOSTED, event="merge_group", ref=QREF)
+case("M16 merge_group, an invalid label, a 403 on the run list: hosted, as before",
+     R403, HOSTED, HOSTED, ["is not a runner label", "no complete run list", "403", MH], [MU], integ=HOSTED,
+     event="merge_group", ref=QREF, ql='bad","x')
+case("M17 pull request, CI_PR_RUNNER_LABEL set, a 403 on the run list: hosted, as before",
+     R403, HOSTED, HOSTED, ["::warning::", "no complete run list", "403", MH], [MU, "pr-tier"], integ=HOSTED,
+     event="pull_request", head="o/r", ref="refs/pull/1/merge", pl="pr-tier")
 
 # P. v1.88.0 (Tenant Agent order 2026-12-26 03:45Z): CI_PR_RUNNER_LABEL.
 V88 = "ci-template v1.88.0"
