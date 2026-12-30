@@ -2,6 +2,7 @@ package buildgates
 
 import (
 	"fmt"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -27,6 +28,7 @@ const (
 var softhsmStageFloor = []string{
 	"Dockerfile", "Dockerfile.ci", "Dockerfile.cli", "Dockerfile.grpc", "Dockerfile.mcp",
 	"Dockerfile.quic", "Dockerfile.rest", "Dockerfile.server", softhsmReference,
+	"test/integration/acmeadmin/Dockerfile.test", "test/integration/pkcs11/module/Dockerfile",
 }
 
 // softhsmOwnBuild are the Dockerfiles that copy the script from the
@@ -40,10 +42,37 @@ var (
 	dockerArgUse    = regexp.MustCompile(`\$\{(\w+)\}`)
 )
 
-// softhsmStageLines returns the instructions of df's softhsm stage, its base
-// image with the ARG defaults filled in and without its digest, and the
-// problems of the way df builds SoftHSM. A base named by digest is the same
-// image as its tag as long as the tag has not moved.
+// dockerFlags splits the leading --name=value options of an instruction from
+// its other words.
+func dockerFlags(rest string) (flags, words []string) {
+	words = strings.Fields(rest)
+	for len(words) > 0 && strings.HasPrefix(words[0], "--") {
+		flags, words = append(flags, words[0]), words[1:]
+	}
+	return flags, words
+}
+
+// copiesSoftHSMScript reports whether df copies the script from its build
+// context, the repository root. A COPY --from takes it from elsewhere.
+func copiesSoftHSMScript(df string) bool {
+	for _, l := range logicalDockerLines(df) {
+		keyword, rest := instruction(l)
+		flags, words := dockerFlags(rest)
+		if keyword != "COPY" || len(words) < 2 || slices.ContainsFunc(flags, func(f string) bool { return strings.HasPrefix(f, "--from=") }) {
+			continue
+		}
+		if slices.ContainsFunc(words[:len(words)-1], func(w string) bool { return path.Clean(w) == softhsmScript }) {
+			return true
+		}
+	}
+	return false
+}
+
+// softhsmStageLines returns the instructions of df's softhsm stage, its FROM
+// with the platform and the full image reference, the ARG defaults filled in,
+// and the problems of the way df builds SoftHSM. A base with a digest and the
+// same tag without one are two references: the tag can move, and the layers
+// then differ.
 func softhsmStageLines(name, df string) (stage, problems []string) {
 	args := map[string]string{}
 	current, copied := "", false
@@ -55,17 +84,19 @@ func softhsmStageLines(name, df string) (stage, problems []string) {
 				args[k] = v
 			}
 		case "FROM":
-			fields := strings.Fields(rest)
+			flags, words := dockerFlags(rest)
 			current = fmt.Sprintf("the unnamed stage of line %d", l.n)
-			if len(fields) == 3 && strings.EqualFold(fields[1], "AS") {
-				current = fields[2]
+			if len(words) == 3 && strings.EqualFold(words[1], "AS") {
+				current = words[2]
 			}
 			if current == softhsmStage {
-				base := dockerArgUse.ReplaceAllStringFunc(fields[0], func(use string) string {
-					return args[dockerArgUse.FindStringSubmatch(use)[1]]
-				})
-				base, _, _ = strings.Cut(base, "@")
-				stage = append(stage, "FROM "+base)
+				base := strings.Join(append(flags, words[0]), " ")
+				stage = append(stage, "FROM "+dockerArgUse.ReplaceAllStringFunc(base, func(use string) string {
+					if v, ok := args[dockerArgUse.FindStringSubmatch(use)[1]]; ok {
+						return v
+					}
+					return use // set by BuildKit or the build, such as TARGETPLATFORM
+				}))
 				continue
 			}
 		}
@@ -76,7 +107,7 @@ func softhsmStageLines(name, df string) (stage, problems []string) {
 		if softhsmBuildRun.MatchString(rest) {
 			problems = append(problems, fmt.Sprintf("%s:%d: %s builds SoftHSM outside the shared %s stage: it is compiled again for this image", name, l.n, current, softhsmStage))
 		}
-		if keyword == "COPY" && strings.HasPrefix(rest, "--from="+softhsmStage+" ") {
+		if flags, _ := dockerFlags(rest); keyword == "COPY" && slices.Contains(flags, "--from="+softhsmStage) {
 			copied = true
 		}
 	}
@@ -110,7 +141,7 @@ func TestSoftHSMIsCompiledInOneSharedStage(t *testing.T) {
 	var checked []string
 	for _, f := range files {
 		df := readCacheFile(t, f)
-		if !strings.Contains(df, "\nCOPY "+softhsmScript+" ") || slices.Contains(softhsmOwnBuild, f) {
+		if !copiesSoftHSMScript(df) || slices.Contains(softhsmOwnBuild, f) {
 			continue
 		}
 		checked = append(checked, f)
@@ -135,19 +166,19 @@ func TestSoftHSMStageChecksCatchARegression(t *testing.T) {
 	const (
 		stage = "RUN apt-get install -y autoconf\nCOPY scripts/build-softhsm.sh /build/build-softhsm.sh\nRUN DESTDIR=/build/softhsm-install sh /build/build-softhsm.sh\n"
 		final = "FROM debian\nCOPY --from=softhsm /build/softhsm-install/ /\n"
-		good  = "FROM golang:1 AS softhsm\n" + stage + final
+		good  = "FROM golang:1@sha256:abc AS softhsm\n" + stage + final
 	)
 	want, problems := softhsmStageLines("f", good)
 	if len(problems) != 0 {
 		t.Fatalf("a correct Dockerfile fails: %v", problems)
 	}
 	for name, df := range map[string]string{
-		"the same":           good,
-		"other comments":     "# a comment\n" + good,
-		"the base by ARG":    "ARG GO_IMAGE=golang:1@sha256:abc\nFROM ${GO_IMAGE} AS softhsm\n" + stage + final,
-		"a stage before":     "FROM golang:1 AS builder\nRUN go build ./...\n" + good,
-		"a lower-case as":    strings.Replace(good, " AS ", " as ", 1),
-		"the base by digest": strings.Replace(good, "golang:1 ", "golang:1@sha256:def ", 1),
+		"the same":        good,
+		"a linked copy":   strings.Replace(good, "COPY --from=softhsm", "COPY --link --from=softhsm --chown=a:b", 1),
+		"other comments":  "# a comment\n" + good,
+		"the base by ARG": "ARG GO_IMAGE=golang:1@sha256:abc\nFROM ${GO_IMAGE} AS softhsm\n" + stage + final,
+		"a stage before":  "FROM golang:1 AS builder\nRUN go build ./...\n" + good,
+		"a lower-case as": strings.Replace(good, " AS ", " as ", 1),
 	} {
 		if p := softhsmStageProblems("f", df, want); len(p) != 0 {
 			t.Errorf("%s fails: %v", name, p)
@@ -155,6 +186,10 @@ func TestSoftHSMStageChecksCatchARegression(t *testing.T) {
 	}
 	for name, df := range map[string]string{
 		"another base":            strings.Replace(good, "golang:1", "golang:2", 1),
+		"another digest":          strings.Replace(good, "sha256:abc", "sha256:def", 1),
+		"no digest":               strings.Replace(good, "@sha256:abc", "", 1),
+		"another digest by ARG":   "ARG GO_IMAGE=golang:1@sha256:def\nFROM ${GO_IMAGE} AS softhsm\n" + stage + final,
+		"a platform":              strings.Replace(good, "FROM golang", "FROM --platform=linux/arm64 golang", 1),
 		"another package":         strings.Replace(good, "autoconf", "autoconf automake", 1),
 		"an ENV before the build": strings.Replace(good, "RUN apt-get", "ENV A=b\nRUN apt-get", 1),
 		"built in the builder":    "FROM golang:1 AS builder\n" + stage + "FROM debian\nCOPY --from=builder /build/softhsm-install/ /\n",
@@ -163,6 +198,36 @@ func TestSoftHSMStageChecksCatchARegression(t *testing.T) {
 	} {
 		if p := softhsmStageProblems("f", df, want); len(p) == 0 {
 			t.Errorf("%s passed", name)
+		}
+	}
+}
+
+// TestSoftHSMStageReadsFROMAndCOPYOptions: a stage with a platform is found and
+// compared by it, and a COPY of the script is found with its options.
+func TestSoftHSMStageReadsFROMAndCOPYOptions(t *testing.T) {
+	const rest = " golang:1 AS softhsm\nRUN true\nFROM debian\nCOPY --from=softhsm /a /\n"
+	stages := map[string]string{}
+	for _, platform := range []string{"linux/amd64", "linux/arm64", "${BUILDPLATFORM}", "${TARGETPLATFORM}"} {
+		stage, problems := softhsmStageLines("f", "FROM --platform="+platform+rest)
+		if len(problems) != 0 || len(stage) != 2 {
+			t.Errorf("platform %s: stage %q, problems %v", platform, stage, problems)
+			continue
+		}
+		if other, ok := stages[stage[0]]; ok {
+			t.Errorf("platforms %s and %s both read as %q", other, platform, stage[0])
+		}
+		stages[stage[0]] = platform
+	}
+	for line, want := range map[string]bool{
+		"COPY scripts/build-softhsm.sh /build/":                            true,
+		"COPY --link --chmod=0755 scripts/build-softhsm.sh /build/":        true,
+		"COPY scripts/apk-mirror.sh ./scripts/build-softhsm.sh /build/":    true,
+		"COPY --from=softhsm-pin build-softhsm.sh /build/build-softhsm.sh": false,
+		"COPY --link --from=other scripts/build-softhsm.sh /build/":        false,
+		"COPY scripts/apk-mirror.sh scripts/build-softhsm.sh":              false,
+	} {
+		if got := copiesSoftHSMScript("FROM golang:1\n" + line + "\n"); got != want {
+			t.Errorf("%s: read as a copy of the script from the context: %t; want %t", line, got, want)
 		}
 	}
 }
