@@ -199,6 +199,9 @@ func finalizeAdminModule(srv *server.Server, acme *acmeServer, logger *slog.Logg
 		}
 	}
 	xkmsService.SetTenantRecords(adminSvc)
+	// A tenant's inspection authority signs under the crypto policies every
+	// other issuer signs under.
+	adminSvc.SetIssuerSignaturePolicy(xkmsService.PermitIssuerSignature)
 	adminSvc.SetFirstAdminBinder(xkmsService.FirstAdminBinder)
 
 	handlers := admin.NewHandlers(adminSvc, logger)

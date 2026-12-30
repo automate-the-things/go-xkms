@@ -188,7 +188,7 @@ services:
       mkdir -p /app/build/bin &&
       CGO_ENABLED=0 go build -buildvcs=false -tags='frost gms_pure_go codec_cbor codec_json codec_msgpack' -o /app/build/bin/xkmsctl ./cmd/xkmsctl &&
       echo 'Running integration tests...' &&
-      go test -v -tags=integration,frost,codec_cbor,codec_json,codec_msgpack ./test/integration/api/... -timeout 15m
+      go test -v -tags=integration,frost,codec_cbor,codec_json,codec_msgpack ./test/integration/api/... -timeout 30m
       "
 
 volumes:

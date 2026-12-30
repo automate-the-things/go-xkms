@@ -1,0 +1,1 @@
+- **For embedders, go-enclave refuses two misuses with typed errors (#3616):** `NewMemory` and `Allocator.New` refuse a frozen source with `ErrSourceReadOnly`, and `WithBytes(nil)` on a destroyed enclave returns `ErrEnclaveDestroyed`.

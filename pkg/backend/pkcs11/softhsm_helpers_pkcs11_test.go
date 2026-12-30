@@ -16,6 +16,8 @@
 package pkcs11
 
 import (
+	"os/exec"
+	"path/filepath"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/secrettest"
@@ -48,6 +50,62 @@ func newProvisionedBackend(t *testing.T, label string) *Backend {
 	t.Cleanup(func() { require.NoError(t, b.Close()) })
 
 	return b
+}
+
+// buildModuleFixture compiles the PKCS#11 module testdata/source into a shared
+// object private to the test and returns its path.
+func buildModuleFixture(t *testing.T, source string) string {
+	t.Helper()
+
+	module := filepath.Join(t.TempDir(), "libfixture.so")
+	cmd := exec.Command("cc", "-shared", "-fPIC", "-o", module,
+		"-I", filepath.Join("..", "..", "..", "cmd", "pkcs11-module", "include"),
+		filepath.Join("testdata", source), "-ldl")
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "building the module fixture %s: %s", source, out)
+	return module
+}
+
+// NewProvisionedBackend is newProvisionedBackend for the package's external
+// tests, which drive the backend through the service.
+func NewProvisionedBackend(t *testing.T, label string) *Backend {
+	t.Helper()
+	return newProvisionedBackend(t, label)
+}
+
+// GenerateForeignSecretKey puts a 256-bit AES key on b's token the way other
+// software does: under a CKA_LABEL and CKA_ID of the caller's choice, each left
+// out when empty.
+func GenerateForeignSecretKey(t *testing.T, b *Backend, label, id string) pkcs11.ObjectHandle {
+	t.Helper()
+	return generateForeignSecretKey(t, b, pkcs11.CKM_AES_KEY_GEN, pkcs11.CKK_AES, label, id)
+}
+
+// generateForeignSecretKey is GenerateForeignSecretKey for a 256-bit key of
+// any CKA_KEY_TYPE.
+func generateForeignSecretKey(t *testing.T, b *Backend, mechanism, keyType uint, label, id string) pkcs11.ObjectHandle {
+	t.Helper()
+	template := []*pkcs11.Attribute{
+		pkcs11.NewAttribute(pkcs11.CKA_CLASS, pkcs11.CKO_SECRET_KEY),
+		pkcs11.NewAttribute(pkcs11.CKA_KEY_TYPE, keyType),
+		pkcs11.NewAttribute(pkcs11.CKA_TOKEN, true),
+		pkcs11.NewAttribute(pkcs11.CKA_VALUE_LEN, uint(32)),
+		pkcs11.NewAttribute(pkcs11.CKA_ENCRYPT, true),
+		pkcs11.NewAttribute(pkcs11.CKA_DECRYPT, true),
+	}
+	if label != "" {
+		template = append(template, pkcs11.NewAttribute(pkcs11.CKA_LABEL, label))
+	}
+	if id != "" {
+		template = append(template, pkcs11.NewAttribute(pkcs11.CKA_ID, []byte(id)))
+	}
+	var handle pkcs11.ObjectHandle
+	require.NoError(t, b.pool.WithSession(func(session pkcs11.SessionHandle) error {
+		var err error
+		handle, err = b.p11ctx.GenerateKey(session, []*pkcs11.Mechanism{pkcs11.NewMechanism(mechanism, nil)}, template)
+		return err
+	}))
+	return handle
 }
 
 // openIntrospectionSession opens a read-only session on the backend's own

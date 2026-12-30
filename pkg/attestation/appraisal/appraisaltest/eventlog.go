@@ -37,6 +37,9 @@ type LogEvent struct {
 	PCR    uint32
 	Digest []byte
 	Data   []byte
+	// Type is the TCG event type the record carries, EV_POST_CODE when zero.
+	// The replay does not prove it either.
+	Type uint32
 	// StartupLocality, when set, makes the event a StartupLocality
 	// EV_NO_ACTION on PCR 0 recording this locality; PCR and Digest are
 	// ignored. The PCR values returned treat it as setting PCR 0's value,
@@ -95,8 +98,12 @@ func BootEventLogBank(hash crypto.Hash, events []LogEvent) ([]byte, map[uint32][
 		if len(ev.Data) > 0 {
 			data = ev.Data
 		}
+		eventType := evPostCode
+		if ev.Type != 0 {
+			eventType = ev.Type
+		}
 		log = binary.LittleEndian.AppendUint32(log, ev.PCR)
-		log = binary.LittleEndian.AppendUint32(log, evPostCode)
+		log = binary.LittleEndian.AppendUint32(log, eventType)
 		log = binary.LittleEndian.AppendUint32(log, 1) // one digest
 		log = binary.LittleEndian.AppendUint16(log, alg)
 		log = append(log, ev.Digest...)

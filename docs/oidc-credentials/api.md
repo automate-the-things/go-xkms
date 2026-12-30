@@ -1,6 +1,6 @@
 # OIDC Credentials — API
 
-> **Status: NORMATIVE** · Feature: `oidc-credentials` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `oidc-credentials` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 Design: [`architecture.md`](architecture.md). Service:
 `pkg/oidc/credential.Service`, reached only through `XKMSService`
@@ -91,8 +91,8 @@ The single classification is `apierrors.OIDCCredentialClassOf`:
 | NotFound | 404 | `NotFound` | no such credential; unknown tenant |
 | AlreadyExists | 409 | `AlreadyExists` | name taken |
 | PermissionDenied | 403 | `PermissionDenied` | another user's personal credential; another tenant |
-| FailedPrecondition | 409 | `FailedPrecondition` | `relogin_required`, `expired`, no login yet, not refreshable, no device login, flow not supported by the template, lost compare-and-swap, device login denied/expired |
-| Unavailable | 503 | `Unavailable` | service not configured, barrier sealed, provider unreachable during a forced refresh |
+| FailedPrecondition | 409 | `FailedPrecondition` | `relogin_required`, `expired`, no login yet, not refreshable, no device login, flow not supported by the template, lost compare-and-swap, device login denied/expired, tenant without a barrier of its own |
+| Unavailable | 503 | `Unavailable` | service not configured, barrier sealed, a refresh that failed without a rejection (provider unreachable), a device login the provider did not start |
 | DataLoss | 500 | `DataLoss` | an undecodable record |
 
 MCP maps the classes through its shared table (FailedPrecondition and
@@ -105,9 +105,12 @@ DataLoss answer the JSON-RPC internal-error code with the message).
   `auth.json` for an `OIDCAccessToken`; `ParseCodexAuth` reads one for import;
   `BuildOIDCCredentialService` and `OIDCCredentialService` serve an
   embedding host.
+- **Go, embedded** (`sdk/go/oidc/credential`): `New` builds the credential
+  service in process; `RegistryBarriers` supplies the tenant barriers.
+
 - **TypeScript** (`sdk/ts`): `client.oidcCredentials.{list, create, get,
   delete, importTokens, refresh, getAccessToken, startDeviceLogin,
   pollDeviceLogin, waitForDeviceLogin}`.
 
-The web console advertises the feature as the `oidc_credentials` capability
-of `GET /api/v1/capabilities`.
+A client such as the web console finds out whether the server serves the
+feature from the `oidc_credentials` capability of `GET /api/v1/capabilities`.
