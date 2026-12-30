@@ -552,8 +552,14 @@ package except `pkg/pkcs11/...` and `pkg/ssh/console`:
 | Package | Failing | Reason |
 |---|---|---|
 | `pkg/acme/client` | 5 (`TestDeviceAttestDICE*`) | Need the tfwsim simulator, which runs only in CI; not a FIPS failure |
+| `pkg/acme/linter` | 8 (each test that lints a certificate) | `github.com/zmap/zcrypto` panics on MD5, see [the blockers below](#known-blockers-outside-this-repositorys-control) |
+| `pkg/acme/issuance` | 2 (`TestIssueWithZlint*`) | The same panic, through the pre-signing lint |
+| `pkg/acme/server/handlers` | 10 (the finalize tests that reach the lint) | The same panic; attested device issuance is among them |
+| `cmd/xkmsd` | 2 (`TestStartACMEServer_IssuesCertificateOverHTTP01`, `TestACME_SVIDOrderUnderTenantCA`) | The same panic: both finalize an ACME order |
 
-Every other root package passes under `fips140=only`.
+The last four rows count the tests that reach the panic, each run in a process
+of its own, because the first panic ends a whole package run. They were measured after the sweep, so
+this table does not show that every package it leaves out passes.
 
 ## Panics the stdlib raises instead of returning an error
 
@@ -617,13 +623,20 @@ version passes it.
 
 `make test-tpm2-simulator-fips` runs, under `GODEBUG=fips140=only`, the
 simulator suites of `pkg/tpm2` and `pkg/backend/tpm2`, all of `pkg/ca` (EK, AK,
-IDevID, LAK and device enrollment issuance included) and the
-`pkg/acme/server/handlers` tests named for TCG, EK, AK, IDevID, endorse-01 or
-enrollment. CI runs it in the coverage job's lanes part
-(`make coverage-lanes`), and `internal/buildgates`
-(`TestTPM2FIPSSuiteIsWired`) checks that wiring. The target does not run
-`pkg/xkms`, so CI does not cover that package's TPM simulator tests in
-FIPS-only mode.
+IDevID, LAK and device enrollment issuance included), all of `pkg/xkms` (the
+service on a TPM backend) and the `pkg/acme/server/handlers` tests named for
+TCG issuance, endorse-01, enrollment, device attestation, or the compliance
+hooks over PCRs, quotes, event logs and device profiles
+(`TPM2_FIPS_HANDLER_TESTS` in the Makefile). CI runs it in the coverage job's
+lanes part (`make coverage-lanes`), and `internal/buildgates`
+(`TestTPM2FIPSSuiteIsWired`) checks that wiring, the `tpm_simulator` tag and
+the handler tests selected included.
+
+The target does not cover attested device issuance through ACME: finalizing
+such an order reaches the pre-signing lint, which panics in this mode (see
+[the blockers below](#known-blockers-outside-this-repositorys-control)), so
+`TestFinalizeIssuesAnAttestedDeviceIdentityUnderThePrivatePKILint` is not among
+the tests it selects.
 
 ## Known blockers outside this repository's control
 
@@ -705,7 +718,7 @@ lists every GCM site and how each one behaves in that mode (#23).
 
 | Site | Behaviour under `fips140=only` |
 |---|---|
-| Azure Key Vault symmetric encrypt ([azurekv_symmetric.go:377](../../pkg/backend/azurekv/azurekv_symmetric.go#L377)) | Module nonce. A caller nonce is refused with `ErrArbitraryIVGCMUnavailable`. |
+| Azure Key Vault symmetric encrypt ([azurekv_symmetric.go:382](../../pkg/backend/azurekv/azurekv_symmetric.go#L382)) | Module nonce. A caller nonce is refused with `ErrArbitraryIVGCMUnavailable`. |
 | TPM symmetric encrypt ([symmetric.go:416](../../pkg/tpm2/symmetric.go#L416)) | Same. |
 | Symmetric key provider ([backend.go:899](../../pkg/keyprovider/symmetric/backend.go#L899)) | Same. |
 | Vault BYOK import ([vault_importexport.go:183](../../pkg/backend/vault/vault_importexport.go#L183)) | Vault's BYOK wrap fixes a zero nonce, so the import is refused with `ErrArbitraryIVGCMUnavailable` before `cipher.NewGCM` runs. |
