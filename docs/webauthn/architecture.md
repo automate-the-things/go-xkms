@@ -1,6 +1,6 @@
 # WebAuthn Relying Party — Architecture
 
-> **Status: NORMATIVE** · Feature: `webauthn` · Repo: `go-xkms` · Last verified: 2026-10-08
+> **Status: NORMATIVE** · Feature: `webauthn` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## The problem
 
@@ -14,7 +14,7 @@ implements a second one.
 
 ## Shape chosen: a service over three pluggable stores
 
-`pkg/webauthn.Service` (`service.go:43`) holds the ceremony logic. Everything it
+`pkg/webauthn.Service` (`service.go:57`) holds the ceremony logic. Everything it
 persists goes through three interfaces (`interfaces.go`), so the same relying
 party runs against memory in tests and against go-qrdb in production:
 
@@ -22,14 +22,22 @@ party runs against memory in tests and against go-qrdb in production:
 type UserStore interface {
 	GetByID(ctx, userID []byte) (User, error)
 	GetByEmail(ctx, email string) (User, error)
+	GetByUsername(ctx, username string) (User, error)
 	Create(ctx, email, displayName string) (User, error)
 	Save(ctx, user User) error
+	Delete(ctx, userID []byte) error
 }
 
 type SessionStore interface {
 	Save(ctx, data *webauthn.SessionData) (string, error)
 	Get(ctx, sessionID string) (*webauthn.SessionData, error)
+	Take(ctx, sessionID string) (*webauthn.SessionData, error)
 	Delete(ctx, sessionID string) error
+}
+
+type ScopedSessionStore interface {
+	SessionStore
+	SaveScoped(ctx, scope string, data *webauthn.SessionData) (string, error)
 }
 
 type CredentialStore interface {
@@ -37,8 +45,16 @@ type CredentialStore interface {
 	GetByUserID(ctx, userID []byte) ([]*Credential, error)
 	GetByCredentialID(ctx, credID []byte) (*Credential, error)
 	Update(ctx, cred *Credential) error
+	UpdateSignCount(ctx, cred *Credential, checked uint32) error
+	Delete(ctx, credID []byte) error
+	DeleteByUserID(ctx, userID []byte) error
 }
 ```
+
+Registration needs a `ScopedSessionStore`, which keeps the sessions of the
+public, invitation and add-passkey ceremonies apart. With a plain
+`SessionStore`, every registration ceremony fails with
+`ErrRegistrationSessionsUnscoped`.
 
 Token issuance is a fourth seam:
 
@@ -47,6 +63,7 @@ type JWTGenerator interface {
 	GenerateToken(ctx, user User) (string, error)
 }
 type TokenPairGenerator interface {
+	JWTGenerator
 	GenerateTokenPair(ctx, user User) (access, refresh string, err error)
 }
 ```
@@ -60,7 +77,9 @@ exist without forcing every embedder to supply refresh tokens.
 Implementations shipped, one per interface: `qrdb_userstore.go` (users are
 go-qrdb's, through `go-qrdb/sdk/go`), `credential_store.go` (credentials are
 go-qrdb DAO entities on the DAO factory the composition root injects) and
-`session_store.go` (sessions, in memory). Tests run the same stores on a real
+`session_store.go` (sessions, in memory). When `LegacyDAOFactory` is set,
+credentials kept there by an earlier release stay readable and removable, and
+new ones go to the tenant store (`tenant_credential_store.go`). Tests run the same stores on a real
 in-process DAO factory over a memory store.
 
 Rejected alternatives:
@@ -94,7 +113,7 @@ This is capability row **"WebAuthn relying party" (tier 1)**; SDK access is
 registration (first passkey, unauthenticated):
   client → POST /api/v1/webauthn/registration/begin
              → Service.BeginRegistration(ctx, email, displayName)
-               → refused (403 registration_refused) if the account has a credential
+               → refused (403 registration_refused) if the account already exists
                → SessionStore.Save   → sessionID
              ← CredentialCreation options
 

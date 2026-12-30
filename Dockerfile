@@ -149,7 +149,9 @@ RUN mkdir -p /workspace \
     /data/storage/tenant-volumes \
     /app/build/bin \
     /var/run/xkms \
+    /tmp/go-cache \
     && chown -R testuser:testuser /workspace \
+    && chown -R testuser:testuser /tmp/go-cache \
     && chown -R testuser:testuser /var/lib/softhsm \
     && chown -R testuser:testuser /var/lib/swtpm \
     && chown -R testuser:testuser /etc/softhsm \

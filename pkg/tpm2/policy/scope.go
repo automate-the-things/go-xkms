@@ -42,9 +42,15 @@ const (
 	authorityCNPrefix = "tpm-policy-authority-"
 )
 
+// errModeChangeUnfinished refuses to open the TPM of a scope whose mode change
+// failed part way, or to assign an object to it: some of its TPM resources are
+// gone. SetMode finishes the change.
+var errModeChangeUnfinished = errors.New("tpmpolicy: the tenant's TPM mode change did not finish; set the TPM mode again")
+
 // ScopeTPM is where a scope's TPM objects live: the TPM, the storage parent
 // to create and load them under, and the key store holding their blobs. The
-// caller closes it when done, which flushes a shared tenant's storage key.
+// caller closes it when done, which wipes the password of a shared tenant's
+// storage key.
 //
 //   - system scope: the physical TPM, the Platform SRK, the physical key
 //     store;
@@ -60,22 +66,25 @@ type ScopeTPM struct {
 	// TPM is the TPM holding the scope's objects.
 	TPM *pkgtpm2.TPM2
 
-	// Parent is the storage parent of the scope's objects, loaded.
+	// Parent is the storage parent of the scope's objects. A shared
+	// tenant's storage key is not loaded in the TPM: its TPMAttributes hold
+	// its blobs, and each operation of TPM loads it under the operation lock
+	// and flushes it before it frees the lock.
 	Parent *types.KeyAttributes
 
 	// Keys stores the blobs of the scope's objects.
 	Keys store.KeyBackend
 
-	// release flushes the loaded storage key a shared tenant's ScopeTPM
-	// owns; nil when Parent is persistent.
+	// release wipes the password of the storage key a shared tenant's
+	// ScopeTPM owns; nil when Parent is persistent.
 	release func() error
 }
 
-// Close releases the ScopeTPM's loaded parent. A TPM holds only a few
-// transient objects at once (three on the reference simulator, and three per
-// connection through the Linux kernel's resource manager), so a tenant's
-// storage key is loaded only while it is used. Close is safe to call more
-// than once.
+// Close releases the ScopeTPM's parent, which no longer authorizes anything
+// afterwards. It has nothing to flush: a TPM holds only a few transient
+// objects at once (three on the reference simulator, and three per connection
+// through the Linux kernel's resource manager), so an open ScopeTPM keeps
+// none of them. Close is safe to call more than once.
 func (t *ScopeTPM) Close() error {
 	if t.release == nil {
 		return nil
@@ -92,7 +101,7 @@ type scopeState struct {
 	mu   sync.Mutex
 
 	// tpm and secrets are set once the scope is opened in this process. A
-	// shared tenant's tpm.Parent is its storage key, loaded only while an
+	// shared tenant's tpm.Parent is its storage key, set only while an
 	// operation holds mu and nil otherwise.
 	tpm     *ScopeTPM
 	secrets *scopeSecrets
@@ -114,7 +123,7 @@ func (st *scopeState) tenantID() string {
 }
 
 // hasStorageKey reports whether the scope's parent is a tenant storage key
-// that must be loaded for use, rather than a persistent SRK.
+// that each operation loads for its use, rather than a persistent SRK.
 func (st *scopeState) hasStorageKey() bool {
 	return st.tpm != nil && st.conn == nil && !st.isSystem()
 }
@@ -145,7 +154,7 @@ func scopeName(tenant string) (string, error) {
 }
 
 // lockScope returns tenant's scope state, locked, and its unlock function,
-// which also flushes the storage key the operation loaded.
+// which also releases the storage key the operation used.
 func (s *Service) lockScope(tenant string) (*scopeState, func(), error) {
 	name, err := scopeName(tenant)
 	if err != nil {
@@ -160,22 +169,19 @@ func (s *Service) lockScope(tenant string) (*scopeState, func(), error) {
 	s.statesMu.Unlock()
 	st.mu.Lock()
 	unlock := func() {
-		if err := s.unloadParent(st); err != nil {
-			s.logger.Error("tpmpolicy: failed to flush a tenant storage key",
-				slog.String("scope", st.name), slog.Any("error", err))
-		}
+		st.releaseParent()
 		st.mu.Unlock()
 	}
 	return st, unlock, nil
 }
 
-// loadParent loads a shared tenant's storage key into st.tpm.Parent for the
+// readParent reads a shared tenant's storage key into st.tpm.Parent for the
 // operation holding st.mu. Other scopes' parents are persistent.
-func (s *Service) loadParent(st *scopeState) error {
+func (s *Service) readParent(st *scopeState) error {
 	if !st.hasStorageKey() || st.tpm.Parent != nil {
 		return nil
 	}
-	parent, err := s.loadStorageKey(st, st.tpm.Keys)
+	parent, err := s.readStorageKey(st, st.tpm.Keys)
 	if err != nil {
 		return err
 	}
@@ -183,23 +189,14 @@ func (s *Service) loadParent(st *scopeState) error {
 	return nil
 }
 
-// unloadParent flushes the storage key loadParent loaded.
-func (s *Service) unloadParent(st *scopeState) error {
+// releaseParent forgets the storage key readParent read and wipes its
+// password. The TPM holds nothing of it between operations.
+func (st *scopeState) releaseParent() {
 	if !st.hasStorageKey() || st.tpm.Parent == nil {
-		return nil
+		return
 	}
-	parent := st.tpm.Parent
+	st.tpm.Parent.Password.Clear()
 	st.tpm.Parent = nil
-	return s.flush(st.name, parent)
-}
-
-// flush flushes a loaded storage key from the physical TPM.
-func (s *Service) flush(scope string, key *types.KeyAttributes) error {
-	_, err := tpm2.FlushContext{FlushHandle: key.TPMAttributes.Handle}.Execute(s.tpm.Transport())
-	if err != nil {
-		return &TPMError{Scope: scope, Op: "flush storage key", Err: err}
-	}
-	return nil
 }
 
 // defaultMode is the mode a scope is created with on first use: the system
@@ -240,10 +237,13 @@ func (s *Service) ScopeTPM(ctx context.Context, tenant string) (*ScopeTPM, error
 	}
 	scopeTPM := *st.tpm
 	if st.hasStorageKey() {
-		// The loaded storage key passes to the caller, whose Close flushes it.
+		// The storage key passes to the caller, whose Close releases it.
 		parent := st.tpm.Parent
 		st.tpm.Parent = nil
-		scopeTPM.release = func() error { return s.flush(st.name, parent) }
+		scopeTPM.release = func() error {
+			parent.Password.Clear()
+			return nil
+		}
 	}
 	return &scopeTPM, nil
 }
@@ -289,6 +289,11 @@ func (s *Service) requireTPM(ctx context.Context, tenant string) (string, error)
 //
 // Leaving vtpm mode stops the tenant's vTPM but keeps its state and state
 // key, so returning to vtpm mode resumes the same vTPM.
+//
+// A change that fails part way leaves a scope that refuses every operation
+// that opens its TPM, and new assignments; its recorded policies and
+// assignments can still be read. The next SetMode, to any mode, finishes
+// removing it and creates the new one.
 func (s *Service) SetMode(ctx context.Context, tenant string, mode Mode, ownerAuth []byte) error {
 	if _, ok := modes[mode]; !ok {
 		return &InvalidModeError{Mode: string(mode)}
@@ -311,10 +316,11 @@ func (s *Service) SetMode(ctx context.Context, tenant string, mode Mode, ownerAu
 	if found {
 		current = scope.Mode
 	}
+	unfinished := found && scope.removing
 	switch {
-	case found && current == mode:
+	case found && current == mode && !unfinished:
 		return nil
-	case current != mode:
+	case current != mode || unfinished:
 		// Objects may be recorded before the scope itself exists, so the
 		// check does not depend on finding a scope record.
 		if err := s.registry.refuseIfPopulated(ctx, st.name); err != nil {
@@ -348,7 +354,7 @@ func (s *Service) load(ctx context.Context, st *scopeState, ownerAuth []byte) (*
 		return scope, nil
 	}
 	if st.tpm != nil {
-		return scope, s.loadParent(st)
+		return scope, s.readParent(st)
 	}
 	if err := s.open(ctx, st, scope); err != nil {
 		return nil, err
@@ -372,24 +378,46 @@ func (s *Service) loadActive(ctx context.Context, st *scopeState, ownerAuth []by
 	return scope, nil
 }
 
-// open unseals an existing scope's secrets and opens its TPM. The caller
-// holds st.mu.
+// open unseals an existing scope's secrets and opens its TPM. It refuses a
+// scope whose mode change did not finish. The caller holds st.mu.
 func (s *Service) open(ctx context.Context, st *scopeState, scope *Scope) error {
+	if scope.removing {
+		return &TPMError{Scope: st.name, Op: "open", Err: errModeChangeUnfinished}
+	}
+	return s.openWith(ctx, st, scope, s.openTPM)
+}
+
+// openWith unseals an existing scope's secrets and opens its TPM with
+// openTPM. The caller holds st.mu.
+func (s *Service) openWith(ctx context.Context, st *scopeState, scope *Scope, openTPM func(context.Context, *scopeState, Mode) error) error {
 	secrets, err := s.unsealSecrets(ctx, st.name, scope.SealedSecrets)
 	if err != nil {
 		return err
 	}
 	st.secrets = secrets
-	if err := s.openTPM(ctx, st, scope.Mode); err != nil {
+	if err := openTPM(ctx, st, scope.Mode); err != nil {
 		st.secrets = nil
 		return err
 	}
 	return nil
 }
 
-// openTPM sets st.tpm for a scope of mode whose secrets are set. A shared
-// tenant's storage key must already exist.
+// openTPM sets st.tpm for a scope of mode whose secrets are set, and reads a
+// shared tenant's storage key, which must already exist, from its key store.
 func (s *Service) openTPM(ctx context.Context, st *scopeState, mode Mode) error {
+	if err := s.attachTPM(ctx, st, mode); err != nil {
+		return err
+	}
+	if err := s.readParent(st); err != nil {
+		st.tpm = nil
+		return err
+	}
+	return nil
+}
+
+// attachTPM sets st.tpm like openTPM, but does not read a shared tenant's
+// storage key, which a mode change that failed may already have deleted.
+func (s *Service) attachTPM(ctx context.Context, st *scopeState, mode Mode) error {
 	switch {
 	case st.isSystem():
 		st.tpm = &ScopeTPM{Scope: st.name, TPM: s.tpm, Parent: s.platformSRK, Keys: s.keys}
@@ -402,10 +430,6 @@ func (s *Service) openTPM(ctx context.Context, st *scopeState, mode Mode) error 
 		return err
 	}
 	st.tpm = &ScopeTPM{Scope: st.name, TPM: s.tpm, Keys: keys}
-	if err := s.loadParent(st); err != nil {
-		st.tpm = nil
-		return err
-	}
 	return nil
 }
 
@@ -499,16 +523,38 @@ func (s *Service) create(ctx context.Context, st *scopeState, mode Mode, ownerAu
 // teardown removes an existing scope's TPM resources before its mode
 // changes: its counter, authorities, storage key and sealed secrets. A vTPM
 // is stopped. The caller holds st.mu and has checked the scope is empty.
-func (s *Service) teardown(ctx context.Context, st *scopeState, scope *Scope, ownerAuth []byte) error {
+//
+// The scope is recorded as being removed first, so a teardown that fails can
+// be repeated: a resource that is already gone counts as removed. A failure
+// releases the open scope, so its next use reads that record. The counter is
+// the first resource removed; when that fails nothing is lost, and the scope
+// stays in use.
+func (s *Service) teardown(ctx context.Context, st *scopeState, scope *Scope, ownerAuth []byte) (err error) {
 	if scope.Mode == ModeNone {
 		return nil
 	}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, s.release(st))
+		}
+	}()
 	if st.tpm == nil {
-		if err := s.open(ctx, st, scope); err != nil {
+		if err := s.openWith(ctx, st, scope, s.attachTPM); err != nil {
 			return err
 		}
 	}
-	if err := s.undefineIndex(st, tpm2.TPMHandle(scope.Counter), ownerAuth); err != nil {
+	started := scope.removing
+	if !started {
+		scope.removing = true
+		if err := s.registry.PutScope(ctx, scope); err != nil {
+			return err
+		}
+	}
+	if err := s.removeCounter(st, scope, ownerAuth); err != nil {
+		if !started {
+			scope.removing = false
+			err = errors.Join(err, s.registry.PutScope(context.WithoutCancel(ctx), scope))
+		}
 		return err
 	}
 	authorities := []*Authority{&scope.Authority}
@@ -538,10 +584,45 @@ func (s *Service) teardown(ctx context.Context, st *scopeState, scope *Scope, ow
 	return s.deleteSealedSecrets(st.name)
 }
 
-// release forgets st's open TPM and secrets: it flushes a shared tenant's
-// loaded storage key, or closes a vTPM connection. The caller holds st.mu.
+// removeCounter deletes the scope's counter, unless an earlier teardown did.
+// A freed NV index is given to the next scope or policy that needs one, so
+// the index is deleted only once it is proven to be this scope's: only the
+// scope's own NV write auth, a random secret, can increment its counter. The
+// increment is harmless when the delete then fails, since reconcile accepts
+// a counter ahead of the scope's epoch.
+func (s *Service) removeCounter(st *scopeState, scope *Scope, ownerAuth []byte) error {
+	index := tpm2.TPMHandle(scope.Counter)
+	failed := func(err error) error {
+		return &TPMError{Scope: st.name, Op: fmt.Sprintf("read NV index 0x%08x", index), Err: err}
+	}
+	rsp, err := tpm2.NVReadPublic{NVIndex: index}.Execute(st.tpm.TPM.Transport())
+	if errors.Is(err, tpm2.TPMRCHandle) {
+		return nil
+	}
+	if err != nil {
+		return failed(err)
+	}
+	public, err := rsp.NVPublic.Contents()
+	if err != nil {
+		return failed(err)
+	}
+	if a := public.Attributes; a.NT != tpm2.TPMNTCounter || !a.AuthWrite || !a.NoDA {
+		return nil
+	}
+	if _, err := s.incrementCounter(st, scope); errors.Is(err, tpm2.TPMRCBadAuth) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	return s.undefineIndex(st, index, ownerAuth)
+}
+
+// release forgets st's open TPM and secrets: it wipes the password of a
+// shared tenant's storage key, or closes a vTPM connection. The caller holds
+// st.mu.
 func (s *Service) release(st *scopeState) error {
-	err := s.unloadParent(st)
+	var err error
+	st.releaseParent()
 	if st.conn != nil {
 		if closeErr := errors.Join(st.tpm.TPM.Close(), st.conn.Close()); closeErr != nil {
 			err = errors.Join(err, &VTPMError{Tenant: st.name, Op: "disconnect", Err: closeErr})
@@ -678,22 +759,47 @@ func (s *Service) createStorageKey(st *scopeState, keys store.KeyBackend) error 
 	return nil
 }
 
-// loadStorageKey loads a shared tenant's storage key and returns its
-// attributes with the loaded handle and Name, ready to parent the tenant's
-// objects. The key stays loaded until the scope is released.
-func (s *Service) loadStorageKey(st *scopeState, keys store.KeyBackend) (*types.KeyAttributes, error) {
+// readStorageKey returns the attributes of a shared tenant's storage key with
+// its blobs and Name, ready to parent the tenant's objects. It does not load
+// the key: a loaded key would hold one of the TPM's three object slots while
+// other operations run, so each operation of pkg/tpm2 loads it for itself.
+func (s *Service) readStorageKey(st *scopeState, keys store.KeyBackend) (*types.KeyAttributes, error) {
+	attrs := s.storageKeyAttrs(st, nil)
+	if err := readKeyBlobs(attrs, keys); err != nil {
+		return nil, &TPMError{Scope: st.name, Op: "load storage key", Err: err}
+	}
 	auth, err := password(st.name, st.secrets.StorageKeyAuth)
 	if err != nil {
 		return nil, err
 	}
-	attrs := s.storageKeyAttrs(st, auth)
-	loaded, err := s.tpm.LoadKeyPair(attrs, nil, keys)
-	if err != nil {
-		return nil, &TPMError{Scope: st.name, Op: "load storage key", Err: err}
-	}
-	attrs.TPMAttributes.Handle = loaded.ObjectHandle
-	attrs.TPMAttributes.Name = loaded.Name
+	attrs.Password = auth
 	return attrs, nil
+}
+
+// readKeyBlobs reads the key's blobs from keys into its TPMAttributes.
+func readKeyBlobs(attrs *types.KeyAttributes, keys store.KeyBackend) error {
+	private, err := keys.Get(attrs, store.FSEXT_PRIVATE_BLOB)
+	if err != nil {
+		return err
+	}
+	publicBlob, err := keys.Get(attrs, store.FSEXT_PUBLIC_BLOB)
+	if err != nil {
+		return err
+	}
+	bPublic := tpm2.BytesAs2B[tpm2.TPMTPublic](publicBlob)
+	public, err := bPublic.Contents()
+	if err != nil {
+		return err
+	}
+	name, err := tpm2.ObjectName(public)
+	if err != nil {
+		return err
+	}
+	attrs.TPMAttributes.PrivateKeyBlob = private
+	attrs.TPMAttributes.BPublic = bPublic
+	attrs.TPMAttributes.Public = *public
+	attrs.TPMAttributes.Name = *name
+	return nil
 }
 
 // authorityCN returns the CN of a scope's policy authority of generation.

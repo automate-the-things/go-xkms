@@ -1,6 +1,6 @@
 # User Onboarding (Enrollment Invitations) — Architecture
 
-> **Status: NORMATIVE** · Feature: `user-onboarding` · Repo: `go-xkms` · Last verified: 2026-09-29
+> **Status: NORMATIVE** · Feature: `user-onboarding` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## The problem
 
@@ -30,7 +30,7 @@ this pending account": the WebAuthn and PIV ceremonies that redemption
 authorizes, since xkms is the canonical home for both (see the repository's
 Layer Ownership). `pkg/xkms/servicer_invite.go` is the orchestration:
 
-- `XKMSService.CreateUser` (`pkg/xkms/servicer_user.go:72`) creates an
+- `XKMSService.CreateUser` (`pkg/xkms/servicer_user.go:102`) creates an
   email-login-key account `LifecyclePending` and mints the invitation in the
   same call, returning the plaintext token exactly once
   (`transport.GetUserResponse.Invite`). A mint failure rolls the account
@@ -50,11 +50,11 @@ redeem the invitation, in that fixed order — see "Ordering" below.
 
 ## Closing the hole: `pkg/webauthn.Service.BeginRegistration`
 
-`BeginRegistration` (`pkg/webauthn/service.go:151`) is the unauthenticated,
-public entry point browsers and the CLI call directly. It now refuses
+`BeginRegistration` (`pkg/webauthn/service.go:230`) is the unauthenticated,
+public entry point of the ordinary registration ceremony. It refuses
 **every** account that existed before the call, whatever its credential
 count: an account with a credential needs `BeginAddCredential` and a session
-(go-xkms#1294, the original ruling); an account with none needs
+(go-xkms#1294, the original decision); an account with none needs
 `BeginInviteRegistration`. The only account `BeginRegistration` may still
 enroll a credential for is one it creates itself, inline, when open
 self-registration is configured (`Config.AllowPublicRegistration`) — the
@@ -69,18 +69,27 @@ invitation names — the account's email is read from the invitation's own
 
 ## Ordering
 
-Both redemption paths bind the credential to the pending account BEFORE
-activating it, and activate the account BEFORE redeeming the invitation:
+Neither redemption path activates an account before its credential is bound,
+and both activate the account BEFORE redeeming the invitation:
 
-1. **Bind.** `FinishInviteRegistration` persists the WebAuthn credential (or
-   `ActivateInvitePIV` binds the SPKI thumbprint) while the account is still
-   `LifecyclePending`.
+1. **Bind.** `FinishInviteRegistration` persists the WebAuthn credential while
+   the account is still `LifecyclePending`.
 2. **Activate.** The account transitions to `LifecycleActive`
    (`XKMSService.activateInviteUser`). A failed write does not prove the
    state did not land — a lost response can report failure on an account
    that IS now active — so activation is reconciled by re-reading the
-   account before deciding whether to keep the fail-closed refusal.
+   account before deciding whether to keep the fail-closed refusal. If the
+   account is no longer pending, for example because an administrator
+   disabled it first, the call answers `ErrInviteUnusable` and withdraws the
+   passkey it has just saved.
 3. **Redeem.** The invitation is consumed last (`inviteStore.Redeem`).
+
+`ActivateInvitePIV` does steps 1 and 2 in one conditional commit
+(`ActivateWithCertBinding`): the account gets the certificate's SPKI
+thumbprint and becomes active only while it is still pending and has no
+binding. Of two concurrent redemptions, one commits and the other gets
+`ErrInviteUnusable`. After a failed commit the account is re-read, and only
+this caller's own thumbprint on an active account counts as success.
 
 A failure at step 1 or 2 leaves the invitation intact and the token
 retryable. A failure at step 3, after activation is confirmed, is reported as
@@ -94,7 +103,7 @@ directly instead of calling out to them.
 
 ## Opacity
 
-Every unauthenticated lookup — `InviteMetadataLookup`,
+Every unauthenticated lookup — `GetInvite`,
 `BeginInviteRegistration`, `FinishInviteRegistration`'s pre-ceremony lookup,
 `ActivateInvitePIV`'s pre-verification lookup — collapses qrdb's
 `ErrInviteNotFound`, `ErrInviteExpired`, `ErrInviteAlreadyRedeemed` and

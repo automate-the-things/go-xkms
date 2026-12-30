@@ -31,6 +31,7 @@ export { UsersClient } from './clients/users.js';
 export { SshClient } from './clients/ssh.js';
 export type * from './types/common.js';
 export type * from './types/health.js';
+export type * from './types/capabilities.js';
 export type * from './types/backends.js';
 export type * from './types/keys.js';
 export type * from './types/keyVersions.js';

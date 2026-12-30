@@ -15,11 +15,13 @@
 package client
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"strings"
 
 	"github.com/jeremyhahn/go-xkms/sdk/go/acme/errors"
+	"github.com/jeremyhahn/go-xkms/sdk/go/acme/transport"
 )
 
 // MapResponse converts a transport response to a typed response struct.
@@ -106,7 +108,20 @@ func ExtractBody(raw interface{}) []byte {
 		return nil
 	}
 
-	// Body is stored as base64-encoded string in JSON
+	// A transport struct's []byte body is base64 text after the round trip.
+	if _, ok := raw.(map[string]interface{}); !ok {
+		b, ok := m["Body"].(string)
+		if !ok {
+			return nil
+		}
+		body, err := base64.StdEncoding.DecodeString(b)
+		if err != nil {
+			return nil
+		}
+		return body
+	}
+
+	// A plain map holds the body as it is.
 	if b, ok := m["Body"].(string); ok {
 		return []byte(b)
 	}
@@ -135,7 +150,8 @@ func IsPEMResponse(raw interface{}) bool {
 		return isPEM
 	}
 
-	return false
+	// The unix transport's envelope has no such mark, only the content type.
+	return strings.Contains(ExtractHeaders(raw).Get("Content-Type"), "application/pem")
 }
 
 // ExtractLinks extracts Link header URLs from a transport response.
@@ -194,6 +210,11 @@ func ExtractStatusCode(raw interface{}) int {
 		return 0
 	}
 
+	if sc, ok := m["StatusCode"].(json.Number); ok {
+		if code, err := sc.Int64(); err == nil {
+			return int(code)
+		}
+	}
 	if sc, ok := m["StatusCode"].(float64); ok {
 		return int(sc)
 	}
@@ -242,9 +263,21 @@ func ExtractHeaders(raw interface{}) http.Header {
 	return headers
 }
 
-// extractData extracts the parsed data from a transport response.
-// For REST responses, this is the Data field containing parsed JSON.
-// For other responses, it attempts to find a data-bearing field.
+// wrapperKeys name the resource object inside the typed replies of the QUIC
+// and embedded transports, such as {"account": {...}, "nonce": "..."}.
+var wrapperKeys = []string{
+	"directory", "account", "order", "authorization", "challenge", "certificate",
+}
+
+// extractData extracts the resource object from a transport response:
+//
+//   - the parsed Data of a response that carries it,
+//   - otherwise the JSON object in the body of a transport envelope,
+//   - otherwise the resource inside a typed wrapper,
+//   - otherwise the reply itself, when it is the resource.
+//
+// It returns nil when an envelope or a wrapper holds no resource, so its own
+// fields are never mistaken for one.
 func extractData(raw interface{}) map[string]interface{} {
 	m := marshalToMap(raw)
 	if m == nil {
@@ -259,10 +292,40 @@ func extractData(raw interface{}) map[string]interface{} {
 		return data
 	}
 
+	// A reply that is itself a plain map is the resource.
+	if _, ok := raw.(map[string]interface{}); ok {
+		return m
+	}
+
+	if _, ok := m["StatusCode"]; ok {
+		return decodeObject(ExtractBody(raw))
+	}
+
+	for _, key := range wrapperKeys {
+		switch value, ok := m[key]; v := value.(type) {
+		case map[string]interface{}:
+			return v
+		case nil:
+			if ok {
+				return nil
+			}
+		}
+	}
+
 	return m
 }
 
+// decodeObject decodes a JSON object, and returns nil for anything else.
+func decodeObject(body []byte) map[string]interface{} {
+	var object map[string]interface{}
+	if err := transport.DecodeJSON(body, &object); err != nil {
+		return nil
+	}
+	return object
+}
+
 // marshalToMap converts an arbitrary struct to a map via JSON round-trip.
+// Numbers keep their digits: they arrive as json.Number, not float64.
 func marshalToMap(v interface{}) map[string]interface{} {
 	if v == nil {
 		return nil
@@ -278,12 +341,7 @@ func marshalToMap(v interface{}) map[string]interface{} {
 		return nil
 	}
 
-	var result map[string]interface{}
-	if err := json.Unmarshal(jsonBytes, &result); err != nil {
-		return nil
-	}
-
-	return result
+	return decodeObject(jsonBytes)
 }
 
 // parseLinkURL extracts the URL from a Link header value.
