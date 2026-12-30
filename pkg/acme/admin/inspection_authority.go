@@ -28,6 +28,8 @@ import (
 	"fmt"
 	"log/slog"
 	"math/big"
+	"slices"
+	"sync"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
@@ -43,23 +45,78 @@ import (
 const defaultInspectionCAValidityYears = 5
 
 // The creator of an inspection authority makes its key within
-// inspectionKeyTimeout of the reservation, or not at all. Everyone else
-// waits inspectionKeyWindow before taking a creator that never came back for
-// stopped; the difference covers clocks that disagree between replicas.
+// inspectionKeyTimeout of the reservation, or not at all: that is what it
+// asks of the backend, which may answer later. The record therefore carries
+// inspectionKeyWindow as the time to expect the creator back by, and no
+// deadline after which anyone takes it for stopped (see finishedCreation).
 const (
 	inspectionKeyTimeout = 5 * time.Minute
 	inspectionKeyWindow  = 2 * inspectionKeyTimeout
 )
 
-// inspectionClosedFor is how long a deletion of the tenant that began keeps
-// new inspection authorities out. A deletion that takes longer is still
-// safe: a creator asks whether the tenant exists after its reservation.
-const inspectionClosedFor = 2 * time.Minute
+// inspectionClosedFor bounds how long a deletion of the tenant that began
+// keeps new inspection authorities out. The deletion lifts the mark itself
+// when it fails (reopenInspection), so the bound is only for one that never
+// came back: a live tenant is not locked out for good. A deletion that takes
+// longer is still safe: a creator asks whether the tenant exists after its
+// reservation.
+const inspectionClosedFor = time.Hour
 
-// errInspectionCAStillCreating is returned when a tenant's record must stay
-// because the creator of the inspection authority it names may still make
-// the key.
-var errInspectionCAStillCreating = errors.New("admin: the tenant's inspection authority was still being created; its record is kept, delete the tenant again")
+// ErrInspectionCAStillCreating is returned when an inspection authority was
+// revoked but its record must stay, because its creator may still make the
+// key. The call is repeated until it answers nil.
+var ErrInspectionCAStillCreating = errors.New("admin: the tenant's inspection authority was still being created; its record is kept, repeat the request")
+
+// inspectionState is what one service knows of inspection authorities beside
+// the tenant records.
+type inspectionState struct {
+	mu sync.Mutex
+	// ended names the authorities whose creation this service began and
+	// ended without being able to say so in the tenant record.
+	ended map[string]struct{}
+	// closed is, per tenant, the mark the latest deletion begun here left
+	// in the tenant's record (closeInspection).
+	closed map[string]time.Time
+}
+
+// setEnded notes whether the creation of caID is known here to have ended.
+func (i *inspectionState) setEnded(caID string, ended bool) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if !ended {
+		delete(i.ended, caID)
+		return
+	}
+	if i.ended == nil {
+		i.ended = make(map[string]struct{})
+	}
+	i.ended[caID] = struct{}{}
+}
+
+func (i *inspectionState) hasEnded(caID string) bool {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	_, ended := i.ended[caID]
+	return ended
+}
+
+func (i *inspectionState) setClosed(tenantID string, until time.Time) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.closed == nil {
+		i.closed = make(map[string]time.Time)
+	}
+	i.closed[tenantID] = until
+}
+
+// takeClosed returns the mark setClosed kept for tenantID and forgets it.
+func (i *inspectionState) takeClosed(tenantID string) (until time.Time, ok bool) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	until, ok = i.closed[tenantID]
+	delete(i.closed, tenantID)
+	return until, ok
+}
 
 // IssuerSignaturePolicy refuses issuer, a CA certificate of tenant, when the
 // crypto policies in force allow no issuer signature under its key. That
@@ -188,12 +245,20 @@ func (s *TenantAwareAdminService) CreateInspectionCA(ctx context.Context, tenant
 	s.caCreateMu.Lock()
 	defer s.caCreateMu.Unlock()
 
-	if _, err := s.caInventoryRecord(ctx, tenantID); err != nil {
+	// Nothing is written until the key backend and the algorithm are
+	// settled: a refusal leaves no record behind. A tenant whose record was
+	// never written gets it with the reservation.
+	prospect, stored, err := s.prospectiveCARecord(ctx, tenantID)
+	if err != nil {
 		return nil, err
+	}
+	var create func() *entities.Tenant
+	if !stored {
+		create = func() *entities.Tenant { return newTenantEntity(tenantID, prospect.Name, nil) }
 	}
 	var backend, algorithm string
 	if req.KeyAlgorithm == "" {
-		backend, algorithm, err = chooseInspectionKey(ctx, keys, permit, tenantID, req.CommonName)
+		backend, algorithm, err = chooseInspectionKey(ctx, keys, permit, tenantID, req.CommonName, nil)
 	} else {
 		backend, algorithm, err = keys.NonExportableBackend(ctx, req.KeyAlgorithm)
 	}
@@ -215,7 +280,7 @@ func (s *TenantAwareAdminService) CreateInspectionCA(ctx context.Context, tenant
 		Status:        entities.CAStatusCreating,
 		CreatedAt:     now,
 	}
-	if _, err := s.updateTenantRecord(ctx, tenantID, nil, func(tenant *entities.Tenant) error {
+	if _, err := s.updateTenantRecord(ctx, tenantID, create, func(tenant *entities.Tenant) error {
 		if err := requireOwnRecord(tenant, tenantID); err != nil {
 			return err
 		}
@@ -232,10 +297,16 @@ func (s *TenantAwareAdminService) CreateInspectionCA(ctx context.Context, tenant
 		tenant.UpdatedAt = now
 		return nil
 	}); err != nil {
-		return nil, inspectionRecordError("reserve", err)
+		err = inspectionRecordError("reserve", err)
+		if isInspectionRefusal(err) {
+			return nil, err
+		}
+		// The store may have kept a reservation it did not confirm. No key
+		// is made for it, so it is taken back.
+		return nil, errors.Join(err, s.abandonInspectionCA(ctx, keys, tenantID, *reserved))
 	}
 
-	active, err := s.makeInspectionCA(ctx, keys, permit, tenantID, *reserved, req)
+	active, err := s.makeInspectionCA(ctx, keys, permit, tenantID, reserved, req)
 	if err != nil {
 		return nil, errors.Join(err, s.abandonInspectionCA(ctx, keys, tenantID, *reserved))
 	}
@@ -275,8 +346,10 @@ func rsaPublicKeyOfSize(bits uint) *rsa.PublicKey {
 // the allowed keys; cryptoagility.Choose picks the algorithm among them and
 // then the curve: ECDSA on P-256 when it is there, else the strongest
 // (docs/crypto-agility/engineering.md section 4). With none left the error
-// wraps cryptoagility.ErrNoAllowedAlgorithm. It makes no key.
-func chooseInspectionKey(ctx context.Context, keys kms.InspectionCAKeys, permit IssuerSignaturePolicy, tenantID, commonName string) (backend, algorithm string, err error) {
+// wraps cryptoagility.ErrNoAllowedAlgorithm. It makes no key. The algorithms
+// in refused, by their full names, are left out: the device has turned out
+// not to make them.
+func chooseInspectionKey(ctx context.Context, keys kms.InspectionCAKeys, permit IssuerSignaturePolicy, tenantID, commonName string, refused []string) (backend, algorithm string, err error) {
 	type held struct{ backend, algorithm string }
 	type names struct{ algorithm, curve cryptoagility.Name }
 	allowed := make(map[names]held)
@@ -288,6 +361,9 @@ func chooseInspectionKey(ctx context.Context, keys kms.InspectionCAKeys, permit 
 		}
 		if err != nil {
 			return "", "", err
+		}
+		if slices.Contains(refused, full) {
+			continue
 		}
 		unsigned, err := unsignedInspectionCA(choice.public, tenantID, commonName)
 		if err != nil {
@@ -328,22 +404,19 @@ func chooseInspectionKey(ctx context.Context, keys kms.InspectionCAKeys, permit 
 
 // makeInspectionCA generates the key and certificate of the reserved
 // authority and makes it active in the tenant record. The caller cleans up
-// after an error.
+// after an error; reserved then names the algorithm the record names.
 //
 // The reservation is checked right before the key is made and right after.
 // Whoever destroys the authority in between deletes a key that may not exist
-// yet, so it leaves the entry in the record until CreatingUntil has passed:
-// wherever the creator stops, the record names the key it may have made.
-func (s *TenantAwareAdminService) makeInspectionCA(ctx context.Context, keys kms.InspectionCAKeys, permit IssuerSignaturePolicy, tenantID string, authority entities.TenantInspectionCA, req CreateInspectionCARequest) (*entities.TenantInspectionCA, error) {
-	keyCtx, cancel := context.WithDeadline(ctx, authority.CreatedAt.Add(inspectionKeyTimeout))
-	defer cancel()
-	if err := s.checkInspectionReservation(keyCtx, tenantID, authority.ID); err != nil {
+// yet, so it leaves the entry in the record until the creation is known to
+// have ended (finishedCreation): wherever the creator stops, the record names
+// the key it may have made.
+func (s *TenantAwareAdminService) makeInspectionCA(ctx context.Context, keys kms.InspectionCAKeys, permit IssuerSignaturePolicy, tenantID string, reserved *entities.TenantInspectionCA, req CreateInspectionCARequest) (*entities.TenantInspectionCA, error) {
+	signer, err := s.makeInspectionKey(ctx, keys, permit, tenantID, reserved, req)
+	if err != nil {
 		return nil, err
 	}
-	signer, err := keys.CreateNonExportableCAKey(keyCtx, tenantID, authority.ID, authority.KeyBackend, authority.KeyAlgorithm)
-	if err != nil {
-		return nil, inspectionKeyError("create the key of", err)
-	}
+	authority := *reserved
 	if err := s.checkInspectionReservation(ctx, tenantID, authority.ID); err != nil {
 		return nil, err
 	}
@@ -378,6 +451,50 @@ func (s *TenantAwareAdminService) makeInspectionCA(ctx context.Context, keys kms
 		return nil, inspectionRecordError("activate", err)
 	}
 	return &authority, nil
+}
+
+// makeInspectionKey generates the key of the reserved authority. A backend
+// may declare an algorithm the device behind it does not make: when the
+// request named none, the next one allowed is tried under the same
+// reservation, which names it before the key is made. One the request named is
+// never replaced.
+func (s *TenantAwareAdminService) makeInspectionKey(ctx context.Context, keys kms.InspectionCAKeys, permit IssuerSignaturePolicy, tenantID string, reserved *entities.TenantInspectionCA, req CreateInspectionCARequest) (crypto.Signer, error) {
+	ctx, cancel := context.WithDeadline(ctx, reserved.CreatedAt.Add(inspectionKeyTimeout))
+	defer cancel()
+	var refused []string
+	for {
+		if err := s.checkInspectionReservation(ctx, tenantID, reserved.ID); err != nil {
+			return nil, err
+		}
+		signer, err := keys.CreateNonExportableCAKey(ctx, tenantID, reserved.ID, reserved.KeyBackend, reserved.KeyAlgorithm)
+		if err == nil {
+			return signer, nil
+		}
+		notMade := errors.Is(err, kms.ErrInvalidInput)
+		err = inspectionKeyError("create the key of", err)
+		if req.KeyAlgorithm != "" || !notMade {
+			return nil, err
+		}
+		refused = append(refused, reserved.KeyAlgorithm)
+		backend, algorithm, chooseErr := chooseInspectionKey(ctx, keys, permit, tenantID, req.CommonName, refused)
+		if chooseErr != nil {
+			return nil, errors.Join(err, inspectionKeyError("choose the key of", chooseErr))
+		}
+		if backend != reserved.KeyBackend {
+			return nil, errors.Join(err, inspectionKeyError("choose the key of", kms.ErrKeyBackendChanged))
+		}
+		if _, err := s.updateTenantRecord(ctx, tenantID, nil, func(tenant *entities.Tenant) error {
+			if err := reservedInspectionCA(tenant, tenantID, reserved.ID); err != nil {
+				return err
+			}
+			tenant.InspectionCA.KeyAlgorithm = algorithm
+			tenant.UpdatedAt = time.Now().UTC()
+			return nil
+		}); err != nil {
+			return nil, inspectionRecordError("reserve", err)
+		}
+		reserved.KeyAlgorithm = algorithm
+	}
 }
 
 // reservedInspectionCA refuses a record of tenantID in which caID is not, or
@@ -470,10 +587,13 @@ func issueInspectionCA(signer crypto.Signer, tenantID string, now time.Time, req
 // abandonInspectionCA removes what a failed creation made: the key first,
 // then the reservation. The creator makes no key after this. While the key
 // cannot be deleted the record keeps naming it, so that DestroyInspectionCA
-// can finish; an entry removed meanwhile is written again.
+// can finish; an entry removed meanwhile is written again. When the record
+// cannot be written this service alone knows that the creation has ended, and
+// keeps that for a destroy it is asked for later.
 func (s *TenantAwareAdminService) abandonInspectionCA(ctx context.Context, keys kms.InspectionCAKeys, tenantID string, reserved entities.TenantInspectionCA) error {
 	// A cancelled request still removes what it made.
 	ctx = context.WithoutCancel(ctx)
+	s.inspection.setEnded(reserved.ID, true)
 	keyErr := keys.DeleteNonExportableCAKey(ctx, tenantID, reserved.ID, reserved.KeyBackend, reserved.KeyAlgorithm)
 	if keyErr != nil {
 		s.logger.Error("failed to delete the key of an inspection authority whose creation failed",
@@ -508,6 +628,7 @@ func (s *TenantAwareAdminService) abandonInspectionCA(ctx context.Context, keys 
 	})
 	// A destroy, or the tenant's deletion, that came first removed it.
 	if err == nil || errors.Is(err, ErrInspectionCANotFound) || errors.Is(err, ErrTenantNotFound) || isNotFoundError(err) {
+		s.inspection.setEnded(reserved.ID, false)
 		return keyErr
 	}
 	return errors.Join(keyErr, fmt.Errorf("admin: clear the failed inspection authority; destroy the authority to remove it: %w", err))
@@ -549,9 +670,9 @@ func (s *TenantAwareAdminService) GetInspectionCA(ctx context.Context, tenantID 
 // confirmed that it is gone: a call that failed between the two is repeated
 // until it answers nil. An authority destroyed while it was being created
 // stays in the record as revoked, since its creator may still make the key:
-// the creator removes both, and when it never came back a destroy after
-// CreatingUntil does. ErrInspectionCANotFound means the tenant has no
-// authority.
+// the answer is then ErrInspectionCAStillCreating, and the creator removes
+// both, or a repeated destroy that finds the key (finishedCreation).
+// ErrInspectionCANotFound means the tenant has no authority.
 func (s *TenantAwareAdminService) DestroyInspectionCA(ctx context.Context, tenantID string) error {
 	if tenantID == "" {
 		return wrapInputError("tenant_id", "tenant ID is required")
@@ -562,18 +683,16 @@ func (s *TenantAwareAdminService) DestroyInspectionCA(ctx context.Context, tenan
 	if s.tenantDAO == nil {
 		return fmt.Errorf("%w: no tenant record store holds the tenant CA inventory", ErrTenantCAKeysNotConfigured)
 	}
-	_, err := s.destroyInspectionCA(ctx, tenantID, "")
-	return err
+	return s.destroyInspectionCA(ctx, tenantID, "")
 }
 
 // destroyInspectionCA is DestroyInspectionCA for the authority caID, or
-// whichever the tenant has when caID is empty. It reports whether the
-// authority left the record: false with no error means that its key is
-// deleted but its creator may still make it.
-func (s *TenantAwareAdminService) destroyInspectionCA(ctx context.Context, tenantID, caID string) (removed bool, err error) {
+// whichever the tenant has when caID is empty. Nil means that the authority
+// has left the record.
+func (s *TenantAwareAdminService) destroyInspectionCA(ctx context.Context, tenantID, caID string) error {
 	keys, err := s.inspectionCAKeys()
 	if err != nil {
-		return false, err
+		return err
 	}
 
 	s.caCreateMu.Lock()
@@ -597,20 +716,29 @@ func (s *TenantAwareAdminService) destroyInspectionCA(ctx context.Context, tenan
 	})
 	if err != nil {
 		if errors.Is(err, ErrTenantNotFound) || isNotFoundError(err) {
-			return false, ErrInspectionCANotFound
+			return ErrInspectionCANotFound
 		}
-		return false, inspectionRecordError("revoke", err)
+		return inspectionRecordError("revoke", err)
 	}
 	left := record.InspectionCA
-	if err := keys.DeleteNonExportableCAKey(ctx, tenantID, left.ID, left.KeyBackend, left.KeyAlgorithm); err != nil {
-		return false, caerrors.Wrap(caerrors.StorageFailure, err, "admin: the inspection authority is revoked but its key is not deleted yet; destroy it again: %s", err)
+	if left.KeyBackend == "" {
+		if left, err = s.bindInspectionKey(ctx, keys, tenantID, left); err != nil {
+			return keptInspectionKeyError(err)
+		}
 	}
-	if left.CreatingUntil != nil && now.Before(*left.CreatingUntil) {
+	finished, err := s.finishedCreation(ctx, tenantID, left)
+	if err != nil {
+		return keptInspectionKeyError(err)
+	}
+	if err := keys.DeleteNonExportableCAKey(ctx, tenantID, left.ID, left.KeyBackend, left.KeyAlgorithm); err != nil {
+		return keptInspectionKeyError(err)
+	}
+	if !finished {
 		s.logger.Info("tenant inspection authority revoked while it is being created; its record stays until its creator is done",
 			slog.String("tenant_id", tenantID),
 			slog.String("ca_id", left.ID),
 			slog.Time("creating_until", *left.CreatingUntil))
-		return false, nil
+		return ErrInspectionCAStillCreating
 	}
 	if _, err := s.updateTenantRecord(ctx, tenantID, nil, func(tenant *entities.Tenant) error {
 		if err := requireOwnRecord(tenant, tenantID); err != nil {
@@ -630,61 +758,237 @@ func (s *TenantAwareAdminService) destroyInspectionCA(ctx context.Context, tenan
 		tenant.UpdatedAt = now
 		return nil
 	}); err != nil {
-		return false, inspectionRecordError("remove", err)
+		return inspectionRecordError("remove", err)
 	}
+	s.inspection.setEnded(left.ID, false)
 	s.logger.Info("tenant inspection authority destroyed",
 		slog.String("tenant_id", tenantID),
 		slog.String("ca_id", left.ID))
-	return true, nil
+	return nil
+}
+
+// keptInspectionKeyError wraps a failure to delete the key of a revoked
+// authority, whose record therefore stays.
+func keptInspectionKeyError(err error) error {
+	return caerrors.Wrap(caerrors.StorageFailure, err, "admin: the inspection authority is revoked but its key is not deleted yet; destroy it again: %s", err)
+}
+
+// finishedCreation reports, before the key of the revoked authority left is
+// deleted, whether its creation is known to have ended, so that no key can
+// turn up once the deletion is confirmed. One of these events says so:
+//
+//   - The creator cleared CreatingUntil: it activated the authority, or
+//     abandoned it.
+//   - This service ran the creation, abandoned it and could not write that.
+//   - The key is in the backend. A reservation generates one key under one
+//     name, so once this one is deleted no other follows.
+//
+// That CreatingUntil has passed is no such event: a backend asked for the key
+// may still answer after it. So the record of a creator that died before its
+// key was there stays, and with it the last deletion of the tenant fails with
+// ErrInspectionCAStillCreating, until the key turns up and is deleted. When it
+// never does nothing here ends the wait: that a key was never asked for is
+// known to no replica.
+func (s *TenantAwareAdminService) finishedCreation(ctx context.Context, tenantID string, left *entities.TenantInspectionCA) (bool, error) {
+	if left.CreatingUntil == nil || s.inspection.hasEnded(left.ID) {
+		return true, nil
+	}
+	keys := s.tenantCAKeys()
+	if keys == nil {
+		return false, ErrTenantCAKeysNotConfigured
+	}
+	_, err := keys.CASigner(ctx, tenantID, left.ID)
+	if err == nil {
+		return true, nil
+	}
+	if errors.Is(err, kms.ErrKeyNotFound) {
+		return false, nil
+	}
+	return false, fmt.Errorf("look for the key: %w", err)
+}
+
+// bindInspectionKey names, in the record, the backend that holds the key of
+// left, an authority recorded before key backends were. The backend at hand is
+// taken only when it holds a key under the authority's name whose public key
+// is the one in the authority's certificate; otherwise the error wraps
+// kms.ErrKeyBackendChanged and nothing is written. It returns the authority as
+// recorded now.
+func (s *TenantAwareAdminService) bindInspectionKey(ctx context.Context, keys kms.InspectionCAKeys, tenantID string, left *entities.TenantInspectionCA) (*entities.TenantInspectionCA, error) {
+	unbound := func(reason string) error {
+		return fmt.Errorf("%w: the record of tenant %s CA %s names no key backend, and %s", kms.ErrKeyBackendChanged, tenantID, left.ID, reason)
+	}
+	block, _ := pem.Decode([]byte(left.CertificatePEM))
+	if block == nil {
+		return nil, unbound("has no certificate to know the key by")
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return nil, unbound("its certificate cannot be read: " + err.Error())
+	}
+	algorithm := ""
+	for _, choice := range inspectionKeyChoices {
+		if sameKeyKind(choice.public, cert.PublicKey) {
+			algorithm = choice.name
+		}
+	}
+	if algorithm == "" {
+		return nil, unbound("its certificate is for a key of another kind")
+	}
+	// A backend refused for new authorities because its deletions are not
+	// final still deletes the key it has.
+	backend, algorithm, err := keys.NonExportableBackend(ctx, algorithm)
+	if err != nil && !errors.Is(err, kms.ErrKeyDeletionDeferred) {
+		return nil, err
+	}
+	casigner := s.tenantCAKeys()
+	if casigner == nil {
+		return nil, ErrTenantCAKeysNotConfigured
+	}
+	signer, err := casigner.CASigner(ctx, tenantID, left.ID)
+	if errors.Is(err, kms.ErrKeyNotFound) {
+		return nil, unbound("the key backend at hand holds no such key")
+	}
+	if err != nil {
+		return nil, err
+	}
+	public, ok := signer.Public().(interface{ Equal(crypto.PublicKey) bool })
+	if !ok || !public.Equal(cert.PublicKey) {
+		return nil, unbound("the key backend at hand holds another key under the name")
+	}
+	// The backend at hand may be another one from one call to the next: the
+	// key was seen in this one only when both answers around it agree.
+	if again, _, err := keys.NonExportableBackend(ctx, algorithm); err != nil && !errors.Is(err, kms.ErrKeyDeletionDeferred) {
+		return nil, err
+	} else if again != backend {
+		return nil, unbound("the key backend at hand changed meanwhile")
+	}
+	record, err := s.updateTenantRecord(ctx, tenantID, nil, func(tenant *entities.Tenant) error {
+		if err := requireOwnRecord(tenant, tenantID); err != nil {
+			return err
+		}
+		authority := tenant.InspectionCA
+		if authority == nil || authority.ID != left.ID {
+			return ErrInspectionCANotFound
+		}
+		if authority.KeyBackend == "" {
+			authority.KeyBackend = backend
+			authority.KeyAlgorithm = algorithm
+			tenant.UpdatedAt = time.Now().UTC()
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, inspectionRecordError("bind", err)
+	}
+	return record.InspectionCA, nil
+}
+
+// sameKeyKind reports whether a and b are keys of one algorithm and size.
+func sameKeyKind(a, b crypto.PublicKey) bool {
+	switch a := a.(type) {
+	case *ecdsa.PublicKey:
+		b, ok := b.(*ecdsa.PublicKey)
+		return ok && a.Curve == b.Curve
+	case *rsa.PublicKey:
+		b, ok := b.(*rsa.PublicKey)
+		return ok && a.N.BitLen() == b.N.BitLen()
+	case ed25519.PublicKey:
+		_, ok := b.(ed25519.PublicKey)
+		return ok
+	}
+	return false
 }
 
 // closeInspection keeps new inspection authorities out of the record of a
-// tenant whose deletion begins, for a limited time: a deletion that fails
-// leaves a live tenant, which may ask for one again. Best-effort: see
-// checkInspectionReservation for what holds without it.
-func (s *TenantAwareAdminService) closeInspection(ctx context.Context, tenantID string) {
+// tenant whose deletion begins, until the deletion has committed or failed
+// (reopenInspection), and for inspectionClosedFor at most. A tenant without a
+// record gets one that carries the mark: an authority could otherwise be
+// reserved with a record of its own. An error says that the mark is not
+// there, and the deletion must not begin.
+func (s *TenantAwareAdminService) closeInspection(ctx context.Context, tenantID string) error {
 	if s.tenantDAO == nil {
-		return
+		return nil
+	}
+	prospect, _, err := s.prospectiveCARecord(ctx, tenantID)
+	if errors.Is(err, ErrTenantNotFound) {
+		return nil // Deleted meanwhile: no authority is made for it.
+	}
+	if err != nil {
+		return err
 	}
 	until := time.Now().UTC().Add(inspectionClosedFor)
-	_, err := s.updateTenantRecord(ctx, tenantID, nil, func(tenant *entities.Tenant) error {
+	create := func() *entities.Tenant { return newTenantEntity(tenantID, prospect.Name, nil) }
+	if _, err := s.updateTenantRecord(ctx, tenantID, create, func(tenant *entities.Tenant) error {
 		if err := requireOwnRecord(tenant, tenantID); err != nil {
 			return err
 		}
 		tenant.InspectionClosedUntil = &until
 		return nil
+	}); err != nil {
+		if isInspectionRefusal(err) {
+			return err
+		}
+		return caerrors.Wrap(caerrors.StorageFailure, err, "admin: failed to mark the tenant's record at the start of its deletion; nothing is deleted: %s", err)
+	}
+	s.inspection.setClosed(tenantID, until)
+	return nil
+}
+
+// reopenInspection lifts the mark closeInspection left for a deletion that
+// failed: the tenant lives and may get an inspection authority. The mark of a
+// deletion begun later, here or on another replica, stays. A mark that cannot
+// be lifted ends by itself after inspectionClosedFor.
+func (s *TenantAwareAdminService) reopenInspection(ctx context.Context, tenantID string) {
+	until, ok := s.inspection.takeClosed(tenantID)
+	if !ok || s.tenantDAO == nil {
+		return
+	}
+	errOther := errors.New("the mark is another deletion's")
+	// A request cancelled meanwhile still lets the living tenant go on.
+	_, err := s.updateTenantRecord(context.WithoutCancel(ctx), tenantID, nil, func(tenant *entities.Tenant) error {
+		closed := tenant.InspectionClosedUntil
+		if tenant.ID != tenantID || closed == nil || !closed.Equal(until) {
+			return errOther
+		}
+		tenant.InspectionClosedUntil = nil
+		return nil
 	})
-	if err != nil && !errors.Is(err, ErrTenantNotFound) && !isNotFoundError(err) {
-		s.logger.Warn("failed to mark the tenant's record at the start of its deletion",
+	if err != nil && !errors.Is(err, errOther) && !errors.Is(err, ErrTenantNotFound) && !isNotFoundError(err) {
+		s.logger.Warn("failed to lift the mark of a failed deletion from the tenant's record",
 			slog.String("tenant_id", tenantID),
+			slog.Time("closed_until", until),
 			slog.String("error", err.Error()))
 	}
 }
 
 // leftInspectionCA returns the inspection authority that the record kept
-// under tenantID names, or nil. A record that cannot be read answers nil: it
-// is not replaced either (saveTenantEntity).
-func (s *TenantAwareAdminService) leftInspectionCA(ctx context.Context, tenantID string) *entities.TenantInspectionCA {
+// under tenantID names, or nil when there is no record or it names none. A
+// record that cannot be read, or is not the tenant's, is an error: it may
+// name a key.
+func (s *TenantAwareAdminService) leftInspectionCA(ctx context.Context, tenantID string) (*entities.TenantInspectionCA, error) {
 	if s.tenantDAO == nil {
-		return nil
+		return nil, nil
 	}
 	record, err := s.tenantDAO.Get(ctx, entities.StringToEntityID(tenantID))
-	if err != nil || record == nil || requireOwnRecord(record, tenantID) != nil {
-		return nil
+	if isNotFoundError(err) || (err == nil && record == nil) {
+		return nil, nil
 	}
-	return record.InspectionCA
+	if err != nil {
+		return nil, inspectionRecordError("read", err)
+	}
+	if err := requireOwnRecord(record, tenantID); err != nil {
+		return nil, err
+	}
+	return record.InspectionCA, nil
 }
 
 // removeLeftInspectionCA destroys the inspection authority caID that the
-// record of a tenant go-qrdb no longer holds still names. The record must
-// stay while it returns an error.
+// record of a tenant go-qrdb no longer holds still names, and no other. The
+// record must stay while it returns an error.
 func (s *TenantAwareAdminService) removeLeftInspectionCA(ctx context.Context, tenantID, caID string) error {
-	removed, err := s.destroyInspectionCA(ctx, tenantID, caID)
+	err := s.destroyInspectionCA(ctx, tenantID, caID)
 	if errors.Is(err, ErrInspectionCANotFound) {
 		return nil
-	}
-	if err == nil && !removed {
-		return errInspectionCAStillCreating
 	}
 	return err
 }
@@ -704,12 +1008,21 @@ func unexpiredInspectionCAs(revoked []*entities.TenantInspectionCA, now time.Tim
 // inspectionRecordError wraps a tenant record failure, and passes on the
 // refusals the change itself made.
 func inspectionRecordError(step string, err error) error {
-	for _, refusal := range []error{ErrInspectionCAExists, ErrInspectionCANotFound, ErrInspectionCAInterrupted, ErrTenantNotFound, ErrTenantDeleted, ErrInvalidTenantID} {
-		if errors.Is(err, refusal) {
-			return err
-		}
+	if isInspectionRefusal(err) {
+		return err
 	}
 	return caerrors.Wrap(caerrors.StorageFailure, err, "admin: failed to %s the inspection authority in the tenant record: %s", step, err)
+}
+
+// isInspectionRefusal reports whether err is a refusal by a change to the
+// tenant record, which then was not written.
+func isInspectionRefusal(err error) bool {
+	for _, refusal := range []error{ErrInspectionCAExists, ErrInspectionCANotFound, ErrInspectionCAInterrupted, ErrTenantNotFound, ErrTenantDeleted, ErrInvalidTenantID} {
+		if errors.Is(err, refusal) {
+			return true
+		}
+	}
+	return false
 }
 
 // inspectionKeyError wraps a refusal of the key service. A refused algorithm
