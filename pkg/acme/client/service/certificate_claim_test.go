@@ -125,22 +125,27 @@ func TestCertificateManager_NoDeploymentDuringARevocation(t *testing.T) {
 
 // TestCertificateManager_PendingRevocationSurvivesARestart: when both cleanup
 // writes fail, a later process knows of the revocation. It does not deploy the
-// certificate and asks the server again before it replaces the record.
+// certificate, and asks the server nothing for that. It asks again before it
+// replaces the record.
 func TestCertificateManager_PendingRevocationSurvivesARestart(t *testing.T) {
 	ctx := context.Background()
 	for _, tt := range []struct {
-		name string
-		use  func(*testing.T, *certificateManager)
-		left bool
+		name     string
+		use      func(*testing.T, *certificateManager)
+		asked    int
+		deployed bool
 	}{
 		{"deploy", func(t *testing.T, cm *certificateManager) {
-			var revoked revokedCertificateError
-			require.ErrorAs(t, cm.Deploy(ctx, "web"), &revoked)
-		}, false},
+			err := cm.Deploy(ctx, "web")
+			var failed ErrDeployFailed
+			require.ErrorAs(t, err, &failed)
+			var pending pendingRevocationError
+			require.ErrorAs(t, err, &pending)
+		}, 1, false},
 		{"request", func(t *testing.T, cm *certificateManager) {
 			_, err := cm.Request(ctx, "web")
 			require.NoError(t, err)
-		}, true},
+		}, 2, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			state := watchState(t)
@@ -173,10 +178,11 @@ func TestCertificateManager_PendingRevocationSurvivesARestart(t *testing.T) {
 			require.True(t, info.revoked)
 
 			tt.use(t, later)
-			assert.Equal(t, 2, revocations, "the server was asked again")
-			assert.Equal(t, tt.left, exists(filepath.Join(out, "cert.pem")))
-			_, err = later.Show(ctx, "web")
-			assert.Equal(t, tt.left, err == nil, "the record of the revoked certificate is gone")
+			assert.Equal(t, tt.asked, revocations, "requests to revoke")
+			assert.Equal(t, tt.deployed, exists(filepath.Join(out, "cert.pem")))
+			info, err = later.Show(ctx, "web")
+			require.NoError(t, err)
+			assert.Equal(t, !tt.deployed, info.revoked, "only an order replaces the record of the revoked certificate")
 		})
 	}
 }

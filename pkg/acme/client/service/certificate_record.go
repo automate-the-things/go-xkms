@@ -81,6 +81,9 @@ var errRecordKeepsChanging = errors.New("other processes keep writing the record
 // not give up in time.
 var errStateLocked = errors.New("another process keeps the client state locked")
 
+// errRevocationUnsettled says how a revocation without a known outcome ends.
+var errRevocationUnsettled = errors.New("revoking the certificate again or ordering its replacement asks the server for the outcome")
+
 // localStateDir returns the directory of the store cfg names, and false for a
 // store that is in none on this host.
 func localStateDir(cfg StorageConfig) (string, bool) {
