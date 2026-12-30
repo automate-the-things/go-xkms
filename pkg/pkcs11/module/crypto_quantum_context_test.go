@@ -387,6 +387,16 @@ func TestQuantumSign_AdditionalContext(t *testing.T) {
 		require.Equal(t, CKR_OK, m.MessageSignFinal(session))
 	})
 
+	t.Run("another message after a length query keeps the context it names", func(t *testing.T) {
+		require.Equal(t, CKR_OK, m.MessageSignInit(session, mldsaContextMechanism(context), priv))
+		_, rv := m.SignMessage(session, []byte("message of the length query"), givenContext("named"))
+		require.Equal(t, CKR_OK, rv)
+		signature, rv := m.SignMessage(session, message, givenContext("named"))
+		require.Equal(t, CKR_OK, rv)
+		assertContext(t, signature, []byte("named"))
+		require.Equal(t, CKR_OK, m.MessageSignFinal(session))
+	})
+
 	t.Run("a message in parts drops the signature kept for a one-part message", func(t *testing.T) {
 		require.Equal(t, CKR_OK, m.MessageSignInit(session, mldsaContextMechanism(context), priv))
 		_, rv := m.SignMessage(session, message)
