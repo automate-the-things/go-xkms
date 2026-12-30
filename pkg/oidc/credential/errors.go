@@ -129,13 +129,14 @@ type TenantBarrierError struct {
 // afterRedemption returns the error of a write that failed once the provider
 // had taken a code or refresh token valid once. A not-leader error becomes
 // ErrReloginRequired: a transport would send the caller to the leader, where
-// the provider refuses the spent value.
+// the provider refuses the spent value. The transports write its text out, so
+// the caller logs the cause.
 func afterRedemption(err error) error {
 	var notLeader *qrdbtransport.NotLeaderError
 	if !errors.As(err, &notLeader) {
 		return err
 	}
-	return &errs.Detail{Err: ErrReloginRequired, Detail: "the new tokens could not be stored: " + err.Error()}
+	return &errs.Detail{Err: ErrReloginRequired, Detail: "the new tokens could not be stored, log in again"}
 }
 
 // Error implements error.

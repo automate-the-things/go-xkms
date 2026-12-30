@@ -375,6 +375,7 @@ func TestTokensLostOnAFollower(t *testing.T) {
 		require.ErrorIs(t, err, ErrReloginRequired)
 		var notLeader *qrdbtransport.NotLeaderError
 		assert.False(t, errors.As(err, &notLeader))
+		assert.NotContains(t, err.Error(), "10.0.0.2", "the text goes to the client")
 	}
 
 	t.Run("refresh", func(t *testing.T) {
