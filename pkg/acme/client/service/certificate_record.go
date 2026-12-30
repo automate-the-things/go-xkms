@@ -77,6 +77,18 @@ var errEmptyRecord = errors.New("the record holds no certificate")
 // each of recordAttempts attempts to change it.
 var errRecordKeepsChanging = errors.New("other processes keep writing the record")
 
+// errStateLocked reports a lock on the client's state that another process did
+// not give up in time.
+var errStateLocked = errors.New("another process keeps the client state locked")
+
+// localStateDir returns the directory of the store cfg names, and false for a
+// store that is in none on this host.
+func localStateDir(cfg StorageConfig) (string, bool) {
+	engine := stateEngineConfig(cfg)
+	dir := engine.Options["path"]
+	return dir, engine.Provider == "local" && dir != ""
+}
+
 // pendingRevocation is a revocation whose outcome is not recorded.
 type pendingRevocation struct {
 	Reason      int       `json:"reason"`
@@ -291,9 +303,10 @@ func (s *issuedCertificateStore) close() error {
 }
 
 // deploymentClaim says that one holder changes the record of a specification or
-// the files of its certificate: it orders, deploys or revokes. Each holder writes a record of its own: the store's guarded
-// writes exclude only the callers of one open handle, not another process, so
-// no claim may depend on them.
+// the files of its certificate: it orders, deploys or revokes. Each holder
+// writes a record of its own: the store's guarded writes exclude only the callers
+// of one open handle, not another process, so no claim may depend on them. On a local store, certificateManager.exclusively makes the taking and
+// the renewal of a claim one step for other processes.
 type deploymentClaim struct {
 	ID uint64 `json:"id"`
 

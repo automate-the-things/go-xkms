@@ -41,6 +41,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"golang.org/x/crypto/acme"
 
+	"github.com/jeremyhahn/go-xkms/internal/dirlock"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/client"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/client/internal/chainreq"
 	"github.com/jeremyhahn/go-xkms/sdk/go/secure"
@@ -166,14 +167,21 @@ func (cm *certificateManager) claimDeployment(ctx context.Context, name string) 
 			case <-time.After(deploymentClaimPause + mathrand.N(2*deploymentClaimPause)):
 			}
 		}
-		// The work ends a third of the lease early, which leaves room for a
-		// write that is slow and for clocks that differ.
-		ends := time.Now().Add(cm.lease - cm.lease/3)
+		var ends time.Time
 		held := false
-		if err := withDeploymentClaims(cm.config, func(claims qrdbsdk.GenericDAO[*deploymentClaim]) (err error) {
-			held, err = takeClaim(ctx, claims, claim, cm.lease)
-			return err
-		}); err != nil {
+		err := withDeploymentClaims(cm.config, func(claims qrdbsdk.GenericDAO[*deploymentClaim]) error {
+			return cm.exclusively(ctx, func() (err error) {
+				// The work ends a third of the lease early, which leaves room for
+				// a write that is slow and for clocks that differ.
+				ends = time.Now().Add(cm.lease - cm.lease/3)
+				held, err = takeClaim(ctx, claims, claim, cm.lease)
+				return err
+			})
+		})
+		if errors.Is(err, errStateLocked) {
+			return nil, nil, deploymentClaimedError{Name: name}
+		}
+		if err != nil {
 			return nil, nil, certificateRecordError{Op: "claim", Name: name, Err: err}
 		}
 		if held {
@@ -209,10 +217,14 @@ func (cm *certificateManager) keepClaim(ctx context.Context, claim *deploymentCl
 				return
 			case <-ticker.C:
 			}
-			renewed, held := time.Now(), false
-			if err := withDeploymentClaims(cm.config, func(claims qrdbsdk.GenericDAO[*deploymentClaim]) (err error) {
-				held, err = renewClaim(storeCtx, claims, claim, cm.lease)
-				return err
+			var renewed time.Time
+			held := false
+			if err := withDeploymentClaims(cm.config, func(claims qrdbsdk.GenericDAO[*deploymentClaim]) error {
+				return cm.exclusively(storeCtx, func() (err error) {
+					renewed = time.Now()
+					held, err = renewClaim(storeCtx, claims, claim, cm.lease)
+					return err
+				})
 			}); err != nil {
 				cm.logger.WarnContext(storeCtx, "renewing the deployment claim failed",
 					slog.String("name", claim.Name), slog.String("error", err.Error()),
@@ -247,9 +259,9 @@ func (cm *certificateManager) keepClaim(ctx context.Context, claim *deploymentCl
 
 // checkClaim returns nil when the work under ctx still holds the claim of the
 // spec name, and a deploymentClaimLostError when it does not. Each write asks it
-// first: a write must not follow after another process took over, also when it
-// ignores that ctx has ended. As in claimDeployment, a third of the lease has to
-// be left, for a write that is slow.
+// first, through whileClaimed: a write must not follow after another process took
+// over, also when it ignores that ctx has ended. As in claimDeployment, a third
+// of the lease has to be left, for a write that is slow.
 func (cm *certificateManager) checkClaim(ctx context.Context, name string) error {
 	holder, ok := ctx.Value(claimKey{manager: cm, name: name}).(string)
 	if !ok {
@@ -266,6 +278,52 @@ func (cm *certificateManager) checkClaim(ctx context.Context, name string) error
 		return deploymentClaimLostError{Name: name}
 	}
 	return nil
+}
+
+// whileClaimed runs write if the work under ctx still holds the claim of the
+// spec name, and returns a deploymentClaimLostError if it does not. No other
+// process takes the claim over between that check and the end of write. A write
+// that is made of several steps is one step for the others. write must be short:
+// it does not run a hook and does not wait for a server.
+func (cm *certificateManager) whileClaimed(ctx context.Context, name string, write func() error) error {
+	return cm.exclusively(context.WithoutCancel(ctx), func() error {
+		if err := cm.checkClaim(ctx, name); err != nil {
+			return err
+		}
+		return write()
+	})
+}
+
+// exclusively runs fn while no other process that keeps its state in the same
+// local directory runs one. It waits a third of the lease at most, since a
+// process that was stopped inside fn keeps the lock, and then returns
+// errStateLocked. fn must not call exclusively again: the lock belongs to the
+// open handle, so it would wait for itself.
+//
+// The lock is on the directory of the store. The engine behind the storage block
+// takes no lock there, unlike pkg/storage/file, whose writes would wait for this
+// one. A store in a cloud has no directory: there the claim alone keeps others
+// out, with the third of its lease that checkClaim leaves for a slow write.
+func (cm *certificateManager) exclusively(ctx context.Context, fn func() error) error {
+	dir, ok := localStateDir(cm.config.Storage)
+	if !ok {
+		return fn()
+	}
+	lock, err := dirlock.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+
+	wait, cancel := context.WithTimeout(ctx, cm.lease/3)
+	defer cancel()
+	if err := lock.Lock(wait); err != nil {
+		if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+			return errStateLocked
+		}
+		return err
+	}
+	return fn()
 }
 
 // Request obtains a new certificate from the ACME server for the named spec.
@@ -436,10 +494,7 @@ func (cm *certificateManager) readIssued(ctx context.Context, name string) (*iss
 func (cm *certificateManager) updateIssued(ctx context.Context, op, name string, update func(*issuedCertificateStore) error) error {
 	records, err := openIssuedCertificates(cm.config)
 	if err == nil {
-		if err = cm.checkClaim(ctx, name); err == nil {
-			err = update(records)
-		}
-		err = errors.Join(err, records.close())
+		err = errors.Join(cm.whileClaimed(ctx, name, func() error { return update(records) }), records.close())
 	}
 	if err != nil {
 		return certificateRecordError{Op: op, Name: name, Err: err}
@@ -754,8 +809,8 @@ func (cm *certificateManager) deployIssued(ctx context.Context, current *issued,
 	name := current.record.Name
 	// The deployed PEM carries the intermediates after the leaf, so a
 	// relying party that trusts only the root can still build the path.
-	if err := cm.deployer.deploy(ctx, encodeChainPEM(current.chain), keyPEM, deploy, func() error {
-		return cm.checkClaim(ctx, name)
+	if err := cm.deployer.deploy(ctx, encodeChainPEM(current.chain), keyPEM, deploy, func(write func() error) error {
+		return cm.whileClaimed(ctx, name, write)
 	}); err != nil {
 		return err
 	}
@@ -824,8 +879,8 @@ func (cm *certificateManager) deployFromDisk(ctx context.Context, name string) (
 	cm.logger.InfoContext(ctx, "certificate is on disk already, finishing its deployment",
 		slog.String("name", name),
 	)
-	if err := cm.deployer.runHook(ctx, spec.Deploy, func() error {
-		return cm.checkClaim(ctx, name)
+	if err := cm.deployer.runHook(ctx, spec.Deploy, func(write func() error) error {
+		return cm.whileClaimed(ctx, name, write)
 	}); err != nil {
 		return true, err
 	}

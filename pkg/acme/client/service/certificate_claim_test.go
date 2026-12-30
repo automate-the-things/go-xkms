@@ -15,6 +15,7 @@ package service
 
 import (
 	"context"
+	"crypto/x509"
 	"fmt"
 	"net/http"
 	"os"
@@ -289,6 +290,124 @@ func TestCertificateManager_LateWriteChangesNothing(t *testing.T) {
 	})
 }
 
+// TestCertificateManager_NoTakeoverBetweenCheckAndWrite: the holder is held up
+// after it found its claim in the store and before it writes. A successor with a
+// store handle of its own gets the claim only after that write, so what the
+// successor writes stays.
+func TestCertificateManager_NoTakeoverBetweenCheckAndWrite(t *testing.T) {
+	ctx := context.Background()
+	for _, tt := range []struct {
+		name  string
+		write func(late *certificateManager, work context.Context, current *issued, keyPEM []byte) error
+		lost  bool
+	}{
+		{"record", func(late *certificateManager, work context.Context, current *issued, _ []byte) error {
+			return late.updateIssued(work, "write", "web", func(records *issuedCertificateStore) error {
+				return records.save(ctx, current.record)
+			})
+		}, false},
+		// The claim is gone when the second file is due.
+		{"file", func(late *certificateManager, work context.Context, current *issued, keyPEM []byte) error {
+			return late.deployIssued(work, current, keyPEM, late.config.Certificates["web"].Deploy)
+		}, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			state := watchState(t)
+			dir := t.TempDir()
+			late, other := claimingManager(t, dir, time.Minute), claimingManager(t, dir, time.Minute)
+			deploy := late.config.Certificates["web"].Deploy
+			other.config.Certificates["web"].Deploy = deploy
+			seedIssued(t, late, "web", nil, certWithSerial(t, "web.example", 1))
+			work, release, err := late.claimDeployment(ctx, "web")
+			require.NoError(t, err)
+			defer release()
+			current, err := late.readIssued(work, "web")
+			require.NoError(t, err)
+
+			replacement, replacementKey := certWithSerial(t, "web.example", 2), otherKeyPEM(t)
+			succeeded := make(chan struct{})
+			pause := func() {
+				go func() {
+					defer close(succeeded)
+					leaseEnds(t, other.config)
+					work, release, err := other.claimDeployment(ctx, "web")
+					if !assert.NoError(t, err) {
+						return
+					}
+					defer release()
+					assert.NoError(t, other.updateIssued(work, "write", "web", func(records *issuedCertificateStore) error {
+						return records.save(ctx, newIssuedCertificateRecord("web", "acct", []*x509.Certificate{replacement}))
+					}))
+					current, err := other.readIssued(work, "web")
+					if assert.NoError(t, err) {
+						assert.NoError(t, other.deployIssued(work, current, replacementKey, deploy))
+					}
+				}()
+				select {
+				case <-succeeded:
+				case <-time.After(2 * time.Second):
+				}
+			}
+			state.afterClaim.Store(&pause)
+
+			err = tt.write(late, work, current, otherKeyPEM(t))
+			if tt.lost {
+				var lost deploymentClaimLostError
+				require.ErrorAs(t, err, &lost)
+			} else {
+				require.NoError(t, err)
+			}
+			<-succeeded
+			info, err := other.Show(ctx, "web")
+			require.NoError(t, err)
+			assert.Equal(t, replacement.Raw, info.Certificate.Raw)
+			certPEM, err := os.ReadFile(deploy.CertPath)
+			require.NoError(t, err)
+			assert.Equal(t, encodeCertPEM(replacement), certPEM)
+			keyPEM, err := os.ReadFile(deploy.KeyPath)
+			require.NoError(t, err)
+			assert.Equal(t, replacementKey, keyPEM)
+		})
+	}
+}
+
+// TestCertificateManager_StoppedHolderDoesNotBlockOthers: a process that was
+// stopped while it held the lock on the state costs another one a bounded wait.
+func TestCertificateManager_StoppedHolderDoesNotBlockOthers(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	stopped, other := claimingManager(t, dir, time.Minute), claimingManager(t, dir, 300*time.Millisecond)
+	require.NoError(t, stopped.exclusively(ctx, func() error {
+		_, _, err := other.claimDeployment(ctx, "web")
+		var busy deploymentClaimedError
+		require.ErrorAs(t, err, &busy)
+		return nil
+	}))
+	_, release, err := other.claimDeployment(ctx, "web")
+	require.NoError(t, err)
+	release()
+}
+
+// TestCertificateManager_HookRunsWithoutTheLock: while the post hook runs,
+// another process can work on the same state.
+func TestCertificateManager_HookRunsWithoutTheLock(t *testing.T) {
+	ctx := context.Background()
+	dir, out := t.TempDir(), t.TempDir()
+	cm, other := claimingManager(t, dir, time.Minute), claimingManager(t, dir, time.Minute)
+	started, finish := filepath.Join(out, "started"), filepath.Join(out, "finish")
+	deploy := cm.config.Certificates["web"].Deploy
+	deploy.PostHook = "touch '" + started + "'; while ! test -e '" + finish + "'; do sleep 0.01; done"
+	seedIssued(t, cm, "web", otherKeyPEM(t), certWithSerial(t, "web.example", 1))
+
+	deployed := make(chan error, 1)
+	go func() { deployed <- cm.Deploy(ctx, "web") }()
+	t.Cleanup(func() { _ = os.WriteFile(finish, nil, 0o600) })
+	require.Eventually(t, func() bool { return exists(started) }, 20*time.Second, 5*time.Millisecond)
+	require.NoError(t, other.exclusively(ctx, func() error { return nil }))
+	require.NoError(t, os.WriteFile(finish, nil, 0o600))
+	require.NoError(t, <-deployed)
+}
+
 // TestDeployer_ChecksBeforeEachStep: the check that fails keeps its own step,
 // and every later one, from being taken.
 func TestDeployer_ChecksBeforeEachStep(t *testing.T) {
@@ -302,12 +421,12 @@ func TestDeployer_ChecksBeforeEachStep(t *testing.T) {
 				PostHook: "touch '" + hooked + "'",
 			}
 			left := steps
-			err := NewDeployer(testLogger()).deploy(context.Background(), []byte("cert"), []byte("key"), cfg, func() error {
+			err := NewDeployer(testLogger()).deploy(context.Background(), []byte("cert"), []byte("key"), cfg, func(write func() error) error {
 				if left == 0 {
 					return deploymentClaimLostError{Name: "web"}
 				}
 				left--
-				return nil
+				return write()
 			})
 			if steps < 3 {
 				var lost deploymentClaimLostError
