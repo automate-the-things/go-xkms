@@ -115,7 +115,9 @@ pkcs11-tool --module /path/to/vendor.so --login --pin <PIN> --list-objects --typ
   token and burn their retry counter.
 - **Key rotation isn't supported by this backend.**
   `Capabilities().KeyRotation` is `false`; `RotateKey` returns
-  `backend.ErrOperationNotSupported`.
+  `backend.ErrOperationNotSupported`. Processes can share a token and PKCS#11
+  has no lock between them, so a rotation in one could destroy the key another
+  has just put into service.
 - **Attestation needs a device attestation key the token may not have.**
   `key attest` (or the SDK's `AttestKey`) works only if the token publishes
   a certificate + signing key under the fixed

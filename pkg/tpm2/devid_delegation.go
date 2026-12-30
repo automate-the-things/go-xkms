@@ -463,6 +463,16 @@ func (tpm *TPM2) devidDelegatedSessionLocked(
 	})
 }
 
+// devidHandle returns the handle at which an IDevID signs: the one PersistKey
+// kept it at, which wins as for any other key, or else the one its
+// configuration names.
+func devidHandle(attrs *types.TPMAttributes) tpm2.TPMHandle {
+	if attrs.PersistentHandle != 0 {
+		return attrs.PersistentHandle
+	}
+	return attrs.Handle
+}
+
 // devidPlatformDelegatedSession is the session createKeySession hands out for
 // an IDevID or IAK whose configuration asks for platform binding and whose
 // authValue is empty: the platform Delegation Policy satisfied against the
@@ -476,10 +486,11 @@ func (tpm *TPM2) devidPlatformDelegatedSession(
 	if keyAttrs.TPMAttributes == nil {
 		return nil, nil, ErrInvalidKeyAttributes
 	}
-	rsp, err := tpm2.ReadPublic{ObjectHandle: keyAttrs.TPMAttributes.Handle}.Execute(tpm.transport)
+	handle := devidHandle(keyAttrs.TPMAttributes)
+	rsp, err := tpm2.ReadPublic{ObjectHandle: handle}.Execute(tpm.transport)
 	if err != nil {
 		return nil, nil, &errs.Detail{Err: ErrDevIDPolicySession,
-			Detail: fmt.Sprintf("ReadPublic 0x%08x: %v", uint32(keyAttrs.TPMAttributes.Handle), err)}
+			Detail: fmt.Sprintf("ReadPublic 0x%08x: %v", uint32(handle), err)}
 	}
 	public, err := rsp.OutPublic.Contents()
 	if err != nil {

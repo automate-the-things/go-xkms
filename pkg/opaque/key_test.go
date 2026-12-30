@@ -14,11 +14,13 @@
 package opaque
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -28,6 +30,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/keyprovider/quantum"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -57,6 +60,204 @@ func (m *mockKeyStore) Decrypter(_ context.Context, attrs *types.KeyAttributes) 
 		return m.decrypterFunc(attrs)
 	}
 	return nil, errors.New("not implemented")
+}
+
+// providerPublicKey is a public key of a provider's own type: a new pointer on
+// every load, with no Equal.
+type providerPublicKey struct {
+	Algorithm string
+	Key       []byte
+}
+
+// selfComparingPublicKey is a public key type that compares itself, by its
+// name alone.
+type selfComparingPublicKey struct {
+	name  string
+	loads []byte
+}
+
+func (k *selfComparingPublicKey) Equal(x crypto.PublicKey) bool {
+	other, ok := x.(*selfComparingPublicKey)
+	return ok && k.name == other.name
+}
+
+// recordingSigner counts the signatures asked of it.
+type recordingSigner struct {
+	pub    crypto.PublicKey
+	signed int
+}
+
+func (s *recordingSigner) Public() crypto.PublicKey { return s.pub }
+
+func (s *recordingSigner) Sign(io.Reader, []byte, crypto.SignerOpts) ([]byte, error) {
+	s.signed++
+	return []byte("signature"), nil
+}
+
+// newMLDSA returns a new ML-DSA-65 public key of the quantum provider's type.
+func newMLDSA(t *testing.T) *quantum.MLDSAPublicKey {
+	t.Helper()
+	key, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		t.Fatalf("generate ML-DSA key: %v", err)
+	}
+	return &quantum.MLDSAPublicKey{Algorithm: "ML-DSA-65", Key: key.PublicKey().Bytes()}
+}
+
+// TestOpaqueKey_SignsOnlyWithTheKeyItShows signs through a signer whose public
+// key is the handle's, loaded anew, and through one that has another. Only the
+// first is asked to sign.
+func TestOpaqueKey_SignsOnlyWithTheKeyItShows(t *testing.T) {
+	newRSA := func() *rsa.PublicKey {
+		key, err := rsa.GenerateKey(rand.Reader, 2048)
+		if err != nil {
+			t.Fatalf("generate RSA key: %v", err)
+		}
+		return &key.PublicKey
+	}
+	newECDSA := func() *ecdsa.PublicKey {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatalf("generate ECDSA key: %v", err)
+		}
+		return &key.PublicKey
+	}
+	newEd25519 := func() ed25519.PublicKey {
+		pub, _, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatalf("generate Ed25519 key: %v", err)
+		}
+		return pub
+	}
+	rsaKey, ecdsaKey, edKey := newRSA(), newECDSA(), newEd25519()
+	rsaCopy, ecdsaCopy := *rsaKey, *ecdsaKey
+	mldsaKey := newMLDSA(t)
+
+	tests := []struct {
+		name  string
+		shown crypto.PublicKey
+		held  crypto.PublicKey
+		same  bool
+	}{
+		{"RSA", rsaKey, &rsaCopy, true},
+		{"another RSA key", rsaKey, newRSA(), false},
+		{"ECDSA", ecdsaKey, &ecdsaCopy, true},
+		{"another ECDSA key", ecdsaKey, newECDSA(), false},
+		{"Ed25519", edKey, append(ed25519.PublicKey(nil), edKey...), true},
+		{"another Ed25519 key", edKey, newEd25519(), false},
+		{"another key type", rsaKey, ecdsaKey, false},
+		{"bytes", []byte{1, 2}, []byte{1, 2}, true},
+		{"other bytes", []byte{1, 2}, []byte{1, 3}, false},
+		{"provider type", &providerPublicKey{"alg", []byte{1}}, &providerPublicKey{"alg", []byte{1}}, true},
+		{"another key of a provider type", &providerPublicKey{"alg", []byte{1}}, &providerPublicKey{"alg", []byte{2}}, false},
+		{"type with Equal", &selfComparingPublicKey{"a", []byte{1}}, &selfComparingPublicKey{"a", []byte{2}}, true},
+		{"type with Equal and an empty optional field", &selfComparingPublicKey{"a", []byte{}}, &selfComparingPublicKey{name: "a"}, true},
+		{"another key of a type with Equal", &selfComparingPublicKey{name: "a"}, &selfComparingPublicKey{name: "b"}, false},
+		{"signer without a public key", rsaKey, nil, false},
+		{"ML-DSA", mldsaKey, &quantum.MLDSAPublicKey{Algorithm: mldsaKey.Algorithm, Key: bytes.Clone(mldsaKey.Key)}, true},
+		{"another ML-DSA key", mldsaKey, newMLDSA(t), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			signer := &recordingSigner{pub: tt.held}
+			keyStore := &mockKeyStore{
+				signerFunc: func(*types.KeyAttributes) (crypto.Signer, error) { return signer, nil },
+			}
+			key, err := NewOpaqueKey(keyStore, &types.KeyAttributes{CN: "test-key"}, tt.shown)
+			if err != nil {
+				t.Fatalf("NewOpaqueKey: %v", err)
+			}
+
+			sig, err := key.Sign(rand.Reader, []byte("digest"), crypto.SHA256)
+			if tt.same {
+				if err != nil || signer.signed != 1 || string(sig) != "signature" {
+					t.Errorf("Sign = %q, %v after %d signer calls, want the signature of one call", sig, err, signer.signed)
+				}
+				return
+			}
+			if !errors.Is(err, backend.ErrKeyNotFound) {
+				t.Errorf("Sign error = %v, want %v", err, backend.ErrKeyNotFound)
+			}
+			if sig != nil || signer.signed != 0 {
+				t.Errorf("Sign returned %q after %d signer calls, want nothing signed", sig, signer.signed)
+			}
+		})
+	}
+}
+
+// TestOpaqueKey_DoesNotSignWithoutACompletePublicKey gives the handle or the
+// signer a public key that is not there or lacks a part. Sign must return an
+// error, not panic, and the signer must not be asked to sign.
+func TestOpaqueKey_DoesNotSignWithoutACompletePublicKey(t *testing.T) {
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate RSA key: %v", err)
+	}
+	ecdsaKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate ECDSA key: %v", err)
+	}
+	edKey, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate Ed25519 key: %v", err)
+	}
+
+	mldsaKey := newMLDSA(t)
+
+	tests := []struct {
+		name     string
+		complete crypto.PublicKey
+		broken   crypto.PublicKey
+	}{
+		{"nil", &rsaKey.PublicKey, nil},
+		{"nil RSA key", &rsaKey.PublicKey, (*rsa.PublicKey)(nil)},
+		{"RSA key without modulus", &rsaKey.PublicKey, &rsa.PublicKey{E: rsaKey.E}},
+		{"RSA key without exponent", &rsaKey.PublicKey, &rsa.PublicKey{N: rsaKey.N}},
+		{"nil ECDSA key", &ecdsaKey.PublicKey, (*ecdsa.PublicKey)(nil)},
+		{"ECDSA key without curve", &ecdsaKey.PublicKey, &ecdsa.PublicKey{}},
+		{"ECDSA key without point", &ecdsaKey.PublicKey, &ecdsa.PublicKey{Curve: elliptic.P256()}},
+		{"nil Ed25519 key", edKey, ed25519.PublicKey(nil)},
+		{"short Ed25519 key", edKey, edKey[:8]},
+		{"nil provider key", &providerPublicKey{"alg", []byte{1}}, (*providerPublicKey)(nil)},
+		{"nil key with Equal", &selfComparingPublicKey{name: "a"}, (*selfComparingPublicKey)(nil)},
+		{"no bytes", []byte{1}, []byte{}},
+		{"provider key without bytes", &providerPublicKey{"alg", []byte{1}}, &providerPublicKey{Algorithm: "alg"}},
+		{"provider key by value without bytes", providerPublicKey{"alg", []byte{1}}, providerPublicKey{Algorithm: "alg"}},
+		{"pointer to no bytes", &[]byte{1}, new([]byte)},
+		{"pointer to an empty slice", &[]byte{1}, &[]byte{}},
+		{"nil ML-DSA key", mldsaKey, (*quantum.MLDSAPublicKey)(nil)},
+		{"ML-DSA key without bytes", mldsaKey, &quantum.MLDSAPublicKey{Algorithm: mldsaKey.Algorithm}},
+		{"short ML-DSA key", mldsaKey, &quantum.MLDSAPublicKey{Algorithm: mldsaKey.Algorithm, Key: mldsaKey.Key[1:]}},
+		{"ML-DSA key of another parameter set", mldsaKey, &quantum.MLDSAPublicKey{Algorithm: "ML-DSA-87", Key: mldsaKey.Key}},
+		{"ML-DSA key without a parameter set", mldsaKey, &quantum.MLDSAPublicKey{Key: mldsaKey.Key}},
+		{"HSS key without bytes", mldsaKey, &quantum.HSSPublicKey{Algorithm: "HSS/LMS"}},
+		{"zero crypto/mldsa key", mldsaKey, &mldsa.PublicKey{}},
+	}
+	for _, tt := range tests {
+		for side, keys := range map[string][2]crypto.PublicKey{
+			"signer": {tt.complete, tt.broken},
+			"handle": {tt.broken, tt.complete},
+			"both":   {tt.broken, tt.broken},
+		} {
+			t.Run(tt.name+"/"+side, func(t *testing.T) {
+				signer := &recordingSigner{pub: keys[1]}
+				key := &Opaque{
+					attrs: &types.KeyAttributes{CN: "test-key"},
+					pub:   keys[0],
+					keyStore: &mockKeyStore{
+						signerFunc: func(*types.KeyAttributes) (crypto.Signer, error) { return signer, nil },
+					},
+				}
+				sig, err := key.Sign(rand.Reader, []byte("digest"), crypto.SHA256)
+				if !errors.Is(err, backend.ErrKeyNotFound) {
+					t.Errorf("Sign error = %v, want %v", err, backend.ErrKeyNotFound)
+				}
+				if sig != nil || signer.signed != 0 {
+					t.Errorf("Sign returned %q after %d signer calls, want nothing signed", sig, signer.signed)
+				}
+			})
+		}
+	}
 }
 
 // TestNewOpaqueKey_ValidInputs tests successful creation with valid parameters

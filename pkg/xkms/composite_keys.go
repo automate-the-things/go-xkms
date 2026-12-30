@@ -273,7 +273,8 @@ func (c *compositeBackend) ListKeys(ctx context.Context) ([]*types.KeyAttributes
 // that follows it.
 //
 // Returns the newly generated key wrapped in an OpaqueKey, or the provider's
-// types.SymmetricKey for a symmetric key.
+// types.SymmetricKey for a symmetric key. An OpaqueKey taken before the
+// rotation still shows the old public key and no longer signs.
 func (c *compositeBackend) RotateKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
 	if attrs == nil {
 		return nil, ErrInvalidKeyAttributes
@@ -316,8 +317,9 @@ func (c *compositeBackend) checkRotation(attrs *types.KeyAttributes) error {
 		if _, ok := c.backend.(types.SymmetricKeyProvider); !ok {
 			return ErrSymmetricNotSupported
 		}
-		// DeleteKey on a PKCS#11 token removes key pairs, not secret keys,
-		// so neither the old key nor a temporary one could be removed.
+		// Processes can share a PKCS#11 token, and nothing locks it between
+		// them. The token cannot hold a rotation together against another
+		// process, which could lose the key it has just put into service.
 		if c.backend.Type() == types.BackendTypePKCS11 {
 			return &ErrKeyOperation{Operation: "rotate symmetric key", KeyID: attrs.CN, Err: backend.ErrOperationNotSupported}
 		}
@@ -330,7 +332,8 @@ func (c *compositeBackend) checkRotation(attrs *types.KeyAttributes) error {
 	}
 
 	// On a PIV token a key's place is its slot, whatever its name. A key
-	// under a temporary name would land on the old key.
+	// under a temporary name would land on the old key. Such a token has a
+	// slot model even when its slots could not be read.
 	if token, ok := c.backend.(interface{ SlotModel() pivcert.SlotModel }); ok && token.SlotModel() != nil {
 		return &ErrKeyOperation{Operation: "rotate key in a PIV slot", KeyID: attrs.CN, Err: backend.ErrOperationNotSupported}
 	}
@@ -341,8 +344,10 @@ func (c *compositeBackend) checkRotation(attrs *types.KeyAttributes) error {
 // version of the key under its name and leaves the old one alone when it
 // fails. The other providers delete the old key first, or do not rotate.
 //
-// AWS KMS rotates only symmetric keys. For a symmetric key in Azure Key Vault
-// see generatesNewVersion.
+// AWS KMS rotates only symmetric keys. An asymmetric one is generated under a
+// temporary name first, and that KMS key exists until the deletion AWS KMS
+// schedules for it is due. For a symmetric key in Azure Key Vault see
+// generatesNewVersion.
 func rotatesInPlace(provider types.BackendType, symmetric bool) bool {
 	switch provider {
 	case types.BackendTypeGCPKMS, types.BackendTypeVault:
