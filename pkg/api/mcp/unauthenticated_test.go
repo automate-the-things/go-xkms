@@ -85,6 +85,21 @@ func TestUnauthenticatedError_Table(t *testing.T) {
 	assert.Same(t, other, unauthenticatedError(other), "another error passes unchanged")
 }
 
+// TestUnauthenticatedError_KeepsTheOriginalBehindGenericText proves the
+// refusal carries the handler's error in its chain while the client is told
+// only that authentication is required.
+func TestUnauthenticatedError_KeepsTheOriginalBehindGenericText(t *testing.T) {
+	original := fmt.Errorf("open store /var/lib/xkms: %w", auth.ErrUnauthenticated)
+
+	err := unauthenticatedError(original)
+	assert.ErrorIs(t, err, original)
+	assert.ErrorIs(t, err, auth.ErrUnauthenticated)
+
+	code, message := ClientError(err)
+	assert.Equal(t, ErrCodeUnauthorized, code)
+	assert.Equal(t, auth.ErrUnauthenticated.Error(), message)
+}
+
 // TestUnauthenticatedMapsToUnauthorized is #2664: a service refusal of a
 // context with no identity is ErrCodeUnauthorized from the tenant and
 // credential mappers, never an internal error.
