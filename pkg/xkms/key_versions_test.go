@@ -432,7 +432,7 @@ func TestDeleteKey_DeletesEveryVersion(t *testing.T) {
 // name a version would take, by generate, import or copy.
 func TestReservedVersionSuffixIsRefused(t *testing.T) {
 	svc := setupDeriveService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 	var reserved *keyversion.ReservedKeyIDError
 
 	_, err := svc.GenerateKey(ctx, &transport.GenerateKeyRequest{Backend: "software", KeyID: "k--v2", Algorithm: "ecdsa"})
@@ -690,7 +690,7 @@ func TestDeriveKey_ReproducibleUnderItsVersion(t *testing.T) {
 // each enabled version is tried.
 func TestUnwrapKeyByID_AcrossVersions(t *testing.T) {
 	svc := setupDeriveService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 	kek := storeSymmetricKey(t, svc, "kek")
 	target := storeSymmetricKey(t, svc, "target")
 

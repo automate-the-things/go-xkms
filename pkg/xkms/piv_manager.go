@@ -916,7 +916,11 @@ func buildAndStoreSelfSigned(ctx context.Context, backend string, slot pivcert.P
 	// The certificate names the caller's tenant as OU[0], never an
 	// organizational unit the request chose: an mTLS login reads the tenant
 	// from it (qrdbsdk.TenantFromClientCert).
-	subject, _, err := certsubject.StampTenant(callerTenant(ctx), subject, nil)
+	tenant, err := callerTenant(ctx, "self-sign PIV certificate")
+	if err != nil {
+		return "", err
+	}
+	subject, _, err = certsubject.StampTenant(tenant, subject, nil)
 	if err != nil {
 		return "", err
 	}

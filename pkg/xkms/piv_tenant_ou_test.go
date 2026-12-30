@@ -42,7 +42,7 @@ func TestGeneratePIVKey_SelfSigned_StampsCallerTenant(t *testing.T) {
 		want string
 	}{
 		{"tenant caller", pivTenantContext(), pivTenantOUTenant},
-		{"no identity", context.Background(), qrdbsdk.SystemTenantID},
+		{"no identity", systemCtx(), qrdbsdk.SystemTenantID},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -73,7 +73,7 @@ func TestSelfSignExistingPIVKey_StampsCallerTenant(t *testing.T) {
 		want string
 	}{
 		{"tenant caller", pivTenantContext(), pivTenantOUTenant},
-		{"no identity", context.Background(), qrdbsdk.SystemTenantID},
+		{"no identity", systemCtx(), qrdbsdk.SystemTenantID},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

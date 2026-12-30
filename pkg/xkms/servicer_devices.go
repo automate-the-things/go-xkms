@@ -85,7 +85,11 @@ func (s *XKMSService) DevicePair(ctx context.Context, device *devicereg.Device) 
 	if identity := auth.GetIdentity(ctx); identity != nil {
 		record.PairedBy = identity.Subject
 	}
-	return reg.Pair(ctx, callerTenant(ctx), &record)
+	tenant, err := callerTenant(ctx, "device pair")
+	if err != nil {
+		return err
+	}
+	return reg.Pair(ctx, tenant, &record)
 }
 
 // DeviceRevoke revokes the caller's tenant's device id now, gated on
@@ -95,7 +99,11 @@ func (s *XKMSService) DeviceRevoke(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	return reg.Revoke(ctx, callerTenant(ctx), id, time.Now().UTC())
+	tenant, err := callerTenant(ctx, "device revoke")
+	if err != nil {
+		return err
+	}
+	return reg.Revoke(ctx, tenant, id, time.Now().UTC())
 }
 
 // DeviceShare grants subject use of the caller's tenant's device id now,
@@ -111,7 +119,11 @@ func (s *XKMSService) DeviceShare(ctx context.Context, id, subject string) error
 	if identity := auth.GetIdentity(ctx); identity != nil {
 		share.SharedBy = identity.Subject
 	}
-	return reg.Share(ctx, callerTenant(ctx), id, share)
+	tenant, err := callerTenant(ctx, "device share")
+	if err != nil {
+		return err
+	}
+	return reg.Share(ctx, tenant, id, share)
 }
 
 // DeviceUnshare withdraws subject's use of the caller's tenant's device id,
@@ -122,7 +134,11 @@ func (s *XKMSService) DeviceUnshare(ctx context.Context, id, subject string) err
 	if err != nil {
 		return err
 	}
-	return reg.Unshare(ctx, callerTenant(ctx), id, subject)
+	tenant, err := callerTenant(ctx, "device unshare")
+	if err != nil {
+		return err
+	}
+	return reg.Unshare(ctx, tenant, id, subject)
 }
 
 // DeviceSync returns the caller's tenant's device records, active and
@@ -133,7 +149,11 @@ func (s *XKMSService) DeviceSync(ctx context.Context) ([]*devicereg.Device, erro
 	if err != nil {
 		return nil, err
 	}
-	return reg.List(ctx, callerTenant(ctx))
+	tenant, err := callerTenant(ctx, "device list")
+	if err != nil {
+		return nil, err
+	}
+	return reg.List(ctx, tenant)
 }
 
 // PairDevice is DevicePair on the transport wire shape: it pairs req's

@@ -24,7 +24,7 @@ func TestGenerateKey_ECDSA_Success(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	resp, err := svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	resp, err := svc.GenerateKey(systemCtx(), &transport.GenerateKeyRequest{
 		KeyID:     "ecdsa-key",
 		Algorithm: "ecdsa",
 		Backend:   "software",
@@ -40,7 +40,7 @@ func TestGenerateKey_RSA_Success(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	resp, err := svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	resp, err := svc.GenerateKey(systemCtx(), &transport.GenerateKeyRequest{
 		KeyID:     "rsa-key",
 		Algorithm: "rsa",
 		Backend:   "software",
@@ -106,7 +106,7 @@ func TestGenerateKey_RSA_AcceptsDocumentedSizes(t *testing.T) {
 			svc, err := Get()
 			require.NoError(t, err)
 
-			resp, err := svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+			resp, err := svc.GenerateKey(systemCtx(), &transport.GenerateKeyRequest{
 				KeyID:     fmt.Sprintf("rsa-%d-key", keySize),
 				Algorithm: "rsa",
 				Backend:   "software",
@@ -189,7 +189,7 @@ func TestGenerateKey_DefaultBackend(t *testing.T) {
 	require.NoError(t, err)
 
 	// Empty backend uses default ("software")
-	resp, err := svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	resp, err := svc.GenerateKey(systemCtx(), &transport.GenerateKeyRequest{
 		KeyID:     "default-backend-key",
 		Algorithm: "ecdsa",
 	})

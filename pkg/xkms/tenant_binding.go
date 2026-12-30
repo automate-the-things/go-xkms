@@ -56,24 +56,20 @@ func (e *TenantBindingError) Unwrap() error {
 	return qrdbsdk.ErrTenantMissing
 }
 
+// callerTenant returns the scope name of the tenant the caller on ctx is
+// bound to. A context with no identity is refused with
+// auth.ErrUnauthenticated (#2664): it is never taken for the system tenant.
+// An internal pipeline that acts for the platform binds an explicit
+// system-tenant identity.
+func callerTenant(ctx context.Context, op string) (string, error) {
+	if err := requireIdentity(ctx, op); err != nil {
+		return "", err
+	}
+	return scope.TenantName(auth.GetIdentity(ctx).TenantID), nil
+}
+
 // refuseTenant returns the binding refusal of op on target for the caller on
 // ctx.
-// callerTenant returns the scope name of the tenant the caller on ctx is bound
-// to. A context with no identity is an in-process caller holding the service
-// directly; like go-qrdb (qrdbsdk.IdentityIsSystemTenant) it is the system
-// tenant, and like every other system-tenant caller it is confined to that
-// tenant.
-func callerTenant(ctx context.Context) string {
-	// A nil context carries no identity.
-	if ctx == nil {
-		return scope.SystemTenant
-	}
-	identity := auth.GetIdentity(ctx)
-	if identity == nil {
-		return scope.SystemTenant
-	}
-	return scope.TenantName(identity.TenantID)
-}
 
 func refuseTenant(ctx context.Context, op, target string) error {
 	refusal := &TenantBindingError{Op: op, TargetTenantID: target}

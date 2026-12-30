@@ -302,7 +302,7 @@ func TestKeyLookup_TenantExact_ExportBindsCaller(t *testing.T) {
 	acme := identityCtx("acme")
 
 	// Same-CN exportable secrets in acme and the system tenant.
-	for _, ctx := range []context.Context{acme, context.Background()} {
+	for _, ctx := range []context.Context{acme, systemCtx()} {
 		_, err := svc.GenerateKey(ctx, &transport.GenerateKeyRequest{
 			KeyID: "ek", Backend: "software",
 			KeyType: "Symmetric", Algorithm: "Symmetric", KeySize: 256, Exportable: true,
@@ -318,7 +318,7 @@ func TestKeyLookup_TenantExact_ExportBindsCaller(t *testing.T) {
 	}
 	own, err := material(acme)
 	require.NoError(t, err)
-	sys, err := material(context.Background())
+	sys, err := material(systemCtx())
 	require.NoError(t, err)
 	require.NotEqual(t, own, sys)
 	omitted, err := material(acme)
@@ -347,7 +347,7 @@ func TestKeyLookup_TenantExact_ExportBindsCaller(t *testing.T) {
 	// A key version update with no TenantID never reaches the system key.
 	// Rotate first so version 1 is not current: SetState would disable or
 	// retire it if the lookup reached the system key.
-	_, err = svc.RotateKey(context.Background(), &transport.RotateKeyRequest{Backend: "software", KeyID: "sysonly"})
+	_, err = svc.RotateKey(systemCtx(), &transport.RotateKeyRequest{Backend: "software", KeyID: "sysonly"})
 	require.NoError(t, err)
 	for _, update := range []struct {
 		name string
@@ -361,7 +361,7 @@ func TestKeyLookup_TenantExact_ExportBindsCaller(t *testing.T) {
 		assert.ErrorIs(t, err, ErrKeyNotFound, "%s with no TenantID looks up acme's key only", update.name)
 		var cur *keyversion.CurrentVersionError
 		assert.False(t, errors.As(err, &cur), "%s with no TenantID is refused by the lookup, not by SetState", update.name)
-		vers, err := svc.ListKeyVersions(context.Background(), &transport.ListKeyVersionsRequest{Backend: "software", KeyID: "sysonly"})
+		vers, err := svc.ListKeyVersions(systemCtx(), &transport.ListKeyVersionsRequest{Backend: "software", KeyID: "sysonly"})
 		require.NoError(t, err)
 		require.Len(t, vers.Versions, 2)
 		for _, v := range vers.Versions {

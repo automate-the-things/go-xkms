@@ -262,7 +262,7 @@ func TestUnwrapKeyByID_WipesRecoveredPlaintext(t *testing.T) {
 	blob, err := rsa.EncryptOAEP(sha256.New(), rand.Reader, &kek.PublicKey, material, nil)
 	require.NoError(t, err)
 
-	resp, err := keyOpsService(t).UnwrapKeyByID(context.Background(), &transport.UnwrapKeyByIDRequest{
+	resp, err := keyOpsService(t).UnwrapKeyByID(systemCtx(), &transport.UnwrapKeyByIDRequest{
 		WrappedKey:           blob,
 		UnwrappingKeyID:      "kek",
 		UnwrappingKeyBackend: "software",

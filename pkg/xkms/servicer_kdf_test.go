@@ -306,7 +306,7 @@ func TestDeriveKeyFromABackendWithoutTheCapability(t *testing.T) {
 // Either call alone succeeds while the pair fails.
 func TestDeriveKeyAfterGenerateKeyIsTheModulesOwnPath(t *testing.T) {
 	svc := setupDeriveService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	// "Symmetric" is the key type the module sends for CKM_AES_KEY_GEN,
 	// CKM_DES3_KEY_GEN and CKM_GENERIC_SECRET_KEY_GEN alike.

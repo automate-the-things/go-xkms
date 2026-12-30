@@ -19,7 +19,7 @@ func TestListPIVSlots_NotInitialized(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.ListPIVSlots(context.Background(), &transport.ListPIVSlotsRequest{
+	_, err = svc.ListPIVSlots(systemCtx(), &transport.ListPIVSlotsRequest{
 		Backend: "software",
 	})
 	require.Error(t, err)
@@ -32,7 +32,7 @@ func TestGetPIVCertificate_NotInitialized(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.GetPIVCertificate(context.Background(), &transport.GetPIVCertificateRequest{
+	_, err = svc.GetPIVCertificate(systemCtx(), &transport.GetPIVCertificateRequest{
 		Backend: "software",
 		Slot:    "9a",
 	})
@@ -46,7 +46,7 @@ func TestStorePIVCertificate_NotInitialized(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	err = svc.StorePIVCertificate(context.Background(), &transport.StorePIVCertificateRequest{
+	err = svc.StorePIVCertificate(systemCtx(), &transport.StorePIVCertificateRequest{
 		Backend: "software",
 		Slot:    "9a",
 	})
@@ -60,7 +60,7 @@ func TestDeletePIVCertificate_NotInitialized(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	err = svc.DeletePIVCertificate(context.Background(), &transport.DeletePIVCertificateRequest{
+	err = svc.DeletePIVCertificate(systemCtx(), &transport.DeletePIVCertificateRequest{
 		Backend: "software",
 		Slot:    "9a",
 	})
@@ -74,7 +74,7 @@ func TestGeneratePIVKey_NotInitialized(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.GeneratePIVKey(context.Background(), &transport.GeneratePIVKeyRequest{
+	_, err = svc.GeneratePIVKey(systemCtx(), &transport.GeneratePIVKeyRequest{
 		Backend: "software",
 		Slot:    "9a",
 	})
@@ -88,7 +88,7 @@ func TestImportPIVCertificate_NotInitialized(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	err = svc.ImportPIVCertificate(context.Background(), &transport.StorePIVCertificateRequest{
+	err = svc.ImportPIVCertificate(systemCtx(), &transport.StorePIVCertificateRequest{
 		Backend: "software",
 		Slot:    "9a",
 	})
@@ -102,7 +102,7 @@ func TestExportPIVCertificate_NotInitialized(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.ExportPIVCertificate(context.Background(), &transport.GetPIVCertificateRequest{
+	_, err = svc.ExportPIVCertificate(systemCtx(), &transport.GetPIVCertificateRequest{
 		Backend: "software",
 		Slot:    "9a",
 	})
@@ -116,7 +116,7 @@ func TestGeneratePIVCSR_NotInitialized(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.GeneratePIVCSR(context.Background(), &transport.GeneratePIVCSRRequest{
+	_, err = svc.GeneratePIVCSR(systemCtx(), &transport.GeneratePIVCSRRequest{
 		Backend: "software",
 		Slot:    "9a",
 	})
@@ -136,7 +136,7 @@ func TestListPIVSlots_BackendNotFound(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.ListPIVSlots(context.Background(), &transport.ListPIVSlotsRequest{
+	_, err = svc.ListPIVSlots(systemCtx(), &transport.ListPIVSlotsRequest{
 		Backend: "nonexistent",
 	})
 	require.Error(t, err)
@@ -153,7 +153,7 @@ func TestGetPIVCertificate_BackendNotFound(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.GetPIVCertificate(context.Background(), &transport.GetPIVCertificateRequest{
+	_, err = svc.GetPIVCertificate(systemCtx(), &transport.GetPIVCertificateRequest{
 		Backend: "nonexistent",
 		Slot:    "9a",
 	})
@@ -234,7 +234,7 @@ func TestInitPIVCASignFunc_WithCA_SignsAndBuildsChain(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, pivManager)
 
-	certPEM, chainPEM, err := pivManager.caSignFunc(context.Background(), []byte("dummy-csr"), "piv-authentication", 30)
+	certPEM, chainPEM, err := pivManager.caSignFunc(systemCtx(), []byte("dummy-csr"), "piv-authentication", 30)
 	require.NoError(t, err)
 	assert.Contains(t, string(certPEM), "BEGIN CERTIFICATE")
 	assert.Contains(t, string(chainPEM), "BEGIN CERTIFICATE")
@@ -253,7 +253,7 @@ func TestInitPIVCASignFunc_CACertificateErrorLeavesChainEmpty(t *testing.T) {
 	err = svc.InitPIVCASignFunc()
 	require.NoError(t, err)
 
-	certPEM, chainPEM, err := pivManager.caSignFunc(context.Background(), []byte("dummy-csr"), "piv-authentication", 30)
+	certPEM, chainPEM, err := pivManager.caSignFunc(systemCtx(), []byte("dummy-csr"), "piv-authentication", 30)
 	require.NoError(t, err)
 	assert.NotEmpty(t, certPEM)
 	assert.Empty(t, chainPEM)

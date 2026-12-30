@@ -86,7 +86,7 @@ func equalPublic(t *testing.T, want, got crypto.PublicKey) bool {
 
 func TestPIVTenantExact_ImportOriginSignerSelfSign(t *testing.T) {
 	gen, b, slot, cn := pivTenantSetup(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 	tenantPub, ok := slotKeyPublic(t, b, cn, "aaa")
 	require.True(t, ok)
 

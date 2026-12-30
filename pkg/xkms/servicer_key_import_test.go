@@ -148,7 +148,7 @@ func TestImportKeyAsymmetricRoundTrip(t *testing.T) {
 	for _, tc := range importRoundTripCases() {
 		t.Run(tc.name, func(t *testing.T) {
 			svc := setupDeriveService(t)
-			ctx := context.Background()
+			ctx := systemCtx()
 			keyID := "imported-" + tc.name
 
 			priv, pub := tc.generate(t)
@@ -382,7 +382,7 @@ func TestImportKeySymmetricStillWorks(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			svc := setupDeriveService(t)
-			ctx := context.Background()
+			ctx := systemCtx()
 			keyID := "imported-secret"
 
 			_, err := rand.Read(tt.material)

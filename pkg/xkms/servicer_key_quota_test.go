@@ -62,13 +62,13 @@ func TestKeyQuota_GenerateKeyCountsOneKey(t *testing.T) {
 func TestKeyQuota_GenerateKeyRefusedIsTypedAndCreatesNoKey(t *testing.T) {
 	svc, q := keyQuotaService(t, 1)
 	genKey(t, svc, "", "quota-first", "ecdsa", 0)
-	_, err := svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCtx(), &transport.GenerateKeyRequest{
 		Backend: "software", KeyID: "quota-refused", Algorithm: "ecdsa",
 	})
 	requireKeyQuotaRefusal(t, err)
 	assert.Equal(t, q.MaxKeys, keyUsage(t, svc, ""))
 
-	_, err = svc.GetKeyMetadata(context.Background(), keyRequest("quota-refused"))
+	_, err = svc.GetKeyMetadata(systemCtx(), keyRequest("quota-refused"))
 	assert.Error(t, err, "a refused generate must not create the key")
 }
 
@@ -178,7 +178,7 @@ type gatedListBackend struct {
 }
 
 func (b *gatedListBackend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) {
-	if callerTenant(ctx) == b.gate.tenant {
+	if tenant, err := callerTenant(ctx, "list keys"); err == nil && tenant == b.gate.tenant {
 		b.gate.once.Do(func() { close(b.gate.entered) })
 		<-b.gate.release
 	}
@@ -237,7 +237,7 @@ func TestKeyQuota_UnlimitedWithoutTenantService(t *testing.T) {
 func TestKeyQuota_CopyKeyRefusedIsTyped(t *testing.T) {
 	svc, q := keyQuotaService(t, 1)
 	genKey(t, svc, "", "quota-copy-src", "ecdsa", 0)
-	_, err := svc.CopyKey(context.Background(), &transport.CopyKeyRequest{
+	_, err := svc.CopyKey(systemCtx(), &transport.CopyKeyRequest{
 		SourceBackend: "software", SourceKeyID: "quota-copy-src",
 		DestBackend: "software", DestKeyID: "quota-copy-dst",
 	})
@@ -273,7 +273,7 @@ func TestKeyQuota_ImportKeyFailureTakesNoSlot(t *testing.T) {
 
 func TestKeyQuota_UnwrapKeyByIDCountsOneKey(t *testing.T) {
 	svc, q := keyQuotaService(t, 10)
-	ctx := context.Background()
+	ctx := systemCtx()
 	kek := storeSymmetricKey(t, svc, "quota-kek")
 	target := storeSymmetricKey(t, svc, "quota-target")
 	wrapped, err := svc.WrapKeyByID(ctx, &transport.WrapKeyByIDRequest{

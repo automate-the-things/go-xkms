@@ -1824,7 +1824,7 @@ func TestGenerateKey_Ed25519_Success(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	resp, err := svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	resp, err := svc.GenerateKey(systemCtx(), &transport.GenerateKeyRequest{
 		KeyID:     "ed25519-key",
 		Algorithm: "ed25519",
 		Backend:   "software",

@@ -150,7 +150,7 @@ func TestXKMSService_AttestationVerifier_TenantIsolation(t *testing.T) {
 
 	// A caller without an identity is the system tenant, which sees none of
 	// acme's records either.
-	listed, err = f.svc.ListAttestationReferenceValues(context.Background())
+	listed, err = f.svc.ListAttestationReferenceValues(systemCtx())
 	require.NoError(t, err)
 	assert.Empty(t, listed.ReferenceValues)
 }

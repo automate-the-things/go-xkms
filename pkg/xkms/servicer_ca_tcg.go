@@ -53,7 +53,11 @@ func (s *XKMSService) IssueEKCertificate(ctx context.Context, req *transport.Iss
 		return nil, err
 	}
 
-	certDER, err := tcg.IssueEKCertificateRaw(ctx, req.CommonName, req.Organization, req.EKPublicKey, callerTenant(ctx))
+	tenant, err := callerTenant(ctx, "issue ek certificate")
+	if err != nil {
+		return nil, err
+	}
+	certDER, err := tcg.IssueEKCertificateRaw(ctx, req.CommonName, req.Organization, req.EKPublicKey, tenant)
 	if err != nil {
 		return nil, &ErrCAOperation{Operation: "issue ek certificate", Err: err}
 	}
@@ -124,7 +128,11 @@ func (s *XKMSService) SignTCGCSR(ctx context.Context, req *transport.SignTCGCSRR
 		return nil, err
 	}
 
-	iakDER, idevidDER, err := tcg.SignTCGCSRIDevIDRaw(ctx, req.CommonName, req.Organization, req.TCGCSR, callerTenant(ctx))
+	tenant, err := callerTenant(ctx, "sign tcg csr")
+	if err != nil {
+		return nil, err
+	}
+	iakDER, idevidDER, err := tcg.SignTCGCSRIDevIDRaw(ctx, req.CommonName, req.Organization, req.TCGCSR, tenant)
 	if err != nil {
 		return nil, &ErrCAOperation{Operation: "sign tcg csr", Err: err}
 	}
@@ -152,10 +160,14 @@ func (s *XKMSService) EnrollDevice(ctx context.Context, req *transport.EnrollDev
 		return nil, err
 	}
 
+	tenant, err := callerTenant(ctx, "enroll device")
+	if err != nil {
+		return nil, err
+	}
 	enrollmentID, credBlob, encSecret, err := tcg.EnrollDeviceRaw(
 		ctx,
 		req.CommonName, req.Organization, req.PackedCSR,
-		callerTenant(ctx),
+		tenant,
 	)
 	if err != nil {
 		return nil, &ErrCAOperation{Operation: "enroll device", Err: err}
@@ -187,7 +199,11 @@ func (s *XKMSService) CompleteDeviceEnrollment(ctx context.Context, req *transpo
 		return nil, err
 	}
 
-	iakDER, idevidDER, err := tcg.CompleteDeviceEnrollmentRaw(ctx, req.EnrollmentID, req.ActivatedSecret, callerTenant(ctx))
+	tenant, err := callerTenant(ctx, "complete device enrollment")
+	if err != nil {
+		return nil, err
+	}
+	iakDER, idevidDER, err := tcg.CompleteDeviceEnrollmentRaw(ctx, req.EnrollmentID, req.ActivatedSecret, tenant)
 	if err != nil {
 		return nil, &ErrCAOperation{Operation: "complete device enrollment", Err: err}
 	}
@@ -223,6 +239,10 @@ func (s *XKMSService) IssueLAKCertificate(ctx context.Context, req *transport.Is
 		return nil, err
 	}
 
+	tenant, err := callerTenant(ctx, "issue lak certificate")
+	if err != nil {
+		return nil, err
+	}
 	certDER, err := tcg.IssueLAKCertificateRaw(
 		ctx,
 		req.TPMManufacturer, req.TPMModel, req.TPMFirmwareVersion,
@@ -230,7 +250,7 @@ func (s *XKMSService) IssueLAKCertificate(ctx context.Context, req *transport.Is
 		req.CertifyInfo, req.Signature,
 		x509.SignatureAlgorithm(req.SignatureAlgorithm),
 		req.LAKPublicArea, req.Nonce,
-		callerTenant(ctx),
+		tenant,
 	)
 	if err != nil {
 		return nil, &ErrCAOperation{Operation: "issue lak certificate", Err: err}
