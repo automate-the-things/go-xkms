@@ -91,7 +91,7 @@ type AllowedAlgorithms struct {
 
 // AllowedUse is the allowed set of one use.
 type AllowedUse struct {
-	// Use is the use's name (e.g. "signed-document").
+	// Use is the use's name (e.g. "key-service-signature").
 	Use string `json:"use"`
 
 	// Allowed lists the names the use may choose, sorted.
