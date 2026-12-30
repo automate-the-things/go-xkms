@@ -21,6 +21,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -182,8 +183,20 @@ func mapSignCSRError(ctx context.Context, xkmsService *xkms.XKMSService, err err
 		return status.Error(codes.InvalidArgument, err.Error())
 	case errors.Is(err, qrdbsdk.ErrTenantMissing):
 		return status.Error(codes.NotFound, err.Error())
+	case errors.Is(err, auth.ErrUnauthenticated):
+		return status.Error(codes.Unauthenticated, err.Error())
 	}
 	return wrapWriteError(ctx, xkmsService, err, codes.Internal, "failed to sign CSR: %v", err)
+}
+
+// caCode is the gRPC code of a CA servicer error: Unauthenticated for a call
+// with no caller identity, which the servicer refuses before any issuance,
+// and code otherwise.
+func caCode(err error, code codes.Code) codes.Code {
+	if errors.Is(err, auth.ErrUnauthenticated) {
+		return codes.Unauthenticated
+	}
+	return code
 }
 
 // IssueCertificate issues a new certificate with the specified parameters.
@@ -215,7 +228,7 @@ func (s *Service) IssueCertificate(ctx context.Context, req *pb.IssueCertificate
 		Algorithm:    req.GetAlgorithm(),
 	})
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "failed to issue certificate: %v", err)
+		return nil, status.Errorf(caCode(err, codes.Internal), "failed to issue certificate: %v", err)
 	}
 
 	return &pb.IssueCertificateResponse{

@@ -15,11 +15,13 @@ package mcp
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	sdkssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
@@ -324,6 +326,18 @@ func TestMapCAError_TCGEnrollment(t *testing.T) {
 			require.ErrorAs(t, mapCAError(tc.err), &opErr)
 			assert.Equal(t, tc.code, opErr.Code)
 		})
+	}
+}
+
+// TestMapCAError_NoCallerIdentityIsUnauthorized proves the CA servicer's
+// refusal of a call with no caller identity (SignCSR, TCG issuance and
+// device enrollment) is answered with the unauthorized code, never as an
+// internal fault.
+func TestMapCAError_NoCallerIdentityIsUnauthorized(t *testing.T) {
+	for _, op := range []string{"sign csr", "sign tcg csr", "enroll device", "complete device enrollment"} {
+		var opErr *KeyOpError
+		require.ErrorAs(t, mapCAError(fmt.Errorf("%s: %w", op, auth.ErrUnauthenticated)), &opErr, op)
+		assert.Equal(t, ErrCodeUnauthorized, opErr.Code, op)
 	}
 }
 
