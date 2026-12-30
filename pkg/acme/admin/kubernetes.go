@@ -44,6 +44,18 @@ const (
 	// maxKubernetesClusterNameLen keeps the longest common name, the
 	// front-proxy CA's, within the 64 characters X.520 allows.
 	maxKubernetesClusterNameLen = 49
+
+	// A deletion or a rotation on one replica can revoke a reservation whose
+	// creator, on another, is about to make its key. The record names that key
+	// for as long as it can still appear: the creator makes keys only within
+	// kubernetesKeyCreationLimit of the reservation, and only while the record
+	// still says creating, and a revoked reservation stays in the record for
+	// kubernetesReservationHold, so that every later sweep of the cluster
+	// deletes the key again. The hold is the longer by what replicas' clocks
+	// may differ and a key backend may take to finish a call given up on. A
+	// creator that lives to clean up after itself ends the hold early.
+	kubernetesKeyCreationLimit = 5 * time.Minute
+	kubernetesReservationHold  = time.Hour
 )
 
 // kubernetesCARoles lists the CAs of a cluster: the purpose its record
@@ -98,7 +110,7 @@ func (s *TenantAwareAdminService) RotateKubernetesClusterCAs(ctx context.Context
 		}
 		for _, ica := range existing {
 			if ica.Status == entities.CAStatusCreating {
-				ica.Status = entities.CAStatusRevoked
+				revokeKubernetesCA(ica, time.Now().UTC())
 			}
 		}
 		return nil
@@ -293,8 +305,13 @@ func (s *TenantAwareAdminService) kubernetesTenant(ctx context.Context, tenantID
 // then activates them together and retires the CAs they replace. The caller
 // cleans up after an error.
 func (s *TenantAwareAdminService) activateKubernetesCAs(ctx context.Context, maker kubernetesMaker, tenantID, cluster string, made []*entities.TenantIntermediateCA) (*entities.Tenant, error) {
+	makeCtx, cancel := context.WithDeadline(ctx, made[0].CreatedAt.Add(kubernetesKeyCreationLimit))
+	defer cancel()
 	for i, role := range kubernetesCARoles {
-		if err := maker.make(ctx, tenantID, made[i], role.profile()); err != nil {
+		if err := s.requireKubernetesReservation(makeCtx, tenantID, cluster, made[i].ID); err != nil {
+			return nil, err
+		}
+		if err := maker.make(makeCtx, tenantID, made[i], role.profile()); err != nil {
 			return nil, err
 		}
 	}
@@ -331,11 +348,29 @@ func (s *TenantAwareAdminService) activateKubernetesCAs(ctx context.Context, mak
 	return record, nil
 }
 
+// requireKubernetesReservation refuses with ErrKubernetesClusterInterrupted
+// when the record no longer reserves the CA id for its creator.
+func (s *TenantAwareAdminService) requireKubernetesReservation(ctx context.Context, tenantID, cluster, id string) error {
+	tenant, err := s.kubernetesTenant(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	if tenant == nil || !slices.ContainsFunc(kubernetesClusterEntries(tenant, cluster), func(ica *entities.TenantIntermediateCA) bool {
+		return ica.ID == id && ica.Status == entities.CAStatusCreating
+	}) {
+		return ErrKubernetesClusterInterrupted
+	}
+	return nil
+}
+
 // make generates the key of the reserved CA and issues its certificate under
-// the tenant's root, and fills authority with both.
+// the tenant's root, and fills authority with both. After a key creation that
+// failed, and so may yet finish in the backend, authority's NotAfter is the
+// end of the reservation's hold.
 func (m kubernetesMaker) make(ctx context.Context, tenantID string, authority *entities.TenantIntermediateCA, profile ca.ProfileProvider) error {
 	signer, err := m.keys.CreateCAKey(ctx, tenantID, authority.ID, x509.ECDSA)
 	if err != nil {
+		authority.NotAfter = authority.CreatedAt.Add(kubernetesReservationHold)
 		return fmt.Errorf("admin: create the key of the %s: %w", authority.CommonName, err)
 	}
 	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
@@ -390,15 +425,13 @@ func (m kubernetesMaker) make(ctx context.Context, tenantID string, authority *e
 func (s *TenantAwareAdminService) abandonKubernetesCAs(ctx context.Context, keys kms.TenantCAKeys, tenantID, cluster string, made []*entities.TenantIntermediateCA) (*entities.Tenant, error) {
 	// A cancelled request still removes what it made.
 	ctx = context.WithoutCancel(ctx)
-	mine := func(id string) bool {
-		return slices.ContainsFunc(made, func(m *entities.TenantIntermediateCA) bool { return m.ID == id })
-	}
 	activated, others := 0, 0
 	record, err := s.updateTenantRecord(ctx, tenantID, nil, func(tenant *entities.Tenant) error {
 		activated, others = 0, 0
 		for _, ica := range kubernetesClusterEntries(tenant, cluster) {
 			active := ica.Status == entities.CAStatusActive
-			if !mine(ica.ID) {
+			i := slices.IndexFunc(made, func(m *entities.TenantIntermediateCA) bool { return m.ID == ica.ID })
+			if i < 0 {
 				if active {
 					others++
 				}
@@ -409,6 +442,14 @@ func (s *TenantAwareAdminService) abandonKubernetesCAs(ctx context.Context, keys
 			}
 			if ica.Status == entities.CAStatusCreating {
 				ica.Status = entities.CAStatusRevoked
+			}
+			if ica.SerialNumber == "" {
+				// No key is made from here on: only one whose creation
+				// failed is still waited for.
+				ica.NotAfter = time.Time{}
+				if made[i].SerialNumber == "" {
+					ica.NotAfter = made[i].NotAfter
+				}
 			}
 		}
 		return nil
@@ -443,18 +484,22 @@ func (s *TenantAwareAdminService) abandonKubernetesCAs(ctx context.Context, keys
 }
 
 // sweepKubernetesCAs deletes the key of every CA of the cluster that issues
-// no longer, and then drops from the record those that never had a
-// certificate or whose certificate has expired. An entry names its key until
-// the key is gone.
+// no longer, and then drops from the record those whose certificate has
+// expired, or whose hold is over when they never had one. An entry names its
+// key until the key is gone. A held entry's key is deleted at every sweep,
+// since it may have been made after the last.
 func (s *TenantAwareAdminService) sweepKubernetesCAs(ctx context.Context, keys kms.TenantCAKeys, tenantID, cluster string) error {
 	tenant, err := s.kubernetesTenant(ctx, tenantID)
 	if err != nil || tenant == nil {
 		return err
 	}
+	// Read before the keys are deleted: a hold that ends meanwhile lasts
+	// until the next sweep.
+	now := time.Now().UTC()
 	deleted := make(map[string]bool)
 	var failed error
 	for _, ica := range kubernetesClusterEntries(tenant, cluster) {
-		if ica.KeyID == "" || kubernetesCAInUse(ica) {
+		if kubernetesCAInUse(ica) || ica.KeyID == "" && ica.SerialNumber != "" {
 			continue
 		}
 		if err := keys.DeleteCA(ctx, tenantID, ica.ID); err != nil {
@@ -463,7 +508,6 @@ func (s *TenantAwareAdminService) sweepKubernetesCAs(ctx context.Context, keys k
 		}
 		deleted[ica.ID] = true
 	}
-	now := time.Now().UTC()
 	if _, err := s.updateTenantRecord(ctx, tenantID, nil, func(tenant *entities.Tenant) error {
 		for _, ica := range kubernetesClusterEntries(tenant, cluster) {
 			if deleted[ica.ID] {
@@ -472,7 +516,7 @@ func (s *TenantAwareAdminService) sweepKubernetesCAs(ctx context.Context, keys k
 		}
 		tenant.IntermediateCAs = slices.DeleteFunc(tenant.IntermediateCAs, func(ica *entities.TenantIntermediateCA) bool {
 			return isKubernetesClusterEntry(ica, cluster) && !kubernetesCAInUse(ica) && ica.KeyID == "" &&
-				(ica.SerialNumber == "" || !ica.NotAfter.After(now))
+				(ica.SerialNumber != "" || deleted[ica.ID]) && !ica.NotAfter.After(now)
 		})
 		tenant.UpdatedAt = now
 		return nil
@@ -506,8 +550,9 @@ func (s *TenantAwareAdminService) GetKubernetesClusterCAs(ctx context.Context, t
 // their keys. The record says revoked before a key is deleted: a call that
 // failed between the two is repeated until it answers nil. The revoked CAs
 // stay in the tenant record until they expire, and the cluster name may be
-// used again at once. ErrKubernetesClusterNotFound means there was nothing
-// left to delete.
+// used again at once. A CA revoked while it was being created stays for
+// kubernetesReservationHold, and each deletion until then deletes its key
+// again. ErrKubernetesClusterNotFound means there was nothing left to delete.
 func (s *TenantAwareAdminService) DeleteKubernetesClusterCAs(ctx context.Context, tenantID, cluster string) error {
 	if err := admitKubernetesCluster(ctx, "delete Kubernetes cluster CAs", tenantID, cluster); err != nil {
 		return err
@@ -527,10 +572,9 @@ func (s *TenantAwareAdminService) DeleteKubernetesClusterCAs(ctx context.Context
 		now := time.Now().UTC()
 		found := false
 		for _, ica := range kubernetesClusterEntries(tenant, cluster) {
-			found = found || ica.Status != entities.CAStatusRevoked || ica.KeyID != ""
+			found = found || ica.Status != entities.CAStatusRevoked || ica.KeyID != "" || ica.SerialNumber == ""
 			if ica.Status != entities.CAStatusRevoked {
-				ica.Status = entities.CAStatusRevoked
-				ica.UpdatedAt = now
+				revokeKubernetesCA(ica, now)
 			}
 		}
 		if !found {
@@ -551,6 +595,16 @@ func (s *TenantAwareAdminService) DeleteKubernetesClusterCAs(ctx context.Context
 		slog.String("tenant_id", tenantID),
 		slog.String("cluster", cluster))
 	return nil
+}
+
+// revokeKubernetesCA marks ica revoked. One still being created, which has no
+// certificate, is held in the record until its key can no longer appear.
+func revokeKubernetesCA(ica *entities.TenantIntermediateCA, now time.Time) {
+	if ica.SerialNumber == "" {
+		ica.NotAfter = ica.CreatedAt.Add(kubernetesReservationHold)
+	}
+	ica.Status = entities.CAStatusRevoked
+	ica.UpdatedAt = now
 }
 
 // kubernetesCAInUse reports whether ica issues, or is being made to issue.
