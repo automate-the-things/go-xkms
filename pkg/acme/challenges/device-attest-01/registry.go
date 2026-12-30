@@ -28,7 +28,7 @@ import (
 
 // The registry-anchored DICE verifier (go-xkms#1441)
 //
-// A DICE alias certificate is signed by the key it carries, so on its own it
+// A DICE alias certificate is signed by the device's DeviceID key, so on its own it
 // vouches only for itself: a host can mint one for a key it generated and name
 // any device's UEID in it. What says which key is a device's DeviceID key is
 // the device's provisioning record, written at provisioning outside any field

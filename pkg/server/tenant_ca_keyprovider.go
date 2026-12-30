@@ -56,7 +56,8 @@ const tenantLoginCAIntentID = tenantLoginCAKeyCN + ":intent"
 
 // tenantLoginCAProvenanceWait bounds how long adoption waits for another
 // node's provisioning pass to record the provenance of a key it just made.
-const tenantLoginCAProvenanceWait = 2 * time.Second
+// A variable so a test can shorten it.
+var tenantLoginCAProvenanceWait = 2 * time.Second
 
 // tenantLoginCALockPrefix prefixes the go-qrdb lease key of a tenant's
 // provisioning lock.
@@ -1011,9 +1012,16 @@ func adoptTenantLoginCAKey(ctx context.Context, scoped *xkms.TenantScopedBackend
 		case <-waitCtx.Done():
 			// No pass finished it in time. If this path recorded its intent
 			// before generating, the key is an interrupted provisioning:
-			// finish it over the same key. Otherwise it was not made here.
+			// finish it over the same key.
 			if tenantLoginCAIntentRecorded(ctx, scoped) {
 				return finishTenantLoginCAKey(ctx, scoped, tenantID, signer)
+			}
+			// A pass saves the provenance before it deletes its intent, so
+			// with no intent left, the pass may have finished since the
+			// last poll: look once more before calling the key a collision
+			// (#3300). Otherwise it was not made here.
+			if tenantLoginCAKeyProvisioned(ctx, scoped, signer.Public()) {
+				return ensureTenantLoginCACert(ctx, scoped, tenantID, signer)
 			}
 			return fmt.Errorf("tenant %q: %w", tenantID, errTenantLoginCAKeyCollision)
 		case <-ticker.C:

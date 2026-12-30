@@ -30,6 +30,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // updateKeyBlobGolden regenerates the key-blob golden fixture. The key blob
@@ -291,14 +292,60 @@ func TestKeyBlobGolden_SoftwareBackendUnwrapsTheCommittedFIPSBlob(t *testing.T) 
 	require.Equal(t, len(want.Nonce) == 0, len(got.Nonce) == 0,
 		"whether Wrap under fips140=only stores the nonce on its own changed")
 
+	assertFIPSKeyBlobUnwraps(t, p)
+}
+
+// TestKeyBlobGolden_SoftwareBackendUnwrapsTheFIPSBlobWithFIPSOff proves the
+// random-nonce blob a FIPS-only deployment writes stays readable, and still
+// needs its wrapping key, when the same store is later opened with
+// fips140=off: the success and wrong-key checks hold in both modes.
+func TestKeyBlobGolden_SoftwareBackendUnwrapsTheFIPSBlobWithFIPSOff(t *testing.T) {
+	if !runUnderFIPS140(t, "off") {
+		return
+	}
+	assertFIPSKeyBlobUnwraps(t, importGoldenWrapKey(t, keyBlobSoftwareWrapKey))
+}
+
+// assertFIPSKeyBlobUnwraps checks the committed random-nonce blob: p (holding
+// the golden wrapping key) returns the golden DEK, and a provider holding a
+// different key under the same reference refuses it.
+func assertFIPSKeyBlobUnwraps(t *testing.T, p *KeyWrapProvider) {
+	t.Helper()
+	ctx := context.Background()
+	golden := readStoredFormatGolden(t, keyBlobSoftwareFIPSGoldenPath)
+
+	var env keyWrapEnvelope
+	require.NoError(t, json.Unmarshal(golden, &env))
+	require.Equal(t, string(types.GCMNonceModeRandom), env.GCMNonceMode,
+		"the committed FIPS blob must not select the explicit-nonce mode")
+
 	dek, err := p.Unwrap(ctx, keyBlobSoftwareKeyRef, golden)
-	require.NoError(t, err, "the software backend under fips140=only no longer unwraps the committed FIPS key blob")
+	require.NoError(t, err, "the software backend no longer unwraps the committed random-nonce key blob")
 	require.Equal(t, keyBlobSoftwareDEK, dek)
 
 	other := importGoldenWrapKey(t, bytes.Repeat([]byte{0x43}, 32))
 	_, err = other.Unwrap(ctx, keyBlobSoftwareKeyRef, golden)
 	var failed *KeyWrapUnwrapFailedError
-	require.ErrorAs(t, err, &failed, "the committed FIPS blob must need its wrapping key")
+	require.ErrorAs(t, err, &failed, "the committed random-nonce blob must need its wrapping key")
+}
+
+// TestKeyBlobGolden_ExplicitBlobRefusedUnderFIPSOnly pins the mode-dependent
+// expectation of the explicit-nonce fixture: the blob omits "m", which selects
+// the explicit-nonce GCM mode, and the software backend refuses that mode for
+// decryption under fips140=only even with the right wrapping key.
+func TestKeyBlobGolden_ExplicitBlobRefusedUnderFIPSOnly(t *testing.T) {
+	if !runUnderFIPS140(t, "only") {
+		return
+	}
+	require.True(t, fips140.Enforced(), "GODEBUG=fips140=only was not honored")
+	golden := readStoredFormatGolden(t, keyBlobSoftwareGoldenPath)
+	var env keyWrapEnvelope
+	require.NoError(t, json.Unmarshal(golden, &env))
+	require.Empty(t, env.GCMNonceMode, "the explicit-nonce fixture omits m")
+
+	p := importGoldenWrapKey(t, keyBlobSoftwareWrapKey)
+	_, err := p.Unwrap(context.Background(), keyBlobSoftwareKeyRef, golden)
+	require.Error(t, err, "fips140=only must refuse an explicit-nonce key blob")
 }
 
 // keyBlobGoldenUnderFIPS140 is runUnderFIPS140 for the key-blob golden
