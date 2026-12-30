@@ -236,6 +236,71 @@ func TestResults_RecordReplacesAnUnreadableClock(t *testing.T) {
 	}
 }
 
+// nullClocks are quote clocks with an explicit null where the clock or a
+// counter of it belongs. A null read as zero would order the record.
+func nullClocks() map[string]string {
+	return map[string]string{
+		"clock":         `{"reset_count":8,"clock":null}`,
+		"restart count": `{"reset_count":8,"restart_count":null,"clock":200}`,
+		"reset count":   `{"reset_count":null,"restart_count":3,"clock":200}`,
+		"every counter": `{"reset_count":null,"restart_count":null,"clock":null}`,
+		"quote clock":   `null`,
+	}
+}
+
+// A null counter is no zero: a record that has one orders nothing, so the
+// appraisal of a quote with a lower reset count replaces it.
+func TestResults_RecordReplacesANullCounter(t *testing.T) {
+	ctx := context.Background()
+	for name, stored := range nullClocks() {
+		for _, version := range []int{appraisal.ResultFormatVersion, appraisal.ResultFormatVersion + 1} {
+			t.Run(fmt.Sprintf("%s, version %d", name, version), func(t *testing.T) {
+				store := appraisaltest.NewMemoryStore()
+				results := newResults(t, store)
+				if err := results.Record(ctx, formatTenant, akPEM, currentResult("old"), appraisal.QuoteClock{ResetCount: 8}); err != nil {
+					t.Fatal(err)
+				}
+				overwriteOnly(t, store, fmt.Sprintf(`{"subject":"s","result":{"format_version":%d,"id":"old"},"quote_clock":%s}`, version, stored))
+				if err := results.Record(ctx, formatTenant, akPEM, currentResult("new"), appraisal.QuoteClock{ResetCount: 7}); err != nil {
+					t.Fatal(err)
+				}
+				if got, found, err := results.Latest(ctx, formatTenant, akPEM); err != nil || !found || got.Result.ID != "new" {
+					t.Fatalf("Latest = %+v, %v, %v; want the new record", got, found, err)
+				}
+			})
+		}
+	}
+}
+
+// A record of the current version whose clock has a null is refused by
+// Latest and left out by List: its clock is not read as zero. A counter that
+// is left out is zero.
+func TestResults_RefusesANullCounter(t *testing.T) {
+	ctx := context.Background()
+	for name, stored := range nullClocks() {
+		t.Run(name, func(t *testing.T) {
+			store := appraisaltest.NewMemoryStore()
+			results := newResults(t, store)
+			if err := results.Record(ctx, formatTenant, akPEM, currentResult("r1"), appraisal.QuoteClock{ResetCount: 8}); err != nil {
+				t.Fatal(err)
+			}
+			record := fmt.Sprintf(`{"subject":"s","result":{"format_version":%d,"id":"r1"},"quote_clock":`, appraisal.ResultFormatVersion)
+			overwriteOnly(t, store, record+`{"reset_count":8}}`)
+			want := appraisal.QuoteClock{ResetCount: 8}
+			if got, found, err := results.Latest(ctx, formatTenant, akPEM); err != nil || !found || got.QuoteClock != want {
+				t.Fatalf("Latest without the other counters = %+v, %v, %v; want them zero", got, found, err)
+			}
+			overwriteOnly(t, store, record+stored+`}`)
+			if got, found, err := results.Latest(ctx, formatTenant, akPEM); err == nil || found || got != nil {
+				t.Fatalf("Latest = %+v, %v, %v; want an error and no record", got, found, err)
+			}
+			if list, err := results.List(ctx, formatTenant); err != nil || len(list) != 0 {
+				t.Fatalf("List = %+v, %v; want no record", list, err)
+			}
+		})
+	}
+}
+
 // A stored record that does not decode is an error to Latest and Get, never a
 // result; List leaves it out and a new result replaces it.
 func TestResults_RefusesARecordThatDoesNotDecode(t *testing.T) {
