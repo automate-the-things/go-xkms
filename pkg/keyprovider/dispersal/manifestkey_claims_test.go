@@ -32,10 +32,11 @@ func TestCustodyClaimsCannotBeFilledIn(t *testing.T) {
 		require.False(t, typ.Field(i).IsExported(), "a caller can set CustodyClaims.%s", typ.Field(i).Name)
 	}
 
-	var decoded dispersal.CustodyClaims
-	require.NoError(t, json.Unmarshal([]byte(`{
+	var decoded map[string]dispersal.CustodyClaims
+	require.NoError(t, json.Unmarshal([]byte(`{"key": {
 		"StorageClass": "local-hardware", "StorageClassClass": "measured",
 		"Exportability": "non-exportable", "ExportabilityClass": "measured"
-	}`), &decoded))
-	require.Equal(t, dispersal.CustodyClaims{}, decoded, "decoding fills in no claim")
+	}}`), &decoded))
+	require.Contains(t, decoded, "key")
+	require.Equal(t, dispersal.CustodyClaims{}, decoded["key"], "decoding fills in no claim")
 }
