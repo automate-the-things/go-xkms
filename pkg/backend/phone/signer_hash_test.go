@@ -336,3 +336,46 @@ func TestPhoneSigner_RefusesOtherOptions(t *testing.T) {
 		})
 	}
 }
+
+// TestPhoneSigner_PSSSaltLength checks that a PSS request may name the salt
+// length the phone uses, the length of the hash, or none, and that any other
+// length is refused before a request reaches the phone.
+func TestPhoneSigner_PSSSaltLength(t *testing.T) {
+	key := testRSAKey(t)
+	msg := []byte("message")
+	digest := sha256.Sum256(msg)
+	for _, tc := range []struct {
+		name    string
+		salt    int
+		refused bool
+	}{
+		{"equals hash", rsa.PSSSaltLengthEqualsHash, false},
+		{"length of the hash", crypto.SHA256.Size(), false},
+		{"none named", rsa.PSSSaltLengthAuto, false},
+		{"shorter", 20, true},
+		{"longer", 64, true},
+		{"largest that fits", key.Size() - 2 - crypto.SHA256.Size(), true},
+		{"negative", -2, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			signer, sent := newHashingPhone(t, key, "PS256")
+			sig, err := signer.SignMessage(rand.Reader, msg, &rsa.PSSOptions{Hash: crypto.SHA256, SaltLength: tc.salt})
+			if tc.refused {
+				if !errors.Is(err, backend.ErrInvalidAlgorithm) {
+					t.Fatalf("err = %v, want backend.ErrInvalidAlgorithm", err)
+				}
+				if len(*sent) != 0 {
+					t.Fatal("a refused request reached the phone")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("SignMessage: %v", err)
+			}
+			opts := &rsa.PSSOptions{SaltLength: crypto.SHA256.Size()}
+			if err := rsa.VerifyPSS(&key.PublicKey, crypto.SHA256, digest[:], sig, opts); err != nil {
+				t.Fatalf("signature does not verify with a salt as long as the hash: %v", err)
+			}
+		})
+	}
+}
