@@ -16,6 +16,7 @@ package commands
 import (
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -488,6 +489,73 @@ func TestMatrix_SliceETransports(t *testing.T) {
 				t.Errorf("(bootstrap, %s) %s: reason %q, want %q", p, def.Name, r, ReasonNoSDKTransport)
 			}
 		}
+	}
+}
+
+// secretVerbs lists every "xkmsctl secret" verb.
+var secretVerbs = []string{
+	"put", "get", "list", "versions", "describe", "metadata", "delete", "undelete",
+	"destroy", "purge", "rotate", "rotation-policy get", "rotation-policy set",
+}
+
+// TestMatrix_SecretFamily checks that every secret verb runs on the four
+// transports that serve the secrets service, names the reason on the others,
+// and that the chain starts with put and ends with purge.
+func TestMatrix_SecretFamily(t *testing.T) {
+	defs := SecretCommands()
+	var got []string
+	for _, def := range defs {
+		got = append(got, strings.Join(def.Command[1:], " "))
+	}
+	if got[0] != "put" || got[len(got)-1] != "purge" {
+		t.Errorf("chain runs %v, want put first and purge last", got)
+	}
+	if want := slices.Sorted(slices.Values(secretVerbs)); !slices.Equal(slices.Sorted(slices.Values(got)), want) {
+		t.Errorf("secret verbs = %v, want %v", got, want)
+	}
+	for _, p := range CLIProtocols() {
+		served := slices.Contains([]ProtocolType{ProtocolUnix, ProtocolREST, ProtocolGRPC, ProtocolMCP}, p)
+		for _, def := range defs {
+			r, skip := MatrixSkipReason(def, p, nil)
+			if skip == served || skip && r != ReasonNoSecretsTransport {
+				t.Errorf("(secret, %s) %s: skip=%v reason=%q", p, def.Name, skip, r)
+			}
+		}
+	}
+}
+
+// TestMatrix_SecretOutputChecks checks that the output checks of the chain
+// refuse a wrong value, a readable file and a wrong state.
+func TestMatrix_SecretOutputChecks(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, data string, mode os.FileMode) {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(data), mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(MatrixKeyMaterialFile, "value", 0o600)
+	write(matrixSecretFile, "value", 0o600)
+	if err := verifySecretFile(dir); err != nil {
+		t.Errorf("same value: %v", err)
+	}
+	write(matrixSecretFile, "value", 0o644)
+	if err := verifySecretFile(dir); !errors.Is(err, errMatrixSecretMode) {
+		t.Errorf("readable file: %v", err)
+	}
+	write(matrixSecretFile, "other", 0o600)
+	if err := verifySecretFile(dir); !errors.Is(err, errMatrixSecretValue) {
+		t.Errorf("other value: %v", err)
+	}
+	if err := verifySecretState("", `{"current_version":2,"metadata":{"env":"it"}}`); err != nil {
+		t.Errorf("state: %v", err)
+	}
+	if err := verifySecretState("", `{"current_version":2}`); !errors.Is(err, errMatrixSecretState) {
+		t.Errorf("state without metadata: %v", err)
 	}
 }
 

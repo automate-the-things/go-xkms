@@ -1325,6 +1325,82 @@ var (
 	// ErrPlatformStoreStatusFailed is the sentinel error "failed to get platform store status".
 	ErrPlatformStoreStatusFailed = errors.New("failed to get platform store status")
 
+	// Secrets service errors
+
+	// ErrSecretValueEmpty is returned when --file, the prompt or stdin gave
+	// no bytes.
+	ErrSecretValueEmpty = errors.New("secret value is empty")
+
+	// ErrSecretNotConfirmed is returned when destroy or purge was not
+	// answered with yes.
+	ErrSecretNotConfirmed = errors.New("not confirmed, nothing was changed (--yes skips the question)")
+
+	// ErrSecretDestroyFlags is returned unless destroy names versions or
+	// has --all, and not both.
+	ErrSecretDestroyFlags = errors.New("name the versions with --version, or every one with --all")
+
+	// ErrSecretVersionInvalid is returned for a --version that is not a
+	// number from 1 up.
+	ErrSecretVersionInvalid = errors.New("invalid secret version")
+
+	// ErrSecretMetadataFlags is returned unless metadata has --set or
+	// --clear, and not both.
+	ErrSecretMetadataFlags = errors.New("give the metadata with --set key=value, or remove it with --clear")
+
+	// ErrSecretMetadataPair is returned for a --set that is not key=value,
+	// or that names a key again.
+	ErrSecretMetadataPair = errors.New("metadata must be key=value, each key once")
+
+	// ErrSecretGracePeriodInvalid is returned for a --grace-period that is
+	// negative or not whole seconds.
+	ErrSecretGracePeriodInvalid = errors.New("grace period must be whole seconds, not negative")
+
+	// ErrSecretIntervalInvalid is returned for an --interval that is
+	// missing or not a duration above zero.
+	ErrSecretIntervalInvalid = errors.New("rotation interval must be a duration above zero, such as 720h")
+
+	// ErrSecretRetainInvalid is returned for a negative --retain.
+	ErrSecretRetainInvalid = errors.New("number of versions to retain must not be negative")
+
+	// ErrPutSecretFailed is the sentinel error "failed to store secret".
+	ErrPutSecretFailed = errors.New("failed to store secret")
+
+	// ErrGetSecretFailed is the sentinel error "failed to get secret".
+	ErrGetSecretFailed = errors.New("failed to get secret")
+
+	// ErrListSecretsFailed is the sentinel error "failed to list secrets".
+	ErrListSecretsFailed = errors.New("failed to list secrets")
+
+	// ErrListSecretVersionsFailed is the sentinel error "failed to list secret versions".
+	ErrListSecretVersionsFailed = errors.New("failed to list secret versions")
+
+	// ErrDescribeSecretFailed is the sentinel error "failed to describe secret".
+	ErrDescribeSecretFailed = errors.New("failed to describe secret")
+
+	// ErrSetSecretMetadataFailed is the sentinel error "failed to set secret metadata".
+	ErrSetSecretMetadataFailed = errors.New("failed to set secret metadata")
+
+	// ErrDeleteSecretFailed is the sentinel error "failed to delete secret".
+	ErrDeleteSecretFailed = errors.New("failed to delete secret")
+
+	// ErrUndeleteSecretFailed is the sentinel error "failed to undelete secret".
+	ErrUndeleteSecretFailed = errors.New("failed to undelete secret")
+
+	// ErrDestroySecretFailed is the sentinel error "failed to destroy secret versions".
+	ErrDestroySecretFailed = errors.New("failed to destroy secret versions")
+
+	// ErrPurgeSecretFailed is the sentinel error "failed to purge secret".
+	ErrPurgeSecretFailed = errors.New("failed to purge secret")
+
+	// ErrRotateSecretFailed is the sentinel error "failed to rotate secret".
+	ErrRotateSecretFailed = errors.New("failed to rotate secret")
+
+	// ErrGetSecretRotationPolicyFailed is the sentinel error "failed to get secret rotation policy".
+	ErrGetSecretRotationPolicyFailed = errors.New("failed to get secret rotation policy")
+
+	// ErrSetSecretRotationPolicyFailed is the sentinel error "failed to set secret rotation policy".
+	ErrSetSecretRotationPolicyFailed = errors.New("failed to set secret rotation policy")
+
 	// OIDC credential errors
 
 	// ErrOIDCCredentialCreateFailed is the sentinel error "failed to create OIDC credential".

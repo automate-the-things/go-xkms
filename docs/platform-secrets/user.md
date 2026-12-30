@@ -14,6 +14,42 @@ passwords, not application data.
 | a user's password | the password vault (`pkg/staticpw`, xkey) |
 | a platform credential | this |
 
+## Two stores
+
+| | `xkmsctl secret` | `xkmsctl platform` |
+|---|---|---|
+| Belongs to | your tenant | the platform |
+| Protected by | the server's barrier | the machine's sealer |
+| Versions, undelete, metadata | yes | no |
+| Server setting | none | `credentials.seal_strategy` |
+
+Use `secret` unless the value must open on this machine only.
+
+## Your tenant's secrets
+
+```
+xkmsctl secret put db/password                 # prompts
+xkmsctl secret get db/password
+xkmsctl secret rotate db/password --grace-period 24h
+xkmsctl secret versions db/password
+```
+
+After a rotation with a grace period, programs that still hold the old version
+number can read it until the period ends.
+
+There are three ways to remove a secret:
+
+| Command | Reads | Data | Way back |
+|---|---|---|---|
+| `secret delete` | refused | kept | `secret undelete` |
+| `secret destroy` | refused for those versions | wiped | none |
+| `secret purge` | "not found" | wiped, with name and metadata | none |
+
+`destroy` and `purge` ask first; a script gives `--yes`. Another tenant's caller
+cannot see that your secret exists. All flags: [`cli.md`](cli.md).
+
+The rest of this page is about the platform store.
+
 ## Before you start
 
 The server has a platform store only when `credentials.seal_strategy` is `tpm2`,
@@ -131,6 +167,7 @@ as protected storage.
 
 ## Where to go next
 
+- The secrets of a tenant from a Go program: [`api.md`](api.md)
 - What does the sealing: [`../sealing-and-barrier/user.md`](../sealing-and-barrier/user.md)
 - Why platform state changes break sealed data: [`../tpm2/user.md`](../tpm2/user.md)
 - Per-tenant stores: [`../multi-tenancy/user.md`](../multi-tenancy/user.md)
