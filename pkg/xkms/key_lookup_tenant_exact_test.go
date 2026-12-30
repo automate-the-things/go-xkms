@@ -277,8 +277,8 @@ func TestKeyLookup_TenantExact_DedicatedTenant(t *testing.T) {
 
 // TestKeyLookup_TenantExact_OmittedTenantIsCaller pins that a request with
 // no TenantID resolves in the caller's own tenant: an acme caller reaches
-// acme's key, never the system tenant's same-named key, and a no-identity
-// caller reaches the system tenant's key.
+// acme's key, never the system tenant's same-named key, and a system
+// identity reaches the system tenant's key.
 func TestKeyLookup_TenantExact_OmittedTenantIsCaller(t *testing.T) {
 	svc, tenants := setupSameCNKeys(t)
 	genKey(t, svc, "", "sysonly", "ecdsa", 0)

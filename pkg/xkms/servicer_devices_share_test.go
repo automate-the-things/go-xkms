@@ -181,8 +181,8 @@ func TestDeviceShareSync_NoRegistry(t *testing.T) {
 
 // TestDeviceShareSync_RefusedWithoutEnabledAuthorizer holds that share,
 // unshare and sync fail closed: with a registry wired but no Authorizer, or
-// one with RBAC disabled, each is denied, with or without an identity on the
-// context, and the registry is left as it was.
+// one with RBAC disabled, each is denied, to a tenant caller and to a
+// system identity, and the registry is left as it was.
 func TestDeviceShareSync_RefusedWithoutEnabledAuthorizer(t *testing.T) {
 	for _, tc := range []struct {
 		name       string

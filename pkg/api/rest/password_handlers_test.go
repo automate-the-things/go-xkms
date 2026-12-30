@@ -888,8 +888,8 @@ func TestPasswordIsolation_PerUserSessions(t *testing.T) {
 	assert.Contains(t, errorMessage(t, locked), "locked")
 }
 
-// A request without an identity is served by the unscoped system store,
-// which no tenant user sees.
+// A request without an identity is refused, and nothing is stored for a tenant
+// user or in the system store.
 func TestPasswordHandlers_NoIdentityIsUnauthorized(t *testing.T) {
 	t.Parallel()
 
