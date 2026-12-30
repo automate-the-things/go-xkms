@@ -146,11 +146,22 @@ application/problem+json:
 
 # Pagination
 
-List endpoints support pagination via query parameters:
+The /admin list endpoints (certificates, certificates/expiring, accounts,
+orders and audit) and the tenant EAB list support pagination via query
+parameters:
 
   - page: Page number (default: 1)
   - per_page: Results per page (default: 20, or 25 for the audit trail;
     max: 100)
+
+The tenant role and user lists name the page size differently and do not read
+per_page:
+
+  - page: Page number (default: 1)
+  - page_size: Results per page (default: 20)
+
+GET /intermediate-cas is not paginated: it reads none of these parameters and
+returns the whole list as a JSON array.
 
 # Filtering
 
