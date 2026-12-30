@@ -65,29 +65,47 @@ const x25519Name = "X25519"
 // agreement is computed here.
 func (s *suite) runsHere(t *testing.T, sh shape) bool {
 	t.Helper()
-	if _, refused := nonApproved[sh.name]; !refused || !fips140.Enforced() {
+	if !governed(sh) {
 		return true
 	}
-	err := s.firstUse(t, sh)
+	s.checkAnswer(t, sh, s.firstUse(t, sh))
+	return false
+}
+
+// governed reports whether sh is a non-approved shape and this process
+// enforces FIPS mode, so that the module refuses the shape here.
+func governed(sh shape) bool {
+	_, refused := nonApproved[sh.name]
+	return refused && fips140.Enforced()
+}
+
+// checkAnswer fails the case t of the governed shape sh unless err, what the
+// backend answered in this process, is what runsHere requires. It then runs
+// the case again outside FIPS mode.
+func (s *suite) checkAnswer(t *testing.T, sh shape, err error) {
+	t.Helper()
 	elsewhere := s.caps.SecurityLevel != types.SecurityLevelLow
 	if !isModuleRefusal(sh.name, err) && (err != nil || !elsewhere) {
 		t.Fatalf("%s under GODEBUG=fips140=only: got error %v, want the module's refusal of %s", t.Name(), err, sh.name)
 	}
 	rerunOutsideFIPS(t, os.Args[0])
-	return false
 }
 
 // firstUse returns the error of the operation that first runs the algorithm of
 // the non-approved shape sh: the generation of an X25519 key, and the
-// encryption under a symmetric key, whose generation only draws random bytes
-// and must succeed.
+// encryption under a symmetric key. The generation of a symmetric key only
+// has to draw random bytes, but a backend may set up the cipher in it, so its
+// error counts too.
 func (s *suite) firstUse(t *testing.T, sh shape) error {
 	t.Helper()
 	if sh.symmetric == "" {
 		_, _, _, err := s.tryGenerate(t, sh, "fips", backend.KEY_TYPE_ENCRYPTION)
 		return err
 	}
-	attrs, _ := s.generate(t, sh, "fips", backend.KEY_TYPE_SECRET)
+	attrs, _, _, err := s.tryGenerate(t, sh, "fips", backend.KEY_TYPE_SECRET)
+	if err != nil {
+		return err
+	}
 	enc, err := s.encrypter(t, attrs)
 	if err != nil {
 		return err

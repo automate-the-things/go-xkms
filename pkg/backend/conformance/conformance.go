@@ -456,18 +456,25 @@ func (s *suite) keys(t *testing.T) {
 
 	for _, sh := range shapes {
 		t.Run(sh.name, func(t *testing.T) {
-			// A symmetric key runs its algorithm here only when it is opaque.
+			// A symmetric key runs its algorithm here only when it is opaque,
+			// or when the backend sets up the cipher as it creates the key.
 			if sh.symmetric == "" && !s.runsHere(t, sh) {
 				return
 			}
 			get := sh.op("GetKey")
-			attrs, id := s.generate(t, sh, "keys", backend.KEY_TYPE_TLS)
+			attrs, _, id, err := s.tryGenerate(t, sh, "keys", backend.KEY_TYPE_TLS)
+			if err != nil && governed(sh) {
+				s.checkAnswer(t, sh, err)
+				return
+			}
+			if err != nil {
+				t.Fatalf("conformance: %v", err)
+			}
 			var generated types.SymmetricEncrypter
 			if isOpaque(id) {
 				if !s.runsHere(t, sh) {
 					return
 				}
-				var err error
 				if generated, err = s.encrypter(t, attrs); err != nil {
 					t.Fatalf("conformance: after %s: %v", sh.op("GenerateKey"), err)
 				}
