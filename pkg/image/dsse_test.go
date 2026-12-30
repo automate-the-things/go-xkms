@@ -21,6 +21,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha512"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"strings"
@@ -130,6 +131,37 @@ func TestSigner_SignImage_RSAAlgorithm(t *testing.T) {
 			assert.Equal(t, tt.want, statement.SignatureAlgorithm)
 			_, err = f.verifier(t, VerifierConfig[purpose]{OperatorPolicy: tt.operator, TenantPolicy: tt.tenant}).VerifyImage(t.Context(), f.ref)
 			require.NoError(t, err)
+		})
+	}
+}
+
+// TestSigner_SignImage_KeyID checks that the pushed envelope names the key
+// and its version by the fingerprint of the public key, that another version
+// has another name, and that an envelope without one still verifies.
+func TestSigner_SignImage_KeyID(t *testing.T) {
+	f := newSignerFixture(t, registryConfig{referrers: true})
+	seen := map[string]bool{}
+	for name, key := range map[string]crypto.Signer{
+		"ECDSA, version 1": newECDSAKey(t), "ECDSA, version 2": newECDSAKey(t),
+		"RSA": newRSAKey(t), "Ed25519": newEd25519Key(t),
+	} {
+		t.Run(name, func(t *testing.T) {
+			result, err := f.signer(t, key, nil).SignImage(t.Context(), f.ref, nil)
+			require.NoError(t, err)
+			env, err := dsse.Parse(result.Envelope, dsse.PayloadTypeInToto)
+			require.NoError(t, err)
+			require.Len(t, env.Signatures, 1)
+
+			spki, err := x509.MarshalPKIXPublicKey(key.Public())
+			require.NoError(t, err)
+			keyID := env.Signatures[0].KeyID
+			assert.Equal(t, base64.RawURLEncoding.EncodeToString(sha256Sum(spki)), keyID)
+			assert.False(t, seen[keyID], "each key and version has a name of its own")
+			seen[keyID] = true
+			require.NoError(t, verifyImageEnvelope(env, key.Public(), nil, nil))
+
+			env.Signatures[0].KeyID = ""
+			require.NoError(t, verifyImageEnvelope(env, key.Public(), nil, nil), "an envelope without a keyid verifies")
 		})
 	}
 }

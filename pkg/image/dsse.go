@@ -26,6 +26,7 @@ import (
 	"strconv"
 
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
+	"github.com/jeremyhahn/go-xkms/pkg/encoding/jwk"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/signing/dsse"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -104,15 +105,24 @@ func signingAlgorithms(publicKey crypto.PublicKey) ([]cryptoagility.Name, error)
 // first of signingAlgorithms that the key's backend signs and both policies
 // permit. It does not use the key. When there is none the error matches
 // dsse.ErrAlgorithm or cryptoagility.ErrNoAllowedAlgorithm, or both.
+//
+// The keyid it writes is the public key's jwk.SPKIKeyID. No backend's handle
+// says its key's name and version, and each version of a key has a public key
+// of its own, so this names both.
 func newEnvelopeSigner(handle crypto.Signer, operator, tenant *cryptoagility.Policy) (*dsse.Signer, error) {
 	names, err := signingAlgorithms(handle.Public())
 	if err != nil {
 		return nil, err
 	}
+	keyID, err := jwk.SPKIKeyID(handle.Public())
+	if err != nil {
+		return nil, &errs.Joined{Lead: ErrUnsupportedKey, Cause: err}
+	}
 	var refusals []error
 	for _, name := range names {
 		signer, err := dsse.NewSigner(handle, dsse.SignOptions{
 			Algorithm: name,
+			KeyID:     keyID,
 			Use:       cryptoagility.UseSignedDocument,
 			Operator:  operator,
 			Tenant:    tenant,
