@@ -28,6 +28,12 @@ func TestXkmsctlAdminAccountCLI(t *testing.T) {
 		t.Fatalf("xkmsctl binary not found: %v", err)
 	}
 
+	forEachACMETransport(t, cfg, func(t *testing.T, cfg *xkmsctlConfig) {
+		testAccountCLI(t, cfg)
+	})
+}
+
+func testAccountCLI(t *testing.T, cfg *xkmsctlConfig) {
 	t.Run("AccountListJSON", func(t *testing.T) {
 		output := requireSuccess(t, cfg, "acme", "account", "list", "-o", "json")
 		assert.NotEmpty(t, output, "account list should return output")

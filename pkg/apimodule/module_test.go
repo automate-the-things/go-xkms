@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -72,7 +73,9 @@ func TestModule_LifecycleNoOps(t *testing.T) {
 
 // TestModule_RegisterGRPC_RegistersFullKeystoreSurface proves
 // RegisterGRPC attaches the WHOLESALE KeystoreService: the registered service
-// name and per-method set are identical to the generated service descriptor.
+// name and per-method set are the generated service descriptor's, less the
+// disabled RPCs (IssueAKCertificate, owner ruling 2026,
+// #3140), which the unified listener must answer as unknown.
 func TestModule_RegisterGRPC_RegistersFullKeystoreSurface(t *testing.T) {
 	m, err := NewModule(func() *xkms.XKMSService { return nil })
 	require.NoError(t, err)
@@ -83,14 +86,23 @@ func TestModule_RegisterGRPC_RegistersFullKeystoreSurface(t *testing.T) {
 	info, ok := server.GetServiceInfo()[pb.KeystoreService_ServiceDesc.ServiceName]
 	require.True(t, ok, "KeystoreService must be registered under %s", pb.KeystoreService_ServiceDesc.ServiceName)
 
-	require.Len(t, info.Methods, len(pb.KeystoreService_ServiceDesc.Methods),
-		"the registered method set must be the full generated surface")
+	disabled := make(map[string]struct{})
+	for _, full := range []string{pb.KeystoreService_IssueAKCertificate_FullMethodName} {
+		disabled[full[strings.LastIndex(full, "/")+1:]] = struct{}{}
+	}
+	require.NotEmpty(t, disabled)
+	require.Len(t, info.Methods, len(pb.KeystoreService_ServiceDesc.Methods)-len(disabled),
+		"the registered method set must be the generated surface less the disabled RPCs")
 	registered := make(map[string]struct{}, len(info.Methods))
 	for _, method := range info.Methods {
 		registered[method.Name] = struct{}{}
 	}
 	for _, md := range pb.KeystoreService_ServiceDesc.Methods {
 		_, found := registered[md.MethodName]
+		if _, off := disabled[md.MethodName]; off {
+			assert.False(t, found, "disabled method %q is registered", md.MethodName)
+			continue
+		}
 		assert.True(t, found, "generated method %q missing from the registered surface", md.MethodName)
 	}
 }

@@ -30,7 +30,7 @@ import (
 func TestCreateDiscoversAndImports(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
-	alice := user(tenantA, "alice")
+	alice := user(tenantA, 7)
 
 	c, err := e.svc.Create(ctx, alice, shared("ci"), e.customConfig(), nil)
 	require.NoError(t, err)
@@ -59,7 +59,7 @@ func TestCreateDiscoversAndImports(t *testing.T) {
 func TestGetAccessTokenRefreshesAndPersistsRotation(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
-	alice := user(tenantA, "alice")
+	alice := user(tenantA, 7)
 	e.importDue(t, alice, shared("codex"))
 
 	tok, err := e.svc.GetAccessToken(ctx, alice, shared("codex"))
@@ -84,7 +84,7 @@ func TestGetAccessTokenRefreshesAndPersistsRotation(t *testing.T) {
 func TestConcurrentRefreshHasOneWinner(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
-	alice := user(tenantA, "alice")
+	alice := user(tenantA, 7)
 	e.importDue(t, alice, shared("codex"))
 
 	gate := make(chan struct{})
@@ -126,7 +126,7 @@ func TestRejectedRefreshNeedsRelogin(t *testing.T) {
 		t.Run(code, func(t *testing.T) {
 			e := newEnv(t)
 			ctx := context.Background()
-			alice := user(tenantA, "alice")
+			alice := user(tenantA, 7)
 			e.importDue(t, alice, shared("codex"))
 
 			events := make(chan Event, 4)
@@ -170,7 +170,7 @@ func TestRejectedRefreshNeedsRelogin(t *testing.T) {
 func TestTransientRefreshFailureServesValidToken(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
-	alice := user(tenantA, "alice")
+	alice := user(tenantA, 7)
 	e.importDue(t, alice, shared("codex"))
 	e.idp.set(func(f *fakeIdP) { f.failRefresh = http.StatusServiceUnavailable })
 
@@ -205,7 +205,7 @@ func TestTransientRefreshFailureServesValidToken(t *testing.T) {
 func TestDeviceLogin(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
-	alice := user(tenantA, "alice")
+	alice := user(tenantA, 7)
 	_, err := e.svc.Create(ctx, alice, personal("google"), e.customConfig(), nil)
 	require.NoError(t, err)
 
@@ -237,7 +237,7 @@ func TestDeviceLogin(t *testing.T) {
 func TestNonRefreshableTokenExpires(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
-	alice := user(tenantA, "alice")
+	alice := user(tenantA, 7)
 	events := make(chan Event, 4)
 	defer e.svc.Subscribe(func(ev Event) { events <- ev })()
 
@@ -271,9 +271,9 @@ func TestNonRefreshableTokenExpires(t *testing.T) {
 func TestScopeIsolation(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
-	alice := user(tenantA, "alice")
-	bob := user(tenantA, "bob")
-	mallory := user(tenantB, "mallory")
+	alice := user(tenantA, 7)
+	bob := user(tenantA, 8)
+	mallory := user(tenantB, 9)
 	admin := platform("root")
 
 	_, err := e.svc.Create(ctx, alice, personal("mine"), Config{Template: "anthropic"}, &Tokens{AccessToken: "secret"})
@@ -285,7 +285,7 @@ func TestScopeIsolation(t *testing.T) {
 	tok, err := e.svc.GetAccessToken(ctx, bob, shared("team"))
 	require.NoError(t, err)
 	assert.Equal(t, "shared-secret", tok.AccessToken)
-	_, err = e.svc.GetAccessToken(ctx, bob, Ref{Scope: scope.User, Owner: "alice", Name: "mine"})
+	_, err = e.svc.GetAccessToken(ctx, bob, Ref{Scope: scope.User, Owner: "7", Name: "mine"})
 	assert.ErrorIs(t, err, scope.ErrRefused)
 	_, err = e.svc.GetAccessToken(ctx, bob, personal("mine"))
 	assert.ErrorIs(t, err, ErrNotFound, "Bob's own namespace has no such credential")
@@ -308,7 +308,7 @@ func TestScopeIsolation(t *testing.T) {
 	// tenant A's credentials.
 	_, err = e.svc.Get(ctx, admin, Ref{TenantID: tenantA, Scope: scope.Tenant, Name: "team"})
 	assert.ErrorIs(t, err, scope.ErrRefused)
-	_, err = e.svc.GetAccessToken(ctx, admin, Ref{TenantID: tenantA, Scope: scope.User, Owner: "alice", Name: "mine"})
+	_, err = e.svc.GetAccessToken(ctx, admin, Ref{TenantID: tenantA, Scope: scope.User, Owner: "7", Name: "mine"})
 	assert.ErrorIs(t, err, scope.ErrRefused)
 	_, err = e.svc.List(ctx, admin, tenantA)
 	assert.ErrorIs(t, err, scope.ErrRefused)
@@ -318,7 +318,7 @@ func TestScopeIsolation(t *testing.T) {
 	assert.ErrorIs(t, err, scope.ErrRefused)
 
 	// Deletion follows the same rule.
-	assert.ErrorIs(t, e.svc.Delete(ctx, bob, Ref{Scope: scope.User, Owner: "alice", Name: "mine"}), scope.ErrRefused)
+	assert.ErrorIs(t, e.svc.Delete(ctx, bob, Ref{Scope: scope.User, Owner: "7", Name: "mine"}), scope.ErrRefused)
 	require.NoError(t, e.svc.Delete(ctx, alice, personal("mine")))
 	_, err = e.svc.Get(ctx, alice, personal("mine"))
 	assert.ErrorIs(t, err, ErrNotFound)
@@ -327,7 +327,7 @@ func TestScopeIsolation(t *testing.T) {
 func TestValidation(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
-	alice := user(tenantA, "alice")
+	alice := user(tenantA, 7)
 
 	_, err := e.svc.Create(ctx, alice, shared("../x"), e.customConfig(), nil)
 	assert.ErrorIs(t, err, ErrInvalidName)
@@ -361,7 +361,7 @@ func TestValidation(t *testing.T) {
 
 func TestOpenAITemplateConfig(t *testing.T) {
 	e := newEnv(t)
-	c, err := e.svc.Create(context.Background(), user(tenantA, "alice"), shared("codex"), Config{Template: "openai"}, nil)
+	c, err := e.svc.Create(context.Background(), user(tenantA, 7), shared("codex"), Config{Template: "openai"}, nil)
 	require.NoError(t, err)
 	assert.Equal(t, "https://auth.openai.com", c.Config.Issuer)
 	assert.Equal(t, "app_EMoamEEZ73f0CkXaXp7hrann", c.Config.ClientID)

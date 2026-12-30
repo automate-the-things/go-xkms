@@ -523,8 +523,7 @@ func TestWriteEnrollmentOutput_WithBlobAndSecret(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "enrollment")
 
 	resp := &client.EnrollDeviceResponse{
-		IAKCertDER:      []byte("iak-cert"),
-		IDevIDCertDER:   []byte("idevid-cert"),
+		EnrollmentID:    "enrollment-1",
 		CredentialBlob:  []byte("credential-blob"),
 		EncryptedSecret: []byte("encrypted-secret"),
 	}
@@ -532,12 +531,8 @@ func TestWriteEnrollmentOutput_WithBlobAndSecret(t *testing.T) {
 	err := writeEnrollmentOutput(dir, resp)
 	require.NoError(t, err)
 
-	// Verify all files written
-	data, err := os.ReadFile(filepath.Join(dir, "iak_cert.der"))
-	require.NoError(t, err)
-	assert.Equal(t, []byte("iak-cert"), data)
-
-	data, err = os.ReadFile(filepath.Join(dir, "credential_blob.bin"))
+	// Verify the challenge files written
+	data, err := os.ReadFile(filepath.Join(dir, "credential_blob.bin"))
 	require.NoError(t, err)
 	assert.Equal(t, []byte("credential-blob"), data)
 
@@ -549,10 +544,7 @@ func TestWriteEnrollmentOutput_WithBlobAndSecret(t *testing.T) {
 func TestWriteEnrollmentOutput_NoBlobNoSecret(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "enrollment")
 
-	resp := &client.EnrollDeviceResponse{
-		IAKCertDER:    []byte("iak-cert"),
-		IDevIDCertDER: []byte("idevid-cert"),
-	}
+	resp := &client.EnrollDeviceResponse{EnrollmentID: "enrollment-1"}
 
 	err := writeEnrollmentOutput(dir, resp)
 	require.NoError(t, err)

@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -251,15 +252,20 @@ func walDaemonClient(t *testing.T, storage string) *http.Client {
 	return walDaemonHTTPClient(cfg)
 }
 
+// walDaemonUnsealTimeout bounds the whole sealed-window unseal, waiting for
+// the listener and the unseal request itself.
+const walDaemonUnsealTimeout = 60 * time.Second
+
 // walDaemonUnseal posts the passphrase to the sealed-window unseal verb,
-// retrying until the listener answers or run() returns.
+// retrying until the listener answers or run() returns. An attempt is retried
+// only when its request never reached the server.
 func walDaemonUnseal(t *testing.T, storage, base string, done <-chan int) {
 	t.Helper()
 	body, err := json.Marshal(map[string][]byte{"secret": []byte(walDaemonPassphrase)})
 	if err != nil {
 		t.Fatalf("marshal unseal body: %v", err)
 	}
-	deadline := time.Now().Add(60 * time.Second)
+	deadline := time.Now().Add(walDaemonUnsealTimeout)
 	for {
 		select {
 		case rc := <-done:
@@ -276,14 +282,58 @@ func walDaemonUnseal(t *testing.T, storage, base string, done <-chan int) {
 			time.Sleep(200 * time.Millisecond)
 			continue
 		}
-		resp, err := walDaemonHTTPClient(cfg).Post(base+"/v1/barrier/unseal", "application/json", bytes.NewReader(body))
-		if err == nil {
-			_, _ = io.Copy(io.Discard, resp.Body)
-			_ = resp.Body.Close()
-			if resp.StatusCode == http.StatusNoContent {
-				return
+		// The unseal can take seconds on a slow disk (the seal store syncs),
+		// so the client waits out the whole unseal deadline: a shorter client
+		// timeout gives up while the server still unseals, and the retry then
+		// lands on the boot-failure listener that replaced the sealed window.
+		client := walDaemonHTTPClient(cfg)
+		client.Timeout = time.Until(deadline)
+		if client.Timeout <= 0 {
+			t.Fatalf("sealed-window listener never answered the unseal before the deadline")
+		}
+		// The unseal is posted only once the window reports a sealed barrier
+		// on its status verb. A listener that accepts connections can still
+		// answer the unseal 503 while the barrier behind it is not ready, and
+		// a written unseal is never retried; the status verb is safe to ask
+		// again, so it is the readiness the helper waits on.
+		if ready, why := walDaemonSealedWindowReady(client, base); !ready {
+			// The next attempt makes a fresh client: drop this one's idle
+			// connection, or each non-ready answer leaves one behind.
+			client.CloseIdleConnections()
+			if time.Now().After(deadline) {
+				t.Fatalf("sealed window never reported a sealed barrier: %s", why)
 			}
-			t.Fatalf("sealed-window unseal answered %d, want 204", resp.StatusCode)
+			time.Sleep(50 * time.Millisecond)
+			continue
+		}
+		// Only an attempt whose request never reached the server is retried:
+		// once the request is written, the sealed window may have taken it.
+		var wrote bool
+		trace := &httptrace.ClientTrace{WroteRequest: func(httptrace.WroteRequestInfo) { wrote = true }}
+		req, err := http.NewRequestWithContext(httptrace.WithClientTrace(context.Background(), trace),
+			http.MethodPost, base+"/v1/barrier/unseal", bytes.NewReader(body))
+		if err != nil {
+			t.Fatalf("build unseal request: %v", err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := client.Do(req)
+		if err == nil {
+			answer, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			// The request was written and answered: never retried. The
+			// sealed window always serves the unseal verb (go-qrdb
+			// pkg/api/sealedwindow Decide), so a 503 here is
+			// handleBarrierUnseal mapping a BarrierUnseal error of class
+			// Unavailable (pkg/api/rest/handlers_barrier.go, mapHTTPError),
+			// for which go-qrdb documents no retryable refusal code.
+			if err := walDaemonUnsealAnswer(resp.StatusCode, answer); err != nil {
+				t.Fatal(err)
+			}
+			return
+		}
+		client.CloseIdleConnections()
+		if wrote {
+			t.Fatalf("sealed-window unseal sent but not answered: %v", err)
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("sealed-window listener never answered the unseal: %v", err)
@@ -292,35 +342,80 @@ func walDaemonUnseal(t *testing.T, storage, base string, done <-chan int) {
 	}
 }
 
+// walDaemonSealedWindowReady asks the sealed window's barrier status verb
+// once. It is ready only when the status answers 200 with a sealed barrier;
+// otherwise why says what it saw, for the failure message at the deadline.
+func walDaemonSealedWindowReady(client *http.Client, base string) (ready bool, why string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/v1/barrier/status", nil)
+	if err != nil {
+		return false, err.Error()
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false, err.Error()
+	}
+	raw, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		return false, err.Error()
+	}
+	if resp.StatusCode != http.StatusOK {
+		return false, fmt.Sprintf("status answered %d %s", resp.StatusCode, raw)
+	}
+	var state struct {
+		Sealed *bool `json:"sealed"`
+	}
+	if err := json.Unmarshal(raw, &state); err != nil || state.Sealed == nil || !*state.Sealed {
+		return false, fmt.Sprintf("status answered 200 %s, want a sealed barrier", raw)
+	}
+	return true, ""
+}
+
+// walDaemonUnsealAnswer checks the answer to a written unseal request: only
+// 204 passes. Every other answer, any 503 included, is a failure carrying
+// the status and body, so an unseal-path error under load is never hidden
+// by a later attempt.
+func walDaemonUnsealAnswer(status int, body []byte) error {
+	if status == http.StatusNoContent {
+		return nil
+	}
+	return fmt.Errorf("sealed-window unseal answered %d %s, want 204", status, body)
+}
+
 // TestDaemon_WALRebootBootFailureKeepsDaemonUp is the daemon-level
 // reproduction of the #2290 restart loop: after a post-unseal boot failure
 // run() must not return, and the daemon must still answer on its listener
-// and report the boot error precisely (stage and encfs cause).
+// and report the boot error precisely (stage and sealed state). Since go-qrdb
+// v0.59 the standalone node re-seals its barrier on a boot-completion
+// failure, as the clustered one does, so the report reads sealed=true: the
+// daemon stays up instead of exiting into a restart loop that needs an unseal
+// per boot.
 func TestDaemon_WALRebootBootFailureKeepsDaemonUp(t *testing.T) {
-	walDaemonBootFailureStaysUp(t, `"sealed":false`)
+	walDaemonBootFailureStaysUp(t, `"sealed":true`)
 }
 
-// TestDaemon_WALRebootResealedBootFailureKeepsDaemonUp covers the clustered
-// path (errors.go: completeClusteredBoot re-seals the barrier on a
-// boot-completion failure): the daemon stays up and reports sealed=true
-// instead of exiting into a restart loop that needs an unseal per boot. The
-// standalone node never re-seals, so the test marks the real boot failure
-// re-sealed at the server.New seam.
-func TestDaemon_WALRebootResealedBootFailureKeepsDaemonUp(t *testing.T) {
+// TestDaemon_WALRebootUnresealedBootFailureKeepsDaemonUp covers a
+// boot-completion failure that left the barrier unsealed (a node that does
+// not re-seal on it): the daemon stays up and reports sealed=false. go-qrdb
+// v0.59 re-seals on every such failure, so the test marks the real boot
+// failure not re-sealed at the server.New seam.
+func TestDaemon_WALRebootUnresealedBootFailureKeepsDaemonUp(t *testing.T) {
 	orig := newServer
 	newServer = func(cfg *config.Config, opts ...server.Option) (*server.Server, error) {
 		srv, err := orig(cfg, opts...)
 		var nodeErr *server.QRDBNodeError
 		for e := err; errors.As(e, &nodeErr); e = nodeErr.Err {
 			if nodeErr.Stage == server.StageBootAfterSealedWindow {
-				nodeErr.Resealed = true
+				nodeErr.Resealed = false
 				break
 			}
 		}
 		return srv, err
 	}
 	t.Cleanup(func() { newServer = orig })
-	walDaemonBootFailureStaysUp(t, `"sealed":true`)
+	walDaemonBootFailureStaysUp(t, `"sealed":false`)
 }
 
 // walDaemonBootFailureStaysUp provisions a daemon, corrupts an interior WAL

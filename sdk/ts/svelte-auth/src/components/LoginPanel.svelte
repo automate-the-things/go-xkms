@@ -44,7 +44,7 @@
 -->
 <script lang="ts">
   import type { Snippet } from 'svelte';
-  import type { AuthMeResponse, WebAuthnBeginLoginRequest } from '@go-xkms/sdk';
+  import type { AuthMeResponse, CapabilitiesResponse, WebAuthnBeginLoginRequest } from '@go-xkms/sdk';
   import type { AuthClientHost } from '../config.ts';
   import {
     isNetworkFailure,
@@ -118,7 +118,7 @@
   // Capability keys map to methods: webauthn_enabled -> passkey,
   // piv_login_enabled -> certificate. A key the server omits is treated as
   // enabled, so an older daemon that reports neither still offers both.
-  const CAPABILITY_FOR: Record<AuthMethod, string> = {
+  const CAPABILITY_FOR: Record<AuthMethod, 'webauthn_enabled' | 'piv_login_enabled'> = {
     passkey: 'webauthn_enabled',
     certificate: 'piv_login_enabled',
   };
@@ -136,7 +136,7 @@
 
       // A capabilities probe that fails must not lock the operator out, so an
       // error here leaves the provider's list untouched.
-      let caps: Record<string, boolean> | null = null;
+      let caps: Partial<CapabilitiesResponse> | null = null;
       try {
         caps = (await client.capabilities?.get()) ?? null;
       } catch {
@@ -231,7 +231,7 @@
       // user. Reporting them separately would rebuild an enumeration oracle.
       let begin;
       try {
-        const req: WebAuthnBeginLoginRequest & { tenant_id?: string } = {
+        const req: WebAuthnBeginLoginRequest = {
           email: trimmedIdentifier,
         };
         if (defaultTenant !== undefined && trimmedTenant) {
@@ -255,7 +255,12 @@
       // Step 3: finish — same anti-enumeration collapse as begin.
       let resp;
       try {
-        resp = await client.auth.webAuthnFinishLogin(begin.sessionId, credential);
+        // Finish names the tenant begin sent, so the server selects the
+        // relying party holding the ceremony session (go-xkms#2319).
+        resp =
+          defaultTenant !== undefined && trimmedTenant
+            ? await client.auth.webAuthnFinishLogin(begin.sessionId, credential, trimmedTenant)
+            : await client.auth.webAuthnFinishLogin(begin.sessionId, credential);
       } catch (e: unknown) {
         errorMessage = isNetworkFailure(e) ? NETWORK_MESSAGE : failureMessage;
         return;

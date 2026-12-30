@@ -465,7 +465,6 @@ mkfixture() {
 	fxmod "$r" go.mod "$x" "$x/sdk/go" "$x/xkey"
 	fxmod "$r" sdk/go/go.mod "$x/sdk/go" "$x" "$x/xkey"
 	fxmod "$r" xkey/go.mod "$x/xkey" "$x" "$x/sdk/go"
-	fxmod "$r" web/desktop/go.mod "$x/web/desktop" "$x" "$x/sdk/go" "$x/xkey"
 	printf '# Changelog\n\n## [Unreleased]\n\n## [0.1.0-alpha] - 2026-01-01\n\n### Fixed\n\n- old entry\n' \
 		>"$r/CHANGELOG.md"
 	printf -- '- **thing** one ([#1](x))\n' >"$r/.changelog/unreleased/fixed-one-1.md"
@@ -713,6 +712,66 @@ eq "the same growth is allowed under a MINOR bump" "0" "$RC"
 OUT=$(fxrelease "$FXGROW" --version 0.1.1-alpha --bump patch --dry-run)
 RC=$?
 eq "an explicit --bump patch is refused exactly like an implied one" "1" "$RC"
+
+# fxbreak <repo> <old source> <new source> tags the old source of pkg/foo as
+# the current release v0.1.0-alpha and pushes the new one to the remote's main.
+fxbreak() {
+	local r=$1
+	mkfixture "$r" >/dev/null
+	mkdir -p "$r/pkg/foo"
+	printf 'package foo\n\n%s\n' "$2" >"$r/pkg/foo/foo.go"
+	fxgit "$r" add -A
+	fxgit "$r" -c user.name=test -c user.email=test@example.invalid \
+		-c commit.gpgsign=false commit -q -m "pkg/foo, released"
+	fxgit "$r" tag -f v0.1.0-alpha >/dev/null
+	printf 'package foo\n\n%s\n' "$3" >"$r/pkg/foo/foo.go"
+	fxgit "$r" add -A
+	fxgit "$r" -c user.name=test -c user.email=test@example.invalid \
+		-c commit.gpgsign=false commit -q -m "pkg/foo, unreleased"
+	fxgit "$r" push -q dev main
+}
+
+FXREMOVE="$FXROOT/api-removed"
+fxbreak "$FXREMOVE" 'func Kept() {}
+func Gone() {}
+func AlsoGone() {}' 'func Kept() {}'
+OUT=$(fxrelease "$FXREMOVE" --version 0.1.1-alpha --dry-run)
+RC=$?
+eq "a PATCH that removed exported API is refused" "1" "$RC"
+true_ "the refusal names the first removed symbol" grep -qxF '  - .:pkg/foo.AlsoGone' <<<"$OUT"
+true_ "the refusal names the second removed symbol" grep -qxF '  - .:pkg/foo.Gone' <<<"$OUT"
+false_ "the refusal does not name a kept symbol" grep -q 'pkg/foo\.Kept' <<<"$OUT"
+true_ "the refusal of a removal suggests the fix" grep -q -- '--bump minor' <<<"$OUT"
+
+FXCHANGE="$FXROOT/api-changed"
+fxbreak "$FXCHANGE" 'func Same(a int) {}
+func Changed(a int) {}' 'func Same(renamed int) {}
+func Changed(a string) {}'
+OUT=$(fxrelease "$FXCHANGE" --version 0.1.1-alpha --bump patch --dry-run)
+RC=$?
+eq "a PATCH that changed exported API is refused" "1" "$RC"
+true_ "the refusal names the changed symbol with both forms" \
+	grep -qxF '  ~ .:pkg/foo.Changed: func(int) -> func(string)' <<<"$OUT"
+false_ "a renamed parameter is no change" grep -q 'pkg/foo\.Same' <<<"$OUT"
+
+FXSAME="$FXROOT/api-same"
+fxbreak "$FXSAME" 'func Same(a int) {}' '// Same is documented now.
+func Same(renamed int) { _ = renamed }'
+OUT=$(fxrelease "$FXSAME" --version 0.1.1-alpha --bump patch --dry-run)
+RC=$?
+eq "a PATCH with the same exported API is allowed" "0" "$RC"
+
+FXBOTH="$FXROOT/api-both"
+fxbreak "$FXBOTH" 'func Gone() {}
+func Changed(a int) {}' 'func Changed(a string) {}'
+OUT=$(fxrelease "$FXBOTH" --version 0.2.0-alpha --bump minor --dry-run)
+RC=$?
+eq "a MINOR that removed and changed exported API is allowed" "0" "$RC"
+OUT=$(fxrelease "$FXBOTH" --version 0.1.1-alpha --dry-run)
+RC=$?
+eq "the same removal and change are refused under a PATCH" "1" "$RC"
+true_ "the refusal names the removed symbol beside a changed one" grep -qxF '  - .:pkg/foo.Gone' <<<"$OUT"
+true_ "the refusal names the changed symbol beside a removed one" grep -qF '  ~ .:pkg/foo.Changed: ' <<<"$OUT"
 
 # --- a real cut prepares a pull request branch, and stops (end to end) -----
 

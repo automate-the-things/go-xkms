@@ -76,6 +76,10 @@ func (c *recordingRBACClient) ListOwnPermissions(ctx context.Context) ([]qrdbtra
 	return c.ListPermissions(ctx, nil)
 }
 
+// CallerScopedListing declares that ListOwnPermissions answers for the
+// caller, as go-qrdb's embedded client does (auth.IsCallerScoped).
+func (c *recordingRBACClient) CallerScopedListing() bool { return true }
+
 func initTestBarrier(t *testing.T) *seal.Barrier {
 	t.Helper()
 	base := storage.NewMemory()

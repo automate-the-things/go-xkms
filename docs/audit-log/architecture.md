@@ -1,6 +1,6 @@
 # Audit Log — Architecture
 
-> **Status: NORMATIVE** · Feature: `audit-log` · Repo: `go-xkms` · Last verified: 2026-10-07 (S2c)
+> **Status: NORMATIVE** · Feature: `audit-log` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## The problem
 
@@ -27,6 +27,7 @@ type Event struct {
 	ResourceID string            // which one
 	Outcome    string            // "allow" or "deny"
 	Details    map[string]string
+	TenantID   string            // the tenant when the context has no identity
 }
 ```
 
@@ -65,7 +66,7 @@ Rejected alternatives:
 operation → authorization decision (allow | deny)
    → audit.Emit(ctx, sink, &Event{Subject, Action, Resource, ResourceID, Outcome, Details})
      → NodeAuditEvent{Actor, TenantID, Role, ClientIP, Attributes, …}
-     → go-qrdb logger: chained, persisted, indexed
+     → go-qrdb logger: the node's, or a file (see engineering.md, Configuration)
    → operation proceeds, or is refused when Emit returns *AuditGateError
 ```
 
@@ -75,7 +76,7 @@ and tenant-confined; xkms does not re-expose it.
 ## Trust boundaries
 
 - **The audit log is evidence.** Its integrity matters more than its
-  availability: an audit write that fails should be visible, and the
+  availability: an audit write that fails should be visible, and
   go-qrdb's chained logger makes tampering after the fact detectable rather
   than merely discouraged.
 - **Denials are the valuable records.** A log of successes tells you what
@@ -93,7 +94,7 @@ An audit write that fails must not look like a healthy one. `Emit` wraps every
 sink error in go-qrdb's typed `*AuditGateError`, and the call site propagates
 it so the request fails closed. The old per-event severity split
 (security vs. informational) is gone from `pkg/audit`: it duplicated go-qrdb's
-levels. It remains only in `xkey/pkg/audit` and `pkg/acme/audit`, which still
+levels. It remains only in `go-xkey/pkg/audit` and `pkg/acme/audit`, which still
 own separate sinks.
 
 Rejected alternatives:

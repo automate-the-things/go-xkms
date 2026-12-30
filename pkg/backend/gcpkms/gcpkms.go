@@ -20,6 +20,7 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/json"
@@ -28,15 +29,18 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/jeremyhahn/go-xkms/internal/kmsprovenance"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
 	kms "cloud.google.com/go/kms/apiv1"
 	"cloud.google.com/go/kms/apiv1/kmspb"
+	"github.com/jeremyhahn/go-xkms/internal/backenderr"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/aead"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -181,23 +185,45 @@ type Backend struct {
 	// pinned to the version whose public key they reported.
 	versionCache sync.Map
 
+	// mldsaVersions holds the resource names of the key versions known to be
+	// ML-DSA keys. Cloud KMS returns such a version's public key only in a
+	// format the request names, and signs its message rather than a digest,
+	// so both calls need to know the kind of key beforehand. A version's
+	// algorithm never changes.
+	mldsaVersions sync.Map
+
+	// mldsaOffered lists the ML-DSA parameter sets of the probe keys that
+	// passed. It is set before the constructor returns and not changed after.
+	mldsaOffered []types.QuantumAlgorithm
+
 	types.KeyProvider
 }
 
 // NewBackend creates a new GCP KMS backend with the provided configuration.
 // It initializes the KMS client and validates the configuration.
 func NewBackend(ctx context.Context, config *Config) (*Backend, error) {
+	return newBackend(ctx, config)
+}
+
+// newBackend is NewBackend with further client options, which a test uses to
+// trust the certificate of a local server.
+func newBackend(ctx context.Context, config *Config, extra ...option.ClientOption) (*Backend, error) {
 	if err := config.Validate(); err != nil {
 		return nil, err
 	}
 
 	// Build client options
 	var opts []option.ClientOption
-
-	// Add credentials if provided
-	if len(config.CredentialsJSON) > 0 {
+	// The credential source, when set, is the only credential used. An
+	// Insecure connection sends none: a token must not cross it in plaintext
+	switch {
+	case config.Credentials != nil:
+		if !config.Insecure {
+			opts = append(opts, option.WithTokenSource(&tokenSource{source: config.Credentials, timeout: tokenTimeout}))
+		}
+	case len(config.CredentialsJSON) > 0:
 		opts = append(opts, option.WithCredentialsJSON(config.CredentialsJSON)) //nolint:staticcheck // SA1019: Config.CredentialsJSON is a supported knob of this backend's own API; switching the underlying client-auth mechanism is a separate, behavior-sensitive change
-	} else if config.CredentialsFile != "" {
+	case config.CredentialsFile != "":
 		opts = append(opts, option.WithCredentialsFile(config.CredentialsFile)) //nolint:staticcheck // SA1019: Config.CredentialsFile is a supported knob of this backend's own API; see CredentialsJSON above
 	}
 
@@ -215,6 +241,7 @@ func NewBackend(ctx context.Context, config *Config) (*Backend, error) {
 	}
 
 	// Create KMS client
+	opts = append(opts, extra...)
 	kmsClient, err := kms.NewKeyManagementClient(ctx, opts...)
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to create KMS client", Err: err}
@@ -226,11 +253,15 @@ func NewBackend(ctx context.Context, config *Config) (*Backend, error) {
 		tracker = backend.NewMemoryAEADTracker()
 	}
 
-	return &Backend{
+	b := &Backend{
 		config:  config,
 		client:  &realKMSClient{KeyManagementClient: kmsClient},
 		tracker: tracker,
-	}, nil
+	}
+	if err := b.probeMLDSA(ctx); err != nil {
+		return nil, errors.Join(err, kmsClient.Close())
+	}
+	return b, nil
 }
 
 // NewBackendWithClient creates a new GCP KMS backend with a custom KMS client.
@@ -246,11 +277,15 @@ func NewBackendWithClient(config *Config, client KMSClient) (*Backend, error) {
 		tracker = backend.NewMemoryAEADTracker()
 	}
 
-	return &Backend{
+	b := &Backend{
 		config:  config,
 		client:  client,
 		tracker: tracker,
-	}, nil
+	}
+	if err := b.probeMLDSA(context.Background()); err != nil {
+		return nil, err
+	}
+	return b, nil
 }
 
 // Type returns the backend type identifier.
@@ -272,12 +307,15 @@ func (b *Backend) Capabilities() types.Capabilities {
 		Import:              true,  // GCP KMS supports key import via wrapping
 		Export:              false, // GCP KMS does not allow key extraction
 		SecurityLevel:       types.SecurityLevelMedium,
-		// The RSA_SIGN_PKCS1 and EC_SIGN algorithms the backend creates, and
-		// GOOGLE_SYMMETRIC_ENCRYPTION (AES-256-GCM).
+		QuantumSigning:      len(b.mldsaOffered) > 0,
+		// The RSA_SIGN_PKCS1 and EC_SIGN algorithms the backend creates,
+		// GOOGLE_SYMMETRIC_ENCRYPTION (AES-256-GCM), and the ML-DSA sets the
+		// configured probe keys signed with.
 		KeyAlgorithms: types.KeyAlgorithms{
 			RSAKeySizes: []int{types.RSAKeySize2048, types.RSAKeySize3072, types.RSAKeySize4096},
 			ECDSACurves: []string{"P-256", "P-384"},
 			Symmetric:   []types.SymmetricAlgorithm{types.SymmetricAES256GCM},
+			MLDSA:       slices.Clone(b.mldsaOffered),
 		},
 	}
 }
@@ -298,16 +336,12 @@ func (b *Backend) Get(attrs *types.KeyAttributes, extension types.FSExtension) (
 		return nil, err
 	}
 
-	req := &kmspb.GetPublicKeyRequest{
-		Name: keyName,
-	}
-
 	// Only a gRPC NotFound status -- Cloud KMS's signal that the key version
 	// genuinely does not exist -- is reported as ErrKeyNotFound. Any other
 	// failure (throttling, a transport fault, an IAM/authorization denial)
 	// must not be conflated with "no key yet" (matches GetKey's
 	// classification).
-	pubKey, err := b.client.GetPublicKey(ctx, req)
+	pubKey, err := b.fetchPublicKey(ctx, keyName)
 	if err != nil {
 		if status.Code(err) == codes.NotFound {
 			return nil, &errs.Detail{Err: backend.ErrKeyNotFound, Detail: fmt.Sprintf("%s: %v", attrs.CN, err)}
@@ -316,7 +350,7 @@ func (b *Backend) Get(attrs *types.KeyAttributes, extension types.FSExtension) (
 	}
 
 	// Return PEM-encoded public key
-	return []byte(pubKey.Pem), nil
+	return publicKeyPEM(pubKey)
 }
 
 // Save is not supported for GCP KMS as keys are managed by GCP.
@@ -325,7 +359,8 @@ func (b *Backend) Save(attrs *types.KeyAttributes, data []byte, extension types.
 	return &errs.Detail{Err: backend.ErrOperationNotSupported, Detail: "cannot save data to GCP KMS, use GenerateKey methods"}
 }
 
-// Delete destroys a crypto key version in GCP KMS.
+// Delete destroys the key's resolved version and every other ENABLED or
+// DISABLED version in GCP KMS, so no later call resolves the logical key.
 // Note: GCP KMS uses soft deletion and keys can be restored within a retention period.
 func (b *Backend) Delete(attrs *types.KeyAttributes) error {
 	b.mu.Lock()
@@ -338,8 +373,15 @@ func (b *Backend) Delete(attrs *types.KeyAttributes) error {
 	ctx := context.Background()
 	keyName, err := b.resolvePrimaryVersionName(ctx, attrs.CN)
 	if err != nil {
+		if errors.Is(err, ErrNoUsableVersion) {
+			return b.destroyedKeyError(ctx, attrs.CN, err)
+		}
 		return err
 	}
+
+	// The destroyed versions must not serve later calls: a retry resolves
+	// the key's versions afresh.
+	defer b.versionCache.Delete(attrs.CN)
 
 	req := &kmspb.DestroyCryptoKeyVersionRequest{
 		Name: keyName,
@@ -350,7 +392,63 @@ func (b *Backend) Delete(attrs *types.KeyAttributes) error {
 		return &errs.Wrapped{Msg: fmt.Sprintf("failed to destroy key %s", attrs.CN), Err: err}
 	}
 
+	return b.destroyRemainingVersions(ctx, attrs.CN, keyName)
+}
+
+// destroyRemainingVersions destroys every version of keyID other than
+// destroyed that could still serve, or be re-enabled to serve, the logical
+// key. A rotated key keeps its older versions ENABLED, and resolution picks
+// the newest ENABLED one: leaving them would let Sign and Signer resume on
+// an older version after a successful delete.
+func (b *Backend) destroyRemainingVersions(ctx context.Context, keyID, destroyed string) error {
+	versions, err := b.client.ListCryptoKeyVersions(ctx, &kmspb.ListCryptoKeyVersionsRequest{
+		Parent: b.cryptoKeyName(keyID),
+	})
+	if err != nil {
+		if status.Code(err) == codes.NotFound {
+			return nil
+		}
+		return &errs.Wrapped{Msg: fmt.Sprintf("failed to list versions of key %s", keyID), Err: err}
+	}
+	for _, version := range versions {
+		if version.Name == destroyed {
+			continue
+		}
+		switch version.State {
+		case kmspb.CryptoKeyVersion_ENABLED, kmspb.CryptoKeyVersion_DISABLED:
+		default:
+			continue
+		}
+		if _, err := b.client.DestroyCryptoKeyVersion(ctx, &kmspb.DestroyCryptoKeyVersionRequest{
+			Name: version.Name,
+		}); err != nil {
+			return &errs.Wrapped{Msg: fmt.Sprintf("failed to destroy version %s of key %s", version.Name, keyID), Err: err}
+		}
+	}
 	return nil
+}
+
+// destroyedKeyError classifies a crypto key that has no enabled version.
+// Cloud KMS retains the CryptoKey resource after its versions are
+// destroyed, so a repeated delete finds the name but no version to destroy.
+// Only when every listed version is confirmed destroyed or scheduled for
+// destruction is backenderr.ErrKeyDestroyed returned; a key holding a disabled
+// (restorable) version, or a failed listing, keeps the original error.
+func (b *Backend) destroyedKeyError(ctx context.Context, keyID string, cause error) error {
+	versions, err := b.client.ListCryptoKeyVersions(ctx, &kmspb.ListCryptoKeyVersionsRequest{
+		Parent: b.cryptoKeyName(keyID),
+	})
+	if err != nil {
+		return cause
+	}
+	for _, version := range versions {
+		switch version.State {
+		case kmspb.CryptoKeyVersion_DESTROYED, kmspb.CryptoKeyVersion_DESTROY_SCHEDULED:
+		default:
+			return cause
+		}
+	}
+	return &errs.Detail{Err: backenderr.ErrKeyDestroyed, Detail: keyID}
 }
 
 // Close releases resources held by the backend.
@@ -402,6 +500,16 @@ func (b *Backend) waitForKeyEnabled(ctx context.Context, keyVersionName string, 
 func (b *Backend) GenerateKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
 	if attrs == nil {
 		return nil, backend.ErrInvalidAttributes
+	}
+
+	// A post-quantum parameter set is decided here, before KeyAlgorithm is
+	// read: a classical key must not be created in place of the post-quantum
+	// key asked for. A set Capabilities does not declare is refused.
+	if attrs.QuantumAttributes != nil {
+		if slices.Contains(b.mldsaOffered, attrs.QuantumAttributes.Algorithm) {
+			return nil, b.generateMLDSA(ctx, attrs)
+		}
+		return nil, &errs.Detail{Err: backend.ErrNotSupported, Detail: fmt.Sprintf("post-quantum key generation: %s", attrs.QuantumAttributes.Algorithm)}
 	}
 
 	var err error
@@ -589,6 +697,73 @@ func (b *Backend) GenerateECDSA(ctx context.Context, attrs *types.KeyAttributes)
 
 	b.mu.Unlock() // Release lock before calling Signer
 	return b.Signer(ctx, attrs)
+}
+
+// generateMLDSA creates the ML-DSA signing key attrs ask for in GCP KMS and
+// stores its metadata.
+func (b *Backend) generateMLDSA(ctx context.Context, attrs *types.KeyAttributes) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if b.client == nil {
+		return ErrNotInitialized
+	}
+
+	i := slices.IndexFunc(mldsaSets, func(set mldsaSet) bool { return set.name == attrs.QuantumAttributes.Algorithm })
+	if i < 0 {
+		return &errs.Detail{Err: backend.ErrNotSupported, Detail: string(attrs.QuantumAttributes.Algorithm)}
+	}
+	algorithm := mldsaSets[i].algorithm
+
+	cryptoKey, err := b.client.CreateCryptoKey(ctx, &kmspb.CreateCryptoKeyRequest{
+		Parent:      b.config.KeyRingName(),
+		CryptoKeyId: attrs.CN,
+		CryptoKey: &kmspb.CryptoKey{
+			Purpose: kmspb.CryptoKey_ASYMMETRIC_SIGN,
+			VersionTemplate: &kmspb.CryptoKeyVersionTemplate{
+				Algorithm: algorithm,
+			},
+			Labels: map[string]string{
+				"created-by": "go-xkms",
+			},
+		},
+	})
+	if err != nil {
+		if status.Code(err) == codes.AlreadyExists {
+			return &errs.Detail{Err: ErrKeyAlreadyExists, Detail: attrs.CN}
+		}
+		return &errs.Wrapped{Msg: "failed to create ML-DSA key", Err: err}
+	}
+
+	// Wait for the key to be enabled (GCP KMS keys start in PENDING_GENERATION state).
+	keyVersionName, err := b.versionNameFor(ctx, cryptoKey, initialVersionStates)
+	if err != nil {
+		return err
+	}
+	if err := b.waitForKeyEnabled(ctx, keyVersionName, 30*time.Second); err != nil {
+		return &errs.Wrapped{Msg: "key creation failed", Err: err}
+	}
+	b.versionCache.Store(attrs.CN, keyVersionName)
+
+	metadataBytes, err := json.Marshal(map[string]interface{}{
+		"key_name":  cryptoKey.Name,
+		"algorithm": algorithm.String(),
+		"purpose":   cryptoKey.Purpose.String(),
+		"cn":        attrs.CN,
+		"key_type":  attrs.KeyType.String(), // see ListKeys: read back via types.ParseKeyType
+		// The key is no classical key, whatever KeyAlgorithm attrs also name.
+		"key_algorithm": x509.UnknownPublicKeyAlgorithm,
+		"store_type":    backend.STORE_GCPKMS,
+	})
+	if err != nil {
+		return &errs.Wrapped{Msg: "failed to marshal metadata", Err: err}
+	}
+	if b.config.KeyStorage != nil {
+		if err := storage.SaveKey(ctx, b.config.KeyStorage, attrs.CN, metadataBytes); err != nil {
+			return &errs.Wrapped{Msg: "failed to save metadata", Err: err}
+		}
+	}
+	return nil
 }
 
 // GenerateSymmetricKey creates a new symmetric encryption key in GCP KMS.
@@ -792,26 +967,30 @@ func (b *Backend) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypt
 	// is rotated later.
 	keyName, err := b.resolvePrimaryVersionName(ctx, attrs.CN)
 	if err != nil {
+		// A key with no enabled version is told apart as Delete tells it:
+		// backend.ErrKeyDestroyed when every version is destroyed or
+		// scheduled for destruction, the original error otherwise.
+		if errors.Is(err, ErrNoUsableVersion) {
+			return nil, b.destroyedKeyError(ctx, attrs.CN, err)
+		}
 		return nil, err
-	}
-
-	req := &kmspb.GetPublicKeyRequest{
-		Name: keyName,
 	}
 
 	// Only a gRPC NotFound status is reported as ErrKeyNotFound; any other
 	// failure must not be conflated with "no key yet" (matches GetKey's
 	// classification).
-	pubKey, err := b.client.GetPublicKey(ctx, req)
+	pubKey, err := b.fetchPublicKey(ctx, keyName)
 	if err != nil {
 		if status.Code(err) == codes.NotFound {
 			return nil, &errs.Detail{Err: backend.ErrKeyNotFound, Detail: fmt.Sprintf("%s: %v", attrs.CN, err)}
 		}
 		return nil, &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("%s: %v", attrs.CN, err)}
 	}
+	if pubKey == nil {
+		return nil, &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: attrs.CN + ": no public key"}
+	}
 
-	// Parse the PEM-encoded public key
-	publicKey, err := parsePublicKey(pubKey.Pem)
+	publicKey, err := publicKeyOf(pubKey)
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to parse public key", Err: err}
 	}
@@ -852,7 +1031,13 @@ func (b *Backend) Sign(attrs *types.KeyAttributes, digest []byte, opts crypto.Si
 // must stay pinned to a specific version (e.g. kmsSigner, which reports a
 // Public() key resolved at construction time) call this directly instead of
 // going through Sign, which always re-resolves the current primary version.
+//
+// An ML-DSA version signs a message, not a digest: digest is then the message.
 func (b *Backend) signWithVersion(ctx context.Context, keyName string, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	if b.isMLDSAVersion(keyName) {
+		return b.signMLDSA(ctx, keyName, digest, opts)
+	}
+
 	// Build the digest structure based on the hash algorithm
 	var digestMsg *kmspb.Digest
 	if opts != nil {
@@ -902,14 +1087,16 @@ func (b *Backend) signWithVersion(ctx context.Context, keyName string, digest []
 	return resp.Signature, nil
 }
 
-// Verify verifies a signature using the public key from GCP KMS.
+// Verify verifies a signature using the public key from GCP KMS. For an
+// ML-DSA key digest is the signed message itself, and attrs.Hash is not read.
 func (b *Backend) Verify(attrs *types.KeyAttributes, digest, signature []byte) error {
 	if len(digest) == 0 {
 		return &errs.Detail{Err: backend.ErrInvalidAttributes, Detail: "digest is empty"}
 	}
 
 	if len(signature) == 0 {
-		return &errs.Detail{Err: backend.ErrInvalidAttributes, Detail: "signature is empty"}
+		// An empty signature verifies under no key: a rejection, not a fault.
+		return backend.RejectSignature(&errs.Detail{Err: backend.ErrInvalidAttributes, Detail: "signature is empty"})
 	}
 
 	// Get the public key
@@ -921,6 +1108,13 @@ func (b *Backend) Verify(attrs *types.KeyAttributes, digest, signature []byte) e
 	publicKey, err := parsePublicKey(string(pubKeyPEM))
 	if err != nil {
 		return &errs.Wrapped{Msg: "failed to parse public key", Err: err}
+	}
+
+	if pub, ok := publicKey.(*mldsa.PublicKey); ok {
+		if err := mldsa.Verify(pub, digest, signature, nil); err != nil {
+			return backend.RejectSignature(err)
+		}
+		return nil
 	}
 
 	// Determine the hash algorithm to use (default to SHA256)
@@ -946,11 +1140,14 @@ func (b *Backend) Verify(attrs *types.KeyAttributes, digest, signature []byte) e
 	switch pub := publicKey.(type) {
 	case *rsa.PublicKey:
 		// RSA verification
-		return rsa.VerifyPKCS1v15(pub, cryptoHash, digest, signature)
+		if err := rsa.VerifyPKCS1v15(pub, cryptoHash, digest, signature); err != nil {
+			return backend.RejectSignature(err)
+		}
+		return nil
 	case *ecdsa.PublicKey:
 		// ECDSA verification
 		if !ecdsa.VerifyASN1(pub, digest, signature) {
-			return &errs.Detail{Err: backend.ErrInvalidAttributes, Detail: "signature verification failed"}
+			return backend.RejectSignature(&errs.Detail{Err: backend.ErrInvalidAttributes, Detail: "signature verification failed"})
 		}
 		return nil
 	default:
@@ -1015,6 +1212,105 @@ func (b *Backend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypt
 	// Return nil for private key since it's not extractable from KMS
 	// Callers should use Signer() or Decrypter() instead
 	return nil, nil
+}
+
+var _ types.KeyAdopter = (*Backend)(nil)
+
+// AdoptKey takes back the Cloud KMS signing key of attrs after its metadata
+// record is lost (row ca-continuity, #3061). The key is found by its fixed
+// name, the key ring and attrs.CN; it must be an ASYMMETRIC_SIGN key with
+// the algorithm attrs ask for and an enabled version, else
+// ErrAdoptedKeyMismatch and no record is written. With no key of that name
+// it returns ErrKeyNotFound. A key whose record is still present needs no
+// adoption. AdoptKey never creates a key.
+func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) error {
+	if attrs == nil {
+		return backend.ErrInvalidAttributes
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.client == nil {
+		return ErrNotInitialized
+	}
+
+	var (
+		want  kmspb.CryptoKeyVersion_CryptoKeyVersionAlgorithm
+		curve string
+		err   error
+	)
+	switch attrs.KeyAlgorithm {
+	case x509.RSA:
+		want, err = rsaSignAlgorithm(attrs)
+	case x509.ECDSA:
+		c := ecCurve(attrs)
+		curve = c.Params().Name
+		want, err = mapCurveToAlgorithm(c)
+	default:
+		return backend.ErrInvalidAttributes
+	}
+	if err != nil {
+		return err
+	}
+
+	if b.config.KeyStorage != nil {
+		_, err := storage.GetKey(ctx, b.config.KeyStorage, attrs.CN)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, storage.ErrNotFound) {
+			return &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("metadata lookup for %s: %v", attrs.CN, err)}
+		}
+	}
+
+	keyName := b.cryptoKeyName(attrs.CN)
+	cryptoKey, err := b.client.GetCryptoKey(ctx, &kmspb.GetCryptoKeyRequest{Name: keyName})
+	if err != nil {
+		if status.Code(err) == codes.NotFound {
+			return &errs.Detail{Err: backend.ErrKeyNotFound, Detail: keyName}
+		}
+		return &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("failed to get key %s: %v", keyName, err)}
+	}
+	if cryptoKey == nil {
+		return &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("GetCryptoKey returned no key for %s", keyName)}
+	}
+	if cryptoKey.Purpose != kmspb.CryptoKey_ASYMMETRIC_SIGN {
+		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("%s has purpose %s, want %s", keyName, cryptoKey.Purpose, kmspb.CryptoKey_ASYMMETRIC_SIGN)}
+	}
+	if got := cryptoKey.GetVersionTemplate().GetAlgorithm(); got != want {
+		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("%s has algorithm %s, want %s", keyName, got, want)}
+	}
+	versionName, err := b.versionNameFor(ctx, cryptoKey, signingVersionStates)
+	if err != nil {
+		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("%s has no enabled version: %v", keyName, err)}
+	}
+
+	metadata := map[string]interface{}{
+		"key_name":      cryptoKey.Name,
+		"algorithm":     want.String(),
+		"purpose":       cryptoKey.Purpose.String(),
+		"cn":            attrs.CN,
+		"key_type":      attrs.KeyType.String(), // see ListKeys: read back via types.ParseKeyType (go-xkms#705)
+		"key_algorithm": attrs.KeyAlgorithm,
+		"store_type":    backend.STORE_GCPKMS,
+	}
+	if curve != "" {
+		metadata["curve"] = curve
+	}
+	metadataBytes, err := json.Marshal(metadata)
+	if err != nil {
+		return &errs.Wrapped{Msg: "failed to marshal metadata", Err: err}
+	}
+	if b.config.KeyStorage != nil {
+		if err := storage.SaveKey(ctx, b.config.KeyStorage, attrs.CN, metadataBytes); err != nil {
+			return &errs.Wrapped{Msg: "failed to save metadata", Err: err}
+		}
+	}
+	b.versionCache.Store(attrs.CN, versionName)
+	return nil
 }
 
 // GetSignerByID retrieves a crypto.Signer for the specified key by name.
@@ -1143,6 +1439,37 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 			}
 		}
 
+		if set, ok := mldsaSetOf(key.GetVersionTemplate().GetAlgorithm()); ok {
+			attrs.QuantumAttributes = &types.QuantumAttributes{Algorithm: set.name}
+		}
+
+		// The signature algorithm tells callers the padding scheme (PKCS#1
+		// v1.5 or PSS) and hash. It is the algorithm of the exact version
+		// Signer pins, read from that version's public key: the template
+		// names only what a future version gets, and the active version may
+		// use another padding. Every GCP signing key fixes its scheme, so it
+		// is never guessed from the primary or the template, and never left
+		// empty (empty means "chosen per operation"). A key Cloud KMS
+		// reports has no usable pinned version (destroyed, no longer
+		// enabled), or whose scheme x509 has no name for, is listed as
+		// types.UnsupportedSignatureAlgorithm: callers refuse that key, and
+		// the rest of the ring stays usable. A read of the version or its
+		// public key that fails (a permission this caller lacks on one key,
+		// throttling) is confined to that key the same way: the key is
+		// listed as types.UnsupportedSignatureAlgorithm, never with an
+		// unread scheme, and its siblings stay usable. The read error is not
+		// lost: Signer reads the key's version itself, so a use of the key
+		// returns it (#3468).
+		if key.Purpose == kmspb.CryptoKey_ASYMMETRIC_SIGN {
+			alg, err := b.pinnedSignatureAlgorithm(ctx, keyID)
+			if err != nil {
+				alg = types.UnsupportedSignatureAlgorithm
+			}
+			attrs.SignatureAlgorithm = alg
+		} else if key.Primary != nil {
+			attrs.SignatureAlgorithm = signatureAlgorithm(key.Primary.Algorithm)
+		}
+
 		if attrs.KeyType == 0 {
 			switch key.Purpose {
 			case kmspb.CryptoKey_ASYMMETRIC_SIGN:
@@ -1268,6 +1595,22 @@ func (b *Backend) RotateKey(ctx context.Context, attrs *types.KeyAttributes) err
 		return &errs.Wrapped{Msg: "failed to create new key version", Err: err}
 	}
 
+	b.noteVersionAlgorithm(newVersion)
+
+	if !attrs.IsSymmetric() {
+		// Asymmetric keys have no primary version in Cloud KMS:
+		// UpdateCryptoKeyPrimaryVersion is rejected for them. The new
+		// version is generated asynchronously, so wait until it is enabled
+		// and then select it for later sign, decrypt and public-key calls.
+		if newVersion.State != kmspb.CryptoKeyVersion_ENABLED {
+			if err := b.waitForKeyEnabled(ctx, newVersion.Name, 30*time.Second); err != nil {
+				return &errs.Wrapped{Msg: "new key version did not become enabled", Err: err}
+			}
+		}
+		b.versionCache.Store(attrs.CN, newVersion.Name)
+		return nil
+	}
+
 	// Set the new version as primary
 	updateReq := &kmspb.UpdateCryptoKeyPrimaryVersionRequest{
 		Name:               keyName,
@@ -1279,11 +1622,9 @@ func (b *Backend) RotateKey(ctx context.Context, attrs *types.KeyAttributes) err
 		return &errs.Wrapped{Msg: "failed to set new version as primary", Err: err}
 	}
 
-	// Advance the cached primary version immediately so subsequent sign,
-	// decrypt, and public-key operations use the newly promoted version
-	// instead of the one resolved before rotation. Signers/Decrypters
-	// already constructed keep the version name they captured at
-	// construction and are unaffected by this update.
+	// Advance the cached primary version immediately so subsequent
+	// encrypt and decrypt operations use the newly promoted version
+	// instead of the one resolved before rotation.
 	if updatedKey.Primary != nil && updatedKey.Primary.Name != "" {
 		b.versionCache.Store(attrs.CN, updatedKey.Primary.Name)
 	} else {
@@ -1350,6 +1691,49 @@ func (b *Backend) resolvePrimaryVersionName(ctx context.Context, keyID string) (
 	return versionName, nil
 }
 
+// pinnedSignatureAlgorithm returns the signature algorithm of the version
+// Signer pins for the signing key keyID, read from that version's public
+// key. It returns types.UnsupportedSignatureAlgorithm only on what Cloud KMS
+// states about the key: no enabled version, a version no longer enabled or
+// gone (NotFound, FailedPrecondition), or an algorithm x509 has no name for.
+// That failure is confined to this key, and the key is never reported as
+// one whose scheme is chosen per operation. A read that fails for any other
+// reason (a transport fault, throttling, an authorization denial, an empty
+// reply, a version name Cloud KMS reports malformed) says nothing about the key: it is returned as
+// ErrKeyRetrievalFailed, never turned into an algorithm.
+func (b *Backend) pinnedSignatureAlgorithm(ctx context.Context, keyID string) (x509.SignatureAlgorithm, error) {
+	versionName, err := b.resolvePrimaryVersionName(ctx, keyID)
+	switch {
+	case err == nil:
+	case errors.Is(err, ErrKeyRetrievalFailed):
+		return x509.UnknownSignatureAlgorithm, err
+	case errors.Is(err, backend.ErrKeyNotFound), errors.Is(err, ErrNoUsableVersion), errors.Is(err, ErrNoPrimaryVersion):
+		// What Cloud KMS states about the key: gone, or no enabled version.
+		return types.UnsupportedSignatureAlgorithm, nil
+	default:
+		// Anything else (a version name Cloud KMS reports malformed,
+		// ErrInvalidVersionName) is metadata that could not be read, not a
+		// statement that the key is unusable.
+		return x509.UnknownSignatureAlgorithm, &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("%s: %v", keyID, err)}
+	}
+	pub, err := b.fetchPublicKey(ctx, versionName)
+	if err != nil {
+		switch status.Code(err) {
+		case codes.NotFound, codes.FailedPrecondition:
+			return types.UnsupportedSignatureAlgorithm, nil
+		}
+		return x509.UnknownSignatureAlgorithm, &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("%s: %v", versionName, err)}
+	}
+	if pub == nil {
+		return x509.UnknownSignatureAlgorithm, &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: versionName + ": no public key"}
+	}
+	alg := signatureAlgorithm(pub.Algorithm)
+	if alg == x509.UnknownSignatureAlgorithm {
+		return types.UnsupportedSignatureAlgorithm, nil
+	}
+	return alg, nil
+}
+
 // initialVersionStates are the states a newly created key's first version
 // may be in: Cloud KMS generates it asynchronously, so it can still be
 // PENDING_GENERATION when CreateCryptoKey returns.
@@ -1389,7 +1773,8 @@ func (b *Backend) versionNameFor(ctx context.Context, cryptoKey *kmspb.CryptoKey
 		return "", &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("%s: %v", cryptoKey.Name, err)}
 	}
 
-	newestName, newestID := "", 0
+	var newest *kmspb.CryptoKeyVersion
+	newestID := 0
 	for _, version := range versions {
 		if !states[version.State] {
 			continue
@@ -1399,13 +1784,14 @@ func (b *Backend) versionNameFor(ctx context.Context, cryptoKey *kmspb.CryptoKey
 			return "", &errs.Detail{Err: ErrInvalidVersionName, Detail: version.Name}
 		}
 		if id > newestID {
-			newestName, newestID = version.Name, id
+			newest, newestID = version, id
 		}
 	}
-	if newestName == "" {
+	if newest == nil {
 		return "", &errs.Detail{Err: ErrNoUsableVersion, Detail: cryptoKey.Name}
 	}
-	return newestName, nil
+	b.noteVersionAlgorithm(newest)
+	return newest.Name, nil
 }
 
 // cryptoKeyName constructs the full resource name for a crypto key.
@@ -1429,6 +1815,196 @@ func parsePublicKey(pemData string) (crypto.PublicKey, error) {
 	return pub, nil
 }
 
+// mldsaSet is one ML-DSA parameter set as go-xkms, Cloud KMS and crypto/mldsa
+// name it.
+type mldsaSet struct {
+	name       types.QuantumAlgorithm
+	algorithm  kmspb.CryptoKeyVersion_CryptoKeyVersionAlgorithm
+	parameters mldsa.Parameters
+}
+
+// mldsaSets lists the ML-DSA parameter sets of Cloud KMS. Its EXTERNAL_MU
+// algorithms are left out: this backend sends the message.
+var mldsaSets = []mldsaSet{
+	{types.QuantumAlgorithmMLDSA44, kmspb.CryptoKeyVersion_PQ_SIGN_ML_DSA_44, mldsa.MLDSA44()},
+	{types.QuantumAlgorithmMLDSA65, kmspb.CryptoKeyVersion_PQ_SIGN_ML_DSA_65, mldsa.MLDSA65()},
+	{types.QuantumAlgorithmMLDSA87, kmspb.CryptoKeyVersion_PQ_SIGN_ML_DSA_87, mldsa.MLDSA87()},
+}
+
+// mldsaMaxMessage is the longest message Cloud KMS signs with an ML-DSA key,
+// 64 KiB.
+const mldsaMaxMessage = 64 << 10
+
+// mldsaSetOf returns the ML-DSA parameter set of a key version algorithm, and
+// false for any other algorithm.
+func mldsaSetOf(algorithm kmspb.CryptoKeyVersion_CryptoKeyVersionAlgorithm) (mldsaSet, bool) {
+	for _, set := range mldsaSets {
+		if set.algorithm == algorithm {
+			return set, true
+		}
+	}
+	return mldsaSet{}, false
+}
+
+// noteVersionAlgorithm remembers version if it is an ML-DSA key.
+func (b *Backend) noteVersionAlgorithm(version *kmspb.CryptoKeyVersion) {
+	if _, ok := mldsaSetOf(version.GetAlgorithm()); ok {
+		b.mldsaVersions.Store(version.GetName(), struct{}{})
+	}
+}
+
+// isMLDSAVersion reports whether the named key version is an ML-DSA key.
+func (b *Backend) isMLDSAVersion(versionName string) bool {
+	_, ok := b.mldsaVersions.Load(versionName)
+	return ok
+}
+
+// fetchPublicKey reads the public key of a key version. Cloud KMS refuses the
+// request for an ML-DSA version unless it names a format.
+func (b *Backend) fetchPublicKey(ctx context.Context, versionName string) (*kmspb.PublicKey, error) {
+	req := &kmspb.GetPublicKeyRequest{Name: versionName}
+	if b.isMLDSAVersion(versionName) {
+		req.PublicKeyFormat = kmspb.PublicKey_NIST_PQC
+	}
+	return b.client.GetPublicKey(ctx, req)
+}
+
+// publicKeyOf parses the public key Cloud KMS returned: the FIPS 204 encoding
+// of an ML-DSA key, PEM for every other key.
+func publicKeyOf(pub *kmspb.PublicKey) (crypto.PublicKey, error) {
+	set, ok := mldsaSetOf(pub.GetAlgorithm())
+	if !ok {
+		return parsePublicKey(pub.GetPem())
+	}
+	return mldsaPublicKeyOf(set, pub)
+}
+
+// mldsaPublicKeyOf parses the public key of a key version of parameter set
+// set, which Cloud KMS returned in the NIST_PQC format.
+func mldsaPublicKeyOf(set mldsaSet, pub *kmspb.PublicKey) (*mldsa.PublicKey, error) {
+	data := pub.GetPublicKey().GetData()
+	if sum := pub.GetPublicKey().GetCrc32CChecksum(); sum != nil && sum.Value != int64(crc32c(data)) {
+		return nil, &errs.Message{Msg: "public key checksum mismatch"}
+	}
+	key, err := mldsa.NewPublicKey(set.parameters, data)
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: fmt.Sprintf("failed to parse %s public key", set.name), Err: err}
+	}
+	return key, nil
+}
+
+// publicKeyPEM returns the public key Cloud KMS returned as PEM. Cloud KMS
+// itself encodes every key but an ML-DSA one.
+func publicKeyPEM(pub *kmspb.PublicKey) ([]byte, error) {
+	set, ok := mldsaSetOf(pub.GetAlgorithm())
+	if !ok {
+		return []byte(pub.GetPem()), nil
+	}
+	key, err := mldsaPublicKeyOf(set, pub)
+	if err != nil {
+		return nil, err
+	}
+	der, err := x509.MarshalPKIXPublicKey(key)
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: "failed to encode public key", Err: err}
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}), nil
+}
+
+// signMLDSA signs message with the named ML-DSA key version, under the empty
+// FIPS 204 context. It refuses what Cloud KMS cannot sign as asked: a digest,
+// a context, and a message longer than mldsaMaxMessage, which is never hashed
+// instead.
+func (b *Backend) signMLDSA(ctx context.Context, versionName string, message []byte, opts crypto.SignerOpts) ([]byte, error) {
+	if opts != nil && opts.HashFunc() != 0 {
+		return nil, &errs.Detail{Err: backend.ErrInvalidAlgorithm, Detail: fmt.Sprintf("ML-DSA signs the message, not a %s digest", opts.HashFunc())}
+	}
+	if o, ok := opts.(*mldsa.Options); ok && o != nil && o.Context != "" {
+		return nil, &errs.Detail{Err: backend.ErrNotSupported, Detail: "Cloud KMS signs with ML-DSA under the empty context only"}
+	}
+	if len(message) > mldsaMaxMessage {
+		return nil, &errs.Detail{Err: backend.ErrNotSupported, Detail: fmt.Sprintf("Cloud KMS signs an ML-DSA message of at most %d bytes, got %d", mldsaMaxMessage, len(message))}
+	}
+
+	resp, err := b.client.AsymmetricSign(ctx, &kmspb.AsymmetricSignRequest{
+		Name:       versionName,
+		Data:       message,
+		DataCrc32C: wrapperspb.Int64(int64(crc32c(message))),
+	})
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: "failed to sign", Err: err}
+	}
+	if !resp.GetVerifiedDataCrc32C() {
+		return nil, &errs.Message{Msg: "Cloud KMS did not confirm the message checksum"}
+	}
+	if sum := resp.GetSignatureCrc32C(); sum != nil && sum.Value != int64(crc32c(resp.GetSignature())) {
+		return nil, &errs.Message{Msg: "signature checksum mismatch"}
+	}
+	return resp.GetSignature(), nil
+}
+
+// probeMLDSA signs with each configured probe key and records the parameter
+// sets of those keys as offered. It creates nothing. The first key that does
+// not pass is returned as an *MLDSAProbeError.
+func (b *Backend) probeMLDSA(ctx context.Context) error {
+	if len(b.config.MLDSAProbeKeys) == 0 {
+		return nil
+	}
+	if b.client == nil {
+		return ErrNotInitialized
+	}
+	passed := make(map[types.QuantumAlgorithm]bool)
+	for _, name := range b.config.MLDSAProbeKeys {
+		set, err := b.probeMLDSAKey(ctx, name)
+		if err != nil {
+			return &MLDSAProbeError{Key: name, Err: err}
+		}
+		passed[set] = true
+	}
+	for _, set := range mldsaSets {
+		if passed[set.name] {
+			b.mldsaOffered = append(b.mldsaOffered, set.name)
+		}
+	}
+	return nil
+}
+
+// probeMLDSAKey signs a message with the named key version, verifies the
+// signature under the version's public key, and returns the version's
+// parameter set.
+func (b *Backend) probeMLDSAKey(ctx context.Context, name string) (types.QuantumAlgorithm, error) {
+	version, err := b.client.GetCryptoKeyVersion(ctx, &kmspb.GetCryptoKeyVersionRequest{Name: name})
+	if err != nil {
+		return "", &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: err.Error()}
+	}
+	set, ok := mldsaSetOf(version.GetAlgorithm())
+	if !ok {
+		return "", &errs.Detail{Err: ErrUnsupportedKeyType, Detail: fmt.Sprintf("%s is not an ML-DSA signing algorithm this backend uses", version.GetAlgorithm())}
+	}
+	b.mldsaVersions.Store(name, struct{}{})
+
+	pub, err := b.fetchPublicKey(ctx, name)
+	if err != nil {
+		return "", &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: err.Error()}
+	}
+	if pub.GetAlgorithm() != set.algorithm {
+		return "", &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("public key of a %s key has algorithm %s", set.name, pub.GetAlgorithm())}
+	}
+	key, err := mldsaPublicKeyOf(set, pub)
+	if err != nil {
+		return "", err
+	}
+	message := []byte("go-xkms ML-DSA probe")
+	signature, err := b.signMLDSA(ctx, name, message, nil)
+	if err != nil {
+		return "", err
+	}
+	if err := mldsa.Verify(key, message, signature, nil); err != nil {
+		return "", &errs.Detail{Err: ErrInvalidSignature, Detail: err.Error()}
+	}
+	return set.name, nil
+}
+
 // crc32c computes the CRC32C checksum used by GCP KMS for data integrity.
 // Uses the Castagnoli polynomial as required by GCP KMS.
 func crc32c(data []byte) uint32 {
@@ -1445,6 +2021,18 @@ type kmsSigner struct {
 	// algorithm is the key version's signing algorithm; GCP KMS fixes the
 	// digest hash per version, so a digest of another hash is refused.
 	algorithm kmspb.CryptoKeyVersion_CryptoKeyVersionAlgorithm
+}
+
+// KeyStore names the store that holds the key, Google Cloud KMS, so pkg/image
+// (image.KMSSigner) accepts this signer as a KMS key.
+func (s *kmsSigner) KeyStore() types.StoreType {
+	return types.StoreGCPKMS
+}
+
+// KMSKey returns the backend's proof of the store that holds the key,
+// with this signer as the one that signs (image.KMSSigner).
+func (s *kmsSigner) KMSKey() kmsprovenance.Key {
+	return kmsprovenance.New(s.KeyStore(), s)
 }
 
 // checkHash refuses a digest whose hash differs from the one fixed by the
@@ -1613,6 +2201,38 @@ func rsaSignAlgorithm(attrs *types.KeyAttributes) (kmspb.CryptoKeyVersion_Crypto
 		return 0, &errs.Detail{Err: ErrUnsupportedKeySize, Detail: fmt.Sprintf("RSA key size %d", keySize)}
 	}
 	return algorithm, nil
+}
+
+// signatureAlgorithm maps a GCP KMS key version algorithm to the x509
+// signature algorithm it signs with. Non-signing algorithms, and signing
+// algorithms x509 has no identifier for, map to UnknownSignatureAlgorithm.
+func signatureAlgorithm(algorithm kmspb.CryptoKeyVersion_CryptoKeyVersionAlgorithm) x509.SignatureAlgorithm {
+	switch algorithm {
+	case kmspb.CryptoKeyVersion_RSA_SIGN_PKCS1_2048_SHA256,
+		kmspb.CryptoKeyVersion_RSA_SIGN_PKCS1_3072_SHA256,
+		kmspb.CryptoKeyVersion_RSA_SIGN_PKCS1_4096_SHA256:
+		return x509.SHA256WithRSA
+	case kmspb.CryptoKeyVersion_RSA_SIGN_PKCS1_4096_SHA512:
+		return x509.SHA512WithRSA
+	case kmspb.CryptoKeyVersion_RSA_SIGN_PSS_2048_SHA256,
+		kmspb.CryptoKeyVersion_RSA_SIGN_PSS_3072_SHA256,
+		kmspb.CryptoKeyVersion_RSA_SIGN_PSS_4096_SHA256:
+		return x509.SHA256WithRSAPSS
+	case kmspb.CryptoKeyVersion_RSA_SIGN_PSS_4096_SHA512:
+		return x509.SHA512WithRSAPSS
+	case kmspb.CryptoKeyVersion_EC_SIGN_P256_SHA256:
+		return x509.ECDSAWithSHA256
+	case kmspb.CryptoKeyVersion_EC_SIGN_P384_SHA384:
+		return x509.ECDSAWithSHA384
+	case kmspb.CryptoKeyVersion_PQ_SIGN_ML_DSA_44:
+		return x509.MLDSA44
+	case kmspb.CryptoKeyVersion_PQ_SIGN_ML_DSA_65:
+		return x509.MLDSA65
+	case kmspb.CryptoKeyVersion_PQ_SIGN_ML_DSA_87:
+		return x509.MLDSA87
+	default:
+		return x509.UnknownSignatureAlgorithm
+	}
 }
 
 // splitKeyName splits a GCP KMS resource name into its component parts.

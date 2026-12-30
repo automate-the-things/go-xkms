@@ -51,7 +51,7 @@ func (r *recordingRefreshStore) RevokeFamily(ctx context.Context, _ string) erro
 	return nil
 }
 
-func (r *recordingRefreshStore) RevokeBySubject(ctx context.Context, _ string) error {
+func (r *recordingRefreshStore) RevokeBySubject(ctx context.Context, _, _ string) error {
 	r.mark(ctx)
 	return nil
 }
@@ -65,6 +65,10 @@ func (r *recordingUserResolver) ResolveUser(ctx context.Context, id *auth.Identi
 
 func serviceBind(ctx context.Context) (context.Context, error) {
 	return context.WithValue(ctx, tokenCallCtxKey{}, "service"), nil
+}
+
+func serviceUserBind(ctx context.Context, _ string) (context.Context, error) {
+	return serviceBind(ctx)
 }
 
 func TestTokenStores_RunOnServiceCallContext(t *testing.T) {
@@ -83,7 +87,7 @@ func TestTokenStores_RunOnServiceCallContext(t *testing.T) {
 	if err := store.RevokeFamily(ctx, "f"); err != nil {
 		t.Fatalf("RevokeFamily: %v", err)
 	}
-	if err := store.RevokeBySubject(ctx, "s"); err != nil {
+	if err := store.RevokeBySubject(ctx, "t", "s"); err != nil {
 		t.Fatalf("RevokeBySubject: %v", err)
 	}
 	if len(inner.bound) != 5 {
@@ -96,7 +100,7 @@ func TestTokenStores_RunOnServiceCallContext(t *testing.T) {
 	}
 
 	res := &recordingUserResolver{}
-	if _, err := bindUserResolver(res, serviceBind).ResolveUser(ctx, &auth.Identity{}); err != nil {
+	if _, err := bindUserResolver(res, serviceUserBind, DefaultWebAuthnTenant).ResolveUser(ctx, &auth.Identity{}); err != nil {
 		t.Fatalf("ResolveUser: %v", err)
 	}
 	if !res.bound {
@@ -115,18 +119,19 @@ func TestTokenStores_BindErrorFailsTheCall(t *testing.T) {
 		t.Fatal("refresh store reached despite the bind error")
 	}
 	res := &recordingUserResolver{}
-	if _, err := bindUserResolver(res, fail).ResolveUser(context.Background(), &auth.Identity{}); !errors.Is(err, bindErr) {
+	failUser := func(context.Context, string) (context.Context, error) { return nil, bindErr }
+	if _, err := bindUserResolver(res, failUser, DefaultWebAuthnTenant).ResolveUser(context.Background(), &auth.Identity{}); !errors.Is(err, bindErr) {
 		t.Fatalf("ResolveUser err = %v, want the bind error", err)
 	}
 }
 
-func TestTokenStores_NilBindKeepsTheStore(t *testing.T) {
+func TestTokenStores_NilBindKeepsTheStoreRefusesTheUser(t *testing.T) {
 	inner := &recordingRefreshStore{}
 	if got := bindRefreshStore(inner, nil); got != token.RefreshStore(inner) {
 		t.Fatal("nil bind must return the store unchanged")
 	}
 	res := &recordingUserResolver{}
-	if got := bindUserResolver(res, nil); got != token.UserResolver(res) {
-		t.Fatal("nil bind must return the resolver unchanged")
+	if _, err := bindUserResolver(res, nil, DefaultWebAuthnTenant).ResolveUser(context.Background(), &auth.Identity{}); !errors.Is(err, ErrRefreshUserBinderRequired) {
+		t.Fatalf("nil user bind: err = %v, want ErrRefreshUserBinderRequired", err)
 	}
 }

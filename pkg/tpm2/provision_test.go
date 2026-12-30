@@ -416,7 +416,7 @@ func TestProvisionEKCertWithCertStoreCoverage(t *testing.T) {
 	require.NoError(t, err,
 		"the in-process TPM simulator must open; build with -tags tpm_simulator")
 
-	storageFactory, err := store.NewStorageFactory(logger, "")
+	storageFactory, err := store.NewMemoryStorageFactory(logger)
 	require.NoError(t, err)
 
 	certStore := newMockCertStoreProvision()
@@ -485,7 +485,7 @@ func TestProvisionEKCertNilCertStoreCoverage(t *testing.T) {
 	require.NoError(t, err,
 		"the in-process TPM simulator must open; build with -tags tpm_simulator")
 
-	storageFactory, err := store.NewStorageFactory(logger, "")
+	storageFactory, err := store.NewMemoryStorageFactory(logger)
 	require.NoError(t, err)
 
 	config := &Config{
@@ -556,7 +556,7 @@ func TestDownloadEKCertFromManufacturer_RejectsECCEK(t *testing.T) {
 	require.NoError(t, err,
 		"the in-process TPM simulator must open; build with -tags tpm_simulator")
 
-	storageFactory, err := store.NewStorageFactory(logger, "")
+	storageFactory, err := store.NewMemoryStorageFactory(logger)
 	require.NoError(t, err)
 
 	config := &Config{
@@ -622,7 +622,7 @@ func TestWriteEKCertCoverage(t *testing.T) {
 	require.NoError(t, err,
 		"the in-process TPM simulator must open; build with -tags tpm_simulator")
 
-	storageFactory, err := store.NewStorageFactory(logger, "")
+	storageFactory, err := store.NewMemoryStorageFactory(logger)
 	require.NoError(t, err)
 
 	certStore := newMockCertStoreProvision()
@@ -762,7 +762,7 @@ func TestCreatePlatformPolicyEmptyGoldenPCRsCoverage(t *testing.T) {
 	require.NoError(t, err,
 		"the in-process TPM simulator must open; build with -tags tpm_simulator")
 
-	storageFactory, err := store.NewStorageFactory(logger, "")
+	storageFactory, err := store.NewMemoryStorageFactory(logger)
 	require.NoError(t, err)
 
 	config := &Config{

@@ -14,8 +14,11 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"strings"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/datastore"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -68,11 +71,15 @@ func (s *Server) initializeQRDBStorage() error {
 		// Feature DAOs are xkms's own persistence, as the storage backend
 		// is (storageCallContext): they run as the node's service principal.
 		ds, err := datastore.New(s.qrdbClient, s.config.Datastore,
-			datastore.WithCallContext(s.qrdbNode.ServiceContext))
+			datastore.WithCallContext(s.systemServiceContext()),
+			datastore.WithClustered(s.config.Cluster.Enabled))
 		if err != nil {
 			return &ErrStorageCreate{Resource: "standalone datastore", Err: err}
 		}
 		s.datastore.Store(ds)
+		if err := s.checkClusteredDatabases(); err != nil {
+			return &ErrStorageCreate{Resource: "named databases of a cluster member", Err: err}
+		}
 		if err := s.bindPeerEvidenceStorage(); err != nil {
 			return err
 		}
@@ -102,11 +109,52 @@ func (s *Server) initializeQRDBStorage() error {
 // passes -- a request's storage is xkms persisting what it has already
 // authorized, exactly as a remote datastore runs it under xkms's own client
 // certificate. A remote datastore needs no binding.
+// checkClusteredDatabases refuses to start a cluster member on which go-qrdb
+// records a named database on a backend other than Raft. DatabaseKVStore holds
+// a database to that rule when a feature opens it, which can be long after
+// start; this reads every record, so one that no feature opens at start is
+// refused too. The error carries a *datastore.ErrDatabaseNotClustered for each.
+func (s *Server) checkClusteredDatabases() error {
+	if !s.config.Cluster.Enabled {
+		return nil
+	}
+	ctx, err := s.systemServiceContext()(s.ctx)
+	if err != nil {
+		return err
+	}
+	recorded, err := s.qrdbClient.Database().ListDatabases(ctx)
+	if err != nil {
+		return err
+	}
+	var local []error
+	for i := range recorded {
+		if db := &recorded[i]; db.Backend != string(qrdbsdk.BackendRaft) {
+			local = append(local, &datastore.ErrDatabaseNotClustered{Name: db.Name, Backend: db.Backend})
+		}
+	}
+	return errors.Join(local...)
+}
+
 func (s *Server) storageCallContext() []qrdbstorage.Option {
 	if s.qrdbNode == nil {
 		return nil
 	}
-	return []qrdbstorage.Option{qrdbstorage.WithCallContext(s.qrdbNode.ServiceContext)}
+	return []qrdbstorage.Option{qrdbstorage.WithCallContext(s.systemServiceContext())}
+}
+
+// systemServiceContext binds the node's service principal to the system
+// tenant. xkms's storage is xkms's own persistence in the system tenant,
+// where the principal lives; a request context can carry another tenant
+// (a tenant administrator inviting a user into tenant-b), and the node
+// refuses the principal any write that targets a tenant other than its
+// own (go-xkms#2319). The node is captured when the binder is built, as the
+// method value s.qrdbNode.ServiceContext was, so a call in flight never
+// reads the field Shutdown clears.
+func (s *Server) systemServiceContext() func(context.Context) (context.Context, error) {
+	bind := s.qrdbNode.ServiceContext
+	return func(ctx context.Context) (context.Context, error) {
+		return bind(qrdbsdk.ContextWithTenant(ctx, qrdbsdk.SystemTenantID))
+	}
 }
 
 // closeQRDBStorage tears down the in-process qrdb node when xkms hosts it

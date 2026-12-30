@@ -49,6 +49,9 @@ var sshRoutePermissions = []struct {
 	{"delete key", http.MethodDelete, "/xkms/v1/ssh/keys/user/alice/k", "delete"},
 	{"export public", http.MethodGet, "/xkms/v1/ssh/keys/user/alice/k/public", "read"},
 	{"sign", http.MethodPost, "/xkms/v1/ssh/keys/user/alice/k/sign", "write"},
+	{"get caller key", http.MethodGet, "/xkms/v1/ssh/caller/keys/user/k", "read"},
+	{"export caller public", http.MethodGet, "/xkms/v1/ssh/caller/keys/user/k/public", "read"},
+	{"sign caller key", http.MethodPost, "/xkms/v1/ssh/caller/keys/user/k/sign", "write"},
 	{"add known host", http.MethodPost, "/xkms/v1/ssh/known-hosts", "write"},
 	{"list known hosts", http.MethodGet, "/xkms/v1/ssh/known-hosts", "read"},
 	{"remove known host", http.MethodDelete, "/xkms/v1/ssh/known-hosts/h.example.com", "delete"},
@@ -163,7 +166,7 @@ func TestSSHRoutes_TableCoversEveryRoute(t *testing.T) {
 		}
 		registered++
 		assert.Equal(t, RouteAuthPermission, spec.Auth, "%s %s must be permission-gated", spec.Method, spec.Pattern)
-		assert.Equal(t, auth.ResourceSSH, spec.Resource, "%s %s", spec.Method, spec.Pattern)
+		assert.Equal(t, "ssh", spec.Resource, "%s %s", spec.Method, spec.Pattern)
 		assert.Contains(t, sshActions, spec.Action, "%s %s gates on a non-ssh action", spec.Method, spec.Pattern)
 	}
 	assert.Equal(t, len(sshRoutePermissions), registered, "every SSH route must appear in sshRoutePermissions")

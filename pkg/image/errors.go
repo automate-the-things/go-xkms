@@ -13,7 +13,10 @@
 
 package image
 
-import "errors"
+import (
+	"errors"
+	"time"
+)
 
 // Reference errors.
 var (
@@ -34,11 +37,30 @@ var (
 	// ErrSignerRequired indicates a missing KMS crypto.Signer.
 	ErrSignerRequired = errors.New("image: crypto.Signer is required")
 
+	// ErrSoftwareKey indicates a signer whose key is not held by a KMS: a
+	// software private key (what a parsed key file is), a key of the
+	// software backend, or any signer that is not a KMSSigner naming a TPM,
+	// PKCS#11 or cloud KMS store.
+	ErrSoftwareKey = errors.New("image: signer is not a KMS key, sign with a TPM, PKCS#11 or cloud KMS crypto.Signer")
+	// ErrRepositoryRequired indicates a repository signer asked for no
+	// repository.
+	ErrRepositoryRequired = errors.New("image: repository is required")
+
+	// ErrRepositoryMismatch indicates a repository signer asked to sign an
+	// image of another repository.
+	ErrRepositoryMismatch = errors.New("image: image is not in the signer's repository")
+
 	// ErrCertificateRequired indicates a missing code-signing certificate.
 	ErrCertificateRequired = errors.New("image: code-signing certificate is required")
 
 	// ErrRegistryRequired indicates a missing registry client.
 	ErrRegistryRequired = errors.New("image: registry client is required")
+
+	// ErrLogRequired indicates a signer configured with no transparency
+	// log: every pushed signature needs its image-signed entry
+	// (docs/SPEC.md, transparency-log), so a signer without a log is
+	// refused rather than signing unlogged.
+	ErrLogRequired = errors.New("image: transparency log is required")
 
 	// ErrIssuerRequired indicates a missing certificate issuer.
 	ErrIssuerRequired = errors.New("image: certificate issuer is required")
@@ -69,6 +91,10 @@ var (
 
 	// ErrSigningFailed indicates the signer could not sign the envelope.
 	ErrSigningFailed = errors.New("image: signing failed")
+
+	// ErrTransparencyLogFailed indicates the caller's transparency log
+	// refused the signed attestation; nothing was pushed.
+	ErrTransparencyLogFailed = errors.New("image: transparency log append failed")
 
 	// ErrEncodingFailed indicates a statement, envelope or manifest could
 	// not be encoded.
@@ -180,7 +206,38 @@ var (
 	// ErrSigningKeyMismatch indicates an attestation signed by a key other
 	// than the one that signs the image's repository.
 	ErrSigningKeyMismatch = errors.New("image: attestation is not signed by the repository's signing key")
+
+	// ErrRevocationsRequired indicates a verifier without a revocation
+	// source: it could not tell a revoked signer from a valid one, so it is
+	// refused rather than verifying without the check.
+	ErrRevocationsRequired = errors.New("image: revocation source is required")
+
+	// ErrSignerRevoked indicates an attestation that is not proven to have
+	// been signed before its signing certificate was revoked. The error is a
+	// *SignerRevokedError, which carries the revocation time.
+	ErrSignerRevoked = errors.New("image: signing certificate is revoked")
 )
+
+// SignerRevokedError refuses an attestation whose signing certificate was
+// revoked at or before the time the attestation is known to have been
+// signed. It matches ErrSignerRevoked.
+type SignerRevokedError struct {
+	// RevokedAt is the revocation time the RevocationSource reported.
+	RevokedAt time.Time
+
+	// Subject is the revoked signing certificate's subject.
+	Subject string
+}
+
+// Error names the revoked certificate and its revocation time.
+func (e *SignerRevokedError) Error() string {
+	return ErrSignerRevoked.Error() + ": " + e.Subject + " at " + e.RevokedAt.UTC().Format(time.RFC3339)
+}
+
+// Unwrap returns ErrSignerRevoked.
+func (e *SignerRevokedError) Unwrap() error {
+	return ErrSignerRevoked
+}
 
 // Timestamp errors.
 var (

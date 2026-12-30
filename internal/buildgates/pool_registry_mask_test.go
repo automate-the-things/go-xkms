@@ -32,12 +32,12 @@ func hasRegistryMasks(s string) bool {
 // registryMaskProblems reports a job that reads CI_IMAGE_REGISTRY and reaches
 // a ci-registry.sh call before it masks the registry, host:port and bare host.
 func registryMaskProblems(name, job string) []string {
-	if !strings.Contains(job, poolSecretEnv) {
+	if !strings.Contains(job, poolRegistryRef) {
 		return nil
 	}
 	masked := false
 	for _, s := range jobSteps(job) {
-		reads := strings.Contains(s, poolSecretEnv)
+		reads := strings.Contains(s, poolRegistryRef)
 		call := strings.Index(s, poolRegistrySh)
 		if call >= 0 && !masked && (!reads || !hasRegistryMasks(s[:call])) {
 			return []string{name + ": step " + stepTitle(s) + " calls " + poolRegistrySh +
@@ -55,14 +55,27 @@ func TestPoolRegistryMaskedInEveryJobBeforeUse(t *testing.T) {
 	readers := 0
 	for _, name := range workflowJobs(src) {
 		job := jobBlock(src, name)
-		if strings.Contains(job, poolSecretEnv) {
+		if strings.Contains(job, poolRegistryRef) {
 			readers++
+			// v1.86: the secret is read by the mask step alone, which masks
+			// the registry (ci-mask-lan.sh) before any later step can print it.
+			for _, s := range jobSteps(job) {
+				if !strings.Contains(s, "CI_IMAGE_REGISTRY") {
+					continue
+				}
+				if !strings.Contains(s, poolRegistryRef) || !strings.Contains(s, "scripts/ci-mask-lan.sh") {
+					t.Errorf("%s: step %s uses CI_IMAGE_REGISTRY before the job's mask step reads and masks it", name, stepTitle(s))
+				}
+				break
+			}
 		}
 		for _, p := range registryMaskProblems(name, job) {
 			t.Error(p)
 		}
 	}
-	if readers < 6 {
+	// v1.86: preflight and the toolchain job; ci-images and the pool
+	// registry consumers are retired.
+	if readers < 2 {
 		t.Fatalf("found %d jobs reading CI_IMAGE_REGISTRY; the walk missed some", readers)
 	}
 }

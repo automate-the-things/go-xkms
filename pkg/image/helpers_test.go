@@ -41,7 +41,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/internal/kmsprovenance"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // testPurpose is the trust-roots purpose the tests verify images under.
@@ -92,6 +94,39 @@ func signerKeys(t *testing.T) map[string]crypto.Signer {
 	}
 }
 
+// kmsKey is a KMSSigner that, like a TPM, PKCS#11 or cloud KMS key, signs
+// without exposing its private key and names the store that holds it: the
+// shape pkg/image signs with.
+type kmsKey struct {
+	key   crypto.Signer
+	store types.StoreType
+}
+
+// kms wraps a test key generated at test time as an opaque TPM-held signer.
+// kmsKey stands in for a go-xkms backend signer: like one, it mints its own
+// kmsprovenance.Key, which code outside the go-xkms tree cannot do.
+func kms(key crypto.Signer) crypto.Signer { return kmsKey{key: key, store: types.StoreTPM2} }
+
+// heldIn wraps a test key as an opaque signer that names store as its key
+// store.
+func heldIn(key crypto.Signer, store types.StoreType) crypto.Signer {
+	return kmsKey{key: key, store: store}
+}
+
+func (k kmsKey) Public() crypto.PublicKey { return k.key.Public() }
+
+func (k kmsKey) KeyStore() types.StoreType { return k.store }
+
+func (k kmsKey) Sign(random io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	return k.key.Sign(random, digest, opts)
+}
+
+// KMSKey returns the backend's proof of the store that holds the key,
+// with this signer as the one that signs (image.KMSSigner).
+func (k kmsKey) KMSKey() kmsprovenance.Key {
+	return kmsprovenance.New(k.KeyStore(), k)
+}
+
 // failingSigner is a crypto.Signer whose key refuses to sign.
 type failingSigner struct {
 	public crypto.PublicKey
@@ -99,8 +134,16 @@ type failingSigner struct {
 
 func (s failingSigner) Public() crypto.PublicKey { return s.public }
 
+func (s failingSigner) KeyStore() types.StoreType { return types.StorePKCS11 }
+
 func (s failingSigner) Sign(io.Reader, []byte, crypto.SignerOpts) ([]byte, error) {
 	return nil, errTestSigner
+}
+
+// KMSKey returns the backend's proof of the store that holds the key,
+// with this signer as the one that signs (image.KMSSigner).
+func (s failingSigner) KMSKey() kmsprovenance.Key {
+	return kmsprovenance.New(s.KeyStore(), s)
 }
 
 // testPKI is a root CA issuing the tests' code-signing and TSA

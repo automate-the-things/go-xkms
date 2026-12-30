@@ -83,7 +83,7 @@ type StaticPassword struct {
 	// Attributes holds arbitrary caller-defined key/value metadata. It
 	// exists primarily so callers that need a generic attribute bag (for
 	// example the freedesktop Secret Service object model in
-	// xkey/pkg/secretservice, which searches and labels items by
+	// go-xkey/pkg/secretservice, which searches and labels items by
 	// arbitrary attributes such as "xdg:schema" or "protocol"/"host" for
 	// git-credential-libsecret) can attach it to an entry without a
 	// second, parallel store. It is not interpreted by staticpw itself.

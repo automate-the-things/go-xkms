@@ -15,6 +15,9 @@ package webauthn
 
 import (
 	"fmt"
+	"net"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
@@ -40,8 +43,8 @@ type Config struct {
 	// RPIcon is an optional URL to the Relying Party's icon (deprecated in WebAuthn L2).
 	RPIcon string `yaml:"icon,omitempty" json:"icon,omitempty" mapstructure:"icon"`
 
-	// Timeout is the timeout for WebAuthn ceremonies in milliseconds.
-	// Default: 60000 (60 seconds)
+	// Timeout is the timeout for WebAuthn ceremonies, a time.Duration.
+	// Default: 60s
 	Timeout time.Duration `yaml:"timeout" json:"timeout" mapstructure:"timeout"`
 
 	// UserVerification specifies the user verification requirement.
@@ -92,8 +95,83 @@ type Config struct {
 	// Service.BeginRegistration.
 	AllowPublicRegistration *bool `yaml:"allow_public_registration,omitempty" json:"allow_public_registration,omitempty" mapstructure:"allow_public_registration"`
 
+	// TenantHosts maps an RP hostname (an origin's hostname, as in
+	// RPOrigins, without a port) to the tenant whose accounts sign in there (go-xkms#2319, ruling 1234). A
+	// login on a mapped host is scoped to that tenant; a request naming a
+	// different tenant on that host is answered as an unknown tenant.
+	TenantHosts map[string]string `yaml:"tenant_hosts,omitempty" json:"tenant_hosts,omitempty" mapstructure:"tenant_hosts"`
+
 	// Debug enables debug logging.
 	Debug bool `yaml:"debug" json:"debug" mapstructure:"debug"`
+}
+
+// validateTenantHosts checks every tenant host is a bare hostname (no
+// port), names a tenant, is the hostname of one of RPOrigins, and that no
+// two entries name the same DNS host.
+func (c *Config) validateTenantHosts() error {
+	seen := make(map[string]string, len(c.TenantHosts))
+	for host, tenant := range c.TenantHosts {
+		if tenant == "" {
+			return &errs.Message{Msg: fmt.Sprintf("tenant host %s names no tenant", host)}
+		}
+		if hostKey(host) != normalizeHost(strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")) {
+			return &errs.Message{Msg: fmt.Sprintf("tenant host %s must be a hostname without a port", host)}
+		}
+		if !c.isOriginHost(host) {
+			return &errs.Message{Msg: fmt.Sprintf("tenant host %s is not the host of an RP origin", host)}
+		}
+		key := hostKey(host)
+		if other, dup := seen[key]; dup {
+			return &errs.Message{Msg: fmt.Sprintf("tenant hosts %s and %s name the same DNS host", other, host)}
+		}
+		seen[key] = host
+	}
+	return nil
+}
+
+// normalizeHost lower-cases a DNS name and drops its trailing root dot.
+func normalizeHost(host string) string {
+	return strings.ToLower(strings.TrimSuffix(host, "."))
+}
+
+// hostKey is the hostname of host without any port (and without IPv6
+// brackets), normalized: the one form tenant hosts, RP origins and request
+// hosts are compared in.
+func hostKey(host string) string {
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	} else {
+		host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+	}
+	return normalizeHost(host)
+}
+
+func (c *Config) isOriginHost(host string) bool {
+	want := hostKey(host)
+	for _, origin := range c.RPOrigins {
+		u, err := url.Parse(origin)
+		if err == nil && hostKey(u.Host) == want {
+			return true
+		}
+	}
+	return false
+}
+
+// TenantForHost returns the tenant mapped to the request host. The request
+// host's port is ignored (tenant hosts carry none, and Validate keeps them
+// unique per hostname, so the match is deterministic); DNS names match
+// case-insensitively and without a trailing root dot.
+func (c *Config) TenantForHost(host string) (string, bool) {
+	if c == nil || len(c.TenantHosts) == 0 || host == "" {
+		return "", false
+	}
+	want := hostKey(host)
+	for configured, tenant := range c.TenantHosts {
+		if hostKey(configured) == want {
+			return tenant, true
+		}
+	}
+	return "", false
 }
 
 // PublicRegistrationAllowed reports whether BeginRegistration may create an
@@ -149,7 +227,7 @@ func (c *Config) Validate() error {
 		return &errs.Message{Msg: fmt.Sprintf("invalid authenticator attachment: %s", c.AuthenticatorAttachment)}
 	}
 
-	return nil
+	return c.validateTenantHosts()
 }
 
 // SetDefaults sets default values for unset configuration fields.
@@ -177,7 +255,7 @@ func (c *Config) ToWebAuthnConfig() *webauthn.Config {
 		Debug:         c.Debug,
 	}
 
-	// Set timeout in milliseconds
+	// Set the ceremony timeout
 	if c.Timeout > 0 {
 		cfg.Timeouts = webauthn.TimeoutsConfig{
 			Login: webauthn.TimeoutConfig{

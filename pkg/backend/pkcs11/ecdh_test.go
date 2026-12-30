@@ -32,7 +32,9 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/jeremyhahn/go-xkms/internal/softhsmtest"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil/secrettest"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/miekg/pkcs11"
 	"github.com/stretchr/testify/assert"
@@ -1052,7 +1054,17 @@ func TestFindPrivateKeyHandle_FoundAndMissing(t *testing.T) {
 // against the wrong device. Pointing the backend at a label no token carries
 // must therefore fail, not fall through to slot zero.
 func TestDeriveKeyECDH_HonoursTokenLabel(t *testing.T) {
-	b := newProvisionedBackend(t, "ecdh-tokenlabel")
+	// The labelled token is the second of the module's enumeration, so a
+	// derivation that took the first slot would find no key.
+	first := softhsmtest.Provision(t, "ecdh-first")
+	tok := softhsmtest.AddToken(t, first, "ecdh-tokenlabel")
+	config := testConfig(tok.Library, tok.Label)
+	config.PIN = secrettest.Literal(t, []byte(tok.UserPIN))
+	config.SOPIN = secrettest.Literal(t, []byte(tok.SOPIN))
+	b, err := NewBackend(config)
+	require.NoError(t, err)
+	require.NoError(t, b.Login())
+	t.Cleanup(func() { require.NoError(t, b.Close()) })
 	attrs := provisionDerivableECKey(t, b, "tokenlabel-key", elliptic.P256())
 
 	peerPrivate, err := ecdh.P256().GenerateKey(rand.Reader)
@@ -1060,13 +1072,19 @@ func TestDeriveKeyECDH_HonoursTokenLabel(t *testing.T) {
 	peerSPKI, err := x509.MarshalPKIXPublicKey(peerPrivate.PublicKey())
 	require.NoError(t, err)
 
-	// Sanity: the derivation works while the label is correct.
-	_, err = b.DeriveKeyECDH(context.Background(), attrs, peerSPKI, types.DefaultKDFParams())
+	kdf := &types.KDFParams{Algorithm: types.KDFAlgorithmRaw, KeyLength: 32}
+	got, err := b.DeriveKeyECDH(context.Background(), attrs, peerSPKI, kdf)
 	require.NoError(t, err)
+	want, err := peerPrivate.ECDH(tokenECDHPublicKey(t, b, attrs))
+	require.NoError(t, err)
+	assert.Equal(t, want, got, "the derivation runs on the labelled token")
 
+	// The token is the one the session pool was opened on: a label changed
+	// after initialization does not move the derivation to another token.
 	b.config.TokenLabel = "a-token-that-is-not-present"
-	_, err = b.DeriveKeyECDH(context.Background(), attrs, peerSPKI, types.DefaultKDFParams())
-	assert.ErrorIs(t, err, ErrTokenNotFound)
+	got, err = b.DeriveKeyECDH(context.Background(), attrs, peerSPKI, kdf)
+	require.NoError(t, err)
+	assert.Equal(t, want, got)
 }
 
 // TestDeriveKeyECDH_ExplicitSlotWins verifies that a slot pinned in the

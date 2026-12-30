@@ -34,12 +34,16 @@ import (
 )
 
 // adminRPCPermissions maps every AdminService full method name
-// ("/trustedca.admin.v1.AdminService/CreateTenant") to the permission its
-// descriptor declares with the go-qrdb method option (qrdb.v1.permission,
-// api/proto/admin.proto). It is read once from the generated descriptor, so
-// the proto is the one place a method's permission is written; the ACME admin
-// REST routes and MCP methods request the same permissions, so a grant means
-// the same thing on every transport.
+// ("/trustedca.admin.v1.AdminService/CreateTenant") to the permission the
+// gRPC interceptor and the ACME MCP tools authorize it with: the go-qrdb
+// method option (qrdb.v1.permission, api/proto/admin.proto), read once from
+// the generated descriptor. The unified xkmsd listener authorizes the same
+// service from the same option (qrdb's chain for gRPC and for the MCP tools
+// go-qrdb derives from it), so every listener declares the same permission;
+// TestAdminRPCVocabulary_OptionsNameTheSDKConstant holds each option to
+// go-qrdb's qrdbsdk.Permission* constant. The one method whose effective
+// permission also depends on the caller is ListTenants (callerPermission and
+// adminServiceServer.authorizeListTenants).
 var adminRPCPermissions = descriptorPermissions(adminv1.File_api_proto_admin_proto)
 
 // descriptorPermissions returns the qrdb.v1.permission option of every method
@@ -75,6 +79,26 @@ func methodPermission(method protoreflect.MethodDescriptor) (qrdbsdk.Permission,
 	return qrdbsdk.Permission(perm), true
 }
 
+// callerPermission returns the permission the caller on ctx needs to call
+// rpc, and false when rpc declares none. It is the rpc's declared
+// permission, except for ListTenants, which names no tenant: a caller
+// confined to its own tenant lists with tenants:list, while a system-tenant
+// caller reaches every tenant and needs tenants:list:cross, as the REST
+// tenant list requires (docs/acme-issuance/api.md). gRPC and MCP both
+// authorize through it, so the rule holds on every RPC surface.
+func callerPermission(ctx context.Context, rpc string) (qrdbsdk.Permission, bool) {
+	perm, mapped := adminRPCPermissions[rpc]
+	if !mapped {
+		return "", false
+	}
+	if rpc == adminv1.AdminService_ListTenants_FullMethodName {
+		if identity := auth.GetIdentity(ctx); identity != nil && auth.IsCrossTenant(identity) {
+			return qrdbsdk.PermissionTenantsListCross, true
+		}
+	}
+	return perm, true
+}
+
 // UnaryAuthorizationInterceptor returns a gRPC unary server interceptor that
 // authorizes every AdminService call through the qrdb-backed PermissionGate —
 // the same seam the ACME admin REST routes and the MCP surface use.
@@ -83,7 +107,7 @@ func methodPermission(method protoreflect.MethodDescriptor) (qrdbsdk.Permission,
 //
 //  1. An identity already on the context, published by an upstream
 //     authenticating interceptor (UnaryMTLSIdentityInterceptor for TLS/TCP).
-//  2. Unix peer credentials (SO_PEERCRED), mapped to canonical qrdb role names
+//  2. Unix peer credentials (SO_PEERCRED), mapped to go-qrdb system role IDs
 //     by roleMapping. The kernel supplies these and the peer cannot forge them.
 //
 // A call with neither is Unauthenticated. This replaces the previous behavior
@@ -106,14 +130,14 @@ func UnaryAuthorizationInterceptor(roleMapping *RoleMapping, gate *admin.Permiss
 		info *grpc.UnaryServerInfo,
 		handler grpc.UnaryHandler,
 	) (interface{}, error) {
-		perm, mapped := adminRPCPermissions[info.FullMethod]
-		if !mapped {
+		if _, mapped := adminRPCPermissions[info.FullMethod]; !mapped {
 			logger.ErrorContext(ctx, "ACME admin gRPC method has no permission mapping; denying",
 				slog.String("method", info.FullMethod))
 			return nil, status.Error(codes.PermissionDenied, admin.ErrOperationUnmapped.Error())
 		}
 
 		ctx = withResolvedIdentity(ctx, roleMapping)
+		perm, _ := callerPermission(ctx, info.FullMethod)
 
 		if err := gate.Authorize(ctx, qrdbsdk.PermissionResource(perm), qrdbsdk.PermissionAction(perm),
 			slog.String("method", info.FullMethod)); err != nil {
@@ -131,7 +155,7 @@ func UnaryAuthorizationInterceptor(roleMapping *RoleMapping, gate *admin.Permiss
 
 // withResolvedIdentity returns a context carrying the caller's canonical
 // identity. An identity published upstream (mTLS) wins; otherwise Unix peer
-// credentials are mapped to qrdb role names. When neither is available the
+// credentials are mapped to go-qrdb system role IDs. When neither is available the
 // context is returned unchanged and the gate denies for want of an identity.
 func withResolvedIdentity(ctx context.Context, roleMapping *RoleMapping) context.Context {
 	if auth.GetIdentity(ctx) != nil {

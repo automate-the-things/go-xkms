@@ -46,6 +46,20 @@ func TestInitializeTrustRootStore_DatabaseUnavailable(t *testing.T) {
 	assert.Nil(t, s.trustRoots)
 }
 
+// TestInitializeCryptoPolicyStore_DatabaseUnavailable proves a daemon that
+// cannot open the crypto-agility policy store fails to start instead of
+// serving every key unrestricted, and that the store it opens is the one
+// composedStores wires into the service.
+func TestInitializeCryptoPolicyStore_DatabaseUnavailable(t *testing.T) {
+	s := newNoDatabaseServer(t)
+
+	err := s.initializeCryptoPolicyStore()
+	var scopeErr *datastore.ErrDatabaseScope
+	require.ErrorAs(t, err, &scopeErr)
+	assert.Nil(t, s.cryptoPolicies)
+	assert.Nil(t, s.composedStores().CryptoPolicies)
+}
+
 func TestInitializePasswordStore_DatabaseUnavailable(t *testing.T) {
 	s := newNoDatabaseServer(t)
 

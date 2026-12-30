@@ -424,9 +424,7 @@ func TestAdminService_ListExpiringCertificates(t *testing.T) {
 	require.NoError(t, err)
 
 	// Create certificate expiring in 15 days
-	cert := createTestACMECertificate(t, 1, "test.example.com", "valid")
-	// Update expiration to 15 days from now
-	cert.ExpiresAt = time.Now().Add(15 * 24 * time.Hour)
+	cert := createTestACMECertificateNotAfter(t, 1, "test.example.com", "valid", time.Now().Add(15*24*time.Hour))
 
 	require.NoError(t, certDAO.Save(ctx, cert))
 
@@ -783,6 +781,13 @@ func TestAdminService_GetStats_WithData(t *testing.T) {
 }
 
 func createTestACMECertificate(t *testing.T, id uint64, cn string, status string) *entities.ACMECertificate {
+	return createTestACMECertificateNotAfter(t, id, cn, status, time.Now().Add(365*24*time.Hour))
+}
+
+// createTestACMECertificateNotAfter is createTestACMECertificate with a leaf
+// that expires at notAfter. The record's ExpiresAt stays issuance plus 90
+// days, as sendFinalizeResponse stores it for every certificate.
+func createTestACMECertificateNotAfter(t *testing.T, id uint64, cn string, status string, notAfter time.Time) *entities.ACMECertificate {
 	// Generate test certificate
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
@@ -795,8 +800,8 @@ func createTestACMECertificate(t *testing.T, id uint64, cn string, status string
 		Subject: pkix.Name{
 			CommonName: cn,
 		},
-		NotBefore:             time.Now(),
-		NotAfter:              time.Now().Add(365 * 24 * time.Hour),
+		NotBefore:             time.Now().Add(-2 * time.Hour),
+		NotAfter:              notAfter,
 		KeyUsage:              x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		BasicConstraintsValid: true,
@@ -816,7 +821,7 @@ func createTestACMECertificate(t *testing.T, id uint64, cn string, status string
 		PEM:       string(certPEM),
 		Status:    status,
 		IssuedAt:  time.Now(),
-		ExpiresAt: time.Now().Add(365 * 24 * time.Hour),
+		ExpiresAt: time.Now().Add(90 * 24 * time.Hour),
 		CertURL:   "https://example.com/cert/" + serialNumber.String(),
 	}
 }

@@ -22,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
@@ -56,12 +57,27 @@ type Record struct {
 	// Subject is the identity the token refreshes.
 	Subject string `json:"subject"`
 
+	// TenantID is the tenant of the identity the token refreshes. It is empty
+	// only on records written before tenants were stamped (legacy records).
+	TenantID string `json:"tenant_id,omitempty"`
+
 	// ExpiresAt is the refresh token's absolute expiry (Unix seconds).
 	ExpiresAt int64 `json:"expires_at"`
 
 	// Rotated marks a token that was already exchanged for a successor.
 	// Presenting a rotated token again is reuse — the family is revoked.
 	Rotated bool `json:"rotated"`
+}
+
+// ownedBy reports whether the record belongs to subject in tenant. A legacy
+// record carries no tenant and is owned by subject in every tenant, so a
+// per-tenant revocation sweep never leaves one alive. Tenants compare
+// normalized, so "" and the system tenant's name are one tenant.
+func (r *Record) ownedBy(tenant, subject string) bool {
+	if r.Subject != subject {
+		return false
+	}
+	return r.TenantID == "" || qrdbsdk.NormalizeTenantID(r.TenantID) == qrdbsdk.NormalizeTenantID(tenant)
 }
 
 // revocation is the tombstone written when a family is revoked.
@@ -104,12 +120,13 @@ type RefreshStore interface {
 	RevokeFamily(ctx context.Context, family string) error
 
 	// RevokeBySubject revokes every family whose Record.Subject equals
-	// subject, exactly as RevokeFamily revokes one -- so a user-lifecycle
+	// subject and whose Record.TenantID equals tenant or is empty (a legacy
+	// record, which predates tenant stamping), exactly as RevokeFamily revokes one -- so a user-lifecycle
 	// change (disable, delete) ends every session the account holds, no
 	// matter which login flow minted it. It is idempotent: a subject with no
 	// live family is a no-op success, matching RevokeFamily's own logout
 	// semantics.
-	RevokeBySubject(ctx context.Context, subject string) error
+	RevokeBySubject(ctx context.Context, tenant, subject string) error
 }
 
 // refreshKey builds the KV key for a record.
@@ -206,13 +223,13 @@ func (s *MemoryRefreshStore) RevokeFamily(_ context.Context, family string) erro
 }
 
 // RevokeBySubject implements RefreshStore.
-func (s *MemoryRefreshStore) RevokeBySubject(_ context.Context, subject string) error {
+func (s *MemoryRefreshStore) RevokeBySubject(_ context.Context, tenant, subject string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	families := make(map[string]struct{})
 	for _, rec := range s.records {
-		if rec.Subject == subject {
+		if rec.ownedBy(tenant, subject) {
 			families[rec.Family] = struct{}{}
 		}
 	}
@@ -436,7 +453,7 @@ func (s *QRDBRefreshStore) RevokeFamily(ctx context.Context, family string) erro
 // have to stay consistent with RevokeFamily's own delete-by-prefix sweep,
 // and a lifecycle change is rare enough next to a refresh that the scan's
 // cost is the right place to pay it.
-func (s *QRDBRefreshStore) RevokeBySubject(ctx context.Context, subject string) error {
+func (s *QRDBRefreshStore) RevokeBySubject(ctx context.Context, tenant, subject string) error {
 	entries, err := s.kv.Scan(ctx, refreshPrefix)
 	if err != nil {
 		return &StoreError{Op: "scan", Err: err}
@@ -448,7 +465,7 @@ func (s *QRDBRefreshStore) RevokeBySubject(ctx context.Context, subject string) 
 		if err := json.Unmarshal(data, &rec); err != nil {
 			return &StoreError{Op: "decode", Err: err}
 		}
-		if rec.Subject == subject {
+		if rec.ownedBy(tenant, subject) {
 			families[rec.Family] = struct{}{}
 		}
 	}

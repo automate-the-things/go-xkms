@@ -1,5 +1,11 @@
 #!/usr/bin/env bash
-# touched-features.sh <base> <tip>
+# touched-features.sh [--expand-all] <base> <tip>
+#
+# Lanes call scripts/touched-features <base> <tip>, which is this script with
+# --expand-all: wherever the rules below print ALL, --expand-all prints every
+# feature instead, one per line, sorted, so its output is always a list of
+# names for `make integration-test-feature FEATURE=<feature>`. Without the
+# flag the output is unchanged for the callers that read ALL.
 #
 # Prints the features whose `make integration-test-<feature>` a diff requires,
 # sorted, one per line (Tenant rulings 1170/1171, handbook
@@ -27,7 +33,7 @@
 #     ./cmd/<name> (after any cd, so a nested module's binary counts) and
 #     tests ./test/integration/<feature>. A relative quoted path resolves
 #     against the root and every nested module (a suite that builds
-#     ./cmd/xkey with its working directory in xkey); one that resolves
+#     ./cmd/x with its working directory in a nested module); one that resolves
 #     nowhere makes the suite unresolved (below). A binary that does not
 #     load prints ALL. A suite whose go test line calls a Makefile define
 #     (run_with_server, which starts xkmsd) is unresolved too: the helper's
@@ -45,16 +51,22 @@
 #     .github/, go.mod/go.sum, test/integration/common/ or another shared
 #     helper no feature imports, or any non-docs file no feature reaches;
 #   - a docs-only change (*.md, docs/, .changelog/) or an empty diff prints
-#     nothing.
+#     nothing, with or without --expand-all: it is a mapped change that
+#     needs no feature, not an unmapped one.
 #
 # Renames count on both sides. Package imports come from the working tree.
 # Exit 2 on a bad argument or revision.
 set -euo pipefail
 
 usage() {
-	echo "usage: $0 <base> <tip>" >&2
+	echo "usage: $0 [--expand-all] <base> <tip>" >&2
 	exit 2
 }
+expand_all=0
+if [ "${1-}" = --expand-all ]; then
+	expand_all=1
+	shift
+fi
 [ "$#" -eq 2 ] || usage
 base=$1
 tip=$2
@@ -99,6 +111,21 @@ is_feature() { # is_feature <name>: test/integration/<name> holds _test.go files
 		[ -n "$(find "test/integration/$1" -name '*_test.go' -print -quit)" ]
 }
 
+# print_all: ALL, or with --expand-all every feature, sorted, one per line.
+print_all() {
+	if [ "$expand_all" -eq 0 ]; then
+		echo ALL
+		return
+	fi
+	local fd feat
+	for fd in test/integration/*/; do
+		feat=$(basename "$fd")
+		if is_feature "$feat"; then
+			printf '%s\n' "$feat"
+		fi
+	done | LC_ALL=C sort
+}
+
 features=()
 pending=()
 nested=()
@@ -107,7 +134,7 @@ while IFS= read -r f; do
 	case "$f" in
 	*.md | docs/* | .changelog/*) continue ;;
 	Makefile | .github/* | go.mod | go.sum | test/integration/common/*)
-		echo ALL
+		print_all
 		exit 0
 		;;
 	test/integration/*/*)
@@ -150,7 +177,7 @@ recipe_tags() {
 }
 
 # bin_dir <path>: the package directory of a binary named by a quoted path
-# (./cmd/x, ../../../cmd/x, <module>/xkey/cmd/x/...): its longest suffix that
+# (./cmd/x, ../../../cmd/x, <module>/<nested>/cmd/x/...): its longest suffix that
 # is an existing directory with Go files under a cmd/ directory.
 bin_dir() {
 	local p=${1%/...}
@@ -331,7 +358,7 @@ if [ "${#pending[@]}" -gt 0 ] || [ "${#nested[@]}" -gt 0 ]; then
 	done
 	if [ -z "$tags" ]; then
 		echo "$0: no go test -tags line in make -n integration-test-%; every feature runs" >&2
-		echo ALL
+		print_all
 		exit 0
 	fi
 	deps=$(mktemp)
@@ -340,7 +367,8 @@ if [ "${#pending[@]}" -gt 0 ] || [ "${#nested[@]}" -gt 0 ]; then
 	rules=$(mktemp)
 	evalmk=$(mktemp)
 	binreach=$(mktemp)
-	trap 'rm -f "$deps" "$bins" "$suites" "$rules" "$evalmk" "$binreach"' EXIT
+	golerr=$(mktemp)
+	trap 'rm -f "$deps" "$bins" "$suites" "$rules" "$evalmk" "$binreach" "$golerr"' EXIT
 	# The binaries each suite builds, the -tags of every go test line that
 	# runs a suite (with its rule's targets), and the rules' prerequisites.
 	if [ -f Makefile ]; then
@@ -395,8 +423,11 @@ if [ "${#pending[@]}" -gt 0 ] || [ "${#nested[@]}" -gt 0 ]; then
 	# suite's nested suites are not known to run. A change in, or a package
 	# reached only through, a nested suite the target does not run is ALL.
 	pat_nested=0
-	if [ -n "$pfeat" ] && env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL make -n -s --no-print-directory \
-		"integration-test-$pfeat" 2>/dev/null | grep -qF -- "test/integration/$pfeat/..."; then
+	# No writer is piped into a reader that stops at its first match, here or
+	# below: under pipefail the writer's SIGPIPE turns a match into a miss
+	# (#3289).
+	if [ -n "$pfeat" ] && dry=$(env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL make -n -s --no-print-directory \
+		"integration-test-$pfeat" 2>/dev/null) && grep -qF -- "test/integration/$pfeat/..." <<<"$dry"; then
 		pat_nested=1
 	fi
 	uncovered=$(find test/integration -mindepth 3 -name '*_test.go' ! -path '*/testdata/*' 2>/dev/null |
@@ -432,7 +463,7 @@ if [ "${#pending[@]}" -gt 0 ] || [ "${#nested[@]}" -gt 0 ]; then
 			case "$d/" in
 			"$u"/*)
 				echo "$0: $u is a nested suite make integration-test-$(printf '%s\n' "$u" | cut -d/ -f3) does not run; every feature runs" >&2
-				echo ALL
+				print_all
 				exit 0
 				;;
 			esac
@@ -442,7 +473,7 @@ if [ "${#pending[@]}" -gt 0 ] || [ "${#nested[@]}" -gt 0 ]; then
 	# itself (union over its go test lines); P and U suites run under the
 	# integration-test-% tags.
 	suite_tags=
-	if printf '%s\n' "$plan" | grep -q $'\tE\t'; then
+	if grep -q $'\tE\t' <<<"$plan"; then
 		{
 			printf '__touched_suite_tags:\n\t@:\n'
 			while IFS=$'\t' read -r feat kind expr; do
@@ -454,7 +485,7 @@ if [ "${#pending[@]}" -gt 0 ] || [ "${#nested[@]}" -gt 0 ]; then
 		if ! out=$(env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL make -s --no-print-directory \
 			-f Makefile -f "$evalmk" __touched_suite_tags 2>/dev/null); then
 			echo "$0: make could not expand the suites' -tags; every feature runs" >&2
-			echo ALL
+			print_all
 			exit 0
 		fi
 		suite_tags=$(printf '%s\n' "$out" | awk '
@@ -473,7 +504,7 @@ if [ "${#pending[@]}" -gt 0 ] || [ "${#nested[@]}" -gt 0 ]; then
 	groups=$(for fd in test/integration/*/; do
 		feat=$(basename "$fd")
 		is_feature "$feat" || continue
-		t=$(printf '%s\n' "$suite_tags" | awk -F'\t' -v f="$feat" '$1 == f { print $2; exit }')
+		t=$(awk -F'\t' -v f="$feat" '$1 == f { print $2; exit }' <<<"$suite_tags")
 		printf '%s\t%s\n' "${t:-$tags}" "$feat"
 	done | LC_ALL=C sort | awk -F'\t' '
 		$1 != p { if (NR > 1) print p "\t" l; p = $1; l = $2; next }
@@ -486,11 +517,20 @@ if [ "${#pending[@]}" -gt 0 ] || [ "${#nested[@]}" -gt 0 ]; then
 		for feat in $flist; do
 			pats+=("./test/integration/$feat/...")
 		done
-		if ! go list -e -deps -test -tags "$t" \
+		# go list exits 0 when it cannot write its stdout (a full disk), so
+		# it writes to a pipe here and the shell's own write is checked: a
+		# graph cut short would drop suites instead of running them.
+		printf -- '--- go list -tags %s\n' "$t" >>"$golerr"
+		if ! out=$(go list -e -deps -test -tags "$t" \
 			-f '{{if not .Standard}}{{.Dir}}{{"\t"}}{{.ImportPath}}{{"\t"}}{{join .Deps " "}}{{"\t"}}{{if or .TestGoFiles .XTestGoFiles}}T{{end}}{{"\t"}}{{if or .Error .DepsErrors}}E{{end}}{{end}}' \
-			"${pats[@]}" >>"$deps" 2>/dev/null; then
+			"${pats[@]}" 2>>"$golerr"); then
 			echo "$0: go list -tags $t failed; every feature runs" >&2
-			echo ALL
+			print_all
+			exit 0
+		fi
+		if [ -n "$out" ] && ! printf '%s\n' "$out" >>"$deps"; then
+			echo "$0: the go list -tags $t graph could not be written; every feature runs" >&2
+			print_all
 			exit 0
 		fi
 	done <<<"$groups"
@@ -498,7 +538,7 @@ if [ "${#pending[@]}" -gt 0 ] || [ "${#nested[@]}" -gt 0 ]; then
 	# its imports: the graph is incomplete, so every feature runs.
 	if bad=$(awk -F'\t' '$5 == "E" { print $2; found = 1; exit } END { exit !found }' "$deps"); then
 		echo "$0: $bad does not load completely; every feature runs" >&2
-		echo ALL
+		print_all
 		exit 0
 	fi
 	# A suite none of whose tests builds under its tags has unknown imports:
@@ -510,9 +550,19 @@ if [ "${#pending[@]}" -gt 0 ] || [ "${#nested[@]}" -gt 0 ]; then
 		}' "$deps" | LC_ALL=C sort -u)
 	while IFS=$'\t' read -r t flist; do
 		for feat in $flist; do
-			if ! printf '%s\n' "$tested" | grep -qxF -- "$feat"; then
+			if ! grep -qxF -- "$feat" <<<"$tested"; then
 				echo "$0: no test of test/integration/$feat builds under -tags $t; every feature runs" >&2
-				echo ALL
+				# What go list said of that suite, for a run that should not
+				# have got here (#3289): its packages' dir, import path, T
+				# and E fields, then go list's stderr.
+				{
+					echo "$0: go list lines of test/integration/$feat:"
+					awk -F'\t' -v d="$top/test/integration/$feat" \
+						'$1 == d || substr($1, 1, length(d) + 1) == d "/" { print "  " $1 "\t" $2 "\t" $4 "\t" $5 }' "$deps"
+					echo "$0: go list stderr:"
+					head -n 40 "$golerr" | sed 's/^/  /'
+				} >&2
+				print_all
 				exit 0
 			fi
 		done
@@ -547,7 +597,7 @@ if [ "${#pending[@]}" -gt 0 ] || [ "${#nested[@]}" -gt 0 ]; then
 	# The binaries each feature's suite builds and runs: "<feature> TAB
 	# <binary dir> TAB <tags>", from the suite's own files and the recipes.
 	# A relative path (./cmd/x) the suite may build from inside a nested
-	# module (cmd.Dir = "xkey"): it resolves against the root and against
+	# module (cmd.Dir = "sdk/go"): it resolves against the root and against
 	# every nested module; one that resolves nowhere leaves the suite's
 	# binaries unknown, so the suite is unresolved.
 	modules=$(git ls-files -- 'go.mod' '*/go.mod' 2>/dev/null | awk '$0 != "go.mod" && $0 !~ /(^|\/)testdata\// { sub(/\/go\.mod$/, ""); print }')
@@ -596,12 +646,12 @@ if [ "${#pending[@]}" -gt 0 ] || [ "${#nested[@]}" -gt 0 ]; then
 		if ! bl=$(cd "$mod" && go list -e -deps -tags "$btags" \
 			-f '{{if not .Standard}}{{.Dir}}{{"\t"}}{{if or .Error .DepsErrors}}E{{end}}{{end}}' "$rel" 2>/dev/null); then
 			echo "$0: go list $bin failed; every feature runs" >&2
-			echo ALL
+			print_all
 			exit 0
 		fi
-		if printf '%s\n' "$bl" | grep -q $'\tE$'; then
+		if grep -q $'\tE$' <<<"$bl"; then
 			echo "$0: $bin does not load completely under -tags $btags; every feature runs" >&2
-			echo ALL
+			print_all
 			exit 0
 		fi
 		while IFS=$'\t' read -r d _; do
@@ -620,7 +670,7 @@ if [ "${#pending[@]}" -gt 0 ] || [ "${#nested[@]}" -gt 0 ]; then
 			while IFS= read -r h; do
 				if [ "$h" = '!ALL' ]; then
 					echo "$0: $f reaches a nested suite its feature's target does not run; every feature runs" >&2
-					echo ALL
+					print_all
 					exit 0
 				fi
 				if [ -n "$h" ] && is_feature "$h"; then
@@ -635,7 +685,7 @@ if [ "${#pending[@]}" -gt 0 ] || [ "${#nested[@]}" -gt 0 ]; then
 			dir=$(dirname "$dir")
 		done
 		if [ "${#hits[@]}" -eq 0 ]; then
-			echo ALL
+			print_all
 			exit 0
 		fi
 		features+=("${hits[@]}")

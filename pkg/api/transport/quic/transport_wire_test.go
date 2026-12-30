@@ -95,6 +95,41 @@ func newWireTransport(t *testing.T, status int, body string) (*Transport, *wireR
 
 // serviceCalls gathers the shared per-service call tables for the services
 // whose QUIC methods are thin wrappers over the REST wire clients.
+// TestCertificateChain_WireFields pins the field names of the certificate
+// chain route: the server refuses a body without cert_chain_pem, and answers
+// the chain under that name.
+func TestCertificateChain_WireFields(t *testing.T) {
+	tr, rec := newWireTransport(t, http.StatusOK, `{"key_id":"k1","cert_chain_pem":["leaf","root"]}`)
+
+	require.NoError(t, tr.SaveCertificateChain(context.Background(), &transport.SaveCertificateChainRequest{
+		Backend: "software", KeyID: "k1", ChainPEM: []string{"leaf", "root"},
+	}))
+	sent := rec.take()
+	require.Len(t, sent, 1)
+	assert.Equal(t, "/api/v1/certs/k1/chain", sent[0].Path)
+	assert.Equal(t, map[string]any{"backend": "software", "cert_chain_pem": []any{"leaf", "root"}}, sent[0].Body)
+
+	got, err := tr.GetCertificateChain(context.Background(), "software", "k1")
+	require.NoError(t, err)
+	assert.Equal(t, &transport.GetCertificateChainResponse{KeyID: "k1", ChainPEM: []string{"leaf", "root"}}, got)
+}
+
+// TestTenantCollection_TrailingSlash pins the path of the tenant collection:
+// the server routes only /api/v1/tenants/, so the bare path answers 404.
+func TestTenantCollection_TrailingSlash(t *testing.T) {
+	tr, rec := newWireTransport(t, http.StatusOK, `{}`)
+	_, err := tr.CreateTenant(context.Background(), &transport.CreateTenantRequest{})
+	require.NoError(t, err)
+	_, err = tr.ListTenants(context.Background())
+	require.NoError(t, err)
+
+	sent := rec.take()
+	require.Len(t, sent, 2)
+	for _, req := range sent {
+		assert.Equal(t, "/api/v1/tenants/", req.Path, req.Method)
+	}
+}
+
 func serviceCalls(ctx context.Context, tr *Transport) map[string]func() error {
 	calls := map[string]func() error{}
 	for _, set := range []map[string]func() error{
@@ -410,14 +445,14 @@ func TestCryptoOps_SendOptionalFieldsOnlyWhenSet(t *testing.T) {
 		{
 			name: "Sign",
 			call: func() error {
-				_, err := tr.Sign(ctx, &transport.SignRequest{KeyID: "k", Data: []byte("d"), Hash: "SHA-256", Padding: "pss", SaltLength: 32, DataIsDigest: true})
+				_, err := tr.Sign(ctx, &transport.SignRequest{KeyID: "k", Data: []byte("d"), Hash: "SHA-256", Padding: "pss", SaltLength: 32, DataIsDigest: true, KeyVersion: 2, SignatureAlgorithm: "SHA256-RSA-PSS"})
 				return err
 			},
 			bare: func() error {
 				_, err := tr.Sign(ctx, &transport.SignRequest{KeyID: "k", Data: []byte("d")})
 				return err
 			},
-			optional: []string{"hash", "padding", "salt_length", "data_is_digest"},
+			optional: []string{"hash", "padding", "salt_length", "data_is_digest", "key_version", "signature_algorithm"},
 		},
 		{
 			name: "Verify",

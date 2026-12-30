@@ -278,6 +278,10 @@ func (f *QRDBFakeTransport) CreateUser(ctx context.Context, req *qrdbtransport.C
 			return nil, &qrdbtransport.UserExistsError{Username: req.Username}
 		}
 	}
+	lifecycle, err := createLifecycle(req)
+	if err != nil {
+		return nil, err
+	}
 	f.nextUserID++
 	u := &qrdbtransport.User{
 		ID:       f.nextUserID,
@@ -287,7 +291,7 @@ func (f *QRDBFakeTransport) CreateUser(ctx context.Context, req *qrdbtransport.C
 		TenantID: req.TenantID,
 		RoleIDs:  append([]string{}, req.RoleIDs...),
 		// qrdb v0.20: Lifecycle is the only account state.
-		Lifecycle: string(qrdbsdk.LifecycleActive),
+		Lifecycle: string(lifecycle),
 	}
 	f.users[u.ID] = u
 	f.usersByName[nameKey] = u.ID
@@ -295,6 +299,27 @@ func (f *QRDBFakeTransport) CreateUser(ctx context.Context, req *qrdbtransport.C
 		f.usersByEmail[emailKey] = u.ID
 	}
 	return u, nil
+}
+
+// createLifecycle is the state a create lands in, as the real store decides
+// it: empty is active, or pending when Pending is set; only pending, active
+// and disabled may be requested, and Pending must agree with Lifecycle.
+func createLifecycle(req *qrdbtransport.CreateUserRequest) (qrdbsdk.Lifecycle, error) {
+	l := qrdbsdk.Lifecycle(req.Lifecycle)
+	switch {
+	case l == "" && req.Pending:
+		return qrdbsdk.LifecyclePending, nil
+	case l == "":
+		return qrdbsdk.LifecycleActive, nil
+	case req.Pending && l != qrdbsdk.LifecyclePending:
+		return "", qrdbsdk.NewValidationError("lifecycle", qrdbsdk.ValidationConstraintInvalidFormat,
+			"pending is set but lifecycle is "+req.Lifecycle)
+	case l == qrdbsdk.LifecyclePending, l == qrdbsdk.LifecycleActive, l == qrdbsdk.LifecycleDisabled:
+		return l, nil
+	default:
+		return "", qrdbsdk.NewValidationError("lifecycle", qrdbsdk.ValidationConstraintInvalidFormat,
+			"a user is created pending, active or disabled, not "+req.Lifecycle)
+	}
 }
 
 // GetUserByEmail resolves the canonical tenant-scoped login key.
@@ -453,6 +478,47 @@ func (f *QRDBFakeTransport) EnableUser(ctx context.Context, id uint64) error {
 	}
 	u.Lifecycle = string(qrdbsdk.LifecycleActive)
 	return nil
+}
+
+// ActivatePending implements transport.UserClient: a pending account moves
+// to active, any other lifecycle is refused with *AccountNotPendingError.
+func (f *QRDBFakeTransport) ActivatePending(ctx context.Context, userID uint64) (*qrdbtransport.User, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	u, ok := f.users[userID]
+	if !ok {
+		return nil, &qrdbtransport.UserNotFoundError{ID: userID}
+	}
+	if u.Lifecycle != string(qrdbsdk.LifecyclePending) {
+		return nil, &qrdbtransport.AccountNotPendingError{ID: userID, Lifecycle: u.Lifecycle}
+	}
+	u.Lifecycle = string(qrdbsdk.LifecycleActive)
+	return u, nil
+}
+
+// ActivateWithCertBinding implements transport.UserClient: a pending account
+// with no binding gets the thumbprint and moves to active; any other account
+// is refused with *AccountNotPendingError and nothing is written.
+func (f *QRDBFakeTransport) ActivateWithCertBinding(ctx context.Context, userID uint64, thumbprint string, notAfterUnix int64) (*qrdbtransport.User, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	u, ok := f.users[userID]
+	if !ok {
+		return nil, &qrdbtransport.UserNotFoundError{ID: userID}
+	}
+	hasBinding := false
+	for _, id := range f.usersByCert {
+		if id == userID {
+			hasBinding = true
+			break
+		}
+	}
+	if u.Lifecycle != string(qrdbsdk.LifecyclePending) || hasBinding {
+		return nil, &qrdbtransport.AccountNotPendingError{ID: userID, Lifecycle: u.Lifecycle, HasCredential: hasBinding}
+	}
+	f.usersByCert[thumbprint] = userID
+	u.Lifecycle = string(qrdbsdk.LifecycleActive)
+	return u, nil
 }
 
 // DisableUser implements transport.UserClient.

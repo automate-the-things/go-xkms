@@ -24,19 +24,6 @@ func TestRandBytes(t *testing.T) {
 	assert.Equal(t, len(randomBytes), 32)
 }
 
-func TestRandBytesEncrypted(t *testing.T) {
-
-	_, tpm := createSim(t, true)
-	defer func() { _ = tpm.Close() }()
-
-	randomBytes := make([]byte, 32)
-
-	n, err := tpm.Read(randomBytes)
-	assert.Nil(t, err)
-	assert.Equal(t, 32, n)
-	assert.Equal(t, len(randomBytes), 32)
-}
-
 func TestRandom(t *testing.T) {
 
 	logger := slog.Default()

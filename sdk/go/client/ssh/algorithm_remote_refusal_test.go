@@ -178,14 +178,14 @@ func TestMCPSigner_BackendAlgorithmRefusalIsTyped(t *testing.T) {
 	refusal := backendRefusal(t)
 	var plain bool
 	srv := newFakeMCPServer(t)
-	srv.handle("ssh.keys.export", func(json.RawMessage) (interface{}, string, qrdbsdk.MCPCode) {
+	srv.handle("SSHExportPublic", func(json.RawMessage) (interface{}, string, qrdbsdk.MCPCode) {
 		return map[string]any{
 			"algorithm":   "rsa",
 			"line":        line,
 			"fingerprint": gossh.FingerprintSHA256(pub),
 		}, "", qrdbsdk.MCPCodeOK
 	})
-	srv.handle("ssh.keys.sign", func(json.RawMessage) (interface{}, string, qrdbsdk.MCPCode) {
+	srv.handle("SSHSign", func(json.RawMessage) (interface{}, string, qrdbsdk.MCPCode) {
 		if plain {
 			return nil, "digest is required", qrdbsdk.MCPCodeInvalidArgument
 		}

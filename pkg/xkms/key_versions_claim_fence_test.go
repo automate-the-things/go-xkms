@@ -32,6 +32,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/internal/claimclock"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/dao"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -58,10 +59,10 @@ func TestRotateKey_ExpiredClaimHolderNeverDeletesTheNewHoldersKey(t *testing.T) 
 		// expiry.
 		claimclock.Now = func() time.Time { return time.Now().Add(keyversion.ClaimTTL + time.Minute) }
 		defer func() { claimclock.Now = time.Now }()
-		other, otherErr = elsewhere.rotateKey(ctx, shared, "software", "k")
+		other, otherErr = elsewhere.rotateKey(ctx, shared, "software", "k", nil)
 	}}
 	t.Cleanup(func() { claimclock.Now = time.Now })
-	_, mineErr := here.rotateKey(ctx, b, "software", "k")
+	_, mineErr := here.rotateKey(ctx, b, "software", "k", nil)
 	require.NoError(t, otherErr, "B takes the expired claim over and records its version")
 	require.ErrorIs(t, mineErr, keyversion.ErrVersionConflict, "A lost its claim")
 
@@ -110,10 +111,10 @@ func TestRotateKey_CancelledRequestReleasesItsClaim(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	_, err = svc.rotateKey(ctx, &cancelFailGenerateBackend{Backend: shared, cancel: cancel}, "software", "k")
+	_, err = svc.rotateKey(ctx, &cancelFailGenerateBackend{Backend: shared, cancel: cancel}, "software", "k", nil)
 	require.Error(t, err)
 
-	next, err := svc.rotateKey(context.Background(), shared, "software", "k")
+	next, err := svc.rotateKey(context.Background(), shared, "software", "k", nil)
 	require.NoError(t, err, "the cancelled rotation released its claim")
 	assert.NotZero(t, next.version)
 }
@@ -182,7 +183,7 @@ func TestRotateKey_PutDuringClaimNeverLosesRecordedMaterial(t *testing.T) {
 			return true, nil
 		})
 	}}
-	_, _ = here.rotateKey(ctx, b, "software", "k")
+	_, _ = here.rotateKey(ctx, b, "software", "k", nil)
 
 	if writeErr != nil {
 		require.ErrorIs(t, writeErr, keyversion.ErrVersionConflict)
@@ -214,6 +215,7 @@ func TestUpdateVersions_StaleReadDoesNotDropANewerVersion(t *testing.T) {
 		}
 	}}
 	svc, err := NewService(&ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]Backend{"software": lb},
 		DefaultBackend: "software",
 	})
@@ -280,7 +282,7 @@ func TestRetireKeyVersion_ConcurrentChangeNeverStrandsAnAdvertisedVersion(t *tes
 			require.NoError(t, err)
 			hook := &deleteHookBackend{Backend: shared}
 			newProcess := func(b Backend) *XKMSService {
-				svc, err := NewService(&ServiceConfig{Backends: map[string]Backend{"software": b}, DefaultBackend: "software"})
+				svc, err := NewService(&ServiceConfig{KeyUseAudit: audittest.Discard{}, Backends: map[string]Backend{"software": b}, DefaultBackend: "software"})
 				require.NoError(t, err)
 				store, err := keyversion.NewStore(dao.NewStoreFactory(kv))
 				require.NoError(t, err)
@@ -343,7 +345,7 @@ func TestRetireKeyVersion_RetryFinishesAnInterruptedDelete(t *testing.T) {
 	inner, err := setupDeriveService(t).LookupBackend("software")
 	require.NoError(t, err)
 	fb := &failDeleteBackend{Backend: inner}
-	svc, err := NewService(&ServiceConfig{Backends: map[string]Backend{"software": fb}, DefaultBackend: "software"})
+	svc, err := NewService(&ServiceConfig{KeyUseAudit: audittest.Discard{}, Backends: map[string]Backend{"software": fb}, DefaultBackend: "software"})
 	require.NoError(t, err)
 	store, err := keyversion.NewStore(dao.NewStoreFactory(qrdbsdk.NewMemoryKVStore()))
 	require.NoError(t, err)

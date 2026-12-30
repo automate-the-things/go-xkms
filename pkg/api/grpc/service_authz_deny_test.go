@@ -324,16 +324,14 @@ func TestAuthzDeny_CATCGMethods(t *testing.T) {
 	svc := newDeniedService()
 	ctx := deniedCtx()
 
-	svc.SetCA(&mockCAIssueEK{})
+	svc.SetCA(&mockCAIssueAK{})
 
 	tests := []struct {
 		name string
 		fn   func() error
 	}{
-		{"IssueEKCertificate", func() error {
-			_, err := svc.IssueEKCertificate(ctx, &pb.IssueEKCertificateRequest{CommonName: "test", EkPublicKey: []byte("k")})
-			return err
-		}},
+		// Disabled by owner ruling 2026: the standalone AK certificate command issues without TPM-residency proof (#3013).
+		// The method is no longer implemented, so it answers Unimplemented (checked below).
 		{"IssueAKCertificate", func() error {
 			svc.SetCA(&mockCAIssueAK{})
 			_, err := svc.IssueAKCertificate(ctx, &pb.IssueAKCertificateRequest{CommonName: "test", PublicKey: []byte("k")})
@@ -349,6 +347,11 @@ func TestAuthzDeny_CATCGMethods(t *testing.T) {
 			_, err := svc.EnrollDevice(ctx, &pb.EnrollDeviceRequest{CommonName: "test", PackedCsr: []byte("csr")})
 			return err
 		}},
+		{"CompleteDeviceEnrollment", func() error {
+			svc.SetCA(&mockCACompleteEnrollment{})
+			_, err := svc.CompleteDeviceEnrollment(ctx, &pb.CompleteDeviceEnrollmentRequest{EnrollmentId: "id", ActivatedSecret: []byte("s")})
+			return err
+		}},
 	}
 
 	for _, tt := range tests {
@@ -357,7 +360,11 @@ func TestAuthzDeny_CATCGMethods(t *testing.T) {
 			require.Error(t, err)
 			st, ok := status.FromError(err)
 			require.True(t, ok)
-			assert.Equal(t, codes.PermissionDenied, st.Code())
+			want := codes.PermissionDenied
+			if tt.name == "IssueAKCertificate" {
+				want = codes.Unimplemented
+			}
+			assert.Equal(t, want, st.Code())
 		})
 	}
 }

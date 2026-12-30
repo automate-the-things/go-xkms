@@ -35,7 +35,7 @@ type mockWebAuthnUser struct {
 	email       string
 	credentials []webauthn.Credential
 	sessionData []byte
-	role        string
+	roleIDs     []string
 }
 
 func (u *mockWebAuthnUser) WebAuthnID() []byte {
@@ -58,8 +58,17 @@ func (u *mockWebAuthnUser) WebAuthnCredentials() []webauthn.Credential {
 	return u.credentials
 }
 
-func (u *mockWebAuthnUser) GetRole() string {
-	return u.role
+func (u *mockWebAuthnUser) RoleIDs() []string {
+	return u.roleIDs
+}
+
+// claimStrings is a string slice as a decoded JSON claim holds it.
+func claimStrings(ids []string) []interface{} {
+	out := make([]interface{}, len(ids))
+	for i, id := range ids {
+		out[i] = id
+	}
+	return out
 }
 
 func (u *mockWebAuthnUser) AddCredential(cred *Credential) {
@@ -230,7 +239,7 @@ func TestDefaultJWTGenerator_GenerateToken(t *testing.T) {
 				id:          []byte("admin-user"),
 				name:        "adminuser",
 				displayName: "Admin User",
-				role:        "admin",
+				roleIDs:     []string{"role-id-admin", "role-id-audit"},
 			},
 			wantErr:   false,
 			checkRole: true,
@@ -263,7 +272,9 @@ func TestDefaultJWTGenerator_GenerateToken(t *testing.T) {
 			// Check role if applicable
 			if tt.checkRole {
 				if roleUser, ok := tt.user.(*mockWebAuthnUser); ok {
-					assert.Equal(t, roleUser.role, claims["role"])
+					assert.Equal(t, claimStrings(roleUser.roleIDs), claims["roles"])
+					_, single := claims["role"]
+					assert.False(t, single, "no single role claim is minted")
 				}
 			}
 		})
@@ -492,7 +503,7 @@ func TestDefaultJWTGenerator_RoundTrip(t *testing.T) {
 		id:          []byte("round-trip-user-id"),
 		name:        "roundtripuser",
 		displayName: "Round Trip User",
-		role:        "user",
+		roleIDs:     []string{"role-id-user"},
 	}
 
 	ctx := context.Background()
@@ -509,7 +520,7 @@ func TestDefaultJWTGenerator_RoundTrip(t *testing.T) {
 		assert.Equal(t, "round-trip-issuer", claims["iss"])
 		assert.Equal(t, "roundtripuser", claims["username"])
 		assert.Equal(t, "Round Trip User", claims["name"])
-		assert.Equal(t, "user", claims["role"])
+		assert.Equal(t, claimStrings([]string{"role-id-user"}), claims["roles"])
 	}
 }
 

@@ -35,31 +35,28 @@ import (
 type mockTCGCA struct {
 	mockCA // embeds CA methods
 
-	ekCertDER []byte
-	ekCertErr error
 	akCertDER []byte
 	akCertErr error
 	iakDER    []byte
 	idevidDER []byte
 	signErr   error
-	enrollIAK []byte
-	enrollDev []byte
+	enrollID  string
 	credBlob  []byte
 	encSecret []byte
-	plainSec  []byte
 	enrollErr error
+
+	completeIAK    []byte
+	completeDev    []byte
+	completeErr    error
+	completeID     string
+	completeSecret []byte
 
 	lakCertDER []byte
 	lakCertErr error
 
-	// tenant records the tenantID the last EK, AK, IDevID or enrollment
-	// call was asked to stamp.
+	// tenant records the tenantID the last AK, IDevID, enrollment or
+	// LAK call was asked to stamp.
 	tenant string
-}
-
-func (m *mockTCGCA) IssueEKCertificateRaw(_ context.Context, commonName, organization string, ekPubDER []byte, tenantID string) ([]byte, error) {
-	m.tenant = tenantID
-	return m.ekCertDER, m.ekCertErr
 }
 
 func (m *mockTCGCA) IssueAKCertificateRaw(_ context.Context, commonName, organization string, pubDER []byte, tenantID string) ([]byte, error) {
@@ -72,9 +69,16 @@ func (m *mockTCGCA) SignTCGCSRIDevIDRaw(_ context.Context, commonName, organizat
 	return m.iakDER, m.idevidDER, m.signErr
 }
 
-func (m *mockTCGCA) EnrollDeviceRaw(_ context.Context, commonName, organization string, packedCSR []byte, tenantID string) ([]byte, []byte, []byte, []byte, []byte, error) {
+func (m *mockTCGCA) EnrollDeviceRaw(_ context.Context, commonName, organization string, packedCSR []byte, tenantID string) (string, []byte, []byte, error) {
 	m.tenant = tenantID
-	return m.enrollIAK, m.enrollDev, m.credBlob, m.encSecret, m.plainSec, m.enrollErr
+	return m.enrollID, m.credBlob, m.encSecret, m.enrollErr
+}
+
+func (m *mockTCGCA) CompleteDeviceEnrollmentRaw(_ context.Context, enrollmentID string, activatedSecret []byte, tenantID string) ([]byte, []byte, error) {
+	m.tenant = tenantID
+	m.completeID = enrollmentID
+	m.completeSecret = activatedSecret
+	return m.completeIAK, m.completeDev, m.completeErr
 }
 
 func (m *mockTCGCA) IssueLAKCertificateRaw(
@@ -170,109 +174,11 @@ func TestSerialFromDER_EmptyDER(t *testing.T) {
 }
 
 // ========================================================================
-// IssueEKCertificate
-// ========================================================================
-
-func TestIssueEKCertificate_Success(t *testing.T) {
-	certDER := createTestCertDER(t)
-	tcg := &mockTCGCA{ekCertDER: certDER}
-	svc := setupServiceWithTCGCA(t, tcg)
-	ctx := context.Background()
-
-	resp, err := svc.IssueEKCertificate(ctx, &transport.IssueEKCertificateRequest{
-		CommonName:   "device-ek",
-		Organization: "Test Org",
-		EKPublicKey:  []byte("fake-ek-pub-der"),
-	})
-	require.NoError(t, err)
-	require.NotNil(t, resp)
-
-	assert.Equal(t, certDER, resp.CertificateDER)
-	assert.NotEmpty(t, resp.CertificatePEM)
-	assert.NotEmpty(t, resp.SerialNumber)
-}
-
-func TestIssueEKCertificate_NilRequest(t *testing.T) {
-	tcg := &mockTCGCA{}
-	svc := setupServiceWithTCGCA(t, tcg)
-	ctx := context.Background()
-
-	resp, err := svc.IssueEKCertificate(ctx, nil)
-	assert.Nil(t, resp)
-	assert.ErrorIs(t, err, ErrNilRequest)
-}
-
-func TestIssueEKCertificate_EmptyCommonName(t *testing.T) {
-	tcg := &mockTCGCA{}
-	svc := setupServiceWithTCGCA(t, tcg)
-	ctx := context.Background()
-
-	resp, err := svc.IssueEKCertificate(ctx, &transport.IssueEKCertificateRequest{
-		CommonName:  "",
-		EKPublicKey: []byte("fake-ek-pub"),
-	})
-	assert.Nil(t, resp)
-	assert.ErrorIs(t, err, ErrInvalidKeyAttributes)
-	assert.Contains(t, err.Error(), "common name required")
-}
-
-func TestIssueEKCertificate_EmptyEKPublicKey(t *testing.T) {
-	tcg := &mockTCGCA{}
-	svc := setupServiceWithTCGCA(t, tcg)
-	ctx := context.Background()
-
-	resp, err := svc.IssueEKCertificate(ctx, &transport.IssueEKCertificateRequest{
-		CommonName:  "device-ek",
-		EKPublicKey: nil,
-	})
-	assert.Nil(t, resp)
-	assert.ErrorIs(t, err, ErrNilData)
-	assert.Contains(t, err.Error(), "EK public key required")
-}
-
-func TestIssueEKCertificate_NoCA(t *testing.T) {
-	svc := setupServiceWithTCGCA(t, nil)
-	ctx := context.Background()
-
-	resp, err := svc.IssueEKCertificate(ctx, &transport.IssueEKCertificateRequest{
-		CommonName:  "device-ek",
-		EKPublicKey: []byte("fake-ek-pub"),
-	})
-	assert.Nil(t, resp)
-	assert.ErrorIs(t, err, ErrNotConfigured)
-}
-
-func TestIssueEKCertificate_NonTCGCA(t *testing.T) {
-	plainCA := &mockCA{}
-	svc := setupServiceWithCA(t, plainCA)
-	ctx := context.Background()
-
-	resp, err := svc.IssueEKCertificate(ctx, &transport.IssueEKCertificateRequest{
-		CommonName:  "device-ek",
-		EKPublicKey: []byte("fake-ek-pub"),
-	})
-	assert.Nil(t, resp)
-	assert.ErrorIs(t, err, ErrNotSupported)
-}
-
-func TestIssueEKCertificate_CAError(t *testing.T) {
-	caErr := errors.New("ca: ek issuance failed")
-	tcg := &mockTCGCA{ekCertErr: caErr}
-	svc := setupServiceWithTCGCA(t, tcg)
-	ctx := context.Background()
-
-	resp, err := svc.IssueEKCertificate(ctx, &transport.IssueEKCertificateRequest{
-		CommonName:  "device-ek",
-		EKPublicKey: []byte("fake-ek-pub"),
-	})
-	assert.Nil(t, resp)
-	require.Error(t, err)
-	assert.ErrorIs(t, err, caErr)
-	assert.Contains(t, err.Error(), "ca: issue ek certificate")
-}
-
-// ========================================================================
 // IssueAKCertificate
+//
+// Owner ruling 2026 (#3013) disabled the standalone AK certificate command:
+// the servicer method answers transport.ErrMethodNotFound, as an absent verb
+// does, whatever the request and CA wiring, and never reaches the CA.
 // ========================================================================
 
 func TestIssueAKCertificate_Success(t *testing.T) {
@@ -286,12 +192,8 @@ func TestIssueAKCertificate_Success(t *testing.T) {
 		Organization: "Test Org",
 		PublicKey:    []byte("fake-ak-pub-der"),
 	})
-	require.NoError(t, err)
-	require.NotNil(t, resp)
-
-	assert.Equal(t, certDER, resp.CertificateDER)
-	assert.NotEmpty(t, resp.CertificatePEM)
-	assert.NotEmpty(t, resp.SerialNumber)
+	assert.Nil(t, resp)
+	assert.ErrorIs(t, err, transport.ErrMethodNotFound)
 }
 
 func TestIssueAKCertificate_NilRequest(t *testing.T) {
@@ -301,7 +203,7 @@ func TestIssueAKCertificate_NilRequest(t *testing.T) {
 
 	resp, err := svc.IssueAKCertificate(ctx, nil)
 	assert.Nil(t, resp)
-	assert.ErrorIs(t, err, ErrNilRequest)
+	assert.ErrorIs(t, err, transport.ErrMethodNotFound)
 }
 
 func TestIssueAKCertificate_EmptyCommonName(t *testing.T) {
@@ -314,8 +216,7 @@ func TestIssueAKCertificate_EmptyCommonName(t *testing.T) {
 		PublicKey:  []byte("fake-ak-pub"),
 	})
 	assert.Nil(t, resp)
-	assert.ErrorIs(t, err, ErrInvalidKeyAttributes)
-	assert.Contains(t, err.Error(), "common name required")
+	assert.ErrorIs(t, err, transport.ErrMethodNotFound)
 }
 
 func TestIssueAKCertificate_EmptyPublicKey(t *testing.T) {
@@ -328,8 +229,7 @@ func TestIssueAKCertificate_EmptyPublicKey(t *testing.T) {
 		PublicKey:  nil,
 	})
 	assert.Nil(t, resp)
-	assert.ErrorIs(t, err, ErrNilData)
-	assert.Contains(t, err.Error(), "public key required")
+	assert.ErrorIs(t, err, transport.ErrMethodNotFound)
 }
 
 func TestIssueAKCertificate_NoCA(t *testing.T) {
@@ -341,7 +241,7 @@ func TestIssueAKCertificate_NoCA(t *testing.T) {
 		PublicKey:  []byte("fake-ak-pub"),
 	})
 	assert.Nil(t, resp)
-	assert.ErrorIs(t, err, ErrNotConfigured)
+	assert.ErrorIs(t, err, transport.ErrMethodNotFound)
 }
 
 func TestIssueAKCertificate_NonTCGCA(t *testing.T) {
@@ -354,7 +254,7 @@ func TestIssueAKCertificate_NonTCGCA(t *testing.T) {
 		PublicKey:  []byte("fake-ak-pub"),
 	})
 	assert.Nil(t, resp)
-	assert.ErrorIs(t, err, ErrNotSupported)
+	assert.ErrorIs(t, err, transport.ErrMethodNotFound)
 }
 
 func TestIssueAKCertificate_CAError(t *testing.T) {
@@ -369,8 +269,8 @@ func TestIssueAKCertificate_CAError(t *testing.T) {
 	})
 	assert.Nil(t, resp)
 	require.Error(t, err)
-	assert.ErrorIs(t, err, caErr)
-	assert.Contains(t, err.Error(), "ca: issue ak certificate")
+	assert.ErrorIs(t, err, transport.ErrMethodNotFound)
+	assert.NotErrorIs(t, err, caErr, "the CA must not be reached")
 }
 
 // ========================================================================
@@ -481,11 +381,9 @@ func TestSignTCGCSR_CAError(t *testing.T) {
 
 func TestEnrollDevice_Success(t *testing.T) {
 	tcg := &mockTCGCA{
-		enrollIAK: []byte("iak-cert-der"),
-		enrollDev: []byte("idevid-cert-der"),
+		enrollID:  "enrollment-1",
 		credBlob:  []byte("cred-blob"),
 		encSecret: []byte("enc-secret"),
-		plainSec:  []byte("plain-secret"),
 	}
 	svc := setupServiceWithTCGCA(t, tcg)
 	ctx := context.Background()
@@ -498,11 +396,63 @@ func TestEnrollDevice_Success(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, resp)
 
-	assert.Equal(t, []byte("iak-cert-der"), resp.IAKCertDER)
-	assert.Equal(t, []byte("idevid-cert-der"), resp.IDevIDCertDER)
+	assert.Equal(t, "enrollment-1", resp.EnrollmentID)
 	assert.Equal(t, []byte("cred-blob"), resp.CredentialBlob)
 	assert.Equal(t, []byte("enc-secret"), resp.EncryptedSecret)
-	assert.Equal(t, []byte("plain-secret"), resp.PlainSecret)
+}
+
+func TestCompleteDeviceEnrollment_Success(t *testing.T) {
+	tcg := &mockTCGCA{
+		completeIAK: []byte("iak-cert-der"),
+		completeDev: []byte("idevid-cert-der"),
+	}
+	svc := setupServiceWithTCGCA(t, tcg)
+
+	resp, err := svc.CompleteDeviceEnrollment(context.Background(), &transport.CompleteDeviceEnrollmentRequest{
+		EnrollmentID:    "enrollment-1",
+		ActivatedSecret: []byte("activated"),
+	})
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	assert.Equal(t, []byte("iak-cert-der"), resp.IAKCertDER)
+	assert.Equal(t, []byte("idevid-cert-der"), resp.IDevIDCertDER)
+	assert.Equal(t, "enrollment-1", tcg.completeID)
+	assert.Equal(t, []byte("activated"), tcg.completeSecret)
+}
+
+func TestCompleteDeviceEnrollment_Invalid(t *testing.T) {
+	svc := setupServiceWithTCGCA(t, &mockTCGCA{})
+	ctx := context.Background()
+
+	_, err := svc.CompleteDeviceEnrollment(ctx, nil)
+	assert.ErrorIs(t, err, ErrNilRequest)
+
+	_, err = svc.CompleteDeviceEnrollment(ctx, &transport.CompleteDeviceEnrollmentRequest{ActivatedSecret: []byte("s")})
+	assert.ErrorIs(t, err, ErrInvalidKeyAttributes)
+
+	_, err = svc.CompleteDeviceEnrollment(ctx, &transport.CompleteDeviceEnrollmentRequest{EnrollmentID: "id"})
+	assert.ErrorIs(t, err, ErrNilData)
+}
+
+func TestCompleteDeviceEnrollment_NonTCGCA(t *testing.T) {
+	svc := setupServiceWithCA(t, &mockCA{})
+	_, err := svc.CompleteDeviceEnrollment(context.Background(), &transport.CompleteDeviceEnrollmentRequest{
+		EnrollmentID:    "id",
+		ActivatedSecret: []byte("s"),
+	})
+	assert.ErrorIs(t, err, ErrNotSupported)
+}
+
+func TestCompleteDeviceEnrollment_CAError(t *testing.T) {
+	caErr := errors.New("ca: secret mismatch")
+	svc := setupServiceWithTCGCA(t, &mockTCGCA{completeErr: caErr})
+	resp, err := svc.CompleteDeviceEnrollment(context.Background(), &transport.CompleteDeviceEnrollmentRequest{
+		EnrollmentID:    "id",
+		ActivatedSecret: []byte("s"),
+	})
+	assert.Nil(t, resp)
+	assert.ErrorIs(t, err, caErr)
+	assert.Contains(t, err.Error(), "complete device enrollment")
 }
 
 func TestEnrollDevice_NilRequest(t *testing.T) {

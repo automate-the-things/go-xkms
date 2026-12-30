@@ -90,19 +90,31 @@ func runProcess() int {
 	return run()
 }
 
-// run resolves flags and configuration, and either dispatches a subcommand
-// or starts and serves the daemon until shutdown. It performs no process-wide
-// teardown of its own -- that is runProcess's job -- so it is safe for tests
-// to call directly, including more than once in the same test binary.
 // liveReloaders counts the config-reload goroutines that are running. run
 // starts one and must stop it before returning; its lifecycle test reads the
 // count to prove the goroutine does not outlive run.
 var liveReloaders atomic.Int32
 
-// newServer is server.New; the daemon lifecycle tests wrap it to shape the
-// boot failure the real node returns.
-var newServer = server.New
+// newServer starts xkmsd through server.StartHostNode, the one start path
+// xkmsd shares with every host that embeds go-xkms (row host-node, #3547);
+// the daemon lifecycle tests wrap it to shape the boot failure the real node
+// returns.
+var newServer = startHostNode
 
+// startHostNode hands cfg and opts to server.StartHostNode and returns the
+// composed server.
+func startHostNode(cfg *config.Config, opts ...server.Option) (*server.Server, error) {
+	hn, err := server.StartHostNode(server.HostNodeConfig{Config: cfg, Options: opts})
+	if err != nil {
+		return nil, err
+	}
+	return hn.Server, nil
+}
+
+// run resolves flags and configuration, and either dispatches a subcommand
+// or starts and serves the daemon until shutdown. It performs no process-wide
+// teardown of its own -- that is runProcess's job -- so it is safe for tests
+// to call directly, including more than once in the same test binary.
 func run() int {
 	// Check for subcommands before parsing global flags.
 	if len(os.Args) > 1 {
@@ -122,6 +134,12 @@ func run() int {
 	showVersion := fs.Bool("version", false, "Show version information")
 	srvFlags := registerServerFlags(fs)
 	if err := fs.Parse(os.Args[1:]); err != nil {
+		return 2
+	}
+	// Parsing stops at the first argument that is no flag, so every flag after
+	// it would be ignored and the daemon would start on the defaults.
+	if fs.NArg() > 0 {
+		_, _ = fmt.Fprintf(fs.Output(), "xkmsd: unexpected argument %q: the daemon takes flags only\n", fs.Arg(0))
 		return 2
 	}
 
@@ -172,7 +190,8 @@ func run() int {
 	logger.Info("Configuration loaded successfully",
 		slog.Any("backends", cfg.GetEnabledBackends()),
 		slog.String("default_backend", string(cfg.Default)),
-		slog.String("host", cfg.Server.Host))
+		slog.String("host", cfg.Server.Host),
+		slog.Bool("rest_http3", cfg.REST.HTTP3Enabled()))
 
 	// Secure-by-default gate: refuse to serve a non-compliant configuration
 	// (no encryption-at-rest / TLS / authentication / CA). There is no
@@ -210,9 +229,23 @@ func run() int {
 		return 1
 	}
 
+	// Register the shutdown/reload signal handler before the server is
+	// built: a sealed node waits inside newServer for an operator unseal,
+	// and SIGTERM/SIGINT there must end that wait with a clean exit. The one
+	// context serves the sealed wait, the boot-failure listener and serve().
+	shutdownCtx, reloadCh := setupSignalHandler(logger)
+
 	// Create server
-	srv, err := newServer(cfg, server.WithExtraModules(adminModule))
+	srv, err := newServer(cfg, server.WithExtraModules(adminModule), server.WithBootContext(shutdownCtx))
 	if err != nil {
+		// Exit 0 only for a clean shutdown: the signal ended the sealed wait
+		// and construction released everything it built. A close or flush
+		// failure joined to the cancellation falls through to exit 1.
+		if server.BootCancelledCleanly(err) {
+			logger.Info("Shutdown signal received before the server was up (sealed wait ended); exiting",
+				slog.Any("error", err))
+			return 0
+		}
 		// #2290: the supervisor restart re-seals the barrier, so exiting on a
 		// boot failure after unseal makes a crash loop that needs an unseal per boot.
 		// A failure that re-sealed the barrier (clustered boot) stays up too,
@@ -222,8 +255,7 @@ func run() int {
 				"(no restart needs a new unseal until the cause is fixed)",
 				slog.String("stage", nodeErr.Stage), slog.Bool("resealed", nodeErr.Resealed),
 				slog.Any("error", nodeErr.Err))
-			bootFailCtx, _ := setupSignalHandler(logger)
-			if serveErr := server.ServeBootFailure(bootFailCtx, cfg, nodeErr, logger); serveErr != nil {
+			if serveErr := server.ServeBootFailure(shutdownCtx, cfg, nodeErr, logger); serveErr != nil {
 				logger.Error("failed-boot listener", slog.Any("error", serveErr))
 				return 1
 			}
@@ -234,15 +266,15 @@ func run() int {
 	}
 
 	// Serve the embedded web UI unless this binary was built with the "noui"
-	// tag (the stub Assets returns ok=false then). The config-level
-	// ui.enabled switch is enforced inside the server.
+	// tag (the stub Assets returns ok=false then) or without a console bundle
+	// in web/dist, which MissingBundle names. The config-level ui.enabled
+	// switch is enforced inside the server.
 	if assets, ok := web.Assets(); ok {
 		srv.SetUIAssets(assets)
 		logger.Info("Embedded web UI assets loaded")
+	} else if msg := web.MissingBundle(); msg != "" {
+		logger.Warn(msg)
 	}
-
-	// Setup signal handler for graceful shutdown and config reload
-	shutdownCtx, reloadCh := setupSignalHandler(logger)
 
 	// Reload the configuration on SIGHUP until run returns; stopping the
 	// reloader waits out a reload in progress.
@@ -296,6 +328,13 @@ func startConfigReloader(reloadCh <-chan os.Signal, reload func()) (stop func())
 // example context.WithCancel, canceled once the test has observed the
 // server is up) instead of a real SIGTERM/SIGINT delivered to the process.
 func serve(shutdownCtx context.Context, srv *server.Server, cfg *config.Config, logger *slog.Logger) int {
+	// The tenant records are wired by finalizeAdminModule, after the
+	// transports start: until then no tenant's issuer is known, so
+	// issuance waits for them rather than sign with the service CA.
+	if xkmsService := srv.XKMSService(); xkmsService != nil {
+		xkmsService.AwaitTenantRecords()
+	}
+
 	// Start the server
 	if err := srv.Start(); err != nil {
 		logger.Error("Failed to start server", slog.Any("error", err))

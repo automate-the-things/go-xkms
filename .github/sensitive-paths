@@ -1,0 +1,10 @@
+# go-xkms: key, secret and credential packages the stems may miss.
+^xkey/pkg/secretservice/
+^xkey/pkg/oath/
+^xkey/pkg/ccid/
+^xkey/pkg/pwimport/
+^pkg/staticpw/
+^pkg/keypolicy/
+^pkg/keyversion/
+^pkg/ssh/
+^pkg/backend/

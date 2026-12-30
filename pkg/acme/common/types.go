@@ -71,7 +71,11 @@ type Directory struct {
 	NewAuthz   string `json:"newAuthz,omitempty"` // URL for pre-authorization (optional, only if supported)
 	RevokeCert string `json:"revokeCert"`         // URL for revoking a certificate
 	KeyChange  string `json:"keyChange"`          // URL for changing account key
-	Meta       Meta   `json:"meta"`               // Server metadata
+	// RenewalInfo is the base URL of the ACME Renewal Information resource
+	// (RFC 9773 Section 3). Its presence tells a client the server supports
+	// ARI; a client appends "/<certID>" to fetch a certificate's window.
+	RenewalInfo string `json:"renewalInfo,omitempty"`
+	Meta        Meta   `json:"meta"` // Server metadata
 }
 
 // Meta provides additional information about the ACME server.

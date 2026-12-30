@@ -323,7 +323,7 @@ func TestVerifyEKCertificateChain_TrustedRootPasses(t *testing.T) {
 	root, rootKey := newTestEKRoot(t, "Root")
 	leaf := newTestEKLeaf(t, "EK", root, rootKey, ekLeafOptions{extKeyUsageAny: true})
 
-	ca := &CA{config: &MultiIdentityCAConfig{TCGConfig: trustAnchorsFile(t, root)}}
+	ca := &CA{unloggedIssuance: true, config: &MultiIdentityCAConfig{TCGConfig: trustAnchorsFile(t, root)}}
 	if err := ca.verifyEKCertificateChain(leaf, nil); err != nil {
 		t.Fatalf("verifyEKCertificateChain() error: %v", err)
 	}
@@ -334,7 +334,7 @@ func TestVerifyEKCertificateChain_TrustedIntermediateConfiguredPasses(t *testing
 	intermediate, intKey := newTestEKIntermediate(t, "Intermediate", root, rootKey)
 	leaf := newTestEKLeaf(t, "EK", intermediate, intKey, ekLeafOptions{extKeyUsageAny: true})
 
-	ca := &CA{config: &MultiIdentityCAConfig{TCGConfig: trustAnchorsFile(t, root, intermediate)}}
+	ca := &CA{unloggedIssuance: true, config: &MultiIdentityCAConfig{TCGConfig: trustAnchorsFile(t, root, intermediate)}}
 	if err := ca.verifyEKCertificateChain(leaf, nil); err != nil {
 		t.Fatalf("verifyEKCertificateChain() error: %v", err)
 	}
@@ -347,7 +347,7 @@ func TestVerifyEKCertificateChain_RequestSuppliedIntermediatePasses(t *testing.T
 
 	// Only the root is configured; the intermediate arrives with the
 	// request, as a device might concatenate it after the leaf.
-	ca := &CA{config: &MultiIdentityCAConfig{TCGConfig: trustAnchorsFile(t, root)}}
+	ca := &CA{unloggedIssuance: true, config: &MultiIdentityCAConfig{TCGConfig: trustAnchorsFile(t, root)}}
 	if err := ca.verifyEKCertificateChain(leaf, []*x509.Certificate{intermediate}); err != nil {
 		t.Fatalf("verifyEKCertificateChain() error: %v", err)
 	}
@@ -358,7 +358,7 @@ func TestVerifyEKCertificateChain_UnknownRootRefused(t *testing.T) {
 	unrelatedRoot, unrelatedKey := newTestEKRoot(t, "Unrelated")
 	leaf := newTestEKLeaf(t, "EK", unrelatedRoot, unrelatedKey, ekLeafOptions{extKeyUsageAny: true})
 
-	ca := &CA{config: &MultiIdentityCAConfig{TCGConfig: trustAnchorsFile(t, trustedRoot)}}
+	ca := &CA{unloggedIssuance: true, config: &MultiIdentityCAConfig{TCGConfig: trustAnchorsFile(t, trustedRoot)}}
 
 	err := ca.verifyEKCertificateChain(leaf, nil)
 	if !errors.Is(err, ErrTCGEKCertUntrusted) {
@@ -370,7 +370,7 @@ func TestVerifyEKCertificateChain_MissingEKURefused(t *testing.T) {
 	root, rootKey := newTestEKRoot(t, "Root")
 	leaf := newTestEKLeaf(t, "EK", root, rootKey, ekLeafOptions{}) // no EKU at all
 
-	ca := &CA{config: &MultiIdentityCAConfig{TCGConfig: trustAnchorsFile(t, root)}}
+	ca := &CA{unloggedIssuance: true, config: &MultiIdentityCAConfig{TCGConfig: trustAnchorsFile(t, root)}}
 
 	err := ca.verifyEKCertificateChain(leaf, nil)
 	if !errors.Is(err, ErrTCGEKCertUntrusted) {
@@ -382,7 +382,7 @@ func TestVerifyEKCertificateChain_ExpiredRefused(t *testing.T) {
 	root, rootKey := newTestEKRoot(t, "Root")
 	leaf := newTestEKLeaf(t, "EK", root, rootKey, ekLeafOptions{extKeyUsageAny: true, expired: true})
 
-	ca := &CA{config: &MultiIdentityCAConfig{TCGConfig: trustAnchorsFile(t, root)}}
+	ca := &CA{unloggedIssuance: true, config: &MultiIdentityCAConfig{TCGConfig: trustAnchorsFile(t, root)}}
 
 	err := ca.verifyEKCertificateChain(leaf, nil)
 	if !errors.Is(err, ErrTCGEKCertUntrusted) {
@@ -396,14 +396,14 @@ func TestVerifyEKCertificateChain_NoAnchorsConfiguredRefused(t *testing.T) {
 
 	// ca.config is nil entirely -- the common case for a CA that has never
 	// been given TCG settings.
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	err := ca.verifyEKCertificateChain(leaf, nil)
 	if !errors.Is(err, ErrTCGEKCertUntrusted) {
 		t.Fatalf("error = %v, want %v", err, ErrTCGEKCertUntrusted)
 	}
 
 	// ca.config set but TCGConfig nil.
-	ca2 := &CA{config: &MultiIdentityCAConfig{}}
+	ca2 := &CA{unloggedIssuance: true, config: &MultiIdentityCAConfig{}}
 	err = ca2.verifyEKCertificateChain(leaf, nil)
 	if !errors.Is(err, ErrTCGEKCertUntrusted) {
 		t.Fatalf("error = %v, want %v", err, ErrTCGEKCertUntrusted)
@@ -411,7 +411,7 @@ func TestVerifyEKCertificateChain_NoAnchorsConfiguredRefused(t *testing.T) {
 }
 
 func TestVerifyEKCertificateChain_NilLeafRefused(t *testing.T) {
-	ca := &CA{config: &MultiIdentityCAConfig{TCGConfig: &TCGConfig{TrustAnchors: &truststore.Config{ExternalRootPaths: []string{"unused"}}}}}
+	ca := &CA{unloggedIssuance: true, config: &MultiIdentityCAConfig{TCGConfig: &TCGConfig{TrustAnchors: &truststore.Config{ExternalRootPaths: []string{"unused"}}}}}
 	err := ca.verifyEKCertificateChain(nil, nil)
 	if !errors.Is(err, ErrTCGInvalidEKCert) {
 		t.Fatalf("error = %v, want %v", err, ErrTCGInvalidEKCert)
@@ -423,7 +423,7 @@ func TestVerifyEKCertificateChain_ErrorWrapsUnderlyingCause(t *testing.T) {
 	unrelatedRoot, unrelatedKey := newTestEKRoot(t, "Unrelated")
 	leaf := newTestEKLeaf(t, "EK", unrelatedRoot, unrelatedKey, ekLeafOptions{extKeyUsageAny: true})
 
-	ca := &CA{config: &MultiIdentityCAConfig{TCGConfig: trustAnchorsFile(t, trustedRoot)}}
+	ca := &CA{unloggedIssuance: true, config: &MultiIdentityCAConfig{TCGConfig: trustAnchorsFile(t, trustedRoot)}}
 
 	err := ca.verifyEKCertificateChain(leaf, nil)
 	var joined *errs.Joined

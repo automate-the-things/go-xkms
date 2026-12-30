@@ -28,6 +28,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/emptypb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -42,6 +44,8 @@ type mockAdminServiceClient struct {
 	updateTenantFunc func(ctx context.Context, in *pb.UpdateTenantRequest, opts ...grpc.CallOption) (*pb.TenantInfo, error)
 	deleteTenantFunc func(ctx context.Context, in *pb.DeleteTenantRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
 	listTenantsFunc  func(ctx context.Context, in *pb.ListTenantsRequest, opts ...grpc.CallOption) (*pb.ListTenantsResponse, error)
+
+	updateTenantStatusFunc func(ctx context.Context, in *pb.UpdateTenantStatusRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
 
 	// EAB operation mocks
 	createEABFunc func(ctx context.Context, in *pb.CreateEABRequest, opts ...grpc.CallOption) (*pb.CreateEABResponse, error)
@@ -72,6 +76,10 @@ type mockAdminServiceClient struct {
 	listAccountsFunc   func(ctx context.Context, in *pb.ListAccountsRequest, opts ...grpc.CallOption) (*pb.ListAccountsResponse, error)
 	getAccountFunc     func(ctx context.Context, in *pb.GetAccountRequest, opts ...grpc.CallOption) (*pb.AccountInfo, error)
 	disableAccountFunc func(ctx context.Context, in *pb.DisableAccountRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
+
+	// Order operation mocks
+	listOrdersFunc func(ctx context.Context, in *pb.ListOrdersRequest, opts ...grpc.CallOption) (*pb.ListOrdersResponse, error)
+	getOrderFunc   func(ctx context.Context, in *pb.GetOrderRequest, opts ...grpc.CallOption) (*pb.OrderInfo, error)
 
 	// Status operation mocks
 	getStatusFunc func(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*pb.CAStatus, error)
@@ -112,6 +120,13 @@ func (m *mockAdminServiceClient) ListTenants(ctx context.Context, in *pb.ListTen
 		return m.listTenantsFunc(ctx, in, opts...)
 	}
 	return &pb.ListTenantsResponse{}, nil
+}
+
+func (m *mockAdminServiceClient) UpdateTenantStatus(ctx context.Context, in *pb.UpdateTenantStatusRequest, opts ...grpc.CallOption) (*emptypb.Empty, error) {
+	if m.updateTenantStatusFunc != nil {
+		return m.updateTenantStatusFunc(ctx, in, opts...)
+	}
+	return &emptypb.Empty{}, nil
 }
 
 // EAB operations
@@ -277,7 +292,21 @@ func (m *mockAdminServiceClient) GetStats(ctx context.Context, in *emptypb.Empty
 // Verify mockAdminServiceClient implements the interface
 var _ pb.AdminServiceClient = (*mockAdminServiceClient)(nil)
 
-// Helper to create adapter with mock client
+// Order operations
+func (m *mockAdminServiceClient) ListOrders(ctx context.Context, in *pb.ListOrdersRequest, opts ...grpc.CallOption) (*pb.ListOrdersResponse, error) {
+	if m.listOrdersFunc != nil {
+		return m.listOrdersFunc(ctx, in, opts...)
+	}
+	return &pb.ListOrdersResponse{}, nil
+}
+
+func (m *mockAdminServiceClient) GetOrder(ctx context.Context, in *pb.GetOrderRequest, opts ...grpc.CallOption) (*pb.OrderInfo, error) {
+	if m.getOrderFunc != nil {
+		return m.getOrderFunc(ctx, in, opts...)
+	}
+	return &pb.OrderInfo{}, nil
+}
+
 func newTestAdapter(client pb.AdminServiceClient, authToken string) *Adapter {
 	return &Adapter{
 		conn:      nil, // No real connection in tests
@@ -375,6 +404,27 @@ func TestCreateTenant_Error(t *testing.T) {
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to create tenant")
+}
+
+// TestCreateTenant_SendsFirstAdmin proves the admin gRPC adapter sends the
+// first admin the request names; without it every create is refused.
+func TestCreateTenant_SendsFirstAdmin(t *testing.T) {
+	var got *pb.CreateTenantRequest
+	mockClient := &mockAdminServiceClient{
+		createTenantFunc: func(_ context.Context, in *pb.CreateTenantRequest, _ ...grpc.CallOption) (*pb.TenantInfo, error) {
+			got = in
+			return &pb.TenantInfo{Id: in.GetId()}, nil
+		},
+	}
+	adapter := newTestAdapter(mockClient, "")
+
+	_, err := adapter.CreateTenant(context.Background(), &admin.CreateTenantRequest{
+		ID: "tenant-1", Name: "Test Tenant", AdminUsername: "alice", AdminKeyFingerprint: "ab12",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, "alice", got.GetAdminUsername())
+	assert.Equal(t, "ab12", got.GetAdminKeyFingerprint())
 }
 
 func TestCreateTenant_NilSettings(t *testing.T) {
@@ -551,33 +601,102 @@ func TestListTenants_Success(t *testing.T) {
 	assert.Equal(t, 2, pagination.Total)
 }
 
-func TestListTenants_StatusFilterRefused(t *testing.T) {
+func TestListTenants_StatusFilterSent(t *testing.T) {
+	var got *pb.ListTenantsRequest
 	mockClient := &mockAdminServiceClient{
 		listTenantsFunc: func(ctx context.Context, in *pb.ListTenantsRequest, opts ...grpc.CallOption) (*pb.ListTenantsResponse, error) {
-			t.Fatal("ListTenants RPC must not be sent for a status filter")
-			return nil, nil
+			got = in
+			return &pb.ListTenantsResponse{Tenants: []*pb.TenantInfo{{Id: "tenant-1"}}}, nil
 		},
 	}
 
 	adapter := newTestAdapter(mockClient, "")
-	tenants, pagination, err := adapter.ListTenants(context.Background(), &admin.ListTenantsRequest{Status: "active"})
+	tenants, _, err := adapter.ListTenants(context.Background(), &admin.ListTenantsRequest{Status: "suspended"})
 
-	assert.Nil(t, tenants)
-	assert.Nil(t, pagination)
-	require.ErrorIs(t, err, admin.ErrTenantStatusUnsupported)
-	var ufe *admin.UnsupportedFieldError
-	require.ErrorAs(t, err, &ufe)
-	assert.Equal(t, "status", ufe.Field)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, "suspended", got.Status)
+	require.Len(t, tenants, 1)
+	assert.Equal(t, "tenant-1", tenants[0].ID)
 }
 
-func TestUpdateTenantStatus_Refused(t *testing.T) {
-	adapter := newTestAdapter(&mockAdminServiceClient{}, "")
-	err := adapter.UpdateTenantStatus(context.Background(), "tenant-1", "suspended")
+func TestListTenants_InvalidStatusTyped(t *testing.T) {
+	mockClient := &mockAdminServiceClient{
+		listTenantsFunc: func(ctx context.Context, in *pb.ListTenantsRequest, opts ...grpc.CallOption) (*pb.ListTenantsResponse, error) {
+			return nil, status.Error(codes.InvalidArgument, (&admin.InvalidTenantStatusError{Value: in.Status}).Error())
+		},
+	}
 
-	require.ErrorIs(t, err, admin.ErrTenantStatusUnsupported)
-	var ufe *admin.UnsupportedFieldError
-	require.ErrorAs(t, err, &ufe)
-	assert.Equal(t, "status", ufe.Field)
+	adapter := newTestAdapter(mockClient, "")
+	_, _, err := adapter.ListTenants(context.Background(), &admin.ListTenantsRequest{Status: "deleted"})
+
+	require.ErrorIs(t, err, admin.ErrTenantStatusInvalid)
+	var ise *admin.InvalidTenantStatusError
+	require.ErrorAs(t, err, &ise)
+	assert.Equal(t, "deleted", ise.Value)
+}
+
+func TestUpdateTenantStatus_Sent(t *testing.T) {
+	var got *pb.UpdateTenantStatusRequest
+	mockClient := &mockAdminServiceClient{
+		updateTenantStatusFunc: func(ctx context.Context, in *pb.UpdateTenantStatusRequest, opts ...grpc.CallOption) (*emptypb.Empty, error) {
+			got = in
+			return &emptypb.Empty{}, nil
+		},
+	}
+
+	adapter := newTestAdapter(mockClient, "")
+	require.NoError(t, adapter.UpdateTenantStatus(context.Background(), "tenant-1", "suspended"))
+	require.NotNil(t, got)
+	assert.Equal(t, "tenant-1", got.TenantId)
+	assert.Equal(t, "suspended", got.Status)
+}
+
+func TestUpdateTenantStatus_RefusalsTyped(t *testing.T) {
+	transition := &admin.TenantStatusTransitionError{TenantID: "tenant-1", From: "disabled", To: "suspended"}
+	tests := []struct {
+		name   string
+		rpcErr error
+		check  func(t *testing.T, err error)
+	}{
+		{
+			name:   "invalid status",
+			rpcErr: status.Error(codes.InvalidArgument, (&admin.InvalidTenantStatusError{Value: "deleted"}).Error()),
+			check: func(t *testing.T, err error) {
+				var ise *admin.InvalidTenantStatusError
+				require.ErrorAs(t, err, &ise)
+				assert.Equal(t, "deleted", ise.Value)
+			},
+		},
+		{
+			name:   "refused transition",
+			rpcErr: status.Error(codes.Aborted, transition.Error()),
+			check: func(t *testing.T, err error) {
+				var tte *admin.TenantStatusTransitionError
+				require.ErrorAs(t, err, &tte)
+				assert.Equal(t, *transition, *tte)
+			},
+		},
+		{
+			name:   "other error unchanged",
+			rpcErr: status.Error(codes.NotFound, "tenant not found"),
+			check: func(t *testing.T, err error) {
+				assert.Equal(t, codes.NotFound, status.Code(err))
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mockClient := &mockAdminServiceClient{
+				updateTenantStatusFunc: func(ctx context.Context, in *pb.UpdateTenantStatusRequest, opts ...grpc.CallOption) (*emptypb.Empty, error) {
+					return nil, tt.rpcErr
+				},
+			}
+			err := newTestAdapter(mockClient, "").UpdateTenantStatus(context.Background(), "tenant-1", "suspended")
+			require.Error(t, err)
+			tt.check(t, err)
+		})
+	}
 }
 
 func TestListTenants_Error(t *testing.T) {
@@ -1368,6 +1487,95 @@ func TestRevokeCertificate_Error(t *testing.T) {
 	err := adapter.RevokeCertificate(context.Background(), "1234567890ABCDEF", "keyCompromise")
 
 	require.Error(t, err)
+}
+
+func TestListOrders_Success(t *testing.T) {
+	now := time.Now()
+	mockClient := &mockAdminServiceClient{
+		listOrdersFunc: func(ctx context.Context, in *pb.ListOrdersRequest, opts ...grpc.CallOption) (*pb.ListOrdersResponse, error) {
+			assert.Equal(t, int32(1), in.Page)
+			assert.Equal(t, int32(20), in.PerPage)
+			assert.Equal(t, uint64(7), in.AccountId)
+			assert.Equal(t, "valid", in.Status)
+			return &pb.ListOrdersResponse{
+				Orders: []*pb.OrderInfo{{
+					Id:          42,
+					AccountId:   7,
+					Status:      "valid",
+					Identifiers: []string{"dns:test.example.com"},
+					Certificate: "https://ca.example.com/certs/42",
+					CreatedAt:   timestamppb.New(now),
+				}},
+				Pagination: &pb.Pagination{Page: 1, PerPage: 20, Total: 1},
+			}, nil
+		},
+	}
+
+	adapter := newTestAdapter(mockClient, "")
+	orders, pagination, err := adapter.ListOrders(context.Background(), &admin.ListOrdersRequest{
+		Page: 1, PerPage: 20, AccountID: 7, Status: "valid",
+	})
+
+	require.NoError(t, err)
+	require.Len(t, orders, 1)
+	assert.Equal(t, uint64(42), orders[0].ID)
+	assert.Equal(t, uint64(7), orders[0].AccountID)
+	assert.Equal(t, "valid", orders[0].Status)
+	assert.Equal(t, []string{"dns:test.example.com"}, orders[0].Identifiers)
+	assert.Equal(t, "https://ca.example.com/certs/42", orders[0].Certificate)
+	assert.WithinDuration(t, now, orders[0].CreatedAt, time.Second)
+	require.NotNil(t, pagination)
+	assert.Equal(t, 1, pagination.Total)
+}
+
+func TestListOrders_PermissionDenied(t *testing.T) {
+	mockClient := &mockAdminServiceClient{
+		listOrdersFunc: func(ctx context.Context, in *pb.ListOrdersRequest, opts ...grpc.CallOption) (*pb.ListOrdersResponse, error) {
+			return nil, status.Error(codes.PermissionDenied, "acme_orders:list denied")
+		},
+	}
+
+	adapter := newTestAdapter(mockClient, "")
+	orders, _, err := adapter.ListOrders(context.Background(), &admin.ListOrdersRequest{})
+
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, admin.ErrRESTOnly)
+	assert.Contains(t, err.Error(), "denied")
+	assert.Nil(t, orders)
+}
+
+func TestGetOrder_Success(t *testing.T) {
+	mockClient := &mockAdminServiceClient{
+		getOrderFunc: func(ctx context.Context, in *pb.GetOrderRequest, opts ...grpc.CallOption) (*pb.OrderInfo, error) {
+			assert.Equal(t, uint64(42), in.OrderId)
+			assert.Equal(t, uint64(7), in.AccountId)
+			return &pb.OrderInfo{Id: 42, AccountId: 7, Status: "pending"}, nil
+		},
+	}
+
+	adapter := newTestAdapter(mockClient, "")
+	order, err := adapter.GetOrder(context.Background(), 42, 7)
+
+	require.NoError(t, err)
+	require.NotNil(t, order)
+	assert.Equal(t, uint64(42), order.ID)
+	assert.Equal(t, "pending", order.Status)
+}
+
+func TestGetOrder_PermissionDenied(t *testing.T) {
+	mockClient := &mockAdminServiceClient{
+		getOrderFunc: func(ctx context.Context, in *pb.GetOrderRequest, opts ...grpc.CallOption) (*pb.OrderInfo, error) {
+			return nil, status.Error(codes.PermissionDenied, "acme_orders:read denied")
+		},
+	}
+
+	adapter := newTestAdapter(mockClient, "")
+	order, err := adapter.GetOrder(context.Background(), 42, 7)
+
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, admin.ErrRESTOnly)
+	assert.Contains(t, err.Error(), "denied")
+	assert.Nil(t, order)
 }
 
 // =============================================================================

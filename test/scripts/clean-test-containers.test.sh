@@ -180,7 +180,7 @@ while read -r line; do
     while [ $# -gt 0 ]; do
         if [ "$1" = "-f" ]; then
             case "$2" in
-                */test/integration/*|*/xkey/test/integration/*) ;;
+                */test/integration/*) ;;
                 *) echo "      outside the integration trees: $2" >&2; stray=1 ;;
             esac
         fi
@@ -196,7 +196,7 @@ fi
 # --------------------------------------------------------------------------
 start_case "lane naming matches the Makefile's \$(call compose,<lane>)"
 # A lane torn down under the wrong project name is simply not torn down, and
-# the leak is silent. These three shapes are the ones that can drift.
+# the leak is silent. These two shapes are the ones that can drift.
 run_script 0 COMPOSE_RUN_ID=run42
 check_lane() {
     if grep -q -- "-p go-xkms-run42-$1 " "$CALL_LOG"; then
@@ -207,7 +207,6 @@ check_lane() {
 }
 check_lane "vault"              # flat lane
 check_lane "tpm2-idevid"        # nested lane, segments joined with '-'
-check_lane "xkey-oidc"          # xkey module lane, prefixed
 
 # --------------------------------------------------------------------------
 if [ "$FAILURES" -eq 0 ]; then

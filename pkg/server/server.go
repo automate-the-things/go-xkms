@@ -16,6 +16,9 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
@@ -29,6 +32,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,24 +47,32 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
 	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	noiseproto "github.com/jeremyhahn/go-truststrap/pkg/noiseproto"
 	noiseboot "github.com/jeremyhahn/go-truststrap/pkg/noiseproto/bootstrap"
+	"github.com/jeremyhahn/go-xkms/internal/backenderr"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/kms/backendkms"
 	"github.com/jeremyhahn/go-xkms/pkg/aeadnonce"
 	grpcinternal "github.com/jeremyhahn/go-xkms/pkg/api/grpc"
 	"github.com/jeremyhahn/go-xkms/pkg/api/mcp"
 	"github.com/jeremyhahn/go-xkms/pkg/api/rest"
+	"github.com/jeremyhahn/go-xkms/pkg/apimodule"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/peergate"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/auth/token"
+	backendpkg "github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
+	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
 	"github.com/jeremyhahn/go-xkms/pkg/certstore"
 	"github.com/jeremyhahn/go-xkms/pkg/compose"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/aead"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
 	"github.com/jeremyhahn/go-xkms/pkg/datastore"
 	"github.com/jeremyhahn/go-xkms/pkg/devicereg"
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/escrow"
 	_ "github.com/jeremyhahn/go-xkms/pkg/escrow/kmip" // registers the "kmip" escrow agent factory
 	_ "github.com/jeremyhahn/go-xkms/pkg/escrow/xkms" // registers the "xkms" escrow agent factory
@@ -70,6 +82,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/metrics"
 	"github.com/jeremyhahn/go-xkms/pkg/oidc/credential"
+	"github.com/jeremyhahn/go-xkms/pkg/pinselect"
 	"github.com/jeremyhahn/go-xkms/pkg/pkcs11state"
 	"github.com/jeremyhahn/go-xkms/pkg/ratelimit"
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
@@ -132,11 +145,48 @@ func noiseStopDrained(stopErr error) bool {
 
 // Server represents the unified xkms server that runs all protocols
 type Server struct {
-	config       *config.Config
-	mu           sync.RWMutex
-	backends     map[string]xkms.Backend
-	keyProviders map[string]types.KeyProvider
-	logger       *slog.Logger
+	config *config.Config
+	mu     sync.RWMutex
+	// startOnce runs Start's setup once and startErr holds its result: a
+	// repeated or concurrent Start waits for that setup and returns the same
+	// result, without initialising metrics or starting goroutines again.
+	// Running them twice replaced the metrics resource collector and put a
+	// second metrics server on the listener that Shutdown never stopped.
+	startOnce sync.Once
+	startErr  error
+	// shutdownCalled is set when Shutdown begins, so a later Start reports
+	// ErrServerShutdown instead of the first Start's result.
+	shutdownCalled atomic.Bool
+	backends       map[string]xkms.Backend
+	keyProviders   map[string]types.KeyProvider
+
+	// backendPIN holds the PKCS#11 backend PIN under the resolved
+	// backend_pin strategy (#2262); nil when no PKCS#11 backend is enabled.
+	backendPIN *pinselect.BackendPIN
+	// preNodeBackendPIN is the backend PIN strategy resolved before the
+	// pre-node PKCS#11 open (a Raft key on the token); resolveBackendPIN
+	// installs it instead of resolving a second time.
+	preNodeBackendPIN pinselect.BackendPINStrategy
+	// backendPINProbe reports (TPM present, barrier available) for the
+	// backend PIN resolution; nil uses the configured backends and barrier.
+	backendPINProbe func() (tpmPresent, barrierAvailable bool)
+	// tpmDeviceProbe reports a TPM 2.0 device on the host whatever
+	// backends.tpm2 says; nil probes the configured and default devices.
+	tpmDeviceProbe func() bool
+	// pkcs11PINOpener opens the PKCS#11 backend with a released PIN; nil
+	// uses the build's PKCS#11 opener.
+	pkcs11PINOpener func(pin []byte) (types.KeyProvider, error)
+	// backendPINCredentials stores the backend PIN credentials; nil uses
+	// the credential service.
+	backendPINCredentials backendPINCredentialStore
+	// backendPINTPMCustody reports the backend PIN in TPM custody: its
+	// credential holds only the TPM-sealed blob.
+	backendPINTPMCustody atomic.Bool
+	// rngBackendPIN holds an active rng.pkcs11.pin beside the key
+	// backend's PIN under the same strategy; nil otherwise.
+	rngBackendPIN           *pinselect.BackendPIN
+	rngBackendPINTPMCustody atomic.Bool
+	logger                  *slog.Logger
 
 	// sshClient is the shared SSH SDK client wired into every transport. It
 	// is built once, lazily, via ensureSSHClient.
@@ -144,8 +194,8 @@ type Server struct {
 	sshOnce   sync.Once
 
 	// xkmsService is the composed XKMS service injected into every transport
-	// constructor. It is resolved once from the package singleton at the
-	// composition root (New) and threaded through dependency injection from
+	// constructor. It is the server's own service (ownService), set once at
+	// the composition root (New) and threaded through dependency injection from
 	// there; transports never call xkms.Get() themselves. It is nil when the
 	// service has not been initialized, and transports preserve the
 	// ErrNotInitialized contract in that case.
@@ -154,7 +204,7 @@ type Server struct {
 	// Protocol servers
 	restServer           *rest.Server
 	moduleREST           *rest.Server
-	moduleRESTOnce       sync.Once
+	moduleRESTMu         sync.Mutex
 	moduleMCP            *mcp.Server
 	moduleMCPOnce        sync.Once
 	unifiedTLS           *unifiedTLSProvider
@@ -165,6 +215,10 @@ type Server struct {
 	// the full server, and qrdb's transports are TLS-only. Nil when xkmsd
 	// does not serve the network (the window then serves no TLS transport).
 	sealedWindowTLS *tls.Config
+
+	// bootCtx, set by WithBootContext, cancels construction (s.ctx) while
+	// New runs; nil when the caller passed none.
+	bootCtx context.Context
 
 	// noiseBootstrapKey is the protected static key the bootstrap server's
 	// handshakes read in place. It lives here, alongside the server it
@@ -244,9 +298,14 @@ type Server struct {
 	// resolution instead of re-deriving (or consulting the singleton).
 	defaultBackendName string
 
-	// initializedService is the xkms singleton initializeBackends created
-	// over s.backends, nil when it found one already there. closeBackends
-	// releases it, so the singleton never outlives the backends it serves.
+	// ownService is the xkms service initializeBackends built over
+	// s.backends. Every subsystem is wired into it, and only into it.
+	ownService *xkms.XKMSService
+
+	// initializedService is ownService when initializeBackends installed it
+	// as the process-wide service, nil when another module's was installed
+	// first. closeBackends releases it, so the singleton never outlives the
+	// backends it serves.
 	initializedService *xkms.XKMSService
 
 	// webauthnService is the single WebAuthn relying-party service shared
@@ -254,15 +313,27 @@ type Server struct {
 	// XKMSService.SetWebAuthn). It is non-nil only when WebAuthn is enabled.
 	webauthnService *webauthn.Service
 
+	// webauthnTenants routes passkey login to the relying party of the
+	// tenant a request names (go-xkms#2319); its System is webauthnService.
+	webauthnTenants *webauthn.TenantRouter
+
 	// Authorization. rbacAuthorizer is the single qrdb-backed authorizer that
 	// gates every transport (REST, gRPC, QUIC).
 	rbacAuthorizer *auth.Authorizer
 
+	// xkmsModule is the unified server's xkms module. The host hands its
+	// target-aware authorizer to the module, and the service composed here
+	// decides a request naming another tenant on it (wireServiceAuthorization).
+	xkmsModule *apimodule.Module
+
 	// Audit logging
 	auditLogger qrdbsdk.NodeAuditLogger
 	// ownedAuditLogger is the file sink opened when no node is hosted; nil
-	// when auditLogger is the node's sink.
+	// when auditLogger is the node's sink or the host's logger.
 	ownedAuditLogger qrdbsdk.NodeAuditLogger
+	// hostAuditLogger is the host's audit logger (WithAuditLogger); nil
+	// when the server opens its own sink. The server never closes it.
+	hostAuditLogger qrdbsdk.NodeAuditLogger
 
 	// barrier is the qrdb node's system barrier, adopted at node
 	// construction (initEmbeddedQRDBNode); nil without a node seal.
@@ -275,6 +346,13 @@ type Server struct {
 	// tenantStores resolves each tenant's system-database store, behind that
 	// tenant's barrier; nil without a node seal.
 	tenantStores qrdbsdk.TenantStoreResolver
+	// tenantCAKeys is the tenant login CA key factory wired into the node
+	// (nil when it is not); the tenant service is wrapped to provision it.
+	tenantCAKeys *tenantCAKeyFactory
+	// caKeyService is the one tenant CA key service (TenantCAKeys), built
+	// once and shared by ACME, the tenant admin service and XKMSService.
+	caKeyService     *backendkms.Service
+	caKeyServiceOnce sync.Once
 
 	// nodeSealEnabled indicates the qrdb node's barrier is engaged:
 	// Datastore.Mode=="standalone" && Barrier.Enabled. When true, the node
@@ -304,11 +382,22 @@ type Server struct {
 	// the TrustedCA (ACME or local-CA mode) provisioned the cluster mTLS.
 	clusterCAKeyStrategy clustercapkg.ClusterCAKeyStrategy
 
+	// raftNodeKey names the backend key behind this node's Raft certificate
+	// when cluster ACME provisioned it. The key delivery decrypter runs its
+	// key agreement there (go-xkms#2083). nil for operator PEM files and for
+	// the signing-only IDevID key.
+	raftNodeKey *clustercapkg.NodeKey
+
 	// clusterCAKeyProvider is the TrustedCA as go-qrdb's cluster CA (Key A),
 	// handed to the node through WithClusterCAKeyProvider and bound in
 	// initializeCA once the TrustedCA exists (go-xkms#1381). nil when the
 	// TrustedCA is not the cluster CA (see trustedCAIsClusterCA).
 	clusterCAKeyProvider *clustercapkg.KeyProvider
+
+	// headSignerProvider signs verifiable-log checkpoints with the key of
+	// the CA s.CA() returns; built with the node (tlogHeadSignerOptions),
+	// it answers *tlog.CAUnboundError until initializeCA sets the CA.
+	headSignerProvider *tlog.HeadSignerProvider
 
 	// tenantService is the node's go-qrdb TenantService, built over the
 	// node's barrier registry with the node seal strategy injected. It owns the
@@ -386,6 +475,10 @@ type Server struct {
 	// initializeKeyPolicyStore.
 	keyPolicies *keypolicy.Store
 
+	// cryptoPolicies is the crypto-agility policy store. See
+	// initializeCryptoPolicyStore.
+	cryptoPolicies *policystore.Store
+
 	// Health checker
 	healthChecker *qrdbsdk.HealthChecker
 
@@ -447,6 +540,11 @@ type Server struct {
 	// during Shutdown.
 	qrdbNode *qrdbnode.Node
 
+	// caIssuanceLogOverride, when set, is the CA's issuance log in place of
+	// the node's verifiable log: tests of a server without a go-qrdb node
+	// set it. Production code never sets it.
+	caIssuanceLogOverride ca.IssuanceLog
+
 	// raftClusterAdvertiser holds the running Noise NK bootstrap advertiser
 	// started by the first node of a clustered deployment when Raft mTLS is
 	// auto-provisioned (raft builds only), so Shutdown can stop it. It is nil
@@ -459,6 +557,11 @@ type Server struct {
 	// Roles, factors, barrier). For embedded hosting it is node.Client(); for
 	// remote deployments it is the dialed cluster client.
 	qrdbClient *qrdbsdk.Client
+
+	// keyWrap is the KEK go-xkms registers on the embedded qrdb node
+	// (keyWrapServerOption); nil without one. New binds it to the key
+	// service.
+	keyWrap *xkms.KeyWrapProvider
 
 	// qrdbAuditSink is the compliance-grade audit sink supplied to the
 	// embedded qrdb node at construction (sdk.WithAuditLogger). It is the
@@ -477,7 +580,7 @@ type Server struct {
 	// authDecorator optionally wraps the built authenticator before it is
 	// published (desktop loopback-token composite). Set via
 	// WithAuthenticatorDecorator.
-	authDecorator func(auth.Authenticator) auth.Authenticator
+	authDecorator func(auth.Authenticator, DecoratorUsers) auth.Authenticator
 
 	// extraModules holds additional qrdb ServiceModules to register on the
 	// embedded node's unified server alongside xkms's own module (the "xkms"
@@ -487,6 +590,11 @@ type Server struct {
 	// the admin surface) supplies its own ServiceModule this way instead of
 	// xkms hosting a second embedded node.
 	extraModules []qrdbserver.ServiceModule
+
+	// nodeOptionsObserver, when set, receives the go-qrdb server and node
+	// options the bring-up passes to the node constructor. Only tests set
+	// it (host_node_test.go: the options xkmsd passes may not shrink).
+	nodeOptionsObserver func([]qrdbserver.ServerOption, []qrdbnode.NodeOption)
 
 	// attestedCallerPolicy is the embedder's attested-caller gate policy, set
 	// via WithAttestedCallerPolicy. attestation.peer_gate decides whether a
@@ -499,9 +607,10 @@ type Server struct {
 	peerGate         *peergate.Gate
 	peerEvidenceDAOs atomic.Pointer[qrdbsdk.DAOFactory]
 
-	// deviceRegistry is the backend-mode device registry RegisterPhoneBackend
-	// verifies a phone against; opened on the datastore at first use.
-	// Guarded by mu.
+	// deviceRegistry is the paired-device registry: the service's device:*
+	// verbs act on it and RegisterPhoneBackend verifies a phone against it.
+	// Built at startup (initializeDeviceRegistry); a server assembled without
+	// New opens it on the datastore at first use. Guarded by mu.
 	deviceRegistry *devicereg.Registry
 
 	// restListener, when non-nil, is handed to the REST transport so it
@@ -519,10 +628,35 @@ type Server struct {
 	metricsListener net.Listener
 
 	// Lifecycle
-	ctx        context.Context
-	cancel     context.CancelFunc
-	wg         sync.WaitGroup
-	shutdownCh chan struct{}
+	ctx    context.Context
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+
+	// caAwaitRetryInterval is how often a CA waiting for its offline-signed
+	// certificates retries the TLS server certificate (#3405); zero is
+	// defaultCAAwaitRetryInterval.
+	caAwaitRetryInterval time.Duration
+	// revocationLogRetryInterval is the first wait before revocation entries
+	// the transparency log did not take at start are retried; zero is
+	// defaultRevocationLogRetryInterval.
+	revocationLogRetryInterval time.Duration
+	// ensureTLSCertFn and upgradeTLSCertFn, when a test sets them, replace
+	// ensureTLSServerCert and upgradeUnifiedTLSCert in the post-import worker
+	// (awaitIssuedTLSServerCert).
+	ensureTLSCertFn  func(tlsBootstrapCA, types.StoreType) error
+	upgradeTLSCertFn func(caBundleSource) error
+	// caReadyMu orders Start's CA-bundle publication against the post-import
+	// worker's: caBundlePending is set by Start when the CA was still waiting
+	// for its offline import, and noiseDeferred when the Noise bootstrap
+	// listener was held back for lack of a bundle (#3426).
+	caReadyMu       sync.Mutex
+	caBundlePending bool
+	noiseDeferred   bool
+	// keyRotationEvery, when a test sets it, replaces keyRotationInterval.
+	keyRotationEvery time.Duration
+	// keyPurgeEvery, when a test sets it, replaces keyPurgeInterval.
+	keyPurgeEvery time.Duration
+	shutdownCh    chan struct{}
 }
 
 // SetUIAssets installs the compiled web UI filesystem (rooted at the vite
@@ -592,8 +726,27 @@ type Option func(*Server)
 // a composite that also accepts a loopback per-launch token (desktop
 // standalone). It can only add acceptance paths on top of the configured
 // chain; it cannot disable the underlying authenticator.
-func WithAuthenticatorDecorator(fn func(auth.Authenticator) auth.Authenticator) Option {
+func WithAuthenticatorDecorator(fn func(auth.Authenticator, DecoratorUsers) auth.Authenticator) Option {
 	return func(s *Server) { s.authDecorator = fn }
+}
+
+// DecoratorUsers is the go-qrdb user plane an authenticator decorator binds
+// its identities to (row authz-claim-roles, #2605): a decorator takes roles
+// from the go-qrdb user its token binds to, never from the token itself.
+type DecoratorUsers struct {
+	// Users is the go-qrdb user client; nil when the server has none.
+	Users qrdbtransport.UserClient
+	// CallContext derives the context a go-qrdb call runs on from the
+	// caller's; nil runs the call on the caller's context.
+	CallContext func(context.Context) (context.Context, error)
+}
+
+// decoratorUsers returns the go-qrdb user plane handed to the decorator.
+func (s *Server) decoratorUsers() DecoratorUsers {
+	if s.qrdbClient == nil {
+		return DecoratorUsers{}
+	}
+	return DecoratorUsers{Users: s.qrdbClient.Users(), CallContext: s.serviceCallContext()}
 }
 
 // WithExtraModules registers additional qrdb ServiceModules on the embedded
@@ -601,11 +754,71 @@ func WithAuthenticatorDecorator(fn func(auth.Authenticator) auth.Authenticator) 
 // the composing binary supplies modules built against its own resolvers (for
 // example an admin-surface module mounted on the unified mTLS listener), and
 // initEmbeddedQRDBNode appends them into the same qrdbserver.WithModule option
-// list it builds for the xkms module. Registering a module under a name that
-// collides with an existing one fails node construction, exactly as
-// qrdbserver.WithModule does for any other duplicate.
+// list it builds for the xkms module. New refuses a nil module, one without a
+// name and a name already mounted with a *HostModuleError, before it builds
+// the node.
 func WithExtraModules(mods ...qrdbserver.ServiceModule) Option {
 	return func(s *Server) { s.extraModules = append(s.extraModules, mods...) }
+}
+
+// WithAuditLogger makes the host's audit logger the server's one audit sink:
+// the embedded node's, the CA's and every service's. The host keeps ownership:
+// Shutdown leaves the logger open, and the host closes it afterwards;
+// HostNodeConfig.AuditLogger says when after a failed start. A nil logger
+// leaves the sink the configuration names.
+func WithAuditLogger(logger qrdbsdk.NodeAuditLogger) Option {
+	return func(s *Server) { s.hostAuditLogger = logger }
+}
+
+// WithBootContext ties server construction to ctx: when ctx is cancelled
+// while New is still running (for example while a sealed node waits for an
+// operator unseal behind the sealed-window listener), construction stops and
+// New returns an error. Once New has returned, ctx no longer affects the
+// server; Shutdown stops it as before.
+func WithBootContext(ctx context.Context) Option {
+	return func(s *Server) { s.bootCtx = ctx }
+}
+
+// ErrBootCancelled reports that the boot context set by WithBootContext
+// ended server construction during the sealed wait (a shutdown signal
+// before an unseal). errors.Is finds it in the error New returns whether or
+// not the release that follows succeeded; BootCancelledCleanly tells the
+// two apart.
+var ErrBootCancelled = errors.New("server: boot cancelled during the sealed wait")
+
+// bootCancelledError is New's error for a construction the boot context
+// ended. It wraps ErrBootCancelled and the construction step's own error.
+type bootCancelledError struct {
+	err error
+}
+
+func (e *bootCancelledError) Error() string {
+	return fmt.Sprintf("%v: %v", ErrBootCancelled, e.err)
+}
+
+func (e *bootCancelledError) Unwrap() []error {
+	return []error{ErrBootCancelled, e.err}
+}
+
+// BootCancelledCleanly reports whether err is New's error for a
+// construction the boot context ended and whose release succeeded: the
+// cancelled-boot error itself, with no release (close or flush) error
+// joined to it. A caller may treat only that case as a clean shutdown.
+func BootCancelledCleanly(err error) bool {
+	var cancelled *bootCancelledError
+	return errors.As(err, &cancelled) && err == error(cancelled)
+}
+
+// releaseOnBootCancel releases what construction built after the boot
+// context ended the sealed wait. A clean release returns the cancelled-boot
+// error alone; a release error is joined to it, so the caller sees a
+// failure and not a clean shutdown.
+func releaseOnBootCancel(err error, closeFn func() error) error {
+	cancelled := &bootCancelledError{err: err}
+	if closeErr := closeFn(); closeErr != nil {
+		return errors.Join(cancelled, fmt.Errorf("server: close storage after a cancelled boot: %w", closeErr))
+	}
+	return cancelled
 }
 
 // New creates a new unified server instance from cfg.
@@ -628,7 +841,66 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 	// Setup logging
 	logger := setupLogger(cfg.Logging)
 
-	// Apply the configured weak-hash policy to pkg/types. This is the
+	// Create context with cancellation
+	ctx, cancel := context.WithCancel(context.Background())
+
+	s := &Server{
+		config:       cfg,
+		keyProviders: make(map[string]types.KeyProvider),
+		backends:     make(map[string]xkms.Backend),
+		logger:       logger,
+		ctx:          ctx,
+		cancel:       cancel,
+		shutdownCh:   make(chan struct{}),
+	}
+
+	// Apply construction options before any subsystem initializes.
+	for _, opt := range opts {
+		opt(s)
+	}
+
+	// The host's modules, whichever option brought them, are checked before
+	// anything is started.
+	if err := checkHostModules(s.extraModules); err != nil {
+		cancel()
+		return nil, err
+	}
+
+	// A boot context cancelled during construction cancels s.ctx, which
+	// ends the sealed-window wait; the watch stops when New returns.
+	if s.bootCtx != nil {
+		stopBootWatch := context.AfterFunc(s.bootCtx, cancel)
+		defer stopBootWatch()
+	}
+
+	// From here a failed step's cancel also waits for the goroutines
+	// construction started (the waits for an offline CA's certificates), so
+	// none uses the storage or the audit logger after New has returned.
+	cancelCtx := cancel
+	cancel = func() {
+		cancelCtx()
+		s.wg.Wait()
+	}
+
+	// A PKCS#11 backend this binary was built without is refused first: the
+	// refusal needs only the validated configuration and the build tags, so
+	// it comes before node seal resolution and storage initialization (which
+	// can wait on an operator's unseal) and before the backend-PIN step
+	// (which would ask for a PIN it could not use).
+	if err := s.refusePKCS11NotCompiledIn(); err != nil {
+		cancel()
+		return nil, &ErrServiceInit{Service: "backends", Err: err}
+	}
+	// So is any other backend the configuration uses that is not compiled in,
+	// whichever key names it.
+	if err := refuseBackendsNotCompiledIn(cfg); err != nil {
+		cancel()
+		return nil, &ErrServiceInit{Service: "backends", Err: err}
+	}
+
+	// Apply the configured weak-hash policy to pkg/types, after the refusals
+	// above: the policy is process-wide, so a refused configuration must not
+	// change it for a service already running in this process. This is the
 	// composition root: pkg/types refuses the collision-broken digests until
 	// something applies a configuration, so a deployment that needs SHA-1/MD5
 	// for legacy interop or PKCS#11 conformance gets them only by setting
@@ -645,6 +917,13 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 	// blob over every transport and each of them turns it into a decryption
 	// oracle. FIPS mode ignores the request on the same terms.
 	types.SetAllowLegacyKeyWrap(cfg.Crypto.AllowLegacyKeyWrap)
+
+	// The metrics package collects unless it is told not to. The embedded node
+	// serves requests before Start, so the switch goes off here;
+	// initializeMetrics turns it on for a server with metrics.enabled.
+	if !cfg.Metrics.Enabled {
+		metrics.Disable()
+	}
 
 	// Log the resulting posture so which algorithms this process will perform is
 	// unambiguous in the operator's logs, and name the digests when the operator
@@ -673,24 +952,6 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 			"blob under these mechanisms, so an unwrap success is not evidence the blob came from "+
 			"this service",
 			slog.Any("admitted_key_wrap", types.LegacyKeyWrapNames()))
-	}
-
-	// Create context with cancellation
-	ctx, cancel := context.WithCancel(context.Background())
-
-	s := &Server{
-		config:       cfg,
-		keyProviders: make(map[string]types.KeyProvider),
-		backends:     make(map[string]xkms.Backend),
-		logger:       logger,
-		ctx:          ctx,
-		cancel:       cancel,
-		shutdownCh:   make(chan struct{}),
-	}
-
-	// Apply construction options before any subsystem initializes.
-	for _, opt := range opts {
-		opt(s)
 	}
 
 	// Decide whether the qrdb node's own barrier encrypts the data plane (the
@@ -724,7 +985,15 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 	// node's barrier (s.barrier) is unsealed and adopted.
 	if err := s.initializeQRDBStorage(); err != nil {
 		cancel()
-		return nil, releaseOnBootFailure(&ErrServiceInit{Service: "qrdb storage", Err: err}, s.closeQRDBStorage)
+		initErr := &ErrServiceInit{Service: "qrdb storage", Err: err}
+		// A boot context that ended the sealed wait is a shutdown, not a
+		// boot failure: release what was built and report it distinctly.
+		// A boot-completion failure keeps its own path (the node is adopted
+		// for the failed-boot listener).
+		if _, completion := BootCompletionFailure(initErr); !completion && s.bootCtx != nil && s.bootCtx.Err() != nil {
+			return nil, releaseOnBootCancel(initErr, s.closeQRDBStorage)
+		}
+		return nil, releaseOnBootFailure(initErr, s.closeQRDBStorage)
 	}
 
 	// abortAfterStorage undoes initializeQRDBStorage when a later start-up
@@ -764,9 +1033,28 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 	// KMS secret key, Azure Key Vault client secret, Vault token), which
 	// could not resolve here before this reorder. See resolveConfigSecrets
 	// for what this does and does not cover.
+	// The backend PIN policy checks that need no secret run first (#2262):
+	// a refused strategy never waits on a PIN reference resolution cannot
+	// serve. An interrupted TPM custody migration of the PIN is completed
+	// before, so resolution finds credential://name.
+	if err := s.recoverBackendPINCustody(s.ctx); err != nil {
+		abortAfterStorage("backend PIN custody recovery")
+		return nil, &ErrServiceInit{Service: "backend PIN custody recovery", Err: err}
+	}
+	if err := s.backendPINPolicyPreflight(); err != nil {
+		abortAfterStorage("backend PIN strategy")
+		return nil, &ErrServiceInit{Service: "backend PIN strategy", Err: err}
+	}
 	if err := s.resolveConfigSecrets(); err != nil {
 		abortAfterStorage("config secret resolution")
 		return nil, &ErrServiceInit{Service: "config secret resolution", Err: err}
+	}
+
+	// Resolve the backend PIN strategy (#2262) beside the secret registry:
+	// a refused resolution stops start-up (fail closed).
+	if err := s.resolveBackendPIN(); err != nil {
+		abortAfterStorage("backend PIN strategy")
+		return nil, &ErrServiceInit{Service: "backend PIN strategy", Err: err}
 	}
 
 	// Initialize backends
@@ -867,6 +1155,13 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		return nil, &ErrServiceInit{Service: "trust root store", Err: err}
 	}
 
+	// Initialize the paired-device registry behind the device:* verbs
+	if err := s.initializeDeviceRegistry(); err != nil {
+		cancel()
+		s.closeBackends()
+		return nil, &ErrServiceInit{Service: "device registry", Err: err}
+	}
+
 	// Initialize the key-policy record store
 	if err := s.initializeKeyPolicyStore(); err != nil {
 		cancel()
@@ -874,10 +1169,16 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		return nil, &ErrServiceInit{Service: "key policy store", Err: err}
 	}
 
+	// Initialize the crypto-agility policy store
+	if err := s.initializeCryptoPolicyStore(); err != nil {
+		cancel()
+		s.closeBackends()
+		return nil, &ErrServiceInit{Service: "crypto policy store", Err: err}
+	}
+
 	// Build the attestation Verifier's tenant-scoped store and Appraiser;
 	// the XKMSService composition below wires it.
-	appraiserService, _ := xkms.Get()
-	attestationAppraiser, err := s.buildAttestationAppraiser(appraiserService)
+	attestationAppraiser, err := s.buildAttestationAppraiser(s.ownService)
 	if err != nil {
 		cancel()
 		s.closeBackends()
@@ -911,6 +1212,13 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		s.closeBackends()
 		return nil, &ErrServiceInit{Service: "CA", Err: err}
 	}
+	// The CA's TPM endorsement intermediate, once the CA is loaded, is the
+	// one the attestation appraiser classes EKs under as platform-rooted.
+	if err := s.setEndorsementIntermediate(attestationAppraiser); err != nil {
+		cancel()
+		s.closeBackends()
+		return nil, &ErrServiceInit{Service: "attestation appraiser", Err: err}
+	}
 
 	// Initialize hardware auth-factor registry (PIV, PKCS#11, FIDO2, mTLS)
 	if err := s.initializeFactorRegistry(); err != nil {
@@ -931,34 +1239,25 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 	// It is idempotent, so every start and every node of a cluster runs it, and
 	// it is fatal: a daemon whose bootstrap did not happen surfaces later as an
 	// unexplained authentication failure rather than as the missing bootstrap.
-	if err := s.runFirstBoot(ctx); err != nil {
+	if err := s.provisionTenantCAKeysThenFirstBoot(ctx); err != nil {
 		cancel()
 		s.closeBackends()
 		return nil, &ErrServiceInit{Service: "first-boot", Err: err}
 	}
 
-	// Wire all subsystems into the XKMSService singleton so it implements
-	// the full embedded.XKMSServicer interface for in-process SDK access.
-	// The resolved service is also captured on the server so the transport
-	// constructors receive it via dependency injection.
-	if svc, err := xkms.Get(); err == nil {
+	// Wire all subsystems into the server's own XKMSService so it implements
+	// the full embedded.XKMSServicer interface for in-process SDK access
+	// (through the singleton, when the server installed it there). The
+	// service is also captured on the server so the transport constructors
+	// receive it via dependency injection.
+	if svc := s.ownService; svc != nil {
 		// The store-backed features publish through the same compose path an
 		// embedding host's module uses. The tenant password manager is built
 		// before the service is published so the REST surface (which reads
 		// s.passwordManager) never observes it half-composed.
 		stores := s.composedStores()
 
-		// Published under the lock: with the unified API server enabled the
-		// embedded node serves module RPCs concurrently with this
-		// composition, and the module resolver reads the reference through
-		// XKMSService.
-		s.mu.Lock()
-		s.xkmsService = svc
-		s.mu.Unlock()
-		// The service shares the transports' Authorizer for the decisions
-		// made below the route gate (XKMSService.AuthorizeCaller).
-		// A nil Authorizer means RBAC is disabled, as it does there.
-		svc.SetAuthorizer(s.rbacAuthorizer)
+		s.wireServiceAuthorization(svc)
 		// Those decisions are audited on the transports' sink.
 		svc.SetAuditLogger(s.auditLogger)
 		// Tenant-scoped client certificates the CA signs carry their
@@ -966,6 +1265,16 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		// form qrdb's certificate-to-tenant rule reads (go-xkms#1240).
 		svc.SetSPIFFETrustDomain(s.TrustDomain())
 		stores.Wire(svc)
+		// Published under the lock, and only once the stores, the key-use
+		// policy store and audit sink among them, are wired: with the
+		// unified API server enabled the embedded node serves module RPCs
+		// concurrently with this composition, and the module resolver reads
+		// the reference through XKMSService. A request that reached the
+		// service before its key policies were wired could be admitted
+		// unchecked.
+		s.mu.Lock()
+		s.xkmsService = svc
+		s.mu.Unlock()
 		if s.tokenIssuer != nil {
 			// So DisableUser/DeleteUser can revoke every refresh-token
 			// session an affected account holds the moment the lifecycle
@@ -976,8 +1285,15 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		if s.webauthnService != nil {
 			svc.SetWebAuthn(s.webauthnService)
 		}
+		if s.webauthnTenants != nil {
+			svc.SetWebAuthnTenants(s.webauthnTenants)
+		}
 		if s.passwordStore != nil && s.qrdbClient != nil {
 			svc.SetUserClients(s.qrdbClient.Users(), s.qrdbClient.Roles())
+			svc.SetCeremonyUsers(s.ceremonyUsers())
+			if node := s.qrdbNode; node != nil {
+				svc.SetFirstAdminUsers(nodeFirstAdminUsers(node))
+			}
 		}
 		if s.pkcs11StateStore != nil {
 			svc.SetPKCS11StateStore(s.pkcs11StateStore)
@@ -986,18 +1302,27 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 			svc.SetEscrowRegistry(s.escrowRegistry)
 		}
 		s.wirePeerEvidenceCollector(svc)
+		s.wireDEKStatus(svc)
+		svc.SetTenantCAKeys(s.TenantCAKeys())
+		s.bindKeyWrap(svc)
 		// Wire leader-endpoint resolution for not-leader redirects. Only
 		// attach the live qrdb cluster client when clustering is enabled; a
 		// standalone node leaves it nil and has no redirect target. The shard
 		// comes from operator cluster config.
 		if s.qrdbClient != nil && s.config.Cluster.Enabled {
-			svc.SetClusterClient(&clusterClientAdapter{cluster: s.qrdbClient.Cluster()}, s.config.Cluster.ShardID)
+			svc.SetClusterClient(&clusterClientAdapter{
+				cluster:     s.qrdbClient.Cluster(),
+				callContext: s.systemServiceContext(),
+			}, s.config.Cluster.ShardID)
 		} else {
 			svc.SetClusterClient(nil, s.config.Cluster.ShardID)
 		}
 		if s.tenantService != nil {
 			svc.SetTenantService(s.tenantService)
 		}
+		// The credential strategy status reports the backend PIN strategy
+		// (#2262).
+		svc.SetBackendPINStrategy(s.BackendPINStrategy)
 		// The enrollment-invitation store (go-xkms#1294 part B) is built and
 		// wired through composedStores()/compose.Stores.Wire above, the same
 		// one construction path (pkg/compose.BuildInviteStore) an embedding
@@ -1082,6 +1407,9 @@ func (s *Server) composedStores() *compose.Stores {
 		}
 	}
 	s.buildOIDCCredentials()
+	s.mu.RLock()
+	devices := s.deviceRegistry
+	s.mu.RUnlock()
 	stores := &compose.Stores{
 		PasswordStore:   s.passwordStore,
 		PasswordManager: s.passwordManager,
@@ -1092,7 +1420,10 @@ func (s *Server) composedStores() *compose.Stores {
 		TPMPolicies:     s.tpmPolicies,
 		KeyVersions:     s.keyVersions,
 		TrustRoots:      s.trustRoots,
+		Devices:         devices,
 		KeyPolicies:     s.keyPolicies,
+		KeyUseAudit:     s.auditLogger,
+		CryptoPolicies:  s.cryptoPolicies,
 		OIDCCredentials: s.oidcCredentials,
 	}
 	if invite, err := compose.BuildInviteStore(s.createStorage); err != nil {
@@ -1227,7 +1558,13 @@ func (s *Server) initializeBackends() error {
 		return &ErrBackendInit{Backend: "TPM2", Err: err}
 	}
 
-	if err := s.initPKCS11Backend(); err != nil {
+	// With a backend PIN strategy (#2262) the PKCS#11 backend starts here,
+	// after unseal, with the held PIN (manual waits for UnsealBackendPIN).
+	if s.backendPIN != nil {
+		if err := s.startPKCS11AfterUnseal(); err != nil {
+			return err
+		}
+	} else if err := s.initPKCS11Backend(); err != nil {
 		return &ErrBackendInit{Backend: "PKCS#11", Err: err}
 	}
 
@@ -1249,6 +1586,10 @@ func (s *Server) initializeBackends() error {
 
 	if err := s.initPhoneBackend(); err != nil {
 		return &ErrBackendInit{Backend: "phone", Err: err}
+	}
+
+	if err := s.initIMXEdgeLockBackend(); err != nil {
+		return &ErrBackendInit{Backend: "i.MX EdgeLock", Err: err}
 	}
 
 	// FROST initializes last: backends.frost.secret_backend names one of the
@@ -1311,20 +1652,23 @@ func (s *Server) initializeKeyStore() error {
 	defaultBackend := xkms.ResolveDefaultBackend(configuredDefault, s.backends)
 	s.defaultBackendName = defaultBackend
 
-	// Initialize the global xkms service with the keystores. The resolved
-	// service is captured on the server in New() and injected into every
-	// transport constructor; the singleton exists for embedded SDK access.
+	// Build the server's own xkms service over its keystores. New() wires
+	// every subsystem into it and injects it into every transport
+	// constructor. It becomes the process-wide service (for embedded SDK
+	// access) only when no other module installed one first; when one is
+	// installed the server serves its own beside it and never wires into,
+	// releases or closes the other module's.
 	serviceConfig := &xkms.ServiceConfig{
 		Backends:       s.backends,
 		DefaultBackend: defaultBackend,
 	}
-	_, noService := xkms.Get()
-	if err := xkms.Initialize(serviceConfig); err != nil {
+	svc, err := xkms.NewService(serviceConfig)
+	if err != nil {
 		return &ErrServiceInit{Service: "xkms service", Err: err}
 	}
-	if noService != nil {
-		// No service before this call: the one Initialize built is ours.
-		s.initializedService, _ = xkms.Get()
+	s.ownService = svc
+	if xkms.Install(svc) {
+		s.initializedService = svc
 	}
 
 	s.logger.Info("xKMS service initialized",
@@ -1349,7 +1693,7 @@ func (s *Server) initializeAuthentication() error {
 	// before publishing. Decorators add acceptance paths on top of the
 	// configured authenticator; they never replace it with a weaker one.
 	if s.authDecorator != nil {
-		s.authenticator = s.authDecorator(s.authenticator)
+		s.authenticator = s.authDecorator(s.authenticator, s.decoratorUsers())
 		s.logger.Info("Authenticator decorated", slog.String("name", s.authenticator.Name()))
 	}
 	// Publish on every success path. buildAuthenticator assigns s.authenticator
@@ -1605,6 +1949,35 @@ func (s *Server) initializeWebAuthnService() error {
 		return &ErrServiceInit{Service: "webauthn service", Err: err}
 	}
 	s.webauthnService = svc
+	// Tenant-aware login (go-xkms#2319): every known tenant gets its own
+	// relying party, built on first use; the tenant lookup reads the
+	// composed XKMSService, so a login before composition (or with no
+	// tenant directory, as in remote datastore mode) fails closed.
+	router, err := rest.BuildWebAuthnTenantRouter(rest.WebAuthnTenantRouterParams{
+		Service: rest.WebAuthnServiceParams{
+			Config:      s.webauthnConfig,
+			QRDBClient:  ds.Client(),
+			DAOFactory:  ds.DAOFactory(),
+			TenantID:    webAuthnSystemTenant,
+			TokenIssuer: s.tokenIssuer,
+			Logger:      s.logger,
+			AuditLogger: s.auditLogger,
+		},
+		System: svc,
+		TenantExists: func(ctx context.Context, tenantID string) (bool, error) {
+			x := s.XKMSService()
+			if x == nil {
+				return false, xkms.ErrTenantServiceNotConfigured
+			}
+			return x.WebAuthnTenantExists(ctx, tenantID)
+		},
+		TenantUsers:       s.ceremonyUsers(),
+		TenantCredentials: s.tenantCredentialFactory,
+	})
+	if err != nil {
+		return &ErrServiceInit{Service: "webauthn tenant router", Err: err}
+	}
+	s.webauthnTenants = router
 	s.logger.Info("WebAuthn service initialized", "rp_id", s.webauthnConfig.RPID)
 	return nil
 }
@@ -1615,6 +1988,45 @@ func (s *Server) serviceCallContext() webauthn.CallContext {
 		return nil
 	}
 	return s.qrdbNode.ServiceContext
+}
+
+// refreshStoreCallContext binds refresh-record calls to the system storage
+// context, whatever tenant the request targets; nil without an embedded node.
+func (s *Server) refreshStoreCallContext() rest.CallContextFunc {
+	if s.qrdbNode == nil {
+		return nil
+	}
+	return rest.CallContextFunc(s.systemServiceContext())
+}
+
+// refreshUserCallContext binds a refresh's user re-check to the refresh
+// token's tenant, never the request's, on the embedded node's service
+// context. Without an embedded node there is no binder and nil is returned:
+// on a remote go-qrdb refresh is refused (initializeTokenIssuer).
+func (s *Server) refreshUserCallContext() func(context.Context, string) (context.Context, error) {
+	if s.qrdbNode == nil {
+		return nil
+	}
+	bind := s.qrdbNode.ServiceContext
+	return func(ctx context.Context, tenantID string) (context.Context, error) {
+		return bind(qrdbsdk.ContextWithTenant(ctx, tenantID))
+	}
+}
+
+// tenantCredentialFactory returns the DAO factory over a tenant's own store
+// behind its tenant barrier, which the tenant's relying party stores its
+// credentials in (go-xkms#2319). Without a tenant store resolver no tenant
+// relying party is built.
+func (s *Server) tenantCredentialFactory(tenantID string) (*qrdbsdk.DAOFactory, error) {
+	stores := s.tenantStores
+	if stores == nil {
+		return nil, ErrWebAuthnNoTenantStores
+	}
+	kv, err := stores.Resolve(context.Background(), tenantID)
+	if err != nil {
+		return nil, err
+	}
+	return qrdbsdk.NewDAOFactory(func(uint64) qrdbsdk.KVStore { return kv }), nil
 }
 
 // initializeAuthorization sets up the authorization subsystem. All transports
@@ -1675,6 +2087,13 @@ func (s *Server) initializeAuditLogger() error {
 		return nil
 	}
 
+	// No hosted node, but the host brought its logger; the host closes it.
+	if s.hostAuditLogger != nil {
+		s.auditLogger = s.hostAuditLogger
+		s.logger.Info("Audit logging routed to the host's audit logger")
+		return nil
+	}
+
 	// No hosted node (non-qrdb storage backend): audit still lands on a
 	// tamper-evident chain — go-qrdb's file logger, the same record shape —
 	// never a silent no-op. A deployment with no storage path at all has
@@ -1727,23 +2146,65 @@ func (s *Server) QRDBUserStore() *auth.QRDBUserStore {
 	if s.qrdbNode == nil {
 		return auth.NewQRDBUserStore(s.qrdbClient.Users())
 	}
-	return auth.NewQRDBServiceUserStore(nodeCertUsers{node: s.qrdbNode})
+	return auth.NewNodeServiceUserStore(nodeCertUsers(s.qrdbNode))
 }
 
-// nodeCertUsers resolves certificates through the embedded node's user
-// service, read at each lookup: the node publishes the service only once it
-// has completed boot, which a sealed node does after it is unsealed.
-type nodeCertUsers struct {
-	node *qrdbnode.Node
-}
-
-// UserByCertThumbprint resolves thumbprint in the tenant ctx names.
-func (n nodeCertUsers) UserByCertThumbprint(ctx context.Context, thumbprint string) (*qrdbsdk.User, error) {
-	users := n.node.UserService()
-	if users == nil {
-		return nil, ErrQRDBNodeNotServing
+// nodeCertUsers returns the embedded node's user service, read at each
+// lookup: the node publishes the service only once it has completed boot,
+// which a sealed node does after it is unsealed. A lookup before then fails
+// with ErrQRDBNodeNotServing. A module host passes the same function as
+// rest.HostConfig.CertUserService.
+func nodeCertUsers(node *qrdbnode.Node) func() auth.CertUserResolver {
+	return func() auth.CertUserResolver {
+		users := node.UserService()
+		if users == nil {
+			return nil
+		}
+		return users
 	}
-	return users.UserByCertThumbprint(ctx, thumbprint)
+}
+
+// ceremonyUsers returns the function giving the tenant-confined user
+// client the login and invitation ceremonies of a tenant use; nil without
+// an embedded node. The node and client are captured here, when the
+// callback is wired, as the storage-context binder captures its node:
+// the callback runs while requests are served, and stopQRDBNode clears
+// s.qrdbNode and s.qrdbClient before the node drains its listener, so
+// reading those fields per call would race with shutdown.
+func (s *Server) ceremonyUsers() func(tenantID string) qrdbtransport.UserClient {
+	node, client := s.qrdbNode, s.qrdbClient
+	if node == nil || client == nil {
+		return nil
+	}
+	return ceremonyUsersOf(node, client.Users())
+}
+
+// ceremonyUsersOf builds the ceremony user clients over a captured node
+// and fallback user client.
+func ceremonyUsersOf(node *qrdbnode.Node, fallback qrdbtransport.UserClient) func(tenantID string) qrdbtransport.UserClient {
+	return func(tenantID string) qrdbtransport.UserClient {
+		return auth.NewCeremonyUsers(tenantID, func() auth.CeremonyUserService {
+			users := node.UserService()
+			if users == nil {
+				return nil
+			}
+			return users
+		}, fallback)
+	}
+}
+
+// nodeFirstAdminUsers returns the embedded node's user service, read at each
+// tenant create, as the one a new tenant's first admin is created through;
+// it gives nil while the node has not published the service. The node is
+// captured at wiring, as ceremonyUsers captures it.
+func nodeFirstAdminUsers(node *qrdbnode.Node) func() xkms.FirstAdminUserService {
+	return func() xkms.FirstAdminUserService {
+		users := node.UserService()
+		if users == nil {
+			return nil
+		}
+		return users
+	}
 }
 
 // initializeKeyVersionStore builds the key-version record store through
@@ -1783,6 +2244,26 @@ func (s *Server) initializeTrustRootStore() error {
 	return nil
 }
 
+// initializeDeviceRegistry builds the paired-device registry
+// (compose.BuildDeviceRegistry, the path an embedding host's module takes)
+// over the devicereg.DatabaseName database. The service's device:* verbs and
+// the phone backend's per-request device check share this one registry.
+func (s *Server) initializeDeviceRegistry() error {
+	daos, err := s.daoFactory(devicereg.DatabaseName)
+	if err != nil {
+		return err
+	}
+	reg, err := compose.BuildDeviceRegistry(daos)
+	if err != nil {
+		return &ErrStorageCreate{Resource: "device registry storage", Err: err}
+	}
+	s.mu.Lock()
+	s.deviceRegistry = reg
+	s.mu.Unlock()
+	s.logger.Info("xkms feature on", "feature", compose.FeatureDevices)
+	return nil
+}
+
 // initializeKeyPolicyStore builds the key-policy record store through
 // compose.BuildKeyPolicyStore over its database on the server's datastore.
 // The key-management RPCs and the policy check on every key use need it, so
@@ -1798,6 +2279,24 @@ func (s *Server) initializeKeyPolicyStore() error {
 	}
 	s.keyPolicies = store
 	s.logger.Info("xkms feature on", "feature", compose.FeatureKeyPolicies)
+	return nil
+}
+
+// initializeCryptoPolicyStore builds the crypto-agility policy store over
+// the embedded node's service principal. Every key verb checks its policies
+// (SPEC crypto-agility), so it is always built: a daemon that cannot open
+// it does not start, rather than serve every key unrestricted.
+func (s *Server) initializeCryptoPolicyStore() error {
+	daos, err := s.daoFactory(policystore.DatabaseName)
+	if err != nil {
+		return err
+	}
+	store, err := compose.BuildCryptoPolicyStore(daos)
+	if err != nil {
+		return &ErrStorageCreate{Resource: "crypto policy storage", Err: err}
+	}
+	s.cryptoPolicies = store
+	s.logger.Info("xkms feature on", "feature", compose.FeatureCryptoPolicies)
 	return nil
 }
 
@@ -1892,10 +2391,34 @@ func (s *Server) detachAEADNonceStore() {
 	s.aeadNonceStoreAttached = false
 }
 
+// nodeCredentialService returns the embedded go-qrdb node's credential
+// service, or nil when no node is hosted in-process.
+func (s *Server) nodeCredentialService() qrdbsdk.ServiceCredentialServicer {
+	if s.qrdbNode == nil {
+		return nil
+	}
+	svcs := s.qrdbNode.Services()
+	if svcs == nil || svcs.Credential == nil {
+		return nil
+	}
+	return svcs.Credential
+}
+
 // initializeCredentialService initializes the credential management service
 // for sealing/unsealing backend credentials (PKCS#11 User PIN, TPM2 auth, etc.)
 func (s *Server) initializeCredentialService() error {
-	svc, err := compose.BuildCredentialService(s.logger, s.config.Credentials.SealStrategy, s.platformStore, s.barrier)
+	var (
+		svc *credentialspkg.Service
+		err error
+	)
+	if nodeCreds := s.nodeCredentialService(); nodeCreds != nil && s.config.Credentials.SealStrategy == credentialspkg.StrategyBarrier {
+		// The embedded node owns the barrier-strategy records (see
+		// credentialspkg.NewNodeBacked): writing them to s.barrier directly
+		// loses them at the node's next boot.
+		svc, err = credentialspkg.NewNodeBacked(context.Background(), nodeCreds)
+	} else {
+		svc, err = compose.BuildCredentialService(s.logger, s.config.Credentials.SealStrategy, s.platformStore, s.barrier)
+	}
 	if err != nil {
 		return &ErrServiceInit{Service: "credential service", Err: err, Sentinel: ErrCredentialServiceFailed}
 	}
@@ -2024,6 +2547,7 @@ func (s *Server) createJWTAuthenticator() (*auth.JWTAuthenticator, error) {
 		pubKey   interface{}
 		issuer   string
 		audience []string
+		external bool
 	)
 
 	switch {
@@ -2042,6 +2566,7 @@ func (s *Server) createJWTAuthenticator() (*auth.JWTAuthenticator, error) {
 		pubKey = parsed
 		issuer = s.config.Auth.JWT.Issuer
 		audience = s.config.Auth.JWT.Audience
+		external = true
 
 	case s.tokenIssuer != nil:
 		pubKey = s.tokenIssuer.PublicKey()
@@ -2053,10 +2578,11 @@ func (s *Server) createJWTAuthenticator() (*auth.JWTAuthenticator, error) {
 	}
 
 	return auth.NewJWTAuthenticator(&auth.JWTConfig{
-		PublicKey:  pubKey,
-		Issuer:     issuer,
-		Audience:   audience,
-		HeaderName: "Authorization",
+		PublicKey:      pubKey,
+		Issuer:         issuer,
+		Audience:       audience,
+		HeaderName:     "Authorization",
+		ExternalIssuer: external,
 	})
 }
 
@@ -2209,6 +2735,27 @@ func (s *Server) initializeHealth() error {
 	return nil
 }
 
+// transparencyLog returns the appender the CA writes its transparency-log
+// entries through: the node's verifiable logs of the system tenant, signed
+// by the CA key headSignerProvider resolves. It is nil, and the CA appends
+// nothing, when the node has no verifiable-log service (built without
+// qrdb_vlog) or no head signer.
+func (s *Server) transparencyLog() tlog.Appender {
+	if s.qrdbClient == nil || s.qrdbNode == nil || s.headSignerProvider == nil {
+		return nil
+	}
+	if svcs := s.qrdbNode.Services(); svcs == nil || svcs.Log == nil {
+		return nil
+	}
+	return tlog.NewNodeAppender(s.qrdbClient, tlog.NodeAppenderConfig{
+		Tenant: qrdbsdk.SystemTenantID,
+		Keys:   s.headSignerProvider,
+		// The CA's log writes are xkms's own, as its storage is: they run
+		// as the node's service principal.
+		Context: s.qrdbNode.ServiceContext,
+	})
+}
+
 // initializeCA creates and initializes a Certificate Authority from config.
 // If config.CA is nil, the CA is not configured and initialization is skipped.
 // On first startup (no existing CA data), Init() creates new root/intermediate certificates.
@@ -2224,7 +2771,16 @@ func (s *Server) initializeCA() error {
 	if len(s.config.CA.Identity) == 0 {
 		return ErrCANoIdentities
 	}
+	// The TLS server certificate lives in the issuing identity's backend
+	// under an offline root, which has no key here (#3403, #3405):
+	// buildTLSConfig reads it from the selected issuing identity, so the
+	// bootstrap writes it there too.
 	keystoreType := s.config.CA.Identity[0].GetStoreType()
+	if s.config.CA.Identity[0].IsOfflineRoot() {
+		if issuing := s.config.CA.IssuingIdentity(); issuing != nil {
+			keystoreType = issuing.GetStoreType()
+		}
+	}
 	var clusterBackend xkms.Backend
 	if s.clusterCAKeyStrategy != nil {
 		// Cluster-ACME mode: the cluster CA key custody strategy resolves this
@@ -2276,14 +2832,25 @@ func (s *Server) initializeCA() error {
 	if err != nil {
 		return &ErrCAInit{Operation: "open CA database", Err: err}
 	}
+	issuanceLog, unlogged, err := s.caIssuanceLog()
+	if err != nil {
+		return &ErrCAInit{Operation: "open CA issuance log", Err: err}
+	}
 	trustedCA, err := compose.BuildCA(s.ctx, compose.CAParams{
 		Config:          s.config.CA,
 		DAOs:            daos,
 		Storage:         s.caStorage,
 		BackendForStore: backendForStore,
 		AuditLogger:     s.auditLogger,
+		TransparencyLog: s.transparencyLog(),
 		AdoptCertStore:  s.adoptStagedClusterCACerts,
 		Logger:          s.logger,
+		// Every certificate the node's CA issues has its cert-issued
+		// entry in the CA database's verifiable log (#2661); a build
+		// without the qrdb_vlog tag has none and issues through the
+		// internal opt-out, which BuildCA warns of.
+		IssuanceLog:      issuanceLog,
+		UnloggedIssuance: unlogged,
 	})
 	if err != nil {
 		return &ErrCAInit{Operation: "build CA", Err: err}
@@ -2293,11 +2860,17 @@ func (s *Server) initializeCA() error {
 
 	// The node was built before the CA, whose stores live in it: bind the
 	// TrustedCA as go-qrdb's cluster CA (Key A) now.
-	if s.clusterCAKeyProvider != nil {
-		if err := s.clusterCAKeyProvider.Bind(trustedCA); err != nil {
-			return &ErrCAInit{Operation: "bind cluster CA", Err: err}
+	if err := s.bindCAProviders(trustedCA); err != nil {
+		return err
+	}
+	// The CA's own certificates issued before the log could sign are
+	// logged now that the head signer is bound, not at the next issuance.
+	if flusher, ok := trustedCA.(interface{ FlushDeferredIssuance(context.Context) error }); ok {
+		if err := flusher.FlushDeferredIssuance(s.ctx); err != nil {
+			s.logger.Warn("Transparency log: deferred CA issuance entries not appended yet; the next issuance retries", "error", err)
 		}
 	}
+	s.flushPendingRevocations(trustedCA)
 
 	cn := s.config.CA.Identity[0].Subject.CommonName
 	s.logger.Info("CA initialized", "identity", cn)
@@ -2308,20 +2881,200 @@ func (s *Server) initializeCA() error {
 		// Boot-time issuance writes the key + certificate into the
 		// replicated store; on a cluster this races the initial leader
 		// election, so not-leader failures are retried (leader_retry.go).
-		if err := retryNotLeader(s.ctx, s.logger, "tls server certificate", func() error {
+		err := retryNotLeader(s.ctx, s.logger, "tls server certificate", func() error {
 			return s.ensureTLSServerCert(trustedCA, keystoreType)
-		}); err != nil {
+		})
+		if errors.Is(err, ca.ErrAwaitingIssuedCA) {
+			// An offline root's hierarchy waits for its signed certificates
+			// (#3405): the daemon keeps running on the unified listener's
+			// bootstrap certificate so the operator can reach `ca requests`
+			// and `ca import`, and the CA-issued server certificate is
+			// issued and swapped in once the import completes.
+			s.logger.Warn("CA awaits its offline-signed certificates; serving the bootstrap TLS certificate until they are imported",
+				slog.String("server_cn", s.config.TLS.ServerCN))
+			s.awaitIssuedTLSServerCert(trustedCA, keystoreType)
+			return nil
+		}
+		if err != nil {
 			return &ErrTLSCertOp{Operation: "ensure TLS server certificate", Err: err}
 		}
 		// Swap the CA-issued certificate into the unified API server's
 		// rotating provider; until now it served the bootstrap material.
 		if err := s.upgradeUnifiedTLSCert(trustedCA); err != nil {
-			s.logger.Warn("unified API server keeps serving the bootstrap TLS certificate",
+			// A transient failure must not leave the bootstrap certificate
+			// serving until restart (#3426): the worker retries.
+			s.logger.Warn("unified API server keeps serving the bootstrap TLS certificate; retrying",
 				slog.Any("error", err))
+			s.awaitIssuedTLSServerCert(trustedCA, keystoreType)
 		}
 	}
 
 	return nil
+}
+
+// flushPendingRevocations retries first after defaultRevocationLogRetryInterval
+// and then after twice the last wait, up to maxRevocationLogRetryInterval: a log
+// that stays unreachable is not asked forever at the first rate.
+const (
+	defaultRevocationLogRetryInterval = time.Minute
+	maxRevocationLogRetryInterval     = 15 * time.Minute
+)
+
+// nextRevocationLogRetry returns the wait that follows a failed try made after
+// wait.
+func nextRevocationLogRetry(wait time.Duration) time.Duration {
+	return min(2*wait, maxRevocationLogRetryInterval)
+}
+
+// flushPendingRevocations logs the revocations an earlier run recorded and did
+// not log. What the log does not take now is retried, ever less often, until
+// every entry is in it or the server shuts down: a claim a stopped run left
+// on a record lapses only minutes later, and the log may not be up yet.
+func (s *Server) flushPendingRevocations(trustedCA any) {
+	flusher, ok := trustedCA.(interface{ FlushPendingRevocations(context.Context) error })
+	if !ok {
+		return
+	}
+	err := flusher.FlushPendingRevocations(s.ctx)
+	if err == nil {
+		return
+	}
+	s.logger.Warn("Transparency log: revocation entries not appended yet; retrying", "error", err)
+	interval := s.revocationLogRetryInterval
+	if interval <= 0 {
+		interval = defaultRevocationLogRetryInterval
+	}
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		timer := time.NewTimer(interval)
+		defer timer.Stop()
+		for {
+			select {
+			case <-s.ctx.Done():
+				return
+			case <-timer.C:
+			}
+			if err := flusher.FlushPendingRevocations(s.ctx); err != nil {
+				if s.ctx.Err() != nil {
+					return
+				}
+				interval = nextRevocationLogRetry(interval)
+				s.logger.Warn("Transparency log: revocation entries not appended yet; retrying", "retry_in", interval, "error", err)
+				timer.Reset(interval)
+				continue
+			}
+			s.logger.Info("Transparency log: pending revocation entries appended")
+			return
+		}
+	}()
+}
+
+// defaultCAAwaitRetryInterval is the retry interval of awaitIssuedTLSServerCert.
+const defaultCAAwaitRetryInterval = 5 * time.Second
+
+// awaitIssuedTLSServerCert issues the CA-backed TLS server certificate once an
+// offline root's hierarchy is imported (#3405), then swaps it into the unified
+// listener, which serves its bootstrap certificate until then. It retries on
+// an interval until the provider has accepted the CA-issued certificate or the
+// server shuts down: a failed issuance and a failed installation are both
+// retried (#3426). The import itself, on this node or another, is what makes
+// the issuance succeed. Once installed, the CA bundle is published to its
+// consumers (GET /v1/ca/bootstrap, the Noise bootstrap listener).
+func (s *Server) awaitIssuedTLSServerCert(trustedCA ca.TrustedCA, keystoreType types.StoreType) {
+	interval := s.caAwaitRetryInterval
+	if interval <= 0 {
+		interval = defaultCAAwaitRetryInterval
+	}
+	ensure := s.ensureTLSCertFn
+	if ensure == nil {
+		ensure = s.ensureTLSServerCert
+	}
+	upgrade := s.upgradeTLSCertFn
+	if upgrade == nil {
+		upgrade = s.upgradeUnifiedTLSCert
+	}
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		issued := false
+		for {
+			select {
+			case <-s.ctx.Done():
+				return
+			case <-ticker.C:
+			}
+			if !issued {
+				err := ensure(trustedCA, keystoreType)
+				if errors.Is(err, ca.ErrAwaitingIssuedCA) {
+					continue
+				}
+				if err != nil {
+					s.logger.Warn("TLS server certificate not issued after the CA import; retrying",
+						slog.Any("error", err))
+					continue
+				}
+				issued = true
+			}
+			var bundle caBundleSource
+			if trustedCA != nil {
+				bundle = trustedCA
+			}
+			if err := upgrade(bundle); err != nil {
+				s.logger.Warn("unified API server keeps serving the bootstrap TLS certificate; retrying",
+					slog.Any("error", err))
+				continue
+			}
+			if !s.publishPendingCABundle() {
+				s.logger.Warn("CA bundle not yet published after the CA import; retrying")
+				continue
+			}
+			s.logger.Info("CA import complete: TLS server certificate issued",
+				slog.String("server_cn", s.config.TLS.ServerCN))
+			return
+		}
+	}()
+}
+
+// publishCAInstanceBundler publishes the CA's bundle to the REST bootstrap
+// route, the gRPC/Noise bundler and GET /v1/ca/bootstrap. It reports whether
+// a bundler was published.
+func (s *Server) publishCAInstanceBundler() bool {
+	bundler, err := newCAInstanceBundler(s.ca)
+	if err != nil {
+		s.logger.Warn("Failed to initialize CA bundler from CA instance", slog.Any("error", err))
+		return false
+	}
+	rest.SetCABundler(bundler)
+	s.grpcCABundler = bundler
+	s.bootstrapBundler.Store(bundler)
+	s.logger.Info("CA bundler initialized from CA instance")
+	return true
+}
+
+// publishPendingCABundle completes what Start deferred while the CA waited
+// for its offline import (#3426): it publishes the CA bundle and starts the
+// Noise bootstrap listener Start held back. Nothing is pending when Start
+// found the CA ready, or has not run yet (Start then publishes itself). It
+// reports false while the publication is still pending.
+func (s *Server) publishPendingCABundle() bool {
+	s.caReadyMu.Lock()
+	defer s.caReadyMu.Unlock()
+	if !s.caBundlePending {
+		return true
+	}
+	if s.ca == nil || !s.ca.IsInitialized() || !s.publishCAInstanceBundler() {
+		return false
+	}
+	s.caBundlePending = false
+	if s.noiseDeferred && s.ctx.Err() == nil {
+		s.noiseDeferred = false
+		s.wg.Add(1)
+		go s.startNoiseBootstrap()
+	}
+	return true
 }
 
 // caStorage opens the CA's named store (serials, revocations) for
@@ -2378,13 +3131,17 @@ func (s *Server) ensureTLSServerCert(xkmsCA tlsBootstrapCA, keystoreType types.S
 	retired := false
 	if existing, err := xkmsCA.TLSCertificate(s.ctx, attrs); err == nil {
 		leaf := tlsLeaf(existing)
-		if leaf != nil && certSANsMatch(leaf, dnsNames, ipAddrs) {
+		sansMatch := leaf != nil && presentsSANs(leaf, dnsNames, ipAddrs)
+		if sansMatch && tlsKeyMatchesLeaf(existing) {
 			s.logger.Info("TLS server certificate already exists", "cn", serverCN)
 			return nil
 		}
-		if leaf == nil {
+		switch {
+		case leaf == nil:
 			s.logger.Warn("TLS server certificate exists but carries no leaf to inspect; reissuing", "cn", serverCN)
-		} else {
+		case sansMatch:
+			s.logger.Warn("TLS server certificate exists but its key is another one; reissuing", "cn", serverCN)
+		default:
 			s.logger.Info("TLS server certificate no longer presents the configured SANs; reissuing",
 				"cn", serverCN, "have_dns", leaf.DNSNames, "want_dns", dnsNames)
 		}
@@ -2392,6 +3149,10 @@ func (s *Server) ensureTLSServerCert(xkmsCA tlsBootstrapCA, keystoreType types.S
 			return err
 		}
 		retired = true
+	}
+
+	if err := s.claimTLSServerKey(xkmsCA, serverCN, keystoreType); err != nil {
+		return err
 	}
 
 	s.logger.Info("Issuing TLS server certificate from CA", "cn", serverCN)
@@ -2428,11 +3189,21 @@ func (s *Server) ensureTLSServerCert(xkmsCA tlsBootstrapCA, keystoreType types.S
 		if gerr != nil {
 			return &ErrTLSCertOp{Operation: "retrieve existing TLS cert from CA certStore", Err: gerr}
 		}
-		if certSANsMatch(existing, dnsNames, ipAddrs) {
-			return s.syncExistingTLSCert(xkmsCA, serverCN, keystoreType)
+		if presentsSANs(existing, dnsNames, ipAddrs) {
+			if err := s.syncExistingTLSCert(xkmsCA, serverCN, keystoreType); err != nil {
+				return err
+			}
+			// The certificate is of use only with its key: a start that
+			// ended between issuance and adoption, or a wipe that spared
+			// the certificate alone, leaves it without one.
+			if loads, err := s.tlsServerCertLoads(xkmsCA, serverCN, keystoreType); err != nil || loads {
+				return err
+			}
+			s.logger.Warn("TLS server certificate in the CA certStore has no key or another one; reissuing", "cn", serverCN)
+		} else {
+			s.logger.Info("TLS server certificate in the CA certStore no longer presents the configured SANs; reissuing",
+				"cn", serverCN, "have_dns", existing.DNSNames, "want_dns", dnsNames)
 		}
-		s.logger.Info("TLS server certificate in the CA certStore no longer presents the configured SANs; reissuing",
-			"cn", serverCN, "have_dns", existing.DNSNames, "want_dns", dnsNames)
 		if err := s.retireTLSServerCert(xkmsCA, serverCN, keystoreType); err != nil {
 			return err
 		}
@@ -2441,6 +3212,9 @@ func (s *Server) ensureTLSServerCert(xkmsCA tlsBootstrapCA, keystoreType types.S
 	}
 	if err != nil {
 		return &ErrTLSCertOp{Operation: "issue TLS server certificate", Err: err}
+	}
+	if _, err := s.adoptTLSServerKey(xkmsCA, request.KeyAttributes, keystoreType); err != nil {
+		return err
 	}
 
 	// Store the issued cert in the backend's cert storage so that
@@ -2458,6 +3232,269 @@ func (s *Server) ensureTLSServerCert(xkmsCA tlsBootstrapCA, keystoreType types.S
 	return nil
 }
 
+// tlsServerBackend returns the backend that holds the TLS server certificate
+// and its key: the CA's own keystore, out of which the CA serves them. On a
+// cluster that is the replicated keystore of the cluster CA and not the node's
+// backend of the same store type, where a certificate would never be found
+// again.
+func (s *Server) tlsServerBackend(xkmsCA tlsBootstrapCA, keystoreType types.StoreType) (xkms.Backend, error) {
+	if backend := xkmsCA.KeyStore(); backend != nil {
+		return backend, nil
+	}
+	if backend := s.backends[string(keystoreType)]; backend != nil {
+		return backend, nil
+	}
+	return nil, &ErrBackendNotAvailable{Backend: string(keystoreType), Purpose: "TLS cert storage"}
+}
+
+// adoptTLSServerKey writes back the lost metadata record of the key attrs
+// names, for which the TLS server certificate was just issued. A remote key
+// service keeps that key through a wipe of the data directory and issuance
+// finds it there by name, but the TLS certificate is loaded through the
+// record: without it the server would present its bootstrap certificate for
+// good (go-xkms#3061). It reports whether the key has a record now: it was
+// not adopted when the CA's key is not in external custody, the backend
+// cannot adopt keys or the key service holds no such key, and none of these
+// is an error.
+func (s *Server) adoptTLSServerKey(xkmsCA tlsBootstrapCA, attrs *types.KeyAttributes, keystoreType types.StoreType) (bool, error) {
+	backend, err := s.tlsServerBackend(xkmsCA, keystoreType)
+	if err != nil {
+		return false, err
+	}
+	adopter, ok := backend.(types.KeyAdopter)
+	if !ok || attrs == nil || !s.takesOverKeys() {
+		return false, nil
+	}
+	err = adopter.AdoptKey(s.ctx, attrs)
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, backendpkg.ErrNotSupported), errors.Is(err, backendpkg.ErrKeyNotFound):
+		return false, nil
+	default:
+		return false, &ErrTLSCertOp{Operation: "adopt TLS server key", Err: err}
+	}
+}
+
+// takesOverKeys reports whether the selected CA identity keeps its key in
+// external custody. Only then does the server take over a key it has no
+// record of: two deployments in one cloud account would share it otherwise.
+func (s *Server) takesOverKeys() bool {
+	keys := s.config.CA.Identity[s.config.CA.SelectedCA].Keys
+	return len(keys) > 0 && keys[0] != nil && keys[0].Custody.IsExternal()
+}
+
+// claimTLSServerKey makes sure, unless the server takes over keys, that the
+// key issuance finds under the TLS server's name is this deployment's own. A
+// missing key is made here and not left to issuance, which would take a key
+// that another deployment makes in the meantime. Whoever made the key, the
+// record says whose it is, so it is asked for once more: a key service may
+// refuse a second key of the name or answer with the one it has, and another
+// node of this cluster may have been first.
+func (s *Server) claimTLSServerKey(xkmsCA tlsBootstrapCA, serverCN string, keystoreType types.StoreType) error {
+	backend, err := s.tlsServerBackend(xkmsCA, keystoreType)
+	if err != nil {
+		return err
+	}
+	if _, ok := backend.(types.KeyAdopter); !ok || s.takesOverKeys() {
+		return nil
+	}
+	candidates, err := s.tlsServerKeyCandidates(serverCN)
+	if err != nil {
+		return err
+	}
+	owned, err := s.ownsTLSServerKey(backend, candidates)
+	if err != nil || owned {
+		return err
+	}
+	_, createErr := backend.GenerateECDSA(s.ctx, tlsServerKeyAttributes(serverCN))
+	owned, err = s.ownsTLSServerKey(backend, candidates)
+	switch {
+	case err != nil:
+		return errors.Join(err, createErr)
+	case owned:
+		return nil
+	case createErr == nil:
+		createErr = backendpkg.ErrKeyNotFound
+	}
+	return &ErrTLSCertOp{Operation: "create TLS server key " + strconv.Quote(serverCN), Err: createErr}
+}
+
+// ownsTLSServerKey reports whether this deployment has a record of a TLS
+// server key under any of candidates; false means that there is no such key.
+// It fails when the key service holds one without a record here: a
+// certificate for it could never be loaded.
+func (s *Server) ownsTLSServerKey(backend xkms.Backend, candidates []*types.KeyAttributes) (bool, error) {
+	for _, attrs := range candidates {
+		if owned, err := s.ownsKey(backend, attrs); err != nil || owned {
+			return owned, err
+		}
+	}
+	return false, nil
+}
+
+// ownsKey is ownsTLSServerKey for the key attrs names. A lookup that fails
+// for another reason than a missing key is an error, but a backend that
+// cannot look a key up counts as having it.
+func (s *Server) ownsKey(backend xkms.Backend, attrs *types.KeyAttributes) (bool, error) {
+	_, err := backend.GetKey(s.ctx, attrs)
+	switch {
+	case err == nil, errors.Is(err, backendpkg.ErrNotSupported),
+		errors.Is(err, backendpkg.ErrOperationNotSupported), errors.Is(err, xkms.ErrNotSupported):
+		return true, nil
+	case !errors.Is(err, backendpkg.ErrKeyNotFound):
+		return false, &ErrTLSCertOp{Operation: "look up TLS server key " + strconv.Quote(attrs.CN), Err: err}
+	}
+	_, err = backend.Signer(s.ctx, attrs)
+	switch {
+	case errors.Is(err, backendpkg.ErrKeyNotFound):
+		return false, nil
+	case err != nil:
+		return false, &ErrTLSCertOp{Operation: "look up TLS server key " + strconv.Quote(attrs.CN), Err: err}
+	default:
+		return false, &ErrTLSCertOp{
+			Operation: "use TLS server key " + strconv.Quote(attrs.CN),
+			Err: &errs.Detail{
+				Err: backendpkg.ErrKeyAlreadyExists,
+				Detail: "the key service holds this key but this deployment has no record of it; " +
+					"set custody: external on the key of the selected CA identity to take it over, or set another tls.server_cn",
+			},
+		}
+	}
+}
+
+// tlsServerCertLoads reports whether the stored TLS server certificate loads
+// together with its own key, and adopts a key whose record is lost. False
+// means that the key or the certificate is gone, or that the key belongs to
+// another certificate, so only a new certificate helps. Every other failure
+// is an error: the key service may only be out of reach, and a certificate
+// whose key is intact must not be thrown away for that. The key may be any of
+// tlsServerKeyCandidates, so all of them have to fail.
+func (s *Server) tlsServerCertLoads(xkmsCA tlsBootstrapCA, serverCN string, keystoreType types.StoreType) (bool, error) {
+	candidates, err := s.tlsServerKeyCandidates(serverCN)
+	if err != nil {
+		return false, err
+	}
+	var failed []error
+	for _, attrs := range candidates {
+		loads, err := s.tlsServerCertLoadsWith(xkmsCA, attrs, keystoreType)
+		if loads {
+			return true, nil
+		}
+		failed = append(failed, err)
+	}
+	return false, errors.Join(failed...)
+}
+
+// tlsServerCertLoadsWith is tlsServerCertLoads for the key attrs names.
+func (s *Server) tlsServerCertLoadsWith(xkmsCA tlsBootstrapCA, attrs *types.KeyAttributes, keystoreType types.StoreType) (bool, error) {
+	cert, err := xkmsCA.TLSCertificate(s.ctx, attrs)
+	if err != nil {
+		adopted, adoptErr := s.adoptTLSServerKey(xkmsCA, attrs, keystoreType)
+		if adoptErr != nil {
+			return false, adoptErr
+		}
+		if !adopted {
+			return false, s.tlsServerCertGone(xkmsCA, attrs, keystoreType, err)
+		}
+		if cert, err = xkmsCA.TLSCertificate(s.ctx, attrs); err != nil {
+			return false, &ErrTLSCertOp{Operation: "load TLS server certificate with its key", Err: err}
+		}
+	}
+	return tlsKeyMatchesLeaf(cert), nil
+}
+
+// tlsServerCertGone returns nil when the backend proves that the TLS server
+// key attrs names or its certificate is gone, and otherwise loadErr, with which the
+// certificate failed to load, as an error. The CA reports a missing key and
+// an unreachable key service alike, so the backend itself is asked. Its key
+// lookup alone proves no loss: a backend over a remote key service reports a
+// missing local record as a missing key, before it asks the service.
+func (s *Server) tlsServerCertGone(xkmsCA tlsBootstrapCA, attrs *types.KeyAttributes, keystoreType types.StoreType, loadErr error) error {
+	backend, err := s.tlsServerBackend(xkmsCA, keystoreType)
+	if err != nil {
+		return err
+	}
+	_, cause := backend.GetKey(s.ctx, attrs)
+	if cause != nil {
+		// The signer asks where the key is held, and says what a backend may
+		// hide about why it cannot read the key.
+		_, signErr := backend.Signer(s.ctx, attrs)
+		switch {
+		case errors.Is(signErr, backendpkg.ErrKeyNotFound), errors.Is(signErr, backenderr.ErrKeyDestroyed):
+			return nil
+		case signErr == nil && errors.Is(cause, backendpkg.ErrKeyNotFound):
+			cause = &errs.Detail{Err: cause, Detail: "the key exists but this deployment has no record of it"}
+		}
+		cause = errors.Join(cause, signErr)
+	} else if _, cause = backend.GetCert(s.ctx, attrs.CN); errors.Is(cause, xkms.ErrCertNotFound) ||
+		errors.Is(cause, certstore.ErrCertNotFound) || errors.Is(cause, storage.ErrNotFound) || errors.Is(cause, os.ErrNotExist) {
+		return nil
+	}
+	return &ErrTLSCertOp{Operation: "load TLS server certificate with its key", Err: errors.Join(loadErr, cause)}
+}
+
+// tlsServerKeyCandidates returns the attributes the key of the TLS server
+// certificate may be held under, in the order loadCATLSServerCert tries them:
+// those the server issues with and, for a key an operator made, those of the
+// CA's key. An identity without a key configuration names no second one.
+func (s *Server) tlsServerKeyCandidates(serverCN string) ([]*types.KeyAttributes, error) {
+	candidates := []*types.KeyAttributes{tlsServerKeyAttributes(serverCN)}
+	keys := s.config.CA.Identity[s.config.CA.SelectedCA].Keys
+	if len(keys) == 0 || keys[0] == nil {
+		return candidates, nil
+	}
+	attrs, err := s.operatorTLSServerKeyAttributes(serverCN)
+	if err != nil {
+		return nil, &ErrTLSCertOp{Operation: "build TLS key attributes from CA config", Err: err}
+	}
+	return append(candidates, attrs), nil
+}
+
+// operatorTLSServerKeyAttributes names a TLS server key an operator made: it
+// has the attributes of the CA's key under the server's name.
+func (s *Server) operatorTLSServerKeyAttributes(serverCN string) (*types.KeyAttributes, error) {
+	identity := s.config.CA.Identity[s.config.CA.SelectedCA]
+	attrs, err := types.KeyAttributesFromConfig(s.ctx, identity.Keys[0])
+	if err != nil {
+		return nil, err
+	}
+	attrs.CN = serverCN
+	attrs.StoreType = identity.GetStoreType()
+	attrs.KeyType = types.KeyTypeTLS
+	// The handle is where the CA's own key is kept: a lookup that carried it
+	// would sign the handshake with the CA key.
+	attrs.TPMAttributes = nil
+	return attrs, nil
+}
+
+// tlsServerKeyAttributes names the key of the TLS server certificate the way
+// the CA does when it issues for a request without key attributes, as
+// ensureTLSServerCert's is. A software key is stored under all of them, so a
+// lookup by name alone does not find it.
+func tlsServerKeyAttributes(serverCN string) *types.KeyAttributes {
+	return &types.KeyAttributes{
+		CN:            serverCN,
+		KeyAlgorithm:  x509.ECDSA,
+		StoreType:     types.StoreSoftware,
+		KeyType:       types.KeyTypeTLS,
+		ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()},
+		Hash:          crypto.SHA256,
+	}
+}
+
+// tlsKeyMatchesLeaf reports whether the private key of cert is the one its
+// presented certificate was issued for.
+func tlsKeyMatchesLeaf(cert tls.Certificate) bool {
+	leaf := tlsLeaf(cert)
+	signer, ok := cert.PrivateKey.(crypto.Signer)
+	if leaf == nil || !ok {
+		return false
+	}
+	pub, ok := leaf.PublicKey.(interface{ Equal(crypto.PublicKey) bool })
+	return ok && pub.Equal(signer.Public())
+}
+
 // tlsLeaf returns the certificate a TLS server would actually present: the
 // first entry of the Certificate slice, which the backend assembles from a
 // stored chain when it has one. The pre-parsed Leaf is only a fallback,
@@ -2470,6 +3507,31 @@ func tlsLeaf(cert tls.Certificate) *x509.Certificate {
 		}
 	}
 	return cert.Leaf
+}
+
+// presentsSANs reports whether a certificate the CA issued presents exactly
+// the names and addresses dns and ips ask for. The CA writes each of them
+// twice, once from the request and once from the signing options, and
+// certSANsMatch counts: a certificate with one repeated name would pass for
+// stale and be issued anew at every start.
+func presentsSANs(cert *x509.Certificate, dns []string, ips []net.IP) bool {
+	return certSANsMatch(&x509.Certificate{
+		DNSNames:    distinctNames(cert.DNSNames),
+		IPAddresses: distinctIPs(cert.IPAddresses),
+	}, distinctNames(dns), distinctIPs(ips))
+}
+
+// distinctNames returns names sorted, each of them once.
+func distinctNames(names []string) []string {
+	return slices.Compact(slices.Sorted(slices.Values(names)))
+}
+
+// distinctIPs returns ips sorted, each of them once whether it is written in
+// four bytes or in sixteen.
+func distinctIPs(ips []net.IP) []net.IP {
+	return slices.CompactFunc(slices.SortedFunc(slices.Values(ips), func(a, b net.IP) int {
+		return bytes.Compare(a.To16(), b.To16())
+	}), net.IP.Equal)
 }
 
 // retireTLSServerCert removes a server certificate whose SANs no longer match
@@ -2486,9 +3548,9 @@ func (s *Server) retireTLSServerCert(xkmsCA tlsBootstrapCA, serverCN string, key
 			return &ErrTLSCertOp{Operation: "retire stale TLS cert from CA certStore", Err: err}
 		}
 	}
-	backend, ok := s.backends[string(keystoreType)]
-	if !ok {
-		return &ErrBackendNotAvailable{Backend: string(keystoreType), Purpose: "TLS cert storage"}
+	backend, err := s.tlsServerBackend(xkmsCA, keystoreType)
+	if err != nil {
+		return err
 	}
 	if err := backend.DeleteCert(s.ctx, serverCN); err != nil &&
 		!errors.Is(err, xkms.ErrCertNotFound) && !errors.Is(err, storage.ErrNotFound) && !errors.Is(err, os.ErrNotExist) {
@@ -2530,9 +3592,9 @@ func (s *Server) syncExistingTLSCert(xkmsCA tlsBootstrapCA, serverCN string, key
 // and break every handshake. On a first issuance a missing chain only
 // degrades to serving the leaf alone.
 func (s *Server) storeTLSCertInBackend(ctx context.Context, xkmsCA tlsBootstrapCA, serverCN string, keystoreType types.StoreType, cert *x509.Certificate, chainRequired bool) error {
-	backend, ok := s.backends[string(keystoreType)]
-	if !ok {
-		return &ErrBackendNotAvailable{Backend: string(keystoreType), Purpose: "TLS cert storage"}
+	backend, err := s.tlsServerBackend(xkmsCA, keystoreType)
+	if err != nil {
+		return err
 	}
 
 	// Everything the chain needs is loaded before the backend is touched, so
@@ -2579,8 +3641,33 @@ func (s *Server) storeTLSCertInBackend(ctx context.Context, xkmsCA tlsBootstrapC
 	return nil
 }
 
-// Start starts all enabled protocol servers
+// ErrServerShutdown is returned by Start once Shutdown has been called: a
+// server is not restarted after Shutdown.
+var ErrServerShutdown = errors.New("server: start after shutdown")
+
+// Start starts all enabled protocol servers. The setup runs once: a repeated
+// or concurrent call waits until the first call's setup has finished and
+// returns that call's result. A failed first Start is final: later calls
+// return the same error and never retry the setup; build a new Server to try
+// again. A panic during the setup is recovered and returned as the error.
+// Start after Shutdown returns ErrServerShutdown.
 func (s *Server) Start() error {
+	if s.shutdownCalled.Load() {
+		return ErrServerShutdown
+	}
+	s.startOnce.Do(func() {
+		defer func() {
+			if r := recover(); r != nil {
+				s.startErr = fmt.Errorf("server: start panicked: %v", r)
+			}
+		}()
+		s.startErr = s.start()
+	})
+	return s.startErr
+}
+
+// start is Start's setup, run once per server by Start.
+func (s *Server) start() error {
 	s.logger.Info("Starting xkms server...")
 
 	// Initialize CA bundler from TLS configuration so REST, gRPC, and Noise
@@ -2595,17 +3682,18 @@ func (s *Server) Start() error {
 			s.bootstrapBundler.Store(bundler)
 			s.logger.Info("CA bundler initialized from TLS CA file", "ca_file", s.config.TLS.CAFile)
 		}
-	} else if s.config.TLS.Enabled && s.ca != nil && s.ca.IsInitialized() {
-		// When using CA-backed TLS (no CAFile), create bundler from the CA instance
-		bundler, err := newCAInstanceBundler(s.ca)
-		if err != nil {
-			s.logger.Warn("Failed to initialize CA bundler from CA instance", slog.Any("error", err))
+	} else if s.config.TLS.Enabled && s.ca != nil {
+		// When using CA-backed TLS (no CAFile), create bundler from the CA
+		// instance. A CA still waiting for its offline import publishes its
+		// bundle, and starts a held-back Noise listener, once the import
+		// completes (publishPendingCABundle, #3426).
+		s.caReadyMu.Lock()
+		if s.ca.IsInitialized() {
+			s.publishCAInstanceBundler()
 		} else {
-			rest.SetCABundler(bundler)
-			s.grpcCABundler = bundler
-			s.bootstrapBundler.Store(bundler)
-			s.logger.Info("CA bundler initialized from CA instance")
+			s.caBundlePending = true
 		}
+		s.caReadyMu.Unlock()
 	}
 
 	// Initialize metrics if enabled
@@ -2622,7 +3710,7 @@ func (s *Server) Start() error {
 	// config.Validate guarantees datastore.mode "standalone" + TLS) and
 	// serves the xkms capability plane through the registered
 	// ServiceModule, behind one authentication chain on every transport.
-	// QUIC is HTTP/3 on the REST port, advertised via Alt-Svc.
+	// HTTP/3 on the REST port (advertised via Alt-Svc) follows rest.http3.
 	// The loopback desktop engine is the one NodeServing() deployment
 	// that does NOT reach this node's own listeners (Config.LoopbackDesktop
 	// -- see buildXKMSQRDBConfig): it forces Protocols.REST on but serves
@@ -2633,7 +3721,7 @@ func (s *Server) Start() error {
 			"grpc_port", s.config.Server.GRPCPort,
 			"mcp_port", s.config.Server.MCPPort,
 			"unix", s.config.Protocols.Unix,
-			"quic", "http3 on rest_port")
+			"rest_http3", s.config.REST.HTTP3Enabled())
 	}
 
 	// Loopback desktop engine: serve REST on the injected pre-bound
@@ -2647,10 +3735,27 @@ func (s *Server) Start() error {
 	// server; Shutdown stops the sweeper (s.ctx) and waits for it (s.wg).
 	s.startWebAuthnSessionSweeper()
 
+	// Purge keys past their deletion date for the life of the server.
+	s.startKeyPurge()
+
+	// Rotate keys whose policy asks for automatic rotation once they are
+	// due, for the life of the server.
+	s.startKeyRotation()
+
 	// Start Noise bootstrap server if enabled
 	if s.config.Protocols.Noise {
-		s.wg.Add(1)
-		go s.startNoiseBootstrap()
+		// A CA still waiting for its offline import has no bundle to serve
+		// yet: the listener starts once publishPendingCABundle publishes it
+		// (#3426), instead of exiting now for lack of a bundler.
+		s.caReadyMu.Lock()
+		if s.caBundlePending {
+			s.noiseDeferred = true
+			s.caReadyMu.Unlock()
+		} else {
+			s.caReadyMu.Unlock()
+			s.wg.Add(1)
+			go s.startNoiseBootstrap()
+		}
 	}
 
 	// Start metrics server if enabled
@@ -2686,7 +3791,60 @@ func (s *Server) startWebAuthnSessionSweeper() {
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
+		if s.webauthnTenants != nil {
+			// Sweeps the system, decoy and every cached tenant service.
+			s.webauthnTenants.SweepSessions(s.ctx, webauthn.DefaultSessionSweepInterval)
+			return
+		}
 		s.webauthnService.SweepSessions(s.ctx, webauthn.DefaultSessionSweepInterval)
+	}()
+}
+
+// keyPurgeInterval is how often the daemon purges keys past their deletion date.
+const keyPurgeInterval = time.Hour
+
+// startKeyPurge purges keys past their deletion date every keyPurgeInterval
+// (keyPurgeEvery when a test sets it) until Shutdown; each node purges and a
+// purge is idempotent.
+func (s *Server) startKeyPurge() {
+	if s.xkmsService == nil {
+		return
+	}
+	every := s.keyPurgeEvery
+	if every <= 0 {
+		every = keyPurgeInterval
+	}
+	ticker := time.NewTicker(every)
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		defer ticker.Stop()
+		s.xkmsService.RunKeyPurge(s.ctx, ticker.C)
+	}()
+}
+
+// keyRotationInterval is how often the daemon rotates keys whose automatic
+// rotation is due.
+const keyRotationInterval = time.Minute
+
+// startKeyRotation rotates keys whose automatic rotation is due every
+// keyRotationInterval (keyRotationEvery when a test sets it) until Shutdown.
+// Each node ticks; a due key is judged again under its claim, so it is
+// rotated once whichever nodes tick.
+func (s *Server) startKeyRotation() {
+	if s.xkmsService == nil {
+		return
+	}
+	every := s.keyRotationEvery
+	if every <= 0 {
+		every = keyRotationInterval
+	}
+	ticker := time.NewTicker(every)
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		defer ticker.Stop()
+		s.xkmsService.RunKeyRotation(s.ctx, ticker.C)
 	}()
 }
 
@@ -2721,21 +3879,29 @@ func (s *Server) ModuleRESTServer() *rest.Server {
 		return nil
 	}
 
-	s.moduleRESTOnce.Do(func() {
-		cfg, err := s.buildRESTConfig()
+	// A failed build is retried on the next request rather than spent once:
+	// a transient failure must not leave the module surface answering 503
+	// for the life of the daemon (#3426).
+	s.moduleRESTMu.Lock()
+	defer s.moduleRESTMu.Unlock()
+	s.mu.Lock()
+	built := s.moduleREST != nil
+	s.mu.Unlock()
+	if !built {
+		cfg, err := s.buildRESTConfigTLS(false)
 		if err != nil {
-			s.logger.Error("module REST binding: config build failed", slog.Any("error", err))
-			return
+			s.logger.Error("module REST binding: config build failed; retrying on the next request", slog.Any("error", err))
+			return nil
 		}
 		srv, err := rest.NewServer(cfg)
 		if err != nil {
-			s.logger.Error("module REST binding: server construction failed", slog.Any("error", err))
-			return
+			s.logger.Error("module REST binding: server construction failed; retrying on the next request", slog.Any("error", err))
+			return nil
 		}
 		s.mu.Lock()
 		s.moduleREST = srv
 		s.mu.Unlock()
-	})
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -2750,6 +3916,15 @@ func (s *Server) ModuleRESTServer() *rest.Server {
 // (startREST) and the unified-API-server ServiceModule's lazy REST binding
 // (pkg/apimodule), so both surfaces are built from identical wiring.
 func (s *Server) buildRESTConfig() (*rest.Config, error) {
+	return s.buildRESTConfigTLS(true)
+}
+
+// buildRESTConfigTLS is buildRESTConfig with the listener TLS configuration
+// optional. The unified-API-server module binding (ModuleRESTServer) never
+// listens: the unified listener terminates TLS, so its handlers bind without
+// a server certificate, which an offline-root CA has not issued until its
+// import completes (#3426).
+func (s *Server) buildRESTConfigTLS(withTLS bool) (*rest.Config, error) {
 	restConfig := &rest.Config{
 		Host:            s.config.Server.Host,
 		Port:            s.config.Server.RESTPort,
@@ -2869,12 +4044,13 @@ func (s *Server) buildRESTConfig() (*rest.Config, error) {
 	if s.webauthnConfig != nil {
 		restConfig.WebAuthnConfig = s.webauthnConfig
 		restConfig.WebAuthnService = s.webauthnService
+		restConfig.WebAuthnTenants = s.webauthnTenants
 		s.logger.Info("WebAuthn enabled for REST server",
 			"rp_id", s.webauthnConfig.RPID)
 	}
 
 	// Add TLS config if enabled
-	if s.config.TLS.Enabled {
+	if withTLS && s.config.TLS.Enabled {
 		tlsConfig, err := s.buildTLSConfig()
 		if err != nil {
 			return nil, err
@@ -3445,6 +4621,40 @@ func (s *Server) retainBootstrapKeys(keys *bootstrapKeys) {
 // loadNoiseStaticKey and loadP256StaticKey (custody for the bootstrap
 // listener's static keys, go-xkms#35) live in bootstrap_key_custody.go.
 
+// loadCATLSServerCert loads the TLS server certificate from the CA with the
+// attributes its key was issued under: a remote key service signs with the
+// algorithm of the attributes, which the CA's own key need not share. A key
+// an operator made for the server is not of that type; it is looked up with
+// the attributes of the CA's key.
+func (s *Server) loadCATLSServerCert() (tls.Certificate, error) {
+	serverCN := s.config.TLS.ServerCN
+	cert, issuedErr := s.ca.TLSCertificate(s.ctx, tlsServerKeyAttributes(serverCN))
+	if issuedErr == nil {
+		if leaf := tlsLeaf(cert); leaf != nil {
+			if pub, ok := leaf.PublicKey.(*ecdsa.PublicKey); ok && pub.Curve == elliptic.P256() {
+				return cert, nil
+			}
+		}
+	}
+
+	attrs, err := s.operatorTLSServerKeyAttributes(serverCN)
+	if err != nil {
+		return tls.Certificate{}, &ErrTLSCertOp{Operation: "build TLS key attributes from CA config", Err: errors.Join(err, issuedErr), Sentinel: ErrCATLSCertFailed}
+	}
+	cert, err = s.ca.TLSCertificate(s.ctx, attrs)
+	if err == nil && issuedErr != nil {
+		// The first lookup may have failed only for a moment: a certificate
+		// for another algorithm than the one asked for cannot sign.
+		if leaf := tlsLeaf(cert); leaf != nil && leaf.PublicKeyAlgorithm != attrs.KeyAlgorithm {
+			err = issuedErr
+		}
+	}
+	if err != nil {
+		return tls.Certificate{}, &ErrTLSCertOp{Operation: "load CA-backed TLS certificate", Err: err, Sentinel: ErrCATLSCertFailed}
+	}
+	return cert, nil
+}
+
 // buildTLSConfig builds a crypto/tls.Config from the server configuration
 func (s *Server) buildTLSConfig() (*tls.Config, error) {
 	if !s.config.TLS.Enabled {
@@ -3457,31 +4667,17 @@ func (s *Server) buildTLSConfig() (*tls.Config, error) {
 	if s.ca != nil && s.ca.IsInitialized() {
 		// CA-backed TLS: the CA provides a tls.Certificate with crypto.Signer
 		// from the configured backend. Private key management is handled by the CA.
-		identity := s.config.CA.Identity[s.config.CA.SelectedCA]
-		keystoreType := identity.GetStoreType()
-		attrs, tlsErr := types.KeyAttributesFromConfig(s.ctx, identity.Keys[0])
-		if tlsErr == nil {
-			attrs.CN = s.config.TLS.ServerCN
-			attrs.StoreType = keystoreType
-			attrs.KeyType = types.KeyTypeTLS
-			var err error
-			cert, err = s.ca.TLSCertificate(s.ctx, attrs)
-			if err != nil {
-				if s.config.TLS.CertFile == "" && s.config.TLS.KeyFile == "" {
-					return nil, &ErrTLSCertOp{Operation: "load CA-backed TLS certificate", Err: err, Sentinel: ErrCATLSCertFailed}
-				}
-				s.logger.Warn("CA-backed TLS unavailable, falling back to file-based TLS",
-					"error", err)
-			} else {
-				s.logger.Info("Using CA-backed TLS certificate", "cn", s.config.TLS.ServerCN)
-				certLoaded = true
-			}
-		} else {
-			if s.config.TLS.CertFile == "" && s.config.TLS.KeyFile == "" {
-				return nil, &ErrTLSCertOp{Operation: "build TLS key attributes from CA config", Err: tlsErr, Sentinel: ErrCATLSCertFailed}
-			}
-			s.logger.Warn("Failed to build TLS key attributes from CA config, falling back to file-based TLS",
-				"error", tlsErr)
+		var err error
+		cert, err = s.loadCATLSServerCert()
+		switch {
+		case err == nil:
+			s.logger.Info("Using CA-backed TLS certificate", "cn", s.config.TLS.ServerCN)
+			certLoaded = true
+		case s.config.TLS.CertFile == "" && s.config.TLS.KeyFile == "":
+			return nil, err
+		default:
+			s.logger.Warn("CA-backed TLS unavailable, falling back to file-based TLS",
+				"error", err)
 		}
 	}
 	if !certLoaded && s.config.TLS.CertFile != "" && s.config.TLS.KeyFile != "" {
@@ -3605,6 +4801,7 @@ func (s *Server) Shutdown() error {
 	// bootstrap server and could destroy the same protected key twice. Now
 	// the first caller performs the shutdown and everyone receives its
 	// result.
+	s.shutdownCalled.Store(true)
 	s.shutdownOnce.Do(func() { s.shutdownErr = s.shutdown() })
 	return s.shutdownErr
 }
@@ -3648,7 +4845,6 @@ func (s *Server) shutdown() error {
 	if s.xkmsService != nil {
 		s.xkmsService.ClearBootstrapListenerKeys()
 	}
-	raftAdv := s.raftClusterAdvertiser
 	metricsSrv := s.metricsServer
 	s.mu.Unlock()
 
@@ -3698,10 +4894,7 @@ func (s *Server) shutdown() error {
 	}
 
 	// Shutdown the Raft cluster-TLS Noise advertiser (first node only)
-	if raftAdv != nil {
-		s.logger.Info("Stopping Raft cluster-TLS advertiser...")
-		raftAdv.Stop()
-	}
+	s.stopRaftClusterAdvertiser()
 
 	// Wait for all goroutines to finish
 	done := make(chan struct{})
@@ -3720,11 +4913,7 @@ func (s *Server) shutdown() error {
 
 	// Close the audit sink this server opened; the node's own sink is closed
 	// with the node.
-	if s.ownedAuditLogger != nil {
-		if err := s.ownedAuditLogger.Close(); err != nil {
-			s.logger.Error("Failed to close audit logger", slog.Any("error", err))
-		}
-	}
+	s.closeOwnedAuditLogger()
 
 	// Close escrow agents
 	if s.escrowRegistry != nil {
@@ -3774,12 +4963,19 @@ func (s *Server) shutdown() error {
 	return nil
 }
 
-// closeBackends closes all key provider connections and, when in use, the
-// shared qrdb storage backend. closeQRDBStorage is idempotent, so callers may
+// closeBackends closes all key provider connections, the audit file this
+// server opened and, when in use, the shared qrdb storage backend.
+// closeQRDBStorage and closeOwnedAuditLogger are idempotent, so callers may
 // invoke closeBackends on any error path without double-close concerns.
 func (s *Server) closeBackends() {
 	s.closeOIDCCredentials()
 	s.closeTPMPolicies()
+	// Zeroize the held backend PIN first (#2262). Under manual this also
+	// closes the PKCS#11 provider and removes it from keyProviders, so the
+	// loop below never closes it a second time.
+	if err := s.SealBackendPIN(); err != nil {
+		s.logger.Error("Error sealing the backend PIN", slog.Any("error", err))
+	}
 	for name, backend := range s.keyProviders {
 		s.logger.Info("Closing key provider...", "key_provider", name)
 		if err := backend.Close(); err != nil {
@@ -3790,13 +4986,31 @@ func (s *Server) closeBackends() {
 	if err := s.closeQRDBStorage(); err != nil {
 		s.logger.Error("Error closing qrdb storage", slog.Any("error", err))
 	}
-	// The singleton this server initialized serves the backends closed
+	// The singleton this server installed serves the backends closed
 	// above: release it, so a failed New or a shutdown leaves no service
-	// pointing at closed backends.
+	// pointing at closed backends. A service another module installed is
+	// not the server's: it stays installed, untouched.
 	if s.initializedService != nil {
 		xkms.Release(s.initializedService)
 		s.initializedService = nil
 	}
+	// Last, so whatever closes above can still audit. Shutdown has closed it
+	// by now; a failed New has not.
+	s.closeOwnedAuditLogger()
+}
+
+// closeOwnedAuditLogger closes the audit file this server opened itself (see
+// initializeAuditLogger), which releases go-qrdb's exclusive lock on it: a
+// later New in this process can open the same trail. It leaves the hosted
+// node's sink and a host's logger alone, and is idempotent.
+func (s *Server) closeOwnedAuditLogger() {
+	if s.ownedAuditLogger == nil {
+		return
+	}
+	if err := s.ownedAuditLogger.Close(); err != nil {
+		s.logger.Error("Failed to close audit logger", slog.Any("error", err))
+	}
+	s.ownedAuditLogger = nil
 }
 
 // closePlatformStoreTPM releases a TPM open made standalone for the platform

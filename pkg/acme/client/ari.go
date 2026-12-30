@@ -29,6 +29,7 @@ import (
 
 	"golang.org/x/crypto/acme"
 
+	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
 )
 
@@ -296,30 +297,14 @@ func (c *Client) createOrderWithReplacesInternal(ctx context.Context, authzIDs [
 //   - Serial is the certificate serial number in DER format (as a positive integer)
 //   - base64url encoding uses the URL-safe alphabet without padding
 //
-// Returns an empty string if the certificate is nil or missing the AKI extension.
+// Returns an empty string if the certificate is nil, missing the AKI extension
+// or has a serial that is not positive. The encoding is common.CertID's.
 func GetCertificateID(cert *x509.Certificate) string {
-	if cert == nil {
+	id, err := common.NewCertID(cert)
+	if err != nil {
 		return ""
 	}
-
-	// Get the Authority Key Identifier (AKI)
-	// The AKI is typically found in the AuthorityKeyId field
-	aki := cert.AuthorityKeyId
-	if len(aki) == 0 {
-		// If AKI is not present, we cannot compute the certificate ID
-		return ""
-	}
-
-	// Get the serial number as bytes
-	// The serial number is a big.Int, we need its bytes in unsigned form
-	serialBytes := cert.SerialNumber.Bytes()
-
-	// Base64url encode both values without padding
-	akiEncoded := base64.RawURLEncoding.EncodeToString(aki)
-	serialEncoded := base64.RawURLEncoding.EncodeToString(serialBytes)
-
-	// Combine with a dot separator
-	return akiEncoded + "." + serialEncoded
+	return id.String()
 }
 
 // GetCertificateIDFromHash computes an ARI-style certificate ID using a hash
@@ -467,29 +452,19 @@ func (ri *RenewalInfo) HasExplanation() bool {
 }
 
 // ParseCertificateID parses an ARI certificate ID into its components.
-// Returns the decoded AKI and serial number bytes, or an error if the
-// ID format is invalid.
+// Returns the decoded AKI and the serial's DER content octets, or an error
+// if the ID is not a common.ParseCertID identifier.
 func ParseCertificateID(certID string) (aki []byte, serial []byte, err error) {
 	if certID == "" {
 		return nil, nil, ErrInvalidCertificateID
 	}
 
-	parts := strings.Split(certID, ".")
-	if len(parts) != 2 {
-		return nil, nil, caerrors.MalformedError("invalid certificate ID: expected format 'aki.serial'")
-	}
-
-	aki, err = base64.RawURLEncoding.DecodeString(parts[0])
+	id, err := common.ParseCertID(certID)
 	if err != nil {
-		return nil, nil, caerrors.MalformedError("invalid certificate ID: invalid AKI encoding: %v", err)
+		return nil, nil, caerrors.MalformedError("invalid certificate ID: %v", err)
 	}
 
-	serial, err = base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return nil, nil, caerrors.MalformedError("invalid certificate ID: invalid serial encoding: %v", err)
-	}
-
-	return aki, serial, nil
+	return id.AKI, id.SerialBytes(), nil
 }
 
 // ValidateCertificateID validates that a certificate ID is properly formatted.

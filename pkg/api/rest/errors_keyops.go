@@ -52,6 +52,7 @@ var keyOpSentinelStatus = []struct {
 	{xkms.ErrInvalidSealedData, http.StatusBadRequest},
 	{xkms.ErrNilData, http.StatusBadRequest},
 	{xkms.ErrOperationNotSupported, http.StatusNotImplemented},
+	{xkms.ErrKeyStoreChanged, http.StatusPreconditionFailed},
 	{xkms.ErrExportKeyMaterialFailed, http.StatusPreconditionFailed},
 	{xkms.ErrBackendNotFound, http.StatusNotFound},
 	{xkms.ErrKeyNotFound, http.StatusNotFound},
@@ -107,8 +108,7 @@ var keyOpSentinelStatus = []struct {
 // operation failure, and CopyKey an existing destination key as
 // storage.ErrAlreadyExists (409). Anything that table does not know is a 500.
 func mapKeyOpError(w http.ResponseWriter, err error) {
-	if nl, ok := xkms.AsNotLeader(err); ok {
-		writeNotLeader(w, nl)
+	if redirectNotLeader(w, err) {
 		return
 	}
 
@@ -171,7 +171,7 @@ func mapKeyOpError(w http.ResponseWriter, err error) {
 	// the package table does not know.
 	status := mapErrorToStatusCode(err)
 	if class, ok := apierrors.TPMPolicyClassOf(err); ok && status == http.StatusInternalServerError {
-		status = classToHTTPStatus[class]
+		status = classifiedStatus(err, class)
 	}
 	writeError(w, err, status)
 }

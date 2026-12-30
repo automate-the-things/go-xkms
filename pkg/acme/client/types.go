@@ -35,10 +35,16 @@ var (
 )
 
 // ChallengeSetupFunc is a function that sets up a challenge response
-// It receives the challenge type, token, and key authorization
+// It receives the challenge type, token, and key authorization.
+// A setup that fails may leave behind what it created: CrossSignWithChallenge
+// then calls the ChallengeCleanupFunc. RequestCertificate does not, so a
+// CertificateRequest.ChallengeSetup that fails has to undo its own work.
 type ChallengeSetupFunc func(challengeType, token, keyAuth string) error
 
-// ChallengeCleanupFunc is a function that cleans up after a challenge
+// ChallengeCleanupFunc is a function that cleans up after a challenge.
+// CrossSignWithChallenge calls it exactly once for each call of the
+// ChallengeSetupFunc, also when that returned an error; RequestCertificate
+// calls it only for a challenge whose setup succeeded.
 type ChallengeCleanupFunc func(challengeType string)
 
 // CertificateRequest represents a request for a new certificate.
@@ -69,6 +75,13 @@ type CertificateRequest struct {
 
 	// ChallengeCleanup is called to clean up after the challenge
 	ChallengeCleanup ChallengeCleanupFunc `yaml:"-" json:"-" mapstructure:"-"`
+
+	// HTTP01Addr, when ChallengeSetup is nil, makes the client solve the
+	// http-01 challenge itself: it serves the key authorization on this
+	// listen address from before it accepts the challenge until the
+	// authorization settles, whatever the outcome. Only http-01 can be
+	// solved this way.
+	HTTP01Addr string `yaml:"http01-addr,omitempty" json:"http01_addr,omitempty" mapstructure:"http01-addr"`
 
 	// AdditionalOptions for implementation-specific parameters
 	AdditionalOptions map[string]interface{} `yaml:"additional-options,omitempty" json:"additional_options,omitempty" mapstructure:"additional-options"`
@@ -201,6 +214,12 @@ type EnrollmentResult struct {
 	// Empty when the server sent only end-entity certificates, so a caller
 	// must treat it as best-effort and not assume a path can be built.
 	Chain []*x509.Certificate
+
+	// DeviceConfiguration is the configuration template the server matched
+	// to the device by its EK and the MAC the enrollment named. Nil when the
+	// enrollment named no MAC or the server holds no configuration for the
+	// device.
+	DeviceConfiguration []byte
 }
 
 // AccountStatus represents the status of an ACME account

@@ -74,9 +74,26 @@ type DeviceAttestation struct {
 	// to equal it and refuses a "dice" record without one. Nil for "tpm".
 	AttestedSPKI []byte `yaml:"attested-spki,omitempty" json:"attested_spki,omitempty"`
 
+	// EKActivation is, for "endorse-01", the single-use token the CA minted
+	// when the device completed EK credential activation on the challenge
+	// (#2875): finalization passes it to the CA, which issues the EK
+	// certificate only for the key and tenant the activation proved. Empty
+	// for every other format.
+	EKActivation string `yaml:"ek-activation,omitempty" json:"ek_activation,omitempty"`
+
 	// RootType is, for "dice", the root of trust the verified chain's
 	// DiceTcbInfo declares: where the device keeps its Unique Device Secret.
 	// Zero (dice.RootTypeUnreported) when the chain declares nothing and for
 	// "tpm".
 	RootType dice.RootType `yaml:"root-type,omitempty" json:"root_type,omitempty"`
+
+	// ClaimsProfile is, for "dice", the eat_profile of the verified alias's
+	// version-2 claims set (dice.ProfileAliasClaimsSetV2). Empty for a
+	// version-1 set and for "tpm".
+	ClaimsProfile string `yaml:"claims-profile,omitempty" json:"claims_profile,omitempty"`
+
+	// SecurityEventDigest is, for "dice", the security-event record's
+	// Detached Submodule Digest the verified version-2 claims set carries,
+	// the CBOR array [alg, digest]. Nil for a version-1 set and for "tpm".
+	SecurityEventDigest []byte `yaml:"security-event-digest,omitempty" json:"security_event_digest,omitempty"`
 }

@@ -40,7 +40,7 @@ func createTestSimulator(t *testing.T) (TrustedPlatformModule, func()) {
 	_ = fmt.Sprintf("%s/%s", TEST_DIR, hexVal)
 
 	// Create storage backend
-	storageFactory, err := store.NewStorageFactory(logger, "")
+	storageFactory, err := store.NewMemoryStorageFactory(logger)
 	require.NoError(t, err)
 
 	fileBackend := storageFactory.KeyBackend()

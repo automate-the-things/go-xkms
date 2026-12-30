@@ -1,1 +1,0 @@
-- **Android key attestation checks the keymaster security level.** Verification now refuses a chain whose keymaster runs below the required level (a Software keymaster under TEE attestation), so every Android appraisal requires TEE or StrongBox for both levels.

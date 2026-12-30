@@ -6,6 +6,12 @@
 #   XKMS_SO_PIN      throwaway test SO PIN, the barrier passphrase (required)
 #   XKMS_STATE_DIR   data volume; init writes the admin credential to <dir>/storage
 #   CERT_DIR         TLS certificate directory for generate-test-certs.sh
+#
+# The container's healthcheck reports ready only once READY exists, which this
+# script writes after the LAST boot. The first-init path boots a seed daemon
+# that answers /health and is then stopped (its unix socket is unlinked on
+# stop), so /health alone turned the service healthy while the daemon the
+# suites use had not started yet.
 set -eu
 
 SCRIPTS="$(cd "$(dirname "$0")" && pwd)"
@@ -20,6 +26,8 @@ PKCS11_PIN=123456
 : "${XKMS_SO_PIN:?XKMS_SO_PIN is not set}"
 SO_PIN="$XKMS_SO_PIN"
 unset XKMS_SO_PIN
+READY=/run/xkms-server-ready
+rm -f "$READY"
 
 echo 2500000 >/proc/sys/net/core/rmem_max 2>/dev/null || echo "start-xkms-server: could not set rmem_max"
 echo 2500000 >/proc/sys/net/core/wmem_max 2>/dev/null || echo "start-xkms-server: could not set wmem_max"
@@ -116,5 +124,6 @@ else
 fi
 
 boot
+touch "$READY"
 echo "start-xkms-server: barrier unsealed, server healthy"
 wait "$pid"

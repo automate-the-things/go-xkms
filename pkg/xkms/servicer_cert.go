@@ -89,17 +89,27 @@ func (s *XKMSService) SaveCertificate(ctx context.Context, req *transport.SaveCe
 	if err = validation.ValidateKeyReference(req.KeyID); err != nil {
 		return &ErrKeyIDParse{Err: err}
 	}
+	if reservedErr := refuseReservedKey(req.KeyID); reservedErr != nil {
+		return reservedErr
+	}
 
 	cert, err := certFromPEM(req.CertificatePEM)
 	if err != nil {
 		return err
 	}
 
+	// A certificate saved under an id the backend already holds replaces that
+	// one, so only a new id counts. When the backend cannot tell, the count
+	// is left to the periodic sweep and the save goes on.
+	replaced, existsErr := b.CertExists(ctx, req.KeyID)
+
 	if saveErr := b.SaveCert(ctx, req.KeyID, cert); saveErr != nil {
 		return saveErr
 	}
 
-	incrementCertsTotal(metricsBackend)
+	if existsErr == nil && !replaced {
+		incrementCertsTotal(metricsBackend)
+	}
 	return nil
 }
 
@@ -118,6 +128,9 @@ func (s *XKMSService) DeleteCertificate(ctx context.Context, backendName, keyID 
 
 	if err = validation.ValidateKeyReference(keyID); err != nil {
 		return &ErrKeyIDParse{Err: err}
+	}
+	if reservedErr := refuseReservedKey(keyID); reservedErr != nil {
+		return reservedErr
 	}
 
 	if delErr := b.DeleteCert(ctx, keyID); delErr != nil {
@@ -221,6 +234,9 @@ func (s *XKMSService) SaveCertificateChain(ctx context.Context, req *transport.S
 
 	if err = validation.ValidateKeyReference(req.KeyID); err != nil {
 		return &ErrKeyIDParse{Err: err}
+	}
+	if reservedErr := refuseReservedKey(req.KeyID); reservedErr != nil {
+		return reservedErr
 	}
 
 	if len(req.ChainPEM) == 0 {

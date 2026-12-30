@@ -73,14 +73,14 @@ func gapMockHandler() http.Handler {
 			respond(transport.IssueCertificateResponse{CertificatePEM: []byte("issued")})
 
 		// TCG CA
-		case strings.Contains(path, "/ca/tcg/ek"):
-			respond(transport.IssueEKCertificateResponse{CertificatePEM: []byte("ek-cert")})
 		case strings.Contains(path, "/ca/tcg/ak"):
 			respond(transport.IssueAKCertificateResponse{CertificatePEM: []byte("ak-cert")})
 		case strings.Contains(path, "/ca/tcg/sign-csr"):
 			respond(transport.SignTCGCSRResponse{IAKCertDER: []byte("iak")})
+		case strings.Contains(path, "/ca/tcg/enroll/complete"):
+			respond(transport.CompleteDeviceEnrollmentResponse{IAKCertDER: []byte("iak"), IDevIDCertDER: []byte("idevid")})
 		case strings.Contains(path, "/ca/tcg/enroll"):
-			respond(transport.EnrollDeviceResponse{IAKCertDER: []byte("iak")})
+			respond(transport.EnrollDeviceResponse{EnrollmentID: "enrollment-1", CredentialBlob: []byte("blob"), EncryptedSecret: []byte("secret")})
 
 		// PIV
 		case strings.Contains(path, "/piv/slots") && strings.HasSuffix(path, "/certificate") && r.Method == http.MethodPost:
@@ -131,7 +131,7 @@ func gapMockHandler() http.Handler {
 			respond(transport.PasswordGenerateResponse{Password: "gen-pw"})
 		case strings.Contains(path, "/passwords/access-mode"):
 			w.WriteHeader(http.StatusOK)
-		case path == "/api/v1/passwords" && r.Method == http.MethodGet:
+		case path == "/api/v1/passwords/" && r.Method == http.MethodGet:
 			respond(transport.PasswordListResponse{
 				Passwords: []transport.PasswordGetResponse{{ID: "pw-1", Name: "test"}},
 			})
@@ -349,27 +349,6 @@ func TestIsRevoked_WithTenant(t *testing.T) {
 // TCG CA — optional field branches
 // ============================================================
 
-func TestIssueEKCertificate_WithParams(t *testing.T) {
-	tr, cleanup := newGapMockTransport(t)
-	defer cleanup()
-
-	tests := []struct {
-		name string
-		req  *transport.IssueEKCertificateRequest
-	}{
-		{"minimal", &transport.IssueEKCertificateRequest{CommonName: "ek", EKPublicKey: []byte("pk")}},
-		{"with_org", &transport.IssueEKCertificateRequest{CommonName: "ek", EKPublicKey: []byte("pk"), Organization: "Org"}},
-		{"with_tenant", &transport.IssueEKCertificateRequest{CommonName: "ek", EKPublicKey: []byte("pk"), TenantID: "t1"}},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			resp, err := tr.IssueEKCertificate(context.Background(), tc.req)
-			require.NoError(t, err)
-			assert.NotEmpty(t, resp.CertificatePEM)
-		})
-	}
-}
-
 func TestIssueAKCertificate_WithParams(t *testing.T) {
 	tr, cleanup := newGapMockTransport(t)
 	defer cleanup()
@@ -428,7 +407,7 @@ func TestEnrollDevice_WithParams(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			resp, err := tr.EnrollDevice(context.Background(), tc.req)
 			require.NoError(t, err)
-			assert.NotEmpty(t, resp.IAKCertDER)
+			assert.NotEmpty(t, resp.EnrollmentID)
 		})
 	}
 }
@@ -683,16 +662,9 @@ func TestPasswordStoreSetAccessMode_ServerErr(t *testing.T) {
 }
 
 // ============================================================
-// IssueEKCertificate / IssueAKCertificate / SignTCGCSR / EnrollDevice
+// IssueAKCertificate / SignTCGCSR / EnrollDevice
 // server-error paths (doRawRequest error branch)
 // ============================================================
-
-func TestIssueEKCertificate_ServerErr(t *testing.T) {
-	tr, cleanup := newErrTransport(t)
-	defer cleanup()
-	_, err := tr.IssueEKCertificate(context.Background(), &transport.IssueEKCertificateRequest{CommonName: "ek", EKPublicKey: []byte("pk")})
-	require.Error(t, err)
-}
 
 func TestIssueAKCertificate_ServerErr(t *testing.T) {
 	tr, cleanup := newErrTransport(t)
@@ -901,13 +873,6 @@ func TestGeneratePIVCSR_BadJSON(t *testing.T) {
 	tr, cleanup := newBadJSONTransport(t)
 	defer cleanup()
 	_, err := tr.GeneratePIVCSR(context.Background(), &transport.GeneratePIVCSRRequest{Slot: "9a"})
-	require.Error(t, err)
-}
-
-func TestIssueEKCertificate_BadJSON(t *testing.T) {
-	tr, cleanup := newBadJSONTransport(t)
-	defer cleanup()
-	_, err := tr.IssueEKCertificate(context.Background(), &transport.IssueEKCertificateRequest{CommonName: "ek", EKPublicKey: []byte("pk")})
 	require.Error(t, err)
 }
 

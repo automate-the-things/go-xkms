@@ -18,7 +18,18 @@
 package unix
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"math/big"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-xkms/test/integration/api/commands"
 )
@@ -56,14 +67,110 @@ func TestUnix_AllCommands(t *testing.T) {
 
 	passed := 0
 	failed := 0
+	overSocket := 0
 	for _, r := range results {
+		// Local commands (version, embedded FROST) never touch the socket,
+		// and a server command counts only once it passed: the runner fails
+		// one the CLI answered with its help instead of dispatching it.
+		if r.Command.RequiresServer && r.Passed {
+			overSocket++
+		}
 		if r.Passed {
 			passed++
 		} else {
 			failed++
-			t.Logf("FAILED: %s - %s", r.Command.Name, r.Message)
+			t.Errorf("FAILED: %s - %s", r.Command.Name, r.Message)
 		}
 	}
 
 	t.Logf("Unix Socket Protocol: %d passed, %d failed", passed, failed)
+	if overSocket == 0 {
+		t.Error("no server command ran over the Unix socket protocol")
+	}
+}
+
+// TestUnix_CertificateRetrieval saves a certificate over the socket, then
+// retrieves it with the catalog's cert get and tls get, which the command
+// sweep skips because each needs a certificate saved first.
+func TestUnix_CertificateRetrieval(t *testing.T) {
+	runner := commands.NewTestRunner()
+	runner.RequireCLI(t)
+	runner = runner.WithKeyDir(commands.CreateTempKeyDir(t)).WithBackend("software")
+
+	keyID := commands.GenerateUniqueKeyID("unix-cert")
+	certPEM := selfSignedPEM(t, keyID)
+	certFile := filepath.Join(t.TempDir(), "cert.pem")
+	if err := os.WriteFile(certFile, []byte(certPEM), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	gen := catalogCommand(t, "key-generate-ecdsa")
+	if r := runner.RunCommandTest(t, commands.ProtocolUnix, gen, map[string]string{"Key ID": keyID}); !r.Passed {
+		t.Fatalf("key generate %s: %s\nstdout: %s\nstderr: %s", keyID, r.Message, r.Stdout, r.Stderr)
+	}
+	save := commands.CommandDefinition{
+		Name:            "cert-save",
+		Category:        commands.CategoryCert,
+		Command:         []string{"cert", "save"},
+		RequiresBackend: true,
+		RequiresKeyDir:  true,
+		RequiresServer:  true,
+		RequiredArgs: []commands.ArgDefinition{
+			{Value: keyID, Description: "Key ID", IsPositional: true},
+			{Value: certFile, Description: "Certificate file", IsPositional: true},
+		},
+		ExpectedOutputContains: []string{keyID},
+	}
+	if r := runner.RunCommandTest(t, commands.ProtocolUnix, save, nil); !r.Passed {
+		t.Fatalf("cert save %s: %s\nstdout: %s\nstderr: %s", keyID, r.Message, r.Stdout, r.Stderr)
+	}
+
+	want := map[string][]string{
+		"cert-get": {strings.TrimSpace(certPEM)},
+		"tls-get":  {"Subject: CN=" + keyID, strings.TrimSpace(certPEM)},
+	}
+	for _, name := range []string{"cert-get", "tls-get"} {
+		r := runner.RunCommandTest(t, commands.ProtocolUnix, catalogCommand(t, name), map[string]string{"Key ID": keyID})
+		if !r.Passed {
+			t.Errorf("%s %s: %s\nstdout: %s\nstderr: %s", name, keyID, r.Message, r.Stdout, r.Stderr)
+			continue
+		}
+		for _, s := range want[name] {
+			if !strings.Contains(r.Stdout, s) {
+				t.Errorf("%s %s: stdout lacks %q\nstdout: %s", name, keyID, s, r.Stdout)
+			}
+		}
+	}
+}
+
+// catalogCommand returns the catalog command named name.
+func catalogCommand(t *testing.T, name string) commands.CommandDefinition {
+	t.Helper()
+	for _, cmd := range commands.AllCommands() {
+		if cmd.Name == name {
+			return cmd
+		}
+	}
+	t.Fatalf("the command catalog has no %s", name)
+	return commands.CommandDefinition{}
+}
+
+// selfSignedPEM returns a self-signed certificate for cn, generated now.
+func selfSignedPEM(t *testing.T, cn string) string {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(time.Now().UnixNano()),
+		Subject:      pkix.Name{CommonName: cn},
+		NotBefore:    time.Now().Add(-time.Minute),
+		NotAfter:     time.Now().Add(time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
 }

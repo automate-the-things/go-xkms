@@ -35,6 +35,12 @@ func (s *simulatorWrapper) Close() error {
 	return nil
 }
 
+// IsClosed reports whether the simulator was closed; Open keeps a live
+// one, since a second cannot open while it is.
+func (s *simulatorWrapper) IsClosed() bool {
+	return s.sim == nil || s.sim.IsClosed()
+}
+
 func (s *simulatorWrapper) Transport() transport.TPM {
 	return transport.FromReadWriter(s.sim)
 }

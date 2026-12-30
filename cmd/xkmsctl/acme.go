@@ -26,12 +26,15 @@ package main
 import (
 	"context"
 	"log/slog"
+	"strings"
 
 	"github.com/spf13/cobra"
 
 	trustedca "github.com/jeremyhahn/go-xkms/sdk/go/acme"
 	acmeadmin "github.com/jeremyhahn/go-xkms/sdk/go/acme/client/admin"
 	acmeerrors "github.com/jeremyhahn/go-xkms/sdk/go/acme/errors"
+	acmetransport "github.com/jeremyhahn/go-xkms/sdk/go/acme/transport"
+	acmegrpc "github.com/jeremyhahn/go-xkms/sdk/go/acme/transport/grpc"
 )
 
 // acmeCmd is the top-level command for ACME certificate authority
@@ -233,29 +236,62 @@ func acmeAdminClient(ctx context.Context) (acmeadmin.Client, func() error, error
 // --acme-server/--acme-transport (plus the CLI's usual --tls-cert/--tls-key/
 // --tls-ca material) and connects.
 func defaultACMEAdminClientFactory(ctx context.Context) (acmeadmin.Client, func() error, error) {
-	cl, err := newACMEClient(getConfig())
+	return connectACMEAdmin(getConfig())
+}
+
+// connectACMEAdmin connects the ACME admin API client from --acme-server,
+// --acme-transport and the CLI's TLS material, and returns it with the
+// function that closes its transport.
+//
+// Every transport but gRPC is built by the SDK's NewClient. The admin plane
+// is also served as xkmsd's gRPC AdminService, which NewClient refuses
+// because the ACME protocol (RFC 8555, HTTP+JWS) has no gRPC binding, so a
+// gRPC address gets the SDK's gRPC transport under the admin client here.
+func connectACMEAdmin(cfg *Config) (acmeadmin.Client, func() error, error) {
+	address, opts, err := acmeClientOptions(cfg)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	return cl.Admin(), cl.Close, nil
+	if !acmeGRPCSelected() {
+		cl, err := trustedca.NewClient(address, opts...)
+		if err != nil {
+			return nil, nil, &ACMEAdminConnectError{Cause: err}
+		}
+		return cl.Admin(), cl.Close, nil
+	}
+
+	tcfg := &acmetransport.Config{
+		Address:     address,
+		AddressType: acmetransport.ParseAddress(address).Type,
+	}
+	if hasPrefix(acmeServerFlag, "grpcs://") || cfg.TLSCert != "" || cfg.TLSKey != "" || cfg.TLSCACert != "" {
+		tlsConfig, err := acmetransport.LoadTLSConfig(acmetransport.TLSConfig{
+			CertFile: cfg.TLSCert,
+			KeyFile:  cfg.TLSKey,
+			CAFile:   cfg.TLSCACert,
+		})
+		if err != nil {
+			return nil, nil, &ACMEAdminConnectError{Cause: err}
+		}
+		tcfg.TLSConfig = tlsConfig
+	}
+	t, err := acmegrpc.NewTransport(tcfg)
+	if err != nil {
+		return nil, nil, &ACMEAdminConnectError{Cause: err}
+	}
+	return acmeadmin.NewClient(t), t.Close, nil
 }
 
-// newACMEClient connects the SDK client for the ACME admin API from
-// --acme-server, --acme-transport and the global mTLS identity flags. Every
-// acme subcommand, the desktop GUI included, connects through it.
-func newACMEClient(cfg *Config) (trustedca.Client, error) {
-	address, opts, err := acmeClientOptions(cfg)
-	if err != nil {
-		return nil, err
+// acmeGRPCSelected reports whether --acme-server and --acme-transport select
+// the gRPC transport: a grpc:// or grpcs:// address, or a bare host:port
+// under the default --acme-transport (grpc). acmeClientOptions has already
+// refused every other combination it does not route.
+func acmeGRPCSelected() bool {
+	if scheme, _, found := strings.Cut(acmeServerFlag, "://"); found {
+		return scheme == "grpc" || scheme == "grpcs"
 	}
-
-	cl, err := trustedca.NewClient(address, opts...)
-	if err != nil {
-		return nil, &ACMEAdminConnectError{Cause: err}
-	}
-
-	return cl, nil
+	return acmeTransportFlag == "" || acmeTransportFlag == "grpc"
 }
 
 // acmeClientOptions maps --acme-server/--acme-transport (and the CLI's TLS

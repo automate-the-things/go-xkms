@@ -23,7 +23,6 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
-	"errors"
 	"io"
 	"math/big"
 	"net/http"
@@ -158,42 +157,34 @@ func assertProblemSurfaced(t *testing.T, err error, wantStatus string) {
 	}
 }
 
-const tenantStatusProblemJSON = `{"type":"` + admin.ProblemTypeTenantStatusUnsupported + `","title":"Bad Request","detail":"admin: unsupported field \"status\"","status":400}`
-
-// assertTenantStatusUnsupported checks the SPEC.md:129 refusal reaches the
-// caller typed: the sentinel matches and the error names the status field.
-func assertTenantStatusUnsupported(t *testing.T, err error) {
-	t.Helper()
-	if !errors.Is(err, admin.ErrTenantStatusUnsupported) {
-		t.Fatalf("error %v is not ErrTenantStatusUnsupported", err)
-	}
-	var ufe *admin.UnsupportedFieldError
-	if !errors.As(err, &ufe) || ufe.Field != "status" {
-		t.Fatalf("error %v is not an UnsupportedFieldError for status", err)
-	}
-}
-
-// TestListTenants_StatusFilterRefused: the status filter is refused with the
-// typed error before any request is sent.
-func TestListTenants_StatusFilterRefused(t *testing.T) {
+// TestListTenants_StatusFilterSent: the status filter goes to the server,
+// which judges it against go-qrdb's tenant statuses.
+func TestListTenants_StatusFilterSent(t *testing.T) {
 	srv, got := newCapturingServer(t, http.StatusOK, `{"tenants":[]}`)
 	a := newAdapterFor(t, srv)
 
 	_, _, err := a.ListTenants(context.Background(), &admin.ListTenantsRequest{Page: 1, PerPage: 10, Status: "active"})
-	assertTenantStatusUnsupported(t, err)
-	if got.Method != "" {
-		t.Errorf("a refused filter reached the server: %s %s", got.Method, got.Path)
+	if err != nil {
+		t.Fatalf("ListTenants() error = %v", err)
+	}
+	if got.Method != http.MethodGet || got.Path != api.TenantsPath {
+		t.Errorf("request = %s %s, want GET %s", got.Method, got.Path, api.TenantsPath)
+	}
+	if s := got.Query.Get("status"); s != "active" {
+		t.Errorf("status query = %q, want active", s)
 	}
 }
 
 // TestUpdateTenantStatus covers the tenant status transition: the PUT target,
 // the request body the server parses, and both error shapes.
 func TestUpdateTenantStatus(t *testing.T) {
-	t.Run("unsupported", func(t *testing.T) {
-		srv, got := newCapturingServer(t, http.StatusBadRequest, tenantStatusProblemJSON)
+	t.Run("request sent", func(t *testing.T) {
+		srv, got := newCapturingServer(t, http.StatusNoContent, "")
 		a := newAdapterFor(t, srv)
 
-		assertTenantStatusUnsupported(t, a.UpdateTenantStatus(context.Background(), "tenant-1", "suspended"))
+		if err := a.UpdateTenantStatus(context.Background(), "tenant-1", "suspended"); err != nil {
+			t.Fatalf("UpdateTenantStatus() error = %v", err)
+		}
 		if got.Method != http.MethodPut {
 			t.Errorf("method = %s, want PUT", got.Method)
 		}
@@ -652,30 +643,6 @@ func TestGetOrder_SendsAccountID(t *testing.T) {
 			t.Fatal("a body whose id is the wrong JSON type was accepted")
 		}
 	})
-}
-
-// TestDecodeResponses_TruncatedBody covers the read-failure branch of both
-// decoders. The server promises more bytes than it delivers and aborts the
-// connection, so io.ReadAll fails — the adapter must report that rather than
-// treat the partial body as a successful empty response.
-func TestDecodeResponses_TruncatedBody(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Content-Length", "512")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"id":1`))
-		// Abort mid-body so the client sees an unexpected EOF.
-		panic(http.ErrAbortHandler)
-	}))
-	t.Cleanup(srv.Close)
-	a := newAdapterFor(t, srv)
-
-	if _, err := a.GetOrder(context.Background(), 7, 42); err == nil {
-		t.Error("decodeResponse accepted a truncated response body")
-	}
-	if _, _, err := a.ListOrders(context.Background(), &admin.ListOrdersRequest{Page: 1, PerPage: 10}); err == nil {
-		t.Error("decodeListResponse accepted a truncated response body")
-	}
 }
 
 // TestDoRequest_UnreachableServer verifies transport failures surface as

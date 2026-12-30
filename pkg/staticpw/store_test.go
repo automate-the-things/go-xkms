@@ -52,7 +52,7 @@ func TestDAOStore_Add_Success(t *testing.T) {
 }
 
 // TestDAOStore_Add_PersistsAttributes proves the generic Attributes bag
-// (added for xkey/pkg/secretservice's Secret Service item model) survives a
+// (added for go-xkey/pkg/secretservice's Secret Service item model) survives a
 // round trip through JSON marshal/unmarshal in Add and Get, the same as
 // every other field.
 func TestDAOStore_Add_PersistsAttributes(t *testing.T) {

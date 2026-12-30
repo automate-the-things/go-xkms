@@ -31,7 +31,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/peer"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/peergate"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
-	"github.com/jeremyhahn/go-xkms/pkg/testutil"
+	"github.com/jeremyhahn/go-xkms/pkg/internal/daotestutil"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
@@ -60,7 +60,7 @@ func newAnchorsTestRoot(t *testing.T, cn string) *x509.Certificate {
 // under PurposeIDevIDIssuer and other under PurposeUserCA.
 func newAnchorsTestStore(t *testing.T, idevid, other *x509.Certificate) *truststore.DAOStore {
 	t.Helper()
-	store, err := truststore.NewDAOStore(testutil.NewMemoryDAOFactory())
+	store, err := truststore.NewDAOStore(daotestutil.NewGuardedMemoryDAOFactory(t))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
 	require.NoError(t, store.Add(t.Context(), idevid,

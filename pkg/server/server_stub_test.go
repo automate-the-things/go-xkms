@@ -16,9 +16,12 @@
 package server
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/config"
+	"github.com/jeremyhahn/go-xkms/pkg/pinselect"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -29,66 +32,6 @@ import (
 // ============================================================================
 
 // Test backend stub initialization with enabled configs
-
-func TestServer_InitAWSKMSBackend_Stub(t *testing.T) {
-	xkms.Reset()
-	defer xkms.Reset()
-
-	cfg := createMinimalConfig(t)
-	cfg.Backends.AWSKMS = &config.AWSKMSConfig{
-		Enabled: true,
-		Region:  "us-east-1",
-	}
-
-	server, err := newServerWithCleanup(t, cfg)
-	require.NoError(t, err)
-	require.NotNil(t, server)
-	defer func() { _ = server.Shutdown() }()
-
-	// AWS KMS stub should be called but not add a backend (since it's a stub)
-	// The warning is logged but no error returned
-	assert.NotNil(t, server.backends)
-}
-
-func TestServer_InitAzureKVBackend_Stub(t *testing.T) {
-	xkms.Reset()
-	defer xkms.Reset()
-
-	cfg := createMinimalConfig(t)
-	cfg.Backends.AzureKV = &config.AzureKVConfig{
-		Enabled:  true,
-		VaultURL: "https://test.vault.azure.net",
-	}
-
-	server, err := newServerWithCleanup(t, cfg)
-	require.NoError(t, err)
-	require.NotNil(t, server)
-	defer func() { _ = server.Shutdown() }()
-
-	// Azure KV stub should be called but not add a backend (since it's a stub)
-	assert.NotNil(t, server.backends)
-}
-
-func TestServer_InitGCPKMSBackend_Stub(t *testing.T) {
-	xkms.Reset()
-	defer xkms.Reset()
-
-	cfg := createMinimalConfig(t)
-	cfg.Backends.GCPKMS = &config.GCPKMSConfig{
-		Enabled:   true,
-		ProjectID: "test-project",
-		Location:  "us-east1",
-		KeyRing:   "test-ring",
-	}
-
-	server, err := newServerWithCleanup(t, cfg)
-	require.NoError(t, err)
-	require.NotNil(t, server)
-	defer func() { _ = server.Shutdown() }()
-
-	// GCP KMS stub should be called but not add a backend (since it's a stub)
-	assert.NotNil(t, server.backends)
-}
 
 func TestServer_InitPKCS11Backend_Stub(t *testing.T) {
 	xkms.Reset()
@@ -104,35 +47,75 @@ func TestServer_InitPKCS11Backend_Stub(t *testing.T) {
 		// must reference a secret held elsewhere (go-xkms#654) --
 		// unconfigured is the correct shape for this test's purpose.
 	}
+	// The refusal comes before the backend-PIN step: a manual strategy,
+	// which would otherwise wait for a PIN, never gets to ask for one.
+	cfg.BackendPIN.Strategy = "manual"
 
-	server, err := newServerWithCleanup(t, cfg)
-	require.NoError(t, err)
-	require.NotNil(t, server)
-	defer func() { _ = server.Shutdown() }()
-
-	// PKCS11 stub should be called but not add a backend (since it's a stub)
-	assert.NotNil(t, server.backends)
+	_, err := newServerWithCleanup(t, cfg)
+	requirePKCS11NotCompiledIn(t, "New()", err)
+	require.NotErrorIs(t, err, ErrBackendPINManualUnavailable)
+	assert.Contains(t, err.Error(), "backend not compiled in: PKCS#11 (use -tags pkcs11)")
 }
 
-func TestServer_InitVaultBackend_Stub(t *testing.T) {
+// An RNG explicitly in pkcs11 mode is refused the same way, in any spelling
+// Config.Validate accepts.
+func TestServer_New_RNGPKCS11ModeRefusedAsNotCompiledIn(t *testing.T) {
+	for _, mode := range []string{"pkcs11", "PKCS11", "Pkcs11"} {
+		t.Run(mode, func(t *testing.T) {
+			xkms.Reset()
+			defer xkms.Reset()
+
+			cfg := createMinimalConfig(t)
+			cfg.RNG.Mode = mode
+			cfg.RNG.PKCS11 = &config.RNGPKCS11Config{PINRequired: true, PIN: &types.SecretValue{Raw: "credential://rng-pin"}}
+			cfg.BackendPIN.Strategy = "manual"
+			require.NoError(t, cfg.Validate())
+
+			_, err := newServerWithCleanup(t, cfg)
+			requirePKCS11NotCompiledIn(t, "New()", err)
+		})
+	}
+}
+
+// An RNG with an explicit pkcs11 fallback and a PIN credential reference is
+// refused the same way, in any spelling Config.Validate accepts, before the
+// backend-PIN step could wait on that PIN.
+func TestServer_New_RNGPKCS11FallbackRefusedAsNotCompiledIn(t *testing.T) {
+	for _, mode := range []string{"pkcs11", "PKCS11", "Pkcs11"} {
+		t.Run(mode, func(t *testing.T) {
+			xkms.Reset()
+			defer xkms.Reset()
+
+			cfg := createMinimalConfig(t)
+			cfg.RNG.Mode = "software"
+			cfg.RNG.FallbackMode = mode
+			cfg.RNG.PKCS11 = &config.RNGPKCS11Config{PINRequired: true, PIN: &types.SecretValue{Raw: "credential://rng-pin"}}
+			cfg.BackendPIN.Strategy = "manual"
+			require.NoError(t, cfg.Validate())
+
+			_, err := newServerWithCleanup(t, cfg)
+			requirePKCS11NotCompiledIn(t, "New()", err)
+			require.NotErrorIs(t, err, ErrBackendPINManualUnavailable)
+		})
+	}
+}
+
+// An explicitly configured sealed backend PIN strategy with no barrier
+// (seal off) refuses to start: it never falls back (#2262).
+func TestServer_New_SealedBackendPINWithoutBarrierFailsClosed(t *testing.T) {
 	xkms.Reset()
 	defer xkms.Reset()
 
 	cfg := createMinimalConfig(t)
-	cfg.Backends.Vault = &config.VaultConfig{
-		Enabled: true,
-		Address: "http://localhost:8200",
-		// Token stays nil: this stub build never reaches a real Vault
-		// call, and a *types.SecretValue reachable from *config.Config
-		// must reference a secret held elsewhere (go-xkms#654) --
-		// unconfigured is the correct shape for this test's purpose.
+	configurePINPolicyPKCS11(cfg, &types.SecretValue{Raw: "credential://rng-pin"})
+	cfg.BackendPIN.Strategy = "sealed"
+
+	server, err := New(cfg)
+	if server != nil {
+		_ = server.Shutdown()
 	}
-
-	server, err := newServerWithCleanup(t, cfg)
-	require.NoError(t, err)
-	require.NotNil(t, server)
-	defer func() { _ = server.Shutdown() }()
-
-	// Vault stub should be called but not add a backend (since it's a stub)
-	assert.NotNil(t, server.backends)
+	require.Error(t, err)
+	var unavailable *pinselect.BackendPINUnavailableError
+	require.True(t, errors.As(err, &unavailable), "typed refusal is reachable: %v", err)
+	assert.Equal(t, "no barrier", unavailable.Reason)
 }

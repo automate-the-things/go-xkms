@@ -3,6 +3,8 @@ services:
     build:
       context: ../../..
       dockerfile: test/integration/certstore/Dockerfile
+      secrets:
+        - apt_proxy
     environment:
       - GOWORK=off
       - GOPRIVATE=${GOMODAUTH_GOPRIVATE:-${GOPRIVATE:-}}
@@ -19,3 +21,9 @@ services:
       -coverprofile=/tmp/coverage.out
       ./test/integration/certstore/... &&
       go tool cover -func=/tmp/coverage.out"
+
+secrets:
+  # Ruling 888: the pool's LAN package caches as BuildKit secrets, which no
+  # layer and no history entry keeps; unset on a hosted runner, each is empty.
+  apt_proxy:
+    environment: DEVCACHE_APT_PROXY

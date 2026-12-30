@@ -71,7 +71,10 @@ func newSimHarnessWithLogger(t *testing.T, mutate func(*Config), httpClient *htt
 	// the -timeout fired, reporting a hang instead of the failure (#467).
 	t.Cleanup(func() { _ = sim.Close() })
 
-	storageFactory, err := store.NewStorageFactory(logger, t.TempDir())
+	// The in-memory store: the harness hands tests a fresh, empty key store
+	// and none of them reopens it, so the file store's per-write fsync
+	// bought nothing but seconds of disk wait per test on a loaded runner.
+	storageFactory, err := store.NewMemoryStorageFactory(logger)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = storageFactory.Close() })
 

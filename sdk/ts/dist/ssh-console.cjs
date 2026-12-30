@@ -1,7 +1,9 @@
 "use strict";
+var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
+var __getProtoOf = Object.getPrototypeOf;
 var __hasOwnProp = Object.prototype.hasOwnProperty;
 var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
 var __export = (target, all) => {
@@ -16,6 +18,14 @@ var __copyProps = (to, from, except, desc) => {
   }
   return to;
 };
+var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__getProtoOf(mod)) : {}, __copyProps(
+  // If the importer is in node compatibility mode or this is not an ESM
+  // file that has been converted to a CommonJS file using a Babel-
+  // compatible transform (i.e. "__esModule" has not been set), then set
+  // "default" to the CommonJS "module.exports" for node compatibility.
+  isNodeMode || !mod || !mod.__esModule ? __defProp(target, "default", { value: mod, enumerable: true }) : target,
+  mod
+));
 var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
 var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "symbol" ? key + "" : key, value);
 
@@ -25,8 +35,8 @@ __export(ssh_console_exports, {
   SSHConsoleClient: () => SSHConsoleClient
 });
 module.exports = __toCommonJS(ssh_console_exports);
-var import_xterm = require("@xterm/xterm");
-var import_addon_fit = require("@xterm/addon-fit");
+var xtermModule = __toESM(require("@xterm/xterm"), 1);
+var fitModule = __toESM(require("@xterm/addon-fit"), 1);
 
 // src/protocol.ts
 function parseControl(data) {
@@ -69,6 +79,17 @@ function encodeHostKeyResponse(accept) {
 }
 
 // src/ssh-console.ts
+function named(mod, name, from) {
+  const direct = mod[name];
+  if (direct !== void 0) return direct;
+  const viaDefault = mod.default?.[name];
+  if (viaDefault === void 0) {
+    throw new Error(`ssh-console: ${from} exports no ${String(name)}, as a named export or on its default export`);
+  }
+  return viaDefault;
+}
+var Terminal = named(xtermModule, "Terminal", "@xterm/xterm");
+var FitAddon = named(fitModule, "FitAddon", "@xterm/addon-fit");
 var SSHConsoleClient = class {
   constructor(opts = {}) {
     __publicField(this, "opts", opts);
@@ -104,8 +125,8 @@ var SSHConsoleClient = class {
     if (this.opts.theme) {
       termOptions.theme = this.opts.theme;
     }
-    const term = new import_xterm.Terminal(termOptions);
-    const fitAddon = new import_addon_fit.FitAddon();
+    const term = new Terminal(termOptions);
+    const fitAddon = new FitAddon();
     term.loadAddon(fitAddon);
     term.open(element);
     this.term = term;
@@ -209,4 +230,3 @@ var SSHConsoleClient = class {
 0 && (module.exports = {
   SSHConsoleClient
 });
-//# sourceMappingURL=ssh-console.cjs.map

@@ -28,7 +28,7 @@ import (
 // These tests cover the process-singleton free functions WrapKeyByID and
 // UnwrapKeyByID (service.go), added beside ExportKey/WrapKey/UnwrapKey/
 // GetImportParameters as the in-process entry points the embedded PKCS#11
-// transport (xkey/pkg/pkcs11) drives instead of the broken key-IMPORT
+// transport (go-xkey/pkg/pkcs11) drives instead of the broken key-IMPORT
 // ceremony it used to route C_WrapKey/C_UnwrapKey through (go-xkms#1195).
 // The wrap/unwrap mechanics themselves -- AES-KW, RSA-OAEP, the legacy
 // mechanisms, the oracle-safety properties -- are exercised in depth against

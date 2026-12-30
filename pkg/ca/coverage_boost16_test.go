@@ -282,7 +282,7 @@ func TestIssueEKCertificate_NilRSAKey_B16(t *testing.T) {
 		Valid:    365,
 	}
 
-	_, err := ca.IssueEKCertificate(context.Background(), req, badRSAPub)
+	_, err := issueEKActivated(t, ca, context.Background(), req, badRSAPub)
 	assert.Error(t, err)
 }
 
@@ -305,7 +305,7 @@ func TestIssueAKCertificate_NilRSAKey_B16(t *testing.T) {
 		Valid:    365,
 	}
 
-	_, err := ca.IssueAKCertificate(context.Background(), req, badRSAPub)
+	_, err := ca.issueAKCertificate(context.Background(), req, badRSAPub)
 	assert.Error(t, err)
 }
 

@@ -15,6 +15,7 @@ package rest
 
 import (
 	"context"
+	"errors"
 
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/auth/token"
@@ -69,32 +70,63 @@ func (b *boundRefreshStore) RevokeFamily(ctx context.Context, family string) err
 	return b.inner.RevokeFamily(c, family)
 }
 
-func (b *boundRefreshStore) RevokeBySubject(ctx context.Context, subject string) error {
+func (b *boundRefreshStore) RevokeBySubject(ctx context.Context, tenant, subject string) error {
 	c, err := b.bind(ctx)
 	if err != nil {
 		return err
 	}
-	return b.inner.RevokeBySubject(c, subject)
+	return b.inner.RevokeBySubject(c, tenant, subject)
 }
 
-// boundUserResolver runs every lookup of the wrapped resolver on the bound context.
-type boundUserResolver struct {
-	inner token.UserResolver
-	bind  CallContextFunc
-}
+// ErrRefreshUserBinderRequired refuses a refresh of an issuer that has no
+// user re-check binder: the re-check never falls back to the
+// request's context. Set TokenIssuerParams.UserCallContext (on a REST host,
+// HostConfig.UserCallContext or HostConfig.ServiceCallContext).
+var ErrRefreshUserBinderRequired = errors.New("rest: refresh refused: no user re-check binder; set HostConfig.UserCallContext (TokenIssuerParams.UserCallContext for BuildTokenIssuer)")
 
-// bindUserResolver wraps resolver so its lookups run on bind's context; nil bind returns resolver.
-func bindUserResolver(resolver token.UserResolver, bind CallContextFunc) token.UserResolver {
-	if bind == nil {
-		return resolver
+// callerContextKey carries a refresh caller's context on the context the user
+// binder derived from it, so tenant admission still runs on the caller's.
+type callerContextKey struct{}
+
+// admitOnCallerContext runs admit on the refresh caller's context when the
+// context it is given was derived by a user binder; nil admit returns nil.
+func admitOnCallerContext(admit func(context.Context, string) (bool, error)) func(context.Context, string) (bool, error) {
+	if admit == nil {
+		return nil
 	}
-	return &boundUserResolver{inner: resolver, bind: bind}
+	return func(ctx context.Context, tenantID string) (bool, error) {
+		if caller, ok := ctx.Value(callerContextKey{}).(context.Context); ok {
+			ctx = caller
+		}
+		return admit(ctx, tenantID)
+	}
+}
+
+// boundUserResolver runs every lookup of the wrapped resolver on the context
+// bind derives for the refresh token's own tenant.
+type boundUserResolver struct {
+	inner        token.UserResolver
+	bind         func(ctx context.Context, tenantID string) (context.Context, error)
+	systemTenant string
+}
+
+// bindUserResolver wraps resolver so its lookups run on bind's context for the
+// token's tenant (an empty one is systemTenant); nil bind refuses every lookup.
+func bindUserResolver(resolver token.UserResolver, bind func(context.Context, string) (context.Context, error), systemTenant string) token.UserResolver {
+	return &boundUserResolver{inner: resolver, bind: bind, systemTenant: systemTenant}
 }
 
 func (b *boundUserResolver) ResolveUser(ctx context.Context, id *auth.Identity) (*auth.Identity, error) {
-	c, err := b.bind(ctx)
+	if b.bind == nil {
+		return nil, ErrRefreshUserBinderRequired
+	}
+	tenant := b.systemTenant
+	if id != nil && id.TenantID != "" {
+		tenant = id.TenantID
+	}
+	c, err := b.bind(ctx, tenant)
 	if err != nil {
 		return nil, err
 	}
-	return b.inner.ResolveUser(c, id)
+	return b.inner.ResolveUser(context.WithValue(c, callerContextKey{}, ctx), id)
 }

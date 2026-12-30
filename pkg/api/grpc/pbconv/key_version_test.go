@@ -40,10 +40,10 @@ func TestVersionNumbers(t *testing.T) {
 // listing survives the wire.
 func TestListKeyVersionsResponse_RoundTrip(t *testing.T) {
 	in := &transport.ListKeyVersionsResponse{
-		KeyID: "k", Backend: "software", CurrentVersion: 2,
+		KeyID: "k", Backend: "software", CurrentVersion: 2, KeyStatus: "revoked",
 		Versions: []transport.KeyVersionInfo{
 			{Version: 1, State: transport.KeyVersionRetired, CreatedBy: "alice"},
-			{Version: 2, State: transport.KeyVersionEnabled, Current: true, CreatedAt: "2026-09-30T12:00:00Z", PublicKeyPEM: "pem"},
+			{Version: 2, State: transport.KeyVersionEnabled, Current: true, CreatedAt: "2026-09-30T12:00:00Z", PublicKeyPEM: "pem", SignatureAlgorithm: "SHA384-RSA-PSS"},
 		},
 	}
 	wire := ListKeyVersionsResponseToProto(in)

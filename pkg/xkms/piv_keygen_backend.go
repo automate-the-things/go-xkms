@@ -88,6 +88,10 @@ var pivAlgorithmDispatch = map[string]pivAlgorithmBuilder{
 type backendPIVKeyGenerator struct {
 	backend   Backend
 	storeType types.StoreType
+
+	// guard, when set, runs a slot regeneration's delete of the slot's old
+	// key behind the key's deletion protection (XKMSService.guardedDelete).
+	guard func(ctx context.Context, attrs *types.KeyAttributes, del func() error) error
 }
 
 // newBackendPIVKeyGenerator creates a new backend-backed PIVKeyGenerator.
@@ -100,6 +104,9 @@ func newBackendPIVKeyGenerator(backend Backend, storeType types.StoreType) *back
 // GeneratePIVKey generates a new key for the given PIV slot using the configured backend.
 // An empty algorithm defaults to "ecdsap256".
 func (g *backendPIVKeyGenerator) GeneratePIVKey(slot pivcert.PIVSlot, algorithm string, cn string) (crypto.Signer, error) {
+	if err := refuseReservedKey(cn); err != nil {
+		return nil, err
+	}
 	if algorithm == "" {
 		algorithm = "ecdsap256"
 	}
@@ -180,7 +187,14 @@ func (g *backendPIVKeyGenerator) deleteSlotKeys(ctx context.Context, cn string) 
 		if !isSystemTenantKey(ka) || ka.CN != cn {
 			continue
 		}
-		if err := g.backend.DeleteKey(ctx, ka); err != nil {
+		del := func() error { return g.backend.DeleteKey(ctx, ka) }
+		var err error
+		if g.guard != nil {
+			err = g.guard(ctx, ka, del)
+		} else {
+			err = del()
+		}
+		if err != nil {
 			return &PIVRekeyError{CN: cn, Err: err}
 		}
 	}
@@ -245,6 +259,9 @@ var _ PIVKeyGenerator = (*backendPIVKeyGenerator)(nil)
 // the operation, produces ErrPIVImportNotSupported so the refusal is
 // reportable rather than mistaken for success.
 func (g *backendPIVKeyGenerator) ImportPIVKey(ctx context.Context, slot pivcert.PIVSlot, algorithm string, cn string, key crypto.PrivateKey) (crypto.Signer, error) {
+	if err := refuseReservedKey(cn); err != nil {
+		return nil, err
+	}
 	builder, ok := pivAlgorithmDispatch[algorithm]
 	if !ok {
 		return nil, ErrPIVInvalidAlgorithm

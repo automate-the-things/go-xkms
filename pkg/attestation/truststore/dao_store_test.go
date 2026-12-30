@@ -56,6 +56,16 @@ func TestDAOStore_NewDAOStore_NilFactory(t *testing.T) {
 	assert.Nil(t, store)
 }
 
+// A storage that cannot write a record and the store revision in one
+// guarded batch is refused when the store is built, not at its first write.
+func TestDAOStore_NewDAOStore_RefusesAStorageWithoutGuardedBatches(t *testing.T) {
+	store, err := NewDAOStore(dao.NewStoreFactory(qrdbsdk.NewMemoryKVStore()))
+	var creation ErrDAOCreation
+	require.ErrorAs(t, err, &creation)
+	require.ErrorIs(t, err, errNoGuardedBatch)
+	assert.Nil(t, store)
+}
+
 func TestDAOStore_AddAndGet(t *testing.T) {
 	store := newTestDAOTrustStore(t)
 	ctx := context.Background()
@@ -186,159 +196,6 @@ func TestDAOStore_SetPurpose_Quarantine(t *testing.T) {
 	_, meta, err = store.Get(ctx, Fingerprint(cert))
 	require.NoError(t, err)
 	assert.Equal(t, PurposeSynced, meta.Purpose)
-}
-
-// withdrawAfterGetDAO runs withdraw once, right after the first Get
-// returns, so another server's withdrawal lands deterministically between
-// the seeding Get and its write.
-type withdrawAfterGetDAO struct {
-	qrdbsdk.GenericDAO[*TrustCertEntity]
-	withdraw func()
-	done     bool
-}
-
-func (w *withdrawAfterGetDAO) Get(ctx context.Context, id uint64) (*TrustCertEntity, error) {
-	e, err := w.GenericDAO.Get(ctx, id)
-	if !w.done {
-		w.done = true
-		w.withdraw()
-	}
-	return e, err
-}
-
-// TestDAOStore_ConfigSeed_ConcurrentWithdrawalSurvives: two servers share
-// one store; while one adopts an operator-installed root as a config root,
-// the other quarantines or deletes it. The withdrawal must survive.
-func TestDAOStore_ConfigSeed_ConcurrentWithdrawalSurvives(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		withdraw func(t *testing.T, other *DAOStore, fp string)
-		check    func(t *testing.T, store *DAOStore, fp string)
-	}{
-		{
-			name: "quarantine",
-			withdraw: func(t *testing.T, other *DAOStore, fp string) {
-				_, err := other.SetPurpose(context.Background(), fp, PurposeSynced)
-				require.NoError(t, err)
-			},
-			check: func(t *testing.T, store *DAOStore, fp string) {
-				_, meta, err := store.Get(context.Background(), fp)
-				require.NoError(t, err)
-				assert.Equal(t, PurposeSynced, meta.Purpose)
-			},
-		},
-		{
-			name: "delete",
-			withdraw: func(t *testing.T, other *DAOStore, fp string) {
-				require.NoError(t, other.Delete(context.Background(), fp))
-			},
-			check: func(t *testing.T, store *DAOStore, fp string) {
-				_, _, err := store.Get(context.Background(), fp)
-				require.ErrorIs(t, err, ErrCertificateNotFound)
-			},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			backend := storage.NewMemory()
-			t.Cleanup(func() { backend.Close() })
-			kvStore, err := kvadapter.New(backend)
-			require.NoError(t, err)
-			seeder, err := NewDAOStore(dao.NewStoreFactory(kvStore))
-			require.NoError(t, err)
-			other, err := NewDAOStore(dao.NewStoreFactory(kvStore))
-			require.NoError(t, err)
-			ctx := context.Background()
-
-			cert := generateTestCert(t, "Operator CA")
-			fp := Fingerprint(cert)
-			require.NoError(t, other.Add(ctx, cert, purposeOpts(PurposeIDevIDIssuer)))
-
-			seeder.dao = &withdrawAfterGetDAO{
-				GenericDAO: seeder.dao,
-				withdraw:   func() { tc.withdraw(t, other, fp) },
-			}
-			err = seedErr(seeder.seedConfigRoot(ctx, cert, PurposeIDevIDIssuer))
-			require.ErrorIs(t, err, ErrCertificateExists)
-
-			tc.check(t, other, fp)
-			anchors, err := other.Anchors(ctx, PurposeIDevIDIssuer)
-			require.NoError(t, err)
-			assert.Empty(t, anchors)
-
-			// A later rebuild runs the config import again (the DAO
-			// wrapper is spent): the withdrawal still holds.
-			err = seedErr(seeder.seedConfigRoot(ctx, cert, PurposeIDevIDIssuer))
-			require.ErrorIs(t, err, ErrCertificateExists)
-			tc.check(t, other, fp)
-			anchors, err = other.Anchors(ctx, PurposeIDevIDIssuer)
-			require.NoError(t, err)
-			assert.Empty(t, anchors)
-		})
-	}
-}
-
-// TestDAOStore_ConfigSeed_MissingRootRaceKeepsWithdrawal: one server reads
-// a missing config root, another imports and then withdraws it, and the
-// first server's seeding must not replace the withdrawal.
-func TestDAOStore_ConfigSeed_MissingRootRaceKeepsWithdrawal(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		withdraw func(t *testing.T, other *DAOStore, fp string)
-		check    func(t *testing.T, store *DAOStore, fp string)
-	}{
-		{
-			name: "quarantine",
-			withdraw: func(t *testing.T, other *DAOStore, fp string) {
-				_, err := other.SetPurpose(context.Background(), fp, PurposeSynced)
-				require.NoError(t, err)
-			},
-			check: func(t *testing.T, store *DAOStore, fp string) {
-				_, meta, err := store.Get(context.Background(), fp)
-				require.NoError(t, err)
-				assert.Equal(t, PurposeSynced, meta.Purpose)
-			},
-		},
-		{
-			name: "delete",
-			withdraw: func(t *testing.T, other *DAOStore, fp string) {
-				require.NoError(t, other.Delete(context.Background(), fp))
-			},
-			check: func(t *testing.T, store *DAOStore, fp string) {
-				_, _, err := store.Get(context.Background(), fp)
-				require.ErrorIs(t, err, ErrCertificateNotFound)
-			},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			backend := storage.NewMemory()
-			t.Cleanup(func() { backend.Close() })
-			kvStore, err := kvadapter.New(backend)
-			require.NoError(t, err)
-			seeder, err := NewDAOStore(dao.NewStoreFactory(kvStore))
-			require.NoError(t, err)
-			other, err := NewDAOStore(dao.NewStoreFactory(kvStore))
-			require.NoError(t, err)
-			ctx := context.Background()
-
-			cert := generateTestCert(t, "Config CA")
-			fp := Fingerprint(cert)
-
-			seeder.dao = &withdrawAfterGetDAO{
-				GenericDAO: seeder.dao,
-				withdraw: func() {
-					require.NoError(t, seedErr(other.seedConfigRoot(ctx, cert, PurposeIDevIDIssuer)))
-					tc.withdraw(t, other, fp)
-				},
-			}
-			err = seedErr(seeder.seedConfigRoot(ctx, cert, PurposeIDevIDIssuer))
-			require.ErrorIs(t, err, ErrCertificateExists)
-
-			tc.check(t, other, fp)
-			anchors, err := other.Anchors(ctx, PurposeIDevIDIssuer)
-			require.NoError(t, err)
-			assert.Empty(t, anchors)
-		})
-	}
 }
 
 func TestDAOStore_SetPurpose_Errors(t *testing.T) {

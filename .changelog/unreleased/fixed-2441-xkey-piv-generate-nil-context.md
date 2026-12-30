@@ -1,1 +1,0 @@
-- **`xkey piv generate` without a command context.** A `piv generate` command run without cobra's Execute (as the xkey tests run it) had no context, and key generation, which now reads the caller's tenant from the context, panicked on it; the command falls back to a background context.

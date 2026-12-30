@@ -8,11 +8,12 @@
   import { selectedOrder, ordersLoading, fetchOrder } from '../lib/stores/orders';
 
   export let orderId: string;
+  export let accountId: string;
 
   const dispatch = createEventDispatcher<{ back: void }>();
 
   onMount(() => {
-    fetchOrder(orderId);
+    fetchOrder(orderId, accountId);
   });
 </script>
 
