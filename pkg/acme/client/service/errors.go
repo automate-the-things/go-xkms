@@ -599,7 +599,19 @@ func (e pendingRevocationError) Unwrap() error {
 	return e.Err
 }
 
-// unusableDeployedFileError reports a deployed file that is not read back.
+// unsafeDeployedFileError reports a path that a certificate or its key must not
+// be deployed to as it is.
+type unsafeDeployedFileError struct {
+	Path   string
+	Reason string
+}
+
+func (e unsafeDeployedFileError) Error() string {
+	return fmt.Sprintf("acme-client-service: %s is not safe to deploy to: %s", e.Path, e.Reason)
+}
+
+// unusableDeployedFileError reports a deployed file that is not read back and
+// that a new certificate replaces.
 type unusableDeployedFileError struct {
 	Path   string
 	Reason string

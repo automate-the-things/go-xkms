@@ -860,8 +860,9 @@ func (cm *certificateManager) recordDeployed(ctx context.Context, current *issue
 // was cut off, when the key ended with its process. It writes neither file: once
 // they are found to be the recorded certificate and its key, it runs the post
 // hook and records the deploy time. It reports false, and does nothing, when the
-// files are missing, are not that pair or are not safe to use. Files that could
-// not be inspected are an error, since they may well be the pair.
+// files are missing, are not that pair or hold a key that must be replaced. Files
+// that could not be inspected are an error, since they may well be the pair, and so
+// are paths that are not safe to deploy to, since a replacement would fail there.
 func (cm *certificateManager) deployFromDisk(ctx context.Context, name string) (bool, error) {
 	ctx, release, err := cm.claimDeployment(ctx, name)
 	if err != nil {
@@ -906,8 +907,17 @@ const maxDeployedFile = 1 << 20
 
 // isDeployed reports whether the certificate file of deploy holds chain and the
 // key file holds the key of its first certificate. A file that is missing is no
-// error. One that must not be used is an unusableDeployedFileError.
+// error. One that a new certificate would replace is an unusableDeployedFileError,
+// and a path that is not safe to deploy to is an unsafeDeployedFileError.
 func isDeployed(deploy *DeployConfig, chain []*x509.Certificate) (bool, error) {
+	// Both paths come first: a certificate that is not the right one must not
+	// lead to an order when its key could not be deployed.
+	if _, err := inspectDeployedFile(deploy.CertPath, false); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return false, err
+	}
+	if _, err := inspectDeployedFile(deploy.KeyPath, true); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return false, err
+	}
 	certPEM, err := readDeployedFile(deploy.CertPath, false)
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
@@ -926,19 +936,38 @@ func isDeployed(deploy *DeployConfig, chain []*x509.Certificate) (bool, error) {
 	return isKeyOf(keyPEM, chain[0]), nil
 }
 
-// readDeployedFile reads a regular file of a bounded size. A private file must
-// give no access to group and others: a key that others could read is replaced
-// and not deployed again. Windows does not show in the mode who has access, so a
-// private file is not used there.
+// inspectDeployedFile looks at path itself, not at what a symbolic link there
+// names, and returns an unsafeDeployedFileError for anything but a regular file.
+// A public file must not be open to writes of group or others, who could change
+// it after it was compared. A new certificate mends none of that: the deployment
+// refuses to replace such a link or device, and the operator has to look at a file
+// that others could write. readDeployedFile checks the access to a private file.
+// Windows does not show in the mode who has access.
+func inspectDeployedFile(path string, private bool) (fs.FileInfo, error) {
+	info, err := os.Lstat(path)
+	switch {
+	case err != nil:
+		return nil, err
+	case info.Mode()&fs.ModeSymlink != 0:
+		return nil, unsafeDeployedFileError{Path: path, Reason: "it is a symbolic link"}
+	case !info.Mode().IsRegular():
+		return nil, unsafeDeployedFileError{Path: path, Reason: "it is not a regular file"}
+	case !private && runtime.GOOS != "windows" && info.Mode().Perm()&0o022 != 0:
+		return nil, unsafeDeployedFileError{Path: path, Reason: "group or others can write it"}
+	}
+	return info, nil
+}
+
+// readDeployedFile reads a regular file of a bounded size that
+// inspectDeployedFile accepts. A private file must give no access to group and
+// others: a key that others could read is replaced and not deployed again. On
+// Windows, where that cannot be checked, a private file is not used.
 func readDeployedFile(path string, private bool) ([]byte, error) {
 	path = filepath.Clean(path)
 	// Opening a named pipe would wait for a writer, so the type comes first.
-	info, err := os.Stat(path)
+	inspected, err := inspectDeployedFile(path, private)
 	if err != nil {
 		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, unusableDeployedFileError{Path: path, Reason: "it is not a regular file"}
 	}
 	if private && runtime.GOOS == "windows" {
 		return nil, unusableDeployedFileError{Path: path, Reason: "who has access to it cannot be checked on Windows"}
@@ -949,12 +978,12 @@ func readDeployedFile(path string, private bool) ([]byte, error) {
 	}
 	defer func() { _ = file.Close() }()
 
-	info, err = file.Stat()
+	info, err := file.Stat()
 	switch {
 	case err != nil:
 		return nil, err
-	case !info.Mode().IsRegular():
-		return nil, unusableDeployedFileError{Path: path, Reason: "it is not a regular file"}
+	case !os.SameFile(inspected, info):
+		return nil, unsafeDeployedFileError{Path: path, Reason: "it was replaced while it was read"}
 	case info.Size() > maxDeployedFile:
 		return nil, unusableDeployedFileError{Path: path, Reason: "it is too large"}
 	case private && info.Mode().Perm()&0o077 != 0:

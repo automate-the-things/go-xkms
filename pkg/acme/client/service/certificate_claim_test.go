@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"testing"
 	"time"
@@ -712,6 +713,54 @@ func TestRenewalOrchestrator_FailedInspectionOrdersNothing(t *testing.T) {
 			require.NoError(t, results[0].Error)
 			assert.True(t, exists(runs))
 			assert.Equal(t, int64(1), a.issued.Load())
+		})
+	}
+}
+
+// TestRenewalOrchestrator_UnsafeTargetOrdersNothing: a link at the final path,
+// also one to the right file, and a certificate file that others can write are a
+// failed deployment. Neither is followed, used or a reason to order.
+func TestRenewalOrchestrator_UnsafeTargetOrdersNothing(t *testing.T) {
+	link := func(t *testing.T, path string) {
+		require.NoError(t, os.Rename(path, path+".kept"))
+		require.NoError(t, os.Symlink(path+".kept", path))
+	}
+	cases := map[string]func(*testing.T, *DeployConfig){
+		"certificate is a link": func(t *testing.T, d *DeployConfig) { link(t, d.CertPath) },
+		"key is a link":         func(t *testing.T, d *DeployConfig) { link(t, d.KeyPath) },
+		"key is a link beside another certificate": func(t *testing.T, d *DeployConfig) {
+			link(t, d.KeyPath)
+			require.NoError(t, os.WriteFile(d.CertPath, []byte("other"), 0o600))
+		},
+		"certificate is a directory": func(t *testing.T, d *DeployConfig) {
+			require.NoError(t, os.Remove(d.CertPath))
+			require.NoError(t, os.Mkdir(d.CertPath, 0o700))
+		},
+	}
+	// The mode of a file says nothing about others on Windows.
+	if runtime.GOOS != "windows" {
+		for name, mode := range map[string]os.FileMode{"group": 0o664, "others": 0o646} {
+			cases["certificate is open to writes of "+name] = func(t *testing.T, d *DeployConfig) {
+				require.NoError(t, os.Chmod(d.CertPath, mode))
+			}
+		}
+	}
+	for name, spoil := range cases {
+		t.Run(name, func(t *testing.T) {
+			a := newTestAuthority(t, 60*24*time.Hour)
+			next, runs, repaired := failedHook(t, a)
+			require.NoError(t, os.WriteFile(repaired, nil, 0o600))
+			ro := orchestratorOf(t, next())
+			spoil(t, ro.config.Certificates["web"].Deploy)
+
+			results := ro.CheckAndRenew(context.Background())
+			require.Len(t, results, 1)
+			var failed ErrDeployFailed
+			require.ErrorAs(t, results[0].Error, &failed)
+			var unsafe unsafeDeployedFileError
+			require.ErrorAs(t, results[0].Error, &unsafe)
+			assert.False(t, exists(runs), "the hook did not run")
+			assert.Equal(t, int64(1), a.issued.Load(), "nothing is ordered")
 		})
 	}
 }
