@@ -913,6 +913,13 @@ xkmsd issues its own TLS server certificate from its CA at boot
 `pkg/server/ca_bundler.go:26`). The key list is in
 [`../xkmsd-configuration/engineering.md`](../xkmsd-configuration/engineering.md).
 
+The key is the version that is current in the key-version record
+(`useCurrentTLSServerKey`): `tls.server_cn` itself, or `<server_cn>--v<n>` after
+`RotateKey`. The backend holds the certificate under that name; its subject and
+its entry in the CA store stay `tls.server_cn`. The record is read once for each
+issuance, so a running node follows a rotation at its next start only. The
+replicated keystore of a cluster CA has no such record and stays on version 1.
+
 A boot goes through these steps, all in `pkg/server/server.go`:
 
 1. The stored certificate is kept when its names, its key and its validity
