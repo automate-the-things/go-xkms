@@ -414,20 +414,34 @@ func suiteCommandProblem(files []string, content map[string]string, service stri
 	return "", nil
 }
 
+var (
+	// redirection is an operator that takes the next word as its file.
+	redirection = regexp.MustCompile(`^(&>>?|<<[<-]?|<[>&]?|>[>&|]?)`)
+	// descriptor is the number that can stand right before a redirection.
+	descriptor = regexp.MustCompile(`^[0-9]+$`)
+)
+
 // shellCommands splits a shell line into its simple commands and those into
-// words. A quoted separator is text, and a comment ends the line.
+// words. A quoted separator is text, and a comment ends the line. A redirection
+// and its file are left out: they are no arguments and do not end the command.
 func shellCommands(script string) [][]string {
 	var commands [][]string
 	var words []string
 	var word strings.Builder
+	file := false // the next word is the file of a redirection
 	endWord := func() {
-		if word.Len() > 0 {
-			words = append(words, word.String())
-			word.Reset()
+		if word.Len() == 0 {
+			return
 		}
+		if !file {
+			words = append(words, word.String())
+		}
+		file = false
+		word.Reset()
 	}
 	endCommand := func() {
 		endWord()
+		file = false
 		if len(words) > 0 {
 			commands = append(commands, words)
 			words = nil
@@ -435,9 +449,11 @@ func shellCommands(script string) [][]string {
 	}
 	var quote rune
 	escaped := false
+	next := 0 // the end of the last redirection operator
 scan:
-	for _, r := range script {
+	for i, r := range script {
 		switch {
+		case i < next:
 		case escaped:
 			word.WriteRune(r)
 			escaped = false
@@ -453,6 +469,13 @@ scan:
 			break scan
 		case unicode.IsSpace(r):
 			endWord()
+		case redirection.MatchString(script[i:]):
+			if r != '&' && descriptor.MatchString(word.String()) {
+				word.Reset()
+			}
+			endWord()
+			file = true
+			next = i + len(redirection.FindString(script[i:]))
 		case strings.ContainsRune(";&|()", r):
 			endCommand()
 		default:
@@ -512,8 +535,6 @@ func aptInstalls(command []string, pkg string) bool {
 		switch {
 		case value:
 			value = false
-		case strings.HasSuffix(w, ">"), strings.HasSuffix(w, "<"):
-			value = true
 		case strings.HasPrefix(w, "-"):
 			var dry bool
 			if dry, value = aptOption(w); dry {
@@ -776,6 +797,55 @@ func TestComposeSuiteCommandCheckCatchesARegression(t *testing.T) {
 
 // TestComposeRunnerImageCheckCatchesARegression: only a package argument of an
 // apt install in the last stage counts.
+// TestComposeShellCommandsLeaveOutRedirections: a redirection and its file are
+// no words of a command and do not end it; a plain & and && do.
+func TestComposeShellCommandsLeaveOutRedirections(t *testing.T) {
+	joined := [][]string{{"a", "b"}}
+	split := [][]string{{"a"}, {"b"}}
+	for _, c := range []struct {
+		script string
+		want   [][]string
+	}{
+		{"a 2>&1 b", joined},
+		{"a 2>& 1 b", joined},
+		{"a >&2 b", joined},
+		{"a >& 2 b", joined},
+		{"a &>file b", joined},
+		{"a &> file b", joined},
+		{"a &>>file b", joined},
+		{"a 2>file b", joined},
+		{"a 2> file b", joined},
+		{"a 2>>file b", joined},
+		{"a >|file b", joined},
+		{"a>file b", joined},
+		{"a <file b", joined},
+		{"a < 'file name' b", joined},
+		{">file a b", joined},
+		{"a b 2>&1", joined},
+		{"a >file 2>&1 b", joined},
+		{"a & b", split},
+		{"a&b", split},
+		{"a && b", split},
+		{"a&&b", split},
+		{"a 2>&1 & b", split},
+		{"a 2>&1 && b", split},
+		{"a >file&b", split},
+		{"a &>file && b", split},
+		{"a > ; b", split},
+		{"a2>file b", [][]string{{"a2", "b"}}},
+		{"a 2 >file b", [][]string{{"a", "2", "b"}}},
+		{"a '2>&1' b", [][]string{{"a", "2>&1", "b"}}},
+		{"a \\> b", [][]string{{"a", ">", "b"}}},
+	} {
+		t.Run(c.script, func(t *testing.T) {
+			got := shellCommands(c.script)
+			if !slices.EqualFunc(got, c.want, slices.Equal[[]string]) {
+				t.Errorf("got %q; want %q", got, c.want)
+			}
+		})
+	}
+}
+
 func TestComposeRunnerImageCheckCatchesARegression(t *testing.T) {
 	for _, c := range []struct {
 		name, dockerfile string
@@ -806,6 +876,19 @@ func TestComposeRunnerImageCheckCatchesARegression(t *testing.T) {
 		{"a release with an s in its option", "FROM a\nRUN apt-get install -y -tstable jq\n", true},
 		{"a setting with a d in combined options", "FROM a\nRUN apt-get install -yodir::x=/d jq\n", true},
 		{"a value after combined options", "FROM a\nRUN apt-get install -yt jq x\n", false},
+		{"a package after 2>&1", "FROM a\nRUN apt-get install -y 2>&1 jq\n", true},
+		{"a package after >&2", "FROM a\nRUN apt-get install -y >&2 jq\n", true},
+		{"a package after &>file", "FROM a\nRUN apt-get install -y &>/x jq\n", true},
+		{"a package after &> file", "FROM a\nRUN apt-get install -y &> /x jq\n", true},
+		{"a package after 2>file", "FROM a\nRUN apt-get install -y 2>/x jq\n", true},
+		{"a package after 2> file", "FROM a\nRUN apt-get install -y 2> /x jq\n", true},
+		{"a file after &>", "FROM a\nRUN apt-get install -y x &>jq\n", false},
+		{"a file after &> and a space", "FROM a\nRUN apt-get install -y x &> jq\n", false},
+		{"a file after 2>", "FROM a\nRUN apt-get install -y x 2>jq\n", false},
+		{"a file after 2> and a space", "FROM a\nRUN apt-get install -y x 2> jq\n", false},
+		{"a word after 2>&1 and &&", "FROM a\nRUN apt-get install -y x 2>&1 && echo jq\n", false},
+		{"a word after &", "FROM a\nRUN apt-get install -y x & echo jq\n", false},
+		{"an install after &", "FROM a\nRUN sleep 1 & apt-get install -y jq\n", true},
 		{"another apt command", "FROM a\nRUN apt-get remove install jq\n", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
