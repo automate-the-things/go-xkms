@@ -18,7 +18,6 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/google/go-tpm/tpm2"
 
@@ -39,6 +38,11 @@ var (
 	// errCustodyProvenance is returned by KeyCustody when the TPM that
 	// loaded the key states neither a TPM device nor a simulator.
 	errCustodyProvenance = errors.New("tpm2: key custody refused: the TPM that loaded the key has no known provenance")
+
+	// errCustodyTransportReplaced is returned by KeyCustody when the TPM's
+	// transport was replaced or closed while the key was read: the answers
+	// may come from two TPMs, and no locality holds for both.
+	errCustodyTransportReplaced = errors.New("tpm2: key custody refused: the TPM transport was replaced while the key was read")
 
 	// errCustodyKeyAlgorithm is returned by KeyCustody when attrs'
 	// KeyAlgorithm does not match the TPM object they resolve to, so
@@ -112,7 +116,9 @@ func deletesAs(alg x509.PublicKeyAlgorithm, pub tpm2.TPMTPublic) bool {
 // a simulator is reported in software, and one on any other TPM, one opened
 // on a TPM device included, has no known provenance and is refused with
 // errCustodyProvenance (see loadedInSoftware). The locality is stated only for
-// a TPM this backend opened (see tpmLocality). The report's module identity
+// a TPM this backend opened (see tpmLocality), and is that of the transport
+// the key was read over: a report whose transport was replaced meanwhile is
+// refused with errCustodyTransportReplaced. The report's module identity
 // is empty: the TPM's identity properties are not read. Attributes naming a
 // persistent handle are refused with
 // errCustodyPersistentHandle: DeleteKey would evict that handle, not the
@@ -136,12 +142,9 @@ func (b *Backend) KeyCustody(ctx context.Context, attrs *types.KeyAttributes) (t
 	// A key kept at attrs' PersistentHandle is judged from the object at
 	// that handle, the one DeleteKey evicts (see persistentCustody).
 	if handle := persistentHandle(attrs); handle != 0 {
-		report, err := b.persistentCustody(attrs, handle)
-		if err != nil {
-			return types.KeyCustodyReport{}, err
-		}
-		report.Locality = b.tpmLocality(b.tpm)
-		return report, nil
+		return b.locatedCustody(b.tpm, func() (types.KeyCustodyReport, error) {
+			return b.persistentCustody(attrs, handle)
+		})
 	}
 	if namesPersistentHandle(attrs) {
 		return types.KeyCustodyReport{}, errCustodyPersistentHandle
@@ -151,12 +154,37 @@ func (b *Backend) KeyCustody(ctx context.Context, attrs *types.KeyAttributes) (t
 	if err != nil {
 		return types.KeyCustodyReport{}, err
 	}
-	report, err := scopeCustody(scope, attrs)
+	return b.locatedCustody(scope.tpm, func() (types.KeyCustodyReport, error) {
+		return scopeCustody(scope, attrs)
+	})
+}
+
+// locatedCustody returns the report query reads from the TPM t, with the
+// locality of the transport that carried it. The transport is read before
+// and after the query rather than pinned: the query's commands go through
+// t's live transport, which a pin would deadlock against a waiting open.
+func (b *Backend) locatedCustody(t pkgtpm2.TrustedPlatformModule, query func() (types.KeyCustodyReport, error)) (types.KeyCustodyReport, error) {
+	opened, sameHost := openTransport(t)
+	report, err := query()
 	if err != nil {
 		return types.KeyCustodyReport{}, err
 	}
-	report.Locality = b.tpmLocality(scope.tpm)
+	if now, _ := openTransport(t); now != opened {
+		return types.KeyCustodyReport{}, errCustodyTransportReplaced
+	}
+	report.Locality = b.tpmLocality(t, sameHost)
 	return report, nil
+}
+
+// openTransport returns what names the transport t has open now, and whether
+// that transport ends on this host, as t recorded it when it opened it. A
+// transport that states neither has no name and an unknown place.
+func openTransport(t pkgtpm2.TrustedPlatformModule) (name any, sameHost bool) {
+	o, ok := t.Transport().(interface{ Opened() (any, bool) })
+	if !ok {
+		return nil, false
+	}
+	return o.Opened()
 }
 
 // scopeCustody reports the custody of the key attrs names in scope, and
@@ -221,25 +249,16 @@ func objectCustody(pub tpm2.TPMTPublic, t pkgtpm2.TrustedPlatformModule) (types.
 	return report, nil
 }
 
-// tpmLocality reports where the TPM t is, from the transport t uses. Only a
-// transport this backend opened itself is the one t's Config names: a TPM
-// handed in by a caller, or a tenant scope's (a vTPM's Config copies the
-// physical TPM's), may run on any transport beside that Config, so its
-// locality is unknown. Of the transports the backend opens, the in-process
-// simulator and a TPM character device are on this host. A TCP address and a
-// Unix socket are unknown, a loopback address included: what listens there
-// may forward to another host.
-func (b *Backend) tpmLocality(t pkgtpm2.TrustedPlatformModule) types.KeyLocality {
-	if b.config == nil || b.externalTPM || t != b.tpm {
-		return types.KeyLocalityUnknown
-	}
-	cfg := t.Config()
-	switch {
-	case cfg == nil, cfg.CommandAddress != "":
-		return types.KeyLocalityUnknown
-	case cfg.UseSimulator:
-		return types.KeyLocalitySameHost
-	case cfg.Device == "", strings.HasSuffix(cfg.Device, ".sock"):
+// tpmLocality reports where the TPM t is, given whether t's open transport
+// ends on this host (see openTransport). It is stated only for a TPM this
+// backend opened itself: one handed in by a caller, or a tenant scope's, is
+// unknown. Of the transports the backend opens, the in-process simulator and
+// a TPM character device are on this host. A TCP address and a Unix socket
+// are unknown, a loopback address included: what listens there may forward to
+// another host. t's Config is not asked: it can name another endpoint than
+// the one that is open.
+func (b *Backend) tpmLocality(t pkgtpm2.TrustedPlatformModule, sameHost bool) types.KeyLocality {
+	if b.config == nil || b.externalTPM || t != b.tpm || !sameHost {
 		return types.KeyLocalityUnknown
 	}
 	return types.KeyLocalitySameHost

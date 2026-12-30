@@ -21,6 +21,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"log/slog"
+	"net"
 	"testing"
 
 	"github.com/google/go-tpm/tpm2"
@@ -232,6 +233,55 @@ func TestKeyCustodyLocalityOfInjectedTransport(t *testing.T) {
 
 // scopeTPMProvider is a ScopeProvider whose every scope is on tpm, with the
 // backend's key store and storage parent.
+// TestKeyCustodyLocalityOfTheOpenTransport: the Config of the TPM the
+// backend opened is the caller's to change, and the TPM answers over the
+// transport it has until an open succeeds. The locality stays that of the
+// open transport while the Config names another endpoint, after an open that
+// fails on it, and after one that succeeds.
+func TestKeyCustodyLocalityOfTheOpenTransport(t *testing.T) {
+	backend := simSigningBackend(t)
+	ctx := context.Background()
+	attrs := &types.KeyAttributes{
+		CN:            "custody-open-transport",
+		KeyAlgorithm:  x509.ECDSA,
+		KeyType:       types.KeyTypeEncryption,
+		StoreType:     types.StoreTPM2,
+		ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()},
+	}
+	if _, err := backend.GenerateKey(ctx, attrs); err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	check := func(when string) {
+		t.Helper()
+		want := softwareReport(types.KeyNonExportable)
+		if got, err := backend.KeyCustody(ctx, attrs); err != nil || got != want {
+			t.Fatalf("KeyCustody %s = %v, %v; want %v", when, got, err, want)
+		}
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	nobody := ln.Addr().String()
+	if err := ln.Close(); err != nil {
+		t.Fatalf("close listener: %v", err)
+	}
+
+	check("on the simulator")
+	backend.tpm.Config().CommandAddress = nobody
+	check("with a TCP address configured and not opened")
+	if err := backend.tpm.Open(); err == nil {
+		t.Fatal("Open on an address nobody listens on succeeded")
+	}
+	check("after an open that failed")
+	backend.tpm.Config().CommandAddress = ""
+	if err := backend.tpm.Open(); err != nil {
+		t.Fatalf("Open on the simulator: %v", err)
+	}
+	check("after an open that succeeded")
+}
+
 type scopeTPMProvider struct {
 	ScopeProvider
 	tpm    *pkgtpm2.TPM2
