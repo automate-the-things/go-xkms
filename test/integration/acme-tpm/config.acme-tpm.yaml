@@ -206,10 +206,12 @@ acme:
     # rather than relying on the zero value.
     allow_loopback_identifier: false
   # endorse-01 requires an External Account Binding naming the EK unless this
-  # is false (go-xkms#1392). The suite's endorse-01 tests register accounts
-  # with no EAB; an admin approval of the request the device shows is what
-  # authorizes each EK certificate here (go-xkms#2616). A closed lab server
-  # only; production leaves it unset (required).
+  # is false (go-xkms#1392). The suite's endorse-01 tests register their
+  # accounts through the EAB of a tenant that waived the hardware evidence
+  # (go-xkms#2819). That EAB names no EK, so the check stays off here; an
+  # admin approval of the request the device shows is what authorizes each EK
+  # certificate (go-xkms#2616). A closed lab server only; production leaves it
+  # unset (required).
   endorse_eab_required: false
   # Rate limiting stays ON (RateLimit.IsEnabled defaults true; there is no
   # "disabled" value here) but the RFC 8555 Section 6.6 defaults are sized
