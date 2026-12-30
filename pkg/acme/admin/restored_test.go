@@ -31,6 +31,8 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 )
 
 func TestCoverageBoost_UpdateTenantIntermediateCAStatus_Suspend(t *testing.T) {
@@ -272,6 +274,32 @@ func TestTenantAwareAdminService_ListTenants_DelegatesToQRDB(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 2, pagination.Total)
 	assert.Len(t, list, 2)
+}
+
+// countingTenantServicer counts the tenant listings it serves.
+type countingTenantServicer struct {
+	*fakeTenantServicer
+	listed int
+}
+
+func (c *countingTenantServicer) ListTenants(ctx context.Context) ([]qrdbsdk.ServiceTenantInfo, error) {
+	c.listed++
+	return c.fakeTenantServicer.ListTenants(ctx)
+}
+
+// An identity-free ListTenants is refused before the tenant servicer is read.
+func TestTenantAwareAdminService_ListTenants_NoIdentityReadsNothing(t *testing.T) {
+	fake := &countingTenantServicer{fakeTenantServicer: newFakeTenantServicer()}
+	svc := mustTenantAwareAdminService(t, nil, nil, nil, slog.Default(), "1.0.0")
+	svc.SetTenantService(fake)
+	_, err := fake.CreateTenant(context.Background(), "a", "A", "")
+	require.NoError(t, err)
+
+	list, pagination, err := svc.ListTenants(context.Background(), ListTenantsRequest{})
+	require.ErrorIs(t, err, auth.ErrUnauthenticated)
+	assert.Nil(t, list)
+	assert.Nil(t, pagination)
+	assert.Zero(t, fake.listed, "the tenant servicer is never called")
 }
 func TestTenantAwareAdminService_ListTenants_MaxPerPage(t *testing.T) {
 	logger := slog.Default()
