@@ -29,6 +29,7 @@ import (
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -523,6 +524,73 @@ func TestClusterCA_TenantDeletionReleasesTheKeys(t *testing.T) {
 	require.NoError(t, err)
 	svc.PrepareTenantRelease(ctx, kubeTenant)(ctx)
 	assert.Zero(t, f.keyCount(t))
+}
+
+// statusReadFails is a tenant service whose tenants cannot be read.
+type statusReadFails struct {
+	*fakeTenantServicer
+	err error
+}
+
+func (f statusReadFails) GetTenant(context.Context, string) (*qrdbsdk.ServiceTenantInfo, error) {
+	return nil, f.err
+}
+
+// Only the CAs of a tenant that is active, in go-qrdb and in its local
+// record, issue. The CA records themselves do not change.
+func TestKubernetesIssuerLookup_TenantMustBeActive(t *testing.T) {
+	ctx := context.Background()
+	f := newInspectionFixture(t)
+	svc := f.replica(t)
+	tenants := newFakeTenantServicer()
+	_, err := tenants.CreateTenant(ctx, kubeTenant, "Kube", "")
+	require.NoError(t, err)
+	svc.SetTenantService(tenants)
+	kubeRoot(t, svc, kubeTenant)
+	made, err := svc.CreateKubernetesClusterCAs(ctx, kubeTenant, kubeReq("prod"))
+	require.NoError(t, err)
+	issuer := kubeCert(t, made.ClusterCA)
+	authority, _, cleanup := createTestInfrastructure(t)
+	defer cleanup()
+	svc.ServeKubernetesIssuers(authority)
+
+	requireIssues := func(want bool, why string) {
+		t.Helper()
+		requireActiveIssuer(t, svc, kubeTenant, issuer, want)
+		_, err := signKubeClient(t, f, authority, kubeTenant, made.ClusterCA)
+		if want {
+			require.NoError(t, err, why)
+		} else {
+			require.ErrorIs(t, err, ca.ErrKubernetesIssuer, why)
+		}
+	}
+	setStatus := func(status qrdbsdk.TenantStatus) {
+		t.Helper()
+		_, err := tenants.UpdateTenant(ctx, kubeTenant, qrdbsdk.TenantPatch{Status: &status})
+		require.NoError(t, err)
+	}
+	requireIssues(true, "active")
+	for _, status := range []qrdbsdk.TenantStatus{qrdbsdk.TenantStatusSuspended, qrdbsdk.TenantStatusDisabled} {
+		setStatus(status)
+		requireIssues(false, string(status))
+	}
+	setStatus(qrdbsdk.TenantStatusActive)
+	requireIssues(true, "active again")
+
+	for _, status := range []string{entities.TenantStatusDeleted, entities.TenantStatusSuspended} {
+		changeKubeRecord(t, svc, kubeTenant, func(tenant *entities.Tenant) { tenant.Status = status })
+		requireIssues(false, "local record "+status)
+	}
+	changeKubeRecord(t, svc, kubeTenant, func(tenant *entities.Tenant) { tenant.Status = entities.TenantStatusActive })
+	requireIssues(true, "local record active again")
+
+	require.NoError(t, tenants.DeleteTenant(ctx, kubeTenant))
+	requireIssues(false, "deleted in go-qrdb, local record left behind")
+
+	errStatusDown := errors.New("tenant status unavailable")
+	svc.SetTenantService(statusReadFails{fakeTenantServicer: tenants, err: errStatusDown})
+	_, err = svc.kubernetesIssuer(ctx, kubeTenant, issuer)
+	require.ErrorIs(t, err, errStatusDown)
 }
 
 // The lookup fails closed: a record it cannot read or parse is an error, not
