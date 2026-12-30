@@ -170,7 +170,10 @@ var (
 	testRun   = regexp.MustCompile(`(?:\bgo|\$\(GO\)|\bnpm|\bnpm run|\bplaywright)[ \t]+test\b|\$\(GOTEST\)|\b(?:gotestsum|vitest|pytest)\b|[ \t]-test\.[a-z]+|--exit-code-from\b|\btest/[^ \t\n]+\.sh\b|\$\(MAKE\)[^;&|\n]*[ \t]test[ \t\n-]`)
 )
 
-var makeDefsOf sync.Map // Makefile text -> what makeDefs returns for it
+var (
+	makeDefsOf   sync.Map // Makefile text -> what makeDefs returns for it
+	recipeTextOf sync.Map // Makefile text and target -> what recipeText returns
+)
 
 // makeDefs returns the variable definitions of mk by target, "" for the global
 // ones, and by name. Every definition of a name is kept.
@@ -193,6 +196,10 @@ func makeDefs(mk string) map[string]map[string]string {
 // variable and define it uses, directly or through another, below it. A value
 // set for target alone stands in for the global one.
 func recipeText(mk, target string) string {
+	key := [2]string{mk, target}
+	if t, ok := recipeTextOf.Load(key); ok {
+		return t.(string)
+	}
 	text, _ := makeRecipe(mk, target)
 	defs := makeDefs(mk)
 	global, own := defs[""], defs[target]
@@ -215,6 +222,7 @@ func recipeText(mk, target string) string {
 		next = found.String()
 		text += next
 	}
+	recipeTextOf.Store(key, text)
 	return text
 }
 
