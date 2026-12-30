@@ -1,0 +1,1 @@
+- **A checked validation record belongs to its caller.** `Check` in `pkg/attestation/validationregistry` returned a record that shared its list of tested versions with the registry, so a caller that edited the result could change what the next lookup reported for that certificate. It now returns a copy. (#3499)
