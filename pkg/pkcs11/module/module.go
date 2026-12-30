@@ -37,6 +37,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/asn1"
 	"encoding/binary"
@@ -3143,6 +3144,14 @@ func cacheResult(session *Session, opType OperationType, result []byte) {
 	}
 }
 
+// bindResult records the digest of the message a cached result was made from.
+func bindResult(session *Session, opType OperationType, message [sha256.Size]byte) {
+	if op := session.GetOperationByType(opType); op != nil {
+		op.resultMessage = message
+		session.SetOperationByType(opType, op)
+	}
+}
+
 // releaseResult discards a cached terminal result and rearms the underlying
 // crypto operation, so the next call processes its own input instead of
 // replaying the previous output.
@@ -3162,6 +3171,7 @@ func releaseResult(session *Session, opType OperationType) {
 	enclave.Wipe(op.Result)
 	op.Result = nil
 	op.ResultReady = false
+	op.resultMessage = [sha256.Size]byte{}
 	op.MultiPart = false
 	if cryptoOp, ok := op.CryptoOp.(CryptoOperation); ok && cryptoOp != nil {
 		cryptoOp.Reset()
@@ -3610,9 +3620,17 @@ func (m *Module) Sign(sessionHandle SessionHandle, data []byte) ([]byte, CK_RV) 
 
 	// A repeated call after a length query returns the same signature without
 	// re-running the backend operation. It follows the authorization check
-	// rather than preceding it; see cachedResult.
-	if signature, ok := cachedResult(session, OperationSign); ok {
-		return signature, CKR_OK
+	// rather than preceding it; see cachedResult. A call that gives another
+	// message signs that one: the signature kept is not over its bytes.
+	message := sha256.Sum256(data)
+	if signature, ok := cachedResult(session, OperationSign); ok && !opState.MultiPart {
+		if opState.resultMessage == message {
+			return signature, CKR_OK
+		}
+		releaseResult(session, OperationSign)
+		if opState = session.GetOperationByType(OperationSign); opState == nil {
+			return nil, CKR_OPERATION_NOT_INITIALIZED
+		}
 	}
 
 	// C_Sign must follow C_SignInit with no intervening C_SignUpdate: it
@@ -3645,6 +3663,7 @@ func (m *Module) Sign(sessionHandle SessionHandle, data []byte) ([]byte, CK_RV) 
 			m.finalizeOperationType(sm, sessionHandle, OperationSign)
 			return nil, rv
 		}
+		bindResult(session, OperationSign, message)
 		return signature, CKR_OK
 	}
 
@@ -3672,6 +3691,7 @@ func (m *Module) Sign(sessionHandle SessionHandle, data []byte) ([]byte, CK_RV) 
 	// The operation stays active until the caller confirms it received the
 	// signature with FinishOperation.
 	cacheResult(session, OperationSign, signature)
+	bindResult(session, OperationSign, message)
 
 	return signature, CKR_OK
 }

@@ -31,6 +31,7 @@
 package module
 
 import (
+	"crypto/sha256"
 	"errors"
 	"sync"
 	"sync/atomic"
@@ -217,6 +218,11 @@ type OperationState struct {
 	// ResultReady reports whether Result holds the output of a completed
 	// terminal operation, distinguishing a cached empty result from no result.
 	ResultReady bool
+
+	// resultMessage is the SHA-256 digest of the message C_Sign made Result
+	// from. A repeated call collects Result only for the same message. The
+	// digest stands in for the message so that no copy of it is kept.
+	resultMessage [sha256.Size]byte
 
 	// MultiPart reports whether the operation has consumed at least one part
 	// through its *Update function. PKCS#11 v3.2 requires that the single-part
@@ -609,6 +615,7 @@ func zeroizeOperation(op *OperationState) {
 	enclave.Wipe(op.Result)
 	op.Result = nil
 	op.ResultReady = false
+	op.resultMessage = [sha256.Size]byte{}
 }
 
 // WithOperation provides thread-safe in-place mutation of a live operation.

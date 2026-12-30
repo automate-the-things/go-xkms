@@ -60,6 +60,71 @@ func refusedMLDSAParameters() map[string]*Mechanism {
 	}
 }
 
+// TestSign_RetryUnderAnotherMessage makes a length query with one message and the
+// collecting call with another. The second call signs its own bytes; only a call
+// that repeats the message collects the signature the query made.
+func TestSign_RetryUnderAnotherMessage(t *testing.T) {
+	first, second := []byte("message of the length query"), []byte("message of the call")
+
+	m, _ := transportWatchingModule(t)
+	defer m.Finalize()
+	session := loginAsNormalUser(t, m)
+	pub, priv := generatePQCKeyPair(t, m, session, CKM_ML_DSA_KEY_PAIR_GEN, "mldsa-retry",
+		parameterSetAttribute(CKP_ML_DSA_65))
+	publicKey := objectAttribute(t, m, pub, CKA_VALUE)
+
+	context := []byte("tls13")
+	verifies := func(message, signature []byte) bool {
+		return circlVerifyMLDSA65Context(t, publicKey, message, context, signature)
+	}
+	check := func(t *testing.T, sign func(message []byte) ([]byte, CK_RV)) {
+		t.Helper()
+		kept, rv := sign(first)
+		require.Equal(t, CKR_OK, rv)
+		require.True(t, verifies(first, kept))
+		again, rv := sign(first)
+		require.Equal(t, CKR_OK, rv)
+		assert.Equal(t, kept, again, "the same message collects the signature kept for it")
+
+		signature, rv := sign(second)
+		require.Equal(t, CKR_OK, rv)
+		assert.True(t, verifies(second, signature), "the signature is over the bytes of its own call")
+		assert.False(t, verifies(first, signature))
+		again, rv = sign(second)
+		require.Equal(t, CKR_OK, rv)
+		assert.Equal(t, signature, again)
+	}
+
+	t.Run("C_Sign", func(t *testing.T) {
+		require.Equal(t, CKR_OK, m.SignInit(session, mldsaContextMechanism(context), priv))
+		check(t, func(message []byte) ([]byte, CK_RV) { return m.Sign(session, message) })
+		require.Equal(t, CKR_OK, m.FinishOperation(session, OperationSign))
+	})
+	t.Run("C_SignMessage", func(t *testing.T) {
+		require.Equal(t, CKR_OK, m.MessageSignInit(session, mldsaContextMechanism(context), priv))
+		check(t, func(message []byte) ([]byte, CK_RV) { return m.SignMessage(session, message) })
+		require.Equal(t, CKR_OK, m.MessageSignFinal(session))
+	})
+}
+
+// TestSign_BackendRetryUnderAnotherMessage is the same for a key a backend
+// holds, whose signatures come over the transport.
+func TestSign_BackendRetryUnderAnotherMessage(t *testing.T) {
+	m, session, priv := signingModuleWithRealCrypto(t)
+	require.Equal(t, CKR_OK, m.SignInit(session, &Mechanism{Type: CKM_ECDSA}, priv))
+
+	first := bytes.Repeat([]byte{1}, 32)
+	kept, rv := m.Sign(session, first)
+	require.Equal(t, CKR_OK, rv)
+	again, rv := m.Sign(session, first)
+	require.Equal(t, CKR_OK, rv)
+	assert.Equal(t, kept, again)
+
+	signature, rv := m.Sign(session, bytes.Repeat([]byte{2}, 32))
+	require.Equal(t, CKR_OK, rv)
+	assert.NotEqual(t, kept, signature)
+}
+
 func TestQuantumSign_AdditionalContext(t *testing.T) {
 	message := []byte("signed under a context")
 	context := []byte("tls13")
