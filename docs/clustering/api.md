@@ -27,11 +27,19 @@ hooks.Register(acmesdk.NewACMEClusterNodeURISANHook(trustDomain, members))
 
 `members` maps replica ID to Raft `host:port` and must cover every joiner.
 The hook stamps `spiffe://<trustDomain>/node/<host:port>` onto a TCG-CSR-IDEVID
-order whose only validated challenge is `enroll-01` and whose
-`permanent-identifier` is a member address. It adds nothing to any other order
+order whose only validated challenge is `enroll-01` and whose one identifier is
+a `permanent-identifier` that is a member address. It adds nothing to any other
+order, nor to an order with more than one identifier or authorization
 (`sdk/go/acme/acme_server.go`, `pkg/acme/server/handlers/hooks_urisan.go`).
-It replaces `NewACMEPermanentIdentifierURISANHook`, which stamped any
-identifier.
+The hook appends the URI to `OrderPreSignHookContext.URIs` and returns no
+extension. A hook of your own that adds a URI name does the same: the CA
+encodes the certificate's one `subjectAltName` extension. Finalization fails,
+and nothing is signed, when a granted URI is nil, not absolute or not an
+IA5String, or when any hook returns a `subjectAltName` extension beside a
+granted URI.
+
+`NewACMEClusterNodeURISANHook` replaces
+`NewACMEPermanentIdentifierURISANHook`, which stamped any identifier.
 
 ## `/auth/me` capability flag
 

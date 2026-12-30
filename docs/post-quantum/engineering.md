@@ -13,11 +13,14 @@
 - `QuantumBackend` methods: `Type() types.BackendType` (returns
   `types.BackendTypeQuantum`), `Capabilities()`, `GenerateKey`, `GetKey`,
   `DeleteKey`, `ListKeys`, `Signer`, `Decrypter` (always
-  `ErrKeyNotDecrypter`), `RotateKey`, `Close` (`backend.go:169-720`).
+  an error matching both `ErrKeyNotDecrypter` and
+  `backend.ErrOperationNotSupported`), `RotateKey`, `Close` (`backend.go`).
   `Capabilities()` reports `Keys: true, Signing: true, KeyRotation: true,
-  Import: true, Export: true, KeyAgreement: true`, and `Decryption: false,
-  SymmetricEncryption: false, ECIES: false, HardwareBacked: false`
-  (`backend.go:174-188`).
+  QuantumSigning: true, KeyEncapsulation: true`, and `Import: false,
+  Export: false, KeyAgreement: false, Decryption: false,
+  SymmetricEncryption: false, ECIES: false, HardwareBacked: false`: the
+  backend implements neither `backend.ImportBackend` nor
+  `backend.ExportBackend`. `conformance_test.go` holds it to these claims.
 - `GenerateKey` requires `attrs.QuantumAttributes != nil`
   (`ErrInvalidQuantumAttributes` otherwise) and dispatches on
   `attrs.QuantumAttributes.Algorithm.IsSignature()` /

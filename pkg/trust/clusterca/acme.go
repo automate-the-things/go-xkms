@@ -616,29 +616,12 @@ func (p *Provisioner) enrollJoiner(ctx context.Context) (*Result, error) {
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "clusterca: acme enrollment", Err: err}
 	}
-	leaf := enrollment.IDevIDCertificate
-	if leaf == nil {
-		return nil, &ErrAnchorMismatch{Reason: "acme enrollment returned no IDevID certificate"}
-	}
-
-	intermediates := anchorIntermediates(anchorPEM)
-	if err := p.verifyLeafAgainstAnchor(leaf, intermediates, anchorPEM); err != nil {
-		return nil, err
-	}
 
 	signer, err := idevidSigner(backend, backendName)
 	if err != nil {
 		return nil, err
 	}
-	if !publicKeysEqual(leaf.PublicKey, signer.Public()) {
-		return nil, &ErrAnchorMismatch{Reason: "acme enrollment certificate public key does not match the TPM IDevID key"}
-	}
-
-	if err := p.cacheIdentity(certsToPEM(append([]*x509.Certificate{leaf}, intermediates...)...), anchorPEM); err != nil {
-		return nil, err
-	}
-
-	tlsCert, err := signerCertificate(certsToPEM(leaf), intermediates, signer)
+	tlsCert, err := p.adoptEnrollment(enrollment, anchorPEM, signer)
 	if err != nil {
 		return nil, err
 	}
@@ -648,6 +631,31 @@ func (p *Provisioner) enrollJoiner(ctx context.Context) (*Result, error) {
 		"spiffe", p.expectedNodeURI())
 	// The IDevID key is a signing-only TPM key: no NodeKey for key agreement.
 	return p.finishACME(tlsCert, anchorPEM, nil)
+}
+
+// adoptEnrollment verifies the certificate an enrollment delivered, caches it
+// with its issuer chain and returns the identity signer presents with it. The
+// cluster issuer may be a sibling of the CA's default issuer, which the anchor
+// bundle does not list, so its certificate is taken from the delivered chain.
+// That chain is unauthenticated path material: only the roots of the
+// bootstrapped anchorPEM are trusted, never a root the chain ends in.
+func (p *Provisioner) adoptEnrollment(enrollment *acmeclient.EnrollmentResult, anchorPEM []byte, signer crypto.Signer) (*tls.Certificate, error) {
+	leaf := enrollment.IDevIDCertificate
+	if leaf == nil {
+		return nil, &ErrAnchorMismatch{Reason: "acme enrollment returned no IDevID certificate"}
+	}
+	known := append(anchorIntermediates(anchorPEM), anchorIntermediates(certsToPEM(enrollment.Chain...))...)
+	chain := completeIssuerChain([]*x509.Certificate{leaf}, known)
+	if err := p.verifyLeafAgainstAnchor(leaf, chain[1:], anchorPEM); err != nil {
+		return nil, err
+	}
+	if !publicKeysEqual(leaf.PublicKey, signer.Public()) {
+		return nil, &ErrAnchorMismatch{Reason: "acme enrollment certificate public key does not match the TPM IDevID key"}
+	}
+	if err := p.cacheIdentity(certsToPEM(chain...), anchorPEM); err != nil {
+		return nil, err
+	}
+	return signerCertificate(certsToPEM(leaf), chain[1:], signer)
 }
 
 // newACMEClient builds an ACME client that trusts exactly the fetched

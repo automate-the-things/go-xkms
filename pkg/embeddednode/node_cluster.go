@@ -65,23 +65,28 @@ func NewNode(ctx context.Context, opts *NodeOptions) (*NodeResult, error) {
 	}
 
 	result := &NodeResult{}
+	// A failed build gives the caller no result to stop the advertiser
+	// through. Stop accepts a nil advertiser.
+	defer func() {
+		if result.Node == nil {
+			result.Advertiser.Stop()
+		}
+	}()
 
 	if len(members) > 1 {
 		if opts.RaftMTLSResolver == nil {
 			return nil, ErrNilRaftMTLSResolver
 		}
 		mtls, adv, resolveErr := opts.RaftMTLSResolver(ctx, members)
+		// Kept before the check: a resolver may fail after starting it.
+		result.Advertiser = adv
 		if resolveErr != nil {
 			return nil, resolveErr
 		}
-		result.Advertiser = adv
 		nodeOpts = append(nodeOpts, qrdbnode.WithRaftMTLS(mtls))
 
 		deliveryOpts, deliveryErr := keyDeliveryOptions(ctx, opts.KeyDeliveryResolver, mtls)
 		if deliveryErr != nil {
-			if adv != nil {
-				adv.Stop()
-			}
 			return nil, deliveryErr
 		}
 		nodeOpts = append(nodeOpts, deliveryOpts...)
