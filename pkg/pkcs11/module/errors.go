@@ -32,7 +32,7 @@ import (
 type CK_RV uint32
 
 // PKCS#11 v3.0/v3.2 Return Values (CKR_* error codes)
-// Reference: OASIS PKCS#11 Cryptographic Token Interface Base Specification v3.2 CSD01
+// Reference: OASIS PKCS#11 Cryptographic Token Interface Base Specification v3.2
 const (
 	// CKR_OK indicates successful execution of a Cryptoki function.
 	CKR_OK CK_RV = 0x00000000

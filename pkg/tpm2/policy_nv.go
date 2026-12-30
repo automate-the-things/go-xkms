@@ -207,6 +207,7 @@ func (tpm *TPM2) DefinePolicyIndex(
 	index tpm2.TPMHandle,
 	hashAlg tpm2.TPMAlgID,
 	writeAuth, ownerAuth []byte) (tpm2.TPM2BName, error) {
+	defer tpm.lockSessions()()
 
 	digestSize, err := hashAlgDigestSize(hashAlg)
 	if err != nil {
@@ -222,6 +223,7 @@ func (tpm *TPM2) WritePolicyIndex(
 	index tpm2.TPMHandle,
 	writeAuth, digest []byte,
 	hashAlg tpm2.TPMAlgID) (tpm2.TPM2BName, error) {
+	defer tpm.lockSessions()()
 
 	digestSize, err := hashAlgDigestSize(hashAlg)
 	if err != nil {
@@ -260,6 +262,7 @@ func (tpm *TPM2) WritePolicyIndex(
 // ReadPolicyIndex returns the hash algorithm and digest held by the policy NV
 // index at index. The read needs no secret.
 func (tpm *TPM2) ReadPolicyIndex(index tpm2.TPMHandle) (tpm2.TPMAlgID, []byte, error) {
+	defer tpm.lockSessions()()
 	pub, _, err := tpm.nvPublic(index)
 	if err != nil {
 		return 0, nil, err
@@ -288,11 +291,12 @@ func (tpm *TPM2) ReadPolicyIndex(index tpm2.TPMHandle) (tpm2.TPMAlgID, []byte, e
 func (tpm *TPM2) DefineCounterIndex(
 	index tpm2.TPMHandle,
 	writeAuth, ownerAuth []byte) (tpm2.TPM2BName, error) {
+	defer tpm.lockSessions()()
 
 	if _, err := tpm.defineAuthorizedIndex(index, tpm.algID, tpm2.TPMNTCounter, 8, writeAuth, ownerAuth); err != nil {
 		return tpm2.TPM2BName{}, err
 	}
-	if _, err := tpm.IncrementCounter(index, writeAuth); err != nil {
+	if _, err := tpm.incrementCounterLocked(index, writeAuth); err != nil {
 		return tpm2.TPM2BName{}, err
 	}
 	return tpm.NVIndexName(index)
@@ -301,6 +305,13 @@ func (tpm *TPM2) DefineCounterIndex(
 // IncrementCounter increments the counter index at index, proving writeAuth
 // through a salted session, and returns its new value.
 func (tpm *TPM2) IncrementCounter(index tpm2.TPMHandle, writeAuth []byte) (uint64, error) {
+	defer tpm.lockSessions()()
+	return tpm.incrementCounterLocked(index, writeAuth)
+}
+
+// incrementCounterLocked is IncrementCounter for a caller that holds the operation
+// lock.
+func (tpm *TPM2) incrementCounterLocked(index tpm2.TPMHandle, writeAuth []byte) (uint64, error) {
 	_, name, err := tpm.nvPublic(index)
 	if err != nil {
 		return 0, err
@@ -318,12 +329,19 @@ func (tpm *TPM2) IncrementCounter(index tpm2.TPMHandle, writeAuth []byte) (uint6
 	if err != nil {
 		return 0, err
 	}
-	return tpm.ReadCounter(index)
+	return tpm.readCounterLocked(index)
 }
 
 // ReadCounter returns the value of the counter index at index. The read needs
 // no secret.
 func (tpm *TPM2) ReadCounter(index tpm2.TPMHandle) (uint64, error) {
+	defer tpm.lockSessions()()
+	return tpm.readCounterLocked(index)
+}
+
+// readCounterLocked is ReadCounter for a caller that holds the operation
+// lock.
+func (tpm *TPM2) readCounterLocked(index tpm2.TPMHandle) (uint64, error) {
 	data, err := tpm.nvPolicyRead(index, 8)
 	if err != nil {
 		return 0, err
@@ -334,6 +352,7 @@ func (tpm *TPM2) ReadCounter(index tpm2.TPMHandle) (uint64, error) {
 // UndefineNVIndex deletes the NV index at index under the owner hierarchy,
 // proving ownerAuth through a salted session.
 func (tpm *TPM2) UndefineNVIndex(index tpm2.TPMHandle, ownerAuth []byte) error {
+	defer tpm.lockSessions()()
 	_, name, err := tpm.nvPublic(index)
 	if err != nil {
 		return err
