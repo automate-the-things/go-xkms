@@ -35,10 +35,16 @@ var (
 )
 
 // ChallengeSetupFunc is a function that sets up a challenge response
-// It receives the challenge type, token, and key authorization
+// It receives the challenge type, token, and key authorization.
+// A setup that fails may leave behind what it created: CrossSignWithChallenge
+// then calls the ChallengeCleanupFunc. RequestCertificate does not, so a
+// CertificateRequest.ChallengeSetup that fails has to undo its own work.
 type ChallengeSetupFunc func(challengeType, token, keyAuth string) error
 
-// ChallengeCleanupFunc is a function that cleans up after a challenge
+// ChallengeCleanupFunc is a function that cleans up after a challenge.
+// CrossSignWithChallenge calls it exactly once for each call of the
+// ChallengeSetupFunc, also when that returned an error; RequestCertificate
+// calls it only for a challenge whose setup succeeded.
 type ChallengeCleanupFunc func(challengeType string)
 
 // CertificateRequest represents a request for a new certificate.

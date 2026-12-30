@@ -400,6 +400,7 @@ func TestSignOTAImage_RefusesAMalformedSignerSignature(t *testing.T) {
 		Backend: "software", BoardID: "cm4", Data: digest[:], DataIsDigest: true,
 	})
 	require.ErrorIs(t, err, ErrSignatureEncoding)
+	require.NotErrorIs(t, err, ErrInvalidSignature)
 }
 
 // malformedSignatureProvider hands out signers that return bytes which are

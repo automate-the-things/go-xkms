@@ -38,12 +38,12 @@ import (
 // and tenant policies of its use before the key is used or a use is
 // counted:
 //
-//	Sign, GenerateKey (signing keys)      signed-document   new use
-//	Verify                                signed-document   verification
-//	Encrypt, GenerateKey (secret keys)    stored-secret     new use
-//	Decrypt                               stored-secret     verification
-//	WrapKey, WrapKeyByID                  key-service-wrap  new use
-//	UnwrapKey, UnwrapKeyByID              key-service-wrap  verification
+//	Sign, GenerateKey, RotateKey (signing keys)  key-service-signature  new use
+//	Verify                                       key-service-signature  verification
+//	Encrypt, GenerateKey (secret keys)           stored-secret          new use
+//	Decrypt                                      stored-secret          verification
+//	WrapKey, WrapKeyByID                         key-service-wrap       new use
+//	UnwrapKey, UnwrapKeyByID                     key-service-wrap       verification
 //
 // A name outside a policy is refused with ErrNoAllowedAlgorithm; a retired
 // name verifies until its VerifyUntil, then fails with ErrAlgorithmRetired.
@@ -256,7 +256,7 @@ func (s *XKMSService) permitKeyCreation(ctx context.Context, b Backend, attrs *t
 	if !ok {
 		return nil
 	}
-	if use == cryptoagility.UseSignedDocument {
+	if use == cryptoagility.UseKeyServiceSignature {
 		if limited, ok := backendSignatureNames(b, attrs); ok {
 			names = limited
 		}
@@ -318,9 +318,9 @@ func policyRefusal(err error) error {
 }
 
 // keyCreationNames returns the use a new key serves and the names it can
-// be used with: an asymmetric signing key serves signed-document under its
-// signature names, a symmetric AEAD key serves stored-secret under its
-// AEAD. Other keys are not checked at creation.
+// be used with: an asymmetric signing key serves key-service-signature
+// under its signature names, a symmetric AEAD key serves stored-secret under
+// its AEAD. Other keys are not checked at creation.
 func keyCreationNames(attrs *types.KeyAttributes) (cryptoagility.Use, []cryptoagility.Name, bool) {
 	if attrs == nil {
 		return "", nil, false
@@ -342,10 +342,10 @@ func keyCreationNames(attrs *types.KeyAttributes) (cryptoagility.Use, []cryptoag
 	}
 	if q := attrs.QuantumAttributes; q != nil && q.Algorithm != "" {
 		name := cryptoagility.Name(q.Algorithm)
-		if _, err := cryptoagility.UseSignedDocument.KindOf(name); err != nil {
+		if _, err := cryptoagility.UseKeyServiceSignature.KindOf(name); err != nil {
 			return "", nil, false
 		}
-		return cryptoagility.UseSignedDocument, []cryptoagility.Name{name}, true
+		return cryptoagility.UseKeyServiceSignature, []cryptoagility.Name{name}, true
 	}
 	var names []cryptoagility.Name
 	switch attrs.KeyAlgorithm {
@@ -361,7 +361,7 @@ func keyCreationNames(attrs *types.KeyAttributes) (cryptoagility.Use, []cryptoag
 	default:
 		return "", nil, false
 	}
-	return cryptoagility.UseSignedDocument, names, true
+	return cryptoagility.UseKeyServiceSignature, names, true
 }
 
 // x509SignatureSchemes is the hash and padding of each x509 signature
@@ -622,14 +622,14 @@ func defaultSignatureHash(b Backend, attrs *types.KeyAttributes, pss bool, opera
 		names = append(names, name)
 	}
 	if def := signatureName(attrs, crypto.SHA256, pss); byName[def] == crypto.SHA256 &&
-		cryptoagility.Permit(cryptoagility.UseSignedDocument, def, operator, tenant) == nil {
+		cryptoagility.Permit(cryptoagility.UseKeyServiceSignature, def, operator, tenant) == nil {
 		return crypto.SHA256, true
 	}
-	allowed, err := cryptoagility.Allowed(cryptoagility.UseSignedDocument, cryptoagility.NewSet(names...), operator, tenant, nil)
+	allowed, err := cryptoagility.Allowed(cryptoagility.UseKeyServiceSignature, cryptoagility.NewSet(names...), operator, tenant, nil)
 	if err != nil {
 		return 0, false
 	}
-	name, err := cryptoagility.Choose(cryptoagility.UseSignedDocument, allowed, operator, tenant, nil)
+	name, err := cryptoagility.Choose(cryptoagility.UseKeyServiceSignature, allowed, operator, tenant, nil)
 	if err != nil {
 		return 0, false
 	}
@@ -710,7 +710,7 @@ type judgedSigner struct {
 	hash string
 }
 
-// permitSignature checks a sign request against the signed-document
+// permitSignature checks a sign request against the key-service-signature
 // policies before the key is used. A request that
 // names no scheme the policy can judge is checked as the empty name:
 // outside every policy that lists the use, so a governed call is refused
@@ -722,7 +722,7 @@ func (s *XKMSService) permitSignature(ctx context.Context, k *versionedKey, r si
 	if err != nil {
 		return judgedSigner{}, err
 	}
-	if !cryptoagility.ListsUse(cryptoagility.UseSignedDocument, operator, tenant) {
+	if !cryptoagility.ListsUse(cryptoagility.UseKeyServiceSignature, operator, tenant) {
 		return judgedSigner{}, nil
 	}
 	// A signature is made by the current version: judge that one. A key
@@ -739,7 +739,7 @@ func (s *XKMSService) permitSignature(ctx context.Context, k *versionedKey, r si
 	if err != nil {
 		return judgedSigner{}, err
 	}
-	nameOperator, nameTenant := keyRatedPolicies(cryptoagility.UseSignedDocument, attrs, operator, tenant)
+	nameOperator, nameTenant := keyRatedPolicies(cryptoagility.UseKeyServiceSignature, attrs, operator, tenant)
 	var chosen string
 	if r.hash == "" && (attrs.KeyAlgorithm == x509.ECDSA || attrs.KeyAlgorithm == x509.RSA) {
 		// An omitted hash takes the default the policies permit for the
@@ -752,11 +752,11 @@ func (s *XKMSService) permitSignature(ctx context.Context, k *versionedKey, r si
 			}
 		}
 	}
-	if err := keyStrengthRefusal(cryptoagility.UseSignedDocument, attrs, operator, tenant); err != nil {
+	if err := keyStrengthRefusal(cryptoagility.UseKeyServiceSignature, attrs, operator, tenant); err != nil {
 		return judgedSigner{}, err
 	}
 	name, _ := requestSignatureName(attrs, r.hash, r.padding, r.data, r.variant)
-	if err := policyRefusal(cryptoagility.Permit(cryptoagility.UseSignedDocument, name, nameOperator, nameTenant)); err != nil {
+	if err := policyRefusal(cryptoagility.Permit(cryptoagility.UseKeyServiceSignature, name, nameOperator, nameTenant)); err != nil {
 		return judgedSigner{}, err
 	}
 	if signer == nil {
@@ -765,7 +765,7 @@ func (s *XKMSService) permitSignature(ctx context.Context, k *versionedKey, r si
 	return judgedSigner{signer: signer, version: version, hash: chosen}, nil
 }
 
-// permitVerifyKey checks a verify request against the signed-document
+// permitVerifyKey checks a verify request against the key-service-signature
 // policies for the key version attrs describes, named from pub, the public
 // key that version verifies with, so the key judged is the key that
 // verifies. A request that names no scheme the policy can judge is checked
@@ -775,7 +775,7 @@ func (s *XKMSService) permitVerifyKey(ctx context.Context, attrs *types.KeyAttri
 	if err != nil {
 		return err
 	}
-	if !cryptoagility.ListsUse(cryptoagility.UseSignedDocument, operator, tenant) {
+	if !cryptoagility.ListsUse(cryptoagility.UseKeyServiceSignature, operator, tenant) {
 		return nil
 	}
 	if q := attrs.QuantumAttributes; q == nil || q.Algorithm == "" {
@@ -783,12 +783,12 @@ func (s *XKMSService) permitVerifyKey(ctx context.Context, attrs *types.KeyAttri
 			return err
 		}
 	}
-	if err := keyStrengthRefusal(cryptoagility.UseSignedDocument, attrs, operator, tenant); err != nil {
+	if err := keyStrengthRefusal(cryptoagility.UseKeyServiceSignature, attrs, operator, tenant); err != nil {
 		return err
 	}
-	nameOperator, nameTenant := keyRatedPolicies(cryptoagility.UseSignedDocument, attrs, operator, tenant)
+	nameOperator, nameTenant := keyRatedPolicies(cryptoagility.UseKeyServiceSignature, attrs, operator, tenant)
 	name, _ := requestSignatureName(attrs, r.hash, r.padding, r.data, r.variant)
-	return policyRefusal(cryptoagility.PermitVerify(cryptoagility.UseSignedDocument, name, nameOperator, nameTenant, cryptoPolicyNow()))
+	return policyRefusal(cryptoagility.PermitVerify(cryptoagility.UseKeyServiceSignature, name, nameOperator, nameTenant, cryptoPolicyNow()))
 }
 
 // verifyHashes returns the hashes Verify tries req's signature under with
@@ -810,7 +810,7 @@ func (s *XKMSService) verifyHashes(ctx context.Context, b Backend, attrs *types.
 		return plain
 	}
 	operator, tenant, err := s.enforcedCryptoPolicies(ctx)
-	if err != nil || !cryptoagility.ListsUse(cryptoagility.UseSignedDocument, operator, tenant) {
+	if err != nil || !cryptoagility.ListsUse(cryptoagility.UseKeyServiceSignature, operator, tenant) {
 		return plain
 	}
 	keyAttrs, err := publicKeyAttributes(attrs, pub)
@@ -821,7 +821,7 @@ func (s *XKMSService) verifyHashes(ctx context.Context, b Backend, attrs *types.
 	if err != nil {
 		return plain
 	}
-	nameOperator, nameTenant := keyRatedPolicies(cryptoagility.UseSignedDocument, keyAttrs, operator, tenant)
+	nameOperator, nameTenant := keyRatedPolicies(cryptoagility.UseKeyServiceSignature, keyAttrs, operator, tenant)
 	h, ok := defaultSignatureHash(b, keyAttrs, pss, nameOperator, nameTenant)
 	if !ok || h == crypto.SHA256 {
 		return plain

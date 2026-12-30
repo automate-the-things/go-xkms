@@ -107,6 +107,20 @@ func (e *ErrEnsureDatabase) Unwrap() error {
 	return e.Err
 }
 
+// ErrDatabaseNotClustered is returned on a clustered node for a database
+// go-qrdb records on a backend other than Raft: only the member that created
+// it can serve it. There is no migration; the cluster is set up again.
+type ErrDatabaseNotClustered struct {
+	Name    string
+	Backend string
+}
+
+// Error returns the error message.
+func (e *ErrDatabaseNotClustered) Error() string {
+	return fmt.Sprintf("datastore: database %q is recorded on backend %q, which one member alone serves; "+
+		"a clustered node needs every database on \"raft\" (set the cluster up again: there is no migration)", e.Name, e.Backend)
+}
+
 // ErrDatabaseScope wraps a failure to scope the go-qrdb client to the named
 // database once it is confirmed to exist.
 type ErrDatabaseScope struct {

@@ -17,8 +17,11 @@ import (
 	"context"
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/asn1"
@@ -32,6 +35,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
+	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
@@ -220,6 +224,135 @@ func TestSign_ECDSAReplyInAnotherEncodingRefused(t *testing.T) {
 			require.ErrorIs(t, err, ErrSignatureEncoding)
 			require.ErrorIs(t, err, ErrSigningFailed)
 			assert.Nil(t, resp)
+		})
+	}
+}
+
+// stubSigner reports public and answers every Sign with reply, counting the
+// calls.
+type stubSigner struct {
+	public crypto.PublicKey
+	reply  []byte
+	calls  int
+}
+
+func (s *stubSigner) Public() crypto.PublicKey { return s.public }
+
+func (s *stubSigner) Sign(io.Reader, []byte, crypto.SignerOpts) ([]byte, error) {
+	s.calls++
+	return s.reply, nil
+}
+
+// noParamsCurve is a curve that names no parameters.
+type noParamsCurve struct{ elliptic.Curve }
+
+func (noParamsCurve) Params() *elliptic.CurveParams { return nil }
+
+// A key listed as ECDSA whose signer reports no public key with a curve order
+// is refused: r and s would have no upper bound. The signature itself is DER.
+func TestSign_ECDSAKeyWithoutACurveOrderRefused(t *testing.T) {
+	key, _ := NewSignEncodingKey(t)
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	edPub, _, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	digest := sha256.Sum256([]byte("header.claims"))
+	der, err := ecdsa.SignASN1(rand.Reader, key, digest[:])
+	require.NoError(t, err)
+	mldsaKey, err := mldsa.GenerateKey(mldsa.MLDSA44())
+	require.NoError(t, err)
+
+	attrs := &types.KeyAttributes{CN: SignEncodingKeyID, KeyAlgorithm: x509.ECDSA}
+	req := &transport.SignRequest{Data: []byte("header.claims"), Hash: "SHA-256"}
+
+	good := &stubSigner{public: &key.PublicKey, reply: der}
+	_, err = signWithSigner(good, attrs, req)
+	require.NoError(t, err, "the same signature is accepted from a signer that reports its key")
+
+	for name, public := range map[string]crypto.PublicKey{
+		"RSA key":               &rsaKey.PublicKey,
+		"Ed25519 key":           edPub,
+		"ML-DSA key":            mldsaKey.PublicKey(),
+		"nil key":               nil,
+		"typed nil key":         (*ecdsa.PublicKey)(nil),
+		"key without a curve":   &ecdsa.PublicKey{},
+		"curve without params":  &ecdsa.PublicKey{Curve: noParamsCurve{}},
+		"curve without order":   &ecdsa.PublicKey{Curve: &elliptic.CurveParams{}},
+		"typed nil curve value": &ecdsa.PublicKey{Curve: (*elliptic.CurveParams)(nil)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			signer := &stubSigner{public: public, reply: der}
+			resp, err := signWithSigner(signer, attrs, req)
+			require.ErrorIs(t, err, ErrSignatureEncoding)
+			require.ErrorIs(t, err, ErrSigningFailed)
+			assert.Nil(t, resp)
+			assert.Zero(t, signer.calls, "the signer signed")
+
+			require.ErrorIs(t, checkECDSASignatureEncoding(der, x509.ECDSA, public), ErrSignatureEncoding)
+		})
+	}
+	// The type of the public key alone says ECDSA too.
+	require.ErrorIs(t, checkECDSASignatureEncoding(der, x509.UnknownPublicKeyAlgorithm, &ecdsa.PublicKey{}), ErrSignatureEncoding)
+}
+
+// A stale listing names another family than the key the signer holds: the
+// signer is refused before it signs, so its bytes never leave under the
+// listed algorithm.
+func TestSign_SignerOfAnotherFamilyRefused(t *testing.T) {
+	key, _ := NewSignEncodingKey(t)
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	edPub, _, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	mldsaKey, err := mldsa.GenerateKey(mldsa.MLDSA44())
+	require.NoError(t, err)
+
+	ed := &types.KeyAttributes{CN: SignEncodingKeyID, KeyAlgorithm: x509.Ed25519}
+	rsaAttrs := &types.KeyAttributes{CN: SignEncodingKeyID, KeyAlgorithm: x509.RSA}
+	pq := &types.KeyAttributes{CN: SignEncodingKeyID, QuantumAttributes: &types.QuantumAttributes{Algorithm: types.QuantumAlgorithmMLDSA44}}
+	raw := make([]byte, 64) // the raw r || s of P-256 is as long as an Ed25519 signature
+	raw[31], raw[63] = 1, 1
+
+	for name, tc := range map[string]struct {
+		attrs  *types.KeyAttributes
+		public crypto.PublicKey
+	}{
+		"Ed25519 listed, ECDSA held":           {ed, &key.PublicKey},
+		"Ed25519 listed, typed nil ECDSA held": {ed, (*ecdsa.PublicKey)(nil)},
+		"Ed25519 listed, RSA held":             {ed, &rsaKey.PublicKey},
+		"RSA listed, Ed25519 held":             {rsaAttrs, edPub},
+		"RSA listed, ML-DSA held":              {rsaAttrs, mldsaKey.PublicKey()},
+		"ML-DSA listed, ECDSA held":            {pq, &key.PublicKey},
+		"ML-DSA listed, Ed25519 held":          {pq, edPub},
+	} {
+		t.Run(name, func(t *testing.T) {
+			signer := &stubSigner{public: tc.public, reply: raw}
+			resp, err := signWithSigner(signer, tc.attrs, &transport.SignRequest{Data: []byte("header.claims"), Hash: "SHA-256"})
+			require.ErrorIs(t, err, keyversion.ErrVersionConflict)
+			assert.Nil(t, resp)
+			assert.Zero(t, signer.calls, "the signer signed")
+		})
+	}
+
+	// An ECDSA key listed as RSA signs, and its reply is checked as ECDSA.
+	resp, err := signWithSigner(&stubSigner{public: &key.PublicKey, reply: raw}, rsaAttrs,
+		&transport.SignRequest{Data: []byte("header.claims"), Hash: "SHA-256"})
+	require.ErrorIs(t, err, ErrSignatureEncoding)
+	assert.Nil(t, resp)
+
+	for name, tc := range map[string]struct {
+		attrs  *types.KeyAttributes
+		public crypto.PublicKey
+	}{
+		"Ed25519": {ed, edPub},
+		"RSA":     {rsaAttrs, &rsaKey.PublicKey},
+		"ML-DSA":  {pq, mldsaKey.PublicKey()},
+	} {
+		t.Run(name+" listed and held", func(t *testing.T) {
+			signer := &stubSigner{public: tc.public, reply: raw}
+			resp, err := signWithSigner(signer, tc.attrs, &transport.SignRequest{Data: []byte("header.claims"), Hash: "SHA-256"})
+			require.NoError(t, err)
+			assert.Equal(t, raw, resp.Signature)
 		})
 	}
 }

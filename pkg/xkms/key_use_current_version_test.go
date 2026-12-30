@@ -82,9 +82,9 @@ func TestKeyUseAudit_MissingCurrentVersionIsOneDenial(t *testing.T) {
 // policy_denied event, never an allow followed by the backend's refusal.
 // TestKeyUseAudit_SignOnAMissingCurrentVersionIsOneDenial pins that the
 // checks Sign makes before admission keep the denial of a missing current
-// version: under an active signed-document policy, and with a pinned scheme
-// or version, the refusal is still one version_unavailable event and charges
-// no use.
+// version: under an active key-service-signature policy, and with a pinned
+// scheme or version, the refusal is still one version_unavailable event and
+// charges no use.
 func TestKeyUseAudit_SignOnAMissingCurrentVersionIsOneDenial(t *testing.T) {
 	scheme := string(types.SigECDSAWithSHA256)
 	for name, tc := range map[string]struct {
@@ -102,7 +102,7 @@ func TestKeyUseAudit_SignOnAMissingCurrentVersionIsOneDenial(t *testing.T) {
 			sign(t, e.svc, "gone-sign", []byte("d"))
 			dropCurrentVersion(t, e.svc, "gone-sign")
 			if tc.policy {
-				e.operator(t, cryptoagility.UseSignedDocument, []string{scheme})
+				e.operator(t, cryptoagility.UseKeyServiceSignature, []string{scheme})
 			}
 			rec := &audittest.Recorder{}
 			e.svc.SetKeyUseAuditLogger(rec)

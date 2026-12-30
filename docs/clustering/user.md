@@ -128,6 +128,16 @@ appears. If more than one sets `join: false`, the cluster may not form
 correctly. Bring the bootstrapper up first, confirm it is healthy, then
 bring up the joiners.
 
+Every member serves every named database: the CA's records, the trust roots,
+the key versions and the rest are replicated, whatever `datastore.engine`
+says. A member opens them only once the cluster has a leader. It waits up to 30
+seconds for one and then stops, reporting "no leader elected for shard 1
+within 30s"; start it again when the other members are up.
+
+A cluster formed by a build that kept these databases on single members does
+not start on this one. Set it up again: see
+[Datastore troubleshooting](../datastore/user.md#troubleshooting).
+
 ## Securing the Raft channel
 
 Raft peer traffic is a separate network channel from the client APIs. By
@@ -294,6 +304,8 @@ server-side: your identity is what reaches the leader, not the follower's.
 |---|---|---|
 | "clustering requires building with -tags raft" | you're running a non-`raft` binary | rebuild with `-tags raft` |
 | joining nodes hang at startup | the bootstrapper isn't healthy yet, or everyone set `join: true` | confirm the bootstrapper (`join: false`) is up first |
+| "no leader elected for shard ... within 30s" | too few members were up to elect a leader | bring the other members up, then start this one again |
+| "database ... is recorded on backend ..., which one member alone serves" | the cluster was formed by an earlier build | set the cluster up again on empty data directories |
 | "cluster.peers must include this node's own node_id" | the bootstrapper's own `node_id=address` is missing from `peers` | add it |
 | a not-leader error you see directly (not auto-retried) | you're on the Unix socket transport, or the write went over REST or QUIC | retry against the leader yourself (`xkmsctl cluster status` names it), or use gRPC |
 | `cluster add`/`remove` fails with a conflict | you ran it against a standalone (non-clustered) node | there's no Raft group to modify on a standalone node |

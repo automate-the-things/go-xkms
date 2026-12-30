@@ -273,7 +273,7 @@ func TestKeyUseAudit_FailedVerificationNamesTheVersionsTried(t *testing.T) {
 	require.NoError(t, err)
 	// Version 1 holds an RSA key, which the policy refuses.
 	e.svc.backends["software"] = versionSwapBackend{Backend: e.svc.backends["software"], cn: v1.attrs.CN, other: rsaKey.representative()}
-	e.operator(t, cryptoagility.UseSignedDocument, []string{string(types.SigECDSAWithSHA256)})
+	e.operator(t, cryptoagility.UseKeyServiceSignature, []string{string(types.SigECDSAWithSHA256)})
 	rec := &audittest.Recorder{}
 	e.svc.SetKeyUseAuditLogger(rec)
 
@@ -362,7 +362,7 @@ func TestKeyUseAudit_VerifyRefusedAtAdmissionIsOneDenial(t *testing.T) {
 			usage := keyUsageOf(t, e.svc, "multi")
 			e.svc.beforeKeyGate = func(*versionedKey) {
 				e.svc.beforeKeyGate = nil
-				e.operator(t, cryptoagility.UseSignedDocument, []string{string(types.SigEd25519)})
+				e.operator(t, cryptoagility.UseKeyServiceSignature, []string{string(types.SigEd25519)})
 			}
 
 			_, err := verify(e.svc, "multi", []byte("d"), sig.Signature, tc.requested)

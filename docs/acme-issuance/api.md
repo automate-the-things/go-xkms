@@ -128,7 +128,7 @@ the server's dial error, resolved address or the target's status code
 The CA issues an EK certificate only after the device proves that it holds
 the EK's private half. The proof is a `TPM2_MakeCredential` challenge against
 the EK, which only that TPM can answer with `TPM2_ActivateCredential` (TCG EK
-Credential Profile v2.6 §2.2). endorse-01's identifier is the EK, not an
+Credential Profile v2.7 §2.2). endorse-01's identifier is the EK, not an
 address, so the server never contacts the device. The exchange runs over two
 JWS POSTs to the challenge URL:
 

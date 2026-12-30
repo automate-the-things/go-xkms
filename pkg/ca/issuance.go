@@ -408,7 +408,7 @@ func (iss *Issuer) sign(randReader io.Reader, template *x509.Certificate, public
 
 // isEndorsementIssuer reports whether cert is an EK-only issuing CA: a CA
 // certificate carrying tcg-kp-EKCertificate in its extended key usage (TCG
-// EK Credential Profile v2.6 §3.2.16).
+// EK Credential Profile v2.7 §3.2.16).
 func isEndorsementIssuer(cert *x509.Certificate) bool {
 	return cert != nil && cert.IsCA && hasUnknownEKU(cert.UnknownExtKeyUsage, OIDTCGKpEKCertificate)
 }

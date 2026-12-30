@@ -56,6 +56,10 @@ The capabilities you will care about most:
   - **azurekv** — a service principal, or `DefaultAzureCredential`.
   - **vault** — a token; Vault has no other auth method here.
 
+  A program that embeds the SDK can give awskms, gcpkms and azurekv a
+  `cloudidentity.Source` instead, as the setting `credential_source`. The
+  backend then uses only that source's credential and none of the above.
+
   Secret fields in `xkmsd` config are `credential://` references. Each
   backend's keys are listed in
   [`engineering.md`](engineering.md#per-backend-configuration).
