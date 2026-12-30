@@ -171,10 +171,10 @@ func (a algorithm) signerOpts() crypto.SignerOpts {
 	return a.hash
 }
 
-// verify checks one signature over message.
-func (a algorithm) verify(publicKey crypto.PublicKey, message, signature []byte) error {
+// verify checks one signature over digest, what a.digest returned.
+func (a algorithm) verify(publicKey crypto.PublicKey, digest, signature []byte) error {
 	return types.NewVerifier(&types.VerifyOpts{Hash: a.hash, PSSOptions: a.pssOptions()}).
-		Verify(publicKey, a.digest(message), signature)
+		Verify(publicKey, digest, signature)
 }
 
 // namedAlgorithm reads the algorithm name of a payload that is not verified
