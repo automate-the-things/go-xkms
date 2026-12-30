@@ -440,11 +440,20 @@ func TestDeployer_ChecksBeforeEachStep(t *testing.T) {
 }
 
 // changingClaims is the DAO of the claims with another process that acts right
-// after a page was read or right before a claim is deleted.
+// after a page or a claim was read or right before a claim is deleted.
 type changingClaims struct {
 	qrdbsdk.GenericDAO[*deploymentClaim]
 	afterPage    func([]*deploymentClaim)
+	afterGet     func()
 	beforeDelete func(*deploymentClaim)
+}
+
+func (c *changingClaims) GetByNaturalKey(ctx context.Context, holder string) (*deploymentClaim, error) {
+	found, err := c.GenericDAO.GetByNaturalKey(ctx, holder)
+	if err == nil && c.afterGet != nil {
+		c.afterGet()
+	}
+	return found, err
 }
 
 func (c *changingClaims) Page(ctx context.Context, query qrdbsdk.PageQuery) (qrdbsdk.PageResult[*deploymentClaim], error) {
@@ -526,18 +535,52 @@ func TestRenewClaim_DoesNotTakeALostClaimBack(t *testing.T) {
 		held, err := takeClaim(ctx, claims, claim, time.Hour)
 		require.NoError(t, err)
 		require.True(t, held)
-		held, err = renewClaim(ctx, claims, claim, time.Hour)
-		require.NoError(t, err)
-		require.True(t, held)
+		require.NoError(t, renewClaim(ctx, claims, claim, time.Hour))
 
 		require.NoError(t, claims.Delete(ctx, claim))
-		held, err = renewClaim(ctx, claims, claim, time.Hour)
-		require.NoError(t, err)
-		assert.False(t, held)
+		var lost deploymentClaimLostError
+		require.ErrorAs(t, renewClaim(ctx, claims, claim, time.Hour), &lost)
 		stored, err := loadClaim(ctx, claims, "late")
 		require.NoError(t, err)
 		assert.Nil(t, stored)
 	})
+}
+
+// TestRenewClaim_WritesOnlyOverWhatItRead: a claim that another process deleted
+// or changed after its holder read it is lost, and the renewal leaves the store
+// as it is.
+func TestRenewClaim_WritesOnlyOverWhatItRead(t *testing.T) {
+	ctx := context.Background()
+	for _, deleted := range []bool{true, false} {
+		t.Run("deleted "+strconv.FormatBool(deleted), func(t *testing.T) {
+			claimsOf(t, stateConfig(t), func(claims qrdbsdk.GenericDAO[*deploymentClaim]) {
+				claim := &deploymentClaim{Holder: "late", Name: "web"}
+				held, err := takeClaim(ctx, claims, claim, time.Hour)
+				require.NoError(t, err)
+				require.True(t, held)
+
+				changed := *claim
+				changed.Expires = time.Now().Add(time.Minute).UTC()
+				var lost deploymentClaimLostError
+				require.ErrorAs(t, renewClaim(ctx, &changingClaims{GenericDAO: claims, afterGet: func() {
+					if deleted {
+						assert.NoError(t, claims.Delete(ctx, claim))
+						return
+					}
+					assert.NoError(t, claims.Save(ctx, &changed))
+				}}, claim, time.Hour), &lost)
+
+				stored, err := loadClaim(ctx, claims, "late")
+				require.NoError(t, err)
+				if deleted {
+					assert.Nil(t, stored)
+					return
+				}
+				require.NotNil(t, stored)
+				assert.True(t, changed.Expires.Equal(stored.Expires))
+			})
+		})
+	}
 }
 
 // pausingManager runs afterShow once, after the first read of a record.

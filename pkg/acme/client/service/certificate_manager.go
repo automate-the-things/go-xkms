@@ -218,25 +218,25 @@ func (cm *certificateManager) keepClaim(ctx context.Context, claim *deploymentCl
 			case <-ticker.C:
 			}
 			var renewed time.Time
-			held := false
-			if err := withDeploymentClaims(cm.config, func(claims qrdbsdk.GenericDAO[*deploymentClaim]) error {
-				return cm.exclusively(storeCtx, func() (err error) {
+			err := withDeploymentClaims(cm.config, func(claims qrdbsdk.GenericDAO[*deploymentClaim]) error {
+				return cm.exclusively(storeCtx, func() error {
 					renewed = time.Now()
-					held, err = renewClaim(storeCtx, claims, claim, cm.lease)
-					return err
+					return renewClaim(storeCtx, claims, claim, cm.lease)
 				})
-			}); err != nil {
+			})
+			var lost deploymentClaimLostError
+			if errors.As(err, &lost) {
+				cm.logger.ErrorContext(storeCtx, "the deployment claim is lost, stopping the deployment",
+					slog.String("name", claim.Name), slog.String("error", err.Error()),
+				)
+				cancel()
+				return
+			}
+			if err != nil {
 				cm.logger.WarnContext(storeCtx, "renewing the deployment claim failed",
 					slog.String("name", claim.Name), slog.String("error", err.Error()),
 				)
 				continue
-			}
-			if !held {
-				cm.logger.ErrorContext(storeCtx, "the deployment claim is lost, stopping the deployment",
-					slog.String("name", claim.Name),
-				)
-				cancel()
-				return
 			}
 			expiry.Reset(time.Until(renewed.Add(cm.lease - cm.lease/3)))
 		}
