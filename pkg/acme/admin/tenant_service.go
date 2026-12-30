@@ -340,7 +340,9 @@ func (s *TenantAwareAdminService) CreateTenant(ctx context.Context, req CreateTe
 // same tenant ID. qrdb is authoritative for ID, Name, and existence; a
 // tenantDAO save failure is logged but non-fatal, mirroring how CA/EAB
 // bookkeeping already degrades elsewhere in this file — the tenant still
-// exists in qrdb even if the local linkage row could not be written.
+// exists in qrdb even if the local linkage row could not be written. It is
+// returned when the request asks for the endorse-01 evidence waiver, which
+// would otherwise read as active and be stored nowhere.
 func (s *TenantAwareAdminService) createTenantQRDB(ctx context.Context, req CreateTenantRequest) (*TenantInfo, error) {
 	if _, err := s.tenantSvc.GetTenant(ctx, req.ID); err == nil {
 		return nil, ErrTenantAlreadyExists
@@ -375,7 +377,11 @@ func (s *TenantAwareAdminService) createTenantQRDB(ctx context.Context, req Crea
 
 	tenant := newTenantEntity(qt.ID, qt.Name, req.Settings)
 	if err := s.saveTenantEntity(ctx, tenant); err != nil {
-		waiver.notStored(ctx, err)
+		if waiver.recorded {
+			waiver.notStored(ctx, err)
+			return nil, caerrors.StorageFailureError("admin: tenant %s was created without its settings, "+
+				"the endorse-01 evidence waiver among them; an update of its settings completes it: %s", req.ID, err)
+		}
 		s.logger.Warn("failed to save tenant linkage record",
 			slog.String("tenant_id", req.ID),
 			slog.String("error", err.Error()))
