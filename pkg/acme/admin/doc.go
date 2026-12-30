@@ -24,12 +24,22 @@ one of two AuthHandler implementations:
 
   - AuthMiddleware reads a JWT from the "Authorization: Bearer <jwt>" header,
     validates it and binds it to the go-qrdb user it names.
-  - MTLSAuthHandler resolves the TLS client certificate to the go-qrdb user it
-    is bound to, within the tenant the certificate names.
+  - MTLSAuthHandler authenticates the TLS client certificate. What it checks
+    depends on whether the TrustedCA was given a go-qrdb client.
 
-In both cases the caller's tenant and roles are those of the go-qrdb user,
-never a token claim or a certificate field. A caller that cannot be
-authenticated is answered 401.
+With client.WithQRDB, MTLSAuthHandler resolves the certificate to the go-qrdb
+user it is bound to, within the tenant the certificate names. It refuses a
+certificate bound to no user, a disabled user, a user whose permitted
+authentication methods leave out mTLS, and a user of another tenant. With
+either handler the caller's tenant and roles are then those of the go-qrdb
+user, never a token claim or a certificate field.
+
+The binding needs that option. A TrustedCA configured without it has no user
+store: the TLS handshake still verifies the client certificate, but the
+caller's name and tenant are read from the certificate and the caller has no
+roles. AuthMiddleware refuses every token without it.
+
+A caller that cannot be authenticated is answered 401.
 
 # Authorization
 
