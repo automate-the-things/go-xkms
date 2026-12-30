@@ -28,6 +28,21 @@ import (
 type storedTenantService struct {
 	admin.TenantService
 	device *admin.EABDeviceInfoDTO
+	tenant *admin.TenantInfo
+}
+
+func (s *storedTenantService) CreateTenant(_ context.Context, req admin.CreateTenantRequest) (*admin.TenantInfo, error) {
+	s.tenant = &admin.TenantInfo{ID: req.ID, Settings: req.Settings}
+	return s.tenant, nil
+}
+
+func (s *storedTenantService) UpdateTenant(_ context.Context, id string, req admin.UpdateTenantRequest) (*admin.TenantInfo, error) {
+	s.tenant = &admin.TenantInfo{ID: id, Settings: req.Settings}
+	return s.tenant, nil
+}
+
+func (s *storedTenantService) GetTenant(context.Context, string) (*admin.TenantInfo, error) {
+	return s.tenant, nil
 }
 
 func (s *storedTenantService) CreateTenantEAB(_ context.Context, _ string, req admin.CreateEABRequest) (*admin.CreateEABResponse, error) {
@@ -76,4 +91,33 @@ func TestAdapter_EABKeepsTheHardwareIDThroughTheServer(t *testing.T) {
 	read, err := adapter.GetEAB(context.Background(), "tenant-1", "kid")
 	require.NoError(t, err)
 	assert.Equal(t, want, read.DeviceInfo)
+}
+
+// Left out, the evidence waiver stays left out: it is never sent, stored or
+// answered as false.
+func TestAdapter_EvidenceWaiverRoundTripsThroughTheServer(t *testing.T) {
+	no, yes := false, true
+	for name, waive := range map[string]*bool{"omitted": nil, "false": &no, "true": &yes} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			settings := &admin.TenantSettingsInfo{MaxAccounts: 3, WaiveEndorseEvidence: waive}
+
+			service := &storedTenantService{}
+			adapter := newServedAdapter(t, service)
+			created, err := adapter.CreateTenant(ctx, &admin.CreateTenantRequest{ID: "tenant-1", Settings: settings})
+			require.NoError(t, err)
+			assert.Equal(t, settings, service.tenant.Settings)
+			assert.Equal(t, settings, created.Settings)
+
+			service.tenant = nil
+			updated, err := adapter.UpdateTenant(ctx, "tenant-1", &admin.UpdateTenantRequest{Settings: settings})
+			require.NoError(t, err)
+			assert.Equal(t, settings, service.tenant.Settings)
+			assert.Equal(t, settings, updated.Settings)
+
+			read, err := adapter.GetTenant(ctx, "tenant-1")
+			require.NoError(t, err)
+			assert.Equal(t, settings, read.Settings)
+		})
+	}
 }

@@ -224,8 +224,11 @@ type TenantSettings struct {
 	RequireEab              bool                   `protobuf:"varint,6,opt,name=require_eab,json=requireEab,proto3" json:"require_eab,omitempty"`
 	AllowEndorse_01         bool                   `protobuf:"varint,7,opt,name=allow_endorse_01,json=allowEndorse01,proto3" json:"allow_endorse_01,omitempty"`
 	AllowEnroll_01          bool                   `protobuf:"varint,8,opt,name=allow_enroll_01,json=allowEnroll01,proto3" json:"allow_enroll_01,omitempty"`
-	unknownFields           protoimpl.UnknownFields
-	sizeCache               protoimpl.SizeCache
+	// Lets endorse-01 accept an answer without hardware evidence. Left out, an
+	// update keeps the stored value; it is never read as false.
+	WaiveEndorseEvidence *bool `protobuf:"varint,9,opt,name=waive_endorse_evidence,json=waiveEndorseEvidence,proto3,oneof" json:"waive_endorse_evidence,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *TenantSettings) Reset() {
@@ -310,6 +313,13 @@ func (x *TenantSettings) GetAllowEndorse_01() bool {
 func (x *TenantSettings) GetAllowEnroll_01() bool {
 	if x != nil {
 		return x.AllowEnroll_01
+	}
+	return false
+}
+
+func (x *TenantSettings) GetWaiveEndorseEvidence() bool {
+	if x != nil && x.WaiveEndorseEvidence != nil {
+		return *x.WaiveEndorseEvidence
 	}
 	return false
 }
@@ -3572,7 +3582,7 @@ const file_api_proto_admin_proto_rawDesc = "" +
 	"updated_at\x18\t \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\x12\x1d\n" +
 	"\n" +
 	"created_by\x18\n" +
-	" \x01(\tR\tcreatedBy\"\xfb\x02\n" +
+	" \x01(\tR\tcreatedBy\"\xd1\x03\n" +
 	"\x0eTenantSettings\x12)\n" +
 	"\x10max_certificates\x18\x01 \x01(\x05R\x0fmaxCertificates\x12!\n" +
 	"\fmax_accounts\x18\x02 \x01(\x05R\vmaxAccounts\x124\n" +
@@ -3582,7 +3592,9 @@ const file_api_proto_admin_proto_rawDesc = "" +
 	"\vrequire_eab\x18\x06 \x01(\bR\n" +
 	"requireEab\x12(\n" +
 	"\x10allow_endorse_01\x18\a \x01(\bR\x0eallowEndorse01\x12&\n" +
-	"\x0fallow_enroll_01\x18\b \x01(\bR\rallowEnroll01\"\xc4\x02\n" +
+	"\x0fallow_enroll_01\x18\b \x01(\bR\rallowEnroll01\x129\n" +
+	"\x16waive_endorse_evidence\x18\t \x01(\bH\x00R\x14waiveEndorseEvidence\x88\x01\x01B\x19\n" +
+	"\x17_waive_endorse_evidence\"\xc4\x02\n" +
 	"\x10TenantRootCAInfo\x12\x1f\n" +
 	"\vcommon_name\x18\x01 \x01(\tR\n" +
 	"commonName\x12#\n" +
@@ -4094,6 +4106,7 @@ func file_api_proto_admin_proto_init() {
 	if File_api_proto_admin_proto != nil {
 		return
 	}
+	file_api_proto_admin_proto_msgTypes[2].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
