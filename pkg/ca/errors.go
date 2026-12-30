@@ -502,7 +502,7 @@ var (
 
 	// ErrTCGEKTPMIdentityRequired indicates an EK certificate request that
 	// does not name the TPM's manufacturer, model and firmware version, which
-	// TCG EK Credential Profile v2.6 §3.2.9 makes mandatory in the EK
+	// TCG EK Credential Profile v2.7 §3.2.9 makes mandatory in the EK
 	// certificate's subjectAltName.
 	ErrTCGEKTPMIdentityRequired = errors.New("ca: tcg ek certificate requires the tpm manufacturer, model and firmware version")
 
@@ -598,14 +598,19 @@ var (
 	// ErrEKProfileRefused is returned when generic issuance names the tcg-ek
 	// profile, by its name or by a registry key resolving to it: no generic
 	// path takes the credential activation an EK certificate needs (TCG EK
-	// Credential Profile v2.6 §2.2), so the refusal is permanent (#2876).
+	// Credential Profile v2.7 §2.2), so the refusal is permanent (#2876).
 	ErrEKProfileRefused error = &profileRefusedError{msg: "ca: the endorsement key profile is not issued through generic issuance; use ACME endorse-01"}
 	// ErrPublisherProfileRefused is returned when issuance names the
 	// publisher profile, by its name or by a registry key resolving to it: a
 	// publisher certificate is issued only for a DNS name a validated ACME
-	// dns-01 authorization proves, which no issuance path consumes yet
+	// dns-01 authorization proves, and only through SignPublisherCSR
 	// (docs/SPEC.md publisher-identity).
 	ErrPublisherProfileRefused error = &profileRefusedError{msg: "ca: the publisher profile is issued only after an ACME dns-01 validation of its name"}
+	// ErrPublisherKeyResidency is returned by SignPublisherCSR when nothing
+	// proves that the certificate request's key is held in a KMS store: no
+	// bound key is named, or the backend that holds it does not state that
+	// it is one (types.IsKMSStore), as the software backend never does.
+	ErrPublisherKeyResidency = errors.New("ca: a publisher certificate requires a key held in a kms store")
 	// ErrTCGAKResidencyRequired is returned when an AK certificate, which
 	// carries the tcg-cap-verifiedTPMResidency and
 	// tcg-cap-verifiedTPMRestricted policy OIDs, is requested without proof
