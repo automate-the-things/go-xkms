@@ -1,0 +1,1 @@
+ACME clean-up, with no change in behaviour: the `pkg/acme` admin, client, gRPC and `endorse-01` package docs now describe the authentication, the permissions, the response shapes and the activation step the code has, two client tests assert the error or response they were written for, and web client code that nothing used is gone. Every server route stays. (#3845)

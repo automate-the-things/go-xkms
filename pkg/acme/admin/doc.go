@@ -19,68 +19,113 @@ for certificates, accounts, orders, and CA monitoring.
 
 # Authentication
 
-All admin API endpoints require authentication using API keys passed in the
-Authorization header:
+Every route requires an authenticated caller. The host mounts the routes with
+one of two AuthHandler implementations:
 
-	Authorization: Bearer <api-key>
+  - AuthMiddleware reads a JWT from the "Authorization: Bearer <jwt>" header,
+    validates it and binds it to the go-qrdb user it names.
+  - MTLSAuthHandler resolves the TLS client certificate to the go-qrdb user it
+    is bound to, within the tenant the certificate names.
+
+In both cases the caller's tenant and roles are those of the go-qrdb user,
+never a token claim or a certificate field. A caller that cannot be
+authenticated is answered 401.
 
 # Authorization
 
-The admin API supports role-based access control with three roles:
-
-  - admin: Full access to all operations including revocation and account deletion
-  - operator: Read and write access, cannot perform destructive operations
-  - viewer: Read-only access to all resources
+The package has no roles of its own. Each route names the go-qrdb permission
+it needs, and PermissionGate asks go-qrdb whether the caller holds it. A
+caller that does not is answered 403. When RBAC is disabled, every
+authenticated caller is allowed.
 
 # Endpoints
 
-Certificate Management:
+Routes returns this table. Each route is listed with the permission it needs.
 
-	GET  /admin/certificates              - List all certificates (paginated)
-	GET  /admin/certificates/{serial}     - Get certificate details by serial number
-	POST /admin/certificates/{serial}/revoke - Revoke a certificate (admin only)
-	GET  /admin/certificates/expiring     - List certificates expiring soon
+Certificate management:
 
-Account Management:
+	GET    /admin/certificates                  certs:list
+	GET    /admin/certificates/expiring         certs:list
+	GET    /admin/certificates/{serial}         certs:read
+	POST   /admin/certificates/{serial}/revoke  certs:revoke
 
-	GET    /admin/accounts           - List all ACME accounts
-	GET    /admin/accounts/{id}      - Get account details
-	DELETE /admin/accounts/{id}      - Disable an account (admin only)
+Account management:
 
-Order Management:
+	GET    /admin/accounts                      acme_accounts:list
+	GET    /admin/accounts/{id}                 acme_accounts:read
+	DELETE /admin/accounts/{id}                 acme_accounts:disable
 
-	GET /admin/orders                - List all orders (with filters)
-	GET /admin/orders/{id}           - Get order details
+Order management (reading one order also needs the account_id query
+parameter):
 
-CA Status and Statistics:
+	GET    /admin/orders                        acme_orders:list
+	GET    /admin/orders/{id}                   acme_orders:read
 
-	GET /admin/status                - Get CA status and configuration
-	GET /admin/stats                 - Get certificate and account statistics
+Audit trail (system tenant callers only):
+
+	GET    /admin/audit                         audit:read
+
+CA status, statistics and algorithms:
+
+	GET    /admin/status                        admin:status
+	GET    /admin/stats                         admin:status
+	GET    /admin/algorithms                    admin:capabilities
+
+Tenant updates need tenants:update within the caller's own tenant and
+tenants:update:cross for any other tenant:
+
+	PUT    /api/v1/tenants/{id}
+	PUT    /api/v1/tenants/{id}/status
+
+The other tenant routes, relative to /api/v1/tenants/{id}:
+
+	POST   /root-ca                             ca:create
+	GET    /intermediate-cas                    ca:list
+	POST   /intermediate-cas                    ca:create
+	GET    /intermediate-cas/{caid}             ca:read
+	PUT    /intermediate-cas/{caid}/status      ca:update
+	PUT    /default-intermediate-ca             ca:update
+	GET    /ca-status                           ca:read
+	GET    /eab                                 acme_eab:list
+	POST   /eab                                 acme_eab:create
+	GET    /eab/{kid}                           acme_eab:read
+	DELETE /eab/{kid}                           acme_eab:delete
+	POST   /endorsements                        acme_endorsements:approve
+	POST   /device-configurations               acme_device_configurations:configure
+	DELETE /device-configurations/{configId}    acme_device_configurations:configure
+	GET    /roles                               roles:list
+	POST   /roles                               roles:create
+	GET    /roles/{roleID}                      roles:read
+	PUT    /roles/{roleID}                      roles:update
+	DELETE /roles/{roleID}                      roles:delete
+	GET    /users                               users:list
+	POST   /users                               users:create
+	GET    /users/{userID}                      users:read
+	PUT    /users/{userID}                      users:update
+	DELETE /users/{userID}                      users:delete
 
 # Response Format
 
-All endpoints return JSON responses in a consistent format:
-
-Success response:
+The /admin list endpoints and the tenant EAB list return a ListResponse:
 
 	{
-	  "success": true,
-	  "data": {...},
-	  "pagination": {
-	    "page": 1,
-	    "per_page": 20,
-	    "total": 100
-	  }
+	  "items": [...],
+	  "total": 100,
+	  "page": 1,
+	  "per_page": 20
 	}
 
-Error response:
+A single object is returned as is, without an envelope. For example,
+GET /admin/stats returns a CAStats object.
+
+An error is an RFC 7807 problem document (ProblemDetail) with the content type
+application/problem+json:
 
 	{
-	  "success": false,
-	  "error": {
-	    "code": "NOT_FOUND",
-	    "message": "Certificate not found"
-	  }
+	  "type": "urn:trusted-ca:error:not-found",
+	  "title": "Not Found",
+	  "detail": "Certificate not found",
+	  "status": 404
 	}
 
 # Pagination
@@ -88,7 +133,8 @@ Error response:
 List endpoints support pagination via query parameters:
 
   - page: Page number (default: 1)
-  - per_page: Results per page (default: 20, max: 100)
+  - per_page: Results per page (default: 20, or 25 for the audit trail;
+    max: 100)
 
 # Filtering
 
@@ -111,51 +157,34 @@ Orders:
 
 # Example Usage
 
-List all certificates:
+List all certificates with a JWT:
 
-	curl -H "Authorization: Bearer admin-key" \
-	  https://ca.example.com/admin/certificates?page=1&per_page=20
+	curl -H "Authorization: Bearer $TOKEN" \
+	  "https://ca.example.com/admin/certificates?page=1&per_page=20"
 
-Get certificate by serial number:
+Get a certificate by serial number with a client certificate:
 
-	curl -H "Authorization: Bearer viewer-key" \
+	curl --cert client.pem --key client-key.pem \
 	  https://ca.example.com/admin/certificates/123456789
 
 Revoke a certificate:
 
 	curl -X POST \
-	  -H "Authorization: Bearer admin-key" \
+	  -H "Authorization: Bearer $TOKEN" \
 	  -H "Content-Type: application/json" \
 	  -d '{"reason":"keyCompromise"}' \
 	  https://ca.example.com/admin/certificates/123456789/revoke
 
 Get CA statistics:
 
-	curl -H "Authorization: Bearer viewer-key" \
+	curl -H "Authorization: Bearer $TOKEN" \
 	  https://ca.example.com/admin/stats
-
-# Configuration
-
-The admin API is configured via the Config struct:
-
-	config := &admin.Config{
-	    Enabled:    true,
-	    ListenAddr: ":8081",
-	    TLSEnabled: true,
-	    TLSCert:    "/path/to/cert.pem",
-	    TLSKey:     "/path/to/key.pem",
-	}
-
-Authentication is handled via JWT tokens. The admin API validates
-tokens against the Auth service and extracts role information
-from the token claims.
 
 # Security Considerations
 
-  - Always use TLS in production to protect API keys in transit
-  - Rotate API keys regularly
-  - Use separate keys for different applications and users
-  - Set appropriate expiration times for API keys
+  - Always use TLS in production: a JWT is a bearer credential
+  - Give each application and user its own go-qrdb user
+  - Keep token and client certificate lifetimes short
   - Monitor API access logs for suspicious activity
   - Grant minimum required privileges (principle of least privilege)
 */

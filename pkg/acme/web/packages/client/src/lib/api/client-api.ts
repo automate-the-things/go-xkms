@@ -8,8 +8,6 @@
 
 import { apiClient } from '@trustedca/shared/api/client';
 import type {
-  RegisterRequest,
-  RegisterResponse,
   AddAccountRequest,
   AddAccountResponse,
   CertRequest,
@@ -22,16 +20,11 @@ import type {
   AttestResponse,
   AccountConfig,
   CertificateSpec,
-  ManagedCertInfo,
 } from '@trustedca/shared/api/types';
 
 const API_V1 = '/api/v1';
 
 export const clientApi = {
-  // Account
-  register: (req: RegisterRequest) =>
-    apiClient.post<RegisterResponse>(`${API_V1}/account/register`, req),
-
   // Certificates
   requestCertificate: (req: CertRequest) =>
     apiClient.post<CertResponse>(`${API_V1}/certificate/request`, req),
@@ -60,9 +53,6 @@ export const clientApi = {
         return d as Record<string, AccountConfig>;
       }),
 
-  getAccount: (name: string) =>
-    apiClient.get<AccountConfig>(`${API_V1}/accounts/${name}`),
-
   addAccount: (req: AddAccountRequest) =>
     apiClient.post<AddAccountResponse>(`${API_V1}/accounts`, req),
 
@@ -81,9 +71,6 @@ export const clientApi = {
         }
         return d as Record<string, CertificateSpec>;
       }),
-
-  getCertificate: (name: string) =>
-    apiClient.get<ManagedCertInfo>(`${API_V1}/certificates/${name}`),
 
   deployCertificate: (name: string) =>
     apiClient.post(`${API_V1}/certificates/${name}/deploy`),

@@ -12,8 +12,7 @@
     "noImplicitAny": true,
     "strictNullChecks": true,
     "paths": {
-      "@trustedca/shared/*": ["../shared/src/*"],
-      "@trustedca/shared": ["../shared/src/index.ts"]
+      "@trustedca/shared/*": ["../shared/src/*"]
     }
   },
   "include": ["src/**/*.ts", "src/**/*.svelte", "../shared/src/**/*.ts", "../shared/src/**/*.svelte"],

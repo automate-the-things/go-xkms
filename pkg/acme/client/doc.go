@@ -11,7 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// Package trustedca provides a library entry point for the go-xkms ACME Certificate Authority.
+// Package client provides a library entry point for the go-xkms ACME Certificate Authority.
 //
 // It is an ACME RFC-8555 compliant Certificate Authority with support
 // for Trusted Computing specifications and multi-tenancy via go-qrdb.
@@ -31,10 +31,10 @@
 //	storageFactory, _ := storage.NewFactory(storageConfig)
 //
 //	// Create TrustedCA instance
-//	tca, err := trustedca.New(
-//	    trustedca.WithCA(myCA),
-//	    trustedca.WithStorageFactory(storageFactory),
-//	    trustedca.WithConfig(config),
+//	tca, err := client.New(
+//	    client.WithCA(myCA),
+//	    client.WithStorageFactory(storageFactory),
+//	    client.WithConfig(config),
 //	)
 //
 //	// Start serving
@@ -57,11 +57,11 @@
 //	storageFactory, _ := objstore.NewTenantAwareFactory(ds.DAOFactory())
 //
 //	// Pass to TrustedCA
-//	tca, err := trustedca.New(
-//	    trustedca.WithQRDB(ds.Client()),
-//	    trustedca.WithCA(myCA),
-//	    trustedca.WithStorageFactory(storageFactory),
-//	    trustedca.WithMultiTenant(),
+//	tca, err := client.New(
+//	    client.WithQRDB(ds.Client()),
+//	    client.WithCA(myCA),
+//	    client.WithStorageFactory(storageFactory),
+//	    client.WithMultiTenant(),
 //	)
 //
 // # Supported Challenge Types

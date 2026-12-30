@@ -39,8 +39,12 @@ import (
 // Challenge Flow:
 // 1. Client creates CSR with EK public key as permanent identifier
 // 2. Client submits CSR to ACME server
-// 3. Server validates request (optionally via EAB) and issues EK certificate
-// 4. Client receives EK certificate for subsequent enroll-01 challenges
+// 3. Server validates request (optionally via EAB)
+// 4. Client proves it holds the EK by credential activation: it posts its
+//    activation key to the challenge URL, then posts back the secret its TPM
+//    recovered from the server's credential challenge
+// 5. Server issues EK certificate
+// 6. Client receives EK certificate for subsequent enroll-01 challenges
 //
 // Security Properties:
 // - Can be combined with ACME External Account Binding (EAB) for authorized enrollment

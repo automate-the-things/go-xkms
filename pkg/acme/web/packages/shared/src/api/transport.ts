@@ -7,11 +7,11 @@
  * the empty string: there is no port to discover, no listener to reach and
  * therefore no credential to carry.
  *
- * In browser/web mode, relative URLs (/api/v1) are used so the browser
- * proxies through the same origin.
+ * In browser/web mode the base is empty too, unless the page that hosts the
+ * app sets __API_BASE_URL__.
  *
- * Both modes end up calling fetch('/api/v1/...') against the window's own
- * origin.
+ * Callers pass the full path, such as /admin/... or /api/v1/..., so with an
+ * empty base every request goes to the window's own origin.
  */
 
 /** Returns true when running inside a Wails desktop window. */
