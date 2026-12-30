@@ -17,6 +17,7 @@ import (
 	"context"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	tpmpolicy "github.com/jeremyhahn/go-xkms/pkg/tpm2/policy"
 	"github.com/jeremyhahn/go-xkms/pkg/tpm2/vtpm"
 )
@@ -43,13 +44,16 @@ func (s *XKMSService) tenantPolicies(ctx context.Context, op, requested string) 
 }
 
 // tenantTPMService resolves the policy service for the tenant TPM mode and vTPM
-// operations, which only a system caller may perform on any tenant.
+// operations, which only a system caller may perform on any tenant. Each verb
+// refuses a context with no identity before it validates its request and
+// calls this; a caller here without platform scope, a missing identity
+// included, gets the binding's refusal.
 func (s *XKMSService) tenantTPMService(ctx context.Context, op, tenantID string) (*tpmpolicy.Service, error) {
 	if tenantID == "" {
 		return nil, ErrTenantIDRequired
 	}
-	if err := requirePlatformScope(ctx, op, tenantID); err != nil {
-		return nil, err
+	if !auth.IsPlatformScoped(auth.GetIdentity(ctx)) {
+		return nil, refuseTenant(ctx, op, tenantID)
 	}
 	svc := s.tpmPolicies.load()
 	if svc == nil {

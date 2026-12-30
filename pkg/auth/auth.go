@@ -122,9 +122,13 @@ func IsCrossTenant(id *Identity) bool {
 	return id != nil && qrdbsdk.IdentityIsSystemTenant(id)
 }
 
-// IsPlatformScoped is the strict form of IsCrossTenant: an identity rooted in
-// the reserved system tenant holds platform scope, and a nil identity does
-// NOT (#2664). A request that reaches a service with no identity is a wiring
+// IsPlatformScoped is the same predicate as IsCrossTenant, under the name the
+// platform-only verbs use: an identity rooted in the reserved system tenant
+// holds platform scope, and a nil identity does NOT (#2664). Under go-qrdb's
+// rule an empty TenantID names the system tenant, so a non-nil identity with
+// no TenantID holds platform scope: an authenticator must bind the caller's
+// tenant, or refuse the caller, rather than leave TenantID empty for one that
+// is not a platform operator. A request that reaches a service with no identity is a wiring
 // bug -- a transport or embedding host that forgot to bind one -- and must
 // fail loudly rather than silently gain platform scope. Internal pipelines
 // and platform boot that need system scope bind an explicit system-tenant
@@ -134,10 +138,10 @@ func IsPlatformScoped(id *Identity) bool {
 }
 
 // OwnTenant resolves the tenant op acts on for the caller on ctx through
-// qrdbsdk.OwnTenant: the tenant of the caller's identity ; a context with no
-// identity is refused with ErrUnauthenticated (#2664) -- which requested
+// qrdbsdk.OwnTenant: the tenant of the caller's identity, which requested
 // may name or leave empty. Naming any other tenant is refused with
-// *qrdbsdk.CrossTenantDeniedError, to a system-tenant caller too.
+// *qrdbsdk.CrossTenantDeniedError, to a system-tenant caller too, and a
+// context with no identity is refused with ErrUnauthenticated (#2664).
 //
 // qrdbsdk.OwnTenant reads the context tenant, so the identity's tenant is
 // bound to ctx first: the identity is the authority, never a tenant ctx

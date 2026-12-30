@@ -1196,7 +1196,7 @@ func (s *TenantAwareAdminService) GetTenantIntermediateCA(ctx context.Context, t
 
 // ListTenantIntermediateCAs lists all intermediate CAs for a tenant.
 func (s *TenantAwareAdminService) ListTenantIntermediateCAs(ctx context.Context, tenantID string) ([]*TenantIntCAInfo, error) {
-	if err := requireIdentity(ctx, "list tenant intermediate c as"); err != nil {
+	if err := requireIdentity(ctx, "list tenant intermediate CAs"); err != nil {
 		return nil, err
 	}
 	if tenantID == "" {
@@ -1650,7 +1650,7 @@ func (s *TenantAwareAdminService) DeleteTenantEAB(ctx context.Context, tenantID 
 
 // ListTenantEABs lists EAB tokens for a tenant.
 func (s *TenantAwareAdminService) ListTenantEABs(ctx context.Context, tenantID string, req ListEABRequest) ([]*EABInfo, *Pagination, error) {
-	if err := requireIdentity(ctx, "list tenant ea bs"); err != nil {
+	if err := requireIdentity(ctx, "list tenant EABs"); err != nil {
 		return nil, nil, err
 	}
 	if tenantID == "" {
