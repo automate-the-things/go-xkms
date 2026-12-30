@@ -28,6 +28,7 @@ import (
 	"crypto/x509"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
@@ -1716,4 +1717,96 @@ func TestComplianceHooks_Registry_Integration(t *testing.T) {
 		assert.ErrorIs(t, err, ErrAttestationDataMissing)
 		assert.Equal(t, []string{"hook1", "hook2"}, executed)
 	})
+}
+
+func TestIntToStr_AllCases(t *testing.T) {
+	tests := []struct {
+		input int
+		want  string
+	}{
+		{0, "0"},
+		{1, "1"},
+		{-1, "-1"},
+		{123, "123"},
+		{-456, "-456"},
+	}
+
+	for _, tt := range tests {
+		t.Run(fmt.Sprintf("input_%d", tt.input), func(t *testing.T) {
+			got := intToStr(tt.input)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestUint32ToHex_AllCases(t *testing.T) {
+	tests := []struct {
+		input uint32
+		want  string
+	}{
+		{0, "00000000"},
+		{1, "00000001"},
+		{255, "000000FF"},
+		{0xDEADBEEF, "DEADBEEF"},
+	}
+
+	for _, tt := range tests {
+		t.Run(fmt.Sprintf("input_%d", tt.input), func(t *testing.T) {
+			got := uint32ToHex(tt.input)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestBytesToHex_AllCases(t *testing.T) {
+	tests := []struct {
+		name  string
+		input []byte
+		want  string
+	}{
+		{"empty", []byte{}, ""},
+		{"single byte", []byte{0xab}, "ab"},
+		{"multiple bytes", []byte{0xde, 0xad, 0xbe, 0xef}, "deadbeef"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := bytesToHex(tt.input)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+// TestAttestationErrorError tests AttestationError.Error method
+func TestAttestationErrorError(t *testing.T) {
+	err := &AttestationError{
+		Op:  "test_operation",
+		Err: ErrAttestationDataMissing,
+	}
+	errStr := err.Error()
+	assert.Contains(t, errStr, "test_operation")
+}
+
+// TestAttestationErrorUnwrap tests AttestationError.Unwrap method
+func TestAttestationErrorUnwrap(t *testing.T) {
+	innerErr := ErrAttestationDataMissing
+	err := &AttestationError{
+		Op:  "test_operation",
+		Err: innerErr,
+	}
+
+	unwrapped := err.Unwrap()
+	assert.Equal(t, innerErr, unwrapped)
+}
+
+func TestAttestationErrorCoverage(t *testing.T) {
+	innerErr := errors.New("inner error")
+	err := &AttestationError{
+		Op:  "test_operation",
+		Err: innerErr,
+	}
+
+	assert.Contains(t, err.Error(), "test_operation")
+	assert.Contains(t, err.Error(), "inner error")
+	assert.ErrorIs(t, err, innerErr)
 }

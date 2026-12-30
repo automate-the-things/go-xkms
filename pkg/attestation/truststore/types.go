@@ -51,6 +51,11 @@ const (
 	// on them.
 	PurposeVMVendor CertPurpose = "vm-vendor"
 
+	// PurposeAuthenticatorMaker identifies the roots of the makers of PIV
+	// cards and FIDO authenticators. pkg/attestation/keyuse anchors on them
+	// what such a device says of its own keys.
+	PurposeAuthenticatorMaker CertPurpose = "authenticator-maker"
+
 	// PurposeSynced identifies certificates received from a paired device
 	// through sync (remote.syncTrustStore, "xkey device sync", CA sync).
 	//
@@ -66,15 +71,16 @@ const (
 
 // validPurposes provides O(1) lookup for certificate purpose validation.
 var validPurposes = map[CertPurpose]bool{
-	PurposeGeneral:         true,
-	PurposeTPMManufacturer: true,
-	PurposeAndroidHardware: true,
-	PurposeUserCA:          true,
-	PurposeBootstrapCA:     true,
-	PurposeIDevIDIssuer:    true,
-	PurposeImageSigner:     true,
-	PurposeVMVendor:        true,
-	PurposeSynced:          true,
+	PurposeGeneral:            true,
+	PurposeTPMManufacturer:    true,
+	PurposeAndroidHardware:    true,
+	PurposeUserCA:             true,
+	PurposeBootstrapCA:        true,
+	PurposeIDevIDIssuer:       true,
+	PurposeImageSigner:        true,
+	PurposeVMVendor:           true,
+	PurposeAuthenticatorMaker: true,
+	PurposeSynced:             true,
 }
 
 // IsValidPurpose reports whether the given purpose is a recognized

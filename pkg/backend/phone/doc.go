@@ -27,6 +27,12 @@
 //   - types.SymmetricKeyProvider: Symmetric encryption operations
 //   - types.KeyAgreementProvider: ECDH and key agreement operations
 //
+// The phone hashes the message it signs, so its signers implement
+// crypto.MessageSigner and are given the whole message, by crypto.SignMessage
+// or crypto/x509. Sign, which is given a digest, is refused with
+// ErrDigestNotSupported; only an Ed25519 key, which signs the message itself,
+// signs through Sign.
+//
 // Operations may require biometric authentication (fingerprint, face) on the
 // phone to authorize sensitive cryptographic operations, providing additional
 // security through user presence verification.
