@@ -29,7 +29,7 @@ func makePrerequisites(makefile, target string) ([]string, bool) {
 	if m == nil {
 		return nil, false
 	}
-	list, _, _ := strings.Cut(m[1], "#")
+	list, _ := cutRecipe(m[1])
 	return strings.Fields(strings.ReplaceAll(list, "|", " ")), true
 }
 

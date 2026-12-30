@@ -143,13 +143,8 @@ var (
 // subMakeSuites returns the integration-test-* targets the recipe of target
 // runs with $(MAKE), in its own lines or in a variable they name.
 func subMakeSuites(mk, target string) []string {
-	rule := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(target) + `[ \t]*:(?:[^=\n][^\n]*)?\n((?:\t[^\n]*\n)+)`)
-	m := rule.FindStringSubmatch(mk)
-	if m == nil {
-		return nil
-	}
-	text := m[1]
-	for _, use := range makeVarUse.FindAllStringSubmatch(m[1], -1) {
+	text, _ := makeRecipe(mk, target)
+	for _, use := range makeVarUse.FindAllStringSubmatch(text, -1) {
 		def := regexp.MustCompile(`(?m)^` + use[1] + `[ \t]*:?=([^\n]*)$`)
 		if v := def.FindStringSubmatch(mk); v != nil {
 			text += v[1] + "\n"
@@ -165,9 +160,11 @@ func subMakeSuites(mk, target string) []string {
 var (
 	makeRef = regexp.MustCompile(`\$[({](?:call[ \t]+)?([A-Za-z0-9_.-]+)`)
 	makeDef = regexp.MustCompile(`(?m)^ *(?:(integration-test-[A-Za-z0-9_-]+)[ \t]*:[ \t]*)?(?:(?:export|override)[ \t]+)?([A-Za-z0-9_.-]+)[ \t]*[:?+]{0,3}=((?:[^\n]*\\\n)*[^\n]*)$`)
-	// quietLine is a recipe line that only prints, or a comment.
-	quietLine = regexp.MustCompile(`(?m)^[ \t]*@?(?:echo[ \t][^;&|\n]*|[ \t]*#[^\n]*)$`)
-	testRun   = regexp.MustCompile(`(?:\bgo|\$\(GO\)|\bnpm|\bnpm run|\bplaywright)[ \t]+test\b|\$\(GOTEST\)|\b(?:gotestsum|vitest|pytest)\b|[ \t]-test\.[a-z]+|--exit-code-from\b|\btest/[^ \t\n]+\.sh\b|\$\(MAKE\)[^;&|\n]*[ \t]test[ \t\n-]`)
+	// printing is a command that only prints: echo or printf with words,
+	// strings and variables, with no command in them and none after them.
+	printing = regexp.MustCompile("^(?:echo|printf)(?:[ \\t]+(?:\"(?:[^\"$`]|\\$\\([A-Z_]+\\))*\"|'[^'$]*'|[^\\s\"'$`;&|<>()]+))*$")
+	// makesSuites is a $(MAKE) call of suites and of nothing else.
+	makesSuites = regexp.MustCompile(`^\$\(MAKE\)(?:[ \t]+(?:--no-print-directory|-s|-k|-j[0-9]*))*((?:[ \t]+integration-test-[A-Za-z0-9_-]+)+)$`)
 )
 
 var (
@@ -226,14 +223,27 @@ func recipeText(mk, target string) string {
 	return text
 }
 
-// runsTests reports whether target's own recipe runs tests: a test command, or
-// a compose service, in its lines or in what they use.
-func runsTests(mk, target string) bool {
-	if testRun.MatchString(quietLine.ReplaceAllString(recipeText(mk, target), "")) {
-		return true
-	}
+// onlyMakesSuites returns the suites the own recipe of target makes, and
+// whether it does nothing else but print. Any other command may run tests, in a
+// script for one, so it is not taken for harmless.
+func onlyMakesSuites(mk, target string) ([]string, bool) {
 	recipe, _ := makeRecipe(mk, target)
-	return slices.ContainsFunc(composeEvents(mk, target, recipe), func(e composeEvent) bool { return !e.down })
+	var made []string
+	for line := range strings.SplitSeq(strings.ReplaceAll(recipe, "\\\n", " "), "\n") {
+		if makeConditional.MatchString(line) {
+			continue
+		}
+		command := strings.TrimSpace(strings.TrimLeft(line, "\t @+-"))
+		if command == "" || command[0] == '#' || printing.MatchString(command) {
+			continue
+		}
+		m := makesSuites.FindStringSubmatch(command)
+		if m == nil {
+			return nil, false
+		}
+		made = append(made, strings.Fields(m[1])...)
+	}
+	return made, true
 }
 
 // integrationFeatures returns the directories of root that
@@ -270,8 +280,9 @@ func integrationFeatures(root string) ([]string, error) {
 // unshardedSuiteProblems reports each integration-test-* target of mk, and of
 // the pattern rule for features, that no shard runs and exempt does not
 // explain, and each entry of exempt that is stale. An aggregate whose suites
-// all run in a shard is covered by them, unless its own recipe runs tests too,
-// and a target that the recipe of a suite in a shard makes runs in that shard.
+// all run in a shard is covered by them, unless its own recipe does more than
+// print and make such suites, and a target that the recipe of a suite in a
+// shard makes runs in that shard.
 func unshardedSuiteProblems(mk string, features []string, exempt map[string]string) []string {
 	memo := map[string][]string{}
 	suites := func(s string) []string {
@@ -299,8 +310,9 @@ func unshardedSuiteProblems(mk string, features []string, exempt map[string]stri
 		if covered[s] {
 			return true
 		}
-		sub := append(slices.Clone(suites(s)), subMakeSuites(mk, s)...)
-		return len(sub) > 0 && depth < 8 && !runsTests(mk, s) && !slices.ContainsFunc(sub, func(x string) bool { return !inShard(x, depth+1) })
+		made, only := onlyMakesSuites(mk, s)
+		sub := append(slices.Clone(suites(s)), made...)
+		return only && len(sub) > 0 && depth < 8 && !slices.ContainsFunc(sub, func(x string) bool { return !inShard(x, depth+1) })
 	}
 
 	var problems []string
@@ -418,7 +430,8 @@ integration-test-b:
 }
 
 // TestUnshardedSuiteProblemsReadsTheOwnRecipe holds that a target whose suites
-// all run in a shard is covered by them only when its own recipe runs no tests.
+// all run in a shard is covered by them only when its own recipe does nothing
+// but print and make suites that run in a shard.
 func TestUnshardedSuiteProblemsReadsTheOwnRecipe(t *testing.T) {
 	const head = `integration-test-shard-1: integration-test-a
 GO := go
@@ -442,7 +455,9 @@ integration-test-all: integration-test-a
 		{"no recipe", "", true},
 		{"echo only", "\t@echo \"go test is done\"\n", true},
 		{"comment", "\t@# go test runs in a shard\n\t@echo done\n", true},
-		{"teardown", "\t@$(STACK) down -v\n", true},
+		{"printing with a colour", "\t@echo \"$(GREEN)all done; go on$(RESET)\"\n", true},
+		{"printing after the rule", "; @echo done\n", true},
+		{"teardown", "\t@$(STACK) down -v\n", false},
 		{"direct", "\t@go test ./own/...\n", false},
 		{"after an echo", "\t@echo own && go test ./own/...\n", false},
 		{"through variables", "\t@$(run_own)\n", false},
@@ -451,13 +466,27 @@ integration-test-all: integration-test-a
 		{"other make target", "\t@$(MAKE) --no-print-directory test-own\n", false},
 		{"sub-make of a suite in a shard", "\t@$(MAKE) integration-test-a\n", true},
 		{"sub-make of a suite in no shard", "\t@$(MAKE) integration-test-b\n", false},
+		{"sub-make of both suites", "\t@$(MAKE) integration-test-a integration-test-b\n", false},
+		{"sub-make and more", "\t@$(MAKE) integration-test-a && ./own\n", false},
+		{"test after the rule", "; @go test ./own/...\n", false},
+		{"test on the second line after the rule", "; @echo own && \\\n  go test ./own/...\n", false},
+		{"test under a continued rule", " \\\n  integration-test-a\n\t@go test ./own/...\n", false},
+		{"sub-make after the rule", "; @$(MAKE) integration-test-a\n", true},
+		{"script under scripts", "\t@./scripts/own-check.sh\n", false},
+		{"script under test", "\t@bash test/own/run\n", false},
+		{"command inside an echo", "\t@echo \"$$(./own)\"\n", false},
+		{"output of an echo", "\t@echo own | ./own\n", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var want []string
 			if !tt.covered {
 				want = []string{"integration-test-all" + add}
 			}
-			if got := unshardedSuiteProblems(head+tt.recipe, nil, map[string]string{"integration-test-b": "r"}); !slices.Equal(got, want) {
+			mk := head + tt.recipe
+			if !strings.HasPrefix(tt.recipe, "\t") { // on the rule line
+				mk = strings.TrimSuffix(head, "\n") + tt.recipe
+			}
+			if got := unshardedSuiteProblems(mk, nil, map[string]string{"integration-test-b": "r"}); !slices.Equal(got, want) {
 				t.Errorf("problems = %q, want %q", got, want)
 			}
 		})
