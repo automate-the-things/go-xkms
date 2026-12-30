@@ -121,11 +121,89 @@ func TestAppraiser_StoredRootNeedsARegisteredFormat(t *testing.T) {
 	w.app = w.reopen(t, formatsAnchoring(t, string(EndorsementAKRoot)))
 	require.True(t, w.appraise(t, w.pcrs, nonce, nonce).Verified, "a format anchored in ak-root")
 
-	w.app = w.reopen(t, format.NewRegistry())
+	// A TPM format that does not anchor in ak-root still judges the quote.
+	w.app = w.reopen(t, formatsAnchoring(t, string(EndorsementEKRoot)))
 	result := w.appraise(t, w.pcrs, nonce, nonce)
 	assert.False(t, result.Verified)
 	assert.Equal(t, AppraisalAbsent, outcomeOf(result, AppraisalCheckAKCertificate))
 	assert.Empty(t, result.RootClass)
+
+	w.app = w.reopen(t, format.NewRegistry())
+	refuseTPMClass(t, w, w.quoteRequest(t))
+}
+
+// refuseTPMClass requires that the world's Appraiser refuses req because no
+// TPM format is registered, and that it signs, keeps and records nothing.
+func refuseTPMClass(t *testing.T, w *verifierWorld, req *AppraiseQuoteRequest) {
+	t.Helper()
+	issuer := &fakeResultIssuer{}
+	kept, err := NewResults(appraisaltest.NewMemoryStore())
+	require.NoError(t, err)
+	WithResultIssuer(issuer)(w.app)
+	WithResults(kept)(w.app)
+
+	result, err := w.app.AppraiseQuote(w.ctx, w.tenant, req)
+	var refusal *format.Error
+	require.ErrorAs(t, err, &refusal)
+	require.ErrorIs(t, err, format.ErrUnknownFormat)
+	assert.Equal(t, format.Name(PlatformClassTPM), refusal.Format)
+	assert.Nil(t, result)
+	assert.Nil(t, issuer.seen, "a refused quote is not signed")
+	records, err := kept.List(w.ctx, w.tenant)
+	require.NoError(t, err)
+	assert.Empty(t, records, "a refused quote is not recorded")
+}
+
+// A build whose format registry holds no TPM format appraises no TPM quote.
+// The refusal does not depend on what the request carries, and it comes after
+// the refusals of an unusable request.
+func TestAppraiser_NoTPMFormatRefusesEveryQuote(t *testing.T) {
+	w := newVerifierWorld(t)
+	w.endorse(t)
+	formats := format.NewRegistry()
+	w.app = w.reopen(t, formats)
+
+	t.Run("without an AK certificate", func(t *testing.T) {
+		req := w.quoteRequest(t)
+		req.AKCertificatePEM = nil
+		refuseTPMClass(t, w, req)
+	})
+	t.Run("without reference values", func(t *testing.T) {
+		req := w.quoteRequest(t)
+		req.ReferenceValues = ""
+		refuseTPMClass(t, w, req)
+	})
+	t.Run("host evidence", func(t *testing.T) {
+		req := w.quoteRequest(t)
+		_, err := w.app.AppraiseHost(w.ctx, w.tenant, &HostEvidence{
+			AKCertificate: w.ak.Certificate, Quoted: req.Quote, Signature: req.Signature,
+			Nonce: req.Nonce, PCRs: req.PCRs, ReferenceValues: req.ReferenceValues,
+		})
+		var refusal *format.Error
+		require.ErrorAs(t, err, &refusal)
+	})
+	t.Run("an unusable request first", func(t *testing.T) {
+		_, err := w.app.AppraiseQuote(w.ctx, w.tenant, nil)
+		require.ErrorIs(t, err, ErrNilRequest)
+	})
+	t.Run("a format registered later is used", func(t *testing.T) {
+		require.NoError(t, formats.Register(LaunchLogEntry()))
+		w.app = w.reopen(t, formats)
+		assert.True(t, w.appraise(t, w.pcrs, []byte("later"), []byte("later")).Verified)
+	})
+}
+
+// With a TPM format registered and no stored ak-root, the quote keeps its
+// ordinary result: unverified, with the certificate check absent.
+func TestAppraiser_TPMFormatWithoutAStoredRootKeepsTheResult(t *testing.T) {
+	w := newVerifierWorld(t)
+	w.app = w.reopen(t, formatsAnchoring(t, string(EndorsementAKRoot)))
+	req := w.quoteRequest(t)
+	req.ReferenceValues = ""
+	result, err := w.app.AppraiseQuote(w.ctx, w.tenant, req)
+	require.NoError(t, err)
+	assert.False(t, result.Verified)
+	assert.Equal(t, AppraisalAbsent, outcomeOf(result, AppraisalCheckAKCertificate))
 }
 
 // A stored ek-root endorsement classes the platform root only while a
@@ -161,12 +239,10 @@ func TestAppraiser_AnotherClassAnchorsNoTPMQuote(t *testing.T) {
 		formats := format.NewRegistry()
 		require.NoError(t, formats.Register(otherClass(string(EndorsementAKRoot), string(EndorsementEKRoot))))
 		w.app = w.reopen(t, formats)
-		result := w.appraise(t, w.pcrs, nonce, nonce)
-		assert.False(t, result.Verified)
-		assert.Equal(t, AppraisalAbsent, outcomeOf(result, AppraisalCheckAKCertificate))
-		assert.Empty(t, result.TrustAnchor)
+		refuseTPMClass(t, w, w.quoteRequest(t))
 
 		// The TPM format beside it is what anchors the quote.
+		w.app = w.reopen(t, formats)
 		require.NoError(t, formats.Register(LaunchLogEntry()))
 		assert.True(t, w.appraise(t, w.pcrs, nonce, nonce).Verified)
 	})
