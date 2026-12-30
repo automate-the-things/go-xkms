@@ -21,6 +21,12 @@ func (tpm *TPM2) CreateRSA(
 		return nil, store.ErrInvalidKeyAttributes
 	}
 
+	keyAttrs, end, err := tpm.lockForKey(keyAttrs)
+	if err != nil {
+		return nil, err
+	}
+	defer end()
+
 	var keyUserAuth []byte
 	var handle tpm2.TPMHandle
 	var name tpm2.TPM2BName
@@ -113,7 +119,7 @@ func (tpm *TPM2) CreateRSA(
 	}
 
 	// Create the parent key authorization session
-	session, closer, err := tpm.CreateSession(keyAttrs)
+	session, closer, err := tpm.createSessionLocked(keyAttrs)
 	if err != nil {
 		return nil, err
 	}
@@ -169,7 +175,7 @@ func (tpm *TPM2) CreateRSA(
 				return nil, err
 			}
 
-			session2, closer, err := tpm.CreateSession(keyAttrs)
+			session2, closer, err := tpm.createSessionLocked(keyAttrs)
 			if err != nil {
 				return nil, err
 			}
@@ -303,7 +309,13 @@ func (tpm *TPM2) RSADecrypt(
 	if keyAttrs == nil {
 		return nil, store.ErrInvalidKeyAttributes
 	}
-	key, err := tpm.LoadKeyPair(keyAttrs, nil, backend)
+
+	keyAttrs, end, err := tpm.lockForKey(keyAttrs)
+	if err != nil {
+		return nil, err
+	}
+	defer end()
+	key, err := tpm.loadKeyPairLocked(keyAttrs, nil, backend)
 	if err != nil {
 		return nil, err
 	}
