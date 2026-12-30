@@ -221,17 +221,23 @@ func TestClient_RequestCertificate_ServesHTTP01(t *testing.T) {
 	}{{"validated", false}, {"refused", true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			responders := make(chan *http01.Responder, 1)
-			var responder *http01.Responder
-			var served string
-			var keyAuth string
+			// The handler may outlive the request, so the test reads what it
+			// found only from this channel.
+			type validation struct {
+				responder *http01.Responder
+				served    string
+				err       error
+			}
+			validations := make(chan validation, 1)
 			server := newOrderTestServer(t, "pending", func() error {
+				var responder *http01.Responder
 				select {
 				case responder = <-responders:
 				default:
 					return errors.New("no http-01 responder runs")
 				}
-				got, err := fetchKeyAuth(responder.Addr().String())
-				served = got
+				served, err := fetchKeyAuth(responder.Addr().String())
+				validations <- validation{responder, served, err}
 				if err != nil {
 					return err
 				}
@@ -240,8 +246,7 @@ func TestClient_RequestCertificate_ServesHTTP01(t *testing.T) {
 				}
 				return nil
 			})
-			client, want := orderTestClient(t, server)
-			keyAuth = want
+			client, keyAuth := orderTestClient(t, server)
 			client.http01Responders = responders
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
@@ -253,13 +258,19 @@ func TestClient_RequestCertificate_ServesHTTP01(t *testing.T) {
 			if tc.wantErr != (err != nil) {
 				t.Fatalf("err = %v, want error %v", err, tc.wantErr)
 			}
-			if served != keyAuth {
-				t.Fatalf("responder served %q, want the key authorization %q (request error: %v)", served, keyAuth, err)
+			var got validation
+			select {
+			case got = <-validations:
+			case <-time.After(10 * time.Second):
+				t.Fatalf("the server fetched no key authorization (request error: %v)", err)
 			}
-			if host, _, err := net.SplitHostPort(responder.Addr().String()); err != nil || host != "127.0.0.1" {
-				t.Fatalf("responder listened on %s, want the host of HTTP01Addr", responder.Addr())
+			if got.err != nil || got.served != keyAuth {
+				t.Fatalf("responder served %q (fetch error: %v), want the key authorization %q (request error: %v)", got.served, got.err, keyAuth, err)
 			}
-			assertStopped(t, responder)
+			if host, _, err := net.SplitHostPort(got.responder.Addr().String()); err != nil || host != "127.0.0.1" {
+				t.Fatalf("responder listened on %s, want the host of HTTP01Addr", got.responder.Addr())
+			}
+			assertStopped(t, got.responder)
 		})
 	}
 }
