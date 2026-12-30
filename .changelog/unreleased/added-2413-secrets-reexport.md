@@ -1,0 +1,1 @@
+- **`sdk/go` names go-qrdb's secrets service, and a host gets it from `HostNode.Secrets()`.** The clients, requests, answers and errors carry the prefix `Secrets`, and a value comes back in a `SecretsBuffer`. `HostNode.Secrets()` acts on the store of the caller's tenant and is nil when the datastore is remote (row platform-secrets, #2413).

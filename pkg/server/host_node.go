@@ -14,6 +14,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/datastore"
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
 // ErrHostNodeConfigMissing is returned by StartHostNode when it is given no
@@ -104,6 +105,39 @@ type HostNode struct {
 	CA ca.TrustedCA
 	// Module is the xkms module mounted on the node's unified server.
 	Module *apimodule.Module
+}
+
+// hostSecrets joins the two halves of the node's secrets client.
+type hostSecrets struct {
+	xkmssdk.SecretsClient
+	xkmssdk.SecretsLifecycleClient
+}
+
+// Secrets returns the secrets service of the node (row platform-secrets):
+// go-qrdb's credential verbs over the node's in-process client, with the
+// lifecycle verbs. go-qrdb answers with its own errors.
+//
+// Each call's context names the caller: qrdbsdk.ContextWithTenant picks the
+// store and qrdbsdk.WithIdentity the identity. go-qrdb refuses a call without
+// an identity, one whose identity is of another tenant, and one that lacks
+// the credentials:* permission of the verb. A tenant that has no barrier of
+// its own has no store.
+//
+// It is nil when the datastore is remote, as Node and Module are.
+func (h *HostNode) Secrets() interface {
+	xkmssdk.SecretsClient
+	xkmssdk.SecretsLifecycleClient
+} {
+	if h.Node == nil || h.Client == nil {
+		return nil
+	}
+	// go-qrdb's in-process transport carries the lifecycle verbs; the error
+	// is for transports older than them.
+	lifecycle, err := h.Client.CredentialLifecycle()
+	if err != nil {
+		return nil
+	}
+	return hostSecrets{SecretsClient: h.Client.Credentials(), SecretsLifecycleClient: lifecycle}
 }
 
 // StartHostNode is the one start path of a go-qrdb node with go-xkms at
