@@ -15,10 +15,14 @@ package certificate
 
 import (
 	"context"
+	"net/http"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/sdk/go/acme/errors"
 	"github.com/jeremyhahn/go-xkms/sdk/go/acme/test/mock"
+	"github.com/jeremyhahn/go-xkms/sdk/go/acme/transport/embedded"
+	"github.com/jeremyhahn/go-xkms/sdk/go/acme/transport/rest"
+	"github.com/jeremyhahn/go-xkms/sdk/go/acme/transport/unix"
 )
 
 const testPEMChain = `-----BEGIN CERTIFICATE-----
@@ -139,6 +143,87 @@ func TestGet(t *testing.T) {
 			t.Errorf("expected internal error, got: %v", err)
 		}
 	})
+}
+
+// getWith runs Get over a transport that answers with reply.
+func getWith(reply interface{}) (*GetResponse, error) {
+	c := NewClient(&mock.Transport{
+		RequestFunc: func(context.Context, string, string, interface{}) (interface{}, error) {
+			return reply, nil
+		},
+	})
+	return c.Get(context.Background(), &GetRequest{CertificateURL: "https://example.com/acme/cert/1"})
+}
+
+// TestGet_RESTPEMBodyIsReturnedAsPEM pins that a chain downloaded over REST
+// is the PEM text the server sent, not its base64 form.
+func TestGet_RESTPEMBodyIsReturnedAsPEM(t *testing.T) {
+	resp, err := getWith(&rest.Response{StatusCode: 200, IsPEM: true, Body: []byte(testPEMChain)})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if resp.Chain != testPEMChain {
+		t.Errorf("Chain = %q, want %q", resp.Chain, testPEMChain)
+	}
+}
+
+// TestGet_OtherTransportsReturnTheChain pins the same for the transports whose
+// replies do not carry the IsPEM mark.
+func TestGet_OtherTransportsReturnTheChain(t *testing.T) {
+	for name, reply := range map[string]interface{}{
+		"unix": &unix.Response{
+			StatusCode: 200,
+			Headers:    http.Header{"Content-Type": {"application/pem-certificate-chain"}},
+			Body:       []byte(testPEMChain),
+			Nonce:      "n",
+		},
+		"quic":     &GetResponse{Certificate: &Certificate{PEM: testPEMChain}, Chain: testPEMChain, Nonce: "n"},
+		"embedded": &embedded.GetCertificateResponse{Certificate: testPEMChain, Nonce: "n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			resp, err := getWith(reply)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if resp.Chain != testPEMChain {
+				t.Errorf("Chain = %q, want %q", resp.Chain, testPEMChain)
+			}
+			if resp.Nonce != "n" {
+				t.Errorf("Nonce = %q, want n", resp.Nonce)
+			}
+		})
+	}
+}
+
+// TestGet_EmptyReplyIsAnError pins that a reply without a certificate is not
+// returned as an empty one.
+func TestGet_EmptyReplyIsAnError(t *testing.T) {
+	for name, reply := range map[string]interface{}{
+		"rest":     &rest.Response{StatusCode: 200, IsPEM: true},
+		"quic":     &GetResponse{Certificate: &Certificate{}},
+		"embedded": &embedded.GetCertificateResponse{},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := getWith(reply); !errors.IsInternal(err) {
+				t.Errorf("error = %v, want an internal error", err)
+			}
+		})
+	}
+}
+
+// TestGet_JSONMetadataWithCertificateMember pins that a JSON reply stays
+// metadata when it has a member named like the embedded transport's chain.
+func TestGet_JSONMetadataWithCertificateMember(t *testing.T) {
+	resp, err := getWith(&rest.Response{
+		StatusCode: 200,
+		Data:       map[string]interface{}{"status": "valid", "certificate": "https://example.com/acme/cert/1"},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if resp.Certificate == nil || resp.Certificate.Status != StatusValid || resp.Chain != "" {
+		t.Errorf("response = %+v, want metadata with status valid and no chain", resp)
+	}
 }
 
 func TestRevoke(t *testing.T) {

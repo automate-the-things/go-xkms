@@ -748,8 +748,26 @@ descriptions (draft-aaron-acme-profiles; `pkg/acme/server/handlers/directory.go:
   the tenant rate limiter, closes the audit querier and then the audit trail,
   and waits for its server goroutines before it returns; the `TrustedCA` can
   then serve again. The end is bound to the generation the run recorded, so it
-  never stops a run that replaced it. After its run a
-  querier refuses every query with `audit.ErrQueryUnavailable` (#1667).
+  never stops a run that replaced it. It cancels the audit queries in progress
+  before it waits for the requests, so a scan of a long trail does not hold
+  it; from then on the run's querier refuses every query with
+  `audit.ErrQueryUnavailable` (#1667).
+- **A `TrustedCA` run lasts as long as its handlers.** The run counts the
+  requests on both listeners. A `Shutdown(ctx)` that reaches its deadline with
+  one in progress returns an error and leaves the run without listeners but
+  with its audit trail open, so that request can still record its outcome.
+  `Serve` ends the run and returns once the last handler has returned, and
+  until then another `Serve` returns `ErrAlreadyStarted` (#1667).
+- **`TrustedCA`'s listeners present the certificate the CA holds for the
+  advertised host.** `Serve` asks the CA (`WithCA`) for the certificate whose
+  common name is the host of the external URL, builds the listener's key
+  attributes from it (its key algorithm, a TLS key, the store of the CA's own
+  identity) and passes them to the CA's `TLSConfig`. The CA must therefore
+  hold that certificate and its key before `Serve`: issue it with
+  `IssueCertificate` under that common name, with the host among its subject
+  alternative names, and store it with `ImportCertificate`. `Serve` issues
+  none itself and returns an error that names the host when there is none
+  (#1667).
 - **`TrustedCA`'s admin listener verifies its clients in the handshake.** With
   no token client (`WithAuthClient`), `Serve` requires a client certificate
   and verifies it against the authority's own root (`TrustedRoot`), whatever
@@ -2194,7 +2212,8 @@ every `Option` and before `initialize()`; an invalid standalone `TrustedCA`
 config does not construct. A nil
 config (`WithConfig(nil)`) fails the same way rather than panicking on a nil
 receiver. `Serve` never calls `Validate` again: it reads the fields `New`
-already validated and resolved. Every rule returns a typed
+already validated and resolved, and checks only `acme.external_url` anew
+(below). Every rule returns a typed
 `*errors.TrustedCAError` (`errors.MalformedError`, `caerrors.Malformed`),
 checkable with `errors.Is`/`errors.As`.
 
@@ -2211,7 +2230,11 @@ go-xkms#140/go-xkms#938). When `acme.external_url` **is** set, `Validate`
 still requires it to parse as an absolute URL with an `https` scheme and a
 host, and without a user, a query or a fragment. `New` holds the value of
 `WithExternalURL` to the same shape, and no error repeats the URL
-(`TestACMEConfigValidate_ExternalURLShape`, go-xkms#1667).
+(`TestACMEConfigValidate_ExternalURLShape`, go-xkms#1667). The configuration
+stays the caller's (`WithConfig` keeps the pointer and `Config()` returns it),
+so `Serve` holds the URL to that shape again for each run, before it publishes
+or logs it: a changed URL reaches the next run, and an invalid one fails it
+(`TestServe_ChecksTheExternalURLOfEachRun`).
 
 **Audit log path (`TrustedCAConfig.DataDir`,
 `pkg/acme/client/trustedca_config.go`,
@@ -2495,15 +2518,39 @@ the key is there and stays empty for now. The spec's name is the natural key.
   for the new record, and does not hold it open while the server works.
 - The record is written before the `deploy` section runs. For a spec with that
   section, `CheckAndRenew` takes a record with no deploy time for unfinished:
-  it deploys again while the process holds the key, and orders a replacement
-  when the key is gone.
+  it deploys again while the process holds the key. When the key is gone, it
+  compares the files at the spec's paths with the record. If they are the
+  recorded certificate and its key, it writes them again, runs the post hook and
+  records the deployment. Otherwise it orders a replacement, also when the key
+  file is open to group or others.
+- One process at a time orders or deploys the certificate of a spec with a
+  `deploy` section. It holds a claim, a record under `acme:deployment-claims`
+  or `acme/tenants/<tenant>/deployment-claims`, from before the order until the
+  deployment has ended. `CheckAndRenew` reads the certificate's record again
+  once it holds the claim, and leaves a spec that is claimed elsewhere alone.
+  Each holder writes a claim of its own and then looks for others, since the
+  store's guarded writes do not exclude another process. The holder renews its
+  claim every 15 seconds. A claim that was not renewed for 60 seconds belongs to
+  a process that died, and the next one deletes it. A holder that cannot renew
+  its claim cancels its own work after 40 seconds. The clocks of hosts that share
+  a store must therefore agree within 20 seconds.
 - `Revoke` deletes the record after the server has revoked the certificate. A
-  failed deletion is an error that says the certificate is revoked. Another
-  call by a manager with an authorized account deletes the record, since the
-  ACME client takes the server's `alreadyRevoked` answer for success.
-- A renewal replaces the record in one write. The deploy time is set, and the
-  record of a revoked certificate deleted, only while the record is still the
-  one that was read.
+  failed deletion is an error that says the certificate is revoked, and the
+  record is marked with the time of the revocation. `CheckAndRenew` orders a
+  replacement for a marked record, and `Deploy` refuses it. Another call of
+  `Revoke` deletes a marked record and sends no request to the server.
+- When the store refuses the mark too, the error says so. The process that
+  revoked the certificate still does not deploy it. For any other process the
+  record reads as issued. Another call by a manager with an authorized account
+  then deletes it, since the ACME client takes the server's `alreadyRevoked`
+  answer for success.
+- A revocation by name acts on the current certificate. The mark belongs to the
+  certificate that was revoked: once a replacement was issued, there is nothing
+  left to clean up, and another `Revoke` revokes the replacement.
+- A renewal replaces the record in one write. The deploy time is set only while
+  the record is still the one that was read. The record of a revoked certificate
+  is deleted also when another process has set its deploy time meanwhile. When
+  it holds another certificate by then, that record and its key stay.
 - The record never holds a private key, since the store may be an object store
   in a cloud. The key is not kept: it stays in the process that requested the
   certificate, and `Deploy` in any other process fails with `ErrDeployFailed`
