@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/google/go-tpm/tpm2"
+	"github.com/google/go-tpm/tpm2/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -499,23 +500,24 @@ func TestSignatureProfile_DeviceErrorIsNotAnAnswer(t *testing.T) {
 // TestSignatureProfile_IsReadAgainForANewTransport: the profile of the TPM a
 // reopen replaced is not served for the new one.
 // hookedDevice calls before with the command code of each command, before the
-// device runs it.
+// transport it wraps sends it.
 type hookedDevice struct {
-	*profileDevice
+	transport.TPM
 	before func(tpm2.TPMCC)
 }
 
 func (d *hookedDevice) Send(cmd []byte) ([]byte, error) {
 	d.before(tpm2.TPMCC(binary.BigEndian.Uint32(cmd[6:10])))
-	return d.profileDevice.Send(cmd)
+	return d.TPM.Send(cmd)
 }
 
 // TestSignatureProfile_HoldsTheOperationLock: the test key takes one of the
 // object slots an operation reserves, so the lock is held for as long as the
 // key is in the TPM, and is free afterwards.
 func TestSignatureProfile_HoldsTheOperationLock(t *testing.T) {
-	device := &hookedDevice{profileDevice: fullProfileDevice()}
-	tpm := bareTPM(device)
+	device := fullProfileDevice()
+	hooked := &hookedDevice{TPM: device}
+	tpm := bareTPM(hooked)
 	free := func() bool {
 		if !tpm.operations.mu.TryLock() {
 			return false
@@ -523,7 +525,7 @@ func TestSignatureProfile_HoldsTheOperationLock(t *testing.T) {
 		tpm.operations.mu.Unlock()
 		return true
 	}
-	device.before = func(cc tpm2.TPMCC) { assert.False(t, free(), "%v was sent outside the operation lock", cc) }
+	hooked.before = func(cc tpm2.TPMCC) { assert.False(t, free(), "%v was sent outside the operation lock", cc) }
 
 	_, err := tpm.SignatureProfile()
 	require.NoError(t, err)
@@ -631,6 +633,59 @@ func TestClose_EndsAQueryInFlight(t *testing.T) {
 // TestCapabilityReads_ShareOneRead: the functions that state the algorithms and
 // curves answer from the same read, on a TPM without ECC too, and the FIPS mode
 // is asked once.
+// TestClose_WaitsForARunningProfileRead: Close flushes every transient object
+// and ends the connection, so it leaves a read whose test key is in the TPM to
+// finish: that read signs, flushes its own key and gets its answer before Close
+// sends a command.
+func TestClose_WaitsForARunningProfileRead(t *testing.T) {
+	device := fullProfileDevice()
+	keyLoaded, resume := make(chan struct{}), make(chan struct{})
+	duringPause := make(chan tpm2.TPMCC, 16)
+	var paused atomic.Bool
+	tpm := bareTPM(device)
+	// The hook stands outside the serialised transport: a command Close sends
+	// during the pause is seen, not queued behind the paused one.
+	tpm.transport = &liveTransport{inner: &hookedDevice{TPM: serialise(device), before: func(cc tpm2.TPMCC) {
+		switch {
+		case cc == tpm2.TPMCCSign:
+			paused.Store(true)
+			close(keyLoaded)
+			<-resume
+		case paused.Load():
+			duringPause <- cc
+		}
+	}}}
+
+	var profile *SignatureProfile
+	var readErr error
+	read := make(chan struct{})
+	go func() {
+		defer close(read)
+		profile, readErr = tpm.SignatureProfile()
+	}()
+	<-keyLoaded
+	closed := make(chan error, 1)
+	go func() { closed <- tpm.Close() }()
+	select {
+	case cc := <-duringPause:
+		t.Errorf("Close sent %v while the test key was in use", cc)
+	case err := <-closed:
+		t.Errorf("Close returned (%v) while the test key was in use", err)
+		closed <- err
+	case <-time.After(200 * time.Millisecond):
+	}
+	paused.Store(false)
+	close(resume)
+	<-read
+	require.NoError(t, <-closed)
+
+	require.NoError(t, readErr)
+	assert.True(t, profile.RSAPSS)
+	require.GreaterOrEqual(t, len(device.sent), 4)
+	assert.Equal(t, []tpm2.TPMCC{tpm2.TPMCCCreatePrimary, tpm2.TPMCCSign, tpm2.TPMCCFlushContext, tpm2.TPMCCGetCapability},
+		device.sent[len(device.sent)-4:], "the read flushes its own key, then Close looks for transient objects")
+}
+
 func TestCapabilityReads_ShareOneRead(t *testing.T) {
 	device := fullProfileDevice()
 	device.algorithms = []tpm2.TPMAlgID{tpm2.TPMAlgRSA, tpm2.TPMAlgSHA256}
