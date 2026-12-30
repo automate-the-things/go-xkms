@@ -19,6 +19,8 @@ import (
 	"fmt"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
@@ -97,7 +99,8 @@ func (s *TenantAwareAdminService) ServeKubernetesIssuers(authority ca.TCGCA) {
 
 // kubernetesIssuer implements ca.KubernetesIssuerLookup over the tenant
 // record. It reads the record on every call, so a CA deleted or rotated out
-// on another replica stops issuing here at once.
+// on another replica stops issuing here at once. No CA of a tenant that is
+// suspended, disabled or deleted is active.
 func (s *TenantAwareAdminService) kubernetesIssuer(ctx context.Context, tenantID string, issuer *x509.Certificate) (ca.KubernetesIssuerRecord, error) {
 	var record ca.KubernetesIssuerRecord
 	if s.tenantDAO == nil {
@@ -115,6 +118,13 @@ func (s *TenantAwareAdminService) kubernetesIssuer(ctx context.Context, tenantID
 			return ca.KubernetesIssuerRecord{}, fmt.Errorf("admin: tenant root CA record: %w", err)
 		}
 	}
+	operational, err := s.kubernetesTenantOperational(ctx, tenant, tenantID)
+	if err != nil {
+		return ca.KubernetesIssuerRecord{}, err
+	}
+	if !operational {
+		return record, nil
+	}
 	for _, ica := range tenant.IntermediateCAs {
 		if ica == nil || !entities.IsKubernetesCAPurpose(ica.Purpose) || ica.Status != entities.CAStatusActive {
 			continue
@@ -129,4 +139,26 @@ func (s *TenantAwareAdminService) kubernetesIssuer(ctx context.Context, tenantID
 		}
 	}
 	return record, nil
+}
+
+// kubernetesTenantOperational reports whether the tenant may issue: its local
+// record is active and so is its status in go-qrdb, which owns it. It is the
+// check ACME finalization makes, which passes too when no status source is
+// set, and it is made at every issuance, since a suspension changes no CA
+// record. A status that cannot be read is an error.
+func (s *TenantAwareAdminService) kubernetesTenantOperational(ctx context.Context, tenant *entities.Tenant, tenantID string) (bool, error) {
+	if !tenant.IsActive() {
+		return false, nil
+	}
+	if s.tenantSvc == nil {
+		return true, nil
+	}
+	current, err := s.tenantSvc.GetTenant(ctx, tenantID)
+	if errors.Is(err, qrdbsdk.ErrTenantMissing) || qrdbsdk.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, caerrors.Wrap(caerrors.StorageFailure, err, "admin: failed to read the tenant's status: %s", err)
+	}
+	return current.Status == qrdbsdk.TenantStatusActive, nil
 }
