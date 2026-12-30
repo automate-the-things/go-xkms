@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/stretchr/testify/require"
@@ -67,7 +68,7 @@ func flociEndpoint(t *testing.T) (endpoint, region string) {
 
 // flociKMSClient returns a KMS client for the Floci emulator and the region
 // it serves. The client is built from fixed options: it reads no credential,
-// profile or service endpoint of the machine.
+// profile, service endpoint or proxy of the machine.
 func flociKMSClient(t *testing.T) (*kms.Client, string) {
 	t.Helper()
 	endpoint, region := flociEndpoint(t)
@@ -75,6 +76,9 @@ func flociKMSClient(t *testing.T) (*kms.Client, string) {
 		Region:       region,
 		BaseEndpoint: aws.String(endpoint),
 		Credentials:  credentials.NewStaticCredentialsProvider(flociCredential, flociCredential, ""),
+		HTTPClient: awshttp.NewBuildableClient().WithTransportOptions(func(transport *http.Transport) {
+			transport.Proxy = nil
+		}),
 	}), region
 }
 
