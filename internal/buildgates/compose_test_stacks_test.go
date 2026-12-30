@@ -228,39 +228,103 @@ func checkoutMountProblem(files []string, content map[string]string, service str
 	return "", nil
 }
 
+// suitePackages are the packages the integration-test service runs: the suites
+// that need no more than the swtpm and SoftHSM of its stack. suiteTags are the
+// build tags without which one of them has no test to compile.
+var (
+	suitePackages = []string{"./test/integration/pkcs8", "./test/integration/crypto", "./test/integration/pkcs11"}
+	suiteTags     = []string{"integration", "pkcs11"}
+)
+
+// suiteTestFlag matches the go test flags a suite command may have. None of
+// them can leave tests out, as -run, -skip, -list or -count=0 would.
+var suiteTestFlag = regexp.MustCompile(`^-(?:v|race|timeout=\S+|tags=\S+)$`)
+
 // suiteCommandProblem says what is wrong with the command of a service that
-// runs integration suites: the last file that sets one wins, and it must not
-// select every suite, because most need services the stack does not have.
-func suiteCommandProblem(files []string, content map[string]string, service string) (string, error) {
+// runs integration suites. The last file that sets one wins, and it must be a
+// go test of exactly the packages, with the suite's build tags. A shell line is
+// refused: its exit code need not be that of the tests.
+func suiteCommandProblem(files []string, content map[string]string, service string, packages []string) (string, error) {
 	var words []string
+	entrypoint := false
 	for _, f := range files {
 		var doc struct {
 			Services map[string]struct {
-				Command yaml.Node `yaml:"command"`
+				Command    yaml.Node `yaml:"command"`
+				Entrypoint yaml.Node `yaml:"entrypoint"`
 			} `yaml:"services"`
 		}
 		if err := yaml.Unmarshal([]byte(content[f]), &doc); err != nil {
 			return "", fmt.Errorf("parse %s: %w", f, err)
 		}
-		command := doc.Services[service].Command
-		if command.Kind == 0 {
+		svc := doc.Services[service]
+		if svc.Entrypoint.Kind != 0 {
+			entrypoint = svc.Entrypoint.Tag != "!reset"
+		}
+		if svc.Command.Kind == 0 {
 			continue
 		}
-		words = strings.Fields(command.Value)
-		for _, n := range command.Content {
-			words = append(words, strings.Fields(n.Value)...)
+		words = strings.Fields(svc.Command.Value)
+		for _, n := range svc.Command.Content {
+			words = append(words, n.Value)
 		}
 	}
-	if len(words) == 0 {
+	switch {
+	case entrypoint:
+		return fmt.Sprintf("service %s sets an entrypoint: its command is an argument of that and need not run", service), nil
+	case len(words) == 0:
 		return fmt.Sprintf("service %s names no command: it runs the default of its image", service), nil
+	case len(words) < 2 || words[0] != "go" || words[1] != "test":
+		return fmt.Sprintf("service %s runs %q, not go test", service, words), nil
 	}
-	for _, w := range words {
-		dir, all := strings.CutSuffix(strings.Trim(w, `'"`), "/...")
-		if all && slices.Contains([]string{".", "test", "test/integration"}, path.Clean(dir)) {
-			return fmt.Sprintf("service %s runs %s, every integration suite; name the packages its stack can serve", service, w), nil
+	var tags, got []string
+	for _, w := range words[2:] {
+		if !strings.HasPrefix(w, "-") {
+			got = append(got, w)
+			continue
 		}
+		if !suiteTestFlag.MatchString(w) {
+			return fmt.Sprintf("service %s passes %s to go test, which may leave tests out", service, w), nil
+		}
+		if list, ok := strings.CutPrefix(w, "-tags="); ok {
+			tags = strings.Split(list, ",")
+		}
+	}
+	for _, tag := range suiteTags {
+		if !slices.Contains(tags, tag) {
+			return fmt.Sprintf("service %s runs go test without the build tag %s: a suite has no test to compile", service, tag), nil
+		}
+	}
+	slices.Sort(got)
+	want := slices.Sorted(slices.Values(packages))
+	if !slices.Equal(got, want) {
+		return fmt.Sprintf("service %s tests the packages %q; want %q, the suites its stack can serve", service, got, want), nil
 	}
 	return "", nil
+}
+
+// testStacksProblems is every check of the stack of `make
+// compose-test-integration`: testStackProblems, the checkout mount and the
+// command of integration-test.
+func testStacksProblems(files []string, content map[string]string, lib string) ([]string, int, error) {
+	problems, compared, err := testStackProblems(files, content, lib)
+	if err != nil {
+		return nil, 0, err
+	}
+	mount, err := checkoutMountProblem(files, content, "test-runner")
+	if err != nil {
+		return nil, 0, err
+	}
+	command, err := suiteCommandProblem(files, content, "integration-test", suitePackages)
+	if err != nil {
+		return nil, 0, err
+	}
+	for _, p := range []string{mount, command} {
+		if p != "" {
+			problems = append(problems, p)
+		}
+	}
+	return problems, compared, nil
 }
 
 // TestComposeTestStacksStartWhatTheyName: the stack of `make
@@ -271,26 +335,12 @@ func TestComposeTestStacksStartWhatTheyName(t *testing.T) {
 	for _, f := range testStackFiles {
 		content[f] = readCacheFile(t, f)
 	}
-	problems, compared, err := testStackProblems(testStackFiles, content, installedSoftHSM(t))
+	problems, compared, err := testStacksProblems(testStackFiles, content, installedSoftHSM(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, p := range problems {
 		t.Error(p)
-	}
-	problem, err := checkoutMountProblem(testStackFiles, content, "test-runner")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if problem != "" {
-		t.Error(problem)
-	}
-	problem, err = suiteCommandProblem(testStackFiles, content, "integration-test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if problem != "" {
-		t.Error(problem)
 	}
 	if compared < 3 {
 		t.Errorf("compared %d PKCS#11 library settings; want at least those of integration-test, dev and test-runner: the parse found too little", compared)
@@ -319,6 +369,32 @@ func TestComposeTestStackCheckCatchesARegression(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			content := map[string]string{"base": "services: {s: " + c.base + "}", "overlay": "services: {s: " + c.overlay + "}"}
 			problems, _, err := testStackProblems([]string{"base", "overlay"}, content, lib)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(problems) != c.want {
+				t.Errorf("got problems %q; want %d", problems, c.want)
+			}
+		})
+	}
+
+	// The same for the whole stack, from a correct one that an overlay breaks.
+	const mount = "volumes: ['.:/workspace']"
+	const suites = "./test/integration/pkcs8, ./test/integration/crypto, ./test/integration/pkcs11"
+	const base = "services: {integration-test: {build: ., " + mount + ", command: [go, test, -v, '-tags=integration,pkcs11', " + suites + "]}, test-runner: {build: ., " + mount + "}}"
+	for _, c := range []struct {
+		name, overlay string
+		want          int
+	}{
+		{"a correct whole stack", "{integration-test: {restart: 'no'}}", 0},
+		{"a command that is no test", "{integration-test: {command: ['true']}}", 1},
+		{"a command without packages", "{integration-test: {command: [go, test, '-tags=integration,pkcs11']}}", 1},
+		{"a command with a wrong package set", "{integration-test: {command: [go, test, '-tags=integration,pkcs11', ./test/integration/pkcs8, ./test/integration/crypto, ./test/integration/vault]}}", 1},
+		{"test-runner without the checkout", "{test-runner: {volumes: !override ['tokens:/tokens']}}", 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			content := map[string]string{"base": base, "overlay": "services: " + c.overlay}
+			problems, _, err := testStacksProblems([]string{"base", "overlay"}, content, lib)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -367,23 +443,39 @@ func TestComposeCheckoutMountCheckCatchesARegression(t *testing.T) {
 	}
 }
 
-// TestComposeSuiteCommandCheckCatchesARegression: a command that selects every
-// integration suite fails, in each form and from each file.
+// TestComposeSuiteCommandCheckCatchesARegression: only a go test of the named
+// packages passes, read after the overlay is merged.
 func TestComposeSuiteCommandCheckCatchesARegression(t *testing.T) {
+	packages := []string{"./test/integration/pkcs8", "./test/integration/crypto/..."}
+	const named = "'-tags=integration,pkcs11', ./test/integration/pkcs8, ./test/integration/crypto/..."
 	for _, c := range []struct {
 		name, base, overlay string
 		ok                  bool
 	}{
-		{"named packages", "{command: [go, test, ./test/integration/pkcs8, ./test/integration/crypto/...]}", "{restart: 'no'}", true},
-		{"every suite", "{command: [go, test, -v, -tags=integration, ./test/integration/...]}", "{}", false},
+		{"named packages", "{command: [go, test, " + named + "]}", "{restart: 'no'}", true},
+		{"named packages in one line", "{command: 'go test -v -race -timeout=20m -tags=codec_json,integration,pkcs11 ./test/integration/crypto/... ./test/integration/pkcs8'}", "{}", true},
+		{"every suite", "{command: [go, test, -v, '-tags=integration,pkcs11', ./test/integration/...]}", "{}", false},
 		{"every suite in a shell line", "{command: \"sh -c 'go test ./test/integration/...'\"}", "{}", false},
-		{"every package", "{command: [go, test, ./...]}", "{}", false},
-		{"every suite from the overlay", "{command: [go, test, ./test/integration/pkcs8]}", "{command: [go, test, ./test/integration/...]}", false},
+		{"every package", "{command: [go, test, '-tags=integration,pkcs11', ./...]}", "{}", false},
+		{"every suite from the overlay", "{command: [go, test, " + named + "]}", "{command: [go, test, '-tags=integration,pkcs11', ./test/integration/...]}", false},
+		{"every suite beside the named ones", "{command: [go, test, " + named + ", ./test/integration/...]}", "{}", false},
 		{"no command", "{image: x}", "{}", false},
+		{"no test", "{command: ['true']}", "{}", false},
+		{"no test from the overlay", "{command: [go, test, " + named + "]}", "{command: ['true']}", false},
+		{"another go command", "{command: [go, vet, " + named + "]}", "{}", false},
+		{"a command that prints it", "{command: [echo, go, test, " + named + "]}", "{}", false},
+		{"no packages", "{command: [go, test, '-tags=integration,pkcs11']}", "{}", false},
+		{"a package left out", "{command: [go, test, '-tags=integration,pkcs11', ./test/integration/pkcs8]}", "{}", false},
+		{"a wrong package", "{command: [go, test, '-tags=integration,pkcs11', ./test/integration/pkcs8, ./test/integration/vault]}", "{}", false},
+		{"no build tags", "{command: [go, test, ./test/integration/pkcs8, ./test/integration/crypto/...]}", "{}", false},
+		{"a missing build tag", "{command: [go, test, -tags=integration, ./test/integration/pkcs8, ./test/integration/crypto/...]}", "{}", false},
+		{"a flag that selects no test", "{command: [go, test, '-run=^$', " + named + "]}", "{}", false},
+		{"a flag that runs each test no time", "{command: [go, test, -count=0, " + named + "]}", "{}", false},
+		{"an entrypoint from the overlay", "{command: [go, test, " + named + "]}", "{entrypoint: ['true']}", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			content := map[string]string{"base": "services: {s: " + c.base + "}", "overlay": "services: {s: " + c.overlay + "}"}
-			problem, err := suiteCommandProblem([]string{"base", "overlay"}, content, "s")
+			problem, err := suiteCommandProblem([]string{"base", "overlay"}, content, "s", packages)
 			if err != nil {
 				t.Fatal(err)
 			}
