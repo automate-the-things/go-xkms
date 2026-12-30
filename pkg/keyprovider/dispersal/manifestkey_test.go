@@ -118,6 +118,40 @@ func TestCustodyFromBackend(t *testing.T) {
 // TestCustodyNeedsMeasuredClaims: a backend that reports its key sealed in
 // hardware proves nothing by it. The key is refused unless claims about that
 // very key say so, both of class measured.
+// TestCustodyReportOutsideVocabularyIsUnknown: a report with a value outside
+// either vocabulary is refused as unknown before the other value is judged,
+// so an exportable report names the property only beside a valid storage
+// class.
+func TestCustodyReportOutsideVocabularyIsUnknown(t *testing.T) {
+	soft, attrs, pub := softwareKey(t, elliptic.P256())
+	for _, tc := range []struct {
+		exportability types.KeyExportability
+		storageClass  types.StorageClass
+		want          error
+	}{
+		{types.KeyExportable, "hardware", ErrCustodyUnknown},
+		{types.KeyExportable, "", ErrCustodyUnknown},
+		{types.KeyExportabilityUnknown, types.StorageSoftware, ErrCustodyUnknown},
+		{"sealed", types.StorageSoftware, ErrCustodyUnknown},
+		{types.KeyExportable, types.StorageLocalHardware, ErrManifestKeyExportable},
+		{types.KeyExportable, types.StorageLocalFirmware, ErrManifestKeyExportable},
+		{types.KeyExportable, types.StorageConfidentialGuest, ErrManifestKeyExportable},
+		{types.KeyExportable, types.StorageCloudKMS, ErrManifestKeyExportable},
+		{types.KeyExportable, types.StorageCloudHSM, ErrManifestKeyExportable},
+		{types.KeyExportable, types.StorageSoftware, ErrManifestKeyExportable},
+	} {
+		t.Run(fmt.Sprintf("exportability %q storage class %q", tc.exportability, tc.storageClass), func(t *testing.T) {
+			ka := &custodyBackend{
+				KeyAgreementProvider: hardwareBackend{soft},
+				custody:              types.KeyCustodyReport{StorageClass: tc.storageClass, Exportability: tc.exportability},
+			}
+			mk, err := NewBackendManifestKey(t.Context(), ka, attrs, pub, measuredCustody(pub))
+			require.ErrorIs(t, err, tc.want)
+			require.Nil(t, mk)
+		})
+	}
+}
+
 func TestCustodyNeedsMeasuredClaims(t *testing.T) {
 	soft, attrs, pub := softwareKey(t, elliptic.P256())
 	_, _, other := softwareKey(t, elliptic.P256())
