@@ -31,7 +31,7 @@ expired) and, when trust anchors are configured, against those anchors.
 `VerifyChainAnchored` is the fail-closed form: called with zero anchors it
 returns `ErrNoTrustAnchors` rather than falling back to structural-only
 validation, because a self-consistent chain the caller minted must never
-satisfy an attestation gate (`verifier.go:350`). `Verify` additionally checks
+satisfy an attestation gate (`verifier.go:354`). `Verify` additionally checks
 a cryptographic signature over attestation data and, optionally, freshness
 (timestamp/nonce) and TPM PCR values — the full flow for a self-contained
 `AttestationStatement` produced by `AttestKey`.
@@ -55,7 +55,7 @@ must be the extraData of the `TPM2_Certify` structure. The TCG-CSR-IDEVID
 carrier supplies none, because that certification is produced when the IDevID is
 created, long before a CA picks one — freshness for *that* ceremony comes
 from credential activation and the quote, both bound to values chosen
-in-session (`pkg/ca/tcg.go:575-578`).
+in-session (`pkg/ca/tcg.go:584-587`).
 
 **One gate, several carriers.** `VerifyInvariants` is called from more than one
 place because the evidence formats it checks are externally defined standards
@@ -195,7 +195,7 @@ fingerprint and the transcript signature. Those stay in xkey because
 | Format-agnostic key-binding gate | `pkg/attestation/invariants.go` | this feature |
 | Per-format trust-anchor config | `pkg/config/attestation.go` (`AttestationConfig`) | this feature |
 | CSR-attestation gate (consumer, generic `SignCSR`) | `pkg/xkms/servicer_ca.go`, `servicer_ca_attestpolicy.go` | `pkg/xkms` |
-| CSR-attestation gate (consumer, TCG-CSR-IDEVID device enrollment) | `pkg/ca/tcg.go:579-590` | `pkg/ca`, see [`certificate-authority`](../certificate-authority/) |
+| CSR-attestation gate (consumer, TCG-CSR-IDEVID device enrollment) | `pkg/ca/tcg.go:588-599` | `pkg/ca`, see [`certificate-authority`](../certificate-authority/) |
 | Server startup wiring (consumer) | `pkg/server/server.go:1326-1354` | `pkg/server` |
 | Attestation *generation* (`AttestKey`) | `pkg/backend/tpm2/attestation.go`, `pkg/backend/pkcs11/attestation.go`, `types.AttestingKeyProvider` | [`key-management`](../key-management/), [`tpm2`](../tpm2/), [`pkcs11-backend`](../pkcs11-backend/) |
 | Attested-peer (quote → verdict, TLS binding) | `pkg/attestation/peer` | [`attested-peer`](../attested-peer/) |
@@ -277,7 +277,7 @@ TCG-CSR-IDEVID arrives (packed TPM public areas + TPM2_Certify structure)
 - **A structurally valid chain is not, by itself, provenance.** `VerifyChain`
   says so explicitly in its own doc comment: with no anchors it validates
   structure only, "which proves nothing about hardware provenance because
-  the whole chain is caller-supplied" (`verifier.go:283-287`).
+  the whole chain is caller-supplied" (`verifier.go:287-291`).
   `VerifyChainAnchored` is the form that fails closed.
 - **Binding is the check that matters most.** Anchoring establishes that
   *some* configured-vendor hardware exists; binding establishes that *this*
@@ -370,14 +370,14 @@ written here for the move (`e0953c105`).
   (`pkg/attestation/format`), read on each store, so a format registered at
   start brings its own root kind; a root kind needs a CA certificate. They
   are managed with `PutEndorsement`, `ListEndorsements` and
-  `DeleteEndorsement` (`pkg/attestation/appraisal/verifier.go:729`, `:849`,
-  `:928`).
-- **Reference values.** `PutReferenceValues` (`verifier.go:939`) stores a
+  `DeleteEndorsement` (`pkg/attestation/appraisal/verifier.go:733`, `:853`,
+  `:932`).
+- **Reference values.** `PutReferenceValues` (`verifier.go:943`) stores a
   signed CoRIM only if a stored reference-signer verifies it; otherwise it
   returns `ErrReferenceValuesRejected`. `GetReferenceValues`,
-  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:1097`,
-  `:1106`, `:1119`) read and remove them.
-- **Quote appraisal.** `AppraiseQuote` (`verifier.go:1131`) runs four checks:
+  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:1101`,
+  `:1110`, `:1123`) read and remove them.
+- **Quote appraisal.** `AppraiseQuote` (`verifier.go:1135`) runs four checks:
   the AK certificate, the quote, the event log and the baseline. Each check
   reports `pass`, `forged`, `absent` or `skipped`. The result is verified only
   if every check that ran passed and none was absent. A request that carries
@@ -417,13 +417,14 @@ written here for the move (`e0953c105`).
   register's reset value is `forged`, so it proves nothing.
   An Appraiser with a results store keeps every result under its identifier
   (`Results.Get`), besides the latest result of each attestation key.
-- **Hosts and containers.** `AppraiseHost` (`pkg/attestation/appraisal/host.go:193`)
+- **Hosts and containers.** `AppraiseHost` (`pkg/attestation/appraisal/host.go:204`)
   refuses a host whose quoted PCRs diverge from the reference values, with a
   `*HostAppraisalError` that unwraps to `ErrHostNotVerified`, and also to
   `ErrPCRMismatch` when PCRs diverged. It also refuses PCR reads that do not
   reproduce the quoted digest (`ErrQuoteNotBound`). `AppraiseContainer`
   (`pkg/attestation/appraisal/container.go:74`) applies the same checks to a
-  container launch's evidence. go-xkms has no container runtime; the embedder
+  container launch's evidence. Neither accepts the attestation key of a
+  virtual TPM: the `ak-certificate` check is then `absent`. go-xkms has no container runtime; the embedder
   that launches the container calls these with the tenant directly.
   Planned (`docs/plans/2625.md`): the host appraisal, the registers a set
   covers and whether a set admits a value on a register (`ReferenceAdmits`)
@@ -498,9 +499,9 @@ certificate chains to.
 - **CoRIM.** A reference-values record that names a `Repository`
   (`pkg/attestation/appraisal/verifier.go:171`, `:190`) verifies under that
   repository's signing key alone (`verifyRepositoryCoRIM`,
-  `signing_keys.go:269`), on store (`verifier.go:953`), again on
-  appraisal (`verifier.go:1997`, `host.go:166`) and on launch approval
-  (`ApproveLaunch`, `verifier.go:2245`). A CoRIM signed by any other
+  `signing_keys.go:269`), on store (`verifier.go:958`), again on
+  appraisal (`verifier.go:2004`, `host.go:166`) and on launch approval
+  (`ApproveLaunch`, `verifier.go:2252`). A CoRIM signed by any other
   key is refused with a `*SignerRefusedError` (`ErrSigningKeyRefused`)
   inside a `*ReferenceValuesRejectedError`. Records with no repository still
   verify against the tenant's `reference-signer` endorsements.
@@ -551,7 +552,7 @@ is a library call.
 - **On demand.** `Engine.Reattest` (pkg/attestation/continuous/engine.go:198)
   draws a fresh 32-byte nonce, asks the `EvidenceSource` for a quote over it,
   sets the request's nonce to the one it issued, and appraises the evidence
-  with `Appraiser.AppraiseQuote` (pkg/attestation/appraisal/verifier.go:1130).
+  with `Appraiser.AppraiseQuote` (pkg/attestation/appraisal/verifier.go:1135).
 - **Bound to the enrolled key.** Before appraisal, `bindDevice`
   (pkg/attestation/continuous/engine.go:288) compares the public key of the
   evidence's AK certificate with the key `EnrolledKeys`
