@@ -119,7 +119,8 @@ func referenceFiles(root string) ([]string, error) {
 }
 
 // listItems returns the items of a page's lists, each with its own lines: a
-// line belongs to the innermost item that holds it. itemReader has the rules.
+// line belongs to the innermost item that holds it. An empty line parts the
+// paragraphs of an item. itemReader has the rules.
 func listItems(text string) []string {
 	return readItems(text).items
 }
@@ -186,6 +187,12 @@ func (r *itemReader) add(body string) {
 	}
 }
 
+// addBlock is add for a line that continues no paragraph: an empty line
+// parts it from the text before, also where the page has none there.
+func (r *itemReader) addBlock(body string) {
+	r.add("\n" + body)
+}
+
 func (r *itemReader) read(line string) {
 	r.line++
 	line = strings.TrimRight(expandTabs(line), " \r")
@@ -210,7 +217,7 @@ func (r *itemReader) read(line string) {
 		depth++
 	}
 	if r.ends != nil && depth == len(r.open) {
-		r.add(body)
+		r.addBlock(body)
 		if r.ends(line[column:]) {
 			r.ends = nil
 		}
@@ -239,7 +246,7 @@ func (r *itemReader) start(body string, indent, depth int, boxed bool) {
 			r.refuse("a table row under text", body)
 		}
 		r.open = r.open[:depth]
-		r.add(body)
+		r.addBlock(body)
 		r.paragraph, r.ends = false, ends
 		r.boxed = body[0] == '|' || body[0] == '>'
 	case marker != "" && (!continues || interruptingItem.MatchString(body)):
@@ -262,10 +269,11 @@ func (r *itemReader) text(body string, depth int, boxed, code bool) {
 			r.refuse("an HTML tag that may start a block", body)
 		}
 		r.open = r.open[:depth]
-		if code {
-			return
+		if !code {
+			r.addBlock(body)
+			r.paragraph = true
 		}
-		r.paragraph = true
+		return
 	}
 	r.add(body)
 }
@@ -335,8 +343,9 @@ func blockStart(line string) (bool, func(string) bool) {
 
 // indexEntries returns the names an index has an entry for: those in the
 // heading of a list item, before its dash, where the item starts with one. A
-// name is a file name in backticks or the target of a local link. A remote
-// link names no copy, whatever its text says.
+// name is a file name in backticks or the target of a local link, which starts
+// and ends in one paragraph. A remote link names no copy, whatever its text
+// says.
 func indexEntries(text string) map[string]bool {
 	entries := map[string]bool{}
 	for _, item := range listItems(text) {
@@ -347,13 +356,17 @@ func indexEntries(text string) map[string]bool {
 		if dash := entryDash.FindStringIndex(head); dash != nil {
 			head = head[:dash[0]]
 		}
-		head = entryLink.ReplaceAllStringFunc(strings.TrimSpace(head), func(link string) string {
-			m := entryLink.FindStringSubmatch(link)
-			if name, local := localPath(m[2]); local {
-				return m[1] + "`" + name + "`"
-			}
-			return m[1] + "link"
-		})
+		paragraphs := strings.Split(strings.TrimSpace(head), "\n\n")
+		for i, p := range paragraphs {
+			paragraphs[i] = entryLink.ReplaceAllStringFunc(p, func(link string) string {
+				m := entryLink.FindStringSubmatch(link)
+				if name, local := localPath(m[2]); local {
+					return m[1] + "`" + name + "`"
+				}
+				return m[1] + "link"
+			})
+		}
+		head = strings.Join(paragraphs, "\n\n")
 		if !strings.HasPrefix(head, "`") {
 			continue
 		}
@@ -1245,6 +1258,34 @@ func TestReferenceIndex_EntryStartsWithALink(t *testing.T) {
 		sort.Strings(got)
 		if !slices.Equal(got, c.want) {
 			t.Errorf("%s: entries = %v, want %v", name, got, c.want)
+		}
+	}
+}
+
+// TestReferenceIndex_LinkInOneParagraph has the start of a link and its end in
+// one item: they are a link only inside one paragraph.
+func TestReferenceIndex_LinkInOneParagraph(t *testing.T) {
+	const start, end = "- `a.txt` [extra\n", "  ](x.txt)\n"
+	a, both := []string{"a.txt"}, []string{"a.txt", "x.txt"}
+	for name, c := range map[string]struct {
+		text string
+		want []string
+	}{
+		"code example between":      {start + "\n      ]\n\n" + end, a},
+		"blank line between":        {start + "\n" + end, a},
+		"item between":              {start + "  - two\n\n" + end, a},
+		"fence between":             {start + "  ```\n  two\n  ```\n" + end, a},
+		"heading between":           {start + "  # two\n" + end, a},
+		"break in the section":      {"- `a.txt` [extra](x.txt#one\n\n  two)\n", a},
+		"next line":                 {start + end, both},
+		"text between":              {start + "  two\n" + end, both},
+		"link in a later paragraph": {"- `a.txt`\n\n  [extra\n" + end, both},
+	} {
+		if got := entriesOf(c.text); !slices.Equal(got, c.want) {
+			t.Errorf("%s: entries = %q, want %q", name, got, c.want)
+		}
+		if got := refusedLines(c.text); len(got) != 0 {
+			t.Errorf("%s: refused = %q", name, got)
 		}
 	}
 }
