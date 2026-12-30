@@ -703,7 +703,17 @@ func (s *TenantAwareAdminService) destroyInspectionCA(ctx context.Context, tenan
 	if err != nil {
 		return keptInspectionKeyError(err)
 	}
-	if finished && left.CreatingUntil != nil {
+	if !finished {
+		// Nothing is deleted: a key that turns up only now would be gone
+		// with nothing written that says so, and no later call could tell
+		// its creation from one that is still to make its key.
+		s.logger.Info("tenant inspection authority revoked while it is being created; its record stays until its creator is done",
+			slog.String("tenant_id", tenantID),
+			slog.String("ca_id", left.ID),
+			slog.Time("creating_until", *left.CreatingUntil))
+		return ErrInspectionCAStillCreating
+	}
+	if left.CreatingUntil != nil {
 		// Written before the key goes: a deletion interrupted after it is
 		// repeated by a service that finds no key and never knew the creator.
 		if left, err = s.recordCreationEnded(ctx, tenantID, left); err != nil {
@@ -712,13 +722,6 @@ func (s *TenantAwareAdminService) destroyInspectionCA(ctx context.Context, tenan
 	}
 	if err := keys.DeleteNonExportableCAKey(ctx, tenantID, left.ID, left.KeyBackend, left.KeyAlgorithm); err != nil {
 		return keptInspectionKeyError(err)
-	}
-	if !finished {
-		s.logger.Info("tenant inspection authority revoked while it is being created; its record stays until its creator is done",
-			slog.String("tenant_id", tenantID),
-			slog.String("ca_id", left.ID),
-			slog.Time("creating_until", *left.CreatingUntil))
-		return ErrInspectionCAStillCreating
 	}
 	if _, err := s.updateTenantRecord(ctx, tenantID, nil, func(tenant *entities.Tenant) error {
 		if err := requireOwnRecord(tenant, tenantID); err != nil {

@@ -20,18 +20,21 @@ import (
 	"crypto/sha256"
 	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/internal/leaselock/leaselocktest"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/admin"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/kms"
 	acmeobjstore "github.com/jeremyhahn/go-xkms/pkg/acme/storage/objstore"
+	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/storage/kvadapter"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/tpmpolicytest"
-	pkgtpm2 "github.com/jeremyhahn/go-xkms/pkg/tpm2"
+	tpmpolicy "github.com/jeremyhahn/go-xkms/pkg/tpm2/policy"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
@@ -111,8 +114,62 @@ func TestTenantCAKeys_TenantTPM(t *testing.T) {
 	assert.Nil(t, tpm)
 	assert.Nil(t, release)
 
+	provider, err := software.NewBackend(&software.Config{KeyStorage: storage.New()})
+	require.NoError(t, err)
+	base, err := xkms.New(&xkms.BackendConfig{Backend: provider, CertStorage: storage.New()})
+	require.NoError(t, err)
 	policies, _ := tpmpolicytest.NewOffline(t)
-	backend := namedKeyBackend{server: &Server{tpmPolicies: policies}}
+	backend := namedKeyBackend{Backend: base, server: &Server{tpmPolicies: policies}}
+	tpm, release, err = backend.TenantTPM(ctx, "acme")
+	require.NoError(t, err)
+	assert.Nil(t, tpm, "a backend without a TPM has none for the tenant")
+	assert.Nil(t, release)
+
+	require.NoError(t, policies.SetMode(ctx, "acme", tpmpolicy.ModeNone, nil))
 	_, _, err = backend.TenantTPM(ctx, "acme")
-	require.ErrorIs(t, err, pkgtpm2.ErrNoStorageBackend, "the policy service is asked, and its refusal is no missing TPM")
+	require.ErrorIs(t, err, tpmpolicy.ErrTPMModeNone, "a tenant that may use no TPM is refused, not answered with none")
+}
+
+// Two replicas over one lease service hold a tenant's lifecycle lock one after
+// the other. A tenant service whose key factory is not bound refuses it.
+func TestTenantLifecycleLock_AcrossReplicas(t *testing.T) {
+	xkms.Reset()
+	t.Cleanup(xkms.Reset)
+	srv, err := New(qrdbBarrierConfig(t))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = srv.Shutdown() })
+	base, err := xkms.DefaultBackend()
+	require.NoError(t, err)
+
+	ctx, leases := context.Background(), leaselocktest.New()
+	replica := func() *provisioningTenantService {
+		f := newTenantCAKeyFactory()
+		require.NoError(t, f.Bind(base, storage.New(), leases))
+		return &provisioningTenantService{keys: f}
+	}
+	first, second := replica(), replica()
+	held, err := first.LockTenantLifecycle(ctx, "acme")
+	require.NoError(t, err)
+	require.NoError(t, held.Confirm(ctx))
+
+	short, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+	defer cancel()
+	_, err = second.LockTenantLifecycle(short, "acme")
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	elsewhere, err := second.LockTenantLifecycle(ctx, "other")
+	require.NoError(t, err, "another tenant's lock is its own")
+	require.NoError(t, elsewhere.Unlock(ctx))
+
+	require.NoError(t, held.Unlock(ctx))
+	held, err = second.LockTenantLifecycle(ctx, "acme")
+	require.NoError(t, err)
+	require.NoError(t, held.Unlock(ctx))
+
+	_, err = (&provisioningTenantService{keys: newTenantCAKeyFactory()}).LockTenantLifecycle(ctx, "acme")
+	require.ErrorIs(t, err, errTenantCAKeyFactoryUnbound)
+	_, err = (&provisioningTenantService{}).LockTenantLifecycle(ctx, "acme")
+	require.ErrorIs(t, err, errTenantCAKeyFactoryUnbound)
+
+	_, ok := srv.TenantService().(xkms.TenantLifecycleLocker)
+	assert.True(t, ok, "the server's tenant service offers the lock")
 }

@@ -18,6 +18,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/kms/backendkms"
 	pkgtpm2 "github.com/jeremyhahn/go-xkms/pkg/tpm2"
+	tpmpolicy "github.com/jeremyhahn/go-xkms/pkg/tpm2/policy"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
@@ -51,14 +52,33 @@ type namedKeyBackend struct {
 // NamedKeyBackend returns the backend and its name to the key service.
 func (b namedKeyBackend) NamedKeyBackend() (string, xkms.Backend) { return b.name, b.Backend }
 
-// TenantTPM opens the TPM that makes the keys of tenantID, the tenant's virtual
-// TPM where it has one, for the key service to ask what keys it makes. The
-// returned function closes it. Without a TPM policy service it returns nil:
-// tenants have no TPM of their own.
+// TenantTPM returns the TPM that makes the keys of tenantID, for the key service
+// to ask what keys it makes: the tenant's virtual TPM where it has one, else the
+// one the backend uses. It makes no scope for a tenant that has none yet, whose
+// first key does. The returned function closes the TPM. Without a TPM policy
+// service it returns nil: tenants have no TPM of their own.
 func (b namedKeyBackend) TenantTPM(ctx context.Context, tenantID string) (pkgtpm2.TrustedPlatformModule, func() error, error) {
 	policies := b.server.TPMPolicyService()
 	if policies == nil {
 		return nil, nil, nil
+	}
+	mode, err := policies.Mode(ctx, tenantID)
+	if err != nil {
+		return nil, nil, err
+	}
+	switch mode {
+	case tpmpolicy.ModeNone:
+		return nil, nil, tpmpolicy.ErrTPMModeNone
+	case tpmpolicy.ModeVTPM:
+		// Only a scope that is there has this mode: it is opened, not made.
+	default:
+		host, ok := b.KeyProvider().(interface {
+			TPM() pkgtpm2.TrustedPlatformModule
+		})
+		if !ok || host.TPM() == nil {
+			return nil, nil, nil
+		}
+		return host.TPM(), func() error { return nil }, nil
 	}
 	scope, err := policies.ScopeTPM(ctx, tenantID)
 	if err != nil {

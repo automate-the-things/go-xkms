@@ -92,6 +92,36 @@ type tenantCAKeyFactory struct {
 	// with the same label, so only the lock keeps two passes from each
 	// making a key.
 	locks *leaselock.Locker
+	// lifecycle locks a tenant ID while a tenant is created or deleted under
+	// it, around the passes that take locks (LockTenantLifecycle).
+	lifecycle *leaselock.Locker
+}
+
+// tenantLifecycleLockPrefix prefixes the go-qrdb lease key of a tenant ID's
+// lifecycle lock.
+const tenantLifecycleLockPrefix = "xkms/tenant-lifecycle/lock/"
+
+var _ xkms.TenantLifecycleLocker = (*provisioningTenantService)(nil)
+
+// LockTenantLifecycle holds tenantID, on every replica, for one creation or
+// deletion of a tenant and what is kept beside it. A clustered node without a
+// lease service gets an error, never a lock of its own process.
+func (p *provisioningTenantService) LockTenantLifecycle(ctx context.Context, tenantID string) (xkms.TenantLifecycleLock, error) {
+	f, ok := p.keys.(*tenantCAKeyFactory)
+	if !ok {
+		return nil, errTenantCAKeyFactoryUnbound
+	}
+	f.mu.RLock()
+	locks := f.lifecycle
+	f.mu.RUnlock()
+	if locks == nil {
+		return nil, errTenantCAKeyFactoryUnbound
+	}
+	held, err := locks.Lock(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	return held, nil
 }
 
 // tenantLookup is the part of go-qrdb's tenant service the factory uses to
@@ -165,6 +195,7 @@ func (f *tenantCAKeyFactory) Bind(base xkms.Backend, claims storage.Backend, lea
 	if f.locks == nil {
 		// Bound once: a second Bind keeps the lock table its passes queue on.
 		f.locks = leaselock.New(leases, tenantLoginCALockPrefix, tenantLoginCALockTTL)
+		f.lifecycle = leaselock.New(leases, tenantLifecycleLockPrefix, tenantLoginCALockTTL)
 	}
 	f.mu.Unlock()
 	return nil

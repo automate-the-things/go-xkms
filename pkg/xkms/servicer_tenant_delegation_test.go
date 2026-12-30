@@ -24,6 +24,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/internal/leaselock"
+	"github.com/jeremyhahn/go-xkms/internal/leaselock/leaselocktest"
+
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
@@ -336,8 +339,13 @@ type lifecycleRecords struct {
 	calls      []string
 	prepareErr error
 	beginErr   error
+	releaseErr error
 	record     *transport.TenantRecord
+	// onBegin runs once a deletion is prepared.
+	onBegin func()
 }
+
+var _ TenantLifecycleRecords = (*lifecycleRecords)(nil)
 
 func (r *lifecycleRecords) called(what string) { r.calls = append(r.calls, what) }
 
@@ -356,15 +364,19 @@ func (r *lifecycleRecords) PrepareTenantRelease(context.Context, string) func(co
 	return func(context.Context) {}
 }
 
-func (r *lifecycleRecords) BeginTenantDeletion(context.Context, string) (release, abort func(context.Context), err error) {
+func (r *lifecycleRecords) BeginTenantDeletion(context.Context, string) (release func(context.Context) error, abort func(context.Context), err error) {
 	r.called("begin")
 	if r.beginErr != nil {
 		return nil, nil, r.beginErr
 	}
-	return func(ctx context.Context) {
+	if r.onBegin != nil {
+		r.onBegin()
+	}
+	return func(ctx context.Context) error {
 			if ctx.Err() == nil {
 				r.called("release")
 			}
+			return r.releaseErr
 		}, func(context.Context) {
 			r.called("abort")
 		}, nil
@@ -568,4 +580,124 @@ func TestUpdateTenantEntitlements_RequiresTenantService(t *testing.T) {
 	svc := &XKMSService{}
 	_, err := svc.UpdateTenantEntitlements(context.Background(), &transport.UpdateTenantEntitlementsRequest{TenantID: "acme"})
 	assert.ErrorIs(t, err, ErrTenantServiceNotConfigured)
+}
+
+// lockedTenants are orderedTenants that offer the lifecycle lock of one
+// replica.
+type lockedTenants struct {
+	orderedTenants
+	locks   *leaselock.Locker
+	lockErr error
+}
+
+func (l lockedTenants) LockTenantLifecycle(ctx context.Context, tenantID string) (TenantLifecycleLock, error) {
+	if l.lockErr != nil {
+		return nil, l.lockErr
+	}
+	return l.locks.Lock(ctx, tenantID)
+}
+
+func createAcme(svc *XKMSService) error {
+	_, err := svc.CreateTenantWithAdmin(context.Background(), &transport.CreateTenantRequest{ID: "acme", Name: "Acme"},
+		TenantFirstAdmin{Username: "first", KeyFingerprint: fmt.Sprintf("%064x", 1)}, nil)
+	return err
+}
+
+// A tenant is not made under an ID on one replica while another replica
+// deletes the tenant that has it, up to the end of its release.
+func TestTenantLifecycle_OneAtATimeAcrossReplicas(t *testing.T) {
+	leases, records := leaselocktest.New(), &lifecycleRecords{}
+	fake := &fakeTenantServicer{getReturn: &qrdbsdk.ServiceTenantInfo{ID: "acme"}, createReturn: &qrdbsdk.ServiceTenantInfo{ID: "acme"}}
+	replica := func(onDelete func() error) *XKMSService {
+		svc := &XKMSService{}
+		svc.SetTenantRecords(records)
+		svc.SetTenantService(lockedTenants{
+			orderedTenants: orderedTenants{fakeTenantServicer: fake, records: records, onDelete: onDelete},
+			locks:          leaselock.New(leases, "tenants/", time.Minute),
+		})
+		return svc
+	}
+	creator, created := replica(nil), make(chan error, 1)
+	deleter := replica(func() error {
+		go func() { created <- createAcme(creator) }()
+		select {
+		case err := <-created:
+			t.Errorf("the creation did not wait for the deletion: %v", err)
+			created <- err
+		case <-time.After(200 * time.Millisecond):
+		}
+		return nil
+	})
+	require.NoError(t, deleter.DeleteTenant(context.Background(), "acme"))
+	require.NoError(t, <-created)
+	assert.Equal(t, []string{"begin", "delete", "release", "delete record", "prepare creation", "create", "create record"}, records.calls)
+	assert.False(t, leases.Held("tenants/acme"))
+}
+
+// Without the lifecycle lock nothing is made, deleted or released. A record
+// whose tenant's release was not carried out stays.
+func TestTenantLifecycle_LockNotHeld(t *testing.T) {
+	down := errors.New("lease service down")
+	setup := func(lockErr error) (*XKMSService, *lifecycleRecords, *leaselocktest.Leases, *func() error) {
+		leases, records, onDelete := leaselocktest.New(), &lifecycleRecords{}, func() error { return nil }
+		svc := &XKMSService{}
+		svc.SetTenantRecords(records)
+		svc.SetTenantService(lockedTenants{
+			orderedTenants: orderedTenants{
+				fakeTenantServicer: &fakeTenantServicer{getReturn: &qrdbsdk.ServiceTenantInfo{ID: "acme"}},
+				records:            records,
+				onDelete:           func() error { return onDelete() },
+			},
+			locks:   leaselock.New(leases, "tenants/", time.Minute),
+			lockErr: lockErr,
+		})
+		return svc, records, leases, &onDelete
+	}
+	t.Run("refused", func(t *testing.T) {
+		svc, records, _, _ := setup(down)
+		require.ErrorIs(t, svc.DeleteTenant(context.Background(), "acme"), down)
+		require.ErrorIs(t, createAcme(svc), down)
+		assert.Empty(t, records.calls)
+	})
+	t.Run("lost before the deletion", func(t *testing.T) {
+		svc, records, leases, _ := setup(nil)
+		records.onBegin = func() { leases.FailRenewals(down) }
+		require.ErrorIs(t, svc.DeleteTenant(context.Background(), "acme"), down)
+		assert.Equal(t, []string{"begin", "abort"}, records.calls)
+	})
+	t.Run("lost before the release", func(t *testing.T) {
+		svc, records, leases, onDelete := setup(nil)
+		*onDelete = func() error { leases.FailRenewals(down); return nil }
+		err := svc.DeleteTenant(context.Background(), "acme")
+		require.ErrorIs(t, err, down)
+		var recordErr *TenantRecordError
+		require.ErrorAs(t, err, &recordErr)
+		assert.Equal(t, []string{"begin", "delete"}, records.calls)
+	})
+	t.Run("release failed", func(t *testing.T) {
+		svc, records, _, _ := setup(nil)
+		records.releaseErr = errors.New("tenant cannot be read")
+		require.ErrorIs(t, svc.DeleteTenant(context.Background(), "acme"), records.releaseErr)
+		assert.Equal(t, []string{"begin", "delete", "release"}, records.calls)
+	})
+}
+
+// A creation prepared while a tenant has the ID is refused as a conflict and
+// does not reach go-qrdb. One that comes with settings waits for the records
+// at startup like any other.
+func TestCreateTenant_ConflictAndPendingSettings(t *testing.T) {
+	records := &lifecycleRecords{prepareErr: fmt.Errorf("prepare: %w", qrdbsdk.ErrTenantExists)}
+	svc := &XKMSService{}
+	svc.SetTenantService(orderedTenants{fakeTenantServicer: &fakeTenantServicer{}, records: records})
+	svc.AwaitTenantRecords()
+	_, err := svc.CreateTenantWithAdmin(context.Background(), &transport.CreateTenantRequest{ID: "acme", Name: "Acme"},
+		TenantFirstAdmin{Username: "first", KeyFingerprint: fmt.Sprintf("%064x", 1)}, &transport.TenantSettingsInfo{})
+	require.ErrorIs(t, err, ErrTenantRecordsPending)
+
+	svc.SetTenantRecords(records)
+	err = createAcme(svc)
+	require.ErrorIs(t, err, qrdbsdk.ErrTenantExists)
+	var recordErr *TenantRecordError
+	assert.False(t, errors.As(err, &recordErr), "a conflict is not a failure of the record store")
+	assert.Equal(t, []string{"prepare creation"}, records.calls)
 }

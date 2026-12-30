@@ -37,6 +37,9 @@ func TestTenantCAKeys_TenantTPMOpened(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, srv.Shutdown()) })
 
+	before, err := srv.TPMPolicyService().Scopes(context.Background())
+	require.NoError(t, err)
+	require.NotContains(t, before, "acme")
 	for range 2 {
 		tpm, release, err := namedKeyBackend{server: srv}.TenantTPM(context.Background(), "acme")
 		require.NoError(t, err)
@@ -47,4 +50,15 @@ func TestTenantCAKeys_TenantTPMOpened(t *testing.T) {
 		assert.NotEmpty(t, curves)
 		require.NoError(t, release())
 	}
+	after, err := srv.TPMPolicyService().Scopes(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, before, after, "asking what keys the TPM makes provisions nothing")
+
+	// Opening the tenant's scope is what provisions it.
+	scope, err := srv.TPMPolicyService().ScopeTPM(context.Background(), "acme")
+	require.NoError(t, err)
+	require.NoError(t, scope.Close())
+	after, err = srv.TPMPolicyService().Scopes(context.Background())
+	require.NoError(t, err)
+	assert.Contains(t, after, "acme")
 }

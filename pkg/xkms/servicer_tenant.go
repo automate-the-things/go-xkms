@@ -21,6 +21,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-xkms/internal/leaselock"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/spiffe"
@@ -56,7 +57,8 @@ type TenantRecords interface {
 	// DeleteTenantRecord removes the record of a deleted tenant, never that
 	// of a tenant made again under the ID. It ends the deletion that
 	// PrepareTenantRelease began, so it is also called when that deletion is
-	// known to have failed: a tenant that still exists keeps its record.
+	// known to have failed: a tenant that still exists keeps its record. A
+	// deletion whose release was skipped does not call it.
 	// Records that implement TenantLifecycleRecords are told so by abort.
 	DeleteTenantRecord(ctx context.Context, tenantID string) error
 }
@@ -67,18 +69,91 @@ type TenantRecords interface {
 type TenantLifecycleRecords interface {
 	// PrepareTenantCreation removes what a tenant deleted earlier under
 	// tenantID left, before one is created under the ID. After an error none
-	// is created. It touches nothing of a tenant that exists.
+	// is created. It touches nothing of a tenant that exists, which it
+	// refuses with an error wrapping qrdbsdk.ErrTenantExists; each creation
+	// needs a preparation of its own.
 	PrepareTenantCreation(ctx context.Context, tenantID string) error
 	// BeginTenantDeletion is PrepareTenantRelease with the reason for a
 	// failure, and with abort, which takes this one deletion back. Abort is
 	// called only when the tenant is known to live on; while the outcome is
 	// unknown neither function is called. A tenant that is not there is an
-	// error.
-	BeginTenantDeletion(ctx context.Context, tenantID string) (release, abort func(context.Context), err error)
+	// error. An error of release says that it was skipped: the record must
+	// stay, for the release that is asked for again.
+	BeginTenantDeletion(ctx context.Context, tenantID string) (release func(context.Context) error, abort func(context.Context), err error)
 	// ReleaseDeletedTenant releases what is still kept for a tenant whose
 	// deletion committed and stopped before its release. It touches nothing
 	// of a tenant that exists.
 	ReleaseDeletedTenant(ctx context.Context, tenantID string) error
+}
+
+// TenantLifecycleLocker is the optional part of go-qrdb's tenant service, as
+// the server composes it, that locks a tenant ID for all replicas. go-qrdb
+// deletes by ID alone, so a creation or deletion holds the lock from its first
+// look at the ID until what it leaves under the ID is settled.
+type TenantLifecycleLocker interface {
+	LockTenantLifecycle(ctx context.Context, tenantID string) (TenantLifecycleLock, error)
+}
+
+// TenantLifecycleLock is a held lock of TenantLifecycleLocker.
+type TenantLifecycleLock interface {
+	// Confirm returns an error unless the lock is still held.
+	Confirm(ctx context.Context) error
+	// Lost is closed once the lock is lost.
+	Lost() <-chan struct{}
+	Unlock(ctx context.Context) error
+}
+
+// processTenantLocks are the lifecycle locks of a tenant service that offers
+// none: they hold within this process, as such a service has no replicas.
+var processTenantLocks = leaselock.New(nil, "xkms/tenant-lifecycle/lock/", 0)
+
+// TenantLifecycleHold is the lifecycle lock of one tenant ID, held.
+type TenantLifecycleHold struct{ lock TenantLifecycleLock }
+
+// LockTenantLifecycle waits for the lifecycle lock of tenantID, which svc
+// offers (TenantLifecycleLocker) or else this process. Whoever creates or
+// deletes a tenant and keeps data beside go-qrdb holds it meanwhile. It is not
+// reentrant.
+func LockTenantLifecycle(ctx context.Context, svc qrdbsdk.ServiceTenantServicer, tenantID string) (*TenantLifecycleHold, error) {
+	var lock TenantLifecycleLock
+	var err error
+	if locker, ok := svc.(TenantLifecycleLocker); ok {
+		lock, err = locker.LockTenantLifecycle(ctx, tenantID)
+	} else {
+		lock, err = processTenantLocks.Lock(ctx, tenantID)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("lock the lifecycle of tenant %s: %w", tenantID, err)
+	}
+	return &TenantLifecycleHold{lock: lock}, nil
+}
+
+// Confirm returns an error unless the lock is still held.
+func (h *TenantLifecycleHold) Confirm(ctx context.Context) error {
+	if err := h.lock.Confirm(ctx); err != nil {
+		return fmt.Errorf("the lifecycle lock of the tenant: %w", err)
+	}
+	return nil
+}
+
+// Context returns ctx, ended also when the lock is lost. The caller must
+// call the returned function.
+func (h *TenantLifecycleHold) Context(ctx context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(ctx)
+	go func() {
+		select {
+		case <-h.lock.Lost():
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, cancel
+}
+
+// Unlock gives the lock back, also for a caller that has gone. A lease that
+// cannot be released expires.
+func (h *TenantLifecycleHold) Unlock(ctx context.Context) {
+	_ = h.lock.Unlock(context.WithoutCancel(ctx))
 }
 
 // errTenantReplaced is returned when the tenant asked to be deleted was
@@ -194,6 +269,11 @@ func (s *XKMSService) CreateTenantWithAdmin(ctx context.Context, req *transport.
 	if s.tenantService == nil {
 		return nil, ErrTenantServiceNotConfigured
 	}
+	// Asked before the records are read: while they are awaited there are
+	// none, which is not to say that none are configured.
+	if err := s.tenantRecordsAwaited(); err != nil {
+		return nil, err
+	}
 	records := s.tenantRecords.load()
 	if records == nil && settings != nil {
 		return nil, ErrTenantRecordsNotConfigured
@@ -201,11 +281,18 @@ func (s *XKMSService) CreateTenantWithAdmin(ctx context.Context, req *transport.
 	if err := admin.validate(tenantID); err != nil {
 		return nil, err
 	}
-	if err := s.tenantRecordsAwaited(); err != nil {
+	hold, err := LockTenantLifecycle(ctx, s.tenantService, tenantID)
+	if err != nil {
 		return nil, err
 	}
+	defer hold.Unlock(ctx)
+	ctx, cancel := hold.Context(ctx)
+	defer cancel()
 	if lifecycle, ok := records.(TenantLifecycleRecords); ok {
 		if err := lifecycle.PrepareTenantCreation(ctx, tenantID); err != nil {
+			if errors.Is(err, qrdbsdk.ErrTenantExists) {
+				return nil, err
+			}
 			return nil, &TenantRecordError{Op: "prepare tenant creation", TenantID: tenantID, Err: err}
 		}
 	}
@@ -388,6 +475,17 @@ func (s *XKMSService) DeleteTenant(ctx context.Context, tenantID string) error {
 		return err
 	}
 
+	// No tenant is made or deleted under the ID, on any replica, until this
+	// deletion has released what the tenant held.
+	hold, err := LockTenantLifecycle(ctx, s.tenantService, tenantID)
+	if err != nil {
+		return err
+	}
+	defer hold.Unlock(ctx)
+	caller := ctx
+	ctx, cancel := hold.Context(caller)
+	defer cancel()
+
 	// The tenant's CA data is inventoried first and released only once the
 	// deletion has committed: a failed delete keeps a live tenant's CA keys.
 	records := s.tenantRecords.load()
@@ -415,6 +513,9 @@ func (s *XKMSService) DeleteTenant(ctx context.Context, tenantID string) error {
 	if err == nil && !sameTenant(current, tenant) {
 		err = fmt.Errorf("%w: %s", errTenantReplaced, tenantID)
 	}
+	if err == nil {
+		err = hold.Confirm(ctx)
+	}
 	if err != nil {
 		abort(ctx)
 		return err
@@ -422,8 +523,10 @@ func (s *XKMSService) DeleteTenant(ctx context.Context, tenantID string) error {
 
 	deleteErr := s.tenantService.DeleteTenant(ctx, tenantID)
 	interrupted := ctx.Err() != nil
-	// What follows a deletion is carried through for a caller that has gone.
-	ctx = context.WithoutCancel(ctx)
+	// What follows a deletion is carried through for a caller that has gone,
+	// but not past the lock.
+	ctx, cancelRelease := hold.Context(context.WithoutCancel(caller))
+	defer cancelRelease()
 	if deleteErr != nil {
 		// An error may come from cleanup after the deletion committed
 		// (its login keys, say): a tenant that is gone is still released,
@@ -437,7 +540,14 @@ func (s *XKMSService) DeleteTenant(ctx context.Context, tenantID string) error {
 			return deleteErr
 		}
 	}
-	release(ctx)
+	err = hold.Confirm(ctx)
+	if err == nil {
+		err = release(ctx)
+	}
+	if err != nil {
+		// The record is the inventory of what is left: it stays.
+		return errors.Join(deleteErr, &TenantRecordError{Op: "release deleted tenant", TenantID: tenantID, Err: err})
+	}
 	if err := records.DeleteTenantRecord(ctx, tenantID); err != nil {
 		return errors.Join(deleteErr, &TenantRecordError{Op: "delete tenant record", TenantID: tenantID, Err: err})
 	}
@@ -466,16 +576,20 @@ func deletionEnded(err error) bool {
 // beginTenantDeletion readies records for the deletion of tenantID. Release and
 // abort are those of TenantLifecycleRecords.BeginTenantDeletion; records
 // without it are told of a failed deletion by DeleteTenantRecord.
-func beginTenantDeletion(ctx context.Context, records TenantRecords, tenantID string) (release, abort func(context.Context), err error) {
+func beginTenantDeletion(ctx context.Context, records TenantRecords, tenantID string) (release func(context.Context) error, abort func(context.Context), err error) {
 	if lifecycle, ok := records.(TenantLifecycleRecords); ok {
 		return lifecycle.BeginTenantDeletion(ctx, tenantID)
 	}
-	release = records.PrepareTenantRelease(ctx, tenantID)
-	if release == nil {
+	releaseAll := records.PrepareTenantRelease(ctx, tenantID)
+	if releaseAll == nil {
 		// The records keep the cause; a record that cannot be read is the
 		// likely one, and names itself here.
 		_, err := records.TenantRecord(ctx, tenantID)
 		return nil, nil, errors.Join(errTenantNotPrepared, err)
+	}
+	release = func(ctx context.Context) error {
+		releaseAll(ctx)
+		return nil
 	}
 	return release, func(ctx context.Context) {
 		// The caller gets the error of the deletion, not that of the
