@@ -83,6 +83,10 @@ func platformVerbs(svc *XKMSService) map[string]func(ctx context.Context) error 
 			return err
 		},
 		"ListCredentials": func(ctx context.Context) error { _, err := svc.ListCredentials(ctx); return err },
+		"GetCredentialStrategy": func(ctx context.Context) error {
+			_, err := svc.GetCredentialStrategy(ctx)
+			return err
+		},
 
 		"TrustRootList": func(ctx context.Context) error {
 			_, err := svc.TrustRootList(ctx, &transport.TrustRootListRequest{})
