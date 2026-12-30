@@ -253,6 +253,32 @@ func TestBackend_UnusableSourceCredentialIsRefused(t *testing.T) {
 	}
 }
 
+// TestConfigValidate_SourceReplacesServicePrincipal proves an incomplete
+// service principal is refused only when it would be used.
+func TestConfigValidate_SourceReplacesServicePrincipal(t *testing.T) {
+	source := sourceFunc(func(context.Context, string) (*cloudidentity.Credential, error) {
+		t.Error("Validate must not ask the source")
+		return nil, cloudidentity.ErrNoSource
+	})
+	secret, err := types.NewLiteralSecretValue(t.Context(), []byte("static-secret"))
+	require.NoError(t, err)
+	for name, cfg := range map[string]Config{
+		"tenant only":    {TenantID: "99999999-8888-7777-6666-555555555555"},
+		"client ID only": {ClientID: "static-client"},
+		"secret only":    {ClientSecret: secret},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg.VaultURL = "https://unit.vault.azure.net/"
+			cfg.KeyStorage = storage.New()
+			cfg.CertStorage = storage.New()
+			require.ErrorIs(t, cfg.Validate(), ErrInvalidConfig)
+
+			cfg.Credentials = source
+			require.NoError(t, cfg.Validate())
+		})
+	}
+}
+
 func TestConfigString_StatesCredentialSource(t *testing.T) {
 	cfg := &Config{}
 	assert.Contains(t, cfg.String(), "CredentialSource: false")

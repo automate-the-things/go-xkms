@@ -52,6 +52,12 @@ const (
 	EventOrderFinalized EventType = "ORDER_FINALIZED"
 	EventOrderCanceled  EventType = "ORDER_CANCELED"
 
+	// EventAdmissionDecided records what the host's admission hooks decided
+	// about an order (pkg/acme/server/admission): the point, the answer and
+	// the hook that gave it. It is a security decision, not order progress,
+	// so a write that fails refuses the order (see Severity).
+	EventAdmissionDecided EventType = "ADMISSION_DECIDED"
+
 	// ACME Authorization Events
 	EventAuthorizationCreated     EventType = "AUTHORIZATION_CREATED"
 	EventAuthorizationValidated   EventType = "AUTHORIZATION_VALIDATED"
