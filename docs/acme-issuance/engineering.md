@@ -2461,7 +2461,16 @@ the key is there and stays empty for now. The spec's name is the natural key.
 
 - The record is the truth. The certificate manager opens the store for each
   use, reads the record and keeps no copy, so a command and the renewal service
-  each see what the other wrote.
+  each see what the other wrote. A request opens it twice, before the order and
+  for the new record, and does not hold it open while the server works.
+- The record is written before the `deploy` section runs. For a spec with that
+  section, `CheckAndRenew` takes a record with no deploy time for unfinished:
+  it deploys again while the process holds the key, and orders a replacement
+  when the key is gone.
+- `Revoke` deletes the record after the server has revoked the certificate. A
+  failed deletion is an error that says the certificate is revoked. Another
+  call by a manager with an authorized account deletes the record, since the
+  ACME client takes the server's `alreadyRevoked` answer for success.
 - A renewal replaces the record in one write. The deploy time is set, and the
   record of a revoked certificate deleted, only while the record is still the
   one that was read.
