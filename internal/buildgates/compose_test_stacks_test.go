@@ -303,26 +303,33 @@ func suiteCommandProblem(files []string, content map[string]string, service stri
 	return "", nil
 }
 
+// checkoutServices are the services that test the sources of the checkout and
+// not those baked into their image.
+var checkoutServices = []string{"integration-test", "test-runner"}
+
 // testStacksProblems is every check of the stack of `make
-// compose-test-integration`: testStackProblems, the checkout mount and the
-// command of integration-test.
+// compose-test-integration`: testStackProblems, the checkout mount of the
+// checkoutServices and the command of integration-test.
 func testStacksProblems(files []string, content map[string]string, lib string) ([]string, int, error) {
 	problems, compared, err := testStackProblems(files, content, lib)
 	if err != nil {
 		return nil, 0, err
 	}
-	mount, err := checkoutMountProblem(files, content, "test-runner")
-	if err != nil {
-		return nil, 0, err
-	}
-	command, err := suiteCommandProblem(files, content, "integration-test", suitePackages)
-	if err != nil {
-		return nil, 0, err
-	}
-	for _, p := range []string{mount, command} {
-		if p != "" {
-			problems = append(problems, p)
+	for _, service := range checkoutServices {
+		problem, err := checkoutMountProblem(files, content, service)
+		if err != nil {
+			return nil, 0, err
 		}
+		if problem != "" {
+			problems = append(problems, problem)
+		}
+	}
+	problem, err := suiteCommandProblem(files, content, "integration-test", suitePackages)
+	if err != nil {
+		return nil, 0, err
+	}
+	if problem != "" {
+		problems = append(problems, problem)
 	}
 	return problems, compared, nil
 }
@@ -390,6 +397,8 @@ func TestComposeTestStackCheckCatchesARegression(t *testing.T) {
 		{"a command that is no test", "{integration-test: {command: ['true']}}", 1},
 		{"a command without packages", "{integration-test: {command: [go, test, '-tags=integration,pkcs11']}}", 1},
 		{"a command with a wrong package set", "{integration-test: {command: [go, test, '-tags=integration,pkcs11', ./test/integration/pkcs8, ./test/integration/crypto, ./test/integration/vault]}}", 1},
+		{"integration-test without the checkout", "{integration-test: {volumes: !override ['tokens:/tokens']}}", 1},
+		{"integration-test with another directory", "{integration-test: {volumes: ['./test:/workspace']}}", 1},
 		{"test-runner without the checkout", "{test-runner: {volumes: !override ['tokens:/tokens']}}", 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
