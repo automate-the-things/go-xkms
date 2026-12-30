@@ -184,9 +184,8 @@ func TestDilithium2Integration_InvalidSignatures(t *testing.T) {
 	// Test modified message
 	modifiedMessage := []byte("Modified message")
 	valid, err := d.Verify(modifiedMessage, signature, pubKey, nil)
-	if err == nil {
-		assert.False(t, valid, "Modified message should not verify")
-	}
+	require.NoError(t, err)
+	assert.False(t, valid, "Modified message should not verify")
 
 	// Test corrupted signature (flip bits)
 	corruptedSig := make([]byte, len(signature))
@@ -196,9 +195,8 @@ func TestDilithium2Integration_InvalidSignatures(t *testing.T) {
 	corruptedSig[len(corruptedSig)-1] ^= 0xFF
 
 	valid, err = d.Verify(message, corruptedSig, pubKey, nil)
-	if err == nil {
-		assert.False(t, valid, "Corrupted signature should not verify")
-	}
+	require.NoError(t, err)
+	assert.False(t, valid, "Corrupted signature should not verify")
 
 	// Test wrong public key
 	d2, err := dilithium2.New()
@@ -209,9 +207,8 @@ func TestDilithium2Integration_InvalidSignatures(t *testing.T) {
 	require.NoError(t, err)
 
 	valid, err = d.Verify(message, signature, wrongPubKey, nil)
-	if err == nil {
-		assert.False(t, valid, "Wrong public key should not verify")
-	}
+	require.NoError(t, err)
+	assert.False(t, valid, "Wrong public key should not verify")
 }
 
 // TestDilithium2Integration_ConcurrentOperations tests thread safety
@@ -441,13 +438,12 @@ func TestDilithium2Integration_MultipleKeyPairs(t *testing.T) {
 	// Verify each signature only validates with its own public key
 	for i := 0; i < numPairs; i++ {
 		for j := 0; j < numPairs; j++ {
-			valid, err := signers[i].Verify(message, nil, signatures[i], pubKeys[j])
-			if err == nil {
-				if i == j {
-					assert.True(t, valid, "Signer %d's signature should verify with own key", i)
-				} else {
-					assert.False(t, valid, "Signer %d's signature should NOT verify with signer %d's key", i, j)
-				}
+			valid, err := signers[i].Verify(message, signatures[i], pubKeys[j], nil)
+			require.NoError(t, err)
+			if i == j {
+				assert.True(t, valid, "Signer %d's signature should verify with own key", i)
+			} else {
+				assert.False(t, valid, "Signer %d's signature should NOT verify with signer %d's key", i, j)
 			}
 		}
 	}
