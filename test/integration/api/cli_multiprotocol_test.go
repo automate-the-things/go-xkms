@@ -16,10 +16,8 @@
 package integration
 
 import (
-	"bytes"
 	"fmt"
 	"os"
-	"os/exec"
 	"strings"
 	"testing"
 )
@@ -50,15 +48,7 @@ func execCLIWithServer(t *testing.T, cfg *TestConfig, serverURL string, args ...
 	}
 
 	args = append(prefixArgs, args...)
-	cmd := exec.Command(cfg.CLIBinPath, args...)
-
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-
-	err := cmd.Run()
-
-	return stdout.String(), stderr.String(), err
+	return runCLIBinary(t, cfg, args...)
 }
 
 // execCLIWithLocal executes the CLI binary with the "--transport", "embedded" flag for embedded mode
@@ -67,15 +57,7 @@ func execCLIWithLocal(t *testing.T, cfg *TestConfig, args ...string) (string, st
 
 	prefixArgs := []string{"--transport", "embedded"}
 	args = append(prefixArgs, args...)
-	cmd := exec.Command(cfg.CLIBinPath, args...)
-
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-
-	err := cmd.Run()
-
-	return stdout.String(), stderr.String(), err
+	return runCLIBinary(t, cfg, args...)
 }
 
 // execCLIWithProtocol executes CLI commands using the appropriate method based on protocol
