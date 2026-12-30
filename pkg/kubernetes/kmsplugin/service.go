@@ -103,6 +103,10 @@ type Service struct {
 	// opened a random value, zero before the first. A failed proof is not
 	// kept, so the next Status tries again.
 	proven atomic.Uint32
+
+	// proving holds one token while a proof runs. It is a channel and not a
+	// mutex so that a caller stops waiting when its context ends.
+	proving chan struct{}
 }
 
 // New checks the configuration and returns the service.
@@ -123,7 +127,13 @@ func New(cfg Config) (*Service, error) {
 		}
 		decrypt[name] = true
 	}
-	return &Service{client: cfg.Client, backend: cfg.Backend, encryptKey: cfg.EncryptKey, decrypt: decrypt}, nil
+	return &Service{
+		client:     cfg.Client,
+		backend:    cfg.Backend,
+		encryptKey: cfg.EncryptKey,
+		decrypt:    decrypt,
+		proving:    make(chan struct{}, 1),
+	}, nil
 }
 
 // Encrypt seals data under the current version of the encryption key and
@@ -341,7 +351,20 @@ func (s *Service) current(ctx context.Context) (keyID, error) {
 // is reported before the API server stores anything. Only a success is
 // remembered: a failure may be a passing fault, and the next call proves the
 // version again.
+//
+// One proof runs at a time. A call that overlaps it waits and then finds the
+// version proven, or proves it itself when the other proof failed; it returns
+// its context's error when that ends first.
 func (s *Service) prove(ctx context.Context, id keyID) error {
+	if s.proven.Load() == id.version {
+		return nil
+	}
+	select {
+	case s.proving <- struct{}{}:
+		defer func() { <-s.proving }()
+	case <-ctx.Done():
+		return fmt.Errorf("kmsplugin: waiting for the check of %s: %w", id, ctx.Err())
+	}
 	if s.proven.Load() == id.version {
 		return nil
 	}

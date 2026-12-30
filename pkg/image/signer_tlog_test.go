@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto"
 	"crypto/sha256"
+	"crypto/sha512"
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -74,6 +76,56 @@ func TestSignImage_FailedSignatureAppendsNothing(t *testing.T) {
 	_, err := signer.SignImage(t.Context(), f.ref, nil)
 	require.ErrorIs(t, err, ErrRegistryUnavailable)
 	require.Empty(t, rec.logs)
+}
+
+// countingSigner counts the signatures its key makes.
+type countingSigner struct {
+	crypto.Signer
+	signatures int
+}
+
+func (c *countingSigner) Sign(random io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	c.signatures++
+	return c.Signer.Sign(random, digest, opts)
+}
+
+// countingTimestamper counts the timestamps asked of it.
+type countingTimestamper struct{ timestamps int }
+
+func (c *countingTimestamper) Timestamp(context.Context, []byte) ([]byte, error) {
+	c.timestamps++
+	return []byte("timestamp"), nil
+}
+
+// TestSignImage_SHA512DigestRefusedBeforeSigning checks that an image pinned
+// by a digest no attestation tag can be made from is refused before the key
+// signs, the TSA stamps or the log receives an entry for a signature that
+// could never be pushed.
+func TestSignImage_SHA512DigestRefusedBeforeSigning(t *testing.T) {
+	f := newSignerFixture(t, registryConfig{referrers: true})
+	body := []byte(`{"schemaVersion":2,"mediaType":"` + MediaTypeOCIManifest + `"}`)
+	sum := sha512.Sum512(body)
+	digest := "sha512:" + hex.EncodeToString(sum[:])
+	f.registry.storeRaw("team/app", digest, MediaTypeOCIManifest, body)
+
+	key := &countingSigner{Signer: newECDSAKey(t)}
+	timestamper := &countingTimestamper{}
+	rec := &tlogRecorder{}
+	signer, err := NewSigner(&SignerConfig{
+		Signer:      kms(key),
+		Certificate: f.pki.codeSigning(t, key.Public()),
+		Registry:    f.client,
+		Timestamper: timestamper,
+		Log:         rec,
+	})
+	require.NoError(t, err)
+
+	result, err := signer.SignImage(t.Context(), f.registry.host()+"/team/app@"+digest, nil)
+	require.ErrorIs(t, err, ErrInvalidDigest)
+	require.Nil(t, result)
+	require.Zero(t, key.signatures, "the key signs nothing")
+	require.Zero(t, timestamper.timestamps, "nothing is timestamped")
+	require.Empty(t, rec.logs, "nothing is logged")
 }
 
 // TestNewSigner_RefusesMissingLog checks that a signer configured with no

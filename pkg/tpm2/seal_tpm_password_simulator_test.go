@@ -14,7 +14,7 @@ import (
 )
 
 // sealDeadline bounds one seal or unseal: a password resolved under the
-// seal lock re-enters it and never returns.
+// operation lock re-enters it and never returns.
 const sealDeadline = 60 * time.Second
 
 // withinDeadline runs op on its own goroutine and fails the test when it
@@ -27,7 +27,7 @@ func withinDeadline(t *testing.T, name string, op func() error) {
 	case err := <-done:
 		require.NoError(t, err, name)
 	case <-time.After(sealDeadline):
-		t.Fatalf("%s did not finish within %s: the password was resolved under the seal lock", name, sealDeadline)
+		t.Fatalf("%s did not finish within %s: the password was resolved under the operation lock", name, sealDeadline)
 	}
 }
 
