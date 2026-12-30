@@ -112,7 +112,7 @@ func TestServiceBoundary_GenerateKey_RecordsError(t *testing.T) {
 	beforeErrors := counterValue(t, metrics.ErrorsTotal, metrics.OpGenerate, "software", wantErrType)
 	beforeTotal := counterValue(t, metrics.OperationsTotal, metrics.OpGenerate, "software", metrics.StatusError)
 
-	_, err = svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	_, err = svc.GenerateKey(systemCtx(), &transport.GenerateKeyRequest{
 		KeyID:   "metrics-generate-key-missing-algo",
 		Backend: "software",
 	})
@@ -239,7 +239,7 @@ func TestServiceBoundary_SaveCertificateChain_DoesNotChangeCertsTotal(t *testing
 	certPEM, _ := testCertPEM(t)
 	beforeCerts := gaugeValue(t, metrics.CertsTotal, "software")
 
-	err = svc.SaveCertificateChain(context.Background(), &transport.SaveCertificateChainRequest{
+	err = svc.SaveCertificateChain(systemCtx(), &transport.SaveCertificateChainRequest{
 		Backend:  "software",
 		KeyID:    "metrics-chain-cert",
 		ChainPEM: []string{certPEM},
@@ -333,7 +333,7 @@ func TestServiceBoundary_SaveCertificate_NoListCertsCall(t *testing.T) {
 	require.NoError(t, RegisterServiceBackend("software", counting))
 
 	certPEM, _ := testCertPEM(t)
-	err = svc.SaveCertificate(context.Background(), &transport.SaveCertificateRequest{
+	err = svc.SaveCertificate(systemCtx(), &transport.SaveCertificateRequest{
 		Backend:        "software",
 		KeyID:          "metrics-no-list-cert",
 		CertificatePEM: certPEM,

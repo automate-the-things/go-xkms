@@ -219,6 +219,9 @@ func (s *XKMSService) RevokeKey(ctx context.Context, req *transport.RevokeKeyReq
 // set, through its version record, else the whole key, through its policy
 // record. A revoked key cannot change status.
 func (s *XKMSService) UpdateKeyStatus(ctx context.Context, req *transport.UpdateKeyStatusRequest) (*transport.UpdateKeyStatusResponse, error) {
+	if err := requireIdentity(ctx, "update key status"); err != nil {
+		return nil, err
+	}
 	if req == nil {
 		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "nil update key status request"}
 	}
@@ -420,6 +423,9 @@ func (s *XKMSService) auditDeletionProtectionCleared(ctx context.Context, k *ver
 // gets the next policy version. A policy narrows what RBAC grants and never
 // widens it.
 func (s *XKMSService) SetKeyPolicy(ctx context.Context, req *transport.SetKeyPolicyRequest) (*transport.SetKeyPolicyResponse, error) {
+	if err := requireIdentity(ctx, "set key policy"); err != nil {
+		return nil, err
+	}
 	if req == nil || req.Policy == nil {
 		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "nil key policy request"}
 	}
@@ -514,6 +520,9 @@ func (s *XKMSService) DeleteKeyPolicy(ctx context.Context, req *transport.KeyMan
 // one; RotateKey moves it on by an interval each time the key rotates. A
 // policy with rotation_required set refuses the key once that time passes.
 func (s *XKMSService) SetKeyRotationPolicy(ctx context.Context, req *transport.SetKeyRotationPolicyRequest) (*transport.KeyRotationPolicyResponse, error) {
+	if err := requireIdentity(ctx, "set key rotation policy"); err != nil {
+		return nil, err
+	}
 	if req == nil || req.Policy == nil {
 		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "nil key rotation policy request"}
 	}
@@ -600,6 +609,9 @@ func (s *XKMSService) DeleteKeyRotationPolicy(ctx context.Context, req *transpor
 // limit is refused; RFC 8439 §4 bounds ChaCha20-Poly1305 far above any
 // practical limit. Setting limits starts counting from zero.
 func (s *XKMSService) SetKeySafety(ctx context.Context, req *transport.SetKeySafetyRequest) (*transport.KeyManagementResponse, error) {
+	if err := requireIdentity(ctx, "set key safety"); err != nil {
+		return nil, err
+	}
 	if req == nil {
 		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "nil key safety request"}
 	}

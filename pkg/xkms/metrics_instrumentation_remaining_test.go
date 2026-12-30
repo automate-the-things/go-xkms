@@ -14,7 +14,6 @@
 package xkms
 
 import (
-	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -292,7 +291,7 @@ func TestServiceBoundary_WrapKeyByID_RecordsError(t *testing.T) {
 	beforeErrors := counterValue(t, metrics.ErrorsTotal, metrics.OpWrapKeyByID, "software", wantErrType)
 	beforeTotal := counterValue(t, metrics.OperationsTotal, metrics.OpWrapKeyByID, "software", metrics.StatusError)
 
-	_, err := svc.WrapKeyByID(context.Background(), &transport.WrapKeyByIDRequest{
+	_, err := svc.WrapKeyByID(systemCtx(), &transport.WrapKeyByIDRequest{
 		WrappingKeyBackend: "software",
 		// WrappingKeyID deliberately empty
 		TargetKeyID:      "target",
@@ -384,7 +383,7 @@ func TestServiceBoundary_UnwrapKeyByID_RecordsError(t *testing.T) {
 	req := newUnwrapRequest()
 	req.UnwrappingKeyBackend = "software"
 	req.UnwrappingKeyID = "" // trigger the required-field guard before any lookup
-	_, err := svc.UnwrapKeyByID(context.Background(), &req)
+	_, err := svc.UnwrapKeyByID(systemCtx(), &req)
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrMissingRequiredField))
 
@@ -437,7 +436,7 @@ func TestServiceBoundary_ExportKeyMaterial_RecordsError(t *testing.T) {
 	beforeErrors := counterValue(t, metrics.ErrorsTotal, metrics.OpExportKeyMaterial, "software", wantErrType)
 	beforeTotal := counterValue(t, metrics.OperationsTotal, metrics.OpExportKeyMaterial, "software", metrics.StatusError)
 
-	_, err := svc.ExportKeyMaterial(context.Background(), &transport.ExportKeyMaterialRequest{
+	_, err := svc.ExportKeyMaterial(systemCtx(), &transport.ExportKeyMaterialRequest{
 		Backend: "software", // key_id deliberately empty
 	})
 	require.Error(t, err)
@@ -515,7 +514,7 @@ func TestServiceBoundary_DeriveKey_RecordsOperation(t *testing.T) {
 	beforeTotal := counterValue(t, metrics.OperationsTotal, metrics.OpDeriveKey, "software", metrics.StatusSuccess)
 	beforeSamples := histogramSampleCount(t, metrics.OperationDuration, metrics.OpDeriveKey, "software")
 
-	resp, err := svc.DeriveKey(context.Background(), &transport.DeriveKeyRequest{
+	resp, err := svc.DeriveKey(systemCtx(), &transport.DeriveKeyRequest{
 		Algorithm:        "hkdf",
 		InputKeyMaterial: []byte("secret-input-key-material-32byte"),
 		KeyLength:        32,
@@ -541,7 +540,7 @@ func TestServiceBoundary_DeriveKey_RecordsError(t *testing.T) {
 	beforeErrors := counterValue(t, metrics.ErrorsTotal, metrics.OpDeriveKey, "software", wantErrType)
 	beforeTotal := counterValue(t, metrics.OperationsTotal, metrics.OpDeriveKey, "software", metrics.StatusError)
 
-	_, err = svc.DeriveKey(context.Background(), &transport.DeriveKeyRequest{
+	_, err = svc.DeriveKey(systemCtx(), &transport.DeriveKeyRequest{
 		Algorithm: "hkdf",
 		// neither input_key_material nor key_id supplied
 	})
@@ -597,7 +596,7 @@ func TestServiceBoundary_DeriveKeyECDH_RecordsError(t *testing.T) {
 	beforeErrors := counterValue(t, metrics.ErrorsTotal, metrics.OpDeriveKeyECDH, "software", wantErrType)
 	beforeTotal := counterValue(t, metrics.OperationsTotal, metrics.OpDeriveKeyECDH, "software", metrics.StatusError)
 
-	_, err := svc.DeriveKeyECDH(context.Background(), &transport.DeriveKeyECDHRequest{
+	_, err := svc.DeriveKeyECDH(systemCtx(), &transport.DeriveKeyECDHRequest{
 		Backend:       "software",
 		PeerPublicKey: []byte("peer-public-key"),
 		// key_id deliberately empty
@@ -651,7 +650,7 @@ func TestServiceBoundary_AttestKey_RecordsError(t *testing.T) {
 	beforeErrors := counterValue(t, metrics.ErrorsTotal, metrics.OpAttestKey, "software", wantErrType)
 	beforeTotal := counterValue(t, metrics.OperationsTotal, metrics.OpAttestKey, "software", metrics.StatusError)
 
-	_, err := svc.AttestKey(context.Background(), &transport.AttestKeyRequest{
+	_, err := svc.AttestKey(systemCtx(), &transport.AttestKeyRequest{
 		Backend: "software", // key_id deliberately empty
 	})
 	require.Error(t, err)

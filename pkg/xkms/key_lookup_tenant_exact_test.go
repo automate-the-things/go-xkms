@@ -33,7 +33,7 @@ func tenantKeyOf(t *testing.T, svc *XKMSService, tenant, keyID string) tenantKey
 	resp, err := svc.GetKey(identityCtx(tenant), "software", keyID)
 	require.NoError(t, err)
 	require.NotEmpty(t, resp.PublicKeyPEM)
-	rec, found, err := svc.KeyVersionStore().Load(context.Background(), tenant, "software", keyID)
+	rec, found, err := svc.KeyVersionStore().Load(systemCtx(), tenant, "software", keyID)
 	require.NoError(t, err)
 	return tenantKeyState{pem: resp.PublicKeyPEM, record: rec, found: found}
 }
@@ -51,7 +51,7 @@ func unscopedSoftware(t *testing.T, svc *XKMSService) Backend {
 // platformAttrs is the system tenant's own key keyID in the unscoped view.
 func platformAttrs(t *testing.T, b Backend, keyID string) *types.KeyAttributes {
 	t.Helper()
-	keys, err := b.ListKeys(context.Background())
+	keys, err := b.ListKeys(systemCtx())
 	require.NoError(t, err)
 	for _, attrs := range keys {
 		if attrs != nil && attrs.CN == keyID && recordTenant(attrs.TenantID) == "" {
@@ -74,7 +74,7 @@ func setupSameCNKeys(t *testing.T) (*XKMSService, map[string]tenantKeyState) {
 	genKey(t, svc, "acme", "k", "ecdsa", 0)
 	genKey(t, svc, "", "k", "ecdsa", 0)
 
-	keys, err := unscopedSoftware(t, svc).ListKeys(context.Background())
+	keys, err := unscopedSoftware(t, svc).ListKeys(systemCtx())
 	require.NoError(t, err)
 	first := ""
 	for _, attrs := range keys {
@@ -206,12 +206,12 @@ func TestKeyLookup_TenantExact_FindKeyAttributes(t *testing.T) {
 	b := unscopedSoftware(t, svc)
 	want := platformAttrs(t, b, "k")
 
-	got, err := FindKeyAttributes(context.Background(), b, "k")
+	got, err := FindKeyAttributes(systemCtx(), b, "k")
 	require.NoError(t, err)
 	assert.Equal(t, "", recordTenant(got.TenantID))
 	assert.Equal(t, want, got)
 
-	got, err = findKeyAttrs(context.Background(), b, "k")
+	got, err = findKeyAttrs(systemCtx(), b, "k")
 	require.NoError(t, err)
 	assert.Equal(t, "", recordTenant(got.TenantID))
 	assert.Equal(t, want, got)
@@ -257,12 +257,12 @@ func TestKeyLookup_TenantExact_DedicatedTenant(t *testing.T) {
 	assert.Equal(t, tenants["acme"].pem, vers.Versions[0].PublicKeyPEM)
 
 	assert.Equal(t, uint32(2), rotate(t, svc, "acme", "k"))
-	rec, found, err := svc.KeyVersionStore().Load(context.Background(), "acme", "software", "k")
+	rec, found, err := svc.KeyVersionStore().Load(systemCtx(), "acme", "software", "k")
 	require.NoError(t, err)
 	require.True(t, found)
 	assert.Len(t, rec.Versions, 2)
 	assert.Equal(t, tenants["aaa"], tenantKeyOf(t, svc, "aaa", "k"))
-	_, found, err = svc.KeyVersionStore().Load(context.Background(), "", "software", "k")
+	_, found, err = svc.KeyVersionStore().Load(systemCtx(), "", "software", "k")
 	require.NoError(t, err)
 	assert.False(t, found, "the platform key is not rotated")
 
@@ -271,7 +271,7 @@ func TestKeyLookup_TenantExact_DedicatedTenant(t *testing.T) {
 	_, err = svc.GetKey(ctx, "software", "k")
 	assert.ErrorIs(t, err, ErrKeyNotFound)
 	assert.Equal(t, tenants["aaa"], tenantKeyOf(t, svc, "aaa", "k"))
-	_, err = FindKeyAttributes(context.Background(), unscopedSoftware(t, svc), "k")
+	_, err = FindKeyAttributes(systemCtx(), unscopedSoftware(t, svc), "k")
 	assert.NoError(t, err, "the platform key still exists")
 }
 

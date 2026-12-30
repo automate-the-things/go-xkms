@@ -517,7 +517,7 @@ func saveCert(t *testing.T, svc *XKMSService, certID string) {
 	require.NoError(t, err)
 	b, err := svc.LookupBackend("software")
 	require.NoError(t, err)
-	require.NoError(t, b.SaveCert(context.Background(), certID, selfSignedCertForKey(t, key, certID, 1)))
+	require.NoError(t, b.SaveCert(systemCtx(), certID, selfSignedCertForKey(t, key, certID, 1)))
 }
 
 // TestRotateScopeKeys_SkipsPinnedAndCertifiedKeys proves a scope rotation
@@ -559,7 +559,7 @@ func TestRotateScopeKeys_SkipsPinnedAndCertifiedKeys(t *testing.T) {
 func TestRotateScopeKeys_CertificateListingFails(t *testing.T) {
 	store := newMockKeyStore("mock")
 	store.listCertsErr = errors.New("certificate store offline")
-	_, err := store.GenerateECDSA(context.Background(), &types.KeyAttributes{CN: "k"})
+	_, err := store.GenerateECDSA(systemCtx(), &types.KeyAttributes{CN: "k"})
 	require.NoError(t, err)
 	svc := setupDeriveService(t)
 	svc.backends["mock"] = store
@@ -759,7 +759,7 @@ func (b *rotatingListBackend) ListKeys(ctx context.Context) ([]*types.KeyAttribu
 
 func TestResolveKey_SeesAVersionRotatedAfterTheListing(t *testing.T) {
 	svc := setupDeriveService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 	genKey(t, svc, "", "k", "aes-256-gcm", 0)
 	inner, err := svc.LookupBackend("software")
 	require.NoError(t, err)
@@ -781,7 +781,7 @@ func TestResolveKey_RelistingFails(t *testing.T) {
 	errList := errors.New("listing failed")
 	b := &rotatingListBackend{Backend: inner, afterList: func() { rotate(t, svc, "", "k") }, relistErr: errList}
 
-	_, err = svc.resolveKey(context.Background(), b, "software", "k")
+	_, err = svc.resolveKey(systemCtx(), b, "software", "k")
 	assert.ErrorIs(t, err, errList)
 }
 
@@ -837,7 +837,7 @@ func TestRotateKey_TenantScoped(t *testing.T) {
 	genKey(t, svc, "acme", "k", "ecdsa", 0)
 	assert.Equal(t, uint32(2), rotate(t, svc, "acme", "k"))
 
-	_, found, err := svc.KeyVersionStore().Load(context.Background(), "acme", "software", "k")
+	_, found, err := svc.KeyVersionStore().Load(systemCtx(), "acme", "software", "k")
 	require.NoError(t, err)
 	assert.True(t, found)
 
@@ -980,7 +980,7 @@ func (b *generateHookBackend) GenerateEd25519(ctx context.Context, attrs *types.
 
 func TestRotateKey_StaleRecordFailsWithVersionConflict(t *testing.T) {
 	svc := setupDeriveService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 	kv := &writeAfterReadKV{AtomicKVStore: qrdbsdk.NewMemoryKVStore()}
 	store, err := keyversion.NewStore(dao.NewStoreFactory(kv))
 	require.NoError(t, err)
@@ -1160,7 +1160,7 @@ func requireRecordedVersionKeepsItsKey(t *testing.T, svc *XKMSService, a *rotati
 
 	store, err := svc.requireVersionStore()
 	require.NoError(t, err)
-	stored, found, err := store.Load(context.Background(), "", "software", "k")
+	stored, found, err := store.Load(systemCtx(), "", "software", "k")
 	require.NoError(t, err)
 	require.True(t, found)
 	assert.Equal(t, uint32(2), stored.Current)

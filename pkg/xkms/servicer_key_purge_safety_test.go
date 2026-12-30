@@ -39,7 +39,7 @@ func dueAfter(now time.Time) time.Time {
 
 func TestPurgeDueKeys_SystemRecordSparesAnotherTenantsKey(t *testing.T) {
 	svc := keyManagementService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 	now := time.Now()
 	genKey(t, svc, "acme", "shared", "ecdsa", 0)
 

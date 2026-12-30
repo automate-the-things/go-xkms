@@ -55,6 +55,9 @@ var unwrapSymmetricAlgorithms = map[int]types.SymmetricAlgorithm{
 // It resolves the backend, constructs key attributes from the request, and
 // delegates to the appropriate generation method (RSA, ECDSA, Ed25519, or symmetric).
 func (s *XKMSService) GenerateKey(ctx context.Context, req *transport.GenerateKeyRequest) (resp *transport.GenerateKeyResponse, err error) {
+	if err := requireIdentity(ctx, "generate key"); err != nil {
+		return nil, err
+	}
 	start := time.Now()
 	backendName := ""
 	if req != nil {
@@ -391,6 +394,9 @@ func publicKeyPEMOf(ctx context.Context, b Backend, attrs *types.KeyAttributes) 
 // material and performs no operation with the key, and an operator needs a
 // revoked or disabled key's description to manage it, so it stays readable.
 func (s *XKMSService) GetKey(ctx context.Context, backendName, keyID string) (resp *transport.GetKeyResponse, err error) {
+	if err := requireIdentity(ctx, "get key"); err != nil {
+		return nil, err
+	}
 	start := time.Now()
 	metricsBackend := s.metricsBackendName(backendName)
 	defer func() { recordServiceOp(metrics.OpGet, metricsBackend, start, err) }()
@@ -426,6 +432,9 @@ func (s *XKMSService) GetKey(ctx context.Context, backendName, keyID string) (re
 //
 // Every version of the key is deleted, and its version record with them.
 func (s *XKMSService) DeleteKey(ctx context.Context, backendName, keyID string) (err error) {
+	if err := requireIdentity(ctx, "delete key"); err != nil {
+		return err
+	}
 	start := time.Now()
 	metricsBackend := s.metricsBackendName(backendName)
 	defer func() { recordServiceOp(metrics.OpDelete, metricsBackend, start, err) }()
@@ -442,6 +451,9 @@ func (s *XKMSService) DeleteKey(ctx context.Context, backendName, keyID string) 
 // ImportKey imports externally generated key material into a backend using
 // the BYOK (Bring Your Own Key) protocol.
 func (s *XKMSService) ImportKey(ctx context.Context, req *transport.ImportKeyRequest) (resp *transport.ImportKeyResponse, err error) {
+	if err := requireIdentity(ctx, "import key"); err != nil {
+		return nil, err
+	}
 	start := time.Now()
 	metricsBackend := ""
 	if req != nil {
@@ -524,6 +536,9 @@ func (s *XKMSService) ImportKey(ctx context.Context, req *transport.ImportKeyReq
 // ExportKey exports a key in wrapped form for secure transport. It exports
 // the key's current version.
 func (s *XKMSService) ExportKey(ctx context.Context, req *transport.ExportKeyRequest) (resp *transport.ExportKeyResponse, err error) {
+	if err := requireIdentity(ctx, "export key"); err != nil {
+		return nil, err
+	}
 	start := time.Now()
 	metricsBackend := ""
 	if req != nil {
@@ -601,6 +616,9 @@ func (s *XKMSService) ExportKey(ctx context.Context, req *transport.ExportKeyReq
 // It needs the key-version store (SetKeyVersionStore); without one it returns
 // ErrKeyVersionsNotConfigured.
 func (s *XKMSService) RotateKey(ctx context.Context, req *transport.RotateKeyRequest) (resp *transport.RotateKeyResponse, err error) {
+	if err := requireIdentity(ctx, "rotate key"); err != nil {
+		return nil, err
+	}
 	start := time.Now()
 	metricsBackend := ""
 	if req != nil {
@@ -739,6 +757,9 @@ func (s *XKMSService) GetImportParameters(ctx context.Context, req *transport.Ge
 // backend they write to. The source backend's own operations (export,
 // lookup) are not separately metered here.
 func (s *XKMSService) CopyKey(ctx context.Context, req *transport.CopyKeyRequest) (resp *transport.CopyKeyResponse, err error) {
+	if err := requireIdentity(ctx, "copy key"); err != nil {
+		return nil, err
+	}
 	start := time.Now()
 	destBackend := ""
 	if req != nil {
@@ -891,6 +912,9 @@ func (s *XKMSService) CopyKey(ctx context.Context, req *transport.CopyKeyRequest
 // hardware-resident keys are rejected by the backend. Use ExportKey for secure
 // key transport between backends.
 func (s *XKMSService) ExportKeyMaterial(ctx context.Context, req *transport.ExportKeyMaterialRequest) (resp *transport.ExportKeyMaterialResponse, err error) {
+	if err := requireIdentity(ctx, "export key material"); err != nil {
+		return nil, err
+	}
 	start := time.Now()
 	metricsBackend := ""
 	if req != nil {
@@ -1138,6 +1162,9 @@ func (s *XKMSService) UnwrapKey(ctx context.Context, req *transport.UnwrapKeyReq
 // an RSA wrapping public key. Only the target backend needs
 // backend.ImportExportBackend now, for ExportKeyMaterial.
 func (s *XKMSService) WrapKeyByID(ctx context.Context, req *transport.WrapKeyByIDRequest) (resp *transport.WrapKeyByIDResponse, err error) {
+	if err := requireIdentity(ctx, "wrap key by id"); err != nil {
+		return nil, err
+	}
 	start := time.Now()
 	metricsBackend := ""
 	if req != nil {
@@ -1324,6 +1351,9 @@ func (s *XKMSService) wrapTargetKeyMaterial(ctx context.Context, req *transport.
 // gauge, in contrast, is incremented for the target backend, which is where
 // the recovered key actually lands -- the two need not be the same backend.
 func (s *XKMSService) UnwrapKeyByID(ctx context.Context, req *transport.UnwrapKeyByIDRequest) (resp *transport.UnwrapKeyByIDResponse, err error) {
+	if err := requireIdentity(ctx, "unwrap key by id"); err != nil {
+		return nil, err
+	}
 	start := time.Now()
 	metricsBackend := ""
 	if req != nil {
