@@ -20,6 +20,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"log/slog"
@@ -457,10 +458,14 @@ func TestAttestedEnrolProgram_EndorseThenEnroll(t *testing.T) {
 	idevid := requireIssuedFor(t, work, "idevid", "enroll-chain.pem", suite.Root)
 	require.NotEqual(t, iak.PublicKey, idevid.PublicKey, "the IAK and the IDevID are two keys")
 	require.NotEqual(t, ek.PublicKey, iak.PublicKey, "the IAK is not the endorsement key")
+	fingerprint := sha256.Sum256(req.EKPublic)
+	require.Equal(t, "attestedenrol-"+hex.EncodeToString(fingerprint[:16]), idevid.Subject.CommonName,
+		"the IDevID must name the device by its endorsement key")
 
 	// The IDevID the first enrolment left at its handle is the program's own.
-	stdout, stderr, err = run("enroll")
+	stdout, stderr, err = run("-serial", "BOARD-0042", "enroll")
 	require.NoError(t, err, "enroll again: %s%s", stdout, stderr)
 	again := requireIssuedFor(t, work, "idevid", "enroll-chain.pem", suite.Root)
 	require.Equal(t, idevid.PublicKey, again.PublicKey, "the second enrolment certifies the same IDevID")
+	require.Equal(t, "attestedenrol-BOARD-0042", again.Subject.CommonName, "a serial the caller gives is used")
 }

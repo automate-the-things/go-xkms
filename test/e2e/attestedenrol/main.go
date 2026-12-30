@@ -41,6 +41,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"flag"
@@ -115,6 +116,7 @@ type options struct {
 	port       string
 	listenHost string
 	name       string
+	serial     string
 	mac        string
 	eabKID     string
 	eabKeyFile string
@@ -150,6 +152,7 @@ func parseOptions(args []string, stderr io.Writer) (*options, error) {
 	fs.StringVar(&o.port, "port", "8080", "TCP port of the enroll-01 listener")
 	fs.StringVar(&o.listenHost, "listen", "", "address the enroll-01 listener binds (default: all)")
 	fs.StringVar(&o.name, "name", "attested-e2e", "common name of the device")
+	fs.StringVar(&o.serial, "serial", "", "serial number of the device in its IDevID certificate (default: the fingerprint of the TPM's endorsement key)")
 	fs.StringVar(&o.mac, "mac", "", "hardware address in the endorsement request (default: the first interface that has one)")
 	fs.StringVar(&o.eabKID, "eab-kid", "", "key ID of the endorse-01 external account binding")
 	fs.StringVar(&o.eabKeyFile, "eab-key-file", "", "file of its base64url HMAC key")
@@ -224,6 +227,8 @@ func tpmConfig(name, commonName string) (*xkmssdk.TPMConfig, error) {
 	ek := *cfg.EK
 	ek.CertHandle = 0
 	cfg.EK = &ek
+	// The serial here is part of the name the key store has for the EK
+	// certificate. CreateIDevID puts the device's own in the TCG-CSR.
 	cfg.IDevID = &xkmssdk.IDevIDConfig{
 		CN:                 commonName + "-idevid",
 		Handle:             idevidHandle,
@@ -234,6 +239,23 @@ func tpmConfig(name, commonName string) (*xkmssdk.TPMConfig, error) {
 		SignatureAlgorithm: x509.SHA256WithRSAPSS.String(),
 	}
 	return &cfg, nil
+}
+
+// deviceSerial is the serial number of the device whose TPM has the
+// endorsement key ek: the given one, else the first 128 bits of the SHA-256
+// of the key's PKIX DER in hex. That is the same at each run and another for
+// each TPM. The server puts it in a common name with the model, which has no
+// room for the whole digest: X.520 ends a common name at 64 characters.
+func deviceSerial(given string, ek crypto.PublicKey) (string, error) {
+	if given != "" {
+		return given, nil
+	}
+	der, err := x509.MarshalPKIXPublicKey(ek)
+	if err != nil {
+		return "", fmt.Errorf("endorsement key: %w", err)
+	}
+	digest := sha256.Sum256(der)
+	return hex.EncodeToString(digest[:16]), nil
 }
 
 func run(ctx context.Context, o *options, stdout, stderr io.Writer) (err error) {
@@ -281,6 +303,7 @@ type attestedTPM struct {
 	factory   *xkmssdk.TPMStorageFactory
 	module    xkmssdk.TrustedPlatformModule
 	config    *xkmssdk.TPMConfig
+	serial    string
 	iakPublic []byte
 	idevidPub []byte
 	// ekIssuers is the PEM of the CA certificates between the EK certificate
@@ -288,17 +311,22 @@ type attestedTPM struct {
 	ekIssuers []byte
 }
 
-// CreateIDevID makes the TCG-CSR with the EK certificate and its issuers.
+// CreateIDevID makes the TCG-CSR with the serial number of the device, and
+// with the EK certificate and its issuers.
 // The CSR carries the bytes of the certificate's Raw field, and the server
 // reads there one DER certificate or a PEM bundle, leaf first. The bundle has
 // to be in place before the TPM signs the CSR, so it stands in for Raw during
 // the call.
 func (d *attestedTPM) CreateIDevID(qualifyingData []byte) (*client.IDevIDCSR, error) {
+	// The adapter keeps the certificate it finds here, under its own name.
+	cert, err := d.EKCertificate()
+	if err != nil {
+		return nil, err
+	}
+	stored := d.config.IDevID.Serial
+	d.config.IDevID.Serial = d.serial
+	defer func() { d.config.IDevID.Serial = stored }()
 	if len(d.ekIssuers) > 0 {
-		cert, err := d.EKCertificate()
-		if err != nil {
-			return nil, err
-		}
 		leaf := cert.Raw
 		cert.Raw = append(pem.EncodeToMemory(&pem.Block{Type: pemCert, Bytes: leaf}), d.ekIssuers...)
 		defer func() { cert.Raw = leaf }()
@@ -334,6 +362,13 @@ func openTPM(o *options, logger *slog.Logger) (*attestedTPM, error) {
 	if tpm != nil && (err == nil || errors.Is(err, xkmssdk.ErrTPMNotInitialized)) {
 		err = ensureIdentityKeys(tpm, cfg)
 	}
+	var serial string
+	if err == nil {
+		var ek crypto.PublicKey
+		if ek, err = tpm.EK(); err == nil {
+			serial, err = deviceSerial(o.serial, ek)
+		}
+	}
 	if err != nil {
 		if tpm != nil {
 			err = errors.Join(err, tpm.Close())
@@ -345,6 +380,7 @@ func openTPM(o *options, logger *slog.Logger) (*attestedTPM, error) {
 		factory:        factory,
 		module:         tpm,
 		config:         cfg,
+		serial:         serial,
 	}, nil
 }
 
