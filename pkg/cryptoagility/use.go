@@ -84,7 +84,7 @@ const (
 	// one.
 	UseImageLayerCipher Use = "image-layer-cipher"
 	// UseSignedDocument: the signature algorithm, or hybrid pair, of a
-	// signed document of the stack.
+	// document of the stack signed in a DSSE envelope.
 	UseSignedDocument Use = "signed-document"
 	// UseUnitCertificateKey: the subject key algorithm of a unit or node
 	// certificate.
@@ -115,6 +115,45 @@ const (
 	UseStoredSecret Use = "stored-secret"
 	// UseKeyServiceWrap: the key wrap between keys in the key service.
 	UseKeyServiceWrap Use = "key-service-wrap"
+
+	// UseSeedSignature: the signature algorithm, or hybrid pair, of a seed.
+	UseSeedSignature Use = "seed-signature"
+	// UseDevicePolicyStatement: the signature algorithm, or hybrid pair, of
+	// a device-share policy statement.
+	UseDevicePolicyStatement Use = "device-policy-statement"
+	// UseReferenceValue: the signature algorithm of signed reference
+	// values (CoRIM in COSE_Sign1).
+	UseReferenceValue Use = "reference-value"
+	// UseKeyServiceSignature: the signature algorithm a key in the key
+	// service signs with for its caller.
+	UseKeyServiceSignature Use = "key-service-signature"
+	// UseDPoPProof: the signature algorithm of a proof of possession (RFC
+	// 9449), one the outside authorization server accepts.
+	UseDPoPProof Use = "dpop-proof"
+
+	// The uses of the layers above. go-xkms makes nothing under them; they
+	// are names a policy can set.
+
+	// UseAccessTokenSignature: the signature algorithm of an access token.
+	UseAccessTokenSignature Use = "access-token-signature"
+	// UseIDTokenSignature: the signature algorithm of an ID token.
+	UseIDTokenSignature Use = "id-token-signature"
+	// UseImageSignature: the signature algorithm, or hybrid pair, of an
+	// image signature.
+	UseImageSignature Use = "image-signature"
+	// UseProvenanceSignature: the signature algorithm, or hybrid pair, of a
+	// provenance statement.
+	UseProvenanceSignature Use = "provenance-signature"
+	// UsePackageSignature: the signature algorithm, or hybrid pair, of a
+	// package.
+	UsePackageSignature Use = "package-signature"
+	// UseIPsecKeyExchange: the key exchanges of an IKE proposal between
+	// nodes, each named on its own: an elliptic curve or an ML-KEM
+	// parameter set.
+	UseIPsecKeyExchange Use = "ipsec-key-exchange"
+	// UseIPsecAuthentication: the signature algorithm of an IPsec tunnel
+	// certificate, one the IKE program verifies.
+	UseIPsecAuthentication Use = "ipsec-authentication"
 )
 
 // useInfo is one row of the use table.
@@ -179,7 +218,28 @@ var useTable = []useInfo{
 	fromName(UseStoredSecret, []Kind{KindAEAD}, Name(types.AEADAES256GCM)),
 	fromName(UseKeyServiceWrap, []Kind{KindKeyWrap},
 		Name(types.WrapAES256KWP), Name(types.WrapRSAOAEPSHA256)),
+
+	// The classical defaults of formats that carry no hybrid pair yet.
+	fromName(UseSeedSignature, []Kind{KindSignature}, Name(types.SigECDSAWithSHA384)),
+	fromName(UseDevicePolicyStatement, []Kind{KindSignature}, Name(types.SigEd25519)),
+	fromName(UseReferenceValue, []Kind{KindSignature}, Name(types.SigECDSAWithSHA384)),
+	fromName(UseKeyServiceSignature, []Kind{KindSignature}, Name(types.SigECDSAWithSHA384)),
+	fromName(UseDPoPProof, []Kind{KindSignature}, Name(types.SigECDSAWithSHA256)),
+	// The uses of the layers above.
+	fromName(UseAccessTokenSignature, []Kind{KindSignature}, ecdsaMLDSAPair),
+	fromName(UseIDTokenSignature, []Kind{KindSignature}, ecdsaMLDSAPair),
+	fromName(UseImageSignature, []Kind{KindSignature}, ecdsaMLDSAPair),
+	fromName(UseProvenanceSignature, []Kind{KindSignature}, ecdsaMLDSAPair),
+	fromName(UsePackageSignature, []Kind{KindSignature}, ecdsaMLDSAPair),
+	// Both exchanges of the contract's default, each a name of its own.
+	fromName(UseIPsecKeyExchange, []Kind{KindCurve, KindKeyAlgorithm},
+		Name(types.CurveP384), Name(types.QuantumAlgorithmMLKEM768)),
+	fromName(UseIPsecAuthentication, []Kind{KindSignature}, Name(types.SigECDSAWithSHA384)),
 }
+
+// ecdsaMLDSAPair is the hybrid pair of contract §3: ECDSA with SHA-384 and
+// ML-DSA-65, both required.
+const ecdsaMLDSAPair = Name(string(types.SigECDSAWithSHA384) + hybridSeparator + string(types.QuantumAlgorithmMLDSA65))
 
 var useIndex = func() map[Use]useInfo {
 	idx := make(map[Use]useInfo, len(useTable))

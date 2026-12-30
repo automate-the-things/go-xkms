@@ -15,6 +15,7 @@ package cloudidentity
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -24,6 +25,11 @@ import (
 type cachingSource struct {
 	source Source
 	margin time.Duration
+
+	// bridges reports whether the held credential is served in the place of
+	// a failed refresh. After any other failure it is dropped. Nil bridges
+	// every failure.
+	bridges func(error) bool
 
 	mu       sync.Mutex
 	held     map[string]*Credential // by scope
@@ -51,9 +57,16 @@ type exchange struct {
 // one rotated behind source is taken up by the next call. A negative margin
 // counts as zero. With a nil source every call returns ErrNoSource.
 func NewCachingSource(source Source, margin time.Duration) Source {
+	return newCachingSource(source, margin, nil)
+}
+
+// newCachingSource is NewCachingSource with the choice of the failures that
+// the held credential bridges.
+func newCachingSource(source Source, margin time.Duration, bridges func(error) bool) Source {
 	return &cachingSource{
 		source:   source,
 		margin:   max(margin, 0),
+		bridges:  bridges,
 		held:     make(map[string]*Credential),
 		inFlight: make(map[string]*exchange),
 	}
@@ -116,7 +129,7 @@ func (s *cachingSource) run(ctx context.Context, scope string, ex *exchange) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if returned {
-			ex.cred, ex.err = s.settle(scope, cred, err)
+			ex.cred, ex.err = s.settle(ctx, scope, cred, err)
 			ex.abandoned = ex.err != nil && ctx.Err() != nil
 		} else {
 			ex.abandoned = true
@@ -130,9 +143,9 @@ func (s *cachingSource) run(ctx context.Context, scope string, ex *exchange) {
 
 // settle turns what the wrapped source returned into the outcome of the
 // exchange, and holds a new credential. When the refresh failed and a held
-// credential stands in, it returns both that credential and the failure. The
-// caller holds s.mu.
-func (s *cachingSource) settle(scope string, cred *Credential, err error) (*Credential, error) {
+// credential stands in, it returns both that credential and the failure. ctx
+// is the one the source was asked with. The caller holds s.mu.
+func (s *cachingSource) settle(ctx context.Context, scope string, cred *Credential, err error) (*Credential, error) {
 	switch {
 	case err != nil:
 		cred.Zero()
@@ -155,7 +168,16 @@ func (s *cachingSource) settle(scope string, cred *Credential, err error) (*Cred
 	if err != nil {
 		err = fmt.Errorf("cloudidentity: credential for scope %q: %w", scope, err)
 		if held != nil {
-			return held.clone(), err
+			// A caller that gave up learned nothing about the credential: it
+			// stays held, and a caller that waits asks again.
+			gaveUp := ctx.Err() != nil && errors.Is(err, ctx.Err())
+			switch {
+			case s.bridges == nil, !gaveUp && s.bridges(err):
+				return held.clone(), err
+			case !gaveUp:
+				held.Zero()
+				delete(s.held, scope)
+			}
 		}
 		return nil, err
 	}
