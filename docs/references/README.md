@@ -1,11 +1,14 @@
 # Reference specifications
 
 > **Status: REFERENCE** · Last verified: 2026-12-28
-> Index of the public specifications kept in `docs/references/` and the code that implements each.
+> Index of the public specifications kept in `docs/references/` or linked from it, and the code that implements each.
 
 Public specification documents this project implements against. Nothing here
 is proprietary; each entry is a publicly published standard, kept locally so
-implementation work does not depend on the publisher's site staying up.
+implementation work does not depend on the publisher's site staying up. An
+entry that says no copy is kept links its text instead and gives the SHA-256.
+That is so for a text with example private keys that a secret scan reports,
+among others: a text is kept unchanged or not at all.
 
 Each entry names the document's revision and date, the documents that update
 it, and its verified technical errata. An updating document has a copy here
@@ -231,11 +234,14 @@ RFC 5246. TLS itself is RFC 9846.
   of a Private Key", October 2025, copied verbatim from
   https://www.rfc-editor.org/rfc/rfc9883.txt. The proof of possession in a
   request for the certificate of a key that cannot sign (SPEC row `pq-x509`).
-- `rfc-9935.txt` — IETF RFC 9935, "Internet X.509 Public Key Infrastructure -
-  Algorithm Identifiers for the Module-Lattice-Based Key-Encapsulation
-  Mechanism (ML-KEM)", March 2026, copied verbatim from
-  https://www.rfc-editor.org/rfc/rfc9935.txt. The form of an ML-KEM
-  certificate (SPEC row `pq-x509`).
+- IETF RFC 9935, "Internet X.509 Public Key Infrastructure - Algorithm
+  Identifiers for the Module-Lattice-Based Key-Encapsulation Mechanism
+  (ML-KEM)", March 2026. Not kept here, because it prints example private keys
+  that a secret scan reports; read it at
+  https://www.rfc-editor.org/rfc/rfc9935.txt. SHA-256 of the text this
+  repository was written against:
+  `9a369bca93a613d0b89b8f4ed119ba9ded91c00acd97ae5b9a2f9b3f02e49b4f`. The form
+  of an ML-KEM certificate (SPEC row `pq-x509`).
 - `rfc-7517.txt`, `rfc-7518.txt` — IETF RFC 7517, "JSON Web Key (JWK)", and
   RFC 7518, "JSON Web Algorithms (JWA)", both May 2015, copied verbatim from
   https://www.rfc-editor.org/rfc/rfc7517.txt and
@@ -296,7 +302,24 @@ RFC 5246. TLS itself is RFC 9846.
   (`docs/content/spec/auth/token.md` at tag `v3.0.0`, 3 April 2025). The `401` challenge,
   token request and `Bearer` retry `remote_digest` follows when a registry
   asks for a token (GHCR, Gitea).
-- `suit/` — the IETF SUIT manifest and its algorithm profiles, indexed in
-  [suit/README.md](suit/README.md).
+- Web Authentication and CTAP, by link and digest: no copy is kept here. The
+  digest is the SHA-256 of the HTML file as the publisher served it on
+  2026-12-29.
+  - W3C "Web Authentication: An API for accessing Public Key Credentials
+    Level 3", W3C Recommendation, 25 August 2026,
+    https://www.w3.org/TR/2026/REC-webauthn-3-20260825/, SHA-256
+    `157030c980d44a3ce4b1ec5bcfaa16790c7dfefac20709af6ed2b11c7120970b`.
+    `pkg/attestation/keyuse` verifies a registration in the attestation
+    statement format `packed` with the certificates of the authenticator's
+    maker, and reads the user verification flag of its authenticator data
+    (SPEC row `vault-factor-rule`, [plan 4132](../plans/4132.md)).
+  - FIDO Alliance "Client to Authenticator Protocol (CTAP)", version 2.3,
+    Proposed Standard, 26 February 2026,
+    https://fidoalliance.org/specs/fido-v2.3-ps-20260226/fido-client-to-authenticator-protocol-v2.3-ps-20260226.html,
+    SHA-256 `5426f9d2420991b3d33532bffe1272356b20420085ac4ddfabb5becbf3f4f393`.
+    Its extension `hmac-secret` gives one output with user verification and
+    another without, on which the vault passkey of plan 4132 relies.
+- `suit/` — the IETF SUIT algorithm profiles, and a link to the SUIT manifest
+  they belong to, indexed in [suit/README.md](suit/README.md).
 - `rats/` — the IETF RATS, EAT, CoRIM, CMW, CSR-attestation and ACME
   device-attestation specifications, indexed in [rats/README.md](rats/README.md).
