@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit"
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/phone"
@@ -168,9 +169,9 @@ func mldsaPhoneConfig(t *testing.T, hardware ...string) (*xkms.ServiceConfig, *m
 	}, device, provider
 }
 
-// setSignedDocumentPolicy gives svc an operator policy whose only rule is the
-// one of the signed-document use.
-func setSignedDocumentPolicy(t *testing.T, svc *xkms.XKMSService, allowed []cryptoagility.Name, retired ...cryptoagility.Retirement) {
+// setKeySignaturePolicy gives svc an operator policy whose only rule is the
+// one of the key-service-signature use.
+func setKeySignaturePolicy(t *testing.T, svc *xkms.XKMSService, allowed []cryptoagility.Name, retired ...cryptoagility.Retirement) {
 	t.Helper()
 	store, err := policystore.New(testutil.NewMemoryDAOFactory())
 	require.NoError(t, err)
@@ -178,7 +179,7 @@ func setSignedDocumentPolicy(t *testing.T, svc *xkms.XKMSService, allowed []cryp
 		Subject: "so@example.com", TenantID: qrdbsdk.SystemTenantID,
 	})
 	_, err = store.PutOperator(ctx, 0, &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{
-		{Use: cryptoagility.UseSignedDocument, Allowed: allowed, Retired: retired},
+		{Use: cryptoagility.UseKeyServiceSignature, Allowed: allowed, Retired: retired},
 	}})
 	require.NoError(t, err)
 	svc.SetCryptoPolicyStore(store)
@@ -257,7 +258,7 @@ func TestEnforce_PhoneMLDSA(t *testing.T) {
 	}
 	t.Run("allowed", func(t *testing.T) {
 		svc, sig := setup(t)
-		setSignedDocumentPolicy(t, svc, []cryptoagility.Name{mldsa65})
+		setKeySignaturePolicy(t, svc, []cryptoagility.Name{mldsa65})
 		_, err := phoneSign(svc, "pq")
 		require.NoError(t, err)
 		resp, err := phoneVerify(svc, "pq", []byte("d"), sig)
@@ -266,7 +267,7 @@ func TestEnforce_PhoneMLDSA(t *testing.T) {
 	})
 	t.Run("another set allowed", func(t *testing.T) {
 		svc, sig := setup(t)
-		setSignedDocumentPolicy(t, svc, []cryptoagility.Name{cryptoagility.Name(types.QuantumAlgorithmMLDSA87)})
+		setKeySignaturePolicy(t, svc, []cryptoagility.Name{cryptoagility.Name(types.QuantumAlgorithmMLDSA87)})
 		_, err := phoneSign(svc, "pq")
 		require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
 		_, err = phoneVerify(svc, "pq", []byte("d"), sig)
@@ -274,7 +275,7 @@ func TestEnforce_PhoneMLDSA(t *testing.T) {
 	})
 	t.Run("in grace", func(t *testing.T) {
 		svc, sig := setup(t)
-		setSignedDocumentPolicy(t, svc, nil, cryptoagility.Retirement{Name: mldsa65, VerifyUntil: time.Now().Add(time.Hour)})
+		setKeySignaturePolicy(t, svc, nil, cryptoagility.Retirement{Name: mldsa65, VerifyUntil: time.Now().Add(time.Hour)})
 		_, err := phoneSign(svc, "pq")
 		require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
 		resp, err := phoneVerify(svc, "pq", []byte("d"), sig)
@@ -283,7 +284,7 @@ func TestEnforce_PhoneMLDSA(t *testing.T) {
 	})
 	t.Run("past grace", func(t *testing.T) {
 		svc, sig := setup(t)
-		setSignedDocumentPolicy(t, svc, nil, cryptoagility.Retirement{Name: mldsa65, VerifyUntil: time.Now().Add(-time.Hour)})
+		setKeySignaturePolicy(t, svc, nil, cryptoagility.Retirement{Name: mldsa65, VerifyUntil: time.Now().Add(-time.Hour)})
 		_, err := phoneVerify(svc, "pq", []byte("d"), sig)
 		require.ErrorIs(t, err, cryptoagility.ErrAlgorithmRetired)
 	})
@@ -291,7 +292,7 @@ func TestEnforce_PhoneMLDSA(t *testing.T) {
 
 // TestEnforce_PhoneMLDSA_KeyIDHelpers: the package-level Sign and Verify ask
 // the crypto policy about a phone's ML-DSA key too. A signature it refuses is
-// not asked of the phone, saved or recorded as a use.
+// not asked of the phone or saved, and is recorded as a denial, never as a use.
 func TestEnforce_PhoneMLDSA_KeyIDHelpers(t *testing.T) {
 	mldsa65 := cryptoagility.Name(types.QuantumAlgorithmMLDSA65)
 	mldsa87 := cryptoagility.Name(types.QuantumAlgorithmMLDSA87)
@@ -331,7 +332,7 @@ func TestEnforce_PhoneMLDSA_KeyIDHelpers(t *testing.T) {
 			require.NoError(t, err)
 			sig, err := xkms.Sign(ctx, kid, []byte("d"), nil)
 			require.NoError(t, err)
-			setSignedDocumentPolicy(t, svc, tc.allowed, tc.retired...)
+			setKeySignaturePolicy(t, svc, tc.allowed, tc.retired...)
 			signs, events := device.signs, len(rec.Events())
 
 			signed, err := xkms.Sign(ctx, kid, []byte("d"), &xkms.SignOptions{BlobCN: "blob"})
@@ -343,7 +344,10 @@ func TestEnforce_PhoneMLDSA_KeyIDHelpers(t *testing.T) {
 				require.ErrorIs(t, err, tc.sign)
 				assert.Nil(t, signed)
 				assert.Equal(t, signs, device.signs, "the phone is not asked to sign")
-				assert.Len(t, rec.Events(), events, "no use is recorded")
+				recorded := rec.Events()
+				require.Len(t, recorded, events+1, "the refusal is one event")
+				assert.Equal(t, audit.OutcomeDeny, recorded[events].Outcome, "no use is recorded")
+				assert.Equal(t, xkms.KeyUseReasonPolicyDenied, recorded[events].Details["reason"])
 				var notFound *store.ErrSignatureNotFound
 				require.ErrorAs(t, savedErr, &notFound, "no signature is saved")
 			}
