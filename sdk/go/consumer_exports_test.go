@@ -25,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/tpm2"
 	webauthn "github.com/jeremyhahn/go-xkms/pkg/webauthn"
 	webauthnhttp "github.com/jeremyhahn/go-xkms/pkg/webauthn/http"
+	pkgxkms "github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
 // sameType fails t unless A and B are the same type.
@@ -41,6 +42,17 @@ func sameFunc(t *testing.T, name string, got, want any) {
 	if reflect.ValueOf(got).Pointer() != reflect.ValueOf(want).Pointer() {
 		t.Errorf("%s is not the internal function", name)
 	}
+}
+
+// TestConsumerExports_SafetyLevel asserts the types of the safety level
+// callback are aliases of the internal ones, so a callback written against
+// the SDK alone is what SetOnSafetyLevel takes.
+func TestConsumerExports_SafetyLevel(t *testing.T) {
+	sameType[SafetyKey, pkgxkms.SafetyKey](t)
+	sameType[SafetyLevelFunc, pkgxkms.SafetyLevelFunc](t)
+
+	var fn SafetyLevelFunc = func(SafetyKey, string) {}
+	new(XKMSService).SetOnSafetyLevel(fn)
 }
 
 // TestConsumerExports_WebAuthn asserts the webauthn and webauthn/http

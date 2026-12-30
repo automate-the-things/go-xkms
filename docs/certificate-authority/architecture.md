@@ -304,7 +304,7 @@ Root CA  (self-signed)
 |---|---|---|
 | Root CA | the intermediates only | DevID v1.10 §5.7 Fig. 7, the owner's root |
 | Intermediate CA (issuing) | TLS leaves, AK, IAK and IDevID certificates | DevID v1.10 §5.7 Fig. 7, the IAK/IDevID issuer |
-| TPM Endorsement CA | EK certificates | EK Credential Profile v2.6 §2.2 (the TPM manufacturer / endorsement issuer role) and §3.2.16 (EKU tcg-kp-EKCertificate) |
+| TPM Endorsement CA | EK certificates | EK Credential Profile v2.7 §2.2 (the TPM manufacturer / endorsement issuer role) and §3.2.16 (EKU tcg-kp-EKCertificate) |
 
 The endorsement intermediate is the identity whose `purpose` is
 `tpm-endorsement`. `Validate` refuses a configuration that selects it as the

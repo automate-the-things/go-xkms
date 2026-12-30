@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/jeremyhahn/go-xkms/pkg/cloudidentity"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -33,15 +34,23 @@ type Config struct {
 	// Required.
 	VaultURL string `yaml:"vault_url" json:"vault_url" mapstructure:"vault_url"`
 
-	// TenantID is the Azure Active Directory tenant ID.
+	// Credentials supplies the bearer token of the requests for keys and for
+	// secrets. When it is set it is the only credential used: TenantID,
+	// ClientID and ClientSecret are ignored, and a source that refuses fails
+	// the operation instead of falling back to them or to
+	// DefaultAzureCredential. The Azure SDK keeps a token until shortly before
+	// it expires; one without an expiry is asked for again for every request.
+	Credentials cloudidentity.Source `yaml:"-" json:"-" mapstructure:"-"`
+
+	// TenantID is the Azure Active Directory tenant ID. Ignored when Credentials is set.
 	// Optional - if not provided, will use DefaultAzureCredential.
 	TenantID string `yaml:"tenant_id,omitempty" json:"tenant_id,omitempty" mapstructure:"tenant_id"`
 
-	// ClientID is the Azure service principal client ID.
+	// ClientID is the Azure service principal client ID. Ignored when Credentials is set.
 	// Optional - if not provided, will use DefaultAzureCredential.
 	ClientID string `yaml:"client_id,omitempty" json:"client_id,omitempty" mapstructure:"client_id"`
 
-	// ClientSecret is the Azure service principal client secret.
+	// ClientSecret is the Azure service principal client secret. Ignored when Credentials is set.
 	// Optional - if not provided, will use DefaultAzureCredential. Decodes
 	// from, and re-encodes to, a plain reference string in YAML/JSON; the
 	// resolved plaintext is sealed into this field's own go-enclave sealed enclave
@@ -100,12 +109,12 @@ func (c *Config) Validate() error {
 		return &errs.Detail{Err: ErrLocalVaultURLNotAllowed, Detail: c.VaultURL}
 	}
 
-	// If service principal credentials are provided, all three must be present
+	// If service principal credentials are provided and used, all three must be present
 	hasClientID := c.ClientID != ""
 	hasClientSecret := c.ClientSecret != nil
 	hasTenantID := c.TenantID != ""
 
-	if hasClientID || hasClientSecret || hasTenantID {
+	if c.Credentials == nil && (hasClientID || hasClientSecret || hasTenantID) {
 		if !hasClientID || !hasClientSecret || !hasTenantID {
 			return &errs.Detail{Err: ErrInvalidConfig, Detail: "tenant_id, client_id, and client_secret must all be provided together"}
 		}
@@ -148,8 +157,8 @@ func (c *Config) String() string {
 		clientSecretMask = "****"
 	}
 
-	return fmt.Sprintf("Azure Key Vault Config{VaultURL: %s, TenantID: %s, ClientID: %s, ClientSecret: %s, Debug: %t}",
-		c.VaultURL, tenantMask, clientIDMask, clientSecretMask, c.Debug)
+	return fmt.Sprintf("Azure Key Vault Config{VaultURL: %s, CredentialSource: %t, TenantID: %s, ClientID: %s, ClientSecret: %s, Debug: %t}",
+		c.VaultURL, c.Credentials != nil, tenantMask, clientIDMask, clientSecretMask, c.Debug)
 }
 
 // isValidVaultURL performs basic validation of Azure Key Vault URL format.
