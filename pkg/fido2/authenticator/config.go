@@ -70,6 +70,10 @@ var (
 	ErrInvalidPINMaxRetries     = errors.New("authenticator: PIN max retries must be positive")
 	ErrNilStorage               = errors.New("authenticator: storage backend is required")
 	ErrInvalidMaxLargeBlobArray = errors.New("authenticator: max large blob array size must be large enough to hold the initial empty array")
+
+	// errResidentKeyRequiredButDisabled is returned by Validate and by
+	// SetRequireResidentKey: every registration would be refused.
+	errResidentKeyRequiredButDisabled = errors.New("authenticator: require-resident-key (RequireResidentKey) needs enable-resident-key (EnableResidentKey) to be true")
 )
 
 // CredentialStorage defines the interface for credential persistence.
@@ -370,6 +374,15 @@ type Config struct {
 	// Default: true
 	EnableResidentKey bool `yaml:"enable-resident-key" json:"enable_resident_key" mapstructure:"enable-resident-key"`
 
+	// RequireResidentKey refuses the creation of a credential that is not
+	// resident (discoverable): authenticatorMakeCredential without the "rk"
+	// option set to true is answered CTAP2_ERR_OPERATION_DENIED before the
+	// user is asked. The request is never changed into a resident one, and
+	// credentials that already exist keep working. It contradicts a false
+	// EnableResidentKey, and Validate refuses the two together.
+	// Default: false
+	RequireResidentKey bool `yaml:"require-resident-key" json:"require_resident_key" mapstructure:"require-resident-key"`
+
 	// EnableCredentialManagement enables credential management commands.
 	// Allows enumeration and deletion of stored credentials.
 	// Default: true
@@ -630,6 +643,10 @@ func (c *Config) Validate() error {
 
 	if c.EnableLargeBlobs && c.MaxLargeBlobArray < minSerializedLargeBlobArray {
 		return ErrInvalidMaxLargeBlobArray
+	}
+
+	if c.RequireResidentKey && !c.EnableResidentKey {
+		return errResidentKeyRequiredButDisabled
 	}
 
 	if c.Storage == nil {

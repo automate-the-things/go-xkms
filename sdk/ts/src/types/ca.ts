@@ -119,10 +119,14 @@ export interface EnrollDeviceRequest {
   tenant_id?: string;
 }
 
+/**
+ * The challenge step of TCG device enrollment. It carries no certificate: the
+ * device recovers the secret from `credential_blob` and `encrypted_secret` with
+ * TPM2_ActivateCredential, and `POST /api/v1/ca/tcg/enroll/complete` takes that
+ * secret with `enrollment_id` and answers with the IAK and IDevID certificates.
+ */
 export interface EnrollDeviceResponse {
-  iak_cert_der: Base64;
-  idevid_cert_der: Base64;
+  enrollment_id: string;
   credential_blob: Base64;
   encrypted_secret: Base64;
-  plain_secret: Base64;
 }

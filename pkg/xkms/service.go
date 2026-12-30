@@ -149,6 +149,9 @@ type XKMSService struct {
 	// rotationJudged, when set by a test, runs after the scheduler has judged
 	// a key due and before the rotation takes the key's claim.
 	rotationJudged func(keyID string)
+	// processClock, when set by a test, is the process clock the rotation
+	// scheduler reads (processNow); nil reads time.Now.
+	processClock func() time.Time
 	// deletionAskedHook, when set by a test, runs after a deletion has read the
 	// key's current version and before it waits for the version lock.
 	deletionAskedHook func(keyID string)
@@ -2180,7 +2183,13 @@ func Sign(ctx context.Context, kid string, data []byte, opts *SignOptions) ([]by
 				signerOpts = opts.PSSOptions
 			}
 
-			sig, err = signer.Sign(nil, digest, signerOpts)
+			if signerOpts.HashFunc() == opts.Hash {
+				sig, err = signHashedMessage(signer, nil, data, digest, signerOpts)
+			} else {
+				// PSSOptions name another hash than the digest's: the
+				// signer decides on the digest, as it always has.
+				sig, err = signer.Sign(nil, digest, signerOpts)
+			}
 		}
 		if err != nil {
 			return err
