@@ -769,7 +769,8 @@ func TestRenewalOrchestrator_ReadsAgainUnderTheClaim(t *testing.T) {
 
 // TestRenewalOrchestrator_LeavesVerifiedFilesAlone: files that are the recorded
 // certificate and its key are not written again to finish their deployment. Only
-// the post hook runs.
+// the post hook runs. On Windows, where a key file is never used again, a
+// replacement is ordered and deployed instead.
 func TestRenewalOrchestrator_LeavesVerifiedFilesAlone(t *testing.T) {
 	a := newTestAuthority(t, 60*24*time.Hour)
 	next, runs, repaired := failedHook(t, a)
@@ -787,9 +788,18 @@ func TestRenewalOrchestrator_LeavesVerifiedFilesAlone(t *testing.T) {
 	require.Len(t, results, 1)
 	require.NoError(t, results[0].Error)
 	assert.True(t, exists(runs), "the hook ran")
+	if runtime.GOOS == "windows" {
+		assert.Equal(t, int64(2), a.issued.Load(), "a replacement is ordered")
+	} else {
+		assert.Equal(t, int64(1), a.issued.Load(), "nothing is ordered")
+	}
 	for path, was := range before {
 		is, err := os.Stat(path)
 		require.NoError(t, err)
+		if runtime.GOOS == "windows" {
+			assert.False(t, os.SameFile(was, is), "%s was not replaced", path)
+			continue
+		}
 		assert.True(t, os.SameFile(was, is), "%s was replaced", path)
 		assert.Equal(t, was.ModTime(), is.ModTime())
 	}
