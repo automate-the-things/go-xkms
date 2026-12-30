@@ -202,6 +202,16 @@ func implementedOCICryptCiphers() []string {
 	return nil
 }
 
+// implementedChannelGroups is the supported set of the channel key-exchange
+// use: empty, as no server or client chooses its TLS group by that use yet,
+// so discovery reports neither a group nor a default for it. The use has a
+// set of its own because a group shares its name with a curve (P-256): the
+// curves of a discovery response are the ones backends hold keys on, not
+// the groups of a channel.
+func implementedChannelGroups() cryptoagility.Set {
+	return cryptoagility.NewSet()
+}
+
 // implementedSuites returns the key-encapsulation suites go-xkms
 // implements: the key release wrap's. Post-quantum and hybrid suites arrive
 // with the rows that add them (contract §2).
@@ -271,7 +281,11 @@ func allowedAlgorithmsUnder(resp *types.AlgorithmsResponse, keys []*cryptoagilit
 	supported := supportedSet(resp)
 	out := &types.AllowedAlgorithms{Tenant: tenant}
 	for _, use := range cryptoagility.Uses() {
-		allowed, err := cryptoagility.Allowed(use, supported, operator, tenantPolicy, nil)
+		useSupported := supported
+		if use == cryptoagility.UseChannelKeyExchange {
+			useSupported = implementedChannelGroups()
+		}
+		allowed, err := cryptoagility.Allowed(use, useSupported, operator, tenantPolicy, nil)
 		if err != nil {
 			return nil, err
 		}

@@ -6,9 +6,12 @@
 package usb
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
 
 // JSON-RPC method names of the password vault verbs: the servicer verbs
@@ -21,16 +24,52 @@ const (
 	methodPasswordVaultRecover      = "PasswordVaultRecover"
 )
 
+// vaultRequest performs a vault verb and decodes its result into resp, or
+// only checks the result when resp is nil. The result must be a JSON object,
+// the empty one included: a missing or null result is no success.
+func (t *Transport) vaultRequest(ctx context.Context, method string, req, resp any) error {
+	var result json.RawMessage
+	if err := t.Request(ctx, method, req, &result); err != nil {
+		return err
+	}
+	if !bytes.HasPrefix(result, []byte("{")) {
+		return &errs.Detail{Err: transport.ErrInvalidResponse, Detail: "the result of " + method + " is not an object"}
+	}
+	if resp == nil {
+		return nil
+	}
+	if err := json.Unmarshal(result, resp); err != nil {
+		return &errs.Detail{Err: transport.ErrInvalidResponse, Detail: "failed to unmarshal response: " + err.Error()}
+	}
+	return nil
+}
+
+// vaultFactorRequest performs a vault verb whose result is an enrolled
+// factor, and refuses a result without one.
+func (t *Transport) vaultFactorRequest(ctx context.Context, method string, req any) (*transport.PasswordVaultEnrollResponse, error) {
+	var resp transport.PasswordVaultEnrollResponse
+	if err := t.vaultRequest(ctx, method, req, &resp); err != nil {
+		return nil, err
+	}
+	if resp.Factor.ID == "" || resp.Factor.Factor == "" {
+		return nil, &errs.Detail{Err: transport.ErrInvalidResponse, Detail: "the result of " + method + " has no factor"}
+	}
+	return &resp, nil
+}
+
 // Password Vault Operations
 //
 // A phone that refuses with a vault error code makes each of these return a
 // *VaultError; a phone that does not serve the verb, an ErrRequestFailed
-// carrying its code and message.
+// carrying its code and message. The phone may ask its user first, so each
+// waits userVerbTimeout for the answer. An answer that is not a complete
+// success is ErrInvalidResponse: these verbs change what opens the vault, and
+// a recovery spends the code it was given.
 
 // PasswordVaultStatus describes the vault of the paired phone's user.
 func (t *Transport) PasswordVaultStatus(ctx context.Context) (*transport.PasswordVaultStatusResponse, error) {
 	var resp transport.PasswordVaultStatusResponse
-	if err := t.Request(ctx, methodPasswordVaultStatus, nil, &resp); err != nil {
+	if err := t.vaultRequest(ctx, methodPasswordVaultStatus, nil, &resp); err != nil {
 		return nil, err
 	}
 	return &resp, nil
@@ -39,34 +78,30 @@ func (t *Transport) PasswordVaultStatus(ctx context.Context) (*transport.Passwor
 // PasswordVaultEnroll enrolls a vault factor. The first enrollment
 // initializes the vault, and only its response carries the recovery code.
 func (t *Transport) PasswordVaultEnroll(ctx context.Context, req *transport.PasswordVaultEnrollRequest) (*transport.PasswordVaultEnrollResponse, error) {
-	var resp transport.PasswordVaultEnrollResponse
-	if err := t.Request(ctx, methodPasswordVaultEnroll, req, &resp); err != nil {
-		return nil, err
-	}
-	return &resp, nil
+	return t.vaultFactorRequest(ctx, methodPasswordVaultEnroll, req)
 }
 
 // PasswordVaultRotate replaces a factor's secret with a new one of the same
 // type.
 func (t *Transport) PasswordVaultRotate(ctx context.Context, req *transport.PasswordVaultRotateRequest) (*transport.PasswordVaultEnrollResponse, error) {
-	var resp transport.PasswordVaultEnrollResponse
-	if err := t.Request(ctx, methodPasswordVaultRotate, req, &resp); err != nil {
-		return nil, err
-	}
-	return &resp, nil
+	return t.vaultFactorRequest(ctx, methodPasswordVaultRotate, req)
 }
 
 // PasswordVaultRemoveFactor removes a vault factor.
 func (t *Transport) PasswordVaultRemoveFactor(ctx context.Context, req *transport.PasswordVaultRemoveFactorRequest) error {
-	return t.Request(ctx, methodPasswordVaultRemoveFactor, req, nil)
+	return t.vaultRequest(ctx, methodPasswordVaultRemoveFactor, req, nil)
 }
 
 // PasswordVaultRecover enrolls a new factor with the one-time recovery code
-// and returns the code that replaces it.
+// and returns the code that replaces it. A result without that code is
+// refused: the caller would be left without a recovery code and not know it.
 func (t *Transport) PasswordVaultRecover(ctx context.Context, req *transport.PasswordVaultRecoverRequest) (*transport.PasswordVaultEnrollResponse, error) {
-	var resp transport.PasswordVaultEnrollResponse
-	if err := t.Request(ctx, methodPasswordVaultRecover, req, &resp); err != nil {
+	resp, err := t.vaultFactorRequest(ctx, methodPasswordVaultRecover, req)
+	if err != nil {
 		return nil, err
 	}
-	return &resp, nil
+	if resp.RecoveryCode == "" {
+		return nil, &errs.Detail{Err: transport.ErrInvalidResponse, Detail: "the result of " + methodPasswordVaultRecover + " has no recovery code"}
+	}
+	return resp, nil
 }

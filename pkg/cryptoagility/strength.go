@@ -136,6 +136,18 @@ var strengthTable = map[Kind]map[Name]int{
 	kindKeyExchangePair: {
 		p384MLKEM768Pair: 192,
 	},
+	// A hybrid group is rated by its stronger half, as a hybrid KEM is
+	// (Strength).
+	KindKeyExchangeGroup: {
+		groupX25519MLKEM768:     192,
+		groupSecP256r1MLKEM768:  192,
+		groupSecP384r1MLKEM1024: 256,
+		groupMLKEM1024:          256,
+		Name(types.CurveX25519): 128,
+		Name(types.CurveP256):   128,
+		Name(types.CurveP384):   192,
+		Name(types.CurveP521):   256,
+	},
 }
 
 // Strength returns the security strength in bits of a name of a kind.

@@ -17,19 +17,17 @@ package server
 
 import (
 	"github.com/jeremyhahn/go-xkms/pkg/backend/awskms"
+	"github.com/jeremyhahn/go-xkms/pkg/cloudidentity"
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // buildAWSKMSPlatformSealer resolves the types.Sealer for the awskms
-// credential strategy. Unlike pkcs11/vault, AWS KMS needs no operator
-// secret this phase of startup could fail to resolve: it authenticates with
-// ambient credentials (IAM role, environment, instance profile), the same
-// "optional -- uses IAM role or environment credentials when absent" mode
-// awskms.Config.AccessKeyID/SecretAccessKey already document, so no
-// AccessKeyID/SecretAccessKey is set here at all -- this call runs before
-// resolveConfigSecrets, so backends.awskms.secret_key is not resolved yet in
-// any case.
+// credential strategy. It authenticates with the credential of the source
+// backends.awskms.credential_source names and with no other
+// (platformSealerSource). The section's static keys are the ordinary
+// backend's: this call runs before resolveConfigSecrets, so secret_key is not
+// resolved yet.
 //
 // The backend gets its own dedicated metadata storage (separate from the
 // general "awskms" backend's, initAWSKMSBackend/backend_awskms.go), but
@@ -38,31 +36,23 @@ import (
 // barrier's own awskms strategy uses when configured: a CMK is not a
 // per-purpose object, so sharing one is deliberate reuse.
 func (s *Server) buildAWSKMSPlatformSealer() (types.Sealer, error) {
-	if s.config.Backends.AWSKMS == nil {
-		return nil, &ErrPlatformStoreStrategyUnavailable{
-			Strategy: "awskms",
-			Reason:   "backends.awskms is not configured",
-		}
+	backendCfg, err := s.awsKMSPlatformSealerConfig()
+	if err != nil {
+		return nil, err
 	}
 
 	metadataStorage, err := s.createStorage("platform-store-awskms")
 	if err != nil {
 		return nil, &ErrStorageCreate{Resource: "platform store awskms storage", Err: err}
 	}
-
-	leases, err := s.clusterLeases()
+	backendCfg.KeyStorage = metadataStorage
+	backendCfg.CertStorage = metadataStorage
+	backendCfg.Leases, err = s.clusterLeases()
 	if err != nil {
 		return nil, err
 	}
 
-	backend, err := awskms.NewBackend(&awskms.Config{
-		Region:      s.config.Backends.AWSKMS.Region,
-		Endpoint:    s.config.Backends.AWSKMS.Endpoint,
-		KeyID:       s.config.Backends.AWSKMS.KeyID,
-		KeyStorage:  metadataStorage,
-		CertStorage: metadataStorage,
-		Leases:      leases,
-	})
+	backend, err := awskms.NewBackend(backendCfg)
 	if err != nil {
 		return nil, err
 	}
@@ -73,4 +63,27 @@ func (s *Server) buildAWSKMSPlatformSealer() (types.Sealer, error) {
 	}
 
 	return &fixedKeyAttrsSealer{inner: backend, attrs: keyAttrs}, nil
+}
+
+// awsKMSPlatformSealerConfig maps backends.awskms and the credential source it
+// names onto the platform sealer's backend configuration, but for the metadata
+// storage.
+func (s *Server) awsKMSPlatformSealerConfig() (*awskms.Config, error) {
+	section := s.config.Backends.AWSKMS
+	if section == nil {
+		return nil, &ErrPlatformStoreStrategyUnavailable{
+			Strategy: "awskms",
+			Reason:   "backends.awskms is not configured",
+		}
+	}
+	source, err := s.platformSealerSource(seal.StrategyAWSKMS, cloudidentity.ProviderAWS, section.CredentialSource)
+	if err != nil {
+		return nil, err
+	}
+	return &awskms.Config{
+		Region:      section.Region,
+		Endpoint:    section.Endpoint,
+		KeyID:       section.KeyID,
+		Credentials: source,
+	}, nil
 }
