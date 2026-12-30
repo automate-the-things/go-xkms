@@ -92,6 +92,10 @@ const (
 	// KindOCICryptCipher: the layer ciphers of the ocicrypt image format
 	// ("AES_256_CTR_HMAC_SHA256", its default).
 	KindOCICryptCipher
+	// KindKeyExchangeGroup: the TLS key-exchange groups of the Go standard
+	// library (crypto/tls CurveID), under TLS's own group names
+	// ("X25519MLKEM768").
+	KindKeyExchangeGroup
 	// kindKeyExchangePair: a hybrid key exchange of an IKE proposal, an
 	// elliptic curve and an ML-KEM parameter set that are both run
 	// ("P-384+ML-KEM-768").
@@ -99,21 +103,31 @@ const (
 )
 
 var kindNames = map[Kind]string{
-	KindKeyAlgorithm:   "key-algorithm",
-	KindCurve:          "curve",
-	KindHash:           "hash",
-	KindSignature:      "signature",
-	KindAEAD:           "aead",
-	KindKeyWrap:        "key-wrap",
-	KindSuite:          "suite",
-	KindLUKS2Cipher:    "luks2-cipher",
-	KindLUKS2KeySize:   "luks2-key-size",
-	KindLUKS2KDF:       "luks2-kdf",
-	KindLUKS2Integrity: "luks2-integrity",
-	KindOCICryptCipher: "ocicrypt-cipher",
+	KindKeyAlgorithm:     "key-algorithm",
+	KindCurve:            "curve",
+	KindHash:             "hash",
+	KindSignature:        "signature",
+	KindAEAD:             "aead",
+	KindKeyWrap:          "key-wrap",
+	KindSuite:            "suite",
+	KindLUKS2Cipher:      "luks2-cipher",
+	KindLUKS2KeySize:     "luks2-key-size",
+	KindLUKS2KDF:         "luks2-kdf",
+	KindLUKS2Integrity:   "luks2-integrity",
+	KindOCICryptCipher:   "ocicrypt-cipher",
+	KindKeyExchangeGroup: "key-exchange-group",
 
 	kindKeyExchangePair: "key-exchange-pair",
 }
+
+// The TLS group names pkg/types has no constant for. A group of one
+// elliptic curve carries the curve's name (types.EllipticCurve).
+const (
+	groupX25519MLKEM768     = "X25519MLKEM768"
+	groupSecP256r1MLKEM768  = "SecP256r1MLKEM768"
+	groupSecP384r1MLKEM1024 = "SecP384r1MLKEM1024"
+	groupMLKEM1024          = "MLKEM1024"
+)
 
 // String returns the kind's name.
 func (k Kind) String() string {
@@ -175,8 +189,9 @@ type Identifier struct {
 	Class Class
 	// OutsideFIPSModule is true when go-xkms implements the primitive
 	// outside the Go Cryptographic Module, so it refuses itself in FIPS
-	// mode (contract §4: ML-KEM-512). It is not an approved list: in a
-	// FIPS build the module refuses non-approved algorithms at run time.
+	// mode (contract §4: ML-KEM-512), and for the one TLS group crypto/tls
+	// does not offer in FIPS mode (X25519). It is not an approved list: in
+	// a FIPS build the module refuses non-approved algorithms at run time.
 	OutsideFIPSModule bool
 }
 
@@ -224,6 +239,13 @@ var identifierTable = func() []Identifier {
 		string(types.WrapRSAOAEPSHA256), string(types.WrapRSAOAEPSHA384),
 		string(types.WrapRSAOAEPSHA512), string(types.WrapRSAAESKWSHA256),
 		string(types.WrapAESKWP), string(types.WrapAES256KWP), string(types.WrapAESGCM))...)
+	t = append(t, entries(KindKeyExchangeGroup, ClassHybrid,
+		groupX25519MLKEM768, groupSecP256r1MLKEM768, groupSecP384r1MLKEM1024)...)
+	t = append(t, entries(KindKeyExchangeGroup, ClassPostQuantum, groupMLKEM1024)...)
+	t = append(t, Identifier{Kind: KindKeyExchangeGroup, Name: Name(types.CurveX25519),
+		Class: ClassClassical, OutsideFIPSModule: true})
+	t = append(t, entries(KindKeyExchangeGroup, ClassClassical,
+		string(types.CurveP256), string(types.CurveP384), string(types.CurveP521))...)
 	return t
 }()
 
