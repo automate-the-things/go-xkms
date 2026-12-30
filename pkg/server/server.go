@@ -18,7 +18,9 @@ import (
 	"context"
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
@@ -3177,15 +3179,20 @@ func (s *Server) ensureTLSServerCert(xkmsCA tlsBootstrapCA, keystoreType types.S
 	if err := s.checkTLSIssuance(xkmsCA, request); err != nil {
 		return &ErrTLSCertOp{Operation: "issue TLS server certificate", Err: err}
 	}
+	// The CA issues for the attributes the key was found under: without any it
+	// asks for an ECDSA P-256 key, which an operator's RSA key is not. An old
+	// certificate stays until there is a key to replace it with.
+	keyAttrs, err := s.claimTLSServerKey(xkmsCA, serverCN, keystoreType)
+	if err != nil {
+		return err
+	}
+	request.KeyAttributes = keyAttrs
 	retired := false
 	if stale {
 		if err := s.retireTLSServerCert(xkmsCA, serverCN, keystoreType); err != nil {
 			return err
 		}
 		retired = true
-	}
-	if err := s.claimTLSServerKey(xkmsCA, serverCN, keystoreType); err != nil {
-		return err
 	}
 
 	s.logger.Info("Issuing TLS server certificate from CA", "cn", serverCN)
@@ -3338,19 +3345,21 @@ func (s *Server) checkTLSIssuance(xkmsCA tlsBootstrapCA, request *ca.Certificate
 // name. Whoever made the key, the record says whose it is, so it is asked for
 // once more: a key service may refuse a second key of the name or answer with
 // the one it has, and another node of this cluster may have been first. A
-// server that takes over keys adopts one that is there.
-func (s *Server) claimTLSServerKey(xkmsCA tlsBootstrapCA, serverCN string, keystoreType types.StoreType) error {
+// server that takes over keys adopts one that is there. It returns the
+// attributes to issue with, which are nil for a backend that cannot tell
+// whose a key is.
+func (s *Server) claimTLSServerKey(xkmsCA tlsBootstrapCA, serverCN string, keystoreType types.StoreType) (*types.KeyAttributes, error) {
 	backend, err := s.tlsServerBackend(xkmsCA, keystoreType)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if _, ok := backend.(types.KeyAdopter); !ok {
-		return nil
+		return nil, nil
 	}
-	owned := false
+	var owned *types.KeyAttributes
 	candidates, err := s.tlsServerKeyCandidates(serverCN)
 	if err == nil {
-		owned, err = s.ownsTLSServerKey(backend, candidates)
+		owned, err = s.ownedTLSServerKey(backend, candidates)
 	}
 	switch {
 	case err != nil && s.takesOverKeys():
@@ -3359,12 +3368,12 @@ func (s *Server) claimTLSServerKey(xkmsCA tlsBootstrapCA, serverCN string, keyst
 		// it finds it and what stands in the way is reported after it.
 		for _, attrs := range candidates {
 			if adopted, err := s.adoptTLSServerKey(xkmsCA, attrs, keystoreType); err == nil && adopted {
-				break
+				return attrs, nil
 			}
 		}
-		return nil
-	case err != nil || owned:
-		return err
+		return nil, nil
+	case err != nil || owned != nil:
+		return owned, err
 	}
 	// External custody is what the providers call a key that has to be found
 	// by its name after its record is lost: where the name is one apart from
@@ -3373,16 +3382,16 @@ func (s *Server) claimTLSServerKey(xkmsCA tlsBootstrapCA, serverCN string, keyst
 	create := tlsServerKeyAttributes(serverCN)
 	create.Custody = types.KeyCustodyModeExternal
 	_, createErr := backend.GenerateECDSA(s.ctx, create)
-	owned, err = s.ownsTLSServerKey(backend, candidates)
+	owned, err = s.ownedTLSServerKey(backend, candidates)
 	switch {
-	case owned:
-		return nil
+	case owned != nil:
+		return owned, nil
 	case err != nil && (createErr == nil || !s.takesOverKeys()):
-		return errors.Join(err, createErr)
+		return nil, errors.Join(err, createErr)
 	case createErr == nil:
 		createErr = backendpkg.ErrKeyNotFound
 	}
-	return &ErrTLSCertOp{Operation: "create TLS server key " + strconv.Quote(serverCN), Err: createErr}
+	return nil, &ErrTLSCertOp{Operation: "create TLS server key " + strconv.Quote(serverCN), Err: createErr}
 }
 
 // errTLSServerKeyChanged reports a TLS server certificate that was issued for
@@ -3415,20 +3424,63 @@ func (s *Server) checkTLSServerKey(xkmsCA tlsBootstrapCA, attrs *types.KeyAttrib
 	return nil
 }
 
-// ownsTLSServerKey reports whether this deployment has a record of a TLS
-// server key under any of candidates; false means that there is no such key.
-// It fails when the key service holds one without a record here: a
-// certificate for it could never be loaded.
-func (s *Server) ownsTLSServerKey(backend xkms.Backend, candidates []*types.KeyAttributes) (bool, error) {
+// ownedTLSServerKey returns the one of candidates under which this deployment
+// has a record of a TLS server key; nil means that there is no such key. It
+// fails when the key service holds one without a record here: a certificate
+// for it could never be loaded. A key service finds a key by its name alone
+// and signs with the algorithm of the attributes, so the candidate has to have
+// the algorithm of the key, and its curve where one of them has.
+func (s *Server) ownedTLSServerKey(backend xkms.Backend, candidates []*types.KeyAttributes) (*types.KeyAttributes, error) {
+	var sameAlgorithm *types.KeyAttributes
+	var other error
 	for _, attrs := range candidates {
-		if owned, err := s.ownsKey(backend, attrs); err != nil || owned {
-			return owned, err
+		if owned, err := s.ownsKey(backend, attrs); err != nil {
+			return nil, err
+		} else if !owned {
+			continue
+		}
+		signer, err := backend.Signer(s.ctx, attrs)
+		switch {
+		case errors.Is(err, backendpkg.ErrNotSupported), errors.Is(err, backendpkg.ErrOperationNotSupported),
+			errors.Is(err, xkms.ErrNotSupported):
+			return attrs, nil
+		case err != nil:
+			return nil, &ErrTLSCertOp{Operation: "load TLS server key " + strconv.Quote(attrs.CN), Err: err}
+		}
+		algorithm := x509.UnknownPublicKeyAlgorithm
+		sameCurve := true
+		switch pub := signer.Public().(type) {
+		case *rsa.PublicKey:
+			algorithm = x509.RSA
+		case ed25519.PublicKey:
+			algorithm = x509.Ed25519
+		case *ecdsa.PublicKey:
+			algorithm = x509.ECDSA
+			sameCurve = attrs.ECCAttributes != nil && attrs.ECCAttributes.Curve == pub.Curve
+		}
+		switch {
+		case algorithm != attrs.KeyAlgorithm:
+			other = &ErrTLSCertOp{
+				Operation: "use TLS server key " + strconv.Quote(attrs.CN),
+				Err: &errs.Detail{
+					Err:    backendpkg.ErrInvalidKeyType,
+					Detail: fmt.Sprintf("the key is %s, which is neither ECDSA nor the algorithm of the CA's key", algorithm),
+				},
+			}
+		case sameCurve:
+			return attrs, nil
+		default:
+			sameAlgorithm = attrs
 		}
 	}
-	return false, nil
+	if sameAlgorithm != nil {
+		return sameAlgorithm, nil
+	}
+	return nil, other
 }
 
-// ownsKey is ownsTLSServerKey for the key attrs names. A lookup that fails
+// ownsKey reports whether this deployment has a record of the key attrs names,
+// and fails where ownedTLSServerKey does. A lookup that fails
 // for another reason than a missing key is an error, but a backend that
 // cannot look a key up counts as having it.
 func (s *Server) ownsKey(backend xkms.Backend, attrs *types.KeyAttributes) (bool, error) {
@@ -3563,9 +3615,9 @@ func (s *Server) operatorTLSServerKeyAttributes(serverCN string) (*types.KeyAttr
 	return attrs, nil
 }
 
-// tlsServerKeyAttributes names the key of the TLS server certificate the way
-// the CA does when it issues for a request without key attributes, as
-// ensureTLSServerCert's is. A software key is stored under all of them, so a
+// tlsServerKeyAttributes names the key the server makes for its TLS
+// certificate, the way the CA does when it issues for a request without key
+// attributes. A software key is stored under all of them, so a
 // lookup by name alone does not find it.
 func tlsServerKeyAttributes(serverCN string) *types.KeyAttributes {
 	return &types.KeyAttributes{
