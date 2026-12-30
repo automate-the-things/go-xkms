@@ -20,6 +20,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -48,6 +49,18 @@ func TestAttestationAppraisal_RefusesANilRequest(t *testing.T) {
 	assert.ErrorIs(t, tr.DeleteAttestationReferenceValues(ctx, nil), wire.ErrNilRequest)
 	_, err = tr.AppraiseAttestationQuote(ctx, nil)
 	assert.ErrorIs(t, err, wire.ErrNilRequest)
+}
+
+// TestAttestationAppraisal_ListOverTheLimitIsNotSent refuses an IMA list over
+// the body limit before any round trip.
+func TestAttestationAppraisal_ListOverTheLimitIsNotSent(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("a list over the limit reached the server")
+	}))
+	defer srv.Close()
+	tr := &Transport{config: transport.DefaultConfig(), httpClient: srv.Client(), baseURL: srv.URL, connected: true}
+	_, err := tr.AppraiseAttestationQuote(t.Context(), &transport.AppraiseAttestationQuoteRequest{IMALog: make([]byte, 3<<20)})
+	assert.ErrorContains(t, err, "the limit is 4194304 bytes")
 }
 
 // TestAttestationAppraisal_NotConnected refuses every method before dialing.
@@ -182,7 +195,8 @@ func TestAttestationAppraisal_RoundTrip(t *testing.T) {
 		},
 		{
 			name: "appraise", status: http.StatusOK,
-			response: `{"id":"r1","platform_class":"tpm","verified":true,"reference_values":"golden","manifest_id":"m1"}`,
+			response: `{"id":"r1","platform_class":"tpm","verified":true,"reference_values":"golden","manifest_id":"m1",` +
+				`"launch_coverage":"since-boot","ima_measurements":{"class":"measured","entries":3},"ima_policy_exceptions":["/var/lib/"]}`,
 			call: func(ctx context.Context, tr *Transport) (any, error) {
 				return tr.AppraiseAttestationQuote(ctx, &transport.AppraiseAttestationQuoteRequest{
 					AKCertificatePEM: []byte("pem"), Quote: []byte("quote"), Signature: []byte("sig"),
@@ -194,6 +208,9 @@ func TestAttestationAppraisal_RoundTrip(t *testing.T) {
 				`"pcrs":{"7":"cGNy"},"reference_values":"golden"}`,
 			want: &transport.AttestationResult{
 				ID: "r1", PlatformClass: "tpm", Verified: true, ReferenceValues: "golden", ManifestID: "m1",
+				LaunchCoverage:      appraisal.LaunchCoverageSinceBoot,
+				IMAMeasurements:     &appraisal.IMAMeasurements{Class: "measured", Entries: 3},
+				IMAPolicyExceptions: []string{"/var/lib/"},
 			},
 		},
 	}

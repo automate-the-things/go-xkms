@@ -477,7 +477,10 @@ type CA struct {
 var _ TrustedCA = (*CA)(nil)
 
 // signatureAlgorithmToName converts an x509.SignatureAlgorithm to a
-// types.SignatureAlgorithmName for use in KeyConfig serialization.
+// types.SignatureAlgorithmName for use in KeyConfig serialization. An unset
+// algorithm stays unset, so that Identity.GetSignatureAlgorithm derives it from
+// the key. One without a name here keeps its number as its name, which no
+// parser knows: signing with it is refused instead of replaced.
 func signatureAlgorithmToName(algo x509.SignatureAlgorithm) types.SignatureAlgorithmName {
 	switch algo {
 	case x509.MD2WithRSA:
@@ -512,9 +515,30 @@ func signatureAlgorithmToName(algo x509.SignatureAlgorithm) types.SignatureAlgor
 		return types.SigECDSAWithSHA512
 	case x509.PureEd25519:
 		return types.SigEd25519
+	case x509.UnknownSignatureAlgorithm:
+		return ""
 	default:
-		return types.SigECDSAWithSHA256
+		return types.SignatureAlgorithmName(algo.String())
 	}
+}
+
+// checkSignatureAlgorithmNames refuses a configured signature algorithm that no
+// parser knows, at any key of the identities. Key attributes cannot carry the
+// name: a misspelled one would become an unset algorithm there, and the CA
+// would sign with the one that fits the key.
+func checkSignatureAlgorithmNames(identities []Identity) error {
+	for i := range identities {
+		for _, key := range identities[i].Keys {
+			if key == nil || key.SignatureAlgorithm == "" {
+				continue
+			}
+			if _, err := types.ParseSignatureAlgorithm(string(key.SignatureAlgorithm)); err != nil {
+				return &errs.Wrapped{Msg: fmt.Sprintf(
+					"signature algorithm %q of CA identity %q", key.SignatureAlgorithm, identities[i].Subject.CommonName), Err: err}
+			}
+		}
+	}
+	return nil
 }
 
 // caConfigToMultiIdentity converts a flat CAConfig to a MultiIdentityCAConfig
@@ -662,6 +686,9 @@ func New(params *Params) (TrustedCA, error) {
 	}
 
 	if err := params.Validate(); err != nil {
+		return nil, err
+	}
+	if err := checkSignatureAlgorithmNames(params.Identity); err != nil {
 		return nil, err
 	}
 
@@ -826,6 +853,10 @@ func NewFromMultiIdentityConfig(mp *MultiIdentityParams) (TrustedCA, error) {
 	if err := mp.Config.Validate(); err != nil {
 		return nil, err
 	}
+	// Before flattening too, which drops every key but the issuing one.
+	if err := checkSignatureAlgorithmNames(mp.Config.Identity); err != nil {
+		return nil, err
+	}
 	// Before flattening: a second root selected as the issuer would be
 	// served in place of the configured offline root.
 	if err := checkSingleOfflineRoot(mp.Config); err != nil {
@@ -921,6 +952,9 @@ func NewHierarchicalCA(mp *MultiIdentityParams) (TrustedCA, error) {
 		return nil, ErrInvalidConfig
 	}
 	if err := mp.Config.Validate(); err != nil {
+		return nil, err
+	}
+	if err := checkSignatureAlgorithmNames(mp.Config.Identity); err != nil {
 		return nil, err
 	}
 	if err := checkSingleOfflineRoot(mp.Config); err != nil {
@@ -1550,6 +1584,25 @@ func (ca *CA) Public() crypto.PublicKey {
 //
 // Thread-safe: Yes
 func (ca *CA) Sign(randReader io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	return ca.signWith(func(signer crypto.Signer) ([]byte, error) {
+		return signer.Sign(randReader, digest, opts)
+	})
+}
+
+// SignMessage implements crypto.MessageSigner: it signs the whole message
+// with the CA's private key. A CA key whose backend hashes the message itself
+// (a phone key) signs only this way; for any other key it is Sign over the
+// message's digest.
+//
+// Thread-safe: Yes
+func (ca *CA) SignMessage(randReader io.Reader, msg []byte, opts crypto.SignerOpts) ([]byte, error) {
+	return ca.signWith(func(signer crypto.Signer) ([]byte, error) {
+		return signMessage(signer, randReader, msg, opts)
+	})
+}
+
+// signWith runs sign on the CA's signer.
+func (ca *CA) signWith(sign func(crypto.Signer) ([]byte, error)) ([]byte, error) {
 	if err := ca.resumeAwaiting(context.Background(), true); err != nil {
 		return nil, err
 	}
@@ -1559,9 +1612,9 @@ func (ca *CA) Sign(randReader io.Reader, digest []byte, opts crypto.SignerOpts) 
 		return nil, &errs.Detail{Err: ErrSigningFailed, Detail: fmt.Sprintf("%v", err)}
 	}
 
-	signature, err := signer.Sign(randReader, digest, opts)
+	signature, err := sign(signer)
 	if err != nil {
-		return nil, &errs.Detail{Err: ErrSigningFailed, Detail: fmt.Sprintf("%v", err)}
+		return nil, &errs.Joined{Lead: ErrSigningFailed, Cause: err}
 	}
 
 	return signature, nil
@@ -1854,6 +1907,29 @@ type passwordScopedSigner struct {
 func (s *passwordScopedSigner) Public() crypto.PublicKey { return s.pub }
 
 func (s *passwordScopedSigner) Sign(r io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	return s.sign(func(signer crypto.Signer) ([]byte, error) {
+		return signer.Sign(r, digest, opts)
+	})
+}
+
+// SignMessage implements crypto.MessageSigner, for a CA key whose backend
+// hashes the message itself (a phone key).
+func (s *passwordScopedSigner) SignMessage(r io.Reader, msg []byte, opts crypto.SignerOpts) ([]byte, error) {
+	return s.sign(func(signer crypto.Signer) ([]byte, error) {
+		return signMessage(signer, r, msg, opts)
+	})
+}
+
+// signMessage is crypto.SignMessage, with no options read as no hash.
+func signMessage(signer crypto.Signer, r io.Reader, msg []byte, opts crypto.SignerOpts) ([]byte, error) {
+	if opts == nil {
+		opts = crypto.Hash(0)
+	}
+	return crypto.SignMessage(signer, r, msg, opts)
+}
+
+// sign opens the CA key, checks it is the pinned one and runs signWith on it.
+func (s *passwordScopedSigner) sign(signWith func(crypto.Signer) ([]byte, error)) ([]byte, error) {
 	signer, owned, err := s.open()
 	defer owned.clear()
 	if err != nil {
@@ -1865,7 +1941,7 @@ func (s *passwordScopedSigner) Sign(r io.Reader, digest []byte, opts crypto.Sign
 	if !ok || !pub.Equal(s.pub) {
 		return nil, ErrCAKeyChanged
 	}
-	return signer.Sign(r, digest, opts)
+	return signWith(signer)
 }
 
 // RootMismatchError reports a root CA key or root certificate whose public
@@ -2185,6 +2261,24 @@ func (ca *CA) initSecondaryKeys(ctx context.Context, identity *Identity) error {
 	return nil
 }
 
+// rootSignatureAlgorithm is the algorithm the root signs itself with. One that
+// a key of keyAlgorithm cannot sign with is refused with ErrInvalidConfig.
+func rootSignatureAlgorithm(root *Identity, keyAlgorithm x509.PublicKeyAlgorithm) (x509.SignatureAlgorithm, error) {
+	sigAlgo, err := root.GetSignatureAlgorithm()
+	if err != nil {
+		return x509.UnknownSignatureAlgorithm, err
+	}
+	signs, err := types.KeyAlgorithmFromSignatureAlgorithm(sigAlgo)
+	if err != nil {
+		return x509.UnknownSignatureAlgorithm, err
+	}
+	if signs != keyAlgorithm {
+		return x509.UnknownSignatureAlgorithm, &errs.Detail{Err: ErrInvalidConfig, Detail: fmt.Sprintf(
+			"signature algorithm %s does not fit the %s key of root %q", sigAlgo, keyAlgorithm, root.Subject.CommonName)}
+	}
+	return sigAlgo, nil
+}
+
 // createRootCertificate generates a self-signed root CA certificate.
 // Must be called with mu held (write lock).
 func (ca *CA) createRootCertificate(ctx context.Context) error {
@@ -2205,6 +2299,13 @@ func (ca *CA) createRootCertificate(ctx context.Context) error {
 		return &errs.Wrapped{Msg: "failed to get root key attributes", Err: err}
 	}
 	defer owned.clear()
+
+	// An algorithm that cannot sign with the root key is refused before a
+	// key or a serial number is made for it.
+	sigAlgo, err := rootSignatureAlgorithm(rootIdentity, attrs.KeyAlgorithm)
+	if err != nil {
+		return &errs.Wrapped{Msg: "failed to determine signature algorithm", Err: err}
+	}
 
 	// Get existing key or generate a new one (idempotent operation). A
 	// pinned root is only ever found, never generated, and is checked
@@ -2229,12 +2330,6 @@ func (ca *CA) createRootCertificate(ctx context.Context) error {
 	serial, err := ca.serialGen.Generate(ctx)
 	if err != nil {
 		return &errs.Wrapped{Msg: "failed to generate serial number", Err: err}
-	}
-
-	// Determine signature algorithm
-	sigAlgo, err := rootIdentity.GetSignatureAlgorithm()
-	if err != nil {
-		return &errs.Wrapped{Msg: "failed to determine signature algorithm", Err: err}
 	}
 
 	// A root is a self-signed CA certificate: a nil Issuer.Certificate makes

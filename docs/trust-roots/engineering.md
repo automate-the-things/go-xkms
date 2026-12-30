@@ -19,7 +19,7 @@
 | `(*DAOStore).CertificatesByPurpose` | `dao_store.go:927` | `truststore.PurposeLister` (`import.go:111`), the interface every reader takes; classifies only, so an anchoring reader refuses `synced` itself |
 | `(*DAOStore).Get`, `GetByPurpose`, `List`, `Delete`, `Page`, `Close` | `dao_store.go:671-1563` | read, filter, list, remove (a tombstone), cursor-page, close |
 | `ClassifyCertificate` | `classify.go:62` | purpose from the certificate's contents |
-| `ParsePurpose`, `IsValidPurpose`, `IsAnchorPurpose` | `types.go:82-96` | the taxonomy checks |
+| `ParsePurpose`, `IsValidPurpose`, `IsAnchorPurpose` | `types.go:88-102` | the taxonomy checks |
 | `Fingerprint` | `truststore.go:116` | lowercase hex SHA-256 of the DER certificate |
 | `(*DAOStore).ApplyRootList(ctx, RootListAuthority, signed)` | `rootlist_dao.go:93` | verifies a signed list and replaces the roots of its purpose; see [architecture.md](architecture.md#signed-trust-root-lists) |
 | `(*DAOStore).RootListPosition`, `RootListPositions` | `rootlist_dao.go:244`, `:257` | the position of the held list of one purpose, or of every held list |
