@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -62,6 +63,14 @@ var (
 	thematicBreak = regexp.MustCompile(`^(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$`)
 	codeFence     = regexp.MustCompile("^(?:(`{3,})[^`]*|(~{3,}).*)$")
 	otherBlock    = regexp.MustCompile(`^(?:#{1,6}(?:[ \t]|$)|\||>)`)
+	// interruptingItem is an item that may start inside a paragraph: it has
+	// text, and a number is 1.
+	interruptingItem = regexp.MustCompile(`^(?:[-*+]|0{0,8}1[.)]) `)
+	// textUnderline makes the text above it a heading or the header of a
+	// table; otherTag may start an HTML block of kind 7. listItems models
+	// neither.
+	textUnderline = regexp.MustCompile(`^(?:=+|-{1,2}|[-: |]*\|[-: |]*)$`)
+	otherTag      = regexp.MustCompile(`^</?[A-Za-z][A-Za-z0-9-]*(?:[ />]|$)`)
 	// htmlBlocks are the HTML blocks that end a paragraph, each with the line
 	// that starts it and the text that ends it, on that line or a later one
 	// (CommonMark 0.31.2 §4.6, kinds 1 to 6). A block tag's ends at a blank
@@ -80,6 +89,11 @@ var (
 	// srcsetDescriptors is what follows the URL of a srcset candidate, up to
 	// the comma that ends the candidate: one in parentheses does not.
 	srcsetDescriptors = regexp.MustCompile(`^(?:[^,(]|\([^)]*\)?)*`)
+	// srcsetDescriptor is one of them. positiveInteger and floatingPoint are
+	// the numbers one may have before its letter.
+	srcsetDescriptor = regexp.MustCompile(`(?:[^\s(]|\([^)]*\)?)+`)
+	positiveInteger  = regexp.MustCompile(`^0*[1-9][0-9]*$`)
+	floatingPoint    = regexp.MustCompile(`^-?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?$`)
 	// commentBreak is a line break inside a sentence: the comment leader of
 	// the next line belongs to the break.
 	commentBreak = regexp.MustCompile(`\s*\n\s*(?://|\*|#|>)*\s*`)
@@ -104,67 +118,202 @@ func referenceFiles(root string) ([]string, error) {
 	return files, err
 }
 
-// listItems returns the items of a page's lists, each with all its lines. An
-// item ends at the next item, nested or not. An indented line belongs to the
-// open item. A line that is not indented belongs to it only where it
-// continues a paragraph: directly after a line of the item's text, and not
-// itself a heading, a table row, a block quote, a code fence, a thematic break
-// or the start of an HTML block. The lines of a code block or an HTML block
-// start no item.
+// listItems returns the items of a page's lists, each with its own lines: a
+// line belongs to the innermost item that holds it. itemReader has the rules.
 func listItems(text string) []string {
-	var items []string
-	open := false              // an item takes lines
-	paragraph := false         // the line before was text of the open item
-	var ends func(string) bool // the last line of the code or HTML block the line is in
-	add := func(line string) {
-		if open {
-			items[len(items)-1] += "\n" + line
-		}
-	}
-	for _, line := range strings.Split(text, "\n") {
-		trimmed := strings.TrimSpace(line)
-		indented := trimmed != line && strings.ContainsAny(line[:1], " \t")
-		if ends != nil {
-			if !open || indented || trimmed == "" {
-				add(trimmed)
-				if ends(trimmed) {
-					ends = nil
-				}
-				continue
-			}
-			// The item ends, and the block in it.
-			ends, open = nil, false
-		}
-		marker := itemMarker.FindString(trimmed)
-		rule := thematicBreak.MatchString(trimmed)
-		block, last := blockStart(trimmed)
-		switch {
-		case trimmed == "":
-			paragraph = false
-		case marker != "" && !rule:
-			items = append(items, trimmed)
-			open, paragraph = true, len(trimmed) > len(marker)
-			continue
-		case rule, block, otherBlock.MatchString(trimmed):
-			open, paragraph = open && indented, false
-			ends = last
-		default:
-			open = open && (indented || paragraph)
-			paragraph = open
-		}
-		add(trimmed)
-	}
-	return items
+	return readItems(text).items
 }
 
-// blockStart reports whether line starts a code block or an HTML block, and
-// returns what finds the last line of that block: nil where that is line
-// itself, as it may be for an HTML block.
+// refusedLines returns the lines of a page that itemReader does not model,
+// each with its number and the reason.
+func refusedLines(text string) []string {
+	return readItems(text).refused
+}
+
+func readItems(text string) *itemReader {
+	r := &itemReader{}
+	for _, line := range strings.Split(text, "\n") {
+		r.read(line)
+	}
+	return r
+}
+
+// openItem is a list item that takes lines.
+type openItem struct {
+	column int // where its text starts
+	index  int // its place in itemReader.items
+}
+
+// itemReader reads the list items of a page line by line, by the part of
+// CommonMark 0.31.2 an index needs.
+//
+// Modelled: items, nested or not, each with the column its text starts at
+// (§5.2). A line indented to that column belongs to the item; one indented
+// less does only where it is text that continues a paragraph. A heading with
+// number signs, a thematic break, a table row that starts with "|", a block
+// quote, a code fence, an HTML block of kinds 1 to 6 and an item each start
+// with at most three spaces of indentation inside the item that holds them.
+// With four or more the line is an indented code example, or text where it
+// continues a paragraph. A tab counts as spaces to the next multiple of four.
+// The lines of a code block or an HTML block start no item, nor do those of a
+// block quote.
+//
+// Refused, with the line in refused: an underlined heading, a table whose
+// rows do not start with "|", a table row directly under text, text directly
+// under a block quote or a table row, a line that starts with any other HTML
+// tag outside a paragraph, and an item whose first line starts another block.
+type itemReader struct {
+	items   []string
+	refused []string
+	line    int        // the number of the line
+	open    []openItem // the innermost is the last
+
+	paragraph bool              // the line before was text of a paragraph
+	boxed     bool              // the line before was a block quote's or a table's
+	bare      bool              // the line before was an item's marker alone
+	ends      func(string) bool // finds the last line of the code or HTML block the line is in
+}
+
+func (r *itemReader) refuse(reason, body string) {
+	r.refused = append(r.refused, fmt.Sprintf("%d: %s: %s", r.line, reason, body))
+}
+
+// add gives a line to the innermost open item.
+func (r *itemReader) add(body string) {
+	if n := len(r.open); n > 0 {
+		r.items[r.open[n-1].index] += "\n" + body
+	}
+}
+
+func (r *itemReader) read(line string) {
+	r.line++
+	line = strings.TrimRight(expandTabs(line), " \r")
+	body := strings.TrimLeft(line, " ")
+	boxed, bare := r.boxed, r.bare
+	r.boxed, r.bare = false, false
+	if body == "" {
+		r.add("")
+		r.paragraph = false
+		if r.ends != nil && r.ends("") {
+			r.ends = nil
+		}
+		if bare { // an item starts with one blank line at most
+			r.open = r.open[:len(r.open)-1]
+		}
+		return
+	}
+	indent := len(line) - len(body)
+	depth, column := 0, 0 // the items the line is indented to
+	for depth < len(r.open) && r.open[depth].column <= indent {
+		column = r.open[depth].column
+		depth++
+	}
+	if r.ends != nil && depth == len(r.open) {
+		r.add(body)
+		if r.ends(line[column:]) {
+			r.ends = nil
+		}
+		return
+	}
+	r.ends = nil // the item ended, and the block in it
+	if indent-column > 3 {
+		r.text(body, depth, boxed, true)
+		return
+	}
+	r.start(body, indent, depth, boxed)
+}
+
+// start reads a line that may start a block inside the first depth items.
+func (r *itemReader) start(body string, indent, depth int, boxed bool) {
+	continues := r.paragraph && depth == len(r.open)
+	marker := itemMarker.FindString(body)
+	block, ends := blockStart(body)
+	switch {
+	case continues && textUnderline.MatchString(body):
+		r.refuse("an underline of text", body)
+		r.add(body)
+		r.paragraph = false
+	case block, thematicBreak.MatchString(body), otherBlock.MatchString(body):
+		if r.paragraph && body[0] == '|' {
+			r.refuse("a table row under text", body)
+		}
+		r.open = r.open[:depth]
+		r.add(body)
+		r.paragraph, r.ends = false, ends
+		r.boxed = body[0] == '|' || body[0] == '>'
+	case marker != "" && (!continues || interruptingItem.MatchString(body)):
+		r.open = r.open[:depth]
+		r.item(body, marker, indent)
+	default:
+		r.text(body, depth, boxed, false)
+	}
+}
+
+// text reads a line that starts no block but a paragraph or, with code, an
+// indented code example.
+func (r *itemReader) text(body string, depth int, boxed, code bool) {
+	if !r.paragraph {
+		switch {
+		case boxed:
+			r.refuse("text under a block quote or a table row", body)
+		case !code && otherTag.MatchString(body):
+			r.refuse("an HTML tag that may start a block", body)
+		}
+		r.open = r.open[:depth]
+		r.paragraph = !code
+	}
+	r.add(body)
+}
+
+// item opens the item whose marker, with the spaces after it, starts body.
+func (r *itemReader) item(body, marker string, indent int) {
+	text := body[len(marker):]
+	width := len(marker)
+	spaces := width - len(strings.TrimRight(marker, " "))
+	block, _ := blockStart(text)
+	switch {
+	case text == "":
+		width++
+		r.bare = true
+	case spaces > 4: // one belongs to the marker, the others to a code example
+		width -= spaces - 1
+		r.refuse("an item that starts with a code example", body)
+	case block, itemMarker.MatchString(text), thematicBreak.MatchString(text), otherBlock.MatchString(text), otherTag.MatchString(text):
+		r.refuse("an item that starts with another block", body)
+	}
+	r.items = append(r.items, body)
+	r.open = append(r.open, openItem{column: indent + width, index: len(r.items) - 1})
+	r.paragraph = text != ""
+}
+
+// expandTabs replaces each tab by the spaces to the next multiple of four.
+func expandTabs(line string) string {
+	var b strings.Builder
+	column := 0
+	for _, c := range line {
+		if c != '\t' {
+			b.WriteRune(c)
+			column++
+			continue
+		}
+		n := 4 - column%4
+		b.WriteString(strings.Repeat(" ", n))
+		column += n
+	}
+	return b.String()
+}
+
+// blockStart reports whether line, without its indentation, starts a code
+// block or an HTML block, and returns what finds the last line of that block:
+// nil where that is line itself, as it may be for an HTML block. The function
+// takes a line with its indentation inside the item that holds the block: a
+// fence that is indented by four spaces ends no code block.
 func blockStart(line string) (bool, func(string) bool) {
 	if m := codeFence.FindStringSubmatch(line); m != nil {
 		fence := m[1] + m[2]
 		return true, func(l string) bool {
-			return len(l) >= len(fence) && strings.Trim(l, fence[:1]) == ""
+			end := strings.TrimLeft(l, " ")
+			return len(l)-len(end) < 4 && len(end) >= len(fence) && strings.Trim(end, fence[:1]) == ""
 		}
 	}
 	for _, b := range htmlBlocks {
@@ -233,7 +382,13 @@ func localPath(ref string) (string, bool) {
 // that cannot be a file of docs/references is returned too: it has no file
 // there.
 func localImages(name, text string) []string {
-	var images []string
+	images, _ := imageSources(name, text)
+	return images
+}
+
+// imageSources returns the images of localImages, and the srcset candidates
+// that are not valid.
+func imageSources(name, text string) (images, invalid []string) {
 	add := func(ref string) {
 		src, local := localPath(strings.TrimSpace(ref))
 		if !local || src == "" {
@@ -250,7 +405,7 @@ func localImages(name, text string) []string {
 	for z := html.NewTokenizer(strings.NewReader(text)); ; {
 		kind := z.Next()
 		if kind == html.ErrorToken { // the end: a string has no other error
-			return images
+			return images, invalid
 		}
 		token := z.Token()
 		start := kind == html.StartTagToken || kind == html.SelfClosingTagToken
@@ -266,44 +421,107 @@ func localImages(name, text string) []string {
 			case a.Key == "src" && img:
 				add(a.Val)
 			case a.Key == "srcset":
-				for _, ref := range srcsetURLs(a.Val) {
+				urls, bad := srcsetURLs(a.Val)
+				for _, ref := range urls {
 					add(ref)
 				}
+				invalid = append(invalid, bad...)
 			}
 		}
 	}
 }
 
-// srcsetURLs returns the URL of each candidate of a srcset, split as the HTML
-// standard does ("Parsing a srcset attribute"): a URL ends at white space, so
-// a comma inside it, as in a data: URL, belongs to it, and one at its end ends
-// the candidate. The descriptors are not checked.
-func srcsetURLs(srcset string) []string {
+// srcsetURLs returns the URL of each valid candidate of a srcset, split as the
+// HTML standard does ("Parsing a srcset attribute"): a URL ends at white space,
+// so a comma inside it, as in a data: URL, belongs to it, and one at its end
+// ends the candidate. invalid has each candidate a browser drops for its
+// descriptors, as written. One with parentheses is in both: the standard keeps
+// them for descriptors to come, so its file is still checked.
+func srcsetURLs(srcset string) (urls, invalid []string) {
 	const space = " \t\n\f\r"
-	var urls []string
 	for {
 		srcset = strings.TrimLeft(srcset, space+",")
 		if srcset == "" {
-			return urls
+			return urls, invalid
 		}
 		end := strings.IndexAny(srcset, space)
 		if end < 0 {
 			end = len(srcset)
 		}
 		ref := strings.TrimRight(srcset[:end], ",")
-		urls = append(urls, ref)
+		descriptors := ""
 		if len(ref) == end { // no comma ended the candidate
-			end += len(srcsetDescriptors.FindString(srcset[end:]))
+			descriptors = srcsetDescriptors.FindString(srcset[end:])
+			end += len(descriptors)
 		}
 		srcset = srcset[end:]
+		valid := validDescriptors(descriptors)
+		if !valid {
+			invalid = append(invalid, strings.Join(strings.Fields(ref+descriptors), " "))
+		}
+		if valid || strings.Contains(descriptors, "(") {
+			urls = append(urls, ref)
+		}
 	}
+}
+
+// validDescriptors reports whether a srcset candidate may have these
+// descriptors: none, one density ("2x"), or one width ("100w"), alone or with
+// one height ("50h"). A width and a height are above zero, a density is not
+// below it.
+func validDescriptors(descriptors string) bool {
+	var width, density, height bool
+	for _, d := range srcsetDescriptor.FindAllString(descriptors, -1) {
+		number, kind := d[:len(d)-1], d[len(d)-1]
+		switch {
+		case kind == 'w' && !width && !density && positiveInteger.MatchString(number):
+			width = true
+		case kind == 'h' && !height && !density && positiveInteger.MatchString(number):
+			height = true
+		case kind == 'x' && !width && !density && !height && floatingPoint.MatchString(number):
+			value, err := strconv.ParseFloat(number, 64)
+			if err != nil || value < 0 {
+				return false
+			}
+			density = true
+		default:
+			return false
+		}
+	}
+	return width || !height
+}
+
+// isHTML reports whether a file is an HTML copy.
+func isHTML(name string) bool {
+	ext := strings.ToLower(path.Ext(name))
+	return ext == ".html" || ext == ".htm"
+}
+
+// srcsetProblems returns the srcset candidates of the HTML copies among files
+// that a browser drops.
+func srcsetProblems(files []string, read func(string) ([]byte, error)) ([]string, error) {
+	var problems []string
+	for _, f := range files {
+		if !isHTML(f) {
+			continue
+		}
+		b, err := read(f)
+		if err != nil {
+			return nil, err
+		}
+		_, invalid := imageSources(f, string(b))
+		for _, candidate := range invalid {
+			problems = append(problems, f+" has the srcset candidate "+strconv.Quote(candidate)+", which is not valid")
+		}
+	}
+	return problems, nil
 }
 
 // copyImages returns the images of each HTML copy among files.
 func copyImages(files []string, read func(string) ([]byte, error)) (map[string][]string, error) {
 	images := map[string][]string{}
 	for _, f := range files {
-		if ext := strings.ToLower(path.Ext(f)); ext != ".html" && ext != ".htm" {
+		if !isHTML(f) {
 			continue
 		}
 		b, err := read(f)
@@ -527,7 +745,8 @@ func TestReferenceIndex_ListsEveryCopy(t *testing.T) {
 }
 
 // TestReferenceIndex_EveryImageIsThere asserts each image an HTML copy shows
-// from its own folder is there and has a digest.
+// from its own folder is there and has a digest, and each srcset candidate is
+// valid.
 func TestReferenceIndex_EveryImageIsThere(t *testing.T) {
 	files, _ := readReferences(t)
 	images, err := copyImages(files, readReference)
@@ -538,8 +757,23 @@ func TestReferenceIndex_EveryImageIsThere(t *testing.T) {
 	if err != nil {
 		t.Fatalf("docs/references/%s: %v", referencesSums, err)
 	}
-	for _, p := range imageProblems(images, files, sums) {
+	invalid, err := srcsetProblems(files, readReference)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range append(imageProblems(images, files, sums), invalid...) {
 		t.Errorf("docs/references: %s", p)
+	}
+}
+
+// TestReferenceIndex_EveryLineIsModelled asserts the indexes hold no structure
+// that itemReader does not read as Markdown does.
+func TestReferenceIndex_EveryLineIsModelled(t *testing.T) {
+	_, indexes := readReferences(t)
+	for folder, text := range indexes {
+		for _, l := range refusedLines(text) {
+			t.Errorf("%s:%s; the gate does not read it, write it another way", path.Join(referencesDir, folder, "README.md"), l)
+		}
 	}
 }
 
@@ -813,6 +1047,166 @@ func TestReferenceIndex_ItemEnds(t *testing.T) {
 		if got := indexEntries(item + block + listed); !got["x.txt"] {
 			t.Errorf("%s: the item after it is no entry", name)
 		}
+	}
+}
+
+// entriesOf returns the sorted names an index has an entry for.
+func entriesOf(text string) []string {
+	var names []string
+	for e := range indexEntries(text) {
+		names = append(names, e)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// TestReferenceIndex_ItemColumns asserts a line belongs to an item only at the
+// column of the item's text, or as text that continues a paragraph.
+func TestReferenceIndex_ItemColumns(t *testing.T) {
+	a, both := []string{"a.txt"}, []string{"a.txt", "x.txt"}
+	for name, c := range map[string]struct {
+		text string
+		want []string
+	}{
+		"comment at one space":        {"- `a.txt`\n <!-- `x.txt` -->\n", a},
+		"paragraph at one space":      {"- `a.txt`\n\n `x.txt`\n", a},
+		"fence at one space":          {"- `a.txt`\n ```\n `x.txt`\n ```\n", a},
+		"wide marker":                 {"-   `a.txt`\n  <!-- `x.txt` -->\n", a},
+		"indented item":               {"  - `a.txt`\n\n  `x.txt`\n", a},
+		"tab after the marker":        {"-\t`a.txt`\n\n  `x.txt`\n", a},
+		"tab before the line":         {"-\t`a.txt`\n\n\t`x.txt`\n", both},
+		"outer item after a nested":   {"- one — two\n  - `a.txt`\n   <!-- `x.txt` -->\n", a},
+		"outer item ends the fence":   {"- one — two\n  - `a.txt`\n    ```\n  `x.txt`\n", a},
+		"outer item after a blank":    {"- one — two\n  - `a.txt`\n\n  `x.txt`\n", a},
+		"text at one space":           {"- `a.txt`,\n `x.txt`\n", both},
+		"nested text at one space":    {"- one — two\n  - `a.txt`,\n `x.txt`\n", both},
+		"number inside a paragraph":   {"- `a.txt`, RFC\n  5246. `x.txt`\n", both},
+		"lone marker in a paragraph":  {"- `a.txt`,\n  *\n`x.txt`\n", both},
+		"number beside the paragraph": {"- `a.txt`,\n5246. `x.txt`\n", a},
+	} {
+		if got := entriesOf(c.text); !slices.Equal(got, c.want) {
+			t.Errorf("%s: entries = %q, want %q", name, got, c.want)
+		}
+		if got := refusedLines(c.text); len(got) != 0 {
+			t.Errorf("%s: refused = %q", name, got)
+		}
+	}
+	if got, want := listItems("-\n\n  `x.txt`\n"), []string{"-\n"}; !slices.Equal(got, want) {
+		t.Errorf("items after a marker and a blank line = %q, want %q", got, want)
+	}
+}
+
+// TestReferenceIndex_CodeExamples asserts a line indented by four spaces
+// inside the item that holds it starts no block: it is code, or text where it
+// continues a paragraph.
+func TestReferenceIndex_CodeExamples(t *testing.T) {
+	const listed = "- `x.txt` — an example\n"
+	a, x, both := []string{"a.txt"}, []string{"x.txt"}, []string{"a.txt", "x.txt"}
+	cases := map[string]struct {
+		text string
+		want []string
+	}{
+		"comment":                    {"    <!--\n" + listed, x},
+		"comment after a tab":        {"\t<!--\n" + listed, x},
+		"comment, spaces and a tab":  {"  \t<!--\n" + listed, x},
+		"comment at three spaces":    {"   <!--\n" + listed, nil},
+		"block tag":                  {"    <div>\n" + listed, x},
+		"fence":                      {"    ```\n" + listed, x},
+		"fence in an item":           {"- `a.txt` — one\n\n      ```\n  " + listed, both},
+		"item":                       {"    " + listed, nil},
+		"item in an item":            {"- `a.txt` — one\n\n      " + listed, a},
+		"fence that ends no block":   {"```\n    ```\n" + listed + "```\n", nil},
+		"tab before that fence":      {"- `a.txt` — one\n  ```\n\t  ```\n  " + listed + "  ```\n", a},
+		"text at the item's column":  {"- `a.txt` — one\n\n      two\n`x.txt`\n", a},
+		"fence at the item's column": {"- `a.txt` — one\n  - two\n\n    ```\n    " + listed + "    ```\n", a},
+	}
+	for _, block := range []string{"<!-- two", "<div>", "```", "- two", "1. two", "---", "# two", "| two |", "> two"} {
+		cases["in a paragraph: "+block] = struct {
+			text string
+			want []string
+		}{"- `a.txt`,\n      " + block + "\n`x.txt`\n", both}
+	}
+	for name, c := range cases {
+		if got := entriesOf(c.text); !slices.Equal(got, c.want) {
+			t.Errorf("%s: entries = %q, want %q", name, got, c.want)
+		}
+		if got := refusedLines(c.text); len(got) != 0 {
+			t.Errorf("%s: refused = %q", name, got)
+		}
+	}
+}
+
+// TestReferenceIndex_RefusesUnmodelledLines asserts a structure itemReader
+// does not model is named with its line.
+func TestReferenceIndex_RefusesUnmodelledLines(t *testing.T) {
+	for text, want := range map[string]string{
+		"- `a.txt`\n  ===\n`x.txt`\n":      "2: an underline of text: ===",
+		"- `a.txt`\n  -\n`x.txt`\n":        "2: an underline of text: -",
+		"one | two\n--- | ---\n":           "2: an underline of text: --- | ---",
+		"- `a.txt`\n| `x.txt` |\n":         "2: a table row under text: | `x.txt` |",
+		"| one |\n|---|\ntwo\n":            "3: text under a block quote or a table row: two",
+		"- `a.txt`\n  > one\n`x.txt`\n":    "3: text under a block quote or a table row: `x.txt`",
+		"> one\n      two\n":               "2: text under a block quote or a table row: two",
+		"one\n\n<span>\n- `x.txt`\n":       "3: an HTML tag that may start a block: <span>",
+		"</a>\n- `x.txt`\n":                "1: an HTML tag that may start a block: </a>",
+		"-      `x.txt`\n":                 "1: an item that starts with a code example: -      `x.txt`",
+		"- - `x.txt`\n":                    "1: an item that starts with another block: - - `x.txt`",
+		"- <!-- one\n  - `x.txt`\n  -->\n": "1: an item that starts with another block: - <!-- one",
+		"- ```\n  - `x.txt`\n  ```\n":      "1: an item that starts with another block: - ```",
+		"- `a.txt`\n- > one\n":             "2: an item that starts with another block: - > one",
+		"- <span>\n  - `x.txt`\n":          "1: an item that starts with another block: - <span>",
+	} {
+		if got := refusedLines(text); len(got) == 0 || got[0] != want {
+			t.Errorf("refused lines of %q = %q, want %q first", text, got, want)
+		}
+	}
+	const modelled = "> one\n> two\n\n# Three\n\n| a | b |\n|---|---|\n| c | d |\n\n<https://example.org/> <br>\n---\n" +
+		"- `a.txt` — one <br>\n<br> two\n\n  > three\n\n  - four\n    1. five\n\n  <!--\n  <span>\n  -->\n\n      <span>\n"
+	if got := refusedLines(modelled); len(got) != 0 {
+		t.Errorf("refused lines of a modelled page = %q", got)
+	}
+}
+
+// TestReferenceIndex_SrcsetDescriptors asserts a srcset candidate with
+// descriptors a browser does not take is no image of the page and is named as
+// a problem.
+func TestReferenceIndex_SrcsetDescriptors(t *testing.T) {
+	for descriptors, valid := range map[string]bool{
+		"": true, "2x": true, "1.5x": true, ".5x": true, "1e3x": true, "0x": true, "-0x": true,
+		"100w": true, "0100w": true, "100w 50h": true, "50h  100w": true,
+		"2q": false, "2": false, "x": false, "w": false, "2X": false, "2 x": false,
+		"1.x": false, "+1x": false, "-1x": false, "1e999x": false, "NaNx": false, "0x1x": false,
+		"0w": false, "1.5w": false, "-1w": false, "+1w": false, "100w 0h": false,
+		"50h": false, "2x 2x": false, "100w 100w": false, "100w 50h 50h": false,
+		"2x 100w": false, "100w 2x": false, "2x 50h": false, "50h 2x": false, "100w 2q": false,
+	} {
+		candidate := strings.TrimSpace("large.png " + descriptors)
+		pages := map[string]string{"b.html": `<img srcset="` + candidate + `, small.png 1x">`}
+		read := func(f string) ([]byte, error) { return []byte(pages[f]), nil }
+		images, problems := []string{"large.png", "small.png"}, []string(nil)
+		if !valid {
+			images = images[1:]
+			problems = []string{`b.html has the srcset candidate "` + strings.Join(strings.Fields(candidate), " ") + `", which is not valid`}
+		}
+		if got := localImages("b.html", pages["b.html"]); !slices.Equal(got, images) {
+			t.Errorf("images with descriptors %q = %q, want %q", descriptors, got, images)
+		}
+		got, err := srcsetProblems([]string{"a.txt", "b.html"}, read)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got, problems) {
+			t.Errorf("problems with descriptors %q = %q, want %q", descriptors, got, problems)
+		}
+	}
+
+	// The standard keeps parentheses for descriptors to come.
+	if _, invalid := imageSources("b.html", `<img srcset="one.png (a, b.png) 1x, two.png">`); !slices.Equal(invalid, []string{"one.png (a, b.png) 1x"}) {
+		t.Errorf("invalid candidates = %q", invalid)
+	}
+	unread := func(string) ([]byte, error) { return nil, fs.ErrNotExist }
+	if _, err := srcsetProblems([]string{"gone.html"}, unread); err == nil {
+		t.Error("a copy that cannot be read has no error")
 	}
 }
 
