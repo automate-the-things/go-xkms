@@ -16,9 +16,7 @@ package xkms
 import (
 	"context"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
-	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	tpmpolicy "github.com/jeremyhahn/go-xkms/pkg/tpm2/policy"
 	"github.com/jeremyhahn/go-xkms/pkg/tpm2/vtpm"
 )
@@ -50,8 +48,8 @@ func (s *XKMSService) tenantTPMService(ctx context.Context, op, tenantID string)
 	if tenantID == "" {
 		return nil, ErrTenantIDRequired
 	}
-	if !qrdbsdk.IdentityIsSystemTenant(auth.GetIdentity(ctx)) {
-		return nil, refuseTenant(ctx, op, tenantID)
+	if err := requirePlatformScope(ctx, op, tenantID); err != nil {
+		return nil, err
 	}
 	svc := s.tpmPolicies.load()
 	if svc == nil {

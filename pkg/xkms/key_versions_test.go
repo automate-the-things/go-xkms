@@ -61,7 +61,7 @@ func genKey(t *testing.T, svc *XKMSService, tenant, keyID, algorithm string, siz
 // scope) for the system tenant.
 func ctxFor(tenant string) context.Context {
 	if tenant == "" {
-		return context.Background()
+		return systemCtx()
 	}
 	return identityCtx(tenant)
 }
@@ -505,7 +505,7 @@ func TestRotateScopeKeys_RotatesOnlyTheTargetTenant(t *testing.T) {
 	require.Len(t, resp.Results, 1)
 	assert.Equal(t, uint32(2), resp.Results[0].KeyVersion)
 
-	_, err = svc.RotateScopeKeys(context.Background(), nil)
+	_, err = svc.RotateScopeKeys(systemCtx(), nil)
 	assert.ErrorIs(t, err, ErrNilRequest)
 }
 
@@ -534,7 +534,7 @@ func TestRotateScopeKeys_SkipsPinnedAndCertifiedKeys(t *testing.T) {
 	saveCert(t, svc, "tls")
 	saveCert(t, svc, "software:signing:ecdsa:web")
 
-	resp, err := svc.RotateScopeKeys(context.Background(), &transport.RotateScopeKeysRequest{})
+	resp, err := svc.RotateScopeKeys(systemCtx(), &transport.RotateScopeKeysRequest{})
 	require.NoError(t, err)
 	assert.Equal(t, 1, resp.Rotated)
 	assert.Equal(t, 3, resp.Skipped)
@@ -564,7 +564,7 @@ func TestRotateScopeKeys_CertificateListingFails(t *testing.T) {
 	svc := setupDeriveService(t)
 	svc.backends["mock"] = store
 
-	resp, err := svc.RotateScopeKeys(context.Background(), &transport.RotateScopeKeysRequest{})
+	resp, err := svc.RotateScopeKeys(systemCtx(), &transport.RotateScopeKeysRequest{})
 	require.NoError(t, err)
 	var failed []transport.KeyRotationResult
 	for _, r := range resp.Results {
@@ -651,7 +651,7 @@ func TestSeal_RecordsAndUsesTheSealingKeyVersion(t *testing.T) {
 	newer := sealAs(t, svc, "", "sealer", []byte("newer"))
 	assert.Equal(t, uint32(2), newer.KeyVersion)
 
-	opened, err := svc.Unseal(context.Background(), &transport.UnsealRequest{
+	opened, err := svc.Unseal(systemCtx(), &transport.UnsealRequest{
 		Backend: "software", KeyID: "sealer", Ciphertext: blob.Ciphertext, Nonce: blob.Nonce, Tag: blob.Tag, KeyVersion: blob.KeyVersion,
 	})
 	require.NoError(t, err)
@@ -811,7 +811,7 @@ func TestFindKeyAttributes(t *testing.T) {
 // a nil request, a missing key, version 0, and no store.
 func TestSetKeyVersionState_Errors(t *testing.T) {
 	svc := setupDeriveService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 	genKey(t, svc, "", "k", "ecdsa", 0)
 
 	_, err := svc.EnableKeyVersion(ctx, nil)

@@ -315,6 +315,6 @@ func TestSeal_TenantCallerRefusedOnUnboundTPM2Sealing(t *testing.T) {
 	assert.Nil(t, sealer.lastUnsealOpts)
 
 	// The platform still seals on TPM 2.0.
-	_, err = svc.Seal(context.Background(), &transport.SealRequest{Backend: "tpm2", Data: []byte("secret")})
+	_, err = svc.Seal(systemCtx(), &transport.SealRequest{Backend: "tpm2", Data: []byte("secret")})
 	require.NoError(t, err)
 }

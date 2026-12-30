@@ -500,7 +500,7 @@ func TestIssueCertificate_CAError(t *testing.T) {
 func TestRevokeCertificate_Success(t *testing.T) {
 	ca := &mockCA{}
 	svc := setupServiceWithCA(t, ca)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.RevokeCertificate(ctx, &transport.RevokeCertificateRequest{
 		SerialNumber: "abcdef01",
@@ -517,7 +517,7 @@ func TestRevokeCertificate_Success(t *testing.T) {
 func TestRevokeCertificate_NilRequest(t *testing.T) {
 	ca := &mockCA{}
 	svc := setupServiceWithCA(t, ca)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.RevokeCertificate(ctx, nil)
 	assert.Nil(t, resp)
@@ -527,7 +527,7 @@ func TestRevokeCertificate_NilRequest(t *testing.T) {
 func TestRevokeCertificate_EmptySerial(t *testing.T) {
 	ca := &mockCA{}
 	svc := setupServiceWithCA(t, ca)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.RevokeCertificate(ctx, &transport.RevokeCertificateRequest{
 		SerialNumber: "",
@@ -540,7 +540,7 @@ func TestRevokeCertificate_EmptySerial(t *testing.T) {
 func TestRevokeCertificate_InvalidSerialFormat(t *testing.T) {
 	ca := &mockCA{}
 	svc := setupServiceWithCA(t, ca)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.RevokeCertificate(ctx, &transport.RevokeCertificateRequest{
 		SerialNumber: "xyz-not-hex",
@@ -553,7 +553,7 @@ func TestRevokeCertificate_InvalidSerialFormat(t *testing.T) {
 func TestRevokeCertificate_WithHexPrefix(t *testing.T) {
 	ca := &mockCA{}
 	svc := setupServiceWithCA(t, ca)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.RevokeCertificate(ctx, &transport.RevokeCertificateRequest{
 		SerialNumber: "0xabcdef",
@@ -568,7 +568,7 @@ func TestRevokeCertificate_WithHexPrefix(t *testing.T) {
 func TestRevokeCertificate_WithUpperHexPrefix(t *testing.T) {
 	ca := &mockCA{}
 	svc := setupServiceWithCA(t, ca)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.RevokeCertificate(ctx, &transport.RevokeCertificateRequest{
 		SerialNumber: "0Xabcdef",
@@ -581,7 +581,7 @@ func TestRevokeCertificate_WithUpperHexPrefix(t *testing.T) {
 
 func TestRevokeCertificate_NoCA(t *testing.T) {
 	svc := setupServiceWithCA(t, nil)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.RevokeCertificate(ctx, &transport.RevokeCertificateRequest{
 		SerialNumber: "abcdef01",
@@ -594,7 +594,7 @@ func TestRevokeCertificate_CAError(t *testing.T) {
 	caErr := errors.New("ca: revocation failed")
 	ca := &mockCA{revokeErr: caErr}
 	svc := setupServiceWithCA(t, ca)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.RevokeCertificate(ctx, &transport.RevokeCertificateRequest{
 		SerialNumber: "abcdef01",
