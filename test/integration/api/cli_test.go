@@ -16,10 +16,8 @@
 package integration
 
 import (
-	"bytes"
 	"fmt"
 	"os"
-	"os/exec"
 	"strings"
 	"testing"
 )
@@ -33,15 +31,7 @@ func execCLI(t *testing.T, cfg *TestConfig, args ...string) (string, string, err
 		"--tls-ca", getEnv("KEYSTORE_TLS_CA", "/etc/xkms/certs/ca.crt")}
 	allArgs = append(allArgs, clientCertArgs()...)
 	allArgs = append(allArgs, args...)
-	cmd := exec.Command(cfg.CLIBinPath, allArgs...)
-
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-
-	err := cmd.Run()
-
-	return stdout.String(), stderr.String(), err
+	return runCLIBinary(t, cfg, allArgs...)
 }
 
 // TestCLIVersion tests the CLI version command
