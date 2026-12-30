@@ -101,8 +101,9 @@ var tls13PSSSchemes = []struct {
 // still make a salt a TLS 1.3 peer refuses, so only a signature tells.
 //
 // The profile is read once for each transport and cached with the capabilities
-// it is built from (see cachedCaps). A device error is returned and leaves
-// nothing cached: the next call asks again. The caller owns the result.
+// it is built from (see cachedCaps); callers that find no profile wait for the
+// one that reads it. A device error is returned and leaves nothing cached: the
+// next call asks again. The caller owns the result.
 func (tpm *TPM2) SignatureProfile() (*SignatureProfile, error) {
 	// Every command runs on one pinned transport: the profile never combines
 	// two TPMs, and the test key is flushed on the TPM that made it.
@@ -115,11 +116,16 @@ func (tpm *TPM2) SignatureProfile() (*SignatureProfile, error) {
 	if cached := entry.profile.Load(); cached != nil {
 		return cached.clone(), nil
 	}
+	tpm.fillMu.Lock()
+	defer tpm.fillMu.Unlock()
+	if cached := entry.profile.Load(); cached != nil {
+		return cached.clone(), nil
+	}
 
 	caps := entry.caps
 	profile := &SignatureProfile{Hashes: caps.hashIDs(), Curves: caps.curveIDs()}
 	if caps.SupportsAlgorithm(tpm2.TPMAlgRSA) {
-		if profile.RSAKeyBits, err = tpm.rsaKeyBitsOn(t); err != nil {
+		if profile.RSAKeyBits, err = tpm.fillRSAKeyBits(t); err != nil {
 			return nil, err
 		}
 		if hash, keyBits, ok := pssTestParameters(caps, profile.RSAKeyBits); ok {

@@ -23,7 +23,9 @@ import (
 	"math/big"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/go-tpm/tpm2"
 	"github.com/stretchr/testify/assert"
@@ -491,6 +493,106 @@ func TestCapabilityReads_ShareOneRead(t *testing.T) {
 		assert.False(t, fips)
 		assert.Len(t, device.sent, read+1, "the FIPS mode takes one command, once")
 	}
+}
+
+// slowDevice takes a moment for each command, so that concurrent callers find
+// the caches cold, and fails its first TPM2_CreatePrimary commands. It counts
+// what a second probe would add.
+type slowDevice struct {
+	*profileDevice
+	refusals int
+}
+
+func (d *slowDevice) Send(cmd []byte) ([]byte, error) {
+	time.Sleep(time.Millisecond)
+	if d.refusals > 0 && tpm2.TPMCC(binary.BigEndian.Uint32(cmd[6:10])) == tpm2.TPMCCCreatePrimary {
+		d.refusals--
+		return profileResponse(tpm2.TPMRCObjectMemory, nil), nil
+	}
+	return d.profileDevice.Send(cmd)
+}
+
+// TestCapabilityReads_ConcurrentCallersShareOneRead: callers that find the
+// caches cold at the same time cause one read of the device between them. A
+// read that failed is one caller's error, and the next caller reads again.
+func TestCapabilityReads_ConcurrentCallersShareOneRead(t *testing.T) {
+	const callers = 16
+	for name, refusals := range map[string]int{"first read succeeds": 0, "first read fails": 1} {
+		t.Run(name, func(t *testing.T) {
+			device := &slowDevice{profileDevice: fullProfileDevice(), refusals: refusals}
+			tpm := bareTPM(serialise(device))
+
+			start := make(chan struct{})
+			var failed atomic.Int32
+			var entries sync.Map
+			var wg sync.WaitGroup
+			for range callers {
+				wg.Go(func() {
+					<-start
+					if profile, err := tpm.SignatureProfile(); err != nil {
+						assert.ErrorIs(t, err, tpm2.TPMRCObjectMemory)
+						failed.Add(1)
+					} else {
+						assert.True(t, profile.RSAPSS)
+					}
+				})
+				wg.Go(func() {
+					<-start
+					caps, err := tpm.Capabilities()
+					assert.NoError(t, err)
+					entries.Store(caps, true)
+				})
+				wg.Go(func() {
+					<-start
+					assert.Equal(t, []int{2048, 3072}, tpm.SupportedRSAKeyBits())
+				})
+				wg.Go(func() {
+					<-start
+					_, err := tpm.IsFIPS140_2()
+					assert.NoError(t, err)
+				})
+			}
+			close(start)
+			wg.Wait()
+
+			assert.EqualValues(t, refusals, failed.Load(), "a failed read is the error of the caller that made it")
+			shared := 0
+			entries.Range(func(any, any) bool { shared++; return true })
+			assert.Equal(t, 1, shared, "callers got capabilities from different reads")
+			sent := map[tpm2.TPMCC]int{}
+			for _, cc := range device.sent {
+				sent[cc]++
+			}
+			assert.Equal(t, 1, sent[tpm2.TPMCCCreatePrimary], "test keys made")
+			assert.Equal(t, 1, sent[tpm2.TPMCCSign], "test signatures")
+			assert.Equal(t, 1, sent[tpm2.TPMCCFlushContext], "test keys flushed")
+			assert.Equal(t, 3, sent[tpm2.TPMCCGetCapability], "algorithms, curves and FIPS mode")
+			assert.Equal(t, len(definedRSAKeyBits), sent[tpm2.TPMCCTestParms], "RSA sizes")
+		})
+	}
+}
+
+// TestIsFIPS140_2_ConcurrentCallersShareOneRead: with the capabilities already
+// cached nothing but the FIPS mode is left to read, and it is read once.
+func TestIsFIPS140_2_ConcurrentCallersShareOneRead(t *testing.T) {
+	device := &slowDevice{profileDevice: fullProfileDevice()}
+	tpm := bareTPM(serialise(device))
+	_, err := tpm.Capabilities()
+	require.NoError(t, err)
+	read := len(device.sent)
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Go(func() {
+			<-start
+			_, err := tpm.IsFIPS140_2()
+			assert.NoError(t, err)
+		})
+	}
+	close(start)
+	wg.Wait()
+	assert.Len(t, device.sent, read+1)
 }
 
 // TestSupportedRSAKeyBits_DeviceErrorIsNotCached: sizes a failing device did
