@@ -39,7 +39,9 @@ func TestTransparencyLog_OverTheNode(t *testing.T) {
 	xkms.Reset()
 	defer xkms.Reset()
 
-	s, err := New(reproCA793Config(t, t.TempDir()))
+	cfg := reproCA793Config(t, t.TempDir())
+	cfg.Auth.EnableRBAC = true
+	s, err := New(cfg)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = s.Shutdown() })
 	svc := s.XKMSService()
@@ -81,7 +83,9 @@ func TestTransparencyLog_CAIssuances(t *testing.T) {
 	xkms.Reset()
 	defer xkms.Reset()
 
-	s, err := New(reproCA793Config(t, t.TempDir()))
+	cfg := reproCA793Config(t, t.TempDir())
+	cfg.Auth.EnableRBAC = true
+	s, err := New(cfg)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = s.Shutdown() })
 	svc := s.XKMSService()
@@ -124,6 +128,7 @@ func TestTransparencyLog_TenantsOverTheNode(t *testing.T) {
 	defer xkms.Reset()
 
 	cfg := reproCA793Config(t, t.TempDir())
+	cfg.Auth.EnableRBAC = true
 	cfg.Barrier = config.BarrierConfig{Enabled: true, Strategy: "none"}
 	s, err := New(cfg)
 	require.NoError(t, err)
