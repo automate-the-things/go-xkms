@@ -59,9 +59,13 @@ func (h *BootstrapHandlers) ShowKeysHandler(w http.ResponseWriter, r *http.Reque
 }
 
 // writeBootstrapError maps trust-bootstrap listener failures onto HTTP
-// status codes. An unenabled listener is a deployment shape, not a caller
-// mistake, so it reports 503 rather than 500.
+// status codes. A call with no caller identity is the caller's error, 401, and
+// is not logged as a server failure. An unenabled listener is a deployment
+// shape, not a caller mistake, so it reports 503 rather than 500.
 func (h *BootstrapHandlers) writeBootstrapError(w http.ResponseWriter, err error) {
+	if writeUnauthenticated(w, err) {
+		return
+	}
 	if errors.Is(err, xkms.ErrBootstrapListenerNotEnabled) {
 		writeError(w, err, http.StatusServiceUnavailable)
 		return
