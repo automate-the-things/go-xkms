@@ -199,6 +199,15 @@ backends:
 key that it made, took over or imported. A version that the vault's rotation
 policy or somebody else adds is not used. Rotate the key through the server.
 
+**Rotating the TLS key.** With any key store, a rotation through the server
+makes a new key, `<tls.server_cn>--v2` at the first rotation. A running server
+keeps its certificate and the old key. At its next start it issues a certificate
+for the new key and uses that one. Restart every node after a rotation, and
+disable or retire the old version only then. In a cluster whose CA key is in the
+replicated key store, a rotation does not change the TLS key. The number of the
+current version is in the data directory: after a wipe the server starts again
+with the key named `<tls.server_cn>`.
+
 **An offline root.** The server has the root's certificate and never its key.
 The issuing CA below it is new after each wipe and waits for your signature.
 

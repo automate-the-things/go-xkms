@@ -463,6 +463,10 @@ type Server struct {
 	// initializeKeyVersionStore.
 	keyVersions *keyversion.Store
 
+	// tlsServerKey is the backend name of the TLS server key version in use.
+	// See useCurrentTLSServerKey.
+	tlsServerKey atomic.Pointer[string]
+
 	// trustRoots is the persisted, purpose-classified trust-root store:
 	// served as the trust_roots module verbs and appraised over by the
 	// attestation verifiers. See initializeTrustRootStore.
@@ -3105,11 +3109,14 @@ type tlsBootstrapCA interface {
 // without requiring pre-generated cert/key files.
 func (s *Server) ensureTLSServerCert(xkmsCA tlsBootstrapCA, keystoreType types.StoreType) error {
 	serverCN := s.config.TLS.ServerCN
+	if err := s.useCurrentTLSServerKey(xkmsCA, serverCN, keystoreType); err != nil {
+		return err
+	}
 
 	// Build key attributes for the TLS server cert using the CA identity's store type
 	identity := s.config.CA.Identity[s.config.CA.SelectedCA]
 	attrs := &types.KeyAttributes{
-		CN:        serverCN,
+		CN:        s.tlsServerKeyName(serverCN),
 		StoreType: keystoreType,
 		KeyType:   types.KeyTypeTLS,
 	}
@@ -3277,6 +3284,49 @@ func (s *Server) tlsServerBackend(xkmsCA tlsBootstrapCA, keystoreType types.Stor
 	return nil, &ErrBackendNotAvailable{Backend: string(keystoreType), Purpose: "TLS cert storage"}
 }
 
+// useCurrentTLSServerKey makes the server use the version of its TLS key that
+// is current in the key-version record. XKMSService.RotateKey leaves the key
+// tls.server_cn names as it is, makes another backend key and records that one
+// as current. A record is about a backend the service rotates keys in, so the
+// replicated keystore of a cluster CA, which is none, holds version 1 alone.
+//
+// The version is looked up here once, and the certificate is stored and loaded
+// for that one: a rotation in between would leave the listener without a
+// certificate until the next issuance.
+func (s *Server) useCurrentTLSServerKey(xkmsCA tlsBootstrapCA, serverCN string, keystoreType types.StoreType) error {
+	name := serverCN
+	if s.keyVersions != nil {
+		backend, err := s.tlsServerBackend(xkmsCA, keystoreType)
+		if err != nil {
+			return err
+		}
+		for backendName, registered := range s.backends {
+			if registered != backend {
+				continue
+			}
+			record, _, err := s.keyVersions.Load(s.ctx, "", backendName, serverCN)
+			if err != nil {
+				return &ErrTLSCertOp{Operation: "read the current version of TLS server key " + strconv.Quote(serverCN), Err: err}
+			}
+			name = keyversion.Name(serverCN, record.Current)
+			break
+		}
+	}
+	s.tlsServerKey.Store(&name)
+	return nil
+}
+
+// tlsServerKeyName returns the backend name of the key the TLS server
+// certificate is for, under which the backend holds the certificate too. The
+// subject of the certificate, and its name in the CA's certStore, stay
+// serverCN.
+func (s *Server) tlsServerKeyName(serverCN string) string {
+	if name := s.tlsServerKey.Load(); name != nil {
+		return *name
+	}
+	return serverCN
+}
+
 // adoptTLSServerKey writes back the lost metadata record of the key attrs
 // names. A remote key service keeps that key through a wipe of the data
 // directory and issuance would find it there by name, but the TLS certificate
@@ -3342,14 +3392,17 @@ func (s *Server) checkTLSIssuance(xkmsCA tlsBootstrapCA, request *ca.Certificate
 // once more: a key service may refuse a second key of the name or answer with
 // the one it has, and another node of this cluster may have been first. A
 // server that takes over keys adopts one that is there, and fails when it
-// cannot. It returns the attributes to issue with, which are nil for a backend
-// that cannot tell whose a key is.
+// cannot. It returns the attributes to issue with. They are nil for a backend
+// that cannot tell whose a key is, unless the key was rotated: without any,
+// issuance uses the key that has the server's name.
 func (s *Server) claimTLSServerKey(xkmsCA tlsBootstrapCA, serverCN string, keystoreType types.StoreType) (*types.KeyAttributes, error) {
 	backend, err := s.tlsServerBackend(xkmsCA, keystoreType)
 	if err != nil {
 		return nil, err
 	}
-	if _, ok := backend.(types.KeyAdopter); !ok {
+	keyName := s.tlsServerKeyName(serverCN)
+	_, adopts := backend.(types.KeyAdopter)
+	if !adopts && keyName == serverCN {
 		return nil, nil
 	}
 	var owned *types.KeyAttributes
@@ -3358,7 +3411,9 @@ func (s *Server) claimTLSServerKey(xkmsCA tlsBootstrapCA, serverCN string, keyst
 		owned, err = s.ownedTLSServerKey(backend, candidates)
 	}
 	switch {
-	case err != nil && s.takesOverKeys():
+	case !adopts && err == nil && owned == nil:
+		return tlsServerKeyAttributes(keyName), nil
+	case err != nil && adopts && s.takesOverKeys():
 		// The record says which version of the key the server signs with, so
 		// nothing is issued before there is one: a certificate for another
 		// version would be kept and never load. A key service that does not
@@ -3379,7 +3434,7 @@ func (s *Server) claimTLSServerKey(xkmsCA tlsBootstrapCA, serverCN string, keyst
 	// by its name after its record is lost: where the name is one apart from
 	// the key, as an AWS KMS alias is, the create fails when it cannot have
 	// it and removes the key it made.
-	create := tlsServerKeyAttributes(serverCN)
+	create := tlsServerKeyAttributes(keyName)
 	create.Custody = types.KeyCustodyModeExternal
 	_, createErr := backend.GenerateECDSA(s.ctx, create)
 	owned, err = s.ownedTLSServerKey(backend, candidates)
@@ -3391,7 +3446,7 @@ func (s *Server) claimTLSServerKey(xkmsCA tlsBootstrapCA, serverCN string, keyst
 	case createErr == nil:
 		createErr = backendpkg.ErrKeyNotFound
 	}
-	return nil, &ErrTLSCertOp{Operation: "create TLS server key " + strconv.Quote(serverCN), Err: createErr}
+	return nil, &ErrTLSCertOp{Operation: "create TLS server key " + strconv.Quote(keyName), Err: createErr}
 }
 
 // errTLSServerKeyChanged reports a TLS server certificate that was issued for
@@ -3592,12 +3647,13 @@ func (s *Server) tlsServerCertGone(xkmsCA tlsBootstrapCA, attrs *types.KeyAttrib
 // those the server issues with and, for a key an operator made, those of the
 // CA's key. An identity without a key configuration names no second one.
 func (s *Server) tlsServerKeyCandidates(serverCN string) ([]*types.KeyAttributes, error) {
-	candidates := []*types.KeyAttributes{tlsServerKeyAttributes(serverCN)}
+	keyName := s.tlsServerKeyName(serverCN)
+	candidates := []*types.KeyAttributes{tlsServerKeyAttributes(keyName)}
 	keys := s.config.CA.Identity[s.config.CA.SelectedCA].Keys
 	if len(keys) == 0 || keys[0] == nil {
 		return candidates, nil
 	}
-	attrs, err := s.operatorTLSServerKeyAttributes(serverCN)
+	attrs, err := s.operatorTLSServerKeyAttributes(keyName)
 	if err != nil {
 		return nil, &ErrTLSCertOp{Operation: "build TLS key attributes from CA config", Err: err}
 	}
@@ -3705,7 +3761,7 @@ func (s *Server) retireTLSServerCert(xkmsCA tlsBootstrapCA, serverCN string, key
 	if err != nil {
 		return err
 	}
-	if err := backend.DeleteCert(s.ctx, serverCN); err != nil &&
+	if err := backend.DeleteCert(s.ctx, s.tlsServerKeyName(serverCN)); err != nil &&
 		!errors.Is(err, xkms.ErrCertNotFound) && !errors.Is(err, storage.ErrNotFound) && !errors.Is(err, os.ErrNotExist) {
 		return &ErrTLSCertOp{Operation: "retire stale TLS cert from backend", Err: err}
 	}
@@ -3750,6 +3806,8 @@ func (s *Server) storeTLSCertInBackend(ctx context.Context, xkmsCA tlsBootstrapC
 		return err
 	}
 
+	keyName := s.tlsServerKeyName(serverCN)
+
 	// Everything the chain needs is loaded before the backend is touched, so
 	// a required chain that cannot be built leaves the backend exactly as it
 	// was: no half-replaced state for the next start to read as healthy.
@@ -3763,7 +3821,7 @@ func (s *Server) storeTLSCertInBackend(ctx context.Context, xkmsCA tlsBootstrapC
 			return &ErrTLSCertOp{Operation: "load CA certificate for the reissued TLS cert chain", Err: cause}
 		}
 		// First issuance without a CA certificate: the leaf alone is served.
-		if err := backend.SaveCert(ctx, serverCN, cert); err != nil {
+		if err := backend.SaveCert(ctx, keyName, cert); err != nil {
 			return &ErrTLSCertOp{Operation: "store TLS cert in backend", Err: err}
 		}
 		s.logger.Warn("TLS cert chain not stored: CA certificate unavailable", "error", caErr)
@@ -3776,19 +3834,19 @@ func (s *Server) storeTLSCertInBackend(ctx context.Context, xkmsCA tlsBootstrapC
 		// it assembles the served certificate, so after a retirement the
 		// chain is replaced FIRST: if that fails nothing has changed, and
 		// the stale chain can never be paired with a new leaf.
-		if err := backend.SaveCertChain(ctx, serverCN, chain); err != nil {
+		if err := backend.SaveCertChain(ctx, keyName, chain); err != nil {
 			return &ErrTLSCertOp{Operation: "store reissued TLS cert chain in backend", Err: err}
 		}
-		if err := backend.SaveCert(ctx, serverCN, cert); err != nil {
+		if err := backend.SaveCert(ctx, keyName, cert); err != nil {
 			return &ErrTLSCertOp{Operation: "store reissued TLS cert in backend", Err: err}
 		}
 		return nil
 	}
 
-	if err := backend.SaveCert(ctx, serverCN, cert); err != nil {
+	if err := backend.SaveCert(ctx, keyName, cert); err != nil {
 		return &ErrTLSCertOp{Operation: "store TLS cert in backend", Err: err}
 	}
-	if chainErr := backend.SaveCertChain(ctx, serverCN, chain); chainErr != nil {
+	if chainErr := backend.SaveCertChain(ctx, keyName, chain); chainErr != nil {
 		s.logger.Warn("Failed to store TLS cert chain in backend", "error", chainErr)
 	}
 	return nil
@@ -4780,8 +4838,8 @@ func (s *Server) retainBootstrapKeys(keys *bootstrapKeys) {
 // an operator made for the server is not of that type; it is looked up with
 // the attributes of the CA's key.
 func (s *Server) loadCATLSServerCert() (tls.Certificate, error) {
-	serverCN := s.config.TLS.ServerCN
-	cert, issuedErr := s.ca.TLSCertificate(s.ctx, tlsServerKeyAttributes(serverCN))
+	keyName := s.tlsServerKeyName(s.config.TLS.ServerCN)
+	cert, issuedErr := s.ca.TLSCertificate(s.ctx, tlsServerKeyAttributes(keyName))
 	if issuedErr == nil {
 		if leaf := tlsLeaf(cert); leaf != nil {
 			if pub, ok := leaf.PublicKey.(*ecdsa.PublicKey); ok && pub.Curve == elliptic.P256() {
@@ -4790,7 +4848,7 @@ func (s *Server) loadCATLSServerCert() (tls.Certificate, error) {
 		}
 	}
 
-	attrs, err := s.operatorTLSServerKeyAttributes(serverCN)
+	attrs, err := s.operatorTLSServerKeyAttributes(keyName)
 	if err != nil {
 		return tls.Certificate{}, &ErrTLSCertOp{Operation: "build TLS key attributes from CA config", Err: errors.Join(err, issuedErr), Sentinel: ErrCATLSCertFailed}
 	}
