@@ -22,17 +22,26 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 )
 
-// TestPlatformTables_ClassifyUnauthenticated is #2664: the platform-scoped
-// services and the key-version model refuse a context with no identity with
-// auth.ErrUnauthenticated, which every table classifies as unauthenticated,
+// TestPlatformTables_ClassifyUnauthenticated is #2664: the services refuse a
+// context with no identity with auth.ErrUnauthenticated, which the table of
+// every API whose verbs look at the identity classifies as unauthenticated,
 // never as an internal fault.
 func TestPlatformTables_ClassifyUnauthenticated(t *testing.T) {
 	err := fmt.Errorf("op: %w", auth.ErrUnauthenticated)
 	for name, table := range map[string][]SentinelClass{
-		"seal store": SealStoreSentinelClasses,
-		"PIV":        PIVSentinelClasses,
-		"trust root": TrustRootSentinelClasses,
-		"PIN":        PINSentinelClasses,
+		"seal store":            SealStoreSentinelClasses,
+		"PIV":                   PIVSentinelClasses,
+		"trust root":            TrustRootSentinelClasses,
+		"PIN":                   PINSentinelClasses,
+		"crypto policy":         CryptoPolicySentinelClasses,
+		"TPM policy":            TPMPolicySentinelClasses,
+		"OIDC credential":       OIDCCredentialSentinelClasses,
+		"signing key":           SigningKeySentinelClasses,
+		"attestation appraisal": AttestationAppraisalSentinelClasses,
+		"device":                DeviceSentinelClasses,
+		"key version":           KeyVersionSentinelClasses,
+		"key policy":            KeyPolicySentinelClasses,
+		"import and export":     ImportExportSentinelClasses,
 	} {
 		got, ok := ClassOf(table, err)
 		assert.True(t, ok, name)

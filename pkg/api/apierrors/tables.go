@@ -86,6 +86,9 @@ var ImportExportSentinelClasses = []SentinelClass{
 	// guarantee this backend cannot give, not a capability the backend
 	// categorically lacks the way export/import are (go-xkms#1223).
 	{backend.ErrCallerNonceNotSupported, ClassInvalidArgument},
+	// A context with no identity is refused with auth.ErrUnauthenticated
+	// (go-xkms#2664).
+	{auth.ErrUnauthenticated, ClassUnauthenticated},
 }
 
 // AEADSentinelClasses classifies the pkg/crypto/aead nonce-safety domain
@@ -167,6 +170,9 @@ var CryptoPolicySentinelClasses = []SentinelClass{
 	{xkms.ErrNilRequest, ClassInvalidArgument},
 	{xkms.ErrInvalidCryptoPolicy, ClassInvalidArgument},
 	{policystore.ErrRevisionConflict, ClassFailedPrecondition},
+	// A context with no identity is refused with auth.ErrUnauthenticated
+	// (go-xkms#2664).
+	{auth.ErrUnauthenticated, ClassUnauthenticated},
 	// A caller reaching another tenant's policy, or a tenant writing the
 	// operator's, is refused with xkms.TenantBindingError, which unwraps to
 	// go-qrdb's unknown-tenant sentinel.
@@ -279,6 +285,9 @@ var OIDCCredentialSentinelClasses = []SentinelClass{
 	{oidc.ErrDeviceCodeExpired, ClassFailedPrecondition},
 	{oidc.ErrDeviceAuthorizationFailed, ClassUnavailable},
 	{seal.ErrSealed, ClassUnavailable},
+	// A context with no identity is refused with auth.ErrUnauthenticated
+	// (go-xkms#2664).
+	{auth.ErrUnauthenticated, ClassUnauthenticated},
 	// The tenant has no barrier registered: the target reads as not found.
 	{qrdbsdk.ErrTenantMissing, ClassNotFound},
 }
@@ -364,6 +373,9 @@ func PeerAttestationClassOf(err error) (Class, bool) {
 var SigningKeySentinelClasses = []SentinelClass{
 	{xkms.ErrNotConfigured, ClassUnavailable},
 	{xkms.ErrSigningKeyForbidden, ClassPermissionDenied},
+	// A context with no identity is refused with auth.ErrUnauthenticated
+	// (go-xkms#2664).
+	{auth.ErrUnauthenticated, ClassUnauthenticated},
 	{appraisal.ErrNilRequest, ClassInvalidArgument},
 	{appraisal.ErrInvalidRepository, ClassInvalidArgument},
 	{appraisal.ErrInvalidSigningKey, ClassInvalidArgument},
@@ -666,6 +678,9 @@ var KeyPolicySentinelClasses = []SentinelClass{
 	{keypolicy.ErrNotPendingDeletion, ClassFailedPrecondition},
 	{keypolicy.ErrDeletionInProgress, ClassFailedPrecondition},
 	{policystore.ErrRevisionConflict, ClassFailedPrecondition},
+	// A context with no identity is refused with auth.ErrUnauthenticated
+	// (go-xkms#2664).
+	{auth.ErrUnauthenticated, ClassUnauthenticated},
 }
 
 // KeyPolicyClassOf classifies an error of the key management API: its typed

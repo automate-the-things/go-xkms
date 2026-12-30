@@ -13,6 +13,7 @@
 package grpc
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -23,7 +24,9 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/jeremyhahn/go-xkms/pkg/api/apierrors"
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -117,6 +120,28 @@ func TestCryptoPolicyGRPC_MapsErrors(t *testing.T) {
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			assert.Equal(t, tt.want, status.Code(tt.err), "%v", tt.err)
+		})
+	}
+}
+
+// TestCryptoPolicyGRPC_NoIdentityIsUnauthenticated proves both RPCs answer a
+// call with no caller identity with codes.Unauthenticated when RBAC is off,
+// and that the table every transport shares classifies the service's refusal.
+func TestCryptoPolicyGRPC_NoIdentityIsUnauthenticated(t *testing.T) {
+	s := newCryptoPolicyGRPC(t)
+	ctx := context.Background()
+	_, getErr := s.xkmsService.CryptoPolicyGet(ctx, &transport.CryptoPolicyRequest{Scope: "operator"})
+	_, setErr := s.xkmsService.CryptoPolicySet(ctx, &transport.CryptoPolicySetRequest{Scope: "operator"})
+
+	for name, tt := range map[string]struct{ refusal, rpc error }{
+		"get": {getErr, rpcErr(s.CryptoPolicyGet(ctx, &pb.CryptoPolicyRequest{Scope: "operator"}))},
+		"set": {setErr, rpcErr(s.CryptoPolicySet(ctx, digestPolicyProto("operator", 0, "SHA-384")))},
+	} {
+		t.Run(name, func(t *testing.T) {
+			class, ok := apierrors.ClassOf(apierrors.CryptoPolicySentinelClasses, tt.refusal)
+			assert.True(t, ok, "%v", tt.refusal)
+			assert.Equal(t, codes.Unauthenticated, grpcCodeForClass(class))
+			assert.Equal(t, codes.Unauthenticated, status.Code(tt.rpc), "%v", tt.rpc)
 		})
 	}
 }
