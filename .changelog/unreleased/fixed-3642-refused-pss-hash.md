@@ -1,0 +1,1 @@
+- **A TPM that refuses one RSA-PSS hash keeps its other RSA-PSS schemes in the signature profile.** `SignatureProfile` in `pkg/tpm2` took a refusal of its first test signature for a TPM without RSA-PSS. It now tries the next hash and leaves out only the refused schemes. A signature with a salt TLS 1.3 does not allow still rules out RSA-PSS for the TPM (#3642).
