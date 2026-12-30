@@ -976,19 +976,15 @@ func TestPreIssuanceHook_PCRValidation_BlocksEnrollment(t *testing.T) {
 
 	deviceID := fmt.Sprintf("pcr-block-%d", time.Now().Unix())
 
-	// Create PCR validation hook with impossible-to-match values
-	impossiblePCRs := map[int][]byte{
-		0: make([]byte, 32), // All zeros - won't match any real PCR
-		7: make([]byte, 32),
-	}
-	// Fill with impossible values
-	for i := range impossiblePCRs[0] {
-		impossiblePCRs[0][i] = 0xFF
-		impossiblePCRs[7][i] = 0xFF
-	}
+	// Expect a value no measurement produces in PCR 7. The policy names one
+	// register, and one the CSR quotes: with a register the quote leaves out,
+	// strict mode would refuse the enrollment as "not present" and never
+	// compare a value.
+	const policyPCR = 7
+	impossibleValue := bytes.Repeat([]byte{0xFF}, sha256.Size)
 
 	pcrPolicy := &handlers.PCRPolicy{
-		ExpectedPCRs: impossiblePCRs,
+		ExpectedPCRs: map[int][]byte{policyPCR: impossibleValue},
 		StrictMode:   true,
 	}
 
@@ -1015,6 +1011,11 @@ func TestPreIssuanceHook_PCRValidation_BlocksEnrollment(t *testing.T) {
 	packedCSR := swtpm.GetPackedCSR()
 	require.NotEmpty(t, packedCSR)
 
+	// The hook has nothing to compare unless the CSR on the wire carries the
+	// PCR the policy names.
+	quotedValue := quotedSHA256PCR(t, packedCSR, policyPCR)
+	require.NotEqual(t, impossibleValue, quotedValue)
+
 	payload := handlers.OrderFinalizeRequest{
 		CSR: base64.RawURLEncoding.EncodeToString(packedCSR),
 	}
@@ -1027,11 +1028,49 @@ func TestPreIssuanceHook_PCRValidation_BlocksEnrollment(t *testing.T) {
 	resp := httptest.NewRecorder()
 	service.OrderFinalizeHandler(resp, req)
 
-	// Note: Whether this blocks depends on whether ProdCaData is populated
-	// in the TCG-CSR. The hook only validates if ProdCaData is present.
-	// If enrollment succeeds, it means no attestation data was included
-	// (which is valid for basic IDevID enrollment).
-	t.Logf("Response status: %d", resp.Code)
+	// The refusal must be the hook's comparison of the quoted PCR with the
+	// policy, not an earlier check of the request.
+	require.Equal(t, http.StatusUnauthorized, resp.Code,
+		"Enrollment with a mismatched PCR must be refused: %s", resp.Body.String())
+
+	var acmeError entities.Error
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&acmeError))
+	assert.Contains(t, acmeError.Type, common.ErrTypeUnauthorized)
+	assert.Equal(t,
+		fmt.Sprintf("Pre-issuance check failed: PCR[%d] mismatch: expected %x, got %x",
+			policyPCR, impossibleValue, quotedValue),
+		acmeError.Detail)
+}
+
+// quotedSHA256PCR returns the SHA-256 value of one PCR from the attestation
+// data a packed TCG-CSR-IDEVID carries, and fails the test when the CSR has no
+// attestation data or its quote leaves the PCR out.
+func quotedSHA256PCR(t *testing.T, packedCSR []byte, index uint) []byte {
+	t.Helper()
+
+	csr, err := xkmssdk.UnmarshalIDevIDCSR(packedCSR)
+	require.NoError(t, err)
+	unpacked, err := xkmssdk.UnpackIDevIDCSR(csr)
+	require.NoError(t, err)
+	require.NotEmpty(t, unpacked.CsrContents.ProdCaData, "the CSR must carry attestation data")
+
+	prodCaData, err := xkmssdk.UnpackProdCaData(unpacked.CsrContents.ProdCaData)
+	require.NoError(t, err)
+	banks, err := xkmssdk.DecodePCRs(prodCaData.PCRs)
+	require.NoError(t, err)
+
+	for _, bank := range banks {
+		if bank.Algorithm != "sha256" && bank.Algorithm != "SHA256" {
+			continue
+		}
+		for _, pcr := range bank.PCRs {
+			if uint(pcr.ID) == index {
+				return pcr.Value
+			}
+		}
+	}
+	require.FailNow(t, "PCR missing from the CSR's attestation data", "PCR[%d]", index)
+	return nil
 }
 
 // ============================================================================
