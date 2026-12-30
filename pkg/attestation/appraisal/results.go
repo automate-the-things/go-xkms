@@ -239,24 +239,47 @@ func decodeResult(data []byte) (*AttestationResult, error) {
 
 // decodeQuoteClock reads the clock of a stored ResultRecord and nothing else
 // of it. The clock is a member of the record, outside the versioned result.
-// A clock with another spelling of a member that orders is not read.
 func decodeQuoteClock(data []byte) (QuoteClock, error) {
 	members, err := exactMembers(data, "quote_clock")
 	if err != nil {
 		return QuoteClock{}, err
 	}
+	return quoteClockMember(members)
+}
+
+// quoteClockMember reads the clock from the members of a stored
+// ResultRecord. A clock, or a counter of it, that is left out is zero, as
+// QuoteClock writes it. One that is an explicit null is not: it cannot be
+// read, and neither can a clock with another spelling of a counter.
+func quoteClockMember(members map[string]json.RawMessage) (QuoteClock, error) {
 	stored, ok := members["quote_clock"]
 	if !ok {
 		return QuoteClock{}, nil
 	}
-	if _, err := exactMembers(stored, "reset_count", "restart_count", "clock"); err != nil {
+	if isNull(stored) {
+		return QuoteClock{}, errors.New("quote_clock is null")
+	}
+	names := []string{"reset_count", "restart_count", "clock"}
+	counters, err := exactMembers(stored, names...)
+	if err != nil {
 		return QuoteClock{}, err
+	}
+	for _, name := range names {
+		if isNull(counters[name]) {
+			return QuoteClock{}, fmt.Errorf("quote_clock: %s is null", name)
+		}
 	}
 	var clock QuoteClock
 	if err := json.Unmarshal(stored, &clock); err != nil {
 		return QuoteClock{}, err
 	}
 	return clock, nil
+}
+
+// isNull reports whether member is an explicit JSON null, which
+// encoding/json would read as the zero value.
+func isNull(member json.RawMessage) bool {
+	return bytes.Equal(member, []byte("null"))
 }
 
 // decodeRecord decodes a stored ResultRecord. Its result goes through
@@ -271,7 +294,7 @@ func decodeRecord(data []byte) (*ResultRecord, error) {
 	if err != nil {
 		return nil, err
 	}
-	clock, err := decodeQuoteClock(data)
+	clock, err := quoteClockMember(members)
 	if err != nil {
 		return nil, err
 	}
