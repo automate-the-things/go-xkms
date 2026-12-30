@@ -37,11 +37,12 @@ func TestInitializeCA_LogsPendingRevocations(t *testing.T) {
 		[]byte(`{"serial":"255","reason":1,"revoked_at":"2026-01-02T03:04:05Z","log_pending":true}`)))
 	require.NoError(t, s.Shutdown())
 
-	owner := &qrdbsdk.Identity{Subject: "owner", TenantID: qrdbsdk.SystemTenantID,
-		Roles: []string{qrdbsdk.SystemRoleID(qrdbsdk.SystemTenantID, "owner")}}
-	ctx := qrdbsdk.ContextWithTenant(qrdbsdk.WithIdentity(context.Background(), owner), qrdbsdk.SystemTenantID)
 	for range 2 {
 		s = start()
+		// Read as the node's service principal, as the CA writes: the Owner
+		// role grants nothing in FIPS mode, where go-qrdb separates duties.
+		ctx, err := s.qrdbNode.ServiceContext(qrdbsdk.ContextWithTenant(context.Background(), qrdbsdk.SystemTenantID))
+		require.NoError(t, err)
 		res, err := s.qrdbClient.Vlog().VlogGet(ctx, &vlogwire.GetRequest{Log: tlog.LogRevocation})
 		require.NoError(t, err, "the revocation log exists once the CA is up")
 		require.Len(t, res.Entries, 1)

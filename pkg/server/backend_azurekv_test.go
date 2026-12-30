@@ -24,6 +24,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // TestAzureKVBackendConfig_PassesValidate proves the configuration xkmsd builds
@@ -52,4 +53,23 @@ func TestAzureKVBackendConfig_PassesValidate(t *testing.T) {
 	cert, err := shared.Get(ctx, "azurekv-certs/id")
 	require.NoError(t, err)
 	assert.Equal(t, []byte("cert"), cert)
+}
+
+// TestInitAzureKVBackend requires an enabled Azure Key Vault backend to come
+// up from the server's own configuration. The backend refuses a configuration
+// without key or certificate storage, so a storage the server does not pass
+// stops xkmsd at start-up (go-xkms#3061). The backend asks for a credential
+// only at its first request, so start-up needs none.
+func TestInitAzureKVBackend(t *testing.T) {
+	s := newMinimalServer(t, &config.Config{
+		Backends: config.BackendsConfig{AzureKV: &config.AzureKVConfig{
+			Enabled:  true,
+			VaultURL: "https://test-vault.vault.azure.net/",
+		}},
+	})
+	openInMemoryDatastore(t, s)
+	s.keyProviders = map[string]types.KeyProvider{}
+
+	require.NoError(t, s.initAzureKVBackend())
+	require.Contains(t, s.keyProviders, "azurekv")
 }
