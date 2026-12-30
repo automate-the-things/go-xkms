@@ -25,6 +25,7 @@ import (
 	_ "crypto/sha512" // registers SHA-384 and SHA-512
 	"encoding/json"
 	"fmt"
+	"math/big"
 	"strconv"
 	"strings"
 	"time"
@@ -86,6 +87,14 @@ func standardKey(publicKey crypto.PublicKey) (crypto.PublicKey, error) {
 	return key, nil
 }
 
+// ecdsaPoint is an ecdsa.PublicKey whose coordinates can be tested for nil:
+// the standard library deprecates reading them, and none of its methods
+// returns an error for a missing one.
+type ecdsaPoint struct {
+	elliptic.Curve
+	X, Y *big.Int
+}
+
 // keyAlgorithm returns the key algorithm of publicKey, a standardKey. A key
 // that is nil, or that no signature can verify under, is ErrUnsupportedKey,
 // so nothing after this check meets one.
@@ -105,7 +114,8 @@ func keyAlgorithm(publicKey crypto.PublicKey) (types.KeyAlgorithmString, error) 
 		default:
 			return "", &errs.Detail{Err: ErrUnsupportedKey, Detail: "ecdsa: unknown curve"}
 		}
-		if key.X == nil || key.Y == nil {
+		// Bytes panics on a missing coordinate.
+		if point := ecdsaPoint(*key); point.X == nil || point.Y == nil {
 			return "", &errs.Detail{Err: ErrUnsupportedKey, Detail: "ecdsa: malformed public key"}
 		}
 		if _, err := key.Bytes(); err != nil {

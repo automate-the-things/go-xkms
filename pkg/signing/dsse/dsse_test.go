@@ -330,9 +330,11 @@ func TestNewSigner_Refuses(t *testing.T) {
 // TestMalformedKey checks that signing and verification refuse a public key
 // that is nil, of a wrong length or not a point, and do not panic on it.
 func TestMalformedKey(t *testing.T) {
-	p256 := newECDSAKey(t, elliptic.P256()).PublicKey
-	offCurve := p256
-	offCurve.Y = new(big.Int).Add(p256.Y, big.NewInt(1))
+	offCurve := ecdsa.PublicKey(ecdsaPoint{Curve: elliptic.P256(), X: big.NewInt(1), Y: big.NewInt(1)})
+	onlyX := ecdsa.PublicKey(ecdsaPoint{Curve: elliptic.P256(), X: big.NewInt(1)})
+	onlyY := ecdsa.PublicKey(ecdsaPoint{Curve: elliptic.P256(), Y: big.NewInt(1)})
+	noCurve := newECDSAKey(t, elliptic.P256()).PublicKey
+	noCurve.Curve = nil
 	ed := newEd25519Key(t).Public().(ed25519.PublicKey)
 	mldsaKey := newMLDSAKey(t, mldsa.MLDSA65()).PublicKey().Bytes()
 
@@ -344,6 +346,10 @@ func TestMalformedKey(t *testing.T) {
 		"nil ECDSA key":          {(*ecdsa.PublicKey)(nil), nameES256},
 		"ECDSA key, no point":    {&ecdsa.PublicKey{Curve: elliptic.P256()}, nameES256},
 		"ECDSA key, off curve":   {&offCurve, nameES256},
+		"ECDSA key, only X":      {&onlyX, nameES256},
+		"ECDSA key, only Y":      {&onlyY, nameES256},
+		"ECDSA key, no curve":    {&noCurve, nameES256},
+		"ECDSA key, empty":       {&ecdsa.PublicKey{}, nameES256},
 		"nil RSA key":            {(*rsa.PublicKey)(nil), nameRS256},
 		"RSA key, no modulus":    {&rsa.PublicKey{E: 65537}, nameRS256},
 		"RSA key, zero modulus":  {&rsa.PublicKey{N: new(big.Int), E: 65537}, nameRS256},

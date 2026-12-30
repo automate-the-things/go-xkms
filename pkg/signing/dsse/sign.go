@@ -104,8 +104,8 @@ func fixesPKCS1v15(handle crypto.Signer) bool {
 		return false
 	}
 	hashes, ok := handle.(interface{ SignsPKCS1v15With(crypto.Hash) bool })
-	return ok && !(hashes.SignsPKCS1v15With(crypto.SHA256) &&
-		hashes.SignsPKCS1v15With(crypto.SHA384) && hashes.SignsPKCS1v15With(crypto.SHA512))
+	return ok && (!hashes.SignsPKCS1v15With(crypto.SHA256) ||
+		!hashes.SignsPKCS1v15With(crypto.SHA384) || !hashes.SignsPKCS1v15With(crypto.SHA512))
 }
 
 // SignStatement signs a copy of statement that names the Signer's algorithm.
