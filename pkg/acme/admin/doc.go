@@ -48,6 +48,12 @@ it needs, and PermissionGate asks go-qrdb whether the caller holds it. A
 caller that does not is answered 403. When RBAC is disabled, every
 authenticated caller is allowed.
 
+The tenant routes make one exception. A tenant-scoped caller who names another
+tenant is answered 404, the same answer as for a tenant that does not exist,
+so the answer does not tell whether the other tenant exists. Except on the two
+tenant update routes, the route's own permission is checked first, and a
+caller without it is answered 403 whichever tenant the path names.
+
 # Endpoints
 
 Routes returns this table. Each route is listed with the permission it needs.
