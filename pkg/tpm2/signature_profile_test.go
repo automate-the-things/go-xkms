@@ -618,12 +618,15 @@ func TestCapabilityReads_NoTransport(t *testing.T) {
 // TestClose_EndsAQueryInFlight: an answer a query publishes after Close is not
 // served when the TPM is used again.
 func TestClose_EndsAQueryInFlight(t *testing.T) {
-	tpm := bareTPM(fullProfileDevice())
+	device := fullProfileDevice()
+	tpm := bareTPM(device)
 	first, err := tpm.Capabilities()
 	require.NoError(t, err)
 	inFlight := tpm.deviceCaps.Load()
 	require.NoError(t, tpm.Close())
 	tpm.deviceCaps.Store(inFlight)
+	// Attached by hand: Open would drop the late answer itself.
+	tpm.transport = liveTransportFor(device)
 
 	again, err := tpm.Capabilities()
 	require.NoError(t, err)
@@ -684,6 +687,49 @@ func TestClose_WaitsForARunningProfileRead(t *testing.T) {
 	require.GreaterOrEqual(t, len(device.sent), 4)
 	assert.Equal(t, []tpm2.TPMCC{tpm2.TPMCCCreatePrimary, tpm2.TPMCCSign, tpm2.TPMCCFlushContext, tpm2.TPMCCGetCapability},
 		device.sent[len(device.sent)-4:], "the read flushes its own key, then Close looks for transient objects")
+}
+
+// TestClose_LetsGoOfTheTransport: a closed TPM2 sends nothing more, not even on
+// a transport the caller supplied, which stays open for the caller.
+func TestClose_LetsGoOfTheTransport(t *testing.T) {
+	flush := func(on transport.TPM) error {
+		_, err := tpm2.FlushContext{FlushHandle: profileTestKeyHandle}.Execute(on)
+		return err
+	}
+	for name, open := range map[string]func(*TPM2){
+		"supplied by the caller": func(tpm *TPM2) { tpm.callerTransport = true },
+		"opened here":            func(tpm *TPM2) { tpm.conn = &closeRecorder{} },
+		"installed bare":         func(tpm *TPM2) { tpm.transport = tpm.transport.(*liveTransport).inner },
+	} {
+		t.Run(name, func(t *testing.T) {
+			device := fullProfileDevice()
+			tpm := bareTPM(device)
+			open(tpm)
+			_, err := tpm.SignatureProfile()
+			require.NoError(t, err)
+			require.True(t, tpm.CanSeal())
+			require.NoError(t, tpm.Close())
+			sent := len(device.sent)
+
+			_, err = tpm.SignatureProfile()
+			assert.ErrorIs(t, err, ErrTransportNotInitialized)
+			_, err = tpm.Capabilities()
+			assert.ErrorIs(t, err, ErrTransportNotInitialized)
+			_, err = tpm.IsFIPS140_2()
+			assert.ErrorIs(t, err, ErrTransportNotInitialized)
+			assert.Nil(t, tpm.SupportedRSAKeyBits())
+			assert.False(t, tpm.CanSeal())
+			require.NotNil(t, tpm.Transport())
+			assert.ErrorIs(t, flush(tpm.Transport()), ErrTransportNotInitialized)
+			assert.NoError(t, tpm.Close(), "closing twice")
+			assert.Len(t, device.sent, sent, "a closed TPM2 sends nothing")
+
+			require.NoError(t, flush(device), "the device still answers its owner")
+			require.NoError(t, tpm.installTransport(serialise(device), nil, nil, nil))
+			_, err = tpm.SignatureProfile()
+			assert.NoError(t, err, "a new transport ends the closed state")
+		})
+	}
 }
 
 func TestCapabilityReads_ShareOneRead(t *testing.T) {
