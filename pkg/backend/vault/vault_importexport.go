@@ -46,6 +46,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/backend/importtoken"
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/aead"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -267,6 +268,9 @@ func (b *Backend) ImportKey(ctx context.Context, attrs *types.KeyAttributes, wra
 		return &errs.Wrapped{Msg: "failed to import key material into vault", Err: err}
 	}
 
+	// The key exists in Vault from here on, and Vault refuses to import it a
+	// second time, so each failure below is marked as spent.
+	//
 	// Metadata mirrors GenerateSymmetricKey's record exactly (see
 	// vault_symmetric.go), since every other operation on this key --
 	// GetSymmetricKey, SymmetricEncrypter, ExportKeyMaterial -- reads it back
@@ -288,10 +292,10 @@ func (b *Backend) ImportKey(ctx context.Context, attrs *types.KeyAttributes, wra
 	}
 	metadataBytes, err := json.Marshal(metadata)
 	if err != nil {
-		return &errs.Wrapped{Msg: "failed to marshal metadata", Err: err}
+		return &importtoken.SpentError{Err: &errs.Wrapped{Msg: "failed to marshal metadata", Err: err}}
 	}
 	if err := storage.SaveKey(ctx, b.config.KeyStorage, attrs.CN, metadataBytes); err != nil {
-		return &errs.Wrapped{Msg: "failed to store metadata", Err: err}
+		return &importtoken.SpentError{Err: &errs.Wrapped{Msg: "failed to store metadata", Err: err}}
 	}
 
 	if b.tracker != nil {
@@ -300,7 +304,7 @@ func (b *Backend) ImportKey(ctx context.Context, attrs *types.KeyAttributes, wra
 			aeadOpts = types.DefaultAEADOptions()
 		}
 		if err := b.tracker.SetAEADOptions(attrs.CN, aeadOpts); err != nil {
-			return &errs.Wrapped{Msg: "failed to set AEAD options", Err: err}
+			return &importtoken.SpentError{Err: &errs.Wrapped{Msg: "failed to set AEAD options", Err: err}}
 		}
 	}
 

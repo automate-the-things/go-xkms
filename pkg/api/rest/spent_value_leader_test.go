@@ -492,7 +492,8 @@ func TestImportToken_UsedUpTokenNamesNoLeader(t *testing.T) {
 			assertStartAgain(t, postToFollower(tc.handler, "/", body+`, "import_token": "dG9rZW4="}`))
 
 			// The token of a PKCS#11 import names a wrapping key that outlives
-			// the failure, so the leader can serve the same request.
+			// the failure, so the leader can serve the same request while the
+			// failed import left no key behind.
 			refusal = errNotLeaderTest()
 			for _, token := range []string{`, "import_token": "dG9rZW4="}`, "}"} {
 				rec := postToFollower(tc.handler, "/", body+token)
