@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 )
 
 // cryptoUtilityService returns a service with an AES-256-GCM key "aead" on
@@ -201,6 +202,29 @@ func TestGenerateDataKey_Errors(t *testing.T) {
 	assert.ErrorIs(t, err, ErrInvalidKeyAttributes)
 	_, err = svc.GenerateWrappedDataKey(ctx, &transport.GenerateDataKeyRequest{Backend: "software", KeyID: "ghost"})
 	assert.ErrorIs(t, err, ErrKeyNotFound)
+}
+
+// TestGenerateDataKey_IdentityFirst is #2664: both data-key calls refuse a
+// context with no identity before they look at the request, so a bad size or a
+// nil request is answered the same way as a good one.
+func TestGenerateDataKey_IdentityFirst(t *testing.T) {
+	svc := cryptoUtilityService(t)
+	requests := map[string]*transport.GenerateDataKeyRequest{
+		"valid size":   {Backend: "software", KeyID: "aead", KeySize: 32},
+		"invalid size": {Backend: "software", KeyID: "aead", KeySize: 20},
+		"nil request":  nil,
+	}
+	for name, req := range requests {
+		t.Run(name, func(t *testing.T) {
+			_, err := svc.GenerateDataKey(context.Background(), req)
+			require.ErrorIs(t, err, auth.ErrUnauthenticated)
+			require.NotErrorIs(t, err, ErrDataKeySize)
+
+			_, err = svc.GenerateWrappedDataKey(context.Background(), req)
+			require.ErrorIs(t, err, auth.ErrUnauthenticated)
+			require.NotErrorIs(t, err, ErrDataKeySize)
+		})
+	}
 }
 
 // TestGenerateVerifyHMAC computes an HMAC-SHA-256 and verifies it, and

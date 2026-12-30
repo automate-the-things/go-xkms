@@ -371,9 +371,13 @@ func (s *XKMSService) GenerateWrappedDataKey(ctx context.Context, req *transport
 	return &transport.GenerateWrappedDataKeyResponse{Wrapped: wrapped}, nil
 }
 
-// generateDataKey draws a data key from crypto/rand and wraps it. On error
-// it wipes the key and returns none.
+// generateDataKey draws a data key from crypto/rand and wraps it. A call with
+// no identity is refused before the request is read. On error it wipes the key
+// and returns none.
 func (s *XKMSService) generateDataKey(ctx context.Context, req *transport.GenerateDataKeyRequest) ([]byte, *transport.EncryptResponse, error) {
+	if err := requireIdentity(ctx, "generate data key"); err != nil {
+		return nil, nil, err
+	}
 	if req == nil {
 		return nil, nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "nil data key request"}
 	}
