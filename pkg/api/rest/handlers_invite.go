@@ -69,8 +69,7 @@ func writeInviteError(w http.ResponseWriter, err error) {
 	case errors.Is(err, xkms.ErrInviteUnusable):
 		writeInviteUnusable(w)
 	case errors.Is(err, xkms.ErrInviteActivated):
-		logWithheldError(w, err, http.StatusConflict)
-		writeError(w, xkms.ErrInviteActivated, http.StatusConflict)
+		writeSpent(w, err, xkms.ErrInviteActivated)
 	case errors.As(err, &certDecode):
 		writeError(w, err, http.StatusBadRequest)
 	case errors.As(err, &certRejected):
@@ -144,7 +143,7 @@ func (s *Server) handleInviteFinishFIDO2(w http.ResponseWriter, r *http.Request)
 		AttestationJSON: body.AttestationJSON,
 	})
 	if err != nil {
-		if refuseSpent(w, err) {
+		if refuseSpentInvite(w, err) {
 			return
 		}
 		writeInviteError(w, err)

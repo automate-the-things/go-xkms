@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/jeremyhahn/go-xkms/internal/passkeyreg"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/importtoken"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
@@ -64,9 +65,43 @@ func refuseSpent(w http.ResponseWriter, err error) bool {
 	if _, ok := xkms.AsNotLeader(err); !ok {
 		return false
 	}
-	logWithheldError(w, err, http.StatusConflict)
-	writeError(w, errStartAgain, http.StatusConflict)
+	writeSpent(w, err, errStartAgain)
 	return true
+}
+
+// writeSpent logs err and answers 409 with answer.
+func writeSpent(w http.ResponseWriter, err, answer error) {
+	logWithheldError(w, err, http.StatusConflict)
+	writeError(w, answer, http.StatusConflict)
+}
+
+// refuseSpentRegistration is refuseSpent for a passkey registration, whose
+// first step refuses the account that it created: the answer names the step
+// that is left.
+func refuseSpentRegistration(w http.ResponseWriter, err error) bool {
+	answer := passkeyreg.FollowerAnswer(err)
+	if answer == "" {
+		return false
+	}
+	writeSpent(w, err, &errs.Message{Msg: answer})
+	return true
+}
+
+// errInviteNotActivated is what the client reads when an invitation saved the
+// passkey and did not activate the account. The invitation enrols only an
+// account without a passkey, so it cannot be used again.
+var errInviteNotActivated = &errs.Message{Msg: "the passkey was saved but the account was not activated, an administrator has to delete the account and invite you again"}
+
+// refuseSpentInvite is refuseSpent for the passkey of an invitation, which
+// starts again only while the passkey is not saved.
+func refuseSpentInvite(w http.ResponseWriter, err error) bool {
+	var activation *xkms.ErrUserOperation
+	answer := passkeyreg.FollowerAnswer(err)
+	if answer == passkeyreg.NoToken || (answer != "" && errors.As(err, &activation)) {
+		writeSpent(w, err, errInviteNotActivated)
+		return true
+	}
+	return refuseSpent(w, err)
 }
 
 // refuseSpentImport is refuseSpent for a request that carries an import token.

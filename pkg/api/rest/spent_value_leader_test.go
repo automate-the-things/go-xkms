@@ -27,6 +27,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -40,12 +41,15 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
+	"github.com/jeremyhahn/go-xkms/internal/passkeyreg"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/importtoken"
 	"github.com/jeremyhahn/go-xkms/pkg/ca/provider"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/webauthntest"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	pkgwebauthn "github.com/jeremyhahn/go-xkms/pkg/webauthn"
+	webauthnhttp "github.com/jeremyhahn/go-xkms/pkg/webauthn/http"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
@@ -59,9 +63,37 @@ func (followerCredentials) Save(context.Context, *pkgwebauthn.Credential) error 
 	return errNotLeaderTest()
 }
 
+// followerTokens is a token generator on a node that is not the leader, which
+// cannot save the refresh token.
+type followerTokens struct{}
+
+func (followerTokens) GenerateToken(context.Context, pkgwebauthn.User) (string, error) {
+	return "", errNotLeaderTest()
+}
+
+// followerAccounts is an account store on a node that lost the leadership after
+// the passkey was saved: it refuses to save an account that has one.
+type followerAccounts struct {
+	pkgwebauthn.UserStore
+}
+
+// TenantID names the tenant the relying party serves, as the account stores do.
+func (followerAccounts) TenantID() string { return webauthntest.TenantID }
+
+func (followerAccounts) Save(context.Context, pkgwebauthn.User) error {
+	return errNotLeaderTest()
+}
+
 // newFollowerWebAuthn builds a relying party for rpID on stores whose passkey
 // store refuses every new passkey.
 func newFollowerWebAuthn(t *testing.T, rpID string, stores *webauthntest.Stores) *pkgwebauthn.Service {
+	t.Helper()
+	return newRegistrationWebAuthn(t, rpID, stores.Users, followerCredentials{CredentialStore: stores.Credentials}, nil)
+}
+
+// newRegistrationWebAuthn builds a relying party for rpID that allows public
+// registration.
+func newRegistrationWebAuthn(t *testing.T, rpID string, users pkgwebauthn.UserStore, creds pkgwebauthn.CredentialStore, tokens pkgwebauthn.JWTGenerator) *pkgwebauthn.Service {
 	t.Helper()
 	allowRegistration := true
 	wa, err := pkgwebauthn.NewService(pkgwebauthn.ServiceParams{
@@ -69,9 +101,10 @@ func newFollowerWebAuthn(t *testing.T, rpID string, stores *webauthntest.Stores)
 			RPID: rpID, RPDisplayName: "xkms test", RPOrigins: []string{"https://" + rpID},
 			AllowPublicRegistration: &allowRegistration,
 		},
-		UserStore:       stores.Users,
+		UserStore:       users,
 		SessionStore:    pkgwebauthn.NewMemorySessionStore(),
-		CredentialStore: followerCredentials{CredentialStore: stores.Credentials},
+		CredentialStore: creds,
+		JWTGenerator:    tokens,
 	})
 	require.NoError(t, err)
 	return wa
@@ -79,8 +112,12 @@ func newFollowerWebAuthn(t *testing.T, rpID string, stores *webauthntest.Stores)
 
 // postToFollower sends body to h through a writer that can name the leader.
 func postToFollower(h http.Handler, path, body string) *httptest.ResponseRecorder {
+	return serveOnFollower(h, httptest.NewRequest(http.MethodPost, path, strings.NewReader(body)))
+}
+
+// serveOnFollower serves req with h through a writer that can name the leader.
+func serveOnFollower(h http.Handler, req *http.Request) *httptest.ResponseRecorder {
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
 	h.ServeHTTP(&errorLogWriter{
 		ResponseWriter: rec,
 		logger:         slog.New(slog.DiscardHandler),
@@ -103,13 +140,33 @@ func assertStartAgain(t *testing.T, rec *httptest.ResponseRecorder) {
 // a virtual authenticator and returns the answer to the finish request.
 func finishPasskey(t *testing.T, h http.Handler, rpID, path, beginBody string) *httptest.ResponseRecorder {
 	t.Helper()
+	return finishPasskeyOf(t, h, rpID, path, beginBody, newPasskey())
+}
+
+// newPasskey returns a virtual authenticator with a new passkey.
+func newPasskey() sdkLoginAuthenticator {
+	return sdkLoginAuthenticator{
+		authn: virtualwebauthn.NewAuthenticator(),
+		cred:  virtualwebauthn.NewCredential(virtualwebauthn.KeyTypeRSA),
+	}
+}
+
+// finishPasskeyOf is finishPasskey with the passkey of a. It speaks the form of
+// the browser route where the answer to begin carries the session in a header.
+func finishPasskeyOf(t *testing.T, h http.Handler, rpID, path, beginBody string, a sdkLoginAuthenticator) *httptest.ResponseRecorder {
+	t.Helper()
 	rec := postToFollower(h, path+"/begin", beginBody)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	var ceremony struct {
 		SessionID   string `json:"session_id"`
 		OptionsJSON string `json:"options_json"`
 	}
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &ceremony))
+	browserSession := rec.Header().Get(webauthnhttp.HeaderSessionID)
+	if browserSession != "" {
+		ceremony.OptionsJSON = rec.Body.String()
+	} else {
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &ceremony))
+	}
 
 	var creation protocol.CredentialCreation
 	require.NoError(t, json.Unmarshal([]byte(ceremony.OptionsJSON), &creation))
@@ -119,34 +176,155 @@ func finishPasskey(t *testing.T, h http.Handler, rpID, path, beginBody string) *
 	require.NoError(t, err)
 
 	rp := virtualwebauthn.RelyingParty{Name: "xkms test", ID: rpID, Origin: "https://" + rpID}
+	attestation := virtualwebauthn.CreateAttestationResponse(rp, a.authn, a.cred, *parsed)
+	if browserSession != "" {
+		req := httptest.NewRequest(http.MethodPost, path+"/finish", strings.NewReader(attestation))
+		req.Header.Set(webauthnhttp.HeaderSessionID, browserSession)
+		return serveOnFollower(h, req)
+	}
 	body, err := json.Marshal(map[string]string{
-		"session_id": ceremony.SessionID,
-		"attestation_json": virtualwebauthn.CreateAttestationResponse(rp, virtualwebauthn.NewAuthenticator(),
-			virtualwebauthn.NewCredential(virtualwebauthn.KeyTypeRSA), *parsed),
+		"session_id":       ceremony.SessionID,
+		"attestation_json": attestation,
 	})
 	require.NoError(t, err)
 	return postToFollower(h, path+"/finish", string(body))
 }
 
-// TestPasskeyRegistration_UsedUpCeremonyNamesNoLeader checks both registration
-// routes on a follower: the ceremony lives in this node's memory and is used
-// up before the passkey is saved, so the leader could not finish it.
-func TestPasskeyRegistration_UsedUpCeremonyNamesNoLeader(t *testing.T) {
-	t.Run("invitation", func(t *testing.T) {
-		f := setupInviteHandlerTest(t)
-		svc, err := xkms.Get()
+// assertConflict checks for a conflict that names no leader and says answer.
+func assertConflict(t *testing.T, rec *httptest.ResponseRecorder, answer string) {
+	t.Helper()
+	assertNoLeaderNamed(t, rec)
+	assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), answer)
+}
+
+// TestPasskeyRegistration_FollowerNamesTheStepLeft checks the SDK and the
+// browser registration route on a follower: the ceremony lives in this node's
+// memory and is used up, so the leader could not finish it. Each answer is
+// followed to the end of the step that it names.
+func TestPasskeyRegistration_FollowerNamesTheStepLeft(t *testing.T) {
+	const (
+		rpID  = "example.com"
+		begin = `{"email":"` + tenantLoginEmail + `","display_name":"Bea"}`
+	)
+	mount := func(t *testing.T, wa *pkgwebauthn.Service) *chi.Mux {
+		mux := setupFIDO2HandlerTest(t, wa)
+		mux.Route("/webauthn/browser", func(r chi.Router) {
+			webauthnhttp.MountChi(r, webauthnhttp.NewHandler(wa).WithLogger(slog.New(slog.DiscardHandler)))
+		})
+		return mux
+	}
+	for name, path := range map[string]string{
+		"sdk": "/webauthn/sdk/registration",
+	} {
+		t.Run(name+" passkey not saved", func(t *testing.T) {
+			stores := webauthntest.NewStores(t)
+			follower := mount(t, newFollowerWebAuthn(t, rpID, stores))
+			assertConflict(t, finishPasskey(t, follower, rpID, path, begin), passkeyreg.NotSaved)
+
+			// The caller alone cannot register again, on the leader either.
+			leader := mount(t, newRegistrationWebAuthn(t, rpID, stores.Users, stores.Credentials, nil))
+			rec := postToFollower(leader, path+"/begin", begin)
+			assert.NotEqual(t, http.StatusOK, rec.Code)
+			assert.Contains(t, rec.Body.String(), pkgwebauthn.ErrRegistrationRefused.Error())
+
+			// An administrator deletes the account.
+			account, err := stores.Users.GetByEmail(t.Context(), tenantLoginEmail)
+			require.NoError(t, err)
+			require.NoError(t, stores.Users.Delete(t.Context(), account.WebAuthnID()))
+			rec = finishPasskey(t, leader, rpID, path, begin)
+			assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		})
+
+		for failure, follower := range map[string]func(*webauthntest.Stores) *pkgwebauthn.Service{
+			"account": func(s *webauthntest.Stores) *pkgwebauthn.Service {
+				return newRegistrationWebAuthn(t, rpID, followerAccounts{UserStore: s.Users}, s.Credentials, nil)
+			},
+			"token": func(s *webauthntest.Stores) *pkgwebauthn.Service {
+				return newRegistrationWebAuthn(t, rpID, s.Users, s.Credentials, followerTokens{})
+			},
+		} {
+			t.Run(name+" passkey saved and "+failure+" not", func(t *testing.T) {
+				stores := webauthntest.NewStores(t)
+				passkey := newPasskey()
+				assertConflict(t, finishPasskeyOf(t, mount(t, follower(stores)), rpID, path, begin, passkey), passkeyreg.NoToken)
+
+				account, err := stores.Users.GetByEmail(t.Context(), tenantLoginEmail)
+				require.NoError(t, err)
+				passkey.authn.Options.UserHandle = account.WebAuthnID()
+				leader := mount(t, newRegistrationWebAuthn(t, rpID, stores.Users, stores.Credentials, nil))
+				rec := sdkLogin(t, leader, rpID, "", "", passkey)
+				assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			})
+		}
+	}
+}
+
+// followerActivation refuses to activate an account, as a node does that lost
+// the leadership after the passkey of an invitation was saved.
+type followerActivation struct {
+	qrdbtransport.UserClient
+}
+
+func (followerActivation) ActivatePending(context.Context, uint64) (*qrdbtransport.User, error) {
+	return nil, errNotLeaderTest()
+}
+
+// TestInvitePasskey_FollowerNamesTheStepLeft checks the passkey of an
+// invitation on a follower: the invitation starts again while the passkey is
+// not saved, and an administrator replaces the account afterwards.
+func TestInvitePasskey_FollowerNamesTheStepLeft(t *testing.T) {
+	const rpID, email = "example.com", "new@example.com"
+	f := setupInviteHandlerTest(t)
+	svc, err := xkms.Get()
+	require.NoError(t, err)
+	client, _, err := testutil.NewQRDBFakeClient()
+	require.NoError(t, err)
+	users := client.Users()
+	invite := func() (path string, id uint64) {
+		u, err := users.CreateUser(t.Context(), &qrdbtransport.CreateUserRequest{
+			Username: email, Email: email, TenantID: webauthntest.TenantID, Pending: true,
+		})
 		require.NoError(t, err)
-		svc.SetWebAuthn(newFollowerWebAuthn(t, "example.com", webauthntest.NewStoresFor(t, f.users)))
+		token, _, err := f.inviteStore.Create(t.Context(), strconv.FormatUint(u.ID, 10), "", time.Hour)
+		require.NoError(t, err)
+		return "/invites/system/" + token + "/fido2", u.ID
+	}
+	stores := webauthntest.NewStoresFor(t, users)
+	leader := newRegistrationWebAuthn(t, rpID, stores.Users, stores.Credentials, nil)
 
-		assertStartAgain(t, finishPasskey(t, f.router, "example.com", "/invites/system/"+f.token(t)+"/fido2", ""))
-	})
+	svc.SetUserClients(users, &restMockRoleClient{})
+	svc.SetWebAuthn(newFollowerWebAuthn(t, rpID, stores))
+	path, id := invite()
+	assertStartAgain(t, finishPasskey(t, f.router, rpID, path, ""))
+	svc.SetWebAuthn(leader)
+	rec := finishPasskey(t, f.router, rpID, path, "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.NoError(t, users.DeleteUser(t.Context(), id))
 
-	t.Run("sdk", func(t *testing.T) {
-		router := setupFIDO2HandlerTest(t, newFollowerWebAuthn(t, "localhost", webauthntest.NewStores(t)))
+	for name, refuse := range map[string]func(){
+		"account not saved": func() {
+			svc.SetWebAuthn(newRegistrationWebAuthn(t, rpID, followerAccounts{UserStore: stores.Users}, stores.Credentials, nil))
+		},
+		"account not activated": func() {
+			svc.SetUserClients(followerActivation{UserClient: users}, &restMockRoleClient{})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path, id := invite()
+			refuse()
+			assertConflict(t, finishPasskey(t, f.router, rpID, path, ""), errInviteNotActivated.Error())
 
-		assertStartAgain(t, finishPasskey(t, router, "localhost", "/webauthn/sdk/registration",
-			`{"email":"alice@example.com","display_name":"Alice"}`))
-	})
+			svc.SetUserClients(users, &restMockRoleClient{})
+			svc.SetWebAuthn(leader)
+			assert.NotEqual(t, http.StatusOK, postToFollower(f.router, path+"/begin", "").Code)
+			require.NoError(t, users.DeleteUser(t.Context(), id))
+			path, id = invite()
+			rec := finishPasskey(t, f.router, rpID, path, "")
+			assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			require.NoError(t, users.DeleteUser(t.Context(), id))
+		})
+	}
 }
 
 // TestInviteErrorLog_CarriesNoToken checks the log line of a failed invitation
