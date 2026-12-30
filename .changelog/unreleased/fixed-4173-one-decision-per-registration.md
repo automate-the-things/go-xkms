@@ -1,0 +1,1 @@
+- **A FIDO2 registration is decided by one reading of `require-resident-key`.** The software authenticator read the setting once for the CTAPHID keepalive status and again when it handled the command, so a change between the two let the host announce a touch nobody was asked for, or the reverse. Both now follow the same reading (#4173).

@@ -192,6 +192,12 @@ type MakeCredentialOptions struct {
 //   - CBOR-encoded MakeCredential response on success
 //   - Error if the request is invalid or operation fails
 func (a *Authenticator) HandleMakeCredential(data []byte) ([]byte, error) {
+	return a.handleMakeCredential(data, a.requiresResidentKey())
+}
+
+// handleMakeCredential is HandleMakeCredential with the value of
+// Config.RequireResidentKey that decides this registration.
+func (a *Authenticator) handleMakeCredential(data []byte, requireResidentKey bool) ([]byte, error) {
 	// Decode the request
 	req, err := DecodeMakeCredentialRequest(data)
 	if err != nil {
@@ -218,7 +224,7 @@ func (a *Authenticator) HandleMakeCredential(data []byte) ([]byte, error) {
 
 	// Before the first point that can ask the user anything about a
 	// registration.
-	if err := a.refuseNonResidentCredential(req); err != nil {
+	if err := a.refuseNonResidentCredential(req, requireResidentKey); err != nil {
 		return nil, err
 	}
 
@@ -941,35 +947,38 @@ func isSelectionProbe(req *MakeCredentialRequest) bool {
 	return req.PINUVAuthParam != nil && len(req.PINUVAuthParam) == 0
 }
 
-// violatesResidentKeyRequirement reports whether req asks for a credential
-// that is not resident while Config.RequireResidentKey is set.
-func (a *Authenticator) violatesResidentKeyRequirement(req *MakeCredentialRequest) bool {
+// requiresResidentKey reads Config.RequireResidentKey. One registration reads it
+// once, so that everything said about it agrees. The caller must not hold a.mu.
+func (a *Authenticator) requiresResidentKey() bool {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	return a.config.RequireResidentKey && !req.Options["rk"]
+	return a.config.RequireResidentKey
 }
 
-// refusesNonResidentCredential reports whether HandleMakeCredential will refuse
-// the CBOR-encoded request because of Config.RequireResidentKey. The HID layer
+// refusesNonResidentCredential reports whether handleMakeCredential will refuse
+// the CBOR-encoded request, given the same requireResidentKey. The HID layer
 // asks before it dispatches the request, so that it does not announce a touch
 // nobody will be asked for. It records nothing; the refusal itself does.
-func (a *Authenticator) refusesNonResidentCredential(data []byte) bool {
+func refusesNonResidentCredential(data []byte, requireResidentKey bool) bool {
+	if !requireResidentKey {
+		return false
+	}
 	req, err := DecodeMakeCredentialRequest(data)
 	if err != nil {
 		return false
 	}
-	return !isSelectionProbe(req) && a.violatesResidentKeyRequirement(req)
+	return !isSelectionProbe(req) && !req.Options["rk"]
 }
 
 // refuseNonResidentCredential returns ErrOperationDenied for a request without
-// "rk" true while Config.RequireResidentKey is set, and records the refusal.
+// "rk" true when requireResidentKey is set, and records the refusal.
 // The request is refused as it is, never changed into a resident one: the
 // relying party would not know it holds a discoverable credential.
 //
 // A refusal always leaves a record. With no Config.Logger, and no audit logger
 // that recorded it, the warning goes to the process-wide slog logger.
-func (a *Authenticator) refuseNonResidentCredential(req *MakeCredentialRequest) error {
-	if !a.violatesResidentKeyRequirement(req) {
+func (a *Authenticator) refuseNonResidentCredential(req *MakeCredentialRequest, requireResidentKey bool) error {
+	if !requireResidentKey || req.Options["rk"] {
 		return nil
 	}
 
@@ -1609,7 +1618,7 @@ func (a *Authenticator) MakeCredential(
 		return nil, err
 	}
 
-	if err := a.refuseNonResidentCredential(req); err != nil {
+	if err := a.refuseNonResidentCredential(req, a.requiresResidentKey()); err != nil {
 		return nil, err
 	}
 

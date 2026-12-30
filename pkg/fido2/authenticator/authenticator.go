@@ -597,6 +597,14 @@ func (a *Authenticator) ProcessCBOR(cmd byte, data []byte) ([]byte, error) {
 // would not be processing a second command while waiting on the first's
 // touch either.
 func (a *Authenticator) ProcessCBORWithContext(ctx context.Context, cmd byte, data []byte) ([]byte, error) {
+	return a.processCommand(ctx, cmd, data, a.requiresResidentKey)
+}
+
+// processCommand is ProcessCBORWithContext with the source of the
+// Config.RequireResidentKey value that decides a registration. It is called at
+// most once, when the registration is handled. The HID layer passes the value
+// its keepalive status was chosen by.
+func (a *Authenticator) processCommand(ctx context.Context, cmd byte, data []byte, requireResidentKey func() bool) ([]byte, error) {
 	a.cmdMu.Lock()
 	defer a.cmdMu.Unlock()
 
@@ -617,7 +625,7 @@ func (a *Authenticator) ProcessCBORWithContext(ctx context.Context, cmd byte, da
 	a.cmdCtx.Store(&cmdCtxHolder{ctx: ctx})
 	defer a.cmdCtx.Store(nil)
 
-	response, err := a.dispatchCommand(cmd, data)
+	response, err := a.dispatchCommand(cmd, data, requireResidentKey)
 	if err != nil {
 		return a.errorResponseFromError(err), err
 	}
@@ -629,14 +637,14 @@ func (a *Authenticator) ProcessCBORWithContext(ctx context.Context, cmd byte, da
 // recover boundary is factored into recoverCommandPanic so it can be
 // exercised directly by tests without relying on a handler happening to have
 // a live bug to panic on.
-func (a *Authenticator) dispatchCommand(cmd byte, data []byte) ([]byte, error) {
+func (a *Authenticator) dispatchCommand(cmd byte, data []byte, requireResidentKey func() bool) ([]byte, error) {
 	return a.recoverCommandPanic(cmd, func() ([]byte, error) {
 		switch cmd {
 		case CmdGetInfo:
 			return a.handleGetInfo()
 
 		case CmdMakeCredential:
-			return a.HandleMakeCredential(data)
+			return a.handleMakeCredential(data, requireResidentKey())
 
 		case CmdGetAssertion:
 			return a.handleGetAssertion(data)

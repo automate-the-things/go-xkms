@@ -1047,6 +1047,53 @@ func TestCTAPHIDHandler_KeepaliveForRequiredResidentKey(t *testing.T) {
 	}
 }
 
+// TestCTAPHIDHandler_ResidentKeySettingReadOnce changes the setting after the
+// keepalive of a registration went out and before the command is handled. The
+// outcome must be the one the keepalive announced.
+func TestCTAPHIDHandler_ResidentKeySettingReadOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		required  bool
+		keepalive byte
+		status    byte
+		asked     int32
+	}{
+		{"switched off", true, KeepaliveStatusProcessing, StatusOperationDenied, 0},
+		{"switched on", false, KeepaliveStatusUpNeeded, StatusOK, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := newSelHIDDevice(t)
+			d.up.auto.Store(true)
+			auth := d.hid.Authenticator()
+			require.NoError(t, auth.SetRequireResidentKey(tc.required))
+			data := residentKeyCBOR(t, nil, nil)
+
+			// The command waits here, as behind another command.
+			auth.cmdMu.Lock()
+			release := sync.OnceFunc(auth.cmdMu.Unlock)
+			defer release()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				d.sendCBOR(CmdMakeCredential, data)
+			}()
+			require.Eventually(t, func() bool { return len(d.probe.keepaliveStatuses(d.cid)) > 0 },
+				10*time.Second, time.Millisecond, "the keepalive starts before the command is handled")
+			require.NoError(t, auth.SetRequireResidentKey(!tc.required))
+			release()
+			<-done
+
+			status, answered := d.cborStatus()
+			require.True(t, answered)
+			require.Equal(t, tc.status, status)
+			require.Equal(t, tc.asked, d.up.calls.Load())
+			for _, got := range d.probe.keepaliveStatuses(d.cid) {
+				require.Equal(t, tc.keepalive, got)
+			}
+		})
+	}
+}
+
 // buildMakeCredentialCBOR constructs a minimal valid MakeCredential CBOR payload
 // (including the CmdMakeCredential command byte prefix).
 func buildMakeCredentialCBOR(t *testing.T) []byte {
