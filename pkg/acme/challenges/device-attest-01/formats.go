@@ -106,8 +106,9 @@ func bindByCSRBinder(binder CSRBinder) csrBindingRule {
 // bind returns nil only when the certificate request's key is the attested
 // key, and nothing checks the key after it. The shipped formats, "tpm" and
 // "dice", answer by pkg/attestation's binding gate
-// (attestation.VerifyInvariants), which knows those formats alone; a format
-// registered beside them compares the key itself.
+// (attestation.VerifyInvariants). Its table has rules for other formats too,
+// and it refuses a format the table does not hold: such a format compares the
+// key itself in bind.
 //
 // identity reads the device identity from evidence verify accepted: the value
 // the order's permanent-identifier must equal. A format without one names no
@@ -218,8 +219,9 @@ func (v *VerifiedAttestation) bindsThroughTheCSRIn(formats *format.Registry) boo
 
 // BindCSRKeyIn is BindCSRKey by the formats registered in formats: the
 // format's own entry decides how its key binds, by the rule given to
-// CSRBindingFormatVerifier or by its CSRBinder, and a format the registry no longer verifies is refused with ErrKeyBindingUnavailable and a
-// *format.Error naming it, never bound by a rule the server dropped.
+// CSRBindingFormatVerifier or by its CSRBinder, and a format the registry no
+// longer verifies is refused with ErrKeyBindingUnavailable and a *format.Error
+// naming it, never bound by a rule the server dropped.
 //
 // The certificate request's own signature is verified here, for every format
 // and before its rule is asked, so no rule can accept a request whose sender
