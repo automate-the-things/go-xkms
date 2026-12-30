@@ -1526,3 +1526,44 @@ func TestTPMHelpers_NewEventLogValidationHook_WithMockData(t *testing.T) {
 		assert.NoError(t, err)
 	})
 }
+
+// buildLegacyEventLogWithTypes creates a legacy event log with specific event types
+func buildLegacyEventLogWithTypes(t *testing.T, eventTypes []uint32) []byte {
+	var buf []byte
+
+	for i, evType := range eventTypes {
+		// PCR index (4 bytes)
+		pcrIndex := make([]byte, 4)
+		binary.LittleEndian.PutUint32(pcrIndex, uint32(i%8))
+		buf = append(buf, pcrIndex...)
+
+		// Event type (4 bytes)
+		eventType := make([]byte, 4)
+		binary.LittleEndian.PutUint32(eventType, evType)
+		buf = append(buf, eventType...)
+
+		// SHA-1 digest (20 bytes)
+		digest := make([]byte, 20)
+		buf = append(buf, digest...)
+
+		// Event data size (4 bytes) - 0 data
+		dataSize := make([]byte, 4)
+		buf = append(buf, dataSize...)
+	}
+
+	return buf
+}
+
+// createEncodedPCRBanks creates gob-encoded PCR bank data for testing.
+func createEncodedPCRBanks(t *testing.T, banks []xkmssdk.PCRBank) []byte {
+	t.Helper()
+	encoded, _ := xkmssdk.EncodePCRs(banks)
+	return encoded
+}
+
+// createValidProdCaDataWithPCRs creates a valid ProdCaData with encoded PCR banks.
+func createValidProdCaDataWithPCRs(t *testing.T, quoted, signature, nonce []byte, pcrBanks []xkmssdk.PCRBank) []byte {
+	t.Helper()
+	encodedPCRs := createEncodedPCRBanks(t, pcrBanks)
+	return createValidProdCaData(quoted, signature, nonce, encodedPCRs)
+}

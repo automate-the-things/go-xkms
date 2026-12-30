@@ -281,6 +281,9 @@ run() {
 section "default scratch"
 run
 eq "the stage exits 0" "0" "$RC"
+# create.args holds one argument per line: the flag and its value are compared together.
+eq "the container is created with --pids-limit 16384" "--pids-limit 16384" \
+	"$(grep -xF -A1 -- --pids-limit "$FAKE_STATE/create.args" | paste -sd ' ')"
 has "/var/tmp is an anonymous volume, not the tmpfs" "$FAKE_STATE/create.args" "/var/tmp"
 has "TMPDIR is the scratch volume" "$FAKE_STATE/create.args" "TMPDIR=/var/tmp"
 has "GOTMPDIR is the scratch volume" "$FAKE_STATE/create.args" "GOTMPDIR=/var/tmp"
