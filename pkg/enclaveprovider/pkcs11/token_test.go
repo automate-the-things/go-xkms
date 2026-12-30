@@ -64,6 +64,55 @@ func TestOpen_TwoTokensMatchRefused(t *testing.T) {
 	require.Zero(t, m.calls[fnLogin])
 }
 
+// TestOpen_TokenExchangedBeforeTheLogin: a token that changes between the
+// first look at it and its first session is refused, and no PIN reaches it.
+func TestOpen_TokenExchangedBeforeTheLogin(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change  func(*fakeToken)
+		refused bool
+	}{
+		"another label":      {func(f *fakeToken) { f.info.label = newFakeToken(7, "other", fakeSerial).info.label }, true},
+		"another serial":     {func(f *fakeToken) { f.info.serialNumber = newFakeToken(7, fakeLabel, "0002").info.serialNumber }, true},
+		"its own PIN path":   {func(f *fakeToken) { f.info.flags |= ckfProtectedAuthenticationPath }, true},
+		"no login":           {func(f *fakeToken) { f.info.flags &^= ckfLoginRequired }, true},
+		"its session count":  {func(f *fakeToken) { f.info.sessionCount = 1 }, false},
+		"a flag of no login": {func(f *fakeToken) { f.info.flags |= 1 << 31 }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newFake()
+			var change sync.Once
+			m.before = func(f function) {
+				if f == fnOpenSession {
+					change.Do(func() { tc.change(m.tokens[0]) })
+				}
+			}
+			if !tc.refused {
+				openFake(t, m, fakeConfig(t))
+				require.Equal(t, 1, m.calls[fnLogin])
+				return
+			}
+			err := refuseFake(t, m, fakeConfig(t))
+			require.ErrorIs(t, err, ErrTokenNotFound)
+			var selection *TokenSelectionError
+			require.ErrorAs(t, err, &selection)
+			require.Equal(t, TokenSelectionError{Label: fakeLabel, Serial: fakeSerial, Reason: errTokenChanged}, *selection)
+			require.NotZero(t, m.calls[fnOpenSession])
+			require.Zero(t, m.calls[fnLogin], "a PIN was sent to the other token")
+		})
+	}
+
+	t.Run("removed", func(t *testing.T) {
+		m := newFake()
+		m.before = func(f function) {
+			if f == fnOpenSession {
+				m.tokens[0].infoAnswers = ckrTokenNotPresent
+			}
+		}
+		require.True(t, failedWith(refuseFake(t, m, fakeConfig(t)), ckrTokenNotPresent))
+		require.Zero(t, m.calls[fnLogin])
+	})
+}
+
 // TestOpen_ConfigRefused: a configuration that names no token or key is
 // refused before the module is loaded.
 func TestOpen_ConfigRefused(t *testing.T) {

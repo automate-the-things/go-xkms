@@ -3,6 +3,7 @@ package pkcs11
 import (
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"strconv"
 )
 
@@ -115,11 +116,18 @@ var (
 	ErrTokenAmbiguous = errors.New("pkcs11: more than one token matches")
 )
 
-// TokenSelectionError reports that not exactly one token matches.
+// errTokenChanged is the reason when the token that was found is no longer in
+// its slot, or asks for another login, once its sessions are open.
+var errTokenChanged = fmt.Errorf("%w: it was exchanged or changed after it was found", ErrTokenNotFound)
+
+// TokenSelectionError reports that not exactly one token matches, or that the
+// one that did was exchanged before the login.
 type TokenSelectionError struct {
-	// Label and Serial are what was looked for. An empty one was not.
+	// Label and Serial are what was looked for. An empty one was not. Where the
+	// token was exchanged, they are those of the token that was found.
 	Label, Serial string
-	// Reason is [ErrTokenNotFound] or [ErrTokenAmbiguous].
+	// Reason is [ErrTokenNotFound], an error that wraps it, or
+	// [ErrTokenAmbiguous].
 	Reason error
 }
 
