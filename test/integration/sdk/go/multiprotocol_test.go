@@ -1019,10 +1019,10 @@ func checkMissing(protocol string, missing missingResource, err error) error {
 	return nil
 }
 
-// TestSDKMultiProtocolMissingAnswer holds, without a server, that checkMissing
+// TestSDKMultiProtocolRemoteMissingAnswer holds, without a server, that checkMissing
 // accepts the answer of each protocol for a missing resource, and refuses an
 // expired limit and every other failure.
-func TestSDKMultiProtocolMissingAnswer(t *testing.T) {
+func TestSDKMultiProtocolRemoteMissingAnswer(t *testing.T) {
 	serverText := func(text string) error { return &errs.Message{Msg: "server error: " + text} }
 	expired := &errs.Wrapped{Msg: "request failed", Err: context.DeadlineExceeded}
 	mcpError := func(code int) error { return &mcptransport.RPCError{Code: code, Message: "key not found"} }
