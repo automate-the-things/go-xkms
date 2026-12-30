@@ -643,7 +643,8 @@ func (cm *certificateManager) Renew(ctx context.Context, name string) (*CertResu
 // record and asks no server. A record that could not be marked either still says
 // that a revocation was asked for, and is revoked again: the ACME client takes a
 // server's alreadyRevoked answer for success, and any other refusal leaves the
-// record. The mark is part of the record of the revoked certificate. When a
+// record. The server then gets the reason of the first request, and not the one
+// given now. The mark is part of the record of the revoked certificate. When a
 // replacement was issued since, Revoke acts on that.
 func (cm *certificateManager) Revoke(ctx context.Context, name string, reason int) error {
 	// A name without a record needs no claim.
@@ -675,7 +676,10 @@ func (cm *certificateManager) Revoke(ctx context.Context, name string, reason in
 	// Stored before the server is asked: when the process ends or the store
 	// fails after the answer, the record still says not to deploy.
 	asked := current.record.PendingRevocation != nil
-	if !asked {
+	if asked {
+		// The server may have revoked the certificate for that reason already.
+		reason = current.record.PendingRevocation.Reason
+	} else {
 		if err := cm.updateIssued(ctx, "note the revocation in", name, func(records *issuedCertificateStore) error {
 			return records.setPending(ctx, current.record, &pendingRevocation{Reason: reason, RequestedAt: time.Now().UTC()})
 		}); err != nil {

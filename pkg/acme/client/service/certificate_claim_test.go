@@ -14,9 +14,13 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -334,6 +338,43 @@ func TestCertificateManager_LostClaimIsNotARevocation(t *testing.T) {
 			assert.Equal(t, tt.pending, info.revoked)
 		})
 	}
+}
+
+// TestCertificateManager_RetriesWithTheRecordedReason: the request that finishes
+// a pending revocation gives the server the reason of the first one.
+func TestCertificateManager_RetriesWithTheRecordedReason(t *testing.T) {
+	ctx := context.Background()
+	a := newTestAuthority(t, 24*time.Hour)
+	var reasons []int
+	serve := a.Config.Handler
+	a.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/revoke-cert" {
+			var signed struct {
+				Payload string `json:"payload"`
+			}
+			var asked struct {
+				Reason int `json:"reason"`
+			}
+			body, err := io.ReadAll(r.Body)
+			assert.NoError(t, err)
+			assert.NoError(t, json.Unmarshal(body, &signed))
+			payload, err := base64.RawURLEncoding.DecodeString(signed.Payload)
+			assert.NoError(t, err)
+			assert.NoError(t, json.Unmarshal(payload, &asked))
+			reasons = append(reasons, asked.Reason)
+			if len(reasons) == 1 {
+				panic(http.ErrAbortHandler)
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
+		}
+		serve.ServeHTTP(w, r)
+	})
+	cm := managerOf(t, commandConfig(a, t.TempDir()))
+	_, err := cm.Request(ctx, "web")
+	require.NoError(t, err)
+	require.Error(t, cm.Revoke(ctx, "web", 1))
+	require.NoError(t, cm.Revoke(ctx, "web", 4))
+	assert.Equal(t, []int{1, 1}, reasons)
 }
 
 // TestCertificateManager_LateWriteChangesNothing: a process whose claim went to
