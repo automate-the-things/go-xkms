@@ -67,9 +67,10 @@ type SignerConfig struct {
 	// signature is ever published without its log entry.
 	Log tlog.Appender
 
-	// TransparencyLog, when set, receives every signed attestation before
-	// it is pushed; nil means no append. No appender ships yet: it waits
-	// for SPEC row transparency-log (#1601) and go-qrdb's pkg/vlog.
+	// TransparencyLog, when set, also receives every signed attestation in
+	// full, after Log has its entry and before the push; nil means no such
+	// append. It is optional and does not replace Log, which receives the
+	// image-signed entry either way.
 	TransparencyLog TransparencyLog
 
 	// OperatorPolicy and TenantPolicy, when set, are the crypto policies
@@ -81,11 +82,11 @@ type SignerConfig struct {
 	OperatorPolicy, TenantPolicy *cryptoagility.Policy
 }
 
-// TransparencyLog appends a signed image attestation to a transparency
-// log. It is the seam for SPEC row image-signing's "every signature
-// appended to the transparency log": pkg/image ships no implementation,
-// which waits for SPEC row transparency-log (#1601) and go-qrdb's
-// pkg/vlog appender. The caller passes one in SignerConfig.
+// TransparencyLog receives whole signed image attestations, for a caller
+// that keeps them in a log of its own; pkg/image ships no implementation.
+// SPEC row image-signing's "every signature appended to the transparency
+// log" is met by SignerConfig.Log, a tlog.Appender such as
+// tlog.NodeAppender, which every Signer requires.
 type TransparencyLog interface {
 	// Append records attestation, signed over the image whose manifest
 	// digest is digest. An error stops SignImage before the push.
@@ -204,7 +205,8 @@ func NewSigner(cfg *SignerConfig) (*Signer, error) {
 // the envelope when the Signer has a Timestamper, and pushes it as an OCI
 // 1.1 referrer and to the image's cosign ".att" tag. A signature outside the
 // Signer's crypto policies is refused with cryptoagility.ErrNoAllowedAlgorithm
-// before the key is used. opts may be nil.
+// before the key is used, and so is an image whose digest no ".att" tag can
+// be made from, with ErrInvalidDigest. opts may be nil.
 func (s *Signer) SignImage(ctx context.Context, ref string, opts *SignOptions) (*SignResult, error) {
 	reference, err := ParseReference(ref)
 	if err != nil {
@@ -234,6 +236,11 @@ func (s *Signer) SignImage(ctx context.Context, ref string, opts *SignOptions) (
 	}
 	pinned, err := reference.WithDigest(subject.Digest)
 	if err != nil {
+		return nil, err
+	}
+	// An image no attestation tag can be made for cannot be pushed to: it is
+	// refused before the key signs and the log records the signature.
+	if _, err := pinned.AttestationTag(); err != nil {
 		return nil, err
 	}
 	statement, err := newStatement(reference.Name(), subject.Digest, predicateType, predicate)
@@ -372,14 +379,9 @@ type KMSSigner interface {
 
 // IsKMSStore reports whether store keeps its private keys out of the
 // process, behind a TPM, a PKCS#11 token or a cloud KMS: the stores SPEC row
-// image-signing allows. The software store, whose keys sign in process
-// memory, and every other store are not KMS stores.
+// image-signing allows. The set is types.IsKMSStore's.
 func IsKMSStore(store types.StoreType) bool {
-	switch store {
-	case types.StoreTPM2, types.StorePKCS11, types.StoreAWSKMS, types.StoreGCPKMS, types.StoreAzureKV:
-		return true
-	}
-	return false
+	return types.IsKMSStore(store)
 }
 
 // checkKMSSigner refuses a signer whose key is not held by a KMS: one that

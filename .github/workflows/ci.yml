@@ -1703,6 +1703,10 @@ jobs:
       - name: Code review workflow tests (v5.22.0)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v5220-tests.py .github/workflows/code-review.yml
+      # A scoped round keeps its base, and the API reads allow for a slow path (code-review v5.24.0).
+      - name: Code review workflow tests (v5.24.0)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/code-review-v5240-tests.py .github/workflows/code-review.yml
       - name: Code review Claude workflow tests (v1.1.1)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-claude-v111-tests.py .github/workflows/code-review-claude.yml
@@ -4552,6 +4556,9 @@ jobs:
     # PKCS#11 module suite (4, 5 and 6) builds libxkms_pkcs11.so once, about
     # 190 s. Estimated minutes with both: 1 8.8, 2 9.1, 3 9.2, 4 9.1, 5 9.1,
     # 6 9.0, 7 (challenges alone) 5.3, 8 8.9, 9 (cli alone) 9.2; none over 10.
+    # vtpm-instances (#2888) joined group 8 after that run and is not in its
+    # estimate: its tests take about 3 s, plus one test binary build in the
+    # devcontainer that initceremony has started there.
     strategy:
       fail-fast: false
       matrix:
@@ -4571,7 +4578,7 @@ jobs:
           - shard: 7
             suites: integration-test-challenges
           - shard: 8
-            suites: integration-test-awskms integration-test-frost integration-test-initceremony
+            suites: integration-test-awskms integration-test-frost integration-test-initceremony integration-test-vtpm-instances integration-test-ca-continuity
           - shard: 9
             suites: integration-test-cli
           - shard: 10
@@ -5653,7 +5660,7 @@ jobs:
     permissions:          # CUSTOMIZE (go-xkms, ruling 169): pull main's toolchain image
       contents: read
       packages: read
-    timeout-minutes: 20   # #1587: ~2x 9.4m, slowest green (forge API, last 60 CI runs, 2026-10-17)
+    timeout-minutes: 30   # #1587: ~2x 9.4m, slowest green (forge API, last 60 CI runs, 2026-10-17); a slow checkout from GitHub needs the rest
     env:
       GOFLAGS: -mod=readonly   # ruling 869: modules are never rewritten on the pool
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
@@ -6439,7 +6446,8 @@ jobs:
   # same packages and tags, on both tiers, and CI Gate needs coverage.
 
   # CUSTOMIZE (go-xkms #2961): one job for the two device test steps that
-  # the enclaveprovider-swtpm and hsm-device jobs ran apart, both unchanged:
+  # the enclaveprovider-swtpm and hsm-device jobs ran apart, both unchanged,
+  # and for the PKCS#11 loader, which needs the same arm64 tools:
   # - pkg/enclaveprovider/tpm conformance tests against swtpm
   #   (`make test-enclaveprovider-swtpm`, #2775): in the run's one toolchain
   #   image (v1.85.0) on a hosted runner, natively on the bigdisk pool.
@@ -6450,6 +6458,10 @@ jobs:
   #   tests then run as arm64 binaries under qemu user-mode emulation. On a
   #   hosted runner the job installs the cross compiler and qemu with apt; a
   #   bigdisk runner must already carry them.
+  # - SPEC row pkcs11-key-protector (#4157): `make
+  #   test-enclaveprovider-pkcs11-layout` runs the tests of
+  #   pkg/enclaveprovider/pkcs11 with CGO_ENABLED=0 on amd64 and, with the
+  #   same cross compiler and qemu, on arm64.
   # Full tier: CI Gate checks it as `full`. Routing as the hsm-device job
   # had: ubuntu-latest on GitHub, where the swtpm tests take their hosted
   # path (the toolchain image), and bigdisk off it, as both jobs had. The
@@ -6668,6 +6680,9 @@ jobs:
           CGO_ENABLED: '1'
           CC: aarch64-linux-gnu-gcc
         run: go test -exec 'qemu-aarch64 -L /usr/aarch64-linux-gnu' -timeout 20m -count=1 -run 'TestHSMDeviceNode' ./pkg/server/
+
+      - name: Prove the PKCS#11 loader's layout without cgo (amd64, and arm64 under emulation)
+        run: make test-enclaveprovider-pkcs11-layout
 
       - name: Tear down
         if: always() && runner.environment == 'github-hosted'

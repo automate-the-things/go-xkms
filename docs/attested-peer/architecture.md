@@ -1,6 +1,6 @@
 # Attested Peer — Architecture
 
-> **Status: NORMATIVE** · Feature: `attested-peer` · Repo: `go-xkms` · Last verified: 2026-10-02
+> **Status: NORMATIVE** · Feature: `attested-peer` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## The question this answers
 
@@ -92,7 +92,7 @@ genuine quote can be relayed onto an attacker's own TLS session. The design:
 
 - Both ends derive `ChannelBinding(&tls.ConnectionState)` = 32 bytes of
   exported keying material under the label `EXPORTER-attested-peer` with no
-  context (RFC 5705 / RFC 8446 §7.5). TLS 1.3 and TLS 1.2 with extended master
+  context (RFC 5705 / RFC 9846 §7.5). TLS 1.3 and TLS 1.2 with extended master
   secret both support it; a connection that cannot export is a refusal, never
   a fall-back to an unbound nonce.
 - The quoting side hands `QualifyingData(nonce, binding)` =
@@ -278,6 +278,14 @@ and permanent identifier on it and on the attestation key certificate. Two
 well-formed credentials that name different TPMs are a cryptographic failure;
 a connection certificate that is not a device credential is an absence.
 
+In a gate built by xkmsd or by `WithAttestedCallerGate`, the device identity
+issuers are the `idevid-issuer` roots of the persisted trust-root store, read on
+every verification (`AnchorSource`). A root imported, quarantined or removed
+takes effect on the next request. When the policy also sets
+`DeviceIdentity.Anchors`, the certificate must chain to both, so that pool only
+narrows the store. A store that cannot be read leaves the verifier undecided,
+which the gate refuses.
+
 **Failure classes carry through.** The gate's verdict uses the primitive's
 classes unchanged, with the same rule: one cryptographic failure beside any
 number of absences is cryptographic. No evidence, stale evidence and an
@@ -285,7 +293,8 @@ unreadable credential are absences; a forged signature, a quote bound to
 another session, a measurement off the baseline and a device mismatch are
 cryptographic. The verifier returns an error, which the gate also refuses,
 only when it cannot decide at all: a peer description whose thumbprint is not
-its certificate's, a store failure, a done context.
+its certificate's, a store failure, a trust-root store that cannot be read, a
+done context.
 
 **The cache is the node's datastore.** `DAOStore` persists each record
 through a qrdb DAO in the `peergate` database
@@ -296,7 +305,7 @@ that issued it. `Delete` is how a host withdraws a peer's evidence.
 
 ## Wiring the gate into a node (`attested-caller-gate`)
 
-`peergate.Gate` (`pkg/attestation/peergate/gate.go:131`) assembles one
+`peergate.Gate` (`pkg/attestation/peergate/gate.go:125`) assembles one
 `DAOStore`, the `Collector` that fills it and the `Verifier` that reads it,
 behind the go-qrdb `PeerAttestationGate` a node installs with
 `node.WithPeerAttestationGate`. Its `GatePolicy` is the embedder's: the quote
@@ -310,7 +319,7 @@ or `required`:
   fresh and passing.
 - `optional` admits a peer that has never submitted evidence; evidence that is
   on record is verified as always, and a peer whose quote fails is refused
-  (`AdmitUnattested`, `pkg/attestation/peergate/gate.go:153`).
+  (`AdmitUnattested`, `pkg/attestation/peergate/gate.go:157`).
 
 The storage is resolved on first use, not at construction
 (`DAOResolver`), because the gate is a node option and so exists before the
@@ -320,13 +329,13 @@ read fails and the gate refuses.
 Two hosts build it:
 
 - **xkmsd.** `attestation.peer_gate` selects the mode
-  (`pkg/config/attestation.go:59`). When it is `optional` or `required`,
-  `pkg/server/peer_gate.go:46` builds the gate from the policy passed with
+  (`pkg/config/attestation.go:66`). When it is `optional` or `required`,
+  `pkg/server/peer_gate.go:49` builds the gate from the policy passed with
   `server.WithAttestedCallerPolicy` and adds it to the embedded node
-  (`pkg/server/qrdb_node.go:252`); `pkg/server/qrdb_storage.go:75` binds the
+  (`pkg/server/qrdb_node.go:292`); `pkg/server/qrdb_storage.go:79` binds the
   evidence storage once the datastore opens.
 - **A host composing the xkms module.** `WithAttestedCallerGate(policy)`
-  (`pkg/apimodule/module_peergate.go:47`, re-exported by `sdk/go`) builds the
+  (`pkg/apimodule/module_peergate.go:61`, re-exported by `sdk/go`) builds the
   gate over the host's datastore (it requires `WithQRDBClient`), and the host
   passes `Module.PeerAttestationGate()` to `node.WithPeerAttestationGate`. go-qrdb
   gives a service module no way to add a node option itself.
@@ -350,7 +359,8 @@ embedded caller) is refused as unauthenticated.
 - **Golden values.** The PCR baseline is the embedder's (go-quicbaas keeps
   the reference values); go-xkms ships none.
 - **Event-log replay.** The verdict is over PCR values; reconstructing them
-  from a TCG event log is a separate capability.
+  from a TCG event log is a separate capability
+  ([attestation-evidence](../attestation-evidence/architecture.md)).
 
 ## The residual limit, stated plainly
 

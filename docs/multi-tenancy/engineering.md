@@ -1,8 +1,10 @@
 # Multi-Tenancy — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `multi-tenancy` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `multi-tenancy` · Repo: `go-xkms` · Last verified: 2026-12-27
 
-## Exported surface — `sdk/go/transport`
+## Exported surface — `pkg/api/transport`
+
+Defined in `pkg/api/transport/client.go:671`.
 
 ```go
 type TenantService interface {
@@ -28,11 +30,11 @@ func Access(identity *auth.Identity, registry *seal.BarrierRegistry) (*seal.Tena
 ```
 
 Every transport makes the same tenant-admission decision through this one
-function (`pkg/api/tenantgate/tenantgate.go:110`), not a per-transport copy:
+function (`pkg/api/tenantgate/tenantgate.go:116`), not a per-transport copy:
 
 | Case | Result |
 |---|---|
-| cross-tenant identity (`auth.IsCrossTenant`: nil, empty tenant, or the system tenant; `pkg/auth/auth.go:113`) | pass through, no barrier |
+| no identity, or an identity of the system tenant (`scope.IsSystem`; the empty tenant is the system tenant) | pass through, no barrier |
 | no barrier registry | pass through, no barrier |
 | tenant not in the registry | `*ErrTenantNotFound` |
 | tenant barrier sealed | `*ErrTenantSealed` |
@@ -45,8 +47,8 @@ injects the barrier with `auth.WithTenantBarrier`:
 |---|---|---|---|
 | REST (and QUIC, which is HTTP/3 on the same listener) | `Server.TenantMiddleware` (`pkg/api/rest/middleware_tenant.go:37`) | 403 (`:51`) | 503 (`:55`) |
 | gRPC | `TenantUnaryInterceptor` / `TenantStreamInterceptor` (`pkg/api/grpc/interceptor_tenant.go:87`, `:104`) | `PermissionDenied` (`:47`) | `Unavailable` (`:52`) |
-| gRPC over the Unix socket | the same two interceptors, chained first (`pkg/api/unix/grpc_server.go:292-293`) | as gRPC | as gRPC |
-| MCP | `Server.tenantAccess` (`pkg/api/mcp/tenant.go:39`), run before `authorizeMethod` (`pkg/api/mcp/module_support.go:124-128`) | `ErrCodeForbidden` -32003 | `ErrCodeServiceUnavailable` -32004 (`pkg/api/mcp/types.go:72`, `:78`) |
+| gRPC over the Unix socket | the same two interceptors, after the peer-identity one (`pkg/api/unix/grpc_server.go:293-300`) | as gRPC | as gRPC |
+| MCP | `Server.tenantAccess` (`pkg/api/mcp/tenant.go:39`), run before `authorizeMethod` (`pkg/api/mcp/module_support.go:105-109`) | `ErrCodeForbidden` -32003 | `ErrCodeServiceUnavailable` -32004 (`pkg/api/mcp/types.go:72`, `:78`) |
 
 Any other error is an internal error on every transport. The package lives
 in `pkg/api` rather than `pkg/auth` to avoid an import cycle: `pkg/auth`
@@ -118,7 +120,9 @@ the tenant's entitlements.
 **Quotas** — how much a tenant may consume (all `int64`; `0` = system default):
 
 `--max-databases`, `--max-keys`, `--max-collections`, `--max-storage-bytes`,
-`--max-users`, `--max-roles`, `--max-certificates`.
+`--max-users`, `--max-roles`, `--max-certificates`. The API carries more, with
+no flag: Raft groups, replicas per group, total replicas, database size,
+backups, vector dimensions and time-series metrics.
 
 Keep them separate. A tenant that is entitled to `raft` but quota-limited to one
 database is a coherent configuration; collapsing the two makes every plan change
@@ -134,36 +138,39 @@ a code change.
   `ErrTenantServiceNotConfigured` rather than falling back to direct
   `*seal.BarrierRegistry` operations. `pkg/api/rest.NewTenantHandlers`
   enforces the same rule at construction: it now returns `(*TenantHandlers,
-  error)` and rejects a `BarrierRegistry` configured without a `TenantService`
-  composed on the `XKMSService`, so a misconfigured deployment fails server
+  error)` and rejects a missing `BarrierRegistry`, `XKMSService` or
+  `TenantService` with `ErrTenantNotConfigured`, so a misconfigured deployment fails server
   startup instead of exposing routes that 500 under load.
 - **A tenant ID named in a request is bound to the caller in
   `XKMSService`, never in a transport** (go-xkms#1112). The RBAC gate binds
-  the caller's own tenant as its target (`pkg/auth/authorize.go:61`), so it
+  the caller's own tenant as its target (`pkg/auth/authorize.go:65`), so it
   cannot tell whether a *requested* tenant is the caller's.
-  `ownTenant` (`pkg/xkms/tenant_binding.go:86`), over `qrdbsdk.OwnTenant`,
+  `ownTenant` (`pkg/xkms/tenant_binding.go:107`), over `auth.OwnTenant`,
   admits a caller only for its own tenant — the system tenant included
   (go-xkms#1406). It guards the SPIFFE tenant of `SignCSR`,
   `IssueCertificate` and the issuing tenant of `RevokeCertificate`
-  (`pkg/xkms/servicer_ca.go:175,406,478`), the TPM policy and object-policy
+  (`pkg/xkms/servicer_ca.go:180,626,707`), the TPM policy and object-policy
   tenant, and `RotateScopeKeys`. A caller with no identity is the system
-  tenant here (`pkg/auth/auth.go:133`): in-process SDK callers carry none.
+  tenant here (`pkg/auth/auth.go:169`): in-process SDK callers carry none.
 - **The tenant registry is the system tenant's.** `admitTenantRecord`
-  (`pkg/xkms/tenant_binding.go:101`) lets a system-tenant caller read and
+  (`pkg/xkms/tenant_binding.go:135`) lets a system-tenant caller read and
   delete any tenant record and binds every other caller to its own; it guards
-  `GetTenant` and `DeleteTenant` (`pkg/xkms/servicer_tenant.go:91,140`).
-  `ListTenants` filters with it (`pkg/xkms/servicer_tenant.go:123`).
+  `GetTenant` and `DeleteTenant` (`pkg/xkms/servicer_tenant.go:217,326`).
+  `ListTenants` filters with it (`pkg/xkms/servicer_tenant.go:276`), and
+  `CreateTenant` admits only a system-tenant caller (`:151`).
   Administering the record grants no reach into the tenant's objects.
 - **Plan changes are system-only** (go-xkms#1113). A
   `qrdbsdk.IdentityIsSystemTenant` check refuses every tenant-scoped caller,
-  including one naming its own tenant (`pkg/xkms/servicer_tenant.go:165,192`); the transports gate on
+  including one naming its own tenant (`pkg/xkms/servicer_tenant.go:378,405`); the transports gate on
   `tenants:set_entitlements` / `tenants:set_quotas`
-  (`pkg/auth/permissions.go:147-148`), never `tenants:update`.
+  (`pkg/auth/permissions.go:245-246`), never `tenants:update`.
 - **The tenant gate grants no reach.** `tenantgate.Access` selects the tenant
   barrier a request runs under; a nil or system-tenant identity passes it
   with no tenant barrier and is still confined to the system tenant by the
-  service binding and `pkg/scope`. `auth.IsCrossTenant` survives only for
-  tenant IAM administration in `pkg/acme/admin`.
+  service binding and `pkg/scope`. `auth.IsCrossTenant`
+  (`pkg/auth/auth.go:154`) serves tenant administration: `pkg/acme/admin`,
+  `pkg/acme/api/server`, the REST `TenantGate`, `auth.AdmitTenant` and the
+  token issuer.
 - **Every unix-socket caller carries an identity.** xkmsd's socket is the
   qrdb node's TLS listener and authenticates through the node chain like any
   network transport. The sign server's socket (`pkg/api/unix`) attaches
@@ -184,25 +191,29 @@ a code change.
   the control plane functions before any tenant barrier unseals.
 - **Quota `0` means system default**, not "zero allowed". Every quota field
   shares this convention.
-- **Deleting a tenant is not a way to release a barrier's key material** — treat
-  it as a destructive operation with its own review.
+- **Deleting a tenant is final.** go-qrdb refuses it while the tenant has
+  databases, then destroys the tenant's barrier and records. go-xkms releases
+  the tenant's CA data once the deletion commits
+  (`pkg/xkms/servicer_tenant.go:333-353`).
 - **Concurrency.** Tenant scoping is per-request context; barrier operations for
   different tenants are independent.
 - **Import/export is tenant-scoped at the wrapper, not per transport.**
-  `xkms.TenantScopedBackend` implements `xkms.ImportExporter` and stamps the
+  `xkms.TenantScopedBackend` carries the import and export methods
+  (`pkg/xkms/backend_tenant.go:387-449`) and stamps the
   tenant on every attribute set, so BYOK import, wrapped export and raw
   material export address the tenant's namespace the same way `GetKey` does.
   Callers must never reach the capability through `KeyProvider()`, which
   returns the base provider and discards the scoping — resolve it with the
-  service layer's `importExportFor` instead. The tenant survives the read
+  service layer's `importBackendFor` and `exportBackendFor`
+  (`pkg/xkms/backend_importexport.go:100,116`) instead. The tenant survives the read
   path because both key providers persist it in the key metadata record
   (PKCS#8 since its schema v1, symmetric since its schema v3).
 - **A transport must not withhold the tenant from an import.** MCP did, on the
   reasoning that an imported key persisted no record to read it back from
   (#162). That reason lapsed with #163 and the withholding then only sent a
   tenant's import to the untenanted namespace, where the importing tenant's own
-  reads could not find it (#222). Every transport now passes the authenticated
-  caller's tenant to `XKMSService.ImportKey`.
+  reads could not find it (#222). `XKMSService.ImportKey` now takes the
+  tenant from the identity on the context (`pkg/xkms/servicer_key.go:448`).
 - **A copy carries the export's own import token.** `ExportKey` wraps under a
   wrapping key the exporting backend mints for that export and names it by the
   token it returns, so the token identifies the material, not the destination.
@@ -212,17 +223,17 @@ a code change.
   backend's store type and the source's digest and partition, and the tenant is
   stamped by the scoped backend's `ImportKey`, never assembled by the caller.
 - **Key lookups are tenant-exact** (go-xkms#2233). A lookup filters a listing
-  by key ID and tenant together (`versionsIn`, `pkg/xkms/key_versions.go:153`),
+  by key ID and tenant together (`versionsIn`, `pkg/xkms/key_versions.go:241`),
   so a same-named key of another tenant never resolves. The unscoped view is
-  the system tenant's (`viewTenant`, `pkg/xkms/backend_tenant.go:50`), used by
-  `FindKeyAttributes` (`pkg/xkms/key_versions.go:179`) and `findKeyAttrs`
-  (`pkg/xkms/servicer_helpers.go:144`). `resolveKeyIn`
-  (`pkg/xkms/key_versions.go:270`) and `RotateKey` bind the request's tenant to
-  the caller through `ownTenant` (`pkg/xkms/tenant_binding.go:100`): an
-  omitted tenant is the caller's own, and any caller, the system tenant
-  included, naming another tenant is refused with `*TenantBindingError`. PIV
+  the system tenant's (`viewTenant`, `pkg/xkms/backend_tenant.go:51`), used by
+  `FindKeyAttributes` (`pkg/xkms/key_versions.go:358`) and `findKeyAttrs`
+  (`pkg/xkms/servicer_helpers.go:146`). `resolveKeyIn`
+  (`pkg/xkms/key_versions.go:467`) and `RotateKey` take the tenant from the
+  caller's identity. A scope-key rotation in which an older client still names
+  another tenant is refused with `*TenantBindingError` (`RefuseLegacyTenant`,
+  `pkg/xkms/tenant_binding.go:123`). PIV
   slot keys are the system tenant's (`isSystemTenantKey`,
-  `pkg/xkms/piv_keygen_backend.go:193`).
+  `pkg/xkms/piv_keygen_backend.go:208`).
 
 ## Error semantics
 
@@ -231,8 +242,8 @@ a code change.
 | tenant not found | wrong ID, or deleted |
 | isolation mode not entitled | the operator has not granted it |
 | quota exceeded | the tenant is at its limit for that resource |
-| tenant barrier sealed | not an error — a state, like the system barrier |
-| cross-tenant access | resolved as not-found, not as forbidden: `*xkms.TenantBindingError` (`pkg/xkms/tenant_binding.go:34`) unwraps to and renders as `qrdbsdk.ErrTenantMissing`, the error a genuine miss returns |
+| tenant barrier sealed | a state, like the system barrier; the tenant gate refuses the tenant's requests until it is unsealed |
+| cross-tenant access | resolved as not-found, not as forbidden: `*xkms.TenantBindingError` (`pkg/xkms/tenant_binding.go:36`) unwraps to and renders as `qrdbsdk.ErrTenantMissing`, the error a genuine miss returns |
 | tenant-scoped plan change | the same not-found refusal, even for the caller's own tenant |
 
 **Fail closed:** an unentitled mode, an exceeded quota, or a sealed tenant
@@ -260,13 +271,15 @@ Per-tenant storage volumes come from go-qrdb's volume pools
 (`Storage.VolumePools`). When the barrier is enabled, a datastore path is set
 and no pool is configured, the embedded node gets one pool named
 `default`, rooted at `<datastore-path>/tenant-volumes`
-(`pkg/embeddednode/embedded_node.go:339`).
+(`pkg/embeddednode/embedded_node.go:360`).
 
 ## Test strategy
 
 - **Middleware** — `pkg/api/rest/middleware_tenant_test.go`;
   `pkg/api/grpc/interceptor_tenant_test.go`,
-  `interceptor_tenant_stream_test.go`; `pkg/api/{grpc,unix,mcp}/tenant*_test.go`.
+  `interceptor_tenant_stream_test.go`; `pkg/api/{grpc,mcp}/tenant*_test.go`;
+  `pkg/api/tenantgate/tenantgate_test.go`; `pkg/api/rest/tenant_gate_test.go`
+  (the REST permission gate).
 - **Tenant binding** — `pkg/xkms/tenant_binding_test.go` (service layer,
   against go-qrdb's real TenantService over an in-memory barrier: A → B
   refused as not-found for every tenant operation, refusal equals a genuine
@@ -305,7 +318,8 @@ to get right for the first message and wrong for the rest.
 ## Observability
 
 Tenant ID is part of the request context and appears alongside the correlation
-ID. `AuditFilter.Tenant` filters the audit log by tenant
-([`../audit-log/`](../audit-log/engineering.md)). Per-tenant barrier state is
+ID. Every audit event carries its tenant
+([`../audit-log/`](../audit-log/engineering.md)); xkms exposes no query verb
+for it. Per-tenant barrier state is
 worth surfacing: a tenant reporting an outage while its barrier is sealed is a
 different incident from a system-wide one.
