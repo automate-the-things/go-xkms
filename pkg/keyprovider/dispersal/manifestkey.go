@@ -412,7 +412,8 @@ func NewBackendManifestKey(ctx context.Context, ka types.KeyAgreementProvider, a
 // PKCS#11 the CKA_ID of the PIV slot, the configured slot or the name and
 // algorithm), so the answer is about the key the manifest key computes with
 // and destroys. A backend that reports no custody, or cannot tell (an
-// attribute the token does not disclose), and one that reports the key
+// attribute the token does not disclose, or a storage class outside the
+// vocabulary of [types.StorageClass]), and one that reports the key
 // exportable or held in software (a software PKCS#11 token, whose
 // Capabilities still read hardware-backed) refuse it. A report that passes
 // proves nothing: the key's claims decide (see [CustodyClaims]).
@@ -434,12 +435,14 @@ func checkCustody(ctx context.Context, ka types.KeyAgreementProvider, attrs *typ
 		return fmt.Errorf("%w: backend reports key %q exportability %q", ErrCustodyUnknown, cn, report.Exportability)
 	}
 	switch report.StorageClass {
+	case types.StorageLocalHardware, types.StorageLocalFirmware, types.StorageConfidentialGuest,
+		types.StorageCloudKMS, types.StorageCloudHSM:
+		return nil
 	case types.StorageSoftware:
 		return fmt.Errorf("%w: backend %q holds key %q in software", ErrNotHardwareBacked, ka.Type(), cn)
-	case "":
-		return fmt.Errorf("%w: backend reports no storage class for key %q", ErrCustodyUnknown, cn)
+	default:
+		return fmt.Errorf("%w: backend reports key %q in storage class %q", ErrCustodyUnknown, cn, report.StorageClass)
 	}
-	return nil
 }
 
 // check refuses the key cn, whose public half is pub, unless the claims are

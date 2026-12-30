@@ -28,8 +28,9 @@ var (
 	ErrNotHardwareBacked = errors.New("dispersal: manifest key backend is not hardware-backed")
 
 	// ErrCustodyUnknown is returned when the manifest key's backend does not
-	// report the key's own custody: it reports none, or cannot tell. The
-	// caller's attributes are not evidence.
+	// report the key's own custody: it reports none, cannot tell, or names a
+	// storage class this package does not know. The caller's attributes are
+	// not evidence.
 	ErrCustodyUnknown = errors.New("dispersal: backend gives no record that the manifest key is not exportable")
 
 	// ErrCustodyUnproven is returned when the custody claims given for the
