@@ -19,6 +19,10 @@ import (
 // service with no enabled audit trail: the change could not be recorded.
 var errEvidenceWaiverUnaudited = errors.New("admin: the endorse-01 evidence waiver cannot be changed without an enabled audit trail")
 
+// errEvidenceWaiverNoStore refuses a change of WaiveEndorseEvidence on a
+// service with no tenant record store: nothing would keep the change.
+var errEvidenceWaiverNoStore = errors.New("admin: the endorse-01 evidence waiver cannot be changed without a tenant record store")
+
 // errEvidenceWaiverContended fails an update that names WaiveEndorseEvidence
 // when another writer changed the setting while the update was applied.
 var errEvidenceWaiverContended = errors.New("admin: the endorse-01 evidence waiver was changed by another request meanwhile")
@@ -87,14 +91,17 @@ func waivesEvidence(settings *entities.TenantSettings) bool {
 }
 
 // permit refuses the change from old when the caller does not hold
-// acme_endorsements:waive_evidence or no enabled trail records it. A request
-// that leaves the setting as it is needs neither.
+// acme_endorsements:waive_evidence, no store keeps it or no enabled trail
+// records it. A request that leaves the setting as it is needs none of them.
 func (c *evidenceWaiverChange) permit(ctx context.Context, old bool) error {
 	if c.want == nil || *c.want == old {
 		return nil
 	}
 	if err := c.control.gate.Authorize(ctx, auth.ResourceACMEEndorsements, auth.ActionWaiveEvidence); err != nil {
 		return err
+	}
+	if c.service.tenantDAO == nil {
+		return errEvidenceWaiverNoStore
 	}
 	if !c.control.audited() {
 		return errEvidenceWaiverUnaudited
@@ -105,8 +112,11 @@ func (c *evidenceWaiverChange) permit(ctx context.Context, old bool) error {
 // permitStored is permit against the record stored now, so a refused update
 // is refused before any part of it is applied.
 func (c *evidenceWaiverChange) permitStored(ctx context.Context) error {
-	if c.want == nil || c.service.tenantDAO == nil {
+	if c.want == nil {
 		return nil
+	}
+	if c.service.tenantDAO == nil {
+		return c.permit(ctx, c.old)
 	}
 	stored, err := c.service.tenantDAO.Get(ctx, entities.StringToEntityID(c.tenantID))
 	if err != nil && !isNotFoundError(err) {
