@@ -97,7 +97,9 @@ software authenticator refuse a credential that is not resident:
 - Device selection is not affected. The CTAP 2.0 form, a registration with an
   empty `pinUvAuthParam`, creates no credential: it waits for a touch and then
   answers `CTAP2_ERR_PIN_NOT_SET` or `CTAP2_ERR_PIN_INVALID`, as without the
-  setting. `authenticatorSelection` works as before.
+  setting. `Authenticator.MakeCredential` treats an empty `PINUVAuthParam` that
+  is not nil in the same way; nil is a registration. `authenticatorSelection`
+  works as before.
 - Sign-in with a credential that already exists is not affected, resident or
   not.
 - `NewAuthenticator` refuses the setting while `EnableResidentKey`

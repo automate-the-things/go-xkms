@@ -146,9 +146,22 @@ func TestRequireResidentKey_MakeCredential(t *testing.T) {
 // TestRequireResidentKey_SelectionProbeAnswered proves that the setting does
 // not reach the CTAP 2.0 device selection probe, a registration with a
 // zero-length pinUvAuthParam: it asks for a touch, then gives the PIN status it
-// gives without the setting, and creates nothing. A real registration without
-// rk is still refused on the same authenticator.
+// gives without the setting, and creates nothing, through either entry. A real
+// registration without rk is still refused on the same authenticator.
 func TestRequireResidentKey_SelectionProbeAnswered(t *testing.T) {
+	probes := map[string]func(*testing.T, *Authenticator, byte) error{
+		"CTAP2": func(t *testing.T, a *Authenticator, status byte) error {
+			resp, err := a.ProcessCBOR(CmdMakeCredential, residentKeyCBOR(t, nil, []byte{}))
+			require.Equal(t, []byte{status}, resp)
+			return err
+		},
+		"Go API": func(t *testing.T, a *Authenticator, _ byte) error {
+			resp, err := a.MakeCredential(protectCDH(), RelyingParty{ID: "example.com", Name: "Example"},
+				protectUser(), protectParams(), &MakeCredentialOptions{PINUVAuthParam: []byte{}})
+			require.Nil(t, resp)
+			return err
+		},
+	}
 	for _, tc := range []struct {
 		name   string
 		pinSet bool
@@ -158,30 +171,31 @@ func TestRequireResidentKey_SelectionProbeAnswered(t *testing.T) {
 		{"no PIN set", false, ErrPINNotSet, StatusPINNotSet},
 		{"PIN set", true, ErrPINInvalid, StatusPINInvalid},
 	} {
-		for _, required := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s, required=%t", tc.name, required), func(t *testing.T) {
-				auth, presence, audit := newResidentKeyAuth(t, required)
-				if tc.pinSet {
-					require.NoError(t, auth.SetInitialPIN([]byte("123456")))
-				}
-				before := presence.calls()
+		for path, probe := range probes {
+			for _, required := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%s, required=%t", path, tc.name, required), func(t *testing.T) {
+					auth, presence, audit := newResidentKeyAuth(t, required)
+					if tc.pinSet {
+						require.NoError(t, auth.SetInitialPIN([]byte("123456")))
+					}
+					before := presence.calls()
 
-				resp, err := auth.ProcessCBOR(CmdMakeCredential, residentKeyCBOR(t, nil, []byte{}))
-				require.ErrorIs(t, err, tc.want)
-				require.Equal(t, []byte{tc.status}, resp)
-				require.Equal(t, before+1, presence.calls(), "the probe asks for one touch")
-				require.Empty(t, audit.refused)
-				stored, err := auth.storage.Count()
-				require.NoError(t, err)
-				require.Zero(t, stored)
+					err := probe(t, auth, tc.status)
+					require.ErrorIs(t, err, tc.want)
+					require.Equal(t, before+1, presence.calls(), "the probe asks for one touch")
+					require.Empty(t, audit.refused)
+					stored, err := auth.storage.Count()
+					require.NoError(t, err)
+					require.Zero(t, stored)
 
-				if required {
-					_, err = auth.ProcessCBOR(CmdMakeCredential, residentKeyCBOR(t, nil, nil))
-					require.ErrorIs(t, err, ErrOperationDenied)
-					require.Equal(t, before+1, presence.calls())
-					require.Len(t, audit.refused, 1)
-				}
-			})
+					if required {
+						err = registerPaths[path](t, auth, nil)
+						require.ErrorIs(t, err, ErrOperationDenied)
+						require.Equal(t, before+1, presence.calls())
+						require.Len(t, audit.refused, 1)
+					}
+				})
+			}
 		}
 	}
 }

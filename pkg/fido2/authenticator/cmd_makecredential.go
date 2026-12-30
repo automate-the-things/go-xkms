@@ -163,7 +163,10 @@ type MakeCredentialOptions struct {
 	// Options contains optional request flags (rk, uv).
 	Options map[string]bool
 
-	// PINUVAuthParam is the PIN/UV authentication parameter.
+	// PINUVAuthParam is the PIN/UV authentication parameter. Nil leaves it out.
+	// An empty slice that is not nil is the CTAP 2.0 device selection probe:
+	// MakeCredential waits for user presence and then returns ErrPINNotSet or
+	// ErrPINInvalid, and creates no credential.
 	PINUVAuthParam []byte
 
 	// PINUVAuthProtocol specifies which PIN/UV protocol is used.
@@ -1623,6 +1626,12 @@ func (a *Authenticator) MakeCredential(
 	// Validate the request
 	if err := a.validateMakeCredentialRequest(req); err != nil {
 		return nil, err
+	}
+
+	// The selection idiom creates no credential here either; see
+	// handleMakeCredential.
+	if isSelectionProbe(req) {
+		return nil, a.handleEmptyPinUvAuthParam(req.RP.ID, req.RP.Name, req.User.Name)
 	}
 
 	if err := a.refuseNonResidentCredential(req, a.requiresResidentKey()); err != nil {
