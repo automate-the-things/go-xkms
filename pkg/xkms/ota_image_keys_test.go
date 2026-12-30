@@ -400,7 +400,81 @@ func TestSignOTAImage_RefusesAMalformedSignerSignature(t *testing.T) {
 		Backend: "software", BoardID: "cm4", Data: digest[:], DataIsDigest: true,
 	})
 	require.ErrorIs(t, err, ErrSignatureEncoding)
-	require.NotErrorIs(t, err, ErrInvalidSignature)
+	require.ErrorIs(t, err, ErrSigningFailed)
+	require.ErrorIs(t, err, ErrInvalidSignature)
+	var encErr *ErrOTASignatureEncoding
+	require.ErrorAs(t, err, &encErr)
+}
+
+// A signing failure other than a malformed signature keeps its own error.
+func TestSignOTAImage_OtherSigningFailuresAreNotEncodingErrors(t *testing.T) {
+	device := errors.New("device lost")
+	for name, tc := range map[string]struct {
+		signer otaFailingSigner
+		want   error
+	}{
+		"the signer fails":              {otaFailingSigner{err: device}, device},
+		"the signer's key has no curve": {otaFailingSigner{dropCurve: true}, ErrSignatureEncoding},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var publicReads int
+			svc := setupWrappedProviderService(t, func(p types.KeyProvider) types.KeyProvider {
+				return otaFailingSignerProvider{KeyProvider: p, signer: tc.signer, publicReads: &publicReads}
+			})
+			ctx := systemCtx()
+			_, err := svc.CreateOTAImageKey(ctx, otaKey("software", "cm4"))
+			require.NoError(t, err)
+
+			publicReads = 0
+			_, err = svc.SignOTAImage(ctx, &transport.OTAImageSignRequest{
+				Backend: "software", BoardID: "cm4", Data: []byte("firmware image"),
+			})
+			require.ErrorIs(t, err, tc.want)
+			require.ErrorIs(t, err, ErrSigningFailed)
+			require.NotErrorIs(t, err, ErrInvalidSignature)
+			var encErr *ErrOTASignatureEncoding
+			require.False(t, errors.As(err, &encErr))
+		})
+	}
+}
+
+// otaFailingSignerProvider hands out copies of signer over the real one.
+type otaFailingSignerProvider struct {
+	types.KeyProvider
+	signer      otaFailingSigner
+	publicReads *int
+}
+
+func (p otaFailingSignerProvider) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypto.Signer, error) {
+	inner, err := p.KeyProvider.Signer(ctx, attrs)
+	if err != nil {
+		return nil, err
+	}
+	signer := p.signer
+	signer.Signer, signer.publicReads = inner, p.publicReads
+	return signer, nil
+}
+
+// otaFailingSigner fails every Sign with err. With dropCurve its public key names
+// no curve from the second read on: the first is SignOTAImage's own P-256
+// check.
+type otaFailingSigner struct {
+	crypto.Signer
+	err         error
+	dropCurve   bool
+	publicReads *int
+}
+
+func (s otaFailingSigner) Public() crypto.PublicKey {
+	*s.publicReads++
+	if s.dropCurve && *s.publicReads > 1 {
+		return &ecdsa.PublicKey{}
+	}
+	return s.Signer.Public()
+}
+
+func (s otaFailingSigner) Sign(io.Reader, []byte, crypto.SignerOpts) ([]byte, error) {
+	return nil, s.err
 }
 
 // malformedSignatureProvider hands out signers that return bytes which are

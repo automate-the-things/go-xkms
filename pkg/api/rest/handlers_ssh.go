@@ -25,6 +25,7 @@ import (
 	gossh "golang.org/x/crypto/ssh"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/rest/secureio"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	pkgauthorized "github.com/jeremyhahn/go-xkms/pkg/ssh/authorized"
 	pkgkeys "github.com/jeremyhahn/go-xkms/pkg/ssh/keys"
 	pkgknownhosts "github.com/jeremyhahn/go-xkms/pkg/ssh/known_hosts"
@@ -174,6 +175,10 @@ func (h *SSHHandlers) handleListKeys(w http.ResponseWriter, r *http.Request) {
 		writeSSHError(w, err)
 		return
 	}
+	if err := refuseEmptyListWithoutIdentity(r.Context(), len(list)); err != nil {
+		writeSSHError(w, err)
+		return
+	}
 	writeJSON(w, restKeyListWire{Items: list}, http.StatusOK)
 }
 
@@ -309,6 +314,10 @@ func (h *SSHHandlers) handleListKnownHosts(w http.ResponseWriter, r *http.Reques
 		writeSSHError(w, err)
 		return
 	}
+	if err := refuseEmptyListWithoutIdentity(r.Context(), len(list)); err != nil {
+		writeSSHError(w, err)
+		return
+	}
 	writeJSON(w, restPinListWire{Items: list}, http.StatusOK)
 }
 
@@ -378,6 +387,10 @@ func (h *SSHHandlers) handleListAuthorized(w http.ResponseWriter, r *http.Reques
 		Owner: r.URL.Query().Get("owner"),
 	})
 	if err != nil {
+		writeSSHError(w, err)
+		return
+	}
+	if err := refuseEmptyListWithoutIdentity(r.Context(), len(list)); err != nil {
 		writeSSHError(w, err)
 		return
 	}
@@ -587,6 +600,17 @@ func (e *SSHBadBodyError) Error() string {
 
 // Unwrap returns the underlying decode failure.
 func (e *SSHBadBodyError) Unwrap() error { return e.Err }
+
+// refuseEmptyListWithoutIdentity returns auth.ErrUnauthenticated for a list
+// call that carries no identity and found nothing. The tenant-aware client
+// serves such a caller an empty partition without an error, so the empty
+// answer is its refusal and must not read as "this caller owns nothing".
+func refuseEmptyListWithoutIdentity(ctx context.Context, items int) error {
+	if items == 0 && auth.GetIdentity(ctx) == nil {
+		return auth.ErrUnauthenticated
+	}
+	return nil
+}
 
 // writeSSHError serializes err to the SSH error envelope and routes
 // through the shared SDK status-code table. The envelope's error text is

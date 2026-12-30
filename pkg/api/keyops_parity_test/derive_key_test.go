@@ -311,6 +311,34 @@ func TestDeriveKey_EveryTransportAgrees(t *testing.T) {
 	}
 }
 
+// TestDeriveKey_RawKeyMaterialNeedsAnIdentity proves a derivation from the
+// caller's own key material, which names no stored key, is refused all the same
+// when the context carries no identity (go-xkms#2664).
+func TestDeriveKey_RawKeyMaterialNeedsAnIdentity(t *testing.T) {
+	svc := setupDeriveService(t)
+	embeddedClient, err := embedded.NewWithService(svc)
+	embeddedClient = connected(t, embeddedClient, err)
+
+	req := &transport.DeriveKeyRequest{
+		Backend: deriveDefaultBackend, Algorithm: "HKDF", InputKeyMaterial: []byte("test-input-key-material-32bytes!"),
+		Salt: []byte("kdf-salt-0123456"), Info: []byte("kdf-info"), Hash: "SHA-256", KeyLength: 32,
+	}
+	for name, derive := range map[string]deriveKeyFunc{
+		"service":  svc.DeriveKey,
+		"embedded": embeddedClient.DeriveKey,
+	} {
+		t.Run(name, func(t *testing.T) {
+			resp, err := derive(grpcCallerCtx(t), req)
+			require.NoError(t, err, "the same request with an identity is served")
+			require.Len(t, resp.DerivedKey, 32)
+
+			resp, err = derive(context.Background(), req)
+			require.ErrorIs(t, err, auth.ErrUnauthenticated)
+			assert.Nil(t, resp)
+		})
+	}
+}
+
 // TestAwaitSocket_ReportsStartError proves a server that cannot start is
 // reported with its own error and not as a readiness timeout.
 func TestAwaitSocket_ReportsStartError(t *testing.T) {

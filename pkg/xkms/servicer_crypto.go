@@ -877,6 +877,11 @@ func ecdsaCurveOrder(public crypto.PublicKey) (*big.Int, error) {
 	}
 }
 
+// malformedECDSAReplyError is the refusal of the bytes a backend signed with,
+// told apart from the other ErrSignatureEncoding, a signer whose public key
+// names no curve order (ecdsaCurveOrder).
+type malformedECDSAReplyError struct{ *ErrOperationWrap }
+
 // checkECDSASignatureEncoding refuses an ECDSA signature that is not the DER
 // form of Ecdsa-Sig-Value (RFC 3279 section 2.2.3): one SEQUENCE of exactly two
 // INTEGERs with nothing after it, r and s each in [1, n-1] for the key's curve.
@@ -898,13 +903,13 @@ func checkECDSASignatureEncoding(sig []byte, alg x509.PublicKeyAlgorithm, public
 	r, s := new(big.Int), new(big.Int)
 	if !input.ReadASN1(&inner, cryptobyte_asn1.SEQUENCE) || !input.Empty() ||
 		!inner.ReadASN1Integer(r) || !inner.ReadASN1Integer(s) || !inner.Empty() {
-		return &ErrOperationWrap{
+		return malformedECDSAReplyError{&ErrOperationWrap{
 			Sentinel: ErrSignatureEncoding,
 			Detail:   fmt.Sprintf("the backend's %d-byte reply is not a SEQUENCE of r and s", len(sig)),
-		}
+		}}
 	}
 	if r.Sign() <= 0 || s.Sign() <= 0 || r.Cmp(n) >= 0 || s.Cmp(n) >= 0 {
-		return &ErrOperationWrap{Sentinel: ErrSignatureEncoding, Detail: "r or s is outside [1, n-1]"}
+		return malformedECDSAReplyError{&ErrOperationWrap{Sentinel: ErrSignatureEncoding, Detail: "r or s is outside [1, n-1]"}}
 	}
 	return nil
 }

@@ -14,15 +14,15 @@
 package module_test
 
 import (
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
-
+	"github.com/jeremyhahn/go-xkms/internal/platformcaller"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 )
 
 // systemCaller returns an explicit system-tenant identity. The service
 // refuses a context with no identity (#2664), so a test fixture that reaches
-// an in-process service as the platform names this identity on its embedded
-// transport (embedded.NewAs), as a host that owns the service does.
+// an in-process service as the platform binds this identity on the call's
+// context, or opens its client with internal/platformcaller under the same
+// subject, as a host that owns the service does.
 func systemCaller() *auth.Identity {
-	return &auth.Identity{Subject: "system@test", TenantID: qrdbsdk.SystemTenantID}
+	return platformcaller.Identity("system@test")
 }

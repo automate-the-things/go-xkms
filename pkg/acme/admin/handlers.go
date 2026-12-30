@@ -413,7 +413,7 @@ func (h *Handlers) GetStats(w http.ResponseWriter, r *http.Request) {
 //
 // The trail records no tenant for its events, so it cannot be confined to one:
 // reading it is a platform operation, and a caller outside the system tenant
-// (auth.IsPlatformScoped) is answered exactly as a caller lacking audit:read
+// (auth.IsCrossTenant) is answered exactly as a caller lacking audit:read
 // is. A request with no identity is answered 401.
 func (h *Handlers) ListAuditLogs(w http.ResponseWriter, r *http.Request) {
 	identity := auth.GetIdentity(r.Context())
@@ -421,7 +421,7 @@ func (h *Handlers) ListAuditLogs(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusUnauthorized, problemUnauthorized, "Authentication required")
 		return
 	}
-	if !auth.IsPlatformScoped(identity) {
+	if !auth.IsCrossTenant(identity) {
 		writePermissionDenied(w)
 		return
 	}

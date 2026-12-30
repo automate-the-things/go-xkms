@@ -140,14 +140,21 @@ func AuditActor(ctx context.Context) string {
 // the system-tenant rule: an identity rooted in the reserved system tenant
 // is treated as platform-scoped, anything else is bound to its own tenant.
 // A nil identity has no scope at all (#2664): it is never read as the
-// system tenant. Platform boot and internal pipelines bind an explicit
-// system-tenant identity. IsPlatformScoped is the same predicate, kept for
-// the call sites that name it.
+// system tenant. A request that reaches a service with no identity is a
+// wiring bug, a transport or embedding host that forgot to bind one, and must
+// fail loudly rather than silently gain platform scope. Platform boot and
+// internal pipelines bind an explicit system-tenant identity (WithIdentity).
 //
-// It grants administration of the tenant model only (tenants and their IAM,
-// pkg/acme/admin). It never lifts a caller over another tenant's objects:
-// pkg/scope and the service-layer tenant binding confine every caller, the
-// system tenant's included, to its own tenant (#1406).
+// Under go-qrdb's rule an empty TenantID names the system tenant, so a
+// non-nil identity with no TenantID holds platform scope: an authenticator
+// must bind the caller's tenant, or refuse the caller, rather than leave
+// TenantID empty for one that is not a platform operator.
+//
+// It admits a caller to the platform-only verbs and to the administration of
+// the tenant model (tenants and their IAM, pkg/acme/admin). It never lifts a
+// caller over another tenant's objects: pkg/scope and the service-layer tenant
+// binding confine every caller, the system tenant's included, to its own
+// tenant (#1406).
 //
 // The rule belongs to go-qrdb, which owns the tenant model, so this delegates
 // to the predicate exported by its SDK rather than restating it. Re-deriving
@@ -156,21 +163,6 @@ func AuditActor(ctx context.Context) string {
 // reserved "system" tenant, which the rule says ARE platform-scoped.
 func IsCrossTenant(id *Identity) bool {
 	return id != nil && qrdbsdk.IdentityIsSystemTenant(id)
-}
-
-// IsPlatformScoped is the same predicate as IsCrossTenant, under the name the
-// platform-only verbs use: an identity rooted in the reserved system tenant
-// holds platform scope, and a nil identity does NOT (#2664). Under go-qrdb's
-// rule an empty TenantID names the system tenant, so a non-nil identity with
-// no TenantID holds platform scope: an authenticator must bind the caller's
-// tenant, or refuse the caller, rather than leave TenantID empty for one that
-// is not a platform operator. A request that reaches a service with no identity is a wiring
-// bug -- a transport or embedding host that forgot to bind one -- and must
-// fail loudly rather than silently gain platform scope. Internal pipelines
-// and platform boot that need system scope bind an explicit system-tenant
-// identity (WithIdentity) instead of relying on an empty context.
-func IsPlatformScoped(id *Identity) bool {
-	return IsCrossTenant(id)
 }
 
 // OwnTenant resolves the tenant op acts on for the caller on ctx through
