@@ -583,7 +583,7 @@ func setupDeriveRouteService(t *testing.T) *xkms.XKMSService {
 	}))
 	svc, err := xkms.Get()
 	require.NoError(t, err)
-	_, err = svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	_, err = svc.GenerateKey(systemCallerCtx(), &transport.GenerateKeyRequest{
 		KeyID: "base", Backend: "secondary", KeyType: "Symmetric", Algorithm: "Symmetric", KeySize: 256, Exportable: true,
 	})
 	require.NoError(t, err)
@@ -594,7 +594,7 @@ func setupDeriveRouteService(t *testing.T) *xkms.XKMSService {
 func requireDerived(t *testing.T, svc *xkms.XKMSService, req *transport.DeriveKeyRequest, w *httptest.ResponseRecorder) {
 	t.Helper()
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	want, err := svc.DeriveKey(context.Background(), req)
+	want, err := svc.DeriveKey(systemCallerCtx(), req)
 	require.NoError(t, err)
 	var got transport.DeriveKeyResponse
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
