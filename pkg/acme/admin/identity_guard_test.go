@@ -99,3 +99,32 @@ func TestIdentityGuard_EveryAdminServiceMethod(t *testing.T) {
 		}
 	}
 }
+
+// TestTenantIAM_AnotherTenantRefused proves the tenant role and user methods
+// admit the caller for the tenant the request names before go-qrdb is asked:
+// a tenant-scoped caller naming another tenant is refused.
+func TestTenantIAM_AnotherTenantRefused(t *testing.T) {
+	ctx := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "u", TenantID: "tenant-a"})
+	svc := reflect.ValueOf(&TenantAwareAdminService{AdminService: &AdminService{}})
+	for _, name := range []string{
+		"CreateTenantRole", "GetTenantRole", "ListTenantRoles", "UpdateTenantRole", "DeleteTenantRole",
+		"CreateTenantUser", "GetTenantUser", "ListTenantUsers", "UpdateTenantUser", "DeleteTenantUser",
+	} {
+		fn := svc.MethodByName(name)
+		ft := fn.Type()
+		args := []reflect.Value{reflect.ValueOf(ctx), reflect.ValueOf("tenant-b")}
+		for i := 2; i < ft.NumIn(); i++ {
+			if ft.In(i).Kind() == reflect.Ptr {
+				args = append(args, reflect.New(ft.In(i).Elem()))
+			} else {
+				args = append(args, reflect.Zero(ft.In(i)))
+			}
+		}
+		outs := fn.Call(args)
+		err, _ := outs[len(outs)-1].Interface().(error)
+		var bindErr *TenantBindingError
+		if !errors.As(err, &bindErr) {
+			t.Errorf("%s served tenant-b to a tenant-a caller: err = %v", name, err)
+		}
+	}
+}
