@@ -1105,6 +1105,8 @@ func (tpm *TPM2) VerifyTCG_CSR_IAK(
 		return nil, nil, err
 	}
 
+	defer tpm.lockSessions()()
+
 	// Load the AK public area
 	loadRsp, err := tpm2.LoadExternal{
 		Hierarchy: tpm2.TPMRHEndorsement,
@@ -1117,7 +1119,7 @@ func (tpm *TPM2) VerifyTCG_CSR_IAK(
 	defer tpm.Flush(loadRsp.ObjectHandle)
 
 	// Load default TPM attributes for the AK
-	keyAttrs, err := tpm.KeyAttributes(loadRsp.ObjectHandle)
+	keyAttrs, err := tpm.keyAttributesLocked(loadRsp.ObjectHandle)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1204,6 +1206,8 @@ func (tpm *TPM2) VerifyTCG_CSR_IDevID(
 		return nil, nil, err
 	}
 
+	defer tpm.lockSessions()()
+
 	// Load the IAK public area
 	iakLoadRsp, err := tpm2.LoadExternal{
 		Hierarchy: tpm2.TPMRHEndorsement,
@@ -1221,7 +1225,7 @@ func (tpm *TPM2) VerifyTCG_CSR_IDevID(
 	defer tpm.Flush(iakLoadRsp.ObjectHandle)
 
 	// Load default TPM attributes for the IAK
-	iakAttrs, err := tpm.KeyAttributes(iakLoadRsp.ObjectHandle)
+	iakAttrs, err := tpm.keyAttributesLocked(iakLoadRsp.ObjectHandle)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1255,7 +1259,7 @@ func (tpm *TPM2) VerifyTCG_CSR_IDevID(
 	defer tpm.Flush(idevidLoadRsp.ObjectHandle)
 
 	// Load default TPM attributes for the IDevID
-	idevidAttrs, err := tpm.KeyAttributes(idevidLoadRsp.ObjectHandle)
+	idevidAttrs, err := tpm.keyAttributesLocked(idevidLoadRsp.ObjectHandle)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1296,7 +1300,8 @@ func (tpm *TPM2) VerifyTCG_CSR_IDevID(
 	return idevidAttrs, unpacked, nil
 }
 
-// Verifies the TCG-CSR-IDEVID signature using the provided hash and key attributes
+// Verifies the TCG-CSR-IDEVID signature using the provided hash and key
+// attributes. The caller holds the operation lock.
 func (tpm *TPM2) verifyTCGCSRSignature(
 	csr *TCG_CSR_IDEVID,
 	hash crypto.Hash,
@@ -1311,7 +1316,7 @@ func (tpm *TPM2) verifyTCGCSRSignature(
 	}
 
 	// Perform hash sequence on the (large) digest
-	digest, _, err := tpm.HashSequence(keyAttrs, packedContents)
+	digest, _, err := tpm.hashSequenceLocked(keyAttrs, packedContents)
 	if err != nil {
 		return err
 	}

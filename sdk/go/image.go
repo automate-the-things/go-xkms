@@ -13,7 +13,10 @@
 
 package xkms
 
-import "github.com/jeremyhahn/go-xkms/pkg/image"
+import (
+	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
+	"github.com/jeremyhahn/go-xkms/pkg/image"
+)
 
 // Container image signing re-exported from pkg/image so SDK consumers sign
 // and verify images without importing go-xkms/pkg/image directly. An image is
@@ -33,8 +36,9 @@ type (
 	ImageSigner = image.Signer
 
 	// ImageSignerConfig configures an ImageSigner: the KMS signer, its
-	// code-signing certificate and chain, the registry and an optional
-	// timestamper.
+	// code-signing certificate and chain, the registry, the transparency
+	// log (Log, required: NewImageSigner refuses a nil Log with
+	// ErrImageLogRequired) and an optional timestamper.
 	ImageSignerConfig = image.SignerConfig
 
 	// ImageSignOptions selects the in-toto predicate an ImageSigner signs.
@@ -82,10 +86,17 @@ type (
 	// envelopes.
 	ImageTimestamper = image.Timestamper
 
-	// ImageTransparencyLog receives every signed attestation before its
-	// push (ImageSignerConfig.TransparencyLog; nil means no append). No
-	// appender ships yet: it waits for SPEC row transparency-log (#1601).
+	// ImageTransparencyLog receives every signed attestation in full before
+	// its push, for a caller that keeps a log of its own
+	// (ImageSignerConfig.TransparencyLog; nil means no such append). It does
+	// not replace the required ImageSignerConfig.Log, an ImageLogAppender,
+	// which receives the image-signed entry either way.
 	ImageTransparencyLog = image.TransparencyLog
+
+	// ImageLogAppender receives the image-signed entry of every signature
+	// an ImageSigner pushes, before the push (ImageSignerConfig.Log). A
+	// failed append fails the signing and pushes nothing.
+	ImageLogAppender = tlog.Appender
 
 	// ImageKMSSigner is a crypto.Signer whose go-xkms backend vouches for
 	// the store holding its key (KMSKey); an ImageSigner signs only with
@@ -108,8 +119,19 @@ type (
 type ImageRootStore[P ~string] = image.RootStore[P]
 
 // ImageVerifierConfig configures an ImageVerifier: the registry, the root
-// store and purpose, an optional predicate type and timestamp policy.
+// store and purpose, the revocation source (Revocations, required:
+// NewImageVerifier refuses a nil one with ErrImageRevocationsRequired), an
+// optional predicate type and timestamp policy.
 type ImageVerifierConfig[P ~string] = image.VerifierConfig[P]
+
+// ImageRevocationSource reports when a signing certificate was revoked, for an
+// ImageVerifier. CA implements it for the certificates it issued.
+type ImageRevocationSource = image.RevocationSource
+
+// ImageSignerRevokedError is the refusal of an image whose signing
+// certificate was revoked, with the revocation time (RevokedAt). It matches
+// ErrImageSignerRevoked.
+type ImageSignerRevokedError = image.SignerRevokedError
 
 // ImageSigningKeyResolver resolves the key that signs a repository's images
 // for an ImageVerifier, such as an AttestationAppraiser's TenantSigningKeys.
@@ -174,6 +196,7 @@ var (
 	ErrImageRepositoryRequired        = image.ErrRepositoryRequired
 	ErrImageCertificateRequired       = image.ErrCertificateRequired
 	ErrImageRegistryRequired          = image.ErrRegistryRequired
+	ErrImageLogRequired               = image.ErrLogRequired
 	ErrImageIssuerRequired            = image.ErrIssuerRequired
 	ErrImageCommonNameRequired        = image.ErrCommonNameRequired
 	ErrImageKeyMismatch               = image.ErrKeyMismatch
@@ -211,6 +234,8 @@ var (
 	ErrImageSignatureInvalid          = image.ErrSignatureInvalid
 	ErrImageUntrustedSigner           = image.ErrUntrustedSigner
 	ErrImageSigningKeyMismatch        = image.ErrSigningKeyMismatch
+	ErrImageRevocationsRequired       = image.ErrRevocationsRequired
+	ErrImageSignerRevoked             = image.ErrSignerRevoked
 	ErrImageTimestampURLInvalid       = image.ErrTimestampURLInvalid
 	ErrImageTimestampDataRequired     = image.ErrTimestampDataRequired
 	ErrImageTimestampFailed           = image.ErrTimestampFailed

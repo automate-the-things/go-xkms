@@ -176,6 +176,28 @@ func TestIssueRefusesUnmetCTPolicy(t *testing.T) {
 	}
 }
 
+// TestIssueRefusesTooFewSCTs verifies the SCTs that did arrive are not used
+// when they do not meet the policy.
+func TestIssueRefusesTooFewSCTs(t *testing.T) {
+	good := cttest.NewLog(t, cttest.Issues)
+	failing := cttest.NewLog(t, cttest.Refuses)
+	policy := oneLog(good.Group("good", "operator-a"), failing.Group("failing", "operator-b"))
+	policy.MinSCTs = 2
+	f := ctFixture(t, policy)
+
+	result, err := f.issuer(t).Issue(context.Background(), newRequest(t, elliptic.P256(), "partial.example.com"))
+	require.ErrorIs(t, err, issuance.ErrCertificateTransparency)
+	assert.Nil(t, result)
+	assert.Len(t, good.Submitted(), 1, "the good log received the precertificate")
+	var violation *ct.PolicyViolationError
+	require.ErrorAs(t, err, &violation)
+	assert.Equal(t, ct.NewPolicyViolationError("SCTs", 1, 2), violation, "one log's SCT was accepted")
+
+	events := f.audit.events(audit.EventCertificateTransparency)
+	require.Len(t, events, 1)
+	assert.Equal(t, audit.ResultFailure, events[0].result)
+}
+
 // chainFunc is an issuance.IssuerChain backed by a function.
 type chainFunc func() ([]byte, error)
 

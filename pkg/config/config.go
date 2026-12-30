@@ -38,6 +38,7 @@ type Config struct {
 	Server      ServerConfig              `yaml:"server"`
 	Protocols   ProtocolsConfig           `yaml:"protocols"`
 	Unix        UnixConfig                `yaml:"unix"`
+	REST        RESTConfig                `yaml:"rest"`
 	Logging     LoggingConfig             `yaml:"logging"`
 	TLS         TLSConfig                 `yaml:"tls"`
 	Auth        AuthConfig                `yaml:"auth"`
@@ -344,8 +345,9 @@ type ServerConfig struct {
 // xkms capability plane through the registered ServiceModule
 // (pkg/apimodule). It therefore requires datastore.mode "standalone" (the
 // node this process hosts) and tls.enabled (qrdb's transports, the Unix
-// socket included, are TLS-only) -- see Validate. QUIC is served as HTTP/3
-// on the REST port (advertised via Alt-Svc).
+// socket included, are TLS-only) -- see Validate. HTTP/3 on the REST port
+// (advertised via Alt-Svc) is decided by rest.http3 (REST.HTTP3Enabled), not
+// by Protocols.QUIC, which the node does not read.
 //
 // The loopback desktop engine (pkg/server/loopback) is local IPC, but it
 // does so by forcing Protocols.REST on for a 127.0.0.1 listener, so this
@@ -371,6 +373,25 @@ type UnixConfig struct {
 	// SocketPath is the path of the embedded qrdb node's TLS Unix listener
 	// (default: the pkg/api/unix default path). Protocols.Unix turns it on.
 	SocketPath string `yaml:"socket_path"`
+}
+
+// RESTConfig contains settings of the REST port the embedded qrdb node
+// serves (server.rest_port, turned on by protocols.rest).
+type RESTConfig struct {
+	// HTTP3 turns the HTTP/3 listener on the REST port on or off. On (the
+	// default, and what a nil value means), the node binds a UDP socket on
+	// the REST port next to the TCP one and advertises it with an Alt-Svc
+	// header. Off (`http3: false`), the REST port is TCP only: no UDP socket
+	// is bound and no response carries Alt-Svc. protocols.quic has no effect
+	// on this listener; this key is what decides.
+	HTTP3 *bool `yaml:"http3,omitempty"`
+}
+
+// HTTP3Enabled reports whether the REST port serves HTTP/3: true unless
+// rest.http3 is explicitly false. Off means TCP only, with no UDP socket
+// and no Alt-Svc header.
+func (r RESTConfig) HTTP3Enabled() bool {
+	return r.HTTP3 == nil || *r.HTTP3
 }
 
 // LoggingConfig controls logging behavior
@@ -752,6 +773,10 @@ type DatastoreConfig struct {
 	// language, only a per-name override of the one thing go-qrdb itself
 	// lets a database choose independently of the datastore's default
 	// engine. See docs/datastore/architecture.md.
+	//
+	// On a clustered node (ClusterConfig.Enabled) every named database is on
+	// Raft and Engine does not apply to it; Validate refuses an entry whose
+	// Backend is set to anything else (ErrClusteredDatabaseBackend).
 	Databases []qrdbsdk.DaemonDatabaseConfig `yaml:"databases"`
 }
 
@@ -1269,6 +1294,12 @@ type AWSKMSConfig struct {
 	// alias name, or an alias ARN. Optional -- when empty, xkmsd creates and
 	// persists a new CMK (go-xkms#839, go-xkms#842).
 	KeyID string `yaml:"key_id,omitempty"`
+
+	// MLDSAProbeKeys names one existing ML-DSA key for each parameter set to
+	// be used, each as a key ID, key ARN or alias. xkmsd signs with each key
+	// at start, and a key that fails stops the start. Optional -- when empty,
+	// the backend offers no ML-DSA.
+	MLDSAProbeKeys []string `yaml:"mldsa_probe_keys,omitempty"`
 }
 
 // GCPKMSConfig contains GCP KMS backend settings
@@ -1278,6 +1309,12 @@ type GCPKMSConfig struct {
 	Location    string `yaml:"location"`
 	KeyRing     string `yaml:"key_ring"`
 	Credentials string `yaml:"credentials_file"`
+
+	// MLDSAProbeKeys names one existing key per ML-DSA parameter set the
+	// backend is to offer, each by the full resource name of a key version.
+	// xkmsd signs with each when it starts, and does not start when one
+	// fails. Empty offers no post-quantum parameter set.
+	MLDSAProbeKeys []string `yaml:"mldsa_probe_keys,omitempty"`
 }
 
 // AzureKVConfig contains Azure Key Vault backend settings
@@ -1578,6 +1615,13 @@ func (c *Config) Validate() error {
 		case "rest", "grpc":
 		default:
 			return &errs.Message{Msg: fmt.Sprintf("invalid datastore.remote.transport: %s (must be rest or grpc)", c.Datastore.Remote.Transport)}
+		}
+		// The CA never issues without an entry in its transparency log
+		// (#2661), and that log is kept on the go-qrdb node this process
+		// hosts. A remote datastore hosts none, so the server would open its
+		// storage and then refuse to start.
+		if c.CA != nil {
+			return &errs.Message{Msg: "ca requires datastore.mode \"standalone\" (the CA's transparency log is kept on the embedded qrdb node); got datastore.mode \"remote\""}
 		}
 	}
 
@@ -1894,6 +1938,9 @@ func (c *Config) Validate() error {
 		}
 		if !strings.EqualFold(c.Datastore.Mode, "standalone") {
 			return &errs.Message{Msg: fmt.Sprintf("cluster.enabled requires datastore.mode \"standalone\" (got %q)", c.Datastore.Mode)}
+		}
+		if err := c.Datastore.validateClusteredDatabases(); err != nil {
+			return err
 		}
 		if c.Cluster.NodeID == 0 {
 			return &errs.Message{Msg: "cluster.node_id is required and must be non-zero"}

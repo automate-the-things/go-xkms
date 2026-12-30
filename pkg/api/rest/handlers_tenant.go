@@ -67,7 +67,12 @@ type tenantInfoResponse struct {
 	CreatedAt     string `json:"created_at,omitempty"`
 	UpdatedAt     string `json:"updated_at,omitempty"`
 
-	// The CA record kept beside the tenant (status, CA hierarchy, issuance
+	// Status is go-qrdb's tenant status (active, suspended, disabled), the
+	// one the list's status query filters on. It takes the place of the CA
+	// record's own status below, which no status change moves.
+	Status string `json:"status,omitempty"`
+
+	// The CA record kept beside the tenant (CA hierarchy, issuance
 	// settings), inlined; absent when no record is kept.
 	*transport.TenantRecord
 }
@@ -165,13 +170,14 @@ func (h *TenantHandlers) CreateTenantHandler(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, wrappedTenantResponse{Tenant: h.tenantResponse(detail)}, http.StatusCreated)
 }
 
-// tenantResponse renders a tenant and its CA record.
+// tenantResponse renders a tenant, with go-qrdb's status, and its CA record.
 func (h *TenantHandlers) tenantResponse(detail *transport.TenantDetail) tenantInfoResponse {
 	return tenantInfoResponse{
 		ID:            detail.Tenant.ID,
 		Name:          detail.Tenant.Name,
 		Sealed:        h.tenantSealed(detail.Tenant.ID),
 		IsolationType: string(detail.Tenant.IsolationType),
+		Status:        string(detail.Tenant.Status),
 		TenantRecord:  detail.Record,
 	}
 }
@@ -346,6 +352,9 @@ func (h *TenantHandlers) UpdateTenantQuotasHandler(w http.ResponseWriter, r *htt
 // handleTenantError maps seal package errors to HTTP status codes and writes
 // the appropriate error response.
 func handleTenantError(w http.ResponseWriter, err error) {
+	if redirectNotLeader(w, err) {
+		return
+	}
 	var firstAdminErr *xkms.FirstAdminRequiredError
 	switch {
 	case errors.As(err, &firstAdminErr),
