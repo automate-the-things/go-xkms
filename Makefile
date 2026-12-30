@@ -2371,8 +2371,8 @@ clean-test-containers:
 		cat $(BUILD_DIR)/clean-test-containers.log; \
 		exit 1; \
 	fi
-	@# The script derives a project from a compose file's directory; this one has none.
-	@cd $(API_TEST_DIR) && $(call compose,sdk-go-remote) down -v --remove-orphans >/dev/null 2>&1 || true
+	@# The script derives a project from a compose file's directory; sdk-go-remote has none. Removing nothing succeeds, so a failure is one.
+	@(cd $(API_TEST_DIR) && $(call compose,sdk-go-remote) down -v --remove-orphans) >>$(BUILD_DIR)/clean-test-containers.log 2>&1 || { echo "$(RED)✗ Remote SDK test project not removed:$(RESET)"; cat $(BUILD_DIR)/clean-test-containers.log; exit 1; }
 	@docker volume rm -f $(XKMS_GOCACHE_VOLUME) >/dev/null 2>&1 || true
 	@# CLEAN_RUN_IMAGES=1 (CI teardown only) also removes this run's images: run-image-refs (XKMS_IMAGE_REPOS at tag XKMS_IMAGE_TAG), never IT_IMAGE.
 	@if [ "$(CLEAN_RUN_IMAGES)" = 1 ] && [ -n "$(IT_PROJECT)" ] && [ -n "$(XKMS_IMAGE_TAG)" ]; then \
