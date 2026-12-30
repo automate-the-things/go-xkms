@@ -188,7 +188,8 @@ already issued are not affected.
 With the opt-out, the server does not know that the key lives in genuine
 hardware: the EAB and the approval are all that vouch for it. The audit record
 of each such certificate says `hardware_evidence: not required`. Evidence that a
-device sends is still verified, and refused when it fails. Set the value to
+device sends is still verified, and refused when it fails; a certificate issued
+with it is recorded as `verified` with `evidence_policy: optional`. Set the value to
 `false` to require evidence again.
 
 ## Enrolling hardware
