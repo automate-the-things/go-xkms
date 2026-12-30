@@ -1043,10 +1043,73 @@ func TestIntegrationShardSuitesStartOwnComposeProject(t *testing.T) {
 // running devcontainer, and none of them takes it down.
 const sharedProject = "devcontainer"
 
+var (
+	composeSubcommand = regexp.MustCompile(`\$\((?:call compose,([A-Za-z0-9_-]+)|([A-Za-z0-9_]+))\)[ \t]+(?:[^;&|\n]*?[ \t])?(up|exec|run|build|ps|logs|cp|down|stop|rm|kill)\b([^;&|\n]*)`)
+	composeService    = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
+	dockerRemove      = regexp.MustCompile(`\bdocker[ \t]+(?:container[ \t]+)?(?:rm|stop|kill)\b[^;&|\n]*-` + sharedProject + `\b`)
+	subMakeLine       = regexp.MustCompile(`\$\(MAKE\)([^;&|\n]*)`)
+)
+
+// stopsSharedProject returns the command by which target takes down, stops or
+// removes the shared devcontainer, "" for none: in its recipe, in what the
+// recipe uses, or in a target it needs or makes; known keeps the answers. A suite it needs answers for
+// itself. Stopping another service of the project by name leaves the
+// devcontainer up.
+func stopsSharedProject(mk, target string, known map[string]string) (by string) {
+	if by, ok := known[target]; ok {
+		return by
+	}
+	known[target] = ""
+	defer func() { known[target] = by }()
+	text := strings.ReplaceAll(recipeText(mk, target), "\\\n", " ")
+	defs := makeDefs(mk)
+	var shared func(name string, depth int) bool
+	shared = func(name string, depth int) bool {
+		def, ok := defs[target][name]
+		if !ok {
+			def = defs[""][name]
+		}
+		if m := composeCallDef.FindStringSubmatch(def); m != nil {
+			return m[1] == sharedProject
+		}
+		return depth < 8 && slices.ContainsFunc(makeVarUse.FindAllStringSubmatch(def, -1), func(m []string) bool { return shared(m[1], depth+1) })
+	}
+	for _, m := range composeSubcommand.FindAllStringSubmatch(text, -1) {
+		if m[1] != sharedProject && (m[2] == "" || !shared(m[2], 0)) {
+			continue
+		}
+		services := slices.DeleteFunc(strings.Fields(m[4]), func(w string) bool { return !composeService.MatchString(w) })
+		switch m[3] {
+		case "down":
+			return strings.TrimSpace(m[0])
+		case "stop", "rm", "kill":
+			if len(services) == 0 || slices.Contains(services, sharedProject) {
+				return strings.TrimSpace(m[0])
+			}
+		}
+	}
+	if m := dockerRemove.FindString(text); m != "" {
+		return m
+	}
+	next, _ := makePrerequisites(mk, target)
+	next = slices.DeleteFunc(next, func(p string) bool { return strings.HasPrefix(p, "integration-test-") })
+	for _, m := range subMakeLine.FindAllStringSubmatch(text, -1) {
+		next = append(next, strings.Fields(m[1])...)
+	}
+	for _, t := range next {
+		if by := stopsSharedProject(mk, t, known); by != "" {
+			return by
+		}
+	}
+	return ""
+}
+
 // parallelProjectProblems reports each compose project that two suites of
 // aggregate use. make -j runs them side by side, and one takes the other's
 // stack down. A suite counts with the suites it has as prerequisites: this
-// compares one suite of aggregate with another, not the parts of one.
+// compares one suite of aggregate with another, not the parts of one. The
+// shared devcontainer is exempt as long as no suite stops it: one that does is
+// reported.
 func parallelProjectProblems(mk, aggregate string) []string {
 	after := map[string]map[string]bool{} // suite -> the suites make runs before it
 	var walk func(s string) map[string]bool
@@ -1072,7 +1135,11 @@ func parallelProjectProblems(mk, aggregate string) []string {
 	}
 	users := map[string][]string{}
 	var problems []string
+	stops := map[string]string{}
 	for _, suite := range suites {
+		if by := stopsSharedProject(mk, suite, stops); by != "" {
+			problems = append(problems, fmt.Sprintf("%s: %s stops the shared devcontainer other suites run in: %s", aggregate, suite, by))
+		}
 		projects := map[string]bool{}
 		for _, m := range composeCallDef.FindAllStringSubmatch(recipeText(mk, suite), -1) {
 			projects[m[1]] = true
@@ -1103,18 +1170,27 @@ func TestParallelProjectProblems_CanFail(t *testing.T) {
 		"integration-test: integration-test-a integration-test-b\n" +
 		"integration-test-a:\n\t$(call kill_api)\n\t@trap '$(TEARDOWN)' EXIT; $(API_COMPOSE) run --rm t\n"
 	const shared = `integration-test: integration-test-a and integration-test-b share compose project "api"; give one its own`
+	const stops = "integration-test: integration-test-b stops the shared devcontainer other suites run in: "
 	for name, c := range map[string]struct {
 		rules string
 		want  []string
 	}{
-		"same variable":        {"integration-test-b:\n\t@$(API_COMPOSE) run --rm t\n", []string{shared}},
-		"teardown alone":       {"integration-test-b:\n\t@trap '$(TEARDOWN)' EXIT; $(call compose,b) run --rm t\n", []string{shared}},
-		"define alone":         {"integration-test-b:\n\t$(call kill_api)\n\t@$(call compose,b) run --rm t\n", []string{shared}},
-		"nested suite":         {"integration-test-b: integration-test-c\nintegration-test-c:\n\t@$(API_COMPOSE) run --rm t\n", []string{strings.ReplaceAll(shared, "test-b", "test-c")}},
-		"own project":          {"integration-test-b: API_COMPOSE := cd x && $(call compose,b)\nintegration-test-b:\n\t$(call kill_api)\n\t@trap '$(TEARDOWN)' EXIT; $(API_COMPOSE) run --rm t\n", nil},
-		"parts of one suite":   {"integration-test-a: integration-test-c\nintegration-test-c:\n\t@$(API_COMPOSE) run --rm t\nintegration-test-b:\n\t@$(call compose,b) run --rm t\n", nil},
-		"runs after the other": {"integration-test-b: integration-test-a\n\t@$(API_COMPOSE) run --rm t\n", nil},
-		"devcontainer":         {"integration-test-a:\nintegration-test-b:\n\t@$(DEV) exec t\n", nil},
+		"same variable":                         {"integration-test-b:\n\t@$(API_COMPOSE) run --rm t\n", []string{shared}},
+		"teardown alone":                        {"integration-test-b:\n\t@trap '$(TEARDOWN)' EXIT; $(call compose,b) run --rm t\n", []string{shared}},
+		"define alone":                          {"integration-test-b:\n\t$(call kill_api)\n\t@$(call compose,b) run --rm t\n", []string{shared}},
+		"nested suite":                          {"integration-test-b: integration-test-c\nintegration-test-c:\n\t@$(API_COMPOSE) run --rm t\n", []string{strings.ReplaceAll(shared, "test-b", "test-c")}},
+		"own project":                           {"integration-test-b: API_COMPOSE := cd x && $(call compose,b)\nintegration-test-b:\n\t$(call kill_api)\n\t@trap '$(TEARDOWN)' EXIT; $(API_COMPOSE) run --rm t\n", nil},
+		"parts of one suite":                    {"integration-test-a: integration-test-c\nintegration-test-c:\n\t@$(API_COMPOSE) run --rm t\nintegration-test-b:\n\t@$(call compose,b) run --rm t\n", nil},
+		"runs after the other":                  {"integration-test-b: integration-test-a\n\t@$(API_COMPOSE) run --rm t\n", nil},
+		"devcontainer":                          {"integration-test-a:\nintegration-test-b:\n\t@$(DEV) exec t\n", nil},
+		"devcontainer, another service stopped": {"integration-test-b:\n\t@$(DEV) up -d t || $(DEV) stop t >/dev/null 2>&1 || true\n", nil},
+		"devcontainer down":                     {"integration-test-b:\n\t@$(DEV) down >/dev/null 2>&1 || true\n", []string{stops + "$(DEV) down >/dev/null 2>"}},
+		"devcontainer stopped":                  {"integration-test-b:\n\t@$(call compose,devcontainer) --profile p stop -t 1\n", []string{stops + "$(call compose,devcontainer) --profile p stop -t 1"}},
+		"devcontainer removed by name":          {"integration-test-b:\n\t@$(DEV) \\\n\t\trm -sf t devcontainer; true\n", []string{stops + "$(DEV)  \t\trm -sf t devcontainer"}},
+		"devcontainer removed by docker":        {"integration-test-b:\n\t@docker rm -f $(COMPOSE_NS)-devcontainer-1\n", []string{stops + "docker rm -f $(COMPOSE_NS)-devcontainer"}},
+		"devcontainer down in a trap variable":  {"DOWN = $(MORE) down -v\nMORE = $(DEV) -f x\nintegration-test-b:\n\t@trap '$(DOWN)' EXIT; true\n", []string{stops + "$(MORE) down -v"}},
+		"devcontainer down in a sub-make":       {"dev-down:\n\t@$(DEV) down\nintegration-test-b:\n\t@$(MAKE) --no-print-directory dev-down\n", []string{stops + "$(DEV) down"}},
+		"devcontainer down in a prerequisite":   {"dev-down:\n\t@$(DEV) down\nintegration-test-b: dev-down\n", []string{stops + "$(DEV) down"}},
 	} {
 		if got := parallelProjectProblems(mk+c.rules, "integration-test"); !slices.Equal(got, c.want) {
 			t.Errorf("%s: problems %q, want %q", name, got, c.want)

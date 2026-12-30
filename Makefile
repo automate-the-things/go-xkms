@@ -3868,13 +3868,13 @@ coverage-fido2:
 	@$(GO) tool cover -html=coverage-fido2.out -o coverage-fido2.html
 	@echo "$(GREEN)✓ FIDO2 coverage report generated: coverage-fido2.html$(RESET)"
 
+# Its API stack publishes no host port, so it leaves the shared devcontainer up:
+# under make -j other suites run in it.
 .PHONY: integration-test-cli
 ## integration-test-cli: Run CLI integration tests across all protocols (Unix, REST, gRPC, QUIC)
 integration-test-cli:
 	@echo "$(CYAN)$(BOLD)→ Running CLI integration tests...$(RESET)"
 	@echo "$(CYAN)  Testing all protocols: Unix, REST, gRPC, QUIC$(RESET)"
-	@echo "$(CYAN)  Stopping devcontainer to free port 8443...$(RESET)"
-	@$(DOCKER_COMPOSE) down >/dev/null 2>&1 || true
 	@test -d $(API_TEST_DIR) || (echo "$(RED)ERROR: API test directory not found: $(API_TEST_DIR)$(RESET)" && exit 1)
 	@cd $(API_TEST_DIR) && $(call compose,api) down -v >/dev/null 2>&1 || true
 	$(if $(SUITE_BUILD),@cd $(API_TEST_DIR) && $(call compose,api) build)
