@@ -56,6 +56,9 @@ func TestAutoInitialize_AWSKMSSigns(t *testing.T) {
 		region = "us-east-1"
 	}
 
+	secretKey, err := types.NewLiteralSecretValue(ctx, []byte("test"))
+	require.NoError(t, err)
+
 	xkms.Reset()
 	t.Cleanup(xkms.Reset)
 	datastore := storage.New()
@@ -65,10 +68,10 @@ func TestAutoInitialize_AWSKMSSigns(t *testing.T) {
 		DefaultBackend: string(xkms.BackendAWSKMS),
 		BackendConfigs: map[xkms.BackendType]map[string]interface{}{
 			xkms.BackendAWSKMS: {
-				"region":            region,
-				"endpoint":          endpoint,
-				"access_key_id":     "test",
-				"secret_access_key": "test",
+				"region":     region,
+				"endpoint":   endpoint,
+				"access_key": "test",
+				"secret_key": secretKey,
 			},
 		},
 	}))

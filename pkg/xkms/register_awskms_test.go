@@ -33,6 +33,7 @@ import (
 )
 
 func init() {
+	FactoryConfigs[BackendAWSKMS] = func(c map[string]interface{}) (interface{}, error) { return awsKMSFactoryConfig(c) }
 	cloudFactoryCases = append(cloudFactoryCases, cloudFactoryCase{
 		backend:  BackendAWSKMS,
 		settings: map[string]interface{}{"region": "us-east-1"},
@@ -60,9 +61,9 @@ func TestNewAWSKMSKeyProvider_InvalidConfigReturnsNil(t *testing.T) {
 func TestAutoInitialize_AWSKMSSavesCertInSharedStore(t *testing.T) {
 	settings := func() map[string]interface{} {
 		return map[string]interface{}{
-			"region":            "us-east-1",
-			"access_key_id":     "test",
-			"secret_access_key": "test",
+			"region":     "us-east-1",
+			"access_key": "test",
+			"secret_key": testSecret(t, "test"),
 		}
 	}
 

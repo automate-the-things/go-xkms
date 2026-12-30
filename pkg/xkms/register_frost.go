@@ -23,10 +23,13 @@ package xkms
 
 import (
 	"context"
+	"fmt"
+	"math"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/dao"
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/keyprovider/frost"
 	"github.com/jeremyhahn/go-xkms/pkg/keyprovider/pkcs8"
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
@@ -42,9 +45,18 @@ func init() {
 // newFROSTKeyProvider creates a FROST threshold signing backend KeyProvider from configuration.
 //
 // Supported configuration keys:
-//   - "threshold" (int): Minimum signers required (default: 2)
-//   - "total" (int): Total number of participants (default: 3)
-//   - "participant_id" (int): This node's participant ID (default: 1)
+//   - "algorithm" (string): FROST ciphersuite of new keys (default: FROST-Ed25519)
+//   - "default_threshold" (int): Minimum signers required (default: 2)
+//   - "default_total" (int): Total number of participants (default: 3)
+//   - "participant_id" (int): This node's participant ID (default: 1, or none
+//     with "secret_backend_provider", as in xkmsd)
+//   - "secret_backend" (string): the backend that seals the secret shares, by
+//     its xkmsd name. Any but "pkcs8" needs "secret_backend_provider".
+//   - "secret_backend_provider" (types.SealingKeyProvider): that backend, which
+//     the host built and closes; "secret_backend" must name it. Absent, a
+//     PKCS#8 backend in memory seals the shares.
+//   - "daos" (*qrdbsdk.DAOFactory): the DAO factory of the frost.DatabaseName
+//     database, which keeps the FROST state. Absent, it is kept in memory.
 //   - "allow_plaintext_keys" (bool): When true, permits the internal PKCS#8
 //     secret store to persist the FROST wrapping key without a password.
 //     Defaults to false (fail-closed), the identical knob and default
@@ -52,18 +64,78 @@ func init() {
 //     true only when the storage medium is encrypted out of band (e.g. an
 //     ephemeral, in-memory test backend). When false and no password is
 //     configured, construction fails with pkcs8.ErrPlaintextKeyNotAllowed
-//     rather than silently persisting the wrapping key in the clear.
+//     rather than silently persisting the wrapping key in the clear. It has
+//     no effect with "secret_backend_provider".
+//
+// A value of another type, or a nil object, fails with
+// ErrInvalidBackendConfigValue.
 func newFROSTKeyProvider(config map[string]interface{}) (types.KeyProvider, error) {
-	allowPlaintext, _ := config["allow_plaintext_keys"].(bool)
+	cfg, err := frostFactoryConfig(config)
+	if err != nil {
+		return nil, err
+	}
+	return keyProvider(frost.NewBackend(cfg))
+}
 
-	// Create a software PKCS#8 backend for secret key storage. Every other
-	// key-persisting backend reachable through this registry (newPKCS8KeyProvider)
-	// gates plaintext persistence behind this same AllowPlaintextKeys flag; FROST's
-	// standalone factory previously never set it, so it failed closed
-	// unconditionally (go-xkms#1237).
-	secretStorage := storage.New()
+// frostFactoryConfig builds the FROST backend's configuration from the settings
+// map newFROSTKeyProvider receives, and creates the key the secret shares are
+// sealed under when it does not exist yet.
+func frostFactoryConfig(config map[string]interface{}) (*frost.Config, error) {
+	r := readSettings(config, BackendFROST)
+	allowPlaintext := r.flag("allow_plaintext_keys")
+	secretBackendName := r.text("secret_backend")
+	secretBackend, hasSecretBackend := hostObject[types.SealingKeyProvider](r, "secret_backend_provider")
+	daos, hasDAOs := hostObject[*qrdbsdk.DAOFactory](r, "daos")
+	frostConfig := &frost.Config{
+		DAOs:                daos,
+		Algorithm:           types.FrostAlgorithm(r.text("algorithm")),
+		DefaultThreshold:    r.count("default_threshold"),
+		DefaultTotal:        r.count("default_total"),
+		ParticipantID:       uint32(r.integer("participant_id", 0, math.MaxUint32)),
+		EnableNonceTracking: true,
+	}
+	if r.err != nil {
+		return nil, r.err
+	}
+	frostConfig.SetDefaults()
+
+	if !hasSecretBackend {
+		if secretBackendName != "" && secretBackendName != string(BackendPKCS8) {
+			return nil, &errs.Detail{
+				Err:    ErrInvalidBackendConfigValue,
+				Detail: fmt.Sprintf("frost: secret_backend %q needs secret_backend_provider", secretBackendName),
+			}
+		}
+		var err error
+		if secretBackend, err = memorySecretBackend(allowPlaintext); err != nil {
+			return nil, err
+		}
+		secretBackendName = string(BackendPKCS8)
+		if config["participant_id"] == nil {
+			frostConfig.ParticipantID = 1
+		}
+	}
+	sealKeyAttrs, err := ensureFROSTSealKey(context.Background(), secretBackendName, secretBackend)
+	if err != nil {
+		return nil, err
+	}
+	frostConfig.SecretBackend = secretBackend
+	frostConfig.SecretSealKeyAttributes = sealKeyAttrs
+
+	// A standalone FROST backend keeps its public state in memory, as its
+	// secret store above does: nothing outlives the process.
+	if !hasDAOs {
+		frostConfig.DAOs = dao.NewStoreFactory(qrdbsdk.NewMemoryKVStore())
+	}
+	return frostConfig, nil
+}
+
+// memorySecretBackend returns the PKCS#8 backend a standalone FROST backend
+// seals its secret shares with. Persisting its wrapping key without a password
+// is gated behind the same flag newPKCS8KeyProvider has (go-xkms#1237).
+func memorySecretBackend(allowPlaintext bool) (types.SealingKeyProvider, error) {
 	provider, err := pkcs8.NewBackend(&pkcs8.Config{
-		KeyStorage:         secretStorage,
+		KeyStorage:         storage.New(),
 		AllowPlaintextKeys: allowPlaintext,
 	})
 	if err != nil {
@@ -73,35 +145,47 @@ func newFROSTKeyProvider(config map[string]interface{}) (types.KeyProvider, erro
 	if !ok {
 		return nil, &frost.ConfigError{Field: "SecretBackend", Message: "PKCS#8 backend does not implement types.SealingKeyProvider"}
 	}
+	return secretBackend, nil
+}
 
-	// Provision (idempotently) the Ed25519 private key the PKCS#8 backend's
-	// Sealer derives an AES-256-GCM wrapping key from (HKDF), mirroring
-	// pkg/server's ensureFrostSecretSealKey for the "pkcs8" secret_backend.
-	sealKeyAttrs := frost.AsymmetricSecretSealKeyAttributes(types.StoreSoftware)
-	if err := seal.EnsurePrivateSealKey(context.Background(), provider, sealKeyAttrs); err != nil {
-		return nil, err
+// ensureFROSTSealKey creates, unless it exists, the key the backend called name
+// seals FROST secret shares under, and returns the attributes that identify it.
+// It gives what pkg/server's ensureFrostSecretSealKey gives for the same name:
+// a TPM seals under its Platform SRK and needs no key, PKCS#11 and the cloud
+// backends have a symmetric key, software and PKCS#8 derive theirs from an
+// Ed25519 private key.
+func ensureFROSTSealKey(ctx context.Context, name string, provider types.SealingKeyProvider) (*types.KeyAttributes, error) {
+	symmetric := func(id seal.StrategyID, storeType types.StoreType) (*types.KeyAttributes, error) {
+		attrs := frost.SymmetricSecretSealKeyAttributes(storeType)
+		return attrs, seal.EnsureSealKey(ctx, id, provider, attrs)
 	}
-
-	// A standalone FROST backend keeps its public state in memory, as its
-	// secret store above does: nothing outlives the process.
-	frostConfig := &frost.Config{
-		DAOs:                    dao.NewStoreFactory(qrdbsdk.NewMemoryKVStore()),
-		SecretBackend:           secretBackend,
-		SecretSealKeyAttributes: sealKeyAttrs,
-		DefaultThreshold:        2,
-		DefaultTotal:            3,
-		ParticipantID:           1,
+	switch BackendType(name) {
+	case BackendTPM2:
+		tpm, ok := provider.(interface{ SRKAttributes() *types.KeyAttributes })
+		if !ok {
+			return nil, &errs.Detail{
+				Err:    ErrInvalidBackendConfigValue,
+				Detail: fmt.Sprintf("frost: secret_backend_provider must be a TPM 2.0 backend, got %T", provider),
+			}
+		}
+		return frost.TPM2SecretSealKeyAttributes(tpm.SRKAttributes()), nil
+	case BackendPKCS11:
+		return symmetric(seal.StrategyPKCS11, types.StorePKCS11)
+	case BackendAWSKMS:
+		return symmetric(seal.StrategyAWSKMS, types.StoreAWSKMS)
+	case BackendGCPKMS:
+		return symmetric(seal.StrategyGCPKMS, types.StoreGCPKMS)
+	case BackendAzureKV:
+		return symmetric(seal.StrategyAzureKV, types.StoreAzureKV)
+	case BackendVault:
+		return symmetric(seal.StrategyVault, types.StoreVault)
+	case BackendSoftware, BackendPKCS8:
+		attrs := frost.AsymmetricSecretSealKeyAttributes(types.StoreSoftware)
+		return attrs, seal.EnsurePrivateSealKey(ctx, provider, attrs)
+	default:
+		return nil, &errs.Detail{
+			Err:    ErrInvalidBackendConfigValue,
+			Detail: fmt.Sprintf("frost: secret_backend %q does not name a backend that seals FROST shares", name),
+		}
 	}
-
-	if threshold, ok := config["threshold"].(int); ok {
-		frostConfig.DefaultThreshold = threshold
-	}
-	if total, ok := config["total"].(int); ok {
-		frostConfig.DefaultTotal = total
-	}
-	if pid, ok := config["participant_id"].(int); ok {
-		frostConfig.ParticipantID = uint32(pid)
-	}
-
-	return keyProvider(frost.NewBackend(frostConfig))
 }
