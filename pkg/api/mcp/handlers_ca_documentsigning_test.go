@@ -14,7 +14,6 @@
 package mcp
 
 import (
-	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -76,7 +75,7 @@ func TestSignCSR_DocumentSigning(t *testing.T) {
 	call := func(csr []byte) (any, error) {
 		params, err := json.Marshal(map[string]any{"csr_pem": csr, "profile": "document-signing"})
 		require.NoError(t, err)
-		return server.handleSignCSR(context.Background(), &JSONRPCRequest{
+		return server.handleSignCSR(systemCallerCtx(), &JSONRPCRequest{
 			JSONRPC: "2.0", Method: "xkms.ca.sign-csr", Params: params, ID: 1,
 		})
 	}
