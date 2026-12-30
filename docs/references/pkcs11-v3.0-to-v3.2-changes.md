@@ -1,10 +1,10 @@
 # PKCS#11 v3.0 to v3.2 Comprehensive Change Inventory
 
-> **Status: REFERENCE** · Last verified: 2026-10-12
+> **Status: REFERENCE** · Last verified: 2026-12-28
 > Specification-side inventory only; it makes no claims about what `pkg/pkcs11` implements.
 
 This document provides an exhaustive inventory of every change introduced in PKCS#11 from v3.0 (the baseline) through v3.1 to v3.2.
-Source: OASIS PKCS#11 Specification v3.2 CSD01 (`pkcs11-spec-v3.2.html`) and `pkcs11t.h` header file.
+Source: OASIS PKCS#11 Specification v3.2 (`pkcs11-3.2.html`, OASIS Standard, 3 June 2026) and its `pkcs11t.h`. The inventory was written from the committee draft; the standard's `pkcs11t.h` is the same file, and its functions, constants and section numbers were compared on 2026-12-28.
 
 ---
 
@@ -548,8 +548,8 @@ CK_DECLARE_FUNCTION(CK_RV, C_AsyncJoin)(
   - Single-part operations only
   - Functions: Sign, Verify
 - **Pre-hashed signing**: `CKM_HASH_ML_DSA`, `CKM_HASH_ML_DSA_SHA224` through `CKM_HASH_ML_DSA_SHAKE256`
-  - `CKM_HASH_ML_DSA` supports multi-part operations
-  - Hash-specific variants are single-part only
+  - `CKM_HASH_ML_DSA` is single-part only; its input is the message already hashed (§6.67.6)
+  - Hash-specific variants hash the message on the token and are single-part or multi-part (§6.67.7)
   - Functions: Sign, Verify
 - **Public key attributes**: `CKA_PARAMETER_SET`, `CKA_VALUE` (verification key)
 - **Private key attributes**: `CKA_PARAMETER_SET`, `CKA_VALUE`, `CKA_SEED` (at least one of `CKA_SEED` and `CKA_VALUE`)
@@ -566,8 +566,8 @@ CK_DECLARE_FUNCTION(CK_RV, C_AsyncJoin)(
   - Single-part operations only
   - Functions: Sign, Verify
 - **Pre-hashed signing**: `CKM_HASH_SLH_DSA`, `CKM_HASH_SLH_DSA_SHA224` through `CKM_HASH_SLH_DSA_SHAKE256`
-  - `CKM_HASH_SLH_DSA` supports multi-part operations
-  - Hash-specific variants are single-part only
+  - `CKM_HASH_SLH_DSA` is single-part only; its input is the message already hashed (§6.69.6)
+  - Hash-specific variants hash the message on the token and are single-part or multi-part (§6.69.7)
   - Functions: Sign, Verify
 - **Public key attributes**: `CKA_PARAMETER_SET`, `CKA_VALUE`
 - **Private key attributes**: `CKA_PARAMETER_SET`, `CKA_VALUE`
