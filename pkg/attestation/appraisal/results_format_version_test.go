@@ -236,6 +236,43 @@ func TestResults_RecordReplacesAnUnreadableClock(t *testing.T) {
 	}
 }
 
+// A stored record of the current version whose result does not decode still
+// orders by its clock: an older quote leaves its bytes as they are, and a
+// quote that is not older replaces it.
+func TestResults_RecordOrdersAnUndecodableResultByItsClock(t *testing.T) {
+	ctx := context.Background()
+	record := fmt.Sprintf(`{"subject":"s","result":{"format_version":%d,"id":7},"quote_clock":{"clock":200}}`, appraisal.ResultFormatVersion)
+	for _, atomic := range []bool{true, false} {
+		t.Run(fmt.Sprintf("atomic %v", atomic), func(t *testing.T) {
+			memory := appraisaltest.NewMemoryStore()
+			var store appraisal.ResultStore = memory
+			if !atomic {
+				store = plainStore{memory}
+			}
+			results := newResults(t, store)
+			if err := results.Record(ctx, formatTenant, akPEM, currentResult("old"), appraisal.QuoteClock{Clock: 200}); err != nil {
+				t.Fatal(err)
+			}
+			overwriteOnly(t, memory, record)
+			if got, found, err := results.Latest(ctx, formatTenant, akPEM); err == nil || found || got != nil {
+				t.Fatalf("Latest = %+v, %v, %v; want an error and no record", got, found, err)
+			}
+			if err := results.Record(ctx, formatTenant, akPEM, currentResult("new"), appraisal.QuoteClock{Clock: 100}); err != nil {
+				t.Fatal(err)
+			}
+			if _, after := onlyRecord(t, memory); string(after) != record {
+				t.Fatalf("an older quote changed the stored record to %s, want %s", after, record)
+			}
+			if err := results.Record(ctx, formatTenant, akPEM, currentResult("new"), appraisal.QuoteClock{Clock: 200}); err != nil {
+				t.Fatal(err)
+			}
+			if got, found, err := results.Latest(ctx, formatTenant, akPEM); err != nil || !found || got.Result.ID != "new" {
+				t.Fatalf("Latest = %+v, %v, %v; want the new record", got, found, err)
+			}
+		})
+	}
+}
+
 // nullClocks are quote clocks with an explicit null where the clock or a
 // counter of it belongs. A null read as zero would order the record.
 func nullClocks() map[string]string {
