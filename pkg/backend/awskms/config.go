@@ -21,6 +21,7 @@ import (
 	"strings"
 
 	"github.com/jeremyhahn/go-xkms/internal/leaselock"
+	"github.com/jeremyhahn/go-xkms/pkg/cloudidentity"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -33,6 +34,15 @@ type Config struct {
 	// Region is the AWS region where KMS keys will be managed.
 	// Examples: "us-east-1", "us-west-2", "eu-west-1"
 	Region string `yaml:"region" json:"region" mapstructure:"region"`
+
+	// Credentials supplies the AWS credential each KMS request is signed with.
+	// When it is set it is the only credential used: AccessKeyID,
+	// SecretAccessKey and SessionToken are ignored, and a source that refuses
+	// fails the operation instead of falling back to them or to the IAM role
+	// or environment credentials. The backend asks it for every request and
+	// keeps nothing, so a source that is slow to answer does its own caching
+	// (cloudidentity.NewCachingSource).
+	Credentials cloudidentity.Source `yaml:"-" json:"-" mapstructure:"-"`
 
 	// AccessKeyID is the AWS access key ID.
 	// Optional - if not provided, will use IAM role or environment credentials.
@@ -271,8 +281,8 @@ func (c *Config) String() string {
 		endpointDisplay = c.Endpoint
 	}
 
-	return fmt.Sprintf("AWS KMS Config{Region: %s, AccessKeyID: %s, SecretAccessKey: %s, SessionToken: %s, Endpoint: %s, KeyID: %s, Debug: %t}",
-		c.Region, accessKeyMask, secretKeyMask, sessionTokenMask, endpointDisplay, keyIDDisplay, c.Debug)
+	return fmt.Sprintf("AWS KMS Config{Region: %s, CredentialSource: %t, AccessKeyID: %s, SecretAccessKey: %s, SessionToken: %s, Endpoint: %s, KeyID: %s, Debug: %t}",
+		c.Region, c.Credentials != nil, accessKeyMask, secretKeyMask, sessionTokenMask, endpointDisplay, keyIDDisplay, c.Debug)
 }
 
 // isValidRegion performs basic validation of AWS region format.

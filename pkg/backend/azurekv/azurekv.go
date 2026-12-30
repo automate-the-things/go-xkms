@@ -39,6 +39,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azkeys"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
@@ -171,6 +172,10 @@ type Backend struct {
 	importTokens *importtoken.Store[*kekBinding]
 	tracker      types.AEADSafetyTracker
 	mu           sync.RWMutex // guards client/secretsClient initialization
+
+	// transport carries the requests of both clients; nil is the SDK's own.
+	// Only a test sets it.
+	transport policy.Transporter
 }
 
 // NewBackend creates a new Azure Key Vault backend instance.
@@ -282,8 +287,16 @@ func (b *Backend) initClient(ctx context.Context) error {
 	}
 
 	var client *azkeys.Client
-
-	if b.hasServicePrincipal() {
+	clientOptions := &azkeys.ClientOptions{ClientOptions: azcore.ClientOptions{Transport: b.transport}}
+	switch {
+	case b.config.Credentials != nil:
+		// The credential source, when set, is the only credential used
+		var err error
+		client, err = azkeys.NewClient(b.config.VaultURL, &tokenCredential{source: b.config.Credentials}, clientOptions)
+		if err != nil {
+			return &errs.Wrapped{Msg: "failed to create Azure Key Vault client", Err: err}
+		}
+	case b.hasServicePrincipal():
 		// Use ClientSecretCredential for service principal authentication
 		// with additional allowed tenants
 		credOptions := &azidentity.ClientSecretCredentialOptions{
@@ -295,11 +308,11 @@ func (b *Backend) initClient(ctx context.Context) error {
 		}
 
 		// Create Azure Key Vault client with ClientSecretCredential
-		client, err = azkeys.NewClient(b.config.VaultURL, cred, nil)
+		client, err = azkeys.NewClient(b.config.VaultURL, cred, clientOptions)
 		if err != nil {
 			return &errs.Wrapped{Msg: "failed to create Azure Key Vault client", Err: err}
 		}
-	} else {
+	default:
 		// Use DefaultAzureCredential for managed identity or other auth methods
 		credOptions := &azidentity.DefaultAzureCredentialOptions{
 			AdditionallyAllowedTenants: []string{"*"},
@@ -310,7 +323,7 @@ func (b *Backend) initClient(ctx context.Context) error {
 		}
 
 		// Create Azure Key Vault client
-		client, err = azkeys.NewClient(b.config.VaultURL, cred, nil)
+		client, err = azkeys.NewClient(b.config.VaultURL, cred, clientOptions)
 		if err != nil {
 			return &errs.Wrapped{Msg: "failed to create Azure Key Vault client", Err: err}
 		}

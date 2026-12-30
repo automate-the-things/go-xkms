@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jeremyhahn/go-xkms/pkg/cloudidentity"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -43,6 +44,16 @@ type Config struct {
 	// Key rings are logical groupings of cryptographic keys.
 	// Required.
 	KeyRingID string `yaml:"key_ring_id" json:"key_ring_id" mapstructure:"key_ring_id"`
+
+	// Credentials supplies the bearer token each KMS request carries. When it
+	// is set it is the only credential used: CredentialsJSON and
+	// CredentialsFile are ignored, and a source that refuses fails the
+	// operation instead of falling back to them or to Application Default
+	// Credentials. The backend asks it for every request and keeps nothing,
+	// so a source that is slow to answer does its own caching
+	// (cloudidentity.NewCachingSource). With Insecure set no credential is
+	// sent, and the source is not asked for one.
+	Credentials cloudidentity.Source `yaml:"-" json:"-" mapstructure:"-"`
 
 	// CredentialsFile is the path to a service account JSON key file.
 	// Optional. If not provided, uses Application Default Credentials (ADC).
@@ -120,8 +131,8 @@ func (c *Config) Validate() error {
 		return &errs.Detail{Err: ErrInvalidConfig, Detail: "insecure requires a custom endpoint"}
 	}
 
-	// If credentials file is specified, verify it exists
-	if c.CredentialsFile != "" && len(c.CredentialsJSON) == 0 {
+	// If credentials file is specified and used, verify it exists
+	if c.Credentials == nil && c.CredentialsFile != "" && len(c.CredentialsJSON) == 0 {
 		if _, err := os.Stat(c.CredentialsFile); os.IsNotExist(err) {
 			return &errs.Detail{Err: ErrInvalidCredentials, Detail: fmt.Sprintf("credentials file not found: %s", c.CredentialsFile)}
 		}
@@ -177,9 +188,12 @@ func (c *Config) KeyRingName() string {
 // String returns a string representation of the config with sensitive data masked.
 func (c *Config) String() string {
 	credsMask := "<not set>"
-	if c.CredentialsFile != "" {
+	switch {
+	case c.Credentials != nil:
+		credsMask = "<source>"
+	case c.CredentialsFile != "":
 		credsMask = maskPath(c.CredentialsFile)
-	} else if len(c.CredentialsJSON) > 0 {
+	case len(c.CredentialsJSON) > 0:
 		credsMask = fmt.Sprintf("<json: %d bytes>", len(c.CredentialsJSON))
 	}
 
