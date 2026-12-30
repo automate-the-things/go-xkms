@@ -1321,8 +1321,16 @@ func (tpm *TPM2) flushSilent(handle tpm2.TPMHandle) {
 			slog.String("error", err.Error()))
 	}
 }
+
+// Close flushes the transient objects left in the TPM and closes what this
+// TPM2 opened: the device, the connection or the simulator, then
+// Params.StorageCloser. It waits for a running operation first: the flush takes
+// every transient object, those of that operation included, and the operation
+// needs the transport to flush its own.
 func (tpm *TPM2) Close() error {
 	tpm.logger.Info(infoClosingConnection)
+	unlock := tpm.lockSessions()
+	defer unlock()
 
 	if tpm.transport != nil {
 		activeHandles := tpm.getActiveTransientHandles()
@@ -1362,6 +1370,8 @@ func (tpm *TPM2) Close() error {
 	if tpm.storageCloser != nil {
 		closer := tpm.storageCloser
 		tpm.storageCloser = nil
+		// The TPM is done with; the store needs none of its slots.
+		unlock()
 		return closer.Close()
 	}
 	return nil

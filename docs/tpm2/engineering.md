@@ -116,8 +116,13 @@ before this layout must be regenerated.
   replaced or closed; a closed TPM gives none. Callers that find no answer wait
   for the one that reads it (`TPM2.fillMu`, taken after the transport is
   pinned). `SignatureProfile` loads a key, so it holds the operation lock
-  (`session_slots.go`) for the read; a cached profile is returned without it. A read the device failed is returned as an error by the functions
-  that have one and is not cached: it is not a "no".
+  (`session_slots.go`) for the read; a cached profile is returned without it.
+  A read the device failed is returned as an error by the functions that have
+  one and is not cached: it is not a "no".
+- **`Close` waits for the running operation.** It flushes every transient
+  object, those of an operation included, so it takes the operation lock before
+  the flush and keeps it until the transport is gone. Code that holds the lock
+  must not call `Close`.
 - **RSA-PSS is measured, not read from the algorithm list.** TLS 1.3 needs a
   PSS salt as long as the digest (RFC 9846 §4.3.3), and a TPM that lists
   RSA-PSS may make the longest salt that fits instead. `SignatureProfile`
