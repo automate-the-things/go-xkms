@@ -69,6 +69,9 @@ type classifier func(error) (apierrors.Class, bool)
 // writeClassifiedError writes the response for an API error, classified
 // through classOf. An unclassified error is a 500 whose text is withheld.
 func writeClassifiedError(w http.ResponseWriter, err error, classOf classifier) {
+	if writeUnauthenticated(w, err) {
+		return
+	}
 	status := http.StatusInternalServerError
 	if class, ok := classOf(err); ok {
 		if mapped, known := classToHTTPStatus[class]; known {
@@ -82,6 +85,9 @@ func writeClassifiedError(w http.ResponseWriter, err error, classOf classifier) 
 // classified through apierrors.TPMPolicyClassOf -- the classification the
 // gRPC and MCP handlers of the same API read.
 func writeTPMPolicyError(w http.ResponseWriter, err error) {
+	if writeUnauthenticated(w, err) {
+		return
+	}
 	writeClassifiedError(w, err, apierrors.TPMPolicyClassOf)
 }
 

@@ -61,6 +61,9 @@ type SyncDevicesResponse struct {
 // redirect, else the status of its apierrors.DeviceClassOf class (500 when
 // unclassified).
 func writeDeviceError(w http.ResponseWriter, err error) {
+	if writeUnauthenticated(w, err) {
+		return
+	}
 	if nl, ok := xkms.AsNotLeader(err); ok {
 		writeNotLeader(w, nl)
 		return
