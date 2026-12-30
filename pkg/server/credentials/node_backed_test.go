@@ -14,12 +14,15 @@
 package credentials
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/sdk/go/secure"
 )
 
 // fakeNodeCredentials records the calls NewNodeBacked's adapter forwards.
@@ -51,6 +54,14 @@ func (f *fakeNodeCredentials) CredentialSubmit(_ context.Context, name string, v
 func (f *fakeNodeCredentials) CredentialDelete(_ context.Context, name string) error {
 	f.deleted = append(f.deleted, name)
 	return nil
+}
+
+func (f *fakeNodeCredentials) CredentialRetrieveBuffer(_ context.Context, name string) (*secure.Buffer, error) {
+	value, ok := f.stored[name]
+	if !ok {
+		return nil, ErrCredentialNotFound
+	}
+	return secure.NewBufferFromBytes(bytes.Clone(value))
 }
 
 func (f *fakeNodeCredentials) CredentialList(context.Context) ([]string, error) {
@@ -91,15 +102,69 @@ func TestNewNodeBacked_ForwardsToTheNode(t *testing.T) {
 	require.Equal(t, StrategyBarrier, svc.Strategy())
 
 	require.NoError(t, svc.StoreCredential(ctx, "pin", []byte("1234")))
-	require.Equal(t, []byte("1234"), node.stored["pin"])
+	require.Equal(t, []byte("1234"), node.stored["xkms-backend.pin"])
 
 	require.NoError(t, svc.SubmitCredential(ctx, "auth", []byte("abcd")))
-	require.Equal(t, []byte("abcd"), node.submitted["auth"])
+	require.Equal(t, []byte("abcd"), node.submitted["xkms-backend.auth"])
 
 	names, err := svc.ListCredentials(ctx)
 	require.NoError(t, err)
 	require.Equal(t, []string{"pin"}, names)
 
 	require.NoError(t, svc.DeleteCredential(ctx, "pin"))
-	require.Equal(t, []string{"pin"}, node.deleted)
+	require.Equal(t, []string{"xkms-backend.pin"}, node.deleted)
+}
+
+// TestNewNodeBacked_NamesAreKeptApart: a backend credential and a platform
+// secret of one name are two records of the node's store.
+func TestNewNodeBacked_NamesAreKeptApart(t *testing.T) {
+	ctx := context.Background()
+	node := newFakeNodeCredentials(StrategyBarrier)
+	node.stored["pin"] = []byte("the platform's")
+	svc, err := NewNodeBacked(ctx, node)
+	require.NoError(t, err)
+
+	_, err = svc.RetrieveCredentialBuffer(ctx, "pin")
+	require.ErrorIs(t, err, ErrCredentialNotFound, "the platform's secret is not a backend credential")
+
+	require.NoError(t, svc.StoreCredential(ctx, "pin", []byte("the server's")))
+	require.Equal(t, []byte("the platform's"), node.stored["pin"])
+	buf, err := svc.RetrieveCredentialBuffer(ctx, "pin")
+	require.NoError(t, err)
+	defer buf.Destroy()
+	same, err := buf.EqualBytes([]byte("the server's"))
+	require.NoError(t, err)
+	require.True(t, same)
+}
+
+// TestNewNodeBacked_ListReturnsBareNames: the list holds the server's names
+// as the server uses them, and no other record of the store.
+func TestNewNodeBacked_ListReturnsBareNames(t *testing.T) {
+	ctx := context.Background()
+	node := newFakeNodeCredentials(StrategyBarrier)
+	node.stored["db-password"] = []byte("the platform's")
+	svc, err := NewNodeBacked(ctx, node)
+	require.NoError(t, err)
+
+	journal := InternalPrefix + "backend-pin-custody.pin"
+	require.NoError(t, svc.StoreCredential(ctx, "pin", []byte("1234")))
+	require.NoError(t, svc.StoreCredential(ctx, journal, []byte("sealed")))
+	require.Contains(t, node.stored, journal, "an internal record keeps its name")
+
+	names, err := svc.ListCredentials(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []string{"pin", journal}, names)
+}
+
+func TestInternal(t *testing.T) {
+	for name, want := range map[string]bool{
+		"xkms-backend.pin":      true,
+		"xkms-internal.journal": true,
+		" xkms-backend.pin":     true,
+		"pin":                   false,
+		"xkms-backend":          false,
+		"my.xkms-backend.pin":   false,
+	} {
+		require.Equal(t, want, Internal(name), "Internal(%q)", name)
+	}
 }
