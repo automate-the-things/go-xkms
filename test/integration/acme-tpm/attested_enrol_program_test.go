@@ -582,8 +582,7 @@ func TestAttestedEnrolProgram_IssuesWithTheBoardConfig(t *testing.T) {
 
 	stdout, stderr, err := run("request")
 	require.NoError(t, err, "request: %s%s", stdout, stderr)
-	req := suite.approve(t, work)
-	ekHash := sha256.Sum256(req.EKPublic)
+	ekHash := sha256.Sum256(readPEMFile(t, filepath.Join(work, "ek.pub"), "PUBLIC KEY")[0])
 	bindings, err := suite.Storage.ExternalAccountBindingDAO()
 	require.NoError(t, err)
 	require.NoError(t, bindings.Save(context.Background(), &entities.ExternalAccountBinding{
@@ -596,6 +595,22 @@ func TestAttestedEnrolProgram_IssuesWithTheBoardConfig(t *testing.T) {
 		Status:       entities.EABStatusActive,
 		CreatedAt:    time.Now(),
 	}))
+
+	// The first order uses the binding up and gets no certificate. A repeat
+	// in another work directory, as the script makes it, has the account key
+	// through a link and the request, and nothing else.
+	state := filepath.Join(t.TempDir(), "account.key")
+	require.NoError(t, os.Symlink(state, filepath.Join(work, "account.key")))
+	stdout, stderr, err = run("endorse")
+	require.Error(t, err, "an EK nobody approved must be refused: %s", stdout)
+	require.Contains(t, stderr, "No admin of the account's tenant has approved this EK")
+	suite.approve(t, work)
+	request, err := os.ReadFile(filepath.Join(work, "endorsement-request.txt"))
+	require.NoError(t, err)
+	work = t.TempDir()
+	require.NoError(t, os.Symlink(state, filepath.Join(work, "account.key")))
+	require.NoError(t, os.WriteFile(filepath.Join(work, "endorsement-request.txt"), request, 0o600))
+	run = suite.program(t, bin, work, "-eab-kid", kid, "-eab-key-file", keyFile)
 
 	stdout, stderr, err = run("endorse", "enroll")
 	require.NoError(t, err, "endorse enroll: %s%s", stdout, stderr)
