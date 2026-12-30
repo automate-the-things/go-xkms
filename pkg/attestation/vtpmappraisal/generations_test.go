@@ -583,7 +583,7 @@ func TestGenerations_StoredWhitespaceMatches(t *testing.T) {
 		"newline at the end":  append(bytes.Clone(plain), '\n'),
 		"space at the start":  append([]byte(" "), plain...),
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run("Record, "+name, func(t *testing.T) {
 			// Record tries again for as long as its context is live.
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
@@ -592,9 +592,10 @@ func TestGenerations_StoredWhitespaceMatches(t *testing.T) {
 				t.Errorf("Record: %v", err)
 			}
 			wantGeneration(t, r, testVM(), 8)
-
-			r, _ = openStored(t, value)
-			if err := r.Forget(ctx, testVM()); err != nil {
+		})
+		t.Run("Forget, "+name, func(t *testing.T) {
+			r, _ := openStored(t, value)
+			if err := r.Forget(context.Background(), testVM()); err != nil {
 				t.Errorf("Forget: %v", err)
 			}
 			wantGeneration(t, r, testVM(), 0)
