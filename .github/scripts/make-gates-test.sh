@@ -176,17 +176,17 @@ expect_lint_calls() {
 rm -f "$work/golangci-lint.calls"
 expect 0 "make lint LINT_CI=1 passes" LINT_CI=1 lint
 expect_lint_calls "make lint LINT_CI=1 cleans the lint cache only when the tags change, and measures every pass" \
-	"run run cache run cache run " 4
+	"run run cache run cache run cache run " 5
 rm -f "$work/golangci-lint.calls"
 expect 0 "make lint passes without LINT_CI" lint
-expect_lint_calls "make lint without LINT_CI neither cleans nor measures" "run run run run " 0
+expect_lint_calls "make lint without LINT_CI neither cleans nor measures" "run run run run run " 0
 # LINT_PART=1|2: the two halves CI runs in parallel, each pass once.
 rm -f "$work/golangci-lint.calls"
 expect 0 "make lint LINT_PART=1 passes" LINT_PART=1 lint
 expect_lint_calls "make lint LINT_PART=1 runs the root module and its backend tags" "run run " 0
 rm -f "$work/golangci-lint.calls"
 expect 0 "make lint LINT_PART=2 passes" LINT_PART=2 lint
-expect_lint_calls "make lint LINT_PART=2 runs sdk/go and the root raft tags" "run run " 0
+expect_lint_calls "make lint LINT_PART=2 runs sdk/go, the root raft tags and the swtpm pass" "run run run " 0
 expect nonzero "make lint refuses a LINT_PART other than 1 or 2" LINT_PART=3 lint
 unfake golangci-lint
 fake actionlint 0 "v0.0.1"

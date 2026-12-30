@@ -24,8 +24,8 @@ lint parts check the diff's scope, on every other event each whole module.
 | Gate | Make target | What it enforces |
 |------|-------------|-------------------|
 | actionlint | `make lint` (`make actionlint`) | Every workflow in `.github/workflows/` passes actionlint at `ACTIONLINT_VERSION` (`scripts/tool-pins.sh`): syntax, expressions, runner labels, and every `run:` script through shellcheck when it is installed. The target fails at once when `.github/actionlint.yaml` is missing: that file lists the self-hosted runner labels the workflows may request. `.github/scripts/make-gates-test.sh` proves this gate, and `make trivy`/`make trivy-image`, fail closed with the tool absent (go-xkms#1434). |
-| golangci-lint | `make lint` | The pinned `golangci-lint` version (`GOLANGCI_VERSION` in `scripts/tool-pins.sh`, installed in the toolchain image) against `.golangci.yml`, over every module in `LINT_MODULES` (`.` and `sdk/go`; `Makefile:4777`) under `LINT_TAGS_root` (`TEST_TAGS`, comma-joined), then twice more over the root module under `LINT_TAGS_root_backends` and `LINT_TAGS_root_raft`. With `LINT_BASE=<rev>`, as on a pull request, it lints only the scope of that diff (`scripts/lint-scope.sh`): the changed packages, their direct importers (a `test/integration` package that imports a changed package and builds under the unit-test tags included), the directories of changed `test/integration` test files, and each other module that the diff changes or that imports one of those packages, whole. A diff the script cannot scope, such as a `go.mod`, Makefile or `test/integration` helper change, lints every module. |
-| go vet | `make vet` | `go vet` passes for the same modules and tag sets as golangci-lint, each with `VET_BUILD_TAGS` added (`Makefile:4961`), and the same `LINT_BASE` scope. Go tooling does not cross a module boundary, so this loops rather than running `go vet ./...` once from the root. |
+| golangci-lint | `make lint` | The pinned `golangci-lint` version (`GOLANGCI_VERSION` in `scripts/tool-pins.sh`, installed in the toolchain image) against `.golangci.yml`, in five passes: every module in `LINT_MODULES` (`.` and `sdk/go`; `Makefile:4927`) under `LINT_TAGS_root` (`TEST_TAGS`, comma-joined), then the root module under `LINT_TAGS_root_backends`, `LINT_TAGS_root_raft` and, for `SWTPM_PKGS` only, `LINT_TAGS_root_swtpm`. `scripts/run-passes.sh` runs them `LINT_JOBS` at a time: 3 by default, 1 under `LINT_CI`. `LINT_PART=1` is the root module's own and backends passes (and actionlint), `LINT_PART=2` is `sdk/go` and the root module's raft and swtpm passes. With `LINT_BASE=<rev>`, as on a pull request, it lints only the scope of that diff (`scripts/lint-scope.sh`): the changed packages, their direct importers (a `test/integration` package that imports a changed package and builds under the unit-test tags included), the directories of changed `test/integration` test files, and each other module that the diff changes or that imports one of those packages, whole; the swtpm pass lints those of `SWTPM_PKGS` that are in it. A diff the script cannot scope, such as a `go.mod`, Makefile or `test/integration` helper change, lints every module. |
+| go vet | `make vet` | `go vet` passes for every module in `LINT_MODULES` (`.` and `sdk/go`), both under `LINT_TAGS_root` plus `VET_BUILD_TAGS` (`Makefile:5060`). Two more passes vet the root module under `LINT_TAGS_root_backends` and `LINT_TAGS_root_raft`. The others vet only the packages with files the wide passes leave out: `SWTPM_PKGS` under `LINT_TAGS_root_swtpm`; `TAGGED_PKGS` under `VET_TAGS_root_tagged` (canary, fips, usb, hardware and the like); `VET_SDK_TAGGED_PKGS` of `sdk/go` under `VET_TAGS_sdk_tagged`; the stub files of builds without a feature (`!tag`), `VET_STUB_PKGS` and `VET_SDK_STUB_PKGS`, under the codec tags alone; and the Windows and Darwin files, `VET_WINDOWS_PKGS` and `VET_DARWIN_PKGS` as packages, `VET_WINDOWS_FILES` and `VET_DARWIN_FILES` as named files, because go-qrdb does not build for Windows. `TestEveryBuildTagIsVettedOrLinted` (`internal/buildgates`) evaluates the whole build constraint and file name of every Go file of both modules outside `test/integration`, and fails on a file that no pass of its package compiles, unless `uncompiledFiles` gives the reason. Go tooling does not cross a module boundary, so each module is a pass of its own instead of one `go vet ./...` from the root. `scripts/run-passes.sh` runs the passes, `VET_JOBS` (default 3) at a time; every pass runs even when another fails, and each failed pass is named. The `TAGGED_PKGS`, stub, `sdk/go` tagged, Windows and Darwin passes are vet only: `LINT_PART=1` holds the `sdk/go` tagged, Windows and Darwin ones, `LINT_PART=2` the `TAGGED_PKGS` and stub ones. `make vet` takes the same `LINT_BASE` scope as `make lint`: the passes over the whole root module vet the packages in it, and a pass over named packages or files runs whole when the scope holds one of its packages or the directory of one of its files (for `sdk/go`, that module), else not at all. |
 
 The `checks` part runs `.github/scripts/disk-usage-test.sh`,
 `require-tool-test.sh`, `make-gates-test.sh`, `apt-deps-test.sh` and
@@ -33,7 +33,7 @@ The `checks` part runs `.github/scripts/disk-usage-test.sh`,
 
 ### Lint Gates job
 
-The `lint-gates` job runs `make lint-gates` (`Makefile:5069`) beside the Lint
+The `lint-gates` job runs `make lint-gates` (`Makefile:5313`) beside the Lint
 job. Its prerequisites, in order:
 
 | Order | Gate | Make target | What it enforces |
@@ -121,13 +121,13 @@ pinned `go-qrdb` dependency (`go build ...
 github.com/jeremyhahn/go-qrdb/pkg/secure/analyzer/cmd/secure-analyzer`) to
 an absolute path, then runs it as `go vet -vettool=<tool>` over every module
 the Makefile's `SECURE_ANALYZER_RUNGS` names, each under its own build tags.
-The root module gets two rungs — untagged (matching `make vet`) and under
+The root module gets two rungs — untagged and under
 `TEST_TAGS` (matching what `make test` actually compiles) — because a
 single tag combination only answers for the files it compiles; `sdk/go` builds
 untagged. `go vet ./...` does
 not cross a module boundary, so the sweep loops per module rather than
 running once from the root — the same reason `make vet` and `make lint`
-loop.
+run a pass per module.
 
 Every rung also checks `go list`'s package count before trusting the
 result: a tag combination that matches zero packages would otherwise let
