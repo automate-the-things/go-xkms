@@ -23,7 +23,9 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-xkms/internal/platformcaller"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 )
 
 // signInCommand runs one local xkmsctl command's worth of work: it builds the
@@ -35,7 +37,7 @@ func signInCommand(t *testing.T, keyDir, keyID string) {
 	if err != nil {
 		t.Fatalf("createXKMSService: %v", err)
 	}
-	ctx := context.Background()
+	ctx := auth.WithIdentity(context.Background(), platformcaller.Identity(embeddedCallerSubject))
 	if _, err := svc.GenerateKey(ctx, &transport.GenerateKeyRequest{Backend: "software", KeyID: keyID, Algorithm: "ecdsa"}); err != nil {
 		t.Fatalf("GenerateKey %s: %v", keyID, err)
 	}

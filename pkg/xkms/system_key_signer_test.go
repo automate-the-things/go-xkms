@@ -42,7 +42,7 @@ func TestSystemKeySigner_SignsWithTheCurrentVersion(t *testing.T) {
 	svc := admissionService(t)
 	genKey(t, svc, "", "results", "ecdsa", 0)
 	for _, backendName := range []string{"software", ""} {
-		signer, err := svc.SystemKeySigner(context.Background(), backendName, "results")
+		signer, err := svc.SystemKeySigner(systemCtx(), backendName, "results")
 		require.NoError(t, err, "backend %q", backendName)
 		digest, sig, err := signWithSystemKey(signer)
 		require.NoError(t, err)
@@ -51,10 +51,10 @@ func TestSystemKeySigner_SignsWithTheCurrentVersion(t *testing.T) {
 		assert.True(t, ecdsa.VerifyASN1(pub, digest, sig), "backend %q", backendName)
 	}
 
-	signer, err := svc.SystemKeySigner(context.Background(), "software", "results")
+	signer, err := svc.SystemKeySigner(systemCtx(), "software", "results")
 	require.NoError(t, err)
 	before := signer.Public().(*ecdsa.PublicKey)
-	_, err = svc.RotateKey(context.Background(), &transport.RotateKeyRequest{Backend: "software", KeyID: "results"})
+	_, err = svc.RotateKey(systemCtx(), &transport.RotateKeyRequest{Backend: "software", KeyID: "results"})
 	require.NoError(t, err)
 	after := signer.Public().(*ecdsa.PublicKey)
 	assert.False(t, before.Equal(after), "Public must follow the rotation")
@@ -67,7 +67,7 @@ func TestSystemKeySigner_SignsWithTheCurrentVersion(t *testing.T) {
 // or under a policy refusing signing after the signer was made signs
 // nothing more.
 func TestSystemKeySigner_AdmitsEverySignature(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCtx()
 	for name, tc := range map[string]struct {
 		change func(t *testing.T, svc *XKMSService)
 		check  func(t *testing.T, err error)

@@ -63,7 +63,7 @@ func signingKeyService(t *testing.T, grants ...string) (*XKMSService, context.Co
 	svc := &XKMSService{}
 	svc.SetAttestationAppraiser(appraiser)
 	svc.SetAuthorizer(auth.NewAuthorizer(granted))
-	ctx := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "release-manager", TenantID: "tenant-a"})
+	ctx := auth.WithIdentity(systemCtx(), &auth.Identity{Subject: "release-manager", TenantID: "tenant-a"})
 	return svc, ctx
 }
 
@@ -162,7 +162,7 @@ func TestSigningKeyBinding_ReadsRefusedWithoutPermission(t *testing.T) {
 // until a binding names another of the tenant's keys.
 func TestSigningPublicKey_ResolvesTheTenantKey(t *testing.T) {
 	svc := setupDeriveService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 	release := generateSigningKey(t, svc, "tenant-a", appraisal.ReleaseSigningKeyID)
 	app := generateSigningKey(t, svc, "tenant-a", "app-release")
 
@@ -188,7 +188,7 @@ func TestSigningPublicKey_ResolvesTheTenantKey(t *testing.T) {
 // release key release-signing, and the unscoped system backend lists them all.
 func TestSigningPublicKey_SystemTenantNeverTrustsAnotherTenantsKey(t *testing.T) {
 	svc := setupDeriveService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 	generateSigningKey(t, svc, "tenant-a", appraisal.ReleaseSigningKeyID)
 	generateSigningKey(t, svc, "tenant-b", appraisal.ReleaseSigningKeyID)
 	release := &appraisal.SigningKeyResolution{KeyID: appraisal.ReleaseSigningKeyID, Backend: "software"}
@@ -204,7 +204,7 @@ func TestSigningPublicKey_SystemTenantNeverTrustsAnotherTenantsKey(t *testing.T)
 // own key.
 func TestSigningPublicKey_EachTenantResolvesItsOwnKey(t *testing.T) {
 	svc := setupDeriveService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 	want := map[string]crypto.PublicKey{
 		"tenant-a": generateSigningKey(t, svc, "tenant-a", appraisal.ReleaseSigningKeyID),
 		"tenant-b": generateSigningKey(t, svc, "tenant-b", appraisal.ReleaseSigningKeyID),
@@ -236,7 +236,7 @@ func generateSigningKey(t *testing.T, svc *XKMSService, tenant, keyID string) cr
 
 func TestSigningPublicKey_Errors(t *testing.T) {
 	svc := setupDeriveService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	_, err := svc.SigningPublicKey(ctx, "tenant-a", nil)
 	require.ErrorIs(t, err, appraisal.ErrNilRequest)
@@ -250,7 +250,7 @@ func TestSigningPublicKey_Errors(t *testing.T) {
 
 func TestSigningKeyBinding_NotConfigured(t *testing.T) {
 	svc := &XKMSService{}
-	ctx := context.Background()
+	ctx := systemCtx()
 	calls := map[string]func() error{
 		"set": func() error {
 			_, err := svc.SetSigningKeyBinding(ctx, &appraisal.SetSigningKeyBindingRequest{Repository: "acme/app", KeyID: "k"})
@@ -281,7 +281,7 @@ func TestSigningKeyBinding_NotConfigured(t *testing.T) {
 
 func TestSigningKeys_TenantIsolation(t *testing.T) {
 	svc, _, ctxA := releaseSigningService(t, "attestation_signing_keys:sign", "attestation_signing_keys:bind", "attestation_signing_keys:get")
-	ctxB := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "release-pipeline", TenantID: "tenant-b"})
+	ctxB := auth.WithIdentity(systemCtx(), &auth.Identity{Subject: "release-pipeline", TenantID: "tenant-b"})
 	releaseA := generateSigningKey(t, svc, "tenant-a", appraisal.ReleaseSigningKeyID)
 	generateSigningKey(t, svc, "tenant-a", "app-a")
 	releaseB := generateSigningKey(t, svc, "tenant-b", appraisal.ReleaseSigningKeyID)

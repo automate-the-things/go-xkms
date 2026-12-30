@@ -1,7 +1,6 @@
 package xkms
 
 import (
-	"context"
 	"errors"
 	"testing"
 	"time"
@@ -19,7 +18,7 @@ func TestSetSOPIN_NotConfigured(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	err = svc.SetSOPIN(context.Background(), &transport.SetSOPINRequest{})
+	err = svc.SetSOPIN(systemCtx(), &transport.SetSOPINRequest{})
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNotConfigured))
 }
@@ -29,7 +28,7 @@ func TestSetUserPIN_NotConfigured(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	err = svc.SetUserPIN(context.Background(), &transport.SetUserPINRequest{})
+	err = svc.SetUserPIN(systemCtx(), &transport.SetUserPINRequest{})
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNotConfigured))
 }
@@ -39,7 +38,7 @@ func TestChangeSOPIN_NotConfigured(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	err = svc.ChangeSOPIN(context.Background(), &transport.ChangeSOPINRequest{})
+	err = svc.ChangeSOPIN(systemCtx(), &transport.ChangeSOPINRequest{})
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNotConfigured))
 }
@@ -49,7 +48,7 @@ func TestChangeUserPIN_NotConfigured(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	err = svc.ChangeUserPIN(context.Background(), &transport.ChangeUserPINRequest{})
+	err = svc.ChangeUserPIN(systemCtx(), &transport.ChangeUserPINRequest{})
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNotConfigured))
 }
@@ -59,7 +58,7 @@ func TestVerifySOPIN_NotConfigured(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	err = svc.VerifySOPIN(context.Background(), &transport.VerifySOPINRequest{})
+	err = svc.VerifySOPIN(systemCtx(), &transport.VerifySOPINRequest{})
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNotConfigured))
 }
@@ -69,7 +68,7 @@ func TestVerifyUserPIN_NotConfigured(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	err = svc.VerifyUserPIN(context.Background(), &transport.VerifyUserPINRequest{})
+	err = svc.VerifyUserPIN(systemCtx(), &transport.VerifyUserPINRequest{})
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNotConfigured))
 }
@@ -79,7 +78,7 @@ func TestGetLockoutStatus_NotConfigured(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.GetLockoutStatus(context.Background())
+	_, err = svc.GetLockoutStatus(systemCtx())
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNotConfigured))
 }
@@ -89,7 +88,7 @@ func TestResetLockout_NotConfigured(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	err = svc.ResetLockout(context.Background(), &transport.ResetLockoutRequest{})
+	err = svc.ResetLockout(systemCtx(), &transport.ResetLockoutRequest{})
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNotConfigured))
 }
@@ -109,7 +108,7 @@ func setupServiceWithPIN(t *testing.T) (*XKMSService, *mockPINManager) {
 func TestSetSOPIN_Success(t *testing.T) {
 	svc, pm := setupServiceWithPIN(t)
 
-	err := svc.SetSOPIN(context.Background(), &transport.SetSOPINRequest{
+	err := svc.SetSOPIN(systemCtx(), &transport.SetSOPINRequest{
 		CurrentSOPIN: "123456",
 		NewSOPIN:     "999999",
 	})
@@ -120,7 +119,7 @@ func TestSetSOPIN_Success(t *testing.T) {
 func TestSetUserPIN_Success(t *testing.T) {
 	svc, pm := setupServiceWithPIN(t)
 
-	err := svc.SetUserPIN(context.Background(), &transport.SetUserPINRequest{
+	err := svc.SetUserPIN(systemCtx(), &transport.SetUserPINRequest{
 		SOPIN:      "123456",
 		NewUserPIN: "111111",
 	})
@@ -131,7 +130,7 @@ func TestSetUserPIN_Success(t *testing.T) {
 func TestChangeSOPIN_Success(t *testing.T) {
 	svc, pm := setupServiceWithPIN(t)
 
-	err := svc.ChangeSOPIN(context.Background(), &transport.ChangeSOPINRequest{
+	err := svc.ChangeSOPIN(systemCtx(), &transport.ChangeSOPINRequest{
 		CurrentSOPIN: "123456",
 		NewSOPIN:     "888888",
 	})
@@ -142,7 +141,7 @@ func TestChangeSOPIN_Success(t *testing.T) {
 func TestChangeSOPIN_WrongCurrent(t *testing.T) {
 	svc, _ := setupServiceWithPIN(t)
 
-	err := svc.ChangeSOPIN(context.Background(), &transport.ChangeSOPINRequest{
+	err := svc.ChangeSOPIN(systemCtx(), &transport.ChangeSOPINRequest{
 		CurrentSOPIN: "wrong",
 		NewSOPIN:     "888888",
 	})
@@ -155,7 +154,7 @@ func TestChangeSOPIN_StoreError(t *testing.T) {
 	svc, pm := setupServiceWithPIN(t)
 	pm.err = errors.New("pin store failure")
 
-	err := svc.ChangeSOPIN(context.Background(), &transport.ChangeSOPINRequest{
+	err := svc.ChangeSOPIN(systemCtx(), &transport.ChangeSOPINRequest{
 		CurrentSOPIN: "123456",
 		NewSOPIN:     "888888",
 	})
@@ -166,7 +165,7 @@ func TestChangeSOPIN_StoreError(t *testing.T) {
 func TestChangeUserPIN_Success(t *testing.T) {
 	svc, pm := setupServiceWithPIN(t)
 
-	err := svc.ChangeUserPIN(context.Background(), &transport.ChangeUserPINRequest{
+	err := svc.ChangeUserPIN(systemCtx(), &transport.ChangeUserPINRequest{
 		CurrentUserPIN: "654321",
 		NewUserPIN:     "777777",
 	})
@@ -178,7 +177,7 @@ func TestChangeUserPIN_StoreError(t *testing.T) {
 	svc, pm := setupServiceWithPIN(t)
 	pm.err = errors.New("user pin store failure")
 
-	err := svc.ChangeUserPIN(context.Background(), &transport.ChangeUserPINRequest{
+	err := svc.ChangeUserPIN(systemCtx(), &transport.ChangeUserPINRequest{
 		CurrentUserPIN: "654321",
 		NewUserPIN:     "777777",
 	})
@@ -189,7 +188,7 @@ func TestChangeUserPIN_StoreError(t *testing.T) {
 func TestVerifySOPIN_Success(t *testing.T) {
 	svc, _ := setupServiceWithPIN(t)
 
-	err := svc.VerifySOPIN(context.Background(), &transport.VerifySOPINRequest{
+	err := svc.VerifySOPIN(systemCtx(), &transport.VerifySOPINRequest{
 		SOPIN: "123456",
 	})
 	require.NoError(t, err)
@@ -198,7 +197,7 @@ func TestVerifySOPIN_Success(t *testing.T) {
 func TestVerifySOPIN_Invalid(t *testing.T) {
 	svc, _ := setupServiceWithPIN(t)
 
-	err := svc.VerifySOPIN(context.Background(), &transport.VerifySOPINRequest{
+	err := svc.VerifySOPIN(systemCtx(), &transport.VerifySOPINRequest{
 		SOPIN: "wrong",
 	})
 	require.Error(t, err)
@@ -208,7 +207,7 @@ func TestVerifySOPIN_Invalid(t *testing.T) {
 func TestVerifyUserPIN_Success(t *testing.T) {
 	svc, _ := setupServiceWithPIN(t)
 
-	err := svc.VerifyUserPIN(context.Background(), &transport.VerifyUserPINRequest{
+	err := svc.VerifyUserPIN(systemCtx(), &transport.VerifyUserPINRequest{
 		UserPIN: "654321",
 	})
 	require.NoError(t, err)
@@ -217,7 +216,7 @@ func TestVerifyUserPIN_Success(t *testing.T) {
 func TestVerifyUserPIN_Invalid(t *testing.T) {
 	svc, _ := setupServiceWithPIN(t)
 
-	err := svc.VerifyUserPIN(context.Background(), &transport.VerifyUserPINRequest{
+	err := svc.VerifyUserPIN(systemCtx(), &transport.VerifyUserPINRequest{
 		UserPIN: "wrong",
 	})
 	require.Error(t, err)
@@ -227,7 +226,7 @@ func TestVerifyUserPIN_Invalid(t *testing.T) {
 func TestGetLockoutStatus_Success(t *testing.T) {
 	svc, _ := setupServiceWithPIN(t)
 
-	resp, err := svc.GetLockoutStatus(context.Background())
+	resp, err := svc.GetLockoutStatus(systemCtx())
 	require.NoError(t, err)
 	assert.Equal(t, 3, resp.MaxAttempts)
 	assert.Equal(t, 0, resp.FailedAttempts)
@@ -247,7 +246,7 @@ func TestGetLockoutStatus_WithLockout(t *testing.T) {
 		RecoverySeconds: 300,
 	}
 
-	resp, err := svc.GetLockoutStatus(context.Background())
+	resp, err := svc.GetLockoutStatus(systemCtx())
 	require.NoError(t, err)
 	assert.Equal(t, 5, resp.FailedAttempts)
 	assert.Equal(t, 5, resp.MaxAttempts)
@@ -259,7 +258,7 @@ func TestGetLockoutStatus_WithLockout(t *testing.T) {
 func TestResetLockout_Success(t *testing.T) {
 	svc, _ := setupServiceWithPIN(t)
 
-	err := svc.ResetLockout(context.Background(), &transport.ResetLockoutRequest{
+	err := svc.ResetLockout(systemCtx(), &transport.ResetLockoutRequest{
 		SOPIN: "123456",
 	})
 	require.NoError(t, err)
@@ -268,7 +267,7 @@ func TestResetLockout_Success(t *testing.T) {
 func TestResetLockout_InvalidSOPIN(t *testing.T) {
 	svc, _ := setupServiceWithPIN(t)
 
-	err := svc.ResetLockout(context.Background(), &transport.ResetLockoutRequest{
+	err := svc.ResetLockout(systemCtx(), &transport.ResetLockoutRequest{
 		SOPIN: "wrong",
 	})
 	require.Error(t, err)

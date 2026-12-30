@@ -14,7 +14,6 @@
 package grpc
 
 import (
-	"context"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -75,7 +74,7 @@ func newTestService() *Service {
 func TestSetSOPIN_Success(t *testing.T) {
 	setupPINManager(t)
 	svc := newPlatformTestService()
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	resp, err := svc.SetSOPIN(ctx, &pb.SetSOPINRequest{
 		CurrentSoPin: "",
@@ -88,7 +87,7 @@ func TestSetSOPIN_Success(t *testing.T) {
 func TestSetSOPIN_NotConfigured(t *testing.T) {
 	svc := newPlatformTestService()
 
-	_, err := svc.SetSOPIN(context.Background(), &pb.SetSOPINRequest{
+	_, err := svc.SetSOPIN(systemCallerCtx(), &pb.SetSOPINRequest{
 		NewSoPin: "so-pin-123456",
 	})
 	require.Error(t, err)
@@ -100,7 +99,7 @@ func TestSetSOPIN_NotConfigured(t *testing.T) {
 func TestSetSOPIN_TooShort(t *testing.T) {
 	setupPINManager(t)
 	svc := newPlatformTestService()
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	_, err := svc.SetSOPIN(ctx, &pb.SetSOPINRequest{
 		NewSoPin: "123", // Too short (min 6 chars).
@@ -114,7 +113,7 @@ func TestSetSOPIN_TooShort(t *testing.T) {
 func TestSetUserPIN_Success(t *testing.T) {
 	setupPINManager(t)
 	svc := newPlatformTestService()
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	// Must set SO PIN first.
 	_, err := svc.SetSOPIN(ctx, &pb.SetSOPINRequest{
@@ -134,7 +133,7 @@ func TestSetUserPIN_Success(t *testing.T) {
 func TestSetUserPIN_NotConfigured(t *testing.T) {
 	svc := newPlatformTestService()
 
-	_, err := svc.SetUserPIN(context.Background(), &pb.SetUserPINRequest{
+	_, err := svc.SetUserPIN(systemCallerCtx(), &pb.SetUserPINRequest{
 		SoPin:      "so-pin-123456",
 		NewUserPin: "user-pin-654321",
 	})
@@ -147,7 +146,7 @@ func TestSetUserPIN_NotConfigured(t *testing.T) {
 func TestChangeSOPIN_Success(t *testing.T) {
 	setupPINManager(t)
 	svc := newPlatformTestService()
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	// Set initial SO PIN.
 	_, err := svc.SetSOPIN(ctx, &pb.SetSOPINRequest{
@@ -167,7 +166,7 @@ func TestChangeSOPIN_Success(t *testing.T) {
 func TestChangeSOPIN_NotConfigured(t *testing.T) {
 	svc := newPlatformTestService()
 
-	_, err := svc.ChangeSOPIN(context.Background(), &pb.ChangeSOPINRequest{
+	_, err := svc.ChangeSOPIN(systemCallerCtx(), &pb.ChangeSOPINRequest{
 		CurrentSoPin: "old",
 		NewSoPin:     "new-pin-123456",
 	})
@@ -180,7 +179,7 @@ func TestChangeSOPIN_NotConfigured(t *testing.T) {
 func TestChangeSOPIN_InvalidCurrent(t *testing.T) {
 	setupPINManager(t)
 	svc := newPlatformTestService()
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	// Set initial SO PIN.
 	_, err := svc.SetSOPIN(ctx, &pb.SetSOPINRequest{
@@ -202,7 +201,7 @@ func TestChangeSOPIN_InvalidCurrent(t *testing.T) {
 func TestChangeUserPIN_Success(t *testing.T) {
 	setupPINManager(t)
 	svc := newPlatformTestService()
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	soPIN := "so-pin-123456"
 	userPIN := "user-pin-654321"
@@ -225,7 +224,7 @@ func TestChangeUserPIN_Success(t *testing.T) {
 func TestChangeUserPIN_NotConfigured(t *testing.T) {
 	svc := newPlatformTestService()
 
-	_, err := svc.ChangeUserPIN(context.Background(), &pb.ChangeUserPINRequest{
+	_, err := svc.ChangeUserPIN(systemCallerCtx(), &pb.ChangeUserPINRequest{
 		CurrentUserPin: "old",
 		NewUserPin:     "new-pin-123456",
 	})
@@ -238,7 +237,7 @@ func TestChangeUserPIN_NotConfigured(t *testing.T) {
 func TestVerifySOPIN_Success(t *testing.T) {
 	setupPINManager(t)
 	svc := newPlatformTestService()
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	soPIN := "so-pin-123456"
 
@@ -255,7 +254,7 @@ func TestVerifySOPIN_Success(t *testing.T) {
 func TestVerifySOPIN_NotConfigured(t *testing.T) {
 	svc := newPlatformTestService()
 
-	_, err := svc.VerifySOPIN(context.Background(), &pb.VerifySOPINRequest{
+	_, err := svc.VerifySOPIN(systemCallerCtx(), &pb.VerifySOPINRequest{
 		SoPin: "test-pin-123456",
 	})
 	require.Error(t, err)
@@ -267,7 +266,7 @@ func TestVerifySOPIN_NotConfigured(t *testing.T) {
 func TestVerifySOPIN_Invalid(t *testing.T) {
 	setupPINManager(t)
 	svc := newPlatformTestService()
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	// Set SO PIN.
 	_, err := svc.SetSOPIN(ctx, &pb.SetSOPINRequest{NewSoPin: "so-pin-123456"})
@@ -284,7 +283,7 @@ func TestVerifySOPIN_Invalid(t *testing.T) {
 func TestVerifyUserPIN_Success(t *testing.T) {
 	setupPINManager(t)
 	svc := newPlatformTestService()
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	soPIN := "so-pin-123456"
 	userPIN := "user-pin-654321"
@@ -304,7 +303,7 @@ func TestVerifyUserPIN_Success(t *testing.T) {
 func TestVerifyUserPIN_NotConfigured(t *testing.T) {
 	svc := newPlatformTestService()
 
-	_, err := svc.VerifyUserPIN(context.Background(), &pb.VerifyUserPINRequest{
+	_, err := svc.VerifyUserPIN(systemCallerCtx(), &pb.VerifyUserPINRequest{
 		UserPin: "test-pin-123456",
 	})
 	require.Error(t, err)
@@ -316,7 +315,7 @@ func TestVerifyUserPIN_NotConfigured(t *testing.T) {
 func TestVerifyUserPIN_Invalid(t *testing.T) {
 	setupPINManager(t)
 	svc := newPlatformTestService()
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	soPIN := "so-pin-123456"
 	userPIN := "user-pin-654321"
@@ -338,7 +337,7 @@ func TestVerifyUserPIN_Invalid(t *testing.T) {
 func TestGetLockoutStatus_Success(t *testing.T) {
 	setupPINManager(t)
 	svc := newPlatformTestService()
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	resp, err := svc.GetLockoutStatus(ctx, &emptypb.Empty{})
 	require.NoError(t, err)
@@ -351,7 +350,7 @@ func TestGetLockoutStatus_Success(t *testing.T) {
 func TestGetLockoutStatus_NotConfigured(t *testing.T) {
 	svc := newPlatformTestService()
 
-	_, err := svc.GetLockoutStatus(context.Background(), &emptypb.Empty{})
+	_, err := svc.GetLockoutStatus(systemCallerCtx(), &emptypb.Empty{})
 	require.Error(t, err)
 	st, ok := status.FromError(err)
 	require.True(t, ok)
@@ -361,7 +360,7 @@ func TestGetLockoutStatus_NotConfigured(t *testing.T) {
 func TestResetLockout_Success(t *testing.T) {
 	setupPINManager(t)
 	svc := newPlatformTestService()
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	soPIN := "so-pin-123456"
 
@@ -378,7 +377,7 @@ func TestResetLockout_Success(t *testing.T) {
 func TestResetLockout_NotConfigured(t *testing.T) {
 	svc := newPlatformTestService()
 
-	_, err := svc.ResetLockout(context.Background(), &pb.ResetLockoutRequest{
+	_, err := svc.ResetLockout(systemCallerCtx(), &pb.ResetLockoutRequest{
 		SoPin: "test-pin-123456",
 	})
 	require.Error(t, err)
@@ -390,7 +389,7 @@ func TestResetLockout_NotConfigured(t *testing.T) {
 func TestResetLockout_InvalidSOPIN(t *testing.T) {
 	setupPINManager(t)
 	svc := newPlatformTestService()
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	// Set SO PIN.
 	_, err := svc.SetSOPIN(ctx, &pb.SetSOPINRequest{NewSoPin: "so-pin-123456"})
@@ -450,7 +449,7 @@ func TestMapPINError_UnknownError(t *testing.T) {
 func TestPIN_FullLifecycle(t *testing.T) {
 	setupPINManager(t)
 	svc := newPlatformTestService()
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	soPIN := "so-pin-123456"
 	userPIN := "user-pin-654321"

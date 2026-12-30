@@ -18,6 +18,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -52,6 +53,8 @@ var tenantSentinelCodes = []struct {
 	{seal.ErrNotInitialized, ErrCodeInternalError},
 	{xkms.ErrTenantStrategyConflict, ErrCodeInternalError},
 	{qrdbsdk.ErrSharedBarrierImmutable, ErrCodeInternalError},
+	// A context with no identity is refused (go-xkms#2664).
+	{auth.ErrUnauthenticated, ErrCodeUnauthorized},
 }
 
 // mapTenantError converts an error returned by the XKMSService tenant

@@ -14,7 +14,6 @@
 package grpc
 
 import (
-	"context"
 	"crypto/x509"
 	"testing"
 
@@ -38,7 +37,7 @@ func keyManagementService(t *testing.T) *Service {
 	require.NoError(t, err)
 	s.xkmsService.SetKeyPolicyStore(store)
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	_, err = client.GenerateKey(ctx, &pb.GenerateKeyRequest{KeyId: "signer", Backend: "software", KeyType: "signing", Algorithm: "ecdsa"})
 	require.NoError(t, err)
 	_, err = client.GenerateKey(ctx, &pb.GenerateKeyRequest{KeyId: "aead", Backend: "software", KeyType: "secret", Algorithm: "aes-256-gcm"})
@@ -51,7 +50,7 @@ func keyManagementService(t *testing.T) *Service {
 // limits, backend status and revocation.
 func TestKeyManagementRPCs_EndToEnd(t *testing.T) {
 	s := keyManagementService(t)
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	pub, err := s.GetPublicKey(ctx, &pb.GetPublicKeyRequest{Backend: "software", KeyId: "signer"})
 	require.NoError(t, err)
@@ -117,7 +116,7 @@ func TestKeyManagementRPCs_EndToEnd(t *testing.T) {
 // the caller with their class's code.
 func TestKeyManagementRPCs_MapErrors(t *testing.T) {
 	s := keyManagementService(t)
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	tests := []struct {
 		name string
@@ -168,7 +167,7 @@ func TestKeyManagementRPCs_MapErrors(t *testing.T) {
 // no service is wired.
 func TestKeyManagementAndCryptoUtilityRPCs_NilService(t *testing.T) {
 	s := NewService(nil, nil, nil)
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	calls := map[string]func() error{
 		"get public key":      func() error { _, err := s.GetPublicKey(ctx, &pb.GetPublicKeyRequest{}); return err },
 		"revoke":              func() error { _, err := s.RevokeKey(ctx, &pb.RevokeKeyRequest{}); return err },

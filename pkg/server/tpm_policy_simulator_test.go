@@ -89,7 +89,7 @@ func newTPMPolicyServerWith(t *testing.T, tpm2 *config.TPM2Config) *xkms.XKMSSer
 // purgeScheduledKeys purges every key whose deletion window has passed.
 func purgeScheduledKeys(t *testing.T, svc *xkms.XKMSService) {
 	t.Helper()
-	_, err := svc.PurgeAllDueKeys(context.Background(), time.Now().Add(keypolicy.DefaultDeletionWindow+time.Minute))
+	_, err := svc.PurgeAllDueKeys(systemCallerCtx(), time.Now().Add(keypolicy.DefaultDeletionWindow+time.Minute))
 	require.NoError(t, err)
 }
 

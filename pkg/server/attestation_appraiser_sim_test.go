@@ -48,7 +48,7 @@ func TestServer_AppraiserEndorsementIntermediateIsTheCAs(t *testing.T) {
 		// startup classes it platform-rooted.
 		svc := srv.XKMSService()
 		require.NotNil(t, svc)
-		ctx := context.Background()
+		ctx := systemCallerCtx()
 		issuer, ok := srv.ca.(interface {
 			ekactivationtest.Activator
 			IssueEKCertificate(ctx context.Context, request *ca.CertificateRequest, ekPubKey crypto.PublicKey, activation string) (*x509.Certificate, error)

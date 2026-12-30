@@ -54,6 +54,9 @@ var (
 // the error is a known PIN error, it maps to the corresponding gRPC code.
 // Otherwise, it returns an Internal error.
 func mapPINError(err error, operation string) error {
+	if st := unauthenticatedStatus(err); st != nil {
+		return st
+	}
 	if err == nil {
 		return nil
 	}

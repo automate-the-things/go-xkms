@@ -60,7 +60,7 @@ func (s *beforeWriteKV) CompareAndSwap(ctx context.Context, key string, expected
 // and the stored record stays revoked. The two stores share one datastore
 // but not a process lock, as two service instances do.
 func TestKeyUse_DoesNotOverwriteAConcurrentRevocation(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCtx()
 	shared := qrdbsdk.NewMemoryKVStore()
 	kv := &beforeWriteKV{MemoryKVStore: shared}
 	storeA, err := keypolicy.NewStore(dao.NewStoreFactory(kv))
@@ -103,7 +103,7 @@ func TestKeyUse_DoesNotOverwriteAConcurrentRevocation(t *testing.T) {
 // An admission retried after a conflicting write checks the policy at the
 // time of the retry: a policy that expired while it waited refuses the use.
 func TestKeyUse_RetryChecksExpiryAtTheRetry(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCtx()
 	shared := qrdbsdk.NewMemoryKVStore()
 	kv := &beforeWriteKV{MemoryKVStore: shared}
 	storeA, err := keypolicy.NewStore(dao.NewStoreFactory(kv))
@@ -154,7 +154,7 @@ func TestKeyUse_RetryChecksExpiryAtTheRetry(t *testing.T) {
 // charges one operation with a compare-and-swap, and A's save then holds both
 // A's change and B's counters.
 func TestKeyMetadataUpdate_DoesNotOverwriteAConcurrentUse(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCtx()
 	shared := qrdbsdk.NewMemoryKVStore()
 	kv := &beforeWriteKV{MemoryKVStore: shared}
 	storeA, err := keypolicy.NewStore(dao.NewStoreFactory(kv))

@@ -17,9 +17,11 @@ import (
 	"context"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/signingkeytest"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
@@ -27,7 +29,7 @@ import (
 // TestSigningKey_CallsTheService proves every signing-key method reaches the
 // service: one with no Verifier answers each with ErrNotConfigured.
 func TestSigningKey_CallsTheService(t *testing.T) {
-	tr, err := New(&xkms.XKMSService{})
+	tr, err := NewAs(&xkms.XKMSService{}, &auth.Identity{Subject: "embedded-host", TenantID: qrdbsdk.SystemTenantID})
 	require.NoError(t, err)
 	for name, call := range signingkeytest.Calls(context.Background(), tr) {
 		t.Run(name, func(t *testing.T) { assert.ErrorIs(t, call(), xkms.ErrNotConfigured) })

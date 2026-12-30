@@ -90,7 +90,7 @@ func assertSignsFor(t *testing.T, signer crypto.Signer, cert *x509.Certificate) 
 // TestTenantCA_SignsAfterRestart: a tenant root and intermediate made in one
 // process lifetime sign in the next one, with keys loaded from the backend.
 func TestTenantCA_SignsAfterRestart(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	f := newTenantCARestartFixture(t)
 	const tenantID = "tenant-restart"
 
@@ -129,7 +129,7 @@ func TestTenantCA_SignsAfterRestart(t *testing.T) {
 // TestTenantCA_TwoIntermediatesTwoKeys: each intermediate of a tenant has its
 // own key in the backend, addressed by CA ID.
 func TestTenantCA_TwoIntermediatesTwoKeys(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	f := newTenantCARestartFixture(t)
 	const tenantID = "tenant-two-ints"
 
@@ -191,7 +191,7 @@ func (failingCAKeys) StoreCACertificate(context.Context, string, string, *x509.C
 // TestTenantCA_StoreFailureRefused: a CA whose key or certificate cannot be
 // saved in the backend is refused, not kept in memory with a warning.
 func TestTenantCA_StoreFailureRefused(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	f := newTenantCARestartFixture(t)
 	const tenantID = "tenant-store-fails"
 
@@ -219,7 +219,7 @@ func TestTenantCA_StoreFailureRefused(t *testing.T) {
 // backend, can list and inspect its CAs and create them again; until it
 // does, it refuses to sign rather than sign under the global CA.
 func TestTenantCA_MissingKeyIsReplaced(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	f := newTenantCARestartFixture(t)
 	const tenantID = "tenant-missing-keys"
 
@@ -287,7 +287,7 @@ func (unreadableCAKeys) CACertificate(context.Context, string, string) (*x509.Ce
 // TestTenantCA_UnreadableKeyRefused: a key service that fails to read a CA,
 // as opposed to not holding it, refuses every tenant CA operation.
 func TestTenantCA_UnreadableKeyRefused(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	f := newTenantCARestartFixture(t)
 	const tenantID = "tenant-unreadable"
 
@@ -309,7 +309,7 @@ func TestTenantCA_UnreadableKeyRefused(t *testing.T) {
 // and intermediate keys and certificates from the backend, so a tenant made
 // again under the same ID creates its root afresh.
 func TestTenantCA_DeleteTenantRemovesKeys(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	f := newTenantCARestartFixture(t)
 	const tenantID = "tenant-deleted"
 
@@ -357,7 +357,7 @@ func (r refusingDeleteTenants) DeleteTenant(context.Context, string) error {
 // A tenant whose deletion fails in go-qrdb is still live: its CA keys and
 // certificates survive, and its CAs still sign.
 func TestTenantCA_FailedDeleteKeepsKeys(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	f := newTenantCARestartFixture(t)
 	const tenantID = "tenant-kept"
 
@@ -402,7 +402,7 @@ func (c committedDeleteFailsCleanup) DeleteTenant(ctx context.Context, tenantID 
 // A tenant whose deletion committed in go-qrdb before its cleanup failed is
 // released all the same by the admin path: its CA keys and its record go.
 func TestTenantCA_CommittedDeleteWithCleanupErrorReleases(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	f := newTenantCARestartFixture(t)
 	const tenantID = "tenant-committed"
 
@@ -427,7 +427,7 @@ func TestTenantCA_CommittedDeleteWithCleanupErrorReleases(t *testing.T) {
 // purpose with a separator, or any character outside the strict set, is
 // refused before a key is made; a purpose of the set is accepted.
 func TestTenantCA_IntermediatePurposeStrictCharset(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	f := newTenantCARestartFixture(t)
 	const tenantID = "tenant-purpose"
 

@@ -166,7 +166,7 @@ func TestGetCABundle_Success(t *testing.T) {
 		bundlePEM: bundlePEM,
 	}
 	svc := setupServiceWithCA(t, ca)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.GetCABundle(ctx, &transport.GetCABundleRequest{})
 	require.NoError(t, err)
@@ -192,7 +192,7 @@ func TestGetCABundle_SingleCert(t *testing.T) {
 
 	ca := &mockCA{bundlePEM: bundlePEM}
 	svc := setupServiceWithCA(t, ca)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.GetCABundle(ctx, &transport.GetCABundleRequest{})
 	require.NoError(t, err)
@@ -202,7 +202,7 @@ func TestGetCABundle_SingleCert(t *testing.T) {
 
 func TestGetCABundle_NoCA(t *testing.T) {
 	svc := setupServiceWithCA(t, nil)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.GetCABundle(ctx, &transport.GetCABundleRequest{})
 	assert.Nil(t, resp)
@@ -213,7 +213,7 @@ func TestGetCABundle_CAError(t *testing.T) {
 	caErr := errors.New("ca: internal failure")
 	ca := &mockCA{bundleErr: caErr}
 	svc := setupServiceWithCA(t, ca)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.GetCABundle(ctx, &transport.GetCABundleRequest{})
 	assert.Nil(t, resp)
@@ -225,7 +225,7 @@ func TestGetCABundle_CAError(t *testing.T) {
 func TestGetCABundle_EmptyPEM(t *testing.T) {
 	ca := &mockCA{bundlePEM: []byte{}}
 	svc := setupServiceWithCA(t, ca)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.GetCABundle(ctx, &transport.GetCABundleRequest{})
 	require.NoError(t, err)
@@ -242,7 +242,7 @@ func TestGetCACertificate_Success(t *testing.T) {
 	cert := createSelfSignedCert(t)
 	ca := &mockCA{cert: cert}
 	svc := setupServiceWithCA(t, ca)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.GetCACertificate(ctx, &transport.GetCACertificateRequest{})
 	require.NoError(t, err)
@@ -270,7 +270,7 @@ func TestGetCACertificate_Success(t *testing.T) {
 
 func TestGetCACertificate_NoCA(t *testing.T) {
 	svc := setupServiceWithCA(t, nil)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.GetCACertificate(ctx, &transport.GetCACertificateRequest{})
 	assert.Nil(t, resp)
@@ -281,7 +281,7 @@ func TestGetCACertificate_CAError(t *testing.T) {
 	caErr := errors.New("ca: cert unavailable")
 	ca := &mockCA{certErr: caErr}
 	svc := setupServiceWithCA(t, ca)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.GetCACertificate(ctx, &transport.GetCACertificateRequest{})
 	assert.Nil(t, resp)
@@ -304,7 +304,7 @@ func TestSignCSR_Success(t *testing.T) {
 		bundlePEM:   pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caCert.Raw}),
 	}
 	svc := setupServiceWithCA(t, ca)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.SignCSR(ctx, &transport.SignCSRRequest{
 		CSRPEM:       []byte("-----BEGIN CERTIFICATE REQUEST-----\ntest\n-----END CERTIFICATE REQUEST-----"),
@@ -342,7 +342,7 @@ func TestSignCSR_ChainErrorIsReturned(t *testing.T) {
 		bundleErr:   errors.New("no ca bundle"),
 	}
 	svc := setupServiceWithCA(t, ca)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	_, err := svc.SignCSR(ctx, &transport.SignCSRRequest{
 		CSRPEM: []byte("-----BEGIN CERTIFICATE REQUEST-----\ntest\n-----END CERTIFICATE REQUEST-----"),
@@ -353,7 +353,7 @@ func TestSignCSR_ChainErrorIsReturned(t *testing.T) {
 func TestSignCSR_NilRequest(t *testing.T) {
 	ca := &mockCA{}
 	svc := setupServiceWithCA(t, ca)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.SignCSR(ctx, nil)
 	assert.Nil(t, resp)
@@ -363,7 +363,7 @@ func TestSignCSR_NilRequest(t *testing.T) {
 func TestSignCSR_EmptyCSR(t *testing.T) {
 	ca := &mockCA{}
 	svc := setupServiceWithCA(t, ca)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.SignCSR(ctx, &transport.SignCSRRequest{
 		CSRPEM: nil,
@@ -381,7 +381,7 @@ func TestSignCSR_EmptyCSR(t *testing.T) {
 
 func TestSignCSR_NoCA(t *testing.T) {
 	svc := setupServiceWithCA(t, nil)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.SignCSR(ctx, &transport.SignCSRRequest{
 		CSRPEM: []byte("-----BEGIN CERTIFICATE REQUEST-----\ntest\n-----END CERTIFICATE REQUEST-----"),
@@ -394,7 +394,7 @@ func TestSignCSR_CAError(t *testing.T) {
 	caErr := errors.New("ca: signing failed")
 	ca := &mockCA{signCSRErr: caErr}
 	svc := setupServiceWithCA(t, ca)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.SignCSR(ctx, &transport.SignCSRRequest{
 		CSRPEM: []byte("-----BEGIN CERTIFICATE REQUEST-----\ntest\n-----END CERTIFICATE REQUEST-----"),
@@ -421,7 +421,7 @@ func TestIssueCertificate_Success(t *testing.T) {
 		issueSerial:   "abcdef01",
 	}
 	svc := setupServiceWithCA(t, ca)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.IssueCertificate(ctx, &transport.IssueCertificateRequest{
 		CommonName:   "test.example.com",
@@ -443,7 +443,7 @@ func TestIssueCertificate_Success(t *testing.T) {
 func TestIssueCertificate_NilRequest(t *testing.T) {
 	ca := &mockCA{}
 	svc := setupServiceWithCA(t, ca)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.IssueCertificate(ctx, nil)
 	assert.Nil(t, resp)
@@ -453,7 +453,7 @@ func TestIssueCertificate_NilRequest(t *testing.T) {
 func TestIssueCertificate_EmptyCommonName(t *testing.T) {
 	ca := &mockCA{}
 	svc := setupServiceWithCA(t, ca)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.IssueCertificate(ctx, &transport.IssueCertificateRequest{
 		CommonName: "",
@@ -465,7 +465,7 @@ func TestIssueCertificate_EmptyCommonName(t *testing.T) {
 
 func TestIssueCertificate_NoCA(t *testing.T) {
 	svc := setupServiceWithCA(t, nil)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.IssueCertificate(ctx, &transport.IssueCertificateRequest{
 		CommonName: "test.example.com",
@@ -478,7 +478,7 @@ func TestIssueCertificate_CAError(t *testing.T) {
 	caErr := errors.New("ca: issuance failed")
 	ca := &mockCA{issueErr: caErr}
 	svc := setupServiceWithCA(t, ca)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.IssueCertificate(ctx, &transport.IssueCertificateRequest{
 		CommonName: "test.example.com",
@@ -496,7 +496,7 @@ func TestIssueCertificate_CAError(t *testing.T) {
 func TestRevokeCertificate_Success(t *testing.T) {
 	ca := &mockCA{}
 	svc := setupServiceWithCA(t, ca)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.RevokeCertificate(ctx, &transport.RevokeCertificateRequest{
 		SerialNumber: "abcdef01",
@@ -513,7 +513,7 @@ func TestRevokeCertificate_Success(t *testing.T) {
 func TestRevokeCertificate_NilRequest(t *testing.T) {
 	ca := &mockCA{}
 	svc := setupServiceWithCA(t, ca)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.RevokeCertificate(ctx, nil)
 	assert.Nil(t, resp)
@@ -523,7 +523,7 @@ func TestRevokeCertificate_NilRequest(t *testing.T) {
 func TestRevokeCertificate_EmptySerial(t *testing.T) {
 	ca := &mockCA{}
 	svc := setupServiceWithCA(t, ca)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.RevokeCertificate(ctx, &transport.RevokeCertificateRequest{
 		SerialNumber: "",
@@ -536,7 +536,7 @@ func TestRevokeCertificate_EmptySerial(t *testing.T) {
 func TestRevokeCertificate_InvalidSerialFormat(t *testing.T) {
 	ca := &mockCA{}
 	svc := setupServiceWithCA(t, ca)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.RevokeCertificate(ctx, &transport.RevokeCertificateRequest{
 		SerialNumber: "xyz-not-hex",
@@ -549,7 +549,7 @@ func TestRevokeCertificate_InvalidSerialFormat(t *testing.T) {
 func TestRevokeCertificate_WithHexPrefix(t *testing.T) {
 	ca := &mockCA{}
 	svc := setupServiceWithCA(t, ca)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.RevokeCertificate(ctx, &transport.RevokeCertificateRequest{
 		SerialNumber: "0xabcdef",
@@ -564,7 +564,7 @@ func TestRevokeCertificate_WithHexPrefix(t *testing.T) {
 func TestRevokeCertificate_WithUpperHexPrefix(t *testing.T) {
 	ca := &mockCA{}
 	svc := setupServiceWithCA(t, ca)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.RevokeCertificate(ctx, &transport.RevokeCertificateRequest{
 		SerialNumber: "0Xabcdef",
@@ -577,7 +577,7 @@ func TestRevokeCertificate_WithUpperHexPrefix(t *testing.T) {
 
 func TestRevokeCertificate_NoCA(t *testing.T) {
 	svc := setupServiceWithCA(t, nil)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.RevokeCertificate(ctx, &transport.RevokeCertificateRequest{
 		SerialNumber: "abcdef01",
@@ -590,7 +590,7 @@ func TestRevokeCertificate_CAError(t *testing.T) {
 	caErr := errors.New("ca: revocation failed")
 	ca := &mockCA{revokeErr: caErr}
 	svc := setupServiceWithCA(t, ca)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.RevokeCertificate(ctx, &transport.RevokeCertificateRequest{
 		SerialNumber: "abcdef01",
@@ -730,7 +730,7 @@ func TestGenerateCRL_Success(t *testing.T) {
 	crlDER := []byte("fake-crl-der-content")
 	ca := &mockCA{crlDER: crlDER}
 	svc := setupServiceWithCA(t, ca)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.GenerateCRL(ctx, &transport.GenerateCRLRequest{})
 	require.NoError(t, err)
@@ -746,7 +746,7 @@ func TestGenerateCRL_Success(t *testing.T) {
 
 func TestGenerateCRL_NoCA(t *testing.T) {
 	svc := setupServiceWithCA(t, nil)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.GenerateCRL(ctx, &transport.GenerateCRLRequest{})
 	assert.Nil(t, resp)
@@ -757,7 +757,7 @@ func TestGenerateCRL_CAError(t *testing.T) {
 	caErr := errors.New("ca: crl generation failed")
 	ca := &mockCA{crlErr: caErr}
 	svc := setupServiceWithCA(t, ca)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.GenerateCRL(ctx, &transport.GenerateCRLRequest{})
 	assert.Nil(t, resp)
@@ -773,7 +773,7 @@ func TestGenerateCRL_CAError(t *testing.T) {
 func TestIsRevoked_Revoked(t *testing.T) {
 	ca := &mockCA{isRevoked: true}
 	svc := setupServiceWithCA(t, ca)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.IsRevoked(ctx, &transport.IsRevokedRequest{
 		SerialNumber: "abcdef01",
@@ -788,7 +788,7 @@ func TestIsRevoked_Revoked(t *testing.T) {
 func TestIsRevoked_NotRevoked(t *testing.T) {
 	ca := &mockCA{isRevoked: false}
 	svc := setupServiceWithCA(t, ca)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.IsRevoked(ctx, &transport.IsRevokedRequest{
 		SerialNumber: "abcdef01",
@@ -803,7 +803,7 @@ func TestIsRevoked_NotRevoked(t *testing.T) {
 func TestIsRevoked_NilRequest(t *testing.T) {
 	ca := &mockCA{}
 	svc := setupServiceWithCA(t, ca)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.IsRevoked(ctx, nil)
 	assert.Nil(t, resp)
@@ -813,7 +813,7 @@ func TestIsRevoked_NilRequest(t *testing.T) {
 func TestIsRevoked_EmptySerial(t *testing.T) {
 	ca := &mockCA{}
 	svc := setupServiceWithCA(t, ca)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.IsRevoked(ctx, &transport.IsRevokedRequest{
 		SerialNumber: "",
@@ -826,7 +826,7 @@ func TestIsRevoked_EmptySerial(t *testing.T) {
 func TestIsRevoked_InvalidSerialFormat(t *testing.T) {
 	ca := &mockCA{}
 	svc := setupServiceWithCA(t, ca)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.IsRevoked(ctx, &transport.IsRevokedRequest{
 		SerialNumber: "not-valid-hex",
@@ -838,7 +838,7 @@ func TestIsRevoked_InvalidSerialFormat(t *testing.T) {
 
 func TestIsRevoked_NoCA(t *testing.T) {
 	svc := setupServiceWithCA(t, nil)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.IsRevoked(ctx, &transport.IsRevokedRequest{
 		SerialNumber: "abcdef01",
@@ -851,7 +851,7 @@ func TestIsRevoked_CAError(t *testing.T) {
 	caErr := errors.New("ca: revocation check failed")
 	ca := &mockCA{isRevokedErr: caErr}
 	svc := setupServiceWithCA(t, ca)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.IsRevoked(ctx, &transport.IsRevokedRequest{
 		SerialNumber: "abcdef01",
@@ -865,7 +865,7 @@ func TestIsRevoked_CAError(t *testing.T) {
 func TestIsRevoked_WithHexPrefix(t *testing.T) {
 	ca := &mockCA{isRevoked: true}
 	svc := setupServiceWithCA(t, ca)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.IsRevoked(ctx, &transport.IsRevokedRequest{
 		SerialNumber: "0xabcdef",
@@ -958,7 +958,7 @@ func TestSignCSR_SeededAdminRoleIDSigns(t *testing.T) {
 	adminID, err := n.RoleID(qrdbsdk.SystemTenantID, qrdbsdk.RoleNameAdmin)
 	require.NoError(t, err)
 
-	ctx := auth.WithIdentity(context.Background(), &auth.Identity{
+	ctx := auth.WithIdentity(systemCtx(), &auth.Identity{
 		Subject:  "admin-user",
 		TenantID: qrdbsdk.SystemTenantID,
 		Roles:    []string{adminID},
@@ -976,14 +976,14 @@ func TestSignCSR_RoleNamesAreNotConsulted(t *testing.T) {
 	svc := setupServiceWithCA(t, signableCA(t))
 
 	for _, roles := range [][]string{{"admin"}, {"viewer"}, nil} {
-		ctx := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "caller", Roles: roles})
+		ctx := auth.WithIdentity(systemCtx(), &auth.Identity{Subject: "caller", Roles: roles})
 		resp, err := svc.SignCSR(ctx, testCSRRequest())
 		require.NoError(t, err, "roles %v", roles)
 		assert.NotEmpty(t, resp.CertificatePEM)
 	}
 }
 
-func TestSignCSR_RBAC_LocalCallAllowed(t *testing.T) {
+func TestSignCSR_RBAC_SystemIdentityAllowed(t *testing.T) {
 	signedCert := createSelfSignedCert(t)
 	caCert := createSelfSignedCert(t)
 
@@ -993,8 +993,8 @@ func TestSignCSR_RBAC_LocalCallAllowed(t *testing.T) {
 	}
 	svc := setupServiceWithCA(t, ca)
 
-	// No identity in context (nil) - local call should be allowed.
-	ctx := context.Background()
+	// A system identity may sign when no authorizer is set.
+	ctx := systemCtx()
 
 	resp, err := svc.SignCSR(ctx, &transport.SignCSRRequest{
 		CSRPEM: []byte("-----BEGIN CERTIFICATE REQUEST-----\ntest\n-----END CERTIFICATE REQUEST-----"),
@@ -1133,7 +1133,7 @@ func signCSRWithAttestation(
 	key *ecdsa.PrivateKey,
 ) (*transport.SignCSRResponse, error) {
 	t.Helper()
-	return svc.SignCSR(context.Background(), &transport.SignCSRRequest{
+	return svc.SignCSR(systemCtx(), &transport.SignCSRRequest{
 		CSRPEM:            csrPEMFor(t, key),
 		AttestationFormat: format,
 		AttestationChain:  chain,
@@ -1173,7 +1173,7 @@ func TestSignCSR_Attestation_Skipped(t *testing.T) {
 		cert:        caCert,
 	}
 	svc := setupServiceWithCA(t, ca)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	// Empty AttestationFormat - attestation verification should be skipped.
 	resp, err := svc.SignCSR(ctx, &transport.SignCSRRequest{

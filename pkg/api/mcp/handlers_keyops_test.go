@@ -267,7 +267,7 @@ func TestHandler_AttestKey_Success(t *testing.T) {
 	require.NoError(t, err)
 
 	req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.attestKey", Params: paramsJSON, ID: 1}
-	result, err := server.handleAttestKey(context.Background(), req)
+	result, err := server.handleAttestKey(systemCallerCtx(), req)
 	require.NoError(t, err)
 
 	resp, ok := result.(*transport.AttestKeyResponse)
@@ -286,7 +286,7 @@ func TestHandler_AttestKey_BackendLacksCapability(t *testing.T) {
 	require.NoError(t, err)
 
 	req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.attestKey", Params: paramsJSON, ID: 1}
-	resp := invokeRequest(server, context.Background(), req)
+	resp := invokeRequest(server, systemCallerCtx(), req)
 	require.NotNil(t, resp.Error)
 	assert.Equal(t, ErrCodeMethodNotFound, resp.Error.Code)
 }
@@ -299,7 +299,7 @@ func TestHandler_AttestKey_ValidationError(t *testing.T) {
 	require.NoError(t, err)
 
 	req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.attestKey", Params: paramsJSON, ID: 1}
-	resp := invokeRequest(server, context.Background(), req)
+	resp := invokeRequest(server, systemCallerCtx(), req)
 	require.NotNil(t, resp.Error)
 	assert.Equal(t, ErrCodeInvalidParams, resp.Error.Code)
 	assert.Contains(t, resp.Error.Message, "key_id is required")
@@ -309,7 +309,7 @@ func TestHandler_AttestKey_MalformedParams(t *testing.T) {
 	server := createTestServer(t)
 
 	req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.attestKey", Params: json.RawMessage(`{bad`), ID: 1}
-	_, err := server.handleAttestKey(context.Background(), req)
+	_, err := server.handleAttestKey(systemCallerCtx(), req)
 	require.Error(t, err)
 }
 
@@ -330,7 +330,7 @@ func TestHandler_DeriveKeyECDH_Success(t *testing.T) {
 	require.NoError(t, err)
 
 	req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.deriveKeyECDH", Params: paramsJSON, ID: 1}
-	result, err := server.handleDeriveKeyECDH(context.Background(), req)
+	result, err := server.handleDeriveKeyECDH(systemCallerCtx(), req)
 	require.NoError(t, err)
 
 	resp, ok := result.(*transport.DeriveKeyECDHResponse)
@@ -350,7 +350,7 @@ func TestHandler_DeriveKeyECDH_BackendLacksCapability(t *testing.T) {
 	require.NoError(t, err)
 
 	req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.deriveKeyECDH", Params: paramsJSON, ID: 1}
-	resp := invokeRequest(server, context.Background(), req)
+	resp := invokeRequest(server, systemCallerCtx(), req)
 	require.NotNil(t, resp.Error)
 	assert.Equal(t, ErrCodeMethodNotFound, resp.Error.Code)
 }
@@ -363,7 +363,7 @@ func TestHandler_DeriveKeyECDH_ValidationError(t *testing.T) {
 	require.NoError(t, err)
 
 	req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.deriveKeyECDH", Params: paramsJSON, ID: 1}
-	resp := invokeRequest(server, context.Background(), req)
+	resp := invokeRequest(server, systemCallerCtx(), req)
 	require.NotNil(t, resp.Error)
 	assert.Equal(t, ErrCodeInvalidParams, resp.Error.Code)
 	assert.Contains(t, resp.Error.Message, "peer_public_key is required")
@@ -385,7 +385,7 @@ func TestHandler_DeriveKeyECDH_KeyLengthExceedsMaximum(t *testing.T) {
 	require.NoError(t, err)
 
 	req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.deriveKeyECDH", Params: paramsJSON, ID: 1}
-	resp := invokeRequest(server, context.Background(), req)
+	resp := invokeRequest(server, systemCallerCtx(), req)
 	require.NotNil(t, resp.Error)
 	assert.Equal(t, ErrCodeInvalidParams, resp.Error.Code)
 }
@@ -394,7 +394,7 @@ func TestHandler_DeriveKeyECDH_MalformedParams(t *testing.T) {
 	server := createTestServer(t)
 
 	req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.deriveKeyECDH", Params: json.RawMessage(`{bad`), ID: 1}
-	_, err := server.handleDeriveKeyECDH(context.Background(), req)
+	_, err := server.handleDeriveKeyECDH(systemCallerCtx(), req)
 	require.Error(t, err)
 }
 
@@ -416,7 +416,7 @@ func TestHandler_ExportKeyMaterial_Success(t *testing.T) {
 	require.NoError(t, err)
 
 	req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.exportKeyMaterial", Params: paramsJSON, ID: 1}
-	result, err := server.handleExportKeyMaterial(context.Background(), req)
+	result, err := server.handleExportKeyMaterial(systemCallerCtx(), req)
 	require.NoError(t, err)
 
 	resp, ok := result.(*transport.ExportKeyMaterialResponse)
@@ -434,7 +434,7 @@ func TestHandler_ExportKeyMaterial_BackendLacksCapability(t *testing.T) {
 	require.NoError(t, err)
 
 	req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.exportKeyMaterial", Params: paramsJSON, ID: 1}
-	resp := invokeRequest(server, context.Background(), req)
+	resp := invokeRequest(server, systemCallerCtx(), req)
 	require.NotNil(t, resp.Error)
 	assert.Equal(t, ErrCodeMethodNotFound, resp.Error.Code)
 }
@@ -447,7 +447,7 @@ func TestHandler_ExportKeyMaterial_ValidationError(t *testing.T) {
 	require.NoError(t, err)
 
 	req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.exportKeyMaterial", Params: paramsJSON, ID: 1}
-	resp := invokeRequest(server, context.Background(), req)
+	resp := invokeRequest(server, systemCallerCtx(), req)
 	require.NotNil(t, resp.Error)
 	assert.Equal(t, ErrCodeInvalidParams, resp.Error.Code)
 	assert.Contains(t, resp.Error.Message, "key_id is required")
@@ -457,7 +457,7 @@ func TestHandler_ExportKeyMaterial_MalformedParams(t *testing.T) {
 	server := createTestServer(t)
 
 	req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.exportKeyMaterial", Params: json.RawMessage(`{bad`), ID: 1}
-	_, err := server.handleExportKeyMaterial(context.Background(), req)
+	_, err := server.handleExportKeyMaterial(systemCallerCtx(), req)
 	require.Error(t, err)
 }
 
@@ -483,7 +483,7 @@ func TestHandler_ExportKey_And_ExportKeyMaterial_AreDistinct(t *testing.T) {
 		require.NoError(t, err)
 
 		req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.exportKey", Params: paramsJSON, ID: 1}
-		result, err := server.handleExportKey(context.Background(), req)
+		result, err := server.handleExportKey(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		envelope, ok := result.(ExportKeyResult)
@@ -496,7 +496,7 @@ func TestHandler_ExportKey_And_ExportKeyMaterial_AreDistinct(t *testing.T) {
 		require.NoError(t, err)
 
 		req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.exportKeyMaterial", Params: paramsJSON, ID: 1}
-		result, err := server.handleExportKeyMaterial(context.Background(), req)
+		result, err := server.handleExportKeyMaterial(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		resp, ok := result.(*transport.ExportKeyMaterialResponse)
@@ -527,7 +527,7 @@ func TestHandler_WrapKeyByID_Success(t *testing.T) {
 	require.NoError(t, err)
 
 	req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.wrapKeyByID", Params: paramsJSON, ID: 1}
-	result, err := server.handleWrapKeyByID(context.Background(), req)
+	result, err := server.handleWrapKeyByID(systemCallerCtx(), req)
 	require.NoError(t, err)
 
 	resp, ok := result.(*transport.WrapKeyByIDResponse)
@@ -561,7 +561,7 @@ func TestHandler_WrapKeyByID_BackendLacksCapability(t *testing.T) {
 	require.NoError(t, err)
 
 	req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.wrapKeyByID", Params: paramsJSON, ID: 1}
-	resp := invokeRequest(server, context.Background(), req)
+	resp := invokeRequest(server, systemCallerCtx(), req)
 	require.NotNil(t, resp.Error)
 	assert.Equal(t, ErrCodeMethodNotFound, resp.Error.Code)
 }
@@ -579,7 +579,7 @@ func TestHandler_WrapKeyByID_ValidationError(t *testing.T) {
 	require.NoError(t, err)
 
 	req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.wrapKeyByID", Params: paramsJSON, ID: 1}
-	resp := invokeRequest(server, context.Background(), req)
+	resp := invokeRequest(server, systemCallerCtx(), req)
 	require.NotNil(t, resp.Error)
 	assert.Equal(t, ErrCodeInvalidParams, resp.Error.Code)
 	assert.Contains(t, resp.Error.Message, "algorithm is required")
@@ -589,7 +589,7 @@ func TestHandler_WrapKeyByID_MalformedParams(t *testing.T) {
 	server := createTestServer(t)
 
 	req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.wrapKeyByID", Params: json.RawMessage(`{bad`), ID: 1}
-	_, err := server.handleWrapKeyByID(context.Background(), req)
+	_, err := server.handleWrapKeyByID(systemCallerCtx(), req)
 	require.Error(t, err)
 }
 
@@ -631,7 +631,7 @@ func TestHandler_UnwrapKeyByID_Success(t *testing.T) {
 	require.NoError(t, err)
 
 	req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.unwrapKeyByID", Params: paramsJSON, ID: 1}
-	result, err := server.handleUnwrapKeyByID(context.Background(), req)
+	result, err := server.handleUnwrapKeyByID(systemCallerCtx(), req)
 	require.NoError(t, err)
 
 	resp, ok := result.(*transport.UnwrapKeyByIDResponse)
@@ -660,7 +660,7 @@ func TestHandler_UnwrapKeyByID_BackendLacksCapability(t *testing.T) {
 	require.NoError(t, err)
 
 	req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.unwrapKeyByID", Params: paramsJSON, ID: 1}
-	resp := invokeRequest(server, context.Background(), req)
+	resp := invokeRequest(server, systemCallerCtx(), req)
 	require.NotNil(t, resp.Error)
 	assert.Equal(t, ErrCodeMethodNotFound, resp.Error.Code)
 }
@@ -675,7 +675,7 @@ func TestHandler_UnwrapKeyByID_ValidationError(t *testing.T) {
 	require.NoError(t, err)
 
 	req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.unwrapKeyByID", Params: paramsJSON, ID: 1}
-	resp := invokeRequest(server, context.Background(), req)
+	resp := invokeRequest(server, systemCallerCtx(), req)
 	require.NotNil(t, resp.Error)
 	assert.Equal(t, ErrCodeInvalidParams, resp.Error.Code)
 	assert.Contains(t, resp.Error.Message, "wrapped_key is required")
@@ -685,7 +685,7 @@ func TestHandler_UnwrapKeyByID_MalformedParams(t *testing.T) {
 	server := createTestServer(t)
 
 	req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.unwrapKeyByID", Params: json.RawMessage(`{bad`), ID: 1}
-	_, err := server.handleUnwrapKeyByID(context.Background(), req)
+	_, err := server.handleUnwrapKeyByID(systemCallerCtx(), req)
 	require.Error(t, err)
 }
 

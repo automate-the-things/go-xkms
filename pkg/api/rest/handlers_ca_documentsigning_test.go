@@ -82,7 +82,7 @@ func TestSignCSR_DocumentSigning(t *testing.T) {
 		body, err := json.Marshal(map[string]any{"csr_pem": csr, "profile": "document-signing"})
 		require.NoError(t, err)
 		recorder := httptest.NewRecorder()
-		handlers.HandleSignCSR(recorder, httptest.NewRequest(http.MethodPost, "/api/v1/ca/sign-csr", bytes.NewReader(body)))
+		handlers.HandleSignCSR(recorder, systemCallerRequest(http.MethodPost, "/api/v1/ca/sign-csr", bytes.NewReader(body)))
 		return recorder
 	}
 

@@ -16,7 +16,6 @@ package xkms
 import (
 	"context"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	tpmpolicy "github.com/jeremyhahn/go-xkms/pkg/tpm2/policy"
@@ -45,12 +44,15 @@ func (s *XKMSService) tenantPolicies(ctx context.Context, op, requested string) 
 }
 
 // tenantTPMService resolves the policy service for the tenant TPM mode and vTPM
-// operations, which only a system caller may perform on any tenant.
+// operations, which only a system caller may perform on any tenant. Each verb
+// refuses a context with no identity before it validates its request and
+// calls this; a caller here without platform scope, a missing identity
+// included, gets the binding's refusal.
 func (s *XKMSService) tenantTPMService(ctx context.Context, op, tenantID string) (*tpmpolicy.Service, error) {
 	if tenantID == "" {
 		return nil, ErrTenantIDRequired
 	}
-	if !qrdbsdk.IdentityIsSystemTenant(auth.GetIdentity(ctx)) {
+	if !auth.IsPlatformScoped(auth.GetIdentity(ctx)) {
 		return nil, refuseTenant(ctx, op, tenantID)
 	}
 	svc := s.tpmPolicies.load()
@@ -217,6 +219,9 @@ func (s *XKMSService) TPMPolicyRotateAuthority(ctx context.Context, req *transpo
 
 // GetTenantTPMMode returns a tenant's TPM mode. System scope only.
 func (s *XKMSService) GetTenantTPMMode(ctx context.Context, tenantID string) (*transport.TenantTPMModeResponse, error) {
+	if err := requireIdentity(ctx, "get tenant tpm mode"); err != nil {
+		return nil, err
+	}
 	svc, err := s.tenantTPMService(ctx, "get tenant tpm mode", tenantID)
 	if err != nil {
 		return nil, err
@@ -231,6 +236,9 @@ func (s *XKMSService) GetTenantTPMMode(ctx context.Context, tenantID string) (*t
 // SetTenantTPMMode changes a tenant's TPM mode. System scope only; it is
 // refused while the tenant's scope holds objects or policies.
 func (s *XKMSService) SetTenantTPMMode(ctx context.Context, req *transport.SetTenantTPMModeRequest) (*transport.TenantTPMModeResponse, error) {
+	if err := requireIdentity(ctx, "set tenant tpm mode"); err != nil {
+		return nil, err
+	}
 	if req == nil {
 		return nil, ErrNilRequest
 	}
@@ -250,6 +258,9 @@ func (s *XKMSService) SetTenantTPMMode(ctx context.Context, req *transport.SetTe
 
 // TenantVTPMStatus reports a tenant's virtual TPM. System scope only.
 func (s *XKMSService) TenantVTPMStatus(ctx context.Context, tenantID string) (*transport.TenantVTPMStatusResponse, error) {
+	if err := requireIdentity(ctx, "tenant vtpm status"); err != nil {
+		return nil, err
+	}
 	svc, err := s.tenantTPMService(ctx, "tenant vtpm status", tenantID)
 	if err != nil {
 		return nil, err
@@ -260,6 +271,9 @@ func (s *XKMSService) TenantVTPMStatus(ctx context.Context, tenantID string) (*t
 // TenantVTPMStart starts a vtpm-mode tenant's virtual TPM. System scope
 // only.
 func (s *XKMSService) TenantVTPMStart(ctx context.Context, tenantID string) (*transport.TenantVTPMStatusResponse, error) {
+	if err := requireIdentity(ctx, "tenant vtpm start"); err != nil {
+		return nil, err
+	}
 	svc, err := s.tenantTPMService(ctx, "tenant vtpm start", tenantID)
 	if err != nil {
 		return nil, err
@@ -273,6 +287,9 @@ func (s *XKMSService) TenantVTPMStart(ctx context.Context, tenantID string) (*tr
 // TenantVTPMStop stops a vtpm-mode tenant's virtual TPM, which saves its
 // state. System scope only.
 func (s *XKMSService) TenantVTPMStop(ctx context.Context, tenantID string) (*transport.TenantVTPMStatusResponse, error) {
+	if err := requireIdentity(ctx, "tenant vtpm stop"); err != nil {
+		return nil, err
+	}
 	svc, err := s.tenantTPMService(ctx, "tenant vtpm stop", tenantID)
 	if err != nil {
 		return nil, err

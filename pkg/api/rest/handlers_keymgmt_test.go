@@ -122,7 +122,7 @@ func TestKeyManagementREST_ClientMeetsServer(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotEmpty(t, backendStatus.Status)
 	// BackendTest exercises the default sealing key; the first Seal creates it.
-	_, err = f.svc.Seal(ctx, &transport.SealRequest{Backend: "software", Data: []byte("first seal")})
+	_, err = f.svc.Seal(systemCallerCtx(), &transport.SealRequest{Backend: "software", Data: []byte("first seal")})
 	require.NoError(t, err)
 	trip, err := c.BackendTest(ctx, backend)
 	require.NoError(t, err)

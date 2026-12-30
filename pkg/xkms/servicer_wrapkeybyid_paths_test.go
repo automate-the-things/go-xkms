@@ -154,7 +154,7 @@ func TestUnwrapKeyByID_WrongWrappingKey(t *testing.T) {
 	for _, algorithm := range []types.KeyWrapAlgorithm{types.WrapAESKW, types.WrapAESGCM} {
 		t.Run(string(algorithm), func(t *testing.T) {
 			svc := setupDeriveService(t)
-			ctx := context.Background()
+			ctx := systemCtx()
 			for _, id := range []string{"kek-a", "kek-b", "wrong-kek-target"} {
 				generateTarget(id, "secret", "aes-256-gcm", 0)(t, svc, "")
 			}
@@ -194,7 +194,7 @@ func TestUnwrapKeyByID_WrongWrappingKey(t *testing.T) {
 // material is exported (go-xkms#1634).
 func TestWrapKeyByID_RefusesAsymmetricTarget(t *testing.T) {
 	svc := setupDeriveService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 	generateTarget("refuse-kek", "secret", "aes-256-gcm", 0)(t, svc, "")
 	_, err := svc.GenerateKey(ctx, &transport.GenerateKeyRequest{
 		KeyID: "refuse-target", Backend: "software", Algorithm: "ecdsa", Exportable: true,

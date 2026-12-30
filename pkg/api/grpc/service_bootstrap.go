@@ -51,6 +51,9 @@ func (s *Service) BootstrapListenerKeys(ctx context.Context, _ *emptypb.Empty) (
 // mapBootstrapError translates a trust-bootstrap listener error into the
 // gRPC status code a caller can act on.
 func mapBootstrapError(err error) error {
+	if st := unauthenticatedStatus(err); st != nil {
+		return st
+	}
 	if err == nil {
 		return nil
 	}

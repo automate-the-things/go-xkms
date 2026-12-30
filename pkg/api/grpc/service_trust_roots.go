@@ -110,6 +110,9 @@ func (s *Service) TrustRootRemove(ctx context.Context, req *pb.TrustRootRequest)
 // apierrors.TrustRootSentinelClasses. Anything not in that table is an
 // internal fault.
 func mapTrustRootError(err error) error {
+	if st := unauthenticatedStatus(err); st != nil {
+		return st
+	}
 	if class, ok := apierrors.ClassOf(apierrors.TrustRootSentinelClasses, err); ok {
 		return status.Error(grpcCodeForClass(class), err.Error())
 	}

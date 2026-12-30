@@ -32,9 +32,16 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	sdkssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 )
+
+// withSystemCaller binds a system-tenant caller identity to ctx, as a
+// host's authentication layer does for a signed-in operator.
+func withSystemCaller(ctx context.Context) context.Context {
+	return auth.WithIdentity(ctx, &auth.Identity{Subject: "apimodule-test", TenantID: qrdbsdk.SystemTenantID})
+}
 
 // TestNewModule_NilResolver proves construction fails closed with the
 // typed error when no service resolver is supplied: a module that can never
@@ -113,7 +120,12 @@ func startBufconnModule(t *testing.T, m *Module) pb.KeystoreServiceClient {
 	t.Helper()
 
 	listener := bufconn.Listen(1024 * 1024)
-	server := grpc.NewServer()
+	// The interceptor stands in for the host's authentication layer: every
+	// call arrives as a system-tenant caller, since the service refuses a
+	// call that carries no identity.
+	server := grpc.NewServer(grpc.UnaryInterceptor(func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		return handler(withSystemCaller(ctx), req)
+	}))
 	m.RegisterGRPC(server)
 	go func() {
 		_ = server.Serve(listener)

@@ -14,7 +14,6 @@
 package xkms
 
 import (
-	"context"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -103,7 +102,7 @@ func TestServiceBoundary_Verify_RecordsOperation(t *testing.T) {
 	setupService(t)
 	svc, err := Get()
 	require.NoError(t, err)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	_, err = svc.GenerateKey(ctx, &transport.GenerateKeyRequest{Backend: "software", KeyID: "metrics-verify", Algorithm: "ecdsa"})
 	require.NoError(t, err)
@@ -128,7 +127,7 @@ func TestServiceBoundary_Verify_RecordsError(t *testing.T) {
 	require.NoError(t, err)
 
 	requireOperationErrorRecorded(t, metrics.OpVerify, "software", func() error {
-		_, err := svc.Verify(context.Background(), &transport.VerifyRequest{
+		_, err := svc.Verify(systemCtx(), &transport.VerifyRequest{
 			Backend: "software", KeyID: "absent", Data: []byte("data"), Signature: []byte("signature"), Hash: "SHA-256",
 		})
 		return err
@@ -141,7 +140,7 @@ func TestServiceBoundary_Encrypt_RecordsOperation(t *testing.T) {
 	require.NoError(t, err)
 
 	requireOperationRecorded(t, metrics.OpEncrypt, "software", func() error {
-		_, err := svc.Encrypt(context.Background(), &transport.EncryptRequest{
+		_, err := svc.Encrypt(systemCtx(), &transport.EncryptRequest{
 			Backend: "software", KeyID: "cbc-key", Plaintext: []byte("secret"),
 		})
 		return err
@@ -154,7 +153,7 @@ func TestServiceBoundary_Encrypt_RecordsError(t *testing.T) {
 	require.NoError(t, err)
 
 	requireOperationErrorRecorded(t, metrics.OpEncrypt, "software", func() error {
-		_, err := svc.Encrypt(context.Background(), &transport.EncryptRequest{
+		_, err := svc.Encrypt(systemCtx(), &transport.EncryptRequest{
 			Backend: "software", KeyID: "absent", Plaintext: []byte("secret"),
 		})
 		return err
@@ -165,7 +164,7 @@ func TestServiceBoundary_Decrypt_RecordsOperation(t *testing.T) {
 	software, _ := setupService(t)
 	svc, err := Get()
 	require.NoError(t, err)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	newOAEPTestKey(t, software, "metrics-decrypt")
 	sealed, err := svc.EncryptAsym(ctx, &transport.EncryptAsymRequest{
@@ -190,7 +189,7 @@ func TestServiceBoundary_Decrypt_RecordsError(t *testing.T) {
 	require.NoError(t, err)
 
 	requireOperationErrorRecorded(t, metrics.OpDecrypt, "software", func() error {
-		_, err := svc.Decrypt(context.Background(), &transport.DecryptRequest{
+		_, err := svc.Decrypt(systemCtx(), &transport.DecryptRequest{
 			Backend: "software", KeyID: "absent", Ciphertext: []byte("ciphertext"),
 		})
 		return err
@@ -204,7 +203,7 @@ func TestServiceBoundary_EncryptAsym_RecordsOperation(t *testing.T) {
 
 	newOAEPTestKey(t, software, "metrics-encrypt-asym")
 	requireOperationRecorded(t, metrics.OpEncrypt, "software", func() error {
-		_, err := svc.EncryptAsym(context.Background(), &transport.EncryptAsymRequest{
+		_, err := svc.EncryptAsym(systemCtx(), &transport.EncryptAsymRequest{
 			Backend: "software", KeyID: "metrics-encrypt-asym", Plaintext: []byte("secret"),
 		})
 		return err
@@ -217,7 +216,7 @@ func TestServiceBoundary_EncryptAsym_RecordsError(t *testing.T) {
 	require.NoError(t, err)
 
 	requireOperationErrorRecorded(t, metrics.OpEncrypt, "software", func() error {
-		_, err := svc.EncryptAsym(context.Background(), &transport.EncryptAsymRequest{
+		_, err := svc.EncryptAsym(systemCtx(), &transport.EncryptAsymRequest{
 			Backend: "software", KeyID: "absent", Plaintext: []byte("secret"),
 		})
 		return err

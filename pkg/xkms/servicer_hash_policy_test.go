@@ -14,7 +14,6 @@
 package xkms
 
 import (
-	"context"
 	"crypto"
 	"crypto/x509"
 	"testing"
@@ -37,7 +36,7 @@ func TestSign_RefusesWeakHashRatherThanDowngrading(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = software.GenerateRSA(context.Background(), &types.KeyAttributes{
+	_, err = software.GenerateRSA(systemCtx(), &types.KeyAttributes{
 		CN:            "weak-hash-sign-key",
 		KeyAlgorithm:  x509.RSA,
 		RSAAttributes: &types.RSAAttributes{KeySize: 2048},
@@ -46,7 +45,7 @@ func TestSign_RefusesWeakHashRatherThanDowngrading(t *testing.T) {
 
 	for _, hash := range []string{"MD5", "SHA-1", "MD4", "RIPEMD-160", "not-a-hash"} {
 		t.Run(hash, func(t *testing.T) {
-			resp, err := svc.Sign(context.Background(), &transport.SignRequest{
+			resp, err := svc.Sign(systemCtx(), &transport.SignRequest{
 				Backend: "software",
 				KeyID:   "weak-hash-sign-key",
 				Data:    []byte("payload"),
@@ -62,7 +61,7 @@ func TestSign_RefusesWeakHashRatherThanDowngrading(t *testing.T) {
 	// by rejecting anything unusual.
 	for _, hash := range []string{"", "SHA-256", "SHA-384", "SHA-512", "SHA3-256"} {
 		t.Run("accepted/"+hash, func(t *testing.T) {
-			resp, err := svc.Sign(context.Background(), &transport.SignRequest{
+			resp, err := svc.Sign(systemCtx(), &transport.SignRequest{
 				Backend: "software",
 				KeyID:   "weak-hash-sign-key",
 				Data:    []byte("payload"),
@@ -85,7 +84,7 @@ func TestSign_WeakHashUnderPolicy(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = software.GenerateRSA(context.Background(), &types.KeyAttributes{
+	_, err = software.GenerateRSA(systemCtx(), &types.KeyAttributes{
 		CN:            "weak-hash-policy-key",
 		KeyAlgorithm:  x509.RSA,
 		RSAAttributes: &types.RSAAttributes{KeySize: 2048},
@@ -95,7 +94,7 @@ func TestSign_WeakHashUnderPolicy(t *testing.T) {
 	types.SetAllowWeakHashes(true)
 	defer types.SetAllowWeakHashes(false)
 
-	resp, err := svc.Sign(context.Background(), &transport.SignRequest{
+	resp, err := svc.Sign(systemCtx(), &transport.SignRequest{
 		Backend: "software",
 		KeyID:   "weak-hash-policy-key",
 		Data:    []byte("payload"),
@@ -126,7 +125,7 @@ func TestEncryptAsym_SHA1OAEPRejectedUnderPolicy(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = software.GenerateRSA(context.Background(), &types.KeyAttributes{
+	_, err = software.GenerateRSA(systemCtx(), &types.KeyAttributes{
 		CN:            "oaep-policy-key",
 		KeyAlgorithm:  x509.RSA,
 		RSAAttributes: &types.RSAAttributes{KeySize: 2048},
@@ -138,7 +137,7 @@ func TestEncryptAsym_SHA1OAEPRejectedUnderPolicy(t *testing.T) {
 
 	for _, hash := range []string{"sha1", "SHA-1", "MD5"} {
 		t.Run(hash, func(t *testing.T) {
-			_, err := svc.EncryptAsym(context.Background(), &transport.EncryptAsymRequest{
+			_, err := svc.EncryptAsym(systemCtx(), &transport.EncryptAsymRequest{
 				Backend:   "software",
 				KeyID:     "oaep-policy-key",
 				Plaintext: []byte("secret"),

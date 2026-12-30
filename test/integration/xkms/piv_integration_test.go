@@ -28,7 +28,9 @@ import (
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-xkms/internal/platformcaller"
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/tpm2"
 	"github.com/jeremyhahn/go-xkms/pkg/dao"
@@ -42,6 +44,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// pivSystemCtx carries a system-tenant identity: PIV slots are platform
+// hardware, so slot operations refuse a call with no identity or a
+// tenant-scoped one.
+func pivSystemCtx() context.Context {
+	return auth.WithIdentity(context.Background(), platformcaller.Identity("piv-integration-test"))
+}
 
 const (
 	pivBackendSoftware = "software"
@@ -199,7 +208,7 @@ func TestIntegration_PIV_Software_GenerateAllAlgorithms(t *testing.T) {
 	cleanup := setupPIVTest(t, pivBackendSoftware)
 	defer cleanup()
 
-	ctx := context.Background()
+	ctx := pivSystemCtx()
 
 	tests := []struct {
 		name      string
@@ -321,7 +330,7 @@ func TestIntegration_PIV_Software_CSR(t *testing.T) {
 	cleanup := setupPIVTest(t, pivBackendSoftware)
 	defer cleanup()
 
-	ctx := context.Background()
+	ctx := pivSystemCtx()
 	slot := "9a"
 	subject := "PIV CSR Test Subject"
 
@@ -368,7 +377,7 @@ func TestIntegration_PIV_Software_CertLifecycle(t *testing.T) {
 	cleanup := setupPIVTest(t, pivBackendSoftware)
 	defer cleanup()
 
-	ctx := context.Background()
+	ctx := pivSystemCtx()
 	slot := "9c"
 	subject := "PIV Lifecycle Test"
 
@@ -436,7 +445,7 @@ func TestIntegration_PIV_Software_ListSlots(t *testing.T) {
 	cleanup := setupPIVTest(t, pivBackendSoftware)
 	defer cleanup()
 
-	ctx := context.Background()
+	ctx := pivSystemCtx()
 
 	// Generate keys in specific slots using deterministic ordering
 	type slotAlgo struct {
@@ -499,7 +508,7 @@ func TestIntegration_PIV_TPM2_GenerateECDSA(t *testing.T) {
 	cleanup := requireTPM2PIV(t)
 	defer cleanup()
 
-	ctx := context.Background()
+	ctx := pivSystemCtx()
 
 	resp, err := xkms.GeneratePIVKey(ctx, &transport.GeneratePIVKeyRequest{
 		Backend:   pivBackendTPM2,
@@ -531,7 +540,7 @@ func TestIntegration_PIV_TPM2_GenerateRSA(t *testing.T) {
 	cleanup := requireTPM2PIV(t)
 	defer cleanup()
 
-	ctx := context.Background()
+	ctx := pivSystemCtx()
 
 	resp, err := xkms.GeneratePIVKey(ctx, &transport.GeneratePIVKeyRequest{
 		Backend:   pivBackendTPM2,
@@ -558,7 +567,7 @@ func TestIntegration_PIV_TPM2_CSR(t *testing.T) {
 	cleanup := requireTPM2PIV(t)
 	defer cleanup()
 
-	ctx := context.Background()
+	ctx := pivSystemCtx()
 	slot := "9d"
 
 	// Generate key
@@ -598,7 +607,7 @@ func TestIntegration_PIV_TPM2_SignAndVerify(t *testing.T) {
 	cleanup := requireTPM2PIV(t)
 	defer cleanup()
 
-	ctx := context.Background()
+	ctx := pivSystemCtx()
 	slot := "9e"
 
 	// Generate ECDSA key
@@ -665,7 +674,7 @@ func TestIntegration_PIV_MultiBackend(t *testing.T) {
 	xkms.ResetPIV()
 	xkms.Reset()
 
-	ctx := context.Background()
+	ctx := pivSystemCtx()
 
 	// Always have software
 	softwareBackend, err := software.NewBackend(&software.Config{

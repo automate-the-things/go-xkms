@@ -31,6 +31,7 @@ import (
 	"github.com/gorilla/mux"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-xkms/internal/platformcaller"
 	"github.com/jeremyhahn/go-xkms/internal/tenantca"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/audit"
 	dns01 "github.com/jeremyhahn/go-xkms/pkg/acme/challenges/dns-01"
@@ -49,6 +50,7 @@ import (
 	acmemetrics "github.com/jeremyhahn/go-xkms/pkg/acme/server/metrics"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/storage"
 	acmeobjstore "github.com/jeremyhahn/go-xkms/pkg/acme/storage/objstore"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	nativeca "github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/datastore"
@@ -160,11 +162,10 @@ type acmeServer struct {
 	err error
 }
 
-// startACMEServer brings up the ACME server on the ACME HTTPS listener when
-// cfg.ACME is non-nil and enabled. On success the returned *acmeServer must
-// be closed via Shutdown before the process exits to ensure clean release of
-// filesystem handles and pending requests. When cfg.ACME is nil or disabled
-// the function returns (nil, nil) and the caller can proceed without ACME.
+// acmeCallerSubject is the platform identity the ACME server calls the key
+// service as.
+const acmeCallerSubject = "xkmsd-acme"
+
 // acmeIssuerSignaturePolicy is the check ACME finalization applies to the
 // CA before it signs an order's precertificate and certificate: the
 // operator and tenant crypto policies the XKMS issuance verbs apply
@@ -175,9 +176,22 @@ func acmeIssuerSignaturePolicy(srv *server.Server) handlers.IssuerSignaturePolic
 	if xkmsService == nil {
 		return nil
 	}
-	return xkmsService.PermitIssuerSignature
+	return asPlatform(xkmsService.PermitIssuerSignature)
 }
 
+// asPlatform calls policy as the platform: the server rates its own CA for an
+// order's tenant, and an ACME request carries no key service identity.
+func asPlatform(policy handlers.IssuerSignaturePolicy) handlers.IssuerSignaturePolicy {
+	return func(ctx context.Context, tenant string, issuer *x509.Certificate) error {
+		return policy(auth.WithIdentity(ctx, platformcaller.Identity(acmeCallerSubject)), tenant, issuer)
+	}
+}
+
+// startACMEServer brings up the ACME server on the ACME HTTPS listener when
+// cfg.ACME is non-nil and enabled. On success the returned *acmeServer must
+// be closed via Shutdown before the process exits to ensure clean release of
+// filesystem handles and pending requests. When cfg.ACME is nil or disabled
+// the function returns (nil, nil) and the caller can proceed without ACME.
 func startACMEServer(srv *server.Server, cfg *config.Config, logger *slog.Logger) (*acmeServer, error) {
 	if cfg.ACME == nil || !cfg.ACME.Enabled {
 		return nil, nil

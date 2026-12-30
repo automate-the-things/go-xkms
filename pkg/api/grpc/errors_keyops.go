@@ -128,6 +128,9 @@ func mapKeyOpStatus(ctx context.Context, xkmsService *xkms.XKMSService, err erro
 	if err == nil {
 		return nil
 	}
+	if st := unauthenticatedStatus(err); st != nil {
+		return st
+	}
 
 	if translated, ok := notLeaderStatus(ctx, xkmsService, err); ok {
 		return translated
@@ -212,6 +215,9 @@ func mapKeyOpStatus(ctx context.Context, xkmsService *xkms.XKMSService, err erro
 // capability boundaries this project asks a backend to report precisely,
 // such as AWS KMS's ErrExportNotSupported -- was flattened to codes.Internal.
 func mapImportExportError(msg string, err error) error {
+	if st := unauthenticatedStatus(err); st != nil {
+		return st
+	}
 	if class, ok := apierrors.ClassOf(apierrors.ImportExportSentinelClasses, err); ok {
 		return status.Errorf(grpcCodeForClass(class), "%s: %v", msg, err)
 	}

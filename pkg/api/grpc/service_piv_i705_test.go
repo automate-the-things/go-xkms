@@ -14,7 +14,6 @@
 package grpc
 
 import (
-	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -32,7 +31,7 @@ func TestServiceGetPIVCertificate_Success(t *testing.T) {
 	cleanup := setupPIVTest(t)
 	defer cleanup()
 	svc := newPIVTestService()
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	genResp, err := svc.GeneratePIVKey(ctx, &pb.GeneratePIVKeyRequest{Backend: "software", Slot: "9a", Subject: "Test Key"})
 	require.NoError(t, err)
@@ -48,7 +47,7 @@ func TestServiceStorePIVCertificate_Success(t *testing.T) {
 	cleanup := setupPIVTest(t)
 	defer cleanup()
 	svc := newPIVTestService()
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	genResp, err := svc.GeneratePIVKey(ctx, &pb.GeneratePIVKeyRequest{Backend: "software", Slot: "9c", Subject: "Test Key"})
 	require.NoError(t, err)
@@ -67,7 +66,7 @@ func TestServiceImportPIVCertificate_Success(t *testing.T) {
 	cleanup := setupPIVTest(t)
 	defer cleanup()
 	svc := newPIVTestService()
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	genResp, err := svc.GeneratePIVKey(ctx, &pb.GeneratePIVKeyRequest{Backend: "software", Slot: "9d", Subject: "Test Key"})
 	require.NoError(t, err)

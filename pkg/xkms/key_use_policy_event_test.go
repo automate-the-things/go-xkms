@@ -106,7 +106,7 @@ func TestKeyUseAudit_DecryptRefusedByCryptoPolicyIsOneDenial(t *testing.T) {
 		decrypt func(*testing.T, *XKMSService, *transport.EncryptResponse, uint32)
 	}{
 		"Decrypt": {uses: 1, decrypt: func(t *testing.T, svc *XKMSService, sealed *transport.EncryptResponse, version uint32) {
-			_, err := svc.Decrypt(context.Background(), &transport.DecryptRequest{
+			_, err := svc.Decrypt(systemCtx(), &transport.DecryptRequest{
 				Backend: "software", KeyID: "sealed", KeyVersion: version,
 				Ciphertext: sealed.Ciphertext, Nonce: sealed.Nonce, Tag: sealed.Tag, GCMNonceMode: sealed.GCMNonceMode,
 			})
@@ -115,7 +115,7 @@ func TestKeyUseAudit_DecryptRefusedByCryptoPolicyIsOneDenial(t *testing.T) {
 		"DecryptBatch": {uses: 2, decrypt: func(t *testing.T, svc *XKMSService, sealed *transport.EncryptResponse, version uint32) {
 			item := decryptItem(sealed)
 			item.KeyVersion = version
-			resp, err := svc.DecryptBatch(context.Background(), &transport.DecryptBatchRequest{
+			resp, err := svc.DecryptBatch(systemCtx(), &transport.DecryptBatchRequest{
 				Backend: "software", KeyID: "sealed", Items: []transport.DecryptBatchItem{item, item},
 			})
 			require.NoError(t, err)
@@ -129,7 +129,7 @@ func TestKeyUseAudit_DecryptRefusedByCryptoPolicyIsOneDenial(t *testing.T) {
 	for verb, v := range verbs {
 		for name, tc := range cases {
 			t.Run(verb+"/"+name, func(t *testing.T) {
-				ctx := context.Background()
+				ctx := systemCtx()
 				e := newAdmissionPolicyEnforcer(t)
 				genKey(t, e.svc, "", "sealed", "aes-256-gcm", 0)
 				sealed, err := e.svc.Encrypt(ctx, &transport.EncryptRequest{Backend: "software", KeyID: "sealed", Plaintext: []byte("p")})
@@ -167,7 +167,7 @@ func TestKeyUseAudit_DecryptRefusedByCryptoPolicyIsOneDenial(t *testing.T) {
 // with an item the crypto policy refuses and one it permits is one
 // policy_denied event and one allowed event, and charges one use.
 func TestKeyUseAudit_DecryptBatchRefusedItemIsItsOwnDenial(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCtx()
 	e := newAdmissionPolicyEnforcer(t)
 	genKey(t, e.svc, "", "sealed", "aes-256-gcm", 0)
 	seal := func() *transport.EncryptResponse {
@@ -234,7 +234,7 @@ func TestKeyUseAudit_EncryptRefusedAtAdmissionIsADenial(t *testing.T) {
 	}
 	for name, v := range verbs {
 		t.Run(name, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := systemCtx()
 			e := newAdmissionPolicyEnforcer(t)
 			genKey(t, e.svc, "", "sealed", "aes-256-gcm", 0)
 			require.NoError(t, v.encrypt(ctx, e.svc), "no policy limits the key's AEAD")
@@ -259,7 +259,7 @@ func TestKeyUseAudit_EncryptRefusedAtAdmissionIsADenial(t *testing.T) {
 // of a signature no version verifies names the versions tried, not one the
 // crypto policy refused, whose key never checked the signature.
 func TestKeyUseAudit_FailedVerificationNamesTheVersionsTried(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCtx()
 	e := newAdmissionPolicyEnforcer(t)
 	genKey(t, e.svc, "", "multi", "ecdsa", 0)
 	genKey(t, e.svc, "", "rsa", "rsa", 2048)
@@ -317,7 +317,7 @@ func TestKeyUseAudit_FaultedVerificationNamesTheVersionsTried(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := systemCtx()
 			e := newAdmissionPolicyEnforcer(t)
 			genKey(t, e.svc, "", "multi", "ecdsa", 0)
 			require.Equal(t, uint32(2), rotate(t, e.svc, "", "multi"))
@@ -381,7 +381,7 @@ func TestBatchItemVersions(t *testing.T) {
 	svc := admissionService(t)
 	genKey(t, svc, "", "sealed", "aes-256-gcm", 0)
 	rotate(t, svc, "", "sealed")
-	k, err := svc.resolveKeyIn(context.Background(), "software", "sealed")
+	k, err := svc.resolveKeyIn(systemCtx(), "software", "sealed")
 	require.NoError(t, err)
 	uses := []keyUse{{trial: true}, {trial: true}, {requested: 1}}
 

@@ -114,6 +114,7 @@ func newTenantTestTransport(t *testing.T) (*Transport, *httptest.Server) {
 	}
 
 	r := chi.NewRouter()
+	r.Use(bindSystemCaller)
 
 	// Health endpoint required by Connect().
 	r.Get("/health", func(w http.ResponseWriter, _ *http.Request) {

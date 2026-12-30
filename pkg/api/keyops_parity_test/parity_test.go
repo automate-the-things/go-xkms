@@ -276,6 +276,16 @@ func newRESTServer(t *testing.T, svc *xkms.XKMSService) http.Handler {
 	return server.Handler()
 }
 
+// grpcCallerCtx binds the identity the NoOp authenticator gives every gRPC
+// call, as the server's identity interceptor would, so the gRPC side of a
+// parity test runs as the same caller as the REST side.
+func grpcCallerCtx(t *testing.T) context.Context {
+	t.Helper()
+	identity, err := auth.NewNoOpAuthenticator().AuthenticateGRPC(context.Background(), nil)
+	require.NoError(t, err)
+	return auth.WithIdentity(context.Background(), identity)
+}
+
 // attestOverREST performs an AttestKey call through the REST router and
 // returns the decoded response together with the HTTP status.
 func attestOverREST(t *testing.T, handler http.Handler, req *transport.AttestKeyRequest) (*transport.AttestKeyResponse, int) {
@@ -303,7 +313,7 @@ func attestOverREST(t *testing.T, handler http.Handler, req *transport.AttestKey
 func attestOverGRPC(t *testing.T, svc *grpcapi.Service, req *transport.AttestKeyRequest) (*transport.AttestKeyResponse, error) {
 	t.Helper()
 
-	resp, err := svc.AttestKey(context.Background(), &pb.AttestKeyRequest{
+	resp, err := svc.AttestKey(grpcCallerCtx(t), &pb.AttestKeyRequest{
 		Backend: req.Backend,
 		KeyId:   req.KeyID,
 		Nonce:   req.Nonce,
