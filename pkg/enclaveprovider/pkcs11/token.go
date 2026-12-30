@@ -127,7 +127,7 @@ func openToken(ctx context.Context, config Config, load func(path string) (crypt
 	// The login has the PIN destroyed at once. This is for the refusals
 	// before it; a second Destroy does nothing.
 	if err = errors.Join(err, destroyPIN(config.PIN)); err != nil {
-		return nil, errors.Join(err, t.Close())
+		return nil, errors.Join(err, t.abandon())
 	}
 	return t, nil
 }
@@ -316,17 +316,32 @@ func (t *Token) login(session ulong, pin enclave.ByteAccess) error {
 	return errors.Join(err, pin.Destroy())
 }
 
-// Close waits for the calls that are in the token, closes this Token's
-// sessions and ends its use of the module. It does not log out: the login is
-// the process's, and other users of the token would lose it. A second Close
-// does nothing.
-func (t *Token) Close() error {
-	var err error
-	if t.sessions != nil {
-		err = t.sessions.close()
-	}
+// abandon closes what a refused [Open] opened. No caller can try again, so it
+// ends the use of the module also where a session did not close.
+func (t *Token) abandon() error {
+	err := t.Close()
 	if t.module != nil {
 		err = errors.Join(err, t.module.close())
 	}
 	return err
+}
+
+// Close waits for the calls that are in the token, closes this Token's
+// sessions and ends its use of the module. It does not log out: the login is
+// the process's, and other users of the token would lose it.
+//
+// When a session does not close, Close answers why and keeps its use of the
+// module, without which the session could not be closed. Call it again to try
+// once more. After a Close that succeeded another does nothing. No call gets a
+// session once Close was called, whatever it answered.
+func (t *Token) Close() error {
+	if t.sessions != nil {
+		if err := t.sessions.close(); err != nil {
+			return err
+		}
+	}
+	if t.module != nil {
+		return t.module.close()
+	}
+	return nil
 }
