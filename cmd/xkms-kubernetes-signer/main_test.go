@@ -22,6 +22,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -45,6 +46,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/kubernetes/tokensigner"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -653,6 +655,29 @@ func TestRun_PolicyFileRefused(t *testing.T) {
 			})
 		}
 	}
+
+	// Each file is a valid policy, but the tenant's allows an algorithm the
+	// operator's does not. Nothing listens at this server's address, so an
+	// error about the policies means the signer refused before connecting.
+	t.Run("tenant_policy/outside operator_policy", func(t *testing.T) {
+		operator := writePolicy(t, `{"uses":[{"use":"service-account-token","allowed":["ECDSA-SHA256"]}]}`)
+		tenant := writePolicy(t, `{"uses":[{"use":"service-account-token","allowed":["ECDSA-SHA256","ECDSA-SHA384"]}]}`)
+		unreachable := &xkmsd{addr: "localhost:1", dir: x.dir, ca: x.ca}
+		config, sock := writeConfig(t, unreachable, tenantA, "sa-signer",
+			fmt.Sprintf("operator_policy: %q", operator), fmt.Sprintf("tenant_policy: %q", tenant))
+		err := run(rpcContext(t), []string{"-config", config}, io.Discard)
+		if !errors.Is(err, policystore.ErrWiderThanOperator) {
+			t.Fatalf("run: %v, want %v", err, policystore.ErrWiderThanOperator)
+		}
+		for _, want := range []string{"tenant_policy " + tenant, "operator_policy " + operator} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error %q does not name %s", err, want)
+			}
+		}
+		if _, statErr := os.Lstat(sock); statErr == nil {
+			t.Fatal("the signer created its socket with a tenant policy outside the operator's")
+		}
+	})
 }
 
 // isNotFound reports whether msg says the key was not found.

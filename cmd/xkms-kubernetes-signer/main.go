@@ -46,6 +46,7 @@ import (
 	externaljwtv1 "k8s.io/externaljwt/apis/v1"
 
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
 	"github.com/jeremyhahn/go-xkms/pkg/kubernetes/socket"
 	"github.com/jeremyhahn/go-xkms/pkg/kubernetes/tokensigner"
 	sdk "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -140,6 +141,11 @@ func run(ctx context.Context, args []string, logOut io.Writer) error {
 	tenant, err := loadPolicy("tenant_policy", tenantPath)
 	if err != nil {
 		return err
+	}
+	// A tenant policy may only narrow the operator's. This is checked before
+	// the client exists, so nothing is connected when it does not.
+	if err := policystore.Within(tenant, operator); err != nil {
+		return fmt.Errorf("config: tenant_policy %s against operator_policy %s: %w", tenantPath, operatorPath, err)
 	}
 	logger := slog.New(slog.NewTextHandler(logOut, nil))
 
