@@ -128,7 +128,7 @@ the server's dial error, resolved address or the target's status code
 The CA issues an EK certificate only after the device proves that it holds
 the EK's private half. The proof is a `TPM2_MakeCredential` challenge against
 the EK, which only that TPM can answer with `TPM2_ActivateCredential` (TCG EK
-Credential Profile v2.6 §2.2). endorse-01's identifier is the EK, not an
+Credential Profile v2.7 §2.2). endorse-01's identifier is the EK, not an
 address, so the server never contacts the device. The exchange runs over two
 JWS POSTs to the challenge URL:
 
@@ -206,7 +206,7 @@ enroll-01 validated the order and the CSR's endorsement key and IAK are the ones
 that passed credential activation.
 
 The EK certificate endorse-01 issues uses the `tcg-ek` profile: extended key
-usage tcg-kp-EKCertificate (2.23.133.8.1) (`pkg/ca/profiles.go:564,644`), and
+usage tcg-kp-EKCertificate (2.23.133.8.1) (`pkg/ca/profiles.go:566,646`), and
 the TPM's permanent identifier as an otherName in the subjectAltName
 (`pkg/ca/tcg.go:193`).
 
@@ -616,13 +616,13 @@ it route by route (`RegisterRoutes`):
 | `/api/v1/tenants/{id}/roles`, `/roles/{roleID}` | CRUD | `roles:*` |
 | `/api/v1/tenants/{id}/users`, `/users/{userID}` | CRUD | `users:*` |
 
-`AdminService.ListTenants`, the RPC and MCP form of `GET /api/v1/tenants`, asks
+`AdminService.ListTenants`, the RPC and MCP form of `GET /api/v1/tenants/`, asks
 a tenant-scoped caller for `tenants:list` on every listener. For a system-tenant
 caller the listeners differ:
 
 | Listener | Permission of a system-tenant caller |
 |---|---|
-| the unified xkmsd REST API; the standalone ACME admin server's gRPC and MCP | `tenants:list:cross` |
+| the unified xkmsd REST API; the standalone ACME admin server's gRPC and MCP, when its authorizer is backed by an RBAC client (see [Authorization on the library server](#authorization-on-the-library-server)) | `tenants:list:cross` |
 | the unified xkmsd gRPC (TCP and Unix socket) and MCP | `tenants:list` and `tenants:list:cross` |
 
 The standalone ACME admin server has no REST route that lists tenants.

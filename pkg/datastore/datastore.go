@@ -50,6 +50,9 @@ type Datastore struct {
 	databases sync.Map  // database name -> qrdbsdk.KVStore
 	owned     io.Closer // the node or client Open built; nil for New
 
+	// clustered places every named database on Raft (WithClustered).
+	clustered bool
+
 	// bind derives the context every call into go-qrdb runs on; nil runs it
 	// on the caller's context (WithCallContext).
 	bind qrdbstorage.CallContext
@@ -66,6 +69,10 @@ type Datastore struct {
 //   - "remote" dials an already-running qrdb cluster at
 //     cfg.Datastore.Remote.Address, via DialRemote.
 //
+// Open never builds a clustered node, so it refuses a cfg with
+// cfg.Cluster.Enabled. embeddednode.NewNode builds one; New then takes its
+// client, with WithClustered.
+//
 // The Datastore owns the node or client it built; Close releases it.
 func Open(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*Datastore, error) {
 	if cfg == nil {
@@ -74,6 +81,9 @@ func Open(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*Datast
 	mode := strings.ToLower(strings.TrimSpace(cfg.Datastore.Mode))
 	if mode == "" {
 		mode = "standalone"
+	}
+	if cfg.Cluster.Enabled {
+		return nil, &ErrOpenDatastore{Mode: mode, Err: errOpenClustered}
 	}
 
 	switch mode {
@@ -90,7 +100,8 @@ func Open(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*Datast
 		}
 		// The node is this datastore's own, so its calls run as the node's
 		// service principal, exactly as xkmsd's datastore over its node does.
-		return openDatastore(mode, node.Client(), cfg.Datastore, node, WithCallContext(node.ServiceContext))
+		return openDatastore(mode, node.Client(), cfg.Datastore, node,
+			WithCallContext(node.ServiceContext))
 
 	case "remote":
 		client, err := DialRemote(ctx, cfg.Datastore.Remote)
@@ -181,7 +192,9 @@ func (d *Datastore) HealthCheck(ctx context.Context) qrdbsdk.HealthCheckResult {
 // calls this, never the feature itself.
 //
 // The database is created with cfg.Datastore.Databases' Backend for name
-// when one is configured, and cfg.Datastore.Engine otherwise. Creation and
+// when one is configured, and cfg.Datastore.Engine otherwise. On a clustered
+// node (WithClustered) it is created on Raft, and one recorded on another
+// backend is refused with *ErrDatabaseNotClustered. Creation and
 // scoping go through go-qrdb's Database and DatabaseScoped client
 // capabilities, which every transport implements identically, so this
 // behaves the same in standalone and remote mode.
@@ -203,7 +216,7 @@ func (d *Datastore) DatabaseKVStore(ctx context.Context, name string) (qrdbsdk.K
 	if err != nil {
 		return nil, err
 	}
-	if err := ensureDatabase(callCtx, d.client, d.cfg, name); err != nil {
+	if err := ensureDatabase(callCtx, d.client, d.cfg, d.clustered, name); err != nil {
 		return nil, err
 	}
 	kv, err := d.kvStore(scoped)

@@ -119,9 +119,11 @@ func checkDuplicateLog(logs []LogGroup, log LogGroup) error {
 // for an empty precertDER and for ErrNoEligibleLogs.
 //
 // When ctx ends first, the logs whose SCT was not yet accepted fail with its
-// error. A log whose MaxChainLength is shorter than the precertificate and
-// chain is not sent them and fails with ErrCTSubmissionFailed. The
-// configuration is read once, so a change to it applies to the next call.
+// error. An SCT not verified within SubmissionTimeout does not count, and its
+// log fails with ErrCTSubmissionTimeout. A log whose MaxChainLength is shorter
+// than the precertificate and chain is not sent them and fails with
+// ErrCTSubmissionFailed. The configuration is read once, so a change to it
+// applies to the next call.
 func (p *CTPolicy) Submit(ctx context.Context, precertDER []byte, chain [][]byte, expiry time.Time) (*Submission, error) {
 	if len(precertDER) == 0 {
 		return nil, ErrNilInput
@@ -146,7 +148,7 @@ func (p *CTPolicy) Submit(ctx context.Context, precertDER []byte, chain [][]byte
 		for _, log := range eligibleLogs {
 			submission.Failures = append(submission.Failures, NewCTSubmissionError(log.Name, log.URL, refusal))
 		}
-		return submission, refusal
+		return submission, joinFailures(refusal, submission.Failures)
 	}
 
 	results := p.submitToLogs(ctx, config, precertDER, chain, eligibleLogs)
@@ -201,7 +203,8 @@ func (p *CTPolicy) submitToLogs(ctx context.Context, config PolicyConfig, precer
 
 // submitToLog waits for delay and then for a slot, and submits the
 // precertificate to log within timeout. When ctx ends before the SCT is
-// accepted, the error matches ctx's.
+// accepted, the error matches ctx's. An SCT returned after timeout is
+// ErrCTSubmissionTimeout.
 func (p *CTPolicy) submitToLog(ctx context.Context, slots chan struct{}, delay, timeout time.Duration, precertDER []byte, chain [][]byte, log LogGroup) (*SignedCertificateTimestamp, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -236,8 +239,13 @@ func (p *CTPolicy) submitToLog(ctx context.Context, slots chan struct{}, delay, 
 	defer cancel()
 
 	sct, err := p.submitter.SubmitPrecert(submitCtx, precertDER, chain, log)
+	// Read before ctx's error, so that when ctx is still active only the
+	// log's own deadline can have ended submitCtx.
+	submitErr := submitCtx.Err()
 	ctxErr := ctx.Err()
 	switch {
+	case ctxErr == nil && err == nil && submitErr != nil:
+		return nil, &errs.Joined{Lead: ErrCTSubmissionTimeout, Detail: "accepting the SCT", Cause: submitErr}
 	case ctxErr == nil:
 		return sct, err
 	case err == nil:
@@ -283,13 +291,18 @@ func collectSCTs(results <-chan SCTResult, config PolicyConfig) (*Submission, er
 		violation = ErrNoRFC6962Log
 	}
 	if violation != nil {
-		causes := []error{violation}
-		for _, failure := range submission.Failures {
-			causes = append(causes, failure)
-		}
-		return submission, errors.Join(causes...)
+		return submission, joinFailures(violation, submission.Failures)
 	}
 	return submission, nil
+}
+
+// joinFailures joins refusal with the failure of each log.
+func joinFailures(refusal error, failures []*CTSubmissionError) error {
+	causes := []error{refusal}
+	for _, failure := range failures {
+		causes = append(causes, failure)
+	}
+	return errors.Join(causes...)
 }
 
 // Config returns a copy of the current policy configuration.
