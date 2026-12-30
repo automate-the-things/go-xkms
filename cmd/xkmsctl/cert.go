@@ -420,16 +420,28 @@ func parseChainFile(path string, data []byte) ([]*x509.Certificate, error) {
 	return certs, nil
 }
 
-// pemDataLineLen is the length of a full line of base64 data in a PEM block.
-const pemDataLineLen = 64
+const (
+	// pemDataWordLen is the length from which an unbroken word of base64
+	// characters can be a line of PEM data and not a word of a sentence.
+	pemDataWordLen = 32
+
+	// pemDataLimit is the number of base64 characters in successive words that
+	// is certificate data: two full lines of a PEM block. It is less than any
+	// certificate needs, and more than a SHA-512 digest in base64.
+	pemDataLimit = 128
+)
 
 // holdsOneBlock reports whether text, which pem.Decode consumed to return one
-// block, holds one BEGIN and one END boundary line, and before the BEGIN line
-// no two successive full lines of base64 data. A single such line is allowed:
-// it can be a fingerprint.
+// block, holds one BEGIN and one END boundary line, and no certificate data
+// before the BEGIN line, neither in base64 nor in binary. CR ends a line too:
+// pem.Decode does not see a block written with it.
 func holdsOneBlock(text []byte) bool {
-	var begins, ends, dataLines int
-	for line := range bytes.SplitSeq(text, []byte("\n")) {
+	// Text has no NUL byte. A DER certificate and UTF-16 text do.
+	if bytes.IndexByte(text, 0) >= 0 {
+		return false
+	}
+	var begins, ends, data int
+	for line := range bytes.FieldsFuncSeq(text, func(r rune) bool { return r == '\n' || r == '\r' }) {
 		line = bytes.TrimSpace(line)
 		switch pemBoundaryWord(line) {
 		case "BEGIN":
@@ -437,12 +449,10 @@ func holdsOneBlock(text []byte) bool {
 		case "END":
 			ends++
 		}
-		if begins == 0 && isPEMDataLine(line) {
-			dataLines++
-		} else {
-			dataLines = 0
+		if begins > 0 {
+			continue
 		}
-		if dataLines > 1 {
+		if data = countPEMData(data, line); data >= pemDataLimit {
 			return false
 		}
 	}
@@ -468,17 +478,41 @@ func pemBoundaryWord(line []byte) string {
 	return ""
 }
 
-// isPEMDataLine reports whether line is a full line of base64 data.
-func isPEMDataLine(line []byte) bool {
-	if len(line) != pemDataLineLen {
-		return false
-	}
-	for _, c := range line {
-		if (c < 'A' || c > 'Z') && (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '+' && c != '/' {
-			return false
+// countPEMData adds the base64 characters of line to count, the number that
+// the lines before it ended with, and returns the new number. It stops at
+// pemDataLimit. A word that is no PEM data starts the count again: a short one,
+// or a digest in hexadecimal. So does padding, which ends a base64 value.
+func countPEMData(count int, line []byte) int {
+	for len(line) > 0 {
+		n := bytes.IndexFunc(line, func(r rune) bool { return !isBase64Char(r) })
+		switch n {
+		case 0:
+			if line[0] == '=' {
+				count = 0
+			}
+			line = line[1:]
+			continue
+		case -1:
+			n = len(line)
 		}
+		if n < pemDataWordLen || isHexWord(line[:n]) {
+			count = 0
+		} else if count += n; count >= pemDataLimit {
+			return count
+		}
+		line = line[n:]
 	}
-	return true
+	return count
+}
+
+// isBase64Char reports whether r is in the base64 alphabet, without padding.
+func isBase64Char(r rune) bool {
+	return (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '+' || r == '/'
+}
+
+// isHexWord reports whether word holds hexadecimal digits only.
+func isHexWord(word []byte) bool {
+	return len(bytes.Trim(word, "0123456789abcdefABCDEF")) == 0
 }
 
 // saveChain saves a certificate chain using the SDK client
