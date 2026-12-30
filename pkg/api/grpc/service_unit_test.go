@@ -14,7 +14,6 @@
 package grpc
 
 import (
-	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -84,7 +83,7 @@ func TestService_Health(t *testing.T) {
 	defer xkms.Reset()
 
 	t.Run("returns healthy status", func(t *testing.T) {
-		resp, err := service.Health(context.Background(), &pb.HealthRequest{})
+		resp, err := service.Health(systemCallerCtx(), &pb.HealthRequest{})
 		if err != nil {
 			t.Fatalf("Health failed: %v", err)
 		}
@@ -103,7 +102,7 @@ func TestService_ListBackends(t *testing.T) {
 	defer xkms.Reset()
 
 	t.Run("lists all backends", func(t *testing.T) {
-		resp, err := service.ListBackends(context.Background(), &pb.ListBackendsRequest{})
+		resp, err := service.ListBackends(systemCallerCtx(), &pb.ListBackendsRequest{})
 		if err != nil {
 			t.Fatalf("ListBackends failed: %v", err)
 		}
@@ -136,7 +135,7 @@ func TestService_GetBackendInfo(t *testing.T) {
 	defer xkms.Reset()
 
 	t.Run("returns backend info", func(t *testing.T) {
-		resp, err := service.GetBackendInfo(context.Background(), &pb.GetBackendInfoRequest{
+		resp, err := service.GetBackendInfo(systemCallerCtx(), &pb.GetBackendInfoRequest{
 			Name: "software",
 		})
 		if err != nil {
@@ -152,7 +151,7 @@ func TestService_GetBackendInfo(t *testing.T) {
 	})
 
 	t.Run("returns error for empty name", func(t *testing.T) {
-		_, err := service.GetBackendInfo(context.Background(), &pb.GetBackendInfoRequest{
+		_, err := service.GetBackendInfo(systemCallerCtx(), &pb.GetBackendInfoRequest{
 			Name: "",
 		})
 		if err == nil {
@@ -169,7 +168,7 @@ func TestService_GetBackendInfo(t *testing.T) {
 	})
 
 	t.Run("returns error for unknown backend", func(t *testing.T) {
-		_, err := service.GetBackendInfo(context.Background(), &pb.GetBackendInfoRequest{
+		_, err := service.GetBackendInfo(systemCallerCtx(), &pb.GetBackendInfoRequest{
 			Name: "nonexistent",
 		})
 		if err == nil {
@@ -889,7 +888,7 @@ func TestService_SaveCert(t *testing.T) {
 	certPEM := encodeCertToPEM(cert)
 
 	t.Run("saves certificate", func(t *testing.T) {
-		resp, err := service.SaveCert(context.Background(), &pb.SaveCertRequest{
+		resp, err := service.SaveCert(systemCallerCtx(), &pb.SaveCertRequest{
 			KeyId:   "save-cert-test",
 			CertPem: certPEM,
 		})
@@ -903,7 +902,7 @@ func TestService_SaveCert(t *testing.T) {
 	})
 
 	t.Run("returns error for missing key_id", func(t *testing.T) {
-		_, err := service.SaveCert(context.Background(), &pb.SaveCertRequest{
+		_, err := service.SaveCert(systemCallerCtx(), &pb.SaveCertRequest{
 			CertPem: certPEM,
 		})
 		if err == nil {
@@ -920,7 +919,7 @@ func TestService_SaveCert(t *testing.T) {
 	})
 
 	t.Run("returns error for missing cert_pem", func(t *testing.T) {
-		_, err := service.SaveCert(context.Background(), &pb.SaveCertRequest{
+		_, err := service.SaveCert(systemCallerCtx(), &pb.SaveCertRequest{
 			KeyId: "save-cert-test",
 		})
 		if err == nil {
@@ -937,7 +936,7 @@ func TestService_SaveCert(t *testing.T) {
 	})
 
 	t.Run("returns error for invalid PEM", func(t *testing.T) {
-		_, err := service.SaveCert(context.Background(), &pb.SaveCertRequest{
+		_, err := service.SaveCert(systemCallerCtx(), &pb.SaveCertRequest{
 			KeyId:   "save-cert-test",
 			CertPem: "invalid pem",
 		})
@@ -963,7 +962,7 @@ func TestService_GetCert(t *testing.T) {
 	cert := createTestCertificate(t)
 	certPEM := encodeCertToPEM(cert)
 
-	_, err := service.SaveCert(context.Background(), &pb.SaveCertRequest{
+	_, err := service.SaveCert(systemCallerCtx(), &pb.SaveCertRequest{
 		KeyId:   "get-cert-test",
 		CertPem: certPEM,
 	})
@@ -972,7 +971,7 @@ func TestService_GetCert(t *testing.T) {
 	}
 
 	t.Run("gets certificate", func(t *testing.T) {
-		resp, err := service.GetCert(context.Background(), &pb.GetCertRequest{
+		resp, err := service.GetCert(systemCallerCtx(), &pb.GetCertRequest{
 			KeyId: "get-cert-test",
 		})
 		if err != nil {
@@ -985,7 +984,7 @@ func TestService_GetCert(t *testing.T) {
 	})
 
 	t.Run("returns error for missing key_id", func(t *testing.T) {
-		_, err := service.GetCert(context.Background(), &pb.GetCertRequest{})
+		_, err := service.GetCert(systemCallerCtx(), &pb.GetCertRequest{})
 		if err == nil {
 			t.Fatal("Expected error")
 		}
@@ -1000,7 +999,7 @@ func TestService_GetCert(t *testing.T) {
 	})
 
 	t.Run("returns error for nonexistent certificate", func(t *testing.T) {
-		_, err := service.GetCert(context.Background(), &pb.GetCertRequest{
+		_, err := service.GetCert(systemCallerCtx(), &pb.GetCertRequest{
 			KeyId: "nonexistent-cert",
 		})
 		if err == nil {
@@ -1025,7 +1024,7 @@ func TestService_DeleteCert(t *testing.T) {
 	cert := createTestCertificate(t)
 	certPEM := encodeCertToPEM(cert)
 
-	_, err := service.SaveCert(context.Background(), &pb.SaveCertRequest{
+	_, err := service.SaveCert(systemCallerCtx(), &pb.SaveCertRequest{
 		KeyId:   "delete-cert-test",
 		CertPem: certPEM,
 	})
@@ -1034,7 +1033,7 @@ func TestService_DeleteCert(t *testing.T) {
 	}
 
 	t.Run("deletes certificate", func(t *testing.T) {
-		resp, err := service.DeleteCert(context.Background(), &pb.DeleteCertRequest{
+		resp, err := service.DeleteCert(systemCallerCtx(), &pb.DeleteCertRequest{
 			KeyId: "delete-cert-test",
 		})
 		if err != nil {
@@ -1047,7 +1046,7 @@ func TestService_DeleteCert(t *testing.T) {
 	})
 
 	t.Run("returns error for missing key_id", func(t *testing.T) {
-		_, err := service.DeleteCert(context.Background(), &pb.DeleteCertRequest{})
+		_, err := service.DeleteCert(systemCallerCtx(), &pb.DeleteCertRequest{})
 		if err == nil {
 			t.Fatal("Expected error")
 		}
@@ -1070,7 +1069,7 @@ func TestService_ListCerts(t *testing.T) {
 	cert := createTestCertificate(t)
 	certPEM := encodeCertToPEM(cert)
 
-	_, err := service.SaveCert(context.Background(), &pb.SaveCertRequest{
+	_, err := service.SaveCert(systemCallerCtx(), &pb.SaveCertRequest{
 		KeyId:   "list-cert-test",
 		CertPem: certPEM,
 	})
@@ -1079,7 +1078,7 @@ func TestService_ListCerts(t *testing.T) {
 	}
 
 	t.Run("lists certificates", func(t *testing.T) {
-		resp, err := service.ListCerts(context.Background(), &pb.ListCertsRequest{})
+		resp, err := service.ListCerts(systemCallerCtx(), &pb.ListCertsRequest{})
 		if err != nil {
 			t.Fatalf("ListCerts failed: %v", err)
 		}
@@ -1098,7 +1097,7 @@ func TestService_CertExists(t *testing.T) {
 	cert := createTestCertificate(t)
 	certPEM := encodeCertToPEM(cert)
 
-	_, err := service.SaveCert(context.Background(), &pb.SaveCertRequest{
+	_, err := service.SaveCert(systemCallerCtx(), &pb.SaveCertRequest{
 		KeyId:   "exists-cert-test",
 		CertPem: certPEM,
 	})
@@ -1107,7 +1106,7 @@ func TestService_CertExists(t *testing.T) {
 	}
 
 	t.Run("returns true for existing certificate", func(t *testing.T) {
-		resp, err := service.CertExists(context.Background(), &pb.CertExistsRequest{
+		resp, err := service.CertExists(systemCallerCtx(), &pb.CertExistsRequest{
 			KeyId: "exists-cert-test",
 		})
 		if err != nil {
@@ -1120,7 +1119,7 @@ func TestService_CertExists(t *testing.T) {
 	})
 
 	t.Run("returns false for nonexistent certificate", func(t *testing.T) {
-		resp, err := service.CertExists(context.Background(), &pb.CertExistsRequest{
+		resp, err := service.CertExists(systemCallerCtx(), &pb.CertExistsRequest{
 			KeyId: "nonexistent-cert",
 		})
 		if err != nil {
@@ -1133,7 +1132,7 @@ func TestService_CertExists(t *testing.T) {
 	})
 
 	t.Run("returns error for missing key_id", func(t *testing.T) {
-		_, err := service.CertExists(context.Background(), &pb.CertExistsRequest{})
+		_, err := service.CertExists(systemCallerCtx(), &pb.CertExistsRequest{})
 		if err == nil {
 			t.Fatal("Expected error")
 		}
@@ -1156,7 +1155,7 @@ func TestService_SaveCertChain(t *testing.T) {
 	certPEM := encodeCertToPEM(cert)
 
 	t.Run("saves certificate chain", func(t *testing.T) {
-		resp, err := service.SaveCertChain(context.Background(), &pb.SaveCertChainRequest{
+		resp, err := service.SaveCertChain(systemCallerCtx(), &pb.SaveCertChainRequest{
 			KeyId:        "chain-test",
 			CertChainPem: []string{certPEM},
 		})
@@ -1170,7 +1169,7 @@ func TestService_SaveCertChain(t *testing.T) {
 	})
 
 	t.Run("returns error for missing key_id", func(t *testing.T) {
-		_, err := service.SaveCertChain(context.Background(), &pb.SaveCertChainRequest{
+		_, err := service.SaveCertChain(systemCallerCtx(), &pb.SaveCertChainRequest{
 			CertChainPem: []string{certPEM},
 		})
 		if err == nil {
@@ -1187,7 +1186,7 @@ func TestService_SaveCertChain(t *testing.T) {
 	})
 
 	t.Run("returns error for empty chain", func(t *testing.T) {
-		_, err := service.SaveCertChain(context.Background(), &pb.SaveCertChainRequest{
+		_, err := service.SaveCertChain(systemCallerCtx(), &pb.SaveCertChainRequest{
 			KeyId:        "chain-test",
 			CertChainPem: []string{},
 		})
@@ -1213,7 +1212,7 @@ func TestService_GetCertChain(t *testing.T) {
 	cert := createTestCertificate(t)
 	certPEM := encodeCertToPEM(cert)
 
-	_, err := service.SaveCertChain(context.Background(), &pb.SaveCertChainRequest{
+	_, err := service.SaveCertChain(systemCallerCtx(), &pb.SaveCertChainRequest{
 		KeyId:        "get-chain-test",
 		CertChainPem: []string{certPEM},
 	})
@@ -1222,7 +1221,7 @@ func TestService_GetCertChain(t *testing.T) {
 	}
 
 	t.Run("gets certificate chain", func(t *testing.T) {
-		resp, err := service.GetCertChain(context.Background(), &pb.GetCertChainRequest{
+		resp, err := service.GetCertChain(systemCallerCtx(), &pb.GetCertChainRequest{
 			KeyId: "get-chain-test",
 		})
 		if err != nil {
@@ -1235,7 +1234,7 @@ func TestService_GetCertChain(t *testing.T) {
 	})
 
 	t.Run("returns error for missing key_id", func(t *testing.T) {
-		_, err := service.GetCertChain(context.Background(), &pb.GetCertChainRequest{})
+		_, err := service.GetCertChain(systemCallerCtx(), &pb.GetCertChainRequest{})
 		if err == nil {
 			t.Fatal("Expected error")
 		}
@@ -1250,7 +1249,7 @@ func TestService_GetCertChain(t *testing.T) {
 	})
 
 	t.Run("returns error for nonexistent chain", func(t *testing.T) {
-		_, err := service.GetCertChain(context.Background(), &pb.GetCertChainRequest{
+		_, err := service.GetCertChain(systemCallerCtx(), &pb.GetCertChainRequest{
 			KeyId: "nonexistent-chain",
 		})
 		if err == nil {

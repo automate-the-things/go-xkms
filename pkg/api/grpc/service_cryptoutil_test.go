@@ -14,7 +14,6 @@
 package grpc
 
 import (
-	"context"
 	"crypto/sha256"
 	"testing"
 
@@ -99,7 +98,7 @@ func TestCryptoUtilityRPCs_EndToEnd(t *testing.T) {
 // the caller with their class's code.
 func TestCryptoUtilityRPCs_MapErrors(t *testing.T) {
 	s := keyManagementService(t)
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	tests := []struct {
 		name string

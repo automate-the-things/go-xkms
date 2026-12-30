@@ -281,7 +281,7 @@ func TestDeleteKeyErrorPaths(t *testing.T) {
 	defer xkms.Reset()
 
 	t.Run("returns error for missing key_id", func(t *testing.T) {
-		_, err := service.DeleteKey(context.Background(), &pb.DeleteKeyRequest{
+		_, err := service.DeleteKey(systemCallerCtx(), &pb.DeleteKeyRequest{
 			Backend: "software",
 		})
 		if err == nil {
@@ -297,7 +297,7 @@ func TestDeleteKeyErrorPaths(t *testing.T) {
 	})
 
 	t.Run("returns error for missing backend", func(t *testing.T) {
-		_, err := service.DeleteKey(context.Background(), &pb.DeleteKeyRequest{
+		_, err := service.DeleteKey(systemCallerCtx(), &pb.DeleteKeyRequest{
 			KeyId: "test-key",
 		})
 		if err == nil {
@@ -313,7 +313,7 @@ func TestDeleteKeyErrorPaths(t *testing.T) {
 	})
 
 	t.Run("returns error for non-existent backend", func(t *testing.T) {
-		_, err := service.DeleteKey(context.Background(), &pb.DeleteKeyRequest{
+		_, err := service.DeleteKey(systemCallerCtx(), &pb.DeleteKeyRequest{
 			KeyId:   "test-key",
 			Backend: "non-existent-backend",
 		})
@@ -330,7 +330,7 @@ func TestDeleteKeyErrorPaths(t *testing.T) {
 	})
 
 	t.Run("returns error for non-existent key", func(t *testing.T) {
-		_, err := service.DeleteKey(context.Background(), &pb.DeleteKeyRequest{
+		_, err := service.DeleteKey(systemCallerCtx(), &pb.DeleteKeyRequest{
 			KeyId:   "non-existent-key",
 			Backend: "software",
 		})
@@ -353,7 +353,7 @@ func TestRotateKeyErrorPaths(t *testing.T) {
 	defer xkms.Reset()
 
 	t.Run("returns error for missing key_id", func(t *testing.T) {
-		_, err := service.RotateKey(context.Background(), &pb.RotateKeyRequest{
+		_, err := service.RotateKey(systemCallerCtx(), &pb.RotateKeyRequest{
 			Backend: "software",
 		})
 		if err == nil {
@@ -369,7 +369,7 @@ func TestRotateKeyErrorPaths(t *testing.T) {
 	})
 
 	t.Run("returns error for missing backend", func(t *testing.T) {
-		_, err := service.RotateKey(context.Background(), &pb.RotateKeyRequest{
+		_, err := service.RotateKey(systemCallerCtx(), &pb.RotateKeyRequest{
 			KeyId: "test-key",
 		})
 		if err == nil {
@@ -385,7 +385,7 @@ func TestRotateKeyErrorPaths(t *testing.T) {
 	})
 
 	t.Run("returns error for non-existent backend", func(t *testing.T) {
-		_, err := service.RotateKey(context.Background(), &pb.RotateKeyRequest{
+		_, err := service.RotateKey(systemCallerCtx(), &pb.RotateKeyRequest{
 			KeyId:   "test-key",
 			Backend: "non-existent-backend",
 		})
@@ -402,7 +402,7 @@ func TestRotateKeyErrorPaths(t *testing.T) {
 	})
 
 	t.Run("returns error for non-existent key", func(t *testing.T) {
-		_, err := service.RotateKey(context.Background(), &pb.RotateKeyRequest{
+		_, err := service.RotateKey(systemCallerCtx(), &pb.RotateKeyRequest{
 			KeyId:   "non-existent-key",
 			Backend: "software",
 		})
@@ -425,7 +425,7 @@ func TestSaveCertErrorPaths(t *testing.T) {
 	defer xkms.Reset()
 
 	t.Run("returns error for missing key_id", func(t *testing.T) {
-		_, err := service.SaveCert(context.Background(), &pb.SaveCertRequest{
+		_, err := service.SaveCert(systemCallerCtx(), &pb.SaveCertRequest{
 			CertPem: "cert-pem-data",
 		})
 		if err == nil {
@@ -441,7 +441,7 @@ func TestSaveCertErrorPaths(t *testing.T) {
 	})
 
 	t.Run("returns error for missing cert_pem", func(t *testing.T) {
-		_, err := service.SaveCert(context.Background(), &pb.SaveCertRequest{
+		_, err := service.SaveCert(systemCallerCtx(), &pb.SaveCertRequest{
 			KeyId: "test-key",
 		})
 		if err == nil {
@@ -457,7 +457,7 @@ func TestSaveCertErrorPaths(t *testing.T) {
 	})
 
 	t.Run("returns error for invalid cert PEM", func(t *testing.T) {
-		_, err := service.SaveCert(context.Background(), &pb.SaveCertRequest{
+		_, err := service.SaveCert(systemCallerCtx(), &pb.SaveCertRequest{
 			KeyId:   "test-key",
 			CertPem: "invalid-cert-pem",
 		})
@@ -480,7 +480,7 @@ func TestGetCertErrorPaths(t *testing.T) {
 	defer xkms.Reset()
 
 	t.Run("returns error for missing key_id", func(t *testing.T) {
-		_, err := service.GetCert(context.Background(), &pb.GetCertRequest{})
+		_, err := service.GetCert(systemCallerCtx(), &pb.GetCertRequest{})
 		if err == nil {
 			t.Fatal("Expected error for missing key_id")
 		}
@@ -494,7 +494,7 @@ func TestGetCertErrorPaths(t *testing.T) {
 	})
 
 	t.Run("returns error for non-existent cert", func(t *testing.T) {
-		_, err := service.GetCert(context.Background(), &pb.GetCertRequest{
+		_, err := service.GetCert(systemCallerCtx(), &pb.GetCertRequest{
 			KeyId: "non-existent-cert",
 		})
 		if err == nil {
@@ -516,7 +516,7 @@ func TestDeleteCertErrorPaths(t *testing.T) {
 	defer xkms.Reset()
 
 	t.Run("returns error for missing key_id", func(t *testing.T) {
-		_, err := service.DeleteCert(context.Background(), &pb.DeleteCertRequest{})
+		_, err := service.DeleteCert(systemCallerCtx(), &pb.DeleteCertRequest{})
 		if err == nil {
 			t.Fatal("Expected error for missing key_id")
 		}
@@ -530,7 +530,7 @@ func TestDeleteCertErrorPaths(t *testing.T) {
 	})
 
 	t.Run("returns error for non-existent cert", func(t *testing.T) {
-		_, err := service.DeleteCert(context.Background(), &pb.DeleteCertRequest{
+		_, err := service.DeleteCert(systemCallerCtx(), &pb.DeleteCertRequest{
 			KeyId: "non-existent-cert",
 		})
 		if err == nil {
@@ -553,7 +553,7 @@ func TestSaveCertChainErrorPaths(t *testing.T) {
 	defer xkms.Reset()
 
 	t.Run("returns error for missing key_id", func(t *testing.T) {
-		_, err := service.SaveCertChain(context.Background(), &pb.SaveCertChainRequest{
+		_, err := service.SaveCertChain(systemCallerCtx(), &pb.SaveCertChainRequest{
 			CertChainPem: []string{"cert-pem"},
 		})
 		if err == nil {
@@ -569,7 +569,7 @@ func TestSaveCertChainErrorPaths(t *testing.T) {
 	})
 
 	t.Run("returns error for empty cert_chain_pem", func(t *testing.T) {
-		_, err := service.SaveCertChain(context.Background(), &pb.SaveCertChainRequest{
+		_, err := service.SaveCertChain(systemCallerCtx(), &pb.SaveCertChainRequest{
 			KeyId:        "test-key",
 			CertChainPem: []string{},
 		})
@@ -586,7 +586,7 @@ func TestSaveCertChainErrorPaths(t *testing.T) {
 	})
 
 	t.Run("returns error for invalid cert in chain", func(t *testing.T) {
-		_, err := service.SaveCertChain(context.Background(), &pb.SaveCertChainRequest{
+		_, err := service.SaveCertChain(systemCallerCtx(), &pb.SaveCertChainRequest{
 			KeyId:        "test-key",
 			CertChainPem: []string{"invalid-cert-pem"},
 		})
@@ -609,7 +609,7 @@ func TestGetCertChainErrorPaths(t *testing.T) {
 	defer xkms.Reset()
 
 	t.Run("returns error for missing key_id", func(t *testing.T) {
-		_, err := service.GetCertChain(context.Background(), &pb.GetCertChainRequest{})
+		_, err := service.GetCertChain(systemCallerCtx(), &pb.GetCertChainRequest{})
 		if err == nil {
 			t.Fatal("Expected error for missing key_id")
 		}
@@ -623,7 +623,7 @@ func TestGetCertChainErrorPaths(t *testing.T) {
 	})
 
 	t.Run("returns error for non-existent cert chain", func(t *testing.T) {
-		_, err := service.GetCertChain(context.Background(), &pb.GetCertChainRequest{
+		_, err := service.GetCertChain(systemCallerCtx(), &pb.GetCertChainRequest{
 			KeyId: "non-existent-chain",
 		})
 		if err == nil {
@@ -645,7 +645,7 @@ func TestGetTLSCertificateErrorPaths(t *testing.T) {
 	defer xkms.Reset()
 
 	t.Run("returns error for missing key_id", func(t *testing.T) {
-		_, err := service.GetTLSCertificate(context.Background(), &pb.GetTLSCertificateRequest{
+		_, err := service.GetTLSCertificate(systemCallerCtx(), &pb.GetTLSCertificateRequest{
 			Backend: "software",
 		})
 		if err == nil {
@@ -661,7 +661,7 @@ func TestGetTLSCertificateErrorPaths(t *testing.T) {
 	})
 
 	t.Run("returns error for missing backend", func(t *testing.T) {
-		_, err := service.GetTLSCertificate(context.Background(), &pb.GetTLSCertificateRequest{
+		_, err := service.GetTLSCertificate(systemCallerCtx(), &pb.GetTLSCertificateRequest{
 			KeyId: "test-key",
 		})
 		if err == nil {
@@ -677,7 +677,7 @@ func TestGetTLSCertificateErrorPaths(t *testing.T) {
 	})
 
 	t.Run("returns error for non-existent backend", func(t *testing.T) {
-		_, err := service.GetTLSCertificate(context.Background(), &pb.GetTLSCertificateRequest{
+		_, err := service.GetTLSCertificate(systemCallerCtx(), &pb.GetTLSCertificateRequest{
 			KeyId:   "test-key",
 			Backend: "non-existent-backend",
 		})
@@ -703,7 +703,7 @@ func TestListCertsWithCertsGaps(t *testing.T) {
 	cert := createFinalGapsTestCert(t)
 	certPEM := encodeCertToPEM(cert)
 
-	_, err := service.SaveCert(context.Background(), &pb.SaveCertRequest{
+	_, err := service.SaveCert(systemCallerCtx(), &pb.SaveCertRequest{
 		KeyId:   "list-certs-test-1",
 		CertPem: certPEM,
 	})
@@ -711,7 +711,7 @@ func TestListCertsWithCertsGaps(t *testing.T) {
 		t.Fatalf("SaveCert failed: %v", err)
 	}
 
-	_, err = service.SaveCert(context.Background(), &pb.SaveCertRequest{
+	_, err = service.SaveCert(systemCallerCtx(), &pb.SaveCertRequest{
 		KeyId:   "list-certs-test-2",
 		CertPem: certPEM,
 	})
@@ -720,7 +720,7 @@ func TestListCertsWithCertsGaps(t *testing.T) {
 	}
 
 	// Now list certs
-	resp, err := service.ListCerts(context.Background(), &pb.ListCertsRequest{})
+	resp, err := service.ListCerts(systemCallerCtx(), &pb.ListCertsRequest{})
 	if err != nil {
 		t.Fatalf("ListCerts failed: %v", err)
 	}
@@ -739,7 +739,7 @@ func TestCertExistsAfterSave(t *testing.T) {
 	cert := createFinalGapsTestCert(t)
 	certPEM := encodeCertToPEM(cert)
 
-	_, err := service.SaveCert(context.Background(), &pb.SaveCertRequest{
+	_, err := service.SaveCert(systemCallerCtx(), &pb.SaveCertRequest{
 		KeyId:   "cert-exists-test",
 		CertPem: certPEM,
 	})
@@ -748,7 +748,7 @@ func TestCertExistsAfterSave(t *testing.T) {
 	}
 
 	// Now check if it exists
-	resp, err := service.CertExists(context.Background(), &pb.CertExistsRequest{
+	resp, err := service.CertExists(systemCallerCtx(), &pb.CertExistsRequest{
 		KeyId: "cert-exists-test",
 	})
 	if err != nil {
@@ -766,7 +766,7 @@ func TestGetKeyErrorPaths(t *testing.T) {
 	defer xkms.Reset()
 
 	t.Run("returns error for missing key_id", func(t *testing.T) {
-		_, err := service.GetKey(context.Background(), &pb.GetKeyRequest{
+		_, err := service.GetKey(systemCallerCtx(), &pb.GetKeyRequest{
 			Backend: "software",
 		})
 		if err == nil {
@@ -782,7 +782,7 @@ func TestGetKeyErrorPaths(t *testing.T) {
 	})
 
 	t.Run("returns error for missing backend", func(t *testing.T) {
-		_, err := service.GetKey(context.Background(), &pb.GetKeyRequest{
+		_, err := service.GetKey(systemCallerCtx(), &pb.GetKeyRequest{
 			KeyId: "test-key",
 		})
 		if err == nil {
@@ -798,7 +798,7 @@ func TestGetKeyErrorPaths(t *testing.T) {
 	})
 
 	t.Run("returns error for non-existent backend", func(t *testing.T) {
-		_, err := service.GetKey(context.Background(), &pb.GetKeyRequest{
+		_, err := service.GetKey(systemCallerCtx(), &pb.GetKeyRequest{
 			KeyId:   "test-key",
 			Backend: "non-existent-backend",
 		})
@@ -821,7 +821,7 @@ func TestListKeysErrorPaths(t *testing.T) {
 	defer xkms.Reset()
 
 	t.Run("returns error for missing backend", func(t *testing.T) {
-		_, err := service.ListKeys(context.Background(), &pb.ListKeysRequest{})
+		_, err := service.ListKeys(systemCallerCtx(), &pb.ListKeysRequest{})
 		if err == nil {
 			t.Fatal("Expected error for missing backend")
 		}
@@ -835,7 +835,7 @@ func TestListKeysErrorPaths(t *testing.T) {
 	})
 
 	t.Run("returns error for non-existent backend", func(t *testing.T) {
-		_, err := service.ListKeys(context.Background(), &pb.ListKeysRequest{
+		_, err := service.ListKeys(systemCallerCtx(), &pb.ListKeysRequest{
 			Backend: "non-existent-backend",
 		})
 		if err == nil {
@@ -857,7 +857,7 @@ func TestGenerateKeyErrorPaths(t *testing.T) {
 	defer xkms.Reset()
 
 	t.Run("returns error for missing key_id", func(t *testing.T) {
-		_, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+		_, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 			Backend: "software",
 			KeyType: "rsa", Algorithm: "rsa",
 		})
@@ -874,7 +874,7 @@ func TestGenerateKeyErrorPaths(t *testing.T) {
 	})
 
 	t.Run("returns error for missing backend", func(t *testing.T) {
-		_, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+		_, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 			KeyId:   "test-key",
 			KeyType: "rsa", Algorithm: "rsa",
 		})
@@ -891,7 +891,7 @@ func TestGenerateKeyErrorPaths(t *testing.T) {
 	})
 
 	t.Run("returns error for missing key_type", func(t *testing.T) {
-		_, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+		_, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 			KeyId:   "test-key",
 			Backend: "software",
 		})
@@ -908,7 +908,7 @@ func TestGenerateKeyErrorPaths(t *testing.T) {
 	})
 
 	t.Run("returns error for unsupported algorithm", func(t *testing.T) {
-		_, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+		_, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 			KeyId:   "test-key",
 			Backend: "software",
 			KeyType: "unsupported-algo", Algorithm: "unsupported-algo",
@@ -926,7 +926,7 @@ func TestGenerateKeyErrorPaths(t *testing.T) {
 	})
 
 	t.Run("returns error for invalid ECDSA curve", func(t *testing.T) {
-		_, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+		_, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 			KeyId:   "invalid-curve-key",
 			Backend: "software",
 			KeyType: "ecdsa", Algorithm: "ecdsa",
@@ -945,7 +945,7 @@ func TestGenerateKeyErrorPaths(t *testing.T) {
 	})
 
 	t.Run("returns error for invalid symmetric key size", func(t *testing.T) {
-		_, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+		_, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 			KeyId:     "invalid-sym-key",
 			Backend:   "software",
 			KeyType:   "symmetric",
@@ -971,7 +971,7 @@ func TestEncryptErrorPaths(t *testing.T) {
 	defer xkms.Reset()
 
 	t.Run("returns error for missing key_id", func(t *testing.T) {
-		_, err := service.Encrypt(context.Background(), &pb.EncryptRequest{
+		_, err := service.Encrypt(systemCallerCtx(), &pb.EncryptRequest{
 			Backend:   "software",
 			Plaintext: []byte("test data"),
 		})
@@ -988,7 +988,7 @@ func TestEncryptErrorPaths(t *testing.T) {
 	})
 
 	t.Run("returns error for missing backend", func(t *testing.T) {
-		_, err := service.Encrypt(context.Background(), &pb.EncryptRequest{
+		_, err := service.Encrypt(systemCallerCtx(), &pb.EncryptRequest{
 			KeyId:     "test-key",
 			Plaintext: []byte("test data"),
 		})
@@ -1005,7 +1005,7 @@ func TestEncryptErrorPaths(t *testing.T) {
 	})
 
 	t.Run("returns error for missing plaintext", func(t *testing.T) {
-		_, err := service.Encrypt(context.Background(), &pb.EncryptRequest{
+		_, err := service.Encrypt(systemCallerCtx(), &pb.EncryptRequest{
 			KeyId:   "test-key",
 			Backend: "software",
 		})
@@ -1022,7 +1022,7 @@ func TestEncryptErrorPaths(t *testing.T) {
 	})
 
 	t.Run("returns error for non-existent key", func(t *testing.T) {
-		_, err := service.Encrypt(context.Background(), &pb.EncryptRequest{
+		_, err := service.Encrypt(systemCallerCtx(), &pb.EncryptRequest{
 			KeyId:     "non-existent-key",
 			Backend:   "software",
 			Plaintext: []byte("test data"),
@@ -1046,7 +1046,7 @@ func TestDecryptErrorPaths(t *testing.T) {
 	defer xkms.Reset()
 
 	t.Run("returns error for missing key_id", func(t *testing.T) {
-		_, err := service.Decrypt(context.Background(), &pb.DecryptRequest{
+		_, err := service.Decrypt(systemCallerCtx(), &pb.DecryptRequest{
 			Backend:    "software",
 			Ciphertext: []byte("encrypted"),
 		})
@@ -1063,7 +1063,7 @@ func TestDecryptErrorPaths(t *testing.T) {
 	})
 
 	t.Run("returns error for missing backend", func(t *testing.T) {
-		_, err := service.Decrypt(context.Background(), &pb.DecryptRequest{
+		_, err := service.Decrypt(systemCallerCtx(), &pb.DecryptRequest{
 			KeyId:      "test-key",
 			Ciphertext: []byte("encrypted"),
 		})
@@ -1080,7 +1080,7 @@ func TestDecryptErrorPaths(t *testing.T) {
 	})
 
 	t.Run("returns error for missing ciphertext", func(t *testing.T) {
-		_, err := service.Decrypt(context.Background(), &pb.DecryptRequest{
+		_, err := service.Decrypt(systemCallerCtx(), &pb.DecryptRequest{
 			KeyId:   "test-key",
 			Backend: "software",
 		})
@@ -1286,7 +1286,7 @@ func TestAuthenticationStreamInterceptorWithMissingMetadata(t *testing.T) {
 	}
 
 	// Context without metadata
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	stream := &mockStreamServerStream{ctx: ctx}
 	info := &grpc.StreamServerInfo{
 		FullMethod: "/test.Service/Method",
@@ -1392,7 +1392,7 @@ func TestCertExistsWithMissingKeyId(t *testing.T) {
 	service := setupFinalGapsTest(t)
 	defer xkms.Reset()
 
-	_, err := service.CertExists(context.Background(), &pb.CertExistsRequest{
+	_, err := service.CertExists(systemCallerCtx(), &pb.CertExistsRequest{
 		KeyId: "", // Missing key_id
 	})
 	if err == nil {
@@ -1710,7 +1710,7 @@ func TestDeleteCertAfterSave(t *testing.T) {
 	cert := createFinalGapsTestCert(t)
 	certPEM := encodeCertToPEM(cert)
 
-	_, err := service.SaveCert(context.Background(), &pb.SaveCertRequest{
+	_, err := service.SaveCert(systemCallerCtx(), &pb.SaveCertRequest{
 		KeyId:   "delete-cert-test",
 		CertPem: certPEM,
 	})
@@ -1719,7 +1719,7 @@ func TestDeleteCertAfterSave(t *testing.T) {
 	}
 
 	// Verify it exists
-	existsResp, err := service.CertExists(context.Background(), &pb.CertExistsRequest{
+	existsResp, err := service.CertExists(systemCallerCtx(), &pb.CertExistsRequest{
 		KeyId: "delete-cert-test",
 	})
 	if err != nil {
@@ -1730,7 +1730,7 @@ func TestDeleteCertAfterSave(t *testing.T) {
 	}
 
 	// Delete the cert
-	deleteResp, err := service.DeleteCert(context.Background(), &pb.DeleteCertRequest{
+	deleteResp, err := service.DeleteCert(systemCallerCtx(), &pb.DeleteCertRequest{
 		KeyId: "delete-cert-test",
 	})
 	if err != nil {
@@ -2024,7 +2024,7 @@ func TestSaveCertWithBackendLookup(t *testing.T) {
 	certPEM := encodeCertToPEM(cert)
 
 	// Save cert - this tests the backend lookup path
-	resp, err := service.SaveCert(context.Background(), &pb.SaveCertRequest{
+	resp, err := service.SaveCert(systemCallerCtx(), &pb.SaveCertRequest{
 		KeyId:   "backend-lookup-cert-test",
 		CertPem: certPEM,
 	})
@@ -2042,7 +2042,7 @@ func TestGetKeyNonExistent(t *testing.T) {
 	service := setupFinalGapsTest(t)
 	defer xkms.Reset()
 
-	_, err := service.GetKey(context.Background(), &pb.GetKeyRequest{
+	_, err := service.GetKey(systemCallerCtx(), &pb.GetKeyRequest{
 		KeyId:   "non-existent-key-get",
 		Backend: "software",
 	})

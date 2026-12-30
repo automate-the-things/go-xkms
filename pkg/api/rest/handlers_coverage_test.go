@@ -57,7 +57,7 @@ func TestDecryptHandler_AsymmetricSuccess(t *testing.T) {
 
 	// The padding has to be stated; an unnamed padding is PKCS#1 v1.5.
 	body, _ := json.Marshal(DecryptRequest{Ciphertext: ciphertext, Padding: "oaep", Hash: "SHA-256"})
-	req := httptest.NewRequest(http.MethodPost,
+	req := systemCallerRequest(http.MethodPost,
 		"/api/v1/keys/decrypt-key/decrypt?backend=test-backend",
 		strings.NewReader(string(body)))
 	w := httptest.NewRecorder()
@@ -80,7 +80,7 @@ func TestDecryptHandler_DecryptionFailure(t *testing.T) {
 	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/decrypt", ctx.DecryptHandler)
 
 	body, _ := json.Marshal(DecryptRequest{Ciphertext: []byte("not-valid-ciphertext")})
-	req := httptest.NewRequest(http.MethodPost,
+	req := systemCallerRequest(http.MethodPost,
 		"/api/v1/keys/key1/decrypt?backend=test-backend",
 		strings.NewReader(string(body)))
 	w := httptest.NewRecorder()
@@ -101,7 +101,7 @@ func TestGetCertHandler_Success(t *testing.T) {
 
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodGet, "/api/v1/keys/{id}/cert", ctx.GetCertHandler)
-	req := httptest.NewRequest(http.MethodGet,
+	req := systemCallerRequest(http.MethodGet,
 		"/api/v1/keys/cert-key/cert?backend=test-backend", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
@@ -115,7 +115,7 @@ func TestGetCertHandler_Success(t *testing.T) {
 
 func TestGetCertHandler_MissingKeyID(t *testing.T) {
 	ctx := newTestHandlerContext()
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/keys//cert?backend=test", nil)
+	req := systemCallerRequest(http.MethodGet, "/api/v1/keys//cert?backend=test", nil)
 	w := httptest.NewRecorder()
 	ctx.GetCertHandler(w, req)
 	assert.Equal(t, http.StatusBadRequest, w.Code)
@@ -124,7 +124,7 @@ func TestGetCertHandler_MissingKeyID(t *testing.T) {
 func TestGetCertHandler_MissingBackend(t *testing.T) {
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodGet, "/api/v1/keys/{id}/cert", ctx.GetCertHandler)
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/keys/test/cert", nil)
+	req := systemCallerRequest(http.MethodGet, "/api/v1/keys/test/cert", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusBadRequest, w.Code)
@@ -134,7 +134,7 @@ func TestGetCertHandler_CertNotFound(t *testing.T) {
 	setupTestService(t, "test-backend")
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodGet, "/api/v1/keys/{id}/cert", ctx.GetCertHandler)
-	req := httptest.NewRequest(http.MethodGet,
+	req := systemCallerRequest(http.MethodGet,
 		"/api/v1/keys/nonexistent/cert?backend=test-backend", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
@@ -155,7 +155,7 @@ func TestCertExistsHandler_Exists(t *testing.T) {
 
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodHead, "/api/v1/keys/{id}/cert", ctx.CertExistsHandler)
-	req := httptest.NewRequest(http.MethodHead,
+	req := systemCallerRequest(http.MethodHead,
 		"/api/v1/keys/cert-key/cert?backend=test-backend", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
@@ -166,7 +166,7 @@ func TestCertExistsHandler_NotExists(t *testing.T) {
 	setupTestService(t, "test-backend")
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodHead, "/api/v1/keys/{id}/cert", ctx.CertExistsHandler)
-	req := httptest.NewRequest(http.MethodHead,
+	req := systemCallerRequest(http.MethodHead,
 		"/api/v1/keys/nonexistent/cert?backend=test-backend", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
@@ -176,7 +176,7 @@ func TestCertExistsHandler_NotExists(t *testing.T) {
 
 func TestCertExistsHandler_MissingKeyID(t *testing.T) {
 	ctx := newTestHandlerContext()
-	req := httptest.NewRequest(http.MethodHead, "/api/v1/keys//cert?backend=test", nil)
+	req := systemCallerRequest(http.MethodHead, "/api/v1/keys//cert?backend=test", nil)
 	w := httptest.NewRecorder()
 	ctx.CertExistsHandler(w, req)
 	assert.Equal(t, http.StatusBadRequest, w.Code)
@@ -185,7 +185,7 @@ func TestCertExistsHandler_MissingKeyID(t *testing.T) {
 func TestCertExistsHandler_MissingBackend(t *testing.T) {
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodHead, "/api/v1/keys/{id}/cert", ctx.CertExistsHandler)
-	req := httptest.NewRequest(http.MethodHead, "/api/v1/keys/test/cert", nil)
+	req := systemCallerRequest(http.MethodHead, "/api/v1/keys/test/cert", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusBadRequest, w.Code)
@@ -195,7 +195,7 @@ func TestCertExistsHandler_MissingBackend(t *testing.T) {
 
 func TestGetTLSCertificateHandler_MissingKeyID(t *testing.T) {
 	ctx := newTestHandlerContext()
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/keys//tls-cert?backend=test", nil)
+	req := systemCallerRequest(http.MethodGet, "/api/v1/keys//tls-cert?backend=test", nil)
 	w := httptest.NewRecorder()
 	ctx.GetTLSCertificateHandler(w, req)
 	assert.Equal(t, http.StatusBadRequest, w.Code)
@@ -204,7 +204,7 @@ func TestGetTLSCertificateHandler_MissingKeyID(t *testing.T) {
 func TestGetTLSCertificateHandler_MissingBackend(t *testing.T) {
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodGet, "/api/v1/keys/{id}/tls-cert", ctx.GetTLSCertificateHandler)
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/keys/test/tls-cert", nil)
+	req := systemCallerRequest(http.MethodGet, "/api/v1/keys/test/tls-cert", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusBadRequest, w.Code)
@@ -214,7 +214,7 @@ func TestGetTLSCertificateHandler_BackendNotFound(t *testing.T) {
 	setupTestService(t, "test-backend")
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodGet, "/api/v1/keys/{id}/tls-cert", ctx.GetTLSCertificateHandler)
-	req := httptest.NewRequest(http.MethodGet,
+	req := systemCallerRequest(http.MethodGet,
 		"/api/v1/keys/test/tls-cert?backend=nonexistent", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
@@ -225,7 +225,7 @@ func TestGetTLSCertificateHandler_KeyNotFound(t *testing.T) {
 	setupTestService(t, "test-backend")
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodGet, "/api/v1/keys/{id}/tls-cert", ctx.GetTLSCertificateHandler)
-	req := httptest.NewRequest(http.MethodGet,
+	req := systemCallerRequest(http.MethodGet,
 		"/api/v1/keys/nonexistent/tls-cert?backend=test-backend", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
@@ -240,7 +240,7 @@ func TestGetTLSCertificateHandler_NoCert(t *testing.T) {
 
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodGet, "/api/v1/keys/{id}/tls-cert", ctx.GetTLSCertificateHandler)
-	req := httptest.NewRequest(http.MethodGet,
+	req := systemCallerRequest(http.MethodGet,
 		"/api/v1/keys/no-cert/tls-cert?backend=test-backend", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
@@ -260,7 +260,7 @@ func TestSignHandler_Success(t *testing.T) {
 
 	data := base64.StdEncoding.EncodeToString([]byte("data to sign"))
 	body := `{"data":"` + data + `"}`
-	req := httptest.NewRequest(http.MethodPost,
+	req := systemCallerRequest(http.MethodPost,
 		"/api/v1/keys/sign-key/sign?backend=test-backend",
 		strings.NewReader(body))
 	w := httptest.NewRecorder()
@@ -319,7 +319,7 @@ func TestEncryptAsymHandler_Success(t *testing.T) {
 	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/encrypt-asym", ctx.EncryptAsymHandler)
 
 	body, _ := json.Marshal(EncryptAsymRequest{Plaintext: []byte("secret data")})
-	req := httptest.NewRequest(http.MethodPost,
+	req := systemCallerRequest(http.MethodPost,
 		"/api/v1/keys/rsa-key/encrypt-asym?backend=test-backend",
 		strings.NewReader(string(body)))
 	w := httptest.NewRecorder()
@@ -341,7 +341,7 @@ func TestEncryptAsymHandler_NonRSAKey(t *testing.T) {
 	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/encrypt-asym", ctx.EncryptAsymHandler)
 
 	body, _ := json.Marshal(EncryptAsymRequest{Plaintext: []byte("data")})
-	req := httptest.NewRequest(http.MethodPost,
+	req := systemCallerRequest(http.MethodPost,
 		"/api/v1/keys/ec-key/encrypt-asym?backend=test-backend",
 		strings.NewReader(string(body)))
 	w := httptest.NewRecorder()
@@ -364,7 +364,7 @@ func TestSaveCertChainHandler_Success(t *testing.T) {
 	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/cert-chain", ctx.SaveCertChainHandler)
 
 	body, _ := json.Marshal(SaveCertChainRequest{CertChainPEM: []string{string(certPEM)}})
-	req := httptest.NewRequest(http.MethodPost,
+	req := systemCallerRequest(http.MethodPost,
 		"/api/v1/keys/chain-key/cert-chain?backend=test-backend",
 		strings.NewReader(string(body)))
 	w := httptest.NewRecorder()
@@ -383,7 +383,7 @@ func TestDeleteKeyHandler_Success(t *testing.T) {
 
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodDelete, "/api/v1/keys/{id}", ctx.DeleteKeyHandler)
-	req := httptest.NewRequest(http.MethodDelete,
+	req := systemCallerRequest(http.MethodDelete,
 		"/api/v1/keys/del-key?backend=test-backend", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
@@ -394,7 +394,7 @@ func TestDeleteKeyHandler_NotFound(t *testing.T) {
 	setupTestService(t, "test-backend")
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodDelete, "/api/v1/keys/{id}", ctx.DeleteKeyHandler)
-	req := httptest.NewRequest(http.MethodDelete,
+	req := systemCallerRequest(http.MethodDelete,
 		"/api/v1/keys/nonexistent?backend=test-backend", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
@@ -413,7 +413,7 @@ func TestVerifyHandler_Success(t *testing.T) {
 	signRouter := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/sign", ctx.SignHandler)
 
 	signBody, _ := json.Marshal(SignRequest{Data: []byte("data to verify")})
-	signReq := httptest.NewRequest(http.MethodPost,
+	signReq := systemCallerRequest(http.MethodPost,
 		"/api/v1/keys/verify-key/sign?backend=test-backend",
 		strings.NewReader(string(signBody)))
 	signW := httptest.NewRecorder()
@@ -428,7 +428,7 @@ func TestVerifyHandler_Success(t *testing.T) {
 		Data:      []byte("data to verify"),
 		Signature: signResp.Signature,
 	})
-	verifyReq := httptest.NewRequest(http.MethodPost,
+	verifyReq := systemCallerRequest(http.MethodPost,
 		"/api/v1/keys/verify-key/verify?backend=test-backend",
 		strings.NewReader(string(verifyBody)))
 	verifyW := httptest.NewRecorder()
@@ -444,7 +444,7 @@ func TestVerifyHandler_Success(t *testing.T) {
 
 func TestGetCertChainHandler_MissingKeyID(t *testing.T) {
 	ctx := newTestHandlerContext()
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/keys//cert-chain?backend=test", nil)
+	req := systemCallerRequest(http.MethodGet, "/api/v1/keys//cert-chain?backend=test", nil)
 	w := httptest.NewRecorder()
 	ctx.GetCertChainHandler(w, req)
 	assert.Equal(t, http.StatusBadRequest, w.Code)
@@ -453,7 +453,7 @@ func TestGetCertChainHandler_MissingKeyID(t *testing.T) {
 func TestGetCertChainHandler_MissingBackend(t *testing.T) {
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodGet, "/api/v1/keys/{id}/cert-chain", ctx.GetCertChainHandler)
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/keys/test/cert-chain", nil)
+	req := systemCallerRequest(http.MethodGet, "/api/v1/keys/test/cert-chain", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusBadRequest, w.Code)
@@ -463,7 +463,7 @@ func TestGetCertChainHandler_BackendNotFound(t *testing.T) {
 	setupTestService(t, "test-backend")
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodGet, "/api/v1/keys/{id}/cert-chain", ctx.GetCertChainHandler)
-	req := httptest.NewRequest(http.MethodGet,
+	req := systemCallerRequest(http.MethodGet,
 		"/api/v1/keys/test/cert-chain?backend=nonexistent", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)

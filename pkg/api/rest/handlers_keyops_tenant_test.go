@@ -145,6 +145,7 @@ func TestKeyOpsHandlers_AcceptRequestWithoutTenantField(t *testing.T) {
 
 	req := tenantIdentityRequest(t, http.MethodPost, "/api/v1/attest",
 		&transport.AttestKeyRequest{Backend: "hardware", KeyID: "idevid"}, "")
+	req = req.WithContext(systemCallerCtx())
 	w := httptest.NewRecorder()
 	h.AttestKeyHandler(w, req)
 
@@ -224,9 +225,15 @@ func TestExportKeyMaterialHandler_UsesAuthenticatedTenant(t *testing.T) {
 	assert.NotEqual(t, http.StatusOK, foreign.Code,
 		"another tenant must not export this key's material")
 
-	// Positive control: an unauthenticated caller still reaches the
-	// untenanted key, so single-tenant deployments are unaffected.
-	untenanted := export("plain-aes", "")
+	// A request with no caller identity is refused, never read as the
+	// platform scope (#2664).
+	anonymous := export("plain-aes", "")
+	assert.Equal(t, http.StatusUnauthorized, anonymous.Code, anonymous.Body.String())
+
+	// Positive control: the platform caller reaches the untenanted key.
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/plain-aes/export-material?backend=hardware", nil)
+	untenanted := httptest.NewRecorder()
+	router.ServeHTTP(untenanted, req)
 	require.Equal(t, http.StatusOK, untenanted.Code, untenanted.Body.String())
 	require.NoError(t, json.Unmarshal(untenanted.Body.Bytes(), &resp))
 	assert.Equal(t, provider.exportedMaterial, resp.KeyMaterial)

@@ -14,7 +14,6 @@
 package grpc
 
 import (
-	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -239,7 +238,7 @@ func TestGetImportParametersAllCurves(t *testing.T) {
 
 	for _, curve := range curves {
 		t.Run("gets import parameters for curve "+curve, func(t *testing.T) {
-			_, err := service.GetImportParameters(context.Background(), &pb.GetImportParametersRequest{
+			_, err := service.GetImportParameters(systemCallerCtx(), &pb.GetImportParametersRequest{
 				KeyId:             "import-curve-" + curve,
 				Backend:           "software",
 				WrappingAlgorithm: "RSAES_OAEP_SHA_256",
@@ -267,7 +266,7 @@ func TestImportKeyAllCurves(t *testing.T) {
 
 	for _, curve := range curves {
 		t.Run("imports key with curve "+curve, func(t *testing.T) {
-			_, err := service.ImportKey(context.Background(), &pb.ImportKeyRequest{
+			_, err := service.ImportKey(systemCallerCtx(), &pb.ImportKeyRequest{
 				KeyId:      "import-curve-" + curve,
 				Backend:    "software",
 				WrappedKey: []byte("wrapped-key"),
@@ -297,7 +296,7 @@ func TestListCertsPagination(t *testing.T) {
 		cert := createTLSTestCert(t)
 		certPEM := encodeCertToPEM(cert)
 
-		_, err := service.SaveCert(context.Background(), &pb.SaveCertRequest{
+		_, err := service.SaveCert(systemCallerCtx(), &pb.SaveCertRequest{
 			KeyId:   string(rune('a'+i)) + "-pagination-cert",
 			CertPem: certPEM,
 		})
@@ -307,7 +306,7 @@ func TestListCertsPagination(t *testing.T) {
 	}
 
 	t.Run("lists all certificates", func(t *testing.T) {
-		resp, err := service.ListCerts(context.Background(), &pb.ListCertsRequest{})
+		resp, err := service.ListCerts(systemCallerCtx(), &pb.ListCertsRequest{})
 		if err != nil {
 			t.Fatalf("ListCerts failed: %v", err)
 		}
@@ -327,7 +326,7 @@ func TestVerifyWithNonexistentBackend(t *testing.T) {
 	defer xkms.Reset()
 
 	t.Run("returns error for nonexistent backend", func(t *testing.T) {
-		_, err := service.Verify(context.Background(), &pb.VerifyRequest{
+		_, err := service.Verify(systemCallerCtx(), &pb.VerifyRequest{
 			KeyId:     "test-key",
 			Backend:   "nonexistent",
 			Data:      []byte("test data"),
@@ -353,7 +352,7 @@ func TestSignWithNonexistentBackend(t *testing.T) {
 	defer xkms.Reset()
 
 	t.Run("returns error for nonexistent backend", func(t *testing.T) {
-		_, err := service.Sign(context.Background(), &pb.SignRequest{
+		_, err := service.Sign(systemCallerCtx(), &pb.SignRequest{
 			KeyId:   "test-key",
 			Backend: "nonexistent",
 			Data:    []byte("test data"),

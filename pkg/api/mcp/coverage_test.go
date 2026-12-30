@@ -14,7 +14,6 @@
 package mcp
 
 import (
-	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -42,7 +41,7 @@ func TestHandler_UnwrapKey(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleUnwrapKey(context.Background(), req)
+		_, err := server.handleUnwrapKey(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "invalid params")
 	})
@@ -61,7 +60,7 @@ func TestHandler_UnwrapKey(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleUnwrapKey(context.Background(), req)
+		_, err := server.handleUnwrapKey(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "wrapped_key is required")
 	})
@@ -80,7 +79,7 @@ func TestHandler_UnwrapKey(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleUnwrapKey(context.Background(), req)
+		_, err := server.handleUnwrapKey(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "wrapping_public_key is required")
 	})
@@ -99,7 +98,7 @@ func TestHandler_UnwrapKey(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleUnwrapKey(context.Background(), req)
+		_, err := server.handleUnwrapKey(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "algorithm is required")
 	})
@@ -119,7 +118,7 @@ func TestHandler_UnwrapKey(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleUnwrapKey(context.Background(), req)
+		_, err := server.handleUnwrapKey(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "invalid wrapping public key PEM")
 	})
@@ -142,7 +141,7 @@ func TestHandler_UnwrapKey(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleUnwrapKey(context.Background(), req)
+		_, err := server.handleUnwrapKey(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "failed to parse wrapping public key")
 	})
@@ -174,7 +173,7 @@ func TestHandler_UnwrapKey(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err = server.handleUnwrapKey(context.Background(), req)
+		_, err = server.handleUnwrapKey(systemCallerCtx(), req)
 		require.Error(t, err)
 		// UnwrapKey now routes through the service layer, which surfaces the
 		// backend's own refusal reason (an empty import token, here) rather
@@ -202,7 +201,7 @@ func TestHandler_GetTLSCertificate_InvalidBackend(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleGetTLSCertificate(context.Background(), req)
+		_, err := server.handleGetTLSCertificate(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "invalid backend")
 	})
@@ -349,7 +348,7 @@ func TestHandler_CopyKey_AdditionalErrors(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleCopyKey(context.Background(), req)
+		_, err := server.handleCopyKey(systemCallerCtx(), req)
 		require.Error(t, err)
 		assertCopyKeyBackendError(t, err, "source")
 	})
@@ -371,7 +370,7 @@ func TestHandler_CopyKey_AdditionalErrors(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleCopyKey(context.Background(), req)
+		_, err := server.handleCopyKey(systemCallerCtx(), req)
 		require.Error(t, err)
 		assertCopyKeyBackendError(t, err, "destination")
 	})
@@ -415,7 +414,7 @@ func TestHandler_SaveCertChain_InvalidPEM(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err = server.handleSaveCertChain(context.Background(), req)
+		_, err = server.handleSaveCertChain(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "failed to parse certificate at index 1")
 	})
@@ -440,7 +439,7 @@ func TestHandler_SaveCertChain_InvalidPEM(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleSaveCertChain(context.Background(), req)
+		_, err := server.handleSaveCertChain(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "failed to parse certificate at index 0")
 	})
@@ -458,7 +457,7 @@ func TestHandler_ListCerts_EmptyResult(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleListCerts(context.Background(), req)
+		result, err := server.handleListCerts(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		listResult, ok := result.(ListCertsResult)
@@ -586,7 +585,7 @@ func TestHandler_Decrypt_NotFoundInAnyBackend(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleDecrypt(context.Background(), req)
+		_, err := server.handleDecrypt(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "key not found")
 	})

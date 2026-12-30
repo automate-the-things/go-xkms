@@ -14,7 +14,6 @@
 package grpc
 
 import (
-	"context"
 	"testing"
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
@@ -74,7 +73,7 @@ func setupExportWrapTest(t *testing.T) *Service {
 func TestService_ExportKeyMaterial_MissingKeyID(t *testing.T) {
 	service := setupExportWrapTest(t)
 
-	_, err := service.ExportKeyMaterial(context.Background(), &pb.ExportKeyMaterialRequest{
+	_, err := service.ExportKeyMaterial(systemCallerCtx(), &pb.ExportKeyMaterialRequest{
 		Backend: "software",
 	})
 	if err == nil {
@@ -95,7 +94,7 @@ func TestService_ExportKeyMaterial_MissingKeyID(t *testing.T) {
 func TestService_ExportKeyMaterial_MissingBackend(t *testing.T) {
 	service := setupExportWrapTest(t)
 
-	_, err := service.ExportKeyMaterial(context.Background(), &pb.ExportKeyMaterialRequest{
+	_, err := service.ExportKeyMaterial(systemCallerCtx(), &pb.ExportKeyMaterialRequest{
 		KeyId: "test-key",
 	})
 	if err == nil {
@@ -116,7 +115,7 @@ func TestService_ExportKeyMaterial_MissingBackend(t *testing.T) {
 func TestService_ExportKeyMaterial_BackendNotFound(t *testing.T) {
 	service := setupExportWrapTest(t)
 
-	_, err := service.ExportKeyMaterial(context.Background(), &pb.ExportKeyMaterialRequest{
+	_, err := service.ExportKeyMaterial(systemCallerCtx(), &pb.ExportKeyMaterialRequest{
 		KeyId:   "test-key",
 		Backend: "nonexistent",
 	})
@@ -135,7 +134,7 @@ func TestService_ExportKeyMaterial_BackendNotFound(t *testing.T) {
 func TestService_ExportKeyMaterial_KeyNotFound(t *testing.T) {
 	service := setupExportWrapTest(t)
 
-	_, err := service.ExportKeyMaterial(context.Background(), &pb.ExportKeyMaterialRequest{
+	_, err := service.ExportKeyMaterial(systemCallerCtx(), &pb.ExportKeyMaterialRequest{
 		KeyId:   "nonexistent-key",
 		Backend: "software",
 	})
@@ -158,7 +157,7 @@ func TestService_ExportKeyMaterial_KeyNotFound(t *testing.T) {
 func TestService_WrapKeyByID_MissingWrappingKeyID(t *testing.T) {
 	service := setupExportWrapTest(t)
 
-	_, err := service.WrapKeyByID(context.Background(), &pb.WrapKeyByIDRequest{
+	_, err := service.WrapKeyByID(systemCallerCtx(), &pb.WrapKeyByIDRequest{
 		WrappingKeyBackend: "software",
 		TargetKeyId:        "target-key",
 		TargetKeyBackend:   "software",
@@ -182,7 +181,7 @@ func TestService_WrapKeyByID_MissingWrappingKeyID(t *testing.T) {
 func TestService_WrapKeyByID_MissingWrappingKeyBackend(t *testing.T) {
 	service := setupExportWrapTest(t)
 
-	_, err := service.WrapKeyByID(context.Background(), &pb.WrapKeyByIDRequest{
+	_, err := service.WrapKeyByID(systemCallerCtx(), &pb.WrapKeyByIDRequest{
 		WrappingKeyId:    "wrapper-key",
 		TargetKeyId:      "target-key",
 		TargetKeyBackend: "software",
@@ -206,7 +205,7 @@ func TestService_WrapKeyByID_MissingWrappingKeyBackend(t *testing.T) {
 func TestService_WrapKeyByID_MissingTargetKeyID(t *testing.T) {
 	service := setupExportWrapTest(t)
 
-	_, err := service.WrapKeyByID(context.Background(), &pb.WrapKeyByIDRequest{
+	_, err := service.WrapKeyByID(systemCallerCtx(), &pb.WrapKeyByIDRequest{
 		WrappingKeyId:      "wrapper-key",
 		WrappingKeyBackend: "software",
 		TargetKeyBackend:   "software",
@@ -230,7 +229,7 @@ func TestService_WrapKeyByID_MissingTargetKeyID(t *testing.T) {
 func TestService_WrapKeyByID_MissingTargetKeyBackend(t *testing.T) {
 	service := setupExportWrapTest(t)
 
-	_, err := service.WrapKeyByID(context.Background(), &pb.WrapKeyByIDRequest{
+	_, err := service.WrapKeyByID(systemCallerCtx(), &pb.WrapKeyByIDRequest{
 		WrappingKeyId:      "wrapper-key",
 		WrappingKeyBackend: "software",
 		TargetKeyId:        "target-key",
@@ -254,7 +253,7 @@ func TestService_WrapKeyByID_MissingTargetKeyBackend(t *testing.T) {
 func TestService_WrapKeyByID_MissingAlgorithm(t *testing.T) {
 	service := setupExportWrapTest(t)
 
-	_, err := service.WrapKeyByID(context.Background(), &pb.WrapKeyByIDRequest{
+	_, err := service.WrapKeyByID(systemCallerCtx(), &pb.WrapKeyByIDRequest{
 		WrappingKeyId:      "wrapper-key",
 		WrappingKeyBackend: "software",
 		TargetKeyId:        "target-key",
@@ -278,7 +277,7 @@ func TestService_WrapKeyByID_MissingAlgorithm(t *testing.T) {
 func TestService_WrapKeyByID_TargetBackendNotFound(t *testing.T) {
 	service := setupExportWrapTest(t)
 
-	_, err := service.WrapKeyByID(context.Background(), &pb.WrapKeyByIDRequest{
+	_, err := service.WrapKeyByID(systemCallerCtx(), &pb.WrapKeyByIDRequest{
 		WrappingKeyId:      "wrapper-key",
 		WrappingKeyBackend: "software",
 		TargetKeyId:        "target-key",
@@ -300,7 +299,7 @@ func TestService_WrapKeyByID_TargetBackendNotFound(t *testing.T) {
 func TestService_WrapKeyByID_TargetKeyNotFound(t *testing.T) {
 	service := setupExportWrapTest(t)
 
-	_, err := service.WrapKeyByID(context.Background(), &pb.WrapKeyByIDRequest{
+	_, err := service.WrapKeyByID(systemCallerCtx(), &pb.WrapKeyByIDRequest{
 		WrappingKeyId:      "wrapper-key",
 		WrappingKeyBackend: "software",
 		TargetKeyId:        "nonexistent-target",
@@ -326,7 +325,7 @@ func TestService_WrapKeyByID_TargetKeyNotFound(t *testing.T) {
 func TestService_UnwrapKeyByID_MissingWrappedKey(t *testing.T) {
 	service := setupExportWrapTest(t)
 
-	_, err := service.UnwrapKeyByID(context.Background(), &pb.UnwrapKeyByIDRequest{
+	_, err := service.UnwrapKeyByID(systemCallerCtx(), &pb.UnwrapKeyByIDRequest{
 		UnwrappingKeyId:      "unwrapper-key",
 		UnwrappingKeyBackend: "software",
 		Algorithm:            "AES-256-GCM",
@@ -351,7 +350,7 @@ func TestService_UnwrapKeyByID_MissingWrappedKey(t *testing.T) {
 func TestService_UnwrapKeyByID_MissingUnwrappingKeyID(t *testing.T) {
 	service := setupExportWrapTest(t)
 
-	_, err := service.UnwrapKeyByID(context.Background(), &pb.UnwrapKeyByIDRequest{
+	_, err := service.UnwrapKeyByID(systemCallerCtx(), &pb.UnwrapKeyByIDRequest{
 		WrappedKey:           []byte("wrapped-key-data"),
 		UnwrappingKeyBackend: "software",
 		Algorithm:            "AES-256-GCM",
@@ -376,7 +375,7 @@ func TestService_UnwrapKeyByID_MissingUnwrappingKeyID(t *testing.T) {
 func TestService_UnwrapKeyByID_MissingUnwrappingKeyBackend(t *testing.T) {
 	service := setupExportWrapTest(t)
 
-	_, err := service.UnwrapKeyByID(context.Background(), &pb.UnwrapKeyByIDRequest{
+	_, err := service.UnwrapKeyByID(systemCallerCtx(), &pb.UnwrapKeyByIDRequest{
 		WrappedKey:       []byte("wrapped-key-data"),
 		UnwrappingKeyId:  "unwrapper-key",
 		Algorithm:        "AES-256-GCM",
@@ -401,7 +400,7 @@ func TestService_UnwrapKeyByID_MissingUnwrappingKeyBackend(t *testing.T) {
 func TestService_UnwrapKeyByID_MissingAlgorithm(t *testing.T) {
 	service := setupExportWrapTest(t)
 
-	_, err := service.UnwrapKeyByID(context.Background(), &pb.UnwrapKeyByIDRequest{
+	_, err := service.UnwrapKeyByID(systemCallerCtx(), &pb.UnwrapKeyByIDRequest{
 		WrappedKey:           []byte("wrapped-key-data"),
 		UnwrappingKeyId:      "unwrapper-key",
 		UnwrappingKeyBackend: "software",
@@ -426,7 +425,7 @@ func TestService_UnwrapKeyByID_MissingAlgorithm(t *testing.T) {
 func TestService_UnwrapKeyByID_MissingTargetKeyID(t *testing.T) {
 	service := setupExportWrapTest(t)
 
-	_, err := service.UnwrapKeyByID(context.Background(), &pb.UnwrapKeyByIDRequest{
+	_, err := service.UnwrapKeyByID(systemCallerCtx(), &pb.UnwrapKeyByIDRequest{
 		WrappedKey:           []byte("wrapped-key-data"),
 		UnwrappingKeyId:      "unwrapper-key",
 		UnwrappingKeyBackend: "software",
@@ -451,7 +450,7 @@ func TestService_UnwrapKeyByID_MissingTargetKeyID(t *testing.T) {
 func TestService_UnwrapKeyByID_MissingTargetKeyBackend(t *testing.T) {
 	service := setupExportWrapTest(t)
 
-	_, err := service.UnwrapKeyByID(context.Background(), &pb.UnwrapKeyByIDRequest{
+	_, err := service.UnwrapKeyByID(systemCallerCtx(), &pb.UnwrapKeyByIDRequest{
 		WrappedKey:           []byte("wrapped-key-data"),
 		UnwrappingKeyId:      "unwrapper-key",
 		UnwrappingKeyBackend: "software",
@@ -476,7 +475,7 @@ func TestService_UnwrapKeyByID_MissingTargetKeyBackend(t *testing.T) {
 func TestService_UnwrapKeyByID_UnwrappingBackendNotFound(t *testing.T) {
 	service := setupExportWrapTest(t)
 
-	_, err := service.UnwrapKeyByID(context.Background(), &pb.UnwrapKeyByIDRequest{
+	_, err := service.UnwrapKeyByID(systemCallerCtx(), &pb.UnwrapKeyByIDRequest{
 		WrappedKey:           []byte("wrapped-key-data"),
 		UnwrappingKeyId:      "unwrapper-key",
 		UnwrappingKeyBackend: "nonexistent",
@@ -499,7 +498,7 @@ func TestService_UnwrapKeyByID_UnwrappingBackendNotFound(t *testing.T) {
 func TestService_UnwrapKeyByID_UnwrappingKeyNotFound(t *testing.T) {
 	service := setupExportWrapTest(t)
 
-	_, err := service.UnwrapKeyByID(context.Background(), &pb.UnwrapKeyByIDRequest{
+	_, err := service.UnwrapKeyByID(systemCallerCtx(), &pb.UnwrapKeyByIDRequest{
 		WrappedKey:           []byte("wrapped-key-data"),
 		UnwrappingKeyId:      "nonexistent-unwrapper",
 		UnwrappingKeyBackend: "software",
@@ -526,7 +525,7 @@ func TestService_UnwrapKeyByID_UnwrappingKeyNotFound(t *testing.T) {
 func TestService_DeriveKeyECDH_MissingKeyID(t *testing.T) {
 	service := setupExportWrapTest(t)
 
-	_, err := service.DeriveKeyECDH(context.Background(), &pb.DeriveKeyECDHRequest{
+	_, err := service.DeriveKeyECDH(systemCallerCtx(), &pb.DeriveKeyECDHRequest{
 		Backend:       "software",
 		PeerPublicKey: []byte("peer-public-key"),
 	})
@@ -548,7 +547,7 @@ func TestService_DeriveKeyECDH_MissingKeyID(t *testing.T) {
 func TestService_DeriveKeyECDH_MissingBackend(t *testing.T) {
 	service := setupExportWrapTest(t)
 
-	_, err := service.DeriveKeyECDH(context.Background(), &pb.DeriveKeyECDHRequest{
+	_, err := service.DeriveKeyECDH(systemCallerCtx(), &pb.DeriveKeyECDHRequest{
 		KeyId:         "ecdsa-key",
 		PeerPublicKey: []byte("peer-public-key"),
 	})
@@ -570,7 +569,7 @@ func TestService_DeriveKeyECDH_MissingBackend(t *testing.T) {
 func TestService_DeriveKeyECDH_MissingPeerPublicKey(t *testing.T) {
 	service := setupExportWrapTest(t)
 
-	_, err := service.DeriveKeyECDH(context.Background(), &pb.DeriveKeyECDHRequest{
+	_, err := service.DeriveKeyECDH(systemCallerCtx(), &pb.DeriveKeyECDHRequest{
 		KeyId:   "ecdsa-key",
 		Backend: "software",
 	})
@@ -592,7 +591,7 @@ func TestService_DeriveKeyECDH_MissingPeerPublicKey(t *testing.T) {
 func TestService_DeriveKeyECDH_BackendNotFound(t *testing.T) {
 	service := setupExportWrapTest(t)
 
-	_, err := service.DeriveKeyECDH(context.Background(), &pb.DeriveKeyECDHRequest{
+	_, err := service.DeriveKeyECDH(systemCallerCtx(), &pb.DeriveKeyECDHRequest{
 		KeyId:         "ecdsa-key",
 		Backend:       "nonexistent",
 		PeerPublicKey: []byte("peer-public-key"),
@@ -612,7 +611,7 @@ func TestService_DeriveKeyECDH_BackendNotFound(t *testing.T) {
 func TestService_DeriveKeyECDH_KeyNotFound(t *testing.T) {
 	service := setupExportWrapTest(t)
 
-	_, err := service.DeriveKeyECDH(context.Background(), &pb.DeriveKeyECDHRequest{
+	_, err := service.DeriveKeyECDH(systemCallerCtx(), &pb.DeriveKeyECDHRequest{
 		KeyId:         "nonexistent-key",
 		Backend:       "software",
 		PeerPublicKey: []byte("peer-public-key"),

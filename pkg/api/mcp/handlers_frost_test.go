@@ -160,7 +160,7 @@ func TestFrostMethods_Dispatchable(t *testing.T) {
 		}
 		methods++
 		req := &JSONRPCRequest{JSONRPC: "2.0", Method: method, Params: json.RawMessage(`{}`)}
-		_, err := entry.handler(server, context.Background(), req)
+		_, err := entry.handler(server, systemCallerCtx(), req)
 		var keyErr *KeyOpError
 		if errors.As(err, &keyErr) {
 			assert.NotEqualf(t, ErrCodeMethodNotFound, keyErr.Code, "%s must reach the FROST handler", method)
@@ -171,7 +171,7 @@ func TestFrostMethods_Dispatchable(t *testing.T) {
 
 func TestHandleFrostGenerateKey_Validation(t *testing.T) {
 	server := newFrostMCPServer(t)
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	t.Run("threshold too low", func(t *testing.T) {
 		_, err := server.handleFrostGenerateKey(ctx, frostReq(t, "frost.generateKey", FrostGenerateKeyParams{Threshold: 1, Total: 3}))
@@ -216,7 +216,7 @@ func TestHandleFrostGenerateKey_Validation(t *testing.T) {
 
 func TestHandleFrostImportKey_Validation(t *testing.T) {
 	server := newFrostMCPServer(t)
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	t.Run("missing key_id", func(t *testing.T) {
 		_, err := server.handleFrostImportKey(ctx, frostReq(t, "frost.importKey", FrostImportKeyParams{}))
@@ -255,7 +255,7 @@ func TestHandleFrostImportKey_Validation(t *testing.T) {
 func TestHandleFrostGetKey_NotFound(t *testing.T) {
 	server := newFrostMCPServer(t)
 
-	_, err := server.handleFrostGetKey(context.Background(), frostReq(t, "frost.getKey", FrostGetKeyParams{KeyID: "does-not-exist"}))
+	_, err := server.handleFrostGetKey(systemCallerCtx(), frostReq(t, "frost.getKey", FrostGetKeyParams{KeyID: "does-not-exist"}))
 	require.Error(t, err)
 	assertKeyOpCode(t, err, sdkssh.JSONRPCCodeNotFound)
 }
@@ -263,14 +263,14 @@ func TestHandleFrostGetKey_NotFound(t *testing.T) {
 func TestHandleFrostGetKey_MissingKeyID(t *testing.T) {
 	server := newFrostMCPServer(t)
 
-	_, err := server.handleFrostGetKey(context.Background(), frostReq(t, "frost.getKey", FrostGetKeyParams{}))
+	_, err := server.handleFrostGetKey(systemCallerCtx(), frostReq(t, "frost.getKey", FrostGetKeyParams{}))
 	require.Error(t, err)
 	assertKeyOpCode(t, err, ErrCodeInvalidParams)
 }
 
 func TestHandleFrostSignRound_Validation(t *testing.T) {
 	server := newFrostMCPServer(t)
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	t.Run("invalid message hex", func(t *testing.T) {
 		_, err := server.handleFrostSignRound(ctx, frostReq(t, "frost.signRound", FrostSignRoundParams{KeyID: "k", Message: "zz"}))
@@ -291,7 +291,7 @@ func TestHandleFrostSignRound_Validation(t *testing.T) {
 
 func TestHandleFrostAggregate_Validation(t *testing.T) {
 	server := newFrostMCPServer(t)
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	t.Run("missing key_id", func(t *testing.T) {
 		_, err := server.handleFrostAggregate(ctx, frostReq(t, "frost.aggregate", FrostAggregateParams{}))
@@ -317,7 +317,7 @@ func TestHandleFrostAggregate_Validation(t *testing.T) {
 
 func TestHandleFrostVerify_Validation(t *testing.T) {
 	server := newFrostMCPServer(t)
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	t.Run("missing key_id", func(t *testing.T) {
 		_, err := server.handleFrostVerify(ctx, frostReq(t, "frost.verify", FrostVerifyParams{}))
@@ -341,7 +341,7 @@ func TestHandleFrostVerify_Validation(t *testing.T) {
 func TestHandleFrostDeleteKey_MissingKeyID(t *testing.T) {
 	server := newFrostMCPServer(t)
 
-	_, err := server.handleFrostDeleteKey(context.Background(), frostReq(t, "frost.deleteKey", FrostDeleteKeyParams{}))
+	_, err := server.handleFrostDeleteKey(systemCallerCtx(), frostReq(t, "frost.deleteKey", FrostDeleteKeyParams{}))
 	require.Error(t, err)
 	assertKeyOpCode(t, err, ErrCodeInvalidParams)
 }
@@ -349,7 +349,7 @@ func TestHandleFrostDeleteKey_MissingKeyID(t *testing.T) {
 func TestHandleFrostGenerateNonces_MissingKeyID(t *testing.T) {
 	server := newFrostMCPServer(t)
 
-	_, err := server.handleFrostGenerateNonces(context.Background(), frostReq(t, "frost.generateNonces", FrostGenerateNoncesParams{}))
+	_, err := server.handleFrostGenerateNonces(systemCallerCtx(), frostReq(t, "frost.generateNonces", FrostGenerateNoncesParams{}))
 	require.Error(t, err)
 	assertKeyOpCode(t, err, ErrCodeInvalidParams)
 }
@@ -360,11 +360,11 @@ func TestHandleFrostGenerateNonces_MissingKeyID(t *testing.T) {
 func TestFrostMethods_WireCodesThroughInvokeMethod(t *testing.T) {
 	server := newFrostMCPServer(t)
 
-	resp := invokeRequest(server, context.Background(), frostReq(t, "frost.generateKey", FrostGenerateKeyParams{Threshold: 1, Total: 3}))
+	resp := invokeRequest(server, systemCallerCtx(), frostReq(t, "frost.generateKey", FrostGenerateKeyParams{Threshold: 1, Total: 3}))
 	require.NotNil(t, resp.Error)
 	assert.Equal(t, ErrCodeInvalidParams, resp.Error.Code)
 
-	resp = invokeRequest(server, context.Background(), frostReq(t, "frost.getKey", FrostGetKeyParams{KeyID: "missing"}))
+	resp = invokeRequest(server, systemCallerCtx(), frostReq(t, "frost.getKey", FrostGetKeyParams{KeyID: "missing"}))
 	require.NotNil(t, resp.Error)
 	assert.Equal(t, sdkssh.JSONRPCCodeNotFound, resp.Error.Code)
 }
