@@ -35,6 +35,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/internal/kmsprovenance"
+	backendpkg "github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
@@ -327,7 +328,12 @@ func (k *statedKeyStore) Signer(ctx context.Context, attrs *types.KeyAttributes)
 	if k.signErr != nil {
 		return nil, k.signErr
 	}
-	signer, err := k.Backend.Signer(ctx, attrs)
+	// The wrapped software backend opens the entries ListKeys relabels.
+	opened := *attrs
+	if opened.StoreType == types.StorePKCS11 {
+		opened.StoreType = types.StoreSoftware
+	}
+	signer, err := k.Backend.Signer(ctx, &opened)
 	if err != nil {
 		return nil, err
 	}
@@ -428,6 +434,66 @@ func TestSignPublisherCSR_KeyOwnerIsTheBackends(t *testing.T) {
 // publisher certificate may already name a server's certificate, or the
 // issuer itself. Both stay stored, and the publisher certificate, which is
 // never stored by name, is revoked by its serial number alone.
+// slotKeyStore is a statedKeyStore that opens slotKey for attributes that name
+// a PIV slot, whatever name they carry, as the pkcs11 backend does. listErr,
+// when set, fails the opening of a listed entry, which names no slot.
+type slotKeyStore struct {
+	*statedKeyStore
+	slotKey crypto.Signer
+	listErr error
+}
+
+func (k *slotKeyStore) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypto.Signer, error) {
+	if attrs.PIVSlot != "" {
+		return k.state(k.slotKey), nil
+	}
+	if k.listErr != nil {
+		return nil, k.listErr
+	}
+	return k.statedKeyStore.Signer(ctx, attrs)
+}
+
+// TestSignPublisherCSR_ListedKeyIsTheSigner: a listing entry whose name, store,
+// algorithm and tenant fit is no evidence for another key that the caller's
+// attributes open.
+func TestSignPublisherCSR_ListedKeyIsTheSigner(t *testing.T) {
+	c := setupTestCA(t)
+	software := c.keyStore
+	attrs, listed := tenantSoftwareKey(t, c, "publisher-listed")
+	other := newECKey(t, elliptic.P256())
+	errOpen := errors.New("listed key does not open")
+
+	for _, tt := range []struct {
+		name    string
+		slotKey crypto.Signer
+		listErr error
+		want    error
+	}{
+		{name: "the slot holds the listed key", slotKey: listed},
+		{name: "the slot holds another key", slotKey: other, want: ErrPublisherKeyResidency},
+		{name: "the listed key is gone", slotKey: listed, listErr: backendpkg.ErrKeyNotFound, want: ErrPublisherKeyResidency},
+		{name: "the listed key does not open", slotKey: listed, listErr: errOpen, want: errOpen},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c.keyStore = &slotKeyStore{
+				statedKeyStore: &statedKeyStore{Backend: software, state: statedIn(types.StorePKCS11)},
+				slotKey:        tt.slotKey, listErr: tt.listErr,
+			}
+			bound := *attrs
+			bound.PIVSlot = "9c"
+			csr := codeSigningCSR(t, tt.slotKey, &x509.CertificateRequest{Subject: publisherSubject, DNSNames: []string{publisherName}})
+			cert, err := c.SignPublisherCSR(context.Background(), csr, &SignOptions{TenantID: testTenant, BoundKey: &bound})
+			if tt.want != nil {
+				require.ErrorIs(t, err, tt.want)
+				assert.Nil(t, cert)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, mustMarshalPub(t, listed.Public()), cert.RawSubjectPublicKeyInfo)
+		})
+	}
+}
+
 func TestSignPublisherCSR_ReplacesNoCertificateOfTheName(t *testing.T) {
 	ctx := context.Background()
 	const issuerName = "ca.example.com"
@@ -519,10 +585,24 @@ func TestSignPublisherCSR_CloudKey(t *testing.T) {
 		assert.Equal(t, publisherName, cert.Subject.CommonName)
 	})
 
-	t.Run("replaced after the first check", func(t *testing.T) {
+	t.Run("replaced before the listed key is opened", func(t *testing.T) {
 		c, cloud, csr, opts, replace := setup(t)
 		cloud.opened = func(calls int) {
 			if calls == 1 {
+				replace()
+			}
+		}
+		cert, err := c.SignPublisherCSR(ctx, csr, opts)
+		require.ErrorIs(t, err, ErrPublisherKeyResidency)
+		assert.Nil(t, cert)
+	})
+
+	// The first check opens the key twice: as the caller names it and as its
+	// owner lists it.
+	t.Run("replaced after the first check", func(t *testing.T) {
+		c, cloud, csr, opts, replace := setup(t)
+		cloud.opened = func(calls int) {
+			if calls == 2 {
 				replace()
 			}
 		}
