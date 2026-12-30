@@ -459,9 +459,16 @@ func LayerResultID(appraisalID, layer string) string {
 // A layer is read from the record kept under its own identifier
 // (LayerResultID), as a vTPM appraisal keeps its vm layer, or else from the
 // record of the whole appraisal, kept under appraisalID, as the Appraiser
-// keeps a quote appraisal with its hardware and boot layers: the result is
-// that record with Results narrowed to the one layer's signed result, the
-// one whose jti is the layer's identifier.
+// keeps a quote appraisal with its hardware and boot layers. Either way the
+// result is that record with Results narrowed to the one layer's signed
+// result, the one whose jti is the layer's identifier.
+//
+// A layer result is one signed token (docs/SPEC.md attestation-results), so
+// a record without the token of the layer does not hold the layer, whatever
+// name it is kept under. That is no error: an appraisal's own identifier may
+// have the form of a layer's, and its record is sound. Such a record says
+// nothing of the appraisal asked for either, so the record of the whole
+// appraisal is still looked at.
 func (r *Results) GetLayer(ctx context.Context, tenant, appraisalID, layer string) (*AttestationResult, bool, error) {
 	if err := ValidateName(appraisalID); err != nil {
 		return nil, false, err
@@ -474,22 +481,34 @@ func (r *Results) GetLayer(ctx context.Context, tenant, appraisalID, layer strin
 	// the layer, if signed, is inside the whole-appraisal record.
 	if ValidateName(id) == nil {
 		kept, found, err := r.Get(ctx, tenant, id)
-		if err != nil || found {
-			return kept, found, err
+		if err != nil {
+			return nil, false, err
+		}
+		if found {
+			if out, ok := narrowToLayer(kept, id); ok {
+				return out, true, nil
+			}
 		}
 	}
 	whole, found, err := r.Get(ctx, tenant, appraisalID)
 	if err != nil || !found {
 		return nil, false, err
 	}
-	for _, token := range whole.Results {
+	out, ok := narrowToLayer(whole, id)
+	return out, ok, nil
+}
+
+// narrowToLayer returns record with Results narrowed to the signed result
+// whose jti is id, and false when record holds no such result.
+func narrowToLayer(record *AttestationResult, id string) (*AttestationResult, bool) {
+	for _, token := range record.Results {
 		if signedResultClaims(token) == id {
-			out := *whole
+			out := *record
 			out.Results = []string{token}
-			return &out, true, nil
+			return &out, true
 		}
 	}
-	return nil, false, nil
+	return nil, false
 }
 
 // signedResultClaims reads the jti of a signed layer result (a compact JWS)
