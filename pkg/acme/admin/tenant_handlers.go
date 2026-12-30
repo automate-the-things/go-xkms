@@ -324,7 +324,7 @@ func (h *TenantHandlers) CreateTenantIntermediateCA(w http.ResponseWriter, r *ht
 
 	intCA, err := h.service.CreateTenantIntermediateCA(ctx, tenantID, req)
 	if err != nil {
-		if writeUnavailableIfNotConfigured(w, err) {
+		if writeServiceRefusal(w, err) {
 			return
 		}
 		if errors.Is(err, ErrTenantNotFound) {
