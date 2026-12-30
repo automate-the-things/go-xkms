@@ -546,7 +546,14 @@ func TestDecide_HookCannotChangeTheOrder(t *testing.T) {
 			func() any { return (*entities.ExternalAccountBinding)(nil) },
 			func(any) {},
 		},
-		"key ID":  {func() any { return "k1" }, func(any) {}},
+		"key ID": {func() any { return "k1" }, func(any) {}},
+		"one object twice": {
+			func() any {
+				shared := map[string]any{"a": "b"}
+				return map[string]any{"first": shared, "second": []any{shared, shared}, "empty": []any{[]any{}}}
+			},
+			func(binding any) { binding.(map[string]any)["first"].(map[string]any)["a"] = "other" },
+		},
 		"unbound": {func() any { return nil }, func(any) {}},
 	} {
 		t.Run(name, func(t *testing.T) { hookCannotChange(t, tc.binding, tc.change) })
@@ -608,12 +615,22 @@ type hiddenState struct{ state map[string]string }
 // of a type the copy does not know is refused, and no hook sees it.
 func TestDecide_BindingThatCannotBeCopied(t *testing.T) {
 	hidden := hiddenState{state: map[string]string{"a": "b"}}
+	object := map[string]any{"kid": "k1"}
+	object["self"] = object
+	list := []any{"a", nil}
+	list[1] = list
+	inner := map[string]any{}
+	outer := map[string]any{"list": []any{inner}}
+	inner["outer"] = outer
 	for name, binding := range map[string]any{
 		"unexported field": hidden,
 		"pointer":          &hidden,
 		"array":            [1][]byte{{1}},
 		"in an object":     map[string]any{"nested": map[string]any{"a": hidden}},
 		"in a list":        map[string]any{"list": []any{"a", &hidden}},
+		"object in itself": object,
+		"list in itself":   list,
+		"longer cycle":     outer,
 	} {
 		t.Run(name, func(t *testing.T) {
 			var asked int
