@@ -19,6 +19,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"encoding/asn1"
+	"errors"
 	"math/big"
 	"regexp"
 
@@ -104,7 +105,8 @@ func (s *XKMSService) RotateOTAImageKey(ctx context.Context, req *transport.OTAI
 // SignOTAImage signs req's image with the current version of its board key,
 // which the response's KeyVersion names. The signature is the OTA_AUTH
 // encoding of ruling 136: RFC 9053 §2.1 fixed-width r || s, 64 bytes for
-// ES256. Every other signature the service returns stays ASN.1 DER.
+// ES256. Every other signature the service returns stays ASN.1 DER. A backend
+// signature that does not convert is refused with *ErrOTASignatureEncoding.
 func (s *XKMSService) SignOTAImage(ctx context.Context, req *transport.OTAImageSignRequest) (*transport.SignResponse, error) {
 	if err := requireIdentity(ctx, "sign ota image"); err != nil {
 		return nil, err
@@ -128,6 +130,15 @@ func (s *XKMSService) SignOTAImage(ctx context.Context, req *transport.OTAImageS
 		DataIsDigest: req.DataIsDigest,
 	})
 	if err != nil {
+		// Sign refuses a malformed signature before it could be converted
+		// below: the caller gets the same typed error for both.
+		var malformed malformedECDSAReplyError
+		if errors.As(err, &malformed) {
+			return nil, &ErrOperationWrap{
+				Sentinel: &ErrOTASignatureEncoding{Reason: "the signer's reply is not an ECDSA signature to convert to r || s"},
+				Err:      err,
+			}
+		}
 		return nil, err
 	}
 	resp.Signature, err = fixedWidthECDSASignature(resp.Signature, pub.Curve)

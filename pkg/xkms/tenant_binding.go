@@ -107,13 +107,13 @@ func requireIdentity(ctx context.Context, op string) error {
 
 // requirePlatformScope admits op on target only for a caller holding
 // platform scope: a non-nil identity in the reserved system tenant
-// (auth.IsPlatformScoped). A context with no identity is refused with
+// (auth.IsCrossTenant). A context with no identity is refused with
 // auth.ErrUnauthenticated; any other caller with the binding's refusal.
 func requirePlatformScope(ctx context.Context, op, target string) error {
 	if err := requireIdentity(ctx, op); err != nil {
 		return err
 	}
-	if !auth.IsPlatformScoped(auth.GetIdentity(ctx)) {
+	if !auth.IsCrossTenant(auth.GetIdentity(ctx)) {
 		return refuseTenant(ctx, op, target)
 	}
 	return nil

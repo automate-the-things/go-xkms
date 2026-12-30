@@ -20,7 +20,10 @@
 package rest
 
 import (
+	"bytes"
 	"context"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -29,6 +32,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
@@ -83,4 +87,38 @@ func TestBootstrapShowKeys_UnexpectedError(t *testing.T) {
 	rec := showBootstrapKeys(t, svc)
 
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+}
+
+// TestBootstrapShowKeys_FailureStatus is #2664: a call the service refuses for
+// carrying no identity is the caller's error, 401 with nothing logged, while a
+// listener that is not enabled stays 503 and any other failure stays 500 and is
+// logged as a server failure.
+func TestBootstrapShowKeys_FailureStatus(t *testing.T) {
+	const failureLog = "bootstrap listener keys failed"
+	tests := []struct {
+		name   string
+		err    error
+		status int
+		logged bool
+	}{
+		{"no caller identity", fmt.Errorf("bootstrap listener keys: %w", auth.ErrUnauthenticated), http.StatusUnauthorized, false},
+		{"listener not enabled", xkms.ErrBootstrapListenerNotEnabled, http.StatusServiceUnavailable, false},
+		{"other failure", assert.AnError, http.StatusInternalServerError, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			h := NewBootstrapHandlers(&stubBootstrapService{err: tt.err}, slog.New(slog.NewTextHandler(&logs, nil)))
+			rec := httptest.NewRecorder()
+
+			h.ShowKeysHandler(rec, httptest.NewRequest(http.MethodGet, "/api/v1/bootstrap/keys", nil))
+
+			assert.Equal(t, tt.status, rec.Code)
+			if tt.logged {
+				assert.Contains(t, logs.String(), failureLog)
+			} else {
+				assert.Empty(t, logs.String())
+			}
+		})
+	}
 }

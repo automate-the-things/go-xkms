@@ -18,11 +18,13 @@
 // the sign server -- binds an explicit system-tenant identity through this
 // package, and keeps an identity already on a call's context.
 //
-// This package being internal is a convention, not a barrier:
-// embedded.NewAs and auth.WithIdentity are exported, so any code linked into
-// a process that holds the service can call it as the platform. Keeping the
-// platform hosts on this one constructor makes them easy to find and review;
-// it does not stop other code in the same process.
+// Only this repository's own code can import this package, and the embedded
+// transport exports no way to give it a default caller, so an outside module
+// cannot open a client that calls as the platform by default. That is not a
+// barrier: auth.WithIdentity is exported, so any code linked into a process
+// that holds the service can bind a system-tenant identity on a call's
+// context. Keeping the platform hosts on this one constructor makes them easy
+// to find and review; it does not stop other code in the same process.
 package platformcaller
 
 import (
@@ -30,6 +32,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-xkms/internal/platformcaller/defaultcaller"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport/embedded"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
@@ -54,8 +57,11 @@ func NewEmbedded(service embedded.XKMSServicer, subject string) (transport.Clien
 	if service == nil {
 		return nil, embedded.ErrNilService
 	}
-	client, err := embedded.NewAs(service, Identity(subject))
+	client, err := embedded.New(service)
 	if err != nil {
+		return nil, err
+	}
+	if err := defaultcaller.Bind(client, Identity(subject)); err != nil {
 		return nil, err
 	}
 	return client, nil

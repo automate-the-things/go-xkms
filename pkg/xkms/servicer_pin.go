@@ -23,7 +23,7 @@ import (
 // PINServicer defines operations for managing Security Officer and User PINs.
 //
 // The PINs guard the platform's own token, so every method is
-// platform-scoped (auth.IsPlatformScoped, go-xkms#1227): a tenant-scoped caller
+// platform-scoped (auth.IsCrossTenant, go-xkms#1227): a tenant-scoped caller
 // is refused with a *TenantBindingError that reads as not-found, before the
 // PIN backend is touched -- a refused attempt does not even count toward the
 // lockout.
