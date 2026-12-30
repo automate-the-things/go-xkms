@@ -14,6 +14,7 @@
 package rest
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"log/slog"
@@ -23,9 +24,12 @@ import (
 	"testing"
 
 	"github.com/descope/virtualwebauthn"
+	"github.com/go-chi/chi/v5"
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/webauthntest"
@@ -132,6 +136,52 @@ func TestPasskeyRegistration_UsedUpCeremonyNamesNoLeader(t *testing.T) {
 		assertStartAgain(t, finishPasskey(t, router, "localhost", "/webauthn/sdk/registration",
 			`{"email":"alice@example.com","display_name":"Alice"}`))
 	})
+}
+
+// TestInviteErrorLog_CarriesNoToken checks the log line of a failed invitation
+// request: the invitation is still open, so the line names the route and not
+// the token in its path.
+func TestInviteErrorLog_CarriesNoToken(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status int
+		route  string
+		call   func(*testing.T, *inviteHandlerFixture, http.Handler, string) *httptest.ResponseRecorder
+	}{
+		"finish refused on a follower": {
+			http.StatusConflict, "/api/v1/invites/{tenant_id}/{token}/fido2/finish",
+			func(t *testing.T, f *inviteHandlerFixture, h http.Handler, path string) *httptest.ResponseRecorder {
+				svc, err := xkms.Get()
+				require.NoError(t, err)
+				svc.SetWebAuthn(newFollowerWebAuthn(t, "example.com", webauthntest.NewStoresFor(t, f.users)))
+				return finishPasskey(t, h, "example.com", path, "")
+			},
+		},
+		"begin failed": {
+			http.StatusInternalServerError, "/api/v1/invites/{tenant_id}/{token}/fido2/begin",
+			func(_ *testing.T, f *inviteHandlerFixture, h http.Handler, path string) *httptest.ResponseRecorder {
+				f.users.getUserByEmail = func(context.Context, string, string) (*qrdbtransport.User, error) {
+					return nil, errScrubMarker
+				}
+				return postToFollower(h, path+"/begin", "")
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var logs bytes.Buffer
+			f := setupInviteHandlerTest(t)
+			s := &Server{logger: slog.New(slog.NewTextHandler(&logs, nil))}
+			router := chi.NewRouter()
+			router.Use(s.errorLogMiddleware())
+			router.Mount("/api/v1", f.router)
+			token := f.token(t)
+
+			rec := tc.call(t, f, router, "/api/v1/invites/system/"+token+"/fido2")
+			require.Equal(t, tc.status, rec.Code, rec.Body.String())
+			assert.Contains(t, logs.String(), withheldErrorLogMessage)
+			assert.Contains(t, logs.String(), "path="+tc.route)
+			assert.NotContains(t, logs.String(), token)
+		})
+	}
 }
 
 // TestImportToken_UsedUpTokenNamesNoLeader checks key import and unwrap on a
