@@ -32,11 +32,23 @@ import (
 	"testing"
 )
 
+// unlintedTag explains a build tag no vet or lint tag set holds.
+type unlintedTag struct {
+	reason string
+	jobs   [][]string // the tag sets the job that covers the tag compiles with
+}
+
 // unlintedTags names every build tag no vet or lint tag set holds, with the
 // reason (#3987).
-var unlintedTags = map[string]string{
-	"gui":                        "needs the webkit2gtk headers; the GUI job in ci.yml builds it and compiles its tests",
-	"goexperiment.runtimesecret": "set by GOEXPERIMENT, not by -tags; the coverage job's extras part tests it",
+var unlintedTags = map[string]unlintedTag{
+	"gui": {
+		"needs the webkit2gtk headers; the GUI job in ci.yml builds it and compiles its tests",
+		[][]string{{"gui", "production", "webkit2_41"}, {"gui", "codec_json"}},
+	},
+	"goexperiment.runtimesecret": {
+		"set by GOEXPERIMENT, not by -tags; the coverage job's extras part tests it",
+		[][]string{{"goexperiment.runtimesecret"}},
+	},
 }
 
 // uncompiledFiles names every Go file no vet or lint pass compiles for a cause
@@ -189,9 +201,11 @@ func requiredTags(x constraint.Expr, negated bool, out map[string]bool) {
 
 // buildTagProblems reports each tag of files (path to //go:build line, "" for
 // none) that no pass covering the file's package sets, each file no such pass
-// compiles, less what exempt (by tag) and uncompiled (by file) explain, and
-// each stale entry of the two.
-func buildTagProblems(files map[string]string, passes []lintPass, exempt, uncompiled map[string]string) []string {
+// compiles, less what uncompiled explains by file, and each stale entry of
+// exempt and uncompiled. For a file that needs a tag of exempt, the tag sets of
+// that tag's jobs count as passes; its other tags and its constraint are held
+// as any file's are.
+func buildTagProblems(files map[string]string, passes []lintPass, exempt map[string]unlintedTag, uncompiled map[string]string) []string {
 	var problems []string
 	used := map[string]bool{}
 	for file, reason := range uncompiled {
@@ -212,14 +226,14 @@ func buildTagProblems(files map[string]string, passes []lintPass, exempt, uncomp
 			}
 			requiredTags(x, false, need)
 		}
-		skip := false
+		passes := slices.Clone(passes)
 		for tag := range need {
-			if _, ok := exempt[tag]; ok {
-				used[tag], skip = true, true
+			if e, ok := exempt[tag]; ok {
+				used[tag] = true
+				for _, tags := range e.jobs {
+					passes = append(passes, lintPass{sdk: strings.HasPrefix(file, sdkModule+"/"), tags: tags})
+				}
 			}
-		}
-		if skip {
-			continue
 		}
 		_, listed := uncompiled[file]
 		missing, compiled := false, false
@@ -249,8 +263,8 @@ func buildTagProblems(files map[string]string, passes []lintPass, exempt, uncomp
 			problems = append(problems, fmt.Sprintf("%s: no vet or lint pass of its package compiles it (%s)", file, cmp.Or(line, "by its name")))
 		}
 	}
-	for tag, reason := range exempt {
-		if strings.TrimSpace(reason) == "" {
+	for tag, e := range exempt {
+		if strings.TrimSpace(e.reason) == "" {
 			problems = append(problems, fmt.Sprintf("%s: unlintedTags gives no reason", tag))
 		}
 		if !used[tag] {
@@ -496,22 +510,76 @@ func TestBuildTagProblems(t *testing.T) {
 		"pkg/x/ok.go":    "//go:build linux && a && hw",
 		"pkg/y/stub.go":  "//go:build !never",
 		"pkg/y/hw.go":    "//go:build a && hw",
-		"pkg/y/gui.go":   "//go:build gui && missing",
+		"pkg/y/gui.go":   "//go:build gui",
 		"pkg/y/other.go": "//go:build a || (b && c)",
 	}
-	got := buildTagProblems(files, passes, map[string]string{"gui": "r", "gone": "r", "b": ""}, nil)
+	gui := unlintedTag{"r", [][]string{{"gui", "job"}}}
+	got := buildTagProblems(files, passes, map[string]unlintedTag{"gui": gui, "gone": {reason: "r"}, "b": {}}, nil)
 	want := []string{
 		`b: in a vet or lint tag set, drop it from unlintedTags`,
 		`b: unlintedTags gives no reason`,
 		`gone: in unlintedTags but no file needs it`,
 		`pkg/y/hw.go: no vet or lint tag set of its package has "hw"`,
+		`pkg/y/other.go: no vet or lint tag set of its package has "c"`,
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("problems = %q, want %q", got, want)
 	}
-	got = buildTagProblems(files, passes, map[string]string{"gui": "r"}, nil)
-	if c := `pkg/y/other.go: no vet or lint tag set of its package has "c"`; !slices.Contains(got, c) {
-		t.Errorf("problems = %q, want %q among them", got, c)
+}
+
+// TestBuildTagProblemsReadsPastAnExemptTag holds that an exempt tag explains a
+// file only where a tag set of its own job compiles it, and no other tag of it.
+func TestBuildTagProblemsReadsPastAnExemptTag(t *testing.T) {
+	passes := []lintPass{{tags: []string{"a"}}, {sdk: true, tags: []string{"a"}}}
+	exempt := map[string]unlintedTag{"gui": {"r", [][]string{{"gui", "job"}, {"gui", "json"}}}}
+	const file = "pkg/y/f.go"
+	missing := func(file, tag string) []string {
+		return []string{fmt.Sprintf("%s: no vet or lint tag set of its package has %q", file, tag)}
+	}
+	uncompiled := func(line string) []string {
+		return []string{fmt.Sprintf("%s: no vet or lint pass of its package compiles it (%s)", file, line)}
+	}
+	for _, tt := range []struct {
+		file, line string
+		want       []string
+	}{
+		{file, "//go:build gui", nil},
+		{"sdk/go/f.go", "//go:build gui", nil},
+		{file, "//go:build gui && job && linux", nil},
+		{file, "//go:build gui && !a", nil},
+		{file, "//go:build gui || a", nil},
+		{file, "//go:build gui && missing", missing(file, "missing")},
+		{"sdk/go/f.go", "//go:build gui && missing", missing("sdk/go/f.go", "missing")},
+		{file, "//go:build gui || other", missing(file, "other")},
+		{file, "//go:build gui && a", uncompiled("//go:build gui && a")},
+		{file, "//go:build gui && job && json", uncompiled("//go:build gui && job && json")},
+		{file, "//go:build gui && !linux", uncompiled("//go:build gui && !linux")},
+	} {
+		if got := buildTagProblems(map[string]string{tt.file: tt.line}, passes, exempt, nil); !slices.Equal(got, tt.want) {
+			t.Errorf("%s, %s: problems = %q, want %q", tt.file, tt.line, got, tt.want)
+		}
+	}
+	// The tags of the job are known only to a file that needs the exempt tag.
+	got := buildTagProblems(map[string]string{file: "//go:build gui", "pkg/y/job.go": "//go:build job"}, passes, exempt, nil)
+	if want := missing("pkg/y/job.go", "job"); !slices.Equal(got, want) {
+		t.Errorf("problems = %q, want %q", got, want)
+	}
+}
+
+// TestUnlintedTagJobsAreTheirs holds the tag sets of unlintedTags to what the
+// jobs they name pass.
+func TestUnlintedTagJobsAreTheirs(t *testing.T) {
+	ci, err := os.ReadFile(filepath.Join(repoRoot, ".github", "workflows", "ci.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tags := range unlintedTags["gui"].jobs {
+		if want := `-tags "` + strings.Join(tags, " ") + `"`; !strings.Contains(string(ci), want) {
+			t.Errorf("ci.yml passes no %s", want)
+		}
+	}
+	if want := "GOEXPERIMENT=runtimesecret $(GO) test"; !strings.Contains(readMakefile(t), want) {
+		t.Errorf("the Makefile runs no %s", want)
 	}
 }
 

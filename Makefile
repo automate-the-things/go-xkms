@@ -2371,6 +2371,8 @@ clean-test-containers:
 		cat $(BUILD_DIR)/clean-test-containers.log; \
 		exit 1; \
 	fi
+	@# The script derives a project from a compose file's directory; this one has none.
+	@cd $(API_TEST_DIR) && $(call compose,sdk-go-remote) down -v --remove-orphans >/dev/null 2>&1 || true
 	@docker volume rm -f $(XKMS_GOCACHE_VOLUME) >/dev/null 2>&1 || true
 	@# CLEAN_RUN_IMAGES=1 (CI teardown only) also removes this run's images: run-image-refs (XKMS_IMAGE_REPOS at tag XKMS_IMAGE_TAG), never IT_IMAGE.
 	@if [ "$(CLEAN_RUN_IMAGES)" = 1 ] && [ -n "$(IT_PROJECT)" ] && [ -n "$(XKMS_IMAGE_TAG)" ]; then \
@@ -6083,6 +6085,10 @@ integration-test-kubernetes:
 
 .PHONY: integration-test-sdk-go-remote
 ## integration-test-sdk-go-remote: Run Go SDK remote protocol integration tests against docker-compose server
+# A compose project of its own: make -j runs this suite beside
+# integration-test-cli, and each takes its stack down with its volumes. The
+# start, the log and the teardown below all read API_COMPOSE.
+integration-test-sdk-go-remote: API_COMPOSE := cd $(API_TEST_DIR) && $(call compose,sdk-go-remote)
 integration-test-sdk-go-remote:
 	@echo "$(CYAN)$(BOLD)→ Running Go SDK remote integration tests...$(RESET)"
 	$(call kill_integration_containers)
