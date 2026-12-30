@@ -43,8 +43,8 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport/embedded"
-	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/api/unix"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/pkcs11/module"
 	"github.com/jeremyhahn/go-xkms/pkg/pkcs11state"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -225,7 +225,6 @@ func peerAdmission(cfg Config) qrdbsdk.Authorizer {
 	}
 	return unix.NewExclusivePeerCredentialPolicy(cfg.AllowedUIDs, cfg.AllowedGIDs)
 }
-
 
 // platformCallerSubject names the sign server when it calls its in-process
 // key service on its own account.
