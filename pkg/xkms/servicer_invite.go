@@ -420,12 +420,13 @@ func (s *XKMSService) ActivateInvitePIV(ctx context.Context, req *transport.Acti
 
 // afterActivation returns the error of an invitation that could not be marked
 // redeemed once its account is active. A not-leader error loses its type: the
-// leader would refuse a repeat, because the account is no longer pending.
+// leader would refuse a repeat, because the account is no longer pending. Its
+// text stays for the server's log.
 func afterActivation(err error) error {
 	if _, ok := AsNotLeader(err); !ok {
 		return err
 	}
-	return &errs.Message{Msg: "the account is active, sign in: " + err.Error()}
+	return &errs.Wrapped{Msg: err.Error(), Err: ErrInviteActivated}
 }
 
 // activateInviteUser transitions userID from pending to active.

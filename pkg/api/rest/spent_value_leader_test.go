@@ -16,12 +16,20 @@ package rest
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
 	"log/slog"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/descope/virtualwebauthn"
 	"github.com/go-chi/chi/v5"
@@ -29,10 +37,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/importtoken"
+	"github.com/jeremyhahn/go-xkms/pkg/ca/provider"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/webauthntest"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	pkgwebauthn "github.com/jeremyhahn/go-xkms/pkg/webauthn"
@@ -181,6 +191,95 @@ func TestInviteErrorLog_CarriesNoToken(t *testing.T) {
 			assert.Contains(t, logs.String(), withheldErrorLogMessage)
 			assert.Contains(t, logs.String(), "path="+tc.route)
 			assert.NotContains(t, logs.String(), token)
+		})
+	}
+}
+
+// activatingUsers activates the fixture's pending account, which the mock user
+// client alone does not.
+type activatingUsers struct {
+	*restMockUserClient
+}
+
+func (u activatingUsers) ActivatePending(ctx context.Context, userID uint64) (*qrdbtransport.User, error) {
+	return u.UpdateUser(ctx, &qrdbtransport.UpdateUserRequest{ID: userID, Lifecycle: string(qrdbsdk.LifecycleActive)})
+}
+
+func (u activatingUsers) ActivateWithCertBinding(ctx context.Context, userID uint64, _ string, _ int64) (*qrdbtransport.User, error) {
+	return u.ActivatePending(ctx, userID)
+}
+
+// followerInvites is an invitation store on a node that is not the leader: it
+// reads, and refuses to mark an invitation redeemed.
+type followerInvites struct {
+	xkms.InviteStore
+}
+
+func (followerInvites) Redeem(context.Context, string, string) (*qrdbsdk.InviteEntity, error) {
+	return nil, errNotLeaderTest()
+}
+
+// bundleCA is a CA of which only the bundle is read.
+type bundleCA struct {
+	provider.CA
+	bundle []byte
+}
+
+func (c bundleCA) CABundle() ([]byte, error) { return c.bundle, nil }
+
+// TestInviteActivation_UnredeemedInvitationAsksToSignIn checks both invitation
+// routes on a node that activated the account and lost the leadership before it
+// marked the invitation redeemed: the caller reads that it can sign in, and the
+// cause goes to the log.
+func TestInviteActivation_UnredeemedInvitationAsksToSignIn(t *testing.T) {
+	for name, activate := range map[string]func(*testing.T, *xkms.XKMSService, http.Handler, string) *httptest.ResponseRecorder{
+		"fido2": func(t *testing.T, _ *xkms.XKMSService, h http.Handler, path string) *httptest.ResponseRecorder {
+			return finishPasskey(t, h, "example.com", path+"/fido2", "")
+		},
+		"piv": func(t *testing.T, svc *xkms.XKMSService, h http.Handler, path string) *httptest.ResponseRecorder {
+			ca, caKey := generateTestECDSACACert(t)
+			key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+			require.NoError(t, err)
+			der, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
+				SerialNumber: big.NewInt(2),
+				Subject:      pkix.Name{CommonName: "invitee"},
+				NotBefore:    time.Now().Add(-time.Minute),
+				NotAfter:     time.Now().Add(time.Hour),
+				KeyUsage:     x509.KeyUsageDigitalSignature,
+				ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+			}, ca, &key.PublicKey, caKey)
+			require.NoError(t, err)
+			certPEM := func(der []byte) []byte { return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}) }
+			svc.SetCA(bundleCA{bundle: certPEM(ca.Raw)})
+			body, err := json.Marshal(map[string]string{"cert_pem": string(certPEM(der))})
+			require.NoError(t, err)
+			return postToFollower(h, path+"/piv/activate", string(body))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var logs bytes.Buffer
+			f := setupInviteHandlerTest(t)
+			svc, err := xkms.Get()
+			require.NoError(t, err)
+			svc.SetUserClients(activatingUsers{f.users}, &restMockRoleClient{})
+			svc.SetInviteStore(followerInvites{f.inviteStore})
+			s := &Server{logger: slog.New(slog.NewTextHandler(&logs, nil))}
+			router := chi.NewRouter()
+			router.Use(s.errorLogMiddleware())
+			router.Mount("/", f.router)
+
+			rec := activate(t, svc, router, "/invites/system/"+f.token(t))
+			assert.Equal(t, http.StatusConflict, rec.Code)
+			assertNoLeaderNamed(t, rec)
+			var answer ErrorResponse
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &answer))
+			assert.Contains(t, []string{answer.Error, answer.Message}, xkms.ErrInviteActivated.Error())
+			assert.NotContains(t, rec.Body.String(), "leader")
+			assert.Contains(t, logs.String(), errNotLeaderTest().Error())
+
+			u, err := f.users.GetUser(context.Background(), f.userID)
+			require.NoError(t, err)
+			assert.Equal(t, string(qrdbsdk.LifecycleActive), u.Lifecycle)
 		})
 	}
 }

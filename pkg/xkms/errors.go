@@ -788,6 +788,11 @@ func (e *ErrUnknownRole) Error() string {
 // classifyInviteError.
 var ErrInviteUnusable = errors.New("invite: link is not valid")
 
+// ErrInviteActivated is returned when an invitation activated its account but
+// could not be marked redeemed. A repeat is refused, because the account is no
+// longer pending; the caller signs in instead.
+var ErrInviteActivated = errors.New("the account is active, sign in")
+
 // ErrPIVCertDecode is returned when an invite's PIV activation certificate
 // cannot be decoded from PEM or parsed as an X.509 certificate.
 type ErrPIVCertDecode struct {
