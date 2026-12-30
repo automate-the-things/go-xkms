@@ -44,12 +44,13 @@ type SignatureProfile struct {
 	// signatures with a salt as long as the digest, the only salt TLS 1.3
 	// allows (RFC 8446, section 4.2.3). It is false for a TPM that does not
 	// list RSA-PSS, for one that lists it and makes another salt, and for one
-	// that creates no RSA key of 2048 bits or more.
+	// that accepts it with no TLS 1.3 hash on an RSA key of 2048 bits or more.
 	RSAPSS bool
 
 	// TLS13 are the TLS 1.3 signature schemes a key made on this TPM can
 	// serve: ECDSA with P-256, P-384 and P-521, then RSA-PSS with SHA-256,
-	// SHA-384 and SHA-512. It is a list of what is possible, not an order of
+	// SHA-384 and SHA-512. The TPM accepted the curve and hash, or the RSA-PSS
+	// hash, of each one. It is a list of what is possible, not an order of
 	// preference, and is empty for a TPM that cannot sign a handshake.
 	TLS13 []tls.SignatureScheme
 }
@@ -96,9 +97,10 @@ var tls13PSSSchemes = []struct {
 }
 
 // SignatureProfile reads what this TPM can sign with: its hash algorithms, its
-// curves, its RSA sizes and, on a TPM that lists RSA-PSS, whether a test
-// signature carries the salt TLS 1.3 requires. A device can list RSA-PSS and
-// still make a salt a TLS 1.3 peer refuses, so only a signature tells.
+// curves, its RSA sizes, the TLS 1.3 schemes it accepts and, on a TPM that
+// accepts one with RSA-PSS, whether a test signature carries the salt TLS 1.3
+// requires. A device can accept RSA-PSS and still make a salt a TLS 1.3 peer
+// refuses, so only a signature tells.
 //
 // The profile is read once for each transport and cached with the capabilities
 // it is built from (see cachedCaps); callers that find no profile wait for the
@@ -124,17 +126,30 @@ func (tpm *TPM2) SignatureProfile() (*SignatureProfile, error) {
 
 	caps := entry.caps
 	profile := &SignatureProfile{Hashes: caps.hashIDs(), Curves: caps.curveIDs()}
+	if profile.TLS13, err = acceptedECDSASchemes(t, caps); err != nil {
+		return nil, err
+	}
 	if caps.SupportsAlgorithm(tpm2.TPMAlgRSA) {
 		if profile.RSAKeyBits, err = tpm.fillRSAKeyBits(t); err != nil {
 			return nil, err
 		}
-		if hash, keyBits, ok := pssTestParameters(caps, profile.RSAKeyBits); ok {
-			if profile.RSAPSS, err = testRSAPSS(t, hash, keyBits); err != nil {
+		pss, err := acceptedPSSSchemes(t, caps, profile.RSAKeyBits)
+		if err != nil {
+			return nil, err
+		}
+		// One signature, with a hash and size the TPM accepts, tells how it
+		// chooses its salt.
+		if len(pss) > 0 {
+			if profile.RSAPSS, err = testRSAPSS(t, pss[0].hash, pss[0].keyBits); err != nil {
 				return nil, err
 			}
 		}
+		if profile.RSAPSS {
+			for _, s := range pss {
+				profile.TLS13 = append(profile.TLS13, s.scheme)
+			}
+		}
 	}
-	profile.TLS13 = tls13Schemes(caps, profile.RSAPSS)
 
 	entry.profile.Store(profile)
 	return profile.clone(), nil
@@ -152,45 +167,78 @@ func (p *SignatureProfile) clone() *SignatureProfile {
 	}
 }
 
-// tls13Schemes lists the TLS 1.3 schemes a TPM with caps can sign, given the
-// result of the RSA-PSS test signature.
-func tls13Schemes(caps *DeviceCapabilities, rsaPSS bool) []tls.SignatureScheme {
+// acceptedECDSASchemes returns the ECDSA schemes of TLS 1.3 the TPM on t
+// accepts. A TPM that has the curve and the hash need not take them together,
+// so each pair is offered to it.
+func acceptedECDSASchemes(t transport.TPM, caps *DeviceCapabilities) ([]tls.SignatureScheme, error) {
+	if !caps.SupportsAlgorithm(tpm2.TPMAlgECDSA) {
+		return nil, nil
+	}
 	var schemes []tls.SignatureScheme
-	if caps.SupportsAlgorithm(tpm2.TPMAlgECDSA) {
-		for _, s := range tls13ECDSASchemes {
-			if caps.SupportsCurve(s.curve) && caps.SupportsAlgorithm(s.hash) {
-				schemes = append(schemes, s.scheme)
-			}
+	for _, s := range tls13ECDSASchemes {
+		if !caps.SupportsCurve(s.curve) || !caps.SupportsAlgorithm(s.hash) {
+			continue
+		}
+		ok, err := testParameters(t, tpm2.TPMTPublicParms{
+			Type: tpm2.TPMAlgECC,
+			Parameters: tpm2.NewTPMUPublicParms(tpm2.TPMAlgECC, &tpm2.TPMSECCParms{
+				Symmetric: tpm2.TPMTSymDefObject{Algorithm: tpm2.TPMAlgNull},
+				Scheme: tpm2.TPMTECCScheme{
+					Scheme:  tpm2.TPMAlgECDSA,
+					Details: tpm2.NewTPMUAsymScheme(tpm2.TPMAlgECDSA, &tpm2.TPMSSigSchemeECDSA{HashAlg: s.hash}),
+				},
+				CurveID: s.curve,
+				KDF:     tpm2.TPMTKDFScheme{Scheme: tpm2.TPMAlgNull},
+			}),
+		})
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			schemes = append(schemes, s.scheme)
 		}
 	}
-	if rsaPSS {
-		for _, s := range tls13PSSSchemes {
-			if caps.SupportsAlgorithm(s.hash) {
-				schemes = append(schemes, s.scheme)
-			}
-		}
-	}
-	return schemes
+	return schemes, nil
 }
 
-// pssTestParameters chooses the hash and the key size of the test signature:
-// the first TLS 1.3 hash the TPM implements and its smallest usable RSA key.
-// ok is false when no test is needed, because the TPM does not list RSA-PSS or
-// has no hash or key size a TLS 1.3 handshake could use.
-func pssTestParameters(caps *DeviceCapabilities, rsaKeyBits []int) (hash tpm2.TPMAlgID, keyBits int, ok bool) {
+// acceptedPSSScheme is an RSA-PSS scheme of TLS 1.3 a TPM accepts, with its
+// hash and the smallest key size the TPM accepts it for.
+type acceptedPSSScheme struct {
+	scheme  tls.SignatureScheme
+	hash    tpm2.TPMAlgID
+	keyBits int
+}
+
+// acceptedPSSSchemes returns the RSA-PSS schemes of TLS 1.3 the TPM on t
+// accepts for an RSA key of minTLSRSAKeyBits or more. Each hash is offered to
+// it by itself: a TPM that takes one need not take another.
+func acceptedPSSSchemes(t transport.TPM, caps *DeviceCapabilities, rsaKeyBits []int) ([]acceptedPSSScheme, error) {
 	if !caps.SupportsAlgorithm(tpm2.TPMAlgRSAPSS) {
-		return 0, 0, false
+		return nil, nil
 	}
-	size := slices.IndexFunc(rsaKeyBits, func(bits int) bool { return bits >= minTLSRSAKeyBits })
-	if size < 0 {
-		return 0, 0, false
-	}
+	var schemes []acceptedPSSScheme
 	for _, s := range tls13PSSSchemes {
-		if caps.SupportsAlgorithm(s.hash) {
-			return s.hash, rsaKeyBits[size], true
+		if !caps.SupportsAlgorithm(s.hash) {
+			continue
+		}
+		for _, keyBits := range rsaKeyBits {
+			if keyBits < minTLSRSAKeyBits {
+				continue
+			}
+			ok, err := testParameters(t, rsaParameters(tpm2.TPMTRSAScheme{
+				Scheme:  tpm2.TPMAlgRSAPSS,
+				Details: tpm2.NewTPMUAsymScheme(tpm2.TPMAlgRSAPSS, &tpm2.TPMSSigSchemeRSAPSS{HashAlg: s.hash}),
+			}, keyBits))
+			if err != nil {
+				return nil, err
+			}
+			if ok {
+				schemes = append(schemes, acceptedPSSScheme{scheme: s.scheme, hash: s.hash, keyBits: keyBits})
+				break
+			}
 		}
 	}
-	return 0, 0, false
+	return schemes, nil
 }
 
 // testRSAPSS makes one RSA-PSS signature with a throwaway key and reports

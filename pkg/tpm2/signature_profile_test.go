@@ -14,6 +14,8 @@
 package tpm2
 
 import (
+	"cmp"
+	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -58,8 +60,11 @@ type profileDevice struct {
 	algorithms []tpm2.TPMAlgID
 	curves     []tpm2.TPMECCCurve
 	rsaKeyBits []int
-	saltLen    int
+	saltLen    int // 0: as long as the digest
 
+	// verdict, when set, answers TPM2_TestParms for a signature scheme with a
+	// hash and an RSA size or a curve.
+	verdict func(scheme, hash tpm2.TPMAlgID, param uint16) tpm2.TPMRC
 	// fail answers a command with the response code instead of running it.
 	fail map[tpm2.TPMCC]tpm2.TPMRC
 	// garbage makes the signature one that verifies under no salt length.
@@ -67,6 +72,9 @@ type profileDevice struct {
 
 	sent   []tpm2.TPMCC
 	loaded []tpm2.TPMHandle
+	// testKeyBits and testHash are those of the last test signature.
+	testKeyBits int
+	testHash    crypto.Hash
 }
 
 func (d *profileDevice) Send(cmd []byte) ([]byte, error) {
@@ -79,13 +87,9 @@ func (d *profileDevice) Send(cmd []byte) ([]byte, error) {
 	case tpm2.TPMCCGetCapability:
 		return d.getCapability(tpm2.TPMCap(binary.BigEndian.Uint32(cmd[10:14])))
 	case tpm2.TPMCCTestParms:
-		// TPMT_PUBLIC_PARMS of an RSA key: type, symmetric, scheme, keyBits.
-		if slices.Contains(d.rsaKeyBits, int(binary.BigEndian.Uint16(cmd[16:18]))) {
-			return profileResponse(tpm2.TPMRCSuccess, nil), nil
-		}
-		return profileResponse(tpm2.TPMRC(0x1c4), nil), nil // TPM_RC_VALUE, parameter 1
+		return profileResponse(d.testParms(cmd[10:]), nil), nil
 	case tpm2.TPMCCCreatePrimary:
-		return d.createPrimary()
+		return d.createPrimary(cmd)
 	case tpm2.TPMCCSign:
 		return d.sign(cmd)
 	case tpm2.TPMCCFlushContext:
@@ -94,6 +98,26 @@ func (d *profileDevice) Send(cmd []byte) ([]byte, error) {
 		return profileResponse(tpm2.TPMRCSuccess, nil), nil
 	}
 	return profileResponse(tpm2.TPMRCCommandCode, nil), nil
+}
+
+// profileRCValue is TPM_RC_VALUE for parameter 1.
+const profileRCValue = tpm2.TPMRC(0x1c4)
+
+// testParms answers for a TPMT_PUBLIC_PARMS: type, symmetric, scheme, the hash
+// of a scheme that is not null, then keyBits or curve.
+func (d *profileDevice) testParms(parms []byte) tpm2.TPMRC {
+	field := func(i int) uint16 { return binary.BigEndian.Uint16(parms[2*i:]) }
+	scheme, hash, param := tpm2.TPMAlgID(field(2)), tpm2.TPMAlgNull, field(3)
+	if scheme != tpm2.TPMAlgNull {
+		hash, param = tpm2.TPMAlgID(field(3)), field(4)
+	}
+	if tpm2.TPMAlgID(field(0)) == tpm2.TPMAlgRSA && !slices.Contains(d.rsaKeyBits, int(param)) {
+		return profileRCValue
+	}
+	if scheme != tpm2.TPMAlgNull && d.verdict != nil {
+		return d.verdict(scheme, hash, param)
+	}
+	return tpm2.TPMRCSuccess
 }
 
 func (d *profileDevice) getCapability(capability tpm2.TPMCap) ([]byte, error) {
@@ -119,7 +143,12 @@ func (d *profileDevice) getCapability(capability tpm2.TPMCap) ([]byte, error) {
 	return profileResponse(tpm2.TPMRCSuccess, append([]byte{0}, tpm2.Marshal(data)...)), nil
 }
 
-func (d *profileDevice) createPrimary() ([]byte, error) {
+func (d *profileDevice) createPrimary(cmd []byte) ([]byte, error) {
+	// header, parent handle, authorization area, TPM2B_SENSITIVE_CREATE, then
+	// the TPM2B_PUBLIC with keyBits 14 bytes into the public area.
+	public := cmd[18+binary.BigEndian.Uint32(cmd[14:18]):]
+	public = public[2+binary.BigEndian.Uint16(public)+2:]
+	d.testKeyBits = int(binary.BigEndian.Uint16(public[14:]))
 	key, err := profileTestKey()
 	if err != nil {
 		return nil, err
@@ -153,7 +182,9 @@ func (d *profileDevice) sign(cmd []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	signature := signPSS(key, digest, d.saltLen)
+	hashes := map[int]crypto.Hash{32: crypto.SHA256, 48: crypto.SHA384, 64: crypto.SHA512}
+	d.testHash = hashes[len(digest)]
+	signature := signPSS(key, d.testHash, digest, cmp.Or(d.saltLen, len(digest)))
 	if d.garbage {
 		signature[len(signature)-1] ^= 1
 	}
@@ -190,28 +221,33 @@ func frameProfileResponse(tag tpm2.TPMST, rc tpm2.TPMRC, body []byte) []byte {
 	return append(rsp, body...)
 }
 
-// signPSS signs a SHA-256 digest with RSA-PSS (RFC 8017, section 9.1.1) and a
+// signPSS signs a digest made with hash with RSA-PSS (RFC 8017, section 9.1.1) and a
 // salt of saltLen bytes. crypto/rsa cannot stand in for the device here: under
 // fips140=only it refuses to make a salt longer than the digest.
-func signPSS(key *rsa.PrivateKey, digest []byte, saltLen int) []byte {
+func signPSS(key *rsa.PrivateKey, hash crypto.Hash, digest []byte, saltLen int) []byte {
+	sum := func(data []byte) []byte {
+		h := hash.New()
+		h.Write(data)
+		return h.Sum(nil)
+	}
 	salt := make([]byte, saltLen)
 	for i := range salt {
 		salt[i] = byte(i)
 	}
-	h := sha256.Sum256(slices.Concat(make([]byte, 8), digest, salt))
+	h := sum(slices.Concat(make([]byte, 8), digest, salt))
 	db := make([]byte, key.Size()-len(h)-1)
 	db[len(db)-saltLen-1] = 1
 	copy(db[len(db)-saltLen:], salt)
-	for i := 0; i*sha256.Size < len(db); i++ {
-		mask := sha256.Sum256(binary.BigEndian.AppendUint32(slices.Clone(h[:]), uint32(i)))
+	for i := 0; i*len(h) < len(db); i++ {
+		mask := sum(binary.BigEndian.AppendUint32(slices.Clone(h), uint32(i)))
 		for j := range mask {
-			if at := i*sha256.Size + j; at < len(db) {
+			if at := i*len(h) + j; at < len(db) {
 				db[at] ^= mask[j]
 			}
 		}
 	}
 	db[0] &= 0x7f
-	encoded := new(big.Int).SetBytes(slices.Concat(db, h[:], []byte{0xbc}))
+	encoded := new(big.Int).SetBytes(slices.Concat(db, h, []byte{0xbc}))
 	return encoded.Exp(encoded, key.D, key.N).FillBytes(make([]byte, key.Size()))
 }
 
@@ -228,7 +264,6 @@ func fullProfileDevice() *profileDevice {
 		},
 		curves:     []tpm2.TPMECCCurve{tpm2.TPMECCNistP256, tpm2.TPMECCNistP384, tpm2.TPMECCNistP521},
 		rsaKeyBits: []int{2048, 3072},
-		saltLen:    sha256.Size,
 	}
 }
 
@@ -334,10 +369,73 @@ func TestSignatureProfile_StatesWhatTheDeviceSignsForTLS13(t *testing.T) {
 	}
 }
 
+// TestSignatureProfile_ListsTheCombinationsTheDeviceAccepts: a device that has
+// every algorithm and curve and refuses some of them together is listed without
+// the refused ones, and the test signature is made with an accepted one.
+func TestSignatureProfile_ListsTheCombinationsTheDeviceAccepts(t *testing.T) {
+	const refused = profileRCValue
+	for name, tc := range map[string]struct {
+		verdict func(scheme, hash tpm2.TPMAlgID, param uint16) tpm2.TPMRC
+		tls13   []tls.SignatureScheme
+		hash    crypto.Hash // of the test signature, 0 for none
+		keyBits int
+	}{
+		"one pair of each kind refused": {
+			verdict: func(scheme, hash tpm2.TPMAlgID, param uint16) tpm2.TPMRC {
+				if param == uint16(tpm2.TPMECCNistP384) || scheme == tpm2.TPMAlgRSAPSS && hash == tpm2.TPMAlgSHA256 {
+					return refused
+				}
+				return tpm2.TPMRCSuccess
+			},
+			tls13: []tls.SignatureScheme{tls.ECDSAWithP256AndSHA256, tls.ECDSAWithP521AndSHA512,
+				tls.PSSWithSHA384, tls.PSSWithSHA512},
+			hash: crypto.SHA384, keyBits: 2048,
+		},
+		"RSA-PSS with the larger key only": {
+			verdict: func(scheme, _ tpm2.TPMAlgID, param uint16) tpm2.TPMRC {
+				if scheme == tpm2.TPMAlgECDSA || param == 2048 {
+					return refused
+				}
+				return tpm2.TPMRCSuccess
+			},
+			tls13: []tls.SignatureScheme{tls.PSSWithSHA256, tls.PSSWithSHA384, tls.PSSWithSHA512},
+			hash:  crypto.SHA256, keyBits: 3072,
+		},
+		"no RSA-PSS hash accepted": {
+			verdict: func(scheme, _ tpm2.TPMAlgID, _ uint16) tpm2.TPMRC {
+				if scheme == tpm2.TPMAlgRSAPSS {
+					return refused
+				}
+				return tpm2.TPMRCSuccess
+			},
+			tls13: []tls.SignatureScheme{tls.ECDSAWithP256AndSHA256, tls.ECDSAWithP384AndSHA384, tls.ECDSAWithP521AndSHA512},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			device := fullProfileDevice()
+			device.verdict = tc.verdict
+			profile, err := bareTPM(device).SignatureProfile()
+			require.NoError(t, err)
+			assert.Equal(t, tc.tls13, profile.TLS13)
+			assert.Equal(t, tc.hash != 0, profile.RSAPSS)
+			assert.Equal(t, tc.hash, device.testHash, "hash of the test signature")
+			assert.Equal(t, tc.keyBits, device.testKeyBits, "size of the test key")
+		})
+	}
+}
+
 // TestSignatureProfile_DeviceErrorIsNotAnAnswer: an error that says nothing
 // about RSA-PSS is returned, leaves no key behind that the TPM would flush and
 // is not cached: the next call reads the device again.
 func TestSignatureProfile_DeviceErrorIsNotAnAnswer(t *testing.T) {
+	failFor := func(failing tpm2.TPMAlgID) func(scheme, hash tpm2.TPMAlgID, param uint16) tpm2.TPMRC {
+		return func(scheme, _ tpm2.TPMAlgID, _ uint16) tpm2.TPMRC {
+			if scheme == failing {
+				return tpm2.TPMRCFailure
+			}
+			return tpm2.TPMRCSuccess
+		}
+	}
 	for name, tc := range map[string]struct {
 		breaks func(*profileDevice)
 		want   error
@@ -349,6 +447,14 @@ func TestSignatureProfile_DeviceErrorIsNotAnAnswer(t *testing.T) {
 		},
 		"RSA sizes": {
 			breaks: func(d *profileDevice) { d.fail[tpm2.TPMCCTestParms] = tpm2.TPMRCFailure },
+			want:   tpm2.TPMRCFailure,
+		},
+		"ECDSA pair": {
+			breaks: func(d *profileDevice) { d.verdict = failFor(tpm2.TPMAlgECDSA) },
+			want:   tpm2.TPMRCFailure,
+		},
+		"RSA-PSS hash": {
+			breaks: func(d *profileDevice) { d.verdict = failFor(tpm2.TPMAlgRSAPSS) },
 			want:   tpm2.TPMRCFailure,
 		},
 		"create": {
@@ -382,7 +488,7 @@ func TestSignatureProfile_DeviceErrorIsNotAnAnswer(t *testing.T) {
 				assert.Empty(t, device.loaded, "the test key was left in the TPM")
 			}
 
-			device.fail, device.garbage = nil, false
+			device.fail, device.garbage, device.verdict = nil, false, nil
 			profile, err = tpm.SignatureProfile()
 			require.NoError(t, err)
 			assert.True(t, profile.RSAPSS, "the error was cached as an answer")
@@ -567,7 +673,11 @@ func TestCapabilityReads_ConcurrentCallersShareOneRead(t *testing.T) {
 			assert.Equal(t, 1, sent[tpm2.TPMCCSign], "test signatures")
 			assert.Equal(t, 1, sent[tpm2.TPMCCFlushContext], "test keys flushed")
 			assert.Equal(t, 3, sent[tpm2.TPMCCGetCapability], "algorithms, curves and FIPS mode")
-			assert.Equal(t, len(definedRSAKeyBits), sent[tpm2.TPMCCTestParms], "RSA sizes")
+			// The RSA sizes are cached by themselves; the schemes are part of
+			// the profile and are offered again after a profile read failed.
+			schemes := len(tls13ECDSASchemes) + len(tls13PSSSchemes)
+			assert.Equal(t, len(definedRSAKeyBits)+schemes*(1+refusals),
+				sent[tpm2.TPMCCTestParms], "RSA sizes and TLS 1.3 schemes")
 		})
 	}
 }

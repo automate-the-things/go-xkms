@@ -417,33 +417,45 @@ func (tpm *TPM2) fillRSAKeyBits(t transport.TPM) ([]int, error) {
 	return bits, nil
 }
 
-// queryRSAKeyBits offers each modulus size TPM 2.0 defines to TPM2_TestParms.
-// A format-1 response code is the device's verdict on the parameters: the size
-// is not supported. Any other error says nothing about the size and is
+// testParameters asks the TPM on t, with TPM2_TestParms, whether it accepts
+// parms. A format-1 response code is the device's verdict on the parameters:
+// they are not supported. Any other error says nothing about them and is
 // returned.
+func testParameters(t transport.TPM, parms tpm2.TPMTPublicParms) (bool, error) {
+	_, err := tpm2.TestParms{Parameters: parms}.Execute(t)
+	var refused tpm2.TPMFmt1Error
+	if errors.As(err, &refused) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// queryRSAKeyBits offers each modulus size TPM 2.0 defines to TPM2_TestParms.
 func queryRSAKeyBits(t transport.TPM) ([]int, error) {
 	supported := make([]int, 0, len(definedRSAKeyBits))
 	for _, keyBits := range definedRSAKeyBits {
-		_, err := tpm2.TestParms{Parameters: tpm2.TPMTPublicParms{
-			Type: tpm2.TPMAlgRSA,
-			Parameters: tpm2.NewTPMUPublicParms(
-				tpm2.TPMAlgRSA,
-				&tpm2.TPMSRSAParms{
-					Symmetric: tpm2.TPMTSymDefObject{Algorithm: tpm2.TPMAlgNull},
-					Scheme:    tpm2.TPMTRSAScheme{Scheme: tpm2.TPMAlgNull},
-					KeyBits:   tpm2.TPMKeyBits(keyBits),
-				},
-			),
-		}}.Execute(t)
-		var refused tpm2.TPMFmt1Error
-		switch {
-		case err == nil:
-			supported = append(supported, keyBits)
-		case !errors.As(err, &refused):
+		ok, err := testParameters(t, rsaParameters(tpm2.TPMTRSAScheme{Scheme: tpm2.TPMAlgNull}, keyBits))
+		if err != nil {
 			return nil, err
+		}
+		if ok {
+			supported = append(supported, keyBits)
 		}
 	}
 	return supported, nil
+}
+
+// rsaParameters are the parameters of an RSA signing key of keyBits that is
+// fixed to scheme.
+func rsaParameters(scheme tpm2.TPMTRSAScheme, keyBits int) tpm2.TPMTPublicParms {
+	return tpm2.TPMTPublicParms{
+		Type: tpm2.TPMAlgRSA,
+		Parameters: tpm2.NewTPMUPublicParms(tpm2.TPMAlgRSA, &tpm2.TPMSRSAParms{
+			Symmetric: tpm2.TPMTSymDefObject{Algorithm: tpm2.TPMAlgNull},
+			Scheme:    scheme,
+			KeyBits:   tpm2.TPMKeyBits(keyBits),
+		}),
+	}
 }
 
 // ParametersNotSupportedError reports that a TPM declined a combination of
