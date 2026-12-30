@@ -59,18 +59,36 @@ var algorithms = map[cryptoagility.Name]algorithm{
 	cryptoagility.Name(types.SigSHA512WithRSAPSS): {key: types.AlgorithmRSA, hash: crypto.SHA512, pss: true},
 }
 
-// keyAlgorithm returns the key algorithm of publicKey.
+// keyAlgorithm returns the key algorithm of publicKey. A key that is nil, or
+// that no signature can verify under, is ErrUnsupportedKey, so nothing after
+// this check meets one.
 func keyAlgorithm(publicKey crypto.PublicKey) (types.KeyAlgorithmString, error) {
 	switch key := publicKey.(type) {
 	case *rsa.PublicKey:
+		if key == nil || key.N == nil || key.N.Sign() <= 0 || key.E < 2 {
+			return "", &errs.Detail{Err: ErrUnsupportedKey, Detail: "rsa: malformed public key"}
+		}
 		return types.AlgorithmRSA, nil
 	case *ecdsa.PublicKey:
+		if key == nil {
+			return "", &errs.Detail{Err: ErrUnsupportedKey, Detail: "ecdsa: malformed public key"}
+		}
 		switch key.Curve {
 		case elliptic.P224(), elliptic.P256(), elliptic.P384(), elliptic.P521():
-			return types.AlgorithmECDSA, nil
+		default:
+			return "", &errs.Detail{Err: ErrUnsupportedKey, Detail: "ecdsa: unknown curve"}
 		}
-		return "", &errs.Detail{Err: ErrUnsupportedKey, Detail: "ecdsa: unknown curve"}
+		if key.X == nil || key.Y == nil {
+			return "", &errs.Detail{Err: ErrUnsupportedKey, Detail: "ecdsa: malformed public key"}
+		}
+		if _, err := key.Bytes(); err != nil {
+			return "", &errs.Joined{Lead: ErrUnsupportedKey, Detail: "ecdsa: malformed public key", Cause: err}
+		}
+		return types.AlgorithmECDSA, nil
 	case ed25519.PublicKey:
+		if len(key) != ed25519.PublicKeySize {
+			return "", &errs.Detail{Err: ErrUnsupportedKey, Detail: "ed25519: public key of " + strconv.Itoa(len(key)) + " bytes"}
+		}
 		return types.AlgorithmEd25519, nil
 	}
 	return "", &errs.Detail{Err: ErrUnsupportedKey, Detail: fmt.Sprintf("%T", publicKey)}
