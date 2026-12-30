@@ -37,7 +37,7 @@ const (
 	closedProvider = "provider"
 )
 
-// closeOrder records what a failed start closed, in order.
+// closeOrder records what a failed start or a shutdown closed, in order.
 type closeOrder struct {
 	mu     sync.Mutex
 	events []string
@@ -205,7 +205,7 @@ func TestNew_FailedStartClosesThePreNodeProvider(t *testing.T) {
 }
 
 // TestNew_LateFailureClosesThePreNodeProviderOnce covers a step that ends in
-// closeBackends, which closes every provider itself.
+// closeBackends: the PKCS#11 provider closes once, after the node.
 func TestNew_LateFailureClosesThePreNodeProviderOnce(t *testing.T) {
 	xkms.Reset()
 	t.Cleanup(xkms.Reset)
@@ -217,5 +217,21 @@ func TestNew_LateFailureClosesThePreNodeProviderOnce(t *testing.T) {
 	assert.Nil(t, srv)
 	var parseErr *InviteConfigParseError
 	require.ErrorAs(t, err, &parseErr)
-	assert.ElementsMatch(t, []string{closedNode, closedProvider}, order.list())
+	assert.Equal(t, []string{closedNode, closedProvider}, order.list())
+}
+
+// TestShutdown_ClosesThePreNodeProviderOnceAfterTheNode covers a normal
+// shutdown, where a keystore over the PKCS#11 provider is closed as well.
+func TestShutdown_ClosesThePreNodeProviderOnceAfterTheNode(t *testing.T) {
+	xkms.Reset()
+	t.Cleanup(xkms.Reset)
+
+	order := &closeOrder{}
+	srv, err := newServerWithCleanup(t, qrdbBarrierConfig(t), withPreNodeProvider(order, nil))
+	require.NoError(t, err)
+	require.Contains(t, srv.backends, string(xkms.BackendPKCS11), "a keystore is over the provider")
+	assert.Empty(t, order.list(), "nothing closes while the server runs")
+
+	require.NoError(t, srv.Shutdown())
+	assert.Equal(t, []string{closedNode, closedProvider}, order.list())
 }
