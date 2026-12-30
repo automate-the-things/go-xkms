@@ -42,7 +42,7 @@ type SignatureProfile struct {
 
 	// RSAPSS is the result of the test signature: the TPM makes RSA-PSS
 	// signatures with a salt as long as the digest, the only salt TLS 1.3
-	// allows (RFC 8446, section 4.2.3). It is false for a TPM that does not
+	// allows (RFC 9846, section 4.3.3). It is false for a TPM that does not
 	// list RSA-PSS, for one that lists it and makes another salt, and for one
 	// that accepts it with no TLS 1.3 hash on an RSA key of 2048 bits or more.
 	RSAPSS bool
@@ -75,7 +75,7 @@ var (
 )
 
 // tls13ECDSASchemes are the ECDSA schemes of TLS 1.3 with the curve and the
-// hash each one fixes (RFC 8446, section 4.2.3).
+// hash each one fixes (RFC 9846, section 4.3.3).
 var tls13ECDSASchemes = []struct {
 	scheme tls.SignatureScheme
 	curve  tpm2.TPMECCCurve

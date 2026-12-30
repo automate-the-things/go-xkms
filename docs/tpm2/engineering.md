@@ -118,7 +118,7 @@ before this layout must be regenerated.
   pinned). A read the device failed is returned as an error by the functions
   that have one and is not cached: it is not a "no".
 - **RSA-PSS is measured, not read from the algorithm list.** TLS 1.3 needs a
-  PSS salt as long as the digest (RFC 8446 §4.2.3), and a TPM that lists
+  PSS salt as long as the digest (RFC 9846 §4.3.3), and a TPM that lists
   RSA-PSS may make the longest salt that fits instead. `SignatureProfile`
   (`signature_profile.go`) states the hashes, curves, RSA sizes and TLS 1.3
   signature schemes of the TPM. On a TPM that accepts RSA-PSS with a TLS 1.3
