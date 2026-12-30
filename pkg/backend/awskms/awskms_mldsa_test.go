@@ -570,3 +570,131 @@ func TestBackend_MLDSA_SignAndVerifyRefuseAnotherSet(t *testing.T) {
 		})
 	}
 }
+
+// TestBackend_MLDSA_CheckedKeyIsUsedWhenTheAliasMoves proves that a key
+// without a record signs and verifies under the ID of the key whose public key
+// was checked, though its alias is pointed at a key of another set right after
+// the check, and that an answer that names no key is refused.
+func TestBackend_MLDSA_CheckedKeyIsUsedWhenTheAliasMoves(t *testing.T) {
+	ctx := context.Background()
+	const alias = "alias/moved"
+	message := []byte("message")
+	keys := &MockKMSClient{}
+	checked := newProbeKey(t, keys, types.QuantumAlgorithmMLDSA44)
+	other := newProbeKey(t, keys, types.QuantumAlgorithmMLDSA87)
+	signature, err := keys.mldsaKey(checked).Sign(nil, message, nil)
+	require.NoError(t, err)
+
+	// AWS KMS answers GetPublicKey with the ID of the key behind the alias.
+	answered := aws.String(checked)
+	var used []string
+	client := &MockKMSClient{
+		GetPublicKeyFunc: func(ctx context.Context, in *kms.GetPublicKeyInput, _ ...func(*kms.Options)) (*kms.GetPublicKeyOutput, error) {
+			out, err := keys.GetPublicKey(ctx, in)
+			if err != nil || aws.ToString(in.KeyId) != alias {
+				return out, err
+			}
+			out.KeyId = answered
+			assert.True(t, keys.aliasMLDSAKey(alias, other))
+			return out, nil
+		},
+		SignFunc: func(ctx context.Context, in *kms.SignInput, _ ...func(*kms.Options)) (*kms.SignOutput, error) {
+			used = append(used, aws.ToString(in.KeyId))
+			return keys.Sign(ctx, in)
+		},
+		VerifyFunc: func(ctx context.Context, in *kms.VerifyInput, _ ...func(*kms.Options)) (*kms.VerifyOutput, error) {
+			used = append(used, aws.ToString(in.KeyId))
+			return keys.Verify(ctx, in)
+		},
+	}
+	b, err := newMLDSABackend(client, checked)
+	require.NoError(t, err)
+	attrs := mldsaAttrs("moved", types.QuantumAlgorithmMLDSA44)
+
+	operations := map[string]func() error{
+		"Sign": func() error {
+			_, err := b.Sign(attrs, message)
+			return err
+		},
+		"Verify": func() error { return b.Verify(attrs, message, signature) },
+		"the signer's Sign": func() error {
+			signer, err := b.Signer(ctx, attrs)
+			if err != nil {
+				return err
+			}
+			_, err = signer.Sign(rand.Reader, message, nil)
+			return err
+		},
+	}
+	for name, operation := range operations {
+		t.Run(name, func(t *testing.T) {
+			require.True(t, keys.aliasMLDSAKey(alias, checked))
+			used = nil
+			assert.NoError(t, operation())
+			assert.Equal(t, []string{checked}, used)
+		})
+		t.Run(name+" without a key ID in the answer", func(t *testing.T) {
+			require.True(t, keys.aliasMLDSAKey(alias, checked))
+			used, answered = nil, nil
+			defer func() { answered = aws.String(checked) }()
+			require.ErrorIs(t, operation(), ErrMalformedResponse)
+			assert.Empty(t, used)
+		})
+	}
+}
+
+// TestAdoptKey_RecordWithoutSpecReadsTheKey proves that AdoptKey reads the
+// spec of a key whose record holds only its ID, also for a caller that names
+// no parameter set: a key of an unproved ML-DSA set is refused, a proved and a
+// classical one are accepted, and a lookup that fails is not taken for one of
+// them.
+func TestAdoptKey_RecordWithoutSpecReadsTheKey(t *testing.T) {
+	ctx := context.Background()
+	const keyID = "00000000-0000-4000-8000-00000000abcd"
+	probes := &MockKMSClient{}
+	probe44 := newProbeKey(t, probes, types.QuantumAlgorithmMLDSA44)
+	unnamed := adoptAttrs("bare")
+
+	for _, tc := range []struct {
+		name  string
+		attrs *types.KeyAttributes
+		spec  awstypes.KeySpec
+		err   error
+		want  error
+	}{
+		{name: "unproved ML-DSA", attrs: unnamed, spec: awstypes.KeySpecMlDsa87, want: backend.ErrNotSupported},
+		{name: "unproved ML-DSA, set named", attrs: mldsaAttrs("bare", types.QuantumAlgorithmMLDSA87), spec: awstypes.KeySpecMlDsa87, want: backend.ErrNotSupported},
+		{name: "proved ML-DSA", attrs: unnamed, spec: awstypes.KeySpecMlDsa44},
+		{name: "proved ML-DSA, set named", attrs: mldsaAttrs("bare", types.QuantumAlgorithmMLDSA44), spec: awstypes.KeySpecMlDsa44},
+		{name: "classical", attrs: unnamed, spec: awstypes.KeySpecEccNistP256},
+		{name: "lookup fails", attrs: unnamed, err: assert.AnError, want: assert.AnError},
+		{name: "no such key", attrs: unnamed, err: &awstypes.NotFoundException{}, want: backend.ErrKeyNotFound},
+		{name: "answer without a spec", attrs: unnamed, want: ErrMalformedResponse},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var asked []string
+			client := &MockKMSClient{
+				GetPublicKeyFunc: probes.GetPublicKey,
+				SignFunc:         probes.Sign,
+				DescribeKeyFunc: func(_ context.Context, in *kms.DescribeKeyInput, _ ...func(*kms.Options)) (*kms.DescribeKeyOutput, error) {
+					asked = append(asked, aws.ToString(in.KeyId))
+					if tc.err != nil {
+						return nil, tc.err
+					}
+					return &kms.DescribeKeyOutput{KeyMetadata: &awstypes.KeyMetadata{KeyId: in.KeyId, KeySpec: tc.spec}}, nil
+				},
+			}
+			b, err := newMLDSABackend(client, probe44)
+			require.NoError(t, err)
+			require.NoError(t, storage.SaveKey(ctx, b.config.KeyStorage, tc.attrs.CN, []byte(`{"key_id":"`+keyID+`"}`)))
+
+			err = b.AdoptKey(ctx, tc.attrs)
+			if tc.want == nil {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, tc.want)
+			}
+			assert.Equal(t, []string{keyID}, asked)
+		})
+	}
+}
