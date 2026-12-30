@@ -1,0 +1,1 @@
+- **A failed `xkmsctl platform reseal` no longer loses the secret.** Reseal deleted the sealed copy before it wrote the new one, so a write that failed left nothing. It now writes over the old copy, which stays readable when the write fails, and holds the store's lock from read to write (row platform-secrets, #2413).

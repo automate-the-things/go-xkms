@@ -23,9 +23,10 @@ type PlatformStore interface {
 	// storage prefix).
 	List(ctx context.Context) ([]string, error)
 
-	// Reseal reads the current plaintext, deletes the old sealed copy, and
-	// writes it back sealed with the current backend state (e.g. fresh TPM
-	// PCR values). Returns ErrResealFailed wrapping the cause on failure.
+	// Reseal reads the current plaintext and writes it over the old sealed
+	// copy, sealed with the current backend state (e.g. fresh TPM PCR
+	// values). Returns ErrResealFailed wrapping the cause on failure; the
+	// old copy then stays as it was.
 	Reseal(ctx context.Context, name string) error
 }
 
@@ -84,13 +85,11 @@ Every name is stored under the internal key prefix `platform-store/`
 - **`List` returns names without the internal storage prefix.** Callers must not
   reconstruct raw storage keys.
 - **All operations take a read-write mutex** — safe for concurrent use.
-  `Get`, `Exists` and `List` take the read lock, `Put` and `Delete` the write
-  lock (`pkg/seal/platform_store.go:118,134,152,169,181`). `Reseal` takes no
-  lock of its own: it calls `Get`, `Delete` and `Put` in turn
-  (`pkg/seal/platform_store.go:197-217`), so the sequence is not atomic
-  against a concurrent writer of the same name. A `Put` that fails after the
-  `Delete` leaves the secret absent
-  (`TestPlatformStore_Reseal_PutFailure`).
+  `Get`, `Exists` and `List` take the read lock, `Put`, `Delete` and `Reseal`
+  the write lock (`pkg/seal/platform_store.go`).
+- **`Reseal` never deletes.** It holds the write lock from its read to its
+  write and writes over the old copy, so a write that fails leaves the secret
+  readable (`TestPlatformStore_Reseal_PutFailure`).
 - **The store is platform-scoped, and reached only through the service.**
   Every `XKMSService.SealStore*` method refuses a tenant-scoped caller with
   `*xkms.TenantBindingError` before the store is touched
@@ -126,7 +125,7 @@ Every name is stored under the internal key prefix `platform-store/`
 | Error | Condition |
 |---|---|
 | `ErrNilSealedBackend` | `NewPlatformStore` was given a nil backend (`pkg/seal/platform_store.go:102`) |
-| `ErrInvalidSecretName` | the name is empty or whitespace-only (`pkg/seal/platform_store.go:220-225`) |
+| `ErrInvalidSecretName` | the name is empty or whitespace-only (`pkg/seal/platform_store.go:222-227`) |
 | `ErrSecretNotFound` | the name is not present |
 | `ErrResealFailed` | `Reseal` failed; wraps the underlying cause, so `errors.Is` also matches `ErrSecretNotFound` when the secret is absent |
 | `sealed.ErrUnsealFailed` (from `pkg/storage/sealed`) | the sealed value cannot be opened in the current state |

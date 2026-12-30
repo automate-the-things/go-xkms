@@ -78,22 +78,22 @@ names. Over REST and QUIC the number is always 0 and the names are missing; use
 xkmsctl platform reseal upstream-api-token
 ```
 
-Reads the current plaintext, discards the old sealed copy, and writes it back
-sealed against the machine's **current** state.
+Reads the current plaintext and writes it over the old sealed copy, sealed
+against the machine's **current** state.
 
 It refreshes a secret that still opens. It does not repair one that no longer
 does: on a TPM-sealed store a firmware or boot change makes existing secrets
 unopenable, and `reseal` then fails too, because it has to read the value first.
 Before a planned change, `get` the value; after it, `put` the value again.
 
-Three things to hold onto:
+Two things to hold onto:
 
 - It is **explicit on purpose**. Resealing automatically on every read would
   rebind secrets to whatever state the machine happens to be in.
 - It re-binds to *this* machine, *now*. Run it on a machine whose state you have
   not verified and you have just blessed that state.
-- It deletes the old copy before it writes the new one. If the write fails, the
-  secret is gone from the store. Keep a copy of a value you cannot recreate.
+
+A reseal that fails leaves the old copy as it was.
 
 ## "Not found" and "cannot open" are different
 

@@ -36,7 +36,7 @@ ordinary map in a test, with no branching.
 
 `Reseal(name)` exists because sealing to platform state has a lifecycle: after a
 firmware or boot change the old sealed copy no longer opens. `Reseal` reads the
-current plaintext, deletes the old copy, and writes it back sealed against the
+current plaintext and writes it over the old copy, sealed against the
 *current* state. It needs a copy that still opens; see Trust boundaries.
 
 Rejected alternatives:
@@ -113,7 +113,7 @@ get:    PlatformStore.Get(name)
             → TPM: only when the PCR state still matches
 
 reseal: PlatformStore.Reseal(name)
-          → read current plaintext → delete old sealed copy → write back under current state
+          → read current plaintext → write it over the old sealed copy, under current state
 ```
 
 ## Trust boundaries
@@ -127,7 +127,7 @@ reseal: PlatformStore.Reseal(name)
   machine you have not verified rebinds the secret to that machine's state.
 - **`Reseal` refreshes a seal that still opens; it does not restore one that no
   longer does.** `Reseal`'s own implementation reads the current plaintext
-  first (`Get`), then deletes and re-writes. If the platform state has already
+  first, then writes it over the old copy. If the platform state has already
   drifted far enough that `Get` fails — the exact TPM-PCR-mismatch case this
   feature exists to detect — `Reseal` fails identically: there is no plaintext
   left to re-seal, for any strategy, because the secret's only copy was sealed
@@ -137,8 +137,8 @@ reseal: PlatformStore.Reseal(name)
   back after. Verified against the tpm2 strategy
   (`pkg/server/platform_store_simulator_test.go`,
   `TestInitializePlatformStore_TPM2PlatformPolicy_PCRExtendBreaksGet`).
-- **`Reseal` is three steps, not one.** It deletes the old copy before it writes
-  the new one. If that write fails, the secret is gone from the store.
+- **A failed `Reseal` loses nothing.** It writes over the old copy and never
+  deletes it first. If that write fails, the old copy is still there.
 - **`Put` overwrites with a fresh seal.** There is no versioning and no
   previous-value recovery.
 - **The `passphrase` strategy has no working seal today; it fails closed.**
