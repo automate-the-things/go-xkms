@@ -413,24 +413,30 @@ func loadClaim(ctx context.Context, claims qrdbsdk.GenericDAO[*deploymentClaim],
 	return claim, err
 }
 
-// renewClaim extends claim by lease and reports whether it still holds. A claim
-// that is gone or whose lease has passed may have gone to another holder, so it
-// is not written again.
-func renewClaim(ctx context.Context, claims qrdbsdk.GenericDAO[*deploymentClaim], claim *deploymentClaim, lease time.Duration) (bool, error) {
+// renewClaim extends claim by lease. A claim that is gone, whose lease has
+// passed or that changed after it was read may have gone to another holder. It is
+// not written again, and the error is a deploymentClaimLostError.
+func renewClaim(ctx context.Context, claims qrdbsdk.GenericDAO[*deploymentClaim], claim *deploymentClaim, lease time.Duration) error {
+	lost := deploymentClaimLostError{Name: claim.Name}
 	stored, err := loadClaim(ctx, claims, claim.Holder)
 	if err != nil {
-		return false, err
+		return err
 	}
 	if stored == nil || !time.Now().Before(stored.Expires) {
-		return false, nil
+		return lost
 	}
-	claim.Expires = time.Now().Add(lease).UTC()
-	if err := claims.Save(ctx, claim); err != nil {
-		return false, err
+	next := *stored
+	next.Expires = time.Now().Add(lease).UTC()
+	swapped, err := claims.CompareAndSwap(ctx, stored, &next)
+	if err != nil {
+		return err
+	}
+	if !swapped {
+		return lost
 	}
 	if !time.Now().Before(stored.Expires) {
 		// The write came too late: another holder may have the claim already.
-		return false, claims.Delete(ctx, claim)
+		return errors.Join(lost, claims.Delete(ctx, &next))
 	}
-	return true, nil
+	return nil
 }
