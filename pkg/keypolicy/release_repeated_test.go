@@ -133,6 +133,38 @@ func TestStoreKeepsEveryOccurrenceOfARepeatedCondition(t *testing.T) {
 	}
 }
 
+// A caller that disables and then revokes the record it loaded once holds the
+// unknown values of a repeated condition in the bytes they were read in. The
+// first write stores them in those bytes, so the second is no change of a
+// condition this build cannot check.
+func TestStoreRetiresARepeatedConditionWithoutReloading(t *testing.T) {
+	const first = `{"min_firmware": "<7", "limits": { "n": 1.10e2, "of": "a&b" }}`
+	const last = `{"platform_classes":["tpm"],"reference_values":["golden"],"zone":">1"}`
+	for name, policy := range repeatedRelease {
+		for _, how := range []string{"put", "compare and put"} {
+			t.Run(name+"/"+how, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				s := newRepeatedStore(t, policy, first, last)
+				rec := loadKey(t, s)
+				assert.Equal(t, `{ "n": 1.10e2, "of": "a&b" }`, string(rec.Policy.Release.unknown["limits"]))
+				for _, status := range []Status{StatusDisabled, StatusRevoked} {
+					read := rec.Clone()
+					rec.Status = status
+					if how == "put" {
+						require.NoError(t, s.Put(ctx, "acme", rec), status)
+					} else {
+						swapped, err := s.CompareAndPut(ctx, "acme", read, rec)
+						require.NoError(t, err, status)
+						require.True(t, swapped, status)
+					}
+					assert.Equal(t, rec, loadKey(t, s))
+				}
+			})
+		}
+	}
+}
+
 // Both occurrences naming one member leaves two readings of it, so the
 // condition releases nothing whichever is the stricter, until its owner writes
 // a new one.
