@@ -222,7 +222,9 @@ const chachaKeyBits = 256
 // certificate profile certifies and that signs the CSR requesting it
 // (certificateSubjectKeys), on a curve the profile accepts
 // (certificateSubjectCurves): an ML-KEM key, or an X25519 curve, is never
-// a unit certificate key. No other use is limited here.
+// a unit certificate key. An IPsec key exchange is one of
+// ipsecKeyExchanges, never a signing key or curve. No other use is limited
+// here.
 func performs(use Use, kind Kind, name Name) bool {
 	switch {
 	case use == UseKeyServiceWrap && kind == KindKeyWrap:
@@ -231,8 +233,22 @@ func performs(use Use, kind Kind, name Name) bool {
 		return certificateSubjectKeys[name]
 	case use == UseUnitCertificateCurve && kind == KindCurve:
 		return certificateSubjectCurves[name]
+	case use == UseIPsecKeyExchange:
+		return ipsecKeyExchanges[name]
 	}
 	return true
+}
+
+// ipsecKeyExchanges are the key exchanges an IKE proposal can name: the
+// elliptic-curve groups and the ML-KEM parameter sets.
+var ipsecKeyExchanges = map[Name]bool{
+	Name(types.CurveP256):                 true,
+	Name(types.CurveP384):                 true,
+	Name(types.CurveP521):                 true,
+	Name(types.CurveX25519):               true,
+	Name(types.QuantumAlgorithmMLKEM512):  true,
+	Name(types.QuantumAlgorithmMLKEM768):  true,
+	Name(types.QuantumAlgorithmMLKEM1024): true,
 }
 
 // certificateSubjectKeys are the subject key algorithms the unit
@@ -322,13 +338,15 @@ func (k *Key) canUse(use Use, kind Kind, name Name) bool {
 
 // luks2CipherKeyBits are the volume key sizes go-luks2 formats each LUKS2
 // cipher with: AES-XTS with a 256- or 512-bit key, split into two halves,
-// aes-cbc-essiv:sha256 with a 256-bit key. A keyed LUKS2 cipher check
+// aes-cbc-essiv:sha256 and aes-gcm-random with a 256-bit key. The key of an
+// HMAC integrity mode is not part of the size. A keyed LUKS2 cipher check
 // admits a cipher only under a volume key of one of its sizes (canUse) and
 // rates AES-XTS by the key size's XTS reading (effectiveStrength), as
 // discovery pairs them.
 var luks2CipherKeyBits = map[Name][]int{
 	"aes-xts-plain64":      {256, 512},
 	"aes-cbc-essiv:sha256": {256},
+	"aes-gcm-random":       {256},
 }
 
 // keyAlgorithmOf returns the key algorithm, and for a DHKEM suite the

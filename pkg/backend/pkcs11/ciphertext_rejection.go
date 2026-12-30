@@ -19,17 +19,13 @@ import (
 	"errors"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
+	"github.com/jeremyhahn/go-xkms/pkg/pkcs11/ckr"
 	"github.com/miekg/pkcs11"
 )
 
-// ckrAEADDecryptFailed is CKR_AEAD_DECRYPT_FAILED, the PKCS#11 v3.0 return
-// value for an AEAD tag that does not verify. miekg/pkcs11 predates v3.0 and
-// does not define it.
-const ckrAEADDecryptFailed = 0x00000035
-
 // ErrCiphertextRejected is joined with the token's error when C_Decrypt
 // refuses an AES-GCM ciphertext with a return value that names the
-// ciphertext itself (see ciphertextRejections): it was tampered with,
+// ciphertext itself (see ckr.NamesCiphertext): it was tampered with,
 // truncated or extended, produced under another key, or sealed under
 // different additional authenticated data.
 var ErrCiphertextRejected = errors.New("pkcs11: token rejected the AES-GCM ciphertext")
@@ -39,36 +35,17 @@ var ErrCiphertextRejected = errors.New("pkcs11: token rejected the AES-GCM ciphe
 // so the failure never says anything about the ciphertext.
 var ErrDecryptInit = errors.New("pkcs11: C_DecryptInit failed")
 
-// ciphertextRejections are the C_Decrypt return values PKCS#11 defines for an
-// AES-GCM ciphertext that does not authenticate: v2.40's
-// CKR_ENCRYPTED_DATA_INVALID and CKR_ENCRYPTED_DATA_LEN_RANGE, and v3.0's
-// CKR_AEAD_DECRYPT_FAILED. Each names the input, never the device.
-//
-// CKR_GENERAL_ERROR is deliberately absent. The specification reserves it
-// for an unrecoverable token error, and a module that also uses it for a tag
-// mismatch -- SoftHSM v2 does, for an OpenSSL EVP_DecryptFinal refusal and an
-// EVP_DecryptUpdate engine fault alike -- gives no way to tell the two apart
-// from the operation itself. An ambiguous code is never promoted to an
-// authentication failure: on such a module a tampered ciphertext is reported
-// with the token's own CKR_GENERAL_ERROR, without ErrCiphertextRejected.
-var ciphertextRejections = map[pkcs11.Error]struct{}{
-	pkcs11.CKR_ENCRYPTED_DATA_INVALID:   {},
-	pkcs11.CKR_ENCRYPTED_DATA_LEN_RANGE: {},
-	ckrAEADDecryptFailed:                {},
-}
-
 // rejectsCiphertext reports whether err, returned by C_Decrypt over an
 // AES-GCM ciphertext whose nonce and tag lengths were already validated and
-// whose C_DecryptInit succeeded, is one of ciphertextRejections. Every other
-// return value -- device, session, memory, login and key-handle errors, and
-// CKR_GENERAL_ERROR -- is not.
+// whose C_DecryptInit succeeded, is one of the return values that name the
+// ciphertext (ckr.NamesCiphertext). Every other return value -- device,
+// session, memory, login and key-handle errors, and CKR_GENERAL_ERROR -- is
+// not: on a module that answers CKR_GENERAL_ERROR for a tag mismatch, a
+// tampered ciphertext is reported with the token's own error, without
+// ErrCiphertextRejected.
 func rejectsCiphertext(err error) bool {
 	var ckErr pkcs11.Error
-	if !errors.As(err, &ckErr) {
-		return false
-	}
-	_, ok := ciphertextRejections[ckErr]
-	return ok
+	return errors.As(err, &ckErr) && ckr.NamesCiphertext(uint64(ckErr))
 }
 
 // gcmDecryptToken is the slice of the PKCS#11 API one AES-GCM decrypt

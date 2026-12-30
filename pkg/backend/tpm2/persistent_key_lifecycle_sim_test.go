@@ -44,7 +44,7 @@ func TestKeyCustody_PersistentHandleWithoutBlobs(t *testing.T) {
 	after, err := backend.KeyCustody(ctx, persistentKeyAttrs("persistent-custody", handle))
 	require.NoError(t, err, "custody must be read from the handle without the blobs")
 	assert.Equal(t, before, after)
-	assert.NotEqual(t, types.KeyCustodyExportable, after, "a TPM-generated key is not exportable")
+	assert.Equal(t, types.KeyNonExportable, after.Exportability, "a TPM-generated key is not exportable")
 }
 
 // TestKeyCustody_EmptyPersistentHandleFails: no object at the handle is no
@@ -53,7 +53,7 @@ func TestKeyCustody_EmptyPersistentHandleFails(t *testing.T) {
 	backend := simSigningBackend(t)
 	custody, err := backend.KeyCustody(context.Background(), persistentKeyAttrs("absent", tpm2.TPMHandle(0x81000117)))
 	require.ErrorIs(t, err, ErrKeyNotFound)
-	assert.Equal(t, types.KeyCustodyUnknown, custody)
+	assert.Equal(t, types.KeyCustodyReport{}, custody)
 }
 
 // TestDeleteKey_PersistentHandleEvicted: deleting a key kept at a persistent

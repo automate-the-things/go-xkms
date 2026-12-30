@@ -58,3 +58,50 @@ func TestServiceDesc_DoesNotShareTheGeneratedMethodTable(t *testing.T) {
 		t.Fatal("a second ServiceDesc returns the overwritten method table")
 	}
 }
+
+type nilEmbeddedKeystoreServiceServer struct {
+	*pb.UnimplementedKeystoreServiceServer
+}
+
+// TestRegister_RefusesNilEmbeddedUnimplemented pins that Register runs the
+// generated registration check: a server embedding the Unimplemented type by a
+// nil pointer is refused when it is registered, not at its first call.
+func TestRegister_RefusesNilEmbeddedUnimplemented(t *testing.T) {
+	server := grpc.NewServer()
+	panicked := func() (p bool) {
+		defer func() { p = recover() != nil }()
+		Register(server, &nilEmbeddedKeystoreServiceServer{})
+		return false
+	}()
+	if !panicked {
+		t.Fatal("a server embedding a nil *Unimplemented type was registered")
+	}
+	if _, ok := server.GetServiceInfo()[pb.KeystoreService_ServiceDesc.ServiceName]; ok {
+		t.Fatal("KeystoreService registered for a refused server")
+	}
+}
+
+type stubKeystoreServiceServer struct {
+	pb.UnimplementedKeystoreServiceServer
+}
+
+// TestRegister_RegistersTheFilteredDescriptor pins that a server that passes
+// the check is registered under ServiceDesc, without IssueAKCertificate.
+func TestRegister_RegistersTheFilteredDescriptor(t *testing.T) {
+	server := grpc.NewServer()
+	Register(server, &stubKeystoreServiceServer{})
+
+	info, ok := server.GetServiceInfo()[pb.KeystoreService_ServiceDesc.ServiceName]
+	if !ok {
+		t.Fatal("KeystoreService not registered")
+	}
+	want := ServiceDesc()
+	if got := len(info.Methods); got != len(want.Methods)+len(want.Streams) {
+		t.Fatalf("registered methods = %d, want %d", got, len(want.Methods)+len(want.Streams))
+	}
+	for _, m := range info.Methods {
+		if m.Name == "IssueAKCertificate" {
+			t.Fatal("IssueAKCertificate is registered; the disabled RPC must be left out")
+		}
+	}
+}

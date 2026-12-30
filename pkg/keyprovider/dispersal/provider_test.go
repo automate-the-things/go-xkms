@@ -36,6 +36,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/testing/fipstest"
@@ -56,7 +57,7 @@ func backendKey(t *testing.T, curve elliptic.Curve) (*BackendManifestKey, types.
 	t.Helper()
 	soft, attrs, pub := softwareKey(t, curve)
 	ka := hardwareBackend{soft}
-	mk, err := NewBackendManifestKey(t.Context(), ka, attrs, pub)
+	mk, err := NewBackendManifestKey(t.Context(), ka, attrs, pub, measuredCustody(pub))
 	require.NoError(t, err)
 	return mk, ka, attrs
 }
@@ -95,10 +96,32 @@ func (b hardwareBackend) Capabilities() types.Capabilities {
 	return c
 }
 
-// KeyCustody reports every key sealed, as a hardware backend reports a
-// token-generated key.
-func (hardwareBackend) KeyCustody(context.Context, *types.KeyAttributes) (types.KeyCustody, error) {
-	return types.KeyCustodyNonExportable, nil
+// KeyCustody reports every key sealed in hardware, as a hardware backend
+// reports a token-generated key.
+func (hardwareBackend) KeyCustody(context.Context, *types.KeyAttributes) (types.KeyCustodyReport, error) {
+	return hardwareReport(types.KeyNonExportable), nil
+}
+
+// hardwareReport is the report of a key a hardware backend holds.
+func hardwareReport(exportability types.KeyExportability) types.KeyCustodyReport {
+	return types.KeyCustodyReport{
+		StorageClass:  types.StorageLocalHardware,
+		Locality:      types.KeyLocalityAttachedDevice,
+		Exportability: exportability,
+		Module:        types.ModuleIdentity{Model: "test"},
+	}
+}
+
+// measuredCustody is the claims a Verifier gives the key pub once its proof
+// shows it sealed in local hardware.
+func measuredCustody(pub *ecdh.PublicKey) CustodyClaims {
+	return CustodyClaims{
+		Key:                pub,
+		StorageClass:       types.StorageLocalHardware,
+		StorageClassClass:  claims.ClassMeasured,
+		Exportability:      types.KeyNonExportable,
+		ExportabilityClass: claims.ClassMeasured,
+	}
 }
 
 // KeyAgreementProvider is the backend the test doubles wrap: a key
@@ -301,7 +324,7 @@ func TestDispersedObjectUnreadableAfterShred(t *testing.T) {
 	// The key is gone from the backend, not only refused by the provider:
 	// a provider rebuilt over the same backend key cannot open the
 	// manifest, and neither can a direct HPKE open through the backend.
-	_, err = NewBackendManifestKey(t.Context(), kp, attrs, mk.pub)
+	_, err = NewBackendManifestKey(t.Context(), kp, attrs, mk.pub, measuredCustody(mk.pub))
 	require.Error(t, err)
 	priv, err := mk.privateKey(t.Context())
 	require.NoError(t, err)
@@ -380,7 +403,7 @@ func TestHybridPolicy(t *testing.T) {
 
 	require.NoError(t, p.Shred(t.Context()))
 	require.Equal(t, 1, pq.destroyed)
-	_, err = NewBackendManifestKey(t.Context(), mk.ka, mk.callAttrs(), mk.pub)
+	_, err = NewBackendManifestKey(t.Context(), mk.ka, mk.callAttrs(), mk.pub, measuredCustody(mk.pub))
 	require.Error(t, err, "the classical half is destroyed too")
 }
 
@@ -448,7 +471,7 @@ func TestNewRefusals(t *testing.T) {
 		})
 	}
 
-	_, err := NewBackendManifestKey(t.Context(), nil, nil, nil)
+	_, err := NewBackendManifestKey(t.Context(), nil, nil, nil, CustodyClaims{})
 	require.ErrorIs(t, err, ErrNoManifestKey)
 	_, err = NewHybridManifestKey(nil, mk)
 	require.ErrorIs(t, err, ErrNoManifestKey)
@@ -456,12 +479,12 @@ func TestNewRefusals(t *testing.T) {
 	// the backend will not run ECDH for it.
 	other, err := ecdh.P384().GenerateKey(rand.Reader)
 	require.NoError(t, err)
-	_, err = NewBackendManifestKey(t.Context(), mk.ka, mk.callAttrs(), other.PublicKey())
+	_, err = NewBackendManifestKey(t.Context(), mk.ka, mk.callAttrs(), other.PublicKey(), measuredCustody(other.PublicKey()))
 	require.Error(t, err, "a public key of another curve than the backend key is refused")
 
 	// A backend that fails is reported.
 	tb, attrs, pub := newTestBackend(t, elliptic.P256())
-	bk, err := NewBackendManifestKey(t.Context(), tb, attrs, pub)
+	bk, err := NewBackendManifestKey(t.Context(), tb, attrs, pub, measuredCustody(pub))
 	require.NoError(t, err)
 	tb.fail.Store(true)
 	_, err = New(t.Context(), Config{Suite: suiteP256, ManifestKey: bk})
@@ -526,7 +549,7 @@ func TestUnwrapBinding(t *testing.T) {
 
 func TestUnwrapBackendFailure(t *testing.T) {
 	tb, attrs, pub := newTestBackend(t, elliptic.P256())
-	mk, err := NewBackendManifestKey(t.Context(), tb, attrs, pub)
+	mk, err := NewBackendManifestKey(t.Context(), tb, attrs, pub, measuredCustody(pub))
 	require.NoError(t, err)
 	p, err := New(t.Context(), Config{Suite: suiteP256, ManifestKey: mk})
 	require.NoError(t, err)
@@ -598,7 +621,7 @@ func TestManifestKeyPublicHalfBound(t *testing.T) {
 	// refused: nothing would ever be wrapped to a key the backend holds.
 	other, err := ecdh.P256().GenerateKey(rand.Reader)
 	require.NoError(t, err)
-	_, err = NewBackendManifestKey(t.Context(), ka, attrs, other.PublicKey())
+	_, err = NewBackendManifestKey(t.Context(), ka, attrs, other.PublicKey(), measuredCustody(other.PublicKey()))
 	require.ErrorIs(t, err, ErrManifestKeyMismatch)
 
 	// New's self-test refuses a key whose public half does not open through
@@ -626,15 +649,15 @@ func TestManifestKeyPublicHalfBound(t *testing.T) {
 
 func TestManifestKeyHardwareRequired(t *testing.T) {
 	soft, attrs, pub := softwareKey(t, elliptic.P256())
-	_, err := NewBackendManifestKey(t.Context(), soft, attrs, pub)
+	_, err := NewBackendManifestKey(t.Context(), soft, attrs, pub, measuredCustody(pub))
 	require.ErrorIs(t, err, ErrNotHardwareBacked, "a software backend is refused")
 
 	exportable := *attrs
 	exportable.Exportable = true
-	_, err = NewBackendManifestKey(t.Context(), hardwareBackend{soft}, &exportable, pub)
+	_, err = NewBackendManifestKey(t.Context(), hardwareBackend{soft}, &exportable, pub, measuredCustody(pub))
 	require.ErrorIs(t, err, ErrManifestKeyExportable, "a key marked exportable is refused")
 
-	_, err = NewBackendManifestKey(t.Context(), hardwareBackend{soft}, attrs, pub)
+	_, err = NewBackendManifestKey(t.Context(), hardwareBackend{soft}, attrs, pub, measuredCustody(pub))
 	require.NoError(t, err)
 
 	mk, _, _ := backendKey(t, elliptic.P256())
@@ -665,11 +688,11 @@ func TestClassicalKeyServesOneRole(t *testing.T) {
 
 	// The role belongs to the backend key, not the struct: a second struct
 	// for the same key does not get around it.
-	directAgain, err := NewBackendManifestKey(t.Context(), direct.ka, direct.callAttrs(), direct.pub)
+	directAgain, err := NewBackendManifestKey(t.Context(), direct.ka, direct.callAttrs(), direct.pub, measuredCustody(direct.pub))
 	require.NoError(t, err)
 	_, err = NewHybridManifestKey(newPQKey(t), directAgain)
 	require.ErrorIs(t, err, ErrManifestKeyShared, "a second struct of a direct key is not a hybrid half")
-	halfAgain, err := NewBackendManifestKey(t.Context(), half.ka, half.callAttrs(), half.pub)
+	halfAgain, err := NewBackendManifestKey(t.Context(), half.ka, half.callAttrs(), half.pub, measuredCustody(half.pub))
 	require.NoError(t, err)
 	_, err = New(t.Context(), Config{Suite: suiteP256, ManifestKey: halfAgain})
 	require.ErrorIs(t, err, ErrManifestKeyShared, "a second struct of a hybrid half is not used directly")
@@ -690,7 +713,7 @@ func TestClassicalKeyServesOneRole(t *testing.T) {
 
 func TestShredHonoursContext(t *testing.T) {
 	bk, attrs, pub := newTestBackend(t, elliptic.P256())
-	mk, err := NewBackendManifestKey(t.Context(), bk, attrs, pub)
+	mk, err := NewBackendManifestKey(t.Context(), bk, attrs, pub, measuredCustody(pub))
 	require.NoError(t, err)
 	p, err := New(t.Context(), Config{Suite: suiteP256, ManifestKey: mk})
 	require.NoError(t, err)
@@ -726,7 +749,7 @@ func TestShredHonoursContext(t *testing.T) {
 
 func TestErrorsCarryNoObjectID(t *testing.T) {
 	tb, attrs, pub := newTestBackend(t, elliptic.P256())
-	mk, err := NewBackendManifestKey(t.Context(), tb, attrs, pub)
+	mk, err := NewBackendManifestKey(t.Context(), tb, attrs, pub, measuredCustody(pub))
 	require.NoError(t, err)
 	p, err := New(t.Context(), Config{Suite: suiteP256, ManifestKey: mk})
 	require.NoError(t, err)
@@ -745,10 +768,10 @@ func TestErrorsCarryNoObjectID(t *testing.T) {
 
 func TestSharedKeyShredRefusesEveryProvider(t *testing.T) {
 	tb, attrs, pub := newTestBackend(t, elliptic.P256())
-	mk, err := NewBackendManifestKey(t.Context(), tb, attrs, pub)
+	mk, err := NewBackendManifestKey(t.Context(), tb, attrs, pub, measuredCustody(pub))
 	require.NoError(t, err)
 	// A second struct for the same backend key shares its shred state.
-	mk2, err := NewBackendManifestKey(t.Context(), tb, attrs, pub)
+	mk2, err := NewBackendManifestKey(t.Context(), tb, attrs, pub, measuredCustody(pub))
 	require.NoError(t, err)
 	pa, err := New(t.Context(), Config{Suite: suiteP256, ManifestKey: mk})
 	require.NoError(t, err)
@@ -798,6 +821,6 @@ func TestHybridHalfNotDestroyedAlone(t *testing.T) {
 	require.ErrorIs(t, err, ErrManifestKeyShared, "a hybrid half is destroyed only through its hybrid key")
 	_, err = p.WrapObjectKey(objectIDTest, []byte("k"))
 	require.NoError(t, err, "the hybrid key still opens")
-	_, err = NewBackendManifestKey(t.Context(), half.ka, half.callAttrs(), half.pub)
+	_, err = NewBackendManifestKey(t.Context(), half.ka, half.callAttrs(), half.pub, measuredCustody(half.pub))
 	require.NoError(t, err, "the half is still in its backend")
 }

@@ -27,10 +27,15 @@ var (
 	// not report that it holds its keys in hardware.
 	ErrNotHardwareBacked = errors.New("dispersal: manifest key backend is not hardware-backed")
 
-	// ErrCustodyUnknown is returned when the manifest key's backend gives no
-	// record of the key's own exportability: it cannot list its keys, or
-	// does not list the key. The caller's attributes are not evidence.
+	// ErrCustodyUnknown is returned when the manifest key's backend does not
+	// report the key's own custody: it reports none, or cannot tell. The
+	// caller's attributes are not evidence.
 	ErrCustodyUnknown = errors.New("dispersal: backend gives no record that the manifest key is not exportable")
+
+	// ErrCustodyUnproven is returned when the custody claims given for the
+	// manifest key are missing, are about another key, or are not of class
+	// measured. A backend's report is not a claim of any class.
+	ErrCustodyUnproven = errors.New("dispersal: manifest key custody is not proven by measured claims")
 
 	// ErrManifestKeyMismatch is returned when the manifest key's public half
 	// is not the public half of the key its backend holds, so a wrap to it
