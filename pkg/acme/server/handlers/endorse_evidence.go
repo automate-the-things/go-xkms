@@ -65,18 +65,28 @@ type endorseEvidenceRecord struct {
 	format     string
 	hardwareID string
 	bindingID  string
+	required   bool
+}
+
+// policy names whether the tenant demanded the evidence.
+func (r *endorseEvidenceRecord) policy() string {
+	if r.required {
+		return evidenceRequired
+	}
+	return evidenceOptional
 }
 
 // endorseAuditDetails is the detail map of a successful attestation
 // challenge's audit event; an endorse-01 answer with evidence adds the
-// format, the device and the factory record it matched, and one accepted
-// without says that no evidence was required.
+// format, the device, the factory record it matched and whether the tenant
+// demanded evidence, and one accepted without says that none was required.
 func endorseAuditDetails(challengeType string, ev *endorseEvidenceRecord) map[string]interface{} {
 	details := map[string]interface{}{"challenge_type": challengeType}
 	if ev != nil {
 		details["evidence_format"] = ev.format
 		details["hardware_id"] = ev.hardwareID
-		details["factory_record"] = ev.bindingID
+		details[auditFactoryRecord] = ev.bindingID
+		details[auditEvidencePolicy] = ev.policy()
 	} else if IsEndorseChallengeType(challengeType) {
 		details[auditHardwareEvidence] = evidenceNotRequired
 	}
@@ -91,36 +101,52 @@ const (
 	evidenceNotRequired   = "not required"
 )
 
+// The audit details of verified evidence: the factory record it matched, and
+// the tenant's policy at the time with its two values. The policy is told
+// apart from the outcome, since a tenant that waives the evidence can still be
+// sent some.
+const (
+	auditFactoryRecord  = "factory_record"
+	auditEvidencePolicy = "evidence_policy"
+	evidenceRequired    = "required"
+	evidenceOptional    = "optional"
+)
+
 // recordEndorseEvidence keeps on a validated endorse-01 challenge which
-// evidence was verified with it, for the certificate's audit record.
+// evidence was verified with it, against which factory record and under which
+// policy, for the certificate's audit record.
 func recordEndorseEvidence(challenge *entities.ACMEChallenge, ev *endorseEvidenceRecord) {
 	if ev != nil && challenge.DeviceAttestation != nil {
 		challenge.DeviceAttestation.EvidenceFormat = ev.format
+		challenge.DeviceAttestation.EvidencePolicy = ev.policy()
+		challenge.DeviceAttestation.FactoryRecord = ev.bindingID
 	}
 }
 
 // endorseCertificateDetails is what the audit record of an endorse-01
-// certificate says about hardware evidence: the verified format, or that none
-// was required. A challenge that recorded no verified evidence reads as the
+// certificate says about hardware evidence: the verified format with the
+// policy and the factory record it was judged under, or that none was required. A challenge that recorded no verified evidence reads as the
 // latter, so a certificate is never recorded as rooted in hardware without it.
 func endorseCertificateDetails(validated *validatedAttestations) map[string]interface{} {
 	none := map[string]interface{}{auditHardwareEvidence: evidenceNotRequired}
 	if validated == nil {
 		return none
 	}
-	verified := ""
+	var verified *entities.DeviceAttestation
 	for _, challenge := range validated.challenges[common.ChallengeTypeEndorse01] {
 		if challenge.DeviceAttestation == nil || challenge.DeviceAttestation.EvidenceFormat == "" {
 			return none
 		}
-		verified = challenge.DeviceAttestation.EvidenceFormat
+		verified = challenge.DeviceAttestation
 	}
-	if verified == "" {
+	if verified == nil {
 		return none
 	}
 	return map[string]interface{}{
 		auditHardwareEvidence: evidenceVerified,
-		"evidence_format":     verified,
+		"evidence_format":     verified.EvidenceFormat,
+		auditEvidencePolicy:   verified.EvidencePolicy,
+		auditFactoryRecord:    verified.FactoryRecord,
 	}
 }
 
@@ -351,5 +377,5 @@ func (s *RestService) checkEndorseEvidence(
 	if subtle.ConstantTimeCompare([]byte(proved.Device), []byte(binding.DeviceInfo.HardwareID)) != 1 {
 		return nil, evidenceRefused("the evidence names another device than the factory record", nil)
 	}
-	return &endorseEvidenceRecord{format: answer.Format, hardwareID: proved.Device, bindingID: binding.ID}, nil
+	return &endorseEvidenceRecord{format: answer.Format, hardwareID: proved.Device, bindingID: binding.ID, required: required}, nil
 }
