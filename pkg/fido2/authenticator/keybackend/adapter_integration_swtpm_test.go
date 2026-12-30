@@ -16,11 +16,10 @@
 // Package keybackend — swtpm backend integration tests.
 //
 // Registers a tpm2 BackendType entry in the TestAllBackends_* matrix that runs
-// against a REAL ephemeral swtpm exposed as a unix-socket device (the
-// fido2-hardware docker-compose starts swtpm with --create-ek-cert on a unix
-// socket; the test opens it via TPM_DEVICE, default /tmp/swtpm/swtpm.sock, the
-// same way real hardware is opened). It NEVER opens the host /dev/tpmrm0 and
-// NEVER uses the in-process MS simulator.
+// against a REAL ephemeral swtpm exposed as a unix-socket device
+// (make test-keybackend-swtpm starts it; the test opens it via TPM_DEVICE,
+// default /tmp/swtpm/swtpm.sock, the same way real hardware is opened). It
+// NEVER opens the host /dev/tpmrm0 and NEVER uses the in-process MS simulator.
 //
 // The swtpm is provisioned exactly ONCE per test binary (provisioning RSA EK/
 // SSRK/PlatformSRK/IAK is expensive — tens of seconds — so doing it per subtest
@@ -32,8 +31,10 @@ package keybackend
 import (
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -53,8 +54,8 @@ func init() {
 	})
 }
 
-// swtpmDevice returns the swtpm unix-socket device path the integration
-// container exposes (set by fido2-hardware-entrypoint.sh). xkms opens this
+// swtpmDevice returns the swtpm unix-socket device path
+// make test-keybackend-swtpm sets. xkms opens this
 // exactly like a real hardware TPM device (a ".sock" device is served via
 // linuxudstpm) — no TCP, no in-process simulator.
 func swtpmDevice() string {
@@ -65,26 +66,92 @@ func swtpmDevice() string {
 }
 
 // requireSwtpm fails the tpm2 entry when no swtpm device socket is present.
-// swtpm is a software TPM started by the integration container entrypoint, so
+// swtpm is a software TPM started by make test-keybackend-swtpm, so
 // a missing socket is an environment fault that must be reported rather than
 // silently dropping the whole TPM2 matrix.
 func requireSwtpm(t *testing.T) {
 	t.Helper()
 	if _, err := os.Stat(swtpmDevice()); err != nil {
-		t.Fatalf("swtpm device %s not present: %v; start swtpm or run this suite "+
-			"via the devcontainer (make integration-test)", swtpmDevice(), err)
+		t.Fatalf("swtpm device %s not present: %v; run this suite "+
+			"with make test-keybackend-swtpm", swtpmDevice(), err)
 	}
 }
 
 // Shared, provisioned swtpm-backed TPM2 backend. The swtpm is a single stateful
 // instance; provisioning is expensive and must happen once. All matrix subtests
 // reuse swtpmBackend via NewBackendAdapter, and the underlying socket connection
-// stays open for the lifetime of the test binary (reclaimed on exit).
+// stays open until TestMain releases it.
 var (
 	swtpmOnce    sync.Once
 	swtpmBackend xkms.KeyProvider
 	swtpmErr     error
+	swtpmTPM     xkms.TrustedPlatformModule // the open TPM under swtpmBackend
+	swtpmKeyDir  string                     // set as soon as the directory exists
 )
+
+// TestMain releases what provisionSwtpmOnce left behind, also when
+// provisioning failed. A cleanup that fails turns a passing run red.
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if err := releaseSwtpm(swtpmTPM, swtpmKeyDir); err != nil {
+		fmt.Fprintf(os.Stderr, "swtpm cleanup: %v\n", err)
+		if code == 0 {
+			code = 1
+		}
+	}
+	os.Exit(code)
+}
+
+// releaseSwtpm closes tpm if it is open, then removes keyDir if it was made.
+func releaseSwtpm(tpm io.Closer, keyDir string) error {
+	var closeErr, removeErr error
+	if tpm != nil {
+		closeErr = tpm.Close()
+	}
+	if keyDir != "" {
+		removeErr = os.RemoveAll(keyDir)
+	}
+	return errors.Join(closeErr, removeErr)
+}
+
+type closerFunc func() error
+
+func (f closerFunc) Close() error { return f() }
+
+// TestReleaseSwtpm holds that the key directory is removed after the TPM is
+// closed, also when the close fails or provisioning stopped before the open.
+func TestReleaseSwtpm(t *testing.T) {
+	keyDir := func() string {
+		dir := filepath.Join(t.TempDir(), "keys")
+		if err := os.MkdirAll(filepath.Join(dir, "sub"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	gone := func(dir string) bool {
+		_, err := os.Stat(dir)
+		return errors.Is(err, os.ErrNotExist)
+	}
+
+	dir, closeErr := keyDir(), errors.New("close failed")
+	err := releaseSwtpm(closerFunc(func() error {
+		if gone(dir) {
+			t.Error("the key directory was removed before the TPM was closed")
+		}
+		return closeErr
+	}), dir)
+	if !errors.Is(err, closeErr) || !gone(dir) {
+		t.Errorf("failed close: error %v, directory gone %v", err, gone(dir))
+	}
+
+	dir = keyDir()
+	if err := releaseSwtpm(nil, dir); err != nil || !gone(dir) {
+		t.Errorf("no open TPM: error %v, directory gone %v", err, gone(dir))
+	}
+	if err := releaseSwtpm(nil, ""); err != nil {
+		t.Errorf("nothing provisioned: %v", err)
+	}
+}
 
 // provisionSwtpmOnce opens the swtpm via its unix-socket device, provisions it
 // (retrying the transient TPM_RC_RETRY window right after swtpm start), and
@@ -100,6 +167,7 @@ func provisionSwtpmOnce() {
 		swtpmErr = &WrappedError{Msg: "temp key dir", Err: err}
 		return
 	}
+	swtpmKeyDir = keyDir
 	factory, err := xkms.NewTPMStorageFactory(logger, keyDir)
 	if err != nil {
 		swtpmErr = &WrappedError{Msg: "tpm storage factory", Err: err}
@@ -172,7 +240,7 @@ func provisionSwtpmOnce() {
 		swtpmErr = &WrappedError{Msg: "tpm2 backend over swtpm", Err: err}
 		return
 	}
-	swtpmBackend = backend
+	swtpmBackend, swtpmTPM = backend, tpm
 }
 
 // isTransientTPMError reports whether the error is a retryable swtpm-not-ready

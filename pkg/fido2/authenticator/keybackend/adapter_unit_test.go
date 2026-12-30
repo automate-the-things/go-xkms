@@ -343,6 +343,28 @@ func TestAlgorithmsForBackend(t *testing.T) {
 	}
 }
 
+// TestBackendAdapter_RefusesAnAlgorithmItDoesNotAdvertise: a tpm2 adapter
+// advertises ES256 only, and its provider here could make every other key.
+func TestBackendAdapter_RefusesAnAlgorithmItDoesNotAdvertise(t *testing.T) {
+	t.Parallel()
+
+	priv, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	require.NoError(t, err)
+
+	for _, alg := range []int{COSEAlgES384, COSEAlgES512, COSEAlgEdDSA} {
+		tpm := NewBackendAdapter(&stubProvider{generated: priv}, xkms.BackendTypeTPM2)
+		tpm.SetLogger(slog.New(slog.DiscardHandler))
+		handle, _, err := tpm.GenerateCredentialKey(alg, []byte("credential"))
+		assert.ErrorIs(t, err, ErrUnsupportedAlgorithm, "algorithm %d", alg)
+		assert.Nil(t, handle)
+	}
+
+	software := NewBackendAdapter(&stubProvider{generated: priv}, xkms.BackendTypeSoftware)
+	software.SetLogger(slog.New(slog.DiscardHandler))
+	_, _, err = software.GenerateCredentialKey(COSEAlgES384, []byte("credential"))
+	assert.NoError(t, err, "the same provider makes the key where the backend advertises it")
+}
+
 func TestStoreTypeForBackend(t *testing.T) {
 	t.Parallel()
 
