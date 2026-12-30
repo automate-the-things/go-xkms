@@ -358,6 +358,9 @@ message CreateKubernetesClusterCAsRequest {
   string cluster_name = 2;
   // validity_years is the life of both CAs; 0 means 5 years.
   int32 validity_years = 3;
+  // key_algorithm is the algorithm of both keys, "ECDSA-P-384" for example;
+  // empty means ECDSA on P-256.
+  string key_algorithm = 4;
 }
 
 message GetKubernetesClusterCAsRequest {
@@ -370,6 +373,9 @@ message RotateKubernetesClusterCAsRequest {
   string cluster_name = 2;
   // validity_years is the life of both new CAs; 0 means 5 years.
   int32 validity_years = 3;
+  // key_algorithm is the algorithm of both new keys; empty keeps the algorithm
+  // of the CA each one replaces.
+  string key_algorithm = 4;
 }
 
 message DeleteKubernetesClusterCAsRequest {

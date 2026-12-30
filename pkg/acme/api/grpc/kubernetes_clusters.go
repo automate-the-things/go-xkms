@@ -38,6 +38,7 @@ func (a *Adapter) CreateKubernetesClusterCAs(ctx context.Context, tenantID strin
 		TenantId:      tenantID,
 		ClusterName:   req.ClusterName,
 		ValidityYears: years,
+		KeyAlgorithm:  req.KeyAlgorithm,
 	})
 	if err != nil {
 		return nil, kubernetesGRPCError(err)
@@ -67,6 +68,7 @@ func (a *Adapter) RotateKubernetesClusterCAs(ctx context.Context, tenantID strin
 		TenantId:      tenantID,
 		ClusterName:   req.ClusterName,
 		ValidityYears: years,
+		KeyAlgorithm:  req.KeyAlgorithm,
 	})
 	if err != nil {
 		return nil, kubernetesGRPCError(err)

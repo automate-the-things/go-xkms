@@ -69,7 +69,7 @@ func (m *mockAdminServiceClient) DeleteKubernetesClusterCAs(ctx context.Context,
 // kubernetesCalls calls each Kubernetes cluster CA method of adapter.
 func kubernetesCalls(adapter *Adapter) map[string]func() (*admin.KubernetesClusterCAs, error) {
 	ctx := context.Background()
-	req := &admin.KubernetesClusterCAsRequest{ClusterName: "prod", ValidityYears: 3}
+	req := &admin.KubernetesClusterCAsRequest{ClusterName: "prod", ValidityYears: 3, KeyAlgorithm: "ECDSA-P384"}
 	return map[string]func() (*admin.KubernetesClusterCAs, error){
 		"create": func() (*admin.KubernetesClusterCAs, error) { return adapter.CreateKubernetesClusterCAs(ctx, "t1", req) },
 		"get":    func() (*admin.KubernetesClusterCAs, error) { return adapter.GetKubernetesClusterCAs(ctx, "t1", "prod") },
@@ -83,9 +83,9 @@ func kubernetesCalls(adapter *Adapter) map[string]func() (*admin.KubernetesClust
 func TestAdapter_KubernetesClusterCAs_PassesRequestAndAnswer(t *testing.T) {
 	issued := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
 	requests := map[string]any{
-		"create": &pb.CreateKubernetesClusterCAsRequest{TenantId: "t1", ClusterName: "prod", ValidityYears: 3},
+		"create": &pb.CreateKubernetesClusterCAsRequest{TenantId: "t1", ClusterName: "prod", ValidityYears: 3, KeyAlgorithm: "ECDSA-P384"},
 		"get":    &pb.GetKubernetesClusterCAsRequest{TenantId: "t1", ClusterName: "prod"},
-		"rotate": &pb.RotateKubernetesClusterCAsRequest{TenantId: "t1", ClusterName: "prod", ValidityYears: 3},
+		"rotate": &pb.RotateKubernetesClusterCAsRequest{TenantId: "t1", ClusterName: "prod", ValidityYears: 3, KeyAlgorithm: "ECDSA-P384"},
 		"delete": &pb.DeleteKubernetesClusterCAsRequest{TenantId: "t1", ClusterName: "prod"},
 	}
 	want := &admin.KubernetesClusterCAs{
@@ -125,6 +125,7 @@ func TestAdapter_KubernetesClusterCAs_TypedErrors(t *testing.T) {
 		admin.ErrKubernetesNotBuiltIn,
 		admin.ErrKubernetesClusterExists,
 		admin.ErrKubernetesClusterInterrupted,
+		admin.ErrKubernetesKeyAlgorithmNotAllowed,
 		admin.ErrKubernetesClusterNotFound,
 		admin.ErrTenantRootCANotFound,
 		admin.ErrTenantNotFound,

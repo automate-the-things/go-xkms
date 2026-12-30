@@ -32,6 +32,7 @@ func (statusAdmin) RotateKubernetesClusterCAs(_ context.Context, req *adminv1.Ro
 		ClusterCa: &adminv1.KubernetesCAInfo{
 			Id:             req.GetTenantId(),
 			CertificatePem: "PEM",
+			KeyAlgorithm:   req.GetKeyAlgorithm(),
 			NotAfter:       timestamppb.New(adminTestStarted.AddDate(int(req.GetValidityYears()), 0, 0)),
 		},
 		Previous: []*adminv1.KubernetesCAInfo{{Id: "ca-0"}},
@@ -44,12 +45,13 @@ func TestKubernetesClusterCAs_OverGRPC(t *testing.T) {
 	for name, tr := range newAdminGRPCTransports(t) {
 		t.Run(name, func(t *testing.T) {
 			got, err := admin.NewClient(tr).TenantCA().RotateKubernetesClusterCAs(context.Background(), "t1",
-				&admin.KubernetesClusterCAsRequest{ClusterName: "prod", ValidityYears: 3})
+				&admin.KubernetesClusterCAsRequest{ClusterName: "prod", ValidityYears: 3, KeyAlgorithm: "ECDSA-P384"})
 			require.NoError(t, err)
 			assert.Equal(t, "prod", got.ClusterName)
 			require.NotNil(t, got.ClusterCA)
 			assert.Equal(t, "t1", got.ClusterCA.ID, "the tenant ID reaches the RPC")
 			assert.Equal(t, "PEM", got.ClusterCA.CertificatePEM)
+			assert.Equal(t, "ECDSA-P384", got.ClusterCA.KeyAlgorithm, "the key algorithm reaches the RPC")
 			assert.True(t, adminTestStarted.AddDate(3, 0, 0).Equal(got.ClusterCA.NotAfter), "not_after = %v", got.ClusterCA.NotAfter)
 			assert.Nil(t, got.FrontProxyCA)
 			require.Len(t, got.Previous, 1)

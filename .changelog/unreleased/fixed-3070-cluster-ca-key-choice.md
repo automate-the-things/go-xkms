@@ -1,0 +1,1 @@
+- **The CAs of a Kubernetes cluster take a key algorithm, and a refused one leaves no key behind (#3070).** Creating or rotating them accepts `key_algorithm` over REST, QUIC, gRPC, MCP and the Go SDK. The key backend and the crypto policy are asked before a key is made. The default stays ECDSA on P-256, and a rotation without a choice keeps the algorithm of the CAs it replaces.

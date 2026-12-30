@@ -1735,6 +1735,9 @@ type CreateKubernetesClusterCAsRequest struct {
 	ClusterName string `protobuf:"bytes,2,opt,name=cluster_name,json=clusterName,proto3" json:"cluster_name,omitempty"`
 	// validity_years is the life of both CAs; 0 means 5 years.
 	ValidityYears int32 `protobuf:"varint,3,opt,name=validity_years,json=validityYears,proto3" json:"validity_years,omitempty"`
+	// key_algorithm is the algorithm of both keys, "ECDSA-P-384" for example;
+	// empty means ECDSA on P-256.
+	KeyAlgorithm  string `protobuf:"bytes,4,opt,name=key_algorithm,json=keyAlgorithm,proto3" json:"key_algorithm,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1788,6 +1791,13 @@ func (x *CreateKubernetesClusterCAsRequest) GetValidityYears() int32 {
 		return x.ValidityYears
 	}
 	return 0
+}
+
+func (x *CreateKubernetesClusterCAsRequest) GetKeyAlgorithm() string {
+	if x != nil {
+		return x.KeyAlgorithm
+	}
+	return ""
 }
 
 type GetKubernetesClusterCAsRequest struct {
@@ -1848,6 +1858,9 @@ type RotateKubernetesClusterCAsRequest struct {
 	ClusterName string                 `protobuf:"bytes,2,opt,name=cluster_name,json=clusterName,proto3" json:"cluster_name,omitempty"`
 	// validity_years is the life of both new CAs; 0 means 5 years.
 	ValidityYears int32 `protobuf:"varint,3,opt,name=validity_years,json=validityYears,proto3" json:"validity_years,omitempty"`
+	// key_algorithm is the algorithm of both new keys; empty keeps the algorithm
+	// of the CA each one replaces.
+	KeyAlgorithm  string `protobuf:"bytes,4,opt,name=key_algorithm,json=keyAlgorithm,proto3" json:"key_algorithm,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1901,6 +1914,13 @@ func (x *RotateKubernetesClusterCAsRequest) GetValidityYears() int32 {
 		return x.ValidityYears
 	}
 	return 0
+}
+
+func (x *RotateKubernetesClusterCAsRequest) GetKeyAlgorithm() string {
+	if x != nil {
+		return x.KeyAlgorithm
+	}
+	return ""
 }
 
 type DeleteKubernetesClusterCAsRequest struct {
@@ -4131,18 +4151,20 @@ const file_api_proto_admin_proto_rawDesc = "" +
 	"\n" +
 	"cluster_ca\x18\x02 \x01(\v2$.trustedca.admin.v1.KubernetesCAInfoR\tclusterCa\x12J\n" +
 	"\x0efront_proxy_ca\x18\x03 \x01(\v2$.trustedca.admin.v1.KubernetesCAInfoR\ffrontProxyCa\x12@\n" +
-	"\bprevious\x18\x04 \x03(\v2$.trustedca.admin.v1.KubernetesCAInfoR\bprevious\"\x8a\x01\n" +
+	"\bprevious\x18\x04 \x03(\v2$.trustedca.admin.v1.KubernetesCAInfoR\bprevious\"\xaf\x01\n" +
 	"!CreateKubernetesClusterCAsRequest\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12!\n" +
 	"\fcluster_name\x18\x02 \x01(\tR\vclusterName\x12%\n" +
-	"\x0evalidity_years\x18\x03 \x01(\x05R\rvalidityYears\"`\n" +
+	"\x0evalidity_years\x18\x03 \x01(\x05R\rvalidityYears\x12#\n" +
+	"\rkey_algorithm\x18\x04 \x01(\tR\fkeyAlgorithm\"`\n" +
 	"\x1eGetKubernetesClusterCAsRequest\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12!\n" +
-	"\fcluster_name\x18\x02 \x01(\tR\vclusterName\"\x8a\x01\n" +
+	"\fcluster_name\x18\x02 \x01(\tR\vclusterName\"\xaf\x01\n" +
 	"!RotateKubernetesClusterCAsRequest\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12!\n" +
 	"\fcluster_name\x18\x02 \x01(\tR\vclusterName\x12%\n" +
-	"\x0evalidity_years\x18\x03 \x01(\x05R\rvalidityYears\"c\n" +
+	"\x0evalidity_years\x18\x03 \x01(\x05R\rvalidityYears\x12#\n" +
+	"\rkey_algorithm\x18\x04 \x01(\tR\fkeyAlgorithm\"c\n" +
 	"!DeleteKubernetesClusterCAsRequest\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12!\n" +
 	"\fcluster_name\x18\x02 \x01(\tR\vclusterName\"\xbf\x01\n" +

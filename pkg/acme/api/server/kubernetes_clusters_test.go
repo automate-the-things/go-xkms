@@ -39,11 +39,13 @@ type mockKubernetesClusters struct {
 
 	op, tenantID, cluster string
 	validityYears         int
+	keyAlgorithm          string
 }
 
 func (m *mockTenantService) CreateKubernetesClusterCAs(_ context.Context, tenantID string, req admin.KubernetesClusterCAsRequest) (*admin.KubernetesClusterCAs, error) {
 	k := &m.kubernetes
 	k.op, k.tenantID, k.cluster, k.validityYears = "create", tenantID, req.ClusterName, req.ValidityYears
+	k.keyAlgorithm = req.KeyAlgorithm
 	return k.cas, k.err
 }
 
@@ -56,6 +58,7 @@ func (m *mockTenantService) GetKubernetesClusterCAs(_ context.Context, tenantID,
 func (m *mockTenantService) RotateKubernetesClusterCAs(_ context.Context, tenantID string, req admin.KubernetesClusterCAsRequest) (*admin.KubernetesClusterCAs, error) {
 	k := &m.kubernetes
 	k.op, k.tenantID, k.cluster, k.validityYears = "rotate", tenantID, req.ClusterName, req.ValidityYears
+	k.keyAlgorithm = req.KeyAlgorithm
 	return k.cas, k.err
 }
 
@@ -71,13 +74,13 @@ func kubernetesGRPCCalls(svc *adminServiceServer) map[string]func() (*adminv1.Ku
 	ctx := context.Background()
 	return map[string]func() (*adminv1.KubernetesClusterCAs, error){
 		"create": func() (*adminv1.KubernetesClusterCAs, error) {
-			return svc.CreateKubernetesClusterCAs(ctx, &adminv1.CreateKubernetesClusterCAsRequest{TenantId: "t1", ClusterName: "prod", ValidityYears: 3})
+			return svc.CreateKubernetesClusterCAs(ctx, &adminv1.CreateKubernetesClusterCAsRequest{TenantId: "t1", ClusterName: "prod", ValidityYears: 3, KeyAlgorithm: "ECDSA-P384"})
 		},
 		"get": func() (*adminv1.KubernetesClusterCAs, error) {
 			return svc.GetKubernetesClusterCAs(ctx, &adminv1.GetKubernetesClusterCAsRequest{TenantId: "t1", ClusterName: "prod"})
 		},
 		"rotate": func() (*adminv1.KubernetesClusterCAs, error) {
-			return svc.RotateKubernetesClusterCAs(ctx, &adminv1.RotateKubernetesClusterCAsRequest{TenantId: "t1", ClusterName: "prod", ValidityYears: 3})
+			return svc.RotateKubernetesClusterCAs(ctx, &adminv1.RotateKubernetesClusterCAsRequest{TenantId: "t1", ClusterName: "prod", ValidityYears: 3, KeyAlgorithm: "ECDSA-P384"})
 		},
 		"delete": func() (*adminv1.KubernetesClusterCAs, error) {
 			_, err := svc.DeleteKubernetesClusterCAs(ctx, &adminv1.DeleteKubernetesClusterCAsRequest{TenantId: "t1", ClusterName: "prod"})
@@ -108,6 +111,7 @@ func TestGRPC_KubernetesClusterCAs_PassesRequestAndAnswer(t *testing.T) {
 			assert.Equal(t, "prod", tenants.kubernetes.cluster)
 			if op == "create" || op == "rotate" {
 				assert.Equal(t, 3, tenants.kubernetes.validityYears)
+				assert.Equal(t, "ECDSA-P384", tenants.kubernetes.keyAlgorithm)
 			}
 			if op == "delete" {
 				return
@@ -141,6 +145,7 @@ func TestGRPC_KubernetesClusterCAs_Refusals(t *testing.T) {
 		{admin.ErrKubernetesClusterNotFound, codes.NotFound},
 		{admin.ErrTenantRootCANotFound, codes.NotFound},
 		{admin.ErrTenantNotFound, codes.NotFound},
+		{admin.ErrKubernetesKeyAlgorithmNotAllowed, codes.InvalidArgument},
 		{malformed, codes.InvalidArgument},
 	}
 	for op := range kubernetesGRPCCalls(nil) {

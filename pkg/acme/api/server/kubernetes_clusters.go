@@ -36,6 +36,7 @@ func (s *adminServiceServer) CreateKubernetesClusterCAs(ctx context.Context, req
 	cas, err := s.tenantService.CreateKubernetesClusterCAs(ctx, req.TenantId, admin.KubernetesClusterCAsRequest{
 		ClusterName:   req.ClusterName,
 		ValidityYears: int(req.ValidityYears),
+		KeyAlgorithm:  req.KeyAlgorithm,
 	})
 	if err != nil {
 		return nil, s.kubernetesErrorToGRPC(ctx, adminv1.AdminService_CreateKubernetesClusterCAs_FullMethodName, err)
@@ -63,6 +64,7 @@ func (s *adminServiceServer) RotateKubernetesClusterCAs(ctx context.Context, req
 	cas, err := s.tenantService.RotateKubernetesClusterCAs(ctx, req.TenantId, admin.KubernetesClusterCAsRequest{
 		ClusterName:   req.ClusterName,
 		ValidityYears: int(req.ValidityYears),
+		KeyAlgorithm:  req.KeyAlgorithm,
 	})
 	if err != nil {
 		return nil, s.kubernetesErrorToGRPC(ctx, adminv1.AdminService_RotateKubernetesClusterCAs_FullMethodName, err)
@@ -99,6 +101,8 @@ func (s *adminServiceServer) kubernetesErrorToGRPC(ctx context.Context, rpc stri
 		return status.Error(codes.Unimplemented, refusal.Error())
 	case errors.Is(refusal, admin.ErrKubernetesClusterInterrupted):
 		return status.Error(codes.Aborted, refusal.Error())
+	case errors.Is(refusal, admin.ErrKubernetesKeyAlgorithmNotAllowed):
+		return status.Error(codes.InvalidArgument, refusal.Error())
 	}
 	return convertAdminErrorToGRPC(refusal)
 }

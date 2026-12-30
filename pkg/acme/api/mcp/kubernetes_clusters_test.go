@@ -38,7 +38,7 @@ func kubernetesCalls(t *testing.T, handler *mockMCPHandler) map[string]func() (*
 	t.Cleanup(func() { assert.NoError(t, adapter.Close()) })
 
 	ctx := context.Background()
-	req := &admin.KubernetesClusterCAsRequest{ClusterName: "prod", ValidityYears: 3}
+	req := &admin.KubernetesClusterCAsRequest{ClusterName: "prod", ValidityYears: 3, KeyAlgorithm: "ECDSA-P384"}
 	return map[string]func() (*admin.KubernetesClusterCAs, error){
 		"admin.createKubernetesClusterCAs": func() (*admin.KubernetesClusterCAs, error) {
 			return adapter.CreateKubernetesClusterCAs(ctx, "t1", req)
@@ -71,7 +71,7 @@ func TestKubernetesClusterCAs_RequestAndAnswer(t *testing.T) {
 			assert.Equal(t, method, gotMethod)
 			params := `{"tenantId":"t1","cluster_name":"prod"}`
 			if strings.Contains(method, "create") || strings.Contains(method, "rotate") {
-				params = `{"tenantId":"t1","cluster_name":"prod","validity_years":3}`
+				params = `{"tenantId":"t1","cluster_name":"prod","validity_years":3,"key_algorithm":"ECDSA-P384"}`
 			}
 			assert.JSONEq(t, params, gotParams)
 			if !strings.Contains(method, "delete") {
@@ -88,6 +88,7 @@ func TestKubernetesClusterCAs_TypedErrors(t *testing.T) {
 			admin.ErrKubernetesNotBuiltIn,
 			admin.ErrKubernetesClusterExists,
 			admin.ErrKubernetesClusterInterrupted,
+			admin.ErrKubernetesKeyAlgorithmNotAllowed,
 			admin.ErrKubernetesClusterNotFound,
 			admin.ErrTenantRootCANotFound,
 			admin.ErrTenantNotFound,

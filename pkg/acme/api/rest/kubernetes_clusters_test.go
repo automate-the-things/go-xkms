@@ -66,7 +66,7 @@ func (k *kubernetesTransport) adapter() *Adapter {
 // kubernetesCalls calls each Kubernetes cluster CA method of adapter.
 func kubernetesCalls(adapter *Adapter) map[string]func() (*admin.KubernetesClusterCAs, error) {
 	ctx := context.Background()
-	req := &admin.KubernetesClusterCAsRequest{ClusterName: "prod", ValidityYears: 3}
+	req := &admin.KubernetesClusterCAsRequest{ClusterName: "prod", ValidityYears: 3, KeyAlgorithm: "ECDSA-P384"}
 	return map[string]func() (*admin.KubernetesClusterCAs, error){
 		"create": func() (*admin.KubernetesClusterCAs, error) { return adapter.CreateKubernetesClusterCAs(ctx, "t1", req) },
 		"get":    func() (*admin.KubernetesClusterCAs, error) { return adapter.GetKubernetesClusterCAs(ctx, "t1", "prod") },
@@ -79,7 +79,7 @@ func kubernetesCalls(adapter *Adapter) map[string]func() (*admin.KubernetesClust
 
 func TestKubernetesClusterCAs_RequestAndAnswer(t *testing.T) {
 	const clusters = "/api/v1/tenants/t1/kubernetes/clusters"
-	const body = `{"cluster_name":"prod","validity_years":3}`
+	const body = `{"cluster_name":"prod","validity_years":3,"key_algorithm":"ECDSA-P384"}`
 	want := &admin.KubernetesClusterCAs{ClusterName: "prod", ClusterCA: &admin.KubernetesCAInfo{ID: "ca-1"}}
 	for op, sent := range map[string][3]string{
 		"create": {http.MethodPost, clusters, body},
@@ -105,6 +105,7 @@ func TestKubernetesClusterCAs_TypedErrors(t *testing.T) {
 		admin.ErrKubernetesNotBuiltIn,
 		admin.ErrKubernetesClusterExists,
 		admin.ErrKubernetesClusterInterrupted,
+		admin.ErrKubernetesKeyAlgorithmNotAllowed,
 		admin.ErrKubernetesClusterNotFound,
 		admin.ErrTenantRootCANotFound,
 	} {

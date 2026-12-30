@@ -2231,6 +2231,14 @@ components:
           minimum: 0
           maximum: 100
           default: 0
+        key_algorithm:
+          type: string
+          description: |
+            Algorithm of both keys, such as ECDSA-P256, ECDSA-P384, RSA-3072 or
+            Ed25519. The tenant's key backend must make it and the crypto policy
+            must allow it, or the request is refused with 400 and no key is
+            made. Empty means ECDSA on P-256.
+          example: "ECDSA-P384"
 
     RotateKubernetesClusterCAsRequest:
       type: object
@@ -2248,6 +2256,15 @@ components:
           minimum: 0
           maximum: 100
           default: 0
+        key_algorithm:
+          type: string
+          description: |
+            Algorithm of both keys, such as ECDSA-P256, ECDSA-P384, RSA-3072 or
+            Ed25519. The tenant's key backend must make it and the crypto policy
+            must allow it, or the request is refused with 400 and no key is
+            made. Empty keeps the algorithm of the CA each
+            key replaces.
+          example: "ECDSA-P384"
 
     KubernetesCAInfo:
       type: object
