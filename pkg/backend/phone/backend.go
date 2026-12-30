@@ -763,6 +763,9 @@ var algorithmAttrMapping = map[string]algorithmInfo{
 	"RS256": {keyAlgorithm: x509.RSA},
 	"RS384": {keyAlgorithm: x509.RSA},
 	"RS512": {keyAlgorithm: x509.RSA},
+	"PS256": {keyAlgorithm: x509.RSA},
+	"PS384": {keyAlgorithm: x509.RSA},
+	"PS512": {keyAlgorithm: x509.RSA},
 	"EdDSA": {keyAlgorithm: x509.Ed25519},
 
 	pairingproto.AlgorithmMLDSA44: {keyAlgorithm: x509.MLDSA, quantum: types.QuantumAlgorithmMLDSA44},
