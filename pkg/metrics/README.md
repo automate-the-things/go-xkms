@@ -33,6 +33,8 @@ Defines all Prometheus metrics and provides helper functions for recording event
 - **CertsTotal**: Number of certificates per backend
 - **BackendHealthy**: Backend health status (0=unhealthy, 1=healthy)
 - **ServerUptime**: Server uptime in seconds
+- **KeysRotationOverdue**: Number of keys past their scheduled rotation that the last rotation tick did not rotate
+- **AuditWriteFailuresTotal**: Counter of informational audit events that failed to persist, by operation
 
 ### Middleware (`middleware.go`)
 
@@ -66,7 +68,7 @@ if s.config.Metrics.Enabled {
 }
 ```
 
-The metrics endpoint is exposed at the configured path (default: `/metrics`).
+The metrics endpoint is exposed at the configured path and port. The configuration has no default for them: set both.
 
 ### Recording Operations
 
@@ -138,7 +140,7 @@ as `/health`, and the REST routes it derives from the gRPC methods. See
 
 ### Resource Collection
 
-The resource collector starts automatically with the server:
+The resource collector starts with the server when metrics are enabled:
 
 ```go
 import "github.com/jeremyhahn/go-xkms/pkg/metrics"
@@ -193,8 +195,8 @@ xkms_http_request_duration_seconds_bucket{method="GET",le="0.1"} 152
 ### gRPC Metrics
 
 ```
-xkms_grpc_requests_total{method="/xkms.v1.XKMSService/Generate",status_code="OK"} 89
-xkms_grpc_request_duration_seconds_bucket{method="/xkms.v1.XKMSService/Generate",le="0.1"} 85
+xkms_grpc_requests_total{method="/xkms.v1.KeystoreService/GenerateKey",status_code="OK"} 89
+xkms_grpc_request_duration_seconds_bucket{method="/xkms.v1.KeystoreService/GenerateKey",le="0.1"} 85
 ```
 
 ### Resource Metrics
@@ -244,6 +246,16 @@ The package defines constants for common operations:
 - `OpIssueCert`: CA certificate issuance
 - `OpRevokeCert`: CA certificate revocation
 - `OpGenerateCRL`: CA CRL generation
+- `OpCopyKey`: Key copy between backends
+- `OpWrapKey`: Wrap key material the caller supplies
+- `OpUnwrapKey`: Unwrap previously wrapped key material
+- `OpWrapKeyByID`: Wrap a server-side key under a server-side wrapping key
+- `OpUnwrapKeyByID`: Unwrap and import a server-side key
+- `OpExportKeyMaterial`: Export of the raw bytes of an exportable symmetric key
+- `OpGetImportParameters`: Wrapping-key parameters of a BYOK import
+- `OpDeriveKey`: KDF-based key derivation
+- `OpDeriveKeyECDH`: ECDH key agreement plus KDF
+- `OpAttestKey`: Hardware attestation of a key
 
 Every name above has a real caller at the `XKMSService` boundary
 (`pkg/xkms`) — see `docs/observability/engineering.md` for the
@@ -291,15 +303,10 @@ The metrics package is designed for minimal performance impact:
 - Zero allocations for most metric updates
 - Lock-free atomic operations where possible
 - Efficient Prometheus client implementation
-- Benchmark results (on Intel Core Ultra 9 285K):
-  - `RecordOperation`: 77.51 ns/op, 0 allocs/op
-  - `RecordError`: 37.62 ns/op, 0 allocs/op
-  - `RecordHTTPRequest`: 80.04 ns/op, 0 allocs/op
-  - `IncrementActiveConnections`: 27.90 ns/op, 0 allocs/op
 
 ## Testing
 
-The package includes comprehensive tests with 93.2% coverage:
+The package has unit tests and benchmarks:
 
 ```bash
 # Run tests
@@ -335,17 +342,6 @@ Request rate by protocol:
 sum(rate(xkms_http_requests_total[5m])) + sum(rate(xkms_grpc_requests_total[5m]))
 ```
 
-### Grafana Dashboard
-
-A sample Grafana dashboard is available in `examples/grafana/xkms-dashboard.json` with:
-
-- Request rate by protocol
-- Error rate by operation
-- Latency percentiles
-- Active connections
-- Resource usage (memory, goroutines)
-- Backend health status
-
 ## Best Practices
 
 1. **Always record both success and error operations**: This provides complete visibility
@@ -360,9 +356,8 @@ A sample Grafana dashboard is available in `examples/grafana/xkms-dashboard.json
 The metrics package integrates seamlessly with standard observability tools:
 
 - **Prometheus**: Native Prometheus exposition format
-- **Grafana**: Import provided dashboard templates
+- **Grafana**: Query the metrics through a Prometheus data source. The dashboard in `deploy/grafana/dashboard.json` shows the ACME server's metrics, not the metrics of this package
 - **Alertmanager**: Use Prometheus alerts with xkms metrics
-- **OpenTelemetry**: Metrics can be exported via OTLP if needed
 
 ## Thread Safety
 

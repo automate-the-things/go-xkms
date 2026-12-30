@@ -203,8 +203,8 @@ func (s *RestService) HealthHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // degradationHeader marks a response as served from the degradation cache.
-// Modeled on RFC 7234 Section 5.5's Warning header (110 = "Response is
-// Stale"); it is informational only and not consulted by any client this
+// It is the Warning header (110 = "Response is Stale"), which RFC 9111
+// Section 5.5 obsoletes; it is informational only and not consulted by any client this
 // server issues to.
 const degradationHeader = "Warning"
 

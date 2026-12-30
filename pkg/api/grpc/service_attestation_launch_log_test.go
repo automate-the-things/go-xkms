@@ -125,3 +125,33 @@ func TestAttestationAppraisalRPC_ProvesLaunchesOfTheLaunchLog(t *testing.T) {
 		TrustLabel: "web", PCR: 16, Bank: "sha256",
 	}}, result.LaunchEntries)
 }
+
+// A quote with a malformed PCR set sent with a launch log is a forged quote
+// over gRPC: the client keeps the server's classification and the result
+// identifier, and the launch-log check says it was not evaluated.
+func TestAttestationAppraisalRPC_MalformedPCRSetWithLaunchLogIsForged(t *testing.T) {
+	authorizer, _ := allowAuthorizer()
+	s, _ := newSigningKeyGRPC(t, authorizer)
+	client := serveAppraisal(t, s, &auth.Identity{Subject: "release-manager", TenantID: "acme"})
+
+	result, err := client.AppraiseAttestationQuote(context.Background(), &transport.AppraiseAttestationQuoteRequest{
+		Quote:     []byte("attest"),
+		Signature: []byte("signature"),
+		Nonce:     []byte("grpc-launch-log-nonce-0000000000"),
+		PCRs:      map[uint32][]byte{99: make([]byte, sha256.Size)},
+		PCRBank:   "sha256",
+		LaunchLog: []appraisal.MeasurementLogEntry{},
+	})
+	require.NoError(t, err)
+	require.False(t, result.Verified)
+	require.True(t, result.CryptographicFailure, "an out-of-range PCR index is a forged quote: %+v", result.Checks)
+	require.NotEmpty(t, result.ID)
+	var launchCheck *appraisal.AppraisalCheck
+	for i := range result.Checks {
+		if result.Checks[i].Name == appraisal.AppraisalCheckLaunchLog {
+			launchCheck = &result.Checks[i]
+		}
+	}
+	require.NotNil(t, launchCheck, "the result carries the launch-log check: %+v", result.Checks)
+	require.Equal(t, appraisal.AppraisalAbsent, launchCheck.Outcome)
+}
