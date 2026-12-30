@@ -1872,8 +1872,10 @@ func verifyPublicKey(public crypto.PublicKey, attrs *types.KeyAttributes, digest
 			return signatureRejected()
 		}
 		return nil
-	case *pkcs11QuantumPublicKey:
-		return verifyQuantum(pub, digest, signature)
+	case *pkcs11MLDSAPublicKey:
+		return verifyQuantum(&pub.pkcs11QuantumPublicKey, digest, signature)
+	case *pkcs11MLKEMPublicKey:
+		return verifyQuantum(&pub.pkcs11QuantumPublicKey, digest, signature)
 	default:
 		return &errs.Detail{Err: backend.ErrInvalidKeyType, Detail: "unsupported key type for verification"}
 	}
@@ -2473,9 +2475,9 @@ func (s *pkcs11MLDSASigner) KMSKey() kmsprovenance.Key {
 }
 
 // Public returns the public key corresponding to the opaque private key.
-// It is a pkcs11QuantumPublicKey for ML-DSA and ML-KEM alike: Public cannot
-// return an error, so the token is read only when the caller asks for the
-// public value, with MLDSA for an ML-DSA key.
+// It is a pkcs11MLDSAPublicKey for ML-DSA and a pkcs11MLKEMPublicKey for
+// ML-KEM: Public cannot return an error, so the token is read only when the
+// caller asks for the public value, with MLDSA for an ML-DSA key.
 //
 // The wrapper carries the session pool as well as the handle, because both
 // reading the public value and verifying on the token need a session.
@@ -2488,11 +2490,19 @@ func (s *pkcs11MLDSASigner) Public() crypto.PublicKey {
 	}
 
 	// Wrap the public handle in a quantum public key type
-	s.publicKey = &pkcs11QuantumPublicKey{
+	public := pkcs11QuantumPublicKey{
 		pool:      s.pool,
 		handle:    s.publicHandle,
 		algorithm: s.algorithm,
 		family:    s.family,
+	}
+	switch {
+	case s.family == nil:
+		s.publicKey = &public
+	case s.family.signs:
+		s.publicKey = &pkcs11MLDSAPublicKey{pkcs11QuantumPublicKey: public}
+	default:
+		s.publicKey = &pkcs11MLKEMPublicKey{pkcs11QuantumPublicKey: public}
 	}
 	return s.publicKey
 }
@@ -2559,6 +2569,17 @@ func mldsaSignContext(opts crypto.SignerOpts) (string, error) {
 	return contextString, checkMLDSAContext(contextString)
 }
 
+// pkcs11MLDSAPublicKey is the public key of an ML-DSA key pair on the token. It
+// alone has the method MLDSA, by which callers recognise an ML-DSA key.
+type pkcs11MLDSAPublicKey struct {
+	pkcs11QuantumPublicKey
+}
+
+// pkcs11MLKEMPublicKey is the public key of an ML-KEM key pair on the token.
+type pkcs11MLKEMPublicKey struct {
+	pkcs11QuantumPublicKey
+}
+
 // pkcs11QuantumPublicKey wraps a PKCS#11 object handle for a quantum public key.
 // It carries the algorithm metadata and the session pool needed to read the
 // key from the token and to verify against it there.
@@ -2580,8 +2601,8 @@ func (k *pkcs11QuantumPublicKey) Handle() pkcs11.ObjectHandle {
 }
 
 // MLDSA reads the public value of an ML-DSA key from the token and returns it
-// as the standard library's type. An ML-KEM key is refused.
-func (k *pkcs11QuantumPublicKey) MLDSA() (*mldsa.PublicKey, error) {
+// as the standard library's type.
+func (k *pkcs11MLDSAPublicKey) MLDSA() (*mldsa.PublicKey, error) {
 	if k.family == nil {
 		return nil, &errs.Detail{Err: ErrUnsupportedKeyAlgorithm, Detail: "post-quantum public key has no algorithm family"}
 	}
