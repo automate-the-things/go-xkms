@@ -18,6 +18,7 @@ import (
 	"crypto"
 	"crypto/mldsa"
 	"crypto/sha256"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -116,6 +117,60 @@ func TestVerify_MLDSA_OpaqueKeyTakesMessage(t *testing.T) {
 	resp, err = e.svc.Verify(context.Background(), &transport.VerifyRequest{Backend: "quantum", KeyID: "pq", Data: message, Signature: signed.Signature})
 	require.NoError(t, err)
 	assert.True(t, resp.Valid)
+}
+
+
+// exportableKey is a token's ML-DSA public key: an object handle whose value
+// can also be read, as the PKCS#11 backend returns it.
+type exportableKey struct{ public *mldsa.PublicKey }
+
+func (k exportableKey) MLDSA() (*mldsa.PublicKey, error) { return k.public, nil }
+
+// exportableSigner is a key whose public half is an exportableKey.
+type exportableSigner struct {
+	crypto.Signer
+	public exportableKey
+}
+
+func (s exportableSigner) Public() crypto.PublicKey { return s.public }
+
+// exportableBackend is opaqueBackend for keys whose public half can be read.
+type exportableBackend struct {
+	opaqueBackend
+	public *mldsa.PublicKey
+}
+
+func (b exportableBackend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
+	key, err := b.Backend.GetKey(ctx, attrs)
+	if err != nil {
+		return nil, err
+	}
+	return exportableSigner{Signer: key.(crypto.Signer), public: exportableKey{public: b.public}}, nil
+}
+
+// TestVerify_MLDSA_BackendRefusalReachesCaller: the backend checks a signature
+// with a key it holds, also when the public value can be read. A backend that
+// refuses to verify with the key is reported, not replaced by a check here.
+func TestVerify_MLDSA_BackendRefusalReachesCaller(t *testing.T) {
+	e, _ := peMLDSA(t)
+	message := []byte("the whole message")
+	signed, err := e.svc.Sign(context.Background(), &transport.SignRequest{Backend: "quantum", KeyID: "pq", Data: message})
+	require.NoError(t, err)
+	refused := errors.New("the key does not permit verification")
+	held := exportableBackend{opaqueBackend: opaqueBackend{Backend: e.svc.backends["quantum"]}, public: pqPublicKey(t, e.svc)}
+	request := &transport.VerifyRequest{Backend: "quantum", KeyID: "pq", Data: message, Signature: signed.Signature}
+
+	e.svc.backends["quantum"] = held
+	resp, err := e.svc.Verify(context.Background(), request)
+	require.NoError(t, err)
+	assert.True(t, resp.Valid, "a backend that verifies accepts the signature")
+
+	held.fault = refused
+	e.svc.backends["quantum"] = held
+	resp, err = e.svc.Verify(context.Background(), request)
+	require.ErrorIs(t, err, refused)
+	require.ErrorIs(t, err, ErrVerificationFailed)
+	assert.Nil(t, resp)
 }
 
 // namedKeyBackend finds the ML-DSA key by its name alone: a key ID string

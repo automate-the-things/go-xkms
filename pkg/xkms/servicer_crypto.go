@@ -40,6 +40,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/metrics"
+	"github.com/jeremyhahn/go-xkms/pkg/keyprovider/quantum"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/validation"
 	"golang.org/x/crypto/cryptobyte"
@@ -1233,17 +1234,22 @@ func verifyWith(b Backend, attrs *types.KeyAttributes, pubKey crypto.PublicKey, 
 
 // verifyMLDSA verifies req's signature over req's data, the message, under
 // the empty context.
+//
+// Only a public key held in software is checked here. Any other key is checked
+// by its backend, also when its public half can be exported: a token may refuse
+// verification with the key, and the service must report that refusal.
 func verifyMLDSA(b Backend, attrs *types.KeyAttributes, pubKey crypto.PublicKey, req *transport.VerifyRequest) (*transport.VerifyResponse, error) {
-	mpk, ok := pubKey.(*mldsa.PublicKey)
-	if !ok {
-		pub, exported := pubKey.(mldsaPublicKey)
-		if !exported {
-			return verifyInBackend(b, attrs, pubKey, req.Data, req.Signature)
-		}
+	var mpk *mldsa.PublicKey
+	switch pub := pubKey.(type) {
+	case *mldsa.PublicKey:
+		mpk = pub
+	case *quantum.MLDSAPublicKey:
 		var err error
 		if mpk, err = pub.MLDSA(); err != nil {
 			return nil, &ErrOperationWrap{Sentinel: ErrVerificationFailed, Detail: "invalid ML-DSA public key", Err: err}
 		}
+	default:
+		return verifyInBackend(b, attrs, pubKey, req.Data, req.Signature)
 	}
 	valid := mldsa.Verify(mpk, req.Data, req.Signature, nil) == nil
 	return &transport.VerifyResponse{Valid: valid}, nil
