@@ -33,6 +33,8 @@ import (
 	"strings"
 	"testing"
 
+	"golang.org/x/crypto/chacha20poly1305"
+
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/conformance"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
@@ -159,9 +161,22 @@ func gcmRefusal() error {
 
 // GenerateSymmetricKey refuses, in the symmetric-denied-but-declared mode,
 // with the error a denied capability calls for: only the declaration is wrong.
+// In the at-creation modes under GODEBUG=fips140=only it sets up the cipher of
+// a ChaCha20-Poly1305 key at once, and fails.
 func (l *lyingBackend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttributes) (types.SymmetricKey, error) {
 	if l.mode == "symmetric-denied-but-declared" {
 		return nil, backend.ErrOperationNotSupported
+	}
+	if fips140.Enforced() && strings.Contains(string(attrs.SymmetricAlgorithm), "chacha20") {
+		switch l.mode {
+		case "fips-chacha-refused-at-creation":
+			_, err := chacha20poly1305.New(make([]byte, chacha20poly1305.KeySize))
+			return nil, fmt.Errorf("set up the cipher: %w", err)
+		case "fips-chacha-other-error-at-creation":
+			return nil, errors.New("some other failure")
+		case "fips-chacha-other-refusal-at-creation":
+			return nil, gcmRefusal()
+		}
 	}
 	return l.SymmetricKeyProvider.GenerateSymmetricKey(ctx, attrs)
 }
@@ -543,6 +558,16 @@ func TestConformance_FIPSOnly(t *testing.T) {
 			"/chacha20-poly1305 under", "/xchacha20-poly1305 under", "got error <nil>, " + refusal,
 		}},
 		{"fips-chacha-accepted-by-device", "SymmetricEncryption", nil},
+		{"fips-chacha-refused-at-creation", "Keys|SymmetricEncryption", nil},
+		{"fips-chacha-other-error-at-creation", "Keys|SymmetricEncryption", []string{
+			helper + "/Keys/chacha20-poly1305 under", helper + "/Keys/xchacha20-poly1305 under",
+			helper + "/SymmetricEncryption/chacha20-poly1305 under", helper + "/SymmetricEncryption/xchacha20-poly1305 under",
+			"some other failure", refusal + "chacha20-poly1305",
+		}},
+		{"fips-chacha-other-refusal-at-creation", "Keys|SymmetricEncryption", []string{
+			helper + "/Keys/chacha20-poly1305 under", helper + "/SymmetricEncryption/chacha20-poly1305 under",
+			gcm, refusal + "chacha20-poly1305",
+		}},
 		{"x25519-constant", "Keys|KeyAgreement", []string{
 			helper + "/KeyAgreement/X25519 " + rerun, "DeriveSharedSecret X25519 differs from the secret its peer derives",
 		}},
