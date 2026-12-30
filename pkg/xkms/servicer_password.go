@@ -64,8 +64,13 @@ func passwordCaller(ctx context.Context) (tenantID, subject string, ok bool) {
 // resolvePasswordStore returns the password store the caller sees: with a
 // TenantPasswordStoreManager configured and an identity present, the
 // caller's tenant store (shared entries, plus the caller's personal entries
-// while its personal session is open); otherwise the system passwordStore.
+// while its personal session is open); with no manager, the one configured
+// passwordStore. A context with no identity is refused with
+// auth.ErrUnauthenticated (#2664): it is never served the system store.
 func (s *XKMSService) resolvePasswordStore(ctx context.Context) (staticpw.Store, error) {
+	if err := requireIdentity(ctx, "resolve password store"); err != nil {
+		return nil, err
+	}
 	passwordStoreManager := s.passwordStoreManager.load()
 	passwordStore := s.passwordStore.load()
 	if passwordStoreManager != nil {
@@ -182,6 +187,9 @@ func ownerOnlySharedOverride(identity *auth.Identity) bool {
 
 // PasswordAdd adds a new password entry to the encrypted store.
 func (s *XKMSService) PasswordAdd(ctx context.Context, req *transport.PasswordAddRequest) (*transport.PasswordAddResponse, error) {
+	if err := requireIdentity(ctx, "password add"); err != nil {
+		return nil, err
+	}
 	store, err := s.resolvePasswordStore(ctx)
 	if err != nil {
 		return nil, err
@@ -228,6 +236,9 @@ func (s *XKMSService) PasswordAdd(ctx context.Context, req *transport.PasswordAd
 // provided by the tenant barrier at the storage layer, not by a
 // per-request decryption step, so Get has nothing further to decrypt.
 func (s *XKMSService) PasswordGet(ctx context.Context, req *transport.PasswordGetRequest) (*transport.PasswordGetResponse, error) {
+	if err := requireIdentity(ctx, "password get"); err != nil {
+		return nil, err
+	}
 	store, err := s.resolvePasswordStore(ctx)
 	if err != nil {
 		return nil, err
@@ -246,6 +257,9 @@ func (s *XKMSService) PasswordGet(ctx context.Context, req *transport.PasswordGe
 
 // PasswordList lists password entries, optionally filtered by folder path.
 func (s *XKMSService) PasswordList(ctx context.Context, req *transport.PasswordListRequest) (*transport.PasswordListResponse, error) {
+	if err := requireIdentity(ctx, "password list"); err != nil {
+		return nil, err
+	}
 	store, err := s.resolvePasswordStore(ctx)
 	if err != nil {
 		return nil, err
@@ -291,6 +305,9 @@ func (s *XKMSService) PasswordList(ctx context.Context, req *transport.PasswordL
 
 // PasswordUpdate updates an existing password entry.
 func (s *XKMSService) PasswordUpdate(ctx context.Context, req *transport.PasswordUpdateRequest) (*transport.PasswordGetResponse, error) {
+	if err := requireIdentity(ctx, "password update"); err != nil {
+		return nil, err
+	}
 	store, err := s.resolvePasswordStore(ctx)
 	if err != nil {
 		return nil, err
@@ -351,6 +368,9 @@ func (s *XKMSService) PasswordUpdate(ctx context.Context, req *transport.Passwor
 
 // PasswordDelete deletes a password entry from the store.
 func (s *XKMSService) PasswordDelete(ctx context.Context, req *transport.PasswordDeleteRequest) error {
+	if err := requireIdentity(ctx, "password delete"); err != nil {
+		return err
+	}
 	store, err := s.resolvePasswordStore(ctx)
 	if err != nil {
 		return err
@@ -384,6 +404,9 @@ func (s *XKMSService) PasswordDelete(ctx context.Context, req *transport.Passwor
 // requests without an identity, has no session of its own, so a request
 // without an identity gets ErrOperationNotSupported.
 func (s *XKMSService) PasswordStoreUnlock(ctx context.Context, req *transport.PasswordStoreUnlockRequest) error {
+	if err := requireIdentity(ctx, "password store unlock"); err != nil {
+		return err
+	}
 	if req == nil {
 		if s.passwordStoreManager.load() == nil && s.passwordStore.load() == nil {
 			return ErrNotConfigured
@@ -410,6 +433,9 @@ func (s *XKMSService) PasswordStoreUnlock(ctx context.Context, req *transport.Pa
 // Locking needs no credential: it only ever removes access, so requiring one
 // would risk leaving entries readable when the caller cannot produce a PIN.
 func (s *XKMSService) PasswordStoreLock(ctx context.Context) error {
+	if err := requireIdentity(ctx, "password store lock"); err != nil {
+		return err
+	}
 	passwordStoreManager := s.passwordStoreManager.load()
 	passwordStore := s.passwordStore.load()
 	if passwordStoreManager != nil {
@@ -429,6 +455,9 @@ func (s *XKMSService) PasswordStoreLock(ctx context.Context) error {
 // session is locked, the tenant barrier's seal state, and how many entries it
 // can read now. Otherwise it is the system passwordStore's status.
 func (s *XKMSService) PasswordStoreStatus(ctx context.Context) (*transport.PasswordStoreStatusResponse, error) {
+	if err := requireIdentity(ctx, "password store status"); err != nil {
+		return nil, err
+	}
 	passwordStoreManager := s.passwordStoreManager.load()
 	passwordStore := s.passwordStore.load()
 	if passwordStoreManager != nil {
@@ -478,6 +507,9 @@ var ErrInvalidAccessMode = errors.New("xkms: invalid password store access mode"
 // of its own -- entries are protected by the system barrier -- so it reports
 // an empty mode. Returns ErrNotConfigured when no password store is wired.
 func (s *XKMSService) PasswordAccessMode(ctx context.Context) (staticpw.AccessMode, error) {
+	if err := requireIdentity(ctx, "password access mode"); err != nil {
+		return "", err
+	}
 	passwordStoreManager := s.passwordStoreManager.load()
 	passwordStore := s.passwordStore.load()
 	if _, _, ok := passwordCaller(ctx); ok && passwordStoreManager != nil {
@@ -505,6 +537,9 @@ func (s *XKMSService) PasswordAccessMode(ctx context.Context) (staticpw.AccessMo
 // outside the staticpw vocabulary, and ErrNotConfigured when no password store
 // is wired.
 func (s *XKMSService) PasswordStoreSetAccessMode(ctx context.Context, req *transport.PasswordStoreSetAccessModeRequest) error {
+	if err := requireIdentity(ctx, "password store set access mode"); err != nil {
+		return err
+	}
 	// Configuration is checked before the request, matching the ordering used
 	// by the other password servicer methods.
 	effective, err := s.PasswordAccessMode(ctx)
@@ -530,6 +565,9 @@ func (s *XKMSService) PasswordStoreSetAccessMode(ctx context.Context, req *trans
 
 // PasswordGenerate generates a random password with the specified constraints.
 func (s *XKMSService) PasswordGenerate(ctx context.Context, req *transport.PasswordGenerateRequest) (*transport.PasswordGenerateResponse, error) {
+	if err := requireIdentity(ctx, "password generate"); err != nil {
+		return nil, err
+	}
 	passwordStoreManager := s.passwordStoreManager.load()
 	passwordStore := s.passwordStore.load()
 	if passwordStore == nil && passwordStoreManager == nil {
