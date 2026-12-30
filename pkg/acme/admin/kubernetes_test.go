@@ -16,6 +16,7 @@ package admin
 
 import (
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -596,6 +597,144 @@ func TestClusterCA_DeletedWhileCreated(t *testing.T) {
 	}})
 	_, err := svc.CreateKubernetesClusterCAs(ctx, kubeTenant, kubeReq("prod"))
 	require.ErrorIs(t, err, ErrKubernetesClusterInterrupted)
+	assert.Equal(t, keysBefore, f.keyCount(t))
+	assert.Empty(t, tenantRecord(t, svc, kubeTenant).IntermediateCAs)
+}
+
+// slowKeys calls create in the place of CreateCAKey.
+type slowKeys struct {
+	kms.TenantCAKeys
+	create func(ctx context.Context, make func() (crypto.Signer, error)) (crypto.Signer, error)
+}
+
+func (k *slowKeys) CreateCAKey(ctx context.Context, tenantID, caID string, algo x509.PublicKeyAlgorithm) (crypto.Signer, error) {
+	return k.create(ctx, func() (crypto.Signer, error) {
+		return k.TenantCAKeys.CreateCAKey(context.WithoutCancel(ctx), tenantID, caID, algo)
+	})
+}
+
+// A creator whose reservation another replica revokes and sweeps before the
+// key is made, and which stops before it can clean up, leaves a key that the
+// next deletion still finds.
+func TestClusterCA_KeyMadeAfterItsReservationIsRevoked(t *testing.T) {
+	for name, tc := range map[string]struct {
+		before, revoke func(ctx context.Context, svc *TenantAwareAdminService) error
+	}{
+		"deletion": {
+			revoke: func(ctx context.Context, svc *TenantAwareAdminService) error {
+				return svc.DeleteKubernetesClusterCAs(ctx, kubeTenant, "prod")
+			},
+		},
+		"rotation": {
+			before: func(ctx context.Context, svc *TenantAwareAdminService) error {
+				_, err := svc.CreateKubernetesClusterCAs(ctx, kubeTenant, kubeReq("prod"))
+				return err
+			},
+			revoke: func(ctx context.Context, svc *TenantAwareAdminService) error {
+				_, err := svc.RotateKubernetesClusterCAs(ctx, kubeTenant, kubeReq("prod"))
+				return err
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			f := newInspectionFixture(t)
+			svc, other := f.replica(t), f.replica(t)
+			kubeRoot(t, svc, kubeTenant)
+			keysBefore := f.keyCount(t)
+			start := svc.CreateKubernetesClusterCAs
+			if tc.before != nil {
+				require.NoError(t, tc.before(ctx, other))
+				start = svc.RotateKubernetesClusterCAs
+			}
+			svc.SetTenantCAKeys(&slowKeys{TenantCAKeys: f.keys, create: func(_ context.Context, make func() (crypto.Signer, error)) (crypto.Signer, error) {
+				require.NoError(t, tc.revoke(ctx, other))
+				keysRevoked := f.keyCount(t)
+				_, err := make()
+				require.NoError(t, err)
+				require.Equal(t, keysRevoked+1, f.keyCount(t))
+				panic("the creator stops")
+			}})
+			assert.PanicsWithValue(t, "the creator stops", func() { _, _ = start(ctx, kubeTenant, kubeReq("prod")) })
+
+			require.NoError(t, other.DeleteKubernetesClusterCAs(ctx, kubeTenant, "prod"))
+			assert.Equal(t, keysBefore, f.keyCount(t))
+
+			// The name is free although the reservation is still held.
+			_, err := other.CreateKubernetesClusterCAs(ctx, kubeTenant, kubeReq("prod"))
+			require.NoError(t, err)
+			require.NoError(t, other.DeleteKubernetesClusterCAs(ctx, kubeTenant, "prod"))
+			assert.Equal(t, keysBefore, f.keyCount(t))
+
+			// Once the hold is over the next deletion drops the entry.
+			held := 0
+			changeKubeRecord(t, other, kubeTenant, func(tenant *entities.Tenant) {
+				for _, ica := range tenant.IntermediateCAs {
+					if ica.SerialNumber == "" {
+						assert.Equal(t, ica.CreatedAt.Add(kubernetesReservationHold), ica.NotAfter)
+						ica.NotAfter = time.Now().Add(-time.Second)
+						held++
+					}
+				}
+			})
+			assert.Equal(t, len(kubernetesCARoles), held)
+			require.NoError(t, other.DeleteKubernetesClusterCAs(ctx, kubeTenant, "prod"))
+			require.ErrorIs(t, other.DeleteKubernetesClusterCAs(ctx, kubeTenant, "prod"), ErrKubernetesClusterNotFound)
+		})
+	}
+}
+
+// The creator makes no key after the time a revoked reservation is sure to be
+// held, nor after it was revoked.
+func TestClusterCA_KeyCreationIsBounded(t *testing.T) {
+	ctx := context.Background()
+	f := newInspectionFixture(t)
+	svc, other := f.replica(t), f.replica(t)
+	kubeRoot(t, svc, kubeTenant)
+	keysBefore := f.keyCount(t)
+	calls := 0
+	svc.SetTenantCAKeys(&slowKeys{TenantCAKeys: f.keys, create: func(ctx context.Context, make func() (crypto.Signer, error)) (crypto.Signer, error) {
+		calls++
+		deadline, ok := ctx.Deadline()
+		assert.True(t, ok)
+		assert.False(t, deadline.After(time.Now().Add(kubernetesKeyCreationLimit)))
+		signer, err := make()
+		require.NoError(t, other.DeleteKubernetesClusterCAs(context.Background(), kubeTenant, "prod"))
+		return signer, err
+	}})
+	_, err := svc.CreateKubernetesClusterCAs(ctx, kubeTenant, kubeReq("prod"))
+	require.ErrorIs(t, err, ErrKubernetesClusterInterrupted)
+	assert.Equal(t, 1, calls)
+	assert.Equal(t, keysBefore, f.keyCount(t))
+}
+
+// A key creation given up on may still finish in the backend: the deletion
+// finds that key too, also when it could not delete it at first.
+func TestClusterCA_KeyMadeAfterItsCreationFailed(t *testing.T) {
+	ctx := context.Background()
+	f := newInspectionFixture(t)
+	svc := f.replica(t)
+	kubeRoot(t, svc, kubeTenant)
+	keysBefore := f.keyCount(t)
+	var finish func() (crypto.Signer, error)
+	svc.SetTenantCAKeys(&slowKeys{TenantCAKeys: f.keys, create: func(_ context.Context, make func() (crypto.Signer, error)) (crypto.Signer, error) {
+		finish = make
+		return nil, context.DeadlineExceeded
+	}})
+	_, err := svc.CreateKubernetesClusterCAs(ctx, kubeTenant, kubeReq("prod"))
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	_, err = finish()
+	require.NoError(t, err)
+	require.Equal(t, keysBefore+1, f.keyCount(t))
+
+	svc.SetTenantCAKeys(&faultyKeys{TenantCAKeys: f.keys, deleteErr: errDeleteDown})
+	changeKubeRecord(t, svc, kubeTenant, func(tenant *entities.Tenant) {
+		require.Len(t, tenant.IntermediateCAs, 1)
+		tenant.IntermediateCAs[0].NotAfter = time.Now().Add(-time.Second)
+	})
+	require.ErrorIs(t, svc.DeleteKubernetesClusterCAs(ctx, kubeTenant, "prod"), errDeleteDown)
+	svc.SetTenantCAKeys(f.keys)
+	require.NoError(t, svc.DeleteKubernetesClusterCAs(ctx, kubeTenant, "prod"))
 	assert.Equal(t, keysBefore, f.keyCount(t))
 	assert.Empty(t, tenantRecord(t, svc, kubeTenant).IntermediateCAs)
 }
