@@ -121,6 +121,18 @@ func TestUseDefaults_Contract(t *testing.T) {
 		{"luks2-integrity", DefaultFromFormat, nil, "none"},
 		{"stored-secret", DefaultFromName, []Name{"AES-256-GCM"}, ""},
 		{"key-service-wrap", DefaultFromName, []Name{"AES_256_KWP", "RSAES_OAEP_SHA_256"}, ""},
+		{"seed-signature", DefaultFromName, []Name{"ECDSA-SHA384"}, ""},
+		{"device-policy-statement", DefaultFromName, []Name{"Ed25519"}, ""},
+		{"reference-value", DefaultFromName, []Name{"ECDSA-SHA384"}, ""},
+		{"key-service-signature", DefaultFromName, []Name{"ECDSA-SHA384"}, ""},
+		{"dpop-proof", DefaultFromName, []Name{"ECDSA-SHA256"}, ""},
+		{"access-token-signature", DefaultFromName, []Name{"ECDSA-SHA384+ML-DSA-65"}, ""},
+		{"id-token-signature", DefaultFromName, []Name{"ECDSA-SHA384+ML-DSA-65"}, ""},
+		{"image-signature", DefaultFromName, []Name{"ECDSA-SHA384+ML-DSA-65"}, ""},
+		{"provenance-signature", DefaultFromName, []Name{"ECDSA-SHA384+ML-DSA-65"}, ""},
+		{"package-signature", DefaultFromName, []Name{"ECDSA-SHA384+ML-DSA-65"}, ""},
+		{"ipsec-key-exchange", DefaultFromName, []Name{"P-384", "ML-KEM-768"}, ""},
+		{"ipsec-authentication", DefaultFromName, []Name{"ECDSA-SHA384"}, ""},
 	}
 	uses := Uses()
 	if len(uses) != len(contract) {
@@ -158,7 +170,7 @@ func TestUses_TheContractsRows(t *testing.T) {
 		"image-layer-key-wrap",         // Image layer key wrap (image-key-wrap)
 		"state-data-key",               // OpenTofu state and plan data key (state-key-provider)
 		"image-layer-cipher",           // Image layer cipher (ocicrypt format default)
-		"signed-document",              // Signed documents
+		"signed-document",              // Signed documents in DSSE
 		"unit-certificate-key",         // Unit and node certificates: key algorithm
 		"unit-certificate-curve",       // Unit and node certificates: curve
 		"certificate-issuer-signature", // Certificate issuer signature (the issuer key)
@@ -170,6 +182,18 @@ func TestUses_TheContractsRows(t *testing.T) {
 		"luks2-integrity",              // LUKS2 integrity mode
 		"stored-secret",                // Stored secrets and sealed blobs
 		"key-service-wrap",             // Wrapping between keys in the key service
+		"seed-signature",               // Seeds
+		"device-policy-statement",      // Device-share policy statement
+		"reference-value",              // Reference values
+		"key-service-signature",        // Signing with a key in the key service
+		"dpop-proof",                   // Proofs of possession
+		"access-token-signature",       // Access tokens
+		"id-token-signature",           // ID tokens
+		"image-signature",              // Image signatures
+		"provenance-signature",         // Provenance
+		"package-signature",            // Packages
+		"ipsec-key-exchange",           // IPsec between nodes: the key exchange
+		"ipsec-authentication",         // IPsec between nodes: the tunnel certificate's signature
 	}
 	got := Uses()
 	if len(got) != len(want) {
@@ -209,6 +233,9 @@ func TestUseKindOf(t *testing.T) {
 		{UseTransparencyLogSignature, Name(types.QuantumAlgorithmMLDSA65), KindSignature, nil},
 		{UseImageLayerCipher, Name(types.AEADAES256GCM), KindAEAD, nil},
 		{UseLUKS2Cipher, Name(types.AEADAES256GCM), 0, ErrUnknownAlgorithm},
+		{UseIPsecKeyExchange, "P-384", KindCurve, nil},
+		{UseIPsecKeyExchange, "ML-KEM-768", KindKeyAlgorithm, nil},
+		{UseAccessTokenSignature, "ECDSA-SHA384+ML-DSA-65", KindSignature, nil},
 		{Use("no-such-use"), Name(types.HashSHA256), 0, ErrUnknownUse},
 	} {
 		got, err := tc.use.KindOf(tc.name)
@@ -295,6 +322,23 @@ func TestChoose_KeyDerivedUseWithoutKeyHasNoDefault(t *testing.T) {
 	for _, u := range []Use{UseCertificateIssuerSignature, UseTransparencyLogSignature} {
 		if got, err := Choose(u, allowed, nil, nil, nil); !errors.Is(err, ErrNoAllowedAlgorithm) {
 			t.Errorf("%s: Choose with no key = %q, %v; want ErrNoAllowedAlgorithm", u, got, err)
+		}
+	}
+}
+
+// TestAllowed_IPsecKeyExchangeNamesExchangesOnly: an IPsec key exchange is
+// an elliptic-curve group or an ML-KEM parameter set, never a signing key
+// algorithm or curve.
+func TestAllowed_IPsecKeyExchangeNamesExchangesOnly(t *testing.T) {
+	got := mustAllowed(t, UseIPsecKeyExchange, supportedAll(), nil, nil, nil)
+	for _, n := range []Name{"P-384", "ML-KEM-768"} {
+		if !got.Contains(n) {
+			t.Errorf("allowed %v lacks %s", got, n)
+		}
+	}
+	for _, n := range []Name{"RSA", "ECDSA", "Ed25519", "ML-DSA-65"} {
+		if got.Contains(n) {
+			t.Errorf("allowed %v holds %s, no key exchange", got, n)
 		}
 	}
 }
