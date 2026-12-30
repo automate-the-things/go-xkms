@@ -168,10 +168,15 @@ control plane (`pkg/permission/constants.go` in go-qrdb: `AdminStatus`,
 - **Exactly one redirect hop.** The SDK client follows a not-leader response
   that carries the leader's API address once; a second one is returned to the caller rather than chased, so a
   leadership flap cannot loop. The REST, SSH and login clients check the
-  address with the same code (`internal/leaderaddr`).
+  address with the same code (`internal/leaderaddr`), which accepts only a bare
+  host and port. The SSH and login clients take it from the configured server
+  only.
 - **A used-up one-time input is never sent on.** A REST handler that consumed
-  one before the write was refused answers through `refuseSpent`
-  (`pkg/api/rest/leader_redirect.go`), not with the leader's address.
+  one before the write was refused answers `409` through `refuseSpent` or a
+  variant of it (`pkg/api/rest/leader_redirect.go`), not with the leader's
+  address. The browser registration route (`pkg/webauthn/http/handler.go`) and
+  the SDK route take their answers from `internal/passkeyreg`, which tells a
+  passkey that was saved from one that was not.
 - **The Unix socket transport never follows redirects** — a local socket
   client has no network credentials to re-present to a remote leader, so it
   surfaces the typed not-leader error instead.

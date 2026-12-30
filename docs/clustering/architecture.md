@@ -138,8 +138,8 @@ client write reaches a follower:
   → SDK client: if the answer carries the leader's API address, follows
     the redirect once, re-presenting the caller's OWN credentials to the
     leader (never a server-side forward)
-  → REST/QUIC, one-time input already used up: HTTP 409 "start again",
-    no leader named
+  → REST/QUIC, one-time input already used up: HTTP 409 that names the
+    step left to the caller, no leader named
 
 xkmsctl cluster / rebalance:
   dials xkmsd's Unix socket (default) or --transport grpc / grpc://
@@ -157,8 +157,8 @@ leadership:
   A write sent to a follower is rejected with a typed not-leader error
   naming the current leader, surfaced per protocol (REST: HTTP `421
   Misdirected Request` with `X-XKMS-Leader-*` headers; gRPC/Unix:
-  `FailedPrecondition` with an `ErrorInfo` detail; QUIC: the same `421`
-  mapping as REST) — see `pkg/xkms/errors.go:ErrNotLeader`,
+  `FailedPrecondition` with an `ErrorInfo` detail; QUIC: the same `421` as
+  REST, without the leader's API address) — see `pkg/xkms/errors.go:ErrNotLeader`,
   `pkg/api/rest/errors.go:writeNotLeader`.
 
 xkms **redirects the client** to the leader rather than forwarding
@@ -181,10 +181,11 @@ unknown; QUIC always omits it); the Unix socket transport
 never follows redirects (a local socket client has no network credentials).
 
 A redirect is safe only while the request can be repeated. A follower that has
-consumed a one-time input (a passkey challenge, an invitation, an import token)
-before its write is refused does not name the leader over REST or QUIC: it
-answers `409` and the caller starts again. See
-`pkg/api/rest/leader_redirect.go:refuseSpent`.
+consumed a one-time input (a passkey challenge, an attestation challenge, an
+import token) before its write is refused does not name the leader over REST or
+QUIC: it answers `409`, and the message names the step that is left to the
+caller. See `pkg/api/rest/leader_redirect.go:refuseSpent`; the answers to a
+passkey registration are in `internal/passkeyreg`.
 
 ### Advertised API endpoints
 
