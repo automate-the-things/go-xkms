@@ -28,29 +28,6 @@ var (
 	pullTargetVar  = regexp.MustCompile(`^\s*(export\s+)?[A-Za-z0-9_.]+\s*(:=|\?=|\+=|=)`)
 )
 
-// suiteRuleRecipe returns the recipe of target's rule (its tab lines and the
-// ifeq/else/endif lines between them), skipping target-specific variable
-// assignments, and whether the rule exists.
-func suiteRuleRecipe(mk, target string) (string, bool) {
-	lines := strings.Split(mk, "\n")
-	for i, line := range lines {
-		rest, ok := strings.CutPrefix(line, target+":")
-		if !ok || pullTargetVar.MatchString(rest) {
-			continue
-		}
-		var b strings.Builder
-		for _, r := range lines[i+1:] {
-			if !strings.HasPrefix(r, "\t") && !makeConditional.MatchString(r) {
-				break
-			}
-			b.WriteString(r)
-			b.WriteString("\n")
-		}
-		return b.String(), true
-	}
-	return "", false
-}
-
 // suiteImagesText returns the recipe of target, of every prerequisite and
 // `$(MAKE) <target>` it runs, recursively, with the bodies of the macros it
 // calls and its Makefile variables expanded.
@@ -59,7 +36,7 @@ func suiteImagesText(mk, target string, seen map[string]bool) string {
 		return ""
 	}
 	seen[target] = true
-	recipe, ok := suiteRuleRecipe(mk, target)
+	recipe, ok := makeRecipe(mk, target)
 	if !ok {
 		return ""
 	}

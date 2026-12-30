@@ -1,6 +1,6 @@
 # Attestation Verifier — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `attestation-verifier` · Module: `go-xkms` · Last verified: 2026-10-24
+> **Status: NORMATIVE** · Feature: `attestation-verifier` · Module: `go-xkms` · Last verified: 2026-12-27
 
 ## Exported surface
 
@@ -9,29 +9,29 @@ subpackages — see [`architecture.md`](architecture.md)):
 
 | Symbol | Kind | Where |
 |---|---|---|
-| `Verifier` | type | `verifier.go:49` |
-| `NewVerifier(trustedRoots []*x509.Certificate, opts ...VerifierOption) *Verifier` | func | `verifier.go:69` |
-| `(*Verifier).Verify(stmt, opts) (*Result, error)` | method | `verifier.go:91` |
-| `(*Verifier).TrustAnchorCount() int` | method | `verifier.go:162` |
-| `(*Verifier).VerifyChain(stmt, opts) error` | method | `verifier.go:195` |
-| `(*Verifier).VerifyChainAnchored(stmt, opts) error` | method | `verifier.go:233` |
-| `(*Verifier).VerifySignature(stmt, opts) error` | method | `verifier.go:335` |
-| `AttestationStatement` | type | `types.go:47` |
-| `(*AttestationStatement).String() string` | method | `types.go:228` |
-| `(*AttestationStatement).Validate() error` | method | `types.go:241` |
-| `(*AttestationStatement).Hash() ([]byte, error)` | method | `verifier.go:490` |
-| `Attestation` | interface (`Verify`/`VerifyChain`/`VerifySignature`) | `types.go:100` |
-| `VerifyOptions` | type | `types.go:148` |
-| `(*VerifyOptions).Validate() error` | method | `types.go:270` |
-| `DefaultVerifyOptions() *VerifyOptions` | func | `types.go:287` |
-| `InsecureVerifyOptions() *VerifyOptions` | func | `types.go:296` |
-| `Result` | type | `types.go:187` |
-| `(*Result).String() string` | method | `types.go:218` |
-| `Evidence` | type | `invariants.go:69` |
-| `VerifyInvariants(ev *Evidence) error` | func | `invariants.go:177` |
-| `KnownFormat(format string) bool` | func | `invariants.go:162` |
-| `Normalize(format string) string` | func | `invariants.go:157` |
-| `FormatAndroidKey`, `FormatYubiKeyPIV`, `FormatTPM2` | consts | `invariants.go:58-60` |
+| `Verifier` | type | `verifier.go:53` |
+| `NewVerifier(trustedRoots []*x509.Certificate, opts ...VerifierOption) *Verifier` | func | `verifier.go:81` |
+| `(*Verifier).Verify(stmt, opts) (*Result, error)` | method | `verifier.go:103` |
+| `(*Verifier).TrustAnchorCount() int` | method | `verifier.go:221` |
+| `(*Verifier).VerifyChain(stmt, opts) error` | method | `verifier.go:288` |
+| `(*Verifier).VerifyChainAnchored(stmt, opts) error` | method | `verifier.go:350` |
+| `(*Verifier).VerifySignature(stmt, opts) error` | method | `verifier.go:546` |
+| `AttestationStatement` | type | `types.go:48` |
+| `(*AttestationStatement).String() string` | method | `types.go:276` |
+| `(*AttestationStatement).Validate() error` | method | `types.go:289` |
+| `(*AttestationStatement).Hash() ([]byte, error)` | method | `verifier.go:886` |
+| `Attestation` | interface (`Verify`/`VerifyChain`/`VerifySignature`) | `types.go:101` |
+| `VerifyOptions` | type | `types.go:150` |
+| `(*VerifyOptions).Validate() error` | method | `types.go:318` |
+| `DefaultVerifyOptions() *VerifyOptions` | func | `types.go:335` |
+| `InsecureVerifyOptions() *VerifyOptions` | func | `types.go:344` |
+| `Result` | type | `types.go:214` |
+| `(*Result).String() string` | method | `types.go:266` |
+| `Evidence` | type | `invariants.go:73` |
+| `VerifyInvariants(ev *Evidence) error` | func | `invariants.go:215` |
+| `KnownFormat(format string) bool` | func | `invariants.go:200` |
+| `Normalize(format string) string` | func | `invariants.go:195` |
+| `FormatAndroidKey`, `FormatYubiKeyPIV`, `FormatTPM2`, `FormatDICE` | consts | `invariants.go:60-65` |
 
 Plus configuration and wiring that connect the package to CSR issuance,
 covered by this folder because no other converted folder documents them by
@@ -39,25 +39,28 @@ name:
 
 | Symbol | Kind | Where |
 |---|---|---|
-| `AttestationConfig` | type (`pkg/config`) | `attestation.go:47` |
-| `(*AttestationConfig).Verifiers() (map[string]*attestation.Verifier, error)` | method | `attestation.go:58` |
-| `(*XKMSService).SetAttestationVerifiers(map[string]*attestation.Verifier) error` | method (`pkg/xkms`) | `servicer_ca.go:219` |
-| `(*XKMSService).AttestationFormats() []string` | method | `servicer_ca.go:243` |
+| `AttestationConfig` | type (`pkg/config`) | `attestation.go:54` |
+| `(*AttestationConfig).Verifiers(roots truststore.PurposeLister) (map[string]*attestation.Verifier, error)` | method | `attestation.go:94` |
+| `(*AttestationConfig).PeerGateMode() (peergate.Mode, error)` | method | `attestation.go:75` |
+| `(*XKMSService).SetAttestationVerifiers(map[string]*attestation.Verifier) error` | method (`pkg/xkms`) | `servicer_ca.go:440` |
+| `(*XKMSService).AttestationFormats() []string` | method | `servicer_ca.go:465` |
 | `(*XKMSService).AllowUnboundAttestationFormats(allow bool)` | method | `servicer_ca_attestpolicy.go:56` |
 
 ## Invariants
 
 - **`VerifyChainAnchored` fails closed with zero anchors.** It returns
   `ErrNoTrustAnchors` rather than degrading to `VerifyChain`'s structural-only
-  path (`verifier.go:233-241`). `SetAttestationVerifiers` and
+  path (`verifier.go:350-363`). `SetAttestationVerifiers` and
   `AttestationConfig.Verifiers` both additionally refuse to construct or
   register an anchorless verifier in the first place
-  (`servicer_ca.go:229-231`, `attestation.go:77-79`) — the same guarantee
-  enforced twice, at config load and at wiring.
+  (`servicer_ca.go:451-453`, `attestation.go:139-141`) — the same guarantee
+  enforced twice, at config load and at wiring. The exception is a format
+  anchored on the trust store (`tpm2`, `android-key-attestation`): it may start
+  empty, and `VerifyChainAnchored` refuses every chain until a root is imported.
 - **Chain anchoring alone is not provenance.** `VerifyChain` with no anchors
   configured validates structure only; it is `VerifyChainAnchored` a caller
   must use to gate a security decision on hardware provenance
-  (`verifier.go:190-194`).
+  (`verifier.go:283-287`).
 - **Binding and freshness invariants are not configurable**, except one
   narrow, logged opt-in. `VerifyInvariants` enforces `ErrKeyNotBound` and
   `ErrStaleEvidence` unconditionally; only `ErrBindingUnavailable` (the
@@ -67,22 +70,23 @@ name:
   (`servicer_ca_attestpolicy.go:48-60,107-118`).
 - **Anchors are per format.** A verifier is registered per attestation
   format string (case-insensitive, `normalizeAttestationFormat`); a Yubico
-  anchor can never validate a TPM chain (`servicer_ca.go:303`).
+  anchor can never validate a TPM chain (`servicer_ca.go:525-527`).
 - **Binding is per-format, and the mechanism is fixed, not policy.**
-  `formatProfile.bindLeafSPKI` (Android, PIV) compares
+  `formatProfile.bindLeafSPKI` (Android, PIV, DICE) compares
   `RawSubjectPublicKeyInfo` directly; `bindTPMCertify` (TPM2) compares
   through `tpm2.VerifyCertifyRaw` because a TPM Name is a digest over the
   public *area*, not derivable from a public key
-  (`invariants.go:108-145,242-259`).
-- **Freshness is per-format.** Only a format with a `challenge` function is
-  checked for one; supplying `ExpectedChallenge` for a format with none is
+  (`invariants.go:127-183,271-292`).
+- **Freshness is per-format.** A format with a `challenge` function (Android, DICE)
+  must carry the issued one; TPM2 checks one in the `TPM2_Certify` extraData
+  when the caller issued it; supplying `ExpectedChallenge` for a format with none is
   itself an error (`ErrStaleEvidence`), not silently ignored
-  (`invariants.go:195-224`). PIV deliberately has no challenge mechanism —
+  (`invariants.go:233-268`). PIV deliberately has no challenge mechanism —
   its attestation certificate is minted once and is static
-  (`invariants.go:131-140`).
+  (`invariants.go:155-164`).
 - **`VerifyInvariants` must run after anchoring, never before.** Its own doc
   comment says so: everything it reads is only meaningful once the evidence
-  is known to descend from a configured root (`invariants.go:167-176`).
+  is known to descend from a configured root (`invariants.go:206-214`).
 - **The CSR-attestation gate never calls `Verify`/`VerifySignature`.** See
   [`architecture.md`](architecture.md) §"Two checks belong to different call
   paths" — `verifyCSRAttestation` builds a statement with only `Format` and
@@ -93,7 +97,7 @@ name:
 - **`VerifyOptions.FreshnessWindow` defaults on validate, not on
   construction.** `(*VerifyOptions).Validate()` sets it to 300 only when
   `CheckFreshness` is true and the window is still zero
-  (`types.go:270-284`); a caller that skips `Validate()` and reads the field
+  (`types.go:318-332`); a caller that skips `Validate()` and reads the field
   directly sees zero.
 
 ## Errors
@@ -112,17 +116,18 @@ Chain/signature (`errors.go`): `ErrSignatureVerificationFailed`,
 `ErrNegativeFreshnessWindow`, `ErrMarshalAttestedKey`, `ErrNilStatement`,
 `ErrNoTrustAnchors`, `ErrChainNotAnchored`.
 
-Invariants (`invariants.go:33-53`): `ErrKeyNotBound` (the CSR key is not the
+Invariants (`invariants.go:35-57`): `ErrKeyNotBound` (the CSR key is not the
 attested key — "the most important check in the whole path"),
 `ErrStaleEvidence` (challenge mismatch, or a challenge supplied for a format
 with none), `ErrUnknownFormat` (no profile for the format), `ErrBindingUnavailable`
 (the format's binding mechanism is understood but the evidence to check it is
 missing — the one waivable case).
 
-Configuration (`pkg/config/attestation.go:27-38`): `ErrAttestationFormatEmpty`,
-`ErrAttestationTrustStoreMissing`, `ErrAttestationTrustStoreEmpty`.
+Configuration (`pkg/config/attestation.go:30-45`): `ErrAttestationFormatEmpty`,
+`ErrAttestationTrustStoreMissing`, `ErrAttestationTrustStoreEmpty`. Two keys
+that name one format are refused with an unexported error.
 
-CSR-gate wrapping (`pkg/xkms`): `servicer_ca.go:38-64` declares
+CSR-gate wrapping (`pkg/xkms`): `servicer_ca.go:40-65` declares
 `ErrAttestationRequired`, `ErrAttestationVerificationFailed`,
 `ErrAttestationNotConfigured`, `ErrAttestationFormatNotConfigured`,
 `ErrAttestationVerifierInvalid`; `servicer_ca_attestpolicy.go:28-45`
@@ -132,16 +137,16 @@ translates the invariant errors above into `ca:`-prefixed sentinels
 via `ErrOperationWrap` so `errors.Is` reaches both.
 
 CSR-gate wrapping (`pkg/ca`, TCG-CSR-IDEVID path only):
-`ErrTCGCSRVerificationFailed` (`pkg/ca/errors.go:289`) wraps both the
+`ErrTCGCSRVerificationFailed` (`pkg/ca/errors.go:410`) wraps both the
 envelope-signature failure and a `VerifyInvariants` failure — the two are
 distinguished by the wrapped `errs.Detail`'s text, not by a second sentinel
-(`pkg/ca/tcg.go:363-365,385-390`).
+(`pkg/ca/tcg.go:562-565,585-590`).
 
 ## Configuration
 
-Top-level `attestation:` key on the xkmsd `Config` (`pkg/config/config.go:65`,
+Top-level `attestation:` key on the xkmsd `Config` (`pkg/config/config.go:71`,
 `yaml:"attestation,omitempty"`). `nil` means attestation-gated CSR signing
-fails closed for every format (`config.go:61-63`).
+fails closed for every format (`config.go:68-70`).
 
 ```yaml
 attestation:
@@ -158,12 +163,24 @@ attestation:
 ```
 
 `Formats` keys are attestation format identifiers as they appear on the wire
-(`transport.SignCSRRequest.AttestationFormat`), matched case-insensitively.
-Each value is a `truststore.Config` (`pkg/attestation/truststore/truststore.go:58`):
+(`transport.SignCSRRequest.AttestationFormat`), matched case-insensitively and
+without surrounding spaces; two keys that name one format are refused. The
+formats are `tpm2`, `yubikey-piv`, `android-key-attestation` and `dice`.
+Each value is a `truststore.Config` (`pkg/attestation/truststore/config.go:60`):
 `embedded_roots` (currently only `google-hardware-attestation` is a known
-value) and/or `external_root_paths` (PEM files on disk). A declared format
-that resolves to zero root certificates is `ErrAttestationTrustStoreEmpty`,
-not an anchorless verifier.
+value) and/or `external_root_paths` (PEM files on disk).
+
+- `yubikey-piv` and `dice` anchor on the roots named here. Zero roots is
+  `ErrAttestationTrustStoreEmpty`, not an anchorless verifier.
+- `tpm2` and `android-key-attestation` anchor on the server's trust store when
+  it has one. The roots named here are imported into it, and a root removed or
+  quarantined there stops anchoring. The block is required but may be empty; the
+  format then refuses attestations until a root is imported, and the server
+  logs a warning at startup.
+
+Two more keys stand beside `formats`: `peer_gate` (`off`, `optional`,
+`required`; see [`../attested-peer/user.md`](../attested-peer/user.md)) and
+`results` (see [`architecture.md`](architecture.md#signed-per-layer-attestation-results)).
 
 There is no config surface for `AllowUnboundAttestationFormats` — it is an
 embedder-only Go API call, off by default, with no YAML key or CLI flag. That
@@ -189,8 +206,8 @@ surface never exposes one that does that silently.
   the fail-closed error path when `Verifiers()` returns an error.
 - **TCG-CSR-IDEVID path** — no `pkg/ca` test references
   `attestation.VerifyInvariants`/`Evidence` by name; the call at
-  `tcg.go:379` is exercised indirectly through `pkg/ca`'s own
-  `SignTCGCSR`/`tcg_conformance_test.go` suite, not by a test owned by this
+  `tcg.go:579` is exercised indirectly through `pkg/ca`'s own
+  `SignTCGCSRIDevID`/`tcg_conformance_test.go` suite, not by a test owned by this
   feature. A binding failure specific to that path (a forged
   `TPM2_Certify` structure, for instance) is not separately regression-tested
   here — verify against `pkg/ca`'s suite, not this folder's, before relying
@@ -200,14 +217,14 @@ surface never exposes one that does that silently.
 ## Attestation Verifier transports
 
 The eight Verifier verbs are `transport.AttestationAppraisalService`
-(`pkg/api/transport/types_attestation_appraisal.go:26`). Every client
+(`pkg/api/transport/types_attestation_appraisal.go:27`). Every client
 transport implements them; USB returns `ErrNotSupported`. The servers are
 REST (`pkg/api/rest/handlers_attestation_appraisal.go`), gRPC
 (`pkg/api/grpc/service_attestation_appraisal.go`) and MCP
 (`pkg/api/mcp/handlers_attestation_appraisal.go`). Each delegates to
 `XKMSService`, which takes the tenant from the caller's identity, and maps
 errors through `apierrors.AttestationAppraisalClassOf`
-(`pkg/api/apierrors/tables.go:411`).
+(`pkg/api/apierrors/tables.go:425`).
 
 Invariants:
 
@@ -245,12 +262,12 @@ Tests:
 | `SigningKeySource`, `WithSigningKeySource` | interface, option | `signing_keys.go:217`, `:224` |
 | `Appraiser.RepositorySigningKey`, `Appraiser.TenantSigningKeys` | methods | `signing_keys.go:230`, `:248` |
 | `XKMSService.SigningPublicKey` | method (a `SigningKeySource`) | `pkg/xkms/servicer_signing_keys.go:136` |
-| `image.SigningKeyResolver`, `VerifierConfig.SigningKeys` | interface, field | `pkg/image/verifier.go:68`, `:62` |
+| `image.SigningKeyResolver`, `VerifierConfig.SigningKeys` | interface, field | `pkg/image/verifier.go:99`, `:83` |
 
 `sdk/go` re-exports these under an `Attestation` prefix
-(`sdk/go/attestation_appraisal.go:56`–`:170`, `:251`–`:276`), plus
+(`sdk/go/attestation_appraisal.go:56`, `:162`–`:185`, `:313`–`:338`), plus
 `ImageSigningKeyResolver`, `NewRepositoryImageSigner` and
-`ErrImageSigningKeyMismatch` (`sdk/go/image.go:101`, `:124`, `:192`).
+`ErrImageSigningKeyMismatch` (`sdk/go/image.go:136`, `:163`, `:234`).
 
 Invariants:
 
@@ -265,10 +282,10 @@ Invariants:
 - Every `XKMSService` signing-key verb authorizes
   `attestation_signing_keys:{bind,get,list,sign}` itself
   (`authorizeSigningKeys`, `pkg/xkms/servicer_signing_keys.go:64`), as well
-  as being gated on the wire. The permissions are in `pkg/auth/permissions.go:154`,
-  `:294` and `:220`, and in the module scopes at `pkg/apimodule/module_scopes.go:147`–`:160`.
+  as being gated on the wire. The resource is `pkg/auth/permissions.go:160`, and
+  the module scopes are at `pkg/apimodule/module_scopes.go:172`–`:185`.
 
-Errors (`pkg/attestation/appraisal/errors.go:79`–`:155`):
+Errors (`pkg/attestation/appraisal/errors.go:79`–`:184`):
 
 - `ErrInvalidRepository` / `*RepositoryError`;
 - `ErrInvalidSigningKey` / `*SigningKeyError`, for a bad key ID or backend
@@ -277,10 +294,10 @@ Errors (`pkg/attestation/appraisal/errors.go:79`–`:155`):
   another key;
 - in `pkg/xkms`, `ErrSigningKeyForbidden` / `*SigningKeyPermissionError`
   (`servicer_signing_keys.go:40`, `:45`);
-- in `pkg/image`, `ErrSigningKeyMismatch` (`errors.go:190`).
+- in `pkg/image`, `ErrSigningKeyMismatch` (`errors.go:205`).
 
 One table, `apierrors.SigningKeySentinelClasses`
-(`pkg/api/apierrors/tables.go:335`), classifies these errors for gRPC, MCP
+(`pkg/api/apierrors/tables.go:350`), classifies these errors for gRPC, MCP
 and REST.
 
 Tests:
@@ -298,12 +315,12 @@ Tests:
 ## Host and container evidence
 
 `HostEvidence.AKIntermediates` and `ContainerEvidence.AKIntermediates`
-(`pkg/attestation/appraisal/host.go:39`, `container.go:50`) carry the CA
+(`pkg/attestation/appraisal/host.go:41`, `container.go:50`) carry the CA
 certificates between the AK certificate and the endorsed `ak-root`, issuer
-first, without the leaf. `akChainPEM` (`host.go:212`) forwards the leaf, then
+first, without the leaf. `akChainPEM` (`host.go:262`) forwards the leaf, then
 each intermediate, into `AppraiseQuoteRequest.AKCertificatePEM`, so an AK
 issued by an intermediate chains to a root-only endorsement. A nil entry is
-`ErrInvalidAKIntermediate` / `*AKIntermediateError` (`errors.go:91`, `:96`),
+`ErrInvalidAKIntermediate` / `*AKIntermediateError` (`errors.go:91`, `:140`),
 re-exported by `sdk/go` as `ErrAttestationInvalidAKIntermediate` /
 `AttestationAKIntermediateError`. Test:
 `TestAppraiser_AppraiseContainerAKIntermediates`; host and container evidence
@@ -311,13 +328,13 @@ share `akChainPEM`, so it covers both.
 
 ## Consumers
 
-- `pkg/config.AttestationConfig.Verifiers()` — config → `map[string]*Verifier`.
+- `pkg/config.AttestationConfig.Verifiers(roots)` — config → `map[string]*Verifier`.
 - `pkg/xkms.XKMSService.SetAttestationVerifiers`/`verifyCSRAttestation`/
   `enforceAttestationInvariants` — the CSR-issuance gate for the generic
   `SignCSR` route; see [`../certificate-authority/`](../certificate-authority/)
   for the CA side of `SignCSR` and its route.
-- `pkg/ca` (`tcg.go:379-390`) — the TCG-CSR-IDEVID enrollment path
-  (`SignTCGCSR`) calls `attestation.VerifyInvariants` directly, for
+- `pkg/ca` (`tcg.go:579-590`) — the TCG-CSR-IDEVID enrollment path
+  (`SignTCGCSRIDevID`) calls `attestation.VerifyInvariants` directly, for
   `FormatTPM2` only, with no `ExpectedChallenge` (that ceremony's freshness
   comes from credential activation and the quote, not a CA-issued
   challenge). It does **not** go through `AttestationConfig`/
@@ -325,11 +342,134 @@ share `akChainPEM`, so it covers both.
   through `MultiIdentityCAConfig.TCGConfig.TrustAnchors`
   ([`../certificate-authority/engineering.md`](../certificate-authority/engineering.md)).
   Failures surface as `ca.ErrTCGCSRVerificationFailed`
-  (`pkg/ca/errors.go:289`), wrapping the same `pkg/attestation` invariant
+  (`pkg/ca/errors.go:410`), wrapping the same `pkg/attestation` invariant
   errors this folder documents, not the `pkg/xkms` wrapper sentinels above.
 - `pkg/server.Server` — startup wiring for the `pkg/xkms` path only, fatal on
-  a broken anchor configuration (`server.go:916-923`).
+  a broken anchor configuration (`server.go:1326-1354`).
 - `examples/attestation/basic-attestation` — a narrated walk through
   `DefaultVerifyOptions`/`InsecureVerifyOptions` and the full `Verify` call
   shape; not itself a production consumer (see
   [`architecture.md`](architecture.md)).
+
+## release-signing-key
+
+The detail behind the `release-signing-key` row of [SPEC.md](../SPEC.md). The
+binding verbs, the default key and the invariants stand under [Repository
+signing keys](#repository-signing-keys).
+
+- The tenant scope is `TenantScopedBackend.Signer`
+  (`pkg/xkms/backend_tenant.go`). The per-board OTA key is named by
+  `OTAImageKeyID` (`pkg/xkms/ota_image_keys.go`).
+- `SignReleaseCoRIM` (`pkg/xkms/release_signing.go`) signs a CoRIM with the
+  resolved key through `refvalue.Sign`, whose output `refvalue.VerifySigned`
+  accepts.
+- `RepositorySigner` (`pkg/xkms/release_signing.go`) gives
+  `image.NewRepositorySigner` the image signer, re-exported for go-quicbaas as
+  `NewRepositoryImageSigner`.
+- The CLI verbs are `xkmsctl key signing-key sign`, `set`, `get`, `list`,
+  `delete` and `resolve`.
+
+Tests: `TestSignReleaseCoRIM_DefaultsToReleaseKey`,
+`TestRepositorySigner_DefaultsToReleaseKey`,
+`TestRepositorySigner_BindingOverridesReleaseKey`,
+`TestSigningKeys_TenantIsolation`, `TestSigningKeys_SignNeedsPermission`,
+`TestRepositoryImageSigner_SDKOnly` and `TestSigningKeyCLI_EveryTransport`.
+
+Seams: provides go-quicbaas (per-repository signing-key naming through
+`sdk/go`); default signer for `image-signing`.
+
+## verifier-appraisal-seam
+
+The detail behind the `verifier-appraisal-seam` row of [SPEC.md](../SPEC.md).
+The history the move carried stands in [architecture.md](architecture.md).
+
+- `NewAppraiser` builds the `Appraiser`; its methods include
+  `PutReferenceValues`, `AppraiseQuote`, `AppraiseHost` and
+  `AppraiseContainer`. `NewStore` builds the tenant-scoped endorsement and
+  reference-values store.
+- `XKMSService` takes the Appraiser through `SetAttestationAppraiser`
+  (`pkg/xkms/servicer_attestation.go`). `sdk/go` re-exports the constructors
+  as `NewAttestationAppraiser` and `NewAttestationAppraisalStore`.
+
+Open: the go-quicbaas re-export is not yet released. go-quicbaas v0.16.1-alpha
+requires go-xkms v0.49.0-alpha, which holds no `pkg/attestation/appraisal`.
+
+Seams: receives from go-quicbaas, which re-exports the moved code.
+
+## attestation-manifest (planned)
+
+The requirement in full behind the `attestation-manifest` row of [SPEC.md](../SPEC.md). It is planned, not built.
+
+- A service's manifest is a head and one document per layer (hardware,
+  firmware, boot, os, node, vm, unit, application, properties, declarations)
+  in one published EAT profile with a submodule per layer.
+- The head, signed by the Verifier in the algorithm the cryptographic agility
+  contract selects
+  ([crypto-agility/engineering.md](../crypto-agility/engineering.md)), binds
+  the service identity, the serving-key digests, a serial, the previous head's
+  digest, every layer document's digest, and a validity no longer than the
+  attestation result's.
+- Every registered mandatory field is present with a value or an explicit
+  `not-measured`, `not-available` or `withheld`.
+- Each head is a transparency-log entry, and a head without a receipt, or one
+  that does not extend the previous serial, is refused.
+- Builds on `attestation-results`.
+
+Seams: go-quicbaas `unit-manifest-claims` and `application-manifest-claims`
+supply the unit and application layers; provides go-trusted-platform
+`manifest-service`, whose host manifest this schema replaces, and go-quicbaas
+`manifest-sdk`.
+
+## manifest-policy (planned)
+
+The requirement in full behind the `manifest-policy` row of [SPEC.md](../SPEC.md). It is planned, not built.
+
+- One evaluator answers a declarative filter over a manifest: predicates on
+  registered claim paths, `all`, `any` and `none` over lists, and a weakest
+  accepted class per predicate that defaults to `verified`, so a predicate
+  matches an endorsed or declared claim only when it says so and names the
+  endorser.
+- The same document is a release condition, a placement constraint and a call
+  policy.
+- The grammar has no functions, regular expressions or joins, so every
+  predicate maps to an index lookup.
+- The two reference queries (only local hardware key storage; or also keys of
+  a named cloud validated to FIPS 140-3) are golden tests.
+- Builds on `attestation-manifest`.
+
+Seams: serves `attested-key-release`; provides go-quicbaas
+`manifest-placement` and `manifest-call-policy`, re-exported by go-quicbaas
+`manifest-sdk`.
+
+## attestation-results
+
+The detail behind the `attestation-results` row of [SPEC.md](../SPEC.md).
+
+attested-key-release and the later attestation slices build on these results. verifier-consolidation, claim-registry and crypto-agility come first, all in this repository.
+
+## attestation-verifier
+
+The detail behind the `attestation-verifier` row of [SPEC.md](../SPEC.md).
+
+- `VerifyAndroidDeviceKey` verifies a hardware-held Android device key: it must anchor in the trusted roots, be generated in at least a TEE with SIGN purpose, sit on a locked device with verified boot, and be held by an allow-listed application.
+- Reference-value replay applies TCG extend arithmetic in any bank (sha256, sha384): it replays an event log up to a replaced component event and extends the component digest from a signed CoRIM.
+- The appraisal library and its tenant-scoped DAO store are `pkg/attestation/appraisal` (`verifier.go:708`, `store.go:87`), served by the `XKMSService` verbs in `pkg/xkms/servicer_attestation.go` under the `attestation_endorsements`, `attestation_reference_values` and `attestation_verifier` permissions, and re-exported by `sdk/go/attestation_appraisal.go`; the 8 verbs are served over REST (the `/attestation/endorsements`, `/attestation/reference-values` and `/attestation/appraise` routes in `pkg/api/rest/routes.go`), the embedded transport, MCP (the `attestation.endorsement.*`, `attestation.reference_values.*` and `attestation.appraise` tools in `pkg/api/mcp/server.go`), QUIC, gRPC (`AppraiseAttestationQuote` and the store methods in `pkg/api/grpc/service_attestation_appraisal.go`) and the Unix socket, and the USB transport returns `ErrNotSupported` (`pkg/api/transport/usb/transport_attestation_appraisal.go`).
+- `transport.Client` embeds `AttestationAppraisalService` (`pkg/api/transport/client.go`, aliased in `sdk/go/transport/client.go`), and xkmsctl carries the endorsement, reference-values and appraise verbs (`cmd/xkmsctl/attestation_endorsement.go`, `attestation_reference_values.go`, `attestationAppraiseCmd` in `attestation_appraise.go`); `NewAttestationVerifier` stays in-process (`sdk/go/attestation_verifier.go:60`), which xkey calls today (`go-xkey/cmd/xkey/cmd/device_attest.go:261`, `tpm_ek.go:402`).
+
+## boot-evidence
+
+The detail behind the `boot-evidence` row of [SPEC.md](../SPEC.md).
+
+The firmware layer holds the secure monitor, the secure OS and a firmware TPM's trusted application; the boot layer holds the boot loader, the kernel, its command line and initrd.
+
+From a TCG crypto-agile event log replayed to quoted PCR values, the claims also include the first measurement, the firmware and option-ROM digests, the Secure Boot state with the PK, KEK, db and dbx contents and the authorities used (PCR 7), the unified kernel image and its sections (PCR 4 and 11) with the signer of its signed PCR policy, and the kernel, command line and initrd (PCR 9 and 12).
+
+## ima-evidence (planned)
+
+The detail behind the `ima-evidence` row of [SPEC.md](../SPEC.md).
+
+- The parser takes the templates `ima-ng`, `ima-sig`, `ima-modsig` and `ima-buf`, and replays the list in the bank the quote names.
+- The result is a claim set of the os layer in the claim registry. The claims include the IMA policy digest, the list's count and aggregate, violations, and the loaded kernel modules with their digests and signers.
+- Acceptance: a recorded list and quote replay and yield os claims.
+
+Built so far (`pkg/attestation/evidence/ima.go`, `pkg/attestation/appraisal/ima.go`): the parser reads the four templates and reports any other as unsupported; an `ima-modsig` file is compared by its own digest, and a measured buffer by its recorded name. Which of the two an entry measures is read from its quoted data (`IMAEntry.Kind`), not from its template name. Still to build: the policy-digest claim, the aggregate and the kernel-module claims.

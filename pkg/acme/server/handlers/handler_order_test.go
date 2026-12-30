@@ -25,8 +25,11 @@ import (
 	"time"
 
 	"github.com/gorilla/mux"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
+	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/storage"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -589,4 +592,255 @@ func TestOrderHandler_RFC8555_Headers(t *testing.T) {
 	require.NotEmpty(t, linkHeader, "RFC 8555 Section 6.1: Link header MUST be present")
 	assert.Contains(t, linkHeader, "rel=\"index\"", "Link header must have rel=\"index\"")
 	assert.Contains(t, linkHeader, "/acme/directory", "Link header must point to directory")
+}
+
+// TestOrderHandlerAccessOtherAccountOrder tests accessing another account's order
+func TestOrderHandlerAccessOtherAccountOrder(t *testing.T) {
+	// Note: OrderDAO is scoped by account ID, so trying to access
+	// another account's order will return "Order not found" (400),
+	// not "Unauthorized" (403), because the DAO only looks in the
+	// requesting account's orders directory
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key1 := generateTestKey(t)
+	account1 := createTestAccount(t, service, key1)
+
+	key2 := generateTestKey(t)
+	account2 := createTestAccount(t, service, key2)
+
+	// Create order for account1
+	order := createTestOrderSimple(t, service, account1.ID)
+
+	// Try to access order with account2 - DAO is scoped to account2
+	// so it won't find account1's order
+	url := "https://acme.test.example.com/acme/order/" + fmt.Sprintf("%d", order.ID)
+	req := createJWSRequest(t, service, key2, url, nil, true, account2.ID)
+	req = mux.SetURLVars(req, map[string]string{"id": fmt.Sprintf("%d", order.ID)})
+
+	rr := httptest.NewRecorder()
+	service.OrderHandler(rr, req)
+
+	// Returns 400 (Order not found) because DAO is account-scoped
+	assert.Equal(t, http.StatusBadRequest, rr.Code)
+}
+
+// TestOrderHandlerValidOrder tests accessing a valid order
+func TestOrderHandlerValidOrder(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	// Create order for account
+	order := createTestOrderSimple(t, service, account.ID)
+
+	// Access order with same account
+	url := "https://acme.test.example.com/acme/order/" + fmt.Sprintf("%d", order.ID)
+	req := createJWSRequest(t, service, key, url, nil, true, account.ID)
+	req = mux.SetURLVars(req, map[string]string{"id": fmt.Sprintf("%d", order.ID)})
+
+	rr := httptest.NewRecorder()
+	service.OrderHandler(rr, req)
+
+	// Should return 200 OK with order details
+	assert.Equal(t, http.StatusOK, rr.Code)
+}
+
+func TestOrderHandler_OrderDAOCreationError90(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	// Create order first using real factory
+	order := createTestOrderSimple(t, service, account.ID)
+
+	// Replace factory with failing one
+	mockFactory := &MockStorageFactoryOrderDAOFailure90{
+		Factory:      service.storageFactory,
+		failOrderDAO: true,
+	}
+	service.storageFactory = mockFactory
+
+	url := fmt.Sprintf("%s/acme/orders/%d", service.baseRESTURI, order.ID)
+	req := createJWSRequest(t, service, key, url, nil, true, account.ID)
+	req = mux.SetURLVars(req, map[string]string{"id": fmt.Sprintf("%d", order.ID)})
+
+	resp := httptest.NewRecorder()
+	service.OrderHandler(resp, req)
+
+	// Should return server internal error for DAO creation failure
+	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
+}
+
+// MockOrderDAOStorageError90 returns storage errors on Get
+type MockOrderDAOStorageError90 struct {
+	qrdbsdk.GenericDAO[*entities.ACMEOrder]
+	getError  error
+	saveError error
+}
+
+func (m *MockOrderDAOStorageError90) Get(ctx context.Context, id uint64) (*entities.ACMEOrder, error) {
+	if m.getError != nil {
+		return nil, m.getError
+	}
+	return nil, errNotFound
+}
+
+func (m *MockOrderDAOStorageError90) Save(ctx context.Context, order *entities.ACMEOrder) error {
+	if m.saveError != nil {
+		return m.saveError
+	}
+	return nil
+}
+
+func (m *MockOrderDAOStorageError90) List(ctx context.Context, prefix string) ([]*entities.ACMEOrder, error) {
+	return nil, nil
+}
+
+func (m *MockOrderDAOStorageError90) Exists(ctx context.Context, id uint64) (bool, error) {
+	return false, nil
+}
+
+func (m *MockOrderDAOStorageError90) Delete(ctx context.Context, entity *entities.ACMEOrder) error {
+	return nil
+}
+
+// MockStorageFactoryWithMockOrderDAO90 returns mock order DAO
+type MockStorageFactoryWithMockOrderDAO90 struct {
+	storage.Factory
+	orderDAO qrdbsdk.GenericDAO[*entities.ACMEOrder]
+}
+
+func (m *MockStorageFactoryWithMockOrderDAO90) OrderDAO(accountID uint64) (qrdbsdk.GenericDAO[*entities.ACMEOrder], error) {
+	if m.orderDAO != nil {
+		return m.orderDAO, nil
+	}
+	return m.Factory.OrderDAO(accountID)
+}
+
+func TestOrderHandler_StorageError90(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	// Use mock DAO that returns non-NotFound error
+	mockOrderDAO := &MockOrderDAOStorageError90{
+		getError: caerrors.StorageFailureError("mock database connection error"),
+	}
+	mockFactory := &MockStorageFactoryWithMockOrderDAO90{
+		Factory:  service.storageFactory,
+		orderDAO: mockOrderDAO,
+	}
+	service.storageFactory = mockFactory
+
+	url := fmt.Sprintf("%s/acme/orders/12345", service.baseRESTURI)
+	req := createJWSRequest(t, service, key, url, nil, true, account.ID)
+	req = mux.SetURLVars(req, map[string]string{"id": "12345"})
+
+	resp := httptest.NewRecorder()
+	service.OrderHandler(resp, req)
+
+	// Should return server internal error for storage error
+	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
+}
+
+func TestOrderHandler_UnauthorizedAccountMismatch90(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key1 := generateTestKey(t)
+	account1 := createTestAccount(t, service, key1)
+
+	key2 := generateTestKey(t)
+	account2 := createTestAccount(t, service, key2)
+
+	// Create order for account1
+	order := createTestOrderSimple(t, service, account1.ID)
+
+	// Save account1's order in account2's storage partition to test the ownership check
+	ctx := context.Background()
+	orderDAO, err := service.storageFactory.OrderDAO(account2.ID)
+	require.NoError(t, err)
+	order.AccountID = account1.ID // Keep original account ID for mismatch
+	err = orderDAO.Save(ctx, order)
+	require.NoError(t, err)
+
+	url := fmt.Sprintf("%s/acme/orders/%d", service.baseRESTURI, order.ID)
+	req := createJWSRequest(t, service, key2, url, nil, true, account2.ID)
+	req = mux.SetURLVars(req, map[string]string{"id": fmt.Sprintf("%d", order.ID)})
+
+	resp := httptest.NewRecorder()
+	service.OrderHandler(resp, req)
+
+	// Should return unauthorized error due to account mismatch
+	assertErrorType(t, resp, common.ErrTypeUnauthorized, http.StatusUnauthorized)
+}
+
+func TestOrderHandler_OrderWithProcessingStatus90(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	// Create order and set to processing
+	ctx := context.Background()
+	orderDAO, err := service.storageFactory.OrderDAO(account.ID)
+	require.NoError(t, err)
+
+	orderID, err := GenerateID()
+	require.NoError(t, err)
+
+	order := &entities.ACMEOrder{
+		ID:     orderID,
+		Status: common.StatusProcessing,
+		Identifiers: []entities.ACMEIdentifier{
+			{Type: "dns", Value: "processing90.example.com"},
+		},
+		Expires:        time.Now().Add(24 * time.Hour).Format(time.RFC3339),
+		Authorizations: []string{fmt.Sprintf("%s/acme/authz/1", service.baseRESTURI)},
+		Finalize:       fmt.Sprintf("%s/acme/orders/%d/finalize", service.baseRESTURI, orderID),
+		AccountID:      account.ID,
+	}
+	order.URL = fmt.Sprintf("%s/acme/orders/%d", service.baseRESTURI, order.ID)
+
+	err = orderDAO.Save(ctx, order)
+	require.NoError(t, err)
+
+	url := fmt.Sprintf("%s/acme/orders/%d", service.baseRESTURI, order.ID)
+	req := createJWSRequest(t, service, key, url, nil, true, account.ID)
+	req = mux.SetURLVars(req, map[string]string{"id": fmt.Sprintf("%d", order.ID)})
+
+	resp := httptest.NewRecorder()
+	service.OrderHandler(resp, req)
+
+	require.Equal(t, http.StatusOK, resp.Code)
+}
+
+func TestOrderHandlerSuccessCov(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	// Create order
+	order := createTestOrderSimple(t, service, account.ID)
+	require.NotNil(t, order)
+
+	// Access order
+	url := "https://acme.test.example.com/acme/order/" + fmt.Sprintf("%d", order.ID)
+	req := createJWSRequest(t, service, key, url, nil, true, account.ID)
+	req = mux.SetURLVars(req, map[string]string{"id": fmt.Sprintf("%d", order.ID)})
+
+	rr := httptest.NewRecorder()
+	service.OrderHandler(rr, req)
+
+	assert.Equal(t, http.StatusOK, rr.Code)
 }

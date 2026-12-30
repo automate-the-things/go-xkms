@@ -37,7 +37,7 @@ func TestCATCGCmd_Exists(t *testing.T) {
 }
 
 func TestCATCGCmd_HasSubcommands(t *testing.T) {
-	expected := []string{"issue-ek", "sign-csr", "enroll"}
+	expected := []string{"sign-csr", "enroll"}
 	found := make(map[string]bool)
 	for _, cmd := range caTCGCmd.Commands() {
 		found[cmd.Name()] = true
@@ -53,6 +53,13 @@ func TestCATCGCmd_HasSubcommands(t *testing.T) {
 // the real command tree and returns the error and combined output.
 func runCATCGIssueAK(t *testing.T, args ...string) (string, error) {
 	t.Helper()
+	return runCATCG(t, append([]string{"issue-ak"}, args...)...)
+}
+
+// runCATCG runs "xkmsctl ca tcg" with args through the real command tree and
+// returns the error and combined output.
+func runCATCG(t *testing.T, args ...string) (string, error) {
+	t.Helper()
 	var buf bytes.Buffer
 	rootCmd.SetOut(&buf)
 	rootCmd.SetErr(&buf)
@@ -61,7 +68,7 @@ func runCATCGIssueAK(t *testing.T, args ...string) (string, error) {
 		rootCmd.SetErr(nil)
 		rootCmd.SetArgs([]string{})
 	}()
-	rootCmd.SetArgs(append([]string{"ca", "tcg", "issue-ak"}, args...))
+	rootCmd.SetArgs(append([]string{"ca", "tcg"}, args...))
 	err := rootCmd.Execute()
 	return buf.String(), err
 }
@@ -77,9 +84,17 @@ func assertIssueAKUnknown(t *testing.T, args ...string) {
 	assert.NotContains(t, out, "AK Certificate Issued")
 }
 
-func TestCATCGIssueEKCmd_RequiredFlags(t *testing.T) {
-	assert.NotNil(t, caTCGIssueEKCmd.Flags().Lookup("cn"))
-	assert.NotNil(t, caTCGIssueEKCmd.Flags().Lookup("ek-pub"))
+// TestCATCGCmd_NoIssueEK runs "xkmsctl ca tcg issue-ek" and expects an
+// unknown command (#2876): EK certificates come only from ACME endorse-01 and
+// the platform's own in-process path.
+func TestCATCGCmd_NoIssueEK(t *testing.T) {
+	for _, cmd := range caTCGCmd.Commands() {
+		assert.NotEqual(t, "issue-ek", cmd.Name(), "xkmsctl must not offer EK issuance")
+		assert.NotContains(t, cmd.Aliases, "issue-ek")
+	}
+	_, err := runCATCG(t, "issue-ek")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `unknown command "issue-ek"`)
 }
 
 func TestCATCGIssueAKCmd_RequiredFlags(t *testing.T) {
@@ -99,215 +114,6 @@ func TestCATCGSignCSRCmd_RequiredFlags(t *testing.T) {
 func TestCATCGEnrollCmd_RequiredFlags(t *testing.T) {
 	assert.NotNil(t, caTCGEnrollCmd.Flags().Lookup("cn"))
 	assert.NotNil(t, caTCGEnrollCmd.Flags().Lookup("packed-csr"))
-}
-
-// =============================================================================
-// issueEKCertificate tests
-// =============================================================================
-
-func TestIssueEKCertificate_TextOutput_Success(t *testing.T) {
-	mc := newMockCAClient()
-	mc.issueEKResp = &transport.IssueEKCertificateResponse{
-		CertificatePEM: []byte("ek-cert-pem"),
-		SerialNumber:   "EK01",
-	}
-	cfg, _ := setupCATest(t, mc, "text")
-
-	tmpDir := t.TempDir()
-	ekPubFile := filepath.Join(tmpDir, "ek_pub.der")
-	require.NoError(t, os.WriteFile(ekPubFile, []byte("ek-pub-key"), 0644))
-
-	oldEKPub := tcgEKPubFile
-	tcgEKPubFile = ekPubFile
-	oldOutput := tcgOutputFile
-	tcgOutputFile = ""
-	defer func() { tcgEKPubFile = oldEKPub; tcgOutputFile = oldOutput }()
-
-	old := os.Stdout
-	r, w, _ := os.Pipe()
-	os.Stdout = w
-
-	var buf bytes.Buffer
-	printer := NewPrinter("text", &buf)
-	issueEKCertificate(cfg, printer)
-
-	w.Close()
-	os.Stdout = old
-	var stdoutBuf bytes.Buffer
-	stdoutBuf.ReadFrom(r)
-
-	assert.Contains(t, stdoutBuf.String(), "EK01")
-	assert.Contains(t, stdoutBuf.String(), "ek-cert-pem")
-}
-
-func TestIssueEKCertificate_JSONOutput_Success(t *testing.T) {
-	mc := newMockCAClient()
-	mc.issueEKResp = &transport.IssueEKCertificateResponse{
-		CertificatePEM: []byte("ek-pem"),
-		SerialNumber:   "EK02",
-	}
-	cfg, _ := setupCATest(t, mc, "json")
-
-	tmpDir := t.TempDir()
-	ekPubFile := filepath.Join(tmpDir, "ek_pub.der")
-	require.NoError(t, os.WriteFile(ekPubFile, []byte("key"), 0644))
-
-	oldEKPub := tcgEKPubFile
-	tcgEKPubFile = ekPubFile
-	oldOutput := tcgOutputFile
-	tcgOutputFile = ""
-	defer func() { tcgEKPubFile = oldEKPub; tcgOutputFile = oldOutput }()
-
-	var buf bytes.Buffer
-	printer := NewPrinter("json", &buf)
-	issueEKCertificate(cfg, printer)
-
-	assert.Contains(t, buf.String(), "EK02")
-	assert.Contains(t, buf.String(), "certificate_pem")
-}
-
-func TestIssueEKCertificate_WriteToFile(t *testing.T) {
-	mc := newMockCAClient()
-	mc.issueEKResp = &transport.IssueEKCertificateResponse{
-		CertificatePEM: []byte("ek-cert-data"),
-		SerialNumber:   "EK03",
-	}
-	cfg, _ := setupCATest(t, mc, "text")
-
-	tmpDir := t.TempDir()
-	ekPubFile := filepath.Join(tmpDir, "ek_pub.der")
-	require.NoError(t, os.WriteFile(ekPubFile, []byte("key"), 0644))
-	outFile := filepath.Join(tmpDir, "ek_cert.pem")
-
-	oldEKPub := tcgEKPubFile
-	tcgEKPubFile = ekPubFile
-	oldOutput := tcgOutputFile
-	tcgOutputFile = outFile
-	defer func() { tcgEKPubFile = oldEKPub; tcgOutputFile = oldOutput }()
-
-	old := os.Stdout
-	r, w, _ := os.Pipe()
-	os.Stdout = w
-
-	var buf bytes.Buffer
-	printer := NewPrinter("text", &buf)
-	issueEKCertificate(cfg, printer)
-
-	w.Close()
-	os.Stdout = old
-	var stdoutBuf bytes.Buffer
-	stdoutBuf.ReadFrom(r)
-
-	data, err := os.ReadFile(outFile)
-	require.NoError(t, err)
-	assert.Equal(t, "ek-cert-data", string(data))
-}
-
-func TestIssueEKCertificate_JSONOutput_WithOutputFile(t *testing.T) {
-	mc := newMockCAClient()
-	mc.issueEKResp = &transport.IssueEKCertificateResponse{
-		CertificatePEM: []byte("pem"),
-		SerialNumber:   "EK04",
-	}
-	cfg, _ := setupCATest(t, mc, "json")
-
-	tmpDir := t.TempDir()
-	ekPubFile := filepath.Join(tmpDir, "ek_pub.der")
-	require.NoError(t, os.WriteFile(ekPubFile, []byte("key"), 0644))
-	outFile := filepath.Join(tmpDir, "ek.pem")
-
-	oldEKPub := tcgEKPubFile
-	tcgEKPubFile = ekPubFile
-	oldOutput := tcgOutputFile
-	tcgOutputFile = outFile
-	defer func() { tcgEKPubFile = oldEKPub; tcgOutputFile = oldOutput }()
-
-	var buf bytes.Buffer
-	printer := NewPrinter("json", &buf)
-	issueEKCertificate(cfg, printer)
-
-	assert.Contains(t, buf.String(), "cert_file")
-}
-
-func TestIssueEKCertificate_MissingKeyFile(t *testing.T) {
-	mc := newMockCAClient()
-	cfg, _ := setupCATest(t, mc, "text")
-
-	oldEKPub := tcgEKPubFile
-	tcgEKPubFile = "/nonexistent/key.der"
-	defer func() { tcgEKPubFile = oldEKPub }()
-
-	var buf bytes.Buffer
-	printer := NewPrinter("text", &buf)
-	exitCode := captureExit(t, func() {
-		issueEKCertificate(cfg, printer)
-	})
-	assert.Equal(t, 1, exitCode)
-}
-
-func TestIssueEKCertificate_ClientError(t *testing.T) {
-	cfg := NewConfig()
-	cfg.OutputFormat = "text"
-	cfg.ClientFactory = func(_ *Config) (client.Client, error) {
-		return nil, errors.New("fail")
-	}
-	origConfig := globalConfig
-	globalConfig = cfg
-	defer func() { globalConfig = origConfig }()
-
-	tmpDir := t.TempDir()
-	ekPubFile := filepath.Join(tmpDir, "ek_pub.der")
-	require.NoError(t, os.WriteFile(ekPubFile, []byte("key"), 0644))
-	oldEKPub := tcgEKPubFile
-	tcgEKPubFile = ekPubFile
-	defer func() { tcgEKPubFile = oldEKPub }()
-
-	var buf bytes.Buffer
-	printer := NewPrinter("text", &buf)
-	exitCode := captureExit(t, func() {
-		issueEKCertificate(cfg, printer)
-	})
-	assert.Equal(t, 1, exitCode)
-}
-
-func TestIssueEKCertificate_ConnectError(t *testing.T) {
-	mc := newMockCAClient()
-	mc.connectErr = errors.New("connect fail")
-	cfg, _ := setupCATest(t, mc, "text")
-
-	tmpDir := t.TempDir()
-	ekPubFile := filepath.Join(tmpDir, "ek_pub.der")
-	require.NoError(t, os.WriteFile(ekPubFile, []byte("key"), 0644))
-	oldEKPub := tcgEKPubFile
-	tcgEKPubFile = ekPubFile
-	defer func() { tcgEKPubFile = oldEKPub }()
-
-	var buf bytes.Buffer
-	printer := NewPrinter("text", &buf)
-	exitCode := captureExit(t, func() {
-		issueEKCertificate(cfg, printer)
-	})
-	assert.Equal(t, 1, exitCode)
-}
-
-func TestIssueEKCertificate_APIError(t *testing.T) {
-	mc := newMockCAClient()
-	mc.issueEKErr = errors.New("issue ek error")
-	cfg, _ := setupCATest(t, mc, "text")
-
-	tmpDir := t.TempDir()
-	ekPubFile := filepath.Join(tmpDir, "ek_pub.der")
-	require.NoError(t, os.WriteFile(ekPubFile, []byte("key"), 0644))
-	oldEKPub := tcgEKPubFile
-	tcgEKPubFile = ekPubFile
-	defer func() { tcgEKPubFile = oldEKPub }()
-
-	var buf bytes.Buffer
-	printer := NewPrinter("text", &buf)
-	exitCode := captureExit(t, func() {
-		issueEKCertificate(cfg, printer)
-	})
-	assert.Equal(t, 1, exitCode)
 }
 
 // =============================================================================

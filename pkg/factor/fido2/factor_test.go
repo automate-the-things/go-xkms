@@ -31,6 +31,8 @@ import (
 	"github.com/go-webauthn/webauthn/protocol/webauthncbor"
 	"github.com/go-webauthn/webauthn/protocol/webauthncose"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
+	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 )
 
 // authenticator is a minimal in-test WebAuthn authenticator producing the same
@@ -573,12 +575,11 @@ func TestFIDO2Factor_Enroll_RecordsOriginAndUVRequirement(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Challenge: %v", err)
 	}
-	origins, ok := challenge.MethodData[methodDataOrigins].([]string)
-	if !ok || len(origins) != 1 || origins[0] != "https://example.com" {
-		t.Errorf("challenge MethodData[%q] = %v, want [https://example.com]", methodDataOrigins, challenge.MethodData[methodDataOrigins])
+	if got := challenge.MethodData[methodDataOrigins]; got != "https://example.com" {
+		t.Errorf("challenge MethodData[%q] = %#v, want the string https://example.com", methodDataOrigins, got)
 	}
-	if requireUV, ok := challenge.MethodData[methodDataRequireUV].(bool); !ok || !requireUV {
-		t.Errorf("challenge MethodData[%q] = %v, want true", methodDataRequireUV, challenge.MethodData[methodDataRequireUV])
+	if got := challenge.MethodData[methodDataRequireUV]; got != "true" {
+		t.Errorf("challenge MethodData[%q] = %#v, want the string true", methodDataRequireUV, got)
 	}
 }
 
@@ -703,5 +704,188 @@ func TestFIDO2Factor_Challenge_RejectsNilEnrollment(t *testing.T) {
 	var inv *qrdbsdk.AuthFactorEnrollmentInvalidError
 	if _, err := New(Config{}).Challenge(context.Background(), nil); !errors.As(err, &inv) {
 		t.Fatalf("Challenge(nil) err = %v, want EnrollmentInvalidError", err)
+	}
+}
+
+// twoOriginParams enrolls two origins and requires user verification.
+func twoOriginParams() map[string]any {
+	return map[string]any{
+		"origins":                   []string{"https://example.com", "https://www.example.com"},
+		"require_user_verification": true,
+	}
+}
+
+// TestFactor_ChallengeMethodDataIsStrings pins go-qrdb's challenge contract:
+// every MethodData value is a string, and the challenge still binds the
+// enrolled origins and the user-verification requirement after the JSON round
+// trip go-qrdb stores it through.
+func TestFactor_ChallengeMethodDataIsStrings(t *testing.T) {
+	ctx := context.Background()
+	f := New(Config{RPID: "example.com"})
+	a := newAuthenticator(t, "example.com")
+	_, issued := issueWithParams(t, f, a, twoOriginParams())
+
+	for k, v := range issued.MethodData {
+		if _, ok := v.(string); !ok {
+			t.Errorf("challenge MethodData[%q] is a %T, want a string", k, v)
+		}
+	}
+	if got, want := issued.MethodData[methodDataOrigins], "https://example.com,https://www.example.com"; got != want {
+		t.Errorf("challenge MethodData[%q] = %#v, want %q", methodDataOrigins, got, want)
+	}
+	if got := issued.MethodData[methodDataRequireUV]; got != "true" {
+		t.Errorf("challenge MethodData[%q] = %#v, want the string true", methodDataRequireUV, got)
+	}
+
+	data, err := json.Marshal(issued)
+	if err != nil {
+		t.Fatalf("marshal challenge: %v", err)
+	}
+	var challenge qrdbsdk.AuthFactorChallenge
+	if err := json.Unmarshal(data, &challenge); err != nil {
+		t.Fatalf("unmarshal challenge: %v", err)
+	}
+
+	for _, origin := range []string{"https://example.com", "https://www.example.com"} {
+		a.origin = origin
+		if err := f.Verify(ctx, &challenge, responseFor(a, t, challenge.Nonce)); err != nil {
+			t.Errorf("Verify(origin %s): %v", origin, err)
+		}
+	}
+
+	a.origin = "https://third.example.com"
+	err = f.Verify(ctx, &challenge, responseFor(a, t, challenge.Nonce))
+	requireVerificationFailed(t, err)
+	if !strings.Contains(err.Error(), "does not match an enrolled origin") {
+		t.Errorf("error %q does not name the origin mismatch", err)
+	}
+
+	a.origin = "https://example.com"
+	a.flags = 0x01 // UP only, no UV
+	err = f.Verify(ctx, &challenge, responseFor(a, t, challenge.Nonce))
+	requireVerificationFailed(t, err)
+	if !strings.Contains(err.Error(), "user-verified flag") {
+		t.Errorf("error %q does not name the missing user-verified flag", err)
+	}
+}
+
+// TestFIDO2Factor_Verify_RejectsMalformedMethodData proves an origin list or
+// user-verification requirement Verify cannot read is refused, never taken as
+// "any origin" or "not required". The assertion itself is valid and
+// user-verified, so only the malformed value can refuse it.
+func TestFIDO2Factor_Verify_RejectsMalformedMethodData(t *testing.T) {
+	cases := []struct {
+		name  string
+		key   string
+		value any
+	}{
+		{"origins empty", methodDataOrigins, ""},
+		{"origins as a list", methodDataOrigins, []string{"https://example.com"}},
+		{"origins as a decoded JSON list", methodDataOrigins, []any{"https://example.com"}},
+		{"origins with an empty entry", methodDataOrigins, "https://example.com,"},
+		{"require_uv empty", methodDataRequireUV, ""},
+		{"require_uv unparseable", methodDataRequireUV, "maybe"},
+		{"require_uv in another spelling", methodDataRequireUV, "0"},
+		{"require_uv as a bool", methodDataRequireUV, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := New(Config{RPID: "example.com"})
+			a := newAuthenticator(t, "example.com")
+			_, challenge := issue(t, f, a)
+			challenge.MethodData[tc.key] = tc.value
+
+			err := f.Verify(context.Background(), challenge, responseFor(a, t, challenge.Nonce))
+			requireVerificationFailed(t, err)
+			if !strings.Contains(err.Error(), tc.key+" missing or malformed") {
+				t.Errorf("error %q does not name the malformed %s", err, tc.key)
+			}
+		})
+	}
+}
+
+// newFactorService boots an in-memory standalone go-qrdb node with f
+// registered and returns its auth-factor service.
+func newFactorService(t *testing.T, f *Factor) qrdbsdk.AuthFactorServicer {
+	t.Helper()
+	registry := qrdbsdk.NewFactorRegistry()
+	if err := registry.Register(f); err != nil {
+		t.Fatalf("register factor: %v", err)
+	}
+	cfg := qrdbsdk.DefaultDaemonConfig()
+	cfg.Raft.DataDir = t.TempDir()
+	cfg.Databases = []qrdbsdk.DaemonDatabaseConfig{{Name: "default", Backend: "memory"}}
+	cfg.Protocols.REST = false
+	cfg.Protocols.GRPC = false
+	cfg.Protocols.QUIC = false
+	cfg.Protocols.Unix = false
+	cfg.Protocols.MCP = false
+	cfg.Seal.Enabled = false
+
+	node, err := qrdbnode.NewStandaloneNode(context.Background(), cfg,
+		[]qrdbserver.ServerOption{qrdbserver.WithFactorRegistry(registry)})
+	if err != nil {
+		t.Fatalf("NewStandaloneNode: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := node.Close(); err != nil {
+			t.Errorf("close node: %v", err)
+		}
+	})
+	svc := node.AuthFactorService()
+	if svc == nil {
+		t.Fatal("node has no auth-factor service")
+	}
+	return svc
+}
+
+// TestFactor_ChallengeThroughFactorService signs in with a FIDO2 factor
+// through go-qrdb's own factor service, which refuses a challenge carrying a
+// non-string value and verifies against the challenge it stored.
+func TestFactor_ChallengeThroughFactorService(t *testing.T) {
+	ctx := context.Background()
+	svc := newFactorService(t, New(Config{RPID: "example.com"}))
+	a := newAuthenticator(t, "example.com")
+
+	params := twoOriginParams()
+	params["cose_public_key"] = base64.StdEncoding.EncodeToString(a.coseKey(t))
+	params["credential_id"] = base64.RawURLEncoding.EncodeToString([]byte("credential-id-1"))
+	enrollment, err := svc.EnrollFactor(ctx, FactorName, "custodian-1", qrdbsdk.AuthFactorEnrollParams{
+		UserID:       "custodian-1",
+		MethodParams: params,
+	})
+	if err != nil {
+		t.Fatalf("EnrollFactor: %v", err)
+	}
+
+	cases := []struct {
+		name   string
+		origin string
+		flags  byte
+		refuse string
+	}{
+		{"second enrolled origin", "https://www.example.com", 0x05, ""},
+		{"third origin", "https://third.example.com", 0x05, "does not match an enrolled origin"},
+		{"no user verification", "https://example.com", 0x01, "user-verified flag"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			challenge, err := svc.ChallengeFactor(ctx, enrollment.EnrollmentID)
+			if err != nil {
+				t.Fatalf("ChallengeFactor: %v", err)
+			}
+			a.origin, a.flags = tc.origin, tc.flags
+			err = svc.VerifyFactor(ctx, FactorName, challenge.ChallengeID, responseFor(a, t, challenge.Nonce))
+			if tc.refuse == "" {
+				if err != nil {
+					t.Fatalf("VerifyFactor: %v", err)
+				}
+				return
+			}
+			requireVerificationFailed(t, err)
+			if !strings.Contains(err.Error(), tc.refuse) {
+				t.Errorf("error %q does not contain %q", err, tc.refuse)
+			}
+		})
 	}
 }

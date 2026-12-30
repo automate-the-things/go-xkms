@@ -15,12 +15,17 @@ package xkms
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"time"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/oidc"
 	"github.com/jeremyhahn/go-xkms/pkg/oidc/credential"
 	"github.com/jeremyhahn/go-xkms/pkg/scope"
+	"github.com/jeremyhahn/go-xkms/pkg/seal"
 )
 
 // Compile-time check that XKMSService serves the OIDC credential API.
@@ -44,6 +49,39 @@ func (s *XKMSService) oidcCaller(ctx context.Context) (*credential.Service, scop
 	return svc, scope.PrincipalFromContext(ctx), nil
 }
 
+// oidcTenantError returns the error of a credential operation p ran in
+// tenantID ("" is p's own tenant). The barrier registry reports a tenant
+// without a barrier of its own exactly as an unknown one, so the tenant
+// directory decides: a tenant it holds is a *credential.TenantBarrierError.
+// Every other error is returned unchanged, also when the directory cannot
+// answer. The credential service authorizes p for the tenant before it looks
+// up the barrier, so only a caller of that tenant reaches the directory.
+func (s *XKMSService) oidcTenantError(ctx context.Context, p scope.Principal, tenantID string, err error) error {
+	if !errors.Is(err, seal.ErrTenantNotFound) || s.tenantService == nil {
+		return err
+	}
+	if tenantID == "" {
+		tenantID = p.TenantID
+	}
+	tenantID = scope.TenantName(tenantID)
+	info, lookupErr := s.tenantService.GetTenant(ctx, tenantID)
+	if lookupErr == nil {
+		if info == nil || info.ID != tenantID {
+			return err
+		}
+		// A tenant whose local record marks it deleted reads as absent.
+		_, lookupErr = tenantDetail(ctx, s.tenantRecords.load(), tenantInfoToTransport(info))
+	}
+	switch {
+	case lookupErr == nil:
+		return &credential.TenantBarrierError{TenantID: tenantID}
+	case !errors.Is(lookupErr, qrdbsdk.ErrTenantMissing):
+		slog.Default().Warn("oidc credential: tenant lookup failed",
+			slog.String("tenant", tenantID), slog.Any("error", lookupErr))
+	}
+	return err
+}
+
 // OIDCCredentialCreate creates an OIDC credential.
 func (s *XKMSService) OIDCCredentialCreate(ctx context.Context, req *transport.OIDCCredentialCreateRequest) (*transport.OIDCCredential, error) {
 	if req == nil {
@@ -64,7 +102,7 @@ func (s *XKMSService) OIDCCredentialCreate(ctx context.Context, req *transport.O
 	}
 	c, err := svc.Create(ctx, p, ref, credentialConfig(&req.Config), tokens)
 	if err != nil {
-		return nil, err
+		return nil, s.oidcTenantError(ctx, p, ref.TenantID, err)
 	}
 	return OIDCCredentialToTransport(c), nil
 }
@@ -84,7 +122,7 @@ func (s *XKMSService) OIDCCredentialImport(ctx context.Context, req *transport.O
 	}
 	c, err := svc.ImportTokens(ctx, p, ref, credentialTokens(&req.Tokens))
 	if err != nil {
-		return nil, err
+		return nil, s.oidcTenantError(ctx, p, ref.TenantID, err)
 	}
 	return OIDCCredentialToTransport(c), nil
 }
@@ -105,7 +143,7 @@ func (s *XKMSService) OIDCCredentialList(ctx context.Context, req *transport.OID
 	}
 	list, err := svc.List(ctx, p, req.TenantID)
 	if err != nil {
-		return nil, err
+		return nil, s.oidcTenantError(ctx, p, req.TenantID, err)
 	}
 	out := &transport.OIDCCredentialListResponse{Credentials: make([]transport.OIDCCredential, 0, len(list))}
 	for _, c := range list {
@@ -127,7 +165,7 @@ func (s *XKMSService) OIDCCredentialDelete(ctx context.Context, req *transport.O
 	if err != nil {
 		return err
 	}
-	return svc.Delete(ctx, p, ref)
+	return s.oidcTenantError(ctx, p, ref.TenantID, svc.Delete(ctx, p, ref))
 }
 
 // OIDCCredentialRefresh refreshes an OIDC credential now.
@@ -151,7 +189,7 @@ func (s *XKMSService) OIDCCredentialGetAccessToken(ctx context.Context, req *tra
 	}
 	tok, err := svc.GetAccessToken(ctx, p, ref)
 	if err != nil {
-		return nil, err
+		return nil, s.oidcTenantError(ctx, p, ref.TenantID, err)
 	}
 	return &transport.OIDCAccessToken{
 		AccessToken: tok.AccessToken,
@@ -190,7 +228,7 @@ func (s *XKMSService) oidcCredentialOp(ctx context.Context, req *transport.OIDCC
 	}
 	c, err := op(svc, ctx, p, ref)
 	if err != nil {
-		return nil, err
+		return nil, s.oidcTenantError(ctx, p, ref.TenantID, err)
 	}
 	return OIDCCredentialToTransport(c), nil
 }

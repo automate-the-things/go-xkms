@@ -1,26 +1,28 @@
 # Boulder CA Comparison: Enhancement Opportunities for go-xkms
 
-> **Status: REFERENCE** · Last verified: 2026-10-12
-> Gap analysis against Boulder; most items are still open. The "Current State" text below predates the work recorded in the table, and every "Implementation Plan" block is a proposal, not existing code.
+> **Status: REFERENCE** · Last verified: 2026-12-27
+> Gap analysis against Boulder. The table below says which items are implemented and which are open. Every "Implementation Plan" and "Implementation" block is the original proposal, not existing code; names and paths in it differ from the code.
 
-## State on 2026-10-12
+## State on 2026-12-27
 
 | Item | State in code |
 |------|---------------|
-| P0-1 goodkey (Fermat, ROCA, small primes, EC checks) | Open. No such checks; no `pkg/ca/goodkey` |
-| P0-2 zlint | Open. `pkg/acme/issuance` has a `CertificateLinter` seam (`issuance.go:47-48`, `lintCertificate` at `:527`), but nothing implements it outside tests and zlint is not a dependency |
-| P0-3 TBS determinism | Implemented as `ca.VerifyTBSDeterminism` (`pkg/ca/tbs_determinism.go:70`), called only by `pkg/acme/issuance` (`issuance.go:234,295`) |
-| P0-4 private-key verification | Open for issuance. `verifyKeyMatchesCertificate` (`pkg/ca/tls.go:819`) covers the CA's own TLS material only |
-| P1-1 domain blocklist | Implemented and wired: `pkg/acme/policy/blocklist.go`, built at `pkg/acme/server/handlers/service.go:623` |
-| P1-2 CT multi-operator policy | Code exists in `pkg/acme/ct/` (`policy.go`, `submitter.go`), but no production path constructs it |
-| P1-3 GCRA | Open. Rate limiting is token bucket (`pkg/acme/server/rate_limiter.go:113`, `pkg/ratelimit/ratelimit.go:30`), with per-tenant limits in `pkg/acme/server/tenant_rate_limiter.go` |
+| P0-1 goodkey (Fermat, ROCA, small primes, EC checks) | Implemented in `pkg/acme/goodkey` (`DefaultPolicy` at `goodkey.go:91`, `CheckKey` at `:122`). ACME finalize runs it on the CSR key before a serial is reserved (`pkg/acme/issuance/issuance.go:105`) |
+| P0-2 zlint | Implemented in `pkg/acme/linter` with `github.com/zmap/zlint/v3`. The ACME server builds it at `pkg/acme/server/handlers/service.go:760`. Errors and fatals refuse the certificate; warnings are logged and audited |
+| P0-3 TBS determinism | Implemented as `ca.VerifyTBSDeterminism` (`pkg/ca/tbs_determinism.go:71`), called by `lintAndSign` (`pkg/ca/presign_lint.go:91`) when the issuer has a linter |
+| P0-4 private-key verification | Open for issuance. `verifyKeyMatchesCertificate` (`pkg/ca/tls.go:904`) covers the CA's own TLS material only |
+| P1-1 domain blocklist | Implemented and wired: `pkg/acme/policy/blocklist.go`, built by `buildIdentifierPolicy` (`pkg/acme/server/handlers/service.go:719`) |
+| P1-2 CT multi-operator policy | Implemented in `pkg/acme/ct/` and wired: `newCTPolicy` (`pkg/acme/server/handlers/service.go:799`) builds it when CT logs are configured (`pkg/config/acme_ct.go`) |
+| P1-3 GCRA | Open. Rate limiting is token bucket (`pkg/acme/server/rate_limiter.go:122`, `pkg/ratelimit/ratelimit.go:33`), with per-tenant limits in `pkg/acme/server/tenant_rate_limiter.go` |
 | P1-4 Redis rate limiting | Open. Limiter state is in-process; there is no Redis dependency |
-| P1-5 encrypted stateless nonces | Open. Nonces are stored entities (`pkg/acme/entities/nonce.go:17`, `pkg/acme/nonce/service.go:21`) |
-| P1-6 two-phase precert issuance | Implemented in `pkg/acme/issuance` (`addPrecertPoison`, `replacePoisonWithSCTs`), but `issuance.NewIssuer` has no production caller |
-| P1-7 typed errors | Typed ACME errors exist (`pkg/acme/errors/errors.go`), with no Boulder-style gRPC mapping |
-| P2-1 Retry-After jitter | Open. `Retry-After` is set without jitter (`pkg/acme/server/rate_limiter.go:345`) |
-| P2-2 gRPC deadlines, P2-3 audit checksums, P2-4 multi-perspective validation | Open |
-| P2-5 sharded CRLs | Open. One CRL per CA (`pkg/ca/crl_persistence.go:158`) |
+| P1-5 encrypted stateless nonces | Implemented in `pkg/acme/nonce/nonce.go` (`Generate` at `:187`, `Redeem` at `:194`): an AES-GCM encrypted counter with a bounded list of used values |
+| P1-6 two-phase precert issuance | Implemented in `pkg/acme/issuance` and used by ACME finalize (`issuance.New` at `pkg/acme/server/handlers/service.go:780`) |
+| P1-7 typed errors | Typed ACME errors with a gRPC mapping: `pkg/acme/errors/errors.go`, `pkg/acme/errors/grpc.go` (`GRPCStatus` at `:104`, `FromGRPCStatus` at `:187`) |
+| P2-1 Retry-After jitter | Open. `Retry-After` is set without jitter (`pkg/acme/server/rate_limiter.go:346`, `pkg/acme/server/tenant_rate_limiter.go:476`) |
+| P2-2 gRPC deadlines | The interceptors exist (`pkg/acme/grpc/interceptors/deadline.go:80`, `:125`); no server in this repository installs them |
+| P2-3 audit checksums | The CRC32 writer and verifier exist (`pkg/acme/audit/checksum.go`); nothing in this repository calls them |
+| P2-4 multi-perspective validation | Open |
+| P2-5 sharded CRLs | Open. One CRL per issuing CA (`pkg/ca/crl_persistence.go:76`) |
 
 ## Executive Summary
 
@@ -40,17 +42,17 @@ This document compares go-xkms against Boulder (Let's Encrypt's production CA) t
 
 **Boulder Implementation:** `github.com/letsencrypt/boulder/goodkey/good_key.go`
 
-**Current State:** go-xkms performs basic key validation but lacks comprehensive checks.
+**Current State:** implemented in `pkg/acme/goodkey`.
 
-**Missing Features:**
+**Features:**
 
-| Feature | Boulder | go-xkms | Risk |
+| Feature | Boulder | go-xkms | Risk without it |
 |---------|---------|---------------|------|
-| Fermat Factorization Detection | ✅ 110 rounds | ❌ Missing | High - weak RSA keys |
-| ROCA Vulnerability Check (CVE-2017-15361) | ✅ rocacheck | ❌ Missing | Critical - Infineon HSM keys |
-| Small Prime Divisibility | ✅ 152 primes (2-751) | ❌ Missing | Medium - weak keys |
-| NIST SP800-56A ECDSA Validation | ✅ All 4 steps | ❌ Partial | High - invalid EC points |
-| Configurable Allowed Key Sizes | ✅ Per-profile | ❌ Hardcoded | Low |
+| Fermat Factorization Detection | ✅ 110 rounds | ✅ 110 rounds | High - weak RSA keys |
+| ROCA Vulnerability Check (CVE-2017-15361) | ✅ rocacheck | ✅ `goodkey/roca.go` | Critical - Infineon HSM keys |
+| Small Prime Divisibility | ✅ 152 primes (2-751) | ✅ Primes below 752 | Medium - weak keys |
+| NIST SP800-56A ECDSA Validation | ✅ All 4 steps | ✅ `ECDH()` point check | High - invalid EC points |
+| Configurable Allowed Key Sizes | ✅ Per-profile | One policy: RSA 2048/3072/4096, P-256/P-384/P-521, Ed25519 | Low |
 
 **Implementation Plan:**
 
@@ -83,7 +85,7 @@ type KeyPolicy struct {
 
 **Boulder Implementation:** `github.com/letsencrypt/boulder/issuance/cert.go:290-373`
 
-**Current State:** go-xkms does not lint certificates before signing.
+**Current State:** implemented. The ACME server lints the precertificate and the final certificate before each is signed with the CA key.
 
 **Why Critical:** Zlint catches Baseline Requirements violations, encoding errors, and policy violations BEFORE signing. Without linting, invalid certificates can be issued.
 
@@ -119,7 +121,7 @@ func (l *CertLinter) LintTBS(tbsBytes []byte) (*LintResult, error)
 
 **Boulder Implementation:** `github.com/letsencrypt/boulder/ca/ca.go:533-588`
 
-**Current State:** go-xkms does not verify TBS determinism.
+**Current State:** implemented. `lintAndSign` signs with a throwaway key, lints the result, signs with the CA key and compares the TBS bytes. The final certificate is also compared with its precertificate (`pkg/acme/issuance/issuance.go`, `matchPrecertificate`).
 
 **Why Critical:** This detects bugs in signing code, HSM firmware issues, or encoding problems that could lead to misissuance. If the TBS bytes differ between lint cert and actual cert, something went wrong.
 
@@ -193,15 +195,15 @@ func VerifyPrivateKey(signer crypto.Signer) (crypto.PublicKey, error) {
 
 **Boulder Implementation:** `github.com/letsencrypt/boulder/policy/pa.go:32-154`
 
-**Current State:** go-xkms may have basic domain validation but lacks comprehensive blocklisting.
+**Current State:** implemented, except dynamic reloading.
 
-**Missing Features:**
+**Features:**
 - Exact FQDN blocklist
-- Wildcard blocklist cascade (blocking `example.com` auto-blocks `*.example.com`)
+- Wildcard blocklist cascade (blocking `www.example.com` also blocks `*.example.com`)
 - IP prefix blocklist
 - Label-wise suffix matching
 - High-risk domain list
-- Dynamic reloading with SHA256 checksum logging
+- SHA256 checksum logging in `LoadFromFile`; the server itself builds the list from its configuration
 
 **Implementation Plan:**
 
@@ -232,14 +234,14 @@ func (b *Blocklist) IsIPBlocked(ip netip.Addr) (bool, string)
 
 **Boulder Implementation:** `github.com/letsencrypt/boulder/ctpolicy/ctpolicy.go:105-213`
 
-**Current State:** go-xkms likely has basic CT submission but lacks policy enforcement.
+**Current State:** implemented, except the early cancellation: `Submit` waits for every eligible log.
 
-**Missing Features:**
+**Features:**
 - Multi-operator SCT requirement (≥2 operators)
 - At least one RFC6962-compliant (non-tiled) log
 - Temporal sharding awareness
 - Staggered submission (prevents thundering herd)
-- Context cancellation when sufficient SCTs obtained
+- Context cancellation when sufficient SCTs obtained (not in go-xkms)
 
 **Implementation Plan:**
 
@@ -335,7 +337,7 @@ func (r *RedisLimiter) BatchSpend(ctx context.Context, txns []Transaction) ([]De
 
 **Boulder Implementation:** `github.com/letsencrypt/boulder/nonce/nonce.go:184-208`
 
-**Current State:** go-xkms likely stores nonces in database/memory.
+**Current State:** implemented. Nonces are encrypted counters; only used values are tracked.
 
 **Why Better:** Encrypted counter nonces require:
 - Zero database lookups for generation
@@ -368,7 +370,7 @@ func (s *EncryptedNonceService) Generate() (string, error) {
 
 **Boulder Implementation:** `github.com/letsencrypt/boulder/ratelimits/limiter.go:100-102`
 
-**Current State:** go-xkms likely returns exact Retry-After values.
+**Current State:** go-xkms returns exact Retry-After values.
 
 **Why Important:** Without jitter, all rate-limited clients retry at exactly the same time (thundering herd).
 
@@ -388,7 +390,7 @@ func jitteredRetryAfter(d time.Duration) time.Duration {
 
 **Boulder Implementation:** `github.com/letsencrypt/boulder/grpc/interceptors.go:99-122`
 
-**Current State:** go-xkms may not subtract return overhead from deadlines.
+**Current State:** `DeadlineInterceptor` and `StreamDeadlineInterceptor` subtract the overhead, but no server in this repository installs them.
 
 **Why Important:** Without this, sub-RPCs don't have time for error reporting.
 
@@ -420,7 +422,7 @@ func DeadlineInterceptor(returnOverhead time.Duration) grpc.UnaryServerIntercept
 
 **Boulder Implementation:** `github.com/letsencrypt/boulder/ca/ca.go:314-456`
 
-**Current State:** go-xkms may sign certificates directly.
+**Current State:** implemented. Finalize checks the key, reserves the serial, signs a linted precertificate, submits it to the CT logs if CT is configured, then signs the linted final certificate.
 
 **Why Important:** Two-phase issuance enables:
 1. Lint validation before committing to sign
@@ -452,7 +454,7 @@ func DeadlineInterceptor(returnOverhead time.Duration) grpc.UnaryServerIntercept
 
 **Boulder Implementation:** `github.com/letsencrypt/boulder/errors/errors.go:33-159`
 
-**Current State:** go-xkms uses standard errors that may lose type information across gRPC.
+**Current State:** implemented in `pkg/acme/errors`.
 
 **Why Important:** Typed errors enable:
 - Semantic error handling across services
@@ -495,7 +497,7 @@ func (e *TrustedCAError) ACMEProblem() *acme.Problem
 
 **Boulder Implementation:** `github.com/letsencrypt/boulder/log/log.go:163-220`
 
-**Current State:** go-xkms has structured audit logging but may lack integrity verification.
+**Current State:** go-xkms has structured audit logging. `ChecksumWriter` and `VerifyLogFile` exist, but nothing in this repository calls them.
 
 **Why Important:** CRC32 checksums detect log corruption/tampering.
 
@@ -559,7 +561,7 @@ func maxAllowedFailures(perspectiveCount int) int {
 
 **Boulder Implementation:** `github.com/letsencrypt/boulder/crl/updater/updater.go`
 
-**Current State:** go-xkms may generate monolithic CRLs.
+**Current State:** go-xkms generates one CRL per issuing CA.
 
 **Why Important:** Sharded CRLs enable:
 - Parallel generation per shard

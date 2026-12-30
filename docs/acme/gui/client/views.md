@@ -1,6 +1,6 @@
 # Client Views
 
-> **Status: REFERENCE** · Last verified: 2026-10-12
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Legacy, unabsorbed reference for the views in `pkg/acme/web/packages/client/src/views/`.
 
 Views call the API through `src/lib/api/client-api.ts`.
@@ -8,7 +8,7 @@ Views call the API through `src/lib/api/client-api.ts`.
 ## Dashboard
 
 `Dashboard.svelte` summarises accounts and certificates (`GET /api/v1/accounts`,
-`GET /api/v1/certificates`).
+`GET /api/v1/certificates`), including how many specs renew automatically.
 
 ## Accounts
 
@@ -29,12 +29,17 @@ Each row has Request, Renew, Deploy and Revoke actions; Revoke uses reason 0
 - key algorithm, with an ECC curve or RSA bits
 - optional EAB key ID and HMAC key
 
-It does not call `/api/v1/account/register`.
+It does not call `/api/v1/account/register`. The terms checkbox must be ticked.
+The account key always uses the `software` store. The view sends the RSA size
+as `rsa.bits`, but the handler reads `rsa.key_size`, so an RSA account key is
+always 2048 bits. The account lasts until the process ends; see
+[configuration.md](configuration.md).
 
 ## Request / Renew / Revoke Certificate
 
 `RequestCert.svelte`, `RenewCert.svelte` and `RevokeCert.svelte` each pick a
-configured certificate spec by name. Revoke also takes a reason code. They
+configured certificate spec by name. Revoke also takes a reason code
+(0, 1, 3, 4 or 5). They
 call `POST /api/v1/certificate/request`, `/renew` and `/revoke` with
 `{ name }` (plus `reason`).
 

@@ -1,19 +1,22 @@
 # Clustering — CLI
 
-> **Status: NORMATIVE** · Feature: `clustering` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `clustering` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 Binary: `xkmsctl`. Groups: `cluster` and `rebalance`
 (`cmd/xkmsctl/cluster.go`, `rebalance.go`). **These verbs do not go through
 `xkmsctl`'s usual `--server`-targeted xkms API client.** They dial go-qrdb's
-own control-plane gRPC service directly — the same service
-`pkg/server/qrdb_control_plane.go` registers onto xkmsd's Unix socket and
-gRPC listener — over the Unix socket (default) or `--transport grpc` /
+own control-plane gRPC service directly — the service the embedded node
+itself serves on xkmsd's Unix socket and gRPC listener — over the Unix socket (default) or `--transport grpc` /
 `grpc://host:port` / `grpcs://host:port` (with `--tls-cert`/`--tls-key`/
 `--tls-ca`). There is no xkms REST form of any verb on this page: go-qrdb's
 control plane is the only cluster surface — see architecture.md's "One
 cluster control plane: go-qrdb's". The target follows the standard `--server`/`--transport`
 conventions; every scheme other than the Unix socket or `grpc(s)://` is
 rejected with a typed `QRDBControlUnsupportedTransportError`.
+`--server` also takes `unix:///path`. `--transport grpc` without `--server`
+dials `localhost:9443`. The Unix socket always speaks TLS and is verified
+against `--tls-ca`, or the system roots without it. gRPC uses TLS for
+`grpcs://` and whenever a TLS flag is given.
 
 The node refuses anonymous callers, so authenticate with a client
 certificate (`--tls-cert`/`--tls-key`) or a session token (`--token`).
@@ -37,9 +40,9 @@ xkmsctl cluster status
 xkmsctl cluster status --shard 1 --output json
 ```
 
-Shows the shard's current leader (if any) and member count. A standalone
-(non-clustered) server answers uniformly: it reports itself as its own
-leader.
+Shows the shard's current leader (`none elected` if there is none) and
+member count. A standalone (non-clustered) server hosts no Raft shard, so the
+command fails there.
 
 Table output:
 
@@ -74,7 +77,9 @@ xkmsctl cluster members --shard 1 --output json
 
 Lists every replica with its Raft address, leader status, and advertised
 client-facing API endpoints (the addresses a redirected client would dial,
-per protocol). A standalone server returns an empty member list.
+per protocol; `-` when none). A standalone server hosts no Raft shard, so the
+command fails there with `ErrClusterMembersFailed`. JSON output is
+`{"members": [...]}` with the member objects shown above.
 
 Table output:
 
@@ -92,9 +97,10 @@ REPLICA ID   RAFT ADDRESS              LEADER   API ENDPOINTS
 | `--shard` | uint64 | `1` | shard to modify |
 | `--replica-id` | uint64 | `0` (**required**) | replica ID to add |
 | `--raft-address` | string | `""` (**required**) | the new replica's Raft peer address (`host:port`) |
+| `--identity` | string | `""` | the new replica's Raft identity, `spki:<sha256-hex>`, as `qrdbd node-identity --cert` prints it; required for a node the cluster has not committed yet |
 
 ```
-xkmsctl cluster add --replica-id 2 --raft-address 10.0.0.2:63001
+xkmsctl cluster add --replica-id 2 --raft-address 10.0.0.2:63001 --identity spki:<sha256-hex>
 ```
 
 Rejected on a standalone node — there is no Raft group to reconfigure.
@@ -181,6 +187,8 @@ before any verb-specific logic runs.
 |---|---|
 | Unsupported `--server`/`--transport` combination | `QRDBControlUnsupportedTransportError` |
 | Transport construction/connect failure | `QRDBControlConnectError` |
+| `--tls-cert`/`--tls-key` pair cannot be loaded | `QRDBControlClientCertError` |
+| `--token` over plaintext `grpc://` | `QRDBControlPlaintextBearerError` |
 | No control-plane client factory configured (test-only) | `QRDBControlClientMissingError` |
 | `status`/`members` query failure | `ErrClusterLeaderFailed` / `ErrClusterMembersFailed` |
 | `add`/`remove` failure | `ErrClusterAddReplicaFailed` / `ErrClusterRemoveReplicaFailed` |
@@ -190,7 +198,8 @@ so `errors.Is` against the sentinel above still matches.
 
 ## Parity coverage
 
-None of `cluster`'s or `rebalance`'s verbs has a `CommandDefinition` entry in
-`test/integration/api/commands/commands.go` — verified absent by the same
-grep used for the sealing-and-barrier feature's parity note. This mirrors
-that feature's own documented gap.
+The verbs of both groups have `CommandDefinition` entries in
+`test/integration/api/commands/commands_platform.go` (`ClusterCommands`,
+`RebalanceCommands`). `TestCLIClusterMatrix` runs them. The compose fixture
+is a standalone node with no Raft shard, so the cells that need a shard are
+skipped there with that reason (`ReasonFixtureNoShard`).

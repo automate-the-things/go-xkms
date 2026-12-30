@@ -1,19 +1,19 @@
 # Host Embedding — API
 
-> **Status: NORMATIVE** · Feature: `host-embedding` · Repo: `go-xkms` · Last verified: 2026-10-09
+> **Status: NORMATIVE** · Feature: `host-embedding` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 Host embedding adds no wire endpoints. It makes the existing xkms surfaces
 answer on a host that mounts the `xkms` ServiceModule:
 
 | Surface | REST | gRPC (`xkms.v1.KeystoreService`) | Enabled by |
 |---|---|---|---|
-| Password Manager | `/api/v1/passwords/*` | `Password*` | `WithQRDBClient` (+ `WithTenantStores`, `WithPINBackend` for tenant stores) |
+| Password Manager | `/api/v1/passwords/*`, `/api/v1/password-vault*` | `Password*` | `WithQRDBClient` (+ `WithTenantStores` for tenant stores) |
 | SSH | `/xkms/v1/ssh/*` | `SSH*` | `WithQRDBClient` |
 | Certificate Authority | `/api/v1/ca/*` | `GetCACertificate`, `SignCSR`, … | `WithCA` + `WithQRDBClient` |
 | Platform sealed secrets | `/api/v1/platform/*` | `SealStore*` | `WithPlatformSealer` + `WithQRDBClient` |
 | TPM policies | `/api/v1/tpm/*`, `/api/v1/tenants/{id}/tpm*`, `/api/v1/keys/{id}/tpm-policy` | `TPMPolicy*`, `TPMObjectPolicy`, `*TenantTPMMode`, `TenantVTPM*` | a `tpm2` backend in the XKMSService + `WithQRDBClient` (`WithVTPM` for vtpm mode) |
-| Backend credentials | `/api/v1/credentials/*` | — | always (`manual`), `WithCredentialStrategy` |
-| PIN management | `/api/v1/pin/*` (`pin:read` to verify or read lockout, `pin:write` to set, change or reset) | `*PIN*` | `WithPINBackend` |
+| Backend credentials | `/api/v1/credentials/*` | `GetCredentialStrategy` | always (`manual`), `WithCredentialStrategy` |
+| PIN management | `/api/v1/pin/*` (`pin:read` to verify or read lockout, `pin:write` to set, change or reset) | `*PIN`, `GetLockoutStatus`, `ResetLockout` | `WithPINBackend` |
 
 Authorization is unchanged: each route and RPC carries its `resource:action`
 permission and is enforced by the host's qrdb authorizer. Platform-scoped
@@ -46,6 +46,18 @@ module, err := xkmssdk.NewServiceModule(resolveXKMSService,
 )
 serverOpts = append(serverOpts, qrdbsdk.WithModule(module))
 ```
+
+### SDK packages for a host
+
+| Package | Purpose | Constructors and main types |
+|---|---|---|
+| `sdk/go/api/rest` | The REST server | `NewServer`, `Config` |
+| `sdk/go/api/grpc` | The gRPC service and its tenant interceptors | `NewService`, `TenantUnaryInterceptor`, `TenantStreamInterceptor`, `WithLocalTrust` |
+| `sdk/go/transport/embedded` | A client over an in-process service | `New`, `NewWithConfig`, `NewWithService`, `Transport` |
+| `sdk/go/transport/{grpc,mcp,quic,rest,unix,usb}` | A client over one transport | `New`, `NewWithConfig`, `Transport` |
+| `sdk/go/backend/software` | The software key backend | `NewBackend`, `Config` |
+| `sdk/go/fsutil` | Writes secret files: keeps the mode, follows no symlink, leaves no partial file | `WriteFileAtomic`, `CreateExclusive` |
+| `sdk/go/urlsafety` | Checks a URL before it goes to a browser or the system opener | `ValidateLaunchURL` |
 
 ### Consumer re-exports
 
