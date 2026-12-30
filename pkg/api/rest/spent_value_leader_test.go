@@ -215,7 +215,8 @@ func TestPasskeyRegistration_FollowerNamesTheStepLeft(t *testing.T) {
 		return mux
 	}
 	for name, path := range map[string]string{
-		"sdk": "/webauthn/sdk/registration",
+		"sdk":     "/webauthn/sdk/registration",
+		"browser": "/webauthn/browser/registration",
 	} {
 		t.Run(name+" passkey not saved", func(t *testing.T) {
 			stores := webauthntest.NewStores(t)
