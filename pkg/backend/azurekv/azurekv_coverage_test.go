@@ -247,7 +247,7 @@ func TestEcdsaResultToDER(t *testing.T) {
 	if err != nil {
 		t.Fatalf("asn1.Marshal() error = %v", err)
 	}
-	got, err := ecdsaResultToDER(der)
+	got, err := ecdsaResultToDER(der, azkeys.SignatureAlgorithmES256)
 	if err != nil {
 		t.Fatalf("ecdsaResultToDER(der) error = %v", err)
 	}
@@ -259,7 +259,7 @@ func TestEcdsaResultToDER(t *testing.T) {
 	raw := make([]byte, 64)
 	r.FillBytes(raw[:32])
 	s.FillBytes(raw[32:])
-	converted, err := ecdsaResultToDER(raw)
+	converted, err := ecdsaResultToDER(raw, azkeys.SignatureAlgorithmES256)
 	if err != nil {
 		t.Fatalf("ecdsaResultToDER(raw) error = %v", err)
 	}
@@ -268,13 +268,125 @@ func TestEcdsaResultToDER(t *testing.T) {
 	}
 
 	// Odd-length input is neither valid DER nor a valid raw r||s pair.
-	if _, err := ecdsaResultToDER([]byte{0x01, 0x02, 0x03}); err == nil {
+	if _, err := ecdsaResultToDER([]byte{0x01, 0x02, 0x03}, azkeys.SignatureAlgorithmES256); err == nil {
 		t.Error("ecdsaResultToDER(odd length) expected error, got nil")
 	}
 
 	// Empty input is rejected outright.
-	if _, err := ecdsaResultToDER(nil); err == nil {
+	if _, err := ecdsaResultToDER(nil, azkeys.SignatureAlgorithmES256); err == nil {
 		t.Error("ecdsaResultToDER(nil) expected error, got nil")
+	}
+}
+
+// fixedReplyClient answers every Sign with reply.
+type fixedReplyClient struct {
+	*MockKeyVaultClient
+	reply []byte
+}
+
+func (c fixedReplyClient) Sign(context.Context, string, string, azkeys.SignParameters, *azkeys.SignOptions) (azkeys.SignResponse, error) {
+	return azkeys.SignResponse{KeyOperationResult: azkeys.KeyOperationResult{Result: c.reply}}, nil
+}
+
+// decodableFixedWidth returns a fixed-width r||s of size bytes that begins
+// with a complete DER SEQUENCE of two INTEGERs, and its r and s.
+func decodableFixedWidth(size int) (reply []byte, r, s *big.Int) {
+	reply = make([]byte, size)
+	for i := range reply {
+		reply[i] = byte(i + 1)
+	}
+	copy(reply, []byte{0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01})
+	return reply, new(big.Int).SetBytes(reply[:size/2]), new(big.Int).SetBytes(reply[size/2:])
+}
+
+// TestEcdsaResultToDER_FixedWidthThatBeginsWithDER verifies the length of a
+// reply, not its first bytes, selects the conversion: a fixed-width r||s that
+// begins with a decodable SEQUENCE keeps its r and s.
+func TestEcdsaResultToDER_FixedWidthThatBeginsWithDER(t *testing.T) {
+	assertSame := func(t *testing.T, der []byte, r, s *big.Int) {
+		t.Helper()
+		var got struct{ R, S *big.Int }
+		rest, err := asn1.Unmarshal(der, &got)
+		if err != nil || len(rest) != 0 {
+			t.Fatalf("result is not one DER value: error = %v, %d bytes after it", err, len(rest))
+		}
+		if got.R.Cmp(r) != 0 || got.S.Cmp(s) != 0 {
+			t.Errorf("result holds r = %x, s = %x, want r = %x, s = %x", got.R, got.S, r, s)
+		}
+	}
+
+	for algorithm, size := range map[azkeys.SignatureAlgorithm]int{
+		azkeys.SignatureAlgorithmES256: 64,
+		azkeys.SignatureAlgorithmES384: 96,
+		azkeys.SignatureAlgorithmES512: 132,
+	} {
+		t.Run(string(algorithm), func(t *testing.T) {
+			reply, r, s := decodableFixedWidth(size)
+			der, err := ecdsaResultToDER(reply, algorithm)
+			if err != nil {
+				t.Fatalf("ecdsaResultToDER() error = %v", err)
+			}
+			assertSame(t, der, r, s)
+		})
+	}
+
+	b, mockClient := testBackend(t)
+	attrs := &types.KeyAttributes{
+		CN:            "fixed-width-reply",
+		KeyType:       backend.KEY_TYPE_SIGNING,
+		StoreType:     backend.STORE_AZUREKV,
+		KeyAlgorithm:  x509.ECDSA,
+		Hash:          crypto.SHA256,
+		ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()},
+	}
+	if _, err := b.CreateKey(attrs); err != nil {
+		t.Fatalf("CreateKey() error = %v", err)
+	}
+	reply, r, s := decodableFixedWidth(64)
+	b.client = fixedReplyClient{MockKeyVaultClient: mockClient, reply: reply}
+	digest := make([]byte, 32)
+
+	t.Run("Backend.Sign", func(t *testing.T) {
+		der, err := b.Sign(attrs, digest)
+		if err != nil {
+			t.Fatalf("Sign() error = %v", err)
+		}
+		assertSame(t, der, r, s)
+	})
+	t.Run("Signer", func(t *testing.T) {
+		signer, err := b.Signer(context.Background(), attrs)
+		if err != nil {
+			t.Fatalf("Signer() error = %v", err)
+		}
+		der, err := signer.Sign(rand.Reader, digest, crypto.SHA256)
+		if err != nil {
+			t.Fatalf("Sign() error = %v", err)
+		}
+		assertSame(t, der, r, s)
+	})
+}
+
+// TestEcdsaResultToDER_RefusesOtherReplies verifies a reply that is neither
+// the curve's fixed width nor one complete DER signature is refused.
+func TestEcdsaResultToDER_RefusesOtherReplies(t *testing.T) {
+	der := []byte{0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01}
+	p384, _, _ := decodableFixedWidth(96)
+	for name, reply := range map[string][]byte{
+		"DER with a byte after it":   append(append([]byte{}, der...), 0x00),
+		"DER with a third integer":   {0x30, 0x09, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01},
+		"truncated DER":              der[:len(der)-1],
+		"even length, not DER":       make([]byte, 62),
+		"another curve's r and s":    p384,
+		"a fixed width and one byte": make([]byte, 65),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got, err := ecdsaResultToDER(reply, azkeys.SignatureAlgorithmES256); err == nil {
+				t.Errorf("ecdsaResultToDER() = %x, want an error", got)
+			}
+		})
+	}
+	if _, err := ecdsaResultToDER(nil, azkeys.SignatureAlgorithmRS256); !errors.Is(err, ErrInvalidAlgorithm) {
+		t.Errorf("ecdsaResultToDER(RS256) error = %v, want ErrInvalidAlgorithm", err)
 	}
 }
 

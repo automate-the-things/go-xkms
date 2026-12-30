@@ -35,6 +35,11 @@ A `"standalone"` server with `datastore.path` unset will not start, whatever
 the engine (`memory` included: go-qrdb keeps node state there) — there is
 no built-in default directory. Set it explicitly.
 
+On a cluster member (`cluster.enabled: true`) the named databases, such as
+`ca` and `trust_roots`, are always on Raft, whatever `datastore.engine` says.
+A `datastore.databases` entry may leave its `backend` out or set it to
+`raft`; the server refuses any other value.
+
 ## Choosing standalone vs. remote
 
 Set `datastore.mode`:
@@ -127,5 +132,7 @@ if one is needed), never as a config edit on a running system.
 | server refuses to start: "ca requires datastore.mode \"standalone\" ..." | the configuration has a `ca` section and `datastore.mode: remote` | for `xkmsd`, set `datastore.mode: standalone` and keep the `ca` section, which it requires; a program that embeds the server can instead leave `ca` unset |
 | `xkmsd` refuses to start with an insecure configuration, and the gaps list "no CA configured (ca is unset) ..." | the configuration has no `ca` section | add the `ca` section, with `datastore.mode: standalone` |
 | server refuses to start: "config: unknown datastore.engine ..." / "config: unknown datastore.mode ..." | a typo in `datastore.engine`/`datastore.mode` | use one of `memory`/`file`/`pebble` for engine, `standalone`/`remote` for mode |
+| server refuses to start: "config: datastore.databases[...].backend is ..., but with cluster.enabled every database is on "raft" ..." | an entry places a database on one member of the cluster | remove the entry's `backend`, or set it to `raft` |
+| server refuses to start: "datastore: database ... is recorded on backend ..., which one member alone serves ..." | the cluster was formed by an earlier build, or someone created a database on one member's own backend | set the cluster up again on empty data directories; nothing migrates the data |
 | the server does not start because the `pebble` directory is locked | two `xkmsd` processes pointed at the same `pebble` path | use separate `path` values, or run one server |
 | data from before a `datastore.engine`/`.mode` change is gone | expected — see "Switching engines or modes" above | restore the old configuration, or plan a real migration |

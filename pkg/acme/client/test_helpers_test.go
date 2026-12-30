@@ -24,12 +24,15 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"math/big"
+	"net/http"
 	"testing"
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/acme"
 
 	deviceattest01 "github.com/jeremyhahn/go-xkms/pkg/acme/challenges/device-attest-01"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
@@ -386,4 +389,205 @@ func generateSerial(t *testing.T) *big.Int {
 	serialNumber, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
 	require.NoError(t, err)
 	return serialNumber
+}
+
+func createTestClientWithLoggerCoverage90(directoryURL string) *Client {
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+
+	config := &Config{
+		DirectoryURL: directoryURL,
+	}
+
+	httpClient := &http.Client{
+		Transport: &http.Transport{},
+		Timeout:   10 * time.Second,
+	}
+
+	return &Client{
+		config:        config,
+		httpClient:    httpClient,
+		accountSigner: key,
+		logger:        slog.Default(),
+	}
+}
+
+func createCov90TestCert(t *testing.T, cn string) *x509.Certificate {
+	t.Helper()
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("failed to generate key: %v", err)
+	}
+
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject: pkix.Name{
+			CommonName: cn,
+		},
+		NotBefore:             time.Now(),
+		NotAfter:              time.Now().Add(365 * 24 * time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		BasicConstraintsValid: true,
+	}
+
+	certDER, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatalf("failed to create certificate: %v", err)
+	}
+
+	cert, err := x509.ParseCertificate(certDER)
+	if err != nil {
+		t.Fatalf("failed to parse certificate: %v", err)
+	}
+
+	return cert
+}
+
+func createCov91TestCert(t *testing.T, cn string, validity time.Duration) *x509.Certificate {
+	t.Helper()
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("failed to generate key: %v", err)
+	}
+
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject: pkix.Name{
+			CommonName: cn,
+		},
+		NotBefore:             time.Now(),
+		NotAfter:              time.Now().Add(validity),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		BasicConstraintsValid: true,
+	}
+
+	certDER, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatalf("failed to create certificate: %v", err)
+	}
+
+	cert, err := x509.ParseCertificate(certDER)
+	if err != nil {
+		t.Fatalf("failed to parse certificate: %v", err)
+	}
+
+	return cert
+}
+
+// cov91MockChallengeSolver for testing
+type cov91MockChallengeSolver struct {
+	solveErr   error
+	cleanupErr error
+}
+
+func (m *cov91MockChallengeSolver) Type() string {
+	return "mock-01"
+}
+
+func (m *cov91MockChallengeSolver) Solve(ctx context.Context, domain string, challenge *acme.Challenge, keyAuth string) error {
+	return m.solveErr
+}
+
+func (m *cov91MockChallengeSolver) Cleanup(ctx context.Context, domain string, challenge *acme.Challenge) error {
+	return m.cleanupErr
+}
+
+// coveragePushDNSProvider implements providers.Provider with fixed results
+type coveragePushDNSProvider struct {
+	presentError error
+	cleanupError error
+}
+
+func (m *coveragePushDNSProvider) Present(ctx context.Context, domain, fqdn, value string) error {
+	return m.presentError
+}
+
+func (m *coveragePushDNSProvider) CleanUp(ctx context.Context, domain, fqdn, value string) error {
+	return m.cleanupError
+}
+
+// coveragePushTPMModule implements TPMModule with fixed results
+type coveragePushTPMModule struct {
+	ekPubKey         crypto.PublicKey
+	ekCert           *x509.Certificate
+	ekAttrs          *KeyAttributes
+	iakAttrs         *KeyAttributes
+	idevidCSR        *IDevIDCSR
+	activatedSecret  []byte
+	ekCertError      error
+	ekAttrsError     error
+	iakAttrsError    error
+	idevidCSRError   error
+	activateError    error
+	attestErr        error
+	provisionEKError error
+	closeError       error
+}
+
+func (m *coveragePushTPMModule) EK() crypto.PublicKey {
+	return m.ekPubKey
+}
+
+func (m *coveragePushTPMModule) EKCertificate() (*x509.Certificate, error) {
+	if m.ekCertError != nil {
+		return nil, m.ekCertError
+	}
+	return m.ekCert, nil
+}
+
+func (m *coveragePushTPMModule) EKAttributes() (*KeyAttributes, error) {
+	if m.ekAttrsError != nil {
+		return nil, m.ekAttrsError
+	}
+	return m.ekAttrs, nil
+}
+
+func (m *coveragePushTPMModule) TPMManufacturer() (string, error) { return testTPMManufacturer, nil }
+
+func (m *coveragePushTPMModule) TPMDescription() (*TPMDescription, error) {
+	return testTPMDescription(), nil
+}
+
+func (m *coveragePushTPMModule) IAKAttributes() (*KeyAttributes, error) {
+	if m.iakAttrsError != nil {
+		return nil, m.iakAttrsError
+	}
+	return m.iakAttrs, nil
+}
+
+func (m *coveragePushTPMModule) CreateIDevID(qualifyingData []byte) (*IDevIDCSR, error) {
+	if m.idevidCSRError != nil {
+		return nil, m.idevidCSRError
+	}
+	return m.idevidCSR, nil
+}
+
+func (m *coveragePushTPMModule) ActivateCredential(credentialBlob, encryptedSecret []byte) ([]byte, error) {
+	if m.activateError != nil {
+		return nil, m.activateError
+	}
+	return m.activatedSecret, nil
+}
+
+func (m *coveragePushTPMModule) ProvisionEKCert(certDER []byte) error {
+	return m.provisionEKError
+}
+
+func (m *coveragePushTPMModule) ProvisionIAKCert(cert *x509.Certificate) error {
+	return nil
+}
+
+// DeviceIdentity implements TPMModule with the fixed test identity.
+func (m *coveragePushTPMModule) DeviceIdentity() (string, error) { return testDeviceIdentity, nil }
+
+func (m *coveragePushTPMModule) CreateAttestedKey(name, keyAuth string) (*AttestedKey, error) {
+	if m.attestErr != nil {
+		return nil, m.attestErr
+	}
+	return newTestAttestedKey(keyAuth)
+}
+
+func (m *coveragePushTPMModule) Close() error {
+	return m.closeError
 }

@@ -4575,7 +4575,7 @@ jobs:
           - shard: 7
             suites: integration-test-challenges
           - shard: 8
-            suites: integration-test-awskms integration-test-frost integration-test-initceremony integration-test-vtpm-instances
+            suites: integration-test-awskms integration-test-frost integration-test-initceremony integration-test-vtpm-instances integration-test-ca-continuity
           - shard: 9
             suites: integration-test-cli
           - shard: 10
@@ -6445,7 +6445,8 @@ jobs:
   # same packages and tags, on both tiers, and CI Gate needs coverage.
 
   # CUSTOMIZE (go-xkms #2961): one job for the two device test steps that
-  # the enclaveprovider-swtpm and hsm-device jobs ran apart, both unchanged:
+  # the enclaveprovider-swtpm and hsm-device jobs ran apart, both unchanged,
+  # and for the PKCS#11 loader, which needs the same arm64 tools:
   # - pkg/enclaveprovider/tpm conformance tests and the FIDO2 key backend
   #   tests against swtpm (`make test-enclaveprovider-swtpm`, #2775, and
   #   `make test-keybackend-swtpm`, #3987): in the run's one toolchain
@@ -6457,6 +6458,10 @@ jobs:
   #   tests then run as arm64 binaries under qemu user-mode emulation. On a
   #   hosted runner the job installs the cross compiler and qemu with apt; a
   #   bigdisk runner must already carry them.
+  # - SPEC row pkcs11-key-protector (#4157): `make
+  #   test-enclaveprovider-pkcs11-layout` runs the tests of
+  #   pkg/enclaveprovider/pkcs11 with CGO_ENABLED=0 on amd64 and, with the
+  #   same cross compiler and qemu, on arm64.
   # Full tier: CI Gate checks it as `full`. Routing as the hsm-device job
   # had: ubuntu-latest on GitHub, where the swtpm tests take their hosted
   # path (the toolchain image), and bigdisk off it, as both jobs had. The
@@ -6675,6 +6680,9 @@ jobs:
           CGO_ENABLED: '1'
           CC: aarch64-linux-gnu-gcc
         run: go test -exec 'qemu-aarch64 -L /usr/aarch64-linux-gnu' -timeout 20m -count=1 -run 'TestHSMDeviceNode' ./pkg/server/
+
+      - name: Prove the PKCS#11 loader's layout without cgo (amd64, and arm64 under emulation)
+        run: make test-enclaveprovider-pkcs11-layout
 
       - name: Tear down
         if: always() && runner.environment == 'github-hosted'

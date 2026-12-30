@@ -3,6 +3,7 @@ package buildgates
 import (
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -53,8 +54,8 @@ var vetNarrowPasses = []vetNarrowPass{
 		".", "./backend/pkcs11", "./client/ssh", "./pairingproto", "./softhsmtest",
 	}},
 	{"1", ".", "windows/amd64", "0", "", []string{
-		"./pkg/enclaveprovider/confidentialvm", "./pkg/enclaveprovider/tpm", "./pkg/fido2",
-		"./pkg/fido2/uhid", "./pkg/peercred", "./pkg/ssh/agent",
+		"./pkg/enclaveprovider/confidentialvm", "./pkg/enclaveprovider/pkcs11", "./pkg/enclaveprovider/tpm",
+		"./pkg/fido2", "./pkg/fido2/uhid", "./pkg/kubernetes/socket", "./pkg/peercred", "./pkg/ssh/agent",
 	}},
 	{"1", ".", "windows/amd64", "0", "", []string{"cmd/xkmsctl/key_use_audit_lock_windows.go"}},
 	{"1", ".", "windows/amd64", "0", "", []string{
@@ -269,22 +270,38 @@ exit 0
 }
 
 // runVet runs `make vet` with the fake go and returns its output, the passes
-// it ran in the order they started, and make's error.
+// it ran in the order they started, and make's error. It runs without a
+// LINT_BASE scope, whatever the clone's git directory holds.
 func runVet(t *testing.T, jobs, part, failOn string, extraEnv ...string) (string, []vetJobsPass, error) {
+	t.Helper()
+	return runVetArgs(t, []string{"VET_JOBS=" + jobs, "LINT_PART=" + part, "LINT_BASE="}, failOn, extraEnv...)
+}
+
+// runVetArgs is runVet with make's variables given by the caller.
+func runVetArgs(t *testing.T, args []string, failOn string, extraEnv ...string) (string, []vetJobsPass, error) {
+	t.Helper()
+	return runVetIn(t, repoRoot, args, failOn, extraEnv...)
+}
+
+// runVetIn is runVetArgs in the checkout at root.
+func runVetIn(t *testing.T, root string, args []string, failOn string, extraEnv ...string) (string, []vetJobsPass, error) {
 	t.Helper()
 	env, logPath := fakeGoVet(t)
 	// An empty GOOS or GOARCH is the host's to go, and shows here as a pass
 	// that sets none.
 	env = append(env, "FAKE_VET_FAIL="+failOn, "CGO_ENABLED="+vetJobsCgo, "GOOS=", "GOARCH=")
-	cmd := exec.Command("make", "vet", "VET_JOBS="+jobs, "LINT_PART="+part)
-	cmd.Dir = repoRoot
+	cmd := exec.Command("make", append([]string{"vet", "LINT_BASE_FILE=vet-jobs-test-no-lint-base"}, args...)...)
+	cmd.Dir = root
 	cmd.Env = lintJobsMakeEnv(append(env, extraEnv...)...)
 	out, runErr := cmd.CombinedOutput()
 	data, err := os.ReadFile(logPath)
-	if err != nil {
-		t.Fatalf("make vet VET_JOBS=%s LINT_PART=%s ran no go vet: %v\n%s", jobs, part, err, out)
+	if os.IsNotExist(err) {
+		return string(out), nil, runErr // no go vet ran
 	}
-	absRoot, err := filepath.Abs(repoRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	absRoot, err := filepath.Abs(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -300,7 +317,7 @@ func runVet(t *testing.T, jobs, part, failOn string, extraEnv ...string) (string
 		}
 		tags, targets, ok := parseVetArgs(strings.Fields(fields[3]))
 		if !ok {
-			t.Errorf("make vet VET_JOBS=%s LINT_PART=%s ran go %q, want go vet [-tags TAGS] ./... or go vet -tags TAGS over packages or over files", jobs, part, fields[3])
+			t.Errorf("make vet %v ran go %q, want go vet [-tags TAGS] ./... or go vet -tags TAGS over packages or over files", cmd.Args[2:], fields[3])
 		}
 		passes = append(passes, vetJobsPass{filepath.ToSlash(rel), fields[1], fields[2], tags, targets})
 	}
@@ -344,6 +361,134 @@ func TestVetJobsRunsEveryPass(t *testing.T) {
 		parts := sortedVetPasses(slices.Concat(ran["1"], ran["2"]))
 		if !slices.Equal(parts, full) {
 			t.Errorf("make vet VET_JOBS=%s: LINT_PART=1 and 2 together ran %q, want the full run %q", jobs, parts, full)
+		}
+	}
+}
+
+// TestVetScope: with a LINT_BASE, make vet checks what lint-scope.sh prints:
+// the root passes vet the scope's packages, a nested module runs only when it
+// is in the scope, and ALL, or a script that fails, is every module (#2801). A
+// narrow pass runs whole when the scope holds a package it vets or the
+// directory of a file it vets, one of a nested module when it holds the module.
+func TestVetScope(t *testing.T) {
+	full := expectedVetPasses(t, "")
+	const plain = "internal/buildgates" // no narrow pass vets it
+	scoped := func(pkg string, nested bool) (want []vetJobsPass) {
+		for _, p := range full {
+			switch {
+			case p.dir != ".":
+				if !nested {
+					continue
+				}
+			case p.targets == vetWholeModule:
+				if pkg == "" {
+					continue
+				}
+				p.targets = "./" + pkg
+			case !slices.ContainsFunc(strings.Fields(p.targets), func(target string) bool {
+				if strings.HasSuffix(target, ".go") {
+					target = path.Dir(target)
+				}
+				return path.Clean(target) == pkg
+			}):
+				continue
+			}
+			want = append(want, p)
+		}
+		return want
+	}
+	// The narrow passes a scope of one package adds to the three root passes.
+	for pkg, want := range map[string]int{plain: 0, "pkg/peercred": 2, "pkg/acme/api/server": 2, "pkg/server": 2} {
+		if got := len(scoped(pkg, false)) - 3; got != want {
+			t.Fatalf("%d narrow passes vet %s, want %d", got, pkg, want)
+		}
+	}
+	for _, tc := range []struct {
+		name, script string
+		want         []vetJobsPass
+	}{
+		{"package", "echo pkg:" + plain, scoped(plain, false)},
+		{"package and module", "echo pkg:" + plain + "; echo module:sdk/go", scoped(plain, true)},
+		{"module", "echo module:sdk/go", scoped("", true)},
+		{"package of narrow passes", "echo pkg:pkg/peercred", scoped("pkg/peercred", false)},
+		{"files of narrow passes", "echo pkg:pkg/acme/api/server", scoped("pkg/acme/api/server", false)},
+		{"package of tagged and stub passes", "echo pkg:pkg/server", scoped("pkg/server", false)},
+		{"nothing", "exit 0", nil},
+		{"ALL", "echo ALL", full},
+		{"failure", "exit 1", full},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			script := filepath.Join(t.TempDir(), "scope")
+			if err := os.WriteFile(script, []byte("#!/bin/sh\n"+tc.script+"\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			out, got, runErr := runVetArgs(t, []string{"VET_JOBS=3", "LINT_PART=", "LINT_BASE=HEAD", "LINT_SCOPE_SCRIPT=" + script}, "")
+			if runErr != nil {
+				t.Fatalf("make vet: %v\n%s", runErr, out)
+			}
+			if g, w := sortedVetPasses(got), sortedVetPasses(tc.want); !slices.Equal(g, w) {
+				t.Errorf("make vet ran %q, want %q\n%s", g, w, out)
+			}
+		})
+	}
+}
+
+// spacedCheckout returns a small checkout whose path holds a space: this
+// repository's Makefile and scripts/ around a module with the packages pkg/one
+// and pkg/two.
+func spacedCheckout(t *testing.T) string {
+	t.Helper()
+	root := filepath.Join(t.TempDir(), "check out")
+	if err := os.CopyFS(filepath.Join(root, "scripts"), os.DirFS(filepath.Join(repoRoot, "scripts"))); err != nil {
+		t.Fatal(err)
+	}
+	makefile, err := os.ReadFile(filepath.Join(repoRoot, "Makefile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string][]byte{
+		"Makefile":       makefile,
+		"go.mod":         []byte("module example.com/m\n\ngo 1.22\n"),
+		"pkg/one/one.go": []byte("package one\n"),
+		"pkg/two/two.go": []byte("package two\n"),
+	}
+	for name, body := range files {
+		path := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+// writeScope writes a LINT_SCOPE_SCRIPT that prints entries, one per line.
+func writeScope(t *testing.T, entries ...string) string {
+	t.Helper()
+	script := filepath.Join(t.TempDir(), "scope")
+	body := "#!/bin/sh\nprintf '%s\\n' " + strings.Join(entries, " ") + "\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return script
+}
+
+// TestVetScopeInPathWithSpace: in a checkout whose path holds a space, a
+// scoped make vet names each package of the scope as one argument (#2801).
+func TestVetScopeInPathWithSpace(t *testing.T) {
+	script := writeScope(t, "pkg:pkg/one", "pkg:pkg/two")
+	out, got, runErr := runVetIn(t, spacedCheckout(t), []string{"VET_JOBS=1", "LINT_PART=", "LINT_BASE=HEAD", "LINT_SCOPE_SCRIPT=" + script}, "")
+	if runErr != nil {
+		t.Fatalf("make vet: %v\n%s", runErr, out)
+	}
+	if len(got) != 3 {
+		t.Errorf("make vet ran %v, want the three root passes\n%s", got, out)
+	}
+	for _, p := range got {
+		if p.dir != "." || p.targets != "./pkg/one ./pkg/two" {
+			t.Errorf("make vet ran %v, want ./pkg/one ./pkg/two in the root module", p)
 		}
 	}
 }

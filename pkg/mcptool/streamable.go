@@ -39,7 +39,39 @@ const (
 	maxResponseBytes = 32 << 20
 	// closeTimeout bounds the DELETE that ends the session on Close.
 	closeTimeout = 5 * time.Second
+	// maxAppraiseRequestBytes is the size of the JSON-RPC request body the
+	// MCP listener reads.
+	maxAppraiseRequestBytes = 4 << 20
+	// appraiseToolName is the tool go-qrdb derives from the KeystoreService
+	// RPC AppraiseAttestationQuote.
+	appraiseToolName = "xkms_v1_KeystoreService_AppraiseAttestationQuote"
 )
+
+// bodyLimitKey is the context key of the largest request body, an int, that
+// post may send for the call the context belongs to.
+type bodyLimitKey struct{}
+
+// withBodyLimit returns the context for a call of the tool named tool. A
+// call that carries attestation evidence gets the listener's body limit, so
+// evidence it would not read is refused before it is sent.
+func withBodyLimit(ctx context.Context, tool string) context.Context {
+	if tool != appraiseToolName {
+		return ctx
+	}
+	return context.WithValue(ctx, bodyLimitKey{}, maxAppraiseRequestBytes)
+}
+
+// checkBodyLimit refuses a request body of size bytes that is over the limit
+// ctx carries. The error matches *http.MaxBytesError. A context without a
+// limit allows any size.
+func checkBodyLimit(ctx context.Context, size int) error {
+	limit, ok := ctx.Value(bodyLimitKey{}).(int)
+	if !ok || size <= limit {
+		return nil
+	}
+	return fmt.Errorf("the request takes %d bytes, the limit is %d bytes: %w",
+		size, limit, &http.MaxBytesError{Limit: int64(limit)})
+}
 
 // ErrRedirectRefused is returned when the MCP server answers with a redirect.
 // The client never follows one: a Location header could send the request and
@@ -230,11 +262,15 @@ func (s *streamableHTTP) Close() error {
 	return nil
 }
 
-// post sends one JSON-RPC message to the endpoint. A redirect is an error.
+// post sends one JSON-RPC message to the endpoint. A redirect is an error,
+// and a message over the limit ctx carries is refused before it is sent.
 func (s *streamableHTTP) post(ctx context.Context, message any, extra http.Header) (*http.Response, error) {
 	data, err := json.Marshal(message)
 	if err != nil {
 		return nil, fmt.Errorf("mcp: encode message: %w", err)
+	}
+	if err := checkBodyLimit(ctx, len(data)); err != nil {
+		return nil, err
 	}
 
 	// Register the request's cancel function under the same lock that Close
