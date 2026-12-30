@@ -25,7 +25,7 @@ import (
 //
 // Submitted credentials are the platform's backend credentials (a PKCS#11
 // PIN, a cloud KMS secret), sealed into the platform store, so only a
-// system-tenant caller may submit one (auth.IsPlatformScoped, go-xkms#1226):
+// system-tenant caller may submit one (auth.IsCrossTenant, go-xkms#1226):
 // a tenant-scoped caller is refused with a *TenantBindingError that reads as
 // not-found.
 func (s *XKMSService) SubmitCredential(ctx context.Context, req *transport.CredentialSubmitRequest) (*transport.CredentialSubmitResponse, error) {

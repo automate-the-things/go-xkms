@@ -20,8 +20,8 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-xkms/internal/platformcaller"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
-	"github.com/jeremyhahn/go-xkms/pkg/api/transport/embedded"
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
@@ -98,7 +98,7 @@ func newProvisionFixture(t *testing.T, token string) *provisionFixture {
 	}
 	svc.SetPKCS11StateStore(state)
 	svc.SetKeyUseAuditLogger(audittest.Discard{})
-	client, err := embedded.NewAs(svc, systemCaller())
+	client, err := platformcaller.NewEmbedded(svc, systemCaller().Subject)
 	if err != nil {
 		t.Fatal(err)
 	}

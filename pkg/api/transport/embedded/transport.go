@@ -37,6 +37,7 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/jeremyhahn/go-xkms/internal/platformcaller/defaultcaller"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 )
@@ -46,8 +47,10 @@ var (
 	ErrNilService = errors.New("xkms service is required")
 	// ErrNotConnected is returned when the client is not connected.
 	ErrNotConnected = errors.New("client not connected")
-	// ErrNilCaller is returned when NewAs is given no caller identity.
-	ErrNilCaller = errors.New("caller identity is required")
+	// errNilCaller is returned when bindCaller is given no caller identity.
+	errNilCaller = errors.New("caller identity is required")
+	// errNotEmbedded is returned when bindCaller is given another client.
+	errNotEmbedded = errors.New("client is not an embedded transport")
 )
 
 // Transport implements the transport.Client interface using direct in-process calls.
@@ -79,22 +82,24 @@ func New(service XKMSServicer, opts ...transport.Option) (*Transport, error) {
 	}, nil
 }
 
-// NewAs creates an embedded transport whose calls run as caller when the
-// context a call is given carries no identity. An identity already on the
-// context is kept. A host that owns the in-process service, such as a local
-// operator CLI, names here who it calls as; the service refuses a call that
-// reaches it with no identity. The transport keeps its own copy of caller, so
-// a later change to it does not change who the transport calls as.
-func NewAs(service XKMSServicer, caller *auth.Identity, opts ...transport.Option) (*Transport, error) {
-	if caller == nil {
-		return nil, ErrNilCaller
+func init() { defaultcaller.Bind = bindCaller }
+
+// bindCaller makes caller the identity client's calls run as when the context
+// a call is given carries none. An identity already on the context is kept.
+// Only this repository's own hosts reach it, through internal/platformcaller;
+// any other host binds the identity on each call's context. The transport
+// keeps its own copy of caller, so a later change to it does not change who
+// the transport calls as.
+func bindCaller(client transport.Client, caller *auth.Identity) error {
+	t, ok := client.(*Transport)
+	if !ok {
+		return errNotEmbedded
 	}
-	t, err := New(service, opts...)
-	if err != nil {
-		return nil, err
+	if caller == nil {
+		return errNilCaller
 	}
 	t.caller = copyIdentity(caller)
-	return t, nil
+	return nil
 }
 
 // copyIdentity returns a copy of id that shares no slice or map with it. The
