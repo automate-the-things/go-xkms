@@ -26,6 +26,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"strings"
 	"time"
@@ -304,7 +305,8 @@ func wrapOperationError(fallback error, detail string, err error) error {
 // For Ed25519 keys, pure signing is used (no pre-hashing).
 // For RSA keys, PKCS#1 v1.5 padding is used unless the request selects
 // RSA-PSS. For ECDSA keys, the signature is ASN.1 DER on every backend; a
-// backend's reply in another encoding is refused with ErrSignatureEncoding.
+// backend's reply in another encoding is refused with ErrSignatureEncoding,
+// as is a signer that reports no public key with a usable curve.
 // The data is hashed with the specified hash algorithm before signing,
 // unless the request's Hash is the "NONE" sentinel or DataIsDigest is set, in
 // which case the caller-supplied bytes are signed directly (PKCS#11's raw
@@ -339,7 +341,7 @@ func (s *XKMSService) Sign(ctx context.Context, req *transport.SignRequest) (res
 	}
 	judged, err := s.permitSignature(ctx, k, signatureRequest{hash: req.Hash, padding: req.Padding, data: req.Data, variant: req.PreHash || len(req.Context) > 0})
 	if err != nil {
-		return nil, err
+		return nil, s.refuseSign(ctx, k, err)
 	}
 	if judged.hash != "" {
 		chosen := *req
@@ -352,7 +354,7 @@ func (s *XKMSService) Sign(ctx context.Context, req *transport.SignRequest) (res
 	// before its use is counted), and once more after: the version that
 	// signs is the one checked last.
 	if err := checkSignPins(req, k); err != nil {
-		return nil, err
+		return nil, s.refuseSign(ctx, k, err)
 	}
 	// A pinned scheme is checked on the signer that will sign, before the
 	// use is counted: a backend that resolves its key again for the signer
@@ -370,7 +372,7 @@ func (s *XKMSService) Sign(ctx context.Context, req *transport.SignRequest) (res
 	} else if req.SignatureAlgorithm != "" {
 		cur, err := k.current()
 		if err != nil {
-			return nil, err
+			return nil, s.refuseSign(ctx, k, err)
 		}
 		if signer, err = pinnedSigner(ctx, k.backend, cur.attrs, req); err != nil {
 			return nil, err
@@ -407,6 +409,22 @@ func (s *XKMSService) Sign(ctx context.Context, req *transport.SignRequest) (res
 	}
 	resp.KeyVersion = cur.number
 	return resp, nil
+}
+
+// refuseSign returns the error a Sign call refused before admission fails
+// with. A missing or unusable version is a key-use denial: the refusal goes
+// through admission, which audits it, with a check that returns cause, so
+// the use is refused even when a rotation has made a version usable since.
+// Admission may refuse the use for a reason of its own, which it audits and
+// this returns. Any other cause is returned as it is, with no event.
+func (s *XKMSService) refuseSign(ctx context.Context, k *versionedKey, cause error) error {
+	if _, reason, _ := keyUseDecision(cause); reason != KeyUseReasonVersionUnavailable {
+		return cause
+	}
+	if err := s.admitKeyChecked(ctx, k, keypolicy.OpSign, func(*versionedKey) error { return cause }); err != nil {
+		return err
+	}
+	return cause
 }
 
 // testHookSignBeforeAdmit, when set by a test, runs in Sign between the
@@ -638,11 +656,24 @@ func pinnedSigner(ctx context.Context, b Backend, attrs *types.KeyAttributes, re
 	return signer, nil
 }
 
+// signHashedMessage signs msg, whose digest under the hash opts names is
+// digest. A crypto.MessageSigner (a phone key) hashes the message itself and
+// cannot sign a digest, so it gets msg; every other signer gets digest.
+func signHashedMessage(signer crypto.Signer, random io.Reader, msg, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	if ms, ok := signer.(crypto.MessageSigner); ok {
+		return ms.SignMessage(random, msg, opts)
+	}
+	return signer.Sign(random, digest, opts)
+}
+
 // signWithSigner signs req's data with signer, which holds the key attrs
-// describes. See Sign.
+// describes; checkSignerFamily refuses a signer of another family. See Sign.
 func signWithSigner(signer crypto.Signer, attrs *types.KeyAttributes, req *transport.SignRequest) (*transport.SignResponse, error) {
 	isPSS, err := parseSignaturePadding(req.Padding, attrs.KeyAlgorithm)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkSignerFamily(attrs, signer.Public()); err != nil {
 		return nil, err
 	}
 
@@ -714,7 +745,8 @@ func signWithSigner(signer crypto.Signer, attrs *types.KeyAttributes, req *trans
 	// 9.1) while taking an already-hashed input (PKCS#11 v3.2 section 6.1.15),
 	// so naming the hash cannot by itself mean "hash the data".
 	digest := req.Data
-	if h != 0 && !req.DataIsDigest {
+	hasMessage := h != 0 && !req.DataIsDigest
+	if hasMessage {
 		hasher := h.New()
 		hasher.Write(req.Data)
 		digest = hasher.Sum(nil)
@@ -754,7 +786,12 @@ func signWithSigner(signer crypto.Signer, attrs *types.KeyAttributes, req *trans
 		opts = &rsa.PSSOptions{Hash: h, SaltLength: req.SaltLength}
 	}
 
-	sig, err := signer.Sign(rand.Reader, digest, opts)
+	var sig []byte
+	if hasMessage {
+		sig, err = signHashedMessage(signer, rand.Reader, req.Data, digest, opts)
+	} else {
+		sig, err = signer.Sign(rand.Reader, digest, opts)
+	}
 	if err != nil {
 		return nil, wrapOperationError(ErrSigningFailed, "", err)
 	}
@@ -774,16 +811,86 @@ func signWithSigner(signer crypto.Signer, attrs *types.KeyAttributes, req *trans
 	return resp, nil
 }
 
+// checkSignerFamily refuses, before anything is signed, a signer whose public
+// key is of another family than the one attrs list: a backend lists attributes
+// apart from the key its signer resolves, and the listed family selects both
+// how the data is signed and the algorithm the response names. The refusal is
+// keyversion.ErrVersionConflict, as for a pinned scheme (checkPinnedKey).
+//
+// A key listed as ECDSA needs more, a public key that names its curve order,
+// and is refused with ErrSignatureEncoding without one: no reply of that
+// signer could pass checkECDSASignatureEncoding. An ECDSA key listed as RSA is
+// not refused here: it signs the same digest and its reply goes through that
+// check too. For any other listing, a public key of a type not known here (nil
+// included) names no other family and passes, as does every key whose
+// attributes list no family.
+func checkSignerFamily(attrs *types.KeyAttributes, public crypto.PublicKey) error {
+	const familyMLDSA = "ML-DSA"
+	listed := attrs.KeyAlgorithm.String()
+	switch {
+	case isMLDSAKey(attrs, nil):
+		listed = familyMLDSA
+	case attrs.KeyAlgorithm == x509.ECDSA:
+		if _, err := ecdsaCurveOrder(public); err != nil {
+			return &ErrOperationWrap{Sentinel: ErrSigningFailed, Err: err}
+		}
+		return nil
+	case attrs.KeyAlgorithm == x509.UnknownPublicKeyAlgorithm:
+		return nil
+	}
+
+	var held string
+	switch public.(type) {
+	case *ecdsa.PublicKey:
+		if listed == x509.RSA.String() {
+			return nil
+		}
+		held = x509.ECDSA.String()
+	case *rsa.PublicKey:
+		held = x509.RSA.String()
+	case ed25519.PublicKey:
+		held = x509.Ed25519.String()
+	case *mldsa.PublicKey, mldsaPublicKey:
+		held = familyMLDSA
+	default:
+		return nil
+	}
+	if held != listed {
+		return &ErrOperationWrap{Sentinel: keyversion.ErrVersionConflict, Detail: fmt.Sprintf("the key is listed as %s, the signer holds an %s key", listed, held)}
+	}
+	return nil
+}
+
+// ecdsaCurveOrder is the order n of the curve public is on. It refuses, with
+// ErrSignatureEncoding, a key that is not ECDSA, is nil or names no curve
+// order: r and s of a signature by it have no upper bound to be checked
+// against.
+func ecdsaCurveOrder(public crypto.PublicKey) (*big.Int, error) {
+	if pub, ok := public.(*ecdsa.PublicKey); ok && pub != nil && pub.Curve != nil {
+		if params := pub.Params(); params != nil && params.N != nil {
+			return params.N, nil
+		}
+	}
+	return nil, &ErrOperationWrap{
+		Sentinel: ErrSignatureEncoding,
+		Detail:   fmt.Sprintf("the signer's public key (%T) names no ECDSA curve order to check r and s against", public),
+	}
+}
+
 // checkECDSASignatureEncoding refuses an ECDSA signature that is not the DER
 // form of Ecdsa-Sig-Value (RFC 3279 section 2.2.3): one SEQUENCE of exactly two
 // INTEGERs with nothing after it, r and s each in [1, n-1] for the key's curve.
 // It converts nothing: a raw r || s names no encoding of its own, so a backend
-// whose device answers that way converts it in its own signer. A key that is
-// not ECDSA passes.
+// whose device answers that way converts it in its own signer. A signature is
+// ECDSA when alg or the type of public says so; one whose public key names no
+// curve order is refused (ecdsaCurveOrder), and any other signature passes.
 func checkECDSASignatureEncoding(sig []byte, alg x509.PublicKeyAlgorithm, public crypto.PublicKey) error {
-	pub, isECDSA := public.(*ecdsa.PublicKey)
-	if !isECDSA && alg != x509.ECDSA {
+	if _, isECDSA := public.(*ecdsa.PublicKey); !isECDSA && alg != x509.ECDSA {
 		return nil
+	}
+	n, err := ecdsaCurveOrder(public)
+	if err != nil {
+		return err
 	}
 
 	var inner cryptobyte.String
@@ -796,13 +903,7 @@ func checkECDSASignatureEncoding(sig []byte, alg x509.PublicKeyAlgorithm, public
 			Detail:   fmt.Sprintf("the backend's %d-byte reply is not a SEQUENCE of r and s", len(sig)),
 		}
 	}
-
-	inRange := r.Sign() > 0 && s.Sign() > 0
-	if inRange && pub != nil && pub.Curve != nil {
-		n := pub.Curve.Params().N
-		inRange = r.Cmp(n) < 0 && s.Cmp(n) < 0
-	}
-	if !inRange {
+	if r.Sign() <= 0 || s.Sign() <= 0 || r.Cmp(n) >= 0 || s.Cmp(n) >= 0 {
 		return &ErrOperationWrap{Sentinel: ErrSignatureEncoding, Detail: "r or s is outside [1, n-1]"}
 	}
 	return nil
@@ -899,14 +1000,18 @@ func (s *XKMSService) Verify(ctx context.Context, req *transport.VerifyRequest) 
 		return nil, err
 	}
 	// The audit event names the version that verified the signature; a
-	// signature no version verifies records every version tried.
+	// signature no version verifies records every version tried. A named
+	// version is judged again inside the decision, so one the policies
+	// refuse by then is an audited denial that charges no use.
 	var refused error
-	err = s.admitKeyRun(ctx, k, keypolicy.OpVerify, keyUse{requested: req.KeyVersion, trial: true}, func() (string, error) {
+	use := keyUse{requested: req.KeyVersion, trial: true, check: func(keyVersion) error { return s.verifyRefusal(ctx, k, req) }}
+	err = s.admitKeyRun(ctx, k, keypolicy.OpVerify, use, func() (string, error) {
 		versions, err := k.trialVersions(req.KeyVersion)
 		if err != nil {
 			return "", err
 		}
 		var first *transport.VerifyResponse
+		var checked []uint32
 		for _, v := range versions {
 			// Each version is judged by the public key it verifies with. A
 			// version the policies refuse is not tried, so a signature by a
@@ -914,22 +1019,23 @@ func (s *XKMSService) Verify(ctx context.Context, req *transport.VerifyRequest) 
 			// refusal only when no version is permitted.
 			pubKey, err := verificationKey(ctx, k.backend, v.attrs)
 			if err != nil {
-				return "", err
+				return keyVersionList(checked...), err
 			}
 			for _, hash := range s.verifyHashes(ctx, k.backend, v.attrs, pubKey, req) {
 				tried := withVerifyHash(req, hash)
 				if err := s.permitVerifyKey(ctx, v.attrs, pubKey, verifySignatureRequest(tried)); err != nil {
 					if !isPolicyRefusal(err) {
-						return "", err
+						return keyVersionList(checked...), err
 					}
 					if refused == nil {
 						refused = err
 					}
 					continue
 				}
+				checked = append(checked, v.number)
 				result, err := verifyWith(k.backend, v.attrs, pubKey, tried)
 				if err != nil {
-					return "", err
+					return keyVersionList(checked...), err
 				}
 				if result.Valid {
 					result.KeyVersion = v.number
@@ -945,8 +1051,12 @@ func (s *XKMSService) Verify(ctx context.Context, req *transport.VerifyRequest) 
 				}
 			}
 		}
+		if len(checked) == 0 && refused != nil {
+			// The policies refused every version: nothing was tried.
+			return "", refused
+		}
 		resp = first
-		return "", nil
+		return keyVersionList(checked...), nil
 	})
 	if err != nil {
 		return nil, err
@@ -965,7 +1075,7 @@ func (s *XKMSService) Verify(ctx context.Context, req *transport.VerifyRequest) 
 // admission as it always has.
 func (s *XKMSService) verifyRefusal(ctx context.Context, k *versionedKey, req *transport.VerifyRequest) error {
 	operator, tenant, err := s.enforcedCryptoPolicies(ctx)
-	if err != nil || !cryptoagility.ListsUse(cryptoagility.UseSignedDocument, operator, tenant) {
+	if err != nil || !cryptoagility.ListsUse(cryptoagility.UseKeyServiceSignature, operator, tenant) {
 		return nil
 	}
 	versions, err := k.trialVersions(req.KeyVersion)
@@ -1470,8 +1580,12 @@ func (s *XKMSService) Decrypt(ctx context.Context, req *transport.DecryptRequest
 	// enabled version; that version is resolved inside the decision, so a
 	// key with several enabled versions is an audited denial.
 	authenticated := decryptionAuthenticated(k.representative(), req)
-	err = s.admitKeyRun(ctx, k, keypolicy.OpDecrypt, keyUse{requested: req.KeyVersion, trial: authenticated, single: !authenticated}, func() (string, error) {
-		opened, err := decryptVersioned(ctx, k, req, s.permitDecryptVersion(ctx, req.Mode))
+	// The one version of a call that is no trial is judged inside the
+	// decision: a refused one is an audited denial that charges no use.
+	permit := s.permitDecryptVersion(ctx, req.Mode)
+	use := keyUse{requested: req.KeyVersion, trial: authenticated, single: !authenticated, check: permit}
+	err = s.admitKeyRun(ctx, k, keypolicy.OpDecrypt, use, func() (string, error) {
+		opened, err := decryptVersioned(ctx, k, req, permit)
 		if err != nil {
 			return "", err
 		}

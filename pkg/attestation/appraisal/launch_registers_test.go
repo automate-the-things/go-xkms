@@ -1,7 +1,9 @@
 package appraisal
 
 import (
+	"bytes"
 	"crypto/sha256"
+	"crypto/sha512"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
@@ -157,7 +159,10 @@ func TestAppraiseQuote_CoverageNeedsTheWholeLogFromReset(t *testing.T) {
 		e.Measurement = LaunchMeasurementRecord(e.ImageDigest, e.ConfigDigest, e.PolicyDigest, e.TrustLabel)
 		return e
 	}
-	anchor := MeasurementLogEntry{Kind: MeasurementLogAnchor, Base: make([]byte, sha256.Size), PCR: 15, Bank: "sha256"}
+	anchorOn := func(pcr int, bank string, fill byte, size int) MeasurementLogEntry {
+		return MeasurementLogEntry{Kind: MeasurementLogAnchor, Base: bytes.Repeat([]byte{fill}, size), PCR: pcr, Bank: bank}
+	}
+	anchor := anchorOn(15, "sha256", 0, sha256.Size)
 	launch := launchOn(15, "sha256", "")
 	h := sha256.Sum256(launch.Measurement)
 	pcrs := map[uint32][]byte{15: appraisaltest.ExtendSHA256(make([]byte, sha256.Size), h[:])}
@@ -170,6 +175,10 @@ func TestAppraiseQuote_CoverageNeedsTheWholeLogFromReset(t *testing.T) {
 		{"AnchoredAndComplete", []MeasurementLogEntry{anchor, launch}, LaunchCoverageSinceBoot},
 		{"LaunchOnAnUnquotedRegister", []MeasurementLogEntry{anchor, launch, launchOn(14, "sha256", "grant-dev")}, LaunchCoverageUnproven},
 		{"LaunchOnAnUnquotedRegisterInAnotherBank", []MeasurementLogEntry{anchor, launch, launchOn(14, "sha384", "grant-dev")}, LaunchCoverageUnproven},
+		{"AnchorOffResetOnAnUnquotedRegister", []MeasurementLogEntry{anchor, launch, anchorOn(14, "sha256", 1, sha256.Size)}, LaunchCoverageUnproven},
+		{"AnchorOffResetOnAnUnquotedRegisterFirst", []MeasurementLogEntry{anchorOn(14, "sha256", 1, sha256.Size), anchor, launch}, LaunchCoverageUnproven},
+		{"AnchorOffResetInAnotherBank", []MeasurementLogEntry{anchor, launch, anchorOn(14, "sha384", 1, sha512.Size384)}, LaunchCoverageUnproven},
+		{"ResetAnchorOnAnUnquotedRegister", []MeasurementLogEntry{anchor, launch, anchorOn(14, "sha256", 0, sha256.Size)}, LaunchCoverageUnproven},
 		{"StartsWithALaunch", []MeasurementLogEntry{launch}, LaunchCoverageUnproven},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
