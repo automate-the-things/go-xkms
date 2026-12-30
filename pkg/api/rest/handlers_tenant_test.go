@@ -360,7 +360,7 @@ func TestTenantHandlers_BodyStatusIsQRDBStatus(t *testing.T) {
 			get := func(path string) []byte {
 				t.Helper()
 				rec := httptest.NewRecorder()
-				router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+				router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil).WithContext(systemCallerCtx()))
 				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 				return rec.Body.Bytes()
 			}
