@@ -942,43 +942,61 @@ func TestCertificateRefused(t *testing.T) {
 	}
 }
 
+// scriptedConn is a connection whose writes and reads end as told, on every
+// operating system. Its writes return writeErrs in turn, its reads return
+// reads in turn and then readErr.
+type scriptedConn struct {
+	net.Conn
+	writeErrs []error
+	reads     []string
+	readErr   error
+}
+
+func (c *scriptedConn) Write(b []byte) (int, error) {
+	err := c.writeErrs[0]
+	c.writeErrs = c.writeErrs[1:]
+	if err != nil {
+		return 0, err
+	}
+	return len(b), nil
+}
+
+func (c *scriptedConn) Read(b []byte) (int, error) {
+	if len(c.reads) == 0 {
+		return 0, c.readErr
+	}
+	n := copy(b, c.reads[0])
+	c.reads = c.reads[1:]
+	return n, nil
+}
+
 // What the peer sent before it reset the connection is read, although a write
 // has failed since. The write's error is not lost.
 func TestReadFirstConn_FailedWriteLeavesThePeersLastWords(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = ln.Close() }()
-	raw, err := new(net.Dialer).DialContext(t.Context(), "tcp", ln.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = raw.Close() }()
-	peer, err := ln.Accept()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := peer.Write([]byte("alert")); err != nil {
-		t.Fatal(err)
-	}
-	if err := peer.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	conn := &readFirstConn{Conn: raw}
-	// The first writes draw the reset, a later one fails on it.
-	for deadline := time.Now().Add(10 * time.Second); conn.writeErr.Load() == nil; time.Sleep(time.Millisecond) {
+	errWrite, errRead := errors.New("write failed"), errors.New("read failed")
+	conn := &readFirstConn{Conn: &scriptedConn{
+		writeErrs: []error{nil, errWrite, errors.New("a later write failed")},
+		reads:     []string{"al", "ert"},
+		readErr:   errRead,
+	}}
+	for i := range 3 {
 		if n, err := conn.Write([]byte("request")); n != len("request") || err != nil {
-			t.Fatalf("Write = %d, %v", n, err)
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("no write failed")
+			t.Fatalf("Write %d = %d, %v; want it to pass for a good one", i, n, err)
 		}
 	}
 	got, err := io.ReadAll(conn)
-	if string(got) != "alert" || !errors.Is(err, *conn.writeErr.Load()) {
-		t.Errorf("read %q, %v; want the peer's bytes, then the write's error", got, err)
+	if string(got) != "alert" || !errors.Is(err, errWrite) {
+		t.Errorf("read %q, %v; want the peer's bytes, then the first failed write's error", got, err)
+	}
+
+	// Without a failed write the error of the read is its own.
+	conn = &readFirstConn{Conn: &scriptedConn{writeErrs: []error{nil}, reads: []string{"alert"}, readErr: errRead}}
+	if _, err := conn.Write([]byte("request")); err != nil {
+		t.Fatal(err)
+	}
+	got, err = io.ReadAll(conn)
+	if string(got) != "alert" || !errors.Is(err, errRead) {
+		t.Errorf("read %q, %v; want the peer's bytes, then the read's error", got, err)
 	}
 }
 
