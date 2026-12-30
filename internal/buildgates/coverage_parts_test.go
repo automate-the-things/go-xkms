@@ -198,19 +198,26 @@ func runBackendStubs(t *testing.T, failing bool) (out, log string, err error) {
 }
 
 // TestBackendStubsPrintAFailingTestsMessage: a failed run shows which subtest
-// failed and why, and still fails; a passing run prints the ok lines of its
+// failed and why, as its whole log, and still fails; a passing run prints the ok lines of its
 // log and nothing else from it.
 func TestBackendStubsPrintAFailingTestsMessage(t *testing.T) {
-	out, _, err := runBackendStubs(t, true)
+	const quiet = "quiet pass"
+	out, log, err := runBackendStubs(t, true)
 	if err == nil {
 		t.Errorf("make test-backend-stubs passed with a failing test:\n%s", out)
+	}
+	if !strings.Contains(out, log) {
+		t.Errorf("make test-backend-stubs with a failing test prints\n%swant its whole log\n%s", out, log)
+	}
+	if strings.Contains(log, quiet) {
+		t.Errorf("the log of make test-backend-stubs holds the output of a passing test:\n%s", log)
 	}
 	for _, want := range []string{"--- FAIL: TestBad/sub", "the reason it failed", "ok  \texample.com/stubs/good", "failed with exit code 1"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("make test-backend-stubs with a failing test does not print %q:\n%s", want, out)
 		}
 	}
-	out, log, err := runBackendStubs(t, false)
+	out, log, err = runBackendStubs(t, false)
 	if err != nil {
 		t.Fatalf("make test-backend-stubs with passing tests: %v\n%s", err, out)
 	}
@@ -221,7 +228,7 @@ func TestBackendStubsPrintAFailingTestsMessage(t *testing.T) {
 	if !strings.Contains(log, untested) {
 		t.Errorf("the log of make test-backend-stubs does not name the package without tests:\n%s", log)
 	}
-	for _, noise := range []string{"quiet pass", "TestGood", untested} {
+	for _, noise := range []string{quiet, "TestGood", untested} {
 		if strings.Contains(out, noise) {
 			t.Errorf("make test-backend-stubs with passing tests prints %q:\n%s", noise, out)
 		}
