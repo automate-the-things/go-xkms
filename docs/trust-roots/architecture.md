@@ -212,7 +212,9 @@ a Go API: no transport verb, command or configuration key applies a list.
 - **Authority.** The caller passes the purpose and the authority's certificate
   (`RootListAuthority`). The signature's `keyid` is the SHA-256 fingerprint of
   that certificate. ECDSA (P-256, P-384, P-521), Ed25519 and RSA-PSS keys
-  verify.
+  verify. The operator's and the tenant's crypto policy, when the caller sets
+  them there, judge the signature as a `signed-document`. A list they refuse
+  changes neither the roots nor the position.
 - **Replacement.** The whole list is one record, replaced in one swap. Only a
   list newer than the held one is accepted. A root the newer list drops is
   recorded as withdrawn.

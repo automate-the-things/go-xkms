@@ -77,6 +77,9 @@ type RootListAuthority struct {
 	Purpose CertPurpose
 	// Certificate carries the authority's public key.
 	Certificate *x509.Certificate
+	// Operator and Tenant are the crypto policies a list's signature must
+	// satisfy; a nil one limits nothing.
+	Operator, Tenant *cryptoagility.Policy
 }
 
 // RootList is the payload of a signed trust-root list.
@@ -141,7 +144,7 @@ func verifyRootList(authority RootListAuthority, signed []byte) (*verifiedRootLi
 		return nil, &SentinelCauseError{Sentinel: ErrRootListInvalid, Cause: err}
 	}
 	authorityID := Fingerprint(authority.Certificate)
-	if err := verifyAuthoritySignature(authority.Certificate, env); err != nil {
+	if err := verifyAuthoritySignature(authority, env); err != nil {
 		return nil, &SentinelCauseError{Sentinel: ErrRootListAuthority, Cause: fmt.Errorf("authority %s: %w", authorityID, err)}
 	}
 
@@ -193,7 +196,8 @@ func verifyRootList(authority RootListAuthority, signed []byte) (*verifiedRootLi
 // the fingerprint of cert verifies under its key, with the algorithm the list
 // names. A list that names none, as lists made before the member did, is
 // verified with the key's own algorithm (unnamedListAlgorithm).
-func verifyAuthoritySignature(cert *x509.Certificate, env *dsse.Envelope) error {
+func verifyAuthoritySignature(authority RootListAuthority, env *dsse.Envelope) error {
+	cert := authority.Certificate
 	unnamed, err := unnamedListAlgorithm(cert.PublicKey)
 	if err != nil {
 		return err
@@ -210,8 +214,10 @@ func verifyAuthoritySignature(cert *x509.Certificate, env *dsse.Envelope) error 
 		return errNoAuthoritySignature
 	}
 	_, err = dsse.Verify(&byAuthority, cert.PublicKey, dsse.VerifyOptions{
-		Use:     cryptoagility.UseSignedDocument,
-		Unnamed: []cryptoagility.Name{unnamed},
+		Use:      cryptoagility.UseSignedDocument,
+		Operator: authority.Operator,
+		Tenant:   authority.Tenant,
+		Unnamed:  []cryptoagility.Name{unnamed},
 	})
 	return err
 }
