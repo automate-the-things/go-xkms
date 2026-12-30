@@ -285,8 +285,9 @@ func isUnixSocketAvailable(socketPath string) bool {
 }
 
 // caseLimit bounds the connection of a protocol, and each of its cases. Every
-// one starts with the whole limit, however long those before it took.
-const caseLimit = 30 * time.Second
+// one starts with the whole limit, however long those before it took. A key
+// round trip of eight calls has taken over 30 seconds on a busy host.
+const caseLimit = 2 * time.Minute
 
 // setupWithin connects proto within limit.
 func setupWithin(t *testing.T, proto SDKProtocol, limit time.Duration) error {
