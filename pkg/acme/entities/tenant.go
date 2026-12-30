@@ -58,10 +58,10 @@ type Tenant struct {
 	// authorities whose certificates have not expired yet.
 	RevokedInspectionCAs []*TenantInspectionCA `json:"revokedInspectionCAs,omitempty" yaml:"revokedInspectionCAs,omitempty"`
 
-	// InspectionClosedUntil is set when a deletion of the tenant begins: no
-	// inspection authority is reserved before that time. A deletion that
-	// fails clears it; the time ends the wait for one that never came back.
-	InspectionClosedUntil *time.Time `json:"inspectionClosedUntil,omitempty" yaml:"inspectionClosedUntil,omitempty"`
+	// InspectionHolds names the deletions of the tenant that have begun and
+	// are not known to have failed, one entry each. No inspection authority
+	// is reserved while there is one.
+	InspectionHolds []string `json:"inspectionHolds,omitempty" yaml:"inspectionHolds,omitempty"`
 
 	// Settings contains tenant-specific configuration.
 	Settings *TenantSettings `json:"settings,omitempty" yaml:"settings,omitempty"`

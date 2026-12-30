@@ -30,6 +30,8 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/storage/kvadapter"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil/tpmpolicytest"
+	pkgtpm2 "github.com/jeremyhahn/go-xkms/pkg/tpm2"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
@@ -98,4 +100,19 @@ func TestTenantCAKeys_DefaultBackendChanged(t *testing.T) {
 	require.NoError(t, destroy(), "the backend at hand holds no such key")
 	srv.config.Default = "second"
 	require.ErrorIs(t, destroy(), kms.ErrKeyBackendChanged)
+}
+
+// The key service is offered the TPM a tenant's keys are made in, and none
+// where tenants have none.
+func TestTenantCAKeys_TenantTPM(t *testing.T) {
+	ctx := context.Background()
+	tpm, release, err := namedKeyBackend{server: &Server{}}.TenantTPM(ctx, "acme")
+	require.NoError(t, err)
+	assert.Nil(t, tpm)
+	assert.Nil(t, release)
+
+	policies, _ := tpmpolicytest.NewOffline(t)
+	backend := namedKeyBackend{server: &Server{tpmPolicies: policies}}
+	_, _, err = backend.TenantTPM(ctx, "acme")
+	require.ErrorIs(t, err, pkgtpm2.ErrNoStorageBackend, "the policy service is asked, and its refusal is no missing TPM")
 }

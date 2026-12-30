@@ -40,7 +40,6 @@ const (
 	KeyPurposeCRL KeyPurpose = "crl"
 )
 
-// KeyMetadata describes a managed key.
 // TenantRootCAID is the CA identifier of a tenant's root CA. A tenant's
 // intermediate CAs are addressed by their own IDs.
 const TenantRootCAID = "root"
@@ -75,6 +74,8 @@ type TenantCAKeys interface {
 // the algorithm it was made with as well as by tenant and CA identifier, so
 // that it is found again without a listing, and never sought in a backend
 // that does not hold it.
+//
+// Every method takes one view of the key backend and answers from it alone.
 type InspectionCAKeys interface {
 	// NonExportableBackend returns the identity of the key backend at hand
 	// and the full name of algorithm, with its size or curve; empty means
@@ -82,11 +83,11 @@ type InspectionCAKeys interface {
 	// is refused with an error wrapping ErrKeyExportable, and one that
 	// cannot hold a key per CA is refused too. An algorithm the backend, or
 	// the device behind it when it can be asked, makes no key of is refused
-	// with ErrInvalidInput. A backend that does not delete a key at once is
-	// refused with an error wrapping ErrKeyDeletionDeferred; backend and
-	// keyAlgorithm are returned beside that one, for a key made there
-	// before this was refused.
-	NonExportableBackend(ctx context.Context, algorithm string) (backend, keyAlgorithm string, err error)
+	// with ErrInvalidInput. The device is the tenant's own where tenants
+	// have one each (a virtual TPM), never the host's in its place. A
+	// backend that does not delete a key at once is refused with an error wrapping
+	// ErrKeyDeletionDeferred.
+	NonExportableBackend(ctx context.Context, tenantID, algorithm string) (backend, keyAlgorithm string, err error)
 
 	// CreateNonExportableCAKey generates the signing key of a tenant CA in
 	// backend. A backend that can release the key, or that cannot say it
@@ -98,13 +99,35 @@ type InspectionCAKeys interface {
 	CreateNonExportableCAKey(ctx context.Context, tenantID, caID, backend, algorithm string) (crypto.Signer, error)
 
 	// DeleteNonExportableCAKey deletes the key made with the same
-	// arguments, and a certificate stored under its name. Nil means that the backend confirmed the deletion, or
-	// answered that it holds no such key; any other answer is an error.
+	// arguments, and a certificate stored under its name. Nil means that
+	// the backend confirmed that the key is gone for good, or answered that
+	// it never held one; any other answer is an error. A backend that only
+	// schedules a deletion, or keeps a deleted key where it can be
+	// recovered, is asked to delete the key, and the error wraps
+	// ErrKeyDeletionDeferred each time: that the key is gone cannot be told
+	// from it.
 	// When backend is not the one at hand the error wraps
 	// ErrKeyBackendChanged and nothing is deleted.
 	DeleteNonExportableCAKey(ctx context.Context, tenantID, caID, backend, algorithm string) error
+
+	// HeldKey returns the key of a tenant CA that the key backend at hand
+	// holds, or an error wrapping ErrKeyNotFound. Any key held there is
+	// returned, also one the backend would not generate today.
+	HeldKey(ctx context.Context, tenantID, caID string) (HeldKey, error)
 }
 
+// HeldKey is a tenant CA key as one key backend holds it.
+type HeldKey struct {
+	// Backend is the identity of the backend.
+	Backend string
+	// Algorithm is the full name of the key's algorithm, with its size or
+	// curve.
+	Algorithm string
+	// Public is the public key, read from the key in the backend.
+	Public crypto.PublicKey
+}
+
+// KeyMetadata describes a managed key.
 type KeyMetadata struct {
 	// KeyID is the unique identifier for the key.
 	KeyID string `json:"key_id"`

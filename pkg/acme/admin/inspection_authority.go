@@ -32,6 +32,8 @@ import (
 	"sync"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/kms"
@@ -54,14 +56,6 @@ const (
 	inspectionKeyWindow  = 2 * inspectionKeyTimeout
 )
 
-// inspectionClosedFor bounds how long a deletion of the tenant that began
-// keeps new inspection authorities out. The deletion lifts the mark itself
-// when it fails (reopenInspection), so the bound is only for one that never
-// came back: a live tenant is not locked out for good. A deletion that takes
-// longer is still safe: a creator asks whether the tenant exists after its
-// reservation.
-const inspectionClosedFor = time.Hour
-
 // ErrInspectionCAStillCreating is returned when an inspection authority was
 // revoked but its record must stay, because its creator may still make the
 // key. The call is repeated until it answers nil.
@@ -74,9 +68,6 @@ type inspectionState struct {
 	// ended names the authorities whose creation this service began and
 	// ended without being able to say so in the tenant record.
 	ended map[string]struct{}
-	// closed is, per tenant, the mark the latest deletion begun here left
-	// in the tenant's record (closeInspection).
-	closed map[string]time.Time
 }
 
 // setEnded notes whether the creation of caID is known here to have ended.
@@ -98,24 +89,6 @@ func (i *inspectionState) hasEnded(caID string) bool {
 	defer i.mu.Unlock()
 	_, ended := i.ended[caID]
 	return ended
-}
-
-func (i *inspectionState) setClosed(tenantID string, until time.Time) {
-	i.mu.Lock()
-	defer i.mu.Unlock()
-	if i.closed == nil {
-		i.closed = make(map[string]time.Time)
-	}
-	i.closed[tenantID] = until
-}
-
-// takeClosed returns the mark setClosed kept for tenantID and forgets it.
-func (i *inspectionState) takeClosed(tenantID string) (until time.Time, ok bool) {
-	i.mu.Lock()
-	defer i.mu.Unlock()
-	until, ok = i.closed[tenantID]
-	delete(i.closed, tenantID)
-	return until, ok
 }
 
 // IssuerSignaturePolicy refuses issuer, a CA certificate of tenant, when the
@@ -260,7 +233,7 @@ func (s *TenantAwareAdminService) CreateInspectionCA(ctx context.Context, tenant
 	if req.KeyAlgorithm == "" {
 		backend, algorithm, err = chooseInspectionKey(ctx, keys, permit, tenantID, req.CommonName, nil)
 	} else {
-		backend, algorithm, err = keys.NonExportableBackend(ctx, req.KeyAlgorithm)
+		backend, algorithm, err = keys.NonExportableBackend(ctx, tenantID, req.KeyAlgorithm)
 	}
 	if err != nil {
 		return nil, inspectionKeyError("choose the key of", err)
@@ -290,7 +263,7 @@ func (s *TenantAwareAdminService) CreateInspectionCA(ctx context.Context, tenant
 		if tenant.Status == entities.TenantStatusDeleted {
 			return ErrTenantDeleted
 		}
-		if closed := tenant.InspectionClosedUntil; closed != nil && now.Before(*closed) {
+		if len(tenant.InspectionHolds) > 0 {
 			return fmt.Errorf("%w: its deletion has begun", ErrTenantDeleted)
 		}
 		tenant.InspectionCA = reserved
@@ -355,7 +328,7 @@ func chooseInspectionKey(ctx context.Context, keys kms.InspectionCAKeys, permit 
 	allowed := make(map[names]held)
 	algorithms, curves := cryptoagility.NewSet(), cryptoagility.NewSet()
 	for _, choice := range inspectionKeyChoices {
-		at, full, err := keys.NonExportableBackend(ctx, choice.name)
+		at, full, err := keys.NonExportableBackend(ctx, tenantID, choice.name)
 		if errors.Is(err, kms.ErrInvalidInput) {
 			continue // the backend makes no such key
 		}
@@ -726,9 +699,16 @@ func (s *TenantAwareAdminService) destroyInspectionCA(ctx context.Context, tenan
 			return keptInspectionKeyError(err)
 		}
 	}
-	finished, err := s.finishedCreation(ctx, tenantID, left)
+	finished, err := s.finishedCreation(ctx, keys, tenantID, left)
 	if err != nil {
 		return keptInspectionKeyError(err)
+	}
+	if finished && left.CreatingUntil != nil {
+		// Written before the key goes: a deletion interrupted after it is
+		// repeated by a service that finds no key and never knew the creator.
+		if left, err = s.recordCreationEnded(ctx, tenantID, left); err != nil {
+			return err
+		}
 	}
 	if err := keys.DeleteNonExportableCAKey(ctx, tenantID, left.ID, left.KeyBackend, left.KeyAlgorithm); err != nil {
 		return keptInspectionKeyError(err)
@@ -789,29 +769,51 @@ func keptInspectionKeyError(err error) error {
 // ErrInspectionCAStillCreating, until the key turns up and is deleted. When it
 // never does nothing here ends the wait: that a key was never asked for is
 // known to no replica.
-func (s *TenantAwareAdminService) finishedCreation(ctx context.Context, tenantID string, left *entities.TenantInspectionCA) (bool, error) {
+func (s *TenantAwareAdminService) finishedCreation(ctx context.Context, keys kms.InspectionCAKeys, tenantID string, left *entities.TenantInspectionCA) (bool, error) {
 	if left.CreatingUntil == nil || s.inspection.hasEnded(left.ID) {
 		return true, nil
 	}
-	keys := s.tenantCAKeys()
-	if keys == nil {
-		return false, ErrTenantCAKeysNotConfigured
-	}
-	_, err := keys.CASigner(ctx, tenantID, left.ID)
-	if err == nil {
-		return true, nil
-	}
+	held, err := keys.HeldKey(ctx, tenantID, left.ID)
 	if errors.Is(err, kms.ErrKeyNotFound) {
 		return false, nil
 	}
-	return false, fmt.Errorf("look for the key: %w", err)
+	if err != nil {
+		return false, fmt.Errorf("look for the key: %w", err)
+	}
+	if held.Backend != left.KeyBackend {
+		return false, fmt.Errorf("%w: the key of tenant %s CA %s is recorded in another one", kms.ErrKeyBackendChanged, tenantID, left.ID)
+	}
+	return true, nil
+}
+
+// recordCreationEnded clears CreatingUntil of the revoked authority left, whose
+// creation has ended (finishedCreation), and returns the authority as recorded
+// now.
+func (s *TenantAwareAdminService) recordCreationEnded(ctx context.Context, tenantID string, left *entities.TenantInspectionCA) (*entities.TenantInspectionCA, error) {
+	record, err := s.updateTenantRecord(ctx, tenantID, nil, func(tenant *entities.Tenant) error {
+		if err := requireOwnRecord(tenant, tenantID); err != nil {
+			return err
+		}
+		authority := tenant.InspectionCA
+		if authority == nil || authority.ID != left.ID {
+			return ErrInspectionCANotFound
+		}
+		authority.CreatingUntil = nil
+		tenant.UpdatedAt = time.Now().UTC()
+		return nil
+	})
+	if err != nil {
+		return nil, inspectionRecordError("note the end of the creation of", err)
+	}
+	return record.InspectionCA, nil
 }
 
 // bindInspectionKey names, in the record, the backend that holds the key of
 // left, an authority recorded before key backends were. The backend at hand is
 // taken only when it holds a key under the authority's name whose public key
 // is the one in the authority's certificate; otherwise the error wraps
-// kms.ErrKeyBackendChanged and nothing is written. It returns the authority as
+// kms.ErrKeyBackendChanged and nothing is written. Whether the backend would
+// generate such a key today does not matter. It returns the authority as
 // recorded now.
 func (s *TenantAwareAdminService) bindInspectionKey(ctx context.Context, keys kms.InspectionCAKeys, tenantID string, left *entities.TenantInspectionCA) (*entities.TenantInspectionCA, error) {
 	unbound := func(reason string) error {
@@ -825,42 +827,16 @@ func (s *TenantAwareAdminService) bindInspectionKey(ctx context.Context, keys km
 	if err != nil {
 		return nil, unbound("its certificate cannot be read: " + err.Error())
 	}
-	algorithm := ""
-	for _, choice := range inspectionKeyChoices {
-		if sameKeyKind(choice.public, cert.PublicKey) {
-			algorithm = choice.name
-		}
-	}
-	if algorithm == "" {
-		return nil, unbound("its certificate is for a key of another kind")
-	}
-	// A backend refused for new authorities because its deletions are not
-	// final still deletes the key it has.
-	backend, algorithm, err := keys.NonExportableBackend(ctx, algorithm)
-	if err != nil && !errors.Is(err, kms.ErrKeyDeletionDeferred) {
-		return nil, err
-	}
-	casigner := s.tenantCAKeys()
-	if casigner == nil {
-		return nil, ErrTenantCAKeysNotConfigured
-	}
-	signer, err := casigner.CASigner(ctx, tenantID, left.ID)
+	held, err := keys.HeldKey(ctx, tenantID, left.ID)
 	if errors.Is(err, kms.ErrKeyNotFound) {
 		return nil, unbound("the key backend at hand holds no such key")
 	}
 	if err != nil {
 		return nil, err
 	}
-	public, ok := signer.Public().(interface{ Equal(crypto.PublicKey) bool })
+	public, ok := held.Public.(interface{ Equal(crypto.PublicKey) bool })
 	if !ok || !public.Equal(cert.PublicKey) {
 		return nil, unbound("the key backend at hand holds another key under the name")
-	}
-	// The backend at hand may be another one from one call to the next: the
-	// key was seen in this one only when both answers around it agree.
-	if again, _, err := keys.NonExportableBackend(ctx, algorithm); err != nil && !errors.Is(err, kms.ErrKeyDeletionDeferred) {
-		return nil, err
-	} else if again != backend {
-		return nil, unbound("the key backend at hand changed meanwhile")
 	}
 	record, err := s.updateTenantRecord(ctx, tenantID, nil, func(tenant *entities.Tenant) error {
 		if err := requireOwnRecord(tenant, tenantID); err != nil {
@@ -871,8 +847,8 @@ func (s *TenantAwareAdminService) bindInspectionKey(ctx context.Context, keys km
 			return ErrInspectionCANotFound
 		}
 		if authority.KeyBackend == "" {
-			authority.KeyBackend = backend
-			authority.KeyAlgorithm = algorithm
+			authority.KeyBackend = held.Backend
+			authority.KeyAlgorithm = held.Algorithm
 			tenant.UpdatedAt = time.Now().UTC()
 		}
 		return nil
@@ -883,80 +859,74 @@ func (s *TenantAwareAdminService) bindInspectionKey(ctx context.Context, keys km
 	return record.InspectionCA, nil
 }
 
-// sameKeyKind reports whether a and b are keys of one algorithm and size.
-func sameKeyKind(a, b crypto.PublicKey) bool {
-	switch a := a.(type) {
-	case *ecdsa.PublicKey:
-		b, ok := b.(*ecdsa.PublicKey)
-		return ok && a.Curve == b.Curve
-	case *rsa.PublicKey:
-		b, ok := b.(*rsa.PublicKey)
-		return ok && a.N.BitLen() == b.N.BitLen()
-	case ed25519.PublicKey:
-		_, ok := b.(ed25519.PublicKey)
-		return ok
-	}
-	return false
-}
-
 // closeInspection keeps new inspection authorities out of the record of a
-// tenant whose deletion begins, until the deletion has committed or failed
-// (reopenInspection), and for inspectionClosedFor at most. A tenant without a
-// record gets one that carries the mark: an authority could otherwise be
-// reserved with a record of its own. An error says that the mark is not
-// there, and the deletion must not begin.
-func (s *TenantAwareAdminService) closeInspection(ctx context.Context, tenantID string) error {
+// tenant whose deletion begins: it adds a hold, which belongs to this deletion
+// alone, and returns its name. While the record carries any hold no authority
+// is reserved. A hold ends with the record, or when its own deletion is known
+// to have failed (reopenInspection), never by time: a deletion may take as
+// long as it takes, and one whose worker stopped may still commit. A tenant
+// without a record gets one that carries the hold: an authority could
+// otherwise be reserved with a record of its own. ErrTenantNotFound says that
+// go-qrdb holds no such tenant: there is nothing to delete, and a tenant made
+// under the ID later is another one. After any error the deletion must not
+// begin.
+func (s *TenantAwareAdminService) closeInspection(ctx context.Context, tenantID string) (hold string, err error) {
+	name := tenantID
+	if s.tenantSvc != nil {
+		tenant, err := s.tenantSvc.GetTenant(ctx, tenantID)
+		if errors.Is(err, qrdbsdk.ErrTenantMissing) || qrdbsdk.IsNotFound(err) {
+			return "", ErrTenantNotFound
+		}
+		if err != nil {
+			return "", caerrors.Wrap(caerrors.StorageFailure, err, "admin: failed to check that the tenant exists; nothing is deleted: %s", err)
+		}
+		name = tenant.Name
+	}
 	if s.tenantDAO == nil {
-		return nil
+		return "", nil
 	}
-	prospect, _, err := s.prospectiveCARecord(ctx, tenantID)
-	if errors.Is(err, ErrTenantNotFound) {
-		return nil // Deleted meanwhile: no authority is made for it.
-	}
-	if err != nil {
-		return err
-	}
-	until := time.Now().UTC().Add(inspectionClosedFor)
-	create := func() *entities.Tenant { return newTenantEntity(tenantID, prospect.Name, nil) }
+	hold = rand.Text()
+	create := func() *entities.Tenant { return newTenantEntity(tenantID, name, nil) }
 	if _, err := s.updateTenantRecord(ctx, tenantID, create, func(tenant *entities.Tenant) error {
 		if err := requireOwnRecord(tenant, tenantID); err != nil {
 			return err
 		}
-		tenant.InspectionClosedUntil = &until
+		tenant.InspectionHolds = append(slices.Clone(tenant.InspectionHolds), hold)
 		return nil
 	}); err != nil {
+		// The store may have kept a hold it did not confirm.
+		s.reopenInspection(ctx, tenantID, hold)
 		if isInspectionRefusal(err) {
-			return err
+			return "", err
 		}
-		return caerrors.Wrap(caerrors.StorageFailure, err, "admin: failed to mark the tenant's record at the start of its deletion; nothing is deleted: %s", err)
+		return "", caerrors.Wrap(caerrors.StorageFailure, err, "admin: failed to mark the tenant's record at the start of its deletion; nothing is deleted: %s", err)
 	}
-	s.inspection.setClosed(tenantID, until)
-	return nil
+	return hold, nil
 }
 
-// reopenInspection lifts the mark closeInspection left for a deletion that
-// failed: the tenant lives and may get an inspection authority. The mark of a
-// deletion begun later, here or on another replica, stays. A mark that cannot
-// be lifted ends by itself after inspectionClosedFor.
-func (s *TenantAwareAdminService) reopenInspection(ctx context.Context, tenantID string) {
-	until, ok := s.inspection.takeClosed(tenantID)
-	if !ok || s.tenantDAO == nil {
+// reopenInspection lifts the hold closeInspection returned to a deletion that
+// is known to have failed: the tenant lives and may get an inspection
+// authority. The holds of other deletions, here or on another replica, stay.
+// A hold that cannot be lifted is logged and stays until the tenant is
+// deleted.
+func (s *TenantAwareAdminService) reopenInspection(ctx context.Context, tenantID, hold string) {
+	if hold == "" || s.tenantDAO == nil {
 		return
 	}
-	errOther := errors.New("the mark is another deletion's")
+	errNotHeld := errors.New("the record does not carry the hold")
 	// A request cancelled meanwhile still lets the living tenant go on.
 	_, err := s.updateTenantRecord(context.WithoutCancel(ctx), tenantID, nil, func(tenant *entities.Tenant) error {
-		closed := tenant.InspectionClosedUntil
-		if tenant.ID != tenantID || closed == nil || !closed.Equal(until) {
-			return errOther
+		at := slices.Index(tenant.InspectionHolds, hold)
+		if tenant.ID != tenantID || at < 0 {
+			return errNotHeld
 		}
-		tenant.InspectionClosedUntil = nil
+		tenant.InspectionHolds = slices.Delete(slices.Clone(tenant.InspectionHolds), at, at+1)
 		return nil
 	})
-	if err != nil && !errors.Is(err, errOther) && !errors.Is(err, ErrTenantNotFound) && !isNotFoundError(err) {
-		s.logger.Warn("failed to lift the mark of a failed deletion from the tenant's record",
+	if err != nil && !errors.Is(err, errNotHeld) && !errors.Is(err, ErrTenantNotFound) && !isNotFoundError(err) {
+		s.logger.Warn("failed to lift the hold of a failed deletion from the tenant's record",
 			slog.String("tenant_id", tenantID),
-			slog.Time("closed_until", until),
+			slog.String("hold", hold),
 			slog.String("error", err.Error()))
 	}
 }
