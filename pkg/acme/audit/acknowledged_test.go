@@ -200,3 +200,89 @@ func TestLogAcknowledged_Concurrent(t *testing.T) {
 	}
 	assert.Equal(t, acknowledged+1, found)
 }
+
+// TestLogAcknowledged_RotationBoundary: an event that fits in the file only
+// without its newline goes whole into the next file, which is the one synced.
+func TestLogAcknowledged_RotationBoundary(t *testing.T) {
+	const maxSize = 1 << 20 // MaxSizeMB: 1
+	path := filepath.Join(t.TempDir(), "audit.log")
+	event := ackEvent("account:3")
+	event.Timestamp = time.Unix(1, 0).UTC()
+	data, err := DefaultCodec().Marshal(event)
+	require.NoError(t, err)
+
+	first := ackEvent("account:1")
+	first.Timestamp = event.Timestamp
+	firstData, err := DefaultCodec().Marshal(first)
+	require.NoError(t, err)
+	// Blank lines fill the file so that the first event and the second
+	// without its newline end exactly at the limit.
+	padding := strings.Repeat("\n", maxSize-len(firstData)-1-len(data))
+	require.NoError(t, os.WriteFile(path, []byte(padding), 0o600))
+
+	logger, err := NewFileAuditLogger(&Config{Enabled: true, LogPath: path, MaxSizeMB: 1, FlushIntervalSeconds: 3600})
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, logger.Close()) })
+	require.NoError(t, LogAcknowledged(context.Background(), logger, first))
+	require.NoError(t, LogAcknowledged(context.Background(), logger, event))
+
+	live, err := os.ReadFile(filepath.Clean(path))
+	require.NoError(t, err)
+	assert.Equal(t, string(data)+"\n", string(live))
+}
+
+// rotatingDisk keeps an acknowledged event in the live file and moves the live
+// file away for any other, as a rotation does.
+type rotatingDisk struct{ path string }
+
+func (d *rotatingDisk) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), "acknowledged") {
+		return len(p), os.WriteFile(d.path, p, 0o600)
+	}
+	if err := os.Rename(d.path, d.path+".rotated"); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return 0, err
+	}
+	return len(p), nil
+}
+
+func (*rotatingDisk) Close() error { return nil }
+
+// TestLogAcknowledged_NoWriteBeforeTheSync: no other event is written between
+// an acknowledged event and its sync, so the sync reaches the file that holds
+// it.
+func TestLogAcknowledged_NoWriteBeforeTheSync(t *testing.T) {
+	disk := &rotatingDisk{}
+	logger, path := ackLogger(t, nil)
+	logger.mu.Lock()
+	original := logger.writer
+	disk.path = path
+	logger.writer = disk
+	logger.mu.Unlock()
+	require.NoError(t, original.Close())
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					assert.NoError(t, logger.writeEvent(ackEvent("other")))
+				}
+			}
+		}()
+	}
+	failed := 0
+	for range 500 {
+		if err := LogAcknowledged(context.Background(), logger, ackEvent("acknowledged")); err != nil {
+			failed++
+		}
+	}
+	close(stop)
+	wg.Wait()
+	assert.Zero(t, failed, "a sync missed the file of its event")
+}

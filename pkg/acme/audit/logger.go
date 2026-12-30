@@ -441,20 +441,21 @@ func (l *FileAuditLogger) drainBufferInternal() error {
 func (l *FileAuditLogger) writeEvent(event *AuditEvent) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	return l.writeEventLocked(event)
+}
 
+// writeEventLocked writes event as one line in one write (caller must hold
+// mutex). The writer rotates the file only before a write, so the line is
+// never split over two files.
+func (l *FileAuditLogger) writeEventLocked(event *AuditEvent) error {
 	data, err := l.codec.Marshal(event)
 	if err != nil {
 		return caerrors.SerializationFailureError("audit: failed to marshal event: %v", err)
 	}
 
-	// Write data with newline for JSON-lines format (each event on its own line)
-	if _, err := l.writer.Write(data); err != nil {
+	if _, err := l.writer.Write(append(data, '\n')); err != nil {
 		return caerrors.StorageFailureError("audit: failed to write event data: %v", err)
 	}
-	if _, err := l.writer.Write([]byte("\n")); err != nil {
-		return caerrors.StorageFailureError("audit: failed to write event newline: %v", err)
-	}
-
 	return nil
 }
 

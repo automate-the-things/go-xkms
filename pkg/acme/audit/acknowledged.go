@@ -102,11 +102,13 @@ func (l *FileAuditLogger) LogAcknowledged(ctx context.Context, event *AuditEvent
 	if err := e.Validate(); err != nil {
 		return caerrors.MalformedError("audit: invalid event: %v", err)
 	}
-	if err := l.writeEvent(&e); err != nil {
-		return err
-	}
 
+	// Held over the write and the sync: another event's write could rotate
+	// the file, and the sync would then miss the file that holds this one.
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if err := l.writeEventLocked(&e); err != nil {
+		return err
+	}
 	return l.syncWriterLocked()
 }
