@@ -40,12 +40,14 @@ _Static_assert(sizeof(CK_SIGN_ADDITIONAL_CONTEXT) == 2 * sizeof(CK_ULONG) + size
 	"CK_SIGN_ADDITIONAL_CONTEXT has padding");
 
 // The fields are read here because cgo cannot name a misaligned field.
-static inline void xkms_get_sign_context(const void *parameter,
-	CK_HEDGE_TYPE *hedgeVariant, void **context, CK_ULONG *contextLen) {
-	const CK_SIGN_ADDITIONAL_CONTEXT *params = parameter;
-	*hedgeVariant = params->hedgeVariant;
-	*context = params->pContext;
-	*contextLen = params->ulContextLen;
+static inline CK_HEDGE_TYPE xkms_sign_context_hedge(const void *parameter) {
+	return ((const CK_SIGN_ADDITIONAL_CONTEXT *)parameter)->hedgeVariant;
+}
+static inline void *xkms_sign_context_data(const void *parameter) {
+	return ((const CK_SIGN_ADDITIONAL_CONTEXT *)parameter)->pContext;
+}
+static inline CK_ULONG xkms_sign_context_len(const void *parameter) {
+	return ((const CK_SIGN_ADDITIONAL_CONTEXT *)parameter)->ulContextLen;
 }
 */
 import "C"
@@ -3560,8 +3562,7 @@ func readSignAdditionalContext(pParameter unsafe.Pointer) ([]byte, bool) {
 // signContextFields reads the fields of a CK_SIGN_ADDITIONAL_CONTEXT, which are
 // misaligned on Windows.
 func signContextFields(pParameter unsafe.Pointer) (hedgeVariant C.CK_HEDGE_TYPE, context unsafe.Pointer, contextLen C.CK_ULONG) {
-	C.xkms_get_sign_context(pParameter, &hedgeVariant, &context, &contextLen)
-	return hedgeVariant, context, contextLen
+	return C.xkms_sign_context_hedge(pParameter), C.xkms_sign_context_data(pParameter), C.xkms_sign_context_len(pParameter)
 }
 
 // requiresDeterministicMLDSA reports whether a CK_SIGN_ADDITIONAL_CONTEXT asks
