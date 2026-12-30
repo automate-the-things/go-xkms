@@ -559,6 +559,40 @@ func TestPasswordVaultVerbsCheckTheRecoveryCode(t *testing.T) {
 	}
 }
 
+// TestPasswordVaultEnrollTellsAnOmittedCodeFromABadOne checks that an
+// enrollment may omit the recovery code, but not send one that holds none.
+func TestPasswordVaultEnrollTellsAnOmittedCodeFromABadOne(t *testing.T) {
+	for name, tc := range map[string]struct {
+		member  string
+		refused bool
+	}{
+		"omitted":     {"", false},
+		"empty":       {`,"recovery_code":""`, true},
+		"null":        {`,"recovery_code":null`, true},
+		"blank":       {`,"recovery_code":" "`, true},
+		"number":      {`,"recovery_code":0`, true},
+		"object":      {`,"recovery_code":{}`, true},
+		"nulled last": {`,"recovery_code":"` + vecNewRecoveryCode + `","recovery_code":null`, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tr, _, ok := newVectorTransport(t, `{"jsonrpc":"2.0","id":1,"result":{"factor":{"id":"`+vecFactorPassphrase+`","factor":"passphrase"}`+tc.member+`}}`)
+			if !ok {
+				return
+			}
+			got, err := tr.PasswordVaultEnroll(context.Background(), &transport.PasswordVaultEnrollRequest{})
+			if tc.refused {
+				require.ErrorIs(t, err, transport.ErrInvalidResponse)
+				assert.Nil(t, got, "a result came with the error")
+				assert.NotContains(t, err.Error(), vecNewRecoveryCode)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, vecFactorPassphrase, got.Factor.ID)
+			assert.Empty(t, got.RecoveryCode)
+		})
+	}
+}
+
 // TestRequestRefusesAReplyWithAnotherID answers with the ID of another
 // request, or with none that can be read: neither the result nor the error of that reply reaches the caller,
 // and the transport, out of step with the phone, is disconnected.
