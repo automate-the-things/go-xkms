@@ -2221,22 +2221,19 @@ integration-test: XKMS_SERVER_UP_BUILD :=
 integration-test: SUITE_BUILD :=
 
 # CI runs integration-test as these shards, one matrix job each; together they run its suites.
-# The integration-images job builds the images once per run and hands them
-# over; each shard pulls them (integration-images-pull) instead of building
-# them (#2525). The shards (#3012, #3488, #3987) are the groups of ci.yml's
-# integration matrix and nightly.yml's, suite for suite, so a shard name means
-# the same suites everywhere; a group may name the sub-suites of an
-# integration-test suite (integration-test-pkcs11-module-all's, and the
-# suites of its -compat-all and -openssl-all), each in one shard only.
-# They are balanced by measured suite time so that no shard runs over 10 min
-# with its setup, with challenges, cli and kubernetes (shard 10: the stock
-# kube-apiserver acceptance of every supported minor, #3488) alone and bootstrap first in its
-# shard (ruling 981). Every shard that runs a PKCS#11 module suite builds
-# build/lib/libxkms_pkcs11.so once (about 3 min), so the module suites hold
-# three shards (4, 5 and 6), the fewest the 10 min cap allows.
-# Shard 11 holds three suites no gate ran before #3987, apart from the ten
-# balanced ones because their time in CI was not measured. A suite in no shard is
-# listed, with the reason, in internal/buildgates/unsharded_suites_test.go.
+# The integration-images job builds the images once per run and hands them over; each shard
+# pulls them (integration-images-pull) instead of building them (#2525). The shards (#3012,
+# #3488, #3987) are the groups of ci.yml's integration matrix and nightly.yml's, suite for suite,
+# so a shard name means the same suites everywhere; a group may name the sub-suites of an
+# integration-test suite (integration-test-pkcs11-module-all's, and the suites of its
+# -compat-all and -openssl-all), each in one shard only. They are balanced by measured suite time
+# so that no shard runs over 10 min with its setup, with challenges, cli and kubernetes (shard
+# 10: the stock kube-apiserver acceptance of every supported minor, #3488) alone and bootstrap
+# first in its shard. Every shard that runs a PKCS#11 module suite builds
+# build/lib/libxkms_pkcs11.so once (about 3 min), so the module suites hold three shards (4, 5
+# and 6), the fewest the 10 min cap allows. Shard 11 holds three suites no gate ran before #3987,
+# apart from the ten balanced ones because their time in CI was not measured. A suite in no shard
+# is listed, with the reason, in internal/buildgates/unsharded_suites_test.go.
 INTEGRATION_SHARDS := 1 2 3 4 5 6 7 8 9 10 11
 integration-test-shard-1: clean-test-containers integration-images-pull integration-test-bootstrap integration-test-gcpkms integration-test-utils integration-test-virtual-tpm-appraisal
 integration-test-shard-2: clean-test-containers integration-images-pull integration-test-software integration-test-pkcs8 integration-test-tpm2 integration-test-azurekv integration-test-storage integration-test-sdk-go
@@ -2271,15 +2268,22 @@ integration-test-shard-10: XKMS_SERVER_UP_BUILD :=
 integration-test-shard-10: SUITE_BUILD :=
 integration-test-shard-11: XKMS_SERVER_UP_BUILD :=
 integration-test-shard-11: SUITE_BUILD :=
+# What a shard or integration-test runs starts after the cleanup and the images, also under
+# make -j: the cleanup removes the stacks and the Go cache volume the suites use. The suites do
+# not wait for each other, and one asked for alone waits for neither (#3987).
+INTEGRATION_AFTER_CLEANUP := integration-test-bootstrap stage-gomodauth integration-gocache integration-test-software integration-test-pkcs8 integration-test-pkcs11 integration-test-pkcs11-backend integration-test-pkcs11-barrier integration-test-ca-continuity integration-test-pkcs11-module-all integration-test-pkcs11-module integration-test-pkcs11-module-external integration-test-pkcs11-conformance integration-test-pkcs11-cabi integration-test-pkcs11-compat-all integration-test-pkcs11-tool integration-test-pkcs11-openssl integration-test-pkcs11-ssh integration-test-pkcs11-ssh-login integration-test-pkcs11-openssl-all integration-test-pkcs11-openssl-provider integration-test-pkcs11-openssl-schemes integration-test-pkcs11-openssl-backends integration-test-pkcs11-openssl-engine integration-test-pkcs11-openssl-x509 integration-test-pkcs11-openssl3-provider integration-test-pkcs11-provider-keygen integration-test-tpm2 integration-test-challenges integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage integration-test-storage-file integration-test-storage-memory integration-test-storage-hardware integration-test-storage-hardware-pkcs11 integration-test-storage-hardware-tpm2 integration-test-utils integration-test-signing integration-test-opaque integration-test-metrics integration-test-health integration-test-ratelimit integration-test-crypto-rand integration-test-crypto-wrapping integration-test-quantum integration-test-frost integration-test-webauthn integration-test-webauthn-browser integration-test-fido2 integration-test-cli integration-test-sdk-go integration-test-sshagent integration-test-initceremony integration-test-virtual-tpm-appraisal integration-test-vtpm-instances integration-test-kubernetes integration-test-pkcs11-android-signing integration-test-public-surface-stability integration-test-sdk-go-remote
+ifneq (,$(filter integration-test integration-test-shard-%,$(MAKECMDGOALS)))
+$(INTEGRATION_AFTER_CLEANUP): | clean-test-containers $(if $(filter integration-test,$(MAKECMDGOALS)),integration-images) $(if $(filter integration-test-shard-%,$(MAKECMDGOALS)),integration-images-pull)
+integration-images integration-images-pull: | clean-test-containers
+endif
 .PHONY: $(addprefix integration-test-shard-,$(INTEGRATION_SHARDS))
 $(addprefix integration-test-shard-,$(INTEGRATION_SHARDS)):
 	@echo "$(GREEN)$(BOLD)✓ Integration shard $(@:integration-test-shard-%=%) complete!$(RESET)"
 
-# run-image-refs sets the shell variable refs to this run's images: each
-# image of a repository on XKMS_IMAGE_REPOS that carries XKMS_IMAGE_TAG. Its
-# argument runs when docker cannot list them: clean-run-images passes `r=`
-# and removes what it found; check-run-images fails, since a listing that
-# fails would select nothing and check nothing.
+# run-image-refs sets the shell variable refs to this run's images: each image of a repository
+# on XKMS_IMAGE_REPOS that carries XKMS_IMAGE_TAG. Its argument runs when docker cannot list
+# them: clean-run-images passes `r=` and removes what it found; check-run-images fails, since a
+# listing that fails would select nothing and check nothing.
 run-image-refs = refs=""; for repo in $(XKMS_IMAGE_REPOS); do r=$$(docker images --filter=reference="$$repo:$(XKMS_IMAGE_TAG)" --format '{{.Repository}}:{{.Tag}}') || $(1); refs="$$refs $$r"; done
 
 .PHONY: check-run-images
@@ -2348,17 +2352,13 @@ clean_kubernetes_harness = ids=$$(docker ps -aq --filter "label=$(KUBERNETES_HAR
 
 .PHONY: clean-test-containers
 ## clean-test-containers: Clean up Docker containers from previous test runs
-# Failures are NOT swallowed (go-xkms#2): the script exits non-zero when a
-# compose project it owns could not be torn down, which on a shared CI host
-# means this repo's containers and volumes are still there. Its chatter goes
-# to the log file; anything it wrote to stderr, plus that log, is printed
-# when it fails.
+# Failures are NOT swallowed (go-xkms#2): a compose project that could not be torn down leaves
+# this repo's containers and volumes on a shared CI host. The log is printed when that happens.
 clean-test-containers:
 	@echo "$(CYAN)→ Cleaning up test containers...$(RESET)"
 	@$(clean_kubernetes_harness)
 	@# COMPOSE_RUN_ID is passed explicitly so the script cannot compute a
 	@# different project name than the Makefile did and silently clean nothing.
-	@#
 	@# Output goes to a log and a failure FAILS this target (issue #2's shape,
 	@# kept over issue #8's `>/dev/null 2>&1 || true`). Cleanup runs BEFORE the
 	@# suite, so swallowing its exit code means the suite then runs against

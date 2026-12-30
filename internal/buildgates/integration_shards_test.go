@@ -1039,6 +1039,134 @@ func TestIntegrationShardSuitesStartOwnComposeProject(t *testing.T) {
 	}
 }
 
+// makeEdges are the prerequisites of one target in make's own database.
+type makeEdges struct{ needs, orderOnly []string }
+
+var makeDatabaseRule = regexp.MustCompile(`(?m)^([A-Za-z0-9][A-Za-z0-9_.-]*):((?:[ \t]+[A-Za-z0-9_.|/-]+)*)[ \t]*$`)
+
+// makeDatabase reads the rules `make -p` prints.
+func makeDatabase(out string) map[string]makeEdges {
+	db := map[string]makeEdges{}
+	for _, m := range makeDatabaseRule.FindAllStringSubmatch(out, -1) {
+		needs, orderOnly, _ := strings.Cut(m[2], "|")
+		db[m[1]] = makeEdges{strings.Fields(needs), strings.Fields(orderOnly)}
+	}
+	return db
+}
+
+// before returns every target make finishes before it starts target.
+func before(db map[string]makeEdges, target string) map[string]bool {
+	done := map[string]bool{}
+	var walk func(t string)
+	walk = func(t string) {
+		for _, p := range slices.Concat(db[t].needs, db[t].orderOnly) {
+			if !done[p] {
+				done[p] = true
+				walk(p)
+			}
+		}
+	}
+	walk(target)
+	return done
+}
+
+// startOrderProblems reports each target of goal that make -j may start before
+// the cleanup is done or before images is, and each that waits for a suite it
+// does not need. The cleanup takes down the stack of a running suite.
+func startOrderProblems(db map[string]makeEdges, goal, images string) []string {
+	const cleanup = "clean-test-containers"
+	all := before(db, goal)
+	var problems []string
+	for _, t := range append([]string{cleanup, images}, db[goal].needs...) {
+		if !all[t] {
+			problems = append(problems, fmt.Sprintf("%s: does not run %s", goal, t))
+		}
+	}
+	for _, t := range slices.Sorted(maps.Keys(all)) {
+		if t == cleanup {
+			continue
+		}
+		first := before(db, t)
+		if !first[cleanup] {
+			problems = append(problems, fmt.Sprintf("%s: %s may start before %s is done", goal, t, cleanup))
+		}
+		if t != images && !first[images] {
+			problems = append(problems, fmt.Sprintf("%s: %s may start before %s is done", goal, t, images))
+		}
+		for _, p := range db[t].orderOnly {
+			if p != cleanup && p != images {
+				problems = append(problems, fmt.Sprintf("%s: %s waits for %s", goal, t, p))
+			}
+		}
+	}
+	return problems
+}
+
+// readMakeDatabase returns the rules make has when it is asked for goal. It
+// runs no recipe: -q stops at the first target that is out of date.
+func readMakeDatabase(t *testing.T, goal string) map[string]makeEdges {
+	t.Helper()
+	env := append(os.Environ(), "MAKEFLAGS=", "MFLAGS=", "MAKELEVEL=")
+	out, err := runMakeReal(t, env, "-p", "-q", goal)
+	db := makeDatabase(out)
+	if _, ok := db[goal]; !ok {
+		t.Fatalf("make -pq %s printed no rule for it: %v", goal, err)
+	}
+	return db
+}
+
+func TestIntegrationSuitesStartAfterTheCleanup(t *testing.T) {
+	goals := map[string]string{"integration-test": "integration-images"}
+	for _, n := range wantShards {
+		goals["integration-test-shard-"+n] = "integration-images-pull"
+	}
+	for goal, images := range goals {
+		t.Run(goal, func(t *testing.T) {
+			t.Parallel()
+			for _, p := range startOrderProblems(readMakeDatabase(t, goal), goal, images) {
+				t.Error(p)
+			}
+		})
+	}
+	// A suite asked for alone neither cleans up nor waits for the images.
+	t.Run("suite alone", func(t *testing.T) {
+		t.Parallel()
+		db := readMakeDatabase(t, "integration-test-cli")
+		full := before(db, "integration-test")
+		if !full["integration-test-storage-file"] {
+			t.Fatalf("integration-test runs %q, want integration-test-storage-file among them", slices.Sorted(maps.Keys(full)))
+		}
+		for suite := range full {
+			if first := before(db, suite); first["clean-test-containers"] || first["integration-images"] || first["integration-images-pull"] {
+				t.Errorf("%s alone runs %q first", suite, slices.Sorted(maps.Keys(first)))
+			}
+		}
+	})
+}
+
+func TestStartOrderProblems_CanFail(t *testing.T) {
+	const goal = "g: clean-test-containers images a b\n"
+	for name, c := range map[string]struct {
+		rules string
+		want  []string
+	}{
+		"ordered": {"images: | clean-test-containers\na: c | images\nb: | clean-test-containers images\nc: | images\n", nil},
+		"siblings": {"images:\na:\nb: | clean-test-containers images\n", []string{
+			"g: a may start before clean-test-containers is done", "g: a may start before images is done",
+			"g: images may start before clean-test-containers is done"}},
+		"part of a suite": {"images: | clean-test-containers\na: c | images\nb: | images\nc:\n", []string{
+			"g: c may start before clean-test-containers is done", "g: c may start before images is done"}},
+		"suites in a row": {"images: | clean-test-containers\na: | images\nb: | images a\n", []string{"g: b waits for a"}},
+	} {
+		if got := startOrderProblems(makeDatabase(goal+"clean-test-containers:\n"+c.rules), "g", "images"); !slices.Equal(got, c.want) {
+			t.Errorf("%s: problems %q, want %q", name, got, c.want)
+		}
+	}
+	if got := startOrderProblems(makeDatabase("g: a\na:\n"), "g", "images"); !slices.Contains(got, "g: does not run clean-test-containers") {
+		t.Errorf("no cleanup: problems %q", got)
+	}
+}
+
 // sharedProject is the one compose project suites may share: they exec in its
 // running devcontainer, and none of them takes it down.
 const sharedProject = "devcontainer"
