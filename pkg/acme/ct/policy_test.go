@@ -1356,6 +1356,15 @@ func TestSubmit_TooFewOperators(t *testing.T) {
 			assert.Equal(t, logs[0].URL, submission.Failures[0].LogURL)
 			assert.Equal(t, logs[1].URL, submission.Failures[1].LogURL)
 
+			var failure *CTSubmissionError
+			require.ErrorAs(t, err, &failure)
+			failures := logFailures(t, err)
+			assert.Len(t, failures, 2)
+			assert.Contains(t, failures, logs[0].URL)
+			assert.Contains(t, failures, logs[1].URL)
+			assert.ErrorContains(t, err, logs[0].Name)
+			assert.ErrorContains(t, err, logs[1].Name)
+
 			for _, got := range []error{err, submission.Failures[0], submission.Failures[1]} {
 				var violation *PolicyViolationError
 				require.ErrorAs(t, got, &violation)
@@ -1417,6 +1426,34 @@ func TestSubmit_Limits(t *testing.T) {
 		assert.Len(t, submission.SCTs, 3)
 		require.Len(t, submission.Failures, 1)
 		assert.Equal(t, logs[0].URL, submission.Failures[0].LogURL)
+		assert.ErrorIs(t, submission.Failures[0], context.DeadlineExceeded)
+	})
+
+	t.Run("SCT returned after the submission timeout", func(t *testing.T) {
+		logs := createTestLogGroups(t)
+		policy, err := NewCTPolicy(PolicyConfig{
+			MinSCTs:           4,
+			MinOperators:      4,
+			SubmissionTimeout: 50 * time.Millisecond,
+			LogGroups:         logs,
+		}, submitterFunc(func(ctx context.Context, log LogGroup) (*SignedCertificateTimestamp, error) {
+			if log.URL == logs[0].URL {
+				<-ctx.Done()
+			}
+			sct := createTestSCT(1)
+			return &sct, nil
+		}))
+		require.NoError(t, err)
+
+		submission, err := policy.Submit(context.Background(), []byte("precert"), nil, expiry)
+		var violation *PolicyViolationError
+		require.ErrorAs(t, err, &violation)
+		assert.Equal(t, NewPolicyViolationError("SCTs", 3, 4), violation)
+		require.NotNil(t, submission)
+		assert.Len(t, submission.SCTs, 3)
+		require.Len(t, submission.Failures, 1)
+		assert.Equal(t, logs[0].URL, submission.Failures[0].LogURL)
+		assert.ErrorIs(t, submission.Failures[0], ErrCTSubmissionTimeout)
 		assert.ErrorIs(t, submission.Failures[0], context.DeadlineExceeded)
 	})
 

@@ -26,6 +26,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"strings"
 	"time"
@@ -301,10 +302,12 @@ func wrapOperationError(fallback error, detail string, err error) error {
 }
 
 // Sign signs data using the specified key.
-// For Ed25519 keys, pure signing is used (no pre-hashing).
+// For Ed25519 keys, pure signing is used (no pre-hashing); a phone key refuses
+// a request that names a hash.
 // For RSA keys, PKCS#1 v1.5 padding is used unless the request selects
 // RSA-PSS. For ECDSA keys, the signature is ASN.1 DER on every backend; a
-// backend's reply in another encoding is refused with ErrSignatureEncoding.
+// backend's reply in another encoding is refused with ErrSignatureEncoding,
+// as is a signer that reports no public key with a usable curve.
 // The data is hashed with the specified hash algorithm before signing,
 // unless the request's Hash is the "NONE" sentinel or DataIsDigest is set, in
 // which case the caller-supplied bytes are signed directly (PKCS#11's raw
@@ -654,11 +657,36 @@ func pinnedSigner(ctx context.Context, b Backend, attrs *types.KeyAttributes, re
 	return signer, nil
 }
 
+// signHashedMessage signs msg, whose digest under the hash opts names is
+// digest. A crypto.MessageSigner (a phone key) hashes the message itself and
+// cannot sign a digest, so it gets msg; every other signer gets digest.
+func signHashedMessage(signer crypto.Signer, random io.Reader, msg, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	if ms, ok := signer.(crypto.MessageSigner); ok {
+		return ms.SignMessage(random, msg, opts)
+	}
+	return signer.Sign(random, digest, opts)
+}
+
+// signEd25519Message signs msg with an Ed25519 key. requested is the hash the
+// caller named, zero for none. A crypto.MessageSigner (a phone key) is told
+// it and refuses one it cannot apply. Every other signer gets
+// crypto.Hash(0), and a named hash does not apply: Go's ed25519.PrivateKey
+// would read crypto.SHA512 as Ed25519ph, which only pre_hash selects.
+func signEd25519Message(signer crypto.Signer, random io.Reader, msg []byte, requested crypto.Hash) ([]byte, error) {
+	if ms, ok := signer.(crypto.MessageSigner); ok {
+		return ms.SignMessage(random, msg, requested)
+	}
+	return signer.Sign(random, msg, crypto.Hash(0))
+}
+
 // signWithSigner signs req's data with signer, which holds the key attrs
-// describes. See Sign.
+// describes; checkSignerFamily refuses a signer of another family. See Sign.
 func signWithSigner(signer crypto.Signer, attrs *types.KeyAttributes, req *transport.SignRequest) (*transport.SignResponse, error) {
 	isPSS, err := parseSignaturePadding(req.Padding, attrs.KeyAlgorithm)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkSignerFamily(attrs, signer.Public()); err != nil {
 		return nil, err
 	}
 
@@ -679,7 +707,13 @@ func signWithSigner(signer crypto.Signer, attrs *types.KeyAttributes, req *trans
 				Algorithm: algorithmString(attrs),
 			}, nil
 		}
-		sig, signErr := signer.Sign(rand.Reader, req.Data, crypto.Hash(0))
+		var requested crypto.Hash
+		if _, ok := signer.(crypto.MessageSigner); ok && req.Hash != "" {
+			if requested, err = ResolveHash(req.Hash); err != nil {
+				return nil, err
+			}
+		}
+		sig, signErr := signEd25519Message(signer, rand.Reader, req.Data, requested)
 		if signErr != nil {
 			return nil, wrapOperationError(ErrSigningFailed, "", signErr)
 		}
@@ -730,7 +764,8 @@ func signWithSigner(signer crypto.Signer, attrs *types.KeyAttributes, req *trans
 	// 9.1) while taking an already-hashed input (PKCS#11 v3.2 section 6.1.15),
 	// so naming the hash cannot by itself mean "hash the data".
 	digest := req.Data
-	if h != 0 && !req.DataIsDigest {
+	hasMessage := h != 0 && !req.DataIsDigest
+	if hasMessage {
 		hasher := h.New()
 		hasher.Write(req.Data)
 		digest = hasher.Sum(nil)
@@ -770,7 +805,12 @@ func signWithSigner(signer crypto.Signer, attrs *types.KeyAttributes, req *trans
 		opts = &rsa.PSSOptions{Hash: h, SaltLength: req.SaltLength}
 	}
 
-	sig, err := signer.Sign(rand.Reader, digest, opts)
+	var sig []byte
+	if hasMessage {
+		sig, err = signHashedMessage(signer, rand.Reader, req.Data, digest, opts)
+	} else {
+		sig, err = signer.Sign(rand.Reader, digest, opts)
+	}
 	if err != nil {
 		return nil, wrapOperationError(ErrSigningFailed, "", err)
 	}
@@ -790,16 +830,86 @@ func signWithSigner(signer crypto.Signer, attrs *types.KeyAttributes, req *trans
 	return resp, nil
 }
 
+// checkSignerFamily refuses, before anything is signed, a signer whose public
+// key is of another family than the one attrs list: a backend lists attributes
+// apart from the key its signer resolves, and the listed family selects both
+// how the data is signed and the algorithm the response names. The refusal is
+// keyversion.ErrVersionConflict, as for a pinned scheme (checkPinnedKey).
+//
+// A key listed as ECDSA needs more, a public key that names its curve order,
+// and is refused with ErrSignatureEncoding without one: no reply of that
+// signer could pass checkECDSASignatureEncoding. An ECDSA key listed as RSA is
+// not refused here: it signs the same digest and its reply goes through that
+// check too. For any other listing, a public key of a type not known here (nil
+// included) names no other family and passes, as does every key whose
+// attributes list no family.
+func checkSignerFamily(attrs *types.KeyAttributes, public crypto.PublicKey) error {
+	const familyMLDSA = "ML-DSA"
+	listed := attrs.KeyAlgorithm.String()
+	switch {
+	case isMLDSAKey(attrs, nil):
+		listed = familyMLDSA
+	case attrs.KeyAlgorithm == x509.ECDSA:
+		if _, err := ecdsaCurveOrder(public); err != nil {
+			return &ErrOperationWrap{Sentinel: ErrSigningFailed, Err: err}
+		}
+		return nil
+	case attrs.KeyAlgorithm == x509.UnknownPublicKeyAlgorithm:
+		return nil
+	}
+
+	var held string
+	switch public.(type) {
+	case *ecdsa.PublicKey:
+		if listed == x509.RSA.String() {
+			return nil
+		}
+		held = x509.ECDSA.String()
+	case *rsa.PublicKey:
+		held = x509.RSA.String()
+	case ed25519.PublicKey:
+		held = x509.Ed25519.String()
+	case *mldsa.PublicKey, mldsaPublicKey:
+		held = familyMLDSA
+	default:
+		return nil
+	}
+	if held != listed {
+		return &ErrOperationWrap{Sentinel: keyversion.ErrVersionConflict, Detail: fmt.Sprintf("the key is listed as %s, the signer holds an %s key", listed, held)}
+	}
+	return nil
+}
+
+// ecdsaCurveOrder is the order n of the curve public is on. It refuses, with
+// ErrSignatureEncoding, a key that is not ECDSA, is nil or names no curve
+// order: r and s of a signature by it have no upper bound to be checked
+// against.
+func ecdsaCurveOrder(public crypto.PublicKey) (*big.Int, error) {
+	if pub, ok := public.(*ecdsa.PublicKey); ok && pub != nil && pub.Curve != nil {
+		if params := pub.Params(); params != nil && params.N != nil {
+			return params.N, nil
+		}
+	}
+	return nil, &ErrOperationWrap{
+		Sentinel: ErrSignatureEncoding,
+		Detail:   fmt.Sprintf("the signer's public key (%T) names no ECDSA curve order to check r and s against", public),
+	}
+}
+
 // checkECDSASignatureEncoding refuses an ECDSA signature that is not the DER
 // form of Ecdsa-Sig-Value (RFC 3279 section 2.2.3): one SEQUENCE of exactly two
 // INTEGERs with nothing after it, r and s each in [1, n-1] for the key's curve.
 // It converts nothing: a raw r || s names no encoding of its own, so a backend
-// whose device answers that way converts it in its own signer. A key that is
-// not ECDSA passes.
+// whose device answers that way converts it in its own signer. A signature is
+// ECDSA when alg or the type of public says so; one whose public key names no
+// curve order is refused (ecdsaCurveOrder), and any other signature passes.
 func checkECDSASignatureEncoding(sig []byte, alg x509.PublicKeyAlgorithm, public crypto.PublicKey) error {
-	pub, isECDSA := public.(*ecdsa.PublicKey)
-	if !isECDSA && alg != x509.ECDSA {
+	if _, isECDSA := public.(*ecdsa.PublicKey); !isECDSA && alg != x509.ECDSA {
 		return nil
+	}
+	n, err := ecdsaCurveOrder(public)
+	if err != nil {
+		return err
 	}
 
 	var inner cryptobyte.String
@@ -812,13 +922,7 @@ func checkECDSASignatureEncoding(sig []byte, alg x509.PublicKeyAlgorithm, public
 			Detail:   fmt.Sprintf("the backend's %d-byte reply is not a SEQUENCE of r and s", len(sig)),
 		}
 	}
-
-	inRange := r.Sign() > 0 && s.Sign() > 0
-	if inRange && pub != nil && pub.Curve != nil {
-		n := pub.Curve.Params().N
-		inRange = r.Cmp(n) < 0 && s.Cmp(n) < 0
-	}
-	if !inRange {
+	if r.Sign() <= 0 || s.Sign() <= 0 || r.Cmp(n) >= 0 || s.Cmp(n) >= 0 {
 		return &ErrOperationWrap{Sentinel: ErrSignatureEncoding, Detail: "r or s is outside [1, n-1]"}
 	}
 	return nil
@@ -990,7 +1094,7 @@ func (s *XKMSService) Verify(ctx context.Context, req *transport.VerifyRequest) 
 // admission as it always has.
 func (s *XKMSService) verifyRefusal(ctx context.Context, k *versionedKey, req *transport.VerifyRequest) error {
 	operator, tenant, err := s.enforcedCryptoPolicies(ctx)
-	if err != nil || !cryptoagility.ListsUse(cryptoagility.UseSignedDocument, operator, tenant) {
+	if err != nil || !cryptoagility.ListsUse(cryptoagility.UseKeyServiceSignature, operator, tenant) {
 		return nil
 	}
 	versions, err := k.trialVersions(req.KeyVersion)

@@ -34,7 +34,7 @@ import (
 // The CA issues an EK certificate only after the device proved it holds the
 // EK's private half: a TPM2_MakeCredential challenge against the EK, which
 // only that TPM can answer with TPM2_ActivateCredential (TCG EK Credential
-// Profile v2.6 §2.2, TCG DevID v1.10 §6.1.2). endorse-01's identifier is the
+// Profile v2.7 §2.2, TCG DevID v1.10 §6.1.2). endorse-01's identifier is the
 // EK itself, not an address, so the server never dials the device; the
 // exchange runs over two client POSTs to the challenge URL:
 //
