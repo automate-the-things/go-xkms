@@ -183,7 +183,7 @@ func TestWriteCertToNVRAM_IndexRejectsEmptyPasswordWrite(t *testing.T) {
 }
 
 // TestProvisionEKCert_ECCEKLandsAtECCIndex: an ECC P-256 EK's certificate is
-// written at 0x01C0000A (TCG EK Credential Profile v2.1 §2.2.1.4), not at the
+// written at 0x01C0000A (TCG EK Credential Profile v2.7 §2.2.2), not at the
 // configured RSA default, and under the owner hierarchy (Part 3 §31.3.1).
 func TestProvisionEKCert_ECCEKLandsAtECCIndex(t *testing.T) {
 	soPIN := []byte("so-pin-1725-ecc-ek")

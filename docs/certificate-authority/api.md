@@ -94,10 +94,39 @@ a tenant with `ca.ErrTenantRequired`. See
 
 ### TCG enrollment (`TCGCAService`)
 
+No API surface issues an EK certificate (go-xkms#2876).
+The REST route `POST /api/v1/ca/tcg/ek`, the gRPC method
+`KeystoreService/IssueEKCertificate`, the MCP tool derived from it
+(`xkms_v1_KeystoreService_IssueEKCertificate`, internally
+`xkms.ca.tcg.issue-ek`), the `xkmsctl ca tcg issue-ek` command and the SDK's `IssueEKCertificate`
+were removed with no backward compatibility: the route answers 404, the RPC
+`Unimplemented`, and MCP `tools/list` omits the tool and `tools/call` answers
+`-32602` (invalid params, "tool not found"), as for any unknown tool. They already
+refused every call (go-xkms#2875), because the request carried no completed
+credential activation, which the CA requires before it issues an EK
+certificate (TCG EK Credential Profile v2.7 §2.2). EK certificates come only from
+ACME `endorse-01` (see [`acme-issuance`](../acme-issuance/engineering.md)) and
+from two in-process Go paths, one for a TPM and one for a vTPM:
+
+- **A TPM: `CA.IssueEKCertificate`.** It takes the single-use token
+  `CA.CompleteEKActivation` returns once the device has answered the
+  credential challenge of `CA.BeginEKActivation` with
+  TPM2_ActivateCredential. A token that is missing, spent or expired is
+  refused with `ca.ErrTCGEKActivationRequired`, and one minted for another EK
+  or tenant with `ca.ErrTCGEKActivationMismatch`. ACME `endorse-01` issues
+  through this same call.
+- **A vTPM: `CA.NewVTPMEKIssuer`, then `Begin` and `Complete`.** `Begin`
+  requires a fresh, affirming boot-layer attestation result for the vTPM's
+  host in the request's tenant, and returns two credential challenges, one to
+  the vTPM EK and one to the host TPM's EK. `Complete` requires the secrets
+  both TPMs recovered with TPM2_ActivateCredential and checks the host's
+  result again before it issues. The certificate always carries the virtual
+  TPM policy (`evidence.OIDVirtualTPMPolicy`), so it cannot pass for a
+  platform TPM's.
+
 | Capability | REST | gRPC / Unix | QUIC | MCP | Embedded | Auth / permission |
 |---|---|---|---|---|---|---|
-| Issue EK certificate from a bare public key: refused on every call, because the request carries neither the TPM description (manufacturer, model, firmware version, specification) nor an EK credential-activation token (go-xkms#2875). EK certificates are issued through ACME endorse-01, which runs the activation | `POST /api/v1/ca/tcg/ek` | `IssueEKCertificate` | same as REST | `xkms.ca.tcg.issue-ek` | `IssueEKCertificate` | `certs:issue` |
-| Issue AK certificate from a bare public key: disabled, because a public key is no TPM-residency proof (go-xkms#3013, #3140). No listener serves it, so it is answered as an unknown method on every transport, whatever the caller's permissions | `POST /api/v1/ca/tcg/ak` is not registered: 404 or 405, as any absent route | `IssueAKCertificate` is declared in xkms.v1 but not registered: `Unimplemented`, as an unknown RPC | same as REST | not offered | `IssueAKCertificate` returns `transport.ErrMethodNotFound`, connected or not | — |
+| Issue AK certificate from a bare public key: disabled, because a public key is no TPM-residency proof (go-xkms#3013, #3140). No listener serves it, so it is answered as an unknown method on every transport, whatever the caller's permissions. Use the two device enrollment calls below | `POST /api/v1/ca/tcg/ak` is not registered: 404 or 405, as any absent route | `IssueAKCertificate` is declared in xkms.v1 but not registered: `Unimplemented`, as an unknown RPC | same as REST | not offered | `IssueAKCertificate` returns `transport.ErrMethodNotFound`, connected or not | — |
 | Issue AK certificate after credential activation against a verified EK | **MISSING** | **MISSING** | **MISSING** | **MISSING** | **MISSING** — in process only, `(*ca.CA).BeginAKActivation` then `CompleteAKActivation` (`pkg/ca/tcg_ak_activation.go`) | — |
 | Sign TCG CSR | `POST /api/v1/ca/tcg/sign-csr` | `SignTCGCSR` | same as REST | `xkms.ca.tcg.sign-csr` | `SignTCGCSR` | `certs:issue` |
 | Enroll device (returns an activation challenge, no certificate) | `POST /api/v1/ca/tcg/enroll` | `EnrollDevice` | same as REST | `xkms.ca.tcg.enroll` | `EnrollDevice` | `certs:issue` |
@@ -108,7 +137,10 @@ A generic issuance request (`IssueCertificate`, `SignCSR` and their REST,
 gRPC and MCP forms) that selects the `tcg-ak` or `tcg-iak` profile, by name
 or by any registry alias for either, is refused with 403 / `PermissionDenied`
 / `ca.ErrAKProfileRefused` before any key is generated: AK and IAK
-certificates are issued only by device enrollment.
+certificates are issued only by device enrollment. One that selects the
+`tcg-ek` profile, by name or alias, is refused the same way with
+`ca.ErrEKProfileRefused`: EK certificates come only from the paths
+named above.
 
 Device enrollment takes two calls. `EnrollDevice` returns `enrollment_id`,
 `credential_blob` and `encrypted_secret` (TPM2_MakeCredential output) and
@@ -286,7 +318,8 @@ that enrols fleet agents. `user` needs nothing beyond the route's gate.
 
 ### Key binding is in-process only
 
-The `code-signing` profile is issuable on every transport: its CSR checks
+The `code-signing` and `document-signing` profiles are issuable on every
+transport: their CSR checks
 (`ErrSubjectNotCommonNameOnly`, `ErrSubjectAltNameNotPermitted`,
 `ErrCARequestNotPermitted`, `ErrKeyUsageNotPermitted`,
 `ErrExtKeyUsageNotPermitted`) run on the CSR alone. Binding the certificate to

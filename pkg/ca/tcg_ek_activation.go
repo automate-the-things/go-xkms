@@ -37,7 +37,7 @@ var (
 	// ErrTCGEKActivationRequired is returned when IssueEKCertificate is
 	// called without an activation token, or with one this CA never minted,
 	// already spent or let expire. The CA never signs an endorsement key on
-	// its public key alone (TCG EK Credential Profile v2.6 §2.2).
+	// its public key alone (TCG EK Credential Profile v2.7 §2.2).
 	ErrTCGEKActivationRequired = errors.New("ca: EK certificate issuance requires a completed credential activation")
 
 	// ErrTCGEKActivationMismatch is returned when the activation token was

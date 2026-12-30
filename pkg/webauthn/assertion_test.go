@@ -383,6 +383,36 @@ func TestVerifyAssertion_Failures(t *testing.T) {
 				assert.Equal(t, uint32(0), e.Received)
 			},
 		},
+		{
+			name: "client data that does not parse",
+			build: func(t *testing.T) *AssertionVerification {
+				m, _ := NewMockAuthenticator("example.com")
+				a := signedAssertion(t, m, "webauthn.get", challenge, assertionOrigin)
+				a.Raw.AssertionResponse.ClientDataJSON = []byte("{")
+				return &AssertionVerification{Challenge: challenge, Credential: storedCredentialFor(t, m, 0), Assertion: a}
+			},
+			check: func(t *testing.T, err error) {
+				var e *AssertionClientDataError
+				require.ErrorAs(t, err, &e)
+				assert.ErrorIs(t, err, ErrVerificationFailed)
+				assert.Error(t, e.Unwrap())
+			},
+		},
+		{
+			name: "authenticator data that does not parse",
+			build: func(t *testing.T) *AssertionVerification {
+				m, _ := NewMockAuthenticator("example.com")
+				a := signedAssertion(t, m, "webauthn.get", challenge, assertionOrigin)
+				a.Raw.AssertionResponse.AuthenticatorData = []byte{1, 2, 3}
+				return &AssertionVerification{Challenge: challenge, Credential: storedCredentialFor(t, m, 0), Assertion: a}
+			},
+			check: func(t *testing.T, err error) {
+				var e *AssertionAuthenticatorDataError
+				require.ErrorAs(t, err, &e)
+				assert.ErrorIs(t, err, ErrVerificationFailed)
+				assert.Error(t, e.Unwrap())
+			},
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

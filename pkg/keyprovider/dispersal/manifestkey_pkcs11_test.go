@@ -68,9 +68,10 @@ func TestSoftwareTokenRefused(t *testing.T) {
 
 	custody, err := b.KeyCustody(t.Context(), attrs)
 	require.NoError(t, err)
-	require.Equal(t, types.KeyCustodySoftwareNonExportable, custody)
+	require.Equal(t, types.StorageSoftware, custody.StorageClass)
+	require.Equal(t, types.KeyNonExportable, custody.Exportability)
 
-	mk, err := NewBackendManifestKey(t.Context(), b, attrs, pub)
+	mk, err := NewBackendManifestKey(t.Context(), b, attrs, pub, measuredCustody(pub))
 	require.ErrorIs(t, err, ErrNotHardwareBacked)
 	require.Nil(t, mk)
 }
