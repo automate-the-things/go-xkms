@@ -28,6 +28,7 @@ import (
 
 	"cloud.google.com/go/kms/apiv1/kmspb"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/backend/importtoken"
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/wrapping"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -227,6 +228,9 @@ func (b *Backend) ImportKey(ctx context.Context, attrs *types.KeyAttributes, wra
 		return &errs.Wrapped{Msg: "failed to import crypto key version", Err: err}
 	}
 
+	// The key version exists in Cloud KMS from here on, and a repeated import
+	// would add a second one, so each failure below is marked as spent.
+	//
 	// Store metadata about the imported key
 	metadata := map[string]interface{}{
 		"key_name":      keyVersion.Name,
@@ -241,12 +245,12 @@ func (b *Backend) ImportKey(ctx context.Context, attrs *types.KeyAttributes, wra
 
 	metadataBytes, err := json.Marshal(metadata)
 	if err != nil {
-		return &errs.Wrapped{Msg: "failed to marshal metadata", Err: err}
+		return &importtoken.SpentError{Err: &errs.Wrapped{Msg: "failed to marshal metadata", Err: err}}
 	}
 
 	if b.config.KeyStorage != nil {
 		if err := storage.SaveKey(ctx, b.config.KeyStorage, attrs.CN, metadataBytes); err != nil {
-			return &errs.Wrapped{Msg: "failed to save metadata", Err: err}
+			return &importtoken.SpentError{Err: &errs.Wrapped{Msg: "failed to save metadata", Err: err}}
 		}
 	}
 

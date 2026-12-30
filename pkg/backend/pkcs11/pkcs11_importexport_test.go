@@ -30,6 +30,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/backend/importtoken"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/miekg/pkcs11"
@@ -1418,6 +1419,8 @@ func TestImportKey_RollsBackWhenMetadataCannotBeStored(t *testing.T) {
 	err = b.ImportKey(ctx, attrs, wrapped)
 	require.Error(t, err)
 	assert.ErrorIs(t, err, errStorageUnavailable, "the underlying cause must survive")
+	var spent *importtoken.SpentError
+	assert.False(t, errors.As(err, &spent), "a rolled back import can be repeated")
 
 	session := openIntrospectionSession(t, b)
 	handles := findAllObjects(t, b, session, []*pkcs11.Attribute{
@@ -2119,4 +2122,44 @@ func TestGenerateWrappingKeyPairPublicKeyAttributes(t *testing.T) {
 	assert.True(t, flags[0], "CKA_WRAP must be true: C_WrapKey requires it (PKCS#11 3.2 §5.18.3)")
 	assert.True(t, flags[1], "CKA_ENCRYPT should be true for the public key")
 	assert.True(t, flags[2], "CKA_VERIFY should be true for the public key")
+}
+
+// hookedKeyStorage is a storage.Backend whose Put runs onPut and returns its
+// result.
+type hookedKeyStorage struct {
+	storage.Backend
+	onPut func() error
+}
+
+func (s *hookedKeyStorage) Put(context.Context, string, []byte) error { return s.onPut() }
+
+// TestImportKey_FailedRollbackMarksTheImportSpent checks an import whose
+// metadata cannot be saved and whose rollback fails: the key may still be on
+// the token, so the import must not be repeated. The test makes the rollback
+// fail by destroying the key first.
+func TestImportKey_FailedRollbackMarksTheImportSpent(t *testing.T) {
+	b := newProvisionedBackend(t, "importexport-spent")
+	ctx := context.Background()
+	attrs := aesAttributes("rollback-refused", false)
+
+	params, err := b.GetImportParameters(ctx, attrs, tokenHybridAlgorithm)
+	require.NoError(t, err)
+	wrapped := wrapAsKeyOwner(t, b, randomAESKey(t), params)
+
+	b.config.KeyStorage = &hookedKeyStorage{Backend: storage.New(), onPut: func() error {
+		session := openWritableSession(t, b)
+		handles := findAllObjects(t, b, session, []*pkcs11.Attribute{
+			pkcs11.NewAttribute(pkcs11.CKA_CLASS, pkcs11.CKO_SECRET_KEY),
+			pkcs11.NewAttribute(pkcs11.CKA_ID, []byte(createKeyID(attrs))),
+		})
+		require.Len(t, handles, 1)
+		require.NoError(t, b.p11ctx.DestroyObject(session, handles[0]))
+		return errStorageUnavailable
+	}}
+
+	err = b.ImportKey(ctx, attrs, wrapped)
+	var spent *importtoken.SpentError
+	require.ErrorAs(t, err, &spent)
+	assert.ErrorIs(t, err, errStorageUnavailable, "the first cause must survive")
+	assert.ErrorIs(t, err, ErrImportRollbackFailed)
 }
