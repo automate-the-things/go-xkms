@@ -340,6 +340,13 @@ func verifyChainOver(stmt *AttestationStatement, anchors []*x509.Certificate, no
 // attestation gate. A leaf carrying a trusted-firmware claims set is refused
 // with dice.ErrLayerReferenceNotFound: its layers are appraised only by
 // Verify, against references.
+//
+// A DICE statement is verified by dice.Verify over the anchors its chain
+// verified to: the device keys are ECDSA P-256, the leaf's claims set answers
+// opts.ExpectedNonce, and a version-2 set passes its rules. The nonce is
+// required, so a DICE statement without one is dice.ErrNonceRequired. The
+// operational state the chain declares is not judged here. Other formats do
+// not read ExpectedNonce.
 func (v *Verifier) VerifyChainAnchored(stmt *AttestationStatement, opts *VerifyOptions) error {
 	if stmt == nil {
 		return ErrNilStatement
@@ -364,7 +371,8 @@ func (v *Verifier) VerifyChainAnchored(stmt *AttestationStatement, opts *VerifyO
 	if err := verifyChainStructureOver(stmt, anchors, now); err != nil {
 		return err
 	}
-	if _, err := verifyChainOver(stmt, anchors, now); err != nil {
+	paths, err := verifyChainOver(stmt, anchors, now)
+	if err != nil {
 		return err
 	}
 	// Anchoring appraises no layers: a trusted-firmware set is always
@@ -377,7 +385,36 @@ func (v *Verifier) VerifyChainAnchored(stmt *AttestationStatement, opts *VerifyO
 	if tfw {
 		return &errs.Detail{Err: dice.ErrLayerReferenceNotFound, Detail: "the dice leaf carries a trusted-firmware claims set, which chain anchoring does not appraise"}
 	}
-	return nil
+	if Normalize(stmt.Format) != FormatDICE {
+		return nil
+	}
+	// This gate does not judge operational state: every flag is permitted.
+	diceOpts := &dice.VerifyOptions{
+		TrustedRoots: pathAnchors(paths),
+		CurrentTime:  now,
+		PermittedFlags: dice.OperationalFlags{
+			NotConfigured: true,
+			NotSecure:     true,
+			Recovery:      true,
+			Debug:         true,
+		},
+	}
+	if opts != nil {
+		diceOpts.ExpectedNonce = opts.ExpectedNonce
+	}
+	_, err = dice.Verify(withPathCertificates(stmt.CertificateChain, paths), diceOpts)
+	return err
+}
+
+// pathAnchors is a pool of the anchors the verified paths end in.
+func pathAnchors(paths [][]*x509.Certificate) *x509.CertPool {
+	roots := x509.NewCertPool()
+	for _, path := range paths {
+		if len(path) > 0 {
+			roots.AddCert(path[len(path)-1])
+		}
+	}
+	return roots
 }
 
 // verifyChainStructureOver is verifyChainStructure, except that a DICE alias
@@ -461,7 +498,8 @@ func verifyChainStructure(chain []*x509.Certificate, now time.Time) error {
 // critical DiceTcbInfo every DICE certificate carries (TCG DICE Attestation
 // Architecture r0.23 section 6.1.1: it SHOULD be critical) before marking it
 // handled; crypto/x509 alone refuses that extension, and without a verified
-// path CA m452 leaves the root type unreported.
+// path CA m452 leaves the root type unreported. Its refusal is
+// ErrChainNotAnchored wrapping the dice error.
 //
 // It returns the verified paths, so that a caller reading claims out of the
 // chain can confine itself to the certificates they authenticate.
@@ -475,9 +513,12 @@ func verifyChainAnchoring(chain []*x509.Certificate, anchors []*x509.Certificate
 	var err error
 	if Normalize(format) == FormatDICE {
 		paths, err = dice.VerifyChain(chain, roots, now)
-	} else {
-		paths, err = verifyX509Chain(chain, roots, now)
+		if err != nil {
+			return nil, &errs.Joined{Lead: ErrChainNotAnchored, Cause: err}
+		}
+		return paths, nil
 	}
+	paths, err = verifyX509Chain(chain, roots, now)
 	if err != nil {
 		return nil, &errs.Detail{Err: ErrChainNotAnchored, Detail: fmt.Sprintf("%v", err)}
 	}
@@ -720,14 +761,8 @@ func verifyDICEClaims(stmt *AttestationStatement, paths [][]*x509.Certificate, o
 	// software root is not permitted), one UEID, and the layers appraised
 	// against the references of the model the caller registered the device
 	// as; with none the set is refused, never left unappraised.
-	roots := x509.NewCertPool()
-	for _, path := range paths {
-		if len(path) > 0 {
-			roots.AddCert(path[len(path)-1])
-		}
-	}
 	diceOpts := &dice.VerifyOptions{
-		TrustedRoots:            roots,
+		TrustedRoots:            pathAnchors(paths),
 		ExpectedNonce:           opts.ExpectedNonce,
 		RequireDeviceSignedLeaf: true,
 		LayerReferences:         opts.DICELayerReferences,

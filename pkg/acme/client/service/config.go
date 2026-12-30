@@ -469,6 +469,9 @@ func (c *Config) Validate() error {
 				Reason: "key store is required",
 			}
 		}
+		if err := checkAccountEAB(name, acct.EAB); err != nil {
+			return err
+		}
 	}
 	for name, spec := range c.Certificates {
 		if _, ok := c.Accounts[spec.Account]; !ok {

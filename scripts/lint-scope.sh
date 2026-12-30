@@ -1,16 +1,20 @@
 #!/usr/bin/env bash
 # lint-scope.sh <base> <tip> [nested-module-dir...]
 #
-# The golangci-lint scope of a pull request's diff (go-xkms#2801, owner ruling
-# 1931): what `make lint LINT_BASE=<base>` lints in place of every module. The
+# The golangci-lint and go vet scope of a pull request's diff (go-xkms#2801, owner ruling
+# 1931): what `make lint` and `make vet` check under LINT_BASE=<base> in place
+# of every module. The
 # root module's scope is the unit-test selector's output,
-# scripts/touched-packages.sh (Tenant rulings 1170/1171): each changed package
-# plus its direct importers. This script adds no second package selector; it
+# scripts/touched-packages.sh --with-integration (Tenant rulings 1170/1171):
+# each changed package plus its direct importers, those under
+# test/integration/ included, which the unit-test selection leaves out: vet
+# compiles them. This script adds no second package selector; it
 # only falls back to ALL wherever that output is not a complete lint scope,
 # and names the nested modules a diff reaches. One entry per line, sorted:
 #
 #   ALL             lint every module, as `make lint` does with no LINT_BASE
-#   pkg:<dir>       a root-module package directory the selector printed
+#   pkg:<dir>       a root-module package directory the selector printed, or
+#                   a test/integration/ directory with a changed _test.go file
 #   module:<dir>    a listed nested module (an argument) to lint whole: it
 #                   holds a changed file, or one of its files names the
 #                   import path of a printed root package or of a nested
@@ -23,9 +27,13 @@
 # fails; a changed file is at the top level other than *.md (go.mod, go.sum,
 # .golangci.yml, the Makefile change every package's result); a changed path
 # is a go.mod, go.sum, go.work or .golangci config anywhere; a changed .go
-# file of the root module sits in no directory the selector printed (a
-# test/integration/ or docs/ file, or a file behind tags the selector does not
-# load); the diff cannot be read; or a printed directory holds whitespace.
+# file of the root module is a test/integration/ helper (the selector does not
+# look for its importers) or sits in no directory the selector printed (a
+# docs/ file, or a file behind tags the selector does not load); the diff
+# cannot be read; or a printed directory holds whitespace. A changed _test.go file under test/integration/ is no reason for
+# ALL: no package can import it, so its own directory is all it reaches, and
+# each pass lints that directory when its tags build a file there, which is
+# what the whole-module pass does with it.
 # A changed file under a nested module that is not listed is no lint input
 # (no `make lint` pass reaches it). Exit 2 on a bad argument or revision.
 set -euo pipefail
@@ -75,6 +83,7 @@ fi
 
 mods=()
 root_go=()
+itest_dirs=()
 while IFS= read -r -d '' f; do
 	[ -n "$f" ] || continue
 	case "$f" in
@@ -99,11 +108,14 @@ while IFS= read -r -d '' f; do
 		continue
 	fi
 	case "$f" in
+	test/integration/*_test.go)
+		if [ -f "$f" ]; then itest_dirs+=("$(dirname "$f")"); fi
+		;;
 	*.go) if [ -f "$f" ]; then root_go+=("$f"); fi ;;
 	esac
 done <"$tmp/diff"
 
-if ! sel=$("$here/touched-packages.sh" "$base" "$tip"); then
+if ! sel=$("$here/touched-packages.sh" --with-integration "$base" "$tip"); then
 	all "touched-packages.sh failed"
 fi
 [ "$sel" != ALL ] || all "touched-packages.sh printed ALL"
@@ -115,7 +127,13 @@ while IFS= read -r d; do
 	printed["$d"]=1
 done <<<"$sel"
 for f in ${root_go[@]+"${root_go[@]}"}; do
+	# Its directory may be printed as an importer of another change; its own
+	# importers are not.
+	case "$f" in test/integration/*) all "test/integration helper $f changed" ;; esac
 	[ -n "${printed[$(dirname "$f")]:-}" ] || all "$f is in no package touched-packages.sh printed"
+done
+for d in ${itest_dirs[@]+"${itest_dirs[@]}"}; do
+	case "$d" in *[[:space:]]*) all "package directory [$d] holds whitespace" ;; esac
 done
 
 # A listed nested module that names a printed root package's import path, or
@@ -148,6 +166,9 @@ fi
 	while IFS= read -r d; do
 		[ -z "$d" ] || printf 'pkg:%s\n' "$d"
 	done <<<"$sel"
+	for d in ${itest_dirs[@]+"${itest_dirs[@]}"}; do
+		printf 'pkg:%s\n' "$d"
+	done
 	for m in ${mods[@]+"${mods[@]}"}; do
 		printf 'module:%s\n' "$m"
 	done

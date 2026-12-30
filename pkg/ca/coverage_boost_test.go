@@ -277,6 +277,7 @@ func TestCA_Load_RootCertNotFound(t *testing.T) {
 	ca := &CA{
 		unloggedIssuance: true,
 		keyStore:         backend,
+		keystoreMap:      map[types.StoreType]xkms.Backend{types.StoreSoftware: backend},
 		certStore:        cs,
 		config:           config,
 		revocations:      make(map[string]*RevocationInfo),
@@ -481,7 +482,7 @@ func TestSignatureAlgorithmToName_AllAlgorithms(t *testing.T) {
 		{x509.ECDSAWithSHA384, types.SigECDSAWithSHA384},
 		{x509.ECDSAWithSHA512, types.SigECDSAWithSHA512},
 		{x509.PureEd25519, types.SigEd25519},
-		{x509.UnknownSignatureAlgorithm, types.SigECDSAWithSHA256},
+		{x509.UnknownSignatureAlgorithm, ""},
 	}
 
 	for _, tt := range tests {
