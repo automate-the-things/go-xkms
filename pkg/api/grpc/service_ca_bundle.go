@@ -144,6 +144,9 @@ func (s *Service) GetCABundle(ctx context.Context, req *pb.GetCABundleRequest) (
 	// Get the CA bundle
 	bundlePEM, certs, err := getFilteredCABundle(bundler, filter)
 	if err != nil {
+		if st := unauthenticatedStatus(err); st != nil {
+			return nil, st
+		}
 		return nil, status.Errorf(codes.Internal, "failed to get CA bundle: %v", err)
 	}
 
