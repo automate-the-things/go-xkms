@@ -37,9 +37,9 @@ One call makes two CAs for a cluster: the cluster CA and the front-proxy CA. No 
 
 Delete asks for `ca:update` because go-qrdb has no permission to delete a CA. The unified listener derives one MCP tool from each RPC; the standalone ACME admin server names its MCP methods `admin.createKubernetesClusterCAs` and so on. The Go SDK has the same four calls on its tenant CA client (`sdk/go/acme/client/admin`).
 
-- **Request.** `cluster_name` is 1 to 49 lower-case letters, digits or `-`, beginning and ending with a letter or digit. `validity_years` is 0 to 100; 0 means 5 years. Neither CA outlives the tenant's root. A rotation over REST takes the name from the path, and its body may be empty.
+- **Request.** `cluster_name` is 1 to 49 lower-case letters, digits or `-`, beginning and ending with a letter or digit. `validity_years` is 0 to 100; 0 means 5 years. Neither CA outlives the tenant's root. `key_algorithm` is optional and names the algorithm of both keys as the tenant's other CA requests do, `ECDSA-P384`, `RSA-3072` or `Ed25519` for example. A rotation over REST takes the name from the path, and its body may be empty.
 - **Answer.** `cluster_ca` and `front_proxy_ca` carry each CA's certificate, serial number, validity and status, never its key. `previous` holds the CAs that rotations replaced and that have not expired.
-- **Keys.** Each CA has a P-256 key of its own in the tenant's key backend, so two clusters of one tenant share no CA and refuse each other's certificates.
+- **Keys.** Each CA has a key of its own in the tenant's key backend, so two clusters of one tenant share no CA and refuse each other's certificates. A creation without `key_algorithm` makes ECDSA keys on P-256. A rotation without it keeps the algorithm of the CA each key replaces. In every case the key backend must declare the algorithm and the tenant's crypto policy must allow it before a key is made. Otherwise the call is refused, the cluster's CAs stay as they are and no key is left behind. When the policy no longer allows the algorithm in use, or never allowed P-256, name an allowed one.
 - **Parent.** The tenant's own active root CA issues both. A tenant without one is refused, and so is one whose key backend holds another root than its record names.
 - **Default issuer.** Neither CA is ever the tenant's default issuer, and the call that creates an ordinary intermediate CA refuses their purposes, `kubernetes-cluster` and `kubernetes-front-proxy`.
 - **Rotation.** The old CAs issue until both new ones are active, then issue nothing, and their keys are deleted. The cluster must trust the CAs in `previous` too until the certificates they issued are renewed.
@@ -52,7 +52,7 @@ Delete asks for `ca:update` because go-qrdb has no permission to delete a CA. Th
 | the cluster already has CAs | 409 | `AlreadyExists` | `-32004` |
 | a deletion or another rotation came in between | 409 | `Aborted` | `-32004` |
 | no such cluster, no tenant root CA, or another tenant | 404 | `NotFound` | `-32001` |
-| a malformed name or validity | 400 | `InvalidArgument` | `-32602` |
+| a malformed name or validity, or a key algorithm that is unknown, that the key backend does not make or that the crypto policy does not allow | 400 | `InvalidArgument` | `-32602` |
 
 The embedded client (`pkg/acme/client`) has no issuer signature policy, so it creates and rotates no cluster CAs and says so in its error (`ErrIssuerPolicyNotConfigured`). It does check the issuer of every Kubernetes certificate against its tenant records.
 

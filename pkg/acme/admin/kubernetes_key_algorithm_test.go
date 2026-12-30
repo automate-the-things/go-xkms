@@ -17,11 +17,17 @@ package admin
 import (
 	"context"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/gorilla/mux"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -132,6 +138,44 @@ func TestClusterCA_KeyAlgorithmRefusedByPolicy(t *testing.T) {
 	require.ErrorIs(t, err, errPolicyDown)
 	require.NoError(t, KubernetesClusterRefusal(err))
 	require.Len(t, tenantRecord(t, svc, kubeTenant).IntermediateCAs, 2)
+}
+
+// TestClusterCA_KeyAlgorithmOverREST makes and rotates the CAs of a cluster
+// through the admin API's handlers, on the service and the key backend.
+func TestClusterCA_KeyAlgorithmOverREST(t *testing.T) {
+	f := newInspectionFixture(t)
+	svc := f.replica(t)
+	kubeRoot(t, svc, kubeTenant)
+	h := NewTenantHandlers(svc, slog.New(slog.DiscardHandler))
+	send := func(serve http.HandlerFunc, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, kubernetesClustersURL, strings.NewReader(body))
+		req = mux.SetURLVars(req, map[string]string{"id": kubeTenant, "cluster": "prod"})
+		rec := httptest.NewRecorder()
+		serve(rec, addUserToRequest(req, createAdminUser(kubeTenant)))
+		return rec
+	}
+	answer := func(rec *httptest.ResponseRecorder) *KubernetesClusterCAs {
+		var cas KubernetesClusterCAs
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &cas))
+		return &cas
+	}
+
+	rec := send(h.CreateTenantKubernetesClusterCAs, `{"cluster_name":"prod","key_algorithm":"ECDSA-P384"}`)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body)
+	requireKubeAlgorithm(t, answer(rec), "ECDSA-P-384")
+
+	rec = send(h.RotateTenantKubernetesClusterCAs, "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body)
+	requireKubeAlgorithm(t, answer(rec), "ECDSA-P-384")
+
+	keysBefore := f.keyCount(t)
+	rec = send(h.RotateTenantKubernetesClusterCAs, `{"key_algorithm":"ECDSA-P999"}`)
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body)
+	svc.SetIssuerSignaturePolicy(allowOnly("ECDSA-P-384"))
+	rec = send(h.RotateTenantKubernetesClusterCAs, `{"key_algorithm":"ECDSA-P256"}`)
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body)
+	assert.Contains(t, rec.Body.String(), ErrKubernetesKeyAlgorithmNotAllowed.Error())
+	assert.Equal(t, keysBefore, f.keyCount(t))
 }
 
 // p256Provider is a key backend that declares ECDSA on P-256 alone.

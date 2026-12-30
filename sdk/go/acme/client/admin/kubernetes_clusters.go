@@ -26,6 +26,10 @@ type KubernetesClusterCAsRequest struct {
 	ClusterName string `json:"cluster_name"`
 	// ValidityYears is the validity of the new CAs; 0 leaves it to the server.
 	ValidityYears int `json:"validity_years,omitempty"`
+	// KeyAlgorithm is the algorithm of the new keys, "ECDSA-P-384" for example.
+	// Empty means ECDSA on P-256 for a new cluster, and on a rotation the
+	// algorithm of the CA each key replaces.
+	KeyAlgorithm string `json:"key_algorithm,omitempty"`
 }
 
 // KubernetesCAInfo describes one CA of a Kubernetes cluster.
@@ -52,11 +56,12 @@ type KubernetesClusterCAs struct {
 }
 
 // kubernetesClusterTransportRequest names the tenant and the cluster, and on
-// create and rotate carries the validity.
+// create and rotate carries the validity and the key algorithm.
 type kubernetesClusterTransportRequest struct {
 	TenantID      string `json:"tenantId"`
 	ClusterName   string `json:"cluster_name"`
 	ValidityYears int    `json:"validity_years,omitempty"`
+	KeyAlgorithm  string `json:"key_algorithm,omitempty"`
 }
 
 func (c *tenantCAClient) CreateKubernetesClusterCAs(ctx context.Context, tenantID string, req *KubernetesClusterCAsRequest) (*KubernetesClusterCAs, error) {
@@ -119,5 +124,6 @@ func (c *tenantCAClient) requestKubernetesCluster(ctx context.Context, op, metho
 		TenantID:      tenantID,
 		ClusterName:   req.ClusterName,
 		ValidityYears: req.ValidityYears,
+		KeyAlgorithm:  req.KeyAlgorithm,
 	})
 }

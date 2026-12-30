@@ -52,7 +52,7 @@ func TestKubernetesClusterCAs_OverREST(t *testing.T) {
 
 	ctx := context.Background()
 	ca := admin.NewClient(tr).TenantCA()
-	req := &admin.KubernetesClusterCAsRequest{ClusterName: "prod", ValidityYears: 3}
+	req := &admin.KubernetesClusterCAsRequest{ClusterName: "prod", ValidityYears: 3, KeyAlgorithm: "ECDSA-P384"}
 	const clusters = "/api/v1/tenants/t1/kubernetes/clusters"
 	for want, call := range map[string]func() (*admin.KubernetesClusterCAs, error){
 		"POST " + clusters: func() (*admin.KubernetesClusterCAs, error) {
@@ -78,7 +78,7 @@ func TestKubernetesClusterCAs_OverREST(t *testing.T) {
 				assert.Equal(t, "ca-1", cas.ClusterCA.ID)
 			}
 			if want[:4] == "POST" {
-				assert.JSONEq(t, `{"tenantId":"t1","cluster_name":"prod","validity_years":3}`, body)
+				assert.JSONEq(t, `{"tenantId":"t1","cluster_name":"prod","validity_years":3,"key_algorithm":"ECDSA-P384"}`, body)
 			}
 
 			code = http.StatusNotImplemented

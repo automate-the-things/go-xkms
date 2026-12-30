@@ -671,7 +671,7 @@ Request bodies (`pkg/acme/admin/types.go`):
 | `UpdateTenantStatusRequest` (`:387`) | `status` |
 | `CreateTenantRootCARequest` (`:392`) | `common_name`, `key_algorithm`, `validity_years` |
 | `CreateTenantIntermediateCARequest` (`:399`) | `common_name`, `parent_type` (`global` or `tenant`), `purpose`, `key_algorithm`, `validity_years`, `set_as_default` |
-| `KubernetesClusterCAsRequest` (`kubernetes_types.go`) | `cluster_name`, `validity_years`; see [the CAs of a Kubernetes cluster](../kubernetes-pki/README.md#the-cas-of-a-cluster) |
+| `KubernetesClusterCAsRequest` (`kubernetes_types.go`) | `cluster_name`, `validity_years`, `key_algorithm` (optional); see [the CAs of a Kubernetes cluster](../kubernetes-pki/README.md#the-cas-of-a-cluster) |
 | `CreateEABRequest` | `purpose` — `account-binding` (the default), `endorse-01` or `enroll-01`; anything else is `400` (`tenant_handlers.go:531-541`). An `endorse-01` EAB without `device_info` is accepted with a logged warning (`:544-546`), but endorse-01 then refuses it at the challenge because it names no EK (see [endorse-01 finalize](#endorse-01-finalize)). |
 | `ApproveEndorsementRequest` (`tenant_endorsement.go`) | `request`, the endorsement request the device shows, and `basis`: `endorsed` (the default) or `tofu`, for the EK of a node the caller bootstraps, accepted trust-on-first-use. The caller is recorded as the endorser (or, with `tofu`, as the admin who accepted the EK) of the tenant the route reaches; the answer is `201` with `tenant`, `principal`, `ek_sha256`, `mac`, `basis`, `approved_at`. A request that does not parse, or another `basis`, is `400`, an EK that already has an approval waiting is `409`, and a host with no approval store answers `501`. |
 

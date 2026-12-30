@@ -38,7 +38,7 @@ var kubernetesMCPMethods = map[string]string{
 	"delete": "admin.deleteKubernetesClusterCAs",
 }
 
-const kubernetesMCPParams = `{"tenantId":"t1","cluster_name":"prod","validity_years":3}`
+const kubernetesMCPParams = `{"tenantId":"t1","cluster_name":"prod","validity_years":3,"key_algorithm":"ECDSA-P384"}`
 
 // kubernetesMCPCall sends one JSON-RPC request with params to server.
 func kubernetesMCPCall(t *testing.T, server *MultiProtocolServer, method, params string) MCPResponse {
@@ -66,6 +66,7 @@ func TestMCP_KubernetesClusterCAs_PassesRequestAndAnswer(t *testing.T) {
 			assert.Equal(t, "prod", tenants.kubernetes.cluster)
 			if op == "create" || op == "rotate" {
 				assert.Equal(t, 3, tenants.kubernetes.validityYears)
+				assert.Equal(t, "ECDSA-P384", tenants.kubernetes.keyAlgorithm)
 			}
 			result, ok := resp.Result.(map[string]any)
 			require.True(t, ok, "result = %v", resp.Result)
@@ -95,6 +96,7 @@ func TestMCP_KubernetesClusterCAs_Refusals(t *testing.T) {
 		{admin.ErrKubernetesClusterNotFound, -32001, "Not found"},
 		{admin.ErrTenantRootCANotFound, -32001, "Not found"},
 		{admin.ErrTenantNotFound, -32001, "Not found"},
+		{admin.ErrKubernetesKeyAlgorithmNotAllowed, -32602, "Invalid params"},
 		{caerrors.MalformedError("admin: invalid input - cluster_name: is empty"), -32602, "Invalid params"},
 	}
 	for op, method := range kubernetesMCPMethods {

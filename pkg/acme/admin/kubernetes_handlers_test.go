@@ -43,9 +43,9 @@ type kubernetesRoute struct {
 const kubernetesClustersURL = "/api/v1/tenants/acme-corp/kubernetes/clusters"
 
 var kubernetesRoutes = []kubernetesRoute{
-	{"create", http.MethodPost, kubernetesClustersURL, `{"cluster_name":"prod","validity_years":3}`, http.StatusCreated, (*TenantHandlers).CreateTenantKubernetesClusterCAs},
+	{"create", http.MethodPost, kubernetesClustersURL, `{"cluster_name":"prod","validity_years":3,"key_algorithm":"ECDSA-P384"}`, http.StatusCreated, (*TenantHandlers).CreateTenantKubernetesClusterCAs},
 	{"get", http.MethodGet, kubernetesClustersURL + "/prod", "", http.StatusOK, (*TenantHandlers).GetTenantKubernetesClusterCAs},
-	{"rotate", http.MethodPost, kubernetesClustersURL + "/prod/rotate", `{"validity_years":3}`, http.StatusOK, (*TenantHandlers).RotateTenantKubernetesClusterCAs},
+	{"rotate", http.MethodPost, kubernetesClustersURL + "/prod/rotate", `{"validity_years":3,"key_algorithm":"ECDSA-P384"}`, http.StatusOK, (*TenantHandlers).RotateTenantKubernetesClusterCAs},
 	{"delete", http.MethodDelete, kubernetesClustersURL + "/prod", "", http.StatusOK, (*TenantHandlers).DeleteTenantKubernetesClusterCAs},
 }
 
@@ -83,6 +83,7 @@ func TestKubernetesClusterHandlers_AnswerMatchesSpec(t *testing.T) {
 			assert.Equal(t, "prod", service.kubernetes.cluster)
 			if route.body != "" {
 				assert.Equal(t, 3, service.kubernetes.validityYears)
+				assert.Equal(t, "ECDSA-P384", service.kubernetes.keyAlgorithm)
 			}
 			if route.op != "delete" {
 				var got KubernetesClusterCAs
@@ -107,6 +108,7 @@ func TestKubernetesClusterHandlers_Refusals(t *testing.T) {
 		{ErrKubernetesClusterNotFound, http.StatusNotFound},
 		{ErrTenantRootCANotFound, http.StatusNotFound},
 		{ErrTenantNotFound, http.StatusNotFound},
+		{ErrKubernetesKeyAlgorithmNotAllowed, http.StatusBadRequest},
 		{wrapInputError("cluster_name", "is empty"), http.StatusBadRequest},
 	} {
 		for _, route := range kubernetesRoutes {
@@ -123,7 +125,7 @@ func TestKubernetesClusterHandlers_Refusals(t *testing.T) {
 				assert.NotContains(t, problem.Detail, "backend detail")
 				typed := KubernetesClusterErrorFromMessage(problem.Detail)
 				require.Error(t, typed, "a client adapter reads the refusal back")
-				if tc.code != http.StatusBadRequest {
+				if tc.code != http.StatusBadRequest || errors.Is(tc.err, ErrKubernetesKeyAlgorithmNotAllowed) {
 					assert.ErrorIs(t, typed, tc.err)
 				}
 			})

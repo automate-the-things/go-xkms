@@ -34,11 +34,13 @@ type mockKubernetesClusters struct {
 
 	op, tenantID, cluster string
 	validityYears         int
+	keyAlgorithm          string
 }
 
 func (m *mockTenantService) CreateKubernetesClusterCAs(_ context.Context, tenantID string, req KubernetesClusterCAsRequest) (*KubernetesClusterCAs, error) {
 	k := &m.kubernetes
 	k.op, k.tenantID, k.cluster, k.validityYears = "create", tenantID, req.ClusterName, req.ValidityYears
+	k.keyAlgorithm = req.KeyAlgorithm
 	return k.cas, k.err
 }
 
@@ -51,6 +53,7 @@ func (m *mockTenantService) GetKubernetesClusterCAs(_ context.Context, tenantID,
 func (m *mockTenantService) RotateKubernetesClusterCAs(_ context.Context, tenantID string, req KubernetesClusterCAsRequest) (*KubernetesClusterCAs, error) {
 	k := &m.kubernetes
 	k.op, k.tenantID, k.cluster, k.validityYears = "rotate", tenantID, req.ClusterName, req.ValidityYears
+	k.keyAlgorithm = req.KeyAlgorithm
 	return k.cas, k.err
 }
 

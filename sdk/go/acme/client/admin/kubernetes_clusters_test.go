@@ -26,7 +26,7 @@ import (
 // the transport method it must send.
 func kubernetesCalls(client TenantCAClient, tenantID, cluster string) map[string]func() (*KubernetesClusterCAs, error) {
 	ctx := context.Background()
-	req := &KubernetesClusterCAsRequest{ClusterName: cluster, ValidityYears: 3}
+	req := &KubernetesClusterCAsRequest{ClusterName: cluster, ValidityYears: 3, KeyAlgorithm: "ECDSA-P384"}
 	return map[string]func() (*KubernetesClusterCAs, error){
 		"createKubernetesClusterCAs": func() (*KubernetesClusterCAs, error) {
 			return client.CreateKubernetesClusterCAs(ctx, tenantID, req)
@@ -58,6 +58,7 @@ func TestTenantCAClient_KubernetesClusterCAs(t *testing.T) {
 			wantReq := &kubernetesClusterTransportRequest{TenantID: "t1", ClusterName: "prod"}
 			if want[0] == 'c' || want[0] == 'r' {
 				wantReq.ValidityYears = 3
+				wantReq.KeyAlgorithm = "ECDSA-P384"
 			}
 			assert.Equal(t, wantReq, sent)
 			if want[0] != 'd' {

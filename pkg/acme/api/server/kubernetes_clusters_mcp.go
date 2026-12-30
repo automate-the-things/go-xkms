@@ -130,7 +130,8 @@ func mcpKubernetesError(err error) error {
 	case errors.Is(refusal, admin.ErrKubernetesClusterExists),
 		errors.Is(refusal, admin.ErrKubernetesClusterInterrupted):
 		return &mcpRefusal{refusal, -32004, "Conflict"}
-	case caerrors.IsType(refusal, caerrors.Malformed):
+	case errors.Is(refusal, admin.ErrKubernetesKeyAlgorithmNotAllowed),
+		caerrors.IsType(refusal, caerrors.Malformed):
 		return &mcpRefusal{refusal, -32602, "Invalid params"}
 	}
 	return &mcpRefusal{refusal, -32001, "Not found"}
