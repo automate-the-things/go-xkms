@@ -224,9 +224,15 @@ func TestResultGolden_IDsComeFromTheIssuersSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// One appraisal draws one identifier; each layer's result is
+	// <appraisal identifier>.<layer>.
+	want := []string{goldenResultID(0) + ".hardware", goldenResultID(0) + ".boot"}
+	if len(rs) != len(want) {
+		t.Fatalf("issued %d results, want %d", len(rs), len(want))
+	}
 	for n, r := range rs {
-		if r.ID != goldenResultID(n) {
-			t.Errorf("result %d ID = %q, want %q", n, r.ID, goldenResultID(n))
+		if r.ID != want[n] {
+			t.Errorf("result %d ID = %q, want %q", n, r.ID, want[n])
 		}
 	}
 }
@@ -240,6 +246,9 @@ func TestResultGolden_VerifiesTheGoldenTokens(t *testing.T) {
 	}
 	pub := goldenResultKey().Public()
 	wantLayers := []Layer{LayerHardware, LayerBoot, LayerHardware}
+	// The TPM appraisal draws the first identifier, the Android one the
+	// second; each result is <appraisal identifier>.<layer>.
+	wantIDs := []string{goldenResultID(0) + ".hardware", goldenResultID(0) + ".boot", goldenResultID(1) + ".hardware"}
 	wantClasses := []string{ClassTPM2, ClassTPM2, ClassAndroidKeyAttestation}
 	wantStatus := []Tier{TierAffirming, TierAffirming, TierContraindicated}
 	wantVectors := []TrustVector{
@@ -254,7 +263,7 @@ func TestResultGolden_VerifiesTheGoldenTokens(t *testing.T) {
 			t.Fatalf("verify golden token %d: %v", n, err)
 		}
 		rs[n] = r
-		if r.ID != goldenResultID(n) || r.Issuer != "xkms-verifier" || r.Tenant != "acme" ||
+		if r.ID != wantIDs[n] || r.Issuer != "xkms-verifier" || r.Tenant != "acme" ||
 			r.IssuedAt != fixedAt.Unix() || r.ExpiresAt != fixedAt.Add(DefaultLifetime).Unix() ||
 			!r.AppraisedAt.Equal(fixedAt) {
 			t.Errorf("token %d envelope = %+v", n, r)

@@ -43,16 +43,36 @@ request itself (`cmd/xkmsctl/credential.go:239`).
 
 | Operation | REST | MCP | Scope |
 |---|---|---|---|
-| Submit | `credentials:submit` (`routes.go:415`) | `credentials:submit` (`pkg/api/mcp/server.go:380`) | platform only |
-| Strategy | `credentials:strategy` (`routes.go:416`) | `credentials:strategy` (`authz.go:264`) | any |
-| List | authenticated session, no permission pair (`routes.go:407-417`) | — | platform only |
+| Submit | `credentials:submit` (`routes.go:573`) | `credentials:submit` (`pkg/api/mcp/server.go:380`) | platform only |
+| Strategy | `credentials:strategy` (`routes.go:574`) | `credentials:strategy` (`authz.go:264`) | platform only |
+| List | `credentials:strategy` (`routes.go:575`, #2451; reuses the pair, no new one) | — | platform only |
 
 The constants are `auth.ResourceCredentials`, `auth.ActionSubmit` and
-`auth.ActionStrategy` (`pkg/auth/permissions.go:93`, `:247-248`). The
-platform-only check is `qrdbsdk.IdentityIsSystemTenant`
-(`pkg/xkms/servicer_credentials.go:35`, `:78`). A tenant-scoped caller is
-refused with an answer that reads as not-found. For which roles hold these
-pairs, see [`../rbac/`](../rbac/).
+`auth.ActionStrategy` (`pkg/auth/permissions.go:93`, `:247-248`). Both pairs
+are self-scoped in go-qrdb, so a tenant's Admin holds them and passes the
+gate. The platform-only check is `qrdbsdk.IdentityIsSystemTenant`, in
+Submit, Strategy and List (`pkg/xkms/servicer_credentials.go:35`, `:67`,
+`:97`): the seal and credential strategy, like the stored credentials, is
+platform-global state, refused to a tenant. For which roles hold these pairs, see [`../rbac/`](../rbac/).
+
+`credentials:strategy` grants two reads. On
+`GET /api/v1/credentials/strategy` it returns the configured seal strategy,
+whether auto-unseal is available and, when set, the backend PIN strategy; it
+never names a stored credential. On `GET /api/v1/credentials` it lists the
+names of the stored credentials, never their values. Both answer a platform
+(system-tenant) caller only; a tenant-scoped caller that passes the gate gets
+`404` from either. Grant it knowing it permits both.
+
+The gate runs first. A caller without the route's pair gets `403` (REST) or a
+permission error (MCP), whatever its tenant. Both pairs are self-scoped in
+go-qrdb (not `ScopeCross`; see
+[`../rbac/architecture.md`](../rbac/architecture.md#permission-tenancy-scopes)),
+so the gate passes a tenant-scoped caller whose role holds them, and a
+tenant's Admin does. On Submit, such a caller reaches the platform-only check
+and gets the not-found answer in the table under Errors. A system-tenant
+caller that holds the pair is served. `TestCredentialRoutes_WireAnswersWithPinnedAuthorizer`
+(`pkg/api/rest/credentials_scope_authz_test.go`) drives these answers through
+a go-qrdb node's own authorizer.
 
 ## Bodies
 
@@ -80,7 +100,8 @@ the service decodes it (`pkg/xkms/servicer_credentials.go:43-46`).
 | Body not JSON, or `name`/`value` empty | 400 | invalid params | `handlers_credentials.go:115-127`; MCP `pkg/api/mcp/handlers_credentials.go:40-41` |
 | `value` not base64 | 400 | invalid params | `xkms.ErrInvalidEncoding`: `handlers_credentials.go:86`, MCP `:55` |
 | `manual` name already submitted | 409 | duplicate | `ErrCredentialAlreadySubmitted`: `handlers_credentials.go:84`, MCP `:42` |
-| Not found, or tenant-scoped caller | 404 | not found | `handlers_credentials.go:83`, `:90`; MCP `:43`, `:48` |
+| Caller lacks the route's permission pair (checked first) | 403 | permission denied | the route gate (`routes.go:573-575`); MCP `pkg/api/mcp/server.go:380`, `authz.go:264` |
+| Not found, or a tenant-scoped caller that passes the gate on Submit, Strategy or List | 404 | not found | `handlers_credentials.go:86`, `:94`; MCP `:43`, `:48` |
 | No credential service wired | 503 | service unavailable | `xkms.ErrNotConfigured`: `handlers_credentials.go:87`, MCP `:56` |
 | Anything else | 500 | internal error | `handlers_credentials.go:188-195`; MCP `:63-73` |
 

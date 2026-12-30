@@ -321,6 +321,12 @@ func generateSigner(keyCfg *KeyConfig) (crypto.Signer, error) {
 // code path, and direct go-objstore usage is gone — it is reached only through
 // the go-qrdb storage engine.
 func createStateBackend(cfg StorageConfig) (xkmsstorage.Backend, error) {
+	return xkmsstorage.OpenEngine(stateEngineConfig(cfg))
+}
+
+// stateEngineConfig maps the client's storage configuration onto the
+// object-store engine configuration, credential file paths included.
+func stateEngineConfig(cfg StorageConfig) xkmsstorage.EngineConfig {
 	provider := cfg.Backend
 	if provider == "" || provider == "filesystem" {
 		provider = "local"
@@ -329,11 +335,15 @@ func createStateBackend(cfg StorageConfig) (xkmsstorage.Backend, error) {
 	for k, v := range cfg.Options {
 		options[k] = fmt.Sprintf("%v", v)
 	}
-	return xkmsstorage.OpenEngine(xkmsstorage.EngineConfig{
+	return xkmsstorage.EngineConfig{
 		Kind:     xkmsstorage.EngineObjstore,
 		Provider: provider,
 		Options:  options,
-	})
+		CredentialFiles: xkmsstorage.ObjstoreCredentialFiles{
+			KeyFile:    cfg.CredentialFiles.KeyFile,
+			SecretFile: cfg.CredentialFiles.SecretFile,
+		},
+	}
 }
 
 // validateAccountConfig checks that the account configuration has all required fields.

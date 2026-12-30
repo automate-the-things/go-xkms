@@ -70,18 +70,8 @@ Examples:
 
   # Show version
   trusted-acme-client version`,
-	Run: func(cmd *cobra.Command, args []string) {
-		if hasDisplay() {
-			if err := runGUI(); err != nil {
-				fmt.Fprintf(os.Stderr, "GUI error: %v\n", err)
-				fmt.Println()
-				_ = cmd.Help()
-			}
-			return
-		}
-		fmt.Println("trusted-acme-client: no subcommand specified and no display available.")
-		fmt.Println()
-		_ = cmd.Help()
+	RunE: func(cmd *cobra.Command, args []string) error {
+		return runRoot(cmd, hasDisplay(), runGUI)
 	},
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 		return initConfig()
@@ -129,6 +119,22 @@ func init() {
 	rootCmd.AddCommand(certCmd)
 	rootCmd.AddCommand(deviceCmd)
 	rootCmd.AddCommand(serviceCmd)
+}
+
+// runRoot runs the bare command: the desktop GUI through launch when a
+// display is available, else the help text. A GUI that cannot start is an
+// error, so the process exits non-zero.
+func runRoot(cmd *cobra.Command, display bool, launch func() error) error {
+	if display {
+		if err := launch(); err != nil {
+			return fmt.Errorf("GUI: %w", err)
+		}
+		return nil
+	}
+	fmt.Println("trusted-acme-client: no subcommand specified and no display available.")
+	fmt.Println()
+	_ = cmd.Help()
+	return nil
 }
 
 func main() {

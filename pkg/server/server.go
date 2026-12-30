@@ -1092,6 +1092,13 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		s.closeBackends()
 		return nil, &ErrServiceInit{Service: "CA", Err: err}
 	}
+	// The CA's TPM endorsement intermediate, once the CA is loaded, is the
+	// one the attestation appraiser classes EKs under as platform-rooted.
+	if err := s.setEndorsementIntermediate(attestationAppraiser); err != nil {
+		cancel()
+		s.closeBackends()
+		return nil, &ErrServiceInit{Service: "attestation appraiser", Err: err}
+	}
 
 	// Initialize hardware auth-factor registry (PIV, PKCS#11, FIDO2, mTLS)
 	if err := s.initializeFactorRegistry(); err != nil {
@@ -1853,19 +1860,16 @@ func (s *Server) refreshStoreCallContext() rest.CallContextFunc {
 }
 
 // refreshUserCallContext binds a refresh's user re-check to the refresh
-// token's tenant, never the request's: on the embedded node's service
-// context, or with a remote client on the caller's context.
+// token's tenant, never the request's, on the embedded node's service
+// context. Without an embedded node there is no binder and nil is returned:
+// on a remote go-qrdb refresh is refused (initializeTokenIssuer).
 func (s *Server) refreshUserCallContext() func(context.Context, string) (context.Context, error) {
-	var bind webauthn.CallContext
-	if s.qrdbNode != nil {
-		bind = s.qrdbNode.ServiceContext
+	if s.qrdbNode == nil {
+		return nil
 	}
+	bind := s.qrdbNode.ServiceContext
 	return func(ctx context.Context, tenantID string) (context.Context, error) {
-		ctx = qrdbsdk.ContextWithTenant(ctx, tenantID)
-		if bind == nil {
-			return ctx, nil
-		}
-		return bind(ctx)
+		return bind(qrdbsdk.ContextWithTenant(ctx, tenantID))
 	}
 }
 

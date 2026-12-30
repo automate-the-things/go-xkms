@@ -341,8 +341,8 @@ if errors.Is(err, xkms.ErrCABoundKeyMismatch) {
   `CreateTPMSpecificationExtension` (`tcg_oids.go:200`) encodes the TCG TPM
   specification attribute.
 - The arc 1.3.6.1.4.1.29377.102 holds EAT profiles. 1.3.6.1.4.1.29377.102.1
-  is the EAT profile trusted-firmware's DICE devices declare
-  ([dice-device-identity/eat-profile.md](../dice-device-identity/eat-profile.md)).
+  and its revision .102.2 are the EAT profile trusted-firmware's DICE devices declare
+  ([dice-device-identity/eat-profile.md](../dice-device-identity/eat-profile.md) §1).
 - Hybrid (classical + post-quantum) certificates carry
   `OIDQuantumAlgorithm` (…29377.101.10) and `OIDQuantumSignature`
   (…29377.101.11) (`tcg_oids.go:125-126`).

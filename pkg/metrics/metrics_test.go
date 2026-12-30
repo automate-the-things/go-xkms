@@ -446,3 +446,19 @@ func TestRecordGRPCRequestWhenDisabled(t *testing.T) {
 	// Should not panic when disabled
 	RecordGRPCRequest("/test.Method", "OK", 0.1)
 }
+
+// The rotation tick sets the overdue-keys gauge, and a disabled collector
+// leaves it as it was.
+func TestSetKeysRotationOverdue(t *testing.T) {
+	SetKeysRotationOverdue(3)
+	if got := testutil.ToFloat64(KeysRotationOverdue); got != 3 {
+		t.Fatalf("keys_rotation_overdue = %v, want 3", got)
+	}
+
+	Disable()
+	defer Enable()
+	SetKeysRotationOverdue(5)
+	if got := testutil.ToFloat64(KeysRotationOverdue); got != 3 {
+		t.Fatalf("keys_rotation_overdue = %v while disabled, want 3", got)
+	}
+}

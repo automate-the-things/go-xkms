@@ -142,6 +142,58 @@ const (
 	// the transport's frame limit, so it was not sent. The caller asks for
 	// less data at once -- for remote.createBackup, fewer categories.
 	ErrorCodeMessageTooLarge = -32040
+
+	// Password-vault refusals (SPEC row password-vault-usb), one per refusal
+	// of the vault contract (docs/password-vault/api.md), so the desktop can
+	// tell them apart on the USB transport. -32041 to -32043 are the
+	// local.verifyUser refusals (verify_user.go).
+
+	// ErrorCodeVaultNotInitialized means the caller's vault has no enrolled
+	// factor: an unlock or a factor change came before any enrollment.
+	ErrorCodeVaultNotInitialized = -32044
+
+	// ErrorCodeVaultCredentialRejected means the presented credential
+	// unwrapped no factor: a wrong passphrase, passkey output or recovery
+	// code. It never says which part was wrong.
+	ErrorCodeVaultCredentialRejected = -32045
+
+	// ErrorCodeVaultInvalidCredential means the credential was malformed: an
+	// unknown factor type, a passphrase too short, a secret or PRF salt of
+	// the wrong length, or a passkey without a credential ID.
+	ErrorCodeVaultInvalidCredential = -32046
+
+	// ErrorCodeVaultFactorNotFound means a factor ID named no factor of the
+	// caller's vault.
+	ErrorCodeVaultFactorNotFound = -32047
+
+	// ErrorCodeVaultLastFactor means removing the factor would leave the
+	// vault with no non-recovery unlock factor: every remaining factor other
+	// than the recovery code counts (passphrase, passkey or key factor).
+	ErrorCodeVaultLastFactor = -32048
+
+	// ErrorCodeVaultRecoveryFactor means the recovery code was named where a
+	// passphrase or passkey is required: it is managed by recovery alone and
+	// does not unlock, rotate or remove.
+	ErrorCodeVaultRecoveryFactor = -32049
+
+	// ErrorCodeVaultPasskeyExists means the passkey credential is already
+	// enrolled.
+	ErrorCodeVaultPasskeyExists = -32050
+
+	// ErrorCodeVaultKeyExists means a key factor's key is already enrolled.
+	ErrorCodeVaultKeyExists = -32051
+
+	// ErrorCodeVaultRelyingPartyMismatch means a passkey was created for a
+	// relying party other than the server's.
+	ErrorCodeVaultRelyingPartyMismatch = -32052
+
+	// ErrorCodeVaultPasskeyUnavailable means passkeys cannot be enrolled:
+	// no WebAuthn relying party is configured.
+	ErrorCodeVaultPasskeyUnavailable = -32053
+
+	// ErrorCodeVaultLocked means a personal operation came while the
+	// caller's password session is locked.
+	ErrorCodeVaultLocked = -32054
 )
 
 // requestIDCounter provides unique request IDs.
@@ -371,6 +423,18 @@ var rpcErrorMap = map[int]error{
 	ErrorCodeSyncNotApproved:      ErrSyncNotApproved,
 	// Transport error codes.
 	ErrorCodeMessageTooLarge: ErrMessageTooLarge,
+	// Password-vault error codes.
+	ErrorCodeVaultNotInitialized:       ErrVaultNotInitialized,
+	ErrorCodeVaultCredentialRejected:   ErrVaultCredentialRejected,
+	ErrorCodeVaultInvalidCredential:    ErrVaultInvalidCredential,
+	ErrorCodeVaultFactorNotFound:       ErrVaultFactorNotFound,
+	ErrorCodeVaultLastFactor:           ErrVaultLastFactor,
+	ErrorCodeVaultRecoveryFactor:       ErrVaultRecoveryFactor,
+	ErrorCodeVaultPasskeyExists:        ErrVaultPasskeyExists,
+	ErrorCodeVaultKeyExists:            ErrVaultKeyExists,
+	ErrorCodeVaultRelyingPartyMismatch: ErrVaultRelyingPartyMismatch,
+	ErrorCodeVaultPasskeyUnavailable:   ErrVaultPasskeyUnavailable,
+	ErrorCodeVaultLocked:               ErrVaultLocked,
 }
 
 // MapRPCError maps JSON-RPC error codes to package errors.

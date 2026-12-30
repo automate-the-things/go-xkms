@@ -100,8 +100,8 @@ type VerifiedAttestation struct {
 
 	// AttestedSPKI is, for FormatDICE, the DER SubjectPublicKeyInfo of the
 	// key the device's provisioning record vouches for (go-xkms#1441): the
-	// provisioned DeviceID key, or the key of the provisioned DeviceID
-	// certificate. Only RegisteredDeviceVerifier sets it, after the registry
+	// provisioned DeviceID key, or the key of the alias leaf the provisioned
+	// DeviceID certificate issued (eat-profile.md §6.3.9). Only RegisteredDeviceVerifier sets it, after the registry
 	// check, and never from the payload. BindCSRKey refuses a certificate
 	// request for any other key, and a FormatDICE record without one. Nil for
 	// FormatTPM.

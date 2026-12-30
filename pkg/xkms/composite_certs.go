@@ -107,6 +107,16 @@ func (c *compositeBackend) ListCerts(ctx context.Context) ([]string, error) {
 	return ids, nil
 }
 
+// ListCertChains returns the IDs of the stored certificate chains, which
+// ListCerts excludes.
+func (c *compositeBackend) ListCertChains(ctx context.Context) ([]string, error) {
+	ids, err := c.certStorage.ListCertChains(ctx)
+	if err != nil {
+		return nil, &ErrCertOperation{Operation: "list certificate chains", Err: err}
+	}
+	return ids, nil
+}
+
 // CertExists checks if a certificate exists for the given key ID.
 func (c *compositeBackend) CertExists(ctx context.Context, keyID string) (bool, error) {
 	if keyID == "" {

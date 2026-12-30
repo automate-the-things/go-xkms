@@ -410,14 +410,14 @@ func TestCryptoOps_SendOptionalFieldsOnlyWhenSet(t *testing.T) {
 		{
 			name: "Sign",
 			call: func() error {
-				_, err := tr.Sign(ctx, &transport.SignRequest{KeyID: "k", Data: []byte("d"), Hash: "SHA-256", Padding: "pss", SaltLength: 32, DataIsDigest: true})
+				_, err := tr.Sign(ctx, &transport.SignRequest{KeyID: "k", Data: []byte("d"), Hash: "SHA-256", Padding: "pss", SaltLength: 32, DataIsDigest: true, KeyVersion: 2, SignatureAlgorithm: "SHA256-RSA-PSS"})
 				return err
 			},
 			bare: func() error {
 				_, err := tr.Sign(ctx, &transport.SignRequest{KeyID: "k", Data: []byte("d")})
 				return err
 			},
-			optional: []string{"hash", "padding", "salt_length", "data_is_digest"},
+			optional: []string{"hash", "padding", "salt_length", "data_is_digest", "key_version", "signature_algorithm"},
 		},
 		{
 			name: "Verify",

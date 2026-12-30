@@ -1564,6 +1564,16 @@ message SignRequest {
   // refuses to sign unless the backend the request resolves to reports that
   // store type. Empty skips the check.
   string key_store = 8;
+  // key_version, when set, names the key version the caller checked. The
+  // service refuses to sign (FailedPrecondition, a version conflict) unless
+  // it is the key's current version. Zero signs with the current version.
+  uint32 key_version = 9;
+  // signature_algorithm, when set, names the signing scheme the caller
+  // checked, as a cryptographic agility signature name ("ECDSA-SHA256",
+  // "SHA256-RSA-PSS", "Ed25519"). The service refuses to sign
+  // (FailedPrecondition, a version conflict) unless the request selects that
+  // scheme on the current version. Empty skips the check.
+  string signature_algorithm = 10;
 }
 
 // SignResponse contains the signature
@@ -5007,6 +5017,10 @@ message AppraiseAttestationQuoteRequest {
   // the measured tier; a set log with no entries is an empty log, which is
   // judged, never taken as absent.
   AttestationLaunchLog launch_log = 9;
+  // ek_certificate_pem is the endorsement-key certificate of the TPM that
+  // holds the attestation key. Optional; with it the Verifier judges the
+  // AK hardware-rooted or platform-rooted.
+  bytes ek_certificate_pem = 10;
 }
 
 // AttestationLaunchLog wraps a node measurement log so that an absent log
@@ -5082,6 +5096,10 @@ message AttestationResult {
   // policy_exceptions are the proven launches that ran under a policy
   // exception.
   repeated AttestationPolicyException policy_exceptions = 18;
+  // root_class is what the attestation key is rooted in: "hardware-rooted",
+  // "platform-rooted" or "virtual". Unset when the Verifier could not
+  // establish it.
+  string root_class = 19;
 }
 
 // AttestationLaunchEntry is one launch a replayed event log proves. It

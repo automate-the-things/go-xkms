@@ -400,6 +400,13 @@ func verifyDICEAttestation(ctx context.Context, attestObj *AttestationObject, ve
 		return nil, caerrors.BadAttestationStatementError("device-attest-01: dice leaf certificate could not be parsed: %v", err)
 	}
 
+	// The trusted-firmware EAT profile is outside device-attest-01, and a
+	// claims set or eat_profile that cannot be read is no evidence: both are
+	// refused here, before any registry verifier appraises the claims set.
+	if err := refuseUnacceptedProfile(leaf); err != nil {
+		return nil, err
+	}
+
 	registry, ok := verifier.(RegisteredDeviceVerifier)
 	if !ok {
 		return nil, notAuthorized(ErrNoDeviceResolver)

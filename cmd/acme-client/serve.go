@@ -85,7 +85,10 @@ func runServe(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	cfg := buildServiceConfig()
+	cfg, err := buildServiceConfig()
+	if err != nil {
+		return err
+	}
 	logger := service.InitLogger(cfg.Logging)
 
 	svc, err := service.NewService(cfg, logger)

@@ -131,7 +131,7 @@ func TestTokenStores_NilBindKeepsTheStoreRefusesTheUser(t *testing.T) {
 		t.Fatal("nil bind must return the store unchanged")
 	}
 	res := &recordingUserResolver{}
-	if _, err := bindUserResolver(res, nil, DefaultWebAuthnTenant).ResolveUser(context.Background(), &auth.Identity{}); !errors.Is(err, errRefreshUserBinderRequired) {
-		t.Fatalf("nil user bind: err = %v, want errRefreshUserBinderRequired", err)
+	if _, err := bindUserResolver(res, nil, DefaultWebAuthnTenant).ResolveUser(context.Background(), &auth.Identity{}); !errors.Is(err, ErrRefreshUserBinderRequired) {
+		t.Fatalf("nil user bind: err = %v, want ErrRefreshUserBinderRequired", err)
 	}
 }

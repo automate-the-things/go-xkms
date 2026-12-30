@@ -14,6 +14,7 @@
 package jwt
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
@@ -34,6 +35,19 @@ import (
 var (
 	ErrInvalidSignatureAlgorithm = errors.New("jwt: invalid signature algorithm")
 	ErrInvalidKey                = errors.New("jwt: invalid key type")
+
+	// ErrMalformedECDSASignature is an ECDSA signature whose DER form has
+	// trailing data or whose r or s is not in [1, N-1] for the key's curve.
+	ErrMalformedECDSASignature = errors.New("jwt: malformed ECDSA signature")
+
+	// ErrAmbiguousECDSASignature is an ECDSA signature that is both valid
+	// DER and exactly two curve-widths long, so without the digest it
+	// cannot be told whether it is DER or raw r||s.
+	ErrAmbiguousECDSASignature = errors.New("jwt: ECDSA signature is both DER and raw r||s")
+
+	// ErrECDSASignatureUnverified is an ECDSA signature that, read as DER
+	// or as raw r||s, does not verify against the digest and public key.
+	ErrECDSASignatureUnverified = errors.New("jwt: ECDSA signature does not verify")
 )
 
 // SigningMethodSigner implements jwt.SigningMethod for crypto.Signer keys.
@@ -128,7 +142,7 @@ func (sm *SigningMethodSigner) Sign(signingString string, key interface{}) ([]by
 	// KMS backends); normalize to raw so every standards-compliant verifier
 	// — including golang-jwt's ES methods — accepts the token.
 	if sm.keyAttributes.KeyAlgorithm == x509.ECDSA {
-		return ecdsaSigToP1363(sig, signer.Public())
+		return ECDSASignatureForDigest(sig, signer.Public(), digest)
 	}
 	return sig, nil
 }
@@ -185,28 +199,110 @@ func (sm *SigningMethodSigner) Verify(signingString string, signature []byte, ke
 	}
 }
 
-// ecdsaSigToP1363 converts an ECDSA signature to the RFC 7518 raw r||s form.
-// DER input (the crypto.Signer norm) is parsed and re-encoded; input that is
-// already exactly two curve-widths long is passed through untouched.
-func ecdsaSigToP1363(sig []byte, pub crypto.PublicKey) ([]byte, error) {
+// ECDSASignatureToP1363 converts an ECDSA signature to the RFC 7518 raw r||s
+// form a JWS carries (RFC 7518 Section 3.4). DER input (the crypto.Signer
+// norm) is parsed and re-encoded; input that is already exactly two
+// curve-widths long is passed through untouched. Input that is both valid
+// DER and two curve-widths long is refused with ErrAmbiguousECDSASignature:
+// its encoding cannot be known without the digest, and
+// ECDSASignatureForDigest resolves it.
+func ECDSASignatureToP1363(sig []byte, pub crypto.PublicKey) ([]byte, error) {
 	ecPub, ok := pub.(*ecdsa.PublicKey)
 	if !ok {
 		return nil, ErrInvalidKey
 	}
-	byteLen := (ecPub.Curve.Params().BitSize + 7) / 8
+	der, derErr := ecdsaDERToP1363(sig, ecPub)
+	raw, rawErr := ecdsaRawToP1363(sig, ecPub)
+	switch {
+	case derErr == nil && rawErr == nil:
+		return nil, ErrAmbiguousECDSASignature
+	case derErr == nil:
+		return der, nil
+	case rawErr == nil:
+		return raw, nil
+	case len(sig) == 2*ecdsaByteLen(ecPub):
+		return nil, rawErr
+	default:
+		return nil, derErr
+	}
+}
 
-	var parsed struct{ R, S *big.Int }
-	if _, err := asn1.Unmarshal(sig, &parsed); err != nil {
-		if len(sig) == 2*byteLen {
-			// Already raw r||s (some cloud KMS signers).
-			return sig, nil
+// ECDSASignatureForDigest converts an ECDSA signature over digest to the
+// RFC 7518 raw r||s form, reading it as DER or as raw r||s, whichever
+// verifies against digest under pub. A signature valid under neither
+// reading is refused with ErrECDSASignatureUnverified, so the result is
+// always a signature of digest by pub.
+func ECDSASignatureForDigest(sig []byte, pub crypto.PublicKey, digest []byte) ([]byte, error) {
+	ecPub, ok := pub.(*ecdsa.PublicKey)
+	if !ok {
+		return nil, ErrInvalidKey
+	}
+	var lastErr error
+	for _, read := range []func([]byte, *ecdsa.PublicKey) ([]byte, error){ecdsaRawToP1363, ecdsaDERToP1363} {
+		out, err := read(sig, ecPub)
+		if err != nil {
+			lastErr = err
+			continue
 		}
+		if verifyECDSAP1363(ecPub, digest, out) {
+			return out, nil
+		}
+	}
+	if lastErr != nil {
+		return nil, fmt.Errorf("%w: %w", ErrECDSASignatureUnverified, lastErr)
+	}
+	return nil, ErrECDSASignatureUnverified
+}
+
+// ecdsaByteLen is the width of one scalar of the key's curve.
+func ecdsaByteLen(pub *ecdsa.PublicKey) int {
+	return (pub.Curve.Params().BitSize + 7) / 8
+}
+
+// ecdsaDERToP1363 reads sig as a DER ECDSA-Sig-Value with no trailing data.
+func ecdsaDERToP1363(sig []byte, pub *ecdsa.PublicKey) ([]byte, error) {
+	var parsed struct{ R, S *big.Int }
+	rest, err := asn1.Unmarshal(sig, &parsed)
+	if err != nil {
 		return nil, &errs.Wrapped{Msg: "jwt: ECDSA signature is neither DER nor raw r||s", Err: err}
 	}
+	if len(rest) != 0 {
+		return nil, fmt.Errorf("%w: %d bytes after the DER sequence", ErrMalformedECDSASignature, len(rest))
+	}
+	// encoding/asn1 skips fields after the last one of the struct; the
+	// sequence must hold r and s alone, encoded as DER re-encodes them.
+	canonical, err := asn1.Marshal(parsed)
+	if err != nil || !bytes.Equal(canonical, sig) {
+		return nil, fmt.Errorf("%w: the DER sequence holds more than r and s", ErrMalformedECDSASignature)
+	}
+	return ecdsaScalarsToP1363(parsed.R, parsed.S, pub)
+}
 
+// ecdsaRawToP1363 reads sig as raw r||s (some cloud KMS signers): exactly
+// two curve-widths long.
+func ecdsaRawToP1363(sig []byte, pub *ecdsa.PublicKey) ([]byte, error) {
+	byteLen := ecdsaByteLen(pub)
+	if len(sig) != 2*byteLen {
+		return nil, fmt.Errorf("%w: %d bytes, raw r||s is %d", ErrMalformedECDSASignature, len(sig), 2*byteLen)
+	}
+	return ecdsaScalarsToP1363(new(big.Int).SetBytes(sig[:byteLen]), new(big.Int).SetBytes(sig[byteLen:]), pub)
+}
+
+// ecdsaScalarsToP1363 encodes r and s as fixed-width r||s. A backend's reply
+// is not trusted: FillBytes panics on a scalar wider than the curve, and a
+// scalar outside [1, N-1] makes a signature every verifier rejects, so r
+// and s must lie in that range first.
+func ecdsaScalarsToP1363(r, s *big.Int, pub *ecdsa.PublicKey) ([]byte, error) {
+	n := pub.Curve.Params().N
+	for _, v := range []*big.Int{r, s} {
+		if v == nil || v.Sign() <= 0 || v.Cmp(n) >= 0 {
+			return nil, fmt.Errorf("%w: scalar outside [1, N-1] for %s", ErrMalformedECDSASignature, pub.Curve.Params().Name)
+		}
+	}
+	byteLen := ecdsaByteLen(pub)
 	out := make([]byte, 2*byteLen)
-	parsed.R.FillBytes(out[:byteLen])
-	parsed.S.FillBytes(out[byteLen:])
+	r.FillBytes(out[:byteLen])
+	s.FillBytes(out[byteLen:])
 	return out, nil
 }
 

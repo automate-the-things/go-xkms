@@ -15,6 +15,7 @@ package xkms
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 
@@ -47,6 +48,26 @@ type TenantRecords interface {
 	ReleaseTenant(ctx context.Context, tenantID string)
 	// DeleteTenantRecord removes the record of a deleted tenant.
 	DeleteTenantRecord(ctx context.Context, tenantID string) error
+}
+
+// TenantEndorsementRecords is the optional part of TenantRecords that reads
+// a tenant's TPM endorsement intermediate CAs, split into active and
+// revoked by the record's current status.
+type TenantEndorsementRecords interface {
+	TenantEndorsementIntermediates(ctx context.Context, tenantID string) (active, revoked []*x509.Certificate, err error)
+}
+
+// TenantEndorsementIntermediates reads the tenant's TPM endorsement
+// intermediates from the tenant records wired with SetTenantRecords. It is
+// read at each call, so the attestation appraiser installed with it applies
+// a revocation as soon as the record carries it. Without records, or
+// records that keep no endorsement intermediates, a tenant has none.
+func (s *XKMSService) TenantEndorsementIntermediates(ctx context.Context, tenantID string) (active, revoked []*x509.Certificate, err error) {
+	records, ok := s.tenantRecords.load().(TenantEndorsementRecords)
+	if !ok || records == nil {
+		return nil, nil, nil
+	}
+	return records.TenantEndorsementIntermediates(ctx, tenantID)
 }
 
 // CreateTenant provisions a SEALED tenant shell (Phase 1 of the two-phase

@@ -426,9 +426,29 @@ func (s *XKMSService) admitKeyAt(ctx context.Context, k *versionedKey, op keypol
 	return s.meterKeyUseAt(ctx, k, op, mode, expect, sizes...)
 }
 
+// admitKeyChecked is admitKey with check run on the version that will be
+// used, under the record's lock, after any re-resolve and before anything is
+// charged: a use check refuses moves no counter. Sign checks there the
+// version and scheme the caller pinned, so a rotation between the caller's
+// check and admission never spends a use (a MaxUsageCount's last) on a
+// request that signs nothing.
+func (s *XKMSService) admitKeyChecked(ctx context.Context, k *versionedKey, op keypolicy.Operation, check func(*versionedKey) error) error {
+	mode := meterNone
+	if keypolicy.CountsTowardSafety(op) && aeadKey(k) {
+		mode = meterFull
+	}
+	return s.meterKeyUseChecked(ctx, k, op, mode, 0, check)
+}
+
 // meterKeyUseAt is meterKeyUse bound to version expect of the key when
 // expect is non-zero (see admitKeyAt).
 func (s *XKMSService) meterKeyUseAt(ctx context.Context, k *versionedKey, op keypolicy.Operation, mode meterMode, expect uint32, sizes ...uint64) error {
+	return s.meterKeyUseChecked(ctx, k, op, mode, expect, nil, sizes...)
+}
+
+// meterKeyUseChecked is meterKeyUseAt with check, when not nil, run on the
+// version to be used before anything is charged (see admitKeyChecked).
+func (s *XKMSService) meterKeyUseChecked(ctx context.Context, k *versionedKey, op keypolicy.Operation, mode meterMode, expect uint32, check func(*versionedKey) error, sizes ...uint64) error {
 	store := s.keyPolicies.load()
 	if store == nil {
 		return nil
@@ -506,6 +526,11 @@ func (s *XKMSService) meterKeyUseAt(ctx context.Context, k *versionedKey, op key
 		}
 		if expect != 0 && k.record.Current != expect {
 			return &KeyVersionMissingError{KeyID: k.keyID, Version: expect}
+		}
+		if check != nil {
+			if err := check(k); err != nil {
+				return err
+			}
 		}
 		// Each attempt checks the policy at its own time, after its read: a
 		// retry that waited past a deadline is refused.

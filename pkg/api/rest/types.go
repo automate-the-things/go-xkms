@@ -105,6 +105,11 @@ type SignRequest struct {
 	// KeyStore, when set, is the store type the caller requires of the
 	// backend holding the key; the service refuses to sign otherwise.
 	KeyStore string `json:"key_store,omitempty"`
+	// KeyVersion and SignatureAlgorithm, when set, name the key version and
+	// signing scheme the caller checked (transport.SignRequest): the service
+	// refuses to sign with any other, before it signs.
+	KeyVersion         uint32 `json:"key_version,omitempty"`
+	SignatureAlgorithm string `json:"signature_algorithm,omitempty"`
 }
 
 // SignResponse represents the response for a signing operation.

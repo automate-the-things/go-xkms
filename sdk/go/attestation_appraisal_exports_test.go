@@ -56,7 +56,7 @@ func parseNonTestGoFiles(t *testing.T, fset *token.FileSet, dir string) []*ast.F
 
 // A downstream host builds the Verifier from the SDK alone, so every exported
 // top-level symbol of the appraisal package has an SDK alias, or a listed
-// reason why it has none.
+// reason why it has none; a listed symbol has no alias.
 func TestAttestationAppraisalExportsAreReexported(t *testing.T) {
 	notReexported := map[string]string{}
 
@@ -116,7 +116,16 @@ func TestAttestationAppraisalExportsAreReexported(t *testing.T) {
 		})
 	}
 
-	var missing []string
+	var missing, aliased []string
+	for name := range notReexported {
+		if reexported[name] {
+			aliased = append(aliased, name)
+		}
+	}
+	sort.Strings(aliased)
+	if len(aliased) > 0 {
+		t.Errorf("appraisal symbols listed as not re-exported have an sdk/go alias:\n%s", strings.Join(aliased, "\n"))
+	}
 	for name := range exported {
 		if reexported[name] {
 			continue

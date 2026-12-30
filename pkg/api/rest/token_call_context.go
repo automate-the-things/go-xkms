@@ -78,10 +78,29 @@ func (b *boundRefreshStore) RevokeBySubject(ctx context.Context, tenant, subject
 	return b.inner.RevokeBySubject(c, tenant, subject)
 }
 
-// errRefreshUserBinderRequired is returned by a refresh's user re-check
-// when the issuer has a qrdb client but no TokenIssuerParams.UserCallContext:
-// the refresh is refused rather than read on the request's context.
-var errRefreshUserBinderRequired = errors.New("rest: refresh user re-check has no call context")
+// ErrRefreshUserBinderRequired refuses a refresh of an issuer that has no
+// user re-check binder: the re-check never falls back to the
+// request's context. Set TokenIssuerParams.UserCallContext (on a REST host,
+// HostConfig.UserCallContext or HostConfig.ServiceCallContext).
+var ErrRefreshUserBinderRequired = errors.New("rest: refresh refused: no user re-check binder; set HostConfig.UserCallContext (TokenIssuerParams.UserCallContext for BuildTokenIssuer)")
+
+// callerContextKey carries a refresh caller's context on the context the user
+// binder derived from it, so tenant admission still runs on the caller's.
+type callerContextKey struct{}
+
+// admitOnCallerContext runs admit on the refresh caller's context when the
+// context it is given was derived by a user binder; nil admit returns nil.
+func admitOnCallerContext(admit func(context.Context, string) (bool, error)) func(context.Context, string) (bool, error) {
+	if admit == nil {
+		return nil
+	}
+	return func(ctx context.Context, tenantID string) (bool, error) {
+		if caller, ok := ctx.Value(callerContextKey{}).(context.Context); ok {
+			ctx = caller
+		}
+		return admit(ctx, tenantID)
+	}
+}
 
 // boundUserResolver runs every lookup of the wrapped resolver on the context
 // bind derives for the refresh token's own tenant.
@@ -99,7 +118,7 @@ func bindUserResolver(resolver token.UserResolver, bind func(context.Context, st
 
 func (b *boundUserResolver) ResolveUser(ctx context.Context, id *auth.Identity) (*auth.Identity, error) {
 	if b.bind == nil {
-		return nil, errRefreshUserBinderRequired
+		return nil, ErrRefreshUserBinderRequired
 	}
 	tenant := b.systemTenant
 	if id != nil && id.TenantID != "" {
@@ -109,5 +128,5 @@ func (b *boundUserResolver) ResolveUser(ctx context.Context, id *auth.Identity) 
 	if err != nil {
 		return nil, err
 	}
-	return b.inner.ResolveUser(c, id)
+	return b.inner.ResolveUser(context.WithValue(c, callerContextKey{}, ctx), id)
 }

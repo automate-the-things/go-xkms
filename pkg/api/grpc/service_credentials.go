@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -41,7 +42,12 @@ func (s *Service) GetCredentialStrategy(ctx context.Context, _ *pb.GetCredential
 		if st := unauthenticatedStatus(err); st != nil {
 			return nil, st
 		}
-		if errors.Is(err, xkms.ErrNotConfigured) {
+		switch {
+		case errors.Is(err, qrdbsdk.ErrTenantMissing):
+			// The strategy is platform-global: a tenant-scoped caller is
+			// refused (xkms.TenantBindingError) and reads as not-found.
+			return nil, status.Error(codes.NotFound, err.Error())
+		case errors.Is(err, xkms.ErrNotConfigured):
 			return nil, status.Error(codes.Unavailable, err.Error())
 		}
 		return nil, status.Error(codes.Internal, err.Error())

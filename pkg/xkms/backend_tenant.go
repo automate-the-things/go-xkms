@@ -190,6 +190,27 @@ func (t *TenantScopedBackend) ListCerts(ctx context.Context) ([]string, error) {
 	return scoped, nil
 }
 
+// ListCertChains returns the tenant-relative IDs of this tenant's stored
+// certificate chains, as ListCerts does for its certificates.
+func (t *TenantScopedBackend) ListCertChains(ctx context.Context) ([]string, error) {
+	lister, ok := t.base.(certChainLister)
+	if !ok {
+		return nil, nil
+	}
+	all, err := lister.ListCertChains(ctx)
+	if err != nil {
+		return nil, err
+	}
+	prefix := t.tenantID + "/"
+	scoped := make([]string, 0, len(all))
+	for _, keyID := range all {
+		if strings.HasPrefix(keyID, prefix) {
+			scoped = append(scoped, strings.TrimPrefix(keyID, prefix))
+		}
+	}
+	return scoped, nil
+}
+
 // CertExists checks if a certificate exists under the tenant-scoped key ID.
 func (t *TenantScopedBackend) CertExists(ctx context.Context, keyID string) (bool, error) {
 	return t.base.CertExists(ctx, t.scopeCertKeyID(keyID))

@@ -676,6 +676,12 @@ func (t *Transport) Sign(ctx context.Context, req *transport.SignRequest) (*tran
 	if req.KeyStore != "" {
 		body["key_store"] = req.KeyStore
 	}
+	if req.KeyVersion != 0 {
+		body["key_version"] = req.KeyVersion
+	}
+	if req.SignatureAlgorithm != "" {
+		body["signature_algorithm"] = req.SignatureAlgorithm
+	}
 
 	data, err := t.DoRawRequest(ctx, http.MethodPost, path, body)
 	if err != nil {

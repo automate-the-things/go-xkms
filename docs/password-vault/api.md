@@ -148,10 +148,14 @@ request type, and the result decodes into the `transport` response type
 The params are the JSON shapes above: a `PasswordVaultCredential` embedded
 flat, with `factor_id` on rotate and remove and `recovery_code` on recover.
 The errors are the phone's answers to the conditions in the vault table
-above. A JSON-RPC error from the phone reaches the caller as
-`ErrRequestFailed`, carrying the phone's code and message
-(`pkg/api/transport/usb/transport.go:588`-`592`), as it does for every other
-USB password method. The phone side is xkey-android #55. The method names and
+above, each with its own JSON-RPC code (`ErrorCodeVaultNotInitialized`
+-32044 to `ErrorCodeVaultLocked` -32054, `pkg/pairingproto/protocol.go`). The
+USB transport turns a vault code into a `*usb.VaultError` that matches the
+vault's typed error (`staticpw.ErrVault*`, `staticpw.ErrStoreLocked` for a
+locked session), the `pairingproto.ErrVault*` sentinel and
+`ErrRequestFailed`; any other code reaches the caller as `ErrRequestFailed`,
+carrying the phone's code and message, as it does for every other USB
+password method. The phone side is xkey-android #55. The method names and
 params must stay wire-compatible with `go-xkey/pkg/pairing`.
 
 ## `PasswordGet` returns entries exactly as stored

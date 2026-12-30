@@ -28,6 +28,8 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
+	"encoding/hex"
 	"encoding/pem"
 	"math/big"
 	"sort"
@@ -177,6 +179,66 @@ func CertifyAttestationKey(ca *Authority, pub crypto.PublicKey, restricted bool)
 		tmpl.Policies = []x509.OID{evidence.OIDTCGVerifiedTPMRestrictedPolicy}
 	}
 	return createCertificate(tmpl, ca.Certificate, pub, ca.Key)
+}
+
+// IssueAttestationKeyNamingEK issues a restricted attestation key under ca
+// whose one permanentIdentifier, assigned by tcg-on-ekPermIdSha256, is the
+// hex SHA-256 of ek's DER: the AK of the TPM ek endorses.
+func IssueAttestationKeyNamingEK(ca *Authority, ek *x509.Certificate) (*AttestationKey, error) {
+	// local-keygen-ok: stands in for a TPM-resident attestation key, which no keystore of this stack holds.
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, &FixtureError{Step: "generate AK", Cause: err}
+	}
+	sum := sha256.Sum256(ek.Raw)
+	san, err := permanentIdentifierSAN(hex.EncodeToString(sum[:]))
+	if err != nil {
+		return nil, &FixtureError{Step: "encode the AK permanentIdentifier", Cause: err}
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:    big.NewInt(serial.Add(1)),
+		Subject:         pkix.Name{CommonName: "attestation key " + strconv.FormatInt(serial.Load(), 10)},
+		NotBefore:       time.Now().Add(-time.Hour),
+		NotAfter:        time.Now().Add(24 * time.Hour),
+		KeyUsage:        x509.KeyUsageDigitalSignature,
+		Policies:        []x509.OID{evidence.OIDTCGVerifiedTPMRestrictedPolicy},
+		ExtraExtensions: []pkix.Extension{san},
+	}
+	cert, err := createCertificate(tmpl, ca.Certificate, &key.PublicKey, ca.Key)
+	if err != nil {
+		return nil, err
+	}
+	return &AttestationKey{Certificate: cert, Key: key}, nil
+}
+
+// permanentIdentifierSAN is a subjectAltName (RFC 5280) holding one
+// permanentIdentifier otherName (RFC 4043) of value id assigned by
+// tcg-on-ekPermIdSha256.
+func permanentIdentifierSAN(id string) (pkix.Extension, error) {
+	value, err := asn1.Marshal(struct {
+		IdentifierValue string `asn1:"utf8"`
+		Assigner        asn1.ObjectIdentifier
+	}{id, asn1.ObjectIdentifier{2, 23, 133, 12, 1}})
+	if err != nil {
+		return pkix.Extension{}, err
+	}
+	explicit, err := asn1.Marshal(asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 0, IsCompound: true, Bytes: value})
+	if err != nil {
+		return pkix.Extension{}, err
+	}
+	typeID, err := asn1.Marshal(asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 8, 3})
+	if err != nil {
+		return pkix.Extension{}, err
+	}
+	otherName, err := asn1.Marshal(asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 0, IsCompound: true, Bytes: append(typeID, explicit...)})
+	if err != nil {
+		return pkix.Extension{}, err
+	}
+	names, err := asn1.Marshal(asn1.RawValue{Class: asn1.ClassUniversal, Tag: asn1.TagSequence, IsCompound: true, Bytes: otherName})
+	if err != nil {
+		return pkix.Extension{}, err
+	}
+	return pkix.Extension{Id: asn1.ObjectIdentifier{2, 5, 29, 17}, Value: names}, nil
 }
 
 // PCRValues returns deterministic SHA-256 register values for the indices.
