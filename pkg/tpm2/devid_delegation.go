@@ -66,7 +66,9 @@ type DevIDDelegation struct {
 	Digest []byte
 
 	// Satisfy executes, in policySession, the policy assertions that bring
-	// the session's policyDigest to Digest.
+	// the session's policyDigest to Digest. It must send its commands through
+	// t only: it runs while its caller holds the operation lock of the TPM2,
+	// so an operation of that TPM2 called here waits for the lock forever.
 	Satisfy func(t transport.TPM, policySession tpm2.TPMHandle) error
 }
 
@@ -250,6 +252,13 @@ func DevIDDelegationPolicyPayload(nameAlg tpm2.TPMAlgID, policyDigest []byte) ([
 // computed over (section 7.3.6.4), so an index with any other public area
 // can never delegate this key, whatever is written into it.
 func (tpm *TPM2) DefineDevIDPolicyNV(kind DevIDKeyKind, nameAlg tpm2.TPMAlgID, ownerAuth []byte) error {
+	defer tpm.lockSessions()()
+	return tpm.defineDevIDPolicyNVLocked(kind, nameAlg, ownerAuth)
+}
+
+// defineDevIDPolicyNVLocked is DefineDevIDPolicyNV for a caller that holds the operation
+// lock.
+func (tpm *TPM2) defineDevIDPolicyNVLocked(kind DevIDKeyKind, nameAlg tpm2.TPMAlgID, ownerAuth []byte) error {
 	public, err := DevIDPolicyNVPublic(kind, nameAlg)
 	if err != nil {
 		return err
@@ -328,6 +337,17 @@ func (tpm *TPM2) WriteDevIDDelegationPolicy(
 	nameAlg tpm2.TPMAlgID,
 	policyDigest []byte,
 	endorsementAuth []byte) error {
+	defer tpm.lockSessions()()
+	return tpm.writeDevIDDelegationPolicyLocked(kind, nameAlg, policyDigest, endorsementAuth)
+}
+
+// writeDevIDDelegationPolicyLocked is WriteDevIDDelegationPolicy for a caller that holds the operation
+// lock.
+func (tpm *TPM2) writeDevIDDelegationPolicyLocked(
+	kind DevIDKeyKind,
+	nameAlg tpm2.TPMAlgID,
+	policyDigest []byte,
+	endorsementAuth []byte) error {
 
 	payload, err := DevIDDelegationPolicyPayload(nameAlg, policyDigest)
 	if err != nil {
@@ -386,7 +406,20 @@ func (tpm *TPM2) WriteDevIDDelegationPolicy(
 // the key policy. The result authorizes the key for whatever the Delegation
 // Policy admits; the TPM refuses it for anything else. The caller must invoke
 // the returned closer once the command has executed.
+//
+// It holds the operation lock while it calls delegation.Satisfy, which must
+// therefore use only the transport it is given (see DevIDDelegation).
 func (tpm *TPM2) DevIDDelegatedSession(
+	kind DevIDKeyKind,
+	nameAlg tpm2.TPMAlgID,
+	delegation DevIDDelegation) (tpm2.Session, func() error, error) {
+	defer tpm.lockSessions()()
+	return tpm.devidDelegatedSessionLocked(kind, nameAlg, delegation)
+}
+
+// devidDelegatedSessionLocked is DevIDDelegatedSession for a caller that holds the operation
+// lock.
+func (tpm *TPM2) devidDelegatedSessionLocked(
 	kind DevIDKeyKind,
 	nameAlg tpm2.TPMAlgID,
 	delegation DevIDDelegation) (tpm2.Session, func() error, error) {
@@ -456,7 +489,7 @@ func (tpm *TPM2) devidPlatformDelegatedSession(
 	if err != nil {
 		return nil, nil, err
 	}
-	return tpm.DevIDDelegatedSession(kind, public.NameAlg, delegation)
+	return tpm.devidDelegatedSessionLocked(kind, public.NameAlg, delegation)
 }
 
 // provisionDevIDPlatformDelegation defines the Policy NV Index for a freshly
@@ -471,14 +504,14 @@ func (tpm *TPM2) provisionDevIDPlatformDelegation(
 	nameAlg tpm2.TPMAlgID,
 	hierarchyAuth []byte) error {
 
-	if err := tpm.DefineDevIDPolicyNV(kind, nameAlg, hierarchyAuth); err != nil {
+	if err := tpm.defineDevIDPolicyNVLocked(kind, nameAlg, hierarchyAuth); err != nil {
 		return err
 	}
 	delegation, err := tpm.DevIDPlatformDelegation(nameAlg)
 	if err != nil {
 		return err
 	}
-	return tpm.WriteDevIDDelegationPolicy(kind, nameAlg, delegation.Digest, hierarchyAuth)
+	return tpm.writeDevIDDelegationPolicyLocked(kind, nameAlg, delegation.Digest, hierarchyAuth)
 }
 
 // devidPolicyStepError wraps a TPM refusal of one policy command as

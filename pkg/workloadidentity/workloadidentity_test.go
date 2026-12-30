@@ -505,10 +505,11 @@ func TestDecide_EvidenceExpiresDuringTheDecision(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			// Two sets are asked, a minute each; only the second lists the
-			// value. The evidence counts until two minutes from now.
+			// value, and it is asked once more at the end. The evidence counts
+			// until three minutes from now, so the last answer decides.
 			res := affirming()
 			res.LogEntries = append([]LogEntry{entryOf(value[:], "acme", "web-1.3")}, res.LogEntries...)
-			change(&res, testNow.Add(2*time.Minute))
+			change(&res, testNow.Add(3*time.Minute))
 			decide := func(each time.Duration) (Grant, error) {
 				now := testNow
 				return NewGate(
@@ -639,6 +640,152 @@ func TestDecide_ClockSetBackDuringTheDecision(t *testing.T) {
 			if errors.Is(err, ErrSVIDEvidenceTooOld) {
 				t.Fatalf("a time in the future asks for a new round: %v", err)
 			}
+		})
+	}
+}
+
+// The clock may also move while the result is read the second time: its times
+// are judged by a reading made after that.
+func TestDecide_ClockMovesDuringTheSecondRead(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// evidence is the time of the evidence and the appraisal, and move how
+		// far the clock moves, both from testNow on.
+		evidence, move time.Duration
+		refused, old   bool
+	}{
+		{"forward, just inside the validity", -5 * time.Minute, 4*time.Minute - time.Nanosecond, false, false},
+		{"forward, to the end of the validity", -5 * time.Minute, 4 * time.Minute, true, true},
+		{"back, to the evidence", -5 * time.Minute, -5 * time.Minute, false, false},
+		{"back, before the evidence", -5 * time.Minute, -5*time.Minute - time.Nanosecond, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := affirming()
+			res.EvidenceAt, res.AppraisedAt = testNow.Add(tc.evidence), testNow.Add(tc.evidence)
+			if tc.refused && !tc.old {
+				// Only the evidence may lie in the future.
+				res.AppraisedAt = res.EvidenceAt.Add(-time.Minute)
+			}
+			now, reads := testNow, 0
+			gate := NewGate(
+				storeFunc(func(string, string) (Result, error) {
+					if reads++; reads == 2 {
+						now = testNow.Add(tc.move)
+					}
+					return res, nil
+				}),
+				fakeReleases{sets: webSet()},
+				WithClock(func() time.Time { return now }),
+			)
+			g, err := gate.Decide(context.Background(), attestedRequest())
+			if reads != 2 {
+				t.Fatalf("the result was read %d times, want 2", reads)
+			}
+			if !tc.refused {
+				if err != nil {
+					t.Fatalf("Decide: %v", err)
+				}
+				return
+			}
+			wantRefusal(t, g, err, ErrSVIDAttestationNotAffirming)
+			if old := errors.Is(err, ErrSVIDEvidenceTooOld); old != tc.old {
+				t.Fatalf("asks for a new round = %t, want %t: %v", old, tc.old, err)
+			}
+		})
+	}
+}
+
+// A signed set that changes while the result is read the second time decides
+// by what it says after that read. The refusals keep their order there.
+func TestDecide_ReleaseWithdrawnDuringTheSecondRead(t *testing.T) {
+	boom := errors.New("store down")
+	old := func(r *Result) { r.EvidenceAt = testNow.Add(-31 * time.Minute) }
+	badRegisters := func(r *Result) { r.LogRegisters.Digest = nil }
+	for _, tc := range []struct {
+		name string
+		// result changes the second result, and releases answers after it.
+		result   []func(*Result)
+		releases fakeReleases
+		want     error
+	}{
+		{"still signed", nil, fakeReleases{sets: webSet()}, nil},
+		{"withdrawn", nil, fakeReleases{}, ErrSVIDReleaseNotSigned},
+		{"the store fails", nil, fakeReleases{err: boom}, ErrAppraisalUnavailable},
+		{"the store fails with the word of a refusal", nil, fakeReleases{err: ErrSVIDReleaseNotSigned}, ErrAppraisalUnavailable},
+		{"withdrawn, registers that do not encode, old", []func(*Result){badRegisters, old}, fakeReleases{}, ErrSVIDReleaseNotSigned},
+		{"withdrawn, and the entry is gone", []func(*Result){func(r *Result) { r.LogEntries = r.LogEntries[:1] }}, fakeReleases{}, ErrSVIDLogValueAbsent},
+		{"withdrawn, and the standing ended", []func(*Result){func(r *Result) { r.Affirming = false }}, fakeReleases{}, ErrSVIDAttestationNotAffirming},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			releases, reads := fakeReleases{sets: webSet()}, 0
+			gate := NewGate(
+				storeFunc(func(string, string) (Result, error) {
+					res := affirming()
+					if reads++; reads == 2 {
+						releases = tc.releases
+						for _, change := range tc.result {
+							change(&res)
+						}
+					}
+					return res, nil
+				}),
+				releasesFunc(func(entry LogEntry, service string) (bool, error) {
+					return releases.Signed(context.Background(), entry, service)
+				}),
+				testClock(),
+			)
+			g, err := gate.Decide(context.Background(), attestedRequest())
+			if tc.want == nil {
+				if err != nil {
+					t.Fatalf("Decide: %v", err)
+				}
+				return
+			}
+			wantRefusal(t, g, err, tc.want)
+			if errors.Is(err, ErrSVIDEvidenceTooOld) {
+				t.Fatalf("a new round would not help: %v", err)
+			}
+		})
+	}
+}
+
+// releasesFunc is a Releases of one function.
+type releasesFunc func(entry LogEntry, service string) (bool, error)
+
+func (f releasesFunc) Signed(_ context.Context, entry LogEntry, service string) (bool, error) {
+	return f(entry, service)
+}
+
+// A store of results may write each result into one buffer: the approved entry
+// is not changed by the second read, so another value there is not taken for
+// it, even one the set lists too.
+func TestDecide_ResultStoreReusesItsBuffer(t *testing.T) {
+	set := setID{"acme", "web-1.4"}
+	sets := webSet()
+	sets[set] = append(sets[set], signedValue{model: "web.default", pcr: 11, bank: "sha256", value: otherValue[:]})
+	for name, second := range map[string][]byte{"the same value": value[:], "another value": otherValue[:]} {
+		t.Run(name, func(t *testing.T) {
+			buffer, reads := bytes.Clone(value[:]), 0
+			gate := NewGate(
+				storeFunc(func(string, string) (Result, error) {
+					if reads++; reads == 2 {
+						copy(buffer, second)
+					}
+					res := affirming()
+					res.LogEntries = []LogEntry{entryOf(buffer, set.owner, set.name)}
+					return res, nil
+				}),
+				fakeReleases{sets: sets},
+				testClock(),
+			)
+			g, err := gate.Decide(context.Background(), attestedRequest())
+			if bytes.Equal(second, value[:]) {
+				if err != nil {
+					t.Fatalf("Decide: %v", err)
+				}
+				return
+			}
+			wantRefusal(t, g, err, ErrSVIDLogValueAbsent)
 		})
 	}
 }
