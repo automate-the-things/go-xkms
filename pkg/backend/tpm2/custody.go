@@ -200,12 +200,8 @@ func objectCustody(pub tpm2.TPMTPublic, t pkgtpm2.TrustedPlatformModule) (types.
 	if !a.FixedTPM || !a.SensitiveDataOrigin || sealedData(pub) {
 		return report, nil
 	}
-	software, err := loadedInSoftware(t)
-	if err != nil {
+	if _, err := loadedInSoftware(t); err != nil {
 		return types.KeyCustodyReport{}, err
-	}
-	if !software {
-		report.StorageClass = types.StorageLocalFirmware
 	}
 	report.Exportability = types.KeyNonExportable
 	return report, nil
