@@ -162,8 +162,9 @@ key's algorithm: xkey-android signs with Android's `SHA256withECDSA`,
 xkey-android's `docs/hardware-backed-keys/architecture.md`; no test here runs
 against a phone. A phone key is therefore a `crypto.MessageSigner` that is sent
 the message. Its `Sign`, which is given a digest, is refused with
-`phone.ErrDigestNotSupported` before anything is sent. Ed25519 has no hash and
-signs through either.
+`phone.ErrDigestNotSupported` before anything is sent. Ed25519 and ML-DSA have no
+hash and sign through either; an ML-DSA key refuses a named hash or a context
+with `phone.ErrUnsupportedAlgorithm`.
 
 These paths hand the message on, so they sign with a phone key: `crypto/x509`
 certificates and requests, `xkms.Sign`, the Sign servicer, the `xkms.Signer`
