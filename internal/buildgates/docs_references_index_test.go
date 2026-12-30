@@ -67,9 +67,9 @@ var (
 	// text, and a number is 1.
 	interruptingItem = regexp.MustCompile(`^(?:[-*+]|0{0,8}1[.)]) `)
 	// textUnderline makes the text above it a heading or the header of a
-	// table; otherTag may start an HTML block of kind 7. listItems models
-	// neither.
-	textUnderline = regexp.MustCompile(`^(?:=+|-{1,2}|[-: |]*\|[-: |]*)$`)
+	// table, also where the line is a thematic break elsewhere; otherTag may
+	// start an HTML block of kind 7. listItems models neither.
+	textUnderline = regexp.MustCompile(`^(?:=+|-+|[-: |]*\|[-: |]*)$`)
 	otherTag      = regexp.MustCompile(`^</?[A-Za-z][A-Za-z0-9-]*(?:[ />]|$)`)
 	// htmlBlocks are the HTML blocks that end a paragraph, each with the line
 	// that starts it and the text that ends it, on that line or a later one
@@ -154,7 +154,8 @@ type openItem struct {
 // quote, a code fence, an HTML block of kinds 1 to 6 and an item each start
 // with at most three spaces of indentation inside the item that holds them.
 // With four or more the line is an indented code example, or text where it
-// continues a paragraph. A tab counts as spaces to the next multiple of four.
+// continues a paragraph; an item is given only the text. A tab counts as
+// spaces to the next multiple of four.
 // The lines of a code block or an HTML block start no item, nor do those of a
 // block quote.
 //
@@ -250,7 +251,8 @@ func (r *itemReader) start(body string, indent, depth int, boxed bool) {
 }
 
 // text reads a line that starts no block but a paragraph or, with code, an
-// indented code example.
+// indented code example. A line of such an example is no text of the item: it
+// names no file.
 func (r *itemReader) text(body string, depth int, boxed, code bool) {
 	if !r.paragraph {
 		switch {
@@ -260,7 +262,10 @@ func (r *itemReader) text(body string, depth int, boxed, code bool) {
 			r.refuse("an HTML tag that may start a block", body)
 		}
 		r.open = r.open[:depth]
-		r.paragraph = !code
+		if code {
+			return
+		}
+		r.paragraph = true
 	}
 	r.add(body)
 }
@@ -435,8 +440,8 @@ func imageSources(name, text string) (images, invalid []string) {
 // HTML standard does ("Parsing a srcset attribute"): a URL ends at white space,
 // so a comma inside it, as in a data: URL, belongs to it, and one at its end
 // ends the candidate. invalid has each candidate a browser drops for its
-// descriptors, as written. One with parentheses is in both: the standard keeps
-// them for descriptors to come, so its file is still checked.
+// descriptors, as written. Parentheses only tell where a candidate ends: a
+// comma inside them does not end it, and no valid descriptor has any.
 func srcsetURLs(srcset string) (urls, invalid []string) {
 	const space = " \t\n\f\r"
 	for {
@@ -455,12 +460,10 @@ func srcsetURLs(srcset string) (urls, invalid []string) {
 			end += len(descriptors)
 		}
 		srcset = srcset[end:]
-		valid := validDescriptors(descriptors)
-		if !valid {
-			invalid = append(invalid, strings.Join(strings.Fields(ref+descriptors), " "))
-		}
-		if valid || strings.Contains(descriptors, "(") {
+		if validDescriptors(descriptors) {
 			urls = append(urls, ref)
+		} else {
+			invalid = append(invalid, strings.Join(strings.Fields(ref+descriptors), " "))
 		}
 	}
 }
@@ -1000,6 +1003,7 @@ func TestReferenceIndex_ItemEnds(t *testing.T) {
 		"after an indented fence":    {item + "  ```\n  two\n  ```\n`x.txt`\n", false},
 		"in an indented fence":       {item + "  ```\n`x.txt`\n", false},
 		"thematic break":             {item + "---\n`x.txt`\n", false},
+		"thematic break in the item": {item + "\n  ---\n  `x.txt`\n", true},
 		"thematic break of stars":    {item + "* * *\n`x.txt`\n", false},
 		"comment":                    {item + "<!-- `x.txt` -->\n", false},
 		"comment of more lines":      {item + "<!-- two\n`x.txt`\n-->\n", false},
@@ -1118,6 +1122,10 @@ func TestReferenceIndex_CodeExamples(t *testing.T) {
 		"fence that ends no block":   {"```\n    ```\n" + listed + "```\n", nil},
 		"tab before that fence":      {"- `a.txt` — one\n  ```\n\t  ```\n  " + listed + "  ```\n", a},
 		"text at the item's column":  {"- `a.txt` — one\n\n      two\n`x.txt`\n", a},
+		"name":                       {"- `a.txt`\n\n      `x.txt`\n", a},
+		"name beside a child":        {"- `a.txt`\n\n  123. child\n\n      `x.txt`\n", a},
+		"name and dash":              {"- `a.txt`\n\n  123. child\n\n      `x.txt` — two\n", a},
+		"text after a dash":          {"- `a.txt`\n\n      one — two\n\n  `x.txt`\n", both},
 		"fence at the item's column": {"- `a.txt` — one\n  - two\n\n    ```\n    " + listed + "    ```\n", a},
 	}
 	for _, block := range []string{"<!-- two", "<div>", "```", "- two", "1. two", "---", "# two", "| two |", "> two"} {
@@ -1142,6 +1150,8 @@ func TestReferenceIndex_RefusesUnmodelledLines(t *testing.T) {
 	for text, want := range map[string]string{
 		"- `a.txt`\n  ===\n`x.txt`\n":      "2: an underline of text: ===",
 		"- `a.txt`\n  -\n`x.txt`\n":        "2: an underline of text: -",
+		"- `a.txt`\n  ---\n`x.txt`\n":      "2: an underline of text: ---",
+		"one\n-----\n":                     "2: an underline of text: -----",
 		"one | two\n--- | ---\n":           "2: an underline of text: --- | ---",
 		"- `a.txt`\n| `x.txt` |\n":         "2: a table row under text: | `x.txt` |",
 		"| one |\n|---|\ntwo\n":            "3: text under a block quote or a table row: two",
@@ -1160,8 +1170,8 @@ func TestReferenceIndex_RefusesUnmodelledLines(t *testing.T) {
 			t.Errorf("refused lines of %q = %q, want %q first", text, got, want)
 		}
 	}
-	const modelled = "> one\n> two\n\n# Three\n\n| a | b |\n|---|---|\n| c | d |\n\n<https://example.org/> <br>\n---\n" +
-		"- `a.txt` — one <br>\n<br> two\n\n  > three\n\n  - four\n    1. five\n\n  <!--\n  <span>\n  -->\n\n      <span>\n"
+	const modelled = "> one\n> two\n\n# Three\n\n| a | b |\n|---|---|\n| c | d |\n\n<https://example.org/> <br>\n\n---\n" +
+		"- `a.txt` — one <br>\n<br> two\n\n  ---\n\n  > three\n\n  - four\n    1. five\n\n  <!--\n  <span>\n  -->\n\n      <span>\n"
 	if got := refusedLines(modelled); len(got) != 0 {
 		t.Errorf("refused lines of a modelled page = %q", got)
 	}
@@ -1200,7 +1210,7 @@ func TestReferenceIndex_SrcsetDescriptors(t *testing.T) {
 		}
 	}
 
-	// The standard keeps parentheses for descriptors to come.
+	// A comma in parentheses ends no candidate.
 	if _, invalid := imageSources("b.html", `<img srcset="one.png (a, b.png) 1x, two.png">`); !slices.Equal(invalid, []string{"one.png (a, b.png) 1x"}) {
 		t.Errorf("invalid candidates = %q", invalid)
 	}
@@ -1320,8 +1330,8 @@ func TestReferenceIndex_ComparesFiguresByName(t *testing.T) {
 		`<img srcset=" , one.png,, two.png 2x,three.png">`:                          {"one.png", "two.png", "three.png"},
 		"<img srcset=\"one.png\n1x,\n\ttwo.png\n2x\">":                              {"one.png", "two.png"},
 		`<img srcset="one,a.png 1x, two.png">`:                                      {"one,a.png", "two.png"},
-		`<img srcset="one.png (a, b.png) 1x, two.png">`:                             {"one.png", "two.png"},
-		`<img srcset="one.png (a, b.png">`:                                          {"one.png"},
+		`<img srcset="one.png (a, b.png) 1x, two.png">`:                             {"two.png"},
+		`<img srcset="one.png (a, b.png">`:                                          nil,
 		`<img srcset="data:image/png;base64,AAAA, https://example.org/a,b.png 2x">`: nil,
 		`<img srcset="">`: nil,
 		`<picture><source src="no.png" srcset="one.png"></picture><source srcset="no.png">`:         {"one.png"},
