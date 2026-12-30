@@ -47,7 +47,8 @@ xkmsctl ca issue --cn gateway.example.com --profile server \
 
 `--profile` picks the extension set — `server`, `client`, `tls-peer` (one
 certificate for a peer that both serves and dials mutual TLS: serverAuth and
-clientAuth, never a CA), and whatever else this CA is configured with. Getting it wrong produces a certificate that validates
+clientAuth, never a CA), `document-signing` (a key that signs documents: the
+`--cn` name only, no `--sans`), and whatever else this CA is configured with. Getting it wrong produces a certificate that validates
 but is rejected for the wrong extended key usage, which is a confusing failure;
 check the profile first.
 
@@ -319,6 +320,11 @@ xkmsctl cert save-chain web-tls web.crt intermediate.crt
 xkmsctl cert get-chain web-tls > web-chain.pem
 xkmsctl tls get web-tls -o json
 ```
+
+`cert save-chain` reads its files in the order given, leaf first. A file may
+hold one certificate or a bundle of several: each is stored, and the command
+prints how many. It refuses a file that holds a private key, a damaged block
+or text after the last certificate, names it, and stores nothing.
 
 `tls get` returns the certificate and its chain only. The private key never
 leaves the backend that holds it — a server process signs and decrypts

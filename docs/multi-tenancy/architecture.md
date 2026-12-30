@@ -27,6 +27,10 @@ Modes are not freely chosen: **entitlements** decide which a tenant may use
 (`--max-databases`, `--max-keys`, `--max-collections`, `--max-storage-bytes`,
 `--max-users`, `--max-roles`, `--max-certificates`).
 
+What go-xkms itself creates for a tenant (certificate authorities, virtual TPMs,
+ACME accounts) is limited in the same record: SPEC row `tenant-limits` (planned,
+[`../plans/4494.md`](../plans/4494.md)).
+
 Splitting the two is the design decision: entitlements are what a tenant is
 *permitted* to be, quotas are how much they may *have*. Conflating them makes
 every upgrade a code change.
