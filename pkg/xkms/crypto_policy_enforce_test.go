@@ -218,7 +218,7 @@ func TestEnforce_FailedPolicyStoreRefuses(t *testing.T) {
 // store failure or recovery overtakes answers the operator policy or the
 // fault, never "no store was configured", which limits nothing.
 func TestEnforce_ConcurrentStoreFailureIsNoEmptyPolicy(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCtx()
 	store, err := policystore.New(testutil.NewMemoryDAOFactory())
 	require.NoError(t, err)
 	_, err = store.PutOperator(ctx, 0, &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{

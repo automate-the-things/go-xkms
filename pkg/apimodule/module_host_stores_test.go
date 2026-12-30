@@ -372,7 +372,7 @@ func TestModule_HostMount_StartingDatastoreIsNotStoreless(t *testing.T) {
 	assert.Equal(t, codes.Unavailable, status.Code(err), "%v", err)
 	assert.Nil(t, m.HostStores())
 	sign := &transport.GenerateKeyRequest{Backend: "software", KeyID: "early", KeyType: "signing", Algorithm: "ed25519"}
-	_, err = svc.GenerateKey(ctx, sign)
+	_, err = svc.GenerateKey(systemCallerCtx(), sign)
 	require.ErrorIs(t, err, xkms.ErrNotConfigured)
 	assert.ErrorContains(t, err, "not yet available")
 
