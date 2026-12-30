@@ -515,6 +515,73 @@ func TestClusterCA_FailedRotationKeepsTheOldCAs(t *testing.T) {
 	assert.Equal(t, count, f.keyCount(t))
 }
 
+// lostAnswerTenantDAO stores the first write of an active Kubernetes CA that
+// lost has not seen, and reports a failure for it.
+type lostAnswerTenantDAO struct {
+	qrdbsdk.GenericDAO[*entities.Tenant]
+	err  error
+	lost bool
+}
+
+func (d *lostAnswerTenantDAO) CompareAndSwap(ctx context.Context, expected, next *entities.Tenant) (bool, error) {
+	active := func(tenant *entities.Tenant) (ids []string) {
+		for _, ica := range tenant.IntermediateCAs {
+			if ica.Status == entities.CAStatusActive {
+				ids = append(ids, ica.ID)
+			}
+		}
+		return ids
+	}
+	swapped, err := d.GenericDAO.CompareAndSwap(ctx, expected, next)
+	if err == nil && swapped && !d.lost && !slices.Equal(active(expected), active(next)) {
+		d.lost = true
+		return false, d.err
+	}
+	return swapped, err
+}
+
+// An activation that was stored is a success although the store's answer was
+// lost: the caller gets the pair, and the replaced keys are deleted.
+func TestClusterCA_ActivationAnswerLost(t *testing.T) {
+	ctx := context.Background()
+	f := newInspectionFixture(t)
+	svc := f.replica(t)
+	kubeRoot(t, svc, kubeTenant)
+	keysBefore := f.keyCount(t)
+	dao, errAnswerLost := svc.tenantDAO, errors.New("the store's answer was lost")
+
+	var previous []*KubernetesCAInfo
+	for op, run := range map[string]func(context.Context, string, KubernetesClusterCAsRequest) (*KubernetesClusterCAs, error){
+		"create": svc.CreateKubernetesClusterCAs,
+		"rotate": svc.RotateKubernetesClusterCAs,
+	} {
+		cluster := "lost-" + op
+		if op == "rotate" {
+			svc.tenantDAO = dao
+			first, err := svc.CreateKubernetesClusterCAs(ctx, kubeTenant, kubeReq(cluster))
+			require.NoError(t, err)
+			previous = []*KubernetesCAInfo{first.ClusterCA, first.FrontProxyCA}
+		}
+		failing := &lostAnswerTenantDAO{GenericDAO: dao, err: errAnswerLost}
+		svc.tenantDAO = failing
+		made, err := run(ctx, kubeTenant, kubeReq(cluster))
+		require.NoError(t, err, op)
+		require.True(t, failing.lost, op)
+		require.NotNil(t, made.ClusterCA, op)
+		require.NotNil(t, made.FrontProxyCA, op)
+		read, err := f.replica(t).GetKubernetesClusterCAs(ctx, kubeTenant, cluster)
+		require.NoError(t, err, op)
+		assert.Equal(t, read.ClusterCA.CertificatePEM, made.ClusterCA.CertificatePEM, op)
+		assert.Equal(t, read.FrontProxyCA.CertificatePEM, made.FrontProxyCA.CertificatePEM, op)
+		assert.Equal(t, entities.CAStatusActive, made.ClusterCA.Status, op)
+		if op == "rotate" {
+			require.Len(t, made.Previous, 2)
+			assert.NotEqual(t, previous[0].ID, made.ClusterCA.ID)
+		}
+	}
+	assert.Equal(t, keysBefore+4, f.keyCount(t), "two pairs, and no key of the replaced one")
+}
+
 // A deletion on another replica while the CAs are being made wins: the
 // creation fails and leaves no key.
 func TestClusterCA_DeletedWhileCreated(t *testing.T) {

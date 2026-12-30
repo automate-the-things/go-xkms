@@ -170,7 +170,7 @@ func (s *TenantAwareAdminService) makeKubernetesClusterCAs(ctx context.Context, 
 
 	record, err := s.activateKubernetesCAs(ctx, maker, tenantID, req.ClusterName, made)
 	if err != nil {
-		abandonErr := s.abandonKubernetesCAs(ctx, maker.keys, tenantID, req.ClusterName, made)
+		active, abandonErr := s.abandonKubernetesCAs(ctx, maker.keys, tenantID, req.ClusterName, made)
 		if abandonErr != nil {
 			// A transport answers a refusal with the refusal's text alone, so
 			// what is left behind is named here.
@@ -180,7 +180,11 @@ func (s *TenantAwareAdminService) makeKubernetesClusterCAs(ctx context.Context, 
 				slog.String("cluster", req.ClusterName),
 				slog.Any("error", abandonErr))
 		}
-		return nil, errors.Join(err, abandonErr)
+		if active == nil {
+			return nil, errors.Join(err, abandonErr)
+		}
+		// The activation was stored and only its answer was lost.
+		record = active
 	}
 	s.logger.Info("Kubernetes cluster CAs issued",
 		slog.String("op", op),
@@ -380,21 +384,29 @@ func (m kubernetesMaker) make(ctx context.Context, tenantID string, authority *e
 
 // abandonKubernetesCAs removes the keys and reservations of a creation or
 // rotation that failed. While a key cannot be deleted the record keeps naming
-// it, so that a deletion can finish.
-func (s *TenantAwareAdminService) abandonKubernetesCAs(ctx context.Context, keys kms.TenantCAKeys, tenantID, cluster string, made []*entities.TenantIntermediateCA) error {
+// it, so that a deletion can finish. When the record holds exactly the made
+// CAs active, the operation did not fail: that record is returned and nothing
+// is removed.
+func (s *TenantAwareAdminService) abandonKubernetesCAs(ctx context.Context, keys kms.TenantCAKeys, tenantID, cluster string, made []*entities.TenantIntermediateCA) (*entities.Tenant, error) {
 	// A cancelled request still removes what it made.
 	ctx = context.WithoutCancel(ctx)
 	mine := func(id string) bool {
 		return slices.ContainsFunc(made, func(m *entities.TenantIntermediateCA) bool { return m.ID == id })
 	}
-	activated := false
-	_, err := s.updateTenantRecord(ctx, tenantID, nil, func(tenant *entities.Tenant) error {
-		activated = false
+	activated, others := 0, 0
+	record, err := s.updateTenantRecord(ctx, tenantID, nil, func(tenant *entities.Tenant) error {
+		activated, others = 0, 0
 		for _, ica := range kubernetesClusterEntries(tenant, cluster) {
+			active := ica.Status == entities.CAStatusActive
 			if !mine(ica.ID) {
+				if active {
+					others++
+				}
 				continue
 			}
-			activated = activated || ica.Status == entities.CAStatusActive
+			if active {
+				activated++
+			}
 			if ica.Status == entities.CAStatusCreating {
 				ica.Status = entities.CAStatusRevoked
 			}
@@ -402,11 +414,15 @@ func (s *TenantAwareAdminService) abandonKubernetesCAs(ctx context.Context, keys
 		return nil
 	})
 	if err != nil && !errors.Is(err, ErrTenantNotFound) && !isNotFoundError(err) {
-		return fmt.Errorf("admin: clear the failed Kubernetes CAs; delete the cluster's CAs to remove them: %w", err)
+		return nil, fmt.Errorf("admin: clear the failed Kubernetes CAs; delete the cluster's CAs to remove them: %w", err)
 	}
-	if err == nil && activated {
-		// The write that reported a failure was stored after all.
-		return nil
+	if err == nil && activated == len(made) && others == 0 {
+		return record, nil
+	}
+	if err == nil && activated > 0 {
+		// The CAs are written active together and retired together, so this
+		// record was changed by something else: an active CA keeps its key.
+		return nil, nil
 	}
 	// The keys are deleted by name, not only through the record: a deletion
 	// or another rotation may have dropped the reservations before the keys
@@ -418,12 +434,12 @@ func (s *TenantAwareAdminService) abandonKubernetesCAs(ctx context.Context, keys
 		}
 	}
 	if failed != nil {
-		return failed
+		return nil, failed
 	}
 	if err := s.sweepKubernetesCAs(ctx, keys, tenantID, cluster); err != nil {
-		return fmt.Errorf("admin: clear the failed Kubernetes CAs; delete the cluster's CAs to remove them: %w", err)
+		return nil, fmt.Errorf("admin: clear the failed Kubernetes CAs; delete the cluster's CAs to remove them: %w", err)
 	}
-	return nil
+	return nil, nil
 }
 
 // sweepKubernetesCAs deletes the key of every CA of the cluster that issues
