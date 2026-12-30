@@ -142,6 +142,7 @@ func checkTPM2FIPSSuite(t *testing.T, out string, prereqs []string, extraTag str
 		}
 		mutateLine("without GODEBUG: "+line, i, strings.Replace(line, "GODEBUG=fips140=only ", "", 1))
 		mutateLine("without the command: "+line, i, "")
+		mutateLine("with both separators in the tag list: "+line, i, withTPM2FIPSTags(line, strings.Join(tags, " ")+",extra"))
 		if !strings.Contains(line, " "+tpm2FIPSHandlers) {
 			mutateLine("without "+tpm2SimulatorTag+": "+line, i, withoutTPM2FIPSTag(line, tags, tpm2SimulatorTag))
 			continue
@@ -307,6 +308,11 @@ func parseTPM2FIPSCommand(args string) (tpm2FIPSCommand, error) {
 		}
 		switch name {
 		case "-tags":
+			// go splits a list that holds a space at the spaces alone, so with
+			// both separators "a b,c" is the tags "a" and "b,c", not b and c.
+			if strings.Contains(value, " ") && strings.Contains(value, ",") {
+				return cmd, fmt.Errorf("the -tags list %q has both spaces and commas", value)
+			}
 			cmd.tags = strings.FieldsFunc(value, func(r rune) bool { return r == ' ' || r == ',' })
 		case "-run":
 			if strings.Contains(value, "/") {
