@@ -119,7 +119,6 @@ func TestVerify_MLDSA_OpaqueKeyTakesMessage(t *testing.T) {
 	assert.True(t, resp.Valid)
 }
 
-
 // exportableKey is a token's ML-DSA public key: an object handle whose value
 // can also be read, as the PKCS#11 backend returns it.
 type exportableKey struct{ public *mldsa.PublicKey }
