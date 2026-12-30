@@ -14,7 +14,6 @@
 package grpc
 
 import (
-	"context"
 	"strings"
 	"testing"
 
@@ -79,7 +78,7 @@ func TestService_Seal_MissingBackend(t *testing.T) {
 	service := setupSealingTest(t)
 	defer xkms.Reset()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	testData := []byte("secret data to seal")
 
 	t.Run("returns InvalidArgument for empty backend", func(t *testing.T) {
@@ -110,7 +109,7 @@ func TestService_Seal_EmptyData(t *testing.T) {
 	service := setupSealingTest(t)
 	defer xkms.Reset()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	t.Run("returns InvalidArgument for empty data", func(t *testing.T) {
 		_, err := service.Seal(ctx, &pb.SealRequest{
@@ -158,7 +157,7 @@ func TestService_Seal_NonExistentBackend(t *testing.T) {
 	service := setupSealingTest(t)
 	defer xkms.Reset()
 
-	_, err := service.Seal(context.Background(), &pb.SealRequest{
+	_, err := service.Seal(systemCallerCtx(), &pb.SealRequest{
 		Backend: "nonexistent",
 		Data:    []byte("secret data to seal"),
 	})
@@ -177,7 +176,7 @@ func TestService_Seal_InvalidBackendName(t *testing.T) {
 	service := setupSealingTest(t)
 	defer xkms.Reset()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	testData := []byte("test data")
 
 	invalidBackendNames := []struct {
@@ -218,7 +217,7 @@ func TestService_Seal_WithValidBackend(t *testing.T) {
 	service := setupSealingTest(t)
 	defer xkms.Reset()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	testData := []byte("secret data to seal")
 
 	t.Run("seals under the default sealing key when no key_id is given", func(t *testing.T) {
@@ -298,7 +297,7 @@ func TestService_Unseal_MissingBackend(t *testing.T) {
 	service := setupSealingTest(t)
 	defer xkms.Reset()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	t.Run("returns InvalidArgument for empty backend", func(t *testing.T) {
 		_, err := service.Unseal(ctx, &pb.UnsealRequest{
@@ -328,7 +327,7 @@ func TestService_Unseal_EmptyCiphertext(t *testing.T) {
 	service := setupSealingTest(t)
 	defer xkms.Reset()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	t.Run("returns InvalidArgument for empty ciphertext", func(t *testing.T) {
 		_, err := service.Unseal(ctx, &pb.UnsealRequest{
@@ -376,7 +375,7 @@ func TestService_Unseal_NonExistentBackend(t *testing.T) {
 	service := setupSealingTest(t)
 	defer xkms.Reset()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	t.Run("returns NotFound error for non-existent backend", func(t *testing.T) {
 		_, err := service.Unseal(ctx, &pb.UnsealRequest{
@@ -404,7 +403,7 @@ func TestService_Unseal_WithValidBackend(t *testing.T) {
 	service := setupSealingTest(t)
 	defer xkms.Reset()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	t.Run("returns NotFound when the caller has no default sealing key", func(t *testing.T) {
 		// Without a key_id the unseal uses the caller's default sealing key,
@@ -457,7 +456,7 @@ func TestService_Unseal_InvalidBackendName(t *testing.T) {
 	service := setupSealingTest(t)
 	defer xkms.Reset()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	invalidBackendNames := []struct {
 		name        string
@@ -500,7 +499,7 @@ func TestService_CanSeal_WithBackend(t *testing.T) {
 	service := setupSealingTest(t)
 	defer xkms.Reset()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	t.Run("returns true for software backend", func(t *testing.T) {
 		resp, err := service.CanSeal(ctx, &pb.CanSealRequest{
@@ -541,7 +540,7 @@ func TestService_CanSeal_WithoutBackend(t *testing.T) {
 	service := setupSealingTest(t)
 	defer xkms.Reset()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	t.Run("checks default backend when no backend specified", func(t *testing.T) {
 		resp, err := service.CanSeal(ctx, &pb.CanSealRequest{
@@ -582,7 +581,7 @@ func TestService_CanSeal_InvalidBackendNames(t *testing.T) {
 	service := setupSealingTest(t)
 	defer xkms.Reset()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	invalidBackendNames := []struct {
 		name        string
@@ -622,7 +621,7 @@ func TestService_Seal_MultipleBackendValidation(t *testing.T) {
 	service := setupSealingTest(t)
 	defer xkms.Reset()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	testCases := []struct {
 		name          string
@@ -683,7 +682,7 @@ func TestService_Unseal_MultipleBackendValidation(t *testing.T) {
 	service := setupSealingTest(t)
 	defer xkms.Reset()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	testCases := []struct {
 		name          string
@@ -744,7 +743,7 @@ func TestService_Seal_LargeData(t *testing.T) {
 	service := setupSealingTest(t)
 	defer xkms.Reset()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	t.Run("handles large data payload", func(t *testing.T) {
 		// Create a 1MB data payload

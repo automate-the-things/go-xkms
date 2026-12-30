@@ -78,7 +78,7 @@ func deriveECDHOverREST(t *testing.T, handler http.Handler, req *transport.Deriv
 func deriveECDHOverGRPC(t *testing.T, svc *grpcapi.Service, req *transport.DeriveKeyECDHRequest) (*transport.DeriveKeyECDHResponse, error) {
 	t.Helper()
 
-	resp, err := svc.DeriveKeyECDH(context.Background(), &pb.DeriveKeyECDHRequest{
+	resp, err := svc.DeriveKeyECDH(grpcCallerCtx(t), &pb.DeriveKeyECDHRequest{
 		KeyId:         req.KeyID,
 		Backend:       req.Backend,
 		PeerPublicKey: req.PeerPublicKey,

@@ -56,7 +56,7 @@ func TestServicePasswordStoreUnlock_SystemStoreUnsupported(t *testing.T) {
 	// this pins that this is reported as Unimplemented, not silently ignored
 	// or confused with a credential failure.
 	svc := newSystemPasswordGRPCService(t)
-	_, err := svc.PasswordStoreUnlock(context.Background(), &pb.PasswordStoreUnlockRequest{
+	_, err := svc.PasswordStoreUnlock(systemCallerCtx(), &pb.PasswordStoreUnlockRequest{
 		Credential: &pb.PasswordVaultCredential{Factor: "passphrase", Passphrase: "correct horse battery"},
 	})
 	assert.Equal(t, codes.Unimplemented, status.Code(err))
@@ -64,7 +64,7 @@ func TestServicePasswordStoreUnlock_SystemStoreUnsupported(t *testing.T) {
 
 func TestServicePasswordStoreLock_SystemStoreUnsupported(t *testing.T) {
 	svc := newSystemPasswordGRPCService(t)
-	_, err := svc.PasswordStoreLock(context.Background(), &pb.PasswordStoreLockRequest{})
+	_, err := svc.PasswordStoreLock(systemCallerCtx(), &pb.PasswordStoreLockRequest{})
 	assert.Equal(t, codes.Unimplemented, status.Code(err))
 }
 

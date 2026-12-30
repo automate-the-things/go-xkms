@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -19,7 +20,7 @@ func TestListPIVSlots_NotInitialized(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.ListPIVSlots(context.Background(), &transport.ListPIVSlotsRequest{
+	_, err = svc.ListPIVSlots(systemCtx(), &transport.ListPIVSlotsRequest{
 		Backend: "software",
 	})
 	require.Error(t, err)
@@ -32,7 +33,7 @@ func TestGetPIVCertificate_NotInitialized(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.GetPIVCertificate(context.Background(), &transport.GetPIVCertificateRequest{
+	_, err = svc.GetPIVCertificate(systemCtx(), &transport.GetPIVCertificateRequest{
 		Backend: "software",
 		Slot:    "9a",
 	})
@@ -46,7 +47,7 @@ func TestStorePIVCertificate_NotInitialized(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	err = svc.StorePIVCertificate(context.Background(), &transport.StorePIVCertificateRequest{
+	err = svc.StorePIVCertificate(systemCtx(), &transport.StorePIVCertificateRequest{
 		Backend: "software",
 		Slot:    "9a",
 	})
@@ -60,7 +61,7 @@ func TestDeletePIVCertificate_NotInitialized(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	err = svc.DeletePIVCertificate(context.Background(), &transport.DeletePIVCertificateRequest{
+	err = svc.DeletePIVCertificate(systemCtx(), &transport.DeletePIVCertificateRequest{
 		Backend: "software",
 		Slot:    "9a",
 	})
@@ -74,7 +75,7 @@ func TestGeneratePIVKey_NotInitialized(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.GeneratePIVKey(context.Background(), &transport.GeneratePIVKeyRequest{
+	_, err = svc.GeneratePIVKey(systemCtx(), &transport.GeneratePIVKeyRequest{
 		Backend: "software",
 		Slot:    "9a",
 	})
@@ -88,7 +89,7 @@ func TestImportPIVCertificate_NotInitialized(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	err = svc.ImportPIVCertificate(context.Background(), &transport.StorePIVCertificateRequest{
+	err = svc.ImportPIVCertificate(systemCtx(), &transport.StorePIVCertificateRequest{
 		Backend: "software",
 		Slot:    "9a",
 	})
@@ -102,7 +103,7 @@ func TestExportPIVCertificate_NotInitialized(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.ExportPIVCertificate(context.Background(), &transport.GetPIVCertificateRequest{
+	_, err = svc.ExportPIVCertificate(systemCtx(), &transport.GetPIVCertificateRequest{
 		Backend: "software",
 		Slot:    "9a",
 	})
@@ -116,7 +117,7 @@ func TestGeneratePIVCSR_NotInitialized(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.GeneratePIVCSR(context.Background(), &transport.GeneratePIVCSRRequest{
+	_, err = svc.GeneratePIVCSR(systemCtx(), &transport.GeneratePIVCSRRequest{
 		Backend: "software",
 		Slot:    "9a",
 	})
@@ -136,7 +137,7 @@ func TestListPIVSlots_BackendNotFound(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.ListPIVSlots(context.Background(), &transport.ListPIVSlotsRequest{
+	_, err = svc.ListPIVSlots(systemCtx(), &transport.ListPIVSlotsRequest{
 		Backend: "nonexistent",
 	})
 	require.Error(t, err)
@@ -153,7 +154,7 @@ func TestGetPIVCertificate_BackendNotFound(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.GetPIVCertificate(context.Background(), &transport.GetPIVCertificateRequest{
+	_, err = svc.GetPIVCertificate(systemCtx(), &transport.GetPIVCertificateRequest{
 		Backend: "nonexistent",
 		Slot:    "9a",
 	})
@@ -234,7 +235,7 @@ func TestInitPIVCASignFunc_WithCA_SignsAndBuildsChain(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, pivManager)
 
-	certPEM, chainPEM, err := pivManager.caSignFunc(context.Background(), []byte("dummy-csr"), "piv-authentication", 30)
+	certPEM, chainPEM, err := pivManager.caSignFunc(systemCtx(), []byte("dummy-csr"), "piv-authentication", 30)
 	require.NoError(t, err)
 	assert.Contains(t, string(certPEM), "BEGIN CERTIFICATE")
 	assert.Contains(t, string(chainPEM), "BEGIN CERTIFICATE")
@@ -253,7 +254,7 @@ func TestInitPIVCASignFunc_CACertificateErrorLeavesChainEmpty(t *testing.T) {
 	err = svc.InitPIVCASignFunc()
 	require.NoError(t, err)
 
-	certPEM, chainPEM, err := pivManager.caSignFunc(context.Background(), []byte("dummy-csr"), "piv-authentication", 30)
+	certPEM, chainPEM, err := pivManager.caSignFunc(systemCtx(), []byte("dummy-csr"), "piv-authentication", 30)
 	require.NoError(t, err)
 	assert.NotEmpty(t, certPEM)
 	assert.Empty(t, chainPEM)
@@ -271,8 +272,29 @@ func TestInitPIVCASignFunc_SignCSRErrorPropagates(t *testing.T) {
 	err = svc.InitPIVCASignFunc()
 	require.NoError(t, err)
 
-	certPEM, chainPEM, err := pivManager.caSignFunc(context.Background(), []byte("dummy-csr"), "piv-authentication", 30)
+	certPEM, chainPEM, err := pivManager.caSignFunc(systemCtx(), []byte("dummy-csr"), "piv-authentication", 30)
 	require.Error(t, err)
+	assert.Contains(t, err.Error(), "csr rejected")
 	assert.Nil(t, certPEM)
 	assert.Nil(t, chainPEM)
+}
+
+// TestInitPIVCASignFunc_NoIdentityRefused proves the ca-signed PIV path
+// signs only for an identified caller: a context with no identity is
+// refused with auth.ErrUnauthenticated before the CA is asked (#2664).
+func TestInitPIVCASignFunc_NoIdentityRefused(t *testing.T) {
+	ResetPIV()
+	err := InitializePIV(&PIVManagerConfig{})
+	require.NoError(t, err)
+	t.Cleanup(ResetPIV)
+
+	ca := &mockCA{signCSRCert: createSelfSignedCert(t), cert: createSelfSignedCert(t), signCSRTenant: "unset"}
+	svc := setupServiceWithCA(t, ca)
+	require.NoError(t, svc.InitPIVCASignFunc())
+
+	certPEM, chainPEM, err := pivManager.caSignFunc(context.Background(), []byte("dummy-csr"), "piv-authentication", 30)
+	require.ErrorIs(t, err, auth.ErrUnauthenticated)
+	assert.Nil(t, certPEM)
+	assert.Nil(t, chainPEM)
+	assert.Equal(t, "unset", ca.signCSRTenant, "the CA is never asked to sign")
 }

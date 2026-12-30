@@ -83,7 +83,11 @@ func TestSign_StalePinsSignNothing(t *testing.T) {
 	wireKeyVersionStore(t)
 
 	lis := bufconn.Listen(1 << 20)
-	srv := grpc.NewServer()
+	// Calls arrive as the platform: the service refuses a call with no
+	// identity (#2664), as the auth interceptor never sends one.
+	srv := grpc.NewServer(grpc.UnaryInterceptor(func(_ context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		return handler(systemCallerCtx(), req)
+	}))
 	pb.RegisterKeystoreServiceServer(srv, NewService(nil, nil, svc))
 	go func() { _ = srv.Serve(lis) }()
 	conn, err := grpc.NewClient("passthrough:///bufconn",

@@ -41,6 +41,9 @@ type EscrowServicer interface {
 // plaintext key material. When only some agents accept the key, their
 // receipts are returned together with the errors of the others.
 func (s *XKMSService) EscrowKey(ctx context.Context, req *escrow.EscrowRequest) ([]*escrow.EscrowReceipt, error) {
+	if err := requireIdentity(ctx, "escrow key"); err != nil {
+		return nil, err
+	}
 	if s.escrow == nil {
 		return nil, ErrNotConfigured
 	}
@@ -54,6 +57,9 @@ func (s *XKMSService) EscrowKey(ctx context.Context, req *escrow.EscrowRequest) 
 // agent that has it. The returned key material remains wrapped; the caller
 // is responsible for unwrapping it.
 func (s *XKMSService) RecoverKey(ctx context.Context, req *escrow.RecoverRequest) (*escrow.RecoverResponse, error) {
+	if err := requireIdentity(ctx, "recover key"); err != nil {
+		return nil, err
+	}
 	if s.escrow == nil {
 		return nil, ErrNotConfigured
 	}
@@ -67,6 +73,9 @@ func (s *XKMSService) RecoverKey(ctx context.Context, req *escrow.RecoverRequest
 // configured escrow agent. When an agent fails, the records of the others are
 // returned together with its error.
 func (s *XKMSService) ListEscrowed(ctx context.Context) ([]escrow.EscrowRecord, error) {
+	if err := requireIdentity(ctx, "list escrowed"); err != nil {
+		return nil, err
+	}
 	if s.escrow == nil {
 		return nil, ErrNotConfigured
 	}
@@ -76,6 +85,9 @@ func (s *XKMSService) ListEscrowed(ctx context.Context) ([]escrow.EscrowRecord, 
 // RevokeEscrow removes an escrowed key, identified by its escrow-assigned
 // ID, from every configured escrow agent.
 func (s *XKMSService) RevokeEscrow(ctx context.Context, escrowID string) error {
+	if err := requireIdentity(ctx, "revoke escrow"); err != nil {
+		return err
+	}
 	if s.escrow == nil {
 		return ErrNotConfigured
 	}

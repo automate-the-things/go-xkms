@@ -108,7 +108,7 @@ func TestDeviceShareTransport_RefusedWithoutEnabledAuthorizer(t *testing.T) {
 			seedDevice(t, reg, "tenant-1", "phone-1")
 			seedShare(t, reg, "tenant-1", "phone-1", "carol")
 
-			for _, c := range []context.Context{ctx, context.Background()} {
+			for _, c := range []context.Context{ctx, systemCtx()} {
 				requireDenied(t, svc.ShareDevice(c, "phone-1", "bob"))
 				requireDenied(t, svc.UnshareDevice(c, "phone-1", "carol"))
 				resp, err := svc.SyncDevices(c)

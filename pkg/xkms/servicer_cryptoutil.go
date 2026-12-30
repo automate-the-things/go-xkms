@@ -36,6 +36,9 @@ const defaultDataKeySize = 32
 // the target key. Both keys are resolved in the source's tenant, and the
 // plaintext is wiped before Rewrap returns.
 func (s *XKMSService) Rewrap(ctx context.Context, req *transport.RewrapRequest) (*transport.RewrapResponse, error) {
+	if err := requireIdentity(ctx, "rewrap"); err != nil {
+		return nil, err
+	}
 	if req == nil || req.Source == nil {
 		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "nil rewrap request"}
 	}
@@ -70,6 +73,9 @@ func (s *XKMSService) Rewrap(ctx context.Context, req *transport.RewrapRequest) 
 // the key cannot serve at all (an unknown or another tenant's key, a bad
 // batch size) is refused whole; an item that fails carries its own error.
 func (s *XKMSService) EncryptBatch(ctx context.Context, req *transport.EncryptBatchRequest) (resp *transport.EncryptBatchResponse, err error) {
+	if err := requireIdentity(ctx, "encrypt batch"); err != nil {
+		return nil, err
+	}
 	start := time.Now()
 	metricsBackend := ""
 	if req != nil {
@@ -171,6 +177,9 @@ func (s *XKMSService) EncryptBatch(ctx context.Context, req *transport.EncryptBa
 // request the key cannot serve at all is refused whole; an item that fails
 // carries its own error.
 func (s *XKMSService) DecryptBatch(ctx context.Context, req *transport.DecryptBatchRequest) (resp *transport.DecryptBatchResponse, err error) {
+	if err := requireIdentity(ctx, "decrypt batch"); err != nil {
+		return nil, err
+	}
 	start := time.Now()
 	metricsBackend := ""
 	if req != nil {

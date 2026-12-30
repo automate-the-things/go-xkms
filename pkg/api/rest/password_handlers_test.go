@@ -322,7 +322,9 @@ func TestUnlockHandler_RejectionsLeaveSessionLocked(t *testing.T) {
 			w := f.do(t, alice, http.MethodPost, "/api/v1/password-vault/unlock", tc.body)
 
 			assert.Equal(t, tc.wantStatus, w.Code)
-			assert.Contains(t, errorMessage(t, w), tc.wantMessage)
+			if tc.wantMessage != "" {
+				assert.Contains(t, errorMessage(t, w), tc.wantMessage)
+			}
 
 			locked, err := f.manager.IsUserLocked(t.Context(), tenantA, userA)
 			require.NoError(t, err)
@@ -344,14 +346,14 @@ func TestUnlockHandler_AlreadyUnlocked(t *testing.T) {
 }
 
 // A request without an identity has no personal session to open.
-func TestUnlockHandler_NoIdentityIsNotImplemented(t *testing.T) {
+func TestUnlockHandler_NoIdentityIsUnauthorized(t *testing.T) {
 	t.Parallel()
 
 	f := newPasswordFixture(t)
 
 	w := f.do(t, nil, http.MethodPost, "/api/v1/password-vault/unlock", jsonBody(t, passkeyFor(user("", "nobody"))))
 
-	assert.Equal(t, http.StatusNotImplemented, w.Code)
+	assert.Equal(t, http.StatusUnauthorized, w.Code)
 }
 
 // The system tenant has its own store now, so a system-tenant user unlocks
@@ -399,7 +401,7 @@ func TestUnlockHandler_TenantErrors(t *testing.T) {
 		t.Parallel()
 
 		router := passwordRouter(NewPasswordHandlers(&xkms.XKMSService{}))
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/password-vault/unlock", strings.NewReader(`{"factor":"passphrase","passphrase":"correct horse"}`))
+		req := systemCallerRequest(http.MethodPost, "/api/v1/password-vault/unlock", strings.NewReader(`{"factor":"passphrase","passphrase":"correct horse"}`))
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
@@ -435,7 +437,7 @@ func TestLockHandler_Errors(t *testing.T) {
 		wantStatus int
 	}{
 		{"already locked", user(tenantA, userA), http.StatusConflict},
-		{"no identity", nil, http.StatusNotImplemented},
+		{"no identity", nil, http.StatusUnauthorized},
 		{"invalid tenant", user("bad/tenant", userA), http.StatusBadRequest},
 	}
 
@@ -494,7 +496,7 @@ func TestStatusHandler_Errors(t *testing.T) {
 		router := passwordRouter(NewPasswordHandlers(&xkms.XKMSService{}))
 		w := httptest.NewRecorder()
 
-		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/password-vault/session", nil))
+		router.ServeHTTP(w, systemCallerRequest(http.MethodGet, "/api/v1/password-vault/session", nil))
 
 		assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 	})
@@ -569,7 +571,7 @@ func TestAddPasswordHandler_NotConfigured(t *testing.T) {
 	router := passwordRouter(NewPasswordHandlers(&xkms.XKMSService{}))
 	w := httptest.NewRecorder()
 
-	router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/passwords/", strings.NewReader(`{"name":"n","password":"x"}`)))
+	router.ServeHTTP(w, systemCallerRequest(http.MethodPost, "/api/v1/passwords/", strings.NewReader(`{"name":"n","password":"x"}`)))
 
 	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 }
@@ -886,17 +888,45 @@ func TestPasswordIsolation_PerUserSessions(t *testing.T) {
 	assert.Contains(t, errorMessage(t, locked), "locked")
 }
 
-// A request without an identity is served by the unscoped system store,
-// which no tenant user sees.
-func TestPasswordHandlers_NoIdentityUsesSystemStore(t *testing.T) {
+// A request without an identity is refused, and nothing is stored for a tenant
+// user or in the system store.
+func TestPasswordHandlers_NoIdentityIsUnauthorized(t *testing.T) {
 	t.Parallel()
 
 	f := newPasswordFixture(t)
-	id := f.add(t, nil, "internal", false)
 
-	assert.Equal(t, "internal", f.detail(t, nil, id).Name)
+	for _, tc := range []struct{ method, path, body string }{
+		{http.MethodPost, "/api/v1/passwords/", `{"name":"internal","password":"x"}`},
+		{http.MethodGet, "/api/v1/passwords/", ""},
+		{http.MethodGet, "/api/v1/passwords/p1", ""},
+		{http.MethodPut, "/api/v1/passwords/p1", `{"name":"n"}`},
+		{http.MethodDelete, "/api/v1/passwords/p1", ""},
+		{http.MethodGet, "/api/v1/password-vault/session", ""},
+	} {
+		w := f.do(t, nil, tc.method, tc.path, tc.body)
+		assert.Equal(t, http.StatusUnauthorized, w.Code, tc.method+" "+tc.path)
+	}
 	assert.Empty(t, f.list(t, user(tenantA, userA), "").Passwords)
 	assert.Empty(t, f.list(t, user(qrdbsdk.SystemTenantID, "admin"), "").Passwords)
+}
+
+// With no tenant manager configured, an identity is served by the system
+// store, which no tenant user sees once a manager is.
+func TestPasswordHandlers_IdentityUsesSystemStore(t *testing.T) {
+	t.Parallel()
+
+	stores, systemStore, manager := testPasswordSetup(t)
+	svc := &xkms.XKMSService{}
+	svc.SetPasswordStore(systemStore)
+	f := &passwordFixture{svc: svc, stores: stores, manager: manager, router: passwordRouter(NewPasswordHandlers(svc))}
+	admin := user(qrdbsdk.SystemTenantID, "admin")
+	id := f.add(t, admin, "internal", false)
+
+	assert.Equal(t, "internal", f.detail(t, admin, id).Name)
+
+	svc.SetPasswordStoreManager(manager)
+	assert.Empty(t, f.list(t, user(tenantA, userA), "").Passwords)
+	assert.Empty(t, f.list(t, admin, "").Passwords)
 }
 
 func TestPasswordHandlers_StoreClosed(t *testing.T) {
@@ -909,7 +939,7 @@ func TestPasswordHandlers_StoreClosed(t *testing.T) {
 	require.NoError(t, store.Close())
 
 	w := httptest.NewRecorder()
-	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/passwords/", nil))
+	router.ServeHTTP(w, systemCallerRequest(http.MethodGet, "/api/v1/passwords/", nil))
 
 	assert.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
 }
@@ -939,7 +969,7 @@ func TestGeneratePasswordHandler(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			w := f.do(t, nil, http.MethodPost, "/api/v1/passwords/generate", tc.body)
+			w := f.do(t, user(tenantA, userA), http.MethodPost, "/api/v1/passwords/generate", tc.body)
 
 			require.Equal(t, tc.wantStatus, w.Code)
 			if tc.wantStatus != http.StatusOK {
@@ -960,14 +990,14 @@ func TestGeneratePasswordHandler_GoesThroughTheServicer(t *testing.T) {
 	t.Parallel()
 
 	f := newPasswordFixture(t)
-	w := f.do(t, nil, http.MethodPost, "/api/v1/passwords/generate", `{"length":16,"charset":"ab"}`)
+	w := f.do(t, user(tenantA, userA), http.MethodPost, "/api/v1/passwords/generate", `{"length":16,"charset":"ab"}`)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	var resp PasswordGenerateResponse
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
 	assert.Regexp(t, `^[ab]{16}$`, resp.Password)
 
 	bare := passwordRouter(NewPasswordHandlers(&xkms.XKMSService{}))
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/passwords/generate", strings.NewReader(`{}`))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/passwords/generate", strings.NewReader(`{}`))
 	rec := httptest.NewRecorder()
 	bare.ServeHTTP(rec, req)
 	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
@@ -1008,8 +1038,8 @@ func TestSetAccessModeHandler_Errors(t *testing.T) {
 		{"malformed body", user(tenantA, userA), `not-json`, http.StatusBadRequest, "Invalid request body"},
 		// A mode the wired store cannot enforce is a capability boundary.
 		{"unsupported mode", user(tenantA, userA), `{"mode":"pin_per_operation"}`, http.StatusNotImplemented, "cannot enforce the requested access mode"},
-		// No identity addresses the unscoped system store, which has no session.
-		{"system store", nil, `{"mode":"session_based"}`, http.StatusNotImplemented, "cannot enforce"},
+		// A request with no identity is refused before any store is chosen.
+		{"no identity", nil, `{"mode":"session_based"}`, http.StatusUnauthorized, ""},
 	}
 
 	for _, tc := range cases {
@@ -1021,7 +1051,9 @@ func TestSetAccessModeHandler_Errors(t *testing.T) {
 			w := f.do(t, tc.identity, http.MethodPost, "/api/v1/passwords/access-mode", tc.body)
 
 			assert.Equal(t, tc.wantStatus, w.Code)
-			assert.Contains(t, errorMessage(t, w), tc.wantMessage)
+			if tc.wantMessage != "" {
+				assert.Contains(t, errorMessage(t, w), tc.wantMessage)
+			}
 		})
 	}
 }
@@ -1032,7 +1064,7 @@ func TestSetAccessModeHandler_NotConfigured(t *testing.T) {
 	router := passwordRouter(NewPasswordHandlers(&xkms.XKMSService{}))
 	w := httptest.NewRecorder()
 
-	router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/passwords/access-mode", strings.NewReader(`{"mode":"session_based"}`)))
+	router.ServeHTTP(w, systemCallerRequest(http.MethodPost, "/api/v1/passwords/access-mode", strings.NewReader(`{"mode":"session_based"}`)))
 
 	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 }

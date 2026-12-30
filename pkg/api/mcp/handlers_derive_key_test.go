@@ -17,7 +17,6 @@
 package mcp
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"testing"
@@ -70,7 +69,7 @@ func TestDeriveKeyMethod_Dispatchable(t *testing.T) {
 func TestHandleDeriveKey_Success(t *testing.T) {
 	server := newDeriveKeyServer(t)
 
-	result, err := server.handleDeriveKey(context.Background(), deriveKeyRequest(t, transport.DeriveKeyRequest{
+	result, err := server.handleDeriveKey(systemCallerCtx(), deriveKeyRequest(t, transport.DeriveKeyRequest{
 		Algorithm:        "HKDF",
 		InputKeyMaterial: []byte("a-32-byte-or-longer-base-secret"),
 		Salt:             []byte("salt"),
@@ -88,7 +87,7 @@ func TestHandleDeriveKey_Success(t *testing.T) {
 func TestHandleDeriveKey_RequiresAlgorithm(t *testing.T) {
 	server := newDeriveKeyServer(t)
 
-	_, err := server.handleDeriveKey(context.Background(), deriveKeyRequest(t, transport.DeriveKeyRequest{
+	_, err := server.handleDeriveKey(systemCallerCtx(), deriveKeyRequest(t, transport.DeriveKeyRequest{
 		InputKeyMaterial: []byte("a-32-byte-or-longer-base-secret"),
 		KeyLength:        32,
 	}))
@@ -101,7 +100,7 @@ func TestHandleDeriveKey_InvalidParams(t *testing.T) {
 	server := newDeriveKeyServer(t)
 
 	req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.deriveKey", Params: json.RawMessage(`{`), ID: 1}
-	_, err := server.handleDeriveKey(context.Background(), req)
+	_, err := server.handleDeriveKey(systemCallerCtx(), req)
 
 	require.Error(t, err)
 	var keyOpErr *KeyOpError
@@ -116,7 +115,7 @@ func TestHandleDeriveKey_InvalidParams(t *testing.T) {
 func TestHandleDeriveKey_KeyLengthExceedsMaximum(t *testing.T) {
 	server := newDeriveKeyServer(t)
 
-	_, err := server.handleDeriveKey(context.Background(), deriveKeyRequest(t, transport.DeriveKeyRequest{
+	_, err := server.handleDeriveKey(systemCallerCtx(), deriveKeyRequest(t, transport.DeriveKeyRequest{
 		Algorithm:        "HKDF",
 		InputKeyMaterial: []byte("a-32-byte-or-longer-base-secret"),
 		KeyLength:        types.MaxDerivedKeyLength + 1,
@@ -135,7 +134,7 @@ func TestHandleDeriveKey_KeyLengthExceedsMaximum(t *testing.T) {
 func TestHandleDeriveKey_TenantIDNotAccepted(t *testing.T) {
 	server := newDeriveKeyServer(t)
 
-	_, err := server.handleDeriveKey(context.Background(), deriveKeyRequest(t, withTenantID(t, transport.DeriveKeyRequest{
+	_, err := server.handleDeriveKey(systemCallerCtx(), deriveKeyRequest(t, withTenantID(t, transport.DeriveKeyRequest{
 		Algorithm:        "HKDF",
 		InputKeyMaterial: []byte("a-32-byte-or-longer-base-secret"),
 		KeyLength:        32,

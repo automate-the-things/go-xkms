@@ -24,7 +24,10 @@ import (
 	"strings"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-xkms/pkg/audit"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/metrics"
@@ -108,6 +111,9 @@ func (s *XKMSService) rotationTick(now time.Time) (time.Time, error) {
 // cancellation and none of its values, so no caller identity reaches the
 // versions it records.
 func (s *XKMSService) RotateDueKeys(ctx context.Context, tenant string, now time.Time) ([]string, error) {
+	if err := requireIdentity(ctx, "rotate due keys"); err != nil {
+		return nil, err
+	}
 	tick, err := s.rotationTick(now)
 	if err != nil {
 		return nil, err
@@ -340,6 +346,20 @@ func (s *XKMSService) RotateAllDueKeys(ctx context.Context, now time.Time) (int,
 	return total, errors.Join(errs...)
 }
 
+// sweepSubject names the identity the scheduled key sweeps run as.
+const sweepSubject = "xkms-key-scheduler"
+
+// sweepContext binds the platform identity the scheduled key sweeps run as:
+// the sweeps act for the platform over every tenant, and each per-tenant
+// call checks its caller like any other. An identity already on ctx is
+// kept.
+func sweepContext(ctx context.Context) context.Context {
+	if auth.GetIdentity(ctx) != nil {
+		return ctx
+	}
+	return auth.WithIdentity(ctx, &auth.Identity{Subject: sweepSubject, TenantID: qrdbsdk.SystemTenantID})
+}
+
 // RunKeyRotation rotates the due keys of every tenant on each tick until ctx
 // is done or the host closes ticks. A service without a key-policy store has
 // no rotation policies, so its ticks do nothing.
@@ -354,7 +374,7 @@ func (s *XKMSService) RunKeyRotation(ctx context.Context, ticks <-chan time.Time
 			if !ok {
 				return
 			}
-			rotated, err := s.RotateAllDueKeys(ctx, now)
+			rotated, err := s.RotateAllDueKeys(sweepContext(ctx), now)
 			if errors.Is(err, ErrKeyPoliciesNotConfigured) {
 				continue
 			}

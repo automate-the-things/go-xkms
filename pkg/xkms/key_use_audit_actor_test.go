@@ -24,6 +24,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/audit"
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
+	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -34,35 +35,59 @@ func wrapAs(ctx context.Context, svc *XKMSService) error {
 	return err
 }
 
-// A key use whose context names no principal, on a service that is not a
-// local one, is recorded under the unauthenticated subject: no key-use
-// event has an empty actor.
+// A key use whose identity names no subject, on a service that is not a local
+// one, is recorded under the unauthenticated subject: no key-use event has an
+// empty actor.
 func TestKeyUseAudit_NoPrincipalNamesTheUnauthenticatedSubject(t *testing.T) {
+	rec := &audittest.Recorder{}
+	svc, _ := auditedWrap(t, rec)
+
+	require.NoError(t, wrapAs(auth.WithIdentity(context.Background(), &auth.Identity{}), svc))
+	events := keyUseEvents(rec, "kek")
+	require.Len(t, events, 1)
+	assert.Equal(t, KeyUseUnauthenticatedSubject, events[0].Subject)
+}
+
+// A verb called with no identity is refused before the key is used, and the
+// in-process mark does not stand in for one: it only names an event's actor.
+// Neither call is recorded as a use.
+func TestKeyUseAudit_VerbWithNoIdentityIsRefusedAndNoUse(t *testing.T) {
 	for name, ctx := range map[string]context.Context{
-		"no identity":         context.Background(),
-		"identity no subject": auth.WithIdentity(context.Background(), &auth.Identity{}),
+		"no identity":  context.Background(),
+		"local caller": auth.WithLocalCaller(context.Background()),
 	} {
 		t.Run(name, func(t *testing.T) {
 			rec := &audittest.Recorder{}
 			svc, _ := auditedWrap(t, rec)
 
-			require.NoError(t, wrapAs(ctx, svc))
-			events := keyUseEvents(rec, "kek")
-			require.Len(t, events, 1)
-			assert.Equal(t, KeyUseUnauthenticatedSubject, events[0].Subject)
+			require.ErrorIs(t, wrapAs(ctx, svc), auth.ErrUnauthenticated)
+			assert.Empty(t, keyUseEvents(rec, "kek"))
 		})
 	}
 }
 
-// A trusted in-process call with no identity is recorded under the local
-// service subject.
+// The recorded actor of a use that reaches the gate with no identity: the
+// local service subject for a marked in-process call, the unauthenticated
+// subject for an unmarked one.
 func TestKeyUseAudit_LocalCallerNamesTheLocalSubject(t *testing.T) {
-	rec := &audittest.Recorder{}
-	svc, _ := auditedWrap(t, rec)
+	for name, tc := range map[string]struct {
+		ctx  context.Context
+		want string
+	}{
+		"local caller": {auth.WithLocalCaller(context.Background()), auth.LocalServiceSubject},
+		"unmarked":     {context.Background(), KeyUseUnauthenticatedSubject},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := &audittest.Recorder{}
+			svc, _ := auditedWrap(t, rec)
+			k, err := svc.resolveKeyIn(systemCtx(), "software", "kek")
+			require.NoError(t, err)
 
-	require.NoError(t, wrapAs(auth.WithLocalCaller(context.Background()), svc))
-	events := keyUseEvents(rec, "kek")
-	require.Len(t, events, 1)
-	assert.Equal(t, audit.OutcomeAllow, events[0].Outcome)
-	assert.Equal(t, auth.LocalServiceSubject, events[0].Subject)
+			require.NoError(t, svc.auditKeyUse(tc.ctx, k, keypolicy.OpWrapKey, "1", audit.OutcomeAllow, KeyUseReasonAllowed))
+			events := keyUseEvents(rec, "kek")
+			require.Len(t, events, 1)
+			assert.Equal(t, audit.OutcomeAllow, events[0].Outcome)
+			assert.Equal(t, tc.want, events[0].Subject)
+		})
+	}
 }

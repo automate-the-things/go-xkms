@@ -448,7 +448,7 @@ func TestCoverageBoost_GetTenant_DeletedTenant(t *testing.T) {
 	service := newTenantAwareTestService(t)
 
 	// Create and then soft-delete the tenant
-	_, err := service.CreateTenant(context.Background(), CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(),
+	_, err := service.CreateTenant(platformCtx(), CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(),
 		ID:   "tenant-deleted",
 		Name: "Deleted Tenant",
 	})
@@ -457,7 +457,7 @@ func TestCoverageBoost_GetTenant_DeletedTenant(t *testing.T) {
 	markTenantDeleted(t, service, "tenant-deleted")
 
 	// Getting a deleted tenant should return ErrTenantNotFound
-	_, err = service.GetTenant(context.Background(), "tenant-deleted")
+	_, err = service.GetTenant(platformCtx(), "tenant-deleted")
 	require.Error(t, err)
 	assert.Equal(t, ErrTenantNotFound, err)
 }
@@ -468,7 +468,7 @@ func TestCoverageBoost_GetTenant_NoTenantService(t *testing.T) {
 	logger := slog.Default()
 	service := mustTenantAwareAdminService(t, nil, nil, nil, logger, "1.0.0")
 
-	_, err := service.GetTenant(context.Background(), "nonexistent")
+	_, err := service.GetTenant(platformCtx(), "nonexistent")
 	require.Error(t, err)
 	assert.Equal(t, ErrTenantServiceUnavailable, err)
 }
@@ -528,7 +528,7 @@ func TestCoverageBoost_UpdateTenantIntermediateCAStatus_Validation(t *testing.T)
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := service.UpdateTenantIntermediateCAStatus(context.Background(), tt.tenantID, tt.caID, tt.status)
+			err := service.UpdateTenantIntermediateCAStatus(platformCtx(), tt.tenantID, tt.caID, tt.status)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tt.errMsg)
 		})
@@ -540,7 +540,7 @@ func TestCoverageBoost_UpdateTenantIntermediateCAStatus_NoEntry(t *testing.T) {
 	qrdbSvc := newTestQRDB(t)
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
-	err := service.UpdateTenantIntermediateCAStatus(context.Background(), "nonexistent", "ca-1", "active")
+	err := service.UpdateTenantIntermediateCAStatus(platformCtx(), "nonexistent", "ca-1", "active")
 	require.Error(t, err)
 	assert.Equal(t, ErrTenantCANotConfigured, err)
 }
@@ -556,7 +556,7 @@ func TestCoverageBoost_UpdateTenantIntermediateCAStatus_IntCANotFound(t *testing
 	}
 	service.mu.Unlock()
 
-	err := service.UpdateTenantIntermediateCAStatus(context.Background(), "tenant-1", "missing-ca", "active")
+	err := service.UpdateTenantIntermediateCAStatus(platformCtx(), "tenant-1", "missing-ca", "active")
 	require.Error(t, err)
 	assert.Equal(t, ErrTenantIntCANotFound, err)
 }
@@ -579,7 +579,7 @@ func TestCoverageBoost_UpdateTenantIntermediateCAStatus_Revoke(t *testing.T) {
 	service.mu.Unlock()
 	saveTenantRecordWithIntermediates(t, service, "tenant-revoke", "int-1")
 
-	err = service.UpdateTenantIntermediateCAStatus(context.Background(), "tenant-revoke", "int-1", "revoked")
+	err = service.UpdateTenantIntermediateCAStatus(platformCtx(), "tenant-revoke", "int-1", "revoked")
 	require.NoError(t, err)
 }
 
@@ -591,7 +591,7 @@ func TestCoverageBoost_GetTenantCAStatus_EmptyTenantID(t *testing.T) {
 	logger := slog.Default()
 	service := mustTenantAwareAdminService(t, nil, nil, nil, logger, "1.0.0")
 
-	_, err := service.GetTenantCAStatus(context.Background(), "")
+	_, err := service.GetTenantCAStatus(platformCtx(), "")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "tenant ID is required")
 }
@@ -600,7 +600,7 @@ func TestCoverageBoost_GetTenantCAStatus_NoEntry_NoGlobalCA(t *testing.T) {
 	logger := slog.Default()
 	service := mustTenantAwareAdminService(t, nil, nil, nil, logger, "1.0.0")
 
-	result, err := service.GetTenantCAStatus(context.Background(), "nonexistent")
+	result, err := service.GetTenantCAStatus(platformCtx(), "nonexistent")
 	require.NoError(t, err)
 	assert.Equal(t, "nonexistent", result.TenantID)
 	assert.Equal(t, 0, result.ActiveCACount)
@@ -629,7 +629,7 @@ func TestCoverageBoost_GetTenantCAStatus_WithRootAndIntermediateCAs(t *testing.T
 	}
 	service.mu.Unlock()
 
-	result, err := service.GetTenantCAStatus(context.Background(), "tenant-ca-status")
+	result, err := service.GetTenantCAStatus(platformCtx(), "tenant-ca-status")
 	require.NoError(t, err)
 	assert.Equal(t, 2, result.ActiveCACount) // root + int
 	assert.True(t, result.CanIssueCerts)
@@ -654,7 +654,7 @@ func TestCoverageBoost_GetTenantCAStatus_SuspendedIntCA(t *testing.T) {
 	}
 	service.mu.Unlock()
 
-	result, err := service.GetTenantCAStatus(context.Background(), "tenant-suspended-ca")
+	result, err := service.GetTenantCAStatus(platformCtx(), "tenant-suspended-ca")
 	require.NoError(t, err)
 	assert.Equal(t, 0, result.ActiveCACount)
 	assert.False(t, result.CanIssueCerts)
@@ -675,7 +675,7 @@ func TestCoverageBoost_GetTenantCAStatus_ExpiredRootCA(t *testing.T) {
 	}
 	service.mu.Unlock()
 
-	result, err := service.GetTenantCAStatus(context.Background(), "tenant-expired")
+	result, err := service.GetTenantCAStatus(platformCtx(), "tenant-expired")
 	require.NoError(t, err)
 	require.NotNil(t, result.RootCA)
 	assert.Equal(t, "expired", result.RootCA.Status)
@@ -690,7 +690,7 @@ func TestCoverageBoost_UpdateTenant_DeletedTenant(t *testing.T) {
 	service := newTenantAwareTestService(t)
 
 	// Create and then soft-delete tenant
-	_, err := service.CreateTenant(context.Background(), CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(),
+	_, err := service.CreateTenant(platformCtx(), CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(),
 		ID:   "tenant-to-delete",
 		Name: "Delete Me",
 	})
@@ -699,7 +699,7 @@ func TestCoverageBoost_UpdateTenant_DeletedTenant(t *testing.T) {
 	markTenantDeleted(t, service, "tenant-to-delete")
 
 	// Updating a deleted tenant should return ErrTenantDeleted
-	_, err = service.UpdateTenant(context.Background(), "tenant-to-delete", UpdateTenantRequest{Name: "New Name"})
+	_, err = service.UpdateTenant(platformCtx(), "tenant-to-delete", UpdateTenantRequest{Name: "New Name"})
 	require.Error(t, err)
 	assert.Equal(t, ErrTenantDeleted, err)
 }

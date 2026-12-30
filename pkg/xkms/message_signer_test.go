@@ -112,7 +112,7 @@ func TestSystemKeySigner_SignMessage(t *testing.T) {
 	_, err = signer.Sign(rand.Reader, digest[:], crypto.SHA256)
 	require.ErrorIs(t, err, errDigestOnly)
 
-	_, err = svc.RevokeKey(context.Background(), &transport.RevokeKeyRequest{Backend: "software", KeyID: "phone-key", Reason: "compromised"})
+	_, err = svc.RevokeKey(systemCtx(), &transport.RevokeKeyRequest{Backend: "software", KeyID: "phone-key", Reason: "compromised"})
 	require.NoError(t, err)
 	_, err = crypto.SignMessage(signer, rand.Reader, msg, crypto.SHA256)
 	var unavailable *keypolicy.KeyUnavailableError

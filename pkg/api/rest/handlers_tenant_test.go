@@ -122,7 +122,7 @@ func createTenantViaAPI(t *testing.T, router *chi.Mux, id, name string) *httptes
 		AdminUsername: testutil.FirstBootTenantAdmin, AdminKeyFingerprint: testutil.FirstAdminKeyFingerprint(),
 	})
 	require.NoError(t, err)
-	req := httptest.NewRequest(http.MethodPost, "/tenants/", bytes.NewReader(body))
+	req := httptest.NewRequest(http.MethodPost, "/tenants/", bytes.NewReader(body)).WithContext(systemCallerCtx())
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
@@ -149,7 +149,7 @@ func postTenant(t *testing.T, router *chi.Mux, body createTenantRequest) *httpte
 	t.Helper()
 	raw, err := json.Marshal(body)
 	require.NoError(t, err)
-	req := httptest.NewRequest(http.MethodPost, "/tenants/", bytes.NewReader(raw))
+	req := httptest.NewRequest(http.MethodPost, "/tenants/", bytes.NewReader(raw)).WithContext(systemCallerCtx())
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
@@ -174,7 +174,7 @@ func TestCreateTenantHandler_FirstAdmin(t *testing.T) {
 			rec := postTenant(t, router, body)
 			assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 
-			get := httptest.NewRequest(http.MethodGet, "/tenants/t1", nil)
+			get := httptest.NewRequest(http.MethodGet, "/tenants/t1", nil).WithContext(systemCallerCtx())
 			getRec := httptest.NewRecorder()
 			router.ServeHTTP(getRec, get)
 			assert.Equal(t, http.StatusNotFound, getRec.Code, "a refused create leaves no tenant")
@@ -191,7 +191,7 @@ func TestCreateTenantHandler_FirstAdmin(t *testing.T) {
 func TestCreateTenantHandler_InvalidRequest(t *testing.T) {
 	_, router := setupTenantTestHandlers(t)
 
-	req := httptest.NewRequest(http.MethodPost, "/tenants/", bytes.NewReader([]byte("not-json")))
+	req := httptest.NewRequest(http.MethodPost, "/tenants/", bytes.NewReader([]byte("not-json"))).WithContext(systemCallerCtx())
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
@@ -209,7 +209,7 @@ func TestCreateTenantHandler_MissingID(t *testing.T) {
 
 	body, err := json.Marshal(createTenantRequest{Name: "No ID Tenant"})
 	require.NoError(t, err)
-	req := httptest.NewRequest(http.MethodPost, "/tenants/", bytes.NewReader(body))
+	req := httptest.NewRequest(http.MethodPost, "/tenants/", bytes.NewReader(body)).WithContext(systemCallerCtx())
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
@@ -227,7 +227,7 @@ func TestCreateTenantHandler_MissingName(t *testing.T) {
 
 	body, err := json.Marshal(createTenantRequest{ID: "no-name-tenant"})
 	require.NoError(t, err)
-	req := httptest.NewRequest(http.MethodPost, "/tenants/", bytes.NewReader(body))
+	req := httptest.NewRequest(http.MethodPost, "/tenants/", bytes.NewReader(body)).WithContext(systemCallerCtx())
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
@@ -260,7 +260,7 @@ func TestCreateTenantHandler_Duplicate(t *testing.T) {
 func TestListTenantsHandler_Empty(t *testing.T) {
 	_, router := setupTenantTestHandlers(t)
 
-	req := httptest.NewRequest(http.MethodGet, "/tenants/", nil)
+	req := httptest.NewRequest(http.MethodGet, "/tenants/", nil).WithContext(systemCallerCtx())
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 
@@ -275,7 +275,7 @@ func TestListTenantsHandler_Empty(t *testing.T) {
 func TestListTenantsHandler_InvalidPageParam(t *testing.T) {
 	_, router := setupTenantTestHandlers(t)
 
-	req := httptest.NewRequest(http.MethodGet, "/tenants/?page=notanumber", nil)
+	req := httptest.NewRequest(http.MethodGet, "/tenants/?page=notanumber", nil).WithContext(systemCallerCtx())
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 
@@ -291,7 +291,7 @@ func TestListTenantsHandler_StatusFilter(t *testing.T) {
 
 	listIDs := func(t *testing.T, status string) []string {
 		t.Helper()
-		req := httptest.NewRequest(http.MethodGet, "/tenants/?status="+status, nil)
+		req := httptest.NewRequest(http.MethodGet, "/tenants/?status="+status, nil).WithContext(systemCallerCtx())
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
@@ -308,7 +308,7 @@ func TestListTenantsHandler_StatusFilter(t *testing.T) {
 	assert.Equal(t, []string{"alpha-org", "beta-org"}, listIDs(t, "active"))
 	assert.Empty(t, listIDs(t, "suspended"))
 
-	req := httptest.NewRequest(http.MethodGet, "/tenants/?status=deleted", nil)
+	req := httptest.NewRequest(http.MethodGet, "/tenants/?status=deleted", nil).WithContext(systemCallerCtx())
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
@@ -360,7 +360,7 @@ func TestTenantHandlers_BodyStatusIsQRDBStatus(t *testing.T) {
 			get := func(path string) []byte {
 				t.Helper()
 				rec := httptest.NewRecorder()
-				router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+				router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil).WithContext(systemCallerCtx()))
 				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 				return rec.Body.Bytes()
 			}
@@ -409,7 +409,7 @@ func TestListTenantsHandler_WithTenants(t *testing.T) {
 	rec = createTenantViaAPI(t, router, "beta-org", "Beta Organization")
 	require.Equal(t, http.StatusCreated, rec.Code)
 
-	req := httptest.NewRequest(http.MethodGet, "/tenants/", nil)
+	req := httptest.NewRequest(http.MethodGet, "/tenants/", nil).WithContext(systemCallerCtx())
 	rec = httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 
@@ -433,7 +433,7 @@ func TestGetTenantHandler_Success(t *testing.T) {
 	rec := createTenantViaAPI(t, router, "get-tenant", "Get Tenant")
 	require.Equal(t, http.StatusCreated, rec.Code)
 
-	req := httptest.NewRequest(http.MethodGet, "/tenants/get-tenant", nil)
+	req := httptest.NewRequest(http.MethodGet, "/tenants/get-tenant", nil).WithContext(systemCallerCtx())
 	rec = httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 
@@ -448,7 +448,7 @@ func TestGetTenantHandler_Success(t *testing.T) {
 func TestGetTenantHandler_NotFound(t *testing.T) {
 	_, router := setupTenantTestHandlers(t)
 
-	req := httptest.NewRequest(http.MethodGet, "/tenants/nonexistent", nil)
+	req := httptest.NewRequest(http.MethodGet, "/tenants/nonexistent", nil).WithContext(systemCallerCtx())
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 
@@ -474,7 +474,7 @@ func TestGetTenantHandler_NotFound(t *testing.T) {
 func TestDeleteTenantHandler_NotFound(t *testing.T) {
 	_, router := setupTenantTestHandlers(t)
 
-	req := httptest.NewRequest(http.MethodDelete, "/tenants/nonexistent", nil)
+	req := httptest.NewRequest(http.MethodDelete, "/tenants/nonexistent", nil).WithContext(systemCallerCtx())
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 
@@ -607,7 +607,7 @@ func TestHandleTenantError_MappedErrors(t *testing.T) {
 func TestCreateTenantHandler_EmptyBody(t *testing.T) {
 	_, router := setupTenantTestHandlers(t)
 
-	req := httptest.NewRequest(http.MethodPost, "/tenants/", bytes.NewReader([]byte("")))
+	req := httptest.NewRequest(http.MethodPost, "/tenants/", bytes.NewReader([]byte(""))).WithContext(systemCallerCtx())
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
@@ -646,7 +646,7 @@ func TestListTenantsHandler_TenantFiltering(t *testing.T) {
 		rec = createTenantViaAPI(t, router, "tenant-b", "Tenant B")
 		require.Equal(t, http.StatusCreated, rec.Code)
 
-		req := httptest.NewRequest(http.MethodGet, "/tenants/", nil)
+		req := httptest.NewRequest(http.MethodGet, "/tenants/", nil).WithContext(systemCallerCtx())
 		identity := &auth.Identity{Subject: "so-admin", TenantID: ""}
 		ctx := auth.WithIdentity(req.Context(), identity)
 		req = req.WithContext(ctx)
@@ -671,7 +671,7 @@ func TestListTenantsHandler_TenantFiltering(t *testing.T) {
 		rec = createTenantViaAPI(t, router, "tenant-b", "Tenant B")
 		require.Equal(t, http.StatusCreated, rec.Code)
 
-		req := httptest.NewRequest(http.MethodGet, "/tenants/", nil)
+		req := httptest.NewRequest(http.MethodGet, "/tenants/", nil).WithContext(systemCallerCtx())
 		identity := &auth.Identity{Subject: "user-a", TenantID: "tenant-a"}
 		ctx := auth.WithIdentity(req.Context(), identity)
 		req = req.WithContext(ctx)
@@ -688,7 +688,21 @@ func TestListTenantsHandler_TenantFiltering(t *testing.T) {
 		assert.Equal(t, "tenant-a", resp.Tenants[0].ID)
 	})
 
-	t.Run("no identity returns all tenants", func(t *testing.T) {
+	t.Run("no identity is refused as unauthenticated", func(t *testing.T) {
+		_, router := setupTenantTestHandlers(t)
+
+		rec := createTenantViaAPI(t, router, "tenant-a", "Tenant A")
+		require.Equal(t, http.StatusCreated, rec.Code)
+
+		req := httptest.NewRequest(http.MethodGet, "/tenants/", nil)
+		rec = httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+
+		assert.Equal(t, http.StatusUnauthorized, rec.Code, "a request with no caller identity must not list tenants")
+		assert.NotContains(t, rec.Body.String(), "tenant-a")
+	})
+
+	t.Run("platform caller returns all tenants", func(t *testing.T) {
 		_, router := setupTenantTestHandlers(t)
 
 		rec := createTenantViaAPI(t, router, "tenant-a", "Tenant A")
@@ -697,7 +711,7 @@ func TestListTenantsHandler_TenantFiltering(t *testing.T) {
 		rec = createTenantViaAPI(t, router, "tenant-b", "Tenant B")
 		require.Equal(t, http.StatusCreated, rec.Code)
 
-		req := httptest.NewRequest(http.MethodGet, "/tenants/", nil)
+		req := httptest.NewRequest(http.MethodGet, "/tenants/", nil).WithContext(systemCallerCtx())
 		rec = httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
 
@@ -718,7 +732,7 @@ func TestGetTenantHandler_TenantFiltering(t *testing.T) {
 		rec := createTenantViaAPI(t, router, "tenant-b", "Tenant B")
 		require.Equal(t, http.StatusCreated, rec.Code)
 
-		req := httptest.NewRequest(http.MethodGet, "/tenants/tenant-b", nil)
+		req := httptest.NewRequest(http.MethodGet, "/tenants/tenant-b", nil).WithContext(systemCallerCtx())
 		identity := &auth.Identity{Subject: "so-admin", TenantID: ""}
 		ctx := auth.WithIdentity(req.Context(), identity)
 		req = req.WithContext(ctx)
@@ -740,7 +754,7 @@ func TestGetTenantHandler_TenantFiltering(t *testing.T) {
 		rec := createTenantViaAPI(t, router, "tenant-b", "Tenant B")
 		require.Equal(t, http.StatusCreated, rec.Code)
 
-		req := httptest.NewRequest(http.MethodGet, "/tenants/tenant-b", nil)
+		req := httptest.NewRequest(http.MethodGet, "/tenants/tenant-b", nil).WithContext(systemCallerCtx())
 		identity := &auth.Identity{Subject: "user-a", TenantID: "tenant-a"}
 		ctx := auth.WithIdentity(req.Context(), identity)
 		req = req.WithContext(ctx)
@@ -764,7 +778,7 @@ func TestGetTenantHandler_TenantFiltering(t *testing.T) {
 		rec := createTenantViaAPI(t, router, "tenant-a", "Tenant A")
 		require.Equal(t, http.StatusCreated, rec.Code)
 
-		req := httptest.NewRequest(http.MethodGet, "/tenants/tenant-a", nil)
+		req := httptest.NewRequest(http.MethodGet, "/tenants/tenant-a", nil).WithContext(systemCallerCtx())
 		identity := &auth.Identity{Subject: "user-a", TenantID: "tenant-a"}
 		ctx := auth.WithIdentity(req.Context(), identity)
 		req = req.WithContext(ctx)
@@ -791,7 +805,7 @@ func TestGetTenantHandler_TenantFiltering(t *testing.T) {
 		rec := createTenantViaAPI(t, router, "tenant-b", "Tenant B")
 		require.Equal(t, http.StatusCreated, rec.Code)
 
-		req := httptest.NewRequest(http.MethodGet, "/tenants/tenant-b", nil)
+		req := httptest.NewRequest(http.MethodGet, "/tenants/tenant-b", nil).WithContext(systemCallerCtx())
 		identity := &auth.Identity{Subject: "system-user", TenantID: "system"}
 		ctx := auth.WithIdentity(req.Context(), identity)
 		req = req.WithContext(ctx)
@@ -816,7 +830,7 @@ func TestDeleteTenantHandler_TenantFiltering(t *testing.T) {
 		rec := createTenantViaAPI(t, router, "tenant-b", "Tenant B")
 		require.Equal(t, http.StatusCreated, rec.Code)
 
-		req := httptest.NewRequest(http.MethodDelete, "/tenants/tenant-b", nil)
+		req := httptest.NewRequest(http.MethodDelete, "/tenants/tenant-b", nil).WithContext(systemCallerCtx())
 		identity := &auth.Identity{Subject: "user-a", TenantID: "tenant-a"}
 		ctx := auth.WithIdentity(req.Context(), identity)
 		req = req.WithContext(ctx)
@@ -846,7 +860,7 @@ func TestDeleteTenantHandler_TenantFiltering(t *testing.T) {
 // the recorder.
 func serveAs(t *testing.T, router *chi.Mux, method, path string, body []byte, identity *auth.Identity) *httptest.ResponseRecorder {
 	t.Helper()
-	req := httptest.NewRequest(method, path, bytes.NewReader(body))
+	req := httptest.NewRequest(method, path, bytes.NewReader(body)).WithContext(systemCallerCtx())
 	req.Header.Set("Content-Type", "application/json")
 	req = req.WithContext(auth.WithIdentity(req.Context(), identity))
 	rec := httptest.NewRecorder()

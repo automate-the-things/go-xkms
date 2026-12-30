@@ -72,12 +72,18 @@ func (s *XKMSService) getTCGCA() (provider.TCGCA, error) {
 // IssueAKCertificate is kept because transport.Servicer declares it. The
 // standalone AK certificate command is disabled (owner ruling 2026, #3013),
 // so it answers transport.ErrMethodNotFound, as an absent verb does.
-func (s *XKMSService) IssueAKCertificate(_ context.Context, _ *transport.IssueAKCertificateRequest) (*transport.IssueAKCertificateResponse, error) {
+func (s *XKMSService) IssueAKCertificate(ctx context.Context, _ *transport.IssueAKCertificateRequest) (*transport.IssueAKCertificateResponse, error) {
+	if err := requireIdentity(ctx, "issue ak certificate"); err != nil {
+		return nil, err
+	}
 	return nil, transport.ErrMethodNotFound
 }
 
 // SignTCGCSR signs a TCG-CSR-IDEVID for device identity enrollment.
 func (s *XKMSService) SignTCGCSR(ctx context.Context, req *transport.SignTCGCSRRequest) (*transport.SignTCGCSRResponse, error) {
+	if err := requireIdentity(ctx, "sign tcgcsr"); err != nil {
+		return nil, err
+	}
 	if req == nil {
 		return nil, ErrNilRequest
 	}
@@ -93,7 +99,11 @@ func (s *XKMSService) SignTCGCSR(ctx context.Context, req *transport.SignTCGCSRR
 		return nil, err
 	}
 
-	iakDER, idevidDER, err := tcg.SignTCGCSRIDevIDRaw(ctx, req.CommonName, req.Organization, req.TCGCSR, callerTenant(ctx))
+	tenant, err := callerTenant(ctx, "sign tcg csr")
+	if err != nil {
+		return nil, err
+	}
+	iakDER, idevidDER, err := tcg.SignTCGCSRIDevIDRaw(ctx, req.CommonName, req.Organization, req.TCGCSR, tenant)
 	if err != nil {
 		return nil, &ErrCAOperation{Operation: "sign tcg csr", Err: err}
 	}
@@ -106,6 +116,9 @@ func (s *XKMSService) SignTCGCSR(ctx context.Context, req *transport.SignTCGCSRR
 
 // EnrollDevice performs complete TCG device enrollment.
 func (s *XKMSService) EnrollDevice(ctx context.Context, req *transport.EnrollDeviceRequest) (*transport.EnrollDeviceResponse, error) {
+	if err := requireIdentity(ctx, "enroll device"); err != nil {
+		return nil, err
+	}
 	if req == nil {
 		return nil, ErrNilRequest
 	}
@@ -121,10 +134,14 @@ func (s *XKMSService) EnrollDevice(ctx context.Context, req *transport.EnrollDev
 		return nil, err
 	}
 
+	tenant, err := callerTenant(ctx, "enroll device")
+	if err != nil {
+		return nil, err
+	}
 	enrollmentID, credBlob, encSecret, err := tcg.EnrollDeviceRaw(
 		ctx,
 		req.CommonName, req.Organization, req.PackedCSR,
-		callerTenant(ctx),
+		tenant,
 	)
 	if err != nil {
 		return nil, &ErrCAOperation{Operation: "enroll device", Err: err}
@@ -141,6 +158,9 @@ func (s *XKMSService) EnrollDevice(ctx context.Context, req *transport.EnrollDev
 // IAK and IDevID certificates once the secret the device recovered with
 // TPM2_ActivateCredential matches the enrollment's challenge.
 func (s *XKMSService) CompleteDeviceEnrollment(ctx context.Context, req *transport.CompleteDeviceEnrollmentRequest) (*transport.CompleteDeviceEnrollmentResponse, error) {
+	if err := requireIdentity(ctx, "complete device enrollment"); err != nil {
+		return nil, err
+	}
 	if req == nil {
 		return nil, ErrNilRequest
 	}
@@ -156,7 +176,11 @@ func (s *XKMSService) CompleteDeviceEnrollment(ctx context.Context, req *transpo
 		return nil, err
 	}
 
-	iakDER, idevidDER, err := tcg.CompleteDeviceEnrollmentRaw(ctx, req.EnrollmentID, req.ActivatedSecret, callerTenant(ctx))
+	tenant, err := callerTenant(ctx, "complete device enrollment")
+	if err != nil {
+		return nil, err
+	}
+	iakDER, idevidDER, err := tcg.CompleteDeviceEnrollmentRaw(ctx, req.EnrollmentID, req.ActivatedSecret, tenant)
 	if err != nil {
 		return nil, &ErrCAOperation{Operation: "complete device enrollment", Err: err}
 	}
@@ -171,6 +195,9 @@ func (s *XKMSService) CompleteDeviceEnrollment(ctx context.Context, req *transpo
 // WebAuthn Level 2 §8.3.1 profile, after verifying the LAK's TPM2_Certify
 // evidence against the device's IAK certificate (go-xkms#715).
 func (s *XKMSService) IssueLAKCertificate(ctx context.Context, req *transport.IssueLAKCertificateRequest) (*transport.IssueLAKCertificateResponse, error) {
+	if err := requireIdentity(ctx, "issue lak certificate"); err != nil {
+		return nil, err
+	}
 	if req == nil {
 		return nil, ErrNilRequest
 	}
@@ -192,6 +219,10 @@ func (s *XKMSService) IssueLAKCertificate(ctx context.Context, req *transport.Is
 		return nil, err
 	}
 
+	tenant, err := callerTenant(ctx, "issue lak certificate")
+	if err != nil {
+		return nil, err
+	}
 	certDER, err := tcg.IssueLAKCertificateRaw(
 		ctx,
 		req.TPMManufacturer, req.TPMModel, req.TPMFirmwareVersion,
@@ -199,7 +230,7 @@ func (s *XKMSService) IssueLAKCertificate(ctx context.Context, req *transport.Is
 		req.CertifyInfo, req.Signature,
 		x509.SignatureAlgorithm(req.SignatureAlgorithm),
 		req.LAKPublicArea, req.Nonce,
-		callerTenant(ctx),
+		tenant,
 	)
 	if err != nil {
 		return nil, &ErrCAOperation{Operation: "issue lak certificate", Err: err}

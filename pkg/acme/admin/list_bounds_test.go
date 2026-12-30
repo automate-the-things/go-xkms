@@ -56,7 +56,7 @@ func TestPageBounds(t *testing.T) {
 // A page number a client forwards unbounded must not overflow the list's
 // offset into a negative slice bound (a panic) or a page of other items.
 func TestAdminService_ListCertificates_UnboundedPage(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 

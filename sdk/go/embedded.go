@@ -125,7 +125,9 @@ func NewEmbeddedService(cfg EmbeddedServiceConfig) (XKMSServicer, error) {
 		Backends:       map[string]pkgxkms.Backend{name: keystore},
 		DefaultBackend: name,
 		// Only this process reaches the embedded servicer, so a key use
-		// that binds no identity is the local service's.
+		// by an identity that names no subject is audited under the local
+		// service principal. One with no identity at all is refused with
+		// auth.ErrUnauthenticated before it is recorded.
 		LocalService: true,
 		// The host's sink is part of the construction, so the singleton is
 		// never visible without it; with none, every key use fails closed

@@ -14,7 +14,6 @@
 package grpc
 
 import (
-	"context"
 	"crypto/sha256"
 	"testing"
 
@@ -31,7 +30,7 @@ import (
 // random bytes and hashing.
 func TestCryptoUtilityRPCs_EndToEnd(t *testing.T) {
 	s := keyManagementService(t)
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	_, err := s.GenerateKey(ctx, &pb.GenerateKeyRequest{KeyId: "target", Backend: "software", KeyType: "secret", Algorithm: "aes-256-gcm"})
 	require.NoError(t, err)
 
@@ -99,7 +98,7 @@ func TestCryptoUtilityRPCs_EndToEnd(t *testing.T) {
 // the caller with their class's code.
 func TestCryptoUtilityRPCs_MapErrors(t *testing.T) {
 	s := keyManagementService(t)
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	tests := []struct {
 		name string

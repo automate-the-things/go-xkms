@@ -22,6 +22,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
+	"github.com/jeremyhahn/go-xkms/pkg/scope"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -113,11 +114,24 @@ func systemOwnedKey(ctx context.Context) bool {
 	return marked
 }
 
+// helperKeyTenant names the tenant a package-level helper resolves its key
+// in: the caller's own, or the untenanted keys for a call that carries no
+// identity. The helpers are in-process functions, not service verbs, and a
+// handle such as a crypto.Signer has no caller to name; one with no identity
+// never reaches a tenant's key.
+func helperKeyTenant(ctx context.Context) string {
+	identity := auth.GetIdentity(ctx)
+	if identity == nil || scope.IsSystem(identity.TenantID) {
+		return recordTenant("")
+	}
+	return recordTenant(identity.TenantID)
+}
+
 func gateHelperAttrsUseChecked(ctx context.Context, b Backend, attrs *types.KeyAttributes, op keypolicy.Operation, pick helperVersions, meter func(k *versionedKey) meterMode, check func(b Backend, attrs *types.KeyAttributes) error, run func(b Backend, attrs *types.KeyAttributes) error, sizes ...uint64) error {
 	// The key is resolved within the caller's tenant only: a call with no
 	// tenant reaches untenanted keys, never a tenant-owned key of the same
 	// name.
-	tenant := recordTenant(scopedTenantIDFromContext(ctx))
+	tenant := helperKeyTenant(ctx)
 	if systemOwnedKey(ctx) {
 		// A system-owned device key (a PIV slot's) is resolved in the
 		// system tenant; the caller stays the use's actor.

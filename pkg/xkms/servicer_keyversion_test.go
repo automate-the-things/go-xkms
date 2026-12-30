@@ -34,7 +34,7 @@ import (
 // must not lose the replacement: the retirement's delete of the retired
 // version's material runs under the key lock that DeleteKey also takes.
 func TestRetireKeyVersion_DeleteRecreateNeverLosesTheReplacement(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCtx()
 	base := setupDeriveService(t)
 	shared, err := base.LookupBackend("software")
 	require.NoError(t, err)

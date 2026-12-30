@@ -344,7 +344,7 @@ func TestOpenAPIResponses_Audit(t *testing.T) {
 
 	t.Run("list_success", func(t *testing.T) {
 		h := newAuditBackedHandlers(t, auditTestEvent(0, "certificate.issued", "admin:test@example.com", "success"))
-		req := httptest.NewRequest(http.MethodGet, "/admin/audit", nil)
+		req := httptest.NewRequest(http.MethodGet, "/admin/audit", nil).WithContext(platformCtx())
 		w := httptest.NewRecorder()
 		h.ListAuditLogs(w, req)
 		require.Equal(t, http.StatusOK, w.Code)
@@ -353,7 +353,7 @@ func TestOpenAPIResponses_Audit(t *testing.T) {
 
 	t.Run("not_implemented", func(t *testing.T) {
 		h := NewHandlers(nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
-		req := httptest.NewRequest(http.MethodGet, "/admin/audit", nil)
+		req := httptest.NewRequest(http.MethodGet, "/admin/audit", nil).WithContext(platformCtx())
 		w := httptest.NewRecorder()
 		h.ListAuditLogs(w, req)
 		require.Equal(t, http.StatusNotImplemented, w.Code)

@@ -22,6 +22,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-xkms/internal/platformcaller"
 	client "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
@@ -36,6 +37,10 @@ type ClientFactory func(cfg *Config) (client.Client, error)
 // domain socket out of the box, mirroring qrdbctl / quicbaas /
 // platformctl per docs/08-bootstrap-auth-architecture.md §6.
 const DefaultTransport = "unix"
+
+// embeddedCallerSubject names xkmsctl when its embedded transport calls the
+// in-process key service as the platform.
+const embeddedCallerSubject = "xkmsctl"
 
 // Config holds global CLI configuration
 type Config struct {
@@ -327,7 +332,9 @@ func (c *Config) CreateClient() (client.Client, error) {
 		if err != nil {
 			return nil, err
 		}
-		return client.NewEmbedded(svc)
+		// The embedded CLI owns the in-process service and acts for the
+		// platform: its calls run as an explicit system-tenant identity.
+		return platformcaller.NewEmbedded(svc, embeddedCallerSubject)
 	}
 
 	// Map protocol string to SDK Protocol type. An explicit scheme in --server

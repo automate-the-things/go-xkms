@@ -50,7 +50,7 @@ import (
 // perfectly valid ECCAttributes value.
 func TestGenerateKeyHonoursTheRequestedCurve(t *testing.T) {
 	svc := setupDeriveService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	curves := map[string]elliptic.Curve{
 		"P-256": elliptic.P256(),
@@ -144,7 +144,7 @@ func TestBuildKeyAttributesRecordsTheRequestedHash(t *testing.T) {
 func TestGenerateKeyRefusesAnUnresolvableHash(t *testing.T) {
 	svc := setupDeriveService(t)
 
-	_, err := svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCtx(), &transport.GenerateKeyRequest{
 		KeyID:     "bad-hash",
 		Backend:   "software",
 		Algorithm: "ecdsa",
@@ -180,7 +180,7 @@ func TestGenerateKeyUsesTheCanonicalKeyTypeVocabulary(t *testing.T) {
 	for _, p := range purposes {
 		t.Run(p.keyType, func(t *testing.T) {
 			svc := setupDeriveService(t)
-			ctx := context.Background()
+			ctx := systemCtx()
 			keyID := "purpose-" + p.keyType
 
 			_, err := svc.GenerateKey(ctx, &transport.GenerateKeyRequest{
@@ -244,7 +244,7 @@ func TestImportKeyHonoursPartition(t *testing.T) {
 // whole key list with a zero-valued PageResponse describing it as page 0 of 0.
 func TestListKeysPaginates(t *testing.T) {
 	svc := setupDeriveService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	const total = 7
 	for i := 0; i < total; i++ {
@@ -445,7 +445,7 @@ func TestWrapKeyThreadsTheCeremonyFields(t *testing.T) {
 	pubDER, err := x509.MarshalPKIXPublicKey(&provider.wrappingKey.PublicKey)
 	require.NoError(t, err)
 
-	resp, err := svc.WrapKey(context.Background(), &transport.WrapKeyRequest{
+	resp, err := svc.WrapKey(systemCtx(), &transport.WrapKeyRequest{
 		Backend:           "recording",
 		KeyMaterial:       []byte("material"),
 		Algorithm:         string(backend.WrappingAlgorithmRSAES_OAEP_SHA_256),
@@ -490,7 +490,7 @@ func TestUnwrapKeyThreadsTheCeremonyFields(t *testing.T) {
 
 	metadata := map[string]string{"origin": "external"}
 
-	_, err = svc.UnwrapKey(context.Background(), &transport.UnwrapKeyRequest{
+	_, err = svc.UnwrapKey(systemCtx(), &transport.UnwrapKeyRequest{
 		Backend:            "recording",
 		WrappedKeyMaterial: []byte("wrapped"),
 		Algorithm:          string(backend.WrappingAlgorithmRSAES_OAEP_SHA_256),
@@ -515,7 +515,7 @@ func TestUnwrapKeyThreadsTheCeremonyFields(t *testing.T) {
 func TestUnwrapKeyRejectsAnUnparseableWrappingKey(t *testing.T) {
 	svc, provider := setupRecordingIEService(t)
 
-	_, err := svc.UnwrapKey(context.Background(), &transport.UnwrapKeyRequest{
+	_, err := svc.UnwrapKey(systemCtx(), &transport.UnwrapKeyRequest{
 		Backend:            "recording",
 		WrappedKeyMaterial: []byte("wrapped"),
 		Algorithm:          string(backend.WrappingAlgorithmRSAES_OAEP_SHA_256),
@@ -525,7 +525,7 @@ func TestUnwrapKeyRejectsAnUnparseableWrappingKey(t *testing.T) {
 	assert.Nil(t, provider.unwrapParams, "nothing may be unwrapped once the request is known to be unusable")
 
 	svc, provider = setupRecordingIEService(t)
-	_, err = svc.UnwrapKey(context.Background(), &transport.UnwrapKeyRequest{
+	_, err = svc.UnwrapKey(systemCtx(), &transport.UnwrapKeyRequest{
 		Backend:            "recording",
 		WrappedKeyMaterial: []byte("wrapped"),
 		Algorithm:          string(backend.WrappingAlgorithmRSAES_OAEP_SHA_256),
@@ -544,7 +544,7 @@ func TestImportKeyThreadsMetadata(t *testing.T) {
 
 	metadata := map[string]string{"origin": "external", "ceremony": "byok"}
 
-	_, err := svc.ImportKey(context.Background(), &transport.ImportKeyRequest{
+	_, err := svc.ImportKey(systemCtx(), &transport.ImportKeyRequest{
 		Backend:            "recording",
 		KeyID:              "imported",
 		KeyType:            "ed25519",

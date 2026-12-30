@@ -301,7 +301,7 @@ func setupCapabilitySplitService(t *testing.T, backendName string, ks xkms.Backe
 func TestGRPC_ImportOnlyBackend_ImportsThroughEveryRPC(t *testing.T) {
 	ks := newGRPCProviderBackedKeyStore(newGRPCImportOnlyProvider(t), types.StoreAWSKMS)
 	service := setupCapabilitySplitService(t, "import-only", ks)
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	params, err := service.GetImportParameters(ctx, &pb.GetImportParametersRequest{
 		KeyId: "grpc-import-only-key", Backend: "import-only",
@@ -341,7 +341,7 @@ func TestGRPC_ImportOnlyBackend_ImportsThroughEveryRPC(t *testing.T) {
 func TestGRPC_ExportOnlyBackend_ExportsThroughTheRPC(t *testing.T) {
 	ks := newGRPCProviderBackedKeyStore(newGRPCExportOnlyProvider(), types.StoreSoftware)
 	service := setupCapabilitySplitService(t, "export-only", ks)
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	resp, err := service.ExportKey(ctx, &pb.ExportKeyRequest{
 		KeyId: "export-me", Backend: "export-only", WrappingAlgorithm: "RSAES_OAEP_SHA_256",

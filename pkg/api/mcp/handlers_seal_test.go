@@ -14,7 +14,6 @@
 package mcp
 
 import (
-	"context"
 	"encoding/json"
 	"testing"
 
@@ -38,7 +37,7 @@ func TestHandler_Seal(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleSeal(context.Background(), req)
+		_, err := server.handleSeal(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "invalid params")
 	})
@@ -59,7 +58,7 @@ func TestHandler_Seal(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err = server.handleSeal(context.Background(), req)
+		_, err = server.handleSeal(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "data is required")
 	})
@@ -80,7 +79,7 @@ func TestHandler_Seal(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err = server.handleSeal(context.Background(), req)
+		_, err = server.handleSeal(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "data is required")
 	})
@@ -101,7 +100,7 @@ func TestHandler_Seal(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err = server.handleSeal(context.Background(), req)
+		_, err = server.handleSeal(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "backend not found")
 	})
@@ -122,7 +121,7 @@ func TestHandler_Seal(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err = server.handleSeal(context.Background(), req)
+		_, err = server.handleSeal(systemCallerCtx(), req)
 		require.Error(t, err)
 		// The default backend holds no key named test-key.
 		assert.ErrorIs(t, err, xkms.ErrKeyNotFound)
@@ -147,7 +146,7 @@ func TestHandler_Seal(t *testing.T) {
 			Params:  genParamsJSON,
 			ID:      1,
 		}
-		_, err = server.handleGenerateKey(context.Background(), genReq)
+		_, err = server.handleGenerateKey(systemCallerCtx(), genReq)
 		require.NoError(t, err)
 
 		// Seal should succeed because handler now looks up full KeyAttributes
@@ -167,7 +166,7 @@ func TestHandler_Seal(t *testing.T) {
 		}
 
 		// The handler now resolves full KeyAttributes including StoreType
-		resp, err := server.handleSeal(context.Background(), req)
+		resp, err := server.handleSeal(systemCallerCtx(), req)
 		require.NoError(t, err)
 		assert.NotNil(t, resp)
 	})
@@ -191,7 +190,7 @@ func TestHandler_Seal(t *testing.T) {
 		}
 
 		// Call will fail at backend level but params parsing should succeed
-		_, err = server.handleSeal(context.Background(), req)
+		_, err = server.handleSeal(systemCallerCtx(), req)
 		// Error should be from seal operation, not param parsing
 		require.Error(t, err)
 		assert.NotContains(t, err.Error(), "invalid params")
@@ -214,7 +213,7 @@ func TestHandler_Unseal(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleUnseal(context.Background(), req)
+		_, err := server.handleUnseal(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "invalid params")
 	})
@@ -236,7 +235,7 @@ func TestHandler_Unseal(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err = server.handleUnseal(context.Background(), req)
+		_, err = server.handleUnseal(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "ciphertext is required")
 	})
@@ -258,7 +257,7 @@ func TestHandler_Unseal(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err = server.handleUnseal(context.Background(), req)
+		_, err = server.handleUnseal(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "ciphertext is required")
 	})
@@ -280,7 +279,7 @@ func TestHandler_Unseal(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err = server.handleUnseal(context.Background(), req)
+		_, err = server.handleUnseal(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.ErrorIs(t, err, xkms.ErrBackendNotFound)
 	})
@@ -302,7 +301,7 @@ func TestHandler_Unseal(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err = server.handleUnseal(context.Background(), req)
+		_, err = server.handleUnseal(systemCallerCtx(), req)
 		require.Error(t, err)
 		// The default backend holds no key named test-key.
 		assert.ErrorIs(t, err, xkms.ErrKeyNotFound)
@@ -329,7 +328,7 @@ func TestHandler_Unseal(t *testing.T) {
 		}
 
 		// Call will fail at backend level but params parsing should succeed
-		_, err = server.handleUnseal(context.Background(), req)
+		_, err = server.handleUnseal(systemCallerCtx(), req)
 		// Error should be from unseal operation, not param parsing
 		require.Error(t, err)
 		assert.NotContains(t, err.Error(), "invalid params")
@@ -354,7 +353,7 @@ func TestHandler_Unseal(t *testing.T) {
 		}
 
 		// The handler now looks up the key first, so non-existent key returns key not found
-		_, err = server.handleUnseal(context.Background(), req)
+		_, err = server.handleUnseal(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "key not found")
 	})
@@ -379,7 +378,7 @@ func TestHandler_CanSeal(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleCanSeal(context.Background(), req)
+		result, err := server.handleCanSeal(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		canSealResult, ok := result.(CanSealResult)
@@ -401,7 +400,7 @@ func TestHandler_CanSeal(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleCanSeal(context.Background(), req)
+		result, err := server.handleCanSeal(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		canSealResult, ok := result.(CanSealResult)
@@ -418,7 +417,7 @@ func TestHandler_CanSeal(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleCanSeal(context.Background(), req)
+		result, err := server.handleCanSeal(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		canSealResult, ok := result.(CanSealResult)
@@ -435,7 +434,7 @@ func TestHandler_CanSeal(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleCanSeal(context.Background(), req)
+		_, err := server.handleCanSeal(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "invalid params")
 	})
@@ -454,7 +453,7 @@ func TestHandler_CanSeal(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleCanSeal(context.Background(), req)
+		result, err := server.handleCanSeal(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		canSealResult, ok := result.(CanSealResult)
@@ -478,7 +477,7 @@ func TestHandler_CanSeal(t *testing.T) {
 			ID:      1,
 		}
 
-		result, err := server.handleCanSeal(context.Background(), req)
+		result, err := server.handleCanSeal(systemCallerCtx(), req)
 		require.NoError(t, err)
 
 		canSealResult, ok := result.(CanSealResult)
@@ -509,7 +508,7 @@ func TestHandler_Seal_ParamsValidation(t *testing.T) {
 		}
 
 		// The default backend seals under the default sealing key.
-		result, err := server.handleSeal(context.Background(), req)
+		result, err := server.handleSeal(systemCallerCtx(), req)
 		require.NoError(t, err)
 		sealed, ok := result.(SealResult)
 		require.True(t, ok)
@@ -534,7 +533,7 @@ func TestHandler_Seal_ParamsValidation(t *testing.T) {
 		}
 
 		// Will fail at backend level, but param parsing should succeed
-		_, err = server.handleSeal(context.Background(), req)
+		_, err = server.handleSeal(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.NotContains(t, err.Error(), "invalid params")
 	})
@@ -548,7 +547,7 @@ func TestHandler_Seal_ParamsValidation(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleSeal(context.Background(), req)
+		_, err := server.handleSeal(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "data is required")
 	})
@@ -564,7 +563,7 @@ func TestHandler_Seal_ParamsValidation(t *testing.T) {
 
 		// Extra fields are ignored in Go's JSON unmarshaling, and the
 		// default sealing key seals the data.
-		_, err := server.handleSeal(context.Background(), req)
+		_, err := server.handleSeal(systemCallerCtx(), req)
 		require.NoError(t, err)
 	})
 }
@@ -590,7 +589,7 @@ func TestHandler_Unseal_ParamsValidation(t *testing.T) {
 		}
 
 		// Will fail due to empty backend, but should pass param validation
-		_, err = server.handleUnseal(context.Background(), req)
+		_, err = server.handleUnseal(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.NotContains(t, err.Error(), "invalid params")
 	})
@@ -615,7 +614,7 @@ func TestHandler_Unseal_ParamsValidation(t *testing.T) {
 		}
 
 		// Will fail at backend level, but param parsing should succeed
-		_, err = server.handleUnseal(context.Background(), req)
+		_, err = server.handleUnseal(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.NotContains(t, err.Error(), "invalid params")
 	})
@@ -628,7 +627,7 @@ func TestHandler_Unseal_ParamsValidation(t *testing.T) {
 			ID:      1,
 		}
 
-		_, err := server.handleUnseal(context.Background(), req)
+		_, err := server.handleUnseal(systemCallerCtx(), req)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "ciphertext is required")
 	})
@@ -656,7 +655,7 @@ func TestHandler_CanSeal_Idempotent(t *testing.T) {
 		// Call multiple times
 		var results []bool
 		for i := 0; i < 5; i++ {
-			result, err := server.handleCanSeal(context.Background(), req)
+			result, err := server.handleCanSeal(systemCallerCtx(), req)
 			require.NoError(t, err)
 
 			canSealResult, ok := result.(CanSealResult)
@@ -687,7 +686,7 @@ func TestInvokeMethod_Seal_WireCodes(t *testing.T) {
 		params, err := json.Marshal(SealParams{Backend: "software"})
 		require.NoError(t, err)
 
-		_, dispatchErr := server.InvokeMethod(context.Background(), "xkms.seal", params)
+		_, dispatchErr := server.InvokeMethod(systemCallerCtx(), "xkms.seal", params)
 		require.Error(t, dispatchErr)
 
 		var keyErr *KeyOpError
@@ -706,7 +705,7 @@ func TestInvokeMethod_Seal_WireCodes(t *testing.T) {
 		})
 		require.NoError(t, err)
 
-		_, dispatchErr := server.InvokeMethod(context.Background(), "xkms.seal", params)
+		_, dispatchErr := server.InvokeMethod(systemCallerCtx(), "xkms.seal", params)
 		require.Error(t, dispatchErr)
 
 		var keyErr *KeyOpError
@@ -725,7 +724,7 @@ func TestInvokeMethod_Seal_WireCodes(t *testing.T) {
 		})
 		require.NoError(t, err)
 
-		_, dispatchErr := server.InvokeMethod(context.Background(), "xkms.seal", params)
+		_, dispatchErr := server.InvokeMethod(systemCallerCtx(), "xkms.seal", params)
 		require.Error(t, dispatchErr)
 
 		var keyErr *KeyOpError
@@ -745,7 +744,7 @@ func TestInvokeMethod_Unseal_WireCodes(t *testing.T) {
 		params, err := json.Marshal(UnsealParams{Backend: "software"})
 		require.NoError(t, err)
 
-		_, dispatchErr := server.InvokeMethod(context.Background(), "xkms.unseal", params)
+		_, dispatchErr := server.InvokeMethod(systemCallerCtx(), "xkms.unseal", params)
 		require.Error(t, dispatchErr)
 
 		var keyErr *KeyOpError
@@ -763,7 +762,7 @@ func TestInvokeMethod_Unseal_WireCodes(t *testing.T) {
 		})
 		require.NoError(t, err)
 
-		_, dispatchErr := server.InvokeMethod(context.Background(), "xkms.unseal", params)
+		_, dispatchErr := server.InvokeMethod(systemCallerCtx(), "xkms.unseal", params)
 		require.Error(t, dispatchErr)
 
 		var keyErr *KeyOpError
@@ -782,7 +781,7 @@ func TestInvokeMethod_Unseal_WireCodes(t *testing.T) {
 		})
 		require.NoError(t, err)
 
-		_, dispatchErr := server.InvokeMethod(context.Background(), "xkms.unseal", params)
+		_, dispatchErr := server.InvokeMethod(systemCallerCtx(), "xkms.unseal", params)
 		require.Error(t, dispatchErr)
 
 		var keyErr *KeyOpError

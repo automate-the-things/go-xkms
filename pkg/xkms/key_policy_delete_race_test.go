@@ -1,7 +1,6 @@
 package xkms
 
 import (
-	"context"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -17,7 +16,7 @@ import (
 // key's policy record at the old version: a replacement key with the same ID
 // starts from version 1 with no inherited uses.
 func TestKeyUse_DoesNotRecreateADeletedKeysRecord(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCtx()
 	shared := qrdbsdk.NewMemoryKVStore()
 	kv := &beforeWriteKV{MemoryKVStore: shared}
 	storeA, err := keypolicy.NewStore(dao.NewStoreFactory(kv))

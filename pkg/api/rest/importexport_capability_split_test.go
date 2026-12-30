@@ -217,7 +217,7 @@ func TestImportKeyHandler_ReachableWithoutExportSupport(t *testing.T) {
 	ctx := newTestHandlerContext()
 
 	body := `{"backend": "import-only", "key_id": "imported-key", "key_type": "rsa", "wrapped_key": "dGVzdA==", "algorithm": "RSAES_OAEP_SHA_256"}`
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/import", strings.NewReader(body))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/import", strings.NewReader(body))
 	w := httptest.NewRecorder()
 
 	ctx.ImportKeyHandler(w, req)
@@ -249,7 +249,7 @@ func TestExportKeyHandler_PrecisePer_CapabilityRefusal(t *testing.T) {
 	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/export", ctx.ExportKeyHandler)
 
 	body := `{"algorithm": "RSAES_OAEP_SHA_256"}`
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/some-key/export?backend=import-only", strings.NewReader(body))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/some-key/export?backend=import-only", strings.NewReader(body))
 	w := httptest.NewRecorder()
 
 	router.ServeHTTP(w, req)
@@ -277,7 +277,7 @@ func TestGetImportParametersHandler_ReachableWithoutExportSupport(t *testing.T) 
 	ctx := newTestHandlerContext()
 
 	body := `{"backend": "import-only", "key_id": "imported-key", "key_type": "aes", "key_size": 256, "algorithm": "RSAES_OAEP_SHA_256"}`
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/import-params", strings.NewReader(body))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/import-params", strings.NewReader(body))
 	w := httptest.NewRecorder()
 
 	ctx.GetImportParametersHandler(w, req)
@@ -453,7 +453,7 @@ func TestExportKeyHandler_ReachableWithoutImportSupport(t *testing.T) {
 	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/export", ctx.ExportKeyHandler)
 
 	body := `{"algorithm": "RSAES_OAEP_SHA_256"}`
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/export-only-key/export?backend=export-only", strings.NewReader(body))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/export-only-key/export?backend=export-only", strings.NewReader(body))
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 
@@ -483,14 +483,14 @@ func TestImportKeyHandler_PrecisePer_CapabilityRefusal_ExportOnly(t *testing.T) 
 	ctx := newTestHandlerContext()
 
 	body := `{"backend": "export-only", "key_id": "k", "key_type": "aes", "key_size": 256, "wrapped_key": "dGVzdA==", "algorithm": "RSAES_OAEP_SHA_256"}`
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/import", strings.NewReader(body))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/import", strings.NewReader(body))
 	w := httptest.NewRecorder()
 	ctx.ImportKeyHandler(w, req)
 	assert.Equal(t, http.StatusNotImplemented, w.Code)
 	assert.Contains(t, w.Body.String(), xkms.ErrOperationNotSupported.Error())
 
 	paramsBody := `{"backend": "export-only", "key_id": "k", "key_type": "aes", "key_size": 256, "algorithm": "RSAES_OAEP_SHA_256"}`
-	paramsReq := httptest.NewRequest(http.MethodPost, "/api/v1/keys/import-params", strings.NewReader(paramsBody))
+	paramsReq := systemCallerRequest(http.MethodPost, "/api/v1/keys/import-params", strings.NewReader(paramsBody))
 	paramsW := httptest.NewRecorder()
 	ctx.GetImportParametersHandler(paramsW, paramsReq)
 	assert.Equal(t, http.StatusNotImplemented, paramsW.Code)

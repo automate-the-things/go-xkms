@@ -23,6 +23,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport/embedded"
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/pkcs11/module"
 	"github.com/jeremyhahn/go-xkms/pkg/pkcs11state"
@@ -37,6 +38,43 @@ import (
 type provisionFixture struct {
 	service *xkms.XKMSService
 	config  module.ProvisionConfig
+}
+
+// platformStateClient reaches the token state RPCs of svc as the platform
+// caller, the identity a network transport attaches once it has
+// authenticated the module.
+type platformStateClient struct{ svc *xkms.XKMSService }
+
+func (c platformStateClient) as(ctx context.Context) context.Context {
+	return auth.WithIdentity(ctx, systemCaller())
+}
+
+func (c platformStateClient) PKCS11StatePut(ctx context.Context, req *transport.PKCS11StatePutRequest) (*transport.PKCS11StatePutResponse, error) {
+	return c.svc.PKCS11StatePut(c.as(ctx), req)
+}
+
+func (c platformStateClient) PKCS11StatePutIfAbsent(ctx context.Context, req *transport.PKCS11StatePutIfAbsentRequest) (*transport.PKCS11StatePutIfAbsentResponse, error) {
+	return c.svc.PKCS11StatePutIfAbsent(c.as(ctx), req)
+}
+
+func (c platformStateClient) PKCS11StateCAS(ctx context.Context, req *transport.PKCS11StateCASRequest) (*transport.PKCS11StateCASResponse, error) {
+	return c.svc.PKCS11StateCAS(c.as(ctx), req)
+}
+
+func (c platformStateClient) PKCS11StateCAD(ctx context.Context, req *transport.PKCS11StateCADRequest) (*transport.PKCS11StateCADResponse, error) {
+	return c.svc.PKCS11StateCAD(c.as(ctx), req)
+}
+
+func (c platformStateClient) PKCS11StateGet(ctx context.Context, req *transport.PKCS11StateGetRequest) (*transport.PKCS11StateGetResponse, error) {
+	return c.svc.PKCS11StateGet(c.as(ctx), req)
+}
+
+func (c platformStateClient) PKCS11StateDelete(ctx context.Context, req *transport.PKCS11StateDeleteRequest) (*transport.PKCS11StateDeleteResponse, error) {
+	return c.svc.PKCS11StateDelete(c.as(ctx), req)
+}
+
+func (c platformStateClient) PKCS11StateList(ctx context.Context, req *transport.PKCS11StateListRequest) (*transport.PKCS11StateListResponse, error) {
+	return c.svc.PKCS11StateList(c.as(ctx), req)
 }
 
 func newProvisionFixture(t *testing.T, token string) *provisionFixture {
@@ -60,11 +98,13 @@ func newProvisionFixture(t *testing.T, token string) *provisionFixture {
 	}
 	svc.SetPKCS11StateStore(state)
 	svc.SetKeyUseAuditLogger(audittest.Discard{})
-	client, err := embedded.New(svc)
+	client, err := embedded.NewAs(svc, systemCaller())
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := module.NewRemoteStorage(svc, "", token)
+	// The token store reaches the service as the same platform caller the
+	// key client binds, as a network transport would after authenticating.
+	store, err := module.NewRemoteStorage(platformStateClient{svc}, "", token)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +132,7 @@ func TestProvisionECKeyPair_CreatesTheNamedKey(t *testing.T) {
 
 	// The key the token names is the key the service signs with.
 	digest := sha256.Sum256([]byte("payload"))
-	sig, err := f.service.Sign(ctx, &transport.SignRequest{Backend: key.Backend, KeyID: key.KeyID, Data: digest[:], Hash: "SHA-256", DataIsDigest: true})
+	sig, err := f.service.Sign(auth.WithIdentity(ctx, systemCaller()), &transport.SignRequest{Backend: key.Backend, KeyID: key.KeyID, Data: digest[:], Hash: "SHA-256", DataIsDigest: true})
 	if err != nil {
 		t.Fatalf("Sign: %v", err)
 	}

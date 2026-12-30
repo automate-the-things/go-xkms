@@ -112,11 +112,11 @@ func rpc(t *testing.T, method string, params any) *JSONRPCRequest {
 func TestGetImportParameters_RunsAgainstTheNamedBackend(t *testing.T) {
 	server, _ := createTwoBackendServer(t)
 
-	_, err := server.handleGetImportParameters(context.Background(),
+	_, err := server.handleGetImportParameters(systemCallerCtx(),
 		rpc(t, "xkms.getImportParameters", GetImportParametersParams{KeyID: "routed", Backend: "software", Algorithm: "RSAES_OAEP_SHA_256"}))
 	require.NoError(t, err, "the default backend supports import")
 
-	_, err = server.handleGetImportParameters(context.Background(),
+	_, err = server.handleGetImportParameters(systemCallerCtx(),
 		rpc(t, "xkms.getImportParameters", GetImportParametersParams{KeyID: "routed", Backend: "second", Algorithm: "RSAES_OAEP_SHA_256"}))
 	require.Error(t, err, "the named backend has no import capability")
 	assert.Contains(t, err.Error(), backend.ErrImportNotSupported.Error(),
@@ -138,7 +138,7 @@ func TestGetTLSCertificate_LooksTheKeyUpInTheNamedBackend(t *testing.T) {
 	// StoreUnknown for a name like "second". saveCert has no backend
 	// parameter either, so the certificate is saved into "second" directly,
 	// the only place either exists.
-	_, err := second.GenerateRSA(context.Background(), &types.KeyAttributes{
+	_, err := second.GenerateRSA(systemCallerCtx(), &types.KeyAttributes{
 		CN:            "routed-tls",
 		StoreType:     types.StoreSoftware,
 		KeyType:       types.KeyTypeSigning,
@@ -160,9 +160,9 @@ func TestGetTLSCertificate_LooksTheKeyUpInTheNamedBackend(t *testing.T) {
 	require.NoError(t, err)
 	cert, err := x509.ParseCertificate(certDER)
 	require.NoError(t, err)
-	require.NoError(t, second.SaveCert(context.Background(), "routed-tls", cert))
+	require.NoError(t, second.SaveCert(systemCallerCtx(), "routed-tls", cert))
 
-	result, err := server.handleGetTLSCertificate(context.Background(),
+	result, err := server.handleGetTLSCertificate(systemCallerCtx(),
 		rpc(t, "xkms.getTLSCertificate", GetTLSCertificateParams{KeyID: "routed-tls", Backend: "second"}))
 	require.NoError(t, err, "the named backend holds the key and the certificate")
 	tlsResult, ok := result.(transport.GetTLSCertificateResponse)
@@ -172,7 +172,7 @@ func TestGetTLSCertificate_LooksTheKeyUpInTheNamedBackend(t *testing.T) {
 	// key, so the private key is never loaded to build it (go-xkms#1228).
 	assert.Nil(t, second.tlsStoreType.Load(), "the private key must not be loaded for a public bundle")
 
-	_, err = server.handleGetTLSCertificate(context.Background(),
+	_, err = server.handleGetTLSCertificate(systemCallerCtx(),
 		rpc(t, "xkms.getTLSCertificate", GetTLSCertificateParams{KeyID: "routed-tls"}))
 	require.Error(t, err, "the default backend does not hold the certificate")
 	var keyErr *KeyOpError
@@ -188,29 +188,29 @@ func TestGetTLSCertificate_LooksTheKeyUpInTheNamedBackend(t *testing.T) {
 // "key not found".
 func TestAsymmetricCrypto_ChecksTheKeyInTheNamedBackend(t *testing.T) {
 	server, _ := createTwoBackendServer(t)
-	_, err := server.handleGenerateKey(context.Background(),
+	_, err := server.handleGenerateKey(systemCallerCtx(),
 		rpc(t, "xkms.generateKey", GenerateKeyParams{KeyID: "routed-rsa", Backend: "second", Algorithm: "RSA", KeySize: 2048}))
 	require.NoError(t, err)
 
-	result, err := server.handleAsymmetricEncrypt(context.Background(),
+	result, err := server.handleAsymmetricEncrypt(systemCallerCtx(),
 		rpc(t, "xkms.asymmetricEncrypt", AsymmetricEncryptParams{KeyID: "routed-rsa", Backend: "second", Plaintext: []byte("routed")}))
 	require.NoError(t, err, "the named backend holds the key")
 	encrypted, ok := result.(AsymmetricEncryptResult)
 	require.True(t, ok)
 
-	result, err = server.handleAsymmetricDecrypt(context.Background(),
+	result, err = server.handleAsymmetricDecrypt(systemCallerCtx(),
 		rpc(t, "xkms.asymmetricDecrypt", AsymmetricDecryptParams{KeyID: "routed-rsa", Backend: "second", Ciphertext: encrypted.Ciphertext}))
 	require.NoError(t, err, "the named backend holds the key")
 	decrypted, ok := result.(AsymmetricDecryptResult)
 	require.True(t, ok)
 	assert.Equal(t, []byte("routed"), decrypted.Plaintext)
 
-	_, err = server.handleAsymmetricEncrypt(context.Background(),
+	_, err = server.handleAsymmetricEncrypt(systemCallerCtx(),
 		rpc(t, "xkms.asymmetricEncrypt", AsymmetricEncryptParams{KeyID: "routed-rsa", Plaintext: []byte("routed")}))
 	require.Error(t, err, "the default backend does not hold the key")
 	assert.Contains(t, err.Error(), "key not found")
 
-	_, err = server.handleAsymmetricDecrypt(context.Background(),
+	_, err = server.handleAsymmetricDecrypt(systemCallerCtx(),
 		rpc(t, "xkms.asymmetricDecrypt", AsymmetricDecryptParams{KeyID: "routed-rsa", Ciphertext: encrypted.Ciphertext}))
 	require.Error(t, err, "the default backend does not hold the key")
 	assert.Contains(t, err.Error(), "key not found")

@@ -39,7 +39,7 @@ func dueAfter(now time.Time) time.Time {
 
 func TestPurgeDueKeys_SystemRecordSparesAnotherTenantsKey(t *testing.T) {
 	svc := keyManagementService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 	now := time.Now()
 	genKey(t, svc, "acme", "shared", "ecdsa", 0)
 
@@ -60,7 +60,7 @@ func TestPurgeDueKeys_SystemRecordSparesAnotherTenantsKey(t *testing.T) {
 
 func TestPurgeDueKeys_DuplicateKeyIDAcrossTenants(t *testing.T) {
 	svc := keyManagementService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 	now := time.Now()
 
 	_, err := svc.ScheduleKeyDeletionFor(ctx, "software", "signer", keypolicy.MinDeletionWindow)
@@ -87,7 +87,7 @@ func TestPurgeDueKeys_CancelOnAnotherNodeDuringPurge(t *testing.T) {
 	require.NoError(t, err)
 	svc.SetKeyPolicyStore(nodeA)
 	genKey(t, svc, "", "signer", "ecdsa", 0)
-	ctx := context.Background()
+	ctx := systemCtx()
 	now := time.Now()
 
 	_, err = svc.ScheduleKeyDeletionFor(ctx, "software", "signer", keypolicy.MinDeletionWindow)
@@ -146,7 +146,7 @@ func TestPurgeDueKeys_RotationOverlappingPurge(t *testing.T) {
 	nodeA := newNode(shared)
 	nodeB := newNode(&blockingGenerateBackend{Backend: shared, generating: generating, proceed: proceed})
 	genKey(t, nodeA, "", "signer", "ecdsa", 0)
-	ctx := context.Background()
+	ctx := systemCtx()
 	now := time.Now()
 
 	rotated := make(chan error, 1)
@@ -211,7 +211,7 @@ func TestPurgeDueKeys_RotationOutlivingItsClaimLeavesNoOrphan(t *testing.T) {
 	nodeA := newNode(shared)
 	nodeB := newNode(&blockingGenerateBackend{Backend: shared, generating: generating, proceed: proceed})
 	genKey(t, nodeA, "", "signer", "ecdsa", 0)
-	ctx := context.Background()
+	ctx := systemCtx()
 	now := time.Now()
 	t.Cleanup(func() { claimclock.Now = time.Now })
 
@@ -274,7 +274,7 @@ func (b *blockingGenerateBackend) GenerateECDSA(ctx context.Context, attrs *type
 
 func TestPurgeDueKeys_ContinuesPastAFailingKey(t *testing.T) {
 	svc := keyManagementService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 	now := time.Now()
 
 	store, err := svc.requirePolicyStore()

@@ -51,7 +51,7 @@ func decryptItem(sealed *transport.EncryptResponse) transport.DecryptBatchItem {
 func TestRewrap(t *testing.T) {
 	svc := cryptoUtilityService(t)
 	genKey(t, svc, "", "target", "aes-256-gcm", 0)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	sealed, err := svc.Encrypt(ctx, &transport.EncryptRequest{Backend: "software", KeyID: "aead", Plaintext: []byte("secret")})
 	require.NoError(t, err)
@@ -79,7 +79,7 @@ func TestRewrap(t *testing.T) {
 // exist.
 func TestRewrap_Errors(t *testing.T) {
 	svc := cryptoUtilityService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	_, err := svc.Rewrap(ctx, nil)
 	assert.ErrorIs(t, err, ErrInvalidKeyAttributes)
@@ -102,7 +102,7 @@ func TestRewrap_Errors(t *testing.T) {
 // own slot without failing the others.
 func TestEncryptDecryptBatch(t *testing.T) {
 	svc := cryptoUtilityService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	enc, err := svc.EncryptBatch(ctx, &transport.EncryptBatchRequest{
 		Backend: "software", KeyID: "aead",
@@ -133,7 +133,7 @@ func TestEncryptDecryptBatch(t *testing.T) {
 // unknown key.
 func TestBatch_Errors(t *testing.T) {
 	svc := cryptoUtilityService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	tooMany := make([]transport.EncryptBatchItem, transport.MaxBatchItems+1)
 	for _, items := range [][]transport.EncryptBatchItem{nil, tooMany} {
@@ -161,7 +161,7 @@ func TestBatch_Errors(t *testing.T) {
 // form opens to the same bytes; the wrapped-only RPC returns no plaintext.
 func TestGenerateDataKey(t *testing.T) {
 	svc := cryptoUtilityService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	for _, size := range []int{0, 16, 24, 32} {
 		resp, err := svc.GenerateDataKey(ctx, &transport.GenerateDataKeyRequest{Backend: "software", KeyID: "aead", KeySize: size})
@@ -191,7 +191,7 @@ func TestGenerateDataKey(t *testing.T) {
 // an unknown wrapping key.
 func TestGenerateDataKey_Errors(t *testing.T) {
 	svc := cryptoUtilityService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	_, err := svc.GenerateDataKey(ctx, &transport.GenerateDataKeyRequest{Backend: "software", KeyID: "aead", KeySize: 20})
 	assert.ErrorIs(t, err, ErrDataKeySize)
@@ -207,7 +207,7 @@ func TestGenerateDataKey_Errors(t *testing.T) {
 // reports a wrong MAC as invalid rather than as an error.
 func TestGenerateVerifyHMAC(t *testing.T) {
 	svc := cryptoUtilityService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 	data := []byte("message")
 
 	mac, err := svc.GenerateHMAC(ctx, &transport.GenerateHMACRequest{Backend: "software", KeyID: "aead", Data: data})
@@ -229,7 +229,7 @@ func TestGenerateVerifyHMAC(t *testing.T) {
 // request and an unknown key.
 func TestHMAC_Errors(t *testing.T) {
 	svc := cryptoUtilityService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	for _, h := range []string{"WHIRLPOOL", "NONE"} {
 		_, err := svc.GenerateHMAC(ctx, &transport.GenerateHMACRequest{Backend: "software", KeyID: "aead", Hash: h, Data: []byte("m")})

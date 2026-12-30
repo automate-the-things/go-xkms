@@ -57,6 +57,9 @@ var (
 // function. If the error is a known PIV error, it maps to the corresponding
 // gRPC code. Otherwise, it returns an Internal error.
 func mapPIVError(err error, operation string) error {
+	if st := unauthenticatedStatus(err); st != nil {
+		return st
+	}
 	if err == nil {
 		return nil
 	}
