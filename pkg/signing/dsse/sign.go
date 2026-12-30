@@ -77,11 +77,15 @@ func NewSigner(handle crypto.Signer, opts SignOptions) (*Signer, error) {
 }
 
 // backendSigns is false for a handle that says its backend fixes another
-// padding or another hash than alg's PKCS#1 v1.5 signature. A handle that
-// says nothing is found out by Sign, which checks what it returns.
+// padding or another hash than alg's. A handle that says nothing, and one
+// that fixes RSA-PSS but cannot say with which hash, is found out by Sign,
+// which checks what it returns.
 func backendSigns(handle crypto.Signer, alg algorithm) bool {
-	if alg.key != types.AlgorithmRSA || alg.pss {
+	if alg.key != types.AlgorithmRSA {
 		return true
+	}
+	if alg.pss {
+		return !fixesPKCS1v15(handle)
 	}
 	if p, ok := handle.(interface{ SignsPKCS1v15() bool }); ok && !p.SignsPKCS1v15() {
 		return false
@@ -90,6 +94,18 @@ func backendSigns(handle crypto.Signer, alg algorithm) bool {
 		return false
 	}
 	return true
+}
+
+// fixesPKCS1v15 reports a handle that signs PKCS#1 v1.5 with some hashes and
+// not with others: its key's one scheme is fixed, so it signs no RSA-PSS.
+func fixesPKCS1v15(handle crypto.Signer) bool {
+	padding, ok := handle.(interface{ SignsPKCS1v15() bool })
+	if !ok || !padding.SignsPKCS1v15() {
+		return false
+	}
+	hashes, ok := handle.(interface{ SignsPKCS1v15With(crypto.Hash) bool })
+	return ok && !(hashes.SignsPKCS1v15With(crypto.SHA256) &&
+		hashes.SignsPKCS1v15With(crypto.SHA384) && hashes.SignsPKCS1v15With(crypto.SHA512))
 }
 
 // SignStatement signs a copy of statement that names the Signer's algorithm.
