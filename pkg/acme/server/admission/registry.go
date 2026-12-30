@@ -109,7 +109,7 @@ type Outcome struct {
 // registered, trail must be enabled and an audit.AcknowledgedLogger.
 func (r *Registry) Decide(ctx context.Context, trail audit.AuditLogger, req Request) (Outcome, error) {
 	if !req.Point.valid() || req.Order == nil || req.Account == nil {
-		return Outcome{}, ErrInvalidRequest
+		return Outcome{}, fmt.Errorf("%w: it needs a point, an order and an account", ErrInvalidRequest)
 	}
 
 	hooks := r.snapshot()
@@ -117,7 +117,13 @@ func (r *Registry) Decide(ctx context.Context, trail audit.AuditLogger, req Requ
 		if err := ctx.Err(); err != nil {
 			return Outcome{}, stopped(req, err)
 		}
-		decision, reason, err := h.ask(ctx, req)
+		// Every copy is of the same req, so one that cannot be copied is
+		// refused before the first hook is asked.
+		own, err := req.clone()
+		if err != nil {
+			return Outcome{}, fmt.Errorf("admission: order %d refused at %s: %w", req.Order.ID, req.Point, err)
+		}
+		decision, reason, err := h.ask(ctx, own)
 		if err == nil && decision.Answer != Deny {
 			// An answer given after the context ended lets no order go on. A
 			// refusal stands and is recorded.
@@ -160,7 +166,7 @@ func (r *Registry) snapshot() []registeredHook {
 	return r.hooks[:len(r.hooks):len(r.hooks)]
 }
 
-// ask asks the hook with its own copy of req. The error is the hook's, or
+// ask asks the hook about req, a copy of the hook's own. The error is the hook's, or
 // wraps ErrHookPanicked or ErrInvalidAnswer; reason is its category for the
 // audit trail.
 func (h registeredHook) ask(ctx context.Context, req Request) (decision Decision, reason string, err error) {
@@ -177,7 +183,7 @@ func (h registeredHook) ask(ctx context.Context, req Request) (decision Decision
 		}
 	}()
 
-	decision, err = h.hook.Admit(ctx, req.clone())
+	decision, err = h.hook.Admit(ctx, req)
 	if err != nil {
 		return Decision{}, reasonHookError, err
 	}
