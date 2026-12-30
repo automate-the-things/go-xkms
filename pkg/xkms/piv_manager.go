@@ -745,10 +745,10 @@ func DeletePIVCertificate(ctx context.Context, req *transport.DeletePIVCertifica
 //   - "public-key": generate key, return public key PEM only
 //   - "csr": generate key + CSR, return CSR PEM
 //   - "ca-signed": generate key + CSR, sign with CA, store CA-signed cert
+//
+// It needs platform scope, because it makes or replaces slot key material.
 func GeneratePIVKey(ctx context.Context, req *transport.GeneratePIVKeyRequest) (*transport.GeneratePIVKeyResponse, error) {
-	// PIV slots are platform hardware: only a platform-scoped caller may
-	// generate or replace slot key material, and the check sits here, where
-	// the key is replaced, so no caller of this function can skip it.
+	// The check sits where the key is replaced, so no caller can skip it.
 	if err := requirePlatformScope(ctx, "generate PIV key", ""); err != nil {
 		return nil, err
 	}
@@ -885,11 +885,11 @@ func buildPIVCSR(signer crypto.Signer, subject pkix.Name) ([]byte, error) {
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csrDER}), nil
 }
 
-// pivGenerateSelfSigned creates a self-signed certificate and stores it.
-// SelfSignExistingPIVKey builds and stores a self-signed certificate for a
-// PIV slot whose key was previously generated (e.g., via public-key-only or
-// CSR output). It does NOT generate a new key — the existing key in the
-// backend is used to sign the certificate. Returns the PEM-encoded cert.
+// SelfSignExistingPIVKey builds and stores a self-signed certificate for a PIV
+// slot whose key was previously generated (e.g., via public-key-only or CSR
+// output) and returns it PEM-encoded. It signs with the slot's existing key and
+// makes or replaces no key material, so it accepts a tenant caller as well as a
+// platform one; a context with no identity is refused.
 func SelfSignExistingPIVKey(ctx context.Context, backend, slotStr, commonName string, validityDays int) (string, error) {
 	if err := requireIdentity(ctx, "self-sign PIV key"); err != nil {
 		return "", err
