@@ -768,7 +768,8 @@ func (cm *certificateManager) forgetRevoked(ctx context.Context, current *issued
 // certificate, and ErrNoIssuedCertificate when the spec exists but no
 // certificate has been issued yet. Returns ErrDeployFailed, before anything is
 // written, when the spec has no deploy section, when the certificate is revoked
-// and when another process requested it, because the key ended with that process.
+// or its revocation is pending, and when another process requested it, because the
+// key ended with that process. It sends nothing to the ACME server.
 // It fails as well while another process orders or deploys a certificate for the
 // spec.
 func (cm *certificateManager) Deploy(ctx context.Context, name string) error {
@@ -793,13 +794,16 @@ func (cm *certificateManager) Deploy(ctx context.Context, name string) error {
 			Err:      ErrNothingToDeploy{Name: name},
 		}
 	}
-	if current.isRevoked() {
-		if err := cm.settleRevocation(ctx, current.record); err != nil {
-			return ErrDeployFailed{CertName: name, Err: err}
-		}
+	if current.record.RevokedAt != nil {
 		return ErrDeployFailed{
 			CertName: name,
 			Err:      revokedCertificateError{Name: name, Serial: current.chain[0].SerialNumber.Text(16)},
+		}
+	}
+	if current.record.PendingRevocation != nil {
+		return ErrDeployFailed{
+			CertName: name,
+			Err:      pendingRevocationError{Name: name, Err: errRevocationUnsettled},
 		}
 	}
 	keyPEM := cm.keyFor(name, current.chain[0])

@@ -905,8 +905,14 @@ func TestRenewalOrchestrator_DoesNotDeployARevokedCertificate(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, revoked.Certificate.Raw, info.Certificate.Raw, "the record is still there")
 			assert.Empty(t, info.KeyPEM, "its key is dropped")
-			var refused revokedCertificateError
-			require.ErrorAs(t, cm.Deploy(ctx, "web"), &refused)
+			err = cm.Deploy(ctx, "web")
+			if tt.unmarked {
+				var pending pendingRevocationError
+				require.ErrorAs(t, err, &pending)
+			} else {
+				var refused revokedCertificateError
+				require.ErrorAs(t, err, &refused)
+			}
 			entries, err := os.ReadDir(out)
 			require.NoError(t, err)
 			require.Empty(t, entries)
