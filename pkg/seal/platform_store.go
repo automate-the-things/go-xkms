@@ -75,10 +75,10 @@ type PlatformStore interface {
 	// storage prefix).
 	List(ctx context.Context) ([]string, error)
 
-	// Reseal reads the current plaintext of a secret, deletes the old
-	// sealed copy, and writes it back so it is sealed with the current
-	// backend state (e.g., fresh TPM PCR values). Returns ErrResealFailed
-	// wrapping the underlying cause on any failure.
+	// Reseal reads the current plaintext of a secret and writes it over the
+	// old sealed copy, sealed with the current backend state (e.g., fresh
+	// TPM PCR values). Returns ErrResealFailed wrapping the underlying cause
+	// on any failure; the old copy then stays as it was.
 	Reseal(ctx context.Context, name string) error
 }
 
@@ -191,25 +191,27 @@ func (s *SealedPlatformStore) List(ctx context.Context) ([]string, error) {
 	return names, nil
 }
 
-// Reseal reads the current plaintext, deletes the old sealed copy, and
-// writes it back so it is sealed with the current backend state.
-// This is used to refresh PCR-bound seals after system state changes.
+// Reseal reads the current plaintext and writes it over the old sealed copy,
+// sealed with the current backend state. This is used to refresh PCR-bound
+// seals. The old copy is never deleted, so a write that fails leaves the
+// secret readable, and the write lock is held from the read to the write, so
+// a value put meanwhile is not lost.
 func (s *SealedPlatformStore) Reseal(ctx context.Context, name string) error {
 	if err := validateSecretName(name); err != nil {
 		return &errs.Joined{Lead: ErrResealFailed, Cause: err}
 	}
 
-	plaintext, err := s.Get(ctx, name)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	plaintext, err := s.backend.Get(ctx, platformStorePrefix+name)
+	if errors.Is(err, storage.ErrNotFound) {
+		return &errs.Joined{Lead: ErrResealFailed, Cause: ErrSecretNotFound}
+	}
 	if err != nil {
-		return &errs.Joined{Lead: ErrResealFailed, Cause: err}
+		return &errs.Joined{Lead: ErrResealFailed, Cause: &errs.Wrapped{Msg: fmt.Sprintf("seal: get %q", name), Err: err}}
 	}
-
-	if err := s.Delete(ctx, name); err != nil {
-		return &errs.Joined{Lead: ErrResealFailed, Cause: err}
-	}
-
-	if err := s.Put(ctx, name, plaintext); err != nil {
-		return &errs.Joined{Lead: ErrResealFailed, Cause: err}
+	if err := s.backend.Put(ctx, platformStorePrefix+name, plaintext); err != nil {
+		return &errs.Joined{Lead: ErrResealFailed, Cause: &errs.Wrapped{Msg: fmt.Sprintf("seal: put %q", name), Err: err}}
 	}
 
 	s.logger.InfoContext(ctx, "secret resealed", "name", name)

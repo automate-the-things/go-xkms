@@ -79,19 +79,19 @@ xkmsctl platform put upstream-api-token --file /run/secrets/token
 xkmsctl platform reseal upstream-api-token
 ```
 
-`reseal` reads the current plaintext, throws away the old sealed copy, and
-writes it back sealed against the machine's state **now**. It works only while the
+`reseal` reads the current plaintext and writes it over the old sealed copy,
+sealed against the machine's state **now**. It works only while the
 secret still opens.
 
-Three things to be careful about:
+Two things to be careful about:
 
 - It is a separate command on purpose. Resealing silently on every read would
   quietly re-bind your secrets to whatever state the machine is in — including a
   state you would not have approved.
 - Run it only on a machine whose state you have verified. Resealing on a
   compromised machine blesses that machine.
-- The old copy is deleted before the new one is written. If that write fails, the
-  secret is gone. Keep a copy of a value you cannot recreate.
+
+A reseal that fails leaves the old copy as it was.
 
 ## "Not found" is not the same as "will not open"
 

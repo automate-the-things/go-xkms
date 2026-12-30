@@ -382,51 +382,23 @@ func TestPlatformStore_List_BackendError(t *testing.T) {
 	assert.Contains(t, err.Error(), "storage unavailable")
 }
 
-// TestPlatformStore_Reseal_DeleteFailure verifies that Reseal returns
-// ErrResealFailed wrapping the delete error when the Delete step fails
-// during a reseal operation (after Get succeeds).
-func TestPlatformStore_Reseal_DeleteFailure(t *testing.T) {
-	// Use a memoryBackend so Get succeeds, then swap to errBackend for Delete.
-	// Actually, we can simulate this by putting data in the backend that
-	// allows Get to succeed but Delete to fail. We'll use a custom approach.
-	backend := newMemoryBackend()
+// TestPlatformStore_Reseal_NeverDeletes verifies that Reseal writes over the
+// sealed copy: on a backend that refuses every delete it still succeeds.
+func TestPlatformStore_Reseal_NeverDeletes(t *testing.T) {
+	backend := &errBackend{
+		getVal:    []byte("plaintext-value"),
+		deleteErr: errors.New("delete refused"),
+	}
 	store, err := NewPlatformStore(backend, nil)
 	require.NoError(t, err)
 
-	ctx := context.Background()
-	err = store.Put(ctx, "reseal-target", []byte("value"))
-	require.NoError(t, err)
-
-	// Close the backend between Get and Delete to cause Delete to fail.
-	// Reseal calls Get, then Delete, then Put sequentially. We need to
-	// make Delete fail but Get succeed. Since memoryBackend returns ErrClosed
-	// on Delete when closed, and Reseal calls self.Get (which acquires RLock)
-	// then self.Delete (which acquires Lock), closing after Get is not
-	// straightforward. Instead, use a wrapper that fails on the second
-	// delete call (the Reseal one).
-	//
-	// Simpler approach: create a store with errBackend that has getVal set
-	// (so Get succeeds) and deleteErr set (so Delete fails).
-	deleteErr := errors.New("delete failed during reseal")
-	errBe := &errBackend{
-		getVal:    []byte("plaintext-value"),
-		deleteErr: deleteErr,
-	}
-	store2, err := NewPlatformStore(errBe, nil)
-	require.NoError(t, err)
-
-	err = store2.Reseal(ctx, "reseal-target")
-	require.Error(t, err)
-	assert.True(t, errors.Is(err, ErrResealFailed))
-	assert.Contains(t, err.Error(), "delete")
+	require.NoError(t, store.Reseal(context.Background(), "reseal-target"))
 }
 
 // TestPlatformStore_Reseal_PutFailure verifies that Reseal returns
 // ErrResealFailed wrapping the put error when the Put step fails
-// during a reseal operation (after Get and Delete succeed).
+// during a reseal operation, and that the secret is still readable after it.
 func TestPlatformStore_Reseal_PutFailure(t *testing.T) {
-	// We need Get to succeed, Delete to succeed, and Put to fail.
-	// Use a custom backend for this scenario.
 	putErr := errors.New("disk full during reseal put")
 	resealBackend := &resealErrBackend{
 		data:   map[string][]byte{platformStorePrefix + "reseal-target": []byte("value")},
@@ -439,6 +411,10 @@ func TestPlatformStore_Reseal_PutFailure(t *testing.T) {
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrResealFailed))
 	assert.Contains(t, err.Error(), "disk full during reseal put")
+
+	got, err := store.Get(context.Background(), "reseal-target")
+	require.NoError(t, err, "a reseal that cannot write must not lose the secret")
+	assert.Equal(t, []byte("value"), got)
 }
 
 // resealErrBackend is a test backend that allows Get and Delete to succeed
