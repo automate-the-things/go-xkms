@@ -42,7 +42,7 @@ require (
 	github.com/jeremyhahn/go-truststrap v0.7.1-alpha
 	github.com/jeremyhahn/go-xkms/sdk/go v0.70.0-alpha
 	github.com/kevinburke/ssh_config v1.6.0
-	github.com/mark3labs/mcp-go v1.9.0
+	github.com/mark3labs/mcp-go v1.10.0
 	github.com/miekg/dns v1.1.74
 	github.com/miekg/pkcs11 v1.1.2
 	github.com/ovh/kmip-go v0.10.0
@@ -76,7 +76,7 @@ require (
 	google.golang.org/protobuf v1.36.12
 	gopkg.in/natefinch/lumberjack.v2 v2.2.1
 	gopkg.in/yaml.v3 v3.0.1
-	k8s.io/externaljwt v0.36.8
+	k8s.io/externaljwt v0.38.0
 	k8s.io/kms v0.38.0
 )
 
