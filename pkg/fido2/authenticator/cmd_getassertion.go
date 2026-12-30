@@ -813,8 +813,9 @@ func (a *Authenticator) generateAssertionResponseWithPolicy(
 			uvRequestedForIntent = uv
 		}
 	}
-	if !pinAuthValid && a.config.EnablePIN && a.IsPINSet() && a.config.EnableUserIntentCheck &&
-		(uvRequestedForIntent || a.config.AlwaysUV) {
+	settings := a.userPromptSettings()
+	if !pinAuthValid && a.config.EnablePIN && a.IsPINSet() && settings.enableUserIntentCheck &&
+		(uvRequestedForIntent || settings.alwaysUV) {
 		if rpPolicy == nil || rpPolicy.UVOverride != "discouraged" {
 			backendHandlesUPCheck := a.backendHandlesUserPresenceFor(credential.BackendID)
 			if !backendHandlesUPCheck {
@@ -868,7 +869,7 @@ func (a *Authenticator) generateAssertionResponseWithPolicy(
 				uvRequested = uv
 			}
 		}
-		if !inProcessTrusted && a.config.EnablePIN && a.IsPINSet() && (uvRequested || a.config.AlwaysUV) {
+		if !inProcessTrusted && a.config.EnablePIN && a.IsPINSet() && (uvRequested || settings.alwaysUV) {
 			if rpPolicy == nil || rpPolicy.UVOverride != "discouraged" {
 				return nil, ErrPINRequired
 			}
@@ -904,9 +905,9 @@ func (a *Authenticator) generateAssertionResponseWithPolicy(
 	// BUT skip if:
 	// - up=false (silent discovery request or SO policy), OR
 	// - the key backend handles user presence internally
-	if upRequired && (!pinAuthValid || a.config.RequireUserPresence) && !backendHandlesUP {
+	if upRequired && (!pinAuthValid || settings.requireUserPresence) && !backendHandlesUP {
 		debugLog("requesting user presence for RPID=%s, user=%s (pinAuthValid=%v, requireUP=%v, upRequired=%v)",
-			request.RPID, credential.UserName, pinAuthValid, a.config.RequireUserPresence, upRequired)
+			request.RPID, credential.UserName, pinAuthValid, settings.requireUserPresence, upRequired)
 		ctx := a.commandContext()
 		if err := a.requestUserPresence(ctx, request.RPID, "", credential.UserName, "authenticate"); err != nil {
 			debugLog("requestUserPresence failed: %v", err)
