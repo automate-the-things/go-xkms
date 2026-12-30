@@ -43,6 +43,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport/embedded"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/api/unix"
 	"github.com/jeremyhahn/go-xkms/pkg/pkcs11/module"
 	"github.com/jeremyhahn/go-xkms/pkg/pkcs11state"
@@ -151,7 +152,7 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 	}
 	service.SetPKCS11StateStore(state)
 
-	client, err := embedded.New(service)
+	client, err := embedded.NewAs(service, platformCaller())
 	if err != nil {
 		return nil, &Error{Op: "open in-process transport", Err: err}
 	}
@@ -223,6 +224,23 @@ func peerAdmission(cfg Config) qrdbsdk.Authorizer {
 		return cfg.PeerAdmission
 	}
 	return unix.NewExclusivePeerCredentialPolicy(cfg.AllowedUIDs, cfg.AllowedGIDs)
+}
+
+
+// platformCallerSubject names the sign server when it calls its in-process
+// key service on its own account.
+const platformCallerSubject = "signserver"
+
+// platformCaller is the identity the sign server's own in-process client
+// calls the key service as: Refresh and CreateKey provision and list the
+// slots' keys for the platform, so they run in the system tenant. The key
+// service refuses a context with no identity (#2664); peers reaching the
+// socket carry the identity the listener's peer admission binds.
+func platformCaller() *auth.Identity {
+	return &auth.Identity{
+		Subject:  platformCallerSubject,
+		TenantID: qrdbsdk.SystemTenantID,
+	}
 }
 
 // validateSlot refuses a slot that cannot be served.
