@@ -154,6 +154,10 @@ var ctxReadPublicValue = func(ctx *pkcs11.Ctx, session pkcs11.SessionHandle, obj
 	return ctx.GetAttributeValue(session, object, []*pkcs11.Attribute{pkcs11.NewAttribute(pkcs11.CKA_VALUE, nil)})
 }
 
+// quantumVerifier returns the check of a signature under an encoded ML-DSA
+// public key; tests replace it, since SoftHSM has no such key.
+var quantumVerifier = mldsaVerifier
+
 // ctxDestroyObject is C_DestroyObject on a key pair whose generation failed;
 // tests replace it to simulate a token that fails to destroy a key.
 var ctxDestroyObject = func(ctx *pkcs11.Ctx, session pkcs11.SessionHandle, object pkcs11.ObjectHandle) error {
