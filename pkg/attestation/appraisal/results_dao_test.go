@@ -269,7 +269,7 @@ func TestNewDAOResultStore_BlockedDatastore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := results.Keep(ctx, "acme", &appraisal.AttestationResult{ID: "r1"}); err != nil {
+	if err := results.Keep(ctx, "acme", &appraisal.AttestationResult{FormatVersion: appraisal.ResultFormatVersion, ID: "r1"}); err != nil {
 		t.Fatalf("Keep once the datastore answers: %v", err)
 	}
 }
@@ -299,7 +299,7 @@ func TestNewDAOResultStore_LeavesNothingInAPrefixedBackend(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := results.Keep(ctx, "acme", &appraisal.AttestationResult{ID: "r1"}); err != nil {
+	if err := results.Keep(ctx, "acme", &appraisal.AttestationResult{FormatVersion: appraisal.ResultFormatVersion, ID: "r1"}); err != nil {
 		t.Fatal(err)
 	}
 }
