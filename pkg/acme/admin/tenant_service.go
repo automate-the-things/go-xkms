@@ -356,7 +356,7 @@ func (s *TenantAwareAdminService) createTenantQRDB(ctx context.Context, req Crea
 	}
 
 	waiver := s.newEvidenceWaiverChange(req.ID, req.Settings)
-	if err := waiver.record(ctx, false); err != nil {
+	if err := waiver.record(ctx); err != nil {
 		return nil, err
 	}
 
@@ -431,7 +431,7 @@ func (s *TenantAwareAdminService) CreateTenantRecord(ctx context.Context, id, na
 	if err := s.purgeTenantACME(ctx, id); err != nil {
 		return caerrors.StorageFailureError("admin: failed to remove ACME data left under tenant ID %s: %s", id, err)
 	}
-	if err := waiver.record(ctx, false); err != nil {
+	if err := waiver.record(ctx); err != nil {
 		return err
 	}
 	if err := s.saveTenantEntity(ctx, newTenantEntity(id, name, settings)); err != nil {
@@ -781,12 +781,68 @@ func (s *TenantAwareAdminService) UpdateTenant(ctx context.Context, tenantID str
 }
 
 // updateTenantQRDB applies the name patch through qrdb (the canonical
-// identity record) and persists Settings on the local linkage row.
+// identity record) and persists Settings on the local linkage row. A request
+// that names the endorse-01 evidence waiver is permitted and recorded before
+// the first write, and leaves the tenant its name when it is not stored.
 func (s *TenantAwareAdminService) updateTenantQRDB(ctx context.Context, tenantID string, req UpdateTenantRequest) (*TenantInfo, error) {
 	waiver := s.newEvidenceWaiverChange(tenantID, req.Settings)
+	if waiver.want == nil {
+		return s.applyTenantUpdate(ctx, tenantID, req, waiver)
+	}
 	if err := waiver.permitStored(ctx); err != nil {
 		return nil, err
 	}
+	previous, err := s.tenantSvc.GetTenant(ctx, tenantID)
+	if err != nil {
+		if errors.Is(err, qrdbsdk.ErrTenantMissing) {
+			return nil, ErrTenantNotFound
+		}
+		return nil, caerrors.StorageFailureError("admin: failed to get tenant: %s", err)
+	}
+	if err := waiver.record(ctx); err != nil {
+		return nil, err
+	}
+	info, err := s.applyTenantUpdate(ctx, tenantID, req, waiver)
+	if err != nil {
+		waiver.notStored(ctx, err)
+		if restoreErr := s.restoreTenantName(ctx, tenantID, req.Name, previous.Name); restoreErr != nil {
+			return nil, fmt.Errorf("%w; the tenant's previous name %q could not be restored: %w", err, previous.Name, restoreErr)
+		}
+		return nil, err
+	}
+	return info, nil
+}
+
+// tenantNameRestoreTimeout bounds restoreTenantName, which outlives its
+// caller's request.
+const tenantNameRestoreTimeout = 10 * time.Second
+
+// restoreTenantName gives a tenant its previous name back after an update
+// that set applied was not completed, also when the caller hung up meanwhile.
+// A name another request gave the tenant since is left alone.
+func (s *TenantAwareAdminService) restoreTenantName(ctx context.Context, tenantID, applied, previous string) error {
+	if applied == "" || applied == previous {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tenantNameRestoreTimeout)
+	defer cancel()
+	current, err := s.tenantSvc.GetTenant(ctx, tenantID)
+	if errors.Is(err, qrdbsdk.ErrTenantMissing) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if current.Name != applied {
+		return nil
+	}
+	_, err = s.tenantSvc.UpdateTenant(ctx, tenantID, qrdbsdk.TenantPatch{Name: previous})
+	return err
+}
+
+// applyTenantUpdate makes the writes of an update whose waiver change, if it
+// has one, is permitted and recorded.
+func (s *TenantAwareAdminService) applyTenantUpdate(ctx context.Context, tenantID string, req UpdateTenantRequest, waiver *evidenceWaiverChange) (*TenantInfo, error) {
 	qt, err := s.tenantSvc.UpdateTenant(ctx, tenantID, qrdbsdk.TenantPatch{Name: req.Name})
 	if err != nil {
 		if errors.Is(err, qrdbsdk.ErrTenantMissing) {
@@ -811,7 +867,7 @@ func (s *TenantAwareAdminService) updateTenantQRDB(ctx context.Context, tenantID
 			if local.Status == entities.TenantStatusDeleted {
 				return ErrTenantDeleted
 			}
-			if err := waiver.record(ctx, waivesEvidence(local.Settings)); err != nil {
+			if err := waiver.unchanged(local.Settings); err != nil {
 				return err
 			}
 			local.Name = qt.Name
@@ -821,12 +877,9 @@ func (s *TenantAwareAdminService) updateTenantQRDB(ctx context.Context, tenantID
 			local.UpdatedAt = time.Now()
 			return nil
 		})
-		if err != nil {
-			waiver.notStored(ctx, err)
-		}
 		switch {
-		case waiver.refused != nil:
-			return nil, waiver.refused
+		case errors.Is(err, errEvidenceWaiverContended):
+			return nil, errEvidenceWaiverContended
 		case errors.Is(err, ErrTenantDeleted):
 			return nil, ErrTenantDeleted
 		case err != nil:
