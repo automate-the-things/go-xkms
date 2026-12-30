@@ -91,6 +91,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"reflect"
 	"strings"
@@ -283,7 +284,7 @@ func (s *federationSource) Credential(ctx context.Context, scope string) (*Crede
 // presented once the peer has asked for the certificate.
 func (s *federationSource) client(cert *tls.Certificate, presented *atomic.Bool) *http.Client {
 	return &http.Client{
-		Transport: &http.Transport{
+		Transport: &alertTransport{base: &http.Transport{
 			Proxy:             http.ProxyFromEnvironment,
 			DisableKeepAlives: true,
 			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -301,9 +302,42 @@ func (s *federationSource) client(cert *tls.Certificate, presented *atomic.Bool)
 					return cert, nil
 				},
 			},
-		},
+		}},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
+}
+
+// alertTransport names the peer's refusal of the certificate as the reason why
+// a request got no answer. In TLS 1.3 the alert can arrive before the request
+// is written. net/http then closes the connection, and may return the error of
+// the write to the closed connection in place of the alert.
+//
+// The alert is taken from the TLS connection, which returns it again at every
+// later Read. The connection comes from the client trace, since that is the one
+// to the endpoint through a proxy too, where net/http does not use a
+// DialTLSContext.
+type alertTransport struct {
+	base http.RoundTripper
+}
+
+// RoundTrip implements http.RoundTripper. An answer is returned as it is,
+// whatever the peer sent after it.
+func (t *alertTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	var conn net.Conn
+	ctx := httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
+		GotConn: func(info httptrace.GotConnInfo) { conn = info.Conn },
+	})
+	resp, err := t.base.RoundTrip(req.WithContext(ctx))
+	if err == nil || conn == nil || certificateRefused(err) {
+		return resp, err
+	}
+	// The connection is the transport's own until the request has failed, which
+	// closes it. The deadline keeps the Read from waiting in any case.
+	_ = conn.SetReadDeadline(time.Now())
+	if _, alert := conn.Read(make([]byte, 1)); certificateRefused(alert) {
+		return nil, fmt.Errorf("%w: %w", alert, err)
+	}
+	return nil, err
 }
 
 // readFirstConn lets the peer's last words be read after a write has failed.
