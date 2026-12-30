@@ -701,26 +701,17 @@ func storedRelease(t *testing.T, kv qrdbsdk.KVStore) []byte {
 	return out
 }
 
-// A release condition decodes as any struct does: a stored record whose
-// condition carries a member a later version adds still loads, and an
-// omitted, null or repeated member is decoded as the decoder decodes it for
-// a struct without methods. The later member is kept, and the condition
-// releases nothing.
+// A release condition decodes as an empty struct without methods does: a
+// stored record whose condition carries a member a later version adds still
+// loads, and an omitted, null or repeated member is decoded as the decoder
+// decodes it, whatever the variable held before. A later member and every
+// occurrence of a repeated one are kept, and the condition releases nothing.
 func TestReleaseCondition_DecodesAsAnyStruct(t *testing.T) {
 	type plain ReleaseCondition
 	populated := func() *ReleaseCondition {
 		c := validCondition()
 		c.MinRootClass = claims.RootVirtual
 		c.VTPMBoundaries = []string{claims.BoundaryHypervisor}
-		return c
-	}
-	// The fields a body leaves out keep their value, as for any struct,
-	// except launch_measurements and max_evidence_age_seconds: the decode
-	// takes both from the body alone, so a body without them leaves them
-	// zero.
-	fromBody := func() *ReleaseCondition {
-		c := populated()
-		c.LaunchMeasurements, c.MaxEvidenceAgeSeconds = nil, 0
 		return c
 	}
 	for _, body := range []string{
@@ -732,11 +723,19 @@ func TestReleaseCondition_DecodesAsAnyStruct(t *testing.T) {
 	} {
 		t.Run(body, func(t *testing.T) {
 			got := populated()
-			want := plain(*fromBody())
+			var want plain
 			require.NoError(t, json.Unmarshal([]byte(body), &want))
 			require.NoError(t, json.Unmarshal([]byte(body), got))
 			if strings.Contains(body, "a_later_field") {
 				want.unknown = map[string]json.RawMessage{"a_later_field": json.RawMessage("true")}
+				requireInvalidCondition(t, got)
+			}
+			if strings.Contains(body, "MIN_ROOT_CLASS") {
+				want.repeated = []member{
+					{"min_root_class", json.RawMessage(`"hardware-rooted"`)},
+					{"MIN_ROOT_CLASS", json.RawMessage(`"virtual"`)},
+				}
+				want.stored = json.RawMessage(body)
 				requireInvalidCondition(t, got)
 			}
 			assert.Equal(t, ReleaseCondition(want), *got)
@@ -744,13 +743,12 @@ func TestReleaseCondition_DecodesAsAnyStruct(t *testing.T) {
 	}
 
 	// The old {name, digest} form decodes to its digests; a field it does
-	// not know is ignored and the other fields keep their value.
+	// not know is ignored and the other fields are empty.
 	legacyBody := `{"launch_measurements":[{"name":"kernel","digest":"AQI=","later":1}]}`
 	t.Run(legacyBody, func(t *testing.T) {
 		got := populated()
 		require.NoError(t, json.Unmarshal([]byte(legacyBody), got))
-		want := fromBody()
-		want.LaunchMeasurements = [][]byte{{0x01, 0x02}}
+		want := &ReleaseCondition{LaunchMeasurements: [][]byte{{0x01, 0x02}}}
 		assert.Equal(t, want.PlatformClasses, got.PlatformClasses)
 		assert.Equal(t, want.ReferenceValues, got.ReferenceValues)
 		assert.Equal(t, want.MinTCB, got.MinTCB)
