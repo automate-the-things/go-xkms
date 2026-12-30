@@ -1,6 +1,6 @@
 # Attestation Verifier — User Guide
 
-> **Status: NORMATIVE** · Feature: `attestation-verifier` · Module: `go-xkms` · Last verified: 2026-09-25
+> **Status: NORMATIVE** · Feature: `attestation-verifier` · Module: `go-xkms` · Last verified: 2026-12-27
 
 ## What this is for
 
@@ -10,8 +10,10 @@ device's StrongBox — before `xkmsd` signs it. Without this configured,
 attestation-gated issuance is off: nothing checks where a CSR's key actually
 lives.
 
-This is an operator-facing, config-only feature. There is no CLI verb and no
-end-user workflow — see [`cli.md`](cli.md) if you were looking for one.
+Gating certificate requests is an operator-facing, config-only feature: no CLI
+verb and no end-user workflow. Appraising a TPM quote against stored
+endorsements and reference values has `xkmsctl attestation` verbs; see
+[`cli.md`](cli.md).
 
 ## Turning it on
 
@@ -32,7 +34,15 @@ attestation:
         - google-hardware-attestation
 ```
 
-Restart `xkmsd`. On startup it logs which formats were wired:
+A DICE device uses the key `dice`, with its vendor's root under
+`external_root_paths`.
+
+The `tpm2` and `android-key-attestation` roots are imported into the server's
+trust store, and that store decides from then on: a root removed there stays
+removed. Android requests also need an enrollment policy that only a program
+embedding the service can set; `xkmsd` sets none and refuses them.
+
+Restart `xkmsd`. On startup it logs which formats were wired, in no particular order:
 
 ```
 Hardware attestation trust anchors wired  formats=[tpm2 yubikey-piv android-key-attestation]
@@ -43,10 +53,11 @@ accepted — a client that submits an attestation chain for a format you never
 configured gets an explicit "not configured" error, not a certificate.
 
 A **broken** configuration — a path that does not exist, a PEM that does not
-parse, or a format left with zero resulting roots — is **fatal at startup**,
+parse, or a `yubikey-piv` or `dice` format left with zero resulting roots — is **fatal at startup**,
 not a runtime surprise discovered under load. Fix the config and restart;
 there is no partial-service mode where some formats work and others silently
-do not.
+do not. A `tpm2` or `android-key-attestation` format with no root does start:
+it logs a warning and refuses every attestation until a root is imported.
 
 ## What "attestation-gated" actually checks
 

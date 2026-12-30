@@ -1,9 +1,11 @@
 # Evidence and key-release protocol
 
-> **Status: NORMATIVE** · Scope: go-xkms, and every caller of key release in go-quicbaas and go-trusted-platform · Last verified: 2026-12-10
+> **Status: NORMATIVE** · Scope: go-xkms, and every caller of key release in go-quicbaas and go-trusted-platform · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 The contract of SPEC row `attested-key-release`: how a caller proves its state to go-xkms and receives a key. `confidential-vm-appraisal`, `attested-workload-identity`, `attested-cluster-join`, `luks-key-release` and `image-key-wrap` use the same evidence envelope, challenge and decision. Identifiers marked **new** are defined by this row and do not exist before it; every other identifier exists in go-xkms.
+
+What is built today: `pkg/keyrelease` (`Releaser`, `ChallengeStore`, the binding digests, the wrapping, the audit event and the errors of section 10), `keypolicy.ReleaseCondition`, the format registry `pkg/attestation/format` and the collateral cache `pkg/attestation/collateral`. The verbs of section 6 are on no transport yet, and `sdk/go` has neither the verbs nor the envelope of section 2. `keyrelease.Releaser.ReleaseKey` is called in process.
 
 ## 1. Roles
 
@@ -23,7 +25,7 @@ go-xkms is the only Verifier. go-qrdb, go-quicbaas and go-trusted-platform carry
 
 ## 2. Hardware classes and Evidence
 
-The platform classes are a registry (**new**), not a list fixed in the protocol. A class is data (its name, its trust-anchor purpose, its reference-value register names) plus one registered implementation of the Verifier's format interface; `tpm`, `sev-snp`, `tdx` and `trustzone` are the entries this contract ships with, and no entry names a board or a vendor product. A new hardware platform is a new entry and its implementation, with no change to the verbs, the envelope or the decision. The registry replaces the fixed dispatch tables of today (`evidenceVerifiers` in `pkg/acme/challenges/device-attest-01`, the endorsement kinds of `pkg/attestation/appraisal`). What a build accepts is what its registry holds: a class with no registered implementation is refused with `ErrReleaseClassUnsupported`. The Verifier writes the class into the result; a caller never states its own class.
+The platform classes are a registry (`pkg/attestation/format`), not a list fixed in the protocol. A class is data (its name, its trust-anchor purpose, its reference-value register names) plus one registered implementation of the Verifier's format interface; `tpm`, `sev-snp`, `tdx` and `trustzone` are the entries this contract ships with, and no entry names a board or a vendor product. A new hardware platform is a new entry and its implementation, with no change to the verbs, the envelope or the decision. ACME `device-attest-01` verifies through this registry. The server registers `tpm`, `dice`, `xkms-launch-log` and the Android key format today (`pkg/compose/attestation_formats.go`), and names the class of `dice` `dice`; `tpm-quote`, `sev-snp-report` and `tdx-quote` have no entry in it yet. What a build accepts is what its registry holds: a class with no registered implementation is refused with `ErrReleaseClassUnsupported`. The Verifier writes the class into the result; a caller never states its own class.
 
 Every format implementation passes one conformance test: nonce binding, anchor validation, replay rejection, wrong-device rejection.
 
@@ -49,9 +51,9 @@ A host-driven quote of a guest's software TPM is not Evidence of the guest: the 
 
 ## 3. Freshness and key binding
 
-- `ReleaseChallenge` returns a 32-byte random nonce. It is single use: a `ReleaseKey` that reaches step 3 of section 7 consumes it, whatever the outcome; a refusal at step 1 or 2 leaves it unused. An unused nonce expires after the configured challenge lifetime.
+- `ReleaseChallenge` returns a 32-byte random nonce. It is single use: a `ReleaseKey` that reaches step 3 of section 7 consumes it, whatever the outcome; a refusal at step 1 or 2 leaves it unused. An unused nonce expires after the configured challenge lifetime (default 5 minutes, `DefaultChallengeLifetime`).
 - TPM: the nonce is the quote's qualifying data, as `AppraiseQuoteRequest.Nonce` requires today.
-- Confidential VM: the report data is the binding digest `H("xkms-key-release-v1" ‖ P ‖ nonce ‖ SPKI)`, where `H` is the binding hash, `P` is the canonical encoding of the call's algorithm parameters (the binding hash name, the caller's suite offer in order) and `SPKI` is the DER SubjectPublicKeyInfo of the recipient key. A digest shorter than the 64-byte field is right-padded with zeros. The domain strings are ASCII with no terminator.
+- Confidential VM: the report data is the binding digest `H("xkms-key-release-v1" ‖ P ‖ nonce ‖ SPKI)`, where `H` is the binding hash, `P` is the canonical encoding of the call's algorithm parameters (the binding hash name, the number of suites, then the caller's suite offer in order; each name is preceded by its length, and the lengths and the count are 16-bit big-endian integers) and `SPKI` is the DER SubjectPublicKeyInfo of the recipient key. A digest shorter than the 64-byte field is right-padded with zeros. The domain strings are ASCII with no terminator.
 - vTPM binding: there is one vTPM binding digest, `keyrelease.VTPMBindingDigest`: `H("xkms-vtpm-binding-v1" ‖ P ‖ nonce ‖ SPKI of the vTPM attestation key)`, right-padded with zeros to 64 bytes. The padded 64 bytes are its only form. It has two carriers: SNP and TDX report data carry the 64 bytes (the confidential-VM path); a host's TPM binding quote carries, as qualifying data, the hash of the 64 bytes with the hash of the register bank the quote selects (`keyrelease.VTPMQuoteQualifyingData`), because a TPM bounds qualifying data by its largest digest and the 64 bytes may not fit. A SHA-1 bank is refused.
 - Algorithms are negotiated per the cryptographic agility contract ([crypto-agility/engineering.md](../crypto-agility/engineering.md)): the binding hash is named in the challenge response (default `SHA-512`), and because `P` is inside the digest, a changed hash name or suite offer fails the binding.
 - The recipient key is of the type the offered suites' key-encapsulation mechanisms need, generated by the caller for one release and held in a go-enclave handle. It is never reused across releases.
@@ -63,16 +65,16 @@ A host-driven quote of a guest's software TPM is not Evidence of the guest: the 
 
 | Thing | Where | Signed by | Notes |
 |---|---|---|---|
-| Reference values | The per-tenant reference-values store (`pkg/attestation/appraisal`, `PutReferenceValues`), replicated in go-qrdb | The tenant's release signing key (`release-signing-key`), verified as a `reference-signer` endorsement | Signed CoRIM. A measurement key is a PCR index or a named register (**new**): `snp-measurement`, `snp-host-data`, `tdx-mrtd`, `tdx-rtmr0` to `tdx-rtmr3` |
+| Reference values | The per-tenant reference-values store (`pkg/attestation/appraisal`, `PutReferenceValues`), replicated in go-qrdb | The tenant's release signing key (`release-signing-key`), verified as a `reference-signer` endorsement | Signed CoRIM. A measurement key is a PCR index or a named register: `snp-measurement`, `snp-host-data`, `tdx-mrtd`, `tdx-rtmr0` to `tdx-rtmr3`; a set with an unknown register name is refused when it is read. An SEV-SNP set names the vendor `AMD` and the model `SEV-SNP` or `SEV-SNP/<product>`; one reference triple must match as a whole, and a minimum SVN is accepted only under a product model |
 | Launch measurements of a release | The same store, named by the release | The same key, by the build that produced the image | The digests a release condition lists in `LaunchMeasurements` |
-| Vendor roots | The purpose-classified root store (`pkg/attestation/truststore`) | The vendor | Existing purposes for TPM, Android and IDevID roots; **new** purposes for the AMD and Intel roots |
-| Collateral (VCEK and VLEK certificates, TCB info, quoting-enclave identity, revocation lists) | A per-tenant cache (**new**) | The vendor | Fetched by the host through an injected fetcher. Appraisal reads the cache and makes no network call; missing or expired collateral is `ErrCollateralUnavailable`, never a pass |
+| Vendor roots | The purpose-classified root store (`pkg/attestation/truststore`) | The vendor | Purposes exist for TPM, Android and IDevID roots, and `vm-vendor` for the AMD and Intel roots |
+| Collateral (VCEK and VLEK certificates, TCB info, quoting-enclave identity, revocation lists) | A per-tenant cache in memory (`pkg/attestation/collateral`) | The vendor | Fetched by the host through an injected fetcher. Appraisal reads the cache and makes no network call; missing or expired collateral is `ErrCollateralUnavailable`, never a pass |
 
 A reference value is used only if its signature verifies at appraisal time. No golden value ships in go-xkms.
 
 ## 5. The release condition
 
-A field of the key's policy record (`keypolicy.Policy`), **new**: `Release *ReleaseCondition`. A key with no release condition is never returned by `ReleaseKey`.
+A field of the key's policy record (`keypolicy.Policy`): `Release *ReleaseCondition`. A key with no release condition is never returned by `ReleaseKey`.
 
 | Field | Type | Meaning | Empty means |
 |---|---|---|---|
@@ -82,13 +84,13 @@ A field of the key's policy record (`keypolicy.Policy`), **new**: `Release *Rele
 | `MinTCB` | per class name, a map of TCB component name to minimum version | The result's class is a key of the map: every component it names is in the reported TCB and at or above its minimum. A component the result does not report fails | the reference values' floor applies alone |
 | `MinRootClass` (`min_root_class`) | root class name: `hardware-rooted`, `platform-rooted` or `virtual`, strongest first | The result's root class is at or above it; a result that names no root class releases nothing | `platform-rooted`: never `virtual`, so a condition written before the field existed does not release to a virtual TPM |
 | `VTPMBoundaries` (`vtpm_boundaries`) | list of distinct boundary names: `hypervisor`, `in-guest-svsm`, `in-guest-software`, `paravisor:<provider>` | A `virtual` result's boundary is one of these; a `hypervisor` result must also carry its host's result, verified and affirming, with an approved host class and a root class no lower than `MinRootClass` and never below `platform-rooted`; a list that repeats a boundary is refused at policy write | refused at policy write when `MinRootClass` is `virtual`; named only when it is |
-| `MaxEvidenceAge` | duration (`max_evidence_age_seconds`) | Section 3: measured from the issue of the nonce the evidence binds, not from a time the evidence states. Age is taken once the nonce is consumed. A condition stored with an explicit `0`, which released nothing before zero meant the server's maximum, still releases nothing until the age is changed; it is written back with it while the age stays zero, so a guarded write of the stored record still matches it | the server's configured maximum; a negative age is refused at policy write |
+| `MaxEvidenceAge` | duration (`max_evidence_age_seconds`) | Section 3: measured from the issue of the nonce the evidence binds, not from a time the evidence states. Age is taken once the nonce is consumed. A condition stored with an explicit `0`, which released nothing before zero meant the server's maximum, still releases nothing until the age is changed; it is written back with it while the age stays zero, so a guarded write of the stored record still matches it | the server's configured maximum (default 5 minutes, `DefaultMaxEvidenceAge`); a negative age is refused at policy write |
 
 The existing policy fields still apply: `AllowedPrincipals` and `DeniedPrincipals` are checked against the caller's mTLS identity, `ExpiresAt` and `MaxUsageCount` as for any use. A release counts as one use, stored with a guarded write of the record the decision read before the key leaves: a release whose record changed meanwhile (another release spent the last use) is refused with `ErrReleaseNotPermitted`. `ReleaseKey` is governed by a **new** operation name `release_key` in `AllowedOperations`; `export_key` stays unnameable. Until `release_key` is nameable in a policy record, a key whose `AllowedOperations` is not empty is refused at step 1.
 
 ## 6. Verbs
 
-Served on every transport like the other `XKMSService` verbs, and re-exported by go-quicbaas. Both are **new**.
+Served on every transport like the other `XKMSService` verbs, and re-exported by go-quicbaas. Both are **new**, and neither is served yet.
 
 `ReleaseChallenge(ctx, ReleaseChallengeRequest) (ReleaseChallengeResponse, error)`
 
@@ -126,7 +128,7 @@ In this order; the first failure ends the call with the error named in section 1
 2. The key has a release condition.
 3. The nonce was issued to this caller for this key, is unused and unexpired. It is consumed now. The evidence is older than the condition's `MaxEvidenceAge` when the time since the nonce's issue exceeds it.
 4. The envelope's format is a release-target class. Until the release-target flag lands (plan slice 4), every format registered in the `Registry` passes this step; a format registered there is trusted to be a release target.
-5. The Verifier appraises the Evidence against the tenant's endorsements, collateral and the reference values the condition names. Every check must pass; an absent check is a failure. The Appraiser's launch-log check fails when the measurement log does not replay to the register values in the evidence, and is absent when a launch register the Appraiser is configured with is not quoted or not recorded in the log; either is refused here with `ErrEvidenceRefused`, before steps 8 and 9.
+5. The Verifier appraises the Evidence against the tenant's endorsements, collateral and the reference values the condition names. Every check must pass; an absent check is a failure. The Appraiser's launch-log check fails when the measurement log does not replay to the register values in the evidence or its own sequence or hash chain is broken (with or without a verified quote), and is absent when a launch register the Appraiser is configured with is not quoted or not recorded in the log; either is refused here with `ErrEvidenceRefused`, before steps 8 and 9.
 6. The binding hash and a suite of the offer are in the allowed set, and the recipient key is of the type the chosen suite needs. Then the evidence binds the nonce, the algorithm parameters as the caller sent them and the recipient key (section 3).
 7. The result's platform class is in `PlatformClasses`; its root class is at or above `MinRootClass`; for a `virtual` result, its boundary is in `VTPMBoundaries`; then its TCB meets `MinTCB`.
 8. With `LaunchMeasurements`, the measurement log replays to the register values in the evidence and holds every digest in `LaunchMeasurements`. A condition without them checks nothing here; an absent log is then refused in step 9.
@@ -156,7 +158,7 @@ All **new**, typed, mapped on every transport. A refusal never says which refere
 | `ErrReleaseClassUnsupported` | Step 4: the format is not registered in this build, or is not a release target (until plan slice 4, every registered format is a release target) |
 | `ErrEvidenceRefused` (existing) | Step 5: a check failed or was absent, including a measurement log that does not replay to the register values in the evidence or omits a configured launch register, and a `hypervisor` vTPM result without an identified, affirming host result |
 | `ErrCollateralUnavailable` (existing) | Step 5: vendor collateral is missing or expired |
-| `ErrNoAllowedAlgorithm` (existing) | Step 6: no offered suite, or the binding hash, is in the allowed set, or the recipient key is not of the type the suite needs; a release refused for it is audited as `no-allowed-algorithm` (the bound offer names no suite the release is wrapped with, or its binding hash is not computed) |
+| `ErrNoAllowedAlgorithm` (existing) | Step 6: no offered suite, or the binding hash, is in the allowed set, or the recipient key is not of the type the suite needs; a release refused for it is audited as `ErrNoAllowedAlgorithm` (the bound offer names no suite the release is wrapped with, or its binding hash is not computed) |
 | `ErrEvidenceNotBound` | Step 6: the evidence does not bind the nonce or the recipient key |
 | `ErrReleaseClassRefused` | Step 7: the platform class or TCB does not meet the condition; the result names no root class (`root-class-missing`), its root class is below `MinRootClass` (`root-class-below-minimum`), or its vTPM boundary is not in `VTPMBoundaries` (`vtpm-boundary-not-allowed`). For a `hypervisor` vTPM the host's result is judged too: a host root class that is missing (`root-class-missing`) or below `MinRootClass`, and never below `platform-rooted` (`root-class-below-minimum`), is refused here. A `hypervisor` vTPM whose host result is absent, not verified, or names a host class other than `none`, `sev-snp`, `tdx` or `arm-trustzone` is refused at step 5 with `ErrEvidenceRefused` |
 | `ErrLaunchMeasurementAbsent` | Step 8: the condition has launch measurements and the log does not replay, or a required digest is not in it |
@@ -178,3 +180,11 @@ All **new**, typed, mapped on every transport. A refusal never says which refere
 - It does not make a per-tenant barrier protect a tenant from the node's operator: a barrier isolates tenants from each other. The operator is excluded only by a confidential node plus a release condition on the key.
 - It does not seal locally. A key sealed to a TPM policy or to the SEV-SNP derived key opens only on the machine that sealed it and is a cache, never the only copy.
 - It releases no Kubernetes cluster key: the cluster CA, token-signing and secrets-encryption keys are used in place.
+
+## attested-key-release
+
+The detail behind the `attested-key-release` row of [SPEC.md](../SPEC.md).
+
+- Algorithms are negotiated per the cryptographic agility contract ([crypto-agility/engineering.md](../crypto-agility/engineering.md)); default: the key-encapsulation suite X25519 with ML-KEM-768 (HKDF-SHA-256, AES-256-GCM) (P-256 with ML-KEM-768 (HKDF-SHA-256, AES-256-GCM) in a FIPS build; `pq-kem-wrap`) and the binding hash `SHA-512`.
+- The hardware classes are a registry of evidence formats, not a fixed list.
+- A release condition may name a manifest policy (`manifest-policy`) that the caller's node layers must satisfy.

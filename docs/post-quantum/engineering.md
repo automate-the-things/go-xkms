@@ -1,6 +1,6 @@
 # Post-Quantum Cryptography — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `post-quantum` · Repo: `go-xkms` · Last verified: 2026-09-24
+> **Status: NORMATIVE** · Feature: `post-quantum` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## Exported surface
 
@@ -8,7 +8,7 @@
 
 - `New(store storage.Backend) (*QuantumBackend, error)` and
   `NewWithConfig(store storage.Backend, config *Config) (*QuantumBackend,
-  error)` (`backend.go:144-167`). `Config.Tracker types.AEADSafetyTracker`
+  error)` (`backend.go:149-170`). `Config.Tracker types.AEADSafetyTracker`
   is optional; nil selects `backend.NewMemoryAEADTracker()`.
 - `QuantumBackend` methods: `Type() types.BackendType` (returns
   `types.BackendTypeQuantum`), `Capabilities()`, `GenerateKey`, `GetKey`,
@@ -24,13 +24,16 @@
 - `GenerateKey` requires `attrs.QuantumAttributes != nil`
   (`ErrInvalidQuantumAttributes` otherwise) and dispatches on
   `attrs.QuantumAttributes.Algorithm.IsSignature()` /
-  `.IsKEM()` (`backend.go:191-259`).
-- `MLDSAPrivateKey` (`signer.go:43-123`): implements `crypto.Signer`
+  `.IsKEM()` (`backend.go:213-281`). It generates ML-DSA-44/65/87 and
+  ML-KEM-768/1024; ML-KEM-512 gives `ErrUnsupportedAlgorithm`.
+- `MLDSAPrivateKey` (`signer.go:71-160`): implements `crypto.Signer`
   (`Public() crypto.PublicKey`, `Sign(io.Reader, []byte,
   crypto.SignerOpts) ([]byte, error)`), plus `Verify(message, signature
   []byte) (bool, error)`, `Clean()`, `ExportSecretKey() []byte` (the
-  32-byte seed).
-- `MLKEMPrivateKey` (`signer.go:142-362`): `Public()`,
+  32-byte seed). `Sign` takes the message, not a digest: options that name a
+  hash give `ErrSigningFailed`. The caller wipes what `ExportSecretKey`
+  returns.
+- `MLKEMPrivateKey` (`signer.go:179-401`): `Public()`,
   `Encapsulate(recipientPublicKey []byte) (ciphertext, sharedSecret
   []byte, error)`, `Decapsulate(ciphertext []byte) (sharedSecret []byte,
   error)`, `Encrypt`/`Decrypt`/`EncryptWithAAD`/`DecryptWithAAD` (ML-KEM
@@ -73,14 +76,14 @@ in an `sdk/go/secure.Secret` mlocked enclave, opened only for the instant
   a quantum key from anything other than its stored seed.
 - **A generated key that is never handed to the caller is cleaned.**
   `QuantumBackend.GenerateKey` defers `cleanPrivateKey` and only skips it
-  once the key is about to be returned (`backend.go:220-227`, `:257-258`);
+  once the key is about to be returned (`backend.go:244-249`, `:279`);
   `RotateKey` cleans the intermediate key it generates unconditionally,
-  because it is never returned to any caller (`backend.go:668-670`).
+  because it is never returned to any caller (`backend.go:690-694`).
 - **`Decrypter` never succeeds.** Calling code must not assume every
   `types.KeyProvider` backend answers `Decrypter`; the quantum backend
   documents ML-KEM's KEM/decryption split by refusing outright rather than
   approximating it.
-- **AEAD tracking on `MLKEMPrivateKey.Encrypt`/`Decrypt` is best-effort
+- **The byte count of `MLKEMPrivateKey.Encrypt` is best-effort
   in-memory.** See "What is absent" below before relying on it across a
   restart.
 
@@ -95,9 +98,10 @@ values, never inline `fmt.Errorf`. The backend-level sentinels:
 | `ErrStorageClosed` | operation attempted after `Close()` |
 | `ErrKeyNotSigner` | non-ML-DSA key asked to sign |
 | `ErrKeyNotDecrypter` | `Decrypter()` called at all |
-| `ErrUnsupportedAlgorithm` | algorithm name not in the six-package table |
+| `ErrUnsupportedAlgorithm` | the backend does not generate or load this algorithm (ML-KEM-512 included) |
 | `ErrInvalidQuantumAttributes` | `attrs.QuantumAttributes == nil` |
-| `ErrSigningFailed`, `ErrVerificationFailed` | ML-DSA operation failure |
+| `ErrSigningFailed` | ML-DSA signing failure |
+| `ErrVerificationFailed` | declared; nothing in the package returns it |
 | `ErrEncapsulationFailed`, `ErrDecapsulationFailed` | ML-KEM operation failure |
 | `ErrNotInitialized` | operation on a `Clean()`-ed or zero-value key |
 
@@ -114,7 +118,8 @@ types.AEADSafetyTracker}` is a Go struct literal passed to
 "quantum"` (`pkg/xkms/registry.go:67-69`) via `pkg/xkms/register_quantum.go`,
 whose factory `newQuantumKeyProvider` takes a `map[string]interface{}`
 config and ignores it — "Configuration keys are reserved for future use"
-(`register_quantum.go:33-39`).
+(`register_quantum.go:33-39`). It builds the backend on in-memory storage, so
+the keys of a server's `quantum` backend do not survive a restart.
 
 **Documentation-vs-code mismatch worth flagging precisely**: both
 `register_quantum.go`'s package comment ("This file is only compiled when
@@ -136,28 +141,30 @@ identical, already-acknowledged situation in
   mechanisms. See [`architecture.md`](architecture.md) for the exact
   refusal path.
 - **AEAD safety tracking has no persistent implementation.**
-  `types.AEADSafetyTracker` (`pkg/types/types.go:2751-2779`) is implemented
+  `types.AEADSafetyTracker` (`pkg/types/types.go:3059`) is implemented
   exactly once in this repository, by `backend.NewMemoryAEADTracker`
   (`pkg/backend/aead_tracker.go`), which is explicitly documented as
   test/short-lived-process-only. A `QuantumBackend` (or the symmetric
   backend — see [`../symmetric-aead/engineering.md`](../symmetric-aead/engineering.md))
-  constructed without an explicit persistent tracker loses all nonce-reuse
-  and bytes-encrypted history across a restart; nothing in this codebase
-  ships a file- or database-backed tracker to substitute.
+  constructed without an explicit persistent tracker loses its
+  bytes-encrypted count across a restart; nothing in this codebase
+  ships a file- or database-backed tracker to substitute. The tracker does not
+  see nonces: they are claimed through `backend.ClaimGeneratedAEADNonce`
+  (`pkg/backend/aead_nonce.go:112`).
 - **No REST, gRPC, QUIC, MCP, or `xkmsctl` surface reaches
   `QuantumBackend.GenerateKey`.** `types.QuantumAttributes` is re-exported
-  by the SDK type-alias file (`sdk/go/types.go:65-69`) but is never
-  constructed by `pkg/api/rest`, `pkg/api/grpc`, or `cmd/xkmsctl`; `grep -rn
-  QuantumAttributes` across those trees returns nothing. The generic
+  by the SDK type-alias file (`sdk/go/types.go:85-86`) but is never
+  constructed by `pkg/api`, `pkg/xkms`, or `cmd/xkmsctl`. The generic
   `xkmsctl key generate --key-algorithm` flag's help text lists only `rsa,
-  ecdsa, ed25519`, and the REST `GenerateKeyHandler`
-  (`pkg/api/rest/handlers.go:241-360`) parses `req.Algorithm` only as an
-  `x509.PublicKeyAlgorithm` or a `types.SymmetricAlgorithm` — there is no
-  branch that recognizes an ML-KEM/ML-DSA algorithm name. See
+  ecdsa, ed25519`, and `buildKeyAttributes`
+  (`pkg/xkms/servicer_key.go:2034-2140`), which every transport's request
+  reaches, reads `req.Algorithm` only as a symmetric algorithm or a classical
+  asymmetric one. Sign and verify do accept an ML-DSA key a backend already
+  holds. See
   [`api.md`](api.md) and [`cli.md`](cli.md).
 - **`xkmsctl algorithms` reports PQC discovery, not generation.** The
   command surfaces a `[post-quantum]` marker per algorithm
-  (`cmd/xkmsctl/algorithms.go:88`) sourced from the server's compiled-in
+  (`cmd/xkmsctl/algorithms.go:86-88`) sourced from the server's compiled-in
   backend inventory; it answers "can this deployment do X", not "generate me
   an X key". See [`cli.md`](cli.md).
 - **The PKCS#11 module is the one production path that both implements a
@@ -166,15 +173,19 @@ identical, already-acknowledged situation in
   [`../pkcs11-provider-module/`](../pkcs11-provider-module/). It is a
   separate consumer of `pkg/quantum/*`, not a caller of
   `pkg/keyprovider/quantum.QuantumBackend`.
+- **The PKCS#11 *backend* generates ML-DSA keys only.** `pkg/backend/pkcs11`
+  does so when the token reports the parameter set, and refuses ML-KEM
+  (`pkg/backend/pkcs11/pkcs11.go:1341-1394`).
 
 ## Tests
 
 `make test-quantum` runs `test-quantum-backend` (`pkg/keyprovider/quantum/...`
 — ML-DSA keygen/sign, ML-KEM encap/decap, encryption),
 `test-quantum-software`, `test-quantum-pkcs11`, `test-quantum-pkcs11-module`,
-`test-quantum-ca`, and `test-quantum-primitives` (Makefile:1247-1275). Each
+`test-quantum-ca`, and `test-quantum-primitives` (Makefile:1728-1767). Each
 `pkg/quantum/<algo>` package carries its own `*_test.go`, and `mlkem512` and
-`mldsa65` additionally carry `fips_test.go` exercising the
-`fips140.Enabled()` gate. `pkg/keyprovider/quantum/kat_test.go` runs
-known-answer tests; `aead_tracking_test.go` and `encryption_test.go` exercise
+`mldsa65` additionally carry `fips_test.go`: the first tests that ML-KEM-512
+is refused in FIPS mode, the second that ML-DSA-65 works there.
+`pkg/keyprovider/quantum/kat_test.go` runs a known-answer test of the AES-GCM
+ciphertext; `aead_tracking_test.go` and `encryption_test.go` exercise
 the `MLKEMPrivateKey.Encrypt`/`Decrypt` + tracker integration.

@@ -1,6 +1,6 @@
 # Go-xKMS API Specifications
 
-> **Status: REFERENCE** · Last verified: 2026-10-12
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Catalogue of every REST route, gRPC RPC and MCP method, checked against the route table, the `.proto` files and the MCP dispatch map; feature folders are normative for request and response shapes.
 
 All transports call the same `transport.XKMSServicer`
@@ -24,7 +24,7 @@ Some routes are registered only when their subsystem is configured, such as
 the CA, invites, WebAuthn or SSH.
 
 Errors are JSON `{"error": "...", "message": "...", "code": <int>}`
-(`ErrorResponse`, `pkg/api/rest/types.go:157`).
+(`ErrorResponse`, `pkg/api/rest/types.go:160`).
 
 ### Public routes
 
@@ -58,8 +58,8 @@ The route helpers prepend `/api/v1` (`routes.go:167`).
 | GET | `/keys/{id}/public-key`, `/keys/{id}/metadata`, `/keys/{id}/policy`, `/keys/{id}/rotation-policy` |
 | PUT | `/keys/{id}/metadata`, `/keys/{id}/policy`, `/keys/{id}/rotation-policy`, `/keys/{id}/safety` |
 | DELETE | `/keys/{id}/policy`, `/keys/{id}/rotation-policy`, `/keys/{id}/safety`, `/keys/{id}/deletion` |
-| POST | `/keys/{id}/status`, `/keys/{id}/deletion` |
-| POST | `/keys/rewrap`, `/keys/{id}/encrypt-batch`, `/keys/{id}/decrypt-batch`, `/keys/{id}/data-key`, `/keys/{id}/wrapped-data-key`, `/keys/{id}/hmac` |
+| POST | `/keys/{id}/status`, `/keys/{id}/revoke`, `/keys/{id}/deletion` |
+| POST | `/keys/rewrap`, `/keys/{id}/encrypt-batch`, `/keys/{id}/decrypt-batch`, `/keys/{id}/data-key`, `/keys/{id}/wrapped-data-key`, `/keys/{id}/hmac`, `/keys/{id}/hmac/verify` |
 | POST | `/random`, `/hash` |
 | GET | `/safety/check`, `/safety/report` |
 | GET | `/backend/algorithms`, `/backend/status` |
@@ -237,8 +237,10 @@ Prefix: `routes.go:656`.
 
 ### HTTP/3
 
-QUIC is HTTP/3 served on the REST port (`pkg/server/server.go:3252`),
-so every REST route above is also reachable over HTTP/3.
+QUIC is HTTP/3 served on the REST port, on UDP beside the TCP listener, so
+every REST route above is also reachable over HTTP/3. The key `rest.http3`
+decides it and is on by default; `protocols.quic` has no effect on this
+listener (`RESTConfig`, `pkg/config/config.go:380-388`).
 
 ## gRPC API
 
@@ -246,7 +248,7 @@ so every REST route above is also reachable over HTTP/3.
 
 Defined in `pkg/api/grpc/proto/xkmsv1/xkms.proto:15`. Registered on the
 embedded qrdb node's gRPC server, behind the tenant gate, by
-`(*apimodule.Module).RegisterGRPC` (`pkg/apimodule/module.go:546`).
+`(*apimodule.Module).RegisterGRPC` (`pkg/apimodule/module.go:556`).
 Regenerate the stubs with `make proto`.
 
 | Area | RPCs |
@@ -289,30 +291,33 @@ Regenerate the stubs with `make proto`.
 ### `trustedca.admin.v1.AdminService`
 
 Defined in `api/proto/admin.proto:29` and served by the ACME server
-(`pkg/acme/api/server/server.go:867`, `:912`). See
+(`pkg/acme/api/server/server.go:870`, `:919`). See
 [acme-issuance](../acme-issuance/api.md).
 
 | Area | RPCs |
 |---|---|
-| Tenants | `CreateTenant`, `GetTenant`, `UpdateTenant`, `DeleteTenant`, `ListTenants` |
+| Tenants | `CreateTenant`, `GetTenant`, `UpdateTenant`, `UpdateTenantStatus`, `DeleteTenant`, `ListTenants` |
 | EAB | `CreateEAB`, `GetEAB`, `DeleteEAB`, `ListEABs` |
 | Tenant roles | `CreateTenantRole`, `GetTenantRole`, `UpdateTenantRole`, `DeleteTenantRole`, `ListTenantRoles` |
 | Tenant users | `CreateTenantUser`, `GetTenantUser`, `UpdateTenantUser`, `DeleteTenantUser`, `ListTenantUsers` |
 | Certificates | `ListCertificates`, `GetCertificate`, `RevokeCertificate` |
 | Accounts | `ListAccounts`, `GetAccount`, `DisableAccount` |
+| Orders | `ListOrders`, `GetOrder` |
 | Status | `GetStatus`, `GetStats` |
 
 ## MCP
 
 MCP is served by the embedded qrdb node on `server.mcp_port`
-(`pkg/server/qrdb_node.go:96`). The node derives one MCP tool per
+(`pkg/server/qrdb_node.go:105-107`). The node derives one MCP tool per
 `KeystoreService` RPC, named after the full method with every `.` and `/`
 turned into `_`, for example `xkms_v1_KeystoreService_GetKey`
 (`pkg/api/transport/mcp/toolconn.go:29-33`).
 
 The xkms MCP server (`pkg/api/mcp`) names each xkms method as a tool
 `xkms_<method>`, with dots turned into underscores, taking one optional
-`params_json` string argument (`pkg/mcptool/client.go:85-90`, `:391-408`).
+`params_json` string argument (`pkg/mcptool/client.go:84-90`, `:406-420`). A
+method that already starts with `xkms.` does not get the prefix twice:
+`xkms.getKey` is `xkms_getKey`.
 Methods dispatch through `rpcMethods` (`pkg/api/mcp/server.go:250`), which
 also declares each method's permission:
 
@@ -355,5 +360,5 @@ certificate method is disabled (`server.go:402-403`).
 ## CLI
 
 `xkmsctl` reaches the same surface. Its global flags are in
-`cmd/xkmsctl/root.go:116-153`; see [engineering.md](./engineering.md#binaries)
+`cmd/xkmsctl/root.go:116-166`; see [engineering.md](./engineering.md#binaries)
 and each feature folder's `cli.md`.

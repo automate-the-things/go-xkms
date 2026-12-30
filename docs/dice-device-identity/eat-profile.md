@@ -1,6 +1,6 @@
 # DICE Device Identity — EAT Profile for trusted-firmware Devices
 
-> **Status: NORMATIVE** · Feature: `dice-device-identity` · Repo: `go-xkms` · Issue: #2933 · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `dice-device-identity` · Repo: `go-xkms` · Issue: #2933 · Last verified: 2026-12-27
 
 go-xkms is the Verifier (RFC 9334 §3) for trusted-firmware's DICE devices.
 This document is the EAT profile (RFC 9711 §6) those devices declare: what a
@@ -332,6 +332,11 @@ others:
 | software-name | 1 | `"tfw"` |
 | entity | 2 | `{entity-name (31): "tfw", role (33): tag-creator (1)}` |
 | evidence | 3 | `.102.2`: `{file (17): file-entry / [2* file-entry]}`, one layer a bare file-entry, two or more a list (RFC 9393's one-or-more rule); `.102.1`: `{file (17): [+ file-entry]}` |
+
+go-xkms does not read software-version (13) yet: `producerFields`
+(`pkg/attestation/dice/measurements.go`) refuses a CoSWID that holds it, under
+either revision, with `ErrMeasurementsShape`. Today a claims set verifies only
+without the item.
 
 Under revision 2 (`.102.2`) `file` follows CoSWID's one-or-more rule (RFC
 9393 §2.3): an image with one layer, such as a `fw`-only image, carries that

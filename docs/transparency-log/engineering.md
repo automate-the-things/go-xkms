@@ -164,8 +164,9 @@ and nothing the log does changes that:
   minutes, and a claim a stopped node left lapses after that. Until then others
   get `ErrRevocationLogPending`.
 
-A failed append while the node runs is retried by the caller or at the next
-start, not in the background.
+The retry covers only what a start found pending and could not append. A revocation whose append fails while the node runs is retried by the
+caller or at the next start, unless that retry is still running: each round
+goes through every pending record.
 
 ## An appender that must not skip
 
@@ -177,7 +178,7 @@ it, so neither hands out anything that is not in the log.
 
 ## Checkpoint body
 
-tlog-checkpoint §Note text. `ParseCheckpoint` (`checkpoint.go:69`) is strict:
+tlog-checkpoint §Note text. `ParseCheckpoint` (`checkpoint.go:70`) is strict:
 
 - the text must be valid note text that ends in a newline;
 - it must have at least three lines, and none may be empty;
@@ -194,15 +195,15 @@ containing a newline, and a control character. Refusals are typed:
 
 The format follows signed-note §Format and §Signatures.
 
-`Sign` (`note.go:72`):
+`Sign` (`note.go:73`):
 
 - refuses text that is empty, does not end in a newline, is not UTF-8, or
   holds a control character other than newline (`ErrInvalidText`);
 - refuses two signers that share a name and a key ID (`ErrDuplicateSignature`);
 - writes one `— <name> base64(keyID || sig)` line per signer.
 
-`Open` (`note.go:112`) splits the note at its last blank line (`parseNote`,
-`:167`). Every following line must be a signature line:
+`Open` (`note.go:113`) splits the note at its last blank line (`parseNote`,
+`:168`). Every following line must be a signature line:
 
 - the line starts with an em dash and a space;
 - the key name is valid;
@@ -220,14 +221,14 @@ requires at least 16. It also refuses:
 Signatures from unknown keys are not errors. `Open` returns them in
 `Note.Unverified`, so a cosigner can carry them forward.
 
-`Signer.sign` (`signer.go:116`) verifies each signature it produces. A
+`Signer.sign` (`signer.go:117`) verifies each signature it produces. A
 `crypto.Signer` that signs with a scheme other than the selected algorithm's
 fails with `ErrSigningFailed` and never yields a bad note.
 
 ### Verifier keys
 
 signed-note §Verifier keys: `<name>+<hex(key ID)>+<base64(type || public key)>`.
-`NewVerifier` (`signer.go:143`) refuses:
+`NewVerifier` (`signer.go:144`) refuses:
 
 - a key ID that is not exactly eight lowercase hex digits;
 - non-canonical base64;
@@ -236,19 +237,19 @@ signed-note §Verifier keys: `<name>+<hex(key ID)>+<base64(type || public key)>`
   (`ErrKeyIDMismatch`).
 
 The known-answer test is the specification's own example vkey and note
-(`note_test.go:30`).
+(`note_test.go:31`).
 
 ## Algorithms
 
 The algorithm registry is the copy-on-write snapshot `algorithms`
-(`algorithm.go:136`), held in an `atomic.Pointer`:
+(`algorithm.go:137`), held in an `atomic.Pointer`:
 
 - lookups take no lock;
 - `Register` publishes a new snapshot with a compare-and-swap loop;
 - dispatch is by map, keyed both by ID and by type byte.
 
 `NewSigner` takes the algorithm from the key's `Public()`
-(`selectAlgorithm`, `algorithm.go:258`):
+(`selectAlgorithm`, `algorithm.go:259`):
 
 1. The algorithm named by `WithAlgorithm`, if given.
 2. Otherwise, the registered algorithm with an assigned type byte that
@@ -280,13 +281,13 @@ ID hash as:
 
     0xff || uint8(len(ID)) || ID || public key
 
-`Algorithm.keyType` is at `algorithm.go:95`. The key ID is
+`Algorithm.keyType` is at `algorithm.go:96`. The key ID is
 SHA-256(name || 0x0A || type || public key)[:4], where type is that whole
-prefix (`recommendedKeyID`, `algorithm.go:119`). Two extended algorithms
+prefix (`recommendedKeyID`, `algorithm.go:120`). Two extended algorithms
 therefore never share a key ID for the same name and key.
 
 Type `0x02` uses SHA-256(SPKI)[:4], as signed-note requires (`spkiKeyID`,
-`builtin.go:138`).
+`builtin.go:139`).
 
 Pure ML-DSA is not type `0x06`. signed-note assigns that byte to the
 timestamped ML-DSA-44 checkpoint cosignature of c2sp.org/tlog-cosignature,
@@ -294,11 +295,11 @@ which signs a different message.
 
 `NewSigner` accepts a `*mldsa.PublicKey`, or any key with a
 `MLDSA() (*mldsa.PublicKey, error)` method. The software key provider's
-`MLDSAPublicKey` has that method (`pkg/keyprovider/quantum/signer.go:51`).
+`MLDSAPublicKey` has that method (`pkg/keyprovider/quantum/signer.go:52`).
 
 ### Registering an algorithm
 
-`Register` (`algorithm.go:169`) takes an `Algorithm`:
+`Register` (`algorithm.go:170`) takes an `Algorithm`:
 
 - `ID`: 1–255 printable ASCII bytes with no spaces, namespaced
   (`example.com/my-alg`);
@@ -326,3 +327,37 @@ The tests check:
 - malformed verifier keys and malformed checkpoints;
 - registry refusals, a concurrent `Register` under `-race`, and a custom
   Ed25519ph algorithm round trip.
+
+## Entry kinds
+
+`pkg/ca/tlog/entry.go` defines the three kinds go-xkms appends itself. Each
+entry is a JSON object with a `kind` field.
+
+| Kind | Log | Fields |
+|---|---|---|
+| `cert-issued` | `issuance` | `sha256` (of the certificate DER), `serial`, `profile`, `tenant` |
+| `image-signed` | `image-signing` | `image_digest`, `envelope_sha256`, `signer` (SHA-256 of the signing certificate DER) |
+| `revoked` | `revocation` | `serial`, `reason` |
+
+The node's CA also writes a `cert-issued` entry to its own log, `ca-issuance`,
+with the fields listed under [CA issuance log](#ca-issuance-log).
+
+The kinds of the layers above are under
+[Entry kinds of the layers above](#entry-kinds-of-the-layers-above), and the
+`ca-ceremony` kind is under [Ceremony entries](#ceremony-entries).
+
+## Head signer
+
+`pkg/ca/tlog.HeadSignerProvider` implements go-qrdb's `HeadSignerProvider`. It
+returns a signer over the CA key, the same `crypto.Signer` that go-qrdb's
+`cakey.Provider` exposes. Today it signs with Ed25519 and ECDSA P-256 keys
+only. The SPEC row asks for every key go-xkms offers.
+
+## Verbs (planned)
+
+go-xkms will serve four verbs: append an entry, read the signed tree head, get
+an inclusion proof and get a consistency proof. Their new permissions follow
+go-qrdb's built-in role placement.
+
+go-quicbaas is a planned consumer. It appends its admissions, deployments and
+policy changes to the log.

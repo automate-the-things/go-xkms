@@ -94,13 +94,15 @@ func TestLintDryRunNamesEveryPassAtEveryJobs(t *testing.T) {
 
 // fakeGolangciLint puts a golangci-lint on PATH that records its directory
 // and arguments in the returned log and exits 1 when its arguments contain
-// failOn (never when failOn is empty).
+// failOn (never when failOn is empty). When FAKE_BARRIER names a script (see
+// passBarrier), each call runs it first.
 func fakeGolangciLint(t *testing.T, failOn string) (pathEnv, logPath string) {
 	t.Helper()
 	bin := t.TempDir()
 	logPath = filepath.Join(t.TempDir(), "calls.log")
 	script := "#!/bin/sh\n" +
 		"printf '%s|%s\\n' \"$PWD\" \"$*\" >> \"$FAKE_LINT_LOG\"\n" +
+		"[ -z \"$FAKE_BARRIER\" ] || \"$FAKE_BARRIER\" || exit 1\n" +
 		"case \"$*\" in\n" +
 		"'') ;;\n" +
 		"*\"$FAKE_LINT_FAIL\"*) [ -n \"$FAKE_LINT_FAIL\" ] && { echo \"fake golangci-lint: failing $*\"; exit 1; } ;;\n" +
@@ -114,7 +116,8 @@ func fakeGolangciLint(t *testing.T, failOn string) (pathEnv, logPath string) {
 
 // runLint runs `make lint` (actionlint taken as done) with the fake
 // golangci-lint and returns its output, the passes it ran, their arguments and make's error.
-func runLint(t *testing.T, jobs, failOn string) (string, []lintJobsPass, []string, error) {
+// extraEnv is added to make's environment.
+func runLint(t *testing.T, jobs, failOn string, extraEnv ...string) (string, []lintJobsPass, []string, error) {
 	t.Helper()
 	pathEnv, logPath := fakeGolangciLint(t, failOn)
 	// A base file name that never exists: CI's lint job may have scoped this
@@ -122,7 +125,8 @@ func runLint(t *testing.T, jobs, failOn string) (string, []lintJobsPass, []strin
 	cmd := exec.Command("make", "-o", "actionlint", "lint", "LINT_JOBS="+jobs, "LINT_CI=",
 		"LINT_BASE=", "LINT_BASE_FILE=lint-jobs-test-no-lint-base")
 	cmd.Dir = repoRoot
-	cmd.Env = lintJobsMakeEnv(pathEnv, "FAKE_LINT_LOG="+logPath, "FAKE_LINT_FAIL="+failOn)
+	env := []string{pathEnv, "FAKE_LINT_LOG=" + logPath, "FAKE_LINT_FAIL=" + failOn}
+	cmd.Env = lintJobsMakeEnv(append(env, extraEnv...)...)
 	out, runErr := cmd.CombinedOutput()
 	data, err := os.ReadFile(logPath)
 	if err != nil {

@@ -1,6 +1,6 @@
 # Multi-Tenancy — Architecture
 
-> **Status: NORMATIVE** · Feature: `multi-tenancy` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `multi-tenancy` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## The problem
 
@@ -120,9 +120,10 @@ request → tenant middleware resolves the tenant from the identity
           → key / cert / barrier operations run inside that scope
 ```
 
-Every `/api/v1` route carrying `GroupAPIv1` runs behind tenant middleware. Two
-groups deliberately do not: **`GroupUsers`** — "the user plane is
-identity-scoped, not tenant-scoped" — and `GroupRoot`.
+Every `/api/v1` route carrying `GroupAPIv1` runs behind tenant middleware.
+**`GroupUsers`** does not — "the user plane is identity-scoped, not
+tenant-scoped" — and neither do `GroupRoot` and the login and invite groups
+(`GroupAuthSession`, `GroupWebAuthn`, `GroupInvite`).
 
 The **system tenant** is the control-plane exception. The SO/bootstrap
 certificate from the init ceremony is always scoped to `system` so the control

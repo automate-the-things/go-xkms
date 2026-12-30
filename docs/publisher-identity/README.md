@@ -1,6 +1,6 @@
 # Publisher identity
 
-> **Status: NORMATIVE** · Scope: go-xkms · Last verified: 2026-12-22
+> **Status: NORMATIVE** · Scope: go-xkms · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Scope

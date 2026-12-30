@@ -1,10 +1,10 @@
 # Error Conventions
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Scope: the typed-error convention and the five `pkg/errs` types (`pkg/errs/errs.go`).
 
-The convention is that go-xkms does not construct errors with `fmt.Errorf`
-(the few remaining calls are listed below). Every error is either a
+The convention is that new go-xkms code does not construct errors with
+`fmt.Errorf` (many older calls remain, see below). An error is either a
 package sentinel (`errors.New` / a typed error declared in the owning package)
 or one of the five reusable typed errors in `pkg/errs`. The four that carry a
 cause (`Wrapped`, `Detail`, `Affix`, `Joined`) are transparent to `errors.Is` /
@@ -38,6 +38,7 @@ cause (`Wrapped`, `Detail`, `Affix`, `Joined`) are transparent to `errors.Is` /
   oracles in `pkg/errs/errs_test.go`, which verify that each type renders
   identically to the format expression it replaces. The rule is not
   machine-enforced yet: `err113` is left disabled in `.golangci.yml` over a
-  backlog, and production files such as `pkg/attestation/invariants.go`,
-  `pkg/trust/bootstrap/suite.go` and `go-xkey/pkg/attestation/device.go` still
-  call `fmt.Errorf`. Do not copy them.
+  backlog, and well over a thousand calls remain in production code under
+  `pkg/`, `cmd/`, `internal/` and `sdk/go`, for example in
+  `pkg/attestation/invariants.go` and `pkg/trust/bootstrap/suite.go`. Do not
+  copy them.

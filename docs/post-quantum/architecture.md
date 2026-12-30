@@ -1,6 +1,6 @@
 # Post-Quantum Cryptography — Architecture
 
-> **Status: NORMATIVE** · Feature: `post-quantum` · Repo: `go-xkms` · Last verified: 2026-09-24
+> **Status: NORMATIVE** · Feature: `post-quantum` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## The problem
 
@@ -12,13 +12,13 @@ retrieves — without inventing a parallel key model for "quantum" keys.
 
 ## Shape chosen: a dedicated key-provider backend over the same seams
 
-`pkg/keyprovider/quantum.QuantumBackend` (`pkg/keyprovider/quantum/backend.go:137`)
+`pkg/keyprovider/quantum.QuantumBackend` (`pkg/keyprovider/quantum/backend.go:140`)
 implements the same `types.KeyProvider`-shaped surface (`GenerateKey`,
 `GetKey`, `DeleteKey`, `ListKeys`, `RotateKey`, `Signer`, `Close`) every other
 backend implements, storing a versioned JSON `keyMetadata{Algorithm,
 PublicKey, Seed}` record through the generic `storage.Backend` rather than a
 quantum-specific store. `Decrypter` always returns `ErrKeyNotDecrypter`
-(`pkg/keyprovider/quantum/backend.go:624`) — ML-KEM is a KEM, not RSA-style
+(`pkg/keyprovider/quantum/backend.go:648`) — ML-KEM is a KEM, not RSA-style
 decryption, so the `crypto.Decrypter` shape does not fit; callers use the
 `MLKEMPrivateKey.Encapsulate`/`Decapsulate`/`Encrypt`/`Decrypt` methods
 directly (`pkg/keyprovider/quantum/signer.go`).
@@ -28,11 +28,11 @@ bytes for ML-KEM) rather than a stored expanded private key: `GenerateKey`
 draws the seed, derives the key pair from it, seals a copy of the seed in an
 mlocked `secure.Secret` enclave for the live key, and persists a second copy
 in the metadata record so `GetKey` can rebuild the identical key pair later
-(`pkg/keyprovider/quantum/backend.go:292-389`, `:461-531`). Every code path
+(`pkg/keyprovider/quantum/backend.go:300-411`, `:485-553`). Every code path
 that touches the plaintext seed — the generator's stack array, the metadata
 struct before it is marshaled, the JSON bytes after `GetKey` decodes them —
 is wiped with `secure.Wipe` on return, including error paths
-(`backend.go:299-343`, `:403-416`, `:444-459`).
+(`backend.go:314-365`, `:425-438`, `:441-481`).
 
 ## Algorithm sourcing: three different provenances, not one
 
@@ -61,7 +61,7 @@ The naming is legacy-compatible on purpose: `pkg/quantum/kyber768` and
 algorithms — both wrap the same stdlib ML-KEM-768 / ML-DSA-44 the
 correctly-named sibling packages wrap, kept under their pre-FIPS names for
 existing callers (`pkg/quantum/kyber768/kyber768.go:14-16`,
-`pkg/quantum/dilithium2/dilithium2.go:14-19`).
+`pkg/quantum/dilithium2/dilithium2.go:14-21`).
 
 ## Why FIPS mode splits by parameter set, not by algorithm
 
@@ -72,13 +72,13 @@ module, not part of the certified module boundary
 stdlib implementation to defer its own refusal to, so `mlkem512.New` and
 `mlkem512.Create` check `fips140.Enabled()` themselves and return
 `ErrFIPSMode` before touching CIRCL
-(`pkg/quantum/mlkem512/mlkem512.go:129-153`) — the package's own allowlist
+(`pkg/quantum/mlkem512/mlkem512.go:130-154`) — the package's own allowlist
 entry, the one place in `pkg/quantum` where this project keeps one at all.
 ML-KEM-768/1024 and every ML-DSA level need no such check: they call straight
 into `crypto/mlkem` / `crypto/mldsa`, and those stdlib functions refuse on
 their own when the linked Go Cryptographic Module version does not yet
 certify the algorithm (`pkg/keyprovider/quantum/backend.go:14-20`,
-`pkg/quantum/mldsa65/mldsa65.go:17-21`). `go doc crypto/mldsa` states the
+`pkg/quantum/mldsa65/mldsa65.go:18-21`). `go doc crypto/mldsa` states the
 module-version boundary explicitly: ML-DSA is unavailable under Go
 Cryptographic Module v1.0.0 and available from v1.26.0.
 
@@ -86,28 +86,33 @@ The `MLKEMPrivateKey.Encrypt`/`Decrypt` helpers that wrap ML-KEM's shared
 secret in AES-256-GCM use `cipher.NewGCMWithRandomNonce`, not `cipher.NewGCM`
 — the module-generated-IV construction SP 800-38D / CMVP IG C.H requires
 under `GODEBUG=fips140=only`
-(`pkg/keyprovider/quantum/signer.go:385-393`). This is the same construction
+(`pkg/keyprovider/quantum/signer.go:424-432`). This is the same construction
 and the same reasoning documented in full in
 [`../symmetric-aead/architecture.md`](../symmetric-aead/architecture.md)
 §"GCM nonce modes and FIPS"; the quantum backend does not re-derive it, it
 reuses the stdlib primitive directly rather than importing `pkg/crypto/aead`.
 
-## The PKCS#11 module: three parameter sets implemented, four more advertised and refused
+## The PKCS#11 module: ML-DSA and ML-KEM implemented, the rest declared and refused
 
 `pkg/pkcs11/module` implements the OASIS PKCS#11 v3.2 CSD01 standard
 mechanism range for PQC (`pkg/pkcs11/module/mechanism_v32.go:14-37`), backed
 by the same `pkg/quantum/*` primitives: `dilithium2`, `mldsa65`, `mldsa87`,
 `mlkem512`, `kyber768`, `mlkem1024`
 (`pkg/pkcs11/module/crypto_quantum.go:14-34`). `CKM_SLH_DSA`,
-`CKM_HASH_SLH_DSA` (and its eight per-hash variants), `CKM_HSS` and `CKM_XMSS`
+`CKM_HASH_SLH_DSA` (and its ten per-hash variants), `CKM_HSS` and `CKM_XMSS`
 / `CKM_XMSSMT` mechanism type constants and their PKCS#11 v3.2 names are all
 declared (`mechanism_v32.go:110-184`), but every one of them carries `Flags:
-0` — no `CKF_GENERATE_KEY_PAIR`, `CKF_SIGN` or `CKF_VERIFY` — and every
-`*Init` call refuses them with `CKR_MECHANISM_INVALID` at the gate. The
-descriptors exist only so the mechanism-type constant resolves and
-`C_GetMechanismInfo` can describe it; there is no SLH-DSA, HSS or XMSS
-implementation behind any of them
-(`pkg/pkcs11/module/mechanism_v32.go:441-467`). This is a deliberate fix, not
+0` — no `CKF_GENERATE_KEY_PAIR`, `CKF_SIGN` or `CKF_VERIFY`. `C_SignInit` and
+`C_VerifyInit` check the key first: a key of another type gives
+`CKR_KEY_TYPE_INCONSISTENT`. With a key of the matching type the missing flag
+gives `CKR_MECHANISM_INVALID`, as it does for `C_GenerateKeyPair`. The
+descriptors exist only so the mechanism-type constant resolves. They are not
+advertised, so `C_GetMechanismList` leaves them out and `C_GetMechanismInfo`
+answers `CKR_MECHANISM_INVALID` (`pkg/pkcs11/module/token.go:1096-1124`). There
+is no SLH-DSA, HSS or XMSS implementation behind any of them
+(`pkg/pkcs11/module/mechanism_v32.go:441-471`). The pre-hash `CKM_HASH_ML_DSA*`
+mechanisms are declared and refused in the same way
+(`mechanism_v32.go:343-439`). This is a deliberate fix, not
 an oversight left in place: an earlier version advertised `CKF_SIGN` for
 `CKM_SLH_DSA`, which made `C_SignInit` answer `CKR_OK` and the operation then
 fail from the backend — the caller learned the token could not do it only
@@ -120,24 +125,28 @@ needed, in [`engineering.md`](engineering.md) §"What is absent, half-built,
 or misdescribed" and in [`api.md`](api.md) / [`cli.md`](cli.md); they are
 named here because they shape every other document in this folder:
 
-1. **No AEAD-safety persistence.** `pkg/keyprovider/quantum.QuantumBackend`
-   tracks ML-KEM's internal AES-GCM nonce/byte usage through
+1. **No persistent byte count.** `pkg/keyprovider/quantum.QuantumBackend`
+   counts the bytes ML-KEM's internal AES-GCM encrypts through
    `types.AEADSafetyTracker`, but the only implementation in this repository,
-   `backend.NewMemoryAEADTracker` (`pkg/backend/aead_tracker.go:29-56`), is
+   `backend.NewMemoryAEADTracker` (`pkg/backend/aead_tracker.go:26-56`), is
    in-memory and does not survive a process restart. Its own doc comment says
-   production systems should use a persistent tracker; none exists.
+   production systems should use a persistent tracker; none exists. Nonces are
+   not the tracker's job: `Encrypt` claims each one through
+   `backend.ClaimGeneratedAEADNonce` (`pkg/backend/aead_nonce.go:112`).
 2. **No network or CLI surface for quantum key generation.** `types.
-   QuantumAttributes` is re-exported by the SDK (`sdk/go/types.go:65-69`),
-   but nothing in `pkg/api/rest`, `pkg/api/grpc` or `cmd/xkmsctl` constructs
-   one. The only way to reach `QuantumBackend.GenerateKey` is to embed
-   go-xkms as a library and call it directly, or to go through the PKCS#11
-   module.
+   QuantumAttributes` is re-exported by the SDK (`sdk/go/types.go:85-86`),
+   but nothing in `pkg/api`, `pkg/xkms` or `cmd/xkmsctl` constructs
+   one. `QuantumBackend.GenerateKey` is reached by embedding go-xkms as a
+   library: directly, or through the software backend, which routes a key with
+   `QuantumAttributes` to a `QuantumBackend` of its own
+   (`pkg/backend/software/software.go:257`). The PKCS#11 module generates
+   post-quantum keys without `QuantumBackend`.
 
 ## Rejected alternatives
 
 - **A single "quantum" algorithm enum spanning KEM and signature.** Rejected:
   `types.QuantumAlgorithm` already splits by `IsSignature()`/`IsKEM()`
-  (`pkg/keyprovider/quantum/backend.go:229-239`), and a KEM key and a
+  (`pkg/types/types.go:713-720`), and a KEM key and a
   signature key have disjoint operations (`Signer` vs.
   `Encapsulate`/`Decapsulate`) — collapsing them would force one of the two
   to expose methods that panic or error unconditionally.
@@ -147,7 +156,7 @@ named here because they shape every other document in this folder:
   material without a second serialization format per algorithm.
 - **A shared allowlist of "FIPS-approved" PQC algorithms maintained by this
   project.** Rejected per the project-wide rule
-  (`docs/README.md` links this to `fips-stdlib-only`): FIPS enforcement for
+  (see [`../fips/engineering.md`](../fips/engineering.md)): FIPS enforcement for
   the algorithms the Go Cryptographic Module implements is the stdlib's job.
   The one exception — `pkg/quantum/mlkem512`'s own `fips140.Enabled()` check
   — exists only because CIRCL is invisible to the module boundary, not

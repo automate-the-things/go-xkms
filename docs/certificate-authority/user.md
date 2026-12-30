@@ -1,6 +1,6 @@
 # Certificate Authority — User Guide
 
-> **Status: NORMATIVE** · Feature: `certificate-authority` · Repo: `go-xkms` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `certificate-authority` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## Prerequisites
 
@@ -64,6 +64,7 @@ xkmsctl ca crl --output current.crl
 ```
 
 Reason codes are RFC 5280's; `1` is `keyCompromise`, `0` is unspecified.
+The CA refuses `7` and any number above `10`: RFC 5280 does not assign them.
 Revocation is not retroactive to anything already trusting the certificate —
 publish the fresh CRL where relying parties actually read it, or revocation has
 no effect in practice.
@@ -110,9 +111,12 @@ called `web-tls` without affecting each other. A key ID cannot contain `/`.
 
 ## Enrolling a device with a TPM
 
-For hardware whose identity is a TPM endorsement key, the flow is EK
-certificate → AK certificate → device enrollment, all under `ca tcg` on the
-API side. The evidence is stored with the CA and can be verified later. Details
+For hardware whose identity is a TPM endorsement key, the flow has two
+steps. `ca tcg enroll` sends the device's packed CSR and returns a credential
+challenge. The device recovers the secret in its TPM, and `ca tcg
+enroll-complete` sends that secret back; only then does the CA issue the IAK and
+IDevID certificates. The EK certificate comes from the TPM's manufacturer: the
+CA does not issue one from a bare public key. Details
 and the attestation semantics are in
 [`../tpm2/user.md`](../tpm2/user.md).
 
@@ -147,7 +151,7 @@ constraint binds only the trust domain.
 
 | What you see | What it means | What to do |
 |---|---|---|
-| CA verbs return "not implemented" | no CA configured on this server | server-side configuration |
+| CA verbs return "not implemented" or 404 | no CA configured on this server | server-side configuration |
 | "not initialized" | the CA exists in config but was never created | run the init ceremony |
 | certificate validates locally but peers reject it | wrong profile, or the peer got an unfiltered bundle | re-issue with the right `--profile`; for mixed-algorithm CAs give the peer the filtered bundle |
 | chain building fails on the far end | the peer does not have the intermediate | ship the chain, not just the leaf |

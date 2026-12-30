@@ -1,6 +1,6 @@
 # RATS and attestation specifications
 
-> **Status: REFERENCE** · Last verified: 2026-10-16
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Index of the remote-attestation specifications kept in `docs/references/rats/` and the code that implements each.
 
 The IETF RATS, EAT, CoRIM, CMW, CSR-attestation and ACME device-attestation
@@ -11,13 +11,15 @@ as published.
   Architecture". The roles and evidence model of `pkg/attestation`: the
   evidence primitives in `pkg/attestation/evidence` (re-exported by
   `sdk/go/evidence`), the signed reference values in
-  `pkg/attestation/refvalue`, and the verifier in `pkg/attestation`.
+  `pkg/attestation/refvalue`, and the verifier in
+  `pkg/attestation/appraisal`.
 - `rfc9711.txt` — IETF RFC 9711, "The Entity Attestation Token (EAT)". The
   `ueid` and `eat_nonce` claims: `pkg/attestation/dice` reads and produces
   them in the UCCS evidence of a DICE alias certificate, the verifier in
   `pkg/attestation` checks the `eat_nonce` echo, and
   `pkg/acme/challenges/device-attest-01` matches the `ueid` against its
-  device registry.
+  device registry. `pkg/attestation/dice` also reads the `oemid`, `hwmodel`,
+  profile, `submods` and `measurements` claims.
 - `rfc9781.txt` — IETF RFC 9781, "A Concise Binary Object Representation
   (CBOR) Tag for Unprotected CBOR Web Token Claims Sets (UCCS)".
   `pkg/attestation/dice` (`uccs.go`) reads and produces the UCCS claims set
@@ -33,14 +35,16 @@ as published.
   Devices Containing Trusted Platform Modules" (RIV). The TPM attestation
   path: `pkg/tpm2` produces the TPM2_Quote (`TPM2.Quote`),
   `pkg/attestation/evidence` verifies the quote, the AK and EK chains and
-  the event log, and the verifier in `pkg/attestation` appraises it.
+  the event log, and the verifier in `pkg/attestation/appraisal` appraises
+  it.
   go-quicbaas consumes the verifier as go-qrdb's attested-caller gate
   through `sdk/go` `WithAttestedCallerGate` (SPEC attested-caller-gate).
 - `draft-ietf-rats-corim-11.txt` — IETF draft-ietf-rats-corim, revision 11,
   "Concise Reference Integrity Manifest". Pinned at this revision;
   compliance means this revision until the RFC is published. The signed
   CoRIM reference values of `pkg/attestation/refvalue`, re-exported by
-  `sdk/go/evidence`, which the verifier in `pkg/attestation` replays.
+  `sdk/go/evidence`, which the verifier in `pkg/attestation/appraisal`
+  appraises against.
 - `draft-ietf-lamps-csr-attestation-29.txt` — IETF
   draft-ietf-lamps-csr-attestation, revision 29, "Use of Remote Attestation
   with Certification Signing Requests". Pinned at this revision; compliance

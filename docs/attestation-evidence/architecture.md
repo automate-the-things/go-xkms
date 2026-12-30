@@ -1,6 +1,6 @@
 # Attestation Evidence — Architecture
 
-> **Status: NORMATIVE** · Feature: `attestation-evidence` · Repo: `go-xkms` · Last verified: 2026-10-01
+> **Status: NORMATIVE** · Feature: `attestation-evidence` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## The problem
 
@@ -19,7 +19,7 @@ every product that consumes TPM evidence, so they live once, here.
 | Role | Owner | What it does |
 |---|---|---|
 | Evidence primitives | go-xkms (this feature) | quote, AK/EK chain, event log, TPM2_Certify and signed reference-value verification |
-| Verifier (appraisal) | go-xkms (attestation-verifier); go-quicbaas re-exports it | compares proven state with reference values and endorsements, produces attestation results |
+| Verifier (appraisal) | go-xkms (attestation-verifier) | compares proven state with reference values and endorsements, produces attestation results |
 | Attester | go-trusted-platform | selects PCRs per boot path and collects evidence |
 | Relying party | go-trusted-platform | admits, evicts, issues credentials on an attestation result |
 
@@ -31,8 +31,8 @@ applies, and what to do with the answer, is appraisal and is not.
 ## Shape chosen
 
 One pure-Go package, `pkg/attestation/evidence`, with no device access. It
-imports the standard library and go-tpm's structure definitions only, so a
-CGO-free verifier links it without a TPM.
+imports the standard library, go-tpm's structure definitions and two small
+go-xkms helper packages only, so a CGO-free verifier links it without a TPM.
 
 - **Quotes.** `ParseQuote` checks the TPMS_ATTEST is TPM-generated, is a
   quote, selects exactly one accepted bank (SHA-256/384/512; never SHA-1) and
@@ -43,19 +43,25 @@ CGO-free verifier links it without a TPM.
   caller's anchors and requires tcg-cap-verifiedTPMRestricted (TCG DevID v1
   r12 §8.2) unless explicitly waived.
 - **Endorsement key certificates.** `VerifyEKCertificate` chains to
-  TPM-manufacturer anchors and requires tcg-kp-EKCertificate. It tolerates
+  TPM-manufacturer anchors, requires tcg-kp-EKCertificate (or the
+  anyExtendedKeyUsage purpose that includes it) and refuses a CA certificate. It
+  tolerates
   the one manufacturer encoding quirk Go rejects (a critical SAN carrying only
   a directoryName) and nothing else.
 - **Event logs.** `ParseEventLog` parses a TCG PC Client crypto-agile log
   from bytes: digest sizes come from the Spec ID header, never from guesses.
   `VerifyEventLog` replays one bank and requires every quoted register to
   equal its replayed value, or its reset value when the log never touches it.
+- **IMA measurement lists.** `ParseIMA` parses the Linux kernel's binary list
+  (templates `ima-ng` and `ima-sig`), and `(*IMALog).Replay` finds the point in
+  it at which a quoted register is reached. Entries after that point are
+  counted, not proven.
 - **TPM2_Certify** is verified by `pkg/tpm2` `VerifyCertify*`, and IAK /
   IDevID certificates by `pkg/attestation/peer` `VerifyIAK` /
   `VerifyIDevID`. They stay with their types and are re-exported with the
   rest from `sdk/go/evidence`.
 
-Every failure is classified: **forged** (the evidence was present and is
+Every failed quote, certificate or replay check is classified: **forged** (the evidence was present and is
 wrong) or **absent** (a check could not run). A verifier needs the
 distinction — a forgery is an incident, an absence is a configuration or
 collection gap — and the peer verifier's verdict classes are derived from it.
@@ -99,9 +105,10 @@ it returns is trusted until the signature verifies.
 
 Nothing here trusts the attester. Every input is evidence; the only trusted
 inputs are the anchors, keys and expected values the caller supplies.
-Comparisons of secrets-derived values (digests, qualifying data) are
-constant-time. Parsing is bounded: at most 1 MiB of data per event, 65536
-events, 16 algorithms.
+The quote and event-log checks compare digests and qualifying data in
+constant time. Parsing is bounded: at most 1 MiB of data per event, 65536
+events and 16 algorithms in an event log; 64 MiB and 1,000,000 entries in an
+IMA list.
 
 ## Device security-event record
 
@@ -130,8 +137,8 @@ A CMW (RFC 9999 §3.1 record, §3.3 collection) could label the record next to
 the DICE evidence. It protects nothing by itself (§8.1), so it does not
 answer the binding question.
 
-**Binding: detached digest in signed evidence** (owner ruling 7dbbb72 item
-181, #1765). The device signs EAT evidence that carries a Detached Submodule
+**Binding: detached digest in signed evidence** (#1765).
+The device signs EAT evidence that carries a Detached Submodule
 Digest of the record (RFC 9711 §4.2.18.2) and the Verifier's `eat_nonce`
 (RFC 9711 §4.1). The record travels beside the envelope. The alias
 certificate is issued at boot, before the record is written, so it cannot
@@ -168,7 +175,7 @@ Rejected:
 - **(c) Inline submodule in signed evidence.** The same, with the record
   inside the signed token as a Claims-Set submodule (RFC 9711 §4.2.18.1).
 
-**Ruled: (b)** (owner ruling 7dbbb72, item 181). The record is bound as a
+**Chosen: (b).** The record is bound as a
 Detached Submodule Digest inside the device-signed EAT evidence over the
 Verifier's nonce, and the record travels beside the envelope. Putting the
 digest in the signed evidence is trusted-firmware's change (trusted-firmware#335).
@@ -191,10 +198,10 @@ is refused with `ErrMalformedDigest`, and any other algorithm with
 **Hook.** A backend registered with `RegisterExternalBackend`
 (`pkg/xkms/registry_external.go:54`, SPEC backend-registry) hands go-xkms the
 record through one optional capability on the backend contract,
-`types.SecurityEventProvider` (`pkg/types/types.go:1974`), in the
-`types.AttestingKeyProvider` pattern (`pkg/types/types.go:1936`). It embeds
+`types.SecurityEventProvider` (`pkg/types/types.go:1988`), in the
+`types.AttestingKeyProvider` pattern (`pkg/types/types.go:1950`). It embeds
 `KeyProvider` and adds one method, `AttestSecurityEvents(ctx, nonce)`, which
-returns a `types.SecurityEventEvidence` (`pkg/types/types.go:1958`): the
+returns a `types.SecurityEventEvidence` (`pkg/types/types.go:1972`): the
 record's encoded Claims-Set and the signed evidence that binds it to `nonce`,
 for `Verify`. It returns `ErrNotSupported` when the backend keeps no record. No backend implements it yet. The format is
 `pkg/attestation/securityevent`: the claim key `ClaimKey`
@@ -203,8 +210,8 @@ own until EAT registers one), `Encode` (`:97`) and `Decode` (`:115`), which
 accepts only the core deterministic encoding `{ClaimKey: {1: count, 2:
 dropped, 3: [{1: at, 2: kind, 3: what, 4: result}, ...]}}` and refuses every
 other input with a typed error. The device's DICE claims still arrive in
-`dice.Evidence` (`pkg/attestation/dice/verify.go:114`), which has no submodule
-field: its `Claims.Other` (`:125`) only holds the claims go-xkms does not
+`dice.Evidence` (`pkg/attestation/dice/verify.go:170`), which has no submodule
+field: its `Claims.Other` (`pkg/attestation/dice/uccs.go:234`) only holds the claims go-xkms does not
 model.
 The nonce is the Verifier's `eat_nonce`, which the device's signed evidence
 carries next to the record's digest.

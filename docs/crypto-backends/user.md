@@ -1,6 +1,6 @@
 # Crypto Backends — User Guide
 
-> **Status: NORMATIVE** · Feature: `crypto-backends` · Repo: `go-xkms` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `crypto-backends` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## Which backend should I use?
 
@@ -11,7 +11,7 @@
 | an HSM or smartcard you already own | `pkcs11` | any Cryptoki token, including Nitrokey HSM |
 | keys managed by your cloud provider | `awskms`, `gcpkms`, `azurekv` | the provider's HSM holds the material |
 | HashiCorp Vault as the key service | `vault` | transit engine |
-| post-quantum signatures or encapsulation | `quantum` | ML-DSA, ML-KEM |
+| post-quantum signatures or encapsulation | `quantum` | ML-DSA, ML-KEM; for applications that embed the SDK, `xkmsd` has no `quantum` section |
 | a signing key split across several holders | `frost` | threshold signatures; see the FROST guide |
 | your phone as the secure element | `phone` | TEE/StrongBox via the xkey pairing protocol |
 | a device backend from another module | its own name | registered through the hook in [`engineering.md`](engineering.md#registering-a-backend-from-another-module); the AVR device backend is trusted-firmware's `xkms/avr` |
@@ -23,9 +23,12 @@ Ask the server what it actually has, and what that backend can actually do:
 ```
 xkmsctl backends list
 xkmsctl backends info tpm2 -o json
+curl -H "Authorization: Bearer $TOKEN" https://xkms.example.com/api/v1/backends/tpm2
 ```
 
-The second command is the one that matters. Two deployments can both offer
+`backends info` prints only whether the backend has keys, is hardware backed,
+signs, decrypts and rotates keys. The REST call returns the whole capability
+block, and it is the one that matters. Two deployments can both offer
 `pkcs11` and disagree about whether export is allowed, because the token's own
 policy is stricter than the software's ceiling. Read the capability block rather
 than assuming.
@@ -69,7 +72,8 @@ of the PKCS#11 provider module.
 If you configure a backend the binary does not have:
 
 - **`xkmsd`** logs `… backend enabled in config but not compiled in` and
-  starts without it. A configured `pkcs11` or `frost` backend, or an RNG
+  starts without it. If that backend is also `default_backend`, the server
+  does not start. A configured `pkcs11` or `frost` backend, or an RNG
   whose `rng.mode` or `rng.fallback_mode` is `pkcs11`, stops the server
   instead with `server: backend not compiled in: … (use -tags …)`: a restart
   with that configuration leaves the daemon down until you rebuild or change
@@ -102,8 +106,7 @@ guarantee you bought.
 |---|---|
 | backend missing from `backends list`, or `not compiled into this binary` | compiled out; rebuild with its `WITH_*` toggle on |
 | `resolving key storage for backend …` | the SDK could not derive that backend's key storage from the datastore; fix the datastore, the backend is not skipped |
-| `security officer PIN required` | fresh token — set the SO PIN, then the user PIN |
-| `user PIN required` | the token has no user PIN yet, or it is not unlocked; see the PIN guide |
+| `pkcs11: SO PIN required for this operation on YubiKey PIV (provide management key)` | a YubiKey PIV token needs its management key to generate or delete a key |
 | export refused on Azure Key Vault | expected — it supports import and not export |
 | operations hang against the TPM simulator | another process holds the single simulator connection |
 | a cloud backend fails with credentials errors | fix the **server's** environment, not the client's |
