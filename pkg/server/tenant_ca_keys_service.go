@@ -14,7 +14,10 @@
 package server
 
 import (
+	"context"
+
 	"github.com/jeremyhahn/go-xkms/pkg/acme/kms/backendkms"
+	pkgtpm2 "github.com/jeremyhahn/go-xkms/pkg/tpm2"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
@@ -31,7 +34,7 @@ func (s *Server) TenantCAKeys() *backendkms.Service {
 			if err != nil {
 				return nil, err
 			}
-			return namedKeyBackend{Backend: b, name: name}, nil
+			return namedKeyBackend{Backend: b, name: name, server: s}, nil
 		})
 	})
 	return s.caKeyService
@@ -41,8 +44,25 @@ func (s *Server) TenantCAKeys() *backendkms.Service {
 // which the key service tells one backend from another of the same type.
 type namedKeyBackend struct {
 	xkms.Backend
-	name string
+	name   string
+	server *Server
 }
 
 // NamedKeyBackend returns the backend and its name to the key service.
 func (b namedKeyBackend) NamedKeyBackend() (string, xkms.Backend) { return b.name, b.Backend }
+
+// TenantTPM opens the TPM that makes the keys of tenantID, the tenant's virtual
+// TPM where it has one, for the key service to ask what keys it makes. The
+// returned function closes it. Without a TPM policy service it returns nil:
+// tenants have no TPM of their own.
+func (b namedKeyBackend) TenantTPM(ctx context.Context, tenantID string) (pkgtpm2.TrustedPlatformModule, func() error, error) {
+	policies := b.server.TPMPolicyService()
+	if policies == nil {
+		return nil, nil, nil
+	}
+	scope, err := policies.ScopeTPM(ctx, tenantID)
+	if err != nil {
+		return nil, nil, err
+	}
+	return scope.TPM, scope.Close, nil
+}

@@ -281,6 +281,8 @@ type faultyKeys struct {
 	*backendkms.Service
 	// createErr is returned once the key is made, so the key is left.
 	createErr, deleteErr error
+	// deletedErr is returned once the key is deleted, so it is gone.
+	deletedErr error
 	// beforeCreate runs right before the key is made, afterCreate right after.
 	beforeCreate, afterCreate func()
 	signs                     atomic.Int32
@@ -293,10 +295,10 @@ type faultyKeys struct {
 	deferred bool
 }
 
-func (k *faultyKeys) NonExportableBackend(ctx context.Context, algorithm string) (string, string, error) {
-	backend, full, err := k.Service.NonExportableBackend(ctx, algorithm)
+func (k *faultyKeys) NonExportableBackend(ctx context.Context, tenantID, algorithm string) (string, string, error) {
+	backend, full, err := k.Service.NonExportableBackend(ctx, tenantID, algorithm)
 	if err == nil && k.deferred {
-		err = kms.ErrKeyDeletionDeferred
+		return "", "", kms.ErrKeyDeletionDeferred
 	}
 	return backend, full, err
 }
@@ -326,7 +328,13 @@ func (k *faultyKeys) DeleteNonExportableCAKey(ctx context.Context, tenantID, caI
 	if k.deleteErr != nil {
 		return k.deleteErr
 	}
-	return k.Service.DeleteNonExportableCAKey(ctx, tenantID, caID, backend, algorithm)
+	if err := k.Service.DeleteNonExportableCAKey(ctx, tenantID, caID, backend, algorithm); err != nil {
+		return err
+	}
+	if k.deferred {
+		return kms.ErrKeyDeletionDeferred
+	}
+	return k.deletedErr
 }
 
 func (k *faultyKeys) DeleteCA(ctx context.Context, tenantID, caID string) error {
@@ -1364,8 +1372,8 @@ func TestDeleteTenant_NotMarked(t *testing.T) {
 	}
 }
 
-// A deletion that fails lifts its mark, and only its own; the mark of one
-// whose service stopped ends by itself.
+// A deletion that fails lifts its hold, and only its own. The hold of one whose
+// service stopped stays until the tenant is deleted.
 func TestDeleteTenant_FailedLiftsItsMark(t *testing.T) {
 	ctx := platformCtx()
 	errDown := errors.New("tenant deletion down")
@@ -1376,7 +1384,7 @@ func TestDeleteTenant_FailedLiftsItsMark(t *testing.T) {
 			deleteTenant := deleter(svc, tenants)
 			tenants.deleteErr = errDown
 			require.ErrorContains(t, deleteTenant(ctx, inspectedTenant), errDown.Error())
-			assert.Nil(t, tenantRecord(t, svc, inspectedTenant).InspectionClosedUntil)
+			assert.Empty(t, tenantRecord(t, svc, inspectedTenant).InspectionHolds)
 			_, err := svc.CreateInspectionCA(ctx, inspectedTenant, CreateInspectionCARequest{CommonName: "x"})
 			require.NoError(t, err, "the tenant lives on")
 			require.NoError(t, svc.DestroyInspectionCA(ctx, inspectedTenant))
@@ -1389,15 +1397,12 @@ func TestDeleteTenant_FailedLiftsItsMark(t *testing.T) {
 			_, err = svc.CreateInspectionCA(ctx, inspectedTenant, CreateInspectionCARequest{CommonName: "x"})
 			require.ErrorIs(t, err, ErrTenantDeleted)
 
-			// That replica stops there. Its mark has an end.
-			_, err = svc.updateTenantRecord(ctx, inspectedTenant, nil, func(tenant *entities.Tenant) error {
-				ended := tenant.InspectionClosedUntil.Add(-inspectionClosedFor)
-				tenant.InspectionClosedUntil = &ended
-				return nil
-			})
-			require.NoError(t, err)
-			_, err = svc.CreateInspectionCA(ctx, inspectedTenant, CreateInspectionCARequest{CommonName: "x"})
-			require.NoError(t, err)
+			assert.Len(t, tenantRecord(t, svc, inspectedTenant).InspectionHolds, 1)
+
+			// That replica stops there. Deleting the tenant again finishes.
+			tenants.beforeDelete, tenants.deleteErr = nil, nil
+			require.NoError(t, deleteTenant(ctx, inspectedTenant))
+			assert.NotContains(t, tenants.tenants, inspectedTenant)
 		})
 	}
 }
@@ -1410,7 +1415,8 @@ func TestUnexpiredInspectionCAs(t *testing.T) {
 }
 
 // A backend whose deletions are not final is refused before anything is
-// written. An authority made there before is still bound and destroyed.
+// written. An authority made there before stays recorded as revoked, since its
+// key is not yet gone for good.
 func TestInspectionCA_BackendDefersDeletion(t *testing.T) {
 	ctx := callerCtx(inspectedTenant)
 	f := newInspectionFixture(t)
@@ -1431,6 +1437,11 @@ func TestInspectionCA_BackendDefersDeletion(t *testing.T) {
 	require.NoError(t, err)
 	oldRecord(t, svc, inspectedTenant)
 	keys.deferred = true
-	require.NoError(t, svc.DestroyInspectionCA(ctx, inspectedTenant))
-	assert.Zero(t, f.keyCount(t))
+	for range 2 {
+		require.ErrorIs(t, svc.DestroyInspectionCA(ctx, inspectedTenant), kms.ErrKeyDeletionDeferred)
+		assert.Zero(t, f.keyCount(t))
+		kept := tenantRecord(t, svc, inspectedTenant).InspectionCA
+		require.NotNil(t, kept)
+		assert.Equal(t, "revoked", string(kept.Status))
+	}
 }

@@ -199,7 +199,7 @@ func TestDeleteNonExportableCAKey_Confirmed(t *testing.T) {
 				require.NoError(t, err)
 				return len(keys)
 			}
-			at, full, err := svc.NonExportableBackend(ctx, algorithm)
+			at, full, err := svc.NonExportableBackend(ctx, "acme", algorithm)
 			require.NoError(t, err)
 			assert.Equal(t, softwareIdentity, at)
 			_, err = svc.CreateNonExportableCAKey(ctx, "acme", inspectionID, at, full)
@@ -239,11 +239,11 @@ func TestNonExportableBackend_Undeclared(t *testing.T) {
 		declared:         types.KeyAlgorithms{ECDSACurves: []string{"P-384"}, RSAKeySizes: []int{3072}},
 	})
 	for _, algorithm := range []string{"ECDSA-P384", "RSA-3072"} {
-		_, _, err := svc.NonExportableBackend(ctx, algorithm)
+		_, _, err := svc.NonExportableBackend(ctx, "acme", algorithm)
 		require.NoError(t, err, algorithm)
 	}
 	for _, algorithm := range []string{"", "ECDSA-P521", "RSA-2048", "Ed25519"} {
-		_, _, err := svc.NonExportableBackend(ctx, algorithm)
+		_, _, err := svc.NonExportableBackend(ctx, "acme", algorithm)
 		require.ErrorIs(t, err, kms.ErrInvalidInput, "algorithm %q", algorithm)
 	}
 }
@@ -287,16 +287,16 @@ type deferredProvider struct {
 func (p deferredProvider) Type() types.BackendType { return p.at }
 
 // A backend whose deletion is not final gets no such key. One that has a key
-// from before is still named, and still asked to delete it.
+// from before is asked to delete it, and no answer of it, not even that it
+// shows the key no longer, is taken for the end of the key.
 func TestNonExportableBackend_DeletionDeferred(t *testing.T) {
 	for _, at := range []types.BackendType{types.BackendTypeAWSKMS, types.BackendTypeGCPKMS, types.BackendTypeAzureKV} {
 		t.Run(string(at), func(t *testing.T) {
 			ctx := context.Background()
 			svc, base := serviceOver(t, deferredProvider{declaredProvider: declaredProvider{KeyProvider: softwareProvider(t)}, at: at})
-			identity, full, err := svc.NonExportableBackend(ctx, "")
+			identity, full := string(at), "ECDSA-P-256"
+			_, _, err := svc.NonExportableBackend(ctx, "acme", "")
 			require.ErrorIs(t, err, kms.ErrKeyDeletionDeferred)
-			assert.Equal(t, string(at), identity)
-			assert.Equal(t, "ECDSA-P-256", full)
 			_, err = svc.CreateNonExportableCAKey(ctx, "acme", inspectionID, identity, full)
 			require.ErrorIs(t, err, kms.ErrKeyDeletionDeferred)
 			keys, err := base.ListKeys(ctx)
@@ -312,10 +312,12 @@ func TestNonExportableBackend_DeletionDeferred(t *testing.T) {
 			keys, err = base.ListKeys(ctx)
 			require.NoError(t, err)
 			require.Len(t, keys, 1)
-			require.NoError(t, svc.DeleteNonExportableCAKey(ctx, "acme", inspectionID, identity, full))
-			keys, err = base.ListKeys(ctx)
-			require.NoError(t, err)
-			assert.Empty(t, keys)
+			for range 2 {
+				require.ErrorIs(t, svc.DeleteNonExportableCAKey(ctx, "acme", inspectionID, identity, full), kms.ErrKeyDeletionDeferred)
+				keys, err = base.ListKeys(ctx)
+				require.NoError(t, err)
+				assert.Empty(t, keys, "the deletion was asked for")
+			}
 		})
 	}
 }
@@ -409,19 +411,123 @@ func TestNonExportableBackend_DeviceCurves(t *testing.T) {
 
 	p.device = curveDevice{curves: []string{"NIST P-256", "BN P-256"}}
 	for _, algorithm := range []string{"", "RSA-2048"} {
-		_, _, err := svc.NonExportableBackend(ctx, algorithm)
+		_, _, err := svc.NonExportableBackend(ctx, "acme", algorithm)
 		require.NoError(t, err, "algorithm %q", algorithm)
 	}
-	_, _, err := svc.NonExportableBackend(ctx, "ECDSA-P384")
+	_, _, err := svc.NonExportableBackend(ctx, "acme", "ECDSA-P384")
 	require.ErrorIs(t, err, kms.ErrInvalidInput)
 
 	p.device = curveDevice{err: errDevice}
-	_, _, err = svc.NonExportableBackend(ctx, "ECDSA-P384")
+	_, _, err = svc.NonExportableBackend(ctx, "acme", "ECDSA-P384")
 	require.ErrorIs(t, err, errDevice)
 	require.NotErrorIs(t, err, kms.ErrInvalidInput)
 
 	p.device = nil
-	_, _, err = svc.NonExportableBackend(ctx, "ECDSA-P384")
+	_, _, err = svc.NonExportableBackend(ctx, "acme", "ECDSA-P384")
+	require.ErrorIs(t, err, ErrBackendUnavailable)
+}
+
+// tenantBoundTPM is a tpmLike that makes the keys of each tenant in a TPM of
+// the tenant's own.
+type tenantBoundTPM struct{ *tpmLike }
+
+func (tenantBoundTPM) TenantBoundSealing() bool { return true }
+
+// tenantTPMBackend offers the TPMs of its tenants beside the backend.
+type tenantTPMBackend struct {
+	xkms.Backend
+	open func(tenantID string) (pkgtpm2.TrustedPlatformModule, func() error, error)
+}
+
+func (b tenantTPMBackend) TenantTPM(_ context.Context, tenantID string) (pkgtpm2.TrustedPlatformModule, func() error, error) {
+	return b.open(tenantID)
+}
+
+// The key of a tenant with a TPM of its own is made there, so that one's curves
+// count, whichever the host's TPM has.
+func TestNonExportableBackend_TenantTPMCurves(t *testing.T) {
+	ctx := context.Background()
+	errOpen, errClose, errCurves := errors.New("scope"), errors.New("close"), errors.New("curves")
+	p256, p384 := []string{"NIST P-256"}, []string{"NIST P-384"}
+	for name, tc := range map[string]struct {
+		host     []string
+		own      pkgtpm2.TrustedPlatformModule
+		openErr  error
+		closeErr error
+		want     error
+		released int
+	}{
+		"tenant's alone has the curve": {host: p256, own: curveDevice{curves: p384}, released: 1},
+		"host's alone has the curve":   {host: p384, own: curveDevice{curves: p256}, want: kms.ErrInvalidInput, released: 1},
+		"tenant's does not answer":     {host: p384, own: curveDevice{err: errCurves}, want: errCurves, released: 1},
+		"tenant's cannot be opened":    {host: p384, openErr: errOpen, want: errOpen},
+		"tenant's cannot be closed":    {host: p384, own: curveDevice{curves: p384}, closeErr: errClose, want: errClose, released: 1},
+		"tenant's is not offered":      {host: p256},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newTPMLike(t)
+			p.device = curveDevice{curves: tc.host}
+			_, base := serviceOver(t, tenantBoundTPM{p})
+			released := 0
+			svc := NewForBackend(tenantTPMBackend{Backend: base, open: func(tenantID string) (pkgtpm2.TrustedPlatformModule, func() error, error) {
+				assert.Equal(t, "acme", tenantID)
+				return tc.own, func() error { released++; return tc.closeErr }, tc.openErr
+			}})
+			_, full, err := svc.NonExportableBackend(ctx, "acme", "ECDSA-P384")
+			assert.Equal(t, tc.released, released)
+			if tc.want != nil {
+				require.ErrorIs(t, err, tc.want)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, "ECDSA-P-384", full)
+		})
+	}
+
+	p := newTPMLike(t)
+	p.device = curveDevice{curves: p256}
+	svc, _ := serviceOver(t, tenantBoundTPM{p})
+	_, _, err := svc.NonExportableBackend(ctx, "acme", "ECDSA-P384")
+	require.NoError(t, err, "the host's TPM does not answer for the tenant's")
+}
+
+// A key is found and named whatever the backend declares to generate today,
+// with the identity of the backend it was read from, and from one view of it.
+func TestHeldKey(t *testing.T) {
+	ctx := context.Background()
+	p := declaredProvider{KeyProvider: softwareProvider(t)}
+	first, base := serviceOver(t, p)
+	made := map[string]crypto.PublicKey{}
+	for i, algorithm := range []string{"ECDSA-P-384", "RSA-3072", "Ed25519"} {
+		signer, err := first.CreateNonExportableCAKey(ctx, "acme", fmt.Sprintf("%s%d", inspectionID, i), softwareIdentity, algorithm)
+		require.NoError(t, err)
+		made[algorithm] = signer.Public()
+	}
+	_, today := serviceOver(t, limitedProvider{declaredProvider: p, declared: types.KeyAlgorithms{RSAKeySizes: []int{2048}}})
+	_, other := serviceOver(t, declaredProvider{KeyProvider: softwareProvider(t)})
+	views := 0
+	svc := New(func() (xkms.Backend, error) {
+		views++
+		if views%2 == 0 {
+			return other, nil
+		}
+		return today, nil
+	})
+	for i, algorithm := range []string{"ECDSA-P-384", "RSA-3072", "Ed25519"} {
+		views = 0
+		held, err := svc.HeldKey(ctx, "acme", fmt.Sprintf("%s%d", inspectionID, i))
+		require.NoError(t, err)
+		assert.Equal(t, softwareIdentity, held.Backend)
+		assert.Equal(t, algorithm, held.Algorithm)
+		assert.Equal(t, made[algorithm], held.Public)
+		assert.Equal(t, 1, views, "the key and its backend come from one view")
+	}
+
+	_, err := NewForBackend(base).HeldKey(ctx, "globex", inspectionID+"0")
+	require.ErrorIs(t, err, kms.ErrKeyNotFound, "another tenant's key")
+	_, err = NewForBackend(base).HeldKey(ctx, "", inspectionID)
+	require.ErrorIs(t, err, kms.ErrInvalidInput)
+	_, err = New(nil).HeldKey(ctx, "acme", inspectionID)
 	require.ErrorIs(t, err, ErrBackendUnavailable)
 }
 
@@ -441,10 +547,11 @@ func TestCreateNonExportableCAKey_NotMadeByDevice(t *testing.T) {
 		err     error
 		lacking bool
 	}{
-		"algorithm":     {backend.ErrInvalidAlgorithm, true},
-		"TPM algorithm": {pkgtpm2.ErrAlgorithmNotSupported, true},
-		"TPM curve":     {fmt.Errorf("create: %w", gotpm.TPMRCCurve), true},
-		"device failed": {errors.New("device did not answer"), false},
+		"algorithm":          {backend.ErrInvalidAlgorithm, true},
+		"TPM algorithm":      {pkgtpm2.ErrAlgorithmNotSupported, true},
+		"TPM curve":          {fmt.Errorf("create: %w", gotpm.TPMRCCurve), true},
+		"TPM lists no curve": {fmt.Errorf("create: %w", pkgtpm2.ErrCurveNotSupported), true},
+		"device failed":      {errors.New("device did not answer"), false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			svc, _ := serviceOver(t, failingProvider{declaredProvider: declaredProvider{KeyProvider: softwareProvider(t)}, err: tc.err})

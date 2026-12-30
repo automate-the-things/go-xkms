@@ -154,9 +154,18 @@ func KeyName(tenantID, caID string) string {
 // backend beside it for listing.
 type tenantView struct {
 	*xkms.TenantScopedBackend
+	keyedBackend
+	tenantID string
+}
+
+// keyedBackend is the key backend as one call to the resolver answered it.
+type keyedBackend struct {
 	base     xkms.Backend
 	identity string
-	tenantID string
+	// tenantTPM opens the TPM 2.0 that makes the keys of a tenant, with the
+	// function that closes it; it returns nil, nil when tenants have none of
+	// their own. Nil means that the resolver's backend does not say.
+	tenantTPM func(ctx context.Context, tenantID string) (pkgtpm2.TrustedPlatformModule, func() error, error)
 }
 
 // listKeys lists the backend's keys unscoped. The tenant-scoped list keeps
@@ -171,23 +180,29 @@ func (s *Service) tenant(tenantID, caID string) (*tenantView, error) {
 	if tenantID == "" || caID == "" {
 		return nil, fmt.Errorf("%w: tenant and CA identifier are required", kms.ErrInvalidInput)
 	}
-	base, identity, err := s.keyedBackend()
+	keyed, err := s.keyedBackend()
 	if err != nil {
 		return nil, err
 	}
-	return &tenantView{TenantScopedBackend: xkms.NewTenantScopedBackend(base, tenantID), base: base, identity: identity, tenantID: tenantID}, nil
+	return &tenantView{TenantScopedBackend: xkms.NewTenantScopedBackend(keyed.base, tenantID), keyedBackend: keyed, tenantID: tenantID}, nil
 }
 
 // keyedBackend resolves the key backend, which must hold a key per name, and
 // its identity: the type of the backend and, when the resolver's backend
 // carries one, the name it is configured under.
-func (s *Service) keyedBackend() (base xkms.Backend, identity string, err error) {
+func (s *Service) keyedBackend() (keyedBackend, error) {
 	if s == nil || s.resolve == nil {
-		return nil, "", ErrBackendUnavailable
+		return keyedBackend{}, ErrBackendUnavailable
 	}
-	base, err = s.resolve()
+	base, err := s.resolve()
 	if err != nil {
-		return nil, "", err
+		return keyedBackend{}, err
+	}
+	var keyed keyedBackend
+	if own, ok := base.(interface {
+		TenantTPM(ctx context.Context, tenantID string) (pkgtpm2.TrustedPlatformModule, func() error, error)
+	}); ok {
+		keyed.tenantTPM = own.TenantTPM
 	}
 	name := ""
 	if named, ok := base.(interface {
@@ -196,20 +211,20 @@ func (s *Service) keyedBackend() (base xkms.Backend, identity string, err error)
 		name, base = named.NamedKeyBackend()
 	}
 	if base == nil {
-		return nil, "", ErrBackendUnavailable
+		return keyedBackend{}, ErrBackendUnavailable
 	}
 	// One key per CA needs a backend that stores a key per name. A backend
 	// with a fixed slot (a PIV token configured with a slot) puts every key
 	// in that slot, so an intermediate's generate would overwrite the root
 	// or another tenant's CA key; the login CA factory refuses it the same.
 	if keyslot.Fixed(base.KeyProvider()) {
-		return nil, "", ErrFixedSlot
+		return keyedBackend{}, ErrFixedSlot
 	}
-	identity = string(base.Type())
+	keyed.base, keyed.identity = base, string(base.Type())
 	if name != "" {
-		identity += ":" + name
+		keyed.identity += ":" + name
 	}
-	return base, identity, nil
+	return keyed, nil
 }
 
 func genAttrs(b *xkms.TenantScopedBackend, name string, spec keySpec) (*types.KeyAttributes, error) {
@@ -394,17 +409,39 @@ type tpmProvider interface {
 	KeyBackend() store.KeyBackend
 }
 
-// deviceMakes reports whether the device behind base makes keys of spec, which
-// the backend declares. A TPM 2.0 is asked for its curves: the backend declares
-// those it can use, and a device need not have them all. RSA with 2048 bits,
-// the one size it declares, every TPM has. The device of another backend is
-// not asked; it answers when the key is made.
-func deviceMakes(base xkms.Backend, spec keySpec) (bool, error) {
-	p, ok := base.KeyProvider().(tpmProvider)
+// deviceMakes reports whether the device that would make a key of tenantID in
+// keyed makes keys of spec, which the backend declares. A TPM 2.0 is asked for
+// its curves: the backend declares those it can use, and a device need not have
+// them all. RSA with 2048 bits, the one size it declares, every TPM has. The
+// tenant's own TPM is asked where it has one: its curves are not the host's. A
+// backend that makes tenant keys in TPMs of their own and does not offer them
+// here is not asked, and neither is the device of another backend; it answers
+// when the key is made (notMadeByDevice).
+func deviceMakes(ctx context.Context, keyed keyedBackend, tenantID string, spec keySpec) (makes bool, err error) {
+	provider := keyed.base.KeyProvider()
+	p, ok := provider.(tpmProvider)
 	if !ok || spec.alg != x509.ECDSA {
 		return true, nil
 	}
 	device := p.TPM()
+	if bound, ok := provider.(xkms.TenantBoundSealer); ok && bound.TenantBoundSealing() {
+		if keyed.tenantTPM == nil {
+			return true, nil
+		}
+		own, release, openErr := keyed.tenantTPM(ctx, tenantID)
+		if openErr != nil {
+			return false, fmt.Errorf("backendkms: open the TPM of tenant %s: %w", tenantID, openErr)
+		}
+		if own == nil {
+			return true, nil
+		}
+		defer func() {
+			if closeErr := release(); closeErr != nil {
+				makes, err = false, errors.Join(err, fmt.Errorf("backendkms: close the TPM of tenant %s: %w", tenantID, closeErr))
+			}
+		}()
+		device = own
+	}
 	if device == nil {
 		return false, ErrBackendUnavailable
 	}
@@ -418,31 +455,36 @@ func deviceMakes(base xkms.Backend, spec keySpec) (bool, error) {
 // NonExportableBackend returns the identity of the key backend and the full
 // name of algorithm. It refuses a backend that is known to export its keys or
 // that has a fixed key slot, and an algorithm the backend does not declare
-// (types.Capabilities.KeyAlgorithms) or its device does not have
-// (deviceMakes). A backend whose deletions are not final is refused too, with
-// kms.ErrKeyDeletionDeferred beside its identity. A backend that reports the custody of
-// its keys is asked of the key itself, by CreateNonExportableCAKey.
-func (s *Service) NonExportableBackend(_ context.Context, algorithm string) (backend, keyAlgorithm string, err error) {
+// (types.Capabilities.KeyAlgorithms) or the device that would make the
+// tenant's key does not have (deviceMakes). A backend whose deletions are not
+// final is refused too, with kms.ErrKeyDeletionDeferred. A backend that reports
+// the custody of its keys is asked of the key itself, by
+// CreateNonExportableCAKey.
+func (s *Service) NonExportableBackend(ctx context.Context, tenantID, algorithm string) (backend, keyAlgorithm string, err error) {
 	spec, err := parseAlgorithm(algorithm)
 	if err != nil {
 		return "", "", err
 	}
-	base, identity, err := s.keyedBackend()
+	keyed, err := s.keyedBackend()
 	if err != nil {
 		return "", "", err
 	}
+	base, identity := keyed.base, keyed.identity
 	if _, err := custodyReporter(base); err != nil {
 		return "", "", err
 	}
 	if !spec.declaredIn(base.KeyProvider().Capabilities().KeyAlgorithms) {
 		return "", "", fmt.Errorf("%w: key backend %s makes no %s key", kms.ErrInvalidInput, identity, spec)
 	}
-	if makes, err := deviceMakes(base, spec); err != nil {
+	if makes, err := deviceMakes(ctx, keyed, tenantID, spec); err != nil {
 		return "", "", err
 	} else if !makes {
 		return "", "", fmt.Errorf("%w: the device of key backend %s makes no %s key", kms.ErrInvalidInput, identity, spec)
 	}
-	return identity, spec.String(), deletionDeferred(base)
+	if err := deletionDeferred(base); err != nil {
+		return "", "", err
+	}
+	return identity, spec.String(), nil
 }
 
 // CreateNonExportableCAKey generates the signing key of a tenant CA whose key
@@ -486,11 +528,14 @@ func (s *Service) CreateNonExportableCAKey(ctx context.Context, tenantID, caID, 
 // behind the backend lacks the algorithm, its size or curve. A backend that
 // fails without saying so (PKCS#11) is not recognised.
 func notMadeByDevice(err error) bool {
-	return errors.Is(err, backend.ErrInvalidAlgorithm) || errors.Is(err, pkgtpm2.ErrAlgorithmNotSupported) || errors.Is(err, gotpm.TPMRCCurve)
+	return errors.Is(err, backend.ErrInvalidAlgorithm) || errors.Is(err, pkgtpm2.ErrAlgorithmNotSupported) || errors.Is(err, pkgtpm2.ErrCurveNotSupported) || errors.Is(err, gotpm.TPMRCCurve)
 }
 
 // DeleteNonExportableCAKey deletes the key CreateNonExportableCAKey made with
-// the same arguments, and a certificate stored under its name.
+// the same arguments, and a certificate stored under its name. A backend whose
+// deletions are not final (deletionDeferred) is asked for the deletion and the
+// answer is an error wrapping kms.ErrKeyDeletionDeferred, also when it no
+// longer shows the key: it may still be recovered there.
 func (s *Service) DeleteNonExportableCAKey(ctx context.Context, tenantID, caID, backend, algorithm string) error {
 	spec, err := parseAlgorithm(algorithm)
 	if err != nil {
@@ -503,7 +548,45 @@ func (s *Service) DeleteNonExportableCAKey(ctx context.Context, tenantID, caID, 
 	if err := deleteStoredCert(ctx, b, tenantID, caID); err != nil {
 		return err
 	}
-	return deleteConfirmed(ctx, b, tenantID, caID, spec)
+	if err := deleteConfirmed(ctx, b, tenantID, caID, spec); err != nil {
+		return err
+	}
+	if err := deletionDeferred(b.base); err != nil {
+		return fmt.Errorf("backendkms: the deletion of tenant %s CA %s key was asked for, not confirmed: %w", tenantID, caID, err)
+	}
+	return nil
+}
+
+// HeldKey returns the key of a tenant CA with the identity of the backend that
+// holds it, both from one view of the key backend.
+func (s *Service) HeldKey(ctx context.Context, tenantID, caID string) (kms.HeldKey, error) {
+	b, err := s.tenant(tenantID, caID)
+	if err != nil {
+		return kms.HeldKey{}, err
+	}
+	signer, err := signerIn(ctx, b, tenantID, caID)
+	if err != nil {
+		return kms.HeldKey{}, err
+	}
+	public := signer.Public()
+	spec, err := specOf(public)
+	if err != nil {
+		return kms.HeldKey{}, fmt.Errorf("backendkms: tenant %s CA %s: %w", tenantID, caID, err)
+	}
+	return kms.HeldKey{Backend: b.identity, Algorithm: spec.String(), Public: public}, nil
+}
+
+// specOf returns the algorithm of public, with its size or curve.
+func specOf(public crypto.PublicKey) (keySpec, error) {
+	switch public := public.(type) {
+	case *ecdsa.PublicKey:
+		return keySpec{alg: x509.ECDSA, curve: public.Curve}, nil
+	case *rsa.PublicKey:
+		return keySpec{alg: x509.RSA, rsaBits: public.N.BitLen()}, nil
+	case ed25519.PublicKey:
+		return keySpec{alg: x509.Ed25519}, nil
+	}
+	return keySpec{}, fmt.Errorf("%w: key of type %T", kms.ErrInvalidInput, public)
 }
 
 // deleteStoredCert deletes the certificate stored under the name of a tenant
@@ -780,6 +863,11 @@ func (s *Service) backendSigner(ctx context.Context, tenantID, caID string) (cry
 	if err != nil {
 		return nil, err
 	}
+	return signerIn(ctx, b, tenantID, caID)
+}
+
+// signerIn is backendSigner in the view b.
+func signerIn(ctx context.Context, b *tenantView, tenantID, caID string) (crypto.Signer, error) {
 	attrs, err := findKey(ctx, b, KeyName(tenantID, caID))
 	if err != nil {
 		return nil, err
