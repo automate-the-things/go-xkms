@@ -33,8 +33,10 @@ import (
 // The TPM of pkg/tpm2 is a device of the backend as it is.
 var _ TPMDevice = (*tpm2.TPM2)(nil)
 
-// openSimulatorTPM provisions the TPM simulator.
-func openSimulatorTPM(t *testing.T) tpm2.TrustedPlatformModule {
+// openSimulatorTPM provisions the TPM simulator. The attestation key's
+// certificate is kept at the NV index certHandle, or in the certificate store
+// when it is 0.
+func openSimulatorTPM(t *testing.T, certHandle uint32) tpm2.TrustedPlatformModule {
 	t.Helper()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	sim, err := tpm2.OpenSimulator()
@@ -58,6 +60,9 @@ func openSimulatorTPM(t *testing.T) tpm2.TrustedPlatformModule {
 	config := tpm2.DefaultConfig
 	config.UseSimulator = false // the transport is supplied explicitly
 	config.Device = ""
+	iak := *config.IAK
+	iak.CertHandle = certHandle
+	config.IAK = &iak
 	tpm, err := tpm2.NewTPM2(&tpm2.Params{
 		Config:    &config,
 		Logger:    logger,
@@ -88,7 +93,13 @@ func openSimulatorTPM(t *testing.T) tpm2.TrustedPlatformModule {
 // value follows each extend, and the evidence verifies under the TPM's
 // attestation key with the nonce and the read value bound to it.
 func TestTPMSimulator_ExtendReadEvidence(t *testing.T) {
-	tpm := openSimulatorTPM(t)
+	for name, certHandle := range map[string]uint32{"certificate in the store": 0, "certificate in NV": 0x01C90110} {
+		t.Run(name, func(t *testing.T) { extendReadEvidence(t, openSimulatorTPM(t, certHandle)) })
+	}
+}
+
+func extendReadEvidence(t *testing.T, tpm tpm2.TrustedPlatformModule) {
+	t.Helper()
 	backend, err := NewTPMBackend(TPMConfig{Device: tpm, PCR: 14, AlsoQuoted: []uint{0, 7}})
 	if err != nil {
 		t.Fatalf("NewTPMBackend: %v", err)
@@ -138,6 +149,22 @@ func TestTPMSimulator_ExtendReadEvidence(t *testing.T) {
 	if _, err := evidence.VerifyQuote(in); err != nil {
 		t.Fatalf("VerifyQuote: %v", err)
 	}
+	if ev.Index == nil || *ev.Index != 14 || len(ev.Certificates) != 0 {
+		t.Fatalf("Index = %v, %d certificates, want 14 and none before enrolment", ev.Index, len(ev.Certificates))
+	}
+
+	cert := certify(t, iak)
+	if err := tpm.ProvisionIAKCert(nil, cert); err != nil {
+		t.Fatalf("ProvisionIAKCert: %v", err)
+	}
+	enrolled, err := reg.Evidence(t.Context(), nonce)
+	if err != nil {
+		t.Fatalf("Evidence after enrolment: %v", err)
+	}
+	if len(enrolled.Certificates) != 1 || !bytes.Equal(enrolled.Certificates[0], cert.Raw) {
+		t.Fatalf("Certificates = %x, want the attestation key's", enrolled.Certificates)
+	}
+
 	ev.Values[14] = make([]byte, 32)
 	if _, err := evidence.VerifyQuote(in); !errors.Is(err, evidence.ErrForged) {
 		t.Fatalf("VerifyQuote with another value = %v, want ErrForged", err)

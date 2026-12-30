@@ -17,11 +17,17 @@ import (
 	"bytes"
 	"context"
 	"crypto"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
 	"errors"
+	"fmt"
+	"math/big"
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	gotpm "github.com/google/go-tpm/tpm2"
 
@@ -36,7 +42,10 @@ type fakeTPM struct {
 	pcrs  [24][32]byte
 	attrs *types.KeyAttributes
 
-	attrsErr, extendErr, readErr, quoteErr error
+	// cert is the attestation key's certificate; nil is a key without one.
+	cert *x509.Certificate
+
+	attrsErr, extendErr, readErr, quoteErr, certErr error
 	// banks replaces the banks ReadPCRs returns.
 	banks []tpm2.PCRBank
 	// race is how many quotes lose a race with another process's extend.
@@ -59,6 +68,49 @@ func newFakeTPM() *fakeTPM {
 }
 
 func (f *fakeTPM) IAKAttributes() (*types.KeyAttributes, error) { return f.attrs, f.attrsErr }
+
+func (f *fakeTPM) IAKCertificate() (*x509.Certificate, error) {
+	if f.certErr != nil {
+		return nil, f.certErr
+	}
+	if f.cert == nil {
+		return nil, tpm2.ErrIAKCertNotFound
+	}
+	return f.cert, nil
+}
+
+// certify returns a certificate over key.
+func certify(t *testing.T, key crypto.PublicKey) *x509.Certificate {
+	t.Helper()
+	_, issuer, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), NotAfter: time.Now().Add(time.Hour)}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, key, issuer)
+	if err != nil {
+		t.Fatalf("CreateCertificate: %v", err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatalf("ParseCertificate: %v", err)
+	}
+	return cert
+}
+
+// enrol gives the fake an attestation key and returns a certificate over it.
+func (f *fakeTPM) enrol(t *testing.T) *x509.Certificate {
+	t.Helper()
+	key, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	if f.attrs.TPMAttributes.PublicKeyBytes, err = x509.MarshalPKIXPublicKey(key); err != nil {
+		t.Fatalf("MarshalPKIXPublicKey: %v", err)
+	}
+	f.cert = certify(t, key)
+	return f.cert
+}
 
 func (f *fakeTPM) extend(pcr int, data []byte) {
 	digest := sha256.Sum256(data)
@@ -294,6 +346,72 @@ func TestTPM_EvidenceCarriesTheQuotedValues(t *testing.T) {
 	}
 	if string(ev.Signature) != "signature" || string(ev.EventLog) != "log" {
 		t.Fatalf("signature %q, event log %q", ev.Signature, ev.EventLog)
+	}
+	if ev.Index == nil || *ev.Index != 14 {
+		t.Fatalf("Index = %v, want 14, the register among the quoted PCRs", ev.Index)
+	}
+}
+
+func TestTPM_EvidenceCarriesTheKeysCertificate(t *testing.T) {
+	f := newFakeTPM()
+	reg := openFake(t, f)
+	// A certificate issued after the register was opened is carried.
+	cert := f.enrol(t)
+	ev, err := reg.Evidence(t.Context(), []byte("nonce"))
+	if err != nil {
+		t.Fatalf("Evidence: %v", err)
+	}
+	if len(ev.Certificates) != 1 || !bytes.Equal(ev.Certificates[0], cert.Raw) {
+		t.Fatalf("Certificates = %x, want the attestation key's", ev.Certificates)
+	}
+}
+
+func TestTPM_EvidenceOfAKeyWithoutACertificate(t *testing.T) {
+	for name, certErr := range map[string]error{
+		"not issued":       tpm2.ErrIAKCertNotFound,
+		"no store":         tpm2.ErrCertStoreNotConfigured,
+		"NV index unknown": fmt.Errorf("read public: %w", gotpm.TPMRCHandle),
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeTPM()
+			f.certErr = certErr
+			ev, err := openFake(t, f).Evidence(t.Context(), []byte("nonce"))
+			if err != nil {
+				t.Fatalf("Evidence: %v", err)
+			}
+			if len(ev.Certificates) != 0 {
+				t.Fatalf("Certificates = %x, want none", ev.Certificates)
+			}
+		})
+	}
+}
+
+func TestTPM_EvidenceCertificateRefusals(t *testing.T) {
+	for name, tc := range map[string]struct {
+		set  func(*testing.T, *fakeTPM)
+		want error
+	}{
+		"certificate unreadable": {func(_ *testing.T, f *fakeTPM) { f.certErr = errFault }, errFault},
+		"certificate of another key": {func(t *testing.T, f *fakeTPM) {
+			other := f.enrol(t)
+			f.enrol(t)
+			f.cert = other
+		}, ErrEvidence},
+		"key unreadable":     {func(_ *testing.T, f *fakeTPM) { f.attrsErr = errFault }, errFault},
+		"no key":             {func(_ *testing.T, f *fakeTPM) { f.attrs = nil }, ErrDevice},
+		"key does not parse": {func(_ *testing.T, f *fakeTPM) { f.attrs.TPMAttributes.PublicKeyBytes = nil }, ErrDevice},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeTPM()
+			f.enrol(t)
+			reg := openFake(t, f)
+			tc.set(t, f)
+			ev, err := reg.Evidence(t.Context(), []byte("nonce"))
+			requireRefusal(t, err, ClassTPM, tc.want)
+			if ev != nil {
+				t.Fatal("refused evidence was returned")
+			}
+		})
 	}
 }
 
