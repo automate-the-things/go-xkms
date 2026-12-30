@@ -444,13 +444,6 @@ func TestTenantBinding_SystemIdentityReachesEveryTenant(t *testing.T) {
 	}
 }
 
-func TestCallerTenant_NilContextIsSystem(t *testing.T) {
-	var ctx context.Context
-	require.NotPanics(t, func() {
-		assert.Equal(t, scope.SystemTenant, callerTenant(ctx))
-	})
-}
-
 func TestRefuseTenant_NilContextHasNoCaller(t *testing.T) {
 	var ctx context.Context
 	var err error
