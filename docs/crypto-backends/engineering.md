@@ -689,7 +689,9 @@ Every backend has two configuration surfaces. The first is the `xkmsd` YAML
 section `backends.<name>`: `config.BackendsConfig` (`pkg/config/config.go:1167`),
 mapped onto the package `Config` by `pkg/server/backend_<name>.go`. The second
 is the SDK map `AutoConfig.BackendConfigs[<name>]`, read by the factory in
-`pkg/xkms/register_<name>.go`. The two do not expose the same keys. Every
+`pkg/xkms/register_<name>.go`. A factory takes the keys of the `xkmsd` section
+under the same names, and some more; see
+[Factory settings](#factory-settings). Every
 package `Config` has a `Validate` that its constructor calls first.
 
 A field typed `*types.SecretValue` (AWS `secret_key`, Azure `client_secret`,
@@ -715,12 +717,42 @@ no certificate to it; the keystore saves certificates elsewhere, see
   `storage.Backend` fails with `ErrInvalidBackendConfigValue` (`cloudStorage`
   in `pkg/xkms/register_cloud.go`).
 
+#### Factory settings
+
+A factory given the keys of an `xkmsd` section builds the package `Config` that
+`xkmsd` builds from it (`TestBuiltinFactories_ReadXkmsdBlockKeys`). The rules
+are the same for all nine (`pkg/xkms/register_settings.go`):
+
+- A number may have any type a decoded YAML or JSON document gives it. A value
+  of another type fails with `ErrInvalidBackendConfigValue`, which names the
+  setting. A setting that is absent or null has its default.
+- A key the factory does not know is ignored. `enabled` is one: a host that
+  calls the factory has decided that. `path` (software, pkcs8), and `vtpm` and
+  `reference_signer` (tpm2), are the host's to act on.
+- **Secrets.** `pin` and `so_pin` (pkcs11), `secret_key` and `session_token`
+  (awskms), `client_secret` (azurekv) and `token` (vault) are taken only as a
+  `*types.SecretValue`. A plain string is refused, and the error does not show
+  it. The host owns the value and clears it. For pkcs11 and azurekv it must
+  stay usable until the backend is closed. For awskms and vault the host may
+  clear it when the factory has returned, because their `Config` holds a copy
+  as a Go string, which cannot be cleared.
+- **Host objects** stand beside the keys. An entry that is nil or of another
+  type is refused; leave out what the host does not have.
+
+| Key | Type | Backend | Without it |
+|---|---|---|---|
+| `leases` | `leaselock.Leases`, which a go-qrdb node implements | awskms | key changes are serialized in one process only |
+| `daos` | `*qrdbsdk.DAOFactory` for the backend's database | tpm2, frost | tpm2 uses `key_storage`; frost keeps its state in memory |
+| `tpm` and `tpm_key_backend` | `tpm2.TrustedPlatformModule` and `store.KeyBackend`, always both | tpm2 | the factory opens the TPM. A TPM the host handed in stays open when the backend is closed. |
+| `secret_backend_provider` | `types.SealingKeyProvider` that `secret_backend` names | frost | a PKCS#8 backend in memory seals the shares |
+| `logger` | `*slog.Logger` | tpm2 | `slog.Default()` |
+
 #### software
 
 | Surface | Keys |
 |---|---|
 | `xkmsd` | `enabled`, `path` (`pkg/config/config.go:1181`; built at `pkg/server/server.go:1497`) |
-| SDK | `key_storage` |
+| SDK | `path` (type checked only), `key_storage` |
 
 `software.Config` needs `KeyStorage`; `Tracker` is optional
 (`pkg/backend/software/config.go:38`). The backend is a facade over two
@@ -743,7 +775,7 @@ ChaCha20-Poly1305 and XChaCha20-Poly1305
 | Surface | Keys |
 |---|---|
 | `xkmsd` | `enabled`, `path` (`pkg/config/config.go:1187`; built at `pkg/server/server.go:1515`) |
-| SDK | `key_storage`, `allow_plaintext_keys` |
+| SDK | `path` (type checked only), `key_storage`, `allow_plaintext_keys` |
 
 - **Password protection.** When `KeyAttributes.Password` is set, the key is
   stored as an encrypted PKCS#8 blob (`pkg/keyprovider/pkcs8/pkcs8.go:567`,
@@ -763,7 +795,7 @@ ChaCha20-Poly1305 and XChaCha20-Poly1305
 | Surface | Keys |
 |---|---|
 | `xkmsd` | `enabled`, `device_path`, `use_simulator`, `simulator_host`, `simulator_port`, `srk_handle` (default `0x81000001`), `platform-pcrs` (sealing PCR set, default `[7, 11]`; PCR 16 and 23 refused) and `platform-pcr-bank` (default `sha256`) from the embedded `tpm2.PlatformPCRSelection` (`pkg/tpm2/config.go:363`), `vtpm` (`pkg/config/config.go:1193`; mapped at `pkg/server/backend_tpm2.go:111-120`) |
-| SDK | `device`, `key_storage`, `use_simulator`, `simulator_host`, `simulator_port` (`pkg/xkms/register_tpm2.go:54-66`) |
+| SDK | `device_path`, `use_simulator`, `simulator_host`, `simulator_port`, `srk_handle`, `platform-pcrs`, `platform-pcr-bank`, `key_storage`, `daos`, `tpm`, `tpm_key_backend`, `logger` (`pkg/xkms/register_tpm2.go`) |
 
 When neither a device nor the simulator is configured, `Validate`
 (`pkg/backend/tpm2/config.go:101`) defaults the device to `/dev/tpmrm0`. A
@@ -776,7 +808,7 @@ Everything about SRK, sessions, PCR policy, PIN enrollment and NV storage is in
 | Surface | Keys |
 |---|---|
 | `xkmsd` | `enabled`, `library`, `token` (label), `pin` (`pkg/config/config.go:1262`) |
-| SDK | `library`, `config`, `pin`, `so_pin`, `label`, `slot`, `key_storage`, `cert_storage`, `key_dir` (`pkg/xkms/register_pkcs11.go:54-111`) |
+| SDK | `library`, `token`, `pin`, `config`, `so_pin`, `slot`, `key_storage`, `cert_storage`, `key_dir` (`pkg/xkms/register_pkcs11.go`) |
 
 `xkmsd` only logs in (`pkg/server/backend_pkcs11.go:75`). Initializing a token
 with its SO PIN is an operator step. A Nitrokey HSM is detected as a
@@ -789,12 +821,13 @@ session pool and PIN handling are in
 | Surface | Keys |
 |---|---|
 | `xkmsd` | `enabled`, `region`, `access_key`, `secret_key`, `endpoint`, `key_id`, `credential_source` (`pkg/config/config.go:1276`) |
-| SDK | `region`, `access_key_id`, `secret_access_key`, `session_token`, `credential_source`, `endpoint`, `key_id`, `key_storage`, `cert_storage` (`pkg/xkms/register_awskms.go`) |
+| SDK | `region`, `access_key`, `secret_key`, `session_token`, `credential_source`, `endpoint`, `key_id`, `mldsa_probe_keys`, `leases`, `key_storage`, `cert_storage` (`pkg/xkms/register_awskms.go`) |
 
 In `xkmsd`, `credential_source` of this and of the two sections below is
 `instance` or `preseal` and serves only a seal
 ([`../sealing-and-barrier/engineering.md`](../sealing-and-barrier/engineering.md)
-§"Cloud seal credential"). The backend itself does not read it.
+§"Cloud seal credential"). The backend itself does not read it, and a factory
+ignores the two names.
 
 `key_id` names an existing CMK for the barrier seal key. It accepts a key ID,
 key ARN, alias name or alias ARN.
@@ -832,7 +865,7 @@ SHA-1 when the OAEP options ask for it. AWS KMS has no PKCS#1 v1.5 decryption.
 | Surface | Keys |
 |---|---|
 | `xkmsd` | `enabled`, `project_id`, `location`, `key_ring`, `credentials_file`, `credential_source` (`pkg/config/config.go:1303`) |
-| SDK | `project_id`, `location_id`, `key_ring_id`, `credentials_file`, `credential_source`, `endpoint`, `insecure`, `key_storage`, `cert_storage` (`pkg/xkms/register_gcpkms.go`) |
+| SDK | `project_id`, `location`, `key_ring`, `credentials_file`, `credential_source`, `mldsa_probe_keys`, `endpoint`, `insecure`, `key_storage`, `cert_storage` (`pkg/xkms/register_gcpkms.go`) |
 
 `Validate` (`pkg/backend/gcpkms/config.go:98`) checks the following:
 
@@ -925,7 +958,7 @@ SHA-256; plain RSA-OAEP is refused with `backend.ErrNotSupported`.
 | Surface | Keys |
 |---|---|
 | `xkmsd` | `enabled`, `address`, `token`, `namespace`, `mount_path` (default `transit`) (`pkg/config/config.go:1325`) |
-| SDK | `address`, `token`, `transit_path`, `namespace`, `tls_ca_file`, `tls_ca_path`, `tls_cert_file`, `tls_key_file`, `key_storage`, `cert_storage` (`pkg/xkms/register_vault.go`) |
+| SDK | `address`, `token`, `mount_path` (default `transit`), `namespace`, `tls_ca_file`, `tls_ca_path`, `tls_cert_file`, `tls_key_file`, `key_storage`, `cert_storage` (`pkg/xkms/register_vault.go`) |
 
 `Validate` (`pkg/backend/vault/config.go:70`) requires `address` and `token`.
 A TLS client certificate and its key must be set together.
@@ -945,12 +978,14 @@ and ed25519. Symmetric and BYOK keys are `aes256-gcm96`
 | Surface | Keys |
 |---|---|
 | `xkmsd` | `enabled`, `secret_backend` (required), `algorithm`, `default_threshold` (default 2), `default_total` (default 3) (`pkg/config/frost.go:49`) |
-| SDK | `threshold` (default 2), `total` (default 3), `participant_id` (default 1), `allow_plaintext_keys` (`pkg/xkms/register_frost.go:56`) |
+| SDK | `secret_backend`, `algorithm`, `default_threshold` (default 2), `default_total` (default 3), `participant_id` (default 1, or none with `secret_backend_provider`), `allow_plaintext_keys`, `secret_backend_provider`, `daos` (`pkg/xkms/register_frost.go`) |
 
 In `xkmsd`, `secret_backend` names another enabled backend, which seals the
-secret shares. The SDK factory holds everything in memory, so its keys end with
-the process. It fails with `pkcs8.ErrPlaintextKeyNotAllowed` unless
-`allow_plaintext_keys` is true. See [`../frost-threshold-signing/`](../frost-threshold-signing/).
+secret shares. The SDK factory takes that backend as `secret_backend_provider`
+and creates the seal key in it as `xkmsd` does. Without a provider and `daos` it
+holds everything in memory, so its keys end with the process. Without a provider
+it fails with `pkcs8.ErrPlaintextKeyNotAllowed` unless `allow_plaintext_keys` is
+true. See [`../frost-threshold-signing/`](../frost-threshold-signing/).
 
 #### phone
 
