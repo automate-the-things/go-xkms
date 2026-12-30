@@ -26,15 +26,16 @@
 | `VerifyEventLog(log, bank, quoted) error` | log explains quoted values |
 | `ResetValue(pcr, size) []byte` | power-on value (0x00, or 0xFF for PCRs 17–22) |
 | `FormatIndices(indices []int) string` | PCR indices as `[0,1,7]` |
-| `ParseIMA(data []byte) (*IMALog, error)` | binary IMA list, templates `ima-ng` and `ima-sig` |
+| `ParseIMA(data []byte) (*IMALog, error)` | binary IMA list, templates `ima-ng`, `ima-sig`, `ima-modsig` and `ima-buf` |
+| `(*IMAEntry).Kind() IMAEntryKind` | whether the entry's data is that of a file (`IMAKindFile`), a buffer (`IMAKindBuffer`) or either (`IMAKindUnknown`); the template name is not proven |
 | `(*IMALog).Replay(hash, pcr, quoted) (*IMAReplay, error)` | the point at which the list reaches the quoted register |
 | `HasVirtualTPMPolicy(cert) bool` | whether an EK or AK certificate is one of a virtual TPM |
 | `HostEKDigest(pub)`, `VirtualTPMSubject(vmID, digest)`, `ParseVirtualTPMSubject(subject)` | the virtual TPM's EK subject, which names its host's EK |
 
 Constants: `ClassForged`, `ClassAbsent`, the `Check*` names,
 `EventNoAction`, `MaxEventDataSize`, `MaxEvents`, `MaxAlgorithms`, `IMAPCR`
-(10), `IMATemplateNG`, `IMATemplateSig`, `MaxIMASize`, `MaxIMAEntries`,
-`MaxIMAPath`.
+(10), `IMATemplateNG`, `IMATemplateSig`, `IMATemplateModsig`,
+`IMATemplateBuf`, `MaxIMASize`, `MaxIMAEntries`, `MaxIMAPath`.
 OIDs: `OIDTCGVerifiedTPMRestricted`, `OIDTCGVerifiedTPMRestrictedPolicy`,
 `OIDTCGKpEKCertificate` (pkg/ca's `OIDTCGKpEKCertificate` is this value),
 `OIDVirtualTPMPolicy`.

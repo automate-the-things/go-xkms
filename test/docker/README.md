@@ -70,14 +70,27 @@ docker compose logs -f softhsm
 # Using main docker-compose.yml
 docker compose run --rm integration-test
 
+# Using test configuration
+docker compose -f docker-compose.yml -f test/docker/docker-compose.test.yml up --exit-code-from integration-test integration-test
+
 # Run specific test
 docker compose run --rm integration-test go test -v -tags=integration -run TestGenerateKey_CommonRSA ./test/integration/pkcs8/...
 ```
 
 `test/docker/docker-compose.test.yml` overrides the health check timing and adds a
-`test-runner` service. Its `integration-test` service runs `make integration-test`,
-which needs Docker, and the test image has none. Use the command above to run
-the tests.
+`test-runner` service, which runs `make test`. It leaves the command of
+`integration-test` as `docker-compose.yml` sets it:
+
+```bash
+go test -v -tags=integration,pkcs11,codec_cbor,codec_json,codec_msgpack,gms_pure_go \
+  ./test/integration/pkcs8 ./test/integration/crypto ./test/integration/pkcs11
+```
+
+These suites need no more than the TPM simulator and SoftHSM. The other suites
+under `test/integration` need services this stack does not have. Run them with
+their own make targets (`make integration-test-<feature>`). The test configuration
+command above starts `integration-test` with the `swtpm` and `softhsm` services it
+depends on, and exits with the status of `integration-test`.
 
 ### Development Shell
 
@@ -104,7 +117,11 @@ docker compose down -v
 
 ### TPM Environment Variables
 
-Set on the `integration-test` and `dev` services:
+Set on the `integration-test` service:
+
+- `SWTPM_HOST`: swtpm (the `crypto` suite connects to port 2321)
+
+Set on the `dev` service:
 
 - `TPM_DEVICE_PATH`: tcp://swtpm:2321
 - `TPM_USE_SIMULATOR`: true
@@ -114,13 +131,15 @@ Set on the `integration-test` and `dev` services:
 
 ### SoftHSM Environment Variables
 
-- `SOFTHSM2_CONF`: /home/softhsm/softhsm2.conf on `softhsm`
+Set on the `softhsm` service:
+
+- `SOFTHSM2_CONF`: /home/softhsm/softhsm2.conf
+- `PKCS11_LIBRARY`: /usr/local/lib/softhsm/libsofthsm2.so
 
 Set on the `integration-test` and `dev` services:
 
 - `SOFTHSM2_CONF`: /etc/softhsm/softhsm2.conf
-- `PKCS11_LIBRARY`: /usr/local/lib/softhsm/libsofthsm2.so
-- `PKCS11_TOKEN`: test-token
+- `PKCS11_LIBRARY`: /usr/lib/softhsm/libsofthsm2.so
 
 ## Volume Management
 

@@ -17,7 +17,8 @@
 // end: a node formats a LUKS2 volume whose keyslot credential the key
 // service releases on the node's evidence, opens it, rotates the
 // credential without touching the data, and a node whose evidence is
-// refused opens nothing.
+// refused opens nothing. A node also enrolls the credential on a volume a
+// passphrase already opens and maps it through dm-crypt, which needs root.
 package luksrelease_test
 
 import (
@@ -26,17 +27,25 @@ import (
 	"crypto"
 	"crypto/ecdh"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
+	"github.com/jeremyhahn/go-enclave"
+	"github.com/jeremyhahn/go-luks2/pkg/dmcrypt"
+	"github.com/jeremyhahn/go-luks2/pkg/loop"
 	"github.com/jeremyhahn/go-luks2/pkg/luks2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 
 	attappraisal "github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
@@ -320,4 +329,164 @@ func TestLUKSKeyReleasePolicyNarrowsAlgorithms(t *testing.T) {
 	assert.Empty(t, svc.audit.events, "a refused parameter calls no release")
 	_, err = v.Header(ctx)
 	assert.Error(t, err, "nothing is written")
+}
+
+// volumeKeyBytes is the length of an aes-xts-plain64 volume key. The
+// released credential is 32 bytes, so the length tells the two apart.
+const volumeKeyBytes = 64
+
+// cryptTableKey returns the key field of the live dm-crypt table of name,
+// as the kernel reports it: a keyring reference, or the key in hex.
+func cryptTableKey(t *testing.T, name string) string {
+	t.Helper()
+	ctl, err := os.OpenFile("/dev/mapper/control", os.O_RDWR, 0)
+	require.NoError(t, err)
+	defer func() { _ = ctl.Close() }()
+
+	const headerSize = int(unsafe.Sizeof(unix.DmIoctl{}))
+	const specSize = int(unsafe.Sizeof(unix.DmTargetSpec{}))
+	buf := make([]byte, 16<<10)
+	req := (*unix.DmIoctl)(unsafe.Pointer(&buf[0]))
+	req.Version = [3]uint32{4, 0, 0}
+	req.Data_size = uint32(len(buf))
+	req.Data_start = uint32(headerSize)
+	req.Flags = unix.DM_STATUS_TABLE_FLAG
+	copy(req.Name[:], name)
+	_, _, errno := unix.Syscall(unix.SYS_IOCTL, ctl.Fd(), unix.DM_TABLE_STATUS, uintptr(unsafe.Pointer(&buf[0])))
+	require.Zero(t, errno, "read the device-mapper table of %s", name)
+	require.Zero(t, req.Flags&unix.DM_BUFFER_FULL_FLAG)
+	require.Equal(t, uint32(1), req.Target_count)
+
+	params, _, ok := bytes.Cut(buf[int(req.Data_start)+specSize:], []byte{0})
+	require.True(t, ok)
+	fields := strings.Fields(string(params)) // cipher, key, IV offset, device, offset
+	require.GreaterOrEqual(t, len(fields), 5)
+	return fields[1]
+}
+
+// withFile opens path, hands it to fn and closes it before it returns, so
+// that a failed read or write leaves no file open on a device under test.
+func withFile(path string, flag int, fn func(*os.File) error) error {
+	f, err := os.OpenFile(path, flag, 0)
+	if err != nil {
+		return err
+	}
+	return errors.Join(fn(f), f.Close())
+}
+
+// TestLUKSKeyReleaseEnrollAndActivate enrolls the released credential on a
+// volume a passphrase already opens, maps the volume with it and moves data
+// through the mapping. dm-crypt takes the volume key from the kernel
+// keyring, never the released credential, and the entry is gone once the
+// volume is mapped. Without root the volume is enrolled and unlocked, and
+// the activation must be refused.
+func TestLUKSKeyReleaseEnrollAndActivate(t *testing.T) {
+	ctx := context.Background()
+	svc := newKeyService(t, "volume-v1")
+	recipient, pub := newNode(t)
+	release := svc.node(appraisal{verified: true, spki: pub})
+	file := newVolume(t)
+
+	pass, err := enclave.NewMemory([]byte("existing volume passphrase"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = pass.Destroy() })
+	require.NoError(t, file.Format(ctx, pass, luks2.FormatParams{
+		Cipher: luks.DefaultVolumeCipher, KeySize: volumeKeyBytes * 8, KDF: kdf(),
+	}))
+	key, err := file.Unlock(ctx, pass)
+	require.NoError(t, err)
+	p, err := luks.NewReleaseProvider("volume-v1", policy, release, recipient)
+	require.NoError(t, err)
+	enr, err := luks.Enroll(ctx, file, key, p, kdf())
+	key.Destroy()
+	require.NoError(t, err)
+	key, err = luks.UnlockWithRelease(ctx, file, release, recipient)
+	require.NoError(t, err)
+	assert.Equal(t, enr.Keyslot.ID, key.Keyslot())
+	key.Destroy()
+
+	suffix := make([]byte, 8)
+	_, err = rand.Read(suffix)
+	require.NoError(t, err)
+	name := fmt.Sprintf("xkms-it-release-%d-%x", os.Getpid(), suffix)
+	if os.Geteuid() != 0 {
+		m, err := luks.ActivateWithRelease(ctx, file, release, recipient, name)
+		require.Error(t, err, "device mapper needs root")
+		assert.Nil(t, m)
+		t.Log("not root: the mapping, the data and the keyring were not checked")
+		return
+	}
+
+	dev, err := loop.Attach(ctx, file.Path())
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		if _, err := dev.Detach(ctx); err != nil {
+			t.Errorf("detach the loop device: %v", err)
+		}
+	})
+	v, err := luks2.Open(ctx, dev.Path())
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		if err := v.Close(); err != nil {
+			t.Errorf("close the volume: %v", err)
+		}
+	})
+	// mapped is set only while a mapping this test made is active, so the
+	// cleanup never removes one that another process made.
+	mapped := false
+	t.Cleanup(func() {
+		if !mapped {
+			return
+		}
+		if err := dmcrypt.Deactivate(ctx, name); err != nil {
+			t.Errorf("deactivate the mapping: %v", err)
+		}
+	})
+
+	m, err := luks.ActivateWithRelease(ctx, v, release, recipient, name)
+	require.NoError(t, err)
+	mapped = true
+
+	// The mapping's key is a reference to a logon key of the volume key's
+	// length, under the digest of the mapping's UUID.
+	digest := sha256.Sum256([]byte(m.UUID))
+	description := "luks2:" + hex.EncodeToString(digest[:])
+	assert.Equal(t, fmt.Sprintf(":%d:logon:%s", volumeKeyBytes, description), cryptTableKey(t, name))
+	_, err = unix.KeyctlSearch(unix.KEY_SPEC_SESSION_KEYRING, "logon", description, 0)
+	assert.ErrorIs(t, err, unix.ENOKEY, "the volume key does not stay in the keyring")
+
+	data := make([]byte, 1<<20)
+	_, err = rand.Read(data)
+	require.NoError(t, err)
+	require.NoError(t, withFile(m.Path(), os.O_RDWR, func(f *os.File) error {
+		if _, err := f.WriteAt(data, 0); err != nil {
+			return err
+		}
+		return f.Sync()
+	}))
+	require.NoError(t, dmcrypt.Deactivate(ctx, name))
+	mapped = false
+
+	// The device under the mapping holds ciphertext.
+	h, err := v.Header(ctx)
+	require.NoError(t, err)
+	raw := make([]byte, len(data))
+	require.NoError(t, withFile(dev.Path(), os.O_RDONLY, func(f *os.File) error {
+		_, err := f.ReadAt(raw, h.Segments()[0].Offset)
+		return err
+	}))
+	assert.False(t, bytes.Equal(data, raw), "the data is encrypted at rest")
+
+	// A second activation reads the data back from the device.
+	m, err = luks.ActivateWithRelease(ctx, v, release, recipient, name)
+	require.NoError(t, err)
+	mapped = true
+	got := make([]byte, len(data))
+	require.NoError(t, withFile(m.Path(), os.O_RDONLY, func(f *os.File) error {
+		_, err := f.ReadAt(got, 0)
+		return err
+	}))
+	assert.True(t, bytes.Equal(data, got), "the data reads back through the mapping")
+	require.NoError(t, dmcrypt.Deactivate(ctx, name))
+	mapped = false
 }

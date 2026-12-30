@@ -157,6 +157,31 @@ func TestCheck_RefusesClaimWithoutTie(t *testing.T) {
 	}
 }
 
+// A revision drops the tested version and keeps the certificate active.
+func TestCheck_RefusesMeasuredTieToDroppedVersion(t *testing.T) {
+	tested := TestedVersion{Model: ekModel, FirmwareVersion: ekFirmware}
+	rec := testedRecord(tested, TestedVersion{Model: ekModel, FirmwareVersion: "id:00070056"})
+	tie, err := MeasuredTie(ekCertificate(t, ekModel, ekFirmware), claims.RootHardwareRooted, rec)
+	if err != nil {
+		t.Fatalf("MeasuredTie() = %v", err)
+	}
+	records := holding(rec)
+	claim := Claim{Ref: rec.Ref, Tie: tie}
+	if _, err := Check(t.Context(), records, claim); err != nil {
+		t.Fatalf("Check() refused the tie before the version was dropped: %v", err)
+	}
+
+	records[rec.Ref] = testedRecord(
+		TestedVersion{Model: ekModel, FirmwareVersion: "id:00070056"},
+		TestedVersion{Model: "EX 9672", FirmwareVersion: ekFirmware},
+	)
+	wantRefused(t, records, claim, ErrNotTested)
+
+	if _, err := Check(t.Context(), records, Claim{Ref: rec.Ref, Tie: endorsedTie()}); err != nil {
+		t.Fatalf("Check() refused an endorsed tie to the same record: %v", err)
+	}
+}
+
 func TestCheck_ActiveRecordPasses(t *testing.T) {
 	want := activeRecord()
 	for _, tie := range []Tie{measuredTie(), endorsedTie()} {
