@@ -19,6 +19,7 @@ package leaderaddr
 
 import (
 	"net"
+	"net/http"
 	"net/netip"
 	"net/url"
 	"strconv"
@@ -76,3 +77,27 @@ func validHost(host string) bool {
 
 // nameChars are the characters of a host name label.
 const nameChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"
+
+// FromResponse returns the leader address resp names, or "" when it is no 421
+// answer or names none. An answer that an HTTP redirect fetched from another
+// origin than base names none either: that server was not chosen by the caller,
+// and may not decide where the caller's credentials go.
+func FromResponse(base string, resp *http.Response) string {
+	if resp.StatusCode != http.StatusMisdirectedRequest || resp.Request == nil {
+		return ""
+	}
+	u, err := url.Parse(base)
+	if err != nil || origin(u) != origin(resp.Request.URL) {
+		return ""
+	}
+	return resp.Header.Get(Header)
+}
+
+// origin returns the scheme, host and port of u in one comparable form.
+func origin(u *url.URL) string {
+	scheme, port := strings.ToLower(u.Scheme), u.Port()
+	if port == "" {
+		port = map[string]string{"http": "80", "https": "443"}[scheme]
+	}
+	return scheme + "://" + net.JoinHostPort(strings.ToLower(u.Hostname()), port)
+}
