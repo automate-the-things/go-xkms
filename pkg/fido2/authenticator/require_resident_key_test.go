@@ -327,22 +327,124 @@ func TestSetRequireResidentKey(t *testing.T) {
 	require.NoError(t, auth.SetRequireResidentKey(false))
 }
 
-// TestSetRequireResidentKey_Concurrent is for the race detector: the setter
-// runs while the transport registers.
-func TestSetRequireResidentKey_Concurrent(t *testing.T) {
+// TestPolicySetters_Concurrent is for the race detector: the four policy
+// setters run while every command that reads one of the settings is handled,
+// through both entries where there are two.
+func TestPolicySetters_Concurrent(t *testing.T) {
+	provider, err := NewSoftwarePolicyProvider(make([]byte, 32))
+	require.NoError(t, err)
+	cfg := DefaultConfig()
+	cfg.Storage = NewMemoryStorage()
+	cfg.UserPresenceHandler = NewAutoGrantHandler()
+	cfg.EnableLargeBlobs = true
+	cfg.PolicyIntegrityProvider = provider
+	auth, err := NewAuthenticator(cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = auth.Close() })
+
+	options := map[string]bool{"rk": true}
+	makeCredential := residentKeyCBOR(t, options, nil)
+	getAssertion, err := cbor.Marshal(map[int]any{
+		getAssertionParamRPID:           "example.com",
+		getAssertionParamClientDataHash: protectCDH(),
+	})
+	require.NoError(t, err)
+	require.NoError(t, registerPaths["CTAP2"](t, auth, options))
+
+	setters := map[string]func(bool) error{
+		"SetRequireResidentKey":    auth.SetRequireResidentKey,
+		"SetAlwaysUV":              func(on bool) error { auth.SetAlwaysUV(on); return nil },
+		"SetRequireUserPresence":   func(on bool) error { auth.SetRequireUserPresence(on); return nil },
+		"SetEnableUserIntentCheck": func(on bool) error { auth.SetEnableUserIntentCheck(on); return nil },
+	}
+	readers := map[string]func() error{
+		"registration": func() error {
+			_, err := auth.ProcessCBOR(CmdMakeCredential, makeCredential)
+			return err
+		},
+		"registration, Go API": func() error {
+			_, err := auth.MakeCredential(protectCDH(), RelyingParty{ID: "example.com", Name: "Example"},
+				protectUser(), protectParams(), &MakeCredentialOptions{Options: options})
+			return err
+		},
+		"sign-in": func() error {
+			_, err := auth.ProcessCBOR(CmdGetAssertion, getAssertion)
+			return err
+		},
+		"information": func() error {
+			_, err := auth.ProcessCBOR(CmdGetInfo, nil)
+			return err
+		},
+		"large blob authorization": func() error {
+			// Without a PIN, only AlwaysUV asks for a pinUvAuthParam.
+			if err := auth.verifyLargeBlobsWriteAuth(&largeBlobsRequest{}); !errors.Is(err, ErrPINRequired) {
+				return err
+			}
+			return nil
+		},
+		"policy signature": func() error {
+			return auth.PolicyManager().Sign(NewAuthenticatorState())
+		},
+	}
+
+	stop := make(chan struct{})
+	var setting, reading sync.WaitGroup
+	for name, set := range setters {
+		setting.Go(func() {
+			for on := true; ; on = !on {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				if err := set(on); err != nil {
+					t.Errorf("%s: %v", name, err)
+				}
+			}
+		})
+	}
+	for name, read := range readers {
+		reading.Go(func() {
+			for range 10 {
+				if err := read(); err != nil {
+					t.Errorf("%s: %v", name, err)
+				}
+			}
+		})
+	}
+	reading.Wait()
+	close(stop)
+	setting.Wait()
+}
+
+// TestPolicySetters_ConcurrentWithPIN is the same for the settings that are
+// read only when a PIN is set: every request without PIN proof ends in
+// ErrPINRequired, whatever the settings are.
+func TestPolicySetters_ConcurrentWithPIN(t *testing.T) {
 	auth, _, _ := newResidentKeyAuth(t, false)
-	data := residentKeyCBOR(t, map[string]bool{"rk": true}, nil)
+	require.NoError(t, registerPaths["CTAP2"](t, auth, map[string]bool{"rk": true}))
+	require.NoError(t, auth.SetInitialPIN([]byte("123456")))
+	makeCredential := residentKeyCBOR(t, map[string]bool{"rk": true}, nil)
+	getAssertion, err := cbor.Marshal(map[int]any{
+		getAssertionParamRPID:           "example.com",
+		getAssertionParamClientDataHash: protectCDH(),
+		getAssertionParamOptions:        map[string]bool{"uv": true},
+	})
+	require.NoError(t, err)
+
 	var wg sync.WaitGroup
 	wg.Go(func() {
-		for i := range 20 {
-			if err := auth.SetRequireResidentKey(i%2 == 0); err != nil {
-				t.Error(err)
-			}
+		for i := range 200 {
+			auth.SetAlwaysUV(i%2 == 0)
+			auth.SetRequireUserPresence(i%2 == 0)
+			auth.SetEnableUserIntentCheck(i%2 == 0)
 		}
 	})
-	for range 10 {
-		_, err := auth.ProcessCBOR(CmdMakeCredential, data)
-		require.NoError(t, err)
+	for range 20 {
+		_, err := auth.ProcessCBOR(CmdMakeCredential, makeCredential)
+		require.ErrorIs(t, err, ErrPINRequired)
+		_, err = auth.ProcessCBOR(CmdGetAssertion, getAssertion)
+		require.ErrorIs(t, err, ErrPINRequired)
 	}
 	wg.Wait()
 }

@@ -797,11 +797,33 @@ func (a *Authenticator) Config() *Config {
 	return a.config
 }
 
+// userPromptSettings are the settings that decide which prompts and which
+// verification an operation needs, and that a setter can change at any time.
+type userPromptSettings struct {
+	alwaysUV              bool
+	requireUserPresence   bool
+	enableUserIntentCheck bool
+}
+
+// userPromptSettings reads the settings under the lock their setters hold. An
+// operation reads them once. The caller must not hold a.mu.
+func (a *Authenticator) userPromptSettings() userPromptSettings {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return userPromptSettings{
+		alwaysUV:              a.config.AlwaysUV,
+		requireUserPresence:   a.config.RequireUserPresence,
+		enableUserIntentCheck: a.config.EnableUserIntentCheck,
+	}
+}
+
 // SetEnableUserIntentCheck enables or disables the user intent check for
 // GetAssertion. When enabled, the authenticator shows a user presence dialog
 // before returning StatusPINRequired, allowing the user to decline and use
 // a different security key in multi-authenticator setups.
 func (a *Authenticator) SetEnableUserIntentCheck(enabled bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	a.config.EnableUserIntentCheck = enabled
 }
 
@@ -809,6 +831,8 @@ func (a *Authenticator) SetEnableUserIntentCheck(enabled bool) {
 // even when PIN authentication succeeds. When false, valid PIN authentication
 // implicitly satisfies the user presence requirement per CTAP2 spec.
 func (a *Authenticator) SetRequireUserPresence(required bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	a.config.RequireUserPresence = required
 }
 
@@ -816,6 +840,8 @@ func (a *Authenticator) SetRequireUserPresence(required bool) {
 // operation (MakeCredential, GetAssertion, and the getInfo "alwaysUv" option
 // advertised to the platform), even when the request did not ask for it.
 func (a *Authenticator) SetAlwaysUV(enabled bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	a.config.AlwaysUV = enabled
 }
 

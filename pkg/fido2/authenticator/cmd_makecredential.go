@@ -302,6 +302,7 @@ func (a *Authenticator) handleMakeCredential(data []byte, requireResidentKey boo
 		}
 	}
 
+	settings := a.userPromptSettings()
 	if !pinAuthValid {
 		// Apply SO UV override: if policy forces UV required, demand PIN auth
 		if rpPolicy != nil && rpPolicy.UVOverride == "required" {
@@ -317,7 +318,7 @@ func (a *Authenticator) handleMakeCredential(data []byte, requireResidentKey boo
 		// This gives users with multiple security keys (e.g., xKey + YubiKey)
 		// the opportunity to decline xKey and use a different device.
 		// Without this check, Chrome immediately commits to xKey's PIN flow.
-		if a.config.EnablePIN && a.IsPINSet() && a.config.EnableUserIntentCheck {
+		if a.config.EnablePIN && a.IsPINSet() && settings.enableUserIntentCheck {
 			if rpPolicy == nil || rpPolicy.UVOverride != "discouraged" {
 				backendHandlesUPCheck := a.backendHandlesUserPresence()
 				if !backendHandlesUPCheck {
@@ -379,11 +380,11 @@ func (a *Authenticator) handleMakeCredential(data []byte, requireResidentKey boo
 	excluded := a.excludeListMatches(req.ExcludeList, req.RP.ID, a.userVerificationSatisfied(req, a.backendHandlesUserVerification()))
 
 	upPerformed := false
-	if (!pinAuthValid || a.config.RequireUserPresence) && !backendHandlesUP {
+	if (!pinAuthValid || settings.requireUserPresence) && !backendHandlesUP {
 		if a.logger != nil {
 			a.logger.Info("MakeCredential requesting user presence",
 				slog.Bool("pinAuthValid", pinAuthValid),
-				slog.Bool("requireUP", a.config.RequireUserPresence),
+				slog.Bool("requireUP", settings.requireUserPresence),
 			)
 		}
 		ctx := a.commandContext()
@@ -1709,7 +1710,7 @@ func (a *Authenticator) MakeCredential(
 	excluded := a.excludeListMatches(req.ExcludeList, req.RP.ID, a.userVerificationSatisfied(req, a.backendHandlesUserVerification()))
 
 	upPerformed := false
-	if (!pinAuthValid || a.config.RequireUserPresence) && !backendHandlesUP {
+	if (!pinAuthValid || a.userPromptSettings().requireUserPresence) && !backendHandlesUP {
 		// When PIN is configured and set, the client MUST provide pinUvAuthParam.
 		// Falling through to interactive UP here would block indefinitely in
 		// non-terminal contexts (e.g., Chrome/UHID).
