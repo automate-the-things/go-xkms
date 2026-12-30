@@ -14,7 +14,6 @@
 package rest
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -33,7 +32,7 @@ func TestHandleTenantError_RefusedTenantIDIsBadRequest(t *testing.T) {
 		t.Run(id, func(t *testing.T) {
 			svc := &xkms.XKMSService{}
 			svc.SetSPIFFETrustDomain("cluster.example")
-			_, err := svc.CreateTenantDetail(context.Background(), &transport.CreateTenantRequest{ID: id, Name: "Tenant"}, nil)
+			_, err := svc.CreateTenantDetail(systemCallerCtx(), &transport.CreateTenantRequest{ID: id, Name: "Tenant"}, nil)
 			require.Error(t, err)
 
 			w := httptest.NewRecorder()
