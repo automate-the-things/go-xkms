@@ -15636,10 +15636,14 @@ type SignCSRRequest struct {
 	TenantId string `protobuf:"bytes,4,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
 	// spiffe_kind selects the SPIFFE URI's workload kind, "user" or "svc";
 	// empty keeps the default. "svc" requires certs:issue_service
-	// (go-xkms#1659).
-	SpiffeKind    string `protobuf:"bytes,5,opt,name=spiffe_kind,json=spiffeKind,proto3" json:"spiffe_kind,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// (go-xkms#1659), and the tenant's own CA signs it.
+	SpiffeKind string `protobuf:"bytes,5,opt,name=spiffe_kind,json=spiffeKind,proto3" json:"spiffe_kind,omitempty"`
+	// validity_seconds is the lifetime of a "svc" certificate: one hour when
+	// zero, 24 hours at most. "svc" refuses validity_days, and every other
+	// certificate refuses validity_seconds.
+	ValiditySeconds int64 `protobuf:"varint,6,opt,name=validity_seconds,json=validitySeconds,proto3" json:"validity_seconds,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *SignCSRRequest) Reset() {
@@ -15705,6 +15709,13 @@ func (x *SignCSRRequest) GetSpiffeKind() string {
 		return x.SpiffeKind
 	}
 	return ""
+}
+
+func (x *SignCSRRequest) GetValiditySeconds() int64 {
+	if x != nil {
+		return x.ValiditySeconds
+	}
+	return 0
 }
 
 // SignCSRResponse contains the signed certificate.
@@ -32448,14 +32459,15 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\n" +
 	"not_before\x18\x05 \x01(\tR\tnotBefore\x12\x1b\n" +
 	"\tnot_after\x18\x06 \x01(\tR\bnotAfter\x12\x13\n" +
-	"\x05is_ca\x18\a \x01(\bR\x04isCa\"\xa6\x01\n" +
+	"\x05is_ca\x18\a \x01(\bR\x04isCa\"\xd1\x01\n" +
 	"\x0eSignCSRRequest\x12\x17\n" +
 	"\acsr_pem\x18\x01 \x01(\fR\x06csrPem\x12\x18\n" +
 	"\aprofile\x18\x02 \x01(\tR\aprofile\x12#\n" +
 	"\rvalidity_days\x18\x03 \x01(\x05R\fvalidityDays\x12\x1b\n" +
 	"\ttenant_id\x18\x04 \x01(\tR\btenantId\x12\x1f\n" +
 	"\vspiffe_kind\x18\x05 \x01(\tR\n" +
-	"spiffeKind\"|\n" +
+	"spiffeKind\x12)\n" +
+	"\x10validity_seconds\x18\x06 \x01(\x03R\x0fvaliditySeconds\"|\n" +
 	"\x0fSignCSRResponse\x12'\n" +
 	"\x0fcertificate_pem\x18\x01 \x01(\fR\x0ecertificatePem\x12\x1b\n" +
 	"\tchain_pem\x18\x02 \x01(\fR\bchainPem\x12#\n" +

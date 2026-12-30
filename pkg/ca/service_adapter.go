@@ -23,12 +23,15 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
 	"github.com/jeremyhahn/go-xkms/pkg/ca/provider"
+	"github.com/jeremyhahn/go-xkms/pkg/workloadidentity"
 )
 
-// Compile-time assertions: *CA satisfies both provider.CA and provider.TCGCA.
+// Compile-time assertions: *CA satisfies the provider interfaces.
 var (
 	_ provider.CA    = (*CA)(nil)
 	_ provider.TCGCA = (*CA)(nil)
+
+	_ provider.ServiceSVIDCA = (*CA)(nil)
 )
 
 // SignCSRRaw signs a CSR using only primitive parameter types. This method
@@ -69,6 +72,29 @@ func (ca *CA) SignCSRWithSPIFFE(ctx context.Context, csrPEM []byte, profile stri
 		SPIFFEName:        name,
 	}
 	return ca.SignCSR(ctx, csrPEM, opts)
+}
+
+// SignServiceSVID signs a tenant's service certificate under the x509-svid
+// profile, with the options an ACME x509-svid order is finalized with: the
+// names come from svid only, never from the CSR, and the signer is the
+// tenant's own CA. Without one it is refused, so that the global CA never
+// signs a service identity.
+//
+// Thread-safe: Yes
+func (ca *CA) SignServiceSVID(ctx context.Context, csrPEM []byte, svid provider.ServiceSVID) (*x509.Certificate, error) {
+	if svid.Signer == nil || svid.Issuer == nil {
+		return nil, workloadidentity.ErrSVIDTenantCARequired
+	}
+	return ca.SignCSR(ctx, csrPEM, &SignOptions{
+		Profile:         ProfileNameX509SVID,
+		Validity:        svid.Lifetime,
+		TenantID:        svid.Tenant,
+		Subject:         &Subject{},
+		SANS:            &SubjectAlternativeNames{URIs: []string{svid.URI}},
+		Signer:          svid.Signer,
+		IssuerCert:      svid.Issuer,
+		ExtraExtensions: svid.Extensions,
+	})
 }
 
 // IssueCertificateRaw issues a certificate using only primitive parameter types,

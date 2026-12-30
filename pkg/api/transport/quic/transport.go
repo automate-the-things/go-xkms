@@ -1594,6 +1594,9 @@ func (t *Transport) SignCSR(ctx context.Context, req *transport.SignCSRRequest) 
 	if req.SPIFFEKind != "" {
 		body["spiffe_kind"] = req.SPIFFEKind
 	}
+	if req.ValiditySeconds != 0 {
+		body["validity_seconds"] = req.ValiditySeconds
+	}
 
 	data, err := t.doRawRequest(ctx, http.MethodPost, "/api/v1/ca/sign-csr", body)
 	if err != nil {

@@ -27,6 +27,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/spiffe"
+	"github.com/jeremyhahn/go-xkms/pkg/workloadidentity"
 )
 
 // orderProfiles lists the certificate profiles a newOrder may name, with
@@ -62,11 +63,6 @@ var (
 	// ErrSVIDOtherTenant is returned when an account orders a SPIFFE ID in a
 	// tenant other than the one it is bound to.
 	ErrSVIDOtherTenant = errors.New("handlers: the spiffe identifier is outside the account's tenant")
-
-	// ErrSVIDTenantCARequired is returned when the account's tenant has no
-	// signing CA of its own: an SVID is never signed by the global CA, so
-	// that each tenant's trust bundle is its own CA.
-	ErrSVIDTenantCARequired = errors.New("handlers: x509-svid requires a tenant with its own signing CA")
 )
 
 // svidIdentity reads the SPIFFE ID an x509-svid order names and checks that
@@ -123,7 +119,7 @@ func (s *RestService) authorizeSVIDOrder(ctx context.Context, account *entities.
 		return err
 	}
 	if info == nil || info.UseGlobalDefault || info.Type == entities.SigningCATypeGlobal {
-		return ErrSVIDTenantCARequired
+		return workloadidentity.ErrSVIDTenantCARequired
 	}
 	return nil
 }
@@ -138,7 +134,7 @@ func svidOrderProblem(err error) *entities.Error {
 		return common.RejectedIdentifier(err.Error())
 	case errors.Is(err, ErrSVIDAccountNotTenantBound),
 		errors.Is(err, ErrSVIDOtherTenant),
-		errors.Is(err, ErrSVIDTenantCARequired):
+		errors.Is(err, workloadidentity.ErrSVIDTenantCARequired):
 		return common.Unauthorized(err.Error())
 	default:
 		return tenantSigningCAProblem(err)
@@ -175,18 +171,9 @@ func (s *RestService) saveSVIDAuthorization(ctx context.Context, dao qrdbsdk.Gen
 // ID. The CA stamps the URI SAN and OU[0] itself, so the CSR may repeat
 // them, and the service name as its CommonName, but may ask for no other
 // name.
-func matchesSVIDIdentifier(csr *x509.CertificateRequest, id spiffe.ID, uri string) *entities.Error {
-	if len(csr.DNSNames) > 0 || len(csr.IPAddresses) > 0 || len(csr.EmailAddresses) > 0 {
-		return common.BadCSR("x509-svid CSR must not contain DNS, IP or email names")
-	}
-	if len(csr.URIs) > 1 || (len(csr.URIs) == 1 && csr.URIs[0].String() != uri) {
-		return common.BadCSR("x509-svid CSR may carry only the order's SPIFFE ID " + uri)
-	}
-	if cn := csr.Subject.CommonName; cn != "" && cn != id.Name {
-		return common.BadCSR("x509-svid CSR CommonName must be empty or the service name " + id.Name)
-	}
-	if ou := csr.Subject.OrganizationalUnit; len(ou) > 1 || (len(ou) == 1 && ou[0] != id.TenantID) {
-		return common.BadCSR("x509-svid CSR OrganizationalUnit must be empty or the tenant " + id.TenantID)
+func matchesSVIDIdentifier(csr *x509.CertificateRequest, id spiffe.ID) *entities.Error {
+	if err := workloadidentity.CheckCSR(csr, id); err != nil {
+		return common.BadCSR(err.Error())
 	}
 	return nil
 }
@@ -198,7 +185,7 @@ func svidFinalizeIdentity(account *entities.ACMEAccount, order *entities.ACMEOrd
 	if err != nil {
 		return spiffe.ID{}, svidOrderProblem(err)
 	}
-	if problem := matchesSVIDIdentifier(csr, id, order.Identifiers[0].Value); problem != nil {
+	if problem := matchesSVIDIdentifier(csr, id); problem != nil {
 		return spiffe.ID{}, problem
 	}
 	return id, nil

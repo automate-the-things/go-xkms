@@ -1634,6 +1634,8 @@ func (t *Transport) SignCSR(ctx context.Context, req *transport.SignCSRRequest) 
 		ValidityDays: int32(req.ValidityDays),
 		TenantId:     req.TenantID,
 		SpiffeKind:   req.SPIFFEKind,
+
+		ValiditySeconds: req.ValiditySeconds,
 	})
 	if err != nil {
 		return nil, err

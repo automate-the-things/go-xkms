@@ -15,8 +15,10 @@ login verifies under, and no tenant may be that trust domain.
 | `spiffe.BuildURI(clusterTrustDomain, tenantID, kind, name)` | `pkg/spiffe/spiffe.go:146` | Builds `spiffe://<tenant>/<kind>/<name>`. The cluster trust domain must be valid, and a tenant equal to it is `ErrTenantIsClusterTrustDomain` (`pkg/spiffe/spiffe.go:54`). A tenant that is not a trust-domain name is refused (`pkg/spiffe/spiffe.go:97`). Kind is `user` or `svc` (`pkg/spiffe/spiffe.go:69`, `:72`); name is one path segment. |
 | `spiffe.ParseID(u)` | `pkg/spiffe/spiffe.go:165` | Reads a tenant identity back. A URI that is not two path segments of a known kind is skipped (`ok=false`, no error); a malformed tenant is an error. |
 | `spiffe.TenantFromURIs(uris, clusterTrustDomain)` | `pkg/spiffe/spiffe.go:206` | Finds the one tenant identity among the SANs. The cluster trust domain as tenant, or two different tenants, is an error (fail-closed). |
-| `(*CA).SignCSRWithSPIFFE(ctx, csrPEM, profile, validityDays, trustDomain, tenantID, kind, name)` | `pkg/ca/service_adapter.go:62` | Signs a CSR stamped with the tenant identity under the cluster trust domain. Kind defaults to `user`; name defaults to the subject CN. The same signature is on `pkg/ca/provider` and the `sdk/go` CA. |
+| `(*CA).SignCSRWithSPIFFE(ctx, csrPEM, profile, validityDays, trustDomain, tenantID, kind, name)` | `pkg/ca/service_adapter.go:65` | Signs a CSR stamped with the tenant identity under the cluster trust domain, with the service-wide CA. Kind defaults to `user`; name defaults to the subject CN. The same signature is on `pkg/ca/provider` and the `sdk/go` CA. |
 | `SignOptions` / `CertificateRequest` `SPIFFETrustDomain`, `TenantID`, `SPIFFEKind`, `SPIFFEName` | `pkg/ca/types.go` | `SPIFFETrustDomain` with `TenantID` requests the SAN (`pkg/ca/ca.go:3109`). `TenantID` always stamps OU[0] (`StampTenant`, `pkg/ca/tenant_subject.go:22`) and records ownership for revocation. |
+| `(*CA).SignServiceSVID(ctx, csrPEM, svid)` | `pkg/ca/service_adapter.go:84` | Signs a service's CSR under `x509-svid` with the tenant CA it is given: the caller's URI is the one name, and the tenant is stamped in OU[0]. `pkg/ca/provider` declares it (`ServiceSVIDCA`). |
+| `workloadidentity.CheckCSR(csr, id)`, `ErrSVIDTenantCARequired` | `pkg/workloadidentity/issuer.go:38`, `:17` | What a service's CSR may ask for, and the refusal of a tenant without its own CA. ACME finalize and `SignCSR` share both. |
 
 ## Invariants
 
@@ -108,29 +110,30 @@ profile (draft-aaron-acme-profiles).
 
 - **Profile.** The directory lists `x509-svid` in `meta.profiles`
   (`pkg/acme/server/handlers/directory.go:54`, from `orderProfiles`,
-  `pkg/acme/server/handlers/order_svid.go:41`). A newOrder naming any other
+  `pkg/acme/server/handlers/order_svid.go:42`). A newOrder naming any other
   profile is `invalidProfile` (`pkg/acme/server/handlers/new_order.go:86`).
 - **Identifier.** The order names exactly one `spiffe` identifier
   (`common.AuthzTypeSPIFFE`, `pkg/acme/common/types.go:42`) in canonical form,
-  `spiffe://<tenant>/svc/<name>` (`svidIdentity`, `order_svid.go:75`).
+  `spiffe://<tenant>/svc/<name>` (`svidIdentity`, `order_svid.go:71`).
 - **Authorization.** The account must be bound to a tenant, the identifier
   must be in that tenant, and the tenant must sign with its own CA, never the
-  global one (`authorizeSVIDOrder`, `order_svid.go:117`). The tenant binding is
+  global one (`authorizeSVIDOrder`, `order_svid.go:113`). The tenant binding is
   the authorization: it is saved valid with no challenges and the order is
-  created `ready` (`saveSVIDAuthorization`, `order_svid.go:152`).
+  created `ready` (`saveSVIDAuthorization`, `order_svid.go:148`).
 - **Finalize.** The checks run again against the account as it stands
-  (`svidFinalizeIdentity`, `order_svid.go:196`, called at
-  `order_finalize.go:857`). The CSR may carry no DNS, IP or email name and no
+  (`svidFinalizeIdentity`, `order_svid.go:183`, called at
+  `order_finalize.go:858`). The CSR may carry no DNS, IP or email name and no
   other URI, and its CN and OU may only be empty, the service name and the
-  tenant (`matchesSVIDIdentifier`, `order_svid.go:178`). A refused CSR leaves
+  tenant (`workloadidentity.CheckCSR`, through `matchesSVIDIdentifier`,
+  `order_svid.go:174`). A refused CSR leaves
   the order `ready`. If the tenant has lost its own CA, the order fails
-  (`order_finalize.go:1114`).
+  (`order_finalize.go:1115`).
 - **Signing.** The order's SPIFFE ID is the one caller SAN and `TenantID`
-  stamps OU[0]; the subject has no CN (`order_finalize.go:1272`). The SVID is
+  stamps OU[0]; the subject has no CN (`order_finalize.go:1273`). The SVID is
   linted by its own issuer, which admits a URI SAN whose host is a tenant
   rather than an FQDN (`linter.Identifiers.SVID`, `pkg/acme/linter/linter.go:98`;
-  `order_finalize.go:1324`). The issued certificate is verified against the
-  tenant's CA (`verifyIssued`, `order_finalize.go:464`).
+  `order_finalize.go:1326`). The issued certificate is verified against the
+  tenant's CA (`verifyIssued`, `order_finalize.go:465`).
 
 | Refusal | Typed error | ACME problem |
 |---|---|---|
@@ -139,7 +142,24 @@ profile (draft-aaron-acme-profiles).
 | Kind is not `svc` | `ErrSVIDKindNotService` | `rejectedIdentifier` |
 | Account not bound to a tenant | `ErrSVIDAccountNotTenantBound` | `unauthorized` |
 | Identifier in another tenant | `ErrSVIDOtherTenant` | `unauthorized` |
-| Tenant without its own signing CA | `ErrSVIDTenantCARequired` | `unauthorized` |
+| Tenant without its own signing CA | `workloadidentity.ErrSVIDTenantCARequired` | `unauthorized` |
+
+## `SignCSR` issuance
+
+`SignCSR` with kind `svc` issues the same certificate as an ACME `x509-svid`
+order: `spiffe://<tenant>/svc/<name>` under the `x509-svid` profile, signed by
+the tenant's own CA (`signServiceCSR`, `pkg/xkms/servicer_ca_svid.go:71`). The
+wire contract, the lifetime and the refusals are in
+[certificate-authority/api.md](../certificate-authority/api.md#service-certificates-spiffe_kind-svc).
+
+- **Permission.** `certs:issue_service`, on the caller's own tenant.
+- **One CA per tenant.** Both ways choose the CA with
+  `entities.Tenant.GetSigningCA`, read its key from `kms.TenantCAKeys`, and
+  refuse a tenant without one with `ErrSVIDTenantCARequired`.
+- **Policy.** The tenant CA's signature must be one the crypto policies in
+  force allow, as for every other issuance.
+- **Trust.** Whoever verifies the certificate trusts the tenant's CA. The answer
+  holds its chain.
 
 ## Tests
 
@@ -150,6 +170,9 @@ profile (draft-aaron-acme-profiles).
 | `pkg/spiffe/spiffe_test.go` | Build/parse round trip, cluster-trust-domain refusal, fail-closed tenant matching |
 | `pkg/acme/linter/linter_test.go` | The `SVID` admission excludes only the URI-SAN lints |
 | `pkg/acme/server/handlers/order_svid_test.go` | `x509-svid` through ACME: directory profile, an SVID with the tenant URI and OU[0] signed by the tenant CA, each refusal above, finalize CSR and lost-CA refusals |
+| `pkg/xkms/servicer_ca_svid_test.go` | `SignCSR` of kind `svc`: signed by the tenant CA with its chain, profile, lifetime, and each refusal; other kinds unchanged |
+| `pkg/api/transport/signcsr_service_test.go` | The same request and answer on every transport |
+| `pkg/workloadidentity/issuer_test.go` | The CSR check and the lifetime both ways share |
 | `pkg/acme/admin/tenant_ca_trust_domain_test.go` | Tenant root and intermediate CAs carry the tenant as their permitted URI domain, refuse another tenant's SPIFFE ID, and refuse a non-trust-domain or cluster-trust-domain tenant ID |
 
 ## Tenant isolation rules

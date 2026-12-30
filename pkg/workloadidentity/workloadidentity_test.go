@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-xkms/pkg/ca"
+	"github.com/jeremyhahn/go-xkms/pkg/ca/attestext"
 )
 
 const (
@@ -147,7 +147,7 @@ func TestDecide_AffirmingResultGrantsEvidenceAndDefaultLifetime(t *testing.T) {
 	if err != nil || len(exts) != 1 {
 		t.Fatalf("Extensions = %v, %v", exts, err)
 	}
-	got, ok, err := ca.ParseAttestationEvidenceExtension(&x509.Certificate{Extensions: exts})
+	got, ok, err := attestext.ParseAttestationEvidenceExtension(&x509.Certificate{Extensions: exts})
 	if err != nil || !ok {
 		t.Fatalf("parse extension: %v", err)
 	}

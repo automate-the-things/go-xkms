@@ -27,6 +27,7 @@ import (
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/spiffe"
+	"github.com/jeremyhahn/go-xkms/pkg/workloadidentity"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
@@ -41,11 +42,14 @@ func TestSignCSR_ForwardsTenantAndSPIFFEKind(t *testing.T) {
 		CsrPem:     []byte("csr"),
 		TenantId:   "tenant-a",
 		SpiffeKind: spiffe.KindService,
+
+		ValiditySeconds: 600,
 	})
 	require.NoError(t, err)
 	require.NotNil(t, signer.got)
 	assert.Equal(t, "tenant-a", signer.got.TenantID)
 	assert.Equal(t, spiffe.KindService, signer.got.SPIFFEKind)
+	assert.Equal(t, int64(600), signer.got.ValiditySeconds)
 }
 
 // TestSignCSR_MapsSPIFFEKindRefusals proves each typed SignCSR refusal keeps
@@ -64,6 +68,10 @@ func TestSignCSR_MapsSPIFFEKindRefusals(t *testing.T) {
 		{"svc without permission", &xkms.SPIFFEKindPermissionError{
 			Kind: spiffe.KindService, Permission: "certs:issue_service", Err: errors.New("denied"),
 		}, codes.PermissionDenied},
+		{"service lifetime in days", &xkms.ErrValidation{Sentinel: xkms.ErrServiceValidityDays}, codes.InvalidArgument},
+		{"service lifetime too long", &xkms.ErrValidation{Sentinel: workloadidentity.ErrSVIDLifetimeInvalid}, codes.InvalidArgument},
+		{"service of a tenant without a ca", workloadidentity.ErrSVIDTenantCARequired, codes.PermissionDenied},
+		{"service of an inactive tenant", xkms.ErrServiceTenantInactive, codes.PermissionDenied},
 		{"foreign tenant", qrdbsdk.ErrTenantMissing, codes.NotFound},
 		{"ak profile refused", &xkms.ErrCAOperation{Operation: "sign csr", Err: ca.ErrAKProfileRefused}, codes.PermissionDenied},
 		{"ek profile refused", &xkms.ErrCAOperation{Operation: "sign csr", Err: ca.ErrEKProfileRefused}, codes.PermissionDenied},

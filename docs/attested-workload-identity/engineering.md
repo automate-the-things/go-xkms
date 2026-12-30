@@ -34,7 +34,7 @@ The `x509-svid` profile (`NewX509SVIDProfile`, `pkg/ca/profile_ipsec_svid.go`).
 | Subject key | Negotiated per the cryptographic agility contract ([crypto-agility/engineering.md](../crypto-agility/engineering.md)) within the profile's key policy (`ECDSA` on `P-256`, `P-384` or `P-521`, `Ed25519`, `RSA` of 2048 bits or more); default: `ECDSA` on `P-256` |
 | Signature | The tenant CA's signature algorithm, within the tenant's policy; a hybrid certificate carries an alternative post-quantum signature when the tenant's policy requires one and the CA can issue it |
 | Issuer | The tenant's own CA, a subordinate whose URI name constraint is the tenant's trust domain |
-| `tp-attestationEvidence` extension | The identifier of the attestation result the issuance used, the digest of the values of the registers its measurement log covers, and the appraisal time (`AttestationEvidence`, `pkg/ca/attestation_evidence.go`) |
+| `tp-attestationEvidence` extension | The identifier of the attestation result the issuance used, the digest of the values of the registers its measurement log covers, and the appraisal time (`AttestationEvidence`, `pkg/ca/attestext/attestext.go`) |
 | Validity | 1 hour by default; a request may ask for up to 24 hours; anything longer is refused |
 
 ## 3. Issuance condition

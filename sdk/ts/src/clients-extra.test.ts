@@ -271,6 +271,14 @@ describe('CaClient (issue/revoke/tcg endpoints)', () => {
     expect(fake.calls[0]?.body).toEqual({ csr_pem: 'Q1NS', tenant_id: 'tenant-a', spiffe_kind: 'svc' });
   });
 
+  it('sends the lifetime of a service certificate in seconds', async () => {
+    const fake = newFakeFetch({ body: {} });
+    const c = make(fake);
+    const req = { csr_pem: 'Q1NS', tenant_id: 'tenant-a', spiffe_kind: 'svc', validity_seconds: 600 };
+    await c.ca.signCSR(req);
+    expect(fake.calls[0]?.body).toEqual(req);
+  });
+
   it('sends the tls-peer profile unchanged in the sign-csr body', async () => {
     const fake = newFakeFetch({ body: {} });
     const c = make(fake);
