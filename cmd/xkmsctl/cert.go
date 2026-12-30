@@ -386,7 +386,8 @@ var (
 // parseChainFile returns every certificate of data, the content of the PEM
 // file at path, in file order. A file it cannot account for whole is an error
 // that names it, because a chain saved without one of its certificates looks
-// complete. Text before a block is allowed: tools write the subject there.
+// complete. Text before a block is allowed, because tools write the subject
+// there, unless it holds a boundary line or certificate data of its own.
 func parseChainFile(path string, data []byte) ([]*x509.Certificate, error) {
 	var certs []*x509.Certificate
 	for rest := data; len(bytes.TrimSpace(rest)) > 0; {
@@ -398,9 +399,9 @@ func parseChainFile(path string, data []byte) ([]*x509.Certificate, error) {
 			return nil, &CertFileParseError{Path: path, Err: errChainFileTrailingData}
 		}
 		// pem.Decode steps over a block it cannot decode without a word, so
-		// the text it consumed must hold the markers of one block only.
-		consumed := rest[:len(rest)-len(after)]
-		if bytes.Count(consumed, []byte("-----BEGIN")) != 1 || bytes.Count(consumed, []byte("-----END")) != 1 {
+		// the text it consumed must hold the boundary lines of one block only,
+		// and no certificate data before them.
+		if !holdsOneBlock(rest[:len(rest)-len(after)]) {
 			return nil, &CertFileParseError{Path: path, Err: errChainFileDamagedBlock}
 		}
 		if block.Type != pemTypeCertificate {
@@ -417,6 +418,67 @@ func parseChainFile(path string, data []byte) ([]*x509.Certificate, error) {
 		return nil, &PEMBlockDecodeError{Path: path}
 	}
 	return certs, nil
+}
+
+// pemDataLineLen is the length of a full line of base64 data in a PEM block.
+const pemDataLineLen = 64
+
+// holdsOneBlock reports whether text, which pem.Decode consumed to return one
+// block, holds one BEGIN and one END boundary line, and before the BEGIN line
+// no two successive full lines of base64 data. A single such line is allowed:
+// it can be a fingerprint.
+func holdsOneBlock(text []byte) bool {
+	var begins, ends, dataLines int
+	for line := range bytes.SplitSeq(text, []byte("\n")) {
+		line = bytes.TrimSpace(line)
+		switch pemBoundaryWord(line) {
+		case "BEGIN":
+			begins++
+		case "END":
+			ends++
+		}
+		if begins == 0 && isPEMDataLine(line) {
+			dataLines++
+		} else {
+			dataLines = 0
+		}
+		if dataLines > 1 {
+			return false
+		}
+	}
+	return begins == 1 && ends == 1
+}
+
+// pemBoundaryWord returns BEGIN or END when the whole line is a PEM boundary
+// line: dashes, the word, a label, and dashes. Any number of dashes on either
+// side counts, as long as there is one, so that a damaged line is still seen.
+// It returns "" for any other line, also for a sentence that names a marker.
+func pemBoundaryWord(line []byte) string {
+	core := bytes.Trim(line, "-")
+	if len(core) == len(line) {
+		return ""
+	}
+	word, label, _ := bytes.Cut(core, []byte(" "))
+	if bytes.Contains(label, []byte("--")) {
+		return "" // text follows the closing dashes
+	}
+	if w := string(word); w == "BEGIN" || w == "END" {
+		return w
+	}
+	return ""
+}
+
+// isPEMDataLine reports whether line is a full line of base64 data.
+func isPEMDataLine(line []byte) bool {
+	if len(line) != pemDataLineLen {
+		return false
+	}
+	for _, c := range line {
+		if (c < 'A' || c > 'Z') && (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '+' && c != '/' {
+			return false
+		}
+	}
+	return true
 }
 
 // saveChain saves a certificate chain using the SDK client
