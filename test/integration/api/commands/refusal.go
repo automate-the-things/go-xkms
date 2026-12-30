@@ -43,20 +43,34 @@ func (res *TestResult) NoAnswer() bool {
 	return res.Error != nil && Refusal(res.Error) != nil
 }
 
+// stubDiagnostics holds, by optional subcommand, what its stub in cmd/xkmsctl
+// prints in a binary built without it: the first text for --help, the second
+// for a run. A family without a stub has no entry; cobra does not know it.
+var stubDiagnostics = map[string][]string{
+	"frost": {
+		"FROST threshold signature support is not compiled in.",
+		"Error: FROST support not compiled in",
+	},
+}
+
 // SubcommandCompiled decides from the output and the error of
 // "<subcommand> --help" whether the CLI binary was built with the optional
 // subcommand. Only a command that ran to its end answers, and only its text
-// says that the subcommand is absent: "not compiled", which the stub of an
-// optional family prints, or cobra's unknown command error for subcommand.
-// Without either, exit code 0 is compiled and every failure is returned.
+// says that the subcommand is absent: what the stub of that subcommand prints
+// (stubDiagnostics), or cobra's unknown command error for it. The same said
+// of another subcommand, as the root help does of a stub it lists, is no
+// answer. Without either, exit code 0 is compiled and every failure is
+// returned.
 func SubcommandCompiled(subcommand, output string, err error) (bool, error) {
 	if err != nil {
 		if other := Refusal(err); other != nil {
 			return false, other
 		}
 	}
-	if strings.Contains(output, "not compiled") {
-		return false, nil
+	for _, diagnostic := range stubDiagnostics[subcommand] {
+		if strings.Contains(output, diagnostic) {
+			return false, nil
+		}
 	}
 	if err == nil {
 		return true, nil
