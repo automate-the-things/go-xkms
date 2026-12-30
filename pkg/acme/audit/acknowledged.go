@@ -36,15 +36,16 @@ var (
 type AcknowledgedLogger interface {
 	AuditLogger
 
-	// LogAcknowledged writes event and returns nil only when event itself is
-	// written.
+	// LogAcknowledged writes event and returns once it is durably stored. Nil
+	// means that this event is durably stored, not only queued or written. A
+	// failed write, sync or commit is returned to the caller.
 	LogAcknowledged(ctx context.Context, event *AuditEvent) error
 }
 
 var _ AcknowledgedLogger = (*FileAuditLogger)(nil)
 
 // LogAcknowledged writes event to logger and returns nil only when event
-// itself is written. It is for an event an operation must not go on without.
+// itself is durably stored. It is for an event an operation must not go on without.
 // A request ID, source IP or user agent that event leaves out is taken from
 // ctx, as LogWithContext does; event is not changed.
 //
