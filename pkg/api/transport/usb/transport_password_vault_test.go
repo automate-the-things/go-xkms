@@ -77,15 +77,6 @@ func loadVaultVectors(t *testing.T) *vaultVectors {
 	require.NoError(t, err)
 	var v vaultVectors
 	require.NoError(t, json.Unmarshal(raw, &v))
-
-	// The file has one placeholder for the code a recovery spends and the
-	// one it returns, which a phone never answers with.
-	for i := range v.Responses {
-		if r := &v.Responses[i]; r.Method == methodPasswordVaultRecover {
-			require.Contains(t, r.JSON, vecRecoveryCode)
-			r.JSON = strings.ReplaceAll(r.JSON, vecRecoveryCode, vecNewRecoveryCode)
-		}
-	}
 	return &v
 }
 

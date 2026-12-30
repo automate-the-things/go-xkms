@@ -1,5 +1,5 @@
 {
-  "description": "USB vault verbs (SPEC row password-vault-usb, #2730): the JSON-RPC requests, responses and vault error responses the desktop and the paired phone exchange inside the Noise session; each message's json is the exact plaintext (its UTF-8 bytes). Generated from the production functions; asserted byte for byte by xkey-android. Key material: RFC 5903 section 8.1 P-256 public keys only; passphrases, recovery code and PRF output are placeholders.",
+  "description": "USB vault verbs (SPEC row password-vault-usb, #2730): the JSON-RPC requests, responses and vault error responses the desktop and the paired phone exchange inside the Noise session; each message's json is the exact plaintext (its UTF-8 bytes). Generated from the production functions; asserted byte for byte by xkey-android. Key material: RFC 5903 section 8.1 P-256 public keys only; passphrases, recovery codes and PRF output are placeholders.",
   "source": "pkg/pairingproto/usb_vault_vectors_test.go (go test ./pkg/pairingproto -run TestUSBVaultVectors -args -update-usb-vault-vectors)",
   "rfc5903": {
     "section": "8.1",
@@ -101,7 +101,7 @@
       "name": "recover (a new recovery code issued)",
       "method": "PasswordVaultRecover",
       "id": 7,
-      "json": "{\"jsonrpc\":\"2.0\",\"id\":7,\"generation\":0,\"result\":{\"factor\":{\"id\":\"00000000-0000-4000-8000-000000000001\",\"factor\":\"passphrase\",\"label\":\"desk\",\"created_at\":\"2026-01-01T00:00:00Z\"},\"recovery_code\":\"AAAA-AAAA-AAAA-AAAA-AAAA-AAAA-AAAA-AAAA\"}}"
+      "json": "{\"jsonrpc\":\"2.0\",\"id\":7,\"generation\":0,\"result\":{\"factor\":{\"id\":\"00000000-0000-4000-8000-000000000001\",\"factor\":\"passphrase\",\"label\":\"desk\",\"created_at\":\"2026-01-01T00:00:00Z\"},\"recovery_code\":\"BBBB-BBBB-BBBB-BBBB-BBBB-BBBB-BBBB-BBBB\"}}"
     }
   ],
   "errors": [
