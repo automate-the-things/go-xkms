@@ -6,6 +6,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
@@ -34,7 +36,7 @@ func (c *offlineServerCA) AwaitingIssuedCA(context.Context) ([]string, error) { 
 // NewServer binds the configured service as the CA servicer, so both
 // offline-root RPCs reach the CA on a standalone server (#3400).
 func TestNewServer_ServesTheOfflineRootRPCs(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	ca := &offlineServerCA{}
 	svc := &xkms.XKMSService{}
 	svc.SetCA(ca)
@@ -52,10 +54,12 @@ func TestNewServer_ServesTheOfflineRootRPCs(t *testing.T) {
 	assert.Equal(t, []byte("pem"), ca.imported)
 }
 
-// A service that composed no CA gets no CA surface: Unavailable, as before.
+// A service that composed no CA gets no CA surface: Unavailable, as before,
+// for a caller with an identity.
 func TestNewServer_NoCAStaysUnavailable(t *testing.T) {
 	server, err := NewServer(&ServerConfig{Authenticator: auth.NewNoOpAuthenticator(), Logger: discardLogger(), XKMSService: &xkms.XKMSService{}})
 	require.NoError(t, err)
-	_, err = server.service.OfflineSigningRequests(context.Background(), &pb.OfflineSigningRequestsRequest{})
+	_, err = server.service.OfflineSigningRequests(systemCallerCtx(), &pb.OfflineSigningRequestsRequest{})
 	require.Error(t, err)
+	assert.Equal(t, codes.Unavailable, status.Code(err))
 }
