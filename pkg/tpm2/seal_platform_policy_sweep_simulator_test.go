@@ -49,3 +49,27 @@ func TestUnsealKey_PlatformPolicy_EveryCommandFailurePropagates(t *testing.T) {
 		// and the loaded object; they are logged, not returned.
 		-3, -2, -1)
 }
+
+// TestUnsealKey_PlatformPolicyAndPassword_EveryCommandFailurePropagates sweeps
+// unsealing an object bound to the platform policy and to its password. The
+// policy session it opens has no closer when it fails, so a failure there must
+// come back as an error, not as a panic.
+func TestUnsealKey_PlatformPolicyAndPassword_EveryCommandFailurePropagates(t *testing.T) {
+	const cn = "unseal-platform-password-sweep"
+	sweepEachCommandFailure(t, func(t *testing.T) (transport.TPM, func(transport.TPM) error) {
+		h := newSimHarness(t, nil)
+		attrs := sealedKeyAttrs(t, h, cn, true, mustPassword(t, []byte("object-pin")))
+		attrs.SealData = types.NewSealData([]byte("sealed-sweep-secret"))
+		_, err := h.TPM.SealKey(attrs, h.Backend, true)
+		require.NoError(t, err)
+
+		return h.TPM.transport, func(tr transport.TPM) error {
+			h.TPM.transport = tr
+			_, err := h.TPM.UnsealKey(sealedKeyAttrs(t, h, cn, true, mustPassword(t, []byte("object-pin"))), h.Backend)
+			return err
+		}
+	},
+		// The last three commands are the deferred flushes of the sessions
+		// and the loaded object; they are logged, not returned.
+		-3, -2, -1)
+}
