@@ -81,6 +81,9 @@ func (tpm *TPM2) sealKeyInternal(
 	if keyAttrs.SealData == nil {
 		tpm.logger.Info("Generating HMAC seal data", slog.String("cn", keyAttrs.CN))
 		secretBytes = make([]byte, 32) // AES-256 key
+		// Registered before the read: it can fail or panic with the secret
+		// already in the buffer.
+		defer enclave.Wipe(secretBytes)
 		if _, err := tpm.readRandomLocked(secretBytes); err != nil {
 			return nil, err
 		}
@@ -90,11 +93,11 @@ func (tpm *TPM2) sealKeyInternal(
 		if secretBytes == nil {
 			return nil, store.ErrInvalidKeyedHashSecret
 		}
+		defer enclave.Wipe(secretBytes)
 	}
 	// secretBytes is this function's own copy -- SealData.Bytes copies, and
-	// the generated secret is copied into keyAttrs.SealData -- so it is wiped
-	// once the object is created rather than left in the heap.
-	defer enclave.Wipe(secretBytes)
+	// the generated secret is copied into keyAttrs.SealData -- so both
+	// branches wipe it when the seal ends rather than leave it in the heap.
 
 	session, closer, err = tpm.createSessionLocked(keyAttrs)
 	if err != nil {
