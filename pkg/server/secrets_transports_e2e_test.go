@@ -576,11 +576,11 @@ func secretsDenied(protocol xkmssdk.Protocol, err error) bool {
 	return false
 }
 
-// TestSecretsOnEveryTransport_OnePermission gives each caller one permission.
+// TestSecretsOnEveryTransport_RefusedWithoutThePermission gives each caller one permission.
 // At every row of the table the callers without the row's permission are
 // refused, and then the caller that holds only that one gets the row's own
 // result. A caller with every permission prepares the rows and reads back.
-func TestSecretsOnEveryTransport_OnePermission(t *testing.T) {
+func TestSecretsOnEveryTransport_RefusedWithoutThePermission(t *testing.T) {
 	n := startSecretsTransportNode(t)
 	n.verbsTenant(t)
 	all := n.user(t, secretsTenant, "app-a", secretsPermissions...)
