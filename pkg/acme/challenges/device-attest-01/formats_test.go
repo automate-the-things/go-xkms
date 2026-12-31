@@ -342,7 +342,7 @@ func TestTypedNilTrustPolicyIsNoTrustPolicy(t *testing.T) {
 }
 
 // TestBindCSRKeyIn_ARegisteredFormatBindsByItsOwnRule: finalization binds a
-// record by its format's registry entry (CSRBinder), not by a fixed table,
+// record by its format's registry entry, not by a fixed table,
 // and refuses by name a format the registry no longer verifies (#3425).
 func TestBindCSRKeyIn_ARegisteredFormatBindsByItsOwnRule(t *testing.T) {
 	leafDER, aliasKey := newDICEAlias(t, DICENonce(diceKeyAuth))
@@ -494,8 +494,109 @@ func TestBindCSRKeyIn_ShippedFormatsRefuseASoftwareKey(t *testing.T) {
 // ownBinder is a format verifier that implements CSRBinder itself.
 type ownBinder struct{ format.Verifier }
 
-func (ownBinder) CSREvidence(*VerifiedAttestation, *x509.CertificateRequest) error {
-	return ErrKeyBindingUnavailable
+func (ownBinder) CSREvidence(*VerifiedAttestation, *x509.CertificateRequest) (*attestation.Evidence, error) {
+	return nil, ErrKeyBindingUnavailable
+}
+
+var _ CSRBinder = ownBinder{}
+
+// evidenceBinder is the verifier of a format another module brings: none of
+// this package's constructors built it, and CSREvidence answers for its key.
+type evidenceBinder struct {
+	format.Verifier
+	evidence func(*VerifiedAttestation, *x509.CertificateRequest) (*attestation.Evidence, error)
+}
+
+func (b evidenceBinder) CSREvidence(v *VerifiedAttestation, csr *x509.CertificateRequest) (*attestation.Evidence, error) {
+	return b.evidence(v, csr)
+}
+
+// TestBindCSRKeyIn_AnOwnCSRBinderIsJudgedByTheGate: a verifier that implements
+// CSRBinder itself binds the attested key, and pkg/attestation's binding gate
+// judges the evidence it returns.
+func TestBindCSRKeyIn_AnOwnCSRBinderIsJudgedByTheGate(t *testing.T) {
+	leafDER, aliasKey := newDICEAlias(t, DICENonce(diceKeyAuth))
+	leaf, err := x509.ParseCertificate(leafDER)
+	require.NoError(t, err)
+	software, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	record := &VerifiedAttestation{Format: testFormat, KeyAuthorization: diceKeyAuth, Leaf: leaf}
+
+	asked := 0
+	withEvidence := func(name string, answer error, none bool) *format.Registry {
+		e := testEntry(nil)
+		e.Verifier = evidenceBinder{
+			Verifier: format.VerifierFunc(func(context.Context, format.Evidence) (*format.Result, error) {
+				return &format.Result{}, nil
+			}),
+			evidence: func(v *VerifiedAttestation, csr *x509.CertificateRequest) (*attestation.Evidence, error) {
+				asked++
+				if answer != nil || none {
+					return nil, answer
+				}
+				return &attestation.Evidence{
+					Format: name, Leaf: v.Leaf, SubjectSPKI: csr.RawSubjectPublicKeyInfo,
+					ExpectedChallenge: DICENonce(v.KeyAuthorization),
+				}, nil
+			},
+		}
+		formats := shippedFormats(t)
+		require.NoError(t, formats.Register(e))
+		return formats
+	}
+
+	formats := withEvidence(attestation.FormatDICE, nil, false)
+	assert.True(t, record.bindsThroughTheCSRIn(formats))
+	require.NoError(t, record.BindCSRKeyIn(formats, csrFor(t, aliasKey)), "the attested key")
+	require.ErrorIs(t, record.BindCSRKeyIn(formats, csrFor(t, software)), attestation.ErrKeyNotBound, "another key")
+	assert.Equal(t, 2, asked)
+
+	unsigned := csrFor(t, aliasKey)
+	unsigned.Signature = csrFor(t, software).Signature
+	require.ErrorIs(t, record.BindCSRKeyIn(formats, unsigned), attestation.ErrKeyNotBound)
+	assert.Equal(t, 2, asked, "the method is not asked about a request nobody signed")
+
+	stale := *record
+	stale.KeyAuthorization = "another exchange"
+	require.Error(t, stale.BindCSRKeyIn(formats, csrFor(t, aliasKey)), "the gate checks the challenge")
+
+	errOwn := errors.New("the method refuses")
+	require.ErrorIs(t, record.BindCSRKeyIn(withEvidence("", errOwn, false), csrFor(t, aliasKey)), errOwn)
+	require.ErrorIs(t, record.BindCSRKeyIn(withEvidence("", nil, true), csrFor(t, aliasKey)), ErrKeyBindingUnavailable, "no evidence binds nothing")
+	require.ErrorIs(t, record.BindCSRKeyIn(withEvidence(string(testFormat), nil, false), csrFor(t, aliasKey)), attestation.ErrUnknownFormat, "a format outside the gate's table")
+}
+
+// TestBindCSRKeyIn_AnEmbeddedRuleIsNotInherited: a verifier that embeds one
+// built by CSRBindingFormatVerifier has its Verify alone. It binds by its own
+// CSREvidence, never by the embedded rule, and by nothing without one.
+func TestBindCSRKeyIn_AnEmbeddedRuleIsNotInherited(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	built := CSRBindingFormatVerifier(verifyDICEAttestation, diceEvidenceIdentity, func(*VerifiedAttestation, *x509.CertificateRequest) error {
+		t.Error("the embedded rule was asked")
+		return nil
+	})
+	errOwn := errors.New("the method refuses")
+	for name, tc := range map[string]struct {
+		verifier format.Verifier
+		binds    bool
+		want     error
+	}{
+		"without a rule of its own": {struct{ format.Verifier }{built}, false, ErrKeyBindingUnavailable},
+		"with its own CSREvidence": {evidenceBinder{built, func(*VerifiedAttestation, *x509.CertificateRequest) (*attestation.Evidence, error) {
+			return nil, errOwn
+		}}, true, errOwn},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := testEntry(nil)
+			e.Verifier = tc.verifier
+			formats := format.NewRegistry()
+			require.NoError(t, formats.Register(e))
+			record := &VerifiedAttestation{Format: testFormat}
+			assert.Equal(t, tc.binds, record.bindsThroughTheCSRIn(formats))
+			require.ErrorIs(t, record.BindCSRKeyIn(formats, csrFor(t, key)), tc.want)
+		})
+	}
 }
 
 // TestDeviceIdentity_ComesOnlyFromCSRBindingFormatVerifier: a verifier that
