@@ -3124,38 +3124,34 @@ func (s *Server) ensureTLSServerCert(xkmsCA tlsBootstrapCA, keystoreType types.S
 	// present (#140).
 	dnsNames, ipAddrs := s.serverCertSANs(serverCN, false)
 
-	// An existing certificate is reused only while it presents exactly the
-	// configured SANs. One issued before a configuration change -- or before
-	// the SANs became configuration at all -- is retired and reissued, or the
-	// new setting would never reach an upgraded node.
-	retired := false
+	// An existing certificate is reused only while it is within its validity
+	// period and presents exactly the configured SANs. One issued before a
+	// configuration change -- or before the SANs became configuration at all
+	// -- is retired and reissued, or the new setting would never reach an
+	// upgraded node. So is an expired one, which every client rejects.
+	stale := false
 	if existing, err := xkmsCA.TLSCertificate(s.ctx, attrs); err == nil {
 		leaf := tlsLeaf(existing)
 		sansMatch := leaf != nil && presentsSANs(leaf, dnsNames, ipAddrs)
-		if sansMatch && tlsKeyMatchesLeaf(existing) {
+		inPeriod := leaf != nil && withinValidity(leaf, time.Now())
+		if inPeriod && sansMatch && tlsKeyMatchesLeaf(existing) {
 			s.logger.Info("TLS server certificate already exists", "cn", serverCN)
 			return nil
 		}
 		switch {
 		case leaf == nil:
 			s.logger.Warn("TLS server certificate exists but carries no leaf to inspect; reissuing", "cn", serverCN)
+		case !inPeriod:
+			s.logger.Warn("TLS server certificate is outside its validity period; reissuing",
+				"cn", serverCN, "not_before", leaf.NotBefore, "not_after", leaf.NotAfter)
 		case sansMatch:
 			s.logger.Warn("TLS server certificate exists but its key is another one; reissuing", "cn", serverCN)
 		default:
 			s.logger.Info("TLS server certificate no longer presents the configured SANs; reissuing",
 				"cn", serverCN, "have_dns", leaf.DNSNames, "want_dns", dnsNames)
 		}
-		if err := s.retireTLSServerCert(xkmsCA, serverCN, keystoreType); err != nil {
-			return err
-		}
-		retired = true
+		stale = true
 	}
-
-	if err := s.claimTLSServerKey(xkmsCA, serverCN, keystoreType); err != nil {
-		return err
-	}
-
-	s.logger.Info("Issuing TLS server certificate from CA", "cn", serverCN)
 
 	sanIPs := make([]string, 0, len(ipAddrs))
 	for _, ip := range ipAddrs {
@@ -3178,18 +3174,42 @@ func (s *Server) ensureTLSServerCert(xkmsCA tlsBootstrapCA, keystoreType types.S
 		TenantID: qrdbsdk.SystemTenantID,
 	}
 
+	// The key comes after everything that can be refused without one: a
+	// deployment that waits for its issuer certificate gets that answer, not
+	// the key service's about a key it cannot use yet.
+	if err := s.checkTLSIssuance(xkmsCA, request); err != nil {
+		return &ErrTLSCertOp{Operation: "issue TLS server certificate", Err: err}
+	}
+	retired := false
+	if stale {
+		if err := s.retireTLSServerCert(xkmsCA, serverCN, keystoreType); err != nil {
+			return err
+		}
+		retired = true
+	}
+	if err := s.claimTLSServerKey(xkmsCA, serverCN, keystoreType); err != nil {
+		return err
+	}
+
+	s.logger.Info("Issuing TLS server certificate from CA", "cn", serverCN)
+
 	issued, err := xkmsCA.IssueCertificateWithProfile(s.ctx, request, "server")
 	if errors.Is(err, ca.ErrCertificateAlreadyExists) {
 		// Stale state: the CA's certStore has a certificate the backend lacks
 		// (volumes partially cleaned between runs). It is synced to the
-		// backend only while it presents the configured SANs; otherwise it
-		// is as stale as any other and is retired and reissued, or an
-		// upgraded node would keep the old names through this path too.
+		// backend only while it is within its validity period and presents
+		// the configured SANs; otherwise it is as stale as any other and is
+		// retired and reissued, or an upgraded node would keep the old names
+		// through this path too.
 		existing, gerr := xkmsCA.CertStore().GetCertificate(serverCN)
 		if gerr != nil {
 			return &ErrTLSCertOp{Operation: "retrieve existing TLS cert from CA certStore", Err: gerr}
 		}
-		if presentsSANs(existing, dnsNames, ipAddrs) {
+		switch {
+		case !withinValidity(existing, time.Now()):
+			s.logger.Warn("TLS server certificate in the CA certStore is outside its validity period; reissuing",
+				"cn", serverCN, "not_before", existing.NotBefore, "not_after", existing.NotAfter)
+		case presentsSANs(existing, dnsNames, ipAddrs):
 			if err := s.syncExistingTLSCert(xkmsCA, serverCN, keystoreType); err != nil {
 				return err
 			}
@@ -3200,7 +3220,7 @@ func (s *Server) ensureTLSServerCert(xkmsCA tlsBootstrapCA, keystoreType types.S
 				return err
 			}
 			s.logger.Warn("TLS server certificate in the CA certStore has no key or another one; reissuing", "cn", serverCN)
-		} else {
+		default:
 			s.logger.Info("TLS server certificate in the CA certStore no longer presents the configured SANs; reissuing",
 				"cn", serverCN, "have_dns", existing.DNSNames, "want_dns", dnsNames)
 		}
@@ -3214,6 +3234,9 @@ func (s *Server) ensureTLSServerCert(xkmsCA tlsBootstrapCA, keystoreType types.S
 		return &ErrTLSCertOp{Operation: "issue TLS server certificate", Err: err}
 	}
 	if _, err := s.adoptTLSServerKey(xkmsCA, request.KeyAttributes, keystoreType); err != nil {
+		return err
+	}
+	if err := s.checkTLSServerKey(xkmsCA, request.KeyAttributes, keystoreType, issued.Certificate); err != nil {
 		return err
 	}
 
@@ -3230,6 +3253,12 @@ func (s *Server) ensureTLSServerCert(xkmsCA tlsBootstrapCA, keystoreType types.S
 
 	s.logger.Info("TLS server certificate issued", "cn", serverCN)
 	return nil
+}
+
+// withinValidity reports whether cert is valid at now, both ends of its
+// validity period included (RFC 5280 section 4.1.2.5).
+func withinValidity(cert *x509.Certificate, now time.Time) bool {
+	return !now.Before(cert.NotBefore) && !now.After(cert.NotAfter)
 }
 
 // tlsServerBackend returns the backend that holds the TLS server certificate
@@ -3284,40 +3313,109 @@ func (s *Server) takesOverKeys() bool {
 	return len(keys) > 0 && keys[0] != nil && keys[0].Custody.IsExternal()
 }
 
+// checkTLSIssuance reports why xkmsCA cannot issue for request, as far as
+// that can be told before there is a key: the CA waits for its issuer
+// certificate, or the request is not valid.
+func (s *Server) checkTLSIssuance(xkmsCA tlsBootstrapCA, request *ca.CertificateRequest) error {
+	_, err := xkmsCA.CACertificate()
+	if errors.Is(err, ca.ErrAwaitingIssuedCA) {
+		// Reading the certificate only looks at the state. The issuer may
+		// have been imported since, with CAs under it still to be made, and
+		// only an issuing call makes them. This one names no public key, so
+		// it ends there: it asks for one before it does anything else.
+		_, err = xkmsCA.IssueCertificateForKey(s.ctx, request, nil)
+		if errors.Is(err, ca.ErrPublicKeyRequired) {
+			err = nil
+		}
+	}
+	if err != nil {
+		return err
+	}
+	return request.Validate()
+}
+
 // claimTLSServerKey makes sure, unless the server takes over keys, that the
 // key issuance finds under the TLS server's name is this deployment's own. A
 // missing key is made here and not left to issuance, which would take a key
-// that another deployment makes in the meantime. Whoever made the key, the
-// record says whose it is, so it is asked for once more: a key service may
-// refuse a second key of the name or answer with the one it has, and another
-// node of this cluster may have been first.
+// that another deployment makes in the meantime and does not insist on the
+// name. Whoever made the key, the record says whose it is, so it is asked for
+// once more: a key service may refuse a second key of the name or answer with
+// the one it has, and another node of this cluster may have been first. A
+// server that takes over keys adopts one that is there.
 func (s *Server) claimTLSServerKey(xkmsCA tlsBootstrapCA, serverCN string, keystoreType types.StoreType) error {
 	backend, err := s.tlsServerBackend(xkmsCA, keystoreType)
 	if err != nil {
 		return err
 	}
-	if _, ok := backend.(types.KeyAdopter); !ok || s.takesOverKeys() {
+	if _, ok := backend.(types.KeyAdopter); !ok {
 		return nil
 	}
+	owned := false
 	candidates, err := s.tlsServerKeyCandidates(serverCN)
-	if err != nil {
+	if err == nil {
+		owned, err = s.ownsTLSServerKey(backend, candidates)
+	}
+	switch {
+	case err != nil && s.takesOverKeys():
+		// The record comes first, as it says which version of the key
+		// issuance signs with. Without one now, issuance takes the key as
+		// it finds it and what stands in the way is reported after it.
+		for _, attrs := range candidates {
+			if adopted, err := s.adoptTLSServerKey(xkmsCA, attrs, keystoreType); err == nil && adopted {
+				break
+			}
+		}
+		return nil
+	case err != nil || owned:
 		return err
 	}
-	owned, err := s.ownsTLSServerKey(backend, candidates)
-	if err != nil || owned {
-		return err
-	}
-	_, createErr := backend.GenerateECDSA(s.ctx, tlsServerKeyAttributes(serverCN))
+	// External custody is what the providers call a key that has to be found
+	// by its name after its record is lost: where the name is one apart from
+	// the key, as an AWS KMS alias is, the create fails when it cannot have
+	// it and removes the key it made.
+	create := tlsServerKeyAttributes(serverCN)
+	create.Custody = types.KeyCustodyModeExternal
+	_, createErr := backend.GenerateECDSA(s.ctx, create)
 	owned, err = s.ownsTLSServerKey(backend, candidates)
 	switch {
-	case err != nil:
-		return errors.Join(err, createErr)
 	case owned:
 		return nil
+	case err != nil && (createErr == nil || !s.takesOverKeys()):
+		return errors.Join(err, createErr)
 	case createErr == nil:
 		createErr = backendpkg.ErrKeyNotFound
 	}
 	return &ErrTLSCertOp{Operation: "create TLS server key " + strconv.Quote(serverCN), Err: createErr}
+}
+
+// errTLSServerKeyChanged reports a TLS server certificate that was issued for
+// another key, or key version, than the one this deployment loads.
+var errTLSServerKeyChanged = errors.New("server: the certificate is for another key than the TLS server key")
+
+// checkTLSServerKey requires cert, which was just issued, to be for the key
+// that is loaded under attrs from now on. The key service finds a key by its
+// name, and another deployment may have put its own under that name since. The
+// next start issues again for a certificate that is refused here.
+func (s *Server) checkTLSServerKey(xkmsCA tlsBootstrapCA, attrs *types.KeyAttributes, keystoreType types.StoreType, cert *x509.Certificate) error {
+	backend, err := s.tlsServerBackend(xkmsCA, keystoreType)
+	if err != nil {
+		return err
+	}
+	if _, ok := backend.(types.KeyAdopter); !ok || attrs == nil {
+		return nil
+	}
+	signer, err := backend.Signer(s.ctx, attrs)
+	switch {
+	case errors.Is(err, backendpkg.ErrNotSupported), errors.Is(err, backendpkg.ErrOperationNotSupported),
+		errors.Is(err, xkms.ErrNotSupported):
+		return nil
+	case err != nil:
+		return &ErrTLSCertOp{Operation: "load TLS server key " + strconv.Quote(attrs.CN), Err: err}
+	}
+	if pub, ok := signer.Public().(interface{ Equal(crypto.PublicKey) bool }); !ok || !pub.Equal(cert.PublicKey) {
+		return &ErrTLSCertOp{Operation: "check TLS server key " + strconv.Quote(attrs.CN), Err: errTLSServerKeyChanged}
+	}
+	return nil
 }
 
 // ownsTLSServerKey reports whether this deployment has a record of a TLS

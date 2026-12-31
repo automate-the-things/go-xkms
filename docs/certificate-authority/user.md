@@ -163,7 +163,8 @@ letters, digits, `/`, `_` and `-`, so neither the root's `cn` nor
 `tls.server_cn` may have spaces or dots. `custody: "external"` lets a new
 deployment take over both keys. Without it, the server does not start when AWS
 KMS already has the TLS server key, and the error names the key and the setting.
-The server binary needs the `awskms` build tag.
+The server needs the `kms:CreateAlias` permission: it does not start with a TLS
+key that has no alias. The server binary needs the `awskms` build tag.
 
 ```yaml
 ca:
@@ -189,6 +190,10 @@ backends:
     access_key: "<access key ID>"
     secret_key: credential://awskms-secret-key
 ```
+
+**A TLS key in Azure Key Vault.** The server keeps using the version of its TLS
+key that it made, took over or imported. A version that the vault's rotation
+policy or somebody else adds is not used. Rotate the key through the server.
 
 **An offline root.** The server has the root's certificate and never its key.
 The issuing CA below it is new after each wipe and waits for your signature.

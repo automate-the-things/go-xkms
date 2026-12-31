@@ -579,7 +579,7 @@ e-mail addresses are valid tenant names and are not SPIFFE path segments.
     (`pkg/init/ca_adapter.go:97`) or the system tenant (`:131`), first-boot
     admin enrollment the admin's tenant or the system tenant
     (`pkg/init/firstboot_adapter.go:101`), and the node's own transport and
-    server certificates the system tenant (`pkg/server/server.go:3152`,
+    server certificates the system tenant (`pkg/server/server.go:3174`,
     `pkg/trust/clusterca/acme.go:314`);
   - the PIV slot self-signed certificate (`GeneratePIVKey` and
     `SelfSignExistingPIVKey`) the caller's tenant, or the system tenant without
@@ -939,12 +939,40 @@ with a software key, a TPM key and an HSM key at once.
 
 With `tls.enabled` and `tls.server_cn` set (`pkg/config/config.go:412`),
 xkmsd issues its own TLS server certificate from its CA at boot
-(`ensureTLSServerCert`, `pkg/server/server.go:3089`), adding
+(`ensureTLSServerCert`, `pkg/server/server.go:3107`), adding
 `tls.extra_sans` (`config.go:418`). Without `tls.ca_file`
 (`config.go:408`) the bootstrap bundle is served from the CA itself
-(`server.go:3365`); with it, from that file (`tlsCABundler`,
+(`server.go:3784`); with it, from that file (`tlsCABundler`,
 `pkg/server/ca_bundler.go:26`). The key list is in
 [`../xkmsd-configuration/engineering.md`](../xkmsd-configuration/engineering.md).
+
+A boot goes through these steps, all in `pkg/server/server.go`:
+
+1. The stored certificate is kept when its names, its key and its validity
+   period still fit. A certificate outside its validity period is issued again,
+   also when it was found only after the sync from the CA store.
+2. `checkTLSIssuance` asks whether the CA can issue. Under an offline root that
+   has no issuer certificate yet, startup ends here with
+   `ErrAwaitingIssuedCA`, and no TLS key has been made.
+3. `claimTLSServerKey` makes the TLS key, or finds it with a record of this
+   deployment. A key without a record is taken only with `custody: external`,
+   and then before the certificate is issued.
+4. The CA issues the certificate.
+5. `checkTLSServerKey` loads the key again. Startup fails when it is not the
+   key the certificate names, and the next boot issues a new certificate.
+
+What a key service adds to this:
+
+- AWS KMS: the TLS key must get its alias. When the alias is taken, the backend
+  schedules the deletion of the key it just made and startup fails with
+  `ErrKeyAlreadyExists`. Other keys may still go without an alias, with a
+  warning in the log.
+- Azure Key Vault: a key of type `TLS` is used in the version its record names,
+  not in the newest one. `RotateKey` moves the record to the new version. A
+  record without a version is refused with `ErrInvalidKeyID`, and a version that
+  is gone with `ErrKeyRetrievalFailed`.
+- Google Cloud KMS: the record names no version. Only step 5 compares the key
+  with the certificate.
 
 ### SignCSR attestation gate
 
@@ -1323,6 +1351,7 @@ passes when:
 
 Run it with `make integration-test-ca-continuity`; CI runs it in integration
 shard 8. A case whose service is missing fails and names the variable it needs.
+The target stops before the suite when it cannot remove what an earlier run left.
 
 The cluster CA has its own custody choice (`pkg/trust/clusterca`,
 `clusterStrategyDeps` in `pkg/server/cluster_ca_strategy.go`), and this suite
