@@ -15,6 +15,7 @@ package phone
 
 import (
 	"context"
+	"encoding/pem"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
@@ -29,6 +30,9 @@ func TestBackend_ExportPublicKey_Success(t *testing.T) {
 
 	sender := &mockSender{
 		sendFunc: func(ctx context.Context, req *pairingproto.Request) (*pairingproto.Response, error) {
+			if req.Method == pairingproto.MethodLocalGetKeyInfo {
+				return mockSuccessResponse(pairingproto.KeyInfo{KeyID: "test-key", Algorithm: "ES256"}), nil
+			}
 			if req.Method != pairingproto.MethodLocalGetPublicKey {
 				t.Errorf("expected method %s, got %s", pairingproto.MethodLocalGetPublicKey, req.Method)
 			}
@@ -53,10 +57,13 @@ func TestBackend_ExportPublicKey_Success(t *testing.T) {
 }
 
 func TestBackend_ExportPublicKey_PEMFormat(t *testing.T) {
-	pemData := []byte("-----BEGIN PUBLIC KEY-----\nMFkw...\n-----END PUBLIC KEY-----\n")
+	pemData := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: generateTestECDSAPublicKeyDER(t)})
 
 	sender := &mockSender{
 		sendFunc: func(ctx context.Context, req *pairingproto.Request) (*pairingproto.Response, error) {
+			if req.Method == pairingproto.MethodLocalGetKeyInfo {
+				return mockSuccessResponse(pairingproto.KeyInfo{KeyID: "test-key", Algorithm: "ES256"}), nil
+			}
 			return mockSuccessResponse(pairingproto.LocalGetPublicKeyResult{
 				PublicKey: pemData,
 				Format:    "pem",

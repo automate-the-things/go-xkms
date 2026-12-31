@@ -367,53 +367,78 @@ func (b *Backend) resolveKey(ctx context.Context, attrs *types.KeyAttributes) (s
 	ctx, cancel := context.WithTimeout(ctx, b.config.RequestTimeout)
 	defer cancel()
 
+	algorithm, err := b.heldAlgorithm(ctx, attrs)
+	if err != nil {
+		return "", nil, err
+	}
+	der, err := b.fetchPublicKey(ctx, attrs, "der")
+	if err != nil {
+		return "", nil, err
+	}
+	pubKey, err := parseNamedKey(attrs, der, algorithm)
+	if err != nil {
+		return "", nil, err
+	}
+	return algorithm, pubKey, nil
+}
+
+// heldAlgorithm asks the phone what the key attrs name is and returns its
+// phone algorithm. It refuses an ML-DSA key held elsewhere than attrs ask and
+// an algorithm attrs do not name.
+func (b *Backend) heldAlgorithm(ctx context.Context, attrs *types.KeyAttributes) (string, error) {
 	// Verify the key exists on the phone.
 	infoResp, err := b.sendLocalRequest(ctx, pairingproto.MethodLocalGetKeyInfo, &pairingproto.LocalGetKeyInfoParams{
 		KeyID: attrs.CN,
 	})
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
 
 	keyInfo, err := pairingproto.DecodeResult[pairingproto.LocalGetKeyInfoResult](infoResp)
 	if err != nil {
-		return "", nil, ErrInvalidResponse
+		return "", ErrInvalidResponse
 	}
 
 	if _, isMLDSA := mldsaParameters(keyInfo.Algorithm); isMLDSA {
 		if err := checkMLDSABacking(attrs, phoneAttestLevel(keyInfo.SecurityLevel, keyInfo.StrongBoxBacked)); err != nil {
-			return "", nil, err
+			return "", err
 		}
 	}
 
 	if err := checkNamedAlgorithm(attrs, keyInfo.Algorithm); err != nil {
-		return "", nil, err
+		return "", err
 	}
+	return keyInfo.Algorithm, nil
+}
 
-	// Retrieve the public key in DER format.
-	pubResp, err := b.sendLocalRequest(ctx, pairingproto.MethodLocalGetPublicKey, &pairingproto.LocalGetPublicKeyParams{
+// fetchPublicKey asks the phone for the public key attrs name in format and
+// returns the bytes it answers.
+func (b *Backend) fetchPublicKey(ctx context.Context, attrs *types.KeyAttributes, format string) ([]byte, error) {
+	resp, err := b.sendLocalRequest(ctx, pairingproto.MethodLocalGetPublicKey, &pairingproto.LocalGetPublicKeyParams{
 		KeyID:  attrs.CN,
-		Format: "der",
+		Format: format,
 	})
 	if err != nil {
-		return "", nil, err
+		return nil, err
 	}
-
-	pubResult, err := pairingproto.DecodeResult[pairingproto.LocalGetPublicKeyResult](pubResp)
+	result, err := pairingproto.DecodeResult[pairingproto.LocalGetPublicKeyResult](resp)
 	if err != nil {
-		return "", nil, ErrInvalidResponse
+		return nil, ErrInvalidResponse
 	}
+	return result.PublicKey, nil
+}
 
-	pubKey, err := parsePublicKey(pubResult.PublicKey, keyInfo.Algorithm)
+// parseNamedKey parses a DER public key the phone sent for a key of algorithm,
+// and refuses one that is not of that algorithm or of the family attrs name.
+func parseNamedKey(attrs *types.KeyAttributes, der []byte, algorithm string) (crypto.PublicKey, error) {
+	pubKey, err := parsePublicKey(der, algorithm)
 	if err != nil {
-		return "", nil, err
+		return nil, err
 	}
-
 	if err := checkNamedFamily(attrs, pubKey); err != nil {
-		return "", nil, err
+		return nil, err
 	}
-
-	return keyInfo.Algorithm, pubKey, nil
+	return pubKey, nil
 }
 
 // DeleteKey removes a key from the phone's hardware keystore.
@@ -620,7 +645,12 @@ func (b *Backend) exchangeLocalRequest(ctx context.Context, method string, param
 func mapAlgorithm(attrs *types.KeyAttributes) (string, error) {
 	keyAlgorithm := attrs.KeyAlgorithm
 	if attrs.QuantumAttributes != nil {
-		// A quantum key is named by its parameter set; KeyAlgorithm may be unset.
+		// A quantum key is named by its parameter set; KeyAlgorithm may be
+		// unset. Attributes that also name a classical or symmetric key
+		// contradict it, and neither is guessed to be the one meant.
+		if namesOtherThanQuantum(attrs) {
+			return "", ErrUnsupportedAlgorithm
+		}
 		keyAlgorithm = x509.MLDSA
 	}
 	curves, ok := algorithmMapping[keyAlgorithm]
@@ -668,6 +698,15 @@ func mapAlgorithm(attrs *types.KeyAttributes) (string, error) {
 	default:
 		return "", ErrUnsupportedAlgorithm
 	}
+}
+
+// namesOtherThanQuantum reports whether attrs name a family, a curve, an RSA
+// key size or a cipher, none of which an ML-DSA key has.
+func namesOtherThanQuantum(attrs *types.KeyAttributes) bool {
+	return (attrs.KeyAlgorithm != x509.UnknownPublicKeyAlgorithm && attrs.KeyAlgorithm != x509.MLDSA) ||
+		(attrs.ECCAttributes != nil && attrs.ECCAttributes.Curve != nil) ||
+		(attrs.RSAAttributes != nil && attrs.RSAAttributes.KeySize != 0) ||
+		attrs.SymmetricAlgorithm != ""
 }
 
 // parsePublicKey parses a DER-encoded public key into a crypto.PublicKey.
