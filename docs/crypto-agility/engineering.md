@@ -112,7 +112,7 @@ Envelopes are formats, not algorithms. go-xkms supports these, each for its own 
 
 | Envelope | Used for | Algorithms it carries today |
 |---|---|---|
-| DSSE over an in-toto statement (`pkg/image`) | image signatures and attestations; the default envelope for every signed document of the stack | `RSA`, `ECDSA`, `Ed25519` keys; `ML-DSA-*` keys and hybrid pairs (one signature each in the envelope's list) with `pq-envelopes` |
+| DSSE over a JSON payload, an in-toto statement among them (`pkg/signing/dsse`) | image signatures and attestations (`pkg/image`), trust-root lists (`pkg/attestation/truststore`); the default envelope for every signed document of the stack | `RSA`, `ECDSA`, `Ed25519` keys; `ML-DSA-*` keys and hybrid pairs (one signature each in the envelope's list) with `pq-envelopes` |
 | COSE_Sign1 (`pkg/attestation/refvalue`) | signed CoRIM reference values, as the format requires | the COSE algorithm of the signer's key, `ML-DSA-*` and the composites included with `pq-envelopes`; one signature, so a hybrid is carried as a composite |
 | COSE_Sign (`pkg/signing/cose`, `cose-sign-envelopes`) | a caller's own payload, signed on its request with keys of the key service; not a document of the stack | one signature for each key, the COSE algorithm of the key and `ML-DSA-*` included; a hybrid is two signatures. The payload is the caller's and names no algorithm, so the reader names the signers it requires, a hybrid signer by both its keys |
 | JWS | ACME requests; service-account tokens through the external signer; attestation results and manifest heads | the JOSE algorithm of the key; `ML-DSA-*` and the composites with `pq-envelopes`. A compact JWS has one signature, so a hybrid is carried as a composite |
@@ -143,6 +143,8 @@ A hybrid pair in a one-signature format is carried under that format's composite
 A composite key in JOSE is of the key type `AKP`, as an ML-DSA key is. A TLS handshake has no composite scheme in the standard library; `pq-tls-auth` states what a channel carries until it has.
 
 An ML-DSA public key in COSE and JOSE is of the key type `AKP` (COSE `kty` 7, JOSE `kty` `"AKP"`) of the same draft; the table holds this key type for all three names, so the key's `alg`, not its `kty`, says which one it is. No COSE or JOSE ML-DSA key is produced or accepted yet. A DSSE signature names the signer's key and key version in its `keyid`, and the signed payload names the algorithm or hybrid pair (step 5 above).
+
+**DSSE in code today.** `pkg/signing/dsse` signs with one key and one algorithm. The payload names it in the top-level member `signatureAlgorithm`; an in-toto statement carries it beside `predicateType`. Verification takes only that name from the payload before the signature verifies, checks it against the key and the policies (`cryptoagility.PermitVerify`), and takes the digest and the RSA padding from it. A name that is unknown, does not fit the key, or stands there twice or in another spelling is refused. The caller gives the `keyid` when it signs and gets the one of the verified signature back; no signature covers it. `pkg/image` writes no `keyid` yet. A payload without the member is refused unless the caller names the algorithms to try for it. Two callers do: `pkg/image`, for cosign's attestations and older ones (the key's own algorithm, and `ECDSA-SHA256` on every curve), and the trust-root lists (the key's own algorithm, `SHA256-RSA-PSS` for RSA). A payload that has the member is never judged by that older rule.
 
 ## 6. Retiring an algorithm
 
