@@ -777,7 +777,8 @@ descriptions (draft-aaron-acme-profiles; `pkg/acme/server/handlers/directory.go:
   common name is the host of the external URL and builds the listener's key
   attributes from it: its key algorithm, a TLS key, and the tenant, partition
   and store under which the CA's keystore lists the key that belongs to the
-  certificate. When the keystore lists no key under that name, the store is that
+  certificate. A key listed without a purpose, as a TPM lists its keys, counts
+  too, and the public key decides. When the keystore lists no key under that name, the store is that
   of the CA's own identity. The attributes go to the CA's `TLSConfig`. A password-protected
   software key is opened with the software keystore password of the CA's
   issuing identity, so it needs a CA whose configuration carries the keystore

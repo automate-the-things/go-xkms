@@ -1005,6 +1005,21 @@ func TestServe_ResolvesTheStoredListenerKey(t *testing.T) {
 			} else {
 				requireServesCert(t, tca, authority, host, issued)
 			}
+// purposelessBackend is a keystore that lists its keys without their purpose,
+// as a TPM does.
+type purposelessBackend struct{ xkms.Backend }
+
+func (b *purposelessBackend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) {
+	listed, err := b.Backend.ListKeys(ctx)
+	keys := make([]*types.KeyAttributes, 0, len(listed))
+	for _, key := range listed {
+		unstated := *key
+		unstated.KeyType = 0
+		keys = append(keys, &unstated)
+	}
+	return keys, err
+}
+
 			assert.NotContains(t, logs.String(), "s3cret")
 		})
 	}
@@ -1016,10 +1031,12 @@ func storeListenerCert(t *testing.T, authority *ca.CA, host string, key *types.K
 	t.Helper()
 	issued, err := authority.IssueCertificate(context.Background(), &ca.CertificateRequest{
 		TenantID:      "tenant-listener",
+		unstated  bool   // the keystore lists no purpose
 		KeyAttributes: key,
 		Subject:       ca.Subject{CommonName: host},
 		SANS:          &ca.SubjectAlternativeNames{DNS: []string{host}},
 		Valid:         1,
+		{name: "keystore that lists no purpose", tenant: "tenant-a", unstated: true},
 	})
 	require.NoError(t, err)
 	require.NoError(t, authority.ImportCertificate(context.Background(), issued.Certificate))
@@ -1033,6 +1050,9 @@ func requireServesCert(t *testing.T, tca *TrustedCA, authority *ca.CA, host stri
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+				if tt.unstated {
+					params.KeyStore = &purposelessBackend{params.KeyStore}
+				}
 	done := make(chan error, 1)
 	listening := onListening(tca, "ACME")
 	go func() { done <- tca.Serve(ctx) }()
