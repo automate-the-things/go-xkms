@@ -117,7 +117,7 @@ func TestDetachAEADNonceStore_RemovesTheAttachedStore(t *testing.T) {
 }
 
 // TestDetachAEADNonceStore_IsIdempotent proves a second detach (the shape
-// shutdown()'s any-error-path callers produce) is a no-op rather than a
+// closeBackends' any-error-path callers produce) is a no-op rather than a
 // panic or a redundant guard mutation.
 func TestDetachAEADNonceStore_IsIdempotent(t *testing.T) {
 	s := newAEADNonceTestServer(t)
@@ -131,7 +131,7 @@ func TestDetachAEADNonceStore_IsIdempotent(t *testing.T) {
 
 // TestDetachAEADNonceStore_NoopWhenNeverAttached proves a server that never
 // successfully attached a store (initializeAEADNonceStore was never called,
-// or it failed) can still call detach safely -- shutdown() calls it
+// or it failed) can still call detach safely -- closeBackends calls it
 // unconditionally on every path.
 func TestDetachAEADNonceStore_NoopWhenNeverAttached(t *testing.T) {
 	s := newMinimalServer(t, &config.Config{})
