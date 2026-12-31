@@ -165,9 +165,9 @@ func initModuleToken(t *testing.T, library, label, soPIN, userPIN string) {
 // newTokenSigner creates key on the token of b and returns the signer the
 // backend gives for it with the public value the token holds.
 //
-// The key pair is generated with C_GenerateKeyPair here: the backend's own
-// template names no parameter set and asks for a sensitive private key, and the
-// module refuses both for a post-quantum token key.
+// The key pair is generated with C_GenerateKeyPair here, not with the backend's
+// GenerateKey: the backend asks for a sensitive private key, which the module
+// refuses to keep on its token (TestModuleRefusesProtectedMLDSATokenKey).
 func newTokenSigner(t *testing.T, b *backendpkcs11.Backend, key pqTokenKey) (crypto.Signer, []byte) {
 	t.Helper()
 
@@ -216,6 +216,25 @@ func newTokenSigner(t *testing.T, b *backendpkcs11.Backend, key pqTokenKey) (cry
 	signer, err := b.Signer(context.Background(), attrs)
 	require.NoError(t, err)
 	return signer, value
+}
+
+// TestModuleRefusesProtectedMLDSATokenKey: the backend's GenerateKey names the
+// parameter set, so all that keeps its request from the module is the sensitive
+// private key: the module's token store cannot protect a post-quantum seed.
+// When the module can, newTokenSigner has to go through GenerateKey.
+func TestModuleRefusesProtectedMLDSATokenKey(t *testing.T) {
+	b := newModuleBackend(t)
+	for _, tc := range mldsaTokenKeys {
+		t.Run(string(tc.key.algorithm), func(t *testing.T) {
+			_, err := b.GenerateKey(context.Background(), &types.KeyAttributes{
+				CN:                "protected",
+				KeyType:           types.KeyTypeSigning,
+				StoreType:         types.StorePKCS11,
+				QuantumAttributes: &types.QuantumAttributes{Algorithm: tc.key.algorithm},
+			})
+			require.ErrorIs(t, err, pkcs11.Error(pkcs11.CKR_TEMPLATE_INCONSISTENT))
+		})
+	}
 }
 
 // mldsaPublicKey returns the public key of signer as the standard library's

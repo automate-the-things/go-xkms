@@ -1557,6 +1557,35 @@ func TestQuantumKeyTemplates_LabelMatchesID(t *testing.T) {
 	})
 }
 
+// TestGenerateKey_MLDSANamesParameterSet: the generation request names the
+// parameter set of the key in the public template, without which a token
+// cannot tell the three sets apart, and keeps the private key sensitive.
+func TestGenerateKey_MLDSANamesParameterSet(t *testing.T) {
+	b := newProvisionedBackend(t, "pq-parameter-set")
+	previous := ctxGenerateQuantumKeyPair
+	t.Cleanup(func() { ctxGenerateQuantumKeyPair = previous })
+	sets := []types.QuantumAlgorithm{types.QuantumAlgorithmMLDSA44, types.QuantumAlgorithmMLDSA65, types.QuantumAlgorithmMLDSA87}
+	b.supportsMLDSA, b.mldsaSets = true, sets
+
+	for i, algorithm := range sets {
+		t.Run(string(algorithm), func(t *testing.T) {
+			var public, private []*pkcs11.Attribute
+			ctxGenerateQuantumKeyPair = func(_ *pkcs11.Ctx, _ pkcs11.SessionHandle, _ []*pkcs11.Mechanism, pub, priv []*pkcs11.Attribute) (pkcs11.ObjectHandle, pkcs11.ObjectHandle, error) {
+				public, private = pub, priv
+				return 0, 0, pkcs11.Error(pkcs11.CKR_FUNCTION_FAILED)
+			}
+			_, err := b.GenerateKey(t.Context(), &types.KeyAttributes{
+				CN: "pq", KeyType: types.KeyTypeSigning, StoreType: types.StorePKCS11,
+				QuantumAttributes: &types.QuantumAttributes{Algorithm: algorithm},
+			})
+			require.ErrorIs(t, err, pkcs11.Error(pkcs11.CKR_FUNCTION_FAILED))
+			want := pkcs11.NewAttribute(0x61d, uint(i+1))
+			assert.Equal(t, want.Value, attributeValue(t, public, 0x61d))
+			assert.Equal(t, []byte{1}, attributeValue(t, private, pkcs11.CKA_SENSITIVE))
+		})
+	}
+}
+
 // TestQuantumKeyIDToCN_Rejected proves the label parser refuses labels it
 // cannot account for instead of manufacturing an algorithm from them.
 func TestQuantumKeyIDToCN_Rejected(t *testing.T) {

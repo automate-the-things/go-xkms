@@ -81,6 +81,18 @@ const (
 	CKM_ML_KEM = 0x00000017
 )
 
+// ckaParameterSet is CKA_PARAMETER_SET of PKCS#11 v3.2, which names the set of a
+// post-quantum key.
+const ckaParameterSet = 0x0000061d
+
+// mldsaParameterSets holds the CK_ML_DSA_PARAMETER_SET_TYPE value (CKP_ML_DSA_*)
+// of each ML-DSA set.
+var mldsaParameterSets = map[types.QuantumAlgorithm]uint{
+	types.QuantumAlgorithmMLDSA44: 1,
+	types.QuantumAlgorithmMLDSA65: 2,
+	types.QuantumAlgorithmMLDSA87: 3,
+}
+
 // validAESKeySizes holds the AES key lengths in bits that FIPS 197 defines and
 // that CKM_AES_KEY_GEN therefore accepts. A map keeps the check O(1) and keeps
 // the accepted set in one place, so the generator and any future validator
@@ -1429,6 +1441,11 @@ func (b *Backend) generateQuantumKey(attrs *types.KeyAttributes) (crypto.Private
 
 	id := []byte(createQuantumKeyID(attrs))
 	publicKeyTemplate, privateKeyTemplate := quantumKeyTemplates(family.keyType, id)
+	// The public template alone names the set: the token gives it to the
+	// private key itself, and the mechanism carries no size.
+	if set, ok := mldsaParameterSets[attrs.QuantumAttributes.Algorithm]; ok {
+		publicKeyTemplate = append(publicKeyTemplate, pkcs11.NewAttribute(ckaParameterSet, set))
+	}
 
 	var pubHandle, privHandle pkcs11.ObjectHandle
 	var value []byte
