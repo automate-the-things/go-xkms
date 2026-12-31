@@ -641,7 +641,8 @@ func TestInspectionCA_InTenantKeyInventory(t *testing.T) {
 	svc := f.replica(t)
 	made, err := svc.CreateInspectionCA(ctx, inspectedTenant, CreateInspectionCARequest{CommonName: "x"})
 	require.NoError(t, err)
-	inventory := svc.tenantCAKeyInventory(ctx, inspectedTenant)
+	inventory, err := svc.tenantCAKeyInventory(ctx, inspectedTenant)
+	require.NoError(t, err)
 	assert.Contains(t, inventory, made.ID)
 	svc.releaseTenantCAKeys(ctx, inspectedTenant, inventory)
 	assert.Zero(t, f.keyCount(t))
@@ -1287,7 +1288,9 @@ func TestDeleteTenant_InspectionKeyDeletedOnce(t *testing.T) {
 			svc.SetTenantCAKeys(keys)
 			_, err := svc.CreateInspectionCA(ctx, inspectedTenant, CreateInspectionCARequest{CommonName: "x"})
 			require.NoError(t, err)
-			others := int32(len(svc.tenantCAKeyInventory(ctx, inspectedTenant)) - 1)
+			inventory, err := svc.tenantCAKeyInventory(ctx, inspectedTenant)
+			require.NoError(t, err)
+			others := int32(len(inventory) - 1)
 			require.NoError(t, deleter(svc, tenants)(ctx, inspectedTenant))
 			assert.EqualValues(t, 1, keys.deletes.Load())
 			assert.Equal(t, others, keys.deletesCA.Load())
@@ -1379,11 +1382,11 @@ func TestCreateTenant_RecordUnreadable(t *testing.T) {
 	require.ErrorIs(t, err, errRecordUnreadable)
 	assert.NotContains(t, tenants.tenants, inspectedTenant)
 	require.ErrorIs(t, svc.CreateTenantRecord(ctx, inspectedTenant, "Again", nil), errRecordUnreadable)
-	_, err = svc.leftInspectionCA(ctx, inspectedTenant)
+	_, err = svc.leftRecord(ctx, inspectedTenant)
 	require.ErrorIs(t, err, errRecordUnreadable)
 
 	svc.tenantDAO = dao
-	left, err := svc.leftInspectionCA(ctx, "tenant-without-record")
+	left, err := svc.leftRecord(ctx, "tenant-without-record")
 	require.NoError(t, err)
 	assert.Nil(t, left)
 	createInspectedTenant(t, svc)
@@ -2093,6 +2096,102 @@ func TestDeleteTenant_ReleaseReadFails(t *testing.T) {
 			assert.Nil(t, record)
 		})
 	}
+}
+
+// nthGetFails fails the nth read of a tenant record, and no other.
+type nthGetFails struct {
+	qrdbsdk.GenericDAO[*entities.Tenant]
+	n   int
+	err error
+}
+
+func (d *nthGetFails) Get(ctx context.Context, id uint64) (*entities.Tenant, error) {
+	if d.n--; d.n == 0 {
+		return nil, d.err
+	}
+	return d.GenericDAO.Get(ctx, id)
+}
+
+// issuingHoldings gives the inspected tenant a role, a root and an
+// intermediate CA, and returns what is left of them and a replica to which the
+// tenant's record alone names the intermediate.
+func (f *inspectionFixture) issuingHoldings(t *testing.T) (*TenantAwareAdminService, *hookedTenants, func() (roles, keys int)) {
+	t.Helper()
+	svc, tenants := f.liveTenant(t)
+	left := f.inspectedHoldings(t, svc)
+	_, err := svc.CreateTenantIntermediateCA(platformCtx(), inspectedTenant, CreateTenantIntermediateCARequest{
+		CommonName: "Inspected Issuing", ParentType: "tenant", KeyAlgorithm: "ECDSA",
+	})
+	require.NoError(t, err)
+	fresh := f.replica(t)
+	fresh.SetTenantService(tenants)
+	_, keys := left()
+	require.Equal(t, 2, keys)
+	return fresh, tenants, left
+}
+
+// The record alone names an intermediate CA. When it cannot be read for the
+// list of keys, no deletion begins, and none that committed is finished.
+func TestDeleteTenant_InventoryReadFails(t *testing.T) {
+	ctx := platformCtx()
+	errUnread := errors.New("tenant store down")
+	for name, deleter := range tenantDeleters {
+		for _, gone := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/gone=%t", name, gone), func(t *testing.T) {
+				f := newInspectionFixture(t)
+				svc, tenants, left := f.issuingHoldings(t)
+				if gone {
+					require.NoError(t, tenants.fakeTenantServicer.DeleteTenant(ctx, inspectedTenant))
+				}
+				records := svc.tenantDAO
+				// The first read is that of the hold, or of the record left.
+				svc.tenantDAO = &nthGetFails{GenericDAO: records, n: 2, err: errUnread}
+				require.ErrorIs(t, deleter(svc, tenants)(ctx, inspectedTenant), errUnread)
+				svc.tenantDAO = records
+
+				roles, keys := left()
+				assert.Equal(t, []int{1, 2}, []int{roles, keys})
+				assert.Empty(t, tenantRecord(t, svc, inspectedTenant).InspectionHolds)
+				if !gone {
+					assert.Contains(t, tenants.tenants, inspectedTenant)
+				}
+
+				require.NoError(t, deleter(svc, tenants)(ctx, inspectedTenant))
+				roles, keys = left()
+				assert.Equal(t, []int{0, 0}, []int{roles, keys})
+			})
+		}
+	}
+}
+
+// A creation under the ID of a tenant whose deletion was cut off before its
+// release removes the roles and CA keys that only the record left names, or
+// makes no tenant.
+func TestCreateTenant_ReleasesInterruptedDeletion(t *testing.T) {
+	ctx := platformCtx()
+	errUnread := errors.New("tenant store down")
+	f := newInspectionFixture(t)
+	svc, tenants, left := f.issuingHoldings(t)
+	require.NoError(t, tenants.fakeTenantServicer.DeleteTenant(ctx, inspectedTenant))
+	create := func() error {
+		_, err := svc.CreateTenant(ctx, inspectedTenantRequest())
+		return err
+	}
+
+	records := svc.tenantDAO
+	svc.tenantDAO = &nthGetFails{GenericDAO: records, n: 2, err: errUnread}
+	require.ErrorIs(t, create(), errUnread)
+	svc.tenantDAO = records
+	assert.NotContains(t, tenants.tenants, inspectedTenant)
+	roles, keys := left()
+	assert.Equal(t, []int{1, 2}, []int{roles, keys})
+
+	tenants.afterCreate = func() {
+		roles, keys := left()
+		assert.Equal(t, []int{0, 0}, []int{roles, keys}, "released before the tenant is made")
+	}
+	require.NoError(t, create())
+	assert.Empty(t, tenantRecord(t, svc, inspectedTenant).IntermediateCAs)
 }
 
 // A deletion that begins between a tenant's creation in go-qrdb and the

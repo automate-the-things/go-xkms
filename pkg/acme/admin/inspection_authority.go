@@ -971,11 +971,10 @@ func (s *TenantAwareAdminService) reopenInspection(ctx context.Context, tenantID
 	}
 }
 
-// leftInspectionCA returns the inspection authority that the record kept
-// under tenantID names, or nil when there is no record or it names none. A
-// record that cannot be read, or is not the tenant's, is an error: it may
-// name a key.
-func (s *TenantAwareAdminService) leftInspectionCA(ctx context.Context, tenantID string) (*entities.TenantInspectionCA, error) {
+// leftRecord returns the record kept under tenantID, or nil when there is
+// none. A record that cannot be read, or is not the tenant's, is an error: it
+// may name a key.
+func (s *TenantAwareAdminService) leftRecord(ctx context.Context, tenantID string) (*entities.Tenant, error) {
 	if s.tenantDAO == nil {
 		return nil, nil
 	}
@@ -989,7 +988,7 @@ func (s *TenantAwareAdminService) leftInspectionCA(ctx context.Context, tenantID
 	if err := requireOwnRecord(record, tenantID); err != nil {
 		return nil, err
 	}
-	return record.InspectionCA, nil
+	return record, nil
 }
 
 // removeLeftInspectionCA destroys the inspection authority caID that the

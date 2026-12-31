@@ -374,7 +374,9 @@ func (s *TenantAwareAdminService) createTenantQRDB(ctx context.Context, req Crea
 }
 
 // removeLeftovers removes what a tenant deleted earlier under tenantID left:
-// its ACME data and its inspection authority. Another replica may create a
+// its ACME data and its inspection authority and, where its record is left, the
+// roles and CA keys that a deletion cut off did not release: the new tenant's
+// record replaces the only list of them. Another replica may create a
 // tenant under the ID at any moment, with data of its own. So everything left
 // is read first and go-qrdb asked after: when it holds no tenant then, what
 // was read is no living tenant's, and only that is removed.
@@ -387,9 +389,15 @@ func (s *TenantAwareAdminService) removeLeftovers(ctx context.Context, tenantID 
 	if err != nil {
 		return caerrors.StorageFailureError("admin: failed to read ACME data left under tenant ID %s: %s", tenantID, err)
 	}
-	left, err := s.leftInspectionCA(ctx, tenantID)
+	left, err := s.leftRecord(ctx, tenantID)
 	if err != nil {
 		return fmt.Errorf("admin: read the record left under tenant ID %s: %w", tenantID, err)
+	}
+	var roleIDs, caIDs []string
+	if left != nil {
+		if roleIDs, caIDs, err = s.releaseInventory(ctx, tenantID); err != nil {
+			return err
+		}
 	}
 	if live, err := s.tenantLive(ctx, tenantID); err != nil {
 		return caerrors.StorageFailureError("admin: failed to check tenant existence: %s", err)
@@ -399,9 +407,16 @@ func (s *TenantAwareAdminService) removeLeftovers(ctx context.Context, tenantID 
 	if err := removeACME(ctx); err != nil {
 		return caerrors.StorageFailureError("admin: failed to remove ACME data left under tenant ID %s: %s", tenantID, err)
 	}
-	if left != nil {
-		if err := s.removeLeftInspectionCA(ctx, tenantID, left.ID); err != nil {
+	if left != nil && left.InspectionCA != nil {
+		if err := s.removeLeftInspectionCA(ctx, tenantID, left.InspectionCA.ID); err != nil {
 			return fmt.Errorf("admin: remove the inspection authority left under tenant ID %s: %w", tenantID, err)
+		}
+	}
+	if left != nil {
+		if err := s.releaseTenant(ctx, tenantID, roleIDs, caIDs); errors.Is(err, errTenantLiveAgain) {
+			return ErrTenantAlreadyExists
+		} else if err != nil {
+			return fmt.Errorf("admin: release what is left under tenant ID %s: %w", tenantID, err)
 		}
 	}
 	return s.dropLeftHolds(ctx, tenantID)
@@ -567,23 +582,52 @@ func (s *TenantAwareAdminService) BeginTenantDeletion(ctx context.Context, tenan
 		return nil, nil, err
 	}
 	abort = func(ctx context.Context) { s.reopenInspection(ctx, tenantID, hold) }
-	return s.tenantRelease(ctx, tenantID), abort, nil
+	if release, err = s.tenantRelease(ctx, tenantID); err != nil {
+		// Nothing is deleted without the list of what to release.
+		abort(ctx)
+		return nil, nil, err
+	}
+	return release, abort, nil
 }
 
 // ReleaseDeletedTenant releases what the CA still keeps for a tenant that
 // go-qrdb no longer holds and whose deletion stopped before its release. The
 // caller removes the record after it (DeleteTenantRecord). It touches nothing
-// when a tenant holds the ID, and answers an error when that cannot be read.
+// when a tenant holds the ID, and answers an error when that, or the record
+// that lists the CA keys, cannot be read.
 func (s *TenantAwareAdminService) ReleaseDeletedTenant(ctx context.Context, tenantID string) error {
-	return s.tenantRelease(ctx, tenantID)(ctx)
+	release, err := s.tenantRelease(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	return release(ctx)
 }
 
 // tenantRelease reads the inventory of tenantID and returns the release of it
 // that PrepareTenantRelease describes.
-func (s *TenantAwareAdminService) tenantRelease(ctx context.Context, tenantID string) (release func(context.Context) error) {
+func (s *TenantAwareAdminService) tenantRelease(ctx context.Context, tenantID string) (release func(context.Context) error, err error) {
+	roleIDs, caIDs, err := s.releaseInventory(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context) error {
+		// A tenant made again under the ID holds what is kept there now,
+		// and the deleted tenant's release would purge it.
+		err := s.releaseTenant(ctx, tenantID, roleIDs, caIDs)
+		if errors.Is(err, errTenantLiveAgain) {
+			s.logger.Warn("tenant made again under a deleted tenant's ID: release skipped",
+				slog.String("tenant_id", tenantID))
+			return nil
+		}
+		return err
+	}, nil
+}
+
+// releaseInventory names the roles and the CAs of tenantID that releaseTenant
+// removes.
+func (s *TenantAwareAdminService) releaseInventory(ctx context.Context, tenantID string) (roleIDs, caIDs []string, err error) {
 	// List RBAC roles for the tenant, within the tenant: qrdb resolves a
 	// role within the context's tenant.
-	var roleIDs []string
 	if s.qrdbService != nil && s.qrdbService.Roles() != nil {
 		tenantCtx := qrdbsdk.ContextWithTenant(ctx, tenantID)
 		roles, err := s.qrdbService.Roles().ListRoles(tenantCtx, &db.ListRolesRequest{TenantID: tenantID})
@@ -596,22 +640,16 @@ func (s *TenantAwareAdminService) tenantRelease(ctx context.Context, tenantID st
 		}
 	}
 	// The key of the inspection authority is not among them: it is deleted
-	// once, by DeleteTenantRecord, which has the backend confirm it while
+	// once, by destroyInspectionCA, which has the backend confirm it while
 	// the record still names the key.
-	caIDs := slices.DeleteFunc(s.tenantCAKeyInventory(ctx, tenantID), func(caID string) bool {
+	caIDs, err = s.tenantCAKeyInventory(ctx, tenantID)
+	if err != nil {
+		return nil, nil, err
+	}
+	caIDs = slices.DeleteFunc(caIDs, func(caID string) bool {
 		return strings.HasPrefix(caID, kms.TenantInspectionCAIDPrefix)
 	})
-	return func(ctx context.Context) error {
-		// A tenant made again under the ID holds what is kept there now,
-		// and the deleted tenant's release would purge it.
-		err := s.releaseTenant(ctx, tenantID, roleIDs, caIDs)
-		if errors.Is(err, errTenantLiveAgain) {
-			s.logger.Warn("tenant made again under a deleted tenant's ID: release skipped",
-				slog.String("tenant_id", tenantID))
-			return nil
-		}
-		return err
-	}
+	return roleIDs, caIDs, nil
 }
 
 // errTenantLiveAgain stops the release of a deleted tenant whose ID a tenant
