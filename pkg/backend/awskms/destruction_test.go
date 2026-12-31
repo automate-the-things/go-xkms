@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
 )
 
 const testKeyARN = "arn:aws:kms:us-east-1:111122223333:key/"
@@ -32,6 +33,79 @@ func describeByARN(fake *aliasKMS) {
 		out.KeyMetadata.Arn = aws.String(testKeyARN + aws.ToString(out.KeyMetadata.KeyId))
 		return out, nil
 	}
+	schedule := fake.ScheduleKeyDeletionFunc
+	fake.ScheduleKeyDeletionFunc = func(ctx context.Context, params *kms.ScheduleKeyDeletionInput, optFns ...func(*kms.Options)) (*kms.ScheduleKeyDeletionOutput, error) {
+		scheduled := *params
+		scheduled.KeyId = aws.String(strings.TrimPrefix(aws.ToString(params.KeyId), testKeyARN))
+		return schedule(ctx, &scheduled, optFns...)
+	}
+}
+
+// The key that was checked is the one deleted: an alias or a local record
+// that names another key by then stays, and so does that key.
+func TestDeleteKeyByID(t *testing.T) {
+	const alias = "alias/inspection-ca"
+	ctx := context.Background()
+	attrs := adoptAttrs("inspection-ca")
+	setup := func(t *testing.T) (*aliasKMS, *Backend, string, string) {
+		t.Helper()
+		fake := newAliasKMS(t)
+		describeByARN(fake)
+		b := newAliasReleaseBackend(t, fake)
+		checked, err := b.CreateKey(attrs)
+		require.NoError(t, err)
+		other, err := b.CreateKey(adoptAttrs("other"))
+		require.NoError(t, err)
+		require.Equal(t, checked, fake.aliases[alias])
+		return fake, b, checked, other
+	}
+	recorded := func(t *testing.T, b *Backend) bool {
+		t.Helper()
+		found, err := storage.KeyExists(ctx, b.config.KeyStorage, attrs.CN)
+		require.NoError(t, err)
+		return found
+	}
+
+	t.Run("nothing moved", func(t *testing.T) {
+		fake, b, checked, other := setup(t)
+		require.NoError(t, b.DeleteKeyByID(ctx, attrs, testKeyARN+checked))
+		assert.True(t, fake.pending[checked])
+		assert.False(t, fake.pending[other])
+		assert.NotContains(t, fake.aliases, alias)
+		assert.False(t, recorded(t, b))
+		require.NoError(t, b.DeleteKeyByID(ctx, attrs, testKeyARN+checked), "repeated")
+	})
+
+	t.Run("alias moved, no local record", func(t *testing.T) {
+		fake, _, checked, other := setup(t)
+		fake.aliases[alias] = other
+		b := newAliasReleaseBackend(t, fake)
+		require.NoError(t, b.DeleteKeyByID(ctx, attrs, testKeyARN+checked))
+		assert.True(t, fake.pending[checked])
+		assert.False(t, fake.pending[other])
+		assert.Equal(t, other, fake.aliases[alias])
+	})
+
+	t.Run("alias and local record moved", func(t *testing.T) {
+		fake, b, checked, other := setup(t)
+		require.NoError(t, b.DeleteKeyByID(ctx, attrs, testKeyARN+checked))
+		replacement, err := b.CreateKey(attrs)
+		require.NoError(t, err)
+		require.NoError(t, b.DeleteKeyByID(ctx, attrs, testKeyARN+checked))
+		assert.False(t, fake.pending[replacement])
+		assert.False(t, fake.pending[other])
+		assert.Equal(t, replacement, fake.aliases[alias])
+		assert.True(t, recorded(t, b))
+	})
+
+	t.Run("not the ARN of a key here", func(t *testing.T) {
+		fake, b, checked, _ := setup(t)
+		for id, want := range map[string]error{"": ErrInvalidKeyID, checked: ErrInvalidKeyID, "arn:aws:kms:eu-west-1:111122223333:key/" + checked: ErrInvalidRegion} {
+			require.ErrorIs(t, b.DeleteKeyByID(ctx, attrs, id), want, "ID %q", id)
+		}
+		assert.Empty(t, fake.pending)
+		assert.True(t, recorded(t, b))
+	})
 }
 
 // The deletion takes the alias and the local record along; the key is still

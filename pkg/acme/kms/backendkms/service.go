@@ -563,7 +563,7 @@ func (s *Service) CreateNonExportableCAKey(ctx context.Context, tenantID, caID, 
 	if err := checkNonExportable(ctx, b, reporter, KeyName(tenantID, caID), spec); err != nil {
 		err = fmt.Errorf("backendkms: tenant %s CA %s: %w", tenantID, caID, err)
 		// A cancelled request still deletes the key it made.
-		return nil, errors.Join(err, deleteConfirmed(context.WithoutCancel(ctx), b, tenantID, caID, spec))
+		return nil, errors.Join(err, deleteConfirmed(context.WithoutCancel(ctx), b, tenantID, caID, spec, ""))
 	}
 	return signer, nil
 }
@@ -615,7 +615,7 @@ func (s *Service) DeleteNonExportableCAKey(ctx context.Context, tenantID, caID, 
 	}
 	// Asked for again when the key is destroyed: what the backend keeps of it
 	// beside the provider's key goes with it.
-	if err := deleteConfirmed(ctx, b, tenantID, caID, spec); err != nil {
+	if err := deleteConfirmed(ctx, b, tenantID, caID, spec, providerKeyID); err != nil {
 		return err
 	}
 	if destroyed {
@@ -761,13 +761,24 @@ func deleteStoredCert(ctx context.Context, b *tenantView, tenantID, caID string)
 
 // deleteConfirmed asks the backend to delete the key by its attributes and
 // takes only its own word that the key is gone. The listing is not asked: a
-// backend may leave out of it a key whose data it could not read.
-func deleteConfirmed(ctx context.Context, b *tenantView, tenantID, caID string, spec keySpec) error {
+// backend may leave out of it a key whose data it could not read. A provider
+// that can is told to delete the key providerKeyID, when that is known: the
+// name may lead to another key since it was checked.
+func deleteConfirmed(ctx context.Context, b *tenantView, tenantID, caID string, spec keySpec, providerKeyID string) error {
 	attrs, err := genAttrs(b.TenantScopedBackend, KeyName(tenantID, caID), spec)
 	if err != nil {
 		return err
 	}
-	err = b.DeleteKey(ctx, attrs)
+	byID, ok := b.base.KeyProvider().(interface {
+		DeleteKeyByID(ctx context.Context, attrs *types.KeyAttributes, id string) error
+	})
+	if ok && providerKeyID != "" {
+		// The provider is asked directly, past the tenant's view of the backend.
+		attrs.TenantID = b.tenantID
+		err = byID.DeleteKeyByID(ctx, attrs, providerKeyID)
+	} else {
+		err = b.DeleteKey(ctx, attrs)
+	}
 	for _, gone := range []error{backend.ErrKeyNotFound, xkms.ErrKeyNotFound, backenderr.ErrKeyDestroyed} {
 		if errors.Is(err, gone) {
 			return nil

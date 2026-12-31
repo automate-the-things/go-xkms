@@ -438,6 +438,36 @@ func TestDeleteNonExportableCAKey_ProviderConfirms(t *testing.T) {
 	}
 }
 
+// movingProvider deletes by its own ID, and the name of its key leads to
+// another key once the first was checked.
+type movingProvider struct {
+	*cloudProvider
+	deleted []string
+	tenants []string
+}
+
+func (p *movingProvider) KeyDestroyed(ctx context.Context, id string) (bool, error) {
+	p.id = "provider-key-2"
+	return p.cloudProvider.KeyDestroyed(ctx, id)
+}
+
+func (p *movingProvider) DeleteKeyByID(_ context.Context, attrs *types.KeyAttributes, id string) error {
+	p.deleted, p.tenants = append(p.deleted, id), append(p.tenants, attrs.TenantID)
+	return nil
+}
+
+// The provider is told to delete the key that was checked, not the one the
+// name leads to by then.
+func TestDeleteNonExportableCAKey_DeletesTheKeyChecked(t *testing.T) {
+	p := &movingProvider{cloudProvider: &cloudProvider{deferredProvider: deferredProvider{declaredProvider: declaredProvider{KeyProvider: softwareProvider(t)}, at: types.BackendTypeAWSKMS}, id: "provider-key-1"}}
+	svc, _ := serviceOver(t, p)
+	err := svc.DeleteNonExportableCAKey(context.Background(), "acme", inspectionID, "awskms", "ECDSA-P-256", "provider-key-1")
+	require.ErrorIs(t, err, kms.ErrKeyDeletionDeferred)
+	assert.Equal(t, []string{"provider-key-1"}, p.deleted)
+	assert.Equal(t, []string{"acme"}, p.tenants)
+	assert.Zero(t, p.deletes, "nothing is deleted by name")
+}
+
 // A provider that names no key gives nothing to ask for later.
 func TestProviderKeyID_NoneGiven(t *testing.T) {
 	ctx := context.Background()
