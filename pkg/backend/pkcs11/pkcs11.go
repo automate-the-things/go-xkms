@@ -40,6 +40,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/pivcert"
 	pivpkcs11 "github.com/jeremyhahn/go-xkms/pkg/pivcert/pkcs11"
 	"github.com/jeremyhahn/go-xkms/pkg/scope"
@@ -1760,7 +1761,7 @@ func (b *Backend) GenerateRSAWithSize(attrs *types.KeyAttributes, keySize int) (
 		return nil, ErrNotInitialized
 	}
 
-	id, err := b.resolveKeyID(attrs)
+	id, err := b.newKeyPairID(attrs)
 	if err != nil {
 		return nil, err
 	}
@@ -1815,7 +1816,7 @@ func (b *Backend) GenerateECDSAWithCurve(attrs *types.KeyAttributes, curve ellip
 		curve = elliptic.P256()
 	}
 
-	id, err := b.resolveKeyID(attrs)
+	id, err := b.newKeyPairID(attrs)
 	if err != nil {
 		return nil, err
 	}
@@ -2570,6 +2571,26 @@ func (b *Backend) resolveKeyID(attrs *types.KeyAttributes) ([]byte, error) {
 		return []byte(createQuantumKeyID(attrs)), nil
 	}
 	return []byte(createKeyID(attrs)), nil
+}
+
+// newKeyPairID returns the CKA_ID of the key pair to generate for attrs. A
+// version name, as rotation gives a new key, promises that the older version
+// stays. In the one slot of a backend with a fixed slot the new key would
+// replace it, so that name is refused with an error matching
+// backend.ErrOperationNotSupported. Any other name generates into the slot.
+func (b *Backend) newKeyPairID(attrs *types.KeyAttributes) ([]byte, error) {
+	id, err := b.resolveKeyID(attrs)
+	if err != nil {
+		return nil, err
+	}
+	if _, _, version := keyversion.Parse(attrs.CN); version && b.fixedKeySlot() &&
+		bytes.Equal(id, createSlotID(uint(*b.config.Slot))) {
+		return nil, &errs.Detail{
+			Err:    backend.ErrOperationNotSupported,
+			Detail: fmt.Sprintf("%s: the backend has one PIV slot, and a new key there replaces the older version", attrs.CN),
+		}
+	}
+	return id, nil
 }
 
 // createKeyID generates a PKCS#11 object identifier for a key.
