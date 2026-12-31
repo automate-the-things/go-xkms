@@ -20,6 +20,8 @@ import (
 	"maps"
 	"math"
 	"reflect"
+	"strconv"
+	"strings"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -244,20 +246,66 @@ func wholeNumber(v interface{}) (int64, bool) {
 		}
 		return int64(n), true
 	case json.Number:
-		i, err := n.Int64()
-		return i, err == nil
+		return wholeJSONNumber(string(n))
 	default:
 		return 0, false
 	}
 }
 
+// wholeJSONNumber reads the text of a JSON number that is whole, in any spelling
+// JSON has for it: 2, 2.0, 2e0 and 20e-1 are the same number. It works on the
+// digits, so nothing is rounded, and the exponent never sets the amount of work.
+func wholeJSONNumber(text string) (int64, bool) {
+	// Valid also takes other JSON values and space around them; the digits
+	// below refuse those.
+	if !json.Valid([]byte(text)) {
+		return 0, false
+	}
+	mantissa, exponent, hasExponent := strings.Cut(strings.ToLower(text), "e")
+	digits, negative := strings.CutPrefix(mantissa, "-")
+	whole, fraction, _ := strings.Cut(digits, ".")
+	digits = strings.TrimLeft(whole+fraction, "0")
+	if strings.Trim(digits, "0123456789") != "" {
+		return 0, false
+	}
+	if digits == "" {
+		return 0, true
+	}
+	shift := 0
+	if hasExponent {
+		var err error
+		if shift, err = strconv.Atoi(exponent); err != nil {
+			return 0, false
+		}
+	}
+	significant := strings.TrimRight(digits, "0")
+	// The number is significant with zeros zeros after it. An int64 has at most
+	// 19 digits; the bounds also keep the sums from overflowing.
+	const maxDigits = 19
+	if shift < -len(text) || shift > len(text)+maxDigits {
+		return 0, false
+	}
+	zeros := shift - len(fraction) + len(digits) - len(significant)
+	if zeros < 0 || len(significant)+zeros > maxDigits {
+		return 0, false
+	}
+	significant += strings.Repeat("0", zeros)
+	if negative {
+		significant = "-" + significant
+	}
+	i, err := strconv.ParseInt(significant, 10, 64)
+	return i, err == nil
+}
+
 // withoutSealCredentialName returns config without a "credential_source" that
 // is the name an xkmsd block has there. The name tells the node seal and the
 // platform store where their credential is; the backend itself never reads it.
-// Any other value stays, for cloudCredentialSource to take or refuse.
+// A null counts as left out, as every null setting of a block does. Any other
+// value stays, a nil pointer included, for cloudCredentialSource to take or
+// refuse.
 func withoutSealCredentialName(config map[string]interface{}) map[string]interface{} {
-	switch name, ok := config["credential_source"].(string); {
-	case ok && (name == "" || name == "instance" || name == "preseal"):
+	switch config["credential_source"] {
+	case nil, "", "instance", "preseal":
 		own := maps.Clone(config)
 		delete(own, "credential_source")
 		return own

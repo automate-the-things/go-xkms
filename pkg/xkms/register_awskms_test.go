@@ -55,6 +55,35 @@ func TestNewAWSKMSKeyProvider_InvalidConfigReturnsNil(t *testing.T) {
 	require.True(t, kp == nil, "the factory must return a nil KeyProvider, got %#v", kp)
 }
 
+// TestAWSKMSFactory_SourceLeavesStaticSecretsClosed proves that with a
+// credential source the static secrets are checked but not opened, so one that
+// does not resolve stops only the backend that would use it.
+func TestAWSKMSFactory_SourceLeavesStaticSecretsClosed(t *testing.T) {
+	for _, key := range []string{"secret_key", "session_token"} {
+		settings := map[string]interface{}{
+			"region": "us-east-1", key: &types.SecretValue{Raw: "env://NOT_RESOLVED"},
+		}
+		_, err := awsKMSFactoryConfig(settings)
+		var unresolved *types.SecretReferenceUnresolvedError
+		require.ErrorAs(t, err, &unresolved, key)
+
+		source := &noSource{name: "aws"}
+		settings["credential_source"] = source
+		cfg, err := awsKMSFactoryConfig(settings)
+		require.NoError(t, err, key)
+		require.Same(t, source, cfg.Credentials, key)
+		require.Empty(t, cfg.SecretAccessKey, key)
+		require.Empty(t, cfg.SessionToken, key)
+
+		settings[key] = "plain"
+		_, err = awsKMSFactoryConfig(settings)
+		require.ErrorIs(t, err, ErrInvalidBackendConfigValue, key)
+		delete(settings, "credential_source")
+		_, err = awsKMSFactoryConfig(settings)
+		require.ErrorIs(t, err, ErrInvalidBackendConfigValue, key)
+	}
+}
+
 // TestAutoInitialize_AWSKMSSavesCertInSharedStore proves the same for a cloud
 // backend: with the derived cert_storage and with one the caller gave, the
 // certificate lands in the shared "certs/" view.

@@ -67,6 +67,36 @@ func TestSettingsReader_WholeNumbers(t *testing.T) {
 	}
 }
 
+// TestSettingsReader_JSONNumberSpellings proves a json.Number is read by its
+// value, not its spelling, and exactly: nothing is rounded to a float64, and an
+// exponent of any size is answered at once.
+func TestSettingsReader_JSONNumberSpellings(t *testing.T) {
+	for text, want := range map[json.Number]int64{
+		"2": 2, "2.0": 2, "2e0": 2, "2E+0": 2, "20e-1": 2, "0.02e2": 2, "-2.00": -2, "1200": 1200, "1.2e3": 1200,
+		"0": 0, "-0.0": 0, "0e1000000000": 0, "0e-99999999999999999999": 0,
+		"9007199254740993":         9007199254740993,
+		"9007199254740993.0":       9007199254740993,
+		"9223372036854775807":      math.MaxInt64,
+		"9.223372036854775807e18":  math.MaxInt64,
+		"9223372036854775807.0":    math.MaxInt64,
+		"-9223372036854775808":     math.MinInt64,
+		"-92233720368547758080e-1": math.MinInt64,
+	} {
+		r := readSettings(map[string]interface{}{"n": text}, "test")
+		require.Equal(t, want, r.integer("n", math.MinInt64, math.MaxInt64), text)
+		require.NoError(t, r.err, text)
+	}
+	for _, text := range []json.Number{
+		"2.5", "25e-1", "1e-1", "0.1", "9223372036854775808", "-9223372036854775809", "9223372036854775808.0", "1e19",
+		"1e1000000000", "-1e1000000000", "1e-1000000000", "1e99999999999999999999", "1e-99999999999999999999",
+		"", " 2", "2 ", "+2", "02", "0x2", "true", "\"2\"", "NaN",
+	} {
+		r := readSettings(map[string]interface{}{"n": text}, "test")
+		require.Zero(t, r.integer("n", math.MinInt64, math.MaxInt64), "%q", text)
+		require.ErrorIs(t, r.err, ErrInvalidBackendConfigValue, "%q", text)
+	}
+}
+
 func TestSettingsReader_Lists(t *testing.T) {
 	r := readSettings(map[string]interface{}{
 		"texts": []string{"a"}, "decoded": []interface{}{"a", "b"},
@@ -140,15 +170,15 @@ func TestHostObject_RefusesNilAndWrongType(t *testing.T) {
 	require.NoError(t, r.err)
 }
 
-// TestWithoutSealCredentialName proves only the names an xkmsd block has are
-// taken out, and the caller's map stays as it was.
+// TestWithoutSealCredentialName proves only the names an xkmsd block has and a
+// null are taken out, and the caller's map stays as it was.
 func TestWithoutSealCredentialName(t *testing.T) {
-	for _, name := range []string{"", "instance", "preseal"} {
+	for _, name := range []interface{}{nil, "", "instance", "preseal"} {
 		config := map[string]interface{}{"credential_source": name, "region": "r"}
 		require.Equal(t, map[string]interface{}{"region": "r"}, withoutSealCredentialName(config))
 		require.Equal(t, name, config["credential_source"])
 	}
-	for _, v := range []interface{}{"other", nil, 1} {
+	for _, v := range []interface{}{"other", 1, (*types.SecretValue)(nil)} {
 		config := map[string]interface{}{"credential_source": v}
 		require.Equal(t, config, withoutSealCredentialName(config))
 	}

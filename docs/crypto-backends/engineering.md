@@ -727,8 +727,9 @@ A factory given the keys of an `xkmsd` section builds the package `Config` that
 `xkmsd` builds from it (`TestBuiltinFactories_ReadXkmsdBlockKeys`). The rules
 are the same for all nine (`pkg/xkms/register_settings.go`):
 
-- A number may have any type a decoded YAML or JSON document gives it. A value
-  of another type fails with `ErrInvalidBackendConfigValue`, which names the
+- A number may have any type a decoded YAML or JSON document gives it. A
+  `json.Number` may spell a whole number in any way JSON has (`2`, `2.0`,
+  `2e0`) and is read exactly. A value of another type fails with `ErrInvalidBackendConfigValue`, which names the
   setting. A setting that is absent or null has its default.
 - A key the factory does not know is ignored. `enabled` is one: a host that
   calls the factory has decided that. `path` (software, pkcs8), and `vtpm` and
@@ -741,14 +742,16 @@ are the same for all nine (`pkg/xkms/register_settings.go`):
   clear it when the factory has returned, because their `Config` holds a copy
   as a Go string, which cannot be cleared.
 - **Host objects** stand beside the keys. An entry that is nil or of another
-  type is refused; leave out what the host does not have.
+  type is refused; leave out what the host does not have. Only
+  `credential_source`, which is also a key of the `xkmsd` section, may be null
+  and then counts as left out; a nil pointer in it is refused.
 
 | Key | Type | Backend | Without it |
 |---|---|---|---|
 | `leases` | `leaselock.Leases`, which go-qrdb's coordination service implements | awskms | key changes are serialized in one process only |
-| `daos` | `*qrdbsdk.DAOFactory` for the backend's database | tpm2, frost | tpm2 uses `key_storage`; frost keeps its state in memory |
+| `daos` | `*qrdbsdk.DAOFactory` for the backend's database | tpm2, frost | tpm2 uses `key_storage`; frost keeps its state in memory. frost takes it only with `secret_backend_provider`. |
 | `tpm` and `tpm_key_backend` | `tpm2.TrustedPlatformModule` and `store.KeyBackend`, always both | tpm2 | the factory opens the TPM. A TPM the host handed in stays open when the backend is closed. |
-| `secret_backend_provider` | `types.SealingKeyProvider` that `secret_backend` names | frost | a PKCS#8 backend in memory seals the shares |
+| `secret_backend_provider` | `types.SealingKeyProvider` that `secret_backend` names; one of another type is refused | frost | a PKCS#8 backend in memory seals the shares |
 | `logger` | `*slog.Logger` | tpm2 | `slog.Default()` |
 
 #### software
@@ -834,15 +837,17 @@ In `xkmsd`, `credential_source` of this and of the two sections below is
 ignores the two names.
 
 `key_id` names an existing CMK for the barrier seal key. It accepts a key ID,
-key ARN, alias name or alias ARN.
+key ARN, alias name or alias ARN. It serves no other key: the key that seals
+FROST shares is created beside it.
 
 `Validate` (`pkg/backend/awskms/config.go:131`) requires a well-formed `region`.
 Without a source, the access-key pair must be set together or not at all.
 
 **Credentials.** With `Config.Credentials` set (SDK key `credential_source`, a
 `cloudidentity.Source`), each request is signed with the key that source
-returns. It is then the only credential used: the static keys are ignored, and
-a refusal is returned from the operation instead of trying them or the default
+returns. It is then the only credential used: the static keys are ignored (the
+factory checks the type of `secret_key` and `session_token` but does not open
+them), and a refusal is returned from the operation instead of trying them or the default
 chain (`sourceProvider`, `pkg/backend/awskms/credentials.go`). Without a source,
 the access keys are used as static credentials when both are set, with
 `session_token` optional. Otherwise the AWS SDK default chain is used, through
@@ -986,9 +991,10 @@ and ed25519. Symmetric and BYOK keys are `aes256-gcm96`
 
 In `xkmsd`, `secret_backend` names another enabled backend, which seals the
 secret shares. The SDK factory takes that backend as `secret_backend_provider`
-and creates the seal key in it as `xkmsd` does. Without a provider and `daos` it
-holds everything in memory, so its keys end with the process. Without a provider
-it fails with `pkcs8.ErrPlaintextKeyNotAllowed` unless `allow_plaintext_keys` is
+and creates the seal key in it as `xkmsd` does, after it has checked that the
+provider is of the type `secret_backend` names. Without a provider it holds
+everything in memory, so its keys end with the process; `daos` is then refused.
+Without a provider it also fails with `pkcs8.ErrPlaintextKeyNotAllowed` unless `allow_plaintext_keys` is
 true. See [`../frost-threshold-signing/`](../frost-threshold-signing/).
 
 #### phone

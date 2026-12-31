@@ -132,12 +132,15 @@ func TestFROSTFactory_UsesHostSecretBackendAndDAOs(t *testing.T) {
 	require.False(t, exists)
 }
 
-// sealKeyRecorder is a secret backend that records the symmetric seal key it is
-// asked to create.
+// sealKeyRecorder is a secret backend of the type it reports that records the
+// symmetric seal key it is asked to create.
 type sealKeyRecorder struct {
 	types.SealingKeyProvider
+	reports types.BackendType
 	created *types.KeyAttributes
 }
+
+func (r *sealKeyRecorder) Type() types.BackendType { return r.reports }
 
 func (r *sealKeyRecorder) GetSymmetricKey(context.Context, *types.KeyAttributes) (types.SymmetricKey, error) {
 	return nil, backend.ErrKeyNotFound
@@ -163,7 +166,7 @@ func TestFROSTFactory_SealKeyOfEachSecretBackend(t *testing.T) {
 		BackendPKCS11: types.StorePKCS11, BackendAWSKMS: types.StoreAWSKMS, BackendGCPKMS: types.StoreGCPKMS,
 		BackendAzureKV: types.StoreAzureKV, BackendVault: types.StoreVault,
 	} {
-		provider := &sealKeyRecorder{SealingKeyProvider: newHostSecretBackend(t)}
+		provider := &sealKeyRecorder{SealingKeyProvider: newHostSecretBackend(t), reports: types.BackendType(name)}
 		cfg, err := frostFactoryConfig(map[string]interface{}{
 			"secret_backend": string(name), "secret_backend_provider": provider,
 		})
@@ -172,7 +175,7 @@ func TestFROSTFactory_SealKeyOfEachSecretBackend(t *testing.T) {
 		require.Same(t, cfg.SecretSealKeyAttributes, provider.created, name)
 	}
 
-	tpm := &sealKeyRecorder{SealingKeyProvider: newHostSecretBackend(t)}
+	tpm := &sealKeyRecorder{SealingKeyProvider: newHostSecretBackend(t), reports: types.BackendTypeTPM2}
 	cfg, err := frostFactoryConfig(map[string]interface{}{"secret_backend": "tpm2", "secret_backend_provider": tpm})
 	require.NoError(t, err)
 	require.Equal(t, frost.TPM2SecretSealKeyAttributes(tpm.SRKAttributes()), cfg.SecretSealKeyAttributes)
@@ -190,6 +193,93 @@ func TestFROSTFactory_SealKeyOfEachSecretBackend(t *testing.T) {
 		_, err := frostFactoryConfig(config)
 		require.ErrorIs(t, err, ErrInvalidBackendConfigValue, name)
 	}
+}
+
+// TestFROSTFactory_SecretBackendOfAnotherTypeRefused proves that a provider
+// which is not the backend "secret_backend" names is refused before a key is
+// made in it, and that the two names of the software type take either backend.
+func TestFROSTFactory_SecretBackendOfAnotherTypeRefused(t *testing.T) {
+	ctx := t.Context()
+	for _, name := range []BackendType{
+		BackendTPM2, BackendPKCS11, BackendAWSKMS, BackendGCPKMS, BackendAzureKV, BackendVault, BackendFROST, "",
+	} {
+		provider := newHostSecretBackend(t)
+		_, err := frostFactoryConfig(map[string]interface{}{
+			"secret_backend": string(name), "secret_backend_provider": provider,
+		})
+		require.ErrorIs(t, err, ErrInvalidBackendConfigValue, name)
+		require.ErrorContains(t, err, "secret_backend_provider", name)
+		keys, err := provider.ListKeys(ctx)
+		require.NoError(t, err, name)
+		require.Empty(t, keys, name)
+	}
+
+	vault := &sealKeyRecorder{SealingKeyProvider: newHostSecretBackend(t), reports: types.BackendTypeVault}
+	inMemory, err := memorySecretBackend(true)
+	require.NoError(t, err)
+	for _, name := range []BackendType{BackendSoftware, BackendPKCS8} {
+		_, err := frostFactoryConfig(map[string]interface{}{
+			"secret_backend": string(name), "secret_backend_provider": vault,
+		})
+		require.ErrorIs(t, err, ErrInvalidBackendConfigValue, name)
+		keys, err := vault.ListKeys(ctx)
+		require.NoError(t, err, name)
+		require.Empty(t, keys, name)
+
+		for _, provider := range []types.SealingKeyProvider{newHostSecretBackend(t), inMemory} {
+			cfg, err := frostFactoryConfig(map[string]interface{}{
+				"secret_backend": string(name), "secret_backend_provider": provider,
+			})
+			require.NoError(t, err, "%s with %T", name, provider)
+			require.Equal(t, frost.AsymmetricSecretSealKeyAttributes(types.StoreSoftware), cfg.SecretSealKeyAttributes)
+		}
+	}
+}
+
+// TestFROSTFactory_DAOsNeedSecretBackendProvider proves that a database is not
+// taken together with the wrapping key in memory: after a restart no share in
+// that database could be opened.
+func TestFROSTFactory_DAOsNeedSecretBackendProvider(t *testing.T) {
+	for _, config := range []map[string]interface{}{
+		{},
+		{"allow_plaintext_keys": true},
+		{"allow_plaintext_keys": true, "secret_backend": "pkcs8"},
+	} {
+		config["daos"] = dao.NewStoreFactory(qrdbsdk.NewMemoryKVStore())
+		kp, err := newFROSTKeyProvider(config)
+		require.ErrorIs(t, err, ErrInvalidBackendConfigValue)
+		require.ErrorContains(t, err, "daos needs secret_backend_provider")
+		require.True(t, kp == nil, "the factory must return a nil KeyProvider, got %#v", kp)
+	}
+}
+
+// operatorKeyRecorder is an AWS KMS secret backend whose operator configured a
+// key for the barrier.
+type operatorKeyRecorder struct {
+	sealKeyRecorder
+	saved bool
+}
+
+func (*operatorKeyRecorder) OperatorSealKeyID() string { return "alias/barrier" }
+
+func (r *operatorKeyRecorder) Save(*types.KeyAttributes, []byte, types.FSExtension, bool) error {
+	r.saved = true
+	return nil
+}
+
+// TestFROSTFactory_OperatorKeyIsNotTheShareKey proves that the key the operator
+// configured for the barrier does not become the key FROST shares are sealed
+// under: that one is made, as without the setting.
+func TestFROSTFactory_OperatorKeyIsNotTheShareKey(t *testing.T) {
+	provider := &operatorKeyRecorder{sealKeyRecorder: sealKeyRecorder{
+		SealingKeyProvider: newHostSecretBackend(t), reports: types.BackendTypeAWSKMS,
+	}}
+	cfg, err := frostFactoryConfig(map[string]interface{}{
+		"secret_backend": "awskms", "secret_backend_provider": provider,
+	})
+	require.NoError(t, err)
+	require.False(t, provider.saved, "the operator's key must not be stored for the share key")
+	require.Same(t, cfg.SecretSealKeyAttributes, provider.created)
 }
 
 // TestNewFROSTKeyProvider_AllowPlaintextKeys_GenerateAndSign builds two FROST
