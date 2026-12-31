@@ -22,6 +22,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -48,6 +49,23 @@ func cliTransparencyLog(t *testing.T, runner *commands.TestRunner, protocol comm
 	}
 	if err := json.Unmarshal([]byte(strings.TrimSpace(stdout)), out); err != nil {
 		t.Fatalf("[%s] transparency-log %s printed no JSON: %v\nstdout: %s", protocol, args[0], err, stdout)
+	}
+}
+
+// requireEmbeddedNoTransparencyLog runs "xkmsctl -o json transparency-log args"
+// on the embedded transport and fails the test unless the command is refused
+// because the embedded service opens no transparency log. A verb that fails
+// for another reason, such as an argument it does not know, fails the test.
+func requireEmbeddedNoTransparencyLog(t *testing.T, runner *commands.TestRunner, args ...string) {
+	t.Helper()
+	stdout, stderr, err := runner.RunCommandWithProtocol(t, commands.ProtocolEmbedded,
+		append([]string{"-o", "json", "transparency-log"}, args...)...)
+	requireRefused(t, err, fmt.Sprintf("[%s] transparency-log %s must be refused (%s)",
+		commands.ProtocolEmbedded, args[0], commands.ReasonEmbeddedNoTransparencyLog))
+	if !strings.Contains(stdout+stderr, commands.EmbeddedNoTransparencyLogError) {
+		t.Fatalf("[%s] transparency-log %s: want the refusal %q (%s), got err=%v\nstdout: %s\nstderr: %s",
+			commands.ProtocolEmbedded, args[0], commands.EmbeddedNoTransparencyLogError,
+			commands.ReasonEmbeddedNoTransparencyLog, err, stdout, stderr)
 	}
 }
 
@@ -160,15 +178,21 @@ func cliTlogHashes(t *testing.T, hashes [][]byte) []tlog.Hash {
 // log's head, checks the inclusion proof of that certificate's own entry
 // against the root the head signs, issues again and asks for the consistency
 // proof between the two heads, on every server transport. The consistency
-// proof is checked against both roots.
+// proof is checked against both roots. The embedded service opens no
+// transparency log, so there each of the three reading verbs is refused.
 func TestCLITransparencyLog_IssueAndProve(t *testing.T) {
 	runner := commands.NewTestRunner()
 	runner.RequireCLI(t)
 
 	for _, protocol := range commands.CLIProtocols() {
 		t.Run(string(protocol), func(t *testing.T) {
-			if reason, skip := commands.CAParitySkip(protocol); skip {
-				t.Skip(reason)
+			if protocol == commands.ProtocolEmbedded {
+				requireEmbeddedNoTransparencyLog(t, runner, "head", "--log", client.TransparencyLogIssuance)
+				requireEmbeddedNoTransparencyLog(t, runner, "inclusion-proof", "--log", client.TransparencyLogIssuance,
+					"--index", "0", "--size", "1")
+				requireEmbeddedNoTransparencyLog(t, runner, "consistency-proof", "--log", client.TransparencyLogIssuance,
+					"--size1", "1", "--size2", "2")
+				return
 			}
 			if !isProtocolAvailable(t, runner, protocol) {
 				t.Fatalf("Protocol %s not available - server must be running", protocol)
@@ -197,7 +221,8 @@ func TestCLITransparencyLog_IssueAndProve(t *testing.T) {
 
 // TestCLITransparencyLog_AppendExternal appends an external entry on every
 // server transport and gets the inclusion proof at the index it answered. A
-// kind go-xkms writes itself is refused.
+// kind go-xkms writes itself is refused. The embedded service opens no
+// transparency log, so there the same append of an external entry is refused.
 func TestCLITransparencyLog_AppendExternal(t *testing.T) {
 	runner := commands.NewTestRunner()
 	runner.RequireCLI(t)
@@ -205,16 +230,18 @@ func TestCLITransparencyLog_AppendExternal(t *testing.T) {
 
 	for _, protocol := range commands.CLIProtocols() {
 		t.Run(string(protocol), func(t *testing.T) {
+			appendArgs := []string{"append", "--kind", client.TransparencyLogKindExternal,
+				"--event", "integration", "--sha256", digest}
 			if protocol == commands.ProtocolEmbedded {
-				t.Skip(commands.ReasonEmbeddedNoTransparencyLog)
+				requireEmbeddedNoTransparencyLog(t, runner, appendArgs...)
+				return
 			}
 			if !isProtocolAvailable(t, runner, protocol) {
 				t.Fatalf("Protocol %s not available - server must be running", protocol)
 			}
 
 			var entry client.TransparencyLogAppendResponse
-			cliTransparencyLog(t, runner, protocol, &entry, "append", "--kind", client.TransparencyLogKindExternal,
-				"--event", "integration", "--sha256", digest)
+			cliTransparencyLog(t, runner, protocol, &entry, appendArgs...)
 			if entry.Log != client.TransparencyLogExternal {
 				t.Fatalf("[%s] appended to log %q, want %q", protocol, entry.Log, client.TransparencyLogExternal)
 			}
