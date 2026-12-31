@@ -49,9 +49,9 @@ type Evidence struct {
 // without one every certificate request is refused with
 // ErrKeyBindingUnavailable.
 //
-// It is the key binding alone. The device identity comes only from the
-// identity rule given to CSRBindingFormatVerifier: a verifier that implements
-// CSRBinder itself, or wraps one that does, names no device, so
+// It is the key binding alone. Such a verifier names its device by
+// implementing DeviceIdentifier too. One that does not, or that only wraps a
+// verifier with an identity rule, names no device, so
 // VerifiedAttestation.DeviceIdentity refuses its evidence.
 type CSRBinder interface {
 	// CSREvidence returns the evidence that binds the certificate request's

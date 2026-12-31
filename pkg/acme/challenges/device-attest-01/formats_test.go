@@ -683,10 +683,63 @@ func TestBindCSRKeyIn_AnEmbeddedRuleIsNotInherited(t *testing.T) {
 	}
 }
 
-// TestDeviceIdentity_ComesOnlyFromCSRBindingFormatVerifier: a verifier that
-// implements CSRBinder itself, or wraps one that has an identity rule, names
-// no device, and the refusal names the constructor that takes the rule.
-func TestDeviceIdentity_ComesOnlyFromCSRBindingFormatVerifier(t *testing.T) {
+// identifyingBinder is an ownBinder that states its identity rule.
+type identifyingBinder struct {
+	ownBinder
+	identity func(*VerifiedAttestation) (string, error)
+}
+
+func (b identifyingBinder) DeviceIdentity(v *VerifiedAttestation) (string, error) {
+	return b.identity(v)
+}
+
+var _ DeviceIdentifier = identifyingBinder{}
+
+// TestDeviceIdentity_ByTheVerifiersOwnRule: a verifier that implements
+// DeviceIdentifier names the device by it, also around a shipped verifier,
+// whose rule is not asked. An error is returned, and an empty identity names
+// no device.
+func TestDeviceIdentity_ByTheVerifiersOwnRule(t *testing.T) {
+	errRule := errors.New("the rule refuses")
+	shipped := CSRBindingFormatVerifier(verifyDICEAttestation, func(*VerifiedAttestation) (string, error) {
+		t.Error("the wrapped identity rule was asked")
+		return "", nil
+	}, bindByInvariants(diceCSREvidence))
+	for name, tc := range map[string]struct {
+		identity string
+		err      error
+		want     error
+	}{
+		"names the device": {"unit-7", nil, nil},
+		"names no device":  {"", nil, ErrDeviceIdentityUnavailable},
+		"its own error":    {"unit-7", errRule, errRule},
+	} {
+		t.Run(name, func(t *testing.T) {
+			record := &VerifiedAttestation{Format: testFormat}
+			e := testEntry(nil)
+			e.Verifier = identifyingBinder{ownBinder{shipped}, func(v *VerifiedAttestation) (string, error) {
+				assert.Same(t, record, v)
+				return tc.identity, tc.err
+			}}
+			formats := format.NewRegistry()
+			require.NoError(t, formats.Register(e))
+
+			identity, err := record.DeviceIdentity(formats)
+			if tc.want != nil {
+				require.ErrorIs(t, err, tc.want)
+				assert.Empty(t, identity)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.identity, identity)
+		})
+	}
+}
+
+// TestDeviceIdentity_ACSRBinderWithoutARuleNamesNoDevice: a verifier that
+// implements CSRBinder alone, or wraps one that has an identity rule, names no
+// device, and the refusal names both places a rule can be stated.
+func TestDeviceIdentity_ACSRBinderWithoutARuleNamesNoDevice(t *testing.T) {
 	shipped := CSRBindingFormatVerifier(verifyDICEAttestation, diceEvidenceIdentity, bindByInvariants(diceCSREvidence))
 	for name, verifier := range map[string]format.Verifier{
 		"an own CSRBinder":  ownBinder{FormatVerifier(verifyDICEAttestation)},
@@ -701,6 +754,7 @@ func TestDeviceIdentity_ComesOnlyFromCSRBindingFormatVerifier(t *testing.T) {
 			identity, err := (&VerifiedAttestation{Format: testFormat}).DeviceIdentity(formats)
 			require.ErrorIs(t, err, ErrDeviceIdentityUnavailable)
 			assert.Contains(t, err.Error(), "CSRBindingFormatVerifier")
+			assert.Contains(t, err.Error(), "DeviceIdentifier")
 			assert.Empty(t, identity)
 		})
 	}
