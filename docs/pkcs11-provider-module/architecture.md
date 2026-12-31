@@ -178,7 +178,7 @@ always resolved against the caller's own tenant, so it could not catch this.
 
 We also considered accepting only an empty `tenant_id`, the rule the key-op
 transports apply (`tenantForRequest`). It was rejected because the module sends
-its configured `tenant_id` on every call (`pkg/pkcs11/module/module.go:819`).
+its configured `tenant_id` on every call (`pkg/pkcs11/module/module.go:836`).
 Refusing a correct statement of the caller's own tenant would break every
 module that sets one.
 

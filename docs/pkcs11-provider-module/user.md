@@ -124,7 +124,7 @@ piv_backends = software
 
 xkmsd's socket is its embedded node's TLS listener, which refuses anonymous
 callers, so a module pointed at it sets `tls_enabled` and presents a client
-certificate xkmsd trusts (`module.go:1139-1145`). A sign server's socket is
+certificate xkmsd trusts (`module.go:1156-1162`). A sign server's socket is
 plain gRPC and needs none of the `tls_*` keys.
 
 The file must not be readable or writable by group or other (`chmod 600`), or
@@ -203,7 +203,7 @@ provider: `openssl pkey -in "pkcs11:object=my-key;type=public" -pubout`.
 
 Key objects answer all twelve boolean usage attributes, defaulting to false
 (`applyKeyUsageDefaults`, `pkg/pkcs11/module/object.go:2839`), and RSA private
-key objects carry the public components (`module.go:7143-7146`), because libp11
+key objects carry the public components (`module.go:7160-7163`), because libp11
 refuses keys without them.
 
 ## Hardening
@@ -215,7 +215,7 @@ Each item is enforced by the code cited.
   `XKMS_PKCS11_ALLOW_INSECURE_TRANSPORT` off. xkmsd's own unix socket
   needs TLS as well (see the configuration file above).
 - **Protect the config file.** Group- or world-accessible files are refused
-  (`config.go:809-821`); it may hold PINs.
+  (`config.go:859-871`); it may hold PINs.
 - **Keep the seal strategy at `passphrase`** in offline mode.
 - **PINs are slow to guess.** Each is stored as a verifier that names its own
   key derivation, Argon2id or PBKDF2 in FIPS mode, with a 32-byte salt
@@ -225,12 +225,12 @@ Each item is enforced by the code cited.
   verifier names Argon2id (`token.go:977`), and leaves the token state as it is.
 - **Sessions see only what they may.** Every key lookup goes through the
   session's access context (`GetObjectFor`, `object.go:3171`), private objects
-  need a login (`requireLogin`, `module.go:3127`), and a key whose type does
-  not fit the mechanism is `CKR_KEY_TYPE_INCONSISTENT` (`module.go:2888`).
+  need a login (`requireLogin`, `module.go:3144`), and a key whose type does
+  not fit the mechanism is `CKR_KEY_TYPE_INCONSISTENT` (`module.go:2905`).
 - **Sensitive values never leave.** `CKA_VALUE` and private components of a
   sensitive or non-extractable key are not returned (`object.go:811`,
   `:1685`). `C_GenerateKey` makes secret keys sensitive and non-extractable
-  unless the template says otherwise (`module.go:6837`); keys imported
+  unless the template says otherwise (`module.go:6854`); keys imported
   with `C_CreateObject` are never `CKA_LOCAL`, `CKA_ALWAYS_SENSITIVE` or
   `CKA_NEVER_EXTRACTABLE` (`object.go:2586-2594`), and computed attributes
   cannot be supplied (`object.go:867`).
@@ -238,7 +238,7 @@ Each item is enforced by the code cited.
   `crypto.allow_weak_hashes` default off in xkmsd; so does
   `XKMS_PKCS11_ALLOW_WEAK_HASH_SIGNING` in the module.
 - **Finalize wipes.** `C_Finalize` destroys session objects and zeroizes the
-  object store (`module.go:1167`, `:1175`).
+  object store (`module.go:1184`, `:1192`).
 
 ## Troubleshooting
 
