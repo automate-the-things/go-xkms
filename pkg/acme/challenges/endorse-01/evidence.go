@@ -60,6 +60,10 @@ func ParseEvidence(payload []byte) (ev Evidence, present bool, err error) {
 	if err := json.Unmarshal(trimmed, &fields); err != nil {
 		return Evidence{}, true, fmt.Errorf("%w: %v", ErrMalformedEvidence, err)
 	}
+	if fields == nil {
+		// JSON null decodes without an error, to no object at all.
+		return Evidence{}, true, fmt.Errorf("%w: null is not an object", ErrMalformedEvidence)
+	}
 	for _, name := range activationFields {
 		delete(fields, name)
 	}

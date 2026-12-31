@@ -189,8 +189,9 @@ evidence only when all of these hold:
   device the evidence proves (`deviceInfo.hardwareId`; `device_info.hardware_id`
   in the request that creates the EAB).
 
-Any answer that carries evidence spends the nonce. A refused answer makes the
-challenge `invalid`; the client starts a new order.
+Any answer that carries evidence spends the nonce, in the store and before the
+evidence is checked, so of two answers sent at once only one is judged. A
+refused answer makes the challenge `invalid`; the client starts a new order.
 
 A tenant can opt out with the setting `waive_endorse_evidence`
 ([admin API](#endorse-01-evidence-waiver)). It is off by default:
@@ -215,7 +216,10 @@ a nonce.
 The audit record of the challenge (`ENDORSEMENT_VERIFIED`) and of the
 certificate say how the evidence stands. The certificate's record has
 `hardware_evidence` `verified` with the `evidence_format`, or
-`hardware_evidence` `not required`.
+`hardware_evidence` `not required`. With verified evidence both records also
+have `factory_record`, the identifier of the EAB the evidence matched, and
+`evidence_policy`: `required`, or `optional` when the tenant had opted out and
+the device sent evidence all the same.
 
 ### endorse-01 finalize
 
@@ -733,7 +737,8 @@ only.
   them all.
 - Each change is recorded in the ACME audit trail as `EVIDENCE_WAIVER_CHANGED`,
   with the caller as the actor and `old_value` and `new_value` in the details,
-  before it is stored. A change that cannot be recorded is not made. When the
+  before it is stored: the change is made only once the record is written to the
+  log file and synced. A change that cannot be recorded is not made. When the
   change is then not stored, a second record has the result `failure`.
 
 Request bodies (`pkg/acme/admin/types.go`):
