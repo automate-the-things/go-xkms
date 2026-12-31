@@ -454,8 +454,9 @@ signals each backend maps are listed in
 §"Sealed-data authentication". Two new backend sentinels carry the AES-GCM
 refusal on the backends where it is not a provider exception:
 `azurekv.ErrCiphertextRejected` and `pkcs11.ErrCiphertextRejected` (the
-latter only for `CKR_ENCRYPTED_DATA_INVALID`, `CKR_ENCRYPTED_DATA_LEN_RANGE`
-and `CKR_AEAD_DECRYPT_FAILED`; `CKR_GENERAL_ERROR`, which SoftHSM before
+latter only for `CKR_ENCRYPTED_DATA_INVALID`, `CKR_ENCRYPTED_DATA_LEN_RANGE`,
+`CKR_AEAD_DECRYPT_FAILED` and `CKR_SIGNATURE_INVALID` from `C_Decrypt`;
+`CKR_GENERAL_ERROR`, which SoftHSM before
 2.7.0 also returns for a GCM tag mismatch, is never classified, and a
 `C_DecryptInit` failure is `pkcs11.ErrDecryptInit`).
 
