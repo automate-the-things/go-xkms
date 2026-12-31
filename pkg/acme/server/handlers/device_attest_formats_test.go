@@ -8,6 +8,7 @@ package handlers
 import (
 	"encoding/hex"
 	"net/http"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -17,19 +18,24 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 )
 
+// formatRegistry is a registry that holds only the named shipped formats.
+func formatRegistry(t *testing.T, names ...deviceattest01.AttestationFormat) *format.Registry {
+	t.Helper()
+	registry := format.NewRegistry()
+	for _, entry := range deviceattest01.FormatEntries() {
+		if slices.Contains(names, deviceattest01.AttestationFormat(entry.Name)) {
+			require.NoError(t, registry.Register(entry))
+		}
+	}
+	require.Len(t, registry.Names(), len(names))
+	return registry
+}
+
 // useFormats rebuilds service's device-attest-01 verifier over a registry
 // that holds only the named shipped formats, as a server composed with them.
 func useFormats(t *testing.T, service *RestService, names ...deviceattest01.AttestationFormat) {
 	t.Helper()
-	registry := format.NewRegistry()
-	for _, entry := range deviceattest01.FormatEntries() {
-		for _, name := range names {
-			if entry.Name == format.Name(name) {
-				require.NoError(t, registry.Register(entry))
-			}
-		}
-	}
-	require.Len(t, registry.Names(), len(names))
+	registry := formatRegistry(t, names...)
 	service.attestingVerifiers[common.ChallengeTypeDeviceAttest01] = NewDeviceAttestVerifierIn(registry, serviceRegistry(t, service))
 }
 

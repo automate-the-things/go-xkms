@@ -118,9 +118,9 @@ func (v *deviceAttestVerifier) verify(payload []byte, keyAuth string) (*deviceat
 }
 
 // bindCSRKey binds the attested key to csr by the formats the evidence was
-// judged by. A nil v, no device-attest-01 verifier, binds by the shipped ones.
+// judged by.
 func (v *deviceAttestVerifier) bindCSRKey(verified *deviceattest01.VerifiedAttestation, csr *x509.CertificateRequest) error {
-	if v == nil || v.formats == nil {
+	if v.formats == nil {
 		return verified.BindCSRKey(csr)
 	}
 	return verified.BindCSRKeyIn(v.formats, csr)
@@ -171,6 +171,21 @@ func (s *RestService) deviceAttestationVerifier() deviceattest01.AttestationVeri
 func (s *RestService) registeredDeviceAttest() *deviceAttestVerifier {
 	registered, _ := s.attestingVerifiers[common.ChallengeTypeDeviceAttest01].(*deviceAttestVerifier)
 	return registered
+}
+
+// bindAttestedCSRKey binds the attested key to csr by the server's formats. An
+// order validated while device-attest-01 was offered is finalized after it is
+// switched off too: the formats are then those the server hands its endorse-01
+// evidence, the one registry it composes. The shipped formats decide only for
+// a server given neither.
+func (s *RestService) bindAttestedCSRKey(verified *deviceattest01.VerifiedAttestation, csr *x509.CertificateRequest) error {
+	if registered := s.registeredDeviceAttest(); registered != nil {
+		return registered.bindCSRKey(verified, csr)
+	}
+	if s.endorseEvidence != nil {
+		return verified.BindCSRKeyIn(s.endorseEvidence.Formats, csr)
+	}
+	return verified.BindCSRKey(csr)
 }
 
 // orderAuthorizations loads every authorization the order references, in the
@@ -269,7 +284,7 @@ func (s *RestService) bindDeviceAttestationKey(ctx context.Context, rec *entitie
 	// The CSR's key is checked before the registry is read, so a request for
 	// any key but the attested one is a bad request whatever the registry's
 	// state.
-	if err := s.registeredDeviceAttest().bindCSRKey(verified, csr); err != nil {
+	if err := s.bindAttestedCSRKey(verified, csr); err != nil {
 		return common.BadCSR("device-attest-01: certificate request key does not match the attested key: " + err.Error())
 	}
 	// A DICE device mints its request from the possession template, so the
