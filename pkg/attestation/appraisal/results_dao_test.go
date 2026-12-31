@@ -421,7 +421,7 @@ func TestNewAppraiser_AsksTheResultStoresClient(t *testing.T) {
 				if tc.keepErr == nil {
 					return
 				}
-				if err := results.Keep(ctx, "acme", &appraisal.AttestationResult{ID: "r1"}); !errors.Is(err, tc.keepErr) {
+				if err := results.Keep(ctx, "acme", &appraisal.AttestationResult{FormatVersion: appraisal.ResultFormatVersion, ID: "r1"}); !errors.Is(err, tc.keepErr) {
 					t.Fatalf("Keep = %v, want %v", err, tc.keepErr)
 				}
 				return
