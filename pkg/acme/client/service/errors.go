@@ -599,6 +599,20 @@ func (e pendingRevocationError) Unwrap() error {
 	return e.Err
 }
 
+// refusedRevocationError reports that the server answered the request to revoke a
+// certificate and refuses it.
+type refusedRevocationError struct {
+	Err error
+}
+
+func (e refusedRevocationError) Error() string {
+	return e.Err.Error()
+}
+
+func (e refusedRevocationError) Unwrap() error {
+	return e.Err
+}
+
 // unsafeDeployedFileError reports a path that a certificate or its key must not
 // be deployed to as it is.
 type unsafeDeployedFileError struct {

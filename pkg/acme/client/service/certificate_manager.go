@@ -29,12 +29,15 @@ import (
 	"log/slog"
 	mathrand "math/rand/v2"
 	"net"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -112,6 +115,17 @@ type certificateManager struct {
 	logger   *slog.Logger
 	keys     sync.Map // map[string]*heldKey, by spec name
 	lease    time.Duration
+
+	registrationsMu sync.Mutex
+	registrations   map[string]*accountRegistration // by account name
+}
+
+// accountRegistration is one registration of an account by client. err is set
+// before done is closed.
+type accountRegistration struct {
+	client *client.Client
+	done   chan struct{}
+	err    error
 }
 
 // heldKey is the private key of a certificate this process requested, with the
@@ -137,6 +151,8 @@ func NewCertificateManager(
 		deployer: deployer,
 		logger:   logger,
 		lease:    deploymentClaimLease,
+
+		registrations: make(map[string]*accountRegistration),
 	}
 }
 
@@ -392,10 +408,21 @@ func (cm *certificateManager) Request(ctx context.Context, name string) (*CertRe
 	if err := cm.settleRevocation(ctx, previous); err != nil {
 		return nil, err
 	}
-	// The server may have taken long over the revocation. A process that has taken
-	// over since orders the replacement itself.
+	// A deployment that did not finish may have stopped at its paths, and the
+	// deployment of a replacement would stop there as well.
+	if spec.Deploy != nil && previous != nil && previous.DeployedAt == nil {
+		if err := inspectTargets(spec.Deploy); err != nil {
+			return nil, ErrDeployFailed{CertName: name, Err: err}
+		}
+	}
+	registrationErr := cm.registerAccount(ctx, spec.Account, acmeClient)
+	// The server may have taken long over the revocation and the account. A process
+	// that has taken over since orders the replacement itself.
 	if err := cm.checkClaim(ctx, name); err != nil {
-		return nil, err
+		return nil, errors.Join(registrationErr, err)
+	}
+	if registrationErr != nil {
+		return nil, registrationErr
 	}
 	chain, err := chainreq.Request(ctx, acmeClient, certReq)
 	if err != nil {
@@ -427,6 +454,44 @@ func (cm *certificateManager) Request(ctx context.Context, name string) (*CertRe
 		CertPEM:     encodeChainPEM(chain),
 		KeyPEM:      keyPEM,
 	}, nil
+}
+
+// registerAccount registers the account name with the server, once for each
+// client. An order would do it by itself, but then the claim could not be checked
+// between the two. The registration takes no context and may try for long. It goes
+// on when ctx ends, and the next request for the account waits for the same one.
+func (cm *certificateManager) registerAccount(ctx context.Context, name string, acmeClient *client.Client) error {
+	registration := cm.startRegistration(name, acmeClient)
+	select {
+	case <-registration.done:
+		return registration.err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// startRegistration returns the registration of the account name by acmeClient
+// that runs or has succeeded, and starts one when there is none.
+func (cm *certificateManager) startRegistration(name string, acmeClient *client.Client) *accountRegistration {
+	cm.registrationsMu.Lock()
+	defer cm.registrationsMu.Unlock()
+	if current := cm.registrations[name]; current != nil && current.client == acmeClient {
+		select {
+		case <-current.done:
+			if current.err == nil {
+				return current
+			}
+		default:
+			return current
+		}
+	}
+	started := &accountRegistration{client: acmeClient, done: make(chan struct{})}
+	cm.registrations[name] = started
+	go func() {
+		defer close(started.done)
+		_, started.err = acmeClient.RegisterAccount()
+	}()
+	return started
 }
 
 // checkCertificateKeyStore refuses a key store the client has no backend for,
@@ -686,7 +751,7 @@ func (cm *certificateManager) Revoke(ctx context.Context, name string, reason in
 			return err
 		}
 	}
-	if err := acmeClient.RevokeCertificate(ctx, cert, acme.CRLReasonCode(reason)); err != nil {
+	if err := requestRevocation(ctx, acmeClient, cert, reason); err != nil {
 		// The server may have taken long to fail. The record then belongs to the
 		// process that has taken over, and so does the outcome of the revocation.
 		if claimErr := cm.checkClaim(ctx, name); claimErr != nil {
@@ -694,7 +759,8 @@ func (cm *certificateManager) Revoke(ctx context.Context, name string, reason in
 		}
 		// Only a refusal of the first request says that the certificate is
 		// still good. Any other failure leaves open what the server did.
-		if !asked && isRefusal(err) {
+		var refused refusedRevocationError
+		if !asked && errors.As(err, &refused) {
 			err = errors.Join(err, cm.updateIssued(ctx, "take the revocation from", name, func(records *issuedCertificateStore) error {
 				return records.setPending(context.WithoutCancel(ctx), current.record, nil)
 			}))
@@ -709,6 +775,27 @@ func (cm *certificateManager) Revoke(ctx context.Context, name string, reason in
 	)
 
 	return cm.forgetRevoked(ctx, current)
+}
+
+// requestRevocation asks the server to revoke cert. The error is a
+// refusedRevocationError only when the server refused that request. The ACME
+// client reads the server's directory first, and an error of that says nothing
+// about the certificate, whatever its problem type.
+func requestRevocation(ctx context.Context, acmeClient *client.Client, cert *x509.Certificate, reason int) error {
+	// A signed request, the only kind with this content type (RFC 8555, section
+	// 6.2), is sent only once the directory is known.
+	var signed atomic.Bool
+	err := acmeClient.RevokeCertificate(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		WroteHeaderField: func(key string, value []string) {
+			if strings.EqualFold(key, "Content-Type") && slices.Contains(value, "application/jose+json") {
+				signed.Store(true)
+			}
+		},
+	}), cert, acme.CRLReasonCode(reason))
+	if err != nil && signed.Load() && isRefusal(err) {
+		return refusedRevocationError{Err: err}
+	}
+	return err
 }
 
 // isRefusal reports whether err is the server's decision not to revoke this
@@ -743,12 +830,13 @@ func (cm *certificateManager) settleRevocation(ctx context.Context, record *issu
 	err := cm.Revoke(ctx, record.Name, record.PendingRevocation.Reason)
 	var lost deploymentClaimLostError
 	var kept revokedCertificateRecordError
+	var refused refusedRevocationError
 	switch {
 	case errors.As(err, &lost):
 		return err
 	case err == nil, errors.As(err, &kept):
 		return nil
-	case isRefusal(err):
+	case errors.As(err, &refused):
 		cm.logger.WarnContext(ctx, "the server refuses to revoke the certificate, replacing it all the same",
 			slog.String("name", record.Name), slog.String("error", err.Error()),
 		)
@@ -935,10 +1023,7 @@ const maxDeployedFile = 1 << 20
 func isDeployed(deploy *DeployConfig, chain []*x509.Certificate) (bool, error) {
 	// Both paths come first: a certificate that is not the right one must not
 	// lead to an order when its key could not be deployed.
-	if _, err := inspectDeployedFile(deploy.CertPath, false); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return false, err
-	}
-	if _, err := inspectDeployedFile(deploy.KeyPath, true); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := inspectTargets(deploy); err != nil {
 		return false, err
 	}
 	certPEM, err := readDeployedFile(deploy.CertPath, false)
@@ -957,6 +1042,18 @@ func isDeployed(deploy *DeployConfig, chain []*x509.Certificate) (bool, error) {
 	}
 	defer secure.Wipe(keyPEM)
 	return isKeyOf(keyPEM, chain[0]), nil
+}
+
+// inspectTargets returns an unsafeDeployedFileError when a path of deploy is not
+// safe to deploy to. A file that is missing is no error.
+func inspectTargets(deploy *DeployConfig) error {
+	if _, err := inspectDeployedFile(deploy.CertPath, false); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if _, err := inspectDeployedFile(deploy.KeyPath, true); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 // inspectDeployedFile looks at path itself, not at what a symbolic link there
