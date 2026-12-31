@@ -108,10 +108,10 @@ type signInitCall struct {
 	context      string
 }
 
-// recordSignInit replaces C_SignInit with one that reads the ML-DSA parameter
+// recordSignInitCalls replaces C_SignInit with one that reads the ML-DSA parameter
 // the way a token does, while the call runs, and then refuses the operation:
 // SoftHSM holds no ML-DSA key to go on with.
-func recordSignInit(t *testing.T) *[]signInitCall {
+func recordSignInitCalls(t *testing.T) *[]signInitCall {
 	t.Helper()
 	var calls []signInitCall
 	prev := ctxSignInit
@@ -137,11 +137,14 @@ func recordSignInit(t *testing.T) *[]signInitCall {
 }
 
 // newMLDSATestSigner returns the wrapper the backend builds for an ML-DSA-65
-// key pair, over a real session pool.
+// key pair, over a real session pool and a stand-in pair on the token.
 func newMLDSATestSigner(t *testing.T, label string) crypto.Signer {
 	t.Helper()
 	b := newProvisionedBackend(t, label)
-	signer, err := newQuantumSigner(quantumFamilyMLDSA, b.Pool(), 1, 2, []byte("context.ml-dsa-65"))
+	attrs := standInMLDSA(t, b, readPoint)
+	_, err := b.GenerateKey(context.Background(), attrs)
+	require.NoError(t, err)
+	signer, err := b.Signer(context.Background(), attrs)
 	require.NoError(t, err)
 	return signer
 }
@@ -186,7 +189,7 @@ func TestMLDSAContextParameter(t *testing.T) {
 		"longest-context": {&mldsa.Options{Context: strings.Repeat("c", 255)}, signInitCall{mechanism: CKM_ML_DSA, hasParameter: true, context: strings.Repeat("c", 255)}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			calls := recordSignInit(t)
+			calls := recordSignInitCalls(t)
 			signature, err := signer.Sign(nil, []byte("message"), tc.opts)
 			require.ErrorIs(t, err, pkcs11.Error(pkcs11.CKR_KEY_HANDLE_INVALID))
 			assert.Nil(t, signature)
@@ -195,7 +198,7 @@ func TestMLDSAContextParameter(t *testing.T) {
 	}
 
 	t.Run("context-too-long", func(t *testing.T) {
-		calls := recordSignInit(t)
+		calls := recordSignInitCalls(t)
 		signature, err := signer.Sign(nil, []byte("message"), &mldsa.Options{Context: strings.Repeat("c", 256)})
 		require.ErrorIs(t, err, quantum.ErrSigningFailed)
 		assert.Nil(t, signature)
@@ -214,7 +217,7 @@ func TestMLDSASigner_RefusesHash(t *testing.T) {
 
 	for _, hash := range []crypto.Hash{crypto.SHA256, crypto.SHA512} {
 		t.Run(hash.String(), func(t *testing.T) {
-			calls := recordSignInit(t)
+			calls := recordSignInitCalls(t)
 			signature, err := signer.Sign(nil, digest, hash)
 			require.ErrorIs(t, err, quantum.ErrSigningFailed)
 			assert.Nil(t, signature)
