@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/jeremyhahn/go-xkms/pkg/crypto/ecpoint"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
 	"github.com/google/go-tpm/tpm2"
@@ -43,7 +44,8 @@ import (
 //   - backend: Storage backend for loading the key blobs
 //
 // Returns:
-//   - The X coordinate of the shared secret point (raw bytes)
+//   - The X coordinate of the shared secret point, left-padded with zeros to
+//     the curve's field size
 //   - An error if the operation fails
 //
 // Errors:
@@ -80,6 +82,12 @@ func (tpm *TPM2) ECDHZGen(
 
 	tpm.logger.Debug("tpm: ECDHZGen - loaded key",
 		slog.String("handle", fmt.Sprintf("0x%x", loadResponse.ObjectHandle)))
+
+	// The curve fixes the length of the shared secret (see sharedSecretX).
+	_, public, err := tpm.ReadHandle(loadResponse.ObjectHandle)
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: "failed to read key public area", Err: err}
+	}
 
 	// Create session for key authorization through the canonical selector.
 	//
@@ -138,10 +146,36 @@ func (tpm *TPM2) ECDHZGen(
 	}
 
 	// Per NIST SP 800-56A, the shared secret is the X coordinate
-	sharedSecret := outPoint.X.Buffer
+	sharedSecret, err := sharedSecretX(&public, outPoint)
+	if err != nil {
+		return nil, err
+	}
 
 	tpm.logger.Debug("tpm: ECDHZGen - computed shared secret",
 		slog.Int("length", len(sharedSecret)))
 
 	return sharedSecret, nil
+}
+
+// sharedSecretX returns the X coordinate of point at the field size of key's
+// curve. A TPM may leave leading zero bytes out of a TPM2B_ECC_PARAMETER, and
+// NIST SP 800-56A takes the shared secret at the full field size: without the
+// padding about one agreement in 256 gives a key the peer does not derive.
+func sharedSecretX(key *tpm2.TPMTPublic, point *tpm2.TPMSECCPoint) ([]byte, error) {
+	detail, err := key.Parameters.ECCDetail()
+	if err != nil {
+		return nil, &errs.Joined{Lead: ErrECCPublicArea, Cause: err}
+	}
+	curve, err := detail.CurveID.Curve()
+	if err != nil {
+		return nil, &errs.Joined{Lead: ErrECCPublicArea, Cause: err}
+	}
+	size := ecpoint.CoordinateSize(curve)
+	x := point.X.Buffer
+	if len(x) > size {
+		return nil, &errs.Joined{Lead: ErrECCPublicArea, Detail: "shared secret", Cause: ecpoint.ErrCoordinateTooLong}
+	}
+	secret := make([]byte, size)
+	copy(secret[size-len(x):], x)
+	return secret, nil
 }
