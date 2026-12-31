@@ -8,15 +8,15 @@
 | Item | State in code |
 |------|---------------|
 | P0-1 goodkey (Fermat, ROCA, small primes, EC checks) | Implemented in `pkg/acme/goodkey` (`DefaultPolicy` at `goodkey.go:91`, `CheckKey` at `:122`). ACME finalize runs it on the CSR key before a serial is reserved (`pkg/acme/issuance/issuance.go:105`) |
-| P0-2 zlint | Implemented in `pkg/acme/linter` with `github.com/zmap/zlint/v3`. The ACME server builds it at `pkg/acme/server/handlers/service.go:764`. Errors and fatals refuse the certificate; warnings are logged and audited |
+| P0-2 zlint | Implemented in `pkg/acme/linter` with `github.com/zmap/zlint/v3`. The ACME server builds it at `pkg/acme/server/handlers/service.go:777`. Errors and fatals refuse the certificate; warnings are logged and audited |
 | P0-3 TBS determinism | Implemented as `ca.VerifyTBSDeterminism` (`pkg/ca/tbs_determinism.go:71`), called by `lintAndSign` (`pkg/ca/presign_lint.go:91`) when the issuer has a linter |
 | P0-4 private-key verification | Open for issuance. `verifyKeyMatchesCertificate` (`pkg/ca/tls.go:904`) covers the CA's own TLS material only |
-| P1-1 domain blocklist | Implemented and wired: `pkg/acme/policy/blocklist.go`, built by `buildIdentifierPolicy` (`pkg/acme/server/handlers/service.go:723`) |
-| P1-2 CT multi-operator policy | Implemented in `pkg/acme/ct/` and wired: `newCTPolicy` (`pkg/acme/server/handlers/service.go:803`) builds it when CT logs are configured (`pkg/config/acme_ct.go`) |
+| P1-1 domain blocklist | Implemented and wired: `pkg/acme/policy/blocklist.go`, built by `buildIdentifierPolicy` (`pkg/acme/server/handlers/service.go:736`) |
+| P1-2 CT multi-operator policy | Implemented in `pkg/acme/ct/` and wired: `newCTPolicy` (`pkg/acme/server/handlers/service.go:816`) builds it when CT logs are configured (`pkg/config/acme_ct.go`) |
 | P1-3 GCRA | Open. Rate limiting is token bucket (`pkg/acme/server/rate_limiter.go:122`, `pkg/ratelimit/ratelimit.go:33`), with per-tenant limits in `pkg/acme/server/tenant_rate_limiter.go` |
 | P1-4 Redis rate limiting | Open. Limiter state is in-process; there is no Redis dependency |
 | P1-5 encrypted stateless nonces | Implemented in `pkg/acme/nonce/nonce.go` (`Generate` at `:187`, `Redeem` at `:194`): an AES-GCM encrypted counter with a bounded list of used values |
-| P1-6 two-phase precert issuance | Implemented in `pkg/acme/issuance` and used by ACME finalize (`issuance.New` at `pkg/acme/server/handlers/service.go:784`) |
+| P1-6 two-phase precert issuance | Implemented in `pkg/acme/issuance` and used by ACME finalize (`issuance.New` at `pkg/acme/server/handlers/service.go:797`) |
 | P1-7 typed errors | Typed ACME errors with a gRPC mapping: `pkg/acme/errors/errors.go`, `pkg/acme/errors/grpc.go` (`GRPCStatus` at `:104`, `FromGRPCStatus` at `:187`) |
 | P2-1 Retry-After jitter | Open. `Retry-After` is set without jitter (`pkg/acme/server/rate_limiter.go:346`, `pkg/acme/server/tenant_rate_limiter.go:476`) |
 | P2-2 gRPC deadlines | The interceptors exist (`pkg/acme/grpc/interceptors/deadline.go:80`, `:125`); no server in this repository installs them |
