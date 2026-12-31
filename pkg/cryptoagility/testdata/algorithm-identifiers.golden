@@ -47,6 +47,14 @@ identifier key-wrap RSA_AES_KEY_WRAP_SHA_256 classical false
 identifier key-wrap AES_KWP classical false
 identifier key-wrap AES_256_KWP classical false
 identifier key-wrap AES_GCM classical false
+identifier key-exchange-group X25519MLKEM768 hybrid false
+identifier key-exchange-group SecP256r1MLKEM768 hybrid false
+identifier key-exchange-group SecP384r1MLKEM1024 hybrid false
+identifier key-exchange-group MLKEM1024 post-quantum false
+identifier key-exchange-group X25519 classical true
+identifier key-exchange-group P-256 classical false
+identifier key-exchange-group P-384 classical false
+identifier key-exchange-group P-521 classical false
 # registry code points: registry kind name value
 registry JOSE signature ECDSA-SHA256 ES256
 registry JOSE signature ECDSA-SHA384 ES384
@@ -169,6 +177,14 @@ registry TLS curve X25519 0x001D
 registry TLS key-algorithm ML-KEM-512 0x0200
 registry TLS key-algorithm ML-KEM-768 0x0201
 registry TLS key-algorithm ML-KEM-1024 0x0202
+registry TLS key-exchange-group X25519MLKEM768 0x11EC
+registry TLS key-exchange-group SecP256r1MLKEM768 0x11EB
+registry TLS key-exchange-group SecP384r1MLKEM1024 0x11ED
+registry TLS key-exchange-group MLKEM1024 0x0202
+registry TLS key-exchange-group X25519 0x001D
+registry TLS key-exchange-group P-256 0x0017
+registry TLS key-exchange-group P-384 0x0018
+registry TLS key-exchange-group P-521 0x0019
 registry TPM key-algorithm RSA 0x0001
 registry TPM key-algorithm AES 0x0006
 registry TPM key-algorithm ECDSA 0x0023
