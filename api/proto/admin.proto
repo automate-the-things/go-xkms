@@ -167,6 +167,9 @@ message TenantSettings {
   bool require_eab = 6;
   bool allow_endorse_01 = 7;
   bool allow_enroll_01 = 8;
+  // Lets endorse-01 accept an answer without hardware evidence. Left out, an
+  // update keeps the stored value; it is never read as false.
+  optional bool waive_endorse_evidence = 9;
 }
 
 message TenantRootCAInfo {
@@ -245,6 +248,8 @@ message EABDeviceInfo {
   string tpm_manufacturer = 5;
   string tpm_firmware_version = 6;
   map<string, string> metadata = 7;
+  // Id of the device's hardware, as its attestation evidence reports it.
+  string hardware_id = 8;
 }
 
 message EABInfo {

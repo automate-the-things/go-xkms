@@ -882,6 +882,7 @@ func pbToTenantSettings(s *pb.TenantSettings) *admin.TenantSettingsInfo {
 		RequireEAB:              s.RequireEab,
 		AllowEndorse01:          s.AllowEndorse_01,
 		AllowEnroll01:           s.AllowEnroll_01,
+		WaiveEndorseEvidence:    s.WaiveEndorseEvidence,
 	}
 }
 
@@ -898,6 +899,7 @@ func tenantSettingsToPb(s *admin.TenantSettingsInfo) *pb.TenantSettings {
 		RequireEab:              s.RequireEAB,
 		AllowEndorse_01:         s.AllowEndorse01,
 		AllowEnroll_01:          s.AllowEnroll01,
+		WaiveEndorseEvidence:    s.WaiveEndorseEvidence,
 	}
 }
 
@@ -962,6 +964,7 @@ func pbToDeviceInfo(d *pb.EABDeviceInfo) *admin.EABDeviceInfoDTO {
 		EKPublicKeyHash:    d.EkPublicKeyHash,
 		TPMManufacturer:    d.TpmManufacturer,
 		TPMFirmwareVersion: d.TpmFirmwareVersion,
+		HardwareID:         d.HardwareId,
 		Metadata:           d.Metadata,
 	}
 }
@@ -977,6 +980,7 @@ func deviceInfoToPb(d *admin.EABDeviceInfoDTO) *pb.EABDeviceInfo {
 		EkPublicKeyHash:    d.EKPublicKeyHash,
 		TpmManufacturer:    d.TPMManufacturer,
 		TpmFirmwareVersion: d.TPMFirmwareVersion,
+		HardwareId:         d.HardwareID,
 		Metadata:           d.Metadata,
 	}
 }

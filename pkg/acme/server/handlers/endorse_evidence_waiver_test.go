@@ -52,6 +52,10 @@ func (heldPermissions) ListOwnPermissions(context.Context) ([]qrdbtransport.Perm
 // Its other methods are the nil interface's, and panic.
 type knownTenants struct{ qrdbsdk.ServiceTenantServicer }
 
+func (knownTenants) GetTenant(_ context.Context, id string) (*qrdbsdk.ServiceTenantInfo, error) {
+	return &qrdbsdk.ServiceTenantInfo{ID: id, Name: "Evidence", Status: qrdbsdk.TenantStatusActive}, nil
+}
+
 func (knownTenants) UpdateTenant(_ context.Context, id string, patch qrdbsdk.TenantPatch) (*qrdbsdk.ServiceTenantInfo, error) {
 	return &qrdbsdk.ServiceTenantInfo{ID: id, Name: patch.Name, Status: qrdbsdk.TenantStatusActive}, nil
 }
