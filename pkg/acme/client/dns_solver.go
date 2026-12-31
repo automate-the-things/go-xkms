@@ -41,6 +41,11 @@ var (
 	ErrDNSSolverClosed       = errors.New("acme-client: DNS solver has been closed")
 )
 
+// errUnknownOwner is returned by Cleanup for a resolver's setup that no
+// DNSSolver has seen, while there are records that may be its own.
+var errUnknownOwner = errors.New("acme-client: dns-01: cannot tell whose the TXT record is: " +
+	"a wrapping solver passed on neither the context nor the challenge it was given")
+
 // DNSCleanupError reports a failure to remove a DNS-01 challenge TXT record.
 // It wraps ErrDNSRecordCleanup so callers can match it with errors.Is,
 // leaving a stale record visible instead of silently dropped.
@@ -115,16 +120,19 @@ type DNSSolver struct {
 
 	// setups holds what each Solve had the provider create and nobody has
 	// cleaned up yet, oldest first. Several can share one provider record.
-	// recordLocks holds one lock for each provider record in use, so that a
-	// record is not presented while it is being deleted. recordsMu guards both,
-	// and is never held during a provider call.
+	// recordLocks holds one lock for each DNS name in use, by fqdn. All values
+	// of a name take turns, because a provider may keep them in one record set
+	// that it reads and replaces as a whole. recordsMu guards both, and is never
+	// held during a provider call.
 	recordsMu   sync.RWMutex
 	setups      []*recordInfo
-	recordLocks map[providerRecord]*recordLock
+	recordLocks map[string]*recordLock
 }
 
 // providerRecord identifies a TXT record at the provider. Two setups with the
-// same one share the record, whichever token they came from.
+// same one share the record, whichever token they came from. The fqdn comes
+// from buildACMEChallengeFQDN, so that it is the same for every spelling of
+// the domain.
 type providerRecord struct {
 	fqdn, value string
 }
@@ -134,6 +142,7 @@ type providerRecord struct {
 // rollback of its Solve.
 type recordInfo struct {
 	providerRecord
+	// domain is the domain as the caller of Solve spelled it.
 	domain string
 	// key is the buildRecordKey of the challenge.
 	key string
@@ -146,8 +155,8 @@ type recordInfo struct {
 	released bool
 }
 
-// recordLock orders the provider calls for one providerRecord. Unlike a mutex it
-// can be waited for with a context.
+// recordLock orders the provider calls for one DNS name. Unlike a mutex it can
+// be waited for with a context.
 type recordLock struct {
 	held  chan struct{} // holds one element while the lock is taken
 	users int           // callers that hold it or wait for it
@@ -168,7 +177,7 @@ func NewDNSSolver(provider providers.Provider, opts ...DNSSolverOption) (*DNSSol
 		checkPropagation:    false,
 		nameservers:         providers.DefaultNameservers,
 		recordTTL:           providers.DefaultTTL,
-		recordLocks:         make(map[providerRecord]*recordLock),
+		recordLocks:         make(map[string]*recordLock),
 	}
 
 	for _, opt := range opts {
@@ -199,7 +208,7 @@ func (s *DNSSolver) Solve(ctx context.Context, domain string, challenge *acme.Ch
 
 // solve is Solve, and also returns the record it tracks, for rollBack.
 func (s *DNSSolver) solve(ctx context.Context, domain string, challenge *acme.Challenge, keyAuth string) (*recordInfo, error) {
-	setup := setupFrom(ctx)
+	setup := setupFrom(ctx, challenge)
 	if setup != nil {
 		setup.tracked.Store(true)
 		setup.rollBackEnds.Store(nil)
@@ -254,10 +263,10 @@ func (s *DNSSolver) solve(ctx context.Context, domain string, challenge *acme.Ch
 }
 
 // present tracks record and has the provider create it, once no other call
-// for the same provider record is running. It is tracked first: a provider
+// for the same DNS name is running. It is tracked first: a provider
 // that reports a failure may have created the record all the same.
 func (s *DNSSolver) present(ctx context.Context, record *recordInfo) error {
-	unlock, err := s.lockRecord(ctx, record.providerRecord)
+	unlock, err := s.lockName(ctx, record.fqdn)
 	if err != nil {
 		return err
 	}
@@ -302,7 +311,7 @@ func (s *DNSSolver) release(ctx context.Context, record *recordInfo) error {
 	if !s.letGo(record) {
 		return nil
 	}
-	unlock, err := s.lockRecord(ctx, record.providerRecord)
+	unlock, err := s.lockName(ctx, record.fqdn)
 	if err != nil {
 		return err
 	}
@@ -362,15 +371,15 @@ func (s *DNSSolver) trackedRecords(recordKey string, setup *solvedChallenge) (re
 	return records, others
 }
 
-// lockRecord takes the lock of record and returns the function that releases
-// it. While another caller holds the lock it waits, until ctx ends. Other
-// records are not affected. A lock nobody uses is dropped.
-func (s *DNSSolver) lockRecord(ctx context.Context, record providerRecord) (func(), error) {
+// lockName takes the lock of fqdn and returns the function that releases it.
+// While another caller holds the lock it waits, until ctx ends. Other names
+// are not affected. A lock nobody uses is dropped.
+func (s *DNSSolver) lockName(ctx context.Context, fqdn string) (func(), error) {
 	s.recordsMu.Lock()
-	lock := s.recordLocks[record]
+	lock := s.recordLocks[fqdn]
 	if lock == nil {
 		lock = &recordLock{held: make(chan struct{}, 1)}
-		s.recordLocks[record] = lock
+		s.recordLocks[fqdn] = lock
 	}
 	lock.users++
 	s.recordsMu.Unlock()
@@ -379,7 +388,7 @@ func (s *DNSSolver) lockRecord(ctx context.Context, record providerRecord) (func
 		s.recordsMu.Lock()
 		defer s.recordsMu.Unlock()
 		if lock.users--; lock.users == 0 {
-			delete(s.recordLocks, record)
+			delete(s.recordLocks, fqdn)
 		}
 	}
 	unlock := func() {
@@ -410,7 +419,7 @@ func (s *DNSSolver) lockRecord(ctx context.Context, record providerRecord) (func
 // last one to be cleaned up has it deleted. A record stays tracked until the
 // provider reports that it deleted it, so a failed Cleanup can be called
 // again. That the record is gone rests on the provider's answer; Cleanup does
-// not query the DNS for it. While the provider works on the same record for
+// not query the DNS for it. While the provider works on the same DNS name for
 // another call, Cleanup waits for it, until ctx ends.
 //
 // A ChallengeResolver cleans up one setup of its own, and only the record of
@@ -419,6 +428,11 @@ func (s *DNSSolver) lockRecord(ctx context.Context, record providerRecord) (func
 // for domain and token, whatever its value, except those a resolver's setup
 // owns, which are left to that resolver. If this solver tracks no record at
 // all for domain and token, the provider is asked to clean up without a value.
+//
+// A solver that wraps this one has to pass on the context or the challenge it
+// got from the resolver, for Solve and for Cleanup. A record made with neither
+// counts as one of no setup. The resolver's Cleanup then fails instead of
+// releasing a record that may be another caller's.
 func (s *DNSSolver) Cleanup(ctx context.Context, domain string, challenge *acme.Challenge) error {
 	if domain == "" {
 		return ErrEmptyDomain
@@ -428,15 +442,13 @@ func (s *DNSSolver) Cleanup(ctx context.Context, domain string, challenge *acme.
 		return ErrNilChallenge
 	}
 
-	caller := setupFrom(ctx)
-	setup := caller
-	if setup != nil && !setup.tracked.Load() {
-		// Its Solve did not reach a DNSSolver with its context, so its record
-		// is tracked as one of no setup.
-		setup = nil
-	}
-	records, others := s.trackedRecords(buildRecordKey(domain, challenge.Token), setup)
-	if len(records) == 0 && caller != nil {
+	key := buildRecordKey(domain, challenge.Token)
+	setup := setupFrom(ctx, challenge)
+	records, others := s.trackedRecords(key, setup)
+	if len(records) == 0 && setup != nil {
+		if unowned, _ := s.trackedRecords(key, nil); len(unowned) > 0 && !setup.tracked.Load() {
+			return errUnknownOwner
+		}
 		return nil
 	}
 	if s.closed.Load() {
@@ -457,7 +469,7 @@ func (s *DNSSolver) Cleanup(ctx context.Context, domain string, challenge *acme.
 // did not create. Its value is not known, so the provider gets an empty one.
 func (s *DNSSolver) cleanUpUntracked(ctx context.Context, domain string) error {
 	record := providerRecord{fqdn: buildACMEChallengeFQDN(domain)}
-	unlock, err := s.lockRecord(ctx, record)
+	unlock, err := s.lockName(ctx, record.fqdn)
 	if err != nil {
 		return err
 	}
@@ -527,18 +539,22 @@ func ComputeDNS01ChallengeValue(keyAuth string) string {
 	return base64.RawURLEncoding.EncodeToString(hash[:])
 }
 
-// buildACMEChallengeFQDN builds the FQDN for an ACME challenge TXT record.
+// canonicalDomain returns the one spelling used to compare domains: in lower
+// case and without the trailing dot. DNS does not tell the others apart.
+func canonicalDomain(domain string) string {
+	return strings.ToLower(strings.TrimSuffix(domain, "."))
+}
+
+// buildACMEChallengeFQDN builds the FQDN for an ACME challenge TXT record from
+// the canonical domain. This is the name the provider gets.
 func buildACMEChallengeFQDN(domain string) string {
-	// Ensure domain doesn't have trailing dot
-	domain = strings.TrimSuffix(domain, ".")
-	fqdn := fmt.Sprintf("_acme-challenge.%s.", domain)
-	return fqdn
+	return fmt.Sprintf("_acme-challenge.%s.", canonicalDomain(domain))
 }
 
 // buildRecordKey creates the key that Cleanup finds the records of a challenge
-// by.
+// by, whichever way the domain is spelled.
 func buildRecordKey(domain, token string) string {
-	return fmt.Sprintf("%s:%s", domain, token)
+	return fmt.Sprintf("%s:%s", canonicalDomain(domain), token)
 }
 
 // PreCheckFunc is a function that runs before the ACME server is notified

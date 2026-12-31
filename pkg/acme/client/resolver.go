@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -103,23 +104,25 @@ type ChallengeResolver struct {
 }
 
 // challengeKey identifies a challenge. The type is part of it because a server
-// may offer one token under several types.
+// may offer one token under several types. The domain is the canonical one.
 type challengeKey struct {
 	challengeType, domain, token string
 }
 
 // solvedChallenge is one setup: what one Solve of the resolver had its solver
-// create. Its address is its identity. The solver finds it in the context of
-// Solve and of Cleanup, so that it can tell two setups of one challenge apart,
+// create. Its address is its identity. The solver finds it with setupFrom in
+// Solve and in Cleanup, so that it can tell two setups of one challenge apart,
 // also when another solver wraps it.
 type solvedChallenge struct {
 	solver ChallengeSolver
 	key    challengeKey
+	// domain is the domain as the authorization spelled it.
+	domain string
 	// challenge is a copy made before solving, so that nobody else can change
 	// what is cleaned up.
 	challenge *acme.Challenge
 	// tracked is set by a solver that remembers which setup its state belongs
-	// to. Such a solver leaves the state of other setups alone.
+	// to, once Solve reached it for this setup.
 	tracked atomic.Bool
 	// rollBackEnds is the deadline of the rollback a solver made during a
 	// failing Solve. The cleanup that follows ends by then too.
@@ -129,16 +132,45 @@ type solvedChallenge struct {
 // setupContextKey is the context key of the *solvedChallenge worked on.
 type setupContextKey struct{}
 
-// withSetup returns ctx for a solver call that is about solved.
-func withSetup(ctx context.Context, solved *solvedChallenge) context.Context {
-	return context.WithValue(ctx, setupContextKey{}, solved)
+// setupsByChallenge maps the *acme.Challenge a resolver hands to a solver to
+// its *solvedChallenge, for as long as the solver call runs. Each such call
+// has a challenge of its own, so the address names the setup also when a
+// wrapping solver drops the context.
+var setupsByChallenge sync.Map
+
+// callSolver runs call for solved, with a context and a copy of challenge that
+// setupFrom finds solved by. It returns the copy as call left it.
+func callSolver(
+	ctx context.Context,
+	solved *solvedChallenge,
+	challenge *acme.Challenge,
+	call func(context.Context, *acme.Challenge) error,
+) (*acme.Challenge, error) {
+	own := cloneChallenge(challenge)
+	setupsByChallenge.Store(own, solved)
+	defer setupsByChallenge.Delete(own)
+	err := call(context.WithValue(ctx, setupContextKey{}, solved), own)
+	return own, err
 }
 
-// setupFrom returns the setup a solver call is about, or nil when the solver
-// was not called by a resolver.
-func setupFrom(ctx context.Context) *solvedChallenge {
-	solved, _ := ctx.Value(setupContextKey{}).(*solvedChallenge)
-	return solved
+// setupFrom returns the setup a solver call with ctx and challenge is about,
+// or nil when neither comes from a resolver.
+func setupFrom(ctx context.Context, challenge *acme.Challenge) *solvedChallenge {
+	if solved, ok := ctx.Value(setupContextKey{}).(*solvedChallenge); ok {
+		return solved
+	}
+	if value, ok := setupsByChallenge.Load(challenge); ok {
+		solved, _ := value.(*solvedChallenge)
+		return solved
+	}
+	return nil
+}
+
+// cloneChallenge returns a copy of challenge that shares no payload with it.
+func cloneChallenge(challenge *acme.Challenge) *acme.Challenge {
+	clone := *challenge
+	clone.Payload = slices.Clone(challenge.Payload)
+	return &clone
 }
 
 // NewChallengeResolver creates a new ChallengeResolver with default preferences.
@@ -361,16 +393,23 @@ func (r *ChallengeResolver) solve(ctx context.Context, authz *acme.Authorization
 	if err != nil {
 		return nil, nil, err
 	}
-	snapshot := *challenge
-	snapshot.Payload = slices.Clone(challenge.Payload)
 	solved := &solvedChallenge{
 		solver:    solver,
 		key:       keyOf(domain, challenge),
-		challenge: &snapshot,
+		domain:    domain,
+		challenge: cloneChallenge(challenge),
 	}
 
 	// Solve the challenge
-	if err := solver.Solve(withSetup(ctx, solved), domain, challenge, keyAuth); err != nil {
+	own, err := callSolver(ctx, solved, challenge, func(ctx context.Context, own *acme.Challenge) error {
+		return solver.Solve(ctx, domain, own, keyAuth)
+	})
+	// What the solver changed in its copy, such as the payload to accept the
+	// challenge with, is for the caller.
+	if !reflect.DeepEqual(own, solved.challenge) {
+		*challenge = *own
+	}
+	if err != nil {
 		r.keep(solved)
 		if cleanupErr := r.cleanUpSolved(ctx, solved); cleanupErr != nil {
 			err = errors.Join(err, cleanupErr)
@@ -385,9 +424,9 @@ func (r *ChallengeResolver) solve(ctx context.Context, authz *acme.Authorization
 	return challenge, solved, nil
 }
 
-// keyOf returns the key of challenge for domain.
+// keyOf returns the key of challenge for domain, however domain is spelled.
 func keyOf(domain string, challenge *acme.Challenge) challengeKey {
-	return challengeKey{challengeType: challenge.Type, domain: domain, token: challenge.Token}
+	return challengeKey{challengeType: challenge.Type, domain: canonicalDomain(domain), token: challenge.Token}
 }
 
 // keep records solved as outstanding, beside the earlier setups of the
@@ -432,7 +471,7 @@ func (r *ChallengeResolver) cleanUpSolved(ctx context.Context, solved *solvedCha
 	if err := r.cleanUpSetup(cleanupCtx, solved); err != nil {
 		return &ChallengeCleanupError{
 			ChallengeType: solved.key.challengeType,
-			Domain:        solved.key.domain,
+			Domain:        solved.domain,
 			Err:           err,
 		}
 	}
@@ -443,9 +482,10 @@ func (r *ChallengeResolver) cleanUpSolved(ctx context.Context, solved *solvedCha
 // forgets the setup once the solver reports success.
 func (r *ChallengeResolver) cleanUpSetup(ctx context.Context, solved *solvedChallenge) error {
 	// The solver gets a copy, so that a retry starts from the same challenge.
-	challenge := *solved.challenge
-	challenge.Payload = slices.Clone(solved.challenge.Payload)
-	if err := solved.solver.Cleanup(withSetup(ctx, solved), solved.key.domain, &challenge); err != nil {
+	_, err := callSolver(ctx, solved, solved.challenge, func(ctx context.Context, own *acme.Challenge) error {
+		return solved.solver.Cleanup(ctx, solved.domain, own)
+	})
+	if err != nil {
 		return err
 	}
 	r.forget(solved)
@@ -500,7 +540,8 @@ func (r *ChallengeResolver) SolveWithCleanup(
 // that made it, the last one first, so one solver can be called more than
 // once. A failed Cleanup can be called again and then goes to the setups that
 // failed. A challenge this resolver did not solve, or has cleaned up already,
-// goes to the solver registered for its type.
+// goes to the solver registered for its type. The solver always gets a copy,
+// so challenge is not changed.
 func (r *ChallengeResolver) Cleanup(ctx context.Context, domain string, challenge *acme.Challenge) error {
 	if challenge == nil {
 		return ErrNilChallenge
@@ -526,7 +567,7 @@ func (r *ChallengeResolver) Cleanup(ctx context.Context, domain string, challeng
 		return ErrNoSolverRegistered
 	}
 
-	return solver.Cleanup(ctx, domain, challenge)
+	return solver.Cleanup(ctx, domain, cloneChallenge(challenge))
 }
 
 // Close marks the resolver as closed and prevents further operations.
