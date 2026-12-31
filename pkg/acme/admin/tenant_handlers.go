@@ -182,8 +182,16 @@ func (h *TenantHandlers) UpdateTenant(w http.ResponseWriter, r *http.Request) {
 
 	tenant, err := h.service.UpdateTenant(ctx, tenantID, req)
 	if err != nil {
+		if writeServiceRefusal(w, err) {
+			return
+		}
 		if errors.Is(err, ErrTenantNotFound) {
 			writeTenantNotFound(w)
+			return
+		}
+		var denied *qrdbsdk.PermissionDeniedError
+		if errors.As(err, &denied) {
+			writePermissionDenied(w)
 			return
 		}
 		h.logger.Error("failed to update tenant", slog.String("id", tenantID), slog.String("error", err.Error()))

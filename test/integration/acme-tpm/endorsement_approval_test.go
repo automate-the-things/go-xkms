@@ -22,7 +22,9 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -37,8 +39,10 @@ import (
 	"github.com/jeremyhahn/go-truststrap/pkg/truststrap"
 	"github.com/stretchr/testify/require"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/admin"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/endorsement"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/jeremyhahn/go-xkms/pkg/trust/bootstrap"
 )
 
@@ -64,31 +68,71 @@ func getAdminURL() string {
 	return "https://acme-server:9000"
 }
 
+// waivedTenant is a tenant whose administrator waived the endorse-01 hardware
+// evidence, and one external account binding that puts an account in it.
+type waivedTenant struct {
+	id     string
+	kid    string
+	macKey []byte
+}
+
+// newWaivedTenant creates a tenant with the evidence waived and a binding for
+// one account. endorse-01 otherwise needs hardware evidence (go-xkms#2819),
+// which a software TPM has not: the tests that use this are about the EK
+// credential activation and the certificate, not about the evidence.
+func newWaivedTenant(t *testing.T) *waivedTenant {
+	t.Helper()
+	id := fmt.Sprintf("endorse-waived-%d", time.Now().UnixNano())
+	waive := true
+	adminPost(t, "", admin.CreateTenantRequest{
+		ID:                  id,
+		Name:                id,
+		Settings:            &admin.TenantSettingsInfo{WaiveEndorseEvidence: &waive},
+		AdminUsername:       testutil.FirstBootTenantAdmin,
+		AdminKeyFingerprint: testutil.FirstAdminKeyFingerprint(),
+	})
+
+	var binding admin.CreateEABResponse
+	answer := adminPost(t, "/"+url.PathEscape(id)+"/eab", admin.CreateEABRequest{Purpose: entities.EABPurposeEndorse01})
+	require.NoError(t, json.Unmarshal(answer, &binding), "decode the external account binding")
+	macKey, err := base64.RawURLEncoding.DecodeString(binding.MACKey)
+	require.NoError(t, err, "decode the binding's MAC key")
+	return &waivedTenant{id: id, kid: binding.ID, macKey: macKey}
+}
+
+// adminPost sends body to path under the tenant admin routes as the
+// administrator, requires 201 and returns the answer.
+func adminPost(t *testing.T, path string, body any) []byte {
+	t.Helper()
+	encoded, err := json.Marshal(body)
+	require.NoError(t, err)
+	route := getAdminURL() + "/api/v1/tenants" + path
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, route, bytes.NewReader(encoded))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := endorsementAdminClient(t).Do(req)
+	require.NoError(t, err, "POST %s", route)
+	defer func() { _ = resp.Body.Close() }()
+	answer, err := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
+	require.NoError(t, err, "read the answer of POST %s", route)
+	require.Equal(t, http.StatusCreated, resp.StatusCode, "POST %s: %s", route, answer)
+	return answer
+}
+
 // approvedEndorsementRequest builds the endorsement request a device with
-// EK ek shows, has the administrator approve it for the system tenant (the
-// tenant of an account with no EAB binding) and returns it encoded.
-func approvedEndorsementRequest(t *testing.T, ek crypto.PublicKey) string {
+// EK ek shows, has the administrator approve it for tenantID (the tenant of
+// the account that finalizes) and returns it encoded.
+func approvedEndorsementRequest(t *testing.T, tenantID string, ek crypto.PublicKey) string {
 	t.Helper()
 	req, err := endorsement.NewRequest(ek, endorsementTestMAC, rand.Reader)
 	require.NoError(t, err, "build endorsement request")
 	encoded, err := req.Encode()
 	require.NoError(t, err, "encode endorsement request")
 
-	client := endorsementAdminClient(t)
-	body, err := json.Marshal(map[string]string{"request": encoded})
-	require.NoError(t, err)
-	route := getAdminURL() + "/api/v1/tenants/" + url.PathEscape(qrdbsdk.SystemTenantID) + "/endorsements"
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, route, bytes.NewReader(body))
-	require.NoError(t, err)
-	httpReq.Header.Set("Content-Type", "application/json")
-	resp, err := client.Do(httpReq)
-	require.NoError(t, err, "POST %s", route)
-	defer func() { _ = resp.Body.Close() }()
-	answer, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
-	require.Equal(t, http.StatusCreated, resp.StatusCode, "approve endorsement: %s", answer)
+	adminPost(t, "/"+url.PathEscape(tenantID)+"/endorsements", map[string]string{"request": encoded})
 	return encoded
 }
 
