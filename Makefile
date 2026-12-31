@@ -1334,6 +1334,8 @@ backend-stub-pkgs:
 ## BACKEND_TAGS, so without this lane those files never build in CI and drop
 ## out of the coverage gates (#3475). CI runs it as BACKEND_STUB_SHARDS shards
 ## (BACKEND_STUB_SHARD, scripts/coverage-shard-pkgs.sh), one profile each.
+## Without -v the log holds the output of failing packages alone, so a failed
+## run prints it whole.
 test-backend-stubs: check-insecure-tls
 	@mkdir -p $(COVERAGE_DIR)
 	@rm -f $(BACKEND_STUB_PROFILE)
@@ -1342,8 +1344,8 @@ test-backend-stubs: check-insecure-tls
 		echo "$(RED)✗ backend stub shard $(BACKEND_STUB_SHARD)/$(BACKEND_STUB_SHARDS) has no packages$(RESET)"; exit 1; \
 	fi; \
 	echo "$(CYAN)$(BOLD)→ Backend stub builds under -race, no backend tag, shard $(BACKEND_STUB_SHARD)/$(BACKEND_STUB_SHARDS): $$(echo "$$pkgs" | wc -l) packages$(RESET)"; \
-	$(GO) test $(TEST_FLAGS) -coverprofile=$(BACKEND_STUB_PROFILE) -covermode=atomic $$pkgs > $(COVERAGE_DIR)/backend-stubs.log 2>&1; rc=$$?; \
-	grep -E '^(--- FAIL|FAIL|ok|panic)' $(COVERAGE_DIR)/backend-stubs.log; \
+	$(GO) test $(filter-out -v,$(TEST_FLAGS)) -coverprofile=$(BACKEND_STUB_PROFILE) -covermode=atomic $$pkgs > $(COVERAGE_DIR)/backend-stubs.log 2>&1; rc=$$?; \
+	if [ $$rc -eq 0 ]; then grep '^ok' $(COVERAGE_DIR)/backend-stubs.log; else cat $(COVERAGE_DIR)/backend-stubs.log; fi; \
 	if [ $$rc -ne 0 ]; then echo "$(RED)$(BOLD)✗ Backend stub tests failed with exit code $$rc$(RESET)"; exit $$rc; fi
 	@if [ -n "$$CI" ] && [ -n "$$(git status --porcelain)" ]; then \
 		git status --porcelain; echo "make test-backend-stubs left the tree dirty (#454)"; exit 1; \
