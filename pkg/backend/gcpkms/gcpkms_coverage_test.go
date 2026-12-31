@@ -298,6 +298,11 @@ func TestVerify_ECDSA(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SignASN1() error = %v", err)
 	}
+	for _, empty := range [][]byte{nil, {}} {
+		if err := b.Verify(attrs, empty, sig); !errors.Is(err, backend.ErrInvalidAttributes) || errors.Is(err, backend.ErrSignatureInvalid) {
+			t.Errorf("Verify(empty digest) error = %v, want ErrInvalidAttributes and no verdict", err)
+		}
+	}
 
 	if err := b.Verify(attrs, digest[:], sig); err != nil {
 		t.Errorf("Verify() ECDSA error = %v", err)
