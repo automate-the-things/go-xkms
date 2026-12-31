@@ -103,8 +103,9 @@ func (s *Service) CABundler() CABundler {
 	return s.caBundler
 }
 
-// GetCABundle retrieves the CA certificate bundle. A call with no caller
-// identity is refused Unauthenticated before a bundle source is selected.
+// GetCABundle retrieves the CA certificate bundle. The caller is checked
+// before a bundle source is selected: a call with no identity is refused
+// Unauthenticated, whichever source is wired.
 //
 // The handler returns PEM-encoded certificate chain and individual DER-encoded
 // certificates. Optional filters can be applied via store_type and algorithm
@@ -115,12 +116,13 @@ func (s *Service) CABundler() CABundler {
 //   - certificates: Individual certificates in DER format
 //   - content_type: "application/pem-certificate-chain"
 func (s *Service) GetCABundle(ctx context.Context, req *pb.GetCABundleRequest) (*pb.GetCABundleResponse, error) {
+	// The caller is checked before a bundle source is selected. The permission
+	// check records its decision in the audit trail; a call with no identity
+	// that it admits is refused here all the same.
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionCertsRead, ""); err != nil {
+		return nil, err
+	}
 	if auth.GetIdentity(ctx) == nil {
-		// The permission check records the refusal in the audit trail; a call
-		// it admits is refused here all the same.
-		if err := s.authorizePermission(ctx, qrdbsdk.PermissionCertsRead, ""); err != nil {
-			return nil, err
-		}
 		return nil, unauthenticatedStatus(auth.ErrUnauthenticated)
 	}
 
@@ -143,9 +145,6 @@ func (s *Service) GetCABundle(ctx context.Context, req *pb.GetCABundleRequest) (
 		}
 	}
 
-	if err := s.authorizePermission(ctx, qrdbsdk.PermissionCertsRead, ""); err != nil {
-		return nil, err
-	}
 	// Build filter from request
 	filter := &CABundleFilter{
 		StoreType: req.GetStoreType(),
