@@ -62,8 +62,9 @@ func (tpm *TPM2) CreateRSA(
 		KeyBits:   DefaultRSAKeyBits,
 		NameAlg:   tpm.algID,
 	}
+	keyBits := int(spec.KeyBits)
 	if keyAttrs.RSAAttributes != nil && keyAttrs.RSAAttributes.KeySize > 0 {
-		spec.KeyBits = uint16(keyAttrs.RSAAttributes.KeySize)
+		keyBits = keyAttrs.RSAAttributes.KeySize
 	}
 
 	// A modulus size a caller actually named is held to the project's
@@ -73,10 +74,12 @@ func (tpm *TPM2) CreateRSA(
 	// is a device-capability concern, not this project's minimum-strength
 	// policy. Leaving RSAKeySize2048 unenforced here let a caller obtain a
 	// 1024-bit key straight from CreateRSA, independent of whatever the RPC
-	// service validated (go-xkms#1204).
-	if err := types.ValidateRSAKeySize(int(spec.KeyBits)); err != nil {
+	// service validated (go-xkms#1204). The size is checked before it is
+	// narrowed to the template's uint16: 67584 would wrap to 2048 and pass.
+	if err := types.ValidateRSAKeySize(keyBits); err != nil {
 		return nil, err
 	}
+	spec.KeyBits = uint16(keyBits)
 
 	switch {
 	case keyAttrs.KeyType == types.KeyTypeEncryption:
