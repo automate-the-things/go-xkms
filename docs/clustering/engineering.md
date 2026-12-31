@@ -260,6 +260,12 @@ Raft mTLS provisioning precedence, highest first (`Server.resolveRaftMTLS`,
    `*clusterca.ErrNoTPM`); nothing falls back to software. A restart reloads
    the same named key; only an ACME joiner signs with its TPM IDevID.
 
+With `key_backend: pkcs11` the token is opened and logged in to before the
+node, and the node signs with it for as long as it runs. A start that fails or
+is cancelled therefore closes the node first and the token after it, once
+(`Server.closeFailedStart`, `pkg/server/server.go`). After a boot-completion
+failure both stay open for the failed-boot listener and close with it.
+
 ### Node identity from enroll-01
 
 A joiner's transport leaf carries `spiffe://<trust_domain>/node/<raft_address>`
@@ -297,9 +303,11 @@ anything is signed in two cases:
 
 The delivered chain is the IAK certificate, the IDevID certificate, then the
 issuer that signed them and its parents up to the root. With
-`raft_enrollment.cluster_ca_cn` set that issuer may be a sibling of the
-CA's default issuer, so the server follows its own path (`appendIssuerPath`,
+`cluster.raft_enrollment.cluster_ca_cn` set that issuer may be a sibling of the
+CA's default issuer, so the server follows its own path (`clusterIssuerPath`,
 `order_finalize.go`) and not the CA bundle, which is the default issuer's chain.
+It reads that path before it signs. When a parent cannot be read, finalization
+fails with an internal server error and nothing is signed.
 
 `cmd/xkmsd` registers the hook only when `cluster.enabled` and
 `raft_enrollment.acme.enabled` are both set, with `members` taken from
@@ -316,7 +324,10 @@ identity it compares and records stays the full `host:port`.
 
 The joiner takes intermediates from the bootstrapped anchor and from the
 delivered chain (`adoptEnrollment`), and caches and presents its leaf with the
-ones on its path. The roots of the bootstrapped anchor stay the only trust
+ones on a path that verified (`verifyLeafAgainstAnchor`). An expired
+intermediate in the anchor bundle therefore does not hide its renewal in the
+delivered chain. A start from the cache and the first node's own certificate
+follow the same rule. The roots of the bootstrapped anchor stay the only trust
 anchors: a chain that ends at another root fails with
 `*clusterca.ErrAnchorMismatch`, whatever root was delivered with it.
 

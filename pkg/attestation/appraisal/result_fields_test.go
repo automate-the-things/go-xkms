@@ -520,11 +520,11 @@ func TestResults_ByIdentifier(t *testing.T) {
 		if _, found, err := results.Get(ctx, "acme", "missing"); err != nil || found {
 			t.Fatalf("an unknown identifier: found=%v err=%v", found, err)
 		}
-		if err := results.Keep(ctx, "acme", &AttestationResult{ID: "r1"}); !errors.Is(err, ErrResultExists) {
+		if err := results.Keep(ctx, "acme", &AttestationResult{ID: "r1", FormatVersion: ResultFormatVersion}); !errors.Is(err, ErrResultExists) {
 			t.Fatalf("Keep of a taken identifier = %v, want ErrResultExists", err)
 		}
 		for _, bad := range []string{"", "a/b", ".."} {
-			if err := results.Keep(ctx, "acme", &AttestationResult{ID: bad}); err == nil {
+			if err := results.Keep(ctx, "acme", &AttestationResult{ID: bad, FormatVersion: ResultFormatVersion}); err == nil {
 				t.Fatalf("Keep accepted identifier %q", bad)
 			}
 			if _, _, err := results.Get(ctx, "acme", bad); err == nil {
