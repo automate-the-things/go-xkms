@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/signing/store"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
@@ -209,7 +210,7 @@ func TestSignVerifyKID_MLDSA_SignsMessage(t *testing.T) {
 	recorded, recordedSig, err := e.svc.backends["quantum"].SignerStore().GetSignature(&store.SignerOpts{KeyAttributes: pqAttrs(), BlobCN: "blob"})
 	require.NoError(t, err)
 	want := sha256.Sum256(message)
-	assert.Equal(t, want[:], recorded, "the record holds the digest of the message")
+	assert.Equal(t, append([]byte("mldsa-blob-sha256-v1:"), want[:]...), recorded, "the record holds the tagged digest of the message")
 	assert.Equal(t, sig, recordedSig)
 
 	other := []byte("another message")
@@ -241,18 +242,128 @@ func TestSignVerify_MLDSA_EmptyMessage(t *testing.T) {
 	assert.False(t, got.Valid, "the signature covers the empty message only")
 }
 
-// TestSignVerify_MLDSA_UnknownHashRefused: ML-DSA applies no hash, but a
-// request that names one the service does not know is refused on both verbs.
-func TestSignVerify_MLDSA_UnknownHashRefused(t *testing.T) {
+// TestSignVerify_MLDSA_HashNameNotRead: ML-DSA applies no hash, so the name a
+// request gives does not matter on either verb, a name that is no hash
+// included.
+func TestSignVerify_MLDSA_HashNameNotRead(t *testing.T) {
 	e, _ := peMLDSA(t)
+	pub := pqPublicKey(t, e.svc)
 	message := []byte("the whole message")
-	signed, err := e.svc.Sign(context.Background(), &transport.SignRequest{Backend: "quantum", KeyID: "pq", Data: message})
-	require.NoError(t, err)
 
-	_, err = e.svc.Sign(context.Background(), &transport.SignRequest{Backend: "quantum", KeyID: "pq", Data: message, Hash: "SHA-265"})
-	require.ErrorIs(t, err, ErrInvalidHashFunction)
-	_, err = e.svc.Verify(context.Background(), &transport.VerifyRequest{
+	signed, err := e.svc.Sign(context.Background(), &transport.SignRequest{Backend: "quantum", KeyID: "pq", Data: message, Hash: "SHA-265"})
+	require.NoError(t, err)
+	require.NoError(t, mldsa.Verify(pub, message, signed.Signature, nil))
+	got, err := e.svc.Verify(context.Background(), &transport.VerifyRequest{
 		Backend: "quantum", KeyID: "pq", Data: message, Signature: signed.Signature, Hash: "SHA-265",
 	})
-	require.ErrorIs(t, err, ErrInvalidHashFunction)
+	require.NoError(t, err)
+	assert.True(t, got.Valid)
+}
+
+// TestVerifyKID_MLDSA_UntaggedRecordRefused: a record of the earlier format
+// held the message itself. One that is 32 bytes long equals the checksum of
+// another message, and must not confirm that message, nor its own.
+func TestVerifyKID_MLDSA_UntaggedRecordRefused(t *testing.T) {
+	e, _ := peMLDSA(t)
+	e.svc.backends["quantum"] = namedKeyBackend{e.svc.backends["quantum"]}
+	ctx := context.Background()
+	const kid = "quantum:signing::pq"
+	message := []byte("the whole message")
+	sum := sha256.Sum256(message)
+	legacy := sum[:]
+
+	legacySig, err := Sign(ctx, kid, legacy, nil)
+	require.NoError(t, err)
+	require.NoError(t, e.svc.backends["quantum"].SignerStore().SaveSignature(
+		&store.SignerOpts{KeyAttributes: pqAttrs(), BlobCN: "blob"}, legacySig, legacy))
+	messageSig, err := Sign(ctx, kid, message, nil)
+	require.NoError(t, err)
+
+	check := &types.VerifyOpts{BlobCN: "blob", IntegrityCheck: true}
+	require.ErrorIs(t, Verify(ctx, kid, message, messageSig, check), types.ErrIntegrityCheckFailed)
+	require.ErrorIs(t, Verify(ctx, kid, legacy, legacySig, check), types.ErrIntegrityCheckFailed)
+}
+
+// noStoreBackend is a backend without a signer store.
+type noStoreBackend struct{ Backend }
+
+func (noStoreBackend) SignerStore() store.SignerStorer { return nil }
+
+// TestVerifyKID_MLDSA_NoChecksumProvider: an integrity check with no record to
+// read is refused with a typed error.
+func TestVerifyKID_MLDSA_NoChecksumProvider(t *testing.T) {
+	e, _ := peMLDSA(t)
+	e.svc.backends["quantum"] = noStoreBackend{namedKeyBackend{e.svc.backends["quantum"]}}
+	ctx := context.Background()
+	const kid = "quantum:signing::pq"
+	message := []byte("the whole message")
+	sig, err := Sign(ctx, kid, message, nil)
+	require.NoError(t, err)
+
+	err = Verify(ctx, kid, message, sig, &types.VerifyOpts{BlobCN: "blob", IntegrityCheck: true})
+	require.ErrorIs(t, err, types.ErrChecksumProviderRequired)
+}
+
+// TestVerifyKID_MLDSA_BackendDecides: the package-level Verify reports what a
+// backend that verifies answers, also when the public value can be read, and
+// checks the blob record after it.
+func TestVerifyKID_MLDSA_BackendDecides(t *testing.T) {
+	e, _ := peMLDSA(t)
+	named := namedKeyBackend{e.svc.backends["quantum"]}
+	held := exportableBackend{opaqueBackend: opaqueBackend{Backend: named}, public: pqPublicKey(t, e.svc)}
+	e.svc.backends["quantum"] = held
+	ctx := context.Background()
+	const kid = "quantum:signing::pq"
+	message := []byte("the whole message")
+	sig, err := Sign(ctx, kid, message, &SignOptions{BlobCN: "blob"})
+	require.NoError(t, err)
+
+	check := &types.VerifyOpts{BlobCN: "blob", IntegrityCheck: true}
+	require.NoError(t, Verify(ctx, kid, message, sig, check))
+	require.ErrorIs(t, Verify(ctx, kid, []byte("another message"), sig, check), backend.ErrSignatureInvalid)
+
+	refused := errors.New("the key does not permit verification")
+	held.fault = refused
+	e.svc.backends["quantum"] = held
+	err = Verify(ctx, kid, message, sig, check)
+	require.ErrorIs(t, err, refused)
+	require.ErrorIs(t, err, ErrVerificationFailed)
+}
+
+// wrapperBackend returns the ML-DSA public key in a type of its own and has no
+// Verify, as a key provider outside this module may.
+type wrapperBackend struct {
+	Backend
+	public *mldsa.PublicKey
+}
+
+func (b wrapperBackend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
+	key, err := b.Backend.GetKey(ctx, attrs)
+	if err != nil {
+		return nil, err
+	}
+	return exportableSigner{Signer: key.(crypto.Signer), public: exportableKey{public: b.public}}, nil
+}
+
+// TestVerify_MLDSA_WrapperWithoutBackendVerify: a public key of a provider's
+// own type with an MLDSA method is checked here when the provider cannot
+// verify, on both entry points.
+func TestVerify_MLDSA_WrapperWithoutBackendVerify(t *testing.T) {
+	e, _ := peMLDSA(t)
+	e.svc.backends["quantum"] = wrapperBackend{Backend: namedKeyBackend{e.svc.backends["quantum"]}, public: pqPublicKey(t, e.svc)}
+	ctx := context.Background()
+	const kid = "quantum:signing::pq"
+	message := []byte("the whole message")
+	sig, err := Sign(ctx, kid, message, nil)
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		message []byte
+		valid   bool
+	}{{message, true}, {[]byte("another message"), false}} {
+		got, err := e.svc.Verify(ctx, &transport.VerifyRequest{Backend: "quantum", KeyID: "pq", Data: tc.message, Signature: sig})
+		require.NoError(t, err)
+		assert.Equal(t, tc.valid, got.Valid)
+		assert.Equal(t, tc.valid, Verify(ctx, kid, tc.message, sig, nil) == nil)
+	}
 }
