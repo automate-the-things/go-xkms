@@ -45,7 +45,7 @@ type cloudNodeSealBackend func(ctx context.Context, cfg *config.Config, metadata
 
 // presealRead releases the secret sealed under name from the pre-barrier
 // store.
-type presealRead func(ctx context.Context, name string) ([]byte, error)
+type presealRead func(ctx context.Context, name string) (*secure.Buffer, error)
 
 // cloudNodeSeal is one cloud strategy's node seal: the key store its seal
 // key lives in and the backend it seals through.
@@ -104,21 +104,25 @@ type cloudSealPresealReader struct {
 // RetrieveCredentialBuffer implements cloudidentity.CredentialReader.
 func (r *cloudSealPresealReader) RetrieveCredentialBuffer(ctx context.Context, name string) (*secure.Buffer, error) {
 	secret, err := r.read(ctx, name)
-	defer secure.Wipe(secret)
 	if err != nil {
 		return nil, &NodeSealError{
 			Reason: "releasing " + strconv.Quote(name) + " from the pre-barrier secret store",
 			Err:    err,
 		}
 	}
-	return secure.NewBufferFromBytes(secret)
+	return secret, nil
 }
 
 // ownPresealRead returns a presealRead that opens the TPM for each read. It
 // is for a process in which nothing else holds the TPM.
 func ownPresealRead(cfg *config.Config, logger *slog.Logger) presealRead {
-	return func(ctx context.Context, name string) ([]byte, error) {
-		return readCloudSealPreseal(ctx, cfg, name, logger)
+	return func(ctx context.Context, name string) (*secure.Buffer, error) {
+		secret, err := readCloudSealPreseal(ctx, cfg, name, logger)
+		defer secure.Wipe(secret)
+		if err != nil {
+			return nil, err
+		}
+		return secure.NewBufferFromBytes(secret)
 	}
 }
 

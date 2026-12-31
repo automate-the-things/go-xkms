@@ -18,19 +18,27 @@ package server
 import (
 	"context"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	tpm2backend "github.com/jeremyhahn/go-xkms/pkg/backend/tpm2"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
+	"github.com/jeremyhahn/go-xkms/pkg/datastore"
 	"github.com/jeremyhahn/go-xkms/pkg/embeddednode"
 	xkmsseal "github.com/jeremyhahn/go-xkms/pkg/seal"
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	qrdbstorage "github.com/jeremyhahn/go-xkms/pkg/storage/qrdb"
+	"github.com/jeremyhahn/go-xkms/pkg/tpm2/store"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
 // awsSealAccount is an AWS account on the loopback interface that creates one
@@ -56,13 +64,23 @@ func awsSealAccount(t *testing.T) (endpoint string, encrypts <-chan string) {
 	return srv.URL, signed
 }
 
-// TestReadPresealed_SharesTheTPMTheServerHolds proves a cloud node seal and
-// the cloud platform sealer read their credential from the pre-barrier store
-// while the tpm2 key backend has the TPM open, and again after it closed.
-// A second open of the TPM hangs, so each step has a deadline.
-func TestReadPresealed_SharesTheTPMTheServerHolds(t *testing.T) {
-	const secretName = "platform/awskms-credential"
-	ctx := context.Background()
+const awsSealSecret = "platform/awskms-credential"
+
+// sealAWSCredential seals an AWS credential in the pre-barrier store of cfg.
+func sealAWSCredential(t *testing.T, s *Server, cfg *config.Config) {
+	t.Helper()
+	secrets, closeSecrets, err := embeddednode.OpenPreseal(cfg, s.logger)
+	require.NoError(t, err)
+	require.NoError(t, secrets.Put(t.Context(), awsSealSecret,
+		[]byte(`{"access_key_id":"sealed-key","secret_access_key":"sealed-secret"}`)))
+	require.NoError(t, closeSecrets())
+}
+
+// newHeldTPMServer returns a server whose tpm2 key backend holds the TPM, with
+// an AWS node seal that reads its credential from the pre-barrier store. The
+// datastore, which holds the backend's key records, is the caller's to close.
+func newHeldTPMServer(t *testing.T) (s *Server, ds *datastore.Datastore, encrypts <-chan string) {
+	t.Helper()
 	endpoint, encrypts := awsSealAccount(t)
 	cfg := &config.Config{
 		Datastore: config.DatastoreConfig{Mode: "standalone", Path: t.TempDir()},
@@ -72,41 +90,173 @@ func TestReadPresealed_SharesTheTPMTheServerHolds(t *testing.T) {
 			AWSKMS: &config.AWSKMSConfig{Region: "us-east-1", Endpoint: endpoint, CredentialSource: "preseal"},
 		},
 	}
-	s := newMinimalServer(t, cfg)
-	store, closeStore, err := embeddednode.OpenPreseal(cfg, s.logger)
-	require.NoError(t, err)
-	require.NoError(t, store.Put(ctx, secretName, []byte(`{"access_key_id":"sealed-key","secret_access_key":"sealed-secret"}`)))
-	require.NoError(t, closeStore())
-
+	s = newMinimalServer(t, cfg)
+	sealAWSCredential(t, s, cfg)
 	require.NoError(t, s.resolveNodeSeal())
-	openInMemoryDatastore(t, s)
+	t.Cleanup(func() { assert.NoError(t, s.nodeSealClose()) })
+
+	ds, err := datastore.Open(t.Context(),
+		&config.Config{Datastore: config.DatastoreConfig{Engine: "memory", Path: t.TempDir()}}, s.logger)
+	require.NoError(t, err)
+	s.datastore.Store(ds)
+	s.setSharedStorage(qrdbstorage.NewBackend(ds.Client().KV()))
+
 	s.keyProviders = map[string]types.KeyProvider{}
+	s.backends = map[string]xkms.Backend{}
+	s.shutdownCh = make(chan struct{})
 	require.NoError(t, s.initTPM2Backend())
-	tpm := s.keyProviders["tpm2"]
-	require.Same(t, tpm, s.heldTPM.backend)
+	require.NoError(t, s.initializeKeyStore())
+	require.True(t, s.heldTPM.holds(s.keyProviders["tpm2"]))
+	t.Cleanup(s.closeBackends)
+	return s, ds, encrypts
+}
 
-	use := func(step string) {
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			_, err := s.nodeSealStrategy.SealRootKey(ctx, make([]byte, 32), xkmsseal.Credentials{})
-			assert.NoError(t, err, step)
-			secret, err := readPlatformPreseal(s, ctx, secretName)
-			assert.NoError(t, err, step)
-			assert.Contains(t, string(secret), "sealed-key", step)
-		}()
-		select {
-		case <-done:
-		case <-time.After(time.Minute):
-			t.Fatalf("%s: the credential was not read", step)
-		}
-		require.NotEmpty(t, encrypts, step)
-		assert.Contains(t, <-encrypts, "Credential=sealed-key/", step)
+// within fails the test when step is not done in a minute: a second open of
+// the TPM hangs.
+func within(t *testing.T, step string, done <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-done:
+	case <-time.After(time.Minute):
+		t.Fatalf("%s: not done in time", step)
 	}
-	use("while the tpm2 backend holds the TPM")
+}
 
-	s.heldTPM.release(tpm)
-	require.NoError(t, tpm.Close())
-	require.Nil(t, s.heldTPM.backend)
-	use("after the tpm2 backend closed the TPM")
+// holdFirstRead holds the first read of the pre-barrier store at the place
+// where it has the connection and has not used the TPM yet.
+func holdFirstRead(t *testing.T) (reached <-chan struct{}, resume func()) {
+	t.Helper()
+	at, gate := make(chan struct{}), make(chan struct{})
+	var first, once sync.Once
+	resume = func() { once.Do(func() { close(gate) }) }
+	open := openPresealKeys
+	openPresealKeys = func(dir string, logger *slog.Logger) (store.KeyBackend, func() error, error) {
+		first.Do(func() {
+			close(at)
+			<-gate
+		})
+		return open(dir, logger)
+	}
+	t.Cleanup(func() {
+		resume()
+		openPresealKeys = open
+	})
+	return at, resume
+}
+
+// TestPresealReader_ReadsWithoutTheBarrierProtectedStore proves a cloud node
+// seal and the cloud platform sealer read their credential over the TPM the
+// tpm2 key backend holds while that backend's key store, which is behind the
+// barrier, is unavailable.
+func TestPresealReader_ReadsWithoutTheBarrierProtectedStore(t *testing.T) {
+	s, ds, encrypts := newHeldTPMServer(t)
+	require.NoError(t, ds.Close())
+	records := s.keyProviders["tpm2"].(*tpm2backend.Backend).KeyBackend()
+	_, err := records.Get(&types.KeyAttributes{CN: "any"}, store.FSEXT_PLATFORM_POLICY)
+	require.Error(t, err)
+	require.NotErrorIs(t, err, store.ErrBlobNotFound, "the store must be unavailable, not empty")
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, err := s.nodeSealStrategy.SealRootKey(context.Background(), make([]byte, 32), xkmsseal.Credentials{})
+		assert.NoError(t, err)
+		secret, err := readPlatformPreseal(s.presealReader(), context.Background(), awsSealSecret)
+		assert.NoError(t, err)
+		assert.Contains(t, string(secret), "sealed-key")
+	}()
+	within(t, "reading the credential", done)
+	require.NotEmpty(t, encrypts)
+	assert.Contains(t, <-encrypts, "Credential=sealed-key/")
+}
+
+// TestPresealReader_KeepsTheBootConfiguration proves a reload that names
+// another datastore.path leaves a running seal on the directory it started
+// on. The read and the reload start together, for the race detector.
+func TestPresealReader_KeepsTheBootConfiguration(t *testing.T) {
+	s, _, encrypts := newHeldTPMServer(t)
+	sealRootKey := func() error {
+		_, err := s.nodeSealStrategy.SealRootKey(context.Background(), make([]byte, 32), xkmsseal.Credentials{})
+		return err
+	}
+	reloaded := *s.config
+	reloaded.Datastore.Path = t.TempDir()
+	reloaded.Auth = config.AuthConfig{Enabled: true, Type: "mtls"}
+	reloaded.TLS.Enabled = true
+	reloaded.Logging = config.LoggingConfig{Level: "error", Format: "text"}
+
+	start, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		<-start
+		assert.NoError(t, sealRootKey())
+	}()
+	close(start)
+	require.NoError(t, s.Reload(&reloaded))
+	within(t, "sealing during the reload", done)
+
+	require.Equal(t, reloaded.Datastore.Path, s.config.Datastore.Path)
+	require.NoError(t, sealRootKey())
+	require.Len(t, encrypts, 2)
+	for range 2 {
+		assert.Contains(t, <-encrypts, "Credential=sealed-key/")
+	}
+}
+
+// drainingStorage is a shared storage backend whose Close stands for the close
+// of the node: it returns once the node's own work is done.
+type drainingStorage struct {
+	storage.Backend
+	drain func()
+}
+
+func (d *drainingStorage) Close() error {
+	d.drain()
+	return d.Backend.Close()
+}
+
+// TestHeldTPM_StaysOpenUntilTheNodeDrained proves the TPM outlives the node on
+// a shutdown and on a failed start: a read held before the teardown finishes on
+// the open TPM, so does one the node makes while it drains, and a read after
+// the close is refused without a second open.
+func TestHeldTPM_StaysOpenUntilTheNodeDrained(t *testing.T) {
+	for name, teardown := range map[string]func(*Server) error{
+		"shutdown":     (*Server).Shutdown,
+		"failed start": func(s *Server) error { s.closeBackends(); return nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, _, _ := newHeldTPMServer(t)
+			reader := s.presealReader()
+			read := func(step string) {
+				secret, err := reader.read(context.Background(), awsSealSecret)
+				assert.NoError(t, err, step)
+				assert.Contains(t, string(secret), "sealed-key", step)
+			}
+			reached, resume := holdFirstRead(t)
+			readDone, draining, closed := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			s.setSharedStorage(&drainingStorage{Backend: s.sharedStorage(), drain: func() {
+				close(draining)
+				<-readDone
+				read("while the node drains")
+			}})
+
+			go func() {
+				defer close(readDone)
+				read("held before the teardown")
+			}()
+			within(t, "the held read", reached)
+			go func() {
+				defer close(closed)
+				assert.NoError(t, teardown(s))
+			}()
+			within(t, "the teardown reaching the node", draining)
+			resume()
+			within(t, "the teardown", closed)
+
+			_, err := reader.read(context.Background(), awsSealSecret)
+			require.ErrorIs(t, err, errHeldTPMClosed)
+			_, err = s.nodeSealStrategy.SealRootKey(context.Background(), make([]byte, 32), xkmsseal.Credentials{})
+			require.ErrorIs(t, err, errHeldTPMClosed)
+		})
+	}
 }
