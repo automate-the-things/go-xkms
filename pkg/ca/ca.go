@@ -3071,7 +3071,7 @@ func (ca *CA) SignPublisherCSR(ctx context.Context, csrPEM []byte, opts *SignOpt
 	if err := ca.checkKMSResidency(ctx, csr, boundKey); err != nil {
 		return nil, err
 	}
-	return ca.signCSR(ctx, csrPEM, &publisherOpts, nil)
+	return ca.signCSR(withListedKeyCheck(ctx), csrPEM, &publisherOpts, nil)
 }
 
 // kmsKeySigner is the signer of a KMS backend, which states the store that
@@ -3732,11 +3732,12 @@ func (ca *CA) issueSignedSpec(
 	}
 
 	// The bound key was compared with the request's before the signature. A
-	// key deleted or replaced since, by a caller that does not hold its
-	// issuance lock, leaves a certificate for a key that is gone: it is
-	// dropped here, before any log, record or store names it.
+	// key deleted or replaced since, or listed for another owner, by a caller
+	// that does not hold its issuance lock, leaves a certificate for a key
+	// that is gone: it is dropped here, before any log, record or store names
+	// it.
 	if opts != nil && opts.BoundKey != nil {
-		if err := ca.checkBoundKey(ctx, csr, opts.BoundKey); err != nil {
+		if err := ca.recheckBoundKey(ctx, csr, opts.BoundKey); err != nil {
 			return nil, err
 		}
 	}
