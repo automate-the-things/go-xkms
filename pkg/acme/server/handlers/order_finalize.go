@@ -26,6 +26,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -45,6 +46,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/acme/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/spiffe"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
@@ -893,7 +895,7 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 	// EK certificate to record. Checked here, before the order moves, so a
 	// device that sends a bad request can correct it and retry.
 	// It must also name the TPM's model and firmware version and the TPM
-	// specification it implements: TCG EK Credential Profile v2.6 §3.2.9 and
+	// specification it implements: TCG EK Credential Profile v2.7 §3.2.9 and
 	// the TPM specification attribute make them mandatory in the EK
 	// certificate, and the CA never defaults them.
 	var endorse01Manufacturer, endorse01Model, endorse01Firmware string
@@ -1274,7 +1276,8 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 			signOpts.SANS = &ca.SubjectAlternativeNames{URIs: []string{svid.String()}}
 		}
 
-		// Execute pre-sign extension hooks and append returned extensions to signOpts.
+		// Execute pre-sign extension hooks and append returned extensions and
+		// the names the hooks granted to signOpts.
 		if s.preSignHooks != nil && s.preSignHooks.Count() > 0 {
 			preSignCtx := &OrderPreSignHookContext{
 				Context:             ctx,
@@ -1285,6 +1288,9 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 				ValidatedChallenges: validated.types(),
 			}
 			extraExts, hookErr := s.preSignHooks.Execute(preSignCtx)
+			if hookErr == nil {
+				signOpts.SANS, hookErr = withURISANs(signOpts.SANS, preSignCtx.URIs, extraExts)
+			}
 			if hookErr != nil {
 				s.logger.Warn("Pre-sign hook failed, aborting certificate issuance",
 					"error", hookErr,
@@ -2035,7 +2041,8 @@ func (s *RestService) finalizeTCGCSR(
 	}
 
 	// Execute pre-sign extension hooks and append returned extensions to the IDevID request.
-	// The TCGCSRRequest.ExtraExtensions field is honored by SignTCGCSRIDevID for the IDevID cert.
+	// SignTCGCSRIDevID puts the request's ExtraExtensions and SANS in the IDevID certificate
+	// only, and encodes the SANS in one extension with the otherNames both certificates carry.
 	if s.preSignHooks != nil && s.preSignHooks.Count() > 0 {
 		preSignCtx := &OrderPreSignHookContext{
 			Context:             ctx,
@@ -2050,6 +2057,9 @@ func (s *RestService) finalizeTCGCSR(
 			},
 		}
 		extraExts, hookErr := s.preSignHooks.Execute(preSignCtx)
+		if hookErr == nil {
+			tcgCSRRequest.SANS, hookErr = withURISANs(tcgCSRRequest.SANS, preSignCtx.URIs, extraExts)
+		}
 		if hookErr != nil {
 			return "", time.Time{}, nil, nil, common.ServerInternal(fmt.Sprintf("Pre-sign hook failed: %v", hookErr))
 		}
@@ -2068,9 +2078,14 @@ func (s *RestService) finalizeTCGCSR(
 			"cluster_ca_cn", s.clusterCACN, "error", issuerErr.Error())
 		return "", time.Time{}, nil, nil, common.ServerInternal("Failed to resolve cluster CA issuer")
 	}
+	var clusterChain []byte
 	if clusterSigner != nil {
 		tcgCSRRequest.Signer = clusterSigner
 		tcgCSRRequest.IssuerCert = clusterIssuerCert
+		clusterChain, err = s.clusterIssuerPath(ctx, clusterIssuerCert)
+		if err != nil {
+			return "", time.Time{}, nil, nil, err
+		}
 	}
 
 	// Sign the TCG-CSR-IDEVID
@@ -2102,7 +2117,11 @@ func (s *RestService) finalizeTCGCSR(
 	// chain: enroll-01 delivers two end-entity certificates, and RFC 8555
 	// §7.4.2 puts the chain after them.
 	pem = append(pem, idevidPEM...)
-	pem = s.appendIssuingChain(pem)
+	if clusterSigner != nil {
+		pem = append(pem, clusterChain...)
+	} else {
+		pem = s.appendIssuingChain(pem)
+	}
 
 	// Parse EK certificate for hook context
 	ekcert, err := x509.ParseCertificate(tcgCSR.CsrContents.EkCert)
@@ -2226,6 +2245,62 @@ func (s *RestService) appendIssuingChain(pem []byte) []byte {
 	return append(pem, bundle...)
 }
 
+// clusterIssuerPath returns, in PEM, the chain of a CA identity that signs in
+// place of the default issuer: issuer, then its parents up to the root.
+// CABundle is the default issuer's chain, so it lists neither a sibling of
+// that issuer nor the sibling's own parents.
+//
+// It runs before anything is signed. The delivered chain is stored with the
+// order, so a chain cut short by one failed read would stay short in every
+// later download, and the joining node could not verify its certificate. A
+// parent that cannot be read is therefore an internal error.
+//
+// The rule includes the root, which a joining node does not need: it trusts
+// the root it was bootstrapped with. A parent that was not read cannot be told
+// from a needed intermediate, and the root of a node's anchor comes from
+// CABundle, which the CA answers without its certificate store.
+func (s *RestService) clusterIssuerPath(ctx context.Context, issuer *x509.Certificate) ([]byte, error) {
+	var bundled []*x509.Certificate
+	bundle, err := s.ca.CABundle()
+	if err == nil {
+		bundled, err = ca.ParsePEMCertificateChain(bundle)
+	}
+	if err != nil {
+		s.logger.Warn("ACME: the CA bundle is unavailable; reading the issuer's parents one by one", "error", err)
+	}
+
+	path := []*x509.Certificate{issuer}
+	pemBytes := encodeCertificatePEM(issuer.Raw)
+	for cur := issuer; !bytes.Equal(cur.RawSubject, cur.RawIssuer); {
+		parent := s.parentCertificate(ctx, cur, bundled)
+		if parent == nil || slices.ContainsFunc(path, parent.Equal) {
+			s.logger.Error("ACME: the cluster CA issuer has no readable path to its root; nothing is signed",
+				"certificate", cur.Subject.CommonName, "issuer", cur.Issuer.CommonName)
+			return nil, common.ServerInternal("Failed to read the cluster CA issuer's certificate chain")
+		}
+		path = append(path, parent)
+		pemBytes = append(pemBytes, encodeCertificatePEM(parent.Raw)...)
+		cur = parent
+	}
+	return pemBytes, nil
+}
+
+// parentCertificate returns the certificate whose key signed cert, from
+// bundled or else from the CA's stored certificates, or nil when there is none.
+func (s *RestService) parentCertificate(ctx context.Context, cert *x509.Certificate, bundled []*x509.Certificate) *x509.Certificate {
+	signed := func(candidate *x509.Certificate) bool {
+		return bytes.Equal(candidate.RawSubject, cert.RawIssuer) && cert.CheckSignatureFrom(candidate) == nil
+	}
+	if i := slices.IndexFunc(bundled, signed); i >= 0 {
+		return bundled[i]
+	}
+	stored, err := s.ca.Certificate(ctx, &types.KeyAttributes{CN: cert.Issuer.CommonName})
+	if err != nil || stored == nil || !signed(stored) {
+		return nil
+	}
+	return stored
+}
+
 // appendTenantIssuingChain appends the chain of the tenant CA that signed
 // the certificate(s) in pem: the issuer, then its parents up to a root. A
 // tenant root that signs is the whole chain; a tenant intermediate is
@@ -2248,6 +2323,15 @@ func (s *RestService) appendTenantIssuingChain(ctx context.Context, pem []byte, 
 	})
 	if err != nil {
 		s.logger.Warn("ACME: serving a tenant certificate without its tenant root; the root is unavailable",
+			"error", err, "tenant_id", signingCAInfo.TenantID)
+		return pem
+	}
+	// The root is read as it is now: a tenant root replaced since the
+	// issuer was signed is not the issuer's parent, and a chain that names
+	// it builds no path (RFC 8555 section 7.4.2: each certificate certifies
+	// the one before it).
+	if err := issuer.CheckSignatureFrom(root); err != nil {
+		s.logger.Warn("ACME: serving a tenant certificate without its tenant root; the current root did not sign its issuer",
 			"error", err, "tenant_id", signingCAInfo.TenantID)
 		return pem
 	}

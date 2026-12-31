@@ -43,6 +43,33 @@ func (e *ErrUnknownDatastoreMode) Error() string {
 		" (must be one of: " + strings.Join(DatastoreModes, ", ") + ")"
 }
 
+// ErrClusteredDatabaseBackend is returned for a datastore.databases entry of
+// a clustered node (cluster.enabled) whose backend is not "raft": the
+// database would be served by the member that created it alone.
+type ErrClusteredDatabaseBackend struct {
+	// Name is the database the entry names.
+	Name string
+	// Backend is the configured value, as written.
+	Backend string
+}
+
+func (e *ErrClusteredDatabaseBackend) Error() string {
+	return "config: datastore.databases[" + e.Name + "].backend is " + strconv.Quote(e.Backend) +
+		", but with cluster.enabled every database is on \"raft\" (remove the backend or set it to raft)"
+}
+
+// validateClusteredDatabases refuses an entry of Databases that places its
+// database off Raft. An entry with no backend is accepted: the database is
+// on Raft.
+func (c *DatastoreConfig) validateClusteredDatabases() error {
+	for _, db := range c.Databases {
+		if db.Backend != "" && !strings.EqualFold(db.Backend, string(qrdbsdk.BackendRaft)) {
+			return &ErrClusteredDatabaseBackend{Name: strings.TrimSpace(db.Name), Backend: db.Backend}
+		}
+	}
+	return nil
+}
+
 // NormalizeDatastoreEngine trims and lowercases engine and checks it
 // against DatastoreEngines. An empty engine returns "" with no error, so
 // the caller applies its documented default.

@@ -30,6 +30,8 @@ import (
 	"time"
 
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/ocsp"
 )
 
@@ -657,4 +659,253 @@ func TestCheckOCSP_Coverage(t *testing.T) {
 			t.Errorf("expected ErrOCSPNoResponder, got %v", err)
 		}
 	})
+}
+
+func TestOCSPResponse_Methods_Coverage90(t *testing.T) {
+	t.Run("IsGood", func(t *testing.T) {
+		resp := &OCSPResponse{
+			Response: &ocsp.Response{Status: ocsp.Good},
+		}
+		if !resp.IsGood() {
+			t.Error("expected IsGood to return true")
+		}
+
+		// Test nil cases
+		if (&OCSPResponse{}).IsGood() {
+			t.Error("expected IsGood to return false for nil response")
+		}
+		if (*OCSPResponse)(nil).IsGood() {
+			t.Error("expected IsGood to return false for nil")
+		}
+	})
+
+	t.Run("IsRevoked", func(t *testing.T) {
+		resp := &OCSPResponse{
+			Response: &ocsp.Response{Status: ocsp.Revoked},
+		}
+		if !resp.IsRevoked() {
+			t.Error("expected IsRevoked to return true")
+		}
+	})
+
+	t.Run("IsUnknown", func(t *testing.T) {
+		resp := &OCSPResponse{
+			Response: &ocsp.Response{Status: ocsp.Unknown},
+		}
+		if !resp.IsUnknown() {
+			t.Error("expected IsUnknown to return true")
+		}
+	})
+
+	t.Run("IsStale", func(t *testing.T) {
+		// Stale response
+		resp := &OCSPResponse{
+			Response:   &ocsp.Response{},
+			NextUpdate: time.Now().Add(-1 * time.Hour),
+		}
+		if !resp.IsStale() {
+			t.Error("expected IsStale to return true for expired")
+		}
+
+		// Fresh response
+		resp.NextUpdate = time.Now().Add(1 * time.Hour)
+		if resp.IsStale() {
+			t.Error("expected IsStale to return false for fresh")
+		}
+
+		// Nil cases
+		if !(&OCSPResponse{}).IsStale() {
+			t.Error("expected IsStale to return true for nil response")
+		}
+		if !(*OCSPResponse)(nil).IsStale() {
+			t.Error("expected IsStale to return true for nil")
+		}
+	})
+
+	t.Run("ShouldRefresh", func(t *testing.T) {
+		now := time.Now()
+		// Just created, shouldn't refresh
+		resp := &OCSPResponse{
+			Response:   &ocsp.Response{},
+			ThisUpdate: now,
+			NextUpdate: now.Add(1 * time.Hour),
+		}
+		if resp.ShouldRefresh() {
+			t.Error("expected ShouldRefresh to return false for fresh")
+		}
+
+		// Past half-life, should refresh
+		resp.ThisUpdate = now.Add(-2 * time.Hour)
+		resp.NextUpdate = now.Add(-1 * time.Hour)
+		if !resp.ShouldRefresh() {
+			t.Error("expected ShouldRefresh to return true past half-life")
+		}
+
+		// Nil cases
+		if !(&OCSPResponse{}).ShouldRefresh() {
+			t.Error("expected ShouldRefresh to return true for nil response")
+		}
+	})
+}
+
+func TestHasMustStaple_Coverage90(t *testing.T) {
+	t.Run("nil certificate", func(t *testing.T) {
+		if HasMustStaple(nil) {
+			t.Error("expected false for nil certificate")
+		}
+	})
+
+	t.Run("certificate without must-staple", func(t *testing.T) {
+		cert := createCov90TestCert(t, "No Must-Staple")
+		if HasMustStaple(cert) {
+			t.Error("expected false for certificate without must-staple")
+		}
+	})
+
+	t.Run("certificate with must-staple", func(t *testing.T) {
+		key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		template := &x509.Certificate{
+			SerialNumber: big.NewInt(1),
+			Subject:      pkix.Name{CommonName: "Must-Staple Cert"},
+			NotBefore:    time.Now(),
+			NotAfter:     time.Now().Add(24 * time.Hour),
+			ExtraExtensions: []pkix.Extension{
+				{
+					Id:       MustStapleOID,
+					Critical: false,
+					Value:    []byte{0x30, 0x03, 0x02, 0x01, 0x05}, // TLS feature extension: status_request
+				},
+			},
+		}
+		certDER, _ := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+		cert, _ := x509.ParseCertificate(certDER)
+		if !HasMustStaple(cert) {
+			t.Error("expected true for certificate with must-staple")
+		}
+	})
+}
+
+// =============================================================================
+// OCSP HasMustStaple Tests
+// =============================================================================
+
+func TestHasMustStaple_Coverage91(t *testing.T) {
+	t.Run("nil certificate", func(t *testing.T) {
+		if HasMustStaple(nil) {
+			t.Error("expected false for nil certificate")
+		}
+	})
+
+	t.Run("certificate without must-staple", func(t *testing.T) {
+		cert := createCov91TestCert(t, "No Must-Staple", 24*time.Hour)
+		if HasMustStaple(cert) {
+			t.Error("expected false for certificate without must-staple")
+		}
+	})
+}
+
+func TestCoveragePush_OCSPResponse_Methods(t *testing.T) {
+	now := time.Now()
+
+	// Test nil response
+	var nilResp *OCSPResponse
+	assert.False(t, nilResp.IsGood())
+	assert.False(t, nilResp.IsRevoked())
+	assert.False(t, nilResp.IsUnknown())
+	assert.True(t, nilResp.IsStale())
+	assert.True(t, nilResp.ShouldRefresh())
+
+	// Test Good response
+	goodResp := &OCSPResponse{
+		Response: &ocsp.Response{
+			Status: ocsp.Good,
+		},
+		ThisUpdate: now,
+		NextUpdate: now.Add(24 * time.Hour),
+	}
+	assert.True(t, goodResp.IsGood())
+	assert.False(t, goodResp.IsRevoked())
+	assert.False(t, goodResp.IsUnknown())
+	assert.False(t, goodResp.IsStale())
+	assert.False(t, goodResp.ShouldRefresh())
+
+	// Test Revoked response
+	revokedResp := &OCSPResponse{
+		Response: &ocsp.Response{
+			Status: ocsp.Revoked,
+		},
+	}
+	assert.False(t, revokedResp.IsGood())
+	assert.True(t, revokedResp.IsRevoked())
+	assert.False(t, revokedResp.IsUnknown())
+
+	// Test Unknown response
+	unknownResp := &OCSPResponse{
+		Response: &ocsp.Response{
+			Status: ocsp.Unknown,
+		},
+	}
+	assert.False(t, unknownResp.IsGood())
+	assert.False(t, unknownResp.IsRevoked())
+	assert.True(t, unknownResp.IsUnknown())
+
+	// Test stale response
+	staleResp := &OCSPResponse{
+		Response: &ocsp.Response{
+			Status: ocsp.Good,
+		},
+		ThisUpdate: now.Add(-48 * time.Hour),
+		NextUpdate: now.Add(-24 * time.Hour),
+	}
+	assert.True(t, staleResp.IsStale())
+	assert.True(t, staleResp.ShouldRefresh())
+}
+
+func TestCoveragePush_HasMustStaple(t *testing.T) {
+	// Test nil certificate
+	assert.False(t, HasMustStaple(nil))
+
+	// Test certificate without MustStaple
+	cert, _ := generateTestCertificate(t, "test")
+	assert.False(t, HasMustStaple(cert))
+
+	// Test certificate with MustStaple
+	certWithMustStaple := coveragePushGenerateCertWithMustStaple(t)
+	assert.True(t, HasMustStaple(certWithMustStaple))
+}
+
+func coveragePushGenerateCertWithMustStaple(t *testing.T) *x509.Certificate {
+	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+
+	// Must-Staple extension value: status_request (5)
+	mustStapleValue, err := asn1.Marshal([]int{5})
+	require.NoError(t, err)
+
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject: pkix.Name{
+			CommonName: "test-must-staple",
+		},
+		NotBefore:             time.Now(),
+		NotAfter:              time.Now().Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		ExtraExtensions: []pkix.Extension{
+			{
+				Id:       MustStapleOID,
+				Critical: false,
+				Value:    mustStapleValue,
+			},
+		},
+	}
+
+	certDER, err := x509.CreateCertificate(rand.Reader, template, template, &privateKey.PublicKey, privateKey)
+	require.NoError(t, err)
+
+	cert, err := x509.ParseCertificate(certDER)
+	require.NoError(t, err)
+
+	return cert
 }

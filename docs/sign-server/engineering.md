@@ -1,6 +1,6 @@
 # Sign Server — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `sign-server` · Repo: `go-xkms` · Last verified: 2026-10-08
+> **Status: NORMATIVE** · Feature: `sign-server` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## Exported surface — `pkg/signserver`
 
@@ -12,7 +12,9 @@
 | `(*Server).CreateKey(ctx, KeyRequest) (*Key, error)` | create a named key, idempotently, and admit it for signing |
 | `(*Server).Refresh(ctx) error` | rebuild the signing allowlist from the token records |
 | `(*Server).SocketPath() string` | the bound path |
-| `Config` | `SocketPath`, `SocketMode`, `AllowedUIDs`, `AllowedGIDs`, `Backends`, `DefaultBackend`, `StateDAOs`, `Slots`, `Logger` |
+| `Config` | `SocketPath`, `SocketMode`, `AllowedUIDs`, `AllowedGIDs`, `PeerAdmission`, `Backends`, `DefaultBackend`, `StateDAOs`, `Slots`, `Logger`, `KeyUseAudit` |
+| `Config.PeerAdmission` | optional `qrdbsdk.Authorizer` asked for every connection; when set, `AllowedUIDs` and `AllowedGIDs` must be empty |
+| `Config.KeyUseAudit` | required `qrdbsdk.NodeAuditLogger`; every key-use decision is written to it |
 | `Config.StateDAOs` | a `*qrdbsdk.DAOFactory` serving `StateDatabase`; the token records are `pkcs11state` DAO entities in it |
 | `StateDatabase` | `"pkcs11state"`, the go-qrdb database the embedder opens on its datastore before `New` |
 | `Slot{Token, Keys}` | token label and the `CKA_LABEL`s it may sign with |
@@ -33,8 +35,10 @@ The package builds with `CGO_ENABLED=0`.
 ## Errors
 
 Configuration (`New`): `ErrSocketPathRequired`, `ErrNoAllowedPeers`,
+`ErrPeerAdmissionConflict` (`PeerAdmission` set beside a uid or gid),
 `ErrBackendsRequired`, `ErrStateStorageRequired`, `ErrSlotsRequired`,
-`ErrSlotTokenRequired`, `ErrSlotDuplicate`, `ErrSlotKeysRequired`, and the key
+`ErrSlotTokenRequired`, `ErrSlotDuplicate`, `ErrSlotKeysRequired`,
+`xkms.ErrKeyUseAuditNotConfigured` for a nil `KeyUseAudit`, and the key
 service's own (`xkms.ErrDefaultBackendNotFound` for a named default that is not
 configured). A `StateDAOs` that does not serve `StateDatabase` fails `New` as
 `Error{Op: "open token store"}`.
@@ -49,7 +53,7 @@ PIN).
 
 ## Invariants
 
-- The peer policy is exclusive: an empty allowlist is a configuration error,
+- Without `PeerAdmission` the peer policy is exclusive: an empty allowlist is a configuration error,
   and the daemon's uid and root are not admitted unless listed.
 - Only the RPCs in the policy table are served; streams never are.
 - `Sign` is admitted only for keys a slot names; the allowlist is an immutable
@@ -79,6 +83,7 @@ srv, err := signserver.New(ctx, signserver.Config{
 	DefaultBackend: "tpm2",
 	StateDAOs:      ds.DAOFactory(), // durable, private to the daemon
 	Slots:          []signserver.Slot{{Token: "ike", Keys: []string{"vtep-ike"}}},
+	KeyUseAudit:    auditSink, // the daemon's xkms.QRDBNodeAuditLogger
 })
 if err != nil {
 	return err
@@ -102,6 +107,9 @@ software backend and a token store over an in-process DAO:
   provisioned public key.
 - `TestSignServerRefusesUnlistedUID` — the same flow on an unlisted uid is
   refused at accept time; the module's `C_Initialize` fails.
+- `TestSignServerAdmitsPeersThroughPeerAdmission`,
+  `TestNewRefusesPeerAdmissionWithAllowlist` (`peer_admission_test.go`) — an
+  `Authorizer` decides the peers, and is refused beside a uid or gid list.
 - `TestSignServerPolicyDeniesEverythingButSigning` — direct gRPC on an admitted
   uid: unnamed keys, `GenerateKey`, `ListKeys`, object and token-state writes,
   and other tokens are `PermissionDenied`; the slot's reads and counter writes

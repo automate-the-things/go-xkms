@@ -1,11 +1,13 @@
 # Package signing
 
-> **Status: NORMATIVE** · Scope: go-xkms · Last verified: 2026-12-19
+> **Status: NORMATIVE** · Scope: go-xkms · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Scope
 
 A plugin package is an OCI artifact whose manifest digest is signed by its publisher key. This row verifies that signature and the package's provenance with the service that verifies images, and requires a transparency-log entry for each release. There is one signing and verification path, not a second one for packages.
+
+Nothing of this row is built yet: no code in this repository signs or verifies a plugin package, and the transparency log has no entry type for one. The section below is the target.
 
 ## Acceptance
 
