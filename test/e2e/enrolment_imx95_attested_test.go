@@ -22,6 +22,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 )
@@ -39,11 +40,14 @@ const standInRequest = "XKE1:stand-in-request-"
 
 // The files of the stand-in directory that hold what the board knows: the
 // request it approved and has not issued for yet, the account key the binding
-// was used with, and, while there, that the next endorse-01 order fails.
+// was used with, and, while there, that the next endorse-01 order fails or
+// waits: it renames standInHold to standInHeld and goes on once that is gone.
 const (
 	standInApproved = "approved-request"
 	standInAccount  = "account"
 	standInOutage   = "outage"
+	standInHold     = "hold"
+	standInHeld     = "held"
 )
 
 func TestMain(m *testing.M) {
@@ -165,6 +169,11 @@ func standInEndorse(dir, work string) error {
 	if !bytes.Equal(account, key) {
 		return errors.New("the binding was used by another account")
 	}
+	if err := os.Rename(filepath.Join(dir, standInHold), filepath.Join(dir, standInHeld)); err == nil {
+		if err := waitFor(func() bool { return !exists(filepath.Join(dir, standInHeld)) }); err != nil {
+			return err
+		}
+	}
 	if err := os.Remove(filepath.Join(dir, standInOutage)); err == nil {
 		return errors.New("the board went away")
 	}
@@ -177,6 +186,22 @@ func standInEndorse(dir, work string) error {
 		return errors.New("no admin has approved this endorsement request")
 	}
 	return os.Remove(filepath.Join(dir, standInApproved))
+}
+
+// exists reports whether there is a file at path.
+func exists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+// waitFor returns once done does, or an error after a minute.
+func waitFor(done func() bool) error {
+	for end := time.Now().Add(time.Minute); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if done() {
+			return nil
+		}
+	}
+	return errors.New("no end within a minute")
 }
 
 // attestedFault is what the fake board of the attested steps does wrong.
@@ -198,6 +223,8 @@ type attestedFault struct {
 // attestedBoard is a fake board for the attested steps.
 type attestedBoard struct {
 	addr string
+	// dir is the directory of the stand-ins.
+	dir string
 	// env runs the script with every path configured: the stand-ins, the
 	// admin certificate and the board CA.
 	env []string
@@ -374,6 +401,7 @@ func fakeAttestedBoard(t *testing.T, fault attestedFault) attestedBoard {
 		addr:      strings.TrimPrefix(srv.URL, "https://"),
 		approvals: approvals,
 		stored:    stored,
+		dir:       dir,
 		env: append(defaultCAEnv(t, otherCA),
 			standInEnv+"="+dir,
 			"BOARD_CA="+writeCA(t, boardCA), "ADMIN_CERT="+adminCert, "ADMIN_KEY="+write("admin.key", keyPEM(adminPriv)),
@@ -532,6 +560,94 @@ func TestEnrolmentScript_AttestedPathStopsAtAnotherApproval(t *testing.T) {
 			[]string{"STOP step endorse: POST /api/v1/tenants/system/endorsements -> HTTP 409", "NOT REACHED step enroll"},
 			[]string{"OK step endorse"})
 	}
+}
+
+// heldRun starts a run whose endorse-01 order waits at the board after its
+// approval, and returns once it does. The run ends when the file of the second
+// result is removed.
+func heldRun(t *testing.T, board attestedBoard, env []string) (*exec.Cmd, string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(board.dir, standInHold), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// A file, and no pipe: what a killed run leaves running keeps a pipe open.
+	out, err := os.Create(filepath.Join(t.TempDir(), "out"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = out.Close() })
+	cmd := scriptCommand(t, board.addr, env...)
+	cmd.Stdout, cmd.Stderr = out, out
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	held := filepath.Join(board.dir, standInHeld)
+	t.Cleanup(func() {
+		_ = os.Remove(held)
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+	if err := waitFor(func() bool { return exists(held) }); err != nil {
+		text, _ := os.ReadFile(out.Name())
+		t.Fatalf("the run reached no endorse-01 order: %v\n%s", err, text)
+	}
+	return cmd, held
+}
+
+// One run at a time endorses with a binding. While the first one's order is
+// open a second one stops, names the lock and sends nothing: it would use the
+// same request, and the first one's order uses the approval up.
+func TestEnrolmentScript_AttestedPathOneRunPerBinding(t *testing.T) {
+	board := fakeAttestedBoard(t, attestedFault{})
+	work := t.TempDir()
+	env := append(board.env, "STRICT=1", "WORK="+work)
+	first, held := heldRun(t, board, env)
+
+	out, code := runScript(t, board.addr, env...)
+	if code != 1 {
+		t.Errorf("the second run: exit %d, want 1\n%s", code, out)
+	}
+	locks, err := filepath.Glob(filepath.Join(work, "attested-state", "*", "lock"))
+	if err != nil || len(locks) != 1 {
+		t.Fatalf("locks %q, %v, want one", locks, err)
+	}
+	checkAttestedOutput(t, out,
+		[]string{"FAIL step endorse: another run holds " + locks[0]},
+		[]string{"HTTP 201", "HTTP 409", "OK step endorse"})
+	if n := board.approvals.Load(); n != 1 {
+		t.Errorf("the board got %d approvals, want the one of the first run", n)
+	}
+
+	if err := os.Remove(held); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Wait(); err != nil {
+		t.Errorf("the first run: %v", err)
+	}
+	// The lock is free again, though its file is still there.
+	if out, code := runScript(t, board.addr, env...); code != 0 {
+		t.Errorf("a run after the first: exit %d, want 0\n%s", code, out)
+	}
+}
+
+// The lock goes away with the run that holds it, also when that run is killed
+// and leaves the program it started behind.
+func TestEnrolmentScript_AttestedPathLockEndsWithTheRun(t *testing.T) {
+	board := fakeAttestedBoard(t, attestedFault{})
+	env := append(board.env, "STRICT=1", "WORK="+t.TempDir())
+	first, held := heldRun(t, board, env)
+	if err := first.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = first.Wait()
+	if !exists(held) {
+		t.Fatal("the program of the killed run is gone too")
+	}
+	out, code := runScript(t, board.addr, env...)
+	if code != 0 {
+		t.Errorf("exit %d, want 0\n%s", code, out)
+	}
+	checkAttestedOutput(t, out, []string{"OK step endorse", "OK step enroll"}, []string{"another run holds"})
 }
 
 // The account key goes into no directory others can reach.
