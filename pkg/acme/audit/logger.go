@@ -109,6 +109,11 @@ type rotatingFile struct {
 	// unsynced are the directories that hold an entry made since the last
 	// successful Sync.
 	unsynced []string
+
+	// openFile and syncDir reach the file system: os.OpenFile and the
+	// function syncDir, unless a test lets them fail.
+	openFile func(name string, flag int, perm os.FileMode) (*os.File, error)
+	syncDir  func(dir string) error
 }
 
 // Write appends p, after a rotation when p would exceed the size limit.
@@ -160,7 +165,7 @@ func (r *rotatingFile) Sync() error {
 		return fmt.Errorf("%s was deleted: %w", r.rotation.Filename, os.ErrNotExist)
 	}
 	for len(r.unsynced) > 0 {
-		if err := syncDir(r.unsynced[0]); err != nil {
+		if err := r.syncDir(r.unsynced[0]); err != nil {
 			return fmt.Errorf("sync log directory: %w", err)
 		}
 		r.unsynced = r.unsynced[1:]
@@ -182,13 +187,13 @@ func (r *rotatingFile) Close() error {
 // none.
 func (r *rotatingFile) open() error {
 	path := filepath.Clean(r.rotation.Filename)
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
+	file, err := r.openFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
 	if errors.Is(err, os.ErrNotExist) {
 		if err := r.makeDir(filepath.Dir(path)); err != nil {
 			return err
 		}
 		r.changed(filepath.Dir(path))
-		file, err = os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		file, err = r.openFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	}
 	if err != nil {
 		return err
@@ -266,6 +271,12 @@ type FileAuditLogger struct {
 
 // NewFileAuditLogger creates a new file-based audit logger
 func NewFileAuditLogger(config *Config) (AuditLogger, error) {
+	return newFileAuditLogger(config, &rotatingFile{openFile: os.OpenFile, syncDir: syncDir})
+}
+
+// newFileAuditLogger creates a file-based audit logger that writes to writer,
+// which it points at the log file of config.
+func newFileAuditLogger(config *Config, writer *rotatingFile) (AuditLogger, error) {
 	if config == nil {
 		return nil, caerrors.MalformedError("audit: config cannot be nil")
 	}
@@ -286,14 +297,14 @@ func NewFileAuditLogger(config *Config) (AuditLogger, error) {
 	config.LogPath = absLogPath
 
 	// Configure lumberjack for log rotation
-	writer := &rotatingFile{rotation: &lumberjack.Logger{
+	writer.rotation = &lumberjack.Logger{
 		Filename:   config.LogPath,
 		MaxSize:    config.MaxSizeMB,
 		MaxAge:     config.MaxAgeDays,
 		MaxBackups: config.MaxBackups,
 		Compress:   config.Compress,
 		LocalTime:  false, // Use UTC
-	}}
+	}
 
 	// Ensure the log directory exists
 	if err := writer.makeDir(filepath.Dir(config.LogPath)); err != nil {
@@ -304,7 +315,7 @@ func NewFileAuditLogger(config *Config) (AuditLogger, error) {
 	if err := writer.open(); err != nil {
 		return nil, caerrors.StorageFailureError("failed to create audit log file: %v", err)
 	}
-	torn := endsMidRecord(config.LogPath, writer.size)
+	torn := writer.endsMidRecord()
 	if err := writer.Close(); err != nil {
 		return nil, caerrors.StorageFailureError("failed to close audit log file after creation: %v", err)
 	}
@@ -603,20 +614,20 @@ func (l *FileAuditLogger) writeEventLocked(event *AuditEvent) error {
 	return nil
 }
 
-// endsMidRecord reports whether the last record of the log at path, which is
-// size bytes long, has no end, as a process that stopped during a write leaves
-// it. A log whose end cannot be read counts as one: a process may be allowed
-// only to append, and an empty line in the log is no record.
-func endsMidRecord(path string, size int64) bool {
-	if size == 0 {
+// endsMidRecord reports whether the last record of the file open has just
+// opened has no end, as a process that stopped during a write leaves it. A log
+// whose end cannot be read counts as one: a process may be allowed only to
+// append, and an empty line in the log is no record.
+func (r *rotatingFile) endsMidRecord() bool {
+	if r.size == 0 {
 		return false
 	}
-	f, err := os.Open(filepath.Clean(path))
+	f, err := r.openFile(filepath.Clean(r.rotation.Filename), os.O_RDONLY, 0)
 	if err != nil {
 		return true
 	}
 	last := make([]byte, 1)
-	_, err = f.ReadAt(last, size-1)
+	_, err = f.ReadAt(last, r.size-1)
 	return errors.Join(err, f.Close()) != nil || last[0] != '\n'
 }
 

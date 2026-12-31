@@ -401,74 +401,62 @@ func TestLogAcknowledged_FileReplacedBeforeTheSync(t *testing.T) {
 	})
 }
 
-// skipAsRoot skips a test that needs a permission to be refused.
-func skipAsRoot(t *testing.T) {
+// openLogger returns a logger on the file at path, with files of 1 MB, that
+// reaches the file system through writer.
+func openLogger(t *testing.T, path string, writer *rotatingFile) AuditLogger {
 	t.Helper()
-	if os.Geteuid() == 0 {
-		t.Skip("root is not refused by file permissions")
-	}
-}
-
-// openLogger returns a logger on the file at path, with files of 1 MB.
-func openLogger(t *testing.T, path string) AuditLogger {
-	t.Helper()
-	logger, err := NewFileAuditLogger(&Config{Enabled: true, LogPath: path, MaxSizeMB: 1, FlushIntervalSeconds: 3600})
+	logger, err := newFileAuditLogger(&Config{Enabled: true, LogPath: path, MaxSizeMB: 1, FlushIntervalSeconds: 3600}, writer)
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, logger.Close()) })
 	return logger
 }
 
 // TestLogAcknowledged_SyncsTheDirectory: an event in a file that is new in its
-// directory is acknowledged only once the directory is synced. A directory
-// that cannot be read cannot be opened for that.
+// directory is acknowledged only once the directory is synced.
 func TestLogAcknowledged_SyncsTheDirectory(t *testing.T) {
-	skipAsRoot(t)
-	const unreadable, readable = 0o300, 0o700
-	chmod := func(t *testing.T, dir string, mode os.FileMode) {
-		t.Helper()
-		require.NoError(t, os.Chmod(dir, mode))
+	// refusing returns a writer that cannot sync dir while *refused is set.
+	refusing := func(dir string, refused *bool) *rotatingFile {
+		return &rotatingFile{openFile: os.OpenFile, syncDir: func(synced string) error {
+			if *refused && synced == dir {
+				return os.ErrPermission
+			}
+			return syncDir(synced)
+		}}
 	}
-	logDir := func(t *testing.T) string {
+	// refusedUntilSynced expects a refusal for the log at path, and none once
+	// dir can be synced.
+	refusedUntilSynced := func(t *testing.T, path, dir string) {
 		t.Helper()
-		dir := filepath.Join(t.TempDir(), "logs")
-		require.NoError(t, os.Mkdir(dir, readable))
-		t.Cleanup(func() { chmod(t, dir, readable) })
-		return dir
-	}
-	// refusedUntilReadable expects a refusal, and none once dir can be synced.
-	refusedUntilReadable := func(t *testing.T, logger AuditLogger, dir string) {
-		t.Helper()
+		refused := true
+		logger := openLogger(t, path, refusing(dir, &refused))
 		require.ErrorContains(t, LogAcknowledged(context.Background(), logger, ackEvent("a")), "sync log directory")
 		require.Error(t, LogAcknowledged(context.Background(), logger, ackEvent("a")), "the directory is still not synced")
-		chmod(t, dir, readable)
+		refused = false
 		require.NoError(t, LogAcknowledged(context.Background(), logger, ackEvent("a")))
-		chmod(t, dir, unreadable)
+		refused = true
 		require.NoError(t, LogAcknowledged(context.Background(), logger, ackEvent("a")), "no entry is new")
 	}
 
 	t.Run("new file", func(t *testing.T) {
-		dir := logDir(t)
-		chmod(t, dir, unreadable)
-		refusedUntilReadable(t, openLogger(t, filepath.Join(dir, "audit.log")), dir)
+		dir := t.TempDir()
+		refusedUntilSynced(t, filepath.Join(dir, "audit.log"), dir)
 	})
 
 	t.Run("new directory", func(t *testing.T) {
-		dir := logDir(t)
-		chmod(t, dir, unreadable)
-		refusedUntilReadable(t, openLogger(t, filepath.Join(dir, "a", "b", "audit.log")), dir)
+		dir := t.TempDir()
+		refusedUntilSynced(t, filepath.Join(dir, "a", "b", "audit.log"), dir)
 	})
 
 	t.Run("rotated file", func(t *testing.T) {
-		dir := logDir(t)
-		path := filepath.Join(dir, "audit.log")
-		logger := openLogger(t, path)
+		dir, refused := t.TempDir(), false
+		logger := openLogger(t, filepath.Join(dir, "audit.log"), refusing(dir, &refused))
 		require.NoError(t, LogAcknowledged(context.Background(), logger, ackEvent("a")))
 		large := ackEvent("large")
 		large.Details = map[string]interface{}{"padding": strings.Repeat("x", 1<<20-1024)}
 		require.NoError(t, LogAcknowledged(context.Background(), logger, large))
-		chmod(t, dir, unreadable)
+		refused = true
 		require.ErrorContains(t, LogAcknowledged(context.Background(), logger, large), "sync log directory")
-		chmod(t, dir, readable)
+		refused = false
 		require.NoError(t, LogAcknowledged(context.Background(), logger, ackEvent("a")))
 		entries, err := os.ReadDir(dir)
 		require.NoError(t, err)
@@ -476,18 +464,38 @@ func TestLogAcknowledged_SyncsTheDirectory(t *testing.T) {
 	})
 
 	t.Run("existing file", func(t *testing.T) {
-		dir := logDir(t)
+		dir, refused := t.TempDir(), true
 		path := filepath.Join(dir, "audit.log")
 		require.NoError(t, os.WriteFile(path, nil, 0o600))
-		chmod(t, dir, unreadable)
-		require.NoError(t, LogAcknowledged(context.Background(), openLogger(t, path), ackEvent("a")))
+		require.NoError(t, LogAcknowledged(context.Background(), openLogger(t, path, refusing(dir, &refused)), ackEvent("a")))
+	})
+
+	t.Run("directory gone", func(t *testing.T) {
+		// Without a stand-in: the logger opens the directory to sync it.
+		dir := filepath.Join(t.TempDir(), "logs")
+		logger, err := NewFileAuditLogger(&Config{Enabled: true, LogPath: filepath.Join(dir, "audit.log"), FlushIntervalSeconds: 3600})
+		require.NoError(t, err)
+		t.Cleanup(func() { assert.NoError(t, logger.Close()) })
+		file, ok := logger.(*FileAuditLogger)
+		require.True(t, ok)
+		file.mu.Lock()
+		writer, ok := file.writer.(*rotatingFile)
+		file.writer = &replacedDisk{rotatingFile: writer, change: func(string) error { return os.Rename(dir, dir+".1") }}
+		file.mu.Unlock()
+		require.True(t, ok)
+		require.ErrorContains(t, LogAcknowledged(context.Background(), logger, ackEvent("a")), "sync log directory")
 	})
 }
 
-// TestLogAcknowledged_AppendOnlyFile: a log the process may write and not read
-// opens, and its first record begins a line of its own.
+// TestLogAcknowledged_AppendOnlyFile: a log the process may append to and not
+// read opens, and its first record begins a line of its own.
 func TestLogAcknowledged_AppendOnlyFile(t *testing.T) {
-	skipAsRoot(t)
+	appendOnly := func(name string, flag int, perm os.FileMode) (*os.File, error) {
+		if flag&os.O_WRONLY == 0 || flag&os.O_APPEND == 0 {
+			return nil, &os.PathError{Op: "open", Path: name, Err: os.ErrPermission}
+		}
+		return os.OpenFile(filepath.Clean(name), flag, perm)
+	}
 	for name, tc := range map[string]struct{ content, before string }{
 		"empty":      {"", ""},
 		"whole line": {"{}\n", "{}\n\n"},
@@ -496,13 +504,11 @@ func TestLogAcknowledged_AppendOnlyFile(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "audit.log")
 			require.NoError(t, os.WriteFile(path, []byte(tc.content), 0o600))
-			require.NoError(t, os.Chmod(path, 0o200))
-			logger := openLogger(t, path)
+			logger := openLogger(t, path, &rotatingFile{openFile: appendOnly, syncDir: syncDir})
 
 			require.NoError(t, LogAcknowledged(context.Background(), logger, ackEvent("account:2")))
 			require.NoError(t, logger.Flush())
 
-			require.NoError(t, os.Chmod(path, 0o600))
 			data, err := os.ReadFile(filepath.Clean(path))
 			require.NoError(t, err)
 			record, found := strings.CutPrefix(string(data), tc.before)
