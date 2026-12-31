@@ -108,7 +108,12 @@ the routes make today, per scope:
   system-tenant caller holding every permission is refused tenant-b's root
   CA, intermediate CAs, inspection authority and EABs, and reads Tenant not
   found; tenant-b's administrator is admitted; a tenant-a caller holding
-  every permission is refused tenant-b's. The first authority of a new
+  every permission is refused tenant-b's; tenant-b's principal whose
+  one permission is `acme_eab:create` makes a binding in tenant-b, gets its MAC
+  key in that answer and in no other, and is refused every other verb and every
+  other tenant; and a tenant-b principal without it is refused. What
+  tenant-b's record shows of its authorities to a system-tenant caller is
+  pending the project owner's decision, and that read stays as it is. The first authority of a new
   tenant is created by that tenant's administrator.
 
 The follow-up covers both callers of `auth.AdmitTenant`, not the ACME
