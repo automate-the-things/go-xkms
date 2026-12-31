@@ -16,9 +16,11 @@
 package server
 
 import (
+	"log/slog"
 	"net"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -27,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/certstore"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/datastore"
+	"github.com/jeremyhahn/go-xkms/pkg/embeddednode"
 	sshrecords "github.com/jeremyhahn/go-xkms/pkg/ssh/records"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
@@ -133,16 +136,10 @@ func TestClusteredDatabases_StartRefusesALocalDatabaseNothingOpens(t *testing.T)
 
 	server, err := newServerWithCleanup(t, cfg)
 	require.NoError(t, err)
-	callCtx, err := server.qrdbNode.ServiceContext(t.Context())
-	require.NoError(t, err)
-	want := map[string]string{sshrecords.DatabaseName: "pebble", "one-member": "file"}
-	for name, backend := range want {
-		_, err = server.Datastore().Client().Database().CreateDatabase(callCtx,
-			qrdbtransport.CreateDatabaseRequest{Name: name, Backend: backend})
-		require.NoError(t, err)
-	}
 	require.NoError(t, server.Shutdown())
 	xkms.Reset()
+	want := map[string]string{sshrecords.DatabaseName: "pebble", "one-member": "file"}
+	recordDatabasesOffline(t, cfg, want)
 
 	_, err = newServerWithCleanup(t, cfg)
 	var refused *ErrStorageCreate
@@ -158,6 +155,63 @@ func TestClusteredDatabases_StartRefusesALocalDatabaseNothingOpens(t *testing.T)
 	assert.Equal(t, want, got)
 	for name := range want {
 		assert.ErrorContains(t, err, name)
+	}
+}
+
+// TestClusteredDatabases_ADatabaseCreatedWhileRunningIsServedAfterARestart
+// opens a new database on a running member whose engine is a local one: it is
+// recorded on Raft, and the member starts again and serves it.
+func TestClusteredDatabases_ADatabaseCreatedWhileRunningIsServedAfterARestart(t *testing.T) {
+	xkms.Reset()
+	t.Cleanup(xkms.Reset)
+	cfg := qrdbBarrierConfig(t)
+	cfg.Datastore.Engine = "pebble"
+	cfg.Barrier = config.BarrierConfig{}
+	cfg.Cluster = singleMemberCluster(t)
+
+	server, err := newServerWithCleanup(t, cfg)
+	require.NoError(t, err)
+	kv, err := server.Datastore().DatabaseKVStore(t.Context(), "while-running")
+	require.NoError(t, err)
+	require.NoError(t, kv.Put(t.Context(), "kept", []byte("over the restart")))
+	callCtx, err := server.qrdbNode.ServiceContext(t.Context())
+	require.NoError(t, err)
+	info, err := server.Datastore().Client().Database().GetDatabase(callCtx, "while-running")
+	require.NoError(t, err)
+	assert.Equal(t, "raft", info.Backend)
+	require.NoError(t, server.Shutdown())
+	xkms.Reset()
+
+	server, err = newServerWithCleanup(t, cfg)
+	require.NoError(t, err)
+	kv, err = server.Datastore().DatabaseKVStore(t.Context(), "while-running")
+	require.NoError(t, err)
+	got, err := kv.Get(t.Context(), "kept")
+	require.NoError(t, err)
+	assert.Equal(t, []byte("over the restart"), got)
+}
+
+// recordDatabasesOffline records databases, name to backend, in the data
+// directory of a stopped member: it opens the member's node without xkmsd and
+// creates them through go-qrdb's own client, past pkg/datastore.
+func recordDatabasesOffline(t *testing.T, cfg *config.Config, databases map[string]string) {
+	t.Helper()
+	s := &Server{config: cfg, logger: slog.Default(), ctx: t.Context()}
+	qcfg := s.buildXKMSQRDBConfig()
+	qcfg.Protocols = qrdbsdk.DaemonConfig{}.Protocols
+	res, err := embeddednode.NewNode(t.Context(), &embeddednode.NodeOptions{
+		QRDB: qcfg, Cluster: s.nodeClusterOptions(), Logger: s.logger,
+	})
+	require.NoError(t, err)
+	defer func() { require.NoError(t, res.Node.Close()) }()
+	s.qrdbNode, s.qrdbClient = res.Node, res.Node.Client()
+	require.NoError(t, s.waitForClusterLeader())
+	callCtx, err := res.Node.ServiceContext(t.Context())
+	require.NoError(t, err)
+	for name, backend := range databases {
+		_, err = s.qrdbClient.Database().CreateDatabase(callCtx,
+			qrdbtransport.CreateDatabaseRequest{Name: name, Backend: backend})
+		require.NoError(t, err)
 	}
 }
 

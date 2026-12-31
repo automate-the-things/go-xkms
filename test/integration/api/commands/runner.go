@@ -268,11 +268,13 @@ func (r *TestRunner) commandError(ctx context.Context, limit time.Duration, args
 	return err
 }
 
-// secretFlags are the CLI flags whose values are credentials; verbose logs
-// show the flag name and a placeholder instead of the value.
+// secretFlags are the CLI flags whose values are credentials or secrets the
+// suite stores; verbose logs and the error of a command that was ended show
+// the flag name and a placeholder instead of the value.
 var secretFlags = []string{
 	"--token", "--password", "--pin", "--so-pin", "--secret",
 	"--new-pin", "--current-pin", "--passphrase", "--recovery-code",
+	"--credential-hex", "--access-token", "--value",
 }
 
 // redactArgs returns a copy of args with every credential flag value
@@ -572,6 +574,9 @@ func (r *TestRunner) RunAllCommandsForProtocol(t *testing.T, protocol ProtocolTy
 	}
 	if err := seedTLSPeerCSR(workDir); err != nil {
 		t.Fatalf("seed tls-peer request: %v", err)
+	}
+	if err := seedDocumentSigningCSR(workDir); err != nil {
+		t.Fatalf("seed document-signing request: %v", err)
 	}
 	if err := SeedAdminCertificate(workDir); err != nil {
 		t.Fatalf("seed admin certificate: %v", err)
