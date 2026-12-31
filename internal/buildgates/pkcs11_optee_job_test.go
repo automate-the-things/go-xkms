@@ -120,11 +120,7 @@ func TestPKCS11OPTEE_PathsSelectTheJob(t *testing.T) {
 		{"a diff that could not be read", "pull_request", nil, "true"},
 		{"a push to main", "push", nil, "true"},
 		{"the nightly run", "schedule", nil, "true"},
-		{"a dispatch", "workflow_dispatch", nil, "true"},
-		{"a merge group with the backend", "merge_group", []string{"README.md", "pkg/backend/pkcs11/session_pool.go"}, "true"},
-		{"a merge group with the workflow", "merge_group", []string{".github/workflows/ci.yml"}, "true"},
-		{"a merge group with neither", "merge_group", []string{"pkg/backend/tpm2/tpm2.go", "docs/SPEC.md"}, "false"},
-		{"a merge group whose diff could not be read", "merge_group", nil, "true"},
+		{"a merge group", "merge_group", []string{"pkg/backend/pkcs11/session_pool.go"}, "false"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cmd := exec.Command(filepath.Join(repoRoot, opteeSelect), tc.event) // #nosec G204 -- a fixed script and test values
@@ -158,68 +154,6 @@ func TestPKCS11OPTEE_PathsSelectTheJob(t *testing.T) {
 	}
 	if want := "needs.preflight.outputs.pkcs11_optee != 'false'"; !strings.Contains(condition(j.If), want) {
 		t.Errorf("job %s's if: is %q, want it to hold %q", opteeJob, condition(j.If), want)
-	}
-}
-
-// TestPKCS11OPTEE_MergeGroupReadsEveryQueuedFile runs preflight's diff step in
-// the one-commit checkout of a merge group. The entry under test changes one
-// file and is queued behind another entry, which changes one too.
-func TestPKCS11OPTEE_MergeGroupReadsEveryQueuedFile(t *testing.T) {
-	const backend, other = "pkg/backend/pkcs11/session_pool.go", "pkg/backend/tpm2/tpm2.go"
-	wf := readCI(t)
-	_, run, stepEnv := stepWithScript(t, wf, scheduleGuardJob, "pkcs11_optee=")
-	if got, want := stepEnv["MQ_BASE_REF"], "${{ github.event.merge_group.base_ref }}"; got != want {
-		t.Errorf("the diff step's MQ_BASE_REF is %q, want %q", got, want)
-	}
-	for _, tc := range []struct {
-		name, ahead, own, baseRef string
-		want                      string
-	}{
-		{"the entry changes the backend", other, backend, "refs/heads/main", "true"},
-		{"the entry ahead changes the backend", backend, "docs/x.md", "refs/heads/main", "true"},
-		{"no entry changes the backend", other, "docs/x.md", "refs/heads/main", "false"},
-		{"the payload names no branch", other, "docs/x.md", "", "true"},
-		{"the branch cannot be fetched", other, "docs/x.md", "refs/heads/gone", "true"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			origin := t.TempDir()
-			gitIn(t, origin, "init", "-q", "-b", "main")
-			script := opteeRepoFile(t, opteeSelect)
-			commit := func(name, body string, mode os.FileMode) {
-				path := filepath.Join(origin, name)
-				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(path, []byte(body), mode); err != nil {
-					t.Fatal(err)
-				}
-				gitIn(t, origin, "add", "-A")
-				gitIn(t, origin, "commit", "-q", "-m", name)
-			}
-			commit(opteeSelect, script, 0o700)
-			gitIn(t, origin, "checkout", "-q", "-b", "queue")
-			commit(tc.ahead, "ahead\n", 0o600)
-			commit(tc.own, "own\n", 0o600)
-
-			checkout := filepath.Join(t.TempDir(), "checkout")
-			gitIn(t, origin, "clone", "-q", "--depth=1", "--branch=queue", "file://"+origin, checkout)
-			if n := gitIn(t, checkout, "rev-list", "--count", "HEAD"); n != "1" {
-				t.Fatalf("the checkout holds %s commits, want 1", n)
-			}
-			output := filepath.Join(t.TempDir(), "output")
-			env := map[string]string{
-				"EVENT": "merge_group", "MERGE_QUEUE": "true", "MQ_BASE_REF": tc.baseRef, "READ_TOKEN": "x",
-				"PUSH_SHA": gitIn(t, checkout, "rev-parse", "HEAD"), "GITHUB_SERVER_URL": "https://github.com",
-				"GITHUB_OUTPUT": output, "CI_FULL_TIER": "true",
-			}
-			out, err := runStep(t, checkout, run, env)
-			if err != nil {
-				t.Fatalf("%v\n%s", err, out)
-			}
-			if got, _ := stepOutput(t, output, "pkcs11_optee"); got != tc.want {
-				t.Errorf("pkcs11_optee=%q, want %q:\n%s", got, tc.want, out)
-			}
-		})
 	}
 }
 

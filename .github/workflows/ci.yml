@@ -1775,7 +1775,6 @@ jobs:
           BEFORE: ${{ github.event.before }}   # v1.87.0
           PUSH_SHA: ${{ github.sha }}   # v1.87.0
           READ_TOKEN: ${{ github.token }}   # v1.87.0: contents: read, for the one fetch below
-          MQ_BASE_REF: ${{ github.event.merge_group.base_ref }}   # CUSTOMIZE (go-xkms #3841): the branch the queue merges into
         run: |
           # v1.30: lint_gates is false only on a PR whose changed files all
           # miss LINT_GATES_PATTERN; any doubt runs the job.
@@ -1911,22 +1910,6 @@ jobs:
           names=
           if [ "$EVENT" = pull_request ]; then
             names=$(git diff --name-only --no-renames "$BASE...$HEAD") || names=
-          elif [ "$EVENT" = merge_group ] && [ -n "${MQ_BASE_REF:-}" ]; then
-            # CUSTOMIZE (#3841): a short pull request run boots no machine, so
-            # the group's run is the change's first. The names are the whole
-            # difference from the branch the queue merges into: the group's own
-            # files and those of each entry queued ahead of it. The payload's
-            # base_sha may be the entry ahead, which would leave its files
-            # out. The checkout holds one commit, so the branch is fetched
-            # here as the docs-only push's previous commit is; a failed fetch
-            # gives no names.
-            auth=$(printf 'x-access-token:%s' "${READ_TOKEN:-}" | base64 -w0)
-            echo "::add-mask::$auth"
-            if GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL:-}/.extraheader" \
-               GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
-               timeout 120 git fetch -q --no-tags --depth=1 origin "$MQ_BASE_REF"; then
-              names=$(git diff --name-only --no-renames FETCH_HEAD "$PUSH_SHA") || names=
-            fi
           fi
           pkcs11_optee=$(printf '%s\n' "$names" | scripts/pkcs11-optee-selected.sh "$EVENT") || pkcs11_optee=true
           echo "OP-TEE machine selected: $pkcs11_optee"
@@ -6811,17 +6794,15 @@ jobs:
   # go-enclave's fixture image (OPTEE_FIXTURE_IMAGE in scripts/tool-pins.sh,
   # pinned by digest); no job of ours builds them. The runner cross-compiles
   # the test program and the container boots the machine and runs it there.
-  # Paths tier: CI Gate checks it as `paths`. It runs in a merge group that
+  # Paths tier: CI Gate checks it as `paths`. It runs for a pull request that
   # changes the backend, the suite or the job (preflight's `pkcs11_optee`,
-  # scripts/pkcs11-optee-selected.sh), on every push to main that changes more
-  # than documentation, nightly and on a dispatch.
-  # CUSTOMIZE (#3841): not on a short pull request run; the merge queue runs
-  # it. With ci:full, or without the merge queue, a pull request runs it by
-  # the same paths.
+  # scripts/pkcs11-optee-selected.sh), on every push to main and nightly. A
+  # merge group boots no machine: the pull request's run proved the change and
+  # the push to main repeats it.
   pkcs11-optee:
     name: PKCS#11 on OP-TEE (emulated Armv8-A)
     runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'bigdisk' }}   # hosted: apt-get installs the arm64 toolchain, and the image needs Docker and about 40 GB
-    if: ${{ needs.preflight.outputs.verdict == 'run' && !github.event.pull_request.draft && needs.preflight.outputs.docs_push != 'true' && needs.preflight.outputs.pkcs11_optee != 'false' && (github.event_name != 'pull_request' || vars.CI_MERGE_QUEUE != 'true' || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
+    if: ${{ needs.preflight.outputs.verdict == 'run' && !github.event.pull_request.draft && needs.preflight.outputs.docs_push != 'true' && needs.preflight.outputs.pkcs11_optee != 'false' }}
     needs: [preflight]
     permissions:
       contents: read
@@ -7132,11 +7113,10 @@ jobs:
           # CUSTOMIZE (#3841): queue_runs <job>: 0 for a job whose if: leaves a
           # short pull request run out. The first line's jobs carry the #3841
           # term, the second's the full tier. A merge_group run runs each and
-          # fails on its skip (internal/buildgates/short_pr_gate_test.go);
-          # pkcs11-optee may skip there on preflight's answer false alone.
+          # fails on its skip (internal/buildgates/short_pr_gate_test.go).
           queue_runs() {
             case "$1" in
-              coverage|coverage-total|lint-gates|static-analysis|pkcs11-optee) return 0;;
+              coverage|coverage-total|lint-gates|static-analysis) return 0;;
               integration-images|integration|nested-module-test|build-raft|hsm-device) return 0;;
             esac
             return 1

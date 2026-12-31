@@ -4,10 +4,9 @@
 > Scope: the test jobs of `.github/workflows/ci.yml` by event, with the suites that `nightly.yml` and `scans.yml` add.
 
 A pull request gets a short answer. The merge queue runs every job and every
-test, once, on the commit that lands on `main`. One job there depends on the
-files that change: `pkcs11-optee`. `CI Gate` is the required check of both
-events. The merge queue never skips a job because a pull request
-run passed it.
+test, once, on the commit that lands on `main`, with one exception:
+`pkcs11-optee`. `CI Gate` is the required check of both events. The merge queue
+skips no other job because a pull request run passed it.
 
 ## Suites by event
 
@@ -33,7 +32,7 @@ run passed it.
 | Docker integration suites | `integration-images`, `integration` | No | Yes | Yes | Yes | Yes, in `ci.yml` and `nightly.yml` |
 | Raft tag builds and tests | `build-raft` | No | Yes | Yes | Yes | Yes |
 | HSM device node build, enclave provider tests with swtpm, PKCS#11 loader layout tests | `hsm-device` | No | Yes | Yes | Yes | Yes |
-| PKCS#11 backend on OP-TEE's token, on an emulated machine | `pkcs11-optee` | No | When its files change | When its files change | Yes | Yes |
+| PKCS#11 backend on OP-TEE's token, on an emulated machine | `pkcs11-optee` | When its files change | When its files change | No | Yes | Yes |
 | Secret scan of the diff | `gitleaks` | Yes | Yes | Yes | No | No |
 | `govulncheck` | `image` | When a `go.mod` or `go.sum` changes | When a `go.mod` or `go.sum` changes | No | No | Yes, in `scans.yml` |
 | Soak | `soak` | No | No | No | No | Yes |
@@ -50,14 +49,14 @@ A pull request also skips the jobs its files cannot affect:
 - A draft runs `preflight` alone. Without the merge queue, `CI Gate` also runs
   and fails, so that a draft cannot merge.
 
-These rules apply to pull requests alone. The merge group runs its column for
-every change.
+These rules apply to pull requests alone. The merge group runs its column in
+full for every change.
 
-`scripts/pkcs11-optee-selected.sh` lists the files that select `pkcs11-optee`:
-the PKCS#11 backend, the OP-TEE suite and its scripts, the `Makefile` and
-`ci.yml`. In a merge group the script reads the whole difference from `main`,
-with the changes queued ahead of the group. When the difference cannot be read,
-the job runs.
+`pkcs11-optee` boots an emulated machine from a large image. It runs on a pull
+request that changes one of its files, short or not, and again on the push to
+`main`. A merge group does not run it. The
+[plan of the job](../plans/4147.md) gives the reason.
+`scripts/pkcs11-optee-selected.sh` lists the files that select it.
 
 The "Push to `main`" column is for a push that changes code. A push to `main`
 that changes only documentation starts no build job and no test job. It runs
@@ -136,8 +135,8 @@ expected name. It does not cover the suites outside the `coverage` job: the
    not start a run.
 
 The new run has the jobs of the merge group. The integration jobs also need a
-changed file that matches the integration paths, and `pkcs11-optee` needs a
-changed file from its own list.
+changed file that matches the integration paths. `pkcs11-optee` also runs when
+one of its files changes.
 
 To run one suite without the label, use its make target. See
 [Testing: Engineering](engineering.md).
