@@ -329,6 +329,29 @@ func TestNewSigner_Refuses(t *testing.T) {
 
 // TestMalformedKey checks that signing and verification refuse a public key
 // that is nil, of a wrong length or not a point, and do not panic on it.
+func TestNewSigner_RefusesNilOfAType(t *testing.T) {
+	tests := map[string]struct {
+		handle crypto.Signer
+		name   cryptoagility.Name
+	}{
+		"ECDSA":          {(*ecdsa.PrivateKey)(nil), nameES256},
+		"RSA":            {(*rsa.PrivateKey)(nil), nameRS256},
+		"Ed25519":        {ed25519.PrivateKey(nil), nameEd25519},
+		"ML-DSA":         {(*mldsa.PrivateKey)(nil), nameMLDSA65},
+		"backend ML-DSA": {(*quantum.MLDSAPrivateKey)(nil), nameMLDSA65},
+		"backend handle": {(*fixedSigner)(nil), nameRS256},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			var signer *Signer
+			var err error
+			require.NotPanics(t, func() { signer, err = NewSigner(tt.handle, signOptions(tt.name)) })
+			require.ErrorIs(t, err, ErrUnsupportedKey)
+			assert.Nil(t, signer)
+		})
+	}
+}
+
 func TestMalformedKey(t *testing.T) {
 	offCurve := ecdsa.PublicKey(ecdsaPoint{Curve: elliptic.P256(), X: big.NewInt(1), Y: big.NewInt(1)})
 	onlyX := ecdsa.PublicKey(ecdsaPoint{Curve: elliptic.P256(), X: big.NewInt(1)})

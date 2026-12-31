@@ -17,6 +17,7 @@ import (
 	"crypto"
 	"crypto/rand"
 	"encoding/json"
+	"reflect"
 	"strconv"
 	"time"
 
@@ -56,7 +57,7 @@ type Signer struct {
 // algorithm the key or its backend does not sign with is ErrAlgorithm, one
 // outside a policy cryptoagility.ErrNoAllowedAlgorithm.
 func NewSigner(handle crypto.Signer, opts SignOptions) (*Signer, error) {
-	if handle == nil {
+	if isNil(handle) {
 		return nil, &errs.Detail{Err: ErrUnsupportedKey, Detail: "no signer"}
 	}
 	publicKey, err := standardKey(handle.Public())
@@ -74,6 +75,19 @@ func NewSigner(handle crypto.Signer, opts SignOptions) (*Signer, error) {
 		return nil, err
 	}
 	return &Signer{handle: handle, publicKey: publicKey, name: opts.Algorithm, algorithm: alg, keyID: opts.KeyID}, nil
+}
+
+// isNil reports a handle that is nil, or that holds the nil value of its
+// type, such as a nil *ecdsa.PrivateKey: its methods may panic.
+func isNil(handle crypto.Signer) bool {
+	if handle == nil {
+		return true
+	}
+	switch value := reflect.ValueOf(handle); value.Kind() {
+	case reflect.Pointer, reflect.Slice, reflect.Map, reflect.Func, reflect.Chan:
+		return value.IsNil()
+	}
+	return false
 }
 
 // backendSigns is false for a handle that says its backend fixes another
