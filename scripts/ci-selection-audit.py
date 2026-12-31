@@ -10,6 +10,9 @@ found nothing. This script runs the same audit with a prefix for each:
   --full-job       the job whose log names the failed packages
   --selection-job  the pull request job that records `ci-scope`
 
+The unit tests of the module sdk/go have a job of their own in a full run
+(SDK_JOB); its failed packages are read as well.
+
 It reads the jobs of a run more strictly than the template does. A run that
 has no job of the name, and a job that selected packages but recorded no
 `ci-scope`, are errors (exit 2), so a renamed job cannot turn the audit into
@@ -30,6 +33,10 @@ A pull request run counts like this:
     alone): none;
   - preflight held it (a draft, a hold label): the run before it, of the same
     revision, counts.
+
+The sdk/go suite runs whole or not at all, and not only for a selected package
+of sdk/go. Whether a run had it is read from the selection, or from the log of
+the job that ran it.
 
 A pull request whose selection cannot be read is incomplete: it is named, the
 audit ends with 2, and a failed package that no other pull request of the
@@ -52,6 +59,13 @@ UNHELD_JOB = "Devcontainer lint ["
 TEST_STEP = "Unit tests of the touched packages"
 # The job the merge queue requires.
 GATE_JOB = "CI Gate"
+# The job of a full run that runs the unit tests of sdk/go, and the directory.
+SDK_JOB = "Nested Module Tests ("
+SDK_DIR = "sdk/go"
+# What `make test-sdk-go` prints first: a short run had the suite.
+SDK_RAN = "Testing Go SDK package"
+# What scripts/nested-module-scope.sh prints when SDK_JOB leaves the suite out.
+SDK_LEFT_OUT = "skipped on this pull request"
 
 
 def load_template():
@@ -81,14 +95,20 @@ def named(jobs, prefix, run_id):
     return found
 
 
+def job_log(api, repo, job):
+    return api.get(f"/repos/{repo}/actions/jobs/{job['id']}/logs", raw=True)
+
+
 def full_failures(template, full_job):
-    """Replaces run_failures: the packages the full job reported failed."""
+    """Replaces run_failures: the packages the full job and SDK_JOB reported failed."""
     def run_failures(api, repo, run_id):
         failed = set()
-        for job in named(run_jobs(api, repo, run_id), full_job, run_id):
+        jobs = run_jobs(api, repo, run_id)
+        for job in named(jobs, full_job, run_id) + named(jobs, SDK_JOB, run_id):
+            if job["conclusion"] is None:
+                raise RuntimeError(f"run {run_id}: {job['name']!r} has not ended")
             if job["conclusion"] == "failure":
-                log = api.get(f"/repos/{repo}/actions/jobs/{job['id']}/logs", raw=True)
-                failed |= template.failed_packages(log)
+                failed |= template.failed_packages(job_log(api, repo, job))
         return failed
     return run_failures
 
@@ -96,11 +116,14 @@ def full_failures(template, full_job):
 class Selection:
     """What the run of one pull request tested."""
 
-    def __init__(self, pr, dirs):
+    def __init__(self, pr, dirs, sdk):
         self.pr = pr
         self.dirs = dirs   # package directories; None is every package
+        self.sdk = sdk     # did the sdk/go suite run? asked for one of its packages alone
 
     def covers(self, directory):
+        if directory == SDK_DIR or directory.startswith(SDK_DIR + "/"):
+            return self.sdk()
         return self.dirs is None or directory in self.dirs
 
 
@@ -122,21 +145,30 @@ class Reader:
         """The Selection of one run; None for a run that preflight held."""
         select = named(jobs, self.selection_job, run_id)[0]
 
+        def sdk_job():
+            return any(j["conclusion"] == "success" and SDK_LEFT_OUT not in job_log(api, repo, j)
+                       for j in named(jobs, SDK_JOB, run_id))
+
+        def sdk_step():
+            return SDK_RAN in job_log(api, repo, select) or sdk_job()
+
         if all(j["conclusion"] == "success" for j in named(jobs, self.full_job, run_id)):
-            return Selection(pr, None)
+            return Selection(pr, None, sdk_job)
         if select["conclusion"] == "skipped":
             if all(j["conclusion"] == "skipped" for j in named(jobs, UNHELD_JOB, run_id)):
                 return None
-            return Selection(pr, set())
+            return Selection(pr, set(), sdk_job)
         if "skipped" in (self.step(select, SELECT_STEP, run_id)["conclusion"],
                          self.step(select, TEST_STEP, run_id)["conclusion"]):
-            return Selection(pr, set())
+            return Selection(pr, set(), sdk_job)
         for note in api.get(f"/repos/{repo}/check-runs/{select['id']}/annotations?per_page=100"):
             if note.get("title") == "ci-scope":
                 scoped, dirs = self.template.selection_of(note.get("message", ""))
                 if not scoped or dirs == set():
-                    return Selection(pr, None)
-                return Selection(pr, dirs)
+                    return Selection(pr, None, lambda: True)
+                if any(d == SDK_DIR or d.startswith(SDK_DIR + "/") for d in dirs or ()):
+                    return Selection(pr, dirs, lambda: True)
+                return Selection(pr, dirs, sdk_step)
         raise RuntimeError(f"run {run_id}: {select['name']!r} recorded no ci-scope")
 
     def runs_before(self, api, repo, pr, before):
