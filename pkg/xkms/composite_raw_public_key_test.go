@@ -181,6 +181,49 @@ func TestComposite_ProviderReturnsRawPublicKey(t *testing.T) {
 // TestComposite_ProviderReturnsNoPublicKey checks that a provider value that
 // is neither a key with a public half nor a usable public key is refused, on
 // generate for each algorithm and on get.
+// TestComposite_HandleSignsOnlyWithTheKeyItShows rotates a key while a handle
+// to it is held. The handle still shows the old public key, so it refuses to
+// sign; the handle the rotation returned and one read afterwards sign.
+func TestComposite_HandleSignsOnlyWithTheKeyItShows(t *testing.T) {
+	ctx := context.Background()
+	digest := sha256.Sum256([]byte("signed by the key shown"))
+	provider := &rawPublicKeyBackend{MockBackend: backmocks.NewMockBackend()}
+	ks, err := xkms.New(&xkms.BackendConfig{Backend: provider, CertStorage: storagemocks.NewMockCertStorage()})
+	require.NoError(t, err)
+	attrs := &types.KeyAttributes{
+		CN:            "held-across-a-rotation",
+		KeyType:       backend.KEY_TYPE_SIGNING,
+		StoreType:     backend.STORE_SW,
+		KeyAlgorithm:  x509.ECDSA,
+		ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()},
+	}
+	requireSigns := func(key crypto.PrivateKey) {
+		t.Helper()
+		handle, ok := key.(opaque.OpaqueKey)
+		require.True(t, ok, "got %T", key)
+		sig, err := handle.Sign(rand.Reader, digest[:], crypto.SHA256)
+		require.NoError(t, err)
+		pub, ok := handle.Public().(*ecdsa.PublicKey)
+		require.True(t, ok, "got %T", handle.Public())
+		require.True(t, ecdsa.VerifyASN1(pub, digest[:], sig), "the signature verifies under the key shown")
+	}
+
+	old, err := ks.GenerateECDSA(ctx, attrs)
+	require.NoError(t, err)
+	requireSigns(old)
+
+	rotated, err := ks.RotateKey(ctx, attrs)
+	require.NoError(t, err)
+	sig, err := old.(opaque.OpaqueKey).Sign(rand.Reader, digest[:], crypto.SHA256)
+	require.ErrorIs(t, err, backend.ErrKeyNotFound)
+	require.Nil(t, sig)
+
+	requireSigns(rotated)
+	read, err := ks.GetKey(ctx, attrs)
+	require.NoError(t, err)
+	requireSigns(read)
+}
+
 func TestComposite_ProviderReturnsNoPublicKey(t *testing.T) {
 	values := map[string]crypto.PrivateKey{
 		"string":                 "a key",
