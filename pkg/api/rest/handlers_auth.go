@@ -517,6 +517,9 @@ func (s *Server) handlePIVLogin(w http.ResponseWriter, r *http.Request) {
 		if s.auditAuthDenyOrFail(w, r, user.Username, "auth.login.piv", "token mint failed") {
 			return
 		}
+		if redirectNotLeader(w, err) {
+			return
+		}
 		writeErrorWithMessage(w, ErrInternalError, "authentication failed", http.StatusInternalServerError)
 		return
 	}
@@ -552,6 +555,9 @@ func (s *Server) handleAuthRefresh(w http.ResponseWriter, r *http.Request) {
 
 	pair, err := s.tokenIssuer.Refresh(r.Context(), req.RefreshToken)
 	if err != nil {
+		if redirectNotLeader(w, err) {
+			return
+		}
 		var reuse *token.RefreshReuseError
 		if errors.As(err, &reuse) {
 			// Token theft signature: someone replayed a rotated token.
@@ -658,6 +664,9 @@ func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
 	var req authRefreshRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err == nil && req.RefreshToken != "" {
 		if err := s.tokenIssuer.Revoke(r.Context(), req.RefreshToken); err != nil {
+			if redirectNotLeader(w, err) {
+				return
+			}
 			writeErrorWithMessage(w, ErrInternalError, "logout failed", http.StatusInternalServerError)
 			return
 		}

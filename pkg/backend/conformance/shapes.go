@@ -262,10 +262,11 @@ type encapsulationKey struct {
 	encoded string
 }
 
-// Equal reports whether x is the same encapsulation key.
+// Equal reports whether x is the same encapsulation key. One without its
+// encoding is the same as no other.
 func (k encapsulationKey) Equal(x crypto.PublicKey) bool {
 	other, ok := x.(encapsulationKey)
-	return ok && k == other
+	return ok && k.encoded != "" && k == other
 }
 
 // Bytes returns the FIPS 203 encoding of the key.
