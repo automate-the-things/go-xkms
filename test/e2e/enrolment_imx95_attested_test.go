@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/ecdsa"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -42,12 +43,14 @@ const standInRequest = "XKE1:stand-in-request-"
 // request it approved and has not issued for yet, the account key the binding
 // was used with, and, while there, that the next endorse-01 order fails or
 // waits: it renames standInHold to standInHeld and goes on once that is gone.
+// While standInLost is there, the answer to the next approval is lost.
 const (
 	standInApproved = "approved-request"
 	standInAccount  = "account"
 	standInOutage   = "outage"
 	standInHold     = "hold"
 	standInHeld     = "held"
+	standInLost     = "lost"
 )
 
 func TestMain(m *testing.M) {
@@ -343,6 +346,10 @@ func fakeAttestedBoard(t *testing.T, fault attestedFault) attestedBoard {
 				return
 			}
 			stored.Add(1)
+			if err := os.Remove(filepath.Join(dir, standInLost)); err == nil {
+				http.Error(w, `{"error":"gateway"}`, http.StatusBadGateway)
+				return
+			}
 			w.WriteHeader(http.StatusCreated)
 		}
 	})
@@ -592,6 +599,88 @@ func heldRun(t *testing.T, board attestedBoard, env []string) (*exec.Cmd, string
 		t.Fatalf("the run reached no endorse-01 order: %v\n%s", err, text)
 	}
 	return cmd, held
+}
+
+// The board stores an approval and its answer is lost: the repeat gets 409,
+// which does not say whether the approval that waits is of the kept request.
+// The run stops, keeps the request and says how to confirm it. Once the
+// operator did, a repeat goes on with it. An approval of another request
+// stays as it is, and so does the kept request.
+func TestEnrolmentScript_AttestedPathStopsAtUnconfirmedApproval(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		other bool
+	}{{"the approval is of the kept request", false}, {"the approval is of another request", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			board := fakeAttestedBoard(t, attestedFault{})
+			work := t.TempDir()
+			env := append(board.env, "STRICT=1", "WORK="+work)
+			if err := os.WriteFile(filepath.Join(board.dir, standInLost), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			out, _ := runScript(t, board.addr, env...)
+			checkAttestedOutput(t, out, []string{"FAIL step endorse: POST /api/v1/tenants/system/endorsements -> HTTP 502"}, nil)
+			files, err := filepath.Glob(filepath.Join(work, "attested-state", "*", "request-*"))
+			if err != nil || len(files) != 1 {
+				t.Fatalf("kept requests %q, %v, want one", files, err)
+			}
+			kept := files[0]
+			request, err := os.ReadFile(kept)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ek, err := os.ReadFile(filepath.Join(board.dir, "request", "ek.pub"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			block, _ := pem.Decode(ek)
+			if block == nil {
+				t.Fatal("the stand-in has no EK")
+			}
+			// The board's audit trail names a TPM by this digest.
+			ekSHA256 := fmt.Sprintf("ek_sha256 %x", sha256.Sum256(block.Bytes))
+			approved := filepath.Join(board.dir, standInApproved)
+			waiting := strings.TrimSpace(string(request))
+			if tc.other {
+				waiting = standInRequest + "of-another-run"
+				if err := os.WriteFile(approved, []byte(waiting), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			for range 2 {
+				out, code := runScript(t, board.addr, env...)
+				if code != 1 {
+					t.Errorf("exit %d, want 1\n%s", code, out)
+				}
+				checkAttestedOutput(t, out,
+					[]string{"FAIL step endorse: POST /api/v1/tenants/system/endorsements -> HTTP 409",
+						"does not say of which request", ekSHA256, "copy " + kept + " to " + kept + ".approved", "WORK=" + work},
+					[]string{"OK step endorse", "endorse-01 ->"})
+				if got, err := os.ReadFile(kept); err != nil || !bytes.Equal(got, request) {
+					t.Errorf("the kept request is %q, %v, want %q", got, err, request)
+				}
+				if got, err := os.ReadFile(approved); err != nil || string(got) != waiting {
+					t.Errorf("the approval that waits is of %q, %v, want %q", got, err, waiting)
+				}
+			}
+			if tc.other {
+				return
+			}
+
+			if err := os.WriteFile(kept+".approved", request, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			out, code := runScript(t, board.addr, env...)
+			if code != 0 {
+				t.Errorf("the confirmed run: exit %d, want 0\n%s", code, out)
+			}
+			checkAttestedOutput(t, out, []string{"HTTP 409", "OK step endorse", "OK step enroll"}, []string{"FAIL "})
+			if files, _ := filepath.Glob(kept + "*"); len(files) != 0 {
+				t.Errorf("used up, but still kept: %q", files)
+			}
+		})
+	}
 }
 
 // One run at a time endorses with a binding. While the first one's order is
