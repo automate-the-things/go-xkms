@@ -19,10 +19,13 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/rsa"
 	"fmt"
 	"io"
+	"reflect"
 
+	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -123,6 +126,12 @@ func (o *Opaque) Public() crypto.PublicKey {
 // The rand parameter is provided for compatibility with the crypto.Signer
 // interface but may be ignored by deterministic signing schemes or hardware backends.
 //
+// A handle signs only with the key whose public half Public returns. Once that
+// key has been rotated or replaced, Sign returns an error matching
+// backend.ErrKeyNotFound: get the key again for a handle to the new one. The
+// same holds for a handle or a provider that shows no complete public key,
+// because then nothing proves that the two keys are the same.
+//
 // See: https://pkg.go.dev/crypto#Signer
 func (o *Opaque) Sign(
 	rand io.Reader,
@@ -134,6 +143,17 @@ func (o *Opaque) Sign(
 	signer, err := o.keyStore.Signer(context.Background(), o.attrs)
 	if err != nil {
 		return nil, err
+	}
+
+	// The signer is of the key the provider holds now. After a rotation that
+	// is not the key this handle shows, and its signature would not verify
+	// under Public.
+	current := signer.Public()
+	if !completePublicKey(o.pub) || !completePublicKey(current) {
+		return nil, &errs.Wrapped{Msg: "opaque: the key of this handle cannot be told from the provider's key without a complete public key", Err: backend.ErrKeyNotFound}
+	}
+	if !publicKeysEqual(o.pub, current) {
+		return nil, &errs.Wrapped{Msg: "opaque: the key was replaced after this handle was taken", Err: backend.ErrKeyNotFound}
 	}
 
 	return signer.Sign(rand, digest, opts)
@@ -227,6 +247,92 @@ func (o *Opaque) KeyAttributes() *types.KeyAttributes {
 	return o.attrs
 }
 
+// mldsaPublicKey is a public key that is an ML-DSA parameter set and an encoded
+// key, as the quantum provider's is. MLDSA returns an error unless the encoding
+// is a key of the parameter set.
+type mldsaPublicKey interface {
+	MLDSA() (*mldsa.PublicKey, error)
+}
+
+// completePublicKey reports whether pub holds a key that can be compared: not
+// nil, not a nil pointer in an interface, and no part of the key missing. A
+// provider's type with an Equal method knows by itself what identifies its key,
+// so of such a type only a nil value is refused.
+func completePublicKey(pub crypto.PublicKey) bool {
+	switch key := pub.(type) {
+	case nil:
+		return false
+	case *rsa.PublicKey:
+		return key != nil && key.N != nil && key.N.Sign() > 0 && key.E > 0
+	case *ecdsa.PublicKey:
+		return key != nil && !hasNilField(reflect.ValueOf(*key))
+	case ed25519.PublicKey:
+		return len(key) == ed25519.PublicKeySize
+	case mldsaPublicKey:
+		_, err := key.MLDSA()
+		return err == nil
+	case *mldsa.PublicKey:
+		return key != nil && !reflect.ValueOf(key).Elem().IsZero()
+	}
+	value := reflect.ValueOf(pub)
+	if _, ok := pub.(interface{ Equal(crypto.PublicKey) bool }); ok {
+		return !isNil(value)
+	}
+	switch value.Kind() {
+	case reflect.Pointer:
+		return !value.IsNil() && !lacksBytes(value.Elem())
+	case reflect.Struct:
+		return !lacksBytes(value)
+	case reflect.Slice:
+		return value.Len() > 0
+	default:
+		return !isNil(value)
+	}
+}
+
+// isNil reports whether value is of a kind that can be nil, and is.
+func isNil(value reflect.Value) bool {
+	switch value.Kind() {
+	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Func, reflect.Interface, reflect.Chan:
+		return value.IsNil()
+	default:
+		return false
+	}
+}
+
+// hasNilField reports whether a field of the struct value is a nil pointer or
+// a nil interface: the curve or a coordinate an elliptic-curve key lacks.
+func hasNilField(value reflect.Value) bool {
+	for i := range value.NumField() {
+		switch field := value.Field(i); field.Kind() {
+		case reflect.Pointer, reflect.Interface:
+			if field.IsNil() {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// lacksBytes reports whether value, the target of a provider's own public key
+// type, is its zero value, an empty slice or map, or a struct with an empty
+// slice in a field: a key whose encoding is not there.
+func lacksBytes(value reflect.Value) bool {
+	switch value.Kind() {
+	case reflect.Struct:
+	case reflect.Slice, reflect.Map:
+		return value.Len() == 0
+	default:
+		return value.IsZero()
+	}
+	for i := range value.NumField() {
+		if field := value.Field(i); field.Kind() == reflect.Slice && field.Len() == 0 {
+			return true
+		}
+	}
+	return value.NumField() > 0 && value.IsZero()
+}
+
 // publicKeysEqual performs a deep comparison of two public keys.
 // This handles different types of public keys and compares their actual values.
 func publicKeysEqual(a, b crypto.PublicKey) bool {
@@ -257,7 +363,13 @@ func publicKeysEqual(a, b crypto.PublicKey) bool {
 		return bytes.Equal(aPub, bPub)
 
 	default:
-		// Fallback to direct comparison for unknown types
-		return a == b
+		// A key type of the standard library or of a provider that compares
+		// itself.
+		if aPub, ok := a.(interface{ Equal(crypto.PublicKey) bool }); ok {
+			return aPub.Equal(b)
+		}
+		// A provider's own type (bytes, or a pointer that is new on every
+		// load) is compared by content.
+		return reflect.DeepEqual(a, b)
 	}
 }
