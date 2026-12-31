@@ -413,6 +413,14 @@ func TestPKCS11OPTEE_RunnerRefusesWithoutABuiltMachine(t *testing.T) {
 	}
 }
 
+func TestPKCS11OPTEE_RunnerRefusesWithoutAnArgument(t *testing.T) {
+	out, err := exec.Command(filepath.Join(repoRoot, opteeRunner)).CombinedOutput() // #nosec G204 -- a fixed script
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 2 || !strings.HasPrefix(string(out), "usage: ") {
+		t.Errorf("%s without a test program: %v, %q; want status 2 and the usage", opteeRunner, err, out)
+	}
+}
+
 func TestPKCS11OPTEE_TargetFailsWithoutCrossCompiler(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "aarch64-linux-gnu-gcc")
 	cmd := exec.Command("make", "--no-print-directory", "-C", repoRoot, opteeTarget, "PKCS11_OPTEE_CC="+missing) // #nosec G204 -- a fixed target and a test path
