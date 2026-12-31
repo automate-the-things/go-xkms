@@ -387,6 +387,115 @@ func TestVerifyKID_MLDSA_BackendDecides(t *testing.T) {
 	require.ErrorIs(t, err, ErrVerificationFailed)
 }
 
+// replacingBackend replaces its ML-DSA key once a caller has read the public
+// half, before the backend checks a signature with the key it then holds.
+type replacingBackend struct {
+	Backend
+	replaced func() // runs when the backend is asked to verify
+	signer   *mldsa.PrivateKey
+	export   func() (*mldsa.PublicKey, error)
+}
+
+type replacingProvider struct {
+	types.KeyProvider
+	backend *replacingBackend
+}
+
+type exportFunc func() (*mldsa.PublicKey, error)
+
+func (f exportFunc) MLDSA() (*mldsa.PublicKey, error) { return f() }
+
+type exportFuncSigner struct {
+	crypto.Signer
+	export exportFunc
+}
+
+func (s exportFuncSigner) Public() crypto.PublicKey { return s.export }
+
+func (b *replacingBackend) GetKey(context.Context, *types.KeyAttributes) (crypto.PrivateKey, error) {
+	return exportFuncSigner{Signer: b.signer, export: b.export}, nil
+}
+
+func (b *replacingBackend) KeyProvider() types.KeyProvider {
+	return replacingProvider{KeyProvider: b.Backend.KeyProvider(), backend: b}
+}
+
+func (p replacingProvider) Verify(_ *types.KeyAttributes, message, signature []byte) error {
+	p.backend.replaced()
+	if err := mldsa.Verify(p.backend.signer.PublicKey(), message, signature, nil); err != nil {
+		return backend.RejectSignature(err)
+	}
+	return nil
+}
+
+// TestVerify_MLDSA_KeyReplacedBeforeTheCheck: a signature by a key that took
+// the place of the selected one is not valid, on both entry points, though the
+// backend accepts it; a handle that no longer finds its key is an error.
+func TestVerify_MLDSA_KeyReplacedBeforeTheCheck(t *testing.T) {
+	message := []byte("the whole message")
+	selected, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	require.NoError(t, err)
+	replacement, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	require.NoError(t, err)
+	bySelected, err := selected.Sign(nil, message, crypto.Hash(0))
+	require.NoError(t, err)
+	byReplacement, err := replacement.Sign(nil, message, crypto.Hash(0))
+	require.NoError(t, err)
+	gone := errors.New("the token holds another key under this name")
+
+	for _, tc := range []struct {
+		name      string
+		replaces  bool
+		gone      bool
+		signature []byte
+		valid     bool
+	}{
+		{name: "not replaced", signature: bySelected, valid: true},
+		{name: "signature by the replacement", replaces: true, signature: byReplacement},
+		{name: "signature by the selected key", replaces: true, signature: bySelected},
+		{name: "the handle finds its key no more", replaces: true, gone: true, signature: byReplacement},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, _ := peMLDSA(t)
+			quantum := e.svc.backends["quantum"]
+			reset := func() {
+				held := &replacingBackend{Backend: quantum, signer: selected}
+				held.export = func() (*mldsa.PublicKey, error) {
+					if tc.gone && held.signer == replacement {
+						return nil, gone
+					}
+					return selected.PublicKey(), nil
+				}
+				held.replaced = func() {
+					if tc.replaces {
+						held.signer = replacement
+					}
+				}
+				e.svc.backends["quantum"] = held
+			}
+
+			reset()
+			resp, err := e.svc.Verify(context.Background(), &transport.VerifyRequest{Backend: "quantum", KeyID: "pq", Data: message, Signature: tc.signature})
+			reset()
+			helperErr := Verify(context.Background(), "quantum:signing::pq", message, tc.signature, nil)
+			if tc.gone {
+				require.ErrorIs(t, err, gone)
+				require.ErrorIs(t, err, ErrVerificationFailed)
+				require.ErrorIs(t, helperErr, gone)
+				require.NotErrorIs(t, helperErr, backend.ErrSignatureInvalid)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.valid, resp.Valid)
+			if tc.valid {
+				require.NoError(t, helperErr)
+			} else {
+				require.ErrorIs(t, helperErr, backend.ErrSignatureInvalid)
+			}
+		})
+	}
+}
+
 // wrapperBackend returns the ML-DSA public key in a type of its own and has no
 // Verify, as a key provider outside this module may.
 type wrapperBackend struct {
