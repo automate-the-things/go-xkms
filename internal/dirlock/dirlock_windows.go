@@ -42,11 +42,11 @@ func Open(dir string) (*Handle, error) {
 	if !info.IsDir() {
 		return nil, &fs.PathError{Op: "lock", Path: dir, Err: syscall.ENOTDIR}
 	}
-	resolved, err := finalPath(dir)
+	dir, err = finalPath(dir)
 	if err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(resolved+".lock", os.O_RDWR|os.O_CREATE, 0o600) // #nosec G304 -- dir is a store root the caller resolved
+	f, err := os.OpenFile(filepath.Clean(dir)+".lock", os.O_RDWR|os.O_CREATE, 0o600) // #nosec G304 -- dir is a store root the caller resolved
 	if err != nil {
 		return nil, err
 	}
