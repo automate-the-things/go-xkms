@@ -352,22 +352,31 @@ func appendAction(kind string) (string, error) {
 }
 
 // callerSPIFFEID returns the SPIFFE ID of identity in tenant: a user account
-// by its username, any other principal by its subject. An account signed in by
-// certificate carries its username without an account id.
+// by its username, any other principal by its subject.
 func callerSPIFFEID(identity *auth.Identity, tenant string) (string, error) {
 	id := spiffe.ID{
 		TenantID: tenant,
 		Kind:     spiffe.KindService,
 		Name:     strings.TrimPrefix(identity.Subject, qrdbsdk.ServicePrincipalSubjectPrefix),
 	}
-	if identity.UserID != 0 || identity.Username != "" {
-		id.Kind, id.Name = spiffe.KindUser, identity.Username
+	if username := accountUsername(identity); identity.UserID != 0 || username != "" {
+		id.Kind, id.Name = spiffe.KindUser, username
 	}
 	uri, err := id.URI()
 	if err != nil {
 		return "", err
 	}
 	return uri.String(), nil
+}
+
+// accountUsername returns the username of the account identity signed in as, or
+// "" for a principal that is no account. A certificate sets it as the
+// identity's username, a token as metadata beside the token's subject.
+func accountUsername(identity *auth.Identity) string {
+	if identity.Username != "" || qrdbsdk.IsServicePrincipal(identity) {
+		return identity.Username
+	}
+	return identity.Metadata["username"]
 }
 
 // signedHead reports whether head's stored checkpoint covers its whole tree.
