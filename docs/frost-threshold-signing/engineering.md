@@ -322,12 +322,15 @@ backend: `false` unless the caller opts in, because this in-memory,
 per-process secret store has no other encryption-at-rest layer to fall back
 on (unlike `pkg/server`'s `pkcs8` backend, whose plaintext permission is
 derived from whether the node barrier or storage layer already encrypts the
-data — see "Provisioning" above). A caller of `xkms.AutoInitialize` that
-wants a durable, working FROST backend from this factory must set
-`allow_plaintext_keys: true` in `BackendConfigs[xkms.BackendFROST]` and
-accept that the wrapping key is only as protected as the process's own
-memory and the medium the `DAOs` store and the `SecretBackend`'s
-`KeyStorage` ultimately write to.
+data — see "Provisioning" above). The setting affects only that internal
+in-memory backend: its wrapping key and its shares end with the process, so
+setting it does not make FROST durable. A caller of `xkms.AutoInitialize` that
+wants durable FROST storage passes `"daos"` and a `"secret_backend_provider"`
+whose wrapping key can be resolved after a restart. For AWS KMS the factory finds
+the key again by its alias `alias/xkms-frost-wrap`, also when the provider keeps
+its key records in memory, and returns an error when it cannot make that alias.
+Any other provider needs a durable store for whatever it keeps locally about the
+key.
 
 ## SDK re-exports (`sdk/go/frost.go`, `-tags frost`)
 
