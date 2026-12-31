@@ -83,3 +83,40 @@ func TestResults_RefusesARepeatedClock(t *testing.T) {
 		})
 	}
 }
+
+// A payload that repeats jti names no layer, whatever each of them holds, so
+// the layer is read from the record of the whole appraisal or not found.
+func TestResults_GetLayerRefusesARepeatedID(t *testing.T) {
+	ctx := context.Background()
+	const id = "0102030405060708090a0b0c0d0e0f10"
+	layerID := appraisal.LayerResultID(id, "vm")
+	otherID := appraisal.LayerResultID("b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2", "vm")
+	vm := signedLayerToken(layerID, "vm")
+	for name, payload := range map[string]string{
+		"a number, then the layer": `{"jti":7,"jti":"` + layerID + `","layer":"vm"}`,
+		"null, then the layer":     `{"jti":null,"jti":"` + layerID + `","layer":"vm"}`,
+		"another, then the layer":  `{"jti":"` + otherID + `","jti":"` + layerID + `","layer":"vm"}`,
+		"the layer twice":          `{"jti":"` + layerID + `","layer":"vm","jti":"` + layerID + `"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			results := newResults(t, appraisaltest.NewMemoryStore())
+			kept := currentResult(layerID)
+			kept.Results = []string{signedPayloadToken(payload)}
+			if err := results.Keep(ctx, formatTenant, kept); err != nil {
+				t.Fatalf("Keep the layer: %v", err)
+			}
+			if got, found, err := results.GetLayer(ctx, formatTenant, id, "vm"); err != nil || found || got != nil {
+				t.Errorf("GetLayer = %+v, %v, %v; want none", got, found, err)
+			}
+			whole := currentResult(id)
+			whole.Results = []string{signedPayloadToken(payload), vm}
+			if err := results.Keep(ctx, formatTenant, whole); err != nil {
+				t.Fatalf("Keep the appraisal: %v", err)
+			}
+			got, found, err := results.GetLayer(ctx, formatTenant, id, "vm")
+			if err != nil || !found || got.ID != id || len(got.Results) != 1 || got.Results[0] != vm {
+				t.Errorf("GetLayer = %+v, %v, %v; want the one sound vm token of the whole record", got, found, err)
+			}
+		})
+	}
+}
