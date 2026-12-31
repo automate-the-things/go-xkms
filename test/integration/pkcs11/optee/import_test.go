@@ -15,11 +15,8 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"errors"
-	"fmt"
 	"slices"
 	"testing"
-
-	p11 "github.com/miekg/pkcs11"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/pkcs11"
@@ -59,63 +56,25 @@ func importKey(t *testing.T, b *pkcs11.Backend, attrs *types.KeyAttributes, algo
 	}
 }
 
-// privateKeys returns the handles of the private keys on the token.
-func privateKeys(t *testing.T, pool *pkcs11.SessionPool) []p11.ObjectHandle {
+// signWithImported imports an RSA key and has the token sign digest with the
+// key that the backend finds by the ID of attrs.
+func signWithImported(t *testing.T, b *pkcs11.Backend, attrs *types.KeyAttributes, algorithm backend.WrappingAlgorithm, key *rsa.PrivateKey, digest []byte) []byte {
 	t.Helper()
-	var all []p11.ObjectHandle
-	err := pool.WithSession(func(session p11.SessionHandle) (err error) {
-		if err := pool.Ctx().FindObjectsInit(session, []*p11.Attribute{
-			p11.NewAttribute(p11.CKA_CLASS, p11.CKO_PRIVATE_KEY),
-		}); err != nil {
-			return err
-		}
-		defer func() { err = errors.Join(err, pool.Ctx().FindObjectsFinal(session)) }()
-		for {
-			found, _, err := pool.Ctx().FindObjects(session, 16)
-			if err != nil || len(found) == 0 {
-				return err
-			}
-			all = append(all, found...)
-		}
-	})
-	if err != nil {
-		t.Fatalf("listing the private keys: %v", err)
-	}
-	return all
-}
-
-// signWithImported imports a private key and has the token sign with the
-// object the import added.
-func signWithImported(t *testing.T, b *pkcs11.Backend, attrs *types.KeyAttributes, algorithm backend.WrappingAlgorithm, key crypto.Signer, mechanism uint, data []byte) []byte {
-	t.Helper()
-	pool := b.Pool()
 
 	pkcs8, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {
 		t.Fatalf("MarshalPKCS8PrivateKey: %v", err)
 	}
-	// The first import also makes the wrapping key, which is not the one to
-	// look for.
-	if _, err := b.GetImportParameters(context.Background(), attrs, algorithm); err != nil {
-		t.Fatalf("GetImportParameters: %v", err)
-	}
-	before := privateKeys(t, pool)
 	importKey(t, b, attrs, algorithm, pkcs8)
-	added := slices.DeleteFunc(privateKeys(t, pool), func(h p11.ObjectHandle) bool {
-		return slices.Contains(before, h)
-	})
-	if len(added) != 1 {
-		t.Fatalf("the import added %d private keys, want 1", len(added))
-	}
 
-	var signature []byte
-	err = pool.WithSession(func(session p11.SessionHandle) error {
-		if err := pool.Ctx().SignInit(session, []*p11.Mechanism{p11.NewMechanism(mechanism, nil)}, added[0]); err != nil {
-			return fmt.Errorf("SignInit: %w", err)
-		}
-		signature, err = pool.Ctx().Sign(session, data)
-		return err
-	})
+	signer, err := b.Signer(context.Background(), attrs)
+	if err != nil {
+		t.Fatalf("Signer for the imported key: %v", err)
+	}
+	if !key.PublicKey.Equal(signer.Public()) {
+		t.Error("the signer reports another public key than the one of the imported key")
+	}
+	signature, err := signer.Sign(rand.Reader, digest, crypto.SHA256)
 	if err != nil {
 		t.Fatalf("signing with the imported key: %v", err)
 	}
@@ -194,7 +153,7 @@ func TestImport_OnOPTEE(t *testing.T) {
 				KeyAlgorithm:  x509.RSA,
 				RSAAttributes: &types.RSAAttributes{KeySize: 2048},
 				StoreType:     backend.STORE_PKCS11,
-			}, algorithm, key, p11.CKM_SHA256_RSA_PKCS, []byte(importedMessage))
+			}, algorithm, key, digest[:])
 			if err := rsa.VerifyPKCS1v15(&key.PublicKey, crypto.SHA256, digest[:], signature); err != nil {
 				t.Errorf("the signature does not verify with the key that was imported: %v", err)
 			}

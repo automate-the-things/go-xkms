@@ -2199,7 +2199,11 @@ var signerFactories = map[uint]signerFactory{
 // newRSASigner builds the wrapper for an RSA key pair. The public key is read
 // off the token so signatures can be verified without another lookup.
 func newRSASigner(pool *SessionPool, pubHandle, privHandle pkcs11.ObjectHandle, id []byte) (crypto.Signer, error) {
-	pub, err := exportRSAPublicKey(pool, pubHandle)
+	export, handle := exportRSAPublicKey, pubHandle
+	if pubHandle == 0 {
+		export, handle = exportImportedRSAPublicKey, privHandle
+	}
+	pub, err := export(pool, handle)
 	if err != nil {
 		return nil, err
 	}
