@@ -447,7 +447,8 @@ const (
 	symmetricAAD     = "conformance-aad"
 )
 
-// encrypt encrypts symmetricMessage with enc, of a key of algorithm alg.
+// encrypt encrypts symmetricMessage with enc, of a key of algorithm alg. A
+// ciphertext that shows the message is an error.
 func encrypt(alg types.SymmetricAlgorithm, enc types.SymmetricEncrypter) (*types.EncryptedData, error) {
 	sealed, err := enc.Encrypt([]byte(symmetricMessage), &types.EncryptOptions{AdditionalData: []byte(symmetricAAD)})
 	if err != nil {
@@ -455,6 +456,9 @@ func encrypt(alg types.SymmetricAlgorithm, enc types.SymmetricEncrypter) (*types
 	}
 	if sealed == nil || len(sealed.Ciphertext) == 0 {
 		return nil, fmt.Errorf("encrypting with %s returned no ciphertext and no error", alg)
+	}
+	if bytes.Contains(sealed.Ciphertext, []byte(symmetricMessage)) {
+		return nil, fmt.Errorf("encrypting with %s returned a ciphertext that contains the plaintext", alg)
 	}
 	return sealed, nil
 }

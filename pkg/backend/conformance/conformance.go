@@ -1353,10 +1353,27 @@ func (s *suite) x25519BothWays(t *testing.T) (types.KeyAgreement, *types.KeyAttr
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("DeriveSharedSecret X25519 in the other direction: %w", err)
 	}
+	for _, secret := range [][]byte{first, second} {
+		if err := checkX25519Secret(secret); err != nil {
+			return nil, nil, nil, err
+		}
+	}
 	if !bytes.Equal(first, second) {
 		return nil, nil, nil, errors.New("DeriveSharedSecret X25519 derives different secrets in the two directions")
 	}
 	return agreement, attrs[0], pubs[0], nil
+}
+
+// checkX25519Secret reports whether secret can be an X25519 shared secret: 32
+// bytes, and not the all-zero value RFC 7748 has an implementation refuse.
+func checkX25519Secret(secret []byte) error {
+	if len(secret) != 32 {
+		return fmt.Errorf("DeriveSharedSecret X25519 derives a secret of %d bytes, want 32", len(secret))
+	}
+	if bytes.Equal(secret, make([]byte, 32)) {
+		return errors.New("DeriveSharedSecret X25519 derives an all-zero secret")
+	}
+	return nil
 }
 
 // x25519Peer makes an X25519 key outside the backend. It returns the key's
