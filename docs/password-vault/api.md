@@ -98,7 +98,10 @@ key factor its `key_fingerprint`, `key_algorithm` (`ECDH-ES+HKDF-SHA256` or
 certificate, `certificate_subject` (what a client needs to recover the secret
 with its private key, pkg/vaultkey). The status also carries `passkey_rp_id`,
 the relying party a new passkey must be created for, absent when the server
-offers no passkeys. The same fields are in the proto (`PasswordVaultCredential`
+offers no passkeys. A phone that has none yet sends `passkey_rp_id_open: true`
+in its place to the one desktop that may name it (planned, #1775;
+[architecture.md](architecture.md#design-decisions-15-the-vault-over-usb),
+answer 5). The same fields are in the proto (`PasswordVaultCredential`
 fields 7-11, `PasswordVaultKeyRef`, `PasswordVaultFactor` fields 7-13,
 `PasswordVaultStatusResponse.passkey_rp_id`). Rotate takes
 `{"factor_id": …}` in the path plus a new credential of the same type; recover

@@ -356,8 +356,18 @@ one.
    with `pkg/vaultpasskey`, with user verification required ("Passkey salt
    handling" above). The phone advertises the relying party of its
    own settings as `passkey_rp_id`. While none is set, the first passkey
-   enrollment of the first paired desktop sets it, and one from any other
-   desktop gets `ErrVaultPasskeyUnavailable`.
+   enrollment of the first paired desktop sets it (company ruling 1882), and
+   one from any other desktop gets `ErrVaultPasskeyUnavailable`. The phone
+   tells the first paired desktop so with `passkey_rp_id_open: true` in the
+   vault status, and leaves the member out for every other desktop and once an
+   ID is set. On that member, and on no other status without an ID, the desktop
+   takes the ID from its user: a DNS name, and the domain of the web console
+   where the same passkey is to open the server's vault too. It creates the
+   passkey for that ID and sends the ID as `rp_id`; the phone refuses one that
+   is no DNS name, and stores it with the enrollment or not at all. With
+   neither member the desktop refuses before it touches the key, as on a
+   server. A server never sends `passkey_rp_id_open`. Planned (#1775), with
+   the exchange in the shared vectors.
 6. **Every factor `pkg/staticpw` takes.** These are passphrase, passkey,
    PIV, certificate and TPM, plus the recovery code
    (`vault.go:73`-`85`). For a key factor the phone only seals S to the
