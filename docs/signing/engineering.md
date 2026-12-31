@@ -47,8 +47,11 @@ optional segments) `getBackendForKID` already resolves for every other
 package-level operation in this file.
 
 `Sign` computes the digest exactly as before (SHA-256 default, or the raw
-message for Ed25519 and ML-DSA), then, only when `opts.BlobCN != ""`, calls
-`b.SignerStore().SaveSignature`. A `SaveSignature` failure is returned as-is
+message for Ed25519), then, only when `opts.BlobCN != ""`, calls
+`b.SignerStore().SaveSignature`. An ML-DSA key signs the message itself, and
+its record holds the tag `mldsa-blob-sha256-v1:` followed by the SHA-256 digest
+of the message. A record without the tag is of an earlier format and fails the
+integrity check with `types.ErrIntegrityCheckFailed`. A `SaveSignature` failure is returned as-is
 (a typed error from `pkg/signing/store`); the signature already produced is
 discarded rather than returned as if persistence had never been requested.
 
