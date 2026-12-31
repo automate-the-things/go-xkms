@@ -14,7 +14,11 @@
 package fido2
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"log"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -99,4 +103,81 @@ func TestSendCancel_SharesTheDeadline(t *testing.T) {
 		close(release)
 		<-d.writing
 	})
+}
+
+// closeHID is a HID device of which only Close is used.
+type closeHID struct {
+	HIDDevice
+	close func() error
+}
+
+func (d closeHID) Close() error { return d.close() }
+
+// TestCloseDevice_LateErrorIsLoggedOnce proves the error of a close that callers
+// stopped waiting for is logged, once, on whichever side of the first caller's
+// last look at the close it arrives.
+func TestCloseDevice_LateErrorIsLoggedOnce(t *testing.T) {
+	for name, endsFirst := range map[string]bool{
+		"the close ends before the caller arranges the entry": true,
+		"the close ends after the caller has returned":        false,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var logged bytes.Buffer
+			old := log.Writer()
+			log.SetOutput(&logged)
+			defer log.SetOutput(old)
+
+			synctest.Test(t, func(t *testing.T) {
+				release := make(chan struct{})
+				d := &CTAPHIDDevice{device: closeHID{close: func() error {
+					<-release
+					return errors.New("raw close failed")
+				}}}
+				if endsFirst {
+					// The caller has seen the close still running and goes no
+					// further; the close then ends in full.
+					go func() {
+						time.Sleep(cancelWait / 2)
+						close(release)
+					}()
+					assert.ErrorContains(t, d.closeDevice(false), "raw close failed")
+					synctest.Wait()
+					assert.Empty(t, logged.String(), "the caller has the error")
+					d.logLateClose() // the caller goes on
+				} else {
+					assert.Equal(t, errCloseStalled, d.closeDevice(false))
+					assert.Equal(t, errCloseStalled, d.closeDevice(false))
+					close(release)
+				}
+				synctest.Wait()
+				assert.Equal(t, 1, strings.Count(logged.String(), "raw close failed"))
+			})
+		})
+	}
+}
+
+// TestCloseDevice_ErrorAtTheDeadline proves a close that ends with the deadline
+// has its error returned or logged, never neither and never both.
+func TestCloseDevice_ErrorAtTheDeadline(t *testing.T) {
+	var logged bytes.Buffer
+	old := log.Writer()
+	log.SetOutput(&logged)
+	defer log.SetOutput(old)
+
+	for range 200 {
+		logged.Reset()
+		synctest.Test(t, func(t *testing.T) {
+			raw := errors.New("raw close failed")
+			d := &CTAPHIDDevice{device: closeHID{close: func() error {
+				time.Sleep(cancelWait)
+				return raw
+			}}}
+			reports := 0
+			if errors.Is(d.closeDevice(false), raw) {
+				reports++
+			}
+			synctest.Wait()
+			assert.Equal(t, 1, reports+strings.Count(logged.String(), raw.Error()))
+		})
+	}
 }

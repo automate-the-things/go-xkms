@@ -278,6 +278,52 @@ func TestClose_KeepsItsDeadline(t *testing.T) {
 	}
 }
 
+// TestSendCBOR_AfterCloseWritesNothing proves no command reaches a key once its
+// close has started, although the device still takes packets, and that a stalled
+// writer still sends the cancel it owes.
+func TestSendCBOR_AfterCloseWritesNothing(t *testing.T) {
+	refused := func(t *testing.T, key *scriptedHID, device *fido2.CTAPHIDDevice) {
+		t.Helper()
+		writes := key.writes.Load()
+		_, err := device.SendCBOR(fido2.CmdGetInfo, nil)
+		require.ErrorContains(t, err, "has been closed")
+		_, err = device.Ping([]byte("ping"))
+		require.ErrorContains(t, err, "has been closed")
+		assert.Equal(t, writes, key.writes.Load())
+	}
+	t.Run("the device is still closing", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			key := newScriptedHID(cancelAnswering)
+			key.closing = make(chan struct{})
+			device := key.open(t)
+			_, err := device.SendCBOR(fido2.CmdGetInfo, nil)
+			require.NoError(t, err)
+
+			require.ErrorIs(t, device.Close(), fido2.ErrOperationTimeout)
+			refused(t, key, device)
+
+			close(key.closing)
+			require.NoError(t, device.Close())
+			refused(t, key, device)
+		})
+	})
+	t.Run("a write is stalled", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			key := newScriptedHID(cancelAnswering)
+			key.stallAt = 2 // channel setup, the command
+			device := key.open(t)
+			_, err := device.SendCBOR(fido2.CmdMakeCredential, nil)
+			require.ErrorIs(t, err, fido2.ErrOperationTimeout)
+
+			require.ErrorIs(t, device.Close(), fido2.ErrOperationTimeout)
+			refused(t, key, device)
+
+			key.finishWrite()
+			assert.Equal(t, []byte{fido2.CTAPHID_CBOR, fido2.CTAPHID_CANCEL}, key.commands())
+		})
+	})
+}
+
 // TestClose_HealthyKeyIsGivenTime proves a deadline that has passed is not held
 // against a key that closes without delay, whatever its last command came to.
 func TestClose_HealthyKeyIsGivenTime(t *testing.T) {
