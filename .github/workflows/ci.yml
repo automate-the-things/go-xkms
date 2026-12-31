@@ -28,7 +28,9 @@
 # testdata/ci-docs-push-tests.py.
 # go-xkms (LOCAL): Lint has no such check that runs without the toolchain
 # image, so on such a push its later steps skip; static-analysis is gate
-# kind `sweep`, a `pr` job that may skip on docs_push alone.
+# kind `sweep`, a `pr` job that may skip on docs_push alone. pkcs11-optee does
+# not read docs_push: scripts/pkcs11-optee-selected.sh answers false for such a
+# push, and CI Gate (kind `paths`) accepts the skip on that answer only.
 # v1.86.3 (owner ruling 12-14): a download-artifact step that fails or times
 # out is retried once, ten minutes each try; only when the retry fails too
 # does the job go on to the registry pull it already has (IMAGE_TAR is set
@@ -885,7 +887,8 @@ jobs:
   # workflow's last 20 successful runs whose head commit has this commit's tree
   # and whose Integration job succeeded (a ci:full PR run, a dispatch on main,
   # an earlier main run); the guard records its id as `proof`, every bigdisk
-  # job skips and CI Gate reads the skips as passed. A proof it cannot read
+  # job skips and CI Gate reads the skips as passed (go-xkms: but a selected
+  # pkcs11-optee, which runs). A proof it cannot read
   # leaves `run`: the full tier runs. A schedule run never gets `proven`,
   # because its security stages read fresh vulnerability databases.
   # Architecture gate (v1.20, Company Agent m270 item 9; go-xkms arch-gates).
@@ -1895,12 +1898,13 @@ jobs:
           echo "gomod=$gomod" >> "$GITHUB_OUTPUT"
           # CUSTOMIZE (go-xkms #4147): does the run boot the OP-TEE machine?
           # A diff that cannot be read gives no names, which selects the job,
-          # and so does a selection that fails.
+          # and so does a selection that fails. docs_push is settled above; the
+          # script answers false for a docs-only push to main.
           names=
           if [ "$EVENT" = pull_request ]; then
             names=$(git diff --name-only --no-renames "$BASE...$HEAD") || names=
           fi
-          pkcs11_optee=$(printf '%s\n' "$names" | scripts/pkcs11-optee-selected.sh "$EVENT") || pkcs11_optee=true
+          pkcs11_optee=$(printf '%s\n' "$names" | scripts/pkcs11-optee-selected.sh "$EVENT" "$docs_push") || pkcs11_optee=true
           echo "OP-TEE machine selected: $pkcs11_optee"
           echo "pkcs11_optee=$pkcs11_optee" >> "$GITHUB_OUTPUT"
           echo "lint_gates=$lint_gates" >> "$GITHUB_OUTPUT"
@@ -6707,13 +6711,17 @@ jobs:
   # the test program and the container boots the machine and runs it there.
   # Paths tier: CI Gate checks it as `paths`. It runs for a pull request that
   # changes the backend, the suite or the job (preflight's `pkcs11_optee`,
-  # scripts/pkcs11-optee-selected.sh), on every push to main and nightly. A
-  # merge group boots no machine: the pull request's run proved the change and
-  # the push to main repeats it.
+  # scripts/pkcs11-optee-selected.sh), on every push to main but one that changes
+  # documentation only, and nightly. A merge group boots no machine: the pull
+  # request's run proved the change and the push to main repeats it. The script
+  # decides all of that, the documentation-only push too, so the if: reads no
+  # docs_push and CI Gate accepts such a skip only on the script's `false`.
+  # It runs on the verdict `proven` too: the run that proved the tree may have
+  # skipped this job. It needs nothing from another job but preflight's answer.
   pkcs11-optee:
     name: PKCS#11 on OP-TEE (emulated Armv8-A)
     runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'bigdisk' }}   # hosted: apt-get installs the arm64 toolchain, and the image needs Docker and about 40 GB
-    if: ${{ needs.preflight.outputs.verdict == 'run' && !github.event.pull_request.draft && needs.preflight.outputs.docs_push != 'true' && needs.preflight.outputs.pkcs11_optee != 'false' }}
+    if: ${{ (needs.preflight.outputs.verdict == 'run' || needs.preflight.outputs.verdict == 'proven') && !github.event.pull_request.draft && needs.preflight.outputs.pkcs11_optee != 'false' }}
     needs: [preflight]
     permissions:
       contents: read
@@ -7020,13 +7028,13 @@ jobs:
               skipped)
                 # v1.85.0: a `once` job builds an image only when the run
                 # found none to pull; its consumers fail if they get none.
-                if [ "${DOCS_PUSH}" = true ] && [[ "$3" =~ ^(once|code|scoped|full|sweep|paths)$ ]]; then   # sweep, paths: go-xkms
+                if [ "${DOCS_PUSH}" = true ] && [[ "$3" =~ ^(once|code|scoped|full|sweep)$ ]]; then   # sweep: go-xkms; `paths` is not here, the selector decides it
                   echo "SKIP $1 (docs-only push to main: only the docs checks run)"
                 elif [ "$3" = once ] && once_skip_ok; then
                   echo "SKIP $1 (the image came from the registry, or this run's jobs build it on their pool hosts)"
-                elif [ "${SCHEDULE_GUARD}" = proven ] && [ -n "${PROOF}" ] && [ "$3" != nightly ]; then
+                elif [ "${SCHEDULE_GUARD}" = proven ] && [ -n "${PROOF}" ] && [[ ! "$3" =~ ^(nightly|paths)$ ]]; then   # paths: go-xkms, the proving run may have skipped it
                   echo "SKIP $1 (tree proven by run ${PROOF})"
-                elif mqproven "$1"; then
+                elif [ "$3" != paths ] && mqproven "$1"; then
                   echo "SKIP $1 (tree tested by pull_request run ${MQ_PROOF})"
                 elif [ "$3" = diff ] && [ "${DIFF_EVENT}" != true ]; then
                   echo "SKIP $1 (pull_request and merge_group only)"
