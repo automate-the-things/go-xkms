@@ -72,8 +72,8 @@ func init() {
 //     rather than silently persisting the wrapping key in the clear. It has
 //     no effect with "secret_backend_provider".
 //
-// A value of another type, a nil object, or settings that do not fit together
-// fail with ErrInvalidBackendConfigValue, before any key is made.
+// A value of another type, a nil object, or a secret backend that does not fit
+// the rules above fails with ErrInvalidBackendConfigValue, before a key is made.
 func newFROSTKeyProvider(config map[string]interface{}) (types.KeyProvider, error) {
 	cfg, err := frostFactoryConfig(config)
 	if err != nil {
@@ -84,8 +84,8 @@ func newFROSTKeyProvider(config map[string]interface{}) (types.KeyProvider, erro
 
 // frostFactoryConfig builds the FROST backend's configuration from the settings
 // map newFROSTKeyProvider receives, and creates the key the secret shares are
-// sealed under when it does not exist yet. The key comes last: settings that are
-// refused leave nothing behind in the host's backend.
+// sealed under when it does not exist yet. The key comes after the checks here:
+// a setting they refuse leaves nothing behind in the host's backend.
 func frostFactoryConfig(config map[string]interface{}) (*frost.Config, error) {
 	r := readSettings(config, BackendFROST)
 	allowPlaintext := r.flag("allow_plaintext_keys")
