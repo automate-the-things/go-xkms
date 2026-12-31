@@ -47,6 +47,7 @@ type MockBackend struct {
 	SignerFunc       func(*types.KeyAttributes) (crypto.Signer, error)
 	DecrypterFunc    func(*types.KeyAttributes) (crypto.Decrypter, error)
 	RotateKeyFunc    func(*types.KeyAttributes) error
+	KeyCustodyFunc   func(*types.KeyAttributes) (types.KeyCustodyReport, error)
 	CloseFunc        func() error
 
 	// Call tracking
@@ -59,6 +60,7 @@ type MockBackend struct {
 	SignerCalls       []string
 	DecrypterCalls    []string
 	RotateKeyCalls    []string
+	KeyCustodyCalls   []string
 	CloseCalls        int
 
 	// State
@@ -206,12 +208,12 @@ func (m *MockBackend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, err
 	}
 
 	attrs := make([]*types.KeyAttributes, 0, len(m.keys))
-	for cn := range m.keys {
+	for cn, key := range m.keys {
 		attrs = append(attrs, &types.KeyAttributes{
 			CN:           cn,
 			KeyType:      types.KeyTypeTLS,
 			StoreType:    types.StoreSoftware,
-			KeyAlgorithm: x509.RSA,
+			KeyAlgorithm: KeyAlgorithm(key),
 		})
 	}
 	return attrs, nil
@@ -300,6 +302,7 @@ func (m *MockBackend) Reset() {
 	m.ListKeysCalls = 0
 	m.SignerCalls = nil
 	m.DecrypterCalls = nil
+	m.KeyCustodyCalls = nil
 	m.CloseCalls = 0
 	m.closed = false
 }
@@ -346,5 +349,35 @@ func (m *MockBackend) RotateKey(ctx context.Context, attrs *types.KeyAttributes)
 	return nil
 }
 
+// KeyCustody reports a key the mock holds as what it is: an exportable
+// software key.
+func (m *MockBackend) KeyCustody(ctx context.Context, attrs *types.KeyAttributes) (types.KeyCustodyReport, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.KeyCustodyCalls = append(m.KeyCustodyCalls, attrs.CN)
+
+	if m.closed {
+		return types.KeyCustodyReport{}, &errs.Message{Msg: "backend is closed"}
+	}
+
+	if m.KeyCustodyFunc != nil {
+		return m.KeyCustodyFunc(attrs)
+	}
+
+	if _, ok := m.keys[attrs.CN]; !ok {
+		return types.KeyCustodyReport{}, &errs.Message{Msg: fmt.Sprintf("key not found: %s", attrs.CN)}
+	}
+	return types.KeyCustodyReport{
+		StorageClass:  types.StorageSoftware,
+		Locality:      types.KeyLocalitySameHost,
+		Exportability: types.KeyExportable,
+		Module:        types.ModuleIdentity{Model: "mock"},
+	}, nil
+}
+
 // Verify interface compliance
-var _ types.KeyProvider = (*MockBackend)(nil)
+var (
+	_ types.KeyProvider        = (*MockBackend)(nil)
+	_ types.KeyCustodyReporter = (*MockBackend)(nil)
+)

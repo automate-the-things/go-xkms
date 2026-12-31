@@ -508,8 +508,13 @@ func (m *mockFIDO2Handler) Close() error {
 // Ensure mockFIDO2Handler implements fido2.Handler
 var _ fido2.Handler = (*mockFIDO2Handler)(nil)
 
-// testSetupFIDO2 saves the original factory and restores it after the test
+// testSetupFIDO2 gives the test a default globalConfig, to be changed through
+// its fields and never replaced, and saves the original factory. The config is
+// restored when the test ends, the factory by the returned function.
 func testSetupFIDO2(t *testing.T) func() {
+	t.Helper()
+	withGlobalConfig(t, NewConfig())
+
 	originalFactory := fido2HandlerFactory
 	originalExitFunc := exitFunc
 
@@ -521,6 +526,29 @@ func testSetupFIDO2(t *testing.T) func() {
 	return func() {
 		fido2HandlerFactory = originalFactory
 		exitFunc = originalExitFunc
+	}
+}
+
+// TestFIDO2Setup_KeepsTheGlobalConfigPointer checks that a FIDO2 test, its
+// setup and its cleanup leave globalConfig pointing at the struct the root
+// command's flags are bound to, with the values it had.
+func TestFIDO2Setup_KeepsTheGlobalConfigPointer(t *testing.T) {
+	pointer, values := globalConfig, *globalConfig
+
+	t.Run("setup", func(t *testing.T) {
+		cleanup := testSetupFIDO2(t)
+		defer cleanup()
+		if globalConfig != pointer {
+			t.Error("testSetupFIDO2 replaced the globalConfig pointer")
+		}
+	})
+	t.Run("info test", TestFIDO2InfoCmd_JSONOutput)
+
+	if globalConfig != pointer {
+		t.Error("a FIDO2 test replaced the globalConfig pointer: the root command's flags no longer reach it")
+	}
+	if !reflect.DeepEqual(*globalConfig, values) {
+		t.Errorf("a FIDO2 test left globalConfig changed: got %+v, want %+v", *globalConfig, values)
 	}
 }
 
@@ -566,7 +594,6 @@ func TestFIDO2ListDevicesCmd_Success(t *testing.T) {
 	mockHandler := &mockFIDO2Handler{devices: devices}
 	fido2HandlerFactory = createMockFIDO2HandlerFactory(mockHandler, nil)
 
-	globalConfig = NewConfig()
 	globalConfig.OutputFormat = "text"
 
 	var buf bytes.Buffer
@@ -593,7 +620,6 @@ func TestFIDO2ListDevicesCmd_NoDevices(t *testing.T) {
 	mockHandler := &mockFIDO2Handler{devices: []fido2.Device{}}
 	fido2HandlerFactory = createMockFIDO2HandlerFactory(mockHandler, nil)
 
-	globalConfig = NewConfig()
 	globalConfig.OutputFormat = "text"
 
 	var buf bytes.Buffer
@@ -614,7 +640,6 @@ func TestFIDO2ListDevicesCmd_HandlerCreateError(t *testing.T) {
 	expectedErr := errors.New("handler creation failed")
 	fido2HandlerFactory = createMockFIDO2HandlerFactory(nil, expectedErr)
 
-	globalConfig = NewConfig()
 	globalConfig.OutputFormat = "text"
 
 	var buf bytes.Buffer
@@ -633,7 +658,6 @@ func TestFIDO2ListDevicesCmd_ListError(t *testing.T) {
 	}
 	fido2HandlerFactory = createMockFIDO2HandlerFactory(mockHandler, nil)
 
-	globalConfig = NewConfig()
 	globalConfig.OutputFormat = "text"
 
 	var buf bytes.Buffer
@@ -661,7 +685,6 @@ func TestFIDO2ListDevicesCmd_JSONOutput(t *testing.T) {
 	mockHandler := &mockFIDO2Handler{devices: devices}
 	fido2HandlerFactory = createMockFIDO2HandlerFactory(mockHandler, nil)
 
-	globalConfig = NewConfig()
 	globalConfig.OutputFormat = "json"
 
 	var buf bytes.Buffer
@@ -696,7 +719,6 @@ func TestFIDO2ListDevicesCmd_TableOutput(t *testing.T) {
 	mockHandler := &mockFIDO2Handler{devices: devices}
 	fido2HandlerFactory = createMockFIDO2HandlerFactory(mockHandler, nil)
 
-	globalConfig = NewConfig()
 	globalConfig.OutputFormat = "table"
 
 	var buf bytes.Buffer
@@ -726,7 +748,6 @@ func TestFIDO2WaitDeviceCmd_Success(t *testing.T) {
 	mockHandler := &mockFIDO2Handler{waitForDeviceDev: device}
 	fido2HandlerFactory = createMockFIDO2HandlerFactory(mockHandler, nil)
 
-	globalConfig = NewConfig()
 	globalConfig.OutputFormat = "text"
 
 	var buf bytes.Buffer
@@ -748,7 +769,6 @@ func TestFIDO2WaitDeviceCmd_HandlerCreateError(t *testing.T) {
 	expectedErr := errors.New("handler creation failed")
 	fido2HandlerFactory = createMockFIDO2HandlerFactory(nil, expectedErr)
 
-	globalConfig = NewConfig()
 	globalConfig.OutputFormat = "text"
 
 	var buf bytes.Buffer
@@ -768,7 +788,6 @@ func TestFIDO2WaitDeviceCmd_WaitError(t *testing.T) {
 	}
 	fido2HandlerFactory = createMockFIDO2HandlerFactory(mockHandler, nil)
 
-	globalConfig = NewConfig()
 	globalConfig.OutputFormat = "text"
 
 	var buf bytes.Buffer
@@ -808,7 +827,6 @@ func TestFIDO2RegisterCmd_Success(t *testing.T) {
 	mockHandler := &mockFIDO2Handler{enrollResult: enrollResult}
 	fido2HandlerFactory = createMockFIDO2HandlerFactory(mockHandler, nil)
 
-	globalConfig = NewConfig()
 	globalConfig.OutputFormat = "text"
 
 	var buf bytes.Buffer
@@ -852,7 +870,6 @@ func TestFIDO2RegisterCmd_WithDisplayName(t *testing.T) {
 	mockHandler := &mockFIDO2Handler{enrollResult: enrollResult}
 	fido2HandlerFactory = createMockFIDO2HandlerFactory(mockHandler, nil)
 
-	globalConfig = NewConfig()
 	globalConfig.OutputFormat = "text"
 
 	var buf bytes.Buffer
@@ -879,7 +896,6 @@ func TestFIDO2RegisterCmd_HandlerCreateError(t *testing.T) {
 	expectedErr := errors.New("handler creation failed")
 	fido2HandlerFactory = createMockFIDO2HandlerFactory(nil, expectedErr)
 
-	globalConfig = NewConfig()
 	globalConfig.OutputFormat = "text"
 
 	var buf bytes.Buffer
@@ -904,7 +920,6 @@ func TestFIDO2RegisterCmd_EnrollError(t *testing.T) {
 	}
 	fido2HandlerFactory = createMockFIDO2HandlerFactory(mockHandler, nil)
 
-	globalConfig = NewConfig()
 	globalConfig.OutputFormat = "text"
 
 	var buf bytes.Buffer
@@ -944,7 +959,6 @@ func TestFIDO2RegisterCmd_JSONOutput(t *testing.T) {
 	mockHandler := &mockFIDO2Handler{enrollResult: enrollResult}
 	fido2HandlerFactory = createMockFIDO2HandlerFactory(mockHandler, nil)
 
-	globalConfig = NewConfig()
 	globalConfig.OutputFormat = "json"
 
 	var buf bytes.Buffer
@@ -980,7 +994,6 @@ func TestFIDO2AuthenticateCmd_Success(t *testing.T) {
 	mockHandler := &mockFIDO2Handler{derivedKey: derivedKey}
 	fido2HandlerFactory = createMockFIDO2HandlerFactory(mockHandler, nil)
 
-	globalConfig = NewConfig()
 	globalConfig.OutputFormat = "text"
 
 	credID := base64.StdEncoding.EncodeToString([]byte("test-credential-id"))
@@ -1016,7 +1029,6 @@ func TestFIDO2AuthenticateCmd_HexOutput(t *testing.T) {
 	mockHandler := &mockFIDO2Handler{derivedKey: derivedKey}
 	fido2HandlerFactory = createMockFIDO2HandlerFactory(mockHandler, nil)
 
-	globalConfig = NewConfig()
 	globalConfig.OutputFormat = "text"
 
 	credID := base64.StdEncoding.EncodeToString([]byte("test-credential-id"))
@@ -1050,7 +1062,6 @@ func TestFIDO2AuthenticateCmd_JSONOutput(t *testing.T) {
 	mockHandler := &mockFIDO2Handler{derivedKey: derivedKey}
 	fido2HandlerFactory = createMockFIDO2HandlerFactory(mockHandler, nil)
 
-	globalConfig = NewConfig()
 	globalConfig.OutputFormat = "json"
 
 	credID := base64.StdEncoding.EncodeToString([]byte("test-credential-id"))
@@ -1084,7 +1095,6 @@ func TestFIDO2AuthenticateCmd_MissingCredentialID(t *testing.T) {
 	mockHandler := &mockFIDO2Handler{}
 	fido2HandlerFactory = createMockFIDO2HandlerFactory(mockHandler, nil)
 
-	globalConfig = NewConfig()
 	globalConfig.OutputFormat = "text"
 
 	var buf bytes.Buffer
@@ -1108,7 +1118,6 @@ func TestFIDO2AuthenticateCmd_MissingSalt(t *testing.T) {
 	mockHandler := &mockFIDO2Handler{}
 	fido2HandlerFactory = createMockFIDO2HandlerFactory(mockHandler, nil)
 
-	globalConfig = NewConfig()
 	globalConfig.OutputFormat = "text"
 
 	credID := base64.StdEncoding.EncodeToString([]byte("test-credential-id"))
@@ -1134,7 +1143,6 @@ func TestFIDO2AuthenticateCmd_InvalidCredentialID(t *testing.T) {
 	mockHandler := &mockFIDO2Handler{}
 	fido2HandlerFactory = createMockFIDO2HandlerFactory(mockHandler, nil)
 
-	globalConfig = NewConfig()
 	globalConfig.OutputFormat = "text"
 
 	var buf bytes.Buffer
@@ -1158,7 +1166,6 @@ func TestFIDO2AuthenticateCmd_InvalidSalt(t *testing.T) {
 	mockHandler := &mockFIDO2Handler{}
 	fido2HandlerFactory = createMockFIDO2HandlerFactory(mockHandler, nil)
 
-	globalConfig = NewConfig()
 	globalConfig.OutputFormat = "text"
 
 	credID := base64.StdEncoding.EncodeToString([]byte("test-credential-id"))
@@ -1184,7 +1191,6 @@ func TestFIDO2AuthenticateCmd_HandlerCreateError(t *testing.T) {
 	expectedErr := errors.New("handler creation failed")
 	fido2HandlerFactory = createMockFIDO2HandlerFactory(nil, expectedErr)
 
-	globalConfig = NewConfig()
 	globalConfig.OutputFormat = "text"
 
 	credID := base64.StdEncoding.EncodeToString([]byte("test-credential-id"))
@@ -1213,7 +1219,6 @@ func TestFIDO2AuthenticateCmd_UnlockError(t *testing.T) {
 	}
 	fido2HandlerFactory = createMockFIDO2HandlerFactory(mockHandler, nil)
 
-	globalConfig = NewConfig()
 	globalConfig.OutputFormat = "text"
 
 	credID := base64.StdEncoding.EncodeToString([]byte("test-credential-id"))
@@ -1242,7 +1247,6 @@ func TestFIDO2AuthenticateCmd_HexEncodedCredentials(t *testing.T) {
 	mockHandler := &mockFIDO2Handler{derivedKey: derivedKey}
 	fido2HandlerFactory = createMockFIDO2HandlerFactory(mockHandler, nil)
 
-	globalConfig = NewConfig()
 	globalConfig.OutputFormat = "text"
 
 	// Use hex encoding instead of base64
@@ -1290,7 +1294,6 @@ func TestFIDO2InfoCmd_Success(t *testing.T) {
 	mockHandler := &mockFIDO2Handler{devices: devices}
 	fido2HandlerFactory = createMockFIDO2HandlerFactory(mockHandler, nil)
 
-	globalConfig = NewConfig()
 	globalConfig.OutputFormat = "text"
 
 	var buf bytes.Buffer
@@ -1334,7 +1337,6 @@ func TestFIDO2InfoCmd_WithDevicePath(t *testing.T) {
 	mockHandler := &mockFIDO2Handler{devices: devices}
 	fido2HandlerFactory = createMockFIDO2HandlerFactory(mockHandler, nil)
 
-	globalConfig = NewConfig()
 	globalConfig.OutputFormat = "text"
 
 	var buf bytes.Buffer
@@ -1363,7 +1365,6 @@ func TestFIDO2InfoCmd_DeviceNotFound(t *testing.T) {
 	mockHandler := &mockFIDO2Handler{devices: devices}
 	fido2HandlerFactory = createMockFIDO2HandlerFactory(mockHandler, nil)
 
-	globalConfig = NewConfig()
 	globalConfig.OutputFormat = "text"
 
 	var buf bytes.Buffer
@@ -1381,7 +1382,6 @@ func TestFIDO2InfoCmd_NoDevices(t *testing.T) {
 	mockHandler := &mockFIDO2Handler{devices: []fido2.Device{}}
 	fido2HandlerFactory = createMockFIDO2HandlerFactory(mockHandler, nil)
 
-	globalConfig = NewConfig()
 	globalConfig.OutputFormat = "text"
 
 	var buf bytes.Buffer
@@ -1399,7 +1399,6 @@ func TestFIDO2InfoCmd_HandlerCreateError(t *testing.T) {
 	expectedErr := errors.New("handler creation failed")
 	fido2HandlerFactory = createMockFIDO2HandlerFactory(nil, expectedErr)
 
-	globalConfig = NewConfig()
 	globalConfig.OutputFormat = "text"
 
 	var buf bytes.Buffer
@@ -1419,7 +1418,6 @@ func TestFIDO2InfoCmd_ListError(t *testing.T) {
 	}
 	fido2HandlerFactory = createMockFIDO2HandlerFactory(mockHandler, nil)
 
-	globalConfig = NewConfig()
 	globalConfig.OutputFormat = "text"
 
 	var buf bytes.Buffer
@@ -1449,7 +1447,6 @@ func TestFIDO2InfoCmd_JSONOutput(t *testing.T) {
 	mockHandler := &mockFIDO2Handler{devices: devices}
 	fido2HandlerFactory = createMockFIDO2HandlerFactory(mockHandler, nil)
 
-	globalConfig = NewConfig()
 	globalConfig.OutputFormat = "json"
 
 	var buf bytes.Buffer
@@ -1495,8 +1492,6 @@ func TestFIDO2AuthenticateCmd_UsesCTAP2Derivation(t *testing.T) {
 	mockHandler := &mockFIDO2Handler{derivedKey: make([]byte, 64)}
 	fido2HandlerFactory = createMockFIDO2HandlerFactory(mockHandler, nil)
 
-	defer func(previous *Config) { globalConfig = previous }(globalConfig)
-	globalConfig = NewConfig()
 	globalConfig.OutputFormat = "text"
 
 	credID := base64.StdEncoding.EncodeToString([]byte("test-credential-id"))
