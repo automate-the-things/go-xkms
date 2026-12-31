@@ -64,10 +64,12 @@ func TestAutoInitialize_AWSKMSSigns(t *testing.T) {
 
 // autoInitializeFloci builds the AWS KMS backend against the Floci emulator
 // through xkms.AutoInitialize and returns the Datastore it keeps its metadata
-// in.
+// in. The backend uses the AWS SDK's default transport and its configuration
+// takes no other one, so a forwarder keeps its requests away from a proxy.
 func autoInitializeFloci(t *testing.T) storage.Backend {
 	t.Helper()
 	endpoint, region := flociEndpoint(t)
+	endpoint = flociForwarder(t, endpoint)
 	xkms.Reset()
 	t.Cleanup(xkms.Reset)
 	datastore := storage.New()
