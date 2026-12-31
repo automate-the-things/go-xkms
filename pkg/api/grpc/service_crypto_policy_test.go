@@ -60,11 +60,15 @@ func TestCryptoPolicyGRPC_RoundTrip(t *testing.T) {
 
 	set, err := s.CryptoPolicySet(sys, &pb.CryptoPolicySetRequest{
 		Scope: "operator",
-		Policy: &pb.CryptoPolicyDocument{Uses: []*pb.CryptoPolicyUse{{
+		Policy: &pb.CryptoPolicyDocument{DefaultClass: "hybrid", Uses: []*pb.CryptoPolicyUse{{
 			Use:           "key-service-signature",
 			Allowed:       []string{"ECDSA-SHA384", "ECDSA-SHA256"},
 			MinStrength:   128,
+			MinRsaModulus: 3072,
+			MinHashOutput: 256,
 			RequiredClass: "classical",
+			Class:         "classical",
+			Default:       "ECDSA-SHA384",
 			Retired:       []*pb.CryptoPolicyRetirement{{Name: "ECDSA-SHA256", VerifyUntil: timestamppb.New(until)}},
 		}}},
 	})
@@ -78,7 +82,12 @@ func TestCryptoPolicyGRPC_RoundTrip(t *testing.T) {
 	assert.Equal(t, "key-service-signature", use.GetUse())
 	assert.Equal(t, []string{"ECDSA-SHA384", "ECDSA-SHA256"}, use.GetAllowed())
 	assert.Equal(t, int32(128), use.GetMinStrength())
+	assert.Equal(t, int32(3072), use.GetMinRsaModulus())
+	assert.Equal(t, int32(256), use.GetMinHashOutput())
 	assert.Equal(t, "classical", use.GetRequiredClass())
+	assert.Equal(t, "classical", use.GetClass())
+	assert.Equal(t, "ECDSA-SHA384", use.GetDefault())
+	assert.Equal(t, "hybrid", got.GetPolicy().GetDefaultClass())
 	require.Len(t, use.GetRetired(), 1)
 	assert.True(t, until.Equal(use.GetRetired()[0].GetVerifyUntil().AsTime()))
 

@@ -106,8 +106,9 @@ func TestCryptoPolicyGetCmd_EscapesServerText(t *testing.T) {
 	mock := &mockCryptoPolicyClient{reply: &client.CryptoPolicy{
 		Scope: "operator" + esc, Tenant: "acme" + esc, Revision: 1,
 		Policy: &client.CryptoPolicyDocument{Uses: []client.CryptoPolicyUse{
-			{Use: "measurement-log-digest" + esc, Allowed: []string{"SHA-512" + esc}},
-		}},
+			{Use: "measurement-log-digest" + esc, Allowed: []string{"SHA-512" + esc},
+				RequiredClass: "classical" + esc, Class: "classical" + esc, Default: "SHA-512" + esc},
+		}, DefaultClass: "hybrid" + esc},
 	}}
 	out, _, code := runEndorsementCmd(t, mock, cryptoPolicyGetCmd, "text", nil, map[string]string{"scope": "operator"})
 	assert.Equal(t, -1, code)
@@ -126,6 +127,51 @@ func TestCryptoPolicySetCmd(t *testing.T) {
 	assert.Equal(t, -1, code)
 	assert.Equal(t, &client.CryptoPolicySetRequest{Scope: "operator", Revision: 2, Policy: &doc}, mock.setReq)
 	assert.Contains(t, out, "revision 3")
+}
+
+// TestCryptoPolicySetCmd_FileAndTenant proves what the policy file and
+// --tenant send: every field of the file, the tenant named, {} as a policy
+// with no limits, and nothing at all for a file with an unknown field.
+func TestCryptoPolicySetCmd_FileAndTenant(t *testing.T) {
+	t.Run("the class fields and the tenant are sent and shown", func(t *testing.T) {
+		mock := &mockCryptoPolicyClient{}
+		out, _, code := runEndorsementCmd(t, mock, cryptoPolicySetCmd, "text", nil, map[string]string{
+			"scope": "tenant", "tenant": "acme", "revision": "4",
+			"file": writeRawCryptoPolicyFile(t, `{"default_class":"hybrid","uses":[{"use":"key-service-signature",`+
+				`"required_class":"classical","class":"classical","default":"ECDSA-SHA384"}]}`),
+		})
+		assert.Equal(t, -1, code)
+		assert.Equal(t, &client.CryptoPolicySetRequest{Scope: "tenant", Tenant: "acme", Revision: 4, Policy: &client.CryptoPolicyDocument{
+			DefaultClass: "hybrid",
+			Uses: []client.CryptoPolicyUse{{Use: "key-service-signature", RequiredClass: "classical",
+				Class: "classical", Default: "ECDSA-SHA384"}},
+		}}, mock.setReq)
+		assert.Contains(t, out, "  default class hybrid")
+		assert.Contains(t, out, "key-service-signature: required class classical class classical default ECDSA-SHA384")
+	})
+
+	t.Run("an empty document is a policy with no limits", func(t *testing.T) {
+		mock := &mockCryptoPolicyClient{}
+		out, _, code := runEndorsementCmd(t, mock, cryptoPolicySetCmd, "text", nil,
+			map[string]string{"scope": "tenant", "tenant": "acme", "file": writeRawCryptoPolicyFile(t, `{}`)})
+		assert.Equal(t, -1, code)
+		assert.Equal(t, &client.CryptoPolicySetRequest{Scope: "tenant", Tenant: "acme", Policy: &client.CryptoPolicyDocument{}}, mock.setReq)
+		assert.Contains(t, out, "no limits")
+	})
+
+	for name, file := range map[string]string{
+		"unknown document field": `{"defaultclass":"classical"}`,
+		"unknown use field":      `{"uses":[{"use":"key-service-signature","clas":"classical"}]}`,
+	} {
+		t.Run(name+" is refused", func(t *testing.T) {
+			mock := &mockCryptoPolicyClient{}
+			_, stderr, code := runEndorsementCmd(t, mock, cryptoPolicySetCmd, "text", nil,
+				map[string]string{"scope": "tenant", "tenant": "acme", "file": writeRawCryptoPolicyFile(t, file)})
+			assert.NotEqual(t, -1, code)
+			assert.Contains(t, stderr, "unknown field")
+			assert.Zero(t, mock.calls, "nothing is sent")
+		})
+	}
 }
 
 func TestCryptoPolicyCmds_RefuseBadFlagsBeforeAnyCall(t *testing.T) {

@@ -10,6 +10,7 @@ import (
 	"math"
 	"net"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,6 +34,9 @@ const bufSize = 1024 * 1024
 // mockKeystoreServer implements the KeystoreServiceServer interface for testing.
 type mockKeystoreServer struct {
 	pb.UnimplementedKeystoreServiceServer
+
+	// cryptoPolicy is the policy the last CryptoPolicySet stored.
+	cryptoPolicy atomic.Pointer[pb.CryptoPolicy]
 }
 
 func (s *mockKeystoreServer) Health(_ context.Context, _ *pb.HealthRequest) (*pb.HealthResponse, error) {
