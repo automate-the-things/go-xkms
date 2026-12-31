@@ -138,7 +138,7 @@ type TrustedCA struct {
 	initialized bool
 	started     bool
 	// stopping is set while the current run is being shut down, until its
-	// last handler has ended: the run publishes nothing more, and started
+	// audit trail is closed: the run publishes nothing more, and started
 	// stays set.
 	stopping bool
 	// handlers counts the current run's requests in progress.
@@ -948,7 +948,8 @@ func (tca *TrustedCA) publish(gen uint64, store func()) bool {
 // ctx ends first it returns an error and the run goes on without listeners,
 // its audit trail open, until the last handler has returned: Serve then ends
 // it and returns. An audit trail that does not close is reported by every call
-// that ends the run or waits for it, whichever of them closed the trail.
+// that ends the run or waits for it, whichever of them closed the trail, also
+// by one that arrives while the trail closes.
 func (tca *TrustedCA) Shutdown(ctx context.Context) error {
 	tca.mu.RLock()
 	gen, run := tca.shutdownGen, tca.handlers
@@ -977,7 +978,7 @@ func (tca *TrustedCA) shutdownRun(ctx context.Context, gen uint64, run *runHandl
 		// No run, so no handler to wait for: at most the closed servers of an
 		// earlier one.
 		defer tca.mu.Unlock()
-		return errors.Join(shutdownServers(ctx, tca.acmeServer, tca.adminServer), tca.finishLocked())
+		return errors.Join(shutdownServers(ctx, tca.acmeServer, tca.adminServer), tca.endLocked(tca.detachLocked()()))
 	}
 	// From here on the run publishes nothing, so these are all it has.
 	tca.stopping = true
@@ -997,12 +998,46 @@ func (tca *TrustedCA) shutdownRun(ctx context.Context, gen uint64, run *runHandl
 		return errors.Join(serversErr, caerrors.InternalServerError("requests still in progress: %v", ctx.Err()))
 	}
 
+	return errors.Join(serversErr, tca.finish(ctx, gen, active))
+}
+
+// finish ends run, no handler of which is left, or waits until ctx ends for
+// the call that does, and returns what the end failed with. tca.mu is not held
+// while the audit trail closes: the run stays the current one until its result
+// is stored, so a Shutdown that arrives meanwhile finds it and returns the
+// same result.
+func (tca *TrustedCA) finish(ctx context.Context, gen uint64, run *runHandlers) error {
+	tca.mu.Lock()
+	if tca.shutdownGen != gen {
+		defer tca.mu.Unlock()
+		return run.result()
+	}
+	if run == nil {
+		defer tca.mu.Unlock()
+		return tca.endLocked(tca.detachLocked()())
+	}
+	if finished := run.finished; finished != nil {
+		tca.mu.Unlock()
+		select {
+		case <-finished:
+		case <-ctx.Done():
+			return caerrors.InternalServerError("the run is still being closed: %v", ctx.Err())
+		}
+		tca.mu.RLock()
+		defer tca.mu.RUnlock()
+		return run.result()
+	}
+	finished := make(chan struct{})
+	run.finished = finished
+	release := tca.detachLocked()
+	tca.mu.Unlock()
+
+	closeErr := release()
+
 	tca.mu.Lock()
 	defer tca.mu.Unlock()
-	if tca.shutdownGen != gen {
-		return errors.Join(serversErr, active.result())
-	}
-	return errors.Join(serversErr, tca.finishLocked())
+	defer close(finished)
+	return tca.endLocked(closeErr)
 }
 
 // shutdownServers stops both servers, either of which may be nil, and waits
@@ -1033,31 +1068,35 @@ func shutdownServers(ctx context.Context, acmeServer, adminServer *http.Server) 
 	return errors.Join(acmeErr, adminErr)
 }
 
-// finishLocked stops the tenant rate limiter and closes the audit querier and
-// the audit trail Serve published, and starts a new generation. The result
-// stays with the run that ended, for its other callers. The caller holds
-// tca.mu, and no handler of the run is left.
-func (tca *TrustedCA) finishLocked() error {
-	if tca.tenantRateLimiter != nil {
-		tca.tenantRateLimiter.Stop()
-		tca.tenantRateLimiter = nil
-	}
-
-	if tca.auditQuerier != nil {
-		tca.auditQuerier.close()
-		tca.auditQuerier = nil
-	}
-
-	// Close the trail last so every recorded event is flushed to disk before
-	// the process exits.
-	var closeErr error
-	if tca.auditLog != nil {
-		if err := tca.auditLog.Close(); err != nil {
-			closeErr = caerrors.InternalServerError("audit trail close: %v", err)
+// detachLocked takes the tenant rate limiter, the audit querier and the audit
+// trail Serve published out of tca and returns the function that stops and
+// closes them. The caller holds tca.mu, which the function does not need, and
+// no handler of the run is left.
+func (tca *TrustedCA) detachLocked() func() error {
+	limiter, querier, auditLog := tca.tenantRateLimiter, tca.auditQuerier, tca.auditLog
+	tca.tenantRateLimiter, tca.auditQuerier, tca.auditLog = nil, nil, nil
+	return func() error {
+		if limiter != nil {
+			limiter.Stop()
 		}
-		tca.auditLog = nil
+		if querier != nil {
+			querier.close()
+		}
+		// Close the trail last so every recorded event is flushed to disk
+		// before the process exits.
+		if auditLog != nil {
+			if err := auditLog.Close(); err != nil {
+				return caerrors.InternalServerError("audit trail close: %v", err)
+			}
+		}
+		return nil
 	}
+}
 
+// endLocked starts a new generation and returns closeErr, what closing the run
+// failed with. It stays with the run that ended, for its other callers. The
+// caller holds tca.mu.
+func (tca *TrustedCA) endLocked(closeErr error) error {
 	if tca.handlers != nil {
 		tca.handlers.closeErr = closeErr
 		tca.handlers = nil
@@ -1233,8 +1272,11 @@ type runHandlers struct {
 	// new one.
 	idle chan struct{}
 
-	// closeErr is what the end of the run failed with. TrustedCA.mu guards it.
+	// closeErr is what the end of the run failed with. finished is set once a
+	// call closes what the run holds, and closed when closeErr is stored.
+	// TrustedCA.mu guards both.
 	closeErr error
+	finished chan struct{}
 }
 
 // result returns what the end of the run failed with, nil if there was no

@@ -632,6 +632,67 @@ func (l *unclosableLogger) Close() error {
 	return errors.Join(l.AuditLogger.Close(), errors.New("no space left"))
 }
 
+// heldCloseLogger is an audit logger whose Close closes entered, waits for
+// release and then fails.
+type heldCloseLogger struct {
+	unclosableLogger
+	entered, release chan struct{}
+}
+
+func (l *heldCloseLogger) Close() error {
+	close(l.entered)
+	<-l.release
+	return l.unclosableLogger.Close()
+}
+
+// TestShutdown_WaitsForTheTrailClose proves a Shutdown that arrives while
+// another one closes the audit trail waits for that close and returns its
+// failure too, and that its own deadline still ends the wait.
+func TestShutdown_WaitsForTheTrailClose(t *testing.T) {
+	const closeFailed = "audit trail close: no space left"
+	entered, release := make(chan struct{}), make(chan struct{})
+	tca, trail, addr, done := startAdmin(t, func(tca *TrustedCA) {
+		var once sync.Once
+		setLogHook(tca, auditTrailEnabledMsg, func() {
+			once.Do(func() {
+				tca.mu.Lock()
+				defer tca.mu.Unlock()
+				tca.auditLog = &heldCloseLogger{unclosableLogger{tca.auditLog}, entered, release}
+			})
+		})
+	})
+
+	first, second := make(chan error, 1), make(chan error, 1)
+	go func() { first <- tca.Shutdown(context.Background()) }()
+	<-entered
+
+	// This call must not wait for the close that outlives its deadline.
+	expired, cancel := context.WithDeadline(context.Background(), time.Now())
+	defer cancel()
+	late := make(chan error, 1)
+	go func() { late <- tca.Shutdown(expired) }()
+	select {
+	case err := <-late:
+		assert.ErrorContains(t, err, context.DeadlineExceeded.Error())
+	case <-time.After(3 * time.Second):
+		t.Error("a Shutdown outlived its deadline while the trail was closing")
+	}
+
+	go func() { second <- tca.Shutdown(context.Background()) }()
+	select {
+	case err := <-second:
+		t.Errorf("a Shutdown returned while the trail was closing: %v", err)
+		second <- err
+	case <-time.After(300 * time.Millisecond):
+	}
+	close(release)
+	assert.ErrorContains(t, <-first, closeFailed)
+	assert.ErrorContains(t, <-second, closeFailed)
+	assert.ErrorContains(t, <-done, closeFailed)
+	requireRunEnded(t, tca, trail)
+	serveOnce(t, tca, addr)
+}
+
 // failFirstTrailClose makes closing the audit trail of tca's first run fail.
 func failFirstTrailClose(tca *TrustedCA) {
 	var once sync.Once
@@ -944,6 +1005,21 @@ func TestServe_KeepsThePasswordForHandshakes(t *testing.T) {
 	assert.Empty(t, authority.password.Bytes(), "the password outlived the run")
 }
 
+// purposelessBackend is a keystore that lists its keys without their purpose,
+// as a TPM does.
+type purposelessBackend struct{ xkms.Backend }
+
+func (b *purposelessBackend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) {
+	listed, err := b.Backend.ListKeys(ctx)
+	keys := make([]*types.KeyAttributes, 0, len(listed))
+	for _, key := range listed {
+		unstated := *key
+		unstated.KeyType = 0
+		keys = append(keys, &unstated)
+	}
+	return keys, err
+}
+
 // TestServe_ResolvesTheStoredListenerKey proves Serve opens the listener key
 // the certificate belongs to under the tenant, the partition and the password
 // it was stored with, and serves a verified handshake with it.
@@ -955,10 +1031,12 @@ func TestServe_ResolvesTheStoredListenerKey(t *testing.T) {
 		partition types.Partition
 		protected bool
 		keystore  string // the software keystore password the CA is configured with
+		unstated  bool   // the keystore lists no purpose
 		wantErr   string
 	}{
 		{name: "tenant", tenant: "tenant-a"},
 		{name: "partition", partition: "listeners"},
+		{name: "keystore that lists no purpose", tenant: "tenant-a", unstated: true},
 		{name: "protected key", protected: true, keystore: password},
 		{name: "protected key of a tenant and partition", tenant: "tenant-a", partition: "listeners", protected: true, keystore: password},
 		{name: "no password configured", protected: true, wantErr: "a password-protected key is opened with"},
@@ -971,6 +1049,9 @@ func TestServe_ResolvesTheStoredListenerKey(t *testing.T) {
 					sealed, err := types.NewLiteralSecretValue(context.Background(), []byte(tt.keystore))
 					require.NoError(t, err)
 					params.Config.Identity[0].Keystores = &ca.CAKeystoresConfig{Software: &ca.CAKeystoreSoftwareConfig{Password: sealed}}
+				}
+				if tt.unstated {
+					params.KeyStore = &purposelessBackend{params.KeyStore}
 				}
 			})
 			newKey := func(tenant string) *types.KeyAttributes {
@@ -1005,21 +1086,6 @@ func TestServe_ResolvesTheStoredListenerKey(t *testing.T) {
 			} else {
 				requireServesCert(t, tca, authority, host, issued)
 			}
-// purposelessBackend is a keystore that lists its keys without their purpose,
-// as a TPM does.
-type purposelessBackend struct{ xkms.Backend }
-
-func (b *purposelessBackend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) {
-	listed, err := b.Backend.ListKeys(ctx)
-	keys := make([]*types.KeyAttributes, 0, len(listed))
-	for _, key := range listed {
-		unstated := *key
-		unstated.KeyType = 0
-		keys = append(keys, &unstated)
-	}
-	return keys, err
-}
-
 			assert.NotContains(t, logs.String(), "s3cret")
 		})
 	}
@@ -1031,12 +1097,10 @@ func storeListenerCert(t *testing.T, authority *ca.CA, host string, key *types.K
 	t.Helper()
 	issued, err := authority.IssueCertificate(context.Background(), &ca.CertificateRequest{
 		TenantID:      "tenant-listener",
-		unstated  bool   // the keystore lists no purpose
 		KeyAttributes: key,
 		Subject:       ca.Subject{CommonName: host},
 		SANS:          &ca.SubjectAlternativeNames{DNS: []string{host}},
 		Valid:         1,
-		{name: "keystore that lists no purpose", tenant: "tenant-a", unstated: true},
 	})
 	require.NoError(t, err)
 	require.NoError(t, authority.ImportCertificate(context.Background(), issued.Certificate))
@@ -1050,9 +1114,6 @@ func requireServesCert(t *testing.T, tca *TrustedCA, authority *ca.CA, host stri
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-				if tt.unstated {
-					params.KeyStore = &purposelessBackend{params.KeyStore}
-				}
 	done := make(chan error, 1)
 	listening := onListening(tca, "ACME")
 	go func() { done <- tca.Serve(ctx) }()

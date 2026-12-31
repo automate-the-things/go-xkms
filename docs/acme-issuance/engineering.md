@@ -756,7 +756,8 @@ descriptions (draft-aaron-acme-profiles; `pkg/acme/server/handlers/directory.go:
   it; from then on the run's querier refuses every query with
   `audit.ErrQueryUnavailable`. An audit trail that fails to close is an error
   of that run: `Serve` and every `Shutdown` that ended the run or waited for
-  its end return it, and a later run does not (#1667).
+  its end return it, also one that arrives while the trail closes, and a later
+  run does not (#1667).
 - **A `TrustedCA` run lasts as long as its handlers.** The run counts the
   requests on both listeners, also one whose client has gone. `Shutdown`
   closes both listeners at once, so a request in progress on one does not keep
