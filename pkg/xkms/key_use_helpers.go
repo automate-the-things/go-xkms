@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
@@ -248,6 +249,38 @@ func kidSelector(attrs *types.KeyAttributes) *types.KeyAttributes {
 		SymmetricAlgorithm: attrs.SymmetricAlgorithm,
 		QuantumAttributes:  attrs.QuantumAttributes,
 	}
+}
+
+// resolveKeyIDIn is resolveKeyIn for a request whose key ID may be a full one,
+// backend:type:algo:keyname, as the package helpers take: the type, algorithm
+// and ML-DSA parameter set it names select the key, and one that names a
+// backend other than the request's is refused with ErrBackendMismatch. A
+// request without a backend takes the one the ID names. Any other key ID,
+// one the parser refuses included, is a key's name.
+func (s *XKMSService) resolveKeyIDIn(ctx context.Context, backendName, keyID string) (*versionedKey, error) {
+	if !strings.Contains(keyID, ":") {
+		return s.resolveKeyIn(ctx, backendName, keyID)
+	}
+	attrs, err := ParseKeyIDToAttributes(keyID)
+	if err != nil {
+		return s.resolveKeyIn(ctx, backendName, keyID)
+	}
+	if err := refuseWrappingKey(attrs); err != nil {
+		return nil, err
+	}
+	if backendName == "" {
+		backendName = attrs.Backend
+	}
+	b, resolvedName, err := s.resolveTenantBackendWithName(backendName, scopedTenantIDFromContext(ctx))
+	if err != nil {
+		return nil, err
+	}
+	// An ID names a backend by its store type, which a backend registered
+	// under another name reports.
+	if attrs.Backend != "" && attrs.Backend != resolvedName && string(attrs.StoreType) != reportedStoreType(b) {
+		return nil, &ErrBackendLookup{Sentinel: ErrBackendMismatch, Name: attrs.Backend}
+	}
+	return s.resolveKeySelected(ctx, b, resolvedName, attrs.CN, viewTenant(b), kidSelector(attrs))
 }
 
 // KeyVersionNotCurrentError refuses an encryption pinned to a version other
