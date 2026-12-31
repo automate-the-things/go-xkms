@@ -734,3 +734,102 @@ func TestAdoptKey_EmptyDescribeKeyAnswerRefused(t *testing.T) {
 		}
 	}
 }
+
+// TestBackend_MLDSA_OtherTenantsKeyRefused proves that AdoptKey, Signer, Sign
+// and Verify find an ML-DSA key by its alias for the tenant that owns it only:
+// another tenant and a caller without one get ErrKeyNotFound for the same name.
+// A record bound to the owner is refused to the other tenant before AWS KMS is
+// asked. No refusal signs, verifies or writes a record.
+func TestBackend_MLDSA_OtherTenantsKeyRefused(t *testing.T) {
+	ctx := context.Background()
+	const set = types.QuantumAlgorithmMLDSA44
+	message := []byte("message")
+	tenantAttrs := func(tenant string) *types.KeyAttributes {
+		attrs := mldsaAttrs("shared", set)
+		attrs.TenantID = tenant
+		return attrs
+	}
+
+	keys := &MockKMSClient{}
+	owned := newProbeKey(t, keys, set)
+	require.True(t, keys.aliasMLDSAKey("alias/xkms-tenant/tenant-a/shared", owned))
+	signature, err := keys.mldsaKey(owned).Sign(nil, message, nil)
+	require.NoError(t, err)
+
+	var looked, used []string
+	client := &MockKMSClient{
+		DescribeKeyFunc: func(_ context.Context, in *kms.DescribeKeyInput, _ ...func(*kms.Options)) (*kms.DescribeKeyOutput, error) {
+			looked = append(looked, aws.ToString(in.KeyId))
+			if keys.mldsaKey(aws.ToString(in.KeyId)) == nil {
+				return nil, &awstypes.NotFoundException{}
+			}
+			return &kms.DescribeKeyOutput{KeyMetadata: &awstypes.KeyMetadata{
+				KeyId:    aws.String(owned),
+				KeySpec:  mldsaKeySpecs[set],
+				KeyState: awstypes.KeyStateEnabled,
+				KeyUsage: awstypes.KeyUsageTypeSignVerify,
+			}}, nil
+		},
+		GetPublicKeyFunc: func(ctx context.Context, in *kms.GetPublicKeyInput, _ ...func(*kms.Options)) (*kms.GetPublicKeyOutput, error) {
+			looked = append(looked, aws.ToString(in.KeyId))
+			if keys.mldsaKey(aws.ToString(in.KeyId)) == nil {
+				return nil, &awstypes.NotFoundException{}
+			}
+			return keys.GetPublicKey(ctx, in)
+		},
+		SignFunc: func(ctx context.Context, in *kms.SignInput, _ ...func(*kms.Options)) (*kms.SignOutput, error) {
+			used = append(used, aws.ToString(in.KeyId))
+			return keys.Sign(ctx, in)
+		},
+		VerifyFunc: func(ctx context.Context, in *kms.VerifyInput, _ ...func(*kms.Options)) (*kms.VerifyOutput, error) {
+			used = append(used, aws.ToString(in.KeyId))
+			return keys.Verify(ctx, in)
+		},
+	}
+	operations := map[string]func(*Backend, *types.KeyAttributes) error{
+		"AdoptKey": func(b *Backend, attrs *types.KeyAttributes) error { return b.AdoptKey(ctx, attrs) },
+		"Signer": func(b *Backend, attrs *types.KeyAttributes) error {
+			_, err := b.Signer(ctx, attrs)
+			return err
+		},
+		"Sign": func(b *Backend, attrs *types.KeyAttributes) error {
+			_, err := b.Sign(attrs, message)
+			return err
+		},
+		"Verify": func(b *Backend, attrs *types.KeyAttributes) error { return b.Verify(attrs, message, signature) },
+	}
+
+	// The owner's record, as AdoptKey writes it.
+	owner, err := newMLDSABackend(client, owned)
+	require.NoError(t, err)
+	require.NoError(t, owner.AdoptKey(ctx, tenantAttrs("tenant-a")))
+	ownerRecord, err := storage.GetKey(ctx, owner.config.KeyStorage, "xkms-tenant/tenant-a/shared")
+	require.NoError(t, err)
+
+	for name, operation := range operations {
+		t.Run(name, func(t *testing.T) {
+			b, err := newMLDSABackend(client, owned)
+			require.NoError(t, err)
+			require.NoError(t, operation(b, tenantAttrs("tenant-a")), "the owner")
+
+			for _, caller := range []string{"tenant-b", ""} {
+				b, err := newMLDSABackend(client, owned)
+				require.NoError(t, err)
+				used = nil
+				require.ErrorIs(t, operation(b, tenantAttrs(caller)), backend.ErrKeyNotFound, "caller %q", caller)
+				assert.Empty(t, used)
+				records, err := storage.ListKeys(ctx, b.config.KeyStorage)
+				require.NoError(t, err)
+				assert.Empty(t, records)
+			}
+
+			b, err = newMLDSABackend(client, owned)
+			require.NoError(t, err)
+			require.NoError(t, storage.SaveKey(ctx, b.config.KeyStorage, "xkms-tenant/tenant-b/shared", ownerRecord))
+			looked, used = nil, nil
+			require.ErrorIs(t, operation(b, tenantAttrs("tenant-b")), ErrMetadataStorage)
+			assert.Empty(t, looked)
+			assert.Empty(t, used)
+		})
+	}
+}
