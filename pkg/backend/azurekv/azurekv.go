@@ -358,6 +358,7 @@ func (b *Backend) Capabilities() types.Capabilities {
 
 // Get retrieves data for a key with the specified attributes and extension.
 // For Azure Key Vault, this retrieves the public key or metadata associated with the key.
+// The public key of a TLS key is that of the version its record names, the one it signs with.
 func (b *Backend) Get(attrs *types.KeyAttributes, extension types.FSExtension) ([]byte, error) {
 	if attrs == nil {
 		return nil, &errs.Message{Msg: "attributes cannot be nil"}
@@ -379,7 +380,11 @@ func (b *Backend) Get(attrs *types.KeyAttributes, extension types.FSExtension) (
 
 	// For public key extensions, retrieve from Azure Key Vault
 	if extension == backend.FSEXT_PUBLIC_PKCS1 || extension == backend.FSEXT_PUBLIC_PEM {
-		pubKey, err := b.client.GetPublicKey(ctx, attrs.CN, "")
+		version, err := b.recordedVersion(ctx, attrs)
+		if err != nil {
+			return nil, err
+		}
+		pubKey, err := b.client.GetPublicKey(ctx, attrs.CN, version)
 		if err != nil {
 			return nil, &errs.Detail{Err: backend.ErrFileNotFound, Detail: fmt.Sprintf("failed to get public key: %v", err)}
 		}
@@ -1581,7 +1586,8 @@ func parsePublicKey(pubKeyBytes []byte) (crypto.PublicKey, error) {
 // checks that it is enabled and of the expected type, size or curve, and
 // writes the record CreateKey would have written. It never creates a key:
 // with no key under the name it returns backend.ErrKeyNotFound, and a key of
-// another algorithm, size or curve is refused with ErrAdoptedKeyMismatch.
+// another algorithm, size or curve is refused with ErrAdoptedKeyMismatch. A
+// record that is there, or that another node writes in the meantime, is kept.
 func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) error {
 	if attrs == nil {
 		return &errs.Detail{Err: backend.ErrInvalidAttributes, Detail: "attributes cannot be nil"}
@@ -1658,8 +1664,18 @@ func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) erro
 	if err != nil {
 		return &errs.Wrapped{Msg: "failed to marshal metadata", Err: err}
 	}
-	if err := storage.SaveKey(ctx, b.config.KeyStorage, attrs.CN, metadataBytes); err != nil {
+	stored, err := storage.SaveKeyIfAbsent(ctx, b.config.KeyStorage, attrs.CN, metadataBytes)
+	if err != nil {
 		return &errs.Wrapped{Msg: "failed to store metadata", Err: err}
 	}
-	return nil
+	if stored {
+		return nil
+	}
+	// Another node adopted the key first, maybe in another version, and may
+	// have a certificate for it by now: its record stands, if it can be read.
+	if _, err := storage.GetKey(ctx, b.config.KeyStorage, attrs.CN); err != nil {
+		return &errs.Joined{Lead: ErrMetadataStorage, Detail: attrs.CN, Cause: err}
+	}
+	_, err = b.recordedVersion(ctx, attrs)
+	return err
 }
