@@ -28,6 +28,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	gossh "golang.org/x/crypto/ssh"
 
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	pkgauthorized "github.com/jeremyhahn/go-xkms/pkg/ssh/authorized"
 	pkgkeys "github.com/jeremyhahn/go-xkms/pkg/ssh/keys"
 	pkgknownhosts "github.com/jeremyhahn/go-xkms/pkg/ssh/known_hosts"
@@ -166,12 +167,18 @@ func newMockSSHClient() *mockSSHClient {
 	}
 }
 
-// newSSHTestServer mounts the SSH routes against the mock client.
+// newSSHTestServer mounts the SSH routes against the mock client. Every
+// request it serves carries an identity.
 func newSSHTestServer(t *testing.T, mc *mockSSHClient) *httptest.Server {
 	t.Helper()
 	h, err := NewSSHHandlers(mc, nil)
 	require.NoError(t, err)
 	r := chi.NewRouter()
+	r.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			next.ServeHTTP(w, req.WithContext(auth.WithIdentity(req.Context(), sshAliceA)))
+		})
+	})
 	h.Register(r)
 	srv := httptest.NewServer(r)
 	t.Cleanup(srv.Close)

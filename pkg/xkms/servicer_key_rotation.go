@@ -313,7 +313,14 @@ func (e *tenantScanError) Unwrap() error { return e.Err }
 // RotateAllDueKeys refuses a now more than one minute ahead of the process
 // clock with a *RotationTickAheadError: it then judges no key of any tenant
 // and leaves the overdue-keys metric at the last complete tick's count.
+//
+// It acts on every tenant, so it needs platform scope: a context with no
+// identity is refused with auth.ErrUnauthenticated and a tenant caller with
+// the tenant binding's refusal, before anything is read.
 func (s *XKMSService) RotateAllDueKeys(ctx context.Context, now time.Time) (int, error) {
+	if err := requirePlatformScope(ctx, "rotate all due keys", ""); err != nil {
+		return 0, err
+	}
 	store, err := s.requirePolicyStore()
 	if err != nil {
 		return 0, err

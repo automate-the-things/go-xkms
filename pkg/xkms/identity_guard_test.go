@@ -47,7 +47,6 @@ var identityOpenMethods = map[string]string{
 	"PeerAttestationChallenge":       "peer attestation: the peer proves itself by attestation, not by a caller identity",
 	"PurgeAllDueKeys":                "server-internal: the key-policy scheduler's sweep over every tenant; no transport serves it",
 	"RepositorySigner":               "server-internal: the image repository's platform signer; no transport serves it",
-	"RotateAllDueKeys":               "server-internal: the rotation scheduler's sweep over every tenant; no transport serves it",
 	"SigningPublicKey":               "server-internal: the attestation appraiser's own key lookup; no transport serves it",
 	"TenantEndorsementIntermediates": "server-internal: the attestation appraiser's resolver of a tenant's TPM endorsement intermediates (public CA certificates); no transport serves it",
 	"SubmitPeerAttestation":          "peer attestation: the peer proves itself by attestation, not by a caller identity",
