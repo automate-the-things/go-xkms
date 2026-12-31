@@ -142,7 +142,7 @@ func checkTPM2FIPSSuite(t *testing.T, out string, prereqs []string, extraTag str
 		}
 		mutateLine("without GODEBUG: "+line, i, strings.Replace(line, "GODEBUG=fips140=only ", "", 1))
 		mutateLine("without the command: "+line, i, "")
-		mutateLine("with both separators in the tag list: "+line, i, withTPM2FIPSTags(line, strings.Join(tags, " ")+",extra"))
+		mutateLine("with both separators in the tag list: "+line, i, withBothTPM2FIPSSeparators(line, tags))
 		if !strings.Contains(line, " "+tpm2FIPSHandlers) {
 			mutateLine("without "+tpm2SimulatorTag+": "+line, i, withoutTPM2FIPSTag(line, tags, tpm2SimulatorTag))
 			continue
@@ -188,6 +188,12 @@ func withTPM2FIPSTags(line, value string) string {
 	return tpm2FIPSTagsFlag.ReplaceAllString(line, `${1}"`+value+`"`)
 }
 
+// withBothTPM2FIPSSeparators writes line again with a tag list that holds a
+// blank and a comma, however many tags there are.
+func withBothTPM2FIPSSeparators(line string, tags []string) string {
+	return withTPM2FIPSTags(line, strings.Join(tags, " ")+" extra,extra")
+}
+
 // withoutTPM2FIPSTag writes line again with tag taken out of tags, its parsed
 // build tags. A line that does not build with tag is returned as it is.
 func withoutTPM2FIPSTag(line string, tags []string, tag string) string {
@@ -196,6 +202,21 @@ func withoutTPM2FIPSTag(line string, tags []string, tag string) string {
 	}
 	kept := slices.DeleteFunc(slices.Clone(tags), func(have string) bool { return have == tag })
 	return withTPM2FIPSTags(line, strings.Join(kept, ","))
+}
+
+// TestWithBothTPM2FIPSSeparators: the gate refuses the mixed tag list the
+// self-test builds, also for a command with one tag or none.
+func TestWithBothTPM2FIPSSeparators(t *testing.T) {
+	for _, value := range []string{"", tpm2SimulatorTag, "codec_json " + tpm2SimulatorTag} {
+		t.Run(value, func(t *testing.T) {
+			line := `GODEBUG=fips140=only go test -tags="` + value + `" ./pkg/ca`
+			got := withBothTPM2FIPSSeparators(line, tpm2FIPSLineTags(t, line))
+			_, args, _ := strings.Cut(got, "go test ")
+			if cmd, err := parseTPM2FIPSCommand(args); err == nil {
+				t.Errorf("the gate accepts %q with the tags %q", got, cmd.tags)
+			}
+		})
+	}
 }
 
 // TestWithoutTPM2FIPSTag takes a tag out of each spelling of the -tags flag
