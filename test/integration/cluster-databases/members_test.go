@@ -125,7 +125,6 @@ func newMembers(t *testing.T, raftCA *clusterCA, jwtKey string) []*member {
 		members[i] = m
 	}
 	t.Cleanup(func() { stopAll(t, members) })
-	members[1].joinPort = freeTCPPort(t)
 	setUpBarriers(t, members, raftCA)
 	return members
 }
@@ -323,22 +322,65 @@ func awaitFeatures(ctx context.Context, node *qrdbnode.Node) error {
 	return nil
 }
 
+// pollMember retries do, which asks a member, until it succeeds, and fails the
+// test with the message and the last error when the budget ends first. It runs
+// do in the test's own goroutine with a context that ends with the budget, so
+// no attempt still uses a member when the test goes on to stop it.
+func pollMember(t *testing.T, budget time.Duration, do func(context.Context) error, format string, args ...any) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), budget)
+	defer cancel()
+	require.NoErrorf(t, retryUntilDone(ctx, func() error { return do(ctx) }), format, args...)
+}
+
 // retryUntilDone calls do until it succeeds, and returns its last error when
-// ctx ends first.
+// ctx ends first. An attempt that ctx cut short says only that, so the error
+// of the one before it comes with it.
 func retryUntilDone(ctx context.Context, do func() error) error {
 	tick := time.NewTicker(250 * time.Millisecond)
 	defer tick.Stop()
+	var last error
 	for {
 		err := do()
 		if err == nil {
 			return nil
 		}
+		if ctx.Err() != nil {
+			return errors.Join(last, err)
+		}
+		last = err
 		select {
 		case <-ctx.Done():
-			return err
+			return last
 		case <-tick.C:
 		}
 	}
+}
+
+// TestRetryUntilDoneEndsWithItsLastAttempt holds what pollMember promises: an
+// attempt the deadline finds running has returned before the wait does, and
+// the error of the attempt before it is kept. The race detector sees an
+// attempt that runs in another goroutine.
+func TestRetryUntilDoneEndsWithItsLastAttempt(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	refused := errors.New("refused")
+	attempts, running := 0, false
+	err := retryUntilDone(ctx, func() error {
+		running = true
+		defer func() { running = false }()
+		attempts++
+		if attempts == 1 {
+			return refused
+		}
+		<-ctx.Done()
+		time.Sleep(50 * time.Millisecond)
+		return ctx.Err()
+	})
+	require.False(t, running, "an attempt outlived the wait")
+	require.Equal(t, 2, attempts)
+	require.ErrorIs(t, err, refused)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
 }
 
 // startMember starts the member in place of its stand-in and unseals it

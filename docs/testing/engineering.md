@@ -159,10 +159,12 @@ this suite and for `cluster-databases`.
 one member writes, every member reads. Its members run in one test process with
 the tags `integration raft`, so it needs no service. One test takes one cluster
 through all of it, in order: the first member's start creates the databases and
-the CA, a member the cluster did not have until then joins and has that CA,
-every member writes and reads, one member misses writes and rejoins, and the
-member that created the databases stops. A step that fails ends the test, since
-the next one needs what it left. `make integration-test-cluster-databases` runs
+the CA, all three members write and read, one member misses writes and rejoins,
+and the member that created the databases stops while the other two go on. Then
+a member the cluster did not have until then joins, reads what was written
+before it came and has that CA, and the four write and read, also after the
+creator stops again. A step that fails ends the test, since the next one needs
+what it left. `make integration-test-cluster-databases` runs
 it with `-race`, on the machine itself or, with `SUITE_BUILD=` empty, in the
 same suite image through
 `test/integration/cluster-databases/docker-compose.yml`. It needs no privilege
@@ -184,8 +186,10 @@ The member that joins later has a data directory and a barrier of its own, and
 starts with `cluster.join`. go-qrdb adds a replica only after a member of the
 cluster has signed its certificate request, which records its release and
 features. xkmsd offers no such listener, since it holds no key of the cluster's
-CA, so the stand-in of the second member does both: it signs the request and
-adds the replica, under a principal of its own that may do so.
+CA, so the stand-in of the creator, whose server is stopped by then, runs again
+and signs the request. go-qrdb adds a replica only on the node that leads, so
+the stand-in that leads adds it, under a principal of its own that may do so; a
+server that leads makes way for its stand-in first.
 
 ## Testing Guides
 
