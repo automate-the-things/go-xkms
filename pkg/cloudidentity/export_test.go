@@ -19,3 +19,13 @@ import "net/http"
 func NewStoreSourceVia(reader CredentialReader, provider Provider, account, name string, transport http.RoundTripper) (Source, error) {
 	return newStoreSource(reader, provider, account, name, transport)
 }
+
+// NewInstanceSourceVia is NewInstanceSource with its requests sent through
+// transport.
+func NewInstanceSourceVia(provider Provider, account string, transport http.RoundTripper) (Source, error) {
+	return newInstanceSource(provider, account, transport)
+}
+
+// MetadataTransport is the transport NewInstanceSource sends its requests
+// through.
+var MetadataTransport = metadataTransport

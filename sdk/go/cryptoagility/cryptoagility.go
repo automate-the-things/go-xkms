@@ -72,6 +72,8 @@ const (
 	KindLUKS2Integrity = pkgca.KindLUKS2Integrity
 	KindOCICryptCipher = pkgca.KindOCICryptCipher
 
+	KindKeyExchangeGroup = pkgca.KindKeyExchangeGroup
+
 	DefaultFromName   = pkgca.DefaultFromName
 	DefaultFromFormat = pkgca.DefaultFromFormat
 	DefaultFromKey    = pkgca.DefaultFromKey
@@ -107,6 +109,20 @@ const (
 	UseLUKS2KeySize               = pkgca.UseLUKS2KeySize
 	UseLUKS2KDF                   = pkgca.UseLUKS2KDF
 	UseLUKS2Integrity             = pkgca.UseLUKS2Integrity
+	UseChannelKeyExchange         = pkgca.UseChannelKeyExchange
+
+	UseSeedSignature         = pkgca.UseSeedSignature
+	UseDevicePolicyStatement = pkgca.UseDevicePolicyStatement
+	UseReferenceValue        = pkgca.UseReferenceValue
+	UseKeyServiceSignature   = pkgca.UseKeyServiceSignature
+	UseDPoPProof             = pkgca.UseDPoPProof
+	UseAccessTokenSignature  = pkgca.UseAccessTokenSignature
+	UseIDTokenSignature      = pkgca.UseIDTokenSignature
+	UseImageSignature        = pkgca.UseImageSignature
+	UseProvenanceSignature   = pkgca.UseProvenanceSignature
+	UsePackageSignature      = pkgca.UsePackageSignature
+	UseIPsecKeyExchange      = pkgca.UseIPsecKeyExchange
+	UseIPsecAuthentication   = pkgca.UseIPsecAuthentication
 
 	// MaxPolicyBits is the largest minimum a policy may set, in bits.
 	MaxPolicyBits = pkgca.MaxPolicyBits
