@@ -182,8 +182,12 @@ the node that created it, and no other member can serve it. With
   applies to named databases only on a node that is not clustered.
 - `config.Validate` refuses a `Datastore.Databases` entry that names any
   other backend (`*config.ErrClusteredDatabaseBackend`, by the entry's name).
-- `DatabaseKVStore` refuses a database that is already recorded on another
-  backend (`*datastore.ErrDatabaseNotClustered`), and xkmsd does not start.
+- xkmsd reads every recorded database once the cluster has a leader, and does
+  not start when one is on another backend: the error has a
+  `*datastore.ErrDatabaseNotClustered` for each. `DatabaseKVStore` refuses
+  such a database too when a feature opens it.
+- `datastore.Open` refuses `cluster.enabled`: it builds a standalone node or
+  dials a remote one. `embeddednode.NewNode` builds a clustered node.
   No code moves a database between backends: such a cluster is set up again.
 
 The records are written through the node's own client, so with the barrier
@@ -296,7 +300,8 @@ backend name anymore — there is nothing left to switch on. An invalid
 - **xkms's own calls run as a named, least-privilege principal, never as
   an ambient one.** The embedded node refuses a call that carries no
   identity. xkms's own persistence and coordination run as the node's
-  service principal `xkms`, whose grant is exactly what they use. Calls made
+  service principal `xkms` (`xkms-cluster-member` on a clustered node), whose
+  grant is exactly what they use. Calls made
   for a request keep the request's identity, so the principal never widens
   what a caller can do. The grant and call sites are in engineering.md.
   Persisting through the shared backend as the principal mirrors remote

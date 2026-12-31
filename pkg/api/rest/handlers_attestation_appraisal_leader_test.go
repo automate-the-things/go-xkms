@@ -70,7 +70,7 @@ func TestAttestationAppraisalREST_NotLeaderNamesTheLeaderAPIEndpoint(t *testing.
 			req := httptest.NewRequest(http.MethodPost, wire.AttestationAppraisePath, bytes.NewReader([]byte(`{}`)))
 			req.ProtoMajor = tc.proto
 			rec := httptest.NewRecorder()
-			h.AppraiseHandler(rec, req)
+			h.AppraiseHandler(&errorLogWriter{ResponseWriter: rec, request: req, leader: follower}, req)
 			assert.Equal(t, http.StatusMisdirectedRequest, rec.Code)
 			assert.Equal(t, "10.0.0.2:8443", rec.Header().Get("X-XKMS-Leader-API-Address"))
 			assert.Equal(t, tc.protocol, follower.lastProtocol())
@@ -78,7 +78,7 @@ func TestAttestationAppraisalREST_NotLeaderNamesTheLeaderAPIEndpoint(t *testing.
 			del := httptest.NewRequest(http.MethodDelete, wire.AttestationAppraisePath+"?name=root", nil)
 			del.ProtoMajor = tc.proto
 			rec = httptest.NewRecorder()
-			h.DeleteEndorsementHandler(rec, del)
+			h.DeleteEndorsementHandler(&errorLogWriter{ResponseWriter: rec, request: del, leader: follower}, del)
 			assert.Equal(t, http.StatusMisdirectedRequest, rec.Code)
 			assert.Equal(t, "10.0.0.2:8443", rec.Header().Get("X-XKMS-Leader-API-Address"))
 		})
@@ -102,7 +102,7 @@ func TestAttestationAppraisalREST_ClientRetriesOnTheLeader(t *testing.T) {
 	h := NewAttestationAppraisalHandlers(follower)
 	followerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == wire.AttestationAppraisePath {
-			h.AppraiseHandler(w, r)
+			h.AppraiseHandler(&errorLogWriter{ResponseWriter: w, request: r, leader: follower}, r)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
