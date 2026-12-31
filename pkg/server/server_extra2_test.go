@@ -2259,15 +2259,21 @@ func TestEnsureSealKey_LoginError(t *testing.T) {
 }
 
 // genKeyAlreadyExistsProvider returns ErrKeyAlreadyExists from GenerateSymmetricKey
-// (idempotent case — should not be treated as an error).
+// (idempotent case — should not be treated as an error): another process made
+// the key after the first lookup, so it resolves from then on.
 type genKeyAlreadyExistsProvider struct {
 	nonSealerProvider
+	made bool
 }
 
 func (p *genKeyAlreadyExistsProvider) GetSymmetricKey(_ context.Context, _ *types.KeyAttributes) (types.SymmetricKey, error) {
+	if p.made {
+		return nil, nil
+	}
 	return nil, backend.ErrKeyNotFound
 }
 func (p *genKeyAlreadyExistsProvider) GenerateSymmetricKey(_ context.Context, _ *types.KeyAttributes) (types.SymmetricKey, error) {
+	p.made = true
 	return nil, backend.ErrKeyAlreadyExists
 }
 func (p *genKeyAlreadyExistsProvider) SymmetricEncrypter(_ context.Context, _ *types.KeyAttributes) (types.SymmetricEncrypter, error) {
