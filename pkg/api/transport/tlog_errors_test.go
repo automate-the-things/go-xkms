@@ -298,6 +298,9 @@ func TestTransparencyLogErrors_UntrustedAnswer(t *testing.T) {
 		"an unknown cause":    {reason: "TRANSPARENCY_LOG_INVALID_ENTRY", fields: map[string]string{"kind": "x", "field": "y", "cause": "z"}},
 		"half a permission":   {reason: "TRANSPARENCY_LOG_PERMISSION_DENIED", fields: map[string]string{"action": "get"}},
 		"details not strings": {reason: index, json: `{"index":1,"size":1}`},
+		"a null field":        {reason: "TRANSPARENCY_LOG_UNKNOWN_KIND", json: `{"kind":null}`},
+		"a null beside one":   {reason: "TRANSPARENCY_LOG_NOT_CONFIGURED", json: `{"kind":null,"log":"x"}`},
+		"null details":        {reason: "TRANSPARENCY_LOG_NOT_CONFIGURED", json: `null`},
 		"details no object":   {reason: "TRANSPARENCY_LOG_NOT_CONFIGURED", json: `[1]`},
 	} {
 		t.Run(name, func(t *testing.T) {
