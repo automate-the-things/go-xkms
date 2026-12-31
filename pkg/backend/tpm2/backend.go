@@ -14,6 +14,7 @@
 package tpm2
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -907,7 +908,8 @@ func (s *tpm2Signer) Public() crypto.PublicKey {
 //
 // Only the key Public returns signs. When another key has taken its name or
 // its handle since this signer was made, Sign returns an error
-// matching ErrKeyNotFound.
+// matching ErrKeyNotFound. The same holds for a key at a handle when its
+// attributes carry the Name of another object.
 func (s *tpm2Signer) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts) (_ []byte, err error) {
 	s.backend.mu.RLock()
 	defer s.backend.mu.RUnlock()
@@ -937,9 +939,14 @@ func (s *tpm2Signer) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts)
 	}
 	bound := scope.bind(s.attrs)
 	if handle != 0 {
-		held, name, err := s.backend.signingObject(s.attrs, handle)
+		held, name, err := signingObject(scope.tpm, s.attrs, handle)
 		if err != nil {
 			return nil, err
+		}
+		// The Name covers the attributes and the policy of the object too, so
+		// a caller that gives one asks for more than the same public key.
+		if want := bound.TPMAttributes.Name.Buffer; len(want) != 0 && !bytes.Equal(want, name.Buffer) {
+			return nil, &errs.Detail{Err: ErrKeyNotFound, Detail: fmt.Sprintf("%s: 0x%08x holds an object of another Name", s.attrs.CN, uint32(handle))}
 		}
 		if err := s.requireSameKey(held); err != nil {
 			return nil, err
@@ -987,7 +994,7 @@ func (s *tpm2Signer) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts)
 		// The TPM does not say that it refused the Name, so the handle is
 		// read again.
 		if handle != 0 {
-			if held, _, readErr := s.backend.signingObject(s.attrs, handle); readErr != nil {
+			if held, _, readErr := signingObject(scope.tpm, s.attrs, handle); readErr != nil {
 				err = errors.Join(err, readErr)
 			} else {
 				err = errors.Join(err, s.requireSameKey(held))

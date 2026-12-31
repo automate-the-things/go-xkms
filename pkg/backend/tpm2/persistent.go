@@ -75,30 +75,31 @@ func signingHandle(attrs *types.KeyAttributes) (tpm2.TPMHandle, error) {
 	return attrs.TPMAttributes.Handle, nil
 }
 
-// signingObject reads the key at handle, the one signingHandle returned for
-// attrs, and returns its public key and its Name. persistentObject takes no
+// signingObject reads the key at handle of tpm, the TPM that signs. The handle
+// is the one signingHandle returned for attrs. It returns the public key and
+// the Name. persistentObject takes no
 // restricted key, so one is read here. Its caller compares the public key with
 // the one it expects.
-func (b *Backend) signingObject(attrs *types.KeyAttributes, handle tpm2.TPMHandle) (crypto.PublicKey, tpm2.TPM2BName, error) {
+func signingObject(tpm pkgtpm2.TrustedPlatformModule, attrs *types.KeyAttributes, handle tpm2.TPMHandle) (crypto.PublicKey, tpm2.TPM2BName, error) {
 	if !isRestrictedKey(attrs) {
-		key, name, _, err := b.persistentObject(attrs, handle)
+		key, name, _, err := persistentObject(tpm, attrs, handle)
 		return key, name, err
 	}
-	name, pub, err := b.readObject(attrs, handle)
+	name, pub, err := readObject(tpm, attrs, handle)
 	if err != nil {
 		return nil, name, err
 	}
-	key, err := b.tpm.ParsePublicKey(tpm2.Marshal(&pub))
+	key, err := tpm.ParsePublicKey(tpm2.Marshal(&pub))
 	if err != nil {
 		return nil, name, &errs.Detail{Err: ErrPersistentKeyMismatch, Detail: fmt.Sprintf("0x%08x: %v", uint32(handle), err)}
 	}
 	return key, name, nil
 }
 
-// readObject reads the Name and the public area of the object at handle. An
+// readObject reads the Name and the public area of the object at handle of tpm. An
 // empty handle is ErrKeyNotFound.
-func (b *Backend) readObject(attrs *types.KeyAttributes, handle tpm2.TPMHandle) (tpm2.TPM2BName, tpm2.TPMTPublic, error) {
-	name, pub, err := b.tpm.ReadHandle(handle)
+func readObject(tpm pkgtpm2.TrustedPlatformModule, attrs *types.KeyAttributes, handle tpm2.TPMHandle) (tpm2.TPM2BName, tpm2.TPMTPublic, error) {
+	name, pub, err := tpm.ReadHandle(handle)
 	switch {
 	case err == nil:
 		return name, pub, nil
@@ -256,15 +257,16 @@ func refusePersistentUsage(attrs *types.KeyAttributes) error {
 // attestation key, a key of another curve) is never handed out as the key
 // attrs asked for.
 func (b *Backend) persistentPublicKey(attrs *types.KeyAttributes, handle tpm2.TPMHandle) (crypto.PublicKey, error) {
-	pubKey, _, _, err := b.persistentObject(attrs, handle)
+	pubKey, _, _, err := persistentObject(b.tpm, attrs, handle)
 	return pubKey, err
 }
 
 // persistentObject is persistentPublicKey that also returns the object's
-// name and public area, for the callers that act on the object itself.
-func (b *Backend) persistentObject(attrs *types.KeyAttributes, handle tpm2.TPMHandle) (crypto.PublicKey, tpm2.TPM2BName, tpm2.TPMTPublic, error) {
+// name and public area, for the callers that act on the object itself. tpm is
+// the TPM that holds it.
+func persistentObject(tpm pkgtpm2.TrustedPlatformModule, attrs *types.KeyAttributes, handle tpm2.TPMHandle) (crypto.PublicKey, tpm2.TPM2BName, tpm2.TPMTPublic, error) {
 	var none tpm2.TPM2BName
-	name, pub, err := b.readObject(attrs, handle)
+	name, pub, err := readObject(tpm, attrs, handle)
 	if err != nil {
 		return nil, none, pub, err
 	}
@@ -274,7 +276,7 @@ func (b *Backend) persistentObject(attrs *types.KeyAttributes, handle tpm2.TPMHa
 	if !pub.ObjectAttributes.SignEncrypt || pub.ObjectAttributes.Restricted || pub.ObjectAttributes.Decrypt {
 		return mismatch("not an unrestricted signing key")
 	}
-	pubKey, err := b.tpm.ParsePublicKey(tpm2.Marshal(&pub))
+	pubKey, err := tpm.ParsePublicKey(tpm2.Marshal(&pub))
 	if err != nil {
 		return mismatch(err.Error())
 	}
@@ -313,7 +315,7 @@ func (b *Backend) persistentCustody(attrs *types.KeyAttributes, handle tpm2.TPMH
 	if err := refusePersistentTenant(attrs); err != nil {
 		return types.KeyCustodyReport{}, err
 	}
-	_, name, pub, err := b.persistentObject(attrs, handle)
+	_, name, pub, err := persistentObject(b.tpm, attrs, handle)
 	if err != nil {
 		return types.KeyCustodyReport{}, err
 	}
@@ -370,7 +372,7 @@ func (b *Backend) deletePersistentKey(scope *keyScope, attrs *types.KeyAttribute
 		return &errs.Detail{Err: ErrPersistentKeyMismatch, Detail: fmt.Sprintf("%s is recorded at 0x%08x, not 0x%08x", attrs.CN, uint32(recHandle), uint32(handle))}
 	}
 	handle = recHandle
-	_, name, _, err := b.persistentObject(bound, handle)
+	_, name, _, err := persistentObject(b.tpm, bound, handle)
 	switch {
 	case errors.Is(err, ErrKeyNotFound):
 		// The handle is empty: an earlier delete evicted the object and
