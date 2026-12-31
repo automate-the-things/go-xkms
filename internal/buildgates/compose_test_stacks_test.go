@@ -273,11 +273,153 @@ var (
 // the next word as its value.
 var suiteTestFlag = regexp.MustCompile(`^-(?:v|race|count=1|timeout=\S+|tags=\S+)$`)
 
+// composeGoflags is what the environment of a service gives GOFLAGS. problem is
+// set when the files do not say which value the container gets.
+type composeGoflags struct {
+	value, problem string
+}
+
+// aliasTarget returns the node a YAML alias stands for, or n itself.
+func aliasTarget(n yaml.Node) yaml.Node {
+	for n.Kind == yaml.AliasNode && n.Alias != nil {
+		n = *n.Alias
+	}
+	return n
+}
+
+// merge returns g after the environment of a later file, as compose merges it:
+// by variable, and the whole only with the tags !override and !reset.
+func (g composeGoflags) merge(env yaml.Node) (composeGoflags, error) {
+	const caller = "names GOFLAGS without a value: it comes from the caller's environment"
+	env = aliasTarget(env)
+	switch env.Tag {
+	case "!reset":
+		return composeGoflags{}, nil
+	case "!override":
+		g = composeGoflags{}
+	}
+	switch env.Kind {
+	case yaml.MappingNode:
+		var vars map[string]yaml.Node // with the merge keys (<<) resolved
+		if err := env.Decode(&vars); err != nil {
+			return g, err
+		}
+		v, ok := vars["GOFLAGS"]
+		if !ok {
+			return g, nil
+		}
+		switch v = aliasTarget(v); v.Tag {
+		case "!reset":
+			return composeGoflags{}, nil
+		case "!!null":
+			return composeGoflags{problem: caller}, nil
+		}
+		return composeGoflags{value: v.Value}, nil
+	case yaml.SequenceNode:
+		for _, e := range env.Content {
+			entry := aliasTarget(*e)
+			name, value, found := strings.Cut(entry.Value, "=")
+			switch {
+			case strings.Contains(name, "$"):
+				g = composeGoflags{problem: fmt.Sprintf("has the environment entry %q: the caller's environment names the variable, and it can be GOFLAGS", entry.Value)}
+			case name != "GOFLAGS":
+			case entry.Tag != "!!str":
+				g = composeGoflags{problem: fmt.Sprintf("sets GOFLAGS in a list entry with the tag %s: write the environment as a mapping", entry.Tag)}
+			case !found:
+				g = composeGoflags{problem: caller}
+			default:
+				g = composeGoflags{value: value}
+			}
+		}
+	}
+	return g, nil
+}
+
+// refusedGoflag returns the first word of a GOFLAGS value that the command
+// itself may not have either, or that the caller's environment fills in.
+func refusedGoflag(value string) string {
+	for _, w := range strings.Fields(value) {
+		if strings.Contains(w, "$") || !suiteTestFlag.MatchString(w) {
+			return w
+		}
+	}
+	return ""
+}
+
+// suiteGoflagsProblem says what is wrong with the GOFLAGS that the files give a
+// service that runs integration suites: go test reads its flags as it does those
+// of the command. An env_file is refused, because what it sets is not in the
+// compose files.
+func suiteGoflagsProblem(files []string, content map[string]string, service string) (string, error) {
+	var goflags composeGoflags
+	envFile := false
+	for _, f := range files {
+		var doc struct {
+			Services map[string]struct {
+				Environment yaml.Node `yaml:"environment"`
+				EnvFile     yaml.Node `yaml:"env_file"`
+			} `yaml:"services"`
+		}
+		if err := yaml.Unmarshal([]byte(content[f]), &doc); err != nil {
+			return "", fmt.Errorf("parse %s: %w", f, err)
+		}
+		svc := doc.Services[service]
+		var err error
+		if goflags, err = goflags.merge(svc.Environment); err != nil {
+			return "", fmt.Errorf("%s service %s: its environment does not parse: %w", f, service, err)
+		}
+		list := aliasTarget(svc.EnvFile)
+		if list.Tag == "!reset" || list.Tag == "!override" {
+			envFile = false
+		}
+		names := list.Kind == yaml.ScalarNode && list.Tag != "!!null" || len(list.Content) > 0
+		envFile = envFile || names && list.Tag != "!reset"
+	}
+	if envFile {
+		return fmt.Sprintf("service %s has an env_file: it can set GOFLAGS, and with it leave tests out; name the variables under environment", service), nil
+	}
+	if goflags.problem != "" {
+		return fmt.Sprintf("service %s %s", service, goflags.problem), nil
+	}
+	if w := refusedGoflag(goflags.value); w != "" {
+		return fmt.Sprintf("service %s passes %s to go test in GOFLAGS; want only -v, -race, -count=1, -tags= and -timeout=, written out: another flag may leave tests out", service, w), nil
+	}
+	return "", nil
+}
+
+// imageGoflags matches an ENV instruction that sets GOFLAGS alone, to a value
+// written out.
+var imageGoflags = regexp.MustCompile(`^GOFLAGS(?:=|\s+)"?([^"'\\$]*)"?$`)
+
+// imageGoflagsProblem says what is wrong with the GOFLAGS a Dockerfile sets,
+// which a service has when its environment names none. The flags are those a
+// suite command may have, and -buildvcs=false, which selects no test. An ENV of
+// any stage counts, since a later stage may be built on it.
+func imageGoflagsProblem(dockerfile string) string {
+	for _, l := range logicalDockerLines(dockerfile) {
+		keyword, rest := instruction(l)
+		if keyword != "ENV" || !strings.Contains(rest, "GOFLAGS") {
+			continue
+		}
+		m := imageGoflags.FindStringSubmatch(rest)
+		if m == nil {
+			return fmt.Sprintf("line %d: ENV %s: want GOFLAGS alone, with its value written out", l.n, rest)
+		}
+		for _, w := range strings.Fields(m[1]) {
+			if w != "-buildvcs=false" && refusedGoflag(w) != "" {
+				return fmt.Sprintf("line %d: ENV %s: go test in the image gets %s, which may leave tests out", l.n, rest, w)
+			}
+		}
+	}
+	return ""
+}
+
 // suiteCommandProblem says what is wrong with the command of a service that
 // runs integration suites. The last file that sets one wins. It must be a plain
 // go test of exactly stackSuites, with the suiteTags and with -count=1, because
 // a cached result does not reach the simulator. A shell line is refused: its
-// exit code need not be that of the tests.
+// exit code need not be that of the tests. The GOFLAGS of the service follow the
+// same rule (suiteGoflagsProblem).
 func suiteCommandProblem(files []string, content map[string]string, service string) (string, error) {
 	var words []string
 	entrypoint := false
@@ -344,7 +486,7 @@ func suiteCommandProblem(files []string, content map[string]string, service stri
 	if !uncached {
 		return fmt.Sprintf("service %s runs go test without -count=1: a cached result does not use the simulator", service), nil
 	}
-	return "", nil
+	return suiteGoflagsProblem(files, content, service)
 }
 
 // checkoutServices are the services that test the sources of the checkout and
@@ -432,6 +574,9 @@ func TestComposeTestStacksStartWhatTheyName(t *testing.T) {
 	}
 	if !finalStageInstalls(readCacheFile(t, "Dockerfile"), "jq") {
 		t.Error("the last stage of the root Dockerfile installs no jq: test-runner runs make test in it, and the script tests need jq")
+	}
+	if p := imageGoflagsProblem(readCacheFile(t, "Dockerfile")); p != "" {
+		t.Error("the root Dockerfile, " + p)
 	}
 	if compared < 3 {
 		t.Errorf("compared %d PKCS#11 library settings; want at least those of integration-test, dev and test-runner: the parse found too little", compared)
@@ -592,6 +737,96 @@ func TestComposeSuiteCommandCheckCatchesARegression(t *testing.T) {
 				t.Errorf("got problem %q; want a pass: %t", problem, c.ok)
 			}
 		})
+	}
+}
+
+// TestComposeSuiteGoflagsCheckCatchesARegression: the GOFLAGS a service ends up
+// with, read after the files are merged in order, have only the flags its
+// command may have.
+func TestComposeSuiteGoflagsCheckCatchesARegression(t *testing.T) {
+	const command = "command: [go, test, -count=1, '-tags=integration,pkcs11', ./test/integration/pkcs8, ./test/integration/crypto, ./test/integration/pkcs11]"
+	const filter = "{environment: ['GOFLAGS=-run=^$']}"
+	for _, c := range []struct {
+		name  string
+		files []string // what each file gives the service, after one with the command
+		ok    bool
+	}{
+		{"none", []string{"{environment: [CGO_ENABLED=1]}"}, true},
+		{"none beside an empty environment", []string{"{environment: }"}, true},
+		{"allowed flags in a list", []string{"{environment: ['GOFLAGS=-v -race -timeout=20m']}"}, true},
+		{"allowed flags in a mapping", []string{"{environment: {GOFLAGS: '-v -count=1'}}"}, true},
+		{"an empty value in a list", []string{"{environment: [GOFLAGS=]}"}, true},
+		{"an empty value in a mapping", []string{"{environment: {GOFLAGS: ''}}"}, true},
+		{"another variable", []string{"{environment: ['MY_GOFLAGS=-run=^$']}"}, true},
+		{"a filter in a list", []string{filter}, false},
+		{"a filter in a mapping", []string{"{environment: {GOFLAGS: '-run=^$'}}"}, false},
+		{"a filter after an allowed flag", []string{"{environment: ['GOFLAGS=-v -skip=TestA']}"}, false},
+		{"a list of tests", []string{"{environment: ['GOFLAGS=-list=.']}"}, false},
+		{"a filter that a later file keeps", []string{filter, "{environment: {CGO_ENABLED: 1}}"}, false},
+		{"a filter that a later file sets", []string{"{environment: [GOFLAGS=-v]}", "{environment: {GOFLAGS: -run=TestA}}"}, false},
+		{"a filter that a later file replaces", []string{filter, "{environment: {GOFLAGS: -v}}"}, true},
+		{"a filter that a later file resets", []string{filter, "{environment: {GOFLAGS: !reset null}}"}, true},
+		{"a filter in an environment that is reset", []string{filter, "{environment: !reset []}"}, true},
+		{"a filter in an environment that is overridden", []string{filter, "{environment: !override [CGO_ENABLED=1]}"}, true},
+		{"a filter in an overriding list", []string{"{environment: [GOFLAGS=-v]}", "{environment: !override ['GOFLAGS=-run=^$']}"}, false},
+		{"a filter in an overriding mapping", []string{"{environment: [GOFLAGS=-v]}", "{environment: !override {GOFLAGS: '-run=^$'}}"}, false},
+		{"a filter in an overriding value", []string{"{environment: [GOFLAGS=-v]}", "{environment: {GOFLAGS: !override '-run=^$'}}"}, false},
+		{"a filter set again after a reset", []string{filter, "{environment: !reset []}", filter}, false},
+		{"a tag on a list entry", []string{filter, "{environment: [!reset GOFLAGS=-v]}"}, false},
+		{"a filter through a merge key", []string{"{x-env: &e {GOFLAGS: '-run=^$'}, environment: {<<: *e, A: b}}"}, false},
+		{"a filter through an alias", []string{"{x-env: &e ['GOFLAGS=-run=^$'], environment: *e}"}, false},
+		{"the caller's value in a list", []string{"{environment: [GOFLAGS]}"}, false},
+		{"the caller's value in a mapping", []string{"{environment: {GOFLAGS: }}"}, false},
+		{"the caller's value over an allowed one", []string{"{environment: [GOFLAGS=-v]}", "{environment: {GOFLAGS: null}}"}, false},
+		{"the caller's value replaced", []string{"{environment: [GOFLAGS]}", "{environment: [GOFLAGS=-v]}"}, true},
+		{"a value the caller fills in", []string{"{environment: ['GOFLAGS=${GOFLAGS:-}']}"}, false},
+		{"a flag the caller fills in", []string{"{environment: {GOFLAGS: '-tags=${TAGS}'}}"}, false},
+		{"a variable the caller names", []string{"{environment: ['${EXTRA}']}"}, false},
+		{"an env_file", []string{"{env_file: x.env}"}, false},
+		{"a list of env_files", []string{"{env_file: [{path: x.env, required: false}]}"}, false},
+		{"an env_file that a later file keeps", []string{"{env_file: [x.env]}", "{env_file: []}"}, false},
+		{"an env_file beside an allowed value", []string{"{env_file: x.env, environment: [GOFLAGS=-v]}"}, false},
+		{"an env_file that a later file resets", []string{"{env_file: x.env}", "{env_file: !reset x.env}"}, true},
+		{"an env_file that a later file overrides", []string{"{env_file: x.env}", "{env_file: !override []}"}, true},
+		{"no env_file in the list", []string{"{env_file: []}"}, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			files := []string{"0"}
+			content := map[string]string{"0": "services: {s: {" + command + "}}"}
+			for i, f := range c.files {
+				name := fmt.Sprint(i + 1)
+				files = append(files, name)
+				content[name] = "services: {s: " + f + "}"
+			}
+			problem, err := suiteCommandProblem(files, content, "s")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (problem == "") != c.ok {
+				t.Errorf("got problem %q; want a pass: %t", problem, c.ok)
+			}
+		})
+	}
+}
+
+// TestComposeImageGoflagsCheckCatchesARegression: an ENV that filters the tests
+// or that the check cannot read fails.
+func TestComposeImageGoflagsCheckCatchesARegression(t *testing.T) {
+	for line, ok := range map[string]bool{
+		"ENV CGO_ENABLED=1":                    true,
+		`ENV GOFLAGS="-buildvcs=false"`:        true,
+		"ENV GOFLAGS -buildvcs=false -v":       true,
+		"RUN GOFLAGS=-run=x go test ./...":     true,
+		`ENV GOFLAGS="-buildvcs=false -run=x"`: false,
+		"ENV GOFLAGS=-skip=x":                  false,
+		"ENV GOFLAGS=$FLAGS":                   false,
+		"ENV GOFLAGS='-run=x'":                 false,
+		"ENV A=b GOFLAGS=-run=x":               false,
+		"ENV A=b \\\n    GOFLAGS=-run=x":       false,
+	} {
+		if p := imageGoflagsProblem("FROM a AS b\n" + line + "\nFROM b\nRUN true\n"); (p == "") != ok {
+			t.Errorf("%s: got problem %q; want a pass: %t", line, p, ok)
+		}
 	}
 }
 
