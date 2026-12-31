@@ -37,6 +37,7 @@ var attestationAppraisalDocSentinels = []string{
 	"`ErrReferenceValuesRejected`",
 	"`ErrInvalidAKIntermediate`",
 	"`ErrEvidenceRefused`",
+	"`format.ErrUnknownFormat`",
 	"`ErrRecordNotFound`",
 	"`ErrStoreUnavailable`",
 	"`xkms.ErrKeyNotFound`",

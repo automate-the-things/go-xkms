@@ -20,6 +20,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/peer"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/peergate"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
@@ -46,8 +47,7 @@ import (
 // SealStoreSentinelClasses classifies the errors the machine-local
 // platform-sealed credential store (pkg/xkms's SealStoreServicer,
 // pkg/seal's Store) returns. Both pkg/api/grpc/service_seal_store.go's
-// mapSealStoreError and pkg/api/mcp's mirror of it read this table
-// (go-xkms#921).
+// mapSealStoreError and pkg/api/mcp's mirror of it read this table (go-xkms#921).
 var SealStoreSentinelClasses = []SentinelClass{
 	{xkms.ErrNotConfigured, ClassUnavailable},
 	{xkms.ErrNilRequest, ClassInvalidArgument},
@@ -412,11 +412,11 @@ var AttestationAppraisalSentinelClasses = []SentinelClass{
 	{appraisal.ErrReferenceValuesRejected, ClassInvalidArgument},
 	{appraisal.ErrInvalidAKIntermediate, ClassInvalidArgument},
 	{appraisal.ErrEvidenceRefused, ClassInvalidArgument},
+	{format.ErrUnknownFormat, ClassInvalidArgument},
 	{appraisal.ErrRecordNotFound, ClassNotFound},
 	{appraisal.ErrStoreUnavailable, ClassUnavailable},
-	// A repository-signed CoRIM needs the tenant's release signing key: a
-	// tenant without it must create the key first, a stable precondition
-	// rather than a server fault.
+	// A repository-signed CoRIM needs the tenant's release signing key: a tenant
+	// without it must create the key first, a stable precondition, no server fault.
 	{xkms.ErrKeyNotFound, ClassFailedPrecondition},
 }
 
