@@ -3,10 +3,9 @@ package image
 import (
 	"context"
 	"crypto"
-	"crypto/rsa"
 	"errors"
 
-	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/signing/dsse"
 )
 
@@ -48,26 +47,18 @@ func NewRepositorySigner(ctx context.Context, signers RepositorySigners, reposit
 	if signer == nil {
 		return nil, ErrSignerRequired
 	}
-	// An RSA envelope is signed as PKCS#1 v1.5 over SHA-256
-	// (envelopeAlgorithm), so a key whose backend fixes another padding or
-	// another hash is refused before it signs.
-	if _, isRSA := signer.Public().(*rsa.PublicKey); isRSA {
-		algorithm, err := envelopeAlgorithm(signer.Public())
-		if err != nil {
-			return nil, err
-		}
-		_, err = dsse.NewSigner(signer, dsse.SignOptions{Algorithm: algorithm, Use: cryptoagility.UseSignedDocument})
-		if errors.Is(err, dsse.ErrAlgorithm) {
-			return nil, &UnsupportedRSAKeyError{Hash: crypto.SHA256}
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
 	resolved := *cfg
 	resolved.Signer = signer
 	s, err := NewSigner(&resolved)
 	if err != nil {
+		return nil, err
+	}
+	// A key none of whose signatures an envelope may have is refused before it
+	// signs: its backend fixes another algorithm, or a policy permits none.
+	if _, err := newEnvelopeSigner(s.signer, s.operatorPolicy, s.tenantPolicy); err != nil {
+		if errors.Is(err, dsse.ErrAlgorithm) {
+			return nil, &errs.Joined{Lead: ErrUnsupportedKey, Cause: err}
+		}
 		return nil, err
 	}
 	// The repository's key signs only that repository's images.

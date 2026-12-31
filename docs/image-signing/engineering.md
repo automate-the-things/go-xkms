@@ -15,8 +15,7 @@ which keep their names, and `VerifyTimestamp`, which becomes
 is `xkms.ErrImageLogRequired`. Type aliases and `var` assignments keep the SDK
 values identical to the package values, so `errors.Is` matches across the
 boundary. The SDK does not re-export the DSSE and OCI wire types and media
-types, the registry defaults, `ErrRepositoryMismatch` or
-`UnsupportedRSAKeyError`.
+types, the registry defaults or `ErrRepositoryMismatch`.
 
 ### Signing — `pkg/image/signer.go`
 
@@ -92,13 +91,15 @@ with `ErrLogRequired`, and `NewRepositorySigner` refuses it before it asks
 for the repository's key. A signer therefore never signs an image without
 logging it.
 
-`NewRepositorySigner` (`pkg/image/repository_signer.go:22`) signs with the
+`NewRepositorySigner` (`pkg/image/repository_signer.go:25`) signs with the
 key its `RepositorySigners` returns for the repository, unless the
 configuration sets a `Signer`. A signer built from the repository's key signs
 images of that repository only: `SignImage` refuses any other with
-`ErrRepositoryMismatch`. An RSA repository key whose backend does not sign
-PKCS#1 v1.5 over SHA-256 is refused with `UnsupportedRSAKeyError`, which
-matches `ErrUnsupportedKey`.
+`ErrRepositoryMismatch`. A repository key signs with the first of its
+algorithms that its backend makes and the configuration's crypto policies
+permit; a key with none is refused with `ErrUnsupportedKey` when its backend
+fixes another algorithm, and with `cryptoagility.ErrNoAllowedAlgorithm` when a
+policy permits none.
 
 `SignImage` resolves the image digest, signs the DSSE envelope and adds the
 RFC 3161 timestamp when a `Timestamper` is set. It then appends an
@@ -332,7 +333,7 @@ it unwraps to `ErrSignerRevoked`. The SDK re-exports the sentinels under the
 | `ErrTransparencyLogFailed` | `SignerConfig.TransparencyLog.Append` returned an error; the cause is joined and nothing was pushed |
 | `ca.ErrTenantRequired` | `RequestCodeSigningCertificate` is given a blank tenant |
 | `ErrRepositoryMismatch` (`:51`) | A signer built from a repository's key is asked to sign an image of another repository |
-| `ErrUnsupportedKey` (`:84`) | The key is not RSA, ECDSA (P-224, P-256, P-384, P-521) or Ed25519, or is a repository RSA key that does not sign PKCS#1 v1.5 over SHA-256 |
+| `ErrUnsupportedKey` (`:84`) | The key is not RSA, ECDSA (P-224, P-256, P-384, P-521) or Ed25519, or is a repository key whose backend makes no signature an envelope may have |
 | `cryptoagility.ErrNoAllowedAlgorithm`, `cryptoagility.ErrAlgorithmRetired` | A crypto policy does not allow the signature, or its verify-until date has passed |
 | `ErrRegistryUnavailable` (`:112`) | Retries ran out on 5xx or transport errors |
 | `ErrRedirectRefused` | A registry or realm redirect leads to a destination other than HTTPS, or past 10 redirects |
