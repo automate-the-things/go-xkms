@@ -241,7 +241,13 @@ func (p *CTPolicy) submitToLog(ctx context.Context, slots chan struct{}, delay, 
 	defer cancel()
 
 	sct, err := p.submitter.SubmitPrecert(submitCtx, precertDER, chain, log)
-	returned := time.Now()
+	return submissionResult(ctx, submitCtx, time.Now(), sct, err)
+}
+
+// submissionResult decides what counts of sct and err, which the submitter
+// returned at the time returned. submitCtx is the context it was given: ctx
+// limited by the log's submission timeout. submitToLog documents the errors.
+func submissionResult(ctx, submitCtx context.Context, returned time.Time, sct *SignedCertificateTimestamp, err error) (*SignedCertificateTimestamp, error) {
 	// Read before ctx's error, so that when ctx is still active only the
 	// log's own deadline can have ended submitCtx.
 	submitErr := contextErrAt(submitCtx, returned)

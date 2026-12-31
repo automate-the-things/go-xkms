@@ -22,7 +22,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -1485,58 +1484,71 @@ func TestSubmit_Limits(t *testing.T) {
 	})
 }
 
-// TestSubmit_DeadlineBeforeItsTimer covers a submitter that returns an SCT at
-// the deadline without waiting for its context: Submit refuses the SCT and
-// charges the deadline that ended it. The context's timer and the submitter
-// wake at the same instant in either order, so each case runs often enough to
-// meet both; TestContextErrAt covers the late timer on its own.
-func TestSubmit_DeadlineBeforeItsTimer(t *testing.T) {
-	const (
-		timeout = 10 * time.Second
-		rounds  = 200
-	)
-	logs := createTestLogGroups(t)
-	expiry := time.Now().AddDate(0, 3, 0)
+// lateTimerContext is a context whose deadline has no timer: it reports no
+// error, also after its deadline.
+type lateTimerContext struct {
+	context.Context
+	deadline time.Time
+}
+
+func (c lateTimerContext) Deadline() (time.Time, bool) { return c.deadline, true }
+
+// TestSubmissionResult_LateTimer covers an SCT returned around a deadline
+// while the context does not report that deadline yet: from the deadline on
+// the SCT is refused, and the log timed out only when the deadline was its own.
+func TestSubmissionResult_LateTimer(t *testing.T) {
+	deadline := time.Unix(1_700_000_000, 0)
+	late := lateTimerContext{context.Background(), deadline}
+	open := lateTimerContext{context.Background(), deadline.Add(time.Hour)}
 
 	for _, tt := range []struct {
-		name          string
-		callerTimeout time.Duration
-		answersAfter  time.Duration
-		timedOut      bool
+		name           string
+		ctx, submitCtx context.Context
+		returned       time.Time
+		refused        bool
+		timedOut       bool
 	}{
-		{"submission deadline", time.Hour, timeout, true},
-		{"caller's deadline", timeout / 2, timeout / 2, false},
+		{"before the submission deadline", open, late, deadline.Add(-1), false, false},
+		{"at the submission deadline", open, late, deadline, true, true},
+		{"before the caller's deadline", late, late, deadline.Add(-1), false, false},
+		{"at the caller's deadline", late, late, deadline, true, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				policy, err := NewCTPolicy(PolicyConfig{
-					MinSCTs:           1,
-					MinOperators:      1,
-					SubmissionTimeout: timeout,
-					LogGroups:         logs,
-				}, submitterFunc(func(context.Context, LogGroup) (*SignedCertificateTimestamp, error) {
-					time.Sleep(tt.answersAfter)
-					sct := createTestSCT(1)
-					return &sct, nil
-				}))
+			require.NoError(t, tt.ctx.Err())
+			require.NoError(t, tt.submitCtx.Err())
+			returned := createTestSCT(1)
+
+			sct, err := submissionResult(tt.ctx, tt.submitCtx, tt.returned, &returned, nil)
+			if !tt.refused {
 				require.NoError(t, err)
-
-				for range rounds {
-					ctx, cancel := context.WithTimeout(context.Background(), tt.callerTimeout)
-					submission, err := policy.Submit(ctx, []byte("precert"), nil, expiry)
-					cancel()
-
-					require.Error(t, err)
-					require.NotNil(t, submission)
-					require.Empty(t, submission.SCTs)
-					require.Len(t, submission.Failures, len(logs))
-					for _, failure := range submission.Failures {
-						require.ErrorIs(t, failure, context.DeadlineExceeded)
-						require.Equal(t, tt.timedOut, errors.Is(failure, ErrCTSubmissionTimeout), failure)
-					}
-				}
-			})
+				assert.Same(t, &returned, sct)
+				return
+			}
+			assert.Nil(t, sct)
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			assert.Equal(t, tt.timedOut, errors.Is(err, ErrCTSubmissionTimeout), err)
 		})
+	}
+}
+
+// TestSubmit_CallerDeadlineBeforeItsTimer covers a caller whose deadline has
+// passed but whose context does not report it yet: Submit refuses every SCT
+// and blames no log.
+func TestSubmit_CallerDeadlineBeforeItsTimer(t *testing.T) {
+	logs := createTestLogGroups(t)
+	policy, err := NewCTPolicy(PolicyConfig{MinSCTs: 1, MinOperators: 1, LogGroups: logs}, NewMockLogSubmitter())
+	require.NoError(t, err)
+	ctx := lateTimerContext{context.Background(), time.Now().Add(-time.Hour)}
+	require.NoError(t, ctx.Err())
+
+	submission, err := policy.Submit(ctx, []byte("precert"), nil, time.Now().AddDate(0, 3, 0))
+	require.Error(t, err)
+	require.NotNil(t, submission)
+	assert.Empty(t, submission.SCTs)
+	require.Len(t, submission.Failures, len(logs))
+	for _, failure := range submission.Failures {
+		assert.ErrorIs(t, failure, context.DeadlineExceeded)
+		assert.NotErrorIs(t, failure, ErrCTSubmissionTimeout)
 	}
 }
 
