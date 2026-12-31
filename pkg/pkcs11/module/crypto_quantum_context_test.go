@@ -195,6 +195,45 @@ func TestMessageBegin_ClassicalMechanism(t *testing.T) {
 	assert.Equal(t, CKR_OK, rv)
 }
 
+// TestMessageBegin_BackendKeyRefusedWhileAMessageIsActive is the same for a key
+// a backend holds, which takes no context: while a message is active, a call
+// that names one is told of the message, not of the context.
+func TestMessageBegin_BackendKeyRefusedWhileAMessageIsActive(t *testing.T) {
+	m, _ := transportWatchingModule(t)
+	defer m.Finalize()
+	session := loginAsNormalUser(t, m)
+	sess := mustSession(t, m, session)
+	message, signature := []byte("one message"), []byte("signature")
+	malformed := func() ([]byte, bool) { return nil, false }
+
+	for _, multiPart := range []bool{false, true} {
+		t.Run(fmt.Sprintf("a part was given: %v", multiPart), func(t *testing.T) {
+			sess.SetOperationByType(OperationSign, &OperationState{
+				Type: OperationSign, Mechanism: CKM_ML_DSA, CryptoOp: &SignOperation{}})
+			sess.SetOperationByType(OperationVerify, &OperationState{
+				Type: OperationVerify, Mechanism: CKM_ML_DSA, CryptoOp: &VerifyOperation{}})
+			assert.Equal(t, CKR_MECHANISM_PARAM_INVALID, m.SignMessageBegin(session, givenContext("first")), "no message is active")
+			assert.Equal(t, CKR_MECHANISM_PARAM_INVALID, m.VerifyMessageBegin(session, givenContext("first")), "no message is active")
+			require.Equal(t, CKR_OK, m.SignMessageBegin(session, nil))
+			require.Equal(t, CKR_OK, m.VerifyMessageBegin(session, nil))
+			sess.GetOperationByType(OperationSign).MultiPart = multiPart
+			sess.GetOperationByType(OperationVerify).MultiPart = multiPart
+
+			for name, parameter := range map[string]func() ([]byte, bool){
+				"no context": nil, "empty context": givenContext(""), "a context": givenContext("second"), "malformed": malformed,
+			} {
+				assert.Equal(t, CKR_OPERATION_ACTIVE, m.SignMessageBegin(session, parameter), name)
+				_, rv := m.SignMessage(session, message, parameter)
+				assert.Equal(t, CKR_OPERATION_ACTIVE, rv, name)
+				assert.Equal(t, CKR_OPERATION_ACTIVE, m.VerifyMessageBegin(session, parameter), name)
+				assert.Equal(t, CKR_OPERATION_ACTIVE, m.VerifyMessage(session, message, signature, parameter), name)
+			}
+			assert.True(t, sess.GetOperationByType(OperationSign).messageActive, "the message is left as it is")
+			assert.True(t, sess.GetOperationByType(OperationVerify).messageActive, "the message is left as it is")
+		})
+	}
+}
+
 // TestMessageNext_RefusalEndsTheMessage proves a refused Next ends its message
 // and nothing else: no later Next finishes it, and the process takes the next
 // message, whose signature and verdict cover its own parts and context only.
