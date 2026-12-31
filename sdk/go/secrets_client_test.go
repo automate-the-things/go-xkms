@@ -123,6 +123,7 @@ func secretsTLSPair(t *testing.T) (certFile, keyFile string, serverTLS *tls.Conf
 }
 
 // startSecretsFake serves protocol and returns the address OpenSecrets dials.
+// A nil serverTLS serves gRPC in plaintext.
 func startSecretsFake(t *testing.T, protocol Protocol, serverTLS *tls.Config) (*secretsFake, string) {
 	t.Helper()
 	fake := &secretsFake{}
@@ -141,7 +142,11 @@ func startSecretsFake(t *testing.T, protocol Protocol, serverTLS *tls.Config) (*
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := grpc.NewServer(grpc.Creds(credentials.NewTLS(serverTLS)), grpc.UnknownServiceHandler(fake.serveGRPC))
+	opts := []grpc.ServerOption{grpc.UnknownServiceHandler(fake.serveGRPC)}
+	if serverTLS != nil {
+		opts = append(opts, grpc.Creds(credentials.NewTLS(serverTLS)))
+	}
+	srv := grpc.NewServer(opts...)
 	go func() { _ = srv.Serve(listener) }()
 	t.Cleanup(srv.Stop)
 	return fake, listener.Addr().String()
@@ -202,7 +207,17 @@ func secretsTestContext(t *testing.T) context.Context {
 // what the server received to check.
 func callEverySecretsVerb(t *testing.T, client any, fake *secretsFake, check func(verb string, calls []secretsCall)) {
 	t.Helper()
-	ctx := secretsTestContext(t)
+	// The empty answer is not a valid one for every verb; what counts is what
+	// the server received.
+	callEverySecretsVerbIn(secretsTestContext(t), t, client, fake, func(verb string, calls []secretsCall, _ error) {
+		check(verb, calls)
+	})
+}
+
+// callEverySecretsVerbIn does so with the context ctx, and hands check the
+// error of the call too.
+func callEverySecretsVerbIn(ctx context.Context, t *testing.T, client any, fake *secretsFake, check func(verb string, calls []secretsCall, err error)) {
+	t.Helper()
 	value := reflect.ValueOf(client)
 	verbs := 0
 	for i := range value.NumMethod() {
@@ -227,10 +242,9 @@ func callEverySecretsVerb(t *testing.T, client any, fake *secretsFake, check fun
 				args = append(args, req)
 			}
 		}
-		// The empty answer is not a valid one for every verb; what counts
-		// is what the server received.
-		method.Call(args)
-		check(verb, fake.taken())
+		results := method.Call(args)
+		err, _ := results[len(results)-1].Interface().(error)
+		check(verb, fake.taken(), err)
 	}
 	if verbs != 19 {
 		t.Fatalf("called %d verbs, want go-qrdb's 19", verbs)
@@ -461,6 +475,143 @@ func TestOpenSecrets_TokenNeedsTLS(t *testing.T) {
 			}
 		}
 	})
+}
+
+// go-qrdb's gRPC client sends the outgoing metadata of the caller's context,
+// so on a plaintext connection a context with any is refused, whatever the
+// entry is called.
+func TestOpenSecrets_CallMetadataNeedsTLS(t *testing.T) {
+	const secret = "a-credential"
+	for _, key := range []string{"authorization", "x-request-source"} {
+		t.Run(key, func(t *testing.T) {
+			loaded := metadata.AppendToOutgoingContext(secretsTestContext(t), key, secret)
+			refused := func(what string, err error) {
+				t.Helper()
+				var plaintext *secretsPlaintextTokenError
+				if !errors.As(err, &plaintext) || !errors.Is(err, ErrInvalidRequest) {
+					t.Errorf("%s = %v, want the refusal of a header without TLS", what, err)
+				} else if strings.Contains(err.Error(), secret) {
+					t.Errorf("%s: %q shows the credential", what, err)
+				}
+			}
+
+			client, err := OpenSecrets(loaded, &BackendConfig{Protocol: ProtocolGRPC, Address: undialledAddress(t)})
+			if client != nil {
+				t.Error("OpenSecrets returned a client beside the refusal")
+			}
+			refused("OpenSecrets", err)
+
+			fake, address := startSecretsFake(t, ProtocolGRPC, nil)
+			client, err = OpenSecrets(secretsTestContext(t), &BackendConfig{Protocol: ProtocolGRPC, Address: address})
+			if err != nil {
+				t.Fatalf("OpenSecrets without metadata: %v", err)
+			}
+			defer func() { _ = client.Close() }()
+			fake.taken()
+			callEverySecretsVerbIn(loaded, t, client, fake, func(verb string, calls []secretsCall, err error) {
+				refused(verb, err)
+				if len(calls) != 0 {
+					t.Errorf("%s was sent: %v", verb, calls)
+				}
+			})
+			callEverySecretsVerb(t, client, fake, func(verb string, calls []secretsCall) {
+				if len(calls) == 0 {
+					t.Errorf("%s without metadata never reached the server", verb)
+				}
+			})
+		})
+	}
+
+	certFile, keyFile, serverTLS := secretsTLSPair(t)
+	for _, protocol := range []Protocol{ProtocolGRPC, ProtocolUnix} {
+		t.Run(string(protocol)+"_with_tls", func(t *testing.T) {
+			fake, address := startSecretsFake(t, protocol, serverTLS)
+			loaded := metadata.AppendToOutgoingContext(secretsTestContext(t), "x-request-source", "caller")
+			client, err := OpenSecrets(loaded, &BackendConfig{
+				Protocol: protocol, Address: address,
+				TLSCertFile: certFile, TLSKeyFile: keyFile, TLSCAFile: certFile,
+			})
+			if err != nil {
+				t.Fatalf("OpenSecrets: %v", err)
+			}
+			defer func() { _ = client.Close() }()
+			check := func(verb string, calls []secretsCall, _ error) {
+				if len(calls) == 0 {
+					t.Errorf("%s never reached the server", verb)
+				}
+				for _, call := range calls {
+					if !slices.Equal(call.extra, []string{"caller"}) {
+						t.Errorf("%s carried metadata %q", verb, call.extra)
+					}
+				}
+			}
+			check("the dial", fake.taken(), nil)
+			callEverySecretsVerbIn(loaded, t, client, fake, check)
+		})
+	}
+}
+
+// xkmsd serves secrets over TLS alone, so an address nobody configured is the
+// default host and port with TLS on every network protocol.
+func TestOpenSecrets_EmptyAddressMeansTLS(t *testing.T) {
+	certFile, keyFile, serverTLS := secretsTLSPair(t)
+	serverTLS.ClientAuth = tls.VerifyClientCertIfGiven
+	for protocol, address := range map[Protocol]string{
+		ProtocolREST: "localhost:8443",
+		ProtocolGRPC: "localhost:9443",
+		ProtocolMCP:  "localhost:9444/mcp",
+	} {
+		for _, tc := range []struct {
+			name        string
+			cfg         BackendConfig
+			certificate bool
+			ca          bool
+		}{
+			{"client_certificate", BackendConfig{TLSCertFile: certFile, TLSKeyFile: keyFile}, true, false},
+			{"client_certificate_and_ca", BackendConfig{TLSCertFile: certFile, TLSKeyFile: keyFile, TLSCAFile: certFile}, true, true},
+			{"ca_file", BackendConfig{TLSCAFile: certFile}, false, true},
+			{"neither", BackendConfig{}, false, false},
+		} {
+			t.Run(string(protocol)+"_"+tc.name, func(t *testing.T) {
+				cfg := tc.cfg
+				cfg.Protocol = protocol
+				endpoint, err := newSecretsEndpoint(&cfg)
+				if err != nil {
+					t.Fatalf("newSecretsEndpoint: %v", err)
+				}
+				if endpoint.address != address {
+					t.Errorf("address = %q, want %q", endpoint.address, address)
+				}
+				if endpoint.tls == nil {
+					t.Fatal("the empty address is dialled without TLS")
+				}
+				if got := len(endpoint.tls.Certificates) > 0; got != tc.certificate {
+					t.Errorf("a client certificate is presented: %v, want %v", got, tc.certificate)
+				}
+				if got := endpoint.tls.RootCAs != nil; got != tc.ca {
+					t.Errorf("the CA file is used: %v, want %v", got, tc.ca)
+				}
+				if !tc.ca {
+					return
+				}
+				// The default port may belong to somebody else, so the same
+				// endpoint is dialled at a server of this test.
+				fake, listening := startSecretsFake(t, protocol, serverTLS)
+				endpoint.address = strings.Replace(endpoint.address, address[:len("localhost:0000")], listening, 1)
+				dialled, err := endpoint.transport()
+				if err != nil {
+					t.Fatalf("transport: %v", err)
+				}
+				defer func() { _ = dialled.Close() }()
+				if err := dialled.Connect(secretsTestContext(t)); err != nil {
+					t.Fatalf("Connect: %v", err)
+				}
+				if len(fake.taken()) == 0 {
+					t.Error("Connect answered before it had reached the server")
+				}
+			})
+		}
+	}
 }
 
 func TestOpenSecrets_IncompleteTLSMaterial(t *testing.T) {
