@@ -177,7 +177,7 @@ only. Generated key pairs are `CKA_TOKEN=true`, `CKA_PRIVATE=true`,
   keys on a conforming token.
 - `GenerateRandom` (`pkcs11.go:917-942`) draws from `C_GenerateRandom`.
   `Get`/`Save` return `backend.ErrNotSupported` (`pkcs11.go:401-428`): key
-  material stays in the token. `RotateKey` (`:902`) is
+  material stays in the token. `RotateKey` (`:965`) is
   `ErrOperationNotSupported`.
 - `DeleteKey` destroys the objects and then confirms they are gone
   (`verifyKeyRemoved`, `pkcs11.go:577-585`). `ListKeys` (`:650`) pages

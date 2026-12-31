@@ -38,6 +38,16 @@ func WithCallContext(bind qrdbstorage.CallContext) Option {
 	}
 }
 
+// WithClustered tells the datastore whether its node is a member of a Raft
+// cluster (config.ClusterConfig.Enabled). When it is, every named database is
+// created on Raft, whatever datastore.engine says, and one already recorded
+// on another backend is refused with ErrDatabaseNotClustered.
+func WithClustered(clustered bool) Option {
+	return func(d *Datastore) {
+		d.clustered = clustered
+	}
+}
+
 // callContext derives the context a call into go-qrdb runs on from ctx.
 func (d *Datastore) callContext(ctx context.Context) (context.Context, error) {
 	if d.bind == nil {

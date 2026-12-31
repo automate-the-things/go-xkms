@@ -505,10 +505,11 @@ func TestDecide_EvidenceExpiresDuringTheDecision(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			// Two sets are asked, a minute each; only the second lists the
-			// value. The evidence counts until two minutes from now.
+			// value, and it is asked once more at the end. The evidence counts
+			// until three minutes from now, so the last answer decides.
 			res := affirming()
 			res.LogEntries = append([]LogEntry{entryOf(value[:], "acme", "web-1.3")}, res.LogEntries...)
-			change(&res, testNow.Add(2*time.Minute))
+			change(&res, testNow.Add(3*time.Minute))
 			decide := func(each time.Duration) (Grant, error) {
 				now := testNow
 				return NewGate(
@@ -524,6 +525,386 @@ func TestDecide_EvidenceExpiresDuringTheDecision(t *testing.T) {
 			wantRefusal(t, g, err, ErrSVIDAttestationNotAffirming)
 			wantRefusal(t, g, err, ErrSVIDEvidenceTooOld)
 		})
+	}
+}
+
+// releasesDuring runs during before it answers, as a signed set that takes its
+// time while something else changes.
+type releasesDuring struct {
+	fakeReleases
+	during func()
+}
+
+func (r releasesDuring) Signed(ctx context.Context, entry LogEntry, service string) (bool, error) {
+	r.during()
+	return r.fakeReleases.Signed(ctx, entry, service)
+}
+
+// storeFunc is a Results of one function.
+type storeFunc func(node, id string) (Result, error)
+
+func (f storeFunc) Result(_ context.Context, node, id string) (Result, error) { return f(node, id) }
+
+// The grant rests on the node's current result as it is after the last signed
+// set was asked.
+func TestDecide_ResultReplacedDuringTheDecision(t *testing.T) {
+	boom := errors.New("store down")
+	change := func(f func(*Result)) func() (Result, error) {
+		return func() (Result, error) {
+			res := affirming()
+			f(&res)
+			return res, nil
+		}
+	}
+	// A store that answers only for the current result does not know the
+	// identifier once a newer result has taken its place.
+	newer := func(f func(*Result)) func() (Result, error) {
+		return func() (Result, error) {
+			res := affirming()
+			res.ID = "res-2"
+			f(&res)
+			return resultHistory{testNode: {affirming(), res}}.Result(context.Background(), testNode, "res-1")
+		}
+	}
+	_, unknown := NewGate(fakeResults{}, fakeReleases{}, testClock()).Decide(context.Background(), attestedRequest())
+	for _, tc := range []struct {
+		name string
+		then func() (Result, error)
+		want error
+		// text is the whole refusal, where one is prescribed.
+		text string
+	}{
+		{"a newer affirming one without the workload", newer(func(r *Result) { r.LogEntries = r.LogEntries[:1] }), ErrSVIDAttestationNotAffirming, unknown.Error()},
+		{"a newer one that is not affirming", newer(func(r *Result) { r.Affirming = false }), ErrSVIDAttestationNotAffirming, unknown.Error()},
+		{"a store that answers with another identifier", change(func(r *Result) { r.ID = "res-2" }), ErrSVIDAttestationNotAffirming, unknown.Error()},
+		{"a store that answers with another node's", change(func(r *Result) { r.Node = otherNode }), ErrSVIDAttestationNotAffirming, unknown.Error()},
+		{"the standing ended", change(func(r *Result) { r.Affirming = false }), ErrSVIDAttestationNotAffirming, ""},
+		{"the workload is gone from the log", change(func(r *Result) { r.LogEntries = r.LogEntries[:1] }), ErrSVIDLogValueAbsent, ""},
+		{"the entry is no longer proven", change(func(r *Result) { r.LogEntries[1].Proven = false }), ErrSVIDLogValueAbsent, ""},
+		{"the entry is no longer listed", change(func(r *Result) { r.LogEntries[1].Listed = false }), ErrSVIDLogValueAbsent, ""},
+		{"the value is under a set that was not asked", change(func(r *Result) { r.LogEntries[1].SetName = "web-1.5" }), ErrSVIDLogValueAbsent, ""},
+		{"the value is on a register that was not asked", change(func(r *Result) { r.LogEntries[1].PCR = 12 }), ErrSVIDLogValueAbsent, ""},
+		{"the store fails", func() (Result, error) { return Result{}, boom }, ErrAppraisalUnavailable, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			current := change(func(*Result) {})
+			gate := NewGate(
+				storeFunc(func(string, string) (Result, error) { return current() }),
+				releasesDuring{fakeReleases{sets: webSet()}, func() { current = tc.then }},
+				testClock(),
+			)
+			g, err := gate.Decide(context.Background(), attestedRequest())
+			wantRefusal(t, g, err, tc.want)
+			if errors.Is(err, ErrSVIDEvidenceTooOld) || errors.Is(err, ErrResultNotFound) {
+				t.Errorf("the refusal says more than it may: %v", err)
+			}
+			if tc.text != "" && err.Error() != tc.text {
+				t.Errorf("refusal = %q, want the one for an unknown result %q", err, tc.text)
+			}
+		})
+	}
+}
+
+// A clock that is set back during the decision does not make evidence from the
+// future look recent.
+func TestDecide_ClockSetBackDuringTheDecision(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		back    time.Duration
+		refused bool
+	}{
+		{"to the appraisal", 5 * time.Minute, false},
+		{"before the appraisal", 5*time.Minute + time.Nanosecond, true},
+		{"before the evidence", 6*time.Minute + time.Nanosecond, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// In the last case only the evidence may lie in the future.
+			res := affirming()
+			if tc.back > 6*time.Minute {
+				res.AppraisedAt = res.EvidenceAt.Add(-time.Minute)
+			}
+			now := testNow
+			gate := NewGate(
+				fakeResults{results: map[string]Result{res.ID: res}},
+				releasesDuring{fakeReleases{sets: webSet()}, func() { now = testNow.Add(-tc.back) }},
+				WithClock(func() time.Time { return now }),
+			)
+			g, err := gate.Decide(context.Background(), attestedRequest())
+			if !tc.refused {
+				if err != nil {
+					t.Fatalf("Decide: %v", err)
+				}
+				return
+			}
+			wantRefusal(t, g, err, ErrSVIDAttestationNotAffirming)
+			if errors.Is(err, ErrSVIDEvidenceTooOld) {
+				t.Fatalf("a time in the future asks for a new round: %v", err)
+			}
+		})
+	}
+}
+
+// The clock may also move while the result is read the last time: its times are
+// judged by a reading made after that.
+func TestDecide_ClockMovesDuringTheLastRead(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// evidence is the time of the evidence and the appraisal, and move how
+		// far the clock moves, both from testNow on.
+		evidence, move time.Duration
+		refused, old   bool
+	}{
+		{"forward, just inside the validity", -5 * time.Minute, 4*time.Minute - time.Nanosecond, false, false},
+		{"forward, to the end of the validity", -5 * time.Minute, 4 * time.Minute, true, true},
+		{"back, to the evidence", -5 * time.Minute, -5 * time.Minute, false, false},
+		{"back, before the evidence", -5 * time.Minute, -5*time.Minute - time.Nanosecond, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := affirming()
+			res.EvidenceAt, res.AppraisedAt = testNow.Add(tc.evidence), testNow.Add(tc.evidence)
+			if tc.refused && !tc.old {
+				// Only the evidence may lie in the future.
+				res.AppraisedAt = res.EvidenceAt.Add(-time.Minute)
+			}
+			now, reads := testNow, 0
+			gate := NewGate(
+				storeFunc(func(string, string) (Result, error) {
+					if reads++; reads == 3 {
+						now = testNow.Add(tc.move)
+					}
+					return res, nil
+				}),
+				fakeReleases{sets: webSet()},
+				WithClock(func() time.Time { return now }),
+			)
+			g, err := gate.Decide(context.Background(), attestedRequest())
+			if reads != 3 {
+				t.Fatalf("the result was read %d times, want 3", reads)
+			}
+			if !tc.refused {
+				if err != nil {
+					t.Fatalf("Decide: %v", err)
+				}
+				return
+			}
+			wantRefusal(t, g, err, ErrSVIDAttestationNotAffirming)
+			if old := errors.Is(err, ErrSVIDEvidenceTooOld); old != tc.old {
+				t.Fatalf("asks for a new round = %t, want %t: %v", old, tc.old, err)
+			}
+		})
+	}
+}
+
+// A signed set that changes while the result is read the second time decides
+// by what it says after that read. The refusals keep their order there.
+func TestDecide_ReleaseWithdrawnDuringTheSecondRead(t *testing.T) {
+	boom := errors.New("store down")
+	old := func(r *Result) { r.EvidenceAt = testNow.Add(-31 * time.Minute) }
+	badRegisters := func(r *Result) { r.LogRegisters.Digest = nil }
+	for _, tc := range []struct {
+		name string
+		// result changes the second result, and releases answers after it.
+		result   []func(*Result)
+		releases fakeReleases
+		want     error
+	}{
+		{"still signed", nil, fakeReleases{sets: webSet()}, nil},
+		{"withdrawn", nil, fakeReleases{}, ErrSVIDReleaseNotSigned},
+		{"the store fails", nil, fakeReleases{err: boom}, ErrAppraisalUnavailable},
+		{"the store fails with the word of a refusal", nil, fakeReleases{err: ErrSVIDReleaseNotSigned}, ErrAppraisalUnavailable},
+		{"withdrawn, registers that do not encode, old", []func(*Result){badRegisters, old}, fakeReleases{}, ErrSVIDReleaseNotSigned},
+		{"withdrawn, and the entry is gone", []func(*Result){func(r *Result) { r.LogEntries = r.LogEntries[:1] }}, fakeReleases{}, ErrSVIDLogValueAbsent},
+		{"withdrawn, and the standing ended", []func(*Result){func(r *Result) { r.Affirming = false }}, fakeReleases{}, ErrSVIDAttestationNotAffirming},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			releases, reads := fakeReleases{sets: webSet()}, 0
+			gate := NewGate(
+				storeFunc(func(string, string) (Result, error) {
+					res := affirming()
+					if reads++; reads == 2 {
+						releases = tc.releases
+						for _, change := range tc.result {
+							change(&res)
+						}
+					}
+					return res, nil
+				}),
+				releasesFunc(func(entry LogEntry, service string) (bool, error) {
+					return releases.Signed(context.Background(), entry, service)
+				}),
+				testClock(),
+			)
+			g, err := gate.Decide(context.Background(), attestedRequest())
+			if tc.want == nil {
+				if err != nil {
+					t.Fatalf("Decide: %v", err)
+				}
+				return
+			}
+			wantRefusal(t, g, err, tc.want)
+			if errors.Is(err, ErrSVIDEvidenceTooOld) {
+				t.Fatalf("a new round would not help: %v", err)
+			}
+		})
+	}
+}
+
+// What happens to the result while the signed set gives its last answer decides
+// too: the set's answer counts only for a result that stayed the same around it.
+func TestDecide_ResultChangesDuringTheLastSignedCall(t *testing.T) {
+	boom := errors.New("store down")
+	_, unknown := NewGate(fakeResults{}, fakeReleases{}, testClock()).Decide(context.Background(), attestedRequest())
+	for _, tc := range []struct {
+		name string
+		// change is made to the result, newer takes its place and err is the
+		// store's, all during the last call; withdrawn is that call's answer.
+		change    func(*Result)
+		newer     bool
+		err       error
+		withdrawn bool
+		want      error
+		text      string
+	}{
+		{name: "nothing happens"},
+		{name: "put on hold", change: func(r *Result) { r.Affirming = false }, want: ErrSVIDAttestationNotAffirming},
+		{name: "put on hold, and the release withdrawn", change: func(r *Result) { r.Affirming = false }, withdrawn: true, want: ErrSVIDAttestationNotAffirming},
+		{name: "superseded", newer: true, want: ErrSVIDAttestationNotAffirming, text: unknown.Error()},
+		{name: "the store fails", err: boom, want: ErrAppraisalUnavailable},
+		{name: "the entry is gone", change: func(r *Result) { r.LogEntries = r.LogEntries[:1] }, want: ErrSVIDLogValueAbsent},
+		{name: "the entry is no longer listed", change: func(r *Result) { r.LogEntries[1].Listed = false }, want: ErrSVIDLogValueAbsent},
+		{name: "other registers in the same buffer", change: func(r *Result) { copy(r.LogRegisters.Digest, otherValue[:]) }, want: ErrSVIDAttestationNotAffirming},
+		{name: "another appraisal time", change: func(r *Result) { r.AppraisedAt = r.AppraisedAt.Add(time.Second) }, want: ErrSVIDAttestationNotAffirming},
+		{name: "the release withdrawn", withdrawn: true, want: ErrSVIDReleaseNotSigned},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := affirming()
+			res.LogRegisters.Digest = bytes.Clone(registers[:])
+			history := resultHistory{testNode: {res}}
+			var storeErr error
+			reads, calls := 0, 0
+			gate := NewGate(
+				storeFunc(func(node, id string) (Result, error) {
+					reads++
+					if storeErr != nil {
+						return Result{}, storeErr
+					}
+					return history.Result(context.Background(), node, id)
+				}),
+				releasesFunc(func(entry LogEntry, service string) (bool, error) {
+					if calls++; calls != 2 {
+						return fakeReleases{sets: webSet()}.Signed(context.Background(), entry, service)
+					}
+					storeErr = tc.err
+					if tc.change != nil {
+						// The log is copied: the slice of an earlier read stays as it was.
+						now := history[testNode][0]
+						now.LogEntries = append([]LogEntry(nil), now.LogEntries...)
+						tc.change(&now)
+						history[testNode] = []Result{now}
+					}
+					if tc.newer {
+						newer := affirming()
+						newer.ID = "res-2"
+						history[testNode] = append(history[testNode], newer)
+					}
+					return !tc.withdrawn, nil
+				}),
+				testClock(),
+			)
+			g, err := gate.Decide(context.Background(), attestedRequest())
+			if calls != 2 || reads != 3 {
+				t.Fatalf("the set was asked %d times and the result read %d times, want 2 and 3", calls, reads)
+			}
+			if tc.want == nil {
+				if err != nil {
+					t.Fatalf("Decide: %v", err)
+				}
+				return
+			}
+			wantRefusal(t, g, err, tc.want)
+			if errors.Is(err, ErrSVIDEvidenceTooOld) || errors.Is(err, ErrResultNotFound) {
+				t.Errorf("the refusal says more than it may: %v", err)
+			}
+			if tc.text != "" && err.Error() != tc.text {
+				t.Errorf("refusal = %q, want the one for an unknown result %q", err, tc.text)
+			}
+		})
+	}
+}
+
+// releasesFunc is a Releases of one function.
+type releasesFunc func(entry LogEntry, service string) (bool, error)
+
+func (f releasesFunc) Signed(_ context.Context, entry LogEntry, service string) (bool, error) {
+	return f(entry, service)
+}
+
+// A store of results may write each result into one buffer: the approved entry
+// is not changed by the second read, so another value there is not taken for
+// it, even one the set lists too.
+func TestDecide_ResultStoreReusesItsBuffer(t *testing.T) {
+	set := setID{"acme", "web-1.4"}
+	sets := webSet()
+	sets[set] = append(sets[set], signedValue{model: "web.default", pcr: 11, bank: "sha256", value: otherValue[:]})
+	for name, second := range map[string][]byte{"the same value": value[:], "another value": otherValue[:]} {
+		t.Run(name, func(t *testing.T) {
+			buffer, reads := bytes.Clone(value[:]), 0
+			gate := NewGate(
+				storeFunc(func(string, string) (Result, error) {
+					if reads++; reads == 2 {
+						copy(buffer, second)
+					}
+					res := affirming()
+					res.LogEntries = []LogEntry{entryOf(buffer, set.owner, set.name)}
+					return res, nil
+				}),
+				fakeReleases{sets: sets},
+				testClock(),
+			)
+			g, err := gate.Decide(context.Background(), attestedRequest())
+			if bytes.Equal(second, value[:]) {
+				if err != nil {
+					t.Fatalf("Decide: %v", err)
+				}
+				return
+			}
+			wantRefusal(t, g, err, ErrSVIDLogValueAbsent)
+		})
+	}
+}
+
+// The grant keeps its own copy of the register digest: a store that writes the
+// next result into the same buffer does not change the certificate's evidence.
+func TestDecide_GrantOutlivesTheStoresBuffer(t *testing.T) {
+	buffer := bytes.Clone(registers[:])
+	store := storeFunc(func(node, id string) (Result, error) {
+		res := affirming()
+		res.Node, res.ID = node, id
+		digest := registers
+		if node == otherNode {
+			digest = otherValue
+		}
+		copy(buffer, digest[:])
+		res.LogRegisters.Digest = buffer
+		return res, nil
+	})
+	g, err := NewGate(store, fakeReleases{sets: webSet()}, testClock()).Decide(context.Background(), attestedRequest())
+	if err != nil {
+		t.Fatalf("Decide: %v", err)
+	}
+	before, err := g.Extensions()
+	if err != nil || len(before) != 1 {
+		t.Fatalf("Extensions = %v, %v", before, err)
+	}
+	if _, err := store.Result(context.Background(), otherNode, "res-2"); err != nil {
+		t.Fatalf("read another result: %v", err)
+	}
+	after, err := g.Extensions()
+	if err != nil || len(after) != 1 {
+		t.Fatalf("Extensions after another result was read = %v, %v", after, err)
+	}
+	if !bytes.Equal(before[0].Value, after[0].Value) || !bytes.Equal(g.Evidence.PCRDigest, registers[:]) {
+		t.Fatalf("the evidence changed with the store's buffer: digest %x, want %x", g.Evidence.PCRDigest, registers)
 	}
 }
 

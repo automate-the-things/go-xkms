@@ -73,17 +73,16 @@ func cliSetTenantCryptoPolicy(t *testing.T, cfg *TestConfig, revision uint64, do
 	return nil
 }
 
-// cliNoRSASignedDocumentPolicy allows Ed25519 and the ECDSA signatures for
-// signed documents, and so no RSA signature.
-const cliNoRSASignedDocumentPolicy = `{"uses":[{"use":"signed-document","allowed":["Ed25519","ECDSA-SHA256","ECDSA-SHA384","ECDSA-SHA512"]}]}`
+// cliNoRSAKeySignaturePolicy allows Ed25519 and the ECDSA signatures for
+// signing with a key of the key service, and so no RSA signature.
+const cliNoRSAKeySignaturePolicy = `{"uses":[{"use":"key-service-signature","allowed":["Ed25519","ECDSA-SHA256","ECDSA-SHA384","ECDSA-SHA512"]}]}`
 
 // TestCLICryptoPolicyRefusesKeyOnEveryTransport sets a tenant policy through
-// xkmsctl that allows no RSA signature for signed documents, then checks that
+// xkmsctl that allows no RSA signature for a key's signing, then checks that
 // an RSA key is refused on every remote transport and an Ed25519 key is not.
 // The caller is in the system tenant, whose policy also judges the service's
-// own CA key, so the policy keeps the ECDSA signatures of the integration
-// server's P-256 CA (config.test.yaml): a policy that locked the CA out would
-// itself be refused. The policy is cleared again when the test ends.
+// own CA key, by the uses the CA signs under, which this policy leaves alone.
+// The policy is cleared again when the test ends.
 func TestCLICryptoPolicyRefusesKeyOnEveryTransport(t *testing.T) {
 	cfg := LoadTestConfig()
 	requireCLI(t, cfg)
@@ -100,7 +99,7 @@ func TestCLICryptoPolicyRefusesKeyOnEveryTransport(t *testing.T) {
 		restore = p
 	}
 	if err := cliSetTenantCryptoPolicy(t, cfg, start,
-		cliNoRSASignedDocumentPolicy); err != nil {
+		cliNoRSAKeySignaturePolicy); err != nil {
 		t.Fatalf("crypto-policy set: %v", err)
 	}
 	t.Cleanup(func() {
@@ -125,9 +124,7 @@ func TestCLICryptoPolicyRefusesKeyOnEveryTransport(t *testing.T) {
 				"--key-algorithm", "rsa",
 				"--key-size", "2048",
 				"--key-dir", keyDir)
-			if err == nil {
-				t.Fatalf("[%s] RSA key generated under a policy that allows no RSA signature\nstdout: %s", proto, stdout)
-			}
+			requireRefused(t, err, fmt.Sprintf("[%s] RSA key generation under a policy that allows no RSA signature must be refused\nstdout: %s", proto, stdout))
 			// The refusal is the policy's, carried as a validation
 			// error, not an internal fault or an argument parse failure.
 			if !strings.Contains(stderr, "no allowed algorithm") {
