@@ -14,6 +14,7 @@ package mcp
 
 import (
 	"testing"
+	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
@@ -75,6 +76,28 @@ func TestCryptoPolicyTools_RoundTrip(t *testing.T) {
 
 	require.NoError(t, invokeOIDC(t, s, "acme", "alice", "crypto.policy.get", transport.CryptoPolicyRequest{Scope: transport.CryptoPolicyScopeOperator}, &got))
 	assert.Equal(t, []string{"SHA-384", "SHA-512"}, got.Policy.Uses[0].Allowed)
+}
+
+// TestCryptoPolicyTools_RoundTripsEveryField proves the tools store and
+// return every field of a policy unchanged.
+func TestCryptoPolicyTools_RoundTripsEveryField(t *testing.T) {
+	s := newCryptoPolicyMCP(t)
+	sys := qrdbsdk.SystemTenantID
+	req := transport.CryptoPolicySetRequest{
+		Scope: transport.CryptoPolicyScopeOperator,
+		Policy: &transport.CryptoPolicyDocument{DefaultClass: "hybrid", Uses: []transport.CryptoPolicyUse{{
+			Use: "key-service-signature", Allowed: []string{"ECDSA-SHA384", "ECDSA-SHA256"}, MinStrength: 128,
+			MinRSAModulus: 3072, MinHashOutput: 256, RequiredClass: "classical", Class: "classical", Default: "ECDSA-SHA384",
+			Retired: []transport.CryptoPolicyRetirement{{Name: "ECDSA-SHA256", VerifyUntil: time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)}},
+		}}},
+	}
+	want := transport.CryptoPolicy{Scope: req.Scope, Revision: 1, Policy: req.Policy}
+
+	var set, got transport.CryptoPolicy
+	require.NoError(t, invokeOIDC(t, s, sys, "root", "crypto.policy.set", req, &set))
+	assert.Equal(t, want, set)
+	require.NoError(t, invokeOIDC(t, s, sys, "root", "crypto.policy.get", transport.CryptoPolicyRequest{Scope: req.Scope}, &got))
+	assert.Equal(t, want, got)
 }
 
 // TestCryptoPolicyTools_MapErrors maps each refusal to its JSON-RPC code.

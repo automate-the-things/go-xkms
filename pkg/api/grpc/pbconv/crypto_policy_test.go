@@ -13,13 +13,18 @@
 package pbconv
 
 import (
+	"context"
+	"errors"
 	"math"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
+	"google.golang.org/protobuf/proto"
 
+	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 )
@@ -27,13 +32,15 @@ import (
 // TestCryptoPolicy_RoundTripsThroughProto proves a set request and a policy
 // survive the trip to protobuf and back, every field of a use included.
 func TestCryptoPolicy_RoundTripsThroughProto(t *testing.T) {
-	doc := &transport.CryptoPolicyDocument{Uses: []transport.CryptoPolicyUse{{
+	doc := &transport.CryptoPolicyDocument{DefaultClass: "hybrid", Uses: []transport.CryptoPolicyUse{{
 		Use:           "key-service-signature",
 		Allowed:       []string{"ECDSA-SHA384", "ECDSA-SHA256"},
 		MinStrength:   128,
 		MinRSAModulus: 3072,
 		MinHashOutput: 384,
 		RequiredClass: "classical",
+		Class:         "classical",
+		Default:       "ECDSA-SHA384",
 		Retired: []transport.CryptoPolicyRetirement{
 			{Name: "ECDSA-SHA256", VerifyUntil: time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)},
 			{Name: "ECDSA-SHA384"},
@@ -57,6 +64,94 @@ func TestCryptoPolicy_RoundTripsThroughProto(t *testing.T) {
 
 	assert.Nil(t, CryptoPolicySetRequestFromProto(nil))
 	assert.Nil(t, CryptoPolicyFromProto(nil))
+}
+
+// fakePolicyRPC is the server side of the two CryptoPolicy RPCs: it keeps the
+// requests it is sent and answers with reply or err.
+type fakePolicyRPC struct {
+	pb.KeystoreServiceClient
+
+	reply *pb.CryptoPolicy
+	err   error
+	get   []*pb.CryptoPolicyRequest
+	set   []*pb.CryptoPolicySetRequest
+}
+
+func (f *fakePolicyRPC) CryptoPolicyGet(_ context.Context, in *pb.CryptoPolicyRequest, _ ...grpc.CallOption) (*pb.CryptoPolicy, error) {
+	f.get = append(f.get, in)
+	return f.reply, f.err
+}
+
+func (f *fakePolicyRPC) CryptoPolicySet(_ context.Context, in *pb.CryptoPolicySetRequest, _ ...grpc.CallOption) (*pb.CryptoPolicy, error) {
+	f.set = append(f.set, in)
+	return f.reply, f.err
+}
+
+// TestCryptoPolicyClient proves the client the gRPC and Unix transports share
+// sends each field of a request, returns each field of the answer, passes a
+// server's error on, and sends nothing for a request it cannot carry.
+func TestCryptoPolicyClient(t *testing.T) {
+	ctx := context.Background()
+	reply := &pb.CryptoPolicy{Scope: "tenant", Tenant: "acme", Revision: 5, Policy: &pb.CryptoPolicyDocument{
+		DefaultClass: "hybrid",
+		Uses: []*pb.CryptoPolicyUse{{
+			Use: "key-service-signature", Allowed: []string{"ECDSA-SHA384"}, MinStrength: 128, MinRsaModulus: 3072,
+			MinHashOutput: 384, RequiredClass: "classical", Class: "classical", Default: "ECDSA-SHA384",
+			Retired: []*pb.CryptoPolicyRetirement{{Name: "ECDSA-SHA256"}},
+		}},
+	}}
+	want := &transport.CryptoPolicy{Scope: "tenant", Tenant: "acme", Revision: 5, Policy: &transport.CryptoPolicyDocument{
+		DefaultClass: "hybrid",
+		Uses: []transport.CryptoPolicyUse{{
+			Use: "key-service-signature", Allowed: []string{"ECDSA-SHA384"}, MinStrength: 128, MinRSAModulus: 3072,
+			MinHashOutput: 384, RequiredClass: "classical", Class: "classical", Default: "ECDSA-SHA384",
+			Retired: []transport.CryptoPolicyRetirement{{Name: "ECDSA-SHA256"}},
+		}},
+	}}
+
+	t.Run("get", func(t *testing.T) {
+		rpc := &fakePolicyRPC{reply: reply}
+		got, err := CryptoPolicyClient{Client: rpc}.CryptoPolicyGet(ctx, &transport.CryptoPolicyRequest{Scope: "tenant", Tenant: "acme"})
+		require.NoError(t, err)
+		assert.Equal(t, want, got)
+		require.Len(t, rpc.get, 1)
+		assert.True(t, proto.Equal(&pb.CryptoPolicyRequest{Scope: "tenant", Tenant: "acme"}, rpc.get[0]))
+	})
+
+	t.Run("set", func(t *testing.T) {
+		rpc := &fakePolicyRPC{reply: reply}
+		got, err := CryptoPolicyClient{Client: rpc}.CryptoPolicySet(ctx,
+			&transport.CryptoPolicySetRequest{Scope: "tenant", Tenant: "acme", Revision: 4, Policy: want.Policy})
+		require.NoError(t, err)
+		assert.Equal(t, want, got)
+		require.Len(t, rpc.set, 1)
+		sent := &pb.CryptoPolicySetRequest{Scope: "tenant", Tenant: "acme", Revision: 4, Policy: reply.GetPolicy()}
+		assert.True(t, proto.Equal(sent, rpc.set[0]), "sent %v", rpc.set[0])
+	})
+
+	t.Run("the server's error is returned", func(t *testing.T) {
+		refused := errors.New("refused")
+		c := CryptoPolicyClient{Client: &fakePolicyRPC{err: refused}}
+		_, err := c.CryptoPolicyGet(ctx, &transport.CryptoPolicyRequest{Scope: "tenant"})
+		require.ErrorIs(t, err, refused)
+		_, err = c.CryptoPolicySet(ctx, &transport.CryptoPolicySetRequest{Scope: "tenant", Policy: want.Policy})
+		require.ErrorIs(t, err, refused)
+	})
+
+	t.Run("a request it cannot carry is not sent", func(t *testing.T) {
+		rpc := &fakePolicyRPC{reply: reply}
+		c := CryptoPolicyClient{Client: rpc}
+		_, err := c.CryptoPolicyGet(ctx, nil)
+		require.ErrorIs(t, err, ErrNilRequest)
+		_, err = c.CryptoPolicySet(ctx, nil)
+		require.ErrorIs(t, err, ErrNilRequest)
+		_, err = c.CryptoPolicySet(ctx, &transport.CryptoPolicySetRequest{Scope: "tenant", Policy: &transport.CryptoPolicyDocument{
+			Uses: []transport.CryptoPolicyUse{{Use: "key-service-signature", MinStrength: -1}},
+		}})
+		require.ErrorIs(t, err, ErrCryptoPolicyMinimumOutOfRange)
+		assert.Empty(t, rpc.get)
+		assert.Empty(t, rpc.set)
+	})
 }
 
 // TestCryptoPolicy_MinimumOutOfRangeRefused: a minimum the proto's int32 or
