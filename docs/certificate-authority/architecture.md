@@ -304,7 +304,7 @@ Root CA  (self-signed)
 |---|---|---|
 | Root CA | the intermediates only | DevID v1.10 §5.7 Fig. 7, the owner's root |
 | Intermediate CA (issuing) | TLS leaves, AK, IAK and IDevID certificates | DevID v1.10 §5.7 Fig. 7, the IAK/IDevID issuer |
-| TPM Endorsement CA | EK certificates | EK Credential Profile v2.6 §2.2 (the TPM manufacturer / endorsement issuer role) and §3.2.16 (EKU tcg-kp-EKCertificate) |
+| TPM Endorsement CA | EK certificates | EK Credential Profile v2.7 §2.2 (the TPM manufacturer / endorsement issuer role) and §3.2.16 (EKU tcg-kp-EKCertificate) |
 
 The endorsement intermediate is the identity whose `purpose` is
 `tpm-endorsement`. `Validate` refuses a configuration that selects it as the
@@ -394,8 +394,8 @@ endorsement identity is built whole (`NewFromMultiIdentityConfig` hands it to
   responder does exist (`pkg/ca/ocsp.go`, `NewOCSPResponder`) — it answers
   from the same revocation state the CRL renders, described above — and
   `pkg/acme/server/handlers/ocsp.go`'s `OCSPHandler` adapts it to
-  `net/http`, but no route registers that handler today; a caller mounts it
-  or feeds the responder DER-encoded requests directly.
+  `net/http` and refuses a request over 1 MiB with 413, but no route
+  registers that handler today; a caller mounts it or feeds the responder DER-encoded requests directly.
 - **It does not distribute vendor roots or walk AIA for EK issuers.** It
   anchors EK certificates against the operator-configured
   `TCGConfig.TrustAnchors` (`pkg/attestation/truststore.Config`) -- see

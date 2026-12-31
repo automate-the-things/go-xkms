@@ -72,9 +72,14 @@ type addPrecertChainResponse struct {
 
 // SubmitPrecert submits a precertificate to a CT log and returns the verified
 // SCT. A log that LogGroup validation refuses, or whose MaxChainLength the
-// precertificate and chain exceed, is sent nothing. An answer with a status
-// other than 200 is reported by that status, whatever its size.
+// precertificate and chain exceed, is sent nothing. A context that has already
+// ended is reported before either. An answer with a status other than 200 is
+// reported by that status, whatever its size.
 func (s *HTTPLogSubmitter) SubmitPrecert(ctx context.Context, precertDER []byte, chain [][]byte, log LogGroup) (*SignedCertificateTimestamp, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, transportError(ctx, "before sending", err)
+	}
+
 	// Refuse a log that cannot be reached, or whose SCTs could not be
 	// verified, before submitting to it.
 	if err := log.validate(); err != nil {

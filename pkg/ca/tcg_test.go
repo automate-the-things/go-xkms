@@ -223,7 +223,7 @@ func createSelfSignedEndorsementCACert(t *testing.T, key crypto.Signer) *x509.Ce
 
 // createTestCertRequest creates a CertificateRequest with external signer for
 // testing. It names the TPM the way IssueEKCertificate requires (TCG EK
-// Credential Profile v2.6 §3.2.9 and the TPM specification attribute).
+// Credential Profile v2.7 §3.2.9 and the TPM specification attribute).
 func createTestCertRequest(t *testing.T, signer crypto.Signer, issuerCert *x509.Certificate) *CertificateRequest {
 	t.Helper()
 	return withTestEKTPM(&CertificateRequest{
@@ -323,7 +323,7 @@ func TestIssueEKCertificate_ExternalSigner_ECDSA(t *testing.T) {
 		t.Errorf("Subject.Organization = %v, want [Test Org]", cert.Subject.Organization)
 	}
 
-	// TCG EK Credential Profile v2.6 §3.2.15: an ECC EK is keyAgreement only.
+	// TCG EK Credential Profile v2.7 §3.2.15: an ECC EK is keyAgreement only.
 	if cert.KeyUsage != x509.KeyUsageKeyAgreement {
 		t.Errorf("KeyUsage = %v, want KeyUsageKeyAgreement (%v)", cert.KeyUsage, x509.KeyUsageKeyAgreement)
 	}
