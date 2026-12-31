@@ -83,22 +83,31 @@ func (o *outcome) requireTimedOut(t *testing.T, marker string) {
 // the command lines the stand-in was started with.
 func markerWorkflow(t *testing.T, protocol commands.ProtocolType, verb, marker, ending string) (w *secretsWorkflow, calls func() string) {
 	t.Helper()
+	w, calls = standInWorkflow(t, protocol, fmt.Sprintf(`*"%s"*) echo '%s' >&2; %s ;;
+*"vault enroll"*) echo '{"recovery_code":"stand-in"}' ;;`, verb, marker, ending))
+	if ending == runsOutOfTime {
+		w.runner.Timeout = 2 * time.Second
+	}
+	return w, calls
+}
+
+// standInWorkflow returns a workflow whose CLI is a stand-in that answers a
+// command line by cases, the branches of a sh case; one that matches none
+// succeeds. calls returns the command lines the stand-in was started with.
+func standInWorkflow(t *testing.T, protocol commands.ProtocolType, cases string) (w *secretsWorkflow, calls func() string) {
+	t.Helper()
 	dir := t.TempDir()
 	log, bin := filepath.Join(dir, "calls"), filepath.Join(dir, "xkmsctl")
 	body := fmt.Sprintf(`#!/bin/sh
 echo "$*" >> '%s'
 case "$*" in
-*"%s"*) echo '%s' >&2; %s ;;
-*"vault enroll"*) echo '{"recovery_code":"stand-in"}' ;;
+%s
 esac
-`, log, verb, marker, ending)
+`, log, cases)
 	if err := os.WriteFile(bin, []byte(body), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	runner := &commands.TestRunner{CLIBinPath: bin, RESTBaseURL: "stand-in"}
-	if ending == runsOutOfTime {
-		runner.Timeout = 2 * time.Second
-	}
 	return &secretsWorkflow{runner: runner, protocol: protocol, state: &secretsState{}}, func() string {
 		t.Helper()
 		lines, err := os.ReadFile(log)
@@ -186,5 +195,49 @@ func TestSecretsPINSet_TimeoutDoesNotRecover(t *testing.T) {
 		if ok || verified || restored {
 			t.Errorf("deadline: passed=%v, verified=%v, restored=%v; want none", ok, verified, restored)
 		}
+	}
+}
+
+// TestSecretsPINSet_VerifyTimeoutFails: after a set refused because the PIN is
+// already set, a verify that is refused leads to the restore and a second
+// verify. A verify that runs out of time fails the cell with its deadline: the
+// first one before any restore, though a second would pass, and the second one
+// as what it is, not as a PIN of unknown value.
+func TestSecretsPINSet_VerifyTimeoutFails(t *testing.T) {
+	const marker = "PIN does not match"
+
+	for _, tc := range []struct {
+		name, first, second string // how the verify before and after the restore ends
+		verifies            int
+		restored, timedOut  bool
+	}{
+		{"refused, then passes", endsWithFailure, "exit 0", 2, true, false},
+		{"first runs out of time", runsOutOfTime, "exit 0", 1, false, true},
+		{"second runs out of time", endsWithFailure, runsOutOfTime, 2, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := filepath.Join(t.TempDir(), "restored")
+			w, calls := standInWorkflow(t, commands.ProtocolREST, fmt.Sprintf(`*"pin so-set"*) echo 'PIN already set' >&2; exit 1 ;;
+*"pin so-verify"*) echo '%s' >&2; if [ -e '%s' ]; then %s; else %s; fi ;;`, marker, state, tc.second, tc.first))
+			w.runner.Timeout = 2 * time.Second
+			ok, restored := false, false
+			got := watch(t, func(tb testing.TB) {
+				ok = w.pinSetCell(tb, "pin-so-set", "pin-so-verify", func(tb testing.TB) bool {
+					restored = true
+					if err := os.WriteFile(state, nil, 0o600); err != nil {
+						tb.Fatalf("restore: %v", err)
+					}
+					return true
+				})
+			})
+			if tc.timedOut {
+				got.requireTimedOut(t, marker)
+			}
+			verifies := strings.Count(calls(), "pin so-verify")
+			if ok == tc.timedOut || restored != tc.restored || verifies != tc.verifies {
+				t.Errorf("passed=%v, restored=%v, %d verifies, failure %q; want passed=%v, restored=%v, %d verifies",
+					ok, restored, verifies, got.failed, !tc.timedOut, tc.restored, tc.verifies)
+			}
+		})
 	}
 }
