@@ -370,14 +370,14 @@ written here for the move (`e0953c105`).
   (`pkg/attestation/format`), read on each store, so a format registered at
   start brings its own root kind; a root kind needs a CA certificate. They
   are managed with `PutEndorsement`, `ListEndorsements` and
-  `DeleteEndorsement` (`pkg/attestation/appraisal/verifier.go:728`, `:848`,
-  `:927`).
-- **Reference values.** `PutReferenceValues` (`verifier.go:938`) stores a
+  `DeleteEndorsement` (`pkg/attestation/appraisal/verifier.go:729`, `:849`,
+  `:928`).
+- **Reference values.** `PutReferenceValues` (`verifier.go:939`) stores a
   signed CoRIM only if a stored reference-signer verifies it; otherwise it
   returns `ErrReferenceValuesRejected`. `GetReferenceValues`,
-  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:1096`,
-  `:1105`, `:1118`) read and remove them.
-- **Quote appraisal.** `AppraiseQuote` (`verifier.go:1130`) runs four checks:
+  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:1097`,
+  `:1106`, `:1119`) read and remove them.
+- **Quote appraisal.** `AppraiseQuote` (`verifier.go:1131`) runs four checks:
   the AK certificate, the quote, the event log and the baseline. Each check
   reports `pass`, `forged`, `absent` or `skipped`. The result is verified only
   if every check that ran passed and none was absent. A request that carries
@@ -411,8 +411,10 @@ written here for the move (`e0953c105`).
   Its launch coverage says how much launch history the log proves:
   `since-boot`, `since-reset` when a launch register is one of PCRs 16 to
   23 (a process can reset 16 and 23 during a boot, a dynamic launch 17 to
-  22), or `unproven`; it is unset without a launch log. A log whose anchor
-  is not the register's reset value is `forged`, so it proves nothing.
+  22), or `unproven`; it is unset without a launch log. A log that names a
+  register or bank outside the verified replay, if only by an anchor, is
+  `unproven`. A log whose anchor on a replayed register is not the
+  register's reset value is `forged`, so it proves nothing.
   An Appraiser with a results store keeps every result under its identifier
   (`Results.Get`), besides the latest result of each attestation key.
 - **Hosts and containers.** `AppraiseHost` (`pkg/attestation/appraisal/host.go:193`)
@@ -884,7 +886,9 @@ disclosure levels and whether it is mandatory.
   its sunset day, in UTC. `MeasuredTie` makes the `measured` tie: it refuses an
   endorsement-key certificate whose root class is not `hardware-rooted`, one
   that does not state the model and the firmware version once each in a single
-  `directoryName` of its subject alternative name, and a model and firmware
+  `directoryName` of its subject alternative name, one whose subject
+  alternative name is malformed (an element that is no general name, or a
+  `directoryName` that is not encoded correctly), and a model and firmware
   version that are not, exactly as the certificate writes them, one of the
   record's tested versions. `Check` compares a `measured` tie again with the
   record it looks up, so a tie to a version that the record no longer lists is
