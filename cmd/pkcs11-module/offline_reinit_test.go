@@ -285,20 +285,14 @@ func TestCInitialize_OfflineLogHandlerMayRetry(t *testing.T) {
 				}
 				retried, _ = callC(t, C_Initialize, cNull())
 			}}))
-			answered := make(chan module.CK_RV, 1)
-			go func() {
-				rv, _ := callC(t, C_Initialize, cNull())
-				answered <- rv
-			}()
-
-			select {
-			case rv := <-answered:
-				if rv != module.CKR_DEVICE_ERROR {
-					t.Errorf("C_Initialize = %s, want CKR_DEVICE_ERROR", rv)
-				}
-			case <-time.After(30 * time.Second):
-				// The cleanup of offlineEnv would wait for the same lock.
+			// A failure on this goroutine would run the cleanup of offlineEnv,
+			// which waits for the same lock.
+			deadline := time.AfterFunc(time.Minute, func() {
 				panic("the log handler waits for the lock of the call that logs")
+			})
+			defer deadline.Stop()
+			if rv, _ := callC(t, C_Initialize, cNull()); rv != module.CKR_DEVICE_ERROR {
+				t.Errorf("C_Initialize = %s, want CKR_DEVICE_ERROR", rv)
 			}
 			if retried != module.CKR_OK {
 				t.Errorf("C_Initialize of the log handler = %s, want CKR_OK", retried)
