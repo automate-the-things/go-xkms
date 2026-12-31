@@ -15,6 +15,7 @@ package phone
 
 import (
 	"errors"
+	"fmt"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 )
@@ -60,7 +61,9 @@ var (
 	ErrKeyExists = backend.ErrKeyAlreadyExists
 
 	// ErrUnsupportedAlgorithm indicates the requested algorithm is not supported by the phone.
-	ErrUnsupportedAlgorithm = errors.New("phone backend: unsupported algorithm")
+	// It wraps backend.ErrInvalidAlgorithm, by which a caller that knows no
+	// phone tells a refused algorithm from any other failure.
+	ErrUnsupportedAlgorithm = fmt.Errorf("phone backend: unsupported algorithm: %w", backend.ErrInvalidAlgorithm)
 
 	// ErrOperationTimeout indicates the phone did not respond within the timeout.
 	ErrOperationTimeout = errors.New("phone backend: operation timeout")
@@ -166,3 +169,14 @@ var (
 	// is no default.
 	ErrMissingAttestationPlatform = errors.New("phone backend: attestation platform is required")
 )
+
+// unansweredError is the error of a request that was handed to the sender and
+// got no reply. The phone may have received it and may still act on it.
+type unansweredError struct{ err error }
+
+func (e unansweredError) Error() string { return e.err.Error() }
+
+func (e unansweredError) Unwrap() error { return e.err }
+
+// OutcomeUnknown says that the request may still take effect.
+func (unansweredError) OutcomeUnknown() bool { return true }
