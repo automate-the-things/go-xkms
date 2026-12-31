@@ -1589,7 +1589,7 @@ func (attrs *KeyAttributes) KeyID() string {
 		keyTypeStr = "lak"
 	}
 
-	// Build algorithm string
+	// Build algorithm string; a post-quantum key names its parameter set
 	var algoStr string
 	if attrs.KeyAlgorithm != x509.UnknownPublicKeyAlgorithm {
 		switch attrs.KeyAlgorithm {
@@ -1600,7 +1600,7 @@ func (attrs *KeyAttributes) KeyID() string {
 		case x509.Ed25519:
 			algoStr = "ed25519"
 		default:
-			algoStr = strings.ToLower(attrs.KeyAlgorithm.String())
+			algoStr = strings.ToLower(attrs.AlgorithmString())
 		}
 	}
 

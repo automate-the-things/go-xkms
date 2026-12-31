@@ -9,6 +9,7 @@ import (
 	"crypto/mldsa"
 	"crypto/x509"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -230,6 +231,39 @@ func TestPhoneMLDSA_EachSetVerifiesThroughService(t *testing.T) {
 				assert.False(t, resp.Valid, "the signature is over its own message only")
 			})
 		}
+	}
+}
+
+// TestPhoneMLDSA_ListedKeyIDRoundTrip: the key ID of a key the phone lists
+// parses back to that key and signs and verifies with it.
+func TestPhoneMLDSA_ListedKeyIDRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	for _, set := range []types.QuantumAlgorithm{
+		types.QuantumAlgorithmMLDSA44, types.QuantumAlgorithmMLDSA65, types.QuantumAlgorithmMLDSA87,
+	} {
+		t.Run(string(set), func(t *testing.T) {
+			cfg, device, provider := mldsaPhoneConfig(t, string(set))
+			xkms.Reset()
+			t.Cleanup(xkms.Reset)
+			require.NoError(t, xkms.Initialize(cfg))
+			_, err := provider.GenerateKey(ctx, phoneMLDSAAttrs("pq", set))
+			require.NoError(t, err)
+			listed, err := provider.ListKeys(ctx)
+			require.NoError(t, err)
+			require.Len(t, listed, 1)
+
+			keyID := listed[0].KeyID()
+			assert.Equal(t, "phone:signing:"+strings.ToLower(string(set))+":pq", keyID)
+			parsed, err := xkms.ParseKeyIDToAttributes(keyID)
+			require.NoError(t, err)
+			assert.Equal(t, types.StorePhone, parsed.StoreType)
+			assert.Equal(t, set, parsed.QuantumAttributes.Algorithm)
+
+			sig, err := xkms.Sign(ctx, keyID, []byte("d"), nil)
+			require.NoError(t, err)
+			require.NoError(t, mldsa.Verify(device.keys["pq"].priv.PublicKey(), []byte("d"), sig, nil))
+			require.NoError(t, xkms.Verify(ctx, keyID, []byte("d"), sig, nil))
+		})
 	}
 }
 

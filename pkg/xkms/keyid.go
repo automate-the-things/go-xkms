@@ -85,7 +85,7 @@ var validBackends = map[string]bool{
 	"azurekv":  true, // Azure Key Vault
 	"vault":    true, // HashiCorp Vault
 	"quantum":  true, // Post-quantum cryptography (ML-DSA, ML-KEM)
-	"frost":    true, // FROST threshold signatures (RFC 9591)
+	"frost":    true, "phone": true,
 }
 
 // keynameRegex validates keyname characters (alphanumeric, hyphens, underscores, dots).
@@ -396,7 +396,7 @@ func keyIDToBackendType(backendStr string) (types.BackendType, error) {
 	case "frost":
 		return types.BackendTypeFrost, nil
 	default:
-		if bt := types.BackendType(backendStr); types.IsRegisteredBackendType(bt) {
+		if bt := types.BackendType(backendStr); bt == types.BackendTypePhone || types.IsRegisteredBackendType(bt) {
 			return bt, nil
 		}
 		return "", &ErrValidation{Sentinel: ErrInvalidBackendType, Detail: backendStr}
