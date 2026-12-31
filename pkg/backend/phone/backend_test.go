@@ -1581,6 +1581,9 @@ func TestMapAlgorithmToAttributes(t *testing.T) {
 		{"RS256", 2048, x509.RSA, false, true},
 		{"RS384", 4096, x509.RSA, false, true},
 		{"RS512", 0, x509.RSA, false, true},
+		{"PS256", 2048, x509.RSA, false, true},
+		{"PS384", 3072, x509.RSA, false, true},
+		{"PS512", 0, x509.RSA, false, true},
 		{"EdDSA", 0, x509.Ed25519, false, false},
 		{"UNKNOWN", 0, x509.UnknownPublicKeyAlgorithm, false, false},
 	}

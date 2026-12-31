@@ -149,6 +149,9 @@ type XKMSService struct {
 	// rotationJudged, when set by a test, runs after the scheduler has judged
 	// a key due and before the rotation takes the key's claim.
 	rotationJudged func(keyID string)
+	// processClock, when set by a test, is the process clock the rotation
+	// scheduler reads (processNow); nil reads time.Now.
+	processClock func() time.Time
 	// deletionAskedHook, when set by a test, runs after a deletion has read the
 	// key's current version and before it waits for the version lock.
 	deletionAskedHook func(keyID string)
@@ -2119,7 +2122,9 @@ func RotateKey(ctx context.Context, kid string) (crypto.PrivateKey, error) {
 
 // SignOptions contains options for signing operations.
 type SignOptions struct {
-	// Hash is the hash algorithm to use (default: SHA256)
+	// Hash is the hash algorithm to use (default: SHA256). It does not apply
+	// to an Ed25519 or ML-DSA key, which signs the message itself; an Ed25519
+	// key on a phone refuses a request that names one.
 	Hash crypto.Hash
 
 	// PSSOptions for RSA-PSS signatures (optional)
@@ -2172,7 +2177,11 @@ func Sign(ctx context.Context, kid string, data []byte, opts *SignOptions) ([]by
 		// signing.SignerOpts.GetDigest treats a zero Hash.
 		if attrs.KeyAlgorithm == x509.Ed25519 || isMLDSAKey(attrs, signer.Public()) {
 			digest = data
-			sig, err = signer.Sign(nil, data, crypto.Hash(0))
+			if attrs.KeyAlgorithm == x509.Ed25519 {
+				sig, err = signEd25519Message(signer, nil, data, opts.Hash)
+			} else {
+				sig, err = signer.Sign(nil, data, crypto.Hash(0))
+			}
 		} else {
 			opts.Hash = helperHash(opts.Hash)
 
