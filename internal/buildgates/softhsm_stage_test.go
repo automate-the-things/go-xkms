@@ -22,6 +22,7 @@ const (
 	// the suite image's, which the integration-images job also builds alone
 	// (compose.suite.yml, target softhsm).
 	softhsmReference = "test/integration/Dockerfile.suite"
+	toolPinsFile     = "scripts/tool-pins.sh"
 )
 
 // softhsmStageFloor are the images that must carry the shared stage.
@@ -40,6 +41,7 @@ var softhsmOwnBuild = []string{"build/docker/devcontainer/Dockerfile"}
 var (
 	softhsmBuildRun = regexp.MustCompile(`build-softhsm\.sh`)
 	dockerArgUse    = regexp.MustCompile(`\$\{(\w+)\}`)
+	goImageRef      = regexp.MustCompile(`^[\w./:-]+:[\w.-]+@sha256:[0-9a-f]{64}$`)
 )
 
 // dockerFlags splits the leading --name=value options of an instruction from
@@ -129,10 +131,47 @@ func softhsmStageProblems(name, df string, want []string) []string {
 	return problems
 }
 
+// goImagePin reads the GO_IMAGE pin from the text of scripts/tool-pins.sh, whose
+// lines are plain KEY=value pairs. A pin that is missing, repeated or not a full
+// reference with a digest is an error.
+func goImagePin(pins string) (string, error) {
+	var found []string
+	for line := range strings.Lines(pins) {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(line), "GO_IMAGE="); ok {
+			found = append(found, v)
+		}
+	}
+	if len(found) != 1 {
+		return "", fmt.Errorf("%s has %d GO_IMAGE pins; want one", toolPinsFile, len(found))
+	}
+	if !goImageRef.MatchString(found[0]) {
+		return "", fmt.Errorf("%s pins GO_IMAGE to %q; want name:tag@sha256:<64 hex>", toolPinsFile, found[0])
+	}
+	return found[0], nil
+}
+
+// softhsmPinProblem says how the base of the reference stage differs from the
+// GO_IMAGE pin. The other Dockerfiles are only compared with that stage, so a
+// pin that moves alone shows here and nowhere else.
+func softhsmPinProblem(pins string, reference []string) string {
+	pin, err := goImagePin(pins)
+	if err != nil {
+		return err.Error()
+	}
+	from := strings.Fields(reference[0]) // FROM [--platform=...] image
+	if base := from[len(from)-1]; base != pin {
+		return fmt.Sprintf("the %s stage of %s is built on %s; %s pins GO_IMAGE to %s", softhsmStage, softhsmReference, base, toolPinsFile, pin)
+	}
+	return ""
+}
+
 func TestSoftHSMIsCompiledInOneSharedStage(t *testing.T) {
 	want, problems := softhsmStageLines(softhsmReference, readCacheFile(t, softhsmReference))
 	if len(problems) != 0 || len(want) < 3 {
 		t.Fatalf("the reference stage: %d instructions, problems %v", len(want), problems)
+	}
+	if p := softhsmPinProblem(readCacheFile(t, toolPinsFile), want); p != "" {
+		t.Error(p)
 	}
 	// Only a build context that is the repository root has scripts/; the
 	// Alpine and slim sidecars take the script from a named context and
@@ -199,6 +238,39 @@ func TestSoftHSMStageChecksCatchARegression(t *testing.T) {
 		if p := softhsmStageProblems("f", df, want); len(p) == 0 {
 			t.Errorf("%s passed", name)
 		}
+	}
+}
+
+// TestSoftHSMPinCheckCatchesARegression: the reference stage must be built on the
+// one GO_IMAGE pin, by its full reference.
+func TestSoftHSMPinCheckCatchesARegression(t *testing.T) {
+	image := "golang:1-bookworm@sha256:" + strings.Repeat("a", 64)
+	other := "golang:1-bookworm@sha256:" + strings.Repeat("b", 64)
+	pins := "# the base\nGO_IMAGE=" + image + "\nOTHER_GO_IMAGE=" + other + "\n"
+	stage := []string{"FROM " + image, "RUN true"}
+	for _, c := range []struct {
+		name, pins string
+		stage      []string
+		ok         bool
+	}{
+		{"the pinned base", pins, stage, true},
+		{"the pinned base with a platform", pins, []string{"FROM --platform=linux/amd64 " + image}, true},
+		{"only the pin moves", strings.Replace(pins, image, other, 1), stage, false},
+		{"only the tag of the pin moves", strings.Replace(pins, "golang:1-", "golang:2-", 1), stage, false},
+		{"only the stage moves", pins, []string{"FROM " + other}, false},
+		{"a stage without the digest", pins, []string{"FROM golang:1-bookworm"}, false},
+		{"no pin", "OTHER_GO_IMAGE=" + image + "\n", stage, false},
+		{"a pin in a comment", "# GO_IMAGE=" + image + "\n", stage, false},
+		{"an empty pin", "GO_IMAGE=\n", stage, false},
+		{"a pin without a digest", "GO_IMAGE=golang:1-bookworm\n", []string{"FROM golang:1-bookworm"}, false},
+		{"the pin twice", pins + "GO_IMAGE=" + image + "\n", stage, false},
+		{"a second pin", pins + "GO_IMAGE=" + other + "\n", stage, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if p := softhsmPinProblem(c.pins, c.stage); (p == "") != c.ok {
+				t.Errorf("got problem %q; want a pass: %t", p, c.ok)
+			}
+		})
 	}
 }
 
