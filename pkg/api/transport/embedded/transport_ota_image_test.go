@@ -149,7 +149,7 @@ func TestOTAImageKey_Embedded_PairFields(t *testing.T) {
 	ctx := context.Background()
 	newKeyRequest := func() *transport.OTAImageKeyRequest {
 		return &transport.OTAImageKeyRequest{
-			Backend: "software", BoardID: "cm4", Algorithm: "ES256+HSS-LMS",
+			Backend: "software", BoardID: "cm4", Algorithm: "ECDSA-SHA256+HSS-LMS",
 			PostQuantumBackend: "pq-store", HSSLevels: 3,
 			LMSType: "LMS_SHA256_M32_H10", LMOTSType: "LMOTS_SHA256_N32_W4",
 		}
@@ -163,13 +163,13 @@ func TestOTAImageKey_Embedded_PairFields(t *testing.T) {
 	newPublicKey := func() *transport.OTAImagePublicKeyResponse {
 		return &transport.OTAImagePublicKeyResponse{
 			KeyID: "ota-image-cm4", BoardID: "cm4", Version: 7,
-			Raw: []byte("raw"), COSEKey: []byte("cose-key"), Algorithm: "ES256+HSS-LMS",
+			Raw: []byte("raw"), COSEKey: []byte("cose-key"), Algorithm: "ECDSA-SHA256+HSS-LMS",
 			PostQuantumRaw: []byte("post-quantum-raw"), PostQuantumCOSEKey: []byte("post-quantum-cose-key"),
 		}
 	}
 	newSignature := func() *transport.OTAImageSignResponse {
 		return &transport.OTAImageSignResponse{
-			Signature: []byte("signature"), Algorithm: "ES256+HSS-LMS", KeyVersion: 7,
+			Signature: []byte("signature"), Algorithm: "ECDSA-SHA256+HSS-LMS", KeyVersion: 7,
 			Hash: "SHA-256", PostQuantumSignature: []byte("post-quantum-signature"),
 		}
 	}
