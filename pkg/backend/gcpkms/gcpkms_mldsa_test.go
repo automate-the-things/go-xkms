@@ -919,6 +919,26 @@ func TestBackend_MLDSA_ProbeUsesOnlyTheCredentialSource(t *testing.T) {
 	require.ErrorIs(t, err, cause)
 }
 
+// TestBackend_MLDSA_ProbeKeepsCauseOfUnreadablePublicKey proves a probe key
+// whose public key cannot be read stops the start with an error that names the
+// key and carries the cause.
+func TestBackend_MLDSA_ProbeKeepsCauseOfUnreadablePublicKey(t *testing.T) {
+	cause := errors.New("the public key cannot be read")
+	client := &MockKMSClient{}
+	probeKey := addProbeKey(t, client, "unreadable", kmspb.CryptoKeyVersion_PQ_SIGN_ML_DSA_65)
+	client.GetPublicKeyFunc = func(context.Context, *kmspb.GetPublicKeyRequest, ...interface{}) (*kmspb.PublicKey, error) {
+		return nil, cause
+	}
+
+	b, err := NewBackendWithClient(mldsaTestConfig(probeKey), client)
+	assert.Nil(t, b)
+	var failed *MLDSAProbeError
+	require.ErrorAs(t, err, &failed)
+	assert.Equal(t, probeKey, failed.Key)
+	require.ErrorIs(t, err, ErrKeyRetrievalFailed)
+	require.ErrorIs(t, err, cause)
+}
+
 // TestBackend_MLDSA_ProbeOfAProjectWithoutTheOfferFails proves a named key does
 // not pass where Cloud KMS refuses to sign with it.
 func TestBackend_MLDSA_ProbeOfAProjectWithoutTheOfferFails(t *testing.T) {
