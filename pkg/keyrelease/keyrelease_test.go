@@ -1111,6 +1111,26 @@ func TestReleaseKey_ErrReleaseClassUnsupported(t *testing.T) {
 	})
 }
 
+// A registered format is not by that alone a release target: evidence of a
+// class no key is released to is refused at step 4, also when the condition
+// lists the class.
+func TestReleaseKey_RegisteredFormatIsNoReleaseTarget(t *testing.T) {
+	for name, class := range map[EvidenceFormat]string{
+		"dice":              "dice",
+		"test/trustzone":    "trustzone",
+		"test/android-keys": "android-keystore",
+	} {
+		t.Run(class, func(t *testing.T) {
+			assertRefused(t, ErrReleaseClassUnsupported, func(t *testing.T, f *fixture, req *Request, a *fakeAppraisal) {
+				require.NoError(t, f.r.registry.Register(evidenceEntry(name, class)))
+				a.format = name
+				req.Record.Policy.Release.PlatformClasses = append(req.Record.Policy.Release.PlatformClasses, class)
+				req.Record.Policy.Release.MinTCB = nil
+			})
+		})
+	}
+}
+
 func TestReleaseKey_ErrEvidenceRefused(t *testing.T) {
 	assertRefused(t, ErrEvidenceRefused, func(_ *testing.T, _ *fixture, _ *Request, a *fakeAppraisal) {
 		a.failure = errors.New("signature")

@@ -22,6 +22,8 @@ func TestParseEvidence_MalformedIsNeverAnEmptyAnswer(t *testing.T) {
 
 	for _, payload := range []string{
 		`not json`,
+		`null`,
+		" null\n",
 		`[]`,
 		`{"format": 7}`,
 		`{"evidense": "AAAA", "format": "edgelock", "key": "k"}`,

@@ -284,17 +284,38 @@ func (s *RestService) ChallengeHandler(w http.ResponseWriter, r *http.Request) {
 	// endorse-01's first answer starts EK credential activation (#2875):
 	// the challenge stays pending and the response carries the
 	// TPM2_MakeCredential challenge the device answers in its second.
-	if IsEndorseChallengeType(challenge.Type) &&
+	endorse := IsEndorseChallengeType(challenge.Type)
+	stored := authorizationSnapshot(authz)
+	if endorse &&
 		s.beginEndorseActivation(w, r, authz, challenge, payload, endorseAuthorizedIdentity, issuanceTenant(account),
-			func(a *entities.ACMEAuthorization) error { return authzDAO.Save(ctx, a) }) {
+			func(a *entities.ACMEAuthorization) error { return swapAuthorization(ctx, authzDAO, stored, a) }) {
 		return
 	}
 
-	// Transition challenge to "processing"
-	challenge.Status = common.StatusProcessing
-	if err := authzDAO.Save(ctx, authz); err != nil {
-		writeError(w, common.ServerInternal("Failed to update challenge status"))
-		return
+	// Transition challenge to "processing". For endorse-01 that is a claim:
+	// one answer takes the pending challenge and its nonce out of storage in
+	// one step, before anything of the answer is verified. An answer that
+	// finds it taken verifies nothing, writes nothing and is given the
+	// challenge as storage holds it.
+	var evidenceNonce string
+	if endorse {
+		nonce, err := claimEndorseChallenge(ctx, authzDAO, stored, authz, challenge)
+		if errors.Is(err, errAuthorizationContended) {
+			s.writeStoredChallenge(ctx, w, authzDAO, authz.ID, challenge.ID)
+			return
+		}
+		if err != nil {
+			s.logger.Error("Failed to claim endorse-01 challenge", slog.String("error", err.Error()), slog.Uint64("challengeID", challenge.ID))
+			writeError(w, common.ServerInternal("Failed to update challenge status"))
+			return
+		}
+		evidenceNonce = nonce
+	} else {
+		challenge.Status = common.StatusProcessing
+		if err := authzDAO.Save(ctx, authz); err != nil {
+			writeError(w, common.ServerInternal("Failed to update challenge status"))
+			return
+		}
 	}
 
 	// Perform challenge validation
@@ -440,10 +461,10 @@ func (s *RestService) ChallengeHandler(w http.ResponseWriter, r *http.Request) {
 			}
 			// endorse-01 hardware evidence (go-xkms#2819) is checked first,
 			// before the EK activation is consumed: it
-			// spends the challenge nonce and must name the device the
+			// must bind the nonce the claim spent and name the device the
 			// factory record (the EAB) holds.
-			if IsEndorseChallengeType(challenge.Type) {
-				endorseEvidence, verifyErr = s.checkEndorseEvidence(ctx, account, challenge, authz.Identifier.Value, endorseBinding, payload)
+			if endorse {
+				endorseEvidence, verifyErr = s.checkEndorseEvidence(ctx, account, evidenceNonce, authz.Identifier.Value, endorseBinding, payload)
 				if verifyErr != nil {
 					s.logger.Warn("endorse-01 evidence refused",
 						slog.String("error", verifyErr.Error()),
@@ -494,23 +515,17 @@ func (s *RestService) ChallengeHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// endorse-01: the CA consumes an activation exactly once, so that
-	// consumption is the claim on the challenge. A request that lost it to
-	// a concurrent completion (or found it lapsed) writes nothing and
-	// answers with the challenge as storage now holds it.
-	if IsEndorseChallengeType(challenge.Type) && endorseActivationLost(verifyErr) {
-		current, err := authzDAO.Get(ctx, authz.ID)
-		if err != nil {
-			writeError(w, common.ServerInternal("Failed to retrieve authorization"))
+	// endorse-01: the CA no longer holds the activation this answer names, so
+	// it lapsed. The answer decides nothing: the challenge goes back to
+	// pending, with a fresh nonce for the spent one, and the device can start
+	// another activation on it.
+	if endorse && endorseActivationLost(verifyErr) {
+		if err := reopenEndorseChallenge(ctx, authzDAO, authz, challenge.ID, evidenceNonce != ""); err != nil && !errors.Is(err, errAuthorizationContended) {
+			s.logger.Error("Failed to reopen endorse-01 challenge", slog.String("error", err.Error()), slog.Uint64("challengeID", challenge.ID))
+			writeError(w, common.ServerInternal("Failed to update challenge status"))
 			return
 		}
-		for i := range current.Challenges {
-			if current.Challenges[i].ID == challenge.ID {
-				s.writeChallengeResponse(w, &current.Challenges[i])
-				return
-			}
-		}
-		writeError(w, common.MalformedError("Challenge not found", nil))
+		s.writeStoredChallenge(ctx, w, authzDAO, authz.ID, challenge.ID)
 		return
 	}
 

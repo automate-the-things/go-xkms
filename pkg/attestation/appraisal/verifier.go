@@ -1125,9 +1125,9 @@ func (a *Appraiser) DeleteReferenceValues(ctx context.Context, tenant string, re
 
 // AppraiseQuote appraises TPM quote evidence against the tenant's stored,
 // signed reference values and returns the attestation result. It returns an
-// error only when the request is unusable or the store is unreachable;
-// evidence that fails appraisal is a successful call whose result says
-// Verified=false.
+// error only when the request is unusable, the Appraiser's formats hold no TPM
+// evidence (WithFormats) or the store is unreachable; evidence that fails
+// appraisal is a successful call whose result says Verified=false.
 func (a *Appraiser) AppraiseQuote(ctx context.Context, tenant string, req *AppraiseQuoteRequest) (*AttestationResult, error) {
 	// The empty tenant is the system tenant: the evidence and both result
 	// records use the one system scope.
@@ -1208,8 +1208,8 @@ var ErrUnsupportedResultFormat = errors.New("attestation results: unsupported re
 // them to the baseline; registers only the submitted launch log names are
 // judged there as any other.
 func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *AppraiseQuoteRequest, host *HostEvidence) (*AttestationResult, []pcrDivergence, []PCRDivergence, *latestRecord, error) {
-	if req == nil {
-		return nil, nil, nil, nil, ErrNilRequest
+	if err := a.acceptsQuote(req); err != nil {
+		return nil, nil, nil, nil, err
 	}
 	launchPCRs := trustedLaunchPCRs(host)
 	// A reference-values name that can never name a record is refused
@@ -2772,4 +2772,25 @@ func parsePublicKeyPEM(data []byte) (crypto.PublicKey, error) {
 		der = block.Bytes
 	}
 	return x509.ParsePKIXPublicKey(der)
+}
+
+// tpmFormat names TPM evidence in the format registry. The launch log is a
+// format of its own and does not register the quote it is appraised with.
+const tpmFormat format.Name = "tpm"
+
+// acceptsQuote refuses a request without a body, and TPM evidence when the
+// Appraiser's format registry does not hold it: endorsements stored while the
+// format was registered then vouch for nothing. Without a registry the
+// shipped formats are accepted, and TPM is one of them.
+func (a *Appraiser) acceptsQuote(req *AppraiseQuoteRequest) error {
+	if req == nil {
+		return ErrNilRequest
+	}
+	if a.formats == nil {
+		return nil
+	}
+	if _, err := a.formats.Lookup(tpmFormat); err != nil {
+		return &EvidenceRefusedError{Check: AppraisalCheckQuote, Cause: err}
+	}
+	return nil
 }
