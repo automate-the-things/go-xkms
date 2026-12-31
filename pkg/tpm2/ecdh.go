@@ -172,6 +172,10 @@ func sharedSecretX(key *tpm2.TPMTPublic, point *tpm2.TPMSECCPoint) ([]byte, erro
 	}
 	size := ecpoint.CoordinateSize(curve)
 	x := point.X.Buffer
+	// Padding would turn a missing coordinate into a secret of zeros.
+	if len(x) == 0 {
+		return nil, &errs.Joined{Lead: ErrECCPublicArea, Detail: "shared secret", Cause: ecpoint.ErrInvalidPoint}
+	}
 	if len(x) > size {
 		return nil, &errs.Joined{Lead: ErrECCPublicArea, Detail: "shared secret", Cause: ecpoint.ErrCoordinateTooLong}
 	}
