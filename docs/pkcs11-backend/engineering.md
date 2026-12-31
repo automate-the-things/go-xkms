@@ -132,15 +132,15 @@ require `EnableHardwareStorage`.
 | RSA-OAEP decrypt | `CKM_RSA_PKCS_OAEP` | `signer_rsa.go:277` |
 | EC key pair generation | `CKM_EC_KEY_PAIR_GEN` | `signer_ecdsa.go:319` |
 | ECDSA sign | `CKM_ECDSA` (raw R‖S, re-encoded to ASN.1 DER) | `signer_ecdsa.go:105` |
-| Ed25519 key pair generation | `CKM_EC_EDWARDS_KEY_PAIR_GEN` (0x1055), `CKA_EC_PARAMS` = OID 1.3.101.112 | `pkcs11.go:1623` |
-| Ed25519 sign | `CKM_EDDSA` (0x1057) over the full message | `pkcs11.go:2440` |
-| ML-DSA key pair generation | `CKM_ML_DSA_KEY_PAIR_GEN` | `pkcs11.go:1387` |
-| AES key generation | `CKM_AES_KEY_GEN` | `pkcs11.go:1701` |
+| Ed25519 key pair generation | `CKM_EC_EDWARDS_KEY_PAIR_GEN` (0x1055), `CKA_EC_PARAMS` = OID 1.3.101.112 | `pkcs11.go:1722` |
+| Ed25519 sign | `CKM_EDDSA` (0x1057) over the full message | `pkcs11.go:2556` |
+| ML-DSA key pair generation | `CKM_ML_DSA_KEY_PAIR_GEN` | `pkcs11.go:1445` |
+| AES key generation | `CKM_AES_KEY_GEN` | `pkcs11.go:1800` |
 | AES-GCM encrypt/decrypt | `CKM_AES_GCM` | `pkcs11_symmetric.go:438,568` |
 | ECDH key agreement | `CKM_ECDH1_DERIVE` with `CKD_NULL` | `pkcs11_ecdh.go:365` |
 | Hybrid key import, in one step | `CKM_RSA_AES_KEY_WRAP`, where the token lists it with `CKF_UNWRAP` | `rsa_aes_params.go` |
 | Hybrid key import, second of two steps | `CKM_AES_KEY_WRAP_PAD` | `pkcs11_importexport.go:638` |
-| Random | `C_GenerateRandom` | `pkcs11.go:939` |
+| Random | `C_GenerateRandom` | `pkcs11.go:1002` |
 
 ## Key generation and algorithm limits
 
@@ -151,7 +151,7 @@ curve OID is `ErrUnsupportedKeyAlgorithm`. Ed25519 requires PKCS#11 v3.0
 Edwards support (SoftHSM ≥ 2.6) and is rejected on YubiKey PIV. ML-DSA is
 refused unless `probeQuantumMechanisms` saw both the key-pair-gen and the
 signing mechanism, and the token's key size range covers the requested
-parameter set. ML-KEM keys are always refused (`pkcs11.go:1370-1372`). `Capabilities().QuantumSigning` follows the
+parameter set. ML-KEM keys are always refused (`pkcs11.go:1426-1428`). `Capabilities().QuantumSigning` follows the
 same probe; `.KeyEncapsulation` is always false. AES accepts 128/192/256 bits
 only. Generated key pairs are `CKA_TOKEN=true`, `CKA_PRIVATE=true`,
 `CKA_SENSITIVE=true`.
@@ -164,10 +164,10 @@ made by an earlier release keeps the attributes it has and goes on working.
 
 ## Signing, decryption, symmetric, ECDH — see the mechanism map above for the wire mechanism; behavioral notes:
 
-- `Verify(attrs, digest, signature)` (`pkcs11.go:1837`) verifies RSA,
+- `Verify(attrs, digest, signature)` (`pkcs11.go:1936`) verifies RSA,
   ECDSA and Ed25519 **in software** from the public key read back off the
   token, and ML-DSA on the token with `C_Verify` (`verifyPublicKey`,
-  `:1867-1886`). RSA-PSS and OAEP map SHA-1/224/256/384/512 to their
+  `:1966-1985`). RSA-PSS and OAEP map SHA-1/224/256/384/512 to their
   `CKM_`/`CKG_MGF1_` pair (`signer_rsa.go:40-46`).
 - AES-GCM: nonce fixed at 12 bytes; tag length defaults to 16 bytes,
   accepts 12–16 (`resolveGCMTagSize`); every encrypt consults
@@ -182,14 +182,14 @@ made by an earlier release keeps the attributes it has and goes on working.
   `SupportedCurves` is at `:66-125`. Generated EC private keys carry
   `CKA_DERIVE=true` (`signer_ecdsa.go:308`), so they are usable as ECDH base
   keys on a conforming token.
-- `GenerateRandom` (`pkcs11.go:924-949`) draws from `C_GenerateRandom`.
-  `Get`/`Save` return `backend.ErrNotSupported` (`pkcs11.go:408-435`): key
-  material stays in the token. `RotateKey` (`:909`) is
+- `GenerateRandom` (`pkcs11.go:987-1012`) draws from `C_GenerateRandom`.
+  `Get`/`Save` return `backend.ErrNotSupported` (`pkcs11.go:463-490`): key
+  material stays in the token. `RotateKey` (`:972`) is
   `ErrOperationNotSupported`.
 - `DeleteKey` destroys the objects and then confirms they are gone
-  (`verifyKeyRemoved`, `pkcs11.go:584-592`). `ListKeys` (`:657`) pages
+  (`verifyKeyRemoved`, `pkcs11.go:641-653`). `ListKeys` (`:718`) pages
   `C_FindObjects` in batches with no upper bound on the count
-  (`findAllObjects`, `:459-483`).
+  (`findAllObjects`, `:514-538`).
 
 ## Import/export ceremony
 
@@ -246,7 +246,7 @@ defaults, because `C_UnwrapKey`'s §5.18.4 default `CKA_EXTRACTABLE` is
 defaults would pass CI and silently import a plaintext-readable key on a
 conforming HSM. `attrs.Exportable=false` at import time is permanent.
 `GenerateSecretKey` sets `CKA_SENSITIVE=true` and `CKA_EXTRACTABLE=false`
-(`pkcs11.go:1697-1698`); `generateRSAKeyPair`/`generateECDSAKeyPair` set both
+(`pkcs11.go:1796-1797`); `generateRSAKeyPair`/`generateECDSAKeyPair` set both
 explicitly too (`generatedKeySensitive`/`generatedKeyExtractable`,
 `signer_rsa.go:439-440`). YubiKey PIV templates omit them because the slot
 sets them (`signer_rsa.go:377-381`).

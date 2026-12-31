@@ -1704,6 +1704,10 @@ jobs:
       - name: Code review workflow tests (v5.22.0)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v5220-tests.py .github/workflows/code-review.yml
+      # A scoped round keeps its base, and the API reads allow for a slow path (code-review v5.24.0).
+      - name: Code review workflow tests (v5.24.0)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/code-review-v5240-tests.py .github/workflows/code-review.yml
       - name: Code review Claude workflow tests (v1.1.1)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-claude-v111-tests.py .github/workflows/code-review-claude.yml
@@ -4585,7 +4589,7 @@ jobs:
           - shard: 7
             suites: integration-test-challenges
           - shard: 8
-            suites: integration-test-awskms integration-test-frost integration-test-initceremony integration-test-vtpm-instances
+            suites: integration-test-awskms integration-test-frost integration-test-initceremony integration-test-vtpm-instances integration-test-ca-continuity
           - shard: 9
             suites: integration-test-cli
           - shard: 10
@@ -5667,7 +5671,7 @@ jobs:
     permissions:          # CUSTOMIZE (go-xkms, ruling 169): pull main's toolchain image
       contents: read
       packages: read
-    timeout-minutes: 20   # #1587: ~2x 9.4m, slowest green (forge API, last 60 CI runs, 2026-10-17)
+    timeout-minutes: 30   # #1587: ~2x 9.4m, slowest green (forge API, last 60 CI runs, 2026-10-17); a slow checkout from GitHub needs the rest
     env:
       GOFLAGS: -mod=readonly   # ruling 869: modules are never rewritten on the pool
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
