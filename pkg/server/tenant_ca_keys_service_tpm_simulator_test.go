@@ -37,11 +37,13 @@ func TestTenantCAKeys_TenantTPMOpened(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, srv.Shutdown()) })
 
+	backend, err := xkms.GetBackend("tpm2")
+	require.NoError(t, err)
 	before, err := srv.TPMPolicyService().Scopes(context.Background())
 	require.NoError(t, err)
 	require.NotContains(t, before, "acme")
 	for range 2 {
-		tpm, release, err := namedKeyBackend{server: srv}.TenantTPM(context.Background(), "acme")
+		tpm, release, err := namedKeyBackend{Backend: backend, server: srv}.TenantTPM(context.Background(), "acme")
 		require.NoError(t, err)
 		require.NotNil(t, tpm)
 		require.NotNil(t, release)

@@ -118,7 +118,7 @@ func TestTenantCAKeys_TenantTPM(t *testing.T) {
 	require.NoError(t, err)
 	base, err := xkms.New(&xkms.BackendConfig{Backend: provider, CertStorage: storage.New()})
 	require.NoError(t, err)
-	policies, _ := tpmpolicytest.NewOffline(t)
+	policies, registry := tpmpolicytest.NewOffline(t)
 	backend := namedKeyBackend{Backend: base, server: &Server{tpmPolicies: policies}}
 	tpm, release, err = backend.TenantTPM(ctx, "acme")
 	require.NoError(t, err)
@@ -128,6 +128,13 @@ func TestTenantCAKeys_TenantTPM(t *testing.T) {
 	require.NoError(t, policies.SetMode(ctx, "acme", tpmpolicy.ModeNone, nil))
 	_, _, err = backend.TenantTPM(ctx, "acme")
 	require.ErrorIs(t, err, tpmpolicy.ErrTPMModeNone, "a tenant that may use no TPM is refused, not answered with none")
+
+	// The virtual TPM of this tenant cannot be opened: its record holds no secrets.
+	require.NoError(t, registry.PutScope(ctx, &tpmpolicy.Scope{Tenant: "beta", Mode: tpmpolicy.ModeVTPM}))
+	tpm, release, err = backend.TenantTPM(ctx, "beta")
+	require.Error(t, err, "the backend's TPM does not answer for a tenant that has its own")
+	assert.Nil(t, tpm)
+	assert.Nil(t, release)
 }
 
 // Two replicas over one lease service hold a tenant's lifecycle lock one after
