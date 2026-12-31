@@ -15,6 +15,10 @@ package xkms
 
 import (
 	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -30,9 +34,11 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
+	"github.com/jeremyhahn/go-xkms/pkg/auth/token"
 	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
 	"github.com/jeremyhahn/go-xkms/pkg/embeddednode/serviceprincipal"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // tenantVlog is a node log service that keeps each tenant's entries apart by
@@ -193,7 +199,9 @@ func (u boundUser) GetByCertFingerprint(context.Context, string) (auth.MTLSUser,
 	return auth.MTLSUser(u), nil
 }
 
-func TestAppend_RecordsACertificateUserAsTheUser(t *testing.T) {
+// certificateLogin returns the identity of alice signed in by certificate.
+func certificateLogin(t *testing.T) *auth.Identity {
+	t.Helper()
 	ca, err := testutil.GenerateTestCA()
 	require.NoError(t, err)
 	client, err := testutil.GenerateTestClientCert(ca, "cert-cn-is-not-the-username")
@@ -205,12 +213,50 @@ func TestAppend_RecordsACertificateUserAsTheUser(t *testing.T) {
 		TLS: &tls.ConnectionState{PeerCertificates: []*x509.Certificate{client.Cert}},
 	})
 	require.NoError(t, err)
+	return identity
+}
 
-	svc, v, _ := tlogService(t, auth.ActionGet, auth.ActionAppendExternal)
-	_, err = svc.TransparencyLogAppend(auth.WithIdentity(context.Background(), identity), externalEntry())
+// sessionLogin returns the identity of the session token minted for alice,
+// whose sign-in method gives the token subject.
+func sessionLogin(t *testing.T, subject string) *auth.Identity {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
-	require.Len(t, v.entries["tenant-a/external"], 1)
-	require.Contains(t, string(v.entries["tenant-a/external"][0]), `"spiffe://tenant-a/user/alice"`)
+	issuer, err := token.NewIssuer(&token.Config{
+		Signer:        key,
+		KeyAttributes: &types.KeyAttributes{KeyAlgorithm: x509.ECDSA, SignatureAlgorithm: x509.ECDSAWithSHA256, Hash: crypto.SHA256},
+		RefreshStore:  token.NewMemoryRefreshStore(),
+	})
+	require.NoError(t, err)
+	pair, err := issuer.Mint(context.Background(), &auth.Identity{
+		Subject: subject, TenantID: "tenant-a", Metadata: map[string]string{"username": "alice"},
+	})
+	require.NoError(t, err)
+	authn, err := auth.NewJWTAuthenticator(&auth.JWTConfig{
+		PublicKey: issuer.PublicKey(), Issuer: issuer.IssuerName(), Audience: issuer.Audience(),
+	})
+	require.NoError(t, err)
+	identity, err := authn.AuthenticateHTTP(&http.Request{Header: http.Header{"Authorization": {"Bearer " + pair.AccessToken}}})
+	require.NoError(t, err)
+	return identity
+}
+
+// TestAppend_RecordsASignedInUserAsTheUser proves an entry names the account,
+// whichever way it signed in.
+func TestAppend_RecordsASignedInUserAsTheUser(t *testing.T) {
+	for name, identity := range map[string]*auth.Identity{
+		"certificate":                 certificateLogin(t),
+		"session of a username":       sessionLogin(t, "alice"),
+		"session of a passkey handle": sessionLogin(t, "Zm9vYmFy"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, v, _ := tlogService(t, auth.ActionGet, auth.ActionAppendExternal)
+			_, err := svc.TransparencyLogAppend(auth.WithIdentity(context.Background(), identity), externalEntry())
+			require.NoError(t, err)
+			require.Len(t, v.entries["tenant-a/external"], 1)
+			require.Contains(t, string(v.entries["tenant-a/external"][0]), `"spiffe://tenant-a/user/alice"`)
+		})
+	}
 }
 
 func TestAppend_ManifestAndRegistryKindsNeedTheirPermission(t *testing.T) {
