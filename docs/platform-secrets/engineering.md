@@ -172,7 +172,9 @@ embedded go-qrdb node's credential service, not here.
   `pkg/server/platform_store_cloud.go`) and refuse the start without one. A
   `preseal` source reads the pre-barrier store over the TPM connection the
   server holds, and opens the TPM only when it holds none
-  (`pkg/server/held_tpm.go`). They
+  (`pkg/server/held_tpm.go`). The key records come from the pre-barrier key
+  directory of the boot configuration, never from the store behind the
+  barrier. The TPM closes after the node, and a later read is refused. They
   resolve their symmetric wrapping key through `sealKeyAttributesFor`/
   `ensureSealKey` (`seal_strategies.go`, over `seal.EnsureSealKey`, which
   the node seal's cloud-KMS strategy also provisions through), wrapped in `fixedKeyAttrsSealer` since
