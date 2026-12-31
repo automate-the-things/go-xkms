@@ -570,7 +570,11 @@ func (b *Backend) Sign(attrs *types.KeyAttributes, digest []byte) ([]byte, error
 	}
 
 	// Perform signing
-	resp, err := b.client.Sign(ctx, attrs.CN, "", params, nil)
+	version, err := b.recordedVersion(ctx, attrs)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := b.client.Sign(ctx, attrs.CN, version, params, nil)
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "Azure Key Vault sign operation failed", Err: err}
 	}
@@ -653,7 +657,11 @@ func (b *Backend) Verify(attrs *types.KeyAttributes, digest, signature []byte) e
 	}
 
 	// Perform verification
-	resp, err := b.client.Verify(ctx, attrs.CN, "", params, nil)
+	version, err := b.recordedVersion(ctx, attrs)
+	if err != nil {
+		return err
+	}
+	resp, err := b.client.Verify(ctx, attrs.CN, version, params, nil)
 	if err != nil {
 		return &errs.Wrapped{Msg: "Azure Key Vault verify operation failed", Err: err}
 	}
@@ -929,13 +937,8 @@ func (b *Backend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypt
 	// RBAC/authorization denial) must not be conflated with "no key yet":
 	// getOrGenerateCAKey relies on that distinction to decide whether
 	// generating a replacement key is safe.
-	_, err = b.client.GetKey(ctx, attrs.CN, "", nil)
-	if err != nil {
-		var respErr *azcore.ResponseError
-		if errors.As(err, &respErr) && respErr.StatusCode == http.StatusNotFound {
-			return nil, &errs.Detail{Err: backend.ErrKeyNotFound, Detail: fmt.Sprintf("failed to get key: %v", err)}
-		}
-		return nil, &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("failed to get key: %v", err)}
+	if _, _, err := b.lookupKey(ctx, attrs); err != nil {
+		return nil, err
 	}
 
 	// Return nil for private key since it's not extractable from Azure Key Vault
@@ -1087,9 +1090,10 @@ type azurekvDecrypter struct {
 	version   string
 }
 
-// resolveKeyVersion returns the current version identifier of the named
-// key, parsed from the key identifier (KID) Azure Key Vault reports for its
-// latest version. Callers that must stay pinned to a specific version
+// resolveKeyVersion returns the version identifier of the key attrs names:
+// the one its record names for a TLS key (recordedVersion), else the one
+// parsed from the key identifier (KID) Azure Key Vault reports for the latest
+// version. Callers that must stay pinned to a specific version
 // regardless of later rotations (Signer and Decrypter) resolve it once at
 // construction and pass it explicitly on every subsequent operation instead
 // of the empty string, which Azure would otherwise resolve to whatever is
@@ -1099,19 +1103,98 @@ type azurekvDecrypter struct {
 // genuinely does not exist -- is reported as ErrKeyNotFound. Any other
 // failure (throttling, a transport fault, an RBAC/authorization denial)
 // becomes ErrKeyRetrievalFailed so it is never conflated with "no key yet".
-func (b *Backend) resolveKeyVersion(ctx context.Context, name string) (string, error) {
-	resp, err := b.client.GetKey(ctx, name, "", nil)
-	if err != nil {
-		var respErr *azcore.ResponseError
-		if errors.As(err, &respErr) && respErr.StatusCode == http.StatusNotFound {
-			return "", &errs.Detail{Err: backend.ErrKeyNotFound, Detail: fmt.Sprintf("failed to get key: %v", err)}
-		}
-		return "", &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("failed to get key: %v", err)}
+func (b *Backend) resolveKeyVersion(ctx context.Context, attrs *types.KeyAttributes) (string, error) {
+	resp, version, err := b.lookupKey(ctx, attrs)
+	if err != nil || version != "" {
+		return version, err
 	}
 	if resp.Key == nil || resp.Key.KID == nil {
-		return "", &errs.Detail{Err: ErrKeyNotFound, Detail: name}
+		return "", &errs.Detail{Err: ErrKeyNotFound, Detail: attrs.CN}
 	}
 	return parseKeyVersion(*resp.Key.KID)
+}
+
+// lookupKey asks Key Vault for the key attrs names, in the version its record
+// binds it to, which it returns, or in the latest one. A key that is there
+// without the recorded version is not a missing key: it is an
+// ErrKeyRetrievalFailed, so that nobody makes or takes another one for it.
+func (b *Backend) lookupKey(ctx context.Context, attrs *types.KeyAttributes) (azkeys.GetKeyResponse, string, error) {
+	version, err := b.recordedVersion(ctx, attrs)
+	if err != nil {
+		return azkeys.GetKeyResponse{}, "", err
+	}
+	resp, err := b.client.GetKey(ctx, attrs.CN, version, nil)
+	if err == nil {
+		return resp, version, nil
+	}
+	failed := &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("failed to get key: %v", err)}
+	if !isNotFound(err) {
+		return azkeys.GetKeyResponse{}, "", failed
+	}
+	if version != "" {
+		if _, latestErr := b.client.GetKey(ctx, attrs.CN, "", nil); !isNotFound(latestErr) {
+			failed.Detail = fmt.Sprintf("version %s of key %s, which its record names: %v", version, attrs.CN, err)
+			return azkeys.GetKeyResponse{}, "", failed
+		}
+	}
+	return azkeys.GetKeyResponse{}, "", &errs.Detail{Err: backend.ErrKeyNotFound, Detail: fmt.Sprintf("failed to get key: %v", err)}
+}
+
+// isNotFound reports whether err is Key Vault's answer that there is no such
+// key or version.
+func isNotFound(err error) bool {
+	var respErr *azcore.ResponseError
+	return errors.As(err, &respErr) && respErr.StatusCode == http.StatusNotFound
+}
+
+// recordedVersion returns the key version the record of a TLS key names, and
+// "", which stands for the latest one, for any other key and for one without
+// a record. A TLS key has a certificate for that one version, and whoever may
+// write to the vault can add a version under the same name: the latest may be
+// another deployment's. A record of a TLS key that names no version is
+// refused, as nothing tells which one is meant.
+func (b *Backend) recordedVersion(ctx context.Context, attrs *types.KeyAttributes) (string, error) {
+	data, err := storage.GetKey(ctx, b.config.KeyStorage, attrs.CN)
+	if errors.Is(err, storage.ErrNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", &errs.Joined{Lead: ErrMetadataStorage, Detail: attrs.CN, Cause: err}
+	}
+	var record struct {
+		KeyID   string `json:"key_id"`
+		KeyType string `json:"key_type"`
+	}
+	// What cannot be read as a record names no key type and no version.
+	_ = json.Unmarshal(data, &record)
+	if record.KeyType != types.KeyTypeTLS.String() && attrs.KeyType != types.KeyTypeTLS {
+		return "", nil
+	}
+	version, err := parseKeyVersion(azkeys.ID(record.KeyID))
+	if err != nil {
+		return "", &errs.Joined{Lead: ErrKeyRetrievalFailed, Detail: "record of TLS key " + attrs.CN, Cause: err}
+	}
+	return version, nil
+}
+
+// recordVersion makes the record of attrs name kid.
+func (b *Backend) recordVersion(ctx context.Context, attrs *types.KeyAttributes, kid azkeys.ID) error {
+	data, err := storage.GetKey(ctx, b.config.KeyStorage, attrs.CN)
+	if err != nil {
+		return &errs.Joined{Lead: ErrMetadataStorage, Detail: attrs.CN, Cause: err}
+	}
+	var metadata map[string]any
+	if err := json.Unmarshal(data, &metadata); err != nil {
+		return &errs.Joined{Lead: ErrMetadataStorage, Detail: attrs.CN, Cause: err}
+	}
+	metadata["key_id"] = kid
+	if data, err = json.Marshal(metadata); err != nil {
+		return &errs.Joined{Lead: ErrMetadataStorage, Detail: attrs.CN, Cause: err}
+	}
+	if err := storage.SaveKey(ctx, b.config.KeyStorage, attrs.CN, data); err != nil {
+		return &errs.Joined{Lead: ErrMetadataStorage, Detail: attrs.CN, Cause: err}
+	}
+	return nil
 }
 
 // parseKeyVersion extracts the version segment from an Azure Key Vault key
@@ -1139,7 +1222,7 @@ func (b *Backend) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypt
 	// Resolve the current key version and pin the signer to it, so Public()
 	// always matches the exact version Sign() uses even if the key is
 	// rotated later.
-	version, err := b.resolveKeyVersion(ctx, attrs.CN)
+	version, err := b.resolveKeyVersion(ctx, attrs)
 	if err != nil {
 		return nil, err
 	}
@@ -1182,7 +1265,7 @@ func (b *Backend) Decrypter(ctx context.Context, attrs *types.KeyAttributes) (cr
 	// Resolve the current key version and pin the decrypter to it, so
 	// Public() always matches the exact version Decrypt() uses even if the
 	// key is rotated later.
-	version, err := b.resolveKeyVersion(ctx, attrs.CN)
+	version, err := b.resolveKeyVersion(ctx, attrs)
 	if err != nil {
 		return nil, err
 	}
@@ -1209,6 +1292,8 @@ func (b *Backend) Decrypter(ctx context.Context, attrs *types.KeyAttributes) (cr
 
 // RotateKey rotates/updates a key identified by attrs.
 // For Azure Key Vault, this uses the RotateKey API to create a new key version.
+// The record of a TLS key, which is used in the version its record names, then
+// names the new one.
 func (b *Backend) RotateKey(ctx context.Context, attrs *types.KeyAttributes) error {
 	if attrs == nil {
 		return &errs.Message{Msg: "attributes cannot be nil"}
@@ -1218,13 +1303,23 @@ func (b *Backend) RotateKey(ctx context.Context, attrs *types.KeyAttributes) err
 		return err
 	}
 
+	bound, err := b.recordedVersion(ctx, attrs)
+	if err != nil {
+		return err
+	}
+
 	// Rotate the key using Azure Key Vault's RotateKey API
-	_, err := b.client.RotateKey(ctx, attrs.CN, nil)
+	resp, err := b.client.RotateKey(ctx, attrs.CN, nil)
 	if err != nil {
 		return &errs.Wrapped{Msg: "failed to rotate key", Err: err}
 	}
-
-	return nil
+	if bound == "" {
+		return nil
+	}
+	if resp.Key == nil || resp.Key.KID == nil {
+		return &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: "the rotation of " + attrs.CN + " names no new version"}
+	}
+	return b.recordVersion(ctx, attrs, *resp.Key.KID)
 }
 
 // Public returns the public key corresponding to the Azure Key Vault signing key.
@@ -1526,7 +1621,13 @@ func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) erro
 		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("key %s is disabled", attrs.CN)}
 	}
 
-	pubKeyBytes, err := b.client.GetPublicKey(ctx, attrs.CN, "")
+	// The record names the version that is checked here, whatever becomes the
+	// latest one in between.
+	version, err := parseKeyVersion(*resp.Key.KID)
+	if err != nil {
+		return err
+	}
+	pubKeyBytes, err := b.client.GetPublicKey(ctx, attrs.CN, version)
 	if err != nil {
 		return &errs.Wrapped{Msg: "failed to get public key", Err: err}
 	}

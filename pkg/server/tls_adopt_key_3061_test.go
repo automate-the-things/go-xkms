@@ -30,6 +30,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/internal/backenderr"
 	backendpkg "github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/certstore"
@@ -42,8 +43,13 @@ import (
 // lost record of a key back.
 type adoptingBackend struct {
 	minimalBackend
+	key     *ecdsa.PrivateKey // the key the service holds
 	adopted []*types.KeyAttributes
 	err     error
+}
+
+func (b *adoptingBackend) Signer(context.Context, *types.KeyAttributes) (crypto.Signer, error) {
+	return b.key, nil
 }
 
 func (b *adoptingBackend) AdoptKey(_ context.Context, attrs *types.KeyAttributes) error {
@@ -78,14 +84,17 @@ func TestEnsureTLSServerCert_AdoptsTheKey(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			attrs := &types.KeyAttributes{CN: "test-cn", StoreType: types.StoreAWSKMS, KeyType: types.KeyTypeTLS}
+			key := newKey3061(t)
+			cert, err := certForKey(key, &ca.SubjectAlternativeNames{})
+			require.NoError(t, err)
 			issuer := &keyNamingCA{
 				mockCAWithCert: &mockCAWithCert{
 					mockTrustedCA: mockTrustedCA{initialized: true, caCert: selfSignedCert(t)},
-					issuedCert:    selfSignedCert(t),
+					issuedCert:    cert,
 				},
 				attrs: attrs,
 			}
-			b := &adoptingBackend{err: tc.adoptErr}
+			b := &adoptingBackend{key: key, err: tc.adoptErr}
 			s := newMinimalServer(t, &config.Config{
 				TLS: config.TLSConfig{Enabled: true, ServerCN: "test-cn"},
 				CA: &ca.MultiIdentityCAConfig{Identity: []ca.Identity{{
@@ -96,7 +105,7 @@ func TestEnsureTLSServerCert_AdoptsTheKey(t *testing.T) {
 			s.ctx = t.Context()
 			s.backends = map[string]xkms.Backend{string(types.StoreAWSKMS): b}
 
-			err := s.ensureTLSServerCert(issuer, types.StoreAWSKMS)
+			err = s.ensureTLSServerCert(issuer, types.StoreAWSKMS)
 			require.Equal(t, []*types.KeyAttributes{attrs}, b.adopted)
 			if tc.want != nil {
 				require.ErrorIs(t, err, tc.want)
@@ -127,11 +136,14 @@ type remoteKeyBackend struct {
 	missed       func() // runs once after Signer finds no key
 	createErr    error  // what GenerateECDSA fails with
 	silentCreate bool   // GenerateECDSA does not say that the key was there
+
+	created []types.KeyAttributes // what GenerateECDSA was asked for
 }
 
 // GenerateECDSA makes the key and its record. A key that is there already is
 // left alone, and has no record of this deployment for it.
-func (b *remoteKeyBackend) GenerateECDSA(context.Context, *types.KeyAttributes) (crypto.PrivateKey, error) {
+func (b *remoteKeyBackend) GenerateECDSA(_ context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
+	b.created = append(b.created, *attrs)
 	switch {
 	case b.createErr != nil:
 		return nil, b.createErr
@@ -234,6 +246,9 @@ func (c *remoteKeyCA) IssueCertificateWithProfile(_ context.Context, request *ca
 	if c.stored != nil {
 		return nil, ca.ErrCertificateAlreadyExists
 	}
+	if errors.Is(c.backend.signErr, backenderr.ErrKeyDestroyed) {
+		c.backend.key, c.backend.getErr, c.backend.signErr = nil, nil, nil
+	}
 	if c.backend.key == nil {
 		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 		if err != nil {
@@ -272,8 +287,14 @@ func tlsKeyAttrs3061() *types.KeyAttributes {
 	return &types.KeyAttributes{CN: "test-cn", StoreType: types.StoreAWSKMS, KeyType: types.KeyTypeTLS}
 }
 
-// certForKey returns a certificate for key that presents sans.
+// certForKey returns a certificate for key that presents sans and is valid now.
 func certForKey(key *ecdsa.PrivateKey, sans *ca.SubjectAlternativeNames) (*x509.Certificate, error) {
+	return certForKeyUntil(key, sans, time.Now().Add(time.Hour))
+}
+
+// certForKeyUntil is certForKey for a certificate of one day that ends at
+// notAfter.
+func certForKeyUntil(key *ecdsa.PrivateKey, sans *ca.SubjectAlternativeNames, notAfter time.Time) (*x509.Certificate, error) {
 	serial, err := rand.Int(rand.Reader, big.NewInt(1<<62))
 	if err != nil {
 		return nil, err
@@ -281,8 +302,8 @@ func certForKey(key *ecdsa.PrivateKey, sans *ca.SubjectAlternativeNames) (*x509.
 	template := &x509.Certificate{
 		SerialNumber: serial,
 		Subject:      pkix.Name{CommonName: "test-cn"},
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(time.Hour),
+		NotBefore:    notAfter.Add(-24 * time.Hour),
+		NotAfter:     notAfter,
 		DNSNames:     sans.DNS,
 	}
 	for _, ip := range sans.IPs {

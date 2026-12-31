@@ -2611,12 +2611,18 @@ CACONTINUITY_COMPOSE := $(call compose,cacontinuity) -f test/integration/caconti
 # never the devcontainer's TPM or an AWS account. compose run waits for both
 # healthchecks. The compose project is named after the directory, which is how
 # test/scripts/clean-test-containers.sh finds the stack of an interrupted run.
+# The stack of an earlier run is removed first, and the tests do not start on
+# what a failed removal leaves behind.
 # A failed teardown is shown and fails the target, unless the tests failed
 # first: then theirs is the status (test/scripts/ca-continuity-teardown.test.sh).
 integration-test-ca-continuity: integration-gocache
 	@echo "$(CYAN)$(BOLD)→ Running CA continuity integration tests (SoftHSM + swtpm + AWS emulator)...$(RESET)"
 	@$(MAKE) --no-print-directory stage-gomodauth
-	@$(CACONTINUITY_COMPOSE) down -v >/dev/null 2>&1 || true
+	@out=$$($(CACONTINUITY_COMPOSE) down -v 2>&1) || { \
+			status=$$?; \
+			printf '%s\n' "$$out" "CA continuity cleanup failed: the compose stack of an earlier run may still be there" >&2; \
+			exit $$status; \
+		}
 	@teardown() { \
 			status=$$?; \
 			out=$$($(CACONTINUITY_COMPOSE) down -v --remove-orphans 2>&1) || { \
