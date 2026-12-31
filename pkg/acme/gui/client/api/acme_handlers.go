@@ -324,14 +324,14 @@ func (h *handlers) getCertificate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err != nil {
-		status := http.StatusInternalServerError
 		var notFound svc.ErrCertSpecNotFound
 		if errors.As(err, &notFound) {
-			status = http.StatusNotFound
-		} else {
-			h.logger.Error("show certificate failed", "error", err.Error(), "name", name)
+			writeError(w, http.StatusNotFound, (&ErrServiceCall{Operation: "show certificate", Detail: err.Error()}).Error())
+			return
 		}
-		writeError(w, status, (&ErrServiceCall{Operation: "show certificate", Detail: err.Error()}).Error())
+		// The cause names paths and stores of the host: it is for the log only.
+		h.logger.Error("show certificate failed", "error", err.Error(), "name", name)
+		writeError(w, http.StatusInternalServerError, (&ErrServiceCall{Operation: "show certificate", Detail: "the certificate's record could not be read"}).Error())
 		return
 	}
 

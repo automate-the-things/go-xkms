@@ -202,7 +202,7 @@ var registryTable = func() []RegistryEntry {
 	add(RegistryX509, KindKeyWrap,
 		pair{string(types.WrapAES256KWP), "2.16.840.1.101.3.4.1.48"})
 
-	// TLS: RFC 8446 SignatureScheme and NamedGroup; ML-DSA and ML-KEM code
+	// TLS: RFC 9846 SignatureScheme and NamedGroup; ML-DSA and ML-KEM code
 	// points of the IANA TLS registries.
 	add(RegistryTLS, KindSignature,
 		pair{string(types.SigECDSAWithSHA256), "0x0403"},
@@ -227,6 +227,15 @@ var registryTable = func() []RegistryEntry {
 		pair{string(types.QuantumAlgorithmMLKEM512), "0x0200"},
 		pair{string(types.QuantumAlgorithmMLKEM768), "0x0201"},
 		pair{string(types.QuantumAlgorithmMLKEM1024), "0x0202"})
+	add(RegistryTLS, KindKeyExchangeGroup,
+		pair{groupX25519MLKEM768, "0x11EC"},
+		pair{groupSecP256r1MLKEM768, "0x11EB"},
+		pair{groupSecP384r1MLKEM1024, "0x11ED"},
+		pair{groupMLKEM1024, "0x0202"},
+		pair{string(types.CurveX25519), "0x001D"},
+		pair{string(types.CurveP256), "0x0017"},
+		pair{string(types.CurveP384), "0x0018"},
+		pair{string(types.CurveP521), "0x0019"})
 
 	// TPM: TCG Algorithm Registry, TPM_ALG_ID and TPM_ECC_CURVE.
 	add(RegistryTPM, KindKeyAlgorithm,
