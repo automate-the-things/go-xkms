@@ -18,13 +18,18 @@ issue #1573. The build plan is
 - The same holds over a network, 10G or 1G, and over USB: the link changes, the
   protocol does not. On USB no network interface is made on either side.
 - An HSM of another maker that serves KMIP is used through the same backend.
-- KMIP carries keys and not the administration of the device; see
-  [plans/1573.md](../plans/1573.md), owner question 1.
+- KMIP carries keys. The device is administered by go-xkms's own API (the project
+  owner's decision, company ruling 2433). On a device with no network port open
+  it is a second service on the USB link, on its own stream and with its own
+  administrator certificates: the attached server's key certificate administers
+  nothing. An administrator's connection can pass through the attached server,
+  which can block it and can neither read nor change it.
 
 ## What go-xkms provides
 
-The USB link of the KMIP listener ([plans/1573.md](../plans/1573.md), slice 2)
-and nothing else that is specific to a device. The device node is an ordinary
+The USB link with its two services, the relay on the attached server and the hand-over
+of an image update ([plans/1573.md](../plans/1573.md), slices 2 to 6), and nothing
+else that is specific to a device. The device node is an ordinary
 xkmsd:
 
 - The TLS listener and its client certificate mode come from the `tls`
@@ -67,5 +72,4 @@ xkmsd:
 
 ## Open
 
-- How a device with no network port open is administered: owner question 1 of
-  [plans/1573.md](../plans/1573.md).
+None.
