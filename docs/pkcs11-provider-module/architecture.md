@@ -212,7 +212,7 @@ keeps no token state.
 - **What a program has already read stays in its process** until `C_Finalize`:
   the slot list, the token information, public attributes.
 
-This has a price, and it is accepted: a program that signs through a tenant's
+This has a price, and it is accepted (the project owner's decision, company ruling 2424): a program that signs through a tenant's
 token cannot sign while that tenant is sealed. An IKE daemon authenticates no
 new peer, though tunnels that stand go on; a time server answers no new
 handshake; a signing run fails. A program that must have its key before any
