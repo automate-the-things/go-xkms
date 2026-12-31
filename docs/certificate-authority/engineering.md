@@ -942,13 +942,14 @@ xkmsd issues its own TLS server certificate from its CA at boot
 (`ensureTLSServerCert`, `pkg/server/server.go:3113`), adding
 `tls.extra_sans` (`config.go:418`). Without `tls.ca_file`
 (`config.go:408`) the bootstrap bundle is served from the CA itself
-(`server.go:3899`); with it, from that file (`tlsCABundler`,
+(`server.go:3905`); with it, from that file (`tlsCABundler`,
 `pkg/server/ca_bundler.go:26`). The key list is in
 [`../xkmsd-configuration/engineering.md`](../xkmsd-configuration/engineering.md).
 
 The key is the version that is current in the key-version record
 (`useCurrentTLSServerKey`): `tls.server_cn` itself, or `<server_cn>--v<n>` after
-`RotateKey`. The backend holds the certificate under that name; its subject and
+`RotateKey`. A `tls.server_cn` the record cannot hold, one with a slash for
+example, counts as never rotated. The backend holds the certificate under that name; its subject and
 its entry in the CA store stay `tls.server_cn`. The record is read once for each
 issuance, so a running node follows a rotation at its next start only. The
 replicated keystore of a cluster CA has no such record and stays on version 1.
@@ -959,8 +960,10 @@ A boot goes through these steps, all in `pkg/server/server.go`:
    period still fit. A certificate outside its validity period is issued again,
    also when it was found only after the sync from the CA store.
 2. `checkTLSIssuance` asks whether the CA can issue. Under an offline root that
-   has no issuer certificate yet, startup ends here with
-   `ErrAwaitingIssuedCA`, and no TLS key has been made.
+   has no issuer certificate yet, this issuance ends here with
+   `ErrAwaitingIssuedCA`, and no TLS key has been made. The daemon goes on: it
+   serves its bootstrap certificate, and `awaitIssuedTLSServerCert` tries again
+   until the issuer certificate is there.
 3. `claimTLSServerKey` makes the TLS key, or finds it with a record of this
    deployment. A key without a record is taken only with `custody: external`,
    and then before the certificate is issued.
@@ -973,15 +976,30 @@ What a key service adds to this:
 - AWS KMS: the TLS key must get its alias. When the alias is taken, the backend
   schedules the deletion of the key it just made and startup fails with
   `ErrKeyAlreadyExists`. When the deletion fails too, the error carries both
-  causes and the ID of the key, and the backend stores that ID: the next create
-  under the same name deletes this key first, or fails. Other keys may still go without an alias, with a
-  warning in the log.
+  causes and the ID of the key. The versions `RotateKey` makes of a TLS key need
+  their alias too: without it the rotation fails, the version before it stays
+  current and the new key is removed. Other keys may still go without an alias,
+  with a warning in the log.
+- AWS KMS: before the backend asks for a key that must get its alias, it stores
+  an intent under `awskms/orphan/` in its key storage, and makes no key when it
+  cannot. The intent is removed once the key has its alias and its record. The
+  next create under the same name settles an intent that is still open: it
+  deletes the unnamed key first, or fails. When the intent does not hold the key
+  ID, because the process ended during the request, the backend looks for the
+  key by the mark in its description, which needs `kms:ListKeys` and
+  `kms:DescribeKey`. If no key has the mark, the request was never made. As KMS
+  can list a new key late, this counts only once the intent is five minutes old;
+  until then the create fails with `ErrKeyRetrievalFailed`.
 - Azure Key Vault: a key of type `TLS` is used in the version its record names,
-  not in the newest one. `RotateKey` moves the record to the new version. A
+  not in the newest one. `RotateKey` moves the record to the new version. When
+  another process rotated the key in the meantime, the record stays as that
+  process wrote it and this rotation fails with `ErrMetadataStorage`; a key
+  storage without guarded writes cannot detect this. A
   record without a version is refused with `ErrInvalidKeyID`, and a version that
   is gone with `ErrKeyRetrievalFailed`.
-- Google Cloud KMS: the record names no version. Only step 5 compares the key
-  with the certificate.
+- Google Cloud KMS: the record names no version. Step 1 compares the key with a
+  stored certificate before it keeps that one, and step 5 compares it with a
+  newly issued one.
 
 ### SignCSR attestation gate
 
