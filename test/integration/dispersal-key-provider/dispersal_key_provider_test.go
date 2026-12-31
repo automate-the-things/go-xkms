@@ -39,6 +39,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/internal/softhsmtest"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/pkcs11"
 	"github.com/jeremyhahn/go-xkms/pkg/keyprovider/dispersal"
@@ -62,12 +63,24 @@ const (
 // the deletion still run in the token.
 type siliconToken struct{ *pkcs11.Backend }
 
-func (s siliconToken) KeyCustody(ctx context.Context, attrs *types.KeyAttributes) (types.KeyCustody, error) {
-	c, err := s.Backend.KeyCustody(ctx, attrs)
-	if c == types.KeyCustodySoftwareNonExportable {
-		c = types.KeyCustodyNonExportable
+func (s siliconToken) KeyCustody(ctx context.Context, attrs *types.KeyAttributes) (types.KeyCustodyReport, error) {
+	r, err := s.Backend.KeyCustody(ctx, attrs)
+	if r.StorageClass == types.StorageSoftware {
+		r.StorageClass = types.StorageLocalHardware
 	}
-	return c, err
+	return r, err
+}
+
+// measuredCustody is the claims a Verifier gives the key pub once its proof
+// shows it sealed in local hardware.
+func measuredCustody(pub *ecdh.PublicKey) dispersal.CustodyClaims {
+	return dispersal.CustodyClaims{
+		Key:                pub,
+		StorageClass:       types.StorageLocalHardware,
+		StorageClassClass:  claims.ClassMeasured,
+		Exportability:      types.KeyNonExportable,
+		ExportabilityClass: claims.ClassMeasured,
+	}
 }
 
 // token opens a fresh SoftHSM token through the PKCS#11 backend.
@@ -233,14 +246,14 @@ func TestDispersedObjectUnreadableAfterShred(t *testing.T) {
 	ka := siliconToken{b}
 	attrs, pub := tokenKey(t, b, "dispersal-shred-p256")
 
-	mk, err := dispersal.NewBackendManifestKey(ctx, ka, attrs, pub)
+	mk, err := dispersal.NewBackendManifestKey(ctx, ka, attrs, pub, measuredCustody(pub))
 	require.NoError(t, err)
 	p, err := dispersal.New(ctx, dispersal.Config{Suite: suiteP256, ManifestKey: mk})
 	require.NoError(t, err)
 	data := []byte("a dispersed object spanning several blocks of the object store")
 	m := disperse(t, p, data)
 
-	reopened, err := dispersal.NewBackendManifestKey(ctx, ka, attrs, pub)
+	reopened, err := dispersal.NewBackendManifestKey(ctx, ka, attrs, pub, measuredCustody(pub))
 	require.NoError(t, err)
 	p2, err := dispersal.New(ctx, dispersal.Config{Suite: suiteP256, ManifestKey: reopened})
 	require.NoError(t, err)
@@ -256,7 +269,7 @@ func TestDispersedObjectUnreadableAfterShred(t *testing.T) {
 	require.ErrorIs(t, err, dispersal.ErrShredded, "a shred through one provider refuses every provider over the key")
 	_, err = b.KeyCustody(ctx, attrs)
 	require.Error(t, err, "the shredded manifest key is gone from the token")
-	_, err = dispersal.NewBackendManifestKey(ctx, ka, attrs, pub)
+	_, err = dispersal.NewBackendManifestKey(ctx, ka, attrs, pub, measuredCustody(pub))
 	require.Error(t, err, "no manifest key opens over the destroyed token key")
 }
 
@@ -270,7 +283,7 @@ func TestWrapUsesConfiguredSuite(t *testing.T) {
 	attrs, pub := tokenKey(t, b, "dispersal-suite-p256")
 
 	newProvider := func(suite string) (*dispersal.Provider, error) {
-		mk, err := dispersal.NewBackendManifestKey(ctx, ka, attrs, pub)
+		mk, err := dispersal.NewBackendManifestKey(ctx, ka, attrs, pub, measuredCustody(pub))
 		require.NoError(t, err)
 		return dispersal.New(ctx, dispersal.Config{Suite: suite, ManifestKey: mk})
 	}
@@ -303,7 +316,7 @@ func TestHybridPolicy(t *testing.T) {
 	b := token(t, "dispersal-hybrid")
 	ka := siliconToken{b}
 	attrs, pub := tokenKey(t, b, "dispersal-hybrid-p256")
-	classical, err := dispersal.NewBackendManifestKey(ctx, ka, attrs, pub)
+	classical, err := dispersal.NewBackendManifestKey(ctx, ka, attrs, pub, measuredCustody(pub))
 	require.NoError(t, err)
 
 	_, err = dispersal.New(ctx, dispersal.Config{Suite: suiteP256, RequireHybrid: true, ManifestKey: classical})
@@ -340,13 +353,13 @@ func TestManifestKeyNeverLeavesBackend(t *testing.T) {
 
 	custody, err := b.KeyCustody(ctx, attrs)
 	require.NoError(t, err)
-	require.NotEqual(t, types.KeyCustodyExportable, custody, "the token key is not extractable")
+	require.Equal(t, types.KeyNonExportable, custody.Exportability, "the token key is not extractable")
 
-	_, err = dispersal.NewBackendManifestKey(ctx, b, attrs, pub)
+	_, err = dispersal.NewBackendManifestKey(ctx, b, attrs, pub, measuredCustody(pub))
 	require.ErrorIs(t, err, dispersal.ErrNotHardwareBacked, "a software token is not a hardware backend")
 
 	exportable := *attrs
 	exportable.Exportable = true
-	_, err = dispersal.NewBackendManifestKey(ctx, siliconToken{b}, &exportable, pub)
+	_, err = dispersal.NewBackendManifestKey(ctx, siliconToken{b}, &exportable, pub, measuredCustody(pub))
 	require.ErrorIs(t, err, dispersal.ErrManifestKeyExportable)
 }
