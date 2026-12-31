@@ -16,6 +16,8 @@ package datastore
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"path/filepath"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -252,6 +254,28 @@ func TestEnsureDatabase_ClusteredCreatesOnRaft(t *testing.T) {
 
 	_, err = openClustered(t, local).DatabaseKVStore(ctx, "ca")
 	assert.NoError(t, err)
+}
+
+// TestOpen_RefusesClustering proves Open, which never builds a clustered node,
+// refuses a configuration with clustering on in either mode, names the entry
+// point that builds one, and leaves nothing behind.
+func TestOpen_RefusesClustering(t *testing.T) {
+	for _, mode := range []string{"", "standalone", "remote"} {
+		t.Run("mode "+mode, func(t *testing.T) {
+			cfg := memoryConfig(t)
+			cfg.Datastore.Mode = mode
+			cfg.Datastore.Path = filepath.Join(t.TempDir(), "datastore")
+			cfg.Cluster.Enabled = true
+
+			ds, err := Open(t.Context(), cfg, slog.New(slog.DiscardHandler))
+			if ds != nil {
+				require.NoError(t, ds.Close())
+			}
+			require.ErrorIs(t, err, errOpenClustered)
+			assert.ErrorContains(t, err, "embeddednode.NewNode")
+			assert.NoDirExists(t, cfg.Datastore.Path)
+		})
+	}
 }
 
 // racedDatabases is a database plane on which another member creates the
