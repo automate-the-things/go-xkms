@@ -188,7 +188,10 @@ func TestIssueRefusesTooFewSCTs(t *testing.T) {
 	result, err := f.issuer(t).Issue(context.Background(), newRequest(t, elliptic.P256(), "partial.example.com"))
 	require.ErrorIs(t, err, issuance.ErrCertificateTransparency)
 	assert.Nil(t, result)
-	assert.Len(t, good.Submitted(), 1, "one log issued its SCT")
+	assert.Len(t, good.Submitted(), 1, "the good log received the precertificate")
+	var violation *ct.PolicyViolationError
+	require.ErrorAs(t, err, &violation)
+	assert.Equal(t, ct.NewPolicyViolationError("SCTs", 1, 2), violation, "one log's SCT was accepted")
 
 	events := f.audit.events(audit.EventCertificateTransparency)
 	require.Len(t, events, 1)

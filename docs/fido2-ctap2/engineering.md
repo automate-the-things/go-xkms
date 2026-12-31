@@ -102,7 +102,9 @@ Run: `go test ./pkg/fido2 -run 'TestLinuxHIDDevice_Write|TestLinuxHIDDevice_Send
 
 ## `Config` (`config.go`)
 
-`DefaultConfig` holds the defaults; a nil `*Config` selects it.
+`DefaultConfig` holds the defaults. `NewHandler` and `NewHandlerWithLogger`
+select it for a nil `*Config`; `NewCTAPHIDDevice` does not, and needs a non-nil
+one.
 
 | Field | YAML key | Default / meaning |
 |---|---|---|
@@ -124,20 +126,46 @@ relying party.
 ### A command that times out (`device.go`)
 
 `CTAPHIDDevice.sendCommand` returns `ErrOperationTimeout` when `Timeout` ends.
+The command and the close that follows it take at most `cancelWait` (500 ms)
+longer than `Timeout`.
 
 - **A `CTAPHID_CBOR` command is cancelled first.** `CTAPHID_CANCEL` goes out on
   the command's channel (CTAP 2.1 §11.2.9.1.5), so a later touch completes
   nothing. Sending it and waiting for the cancelled command's answer take at
   most `cancelWait` together. `CTAPHID_INIT` and `CTAPHID_PING` get no cancel:
   the specification defines it for `CTAPHID_CBOR` only.
+- **An answer that beats the cancel counts.** A key that completed the command
+  before it processed the cancel sends that answer, and `sendCommand` returns
+  it. The same holds when the write of the command's last packet has not
+  returned at the timeout, and when the cancel cannot be written. Only
+  `CTAP2_ERR_KEEPALIVE_CANCEL`, a transport error or no answer within
+  `cancelWait` leaves the timeout.
 - **The channel is used again only once the old reader has ended.** Until
   then the next command fails at once with an error that wraps
   `ErrOperationTimeout`, so no command reads the answer of an earlier one.
+- **A response not read to its end retires the channel**, with or without a
+  timeout: after a short packet, a packet of another channel, a first packet
+  without the request's command byte or a sequence error the final response may
+  still arrive, so every later command on that `CTAPHIDDevice` fails. A
+  `CTAPHID_ERROR` with its one-byte code is a final response.
+- **A cancel that cannot be written retires the channel**, also when the
+  command's answer still arrives.
 - **A stalled write gives the device up.** No packet follows it and no later
   command uses the device. If the command's last packet still goes out, a
   cancel follows it.
+- **`Close` leaves the device to a stalled writer.** The device is closed once
+  the write has returned and its cancel is out. `Close` waits for that within
+  the bound above, then returns an error that wraps `ErrOperationTimeout` and
+  the close goes on in the background. A process that exits before then sends
+  no cancel. A repeated `Close` waits for the same close and returns its result
+  once there is one.
+- **`NewCTAPHIDDevice` owns the handle it is given.** When channel setup fails,
+  it closes the handle itself and its caller must not. It does so at once also
+  when the setup stalls, because no cancel is owed, and waits for that close
+  within the same bound.
 
-Tests: `pkg/fido2/operation_timeout_test.go`.
+Tests: `pkg/fido2/operation_timeout_test.go`,
+`pkg/fido2/operation_teardown_test.go`.
 
 ## Invariants
 

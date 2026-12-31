@@ -16,6 +16,7 @@ package xkms
 import (
 	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
 	"github.com/jeremyhahn/go-xkms/pkg/image"
+	"github.com/jeremyhahn/go-xkms/pkg/signing/dsse"
 )
 
 // Container image signing re-exported from pkg/image so SDK consumers sign
@@ -59,10 +60,10 @@ type (
 	ImageVerificationResult = image.VerificationResult
 
 	// ImageStatement is an in-toto statement naming the signed image.
-	ImageStatement = image.Statement
+	ImageStatement = dsse.Statement
 
 	// ImageStatementSubject is one subject of an ImageStatement.
-	ImageStatementSubject = image.Subject
+	ImageStatementSubject = dsse.Subject
 
 	// ImageAttestation is a DSSE attestation as stored in a registry.
 	ImageAttestation = image.Attestation
@@ -86,9 +87,11 @@ type (
 	// envelopes.
 	ImageTimestamper = image.Timestamper
 
-	// ImageTransparencyLog receives every signed attestation before its
-	// push (ImageSignerConfig.TransparencyLog; nil means no append). No
-	// appender ships yet: it waits for SPEC row transparency-log (#1601).
+	// ImageTransparencyLog receives every signed attestation in full before
+	// its push, for a caller that keeps a log of its own
+	// (ImageSignerConfig.TransparencyLog; nil means no such append). It does
+	// not replace the required ImageSignerConfig.Log, an ImageLogAppender,
+	// which receives the image-signed entry either way.
 	ImageTransparencyLog = image.TransparencyLog
 
 	// ImageLogAppender receives the image-signed entry of every signature

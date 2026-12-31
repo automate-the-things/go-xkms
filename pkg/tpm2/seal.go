@@ -21,6 +21,7 @@ import (
 // done.
 //
 // This is an internal method. Use Seal() for the public types.Sealer interface.
+// The caller holds the operation lock.
 func (tpm *TPM2) sealKeyInternal(
 	ctx context.Context,
 	keyAttrs *types.KeyAttributes,
@@ -80,7 +81,7 @@ func (tpm *TPM2) sealKeyInternal(
 	if keyAttrs.SealData == nil {
 		tpm.logger.Info("Generating HMAC seal data", slog.String("cn", keyAttrs.CN))
 		secretBytes = make([]byte, 32) // AES-256 key
-		if _, err := tpm.random.Read(secretBytes); err != nil {
+		if _, err := tpm.readRandomLocked(secretBytes); err != nil {
 			return nil, err
 		}
 		keyAttrs.SealData = types.NewSealData(secretBytes)
@@ -95,7 +96,7 @@ func (tpm *TPM2) sealKeyInternal(
 	// once the object is created rather than left in the heap.
 	defer enclave.Wipe(secretBytes)
 
-	session, closer, err = tpm.CreateSession(keyAttrs)
+	session, closer, err = tpm.createSessionLocked(keyAttrs)
 	if err != nil {
 		tpm.logger.Error("failed to create session for seal", slog.String("error", err.Error()))
 		return nil, err
@@ -159,7 +160,7 @@ func (tpm *TPM2) sealKeyInternal(
 	}
 
 	// Create a new tpm2.Load session
-	session, closer, err = tpm.CreateSession(keyAttrs)
+	session, closer, err = tpm.createSessionLocked(keyAttrs)
 	if err != nil {
 		tpm.logger.Error("failed to create load session", slog.String("error", err.Error()))
 		return nil, err
@@ -272,6 +273,7 @@ func requireSealProtection(keyAttrs *types.KeyAttributes) error {
 // PCR Policy Session to satisfy the TPM to release the secret.
 //
 // This is an internal method. Use Unseal() for the public types.Sealer interface.
+// The caller holds the operation lock.
 func (tpm *TPM2) unsealKeyInternal(
 	keyAttrs *types.KeyAttributes,
 	backend store.KeyBackend) ([]byte, error) {
@@ -285,7 +287,7 @@ func (tpm *TPM2) unsealKeyInternal(
 	var err error
 
 	// Create session from parent key attributes
-	session, closer, err = tpm.CreateSession(keyAttrs)
+	session, closer, err = tpm.createSessionLocked(keyAttrs)
 	if err != nil {
 		if closer != nil {
 			if err := closer(); err != nil {
@@ -299,12 +301,13 @@ func (tpm *TPM2) unsealKeyInternal(
 	closer = guardSession(closer).close
 	defer tpm.closeSession(closer, "unseal parent")
 
-	// The deferred close is not the one a normal return relies on: the
-	// session needs to be flushed as soon as possible to prevent too many
-	// sessions open at one time causing TPM_RC_SESSION_MEMORY
+	// The parent session is flushed right after the load attempt below, whether
+	// it succeeds or fails, to free its session slot: the sessions opened next
+	// could otherwise fail with TPM_RC_SESSION_MEMORY. The deferred close
+	// covers a panic before that flush.
 
 	// Load the key pair from disk using the parent session
-	sealKey, err := tpm.LoadKeyPair(keyAttrs, &session, backend)
+	sealKey, err := tpm.loadKeyPairLocked(keyAttrs, &session, backend)
 	if err != nil {
 		if err := closer(); err != nil {
 			tpm.logger.Error("failed to close session", slog.String("error", err.Error()))
@@ -325,15 +328,15 @@ func (tpm *TPM2) unsealKeyInternal(
 	// Create key session. The backend is threaded through so the object's
 	// platform policy pin is read from the same store the blobs came from.
 	session2, closer2, err2 := tpm.objectSession(keyAttrs, backend, sealKey.ObjectHandle)
+	if err2 != nil {
+		tpm.logger.Error("failed to create key session", slog.String("error", err2.Error()))
+		return nil, err2
+	}
 	defer func() {
 		if err := closer2(); err != nil {
 			tpm.logger.Error("failed to close key session", slog.String("error", err.Error()))
 		}
 	}()
-	if err2 != nil {
-		tpm.logger.Error("failed to create key session", slog.String("error", err2.Error()))
-		return nil, err2
-	}
 
 	// The sealed secret leaves the TPM encrypted under a salted session of
 	// its own: the key session may answer the PCR branch of the platform
@@ -377,8 +380,8 @@ func (tpm *TPM2) unsealKeyInternal(
 // without reading from backend storage. This is used when the sealed data blobs are
 // provided in-memory (e.g., loaded from EFI partition files during boot).
 //
-// This follows the same workflow as unsealKeyInternal but uses LoadKeyPairFromBlobs
-// instead of LoadKeyPair.
+// This follows the same workflow as unsealKeyInternal but uses loadKeyPairFromBlobsLocked
+// instead of loadKeyPairLocked.
 func (tpm *TPM2) unsealFromBlobs(
 	ctx context.Context,
 	keyAttrs *types.KeyAttributes,
@@ -394,7 +397,7 @@ func (tpm *TPM2) unsealFromBlobs(
 	var err error
 
 	// Create session from parent key attributes
-	session, closer, err = tpm.CreateSession(keyAttrs)
+	session, closer, err = tpm.createSessionLocked(keyAttrs)
 	if err != nil {
 		if closer != nil {
 			if err := closer(); err != nil {
@@ -412,12 +415,13 @@ func (tpm *TPM2) unsealFromBlobs(
 		return nil, err
 	}
 
-	// The deferred close is not the one a normal return relies on: the
-	// session needs to be flushed as soon as possible to prevent too many
-	// sessions open at one time causing TPM_RC_SESSION_MEMORY
+	// The parent session is flushed right after the load attempt below, whether
+	// it succeeds or fails, to free its session slot: the sessions opened next
+	// could otherwise fail with TPM_RC_SESSION_MEMORY. The deferred close
+	// covers a panic before that flush.
 
 	// Load the key pair from provided blobs
-	sealKey, err := tpm.LoadKeyPairFromBlobs(keyAttrs, &session, tpmPublic, tpmPrivate)
+	sealKey, err := tpm.loadKeyPairFromBlobsLocked(keyAttrs, &session, tpmPublic, tpmPrivate)
 	if err != nil {
 		if err := closer(); err != nil {
 			tpm.logger.Error("failed to close session", slog.String("error", err.Error()))
@@ -438,15 +442,15 @@ func (tpm *TPM2) unsealFromBlobs(
 		slog.String("tpm_policy", keyAttrs.TPMPolicy),
 		slog.String("cn", keyAttrs.CN))
 	session2, closer2, err2 := tpm.objectSession(keyAttrs, backend, sealKey.ObjectHandle)
+	if err2 != nil {
+		tpm.logger.Error("failed to create key session for unseal from blobs", slog.String("error", err2.Error()))
+		return nil, err2
+	}
 	defer func() {
 		if err := closer2(); err != nil {
 			tpm.logger.Error("failed to close key session", slog.String("error", err.Error()))
 		}
 	}()
-	if err2 != nil {
-		tpm.logger.Error("failed to create key session for unseal from blobs", slog.String("error", err2.Error()))
-		return nil, err2
-	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
