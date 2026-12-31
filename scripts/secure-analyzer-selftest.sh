@@ -172,6 +172,14 @@ write_keyed_baseline() {
 		EOF
 }
 
+# names_own_file succeeds if the rule-3 finding $1 names keyed.go of the
+# module directory $2, in either form `go vet` prints: relative to that
+# directory, or absolute. A finding replayed from another directory does not.
+names_own_file() {
+	own_file=$(module_relative_file "${1%%:*}" "$2")
+	[ "${own_file#./}" = keyed.go ]
+}
+
 write_keyed_baseline
 
 # The same module in another directory is vetted first, with a tool built for
@@ -188,21 +196,37 @@ TOOL="$WORK/secure-analyzer-keying"
 "$ROOT/scripts/secure-analyzer.sh" --build "$TOOL" "$KEYWORK"
 keyed_out="$WORK/keyed.out"
 (cd "$KEYWORK" && $GO vet -vettool="$TOOL" ./...) >"$keyed_out" 2>&1 || true
+diagline=$(grep -E '^[^:]+\.go:[0-9]+:[0-9]+: field "Password"' "$keyed_out" || true)
 if ! grep -q 'field "Password"' "$other_out"; then
 	fail "shared Go cache: the other directory's run reported no finding; this case proves nothing:
       $(cat "$other_out")"
-elif grep -Eq '^(\./)?keyed\.go:[0-9]+:[0-9]+: field "Password"' "$keyed_out"; then
+elif names_own_file "$diagline" "$KEYWORK"; then
 	note "ok: a finding cached for another directory is not replayed with that directory's path"
 else
 	fail "shared Go cache: the finding does not name this directory's own file:
       $(cat "$keyed_out")"
 fi
-diagline=$(grep -E '^[^:]+\.go:[0-9]+:[0-9]+: field "Password"' "$keyed_out" || true)
+# The check above, on every form: it must not depend on what this runner prints.
+for own in keyed.go ./keyed.go "$KEYWORK/keyed.go"; do
+	if names_own_file "$own:7:1: field" "$KEYWORK"; then
+		note "ok: this directory's own file is accepted: $own"
+	else
+		fail "shared Go cache: this directory's own file was refused: $own"
+	fi
+done
+for other in ../other-checkout/keyed.go "$OTHERWORK/keyed.go"; do
+	if names_own_file "$other:7:1: field" "$KEYWORK"; then
+		fail "shared Go cache: the other directory's file was accepted: $other"
+	else
+		note "ok: the other directory's file is refused: $other"
+	fi
+done
 if [ -z "$diagline" ]; then
 	fail "keying fixture: expected a rule-3 finding on the baseline fixture, got:
       $(cat "$keyed_out")"
 else
-	relfile=$(printf '%s\n' "$diagline" | grep -Eo '^[^:]+')
+	printedfile=$(printf '%s\n' "$diagline" | grep -Eo '^[^:]+')
+	relfile=$(module_relative_file "$printedfile" "$KEYWORK")
 	lineno=$(printf '%s\n' "$diagline" | sed -E 's/^[^:]+:([0-9]+):[0-9]+:.*/\1/')
 	colno=$(printf '%s\n' "$diagline" | sed -E 's/^[^:]+:[0-9]+:([0-9]+):.*/\1/')
 	msg=$(printf '%s\n' "$diagline" | sed -E 's/^[^:]+:[0-9]+:[0-9]+: //')
@@ -210,6 +234,8 @@ else
 	# diagline; its final EOF read empties it. Keep the baseline finding.
 	baseline_diag=$diagline
 	baseline_relfile=$relfile
+	# Everything after the file: ":line:col: message".
+	baseline_rest=${diagline#"$printedfile"}
 	rule=$(rule_for "$msg") || fail "keying fixture: baseline diagnostic did not classify as a known securecheck rule"
 	symbol=$(symbol_for "$rule" "$KEYWORK/$relfile" "$lineno" "$colno" "$msg" "$KEYWORK") || fail "keying fixture: could not derive a symbol for the baseline finding"
 
@@ -223,6 +249,62 @@ else
 		note "ok: the baseline finding matches its freshly derived allowlist entry ($relfile [$rule] $symbol)"
 	else
 		fail "keying fixture: the baseline finding did not match its own freshly derived allowlist entry"
+	fi
+
+	# `go vet` prints a finding's file relative to the module directory on one
+	# runner and absolute on another. Both forms are built here from the
+	# baseline finding, so these cases do not depend on what this runner
+	# printed. Each must hit the entry derived from the relative path.
+	form_out="$WORK/keyed-form.out"
+	baseline_key=$(printf '%s\t%s\t%s' "$baseline_relfile" "$rule" "$symbol")
+	expect_form_allowed() {
+		# $1 = the file as printed, $2 = the module directory as passed,
+		# $3 = what the case shows.
+		printf '%s%s\n' "$1" "$baseline_rest" >"$form_out"
+		: >"$WORK/hits"
+		before=$fails
+		process_diagnostics "$form_out" "" "$2" >"$WORK/keyed-form.classify"
+		if [ "$fails" -eq "$before" ] && [ "$(cat "$WORK/hits")" = "$baseline_key" ]; then
+			note "ok: $3 matches the allowlist entry"
+		else
+			fails=$before
+			fail "path form: $3 did not match the allowlist entry:
+      $(cat "$WORK/keyed-form.classify")"
+		fi
+	}
+	expect_form_allowed "$KEYWORK/$baseline_relfile" "$KEYWORK" \
+		"the baseline finding with an absolute path"
+	expect_form_allowed "$baseline_relfile" "$KEYWORK" \
+		"the baseline finding with a relative path"
+	# The sweep passes the root module's directory with a trailing "/.".
+	expect_form_allowed "$KEYWORK/$baseline_relfile" "$KEYWORK/." \
+		"the baseline finding with an absolute path in a root module"
+
+	# An absolute path outside the module directory must still fail. The file
+	# exists with the same content, and its directory's name starts with the
+	# module directory's: only the path tells the two findings apart.
+	OUTSIDE="$KEYWORK-outside"
+	mkdir -p "$OUTSIDE"
+	cp "$KEYWORK/$baseline_relfile" "$OUTSIDE/$baseline_relfile"
+	printf '%s%s\n' "$OUTSIDE/$baseline_relfile" "$baseline_rest" >"$form_out"
+	: >"$WORK/hits"
+	before=$fails
+	process_diagnostics "$form_out" "" "$KEYWORK" >"$WORK/keyed-form.classify" 2>&1
+	if [ "$fails" -eq $((before + 1)) ] && [ ! -s "$WORK/hits" ]; then
+		fails=$before
+		note "ok: an absolute path outside the module directory still fails the sweep"
+	else
+		fails=$before
+		fail "path form: an absolute path outside the module directory did not fail the sweep exactly once:
+      $(cat "$WORK/keyed-form.classify")"
+	fi
+
+	# The module directory is a literal string, never a pattern.
+	if [ "$(module_relative_file '/m/abc/x.go' '/m/a*')" = '/m/abc/x.go' ] &&
+		[ "$(module_relative_file '/m/a*/x.go' '/m/a*')" = 'x.go' ]; then
+		note "ok: the module directory is compared literally"
+	else
+		fail "path form: module_relative_file read the module directory as a pattern"
 	fi
 
 	# A cold module cache makes `go vet` print `go: downloading <module>

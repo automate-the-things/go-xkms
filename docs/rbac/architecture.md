@@ -1,6 +1,6 @@
 # RBAC — Architecture
 
-> **Status: NORMATIVE** · Feature: `rbac` · Repo: `go-xkms` · Last verified: 2026-10-12 (#1114, #1115, #1228, #1230, #1231, #1232, #1406)
+> **Status: NORMATIVE** · Feature: `rbac` · Repo: `go-xkms` · Last verified: 2026-12-27 (#1114, #1115, #1228, #1230, #1231, #1232, #1406)
 
 ## The problem
 
@@ -44,7 +44,7 @@ request → authenticator → auth.WithIdentity(ctx, id)
               auth.Authorizer.Authorize(ctx, id, resource, action)
                                 |
                                 v
-                   qrdbClient.RBAC().Authorize(...)
+              the node's go-qrdb authorizer (Authorize)
 ```
 
 ## Component boundaries
@@ -55,43 +55,42 @@ request → authenticator → auth.WithIdentity(ctx, id)
 | `qrdbsdk.HoldsSystemRole` — the only role-membership check, with no go-xkms call site since the shared-password override became the permission `passwords:administer_shared` (#2681); go-xkms supplies only the role-store lookup, `auth.NewRoleNameResolver` | `pkg/auth/rolemembership.go:62` | go-qrdb (go-xkms keeps the lookup adapter) |
 | Resource / action identifiers | `pkg/auth/permissions.go` — "the ONLY authorization vocabulary in the xkms process" (doc comment) | go-xkms (mirrors qrdb's canonical strings; registers no parallel vocabulary) |
 | Role definitions, grants, permission registry, scope declarations | go-qrdb's identity plane (`pkg/permission`, `pkg/role` in go-qrdb) | **go-qrdb** |
-| The 5 self-scoped permission exceptions xkms alone owns | `pkg/apimodule/module_scopes.go` | go-xkms |
-| Deriving and registering xkms's permission set + granting it to Admin/Owner | `pkg/apimodule/module_grants.go` | go-xkms |
-| Wiring (`auth.enable_rbac` → `auth.NewAuthorizer`) | `Server.initializeAuthorization`, `pkg/server/server.go` | go-xkms |
+| The tenancy scopes of the permissions xkms alone owns | `pkg/apimodule/module_scopes.go` | go-xkms |
+| Deriving and registering xkms's permission set + granting each built-in role its own set (Admin: all of it) | `pkg/apimodule/module_grants.go` | go-xkms |
+| Wiring (`auth.enable_rbac` → `newNodeAuthorizer`) | `Server.initializeAuthorization`, `pkg/server/server.go`; `pkg/server/rbac_node.go` | go-xkms |
 | Per-transport enforcement | `pkg/api/rest/rbac_middleware.go`, `pkg/api/grpc/service.go`, `pkg/api/mcp/authz.go` | go-xkms |
 
-## Requires the qrdb storage backend
+## Backed by the qrdb identity plane
 
-RBAC is backed **exclusively** by the qrdb identity plane, which only exists
-when `storage.backend: "qrdb"`. `Config.ComplianceGaps`
-(`pkg/config/config.go`) reports `auth.enable_rbac: true` on any other
-backend as a compliance gap, and `cmd/xkmsd` refuses to start or reload on
-any reported gap — there is no override flag, environment variable, or
-build tag. With any other backend, `initializeAuthorization` leaves the
-authorizer `nil` and every transport authorizes every request: an access
-control the operator explicitly asked for that would otherwise silently do
-nothing.
+RBAC is backed **exclusively** by the qrdb identity plane, which every
+`datastore.mode` provides, so `Config.ComplianceGaps` has no RBAC check. The
+unified API server authorizes each xkms route and RPC against the permission it
+declares and does not read `auth.enable_rbac` (`pkg/apimodule`). With that
+key off, its default, `initializeAuthorization` leaves the authorizer of the
+xkms service `nil`, and the checks the service makes below the route allow the
+caller.
 
 ## Data flow
 
 ```
 CreateUser(role="operator")
-  → roleNameToID: qrdb ListRoles, match by name → role ID
+  → roleNameToID: built-in name → qrdb SystemRoleID; other → GetRoleByName
     (unknown name → ErrUnknownRole, refused)
   → qrdb CreateUser with RoleIDs=[id]
 
 request with an identity carrying qrdb roles
   → transport gate calls auth.Authorizer.Authorize(ctx, identity, resource, action)
     → empty tenant normalized to the system tenant
-    → qrdbtransport.Identity{Subject, TenantID, Roles, Metadata}
-    → qrdbClient.RBAC().Authorize(...) — resolves grants, checks tenancy scope
+    → the node's go-qrdb authorizer decides on the caller's full identity
+      (roles, token scope permissions, role bindings) — resolves grants,
+      checks tenancy scope
   → allow (nil) or PermissionDeniedError / ErrUnauthenticated
 ```
 
 ## A self-scope gate does not bound a request's tenant
 
 `Authorizer.Authorize` binds the caller's **own** tenant as the target tenant
-(`pkg/auth/authorize.go:61`). A self-scope grant such as `audit:read` or
+(`pkg/auth/authorize.go:65`). A self-scope grant such as `audit:read` or
 `keys:get` therefore answers one question: may this identity do this in its own
 tenant? It cannot tell whether a tenant ID in the request body names some other
 tenant. A tenant Admin holds self-scope `keys:*` and `audit:read`, so any
@@ -102,8 +101,8 @@ The rule is to take the tenant from the identity, in the service layer, once
 for every transport:
 
 - **Key operations** reject a request `tenant_id` at the transport
-  (`tenantForRequest` in `pkg/api/rest/handlers_keyops.go:54` and
-  `pkg/api/mcp/handlers.go:1393`). gRPC has no such field.
+  (`rejectBodyTenant`, `pkg/api/rest/handlers_keyops.go:50`;
+  `rejectSuppliedTenant`, `pkg/api/mcp/handlers.go:1248`). gRPC has no such field.
 - **Key lookups and listings** resolve inside the caller's tenant in the
   service, on every transport. Another tenant's key is `ErrKeyNotFound`, the
   same answer a missing key gets, so a `keys:*` grant never reaches past the
@@ -114,20 +113,20 @@ for every transport:
   caller's tenant for every route that names one — get, delete, Round 1 and
   Round 2 signing, aggregate, verify — and a FROST listing holds only the
   caller's keys (`frostKeyAttrs` and `FrostListKeys`,
-  `pkg/xkms/servicer_frost.go:207` and `:406`; go-xkms#1231). The FROST
+  `pkg/xkms/servicer_frost.go:216` and `:415`; go-xkms#1231). The FROST
   routes carry the ordinary `keys:*` permissions
-  (`pkg/api/rest/routes.go:174-182`), so without this a tenant Admin's
+  (`pkg/api/rest/routes.go:308-316`), so without this a tenant Admin's
   `keys:sign` reached every tenant's key shares. See
   [`../frost-threshold-signing/architecture.md`](../frost-threshold-signing/architecture.md)
   §"Tenancy".
 - **Certificates and data-level sealing** resolve inside the caller's tenant
   in the service, on every transport (go-xkms#1228). A tenant's certificates
-  live under `{tenant}/{keyID}` (`pkg/xkms/backend_tenant.go:58`) and the
+  live under `{tenant}/{keyID}` (`pkg/xkms/backend_tenant.go:70`) and the
   `XKMSService` certificate methods only ever open that namespace
-  (`pkg/xkms/servicer_cert.go:29-284`); a key ID containing `/` is refused.
+  (`pkg/xkms/servicer_cert.go:45-345`); a key ID containing `/` is refused.
   Seal and Unseal find a named key among the caller's keys and use the
-  caller's own default sealing key (`pkg/xkms/servicer_seal.go:131-237`,
-  `pkg/xkms/backend_tenant.go:243`). Another owner's certificate or key reads
+  caller's own default sealing key (`sealingKey`, `pkg/xkms/servicer_seal.go:103`;
+  `pkg/xkms/backend_tenant.go:284`). Another owner's certificate or key reads
   exactly as a missing one, so a `certs:*` or `keys:encrypt`/`keys:decrypt`
   grant never reaches past the holder's tenant. See
   [`../certificate-authority/api.md`](../certificate-authority/api.md)
@@ -136,14 +135,12 @@ for every transport:
   §"Data-level sealing is tenant-scoped".
 - **PKCS#11 remote state** accepts a `tenant_id` only when it names the
   caller's own tenant, because the module states its configured tenant
-  (`pkcs11StateScope`, `pkg/xkms/servicer_pkcs11state.go:79`). See
+  (`pkcs11StateScope`, `pkg/xkms/servicer_pkcs11state.go:92`). See
   [`../pkcs11-provider-module/architecture.md`](../pkcs11-provider-module/architecture.md).
-- **Audit queries** clamp the filter to the caller's own tenant, for every
-  caller, the system tenant included (`auditTenantFilter`,
-  `pkg/xkms/servicer_audit.go`). This follows go-qrdb, which removed
-  `audit:read:cross`: no permission reads another tenant's audit trail, so the
-  service consults no grant to decide it.
-  See [`../audit-log/api.md`](../audit-log/api.md) §"Tenant scoping".
+- **Audit trails** have no tenant-scoped query in xkms. The product audit log
+  (`pkg/audit`) has no route, RPC or MCP method. The ACME server's own trail,
+  `GET /admin/audit` (`audit:read`), serves only a system-tenant caller. See
+  [`../audit-log/api.md`](../audit-log/api.md).
 - **SSH keys, host pins and authorized_keys entries** are addressed by
   `(scope, owner, name)`, where the owner is a tenant ID or a subject. The SSH
   service every transport calls binds the owner to the caller with the xkms
@@ -157,10 +154,9 @@ for every transport:
   tenants never meet. Another owner's asset answers as a missing one; a
   write under it creates nothing (go-xkms#1230; see
   [`../ssh-keys/architecture.md`](../ssh-keys/architecture.md) §"Owner
-  binding and tenant partitions"). REST's SSH routes also gate per verb now
-  — `ssh:read` to read, `ssh:write` to create/import/sign, `ssh:delete` to
-  remove (`pkg/api/rest/routes.go:496-512`) — instead of one blanket
-  permission. `ssh:use` never gated anything and was removed (go-xkms#1232).
+  binding and tenant partitions"). REST's SSH routes gate per verb
+  — `ssh:read` to read and to verify, `ssh:write` to create, import, sign and
+  add, `ssh:delete` to remove (`pkg/api/rest/routes.go:645-677`).
 
 ## Permission tenancy scopes
 
@@ -168,14 +164,14 @@ Every permission the module contributes has a declared go-qrdb tenancy scope;
 since go-qrdb#504 an undeclared one is refused and breaks token issuance, and
 `TestEveryModulePermissionDeclaresItsScope` is the build gate. go-qrdb
 declares the scope of every name it knows; xkms declares only the names it owns
-(`pkg/apimodule/module_scopes.go`, registered by `registerRoleGrants` through
+(`pkg/apimodule/module_scopes.go`, registered by `RegisterRoleGrants` through
 `qrdbsdk.RegisterPermissionScope`) and never re-declares an upstream one.
 
 | Scope | Meaning | Families (actions) |
 |---|---|---|
-| `ScopeSelf` | exercised in the identity's own tenant; a system-tenant identity reaches any tenant | `admin` (peers, status) · `audit` (read) · `backends` (list, read) · `barrier` (unseal-share) · `bootstrap`† (read) · `ceremony` (claim_cert, claim_share_begin, claim_share_complete, enroll_custodian, revoke_custodian, sign_csr, status) · `certs` (generate, list, read, revoke) · `credentials` (strategy, submit) · `device` (pair, revoke, share, sync) · `keys` (create, decrypt, delete, derive, encrypt, export, get, import, list, rotate, sign, unwrap, update†, verify, wrap) · `passwords` (administer_shared†, delete, generate, lock, read, unlock, write) · `pin` (read, write) · `piv` (delete, read, use, write) · `seal` (bootstrap, enable_encryption, generate_recovery, initialize_shamir, recover_with_keys, rekey, rotate_root_key, seal, status, unseal) · `ssh` (delete, read, write, service†) · `tenants` (create, delete, list, read, set_entitlements, set_quotas) · `tpm_policy`† (create, delete, get, list, revoke, rotate, update, verify) · `users` (create, delete, disable, enable, list, read, update) |
-| `ScopeTenantOnly` | exercised only in the identity's own tenant, never lifted across tenants | `tenant_barrier` (init, status, unseal) |
-| `ScopeCross` | exercised only by a system-tenant identity | `tenants` (set_tpm_mode†) · `trust`† (auto_import_aia, publish_dane) · `trust_roots`† (delete, get, import, list, update) |
+| `ScopeSelf` | exercised in the identity's own tenant; a system-tenant identity reaches any tenant | `acme_device_configurations` (configure†) · `acme_endorsements` (approve†) · `attestation_endorsements` (create†, delete†, list†) · `attestation_reference_values` (create†, delete†, get†, list†) · `attestation_signing_keys` (bind†, get†, list†, sign†) · `attestation_verifier` (verify†) · `backends` (list, read) · `bootstrap` (read†) · `certs` (issue_service†) · `credentials` (strategy, submit) · `crypto_policy` (get†, update†) · `device` (pair, revoke, share, sync) · `keys` (algorithms†, create, decrypt, delete, derive, derive_ecdh_secure†, destroy_resident†, encrypt, export, generate_ephemeral_ecdh†, get, health†, import, invite_activate_piv†, invite_begin_registration†, invite_finish_registration†, invite_get†, list, rotate, sign, unwrap, update†, use_resident†, verify, webauthn_begin_authentication†, webauthn_begin_registration†, webauthn_finish_authentication†, webauthn_finish_registration†, wrap) · `oidc_credentials` (create†, delete†, get†, list†, token†, update†) · `passwords` (administer_shared†, delete, generate, lock, read, unlock, write) · `peer_attestation` (challenge†, submit†) · `pin` (read, write) · `piv` (delete, read, use, write) · `ssh` (delete, read, service†, write) · `tenants` (delete, list, read) · `tpm_policy` (create†, delete†, get†, list†, revoke†, rotate†, update†, verify†) · `users` (create, delete, disable, enable, list, read, update) |
+| `ScopeSelfStrict` | exercised only in the identity's own tenant, the system tenant's identities included | `certs` (enroll, issue, list, read, revoke) |
+| `ScopeCross` | exercised only by a system-tenant identity | `tenants` (create, set_entitlements, set_quotas, set_tpm_mode†) · `trust` (auto_import_aia†, publish_dane†) · `trust_roots` (delete†, get†, import†, list†, update†) |
 
 † declared by xkms; every other entry is go-qrdb's declaration.
 
@@ -186,11 +182,11 @@ service's, past the gate (`TestCredentialPermissions_DeclaredSelfScoped`,
 `TestCredentialRoutes_WireAnswersWithPinnedAuthorizer`,
 `pkg/api/rest/credentials_scope_authz_test.go`).
 
-`trust:publish_dane` and `trust:auto_import_aia` (`pkg/auth/permissions.go:142`,
-`:209-210`) gate the trust write verbs — DANE TLSA publication and AIA issuer
+`trust:publish_dane` and `trust:auto_import_aia` (`pkg/auth/permissions.go:170`,
+`:274-275`) gate the trust write verbs — DANE TLSA publication and AIA issuer
 import — that go-quicbaas serves; no go-xkms REST route, RPC or MCP method
 exposes either verb. The module registers them anyway
-(`trustWritePermissions`, `pkg/apimodule/module_grants.go:220`), cross-scoped and of
+(`trustWritePermissions`, `pkg/apimodule/module_grants.go:257`), cross-scoped and of
 governance duty, so Admin and Owner hold them like the `trust_roots` writes; a
 verb with no registered permission would be refused on every transport. The
 SDK re-exports the names as `PermissionResourceTrust`,
@@ -201,9 +197,9 @@ A permission's scope decides the tenant an identity may exercise it in; it does
 not decide which objects in that tenant it reaches. Object reach is the
 ownership scope (`pkg/scope`): `passwords:read` reaches the tenant's shared
 entries and the caller's own personal ones, never another user's; `ssh:read`
-likewise. Platform-global state (the sealed platform store, the system
-barrier, the stored backend credentials, the backend credential strategy) is
-additionally refused to tenant-scoped callers by
+likewise. Platform-global state (the sealed platform store, the stored
+backend credentials, the backend credential strategy, the token PINs, the PIV
+slots, the trust-root store) is additionally refused to tenant-scoped callers by
 `qrdbsdk.IdentityIsSystemTenant`, whatever permission they hold.
 
 The `ScopeSelf` lift is go-qrdb's permission rule and stops at the
@@ -229,30 +225,28 @@ The ACME admin plane's bearer tokens (`AuthMiddleware`,
 user the token's user ID names, never from its roles claim; a token naming no
 active user of its tenant is refused, and with no go-qrdb client the token
 grants no roles. The desktop loopback token (`pkg/server/loopback`) carries
-no claims at all: its identity is fixed in code with go-qrdb's system Admin
-role ID.
+no roles: it names the system tenant's `admin` user, and
+`StaticTokenAuthenticator` (`pkg/auth/statictoken.go`) reads that user's tenant
+and role IDs from go-qrdb on each request. Without a go-qrdb user client it
+authenticates nobody. ACME `TokenClaims` (`pkg/acme/auth/interface.go`) has no
+permission list, and the REST middleware puts no role on the request context:
+every decision comes from the authorizer.
 
-So no authorization decision compares `Roles` against a role name. Three
-places once did (go-xkms#1074), each with a different effect:
-
-| Former check | What it gated | Store-resolved identity | Name-bearing identity |
-|---|---|---|---|
-| `pkg/xkms/servicer_password.go` shared-password override (`admin`, `so`) | a non-owner updating or deleting a shared vault entry | never matched: tenant Admin and SO were refused (fail-closed) | matched: override granted (fail-open) wherever the transport admitted the caller — in practice, deployments with RBAC disabled |
-| `pkg/xkms/servicer_ca.go` `SignCSR` (`admin`, `user`, `operator`) | CSR signing over REST and MCP, after the transport's `certs:generate` | never matched: every authenticated caller was refused (fail-closed) | only restrictive, so never granted anything |
-| `pkg/api/tenantgate/tenantgate.go` Security Officer exemption (`so`) | skipping the tenant-registered and tenant-sealed gate on REST, gRPC and MCP | never matched | matched: the gate was skipped (fail-open); RBAC still applied afterwards |
-
-Each was replaced by the model the operation already declared:
+So no authorization decision compares `Roles` against a role name:
 
 - **CSR signing** is a `certs:issue` operation, enforced by every
-  transport before dispatch (`pkg/api/rest/routes.go:237`,
-  `pkg/api/mcp/server.go:337`, `pkg/api/grpc/service_ca.go:135`). The
-  servicer no longer makes a second decision (`pkg/xkms/servicer_ca.go:139`).
-- **The shared-password override** is genuinely role membership: Admin and
-  Operator hold the same `passwords:*` grants, so no permission separates
-  the vault administrator from any other writer. It resolves membership with
-  go-qrdb's `qrdbsdk.HoldsSystemRole` over `auth.NewRoleNameResolver`
-  against the identity's own tenant (`pkg/xkms/servicer_password.go:117`,
-  `:133`).
+  transport before dispatch (`pkg/api/rest/routes.go:365`,
+  `pkg/api/mcp/server.go:392`, `pkg/api/grpc/service_ca.go:139`). The
+  servicer does not decide `certs:issue` again
+  (`pkg/xkms/servicer_ca.go:155`). A request for a service SPIFFE identity
+  (the `svc` kind) also needs `certs:issue_service`, which the servicer checks
+  (`checkSPIFFEKind`, called at `pkg/xkms/servicer_ca.go:184`).
+- **The shared-password override** is a permission,
+  `passwords:administer_shared`, which Admin and the Security Officer hold.
+  `checkSharedPasswordOwnership` (`pkg/xkms/servicer_password.go:124`) asks
+  the authorizer for it in the caller's tenant. A caller who has it only
+  through Owner is refused with `ErrOwnerSharedOverride`, and with
+  authorization disabled there is no override.
 - **The tenant gate** has no role exemption. It only selects the tenant
   barrier a request runs under; a nil or system-tenant identity passes with
   none (`pkg/api/tenantgate/tenantgate.go:116`), and passing grants no reach
@@ -261,19 +255,36 @@ Each was replaced by the model the operation already declared:
   is confined to the system tenant by the service binding.
 
 `Identity.HasRole` belongs to go-qrdb and cannot be removed here. The
-`forbidigo` rule in `.golangci.yml:115` fails the build on any call to it.
+`forbidigo` rule in `.golangci.yml:128` fails the build on any call to it.
 
 ## Trust boundaries
 
 - **A nil `Authorizer`, or one built with a nil RBAC client, allows
   everything.** That is how "RBAC disabled" is expressed — there is no
   separate permissive engine, just the absence of the real one.
-- **Every permission must declare a tenancy scope** (`self` / `tenant-only`
+- **Every permission must declare a tenancy scope** (`self` / `self-strict` / `tenant-only`
   / `cross`) or the authorizer refuses it outright, and `rbac.ListPermissions`
   — the token-issuance path — fails for any identity holding an unscoped
   permission (go-qrdb#504: there is no implicit default any more). xkms
-  declares scope only for the handful of resource:action pairs it alone
-  owns; qrdb declares the rest.
+  declares scope only for the resource:action pairs it alone owns; qrdb declares the rest.
+- **The Unix-socket gRPC listener decides admission before any RPC.** During
+  the handshake it asks a `qrdbsdk.Authorizer` for `unix-socket:connect`
+  (`PeerAdmissionResource`, `PeerAdmissionAction`,
+  `pkg/api/unix/peercred.go:103-106`) on the peer's kernel identity,
+  `uid:<uid>`. `GRPCConfig.PeerAdmission`
+  (`pkg/api/unix/grpc_server.go:108-115`) supplies the authorizer. When it is
+  nil, a `PeerCredentialPolicy` admits the daemon's own user, root, and the
+  `AllowedUIDs` and `AllowedGIDs`; with `ExclusivePeers` it admits only those
+  two lists. `PeerAdmission` together with a list or `ExclusivePeers` makes
+  `Start` fail with `ErrPeerAdmissionConflict`, and `ExclusivePeers` with
+  empty lists with `ErrNoAdmittedPeers`. Admission grants no RPC permission.
+- **Grants go through go-qrdb's registry.** `RegisterRoleGrants` calls
+  `qrdbsdk.RegisterPermissionRoleGrant` for Admin, SO, Operator, User and
+  Auditor (`pkg/apimodule/module_grants.go:101-106`). The node's service
+  principal `xkms` gets its fixed grant through the same call
+  (`pkg/embeddednode/serviceprincipal/serviceprincipal.go:102`); only
+  `xkmsd init` adds the two permissions of the first-user ceremony,
+  `users:get_by_cert_thumbprint` and `user_authfactors:add` (`:134`).
 - **The cluster control plane is a separate surface.**
   `xkmsctl cluster`/`rebalance` dial go-qrdb's own control-plane service,
   which authenticates every caller through the node chain (the Unix socket
