@@ -125,6 +125,9 @@ backends:
 - A key that cannot be read, is no ML-DSA key or whose signature does not verify
   stops the start with an error that names the key.
 - With no key named, the backend offers no post-quantum parameter set.
+- An ML-DSA key already in Cloud KMS signs only when a key of its parameter set
+  is named here. Otherwise signing with it is refused as not supported; its
+  public key can still be read and its signatures verified.
 - Cloud KMS signs an ML-DSA message of at most 64 KiB; the backend refuses a
   longer one.
 
@@ -147,6 +150,12 @@ then offers the parameter sets of these keys. It creates no key to find out. A
 key that cannot be read, is no ML-DSA key or fails the round trip stops the
 start. The credentials need `kms:GetPublicKey` and `kms:Sign` on each key. AWS
 KMS signs ML-DSA messages of at most 4096 bytes; a longer one is refused.
+
+The setting also decides over ML-DSA keys that already exist. When no probe key
+of a parameter set is named any more, the backend refuses to sign, verify or
+adopt with the keys of that set after the next start. The keys stay in AWS KMS
+and work again once a probe key of their set is named. A request that names
+another parameter set than the key has is refused.
 
 - [TPM2 Session Encryption](../tpm2/engineering.md#bus-protection) - TPM 2.0 session encryption (always on, not configurable)
 
