@@ -1790,16 +1790,27 @@ jobs:
           # false only on a PR under the queue whose readable diff has no
           # file matching CODE_PATTERN (grep's no-match, never its error); a
           # PR with no code change, or a docs-only one, runs no Integration.
+          # CUSTOMIZE (#3841): changed <commits> prints one changed path a line
+          # and fails when git does. Without -z git puts a path with a special
+          # character in quotes, and no pattern anchored at the start or the
+          # end of a path matches it. Each byte outside ASCII comes out as `?`,
+          # a character in any locale. A path with a newline in it would read
+          # as two, so it counts as a diff that cannot be read.
+          changed() (
+            set -o pipefail
+            git diff --quiet --no-renames "$@" -- $'*\n*' >/dev/null || exit 1
+            git diff -z --name-only --no-renames "$@" | LC_ALL=C tr '\0\200-\377' '\n?'
+          )
           docs_only=false lint_gates=true integration_paths=true
           code_paths=true
           if [ "$EVENT" = pull_request ] && [ "$CI_FULL_TIER" = true ]; then
-            if files=$(git diff --name-only --no-renames "$BASE...$HEAD") && [ -n "$files" ]; then
+            if files=$(changed "$BASE...$HEAD") && [ -n "$files" ]; then
               printf '%s\n' "$files" | grep -qE "$INTEGRATION_PATTERN" || integration_paths=false
               printf '%s\n' "$files"
             fi
           fi
           if [ "$EVENT" = pull_request ] && { [ "$CI_FULL_TIER" != true ] || [ "$MERGE_QUEUE" = true ]; }; then
-            if files=$(git diff --name-only --no-renames "$BASE...$HEAD") && [ -n "$files" ]; then
+            if files=$(changed "$BASE...$HEAD") && [ -n "$files" ]; then
               if ! printf '%s\n' "$files" | grep -qvE "$DOCS_ONLY_PATTERN"; then
                 docs_only=true
               fi
@@ -1825,7 +1836,7 @@ jobs:
             if GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL}/.extraheader" \
                GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
                timeout 120 git fetch -q --no-tags --depth=1 origin "$BEFORE" &&
-               files=$(git diff --name-only --no-renames "$BEFORE" "$PUSH_SHA") && [ -n "$files" ]; then
+               files=$(changed "$BEFORE" "$PUSH_SHA") && [ -n "$files" ]; then
               if ! printf '%s\n' "$files" | grep -qvE "$DOCS_ONLY_PATTERN"; then
                 docs_push=true docs_only=true lint_gates=false
                 printf '%s\n' "$files"
@@ -1846,7 +1857,7 @@ jobs:
           components=,all, go_paths=true
           ALWAYS_ALL='(^|/)go\.(mod|sum|work|work\.sum)$|(^|/)(GNUmakefile|Makefile|[^/]*\.mk)$|(^|/)(Dockerfile|Containerfile)[^/]*$|(^|/)[^/]*\.[Dd]ockerfile$|(^|/)[^/]*compose[^/]*\.ya?ml$|(^|/)\.golangci[^/]*$|^\.github/|^\.devcontainer/|^scripts/'
           if [ "$EVENT" = pull_request ] && [ "$MERGE_QUEUE" = true ] && [ -n "$CI_COMPONENTS" ] &&
-             files=$(git diff --name-only --no-renames "$BASE...$HEAD") && [ -n "$files" ]; then
+             files=$(changed "$BASE...$HEAD") && [ -n "$files" ]; then
             repl=$( { sed -nE 's#.*=>[[:space:]]*\./([^[:space:]]+).*#\1#p' go.mod 2>/dev/null
                       [ ! -f go.work ] || sed -nE 's#^[[:space:]]*(use[[:space:]]+)?\./([^[:space:])]+)[[:space:]]*$#\2#p' go.work; } | sed 's#/$##')
             all=false comps=, go=false
@@ -1896,7 +1907,7 @@ jobs:
           # ci:full or not, and on a PR whose diff cannot be read.
           gomod=false
           if [ "$EVENT" = pull_request ]; then
-            if ! names=$(git diff --name-only --no-renames "$BASE...$HEAD"); then
+            if ! names=$(changed "$BASE...$HEAD"); then
               gomod=true
             elif printf '%s\n' "$names" | grep -qE '(^|/)go\.(mod|sum)$'; then
               gomod=true
@@ -1909,7 +1920,7 @@ jobs:
           # and so does a selection that fails.
           names=
           if [ "$EVENT" = pull_request ]; then
-            names=$(git diff --name-only --no-renames "$BASE...$HEAD") || names=
+            names=$(changed "$BASE...$HEAD") || names=
           fi
           pkcs11_optee=$(printf '%s\n' "$names" | scripts/pkcs11-optee-selected.sh "$EVENT") || pkcs11_optee=true
           echo "OP-TEE machine selected: $pkcs11_optee"
@@ -1922,11 +1933,10 @@ jobs:
           # CUSTOMIZE (#3841): the nested modules (sdk/go) whose unit tests a
           # short pull request run runs beside the root module's. `none` only
           # when the diff was read, is not empty and has no file of the module
-          # and none of the always-all set; any doubt names every target. git
-          # quotes a path with a special character, hence the optional quote.
+          # and none of the always-all set; any doubt names every target.
           unit_nested=test-sdk-go
-          if [ "$EVENT" = pull_request ] && names=$(git -c core.quotePath=false diff --name-only --no-renames "$BASE...$HEAD") && [ -n "$names" ]; then
-            rc=0; grep -qE "^\"?sdk/go/|$ALWAYS_ALL" <<<"$names" || rc=$?
+          if [ "$EVENT" = pull_request ] && names=$(changed "$BASE...$HEAD") && [ -n "$names" ]; then
+            rc=0; grep -qE "^sdk/go/|$ALWAYS_ALL" <<<"$names" || rc=$?
             [ "$rc" != 1 ] || unit_nested=none
           fi
           echo "nested unit test targets: $unit_nested"
