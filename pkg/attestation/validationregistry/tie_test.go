@@ -271,6 +271,182 @@ func TestMeasuredTie_RefusesNameThatDoesNotDecode(t *testing.T) {
 	}
 }
 
+// constructed returns the universal value with tag that holds the encoding of
+// each of fields in turn.
+func constructed(t *testing.T, tag int, fields ...any) asn1.RawValue {
+	t.Helper()
+	value := asn1.RawValue{Tag: tag, IsCompound: true}
+	for _, field := range fields {
+		der, err := asn1.Marshal(field)
+		if err != nil {
+			t.Fatalf("encode %v: %v", field, err)
+		}
+		value.Bytes = append(value.Bytes, der...)
+	}
+	return value
+}
+
+// nameOfSets returns the directoryName that holds each of rdns in turn, whatever
+// they encode.
+func nameOfSets(t *testing.T, rdns ...any) asn1.RawValue {
+	t.Helper()
+	name := constructed(t, asn1.TagSequence, constructed(t, asn1.TagSequence, rdns...))
+	name.Class, name.Tag = asn1.ClassContextSpecific, tagDirectoryName
+	return name
+}
+
+// nameOfAttributes returns the directoryName with one relative name for each
+// of attrs, whatever they encode.
+func nameOfAttributes(t *testing.T, attrs ...asn1.RawValue) asn1.RawValue {
+	t.Helper()
+	rdns := make([]any, 0, len(attrs))
+	for _, attr := range attrs {
+		rdns = append(rdns, constructed(t, asn1.TagSet, attr))
+	}
+	return nameOfSets(t, rdns...)
+}
+
+// Each certificate states the tested pair to a decoder that passes over what is
+// malformed, so only the strict decoding can refuse it. The certificates are
+// built without the X.509 parser, which may refuse them first.
+func TestMeasuredTie_RefusesMalformedEncoding(t *testing.T) {
+	const extra = "extra"
+	commonName := asn1.ObjectIdentifier{2, 5, 4, 3}
+	attribute := func(fields ...any) asn1.RawValue { return constructed(t, asn1.TagSequence, fields...) }
+	bmp := func(value string) asn1.RawValue {
+		var der []byte
+		for _, char := range []byte(value) {
+			der = append(der, 0, char)
+		}
+		return asn1.RawValue{Tag: asn1.TagBMPString, Bytes: der}
+	}
+	model := attribute(certstore.OIDTCGAttributeTPMModel, ekModel)
+	firmware := attribute(certstore.OIDTCGAttributeTPMVersion, ekFirmware)
+	pair := nameOfAttributes(t, model, firmware)
+	primitivePair := pair
+	primitivePair.IsCompound = false
+	primitiveOther := nameOfAttributes(t, attribute(commonName, "Example TPM"))
+	primitiveOther.IsCompound = false
+
+	tests := []struct {
+		name    string
+		names   []asn1.RawValue
+		refused bool
+	}{
+		{"well formed", []asn1.RawValue{pair}, false},
+		{"well formed with BMPStrings", []asn1.RawValue{nameOfAttributes(t,
+			attribute(certstore.OIDTCGAttributeTPMModel, bmp(ekModel)),
+			attribute(certstore.OIDTCGAttributeTPMVersion, bmp(ekFirmware)))}, false},
+		{"a primitive directoryName", []asn1.RawValue{primitivePair}, true},
+		{"a primitive directoryName without either attribute", []asn1.RawValue{pair, primitiveOther}, true},
+		{"a universal value among the general names", []asn1.RawValue{
+			pair, {Tag: asn1.TagInteger, Bytes: []byte{1}}}, true},
+		{"an undefined tag among the general names", []asn1.RawValue{
+			pair, {Class: asn1.ClassContextSpecific, Tag: 9, Bytes: []byte(extra)}}, true},
+		{"a third field in the model", []asn1.RawValue{nameOfAttributes(t,
+			attribute(certstore.OIDTCGAttributeTPMModel, ekModel, extra), firmware)}, true},
+		{"a third field in the firmware version", []asn1.RawValue{nameOfAttributes(t,
+			model, attribute(certstore.OIDTCGAttributeTPMVersion, ekFirmware, extra))}, true},
+		{"a third field in an unrelated attribute", []asn1.RawValue{nameOfAttributes(t,
+			attribute(commonName, "Example TPM", extra), model, firmware)}, true},
+		{"a third field in an attribute of another name", []asn1.RawValue{
+			pair, nameOfAttributes(t, attribute(commonName, "Example TPM", extra))}, true},
+		{"a terminated BMPString as the model", []asn1.RawValue{nameOfAttributes(t,
+			attribute(certstore.OIDTCGAttributeTPMModel, bmp(ekModel+"\x00")), firmware)}, true},
+		{"a terminated BMPString as the firmware version", []asn1.RawValue{nameOfAttributes(t,
+			model, attribute(certstore.OIDTCGAttributeTPMVersion, bmp(ekFirmware+"\x00")))}, true},
+		{"an attribute without a value", []asn1.RawValue{nameOfAttributes(t,
+			attribute(commonName), model, firmware)}, true},
+		{"an attribute that is a set", []asn1.RawValue{nameOfAttributes(t,
+			constructed(t, asn1.TagSet, commonName, "Example TPM"), model, firmware)}, true},
+		{"an attribute whose type is a string", []asn1.RawValue{nameOfAttributes(t,
+			attribute(extra, "Example TPM"), model, firmware)}, true},
+		{"an attribute whose value does not decode", []asn1.RawValue{nameOfAttributes(t,
+			attribute(commonName, asn1.RawValue{Tag: asn1.TagUTF8String, Bytes: []byte{0xff}}),
+			model, firmware)}, true},
+		{"a relative name with two attributes", []asn1.RawValue{nameOfSets(t,
+			constructed(t, asn1.TagSet, model, firmware))}, false},
+		{"an empty relative name beside the pair", []asn1.RawValue{nameOfSets(t,
+			constructed(t, asn1.TagSet), constructed(t, asn1.TagSet, model),
+			constructed(t, asn1.TagSet, firmware))}, true},
+		{"an empty relative name in another name", []asn1.RawValue{
+			pair, nameOfSets(t, constructed(t, asn1.TagSet))}, true},
+	}
+	want := Tie{Class: claims.ClassMeasured, Model: ekModel, FirmwareVersion: ekFirmware}
+	rec := testedRecord(TestedVersion{Model: ekModel, FirmwareVersion: ekFirmware})
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ek := &x509.Certificate{Extensions: []pkix.Extension{sanExtension(t, tt.names...)}}
+			tie, err := MeasuredTie(ek, claims.RootHardwareRooted, rec)
+			if tt.refused {
+				wantNoTie(t, tie, err, ErrNoTie)
+				return
+			}
+			if err != nil {
+				t.Fatalf("MeasuredTie() = %v", err)
+			}
+			if tie != want {
+				t.Fatalf("MeasuredTie() = %+v, want %+v", tie, want)
+			}
+		})
+	}
+}
+
+// The kinds are those of GeneralName in RFC 5280, appendix A.2, whose tags are
+// implicit but for that of directoryName. Each certificate also holds a
+// directoryName with the tested pair, so only the check of the form can refuse
+// it.
+func TestMeasuredTie_RefusesGeneralNameOfTheWrongForm(t *testing.T) {
+	encoded := func(fields ...any) []byte { return constructed(t, asn1.TagSequence, fields...).Bytes }
+	oid := asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 32473}
+	// party is the partyName of an ediPartyName: a [1] around a UTF8String.
+	party := asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 1, IsCompound: true,
+		Bytes: encoded(asn1.RawValue{Tag: asn1.TagUTF8String, Bytes: []byte("party")})}
+	// value is the [0] around the value of an otherName.
+	value := asn1.RawValue{Class: asn1.ClassContextSpecific, IsCompound: true, Bytes: encoded("other")}
+	pair := directoryName(t, nil, modelAttr(ekModel), firmwareAttr(ekFirmware))
+	tests := []struct {
+		name        string
+		tag         int
+		constructed bool
+		bytes       []byte
+	}{
+		{"otherName", 0, true, encoded(oid, value)},
+		{"rfc822Name", 1, false, []byte("tpm@example.com")},
+		{"dNSName", 2, false, []byte("tpm.example.com")},
+		{"x400Address", 3, true, encoded(constructed(t, asn1.TagSequence))},
+		{"directoryName", tagDirectoryName, true,
+			directoryName(t, nil, tcgAttr(asn1.ObjectIdentifier{2, 5, 4, 3}, "Example TPM")).Bytes},
+		{"ediPartyName", 5, true, encoded(party)},
+		{"uniformResourceIdentifier", 6, false, []byte("https://example.com/tpm")},
+		{"iPAddress", 7, false, []byte{192, 0, 2, 1}},
+		{"registeredID", 8, false, []byte{0x2a, 0x03}},
+	}
+	want := Tie{Class: claims.ClassMeasured, Model: ekModel, FirmwareVersion: ekFirmware}
+	rec := testedRecord(TestedVersion{Model: ekModel, FirmwareVersion: ekFirmware})
+	for _, tt := range tests {
+		other := asn1.RawValue{
+			Class: asn1.ClassContextSpecific, Tag: tt.tag, IsCompound: tt.constructed, Bytes: tt.bytes,
+		}
+		t.Run(tt.name+" in its own form", func(t *testing.T) {
+			ek := &x509.Certificate{Extensions: []pkix.Extension{sanExtension(t, pair, other)}}
+			tie, err := MeasuredTie(ek, claims.RootHardwareRooted, rec)
+			if err != nil {
+				t.Fatalf("MeasuredTie() = %v", err)
+			}
+			if tie != want {
+				t.Fatalf("MeasuredTie() = %+v, want %+v", tie, want)
+			}
+		})
+		t.Run(tt.name+" in the other form", func(t *testing.T) {
+			other.IsCompound = !tt.constructed
+			ek := &x509.Certificate{Extensions: []pkix.Extension{sanExtension(t, pair, other)}}
+			tie, err := MeasuredTie(ek, claims.RootHardwareRooted, rec)
+			wantNoTie(t, tie, err, ErrNoTie)
+		})
+	}
+}
+
 func TestMeasuredTie_AcceptsPairBesideOtherNames(t *testing.T) {
 	pair := directoryName(t, nil, modelAttr(ekModel), firmwareAttr(ekFirmware))
 	tests := []struct {
