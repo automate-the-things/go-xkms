@@ -212,7 +212,7 @@ func (t *Transport) Connect(ctx context.Context) error {
 func (t *Transport) disconnect() {
 	if t.conn != nil {
 		// Close has already closed the connection it leaves behind.
-		if err := t.conn.Close(); err != nil && !errors.Is(err, grpc.ErrClientConnClosing) {
+		if err := t.conn.Close(); err != nil && status.Code(err) != codes.Canceled {
 			log.Printf("failed to close gRPC connection: %v", err)
 		}
 	}
