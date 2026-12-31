@@ -3,6 +3,7 @@ package tpm2
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"strconv"
 
 	"github.com/jeremyhahn/go-enclave"
@@ -600,9 +601,22 @@ func copySealOutputs(dst, src *types.KeyAttributes) {
 	if dst.TPMAttributes != src.TPMAttributes {
 		dst.TPMAttributes = src.TPMAttributes
 	}
-	if dst.SealData != nil || src.SealData != nil {
+	if !sameSealData(dst.SealData, src.SealData) {
 		dst.SealData = src.SealData
 	}
+}
+
+// sameSealData reports whether a and b are the same sealed data. Comparing two
+// interfaces that hold an uncomparable type panics, so such values are
+// compared by content.
+func sameSealData(a, b types.SealData) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	if reflect.ValueOf(a).Comparable() && reflect.ValueOf(b).Comparable() {
+		return a == b
+	}
+	return reflect.DeepEqual(a, b)
 }
 
 // resolvedPassword returns the resolved bytes of a TPM-backed password as a
