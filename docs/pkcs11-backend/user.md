@@ -130,10 +130,11 @@ pkcs11-tool --module /path/to/vendor.so --login --pin <PIN> --list-objects --typ
   slot, so a new version would replace the key in it. `GenerateKey` therefore
   refuses a version name such as `<key-id>--v2` there with
   `backend.ErrOperationNotSupported`, before it calls the token, and a rotation
-  through the service fails and leaves the key as it was. Any other name is generated into the slot and replaces the key there, whatever
-  name that key was made under: check that the slot is free, or that you no
-  longer need its key. To rotate, generate the new key in another slot with
-  `KeyAttributes.PIVSlot`, or through a second backend.
+  through the service fails and leaves the key as it was. Any other name is
+  generated into the slot and replaces the key there, whatever name that key was
+  made under: check that the slot is free, or that you no longer need its key.
+  To rotate, generate the new key in another slot with `KeyAttributes.PIVSlot`,
+  or through a second backend.
 - **An ML-DSA key needs a public key the token gives out.** The backend checks
   every ML-DSA signature against the public key of the signer before it returns
   it, and refuses with `backend.ErrKeyNotFound` when the token signed with
