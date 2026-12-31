@@ -108,8 +108,10 @@ pkcs11-tool --module /path/to/vendor.so --login --pin <PIN> --list-objects --typ
 - **Import and export depend on the token.** The backend asks the token at
   login what it can do. A token that cannot take a wrapped key in, or cannot
   wrap one out, reports `Import` or `Export` as `false` in its capabilities and
-  refuses the call. OP-TEE's token imports and does not export. The wrapped key
-  you send has the same form for every token.
+  refuses the call. OP-TEE's token takes in RSA keys and secret keys and does
+  not export. It cannot take in an EC key, so the backend refuses that import;
+  generate the EC key in the token instead. The wrapped key you send has the
+  same form for every token.
 - **An RSA key signs and decrypts; it does not wrap other keys.** Keys are
   made for one of the two, because some tokens refuse a key that does both.
   A key made by an earlier release goes on working.
@@ -148,6 +150,7 @@ pkcs11-tool --module /path/to/vendor.so --login --pin <PIN> --list-objects --typ
 | `CKR_ATTRIBUTE_VALUE_INVALID` on YubiKey keygen | Full attribute template sent to `libykcs11` | Ensure the library path is detected as PIV (`IsYubiKeyPIV`). |
 | `pkcs11: unsupported key algorithm: ... Ed25519` | Ed25519 requested on PIV | Use ECDSA P-256 or RSA. |
 | `backend.ErrKeyNotExportable` | `exportable=false` on the request, or `CKA_EXTRACTABLE=false` on the object | Non-recoverable for that key — see [`architecture.md`](architecture.md). |
+| `this token unwraps only RSA private keys and secret keys` | An EC key, or another private key that is not RSA, was to be imported into OP-TEE's token | Generate the key in the token. |
 | `operation not supported` on import or export | The token lists no mechanism for it | Generate the key in the token, or use a token that lists `CKM_RSA_AES_KEY_WRAP` with unwrap (import) or `CKM_RSA_PKCS_OAEP` with wrap (export). |
 | `failed to unwrap key with RSA-AES key wrap` | The token refused the wrapped key: it is damaged, or the token does not take the algorithm's hash | On SoftHSM2 use `RSA_AES_KEY_WRAP_SHA_1`; it takes no other hash. |
 | `failed to unwrap key with RSA-OAEP` / `CKR_ARGUMENTS_BAD` | Token does not support OAEP unwrap for secret keys (SoftHSM2) | Use an `RSA_AES_KEY_WRAP_*` import algorithm (hybrid path). |

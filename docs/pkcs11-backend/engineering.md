@@ -204,15 +204,25 @@ algorithms. The hybrid blob is
 (`pkcs11_importexport.go:529`), whatever the token does with it.
 
 At login the backend reads, beside the mechanism list, the flags of the
-mechanisms that move keys (`probeKeyTransport`, `rsa_aes_params.go`). It asks
-what the token lists, not which token it is, and `importKeyHybrid` follows the
-answer:
+mechanisms that move keys (`probeKeyTransport`, `rsa_aes_params.go`).
+`importKeyHybrid` follows what the token lists:
 
 | The token lists | The two `RSA_AES_KEY_WRAP` algorithms |
 |---|---|
 | `CKM_RSA_AES_KEY_WRAP` with `CKF_UNWRAP` | One `C_UnwrapKey` with that mechanism, on the blob without its length. The import never brings the AES key to host memory. |
 | Not that, but OAEP decryption and `CKM_AES_KEY_WRAP_PAD` with `CKF_UNWRAP` | Two steps: the token decrypts the AES KEK to host memory, takes it back as a session object, unwraps the target with it and destroys it. The host copy is wiped after use (`unwrapWithEphemeralKEK`, `:614-646`). |
 | Neither | `GetImportParameters` and `ImportKey` return `backend.ErrOperationNotSupported`. |
+
+The mechanism list does not say which types of key a token unwraps. OP-TEE's
+token takes in secret keys and RSA private keys, and answers
+`CKR_GENERAL_ERROR` for every other private key. A failing token returns that
+code too, so the backend does not interpret it. It knows the token by the
+manufacturer `Linaro` and the model `OP-TEE TA` in `C_GetTokenInfo`
+(`unwrapsRSAPrivateOnly`), and `checkImport` refuses an EC key, or any other
+private key that is not RSA, with `backend.ErrOperationNotSupported` under
+every algorithm: `GetImportParameters` before it makes the wrapping key,
+`ImportKey` before it opens a session. An EC key is made in the token instead.
+`Capabilities().Import` stays true there.
 
 `Capabilities().Import` is false when the token has no way to import, and
 `Capabilities().Export` when it does not wrap with `CKM_RSA_PKCS_OAEP`;
@@ -271,7 +281,8 @@ names the ciphertext (see the SoftHSM section below).
 `backend.ErrNotSupported`, `backend.ErrKeyNotExportable`,
 `backend.ErrAsymmetricKeyExportNotAllowed`,
 `backend.ErrOperationNotSupported` (`RotateKey`; `Capabilities().KeyRotation
-== false`; import and export on a token without the mechanisms).
+== false`; import and export on a token without the mechanisms; import of a
+private key other than RSA on OP-TEE's token).
 
 ## SoftHSM version — 2.7.0, built from a pinned release
 
@@ -372,9 +383,9 @@ needs no KVM and no Arm hardware.
 - **The token's storage** is `/var/lib/tee` in the guest, whose file system is
   in memory. So each run finds tokens that no one has initialized, and nothing
   of a token remains after it.
-- **`import_test.go`** imports an ECDSA, an RSA and an AES key in one step, with
-  SHA-256 and with SHA-1, uses each in the token, and checks that an export is
-  refused.
+- **`import_test.go`** imports an RSA and an AES key in one step, with SHA-256
+  and with SHA-1, uses each in the token, and checks that the import of an
+  ECDSA key and an export are refused.
 - **`testdata/mechanisms.golden`** records every mechanism the token lists,
   with its key sizes and flags. When a new OP-TEE release changes the list,
   `TestMechanismList_OnOPTEE` prints each line that differs, in the form the
