@@ -14,6 +14,7 @@
 package handlers
 
 import (
+	"context"
 	"crypto/subtle"
 	"errors"
 	"fmt"
@@ -266,6 +267,19 @@ func (s *RestService) ChallengeHandler(w http.ResponseWriter, r *http.Request) {
 		endorseBinding = eabAuth.Binding
 	}
 
+	// An endorse-01 challenge under a claim: any request for it, a poll or an
+	// answer, finds out whether the claim lapsed, and is given the challenge
+	// as storage holds it after that.
+	if IsEndorseChallengeType(challenge.Type) && challenge.Status == common.StatusProcessing {
+		if err := releaseLapsedClaim(ctx, authzDAO, authz.ID, challenge.ID); err != nil {
+			s.logger.Error("Failed to release a lapsed endorse-01 claim", slog.String("error", err.Error()), slog.Uint64("challengeID", challenge.ID))
+			writeError(w, common.ServerInternal("Failed to update challenge status"))
+			return
+		}
+		s.writeStoredChallenge(ctx, w, authzDAO, authz.ID, challenge.ID)
+		return
+	}
+
 	// A zero-length payload is a POST-as-GET (RFC 8555 §6.3): an
 	// authenticated read of the challenge, never an answer. endorse-01 is
 	// answered in two steps, so a client polls between them; reading must
@@ -452,7 +466,9 @@ func (s *RestService) ChallengeHandler(w http.ResponseWriter, r *http.Request) {
 			// must bind the nonce the claim spent and name the device the
 			// factory record (the EAB) holds.
 			if endorse {
-				endorseEvidence, verifyErr = s.checkEndorseEvidence(ctx, account, evidenceNonce, authz.Identifier.Value, endorseBinding, payload)
+				evidenceCtx, cancel := context.WithTimeout(ctx, endorseEvidenceTime)
+				endorseEvidence, verifyErr = s.checkEndorseEvidence(evidenceCtx, account, evidenceNonce, authz.Identifier.Value, endorseBinding, payload)
+				cancel()
 				if verifyErr != nil {
 					s.logger.Warn("endorse-01 evidence refused",
 						slog.String("error", verifyErr.Error()),
@@ -508,7 +524,7 @@ func (s *RestService) ChallengeHandler(w http.ResponseWriter, r *http.Request) {
 	// pending, with a fresh nonce for the spent one, and the device can start
 	// another activation on it.
 	if endorse && endorseActivationLost(verifyErr) {
-		if err := reopenEndorseChallenge(ctx, authzDAO, authz.ID, challenge.ID, evidenceNonce != ""); err != nil && !errors.Is(err, errAuthorizationContended) {
+		if err := reopenEndorseChallenge(ctx, authzDAO, authz.ID, challenge, evidenceNonce != ""); err != nil && !errors.Is(err, errAuthorizationContended) {
 			s.logger.Error("Failed to reopen endorse-01 challenge", slog.String("error", err.Error()), slog.Uint64("challengeID", challenge.ID))
 			writeError(w, common.ServerInternal("Failed to update challenge status"))
 			return

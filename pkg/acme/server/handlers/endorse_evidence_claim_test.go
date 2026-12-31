@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
@@ -24,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
+	"github.com/jeremyhahn/go-xkms/pkg/ca"
 )
 
 var errAuthorizationStoreDown = errors.New("authorization store down")
@@ -213,16 +215,167 @@ func TestEndorse_StaleBeginDoesNotRestoreTheNonce(t *testing.T) {
 	assert.Empty(t, stored.Nonce)
 }
 
-// An answer whose EK activation lapsed decides nothing: the challenge is
-// pending again, under a nonce of its own.
+// An answer whose EK activation lapsed decides nothing, whichever way the CA
+// says it: the challenge is pending again, under a nonce of its own and naming
+// no activation, so the device can start over at once.
 func TestEndorse_LapsedActivationReopensWithAFreshNonce(t *testing.T) {
-	setup := newEndorseEvidenceSetup(t, true)
-	setup.service.ca.(*activatingCA).completed = true
+	for name, lapsed := range map[string]error{
+		"expired":        ca.ErrTCGEnrollmentExpired,
+		"no longer held": ca.ErrTCGEnrollmentNotFound,
+	} {
+		t.Run(name, func(t *testing.T) {
+			setup := newEndorseEvidenceSetup(t, true)
+			caHandle := setup.service.ca.(*activatingCA)
+			caHandle.lapsed = lapsed
 
-	resp, challenge := setup.post(t, setup.device.evidence(t, setup.nonce, setup.identifier))
+			resp, challenge := setup.post(t, setup.device.evidence(t, setup.nonce, setup.identifier))
 
+			require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+			requireReopened(t, setup, challenge)
+
+			caHandle.lapsed = nil
+			_, challenge = setup.post(t, setup.device.evidence(t, challenge.Nonce, setup.identifier))
+			assert.Equal(t, common.StatusValid, challenge.Status)
+		})
+	}
+}
+
+// requireReopened requires a challenge a device can start over on: pending,
+// under a nonce other than the spent one, with nothing left of the old answer.
+func requireReopened(t *testing.T, setup *endorseEvidenceSetup, challenge entities.ACMEChallenge) {
+	t.Helper()
+	require.Equal(t, common.StatusPending, challenge.Status)
+	require.NotEmpty(t, challenge.Nonce)
+	require.NotEqual(t, setup.nonce, challenge.Nonce, "the spent nonce does not come back")
+	require.Empty(t, challenge.EKActivationID)
+	require.Empty(t, challenge.EKActivationExpires)
+	require.Empty(t, challenge.ClaimExpires)
+}
+
+// abandon answers the challenge while the store takes no outcome, so the
+// challenge stays under the claim of an answer that has ended.
+func (e *endorseEvidenceSetup) abandon(t *testing.T) {
+	t.Helper()
+	resp, _ := e.endorseChallengeSetup.post(t, beginPayload())
 	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
-	assert.Equal(t, common.StatusPending, challenge.Status)
-	assert.NotEmpty(t, challenge.Nonce)
-	assert.NotEqual(t, setup.nonce, challenge.Nonce, "the spent nonce does not come back")
+	req := e.request(t, e.device.evidence(t, e.nonce, e.identifier))
+	watched := e.watch(t)
+	watched.save = func(authz *entities.ACMEAuthorization) error {
+		if authz.Challenges[0].Status == common.StatusValid {
+			return errAuthorizationStoreDown
+		}
+		return nil
+	}
+	resp = httptest.NewRecorder()
+	e.service.ChallengeHandler(resp, req)
+	require.Equal(t, http.StatusInternalServerError, resp.Code, resp.Body.String())
+	watched.save = nil
+	require.Equal(t, common.StatusProcessing, e.storedChallenge(t).Status)
+}
+
+// setClaimExpiry moves the end of the stored claim, as time passing does.
+func (e *endorseEvidenceSetup) setClaimExpiry(t *testing.T, expires string) {
+	t.Helper()
+	authzDAO, err := e.service.storageFactory.AuthorizationDAO(e.account.ID)
+	require.NoError(t, err)
+	stored, err := authzDAO.Get(context.Background(), e.authz.ID)
+	require.NoError(t, err)
+	stored.Challenges[0].ClaimExpires = expires
+	require.NoError(t, authzDAO.Save(context.Background(), stored))
+}
+
+// poll reads the challenge with a POST-as-GET.
+func (e *endorseEvidenceSetup) poll(t *testing.T) entities.ACMEChallenge {
+	t.Helper()
+	url := fmt.Sprintf("%s/acme/challenge/%d", e.service.baseRESTURI, e.authz.Challenges[0].ID)
+	resp := httptest.NewRecorder()
+	e.service.ChallengeHandler(resp, createJWSRequest(t, e.service, e.key, url, nil, true, e.account.ID))
+	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+	stored := e.storedChallenge(t)
+	var answered struct {
+		Status string `json:"status"`
+	}
+	require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &answered))
+	require.Equal(t, stored.Status, answered.Status, "the client is told what storage holds")
+	return stored
+}
+
+// A claim whose answer ended with no outcome stored lapses. The client gets
+// out by polling or by answering again, and completes the challenge under the
+// new nonce.
+func TestEndorse_AnAbandonedClaimLapses(t *testing.T) {
+	past := time.Now().Add(-time.Second).UTC().Format(time.RFC3339Nano)
+	for name, ask := range map[string]func(*testing.T, *endorseEvidenceSetup) entities.ACMEChallenge{
+		"found by a poll": func(t *testing.T, setup *endorseEvidenceSetup) entities.ACMEChallenge { return setup.poll(t) },
+		"found by an answer": func(t *testing.T, setup *endorseEvidenceSetup) entities.ACMEChallenge {
+			resp := httptest.NewRecorder()
+			setup.service.ChallengeHandler(resp, setup.request(t, setup.device.evidence(t, setup.nonce, setup.identifier)))
+			require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+			return setup.storedChallenge(t)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setup := newEndorseEvidenceSetup(t, true)
+			setup.abandon(t)
+			expires, err := time.Parse(time.RFC3339Nano, setup.storedChallenge(t).ClaimExpires)
+			require.NoError(t, err)
+			require.WithinDuration(t, time.Now().Add(endorseClaimLifetime), expires, time.Minute)
+			setup.setClaimExpiry(t, past)
+
+			challenge := ask(t, setup)
+
+			requireReopened(t, setup, challenge)
+			setup.service.ca = newActivatingCA()
+			_, challenge = setup.post(t, setup.device.evidence(t, challenge.Nonce, setup.identifier))
+			assert.Equal(t, common.StatusValid, challenge.Status)
+			assert.Empty(t, challenge.ClaimExpires)
+		})
+	}
+}
+
+// A claim that has not lapsed is taken away by nobody.
+func TestEndorse_ALiveClaimIsNotTakenAway(t *testing.T) {
+	setup := newEndorseEvidenceSetup(t, true)
+	setup.abandon(t)
+	claimed := setup.storedChallenge(t)
+
+	assert.Equal(t, claimed, setup.poll(t))
+	_, answered := setup.endorseChallengeSetup.post(t, beginPayload())
+	assert.Equal(t, claimed, answered)
+}
+
+// A claim stored without an expiry is given one, and then lapses as any other.
+func TestEndorse_AClaimWithNoExpiryLapsesToo(t *testing.T) {
+	setup := newEndorseEvidenceSetup(t, true)
+	setup.abandon(t)
+	setup.setClaimExpiry(t, "")
+
+	challenge := setup.poll(t)
+
+	require.Equal(t, common.StatusProcessing, challenge.Status)
+	expires, err := time.Parse(time.RFC3339Nano, challenge.ClaimExpires)
+	require.NoError(t, err)
+	assert.True(t, expires.After(time.Now()))
+}
+
+// An answer that ends after its claim lapsed writes nothing over the challenge
+// another request reopened.
+func TestEndorse_ALateOutcomeIsNotStored(t *testing.T) {
+	setup := newEndorseEvidenceSetup(t, true)
+	setup.abandon(t)
+	late := setup.storedChallenge(t)
+	setup.setClaimExpiry(t, time.Now().Add(-time.Second).UTC().Format(time.RFC3339Nano))
+	reopened := setup.poll(t)
+	requireReopened(t, setup, reopened)
+	ctx := context.Background()
+	authzDAO, err := setup.service.storageFactory.AuthorizationDAO(setup.account.ID)
+	require.NoError(t, err)
+
+	again := reopened
+	_, err = claimChallenge(ctx, authzDAO, setup.authz.ID, &again)
+	require.NoError(t, err)
+	late.Status = common.StatusValid
+
+	require.ErrorIs(t, completeChallenge(ctx, authzDAO, setup.authz.ID, &late), errAuthorizationContended)
+	assert.Equal(t, again, setup.storedChallenge(t), "the second answer's claim stands")
 }

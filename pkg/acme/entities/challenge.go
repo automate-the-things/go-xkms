@@ -47,6 +47,12 @@ type ACMEChallenge struct {
 	// authorization responses omit them (see publicChallenges).
 	EKActivationID      string `yaml:"ek-activation-id,omitempty" json:"ek_activation_id,omitempty"`
 	EKActivationExpires string `yaml:"ek-activation-expires,omitempty" json:"ek_activation_expires,omitempty"`
+
+	// ClaimExpires (RFC 3339) is, for an endorse-01 challenge an answer moved
+	// to "processing", when that claim lapses. An answer whose outcome was not
+	// stored by then has none: the next request for the challenge puts it back
+	// to pending. Empty in every other status.
+	ClaimExpires string `yaml:"claim-expires,omitempty" json:"claim_expires,omitempty"`
 }
 
 // SetEntityID sets the unique identifier for the challenge.

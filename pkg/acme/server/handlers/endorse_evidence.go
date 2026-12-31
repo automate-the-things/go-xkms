@@ -212,6 +212,18 @@ func stillPending(stored, read *entities.ACMEChallenge) bool {
 		stored.EKActivationID == read.EKActivationID
 }
 
+// The lifetime of a claim on an endorse-01 challenge, and the part of it an
+// answer may spend on verifying its evidence. The second is well below the
+// first, so a claim does not lapse while its answer is still worked on.
+const (
+	endorseClaimLifetime = 5 * time.Minute
+	endorseEvidenceTime  = 2 * time.Minute
+)
+
+func newClaimExpiry() string {
+	return time.Now().Add(endorseClaimLifetime).UTC().Format(time.RFC3339Nano)
+}
+
 // claimChallenge moves the pending challenge a request read to processing and
 // takes its nonce out of storage in one step. It returns the nonce, which no
 // other answer can be given. An answer that comes second gets
@@ -224,6 +236,9 @@ func claimChallenge(ctx context.Context, dao authorizationDAO, authzID uint64, c
 		}
 		stored.Status = common.StatusProcessing
 		stored.Nonce = ""
+		if IsEndorseChallengeType(stored.Type) {
+			stored.ClaimExpires = newClaimExpiry()
+		}
 		*challenge = *stored
 		return nil
 	})
@@ -236,10 +251,13 @@ func claimChallenge(ctx context.Context, dao authorizationDAO, authzID uint64, c
 // completeChallenge stores the outcome of the challenge this request claimed,
 // and the authorization status that follows from it. The first outcome decides
 // the authorization (RFC 8555 section 7.1.6): a sibling that ends later keeps
-// its own result and leaves the authorization as it is.
+// its own result and leaves the authorization as it is. An outcome that comes
+// after the claim lapsed and the challenge was reopened is not stored.
 func completeChallenge(ctx context.Context, dao authorizationDAO, authzID uint64, challenge *entities.ACMEChallenge) error {
+	claim := challenge.ClaimExpires
+	challenge.ClaimExpires = ""
 	return updateChallenge(ctx, dao, authzID, challenge.ID, func(authz *entities.ACMEAuthorization, stored *entities.ACMEChallenge) error {
-		if stored.Status != common.StatusProcessing {
+		if !holdsClaim(stored, claim) {
 			return errAuthorizationContended
 		}
 		*stored = *challenge
@@ -255,10 +273,27 @@ func completeChallenge(ctx context.Context, dao authorizationDAO, authzID uint64
 	})
 }
 
+// holdsClaim reports whether stored is still under the claim that was given
+// the expiry claim.
+func holdsClaim(stored *entities.ACMEChallenge, claim string) bool {
+	return stored.Status == common.StatusProcessing && stored.ClaimExpires == claim
+}
+
+// reopen puts a claimed endorse-01 challenge back to pending under nonce. The
+// activation of the answer that claimed it is over, so the challenge names none
+// and the device can start another at once.
+func reopen(stored *entities.ACMEChallenge, nonce string) {
+	stored.Status = common.StatusPending
+	stored.Nonce = nonce
+	stored.ClaimExpires = ""
+	stored.EKActivationID = ""
+	stored.EKActivationExpires = ""
+}
+
 // reopenEndorseChallenge puts the challenge this request claimed back to
 // pending. The claim spent its nonce, so a challenge that had one gets a new
 // one.
-func reopenEndorseChallenge(ctx context.Context, dao authorizationDAO, authzID, challengeID uint64, withNonce bool) error {
+func reopenEndorseChallenge(ctx context.Context, dao authorizationDAO, authzID uint64, claimed *entities.ACMEChallenge, withNonce bool) error {
 	nonce := ""
 	if withNonce {
 		var err error
@@ -266,14 +301,43 @@ func reopenEndorseChallenge(ctx context.Context, dao authorizationDAO, authzID, 
 			return err
 		}
 	}
-	return updateChallenge(ctx, dao, authzID, challengeID, func(_ *entities.ACMEAuthorization, stored *entities.ACMEChallenge) error {
+	return updateChallenge(ctx, dao, authzID, claimed.ID, func(_ *entities.ACMEAuthorization, stored *entities.ACMEChallenge) error {
+		if !holdsClaim(stored, claimed.ClaimExpires) {
+			return errAuthorizationContended
+		}
+		reopen(stored, nonce)
+		return nil
+	})
+}
+
+// releaseLapsedClaim puts an endorse-01 challenge whose claim lapsed back to
+// pending with a new nonce: the answer that claimed it ended with no outcome
+// stored. A claim that has not lapsed is left alone. One stored without an
+// expiry gets one now, so it lapses too.
+func releaseLapsedClaim(ctx context.Context, dao authorizationDAO, authzID, challengeID uint64) error {
+	nonce, err := endorse01.NewNonce()
+	if err != nil {
+		return err
+	}
+	err = updateChallenge(ctx, dao, authzID, challengeID, func(_ *entities.ACMEAuthorization, stored *entities.ACMEChallenge) error {
 		if stored.Status != common.StatusProcessing {
 			return errAuthorizationContended
 		}
-		stored.Status = common.StatusPending
-		stored.Nonce = nonce
+		expires, err := time.Parse(time.RFC3339Nano, stored.ClaimExpires)
+		if err != nil {
+			stored.ClaimExpires = newClaimExpiry()
+			return nil
+		}
+		if time.Now().Before(expires) {
+			return errAuthorizationContended
+		}
+		reopen(stored, nonce)
 		return nil
 	})
+	if errors.Is(err, errAuthorizationContended) {
+		return nil
+	}
+	return err
 }
 
 // writeStoredChallenge answers with the challenge as storage holds it now.
