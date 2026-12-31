@@ -317,7 +317,8 @@ func (a *TCAACMEConfig) Validate() error {
 
 // validateExternalURL checks the shape of an advertised server URL: https,
 // with a host, and without a user, a query or a fragment, because every
-// resource URL of the directory is this URL with a path added. name is what
+// resource URL of the directory is this URL with a path added. The host has no
+// IPv6 zone, which names an interface of one machine only. name is what
 // the errors call the setting. No error repeats the URL, which may hold a
 // password.
 func validateExternalURL(name, raw string) error {
@@ -337,6 +338,10 @@ func parseExternalURL(name, raw string) (*url.URL, error) {
 	}
 	if parsed.Hostname() == "" {
 		return nil, errors.MalformedError("%s must include a host", name)
+	}
+	// Hostname is decoded, so a zone follows a single percent sign.
+	if strings.Contains(parsed.Hostname(), "%") {
+		return nil, errors.MalformedError("%s must not include an IPv6 zone or another percent sign in its host", name)
 	}
 	if parsed.User != nil {
 		return nil, errors.MalformedError("%s must not include a user", name)
