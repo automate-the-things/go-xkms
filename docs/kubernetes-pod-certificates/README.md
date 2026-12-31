@@ -13,4 +13,11 @@ Behind the `kubernetes` build tag. go-xkms is an outside signer of the Kubernete
 
 ## Planned, and what is on main
 
-The feature is planned: the sections above are the target. No part of the signer is on main yet.
+The feature is planned: the sections above are the target. On main today:
+
+- `pkg/kubernetes/podcertificate` (tag `kubernetes`) reads a `certificates.k8s.io/v1` `PodCertificateRequest`. `Map` takes the tenant and the request and returns the SPIFFE ID of the service, the Pod's UID, the node's name and UID, the requested key and the request's bound on the lifetime.
+  - The signer name is `<tenant>/pod`. A request of any other signer name, `kubernetes.io/` names included, is `ErrNotOurs` and is left untouched.
+  - The identity comes from the Pod's service account and namespace, as for a native service of that name. Both must be DNS labels: a service account name with a dot is refused. Names inside the stub PKCS#10 request are ignored.
+  - The key must fit the key policy of the `x509-svid` profile, and the stub request must be signed by it. The kubelet can also make ML-DSA keys; the profile does not certify them, so they are refused.
+
+Not built yet: the signer that watches a cluster and answers its requests, the evidence condition for a Pod, the issuance, and the trust bundle. Nothing calls `Map` yet.

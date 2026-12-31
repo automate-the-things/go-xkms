@@ -44,6 +44,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/acme/server"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/server/metrics"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/spiffe"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -1936,6 +1937,13 @@ func (s *RestService) finalizeTCGCSR(
 		return "", time.Time{}, nil, nil, common.MalformedError("Failed to parse TCG-CSR-IDEVID", nil)
 	}
 
+	// Read the EK certificate as the challenge does, one DER certificate or a
+	// PEM bundle with the leaf first, and before anything is signed.
+	ekcert, _, err := evidence.ParseEKCertificateChain(tcgCSR.CsrContents.EkCert)
+	if err != nil {
+		return "", time.Time{}, nil, nil, common.BadCSR("Failed to parse EK certificate")
+	}
+
 	// Get the CA's issuing certificate to populate the subject fields
 	// Use TrustedIntermediate if available, otherwise TrustedRoot
 	caCert, err := s.ca.TrustedIntermediate()
@@ -1998,12 +2006,6 @@ func (s *RestService) finalizeTCGCSR(
 	if s.params != nil && s.params.PreIssuanceHooks != nil && s.params.PreIssuanceHooks.Count() > 0 {
 		// Resolve compliance configuration for this account
 		complianceConfig := s.resolveTenantComplianceConfig(ctx, account)
-
-		// Parse EK certificate for hook context (same as post-issuance hooks)
-		ekcert, ekErr := x509.ParseCertificate(tcgCSR.CsrContents.EkCert)
-		if ekErr != nil {
-			return "", time.Time{}, nil, nil, common.ServerInternal("Failed to parse EK certificate for pre-issuance hook")
-		}
 
 		// Build TCG enrollment data for hook context
 		tcgData := &TCGEnrollmentData{
@@ -2084,9 +2086,14 @@ func (s *RestService) finalizeTCGCSR(
 			"cluster_ca_cn", s.clusterCACN, "error", issuerErr.Error())
 		return "", time.Time{}, nil, nil, common.ServerInternal("Failed to resolve cluster CA issuer")
 	}
+	var clusterChain []byte
 	if clusterSigner != nil {
 		tcgCSRRequest.Signer = clusterSigner
 		tcgCSRRequest.IssuerCert = clusterIssuerCert
+		clusterChain, err = s.clusterIssuerPath(ctx, clusterIssuerCert)
+		if err != nil {
+			return "", time.Time{}, nil, nil, err
+		}
 	}
 
 	// Sign the TCG-CSR-IDEVID
@@ -2118,16 +2125,10 @@ func (s *RestService) finalizeTCGCSR(
 	// chain: enroll-01 delivers two end-entity certificates, and RFC 8555
 	// §7.4.2 puts the chain after them.
 	pem = append(pem, idevidPEM...)
-	if clusterIssuerCert != nil {
-		pem = s.appendIssuerPath(ctx, pem, clusterIssuerCert)
+	if clusterSigner != nil {
+		pem = append(pem, clusterChain...)
 	} else {
 		pem = s.appendIssuingChain(pem)
-	}
-
-	// Parse EK certificate for hook context
-	ekcert, err := x509.ParseCertificate(tcgCSR.CsrContents.EkCert)
-	if err != nil {
-		return "", time.Time{}, nil, nil, common.ServerInternal("Failed to parse EK certificate")
 	}
 
 	// enroll-01 binds a device identity to a TPM, so the trail records both the
@@ -2246,12 +2247,21 @@ func (s *RestService) appendIssuingChain(pem []byte) []byte {
 	return append(pem, bundle...)
 }
 
-// appendIssuerPath appends the chain of a CA identity that signed in place of
-// the default issuer: issuer, then its parents up to the root. CABundle is the
-// default issuer's chain, so it lists neither a sibling of that issuer nor the
-// sibling's own parents. A parent that cannot be read is logged and left out,
-// as appendIssuingChain does: the certificate is already signed.
-func (s *RestService) appendIssuerPath(ctx context.Context, pemBytes []byte, issuer *x509.Certificate) []byte {
+// clusterIssuerPath returns, in PEM, the chain of a CA identity that signs in
+// place of the default issuer: issuer, then its parents up to the root.
+// CABundle is the default issuer's chain, so it lists neither a sibling of
+// that issuer nor the sibling's own parents.
+//
+// It runs before anything is signed. The delivered chain is stored with the
+// order, so a chain cut short by one failed read would stay short in every
+// later download, and the joining node could not verify its certificate. A
+// parent that cannot be read is therefore an internal error.
+//
+// The rule includes the root, which a joining node does not need: it trusts
+// the root it was bootstrapped with. A parent that was not read cannot be told
+// from a needed intermediate, and the root of a node's anchor comes from
+// CABundle, which the CA answers without its certificate store.
+func (s *RestService) clusterIssuerPath(ctx context.Context, issuer *x509.Certificate) ([]byte, error) {
 	var bundled []*x509.Certificate
 	bundle, err := s.ca.CABundle()
 	if err == nil {
@@ -2262,19 +2272,19 @@ func (s *RestService) appendIssuerPath(ctx context.Context, pemBytes []byte, iss
 	}
 
 	path := []*x509.Certificate{issuer}
-	pemBytes = append(pemBytes, encodeCertificatePEM(issuer.Raw)...)
+	pemBytes := encodeCertificatePEM(issuer.Raw)
 	for cur := issuer; !bytes.Equal(cur.RawSubject, cur.RawIssuer); {
 		parent := s.parentCertificate(ctx, cur, bundled)
 		if parent == nil || slices.ContainsFunc(path, parent.Equal) {
-			s.logger.Warn("ACME: serving a certificate without its whole issuing chain; a parent is unavailable",
+			s.logger.Error("ACME: the cluster CA issuer has no readable path to its root; nothing is signed",
 				"certificate", cur.Subject.CommonName, "issuer", cur.Issuer.CommonName)
-			return pemBytes
+			return nil, common.ServerInternal("Failed to read the cluster CA issuer's certificate chain")
 		}
 		path = append(path, parent)
 		pemBytes = append(pemBytes, encodeCertificatePEM(parent.Raw)...)
 		cur = parent
 	}
-	return pemBytes
+	return pemBytes, nil
 }
 
 // parentCertificate returns the certificate whose key signed cert, from
@@ -2315,6 +2325,15 @@ func (s *RestService) appendTenantIssuingChain(ctx context.Context, pem []byte, 
 	})
 	if err != nil {
 		s.logger.Warn("ACME: serving a tenant certificate without its tenant root; the root is unavailable",
+			"error", err, "tenant_id", signingCAInfo.TenantID)
+		return pem
+	}
+	// The root is read as it is now: a tenant root replaced since the
+	// issuer was signed is not the issuer's parent, and a chain that names
+	// it builds no path (RFC 8555 section 7.4.2: each certificate certifies
+	// the one before it).
+	if err := issuer.CheckSignatureFrom(root); err != nil {
+		s.logger.Warn("ACME: serving a tenant certificate without its tenant root; the current root did not sign its issuer",
 			"error", err, "tenant_id", signingCAInfo.TenantID)
 		return pem
 	}
