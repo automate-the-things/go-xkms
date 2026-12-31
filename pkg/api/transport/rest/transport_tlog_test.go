@@ -70,7 +70,7 @@ func TestTransparencyLog_RoundTrip(t *testing.T) {
 
 // TestTransparencyLog_Refusals proves another tenant's log is refused, a nil
 // request never reaches the wire, and a transport without a connection says
-// so.
+// so. A refusal keeps the HTTP status it came with.
 func TestTransparencyLog_Refusals(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -80,6 +80,10 @@ func TestTransparencyLog_Refusals(t *testing.T) {
 		assert.ErrorContains(t, err, "tenant: not found", name)
 		var refused *xkms.TenantBindingError
 		assert.ErrorAs(t, err, &refused, name)
+		var answer interface{ StatusCode() int }
+		if assert.ErrorAs(t, err, &answer, name) {
+			assert.Equal(t, http.StatusNotFound, answer.StatusCode(), name)
+		}
 	}
 	for name, call := range tlogtest.NilCalls(ctx, tr) {
 		assert.ErrorIs(t, call(), wire.ErrNilRequest, name)
