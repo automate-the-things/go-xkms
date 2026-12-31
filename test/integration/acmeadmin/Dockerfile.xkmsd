@@ -58,7 +58,7 @@ COPY . .
 # pkcs8 matches this lane's software keystore type; codec_cbor/json/msgpack
 # are what the qrdb-backed ACME DAOs require (see header comment above).
 RUN CGO_ENABLED=1 go build -buildvcs=false \
-    -tags "pkcs8 codec_cbor codec_json codec_msgpack" \
+    -tags "pkcs8 codec_cbor codec_json codec_msgpack qrdb_vlog" \
     -ldflags "-w -s" \
     -o /out/xkmsd \
     ./cmd/xkmsd/

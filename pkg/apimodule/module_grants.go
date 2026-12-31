@@ -129,6 +129,8 @@ func userPermissions() []qrdbsdk.Permission {
 		qrdbsdk.Permission(auth.ResourceOIDCCredentials + ":" + auth.ActionToken),
 	}
 	perms = append(perms, connectProbePermissions()...)
+	perms = append(perms, transparencyLogReadPermission)
+	perms = append(perms, transparencyLogAppendPermissions()...)
 	return append(perms, peerAttestationPermissions()...)
 }
 
@@ -173,6 +175,7 @@ func operatorPermissions() []qrdbsdk.Permission {
 		sshtenancy.PermissionService,
 	}
 	perms = append(perms, auditorPermissions()...)
+	perms = append(perms, transparencyLogAppendPermissions()...)
 	return append(perms, peerAttestationPermissions()...)
 }
 
@@ -194,6 +197,7 @@ func auditorPermissions() []qrdbsdk.Permission {
 		qrdbsdk.Permission(auth.ResourceTrustRoots+":"+auth.ActionList),
 		qrdbsdk.Permission(auth.ResourceTrustRoots+":"+auth.ActionGet),
 		qrdbsdk.Permission(auth.ResourceCryptoPolicy+":"+auth.ActionGet),
+		transparencyLogReadPermission,
 	)
 }
 
@@ -241,11 +245,31 @@ func governancePermissions() []qrdbsdk.Permission {
 // to sign a CSR for the svc SPIFFE kind (pkg/xkms SignCSR). Admin holds both
 // through modulePermissions and Owner through registration;
 // certs:issue_service, which mints workload identities, is granted to no
-// other role by default.
+// other role by default. The transparency log's permissions are here because
+// an append's entry kind, in the request's body, selects its permission.
 func belowGatePermissions() []qrdbsdk.Permission {
-	return []qrdbsdk.Permission{
+	return append([]qrdbsdk.Permission{
 		sshtenancy.PermissionService,
 		xkms.PermissionCertsIssueService,
+	}, append(transparencyLogAppendPermissions(), transparencyLogReadPermission)...)
+}
+
+// transparencyLogReadPermission reads the heads and proofs of a tenant's
+// transparency logs. Admin, Operator, User and Auditor hold it, as go-qrdb
+// gives them vlog:head and vlog:proof.
+const transparencyLogReadPermission = qrdbsdk.Permission(auth.ResourceTransparencyLog + ":" + auth.ActionGet)
+
+// transparencyLogAppendPermissions returns the transparency log's append
+// permissions, one per entry kind. Admin, Operator and User hold them, as
+// go-qrdb gives them vlog:append; Auditor and Security Officer do not.
+func transparencyLogAppendPermissions() []qrdbsdk.Permission {
+	return []qrdbsdk.Permission{
+		qrdbsdk.Permission(auth.ResourceTransparencyLog + ":" + auth.ActionAppendExternal),
+		qrdbsdk.Permission(auth.ResourceTransparencyLog + ":" + auth.ActionAppendManifestHead),
+		qrdbsdk.Permission(auth.ResourceTransparencyLog + ":" + auth.ActionRevokeManifestHead),
+		qrdbsdk.Permission(auth.ResourceTransparencyLog + ":" + auth.ActionAppendManifestDeclaration),
+		qrdbsdk.Permission(auth.ResourceTransparencyLog + ":" + auth.ActionRevokeManifestDeclaration),
+		qrdbsdk.Permission(auth.ResourceTransparencyLog + ":" + auth.ActionAppendRegistryRevision),
 	}
 }
 

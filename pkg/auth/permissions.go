@@ -159,6 +159,13 @@ const (
 	// Changing a binding is attestation_signing_keys:bind (ActionBind).
 	ResourceAttestationSigningKeys = "attestation_signing_keys"
 
+	// ResourceTransparencyLog is a tenant's transparency logs (pkg/xkms
+	// servicer_tlog.go): transparency_log:get reads heads and proofs, and each
+	// entry kind a caller may append has an action of its own. qrdb does not
+	// know the name; xkms owns it and declares its scope
+	// (pkg/apimodule/module_scopes.go).
+	ResourceTransparencyLog = "transparency_log"
+
 	// ResourceTrust is the platform trust plane's write verbs that act
 	// outside the trust-root store: publishing the CA's DANE TLSA records to
 	// DNS (pkg/trust/dane Publisher.PublishDANE, trust:publish_dane) and
@@ -298,6 +305,15 @@ const (
 	// apart from reading the bindings. qrdb does not know the name; xkms owns
 	// it and declares its scope (pkg/apimodule/module_scopes.go).
 	ActionBind = "bind"
+
+	// The transparency_log append actions, one per entry kind, so that a
+	// caller that logs its own events cannot log or revoke a manifest.
+	ActionAppendExternal            = "append_external"
+	ActionAppendManifestHead        = "append_manifest_head"
+	ActionRevokeManifestHead        = "revoke_manifest_head"
+	ActionAppendManifestDeclaration = "append_manifest_declaration"
+	ActionRevokeManifestDeclaration = "revoke_manifest_declaration"
+	ActionAppendRegistryRevision    = "append_registry_revision"
 
 	// ActionCapabilities is the xkms-owned admin:capabilities: algorithm and
 	// API discovery on the ACME admin surface. go-qrdb's admin family has no

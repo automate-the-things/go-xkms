@@ -27,6 +27,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	tpm2backend "github.com/jeremyhahn/go-xkms/pkg/backend/tpm2"
+	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/aead"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
 	"github.com/jeremyhahn/go-xkms/pkg/devicereg"
@@ -468,6 +469,63 @@ var errAppraisalPermissionDenied = errors.New("attestation appraisal: permission
 // whose release signing key, or the version it is bound to, is missing. It
 // wraps xkms.ErrKeyNotFound so it keeps the failed-precondition class.
 var errAppraisalSigningKeyMissing = fmt.Errorf("attestation appraisal: the repository's release signing key is unavailable: %w", xkms.ErrKeyNotFound)
+
+// TransparencyLogTypedClasses classifies the typed errors of the
+// transparency log verbs (pkg/xkms/servicer_tlog.go). Another tenant's log is
+// not found, so a caller learns nothing about it. A log key that cannot sign
+// a head is a state of the server the caller can only wait out.
+var TransparencyLogTypedClasses = []TypedClass{
+	{As[*xkms.TenantBindingError], ClassNotFound},
+	{As[*tlog.LogNotFoundError], ClassNotFound},
+	{As[*tlog.ReservedKindError], ClassInvalidArgument},
+	{As[*tlog.UnknownKindError], ClassInvalidArgument},
+	{As[*tlog.InvalidEntryError], ClassInvalidArgument},
+	{As[*xkms.LogOfKindError], ClassInvalidArgument},
+	{As[*tlog.InvalidLogNameError], ClassInvalidArgument},
+	{As[*tlog.IndexOutOfRangeError], ClassInvalidArgument},
+	{As[*tlog.SizeOutOfRangeError], ClassInvalidArgument},
+	{As[*tlog.UnsupportedKeyError], ClassFailedPrecondition},
+}
+
+// TransparencyLogSentinelClasses classifies the sentinel errors of the
+// transparency log verbs.
+var TransparencyLogSentinelClasses = []SentinelClass{
+	{xkms.ErrNotConfigured, ClassUnavailable},
+	{xkms.ErrNilRequest, ClassInvalidArgument},
+	{xkms.ErrNoDelegation, ClassPermissionDenied},
+	{auth.ErrUnauthenticated, ClassUnauthenticated},
+	{errTransparencyLogPermissionDenied, ClassPermissionDenied},
+}
+
+// errTransparencyLogPermissionDenied is the fixed client message of a caller
+// the service or the node refuses the permission.
+var errTransparencyLogPermissionDenied = errors.New("transparency log: permission denied")
+
+// errTransparencyLogInternal is the fixed client message of an unclassified
+// transparency log failure.
+var errTransparencyLogInternal = errors.New("transparency log: internal error")
+
+// TransparencyLogClientError returns the class of a transparency log error
+// and the error a client is shown for it. An authorization refusal loses the
+// authorizer's reason. An unclassified error is ClassInternal under a fixed
+// message, and withheld reports it, so the caller logs the cause.
+func TransparencyLogClientError(err error) (class Class, shown error, withheld bool) {
+	if errors.Is(err, auth.ErrUnauthenticated) {
+		return ClassUnauthenticated, auth.ErrUnauthenticated, false
+	}
+	if As[*qrdbsdk.PermissionDeniedError](err) {
+		return ClassPermissionDenied, errTransparencyLogPermissionDenied, false
+	}
+	for _, entry := range TransparencyLogTypedClasses {
+		if entry.Match(err) {
+			return entry.Class, err, false
+		}
+	}
+	if class, ok := ClassOf(TransparencyLogSentinelClasses, err); ok {
+		return class, err, false
+	}
+	return ClassInternal, errTransparencyLogInternal, true
+}
 
 // TypedClass classifies a typed error: Match reports whether an error's
 // chain holds the type.

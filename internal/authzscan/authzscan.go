@@ -318,6 +318,14 @@ func Constants() map[string]string {
 		"ActionConfigure":          auth.ActionConfigure,
 
 		"ResourceACMEDeviceConfigurations": auth.ResourceACMEDeviceConfigurations,
+
+		"ResourceTransparencyLog":         auth.ResourceTransparencyLog,
+		"ActionAppendExternal":            auth.ActionAppendExternal,
+		"ActionAppendManifestHead":        auth.ActionAppendManifestHead,
+		"ActionRevokeManifestHead":        auth.ActionRevokeManifestHead,
+		"ActionAppendManifestDeclaration": auth.ActionAppendManifestDeclaration,
+		"ActionRevokeManifestDeclaration": auth.ActionRevokeManifestDeclaration,
+		"ActionAppendRegistryRevision":    auth.ActionAppendRegistryRevision,
 	}
 }
 

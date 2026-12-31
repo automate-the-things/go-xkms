@@ -39,6 +39,7 @@ type OIDCCredentialService = pkgtransport.OIDCCredentialService
 type SigningKeyService = pkgtransport.SigningKeyService
 type ReleaseSigningService = pkgtransport.ReleaseSigningService
 type AttestationAppraisalService = pkgtransport.AttestationAppraisalService
+type TransparencyLogService = pkgtransport.TransparencyLogService
 type TrustRootService = pkgtransport.TrustRootService
 
 // CryptoPolicyService reads and writes the operator and tenant crypto policies.

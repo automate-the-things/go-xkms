@@ -72,6 +72,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
 	"github.com/jeremyhahn/go-xkms/pkg/datastore"
 	"github.com/jeremyhahn/go-xkms/pkg/devicereg"
+	"github.com/jeremyhahn/go-xkms/pkg/embeddednode/serviceprincipal"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/escrow"
 	_ "github.com/jeremyhahn/go-xkms/pkg/escrow/kmip" // registers the "kmip" escrow agent factory
@@ -1341,6 +1342,7 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		// appraise), built with the other record stores above, so a
 		// normally started xkmsd serves it.
 		svc.SetAttestationAppraiser(attestationAppraiser)
+		svc.SetTransparencyLog(s.tenantTransparencyLog())
 		// Wire the hardware-attestation trust anchors. Without them,
 		// attestation-gated CSR signing fails closed, so a broken anchor
 		// configuration is fatal at startup rather than silently permissive.
@@ -2754,6 +2756,20 @@ func (s *Server) transparencyLog() tlog.Appender {
 		// as the node's service principal.
 		Context: s.qrdbNode.ServiceContext,
 	})
+}
+
+// tenantTransparencyLog returns the wiring of the transparency log verbs over
+// the logs transparencyLog writes to, or nil when it has none: the verbs then
+// answer xkms.ErrNotConfigured.
+func (s *Server) tenantTransparencyLog() *xkms.TransparencyLogConfig {
+	if s.transparencyLog() == nil {
+		return nil
+	}
+	return &xkms.TransparencyLogConfig{
+		Logs:      s.qrdbClient,
+		Keys:      s.headSignerProvider,
+		Principal: serviceprincipal.Name,
+	}
 }
 
 // initializeCA creates and initializes a Certificate Authority from config.

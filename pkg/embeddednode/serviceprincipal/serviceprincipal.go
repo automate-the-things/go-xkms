@@ -66,6 +66,9 @@ const Name = "xkms"
 //   - vlog:create, vlog:append -- the CA transparency log
 //     (tlog.NodeAppender) also creates its log when missing and appends
 //     each entry.
+//   - vlog:sign_head -- the transparency log verbs sign the current head of
+//     a tenant's log when its stored checkpoint is missing or older than
+//     the tree (pkg/xkms.XKMSService.TransparencyLogHead).
 var grant = []qrdbsdk.Permission{
 	"kv:get",
 	"kv:put",
@@ -89,6 +92,7 @@ var grant = []qrdbsdk.Permission{
 	"vlog:create",
 	"vlog:append",
 	"vlog:get",
+	"vlog:sign_head",
 }
 
 var registerOnce sync.Once

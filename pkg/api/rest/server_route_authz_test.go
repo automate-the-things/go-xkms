@@ -161,6 +161,10 @@ var gatedRoutePermissions = []gatedRoute{
 	{http.MethodGet, "/api/v1/attestation/reference-values/entry?name=golden", "attestation_reference_values", "get"},
 	{http.MethodDelete, "/api/v1/attestation/reference-values/entry?name=golden", "attestation_reference_values", "delete"},
 	{http.MethodPost, "/api/v1/attestation/appraise", "attestation_verifier", "verify"},
+	{http.MethodPost, "/api/v1/transparency-log/external/entries", "transparency_log", "get"},
+	{http.MethodGet, "/api/v1/transparency-log/external/head", "transparency_log", "get"},
+	{http.MethodGet, "/api/v1/transparency-log/external/inclusion-proof?index=0&size=1", "transparency_log", "get"},
+	{http.MethodGet, "/api/v1/transparency-log/external/consistency-proof?size1=1&size2=1", "transparency_log", "get"},
 	{http.MethodPost, "/api/v1/peer-attestation/challenge", "peer_attestation", "challenge"},
 	{http.MethodPost, "/api/v1/peer-attestation/evidence", "peer_attestation", "submit"},
 

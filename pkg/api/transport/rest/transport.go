@@ -35,6 +35,7 @@ import (
 	wire "github.com/jeremyhahn/go-xkms/pkg/api/rest/wire"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
+	"github.com/jeremyhahn/go-xkms/pkg/internal/tlogerr"
 	"github.com/jeremyhahn/go-xkms/pkg/trust/bootstrap"
 )
 
@@ -406,13 +407,16 @@ func parseRESTErrorResponse(statusCode int, respBody []byte) error {
 		Error   string `json:"error"`
 		Message string `json:"message"`
 		Reason  string `json:"reason"`
+		// Details is decoded on its own: a malformed one does not cost the
+		// message.
+		Details json.RawMessage `json:"details"`
 	}
 	if err := json.Unmarshal(respBody, &errResp); err == nil && errResp.Error != "" {
 		cause := &errs.Message{Msg: fmt.Sprintf("server error: %s", errResp.Error)}
 		if errResp.Reason == appraisal.EvidenceRefusedCode {
 			return &appraisal.RemoteEvidenceRefusedError{Cause: cause}
 		}
-		return cause
+		return tlogerr.RestoreJSON(cause, errResp.Reason, errResp.Details)
 	}
 	if err := json.Unmarshal(respBody, &errResp); err == nil && errResp.Message != "" {
 		return &errs.Message{Msg: fmt.Sprintf("server error: %s", errResp.Message)}

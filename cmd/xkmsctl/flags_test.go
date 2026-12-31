@@ -32,6 +32,7 @@ func newFlagReaderTestCmd() *cobra.Command {
 	cmd.Flags().Int64("i64", 64, "")
 	cmd.Flags().Uint("u", 8, "")
 	cmd.Flags().Uint32("u32", 32, "")
+	cmd.Flags().Uint64("u64", 64, "")
 	cmd.Flags().Duration("d", 5*time.Second, "")
 	cmd.Flags().StringSlice("ss", []string{"a", "b"}, "")
 	cmd.Flags().IntSlice("is", []int{1, 2}, "")
@@ -57,6 +58,9 @@ func TestFlagReader_Success(t *testing.T) {
 	}
 	if got := fr.Uint("u"); got != 8 {
 		t.Errorf("Uint: got %d, want 8", got)
+	}
+	if got := fr.Uint64("u64"); got != 64 {
+		t.Errorf("Uint64: got %d, want 64", got)
 	}
 	if got := fr.Uint32("u32"); got != 32 {
 		t.Errorf("Uint32: got %d, want 32", got)
@@ -90,6 +94,7 @@ func TestFlagReader_UnknownFlagRecordsTypedError(t *testing.T) {
 		{"Int64", func(r *flagReader) any { return r.Int64("missing") }, "int64"},
 		{"Uint", func(r *flagReader) any { return r.Uint("missing") }, "uint"},
 		{"Uint32", func(r *flagReader) any { return r.Uint32("missing") }, "uint32"},
+		{"Uint64", func(r *flagReader) any { return r.Uint64("missing") }, "uint64"},
 		{"Duration", func(r *flagReader) any { return r.Duration("missing") }, "duration"},
 		{"StringSlice", func(r *flagReader) any { return r.StringSlice("missing") }, "stringSlice"},
 		{"IntSlice", func(r *flagReader) any { return r.IntSlice("missing") }, "intSlice"},

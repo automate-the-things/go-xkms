@@ -210,6 +210,13 @@ var goldenRPCPermissions = map[string]string{
 	"DeleteAttestationReferenceValues": "attestation_reference_values:delete",
 	"AppraiseAttestationQuote":         "attestation_verifier:verify",
 
+	// The transparency log verbs. The append's gate admits a reader of the
+	// log; the service requires the permission of the entry's kind.
+	"TransparencyLogAppend":           "transparency_log:get",
+	"TransparencyLogHead":             "transparency_log:get",
+	"TransparencyLogInclusionProof":   "transparency_log:get",
+	"TransparencyLogConsistencyProof": "transparency_log:get",
+
 	"PeerAttestationChallenge": "peer_attestation:challenge",
 	"SubmitPeerAttestation":    "peer_attestation:submit",
 	// A tenant's TPM mode and vTPM (system scope only; tenants:set_tpm_mode

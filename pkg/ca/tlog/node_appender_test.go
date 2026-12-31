@@ -45,7 +45,7 @@ func (f *fakeVlog) VlogAppend(ctx context.Context, req *vlogwire.AppendRequest) 
 		return nil, &LogNotFoundError{}
 	}
 	f.appended = append(f.appended, req)
-	return &vlogwire.AppendResult{}, nil
+	return &vlogwire.AppendResult{Count: 1}, nil
 }
 
 type fakeClient struct{ v *fakeVlog }

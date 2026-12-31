@@ -114,8 +114,8 @@ entry is never appended: `sha256` is 64 lower-case hex characters,
 `-`. A refusal is an `*InvalidEntryError` naming the kind and the field,
 wrapping `ErrDigestInvalid`, `ErrSPIFFEIDInvalid`, `ErrReasonEmpty` or
 `ErrEventInvalid`; `AppendEntry` returns it inside an `*AppendError`. The
-verbs that append these kinds, each behind its own permission, come with
-the row's verbs.
+append verb writes these kinds, each behind its own permission: see
+[Verbs](#verbs).
 
 ## Ceremony entries
 
@@ -354,11 +354,101 @@ returns a signer over the CA key, the same `crypto.Signer` that go-qrdb's
 `cakey.Provider` exposes. Today it signs with Ed25519 and ECDSA P-256 keys
 only. The SPEC row asks for every key go-xkms offers.
 
-## Verbs (planned)
+## Verbs
 
-go-xkms will serve four verbs: append an entry, read the signed tree head, get
-an inclusion proof and get a consistency proof. Their new permissions follow
-go-qrdb's built-in role placement.
+Four verbs append to a log, read its signed head, and prove an entry or an
+earlier tree. The service is `pkg/xkms/servicer_tlog.go`.
+
+| Verb | REST and QUIC, under `/api/v1/transparency-log/{log}` | gRPC and Unix | MCP | `xkmsctl transparency-log` |
+|---|---|---|---|---|
+| Append | `POST /entries` | `TransparencyLogAppend` | `xkms_v1_KeystoreService_TransparencyLogAppend` | `append` |
+| Signed head | `GET /head` | `TransparencyLogHead` | `xkms_v1_KeystoreService_TransparencyLogHead` | `head` |
+| Inclusion proof | `GET /inclusion-proof?index=&size=` | `TransparencyLogInclusionProof` | `xkms_v1_KeystoreService_TransparencyLogInclusionProof` | `inclusion-proof` |
+| Consistency proof | `GET /consistency-proof?size1=&size2=` | `TransparencyLogConsistencyProof` | `xkms_v1_KeystoreService_TransparencyLogConsistencyProof` | `consistency-proof` |
+
+The MCP column is the tool name on the embedded node, which derives one tool
+per gRPC method. The xkms MCP server (`pkg/api/mcp`) dispatches the same verbs
+as `transparency.log.append`, `transparency.log.head`,
+`transparency.log.inclusion_proof` and `transparency.log.consistency_proof`,
+and its tools are named after those: `xkms_transparency_log_append` for the
+first ([MCP](../architecture/api.md#mcp)).
+
+The Go SDK's `Client` has the four methods under their gRPC names, and the
+TypeScript SDK has them in `transparencyLog`. The embedded transport serves
+them once `XKMSService.SetTransparencyLog` has wired a log; without one, as in
+a server built without `qrdb_vlog`, they answer `ErrNotConfigured`. The USB
+transport does not serve them.
+
+**Logs.** The verbs reach the logs of the caller's own tenant that
+[Entry kinds](#entry-kinds) and
+[Entry kinds of the layers above](#entry-kinds-of-the-layers-above) name. A
+log exists from its first entry on; before that a read answers not found. The
+certificates of the node's CA are in the system tenant's `issuance` log. The
+`ca-issuance` log is in the CA's own database and the verbs do not reach it.
+
+**Append.** The request gives the entry's `kind`, the `sha256` of its
+document, and an `event` or a `reason` where the kind has one. The answer is
+the log and the entry's index. The kind selects the log. A request that names
+another log is refused, and a REST caller that names none writes `-` for
+`{log}`. The entry's `spiffe_id` is the caller's own and is not a field of the
+request: `user/<username>` for a user account and `svc/<subject>` for any
+other caller, in the caller's tenant. The kinds go-xkms writes itself
+(`cert-issued`, `image-signed`, `revoked`, `ca-ceremony`) are refused.
+
+**Permissions.** The resource is `transparency_log`. Every verb, append
+included, needs `get`. An append also needs the action of its kind:
+
+| Kind | Action |
+|---|---|
+| `external` | `append_external` |
+| `manifest-head` | `append_manifest_head` |
+| `manifest-head-revoked` | `revoke_manifest_head` |
+| `manifest-declaration` | `append_manifest_declaration` |
+| `manifest-declaration-revoked` | `revoke_manifest_declaration` |
+| `validation-registry-revision` | `append_registry_revision` |
+
+A custom role that holds an append action without `get` is therefore refused.
+A server without an authorizer (`auth.enable_rbac: false`) refuses all four
+verbs with permission denied.
+go-qrdb checks the same caller again, so a custom role also needs
+`vlog:append` to append, `vlog:head` to read a head and `vlog:proof` to get a
+proof. The built-in roles are listed in
+[the RBAC page](../rbac/engineering.md).
+
+**Tenants.** `tenant_id` is optional and names the caller's own tenant. Any
+other is answered as not found, for a system-tenant caller too. A service
+principal acting inside a tenant needs a delegation that tenant issued and is
+refused without one (`ErrNoDelegation`).
+
+**Logs.** The head and both proofs answer for `issuance`, `image-signing`,
+`revocation`, `ceremony`, `external`, `manifest` and `validation-registry`. Any
+other name is refused before the node is asked (`tlog.InvalidLogNameError`).
+
+**Signed head.** The answer is the size and root hash of the current tree and
+the checkpoint over them. When the stored checkpoint is missing or older than
+the tree, the log's own key signs the current head first, so a caller who may
+only read still gets a signed head. When that fails the read fails: an
+unsigned or older head is never returned as the current one. An append does
+not depend on it.
+
+**Checking an answer.** The head and the proofs are go-qrdb's, passed on
+unchanged. Neither the SDKs nor `xkmsctl` verify them. Open the checkpoint
+with `pkg/ca/checkpoint` (`sdk/go/checkpoint`) and the log's public key before
+trusting its size and root, then check the proof (RFC 9162) against that root.
+
+**Refusals.** Every transport takes the status of a refusal from
+`pkg/api/apierrors`. An embedded client returns the typed errors
+`sdk/go/transparency_log.go` names. The Go client of a gRPC, Unix-socket, REST
+or QUIC server gets its transport's error with the status and the message, and
+`errors.Is` and `errors.As` match the same types on it. The server sends a
+stable reason (`TRANSPARENCY_LOG_...`) with the error's fields: over gRPC as an
+`ErrorInfo` in the domain `xkms.transparency-log`, over REST as `reason` and
+`details` in the error body. `TransparencyLogTenantError` arrives without its
+fields, and a permission denial without the authorizer's reason. An answer with
+no known reason, or with a malformed field, stays the transport's error only.
+So do a refusal the server's own permission check makes before the verb runs,
+and every refusal over MCP. An unexpected failure is answered with a fixed
+message, and its cause is logged on the server.
 
 go-quicbaas is a planned consumer. It appends its admissions, deployments and
 policy changes to the log.

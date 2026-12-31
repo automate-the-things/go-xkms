@@ -22,6 +22,9 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -62,6 +65,33 @@ func connectToolConn(t *testing.T, srv *mcpserver.MCPServer) *toolConn {
 func TestDerivedToolName(t *testing.T) {
 	assert.Equal(t, "xkms_v1_KeystoreService_GetKey", derivedToolName(pb.KeystoreService_GetKey_FullMethodName))
 	assert.Equal(t, "xkms_v1_KeystoreService_Health", derivedToolName("/xkms.v1.KeystoreService/Health"))
+}
+
+// TestTransparencyLogToolNamesInDocs: each page that documents the
+// transparency log verbs names the tool the node derives for every
+// TransparencyLog RPC, and names no tool that belongs to no RPC.
+func TestTransparencyLogToolNamesInDocs(t *testing.T) {
+	registered := map[string]bool{}
+	var verbs []string
+	for _, method := range pb.KeystoreService_ServiceDesc.Methods {
+		tool := derivedToolName("/" + pb.KeystoreService_ServiceDesc.ServiceName + "/" + method.MethodName)
+		registered[tool] = true
+		if strings.HasPrefix(method.MethodName, "TransparencyLog") {
+			verbs = append(verbs, tool)
+		}
+	}
+	require.Len(t, verbs, 4)
+
+	toolName := regexp.MustCompile(`xkms_v1_KeystoreService_\w+`)
+	for _, page := range []string{"transparency-log/engineering.md", "architecture/api.md"} {
+		doc, err := os.ReadFile(filepath.Join("../../../../docs", page))
+		require.NoError(t, err)
+		named := toolName.FindAllString(string(doc), -1)
+		assert.Subset(t, named, verbs, page)
+		for _, tool := range named {
+			assert.True(t, registered[tool], "%s names %s, which is the tool of no RPC", page, tool)
+		}
+	}
 }
 
 // TestToolConn_CallsTheDerivedToolWithProtojson proves Invoke calls the

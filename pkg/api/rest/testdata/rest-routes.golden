@@ -89,6 +89,9 @@ GET /api/v1/tls/{id} auth=permission perm=certs:read
 GET /api/v1/tpm/policies auth=permission perm=tpm_policy:list
 GET /api/v1/tpm/policies/{name} auth=permission perm=tpm_policy:get
 GET /api/v1/tpm/policies/{name}/objects auth=permission perm=tpm_policy:get
+GET /api/v1/transparency-log/{log}/consistency-proof auth=permission perm=transparency_log:get
+GET /api/v1/transparency-log/{log}/head auth=permission perm=transparency_log:get
+GET /api/v1/transparency-log/{log}/inclusion-proof auth=permission perm=transparency_log:get
 GET /api/v1/trust-roots auth=permission perm=trust_roots:list
 GET /api/v1/trust-roots/{fingerprint} auth=permission perm=trust_roots:get
 GET /api/v1/users/ auth=permission perm=users:list
@@ -225,6 +228,7 @@ POST /api/v1/tpm/policies/{name}/description auth=permission perm=tpm_policy:upd
 POST /api/v1/tpm/policies/{name}/revoke auth=permission perm=tpm_policy:revoke
 POST /api/v1/tpm/policies/{name}/update auth=permission perm=tpm_policy:update
 POST /api/v1/tpm/policies/{name}/verify auth=permission perm=tpm_policy:verify
+POST /api/v1/transparency-log/{log}/entries auth=permission perm=transparency_log:get
 POST /api/v1/trust-roots auth=permission perm=trust_roots:import
 POST /api/v1/trust-roots/{fingerprint}/quarantine auth=permission perm=trust_roots:update
 POST /api/v1/unseal auth=permission perm=keys:decrypt
