@@ -357,8 +357,8 @@ func TestLogAcknowledged_AfterATornFile(t *testing.T) {
 	assert.Equal(t, []string{"account:2"}, actorsOf(t, path))
 }
 
-// replacedDisk is the writer of a log file that change moves or deletes after
-// each write, with another file in its place.
+// replacedDisk is the writer of a log file that change puts another file in
+// place of after each write.
 type replacedDisk struct {
 	*rotatingFile
 	change func(path string) error
@@ -366,42 +366,37 @@ type replacedDisk struct {
 
 func (d *replacedDisk) Write(p []byte) (int, error) {
 	n, err := d.rotatingFile.Write(p)
-	path := d.rotation.Filename
-	return n, errors.Join(err, d.change(path), os.WriteFile(path, nil, 0o600))
+	return n, errors.Join(err, d.change(d.rotation.Filename))
 }
 
 // TestLogAcknowledged_FileReplacedBeforeTheSync: the sync is of the file that
 // took the record, not of the one that has its name by then.
 func TestLogAcknowledged_FileReplacedBeforeTheSync(t *testing.T) {
-	replaced := func(t *testing.T, change func(path string) error) (*FileAuditLogger, *rotatingFile) {
+	replaced := func(t *testing.T, change func(path string) error) (*FileAuditLogger, string) {
 		t.Helper()
-		logger, _ := ackLogger(t, nil)
+		logger, path := ackLogger(t, nil)
 		logger.mu.Lock()
 		defer logger.mu.Unlock()
 		file, ok := logger.writer.(*rotatingFile)
 		require.True(t, ok)
 		logger.writer = &replacedDisk{rotatingFile: file, change: change}
-		return logger, file
+		return logger, path
 	}
 
 	t.Run("renamed", func(t *testing.T) {
-		logger, file := replaced(t, func(path string) error { return os.Rename(path, path+".1") })
+		// A link to itself cannot be opened, so a sync by name would fail.
+		logger, path := replaced(t, func(path string) error {
+			return errors.Join(os.Rename(path, path+".1"), os.Symlink(filepath.Base(path), path))
+		})
 		require.NoError(t, LogAcknowledged(context.Background(), logger, ackEvent("account:1")))
-		assert.Equal(t, []string{"account:1"}, actorsOf(t, file.rotation.Filename+".1"))
-
-		// The descriptor the sync uses is that of the file with the record.
-		synced, err := file.file.Stat()
-		require.NoError(t, err)
-		written, err := os.Stat(file.rotation.Filename + ".1")
-		require.NoError(t, err)
-		assert.True(t, os.SameFile(written, synced))
-		require.NoError(t, file.file.Close())
-		require.ErrorIs(t, file.Sync(), os.ErrClosed)
-		file.file = nil
+		assert.Equal(t, []string{"account:1"}, actorsOf(t, path+".1"))
 	})
 
 	t.Run("deleted", func(t *testing.T) {
-		logger, _ := replaced(t, os.Remove)
+		// The file in its place can be synced and does not hold the record.
+		logger, _ := replaced(t, func(path string) error {
+			return errors.Join(os.Remove(path), os.WriteFile(path, nil, 0o600))
+		})
 		require.Error(t, LogAcknowledged(context.Background(), logger, ackEvent("account:1")))
 	})
 }
