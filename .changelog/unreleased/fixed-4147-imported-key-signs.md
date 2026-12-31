@@ -1,1 +1,2 @@
 - **An RSA key imported into a PKCS#11 token signs.** `Signer` finds the key by its ID and reads its public key from the private object, which is the only one an import creates. (#4147)
+- **A failed query of a PKCS#11 token no longer lets an import bring its AES key to host memory.** An import is refused until the token has said how it takes a wrapped key, and the next call asks again. (#4147)

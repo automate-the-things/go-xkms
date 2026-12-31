@@ -21,6 +21,8 @@
  *                     CKM_RSA_PKCS_OAEP, and refuses a key pair made both for
  *                     data and for keys
  *   keyrole-twosteps  lists CKM_RSA_AES_KEY_WRAP for wrapping alone
+ *   keyrole-bothways  unwraps with CKM_RSA_AES_KEY_WRAP and has everything the
+ *                     target has
  *   keyrole-noway     lists neither CKM_RSA_AES_KEY_WRAP nor
  *                     CKM_AES_KEY_WRAP_PAD, and neither wraps nor unwraps with
  *                     CKM_RSA_PKCS_OAEP
@@ -33,7 +35,11 @@
  *
  * When XKMS_KEYROLE_RECORD names a file, the one step adds a line to it with
  * the parameters it read: the AES key's bits, the hash, the mask function, the
- * source and the length of the source data.
+ * source and the length of the source data. A token labelled keyrole-bothways
+ * adds the line "decrypt" when C_DecryptInit is called with CKM_RSA_PKCS_OAEP.
+ *
+ * When XKMS_KEYROLE_FAIL is "list", "info" or "token", C_GetMechanismList,
+ * C_GetMechanismInfo for CKM_RSA_AES_KEY_WRAP or C_GetTokenInfo fails.
  */
 
 #include <dlfcn.h>
@@ -52,10 +58,18 @@ typedef struct {
 	CK_RSA_PKCS_OAEP_PARAMS_PTR pOAEPParams;
 } RSA_AES_KEY_WRAP_PARAMS;
 
-enum way { AS_TARGET, ONE_STEP, TWO_STEPS, NO_WAY };
+enum way { AS_TARGET, ONE_STEP, TWO_STEPS, BOTH_WAYS, NO_WAY };
 
 static CK_FUNCTION_LIST shim;
 static CK_FUNCTION_LIST_PTR target;
+
+/* Reports whether the test asks the named query to fail. */
+static int fails(const char *query)
+{
+	const char *failing = getenv("XKMS_KEYROLE_FAIL");
+
+	return failing != NULL && strcmp(failing, query) == 0;
+}
 
 static int labelled(const CK_TOKEN_INFO *info, const char *name)
 {
@@ -75,6 +89,8 @@ static enum way way_of_slot(CK_SLOT_ID slotID)
 		return ONE_STEP;
 	if (labelled(&info, "keyrole-twosteps"))
 		return TWO_STEPS;
+	if (labelled(&info, "keyrole-bothways"))
+		return BOTH_WAYS;
 	if (labelled(&info, "keyrole-noway"))
 		return NO_WAY;
 	return AS_TARGET;
@@ -98,7 +114,7 @@ static void pad(CK_UTF8CHAR *field, size_t size, const char *value)
 
 static CK_RV role_GetTokenInfo(CK_SLOT_ID slotID, CK_TOKEN_INFO_PTR pInfo)
 {
-	CK_RV rv = target->C_GetTokenInfo(slotID, pInfo);
+	CK_RV rv = fails("token") ? CKR_DEVICE_ERROR : target->C_GetTokenInfo(slotID, pInfo);
 	int optee;
 
 	if (rv != CKR_OK)
@@ -128,6 +144,8 @@ static CK_RV role_GetMechanismList(CK_SLOT_ID slotID, CK_MECHANISM_TYPE_PTR pMec
 	CK_ULONG room, i;
 	CK_RV rv;
 
+	if (fails("list"))
+		return CKR_DEVICE_ERROR;
 	if (way == AS_TARGET)
 		return target->C_GetMechanismList(slotID, pMechanismList, pulCount);
 	if (pulCount == NULL_PTR)
@@ -158,6 +176,8 @@ static CK_RV role_GetMechanismInfo(CK_SLOT_ID slotID, CK_MECHANISM_TYPE type,
 	enum way way = way_of_slot(slotID);
 	CK_RV rv;
 
+	if (type == CKM_RSA_AES_KEY_WRAP && fails("info"))
+		return CKR_DEVICE_ERROR;
 	if (hidden(way, type))
 		return CKR_MECHANISM_INVALID;
 	if (way != AS_TARGET && type == CKM_RSA_AES_KEY_WRAP) {
@@ -165,7 +185,7 @@ static CK_RV role_GetMechanismInfo(CK_SLOT_ID slotID, CK_MECHANISM_TYPE type,
 			return CKR_ARGUMENTS_BAD;
 		pInfo->ulMinKeySize = 2048;
 		pInfo->ulMaxKeySize = 4096;
-		pInfo->flags = way == ONE_STEP ? KEY_USE_FLAGS : CKF_WRAP;
+		pInfo->flags = way == TWO_STEPS ? CKF_WRAP : KEY_USE_FLAGS;
 		return CKR_OK;
 	}
 	rv = target->C_GetMechanismInfo(slotID, type, pInfo);
@@ -214,6 +234,7 @@ static CK_RV role_GenerateKeyPair(CK_SESSION_HANDLE hSession, CK_MECHANISM_PTR p
 					 ulPrivate, phPublic, phPrivate);
 }
 
+/* Adds a line to the record: the parameters p, or "decrypt" without any. */
 static CK_RV record(const RSA_AES_KEY_WRAP_PARAMS *p)
 {
 	const char *path = getenv("XKMS_KEYROLE_RECORD");
@@ -224,9 +245,12 @@ static CK_RV record(const RSA_AES_KEY_WRAP_PARAMS *p)
 	f = fopen(path, "a");
 	if (f == NULL)
 		return CKR_DEVICE_ERROR;
-	fprintf(f, "bits=%lu hash=%#lx mgf=%lu source=%lu data=%lu\n", p->ulAESKeyBits,
-		p->pOAEPParams->hashAlg, p->pOAEPParams->mgf, p->pOAEPParams->source,
-		p->pOAEPParams->ulSourceDataLen);
+	if (p == NULL)
+		fputs("decrypt\n", f);
+	else
+		fprintf(f, "bits=%lu hash=%#lx mgf=%lu source=%lu data=%lu\n", p->ulAESKeyBits,
+			p->pOAEPParams->hashAlg, p->pOAEPParams->mgf, p->pOAEPParams->source,
+			p->pOAEPParams->ulSourceDataLen);
 	return fclose(f) == 0 ? CKR_OK : CKR_DEVICE_ERROR;
 }
 
@@ -308,6 +332,19 @@ static CK_RV one_step(CK_SESSION_HANDLE hSession, CK_MECHANISM_PTR pMechanism,
 	return rv != CKR_OK ? rv : destroyed;
 }
 
+static CK_RV role_DecryptInit(CK_SESSION_HANDLE hSession, CK_MECHANISM_PTR pMechanism,
+			      CK_OBJECT_HANDLE hKey)
+{
+	if (pMechanism != NULL_PTR && pMechanism->mechanism == CKM_RSA_PKCS_OAEP &&
+	    way_of_session(hSession) == BOTH_WAYS) {
+		CK_RV rv = record(NULL);
+
+		if (rv != CKR_OK)
+			return rv;
+	}
+	return target->C_DecryptInit(hSession, pMechanism, hKey);
+}
+
 static CK_RV role_UnwrapKey(CK_SESSION_HANDLE hSession, CK_MECHANISM_PTR pMechanism,
 			    CK_OBJECT_HANDLE hWrapping, CK_BYTE_PTR pBlob, CK_ULONG ulBlob,
 			    CK_ATTRIBUTE_PTR pTemplate, CK_ULONG ulCount,
@@ -317,7 +354,8 @@ static CK_RV role_UnwrapKey(CK_SESSION_HANDLE hSession, CK_MECHANISM_PTR pMechan
 
 	if (pMechanism == NULL_PTR)
 		return CKR_ARGUMENTS_BAD;
-	if (way == ONE_STEP && pMechanism->mechanism == CKM_RSA_AES_KEY_WRAP)
+	if ((way == ONE_STEP || way == BOTH_WAYS) &&
+	    pMechanism->mechanism == CKM_RSA_AES_KEY_WRAP)
 		return one_step(hSession, pMechanism, hWrapping, pBlob, ulBlob, pTemplate,
 				ulCount, phKey);
 	if (hidden(way, pMechanism->mechanism) ||
@@ -355,6 +393,7 @@ CK_RV C_GetFunctionList(CK_FUNCTION_LIST_PTR_PTR ppFunctionList)
 		shim.C_GetMechanismList = role_GetMechanismList;
 		shim.C_GetMechanismInfo = role_GetMechanismInfo;
 		shim.C_GenerateKeyPair = role_GenerateKeyPair;
+		shim.C_DecryptInit = role_DecryptInit;
 		shim.C_UnwrapKey = role_UnwrapKey;
 	}
 	*ppFunctionList = &shim;

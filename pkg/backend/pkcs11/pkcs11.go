@@ -125,7 +125,7 @@ type Backend struct {
 	supportsAESCBCPad bool
 	supportsAESECB    bool
 	slotModel         pivcert.SlotModel // nil for generic (non-PIV) tokens
-	transport         *keyTransport     // how the token takes and gives wrapped keys; nil until it was asked
+	transport         *keyTransport     // how the token takes and gives wrapped keys; nil until it answered
 	mu                sync.RWMutex
 	types.KeyProvider
 }
@@ -271,7 +271,7 @@ func (u unreadSlots) Refresh() error { return u.err }
 // PKCS#11 is a hardware-backed security module interface.
 // Quantum capabilities (QuantumSigning and KeyEncapsulation) are dynamically
 // detected from the token's mechanism list during initialization. Import and
-// Export follow the token in the same manner, and are true until it was asked.
+// Export follow the token in the same manner, and are true until it answered.
 // SecurityLevel is High - keys are protected by local HSM hardware.
 //
 // It takes b.mu for reading, so the caller must not hold it, and the returned
@@ -324,11 +324,10 @@ func (b *Backend) Capabilities() types.Capabilities {
 
 // probeQuantumMechanisms queries the mechanism list of the token that holds
 // this backend's keys (see keySlotLocked) to detect support for PKCS#11 v3.2
-// post-quantum mechanisms (ML-DSA and ML-KEM), and for the
-// AES cipher-mode mechanisms (CKM_AES_CBC, CKM_AES_CBC_PAD, CKM_AES_ECB) the
-// symmetric encrypter's non-AEAD modes need. Results are stored in
-// supportsMLDSA, supportsMLKEM, supportsAESCBC, supportsAESCBCPad and
-// supportsAESECB, and how the token takes and gives wrapped keys in transport.
+// post-quantum mechanisms (ML-DSA and ML-KEM), and for the AES cipher-mode
+// mechanisms (CKM_AES_CBC, CKM_AES_CBC_PAD, CKM_AES_ECB) the symmetric
+// encrypter's non-AEAD modes need. Results are stored in the supports fields,
+// and how the token takes and gives wrapped keys in transport.
 // This method is safe to call when p11ctx is nil (no-op).
 //
 // mldsaSets receives the ML-DSA parameter sets the token both generates and
@@ -360,8 +359,9 @@ func (b *Backend) probeQuantumMechanisms() {
 	if err != nil {
 		return
 	}
-
-	b.transport = b.probeKeyTransport(slot, mechs)
+	if transport, err := b.probeKeyTransport(slot, mechs); err == nil {
+		b.transport = transport
+	}
 
 	var generatesMLDSA, signsMLDSA bool
 	for _, mech := range mechs {

@@ -106,7 +106,7 @@ func (b *Backend) GetImportParameters(ctx context.Context, attrs *types.KeyAttri
 	default:
 		return nil, &errs.Detail{Err: backend.ErrInvalidAlgorithm, Detail: fmt.Sprintf("%s for PKCS#11", algorithm)}
 	}
-	if err := b.transport.checkImport(attrs, algorithm); err != nil {
+	if err := b.checkImport(attrs, algorithm); err != nil {
 		return nil, err
 	}
 
@@ -269,9 +269,6 @@ func (b *Backend) ImportKey(ctx context.Context, attrs *types.KeyAttributes, wra
 	if !bytes.Equal(wrapped.ImportToken, []byte(wrappingKeyLabel)) {
 		return &errs.Detail{Err: ErrImportTokenMismatch, Detail: wrappingKeyLabel}
 	}
-	if err := b.transport.checkImport(attrs, wrapped.Algorithm); err != nil {
-		return err
-	}
 
 	// Initialize low-level PKCS#11 context if not already done
 	if b.p11ctx == nil {
@@ -287,6 +284,9 @@ func (b *Backend) ImportKey(ctx context.Context, attrs *types.KeyAttributes, wra
 		}
 
 		b.p11ctx = p
+	}
+	if err := b.checkImport(attrs, wrapped.Algorithm); err != nil {
+		return err
 	}
 
 	// Resolve the token slot by configured Slot/TokenLabel. Using slots[0]
@@ -555,7 +555,7 @@ func (b *Backend) importKeyHybrid(session pkcs11.SessionHandle, attrs *types.Key
 		return 0, &errs.Message{Msg: "wrapped key corrupted: insufficient data"}
 	}
 
-	if b.transport.unwrapsInOneStep() {
+	if b.transport.oneStep {
 		mechanism := rsaAESMechanism(oaep)
 		// The mechanism takes the two parts without the length in front: the
 		// size of the wrapping key says where the first one ends.
@@ -1027,7 +1027,7 @@ func (b *Backend) findOneObject(session pkcs11.SessionHandle, template []*pkcs11
 // This is used for import/export operations. The key pair is created using the raw PKCS#11 API
 // with explicit wrap/unwrap attributes, then wrapped in a pkcs11RSASigner.
 func (b *Backend) generateWrappingKeyPair(keyID []byte) (crypto.Signer, error) {
-	signer, err := generateRSAWrappingKeyPair(b.pool, keyID, wrappingKeySize, b.transport.unwrapsInOneStep())
+	signer, err := generateRSAWrappingKeyPair(b.pool, keyID, wrappingKeySize, b.transport.oneStep)
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to generate wrapping key pair", Err: err}
 	}

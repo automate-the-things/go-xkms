@@ -52,51 +52,90 @@ type keyTransport struct {
 }
 
 // probeKeyTransport asks the slot's token about the mechanisms of mechs that
-// carry wrapped keys. The caller holds b.mu for writing.
-func (b *Backend) probeKeyTransport(slot uint, mechs []*pkcs11.Mechanism) *keyTransport {
-	flags := func(mechanism uint) uint {
-		listed := slices.ContainsFunc(mechs, func(m *pkcs11.Mechanism) bool { return m.Mechanism == mechanism })
-		if !listed {
-			return 0
+// carry wrapped keys. A query that fails says nothing about the token, so it
+// fails the probe. The caller holds b.mu for writing.
+func (b *Backend) probeKeyTransport(slot uint, mechs []*pkcs11.Mechanism) (*keyTransport, error) {
+	flags := make(map[uint]uint)
+	for _, mechanism := range []uint{pkcs11.CKM_RSA_PKCS_OAEP, pkcs11.CKM_RSA_AES_KEY_WRAP, pkcs11.CKM_AES_KEY_WRAP_PAD} {
+		if !slices.ContainsFunc(mechs, func(m *pkcs11.Mechanism) bool { return m.Mechanism == mechanism }) {
+			continue
 		}
 		info, err := b.p11ctx.GetMechanismInfo(slot, []*pkcs11.Mechanism{pkcs11.NewMechanism(mechanism, nil)})
 		if err != nil {
-			return 0
+			return nil, &errs.Wrapped{Msg: "failed to query a mechanism that moves keys", Err: err}
 		}
-		return info.Flags
+		flags[mechanism] = info.Flags
+	}
+	rsaPrivateOnly, err := b.unwrapsRSAPrivateOnly(slot)
+	if err != nil {
+		return nil, err
 	}
 
-	oaep := flags(pkcs11.CKM_RSA_PKCS_OAEP)
+	oaep := flags[pkcs11.CKM_RSA_PKCS_OAEP]
 	return &keyTransport{
-		oneStep:    flags(pkcs11.CKM_RSA_AES_KEY_WRAP)&pkcs11.CKF_UNWRAP != 0,
-		twoSteps:   oaep&pkcs11.CKF_DECRYPT != 0 && flags(pkcs11.CKM_AES_KEY_WRAP_PAD)&pkcs11.CKF_UNWRAP != 0,
+		oneStep:    flags[pkcs11.CKM_RSA_AES_KEY_WRAP]&pkcs11.CKF_UNWRAP != 0,
+		twoSteps:   oaep&pkcs11.CKF_DECRYPT != 0 && flags[pkcs11.CKM_AES_KEY_WRAP_PAD]&pkcs11.CKF_UNWRAP != 0,
 		oaepUnwrap: oaep&pkcs11.CKF_UNWRAP != 0,
 		oaepWrap:   oaep&pkcs11.CKF_WRAP != 0,
 
-		rsaPrivateOnly: b.unwrapsRSAPrivateOnly(slot),
+		rsaPrivateOnly: rsaPrivateOnly,
+	}, nil
+}
+
+// importTransport returns how the token takes wrapped keys, which an import
+// has to know before it chooses a way: one of them brings the AES key to host
+// memory. It asks the token again when no probe has succeeded yet. The caller
+// holds b.mu for writing.
+func (b *Backend) importTransport() (*keyTransport, error) {
+	if b.transport != nil {
+		return b.transport, nil
 	}
+	if b.p11ctx == nil {
+		return nil, ErrNotInitialized
+	}
+
+	slot, err := b.keySlotLocked()
+	if err != nil {
+		return nil, err
+	}
+	mechs, err := b.p11ctx.GetMechanismList(slot)
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: "failed to query the token's mechanisms", Err: err}
+	}
+	transport, err := b.probeKeyTransport(slot, mechs)
+	if err != nil {
+		return nil, err
+	}
+	b.transport = transport
+	return transport, nil
 }
 
 // unwrapsRSAPrivateOnly reports whether the slot's token is OP-TEE's, which
 // unwraps a secret key or an RSA private key and answers CKR_GENERAL_ERROR for
 // every other private key. Its mechanism list does not say so, and a failing
-// token returns the same code, so the token is known by its identity. A token
-// that does not answer is taken to have no such limit.
-func (b *Backend) unwrapsRSAPrivateOnly(slot uint) bool {
+// token returns the same code, so the token is known by its identity.
+func (b *Backend) unwrapsRSAPrivateOnly(slot uint) (bool, error) {
 	info, err := b.p11ctx.GetTokenInfo(slot)
-	return err == nil &&
-		strings.TrimSpace(info.ManufacturerID) == opteeManufacturer &&
-		strings.TrimSpace(info.Model) == opteeModel
+	if err != nil {
+		return false, &errs.Wrapped{Msg: "failed to query the token's identity", Err: err}
+	}
+	return strings.TrimSpace(info.ManufacturerID) == opteeManufacturer &&
+		strings.TrimSpace(info.Model) == opteeModel, nil
 }
 
-// unwrapsInOneStep reports whether the token takes the hybrid form with one
-// C_UnwrapKey. A nil keyTransport is a token that was not asked, or did not
-// answer: it is taken to have the two steps, RSA-OAEP and nothing else.
-func (t *keyTransport) unwrapsInOneStep() bool {
-	return t != nil && t.oneStep
+// checkImport refuses an import the token cannot take, and every import while
+// it is not known how the token takes one. The caller holds b.mu for writing.
+func (b *Backend) checkImport(attrs *types.KeyAttributes, algorithm backend.WrappingAlgorithm) error {
+	transport, err := b.importTransport()
+	if err != nil {
+		return err
+	}
+	return transport.checkImport(attrs, algorithm)
 }
 
-// imports reports whether the token takes a key in any form.
+// imports reports whether the token takes a key in any form. A nil
+// keyTransport is a token that was not asked, or did not answer: it is taken to
+// import and to export, until a call finds out.
 func (t *keyTransport) imports() bool {
 	return t == nil || t.oneStep || t.twoSteps || t.oaepUnwrap
 }
@@ -111,10 +150,6 @@ func (t *keyTransport) exports() bool {
 // algorithm, and an algorithm the token has no way to unwrap. An algorithm the
 // backend does not know is left to the caller to refuse.
 func (t *keyTransport) checkImport(attrs *types.KeyAttributes, algorithm backend.WrappingAlgorithm) error {
-	if t == nil {
-		return nil
-	}
-
 	if t.rsaPrivateOnly && isNonRSAPrivateKey(attrs) {
 		return &errs.Detail{
 			Err:    backend.ErrOperationNotSupported,
