@@ -698,3 +698,39 @@ func TestAdoptKey_RecordWithoutSpecReadsTheKey(t *testing.T) {
 		})
 	}
 }
+
+// TestAdoptKey_EmptyDescribeKeyAnswerRefused proves that AdoptKey refuses a
+// DescribeKey answer that names no key with ErrMalformedResponse, for a key
+// found by its alias and for one whose record holds only its ID, and writes no
+// record.
+func TestAdoptKey_EmptyDescribeKeyAnswerRefused(t *testing.T) {
+	ctx := context.Background()
+	const bareRecord = `{"key_id":"00000000-0000-4000-8000-00000000abcd"}`
+	for name, answer := range map[string]*kms.DescribeKeyOutput{
+		"no answer":   nil,
+		"no metadata": {},
+		"no key ID":   {KeyMetadata: &awstypes.KeyMetadata{KeySpec: awstypes.KeySpecEccNistP256}},
+	} {
+		for from, record := range map[string]string{"by alias": "", "by recorded ID": bareRecord} {
+			t.Run(name+", "+from, func(t *testing.T) {
+				b, err := newMLDSABackend(&MockKMSClient{
+					DescribeKeyFunc: func(context.Context, *kms.DescribeKeyInput, ...func(*kms.Options)) (*kms.DescribeKeyOutput, error) {
+						return answer, nil
+					},
+				})
+				require.NoError(t, err)
+				attrs := adoptAttrs("empty")
+				if record != "" {
+					require.NoError(t, storage.SaveKey(ctx, b.config.KeyStorage, attrs.CN, []byte(record)))
+				}
+				before, err := storage.ListKeys(ctx, b.config.KeyStorage)
+				require.NoError(t, err)
+
+				require.ErrorIs(t, b.AdoptKey(ctx, attrs), ErrMalformedResponse)
+				after, err := storage.ListKeys(ctx, b.config.KeyStorage)
+				require.NoError(t, err)
+				assert.Equal(t, before, after)
+			})
+		}
+	}
+}
