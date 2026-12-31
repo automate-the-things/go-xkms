@@ -16,8 +16,15 @@ package clusterca
 import (
 	"context"
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"math/big"
+	"net/url"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -163,4 +170,137 @@ func TestAdoptEnrollment_RefusesAnotherKey(t *testing.T) {
 	require.ErrorAs(t, err, &mismatch)
 	_, _, cached := p.loadCachedIdentity()
 	assert.False(t, cached)
+}
+
+// renewedChain is a node certificate below two intermediates. The upper one was
+// renewed with its key, so its expired and its valid certificate both fit.
+type renewedChain struct {
+	leaf, issuer, expired, renewed, root *x509.Certificate
+}
+
+// newRenewedChain issues a renewedChain for the node of p and the key of signer.
+func newRenewedChain(t *testing.T, p *Provisioner, signer crypto.Signer) renewedChain {
+	t.Helper()
+	newKey := func() *ecdsa.PrivateKey {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		require.NoError(t, err)
+		return key
+	}
+	rootKey, upperKey, issuerKey := newKey(), newKey(), newKey()
+	serial := int64(0)
+	issue := func(cn string, validFor time.Duration, parent *x509.Certificate, pub crypto.PublicKey, key crypto.Signer) *x509.Certificate {
+		serial++
+		template := &x509.Certificate{
+			SerialNumber: big.NewInt(serial), Subject: pkix.Name{CommonName: cn},
+			NotBefore: time.Now().Add(-48 * time.Hour), NotAfter: time.Now().Add(validFor),
+			IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
+		}
+		if cn == "node" {
+			uri, err := url.Parse(p.expectedNodeURI())
+			require.NoError(t, err)
+			template.URIs = []*url.URL{uri}
+			template.IsCA, template.KeyUsage = false, x509.KeyUsageDigitalSignature
+		}
+		if parent == nil {
+			parent = template
+		}
+		der, err := x509.CreateCertificate(rand.Reader, template, parent, pub, key)
+		require.NoError(t, err)
+		cert, err := x509.ParseCertificate(der)
+		require.NoError(t, err)
+		return cert
+	}
+	const valid = 240 * time.Hour
+	var c renewedChain
+	c.root = issue("root", valid, nil, &rootKey.PublicKey, rootKey)
+	c.expired = issue("upper", -time.Hour, c.root, &upperKey.PublicKey, rootKey)
+	c.renewed = issue("upper", valid, c.root, &upperKey.PublicKey, rootKey)
+	c.issuer = issue("issuer", valid, c.renewed, &issuerKey.PublicKey, upperKey)
+	c.leaf = issue("node", valid, c.issuer, signer.Public(), issuerKey)
+	return c
+}
+
+// want is the TLS chain a peer that trusts only the root can verify.
+func (c renewedChain) want() [][]byte {
+	return [][]byte{c.leaf.Raw, c.issuer.Raw, c.renewed.Raw}
+}
+
+// TestAdoptEnrollment_RenewedIntermediate joins with an anchor bundle that still
+// holds the expired certificate of an intermediate whose renewal the enrollment
+// delivers. The node presents and caches the path that verifies.
+func TestAdoptEnrollment_RenewedIntermediate(t *testing.T) {
+	p, signer := joinerWithKey(t)
+	c := newRenewedChain(t, p, signer)
+	anchorPEM := certsToPEM(c.expired, c.root)
+
+	enrolled, err := p.adoptEnrollment(&acmeclient.EnrollmentResult{
+		IDevIDCertificate: c.leaf,
+		Chain:             []*x509.Certificate{c.issuer, c.renewed, c.root},
+	}, anchorPEM, signer)
+	require.NoError(t, err)
+	assert.Equal(t, c.want(), enrolled.Certificate)
+
+	leafChainPEM, cachedAnchorPEM, ok := p.loadCachedIdentity()
+	require.True(t, ok)
+	assert.Equal(t, certsToPEM(c.leaf, c.issuer, c.renewed), leafChainPEM)
+	assert.Equal(t, anchorPEM, cachedAnchorPEM)
+	restarted, err := p.resultFromCache(context.Background(), leafChainPEM, cachedAnchorPEM)
+	require.NoError(t, err)
+	assert.Equal(t, c.want(), restarted.MTLS.Certificate.Certificate)
+}
+
+// TestResultFromCache_RenewedIntermediate starts from a cache that holds both
+// certificates of a renewed intermediate, and presents the valid one.
+func TestResultFromCache_RenewedIntermediate(t *testing.T) {
+	p, signer := joinerWithKey(t)
+	c := newRenewedChain(t, p, signer)
+	for name, cache := range map[string]struct{ chain, anchor []*x509.Certificate }{
+		"both in the anchor bundle": {
+			chain:  []*x509.Certificate{c.leaf, c.issuer},
+			anchor: []*x509.Certificate{c.expired, c.renewed, c.root},
+		},
+		"expired one in the cached chain": {
+			chain:  []*x509.Certificate{c.leaf, c.issuer, c.expired},
+			anchor: []*x509.Certificate{c.renewed, c.root},
+		},
+		"expired one in the anchor bundle": {
+			chain:  []*x509.Certificate{c.leaf, c.issuer, c.renewed},
+			anchor: []*x509.Certificate{c.expired, c.root},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res, err := p.resultFromCache(context.Background(), certsToPEM(cache.chain...), certsToPEM(cache.anchor...))
+			require.NoError(t, err)
+			assert.Equal(t, c.want(), res.MTLS.Certificate.Certificate)
+		})
+	}
+}
+
+// renewedIssuer is a first node's CA whose bundle lists both certificates of a
+// renewed intermediate, the expired one first.
+type renewedIssuer struct {
+	CAIssuer
+	chain renewedChain
+}
+
+func (r renewedIssuer) CABundle() ([]byte, error) {
+	return certsToPEM(r.chain.expired, r.chain.renewed, r.chain.root), nil
+}
+
+func (r renewedIssuer) CACertificate() (*x509.Certificate, error) { return r.chain.issuer, nil }
+
+func (r renewedIssuer) SignCSR(context.Context, []byte, *ca.SignOptions) (*x509.Certificate, error) {
+	return r.chain.leaf, nil
+}
+
+// TestProvisionFirstNode_RenewedIntermediate issues the first node's
+// certificate below a renewed intermediate.
+func TestProvisionFirstNode_RenewedIntermediate(t *testing.T) {
+	p, signer := joinerWithKey(t)
+	c := newRenewedChain(t, p, signer)
+	p.opts.CA, p.opts.CAConfig, p.opts.ClusterCACN = renewedIssuer{chain: c}, nil, ""
+
+	res, err := p.provisionFirstNode(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, c.want(), res.MTLS.Certificate.Certificate)
 }
