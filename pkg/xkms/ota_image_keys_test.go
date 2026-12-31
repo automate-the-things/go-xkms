@@ -146,7 +146,7 @@ func TestRotateOTAImageKey_OldVersionStillVerifies(t *testing.T) {
 
 	keyID, err := OTAImageKeyID("cm4")
 	require.NoError(t, err)
-	for _, sig := range []*transport.SignResponse{v1, v2} {
+	for _, sig := range []*transport.OTAImageSignResponse{v1, v2} {
 		// The generic Verify takes DER; the OTA signature is r || s.
 		resp, err := svc.Verify(ctx, &transport.VerifyRequest{
 			Backend: "software", KeyID: keyID, Data: image, Signature: otaSignatureToDER(t, sig.Signature),
@@ -563,4 +563,61 @@ func TestOTAImageKeys_ExportPublicKey(t *testing.T) {
 	verifier, err := cose.NewVerifier(cose.AlgorithmES256, pub)
 	require.NoError(t, err)
 	assert.NoError(t, verifier.Verify(image, sig.Signature), "the exported key verifies the new version's signature")
+}
+
+// TestCreateOTAImageKey_PairAlgorithmRefused checks that a request for a key
+// pair, by its algorithm or by any one of a pair's fields, is refused before a
+// key is made, rotated or used.
+func TestCreateOTAImageKey_PairAlgorithmRefused(t *testing.T) {
+	ctx := context.Background()
+	requests := map[string]*transport.OTAImageKeyRequest{
+		"algorithm":            {Algorithm: "ES256+HSS-LMS"},
+		"post_quantum_backend": {Algorithm: OTAImageAlgorithmES256, PostQuantumBackend: "pq-store"},
+		"hss_levels":           {Algorithm: OTAImageAlgorithmES256, HSSLevels: 1},
+		"lms_type":             {Algorithm: OTAImageAlgorithmES256, LMSType: "LMS_SHA256_M32_H10"},
+		"lmots_type":           {LMOTSType: "LMOTS_SHA256_N32_W4"},
+	}
+	for name, req := range requests {
+		t.Run(name, func(t *testing.T) {
+			svc := setupDeriveService(t)
+			req.Backend, req.BoardID = "software", "cm4"
+
+			_, err := svc.CreateOTAImageKey(ctx, req)
+			require.ErrorIs(t, err, ErrOTAImageAlgorithm)
+			_, err = svc.ExportOTAImagePublicKey(ctx, otaKey("software", "cm4"))
+			require.ErrorIs(t, err, ErrKeyNotFound, "a refused create makes no key")
+
+			_, err = svc.CreateOTAImageKey(ctx, otaKey("software", "cm4"))
+			require.NoError(t, err)
+			_, err = svc.RotateOTAImageKey(ctx, req)
+			assert.ErrorIs(t, err, ErrOTAImageAlgorithm)
+			_, err = svc.ExportOTAImagePublicKey(ctx, req)
+			assert.ErrorIs(t, err, ErrOTAImageAlgorithm)
+
+			exported, err := svc.ExportOTAImagePublicKey(ctx, otaKey("software", "cm4"))
+			require.NoError(t, err)
+			assert.Equal(t, uint32(1), exported.Version, "a refused rotate makes no version")
+			assert.Equal(t, OTAImageAlgorithmES256, exported.Algorithm)
+			assert.Empty(t, exported.PostQuantumRaw)
+			assert.Empty(t, exported.PostQuantumCOSEKey)
+		})
+	}
+
+	t.Run("post_quantum_data", func(t *testing.T) {
+		svc := setupDeriveService(t)
+		_, err := svc.CreateOTAImageKey(ctx, otaKey("software", "cm4"))
+		require.NoError(t, err)
+		req := &transport.OTAImageSignRequest{
+			Backend: "software", BoardID: "cm4", Data: []byte("image"), PostQuantumData: []byte("image"),
+		}
+		signed, err := svc.SignOTAImage(ctx, req)
+		assert.ErrorIs(t, err, ErrOTAImageAlgorithm)
+		assert.Nil(t, signed, "a pair is never answered with one signature")
+
+		req.PostQuantumData = nil
+		signed, err = svc.SignOTAImage(ctx, req)
+		require.NoError(t, err)
+		assert.Len(t, signed.Signature, 64)
+		assert.Empty(t, signed.PostQuantumSignature)
+	})
 }

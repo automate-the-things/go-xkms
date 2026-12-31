@@ -591,7 +591,7 @@ func (n *noopClient) ExportOTAImagePublicKey(context.Context, *transport.OTAImag
 	return nil, nil
 }
 
-func (n *noopClient) SignOTAImage(context.Context, *transport.OTAImageSignRequest) (*transport.SignResponse, error) {
+func (n *noopClient) SignOTAImage(context.Context, *transport.OTAImageSignRequest) (*transport.OTAImageSignResponse, error) {
 	return nil, nil
 }
 func (n *noopClient) GetImportParameters(context.Context, *transport.GetImportParametersRequest) (*transport.GetImportParametersResponse, error) {

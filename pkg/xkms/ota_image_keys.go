@@ -60,6 +60,11 @@ func otaImageKeyID(req *transport.OTAImageKeyRequest) (string, error) {
 	if req.Algorithm != "" && req.Algorithm != OTAImageAlgorithmES256 {
 		return "", &ErrValidation{Sentinel: ErrOTAImageAlgorithm, Detail: req.Algorithm}
 	}
+	// The fields of a pair ask for a pair, whatever Algorithm says: without
+	// this check the caller would be given a single key and no error.
+	if req.PostQuantumBackend != "" || req.HSSLevels != 0 || req.LMSType != "" || req.LMOTSType != "" {
+		return "", &ErrValidation{Sentinel: ErrOTAImageAlgorithm, Detail: "the request sets the fields of a key pair"}
+	}
 	return OTAImageKeyID(req.BoardID)
 }
 
@@ -99,9 +104,13 @@ func (s *XKMSService) RotateOTAImageKey(ctx context.Context, req *transport.OTAI
 // which the response's KeyVersion names. The signature is the OTA_AUTH
 // encoding of ruling 136: RFC 9053 §2.1 fixed-width r || s, 64 bytes for
 // ES256. Every other signature the service returns stays ASN.1 DER.
-func (s *XKMSService) SignOTAImage(ctx context.Context, req *transport.OTAImageSignRequest) (*transport.SignResponse, error) {
+func (s *XKMSService) SignOTAImage(ctx context.Context, req *transport.OTAImageSignRequest) (*transport.OTAImageSignResponse, error) {
 	if req == nil {
 		return nil, ErrNilConfig
+	}
+	// A pair's request is never answered with one signature of the two.
+	if len(req.PostQuantumData) != 0 {
+		return nil, &ErrValidation{Sentinel: ErrOTAImageAlgorithm, Detail: "the request asks for the signatures of a key pair"}
 	}
 	keyID, err := OTAImageKeyID(req.BoardID)
 	if err != nil {
@@ -121,11 +130,16 @@ func (s *XKMSService) SignOTAImage(ctx context.Context, req *transport.OTAImageS
 	if err != nil {
 		return nil, err
 	}
-	resp.Signature, err = fixedWidthECDSASignature(resp.Signature, pub.Curve)
+	signature, err := fixedWidthECDSASignature(resp.Signature, pub.Curve)
 	if err != nil {
 		return nil, err
 	}
-	return resp, nil
+	return &transport.OTAImageSignResponse{
+		Signature:  signature,
+		Algorithm:  resp.Algorithm,
+		KeyVersion: resp.KeyVersion,
+		Hash:       resp.Hash,
+	}, nil
 }
 
 // requireES256Key refuses a board key whose current version is not an ECDSA
@@ -198,11 +212,12 @@ func (s *XKMSService) ExportOTAImagePublicKey(ctx context.Context, req *transpor
 		return nil, &ErrKeyOperation{Operation: "encode OTA image COSE_Key", KeyID: keyID, Err: err}
 	}
 	return &transport.OTAImagePublicKeyResponse{
-		KeyID:   keyID,
-		BoardID: req.BoardID,
-		Version: version,
-		Raw:     raw,
-		COSEKey: coseKey,
+		KeyID:     keyID,
+		BoardID:   req.BoardID,
+		Version:   version,
+		Raw:       raw,
+		COSEKey:   coseKey,
+		Algorithm: OTAImageAlgorithmES256,
 	}, nil
 }
 

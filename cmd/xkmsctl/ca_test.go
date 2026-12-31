@@ -153,7 +153,7 @@ func (m *mockCAClient) ExportOTAImagePublicKey(_ context.Context, req *client.OT
 	return nil, nil
 }
 
-func (m *mockCAClient) SignOTAImage(_ context.Context, req *client.OTAImageSignRequest) (*client.SignResponse, error) {
+func (m *mockCAClient) SignOTAImage(_ context.Context, req *client.OTAImageSignRequest) (*client.OTAImageSignResponse, error) {
 	return nil, nil
 }
 func (m *mockCAClient) GetImportParameters(_ context.Context, req *client.GetImportParametersRequest) (*client.GetImportParametersResponse, error) {

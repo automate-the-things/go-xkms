@@ -871,7 +871,7 @@ func (m *mockXKMSService) ExportOTAImagePublicKey(ctx context.Context, req *tran
 	return nil, nil
 }
 
-func (m *mockXKMSService) SignOTAImage(ctx context.Context, req *transport.OTAImageSignRequest) (*transport.SignResponse, error) {
+func (m *mockXKMSService) SignOTAImage(ctx context.Context, req *transport.OTAImageSignRequest) (*transport.OTAImageSignResponse, error) {
 	return nil, nil
 }
 

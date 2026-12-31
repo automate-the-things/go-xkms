@@ -169,7 +169,7 @@ func printOTAImagePublicKey(p *Printer, result any) {
 }
 
 func printOTAImageSignature(p *Printer, result any) {
-	resp, ok := result.(*client.SignResponse)
+	resp, ok := result.(*client.OTAImageSignResponse)
 	if !ok {
 		return
 	}

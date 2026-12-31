@@ -22,6 +22,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	xkmsmcp "github.com/jeremyhahn/go-xkms/pkg/api/mcp"
@@ -59,7 +60,7 @@ func newOTAImageMCPServer(t *testing.T) *Transport {
 				Raw: make([]byte, 64), CoseKey: []byte{0xa5},
 			})
 		case "SignOTAImage":
-			return protoResult(&pb.SignResponse{Signature: []byte("sig"), KeyVersion: 2})
+			return protoResult(&pb.OTAImageSignResponse{Signature: []byte("sig"), KeyVersion: 2})
 		}
 		return jsonrpcResponse{ErrorText: "unexpected method " + req.Method, Envelope: qrdbsdk.MCPCodeUnimplemented}
 	})
@@ -128,4 +129,89 @@ func TestOTAImageKey_MCP_InvalidBoard(t *testing.T) {
 			assert.Equal(t, xkmsmcp.ErrCodeInvalidParams, rpcErr.Code)
 		})
 	}
+}
+
+func TestOTAImageKey_MCP_PairFields(t *testing.T) {
+	keyRequests := make(chan *pb.OTAImageKeyRequest, 3)
+	signRequests := make(chan *pb.SignOTAImageRequest, 1)
+	addr, cleanup := startMockServer(t, func(req jsonrpcRequest) jsonrpcResponse {
+		switch req.Method {
+		case "health":
+			return jsonrpcResponse{Result: json.RawMessage(`{"status":"ok"}`)}
+		case "SignOTAImage":
+			var params pb.SignOTAImageRequest
+			if !assert.NoError(t, protoParams(req, &params)) {
+				return jsonrpcResponse{ErrorText: "bad params", Envelope: qrdbsdk.MCPCodeInvalidArgument}
+			}
+			signRequests <- &params
+			return protoResult(&pb.OTAImageSignResponse{
+				Signature: []byte("signature"), Algorithm: "ES256+HSS-LMS", KeyVersion: 7,
+				Hash: "SHA-256", PostQuantumSignature: []byte("post-quantum-signature"),
+			})
+		}
+		var params pb.OTAImageKeyRequest
+		if !assert.NoError(t, protoParams(req, &params)) {
+			return jsonrpcResponse{ErrorText: "bad params", Envelope: qrdbsdk.MCPCodeInvalidArgument}
+		}
+		keyRequests <- &params
+		switch req.Method {
+		case "CreateOTAImageKey":
+			return protoResult(&pb.GenerateKeyResponse{})
+		case "RotateOTAImageKey":
+			return protoResult(&pb.RotateKeyResponse{})
+		case "ExportOTAImagePublicKey":
+			return protoResult(&pb.OTAImagePublicKeyResponse{
+				KeyId: "ota-image-cm4", BoardId: "cm4", Version: 7,
+				Raw: []byte("raw"), CoseKey: []byte("cose-key"), Algorithm: "ES256+HSS-LMS",
+				PostQuantumRaw: []byte("post-quantum-raw"), PostQuantumCoseKey: []byte("post-quantum-cose-key"),
+			})
+		}
+		return jsonrpcResponse{ErrorText: "unexpected method " + req.Method, Envelope: qrdbsdk.MCPCodeUnimplemented}
+	})
+	t.Cleanup(cleanup)
+	tr := connectToMockServer(t, addr)
+	t.Cleanup(func() { assert.NoError(t, tr.Close()) })
+	ctx := context.Background()
+
+	keyReq := &transport.OTAImageKeyRequest{
+		Backend: "software", BoardID: "cm4", Algorithm: "ES256+HSS-LMS",
+		PostQuantumBackend: "pq-store", HSSLevels: 3,
+		LMSType: "LMS_SHA256_M32_H10", LMOTSType: "LMOTS_SHA256_N32_W4",
+	}
+	_, err := tr.CreateOTAImageKey(ctx, keyReq)
+	require.NoError(t, err)
+	_, err = tr.RotateOTAImageKey(ctx, keyReq)
+	require.NoError(t, err)
+	exported, err := tr.ExportOTAImagePublicKey(ctx, keyReq)
+	require.NoError(t, err)
+	assert.Equal(t, &transport.OTAImagePublicKeyResponse{
+		KeyID: "ota-image-cm4", BoardID: "cm4", Version: 7,
+		Raw: []byte("raw"), COSEKey: []byte("cose-key"), Algorithm: "ES256+HSS-LMS",
+		PostQuantumRaw: []byte("post-quantum-raw"), PostQuantumCOSEKey: []byte("post-quantum-cose-key"),
+	}, exported)
+	signed, err := tr.SignOTAImage(ctx, &transport.OTAImageSignRequest{
+		Backend: "software", BoardID: "cm4", Data: []byte("classical-digest"),
+		DataIsDigest: true, PostQuantumData: []byte("post-quantum-data"),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, &transport.OTAImageSignResponse{
+		Signature: []byte("signature"), Algorithm: "ES256+HSS-LMS", KeyVersion: 7,
+		Hash: "SHA-256", PostQuantumSignature: []byte("post-quantum-signature"),
+	}, signed)
+
+	require.Len(t, keyRequests, 3)
+	for range 3 {
+		got := <-keyRequests
+		assert.True(t, proto.Equal(&pb.OTAImageKeyRequest{
+			Backend: "software", BoardId: "cm4", Algorithm: "ES256+HSS-LMS",
+			PostQuantumBackend: "pq-store", HssLevels: 3,
+			LmsType: "LMS_SHA256_M32_H10", LmotsType: "LMOTS_SHA256_N32_W4",
+		}, got), "server got %v", got)
+	}
+	require.Len(t, signRequests, 1)
+	got := <-signRequests
+	assert.True(t, proto.Equal(&pb.SignOTAImageRequest{
+		Backend: "software", BoardId: "cm4", Data: []byte("classical-digest"),
+		DataIsDigest: true, PostQuantumData: []byte("post-quantum-data"),
+	}, got), "server got %v", got)
 }

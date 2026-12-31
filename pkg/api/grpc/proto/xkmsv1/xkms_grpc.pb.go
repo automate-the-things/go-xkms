@@ -301,7 +301,7 @@ type KeystoreServiceClient interface {
 	ExportOTAImagePublicKey(ctx context.Context, in *OTAImageKeyRequest, opts ...grpc.CallOption) (*OTAImagePublicKeyResponse, error)
 	// SignOTAImage signs an OTA image with the current version of its board's
 	// key.
-	SignOTAImage(ctx context.Context, in *SignOTAImageRequest, opts ...grpc.CallOption) (*SignResponse, error)
+	SignOTAImage(ctx context.Context, in *SignOTAImageRequest, opts ...grpc.CallOption) (*OTAImageSignResponse, error)
 	// PairDevice pairs a device into the caller's tenant device registry. The
 	// service stamps when and by whom it was paired.
 	PairDevice(ctx context.Context, in *PairDeviceRequest, opts ...grpc.CallOption) (*PairDeviceResponse, error)
@@ -986,9 +986,9 @@ func (c *keystoreServiceClient) ExportOTAImagePublicKey(ctx context.Context, in 
 	return out, nil
 }
 
-func (c *keystoreServiceClient) SignOTAImage(ctx context.Context, in *SignOTAImageRequest, opts ...grpc.CallOption) (*SignResponse, error) {
+func (c *keystoreServiceClient) SignOTAImage(ctx context.Context, in *SignOTAImageRequest, opts ...grpc.CallOption) (*OTAImageSignResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(SignResponse)
+	out := new(OTAImageSignResponse)
 	err := c.cc.Invoke(ctx, KeystoreService_SignOTAImage_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
@@ -3283,7 +3283,7 @@ type KeystoreServiceServer interface {
 	ExportOTAImagePublicKey(context.Context, *OTAImageKeyRequest) (*OTAImagePublicKeyResponse, error)
 	// SignOTAImage signs an OTA image with the current version of its board's
 	// key.
-	SignOTAImage(context.Context, *SignOTAImageRequest) (*SignResponse, error)
+	SignOTAImage(context.Context, *SignOTAImageRequest) (*OTAImageSignResponse, error)
 	// PairDevice pairs a device into the caller's tenant device registry. The
 	// service stamps when and by whom it was paired.
 	PairDevice(context.Context, *PairDeviceRequest) (*PairDeviceResponse, error)
@@ -3877,7 +3877,7 @@ func (UnimplementedKeystoreServiceServer) RotateOTAImageKey(context.Context, *OT
 func (UnimplementedKeystoreServiceServer) ExportOTAImagePublicKey(context.Context, *OTAImageKeyRequest) (*OTAImagePublicKeyResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ExportOTAImagePublicKey not implemented")
 }
-func (UnimplementedKeystoreServiceServer) SignOTAImage(context.Context, *SignOTAImageRequest) (*SignResponse, error) {
+func (UnimplementedKeystoreServiceServer) SignOTAImage(context.Context, *SignOTAImageRequest) (*OTAImageSignResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method SignOTAImage not implemented")
 }
 func (UnimplementedKeystoreServiceServer) PairDevice(context.Context, *PairDeviceRequest) (*PairDeviceResponse, error) {

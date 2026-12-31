@@ -94,12 +94,12 @@ func (m *mockOTAImageClient) ExportOTAImagePublicKey(_ context.Context, req *cli
 	}, nil
 }
 
-func (m *mockOTAImageClient) SignOTAImage(_ context.Context, req *client.OTAImageSignRequest) (*client.SignResponse, error) {
+func (m *mockOTAImageClient) SignOTAImage(_ context.Context, req *client.OTAImageSignRequest) (*client.OTAImageSignResponse, error) {
 	m.signReq = req
 	if err := m.validate(req.BoardID, ""); err != nil {
 		return nil, err
 	}
-	return &client.SignResponse{Signature: []byte("sig"), KeyVersion: 2}, nil
+	return &client.OTAImageSignResponse{Signature: []byte("sig"), KeyVersion: 2}, nil
 }
 
 // runOTAImageCmd runs cmd against mock and returns its stdout, stderr and

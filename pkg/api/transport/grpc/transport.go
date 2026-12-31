@@ -722,6 +722,19 @@ func (t *Transport) RotateKey(ctx context.Context, req *transport.RotateKeyReque
 	}, nil
 }
 
+// otaImageKeyRequest returns the wire form of req.
+func otaImageKeyRequest(req *transport.OTAImageKeyRequest) *pb.OTAImageKeyRequest {
+	return &pb.OTAImageKeyRequest{
+		BoardId:            req.BoardID,
+		Backend:            req.Backend,
+		Algorithm:          req.Algorithm,
+		PostQuantumBackend: req.PostQuantumBackend,
+		HssLevels:          req.HSSLevels,
+		LmsType:            req.LMSType,
+		LmotsType:          req.LMOTSType,
+	}
+}
+
 // CreateOTAImageKey creates the ES256 OTA image-signing key of one
 // trusted-firmware board.
 func (t *Transport) CreateOTAImageKey(ctx context.Context, req *transport.OTAImageKeyRequest) (*transport.GenerateKeyResponse, error) {
@@ -729,11 +742,7 @@ func (t *Transport) CreateOTAImageKey(ctx context.Context, req *transport.OTAIma
 		return nil, ErrNotConnected
 	}
 
-	resp, err := t.client.CreateOTAImageKey(ctx, &pb.OTAImageKeyRequest{
-		BoardId:   req.BoardID,
-		Backend:   req.Backend,
-		Algorithm: req.Algorithm,
-	})
+	resp, err := t.client.CreateOTAImageKey(ctx, otaImageKeyRequest(req))
 	if err != nil {
 		return nil, err
 	}
@@ -752,11 +761,7 @@ func (t *Transport) RotateOTAImageKey(ctx context.Context, req *transport.OTAIma
 		return nil, ErrNotConnected
 	}
 
-	resp, err := t.client.RotateOTAImageKey(ctx, &pb.OTAImageKeyRequest{
-		BoardId:   req.BoardID,
-		Backend:   req.Backend,
-		Algorithm: req.Algorithm,
-	})
+	resp, err := t.client.RotateOTAImageKey(ctx, otaImageKeyRequest(req))
 	if err != nil {
 		return nil, err
 	}
@@ -779,45 +784,47 @@ func (t *Transport) ExportOTAImagePublicKey(ctx context.Context, req *transport.
 		return nil, ErrNotConnected
 	}
 
-	resp, err := t.client.ExportOTAImagePublicKey(ctx, &pb.OTAImageKeyRequest{
-		BoardId:   req.BoardID,
-		Backend:   req.Backend,
-		Algorithm: req.Algorithm,
-	})
+	resp, err := t.client.ExportOTAImagePublicKey(ctx, otaImageKeyRequest(req))
 	if err != nil {
 		return nil, err
 	}
 
 	return &transport.OTAImagePublicKeyResponse{
-		KeyID:   resp.KeyId,
-		BoardID: resp.BoardId,
-		Version: resp.Version,
-		Raw:     resp.Raw,
-		COSEKey: resp.CoseKey,
+		KeyID:              resp.KeyId,
+		BoardID:            resp.BoardId,
+		Version:            resp.Version,
+		Raw:                resp.Raw,
+		COSEKey:            resp.CoseKey,
+		Algorithm:          resp.Algorithm,
+		PostQuantumRaw:     resp.PostQuantumRaw,
+		PostQuantumCOSEKey: resp.PostQuantumCoseKey,
 	}, nil
 }
 
 // SignOTAImage signs an OTA image with the current version of its board's
 // key, which the response's KeyVersion names.
-func (t *Transport) SignOTAImage(ctx context.Context, req *transport.OTAImageSignRequest) (*transport.SignResponse, error) {
+func (t *Transport) SignOTAImage(ctx context.Context, req *transport.OTAImageSignRequest) (*transport.OTAImageSignResponse, error) {
 	if t.client == nil {
 		return nil, ErrNotConnected
 	}
 
 	resp, err := t.client.SignOTAImage(ctx, &pb.SignOTAImageRequest{
-		BoardId:      req.BoardID,
-		Backend:      req.Backend,
-		Data:         req.Data,
-		DataIsDigest: req.DataIsDigest,
+		BoardId:         req.BoardID,
+		Backend:         req.Backend,
+		Data:            req.Data,
+		DataIsDigest:    req.DataIsDigest,
+		PostQuantumData: req.PostQuantumData,
 	})
 	if err != nil {
 		return nil, err
 	}
 
-	return &transport.SignResponse{
-		Signature:  resp.Signature,
-		KeyVersion: resp.KeyVersion,
-		Hash:       resp.Hash,
+	return &transport.OTAImageSignResponse{
+		Signature:            resp.Signature,
+		Algorithm:            resp.Algorithm,
+		KeyVersion:           resp.KeyVersion,
+		Hash:                 resp.Hash,
+		PostQuantumSignature: resp.PostQuantumSignature,
 	}, nil
 }
 

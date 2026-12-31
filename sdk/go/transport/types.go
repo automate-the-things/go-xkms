@@ -47,6 +47,7 @@ type RotateKeyResponse = pkgtransport.RotateKeyResponse
 type OTAImageKeyRequest = pkgtransport.OTAImageKeyRequest
 type OTAImagePublicKeyResponse = pkgtransport.OTAImagePublicKeyResponse
 type OTAImageSignRequest = pkgtransport.OTAImageSignRequest
+type OTAImageSignResponse = pkgtransport.OTAImageSignResponse
 type GetImportParametersRequest = pkgtransport.GetImportParametersRequest
 type GetImportParametersResponse = pkgtransport.GetImportParametersResponse
 type CopyKeyRequest = pkgtransport.CopyKeyRequest
