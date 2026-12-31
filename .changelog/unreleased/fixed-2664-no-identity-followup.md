@@ -1,0 +1,4 @@
+- **BREAKING** xkms: `RotateAllDueKeys` needs a system-tenant caller. A call with no identity is refused with `auth.ErrUnauthenticated` and a tenant caller is refused, and no key is rotated (#2664)
+- rest: the SSH key, known-hosts and authorized-keys lists answer a request with no identity `401` before the SSH client is called, whatever records or scope filter the request meets (#2664)
+- grpc: `GetCABundle` answers a call with no identity `Unauthenticated` before a CA bundle source is selected, so a raw bundle provider serves no such call (#2664)
+- acme: the tenant admin routes answer a request with a user but no identity `401` instead of the missing-tenant `404` (#2664)

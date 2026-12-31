@@ -15,7 +15,6 @@ package grpc
 
 import (
 	"bytes"
-	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
@@ -217,7 +216,7 @@ func TestServiceSetGetCABundler(t *testing.T) {
 func TestGetCABundle_NoBundlerConfigured(t *testing.T) {
 	service := NewService(nil, nil, nil)
 
-	_, err := service.GetCABundle(context.Background(), &pb.GetCABundleRequest{})
+	_, err := service.GetCABundle(systemCallerCtx(), &pb.GetCABundleRequest{})
 	if err == nil {
 		t.Fatal("Expected error when bundler not configured")
 	}
@@ -243,7 +242,7 @@ func TestGetCABundle_EmptyBundle(t *testing.T) {
 	service := NewService(nil, nil, nil)
 	service.SetCABundler(mockBundler)
 
-	_, err := service.GetCABundle(context.Background(), &pb.GetCABundleRequest{})
+	_, err := service.GetCABundle(systemCallerCtx(), &pb.GetCABundleRequest{})
 	if err == nil {
 		t.Fatal("Expected error when bundle is empty")
 	}
@@ -270,7 +269,7 @@ func TestGetCABundle_BundlerError(t *testing.T) {
 	service := NewService(nil, nil, nil)
 	service.SetCABundler(mockBundler)
 
-	_, err := service.GetCABundle(context.Background(), &pb.GetCABundleRequest{})
+	_, err := service.GetCABundle(systemCallerCtx(), &pb.GetCABundleRequest{})
 	if err == nil {
 		t.Fatal("Expected error when bundler returns error")
 	}
@@ -297,7 +296,7 @@ func TestGetCABundle_Success(t *testing.T) {
 	service := NewService(nil, nil, nil)
 	service.SetCABundler(mockBundler)
 
-	resp, err := service.GetCABundle(context.Background(), &pb.GetCABundleRequest{})
+	resp, err := service.GetCABundle(systemCallerCtx(), &pb.GetCABundleRequest{})
 	if err != nil {
 		t.Fatalf("GetCABundle failed: %v", err)
 	}
@@ -335,7 +334,7 @@ func TestGetCABundle_MultipleCertificates(t *testing.T) {
 	service := NewService(nil, nil, nil)
 	service.SetCABundler(mockBundler)
 
-	resp, err := service.GetCABundle(context.Background(), &pb.GetCABundleRequest{})
+	resp, err := service.GetCABundle(systemCallerCtx(), &pb.GetCABundleRequest{})
 	if err != nil {
 		t.Fatalf("GetCABundle failed: %v", err)
 	}
@@ -390,7 +389,7 @@ func TestGetCABundle_WithStoreTypeFilter(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			resp, err := service.GetCABundle(context.Background(), &pb.GetCABundleRequest{
+			resp, err := service.GetCABundle(systemCallerCtx(), &pb.GetCABundleRequest{
 				StoreType: tc.storeType,
 			})
 			if err != nil {
@@ -444,7 +443,7 @@ func TestGetCABundle_WithAlgorithmFilter(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			resp, err := service.GetCABundle(context.Background(), &pb.GetCABundleRequest{
+			resp, err := service.GetCABundle(systemCallerCtx(), &pb.GetCABundleRequest{
 				Algorithm: tc.algorithm,
 			})
 			if err != nil {
@@ -471,7 +470,7 @@ func TestGetCABundle_FilterNoMatch(t *testing.T) {
 	service.SetCABundler(mockBundler)
 
 	t.Run("unknown store type returns empty", func(t *testing.T) {
-		_, err := service.GetCABundle(context.Background(), &pb.GetCABundleRequest{
+		_, err := service.GetCABundle(systemCallerCtx(), &pb.GetCABundleRequest{
 			StoreType: "unknown-type",
 		})
 		if err == nil {
@@ -488,7 +487,7 @@ func TestGetCABundle_FilterNoMatch(t *testing.T) {
 	})
 
 	t.Run("unknown algorithm returns empty", func(t *testing.T) {
-		_, err := service.GetCABundle(context.Background(), &pb.GetCABundleRequest{
+		_, err := service.GetCABundle(systemCallerCtx(), &pb.GetCABundleRequest{
 			Algorithm: "unknown-algo",
 		})
 		if err == nil {
@@ -506,7 +505,7 @@ func TestGetCABundle_FilterNoMatch(t *testing.T) {
 
 	t.Run("filter for non-existent algorithm returns empty", func(t *testing.T) {
 		// rootCA is RSA, filter for Ed25519
-		_, err := service.GetCABundle(context.Background(), &pb.GetCABundleRequest{
+		_, err := service.GetCABundle(systemCallerCtx(), &pb.GetCABundleRequest{
 			Algorithm: "Ed25519",
 		})
 		if err == nil {
@@ -540,7 +539,7 @@ func TestGetCABundle_CombinedFilters(t *testing.T) {
 	service.SetCABundler(mockBundler)
 
 	t.Run("filter root + RSA returns RSA root", func(t *testing.T) {
-		resp, err := service.GetCABundle(context.Background(), &pb.GetCABundleRequest{
+		resp, err := service.GetCABundle(systemCallerCtx(), &pb.GetCABundleRequest{
 			StoreType: "root",
 			Algorithm: "RSA",
 		})
@@ -554,7 +553,7 @@ func TestGetCABundle_CombinedFilters(t *testing.T) {
 	})
 
 	t.Run("filter intermediate + ECDSA returns ECDSA intermediate", func(t *testing.T) {
-		resp, err := service.GetCABundle(context.Background(), &pb.GetCABundleRequest{
+		resp, err := service.GetCABundle(systemCallerCtx(), &pb.GetCABundleRequest{
 			StoreType: "intermediate",
 			Algorithm: "ECDSA",
 		})
@@ -569,7 +568,7 @@ func TestGetCABundle_CombinedFilters(t *testing.T) {
 
 	t.Run("conflicting filters return empty", func(t *testing.T) {
 		// Root is RSA, not ECDSA
-		_, err := service.GetCABundle(context.Background(), &pb.GetCABundleRequest{
+		_, err := service.GetCABundle(systemCallerCtx(), &pb.GetCABundleRequest{
 			StoreType: "root",
 			Algorithm: "ECDSA",
 		})

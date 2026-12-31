@@ -80,10 +80,10 @@ func (h *TenantHandlers) RegisterAuthorizedRoutes(router *mux.Router, authMiddle
 }
 
 // checkTenantAccess enforces the tenant binding for a request addressing
-// tenantID, before its body is read. It answers 401 when no caller is
-// authenticated, and a caller that may not address tenantID gets exactly the
-// response a missing tenant gets (writeTenantNotFound, the go-xkms#1112
-// convention). It reports whether the handler may proceed.
+// tenantID, before its body is read. It answers 401 when the request
+// carries no user or no identity, and a caller that may not address tenantID
+// gets exactly the response a missing tenant gets (writeTenantNotFound, the
+// go-xkms#1112 convention). It reports whether the handler may proceed.
 //
 // The service applies the same binding (admitTenant) for every
 // transport. Checking here as well answers a refused request before body
@@ -96,6 +96,10 @@ func (h *TenantHandlers) checkTenantAccess(w http.ResponseWriter, r *http.Reques
 		return false
 	}
 	if err := admitTenant(r.Context(), op, tenantID); err != nil {
+		if errors.Is(err, auth.ErrUnauthenticated) {
+			writeProblem(w, http.StatusUnauthorized, problemUnauthorized, "Authentication required")
+			return false
+		}
 		h.logger.Warn("cross-tenant access refused",
 			slog.String("op", op),
 			slog.String("user_id", user.UserID),

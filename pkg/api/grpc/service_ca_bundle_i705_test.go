@@ -57,7 +57,7 @@ func TestServiceGetCABundle_ServicerAdapterPath(t *testing.T) {
 	svc := newTestService()
 	svc.SetCA(&mockGRPCCABundleServicer{bundlePEM: bundlePEM})
 
-	resp, err := svc.GetCABundle(context.Background(), &pb.GetCABundleRequest{})
+	resp, err := svc.GetCABundle(systemCallerCtx(), &pb.GetCABundleRequest{})
 	require.NoError(t, err)
 	assert.Equal(t, bundlePEM, resp.BundlePem)
 	require.Len(t, resp.Certificates, 1)
@@ -68,7 +68,7 @@ func TestServiceGetCABundle_ServicerAdapterPropagatesError(t *testing.T) {
 	svc := newTestService()
 	svc.SetCA(&mockGRPCCABundleServicer{err: errors.New("ca unavailable")})
 
-	_, err := svc.GetCABundle(context.Background(), &pb.GetCABundleRequest{})
+	_, err := svc.GetCABundle(systemCallerCtx(), &pb.GetCABundleRequest{})
 	require.Error(t, err)
 }
 
@@ -90,9 +90,53 @@ func TestServiceGetCABundle_ServicerAdapterStatus(t *testing.T) {
 			svc := newTestService()
 			svc.SetCA(&mockGRPCCABundleServicer{err: tt.err})
 
-			_, err := svc.GetCABundle(context.Background(), &pb.GetCABundleRequest{})
+			_, err := svc.GetCABundle(systemCallerCtx(), &pb.GetCABundleRequest{})
 			assert.Equal(t, tt.code, status.Code(err))
 			assert.Equal(t, tt.message, status.Convert(err).Message())
 		})
 	}
+}
+
+// countingCABundler is a raw bundle provider that counts the calls it gets.
+type countingCABundler struct {
+	mockCABundler
+	calls int
+}
+
+func (c *countingCABundler) CABundle() ([]byte, error) {
+	c.calls++
+	return c.mockCABundler.CABundle()
+}
+
+// TestServiceGetCABundle_NoIdentityRefusedFirst is #2664: a call with no
+// caller identity is answered Unauthenticated before a bundle source is
+// selected, so neither a raw provider nor a missing one changes the answer.
+func TestServiceGetCABundle_NoIdentityRefusedFirst(t *testing.T) {
+	requireRefused := func(t *testing.T, svc *Service) {
+		t.Helper()
+		resp, err := svc.GetCABundle(context.Background(), &pb.GetCABundleRequest{})
+		assert.Nil(t, resp)
+		assert.Equal(t, codes.Unauthenticated, status.Code(err))
+		assert.Equal(t, ErrAuthenticationRequired.Error(), status.Convert(err).Message())
+	}
+
+	t.Run("raw provider", func(t *testing.T) {
+		cert, _ := createTestRootCACert(t)
+		provider := &countingCABundler{mockCABundler: mockCABundler{
+			bundle: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}),
+		}}
+		svc := newTestService()
+		svc.SetCABundler(provider)
+
+		requireRefused(t, svc)
+		assert.Zero(t, provider.calls, "the provider must not be called without an identity")
+
+		_, err := svc.GetCABundle(systemCallerCtx(), &pb.GetCABundleRequest{})
+		require.NoError(t, err)
+		assert.Equal(t, 1, provider.calls, "control: a caller with an identity reaches the provider")
+	})
+
+	t.Run("no provider", func(t *testing.T) {
+		requireRefused(t, newTestService())
+	})
 }
