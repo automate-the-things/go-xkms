@@ -251,14 +251,19 @@ func TestVerify_SignatureInvalidKeepsItsMeaning(t *testing.T) {
 	parsed.R.FillBytes(signature[:32])
 	parsed.S.FillBytes(signature[32:])
 
+	id, err := b.resolveKeyID(attrs)
+	require.NoError(t, err)
+	valueIsPoint(t)
+	value, handle := pointOf(t, b, id)
+
 	mechanism := pkcs11.NewMechanism(pkcs11.CKM_ECDSA, nil)
 	pub := &pkcs11QuantumPublicKey{
-		pool: b.pool,
-		handle: findSingleObject(t, b, openIntrospectionSession(t, b), []*pkcs11.Attribute{
-			pkcs11.NewAttribute(pkcs11.CKA_CLASS, pkcs11.CKO_PUBLIC_KEY),
-		}),
+		pool:      b.pool,
+		handle:    handle,
+		label:     string(id),
 		algorithm: "ECDSA",
 		family:    &quantumFamily{operation: pkcs11.CKM_ECDSA, signs: true},
+		value:     value,
 	}
 	require.NoError(t, verifyQuantum(pub, digest[:], signature))
 
@@ -275,7 +280,12 @@ func TestVerify_SignatureInvalidKeepsItsMeaning(t *testing.T) {
 	require.NotErrorIs(t, err, ErrCiphertextRejected)
 	require.NotErrorIs(t, err, types.ErrSealedDataAuthentication)
 
-	pub.handle = 0
+	// The check finds the key by its name, so the token is given handle 0 here.
+	prev := ctxVerifyInit
+	ctxVerifyInit = func(ctx *pkcs11.Ctx, session pkcs11.SessionHandle, mech []*pkcs11.Mechanism, _ pkcs11.ObjectHandle) error {
+		return prev(ctx, session, mech, 0)
+	}
+	t.Cleanup(func() { ctxVerifyInit = prev })
 	err = verifyQuantum(pub, digest[:], signature)
 	require.Error(t, err)
 	require.NotErrorIs(t, err, backend.ErrSignatureInvalid, "a refused key handle says nothing about the signature")
