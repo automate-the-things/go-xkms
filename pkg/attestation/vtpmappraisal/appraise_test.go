@@ -486,16 +486,51 @@ func TestAppraise_StoredRootNeedsARegisteredFormat(t *testing.T) {
 	}
 }
 
-// A registry without a TPM format appraises no vTPM quote, and the refusal
-// reaches the caller as the quote appraiser's own error. The registered format
-// is of another class and declares both roots, so the host steps pass.
-func TestAppraise_NoTPMFormatRefusalReachesTheCaller(t *testing.T) {
+// The host's certificates are TPM evidence: an ek-root that only a format of
+// another class, or a TPM log, declares anchors no host EK certificate, though
+// the tenant stored the root.
+func TestAppraise_AnotherClassAnchorsNoHostEK(t *testing.T) {
+	ek, ak := string(appraisal.EndorsementEKRoot), string(appraisal.EndorsementAKRoot)
+	produced := map[string]claims.Class{"key_origin": claims.ClassVerified}
+	for _, tt := range []struct {
+		name  string
+		other format.Entry
+	}{
+		{"another class", format.Entry{Name: "test-tee", Class: "test-tee", RootPurposes: []string{ek}, Claims: produced, Verifier: appraisesNothing}},
+		{"the launch log", appraisal.LaunchLogEntry()},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			w := newWorld(t)
+			reg := format.NewRegistry()
+			for _, e := range []format.Entry{
+				{Name: "test-tpm", Class: appraisal.PlatformClassTPM, RootPurposes: []string{ak}, Claims: produced, Verifier: appraisesNothing},
+				tt.other,
+			} {
+				if err := reg.Register(e); err != nil {
+					t.Fatalf("register: %v", err)
+				}
+			}
+			quotes, err := appraisal.NewAppraiser(w.store, appraisal.WithFormats(reg))
+			if err != nil {
+				t.Fatalf("appraiser: %v", err)
+			}
+			w.app.Quotes = quotes
+			w.refused(ErrHostEKRefused)
+		})
+	}
+}
+
+// A registry without a TPM format anchors no host certificate, so the host
+// steps refuse. The registered format is of another class and declares both
+// roots.
+func TestAppraise_NoTPMFormatAnchorsNoHost(t *testing.T) {
 	w := newWorld(t)
 	reg := format.NewRegistry()
 	if err := reg.Register(format.Entry{
 		Name: "tpm-like-tee", Class: "test-tee",
 		RootPurposes: []string{string(appraisal.EndorsementAKRoot), string(appraisal.EndorsementEKRoot)},
 		Claims:       map[string]claims.Class{"key_origin": claims.ClassVerified},
+		Verifier:     appraisesNothing,
 	}); err != nil {
 		t.Fatalf("register: %v", err)
 	}
@@ -504,14 +539,7 @@ func TestAppraise_NoTPMFormatRefusalReachesTheCaller(t *testing.T) {
 		t.Fatalf("appraiser: %v", err)
 	}
 	w.app.Quotes = quotes
-	r, err := w.appraise()
-	if r != nil || !errors.Is(err, ErrVMQuoteRefused) || !errors.Is(err, format.ErrUnknownFormat) {
-		t.Fatalf("result %+v, err = %v, want ErrVMQuoteRefused over ErrUnknownFormat", r, err)
-	}
-	var refusal *format.Error
-	if !errors.As(err, &refusal) || refusal.Format != appraisal.PlatformClassTPM {
-		t.Fatalf("err = %v, want a *format.Error naming %q", err, appraisal.PlatformClassTPM)
-	}
+	w.refused(ErrHostEKRefused)
 }
 
 func TestAppraise_AffirmsInApprovedNames(t *testing.T) {

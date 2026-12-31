@@ -532,11 +532,12 @@ func passed(checks []appraisal.AppraisalCheck, name string) bool {
 }
 
 // anchors is a pool of the tenant's endorsements of kind, less the
-// certificates withdrawn holds. It is empty for a kind no format registered
-// with the quote appraiser uses: a stored endorsement of it anchors nothing.
+// certificates withdrawn holds. It is empty for a kind that no format of TPM
+// evidence registered with the quote appraiser uses, by the rule the quote
+// itself is anchored by: a stored endorsement of it anchors nothing.
 func (a *Appraiser) anchors(ctx context.Context, tenant string, kind appraisal.EndorsementKind, withdrawn map[string]struct{}) (*x509.CertPool, error) {
 	pool := x509.NewCertPool()
-	if formats := a.Quotes.Formats(); formats != nil && !slices.Contains(formats.RootPurposes(), string(kind)) {
+	if formats := a.Quotes.Formats(); formats != nil && !slices.Contains(formats.RootPurposes(appraisal.PlatformClassTPM), string(kind)) {
 		return pool, nil
 	}
 	list, err := a.Quotes.ListEndorsements(ctx, tenant, &appraisal.ListEndorsementsRequest{Kind: kind})
