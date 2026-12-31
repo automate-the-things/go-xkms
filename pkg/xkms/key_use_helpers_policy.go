@@ -16,6 +16,7 @@ package xkms
 import (
 	"context"
 	"crypto"
+	"crypto/ed25519"
 	"crypto/rsa"
 	"crypto/x509"
 	"fmt"
@@ -56,6 +57,26 @@ func helperSignatureRequest(attrs *types.KeyAttributes, hash crypto.Hash, pss *r
 	return r
 }
 
+// handleSignatureRequest names what a Signer handle does with a key of attrs
+// under opts, for the policies to judge. The handle is given a digest: options
+// that name no hash say nothing of how it was made, so a raw RSA or ECDSA
+// signature has no name, whatever the digest's length.
+func handleSignatureRequest(attrs *types.KeyAttributes, opts crypto.SignerOpts) signatureRequest {
+	hash := messageOpts(opts).HashFunc()
+	r := signatureRequest{hash: hash.String()}
+	switch o := opts.(type) {
+	case *rsa.PSSOptions:
+		if attrs.KeyAlgorithm == x509.RSA {
+			r.padding = signaturePaddingPSS
+		}
+	case *ed25519.Options:
+		r.variant = o.Context != ""
+	}
+	// Go's Ed25519 signers take a named hash as a request for Ed25519ph.
+	r.variant = r.variant || hash != 0
+	return r
+}
+
 // keySignaturesGoverned reports whether a policy of the caller lists the
 // key-service-signature use.
 func (s *XKMSService) keySignaturesGoverned(ctx context.Context) (bool, error) {
@@ -82,6 +103,11 @@ type judgedHelperSigner struct {
 // judgeHelperSigner asks the policies about a signature by the key version
 // attrs name, a version other than the key's current one included.
 func judgeHelperSigner(ctx context.Context, b Backend, attrs *types.KeyAttributes, opts *SignOptions) (judgedHelperSigner, error) {
+	return judgeSigner(ctx, b, attrs, helperSignatureRequest(attrs, opts.Hash, opts.PSSOptions))
+}
+
+// judgeSigner is judgeHelperSigner for the signature r names.
+func judgeSigner(ctx context.Context, b Backend, attrs *types.KeyAttributes, r signatureRequest) (judgedHelperSigner, error) {
 	svc, err := Get()
 	if err != nil {
 		return judgedHelperSigner{}, err
@@ -98,7 +124,7 @@ func judgeHelperSigner(ctx context.Context, b Backend, attrs *types.KeyAttribute
 		record:  keyversion.Implicit(attrs.CN, attrs.Backend),
 		present: map[uint32]*types.KeyAttributes{1: attrs},
 	}
-	judged, err := svc.permitSignature(ctx, k, helperSignatureRequest(attrs, opts.Hash, opts.PSSOptions))
+	judged, err := svc.permitSignature(ctx, k, r)
 	if err != nil {
 		return judgedHelperSigner{}, err
 	}

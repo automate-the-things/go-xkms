@@ -114,7 +114,7 @@ type gatedSigner struct{ gatedKeyHandle }
 // decision, before the use is charged: a handle whose key changed spends
 // none of the replacement key's allowance.
 func (s gatedSigner) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
-	return s.sign(uint64(len(digest)), func(signer crypto.Signer) ([]byte, error) {
+	return s.sign(uint64(len(digest)), opts, func(signer crypto.Signer) ([]byte, error) {
 		return signer.Sign(rand, digest, opts)
 	})
 }
@@ -129,7 +129,7 @@ func (s gatedSigner) SignMessage(rand io.Reader, msg []byte, opts crypto.SignerO
 	if h := opts.HashFunc(); h.Available() {
 		charge = uint64(h.Size())
 	}
-	return s.sign(charge, func(signer crypto.Signer) ([]byte, error) {
+	return s.sign(charge, opts, func(signer crypto.Signer) ([]byte, error) {
 		return crypto.SignMessage(signer, rand, msg, opts)
 	})
 }
@@ -144,16 +144,22 @@ func messageOpts(opts crypto.SignerOpts) crypto.SignerOpts {
 }
 
 // sign runs signWith on the handle's checked backend signer as one gated use
-// that charges size bytes.
-func (s gatedSigner) sign(size uint64, signWith func(crypto.Signer) ([]byte, error)) ([]byte, error) {
+// that charges size bytes. The key-service-signature policies are asked about
+// the signature opts name, and the signer they judged is the one that signs.
+func (s gatedSigner) sign(size uint64, opts crypto.SignerOpts, signWith func(crypto.Signer) ([]byte, error)) ([]byte, error) {
 	var (
 		checked crypto.Signer
 		sig     []byte
 	)
 	check := func(b Backend, attrs *types.KeyAttributes) error {
-		signer, err := b.Signer(s.ctx, s.versionAttrs(attrs))
+		attrs = s.versionAttrs(attrs)
+		judged, err := judgeSigner(s.ctx, b, attrs, handleSignatureRequest(attrs, opts))
 		if err != nil {
-			return &ErrCryptoOperation{Operation: "signer", Err: err}
+			return err
+		}
+		signer, err := judged.open(s.ctx, b, attrs)
+		if err != nil {
+			return err
 		}
 		if !s.samePublic(signer.Public()) {
 			return errKeyHandleKeyChanged

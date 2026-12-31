@@ -324,6 +324,56 @@ func TestEnforce_PhoneMLDSA(t *testing.T) {
 	})
 }
 
+// TestEnforce_PhoneMLDSA_SignerHandles: a signer handle asks the crypto policy
+// at each use, so one obtained before the policy changed follows it. A
+// signature it refuses is not asked of the phone and is one denial event.
+func TestEnforce_PhoneMLDSA_SignerHandles(t *testing.T) {
+	ctx := context.Background()
+	msg := []byte("d")
+	for name, open := range map[string]func() (crypto.Signer, error){
+		"SignerByID": func() (crypto.Signer, error) { return xkms.SignerByID(ctx, ":signing:ml-dsa-65:pq") },
+		"Signer": func() (crypto.Signer, error) {
+			return xkms.Signer(ctx, phoneMLDSAAttrs("pq", types.QuantumAlgorithmMLDSA65))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, device, provider := mldsaPhoneConfig(t, pairingproto.AlgorithmMLDSA65)
+			rec := &audittest.Recorder{}
+			cfg.KeyUseAudit = rec
+			xkms.Reset()
+			t.Cleanup(xkms.Reset)
+			require.NoError(t, xkms.Initialize(cfg))
+			svc, err := xkms.Get()
+			require.NoError(t, err)
+			_, err = provider.GenerateKey(ctx, phoneMLDSAAttrs("pq", types.QuantumAlgorithmMLDSA65))
+			require.NoError(t, err)
+			signer, err := open()
+			require.NoError(t, err)
+
+			setKeySignaturePolicy(t, svc, []cryptoagility.Name{cryptoagility.Name(types.QuantumAlgorithmMLDSA65)})
+			sig, err := signer.Sign(nil, msg, crypto.Hash(0))
+			require.NoError(t, err)
+			require.NoError(t, mldsa.Verify(device.keys["pq"].priv.PublicKey(), msg, sig, nil))
+
+			setKeySignaturePolicy(t, svc, []cryptoagility.Name{cryptoagility.Name(types.QuantumAlgorithmMLDSA87)})
+			for use, sign := range map[string]func() ([]byte, error){
+				"Sign":        func() ([]byte, error) { return signer.Sign(nil, msg, crypto.Hash(0)) },
+				"SignMessage": func() ([]byte, error) { return crypto.SignMessage(signer, nil, msg, crypto.Hash(0)) },
+			} {
+				signs, events := device.signs, len(rec.Events())
+				sig, err := sign()
+				require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm, use)
+				assert.Nil(t, sig, use)
+				assert.Equal(t, signs, device.signs, "%s: the phone is not asked to sign", use)
+				recorded := rec.Events()
+				require.Len(t, recorded, events+1, "%s: the refusal is one event", use)
+				assert.Equal(t, audit.OutcomeDeny, recorded[events].Outcome, use)
+				assert.Equal(t, xkms.KeyUseReasonPolicyDenied, recorded[events].Details["reason"], use)
+			}
+		})
+	}
+}
+
 // TestEnforce_PhoneMLDSA_KeyIDHelpers: the package-level Sign and Verify ask
 // the crypto policy about a phone's ML-DSA key too. A signature it refuses is
 // not asked of the phone or saved, and is recorded as a denial, never as a use.

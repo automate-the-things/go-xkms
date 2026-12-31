@@ -16,6 +16,7 @@ package xkms
 import (
 	"context"
 	"crypto"
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/rsa"
 	"errors"
@@ -250,6 +251,89 @@ func TestJudgedHelperSigner_RefusesAnotherVersion(t *testing.T) {
 	require.NoError(t, err)
 	_, err = judged.open(ctx, b, v2)
 	require.ErrorIs(t, err, keyversion.ErrVersionConflict)
+}
+
+// TestEnforce_HandlesNameTheirScheme: a signer handle is judged by the scheme
+// its options name. Options that name no hash name no RSA or ECDSA scheme,
+// even over a digest of SHA-256's length. A refused use charges nothing.
+func TestEnforce_HandlesNameTheirScheme(t *testing.T) {
+	e := newAdmissionPolicyEnforcer(t)
+	ctx := context.Background()
+	genKey(t, e.svc, "", "ec", "ecdsa", 0)
+	genKey(t, e.svc, "", "rsa", "rsa", 2048)
+	genKey(t, e.svc, "", "ed", "ed25519", 0)
+	every := map[string]cryptoagility.Name{
+		"ec":  cryptoagility.Name(types.SigECDSAWithSHA256),
+		"rsa": cryptoagility.Name(rsaSignatureNames[crypto.SHA256]),
+		"pss": cryptoagility.Name(rsaPSSSignatureNames[crypto.SHA256]),
+		"ed":  cryptoagility.Name(types.SigEd25519),
+	}
+	pss := &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash, Hash: crypto.SHA256}
+	for _, tc := range []struct {
+		name, key string
+		opts      crypto.SignerOpts
+		// scheme is the entry of every that names the signature, "" for none.
+		scheme string
+	}{
+		{"ECDSA SHA-256", "ec", crypto.SHA256, "ec"},
+		{"ECDSA raw", "ec", crypto.Hash(0), ""},
+		{"ECDSA no options", "ec", nil, ""},
+		{"RSA SHA-256", "rsa", crypto.SHA256, "rsa"},
+		{"RSA raw", "rsa", crypto.Hash(0), ""},
+		{"RSA-PSS SHA-256", "rsa", pss, "pss"},
+		{"RSA-PSS no hash", "rsa", &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash}, ""},
+		{"Ed25519", "ed", crypto.Hash(0), "ed"},
+		{"Ed25519ctx", "ed", &ed25519.Options{Context: "c"}, ""},
+		{"Ed25519ph", "ed", &ed25519.Options{Hash: crypto.SHA512}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			signer, err := Signer(ctx, versionAttrs(t, e.svc, tc.key, 1))
+			require.NoError(t, err)
+			digest := make([]byte, crypto.SHA256.Size())
+			var all, others []string
+			for scheme, name := range every {
+				all = append(all, string(name))
+				if scheme != tc.scheme {
+					others = append(others, string(name))
+				}
+			}
+			if tc.scheme != "" {
+				e.operator(t, cryptoagility.UseKeyServiceSignature, all)
+				_, err = signer.Sign(rand.Reader, digest, tc.opts)
+				require.NoError(t, err)
+			}
+			e.operator(t, cryptoagility.UseKeyServiceSignature, others)
+			rec := &audittest.Recorder{}
+			e.svc.SetKeyUseAuditLogger(rec)
+			usage := keyUsageOf(t, e.svc, tc.key)
+			sig, err := signer.Sign(rand.Reader, digest, tc.opts)
+			require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
+			assert.Nil(t, sig)
+			requirePolicyDenials(t, rec, tc.key, "1", 1)
+			assert.Equal(t, usage, keyUsageOf(t, e.svc, tc.key), "a refused use charges nothing")
+		})
+	}
+}
+
+// TestEnforce_HandleSignsWithTheSignerJudged: the backend is asked for one
+// signer in a use, the one the policy judged.
+func TestEnforce_HandleSignsWithTheSignerJudged(t *testing.T) {
+	e := newPolicyEnforcer(t)
+	ctx := context.Background()
+	genKey(t, e.svc, "", "ec", "ecdsa", 0)
+	genKey(t, e.svc, "", "rsa", "rsa", 2048)
+	signer, err := Signer(ctx, versionAttrs(t, e.svc, "ec", 1))
+	require.NoError(t, err)
+	e.operator(t, cryptoagility.UseKeyServiceSignature, []string{string(types.SigECDSAWithSHA256)})
+	swap := &signerSwapBackend{
+		Backend: e.svc.backends["software"], cn: versionAttrs(t, e.svc, "ec", 1).CN, other: versionAttrs(t, e.svc, "rsa", 1), from: 2,
+	}
+	h, ok := signer.(gatedSigner)
+	require.True(t, ok)
+	h.b = swap
+	_, err = h.Sign(rand.Reader, make([]byte, crypto.SHA256.Size()), crypto.SHA256)
+	require.NoError(t, err)
+	assert.Equal(t, 1, swap.calls)
 }
 
 // TestEnforce_HelpersNameTheirScheme: the request the policy judges names the
