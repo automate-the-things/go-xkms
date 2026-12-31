@@ -64,9 +64,9 @@ func InNamespace(name string) bool {
 // list like flat names).
 const InternalPrefix = "xkms-internal."
 
-// Internal reports whether name lies in the reserved internal namespace.
+// Internal reports whether name lies in a namespace reserved for the server.
 func Internal(name string) bool {
-	return strings.HasPrefix(strings.TrimSpace(name), InternalPrefix)
+	return hasAnyPrefix(strings.TrimSpace(name), InternalPrefix, backendPrefix)
 }
 
 // validStrategies maps all supported strategy names to true for O(1) validation.
@@ -197,29 +197,29 @@ func NewNodeBacked(ctx context.Context, node qrdbsdk.ServiceCredentialServicer) 
 }
 
 // nodeCredentials adapts the node's service-layer credential API to
-// credentialStore.
+// credentialStore, under the record names recordName gives.
 type nodeCredentials struct {
 	svc qrdbsdk.ServiceCredentialServicer
 }
 
 func (n nodeCredentials) StoreCredential(ctx context.Context, name string, value []byte) error {
-	return n.svc.CredentialStore(ctx, name, value)
+	return n.svc.CredentialStore(ctx, recordName(name), value)
 }
 
 func (n nodeCredentials) RetrieveCredentialBuffer(ctx context.Context, name string) (*secure.Buffer, error) {
-	return n.svc.CredentialRetrieveBuffer(ctx, name)
+	return n.svc.CredentialRetrieveBuffer(ctx, recordName(name))
 }
 
 func (n nodeCredentials) SubmitCredential(ctx context.Context, name string, value []byte) error {
-	return n.svc.CredentialSubmit(ctx, name, value)
+	return n.svc.CredentialSubmit(ctx, recordName(name), value)
 }
 
 func (n nodeCredentials) DeleteCredential(ctx context.Context, name string) error {
-	return n.svc.CredentialDelete(ctx, name)
+	return n.svc.CredentialDelete(ctx, recordName(name))
 }
 
 func (n nodeCredentials) ListCredentials(ctx context.Context) ([]string, error) {
-	return n.svc.CredentialList(ctx)
+	return serverNames(n.svc.CredentialList(ctx))
 }
 
 // StoreCredential seals a named credential using the configured strategy.
@@ -387,4 +387,42 @@ func validateInput(name string, value []byte) error {
 		return ErrEmptyCredentialValue
 	}
 	return nil
+}
+
+// backendPrefix starts the record name of a backend credential in the node's
+// system store, which also holds the platform's secrets: the credential
+// <name> is the record xkms-backend.<name>. The configuration, the CLI and
+// the API use <name>.
+const backendPrefix = "xkms-backend."
+
+// recordName is the node's record name of the server's credential name. A
+// name under InternalPrefix is kept as it is.
+func recordName(name string) string {
+	if strings.HasPrefix(name, InternalPrefix) {
+		return name
+	}
+	return backendPrefix + name
+}
+
+// serverNames turns the node's record names back into the server's
+// credential names and drops the records that are not the server's. It takes
+// the results of the node's list call.
+func serverNames(records []string, err error) ([]string, error) {
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(records))
+	for _, record := range records {
+		if name, ok := strings.CutPrefix(record, backendPrefix); ok {
+			names = append(names, name)
+		} else if strings.HasPrefix(record, InternalPrefix) {
+			names = append(names, record)
+		}
+	}
+	return names, nil
+}
+
+// hasAnyPrefix reports whether name starts with one of prefixes.
+func hasAnyPrefix(name string, prefixes ...string) bool {
+	return slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(name, p) })
 }

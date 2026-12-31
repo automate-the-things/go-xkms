@@ -20,6 +20,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/apimodule"
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
+	credentialspkg "github.com/jeremyhahn/go-xkms/pkg/server/credentials"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -350,10 +351,18 @@ func TestStartHostNode_PassesThePeerAttestationGate(t *testing.T) {
 // credential store needs.
 func startSecretsNode(t *testing.T) *HostNode {
 	t.Helper()
+	return startSecretsNodeWith(t, config.CredentialsConfig{})
+}
+
+// startSecretsNodeWith is startSecretsNode with the given backend credential
+// configuration.
+func startSecretsNodeWith(t *testing.T, creds config.CredentialsConfig) *HostNode {
+	t.Helper()
 	xkms.Reset()
 	t.Cleanup(xkms.Reset)
 	cfg := qrdbBarrierConfig(t)
 	cfg.Barrier = config.BarrierConfig{Enabled: true, Strategy: "none"}
+	cfg.Credentials = creds
 	hn, err := StartHostNode(HostNodeConfig{Config: cfg})
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, hn.Server.Shutdown()) })
@@ -404,6 +413,128 @@ func TestHostNodeSecrets_NilOnARemoteDatastore(t *testing.T) {
 	assert.Nil(t, hn.Secrets())
 }
 
+// everySecretsPermission is a system-tenant caller with every credentials:*
+// permission: what it is refused, the boundary refuses and not the authorizer.
+func everySecretsPermission(t *testing.T) context.Context {
+	t.Helper()
+	return qrdbsdk.WithIdentity(qrdbsdk.ContextWithTenant(context.Background(), qrdbsdk.SystemTenantID),
+		e2eServicePrincipal(t, "secrets-all", qrdbsdk.SystemTenantID, []string{
+			string(qrdbsdk.PermissionCredentialsSubmit), string(qrdbsdk.PermissionCredentialsStrategy),
+			string(qrdbsdk.PermissionCredentialsList), string(qrdbsdk.PermissionCredentialsDelete),
+			string(qrdbsdk.PermissionCredentialsRotate), string(qrdbsdk.PermissionCredentialsGCExpired),
+			string(qrdbsdk.PermissionCredentialsRetrieveVersion), string(qrdbsdk.PermissionCredentialsListVersions),
+			string(qrdbsdk.PermissionCredentialsStore), string(qrdbsdk.PermissionCredentialsRetrieve),
+		}))
+}
+
+// secretsCallNaming builds the arguments of a method of HostNode.Secrets()
+// after its context, with name wherever the method takes one. named is false
+// when it takes none.
+func secretsCallNaming(t *testing.T, m reflect.Method, name string) (args []reflect.Value, named bool) {
+	t.Helper()
+	for i := 1; i < m.Type.NumIn(); i++ {
+		in := m.Type.In(i)
+		switch {
+		case in.Kind() == reflect.String:
+			args, named = append(args, reflect.ValueOf(name).Convert(in)), true
+		case in == reflect.TypeFor[[]byte]():
+			args = append(args, reflect.ValueOf([]byte("overwritten")))
+		case in.Kind() == reflect.Pointer && in.Elem().Kind() == reflect.Struct:
+			req := reflect.New(in.Elem())
+			if field := req.Elem().FieldByName("Name"); field.IsValid() {
+				field.SetString(name)
+				named = true
+			}
+			args = append(args, req)
+		default:
+			t.Fatalf("%s takes a %s: teach this test to fill it", m.Name, in)
+		}
+	}
+	return args, named
+}
+
+// TestHostNodeSecrets_RefusesTheServersRecords calls every method of the
+// host's client with the names of the server's own records. It walks the
+// methods by reflection, so one that go-qrdb adds is held to the boundary
+// too.
+func TestHostNodeSecrets_RefusesTheServersRecords(t *testing.T) {
+	hn := startSecretsNodeWith(t, config.CredentialsConfig{SealStrategy: credentialspkg.StrategyBarrier})
+	secrets := hn.Secrets()
+	require.NotNil(t, secrets)
+	ctx := everySecretsPermission(t)
+
+	const pin = "pkcs11-user-pin"
+	journal := backendPINCustodyJournal(pin)
+	backend := hn.Server.CredentialService()
+	require.NoError(t, backend.StoreCredential(context.Background(), pin, []byte("1234")))
+	require.NoError(t, backend.StoreCredential(context.Background(), journal, []byte("sealed")))
+
+	// The records rest in the store the host's client works on.
+	records, err := hn.Node.Services().Credential.CredentialList(ctx)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{"xkms-backend." + pin, journal}, records)
+
+	// The methods that take no name; the lists have tests of their own.
+	nameless := map[string]bool{"CredentialStrategy": true, "CredentialList": true, "CredentialMigrationConflicts": true}
+	client := reflect.TypeOf((*HostNode).Secrets).Out(0)
+	require.NotZero(t, client.NumMethod())
+	for i := range client.NumMethod() {
+		// A method of an interface type has no receiver among its inputs.
+		m := client.Method(i)
+		for _, name := range []string{"xkms-backend." + pin, journal, " xkms-backend." + pin} {
+			args, named := secretsCallNaming(t, m, name)
+			if !named {
+				assert.True(t, nameless[m.Name], "%s takes no name: check what it answers and list it here", m.Name)
+				continue
+			}
+			out := reflect.ValueOf(secrets).MethodByName(m.Name).Call(append([]reflect.Value{reflect.ValueOf(ctx)}, args...))
+			err, _ := out[len(out)-1].Interface().(error)
+			assert.ErrorIs(t, err, credentialspkg.ErrReservedCredentialName, "%s(%q)", m.Name, name)
+		}
+	}
+
+	// The credential's bare name is a secret of the host's own, and a path
+	// that would lead to the record is only a name.
+	require.NoError(t, secrets.CredentialStore(ctx, pin, []byte("the host's")))
+	_, err = secrets.CredentialRetrieveBuffer(ctx, "x/../xkms-backend."+pin)
+	var notFound *xkmssdk.SecretsKeyNotFoundError
+	assert.ErrorAs(t, err, &notFound)
+
+	for name, want := range map[string]string{pin: "1234", journal: "sealed"} {
+		value, err := backend.RetrieveCredentialBuffer(context.Background(), name)
+		require.NoError(t, err, name)
+		defer value.Destroy()
+		same, err := value.EqualBytes([]byte(want))
+		require.NoError(t, err)
+		assert.True(t, same, "the server still reads its own %s unchanged", name)
+	}
+
+	list, err := secrets.CredentialList(ctx, &xkmssdk.SecretsListRequest{})
+	require.NoError(t, err)
+	assert.Equal(t, []string{pin}, list.Names, "the host's list holds the host's secret only")
+}
+
+// conflictingSecrets is a client whose store has migration conflicts.
+type conflictingSecrets struct {
+	xkmssdk.SecretsClient
+	names []string
+}
+
+func (c conflictingSecrets) CredentialMigrationConflicts(context.Context) (*xkmssdk.SecretsMigrationConflictsResponse, error) {
+	resp := &xkmssdk.SecretsMigrationConflictsResponse{}
+	for _, name := range c.names {
+		resp.Conflicts = append(resp.Conflicts, xkmssdk.SecretsMigrationConflict{Name: name, Value: true})
+	}
+	return resp, nil
+}
+
+func TestHostSecrets_MigrationConflictsLeaveOutTheServersRecords(t *testing.T) {
+	h := hostSecrets{secrets: conflictingSecrets{names: []string{"db-password", "xkms-backend.pin", "xkms-internal.journal"}}}
+	resp, err := h.CredentialMigrationConflicts(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, []xkmssdk.SecretsMigrationConflict{{Name: "db-password", Value: true}}, resp.Conflicts)
+}
+
 func TestHostNodeSecrets_TenantFromTheCallersIdentity(t *testing.T) {
 	hn := startSecretsNode(t)
 	secrets := hn.Secrets()
@@ -423,6 +554,15 @@ func TestHostNodeSecrets_TenantFromTheCallersIdentity(t *testing.T) {
 	_, err = secrets.CredentialRetrieveBuffer(qrdbsdk.ContextWithTenant(callerB, "tenant-a"), "db-password")
 	var denied *qrdbsdk.PermissionDeniedError
 	require.ErrorAs(t, err, &denied)
+
+	// An identity of tenant-a may do what its permissions say and no more:
+	// this one writes to the store and does not read from it.
+	writerA := qrdbsdk.WithIdentity(qrdbsdk.ContextWithTenant(context.Background(), "tenant-a"),
+		e2eServicePrincipal(t, "secrets-writer", "tenant-a", []string{string(qrdbsdk.PermissionCredentialsStore)}))
+	require.NoError(t, secrets.CredentialStore(writerA, "api-token", []byte("token")))
+	denied = nil
+	_, err = secrets.CredentialRetrieveBuffer(writerA, "api-token")
+	require.ErrorAs(t, err, &denied, "the tenant matches, the retrieve permission is missing")
 
 	value, err := secrets.CredentialRetrieveBuffer(callerA, "db-password")
 	require.NoError(t, err)
