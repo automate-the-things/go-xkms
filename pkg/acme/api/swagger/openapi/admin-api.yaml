@@ -2135,6 +2135,14 @@ components:
           type: boolean
           description: Whether enroll-01 challenge is enabled
           example: true
+        waive_endorse_evidence:
+          type: boolean
+          default: false
+          description: >-
+            Whether the tenant's accounts may complete endorse-01 without
+            hardware evidence. Changing it needs
+            acme_endorsements:waive_evidence.
+          example: false
 
     TenantCAStatusInfo:
       type: object
