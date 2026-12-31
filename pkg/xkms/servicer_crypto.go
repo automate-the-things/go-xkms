@@ -1256,26 +1256,38 @@ func verifyWith(b Backend, attrs *types.KeyAttributes, pubKey crypto.PublicKey, 
 //
 // A backend that verifies decides, also for a key whose public half it
 // exports: a token may refuse verification with the key, and that refusal has
-// to be reported. Only with a backend that has no Verify is the signature
-// checked here, against the public key its signer returned.
+// to be reported. With a backend that has no Verify the signature is checked
+// here, against the public key its signer returned.
 func verifyMLDSA(b Backend, attrs *types.KeyAttributes, pubKey crypto.PublicKey, message, signature []byte) (*transport.VerifyResponse, error) {
 	if _, ok := b.KeyProvider().(backendVerifier); ok {
 		return verifyInBackend(b, attrs, pubKey, message, signature)
 	}
-	var mpk *mldsa.PublicKey
-	switch pub := pubKey.(type) {
-	case *mldsa.PublicKey:
-		mpk = pub
-	case mldsaPublicKey:
-		var err error
-		if mpk, err = pub.MLDSA(); err != nil {
-			return nil, &ErrOperationWrap{Sentinel: ErrVerificationFailed, Detail: "invalid ML-DSA public key", Err: err}
-		}
-	default:
+	mpk, err := exportedMLDSAKey(pubKey)
+	if err != nil {
+		return nil, err
+	}
+	if mpk == nil {
 		return verifyInBackend(b, attrs, pubKey, message, signature)
 	}
 	valid := mldsa.Verify(mpk, message, signature, nil) == nil
 	return &transport.VerifyResponse{Valid: valid}, nil
+}
+
+// exportedMLDSAKey returns pubKey as a crypto/mldsa key, and nil for a key that
+// is not one and has no way to give one. A key that has a way and fails is an
+// error: a token's handle fails when the token no longer holds that key.
+func exportedMLDSAKey(pubKey crypto.PublicKey) (*mldsa.PublicKey, error) {
+	switch pub := pubKey.(type) {
+	case *mldsa.PublicKey:
+		return pub, nil
+	case mldsaPublicKey:
+		mpk, err := pub.MLDSA()
+		if err != nil {
+			return nil, &ErrOperationWrap{Sentinel: ErrVerificationFailed, Detail: "invalid ML-DSA public key", Err: err}
+		}
+		return mpk, nil
+	}
+	return nil, nil
 }
 
 // verifyInBackend has b check signature over input (a digest, or an ML-DSA
@@ -1286,6 +1298,13 @@ func verifyMLDSA(b Backend, attrs *types.KeyAttributes, pubKey crypto.PublicKey,
 // (backend.ErrSignatureInvalid) is a Valid=false verdict; a device, session
 // or network fault is an error, so an outage is never reported as a checked
 // signature.
+//
+// b looks its key up again by attrs, and may find one that replaced the key
+// pubKey came from. A signature b accepts is therefore checked with pubKey as
+// well, and is valid only when both accept it. A pubKey that is not an ML-DSA
+// key and has no MLDSA method cannot be checked here: for such a handle the
+// answer is the one of the key b holds at the time of the check, and a
+// replacement between the two is not noticed.
 func verifyInBackend(b Backend, attrs *types.KeyAttributes, pubKey crypto.PublicKey, input, signature []byte) (*transport.VerifyResponse, error) {
 	v, ok := b.KeyProvider().(backendVerifier)
 	if !ok {
@@ -1299,6 +1318,13 @@ func verifyInBackend(b Backend, attrs *types.KeyAttributes, pubKey crypto.Public
 			return &transport.VerifyResponse{Valid: false, Message: err.Error()}, nil
 		}
 		return nil, &ErrOperationWrap{Sentinel: ErrVerificationFailed, Detail: "backend verification did not complete", Err: err}
+	}
+	selected, err := exportedMLDSAKey(pubKey)
+	if err != nil {
+		return nil, err
+	}
+	if selected != nil && mldsa.Verify(selected, input, signature, nil) != nil {
+		return &transport.VerifyResponse{Valid: false, Message: "the signature is not one of the selected key"}, nil
 	}
 	return &transport.VerifyResponse{Valid: true}, nil
 }
