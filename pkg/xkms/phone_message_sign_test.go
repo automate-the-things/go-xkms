@@ -269,7 +269,7 @@ func TestPhoneKey_RefusesADigest(t *testing.T) {
 // reaches the phone, and that a request that names none signs.
 func TestPhoneKey_Ed25519RefusesANamedHash(t *testing.T) {
 	svc, device := setupPhoneService(t)
-	ctx := context.Background()
+	ctx := phoneCallerCtx()
 	message := []byte("a message no hash applies to")
 
 	for _, h := range []crypto.Hash{crypto.SHA256, crypto.SHA512} {
@@ -301,7 +301,7 @@ func TestPhoneKey_PSSSaltLength(t *testing.T) {
 	for _, algorithm := range []string{"PS256", "PS384", "PS512"} {
 		t.Run(algorithm, func(t *testing.T) {
 			svc, device := setupPhoneService(t)
-			ctx := context.Background()
+			ctx := phoneCallerCtx()
 			h := phoneKeyAlgorithms[algorithm]
 			sign := func(salt int) ([2][]byte, [2]error) {
 				var sigs [2][]byte
