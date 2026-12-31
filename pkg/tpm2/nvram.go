@@ -21,6 +21,9 @@ import (
 // issued in chunks with the Offset field incremented per chunk (TCG Part 3
 // §31.4.1).  The TPM's buffer maximum is queried via GetCapability; if the
 // query fails, a conservative default of 512 bytes is used.
+//
+// An error after the index is defined undefines it again, so the caller can
+// retry at the same handle. When that fails too, the error carries both.
 func (tpm *TPM2) NVWrite(
 	keyAttrs *types.KeyAttributes) error {
 
@@ -29,6 +32,10 @@ func (tpm *TPM2) NVWrite(
 
 	if keyAttrs.TPMAttributes == nil {
 		return store.ErrInvalidKeyAttributes
+	}
+
+	if keyAttrs.Parent == nil || keyAttrs.Parent.TPMAttributes == nil {
+		return store.ErrInvalidParentAttributes
 	}
 
 	if keyAttrs.Parent.TPMAttributes.HierarchyAuth != nil {
@@ -77,23 +84,45 @@ func (tpm *TPM2) NVWrite(
 		return err
 	}
 
+	pub, nvName, err := tpm.nvWriteDefined(&defs, hierarchy, hierarchyAuth, secretBytes)
+	if err != nil {
+		if undefineErr := tpm.nvUndefineLocked(hierarchy, hierarchyAuth, handle); undefineErr != nil {
+			return &errs.Joined{Lead: err, Detail: "undefine NV index", Cause: undefineErr}
+		}
+		return err
+	}
+
+	keyAttrs.TPMAttributes.Handle = pub.NVIndex
+	keyAttrs.TPMAttributes.Name = *nvName
+
+	return nil
+}
+
+// nvWriteDefined writes secret to the index defs has just defined, under the
+// hierarchy's authorization. It returns the index's public area and Name as
+// the last write left them. The caller holds the operation lock.
+func (tpm *TPM2) nvWriteDefined(
+	defs *tpm2.NVDefineSpace,
+	hierarchy tpm2.TPMHandle,
+	hierarchyAuth, secret []byte) (*tpm2.TPMSNVPublic, *tpm2.TPM2BName, error) {
+
 	pub, err := defs.PublicInfo.Contents()
 	if err != nil {
 		tpm.logger.Error("failed to get public info contents", slog.String("error", err.Error()))
-		return err
+		return nil, nil, err
 	}
 
 	nvName, err := tpm2.NVName(pub)
 	if err != nil {
 		tpm.logger.Error("failed to get NV name", slog.String("error", err.Error()))
-		return err
+		return nil, nil, err
 	}
 
 	// The secret is written under the hierarchy's authorization; one salted
 	// session proves it and encrypts every chunk on its way into the TPM.
 	session, closer, err := tpm.hierarchyAuthSession(hierarchy, hierarchyAuth, encryptIn)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	defer tpm.closeSession(closer, "NVWrite")
 
@@ -103,7 +132,7 @@ func (tpm *TPM2) NVWrite(
 	bufMax := nvWriteChunkSize(tpm.transport)
 
 	offset := uint16(0)
-	remaining := secretBytes
+	remaining := secret
 	for len(remaining) > 0 {
 		chunkSize := bufMax
 		if uint16(len(remaining)) < chunkSize {
@@ -131,7 +160,7 @@ func (tpm *TPM2) NVWrite(
 				slog.String("error", err.Error()),
 				slog.Int("offset", int(offset)),
 				slog.Int("chunkSize", int(chunkSize)))
-			return err
+			return nil, nil, err
 		}
 		offset += chunkSize
 
@@ -142,15 +171,12 @@ func (tpm *TPM2) NVWrite(
 			pub.Attributes.Written = true
 			if nvName, err = tpm2.NVName(pub); err != nil {
 				tpm.logger.Error("failed to get NV name", slog.String("error", err.Error()))
-				return err
+				return nil, nil, err
 			}
 		}
 	}
 
-	keyAttrs.TPMAttributes.Handle = pub.NVIndex
-	keyAttrs.TPMAttributes.Name = *nvName
-
-	return nil
+	return pub, nvName, nil
 }
 
 // NVRead reads data from an NV RAM index. When PlatformPolicy is set on the
@@ -820,8 +846,14 @@ func (tpm *TPM2) NVUndefine(keyAttrs *types.KeyAttributes) error {
 
 	defer tpm.lockSessions()()
 
-	hierarchy := keyAttrs.TPMAttributes.Hierarchy
-	handle := keyAttrs.TPMAttributes.Handle
+	return tpm.nvUndefineLocked(keyAttrs.TPMAttributes.Hierarchy, hierarchyAuth, keyAttrs.TPMAttributes.Handle)
+}
+
+// nvUndefineLocked is NVUndefine for a caller that holds the operation lock.
+func (tpm *TPM2) nvUndefineLocked(
+	hierarchy tpm2.TPMHandle,
+	hierarchyAuth []byte,
+	handle tpm2.TPMHandle) error {
 
 	// Read the NV public area to get the name
 	readPubRsp, err := tpm2.NVReadPublic{
