@@ -333,16 +333,16 @@ func standInMLDSA(t *testing.T, b *Backend, read func(ctx *pkcs11.Ctx, session p
 
 // p256Verifier is quantumVerifier for the value of a stand-in key: readPoint's
 // EC point, and the token's r and s side by side.
-func p256Verifier(value []byte) (func(message, signature []byte) error, error) {
+func p256Verifier(value []byte) (types.QuantumAlgorithm, func(message, signature []byte) error, error) {
 	var point []byte
 	if _, err := asn1.Unmarshal(value, &point); err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	public, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), point)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
-	return func(message, signature []byte) error {
+	return types.QuantumAlgorithmMLDSA65, func(message, signature []byte) error {
 		half := len(signature) / 2
 		if !ecdsa.Verify(public, message, new(big.Int).SetBytes(signature[:half]), new(big.Int).SetBytes(signature[half:])) {
 			return errToken
@@ -588,9 +588,7 @@ func TestProbe_PublicKeyDecides(t *testing.T) {
 			assertDeclaredSets(t, b, tt.want...)
 			assert.Equal(t, len(tt.want) > 0, b.supportsMLDSA)
 			assert.Equal(t, tt.asked, asked)
-			if !tt.undeleted {
-				assert.ElementsMatch(t, before, pairObjects(t, b, attrs))
-			}
+			assert.ElementsMatch(t, before, pairObjects(t, b, attrs))
 		})
 	}
 }
@@ -673,7 +671,7 @@ func TestQuantumSigner_HalvesOfTwoPairs(t *testing.T) {
 	require.True(t, ok)
 	signature, err := sign(first)
 	require.NoError(t, err)
-	verify, err := p256Verifier(first.publicValue)
+	_, verify, err := p256Verifier(first.publicValue)
 	require.NoError(t, err)
 	require.NoError(t, verify(message, signature))
 
@@ -705,18 +703,19 @@ func TestMLDSAVerifier(t *testing.T) {
 			value := key.PublicKey().Bytes()
 			require.Len(t, value, int(set.publicKeySize))
 
-			verify, err := quantumVerifier(value)
+			shown, verify, err := quantumVerifier(value)
 			require.NoError(t, err)
+			require.Equal(t, set.algorithm, shown)
 			require.NoError(t, verify(message, signature))
 			require.Error(t, verify([]byte("another"), signature))
-			verify, err = quantumVerifier(other.PublicKey().Bytes())
+			_, verify, err = quantumVerifier(other.PublicKey().Bytes())
 			require.NoError(t, err)
 			require.Error(t, verify(message, signature))
-			_, err = quantumVerifier(value[1:])
+			_, _, err = quantumVerifier(value[1:])
 			require.Error(t, err)
 		})
 	}
-	_, err := quantumVerifier(nil)
+	_, _, err := quantumVerifier(nil)
 	require.Error(t, err)
 }
 

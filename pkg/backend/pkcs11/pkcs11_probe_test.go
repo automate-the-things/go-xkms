@@ -15,7 +15,11 @@
 package pkcs11
 
 import (
+	"bytes"
 	"context"
+	"crypto/elliptic"
+	"crypto/mldsa"
+	"encoding/asn1"
 	"slices"
 	"testing"
 
@@ -328,6 +332,250 @@ func TestProbe_DeclaresOnlySetsTheTokenGeneratesAndSigns(t *testing.T) {
 				}
 				requireUndeclaredSet(t, err, set)
 			}
+		})
+	}
+}
+
+// mldsaToken stands for a token with ML-DSA keys. SoftHSM has none, so it makes
+// P-256 pairs of the kind and life the templates ask for, and gives their public
+// halves encoded ML-DSA keys as their value.
+type mldsaToken struct {
+	makes   types.QuantumAlgorithm           // the set of every key, whatever the template asks for
+	refuses bool                             // C_GenerateKeyPair fails
+	reads   map[types.QuantumAlgorithm]error // what reading a public key of the set fails with
+
+	asked []types.QuantumAlgorithm // the sets of the templates, "" for one without a set
+	held  map[pkcs11.ObjectHandle]types.QuantumAlgorithm
+}
+
+// install has every backend of the test use the token.
+func (m *mldsaToken) install(t *testing.T) {
+	t.Helper()
+	m.held = map[pkcs11.ObjectHandle]types.QuantumAlgorithm{}
+	prevGenerate, prevRead, prevType := ctxGenerateQuantumKeyPair, ctxReadPublicValue, quantumFamilyMLDSA.keyType
+	t.Cleanup(func() {
+		ctxGenerateQuantumKeyPair, ctxReadPublicValue, quantumFamilyMLDSA.keyType = prevGenerate, prevRead, prevType
+	})
+	quantumFamilyMLDSA.keyType = pkcs11.CKK_EC
+	ctxGenerateQuantumKeyPair = m.generate
+	ctxReadPublicValue = func(_ *pkcs11.Ctx, _ pkcs11.SessionHandle, public pkcs11.ObjectHandle) ([]*pkcs11.Attribute, error) {
+		set, ok := m.held[public]
+		if !ok {
+			return nil, pkcs11.Error(pkcs11.CKR_OBJECT_HANDLE_INVALID)
+		}
+		if err := m.reads[set]; err != nil {
+			return nil, err
+		}
+		for _, known := range mldsaParameterSets {
+			if known.algorithm == set {
+				key, err := mldsa.GenerateKey(known.parameters())
+				require.NoError(t, err)
+				return []*pkcs11.Attribute{pkcs11.NewAttribute(pkcs11.CKA_VALUE, key.PublicKey().Bytes())}, nil
+			}
+		}
+		return nil, pkcs11.Error(pkcs11.CKR_ATTRIBUTE_TYPE_INVALID)
+	}
+}
+
+func (m *mldsaToken) generate(ctx *pkcs11.Ctx, session pkcs11.SessionHandle, _ []*pkcs11.Mechanism, public, private []*pkcs11.Attribute) (pkcs11.ObjectHandle, pkcs11.ObjectHandle, error) {
+	var asked types.QuantumAlgorithm
+	curve, err := asn1.Marshal(asn1.ObjectIdentifier{1, 2, 840, 10045, 3, 1, 7})
+	if err != nil {
+		return 0, 0, err
+	}
+	template := []*pkcs11.Attribute{pkcs11.NewAttribute(pkcs11.CKA_EC_PARAMS, curve)}
+	for _, attribute := range public {
+		if attribute.Type != ckaParameterSet {
+			template = append(template, attribute)
+			continue
+		}
+		for _, known := range mldsaParameterSets {
+			if bytes.Equal(attribute.Value, pkcs11.NewAttribute(ckaParameterSet, known.ckp).Value) {
+				asked = known.algorithm
+			}
+		}
+	}
+	m.asked = append(m.asked, asked)
+	if m.refuses {
+		return 0, 0, pkcs11.Error(pkcs11.CKR_SESSION_READ_ONLY)
+	}
+	publicKey, privateKey, err := ctx.GenerateKeyPair(session,
+		[]*pkcs11.Mechanism{pkcs11.NewMechanism(pkcs11.CKM_EC_KEY_PAIR_GEN, nil)}, template, private)
+	made := asked
+	if m.makes != "" {
+		made = m.makes
+	}
+	m.held[publicKey] = made
+	return publicKey, privateKey, err
+}
+
+// hold puts a pair of the set on the token.
+func (m *mldsaToken) hold(t *testing.T, b *Backend, set types.QuantumAlgorithm) {
+	t.Helper()
+	public, private := quantumKeyTemplates(quantumFamilyMLDSA.keyType, []byte("held."+string(set)))
+	require.NoError(t, b.pool.WithSession(func(session pkcs11.SessionHandle) error {
+		handle, _, err := m.generate(b.p11ctx, session, nil, public, private)
+		m.held[handle] = set
+		return err
+	}))
+	m.asked = nil
+}
+
+// probe has the backend ask the token again.
+func probe(b *Backend) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.probeQuantumMechanisms()
+}
+
+// tokenObjects returns the key objects a session of the backend finds.
+func tokenObjects(t *testing.T, b *Backend) (held []pkcs11.ObjectHandle) {
+	t.Helper()
+	require.NoError(t, b.pool.WithSession(func(session pkcs11.SessionHandle) (err error) {
+		held, err = b.findAllObjects(session, []*pkcs11.Attribute{pkcs11.NewAttribute(pkcs11.CKA_KEY_TYPE, quantumFamilyMLDSA.keyType)})
+		return err
+	}))
+	return held
+}
+
+// TestProbe_EachSetAnswersForItself proves one parameter set says nothing about
+// another, whether a new key answers or one that is on the token.
+func TestProbe_EachSetAnswersForItself(t *testing.T) {
+	const (
+		set44 = types.QuantumAlgorithmMLDSA44
+		set65 = types.QuantumAlgorithmMLDSA65
+		set87 = types.QuantumAlgorithmMLDSA87
+	)
+	omitted := error(pkcs11.Error(pkcs11.CKR_ATTRIBUTE_TYPE_INVALID))
+	hidden := error(pkcs11.Error(pkcs11.CKR_ATTRIBUTE_SENSITIVE))
+	for name, tt := range map[string]struct {
+		token       mldsaToken
+		held        types.QuantumAlgorithm
+		asked, want []types.QuantumAlgorithm
+	}{
+		"every set gives it": {asked: allMLDSASets, want: allMLDSASets},
+		"87 omits it": {
+			token: mldsaToken{reads: map[types.QuantumAlgorithm]error{set87: omitted}},
+			asked: allMLDSASets, want: []types.QuantumAlgorithm{set44, set65},
+		},
+		"44 does not disclose it": {
+			token: mldsaToken{reads: map[types.QuantumAlgorithm]error{set44: hidden}},
+			asked: allMLDSASets, want: []types.QuantumAlgorithm{set65, set87},
+		},
+		"every key is 44": {
+			token: mldsaToken{makes: set44},
+			asked: allMLDSASets, want: []types.QuantumAlgorithm{set44},
+		},
+		"a held 44 answers for 44 only": {
+			token: mldsaToken{reads: map[types.QuantumAlgorithm]error{set87: omitted}}, held: set44,
+			asked: []types.QuantumAlgorithm{set65, set87}, want: []types.QuantumAlgorithm{set44, set65},
+		},
+		"a held 44, no new key": {
+			token: mldsaToken{refuses: true}, held: set44,
+			asked: []types.QuantumAlgorithm{set65, set87}, want: []types.QuantumAlgorithm{set44},
+		},
+		"no held key, no new key": {token: mldsaToken{refuses: true}, asked: allMLDSASets, want: allMLDSASets},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := loginTo(t, provisionMLDSATokens(t, "mldsa-1312-2592")[0])
+			token := &tt.token
+			token.install(t)
+			if tt.held != "" {
+				refuses := token.refuses
+				token.refuses = false
+				token.hold(t, b, tt.held)
+				token.refuses = refuses
+			}
+			before := tokenObjects(t, b)
+
+			probe(b)
+
+			assertDeclaredSets(t, b, tt.want...)
+			assert.Equal(t, len(tt.want) > 0, b.supportsMLDSA)
+			assert.Equal(t, tt.asked, token.asked)
+			assert.ElementsMatch(t, before, tokenObjects(t, b))
+		})
+	}
+}
+
+// TestProbe_FailedSessionOrSearchDeclaresNothing proves a probe that could not
+// ask the token does not declare a set, and that the refusal says why.
+func TestProbe_FailedSessionOrSearchDeclaresNothing(t *testing.T) {
+	for name, tt := range map[string]struct {
+		breaks func(t *testing.T, b *Backend, pool *SessionPool)
+		want   error
+	}{
+		"checkout": {func(t *testing.T, _ *Backend, pool *SessionPool) {
+			require.NoError(t, pool.Close())
+		}, ErrSessionPoolClosed},
+		"search": {func(t *testing.T, b *Backend, pool *SessionPool) {
+			require.NoError(t, pool.WithSession(func(session pkcs11.SessionHandle) error {
+				return b.p11ctx.CloseSession(session)
+			}))
+		}, pkcs11.Error(pkcs11.CKR_SESSION_HANDLE_INVALID)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := loginTo(t, provisionMLDSATokens(t, "mldsa-1312-2592")[0])
+			assertDeclaredSets(t, b, allMLDSASets...)
+			token := &mldsaToken{}
+			token.install(t)
+			pool, working := newTestPool(t, b, 1), b.pool
+			t.Cleanup(func() { b.pool = working })
+			tt.breaks(t, b, pool)
+			b.pool = pool
+
+			probe(b)
+
+			assertDeclaredSets(t, b)
+			assert.False(t, b.supportsMLDSA)
+			assert.Empty(t, token.asked)
+			for _, set := range allMLDSASets {
+				err := generateQuantumSet(b, set)
+				requireUndeclaredSet(t, err, set)
+				require.ErrorIs(t, err, tt.want)
+			}
+
+			b.pool = working
+			probe(b)
+			assertDeclaredSets(t, b, allMLDSASets...)
+			require.NoError(t, b.mldsaProbeErr, "a probe keeps no failure of the one before")
+		})
+	}
+}
+
+// TestProbe_UndeletedPairLeavesWithItsSession proves a session with a probe key
+// the token did not destroy is closed, and the key with it, that the refusal
+// carries the failure, and that a pool of one session still serves the token.
+func TestProbe_UndeletedPairLeavesWithItsSession(t *testing.T) {
+	for name, half := range map[string]int{"public half": 1, "private half": 2} {
+		t.Run(name, func(t *testing.T) {
+			token := provisionMLDSATokens(t, "mldsa-1312-1312")[0]
+			config := testConfig(token.Library, token.Label)
+			config.PIN = secrettest.Literal(t, []byte(token.UserPIN))
+			config.SOPIN = secrettest.Literal(t, []byte(token.SOPIN))
+			config.SessionPoolSize = 1
+			b, err := NewBackend(config)
+			require.NoError(t, err)
+			require.NoError(t, b.Login())
+			t.Cleanup(func() { require.NoError(t, b.Close()) })
+			(&mldsaToken{}).install(t)
+			onDestroy(t, func(call int, ctx *pkcs11.Ctx, session pkcs11.SessionHandle, key pkcs11.ObjectHandle) error {
+				if call == half {
+					return errToken
+				}
+				return ctx.DestroyObject(session, key)
+			})
+
+			probe(b)
+
+			assertDeclaredSets(t, b)
+			assert.Empty(t, tokenObjects(t, b), "no half of the pair may be left in the pool")
+			err = generateQuantumSet(b, types.QuantumAlgorithmMLDSA44)
+			requireUndeclaredSet(t, err, types.QuantumAlgorithmMLDSA44)
+			require.ErrorIs(t, err, errToken)
+
+			_, err = b.GenerateKey(context.Background(), ecdsaKeyAttrs("after", elliptic.P256()))
+			require.NoError(t, err, "the token must still be logged in")
 		})
 	}
 }
