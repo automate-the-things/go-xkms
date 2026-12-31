@@ -2189,7 +2189,7 @@ coverage-xkmsctl:
 # unix, rest, grpc and quic packages included, with the tags and against the
 # compose stack integration-test-api-unix, -rest, -grpc and -quic use, so the
 # run takes none of integration-test-api-all, which stays a target of its own.
-integration-test: clean-test-containers integration-images integration-test-bootstrap integration-test-software integration-test-pkcs8 integration-test-pkcs11 integration-test-pkcs11-barrier integration-test-ca-continuity integration-test-pkcs11-module-all integration-test-tpm2 integration-test-challenges integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage integration-test-utils integration-test-quantum integration-test-frost integration-test-webauthn integration-test-fido2 integration-test-cli integration-test-sdk-go integration-test-sshagent integration-test-initceremony integration-test-virtual-tpm-appraisal integration-test-vtpm-instances integration-test-kubernetes
+integration-test: clean-test-containers integration-images integration-test-bootstrap integration-test-software integration-test-pkcs8 integration-test-pkcs11 integration-test-pkcs11-barrier integration-test-ca-continuity integration-test-pkcs11-module-all integration-test-tpm2 integration-test-acme-tpm-simulator integration-test-challenges integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage integration-test-utils integration-test-quantum integration-test-frost integration-test-webauthn integration-test-fido2 integration-test-cli integration-test-sdk-go integration-test-sshagent integration-test-initceremony integration-test-virtual-tpm-appraisal integration-test-vtpm-instances integration-test-kubernetes
 	@echo "$(GREEN)$(BOLD)✓ All integration tests complete!$(RESET)"
 
 # The suites of one integration-test run start the images integration-images
@@ -2213,7 +2213,7 @@ integration-test: SUITE_BUILD :=
 # three shards (4, 5 and 6), the fewest the 10 min cap allows.
 INTEGRATION_SHARDS := 1 2 3 4 5 6 7 8 9 10
 integration-test-shard-1: clean-test-containers integration-images-pull integration-test-bootstrap integration-test-gcpkms integration-test-utils integration-test-virtual-tpm-appraisal
-integration-test-shard-2: clean-test-containers integration-images-pull integration-test-software integration-test-pkcs8 integration-test-tpm2 integration-test-azurekv integration-test-storage integration-test-sdk-go
+integration-test-shard-2: clean-test-containers integration-images-pull integration-test-software integration-test-pkcs8 integration-test-tpm2 integration-test-acme-tpm-simulator integration-test-azurekv integration-test-storage integration-test-sdk-go
 integration-test-shard-3: clean-test-containers integration-images-pull integration-test-pkcs11 integration-test-pkcs11-barrier integration-test-webauthn integration-test-fido2
 integration-test-shard-4: clean-test-containers integration-images-pull integration-test-pkcs11-module integration-test-pkcs11-openssl integration-test-pkcs11-openssl-provider integration-test-pkcs11-openssl-schemes integration-test-pkcs11-openssl-backends integration-test-pkcs11-openssl-engine integration-test-pkcs11-openssl-x509 integration-test-pkcs11-openssl3-provider integration-test-vault
 integration-test-shard-5: clean-test-containers integration-images-pull integration-test-pkcs11-tool integration-test-pkcs11-ssh integration-test-pkcs11-ssh-login integration-test-quantum
@@ -2961,7 +2961,8 @@ integration-test-peergate: integration-gocache
 .PHONY: integration-test-acme-tpm
 # Not in the integration-test aggregate yet: its device-attest-01 tests need
 # the challenge wired (go-xkms#737, pending an owner ruling on #828). Run it
-# on its own; add it to the aggregate when #737 lands.
+# on its own; add it to the aggregate when #737 lands. The aggregate runs
+# integration-test-acme-tpm-simulator, the checks that need no ACME server.
 ## integration-test-acme-tpm: Run the ACME+TPM integration suite (device-attest-01, enroll-01, permanent-identifier end-to-end)
 # test/integration/acme-tpm (build tags `integration tpm2`) dials swtpm
 # directly AND a real ACME server (xkmsd with its embedded ACME listener
@@ -2978,6 +2979,26 @@ integration-test-acme-tpm:
 	@cd test/integration/acme-tpm && trap '$(call compose,acme-tpm) down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM && \
 		$(call compose,acme-tpm) run --build --rm test
 	@echo "$(GREEN)✓ ACME+TPM integration tests complete$(RESET)"
+
+.PHONY: integration-test-acme-tpm-simulator
+## integration-test-acme-tpm-simulator: Run the ACME+TPM refusal checks that need only swtpm (PCR mismatch, CSR signature)
+# The same swtpm compose as integration-test-tpm2, narrowed to these tests of
+# test/integration/acme-tpm. certgen writes the EK root the simulated TPM's EK
+# certificate chains to. go test passes when -run selects nothing, so each
+# test must also report PASS.
+ACME_TPM_SIMULATOR_TESTS := TestPreIssuanceHook_PCRValidation_BlocksEnrollment TestFinalizeTCGCSR_VerificationFailure
+integration-test-acme-tpm-simulator: integration-gocache
+	@echo "$(CYAN)$(BOLD)→ Running ACME+TPM refusal checks (swtpm)...$(RESET)"
+	@$(MAKE) --no-print-directory stage-gomodauth
+	@cd test/integration/tpm2 && $(call compose,acme-tpm-simulator) down -v >/dev/null 2>&1 || true
+	@cd test/integration/tpm2 && trap '$(call compose,acme-tpm-simulator) down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM && \
+		$(call compose,acme-tpm-simulator) run $(SUITE_BUILD) --rm -e TPM_SOCKET_HOST=tpm-simulator -e TPM_SOCKET_PORT=2421 -e SWTPM_TEST_EK_ROOT_DIR=/tmp/ek-root test \
+		sh -c 'go run ./test/integration/acme-tpm/certgen -cert /tmp/acme.crt -key /tmp/acme.key -ca-cert /tmp/ek-root/swtpm-test-ek-root.crt -ca-key /tmp/ek-root/swtpm-test-ek-root.key || exit 1; \
+		rc=0; go test -v -count=1 -tags="$(call go_tags,integration tpm2 codec_cbor codec_json codec_msgpack gms_pure_go)" -timeout 15m \
+		-run "^($(subst $(eval ) ,|,$(strip $(ACME_TPM_SIMULATOR_TESTS))))\$$" ./test/integration/acme-tpm/ >/tmp/acme-tpm.log 2>&1 || rc=$$?; \
+		cat /tmp/acme-tpm.log; [ "$$rc" -eq 0 ] || exit "$$rc"; \
+		for t in $(ACME_TPM_SIMULATOR_TESTS); do grep -q -e "^--- PASS: $$t " /tmp/acme-tpm.log || { echo "$$t did not run" >&2; exit 1; }; done'
+	@echo "$(GREEN)✓ ACME+TPM refusal checks complete$(RESET)"
 
 .PHONY: integration-test-challenges
 ## integration-test-challenges: Run the ACME challenge-framework integration suite (enroll01/endorse01 availability, no TPM)
@@ -3601,6 +3622,7 @@ IT_IMAGES.integration-test-pkcs11 := go-xkms-integration-suite
 IT_IMAGES.integration-test-pkcs11-barrier := go-xkms-integration-suite
 IT_IMAGES.integration-test-ca-continuity := go-xkms-integration-suite
 IT_IMAGES.integration-test-tpm2 := go-xkms-integration-suite
+IT_IMAGES.integration-test-acme-tpm-simulator := go-xkms-integration-suite
 IT_IMAGES.integration-test-pkcs11-module := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-pkcs11-cabi := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-pkcs11-provider-keygen := $(IT_IMAGES_DEVCONTAINER)
