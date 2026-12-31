@@ -16,12 +16,14 @@ import (
 	"context"
 	"net"
 	"net/url"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/status"
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
@@ -83,4 +85,66 @@ func TestConnect_ClientFailureKeepsItsCause(t *testing.T) {
 	require.ErrorIs(t, err, ErrConnectionFailed)
 	var parseErr *url.Error
 	assert.ErrorAs(t, err, &parseErr)
+}
+
+// switchedHealthServer answers health checks until it is switched off.
+type switchedHealthServer struct {
+	pb.UnimplementedKeystoreServiceServer
+	off atomic.Bool
+}
+
+func (s *switchedHealthServer) Health(context.Context, *pb.HealthRequest) (*pb.HealthResponse, error) {
+	if s.off.Load() {
+		return nil, status.Error(codes.Unavailable, "switched off")
+	}
+	return &pb.HealthResponse{Status: "healthy"}, nil
+}
+
+// TestConnect_FailedReconnectDisconnects: a Connect that fails after one that
+// succeeded leaves the transport disconnected, at whichever step it fails, and
+// a later method answers with an error.
+func TestConnect_FailedReconnectDisconnects(t *testing.T) {
+	for name, fail := range map[string]func(*switchedHealthServer, *transport.Config){
+		"health check": func(s *switchedHealthServer, _ *transport.Config) { s.off.Store(true) },
+		"address":      func(_ *switchedHealthServer, cfg *transport.Config) { cfg.Address = "%zz" },
+		"credentials": func(_ *switchedHealthServer, cfg *transport.Config) {
+			cfg.TLSEnabled, cfg.TLSCAFile = true, "no-such-ca.pem"
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			lis, err := net.Listen("tcp", "127.0.0.1:0")
+			require.NoError(t, err)
+			srv := grpc.NewServer()
+			healthy := &switchedHealthServer{}
+			pb.RegisterKeystoreServiceServer(srv, healthy)
+			go func() { _ = srv.Serve(lis) }()
+			defer srv.Stop()
+
+			cfg := transport.DefaultConfig()
+			cfg.TLSEnabled = false
+			cfg.Address = lis.Addr().String()
+			tr, err := NewWithConfig(cfg)
+			require.NoError(t, err)
+			require.NoError(t, tr.Connect(context.Background()))
+			first := tr.Conn()
+
+			// A repeated Connect replaces the connection and closes the first one.
+			require.NoError(t, tr.Connect(context.Background()))
+			assert.Equal(t, connectivity.Shutdown, first.GetState())
+			second := tr.Conn()
+
+			fail(healthy, cfg)
+			require.Error(t, tr.Connect(context.Background()))
+			assert.Equal(t, connectivity.Shutdown, second.GetState())
+			assert.Nil(t, tr.Conn())
+			assert.Nil(t, tr.Client())
+
+			// SubmitCredential asks only whether the transport is connected.
+			_, err = tr.SubmitCredential(context.Background(), &transport.CredentialSubmitRequest{})
+			require.ErrorIs(t, err, ErrNotConnected)
+			_, err = tr.Health(context.Background())
+			require.ErrorIs(t, err, ErrNotConnected)
+			assert.NoError(t, tr.Close())
+		})
+	}
 }
