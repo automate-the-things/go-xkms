@@ -465,13 +465,17 @@ func newTenantEntity(id, name string, settings *TenantSettingsInfo) *entities.Te
 // saveTenantEntity stores the local linkage record of a tenant just created,
 // in place of one left under its ID; without a tenant DAO there is nothing to
 // store. A record that names an inspection authority is not replaced: it is
-// the last name of the authority's key. The holds in the record are of
+// the last name of the authority's key. Neither is another tenant's
+// (requireOwnRecord). The holds in the record are of
 // deletions of this very tenant, begun since it was made, and stay.
 func (s *TenantAwareAdminService) saveTenantEntity(ctx context.Context, tenant *entities.Tenant) error {
 	if s.tenantDAO == nil {
 		return nil
 	}
 	_, err := s.updateTenantRecord(ctx, tenant.ID, func() *entities.Tenant { return tenant }, func(record *entities.Tenant) error {
+		if err := requireOwnRecord(record, tenant.ID); err != nil {
+			return err
+		}
 		if record.InspectionCA != nil {
 			return fmt.Errorf("%w: a record left under tenant ID %s names one; delete the tenant again first", ErrInspectionCAExists, tenant.ID)
 		}

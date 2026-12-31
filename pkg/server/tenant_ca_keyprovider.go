@@ -124,8 +124,6 @@ func (p *provisioningTenantService) LockTenantLifecycle(ctx context.Context, ten
 	return held, nil
 }
 
-// tenantLookup is the part of go-qrdb's tenant service the factory uses to
-// tell a tenant the node knows from an arbitrary ID.
 // clusterTenantService is the tenant service of a clustered node whose
 // tenants' login CA keys are go-qrdb's own (the operator supplies the Raft
 // TLS): the node's service with the lifecycle lock of every replica.
@@ -172,6 +170,8 @@ func (c *clusterTenantService) locker() (*leaselock.Locker, error) {
 	return c.locks, nil
 }
 
+// tenantLookup is the part of go-qrdb's tenant service the factory uses to
+// tell a tenant the node knows from an arbitrary ID.
 type tenantLookup interface {
 	GetTenant(ctx context.Context, tenantID string) (*qrdbsdk.ServiceTenantInfo, error)
 }

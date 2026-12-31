@@ -858,6 +858,7 @@ func TestInspectionCA_OtherTenantsRecordRefused(t *testing.T) {
 			refused(err)
 			refused(svc.DestroyInspectionCA(ctx, inspectedTenant))
 			refused(svc.DeleteTenantRecord(ctx, inspectedTenant))
+			refused(svc.CreateTenantRecord(ctx, inspectedTenant, "New", nil))
 			// The activation checks the record it changes.
 			refused(reservedInspectionCA(record, inspectedTenant, "inspection-held"))
 
