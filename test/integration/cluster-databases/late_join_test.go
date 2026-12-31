@@ -103,11 +103,14 @@ func operatorOption() qrdbnode.NodeOption {
 }
 
 // admitMember adds a fresh replica to the running cluster and returns it with
-// its barrier set up and its stand-in in its place. The host is the stand-in
-// that signs for joining members: go-qrdb adds a replica only once a member
-// has signed its certificate request and recorded its release and features.
+// its barrier set up and its stand-in in its place. The host is a member that
+// is stopped. Its stand-in runs again and signs for the joining member: go-qrdb
+// adds a replica only once a member has signed its certificate request and
+// recorded its release and features.
 func admitMember(t *testing.T, host *member, members []*member, raftCA *clusterCA, jwtKey string) *member {
 	t.Helper()
+	host.joinPort = freeTCPPort(t)
+	require.NoError(t, host.startStandIn(t.Context(), raftCA), "stand-in of member %d", host.id)
 	ports, err := qrdbdharness.ReserveUDPPorts(1)
 	require.NoError(t, err)
 	id := len(members) + 1
@@ -120,7 +123,7 @@ func admitMember(t *testing.T, host *member, members []*member, raftCA *clusterC
 	cert := enrol(ctx, t, host, raftCA, uint64(id), addr)
 	identity, err := qrdbnode.MemberIdentityFromPEM(cert.CertPEM)
 	require.NoError(t, err)
-	addReplica(ctx, t, host, members, uint64(id), addr, identity)
+	addReplica(ctx, t, host, members, raftCA, uint64(id), addr, identity)
 
 	m := &member{id: id, passphrase: []byte(fmt.Sprintf("barrier of member %d", id)), cert: cert}
 	m.cfg = memberConfig(t, jwtKey)
@@ -147,12 +150,11 @@ func admitMember(t *testing.T, host *member, members []*member, raftCA *clusterC
 
 // addReplica adds the replica on the stand-in that leads the shard: a node
 // refuses it while another one leads. A member whose server runs offers no
-// client for it, so one that leads starts again: its stop hands the
-// leadership over.
-func addReplica(ctx context.Context, t *testing.T, host *member, members []*member, id uint64, addr, identity string) {
+// client for it, so the stand-in of one that leads takes its place: the stop
+// hands the leadership over, at the latest to a stand-in once all have one.
+func addReplica(ctx context.Context, t *testing.T, host *member, members []*member, raftCA *clusterCA, id uint64, addr, identity string) {
 	t.Helper()
 	shard := host.cfg.Cluster.ShardID
-	var added error
 	err := retryUntilDone(ctx, func() error {
 		leaderID, elected, err := host.standIn.Client().Cluster().Leader(ctx, shard)
 		if err != nil {
@@ -164,20 +166,16 @@ func addReplica(ctx context.Context, t *testing.T, host *member, members []*memb
 		leader := members[leaderID-1]
 		if leader.standIn == nil {
 			leader.stop(t)
-			startMember(t, leader)
-			return fmt.Errorf("member %d led the shard and has started again", leaderID)
+			return errors.Join(leader.startStandIn(t.Context(), raftCA),
+				fmt.Errorf("member %d led the shard and made way for its stand-in", leaderID))
 		}
 		leaderCtx, err := leader.standIn.ServiceContext(ctx)
 		if err != nil {
 			return err
 		}
-		added = leader.standIn.Client().Cluster().AddReplica(leaderCtx, shard, id, addr, identity)
-		if qrdbsdk.IsLeadershipTransient(added) {
-			return added
-		}
-		return nil
+		return leader.standIn.Client().Cluster().AddReplica(leaderCtx, shard, id, addr, identity)
 	})
-	require.NoError(t, errors.Join(err, added))
+	require.NoError(t, err)
 }
 
 // clusterTrustDomain is the trust domain of a cluster that configures none.
@@ -189,8 +187,13 @@ func enrol(ctx context.Context, t *testing.T, host *member, raftCA *clusterCA, i
 	t.Helper()
 	minter, ok := host.standIn.Client().Admin().(qrdbtransport.ClusterJoinTokenMinter)
 	require.True(t, ok)
-	token, err := minter.MintJoinToken(ctx, &qrdbtransport.MintJoinTokenRequest{NodeID: addr, TTLSeconds: 60})
-	require.NoError(t, err)
+	// A node that has just started refuses until it has confirmed the
+	// cluster's seal state.
+	var token *qrdbtransport.MintJoinTokenResponse
+	require.NoError(t, retryUntilDone(ctx, func() (err error) {
+		token, err = minter.MintJoinToken(ctx, &qrdbtransport.MintJoinTokenRequest{NodeID: addr, TTLSeconds: 60})
+		return err
+	}))
 
 	reserved, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)

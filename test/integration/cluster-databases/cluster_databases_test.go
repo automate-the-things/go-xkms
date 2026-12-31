@@ -16,15 +16,17 @@
 package clusterdatabases
 
 import (
+	"bytes"
+	"context"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"fmt"
+	"slices"
 	"testing"
-	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
@@ -51,19 +53,13 @@ func TestNamedDatabases(t *testing.T) {
 	requireDatabases(t, second.standIn, true)
 	root := creator.root(t)
 
-	// A member the cluster did not have until then joins it.
-	late := admitMember(t, second, members, raftCA, jwtKey)
-	startMember(t, late)
-	requireSameCA(t, root, creator, late)
-
-	// Every member reads and writes.
+	// Every one of the three members reads and writes.
 	startMember(t, second)
 	startMember(t, third)
-	members = append(members, late)
 	requireAllReadAndWrite(t, "all", members)
 
 	// A member that rejoins reads what it missed.
-	running, away := []*member{creator, second, late}, third
+	running, away := []*member{creator, second}, third
 	writeRound(t, "joined", members)
 	away.stop(t)
 	writeRound(t, "missed", running)
@@ -72,12 +68,39 @@ func TestNamedDatabases(t *testing.T) {
 	requireRound(t, "missed", running, []*member{away})
 	requireAllReadAndWrite(t, "rejoined", members)
 
-	// The others go on without the member whose start created the databases.
-	others := members[1:]
+	// The other two go on without the member whose start created the databases.
+	others := []*member{second, third}
 	writeRound(t, "before", members)
 	creator.stop(t)
 	requireRound(t, "before", members, others)
 	requireAllReadAndWrite(t, "after", others)
+
+	// A member the cluster did not have until then joins it, while the creator
+	// is away, and reads what the three wrote before it came.
+	late := admitMember(t, creator, members, raftCA, jwtKey)
+	startMember(t, late)
+	for _, m := range others {
+		if m.srv == nil {
+			startMember(t, m)
+		}
+	}
+	requireRound(t, "before", members, []*member{late})
+	joined := []*member{second, third, late}
+	writeRound(t, "admitted", joined)
+
+	// The creator is back, reads what it missed and has one CA with the late
+	// member.
+	startMember(t, creator)
+	requireRound(t, "admitted", joined, []*member{creator})
+	requireSameCA(t, root, creator, late)
+	four := append(slices.Clone(members), late)
+	requireAllReadAndWrite(t, "four", four)
+
+	// The late member is one of those that go on without the creator.
+	writeRound(t, "four before", four)
+	creator.stop(t)
+	requireRound(t, "four before", four, joined)
+	requireAllReadAndWrite(t, "four after", joined)
 }
 
 // root returns the root certificate of the member's CA.
@@ -107,13 +130,17 @@ func requireSameCA(t *testing.T, root []byte, first, second *member) {
 	_, err = issued.Certificate.Verify(x509.VerifyOptions{Roots: roots, DNSName: leafName})
 	require.NoError(t, err)
 
-	require.EventuallyWithT(t, func(c *assert.CollectT) {
-		leaf, err := first.srv.CA().CertificatePEM(t.Context(), leafName)
-		require.NoError(c, err)
+	pollMember(t, settleBudget, func(ctx context.Context) error {
+		leaf, err := first.srv.CA().CertificatePEM(ctx, leafName)
+		if err != nil {
+			return err
+		}
 		block, _ := pem.Decode(leaf)
-		require.NotNil(c, block)
-		require.Equal(c, issued.Certificate.Raw, block.Bytes)
-	}, settleBudget, 50*time.Millisecond, "the first member reads the certificate the second issued")
+		if block == nil || !bytes.Equal(issued.Certificate.Raw, block.Bytes) {
+			return fmt.Errorf("it has another certificate: %q", leaf)
+		}
+		return nil
+	}, "member %d reads the certificate %s that member %d issued", first.id, leafName, second.id)
 }
 
 // requireDatabases requires that the cluster the node belongs to has all of
@@ -121,18 +148,22 @@ func requireSameCA(t *testing.T, root []byte, first, second *member) {
 // confirmed the cluster's seal state, so it asks until the budget ends.
 func requireDatabases(t *testing.T, node *qrdbnode.Node, exist bool) {
 	t.Helper()
-	ctx, err := node.ServiceContext(t.Context())
-	require.NoError(t, err)
 	for _, name := range databases {
-		require.EventuallyWithT(t, func(c *assert.CollectT) {
-			_, err := node.Client().Database().GetDatabase(ctx, name)
+		pollMember(t, settleBudget, func(ctx context.Context) error {
+			ctx, err := node.ServiceContext(ctx)
+			if err != nil {
+				return err
+			}
+			_, err = node.Client().Database().GetDatabase(ctx, name)
 			if exist {
-				require.NoError(c, err)
-				return
+				return err
 			}
 			var notFound *qrdbsdk.DBNotFoundError
-			require.ErrorAs(c, err, &notFound)
-		}, settleBudget, 50*time.Millisecond, "database %s, expected to exist: %t", name, exist)
+			if errors.As(err, &notFound) {
+				return nil
+			}
+			return errors.Join(errors.New("the cluster does not answer that it has none"), err)
+		}, "database %s, expected to exist: %t", name, exist)
 	}
 }
 
@@ -178,21 +209,30 @@ func roundRecord(round, database string, writer *member) (key, value string) {
 // member may have no leader yet, so it tries until the budget ends.
 func (m *member) write(t *testing.T, database, key, value string) {
 	t.Helper()
-	require.EventuallyWithT(t, func(c *assert.CollectT) {
-		kv, err := m.srv.Datastore().DatabaseKVStore(t.Context(), database)
-		require.NoError(c, err)
-		require.NoError(c, kv.Put(t.Context(), key, []byte(value)))
-	}, settleBudget, 50*time.Millisecond, "member %d writes %s in %s", m.id, key, database)
+	pollMember(t, settleBudget, func(ctx context.Context) error {
+		kv, err := m.srv.Datastore().DatabaseKVStore(ctx, database)
+		if err != nil {
+			return err
+		}
+		return kv.Put(ctx, key, []byte(value))
+	}, "member %d writes %s in %s", m.id, key, database)
 }
 
 // requireRead waits until this member reads the record.
 func (m *member) requireRead(t *testing.T, database, key, value string) {
 	t.Helper()
-	require.EventuallyWithT(t, func(c *assert.CollectT) {
-		kv, err := m.srv.Datastore().DatabaseKVStore(t.Context(), database)
-		require.NoError(c, err)
-		got, err := kv.Get(t.Context(), key)
-		require.NoError(c, err)
-		require.Equal(c, value, string(got))
-	}, settleBudget, 50*time.Millisecond, "member %d reads %s in %s", m.id, key, database)
+	pollMember(t, settleBudget, func(ctx context.Context) error {
+		kv, err := m.srv.Datastore().DatabaseKVStore(ctx, database)
+		if err != nil {
+			return err
+		}
+		got, err := kv.Get(ctx, key)
+		if err != nil {
+			return err
+		}
+		if string(got) != value {
+			return fmt.Errorf("the record is %q, not %q", got, value)
+		}
+		return nil
+	}, "member %d reads %s in %s", m.id, key, database)
 }
