@@ -155,6 +155,8 @@ func TestTenantRPCs_CrossTenantBinding(t *testing.T) {
 	require.Equal(t, codes.NotFound, status.Code(missing))
 
 	refusals := map[string]error{}
+	createC := &pb.CreateTenantRequest{AdminUsername: testutil.FirstBootTenantAdmin, AdminKeyFingerprint: testutil.FirstAdminKeyFingerprint(), Id: "tenant-c", Name: "tenant-c", IsolationType: "prefix"}
+	_, refusals["create"] = grpcSvc.CreateTenant(tenantA, createC)
 	_, refusals["get"] = grpcSvc.GetTenant(tenantA, &pb.GetTenantRequest{TenantId: "tenant-b"})
 	_, refusals["delete"] = grpcSvc.DeleteTenant(tenantA, &pb.DeleteTenantRequest{TenantId: "tenant-b"})
 	_, refusals["own-entitlements"] = grpcSvc.UpdateTenantEntitlements(tenantA, &pb.UpdateTenantEntitlementsRequest{
@@ -167,6 +169,16 @@ func TestTenantRPCs_CrossTenantBinding(t *testing.T) {
 		assert.Equal(t, codes.NotFound, status.Code(err), op)
 	}
 	assert.Equal(t, status.Convert(missing).Message(), status.Convert(refusals["get"]).Message())
+
+	_, err := grpcSvc.GetTenant(system, &pb.GetTenantRequest{TenantId: "tenant-c"})
+	require.Equal(t, codes.NotFound, status.Code(err), "the refused create must leave no tenant record")
+	allResp, err := grpcSvc.ListTenants(system, &pb.ListTenantsRequest{})
+	require.NoError(t, err)
+	for _, tenant := range allResp.Tenants {
+		assert.NotEqual(t, "tenant-c", tenant.Id, "the refused create must leave no tenant record")
+	}
+	_, err = grpcSvc.CreateTenant(system, createC)
+	require.NoError(t, err, "the same request from the system tenant creates the tenant")
 
 	listResp, err := grpcSvc.ListTenants(tenantA, &pb.ListTenantsRequest{})
 	require.NoError(t, err)
