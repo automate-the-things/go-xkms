@@ -853,7 +853,12 @@ func (tca *TrustedCA) storedListenerKey(ctx context.Context, attrs *types.KeyAtt
 			tca.logger.Warn("the CA keystore could not list all keys", "error", err)
 		}
 		for _, key := range listed {
-			if key == nil || key.CN != attrs.CN || key.KeyType != attrs.KeyType || key.KeyAlgorithm != attrs.KeyAlgorithm {
+			if key == nil || key.CN != attrs.CN || key.KeyAlgorithm != attrs.KeyAlgorithm {
+				continue
+			}
+			// A TPM keystore does not record what a key is for, so it lists
+			// none; the public key decides below.
+			if key.KeyType != 0 && key.KeyType != attrs.KeyType {
 				continue
 			}
 			candidate := *attrs
