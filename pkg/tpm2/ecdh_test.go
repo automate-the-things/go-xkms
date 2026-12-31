@@ -77,6 +77,9 @@ func TestECDH_PadsX(t *testing.T) {
 	if _, err := sharedSecretX(key(tpm2.TPMECCNistP256), point(33)); !errors.Is(err, ecpoint.ErrCoordinateTooLong) {
 		t.Errorf("33-byte X on P-256: got %v, want ErrCoordinateTooLong", err)
 	}
+	if got, err := sharedSecretX(key(tpm2.TPMECCNistP256), point(0)); !errors.Is(err, ecpoint.ErrInvalidPoint) || got != nil {
+		t.Errorf("empty X on P-256: got %x, %v, want ErrInvalidPoint", got, err)
+	}
 	if _, err := sharedSecretX(key(tpm2.TPMECCNone), point(32)); !errors.Is(err, ErrECCPublicArea) {
 		t.Errorf("unknown curve: got %v, want ErrECCPublicArea", err)
 	}
