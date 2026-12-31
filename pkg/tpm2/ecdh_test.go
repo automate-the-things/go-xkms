@@ -60,6 +60,11 @@ func TestECDH_PadsX(t *testing.T) {
 		"P-256 full width":     {tpm2.TPMECCNistP256, 32, 0},
 		"P-384 short by two":   {tpm2.TPMECCNistP384, 46, 2},
 		"P-521 short by three": {tpm2.TPMECCNistP521, 63, 3},
+		// Go has no elliptic.Curve for these.
+		"P-192 short by one":         {tpm2.TPMECCNistP192, 23, 1},
+		"BN P-638 full width":        {tpm2.TPMECCBNP638, 80, 0},
+		"SM2 P-256 short by one":     {tpm2.TPMECCSM2P256, 31, 1},
+		"Brainpool P-512 full width": {tpm2.TPMECCBrainpoolP512R1, 64, 0},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -85,6 +90,25 @@ func TestECDH_PadsX(t *testing.T) {
 	}
 	if _, err := sharedSecretX(&tpm2.TPMTPublic{Type: tpm2.TPMAlgRSA}, point(32)); !errors.Is(err, ErrECCPublicArea) {
 		t.Errorf("key without ECC parameters: got %v, want ErrECCPublicArea", err)
+	}
+}
+
+// TestECCFieldSize_AgreesWithGo: every curve Go implements has the width Go
+// gives it.
+func TestECCFieldSize_AgreesWithGo(t *testing.T) {
+	compared := 0
+	for id := tpm2.TPMECCNone; id <= tpm2.TPMECCCurve448; id++ {
+		curve, err := id.Curve()
+		if err != nil {
+			continue
+		}
+		compared++
+		if got, ok := eccFieldSize(id); !ok || got != ecpoint.CoordinateSize(curve) {
+			t.Errorf("%s: eccFieldSize = %d, %t, want %d", curve.Params().Name, got, ok, ecpoint.CoordinateSize(curve))
+		}
+	}
+	if compared != 4 {
+		t.Errorf("compared %d curves, want P-224, P-256, P-384 and P-521", compared)
 	}
 }
 
