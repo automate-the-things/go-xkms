@@ -544,6 +544,29 @@ func (o opaqueSigner) SignsPKCS1v15With(h crypto.Hash) bool {
 	return false
 }
 
+// SignsPSSWith reports whether an RSA key signs RSASSA-PSS over a digest made
+// with h, by the same rules as SignsPKCS1v15With: a key whose backend fixes
+// its algorithm must be recorded as RSASSA-PSS with h. Non-RSA keys report
+// true.
+func (o opaqueSigner) SignsPSSWith(h crypto.Hash) bool {
+	if _, isRSA := o.pub.(*rsa.PublicKey); !isRSA {
+		return true
+	}
+	fixedTPM := o.store == types.StoreTPM2 && o.sigAlg != x509.UnknownSignatureAlgorithm
+	if honoursPSSOptions(o.store) && !fixedTPM {
+		return true
+	}
+	switch o.sigAlg {
+	case x509.SHA256WithRSAPSS:
+		return h == crypto.SHA256
+	case x509.SHA384WithRSAPSS:
+		return h == crypto.SHA384
+	case x509.SHA512WithRSAPSS:
+		return h == crypto.SHA512
+	}
+	return false
+}
+
 // honoursPSSOptions reports whether an RSA key of the store signs RSASSA-PSS
 // when its Sign is given *rsa.PSSOptions, whatever padding its listing
 // records.

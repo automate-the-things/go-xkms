@@ -91,14 +91,18 @@ func isNil(handle crypto.Signer) bool {
 }
 
 // backendSigns is false for a handle that says its backend fixes another
-// padding or another hash than alg's. A handle that says nothing, and one
-// that fixes RSA-PSS but cannot say with which hash, is found out by Sign,
-// which checks what it returns.
+// padding or another hash than alg's: SignsPSSWith says it for RSA-PSS, and
+// SignsPKCS1v15 and SignsPKCS1v15With for PKCS#1 v1.5. A handle that says
+// nothing, and one that fixes RSA-PSS but has no SignsPSSWith, is found out
+// by Sign, which checks what it returns.
 func backendSigns(handle crypto.Signer, alg algorithm) bool {
 	if alg.key != types.AlgorithmRSA {
 		return true
 	}
 	if alg.pss {
+		if p, ok := handle.(interface{ SignsPSSWith(crypto.Hash) bool }); ok {
+			return p.SignsPSSWith(alg.hash)
+		}
 		return !fixesPKCS1v15(handle)
 	}
 	if p, ok := handle.(interface{ SignsPKCS1v15() bool }); ok && !p.SignsPKCS1v15() {
