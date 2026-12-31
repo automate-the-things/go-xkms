@@ -122,7 +122,7 @@ registry.
 | Software | `pkg/backend/software` | none | Low (`software.go:223`) |
 | TPM 2.0 | `pkg/backend/tpm2` | none | VeryHigh (`backend.go:235`) |
 | PKCS#11 | `pkg/backend/pkcs11` | `pkcs11` | High (`pkcs11.go:251`) |
-| AWS KMS | `pkg/backend/awskms` | `awskms` | Medium (`awskms.go:1305`) |
+| AWS KMS | `pkg/backend/awskms` | `awskms` | Medium (`awskms.go:1426`) |
 | GCP KMS | `pkg/backend/gcpkms` | `gcpkms` | Medium (`gcpkms.go:288`) |
 | Azure Key Vault | `pkg/backend/azurekv` | `azurekv` | Medium (`azurekv.go:346`) |
 | HashiCorp Vault | `pkg/backend/vault` | `vault` | Medium (`vault.go:175`) |
