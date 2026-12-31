@@ -701,6 +701,9 @@ func convertAdminErrorToGRPC(err error) error {
 	// in the chain, as admin.FirstAdminRequiredError wraps one) is the
 	// caller's fault, as REST answers 400 for it.
 	var malformed *caerrors.TrustedCAError
+	// The permission gate's denial of a part of a request, such as a change of
+	// a tenant's evidence waiver, reaches the service's caller unchanged.
+	var denied *qrdbsdk.PermissionDeniedError
 	switch {
 	case admin.IsNotFoundError(err):
 		return status.Error(codes.NotFound, err.Error())
@@ -712,7 +715,7 @@ func convertAdminErrorToGRPC(err error) error {
 		return status.Error(codes.AlreadyExists, err.Error())
 	case errors.Is(err, admin.ErrTenantStatusTransition):
 		return status.Error(codes.Aborted, err.Error())
-	case admin.IsUnauthorizedError(err):
+	case admin.IsUnauthorizedError(err), errors.As(err, &denied):
 		return status.Error(codes.PermissionDenied, err.Error())
 	default:
 		return status.Error(codes.Internal, err.Error())
