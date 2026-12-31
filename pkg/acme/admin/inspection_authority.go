@@ -567,7 +567,7 @@ func (s *TenantAwareAdminService) abandonInspectionCA(ctx context.Context, keys 
 	// A cancelled request still removes what it made.
 	ctx = context.WithoutCancel(ctx)
 	s.inspection.setEnded(reserved.ID, true)
-	keyErr := keys.DeleteNonExportableCAKey(ctx, tenantID, reserved.ID, reserved.KeyBackend, reserved.KeyAlgorithm)
+	keyErr := keys.DeleteNonExportableCAKey(ctx, tenantID, reserved.ID, reserved.KeyBackend, reserved.KeyAlgorithm, reserved.ProviderKeyID)
 	if keyErr != nil {
 		s.logger.Error("failed to delete the key of an inspection authority whose creation failed",
 			slog.String("tenant_id", tenantID),
@@ -720,7 +720,20 @@ func (s *TenantAwareAdminService) destroyInspectionCA(ctx context.Context, tenan
 			return err
 		}
 	}
-	if err := keys.DeleteNonExportableCAKey(ctx, tenantID, left.ID, left.KeyBackend, left.KeyAlgorithm); err != nil {
+	if left.ProviderKeyID == "" {
+		// Written before the deletion is scheduled: the name of the key may
+		// lead to it no more after that.
+		id, err := keys.ProviderKeyID(ctx, tenantID, left.ID, left.KeyBackend, left.KeyAlgorithm)
+		if err != nil {
+			return keptInspectionKeyError(err)
+		}
+		if id != "" {
+			if left, err = s.recordProviderKeyID(ctx, tenantID, left, id); err != nil {
+				return err
+			}
+		}
+	}
+	if err := keys.DeleteNonExportableCAKey(ctx, tenantID, left.ID, left.KeyBackend, left.KeyAlgorithm, left.ProviderKeyID); err != nil {
 		return keptInspectionKeyError(err)
 	}
 	if _, err := s.updateTenantRecord(ctx, tenantID, nil, func(tenant *entities.Tenant) error {
@@ -807,6 +820,30 @@ func (s *TenantAwareAdminService) recordCreationEnded(ctx context.Context, tenan
 	})
 	if err != nil {
 		return nil, inspectionRecordError("note the end of the creation of", err)
+	}
+	return record.InspectionCA, nil
+}
+
+// recordProviderKeyID names, in the record of the revoked authority left, the
+// key id its provider holds for it, unless one is named already, and returns
+// the authority as recorded now.
+func (s *TenantAwareAdminService) recordProviderKeyID(ctx context.Context, tenantID string, left *entities.TenantInspectionCA, id string) (*entities.TenantInspectionCA, error) {
+	record, err := s.updateTenantRecord(ctx, tenantID, nil, func(tenant *entities.Tenant) error {
+		if err := requireOwnRecord(tenant, tenantID); err != nil {
+			return err
+		}
+		authority := tenant.InspectionCA
+		if authority == nil || authority.ID != left.ID {
+			return ErrInspectionCANotFound
+		}
+		if authority.ProviderKeyID == "" {
+			authority.ProviderKeyID = id
+			tenant.UpdatedAt = time.Now().UTC()
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, inspectionRecordError("note the provider's key ID of", err)
 	}
 	return record.InspectionCA, nil
 }

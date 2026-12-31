@@ -99,7 +99,7 @@ func TestTenantCAKeys_DefaultBackendChanged(t *testing.T) {
 	}
 	var keys kms.InspectionCAKeys = srv.TenantCAKeys()
 	destroy := func() error {
-		return keys.DeleteNonExportableCAKey(context.Background(), "acme", "inspection-1", "software:first", "ECDSA-P-256")
+		return keys.DeleteNonExportableCAKey(context.Background(), "acme", "inspection-1", "software:first", "ECDSA-P-256", "")
 	}
 	require.NoError(t, destroy(), "the backend at hand holds no such key")
 	srv.config.Default = "second"

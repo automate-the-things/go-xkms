@@ -48,6 +48,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/acme/kms"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/kms/backendkms"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -327,12 +328,12 @@ func (k *faultyKeys) CreateNonExportableCAKey(ctx context.Context, tenantID, caI
 	return countedSigner{signer, &k.signs}, nil
 }
 
-func (k *faultyKeys) DeleteNonExportableCAKey(ctx context.Context, tenantID, caID, backend, algorithm string) error {
+func (k *faultyKeys) DeleteNonExportableCAKey(ctx context.Context, tenantID, caID, backend, algorithm, providerKeyID string) error {
 	k.deletes.Add(1)
 	if k.deleteErr != nil {
 		return k.deleteErr
 	}
-	if err := k.Service.DeleteNonExportableCAKey(ctx, tenantID, caID, backend, algorithm); err != nil {
+	if err := k.Service.DeleteNonExportableCAKey(ctx, tenantID, caID, backend, algorithm, providerKeyID); err != nil {
 		return err
 	}
 	if k.deferred {
@@ -1238,6 +1239,19 @@ func (unwritableTenantDAO) CompareAndSwap(context.Context, *entities.Tenant, *en
 	return false, errRecordUnwritable
 }
 
+// idRefusingDAO refuses to write a record that names the provider's key.
+type idRefusingDAO struct {
+	qrdbsdk.GenericDAO[*entities.Tenant]
+	err error
+}
+
+func (d *idRefusingDAO) CompareAndSwap(ctx context.Context, expected, next *entities.Tenant) (bool, error) {
+	if next.InspectionCA != nil && next.InspectionCA.ProviderKeyID != "" {
+		return false, d.err
+	}
+	return d.GenericDAO.CompareAndSwap(ctx, expected, next)
+}
+
 func (unwritableTenantDAO) SaveIfAbsent(context.Context, *entities.Tenant) (bool, error) {
 	return false, errRecordUnwritable
 }
@@ -1487,6 +1501,101 @@ func TestInspectionCA_BackendDefersDeletion(t *testing.T) {
 		require.NotNil(t, kept)
 		assert.Equal(t, "revoked", string(kept.Status))
 	}
+}
+
+// awsProvider is a provider that only schedules a deletion: the name of the
+// key then leads to it no more, and only its ID still does.
+type awsProvider struct {
+	types.KeyProvider
+	// scheduled is called when the deletion of a key is.
+	scheduled        func()
+	deletes          int
+	idErr, answerErr error
+	destroyed        bool
+}
+
+const awsKeyID = "arn:aws:kms:us-east-1:111122223333:key/1"
+
+func (p *awsProvider) Type() types.BackendType { return types.BackendTypeAWSKMS }
+
+func (p *awsProvider) KeyDestructionID(context.Context, *types.KeyAttributes) (string, error) {
+	if p.idErr == nil && p.deletes > 0 {
+		return "", backend.ErrKeyNotFound
+	}
+	return awsKeyID, p.idErr
+}
+
+func (p *awsProvider) KeyDestroyed(_ context.Context, id string) (bool, error) {
+	if id != awsKeyID {
+		return false, fmt.Errorf("asked for key %q", id)
+	}
+	return p.destroyed, p.answerErr
+}
+
+func (p *awsProvider) DeleteKey(ctx context.Context, attrs *types.KeyAttributes) error {
+	p.deletes++
+	p.scheduled()
+	return p.KeyProvider.DeleteKey(ctx, attrs)
+}
+
+// An authority made in a cloud KMS before such backends were refused is
+// finished by a repeated destruction once the provider says that its key is
+// destroyed. The provider's ID of the key is in the record before the deletion
+// is scheduled, and any other answer keeps the authority there.
+func TestDestroyInspectionCA_CloudKeyFinishes(t *testing.T) {
+	ctx := callerCtx(inspectedTenant)
+	f := newInspectionFixture(t)
+	svc := f.replica(t)
+	made, err := svc.CreateInspectionCA(ctx, inspectedTenant, CreateInspectionCARequest{CommonName: "x"})
+	require.NoError(t, err)
+	oldRecord(t, svc, inspectedTenant)
+
+	provider, err := software.NewBackend(&software.Config{KeyStorage: f.keyStorage})
+	require.NoError(t, err)
+	cloud := &awsProvider{KeyProvider: provider}
+	cloud.scheduled = func() {
+		assert.Equal(t, awsKeyID, tenantRecord(t, svc, inspectedTenant).InspectionCA.ProviderKeyID, "recorded before the deletion is scheduled")
+	}
+	base, err := xkms.New(&xkms.BackendConfig{Backend: cloud, CertStorage: f.certStorage})
+	require.NoError(t, err)
+	svc.SetTenantCAKeys(backendkms.NewForBackend(base))
+	kept := func(providerKeyID string, deletes int) {
+		t.Helper()
+		left := tenantRecord(t, svc, inspectedTenant).InspectionCA
+		require.NotNil(t, left)
+		assert.Equal(t, made.ID, left.ID)
+		assert.Equal(t, entities.CAStatusRevoked, left.Status)
+		assert.Equal(t, providerKeyID, left.ProviderKeyID)
+		assert.Equal(t, deletes, cloud.deletes)
+	}
+	errDown := errors.New("provider down")
+
+	// The key cannot be named, or its ID not be written: nothing is scheduled.
+	cloud.idErr = errDown
+	require.ErrorIs(t, svc.DestroyInspectionCA(ctx, inspectedTenant), errDown)
+	kept("", 0)
+	cloud.idErr = nil
+	records := svc.tenantDAO
+	svc.tenantDAO = &idRefusingDAO{GenericDAO: records, err: errDown}
+	require.ErrorIs(t, svc.DestroyInspectionCA(ctx, inspectedTenant), errDown)
+	svc.tenantDAO = records
+	kept("", 0)
+
+	// Scheduled, and still so when asked again.
+	require.ErrorIs(t, svc.DestroyInspectionCA(ctx, inspectedTenant), kms.ErrKeyDeletionDeferred)
+	kept(awsKeyID, 1)
+	require.ErrorIs(t, svc.DestroyInspectionCA(ctx, inspectedTenant), kms.ErrKeyDeletionDeferred)
+	kept(awsKeyID, 2)
+	cloud.answerErr = errDown
+	require.ErrorIs(t, svc.DestroyInspectionCA(ctx, inspectedTenant), errDown)
+	kept(awsKeyID, 2)
+
+	cloud.answerErr, cloud.destroyed = nil, true
+	require.NoError(t, svc.DestroyInspectionCA(ctx, inspectedTenant))
+	record := tenantRecord(t, svc, inspectedTenant)
+	assert.Nil(t, record.InspectionCA)
+	require.Len(t, record.RevokedInspectionCAs, 1)
+	assert.Equal(t, made.SerialNumber, record.RevokedInspectionCAs[0].SerialNumber)
 }
 
 // inspectedHoldings gives the live tenant a role of its own and a root CA, the

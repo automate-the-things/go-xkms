@@ -104,11 +104,23 @@ type InspectionCAKeys interface {
 	// it never held one; any other answer is an error. A backend that only
 	// schedules a deletion, or keeps a deleted key where it can be
 	// recovered, is asked to delete the key, and the error wraps
-	// ErrKeyDeletionDeferred each time: that the key is gone cannot be told
-	// from it.
+	// ErrKeyDeletionDeferred until the provider answers that the key
+	// providerKeyID is destroyed or no longer exists; a backend that cannot
+	// give that answer never confirms.
+	// providerKeyID is what ProviderKeyID returned before the first
+	// deletion. When it is empty and the backend has such IDs, nothing is
+	// asked of the provider and the error wraps ErrKeyDeletionDeferred.
 	// When backend is not the one at hand the error wraps
 	// ErrKeyBackendChanged and nothing is deleted.
-	DeleteNonExportableCAKey(ctx context.Context, tenantID, caID, backend, algorithm string) error
+	DeleteNonExportableCAKey(ctx context.Context, tenantID, caID, backend, algorithm, providerKeyID string) error
+
+	// ProviderKeyID returns the provider's own identifier of the key made
+	// with the same arguments, by which the provider still knows the key
+	// once its deletion is scheduled. It is to be recorded before the key is
+	// deleted. It is empty when the backend deletes a key at once, cannot
+	// tell later that a key is destroyed, or answers that it holds no such
+	// key. Any other answer is an error: the key must not be deleted then.
+	ProviderKeyID(ctx context.Context, tenantID, caID, backend, algorithm string) (string, error)
 
 	// HeldKey returns the key of a tenant CA that the key backend at hand
 	// holds, or an error wrapping ErrKeyNotFound. Any key held there is

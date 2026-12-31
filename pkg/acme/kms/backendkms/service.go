@@ -60,6 +60,10 @@ var ErrBackendUnavailable = errors.New("backendkms: no key backend is available 
 // in one fixed slot, so it cannot hold one key per tenant CA.
 var ErrFixedSlot = errors.New("backendkms: the key backend has a fixed key slot and cannot hold one key per tenant CA")
 
+// ErrOtherProviderKey is returned when the name of a tenant CA's key leads to
+// another key of the provider than the one recorded for the CA.
+var ErrOtherProviderKey = errors.New("backendkms: the provider holds another key under the name of the tenant CA's key")
+
 // ErrUnsupported is returned by key-state operations the backend does not
 // model (a tenant CA key is either present or deleted).
 var ErrUnsupported = errors.New("backendkms: operation not supported")
@@ -394,12 +398,28 @@ func custodyReporter(base xkms.Backend) (types.KeyCustodyReporter, error) {
 //   - Azure Key Vault moves a deleted key to the vault's deleted keys, from
 //     where it can be recovered until it is purged, which the backend does not
 //     ask for.
+//
+// The first two say later whether a key is destroyed (destructionReporter).
+// Azure Key Vault has no such answer: it finds a key neither among the keys nor
+// among the deleted keys when the key is purged, and also while a deletion is
+// still under way.
 func deletionDeferred(base xkms.Backend) error {
 	switch at := base.KeyProvider().Type(); at {
 	case types.BackendTypeAWSKMS, types.BackendTypeGCPKMS, types.BackendTypeAzureKV:
 		return fmt.Errorf("%w: backend %s", kms.ErrKeyDeletionDeferred, at)
 	}
 	return nil
+}
+
+// destructionReporter returns the provider of a backend whose deletions are not
+// final (deletionDeferred) when it can be asked later whether a key is
+// destroyed, or nil.
+func destructionReporter(base xkms.Backend) types.KeyDestructionReporter {
+	if deletionDeferred(base) == nil {
+		return nil
+	}
+	reporter, _ := base.KeyProvider().(types.KeyDestructionReporter)
+	return reporter
 }
 
 // tpmProvider is what the TPM 2.0 key provider offers beside
@@ -533,10 +553,11 @@ func notMadeByDevice(err error) bool {
 
 // DeleteNonExportableCAKey deletes the key CreateNonExportableCAKey made with
 // the same arguments, and a certificate stored under its name. A backend whose
-// deletions are not final (deletionDeferred) is asked for the deletion and the
+// deletions are not final (deletionDeferred) is asked for the deletion, and the
 // answer is an error wrapping kms.ErrKeyDeletionDeferred, also when it no
-// longer shows the key: it may still be recovered there.
-func (s *Service) DeleteNonExportableCAKey(ctx context.Context, tenantID, caID, backend, algorithm string) error {
+// longer shows the key: it may still be recovered there. Only the provider's
+// answer that its key providerKeyID is destroyed ends that.
+func (s *Service) DeleteNonExportableCAKey(ctx context.Context, tenantID, caID, backend, algorithm, providerKeyID string) error {
 	spec, err := parseAlgorithm(algorithm)
 	if err != nil {
 		return err
@@ -548,13 +569,92 @@ func (s *Service) DeleteNonExportableCAKey(ctx context.Context, tenantID, caID, 
 	if err := deleteStoredCert(ctx, b, tenantID, caID); err != nil {
 		return err
 	}
+	destroyed := false
+	if reporter := destructionReporter(b.base); reporter != nil {
+		if destroyed, err = providerDestroyed(ctx, b, reporter, tenantID, caID, spec, providerKeyID); err != nil {
+			return fmt.Errorf("backendkms: tenant %s CA %s key: %w", tenantID, caID, err)
+		}
+	}
+	// Asked for again when the key is destroyed: what the backend keeps of it
+	// beside the provider's key goes with it.
 	if err := deleteConfirmed(ctx, b, tenantID, caID, spec); err != nil {
 		return err
 	}
+	if destroyed {
+		return nil
+	}
 	if err := deletionDeferred(b.base); err != nil {
-		return fmt.Errorf("backendkms: the deletion of tenant %s CA %s key was asked for, not confirmed: %w", tenantID, caID, err)
+		return fmt.Errorf("backendkms: the deletion of tenant %s CA %s key %s was asked for, not confirmed: %w", tenantID, caID, providerKeyID, err)
 	}
 	return nil
+}
+
+// providerDestroyed reports whether the provider says that its key
+// providerKeyID, recorded for a tenant CA, is destroyed. It returns an error,
+// and the key must not be deleted, when no ID is recorded, the provider's
+// answer cannot be read, or the name of the CA's key now leads to another key.
+func providerDestroyed(ctx context.Context, b *tenantView, reporter types.KeyDestructionReporter, tenantID, caID string, spec keySpec, providerKeyID string) (bool, error) {
+	if providerKeyID == "" {
+		return false, fmt.Errorf("%w: the provider shows no such key and its ID was not recorded, so it cannot say that the key is destroyed", kms.ErrKeyDeletionDeferred)
+	}
+	shown, err := providerKeyIDOf(ctx, b, reporter, tenantID, caID, spec)
+	if err != nil {
+		return false, err
+	}
+	if shown != "" && shown != providerKeyID {
+		return false, fmt.Errorf("%w: the provider shows %s, recorded is %s", ErrOtherProviderKey, shown, providerKeyID)
+	}
+	destroyed, err := reporter.KeyDestroyed(ctx, providerKeyID)
+	if err != nil {
+		return false, fmt.Errorf("ask whether %s is destroyed: %w", providerKeyID, err)
+	}
+	return destroyed, nil
+}
+
+// ProviderKeyID returns the provider's own identifier of the key
+// CreateNonExportableCAKey made with the same arguments, or an empty one when
+// the backend needs none (destructionReporter) or its provider holds no such
+// key.
+func (s *Service) ProviderKeyID(ctx context.Context, tenantID, caID, backend, algorithm string) (string, error) {
+	spec, err := parseAlgorithm(algorithm)
+	if err != nil {
+		return "", err
+	}
+	b, err := s.inspectionView(tenantID, caID, backend)
+	if err != nil {
+		return "", err
+	}
+	reporter := destructionReporter(b.base)
+	if reporter == nil {
+		return "", nil
+	}
+	id, err := providerKeyIDOf(ctx, b, reporter, tenantID, caID, spec)
+	if err != nil {
+		return "", fmt.Errorf("backendkms: tenant %s CA %s key: %w", tenantID, caID, err)
+	}
+	return id, nil
+}
+
+// providerKeyIDOf returns the provider's identifier of the key under the name
+// of a tenant CA, or an empty one when the provider holds none.
+func providerKeyIDOf(ctx context.Context, b *tenantView, reporter types.KeyDestructionReporter, tenantID, caID string, spec keySpec) (string, error) {
+	attrs, err := genAttrs(b.TenantScopedBackend, KeyName(tenantID, caID), spec)
+	if err != nil {
+		return "", err
+	}
+	// The provider is asked directly, past the tenant's view of the backend.
+	attrs.TenantID = b.tenantID
+	id, err := reporter.KeyDestructionID(ctx, attrs)
+	if errors.Is(err, backend.ErrKeyNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("ask the provider for the ID of the key: %w", err)
+	}
+	if id == "" {
+		return "", errors.New("the provider gave the key no ID")
+	}
+	return id, nil
 }
 
 // HeldKey returns the key of a tenant CA with the identity of the backend that

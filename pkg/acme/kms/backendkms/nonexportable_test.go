@@ -207,14 +207,14 @@ func TestDeleteNonExportableCAKey_Confirmed(t *testing.T) {
 			require.Equal(t, 1, held())
 
 			p.deleteErr = errToken
-			require.ErrorIs(t, svc.DeleteNonExportableCAKey(ctx, "acme", inspectionID, at, full), errToken)
+			require.ErrorIs(t, svc.DeleteNonExportableCAKey(ctx, "acme", inspectionID, at, full, ""), errToken)
 			p.deleteErr = nil
-			require.ErrorIs(t, svc.DeleteNonExportableCAKey(ctx, "acme", inspectionID, "software:other", full), kms.ErrKeyBackendChanged)
+			require.ErrorIs(t, svc.DeleteNonExportableCAKey(ctx, "acme", inspectionID, "software:other", full, ""), kms.ErrKeyBackendChanged)
 			require.Equal(t, 1, held())
 
-			require.NoError(t, svc.DeleteNonExportableCAKey(ctx, "acme", inspectionID, at, full))
+			require.NoError(t, svc.DeleteNonExportableCAKey(ctx, "acme", inspectionID, at, full, ""))
 			assert.Zero(t, held())
-			require.NoError(t, svc.DeleteNonExportableCAKey(ctx, "acme", inspectionID, at, full), "the backend says it holds no such key")
+			require.NoError(t, svc.DeleteNonExportableCAKey(ctx, "acme", inspectionID, at, full, ""), "the backend says it holds no such key")
 		})
 	}
 }
@@ -313,12 +313,136 @@ func TestNonExportableBackend_DeletionDeferred(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, keys, 1)
 			for range 2 {
-				require.ErrorIs(t, svc.DeleteNonExportableCAKey(ctx, "acme", inspectionID, identity, full), kms.ErrKeyDeletionDeferred)
+				require.ErrorIs(t, svc.DeleteNonExportableCAKey(ctx, "acme", inspectionID, identity, full, ""), kms.ErrKeyDeletionDeferred)
 				keys, err = base.ListKeys(ctx)
 				require.NoError(t, err)
 				assert.Empty(t, keys, "the deletion was asked for")
 			}
 		})
+	}
+}
+
+// cloudProvider is a deferredProvider that also says whether its key is
+// destroyed, as AWS KMS and Google Cloud KMS do. The name of a key leads to it
+// no more once its deletion is scheduled.
+type cloudProvider struct {
+	deferredProvider
+	// id is what the name of the key leads to.
+	id        string
+	idErr     error
+	destroyed bool
+	answerErr error
+	deletes   int
+	// asked are the IDs KeyDestroyed was called with.
+	asked []string
+	// tenant is the owner of the key KeyDestructionID was asked for.
+	tenant string
+}
+
+func (p *cloudProvider) KeyDestructionID(_ context.Context, attrs *types.KeyAttributes) (string, error) {
+	p.tenant = attrs.TenantID
+	if p.idErr != nil {
+		return "", p.idErr
+	}
+	if p.deletes > 0 && p.id == "" {
+		return "", backend.ErrKeyNotFound
+	}
+	return p.id, nil
+}
+
+func (p *cloudProvider) KeyDestroyed(_ context.Context, id string) (bool, error) {
+	p.asked = append(p.asked, id)
+	return p.destroyed, p.answerErr
+}
+
+func (p *cloudProvider) DeleteKey(ctx context.Context, attrs *types.KeyAttributes) error {
+	p.deletes++
+	p.id = ""
+	return p.deferredProvider.DeleteKey(ctx, attrs)
+}
+
+// A key in a backend that only schedules a deletion is deleted once the
+// provider says so of the key that was recorded, and of no other.
+func TestDeleteNonExportableCAKey_ProviderConfirms(t *testing.T) {
+	const full, recorded = "ECDSA-P-256", "provider-key-1"
+	ctx := context.Background()
+	errDown := errors.New("provider down")
+	for _, at := range []types.BackendType{types.BackendTypeAWSKMS, types.BackendTypeGCPKMS} {
+		t.Run(string(at), func(t *testing.T) {
+			identity := string(at)
+			p := &cloudProvider{deferredProvider: deferredProvider{declaredProvider: declaredProvider{KeyProvider: softwareProvider(t)}, at: at}, id: recorded}
+			svc, base := serviceOver(t, p)
+			b, err := svc.inspectionView("acme", inspectionID, identity)
+			require.NoError(t, err)
+			spec, err := parseAlgorithm(full)
+			require.NoError(t, err)
+			_, err = svc.createKeyIn(ctx, b, "acme", inspectionID, spec)
+			require.NoError(t, err)
+			remove := func(id string) error {
+				return svc.DeleteNonExportableCAKey(ctx, "acme", inspectionID, identity, full, id)
+			}
+
+			// Nothing is scheduled while the key could not be asked for later.
+			require.ErrorIs(t, remove(""), kms.ErrKeyDeletionDeferred)
+			require.ErrorIs(t, remove("provider-key-0"), ErrOtherProviderKey)
+			p.idErr = errDown
+			require.ErrorIs(t, remove(recorded), errDown)
+			_, err = svc.ProviderKeyID(ctx, "acme", inspectionID, identity, full)
+			require.ErrorIs(t, err, errDown)
+			p.idErr, p.answerErr = nil, errDown
+			require.ErrorIs(t, remove(recorded), errDown)
+			p.answerErr = nil
+			assert.Zero(t, p.deletes)
+			keys, err := base.ListKeys(ctx)
+			require.NoError(t, err)
+			require.Len(t, keys, 1)
+
+			_, err = svc.ProviderKeyID(ctx, "acme", inspectionID, "other", full)
+			require.ErrorIs(t, err, kms.ErrKeyBackendChanged)
+			id, err := svc.ProviderKeyID(ctx, "acme", inspectionID, identity, full)
+			require.NoError(t, err)
+			assert.Equal(t, recorded, id)
+			assert.Equal(t, "acme", p.tenant)
+
+			// Scheduled: gone by name, not for good.
+			for range 2 {
+				require.ErrorIs(t, remove(recorded), kms.ErrKeyDeletionDeferred)
+			}
+			assert.Equal(t, 2, p.deletes)
+			id, err = svc.ProviderKeyID(ctx, "acme", inspectionID, identity, full)
+			require.NoError(t, err)
+			assert.Empty(t, id, "the name leads to no key any more")
+			p.answerErr = errDown
+			require.ErrorIs(t, remove(recorded), errDown)
+			p.answerErr, p.destroyed = nil, true
+			require.ErrorIs(t, remove(""), kms.ErrKeyDeletionDeferred, "no ID was recorded")
+			require.NoError(t, remove(recorded))
+			for _, id := range p.asked {
+				assert.Equal(t, recorded, id)
+			}
+		})
+	}
+}
+
+// A provider that names no key gives nothing to ask for later.
+func TestProviderKeyID_NoneGiven(t *testing.T) {
+	ctx := context.Background()
+	declared := declaredProvider{KeyProvider: softwareProvider(t)}
+	svc, _ := serviceOver(t, &cloudProvider{deferredProvider: deferredProvider{declaredProvider: declared, at: types.BackendTypeAWSKMS}})
+	_, err := svc.ProviderKeyID(ctx, "acme", inspectionID, "awskms", "")
+	require.ErrorContains(t, err, "gave the key no ID")
+	_, err = svc.ProviderKeyID(ctx, "acme", inspectionID, "awskms", "ECDSA-P999")
+	require.ErrorIs(t, err, kms.ErrInvalidInput)
+
+	// A backend that deletes at once, or cannot say, needs none.
+	for identity, p := range map[string]types.KeyProvider{
+		softwareIdentity:                 declared,
+		string(types.BackendTypeAzureKV): deferredProvider{declaredProvider: declared, at: types.BackendTypeAzureKV},
+	} {
+		svc, _ := serviceOver(t, p)
+		id, err := svc.ProviderKeyID(ctx, "acme", inspectionID, identity, "")
+		require.NoError(t, err)
+		assert.Empty(t, id)
 	}
 }
 
@@ -373,7 +497,7 @@ func TestDeleteNonExportableCAKey_TPMKeyAbsent(t *testing.T) {
 	p := newTPMLike(t)
 	svc, _ := serviceOver(t, p)
 	del := func() error {
-		return svc.DeleteNonExportableCAKey(ctx, "acme", inspectionID, softwareIdentity, "ECDSA-P256")
+		return svc.DeleteNonExportableCAKey(ctx, "acme", inspectionID, softwareIdentity, "ECDSA-P256", "")
 	}
 	attrs := &types.KeyAttributes{CN: KeyName("acme", inspectionID), TenantID: "acme"}
 	keys, err := p.blobs.Tenant("acme")
@@ -578,7 +702,7 @@ func TestDeleteNonExportableCAKey_StoredCertificate(t *testing.T) {
 	name := KeyName("acme", inspectionID)
 	require.NoError(t, b.SaveCert(ctx, name, cert))
 
-	require.NoError(t, svc.DeleteNonExportableCAKey(ctx, "acme", inspectionID, softwareIdentity, "ECDSA-P256"))
+	require.NoError(t, svc.DeleteNonExportableCAKey(ctx, "acme", inspectionID, softwareIdentity, "ECDSA-P256", ""))
 	ok, err := b.CertExists(ctx, name)
 	require.NoError(t, err)
 	assert.False(t, ok)

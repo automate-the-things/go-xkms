@@ -128,6 +128,12 @@ type TenantInspectionCA struct {
 	// in a record written before backends were named.
 	KeyBackend string `json:"keyBackend,omitempty" yaml:"keyBackend,omitempty"`
 
+	// ProviderKeyID is the identifier a cloud provider gave the key. It is
+	// recorded before the key's deletion is scheduled, so that the provider
+	// can be asked afterwards whether that key is destroyed. It is empty for
+	// a key whose backend deletes it at once.
+	ProviderKeyID string `json:"providerKeyID,omitempty" yaml:"providerKeyID,omitempty"`
+
 	// CreatingUntil is the time the authority's creator is expected to be
 	// done by; nil once the creator is known to make no key any more. That
 	// the time has passed does not say so.
