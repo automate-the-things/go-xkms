@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"reflect"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -63,7 +64,9 @@ type HybridOptions struct {
 	Hash crypto.Hash
 
 	// PSS selects RSA-PSS and its salt length; nil selects PKCS#1 v1.5 for an
-	// RSA key. Its own Hash is zero or the same as Hash above.
+	// RSA key. Its own Hash is zero or the same as Hash above. The salt length
+	// is rsa.PSSSaltLengthAuto, rsa.PSSSaltLengthEqualsHash or a number of
+	// bytes that fits the modulus.
 	PSS *rsa.PSSOptions
 
 	// Context is the context string of the ML-DSA signature, at most 255
@@ -88,10 +91,11 @@ type HybridSignature struct {
 }
 
 // NewHybridSigner returns a signer over classical, the handle of an RSA, ECDSA
-// or Ed25519 key, and mldsa, the handle of an ML-DSA key. A nil handle, two
-// keys of one kind and the two in the wrong order are ErrHybridKeyPair.
+// or Ed25519 key, and mldsa, the handle of an ML-DSA key. A nil handle, also a
+// nil value of a handle's own type, two keys of one kind and the two in the
+// wrong order are ErrHybridKeyPair.
 func NewHybridSigner(classical, mldsa crypto.Signer) (*HybridSigner, error) {
-	if classical == nil || mldsa == nil {
+	if isNilHandle(classical) || isNilHandle(mldsa) {
 		return nil, &errs.Detail{Err: ErrHybridKeyPair, Detail: "a key handle is nil"}
 	}
 	signer := &HybridSigner{classical: classical, mldsa: mldsa}
@@ -99,6 +103,19 @@ func NewHybridSigner(classical, mldsa crypto.Signer) (*HybridSigner, error) {
 		return nil, err
 	}
 	return signer, nil
+}
+
+// isNilHandle reports whether handle is nil or holds a nil value, such as a nil
+// pointer, whose Public would panic.
+func isNilHandle(handle crypto.Signer) bool {
+	switch v := reflect.ValueOf(handle); v.Kind() {
+	case reflect.Invalid:
+		return true
+	case reflect.Pointer, reflect.Slice, reflect.Map, reflect.Func, reflect.Chan:
+		return v.IsNil()
+	default:
+		return false
+	}
 }
 
 // Public returns the HybridPublicKey of the two handles. It is nil when a
@@ -131,7 +148,7 @@ func (pub HybridPublicKey) check() error {
 	usable := false
 	switch key := pub.Classical.(type) {
 	case *rsa.PublicKey:
-		usable = key != nil
+		usable = key != nil && key.N != nil
 	case *ecdsa.PublicKey:
 		usable = key != nil
 	case ed25519.PublicKey:
@@ -148,8 +165,10 @@ func (pub HybridPublicKey) check() error {
 
 // Sign signs message, the whole message and not a digest of it, with both
 // keys. opts is a *HybridOptions; other options, and options that do not fit
-// the classical key, are refused before either key signs. The result is a
-// marshalled HybridSignature. When either key fails there is no result, and
+// the classical key, are refused before either key signs. A classical handle
+// that is a crypto.MessageSigner, as a key that hashes the message itself is,
+// is given the message; every other one is given the digest HybridOptions.Hash
+// names. The result is a marshalled HybridSignature. When either key fails there is no result, and
 // the error names the half that failed. Implements crypto.Signer.
 func (s *HybridSigner) Sign(rand io.Reader, message []byte, opts crypto.SignerOpts) ([]byte, error) {
 	hybridOpts, ok := opts.(*HybridOptions)
@@ -169,28 +188,27 @@ func (s *HybridSigner) Sign(rand io.Reader, message []byte, opts crypto.SignerOp
 	if pss != nil {
 		classicalOpts = pss
 	}
-	classicalSig, err := signHalf(classicalHalf, s.classical, rand, hybridOpts.classicalInput(message), classicalOpts)
-	if err != nil {
+	classicalSig, err := crypto.SignMessage(s.classical, rand, message, classicalOpts)
+	if err := checkHalf(classicalHalf, classicalSig, err); err != nil {
 		return nil, err
 	}
-	mldsaSig, err := signHalf(mldsaHalf, s.mldsa, rand, message, &mldsa.Options{Context: hybridOpts.Context})
-	if err != nil {
+	mldsaSig, err := s.mldsa.Sign(rand, message, &mldsa.Options{Context: hybridOpts.Context})
+	if err := checkHalf(mldsaHalf, mldsaSig, err); err != nil {
 		return nil, err
 	}
 	return (&HybridSignature{Classical: classicalSig, MLDSA: mldsaSig}).Marshal()
 }
 
-// signHalf makes the signature of one half. A handle that returns no signature
-// and no error has failed too.
-func signHalf(half string, signer crypto.Signer, rand io.Reader, input []byte, opts crypto.SignerOpts) ([]byte, error) {
-	sig, err := signer.Sign(rand, input, opts)
+// checkHalf returns why a key handle made no signature of one half. A handle
+// that returns no signature and no error has failed too.
+func checkHalf(half string, sig []byte, err error) error {
 	if err != nil {
-		return nil, &errs.Joined{Lead: ErrSigningFailed, Detail: half, Cause: err}
+		return &errs.Joined{Lead: ErrSigningFailed, Detail: half, Cause: err}
 	}
 	if len(sig) == 0 {
-		return nil, &errs.Detail{Err: ErrSigningFailed, Detail: half + ": the key returned an empty signature"}
+		return &errs.Detail{Err: ErrSigningFailed, Detail: half + ": the key returned an empty signature"}
 	}
-	return sig, nil
+	return nil
 }
 
 // fit refuses options that do not fit the classical key or that ML-DSA does
@@ -215,16 +233,35 @@ func (opts *HybridOptions) fit(classical crypto.PublicKey) (*rsa.PSSOptions, err
 	if opts.PSS == nil {
 		return nil, nil
 	}
-	if _, ok := classical.(*rsa.PublicKey); !ok {
+	key, ok := classical.(*rsa.PublicKey)
+	if !ok {
 		return nil, &errs.Detail{Err: ErrInvalidSignerOpts, Detail: fmt.Sprintf("RSA-PSS with a %T", classical)}
 	}
 	if opts.PSS.Hash != 0 && opts.PSS.Hash != opts.Hash {
 		return nil, &errs.Detail{Err: ErrInvalidSignerOpts, Detail: fmt.Sprintf("RSA-PSS names %v and the options %v", opts.PSS.Hash, opts.Hash)}
 	}
+	if err := checkSaltLength(key, opts.Hash, opts.PSS.SaltLength); err != nil {
+		return nil, err
+	}
 	return &rsa.PSSOptions{SaltLength: opts.PSS.SaltLength, Hash: opts.Hash}, nil
 }
 
-// classicalInput returns what the classical key signs: the digest Hash names,
+// checkSaltLength refuses an RSA-PSS salt length that is neither a sentinel of
+// crypto/rsa nor a length that fits key: the encoded message holds the hash,
+// the salt and two more bytes (RFC 8017, section 9.1.1).
+func checkSaltLength(key *rsa.PublicKey, hash crypto.Hash, saltLength int) error {
+	if saltLength == rsa.PSSSaltLengthAuto || saltLength == rsa.PSSSaltLengthEqualsHash {
+		return nil
+	}
+	encodedLength := (key.N.BitLen() - 1 + 7) / 8
+	longest := encodedLength - hash.Size() - 2
+	if saltLength < 0 || saltLength > longest {
+		return &errs.Detail{Err: ErrInvalidSignerOpts, Detail: fmt.Sprintf("RSA-PSS salt length %d with a %d-bit key and %v", saltLength, key.N.BitLen(), hash)}
+	}
+	return nil
+}
+
+// classicalInput returns what the classical signature covers: the digest Hash names,
 // or the message itself when it names none.
 func (opts *HybridOptions) classicalInput(message []byte) []byte {
 	if opts.Hash == 0 {
@@ -243,22 +280,25 @@ func (opts *HybridOptions) classicalInput(message []byte) []byte {
 // envelope, record or message stores or sends it: each carries the two
 // signatures as its own format says.
 func (sig *HybridSignature) Marshal() ([]byte, error) {
-	out := make([]byte, 0, 2*hybridLengthSize+len(sig.Classical)+len(sig.MLDSA))
-	out, err := appendHalf(out, classicalHalf, sig.Classical)
-	if err != nil {
-		return nil, err
+	for _, half := range []struct {
+		name string
+		sig  []byte
+	}{{classicalHalf, sig.Classical}, {mldsaHalf, sig.MLDSA}} {
+		if n := uint64(len(half.sig)); n == 0 || n > math.MaxUint32 {
+			return nil, &errs.Detail{Err: ErrHybridSignatureMalformed, Detail: fmt.Sprintf("%s: %d bytes", half.name, n)}
+		}
 	}
-	return appendHalf(out, mldsaHalf, sig.MLDSA)
-}
+	// The sum of two uint32 lengths fits a uint64 but not every int.
+	size := 2*hybridLengthSize + uint64(len(sig.Classical)) + uint64(len(sig.MLDSA))
+	if size > math.MaxInt {
+		return nil, &errs.Detail{Err: ErrHybridSignatureMalformed, Detail: fmt.Sprintf("%d bytes in all", size)}
+	}
 
-// appendHalf appends one length-prefixed half to out.
-func appendHalf(out []byte, half string, sig []byte) ([]byte, error) {
-	n := uint64(len(sig))
-	if n == 0 || n > math.MaxUint32 {
-		return nil, &errs.Detail{Err: ErrHybridSignatureMalformed, Detail: fmt.Sprintf("%s: %d bytes", half, n)}
-	}
-	out = binary.BigEndian.AppendUint32(out, uint32(n))
-	return append(out, sig...), nil
+	out := make([]byte, 0, size)
+	out = binary.BigEndian.AppendUint32(out, uint32(len(sig.Classical)))
+	out = append(out, sig.Classical...)
+	out = binary.BigEndian.AppendUint32(out, uint32(len(sig.MLDSA)))
+	return append(out, sig.MLDSA...), nil
 }
 
 // ParseHybridSignature reads the form Marshal writes. A missing or empty half,

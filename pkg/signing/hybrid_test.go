@@ -25,7 +25,9 @@ import (
 	"crypto/sha512"
 	"crypto/x509"
 	"encoding/binary"
+	"errors"
 	"io"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -214,6 +216,70 @@ func TestHybridSigner_SignVerify(t *testing.T) {
 	}
 }
 
+// inputHandle records what its key is asked to sign.
+type inputHandle struct {
+	*keyHandle
+	input []byte
+}
+
+func (h *inputHandle) Sign(random io.Reader, input []byte, opts crypto.SignerOpts) ([]byte, error) {
+	h.input = slices.Clone(input)
+	return h.keyHandle.Sign(random, input, opts)
+}
+
+var errDigestRefused = errors.New("the key hashes the message itself")
+
+// messageHandle is the handle of a key that hashes the message itself, as a
+// phone key does: it signs a message and refuses a digest.
+type messageHandle struct {
+	*keyHandle
+	message []byte
+}
+
+func (h *messageHandle) Sign(io.Reader, []byte, crypto.SignerOpts) ([]byte, error) {
+	return nil, errDigestRefused
+}
+
+func (h *messageHandle) SignMessage(random io.Reader, message []byte, opts crypto.SignerOpts) ([]byte, error) {
+	h.message = slices.Clone(message)
+	return crypto.SignMessage(h.keyHandle, random, message, opts)
+}
+
+// TestHybridSigner_MessageOrDigest: a classical handle that takes messages is
+// given the whole message, and every other one the digest the options name.
+func TestHybridSigner_MessageOrDigest(t *testing.T) {
+	message := []byte("the whole message")
+	digest := sha256.Sum256(message)
+	mldsaKey, rsaKey, ecdsaKey := newMLDSA65Handle(t), newRSAHandle(t), newECDSAHandle(t)
+	for _, tc := range []struct {
+		name string
+		key  *keyHandle
+		pss  *rsa.PSSOptions
+	}{
+		{"RSA PKCS#1 v1.5", rsaKey, nil},
+		{"RSA-PSS", rsaKey, &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash}},
+		{"ECDSA", ecdsaKey, nil},
+	} {
+		opts := &signing.HybridOptions{Hash: crypto.SHA256, PSS: tc.pss}
+		t.Run(tc.name+"/message", func(t *testing.T) {
+			handle := &messageHandle{keyHandle: tc.key}
+			signer, pub := newHybrid(t, handle, mldsaKey)
+			sig, err := signer.Sign(rand.Reader, message, opts)
+			require.NoError(t, err)
+			require.Equal(t, message, handle.message)
+			require.NoError(t, signing.VerifyHybrid(pub, message, sig, opts))
+		})
+		t.Run(tc.name+"/digest", func(t *testing.T) {
+			handle := &inputHandle{keyHandle: tc.key}
+			signer, pub := newHybrid(t, handle, mldsaKey)
+			sig, err := signer.Sign(rand.Reader, message, opts)
+			require.NoError(t, err)
+			require.Equal(t, digest[:], handle.input)
+			require.NoError(t, signing.VerifyHybrid(pub, message, sig, opts))
+		})
+	}
+}
+
 // TestHybridSigner_FailsWhole: a key deleted from its backend fails the
 // signature, whichever half it is, and nothing of the other half is returned.
 func TestHybridSigner_FailsWhole(t *testing.T) {
@@ -263,6 +329,11 @@ func TestHybridSigner_RefusesEmptyHalf(t *testing.T) {
 func TestHybrid_RefusesOptions(t *testing.T) {
 	rsaKey, ecdsaKey, ed25519Key, mldsaKey := newRSAHandle(t), newECDSAHandle(t), newEd25519Handle(t), newMLDSA65Handle(t)
 	pss := &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash}
+	// A 2048-bit modulus encodes 256 bytes: the hash, the salt and two more.
+	const longestSalt = 256 - sha256.Size - 2
+	salted := func(length int) *signing.HybridOptions {
+		return &signing.HybridOptions{Hash: crypto.SHA256, PSS: &rsa.PSSOptions{SaltLength: length}}
+	}
 	for _, tc := range []struct {
 		name      string
 		classical *keyHandle
@@ -273,6 +344,8 @@ func TestHybrid_RefusesOptions(t *testing.T) {
 		{"RSA without a hash", rsaKey, &signing.HybridOptions{}, signing.ErrInvalidHashFunction},
 		{"RSA with SHA-1", rsaKey, &signing.HybridOptions{Hash: crypto.SHA1}, signing.ErrInvalidHashFunction},
 		{"RSA-PSS with two hashes", rsaKey, &signing.HybridOptions{Hash: crypto.SHA256, PSS: &rsa.PSSOptions{Hash: crypto.SHA384}}, signing.ErrInvalidSignerOpts},
+		{"RSA-PSS with a salt length below the sentinels", rsaKey, salted(-2), signing.ErrInvalidSignerOpts},
+		{"RSA-PSS with a salt one byte too long", rsaKey, salted(longestSalt + 1), signing.ErrInvalidSignerOpts},
 		{"ECDSA without a hash", ecdsaKey, &signing.HybridOptions{}, signing.ErrInvalidHashFunction},
 		{"ECDSA with PSS", ecdsaKey, &signing.HybridOptions{Hash: crypto.SHA384, PSS: pss}, signing.ErrInvalidSignerOpts},
 		{"Ed25519 with a hash", ed25519Key, &signing.HybridOptions{Hash: crypto.SHA512}, signing.ErrInvalidHashFunction},
@@ -295,6 +368,13 @@ func TestHybrid_RefusesOptions(t *testing.T) {
 	}
 	for _, key := range []*keyHandle{rsaKey, ecdsaKey, ed25519Key, mldsaKey} {
 		require.Zero(t, key.calls, "%T was asked to sign", key.public)
+	}
+
+	rsaSigner, rsaPub := newHybrid(t, rsaKey, mldsaKey)
+	for _, length := range []int{rsa.PSSSaltLengthEqualsHash, rsa.PSSSaltLengthAuto, 1, longestSalt} {
+		sig, err := rsaSigner.Sign(rand.Reader, []byte("message"), salted(length))
+		require.NoError(t, err, "salt length %d", length)
+		require.NoError(t, signing.VerifyHybrid(rsaPub, []byte("message"), sig, salted(length)), "salt length %d", length)
 	}
 
 	longest := &signing.HybridOptions{Context: strings.Repeat("c", 255)}
@@ -335,6 +415,19 @@ func TestVerifyHybrid_RefusesRemovedHalf(t *testing.T) {
 		_, err := half.Marshal()
 		require.ErrorIs(t, err, signing.ErrHybridSignatureMalformed)
 	}
+}
+
+// TestHybridSignature_MarshalChecksBeforeAllocating: a missing half is refused
+// before the output, which would hold the other half, is allocated.
+func TestHybridSignature_MarshalChecksBeforeAllocating(t *testing.T) {
+	const size = 64 << 20
+	half := &signing.HybridSignature{Classical: make([]byte, size)}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, err := half.Marshal()
+	runtime.ReadMemStats(&after)
+	require.ErrorIs(t, err, signing.ErrHybridSignatureMalformed)
+	require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(size/2))
 }
 
 // TestVerifyHybrid_RefusesAlteredHalf: one good half does not carry an altered
@@ -398,6 +491,9 @@ func TestNewHybridSigner_RefusesWrongPair(t *testing.T) {
 		{"no classical handle", nil, mldsaKey},
 		{"no ML-DSA handle", ecdsaKey, nil},
 		{"no handle", nil, nil},
+		{"nil classical pointer", (*keyHandle)(nil), mldsaKey},
+		{"nil ML-DSA pointer", ecdsaKey, (*keyHandle)(nil)},
+		{"nil classical key bytes", ed25519.PrivateKey(nil), mldsaKey},
 		{"two classical keys", ecdsaKey, newEd25519Handle(t)},
 		{"two ML-DSA keys", mldsaKey, newMLDSA65Handle(t)},
 		{"wrong order", mldsaKey, ecdsaKey},
@@ -414,6 +510,7 @@ func TestNewHybridSigner_RefusesWrongPair(t *testing.T) {
 		"no key":                {},
 		"no classical key":      {MLDSA: s.pub.MLDSA},
 		"nil classical key":     {Classical: (*ecdsa.PublicKey)(nil), MLDSA: s.pub.MLDSA},
+		"RSA key, no modulus":   {Classical: &rsa.PublicKey{}, MLDSA: s.pub.MLDSA},
 		"short Ed25519 key":     {Classical: ed25519.PublicKey{1}, MLDSA: s.pub.MLDSA},
 		"ML-DSA in both places": {Classical: s.pub.MLDSA, MLDSA: s.pub.MLDSA},
 		"no ML-DSA key":         {Classical: s.pub.Classical},
