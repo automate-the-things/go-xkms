@@ -785,6 +785,23 @@ hash of the register bank the quote selects. The bank is read from the
 quote before its signature is checked, and the signature covers it.
 `ErrBindingHash` is a binding hash name the digest does not compute.
 
+**The generation record.** `GenerationRecords`
+(`pkg/attestation/vtpmappraisal/generations.go`) is the `GenerationSource`
+over the Verifier's database (`appraisal.DatabaseName`, entity type
+`vtpm_generations`), so an appraisal on any member reads what the vTPM's
+host wrote. A record is keyed by the whole `VMRef`.
+
+| Method | Rule |
+|---|---|
+| `Record` | Writes by compare-and-swap, so of concurrent writers the highest generation stays. The recorded generation is accepted again; a lower one is `ErrGenerationRollback` |
+| `Generation` | No record is "not found". A record of another format version, or with no generation, is `ErrGenerationRecordFormat`, and a failed read is `ErrGenerationStore`; step 5 refuses each with `ErrGenerationUnknown` |
+| `Forget` | Removes the record, for whatever deletes the vTPM's state: a VM made again under the same ID starts at generation 1, which `Record` would otherwise refuse |
+
+Generation zero, and a `VMRef` without a tenant, a host EK digest or a VM
+ID, is `ErrGenerationInvalid`. The records do not authenticate their
+caller: the `VMRef` must come from the host's own TPM and tenant, never
+from a request. Nothing in `xkmsd` writes the records yet.
+
 ### The `vm` layer result
 
 `results.Issuer.IssueVM(tenant, appraisalID, r)` signs the result. Beside
@@ -887,8 +904,9 @@ disclosure levels and whether it is mandatory.
   endorsement-key certificate whose root class is not `hardware-rooted`, one
   that does not state the model and the firmware version once each in a single
   `directoryName` of its subject alternative name, one whose subject
-  alternative name is malformed (an element that is no general name, or a
-  `directoryName` that is not encoded correctly), and a model and firmware
+  alternative name is malformed (an element that is no general name, a
+  general name that is constructed where its kind is primitive or the reverse,
+  or a `directoryName` that is not encoded correctly), and a model and firmware
   version that are not, exactly as the certificate writes them, one of the
   record's tested versions. `Check` compares a `measured` tie again with the
   record it looks up, so a tie to a version that the record no longer lists is
