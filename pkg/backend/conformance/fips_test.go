@@ -45,6 +45,12 @@ func (r *recordingTB) Fatalf(format string, args ...any) {
 	r.fatal = fmt.Sprintf(format, args...)
 }
 
+// emptyJoin is a joined error without branches, whose message is text.
+type emptyJoin struct{ text string }
+
+func (e emptyJoin) Error() string { return e.text }
+func (emptyJoin) Unwrap() []error { return nil }
+
 func TestIsModuleRefusal(t *testing.T) {
 	const (
 		chacha  = string(types.SymmetricChaCha20Poly1305)
@@ -67,7 +73,12 @@ func TestIsModuleRefusal(t *testing.T) {
 		{"ChaCha20-Poly1305", chacha, chachaRefusal, true},
 		{"XChaCha20-Poly1305", xchacha, chachaRefusal, true},
 		{"wrapped", x25519Name, fmt.Errorf("generate the key: %w", x25519Refusal), true},
-		{"joined", x25519Name, fmt.Errorf("generate: %w", errors.Join(other, fmt.Errorf("the key: %w", x25519Refusal))), true},
+		{"joined", x25519Name, fmt.Errorf("generate: %w", errors.Join(other, fmt.Errorf("the key: %w", x25519Refusal))), false},
+		{"joined with itself", x25519Name, errors.Join(x25519Refusal, fmt.Errorf("the key: %w", x25519Refusal)), true},
+		{"joined with itself, wrapped", x25519Name, fmt.Errorf("generate: %w", errors.Join(x25519Refusal, x25519Refusal)), true},
+		{"joined with GCM", x25519Name, errors.Join(x25519Refusal, gcmRefusal), false},
+		{"joined with GCM, wrapped", x25519Name, fmt.Errorf("generate: %w", errors.Join(x25519Refusal, gcmRefusal)), false},
+		{"empty join", x25519Name, emptyJoin{x25519Refusal.Error()}, false},
 		{"quoted without being wrapped", x25519Name, fmt.Errorf("generate the key: %v", x25519Refusal), false},
 		{"SHA-1 for X25519", x25519Name, sha1Refusal, false},
 		{"GCM for X25519", x25519Name, gcmRefusal, false},

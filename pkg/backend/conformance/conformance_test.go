@@ -14,6 +14,7 @@
 package conformance_test
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/aes"
@@ -25,6 +26,7 @@ import (
 	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -112,8 +114,9 @@ func (l *lyingBackend) Capabilities() types.Capabilities {
 		caps.KeyAlgorithms.MLKEM = nil
 	case "symmetric-denied-but-declared":
 		caps.SymmetricEncryption = false
-	case "fips-chacha-accepted-by-device", "fips-chacha-decrypt-fails-on-device",
-		"fips-x25519-accepted-by-device", "fips-x25519-derive-fails-on-device":
+	case "fips-chacha-accepted-by-device", "fips-chacha-plaintext-on-device", "fips-chacha-decrypt-fails-on-device",
+		"fips-x25519-accepted-by-device", "fips-x25519-zero-on-device", "fips-x25519-empty-on-device",
+		"fips-x25519-short-on-device", "fips-x25519-derive-fails-on-device":
 		caps.SecurityLevel = types.SecurityLevelHigh
 	}
 	return caps
@@ -142,8 +145,14 @@ func (l *lyingBackend) GenerateKey(ctx context.Context, attrs *types.KeyAttribut
 			return nil, errors.New("some other failure")
 		case "fips-x25519-other-refusal":
 			return nil, gcmRefusal()
-		case "fips-x25519-accepted", "fips-x25519-accepted-by-device", "fips-x25519-derive-fails-on-device":
+		case "fips-x25519-accepted", "fips-x25519-zero-on-device", "fips-x25519-empty-on-device",
+			"fips-x25519-short-on-device", "fips-x25519-derive-fails-on-device":
 			return remoteX25519{}, nil
+		case "fips-x25519-accepted-by-device":
+			var key crypto.PrivateKey
+			var err error
+			fips140.WithoutEnforcement(func() { key, err = l.SymmetricKeyProvider.GenerateKey(ctx, attrs) })
+			return key, err
 		}
 	}
 	key, err := l.SymmetricKeyProvider.GenerateKey(ctx, l.remap(attrs))
@@ -194,9 +203,13 @@ func (l *lyingBackend) GenerateSymmetricKey(ctx context.Context, attrs *types.Ke
 
 // SymmetricEncrypter answers, in the fips-chacha modes under
 // GODEBUG=fips140=only, for a ChaCha20-Poly1305 key with an encrypter that
-// does not meet the module's refusal.
+// does not meet the module's refusal. In the symmetric-shows-plaintext mode it
+// answers for every key with one that encrypts nothing.
 func (l *lyingBackend) SymmetricEncrypter(ctx context.Context, attrs *types.KeyAttributes) (types.SymmetricEncrypter, error) {
 	enc, err := l.SymmetricKeyProvider.SymmetricEncrypter(ctx, attrs)
+	if err == nil && l.mode == "symmetric-shows-plaintext" {
+		return showsPlaintext{SymmetricEncrypter: enc}, nil
+	}
 	if err != nil || !fips140.Enforced() || !strings.Contains(string(attrs.SymmetricAlgorithm), "chacha20") {
 		return enc, err
 	}
@@ -210,31 +223,56 @@ func (l *lyingBackend) SymmetricEncrypter(ctx context.Context, attrs *types.KeyA
 		return unrefused{SymmetricEncrypter: enc, decryptErr: err}, nil
 	case "fips-chacha-accepted-by-device":
 		return unrefused{SymmetricEncrypter: enc}, nil
+	case "fips-chacha-plaintext-on-device":
+		return showsPlaintext{SymmetricEncrypter: enc}, nil
 	case "fips-chacha-decrypt-fails-on-device":
 		return unrefused{SymmetricEncrypter: enc, decryptErr: errors.New("some other failure")}, nil
 	}
 	return enc, nil
 }
 
-// unrefused returns the message as its own ciphertext and back. Encrypt fails
-// with err and Decrypt with decryptErr when it is set.
+// unrefused encrypts and decrypts with the software backend's key outside the
+// mode, as a device does. Encrypt fails with err and Decrypt with decryptErr
+// when it is set.
 type unrefused struct {
 	types.SymmetricEncrypter
 	err, decryptErr error
 }
 
-func (u unrefused) Encrypt(message []byte, _ *types.EncryptOptions) (*types.EncryptedData, error) {
+func (u unrefused) Encrypt(message []byte, opts *types.EncryptOptions) (sealed *types.EncryptedData, err error) {
 	if u.err != nil {
 		return nil, u.err
 	}
-	return &types.EncryptedData{Ciphertext: message}, nil
+	fips140.WithoutEnforcement(func() { sealed, err = u.SymmetricEncrypter.Encrypt(message, opts) })
+	return sealed, err
 }
 
-func (u unrefused) Decrypt(sealed *types.EncryptedData, _ *types.DecryptOptions) ([]byte, error) {
+func (u unrefused) Decrypt(sealed *types.EncryptedData, opts *types.DecryptOptions) (message []byte, err error) {
 	if u.decryptErr != nil {
 		return nil, u.decryptErr
 	}
-	return sealed.Ciphertext, nil
+	fips140.WithoutEnforcement(func() { message, err = u.SymmetricEncrypter.Decrypt(sealed, opts) })
+	return message, err
+}
+
+// showsPlaintext returns the message behind its digest as the ciphertext. It
+// refuses a tampered ciphertext, so only the message in it gives it away.
+type showsPlaintext struct{ types.SymmetricEncrypter }
+
+func (showsPlaintext) Encrypt(message []byte, _ *types.EncryptOptions) (*types.EncryptedData, error) {
+	sum := sha256.Sum256(message)
+	return &types.EncryptedData{Ciphertext: append(sum[:], message...)}, nil
+}
+
+func (showsPlaintext) Decrypt(sealed *types.EncryptedData, _ *types.DecryptOptions) ([]byte, error) {
+	if len(sealed.Ciphertext) < sha256.Size {
+		return nil, errors.New("the ciphertext is too short")
+	}
+	message := sealed.Ciphertext[sha256.Size:]
+	if sum := sha256.Sum256(message); !bytes.Equal(sum[:], sealed.Ciphertext[:sha256.Size]) {
+		return nil, errors.New("the ciphertext was tampered with")
+	}
+	return message, nil
 }
 
 func (l *lyingBackend) DeleteKey(ctx context.Context, attrs *types.KeyAttributes) error {
@@ -327,11 +365,12 @@ func (l *lyingBackend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (
 }
 
 // DeriveSharedSecret is the software backend's, or in the x25519-constant
-// mode a fixed secret that agrees with itself in both directions. For the keys
-// of remoteX25519 it is such a secret too, or fails.
+// mode a fixed secret that agrees with itself in both directions. In the
+// fips-x25519 modes under GODEBUG=fips140=only it is what a device answers: the
+// real secret, one that is none, or an error.
 func (l *lyingBackend) DeriveSharedSecret(ctx context.Context, attrs *types.KeyAttributes, pub crypto.PublicKey) ([]byte, error) {
 	if l.mode == "x25519-constant" {
-		return make([]byte, 32), nil
+		return bytes.Repeat([]byte{1}, 32), nil
 	}
 	if attrs.X25519Attributes != nil && fips140.Enforced() {
 		switch l.mode {
@@ -339,7 +378,18 @@ func (l *lyingBackend) DeriveSharedSecret(ctx context.Context, attrs *types.KeyA
 			_, err := ecdh.X25519().GenerateKey(rand.Reader)
 			return nil, err
 		case "fips-x25519-accepted-by-device":
+			var secret []byte
+			var err error
+			fips140.WithoutEnforcement(func() {
+				secret, err = l.SymmetricKeyProvider.(types.KeyAgreement).DeriveSharedSecret(ctx, attrs, pub)
+			})
+			return secret, err
+		case "fips-x25519-zero-on-device":
 			return make([]byte, 32), nil
+		case "fips-x25519-empty-on-device":
+			return nil, nil
+		case "fips-x25519-short-on-device":
+			return bytes.Repeat([]byte{1}, 31), nil
 		case "fips-x25519-derive-fails-on-device":
 			return nil, errors.New("some other failure")
 		}
@@ -517,6 +567,7 @@ func TestConformance_FailsBrokenBackend(t *testing.T) {
 		{"x25519-no-agreement-wrong-key", []string{"Keys/X25519", "GenerateKey X25519: generated ECDSA-P-256, want X25519"}},
 		{"symmetric-denied-but-declared", []string{"SymmetricEncryption is denied but KeyAlgorithms declares symmetric [aes128-gcm"}},
 		{"x25519-constant", []string{"DeriveSharedSecret X25519 derives a secret other than the outside peer's"}},
+		{"symmetric-shows-plaintext", []string{"encrypting with aes128-gcm returned a ciphertext that contains the plaintext"}},
 		{"mldsa-hash-accepted", []string{"the ML-DSA-65 signer signs a SHA-256 digest"}},
 		{"exchange-claimed-not-implemented", []string{
 			"does not implement backend.ImportBackend",
@@ -589,6 +640,15 @@ func TestConformance_FIPSOnly(t *testing.T) {
 			helper + "/KeyAgreement/X25519 under", "got error <nil>, " + refusal + "X25519",
 		}},
 		{"fips-x25519-accepted-by-device", "KeyAgreement", nil},
+		{"fips-x25519-zero-on-device", "KeyAgreement", []string{
+			helper + "/KeyAgreement/X25519 under", "derives an all-zero secret", refusal + "X25519",
+		}},
+		{"fips-x25519-empty-on-device", "KeyAgreement", []string{
+			helper + "/KeyAgreement/X25519 under", "derives a secret of 0 bytes, want 32", refusal + "X25519",
+		}},
+		{"fips-x25519-short-on-device", "KeyAgreement", []string{
+			helper + "/KeyAgreement/X25519 under", "derives a secret of 31 bytes, want 32", refusal + "X25519",
+		}},
 		{"fips-x25519-derive-fails-on-device", "KeyAgreement", []string{
 			helper + "/KeyAgreement/X25519 under", "DeriveSharedSecret X25519: some other failure", refusal + "X25519",
 		}},
@@ -602,6 +662,10 @@ func TestConformance_FIPSOnly(t *testing.T) {
 			"/chacha20-poly1305 under", "/xchacha20-poly1305 under", "got error <nil>, " + refusal,
 		}},
 		{"fips-chacha-accepted-by-device", "SymmetricEncryption", nil},
+		{"fips-chacha-plaintext-on-device", "SymmetricEncryption", []string{
+			"/chacha20-poly1305 under", "/xchacha20-poly1305 under",
+			"encrypting with chacha20-poly1305 returned a ciphertext that contains the plaintext", refusal + "chacha20-poly1305",
+		}},
 		{"fips-chacha-decrypt-fails-on-device", "SymmetricEncryption", []string{
 			"/chacha20-poly1305 under", "/xchacha20-poly1305 under",
 			"decrypt with chacha20-poly1305: some other failure", refusal + "chacha20-poly1305",

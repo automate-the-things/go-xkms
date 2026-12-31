@@ -52,14 +52,17 @@ func isModuleRefusal(name string, err error) bool {
 }
 
 // chainHolds reports whether err, or an error it wraps, has exactly text as
-// its message.
+// its message. Every branch of a joined error must hold it, so that a refusal
+// does not hide another failure; an empty join holds nothing.
 func chainHolds(err error, text string) bool {
 	for ; err != nil; err = errors.Unwrap(err) {
+		if joined, ok := err.(interface{ Unwrap() []error }); ok {
+			branches := joined.Unwrap()
+			return len(branches) > 0 &&
+				!slices.ContainsFunc(branches, func(e error) bool { return !chainHolds(e, text) })
+		}
 		if err.Error() == text {
 			return true
-		}
-		if joined, ok := err.(interface{ Unwrap() []error }); ok {
-			return slices.ContainsFunc(joined.Unwrap(), func(e error) bool { return chainHolds(e, text) })
 		}
 	}
 	return false
