@@ -76,15 +76,43 @@ var (
 	ErrDeviceIdentityUnavailable = errors.New("device-attest-01: the attestation evidence carries no device identity")
 )
 
+// DeviceIdentifier is implemented by the format.Verifier of a format that
+// states its device identity itself, beside CSRBinder, which states its key
+// binding. VerifiedAttestation.DeviceIdentity asks it. A verifier
+// CSRBindingFormatVerifier built answers by the identity rule given there.
+//
+// The rule belongs to the registered verifier: one that wraps another
+// format.Verifier and has no DeviceIdentity of its own names no device.
+type DeviceIdentifier interface {
+	// DeviceIdentity returns the device identity the evidence of v carries:
+	// the value the order's permanent-identifier must equal. It is asked only
+	// about evidence the verifier accepted, and reads that evidence alone,
+	// never a value the client merely asserts. An empty identity names no
+	// device and is refused.
+	DeviceIdentity(v *VerifiedAttestation) (string, error)
+}
+
+// identityRuleOf returns the device identity rule of a registered verifier, or
+// nil when it has none.
+func identityRuleOf(verifier format.Verifier) func(*VerifiedAttestation) (string, error) {
+	switch verifier := verifier.(type) {
+	case bindingVerifier:
+		return verifier.identity
+	case DeviceIdentifier:
+		return verifier.DeviceIdentity
+	default:
+		return nil
+	}
+}
+
 // DeviceIdentity reads the device identity the verified evidence carries, by
-// the rule the format's entry in formats was registered with
-// (CSRBindingFormatVerifier). See the package-level discussion above for what
-// the shipped formats read and why.
+// the rule of the format's entry in formats: the one given to
+// CSRBindingFormatVerifier, or the verifier's own DeviceIdentifier. See the
+// package-level discussion above for what the shipped formats read and why.
 //
 // A format the registry does not hold, one registered without an identity
 // rule, and a rule that names no device are ErrDeviceIdentityUnavailable. A
-// verifier CSRBindingFormatVerifier did not build has no identity rule, also
-// when it implements CSRBinder.
+// CSRBinder that is no DeviceIdentifier has no identity rule.
 //
 // It does not compare the identity against anything: the order it must
 // authorize is an ACME concept this package does not know about, so that
@@ -97,11 +125,11 @@ func (v *VerifiedAttestation) DeviceIdentity(formats *format.Registry) (string, 
 	if err != nil {
 		return "", &errs.Joined{Lead: ErrDeviceIdentityUnavailable, Detail: "the format is not one this server verifies", Cause: err}
 	}
-	verifier, ok := entry.Verifier.(bindingVerifier)
-	if !ok || verifier.identity == nil {
-		return "", &errs.Detail{Err: ErrDeviceIdentityUnavailable, Detail: string(v.Format) + " has no defined device identity source: a format names its device only by the identity rule given to CSRBindingFormatVerifier"}
+	rule := identityRuleOf(entry.Verifier)
+	if rule == nil {
+		return "", &errs.Detail{Err: ErrDeviceIdentityUnavailable, Detail: string(v.Format) + " has no defined device identity source: a format names its device by the identity rule given to CSRBindingFormatVerifier, or by its verifier's DeviceIdentifier"}
 	}
-	identity, err := verifier.identity(v)
+	identity, err := rule(v)
 	if err != nil {
 		return "", err
 	}

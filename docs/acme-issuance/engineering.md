@@ -1142,10 +1142,11 @@ the attested key says the certificate is for a key some genuine device holds.
 It says nothing about *which* device, and the evidence is not secret, so a
 challenge verifier that stopped there would let a genuine attestation from
 device X satisfy an order for a different identifier Y.
-`VerifiedAttestation.DeviceIdentity(formats)` (`identity.go:92`) closes that: it
+`VerifiedAttestation.DeviceIdentity(formats)` (`identity.go:120`) closes that: it
 reads the identity by the rule the format's entry in the format registry
 (`formats`, a `*format.Registry`) was registered with, the `identity` argument
-of `CSRBindingFormatVerifier(verify, identity, bind)` (`formats.go`). A format
+of `CSRBindingFormatVerifier(verify, identity, bind)` or the verifier's own
+`DeviceIdentity` (`DeviceIdentifier`, `formats.go`, `identity.go`). A format
 the registry does not hold, one registered without an identity rule, and a rule
 that names no device are refused with `ErrDeviceIdentityUnavailable`. The rules
 of the shipped formats read the RFC 4043 `permanentIdentifier` otherName from the evidence's leaf
