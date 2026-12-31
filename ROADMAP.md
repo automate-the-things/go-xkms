@@ -151,6 +151,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **gpu-evidence** — an evidence format for confidential GPU attestation reports, verified against the GPU vendor root and bound to the confidential VM's report — [#2835](../../issues/2835) — open
 - **hsm-device-protocol** — HSM device is an xkmsd node on the existing service API over mTLS, FRDM-IMX95-PRO first — [#1573](../../issues/1573) — open
 - **host-node** — one `sdk/go` entry point starts a go-qrdb node with go-xkms at every seam, for xkmsd and for every host; consumer go-quicbaas `composition` — [#3547](../../issues/3547), [docs/plans/3547.md](docs/plans/3547.md) — open
+- **qrdb-client-in-xkmsctl** — `xkmsctl` carries every command of the `qrdb` client, built in from go-qrdb's package, and uses the user's hardware key for the connection and for a local node — [#4684](../../issues/4684), [docs/plans/4684.md](docs/plans/4684.md) — open; waits on go-qrdb `client-desktop-app` (go-qrdb#3198) and `qrdb-commands`
 - **hsm-self-defence** — lockdown or key wipe as predetermined HSM device responses — [#2655](../../issues/2655) — open
 - **device-policy-document** — a tenant's device-share policy stored, signed and served to its hosts — [#3214](../../issues/3214) — open
 - **attested-workload-identity** — issue a workload's short-lived SVID only on affirming evidence — [#3060](../../issues/3060), [docs/attested-workload-identity/](docs/attested-workload-identity/), [docs/plans/3060.md](docs/plans/3060.md) — open; the condition waits on `identity-standing` and `verifier-appraisal-seam`
