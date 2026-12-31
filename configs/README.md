@@ -5,7 +5,7 @@ This directory contains configuration files and examples for the xkms daemon (`x
 ## Files
 
 - `xkmsd.yaml` - Default xkmsd configuration. It keeps its data in `xkms-data/` under the working directory
-- `xkmsd.yaml.example` - Commented reference of the options. It is not a working configuration: `barrier.enabled` is `false` and there is no `ca` section, so `xkmsd` refuses to start with it
+- `xkmsd.yaml.example` - Commented reference of the options, and a working configuration: a passphrase barrier, an embedded CA, and the Unix socket as the only listener. Run `xkmsd init` with it once and unseal the server after every start; [Without REST](../examples/config/README.md#without-rest) has the commands. Its datastore is `/var/lib/xkms`, so the certificates of the daemon are in `/var/lib/xkms/unified-tls`
 - `xkmsd-dev.yaml` - Development configuration with debug logging
 - `xkmsd-local.yaml` - Local development without Docker, with its data in `/tmp/xkms-local`
 - `xkmsd-integration.yaml` - Configuration for the integration tests

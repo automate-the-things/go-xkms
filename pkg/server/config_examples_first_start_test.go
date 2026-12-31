@@ -170,6 +170,25 @@ func TestProductionImages_PortsAndHealthChecks(t *testing.T) {
 	}
 }
 
+// TestExampleConfigsReadme_BlocksSetTheirDirectory asserts that every command
+// block of examples/config/README.md that uses $D sets it. A block that relies
+// on another section sends the unseal to the wrong directory for a reader who
+// follows one section only.
+func TestExampleConfigsReadme_BlocksSetTheirDirectory(t *testing.T) {
+	raw, err := os.ReadFile(repoPath("examples/config/README.md"))
+	require.NoError(t, err)
+	var using int
+	for i, block := range strings.Split(string(raw), "```") {
+		if i%2 == 0 || !strings.Contains(block, "$D") {
+			continue
+		}
+		using++
+		assert.Less(t, strings.Index(block, "D="), strings.Index(block, "$D"), "D is used before it is set:%s", block)
+		assert.Contains(t, block, "D=")
+	}
+	assert.NotZero(t, using)
+}
+
 // openedPorts lists the container ports a configuration opens beyond loopback,
 // without the metrics port, which the images deliberately leave unpublished.
 func openedPorts(cfg *config.Config) []string {
