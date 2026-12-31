@@ -135,14 +135,16 @@ backends:
   be read; the key itself stays in the listing.
 - Rotation gives the new version the algorithm of the key's version template. A
   template of an ML-DSA parameter set with no key named here is refused as not
-  supported, and no version is created; a template that cannot be read stops the
-  rotation too. Every rotation of an asymmetric key therefore needs
-  `cloudkms.cryptoKeys.get`.
+  supported, and no version is created. So is an `_EXTERNAL_MU` template of any
+  set: the backend sends the message, not its representative. A template that
+  cannot be read or names no algorithm stops the rotation too. Every rotation of
+  an asymmetric key therefore needs `cloudkms.cryptoKeys.get`.
 - When the template changes during a rotation, Cloud KMS can still create a
-  version of such a set. The rotation then fails with an error that names the
-  version. Disable or destroy that version, or name a key of its set here:
-  `xkmsd` selects the newest enabled version when it next looks the key up, at the
-  latest after a restart, and signing with this one is refused.
+  version the backend cannot sign with. The rotation then fails with an error
+  that names the version. Disable or destroy that version.
+- `xkmsd` signs with the newest enabled version it can sign with, also after a
+  restart. When a key has no such version, the newest enabled one is selected
+  and signing with it is refused.
 - Cloud KMS signs an ML-DSA message of at most 64 KiB; the backend refuses a
   longer one.
 

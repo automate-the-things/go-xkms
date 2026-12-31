@@ -226,7 +226,7 @@ and exposes it through `types.SymmetricKeyProviderWithTracking.GetTracker()`
 | TPM2 | `pkg/backend/tpm2/config.go:93`, `pkg/tpm2/config.go:434` | `pkg/backend/tpm2/backend.go:1351` |
 | AWS KMS | `pkg/backend/awskms/config.go:89` | `awskms_symmetric.go:443` |
 | Azure Key Vault | `pkg/backend/azurekv/config.go:85` | `azurekv_symmetric.go:556` |
-| GCP KMS | `pkg/backend/gcpkms/config.go:93` | `gcpkms.go:2132` |
+| GCP KMS | `pkg/backend/gcpkms/config.go:93` | `gcpkms.go:2520` |
 | Vault Transit | `pkg/backend/vault/config.go:66` | `vault_symmetric.go:465` |
 | quantum | `pkg/keyprovider/quantum/backend.go:61` | — |
 
