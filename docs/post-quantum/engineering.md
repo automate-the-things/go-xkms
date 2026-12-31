@@ -236,7 +236,7 @@ identical, already-acknowledged situation in
   `pkg/keyprovider/quantum.QuantumBackend`.
 - **The PKCS#11 *backend* generates ML-DSA keys only.** `pkg/backend/pkcs11`
   does so when the token reports the parameter set, and refuses ML-KEM
-  (`pkg/backend/pkcs11/pkcs11.go:1348-1401`).
+  (`pkg/backend/pkcs11/pkcs11.go:1404-1465`).
 
 ## Tests
 
