@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/internal/leaselock"
 	"github.com/jeremyhahn/go-xkms/internal/leaselock/leaselocktest"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/admin"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/kms"
@@ -142,7 +143,9 @@ func TestTenantCAKeys_TenantTPM(t *testing.T) {
 func TestTenantLifecycleLock_AcrossReplicas(t *testing.T) {
 	xkms.Reset()
 	t.Cleanup(xkms.Reset)
-	srv, err := New(qrdbBarrierConfig(t))
+	cfg := qrdbBarrierConfig(t)
+	cfg.Barrier = config.BarrierConfig{Enabled: true, Strategy: "none"}
+	srv, err := New(cfg)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = srv.Shutdown() })
 	base, err := xkms.DefaultBackend()
@@ -177,6 +180,37 @@ func TestTenantLifecycleLock_AcrossReplicas(t *testing.T) {
 	_, err = (&provisioningTenantService{}).LockTenantLifecycle(ctx, "acme")
 	require.ErrorIs(t, err, errTenantCAKeyFactoryUnbound)
 
+	require.NotNil(t, srv.TenantService(), "the server adopts the node's tenant service")
 	_, ok := srv.TenantService().(xkms.TenantLifecycleLocker)
 	assert.True(t, ok, "the server's tenant service offers the lock")
+}
+
+// A clustered node whose tenants' login CA keys are go-qrdb's own has the lock
+// of every replica too, and none rather than one of its own process.
+func TestTenantLifecycleLock_ClusterWithoutKeyFactory(t *testing.T) {
+	ctx, leases := context.Background(), leaselocktest.New()
+	srv := &Server{config: &config.Config{Cluster: config.ClusterConfig{Enabled: true}}}
+	srv.adoptTenantService(&provisioningTenantService{})
+	first, ok := srv.TenantService().(*clusterTenantService)
+	require.True(t, ok)
+	_, err := first.LockTenantLifecycle(ctx, "acme")
+	require.ErrorIs(t, err, errNoClusterLeases, "a clustered node without a lease service refuses")
+
+	shared := func() (leaselock.Leases, error) { return leases, nil }
+	first.leases = shared
+	second := &clusterTenantService{leases: shared}
+	held, err := first.LockTenantLifecycle(ctx, "acme")
+	require.NoError(t, err)
+	short, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+	defer cancel()
+	_, err = second.LockTenantLifecycle(short, "acme")
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.NoError(t, held.Unlock(ctx))
+	held, err = second.LockTenantLifecycle(ctx, "acme")
+	require.NoError(t, err)
+	require.NoError(t, held.Unlock(ctx))
+
+	second = &clusterTenantService{leases: func() (leaselock.Leases, error) { return nil, nil }}
+	_, err = second.LockTenantLifecycle(ctx, "acme")
+	require.ErrorIs(t, err, errNoClusterLeases)
 }

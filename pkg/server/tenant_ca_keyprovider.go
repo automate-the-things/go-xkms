@@ -126,6 +126,52 @@ func (p *provisioningTenantService) LockTenantLifecycle(ctx context.Context, ten
 
 // tenantLookup is the part of go-qrdb's tenant service the factory uses to
 // tell a tenant the node knows from an arbitrary ID.
+// clusterTenantService is the tenant service of a clustered node whose
+// tenants' login CA keys are go-qrdb's own (the operator supplies the Raft
+// TLS): the node's service with the lifecycle lock of every replica.
+type clusterTenantService struct {
+	qrdbsdk.ServiceTenantServicer
+	// leases is read at the first lock: the service is adopted before the
+	// server serves.
+	leases func() (leaselock.Leases, error)
+
+	mu    sync.Mutex
+	locks *leaselock.Locker
+}
+
+var _ xkms.TenantLifecycleLocker = (*clusterTenantService)(nil)
+
+// LockTenantLifecycle is provisioningTenantService's, under the same lease
+// keys. Without a lease service it returns an error, and the next call asks
+// for one again.
+func (c *clusterTenantService) LockTenantLifecycle(ctx context.Context, tenantID string) (xkms.TenantLifecycleLock, error) {
+	locks, err := c.locker()
+	if err != nil {
+		return nil, err
+	}
+	held, err := locks.Lock(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	return held, nil
+}
+
+func (c *clusterTenantService) locker() (*leaselock.Locker, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.locks == nil {
+		leases, err := c.leases()
+		if err != nil {
+			return nil, err
+		}
+		if leases == nil {
+			return nil, errNoClusterLeases
+		}
+		c.locks = leaselock.New(leases, tenantLifecycleLockPrefix, tenantLoginCALockTTL)
+	}
+	return c.locks, nil
+}
+
 type tenantLookup interface {
 	GetTenant(ctx context.Context, tenantID string) (*qrdbsdk.ServiceTenantInfo, error)
 }
