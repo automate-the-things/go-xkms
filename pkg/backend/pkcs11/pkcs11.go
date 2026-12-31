@@ -118,6 +118,11 @@ type Backend struct {
 	// generate and sign with; empty when the token reported none.
 	mldsaSets []types.QuantumAlgorithm
 
+	// mldsaProbeErr is the failure that kept the probe from finding out whether
+	// the token gives its ML-DSA public keys, or from cleaning up after it. The
+	// refusal of an ML-DSA key carries it.
+	mldsaProbeErr error
+
 	// supportsAESCBC, supportsAESCBCPad and supportsAESECB record whether the
 	// token advertised CKM_AES_CBC, CKM_AES_CBC_PAD and CKM_AES_ECB in its
 	// mechanism list (see probeQuantumMechanisms, which despite its name is
@@ -335,9 +340,9 @@ func (b *Backend) Capabilities() types.Capabilities {
 // signs with: those inside the size ranges it reports for
 // CKM_ML_DSA_KEY_PAIR_GEN and for CKM_ML_DSA, when the first carries
 // CKF_GENERATE_KEY_PAIR and the second CKF_SIGN. It stays empty when a query
-// fails, and supportsMLDSA is true only when it is not empty. It is empty too
-// when the token does not give the public key of an ML-DSA key: such a key does
-// not sign here (see givesMLDSAPublicKeys).
+// fails, and supportsMLDSA is true only when it is not empty. A set whose public
+// keys the token does not give is not in it: such a key does not sign here (see
+// setsWithPublicKeys).
 //
 // Every one of these fields is reset first, so nothing an earlier token
 // answered outlives it. The caller holds b.mu for writing.
@@ -348,6 +353,7 @@ func (b *Backend) probeQuantumMechanisms() {
 	b.supportsAESCBCPad = false
 	b.supportsAESECB = false
 	b.mldsaSets = nil
+	b.mldsaProbeErr = nil
 	if b.p11ctx == nil {
 		return
 	}
@@ -391,86 +397,104 @@ func (b *Backend) probeQuantumMechanisms() {
 	if !ok {
 		return
 	}
-	b.mldsaSets = mldsaSetsInRange(
+	b.mldsaSets = b.setsWithPublicKeys(mldsaSetsInRange(
 		max(generate.MinKeySize, sign.MinKeySize),
 		min(generate.MaxKeySize, sign.MaxKeySize),
-	)
-	if len(b.mldsaSets) > 0 && !b.givesMLDSAPublicKeys(b.mldsaSets[0]) {
-		b.mldsaSets = nil
-	}
+	))
 	b.supportsMLDSA = len(b.mldsaSets) > 0
 }
 
-// givesMLDSAPublicKeys reports whether the token gives the encoded public key
-// of its ML-DSA keys, without which none of them signs. No mechanism query
-// tells, so a key does: one that is on the token, or else a session key pair of
-// the parameter set, which is never stored and is destroyed at once.
+// setsWithPublicKeys returns those of sets whose encoded public key the token
+// gives, without which no ML-DSA key signs. No mechanism query tells, so a key
+// of each set does: one that is on the token, which answers for the set its own
+// encoding shows, or else a session key pair of the set, which is never stored
+// and is destroyed at once.
 //
-// A token that refuses the session pair and holds no ML-DSA key leaves the
-// question open. The answer is then true, what its mechanism list says, and
-// generateQuantumKey withdraws the sets if the first key shows otherwise. The
-// caller holds b.mu for writing.
-func (b *Backend) givesMLDSAPublicKeys(set types.QuantumAlgorithm) bool {
-	if b.pool == nil {
-		return true
+// A token that holds no ML-DSA key and refuses the session pair leaves the
+// question open for that set. It is then returned, as the mechanism list says,
+// and generateQuantumKey withdraws it if the first key shows otherwise. A
+// session or a search that fails says nothing about the token, so no set is
+// returned. The caller holds b.mu for writing.
+func (b *Backend) setsWithPublicKeys(sets []types.QuantumAlgorithm) []types.QuantumAlgorithm {
+	if b.pool == nil || len(sets) == 0 {
+		return sets
 	}
-	gives := true
-	err := b.pool.WithSession(func(session pkcs11.SessionHandle) error {
+	var given []types.QuantumAlgorithm
+	b.mldsaProbeErr = b.pool.WithSession(func(session pkcs11.SessionHandle) error {
 		held, err := b.findAllObjects(session, []*pkcs11.Attribute{
 			pkcs11.NewAttribute(pkcs11.CKA_CLASS, pkcs11.CKO_PUBLIC_KEY),
 			pkcs11.NewAttribute(pkcs11.CKA_KEY_TYPE, quantumFamilyMLDSA.keyType),
 		})
 		if err != nil {
-			return err
+			return &errs.Wrapped{Msg: "pkcs11: search for ML-DSA public keys", Err: err}
 		}
+		var shown []types.QuantumAlgorithm
 		for _, public := range held {
-			if b.givesPublicKey(session, public) == nil {
-				return nil
+			if set, err := b.publicKeySet(session, public); err == nil {
+				shown = append(shown, set)
 			}
 		}
-		template, privateTemplate := mldsaProbeTemplates(set)
-		public, private, err := ctxGenerateQuantumKeyPair(
-			b.p11ctx,
-			session,
-			[]*pkcs11.Mechanism{pkcs11.NewMechanism(CKM_ML_DSA_KEY_PAIR_GEN, nil)},
-			template,
-			privateTemplate,
-		)
-		if err != nil {
-			gives = len(held) == 0
-			return nil
+		var failed error
+		for _, set := range sets {
+			gives := slices.Contains(shown, set)
+			if !gives {
+				var err error
+				gives, err = b.newKeyGivesPublicKey(session, set, len(held) == 0)
+				failed = errors.Join(failed, err)
+			}
+			if gives {
+				given = append(given, set)
+			}
 		}
-		gives = errors.Join(b.givesPublicKey(session, public), b.discardKeyPair(session, public, private)) == nil
-		return nil
+		return failed
 	})
-	return err != nil || gives
+	return given
 }
 
-// givesPublicKey returns an error unless the token gives the encoded ML-DSA
-// public key of the object.
-func (b *Backend) givesPublicKey(session pkcs11.SessionHandle, public pkcs11.ObjectHandle) error {
+// newKeyGivesPublicKey reports whether a session key pair of the set, made for
+// the question, gives the public key of that set; refused is the answer when
+// the token makes no such pair. A pair that is not destroyed answers no, and
+// its error takes the session out of the pool, since the pair lives as long as
+// the session does.
+func (b *Backend) newKeyGivesPublicKey(session pkcs11.SessionHandle, set types.QuantumAlgorithm, refused bool) (bool, error) {
+	template, privateTemplate := mldsaProbeTemplates(set)
+	public, private, err := ctxGenerateQuantumKeyPair(
+		b.p11ctx,
+		session,
+		[]*pkcs11.Mechanism{pkcs11.NewMechanism(CKM_ML_DSA_KEY_PAIR_GEN, nil)},
+		template,
+		privateTemplate,
+	)
+	if err != nil {
+		return refused, nil
+	}
+	shown, err := b.publicKeySet(session, public)
+	if undeleted := b.discardKeyPair(session, public, private); undeleted != nil {
+		return false, &sessionObjectsError{err: undeleted}
+	}
+	return err == nil && shown == set, nil
+}
+
+// publicKeySet returns the parameter set of the encoded ML-DSA public key the
+// token gives for the object, and an error when it gives none.
+func (b *Backend) publicKeySet(session pkcs11.SessionHandle, public pkcs11.ObjectHandle) (types.QuantumAlgorithm, error) {
 	value, err := quantumPublicValue(b.p11ctx, session, public)
 	if err != nil {
-		return err
+		return "", err
 	}
-	_, err = quantumVerifier(value)
-	return err
+	set, _, err := quantumVerifier(value)
+	return set, err
 }
 
 // mldsaProbeTemplates builds the templates of the key pair that
-// givesMLDSAPublicKeys has the token make: session objects without a name.
+// newKeyGivesPublicKey has the token make: session objects without a name.
 func mldsaProbeTemplates(set types.QuantumAlgorithm) (public, private []*pkcs11.Attribute) {
-	public = []*pkcs11.Attribute{
+	public = append([]*pkcs11.Attribute{
 		pkcs11.NewAttribute(pkcs11.CKA_CLASS, pkcs11.CKO_PUBLIC_KEY),
 		pkcs11.NewAttribute(pkcs11.CKA_KEY_TYPE, quantumFamilyMLDSA.keyType),
 		pkcs11.NewAttribute(pkcs11.CKA_TOKEN, false),
 		pkcs11.NewAttribute(pkcs11.CKA_VERIFY, true),
-	}
-	for _, known := range mldsaParameterSets {
-		if known.algorithm == set {
-			public = append(public, pkcs11.NewAttribute(ckaParameterSet, known.ckp))
-		}
-	}
+	}, mldsaParameterSetAttribute(set)...)
 	private = []*pkcs11.Attribute{
 		pkcs11.NewAttribute(pkcs11.CKA_CLASS, pkcs11.CKO_PRIVATE_KEY),
 		pkcs11.NewAttribute(pkcs11.CKA_KEY_TYPE, quantumFamilyMLDSA.keyType),
@@ -521,23 +545,35 @@ var mldsaParameterSets = []struct {
 	{types.QuantumAlgorithmMLDSA87, mldsa.MLDSA87PublicKeySize, mldsa.MLDSA87, 3},
 }
 
-// mldsaVerifier returns the check of an ML-DSA signature under the encoded
-// public key value: CKM_ML_DSA without a parameter signs the message itself,
-// with an empty context. A value that is no ML-DSA public key is an error.
-func mldsaVerifier(value []byte) (func(message, signature []byte) error, error) {
+// mldsaParameterSetAttribute returns the attribute that has the token make a
+// key of the ML-DSA set, and none for any other algorithm.
+func mldsaParameterSetAttribute(set types.QuantumAlgorithm) []*pkcs11.Attribute {
+	for _, known := range mldsaParameterSets {
+		if known.algorithm == set {
+			return []*pkcs11.Attribute{pkcs11.NewAttribute(ckaParameterSet, known.ckp)}
+		}
+	}
+	return nil
+}
+
+// mldsaVerifier returns the parameter set of the encoded ML-DSA public key
+// value, and the check of a signature under it: CKM_ML_DSA without a parameter
+// signs the message itself, with an empty context. A value that is no ML-DSA
+// public key is an error.
+func mldsaVerifier(value []byte) (types.QuantumAlgorithm, func(message, signature []byte) error, error) {
 	for _, set := range mldsaParameterSets {
 		if uint(len(value)) != set.publicKeySize {
 			continue
 		}
 		public, err := mldsa.NewPublicKey(set.parameters(), value)
 		if err != nil {
-			return nil, &errs.Wrapped{Msg: "pkcs11: " + string(set.algorithm) + " public key", Err: err}
+			return "", nil, &errs.Wrapped{Msg: "pkcs11: " + string(set.algorithm) + " public key", Err: err}
 		}
-		return func(message, signature []byte) error {
+		return set.algorithm, func(message, signature []byte) error {
 			return mldsa.Verify(public, message, signature, nil)
 		}, nil
 	}
-	return nil, &errs.Message{Msg: fmt.Sprintf("pkcs11: no ML-DSA public key has %d bytes", len(value))}
+	return "", nil, &errs.Message{Msg: fmt.Sprintf("pkcs11: no ML-DSA public key has %d bytes", len(value))}
 }
 
 // mldsaSetsInRange returns the ML-DSA parameter sets whose public-key size lies
@@ -1511,7 +1547,8 @@ func (f *quantumFamily) parameterSet(id []byte) string {
 // signs with.
 //
 // So is a new key whose public key the token does not give, since it could not
-// sign: the pair is destroyed, and Capabilities declares no ML-DSA set any more.
+// sign, or gives as a key of another set: the pair is destroyed, and Capabilities
+// does not declare the set any more.
 func (b *Backend) generateQuantumKey(attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -1531,7 +1568,7 @@ func (b *Backend) generateQuantumKey(attrs *types.KeyAttributes) (crypto.Private
 		return nil, &errs.Joined{Lead: ErrUnsupportedKeyAlgorithm, Detail: fmt.Sprintf("unsupported quantum algorithm: %s", algorithm), Cause: backend.ErrNotSupported}
 	}
 	if !family.supported(b) {
-		return nil, &errs.Joined{Lead: ErrUnsupportedKeyAlgorithm, Detail: fmt.Sprintf("token does not support %s", algorithm), Cause: backend.ErrNotSupported}
+		return nil, &errs.Joined{Lead: ErrUnsupportedKeyAlgorithm, Detail: fmt.Sprintf("token does not support %s", algorithm), Cause: b.undeclaredCause(family)}
 	}
 	// Capabilities declares no key-encapsulation set, whatever the token lists.
 	if !family.signs {
@@ -1540,11 +1577,12 @@ func (b *Backend) generateQuantumKey(attrs *types.KeyAttributes) (crypto.Private
 	// A key generated here is handed back as a signer, so only the sets the
 	// token also signs with, those Capabilities declares, are requested from it.
 	if family == quantumFamilyMLDSA && !slices.Contains(b.mldsaSets, attrs.QuantumAttributes.Algorithm) {
-		return nil, &errs.Joined{Lead: ErrUnsupportedKeyAlgorithm, Detail: fmt.Sprintf("token does not report support for %s", algorithm), Cause: backend.ErrNotSupported}
+		return nil, &errs.Joined{Lead: ErrUnsupportedKeyAlgorithm, Detail: fmt.Sprintf("token does not report support for %s", algorithm), Cause: b.undeclaredCause(family)}
 	}
 
 	id := []byte(createQuantumKeyID(attrs))
 	publicKeyTemplate, privateKeyTemplate := quantumKeyTemplates(family.keyType, id)
+	publicKeyTemplate = append(publicKeyTemplate, mldsaParameterSetAttribute(attrs.QuantumAttributes.Algorithm)...)
 
 	var pubHandle, privHandle pkcs11.ObjectHandle
 	var value []byte
@@ -1563,8 +1601,12 @@ func (b *Backend) generateQuantumKey(attrs *types.KeyAttributes) (crypto.Private
 		if value, err = quantumPublicValue(b.p11ctx, session, pubHandle); err != nil {
 			return errors.Join(err, b.discardKeyPair(session, pubHandle, privHandle))
 		}
-		if _, err = quantumVerifier(value); err != nil {
-			b.supportsMLDSA, b.mldsaSets = false, nil
+		made, _, err := quantumVerifier(value)
+		if err == nil && made != attrs.QuantumAttributes.Algorithm {
+			err = &errs.Message{Msg: fmt.Sprintf("it made an %s key", made)}
+		}
+		if err != nil {
+			b.withdrawMLDSASet(attrs.QuantumAttributes.Algorithm)
 			return errors.Join(
 				&errs.Joined{Lead: ErrUnsupportedKeyAlgorithm, Detail: fmt.Sprintf("token gives no public key for %s: %v", algorithm, err), Cause: backend.ErrNotSupported},
 				b.discardKeyPair(session, pubHandle, privHandle),
@@ -1580,6 +1622,25 @@ func (b *Backend) generateQuantumKey(attrs *types.KeyAttributes) (crypto.Private
 	// token, so a key is used through one code path whether it was just
 	// generated or found later by CKA_ID.
 	return newQuantumSigner(family, b.pool, pubHandle, privHandle, id, value), nil
+}
+
+// undeclaredCause is the cause of the refusal of a set of the family that
+// Capabilities does not declare: backend.ErrNotSupported, joined for ML-DSA with
+// the failure of the probe, if it had one. The caller holds b.mu.
+func (b *Backend) undeclaredCause(family *quantumFamily) error {
+	if family != quantumFamilyMLDSA || b.mldsaProbeErr == nil {
+		return backend.ErrNotSupported
+	}
+	return errors.Join(backend.ErrNotSupported, b.mldsaProbeErr)
+}
+
+// withdrawMLDSASet has Capabilities declare the ML-DSA set no longer. The
+// caller holds b.mu for writing.
+func (b *Backend) withdrawMLDSASet(set types.QuantumAlgorithm) {
+	b.mldsaSets = slices.DeleteFunc(slices.Clone(b.mldsaSets), func(declared types.QuantumAlgorithm) bool {
+		return declared == set
+	})
+	b.supportsMLDSA = len(b.mldsaSets) > 0
 }
 
 // discardKeyPair destroys a key pair whose generation is reported as failed.
@@ -1610,15 +1671,16 @@ func newQuantumSigner(family *quantumFamily, pool *SessionPool, pubHandle, privH
 
 // quantumPublicValue reads the encoded public key (CKA_VALUE) of a post-quantum
 // public key object, in the session that found or made the object. It is nil
-// when there is no such object, handle 0, or the token does not give the
-// value: such a key equals no other, and does not sign. A handle that no longer names an object
-// is an error, never a key without a value.
+// when there is no such object, handle 0, or the token does not give the value,
+// because the object has none or because the token does not disclose it: such a
+// key equals no other, and does not sign. A handle that no longer names an
+// object is an error, never a key without a value.
 func quantumPublicValue(ctx *pkcs11.Ctx, session pkcs11.SessionHandle, handle pkcs11.ObjectHandle) ([]byte, error) {
 	if handle == 0 {
 		return nil, nil
 	}
 	answer, err := ctxReadPublicValue(ctx, session, handle)
-	if isCKR(err, pkcs11.CKR_ATTRIBUTE_TYPE_INVALID) {
+	if isCKR(err, pkcs11.CKR_ATTRIBUTE_TYPE_INVALID) || isCKR(err, pkcs11.CKR_ATTRIBUTE_SENSITIVE) {
 		return nil, nil
 	}
 	if err != nil {
@@ -2751,7 +2813,9 @@ func (s *pkcs11MLDSASigner) Public() crypto.PublicKey {
 // of another under one CKA_ID, and nothing it is bound to say about a private
 // key tells whose it is: CKA_ID is the shared name, CKA_PUBLIC_KEY_INFO may be
 // empty, and the value is sensitive.
-func (s *pkcs11MLDSASigner) Sign(_ io.Reader, digest []byte, _ crypto.SignerOpts) ([]byte, error) {
+//
+// opts may ask only for what the token is asked for, see checkMLDSAOptions.
+func (s *pkcs11MLDSASigner) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -2760,6 +2824,9 @@ func (s *pkcs11MLDSASigner) Sign(_ io.Reader, digest []byte, _ crypto.SignerOpts
 	}
 	if !s.family.signs {
 		return nil, &errs.Detail{Err: ErrUnsupportedKeyAlgorithm, Detail: fmt.Sprintf("%s is a key encapsulation mechanism and cannot sign", s.algorithm)}
+	}
+	if err := checkMLDSAOptions(opts); err != nil {
+		return nil, err
 	}
 	if s.pool == nil {
 		return nil, &errs.Message{Msg: "pkcs11: session pool not initialized"}
@@ -2771,7 +2838,7 @@ func (s *pkcs11MLDSASigner) Sign(_ io.Reader, digest []byte, _ crypto.SignerOpts
 		if err != nil {
 			return err
 		}
-		verify, err := quantumVerifier(s.publicValue)
+		_, verify, err := quantumVerifier(s.publicValue)
 		if err != nil {
 			return &errs.Joined{Lead: backend.ErrKeyNotFound, Detail: s.label, Cause: err}
 		}
@@ -2794,6 +2861,22 @@ func (s *pkcs11MLDSASigner) Sign(_ io.Reader, digest []byte, _ crypto.SignerOpts
 		return nil, err
 	}
 	return signature, nil
+}
+
+// checkMLDSAOptions refuses, with an error matching backend.ErrNotSupported, the
+// options of an ML-DSA signature that CKM_ML_DSA without a parameter does not
+// serve: a context, and a hash, since the token signs the message itself.
+func checkMLDSAOptions(opts crypto.SignerOpts) error {
+	if o, ok := opts.(*mldsa.Options); ok {
+		if o != nil && o.Context != "" {
+			return &errs.Detail{Err: backend.ErrNotSupported, Detail: "pkcs11: ML-DSA signature with a context"}
+		}
+		return nil
+	}
+	if opts != nil && opts.HashFunc() != 0 {
+		return &errs.Detail{Err: backend.ErrNotSupported, Detail: fmt.Sprintf("pkcs11: ML-DSA signature of a %s digest", opts.HashFunc())}
+	}
+	return nil
 }
 
 // onlyKeyObject finds in session the key object of class whose CKA_ID is id.

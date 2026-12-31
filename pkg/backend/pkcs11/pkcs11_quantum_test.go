@@ -31,8 +31,11 @@ import (
 	"context"
 	"crypto"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
+	"slices"
 	"strings"
 	"testing"
 
@@ -440,6 +443,113 @@ func TestPkcs11MLDSASigner_Sign_Refused(t *testing.T) {
 		assert.Contains(t, err.Error(), "session pool not initialized")
 		assert.Nil(t, signature)
 	})
+}
+
+// TestGenerateQuantumKey_MakesTheRequestedSet proves the token is asked for the
+// parameter set of the request, and that a key of another set is not handed out.
+func TestGenerateQuantumKey_MakesTheRequestedSet(t *testing.T) {
+	for _, requested := range allMLDSASets {
+		for name, makes := range map[string]types.QuantumAlgorithm{
+			"as asked": "", "always 44": types.QuantumAlgorithmMLDSA44,
+		} {
+			t.Run(string(requested)+"/"+name, func(t *testing.T) {
+				b := loginTo(t, provisionMLDSATokens(t, "mldsa-1312-2592")[0])
+				token := &mldsaToken{makes: makes}
+				token.install(t)
+
+				err := generateQuantumSet(b, requested)
+
+				assert.Equal(t, []types.QuantumAlgorithm{requested}, token.asked)
+				if makes == "" || makes == requested {
+					require.NoError(t, err)
+					assertDeclaredSets(t, b, allMLDSASets...)
+					return
+				}
+				requireUndeclaredSet(t, err, requested)
+				require.ErrorContains(t, err, "it made an "+string(makes)+" key")
+				assert.Empty(t, tokenObjects(t, b), "the pair of the other set must not stay")
+				assertDeclaredSets(t, b, slices.DeleteFunc(slices.Clone(allMLDSASets), func(set types.QuantumAlgorithm) bool {
+					return set == requested
+				})...)
+			})
+		}
+	}
+}
+
+// TestGenerateQuantumKey_UnreadValue proves a value the token does not disclose
+// withdraws the set of the request and no other, until none is left, and that a
+// failure to read withdraws nothing.
+func TestGenerateQuantumKey_UnreadValue(t *testing.T) {
+	for _, code := range []uint{pkcs11.CKR_ATTRIBUTE_SENSITIVE, pkcs11.CKR_ATTRIBUTE_TYPE_INVALID} {
+		answer := pkcs11.Error(code)
+		t.Run(answer.Error(), func(t *testing.T) {
+			b := loginTo(t, provisionMLDSATokens(t, "mldsa-1312-2592")[0])
+			token := &mldsaToken{reads: map[types.QuantumAlgorithm]error{}}
+			token.install(t)
+			for i, set := range allMLDSASets {
+				token.reads[set] = answer
+				requireUndeclaredSet(t, generateQuantumSet(b, set), set)
+				assert.Empty(t, tokenObjects(t, b))
+				assertDeclaredSets(t, b, allMLDSASets[i+1:]...)
+				assert.Equal(t, i+1 < len(allMLDSASets), b.supportsMLDSA)
+			}
+		})
+	}
+	for _, code := range []uint{pkcs11.CKR_DEVICE_ERROR, pkcs11.CKR_OBJECT_HANDLE_INVALID} {
+		answer := pkcs11.Error(code)
+		t.Run(answer.Error(), func(t *testing.T) {
+			b := loginTo(t, provisionMLDSATokens(t, "mldsa-1312-2592")[0])
+			token := &mldsaToken{reads: map[types.QuantumAlgorithm]error{types.QuantumAlgorithmMLDSA65: answer}}
+			token.install(t)
+
+			err := generateQuantumSet(b, types.QuantumAlgorithmMLDSA65)
+
+			require.ErrorIs(t, err, answer)
+			require.NotErrorIs(t, err, backend.ErrNotSupported)
+			assert.Empty(t, tokenObjects(t, b))
+			assertDeclaredSets(t, b, allMLDSASets...)
+		})
+	}
+}
+
+// TestPkcs11MLDSASigner_Options proves the signer signs with the options the
+// token's mechanism serves, and refuses the others before it asks the token.
+func TestPkcs11MLDSASigner_Options(t *testing.T) {
+	b := newProvisionedBackend(t, "pq-sign-options")
+	attrs := standInMLDSA(t, b, readPoint)
+	_, err := b.GenerateKey(context.Background(), attrs)
+	require.NoError(t, err)
+	signer, err := b.Signer(context.Background(), attrs)
+	require.NoError(t, err)
+	message := []byte("0123456789abcdef0123456789abcdef")
+
+	for name, opts := range map[string]crypto.SignerOpts{
+		"nil":               nil,
+		"zero hash":         crypto.Hash(0),
+		"nil mldsa options": (*mldsa.Options)(nil),
+		"empty context":     &mldsa.Options{},
+	} {
+		t.Run(name, func(t *testing.T) {
+			signWithECDSA(t)
+			signature, err := signer.Sign(nil, message, opts)
+			require.NoError(t, err)
+			assert.NotEmpty(t, signature)
+		})
+	}
+	for name, opts := range map[string]crypto.SignerOpts{
+		"context":            &mldsa.Options{Context: "purpose"},
+		"hash":               crypto.SHA256,
+		"hash in a struct":   &rsa.PSSOptions{Hash: crypto.SHA512},
+		"message digest, mu": crypto.MLDSAMu,
+	} {
+		t.Run(name, func(t *testing.T) {
+			used := recordSignInit(t)
+			signature, err := signer.Sign(nil, message, opts)
+			require.ErrorIs(t, err, backend.ErrNotSupported)
+			assert.Nil(t, signature)
+			assert.Empty(t, *used, "the token must not be asked")
+		})
+	}
 }
 
 // TestVerifyQuantum_ReachesTheToken proves a post-quantum verification is
