@@ -206,6 +206,20 @@ RFC 5246. TLS itself is RFC 9846.
   `pkg/escrow/kmip` is the KMIP client, built on `github.com/ovh/kmip-go`.
   Version 1.4 stays because the client speaks it. Not followed yet: the
   client offers 1.0 to 1.4 and no 2.1.
+- `kmip-profiles-v2.1-os.pdf` — OASIS "Key Management Interoperability Protocol
+  Profiles", version 2.1, OASIS Standard, 14 December 2020
+  (<https://docs.oasis-open.org/kmip/kmip-profiles/v2.1/os/kmip-profiles-v2.1-os.pdf>).
+  The rows `kmip-server` and `kmip-backend` take from it the operations of each
+  profile and its test cases.
+- KMIP 3.0 is a draft and no copy is kept here: OASIS Committee Specification
+  Draft 02, specification of 7 May 2026
+  (<https://docs.oasis-open.org/kmip/kmip-spec/v3.0/csd02/kmip-spec-v3.0-csd02.pdf>,
+  SHA-256 `9043830d9ea39e6cb963faf9cdd0c74c6fb4b2ea29131e8c5b65f63a3ed271cb`)
+  and profiles of 21 May 2026
+  (<https://docs.oasis-open.org/kmip/kmip-profiles/v3.0/csd02/kmip-profiles-v3.0-csd02.pdf>,
+  SHA-256 `c1d9b92edae06b7bca888f3a45cdb21dee8b1c790922a9b3df0cbca12db7ade4`).
+  It gives ML-KEM, ML-DSA and SLH-DSA values of their own. It is pinned here
+  once it is an OASIS Standard.
 - `NIST.SP.800-73pt1-5.pdf`, `NIST.SP.800-73pt2-5.pdf`,
   `NIST.SP.800-73pt3-5.pdf` — NIST SP 800-73 revision 5, "Interfaces for
   Personal Identity Verification", parts 1-3, July 2024, the PIV card
