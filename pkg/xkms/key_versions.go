@@ -992,7 +992,8 @@ func checkRotatable(cur *types.KeyAttributes) error {
 // from cur's public key rather than from the listing, which on several
 // backends reports a default size or curve rather than the key's own. On a
 // TPM2 backend the new version keeps cur's tenant scope and is bound to the
-// TPM policy the policy registry records for cur.
+// TPM policy the policy registry records for cur. The next version of a TLS
+// key is in external custody, as its first one is.
 func (s *XKMSService) nextVersionAttributes(ctx context.Context, b Backend, backendName string, cur *types.KeyAttributes, name string) (*types.KeyAttributes, error) {
 	attrs := &types.KeyAttributes{
 		CN:         name,
@@ -1004,6 +1005,13 @@ func (s *XKMSService) nextVersionAttributes(ctx context.Context, b Backend, back
 		Hash:       cur.Hash,
 		Exportable: cur.Exportable,
 		Sensitive:  cur.Sensitive,
+		Custody:    cur.Custody,
+	}
+	if cur.KeyType == types.KeyTypeTLS {
+		// The server makes its TLS key in external custody, where a backend
+		// must give the key a name that outlives its record. A listing does
+		// not report the custody, so it is set for the next version here.
+		attrs.Custody = types.KeyCustodyModeExternal
 	}
 
 	if err := checkRotatable(cur); err != nil {
