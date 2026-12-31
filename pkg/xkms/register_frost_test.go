@@ -146,6 +146,10 @@ func (r *sealKeyRecorder) GetSymmetricKey(context.Context, *types.KeyAttributes)
 	return nil, backend.ErrKeyNotFound
 }
 
+func (r *sealKeyRecorder) AdoptKey(context.Context, *types.KeyAttributes) error {
+	return backend.ErrKeyNotFound
+}
+
 func (r *sealKeyRecorder) GenerateSymmetricKey(_ context.Context, attrs *types.KeyAttributes) (types.SymmetricKey, error) {
 	r.created = attrs
 	return nil, nil
@@ -157,6 +161,17 @@ func (r *sealKeyRecorder) SymmetricEncrypter(context.Context, *types.KeyAttribut
 
 func (r *sealKeyRecorder) SRKAttributes() *types.KeyAttributes {
 	return &types.KeyAttributes{CN: "platform-srk", StoreType: types.StoreTPM2}
+}
+
+// requireShareKey requires that created is the key want identifies, held in
+// custody.
+func requireShareKey(t *testing.T, want, created *types.KeyAttributes, custody types.KeyCustodyMode) {
+	t.Helper()
+	require.NotNil(t, created)
+	require.Equal(t, custody, created.Custody)
+	plain := *created
+	plain.Custody = want.Custody
+	require.Equal(t, want, &plain)
 }
 
 // TestFROSTFactory_SealKeyOfEachSecretBackend proves which seal key each
@@ -172,7 +187,12 @@ func TestFROSTFactory_SealKeyOfEachSecretBackend(t *testing.T) {
 		})
 		require.NoError(t, err, name)
 		require.Equal(t, frost.SymmetricSecretSealKeyAttributes(storeType), cfg.SecretSealKeyAttributes, name)
-		require.Same(t, cfg.SecretSealKeyAttributes, provider.created, name)
+		custody := types.KeyCustodyMode("")
+		if name == BackendAWSKMS {
+			// Its record may be in memory only: found again by its alias.
+			custody = types.KeyCustodyModeExternal
+		}
+		requireShareKey(t, cfg.SecretSealKeyAttributes, provider.created, custody)
 	}
 
 	tpm := &sealKeyRecorder{SealingKeyProvider: newHostSecretBackend(t), reports: types.BackendTypeTPM2}
@@ -279,7 +299,7 @@ func TestFROSTFactory_OperatorKeyIsNotTheShareKey(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.False(t, provider.saved, "the operator's key must not be stored for the share key")
-	require.Same(t, cfg.SecretSealKeyAttributes, provider.created)
+	requireShareKey(t, cfg.SecretSealKeyAttributes, provider.created, types.KeyCustodyModeExternal)
 }
 
 // TestNewFROSTKeyProvider_AllowPlaintextKeys_GenerateAndSign builds two FROST

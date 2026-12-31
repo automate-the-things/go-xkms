@@ -170,6 +170,16 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 		AliasName:   aws.String(aliasName),
 		TargetKeyId: aws.String(keyID),
 	}); err != nil {
+		if attrs.Custody.IsExternal() {
+			// The alias is the only way back to this key once its record is
+			// lost, so a key without one is not handed out.
+			b.scheduleOrphanDeletion(ctx, keyID)
+			var taken *awstypes.AlreadyExistsException
+			if errors.As(err, &taken) {
+				return nil, &errs.Detail{Err: backend.ErrKeyAlreadyExists, Detail: aliasName}
+			}
+			return nil, &errs.Wrapped{Msg: fmt.Sprintf("failed to create alias %s for a key in external custody", aliasName), Err: err}
+		}
 		// Log warning but continue - alias is optional for key functionality
 		// Alias might already exist or there may be permission issues
 		fmt.Printf("warning: failed to create alias %s for key %s: %v\n", aliasName, keyID, err)
