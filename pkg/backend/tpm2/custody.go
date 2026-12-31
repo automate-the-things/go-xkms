@@ -102,33 +102,34 @@ func deletesAs(alg x509.PublicKeyAlgorithm, pub tpm2.TPMTPublic) bool {
 // fixedTPM (the object can never be duplicated out of this TPM) and
 // sensitiveDataOrigin (the TPM generated the sensitive area, so it never
 // existed outside), and it is not a sealed data object. Any other object is
-// KeyCustodyExportable: an imported or duplicable key had a copy outside the
-// TPM, and a sealed data object's secret is returned by TPM2_Unseal, which
-// DeleteKey itself calls before it deletes the blobs.
+// exportable: an imported or duplicable key had a copy outside the TPM, and
+// a sealed data object's secret is returned by TPM2_Unseal, which DeleteKey
+// itself calls before it deletes the blobs.
 //
-// Hardware custody is judged from the TPM that loaded the object (the
-// tenant scope's, which may be a vTPM, not the backend's own): a TPM on the
-// simulator answers KeyCustodySoftwareNonExportable for a fixed key, and
-// any other TPM, one opened on a TPM device included, has no trusted
-// evidence of hardware provenance and is refused with errCustodyProvenance
-// (see loadedInSoftware). Attributes naming a persistent handle are refused with
+// The storage class is judged from the TPM that loaded the object (the
+// tenant scope's, which may be a vTPM, not the backend's own): a fixed key on
+// a simulator is reported in software, and one on any other TPM, one opened
+// on a TPM device included, has no known provenance and is refused with
+// errCustodyProvenance (see loadedInSoftware). The report's module identity
+// is empty: the TPM's identity properties are not read. Attributes naming a
+// persistent handle are refused with
 // errCustodyPersistentHandle: DeleteKey would evict that handle, not the
 // object loaded from the blobs.
-func (b *Backend) KeyCustody(ctx context.Context, attrs *types.KeyAttributes) (_ types.KeyCustody, err error) {
+func (b *Backend) KeyCustody(ctx context.Context, attrs *types.KeyAttributes) (types.KeyCustodyReport, error) {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
-			return types.KeyCustodyUnknown, &errs.Wrapped{Msg: "tpm2: key custody cancelled", Err: err}
+			return types.KeyCustodyReport{}, &errs.Wrapped{Msg: "tpm2: key custody cancelled", Err: err}
 		}
 	}
 	if attrs == nil {
-		return types.KeyCustodyUnknown, ErrInvalidKeyAttributes
+		return types.KeyCustodyReport{}, ErrInvalidKeyAttributes
 	}
 
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 
 	if b.closed {
-		return types.KeyCustodyUnknown, ErrNotInitialized
+		return types.KeyCustodyReport{}, ErrNotInitialized
 	}
 	// A key kept at attrs' PersistentHandle is judged from the object at
 	// that handle, the one DeleteKey evicts (see persistentCustody).
@@ -136,14 +137,24 @@ func (b *Backend) KeyCustody(ctx context.Context, attrs *types.KeyAttributes) (_
 		return b.persistentCustody(attrs, handle)
 	}
 	if namesPersistentHandle(attrs) {
-		return types.KeyCustodyUnknown, errCustodyPersistentHandle
+		return types.KeyCustodyReport{}, errCustodyPersistentHandle
 	}
 
 	scope, err := b.scope(ctx, attrs.TenantID)
 	if err != nil {
-		return types.KeyCustodyUnknown, err
+		return types.KeyCustodyReport{}, err
 	}
-	defer func() { err = errors.Join(err, scope.close()) }()
+	return scopeCustody(scope, attrs)
+}
+
+// scopeCustody reports the custody of the key attrs names in scope, and
+// closes scope. A scope that does not close gives no report.
+func scopeCustody(scope *keyScope, attrs *types.KeyAttributes) (report types.KeyCustodyReport, err error) {
+	defer func() {
+		if err = errors.Join(err, scope.close()); err != nil {
+			report = types.KeyCustodyReport{}
+		}
+	}()
 
 	// DeriveKeyECDH sets the store type and binds the parent on the
 	// caller's attributes; the custody query resolves the same object on a
@@ -154,44 +165,59 @@ func (b *Backend) KeyCustody(ctx context.Context, attrs *types.KeyAttributes) (_
 
 	loaded, err := scope.tpm.LoadKeyPair(bound, nil, scope.keys)
 	if err != nil {
-		return types.KeyCustodyUnknown, &errs.Wrapped{Msg: "tpm2: load key for custody", Err: err}
+		return types.KeyCustodyReport{}, &errs.Wrapped{Msg: "tpm2: load key for custody", Err: err}
 	}
 	defer scope.tpm.Flush(loaded.ObjectHandle)
 
 	_, pub, err := scope.tpm.ReadHandle(loaded.ObjectHandle)
 	if err != nil {
-		return types.KeyCustodyUnknown, &errs.Wrapped{Msg: "tpm2: read key public area for custody", Err: err}
+		return types.KeyCustodyReport{}, &errs.Wrapped{Msg: "tpm2: read key public area for custody", Err: err}
 	}
 	// DeleteKey branches on attrs' KeyAlgorithm, not on the object: no
 	// custody is reported for attributes that would send the destruction of
 	// this object down the wrong branch.
 	if !deletesAs(attrs.KeyAlgorithm, pub) {
-		return types.KeyCustodyUnknown, &errs.Detail{Err: errCustodyKeyAlgorithm, Detail: fmt.Sprintf("key algorithm %v for a TPM object of type 0x%04x", attrs.KeyAlgorithm, uint16(pub.Type))}
+		return types.KeyCustodyReport{}, &errs.Detail{Err: errCustodyKeyAlgorithm, Detail: fmt.Sprintf("key algorithm %v for a TPM object of type 0x%04x", attrs.KeyAlgorithm, uint16(pub.Type))}
 	}
 	return objectCustody(pub, scope.tpm)
 }
 
-// objectCustody judges the custody of a TPM object loaded by t from its
+// objectCustody reports the custody of a TPM object loaded by t from its
 // public area. An object without fixedTPM and sensitiveDataOrigin had a copy
 // outside the TPM and is exportable whatever t is. A sealed data object (see
 // sealedData) is exportable too: TPM2_Unseal returns its sensitive area to
 // any holder of its authorization, and DeleteKey unseals it into process
-// memory before it deletes the blobs. Only a key the TPM never releases
-// needs t's provenance (see loadedInSoftware), and one on a simulated TPM is
-// held in software.
-func objectCustody(pub tpm2.TPMTPublic, t pkgtpm2.TrustedPlatformModule) (types.KeyCustody, error) {
+// memory before it deletes the blobs. An exportable object is reported in
+// software, the weakest class, since nothing rules it out. Only a key the
+// TPM never releases needs t's provenance (see loadedInSoftware).
+func objectCustody(pub tpm2.TPMTPublic, t pkgtpm2.TrustedPlatformModule) (types.KeyCustodyReport, error) {
+	report := types.KeyCustodyReport{
+		StorageClass:  types.StorageSoftware,
+		Locality:      tpmLocality(t),
+		Exportability: types.KeyExportable,
+	}
 	a := pub.ObjectAttributes
 	if !a.FixedTPM || !a.SensitiveDataOrigin || sealedData(pub) {
-		return types.KeyCustodyExportable, nil
+		return report, nil
 	}
 	software, err := loadedInSoftware(t)
 	if err != nil {
-		return types.KeyCustodyUnknown, err
+		return types.KeyCustodyReport{}, err
 	}
-	if software {
-		return types.KeyCustodySoftwareNonExportable, nil
+	if !software {
+		report.StorageClass = types.StorageLocalFirmware
 	}
-	return types.KeyCustodyNonExportable, nil
+	report.Exportability = types.KeyNonExportable
+	return report, nil
+}
+
+// tpmLocality reports where the TPM t is: on this host, unless t states no
+// Config or is reached over TCP, which may lead to another host.
+func tpmLocality(t pkgtpm2.TrustedPlatformModule) types.KeyLocality {
+	if cfg := t.Config(); cfg == nil || cfg.CommandAddress != "" {
+		return types.KeyLocalityUnknown
+	}
+	return types.KeyLocalitySameHost
 }
 
 // sealedData reports whether pub is a sealed data object, the one object
