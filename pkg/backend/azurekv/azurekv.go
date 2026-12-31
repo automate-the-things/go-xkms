@@ -748,15 +748,22 @@ func (b *Backend) getSigningAlgorithm(attrs *types.KeyAttributes, opts crypto.Si
 		// Check if PSS options were provided
 		if pssOpts, ok := opts.(*rsa.PSSOptions); ok {
 			// Use PSS signature algorithm based on hash
+			algorithm, saltLength := azkeys.SignatureAlgorithmPS256, crypto.SHA256.Size() // Default to PS256
 			switch pssOpts.Hash {
-			case crypto.SHA256:
-				return azkeys.SignatureAlgorithmPS256, nil
 			case crypto.SHA384:
-				return azkeys.SignatureAlgorithmPS384, nil
+				algorithm, saltLength = azkeys.SignatureAlgorithmPS384, crypto.SHA384.Size()
 			case crypto.SHA512:
-				return azkeys.SignatureAlgorithmPS512, nil
+				algorithm, saltLength = azkeys.SignatureAlgorithmPS512, crypto.SHA512.Size()
+			}
+			// A sign request has no field for a salt length, and the salt of
+			// PS256, PS384 and PS512 is as long as the hash (RFC 7518, section
+			// 3.5), so another length is refused. rsa.PSSSaltLengthAuto leaves
+			// the length to the signer.
+			switch pssOpts.SaltLength {
+			case rsa.PSSSaltLengthEqualsHash, rsa.PSSSaltLengthAuto, saltLength:
+				return algorithm, nil
 			default:
-				return azkeys.SignatureAlgorithmPS256, nil // Default to PS256
+				return "", &errs.Detail{Err: backend.ErrInvalidAlgorithm, Detail: fmt.Sprintf("Azure Key Vault %s salts with %d bytes, cannot sign with salt length %d", algorithm, saltLength, pssOpts.SaltLength)}
 			}
 		}
 		// Use PKCS#1 v1.5 signature algorithm based on hash (from opts, then attrs, or default to SHA256)
@@ -1234,7 +1241,8 @@ func (s *azurekvSigner) Public() crypto.PublicKey {
 
 // Sign signs the given digest using Azure Key Vault.
 // The digest must be pre-hashed according to the key's hash algorithm.
-// Supports both PKCS#1 v1.5 and PSS padding via opts parameter.
+// Supports both PKCS#1 v1.5 and PSS padding via opts parameter. A PSS salt is
+// as long as the hash: a request for another length is refused.
 func (s *azurekvSigner) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
 	ctx := context.Background()
 	if err := s.backend.initClient(ctx); err != nil {

@@ -440,9 +440,9 @@ func (m *MockKeyVaultClient) Sign(ctx context.Context, keyName, keyVersion strin
 		if params.Algorithm != nil {
 			switch *params.Algorithm {
 			case azkeys.SignatureAlgorithmPS256, azkeys.SignatureAlgorithmPS384, azkeys.SignatureAlgorithmPS512:
-				// Use RSA-PSS signing
+				// Use RSA-PSS signing, with the salt length Key Vault uses
 				pssOpts := &rsa.PSSOptions{
-					SaltLength: rsa.PSSSaltLengthAuto,
+					SaltLength: rsa.PSSSaltLengthEqualsHash,
 					Hash:       hashType,
 				}
 				signature, err = rsa.SignPSS(rand.Reader, priv, hashType, params.Value, pssOpts)
