@@ -19,6 +19,7 @@ import (
 	"context"
 	"crypto"
 	"crypto/mldsa"
+	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/json"
@@ -646,28 +647,54 @@ func (b *Backend) CreateKey(attrs *types.KeyAttributes) (string, error) {
 
 	keyUsage := b.getKeyUsage(attrs.KeyType)
 
-	if attrs.Custody.IsExternal() {
-		if err := b.removeOrphan(ctx, ref); err != nil {
-			return "", err
-		}
+	if err := b.settleCreateIntent(ctx, ref); err != nil {
+		return "", err
 	}
 
 	// Create the KMS key
-	output, err := b.client.CreateKey(ctx, &kms.CreateKeyInput{
+	input := &kms.CreateKeyInput{
 		KeySpec:  keySpec,
 		KeyUsage: keyUsage,
 		Description: aws.String(fmt.Sprintf("Key for %s (%s)",
 			ref, attrs.KeyType)),
 		Tags: ref.tags(),
-	})
+	}
+	// A key in external custody must get its alias. Until it has one, the
+	// intent stored here is what leads back to it.
+	named := attrs.Custody.IsExternal()
+	var intent createIntent
+	var options []func(*kms.Options)
+	if named {
+		intent = createIntent{Token: rand.Text(), Started: time.Now().UTC()}
+		if err := b.storeCreateIntent(ctx, ref, intent); err != nil {
+			return "", err
+		}
+		input.Description = aws.String(aws.ToString(input.Description) + intent.mark())
+		// One request per intent: the client's own retry after a lost
+		// response would make a second key and report only that one.
+		options = append(options, func(o *kms.Options) { o.Retryer = aws.NopRetryer{} })
+	}
+	output, err := b.client.CreateKey(ctx, input, options...)
 	if err != nil {
-		return "", &errs.Wrapped{Msg: "failed to create KMS key", Err: err}
+		var failed error = &errs.Wrapped{Msg: "failed to create KMS key", Err: err}
+		if named && isRequestRefused(err) {
+			// The service answered that it made no key.
+			failed = errors.Join(failed, b.clearCreateIntent(ctx, ref))
+		}
+		return "", failed
 	}
 
 	if output == nil || output.KeyMetadata == nil || output.KeyMetadata.KeyId == nil {
 		return "", &errs.Detail{Err: ErrMalformedResponse, Detail: "CreateKey returned no key metadata"}
 	}
 	keyID := aws.ToString(output.KeyMetadata.KeyId)
+	var unrecorded error
+	if named {
+		// Without the key ID the intent still leads to the key, by the mark
+		// in the key's description, so the create goes on.
+		intent.KeyID = keyID
+		unrecorded = b.storeCreateIntent(ctx, ref, intent)
+	}
 
 	// Create an alias for easier reference
 	aliasName := ref.alias()
@@ -679,7 +706,7 @@ func (b *Backend) CreateKey(attrs *types.KeyAttributes) (string, error) {
 		// record is lost (AdoptKey); without the alias it could never be,
 		// so the create fails and the unnamed key, which this call made, is
 		// scheduled for deletion.
-		if attrs.Custody.IsExternal() {
+		if named {
 			var failed error = &errs.Wrapped{Msg: fmt.Sprintf("failed to create alias %s for a key in external custody", aliasName), Err: err}
 			var taken *awstypes.AlreadyExistsException
 			if errors.As(err, &taken) {
@@ -688,9 +715,9 @@ func (b *Backend) CreateKey(attrs *types.KeyAttributes) (string, error) {
 			}
 			if left := b.scheduleOrphanDeletion(ctx, keyID); left != nil {
 				// The next create for this name tries the deletion again.
-				return "", errors.Join(failed, left, b.config.KeyStorage.Put(ctx, orphanPrefix+ref.id(), []byte(keyID)))
+				return "", errors.Join(failed, left, unrecorded)
 			}
-			return "", failed
+			return "", errors.Join(failed, b.clearCreateIntent(ctx, ref))
 		}
 		// Log warning but continue - alias is optional for key functionality
 		// Alias might already exist or there may be permission issues
@@ -700,12 +727,39 @@ func (b *Backend) CreateKey(attrs *types.KeyAttributes) (string, error) {
 	if err := b.writeKeyRecord(ctx, ref, attrs, keyID, aliasName, keySpec, keyUsage); err != nil {
 		return keyID, err
 	}
+	if named {
+		if err := b.clearCreateIntent(ctx, ref); err != nil {
+			// The key is complete. The next create for this name finds the
+			// record of the key and drops the intent.
+			fmt.Printf("warning: key %s was created: %v\n", keyID, err)
+		}
+	}
 	return keyID, nil
 }
 
-// orphanPrefix leads the storage key, ending in a keyRef.id(), that holds the
-// KMS key ID of a key CreateKey made, could not name and could not schedule
-// for deletion.
+// createIntent says that CreateKey is about to make, or has made, a key that
+// has no alias yet. It is stored before the request to the service and
+// removed once the key has its alias and its record, or is scheduled for
+// deletion.
+type createIntent struct {
+	// Token is unique to one request. The description of the key holds it, so
+	// the key can be found while KeyID is not known.
+	Token   string    `json:"token"`
+	Started time.Time `json:"started"`
+	KeyID   string    `json:"key_id,omitempty"`
+}
+
+// mark is what the description of the intent's key ends in.
+func (i createIntent) mark() string { return ", create " + i.Token }
+
+// intentWait is the age at which an intent whose key the service does
+// not list is taken for one whose request was never made. A new key can be
+// missing from the listing for some minutes.
+const intentWait = 5 * time.Minute
+
+// orphanPrefix leads the storage key, ending in a keyRef.id(), that holds a
+// createIntent. An earlier release stored the bare KMS key ID there, of a key
+// it could neither name nor schedule for deletion.
 const orphanPrefix = "awskms/orphan/"
 
 // scheduleOrphanDeletion schedules the deletion of a key CreateKey made but
@@ -720,25 +774,158 @@ func (b *Backend) scheduleOrphanDeletion(ctx context.Context, keyID string) erro
 	return nil
 }
 
-// removeOrphan tries again to delete the key an earlier create for ref left
-// behind. While that fails no further key is made, or each attempt could
-// leave one more. The caller holds the lifecycle lock of ref.
-func (b *Backend) removeOrphan(ctx context.Context, ref keyRef) error {
-	store, path := b.config.KeyStorage, orphanPrefix+ref.id()
-	keyID, err := store.Get(ctx, path)
+// storeCreateIntent stores intent for ref.
+func (b *Backend) storeCreateIntent(ctx context.Context, ref keyRef, intent createIntent) error {
+	data, err := json.Marshal(intent)
+	if err == nil {
+		err = b.config.KeyStorage.Put(ctx, orphanPrefix+ref.id(), data)
+	}
+	if err != nil {
+		return &errs.Joined{Lead: ErrMetadataStorage, Detail: "the intent to create a KMS key for " + ref.String(), Cause: err}
+	}
+	return nil
+}
+
+// clearCreateIntent removes the intent of ref.
+func (b *Backend) clearCreateIntent(ctx context.Context, ref keyRef) error {
+	if err := b.config.KeyStorage.Delete(ctx, orphanPrefix+ref.id()); err != nil && !errors.Is(err, storage.ErrNotFound) {
+		return &errs.Joined{Lead: ErrMetadataStorage, Detail: "removing the intent to create a KMS key for " + ref.String(), Cause: err}
+	}
+	return nil
+}
+
+// settleCreateIntent closes the intent an earlier create for ref left open. It
+// schedules the deletion of the unnamed key the intent leads to; while that
+// fails no further key is made, or each attempt could leave one more. A key
+// that got its alias or its record is never deleted. The caller holds the
+// lifecycle lock of ref.
+func (b *Backend) settleCreateIntent(ctx context.Context, ref keyRef) error {
+	data, err := b.config.KeyStorage.Get(ctx, orphanPrefix+ref.id())
 	if errors.Is(err, storage.ErrNotFound) {
 		return nil
 	}
 	if err != nil {
-		return &errs.Wrapped{Msg: "failed to read which KMS key was left without an alias", Err: err}
+		return &errs.Joined{Lead: ErrMetadataStorage, Detail: "the intent to create a KMS key for " + ref.String(), Cause: err}
 	}
-	if err := b.scheduleOrphanDeletion(ctx, string(keyID)); err != nil {
-		return err
+	intent := createIntent{KeyID: string(data)}
+	if strings.HasPrefix(intent.KeyID, "{") {
+		intent = createIntent{}
+		if err := json.Unmarshal(data, &intent); err != nil {
+			return &errs.Joined{Lead: ErrMetadataStorage, Detail: "the intent to create a KMS key for " + ref.String(), Cause: err}
+		}
 	}
-	if err := store.Delete(ctx, path); err != nil && !errors.Is(err, storage.ErrNotFound) {
-		return &errs.Wrapped{Msg: "failed to forget the deleted KMS key " + string(keyID), Err: err}
+	keyIDs := []string{intent.KeyID}
+	if intent.KeyID == "" {
+		if keyIDs, err = b.keysOfIntent(ctx, intent); err != nil {
+			return err
+		}
 	}
-	return nil
+	for _, keyID := range keyIDs {
+		recorded, err := b.isRecordedKey(ctx, ref, keyID)
+		if err != nil {
+			return err
+		}
+		if recorded {
+			continue
+		}
+		target, _, found, err := b.describeAlias(ctx, ref.id())
+		if err != nil {
+			return err
+		}
+		if found && target == keyID {
+			// Only the record is missing: AdoptKey takes the key back.
+			return &errs.Detail{Err: ErrKeyAlreadyExists, Detail: fmt.Sprintf("%s names KMS key %s, which has no record", ref.alias(), keyID)}
+		}
+		if err := b.scheduleOrphanDeletion(ctx, keyID); err != nil {
+			return err
+		}
+	}
+	return b.clearCreateIntent(ctx, ref)
+}
+
+// isRecordedKey reports whether the metadata record of ref names keyID.
+func (b *Backend) isRecordedKey(ctx context.Context, ref keyRef, keyID string) (bool, error) {
+	_, record, found, err := b.readRecordAt(ctx, ref)
+	if err != nil || !found {
+		return false, err
+	}
+	recorded, _ := record["key_id"].(string)
+	return recorded == keyID, nil
+}
+
+// keyLister finds the key of an intent that does not know its key ID. Like
+// aliasDeleter it is not part of the exported KMSClient contract, and a
+// custom client without it is refused with errors.ErrUnsupported.
+type keyLister interface {
+	ListKeys(ctx context.Context, params *kms.ListKeysInput, optFns ...func(*kms.Options)) (*kms.ListKeysOutput, error)
+}
+
+// The SDK client NewBackend builds lists keys.
+var _ keyLister = (*kms.Client)(nil)
+
+// keysOfIntent returns the keys whose description ends in the mark of intent.
+// None means that the request of the intent made no key. As the service may
+// not list a new key yet, that answer is an error until the intent is
+// intentWait old.
+func (b *Backend) keysOfIntent(ctx context.Context, intent createIntent) ([]string, error) {
+	const msg = "failed to look for the KMS key of an interrupted create"
+	if intent.Token == "" {
+		return nil, &errs.Detail{Err: ErrMetadataStorage, Detail: "an intent to create a KMS key names neither a key nor a request"}
+	}
+	lister, ok := b.client.(keyLister)
+	if !ok {
+		return nil, &errs.Wrapped{Msg: msg + ": the KMS client lists no keys", Err: errors.ErrUnsupported}
+	}
+	var keyIDs []string
+	for marker := (*string)(nil); ; {
+		page, err := lister.ListKeys(ctx, &kms.ListKeysInput{Marker: marker})
+		if err != nil {
+			return nil, &errs.Wrapped{Msg: msg, Err: err}
+		}
+		if page == nil {
+			return nil, &errs.Detail{Err: ErrMalformedResponse, Detail: "ListKeys returned no page"}
+		}
+		for _, key := range page.Keys {
+			described, err := b.client.DescribeKey(ctx, &kms.DescribeKeyInput{KeyId: key.KeyId})
+			var notFound *awstypes.NotFoundException
+			if errors.As(err, &notFound) || isAccessDenied(err) {
+				// A key made by this backend's credentials has the default
+				// key policy, so they can describe it: this one is another's.
+				continue
+			}
+			if err != nil {
+				return nil, &errs.Wrapped{Msg: msg, Err: err}
+			}
+			if described != nil && described.KeyMetadata != nil && strings.HasSuffix(aws.ToString(described.KeyMetadata.Description), intent.mark()) {
+				keyIDs = append(keyIDs, aws.ToString(key.KeyId))
+			}
+		}
+		if !page.Truncated {
+			break
+		}
+		if marker = page.NextMarker; marker == nil {
+			return nil, &errs.Detail{Err: ErrMalformedResponse, Detail: "ListKeys returned a truncated page without a marker"}
+		}
+	}
+	if len(keyIDs) == 0 && time.Since(intent.Started).Abs() < intentWait {
+		return nil, &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("a create interrupted at %s may have made a KMS key that is not listed yet; try again after %s",
+			intent.Started.Format(time.RFC3339), intent.Started.Add(intentWait).Format(time.RFC3339))}
+	}
+	return keyIDs, nil
+}
+
+// isRequestRefused reports whether the service answered a request with a
+// client error, so that it did nothing. After any other failure, such as a
+// lost response, it may have acted.
+func isRequestRefused(err error) bool {
+	var answered interface{ HTTPStatusCode() int }
+	return errors.As(err, &answered) && answered.HTTPStatusCode() >= 400 && answered.HTTPStatusCode() < 500
+}
+
+// isAccessDenied reports whether the service denied a request.
+func isAccessDenied(err error) bool {
+	var coded interface{ ErrorCode() string }
+	return errors.As(err, &coded) && coded.ErrorCode() == "AccessDeniedException"
 }
 
 // writeKeyRecord stores the metadata record of an asymmetric key, the one

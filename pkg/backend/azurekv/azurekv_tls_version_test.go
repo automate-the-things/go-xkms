@@ -22,12 +22,15 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"net/http"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azkeys"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/internal/leaselock"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -111,6 +114,74 @@ func TestTLSKey_UsedInItsRecordedVersion(t *testing.T) {
 		require.NoError(t, err)
 		require.NotEqual(t, made, signerPublic(t, b, attrs))
 	})
+}
+
+// pausingVault holds back the response to its first rotation until resume is
+// closed. rotated is closed once that rotation has made its version.
+type pausingVault struct {
+	*notFoundVault
+	once            sync.Once
+	rotated, resume chan struct{}
+}
+
+func (v *pausingVault) RotateKey(ctx context.Context, name string, options *azkeys.RotateKeyOptions) (azkeys.RotateKeyResponse, error) {
+	resp, err := v.notFoundVault.RotateKey(ctx, name, options)
+	v.once.Do(func() {
+		close(v.rotated)
+		<-v.resume
+	})
+	return resp, err
+}
+
+// TestRotateKey_TwoRotations requires the record of a TLS key to name the
+// version of the later of two rotations when the earlier one is the last to
+// write (go-xkms#3061).
+func TestRotateKey_TwoRotations(t *testing.T) {
+	for name, tc := range map[string]struct {
+		otherProcess bool
+	}{
+		"in one process":   {},
+		"in two processes": {otherProcess: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			first, inner := newTLSVersionBackend(t)
+			attrs := rsaAttrs3061(types.KeyTypeTLS)
+			_, err := first.CreateKey(attrs)
+			require.NoError(t, err)
+			vault := &pausingVault{notFoundVault: inner, rotated: make(chan struct{}), resume: make(chan struct{})}
+			first.client = vault
+			second, err := NewBackendWithClient(first.config, inner)
+			require.NoError(t, err)
+			if tc.otherProcess {
+				second.locks = leaselock.New(nil, "other/", 0)
+			}
+
+			earlier, later := make(chan error, 1), make(chan error, 1)
+			go func() { earlier <- first.RotateKey(t.Context(), attrs) }()
+			<-vault.rotated
+			go func() { later <- second.RotateKey(t.Context(), attrs) }()
+			if tc.otherProcess {
+				require.NoError(t, <-later)
+				close(vault.resume)
+				require.ErrorIs(t, <-earlier, ErrMetadataStorage)
+			} else {
+				select {
+				case err := <-later:
+					t.Errorf("the second rotation ended during the first one: %v", err)
+					later <- err
+				case <-time.After(100 * time.Millisecond):
+				}
+				close(vault.resume)
+				require.NoError(t, <-earlier)
+				require.NoError(t, <-later)
+			}
+
+			version, err := first.recordedVersion(t.Context(), attrs)
+			require.NoError(t, err)
+			require.Equal(t, "3", version)
+			require.Equal(t, latestPublic(t, inner, "server"), signerPublic(t, first, attrs))
+		})
+	}
 }
 
 // latestPublic returns the public key of the latest version in the vault.
