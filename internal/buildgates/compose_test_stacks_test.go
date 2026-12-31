@@ -437,6 +437,17 @@ func imageGoflagsProblem(dockerfile string) string {
 	return ""
 }
 
+// setsEntrypoint reports whether an entrypoint that a file names is one that
+// runs. An empty list, an empty string, no value and !reset clear the one of an
+// earlier file.
+func setsEntrypoint(n yaml.Node) bool {
+	n = aliasTarget(n)
+	if n.Tag == "!reset" || n.Tag == "!!null" {
+		return false
+	}
+	return len(n.Content) > 0 || len(strings.Fields(n.Value)) > 0
+}
+
 // suiteCommandProblem says what is wrong with the command of a service that
 // runs integration suites. The last file that sets one wins. It must be a plain
 // go test of exactly stackSuites, with the suiteTags and with -count=1, because
@@ -458,7 +469,7 @@ func suiteCommandProblem(files []string, content map[string]string, service stri
 		}
 		svc := doc.Services[service]
 		if svc.Entrypoint.Kind != 0 {
-			entrypoint = svc.Entrypoint.Tag != "!reset"
+			entrypoint = setsEntrypoint(svc.Entrypoint)
 		}
 		if svc.Command.Kind == 0 {
 			continue
@@ -763,6 +774,48 @@ func TestComposeSuiteCommandCheckCatchesARegression(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			content := map[string]string{"base": "services: {s: " + c.base + "}", "overlay": "services: {s: " + c.overlay + "}"}
 			problem, err := suiteCommandProblem([]string{"base", "overlay"}, content, "s")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (problem == "") != c.ok {
+				t.Errorf("got problem %q; want a pass: %t", problem, c.ok)
+			}
+		})
+	}
+}
+
+// TestComposeSuiteEntrypointCheckCatchesARegression: an entrypoint that is set
+// after the last file fails, and one that a later file clears does not.
+func TestComposeSuiteEntrypointCheckCatchesARegression(t *testing.T) {
+	const command = "command: [go, test, -count=1, '-tags=integration,pkcs11', ./test/integration/pkcs8, ./test/integration/crypto, ./test/integration/pkcs11]"
+	for _, c := range []struct {
+		name  string
+		files []string // the entrypoint in each file, after one with the command
+		ok    bool
+	}{
+		{"an empty list", []string{"[]"}, true},
+		{"an empty string", []string{"''"}, true},
+		{"a list", []string{"['true']"}, false},
+		{"a string", []string{"'true'"}, false},
+		{"cleared by an empty list", []string{"['true']", "[]"}, true},
+		{"cleared by an empty string", []string{"['true']", "''"}, true},
+		{"cleared by a blank string", []string{"['true']", "' '"}, true},
+		{"cleared by no value", []string{"['true']", "null"}, true},
+		{"cleared by a reset", []string{"['true']", "!reset ['true']"}, true},
+		{"cleared by an overriding empty list", []string{"['true']", "!override []"}, true},
+		{"overridden", []string{"[]", "!override ['true']"}, false},
+		{"cleared and set again by a list", []string{"['true']", "[]", "['true']"}, false},
+		{"cleared and set again by a string", []string{"['true']", "''", "'true'"}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			files := []string{"0"}
+			content := map[string]string{"0": "services: {s: {" + command + "}}"}
+			for i, entrypoint := range c.files {
+				name := fmt.Sprint(i + 1)
+				files = append(files, name)
+				content[name] = "services: {s: {entrypoint: " + entrypoint + "}}"
+			}
+			problem, err := suiteCommandProblem(files, content, "s")
 			if err != nil {
 				t.Fatal(err)
 			}
