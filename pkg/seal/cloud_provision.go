@@ -156,6 +156,11 @@ func IsCloudSealStrategy(id StrategyID) bool {
 //     init) -- UNLESS the operator configured a specific key for the barrier: a
 //     not-found for an operator-named key is never papered over by silently provisioning a
 //     different one, so it fails closed with ErrOperatorSealKeyNotFound.
+//   - A key the backend reports to exist already is looked up again: one that
+//     another process made meanwhile is used, and a stored entry whose key is
+//     gone returns the error of that lookup.
+//
+// Nil keyAttrs return backend.ErrInvalidAttributes before anything else.
 //
 // The operation is idempotent: an existing key is detected and reused
 // unchanged, so previously-sealed data unseals after a restart, as long as
@@ -167,6 +172,9 @@ func EnsureSealKey(
 	provider types.KeyProvider,
 	keyAttrs *types.KeyAttributes,
 ) error {
+	if keyAttrs == nil {
+		return backend.ErrInvalidAttributes
+	}
 	symProvider, ok := provider.(types.SymmetricKeyProvider)
 	if !ok {
 		return &ErrSealBackendUnavailable{Strategy: string(id), Purpose: "symmetric sealing key"}
@@ -217,11 +225,13 @@ func EnsureSealKey(
 		return &ErrOperatorSealKeyNotFound{Strategy: string(id), KeyID: operatorKeyID, Err: err}
 	}
 
-	if _, err := symProvider.GenerateSymmetricKey(ctx, keyAttrs); err != nil &&
-		!errors.Is(err, backend.ErrKeyAlreadyExists) {
+	if _, err := symProvider.GenerateSymmetricKey(ctx, keyAttrs); !errors.Is(err, backend.ErrKeyAlreadyExists) {
 		return err
 	}
-	return nil
+	// Another process made the key since the lookup above, or an entry is
+	// stored whose key is gone. Only a second lookup tells them apart.
+	_, err := symProvider.GetSymmetricKey(ctx, keyAttrs)
+	return err
 }
 
 // EnsurePrivateSealKey guarantees the private key identified by keyAttrs
@@ -237,12 +247,16 @@ func EnsureSealKey(
 // The check-and-skip is the same shape as EnsureSealKey's: GetKey reuses an
 // existing key, and only a genuine not-found triggers GenerateKey -- so the
 // operation is idempotent and a key generated on first use is found and
-// reused on every later call, across restarts.
+// reused on every later call, across restarts. Nil keyAttrs return
+// backend.ErrInvalidAttributes.
 func EnsurePrivateSealKey(
 	ctx context.Context,
 	provider types.KeyProvider,
 	keyAttrs *types.KeyAttributes,
 ) error {
+	if keyAttrs == nil {
+		return backend.ErrInvalidAttributes
+	}
 	if _, err := provider.GetKey(ctx, keyAttrs); err == nil {
 		return nil
 	} else if !errors.Is(err, backend.ErrKeyNotFound) {

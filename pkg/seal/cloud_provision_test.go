@@ -38,6 +38,11 @@ type cloudProvisionProvider struct {
 	// genKeyErr is returned by GenerateSymmetricKey.
 	genKeyErr    error
 	genKeyCalled bool
+	// madeElsewhere makes the key resolvable once GenerateSymmetricKey ran,
+	// as when another process creates it first.
+	madeElsewhere bool
+	// privateKeyCalls counts GetKey and GenerateKey.
+	privateKeyCalls int
 	// loginErr, when the test double embeds loginSupport, is returned by Login.
 	loginErr    error
 	loginCalled bool
@@ -53,9 +58,11 @@ type cloudProvisionProvider struct {
 func (p *cloudProvisionProvider) Type() types.BackendType          { return "test-cloud" }
 func (p *cloudProvisionProvider) Capabilities() types.Capabilities { return types.Capabilities{} }
 func (p *cloudProvisionProvider) GenerateKey(_ context.Context, _ *types.KeyAttributes) (crypto.PrivateKey, error) {
+	p.privateKeyCalls++
 	return nil, nil
 }
 func (p *cloudProvisionProvider) GetKey(_ context.Context, _ *types.KeyAttributes) (crypto.PrivateKey, error) {
+	p.privateKeyCalls++
 	return nil, nil
 }
 func (p *cloudProvisionProvider) DeleteKey(_ context.Context, _ *types.KeyAttributes) error {
@@ -91,6 +98,9 @@ func (p *cloudProvisionProvider) GetSymmetricKey(_ context.Context, _ *types.Key
 }
 func (p *cloudProvisionProvider) GenerateSymmetricKey(_ context.Context, _ *types.KeyAttributes) (types.SymmetricKey, error) {
 	p.genKeyCalled = true
+	if p.madeElsewhere {
+		p.getKeyErr = nil
+	}
 	return nil, p.genKeyErr
 }
 func (p *cloudProvisionProvider) SymmetricEncrypter(_ context.Context, _ *types.KeyAttributes) (types.SymmetricEncrypter, error) {
@@ -187,14 +197,42 @@ func TestEnsureSealKey_GeneratesOnNotFound(t *testing.T) {
 	assert.True(t, prov.genKeyCalled, "GenerateSymmetricKey must run on first init")
 }
 
+// TestEnsureSealKey_GenerateAlreadyExistsIsIdempotent proves that losing the
+// creation to another process is a success: its key resolves.
 func TestEnsureSealKey_GenerateAlreadyExistsIsIdempotent(t *testing.T) {
 	prov := &cloudProvisionProvider{
-		getKeyErr: backend.ErrKeyNotFound,
-		genKeyErr: backend.ErrKeyAlreadyExists,
+		getKeyErr:     backend.ErrKeyNotFound,
+		genKeyErr:     backend.ErrKeyAlreadyExists,
+		madeElsewhere: true,
 	}
 	keyAttrs := SealKeyAttributes(types.StoreAzureKV)
 	err := EnsureSealKey(context.Background(), StrategyAzureKV, prov, keyAttrs)
 	require.NoError(t, err)
+	assert.True(t, prov.genKeyCalled)
+}
+
+// TestEnsureSealKey_StoredKeyThatIsGoneFails proves that a backend which holds
+// an entry for the key, but no longer resolves it, is not reported as ready.
+func TestEnsureSealKey_StoredKeyThatIsGoneFails(t *testing.T) {
+	prov := &cloudProvisionProvider{
+		getKeyErr: backend.ErrKeyNotFound,
+		genKeyErr: backend.ErrKeyAlreadyExists,
+	}
+	err := EnsureSealKey(context.Background(), StrategyVault, prov, SealKeyAttributes(types.StoreVault))
+	require.ErrorIs(t, err, backend.ErrKeyNotFound)
+}
+
+// TestEnsureSealKey_NilAttributes proves that both provisioning functions
+// refuse nil attributes before they log in, look a key up or make one.
+func TestEnsureSealKey_NilAttributes(t *testing.T) {
+	prov := &cloudProvisionProvider{getKeyErr: backend.ErrKeyNotFound}
+	for _, id := range []StrategyID{StrategyAWSKMS, StrategyPKCS11} {
+		require.ErrorIs(t, EnsureSealKey(context.Background(), id, prov, nil), backend.ErrInvalidAttributes, id)
+	}
+	require.ErrorIs(t, EnsurePrivateSealKey(context.Background(), prov, nil), backend.ErrInvalidAttributes)
+	assert.False(t, prov.loginCalled)
+	assert.False(t, prov.genKeyCalled)
+	assert.Zero(t, prov.privateKeyCalls)
 }
 
 func TestEnsureSealKey_GetKeyGenuineErrorPropagates(t *testing.T) {
