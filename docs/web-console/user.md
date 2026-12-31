@@ -1,6 +1,6 @@
 # Web Console — User Guide
 
-> **Status: NORMATIVE** · Feature: `web-console` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `web-console` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## What it is
 
@@ -12,19 +12,20 @@ or a PIV/mTLS client certificate — there is no password.
 ## Server-hosted: the common case
 
 ```sh
-xkmsd init              # provisions CA + admin mTLS + an encrypted barrier
+xkmsd init --so-pin <pin>   # or XKMS_SO_PIN; provisions CA + admin mTLS + an encrypted barrier
 xkmsd -c /etc/xkms/xkmsd.yaml
 ```
 
-Browse to `https://<host>:8443/ui/`. Sign in with a passkey (enroll one
-first through the Register screen or `xkmsctl`) or a PIV/mTLS client
-certificate.
+Browse to `https://<host>:8443/ui/`. Sign in with a passkey or a PIV/mTLS client
+certificate. An account an administrator created gets its first passkey by
+redeeming its invitation ([user onboarding](../user-onboarding/user.md)). The
+Register screen creates a new account, and the server refuses it unless
+`webauthn.allow_public_registration` is true.
 
-For local development, `xkmsd -c configs/xkmsd-local.yaml` needs no flags:
-that config already turns on TLS with a CA-minted certificate,
-`auth.type: adaptive` (anonymous only until the first user is provisioned,
-enforced after), and an encrypted barrier with a development passphrase
-that auto-unseals at boot.
+For local development, `configs/xkmsd-local.yaml` turns on TLS with
+`client_auth: verify`, `auth.type: composite` and a barrier with the
+`passphrase` strategy, which does not unseal from the configuration. There
+is no anonymous mode: startup refuses `auth.type: adaptive`.
 
 **Prerequisites for the UI to actually be served:**
 
@@ -72,11 +73,11 @@ auth:
     login_rate_per_min: 10   # 0 selects 10
 ```
 
-Source: `UIConfig` (`pkg/config/config.go:612`), `CORSConfig`
-(`pkg/config/config.go:594`), `PIVLoginConfig` (`pkg/config/config.go:451`),
-`SessionConfig` (`pkg/config/config.go:479`). Startup refuses
+Source: `UIConfig` (`pkg/config/config.go:663`), `CORSConfig`
+(`pkg/config/config.go:644`), `PIVLoginConfig` (`pkg/config/config.go:495`),
+`SessionConfig` (`pkg/config/config.go:524`). Startup refuses
 `attestation_roots` together with `allow_unattested`
-(`pkg/config/config.go:1651`).
+(`pkg/config/config.go:1739`).
 
 Every token's `kid` header is the SPKI key ID of the signing key ([WebAuthn API](../webauthn/api.md#publishing-the-session-signing-key-jwks)).
 
@@ -95,6 +96,8 @@ gaps: ["encryption-at-rest disabled (barrier.enabled=false): data is stored in p
 Fix the named control (or run `xkmsd init` to provision it); there is no
 flag to force past the gate. Each gap maps to a config section:
 `barrier.enabled`, `auth.enabled`/`auth.type`, `tls.enabled`, the `ca` block.
+The same gate refuses `*` in `cors.allowed_origins`, an unprotected cluster CA
+key, and ACME with its audit trail or a rate limit turned off.
 
 ## Desktop app
 
@@ -133,12 +136,14 @@ tenants. The dashboard shows whether the deployment is clustered.
 
 | Section | Screen | Route |
 |---|---|---|
-| Overview | Dashboard, Backends | `#/dashboard`, `#/backends` |
-| Keys & Crypto | Keys, FROST, TPM Policies | `#/keys`, `#/frost`, `#/tpm/policies` |
-| Certificates & CA | Certificates, Certificate Authority | `#/certs`, `#/ca` |
-| Security | PIN, PIV, SSH, Passwords, OIDC Credentials, Platform Secrets | `#/pin`, `#/piv`, `#/ssh`, `#/passwords`, `#/oidc/credentials`, `#/platform` |
-| Identity & Access | Users, Tenants | `#/users`, `#/tenants` |
-| Settings | Settings | `#/settings` |
+| Overview | Dashboard | `#/dashboard` |
+| Keys | Keys, FROST, Image signing keys | `#/keys`, `#/frost`, `#/signing-keys` |
+| Certificates | Certificates, Certificate Authority | `#/certs`, `#/ca` |
+| Devices | TPM Policies | `#/tpm/policies` |
+| Secrets | Passwords, Platform Secrets, OIDC Credentials | `#/passwords`, `#/platform`, `#/oidc/credentials` |
+| SSH | SSH | `#/ssh` |
+| Access | Users, Tenants | `#/users`, `#/tenants` |
+| System | Backends, PIN, PIV, Settings | `#/backends`, `#/pin`, `#/piv`, `#/settings` |
 
 Every nav entry is gated twice: an RBAC gate hides an entry the identity
 has no permission for, and a capability gate hides one the deployment never
@@ -171,12 +176,12 @@ services and have no console page: use `xkmsctl cluster` and
 | `https://host:8443/ui/` 404s | Headless binary built with the `noui` tag | Rebuild without `noui` (`make build-server`) |
 | Daemon exits at startup with a `gaps: [...]` log line | Secure-by-default refused an insecure config | Fix the named control, or run `xkmsd init` |
 | Login screen offers no passkey option | `webauthn_enabled: false` in `/api/v1/capabilities` | The server has no WebAuthn RP configured |
-| Login screen offers no certificate option | `piv_login_enabled: false` | `auth.piv_login.enabled` is off, or `tls.client_auth` does not request client certs |
+| Login screen offers no certificate option | `piv_login_enabled: false` | `auth.piv_login.enabled` is off. Turning it on also requires a `tls.client_auth` that requests client certs; startup refuses it otherwise |
 | Desktop app: "remote mode requires XKMS_SERVER_URL or a saved bookmark" | Neither set | Set `XKMS_SERVER_URL`, or save a bookmark from inside the app once connected |
 | Desktop standalone: nothing loads | `XKMS_CONFIG` config itself fails secure-by-default validation | Same fix as the server-hosted refusal above — the standalone engine is the same `pkg/server.Server` |
 
 ## Where to go next
 
 - Every screen's REST/CLI equivalent: [api.md](api.md)
-- What's actually wired under the hood, and the two open gaps: [engineering.md](engineering.md)
-- Build and env-var reference: [cli.md](cli.md)
+- What's actually wired under the hood: [engineering.md](engineering.md)
+- Build reference: [cli.md](cli.md)

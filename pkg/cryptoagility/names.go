@@ -85,27 +85,43 @@ const (
 	// KindLUKS2KDF: the key-derivation functions of a LUKS2 keyslot
 	// (go-luks2 KDFType).
 	KindLUKS2KDF
-	// KindLUKS2Integrity: the integrity modes of a LUKS2 data segment.
+	// KindLUKS2Integrity: the integrity modes of a LUKS2 data segment, as
+	// its header writes them ("hmac(sha256)"), and "none" for a segment
+	// that has none.
 	KindLUKS2Integrity
 	// KindOCICryptCipher: the layer ciphers of the ocicrypt image format
 	// ("AES_256_CTR_HMAC_SHA256", its default).
 	KindOCICryptCipher
+	// KindKeyExchangeGroup: the TLS key-exchange groups of the Go standard
+	// library (crypto/tls CurveID), under TLS's own group names
+	// ("X25519MLKEM768").
+	KindKeyExchangeGroup
 )
 
 var kindNames = map[Kind]string{
-	KindKeyAlgorithm:   "key-algorithm",
-	KindCurve:          "curve",
-	KindHash:           "hash",
-	KindSignature:      "signature",
-	KindAEAD:           "aead",
-	KindKeyWrap:        "key-wrap",
-	KindSuite:          "suite",
-	KindLUKS2Cipher:    "luks2-cipher",
-	KindLUKS2KeySize:   "luks2-key-size",
-	KindLUKS2KDF:       "luks2-kdf",
-	KindLUKS2Integrity: "luks2-integrity",
-	KindOCICryptCipher: "ocicrypt-cipher",
+	KindKeyAlgorithm:     "key-algorithm",
+	KindCurve:            "curve",
+	KindHash:             "hash",
+	KindSignature:        "signature",
+	KindAEAD:             "aead",
+	KindKeyWrap:          "key-wrap",
+	KindSuite:            "suite",
+	KindLUKS2Cipher:      "luks2-cipher",
+	KindLUKS2KeySize:     "luks2-key-size",
+	KindLUKS2KDF:         "luks2-kdf",
+	KindLUKS2Integrity:   "luks2-integrity",
+	KindOCICryptCipher:   "ocicrypt-cipher",
+	KindKeyExchangeGroup: "key-exchange-group",
 }
+
+// The TLS group names pkg/types has no constant for. A group of one
+// elliptic curve carries the curve's name (types.EllipticCurve).
+const (
+	groupX25519MLKEM768     = "X25519MLKEM768"
+	groupSecP256r1MLKEM768  = "SecP256r1MLKEM768"
+	groupSecP384r1MLKEM1024 = "SecP384r1MLKEM1024"
+	groupMLKEM1024          = "MLKEM1024"
+)
 
 // String returns the kind's name.
 func (k Kind) String() string {
@@ -167,8 +183,9 @@ type Identifier struct {
 	Class Class
 	// OutsideFIPSModule is true when go-xkms implements the primitive
 	// outside the Go Cryptographic Module, so it refuses itself in FIPS
-	// mode (contract §4: ML-KEM-512). It is not an approved list: in a
-	// FIPS build the module refuses non-approved algorithms at run time.
+	// mode (contract §4: ML-KEM-512), and for the one TLS group crypto/tls
+	// does not offer in FIPS mode (X25519). It is not an approved list: in
+	// a FIPS build the module refuses non-approved algorithms at run time.
 	OutsideFIPSModule bool
 }
 
@@ -216,23 +233,36 @@ var identifierTable = func() []Identifier {
 		string(types.WrapRSAOAEPSHA256), string(types.WrapRSAOAEPSHA384),
 		string(types.WrapRSAOAEPSHA512), string(types.WrapRSAAESKWSHA256),
 		string(types.WrapAESKWP), string(types.WrapAES256KWP), string(types.WrapAESGCM))...)
+	t = append(t, entries(KindKeyExchangeGroup, ClassHybrid,
+		groupX25519MLKEM768, groupSecP256r1MLKEM768, groupSecP384r1MLKEM1024)...)
+	t = append(t, entries(KindKeyExchangeGroup, ClassPostQuantum, groupMLKEM1024)...)
+	t = append(t, Identifier{Kind: KindKeyExchangeGroup, Name: Name(types.CurveX25519),
+		Class: ClassClassical, OutsideFIPSModule: true})
+	t = append(t, entries(KindKeyExchangeGroup, ClassClassical,
+		string(types.CurveP256), string(types.CurveP384), string(types.CurveP521))...)
 	return t
 }()
 
 // luks2Identifiers are the LUKS2 header values pkg/luks accepts, as
 // go-luks2 formats them: its cipher table (aes-xts-plain64 with a 256- or
-// 512-bit key, aes-cbc-essiv:sha256 with a 256-bit key), its keyslot KDFs
-// and integrity "none". They are names of their LUKS2 kinds for a policy,
-// not entries of contract §1, so Identifiers does not list them. go-luks2
-// refuses Argon2 in FIPS 140-3 mode.
+// 512-bit key, aes-cbc-essiv:sha256 with a 256-bit key, aes-gcm-random with
+// a 256-bit key), its keyslot KDFs and its integrity modes, with "none" for
+// a segment without one. The HMAC modes go with aes-xts-plain64, and "aead"
+// with aes-gcm-random, which has no other mode. They are names of their
+// LUKS2 kinds for a policy, not entries of contract §1, so Identifiers does
+// not list them. go-luks2 refuses Argon2 in FIPS 140-3 mode, and "aead" with
+// its cipher: random-IV AES-GCM under one key across every sector of a disk
+// exceeds the invocation bound of SP 800-38D.
 var luks2Identifiers = func() []Identifier {
 	var t []Identifier
 	t = append(t, entries(KindLUKS2Cipher, ClassNone, "aes-xts-plain64", "aes-cbc-essiv:sha256")...)
+	t = append(t, Identifier{Kind: KindLUKS2Cipher, Name: "aes-gcm-random", OutsideFIPSModule: true})
 	t = append(t, entries(KindLUKS2KeySize, ClassNone, "256", "512")...)
 	t = append(t, Identifier{Kind: KindLUKS2KDF, Name: "argon2id", OutsideFIPSModule: true},
 		Identifier{Kind: KindLUKS2KDF, Name: "argon2i", OutsideFIPSModule: true},
 		Identifier{Kind: KindLUKS2KDF, Name: "pbkdf2"})
-	t = append(t, entries(KindLUKS2Integrity, ClassNone, "none")...)
+	t = append(t, entries(KindLUKS2Integrity, ClassNone, "none", "hmac(sha256)", "hmac(sha512)")...)
+	t = append(t, Identifier{Kind: KindLUKS2Integrity, Name: "aead", OutsideFIPSModule: true})
 	return t
 }()
 

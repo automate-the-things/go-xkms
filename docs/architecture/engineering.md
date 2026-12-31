@@ -1,23 +1,20 @@
 # Go-xKMS Architecture — Engineering
 
-> **Status: REFERENCE** · Feature: `architecture` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: REFERENCE** · Feature: `architecture` · Repo: `go-xkms` · Last verified: 2026-12-27
 > The developer cheat sheet (binaries, ports, API surfaces, configuration skeleton) and the `pkg/auth` authenticator seam. [xkmsd-configuration](../xkmsd-configuration/engineering.md) is normative for configuration keys; [rbac](../rbac/engineering.md) is normative for authorization.
 
-This file merges the former `docs/architecture/quick-reference.md` (the
-"Go-xKMS Server - Quick Reference Card") and
-`docs/architecture/adapter-framework.md` (the "Authentication Adapter
-Framework"). Both were last verified 2026-10-12.
+This page holds the quick reference and the authentication adapter framework.
 
 ## Quick reference
 
-> Merged from the former `docs/architecture/quick-reference.md`: one-page developer cheat sheet; [xkmsd-configuration](../xkmsd-configuration/engineering.md) is normative for configuration keys.
+> One-page developer cheat sheet; [xkmsd-configuration](../xkmsd-configuration/engineering.md) is normative for configuration keys.
 
 ### Binaries
 
 | Binary | Purpose | Flags |
 |---|---|---|
-| `xkmsd` | Server | `-config`/`-c` (default `/etc/xkms/xkmsd.yaml`), `-daemon`/`-d`, `-pid-file`, `-version` (`cmd/xkmsd/main.go:117-122`) |
-| `xkmsctl` | CLI client | Global flags in `cmd/xkmsctl/root.go:116-165`: `--config`, `--backend` (default `software`), `--key-dir`, `-o/--output`, `-v/--verbose`, `--transport`, `-s/--server`, `--tls-cert`, `--tls-key`, `--tls-ca`, `--token`, `--spki-pin`, `--so-pin`, `--pkcs11-module`, `--pkcs11-slot`, `--pkcs11-pin` |
+| `xkmsd` | Server | `-config`/`-c` (default `/etc/xkms/xkmsd.yaml`), `-daemon`/`-d`, `-pid-file`, `-version` (`cmd/xkmsd/main.go:129-135`), `-host`, `-rest-http3` (`cmd/xkmsd/flags.go:34-41`). `XKMS_CONFIG` overrides `-config`. Subcommands: `init`, `seal-pkcs11-pin`, `seal-vault-token` (`main.go:48-52`) |
+| `xkmsctl` | CLI client | Global flags in `cmd/xkmsctl/root.go:116-166`: `--config`, `--backend` (default `software`), `--key-dir`, `-o/--output`, `-v/--verbose`, `--transport`, `-s/--server`, `--tls-cert`, `--tls-key`, `--tls-ca`, `--token`, `--spki-pin`, `--so-pin`, `--pkcs11-module`, `--pkcs11-slot`, `--pkcs11-pin` |
 
 ### Ports
 
@@ -27,11 +24,11 @@ when it is embedded with a zero port or no address.
 
 | Protocol | Config key | Shipped | Library fallback |
 |---|---|---|---|
-| REST | `server.rest_port` | 8443 | 8443 (`pkg/api/rest/server.go:300`) |
-| HTTP/3 (QUIC) | — | on `rest_port` | — |
+| REST | `server.rest_port` | 8443 | 8443 (`pkg/api/rest/server.go:299`) |
+| HTTP/3 (QUIC) | `rest.http3` (on or off) | on `rest_port` | — |
 | gRPC | `server.grpc_port` | 9443 | none |
-| MCP | `server.mcp_port` | 9444 | 9444 (`DefaultMCPPort`, `pkg/config/config.go:315`); SDK dials `localhost:9444` (`sdk/go/options.go:33`) |
-| Noise | `server.noise_port` (`pkg/config/config.go:329`) | 8447 in `configs/xkmsd-local.yaml:10` | 8445 (`DefaultNoisePort`, `pkg/trust/bootstrap/bootstrap.go:103`) |
+| MCP | `server.mcp_port` | 9444 | 9444 (`DefaultMCPPort`, `pkg/config/config.go:316`); SDK dials `localhost:9444` (`sdk/go/options.go:33`) |
+| Noise | `server.noise_port` (`pkg/config/config.go:330`) | 8447 in `configs/xkmsd-local.yaml:10` | 8445 (`DefaultNoisePort`, `pkg/trust/bootstrap/bootstrap.go:103`) |
 | Metrics | `metrics.port` | 9090 | none |
 
 MCP uses one port, 9444, in the shipped configs, the config default and the
@@ -46,7 +43,8 @@ SDK; it does not collide with the Noise default (8445).
   (`pkg/api/grpc/proto/xkmsv1/xkms.proto:15`).
 - **MCP** — each xkms method is an MCP tool named `xkms_<method>`, with dots
   turned into underscores. It takes one optional `params_json` string
-  argument (`pkg/mcptool/client.go:82-89`, `:405-422`).
+  argument (`pkg/mcptool/client.go:84-90`, `:406-420`). The embedded node also
+  derives one tool per gRPC method; see [api.md](./api.md#mcp).
 
 ### Common CLI verbs
 
@@ -63,14 +61,14 @@ xkmsctl key delete <key-id>
 ```
 
 `--key-type` takes `tls` (the default), `signing`, `encryption` or
-`symmetric` (`cmd/xkmsctl/key.go:1941`). `--hash` defaults to `sha256`
-(`key.go:1964`). The key verbs are documented in [key-management → CLI](../key-management/cli.md).
+`symmetric` (`cmd/xkmsctl/key.go:2014`). `--hash` defaults to `sha256`
+(`key.go:2037`). The key verbs are documented in [key-management → CLI](../key-management/cli.md).
 
 ### Configuration skeleton
 
 Ports live under `server:` as `*_port` integers, and protocols are switched
-on under `protocols:` (`ServerConfig`, `pkg/config/config.go:318`;
-`ProtocolsConfig`, `config.go:359`).
+on under `protocols:` (`ServerConfig`, `pkg/config/config.go:319`;
+`ProtocolsConfig`, `config.go:361`).
 
 ```yaml
 server:
@@ -87,16 +85,16 @@ protocols:
 
 auth:
   enabled: true
-  type: composite  # mtls, jwt, composite; "adaptive" was removed (pkg/server/server.go:1699)
+  type: composite  # mtls, jwt, composite; "adaptive" was removed (pkg/server/server.go:1772)
   jwt:
-    public_key_file: /etc/xkms/jwt-public.pem   # config.go:612
+    public_key_file: /etc/xkms/jwt-public.pem   # config.go:633
 
 metrics:
   enabled: true
   path: /metrics
   port: 9090
 
-backends:          # a struct keyed by backend name (BackendsConfig, config.go:1146)
+backends:          # a struct keyed by backend name (BackendsConfig, config.go:1167)
   software:
     enabled: true
     path: "xkms-data/keys/software"
@@ -104,7 +102,7 @@ backends:          # a struct keyed by backend name (BackendsConfig, config.go:1
 
 Every key can also be set from the environment as `XKMS_<PATH>`, with nesting
 joined by underscores. For example, `logging.level` becomes
-`XKMS_LOGGING_LEVEL` (`pkg/config/load.go:39`, `:259-260`).
+`XKMS_LOGGING_LEVEL` (`pkg/config/load.go:40`, `:259-260`).
 
 ### Build and test
 
@@ -134,7 +132,7 @@ public (`pkg/api/rest/routes.go:155-159`).
 
 ## Authentication adapter framework
 
-> Merged from the former `docs/architecture/adapter-framework.md`: the `pkg/auth` authenticator seam and how `xkmsd` builds it from `auth:`; [rbac](../rbac/engineering.md) is normative for authorization.
+> The `pkg/auth` authenticator seam and how `xkmsd` builds it from `auth:`; [rbac](../rbac/engineering.md) is normative for authorization.
 
 ### Interface
 
@@ -166,7 +164,7 @@ membership.
 
 | Type | Constructor | `Name()` | Purpose |
 |---|---|---|---|
-| `JWTAuthenticator` | `NewJWTAuthenticator(*JWTConfig)` (`jwt.go:64`) | `jwt` | Bearer token verified against `JWTConfig.PublicKey`, with optional `Issuer`, `Audience` and `HeaderName` (`jwt.go:50`) |
+| `JWTAuthenticator` | `NewJWTAuthenticator(*JWTConfig)` (`jwt.go:64`) | `jwt` | Bearer token verified against `JWTConfig.PublicKey`, with optional `Issuer`, `Audience`, `HeaderName` and `ExternalIssuer` (`jwt.go:50`). Tokens of an external issuer grant no roles; their roles come from go-qrdb |
 | `MTLSAuthenticator` | `NewMTLSAuthenticator(*MTLSConfig)` (`mtls.go:142`) | `qrdbsdk.MethodMTLS` | TLS client certificate; see below |
 | `OIDCAuthenticator` | `NewOIDCAuthenticator(ctx, *OIDCConfig)` (`oidc.go:163`) | `oidc` | OIDC ID and access tokens; `OIDCConfig` (`oidc.go:98`) takes `Issuer`, `ClientID`, `Audience`, `JWKSCacheTTL` (default one hour) and `HTTPClient` |
 | `CompositeAuthenticator` | `NewCompositeAuthenticator(...Authenticator)` (`composite.go:35`) | `composite` | Tries each in order. The first success wins; if all fail, the last error is returned (`composite.go:29`) |
@@ -180,11 +178,13 @@ configuration.
 
 #### mTLS
 
-`MTLSConfig` (`pkg/auth/mtls.go:109`) has three optional fields:
+`MTLSConfig` (`pkg/auth/mtls.go:109`) has four optional fields:
 
 - `ExtractMetadata`: derives certificate metadata.
 - `ExtractSubject`: defaults to the certificate's Common Name.
 - `UserStore`: maps a certificate to a user.
+- `TrustDomain`: the cluster SPIFFE trust domain. A certificate that names a
+  tenant names it only when its first OU and its SPIFFE SAN trust domain agree.
 
 With a `UserStore` set, the user is found by the certificate's SPKI
 thumbprint (`qrdbsdk.ComputeSPKIThumbprint`), and the identity is never
@@ -199,39 +199,39 @@ derived from certificate fields (`mtls.go:109`). The lookup fails closed:
 
 #### PKCS#11-backed client TLS
 
-`auth.NewPKCS11TLSConfig(*PKCS11TLSConfig)` (`pkg/auth/pkcs11_tls.go:237`)
+`auth.NewPKCS11TLSConfig(*PKCS11TLSConfig)` (`pkg/auth/pkcs11_tls.go:324`)
 returns a `*tls.Config`, a cleanup function and an error. The private key
-never leaves the token. `PKCS11TLSConfig` (`pkcs11_tls.go:52`) has these
+never leaves the token. `PKCS11TLSConfig` (`pkcs11_tls.go:57`) has these
 fields:
 
 | Field | Meaning |
 |---|---|
-| `ModulePath` | Path to the PKCS#11 module |
+| `ModulePath` | Path to a PKCS#11 shared object. Loading one is not supported yet: without `Module`, the call is refused with a `PKCS11TLSError` |
 | `SlotID` | Slot to use |
 | `PIN` | A `*secure.Secret`; nil is rejected |
 | `CertLabel` | Optional; when empty, the first certificate is used |
 | `CACerts` | Optional; when nil, the system roots are used |
-| `Module` | Optional pre-initialised module |
+| `Module` | A pre-initialised module; today the only source of a token |
 
 ### How xkmsd builds the authenticator
 
-`(*Server).buildAuthenticator` (`pkg/server/server.go:1636`) reads `auth:`
-(`AuthConfig`, `pkg/config/config.go:421`). The result verifies xkms's REST
+`(*Server).buildAuthenticator` (`pkg/server/server.go:1703`) reads `auth:`
+(`AuthConfig`, `pkg/config/config.go:442`). The result verifies xkms's REST
 routes and, registered on the embedded node with `node.WithAuthenticators`
-after mTLS (`pkg/server/qrdb_node.go:163`), the node's gRPC, MCP and HTTP/3
+after mTLS (`pkg/server/qrdb_node.go:176`), the node's gRPC, MCP and HTTP/3
 surfaces too:
 
 | `auth.type` | Result |
 |---|---|
-| `enabled: false`, or `none`/`noop`/`""` | Refused with `ErrAuthenticationDisabled` (`server.go:1655-1664`): there is no unauthenticated mode |
+| `enabled: false`, or `none`/`noop`/`""` | Refused with `ErrAuthenticationDisabled` (`server.go:1723-1731`): there is no unauthenticated mode |
 | `jwt` | `JWTAuthenticator`. Requires `auth.jwt.public_key_file`, else `ErrJWTPublicKeyRequired` |
 | `mtls` | `MTLSAuthenticator` with the qrdb user store. Requires `tls.enabled`, else `ErrMTLSRequiresTLS` |
-| `composite` | `auth.composite.methods` (`jwt`, `mtls`) chained in order (`server.go:1741`) |
-| `adaptive` | Removed. Fails with `ErrAdaptiveRemoved` and names `composite` as the replacement (`server.go:1699-1705`, `pkg/config/auth.go:47-49`) |
+| `composite` | `auth.composite.methods` (`jwt`, `mtls`) chained in order (`server.go:1808`) |
+| `adaptive` | Removed. Fails with `ErrAdaptiveRemoved` and names `composite` as the replacement (`server.go:1766-1772`, `pkg/config/auth.go:47-49`) |
 | anything else | `ErrUnknownAuthType`: fails closed |
 
 When `composite.methods` is empty, the chain is derived
-(`server.go:1793`):
+(`server.go:1860`):
 
 - JWT is added when `public_key_file` is set or a token issuer exists.
 - mTLS is added when TLS is enabled.
@@ -251,12 +251,12 @@ auth:
 
 `auth.enable_rbac` builds an `auth.Authorizer` over the qrdb RBAC client. If
 there is no qrdb identity plane, the server logs a warning and authorisation
-is permissive (`server.go:1976`). See
+is permissive (`server.go:2042`). See
 [RBAC configuration](../rbac/engineering.md#configuration).
 
 ### TLS
 
-`tls:` (`TLSConfig`, `pkg/config/config.go:383`) is turned into a
+`tls:` (`TLSConfig`, `pkg/config/config.go:404`) is turned into a
 `*tls.Config` by `(*TLSConfig).LoadTLSConfig` (`pkg/config/tls.go:26`). It
 has these keys:
 
@@ -294,7 +294,7 @@ chain, err := auth.NewCompositeAuthenticator(
     jwtAuth,
 )
 
-srv, err := rest.NewServer(&rest.Config{ // pkg/api/rest/server.go:121, :289
+srv, err := rest.NewServer(&rest.Config{ // pkg/api/rest/server.go:119, :288
     Port:          8443,
     Backends:      backends,
     TLSConfig:     tlsConfig,

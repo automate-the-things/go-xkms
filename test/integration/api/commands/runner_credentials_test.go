@@ -42,6 +42,7 @@ func TestProtocolArgs_ClientCredentials(t *testing.T) {
 		ClientCert:  creds["--tls-cert"],
 		ClientKey:   creds["--tls-key"],
 		Token:       creds["--token"],
+		KeyDir:      t.TempDir(),
 	}
 	for _, p := range remote {
 		args := r.protocolArgs(p, []string{"key", "list"})

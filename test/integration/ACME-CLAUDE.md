@@ -1,14 +1,14 @@
 # Integration Test Conventions
 
-**ALWAYS** run integration tests in the project's devcontainer.
+**ALWAYS** run integration tests in the project's devcontainer, or through the make target of the suite. A suite with its own `docker-compose.yml` runs in the containers of that file.
 
 The project devcontainer should always have all dev, build and test dependencies installed.
 
 ## Packages with CLI support
 
-The packages in this directory contain ONLY multi-protocol CLI tests that perform end-to-end testing of the CLI against the backend xkmsd service.
+The multi-protocol CLI tests are in `api/` (run by `make integration-test-cli`) and `acmeadmin/` (run by `make integration-test-acmeadmin`). They perform end-to-end testing of the CLI against the backend xkmsd service. The other folders hold backend and feature suites.
 
-Each package is repsonsible for it's own CLI commands. For example, the kms package should contain a common command set that is used in table-driven tests that loop over each protocol that the CLI/SDK supports, and execute the command with all available permutations (ie., options flags) for the command to ensure it's working with all of the protocols in a consistent manner.
+Each package is repsonsible for it's own CLI commands. For example, `api/commands` contains a common command set that is used in table-driven tests that loop over each protocol that the CLI/SDK supports, and execute the command with all available permutations (ie., options flags) for the command to ensure it's working with all of the protocols in a consistent manner.
 
 The CLI must implement the `sdk/go` in the root of the project for all operations. ALL of the modes must be tested in the multi-protocol table driven tests:
 

@@ -19,10 +19,10 @@ go build -tags pkcs11 ./cmd/xkmsd
 ```
 
 cgo is required. Without the tag, an `xkmsd` whose configuration enables
-`pkcs11` (or sets `rng.mode: pkcs11`) refuses to start before it asks for a
-backend PIN: it logs `Failed to create
-server` with `PKCS#11 backend enabled in config but not compiled in (use -tags
-pkcs11)` and exits non-zero.
+`pkcs11` (or sets `rng.mode` or `rng.fallback_mode` to `pkcs11`) refuses to
+start before it asks for a backend PIN: the error ends with
+`server: backend not compiled in: PKCS#11 (use -tags pkcs11)`, and `xkmsd`
+exits non-zero.
 
 ## 2. Prepare the token (you do this once, with vendor tooling)
 
@@ -47,8 +47,12 @@ backends:
     enabled: true
     library: "/usr/lib/softhsm/libsofthsm2.so"
     token: "xkms"
-    pin: "87654321"
+    pin: "credential://pkcs11-user-pin"
 ```
+
+The PIN must be a reference to a credential held in xkms. A literal PIN or an
+empty value is refused and `xkmsd` does not start; see
+[`engineering.md`](engineering.md) §"PIN resolution".
 
 Known library paths:
 
@@ -63,11 +67,7 @@ Prefer `token:` (a label) over a slot number — slot numbers are not stable
 across reboots or re-enumeration, and on a multi-token host the wrong slot
 means the PIN gets presented to the wrong token, burning a retry attempt.
 
-Treat the config file as a secret once `backends.pkcs11.pin` is populated
-(`0600`, root-owned): the value can be a `credential://` reference resolved
-at load time rather than a literal PIN — see
-[`engineering.md`](engineering.md) §"PIN resolution" for the exact
-mechanism, and prefer a token whose PIN policy tolerates being supplied
+Prefer a token whose PIN policy tolerates being supplied
 once at daemon boot, rotating it through vendor tooling rather than through
 xkms.
 
@@ -107,7 +107,7 @@ pkcs11-tool --module /path/to/vendor.so --login --pin <PIN> --list-objects --typ
   [`engineering.md`](engineering.md#security-cka_sensitive-vs-cka_extractable).
 - **Confirming it came up.** xkmsd logs `PKCS#11 backend initialized` with
   the library and token after a successful login
-  (`pkg/server/backend_pkcs11.go:61`); without that line the backend is not
+  (`pkg/server/backend_pkcs11.go:56`); without that line the backend is not
   serving.
 - **Multi-token hosts need `token:` set explicitly.** Every backend
   operation resolves the slot by label for exactly this reason — grabbing
@@ -115,7 +115,9 @@ pkcs11-tool --module /path/to/vendor.so --login --pin <PIN> --list-objects --typ
   token and burn their retry counter.
 - **Key rotation isn't supported by this backend.**
   `Capabilities().KeyRotation` is `false`; `RotateKey` returns
-  `backend.ErrOperationNotSupported`.
+  `backend.ErrOperationNotSupported`. Processes can share a token and PKCS#11
+  has no lock between them, so a rotation in one could destroy the key another
+  has just put into service.
 - **Attestation needs a device attestation key the token may not have.**
   `key attest` (or the SDK's `AttestKey`) works only if the token publishes
   a certificate + signing key under the fixed
@@ -140,5 +142,5 @@ pkcs11-tool --module /path/to/vendor.so --login --pin <PIN> --list-objects --typ
 | `backend.ErrKeyNotExportable` | `exportable=false` on the request, or `CKA_EXTRACTABLE=false` on the object | Non-recoverable for that key — see [`architecture.md`](architecture.md). |
 | `failed to unwrap key with RSA-OAEP` / `CKR_ARGUMENTS_BAD` | Token does not support OAEP unwrap for secret keys (SoftHSM2) | Use an `RSA_AES_KEY_WRAP_*` import algorithm (hybrid path). |
 | `CKR_KEY_FUNCTION_NOT_PERMITTED` from ECDH derive | Base key lacks `CKA_DERIVE` | See [`engineering.md`](engineering.md) §"Signing, decryption, symmetric, ECDH." |
-| ML-DSA / ML-KEM refused | `probeQuantumMechanisms` did not see the mechanism | Token lacks PKCS#11 v3.2 PQC support. |
-| Fewer keys than expected from a key list | One `C_FindObjects` call caps at 256 handles | Filter on the device, or reduce objects per token. |
+| ML-DSA refused | `probeQuantumMechanisms` did not see the mechanism, or the token does not report the parameter set | Token lacks PKCS#11 v3.2 PQC support for that set. |
+| ML-KEM refused | This backend creates no ML-KEM keys on any token | Use another backend for ML-KEM. |

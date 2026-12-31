@@ -1,6 +1,6 @@
 # Trust Bootstrap — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `trust-bootstrap` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `trust-bootstrap` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## Exported surface — `pkg/trust/bootstrap`
 
@@ -39,7 +39,7 @@ bundle-fetching TOFU bootstrapper writes (`Source: "tofu"`), so the TLS
 path and the bundle path share one store.
 
 `Mode` values **match the canonical CLI verb and the SDK accessor name** by
-design (`bootstrap.go:57-59`). Renaming one without the others is a defect.
+design (`bootstrap.go:60-62`). Renaming one without the others is a defect.
 
 ### `Config`
 
@@ -49,12 +49,13 @@ design (`bootstrap.go:57-59`). Renaming one without the others is a defect.
 | `ServerURL` | `string` | Canonical xkms server URL, e.g. `https://kms.example.com:8443`. Needed by every mode except pure Noise — and Noise reads it to derive an address when `NoiseConfig.ServerAddr` is empty. |
 | `BundlePath` | `string` | Overrides the CA-bundle path. Empty = the canonical unauthenticated route `/v1/ca/bootstrap`. |
 | `PerMethodTimeout` | `time.Duration` | Caps each mode attempt, and each `ModeAuto` fallback. Zero = go-truststrap's default. |
-| `Logger` | `*slog.Logger` | Nil disables per-call logging. Set it — bootstrap audit trails are otherwise incomplete. |
+| `Logger` | `*slog.Logger` | Nil uses `slog.Default()`. |
 | `DANE` | `*DANEConfig` | Required for `ModeDANE`; optional knob under `ModeAuto`. |
 | `Noise` | `*NoiseConfig` | Required for `ModeNoise`; optional under `ModeAuto`. |
 | `SPKI` | `*SPKIConfig` | Required for `ModeSPKI`; optional under `ModeAuto`. |
 | `Direct` | `*DirectConfig` | Required for `ModeDirect`; optional under `ModeAuto`. |
 | `TOFU` | `*TOFUConfig` | Required for `ModeTOFU`. Under `ModeAuto`, used only when non-nil **and** `TOFUMethodOrder` contains `ModeTOFU`. |
+| `MethodOrder` | `[]Mode` | Selects and orders the modes `ModeAuto` tries. Nil = `DefaultMethodOrder`. A `ModeTOFU` entry is ignored, and the whole field is ignored when `TOFUMethodOrder` arms TOFU (`bootstrap.go:164-172`). |
 | `TOFUMethodOrder` | `[]truststrap.Method` | Overrides the auto order to include TOFU. Nil = truststrap's `DefaultMethodOrder`, which does not include TOFU. Consulted only when `Mode == ModeAuto && TOFU != nil`. |
 
 ### `NoiseConfig`
@@ -80,9 +81,9 @@ prints for the server's key.
 | Type | Fields | Source |
 |---|---|---|
 | `DANEConfig` | `Hostname`, `DNSServer`, `DNSOverTLS`, `DNSTLSServerName` | `bootstrap.go:176-191` |
-| `SPKIConfig` | `Pin`: hex SHA-256 SPKI pin, 64 characters | `bootstrap.go:229-233` |
-| `DirectConfig` | none; a non-nil value enables direct mode | `bootstrap.go:239` |
-| `TOFUConfig` | `PinStore truststrap.PinStore` (required), `ConfirmFunc` | `bootstrap.go:251-264` |
+| `SPKIConfig` | `Pin`: hex SHA-256 SPKI pin, 64 characters | `bootstrap.go:229-234` |
+| `DirectConfig` | none; a non-nil value enables direct mode | `bootstrap.go:240` |
+| `TOFUConfig` | `PinStore truststrap.PinStore` (required), `ConfirmFunc` | `bootstrap.go:252-265` |
 
 `TOFUConfig.ConfirmFunc` runs before a newly captured pin is persisted. If it
 returns an error, the fetch fails with `truststrap.ErrTOFURejected` and nothing
@@ -91,14 +92,14 @@ is stored. If it is nil, new pins are accepted and a WARNING line is logged.
 `NewDANETLSConfig` takes its hostname from `DANEConfig.Hostname` when set,
 otherwise from the `hostname` argument. With neither, it returns
 `ErrHostnameRequired`. The TLSA lookup requires DNSSEC-authenticated answers
-(`RequireAD`) (`tlsconfig.go:27`, `:45-64`).
+(`RequireAD`) (`tlsconfig.go:28`, `:46-65`).
 
 `NewStoragePinStore(storage.Backend)` is the `truststrap.PinStore` used for
 TOFU (`pinstore_qrdb.go:108-113`). A nil backend gives `NilBackendError{}`.
 Each pin is stored as JSON under `trust/tofu/pins/<host:port>`, built with
-`net.JoinHostPort`, so IPv6 hosts are bracketed (`pinstore_qrdb.go:29`, `:116`).
+`net.JoinHostPort`, so IPv6 hosts are bracketed (`pinstore_qrdb.go:30`, `:117`).
 The SDK aliases are in `sdk/go/bootstrap/bootstrap.go`: `NewDANETLSConfig`
-(`:98`), `NewSPKIPinTLSConfig` (`:102`) and `NewStoragePinStore` (`:128`).
+(`:99`), `NewSPKIPinTLSConfig` (`:103`) and `NewStoragePinStore` (`:129`).
 
 ### `CABundle`
 
@@ -170,21 +171,21 @@ that makes an `ModeAuto` failure diagnosable.
 
 The resolver is scope-keyed. For a `(scope, endpoint)` pair it runs the scope's
 strategies in order and returns the first success. It runs the network
-strategies through `bootstrap.Fetch` (`resolver.go:506`). The local ones,
+strategies through `bootstrap.Fetch` (`resolver.go:507`). The local ones,
 `embedded`, `ca-file` and `provider-ca`, it handles itself.
 
 | Strategy | Anchor | Source |
 |---|---|---|
-| `dane` | DNSSEC-validated TLSA | `config.go:40` |
-| `noise` | the server's static bootstrap key | `config.go:44` |
-| `spki` | SHA-256 SPKI pin of the leaf | `config.go:48` |
-| `embedded` | `x509.SystemCertPool`; no fetch, and `CABundlePEM` returns `nil, nil` | `config.go:52`, `resolver.go:443` |
-| `ca-file` | a PEM file on local disk | `config.go:55` |
-| `provider-ca` | an injected `CABundleProvider` | `config.go:59` |
-| `tofu` | first-use pin, via `WithTOFUPinStore` | `config.go:66` |
+| `dane` | DNSSEC-validated TLSA | `config.go:41` |
+| `noise` | the server's static bootstrap key | `config.go:45` |
+| `spki` | SHA-256 SPKI pin of the leaf | `config.go:49` |
+| `embedded` | `x509.SystemCertPool`; no fetch, and `CABundlePEM` returns `nil, nil` | `config.go:53`, `resolver.go:443` |
+| `ca-file` | a PEM file on local disk | `config.go:56` |
+| `provider-ca` | an injected `CABundleProvider` | `config.go:60` |
+| `tofu` | first-use pin, via `WithTOFUPinStore` | `config.go:67` |
 
 Scopes are free-form keys under `trust.scopes` in the xkmsd config
-(`pkg/config/config.go:70`, `resolver/config.go:72-125`):
+(`pkg/config/config.go:74`, `resolver/config.go:72-126`):
 
 ```yaml
 trust:
@@ -239,14 +240,14 @@ How the resolver behaves:
 
 - `New` returns `ErrNilConfig{}` for a nil config. It then validates the config,
   treating TOFU as allowed only when a TOFU store was supplied.
-- An unknown scope is `*ErrScopeNotConfigured` (`resolver.go:296`).
-- An endpoint without a port is assumed to use 443 (`resolver.go:33`).
+- An unknown scope is `*ErrScopeNotConfigured` (`resolver.go:297`).
+- An endpoint without a port is assumed to use 443 (`resolver.go:34`).
 - Only `CAPool` caches. It keeps successful pools in a `sync.Map` keyed by
-  `(scope, endpoint)` (`resolver.go:142`, `:229-258`). `TLSConfig` and
+  `(scope, endpoint)` (`resolver.go:143`, `:229-258`). `TLSConfig` and
   `CABundlePEM` resolve again on every call.
 - When every strategy fails, the error is `*ErrNoStrategySucceeded`. Its
   `Attempts` list holds one `Attempt{Strategy, Err}` per strategy, in chain
-  order, and `Unwrap() []error` exposes each cause (`errors.go:156-183`).
+  order, and `Unwrap() []error` exposes each cause (`errors.go:157-186`).
 - `InstallToSystemTrust` refuses an empty bundle with `ErrCABundleEmpty`. It
   creates parent directories at 0755 and writes the file at 0644. A failure is
   `*ErrWriteFailed`.
@@ -276,11 +277,11 @@ Typed errors (`pkg/trust/resolver/errors.go`):
 The SDK exposes the resolver in two places:
 
 - `sdk/go/trust/resolver` re-exports it under the same names. It adds
-  `LoadTrustConfig(path)` (`resolver.go:136`) to read the `trust:` section of
+  `LoadTrustConfig(path)` (`resolver.go:137`) to read the `trust:` section of
   a config file.
 - The flat `sdk/go` package uses a `TrustResolver` prefix, for example
   `TrustResolverNew`, `TrustResolverWithLogger` and
-  `TrustResolverInstallToSystemTrust` (`sdk/go/trust.go:157`, `:165`, `:184`).
+  `TrustResolverInstallToSystemTrust` (`sdk/go/trust.go:167`, `:175`, `:194`).
   This avoids clashing with the `TrustBootstrap*` names in the same package.
 
 ## Exported surface — `pkg/trust/dane` (re-exported by `sdk/go/dane`)
@@ -324,10 +325,8 @@ Both fields are hex-encoded in exactly the form `NoiseConfig` above accepts:
 only validation either one ever needs. There is no SPKI pin field: the raw
 public key already IS what pins the listener for this transport, exactly as
 it does for a manually-distributed key from `xkmsctl bootstrap noise
-show-key`/`show-p256-key`. An earlier revision additionally reported a
-SHA-256 hash of each key; it was removed before release as invented
-surface — see [`architecture.md`](architecture.md) §Reporting the listener's
-own identity.
+show-key`/`show-p256-key`. See
+[`architecture.md`](architecture.md) §Reporting the listener's own identity.
 
 ```go
 // pkg/xkms
@@ -382,7 +381,7 @@ and granted only to Admin/Owner — see
   with `GOFIPS140` and no tag.
 - **`ModeAuto` runs the same arms the single modes run.** The Auto walk is
   this package's: it steps through go-truststrap's `DefaultMethodOrder` (or
-  `TOFUMethodOrder` when TOFU is armed), runs each armed method's own
+  `MethodOrder` when set, or `TOFUMethodOrder` when TOFU is armed), runs each armed method's own
   single-mode fetcher under `PerMethodTimeout`, and reports failure as
   `FetchError{Mode: auto}` wrapping go-truststrap's `AggregateError`, one
   `AttemptError` per method tried. The Noise arm is therefore the
@@ -396,7 +395,7 @@ and granted only to Admin/Owner — see
   `ErrModeNotConfigured`.
 - **Concurrency.** `Fetch` is safe to call concurrently; it shares no state.
 - **`NoiseServer.Stop`'s nil is authoritative.** The re-exported server
-  (go-truststrap v0.4.0-alpha) returns nil from `Stop` only after every
+  (go-truststrap) returns nil from `Stop` only after every
   handshake worker has exited, `ErrShutdownIncomplete` when the *caller's*
   context expires first, and `ErrServerNotStarted` before `Start`. Concurrent
   callers each wait under their own deadline and may see different outcomes,
@@ -405,12 +404,8 @@ and granted only to Admin/Owner — see
   succeeds once and every later call returns `ErrServerAlreadyStarted`. The
   only condition under which material the workers read — the static keys'
   protected pages — may be destroyed is that nil; xkmsd's `noiseStopDrained`
-  reads nothing else. It used to also require the caller's deadline to be
-  unexpired, which was the only signal under the previous pin (`Stop` then
-  returned nil on its own timeout path); against the current contract that
-  conjunct retained a key that was safe to wipe whenever the drain completed
-  as the deadline expired, and reported a shutdown incomplete that was not
-  (go-xkms#83). `TestNoiseStop_NilIsAuthoritative` holds the contract against
+  reads nothing else; the caller's deadline is not a condition.
+  `TestNoiseStop_NilIsAuthoritative` holds the contract against
   the pinned server, with a live worker and concurrent callers, under
   `-race -count=200`.
 - **The lifecycle sentinels are re-exported.** `ErrNoiseShutdownIncomplete`,
@@ -446,18 +441,21 @@ protocols:
   noise: true             # the only switch that starts the listener
 ```
 
-`server.noise_port` is `ServerConfig.NoisePort` (`pkg/config/config.go:320`).
+`server.noise_port` is `ServerConfig.NoisePort` (`pkg/config/config.go:330`).
 When `protocols.noise` is set, validation rejects a port outside 1–65535
-(`config.go:1572-1574`). Nothing checks that the port differs from the other
+(`config.go:1663-1665`). Nothing checks that the port differs from the other
 listeners' ports.
 
-Only `protocols.noise` starts the listener (`pkg/server/server.go:2464-2467`).
+Only `protocols.noise` starts the listener (`pkg/server/server.go:3419`). It
+serves the CA bundle, so while a CA still waits for its offline import the
+listener starts only once the bundle is published. A server without a CA logs an
+error and does not start it.
 **Parsed but unread, as shipped:** `bootstrap.noise.enabled`.
 
 Every key can be overridden from the environment. The variable name is `XKMS_`
 followed by the key path, with `.` and `-` turned into `_`. For example,
 `XKMS_SERVER_NOISE_PORT` overrides `server.noise_port`
-(`pkg/config/load.go:38`, `:163-198`).
+(`pkg/config/load.go:40`, `:259-298`).
 
 Server side — custody of the static keys the listener serves each suite with
 (`config.NoiseBootstrapConfig`, YAML key `bootstrap.noise`; go-xkms#35,
@@ -485,10 +483,10 @@ in this order:
    leaves a sealed key in place, so the next boot always takes the first
    branch.
 2. **No barrier** (`barrier.enabled: false`): a key persisted in plaintext hex
-   at `<storage.path>/bootstrap-noise-x25519.key` (and
+   at `<datastore.path>/bootstrap-noise-x25519.key` (and
    `bootstrap-noise-p256.key`) is loaded, or generated and written there
    (0600, atomic temp-file-then-rename) with **one** warning that it is
-   unprotected without a barrier. A missing `storage.path` (no data directory
+   unprotected without a barrier. A missing `datastore.path` (no data directory
    configured at all) has nowhere durable to persist to and falls back to an
    ephemeral-with-warning key rather than writing to an unpredictable
    location such as the process's working directory.
@@ -504,11 +502,11 @@ barrier-sealed or persisted-file, per the boot order above; a config file
 still carrying one of those keys parses (config loaders ignore unknown keys)
 but the value is never read.
 
-The struct is still named `NoiseBootstrapConfig` and still lives under the
-`bootstrap.noise` YAML key. That is historical — it predates the second suite.
+The struct is named `NoiseBootstrapConfig` and is under the
+`bootstrap.noise` YAML key; it configures both suites.
 
-The same block bounds the listener (`pkg/config/config.go:1316-1328`, applied
-at `pkg/server/server.go:3147-3165`):
+The same block bounds the listener (`pkg/config/config.go:1394-1406`, applied
+at `pkg/server/server.go:4101-4120`):
 
 ```yaml
 bootstrap:
@@ -525,11 +523,11 @@ default stays, without an error or a warning.
 **Parsed but unread, as shipped:** `bootstrap.spki` (`enabled`, `pin_sha256`)
 and `bootstrap.dane` (`enabled`, `hostname`, `port`, `dns_server`) decode into
 `SPKIBootstrapConfig` and `DANEBootstrapConfig`
-(`pkg/config/config.go:1331-1353`), but no xkmsd code reads either. SPKI and
+(`pkg/config/config.go:1409-1431`), but no xkmsd code reads either. SPKI and
 DANE are client-side anchors: the pin and the TLSA lookup are configured on the
 client (`xkmsctl bootstrap` flags, or the resolver's scope), not on the server.
 
-**Sequencing (Ruling 1, go-xkms#35):** the bootstrap listener is a network
+**Sequencing (go-xkms#35):** the bootstrap listener is a network
 service and so must not bind before the barrier is unsealed. This already
 holds by construction and needs no extra gating here: `s.barrier` is set
 inside `initEmbeddedQRDBNode` (`pkg/server/qrdb_node.go`), which blocks on
@@ -563,7 +561,7 @@ Validation requires at least one of the two keys. `xkmsctl bootstrap auto`
 takes the same pair as `--noise-key` and `--p256-key`.
 
 **Ports:** `DefaultNoisePort` is `"8445"`
-(`pkg/trust/bootstrap/bootstrap.go:98`); MCP uses 9444 in the shipped configs,
+(`pkg/trust/bootstrap/bootstrap.go:103`); MCP uses 9444 in the shipped configs,
 the `pkg/config` default and the SDK, so the two do not collide.
 `configs/xkmsd-local.yaml` sets `noise_port: 8447`; a client that derives the
 Noise address from the server URL dials 8445, so pass `--noise-addr` when the
@@ -572,13 +570,12 @@ server sets another port. Full table:
 
 **Second known disagreement:** `Config.BundlePath`'s doc comment says empty
 means `/v1/ca/bootstrap` (the canonical unauthenticated route), while the CLI's
-`--bundle-path` help text (`cmd/xkmsctl/bootstrap.go:243`) says the default is
+`--bundle-path` help text (`cmd/xkmsctl/bootstrap.go:336`) says the default is
 `/api/v1/ca/bundle` — the *authenticated* route. Both routes exist and serve a
-bundle, but only the first works before the client has credentials. Documented
-as shipped; reconciling the two is an owner decision.
+bundle, but only the first works before the client has credentials.
 
 TOFU pin persistence is `pkg/trust/bootstrap/pinstore_qrdb.go`, backed by any
-`pkg/storage` backend (`pinstore_qrdb.go:22`, `:108`). The pin store is a security boundary — treat write access to
+`pkg/storage` backend (`pinstore_qrdb.go:108`). The pin store is a security boundary — treat write access to
 it as equivalent to the ability to re-anchor trust.
 
 ## Persistence
@@ -596,10 +593,7 @@ file in the data directory otherwise. See Configuration above.
 - **Listener key custody (go-xkms#35)** — `pkg/server/bootstrap_key_custody_test.go`:
   sealed persist/load round trip across two `*Server`s sharing a barrier
   (`TestNoiseKeyCustody_SealedRoundTrip`, `TestP256KeyCustody_SealedRoundTrip`);
-  legacy hex/file config migrates into the barrier with the deprecation
-  warning logged exactly once, and a later boot with no legacy config finds
-  the sealed key (`TestNoiseKeyCustody_MigratesLegacyHexAndDeprecates`,
-  `TestP256KeyCustody_MigratesLegacyFileAndDeprecates`); a barrier failure
+  a barrier failure
   that is not "nothing sealed yet" surfaces as `*server.ErrBarrierKeyLoad`
   rather than silently falling through
   (`TestNoiseKeyCustody_BarrierGetErrorWraps`,
@@ -650,7 +644,8 @@ file in the data directory otherwise. See Configuration above.
 - **Integration** — `test/integration/bootstrap`.
 - **Admin read of the listener's public keys (go-xkms#632)** —
   `pkg/xkms/servicer_bootstrap_test.go` covers publish/read/clear and the
-  not-enabled default. `pkg/server/bootstrap_key_report_test.go` drives a
+  not-enabled default. `pkg/server/bootstrap_key_report_nofips_test.go` (and
+  `bootstrap_key_report_fips_test.go` for the P-256 key alone) drives a
   real `startNoiseBootstrap`/`Shutdown` cycle, checks the published hex
   matches the listener's live key, then pins that exact hex into a real
   `bootstrap.Fetch(ModeNoise)` call against the running listener — proving
@@ -675,7 +670,8 @@ infrastructure and are gated accordingly.
 
 ## Observability
 
-Set `Config.Logger`. Under `ModeAuto` each attempted mode logs its outcome,
+Set `Config.Logger`. Under `ModeAuto` an attempt and a success log at Info, a
+failure at Warn and a skipped mode at Debug,
 which is the only way to tell "DANE was skipped because unconfigured" from
 "DANE was tried and failed" — and those have completely different remediations.
 `FetchError.Mode` carries the same information programmatically.
