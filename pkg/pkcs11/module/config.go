@@ -274,6 +274,18 @@ const hiddenErrorText = "the error is not shown, because a hidden part of the ta
 // matches inside other words, and the mangled word would then reveal it.
 const minHiddenLength = 3
 
+// An error text is searched for hidden parts while the module's lock is held,
+// so the work is bounded: by the length in bytes of the target and of the text,
+// and by the layers of percent encoding that are decoded. A text beyond either
+// bound is not shown.
+const (
+	maxRedactedLength = 4096
+	maxSpellingLayers = 8
+)
+
+// healthPath is the path a transport's health check adds to the target.
+const healthPath = "/health"
+
 // cutScheme splits target after "://". Without a valid scheme all of it is the
 // address.
 func cutScheme(target string) (scheme, address string) {
@@ -356,6 +368,16 @@ func hideTarget(target string, err error) error {
 	if address == "" {
 		return err // nothing to hide, and an empty key would match everywhere
 	}
+	suppressed := func() error {
+		text := hiddenErrorText
+		if cause := fixedCause(err); cause != "" {
+			text += ": " + cause
+		}
+		return &hiddenTargetError{text: text, err: err}
+	}
+	if len(target) > maxRedactedLength || len(err.Error()) > maxRedactedLength {
+		return suppressed()
+	}
 	_, safeAddress := cutScheme(safe)
 	safeAddress = strings.TrimLeft(safeAddress, "/")
 	unclear := safeAddress == "" || safeAddress == hiddenText
@@ -379,25 +401,34 @@ func hideTarget(target string, err error) error {
 	// URL is replaced as a whole.
 	var dialed *url.Error
 	for chain := err; errors.As(chain, &dialed); chain = dialed.Err {
-		if _, known := hidden[dialed.URL]; known || dialed.URL == "" {
+		if _, known := hidden[dialed.URL]; known || dialed.URL == "" || len(dialed.URL) > maxRedactedLength {
 			continue
 		}
 		scheme, _ := cutScheme(dialed.URL)
 		shown := scheme + hiddenText
+		// A redirect chooses the path, and may copy a hidden part into it, so
+		// only the path the health check itself asks for is shown.
 		_, reached := cutScheme(safeTarget(dialed.URL))
-		if !unclear && (reached == safeAddress || strings.HasPrefix(reached, safeAddress+"/")) {
+		switch {
+		case unclear:
+		case reached == safeAddress, reached == safeAddress+healthPath:
 			shown = scheme + reached
+		case strings.HasPrefix(reached, safeAddress+"/"):
+			shown = scheme + safeAddress + "/" + hiddenText
 		}
 		hidden[dialed.URL], hidden[quoted(dialed.URL)] = shown, quoted(shown)
 	}
 
 	var secrets []string // each hidden part, spelled as plainSpelling does
+	decoded := true      // whether plainSpelling decoded every hidden part
 	hideDecoded := func(part string, unescape func(string) (string, error)) {
 		plain, unescapeErr := unescape(part)
 		if unescapeErr != nil {
 			plain = part
 		}
-		if secret := plainSpelling(part); strings.TrimSpace(secret) != "" {
+		secret, complete := plainSpelling(part)
+		decoded = decoded && complete
+		if strings.TrimSpace(secret) != "" {
 			secrets = append(secrets, secret)
 		}
 		forms := []string{
@@ -452,12 +483,12 @@ func hideTarget(target string, err error) error {
 		}
 	}
 
+	if !decoded {
+		return suppressed()
+	}
 	text, clean := replaceHidden(err.Error(), hidden, secrets)
 	if !clean {
-		text = hiddenErrorText
-		if cause := fixedCause(err); cause != "" {
-			text += ": " + cause
-		}
+		return suppressed()
 	}
 	if text == err.Error() {
 		return err
@@ -482,44 +513,60 @@ func fixedCause(err error) string {
 
 // plainSpelling returns text without the escapes of a URL and of a quoted
 // string, however often they were applied, so that two spellings of the same
-// text compare equal. What is not an escape is kept.
-func plainSpelling(text string) string {
-	text = strings.NewReplacer(`\`, "", "+", " ").Replace(text)
-	for {
-		var plain strings.Builder
-		for i := 0; i < len(text); i++ {
-			if text[i] == '%' && i+2 < len(text) {
-				if value, err := strconv.ParseUint(text[i+1:i+3], 16, 8); err == nil {
-					plain.WriteByte(byte(value))
-					i += 2
-					continue
-				}
-			}
-			plain.WriteByte(text[i])
+// text compare equal. What is not an escape is kept. complete is false, and
+// plain empty, when text has more than maxSpellingLayers layers of escapes.
+func plainSpelling(text string) (plain string, complete bool) {
+	unquoted := strings.NewReplacer("\\", "", "+", " ")
+	text = unquoted.Replace(text)
+	// The pass after the last layer finds nothing left to decode.
+	for range maxSpellingLayers + 1 {
+		next := unquoted.Replace(decodeLayer(text))
+		if next == text {
+			// An escape may stand for a character that a quoted string escapes.
+			quoted := strconv.Quote(text)
+			return strings.ReplaceAll(quoted[1:len(quoted)-1], `\`, ""), true
 		}
-		if plain.Len() == len(text) {
-			break
-		}
-		text = plain.String()
+		text = next
 	}
-	// An escape may stand for a character that a quoted string escapes.
-	quoted := strconv.Quote(strings.NewReplacer(`\`, "", "+", " ").Replace(text))
-	return strings.ReplaceAll(quoted[1:len(quoted)-1], `\`, "")
+	return "", false
+}
+
+// decodeLayer decodes the percent escapes of text once.
+func decodeLayer(text string) string {
+	var plain strings.Builder
+	for i := 0; i < len(text); i++ {
+		if text[i] == '%' && i+2 < len(text) {
+			if value, err := strconv.ParseUint(text[i+1:i+3], 16, 8); err == nil {
+				plain.WriteByte(byte(value))
+				i += 2
+				continue
+			}
+		}
+		plain.WriteByte(text[i])
+	}
+	return plain.String()
 }
 
 // replaceHidden returns text with each key of hidden replaced by its value.
 // clean is false when the rest of text may still hold a hidden part: a key
 // shorter than minHiddenLength, which cannot be told from a piece of another
-// word, or one of secrets in a spelling that is no key of hidden.
+// word, or one of secrets in a spelling that is no key of hidden. It is also
+// false when plainSpelling cannot decode the text or a key completely.
 func replaceHidden(text string, hidden map[string]string, secrets []string) (replaced string, clean bool) {
 	// Longest first: strings.NewReplacer takes the first match in this order.
 	parts := slices.SortedFunc(maps.Keys(hidden), func(a, b string) int { return len(b) - len(a) })
 	var short, pairs, cuts []string
+	plainForms := make(map[string]string, len(parts))
 	for _, part := range parts {
 		if utf8.RuneCountInString(part) < minHiddenLength {
 			short = append(short, part)
 			continue
 		}
+		plain, complete := plainSpelling(part)
+		if !complete {
+			return "", false
+		}
+		plainForms[part] = plain
 		pairs = append(pairs, part, hidden[part])
 		cuts = append(cuts, part, "\x00") // keeps the text on both sides apart
 	}
@@ -529,12 +576,15 @@ func replaceHidden(text string, hidden map[string]string, secrets []string) (rep
 	remains := func(secret string) bool {
 		var forms []string
 		for _, form := range parts {
-			if utf8.RuneCountInString(form) >= minHiddenLength && strings.Contains(plainSpelling(form), secret) {
+			if plain, long := plainForms[form]; long && strings.Contains(plain, secret) {
 				forms = append(forms, form, "\x00")
 			}
 		}
-		return strings.Contains(plainSpelling(strings.NewReplacer(forms...).Replace(text)), secret)
+		plain, complete := plainSpelling(strings.NewReplacer(forms...).Replace(text))
+		return !complete || strings.Contains(plain, secret)
 	}
+	slices.Sort(secrets)
+	secrets = slices.Compact(secrets)
 	if slices.ContainsFunc(short, func(part string) bool { return strings.Contains(rest, part) }) ||
 		slices.ContainsFunc(secrets, remains) {
 		return "", false
@@ -942,8 +992,10 @@ func LoadWithPath(path string) (*Config, error) {
 	// Start with defaults
 	cfg := DefaultConfig()
 
-	// Load from file if it exists
-	if _, err := os.Stat(path); err == nil {
+	// Load from file if it exists. Only a file that is certainly absent means the
+	// defaults: any other failed lookup may hide the operator's target, so
+	// LoadFromFile reports it.
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 		fileCfg, err := LoadFromFile(path)
 		if err != nil {
 			return nil, err
