@@ -216,13 +216,22 @@ func TestBackendStubsPrintAFailingTestsMessage(t *testing.T) {
 	if err == nil {
 		t.Errorf("make test-backend-stubs passed with a failing test:\n%s", out)
 	}
+	// An empty log is part of every output, so the log is checked on its own first.
+	failure := []string{"--- FAIL: TestBad/sub", "the reason it failed"}
+	for _, want := range failure {
+		if !strings.Contains(log, want) {
+			t.Errorf("the log of make test-backend-stubs with a failing test does not hold %q:\n%s", want, log)
+		}
+	}
 	if !strings.Contains(out, log) {
 		t.Errorf("make test-backend-stubs with a failing test prints\n%swant its whole log\n%s", out, log)
 	}
-	if strings.Contains(log, quiet) {
-		t.Errorf("the log of make test-backend-stubs holds the output of a passing test:\n%s", log)
+	for _, noise := range []string{quiet, "TestGood"} {
+		if strings.Contains(log, noise) {
+			t.Errorf("the log of make test-backend-stubs with a failing test holds %q of a passing test:\n%s", noise, log)
+		}
 	}
-	for _, want := range []string{"--- FAIL: TestBad/sub", "the reason it failed", "ok  \texample.com/stubs/good", "failed with exit code 1"} {
+	for _, want := range append(failure, "ok  \texample.com/stubs/good", "failed with exit code 1") {
 		if !strings.Contains(out, want) {
 			t.Errorf("make test-backend-stubs with a failing test does not print %q:\n%s", want, out)
 		}
