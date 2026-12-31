@@ -122,7 +122,9 @@ RFC 5246. TLS itself is RFC 9846.
       tcgCredentialType;
     - tcg-at-platformManufacturer, tcg-at-platformModel and
       tcg-at-platformVersion are used under 2.23.133.2.4 to 2.23.133.2.6,
-      which no current TCG document defines.
+      which no current TCG document defines. They stay: a device's model is
+      carried under its identifier (the project owner's decision, company
+      ruling 2424).
   - `TCG-TPM-v2.0-Provisioning-Guidance-v1.0-r1.0.pdf` — TCG "TCG TPM v2.0
     Provisioning Guidance", Version 1.0 Revision 1.0, 15 March 2017,
     Published: the TCG guidance on the TPM provisioning roles and the
