@@ -33,13 +33,19 @@ var ErrInvalidPolicy = errors.New("cryptoagility: invalid policy")
 // values up to it unchanged; a larger one is refused, never narrowed.
 const MaxPolicyBits = 1 << 16
 
-// Policy is an operator or tenant policy of contract §4: per use, the
-// names allowed, the minimum strength, the class required and the names
-// retired (§6). The same shape serves both; a tenant policy can only
+// Policy is an operator or tenant policy of contract §4: a default class
+// and, per use, the names allowed, the minimum strength, the class
+// required, the names retired (§6), and the class and default set apart
+// for that use. The same shape serves both; a tenant policy can only
 // narrow, because Allowed applies the operator's and the tenant's in
 // turn. A nil Policy, and a use the policy does not list, limit nothing.
 type Policy struct {
-	Uses []UsePolicy `json:"uses,omitempty"`
+	// DefaultClass is the class Choose takes a use's default from: the
+	// operator's is the deployment's, and the tenant's comes before it.
+	// ClassNone sets none; with neither set the class is hybrid. It is a
+	// preference and limits nothing: RequiredClass does.
+	DefaultClass Class       `json:"default_class,omitempty"`
+	Uses         []UsePolicy `json:"uses,omitempty"`
 }
 
 // UsePolicy limits one use.
@@ -63,6 +69,14 @@ type UsePolicy struct {
 	// RequiredClass is the class every name must have; ClassNone means
 	// any class.
 	RequiredClass Class `json:"required_class,omitempty"`
+	// Class sets the class of this one use apart from the default class;
+	// ClassNone leaves it to the default class. Like DefaultClass it
+	// limits nothing.
+	Class Class `json:"class,omitempty"`
+	// Default is the name that is the use's default within the class that
+	// applies, before the use's own (Use.Defaults, Use.FormatDefault);
+	// empty means none is set. It allows nothing the policy does not.
+	Default Name `json:"default,omitempty"`
 	// Retired names are out of new use, even when Allowed lists them.
 	Retired []Retirement `json:"retired,omitempty"`
 }
@@ -76,11 +90,15 @@ type Retirement struct {
 }
 
 // Validate checks that every use is known and listed once, every name is
-// a name of its use's kinds, and minimums and classes are in range. A
-// nil policy is valid.
+// a name of its use's kinds, minimums and classes are in range, and the
+// class and the default of one use agree with each other and with the class
+// the same policy requires for it. A nil policy is valid.
 func (p *Policy) Validate() error {
 	if p == nil {
 		return nil
+	}
+	if p.DefaultClass < ClassNone || p.DefaultClass > ClassHybrid {
+		return fmt.Errorf("%w: default class %s", ErrInvalidPolicy, p.DefaultClass)
 	}
 	seen := make(map[Use]bool, len(p.Uses))
 	for _, up := range p.Uses {
@@ -102,8 +120,11 @@ func (p *Policy) Validate() error {
 		if up.RequiredClass < ClassNone || up.RequiredClass > ClassHybrid {
 			return fmt.Errorf("%w: use %s: class %s", ErrInvalidPolicy, up.Use, up.RequiredClass)
 		}
+		if up.Class < ClassNone || up.Class > ClassHybrid {
+			return fmt.Errorf("%w: use %s: class %s", ErrInvalidPolicy, up.Use, up.Class)
+		}
 		if len(up.Use.Kinds()) == 0 && (up.MinStrength != 0 || up.MinRSAModulus != 0 ||
-			up.MinHashOutput != 0 || up.RequiredClass != ClassNone) {
+			up.MinHashOutput != 0 || up.RequiredClass != ClassNone || up.Class != ClassNone) {
 			// A use that takes no name has nothing to rate against a
 			// minimum or a class.
 			return fmt.Errorf("%w: use %s takes no name, so no minimum or class", ErrInvalidPolicy, up.Use)
@@ -118,8 +139,54 @@ func (p *Policy) Validate() error {
 				return err
 			}
 		}
+		if err := up.validatePreference(); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+// validatePreference checks the class and the default a policy sets for one
+// use: the default is a name of the use's kinds, and neither names another
+// class than the policy requires for the use, nor the default another than
+// the class set beside it.
+func (up *UsePolicy) validatePreference() error {
+	if up.Class != ClassNone && up.RequiredClass != ClassNone && up.Class != up.RequiredClass {
+		return fmt.Errorf("%w: use %s: class %s, but the policy requires %s", ErrInvalidPolicy, up.Use, up.Class, up.RequiredClass)
+	}
+	if up.Default == "" {
+		return nil
+	}
+	kind, err := up.Use.KindOf(up.Default)
+	if err != nil {
+		return err
+	}
+	class, err := ClassOf(kind, up.Default)
+	if err != nil {
+		return err
+	}
+	for _, want := range []Class{up.RequiredClass, up.Class} {
+		if want != ClassNone && class != ClassNone && class != want {
+			return fmt.Errorf("%w: use %s: default %q is %s, not %s", ErrInvalidPolicy, up.Use, string(up.Default), class, want)
+		}
+	}
+	return nil
+}
+
+// defaultClass returns the class the default of a use is taken from
+// (contract §4): what the tenant policy sets, for the use and then for
+// every use, else what the operator policy sets, in the same order, and
+// hybrid where neither sets one.
+func defaultClass(use Use, operator, tenant *Policy) Class {
+	for _, p := range []*Policy{tenant, operator} {
+		if up := p.forUse(use); up != nil && up.Class != ClassNone {
+			return up.Class
+		}
+		if p != nil && p.DefaultClass != ClassNone {
+			return p.DefaultClass
+		}
+	}
+	return ClassHybrid
 }
 
 // forUse returns the policy of a use, nil when the policy lists none.
@@ -481,21 +548,31 @@ func Allowed(use Use, supported Set, operator, tenant *Policy, key *Key) (Set, e
 }
 
 // Choose returns the name a use takes when no offer states a preference
-// (contract §4): the first default of the use in the allowed set, else the
-// strongest allowed name, ties broken by the lower name. allowed is the
-// set Allowed computed under the same policies and key (nil for a call
-// that names no key); a name of it that Allowed would not admit under
-// them is not chosen, and names are ranked by the strength Allowed rates
-// them at under the key (an RSA key's modulus and the name's digest, an
-// AES key's size), not by the name alone. With nothing allowed it returns
-// ErrNoAllowedAlgorithm, never a weaker choice outside the set. A use
-// whose default is the format's own value (DefaultFromFormat) returns
+// (contract §4), from the class that applies: the class the tenant policy
+// sets, for the use or as its default class, else the operator's, else
+// hybrid. Within that class it is the default a policy sets for the use
+// (UsePolicy.Default, the tenant's before the operator's), else the first
+// default of the use, else the strongest allowed name, ties broken by the
+// lower name. A use with no allowed name of that class (the build
+// implements it in one class, the key is classical, or its names have no
+// class) keeps the names it has, taken in the same order; the class is a
+// preference, and only a required class refuses.
+//
+// allowed is the set Allowed computed under the same policies and key (nil
+// for a call that names no key); a name of it that Allowed would not admit
+// under them is not chosen, and names are ranked by the strength Allowed
+// rates them at under the key (an RSA key's modulus and the name's digest,
+// an AES key's size), not by the name alone. With nothing allowed it
+// returns ErrNoAllowedAlgorithm, never a weaker choice outside the set.
+//
+// A use whose default is the format's own value (DefaultFromFormat) returns
 // ErrFormatDefault only when that value is in the set of the call
 // (formatPermitted): a LUKS2 header value must be in allowed and
 // admitted as any name is, so a retired or unsupported one is never the
 // default. The caller then takes Use.FormatDefault. When it is left out
 // (not supported, retired, outside an Allowed list, a minimum or a class
 // it misses), the use takes the strongest allowed name as any other does.
+// A default a policy sets comes before the format's own.
 // A use whose default is the key's algorithm (DefaultFromKey) takes the
 // strongest name allowed under that key, and with no key it has no
 // default (ErrNoAllowedAlgorithm), as discovery reports none without a
@@ -509,24 +586,53 @@ func Choose(use Use, allowed Set, operator, tenant *Policy, key *Key) (Name, err
 	if key == nil && use.DefaultSource() == DefaultFromKey {
 		return "", fmt.Errorf("%w: use %s: no key to derive the default from", ErrNoAllowedAlgorithm, use)
 	}
-	if formatPermitted(use, allowed, op, tn, key, keyBits) {
-		return "", fmt.Errorf("%w: use %s: %q", ErrFormatDefault, use, use.FormatDefault())
-	}
-	for _, d := range use.Defaults() {
-		if !allowed.Contains(d) {
-			continue
-		}
-		if _, ok := admits(use, d, op, tn, key, keyBits); ok {
-			return d, nil
-		}
-	}
-	var best Name
-	bestBits := -1
+	// admitted is the set of the call, and inClass its names of the class
+	// that applies.
+	admitted, inClass := make(map[Name]Kind), make(map[Name]Kind)
+	applies := defaultClass(use, operator, tenant)
 	for name := range allowed {
 		kind, ok := admits(use, name, op, tn, key, keyBits)
 		if !ok {
 			continue
 		}
+		admitted[name] = kind
+		if class, err := ClassOf(kind, name); err == nil && class == applies {
+			inClass[name] = kind
+		}
+	}
+	defaults := use.Defaults()
+	if formatPermitted(use, allowed, op, tn, key, keyBits) {
+		defaults = append(defaults, Name(use.FormatDefault()))
+	}
+	for _, up := range []*UsePolicy{op, tn} {
+		if up != nil && up.Default != "" {
+			defaults = slices.Insert(defaults, 0, up.Default)
+		}
+	}
+	for _, names := range []map[Name]Kind{inClass, admitted} {
+		name, ok := preferred(names, defaults, key, keyBits)
+		if !ok {
+			continue
+		}
+		if use.DefaultSource() == DefaultFromFormat && name == Name(use.FormatDefault()) {
+			return "", fmt.Errorf("%w: use %s: %q", ErrFormatDefault, use, use.FormatDefault())
+		}
+		return name, nil
+	}
+	return "", fmt.Errorf("%w: use %s", ErrNoAllowedAlgorithm, use)
+}
+
+// preferred returns the first of the defaults that is in names, else the
+// strongest of names under the key, ties broken by the lower name. ok is
+// false when names holds none that can be rated.
+func preferred(names map[Name]Kind, defaults []Name, key *Key, keyBits int) (best Name, ok bool) {
+	for _, d := range defaults {
+		if _, in := names[d]; in {
+			return d, true
+		}
+	}
+	bestBits := -1
+	for name, kind := range names {
 		bits, err := effectiveStrength(kind, name, key, keyBits)
 		if err != nil {
 			continue
@@ -535,8 +641,5 @@ func Choose(use Use, allowed Set, operator, tenant *Policy, key *Key) (Name, err
 			best, bestBits = name, bits
 		}
 	}
-	if bestBits < 0 {
-		return "", fmt.Errorf("%w: use %s", ErrNoAllowedAlgorithm, use)
-	}
-	return best, nil
+	return best, bestBits >= 0
 }
