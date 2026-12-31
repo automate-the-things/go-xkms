@@ -1,0 +1,1 @@
+- **A failed TPM NV write deletes only the index it defined, and an ECDH shared secret is refused or sized by the key's curve (#2875).** When another index stands at the handle by the time `NVWrite` rolls back, that index and its content stay, and the error carries the write's error and the reason nothing was deleted; before, whatever stood there was deleted.

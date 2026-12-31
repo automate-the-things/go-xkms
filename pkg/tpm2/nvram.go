@@ -1,11 +1,13 @@
 package tpm2
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"log/slog"
 	"math"
+	"slices"
 
 	"github.com/google/go-tpm/tpm2"
 	"github.com/google/go-tpm/tpm2/transport"
@@ -13,6 +15,10 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/tpm2/store"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
+
+// errNVIndexReplaced reports that the index at the handle is not the one the
+// failed NVWrite defined there, so its rollback deleted nothing.
+var errNVIndexReplaced = errors.New("tpm: the NV index at the handle is not the one this call defined")
 
 // NVWrite seals a secret to an NV RAM index against the Platform Policy.
 // The NV index must be defined with NT=Ordinary.
@@ -23,7 +29,9 @@ import (
 // query fails, a conservative default of 512 bytes is used.
 //
 // An error after the index is defined undefines it again, so the caller can
-// retry at the same handle. When that fails too, the error carries both.
+// retry at the same handle. When that fails too, or another index stands at
+// the handle by then, the error carries both causes. An index that is not the
+// one defined here is not deleted (see nvRollbackDefine).
 func (tpm *TPM2) NVWrite(
 	keyAttrs *types.KeyAttributes) error {
 
@@ -77,6 +85,13 @@ func (tpm *TPM2) NVWrite(
 				DataSize: uint16(len(secretBytes)), // #nosec G115 -- Bounds checked above
 			}),
 	}
+	// Taken before the index exists: a Name that cannot be computed must not
+	// leave an index behind that the rollback cannot recognize.
+	ownNames, err := nvNamesOf(&defs.PublicInfo)
+	if err != nil {
+		tpm.logger.Error("failed to get NV name", slog.String("error", err.Error()))
+		return err
+	}
 
 	err = tpm.nvDefineSpace(hierarchy, hierarchyAuth, &defs)
 	if err != nil {
@@ -86,7 +101,7 @@ func (tpm *TPM2) NVWrite(
 
 	pub, nvName, err := tpm.nvWriteDefined(&defs, hierarchy, hierarchyAuth, secretBytes)
 	if err != nil {
-		if undefineErr := tpm.nvUndefineLocked(hierarchy, hierarchyAuth, handle); undefineErr != nil {
+		if undefineErr := tpm.nvRollbackDefine(hierarchy, hierarchyAuth, handle, ownNames); undefineErr != nil {
 			return &errs.Joined{Lead: err, Detail: "undefine NV index", Cause: undefineErr}
 		}
 		return err
@@ -95,6 +110,86 @@ func (tpm *TPM2) NVWrite(
 	keyAttrs.TPMAttributes.Handle = pub.NVIndex
 	keyAttrs.TPMAttributes.Name = *nvName
 
+	return nil
+}
+
+// nvNamesOf returns the two Names an ordinary index defined with info can
+// have: the one before its first write, and the one with TPMA_NV_WRITTEN set,
+// which the first write changes in the public area.
+func nvNamesOf(info *tpm2.TPM2BNVPublic) ([]tpm2.TPM2BName, error) {
+	contents, err := info.Contents()
+	if err != nil {
+		return nil, err
+	}
+	public := *contents
+	names := make([]tpm2.TPM2BName, 0, 2)
+	for _, written := range []bool{false, true} {
+		public.Attributes.Written = written
+		name, err := tpm2.NVName(&public)
+		if err != nil {
+			return nil, err
+		}
+		names = append(names, *name)
+	}
+	return names, nil
+}
+
+// nvRollbackDefine undefines the index a failed NVWrite defined at handle.
+// ownNames are the Names that index can have (nvNamesOf): a write that failed
+// may still have been carried out, so either one is its own. The caller holds
+// the operation lock, which does not keep another client of the TPM from
+// replacing the index. With any other Name at handle nothing is deleted and
+// the error is errNVIndexReplaced. An index that is gone needs no deletion.
+//
+// A Name is the digest of a public area: handle, name algorithm, attributes,
+// policy and size. The check therefore tells an index with another public
+// area from the one defined here. It cannot tell who defined an index, nor
+// what it holds: one that another client defined with the same public area
+// has the same Name and is deleted.
+//
+// The index is undefined by the Name that was checked, under an HMAC session,
+// whose authorization covers that Name (cpHash): the TPM refuses the command
+// when an index with another Name has taken the handle since. A password
+// authorization does not cover it, so an empty hierarchyAuth gets a session
+// too.
+func (tpm *TPM2) nvRollbackDefine(
+	hierarchy tpm2.TPMHandle,
+	hierarchyAuth []byte,
+	handle tpm2.TPMHandle,
+	ownNames []tpm2.TPM2BName) error {
+
+	rsp, err := tpm2.NVReadPublic{NVIndex: handle}.Execute(tpm.transport)
+	if errors.Is(err, tpm2.TPMRCHandle) {
+		return nil
+	}
+	if err != nil {
+		tpm.logger.Error("NVReadPublic failed", slog.String("error", err.Error()))
+		return err
+	}
+	if !slices.ContainsFunc(ownNames, func(own tpm2.TPM2BName) bool {
+		return bytes.Equal(own.Buffer, rsp.NVName.Buffer)
+	}) {
+		tpm.logger.Error("another NV index stands at the handle, not undefined",
+			slog.String("handle", fmt.Sprintf("0x%x", handle)))
+		return errNVIndexReplaced
+	}
+
+	session, closer, err := startSaltedSession(tpm.transport, tpm.saltKey, encryptNone,
+		tpm2.Auth(hierarchyAuth),
+		tpm2.Bound(hierarchy, tpm2.HandleName(hierarchy), hierarchyAuth))
+	if err != nil {
+		return err
+	}
+	defer tpm.closeSession(closer, "NVWrite rollback")
+
+	_, err = tpm2.NVUndefineSpace{
+		AuthHandle: tpm2.AuthHandle{Handle: hierarchy, Auth: session},
+		NVIndex:    tpm2.NamedHandle{Handle: handle, Name: rsp.NVName},
+	}.Execute(tpm.transport)
+	if err != nil && !errors.Is(err, tpm2.TPMRCHandle) {
+		tpm.logger.Error("NVUndefineSpace failed", slog.String("error", err.Error()))
+		return err
+	}
 	return nil
 }
 
@@ -846,14 +941,8 @@ func (tpm *TPM2) NVUndefine(keyAttrs *types.KeyAttributes) error {
 
 	defer tpm.lockSessions()()
 
-	return tpm.nvUndefineLocked(keyAttrs.TPMAttributes.Hierarchy, hierarchyAuth, keyAttrs.TPMAttributes.Handle)
-}
-
-// nvUndefineLocked is NVUndefine for a caller that holds the operation lock.
-func (tpm *TPM2) nvUndefineLocked(
-	hierarchy tpm2.TPMHandle,
-	hierarchyAuth []byte,
-	handle tpm2.TPMHandle) error {
+	hierarchy := keyAttrs.TPMAttributes.Hierarchy
+	handle := keyAttrs.TPMAttributes.Handle
 
 	// Read the NV public area to get the name
 	readPubRsp, err := tpm2.NVReadPublic{
