@@ -75,6 +75,8 @@ type AccountRequest struct {
 	Contact              []string `json:"contact,omitempty"`
 	TermsOfServiceAgreed bool     `json:"termsOfServiceAgreed"`
 	OnlyReturnExisting   bool     `json:"onlyReturnExisting,omitempty"`
+
+	ExternalAccountBinding json.RawMessage `json:"externalAccountBinding,omitempty"`
 }
 
 // Helper functions
@@ -221,6 +223,41 @@ func sendJWSRequest(client *http.Client, url string, payload interface{}, privat
 }
 
 func createAccount(client *http.Client, serverURL string, privateKey crypto.Signer, contacts []string) (string, error) {
+	return createBoundAccount(client, serverURL, privateKey, contacts, nil)
+}
+
+// createAccountInTenant creates an account in tenant, through the tenant's
+// external account binding (RFC 8555 section 7.3.4).
+func createAccountInTenant(client *http.Client, serverURL string, privateKey crypto.Signer, contacts []string, tenant *waivedTenant) (string, error) {
+	resp, err := client.Get(serverURL + "/acme/directory")
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	var directory struct {
+		NewAccount string `json:"newAccount"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&directory); err != nil {
+		return "", err
+	}
+	jwk, err := json.Marshal(jose.JSONWebKey{Key: privateKey.Public()})
+	if err != nil {
+		return "", err
+	}
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.HS256, Key: tenant.macKey}, &jose.SignerOptions{
+		ExtraHeaders: map[jose.HeaderKey]interface{}{"kid": tenant.kid, "url": directory.NewAccount},
+	})
+	if err != nil {
+		return "", err
+	}
+	binding, err := signer.Sign(jwk)
+	if err != nil {
+		return "", err
+	}
+	return createBoundAccount(client, serverURL, privateKey, contacts, json.RawMessage(binding.FullSerialize()))
+}
+
+func createBoundAccount(client *http.Client, serverURL string, privateKey crypto.Signer, contacts []string, binding json.RawMessage) (string, error) {
 	nonce, err := fetchNonce(client, serverURL)
 	if err != nil {
 		return "", err
@@ -229,6 +266,8 @@ func createAccount(client *http.Client, serverURL string, privateKey crypto.Sign
 	accountReq := AccountRequest{
 		Contact:              contacts,
 		TermsOfServiceAgreed: true,
+
+		ExternalAccountBinding: binding,
 	}
 
 	newAccountURL := fmt.Sprintf("%s/acme/new-account", serverURL)
