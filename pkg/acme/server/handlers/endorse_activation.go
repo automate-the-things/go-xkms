@@ -257,12 +257,13 @@ func completeEndorseActivation(caHandle common.CertificateAuthority, challenge c
 	return token, nil
 }
 
-// endorseActivationLost reports whether a completion failed because the CA
-// no longer holds its activation. Only the answer that claimed the challenge
-// reaches the CA, so the activation lapsed: such an answer decides nothing and
-// the challenge is pending again.
+// endorseActivationLost reports whether a completion failed because its
+// activation lapsed. The CA says so in two ways: the activation expired, or it
+// is no longer held. Only the answer that claimed the challenge reaches the CA,
+// so both are the same late answer: it decides nothing and the challenge is
+// pending again.
 func endorseActivationLost(err error) bool {
-	return errors.Is(err, ca.ErrTCGEnrollmentNotFound)
+	return errors.Is(err, ca.ErrTCGEnrollmentNotFound) || errors.Is(err, ca.ErrTCGEnrollmentExpired)
 }
 
 // endorse01Activation returns the activation token recorded on the order's

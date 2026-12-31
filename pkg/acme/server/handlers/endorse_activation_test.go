@@ -58,6 +58,7 @@ type activatingCA struct {
 	activationKey []byte
 	tenant        string
 	completed     bool
+	lapsed        error // what a completion is refused with, when set
 }
 
 func newActivatingCA() *activatingCA { return &activatingCA{MockCA: &MockCA{}} }
@@ -78,6 +79,9 @@ func (a *activatingCA) BeginEKActivation(_ context.Context, tenantID string, ekP
 func (a *activatingCA) CompleteEKActivation(_ context.Context, challengeID string, secret []byte, tenantID string) (string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.lapsed != nil {
+		return "", a.lapsed
+	}
 	if a.completed {
 		// The CA's answer for an activation already consumed.
 		return "", ca.ErrTCGEnrollmentNotFound
