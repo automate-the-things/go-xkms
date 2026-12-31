@@ -1320,6 +1320,9 @@ func TestAppraiseQuote_InvalidPCRSetWithIMAList(t *testing.T) {
 	if result.Verified || !result.CryptographicFailure || outcomeOf(result, AppraisalCheckQuote) != AppraisalForged {
 		t.Fatalf("verified=%v checks=%+v, want a forged quote", result.Verified, result.Checks)
 	}
+	if check := findCheck(result, AppraisalCheckQuote); !strings.Contains(check.Reason, "25 PCR values") {
+		t.Fatalf("quote reason = %q, want the number of PCRs", check.Reason)
+	}
 	if got := outcomeOf(result, AppraisalCheckIMALog); got != AppraisalAbsent {
 		t.Fatalf("ima-log = %s, want absent: no quote anchors the list", got)
 	}
