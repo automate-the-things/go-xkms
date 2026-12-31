@@ -19,6 +19,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -37,6 +38,7 @@ import (
 	"golang.org/x/crypto/acme"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/client"
+	xkmsstorage "github.com/jeremyhahn/go-xkms/pkg/storage"
 )
 
 // claimsOf runs use on the claims of cfg, through a store handle of its own.
@@ -962,6 +964,116 @@ func TestRenewClaim_WritesOnlyOverWhatItRead(t *testing.T) {
 			})
 		})
 	}
+}
+
+// cloudBackend is a handle on a store in a cloud. Its CompareAndSwap reads and
+// then writes, and only the callers of the same handle wait for each other.
+// beforeWrite runs between the two.
+type cloudBackend struct {
+	xkmsstorage.Backend
+	xkmsstorage.CompareAndDeleter
+	beforeWrite func()
+}
+
+func (b *cloudBackend) CompareAndSwap(ctx context.Context, key string, expected, value []byte) (bool, []byte, error) {
+	current, err := b.Get(ctx, key)
+	if err != nil || !bytes.Equal(current, expected) {
+		return false, current, err
+	}
+	b.beforeWrite()
+	return true, nil, b.Put(ctx, key, value)
+}
+
+// inCloud moves the records and the claims of cm to a store in a cloud that dir
+// stands for. beforeWrite runs in each guarded write, between its read and its
+// write.
+func inCloud(t *testing.T, cm *certificateManager, dir string, beforeWrite func()) {
+	t.Helper()
+	open := openStateBackend
+	openStateBackend = func(cfg StorageConfig) (xkmsstorage.Backend, error) {
+		if cfg.Backend != "s3" {
+			return open(cfg)
+		}
+		backend, err := open(localState(dir))
+		if err != nil {
+			return nil, err
+		}
+		deleter, ok := backend.(xkmsstorage.CompareAndDeleter)
+		if !assert.True(t, ok) {
+			return nil, errors.Join(errRefusedWrite, backend.Close())
+		}
+		return &cloudBackend{Backend: backend, CompareAndDeleter: deleter, beforeWrite: beforeWrite}, nil
+	}
+	t.Cleanup(func() { openStateBackend = open })
+	cfg := *cm.config
+	cfg.Storage = StorageConfig{Backend: "s3"}
+	cm.config = &cfg
+}
+
+// TestCertificateManager_CloudClaimIsNotRenewed: a claim in a cloud that another
+// process deletes, through a handle of its own, while its holder would renew it
+// stays deleted. The holder's work ends within the first lease and says why.
+func TestCertificateManager_CloudClaimIsNotRenewed(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	cm := claimingManager(t, dir, 3*time.Second)
+	var once sync.Once
+	var writes atomic.Int64
+	other := claimingManager(t, dir, time.Second).config
+	deleteClaim := func() { once.Do(func() { leaseEnds(t, other) }) }
+	inCloud(t, cm, dir, func() {
+		writes.Add(1)
+		deleteClaim()
+	})
+
+	work, release, err := cm.claimDeployment(ctx, "web")
+	require.NoError(t, err)
+	t.Cleanup(release)
+	require.NoError(t, cm.checkClaim(work, "web"))
+	select {
+	case <-work.Done():
+	case <-time.After(20 * time.Second):
+		t.Fatal("the work goes on without a claim")
+	}
+	assert.Zero(t, writes.Load(), "renewals written")
+	deleteClaim()
+	claimsOf(t, cm.config, func(claims qrdbsdk.GenericDAO[*deploymentClaim]) {
+		all, err := allClaims(ctx, claims)
+		require.NoError(t, err)
+		assert.Empty(t, all, "the deleted claim is back")
+	})
+	require.ErrorIs(t, context.Cause(work), errClaimNotRenewable)
+	var lost deploymentClaimLostError
+	require.ErrorAs(t, cm.checkClaim(work, "web"), &lost)
+}
+
+// TestCertificateManager_OrderOutlastsItsCloudClaim: an order that takes longer
+// than its claim lasts fails with the reason and records nothing.
+func TestCertificateManager_OrderOutlastsItsCloudClaim(t *testing.T) {
+	ctx := context.Background()
+	a := newTestAuthority(t, 24*time.Hour)
+	serve := a.Config.Handler
+	a.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/new-order" {
+			// The server sees that the client is gone only once it read the body.
+			_, _ = io.Copy(io.Discard, r.Body)
+			<-r.Context().Done()
+			return
+		}
+		serve.ServeHTTP(w, r)
+	})
+	cm := managerOf(t, commandConfig(a, t.TempDir()))
+	cm.lease = 6 * time.Second
+	inCloud(t, cm, t.TempDir(), func() {})
+
+	_, err := cm.Request(ctx, "web")
+	require.ErrorIs(t, err, errClaimNotRenewable)
+	var lost deploymentClaimLostError
+	require.ErrorAs(t, err, &lost)
+	assert.Zero(t, a.issued.Load())
+	record, err := cm.readRecord(ctx, "web")
+	require.NoError(t, err)
+	assert.Nil(t, record)
 }
 
 // pausingManager runs afterShow once, after the first read of a record.

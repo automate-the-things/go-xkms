@@ -207,16 +207,39 @@ func (cm *certificateManager) claimDeployment(ctx context.Context, name string) 
 	return nil, nil, deploymentClaimedError{Name: name}
 }
 
+// renewHeldClaim extends claim by a lease and returns when the renewal began. It
+// writes nothing and returns errClaimNotRenewable for a store that is in no local
+// directory: a claim that another process deletes between the read and the write
+// would be there again.
+func (cm *certificateManager) renewHeldClaim(ctx context.Context, claim *deploymentClaim) (time.Time, error) {
+	if _, ok := localStateDir(cm.config.Storage); !ok {
+		return time.Time{}, errClaimNotRenewable
+	}
+	var began time.Time
+	err := withDeploymentClaims(cm.config, func(claims qrdbsdk.GenericDAO[*deploymentClaim]) error {
+		return cm.exclusively(ctx, func() error {
+			began = time.Now()
+			return renewClaim(ctx, claims, claim, cm.lease)
+		})
+	})
+	return began, err
+}
+
 // keepClaim renews claim until the returned function gives it up. The returned
-// context is canceled at ends, which each renewal moves on.
+// context is canceled at ends, which each renewal moves on. Its cause then says
+// why. A claim that cannot be renewed is kept until ends.
 func (cm *certificateManager) keepClaim(ctx context.Context, claim *deploymentClaim, ends time.Time) (context.Context, func()) {
-	work, cancel := context.WithCancel(ctx)
+	work, cancel := context.WithCancelCause(ctx)
 	storeCtx := context.WithoutCancel(ctx)
 	expiry := time.AfterFunc(time.Until(ends), func() {
 		cm.logger.ErrorContext(storeCtx, "the deployment claim could not be renewed, stopping the deployment",
 			slog.String("name", claim.Name),
 		)
-		cancel()
+		var cause error = deploymentClaimLostError{Name: claim.Name}
+		if _, ok := localStateDir(cm.config.Storage); !ok {
+			cause = errors.Join(cause, errClaimNotRenewable)
+		}
+		cancel(cause)
 	})
 
 	stop, stopped := make(chan struct{}), make(chan struct{})
@@ -232,19 +255,19 @@ func (cm *certificateManager) keepClaim(ctx context.Context, claim *deploymentCl
 				return
 			case <-ticker.C:
 			}
-			var renewed time.Time
-			err := withDeploymentClaims(cm.config, func(claims qrdbsdk.GenericDAO[*deploymentClaim]) error {
-				return cm.exclusively(storeCtx, func() error {
-					renewed = time.Now()
-					return renewClaim(storeCtx, claims, claim, cm.lease)
-				})
-			})
+			renewed, err := cm.renewHeldClaim(storeCtx, claim)
+			if errors.Is(err, errClaimNotRenewable) {
+				cm.logger.WarnContext(storeCtx, "the deployment claim is not renewed",
+					slog.String("name", claim.Name), slog.Time("work_ends", ends), slog.String("error", err.Error()),
+				)
+				return
+			}
 			var lost deploymentClaimLostError
 			if errors.As(err, &lost) {
 				cm.logger.ErrorContext(storeCtx, "the deployment claim is lost, stopping the deployment",
 					slog.String("name", claim.Name), slog.String("error", err.Error()),
 				)
-				cancel()
+				cancel(lost)
 				return
 			}
 			if err != nil {
@@ -261,7 +284,7 @@ func (cm *certificateManager) keepClaim(ctx context.Context, claim *deploymentCl
 		close(stop)
 		<-stopped
 		expiry.Stop()
-		cancel()
+		cancel(nil)
 		if err := withDeploymentClaims(cm.config, func(claims qrdbsdk.GenericDAO[*deploymentClaim]) error {
 			return claims.Delete(storeCtx, claim)
 		}); err != nil {
@@ -317,8 +340,9 @@ func (cm *certificateManager) whileClaimed(ctx context.Context, name string, wri
 //
 // The lock is on the directory of the store. The engine behind the storage block
 // takes no lock there, unlike pkg/storage/file, whose writes would wait for this
-// one. A store in a cloud has no directory: there the claim alone keeps others
-// out, with the third of its lease that checkClaim leaves for a slow write.
+// one. A store in a cloud has no directory, and fn runs without a lock: there the
+// claim alone keeps others out, with the third of its lease that checkClaim leaves
+// for a slow write, and renewHeldClaim refuses to renew it.
 func (cm *certificateManager) exclusively(ctx context.Context, fn func() error) error {
 	dir, ok := localStateDir(cm.config.Storage)
 	if !ok {
@@ -426,6 +450,11 @@ func (cm *certificateManager) Request(ctx context.Context, name string) (*CertRe
 	}
 	chain, err := chainreq.Request(ctx, acmeClient, certReq)
 	if err != nil {
+		// Without the cause, the end of the claim reads like a caller that gave up.
+		var lost deploymentClaimLostError
+		if cause := context.Cause(ctx); errors.As(cause, &lost) {
+			return nil, errors.Join(cause, err)
+		}
 		return nil, err
 	}
 	cert := chain[0]
@@ -1065,17 +1094,26 @@ func inspectTargets(deploy *DeployConfig) error {
 // Windows does not show in the mode who has access.
 func inspectDeployedFile(path string, private bool) (fs.FileInfo, error) {
 	info, err := os.Lstat(path)
-	switch {
-	case err != nil:
+	if err != nil {
 		return nil, err
-	case info.Mode()&fs.ModeSymlink != 0:
-		return nil, unsafeDeployedFileError{Path: path, Reason: "it is a symbolic link"}
-	case !info.Mode().IsRegular():
-		return nil, unsafeDeployedFileError{Path: path, Reason: "it is not a regular file"}
-	case !private && runtime.GOOS != "windows" && info.Mode().Perm()&0o022 != 0:
-		return nil, unsafeDeployedFileError{Path: path, Reason: "group or others can write it"}
+	}
+	if err := checkDeployedMode(path, info.Mode(), private); err != nil {
+		return nil, err
 	}
 	return info, nil
+}
+
+// checkDeployedMode is the rule of inspectDeployedFile for the mode of a file.
+func checkDeployedMode(path string, mode fs.FileMode, private bool) error {
+	switch {
+	case mode&fs.ModeSymlink != 0:
+		return unsafeDeployedFileError{Path: path, Reason: "it is a symbolic link"}
+	case !mode.IsRegular():
+		return unsafeDeployedFileError{Path: path, Reason: "it is not a regular file"}
+	case !private && runtime.GOOS != "windows" && mode.Perm()&0o022 != 0:
+		return unsafeDeployedFileError{Path: path, Reason: "group or others can write it"}
+	}
+	return nil
 }
 
 // readDeployedFile reads a regular file of a bounded size that
@@ -1084,24 +1122,39 @@ func inspectDeployedFile(path string, private bool) (fs.FileInfo, error) {
 // Windows, where that cannot be checked, a private file is not used.
 func readDeployedFile(path string, private bool) ([]byte, error) {
 	path = filepath.Clean(path)
-	// Opening a named pipe would wait for a writer, so the type comes first.
 	inspected, err := inspectDeployedFile(path, private)
 	if err != nil {
 		return nil, err
 	}
+	return readInspectedFile(path, inspected, private)
+}
+
+// readInspectedFile reads the file at path that inspected describes. The path may
+// name something else by now, so the open handle is checked again.
+func readInspectedFile(path string, inspected fs.FileInfo, private bool) ([]byte, error) {
 	if private && runtime.GOOS == "windows" {
 		return nil, unusableDeployedFileError{Path: path, Reason: "who has access to it cannot be checked on Windows"}
 	}
-	file, err := os.Open(path)
+	file, err := openDeployedFile(path)
 	if err != nil {
+		// A link is refused by the open itself, with an error that differs
+		// between systems.
+		var unsafe unsafeDeployedFileError
+		if _, now := inspectDeployedFile(path, private); errors.As(now, &unsafe) {
+			return nil, unsafe
+		}
 		return nil, err
 	}
 	defer func() { _ = file.Close() }()
 
 	info, err := file.Stat()
-	switch {
-	case err != nil:
+	if err != nil {
 		return nil, err
+	}
+	if err := checkDeployedMode(path, info.Mode(), private); err != nil {
+		return nil, err
+	}
+	switch {
 	case !os.SameFile(inspected, info):
 		return nil, unsafeDeployedFileError{Path: path, Reason: "it was replaced while it was read"}
 	case info.Size() > maxDeployedFile:

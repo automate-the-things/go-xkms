@@ -81,6 +81,10 @@ var errRecordKeepsChanging = errors.New("other processes keep writing the record
 // not give up in time.
 var errStateLocked = errors.New("another process keeps the client state locked")
 
+// errClaimNotRenewable reports a claim in a store that is in no directory of this
+// host, where a renewal could write a claim again that another process deleted.
+var errClaimNotRenewable = errors.New("a store without a local directory has no renewal that is safe across processes, so the work must end within the first lease of its claim")
+
 // errRevocationUnsettled says how a revocation without a known outcome ends.
 var errRevocationUnsettled = errors.New("revoking the certificate again or ordering its replacement asks the server for the outcome")
 
@@ -308,8 +312,10 @@ func (s *issuedCertificateStore) close() error {
 // deploymentClaim says that one holder changes the record of a specification or
 // the files of its certificate: it orders, deploys or revokes. Each holder
 // writes a record of its own: the store's guarded writes exclude only the callers
-// of one open handle, not another process, so no claim may depend on them. On a local store, certificateManager.exclusively makes the taking and
-// the renewal of a claim one step for other processes.
+// of one open handle, not another process, so no claim may depend on them. On a
+// local store, certificateManager.exclusively makes the taking and the renewal of
+// a claim one step for other processes. On any other store a claim is taken the
+// same way and never renewed: it ends with its first lease.
 type deploymentClaim struct {
 	ID uint64 `json:"id"`
 
@@ -418,7 +424,8 @@ func loadClaim(ctx context.Context, claims qrdbsdk.GenericDAO[*deploymentClaim],
 
 // renewClaim extends claim by lease. A claim that is gone, whose lease has
 // passed or that changed after it was read may have gone to another holder. It is
-// not written again, and the error is a deploymentClaimLostError.
+// not written again, and the error is a deploymentClaimLostError. The caller keeps
+// other processes out meanwhile, see certificateManager.renewHeldClaim.
 func renewClaim(ctx context.Context, claims qrdbsdk.GenericDAO[*deploymentClaim], claim *deploymentClaim, lease time.Duration) error {
 	lost := deploymentClaimLostError{Name: claim.Name}
 	stored, err := loadClaim(ctx, claims, claim.Holder)
