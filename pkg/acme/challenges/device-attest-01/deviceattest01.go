@@ -492,6 +492,9 @@ func verifyDICEAttestation(ctx context.Context, attestObj *AttestationObject, ve
 
 // diceClaims is what a verified "dice" attestation established: the
 // firmware stages, when the verified leaf carries a firmware measurement.
+// Their class is endorsed. The digest is stated in a certificate the device's
+// key signed; there is no event log the appraiser replays, and only that makes
+// a stage measured.
 //
 // No path of VerifyRegisteredDevice establishes the key's origin, so none
 // reports key_origin. A raw-key record (verifyRawKeyDevice) shows that the
@@ -511,7 +514,7 @@ func diceClaims(verified *VerifiedAttestation) map[string]claims.Class {
 	established := make(map[string]claims.Class, 1)
 	if verified.Leaf != nil {
 		if info, err := dice.TcbInfoFromCertificate(verified.Leaf); err == nil && len(info.FWIDs) > 0 {
-			established[claimFirmwareStages] = claims.ClassMeasured
+			established[claimFirmwareStages] = claims.ClassEndorsed
 		}
 	}
 	return established
