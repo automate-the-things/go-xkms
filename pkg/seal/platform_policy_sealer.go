@@ -69,9 +69,18 @@ func (p *PlatformPolicySealer) keyAttrs() *types.KeyAttributes {
 }
 
 // Seal seals data under the Platform SRK and the platform policy, keeping
-// only the AAD of opts.
+// only the AAD of opts. The TPM library leaves a plaintext copy of data in the
+// key attributes of the call (SealData). Those attributes are this call's own,
+// so the copy is cleared on every return; the caller's attributes are not
+// touched.
 func (p *PlatformPolicySealer) Seal(ctx context.Context, data []byte, opts *types.SealOptions) (*types.SealedData, error) {
-	sealOpts := &types.SealOptions{KeyAttributes: p.keyAttrs()}
+	attrs := p.keyAttrs()
+	defer func() {
+		if attrs.SealData != nil {
+			attrs.SealData.Clear()
+		}
+	}()
+	sealOpts := &types.SealOptions{KeyAttributes: attrs}
 	if opts != nil {
 		sealOpts.AAD = opts.AAD
 	}
