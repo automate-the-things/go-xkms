@@ -137,7 +137,13 @@ func requireIMXEdgeLockRefusal(t *testing.T, what, out string, err error) {
 	if strings.Contains(out, "panic:") || strings.Contains(out, "goroutine ") {
 		t.Fatalf("%s panicked on a configuration naming imxedgelock\n%s", what, out)
 	}
-	if !strings.Contains(out, "imxedgelock") {
-		t.Fatalf("%s does not name imxedgelock in its refusal\n%s", what, out)
+	// xkmsd also logs the configured default_backend when it loads the file, so
+	// only a line at level ERROR counts.
+	for _, line := range strings.Split(out, "\n") {
+		if strings.Contains(line, `"level":"ERROR"`) && strings.Contains(line, "imxedgelock") {
+			t.Logf("%s: %s", what, line)
+			return
+		}
 	}
+	t.Fatalf("%s logs no error that names imxedgelock\n%s", what, out)
 }
