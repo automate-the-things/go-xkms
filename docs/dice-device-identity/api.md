@@ -99,7 +99,7 @@ and `266: submods`
 ([architecture.md](architecture.md#possession-at-finalize-the-device-signs-a-fixed-template)).
 The order's identifier is `permanent-identifier` / `hex(ueid)`. The ACME
 finalize handler runs `BindCSRKeyIn` and then `VerifyPossessionCSR` for a `dice`
-record (`pkg/acme/server/handlers/device_attest.go:275-310`), with the application
+record (`pkg/acme/server/handlers/device_attest.go:282-317`), with the application
 reference read from the device's registry record in between; any other request
 is `badCSR`, so a `dice` order names one device and nothing else. The UCCS
 extension and every other requested extension stay off the certificate: the
@@ -139,8 +139,8 @@ same `*VerifiedAttestation`, so an injected verifier reports the root type the
 same way.
 
 `ValidateAttestationFormat(name)` answers for the shipped formats alone
-(`deviceattest01.go:524`). An embedder with a format registry of their own asks
-`ValidateAttestationFormatIn(formats, name)` (`deviceattest01.go:534`) with the
+(`deviceattest01.go:564`). An embedder with a format registry of their own asks
+`ValidateAttestationFormatIn(formats, name)` (`deviceattest01.go:574`) with the
 registry given to `NewDeviceAttestVerifier`: the challenge dispatches by that
 registry, so a format reported as supported there is one the server can
 dispatch.
