@@ -473,20 +473,16 @@ func TestVerifyQuantum_ReachesTheToken(t *testing.T) {
 	id, err := b.resolveKeyID(attrs)
 	require.NoError(t, err)
 
-	var handle pkcs11.ObjectHandle
-	require.NoError(t, b.Pool().WithSession(func(session pkcs11.SessionHandle) error {
-		handle = findSingleObject(t, b, session, []*pkcs11.Attribute{
-			pkcs11.NewAttribute(pkcs11.CKA_CLASS, pkcs11.CKO_PUBLIC_KEY),
-			pkcs11.NewAttribute(pkcs11.CKA_ID, id),
-		})
-		return nil
-	}))
+	valueIsPoint(t)
+	value, handle := pointOf(t, b, id)
 
 	public := &pkcs11QuantumPublicKey{
 		pool:      b.Pool(),
 		handle:    handle,
+		label:     string(id),
 		algorithm: "ML-DSA-65",
 		family:    quantumFamilyMLDSA,
+		value:     value,
 	}
 
 	err = verifyQuantum(public, []byte("message"), []byte("signature"))
