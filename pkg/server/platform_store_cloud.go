@@ -28,7 +28,7 @@ import (
 // The two origins of a cloud platform sealer's credential, replaced in tests.
 var (
 	newPlatformInstanceSource = cloudidentity.NewInstanceSource
-	readPlatformPreseal       = (*Server).readPresealed
+	readPlatformPreseal       = (*presealReader).read
 )
 
 // platformSealerSource returns the credential source that setting, the
@@ -44,7 +44,7 @@ func (s *Server) platformSealerSource(id seal.StrategyID, provider cloudidentity
 	case instance:
 		return newPlatformInstanceSource(provider, section)
 	case presealed:
-		return cloudidentity.NewStoreSource(&platformPresealReader{server: s, strategy: string(id)},
+		return cloudidentity.NewStoreSource(&platformPresealReader{store: s.presealReader(), strategy: string(id)},
 			provider, section, "platform/"+string(id)+"-credential")
 	default:
 		return nil, &ErrPlatformStoreStrategyUnavailable{
@@ -56,15 +56,15 @@ func (s *Server) platformSealerSource(id seal.StrategyID, provider cloudidentity
 
 // platformPresealReader reads a cloud platform sealer's credential from the
 // pre-barrier store, which it opens for each read and keeps nothing of
-// (readPresealed).
+// (presealReader).
 type platformPresealReader struct {
-	server   *Server
+	store    *presealReader
 	strategy string
 }
 
 // RetrieveCredentialBuffer implements cloudidentity.CredentialReader.
 func (r *platformPresealReader) RetrieveCredentialBuffer(ctx context.Context, name string) (*secure.Buffer, error) {
-	secret, err := readPlatformPreseal(r.server, ctx, name)
+	secret, err := readPlatformPreseal(r.store, ctx, name)
 	defer secure.Wipe(secret)
 	if err != nil {
 		return nil, &ErrPlatformStoreStrategyUnavailable{

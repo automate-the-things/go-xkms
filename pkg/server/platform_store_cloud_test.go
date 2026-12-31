@@ -72,7 +72,7 @@ func withPlatformSources(t *testing.T, secrets map[string]string) {
 	newPlatformInstanceSource = func(provider cloudidentity.Provider, account string) (cloudidentity.Source, error) {
 		return &platformStaticSource{provider: provider, account: account}, nil
 	}
-	readPlatformPreseal = func(_ *Server, _ context.Context, name string) ([]byte, error) {
+	readPlatformPreseal = func(_ *presealReader, _ context.Context, name string) ([]byte, error) {
 		secret, ok := secrets[name]
 		if !ok {
 			return nil, &preseal.NotFoundError{Name: name}

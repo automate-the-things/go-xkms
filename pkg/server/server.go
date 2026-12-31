@@ -1004,10 +1004,10 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 	// one returned.
 	abortAfterStorage := func(step string) {
 		cancel()
-		s.closePlatformStoreTPM()
 		if closeErr := s.closeQRDBStorage(); closeErr != nil {
 			s.logger.Error("failed to close qrdb storage after start-up failure", "step", step, "error", closeErr)
 		}
+		s.closeHeldTPM()
 	}
 
 	// Initialize platform store. Runs after the node's barrier is unsealed
@@ -4927,6 +4927,12 @@ func (s *Server) shutdown() error {
 
 	// Close all backends
 	for name, ks := range s.backends {
+		if s.heldTPM.holds(ks.KeyProvider()) {
+			// The node still reads its seal credential over this TPM:
+			// closeBackends closes it after the node. The certificate
+			// storage is a view that holds nothing open.
+			continue
+		}
 		s.logger.Info("Closing backend...", "backend", name)
 		if err := ks.Close(); err != nil {
 			s.logger.Error("Error closing backend", slog.Any("error", err), "backend", name)
@@ -4980,16 +4986,18 @@ func (s *Server) closeBackends() {
 		s.logger.Error("Error sealing the backend PIN", slog.Any("error", err))
 	}
 	for name, backend := range s.keyProviders {
+		if s.heldTPM.holds(backend) {
+			continue // closeHeldTPM closes it, after the node
+		}
 		s.logger.Info("Closing key provider...", "key_provider", name)
-		s.heldTPM.release(backend)
 		if err := backend.Close(); err != nil {
 			s.logger.Error("Error closing backend", slog.Any("error", err), "backend", name)
 		}
 	}
-	s.closePlatformStoreTPM()
 	if err := s.closeQRDBStorage(); err != nil {
 		s.logger.Error("Error closing qrdb storage", slog.Any("error", err))
 	}
+	s.closeHeldTPM()
 	// The singleton this server installed serves the backends closed
 	// above: release it, so a failed New or a shutdown leaves no service
 	// pointing at closed backends. A service another module installed is
@@ -5017,6 +5025,24 @@ func (s *Server) closeOwnedAuditLogger() {
 	s.ownedAuditLogger = nil
 }
 
+// closeHeldTPM closes the TPM the platform store or the tpm2 key backend
+// opened, and refuses every later read of the pre-barrier store. It runs after
+// closeQRDBStorage: a cloud node seal reads its credential over that TPM until
+// the node has closed. Idempotent.
+func (s *Server) closeHeldTPM() {
+	for name, backend := range s.keyProviders {
+		if !s.heldTPM.holds(backend) {
+			continue
+		}
+		s.logger.Info("Closing key provider...", "key_provider", name)
+		if err := s.heldTPM.close(backend, backend.Close); err != nil {
+			s.logger.Error("Error closing backend", slog.Any("error", err), "backend", name)
+		}
+	}
+	s.closePlatformStoreTPM()
+	s.heldTPM.refuse()
+}
+
 // closePlatformStoreTPM releases a TPM open made standalone for the platform
 // store's tpm2 seal strategy (see buildTPM2PlatformSealer), when one was
 // opened. It is a no-op when the platform store reused the node-seal flip's
@@ -5028,8 +5054,7 @@ func (s *Server) closePlatformStoreTPM() {
 	}
 	closeFn := s.platformStoreTPMClose
 	s.platformStoreTPMClose = nil
-	s.heldTPM.release(s.platformStoreTPM)
-	if err := closeFn(); err != nil {
+	if err := s.heldTPM.close(s.platformStoreTPM, closeFn); err != nil {
 		s.logger.Warn("platform store: failed to close the standalone TPM open", "error", err)
 	}
 }
