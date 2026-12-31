@@ -140,6 +140,19 @@ func TestEnsureTLSServerCert_AzureVersionAddedMeanwhile(t *testing.T) {
 	}
 }
 
+// TestTLSServerCert_FollowsAzureKeyRotation is
+// TestTLSServerCert_FollowsKeyRotation for a key in Azure Key Vault, where the
+// server looks a key up by its record before it issues for it.
+func TestTLSServerCert_FollowsAzureKeyRotation(t *testing.T) {
+	provider, err := azurekv.NewBackendWithClient(&azurekv.Config{
+		VaultURL: "https://myvault.vault.azure.net/", KeyStorage: storage.New(), CertStorage: storage.New(),
+	}, sharedVault{MockKeyVaultClient: azurekv.NewMockKeyVaultClient()})
+	require.NoError(t, err)
+	backend, err := xkms.New(&xkms.BackendConfig{Backend: provider, CertStorage: storage.New()})
+	require.NoError(t, err)
+	requireFollowsKeyRotation(t, types.StoreAzureKV, backend)
+}
+
 func parsePEMPublicKey(data []byte) (crypto.PublicKey, error) {
 	block, _ := pem.Decode(data)
 	return x509.ParsePKIXPublicKey(block.Bytes)
