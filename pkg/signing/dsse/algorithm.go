@@ -101,7 +101,9 @@ type ecdsaPoint struct {
 func keyAlgorithm(publicKey crypto.PublicKey) (types.KeyAlgorithmString, error) {
 	switch key := publicKey.(type) {
 	case *rsa.PublicKey:
-		if key == nil || key.N == nil || key.N.Sign() <= 0 || key.E < 2 {
+		// The modulus is a product of odd primes, and the exponent has no
+		// factor in common with the even order of its group.
+		if key == nil || key.N == nil || key.N.Sign() <= 0 || key.N.Bit(0) == 0 || key.E < 2 || key.E%2 == 0 {
 			return "", &errs.Detail{Err: ErrUnsupportedKey, Detail: "rsa: malformed public key"}
 		}
 		return types.AlgorithmRSA, nil
