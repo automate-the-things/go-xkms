@@ -102,8 +102,11 @@ step that failed while the TPM and the store were opened, or a
 secret fails closed with `*preseal.RefusedError` (the platform PCRs changed)
 or `*preseal.NotFoundError` (the secret was never sealed).
 
-The cloud KMS node seals (`awskms`, `gcpkms`, `azurekv`) have no verb: they
-authenticate with the provider's ambient credentials.
+The cloud KMS node seals (`awskms`, `gcpkms`, `azurekv`) have no verb. Each
+authenticates as its `credential_source` says: with the machine's own identity
+(`instance`), which stores nothing, or with a credential in the pre-barrier
+store (`preseal`), which a program puts there (see
+[`engineering.md`](engineering.md) §"Cloud seal credential").
 
 ## go-enclave provider
 
