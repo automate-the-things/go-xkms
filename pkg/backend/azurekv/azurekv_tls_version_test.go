@@ -114,6 +114,40 @@ func TestTLSKey_UsedInItsRecordedVersion(t *testing.T) {
 }
 
 // latestPublic returns the public key of the latest version in the vault.
+// TestGet_PublicKeyOfTheRecordedVersion requires Get to return the public key
+// an adopted TLS key signs with, also after another version was added.
+func TestGet_PublicKeyOfTheRecordedVersion(t *testing.T) {
+	b, vault := newTLSVersionBackend(t)
+	size, kty := int32(2048), azkeys.KeyTypeRSA
+	_, err := vault.CreateKey(t.Context(), "server", azkeys.CreateKeyParameters{Kty: &kty, KeySize: &size}, nil)
+	require.NoError(t, err)
+	attrs := rsaAttrs3061(types.KeyTypeTLS)
+	require.NoError(t, b.AdoptKey(t.Context(), attrs))
+	signer, err := b.Signer(t.Context(), attrs)
+	require.NoError(t, err)
+
+	digest := sha256.Sum256([]byte("handshake"))
+	for _, extension := range []types.FSExtension{backend.FSEXT_PUBLIC_PEM, backend.FSEXT_PUBLIC_PKCS1} {
+		before, err := b.Get(attrs, extension)
+		require.NoError(t, err)
+		_, err = vault.RotateKey(t.Context(), "server", nil)
+		require.NoError(t, err)
+		after, err := b.Get(attrs, extension)
+		require.NoError(t, err)
+		require.Equal(t, before, after)
+
+		sig, err := signer.Sign(rand.Reader, digest[:], crypto.SHA256)
+		require.NoError(t, err)
+		public, err := parsePublicKey(after)
+		require.NoError(t, err)
+		require.NoError(t, rsaVerify(t, public, digest[:], sig))
+	}
+
+	require.NoError(t, storage.SaveKey(t.Context(), b.config.KeyStorage, "server", []byte("not a record")))
+	_, err = b.Get(attrs, backend.FSEXT_PUBLIC_PEM)
+	require.ErrorIs(t, err, ErrInvalidKeyID)
+}
+
 func latestPublic(t *testing.T, vault *notFoundVault, name string) crypto.PublicKey {
 	t.Helper()
 	data, err := vault.GetPublicKey(t.Context(), name, "")
@@ -183,6 +217,57 @@ func TestAdoptKey_ChecksTheVersionItRecords(t *testing.T) {
 // TestTLSKey_RecordedVersionUnavailable requires a TLS key whose recorded
 // version cannot be told or is gone to be an error of its own and not a
 // missing key, for which another one would be made.
+// interruptedVault runs between once, after an adopter has looked the key up
+// and before it reads the public key of the version it found.
+type interruptedVault struct {
+	*MockKeyVaultClient
+	between func()
+}
+
+func (v *interruptedVault) GetPublicKey(ctx context.Context, name, version string) ([]byte, error) {
+	if between := v.between; between != nil {
+		v.between = nil
+		between()
+	}
+	return v.MockKeyVaultClient.GetPublicKey(ctx, name, version)
+}
+
+// TestAdoptKey_FirstRecordStands requires two nodes that adopt a key at the
+// same time, with a rotation between their lookups, to end up with the
+// version of the one that wrote its record first.
+func TestAdoptKey_FirstRecordStands(t *testing.T) {
+	vault := &interruptedVault{MockKeyVaultClient: NewMockKeyVaultClient()}
+	size, kty := int32(2048), azkeys.KeyTypeRSA
+	_, err := vault.CreateKey(t.Context(), "server", azkeys.CreateKeyParameters{Kty: &kty, KeySize: &size}, nil)
+	require.NoError(t, err)
+	records := storage.New()
+	node := func() *Backend {
+		b, err := NewBackendWithClient(&Config{
+			VaultURL: "https://test-vault.vault.azure.net/", KeyStorage: records, CertStorage: storage.New(),
+		}, vault)
+		require.NoError(t, err)
+		return b
+	}
+	slow, fast := node(), node()
+	attrs := rsaAttrs3061(types.KeyTypeTLS)
+
+	var installed crypto.PublicKey
+	vault.between = func() {
+		_, err := vault.RotateKey(t.Context(), "server", nil)
+		require.NoError(t, err)
+		require.NoError(t, fast.AdoptKey(t.Context(), attrs))
+		installed = signerPublic(t, fast, attrs)
+	}
+	require.NoError(t, slow.AdoptKey(t.Context(), attrs))
+
+	require.NotNil(t, installed)
+	require.Equal(t, installed, signerPublic(t, slow, attrs))
+	require.Equal(t, installed, signerPublic(t, fast, attrs))
+	version, err := slow.recordedVersion(t.Context(), attrs)
+	require.NoError(t, err)
+	require.Equal(t, "2", version)
+}
+
 func TestTLSKey_RecordedVersionUnavailable(t *testing.T) {
 	attrs := rsaAttrs3061(types.KeyTypeTLS)
 	for name, tc := range map[string]struct {

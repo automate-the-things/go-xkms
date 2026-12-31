@@ -164,7 +164,12 @@ letters, digits, `/`, `_` and `-`, so neither the root's `cn` nor
 deployment take over both keys. Without it, the server does not start when AWS
 KMS already has the TLS server key, and the error names the key and the setting.
 The server needs the `kms:CreateAlias` permission: it does not start with a TLS
-key that has no alias. The server binary needs the `awskms` build tag.
+key that has no alias. It also needs `kms:ScheduleKeyDeletion`, to delete a key
+that got no alias. Without that permission the start fails with the ID of the
+key left behind. The next time the server makes the TLS key it first tries the
+deletion again, and makes no other key until it succeeds. If the data directory
+is wiped in between, or the server takes over another key, delete the key
+yourself. The server binary needs the `awskms` build tag.
 
 ```yaml
 ca:
@@ -194,6 +199,15 @@ backends:
 **A TLS key in Azure Key Vault.** The server keeps using the version of its TLS
 key that it made, took over or imported. A version that the vault's rotation
 policy or somebody else adds is not used. Rotate the key through the server.
+
+**Rotating the TLS key.** With any key store, a rotation through the server
+makes a new key, `<tls.server_cn>--v2` at the first rotation. A running server
+keeps its certificate and the old key. At its next start it issues a certificate
+for the new key and uses that one. Restart every node after a rotation, and
+disable or retire the old version only then. In a cluster whose CA key is in the
+replicated key store, a rotation does not change the TLS key. The number of the
+current version is in the data directory: after a wipe the server starts again
+with the key named `<tls.server_cn>`.
 
 **An offline root.** The server has the root's certificate and never its key.
 The issuing CA below it is new after each wipe and waits for your signature.
