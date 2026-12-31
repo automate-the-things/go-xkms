@@ -646,6 +646,38 @@ func TestSignerStore_GetSignature(t *testing.T) {
 		assert.Equal(t, wantSignature, gotSignature)
 	})
 
+	t.Run("a record is read under its own digest format only", func(t *testing.T) {
+		attrs := &types.KeyAttributes{CN: "format-key"}
+		verify := &types.VerifyOpts{KeyAttributes: attrs, BlobCN: "blob"}
+		digest := []byte("a digest")
+
+		// Each save replaces the record of the other format.
+		for _, format := range []string{"", "checksum-v1", ""} {
+			opts := &SignerOpts{KeyAttributes: attrs, BlobCN: "blob", DigestFormat: format}
+			require.NoError(t, store.SaveSignature(opts, []byte("a signature"), digest))
+			for _, asked := range []string{"", "checksum-v1"} {
+				got, err := store.ChecksumFormat(verify, asked)
+				if asked == format {
+					require.NoError(t, err)
+					assert.Equal(t, digest, got)
+					continue
+				}
+				var mismatch *ErrSignatureFormat
+				require.ErrorAs(t, err, &mismatch)
+				assert.Equal(t, ErrSignatureFormat{Key: "format-key.blob.sig", Want: asked, Actual: format}, *mismatch)
+				assert.ErrorIs(t, err, types.ErrIntegrityCheckFailed)
+				assert.Contains(t, err.Error(), "digest format")
+			}
+			_, err := store.Checksum(verify)
+			assert.Equal(t, format == "", err == nil, "Checksum reads a plain digest only")
+			got, _, err := store.GetSignature(opts)
+			require.NoError(t, err)
+			assert.Equal(t, digest, got)
+		}
+		_, err := (&SignerStore{}).ChecksumFormat(verify, "")
+		assert.Equal(t, ErrSignerStoreNotInitialized, err)
+	})
+
 	t.Run("no record returns ErrSignatureNotFound", func(t *testing.T) {
 		opts := &SignerOpts{
 			KeyAttributes: &types.KeyAttributes{CN: "never-signed"},

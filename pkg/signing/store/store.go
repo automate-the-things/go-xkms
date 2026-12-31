@@ -208,6 +208,7 @@ func signatureKey(cn, blobCN string) string {
 }
 
 // SaveSignature stores a signature and digest for auditing/verification purposes.
+// It replaces the whole record of the same key and blob CN, its format included.
 func (s *SignerStore) SaveSignature(opts *SignerOpts, signature, digest []byte) error {
 	if opts == nil || opts.KeyAttributes == nil {
 		return ErrInvalidSignerOpts
@@ -223,8 +224,9 @@ func (s *SignerStore) SaveSignature(opts *SignerOpts, signature, digest []byte) 
 	data := fmt.Sprintf("digest=%x\nsignature=%x\n", digest, signature)
 
 	entry := &SignatureEntry{
-		Key:  key,
-		Data: data,
+		Key:    key,
+		Data:   data,
+		Format: opts.DigestFormat,
 	}
 
 	if err := s.sigDAO.Save(context.Background(), entry); err != nil {
@@ -249,42 +251,63 @@ func (s *SignerStore) GetSignature(opts *SignerOpts) (digest, signature []byte, 
 		return nil, nil, ErrSignerStoreNotInitialized
 	}
 
+	digest, signature, _, err = s.readSignature(opts)
+	return digest, signature, err
+}
+
+// readSignature is GetSignature with the format of the digest.
+func (s *SignerStore) readSignature(opts *SignerOpts) (digest, signature []byte, format string, err error) {
 	key := signatureKey(opts.KeyAttributes.CN, opts.BlobCN)
 	entry, getErr := s.sigDAO.GetByNaturalKey(context.Background(), key)
 	if getErr != nil {
 		if qrdbsdk.IsDAONotFound(getErr) {
-			return nil, nil, &ErrSignatureNotFound{Key: key}
+			return nil, nil, "", &ErrSignatureNotFound{Key: key}
 		}
-		return nil, nil, &ErrSignatureGet{Key: key, Cause: getErr}
+		return nil, nil, "", &ErrSignatureGet{Key: key, Cause: getErr}
 	}
 
 	digest, signature, parseErr := parseSignatureData(entry.Data)
 	if parseErr != nil {
-		return nil, nil, &ErrSignatureParse{Key: key, Cause: parseErr}
+		return nil, nil, "", &ErrSignatureParse{Key: key, Cause: parseErr}
 	}
 
 	if s.logger != nil {
 		s.logger.Debug("read signature", slog.String("key", key))
 	}
 
-	return digest, signature, nil
+	return digest, signature, entry.Format, nil
 }
 
 // Checksum implements types.ChecksumProvider. It retrieves the digest
 // persisted for opts.KeyAttributes.CN and opts.BlobCN, so a SignerStore can
 // serve as the checksum source for a types.SimpleVerifier performing
-// IntegrityCheck.
+// IntegrityCheck. A record with a digest format is refused with
+// ErrSignatureFormat: its digest is not one to compare.
 func (s *SignerStore) Checksum(opts *types.VerifyOpts) ([]byte, error) {
+	return s.ChecksumFormat(opts, "")
+}
+
+// ChecksumFormat is Checksum for a record saved with format as its
+// SignerOpts.DigestFormat. A record of another format, or of none, is refused
+// with ErrSignatureFormat, whatever bytes its digest holds.
+func (s *SignerStore) ChecksumFormat(opts *types.VerifyOpts, format string) ([]byte, error) {
 	if opts == nil || opts.KeyAttributes == nil {
 		return nil, ErrInvalidSignerOpts
 	}
 
-	digest, _, err := s.GetSignature(&SignerOpts{
+	if s.sigDAO == nil {
+		return nil, ErrSignerStoreNotInitialized
+	}
+
+	digest, _, recorded, err := s.readSignature(&SignerOpts{
 		KeyAttributes: opts.KeyAttributes,
 		BlobCN:        opts.BlobCN,
 	})
 	if err != nil {
 		return nil, err
+	}
+	if recorded != format {
+		return nil, &ErrSignatureFormat{Key: signatureKey(opts.KeyAttributes.CN, opts.BlobCN), Want: format, Actual: recorded}
 	}
 
 	return digest, nil

@@ -49,9 +49,10 @@ package-level operation in this file.
 `Sign` computes the digest exactly as before (SHA-256 default, or the raw
 message for Ed25519), then, only when `opts.BlobCN != ""`, calls
 `b.SignerStore().SaveSignature`. An ML-DSA key signs the message itself, and
-its record holds the tag `mldsa-blob-sha256-v1:` followed by the SHA-256 digest
-of the message. A record without the tag is of an earlier format and fails the
-integrity check with `types.ErrIntegrityCheckFailed`. A `SaveSignature` failure is returned as-is
+its record holds the SHA-256 digest of the message and, in a field of its own,
+the format `mldsa-blob-sha256-v1` (`SignerOpts.DigestFormat`). A record without
+the format is an earlier one, whose digest is the message itself; it fails the
+integrity check with `types.ErrIntegrityCheckFailed`, whatever bytes it holds. A `SaveSignature` failure is returned as-is
 (a typed error from `pkg/signing/store`); the signature already produced is
 discarded rather than returned as if persistence had never been requested.
 
@@ -126,6 +127,12 @@ format is written, so the two operations cannot drift on it. That key is the
 IDs are `qrdbsdk.NewCryptoFieldHashGenerator` hashes of those fields, and
 every read goes through `GetByNaturalKey`. The record is
 `"digest=%x\nsignature=%x\n"`; `parseSignatureData` is its only reader.
+`SignatureEntry.Format` holds `SignerOpts.DigestFormat` beside it. `Checksum`
+reads a record without a format only, and `SignerStore.ChecksumFormat(opts,
+format)` one of that format only; both refuse another with
+`*store.ErrSignatureFormat`. A save replaces the whole record, its format
+included. `tenantScopedSignerStore` has the same method. A checksum provider
+without it confirms no ML-DSA blob.
 `KeyAttributes.TenantID` plays no part in this key: `pkg/signing/store` is
 not itself multi-tenant-aware (see `tenantScopedSignerStore` above for where
 that is handled).
@@ -173,6 +180,7 @@ All new errors are typed values, `errors.Is`/`errors.As`-compatible:
 | `ErrSignerNotFound` | `pkg/signing/store` | No signer for this `CN` |
 | `ErrSignatureGet` | `pkg/signing/store` | The DAO read failed |
 | `ErrSignatureParse` | `pkg/signing/store` | A persisted record's `digest=`/`signature=` fields did not hex-decode, wraps `ErrMalformedSignatureData` |
+| `ErrSignatureFormat` | `pkg/signing/store` | The record's digest has another format than the one asked for, wraps `types.ErrIntegrityCheckFailed` |
 | `ErrSignatureSave` | `pkg/signing/store` | The DAO write failed |
 
 ## Configuration
