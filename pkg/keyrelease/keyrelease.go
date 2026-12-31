@@ -604,7 +604,7 @@ func (r *Releaser) judge(req Request, now time.Time) (decision, error) {
 
 	// 4. The evidence format is a release-target class of this build.
 	class, ok := r.registry.Class(a.Format())
-	if !ok {
+	if !ok || slices.Contains(notReleaseTargets, class) {
 		return decision{}, refuse(ErrReleaseClassUnsupported, string(a.Format()))
 	}
 
@@ -896,3 +896,10 @@ func seal(d decision, keyID, resultID string, material []byte) (*Release, error)
 		Ciphertext: ct,
 	}, nil
 }
+
+// notReleaseTargets are the platform classes no key is released to, whatever
+// a release condition lists: evidence of a format registered under one of
+// them enrols and is appraised, and is refused here
+// (docs/attested-key-release/engineering.md section 2). A dice or trustzone
+// device and an Android keystore key report no launch log to release by.
+var notReleaseTargets = []string{"dice", "trustzone", "android-keystore"}

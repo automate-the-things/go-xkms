@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log/slog"
 	"reflect"
+	"sync"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/audit"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
@@ -34,7 +35,7 @@ var errEvidenceWaiverContended = errors.New("admin: the endorse-01 evidence waiv
 // trail is disabled, every change of the setting is refused; the other tenant
 // settings are not affected.
 func (s *TenantAwareAdminService) SetEvidenceWaiverControl(gate *PermissionGate, trail audit.AuditLogger) {
-	s.waiverControl.Store(&evidenceWaiverControl{gate: gate, trail: trail})
+	s.waiverControl.Store(&evidenceWaiverControl{gate: gate, trail: trail, writing: &sync.Mutex{}})
 }
 
 // evidenceWaiverControl is what SetEvidenceWaiverControl wires. The zero value
@@ -42,6 +43,10 @@ func (s *TenantAwareAdminService) SetEvidenceWaiverControl(gate *PermissionGate,
 type evidenceWaiverControl struct {
 	gate  *PermissionGate
 	trail audit.AuditLogger
+
+	// writing holds one record's write and flush together: the trail answers
+	// a lost event to whoever flushes next, which must be who wrote it.
+	writing *sync.Mutex
 }
 
 // audited reports whether there is a trail that keeps what it is given. A nil
@@ -70,7 +75,8 @@ type evidenceWaiverChange struct {
 	// old is the stored value the request was judged against.
 	old bool
 
-	// recorded is set once the change is in the audit trail.
+	// recorded is set once the audit trail took the change: a record of it
+	// is, or may be, in the log.
 	recorded bool
 }
 
@@ -132,8 +138,8 @@ func (c *evidenceWaiverChange) permitStored(ctx context.Context) error {
 }
 
 // record permits the change from the value it was judged against and puts it
-// in the audit trail, before anything is stored. A change that cannot be
-// audited is not made.
+// in the audit trail, on disk, before anything is stored. A change that cannot
+// be audited is not made.
 func (c *evidenceWaiverChange) record(ctx context.Context) error {
 	if err := c.permit(ctx, c.old); err != nil {
 		return err
@@ -142,9 +148,9 @@ func (c *evidenceWaiverChange) record(ctx context.Context) error {
 		return nil
 	}
 	if err := c.log(ctx, c.old, nil); err != nil {
+		c.notStored(ctx, err)
 		return err
 	}
-	c.recorded = true
 	return nil
 }
 
@@ -171,6 +177,7 @@ func (c *evidenceWaiverChange) notStored(ctx context.Context, cause error) {
 	}
 }
 
+// log writes the change to the audit trail and returns once it is on disk.
 func (c *evidenceWaiverChange) log(ctx context.Context, old bool, cause error) error {
 	details := map[string]interface{}{
 		"tenant":    c.tenantID,
@@ -187,7 +194,13 @@ func (c *evidenceWaiverChange) log(ctx context.Context, old bool, cause error) e
 	if identity := auth.GetIdentity(ctx); identity != nil {
 		actor += identity.Subject
 	}
-	return audit.HandleWriteFailure(c.service.logger, audit.EventEvidenceWaiverChanged,
-		c.control.trail.LogWithContext(ctx, audit.EventEvidenceWaiverChanged,
-			actor, "tenant:"+c.tenantID, "waive_evidence", result, details))
+	c.control.writing.Lock()
+	defer c.control.writing.Unlock()
+	err := c.control.trail.LogWithContext(ctx, audit.EventEvidenceWaiverChanged,
+		actor, "tenant:"+c.tenantID, "waive_evidence", result, details)
+	if err == nil {
+		c.recorded = true
+		err = c.control.trail.Flush()
+	}
+	return audit.HandleWriteFailure(c.service.logger, audit.EventEvidenceWaiverChanged, err)
 }
