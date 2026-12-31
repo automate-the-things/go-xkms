@@ -482,7 +482,7 @@ func (s *RestService) ChallengeHandler(w http.ResponseWriter, r *http.Request) {
 				challenge.Status = common.StatusInvalid
 				challenge.Error = challengeProblem(verifyErr)
 			} else {
-				recordEndorseEvidence(challenge, endorseEvidence)
+				recordEndorseEvidence(challenge, endorseEvidence, endorseBinding)
 				validationSuccessful = true
 			}
 
@@ -565,7 +565,7 @@ func (s *RestService) ChallengeHandler(w http.ResponseWriter, r *http.Request) {
 				"challenge:"+strconv.FormatUint(challenge.ID, 10),
 				"validate",
 				audit.ResultSuccess,
-				endorseAuditDetails(challenge.Type, endorseEvidence),
+				endorseAuditDetails(challenge.Type, endorseEvidence, endorseBinding),
 			)); auditErr != nil {
 				validationSuccessful = false
 				challenge.Status = common.StatusInvalid

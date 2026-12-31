@@ -149,7 +149,9 @@ func TestEndorse_OptOutIsNeverRecordedAsHardwareRooted(t *testing.T) {
 		assert.Equal(t, "not required", challenge["hardware_evidence"])
 		assert.Equal(t, "not required", certificate["hardware_evidence"])
 		assert.NotContains(t, certificate, "evidence_format")
-		assert.NotContains(t, certificate, "factory_record")
+		assert.NotContains(t, certificate, "evidence_policy")
+		assert.Equal(t, "endorse-kid", challenge["factory_record"])
+		assert.Equal(t, "endorse-kid", certificate["factory_record"])
 	})
 
 	// The policy and the outcome are told apart: a tenant that waives the
