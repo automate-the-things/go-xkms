@@ -330,8 +330,9 @@ func newWorldIn(t *testing.T, tenant string) *world {
 	w.vtpmAK = &appraisaltest.AttestationKey{Key: vtpmAKKey, Certificate: akCert(t, w.akCA, &vtpmAKKey.PublicKey, vtpmEK, true)}
 
 	w.record = appraisal.AttestationResult{
-		ID:       "host-appraisal-1",
-		Verified: true,
+		ID:            "host-appraisal-1",
+		FormatVersion: appraisal.ResultFormatVersion,
+		Verified:      true,
 		Checks: passing(appraisal.AppraisalCheckAKCertificate, appraisal.AppraisalCheckQuote,
 			appraisal.AppraisalCheckEventLog, appraisal.AppraisalCheckBaseline),
 		ReferenceValues: "host-golden",
