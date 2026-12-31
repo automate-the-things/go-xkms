@@ -19,11 +19,15 @@ import (
 	"bytes"
 	"crypto"
 	"crypto/sha256"
+	"crypto/x509"
+	"encoding/binary"
 	"errors"
 	"io"
 	"log/slog"
+	"strings"
 	"testing"
 
+	gotpm "github.com/google/go-tpm/tpm2"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
 	"github.com/jeremyhahn/go-xkms/pkg/tpm2"
 	"github.com/jeremyhahn/go-xkms/pkg/tpm2/store"
@@ -168,5 +172,133 @@ func extendReadEvidence(t *testing.T, tpm tpm2.TrustedPlatformModule) {
 	ev.Values[14] = make([]byte, 32)
 	if _, err := evidence.VerifyQuote(in); !errors.Is(err, evidence.ErrForged) {
 		t.Fatalf("VerifyQuote with another value = %v, want ErrForged", err)
+	}
+}
+
+// hidingTPM disables a hierarchy after the quote, before the certificate is
+// looked up.
+type hidingTPM struct {
+	tpm2.TrustedPlatformModule
+	hide func()
+}
+
+func (h *hidingTPM) IAKCertificate() (*x509.Certificate, error) {
+	h.hide()
+	return h.TrustedPlatformModule.IAKCertificate()
+}
+
+// TestTPMSimulator_HiddenCertificateRefusesEvidence proves evidence is refused,
+// and none is returned without its certificate, while the TPM hides the NV
+// index that holds the certificate. shEnable hides the persistent attestation
+// key too, so the hierarchy is disabled between the quote and the lookup.
+func TestTPMSimulator_HiddenCertificateRefusesEvidence(t *testing.T) {
+	const certHandle = 0x01C90110
+	for name, tc := range map[string]struct {
+		enable    gotpm.TPMHandle
+		provision func(*testing.T, tpm2.TrustedPlatformModule, *x509.Certificate)
+	}{
+		"shEnable": {gotpm.TPMRHOwner, func(t *testing.T, tpm tpm2.TrustedPlatformModule, cert *x509.Certificate) {
+			t.Helper()
+			if err := tpm.ProvisionIAKCert(nil, cert); err != nil {
+				t.Fatalf("ProvisionIAKCert: %v", err)
+			}
+		}},
+		"phEnableNV": {gotpm.TPMRHPlatformNV, func(t *testing.T, tpm tpm2.TrustedPlatformModule, cert *x509.Certificate) {
+			t.Helper()
+			definePlatformCert(t, tpm, certHandle, cert.Raw)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tpm := openSimulatorTPM(t, certHandle)
+			iak, err := tpm.IAK()
+			if err != nil {
+				t.Fatalf("IAK: %v", err)
+			}
+			cert := certify(t, iak)
+			tc.provision(t, tpm, cert)
+
+			device := &hidingTPM{TrustedPlatformModule: tpm, hide: func() { hierarchyControl(t, tpm, tc.enable, false) }}
+			backend, err := NewTPMBackend(TPMConfig{Device: device, PCR: 14})
+			if err != nil {
+				t.Fatalf("NewTPMBackend: %v", err)
+			}
+			reg, err := backend.Open(t.Context())
+			if err != nil {
+				t.Fatalf("Open: %v", err)
+			}
+			nonce := bytes.Repeat([]byte{0x5a}, 32)
+			ev, err := reg.Evidence(t.Context(), nonce)
+			hierarchyControl(t, tpm, tc.enable, true)
+			if !errors.Is(err, ErrDevice) || errors.Is(err, tpm2.ErrIAKCertNotFound) || ev != nil {
+				t.Fatalf("Evidence over a hidden certificate = %v, %v, want none and ErrDevice", ev, err)
+			}
+			if !strings.Contains(err.Error(), ": "+name+" CLEAR") {
+				t.Fatalf("Evidence = %v, want it to name %s", err, name)
+			}
+
+			device.hide = func() {}
+			ev, err = reg.Evidence(t.Context(), nonce)
+			if err != nil {
+				t.Fatalf("Evidence with the hierarchy enabled: %v", err)
+			}
+			if len(ev.Certificates) != 1 || !bytes.Equal(ev.Certificates[0], cert.Raw) {
+				t.Fatalf("Certificates = %x, want the attestation key's", ev.Certificates)
+			}
+		})
+	}
+}
+
+// definePlatformCert writes a certificate to an NV index the platform creates.
+func definePlatformCert(t *testing.T, tpm tpm2.TrustedPlatformModule, index gotpm.TPMHandle, der []byte) {
+	t.Helper()
+	platform := gotpm.AuthHandle{Handle: gotpm.TPMRHPlatform, Auth: gotpm.PasswordAuth(nil)}
+	if _, err := (gotpm.NVDefineSpace{
+		AuthHandle: platform,
+		PublicInfo: gotpm.New2B(gotpm.TPMSNVPublic{
+			NVIndex: index,
+			NameAlg: gotpm.TPMAlgSHA256,
+			Attributes: gotpm.TPMANV{
+				PPWrite: true, PPRead: true, AuthRead: true, NoDA: true, PlatformCreate: true,
+				NT: gotpm.TPMNTOrdinary,
+			},
+			DataSize: uint16(len(der)),
+		}),
+	}).Execute(tpm.Transport()); err != nil {
+		t.Fatalf("TPM2_NV_DefineSpace: %v", err)
+	}
+	for offset := 0; offset < len(der); offset += 512 {
+		pub, err := gotpm.NVReadPublic{NVIndex: index}.Execute(tpm.Transport()) // the first write changes the Name
+		if err != nil {
+			t.Fatalf("TPM2_NV_ReadPublic: %v", err)
+		}
+		if _, err := (gotpm.NVWrite{
+			AuthHandle: platform,
+			NVIndex:    gotpm.NamedHandle{Handle: index, Name: pub.NVName},
+			Data:       gotpm.TPM2BMaxNVBuffer{Buffer: der[offset:min(offset+512, len(der))]},
+			Offset:     uint16(offset),
+		}).Execute(tpm.Transport()); err != nil {
+			t.Fatalf("TPM2_NV_Write: %v", err)
+		}
+	}
+}
+
+// hierarchyControl sends TPM2_HierarchyControl, which go-tpm does not have,
+// under the platform's empty authValue (TCG Part 3 §24.2.2).
+func hierarchyControl(t *testing.T, tpm tpm2.TrustedPlatformModule, enable gotpm.TPMHandle, on bool) {
+	t.Helper()
+	cmd := binary.BigEndian.AppendUint16(nil, uint16(gotpm.TPMSTSessions))
+	// The size, the command, its handle, and a password session of 9 bytes.
+	for _, v := range []uint32{32, uint32(gotpm.TPMCCHierarchyControl), uint32(gotpm.TPMRHPlatform), 9, uint32(gotpm.TPMRSPW)} {
+		cmd = binary.BigEndian.AppendUint32(cmd, v)
+	}
+	cmd = append(cmd, 0, 0, 0, 0, 0)
+	cmd = binary.BigEndian.AppendUint32(cmd, uint32(enable))
+	state := byte(0)
+	if on {
+		state = 1
+	}
+	rsp, err := tpm.Transport().Send(append(cmd, state))
+	if err != nil || len(rsp) < 10 || binary.BigEndian.Uint32(rsp[6:]) != 0 {
+		t.Fatalf("TPM2_HierarchyControl = %x, %v", rsp, err)
 	}
 }

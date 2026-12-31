@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"strings"
 
 	"github.com/google/go-tpm/tpm2"
 	"github.com/google/go-tpm/tpm2/transport"
@@ -1277,8 +1278,9 @@ func (tpm *TPM2) writeCertData(pub *tpm2.TPMSNVPublic, certDER []byte, authorize
 // empty auth only for an index without TPMA_NV_AUTHREAD.
 //
 // An index that is not defined is errCertIndexUndefined, with the TPM's
-// response as its cause. Only the read of the public area says so: the same
-// response to a later command is that command's failure.
+// response as its cause. Only the read of the public area says so, and only
+// while no hierarchy that could hide the index is disabled (certIndexNotFound):
+// the same response to a later command is that command's failure.
 func (tpm *TPM2) readCertFromNVRAM(nvIndex tpm2.TPMHandle) ([]byte, error) {
 	tpm.logger.Debug("reading certificate from NV index",
 		slog.String("nv_index", fmt.Sprintf("0x%08X", nvIndex)))
@@ -1288,7 +1290,7 @@ func (tpm *TPM2) readCertFromNVRAM(nvIndex tpm2.TPMHandle) ([]byte, error) {
 		NVIndex: nvIndex,
 	}.Execute(tpm.transport)
 	if errors.Is(err, tpmRCHandle) {
-		return nil, &errs.Joined{Lead: errCertIndexUndefined, Cause: err}
+		return nil, tpm.certIndexNotFound(err)
 	}
 	if err != nil {
 		return nil, err
@@ -1334,6 +1336,68 @@ func (tpm *TPM2) readCertFromNVRAM(nvIndex tpm2.TPMHandle) ([]byte, error) {
 	}
 
 	return result, nil
+}
+
+// TPMA_STARTUP_CLEAR bits that decide whether an NV index is visible (TCG
+// Part 2 §8.7).
+const (
+	startupClearSHEnable   uint32 = 1 << 1
+	startupClearPHEnableNV uint32 = 1 << 3
+)
+
+// certIndexNotFound says what TPM_RC_HANDLE, the TPM's response to
+// TPM2_NV_ReadPublic of a certificate index, means. The TPM gives it for an
+// index that does not exist and for one whose hierarchy is disabled (TCG
+// Part 3 §5.4). TPM2_HierarchyControl disables an index the owner created with
+// shEnable and one the platform created with phEnableNV (TCG Part 3 §24.2.1);
+// phEnable and ehEnable hide no index. The response does not say who created
+// the index, so it is errCertIndexUndefined only when both are SET, and
+// errCertIndexHidden, naming those that are CLEAR, otherwise. When they cannot
+// be read, that failure is returned.
+func (tpm *TPM2) certIndexNotFound(response error) error {
+	enables, err := startupClear(tpm.transport)
+	if err != nil {
+		return &errs.Joined{Lead: errCertIndexEnables, Cause: err}
+	}
+	var disabled []string
+	if enables&startupClearSHEnable == 0 {
+		disabled = append(disabled, "shEnable")
+	}
+	if enables&startupClearPHEnableNV == 0 {
+		disabled = append(disabled, "phEnableNV")
+	}
+	if len(disabled) > 0 {
+		return &errs.Joined{
+			Lead:   errCertIndexHidden,
+			Detail: strings.Join(disabled, " and ") + " CLEAR",
+			Cause:  response,
+		}
+	}
+	return &errs.Joined{Lead: errCertIndexUndefined, Cause: response}
+}
+
+// startupClear reads TPM_PT_STARTUP_CLEAR, the TPMA_STARTUP_CLEAR bits. A TPM
+// without the property answers with the next one it has, or with none (TCG
+// Part 3 §30.2.1): that is errStartupClearMissing.
+func startupClear(t transport.TPM) (uint32, error) {
+	rsp, err := tpm2.GetCapability{
+		Capability:    tpm2.TPMCapTPMProperties,
+		Property:      uint32(tpm2.TPMPTStartupClear),
+		PropertyCount: 1,
+	}.Execute(t)
+	if err != nil {
+		return 0, err
+	}
+	props, err := rsp.CapabilityData.Data.TPMProperties()
+	if err != nil {
+		return 0, err
+	}
+	for _, p := range props.TPMProperty {
+		if p.Property == tpm2.TPMPTStartupClear {
+			return p.Value, nil
+		}
+	}
+	return 0, errStartupClearMissing
 }
 
 // deleteCertFromNVRAM undefines an NV index from TPM NVRAM.
