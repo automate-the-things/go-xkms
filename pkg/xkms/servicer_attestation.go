@@ -36,11 +36,18 @@ func (s *XKMSService) SetAttestationAppraiser(a *appraisal.Appraiser) { s.apprai
 func (s *XKMSService) AttestationAppraiser() *appraisal.Appraiser { return s.appraiser.load() }
 
 // attestationAppraiser returns the wired Appraiser and the caller's tenant,
-// or ErrNotConfigured when no Appraiser is wired.
+// or ErrNotConfigured when no Appraiser is wired. A service with a policy
+// store, one that failed to open included, judges reference values by its own
+// policies however the Appraiser was composed.
 func (s *XKMSService) attestationAppraiser(ctx context.Context) (*appraisal.Appraiser, string, error) {
 	appraiser := s.appraiser.load()
 	if appraiser == nil {
 		return nil, "", ErrNotConfigured
+	}
+	if store, err := s.cryptoPolicyState(); err != nil || store != nil {
+		judging := *appraiser
+		appraisal.WithSignaturePolicies(s.SignaturePolicies)(&judging)
+		appraiser = &judging
 	}
 	return appraiser, callerTenant(ctx), nil
 }

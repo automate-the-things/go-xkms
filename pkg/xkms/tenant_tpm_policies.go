@@ -21,6 +21,8 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	tpmpolicy "github.com/jeremyhahn/go-xkms/pkg/tpm2/policy"
 )
 
@@ -65,6 +67,10 @@ func ParseTPMObjectKind(kind string) (tpmpolicy.ObjectKind, error) {
 type TenantTPMPolicies struct {
 	svc    *tpmpolicy.Service
 	tenant string
+	// policies reads the cryptographic agility policies that judge the
+	// signature of reference values. Nil applies none: a process that owns
+	// its TPM has no policy store.
+	policies appraisal.SignaturePolicySource
 }
 
 // NewTenantTPMPolicies returns the TPM policy operations of tenant ("" is
@@ -128,7 +134,13 @@ func (t *TenantTPMPolicies) TPMPolicyUpdate(ctx context.Context, req *transport.
 	case req.Branch == "" || len(req.ReferenceValues) == 0:
 		return nil, ErrTPMPolicyBranchUpdate
 	default:
-		p, err = t.svc.UpdateBranch(ctx, t.tenant, req.Name, req.Branch, req.ReferenceValues)
+		var operator, tenantPolicy *cryptoagility.Policy
+		if t.policies != nil {
+			if operator, tenantPolicy, err = t.policies(ctx, t.tenant); err != nil {
+				return nil, err
+			}
+		}
+		p, err = t.svc.UpdateBranch(ctx, t.tenant, req.Name, req.Branch, req.ReferenceValues, operator, tenantPolicy)
 	}
 	if err != nil {
 		return nil, err

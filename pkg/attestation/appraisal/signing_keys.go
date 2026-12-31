@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/validation"
 )
 
@@ -225,6 +226,20 @@ func WithSigningKeySource(source SigningKeySource) Option {
 	return func(a *Appraiser) { a.signingKeys = source }
 }
 
+// SignaturePolicySource returns the cryptographic agility policies that apply
+// now to one tenant: the operator's and the tenant's own. A nil policy limits
+// nothing. An error means a policy could not be read, and refuses the
+// verification it was read for.
+type SignaturePolicySource func(ctx context.Context, tenant string) (operator, tenantPolicy *cryptoagility.Policy, err error)
+
+// WithSignaturePolicies sets the policies the signature of every reference
+// value is judged by (cryptoagility.UseReferenceValue), read at each
+// verification: when a CoRIM is stored and each time a stored one is used.
+// Without a source, and with a nil one, no policy is applied.
+func WithSignaturePolicies(source SignaturePolicySource) Option {
+	return func(a *Appraiser) { a.signaturePolicies = source }
+}
+
 // RepositorySigningKey resolves the key that signs one of the tenant's
 // repositories and returns it with its public half.
 func (a *Appraiser) RepositorySigningKey(ctx context.Context, tenant, repository string) (*SigningKeyResolution, crypto.PublicKey, error) {
@@ -264,14 +279,15 @@ func (k *TenantSigningKeys) SigningKey(ctx context.Context, repository string) (
 }
 
 // verifyRepositoryCoRIM verifies a repository's signed CoRIM under the
-// repository's signing key alone. A CoRIM no other key may sign is refused
+// repository's signing key alone, with the time and policies of opts. A CoRIM no other key may sign is refused
 // with a *SignerRefusedError, as the Cause of a *ReferenceValuesRejectedError.
-func (a *Appraiser) verifyRepositoryCoRIM(ctx context.Context, tenant, repository string, signed []byte) (*refvalue.Manifest, error) {
+func (a *Appraiser) verifyRepositoryCoRIM(ctx context.Context, tenant, repository string, signed []byte, opts refvalue.VerifyOptions) (*refvalue.Manifest, error) {
 	resolution, key, err := a.RepositorySigningKey(ctx, tenant, repository)
 	if err != nil {
 		return nil, err
 	}
-	manifest, err := refvalue.VerifySigned(signed, refvalue.VerifyOptions{PublicKey: key, Now: a.now()})
+	opts.PublicKey = key
+	manifest, err := refvalue.VerifySigned(signed, opts)
 	if err != nil {
 		refused := &SignerRefusedError{Repository: repository, KeyID: resolution.KeyID, Cause: err}
 		return nil, &ReferenceValuesRejectedError{Reason: refused.Error(), Cause: refused}
@@ -281,10 +297,19 @@ func (a *Appraiser) verifyRepositoryCoRIM(ctx context.Context, tenant, repositor
 
 // verifyReferenceValues verifies signed reference values: a repository's
 // under its signing key, the rest against the tenant's reference-signer
-// endorsements.
+// endorsements. Both are judged by the policies that apply to the tenant now
+// (WithSignaturePolicies); policies that cannot be read are an error.
 func (a *Appraiser) verifyReferenceValues(ctx context.Context, tenant, repository string, signed []byte) (*refvalue.Manifest, error) {
-	if repository != "" {
-		return a.verifyRepositoryCoRIM(ctx, tenant, repository, signed)
+	opts := refvalue.VerifyOptions{Now: a.now()}
+	if a.signaturePolicies != nil {
+		operator, tenantPolicy, err := a.signaturePolicies(ctx, tenant)
+		if err != nil {
+			return nil, err
+		}
+		opts.OperatorPolicy, opts.TenantPolicy = operator, tenantPolicy
 	}
-	return a.verifyCoRIM(ctx, tenant, signed)
+	if repository != "" {
+		return a.verifyRepositoryCoRIM(ctx, tenant, repository, signed, opts)
+	}
+	return a.verifyCoRIM(ctx, tenant, signed, opts)
 }
