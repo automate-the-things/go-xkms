@@ -76,6 +76,9 @@ other tenant-scoped operation in this service uses:
   before forwarding it to `IssueCertificateRaw`, exactly as `SignCSR`
   already did for `SignCSRWithSPIFFE`'s tenant, so a tenant-scoped caller
   cannot mint a certificate attributed to a different tenant either.
+- A request of `IssueCertificate` that does not say who makes the key means a
+  key that is made and kept on the server. The answer holds no private key.
+  Sign a request of your own with `SignCSR` to keep the key on your side.
 
 Both built-in roles that carry `certs:revoke` by default — go-qrdb's Admin
 role, seeded into every tenant including the system tenant — get the
