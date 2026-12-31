@@ -1343,6 +1343,8 @@ backend-stub-pkgs:
 ## BACKEND_TAGS, so without this lane those files never build in CI and drop
 ## out of the coverage gates (#3475). CI runs it as BACKEND_STUB_SHARDS shards
 ## (BACKEND_STUB_SHARD, scripts/coverage-shard-pkgs.sh), one profile each.
+## Without -v the log holds the output of failing packages alone, so a failed
+## run prints it whole.
 test-backend-stubs: check-insecure-tls
 	@mkdir -p $(COVERAGE_DIR)
 	@rm -f $(BACKEND_STUB_PROFILE)
@@ -1351,8 +1353,8 @@ test-backend-stubs: check-insecure-tls
 		echo "$(RED)✗ backend stub shard $(BACKEND_STUB_SHARD)/$(BACKEND_STUB_SHARDS) has no packages$(RESET)"; exit 1; \
 	fi; \
 	echo "$(CYAN)$(BOLD)→ Backend stub builds under -race, no backend tag, shard $(BACKEND_STUB_SHARD)/$(BACKEND_STUB_SHARDS): $$(echo "$$pkgs" | wc -l) packages$(RESET)"; \
-	$(GO) test $(TEST_FLAGS) -coverprofile=$(BACKEND_STUB_PROFILE) -covermode=atomic $$pkgs > $(COVERAGE_DIR)/backend-stubs.log 2>&1; rc=$$?; \
-	grep -E '^(--- FAIL|FAIL|ok|panic)' $(COVERAGE_DIR)/backend-stubs.log; \
+	$(GO) test $(filter-out -v,$(TEST_FLAGS)) -coverprofile=$(BACKEND_STUB_PROFILE) -covermode=atomic $$pkgs > $(COVERAGE_DIR)/backend-stubs.log 2>&1; rc=$$?; \
+	if [ $$rc -eq 0 ]; then grep '^ok' $(COVERAGE_DIR)/backend-stubs.log; else cat $(COVERAGE_DIR)/backend-stubs.log; fi; \
 	if [ $$rc -ne 0 ]; then echo "$(RED)$(BOLD)✗ Backend stub tests failed with exit code $$rc$(RESET)"; exit $$rc; fi
 	@if [ -n "$$CI" ] && [ -n "$$(git status --porcelain)" ]; then \
 		git status --porcelain; echo "make test-backend-stubs left the tree dirty (#454)"; exit 1; \
@@ -1878,20 +1880,25 @@ test-tpm2-simulator:
 	@$(GO) test -timeout $(TPM2_SIMULATOR_TIMEOUT) -tags="$(call go_tags,$(TPM2_SIMULATOR_TAGS))" ./pkg/tpm2/...
 	@echo "$(GREEN)✓ tpm2 simulator tests passed$(RESET)"
 
+# The ACME handler tests test-tpm2-simulator-fips runs: those named for TCG
+# issuance, endorse-01, enrollment, device attestation, or the compliance hooks
+# over PCRs, quotes, event logs and device profiles.
+TPM2_FIPS_HANDLER_TESTS := TCG|TPM|PCR|E[Kk]|AK|IDevID|Endorse|Enroll|Attestation|DeviceAttest|DeviceProfile|AgainstProfile|DeviceConfiguration|EventLog|EventType|SpecIDEvent|LegacyEvent|CryptoAgileEvent|Quote|AlgorithmStringToID|ComplianceHooks
+
 # The same suite in FIPS-only mode (docs/SPEC.md, row tpm2; #2875): every TPM
 # path of pkg/tpm2 and pkg/backend/tpm2, then all of pkg/ca (EK, AK, IDevID,
-# LAK and device enrollment issuance with it), then the ACME handler tests
-# named for TCG, EK, AK, IDevID, endorse-01 or enrollment. That package cannot
-# run whole: some of its finalize tests reach the pre-signing lint, which
-# panics in this mode (docs/fips/engineering.md). A refused primitive panics, so it fails
-# the run. CI runs it through coverage-lanes.
+# LAK and device enrollment issuance with it) and of pkg/xkms (the service on a
+# TPM backend), then TPM2_FIPS_HANDLER_TESTS. The handler package cannot run
+# whole: its finalize tests that reach the pre-signing lint, attested device
+# issuance among them, panic in this mode (docs/fips/engineering.md). An
+# unhandled refusal fails the run. CI runs it through coverage-lanes.
 .PHONY: test-tpm2-simulator-fips
 ## test-tpm2-simulator-fips: Run the TPM simulator suites under GODEBUG=fips140=only
 test-tpm2-simulator-fips:
 	@echo "$(CYAN)→ Testing the TPM paths on the simulator under GODEBUG=fips140=only...$(RESET)"
 	@GODEBUG=fips140=only $(GO) test -timeout $(TPM2_SIMULATOR_TIMEOUT) -tags="$(call go_tags,$(TPM2_SIMULATOR_TAGS))" ./pkg/tpm2/... ./pkg/backend/tpm2/...
-	@GODEBUG=fips140=only $(GO) test -timeout $(TPM2_SIMULATOR_TIMEOUT) -tags="$(call go_tags,$(TEST_TAGS))" ./pkg/ca
-	@GODEBUG=fips140=only $(GO) test -timeout $(TPM2_SIMULATOR_TIMEOUT) -tags="$(call go_tags,$(TEST_TAGS))" -run 'TCG|E[Kk]|AK|IDevID|Endorse|Enroll' ./pkg/acme/server/handlers
+	@GODEBUG=fips140=only $(GO) test -timeout $(TPM2_SIMULATOR_TIMEOUT) -tags="$(call go_tags,$(TEST_TAGS))" ./pkg/ca ./pkg/xkms
+	@GODEBUG=fips140=only $(GO) test -timeout $(TPM2_SIMULATOR_TIMEOUT) -tags="$(call go_tags,$(TEST_TAGS))" -run "$(TPM2_FIPS_HANDLER_TESTS)" ./pkg/acme/server/handlers
 	@echo "$(GREEN)✓ TPM simulator tests passed under fips140=only$(RESET)"
 
 .PHONY: coverage-tpm2-simulator
@@ -1969,6 +1976,29 @@ test-enclaveprovider-pkcs11-layout-amd64 test-enclaveprovider-pkcs11-layout-arm6
 	done
 	@GOOS=linux GOARCH=$* CGO_ENABLED=0 CC="$(ENCLAVEPROVIDER_PKCS11_LAYOUT_CC_$*)" $(GO) test -count=1 \
 		-timeout $(ENCLAVEPROVIDER_PKCS11_LAYOUT_TIMEOUT) -exec "$(ENCLAVEPROVIDER_PKCS11_LAYOUT_EXEC_$*)" ./pkg/enclaveprovider/pkcs11/
+
+# pkg/enclaveprovider/pkcs11 on SoftHSM, once with CGO_ENABLED=0, as the
+# provider is built, and once with cgo, which the race detector needs. The
+# tests make their tokens through the loader. The module is the one of
+# scripts/softhsm-lib.sh; without one the target fails. The CI job
+# `hsm-device` calls it in the toolchain image, which carries it.
+#
+# asyncpreemptoff=1: SoftHSM decrypts inside the process, and a preemption
+# signal can have the kernel save its registers in memory the Go runtime owns.
+ENCLAVEPROVIDER_PKCS11_TIMEOUT ?= 10m
+
+.PHONY: test-enclaveprovider-pkcs11
+## test-enclaveprovider-pkcs11: Test the PKCS#11 enclave provider on SoftHSM, without cgo and under the race detector
+test-enclaveprovider-pkcs11:
+	@echo "$(CYAN)→ Testing enclaveprovider/pkcs11 on SoftHSM...$(RESET)"
+	@lib=$$(scripts/softhsm-lib.sh) || exit 1; \
+	[ -n "$$lib" ] || { echo "scripts/softhsm-lib.sh named no SoftHSM module" >&2; exit 1; }; \
+	export SOFTHSM2_LIB="$$lib" GODEBUG=asyncpreemptoff=1; \
+	CGO_ENABLED=0 $(GO) test -count=1 -timeout $(ENCLAVEPROVIDER_PKCS11_TIMEOUT) \
+		-tags="$(call go_tags,softhsm)" ./pkg/enclaveprovider/pkcs11/ && \
+	CGO_ENABLED=1 $(GO) test -race -count=1 -timeout $(ENCLAVEPROVIDER_PKCS11_TIMEOUT) \
+		-tags="$(call go_tags,softhsm)" ./pkg/enclaveprovider/pkcs11/
+	@echo "$(GREEN)✓ enclaveprovider/pkcs11 tests passed on SoftHSM$(RESET)"
 
 # Packages that only exist, or only compile their production code paths,
 # behind the `pkcs11` build tag (issue #703): pkg/backend/pkcs11,
@@ -2590,6 +2620,25 @@ integration-test-pkcs11-barrier: integration-gocache
 		go test -v -count=1 -tags='$(call go_tags,integration pkcs11 pkcs11_barrier codec_cbor codec_json codec_msgpack)' -timeout 15m \
 		./test/integration/pkcs11/barrier/...
 	@echo "$(GREEN)✓ TPM-sealed PKCS#11 barrier PIN integration tests complete$(RESET)"
+
+.PHONY: integration-test-pkcs11-optee
+## integration-test-pkcs11-optee: Run the PKCS#11 backend against OP-TEE's token on an emulated Armv8-A machine
+# SPEC row pkcs11-optee-token (#4147). The test program is built here for
+# linux/arm64 with cgo and runs in the guest, where it opens the guest's
+# libckteec. The machine comes built in OPTEE_FIXTURE_IMAGE (scripts/tool-pins.sh);
+# scripts/pkcs11-optee.sh runs in a container of it, needs no network and
+# exits with the guest's status. The image is 7 GB to pull, so the target is
+# not part of integration-test; the CI job pkcs11-optee runs it.
+PKCS11_OPTEE_CC ?= aarch64-linux-gnu-gcc
+PKCS11_OPTEE_DIR = $(BUILD_DIR)/pkcs11-optee
+integration-test-pkcs11-optee:
+	@command -v $(PKCS11_OPTEE_CC) >/dev/null 2>&1 || { echo "integration-test-pkcs11-optee: cross compiler $(PKCS11_OPTEE_CC) not found (install gcc-aarch64-linux-gnu or set PKCS11_OPTEE_CC)" >&2; exit 1; }
+	@mkdir -p $(PKCS11_OPTEE_DIR)
+	GOOS=linux GOARCH=arm64 CGO_ENABLED=1 CC=$(PKCS11_OPTEE_CC) $(GO) test -c -tags='$(call go_tags,integration pkcs11 optee)' -o $(PKCS11_OPTEE_DIR)/pkcs11-optee.test ./test/integration/pkcs11/optee
+	docker run --rm --init --network none \
+		-v "$(CURDIR)/$(PKCS11_OPTEE_DIR)":/pkcs11-optee:ro -v "$(CURDIR)/scripts/pkcs11-optee.sh":/pkcs11-optee.sh:ro \
+		$(OPTEE_FIXTURE_IMAGE) /pkcs11-optee.sh /pkcs11-optee/pkcs11-optee.test -test.timeout=20m
+	@echo "$(GREEN)✓ PKCS#11 on OP-TEE integration tests complete$(RESET)"
 
 CACONTINUITY_COMPOSE := $(call compose,cacontinuity) -f test/integration/cacontinuity/docker-compose.yml
 
@@ -4109,13 +4158,14 @@ coverage-aesgcm:
 	@$(GO) tool cover -func=$(COVERAGE_DIR)/aesgcm.out | grep total
 
 .PHONY: coverage-fips
-## coverage-fips: Generate pkg/crypto/fips coverage report, merged across the
-## default and GODEBUG=fips140=on lanes (go-xkms#706)
-# DefaultKDF/DefaultLUKSKDF select their branch on crypto/fips140.Enabled(),
+## coverage-fips: Generate the pkg/crypto/fips and pkg/cryptoagility coverage
+## report, merged across the default and GODEBUG=fips140=on lanes (go-xkms#706)
+# DefaultKDF/DefaultLUKSKDF and the default key-exchange group of a channel
+# (pkg/cryptoagility) select their branch on crypto/fips140.Enabled(),
 # runtime module STATE that is fixed for the life of the process (#219), not a
 # build tag -- so a single `go test` run only ever exercises the branch
 # matching whatever GODEBUG=fips140 was, or was not, set to when it started.
-# This runs the package's tests twice, once under each state, and merges the
+# This runs the packages' tests twice, once under each state, and merges the
 # two -coverprofile outputs by concatenating the second's body under the
 # first's "mode:" header: `go tool cover` sums per-block hit counts for
 # identical file:line blocks that appear more than once in one profile, so
@@ -4123,8 +4173,8 @@ coverage-aesgcm:
 # for the same nested-path reason as coverage-aesgcm above.
 coverage-fips:
 	@mkdir -p $(COVERAGE_DIR)
-	@$(GO) test -timeout $(UNIT_TEST_TIMEOUT) $(TAG_FLAGS) -coverprofile=$(COVERAGE_DIR)/fips.out -covermode=atomic ./pkg/crypto/fips/...
-	@GODEBUG=fips140=on $(GO) test -timeout $(UNIT_TEST_TIMEOUT) $(TAG_FLAGS) -coverprofile=$(COVERAGE_DIR)/fips-fips140on.out -covermode=atomic ./pkg/crypto/fips/...
+	@$(GO) test -timeout $(UNIT_TEST_TIMEOUT) $(TAG_FLAGS) -coverprofile=$(COVERAGE_DIR)/fips.out -covermode=atomic ./pkg/crypto/fips/... ./pkg/cryptoagility/...
+	@GODEBUG=fips140=on $(GO) test -timeout $(UNIT_TEST_TIMEOUT) $(TAG_FLAGS) -coverprofile=$(COVERAGE_DIR)/fips-fips140on.out -covermode=atomic ./pkg/crypto/fips/... ./pkg/cryptoagility/...
 	@{ head -1 $(COVERAGE_DIR)/fips.out; tail -n +2 $(COVERAGE_DIR)/fips.out; tail -n +2 $(COVERAGE_DIR)/fips-fips140on.out; } > $(COVERAGE_DIR)/fips-merged.out
 	@mv $(COVERAGE_DIR)/fips-merged.out $(COVERAGE_DIR)/fips.out
 	@$(GO) tool cover -html=$(COVERAGE_DIR)/fips.out -o $(COVERAGE_DIR)/fips.html

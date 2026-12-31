@@ -1181,6 +1181,10 @@ https://automatethethings.com
 
 See [LICENSE-COMMERCIAL.md](LICENSE-COMMERCIAL.md) for more details.
 
+### The open specification of the attestation manifest
+
+One folder has a licence of its own: [`pkg/attestation/manifestspec/`](pkg/attestation/manifestspec/README.md), the open specification of the attestation manifest, is under the [Apache License 2.0](pkg/attestation/manifestspec/LICENSE). Everything else in this repository is under the licences above.
+
 ### Choosing the Right License
 
 | Use Case | Recommended License |
