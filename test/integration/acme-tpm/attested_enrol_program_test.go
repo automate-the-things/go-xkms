@@ -164,7 +164,7 @@ func newAttestedEnrolSuite(t *testing.T) *attestedEnrolSuite {
 	})
 	svc, err := handlers.NewRestService(&handlers.Params{
 		AllowLoopbackIdentifier: true,
-		AttestingVerifiers:      acmesdk.ACMEAttestingVerifiers(challengeClient, true, true, nil),
+		AttestingVerifiers:      acmesdk.ACMEAttestingVerifiers(challengeClient, true, true, nil, nil),
 		BaseRESTURI:             baseURL,
 		CA:                      issuing,
 		CAAIdentities:           []string{"acme.test.example.com"},
