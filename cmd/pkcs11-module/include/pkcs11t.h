@@ -768,12 +768,19 @@ typedef CK_MECHANISM_INFO *CK_MECHANISM_INFO_PTR;
 #define CKF_EC_CURVENAME       0x04000000UL
 #define CKF_EXTENSION          0x80000000UL
 
-/* Mechanism structure */
+/* Mechanism structure. Packed on Windows, as CK_SIGN_ADDITIONAL_CONTEXT is, so
+ * Go code reads its fields through a C function. */
+#ifdef _WIN32
+#pragma pack(push, 1)
+#endif
 typedef struct CK_MECHANISM {
     CK_MECHANISM_TYPE mechanism;
     CK_VOID_PTR       pParameter;
     CK_ULONG          ulParameterLen;
 } CK_MECHANISM;
+#ifdef _WIN32
+#pragma pack(pop)
+#endif
 
 typedef CK_MECHANISM *CK_MECHANISM_PTR;
 
