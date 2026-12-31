@@ -65,13 +65,14 @@ func (s *Server) allowNodeLocalPlaintextKeys() bool {
 // timeout/shutdown ends the wait. A remote datastore's barrier belongs to the remote qrdb
 // server; this process builds none.
 func (s *Server) resolveNodeSeal() error {
-	res, err := embeddednode.ResolveNodeSeal(s.config, s.logger)
+	res, err := embeddednode.ResolveNodeSeal(s.config, s.logger, s.readPresealed)
 	if err != nil {
 		return err
 	}
 	s.nodeSealEnabled = res.Enabled
 	s.nodeSealStrategy = res.Strategy
 	s.nodeSealTPM = res.TPM
+	s.heldTPM.hold(res.TPM)
 	s.nodeSealClose = res.Close
 	return nil
 }
