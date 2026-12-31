@@ -106,7 +106,7 @@ func (b *Backend) GetImportParameters(ctx context.Context, attrs *types.KeyAttri
 	default:
 		return nil, &errs.Detail{Err: backend.ErrInvalidAlgorithm, Detail: fmt.Sprintf("%s for PKCS#11", algorithm)}
 	}
-	if err := b.transport.checkImport(algorithm); err != nil {
+	if err := b.transport.checkImport(attrs, algorithm); err != nil {
 		return nil, err
 	}
 
@@ -269,7 +269,7 @@ func (b *Backend) ImportKey(ctx context.Context, attrs *types.KeyAttributes, wra
 	if !bytes.Equal(wrapped.ImportToken, []byte(wrappingKeyLabel)) {
 		return &errs.Detail{Err: ErrImportTokenMismatch, Detail: wrappingKeyLabel}
 	}
-	if err := b.transport.checkImport(wrapped.Algorithm); err != nil {
+	if err := b.transport.checkImport(attrs, wrapped.Algorithm); err != nil {
 		return err
 	}
 

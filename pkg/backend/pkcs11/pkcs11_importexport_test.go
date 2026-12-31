@@ -2248,43 +2248,67 @@ func TestWrappingKey_OnlyUnwrapsWhereOneStepIsOffered(t *testing.T) {
 // proves that the token holds each of them.
 func importEachKind(t *testing.T, b *Backend, algorithm backend.WrappingAlgorithm) {
 	t.Helper()
+	importAESAndRSA(t, b, algorithm)
+	importECDSA(t, b, algorithm)
+}
+
+// importPrivate imports key by algorithm and returns the object it became, with
+// a session to use it in.
+func importPrivate(t *testing.T, b *Backend, attrs *types.KeyAttributes, algorithm backend.WrappingAlgorithm, key crypto.Signer) (pkcs11.SessionHandle, pkcs11.ObjectHandle) {
+	t.Helper()
 	ctx := context.Background()
+
+	pkcs8, err := x509.MarshalPKCS8PrivateKey(key)
+	require.NoError(t, err)
+	params, err := b.GetImportParameters(ctx, attrs, algorithm)
+	require.NoError(t, err)
+	require.NoError(t, b.ImportKey(ctx, attrs, wrapAsKeyOwner(t, b, pkcs8, params)))
+	session := openIntrospectionSession(t, b)
+	return session, findImportedKey(t, b, session, attrs)
+}
+
+// importAESAndRSA imports an AES and an RSA key by algorithm and proves that
+// the token holds both.
+func importAESAndRSA(t *testing.T, b *Backend, algorithm backend.WrappingAlgorithm) {
+	t.Helper()
 
 	secret := aesAttributes("kind-aes", false)
 	assertTokenHoldsKey(t, b, secret, importAESKey(t, b, secret, algorithm))
 
-	importPrivate := func(attrs *types.KeyAttributes, key crypto.Signer) (pkcs11.SessionHandle, pkcs11.ObjectHandle) {
-		pkcs8, err := x509.MarshalPKCS8PrivateKey(key)
-		require.NoError(t, err)
-		params, err := b.GetImportParameters(ctx, attrs, algorithm)
-		require.NoError(t, err)
-		require.NoError(t, b.ImportKey(ctx, attrs, wrapAsKeyOwner(t, b, pkcs8, params)))
-		session := openIntrospectionSession(t, b)
-		return session, findImportedKey(t, b, session, attrs)
-	}
 	digest := sha256.Sum256([]byte("signed by the imported key"))
-
 	rsaKey, err := rsa.GenerateKey(rand.Reader, rsaTestKeySize)
 	require.NoError(t, err)
-	session, handle := importPrivate(&types.KeyAttributes{
+	session, handle := importPrivate(t, b, &types.KeyAttributes{
 		CN: "kind-rsa", KeyType: backend.KEY_TYPE_TLS, KeyAlgorithm: x509.RSA,
 		RSAAttributes: &types.RSAAttributes{KeySize: rsaTestKeySize}, StoreType: backend.STORE_PKCS11,
-	}, rsaKey)
+	}, algorithm, rsaKey)
 	require.NoError(t, b.p11ctx.SignInit(session,
 		[]*pkcs11.Mechanism{pkcs11.NewMechanism(pkcs11.CKM_SHA256_RSA_PKCS, nil)}, handle))
 	signature, err := b.p11ctx.Sign(session, []byte("signed by the imported key"))
 	require.NoError(t, err)
 	require.NoError(t, rsa.VerifyPKCS1v15(&rsaKey.PublicKey, crypto.SHA256, digest[:], signature))
+}
 
-	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
-	session, handle = importPrivate(&types.KeyAttributes{
+// ecdsaAttributes describes the ECDSA key the import tests bring.
+func ecdsaAttributes() *types.KeyAttributes {
+	return &types.KeyAttributes{
 		CN: "kind-ec", KeyType: backend.KEY_TYPE_TLS, KeyAlgorithm: x509.ECDSA,
 		ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()}, StoreType: backend.STORE_PKCS11,
-	}, ecKey)
+	}
+}
+
+// importECDSA imports an ECDSA key by algorithm and proves that the token holds
+// it.
+func importECDSA(t *testing.T, b *Backend, algorithm backend.WrappingAlgorithm) {
+	t.Helper()
+
+	digest := sha256.Sum256([]byte("signed by the imported key"))
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	session, handle := importPrivate(t, b, ecdsaAttributes(), algorithm, ecKey)
 	require.NoError(t, b.p11ctx.SignInit(session,
 		[]*pkcs11.Mechanism{pkcs11.NewMechanism(pkcs11.CKM_ECDSA, nil)}, handle))
-	signature, err = b.p11ctx.Sign(session, digest[:])
+	signature, err := b.p11ctx.Sign(session, digest[:])
 	require.NoError(t, err)
 	require.Len(t, signature, 64)
 	assert.True(t, ecdsa.Verify(&ecKey.PublicKey, digest[:],
@@ -2393,6 +2417,74 @@ func TestImport_NoWayIsUnsupported(t *testing.T) {
 	assert.Empty(t, findAllObjects(t, b, session, []*pkcs11.Attribute{
 		pkcs11.NewAttribute(pkcs11.CKA_LABEL, []byte(wrappingKeyLabel)),
 	}))
+}
+
+// TestImport_RSAPrivateKeysOnly asks a token with the identity of OP-TEE's for
+// keys it does not unwrap: both halves of the ceremony refuse by type under
+// every algorithm, before a wrapping key is made and without a C_UnwrapKey. RSA
+// and AES keys still go in.
+func TestImport_RSAPrivateKeysOnly(t *testing.T) {
+	const reason = "this token unwraps only RSA private keys and secret keys"
+	ctx := context.Background()
+	recorded := recordOneStep(t)
+	b := loginToKeyRole(t, "keyrole-optee")
+	assert.True(t, b.Capabilities().Import)
+
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	pkcs8, err := x509.MarshalPKCS8PrivateKey(ecKey)
+	require.NoError(t, err)
+
+	for name, attrs := range map[string]*types.KeyAttributes{
+		"ECDSA":   ecdsaAttributes(),
+		"Ed25519": {CN: "kind-ed25519", KeyType: backend.KEY_TYPE_TLS, KeyAlgorithm: x509.Ed25519, StoreType: backend.STORE_PKCS11},
+		"X25519":  {CN: "kind-x25519", X25519Attributes: &types.X25519Attributes{}, StoreType: backend.STORE_PKCS11},
+		"quantum": {CN: "kind-quantum", QuantumAttributes: &types.QuantumAttributes{}, StoreType: backend.STORE_PKCS11},
+	} {
+		for _, algorithm := range []backend.WrappingAlgorithm{
+			backend.WrappingAlgorithmRSAES_OAEP_SHA_1,
+			backend.WrappingAlgorithmRSAES_OAEP_SHA_256,
+			backend.WrappingAlgorithmRSA_AES_KEY_WRAP_SHA_1,
+			backend.WrappingAlgorithmRSA_AES_KEY_WRAP_SHA_256,
+		} {
+			t.Run(name+"/"+algorithm.String(), func(t *testing.T) {
+				params, err := b.GetImportParameters(ctx, attrs, algorithm)
+				require.ErrorIs(t, err, backend.ErrOperationNotSupported)
+				require.ErrorContains(t, err, reason)
+				require.Nil(t, params)
+
+				err = b.ImportKey(ctx, attrs, &backend.WrappedKeyMaterial{
+					WrappedKey: []byte{0, 0, 0, 1, 1, 1}, Algorithm: algorithm, ImportToken: []byte(wrappingKeyLabel),
+				})
+				require.ErrorIs(t, err, backend.ErrOperationNotSupported)
+				require.ErrorContains(t, err, reason)
+			})
+		}
+	}
+	session := openIntrospectionSession(t, b)
+	assert.Empty(t, findAllObjects(t, b, session, []*pkcs11.Attribute{
+		pkcs11.NewAttribute(pkcs11.CKA_LABEL, []byte(wrappingKeyLabel)),
+	}), "a refused import makes no wrapping key")
+
+	importAESAndRSA(t, b, tokenHybridAlgorithm)
+	twoUnwraps := strings.Repeat(oneStepSHA1, 2)
+	require.Equal(t, twoUnwraps, recorded())
+
+	params, err := b.GetImportParameters(ctx, aesAttributes("kind-aes", false), tokenHybridAlgorithm)
+	require.NoError(t, err)
+	err = b.ImportKey(ctx, ecdsaAttributes(), wrapAsKeyOwner(t, b, pkcs8, params))
+	require.ErrorIs(t, err, backend.ErrOperationNotSupported, "a well-formed blob under the token's wrapping key")
+	assert.Equal(t, twoUnwraps, recorded(), "C_UnwrapKey was called for the ECDSA key")
+}
+
+// TestImport_ECDSAOnAnotherModel imports an ECDSA key on a token that shares
+// only the manufacturer with OP-TEE's: the key goes on to the token.
+func TestImport_ECDSAOnAnotherModel(t *testing.T) {
+	recorded := recordOneStep(t)
+	b := loginToKeyRole(t, "keyrole-linaro")
+
+	importECDSA(t, b, tokenHybridAlgorithm)
+	assert.Equal(t, oneStepSHA1, recorded())
 }
 
 // TestCapabilities_ImportAndExportFollowTheToken checks what each token is said

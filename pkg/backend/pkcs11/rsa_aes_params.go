@@ -15,25 +15,40 @@
 package pkcs11
 
 import (
+	"crypto/x509"
 	"slices"
+	"strings"
 
 	"github.com/miekg/pkcs11"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // wrappedAESKeyBits is the size of the AES key wrapping.WrapRSAAES makes for
 // each key it wraps.
 const wrappedAESKeyBits = 256
 
+// The identity OP-TEE's PKCS#11 trusted application gives its tokens in
+// CK_TOKEN_INFO.
+const (
+	opteeManufacturer = "Linaro"
+	opteeModel        = "OP-TEE TA"
+)
+
 // keyTransport records how a token takes and gives wrapped keys, by the
-// mechanisms it lists and the flags it reports for them.
+// mechanisms it lists, the flags it reports for them and, for what those do
+// not say, its identity.
 type keyTransport struct {
 	oneStep    bool // unwraps with CKM_RSA_AES_KEY_WRAP
 	twoSteps   bool // decrypts with CKM_RSA_PKCS_OAEP and unwraps with CKM_AES_KEY_WRAP_PAD
 	oaepUnwrap bool // unwraps with CKM_RSA_PKCS_OAEP
 	oaepWrap   bool // wraps with CKM_RSA_PKCS_OAEP
+
+	// rsaPrivateOnly is set for a token that unwraps no private key but an
+	// RSA one.
+	rsaPrivateOnly bool
 }
 
 // probeKeyTransport asks the slot's token about the mechanisms of mechs that
@@ -57,7 +72,21 @@ func (b *Backend) probeKeyTransport(slot uint, mechs []*pkcs11.Mechanism) *keyTr
 		twoSteps:   oaep&pkcs11.CKF_DECRYPT != 0 && flags(pkcs11.CKM_AES_KEY_WRAP_PAD)&pkcs11.CKF_UNWRAP != 0,
 		oaepUnwrap: oaep&pkcs11.CKF_UNWRAP != 0,
 		oaepWrap:   oaep&pkcs11.CKF_WRAP != 0,
+
+		rsaPrivateOnly: b.unwrapsRSAPrivateOnly(slot),
 	}
+}
+
+// unwrapsRSAPrivateOnly reports whether the slot's token is OP-TEE's, which
+// unwraps a secret key or an RSA private key and answers CKR_GENERAL_ERROR for
+// every other private key. Its mechanism list does not say so, and a failing
+// token returns the same code, so the token is known by its identity. A token
+// that does not answer is taken to have no such limit.
+func (b *Backend) unwrapsRSAPrivateOnly(slot uint) bool {
+	info, err := b.p11ctx.GetTokenInfo(slot)
+	return err == nil &&
+		strings.TrimSpace(info.ManufacturerID) == opteeManufacturer &&
+		strings.TrimSpace(info.Model) == opteeModel
 }
 
 // unwrapsInOneStep reports whether the token takes the hybrid form with one
@@ -78,11 +107,19 @@ func (t *keyTransport) exports() bool {
 	return t == nil || t.oaepWrap
 }
 
-// checkImport refuses an algorithm the token has no way to unwrap. An
-// algorithm the backend does not know is left to the caller to refuse.
-func (t *keyTransport) checkImport(algorithm backend.WrappingAlgorithm) error {
+// checkImport refuses a key of a type the token does not unwrap, whatever the
+// algorithm, and an algorithm the token has no way to unwrap. An algorithm the
+// backend does not know is left to the caller to refuse.
+func (t *keyTransport) checkImport(attrs *types.KeyAttributes, algorithm backend.WrappingAlgorithm) error {
 	if t == nil {
 		return nil
+	}
+
+	if t.rsaPrivateOnly && isNonRSAPrivateKey(attrs) {
+		return &errs.Detail{
+			Err:    backend.ErrOperationNotSupported,
+			Detail: "this token unwraps only RSA private keys and secret keys",
+		}
 	}
 
 	supported := true
@@ -101,6 +138,17 @@ func (t *keyTransport) checkImport(algorithm backend.WrappingAlgorithm) error {
 		}
 	}
 	return nil
+}
+
+// isNonRSAPrivateKey reports whether attrs describe a private key other than an
+// RSA one. Attributes that name no algorithm at all describe neither kind and
+// are left to the caller to refuse.
+func isNonRSAPrivateKey(attrs *types.KeyAttributes) bool {
+	if class, err := keyObjectClass(attrs); err == nil {
+		return class == pkcs11.CKO_PRIVATE_KEY && attrs.KeyAlgorithm != x509.RSA
+	}
+	return attrs.KeyAlgorithm != x509.UnknownPublicKeyAlgorithm ||
+		attrs.X25519Attributes != nil || attrs.QuantumAttributes != nil
 }
 
 // hybridOAEPParams returns the RSA-OAEP parameters wrapping.WrapRSAAES wraps
