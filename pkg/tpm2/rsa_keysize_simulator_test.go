@@ -73,8 +73,11 @@ func TestCreateRSA_SizeWraps(t *testing.T) {
 	require.Equal(t, 67584, sizeErr.Requested)
 	require.Nil(t, pub)
 
-	_, err = backend.Get(attrs, store.FSEXT_PUBLIC_BLOB)
-	require.Error(t, err, "a refused size must not leave a key")
+	// SaveKeyPair writes the private blob first.
+	for _, blob := range []store.FSExtension{store.FSEXT_PRIVATE_BLOB, store.FSEXT_PUBLIC_BLOB} {
+		_, err = backend.Get(attrs, blob)
+		require.ErrorIs(t, err, store.ErrBlobNotFound, "a refused size left the %s blob", blob)
+	}
 }
 
 // TestCreateRSA_AcceptsDocumentedSizes_Simulator is the success-path
