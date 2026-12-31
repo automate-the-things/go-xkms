@@ -161,7 +161,7 @@ func TestCryptoPolicySetCmd_FileAndTenant(t *testing.T) {
 
 	for name, file := range map[string]string{
 		"unknown document field": `{"defaultclass":"classical"}`,
-		"unknown use field":      `{"uses":[{"use":"key-service-signature","clas":"classical"}]}`,
+		"unknown use field":      `{"uses":[{"use":"key-service-signature","not_a_field":"classical"}]}`,
 	} {
 		t.Run(name+" is refused", func(t *testing.T) {
 			mock := &mockCryptoPolicyClient{}
