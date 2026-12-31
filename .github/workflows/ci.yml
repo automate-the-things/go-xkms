@@ -6054,9 +6054,17 @@ jobs:
       - name: List the pull request's changed files (nested module scope)
         if: ${{ github.event_name == 'pull_request' }}
         run: |
+          set -o pipefail
           mkdir -p build/ci
-          git diff --name-only --no-renames HEAD^1 HEAD > build/ci/nested-scope-changed.txt
-          echo "$(wc -l < build/ci/nested-scope-changed.txt) changed files"
+          # Without -z git puts a path with a special character in quotes. The
+          # list has a path a line, so a path with a newline in it gets no
+          # list, and without one the tests run.
+          if git diff --quiet --no-renames HEAD^1 HEAD -- $'*\n*'; then
+            git diff -z --name-only --no-renames HEAD^1 HEAD | tr '\0' '\n' > build/ci/nested-scope-changed.txt
+            echo "$(wc -l < build/ci/nested-scope-changed.txt) changed files"
+          else
+            echo "a changed path cannot be listed"
+          fi
       # <<< CUSTOMIZE
 
       - name: Mask the forge credentials

@@ -893,6 +893,33 @@ func TestPreflightPlacesAPathGitQuotes(t *testing.T) {
 	}
 }
 
+// TestNestedScopeListHoldsAPathGitQuotes checks the changed-file list that
+// decides, on a pull request with ci:full, whether the sdk/go tests run: the
+// paths as they are, and no list, which runs the tests, when one has a newline.
+func TestNestedScopeListHoldsAPathGitQuotes(t *testing.T) {
+	_, run, _ := stepWithScript(t, readCI(t), "nested-module-test", "git diff")
+	for _, tc := range []struct {
+		files []string
+		want  string
+	}{
+		{[]string{"pkg/a.go", "sdk/go/ü/a\"b.go"}, "pkg/a.go\nsdk/go/ü/a\"b.go\n"},
+		{[]string{"pkg/a.go", "sdk/go/a\nb.go"}, ""},
+	} {
+		dir := t.TempDir()
+		commitFiles(t, dir, "x\n", tc.files...)
+		if out, err := runStep(t, dir, run, nil); err != nil {
+			t.Fatalf("%q: %v\n%s", tc.files, err, out)
+		}
+		got, err := os.ReadFile(filepath.Join(dir, "build/ci/nested-scope-changed.txt"))
+		if err != nil && (tc.want != "" || !os.IsNotExist(err)) {
+			t.Fatal(err)
+		}
+		if string(got) != tc.want {
+			t.Errorf("%q: the list is %q, want %q", tc.files, got, tc.want)
+		}
+	}
+}
+
 // TestShortPRKnowsEveryNestedModule fails when the repository gains a Go
 // module that preflight's unit_nested, the unit test step and the import
 // graph's listing do not know.
