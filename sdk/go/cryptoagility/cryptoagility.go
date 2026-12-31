@@ -72,6 +72,8 @@ const (
 	KindLUKS2Integrity = pkgca.KindLUKS2Integrity
 	KindOCICryptCipher = pkgca.KindOCICryptCipher
 
+	KindKeyExchangeGroup = pkgca.KindKeyExchangeGroup
+
 	DefaultFromName   = pkgca.DefaultFromName
 	DefaultFromFormat = pkgca.DefaultFromFormat
 	DefaultFromKey    = pkgca.DefaultFromKey
@@ -107,6 +109,7 @@ const (
 	UseLUKS2KeySize               = pkgca.UseLUKS2KeySize
 	UseLUKS2KDF                   = pkgca.UseLUKS2KDF
 	UseLUKS2Integrity             = pkgca.UseLUKS2Integrity
+	UseChannelKeyExchange         = pkgca.UseChannelKeyExchange
 
 	UseSeedSignature         = pkgca.UseSeedSignature
 	UseDevicePolicyStatement = pkgca.UseDevicePolicyStatement
