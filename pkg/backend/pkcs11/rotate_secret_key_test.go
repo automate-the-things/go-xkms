@@ -231,11 +231,14 @@ func TestQuantumPublicKey_Equal(t *testing.T) {
 	assert.False(t, key.Equal(&pkcs11QuantumPublicKey{handle: 7, algorithm: "ML-DSA-87", value: []byte{1, 2}}))
 	assert.False(t, key.Equal((*pkcs11QuantumPublicKey)(nil)))
 	assert.False(t, key.Equal([]byte{1, 2}))
-	signs, encapsulates := &pkcs11MLDSAPublicKey{*key}, &pkcs11MLKEMPublicKey{*key}
-	assert.True(t, signs.Equal(&pkcs11MLDSAPublicKey{*key}), "the key a signer shows")
-	assert.True(t, encapsulates.Equal(&pkcs11MLKEMPublicKey{*key}))
 	assert.False(t, key.Equal((*pkcs11MLDSAPublicKey)(nil)))
 	assert.False(t, key.Equal((*pkcs11MLKEMPublicKey)(nil)))
+	mldsaKey, mlkemKey := &pkcs11MLDSAPublicKey{*key}, &pkcs11MLKEMPublicKey{*key}
+	assert.True(t, mldsaKey.Equal(&pkcs11MLDSAPublicKey{*key}), "the type an ML-DSA signer shows")
+	assert.True(t, mlkemKey.Equal(&pkcs11MLKEMPublicKey{*key}), "the type an ML-KEM key shows")
+	assert.False(t, mldsaKey.Equal(&pkcs11MLDSAPublicKey{pkcs11QuantumPublicKey{handle: 7, algorithm: "ML-DSA-65", value: []byte{1, 3}}}))
+	assert.False(t, mldsaKey.Equal((*pkcs11MLDSAPublicKey)(nil)))
+	assert.False(t, mlkemKey.Equal((*pkcs11MLKEMPublicKey)(nil)))
 	unknown := &pkcs11QuantumPublicKey{pool: key.pool, handle: 7, algorithm: "ML-DSA-65"}
 	assert.False(t, unknown.Equal(unknown), "a key without a value proves nothing")
 }
@@ -440,9 +443,9 @@ func TestQuantumSigner_SignsWithTheKeyItShows(t *testing.T) {
 	assert.Empty(t, used)
 }
 
-// recordSignInit fails each C_SignInit with errToken and returns the keys it
+// recordSignInitKeys fails each C_SignInit with errToken and returns the keys it
 // was asked for.
-func recordSignInit(t *testing.T) *[]pkcs11.ObjectHandle {
+func recordSignInitKeys(t *testing.T) *[]pkcs11.ObjectHandle {
 	t.Helper()
 	used, prev := new([]pkcs11.ObjectHandle), ctxSignInit
 	ctxSignInit = func(_ *pkcs11.Ctx, _ pkcs11.SessionHandle, _ []*pkcs11.Mechanism, key pkcs11.ObjectHandle) error {
@@ -469,7 +472,7 @@ func TestQuantumSigner_NoPublicValueDoesNotSign(t *testing.T) {
 			ctx := context.Background()
 			b := newProvisionedBackend(t, "quantum-novalue-"+name)
 			attrs := standInMLDSA(t, b, read)
-			used := recordSignInit(t)
+			used := recordSignInitKeys(t)
 
 			_, err := b.GenerateKey(ctx, attrs)
 			require.NoError(t, err)
@@ -517,7 +520,7 @@ func TestQuantumSigner_TwoPairsWithOneID(t *testing.T) {
 	ctx := context.Background()
 	b := newProvisionedBackend(t, "quantum-two-pairs")
 	attrs := standInMLDSA(t, b, readPoint)
-	used := recordSignInit(t)
+	used := recordSignInitKeys(t)
 	_, err := b.GenerateKey(ctx, attrs)
 	require.NoError(t, err)
 	signer, err := b.Signer(ctx, attrs)

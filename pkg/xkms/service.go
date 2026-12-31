@@ -2170,12 +2170,12 @@ func Sign(ctx context.Context, kid string, data []byte, opts *SignOptions) ([]by
 		// has no other form. The signer expects the raw message and
 		// crypto.Hash(0) as SignerOpts. The digest persisted for BlobCN is
 		// the raw message for Ed25519, matching how
-		// signing.SignerOpts.GetDigest treats a zero Hash, and a checksum of
-		// the message for ML-DSA.
+		// signing.SignerOpts.GetDigest treats a zero Hash, and a tagged
+		// checksum of the message for ML-DSA (mldsaBlobRecord).
 		switch {
 		case isMLDSAKey(attrs, signer.Public()):
 			if opts.BlobCN != "" {
-				digest = mldsaBlobChecksum(data)
+				digest = mldsaBlobRecord(data)
 			}
 			sig, err = signer.Sign(nil, data, crypto.Hash(0))
 		case attrs.KeyAlgorithm == x509.Ed25519:
@@ -2272,15 +2272,16 @@ func verifyHelperWith(ctx context.Context, b Backend, attrs *types.KeyAttributes
 	// Ed25519 and ML-DSA use pure verification (no prehashing). Verify
 	// against the raw message, not a hash. A local copy carries BlobCN,
 	// IntegrityCheck and ChecksumProvider through without mutating the
-	// caller's opts. The verifier compares the record with the bytes the
-	// signature covers, so ML-DSA, whose record is a checksum of the message,
-	// makes that comparison itself.
+	// caller's opts. An ML-DSA signature is checked by verifyMLDSA, as
+	// XKMSService.Verify checks it, and its blob record by checkMLDSABlob:
+	// the verifier would compare the record with the message itself.
 	if isMLDSAKey(attrs, pubKey) {
-		pureOpts := *opts
-		pureOpts.Hash = crypto.Hash(0)
-		pureOpts.IntegrityCheck = false
-		if err := types.NewVerifier(&pureOpts).Verify(pubKey, data, signature); err != nil {
+		resp, err := verifyMLDSA(b, attrs, pubKey, data, signature)
+		if err != nil {
 			return err
+		}
+		if !resp.Valid {
+			return backend.RejectSignature(&errs.Message{Msg: "ML-DSA signature verification failed"})
 		}
 		if opts.IntegrityCheck {
 			return checkMLDSABlob(opts, data)
@@ -2306,25 +2307,38 @@ func verifyHelperWith(ctx context.Context, b Backend, attrs *types.KeyAttributes
 	return verifier.Verify(pubKey, digest, signature)
 }
 
-// mldsaBlobChecksum is the checksum recorded for a blob an ML-DSA key signs.
-// The signature covers the message itself, so this digest only identifies the
-// blob; it is SHA-256 whatever hash the caller's options name.
-func mldsaBlobChecksum(message []byte) []byte {
+// mldsaBlobRecordTag starts the record of a blob an ML-DSA key signed. A
+// record without it is of the earlier format, which held the message itself;
+// a 32-byte message there would read as the checksum of another one.
+const mldsaBlobRecordTag = "mldsa-blob-sha256-v1:"
+
+// mldsaBlobRecord is what is recorded for a blob an ML-DSA key signs: the tag
+// of the format and a checksum of the message. The signature covers the
+// message itself, so the checksum only identifies the blob; it is SHA-256
+// whatever hash the caller's options name.
+func mldsaBlobRecord(message []byte) []byte {
 	sum := sha256.Sum256(message)
-	return sum[:]
+	return append([]byte(mldsaBlobRecordTag), sum[:]...)
 }
 
 // checkMLDSABlob confirms that message is the blob recorded under opts.BlobCN
-// when an ML-DSA key signed it.
+// when an ML-DSA key signed it. A record of the earlier format, without
+// mldsaBlobRecordTag, confirms nothing and is refused.
 func checkMLDSABlob(opts *types.VerifyOpts, message []byte) error {
 	if opts.BlobCN == "" {
 		return types.ErrBlobCNRequired
+	}
+	if opts.ChecksumProvider == nil {
+		return types.ErrChecksumProviderRequired
 	}
 	recorded, err := opts.ChecksumProvider.Checksum(opts)
 	if err != nil {
 		return err
 	}
-	if !bytes.Equal(recorded, mldsaBlobChecksum(message)) {
+	if !bytes.HasPrefix(recorded, []byte(mldsaBlobRecordTag)) {
+		return &errs.Detail{Err: types.ErrIntegrityCheckFailed, Detail: opts.BlobCN + ": the record has no format tag"}
+	}
+	if !bytes.Equal(recorded, mldsaBlobRecord(message)) {
 		return &errs.Detail{Err: types.ErrIntegrityCheckFailed, Detail: opts.BlobCN}
 	}
 	return nil

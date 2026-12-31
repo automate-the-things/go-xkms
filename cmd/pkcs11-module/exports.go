@@ -28,8 +28,8 @@ package main
 #include <stdlib.h>
 #include <string.h>
 
-// CK_SIGN_ADDITIONAL_CONTEXT has no padding on any platform: on Windows because
-// it is packed, elsewhere because CK_ULONG is as wide as a pointer.
+// CK_MECHANISM and CK_SIGN_ADDITIONAL_CONTEXT have no padding on any platform:
+// on Windows because they are packed, elsewhere because CK_ULONG is as wide as a pointer.
 _Static_assert(offsetof(CK_SIGN_ADDITIONAL_CONTEXT, hedgeVariant) == 0,
 	"hedgeVariant is not the first field");
 _Static_assert(offsetof(CK_SIGN_ADDITIONAL_CONTEXT, pContext) == sizeof(CK_ULONG),
@@ -39,7 +39,25 @@ _Static_assert(offsetof(CK_SIGN_ADDITIONAL_CONTEXT, ulContextLen) == sizeof(CK_U
 _Static_assert(sizeof(CK_SIGN_ADDITIONAL_CONTEXT) == 2 * sizeof(CK_ULONG) + sizeof(void *),
 	"CK_SIGN_ADDITIONAL_CONTEXT has padding");
 
+_Static_assert(offsetof(CK_MECHANISM, mechanism) == 0,
+	"mechanism is not the first field");
+_Static_assert(offsetof(CK_MECHANISM, pParameter) == sizeof(CK_ULONG),
+	"pParameter does not follow mechanism");
+_Static_assert(offsetof(CK_MECHANISM, ulParameterLen) == sizeof(CK_ULONG) + sizeof(void *),
+	"ulParameterLen does not follow pParameter");
+_Static_assert(sizeof(CK_MECHANISM) == 2 * sizeof(CK_ULONG) + sizeof(void *),
+	"CK_MECHANISM has padding");
+
 // The fields are read here because cgo cannot name a misaligned field.
+static inline CK_MECHANISM_TYPE xkms_mechanism_type(const CK_MECHANISM *mechanism) {
+	return mechanism->mechanism;
+}
+static inline void *xkms_mechanism_parameter(const CK_MECHANISM *mechanism) {
+	return mechanism->pParameter;
+}
+static inline CK_ULONG xkms_mechanism_parameter_len(const CK_MECHANISM *mechanism) {
+	return mechanism->ulParameterLen;
+}
 static inline CK_HEDGE_TYPE xkms_sign_context_hedge(const void *parameter) {
 	return ((const CK_SIGN_ADDITIONAL_CONTEXT *)parameter)->hedgeVariant;
 }
@@ -3616,6 +3634,14 @@ func requiresDeterministicMLDSA(pParameter unsafe.Pointer) bool {
 	return hedgeVariant == C.CKH_DETERMINISTIC_REQUIRED
 }
 
+// mechanismFields reads the fields of a CK_MECHANISM, which are misaligned on
+// Windows. pMechanism is not NULL.
+func mechanismFields(pMechanism C.CK_MECHANISM_PTR) (mechType module.MechanismType, parameter unsafe.Pointer, parameterLen C.CK_ULONG) {
+	return module.MechanismType(C.xkms_mechanism_type(pMechanism)),
+		C.xkms_mechanism_parameter(pMechanism),
+		C.xkms_mechanism_parameter_len(pMechanism)
+}
+
 // convertCMechanismToGo converts a C mechanism to a Go mechanism, returning the
 // CK_RV the calling entry point must propagate when the caller's parameter is
 // malformed.
@@ -3633,27 +3659,27 @@ func convertCMechanismToGo(pMechanism C.CK_MECHANISM_PTR) (*module.Mechanism, C.
 		return nil, C.CKR_OK
 	}
 
-	mechType := module.MechanismType(pMechanism.mechanism)
+	mechType, pParameter, paramLen := mechanismFields(pMechanism)
 	decoder := mechanismParameterDecoders[mechType]
 
-	if rv := checkMechanismParameter(decoder, pMechanism.pParameter != nil, uint64(pMechanism.ulParameterLen)); rv != module.CKR_OK {
+	if rv := checkMechanismParameter(decoder, pParameter != nil, uint64(paramLen)); rv != module.CKR_OK {
 		return nil, C.CK_RV(rv)
 	}
 
 	mech := &module.Mechanism{Type: mechType}
 
-	if pMechanism.pParameter == nil || pMechanism.ulParameterLen == 0 {
+	if pParameter == nil || paramLen == 0 {
 		return mech, C.CKR_OK
 	}
 
-	param, ok := cBytes(unsafe.Pointer(pMechanism.pParameter), pMechanism.ulParameterLen)
+	param, ok := cBytes(pParameter, paramLen)
 	if !ok {
 		return nil, C.CKR_MECHANISM_PARAM_INVALID
 	}
 	mech.Parameter = param
 
 	if decoder != nil {
-		typed, decoded := decoder.Decode(unsafe.Pointer(pMechanism.pParameter))
+		typed, decoded := decoder.Decode(pParameter)
 		if !decoded {
 			return nil, C.CKR_MECHANISM_PARAM_INVALID
 		}

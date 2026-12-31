@@ -2593,11 +2593,11 @@ func (s *pkcs11MLDSASigner) KMSKey() kmsprovenance.Key {
 
 // Public returns the public key corresponding to the opaque private key.
 // It is a pkcs11MLDSAPublicKey for ML-DSA and a pkcs11MLKEMPublicKey for
-// ML-KEM: Public cannot return an error, so the token is read only when the
-// caller asks for the public value, with MLDSA for an ML-DSA key.
+// ML-KEM: Public cannot return an error, so a public value the token did not
+// give is reported when the caller asks for it, with MLDSA for an ML-DSA key.
 //
-// The wrapper carries the session pool as well as the handle, because both
-// reading the public value and verifying on the token need a session.
+// The wrapper carries the session pool as well as the handle, because finding
+// the key anew and verifying on the token need a session.
 func (s *pkcs11MLDSASigner) Public() crypto.PublicKey {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -2776,8 +2776,9 @@ func quantumPublicObject(pool *SessionPool, session pkcs11.SessionHandle, id str
 }
 
 // pkcs11QuantumPublicKey wraps a PKCS#11 object handle for a quantum public key.
-// It carries the algorithm metadata and the session pool needed to read the
-// key from the token and to verify against it there.
+// It carries the algorithm metadata, the public value read when the key was
+// found, and the session pool needed to find the key anew and to verify against
+// it on the token.
 type pkcs11QuantumPublicKey struct {
 	pool      *SessionPool
 	handle    pkcs11.ObjectHandle
@@ -2839,12 +2840,11 @@ func (k *pkcs11MLDSAPublicKey) MLDSA() (*mldsa.PublicKey, error) {
 		return nil, &errs.Message{Msg: "pkcs11: session pool not initialized"}
 	}
 
-	value := k.value
-	if len(value) == 0 {
+	if len(k.value) == 0 {
 		return nil, &errs.Detail{Err: ErrInvalidKeyAttributes, Detail: "missing ML-DSA public value"}
 	}
 	if err := k.pool.WithSession(func(session pkcs11.SessionHandle) error {
-		_, err := quantumPublicObject(k.pool, session, k.label, value)
+		_, err := quantumPublicObject(k.pool, session, k.label, k.value)
 		return err
 	}); err != nil {
 		return nil, err
@@ -2853,10 +2853,10 @@ func (k *pkcs11MLDSAPublicKey) MLDSA() (*mldsa.PublicKey, error) {
 	// The length identifies the parameter set. The algorithm name does not: it
 	// comes from the key's identifier, which another application may have chosen.
 	for _, params := range []mldsa.Parameters{mldsa.MLDSA44(), mldsa.MLDSA65(), mldsa.MLDSA87()} {
-		if len(value) != params.PublicKeySize() {
+		if len(k.value) != params.PublicKeySize() {
 			continue
 		}
-		public, err := mldsa.NewPublicKey(params, value)
+		public, err := mldsa.NewPublicKey(params, k.value)
 		if err != nil {
 			return nil, &errs.Wrapped{Msg: "pkcs11: decode ML-DSA public key", Err: err}
 		}
@@ -2864,7 +2864,7 @@ func (k *pkcs11MLDSAPublicKey) MLDSA() (*mldsa.PublicKey, error) {
 	}
 	return nil, &errs.Detail{
 		Err:    ErrInvalidKeyAttributes,
-		Detail: fmt.Sprintf("CKA_VALUE has unexpected length %d for an ML-DSA public key", len(value)),
+		Detail: fmt.Sprintf("CKA_VALUE has unexpected length %d for an ML-DSA public key", len(k.value)),
 	}
 }
 

@@ -38,7 +38,6 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/kdf"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
-	"github.com/jeremyhahn/go-xkms/pkg/keyprovider/quantum"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/metrics"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -725,14 +724,11 @@ func signWithSigner(signer crypto.Signer, attrs *types.KeyAttributes, req *trans
 	}
 
 	// ML-DSA signs the message itself under the empty context (FIPS 204),
-	// an empty message included. A hash the request names does not apply, but
-	// it still has to be one.
+	// an empty message included. A hash the request names does not apply and
+	// is not read.
 	if isMLDSAKey(attrs, signer.Public()) {
 		if req.DataIsDigest {
 			return nil, errMLDSADigestInput()
-		}
-		if _, hashErr := ResolveHash(req.Hash); hashErr != nil {
-			return nil, hashErr
 		}
 		sig, signErr := signer.Sign(rand.Reader, req.Data, crypto.Hash(0))
 		if signErr != nil {
@@ -1187,10 +1183,7 @@ func verifyWith(b Backend, attrs *types.KeyAttributes, pubKey crypto.PublicKey, 
 		if req.DataIsDigest {
 			return nil, errMLDSADigestInput()
 		}
-		if _, hashErr := ResolveHash(req.Hash); hashErr != nil {
-			return nil, hashErr
-		}
-		return verifyMLDSA(b, attrs, pubKey, req)
+		return verifyMLDSA(b, attrs, pubKey, req.Data, req.Signature)
 	}
 
 	// Only Ed25519 and ML-DSA verify over an empty message; everything else
@@ -1258,26 +1251,30 @@ func verifyWith(b Backend, attrs *types.KeyAttributes, pubKey crypto.PublicKey, 
 	}
 }
 
-// verifyMLDSA verifies req's signature over req's data, the message, under
-// the empty context.
+// verifyMLDSA verifies signature over message under the empty context, for
+// XKMSService.Verify and the package-level Verify alike.
 //
-// Only a public key held in software is checked here. Any other key is checked
-// by its backend, also when its public half can be exported: a token may refuse
-// verification with the key, and the service must report that refusal.
-func verifyMLDSA(b Backend, attrs *types.KeyAttributes, pubKey crypto.PublicKey, req *transport.VerifyRequest) (*transport.VerifyResponse, error) {
+// A backend that verifies decides, also for a key whose public half it
+// exports: a token may refuse verification with the key, and that refusal has
+// to be reported. Only with a backend that has no Verify is the signature
+// checked here, against the public key its signer returned.
+func verifyMLDSA(b Backend, attrs *types.KeyAttributes, pubKey crypto.PublicKey, message, signature []byte) (*transport.VerifyResponse, error) {
+	if _, ok := b.KeyProvider().(backendVerifier); ok {
+		return verifyInBackend(b, attrs, pubKey, message, signature)
+	}
 	var mpk *mldsa.PublicKey
 	switch pub := pubKey.(type) {
 	case *mldsa.PublicKey:
 		mpk = pub
-	case *quantum.MLDSAPublicKey:
+	case mldsaPublicKey:
 		var err error
 		if mpk, err = pub.MLDSA(); err != nil {
 			return nil, &ErrOperationWrap{Sentinel: ErrVerificationFailed, Detail: "invalid ML-DSA public key", Err: err}
 		}
 	default:
-		return verifyInBackend(b, attrs, pubKey, req.Data, req.Signature)
+		return verifyInBackend(b, attrs, pubKey, message, signature)
 	}
-	valid := mldsa.Verify(mpk, req.Data, req.Signature, nil) == nil
+	valid := mldsa.Verify(mpk, message, signature, nil) == nil
 	return &transport.VerifyResponse{Valid: valid}, nil
 }
 
