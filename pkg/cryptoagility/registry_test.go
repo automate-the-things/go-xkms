@@ -14,8 +14,19 @@
 package cryptoagility
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/fips140"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"errors"
+	"fmt"
+	"math/big"
+	"net"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
@@ -138,6 +149,110 @@ func TestRegistryMap_UnknownRefused(t *testing.T) {
 		if _, err := FromRegistry(tc.r, tc.k, tc.v); !errors.Is(err, ErrNoRegistryMapping) {
 			t.Errorf("FromRegistry(%s, %s, %q) err = %v, want ErrNoRegistryMapping", tc.r, tc.k, tc.v, err)
 		}
+	}
+}
+
+// tlsGroups are the key-exchange groups with the standard library's own
+// constants.
+var tlsGroups = map[Name]tls.CurveID{
+	"X25519MLKEM768":     tls.X25519MLKEM768,
+	"SecP256r1MLKEM768":  tls.SecP256r1MLKEM768,
+	"SecP384r1MLKEM1024": tls.SecP384r1MLKEM1024,
+	"MLKEM1024":          tls.MLKEM1024,
+	"X25519":             tls.X25519,
+	"P-256":              tls.CurveP256,
+	"P-384":              tls.CurveP384,
+	"P-521":              tls.CurveP521,
+}
+
+// TestRegistry_TLSGroups: each key-exchange group maps to the code point
+// crypto/tls gives it and back.
+func TestRegistry_TLSGroups(t *testing.T) {
+	for name, id := range tlsGroups {
+		want := fmt.Sprintf("0x%04X", uint16(id))
+		v, err := ToRegistry(RegistryTLS, KindKeyExchangeGroup, name)
+		if err != nil || v != want {
+			t.Errorf("ToRegistry(TLS, %q) = %q, %v; want crypto/tls's %q", name, v, err, want)
+		}
+		n, err := FromRegistry(RegistryTLS, KindKeyExchangeGroup, want)
+		if err != nil || n != name {
+			t.Errorf("FromRegistry(TLS, %q) = %q, %v; want %q", want, n, err, name)
+		}
+	}
+	for _, id := range Identifiers() {
+		if _, ok := tlsGroups[id.Name]; id.Kind == KindKeyExchangeGroup && !ok {
+			t.Errorf("group %q has no crypto/tls constant in this test", id.Name)
+		}
+	}
+	// The code point of MLKEM1024 is also the ML-KEM-1024 key algorithm's:
+	// the kind keeps the two names apart.
+	if n, err := FromRegistry(RegistryTLS, KindKeyAlgorithm, "0x0202"); err != nil || n != Name(types.QuantumAlgorithmMLKEM1024) {
+		t.Errorf("FromRegistry(TLS, key-algorithm, 0x0202) = %q, %v; want ML-KEM-1024", n, err)
+	}
+}
+
+// TestRegistry_TLSGroupsOffered holds OutsideFIPSModule of each group to
+// what crypto/tls does in the mode the process runs in: a handshake limited
+// to the group completes with it, unless the mode is FIPS 140 and the group
+// is marked.
+func TestRegistry_TLSGroupsOffered(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "localhost"},
+		DNSNames:     []string{"localhost"},
+		NotBefore:    now.Add(-time.Hour),
+		NotAfter:     now.Add(time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, key.Public(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(leaf)
+	cert := tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}
+
+	for name, group := range tlsGroups {
+		t.Run(string(name), func(t *testing.T) {
+			id, err := Lookup(KindKeyExchangeGroup, name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			serverEnd, clientEnd := net.Pipe()
+			server := tls.Server(serverEnd, &tls.Config{
+				Certificates: []tls.Certificate{cert},
+				MinVersion:   tls.VersionTLS13, CurvePreferences: []tls.CurveID{group},
+			})
+			client := tls.Client(clientEnd, &tls.Config{
+				RootCAs: roots, ServerName: "localhost",
+				MinVersion: tls.VersionTLS13, CurvePreferences: []tls.CurveID{group},
+			})
+			deadline := time.Now().Add(30 * time.Second)
+			_ = serverEnd.SetDeadline(deadline)
+			_ = clientEnd.SetDeadline(deadline)
+			done := make(chan error, 1)
+			go func() {
+				err := server.Handshake()
+				_ = serverEnd.Close()
+				done <- err
+			}()
+			err = client.Handshake()
+			used := client.ConnectionState().CurveID
+			_ = clientEnd.Close()
+			serverErr := <-done
+			offered := err == nil && used == group
+			if want := !id.OutsideFIPSModule || !fips140.Enabled(); offered != want {
+				t.Errorf("crypto/tls offers %s = %v, want %v (client: %v, server: %v)", name, offered, want, err, serverErr)
+			}
+		})
 	}
 }
 
