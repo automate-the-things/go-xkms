@@ -25,14 +25,21 @@ const tpmRCOffset = 6
 // header of a TPM command or response.
 const tpmHandleOffset = 10
 
+// errInjectedCommand answers a command idevidWatchTransport refuses.
+var errInjectedCommand = errors.New("injected command failure")
+
 // idevidWatchTransport records, at each TPM2_Sign, the transient objects the
 // TPM holds, counts the flushes the TPM refuses, and records at each flush of
 // the IDevID primary key whether the operation lock is held. It answers the
-// first of those flushes with failFlush, when set, and does not send it.
+// first of those flushes with failFlush, when set, and does not send it. For
+// each command code in refuse it answers the command at that position, counted
+// from one, with errInjectedCommand.
 type idevidWatchTransport struct {
 	transport.TPM
 	tpm            *TPM2
 	failFlush      error
+	refuse         map[tpm2.TPMCC]int
+	seen           map[tpm2.TPMCC]int
 	primary        tpm2.TPMHandle
 	loadedAtSign   [][]tpm2.TPMHandle
 	lockedAtFlush  []bool
@@ -42,6 +49,15 @@ type idevidWatchTransport struct {
 // Send implements transport.TPM.
 func (w *idevidWatchTransport) Send(input []byte) ([]byte, error) {
 	cc := commandCode(input)
+	if at, ok := w.refuse[cc]; ok {
+		if w.seen == nil {
+			w.seen = make(map[tpm2.TPMCC]int)
+		}
+		w.seen[cc]++
+		if w.seen[cc] == at {
+			return nil, errInjectedCommand
+		}
+	}
 	// The first handle of a command, or of a response, follows its header.
 	handle := func(message []byte) tpm2.TPMHandle {
 		return tpm2.TPMHandle(binary.BigEndian.Uint32(message[tpmHandleOffset : tpmHandleOffset+4]))
@@ -85,7 +101,17 @@ func (w *idevidWatchTransport) Send(input []byte) ([]byte, error) {
 // returns the transport with the result.
 func createWatchedIDevID(t *testing.T, failFlush error) (*simHarness, *idevidWatchTransport, *TCG_CSR_IDEVID, error) {
 	t.Helper()
-	h := newSimHarness(t, func(c *Config) {
+	h := newIDevIDHarness(t)
+	watch := &idevidWatchTransport{failFlush: failFlush}
+	csr, err := watch.createIDevID(t, h)
+	return h, watch, csr, err
+}
+
+// newIDevIDHarness provisions a simulator that is configured for an IDevID and
+// holds none yet.
+func newIDevIDHarness(t *testing.T) *simHarness {
+	t.Helper()
+	return newSimHarness(t, func(c *Config) {
 		c.IDevID = &IDevIDConfig{
 			CN:                 "device-id-001",
 			Hash:               crypto.SHA256.String(),
@@ -98,6 +124,11 @@ func createWatchedIDevID(t *testing.T, failFlush error) (*simHarness, *idevidWat
 			SignatureAlgorithm: x509.SHA256WithRSAPSS.String(),
 		}
 	})
+}
+
+// createIDevID mints an IDevID on h with w between it and the simulator.
+func (w *idevidWatchTransport) createIDevID(t *testing.T, h *simHarness) (*TCG_CSR_IDEVID, error) {
+	t.Helper()
 	iak, err := h.TPM.IAKAttributes()
 	require.NoError(t, err)
 	ekPub, err := h.TPM.EKRSA()
@@ -105,11 +136,11 @@ func createWatchedIDevID(t *testing.T, failFlush error) (*simHarness, *idevidWat
 	sim := h.TPM.transport
 	require.Empty(t, loadedHandles(t, sim))
 
-	watch := &idevidWatchTransport{TPM: sim, tpm: h.TPM, failFlush: failFlush}
-	h.TPM.transport = watch
+	w.TPM, w.tpm = sim, h.TPM
+	h.TPM.transport = w
+	defer func() { h.TPM.transport = sim }()
 	_, csr, err := h.TPM.CreateIDevID(iak, selfSignedCertForKey(t, ekPub), nil)
-	h.TPM.transport = sim
-	return h, watch, csr, err
+	return csr, err
 }
 
 // TestCreateIDevID_FlushesThePrimaryBeforeTheLockIsFreed mints an IDevID. The
@@ -142,6 +173,89 @@ func TestCreateIDevID_FailedPrimaryFlush(t *testing.T) {
 	assert.Empty(t, loadedHandles(t, h.TPM.transport), "the primary key stayed loaded")
 	require.True(t, h.TPM.operations.mu.TryLock(), "the operation lock must be free again")
 	h.TPM.operations.mu.Unlock()
+}
+
+// TestCreateIDevID_EarlyFailureRetriesThePrimaryFlush fails a command that
+// follows the creation of the primary key, and then the first flush of that
+// key. The flush must be tried again under the operation lock, and the caller
+// must receive both causes.
+func TestCreateIDevID_EarlyFailureRetriesThePrimaryFlush(t *testing.T) {
+	for name, cc := range map[string]tpm2.TPMCC{
+		"persisting fails": tpm2.TPMCCEvictControl,
+		"Certify fails":    tpm2.TPMCCCertify,
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newIDevIDHarness(t)
+			watch := &idevidWatchTransport{failFlush: errInjectedFlush, refuse: map[tpm2.TPMCC]int{cc: 1}}
+			csr, err := watch.createIDevID(t, h)
+			require.ErrorIs(t, err, errInjectedCommand)
+			require.ErrorIs(t, err, errInjectedFlush)
+			assert.Nil(t, csr)
+			assert.Equal(t, []bool{true, true}, watch.lockedAtFlush, "the failed flush must be tried again under the operation lock")
+			assert.Zero(t, watch.refusedFlushes)
+			assert.Empty(t, loadedHandles(t, h.TPM.transport), "the primary key stayed loaded")
+			require.True(t, h.TPM.operations.mu.TryLock(), "the operation lock must be free again")
+			h.TPM.operations.mu.Unlock()
+		})
+	}
+}
+
+// TestCreateIDevID_FailureDropsTheCacheOfTheEvictedKey replaces a cached IDevID
+// with a distinct one and fails after the old key was evicted. IDevID must
+// answer from the TPM, never with the key that is gone.
+func TestCreateIDevID_FailureDropsTheCacheOfTheEvictedKey(t *testing.T) {
+	tests := []struct {
+		name    string
+		watch   *idevidWatchTransport
+		wantErr error
+		// persisted is set when the new key replaced the old one.
+		persisted bool
+	}{
+		{
+			name:      "primary flush fails",
+			watch:     &idevidWatchTransport{failFlush: errInjectedFlush},
+			wantErr:   errInjectedFlush,
+			persisted: true,
+		},
+		{
+			// The first EvictControl removes the old key, the second persists
+			// the new one.
+			name:    "persisting fails",
+			watch:   &idevidWatchTransport{refuse: map[tpm2.TPMCC]int{tpm2.TPMCCEvictControl: 2}},
+			wantErr: errInjectedCommand,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newIDevIDHarness(t)
+			_, err := (&idevidWatchTransport{}).createIDevID(t, h)
+			require.NoError(t, err)
+			evicted, err := h.TPM.IDevID()
+			require.NoError(t, err)
+
+			// The device string is part of the template the key derives from.
+			h.TPM.config.DeviceString = "SN-0000-0002"
+			_, err = tt.watch.createIDevID(t, h)
+			require.ErrorIs(t, err, tt.wantErr)
+
+			got, err := h.TPM.IDevID()
+			if !tt.persisted {
+				require.Error(t, err, "no IDevID is left in the TPM")
+				return
+			}
+			require.NoError(t, err)
+			_, public, err := h.TPM.ReadHandle(tpm2.TPMHandle(h.TPM.config.IDevID.Handle))
+			require.NoError(t, err)
+			detail, err := public.Parameters.RSADetail()
+			require.NoError(t, err)
+			unique, err := public.Unique.RSA()
+			require.NoError(t, err)
+			persistent, err := tpm2.RSAPub(detail, unique)
+			require.NoError(t, err)
+			assert.NotEqual(t, evicted, got, "IDevID returned the evicted key")
+			assert.Equal(t, persistent, got)
+		})
+	}
 }
 
 // TestLoadKeyPair_AsksOnlyForThePasswordsItUses loads a key with passwords
