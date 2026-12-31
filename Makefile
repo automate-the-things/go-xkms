@@ -937,6 +937,7 @@ test:
 	@$(MAKE) --no-print-directory test-nofrost
 	@$(MAKE) --no-print-directory test-noui
 	@$(MAKE) --no-print-directory test-runtimesecret
+	@$(MAKE) --no-print-directory test-fips140-on
 	@$(MAKE) --no-print-directory test-pkcs11
 	@$(MAKE) --no-print-directory test-web
 	@echo "$(GREEN)$(BOLD)✓ All unit tests passed (shell + Go + web)!$(RESET)"
@@ -1186,6 +1187,17 @@ test-runtimesecret:
 	done
 	@echo "$(GREEN)✓ runtimesecret unit tests complete$(RESET)"
 
+.PHONY: test-fips140-on
+## test-fips140-on: Run the pkg/crypto/fips and pkg/cryptoagility unit tests
+## under GODEBUG=fips140=on. Their defaults follow the FIPS state the process
+## started in, and test-go runs only the other state. coverage-fips runs both
+## for the per-package report, which is advisory; a failure here fails make
+## test and coverage-extras.
+test-fips140-on:
+	@echo "$(CYAN)$(BOLD)→ Running the FIPS state unit tests under GODEBUG=fips140=on...$(RESET)"
+	@GODEBUG=fips140=on $(GOTEST) -count=1 -timeout $(UNIT_TEST_TIMEOUT) ./pkg/crypto/fips/... ./pkg/cryptoagility/...
+	@echo "$(GREEN)✓ FIPS state unit tests complete$(RESET)"
+
 .PHONY: test-all
 ## test-all: Run ALL unit tests including hardware backends and import/export
 test-all: test test-importexport
@@ -1364,18 +1376,19 @@ test-backend-stubs: check-insecure-tls
 
 .PHONY: coverage-extras
 ## coverage-extras: Run make test's lanes other than test-go (shell, !frost,
-## noui, runtimesecret, pkcs11, web), as make coverage does
+## noui, runtimesecret, fips140=on, pkcs11, web), as make coverage does
 coverage-extras:
 	@$(MAKE) --no-print-directory test-scripts
 	@$(MAKE) --no-print-directory test-nofrost
 	@$(MAKE) --no-print-directory test-noui
 	@$(MAKE) --no-print-directory test-runtimesecret
+	@$(MAKE) --no-print-directory test-fips140-on
 	@$(MAKE) --no-print-directory test-pkcs11
 	@$(MAKE) --no-print-directory test-web
 	@if [ -n "$$CI" ] && [ -n "$$(git status --porcelain)" ]; then \
 		git status --porcelain; echo "make coverage-extras left the tree dirty (#454)"; exit 1; \
 	fi
-	@echo "$(GREEN)$(BOLD)✓ Coverage extras passed (shell + !frost + noui + runtimesecret + pkcs11 + web)$(RESET)"
+	@echo "$(GREEN)$(BOLD)✓ Coverage extras passed (shell + !frost + noui + runtimesecret + fips140=on + pkcs11 + web)$(RESET)"
 
 .PHONY: coverage-total
 ## coverage-total: Merge the COVERAGE_SHARDS shard coverprofiles in
