@@ -122,8 +122,9 @@ RFC 5246. TLS itself is RFC 9846.
       tcgCredentialType;
     - tcg-at-platformManufacturer, tcg-at-platformModel and
       tcg-at-platformVersion are used under 2.23.133.2.4 to 2.23.133.2.6,
-      which no current TCG document defines; the Credential Profiles for TPM
-      Family 1.2 (next entry) registered them. They stay: a device's model is
+      which the TCG OID Registry, Version 1.00 (20 December 2024), lists as
+      deprecated, with 2.23.133.5.1.1, 5.1.2, 5.1.4 and 5.1.5 in their place;
+      the Credential Profiles for TPM Family 1.2 (next entry) registered them. They stay: a device's model is
       carried under its identifier (the project owner's decision, company
       ruling 2424).
   - TCG "Credential Profiles For TPM Family 1.2; Level 2", Specification
