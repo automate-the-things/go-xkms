@@ -18,13 +18,22 @@
 //
 // # Quick Start
 //
-// Basic usage with all components:
+// Basic usage with all components. The caller supplies ctx, the CA parameters
+// caParams (*ca.Params), the go-xkms configuration cfg (*config.Config of
+// pkg/config), a logger (*slog.Logger) and the ACME server's configuration
+// config (*client.TrustedCAConfig):
 //
 //	import (
+//	    "errors"
+//	    "net"
+//
+//	    http01 "github.com/jeremyhahn/go-xkms/pkg/acme/challenges/http-01"
 //	    "github.com/jeremyhahn/go-xkms/pkg/acme/client"
+//	    "github.com/jeremyhahn/go-xkms/pkg/acme/common"
 //	    "github.com/jeremyhahn/go-xkms/pkg/acme/storage/objstore"
 //	    "github.com/jeremyhahn/go-xkms/pkg/ca"
 //	    "github.com/jeremyhahn/go-xkms/pkg/datastore"
+//	    acmesdk "github.com/jeremyhahn/go-xkms/sdk/go/acme"
 //	)
 //
 //	// Load the CA. ca.New returns a ca.TrustedCA; the ACME server needs the
@@ -46,15 +55,28 @@
 //	if err != nil {
 //	    return err
 //	}
+//	defer ds.Close()
 //	storageFactory, err := objstore.NewFactory(ds.DAOFactory())
 //	if err != nil {
 //	    return err
+//	}
+//
+//	// Register a verifier for each challenge type the server offers. An
+//	// order gets no challenge of a type that has none. The challenge client
+//	// refuses to contact reserved addresses.
+//	challengeClient := acmesdk.NewACMEChallengeClient(acmesdk.ACMEChallengeClientConfig{})
+//	challengeMap := map[string]common.ChallengeVerifierFunc{
+//	    common.ChallengeTypeHTTP01: func(_ *net.Resolver, _ common.CertificateAuthority,
+//	        domain, port, token, keyAuth string) error {
+//	        return http01.Verify(challengeClient, domain, port, token, keyAuth)
+//	    },
 //	}
 //
 //	// Create TrustedCA instance
 //	tca, err := client.New(
 //	    client.WithCA(myCA),
 //	    client.WithStorageFactory(storageFactory),
+//	    client.WithChallengeMap(challengeMap),
 //	    client.WithConfig(config),
 //	)
 //	if err != nil {
@@ -66,25 +88,48 @@
 //
 // # Multi-Tenant Mode with go-qrdb
 //
-// For multi-tenant deployments with authentication:
+// For multi-tenant deployments with authentication and authorization, with
+// ctx, cfg, logger, config and myCA as in the quick start.
+//
+// The authorizer asks go-qrdb's role-based access control whether a caller of
+// the admin API holds the permission a route needs. It is made from the RBAC
+// client of the datastore's go-qrdb client. Without WithAuthorizer the admin
+// API still authenticates its callers but checks no permission. The example
+// sets no WithAuthClient, so those callers authenticate with a TLS client
+// certificate; WithAuthClient selects JWT authentication instead.
 //
 //	import (
 //	    "github.com/jeremyhahn/go-xkms/pkg/acme/client"
 //	    "github.com/jeremyhahn/go-xkms/pkg/acme/storage/objstore"
+//	    "github.com/jeremyhahn/go-xkms/pkg/auth"
 //	    "github.com/jeremyhahn/go-xkms/pkg/datastore"
 //	)
 //
 //	// Parent application opens the shared datastore
-//	ds, _ := datastore.Open(ctx, cfg, logger)
-//	storageFactory, _ := objstore.NewTenantAwareFactory(ds.DAOFactory())
+//	ds, err := datastore.Open(ctx, cfg, logger)
+//	if err != nil {
+//	    return err
+//	}
+//	defer ds.Close()
+//	storageFactory, err := objstore.NewTenantAwareFactory(ds.DAOFactory())
+//	if err != nil {
+//	    return err
+//	}
+//	authorizer := auth.NewAuthorizer(ds.Client().RBAC())
 //
 //	// Pass to TrustedCA
 //	tca, err := client.New(
 //	    client.WithQRDB(ds.Client()),
+//	    client.WithAuthorizer(authorizer),
 //	    client.WithCA(myCA),
 //	    client.WithStorageFactory(storageFactory),
+//	    client.WithConfig(config),
 //	    client.WithMultiTenant(),
 //	)
+//	if err != nil {
+//	    return err
+//	}
+//	return tca.Serve(ctx)
 //
 // # Supported Challenge Types
 //

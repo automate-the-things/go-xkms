@@ -46,12 +46,19 @@ import (
 //    each request that the account may enroll this EK (via EAB, unless the
 //    operator waived it)
 // 3. Client waits until the order is ready
-// 4. Client creates the CSR and sends it to the order's finalize URL. The
-//    account key signs the CSR, because an EK cannot sign; the CSR carries
-//    the subject and the TPM's manufacturer, model, version and
-//    specification
-// 5. Server issues the EK certificate for the key the order names
-// 6. Client receives EK certificate for subsequent enroll-01 challenges
+// 4. Device obtains the approval of an administrator of the account's tenant:
+//    it shows an endorsement request (its EK, its MAC address and a nonce,
+//    encoded by endorsement.Request.Encode), and the administrator approves
+//    that request. This may be done before the order is opened
+// 5. Client creates the CSR and sends it to the order's finalize URL, with the
+//    same encoded request in the field endorsementRequest beside the field
+//    csr. The account key signs the CSR, because an EK cannot sign; the CSR
+//    carries the subject and the TPM's manufacturer, model, version and
+//    specification. Finalize refuses a missing request and one that was not
+//    approved. Only a server whose host configured no endorsement approval
+//    store accepts the CSR alone; it needs no step 4. xkmsd always has a store
+// 6. Server issues the EK certificate for the key the order names
+// 7. Client receives EK certificate for subsequent enroll-01 challenges
 //
 // Security Properties:
 // - Can be combined with ACME External Account Binding (EAB) for authorized enrollment
