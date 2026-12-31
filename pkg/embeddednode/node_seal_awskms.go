@@ -20,6 +20,7 @@ import (
 	"log/slog"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend/awskms"
+	"github.com/jeremyhahn/go-xkms/pkg/cloudidentity"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -41,10 +42,9 @@ func buildAWSKMSNodeSealBackend(_ context.Context, cfg *config.Config, metadata 
 }
 
 // awsKMSNodeSealConfig maps backends.awskms onto the node seal's backend
-// configuration. The node seal authenticates through the AWS SDK's default
-// credential chain (environment, shared config, instance or task role):
-// a configured secret_key is a credential-service reference, and the
-// credential service only exists once the node is unsealed.
+// configuration. The node seal authenticates with the credential of the source
+// backends.awskms.credential_source names and with no other: the section's
+// static keys are the ordinary backend's.
 func awsKMSNodeSealConfig(cfg *config.Config, metadata storage.Backend, logger *slog.Logger) (*awskms.Config, error) {
 	awsCfg := cfg.Backends.AWSKMS
 	if awsCfg == nil {
@@ -52,13 +52,15 @@ func awsKMSNodeSealConfig(cfg *config.Config, metadata storage.Backend, logger *
 			Reason: "strategy awskms configured for the node seal but backends.awskms is not set",
 		}
 	}
-	if awsCfg.AccessKey != "" || awsCfg.SecretKey != nil {
-		logger.Warn("node barrier: the awskms node seal authenticates with the AWS default credential chain; the configured static credentials are not used for it")
+	source, err := cloudNodeSealSource(cfg, seal.StrategyAWSKMS, cloudidentity.ProviderAWS, awsCfg.CredentialSource, logger)
+	if err != nil {
+		return nil, err
 	}
 	return &awskms.Config{
 		Region:      awsCfg.Region,
 		Endpoint:    awsCfg.Endpoint,
 		KeyID:       awsCfg.KeyID,
+		Credentials: source,
 		KeyStorage:  metadata,
 		CertStorage: metadata,
 	}, nil

@@ -301,9 +301,10 @@ func (tpm *TPM2) unsealKeyInternal(
 	closer = guardSession(closer).close
 	defer tpm.closeSession(closer, "unseal parent")
 
-	// The deferred close is not the one a normal return relies on: the
-	// session needs to be flushed as soon as possible to prevent too many
-	// sessions open at one time causing TPM_RC_SESSION_MEMORY
+	// The parent session is flushed right after the load attempt below, whether
+	// it succeeds or fails, to free its session slot: the sessions opened next
+	// could otherwise fail with TPM_RC_SESSION_MEMORY. The deferred close
+	// covers a panic before that flush.
 
 	// Load the key pair from disk using the parent session
 	sealKey, err := tpm.loadKeyPairLocked(keyAttrs, &session, backend)
@@ -327,15 +328,15 @@ func (tpm *TPM2) unsealKeyInternal(
 	// Create key session. The backend is threaded through so the object's
 	// platform policy pin is read from the same store the blobs came from.
 	session2, closer2, err2 := tpm.objectSession(keyAttrs, backend, sealKey.ObjectHandle)
+	if err2 != nil {
+		tpm.logger.Error("failed to create key session", slog.String("error", err2.Error()))
+		return nil, err2
+	}
 	defer func() {
 		if err := closer2(); err != nil {
 			tpm.logger.Error("failed to close key session", slog.String("error", err.Error()))
 		}
 	}()
-	if err2 != nil {
-		tpm.logger.Error("failed to create key session", slog.String("error", err2.Error()))
-		return nil, err2
-	}
 
 	// The sealed secret leaves the TPM encrypted under a salted session of
 	// its own: the key session may answer the PCR branch of the platform
@@ -414,9 +415,10 @@ func (tpm *TPM2) unsealFromBlobs(
 		return nil, err
 	}
 
-	// The deferred close is not the one a normal return relies on: the
-	// session needs to be flushed as soon as possible to prevent too many
-	// sessions open at one time causing TPM_RC_SESSION_MEMORY
+	// The parent session is flushed right after the load attempt below, whether
+	// it succeeds or fails, to free its session slot: the sessions opened next
+	// could otherwise fail with TPM_RC_SESSION_MEMORY. The deferred close
+	// covers a panic before that flush.
 
 	// Load the key pair from provided blobs
 	sealKey, err := tpm.loadKeyPairFromBlobsLocked(keyAttrs, &session, tpmPublic, tpmPrivate)
@@ -440,15 +442,15 @@ func (tpm *TPM2) unsealFromBlobs(
 		slog.String("tpm_policy", keyAttrs.TPMPolicy),
 		slog.String("cn", keyAttrs.CN))
 	session2, closer2, err2 := tpm.objectSession(keyAttrs, backend, sealKey.ObjectHandle)
+	if err2 != nil {
+		tpm.logger.Error("failed to create key session for unseal from blobs", slog.String("error", err2.Error()))
+		return nil, err2
+	}
 	defer func() {
 		if err := closer2(); err != nil {
 			tpm.logger.Error("failed to close key session", slog.String("error", err.Error()))
 		}
 	}()
-	if err2 != nil {
-		tpm.logger.Error("failed to create key session for unseal from blobs", slog.String("error", err2.Error()))
-		return nil, err2
-	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
