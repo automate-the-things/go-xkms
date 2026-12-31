@@ -1,0 +1,4 @@
+- The phone backend refuses to generate an ML-DSA key from attributes that contradict each other, and checks an exported public key against the key the caller names (#2405).
+- The key ID of a listed ML-DSA key names its parameter set (`phone:signing:ml-dsa-65:<name>`) and parses back to that key. The IDs under which ML-DSA certificates and certificate chains are stored change with it, from `ml-dsa` to for example `ml-dsa-65`; entries stored under the old form are not found (#2405).
+- The service's Sign and Verify take a full key ID, as the package-level functions do, and refuse one that names another backend than the request (#2405).
+- A signer handle (`Signer`, `SignerByID`) asks the crypto policy for key-service signatures at each use. A refusal is recorded as a denial and charges no use. Under such a policy, a raw RSA or ECDSA signature, whose options name no hash, is refused (#2405).
