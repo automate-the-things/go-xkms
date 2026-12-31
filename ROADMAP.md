@@ -247,7 +247,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **cose-sign-envelopes** — COSE_Sign messages with one signature for each signer, hybrid by default, and one typed refusal of an algorithm — [#3778](../../issues/3778), [docs/plans/3778.md](docs/plans/3778.md) — open; its last slice waits for go-qrdb `module-mcp-derivation`
 - **pq-kem-wrap** — ML-KEM and hybrid HPKE suites for key release and key wrapping — [#3513](../../issues/3513) — open
 - **pq-hash-based** — SLH-DSA and HSS/LMS, with stateful signing only where the state is safe — [#3514](../../issues/3514) — open
-- **authz-key-backend** — roles and policies decide which backends a caller sees and uses — [#4650](../../issues/4650) — [plan](docs/plans/4650.md) — blocked: go-qrdb gap
+- **authz-key-backend** — roles and policies decide which backends a caller sees and uses — [#4650](../../issues/4650) — [plan](docs/plans/4650.md) — open
 - **shared-file-keys** — the key of a tree of shared files, released to a proven machine of a granted identity, and its two uses in the agility contract; consumer go-quicbaas `file-service` — [#4252](../../issues/4252) — blocked: **attested-key-release**
 - **pkcs11-optee-token** — the `pkcs11` backend against OP-TEE's PKCS#11 trusted application, proven in an emulated secure world — [#4147](../../issues/4147) — blocked: `backend-conformance` (#3494), `pq-capability-matrix` (#3507)
 - **dns01-provider-tags** — DNS-01 providers under service tags, built from the registry, with federated credentials; the provider contract covers record sets, listing included — [#3496](../../issues/3496) — open
