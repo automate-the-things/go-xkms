@@ -72,7 +72,6 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
 	"github.com/jeremyhahn/go-xkms/pkg/datastore"
 	"github.com/jeremyhahn/go-xkms/pkg/devicereg"
-	"github.com/jeremyhahn/go-xkms/pkg/embeddednode/serviceprincipal"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/escrow"
 	_ "github.com/jeremyhahn/go-xkms/pkg/escrow/kmip" // registers the "kmip" escrow agent factory
@@ -2765,10 +2764,18 @@ func (s *Server) tenantTransparencyLog() *xkms.TransparencyLogConfig {
 	if s.transparencyLog() == nil {
 		return nil
 	}
+	// The node's own principal: a cluster member runs under another name than
+	// a standalone node, and only the node's name has a grant.
+	ctx, err := s.qrdbNode.ServiceContext(context.Background())
+	if err != nil {
+		s.logger.Error("Transparency log verbs off: the node has no service principal", "error", err)
+		return nil
+	}
+	principal := strings.TrimPrefix(auth.GetIdentity(ctx).Subject, qrdbsdk.ServicePrincipalSubjectPrefix)
 	return &xkms.TransparencyLogConfig{
 		Logs:      s.qrdbClient,
 		Keys:      s.headSignerProvider,
-		Principal: serviceprincipal.Name,
+		Principal: principal,
 	}
 }
 

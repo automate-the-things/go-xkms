@@ -17,10 +17,14 @@ package server
 
 import (
 	"context"
+	"net"
+	"strconv"
 	"strings"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
+	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	"github.com/stretchr/testify/require"
 	sumdb "golang.org/x/mod/sumdb/tlog"
 
@@ -28,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
+	"github.com/jeremyhahn/go-xkms/pkg/embeddednode/serviceprincipal"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
@@ -78,9 +83,65 @@ func TestTransparencyLog_OverTheNode(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, consistency.Hashes, 1)
 
-	// go-qrdb refuses a caller its own grants do not admit.
-	_, err = svc.TransparencyLogAppend(caller("transparency_log:append_external"), entry)
-	require.Error(t, err)
+	// go-qrdb refuses a caller its own grants do not admit: this one lacks
+	// only the append to the node's log, which xkms does not check.
+	_, err = svc.TransparencyLogAppend(caller("transparency_log:append_external", "transparency_log:get", "vlog:head", "vlog:proof"), entry)
+	var denied *qrdbsdk.PermissionDeniedError
+	require.ErrorAs(t, err, &denied)
+	require.Equal(t, "vlog:append", denied.Resource+":"+denied.Action)
+	head, err = svc.TransparencyLogHead(ctx, &transport.TransparencyLogHeadRequest{Log: tlog.LogExternal})
+	require.NoError(t, err)
+	require.Equal(t, uint64(2), head.Size, "a refused append must not reach the log")
+}
+
+// TestTransparencyLog_PrincipalOfTheNode (#1601): the verbs create a tenant's
+// log as the principal of the node they run on, whose name differs between a
+// standalone node and a cluster member.
+func TestTransparencyLog_PrincipalOfTheNode(t *testing.T) {
+	serverTLS := func(t *testing.T, s *Server) []qrdbserver.ServerOption {
+		t.Helper()
+		tlsCfg, err := s.buildUnifiedTLSConfig()
+		require.NoError(t, err)
+		return []qrdbserver.ServerOption{qrdbserver.WithServerTLS(tlsCfg)}
+	}
+	standalone := func(t *testing.T, s *Server) (*qrdbnode.Node, error) {
+		t.Helper()
+		return qrdbnode.NewStandaloneNode(context.Background(), s.buildXKMSQRDBConfig(), serverTLS(t, s), serviceprincipal.Option())
+	}
+	member := func(t *testing.T, s *Server) (*qrdbnode.Node, error) {
+		t.Helper()
+		ports := reserveLoopbackPorts(t, 1)
+		address := net.JoinHostPort("127.0.0.1", strconv.Itoa(ports.port(0)))
+		s.config.Cluster = config.ClusterConfig{Enabled: true, NodeID: 1, ShardID: 1, RaftAddress: address}
+		options := serverTLS(t, s)
+		ports.Release(t)
+		return qrdbnode.NewClusteredNode(context.Background(), s.buildXKMSQRDBConfig(), map[uint64]string{1: address},
+			options, serviceprincipal.ClusteredOption())
+	}
+	names := map[string]string{}
+	for mode, start := range map[string]func(*testing.T, *Server) (*qrdbnode.Node, error){
+		"standalone": standalone, "member": member,
+	} {
+		t.Run(mode, func(t *testing.T) {
+			s := testSealedWindowServer(t, createMinimalConfig(t))
+			node, err := start(t, s)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, node.Close()) })
+			s.qrdbNode, s.qrdbClient, s.headSignerProvider = node, node.Client(), &tlog.HeadSignerProvider{}
+
+			cfg := s.tenantTransparencyLog()
+			require.NotNil(t, cfg)
+			ctx, err := node.ServiceContext(context.Background())
+			require.NoError(t, err)
+			require.Equal(t, auth.GetIdentity(ctx).Subject, qrdbsdk.ServicePrincipalSubjectPrefix+cfg.Principal)
+			for _, permission := range []qrdbsdk.Permission{"vlog:create", "vlog:sign_head"} {
+				require.True(t, qrdbsdk.HasPermissionRoleGrant(cfg.Principal, permission), "%s lacks %s", cfg.Principal, permission)
+			}
+			names[mode] = cfg.Principal
+		})
+	}
+	require.Equal(t, serviceprincipal.Name, names["standalone"])
+	require.NotEqual(t, names["standalone"], names["member"])
 }
 
 // TestTransparencyLog_CAIssuances (#1601): the certificates the node's CA
