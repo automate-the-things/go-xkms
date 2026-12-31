@@ -34,6 +34,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/internal/tenantca"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/kms"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/backend/phone"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	pkgtpm2 "github.com/jeremyhahn/go-xkms/pkg/tpm2"
@@ -80,13 +81,26 @@ func serviceOver(t *testing.T, p types.KeyProvider) (*Service, xkms.Backend) {
 	t.Helper()
 	base, err := xkms.New(&xkms.BackendConfig{Backend: p, CertStorage: storage.New()})
 	require.NoError(t, err)
-	return NewForBackend(base), base
+	return serviceOn("here", base), base
+}
+
+// ownedBackend is a backend with the server it is on, as the server hands it
+// out.
+type ownedBackend struct {
+	xkms.Backend
+	owner string
+}
+
+func (b ownedBackend) KeyOwner() string { return b.owner }
+
+func serviceOn(owner string, base xkms.Backend) *Service {
+	return New(func() (xkms.Backend, error) { return ownedBackend{base, owner}, nil })
 }
 
 const inspectionID = kms.TenantInspectionCAIDPrefix + "1"
 
 // softwareIdentity is the identity of the fixtures' unnamed software backend.
-const softwareIdentity = "software"
+const softwareIdentity = "software@here"
 
 // A backend that can release the key, or that cannot say it does not, is
 // refused, and no key stays in it.
@@ -563,6 +577,8 @@ type tenantTPMBackend struct {
 	open func(tenantID string) (pkgtpm2.TrustedPlatformModule, func() error, error)
 }
 
+func (tenantTPMBackend) KeyOwner() string { return "here" }
+
 func (b tenantTPMBackend) TenantTPM(_ context.Context, tenantID string) (pkgtpm2.TrustedPlatformModule, func() error, error) {
 	return b.open(tenantID)
 }
@@ -635,7 +651,7 @@ func TestHeldKey(t *testing.T) {
 		if views%2 == 0 {
 			return other, nil
 		}
-		return today, nil
+		return ownedBackend{today, "here"}, nil
 	})
 	for i, algorithm := range []string{"ECDSA-P-384", "RSA-3072", "Ed25519"} {
 		views = 0
@@ -653,6 +669,46 @@ func TestHeldKey(t *testing.T) {
 	require.ErrorIs(t, err, kms.ErrInvalidInput)
 	_, err = New(nil).HeldKey(ctx, "acme", inspectionID)
 	require.ErrorIs(t, err, ErrBackendUnavailable)
+}
+
+// Two servers may configure a backend alike and each have a device of its own
+// behind it. A key made on the one is destroyed there and nowhere else: that
+// the other does not find it says nothing.
+func TestDeleteNonExportableCAKey_AnotherServersDevice(t *testing.T) {
+	ctx := context.Background()
+	for name, servers := range map[string][2]string{"named servers": {"node-1", "node-2"}, "servers without a name": {"", ""}} {
+		t.Run(name, func(t *testing.T) {
+			var on [2]*Service
+			var devices [2]xkms.Backend
+			for i, server := range servers {
+				_, devices[i] = serviceOver(t, declaredProvider{KeyProvider: softwareProvider(t)})
+				on[i] = serviceOn(server, devices[i])
+			}
+			recorded, algorithm, err := on[0].NonExportableBackend(ctx, "acme", "ECDSA-P256")
+			require.NoError(t, err)
+			_, err = on[0].CreateNonExportableCAKey(ctx, "acme", inspectionID, recorded, algorithm)
+			require.NoError(t, err)
+
+			require.ErrorIs(t, on[1].DeleteNonExportableCAKey(ctx, "acme", inspectionID, recorded, algorithm, ""), kms.ErrKeyBackendChanged)
+			held, err := on[0].HeldKey(ctx, "acme", inspectionID)
+			require.NoError(t, err, "the key is still there")
+			assert.Equal(t, recorded, held.Backend)
+			require.NoError(t, on[0].DeleteNonExportableCAKey(ctx, "acme", inspectionID, recorded, algorithm, ""))
+			keys, err := devices[0].ListKeys(ctx)
+			require.NoError(t, err)
+			assert.Empty(t, keys)
+		})
+	}
+}
+
+// A record that names no server is good for the one that holds the key.
+func TestDeleteNonExportableCAKey_ServerNotRecorded(t *testing.T) {
+	ctx := context.Background()
+	svc, _ := serviceOver(t, declaredProvider{KeyProvider: softwareProvider(t)})
+	_, err := svc.CreateNonExportableCAKey(ctx, "acme", inspectionID, "software", "ECDSA-P-256")
+	require.NoError(t, err)
+	require.NoError(t, svc.DeleteNonExportableCAKey(ctx, "acme", inspectionID, "software", "ECDSA-P-256", ""))
+	require.ErrorIs(t, svc.DeleteNonExportableCAKey(ctx, "acme", inspectionID, "software", "ECDSA-P-256", ""), kms.ErrKeyBackendChanged)
 }
 
 // failingProvider makes no key.
@@ -675,6 +731,7 @@ func TestCreateNonExportableCAKey_NotMadeByDevice(t *testing.T) {
 		"TPM algorithm":      {pkgtpm2.ErrAlgorithmNotSupported, true},
 		"TPM curve":          {fmt.Errorf("create: %w", gotpm.TPMRCCurve), true},
 		"TPM lists no curve": {fmt.Errorf("create: %w", pkgtpm2.ErrCurveNotSupported), true},
+		"phone algorithm":    {phone.ErrUnsupportedAlgorithm, true},
 		"device failed":      {errors.New("device did not answer"), false},
 	} {
 		t.Run(name, func(t *testing.T) {

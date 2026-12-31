@@ -95,7 +95,9 @@ type InspectionCAKeys interface {
 	// error also names a key that could not be deleted again. When backend
 	// is not the one at hand the error wraps ErrKeyBackendChanged. When the
 	// device behind the backend turns out not to make such a key the error
-	// wraps ErrInvalidInput, and no key is left.
+	// wraps ErrInvalidInput, and no key is left. When the backend was asked
+	// for the key and gave no answer, the error holds one with a method
+	// OutcomeUnknown() bool that returns true: the key may still be made.
 	CreateNonExportableCAKey(ctx context.Context, tenantID, caID, backend, algorithm string) (crypto.Signer, error)
 
 	// DeleteNonExportableCAKey deletes the key made with the same
@@ -111,7 +113,9 @@ type InspectionCAKeys interface {
 	// deletion. When it is empty and the backend has such IDs, nothing is
 	// asked of the provider and the error wraps ErrKeyDeletionDeferred.
 	// When backend is not the one at hand the error wraps
-	// ErrKeyBackendChanged and nothing is deleted.
+	// ErrKeyBackendChanged and nothing is deleted. So it does when backend
+	// may keep its keys in a device of one server and names no server,
+	// unless the key is found here.
 	DeleteNonExportableCAKey(ctx context.Context, tenantID, caID, backend, algorithm, providerKeyID string) error
 
 	// ProviderKeyID returns the provider's own identifier of the key made
@@ -124,13 +128,16 @@ type InspectionCAKeys interface {
 
 	// HeldKey returns the key of a tenant CA that the key backend at hand
 	// holds, or an error wrapping ErrKeyNotFound. Any key held there is
-	// returned, also one the backend would not generate today.
+	// returned, also one the backend would not generate today. With
+	// ErrKeyNotFound the result still names the backend that was asked, so
+	// that the caller can tell whether its answer counts.
 	HeldKey(ctx context.Context, tenantID, caID string) (HeldKey, error)
 }
 
 // HeldKey is a tenant CA key as one key backend holds it.
 type HeldKey struct {
-	// Backend is the identity of the backend.
+	// Backend is the identity of the backend. For one that may keep its keys
+	// in a device of the server it names the server too, when that is known.
 	Backend string
 	// Algorithm is the full name of the key's algorithm, with its size or
 	// curve.

@@ -20,14 +20,17 @@ import (
 	"context"
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"runtime"
 	"slices"
 	"sync"
@@ -49,8 +52,10 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/acme/kms/backendkms"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/backend/phone"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
+	"github.com/jeremyhahn/go-xkms/pkg/pairingproto"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -81,7 +86,7 @@ func newInspectionFixture(t *testing.T) *inspectionFixture {
 	require.NoError(t, err)
 	base, err := xkms.New(&xkms.BackendConfig{Backend: sealedProvider{provider}, CertStorage: f.certStorage})
 	require.NoError(t, err)
-	return &inspectionFixture{tenantCARestartFixture: f, base: base, keys: backendkms.NewForBackend(base)}
+	return &inspectionFixture{tenantCARestartFixture: f, base: base, keys: keysOver(namedBackend{base, ""})}
 }
 
 // replica returns an admin service over the shared stores.
@@ -385,7 +390,7 @@ func TestInspectionCA_FailedCreationLeavesNothing(t *testing.T) {
 	require.ErrorIs(t, err, errDeleteDown)
 	left, err := svc.GetInspectionCA(ctx, inspectedTenant)
 	require.NoError(t, err)
-	assert.Equal(t, entities.CAStatusCreating, left.Status)
+	assert.Equal(t, entities.CAStatusRevoked, left.Status)
 	keys.createErr, keys.deleteErr = nil, nil
 	require.NoError(t, svc.DestroyInspectionCA(ctx, inspectedTenant))
 	assert.Zero(t, f.keyCount(t))
@@ -648,14 +653,19 @@ func TestInspectionCA_InTenantKeyInventory(t *testing.T) {
 	assert.Zero(t, f.keyCount(t))
 }
 
-// namedBackend is a key backend with the name it is configured under, as the
-// server hands it out.
+// namedBackend is a key backend with the name it is configured under and the
+// server it is on, as the server hands it out.
 type namedBackend struct {
 	xkms.Backend
 	name string
 }
 
 func (b namedBackend) NamedKeyBackend() (string, xkms.Backend) { return b.name, b.Backend }
+func (namedBackend) KeyOwner() string                          { return "here" }
+
+func keysOver(b xkms.Backend) *backendkms.Service {
+	return backendkms.New(func() (xkms.Backend, error) { return b, nil })
+}
 
 // The record names the backend that holds the key: with another backend at
 // hand a destroy is refused and the record stays.
@@ -1158,7 +1168,7 @@ func TestInspectionCA_RecordWithoutKeyBackend(t *testing.T) {
 	}
 	atHand = namedBackend{elsewhere.base, "second"}
 	refused("the backend at hand has no such key")
-	_, err = keys.Service.CreateNonExportableCAKey(ctx, inspectedTenant, made.ID, "software:second", "ECDSA-P-384")
+	_, err = keys.Service.CreateNonExportableCAKey(ctx, inspectedTenant, made.ID, "software:second@here", "ECDSA-P-384")
 	require.NoError(t, err)
 	refused("the backend at hand has another key under the name")
 	assert.Equal(t, 1, elsewhere.keyCount(t))
@@ -1168,7 +1178,7 @@ func TestInspectionCA_RecordWithoutKeyBackend(t *testing.T) {
 	keys.deleteErr = errDeleteDown
 	require.ErrorIs(t, svc.DestroyInspectionCA(ctx, inspectedTenant), errDeleteDown)
 	bound := tenantRecord(t, svc, inspectedTenant).InspectionCA
-	assert.Equal(t, "software:first", bound.KeyBackend)
+	assert.Equal(t, "software:first@here", bound.KeyBackend)
 	assert.Equal(t, "ECDSA-P-384", bound.KeyAlgorithm)
 	keys.deleteErr = nil
 	require.NoError(t, svc.DestroyInspectionCA(ctx, inspectedTenant))
@@ -1258,8 +1268,8 @@ func (unwritableTenantDAO) SaveIfAbsent(context.Context, *entities.Tenant) (bool
 	return false, errRecordUnwritable
 }
 
-// A creator that could not record its end knows of it: it finishes the
-// destruction, which another replica cannot.
+// A creator that cannot record its end leaves the key it made: any replica
+// finds it, and with it that the creation has ended.
 func TestInspectionCA_EndOfCreationNotRecorded(t *testing.T) {
 	ctx := callerCtx(inspectedTenant)
 	f := newInspectionFixture(t)
@@ -1268,11 +1278,269 @@ func TestInspectionCA_EndOfCreationNotRecorded(t *testing.T) {
 	svc.SetTenantCAKeys(&faultyKeys{Service: f.keys, afterCreate: func() { svc.tenantDAO = unwritableTenantDAO{dao} }})
 	_, err := svc.CreateInspectionCA(ctx, inspectedTenant, CreateInspectionCARequest{CommonName: "x"})
 	require.ErrorIs(t, err, errRecordUnwritable)
-	svc.tenantDAO = dao
+	assert.Equal(t, 1, f.keyCount(t))
+
+	require.NoError(t, other.DestroyInspectionCA(ctx, inspectedTenant))
+	assert.Zero(t, f.keyCount(t))
+	assert.Nil(t, tenantRecord(t, other, inspectedTenant).InspectionCA)
+}
+
+// interruptedKeys delete the key, and their caller writes nothing after that.
+type interruptedKeys struct {
+	*backendkms.Service
+	createErr error
+	deleted   func()
+}
+
+func (k *interruptedKeys) CreateNonExportableCAKey(ctx context.Context, tenantID, caID, backend, algorithm string) (crypto.Signer, error) {
+	if _, err := k.Service.CreateNonExportableCAKey(ctx, tenantID, caID, backend, algorithm); err != nil {
+		return nil, err
+	}
+	return nil, k.createErr
+}
+
+func (k *interruptedKeys) DeleteNonExportableCAKey(ctx context.Context, tenantID, caID, backend, algorithm, providerKeyID string) error {
+	defer k.deleted()
+	return k.Service.DeleteNonExportableCAKey(ctx, tenantID, caID, backend, algorithm, providerKeyID)
+}
+
+// A creator that stops between the deletion of its key and the removal of the
+// entry has noted its end before: a service started afterwards, which finds no
+// key and never knew the creator, removes the entry.
+func TestInspectionCA_CreatorStoppedAfterKeyDeleted(t *testing.T) {
+	ctx := callerCtx(inspectedTenant)
+	f := newInspectionFixture(t)
+	svc := f.replica(t)
+	dao := svc.tenantDAO
+	svc.SetTenantCAKeys(&interruptedKeys{Service: f.keys, createErr: errCertStoreDown, deleted: func() {
+		svc.tenantDAO = unwritableTenantDAO{dao}
+	}})
+	_, err := svc.CreateInspectionCA(ctx, inspectedTenant, CreateInspectionCARequest{CommonName: "x"})
+	require.ErrorIs(t, err, errCertStoreDown)
+	require.ErrorIs(t, err, errRecordUnwritable)
 	assert.Zero(t, f.keyCount(t))
 
-	require.ErrorIs(t, other.DestroyInspectionCA(ctx, inspectedTenant), ErrInspectionCAStillCreating)
+	fresh := f.replica(t)
+	require.NotNil(t, tenantRecord(t, fresh, inspectedTenant).InspectionCA)
+	require.NoError(t, fresh.DestroyInspectionCA(ctx, inspectedTenant))
+	assert.Nil(t, tenantRecord(t, fresh, inspectedTenant).InspectionCA)
+}
+
+// That another backend holds no key says nothing about a creation recorded in
+// the first: the destroy is refused for the backend, not put off.
+func TestInspectionCA_BackendChangedDuringCreation(t *testing.T) {
+	ctx := callerCtx(inspectedTenant)
+	f, elsewhere := newInspectionFixture(t), newInspectionFixture(t)
+	svc, other := f.replica(t), f.replica(t)
+	other.SetTenantCAKeys(keysOver(namedBackend{elsewhere.base, "second"}))
+	svc.SetTenantCAKeys(&faultyKeys{Service: f.keys, beforeCreate: func() {
+		err := other.DestroyInspectionCA(ctx, inspectedTenant)
+		assert.ErrorIs(t, err, kms.ErrKeyBackendChanged)
+		assert.NotErrorIs(t, err, ErrInspectionCAStillCreating)
+		assert.NotNil(t, tenantRecord(t, svc, inspectedTenant).InspectionCA)
+	}, afterCreate: runtime.Goexit})
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		_, _ = svc.CreateInspectionCA(ctx, inspectedTenant, CreateInspectionCARequest{CommonName: "x"})
+	}()
+	<-stopped
+	require.NoError(t, f.replica(t).DestroyInspectionCA(ctx, inspectedTenant))
+	assert.Zero(t, f.keyCount(t))
+}
+
+// pairedPhone answers the requests of a phone backend.
+type pairedPhone struct {
+	mu   sync.Mutex
+	keys map[string]crypto.Signer
+	// refusals are the error codes it answers key generation with, by
+	// algorithm.
+	refusals map[string]int
+	asked    []string
+	// silent phones take a request for a key and give no answer in time.
+	silent bool
+}
+
+// makeKey makes an Ed25519 key, or an ECDSA P-256 one for any other algorithm.
+func (p *pairedPhone) makeKey(t *testing.T, id, algorithm string) crypto.Signer {
+	t.Helper()
+	var key crypto.Signer
+	var err error
+	if algorithm == "EdDSA" {
+		_, key, err = ed25519.GenerateKey(rand.Reader)
+	} else {
+		key, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	}
+	require.NoError(t, err)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.keys[id] = key
+	return key
+}
+
+func (p *pairedPhone) keyIDs() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Collect(maps.Keys(p.keys))
+}
+
+func (p *pairedPhone) key(id string) (crypto.Signer, string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	key := p.keys[id]
+	if _, ok := key.(ed25519.PrivateKey); ok {
+		return key, "EdDSA"
+	}
+	return key, "ES256"
+}
+
+// keysOnPhone returns a key service over a phone backend that phone answers.
+func keysOnPhone(t *testing.T, device *pairedPhone) *backendkms.Service {
+	t.Helper()
+	device.keys = make(map[string]crypto.Signer)
+	reply := func(result any) (*pairingproto.Response, error) {
+		data, err := json.Marshal(result)
+		return &pairingproto.Response{JSONRPC: pairingproto.JSONRPCVersion, ID: 1, Result: data}, err
+	}
+	refuse := func(code int) (*pairingproto.Response, error) {
+		return &pairingproto.Response{JSONRPC: pairingproto.JSONRPCVersion, ID: 1, Error: &pairingproto.RPCError{Code: code, Message: "refused"}}, nil
+	}
+	provider, err := phone.NewBackend(&phone.Config{
+		Transport:      phone.TransportBLE,
+		DeviceAddress:  "AA:BB:CC:DD:EE:FF",
+		NoiseStaticKey: types.SecretBytes("deadbeef01020304"),
+		PhoneStaticKey: "cafebabe05060708",
+		RequestTimeout: 200 * time.Millisecond,
+	}, phone.SenderFunc(func(ctx context.Context, req *pairingproto.Request) (*pairingproto.Response, error) {
+		switch params := req.Params.(type) {
+		case *pairingproto.LocalListKeysParams:
+			var listed pairingproto.LocalListKeysResult
+			for _, id := range device.keyIDs() {
+				_, algorithm := device.key(id)
+				listed.Keys = append(listed.Keys, pairingproto.KeyInfo{KeyID: id, Algorithm: algorithm})
+			}
+			return reply(listed)
+		case *pairingproto.LocalGenerateKeyParams:
+			device.asked = append(device.asked, params.Algorithm)
+			if code := device.refusals[params.Algorithm]; code != 0 {
+				return refuse(code)
+			}
+			if device.silent {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			der, err := x509.MarshalPKIXPublicKey(device.makeKey(t, params.KeyID, params.Algorithm).Public())
+			if err != nil {
+				return nil, err
+			}
+			return reply(pairingproto.LocalGenerateKeyResult{KeyID: params.KeyID, PublicKeyDER: der, Algorithm: params.Algorithm})
+		case *pairingproto.LocalGetKeyInfoParams:
+			key, algorithm := device.key(params.KeyID)
+			if key == nil {
+				return refuse(pairingproto.ErrorCodeKeyNotFound)
+			}
+			return reply(pairingproto.LocalGetKeyInfoResult{KeyInfo: pairingproto.KeyInfo{KeyID: params.KeyID, Algorithm: algorithm}})
+		case *pairingproto.LocalGetPublicKeyParams:
+			key, algorithm := device.key(params.KeyID)
+			if key == nil {
+				return refuse(pairingproto.ErrorCodeKeyNotFound)
+			}
+			der, err := x509.MarshalPKIXPublicKey(key.Public())
+			if err != nil {
+				return nil, err
+			}
+			return reply(pairingproto.LocalGetPublicKeyResult{PublicKey: der, Format: "der", Algorithm: algorithm})
+		case *pairingproto.LocalDeleteKeyParams:
+			if key, _ := device.key(params.KeyID); key == nil {
+				return refuse(pairingproto.ErrorCodeKeyNotFound)
+			}
+			device.mu.Lock()
+			delete(device.keys, params.KeyID)
+			device.mu.Unlock()
+			return reply(pairingproto.LocalDeleteKeyResult{Deleted: true})
+		case pairingproto.LocalSignParams:
+			key, algorithm := device.key(params.KeyID)
+			hash := crypto.SHA256
+			if algorithm == "EdDSA" {
+				hash = 0
+			}
+			signature, err := crypto.SignMessage(key, rand.Reader, params.Data, hash)
+			if err != nil {
+				return nil, err
+			}
+			return reply(pairingproto.LocalSignResult{Signature: signature, Algorithm: algorithm})
+		}
+		return nil, fmt.Errorf("unexpected request %s", req.Method)
+	}))
+	require.NoError(t, err)
+	base, err := xkms.New(&xkms.BackendConfig{Backend: sealedProvider{provider}, CertStorage: storage.New()})
+	require.NoError(t, err)
+	return keysOver(namedBackend{base, ""})
+}
+
+// An algorithm the phone refuses is passed over for the next one allowed.
+func TestInspectionCA_PhoneRefusesAlgorithm(t *testing.T) {
+	ctx := callerCtx(inspectedTenant)
+	svc := newInspectionFixture(t).replica(t)
+	device := &pairedPhone{refusals: map[string]int{
+		"ES256": pairingproto.ErrorCodeUnsupportedAlg,
+		"ES384": pairingproto.ErrorCodeUnsupportedAlg,
+		"ES512": pairingproto.ErrorCodeUnsupportedAlg,
+	}}
+	svc.SetTenantCAKeys(keysOnPhone(t, device))
+
+	made, err := svc.CreateInspectionCA(ctx, inspectedTenant, CreateInspectionCARequest{CommonName: "x"})
+	require.NoError(t, err, "asked for %v", device.asked)
+	assert.Equal(t, "Ed25519", made.KeyAlgorithm)
+	assert.Equal(t, "ES256", device.asked[0])
+	assert.Len(t, device.keyIDs(), 1)
 	require.NoError(t, svc.DestroyInspectionCA(ctx, inspectedTenant))
+	assert.Empty(t, device.keyIDs())
+}
+
+// A phone that gave no answer in time may still make the key: the reservation
+// stays, so the key is named when it turns up.
+func TestInspectionCA_PhoneDoesNotAnswer(t *testing.T) {
+	ctx := callerCtx(inspectedTenant)
+	f := newInspectionFixture(t)
+	svc := f.replica(t)
+	device := &pairedPhone{silent: true}
+	keys := keysOnPhone(t, device)
+	svc.SetTenantCAKeys(keys)
+
+	_, err := svc.CreateInspectionCA(ctx, inspectedTenant, CreateInspectionCARequest{CommonName: "x"})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.ErrorIs(t, err, ErrInspectionCAStillCreating)
+	assert.Len(t, device.asked, 1)
+	left := tenantRecord(t, svc, inspectedTenant).InspectionCA
+	require.NotNil(t, left)
+	assert.Equal(t, entities.CAStatusCreating, left.Status)
+	assert.NotNil(t, left.CreatingUntil)
+
+	other := f.replica(t)
+	other.SetTenantCAKeys(keys)
+	for _, replica := range []*TenantAwareAdminService{svc, other} {
+		require.ErrorIs(t, replica.DestroyInspectionCA(ctx, inspectedTenant), ErrInspectionCAStillCreating)
+	}
+
+	// The owner of the phone confirms the request only now.
+	device.makeKey(t, backendkms.KeyName(inspectedTenant, left.ID), "ES256")
+	require.NoError(t, other.DestroyInspectionCA(ctx, inspectedTenant))
+	assert.Empty(t, device.keyIDs())
+	assert.Nil(t, tenantRecord(t, svc, inspectedTenant).InspectionCA)
+}
+
+// A refusal is an answer: no key comes of it and nothing stays reserved.
+func TestInspectionCA_PhoneRefuses(t *testing.T) {
+	ctx := callerCtx(inspectedTenant)
+	svc := newInspectionFixture(t).replica(t)
+	device := &pairedPhone{refusals: map[string]int{"ES256": pairingproto.ErrorCodeUserCancelled}}
+	svc.SetTenantCAKeys(keysOnPhone(t, device))
+
+	_, err := svc.CreateInspectionCA(ctx, inspectedTenant, CreateInspectionCARequest{CommonName: "x"})
+	require.ErrorIs(t, err, phone.ErrUserCancelled)
+	require.NotErrorIs(t, err, ErrInspectionCAStillCreating)
+	assert.Equal(t, []string{"ES256"}, device.asked)
 	assert.Nil(t, tenantRecord(t, svc, inspectedTenant).InspectionCA)
 }
 
@@ -1562,7 +1830,7 @@ func TestDestroyInspectionCA_CloudKeyFinishes(t *testing.T) {
 	}
 	base, err := xkms.New(&xkms.BackendConfig{Backend: cloud, CertStorage: f.certStorage})
 	require.NoError(t, err)
-	svc.SetTenantCAKeys(backendkms.NewForBackend(base))
+	svc.SetTenantCAKeys(keysOver(namedBackend{base, ""}))
 	kept := func(providerKeyID string, deletes int) {
 		t.Helper()
 		left := tenantRecord(t, svc, inspectedTenant).InspectionCA
@@ -1894,7 +2162,7 @@ func TestInspectionCA_RecordedKeyNoLongerGenerated(t *testing.T) {
 	require.NoError(t, err)
 	today, err := xkms.New(&xkms.BackendConfig{Backend: limitedProvider{sealedProvider{provider}, types.KeyAlgorithms{RSAKeySizes: []int{2048}}}, CertStorage: f.certStorage})
 	require.NoError(t, err)
-	keys := backendkms.NewForBackend(today)
+	keys := keysOver(namedBackend{today, ""})
 	_, _, err = keys.NonExportableBackend(ctx, inspectedTenant, "RSA-3072")
 	require.ErrorIs(t, err, kms.ErrInvalidInput)
 	svc.SetTenantCAKeys(keys)
@@ -1926,7 +2194,7 @@ func TestInspectionCA_DefaultBackendChangesAndReturns(t *testing.T) {
 			answers, changed = 0, at
 			if err := svc.DestroyInspectionCA(ctx, inspectedTenant); err != nil {
 				require.ErrorIs(t, err, kms.ErrKeyBackendChanged)
-				assert.Contains(t, []string{"", "software:first"}, tenantRecord(t, svc, inspectedTenant).InspectionCA.KeyBackend)
+				assert.Contains(t, []string{"", "software:first@here"}, tenantRecord(t, svc, inspectedTenant).InspectionCA.KeyBackend)
 				assert.Equal(t, 1, f.keyCount(t))
 				require.NoError(t, svc.DestroyInspectionCA(ctx, inspectedTenant), "the backend is back")
 			} else {
