@@ -10,7 +10,7 @@
   ]
  },
  "/repos/o/m/actions/runs/10/jobs?per_page=100": {
-  "total_count": 16,
+  "total_count": 17,
   "jobs": [
    {
     "id": 100,
@@ -131,6 +131,13 @@
     "steps": []
    },
    {
+    "id": 119,
+    "name": "Nested Module Tests (sdk/go)",
+    "status": "completed",
+    "conclusion": "success",
+    "steps": []
+   },
+   {
     "id": 109,
     "name": "CI Gate",
     "status": "completed",
@@ -157,22 +164,65 @@
  },
  "/repos/o/m/pulls/5": {
   "number": 5,
+  "created_at": "2026-12-23T17:00:00Z",
   "head": {
-   "sha": "h5"
+   "ref": "fix/a#5",
+   "sha": "h5",
+   "repo": {
+    "full_name": "o/m"
+   }
   }
  },
  "/repos/o/m/pulls/6": {
   "number": 6,
+  "created_at": "2026-12-23T18:00:00Z",
   "head": {
-   "sha": "h6"
+   "ref": "fix/a#6",
+   "sha": "h6",
+   "repo": {
+    "full_name": "o/m"
+   }
   }
+ },
+ "/repos/o/m/actions/workflows/ci.yml/runs?event=pull_request&branch=fix%2Fa%235&created=%3C%3D2026-12-23T21:00:00Z&per_page=100": {
+  "total_count": 1,
+  "workflow_runs": [
+   {
+    "id": 50,
+    "head_sha": "h5",
+    "created_at": "2026-12-23T19:00:00Z",
+    "run_attempt": 1,
+    "head_repository": {
+     "full_name": "o/m"
+    }
+   }
+  ]
  },
  "/repos/o/m/actions/workflows/ci.yml/runs?event=pull_request&head_sha=h5&status=success&per_page=20": {
   "total_count": 1,
   "workflow_runs": [
    {
     "id": 50,
-    "created_at": "2026-12-23T19:00:00Z"
+    "head_sha": "h5",
+    "created_at": "2026-12-23T19:00:00Z",
+    "run_attempt": 1,
+    "head_repository": {
+     "full_name": "o/m"
+    }
+   }
+  ]
+ },
+ "/repos/o/m/actions/workflows/ci.yml/runs?event=pull_request&branch=fix%2Fa%236&created=%3C%3D2026-12-23T21:00:00Z&per_page=100": {
+  "total_count": 1,
+  "workflow_runs": [
+   {
+    "id": 60,
+    "head_sha": "h6",
+    "created_at": "2026-12-23T20:00:00Z",
+    "run_attempt": 1,
+    "head_repository": {
+     "full_name": "o/m"
+    }
    }
   ]
  },
@@ -181,12 +231,17 @@
   "workflow_runs": [
    {
     "id": 60,
-    "created_at": "2026-12-23T20:00:00Z"
+    "head_sha": "h6",
+    "created_at": "2026-12-23T20:00:00Z",
+    "run_attempt": 1,
+    "head_repository": {
+     "full_name": "o/m"
+    }
    }
   ]
  },
  "/repos/o/m/actions/runs/50/jobs?per_page=100": {
-  "total_count": 5,
+  "total_count": 6,
   "jobs": [
    {
     "id": 501,
@@ -242,16 +297,24 @@
     "steps": []
    },
    {
+    "id": 505,
+    "name": "Nested Module Tests (${{ matrix.leg }})",
+    "status": "completed",
+    "conclusion": "skipped",
+    "steps": []
+   },
+   {
     "id": 504,
     "name": "CI Gate",
     "status": "completed",
     "conclusion": "success",
+    "completed_at": "2026-12-23T19:40:00Z",
     "steps": []
    }
   ]
  },
  "/repos/o/m/actions/runs/60/jobs?per_page=100": {
-  "total_count": 5,
+  "total_count": 6,
   "jobs": [
    {
     "id": 601,
@@ -307,10 +370,18 @@
     "steps": []
    },
    {
+    "id": 605,
+    "name": "Nested Module Tests (${{ matrix.leg }})",
+    "status": "completed",
+    "conclusion": "skipped",
+    "steps": []
+   },
+   {
     "id": 604,
     "name": "CI Gate",
     "status": "completed",
     "conclusion": "success",
+    "completed_at": "2026-12-23T20:40:00Z",
     "steps": []
    }
   ]
@@ -335,7 +406,7 @@
   }
  ],
  "/repos/o/m/actions/runs/90/jobs?per_page=100": {
-  "total_count": 16,
+  "total_count": 17,
   "jobs": [
    {
     "id": 900,
@@ -451,6 +522,13 @@
    {
     "id": 918,
     "name": "Devcontainer coverage [race, backend stubs-4 of 4]",
+    "status": "completed",
+    "conclusion": "success",
+    "steps": []
+   },
+   {
+    "id": 919,
+    "name": "Nested Module Tests (sdk/go)",
     "status": "completed",
     "conclusion": "success",
     "steps": []
