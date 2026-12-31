@@ -82,8 +82,9 @@ func (r *endorseEvidenceRecord) policy() string {
 // endorseAuditDetails is the detail map of a successful attestation
 // challenge's audit event; an endorse-01 answer with evidence adds the
 // format, the device, the factory record it matched and whether the tenant
-// demanded evidence, and one accepted without says that none was required.
-func endorseAuditDetails(challengeType string, ev *endorseEvidenceRecord) map[string]interface{} {
+// demanded evidence, and one accepted without says that none was required and
+// names the factory record the account's binding is, when it has one.
+func endorseAuditDetails(challengeType string, ev *endorseEvidenceRecord, binding *entities.ExternalAccountBinding) map[string]interface{} {
 	details := map[string]interface{}{"challenge_type": challengeType}
 	if ev != nil {
 		details["evidence_format"] = ev.format
@@ -92,6 +93,9 @@ func endorseAuditDetails(challengeType string, ev *endorseEvidenceRecord) map[st
 		details[auditEvidencePolicy] = ev.policy()
 	} else if IsEndorseChallengeType(challengeType) {
 		details[auditHardwareEvidence] = evidenceNotRequired
+		if binding != nil {
+			details[auditFactoryRecord] = binding.ID
+		}
 	}
 	return details
 }
@@ -104,8 +108,9 @@ const (
 	evidenceNotRequired   = "not required"
 )
 
-// The audit details of verified evidence: the factory record it matched, and
-// the tenant's policy at the time with its two values. The policy is told
+// The audit details of the factory record the answer was validated under, and,
+// for verified evidence, of the tenant's policy at the time with its two
+// values. The policy is told
 // apart from the outcome, since a tenant that waives the evidence can still be
 // sent some.
 const (
@@ -115,35 +120,52 @@ const (
 	evidenceOptional    = "optional"
 )
 
-// recordEndorseEvidence keeps on a validated endorse-01 challenge which
-// evidence was verified with it, against which factory record and under which
-// policy, for the certificate's audit record.
-func recordEndorseEvidence(challenge *entities.ACMEChallenge, ev *endorseEvidenceRecord) {
-	if ev != nil && challenge.DeviceAttestation != nil {
-		challenge.DeviceAttestation.EvidenceFormat = ev.format
-		challenge.DeviceAttestation.EvidencePolicy = ev.policy()
-		challenge.DeviceAttestation.FactoryRecord = ev.bindingID
+// recordEndorseEvidence keeps on a validated endorse-01 challenge, for the
+// certificate's audit record, the factory record it was validated under, and
+// which evidence was verified with it under which policy. An answer without
+// evidence (a nil ev) keeps the record of binding alone, nil when the operator
+// waived the binding too.
+func recordEndorseEvidence(challenge *entities.ACMEChallenge, ev *endorseEvidenceRecord, binding *entities.ExternalAccountBinding) {
+	attestation := challenge.DeviceAttestation
+	if attestation == nil {
+		return
+	}
+	if ev != nil {
+		attestation.EvidenceFormat = ev.format
+		attestation.EvidencePolicy = ev.policy()
+		attestation.FactoryRecord = ev.bindingID
+	} else if binding != nil {
+		attestation.FactoryRecord = binding.ID
 	}
 }
 
 // endorseCertificateDetails is what the audit record of an endorse-01
 // certificate says about hardware evidence: the verified format with the
-// policy and the factory record it was judged under, or that none was required. A challenge that recorded no verified evidence reads as the
-// latter, so a certificate is never recorded as rooted in hardware without it.
+// policy it was judged under, or that none was required, and in both cases the
+// factory record of the challenge. A challenge that recorded no verified
+// evidence reads as "not required", whatever factory record it names, so a
+// certificate is never recorded as rooted in hardware without it.
 func endorseCertificateDetails(validated *validatedAttestations) map[string]interface{} {
-	none := map[string]interface{}{auditHardwareEvidence: evidenceNotRequired}
+	details := map[string]interface{}{auditHardwareEvidence: evidenceNotRequired}
 	if validated == nil {
-		return none
+		return details
 	}
 	var verified *entities.DeviceAttestation
 	for _, challenge := range validated.challenges[common.ChallengeTypeEndorse01] {
-		if challenge.DeviceAttestation == nil || challenge.DeviceAttestation.EvidenceFormat == "" {
-			return none
+		attestation := challenge.DeviceAttestation
+		if attestation == nil {
+			return details
 		}
-		verified = challenge.DeviceAttestation
+		if attestation.EvidenceFormat == "" {
+			if attestation.FactoryRecord != "" {
+				details[auditFactoryRecord] = attestation.FactoryRecord
+			}
+			return details
+		}
+		verified = attestation
 	}
 	if verified == nil {
-		return none
+		return details
 	}
 	return map[string]interface{}{
 		auditHardwareEvidence: evidenceVerified,

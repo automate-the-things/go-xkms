@@ -85,8 +85,11 @@ type DeviceAttestation struct {
 	// validated: "required", or "optional" under WaiveEndorseEvidence.
 	EvidencePolicy string `yaml:"evidence-policy,omitempty" json:"evidence_policy,omitempty"`
 
-	// FactoryRecord is the identifier of the external account binding whose
-	// hardware identity that evidence matched.
+	// FactoryRecord is, for "endorse-01", the identifier of the external
+	// account binding the answer was validated under. Verified evidence also
+	// matched its hardware identity; without EvidenceFormat it says nothing
+	// about hardware. Empty when the operator waived the binding and no
+	// evidence came.
 	FactoryRecord string `yaml:"factory-record,omitempty" json:"factory_record,omitempty"`
 
 	// EKActivation is, for "endorse-01", the single-use token the CA minted
