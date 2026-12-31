@@ -22,6 +22,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -828,6 +829,119 @@ func TestServe_FailedCertificateLookup(t *testing.T) {
 	require.ErrorContains(t, err, "failed to look up the listener certificate for \"acme.example.test\"")
 	assert.ErrorContains(t, err, "keystore offline")
 	assert.NotContains(t, err.Error(), "holds no listener certificate")
+}
+
+// passwordSigningCA is a CA whose keystore reads the listener key's password
+// for each signature. Its first signature closes entered and waits for proceed
+// before it does.
+type passwordSigningCA struct {
+	*ca.CA
+	password         types.Password
+	entered, proceed chan struct{}
+}
+
+func (c *passwordSigningCA) TLSConfig(ctx context.Context, attrs *types.KeyAttributes) (*tls.Config, error) {
+	cert, err := c.TLSCertificate(ctx, attrs)
+	if err != nil {
+		return nil, err
+	}
+	signer, ok := cert.PrivateKey.(crypto.Signer)
+	if !ok {
+		return nil, fmt.Errorf("the listener key is a %T", cert.PrivateKey)
+	}
+	c.password = attrs.Password
+	cert.PrivateKey = &passwordSigner{Signer: signer, authority: c}
+	return &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13}, nil
+}
+
+type passwordSigner struct {
+	crypto.Signer
+	authority *passwordSigningCA
+	once      sync.Once
+}
+
+func (s *passwordSigner) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	s.once.Do(func() {
+		close(s.authority.entered)
+		<-s.authority.proceed
+	})
+	if string(s.authority.password.Bytes()) != "listener-key-s3cret" {
+		return nil, errors.New("the password of the listener key is gone")
+	}
+	return s.Signer.Sign(rand, digest, opts)
+}
+
+// TestServe_KeepsThePasswordForHandshakes proves the password of the listener
+// key outlives a handshake that an external Shutdown ran out of time for: the
+// handshake still signs, and Serve returns, the password cleared, after its
+// connection has ended.
+func TestServe_KeepsThePasswordForHandshakes(t *testing.T) {
+	const host, password = "acme.example.test", "listener-key-s3cret"
+	concrete := newConcreteCA(t, func(params *ca.MultiIdentityParams) {
+		sealed, err := types.NewLiteralSecretValue(context.Background(), []byte(password))
+		require.NoError(t, err)
+		params.Config.Identity[0].Keystores = &ca.CAKeystoresConfig{Software: &ca.CAKeystoreSoftwareConfig{Password: sealed}}
+	})
+	storeListenerCert(t, concrete, host, &types.KeyAttributes{
+		CN: host, KeyType: types.KeyTypeTLS, StoreType: types.StoreSoftware,
+		KeyAlgorithm: x509.ECDSA, ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()}, Hash: crypto.SHA256,
+	})
+	authority := &passwordSigningCA{CA: concrete, entered: make(chan struct{}), proceed: make(chan struct{})}
+
+	cfg := validConfig()
+	cfg.ACME.HTTPSAddr = fmt.Sprintf("127.0.0.1:%d", getAvailablePort(t))
+	cfg.ACME.ExternalURL = "https://" + host
+	tca, err := New(WithCA(authority), WithStorageFactory(newMockStorageFactory()), WithConfig(cfg))
+	require.NoError(t, err)
+	// Serve is held at its end, so that the external Shutdown ends the run.
+	stopped, goOn := make(chan struct{}), make(chan struct{})
+	setServeStopHook(tca, func() {
+		close(stopped)
+		<-goOn
+	})
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	done := make(chan error, 1)
+	listening := onListening(tca, "ACME")
+	go func() { done <- tca.Serve(ctx) }()
+	select {
+	case <-listening:
+	case err := <-done:
+		t.Fatalf("Serve did not start: %v", err)
+	}
+
+	root, err := concrete.TrustedRoot()
+	require.NoError(t, err)
+	roots := x509.NewCertPool()
+	roots.AddCert(root)
+	handshake := make(chan error, 1)
+	go func() {
+		conn, err := tls.Dial("tcp", cfg.ACME.HTTPSAddr, &tls.Config{RootCAs: roots, ServerName: host, MinVersion: tls.VersionTLS13})
+		if err == nil {
+			err = conn.Close()
+		}
+		handshake <- err
+	}()
+	<-authority.entered
+	stop()
+	<-stopped
+
+	expired, cancel := context.WithDeadline(context.Background(), time.Now())
+	defer cancel()
+	require.ErrorContains(t, tca.Shutdown(expired), context.DeadlineExceeded.Error())
+	close(goOn)
+	select {
+	case err := <-done:
+		t.Errorf("Serve returned with a handshake in progress: %v", err)
+		done = nil
+	case <-time.After(300 * time.Millisecond):
+	}
+	close(authority.proceed)
+	require.NoError(t, <-handshake)
+	if done != nil {
+		require.NoError(t, <-done)
+	}
+	assert.Empty(t, authority.password.Bytes(), "the password outlived the run")
 }
 
 // TestServe_ResolvesTheStoredListenerKey proves Serve opens the listener key
