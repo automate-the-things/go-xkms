@@ -16,6 +16,7 @@ package audit
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"time"
 
@@ -209,23 +210,28 @@ func AuditableOperation(
 	return err
 }
 
-// LogCertificateIssued logs a certificate issuance event
+// LogCertificateIssued logs a certificate issuance event. extra adds details
+// about how the certificate was authorized; it replaces none of the
+// certificate's own.
 func LogCertificateIssued(
 	ctx context.Context,
 	logger AuditLogger,
 	accountID, orderID, commonName string,
 	validityDays int,
-	serialNumber string) error {
+	serialNumber string,
+	extra ...map[string]interface{}) error {
 
 	if !logger.Enabled() {
 		return nil
 	}
 
-	details := map[string]interface{}{
-		"common_name":   commonName,
-		"validity_days": validityDays,
-		"serial_number": serialNumber,
+	details := make(map[string]interface{})
+	for _, more := range extra {
+		maps.Copy(details, more)
 	}
+	details["common_name"] = commonName
+	details["validity_days"] = validityDays
+	details["serial_number"] = serialNumber
 
 	return logger.LogWithContext(
 		ctx,

@@ -494,6 +494,12 @@ func (tca *TrustedCA) Serve(ctx context.Context) (runErr error) {
 		tca.logger.Warn("audit trail disabled: certificate issuance and revocation will not be recorded")
 	}
 
+	// A tenant's endorse-01 evidence waiver is changed through the admin
+	// service only by a caller the gate permits, and is recorded in this trail.
+	if tenants, ok := tca.adminService.(*admin.TenantAwareAdminService); ok {
+		tenants.SetEvidenceWaiverControl(admin.NewPermissionGate(tca.authorizer, tca.logger), auditLog)
+	}
+
 	// Build the CAA (RFC 8659) validator that order finalize consults before
 	// signing. RFC 8555 Section 8.1 requires this check. This is the same
 	// server.NewCAAValidator constructor cmd/xkmsd's ACME composition uses —
