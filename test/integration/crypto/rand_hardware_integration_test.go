@@ -253,16 +253,44 @@ func TestRandTPM2FallbackIntegration(t *testing.T) {
 	}
 }
 
-// TestRandPKCS11HardwareIntegration tests PKCS#11 hardware RNG with SoftHSM
+// randTokenLabel is the label of the SoftHSM token the root Dockerfile and the
+// devcontainer image initialize.
+const randTokenLabel = "xkms-test"
+
+// newPKCS11TokenResolver opens the PKCS#11 RNG on the token labelled
+// randTokenLabel. SoftHSM gives an initialized token a slot number of its own,
+// so the slot is looked up and never assumed.
+func newPKCS11TokenResolver(t *testing.T, library, pin string) (rand.Resolver, error) {
+	t.Helper()
+	slot, err := pkcs11TokenSlot(library, randTokenLabel)
+	if err != nil {
+		return nil, err
+	}
+	return rand.NewResolver(&rand.Config{
+		Mode: rand.ModePKCS11,
+		PKCS11Config: &rand.PKCS11Config{
+			Module:      library,
+			SlotID:      slot,
+			PINRequired: true,
+			PIN:         mustSecret(t, pin),
+		},
+	})
+}
+
+// TestRandPKCS11HardwareIntegration tests PKCS#11 hardware RNG with SoftHSM.
+// When PKCS11_LIBRARY supplies the library and the build has PKCS#11 support,
+// a library or token that does not open fails the test.
 func TestRandPKCS11HardwareIntegration(t *testing.T) {
 	// Check if PKCS#11 library is configured
 	pkcs11Lib := os.Getenv("PKCS11_LIBRARY")
+	required := pkcs11Lib != "" && pkcs11Compiled
 	if pkcs11Lib == "" {
 		pkcs11Lib = "/usr/lib/softhsm/libsofthsm2.so"
 	}
 
 	// Check if library exists
 	if _, err := os.Stat(pkcs11Lib); os.IsNotExist(err) {
+		require.False(t, required, "PKCS11_LIBRARY names %s, which does not exist", pkcs11Lib)
 		t.Logf("PKCS#11 library %s not found", pkcs11Lib)
 		t.Log("✓ PKCS#11 hardware RNG test handled correctly for unavailable library")
 		return
@@ -274,18 +302,9 @@ func TestRandPKCS11HardwareIntegration(t *testing.T) {
 		pin = "1234" // Default test PIN
 	}
 
-	config := &rand.Config{
-		Mode: rand.ModePKCS11,
-		PKCS11Config: &rand.PKCS11Config{
-			Module:      pkcs11Lib,
-			SlotID:      0,
-			PINRequired: true,
-			PIN:         mustSecret(t, pin),
-		},
-	}
-
-	resolver, err := rand.NewResolver(config)
+	resolver, err := newPKCS11TokenResolver(t, pkcs11Lib, pin)
 	if err != nil {
+		require.False(t, required, "PKCS11_LIBRARY supplies %s, but its RNG does not open: %v", pkcs11Lib, err)
 		t.Logf("Failed to initialize PKCS#11 RNG: %v (SoftHSM may not be initialized)", err)
 		t.Log("✓ PKCS#11 RNG initialization error handled correctly")
 		return
