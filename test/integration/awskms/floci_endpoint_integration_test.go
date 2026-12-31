@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/service/kms"
+	"github.com/jeremyhahn/go-xkms/pkg/backend/awskms"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -43,6 +44,16 @@ func TestFlociEndpoint_HostRule(t *testing.T) {
 		{"IPv6 loopback", "http://[::1]:4566", nil},
 		{"compose service", "http://floci:4566", nil},
 		{"trailing slash", "http://floci:4566/", nil},
+		{"path", "http://floci:4566/kms/tenant", nil},
+		{"path with a trailing slash", "http://floci:4566/kms/", nil},
+		{"path with an escaped slash", "http://floci:4566/kms%2Ftenant", nil},
+
+		{"empty segment", "http://floci:4566/kms//tenant", errFlociEndpointPath},
+		{"two trailing slashes", "http://floci:4566/kms//", errFlociEndpointPath},
+		{"only slashes", "http://floci:4566//", errFlociEndpointPath},
+		{"parent segment", "http://floci:4566/kms/../tenant", errFlociEndpointPath},
+		{"parent segment at the end", "http://floci:4566/kms/..", errFlociEndpointPath},
+		{"dot segment", "http://floci:4566/kms/./tenant", errFlociEndpointPath},
 
 		{"live KMS", "https://kms.us-east-1.amazonaws.com", errFlociEndpointHost},
 		{"begins with localhost", "http://localhost.example.com:4566", errFlociEndpointHost},
@@ -148,7 +159,12 @@ func TestFlociEndpoint_HealthPathIsAsked(t *testing.T) {
 			u, err := url.Parse(srv.URL + suffix)
 			require.NoError(t, err)
 			require.ErrorIs(t, checkFlociHealth(t.Context(), u), errFlociHealth)
-			assert.Equal(t, strings.TrimRight(u.Path, "/")+flociHealthPath, <-asked)
+			select {
+			case path := <-asked:
+				assert.Equal(t, strings.TrimRight(u.Path, "/")+flociHealthPath, path)
+			default:
+				require.Fail(t, "the server got no request")
+			}
 
 			t.Setenv("AWS_ENDPOINT_URL", srv.URL+suffix)
 			_, err = resolveFlociEndpoint(t.Context())
@@ -158,6 +174,64 @@ func TestFlociEndpoint_HealthPathIsAsked(t *testing.T) {
 				return
 			}
 			require.ErrorIs(t, err, errFlociHealth)
+		})
+	}
+}
+
+// The health probe and both KMS clients ask below the same path, byte for byte:
+// a healthy answer on one path says nothing about another. An endpoint for which
+// they would differ is refused before anything is sent.
+func TestFlociEndpoint_ProbeAndClientsShareThePath(t *testing.T) {
+	tests := []struct {
+		name   string
+		prefix string
+		want   error
+	}{
+		{"no path", "", nil},
+		{"root", "/", nil},
+		{"path", "/kms/tenant", nil},
+		{"trailing slash", "/kms/", nil},
+		{"escaped slash", "/kms%2Ftenant", nil},
+		{"escaped parent segment", "/kms/%2E%2E/tenant", nil},
+		{"empty segment", "/kms//tenant", errFlociEndpointPath},
+		{"parent segment", "/kms/../tenant", errFlociEndpointPath},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			asked := make(chan string, 16)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				asked <- r.RequestURI
+				w.Header().Set("Content-Type", "application/x-amz-json-1.1")
+				_, err := w.Write([]byte(`{}`))
+				assert.NoError(t, err)
+			}))
+			t.Cleanup(srv.Close)
+			t.Setenv("AWS_ENDPOINT_URL", srv.URL+tt.prefix)
+
+			if tt.want != nil {
+				_, err := resolveFlociEndpoint(t.Context())
+				require.ErrorIs(t, err, tt.want)
+				assert.Empty(t, asked, "a refused endpoint must not be asked")
+				return
+			}
+
+			client, _ := flociKMSClient(t)
+			_, err := client.ListKeys(t.Context(), &kms.ListKeysInput{})
+			require.NoError(t, err)
+			autoInitializeFloci(t)
+			_, err = generateAutoInitKey(t.Context())
+			require.ErrorIs(t, err, awskms.ErrMalformedResponse, "the server answers without a key")
+
+			close(asked)
+			var got []string
+			for uri := range asked {
+				got = append(got, uri)
+			}
+			health, call := strings.TrimSuffix(tt.prefix, "/")+flociHealthPath, tt.prefix
+			if call == "" {
+				call = "/"
+			}
+			assert.Equal(t, []string{health, call, health, call}, got)
 		})
 	}
 }
