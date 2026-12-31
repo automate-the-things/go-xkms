@@ -1416,6 +1416,38 @@ func TestHybridCertStorage_DeleteCertChain_RealErrorIsNotMaskedByAbsence(t *test
 	assert.ErrorIs(t, err, storage.ErrNotFound)
 }
 
+// A lookup the hardware could not answer is not an absence because the external
+// storage has no copy: the hardware may hold the record.
+func TestHybridCertStorage_Get_HardwareErrorIsNotMaskedByAbsence(t *testing.T) {
+	hw := newMockHardwareCertStorage(10)
+	ext := newMockExternalCertStorage()
+	hybrid, err := NewHybridCertStorage(hw, ext)
+	require.NoError(t, err)
+	cert := generateTestCertForAdapter(t, "cert")
+	require.NoError(t, hw.SaveCert("on-hardware", cert))
+	require.NoError(t, hw.SaveCertChain("on-hardware", []*x509.Certificate{cert}))
+	require.NoError(t, ext.SaveCert("copied", cert))
+	require.NoError(t, ext.SaveCertChain("copied", []*x509.Certificate{cert}))
+
+	lookups := map[string]func(id string) error{
+		"certificate": func(id string) error { _, err := hybrid.GetCert(id); return err },
+		"chain":       func(id string) error { _, err := hybrid.GetCertChain(id); return err },
+	}
+	for name, lookup := range lookups {
+		t.Run(name, func(t *testing.T) {
+			hw.returnUnavailable = true
+			err := lookup("on-hardware")
+			assert.ErrorIs(t, err, ErrHardwareUnavailable)
+			assert.NotErrorIs(t, err, storage.ErrNotFound)
+			assert.NoError(t, lookup("copied"))
+
+			hw.returnUnavailable = false
+			assert.NoError(t, lookup("on-hardware"))
+			assert.ErrorIs(t, lookup("never-stored"), storage.ErrNotFound)
+		})
+	}
+}
+
 func TestHybridCertStorage_DeleteCert_RealErrorIsNotMaskedByAbsence(t *testing.T) {
 	hw := newMockHardwareCertStorage(10)
 	ext := newMockExternalCertStorage()
