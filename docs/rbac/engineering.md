@@ -222,7 +222,7 @@ gates; no gate names them (`TestVocabulary_KeepsTheExportsOutsideTheRow`).
 `initialize_shamir`, `unseal-share`, `enable_encryption`, `init`,
 `claim_cert`, `claim_share_begin`, `claim_share_complete`, `sign_csr`,
 `enroll_custodian`, `revoke_custodian`, `submit`, `strategy`, `challenge`,
-`restore`, `approve`, `configure`, `append_external`,
+`restore`, `approve`, `waive_evidence`, `configure`, `append_external`,
 `append_manifest_head`, `revoke_manifest_head`,
 `append_manifest_declaration`, `revoke_manifest_declaration`,
 `append_registry_revision`.
@@ -289,7 +289,7 @@ named one by one.
 | `attestation_verifier` | `verify` |
 | `transparency_log` | `get`, `append_external`, `append_manifest_head`, `revoke_manifest_head`, `append_manifest_declaration`, `revoke_manifest_declaration`, `append_registry_revision` |
 | `passwords` | `administer_shared` |
-| `acme_endorsements` | `approve` |
+| `acme_endorsements` | `approve`, `waive_evidence` |
 | `acme_device_configurations` | `configure` |
 | `crypto_policy` | `get`, `update` |
 

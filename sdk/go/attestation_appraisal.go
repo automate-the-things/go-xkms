@@ -461,4 +461,5 @@ var (
 	ErrAttestationMeasurementRegisterNotReset = appraisal.ErrMeasurementRegisterNotReset
 	ErrAttestationResultExists                = appraisal.ErrResultExists
 	ErrAttestationResultKeepNotAtomic         = appraisal.ErrResultKeepNotAtomic
+	ErrAttestationUnsupportedResultFormat     = appraisal.ErrUnsupportedResultFormat
 )

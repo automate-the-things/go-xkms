@@ -202,7 +202,10 @@ const (
 	// bootstrapped node's EK trust-on-first-use, so the tenant's CA issues
 	// that EK a certificate naming the approving admin. Who may endorse is
 	// acme_endorsements:approve (ActionApprove), apart from acme_eab:create:
-	// minting an account binding is not endorsing a device. go-qrdb's
+	// minting an account binding is not endorsing a device. Who may change
+	// a tenant's WaiveEndorseEvidence setting is
+	// acme_endorsements:waive_evidence (ActionWaiveEvidence), apart from
+	// tenants:update, which changes the other tenant settings. go-qrdb's
 	// canonical registry has no endorse permission, so xkms owns the name,
 	// registers it in go-qrdb's registry and declares its tenancy scope
 	// (pkg/apimodule/module_scopes.go); qrdbsdk.Authorizer checks it.
@@ -292,6 +295,11 @@ const (
 	// made: acme_endorsements:approve is an admin's endorsement of the device
 	// whose endorse-01 request it approves (ResourceACMEEndorsements).
 	ActionApprove = "approve"
+
+	// ActionWaiveEvidence changes whether a tenant's endorse-01 accepts an
+	// answer without hardware evidence (acme_endorsements:waive_evidence,
+	// ResourceACMEEndorsements).
+	ActionWaiveEvidence = "waive_evidence"
 
 	// ActionToken reads a credential's current access token
 	// (oidc_credentials:token). It is the secret-bearing read, distinct

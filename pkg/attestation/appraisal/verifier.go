@@ -437,9 +437,10 @@ type AttestationResult struct {
 const (
 	// LaunchCoverageUnproven is a launch log that proves no launch history:
 	// no launch register is configured, the quote is not verified, the log
-	// does not replay, it holds a launch outside the verified replay (on a
-	// register that is not replayed, or in another bank), or its first entry
-	// on a launch register is not an anchor at the reset value.
+	// does not replay, it names a register outside the verified replay (one
+	// that is not replayed, or in another bank), if only by an anchor, or
+	// its first entry on a launch register is not an anchor at the reset
+	// value.
 	// LaunchEntries and PolicyExceptions, when set, are launches the replay
 	// proves; others may be missing.
 	LaunchCoverageUnproven = "unproven"
@@ -1196,6 +1197,10 @@ func (a *Appraiser) recordLatest(ctx context.Context, tenant string, result *Att
 func (a *Appraiser) Results() *Results {
 	return a.results
 }
+
+// ErrUnsupportedResultFormat reports a result whose format version is not
+// ResultFormatVersion: a stored one is not read and a new one is not stored.
+var ErrUnsupportedResultFormat = errors.New("attestation results: unsupported result format version")
 
 // appraiseQuote is AppraiseQuote, also returning the PCRs the baseline found
 // divergent, which a host appraiser reports in detail. host's launch
