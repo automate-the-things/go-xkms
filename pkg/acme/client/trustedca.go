@@ -339,8 +339,9 @@ func (tca *TrustedCA) RestService() handlers.RestServicer {
 // Every return ends the run, whether ctx ended, a server failed or the
 // start-up did: both listeners, the tenant rate limiter and the audit trail
 // are closed, the server goroutines and every request handler have returned,
-// and Serve can be called again. A handler that does not return holds Serve
-// for as long, and Serve called meanwhile returns ErrAlreadyStarted.
+// every connection has ended, and Serve can be called again. A handler that
+// does not return holds Serve for as long, and Serve called meanwhile returns
+// ErrAlreadyStarted.
 //
 // The listeners present the certificate the CA holds for the host of the
 // external URL (see listenerKeyAttributes); without one Serve fails. The
@@ -367,13 +368,17 @@ func (tca *TrustedCA) Serve(ctx context.Context) (runErr error) {
 	// that ran out of time left the run to this one, which has no deadline.
 	// The server goroutines are waited for last, once their servers are closed.
 	var servers sync.WaitGroup
-	// A keystore may read the listener key's password for each handshake.
+	// A keystore may read the listener key's password for each handshake, and
+	// an external Shutdown that ran out of time leaves the handshakes in
+	// progress behind: the password goes when the last connection has.
+	var connections openConnections
 	var listenerKey *types.KeyAttributes
 	defer func() {
 		if endErr := tca.shutdownRun(context.Background(), gen, active); endErr != nil {
 			runErr = errors.Join(runErr, endErr)
 		}
 		servers.Wait()
+		connections.wait()
 		if listenerKey != nil && listenerKey.Password != nil {
 			listenerKey.Password.Clear()
 		}
@@ -670,6 +675,7 @@ func (tca *TrustedCA) Serve(ctx context.Context) (runErr error) {
 		Addr:         acmeListenAddr,
 		Handler:      active.count(router),
 		TLSConfig:    tlsConfig,
+		ConnState:    connections.track,
 		ReadTimeout:  30 * time.Second,
 		WriteTimeout: 30 * time.Second,
 		IdleTimeout:  120 * time.Second,
@@ -746,6 +752,7 @@ func (tca *TrustedCA) Serve(ctx context.Context) (runErr error) {
 				Addr:         adminListenAddr,
 				Handler:      active.count(adminRouter),
 				TLSConfig:    adminTLSConfig,
+				ConnState:    connections.track,
 				ReadTimeout:  30 * time.Second,
 				WriteTimeout: 30 * time.Second,
 				IdleTimeout:  120 * time.Second,
@@ -1190,6 +1197,26 @@ func (q *runQuerier) close() {
 	q.cancelQueries()
 	q.queries.Wait()
 }
+
+// openConnections counts the connections of one Serve run on both listeners,
+// from before their TLS handshake until net/http is done with them.
+type openConnections struct{ open sync.WaitGroup }
+
+// track is the http.Server.ConnState hook of both servers. A server reports a
+// new connection before its accept loop can return, so every connection is
+// counted once the server goroutines have ended.
+func (c *openConnections) track(_ net.Conn, state http.ConnState) {
+	switch state {
+	case http.StateNew:
+		c.open.Add(1)
+	case http.StateClosed, http.StateHijacked:
+		c.open.Done()
+	}
+}
+
+// wait returns once every connection has ended. It is called when both server
+// goroutines have.
+func (c *openConnections) wait() { c.open.Wait() }
 
 // runHandlers counts the requests one Serve run is handling, on both
 // listeners, so that the run outlives the last of them.

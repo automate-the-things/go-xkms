@@ -766,6 +766,12 @@ descriptions (draft-aaron-acme-profiles; `pkg/acme/server/handlers/directory.go:
   record its outcome.
   `Serve` ends the run and returns once the last handler has returned, and
   until then another `Serve` returns `ErrAlreadyStarted` (#1667).
+- **The listener key's password lasts as long as the run's connections.** A
+  keystore may read it for each handshake, and a `Shutdown(ctx)` that reaches
+  its deadline can end a run with a handshake in progress. `Serve` counts the
+  connections of both listeners from before their handshake, and clears the
+  password and returns once the last has ended. The read and write timeouts of
+  the listeners bound that wait (#1667).
 - **`TrustedCA`'s listeners present the certificate the CA holds for the
   advertised host.** `Serve` asks the CA (`WithCA`) for the certificate whose
   common name is the host of the external URL and builds the listener's key
