@@ -342,6 +342,93 @@ func TestCertificateManager_LostClaimIsNotARevocation(t *testing.T) {
 
 // TestCertificateManager_RetriesWithTheRecordedReason: the request that finishes
 // a pending revocation gives the server the reason of the first one.
+// TestCertificateManager_DeployReportsTheRevocationFirst: a certificate that is
+// revoked or may be is reported as that, also when its specification has no
+// deploy section or is gone.
+func TestCertificateManager_DeployReportsTheRevocationFirst(t *testing.T) {
+	ctx := context.Background()
+	for _, removed := range []bool{false, true} {
+		t.Run("specification removed "+strconv.FormatBool(removed), func(t *testing.T) {
+			a := newTestAuthority(t, 24*time.Hour)
+			cm := managerOf(t, commandConfig(a, t.TempDir()))
+			_, err := cm.Request(ctx, "web")
+			require.NoError(t, err)
+			if removed {
+				delete(cm.config.Certificates, "web")
+			}
+			var nothing ErrNothingToDeploy
+			require.ErrorAs(t, cm.Deploy(ctx, "web"), &nothing)
+
+			revocationPending(t, cm, 1)
+			var pending pendingRevocationError
+			require.ErrorAs(t, cm.Deploy(ctx, "web"), &pending)
+
+			records, err := openIssuedCertificates(cm.config)
+			require.NoError(t, err)
+			stored, err := records.load(ctx, "web")
+			require.NoError(t, err)
+			require.NoError(t, records.markRevoked(ctx, stored, time.Now()))
+			require.NoError(t, records.close())
+			var revoked revokedCertificateError
+			require.ErrorAs(t, cm.Deploy(ctx, "web"), &revoked)
+		})
+	}
+}
+
+// failRevocations makes a answer each request to revoke with an error of the
+// server, after it has run before.
+func failRevocations(a *testAuthority, before func()) {
+	serve := a.Config.Handler
+	a.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/revoke-cert" {
+			serve.ServeHTTP(w, r)
+			return
+		}
+		before()
+		http.Error(w, "refused", http.StatusForbidden)
+	})
+}
+
+// TestCertificateManager_LostClaimIsSeenWhenARevocationFails: another process
+// takes over while the server fails the revocation. The error says that the claim
+// is lost, and the pending revocation is left to the other process.
+func TestCertificateManager_LostClaimIsSeenWhenARevocationFails(t *testing.T) {
+	ctx := context.Background()
+	for name, use := range map[string]func(*certificateManager) error{
+		"revoke": func(cm *certificateManager) error { return cm.Revoke(ctx, "web", 1) },
+		"request": func(cm *certificateManager) error {
+			revocationPending(t, cm, 1)
+			_, err := cm.Request(ctx, "web")
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newTestAuthority(t, 24*time.Hour)
+			dir := t.TempDir()
+			late, other := managerOf(t, commandConfig(a, dir)), managerOf(t, commandConfig(a, dir))
+			_, err := late.Request(ctx, "web")
+			require.NoError(t, err)
+			failRevocations(a, func() {
+				leaseEnds(t, other.config)
+				_, release, err := other.claimDeployment(ctx, "web")
+				if assert.NoError(t, err) {
+					t.Cleanup(release)
+				}
+			})
+
+			err = use(late)
+			var lost deploymentClaimLostError
+			require.ErrorAs(t, err, &lost)
+			var pending pendingRevocationError
+			assert.NotErrorAs(t, err, &pending)
+			assert.Equal(t, int64(1), a.issued.Load(), "nothing is ordered")
+			info, err := other.Show(ctx, "web")
+			require.NoError(t, err)
+			assert.True(t, info.revoked)
+		})
+	}
+}
+
 func TestCertificateManager_RetriesWithTheRecordedReason(t *testing.T) {
 	ctx := context.Background()
 	a := newTestAuthority(t, 24*time.Hour)
@@ -777,11 +864,13 @@ func TestRenewalOrchestrator_LeavesVerifiedFilesAlone(t *testing.T) {
 	require.NoError(t, os.WriteFile(repaired, nil, 0o600))
 	ro := orchestratorOf(t, next())
 	deploy := ro.config.Certificates["web"].Deploy
-	before := make(map[string]os.FileInfo)
+	before, contents := make(map[string]os.FileInfo), make(map[string][]byte)
 	for _, path := range []string{deploy.CertPath, deploy.KeyPath} {
 		info, err := os.Stat(path)
 		require.NoError(t, err)
 		before[path] = info
+		contents[path], err = os.ReadFile(path)
+		require.NoError(t, err)
 	}
 
 	results := ro.CheckAndRenew(context.Background())
@@ -794,12 +883,17 @@ func TestRenewalOrchestrator_LeavesVerifiedFilesAlone(t *testing.T) {
 		assert.Equal(t, int64(1), a.issued.Load(), "nothing is ordered")
 	}
 	for path, was := range before {
-		is, err := os.Stat(path)
+		now, err := os.ReadFile(path)
 		require.NoError(t, err)
 		if runtime.GOOS == "windows" {
-			assert.False(t, os.SameFile(was, is), "%s was not replaced", path)
+			// The identity of a file is read there only when it is compared, and
+			// would be that of the new file on both sides.
+			assert.False(t, bytes.Equal(contents[path], now), "%s was not replaced", path)
 			continue
 		}
+		assert.True(t, bytes.Equal(contents[path], now), "%s was replaced", path)
+		is, err := os.Stat(path)
+		require.NoError(t, err)
 		assert.True(t, os.SameFile(was, is), "%s was replaced", path)
 		assert.Equal(t, was.ModTime(), is.ModTime())
 	}

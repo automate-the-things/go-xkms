@@ -687,6 +687,11 @@ func (cm *certificateManager) Revoke(ctx context.Context, name string, reason in
 		}
 	}
 	if err := acmeClient.RevokeCertificate(ctx, cert, acme.CRLReasonCode(reason)); err != nil {
+		// The server may have taken long to fail. The record then belongs to the
+		// process that has taken over, and so does the outcome of the revocation.
+		if claimErr := cm.checkClaim(ctx, name); claimErr != nil {
+			return errors.Join(err, claimErr)
+		}
 		// Only a refusal of the first request says that the certificate is
 		// still good. Any other failure leaves open what the server did.
 		if !asked && isRefusal(err) {
@@ -785,9 +790,9 @@ func (cm *certificateManager) forgetRevoked(ctx context.Context, current *issued
 // Returns ErrCertSpecNotFound when the name has neither a spec nor an issued
 // certificate, and ErrNoIssuedCertificate when the spec exists but no
 // certificate has been issued yet. Returns ErrDeployFailed, before anything is
-// written, when the spec has no deploy section, when the certificate is revoked
-// or its revocation is pending, and when another process requested it, because the
-// key ended with that process. It sends nothing to the ACME server.
+// written, when the certificate is revoked or its revocation is pending, when the
+// spec has no deploy section, and when another process requested the certificate,
+// because the key ended with that process. The first of these is the one reported. It sends nothing to the ACME server.
 // It fails as well while another process orders or deploys a certificate for the
 // spec.
 func (cm *certificateManager) Deploy(ctx context.Context, name string) error {
@@ -805,13 +810,6 @@ func (cm *certificateManager) Deploy(ctx context.Context, name string) error {
 		return err
 	}
 
-	spec, ok := cm.config.Certificates[name]
-	if !ok || spec.Deploy == nil {
-		return ErrDeployFailed{
-			CertName: name,
-			Err:      ErrNothingToDeploy{Name: name},
-		}
-	}
 	if current.record.RevokedAt != nil {
 		return ErrDeployFailed{
 			CertName: name,
@@ -822,6 +820,13 @@ func (cm *certificateManager) Deploy(ctx context.Context, name string) error {
 		return ErrDeployFailed{
 			CertName: name,
 			Err:      pendingRevocationError{Name: name, Err: errRevocationUnsettled},
+		}
+	}
+	spec, ok := cm.config.Certificates[name]
+	if !ok || spec.Deploy == nil {
+		return ErrDeployFailed{
+			CertName: name,
+			Err:      ErrNothingToDeploy{Name: name},
 		}
 	}
 	keyPEM := cm.keyFor(name, current.chain[0])

@@ -57,6 +57,28 @@ func TestLock_ExcludesAnotherHandle(t *testing.T) {
 
 // TestLock_FreeLockNeedsNoLiveContext: a lock nobody holds is taken also when
 // the context has ended.
+// TestLock_EverySpellingOfTheDirectoryIsOneLock: a relative path and a link to
+// the directory give the lock of the directory itself.
+func TestLock_EverySpellingOfTheDirectoryIsOneLock(t *testing.T) {
+	parent := t.TempDir()
+	dir, link := filepath.Join(parent, "state"), filepath.Join(parent, "link")
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	spellings := map[string]string{"relative": "state", "unclean": filepath.Join(parent, "state") + "/../state/"}
+	if err := os.Symlink(dir, link); err == nil {
+		spellings["link"] = link
+	}
+	t.Chdir(parent)
+	for name, spelling := range spellings {
+		t.Run(name, func(t *testing.T) {
+			first, second := opened(t, dir), opened(t, spelling)
+			require.NoError(t, first.Lock(context.Background()))
+			short, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+			defer cancel()
+			require.ErrorIs(t, second.Lock(short), context.DeadlineExceeded)
+		})
+	}
+}
+
 func TestLock_FreeLockNeedsNoLiveContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
