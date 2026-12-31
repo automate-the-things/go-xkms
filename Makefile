@@ -2582,6 +2582,25 @@ integration-test-pkcs11-barrier: integration-gocache
 		./test/integration/pkcs11/barrier/...
 	@echo "$(GREEN)✓ TPM-sealed PKCS#11 barrier PIN integration tests complete$(RESET)"
 
+.PHONY: integration-test-pkcs11-optee
+## integration-test-pkcs11-optee: Run the PKCS#11 backend against OP-TEE's token on an emulated Armv8-A machine
+# SPEC row pkcs11-optee-token (#4147). The test program is built here for
+# linux/arm64 with cgo and runs in the guest, where it opens the guest's
+# libckteec. The machine comes built in OPTEE_FIXTURE_IMAGE (scripts/tool-pins.sh);
+# scripts/pkcs11-optee.sh runs in a container of it, needs no network and
+# exits with the guest's status. The image is 7 GB to pull, so the target is
+# not part of integration-test; the CI job pkcs11-optee runs it.
+PKCS11_OPTEE_CC ?= aarch64-linux-gnu-gcc
+PKCS11_OPTEE_DIR = $(BUILD_DIR)/pkcs11-optee
+integration-test-pkcs11-optee:
+	@command -v $(PKCS11_OPTEE_CC) >/dev/null 2>&1 || { echo "integration-test-pkcs11-optee: cross compiler $(PKCS11_OPTEE_CC) not found (install gcc-aarch64-linux-gnu or set PKCS11_OPTEE_CC)" >&2; exit 1; }
+	@mkdir -p $(PKCS11_OPTEE_DIR)
+	GOOS=linux GOARCH=arm64 CGO_ENABLED=1 CC=$(PKCS11_OPTEE_CC) $(GO) test -c -tags='$(call go_tags,integration pkcs11 optee)' -o $(PKCS11_OPTEE_DIR)/pkcs11-optee.test ./test/integration/pkcs11/optee
+	docker run --rm --init --network none \
+		-v "$(CURDIR)/$(PKCS11_OPTEE_DIR)":/pkcs11-optee:ro -v "$(CURDIR)/scripts/pkcs11-optee.sh":/pkcs11-optee.sh:ro \
+		$(OPTEE_FIXTURE_IMAGE) /pkcs11-optee.sh /pkcs11-optee/pkcs11-optee.test -test.timeout=20m
+	@echo "$(GREEN)✓ PKCS#11 on OP-TEE integration tests complete$(RESET)"
+
 CACONTINUITY_COMPOSE := $(call compose,cacontinuity) -f test/integration/cacontinuity/docker-compose.yml
 
 .PHONY: integration-test-ca-continuity
