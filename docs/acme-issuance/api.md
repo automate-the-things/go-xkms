@@ -193,6 +193,16 @@ Any answer that carries evidence spends the nonce, in the store and before the
 evidence is checked, so of two answers sent at once only one is judged. A
 refused answer makes the challenge `invalid`; the client starts a new order.
 
+Two answers decide nothing and leave the challenge `pending` with a new
+`nonce`, which the client reads from the authorization, and with no activation,
+so the client starts again at the begin step:
+
+- one whose EK activation lapsed before the CA got the secret;
+- one whose result the server could not store. The challenge stays `processing`
+  for five minutes after the answer (`claim_expires` in the authorization); the
+  first request to the challenge URL after that, a POST-as-GET or an answer,
+  reopens it.
+
 A tenant can opt out with the setting `waive_endorse_evidence`
 ([admin API](#endorse-01-evidence-waiver)). It is off by default:
 
@@ -216,8 +226,10 @@ a nonce.
 The audit record of the challenge (`ENDORSEMENT_VERIFIED`) and of the
 certificate say how the evidence stands. The certificate's record has
 `hardware_evidence` `verified` with the `evidence_format`, or
-`hardware_evidence` `not required`. With verified evidence both records also
-have `factory_record`, the identifier of the EAB the evidence matched, and
+`hardware_evidence` `not required`. Both records name `factory_record`, the
+identifier of the EAB the answer was validated under, also when no evidence was
+required; it is missing only when the operator waived the EAB and no evidence
+came. With verified evidence, which matched that EAB's device, they also have
 `evidence_policy`: `required`, or `optional` when the tenant had opted out and
 the device sent evidence all the same.
 
@@ -732,9 +744,9 @@ only.
 - Whoever creates or updates a tenant and changes the value also needs
   `acme_endorsements:waive_evidence`. Without it the whole request is answered
   403 and nothing is changed.
-- An update that leaves the field out keeps the stored value. The other fields
-  of `settings` have no such rule: an update that sends `settings` replaces
-  them all.
+- An update that leaves the field out keeps the stored value. The same holds
+  for `compliance_config`. An update that sends `settings` replaces every other
+  field of the request, so one it leaves out goes back to its zero value.
 - Each change is recorded in the ACME audit trail as `EVIDENCE_WAIVER_CHANGED`,
   with the caller as the actor and `old_value` and `new_value` in the details,
   before it is stored: the change is made only once the record is written to the
