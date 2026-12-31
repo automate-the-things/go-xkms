@@ -145,8 +145,9 @@ existing remote tokens are re-provisioned.
   and the reason: it consumes go-qrdb's barrier. A local sealer would be a
   second, unreviewed barrier implementation.
 - **Remote state is confined to the caller's tenant by the server, not by
-  the request.** The state lies in the tenant's own store, behind the tenant's
-  seal ([below](#the-tenants-seal-covers-its-tokens)). The service takes the
+  the request.** The records are in the node's `pkcs11state` database, each under
+  its tenant's name; that they lie in the tenant's own store, behind the tenant's
+  seal, is planned ([below](#the-tenants-seal-covers-its-tokens)). The service takes the
   tenant from the authenticated identity
   (`XKMSService.pkcs11StateScope`, `pkg/xkms/servicer_pkcs11state.go:92`,
   reusing `scopedTenantIDFromContext`). A request's `tenant_id` is only a
@@ -210,7 +211,9 @@ keeps no token state.
   the program's process and opens nothing by itself: the server decides each
   use by the caller's identity and the seal.
 - **What a program has already read stays in its process** until `C_Finalize`:
-  the slot list, the token information, public attributes.
+  the slot list, the token information, public attributes. A result the module
+  keeps after a length query is not among them: the module asks the server
+  before it hands one out.
 
 This has a price, and it is accepted (the project owner's decision, company ruling 2424): a program that signs through a tenant's
 token cannot sign while that tenant is sealed. An IKE daemon authenticates no
