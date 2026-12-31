@@ -48,6 +48,16 @@ The `reason` field takes an RFC 5280 CRLReason code. Embedded Go callers name
 them with the `sdk/go` constants `CARevocationReason…` (for example
 `CARevocationReasonSuperseded` = 4).
 
+### Revocation status carries the time (go-xkms#3556)
+
+`IsRevoked` answers `revoked_at`, the time the CA recorded, on every transport
+(REST and QUIC as RFC 3339, gRPC and the Unix socket as a
+`google.protobuf.Timestamp`, MCP as its protobuf JSON form). It is absent when
+the certificate is not revoked. The answer reads the CA's revocation store, so
+it is never as old as a published CRL, and a store that cannot be read is an
+error, never "not revoked". `sdk/go` builds an image verifier's revocation
+source over it: see [`publisher-identity`](../publisher-identity/README.md).
+
 ### Revoke is confined to the certificate's issuing tenant (go-xkms#1229)
 
 `certs:revoke` — the same permission on REST, gRPC, MCP and the embedded
