@@ -374,6 +374,17 @@ func TestTPM_EvidenceCarriesTheQuotedValues(t *testing.T) {
 	}
 }
 
+// TestTPM_EvidenceOfAnUnquotedRegister proves a register whose PCR is not
+// among the quoted ones gives a refusal and no evidence.
+func TestTPM_EvidenceOfAnUnquotedRegister(t *testing.T) {
+	reg := &tpmRegister{device: newFakeTPM(), pcr: 14, quoted: []uint{0, 7}, bank: crypto.SHA256}
+	ev, err := reg.Evidence(t.Context(), []byte("nonce"))
+	requireRefusal(t, err, ClassTPM, ErrEvidence)
+	if ev != nil {
+		t.Fatal("a refused quote gave evidence")
+	}
+}
+
 func TestTPM_EvidenceCarriesTheKeysCertificate(t *testing.T) {
 	f := newFakeTPM()
 	reg := openFake(t, f)

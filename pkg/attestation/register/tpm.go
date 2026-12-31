@@ -260,7 +260,12 @@ func (r *tpmRegister) quote(nonce []byte) (ev *Evidence, raced, err error) {
 	if err := parsed.VerifyPCRValues(values); err != nil {
 		return nil, err, nil
 	}
-	index := int(r.pcr) // #nosec G115 -- NewTPMBackend refuses a PCR above 15
+	// Selected equals r.quoted, so the register has the same place in both.
+	place := slices.Index(r.quoted, r.pcr)
+	if place < 0 {
+		return nil, nil, tpmError(ErrEvidence, "the quote does not cover PCR "+formatPCR(r.pcr), nil)
+	}
+	index := parsed.Selected[place]
 	return &Evidence{
 		Class:     r.Class(),
 		Boundary:  r.Boundary(),
