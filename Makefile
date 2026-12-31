@@ -485,7 +485,8 @@ XKMS_PKCS11_BACKENDS ?= software
 
 # Test configuration - include codec build tags for go-codec support
 # Include frost tag for threshold signature scheme unit tests (issue #703)
-# Include kubernetes tag for the Kubernetes token signer (pkg/kubernetes, #3073)
+# Include kubernetes tag for the Kubernetes token signer (pkg/kubernetes,
+# cmd/xkms-kubernetes-signer, #3073)
 # and the KMS v2 plugin (pkg/kubernetes/kmsplugin, cmd/xkms-kubernetes-kms, #3452)
 # Include qrdb_vlog for go-qrdb's verifiable-log service, the CA's issuance log (#2661)
 TEST_TAGS := codec_cbor codec_json codec_msgpack tpm_simulator frost qrdb_vlog kubernetes
@@ -650,6 +651,14 @@ build-kubernetes-kms:
 	@mkdir -p $(BIN_DIR)
 	@CGO_ENABLED=0 $(GO) build -buildvcs=false -tags "$(call go_tags,kubernetes gms_pure_go)" -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/xkms-kubernetes-kms ./cmd/xkms-kubernetes-kms
 	@echo "$(GREEN)✓ Plugin binary built: $(BIN_DIR)/xkms-kubernetes-kms$(RESET)"
+
+.PHONY: build-kubernetes-signer
+## build-kubernetes-signer: Build the Kubernetes service-account token signer xkms-kubernetes-signer (pure Go, tag kubernetes)
+build-kubernetes-signer:
+	@echo "$(CYAN)$(BOLD)→ Building xkms-kubernetes-signer...$(RESET)"
+	@mkdir -p $(BIN_DIR)
+	@CGO_ENABLED=0 $(GO) build -buildvcs=false -tags "$(call go_tags,kubernetes)" -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/xkms-kubernetes-signer ./cmd/xkms-kubernetes-signer
+	@echo "$(GREEN)✓ Signer binary built: $(BIN_DIR)/xkms-kubernetes-signer$(RESET)"
 
 .PHONY: build-server
 ## build-server: Build the unified xkmsd server binary with the embedded web console (uses Docker for CGO deps)
@@ -1967,6 +1976,29 @@ test-enclaveprovider-pkcs11-layout-amd64 test-enclaveprovider-pkcs11-layout-arm6
 	done
 	@GOOS=linux GOARCH=$* CGO_ENABLED=0 CC="$(ENCLAVEPROVIDER_PKCS11_LAYOUT_CC_$*)" $(GO) test -count=1 \
 		-timeout $(ENCLAVEPROVIDER_PKCS11_LAYOUT_TIMEOUT) -exec "$(ENCLAVEPROVIDER_PKCS11_LAYOUT_EXEC_$*)" ./pkg/enclaveprovider/pkcs11/
+
+# pkg/enclaveprovider/pkcs11 on SoftHSM, once with CGO_ENABLED=0, as the
+# provider is built, and once with cgo, which the race detector needs. The
+# tests make their tokens through the loader. The module is the one of
+# scripts/softhsm-lib.sh; without one the target fails. The CI job
+# `hsm-device` calls it in the toolchain image, which carries it.
+#
+# asyncpreemptoff=1: SoftHSM decrypts inside the process, and a preemption
+# signal can have the kernel save its registers in memory the Go runtime owns.
+ENCLAVEPROVIDER_PKCS11_TIMEOUT ?= 10m
+
+.PHONY: test-enclaveprovider-pkcs11
+## test-enclaveprovider-pkcs11: Test the PKCS#11 enclave provider on SoftHSM, without cgo and under the race detector
+test-enclaveprovider-pkcs11:
+	@echo "$(CYAN)→ Testing enclaveprovider/pkcs11 on SoftHSM...$(RESET)"
+	@lib=$$(scripts/softhsm-lib.sh) || exit 1; \
+	[ -n "$$lib" ] || { echo "scripts/softhsm-lib.sh named no SoftHSM module" >&2; exit 1; }; \
+	export SOFTHSM2_LIB="$$lib" GODEBUG=asyncpreemptoff=1; \
+	CGO_ENABLED=0 $(GO) test -count=1 -timeout $(ENCLAVEPROVIDER_PKCS11_TIMEOUT) \
+		-tags="$(call go_tags,softhsm)" ./pkg/enclaveprovider/pkcs11/ && \
+	CGO_ENABLED=1 $(GO) test -race -count=1 -timeout $(ENCLAVEPROVIDER_PKCS11_TIMEOUT) \
+		-tags="$(call go_tags,softhsm)" ./pkg/enclaveprovider/pkcs11/
+	@echo "$(GREEN)✓ enclaveprovider/pkcs11 tests passed on SoftHSM$(RESET)"
 
 # Packages that only exist, or only compile their production code paths,
 # behind the `pkcs11` build tag (issue #703): pkg/backend/pkcs11,
