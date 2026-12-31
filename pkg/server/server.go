@@ -4927,7 +4927,7 @@ func (s *Server) shutdown() error {
 
 	// Close all backends
 	for name, ks := range s.backends {
-		if s.heldTPM.holds(ks.KeyProvider()) {
+		if s.heldTPM.holds(s.keyProviders[name]) {
 			// The node still reads its seal credential over this TPM:
 			// closeBackends closes it after the node. The certificate
 			// storage is a view that holds nothing open.
