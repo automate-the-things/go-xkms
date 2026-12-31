@@ -3,6 +3,7 @@ package appraisal
 import (
 	"bytes"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/hex"
 	"errors"
 	"strings"
@@ -400,5 +401,59 @@ func TestReplayMeasurementLog_RefusesANonZeroAnchor(t *testing.T) {
 	}
 	if logErr.Sequence != 0 {
 		t.Fatalf("error names sequence %d, want 0", logErr.Sequence)
+	}
+}
+
+// TestReplayMeasurementLog_SHA384AndSHA512: a log on a SHA-384 or SHA-512
+// register replays in that hash, and a start value of another size than the
+// register's is refused.
+func TestReplayMeasurementLog_SHA384AndSHA512(t *testing.T) {
+	sum384 := func(b []byte) []byte { d := sha512.Sum384(b); return d[:] }
+	sum512 := func(b []byte) []byte { d := sha512.Sum512(b); return d[:] }
+	for _, tc := range []struct {
+		bank string
+		size int
+		sum  func([]byte) []byte
+	}{
+		{"sha384", 48, sum384},
+		{"sha512", 64, sum512},
+	} {
+		t.Run(tc.bank, func(t *testing.T) {
+			launch := func(label string) MeasurementLogEntry {
+				e := measuredEntry(label, "")
+				e.Bank = tc.bank
+				e.PolicyDigest = LaunchPolicy{TrustLevel: TrustLevelMeasured, MeasurementPCR: e.PCR, MeasurementBank: tc.bank}.Digest()
+				e.Measurement = LaunchMeasurementRecord(e.ImageDigest, e.ConfigDigest, e.PolicyDigest, label)
+				return e
+			}
+			first, second := launch("a"), launch("b")
+			anchored := func(base []byte) []MeasurementLogEntry {
+				return chainMeasurementLog([]MeasurementLogEntry{
+					{Kind: MeasurementLogAnchor, Base: base, PCR: first.PCR, Bank: tc.bank}, first, second,
+				})
+			}
+
+			// PCR = H(PCR || H(measurement)), from zero, for each launch.
+			want := make([]byte, tc.size)
+			for _, e := range []MeasurementLogEntry{first, second} {
+				want = tc.sum(append(want, tc.sum(e.Measurement)...))
+			}
+			got, err := ReplayMeasurementLog(anchored(make([]byte, tc.size)), first.PCR, tc.bank)
+			if err != nil {
+				t.Fatalf("ReplayMeasurementLog: %v", err)
+			}
+			if !bytes.Equal(got, want) {
+				t.Fatalf("replay = %x, want %x", got, want)
+			}
+
+			value, err := ReplayMeasurementLog(anchored(make([]byte, 32)), first.PCR, tc.bank)
+			var logErr *MeasurementLogError
+			if !errors.As(err, &logErr) || value != nil {
+				t.Fatalf("32-byte start value = %x, %v; want *MeasurementLogError", value, err)
+			}
+			if logErr.Sequence != 0 {
+				t.Fatalf("error names sequence %d, want the anchor's 0", logErr.Sequence)
+			}
+		})
 	}
 }

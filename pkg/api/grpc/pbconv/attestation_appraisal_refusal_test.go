@@ -20,8 +20,10 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
@@ -56,4 +58,28 @@ func TestAttestationAppraisalClient_RestoresEvidenceRefusal(t *testing.T) {
 	_, err = invalid.AppraiseAttestationQuote(ctx, &transport.AppraiseAttestationQuoteRequest{})
 	require.Error(t, err)
 	assert.NotErrorIs(t, err, appraisal.ErrEvidenceRefused, "only the refusal detail marks a refusal")
+}
+
+// TestEvidenceRefusalFromStatus_RequiresDomain: only the refusal reason under
+// the refusal domain is an evidence refusal; any other error is returned
+// unchanged.
+func TestEvidenceRefusalFromStatus_RequiresDomain(t *testing.T) {
+	detailed := func(reason, domain string) error {
+		st, err := status.New(codes.InvalidArgument, "attestation: evidence refused").WithDetails(&errdetails.ErrorInfo{Reason: reason, Domain: domain})
+		require.NoError(t, err)
+		return st.Err()
+	}
+	require.ErrorIs(t, EvidenceRefusalFromStatus(detailed(appraisal.EvidenceRefusedCode, EvidenceRefusalDomain)), appraisal.ErrEvidenceRefused)
+
+	for name, err := range map[string]error{
+		"reason with another domain": detailed(appraisal.EvidenceRefusedCode, "example.org"),
+		"domain with another reason": detailed("QUOTA_EXCEEDED", EvidenceRefusalDomain),
+		"plain error":                errors.New("attestation: evidence refused"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := EvidenceRefusalFromStatus(err)
+			assert.Same(t, err, got, "the error is returned unchanged")
+			assert.NotErrorIs(t, got, appraisal.ErrEvidenceRefused)
+		})
+	}
 }

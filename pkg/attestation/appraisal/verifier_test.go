@@ -31,6 +31,7 @@ import (
 	"errors"
 	"math/big"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -39,6 +40,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/dao"
 )
 
@@ -1129,5 +1131,343 @@ func TestRootClass_NoEKNoClass(t *testing.T) {
 	}
 	if result.RootClass != "" {
 		t.Errorf("an AK with no anchor: root class = %q, want none", result.RootClass)
+	}
+}
+
+// issueSigningLeaf issues a restricted signing certificate under ca, valid
+// until notAfter and holding extensions, and returns it with its key.
+func issueSigningLeaf(t *testing.T, ca *appraisaltest.Authority, notAfter time.Time, extensions ...pkix.Extension) (*x509.Certificate, *ecdsa.PrivateKey) {
+	t.Helper()
+	// local-keygen-ok: stands in for a TPM-resident attestation key or an external signer's, made per test.
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
+		SerialNumber:    big.NewInt(time.Now().UnixNano()),
+		Subject:         pkix.Name{CommonName: "signing leaf"},
+		NotBefore:       time.Now().Add(-time.Hour),
+		NotAfter:        notAfter,
+		KeyUsage:        x509.KeyUsageDigitalSignature,
+		Policies:        []x509.OID{evidence.OIDTCGVerifiedTPMRestrictedPolicy},
+		ExtraExtensions: extensions,
+	}, ca.Certificate, &key.PublicKey, ca.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cert, key
+}
+
+// TestVerifier_ClockGovernsValidity: certificates are judged at the
+// Appraiser's clock. Past the end of the reference value signer's the
+// baseline is absent; past the end of the attestation key's the evidence is
+// forged.
+func TestVerifier_ClockGovernsValidity(t *testing.T) {
+	start := time.Now()
+	short, long := start.Add(time.Hour), start.Add(12*time.Hour)
+	for _, tc := range []struct {
+		name          string
+		signerEnd     time.Time
+		akEnd         time.Time
+		akCertificate AppraisalOutcome
+		quote         AppraisalOutcome
+		baseline      AppraisalOutcome
+		cryptographic bool
+	}{
+		{"past the reference value signer", short, long, AppraisalPass, AppraisalPass, AppraisalAbsent, false},
+		{"past the attestation key", long, short, AppraisalForged, AppraisalAbsent, AppraisalAbsent, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newVerifierWorld(t)
+			w.signerCert, w.signerKey = issueSigningLeaf(t, w.rvCA, tc.signerEnd)
+			akCert, akKey := issueSigningLeaf(t, w.akCA, tc.akEnd)
+			w.ak = &appraisaltest.AttestationKey{Certificate: akCert, Key: akKey}
+			var err error
+			if w.corim, err = appraisaltest.SignCoRIM(w.pcrs, w.signerKey, []*x509.Certificate{w.signerCert}); err != nil {
+				t.Fatal(err)
+			}
+			w.endorse(t)
+			nonce := []byte("clock-nonce")
+
+			WithClock(func() time.Time { return start.Add(30 * time.Minute) })(w.app)
+			if result := w.appraise(t, w.pcrs, nonce, nonce); !result.Verified {
+				t.Fatalf("while both certificates are valid: %+v, want verified", result.Checks)
+			}
+
+			WithClock(func() time.Time { return start.Add(2 * time.Hour) })(w.app)
+			result := w.appraise(t, w.pcrs, nonce, nonce)
+			if result.Verified || result.CryptographicFailure != tc.cryptographic {
+				t.Fatalf("verified=%v cryptographic failure=%v, want false and %v (%+v)", result.Verified, result.CryptographicFailure, tc.cryptographic, result.Checks)
+			}
+			for check, want := range map[string]AppraisalOutcome{
+				AppraisalCheckAKCertificate: tc.akCertificate,
+				AppraisalCheckQuote:         tc.quote,
+				AppraisalCheckBaseline:      tc.baseline,
+			} {
+				if got := outcomeOf(result, check); got != want {
+					t.Errorf("%s = %s, want %s (%+v)", check, got, want, result.Checks)
+				}
+			}
+		})
+	}
+}
+
+// TestRootClass_AmbiguousPermanentIdentifier: an attestation key whose
+// subjectAltName holds two permanent identifiers, or bytes after its name
+// list, names no EK and has no root class.
+func TestRootClass_AmbiguousPermanentIdentifier(t *testing.T) {
+	w := newRootClassWorld(t)
+	ek := issueEK(t, w.manufacturer, false)
+	sum := sha256.Sum256(ek.Raw)
+	named := permanentIdentifierSAN(t, hex.EncodeToString(sum[:]), testOIDTCGOnEKPermIDSha256)
+	other := permanentIdentifierSAN(t, strings.Repeat("ab", sha256.Size), testOIDTCGOnEKPermIDSha256)
+
+	joined := func(sans ...pkix.Extension) pkix.Extension {
+		t.Helper()
+		var names []byte
+		for _, san := range sans {
+			var list asn1.RawValue
+			if _, err := asn1.Unmarshal(san.Value, &list); err != nil {
+				t.Fatal(err)
+			}
+			names = append(names, list.Bytes...)
+		}
+		value, err := asn1.Marshal(asn1.RawValue{Class: asn1.ClassUniversal, Tag: asn1.TagSequence, IsCompound: true, Bytes: names})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pkix.Extension{Id: oidSubjectAltName, Value: value}
+	}
+	trailing := pkix.Extension{Id: oidSubjectAltName, Value: append(bytes.Clone(named.Value), 0x05, 0x00)}
+
+	for _, tc := range []struct {
+		name string
+		san  pkix.Extension
+		want claims.RootClass
+	}{
+		{"one identifier", joined(named), claims.RootHardwareRooted},
+		{"the EK's twice", joined(named, named), ""},
+		{"the EK's, then another", joined(named, other), ""},
+		{"another, then the EK's", joined(other, named), ""},
+		{"bytes after the name list", trailing, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cert, key := issueSigningLeaf(t, w.akCA, time.Now().Add(time.Hour), tc.san)
+			w.ak = &appraisaltest.AttestationKey{Certificate: cert, Key: key}
+			if got := w.rootClassOf(t, w.quoteRequest(t, pemOf(ek))); got != tc.want {
+				t.Errorf("root class = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// withResults gives the world's appraiser a results store and returns it.
+func (w *verifierWorld) withResults(t *testing.T) *Results {
+	t.Helper()
+	results, err := NewResults(appraisaltest.NewMemoryStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	WithResults(results)(w.app)
+	return results
+}
+
+// TestAppraiseQuote_InvalidPCRSetWithIMAList: 25 registers, one more than a
+// bank holds, are a forged quote however valid the IMA list beside them, and
+// the result is not recorded as the latest of the attestation key.
+func TestAppraiseQuote_InvalidPCRSetWithIMAList(t *testing.T) {
+	w := newIMAWorld(t, imaBoot())
+	results := w.withResults(t)
+	list, register10 := genuineIMAList()
+	quoted := withPCR(evidence.IMAPCR, register10)
+	nonce := []byte("invalid-pcr-set-nonce")
+	quote, err := appraisaltest.SignQuote(w.ak, quoted, nonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pcrs := make(map[uint32][]byte, maxQuotedPCRs+1)
+	for idx := uint32(0); idx <= maxQuotedPCRs; idx++ {
+		pcrs[idx] = make([]byte, sha256.Size)
+	}
+	for idx, value := range quoted {
+		pcrs[idx] = value
+	}
+	if len(pcrs) != 25 {
+		t.Fatalf("the request holds %d PCRs, want 25", len(pcrs))
+	}
+	request := func(pcrs map[uint32][]byte) *AttestationResult {
+		t.Helper()
+		result, err := w.app.AppraiseQuote(w.ctx, w.tenant, &AppraiseQuoteRequest{
+			AKCertificatePEM: w.ak.CertificatePEM(),
+			Quote:            quote.Attest,
+			Signature:        quote.Signature,
+			Nonce:            nonce,
+			PCRs:             pcrs,
+			ReferenceValues:  "golden",
+			IMALog:           list,
+		})
+		if err != nil {
+			t.Fatalf("AppraiseQuote: %v", err)
+		}
+		return result
+	}
+
+	result := request(pcrs)
+	if result.Verified || !result.CryptographicFailure || outcomeOf(result, AppraisalCheckQuote) != AppraisalForged {
+		t.Fatalf("verified=%v checks=%+v, want a forged quote", result.Verified, result.Checks)
+	}
+	if got := outcomeOf(result, AppraisalCheckIMALog); got != AppraisalAbsent {
+		t.Fatalf("ima-log = %s, want absent: no quote anchors the list", got)
+	}
+	if rec, found, err := results.Latest(w.ctx, w.tenant, w.ak.CertificatePEM()); err != nil || found {
+		t.Fatalf("Latest = %+v, %v, %v; want nothing recorded", rec, found, err)
+	}
+
+	// The same quote and list with the quoted registers alone verify and are
+	// recorded: only the PCR set made the difference.
+	if valid := request(quoted); !valid.Verified {
+		t.Fatalf("the quoted registers alone: %+v, want verified", valid.Checks)
+	}
+	if _, found, err := results.Latest(w.ctx, w.tenant, w.ak.CertificatePEM()); err != nil || !found {
+		t.Fatalf("Latest of the verified quote: found=%v err=%v", found, err)
+	}
+}
+
+// changingLists is a platform trust-root store whose lists move on at every
+// read of their positions; onRead runs at each.
+type changingLists struct {
+	plainLister
+	reads  uint64
+	onRead func(reads uint64)
+}
+
+func (c *changingLists) RootListPositions() ([]truststore.RootListPosition, error) {
+	c.reads++
+	if c.onRead != nil {
+		c.onRead(c.reads)
+	}
+	return []truststore.RootListPosition{{Purpose: truststore.PurposeTPMManufacturer, Sequence: c.reads}}, nil
+}
+
+// TestVerifier_ListsChangingEveryRead: a verdict is never judged by trust
+// lists that change at every read, and a cancelled context ends the reads.
+func TestVerifier_ListsChangingEveryRead(t *testing.T) {
+	w := newVerifierWorld(t)
+	w.endorse(t)
+	appraise := func(ctx context.Context, lists *changingLists) error {
+		t.Helper()
+		w.withPlatformRoots(t, lists)
+		result, err := w.app.AppraiseQuote(ctx, w.tenant, w.quoteRequest(t))
+		if err == nil || result != nil {
+			t.Fatalf("AppraiseQuote = %+v, %v; want an error and no result", result, err)
+		}
+		return err
+	}
+	newLists := func(onRead func(uint64)) *changingLists {
+		return &changingLists{plainLister: plainLister{&platformRoots{}}, onRead: onRead}
+	}
+
+	lists := newLists(nil)
+	err := appraise(w.ctx, lists)
+	var storeErr *StoreError
+	if !errors.As(err, &storeErr) || !strings.Contains(err.Error(), "changed during every read") {
+		t.Fatalf("lists changing at every read: %v, want a *StoreError saying so", err)
+	}
+	if lists.reads != 2*maxPositionedReads {
+		t.Fatalf("the positions were read %d times, want %d", lists.reads, 2*maxPositionedReads)
+	}
+
+	ctx, cancel := context.WithCancel(w.ctx)
+	defer cancel()
+	lists = newLists(func(reads uint64) {
+		if reads == 2 {
+			cancel()
+		}
+	})
+	if err := appraise(ctx, lists); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled during the first read: %v, want context.Canceled", err)
+	}
+	if lists.reads != 2 {
+		t.Fatalf("the positions were read %d times, want none after the cancel at 2", lists.reads)
+	}
+}
+
+// TestAppraiseQuote_ConcurrentCalls: 16 appraisals at once each get a result
+// ID of their own, and the verdict on their own evidence is what they are
+// answered and what is kept and recorded.
+func TestAppraiseQuote_ConcurrentCalls(t *testing.T) {
+	const calls = 16
+	w := newVerifierWorld(t)
+	w.endorse(t)
+	results := w.withResults(t)
+
+	// Every call has its own attestation key, and every second one a
+	// register that is not the reference's.
+	requests := make([]*AppraiseQuoteRequest, calls)
+	genuine := func(i int) bool { return i%2 == 0 }
+	for i := range requests {
+		ak, err := appraisaltest.IssueAttestationKey(w.akCA, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.ak = ak
+		pcrs := w.pcrs
+		if !genuine(i) {
+			pcrs = map[uint32][]byte{0: w.pcrs[0], 4: w.pcrs[4], 7: bytes.Repeat([]byte{byte(i)}, sha256.Size)}
+		}
+		nonce := []byte{'n', byte(i)}
+		quote, err := appraisaltest.SignQuote(ak, pcrs, nonce)
+		if err != nil {
+			t.Fatal(err)
+		}
+		requests[i] = &AppraiseQuoteRequest{
+			AKCertificatePEM: ak.CertificatePEM(),
+			Quote:            quote.Attest,
+			Signature:        quote.Signature,
+			Nonce:            nonce,
+			PCRs:             pcrs,
+			ReferenceValues:  "golden",
+		}
+	}
+
+	answers := make([]*AttestationResult, calls)
+	errs := make([]error, calls)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i, req := range requests {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			answers[i], errs[i] = w.app.AppraiseQuote(w.ctx, w.tenant, req)
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	callOf := make(map[string]int, calls)
+	for i, answer := range answers {
+		if errs[i] != nil {
+			t.Fatalf("call %d: %v", i, errs[i])
+		}
+		if first, taken := callOf[answer.ID]; taken || answer.ID == "" {
+			t.Fatalf("call %d has result ID %q, taken by call %d", i, answer.ID, first)
+		}
+		callOf[answer.ID] = i
+		if answer.Verified != genuine(i) {
+			t.Errorf("call %d: verified=%v, want its own verdict %v (%+v)", i, answer.Verified, genuine(i), answer.Checks)
+		}
+		kept, found, err := results.Get(w.ctx, w.tenant, answer.ID)
+		if err != nil || !found || kept.ID != answer.ID || kept.Verified != genuine(i) {
+			t.Errorf("call %d: kept result = %+v, %v, %v; want its own", i, kept, found, err)
+		}
+		latest, found, err := results.Latest(w.ctx, w.tenant, requests[i].AKCertificatePEM)
+		if err != nil || !found || latest.Result.ID != answer.ID {
+			t.Errorf("call %d: latest of its attestation key = %+v, %v, %v; want result %s", i, latest, found, err, answer.ID)
+		}
 	}
 }
