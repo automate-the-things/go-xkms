@@ -189,7 +189,7 @@ QUIC). `enabled` is `false` on this response for an invited account: it is
 
 `BeginInviteRegistration` and `FinishInviteRegistration` enrol through the
 relying party of the invitation's `tenant_id`, which `XKMSService.webauthnFor`
-resolves (`pkg/xkms/service.go:527`). The passkey therefore belongs to the
+resolves (`pkg/xkms/service.go:536`). The passkey therefore belongs to the
 tenant's account, and a login on that tenant (`tenant_id`, `X-Tenant-Id` or a
 `tenant_hosts` host; see [webauthn/api.md](../webauthn/api.md)) mints a token
 that carries the tenant.

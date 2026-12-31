@@ -52,7 +52,7 @@ that tenant (`pkg/xkms/servicer_seal.go:203`, `:294`).
   `pkg/xkms/servicer_seal.go:51`), generated on first use
   (`ensureSealingKey`, `:67`). The tenant view stamps the caller's tenant on
   the key's attributes (`TenantScopedBackend.Seal` / `Unseal`,
-  `pkg/xkms/backend_tenant.go:303`, `:323`), so each tenant has its own
+  `pkg/xkms/backend_tenant.go:304`, `:324`), so each tenant has its own
   default key, stored under its own identifier, and a blob sealed under one
   tenant's default key does not unseal for another tenant or for the
   platform. A platform-scoped caller uses the untenanted default key.
@@ -66,7 +66,7 @@ that tenant (`pkg/xkms/servicer_seal.go:203`, `:294`).
   parent, and a tenant-scoped caller can seal. A TPM2 backend that an
   embedding program builds without the policy service has one storage parent
   for all, and refuses a tenant-scoped caller (`sealBound`,
-  `pkg/xkms/backend_tenant.go:284`; `ErrBackendUnsupported` carrying
+  `pkg/xkms/backend_tenant.go:285`; `ErrBackendUnsupported` carrying
   `ErrSealingNotSupported` and `ErrSealNotTenantBound`,
   `pkg/xkms/errors.go:365`): `501` on REST, `Unimplemented` on gRPC, Method
   not found on MCP.

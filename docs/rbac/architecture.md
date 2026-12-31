@@ -121,12 +121,12 @@ for every transport:
   §"Tenancy".
 - **Certificates and data-level sealing** resolve inside the caller's tenant
   in the service, on every transport (go-xkms#1228). A tenant's certificates
-  live under `{tenant}/{keyID}` (`pkg/xkms/backend_tenant.go:70`) and the
+  live under `{tenant}/{keyID}` (`pkg/xkms/backend_tenant.go:71`) and the
   `XKMSService` certificate methods only ever open that namespace
   (`pkg/xkms/servicer_cert.go:45-345`); a key ID containing `/` is refused.
   Seal and Unseal find a named key among the caller's keys and use the
   caller's own default sealing key (`sealingKey`, `pkg/xkms/servicer_seal.go:103`;
-  `pkg/xkms/backend_tenant.go:284`). Another owner's certificate or key reads
+  `pkg/xkms/backend_tenant.go:285`). Another owner's certificate or key reads
   exactly as a missing one, so a `certs:*` or `keys:encrypt`/`keys:decrypt`
   grant never reaches past the holder's tenant. See
   [`../certificate-authority/api.md`](../certificate-authority/api.md)
