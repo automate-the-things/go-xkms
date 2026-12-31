@@ -81,6 +81,17 @@ func signWithImported(t *testing.T, b *pkcs11.Backend, attrs *types.KeyAttribute
 	return signature
 }
 
+// checkRefused checks that err matches both sentinels of an import the token
+// does not support.
+func checkRefused(t *testing.T, call string, err error) {
+	t.Helper()
+	for _, want := range []error{backend.ErrOperationNotSupported, backend.ErrImportNotSupported} {
+		if !errors.Is(err, want) {
+			t.Errorf("%s: got %v, want %v", call, err, want)
+		}
+	}
+}
+
 // refuseECDSA asks for the import of an ECDSA key, which this token does not
 // unwrap: both halves of the ceremony refuse by type, the second one for a key
 // wrapped under the wrapping key that an RSA import received.
@@ -103,9 +114,8 @@ func refuseECDSA(t *testing.T, b *pkcs11.Backend, algorithm backend.WrappingAlgo
 		ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()},
 		StoreType:     backend.STORE_PKCS11,
 	}
-	if _, err := b.GetImportParameters(ctx, attrs, algorithm); !errors.Is(err, backend.ErrOperationNotSupported) {
-		t.Errorf("GetImportParameters: got %v, want %v", err, backend.ErrOperationNotSupported)
-	}
+	_, err = b.GetImportParameters(ctx, attrs, algorithm)
+	checkRefused(t, "GetImportParameters", err)
 
 	params, err := b.GetImportParameters(ctx, &types.KeyAttributes{
 		CN:            "import-ec-as-rsa-" + algorithm.String(),
@@ -118,9 +128,7 @@ func refuseECDSA(t *testing.T, b *pkcs11.Backend, algorithm backend.WrappingAlgo
 		t.Fatalf("GetImportParameters for an RSA key: %v", err)
 	}
 	err = b.ImportKey(ctx, attrs, wrapAsKeyOwner(t, b, pkcs8, params))
-	if !errors.Is(err, backend.ErrOperationNotSupported) {
-		t.Errorf("ImportKey: got %v, want %v", err, backend.ErrOperationNotSupported)
-	}
+	checkRefused(t, "ImportKey", err)
 }
 
 // TestImport_OnOPTEE imports an RSA and an AES key, each wrapped by the

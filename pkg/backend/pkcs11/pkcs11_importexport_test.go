@@ -2405,12 +2405,14 @@ func TestImport_NoWayIsUnsupported(t *testing.T) {
 	} {
 		params, err := b.GetImportParameters(ctx, attrs, algorithm)
 		require.ErrorIs(t, err, backend.ErrOperationNotSupported, algorithm)
+		require.ErrorIs(t, err, backend.ErrImportNotSupported, algorithm)
 		require.Nil(t, params)
 
 		err = b.ImportKey(ctx, attrs, &backend.WrappedKeyMaterial{
 			WrappedKey: []byte{0, 0, 0, 1, 1, 1}, Algorithm: algorithm, ImportToken: []byte(wrappingKeyLabel),
 		})
 		require.ErrorIs(t, err, backend.ErrOperationNotSupported, algorithm)
+		require.ErrorIs(t, err, backend.ErrImportNotSupported, algorithm)
 	}
 
 	session := openIntrospectionSession(t, b)
@@ -2450,6 +2452,7 @@ func TestImport_RSAPrivateKeysOnly(t *testing.T) {
 			t.Run(name+"/"+algorithm.String(), func(t *testing.T) {
 				params, err := b.GetImportParameters(ctx, attrs, algorithm)
 				require.ErrorIs(t, err, backend.ErrOperationNotSupported)
+				require.ErrorIs(t, err, backend.ErrImportNotSupported)
 				require.ErrorContains(t, err, reason)
 				require.Nil(t, params)
 
@@ -2457,6 +2460,7 @@ func TestImport_RSAPrivateKeysOnly(t *testing.T) {
 					WrappedKey: []byte{0, 0, 0, 1, 1, 1}, Algorithm: algorithm, ImportToken: []byte(wrappingKeyLabel),
 				})
 				require.ErrorIs(t, err, backend.ErrOperationNotSupported)
+				require.ErrorIs(t, err, backend.ErrImportNotSupported)
 				require.ErrorContains(t, err, reason)
 			})
 		}

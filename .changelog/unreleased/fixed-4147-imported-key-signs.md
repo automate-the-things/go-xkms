@@ -1,3 +1,4 @@
 - **An RSA key imported into a PKCS#11 token signs.** `Signer` finds the key by its ID and reads its public key from the private object, which is the only one an import creates. (#4147)
 - **A failed query of a PKCS#11 token no longer lets an import bring its AES key to host memory.** An import is refused until the token has said how it takes a wrapped key, and the next call asks again. (#4147)
 - **An import and an export on a PKCS#11 backend with an injected session pool use the pool's token.** They no longer open a session on the token the configuration names. (#4147)
+- **An import that a PKCS#11 token does not support reaches REST and gRPC clients as unsupported.** The status is 501 or `Unimplemented`, no longer an internal error. (#4147)
