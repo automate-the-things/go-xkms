@@ -18,6 +18,8 @@ package integration
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -62,10 +64,15 @@ func TestFlociEndpoint_HostRule(t *testing.T) {
 		{"scheme-relative", "//localhost:4566", errFlociEndpointURL},
 		{"other scheme", "ftp://localhost:4566", errFlociEndpointURL},
 		{"empty", "", errFlociEndpointURL},
+		{"query", "http://localhost:4566/?x=", errFlociEndpointURL},
+		{"query without a path", "http://localhost:4566?x=", errFlociEndpointURL},
+		{"empty query", "http://localhost:4566/?", errFlociEndpointURL},
+		{"fragment", "http://localhost:4566/#x", errFlociEndpointURL},
+		{"empty fragment", "http://localhost:4566/#", errFlociEndpointURL},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := checkFlociURL(tt.endpoint)
+			_, err := checkFlociURL(tt.endpoint)
 			if tt.want == nil {
 				require.NoError(t, err)
 				return
@@ -119,6 +126,40 @@ func TestFlociEndpoint_Health(t *testing.T) {
 		_, err := resolveFlociEndpoint(t.Context())
 		require.ErrorIs(t, err, errFlociHealth)
 	})
+}
+
+// A local server that answers 200 on the endpoint's own path, and not on the
+// health path below it, is not the emulator. A query or a fragment must not
+// make it pass by taking up the health path.
+func TestFlociEndpoint_HealthPathIsAsked(t *testing.T) {
+	for _, suffix := range []string{"", "/", "/app", "/app/", "/?x=", "?x=", "/app?", "/#", "/app#x"} {
+		t.Run("endpoint"+suffix, func(t *testing.T) {
+			asked := make(chan string, 1)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				asked <- r.URL.Path
+				if strings.HasSuffix(r.URL.Path, flociHealthPath) {
+					http.NotFound(w, r)
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+			}))
+			t.Cleanup(srv.Close)
+
+			u, err := url.Parse(srv.URL + suffix)
+			require.NoError(t, err)
+			require.ErrorIs(t, checkFlociHealth(t.Context(), u), errFlociHealth)
+			assert.Equal(t, strings.TrimRight(u.Path, "/")+flociHealthPath, <-asked)
+
+			t.Setenv("AWS_ENDPOINT_URL", srv.URL+suffix)
+			_, err = resolveFlociEndpoint(t.Context())
+			if strings.ContainsAny(suffix, "?#") {
+				require.ErrorIs(t, err, errFlociEndpointURL)
+				assert.Empty(t, asked, "a refused endpoint must not be asked")
+				return
+			}
+			require.ErrorIs(t, err, errFlociHealth)
+		})
+	}
 }
 
 // A refused variable is an error that names it: the choice does not fall
