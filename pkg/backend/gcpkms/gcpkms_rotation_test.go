@@ -81,7 +81,11 @@ func newRotationBackend(t *testing.T, keyID string) (*Backend, *rotationFake) {
 	// rejected, and a new version starts in PENDING_GENERATION.
 	mockClient := &MockKMSClient{
 		GetCryptoKeyFunc: func(ctx context.Context, req *kmspb.GetCryptoKeyRequest, opts ...interface{}) (*kmspb.CryptoKey, error) {
-			return &kmspb.CryptoKey{Name: req.Name, Purpose: kmspb.CryptoKey_ASYMMETRIC_SIGN}, nil
+			return &kmspb.CryptoKey{
+				Name:            req.Name,
+				Purpose:         kmspb.CryptoKey_ASYMMETRIC_SIGN,
+				VersionTemplate: &kmspb.CryptoKeyVersionTemplate{Algorithm: kmspb.CryptoKeyVersion_RSA_SIGN_PKCS1_2048_SHA256},
+			}, nil
 		},
 		ListCryptoKeyVersionsFunc: func(ctx context.Context, req *kmspb.ListCryptoKeyVersionsRequest, opts ...interface{}) ([]*kmspb.CryptoKeyVersion, error) {
 			fake.mu.Lock()
