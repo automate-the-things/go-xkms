@@ -172,6 +172,10 @@ backends:
   #   # seal under instead of provisioning a new one. Leave unset to let
   #   # xkmsd create and persist a CMK on first use.
   #   key_id: ""
+  #   # Needed when this section serves a seal (barrier.strategy or
+  #   # credentials.seal_strategy): "instance" is the identity the provider
+  #   # gives this machine, "preseal" a credential sealed to its TPM.
+  #   credential_source: ""
 
   # GCP KMS backend
   # gcpkms:
@@ -180,6 +184,7 @@ backends:
   #   location: "global"
   #   key_ring: ""
   #   credentials_file: ""
+  #   credential_source: ""  # for a seal, as under awskms
 
   # Azure Key Vault backend
   # azurekv:
@@ -188,6 +193,7 @@ backends:
   #   tenant_id: ""
   #   client_id: ""
   #   client_secret: ""
+  #   credential_source: ""  # for a seal, as under awskms
   #   allow_local_vault_url: false  # dev-only: permits a localhost/127.0.0.1 vault_url
 
   # HashiCorp Vault backend
