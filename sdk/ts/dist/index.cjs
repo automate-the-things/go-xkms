@@ -544,7 +544,10 @@ var CaClient = class {
   signTCGCSR(req) {
     return this.http.request("POST", `${BASE}/tcg/sign-csr`, { body: req });
   }
-  /** POST /api/v1/ca/tcg/enroll */
+  /**
+   * POST /api/v1/ca/tcg/enroll — starts device enrollment. The answer is a
+   * challenge for the device's TPM, not a certificate.
+   */
   enrollDevice(req) {
     return this.http.request("POST", `${BASE}/tcg/enroll`, { body: req });
   }

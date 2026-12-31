@@ -555,6 +555,45 @@ func (e unrecordedCertificateError) Unwrap() error {
 	return e.Err
 }
 
+// revokedCertificateRecordError reports a certificate that the server has
+// revoked and whose record the client could not delete. When Err holds a
+// certificateRecordError with the Op "mark", the record does not say either that
+// the certificate is revoked. The serial number is in hexadecimal.
+type revokedCertificateRecordError struct {
+	Name   string
+	Serial string
+	Err    error
+}
+
+func (e revokedCertificateRecordError) Error() string {
+	return fmt.Sprintf("acme-client-service: certificate %q with serial number %s is revoked, but its record was not deleted: %s", e.Name, e.Serial, e.Err.Error())
+}
+
+func (e revokedCertificateRecordError) Unwrap() error {
+	return e.Err
+}
+
+// revokedCertificateError reports a certificate that is not deployed because it
+// is revoked. The serial number is in hexadecimal.
+type revokedCertificateError struct {
+	Name   string
+	Serial string
+}
+
+func (e revokedCertificateError) Error() string {
+	return fmt.Sprintf("acme-client-service: certificate %q with serial number %s is revoked", e.Name, e.Serial)
+}
+
+// unusableDeployedFileError reports a deployed file that is not read back.
+type unusableDeployedFileError struct {
+	Path   string
+	Reason string
+}
+
+func (e unusableDeployedFileError) Error() string {
+	return fmt.Sprintf("acme-client-service: cannot use %s: %s", e.Path, e.Reason)
+}
+
 // keyNotKeptError reports an issued certificate whose private key ended with
 // the process that requested it.
 type keyNotKeptError struct {
@@ -563,6 +602,16 @@ type keyNotKeptError struct {
 
 func (e keyNotKeptError) Error() string {
 	return fmt.Sprintf("acme-client-service: the private key of certificate %q was not kept after the command that requested it", e.Name)
+}
+
+// deploymentClaimedError reports a certificate that another process orders or
+// deploys at this moment.
+type deploymentClaimedError struct {
+	Name string
+}
+
+func (e deploymentClaimedError) Error() string {
+	return fmt.Sprintf("acme-client-service: another process is deploying certificate %q", e.Name)
 }
 
 // ErrDeviceSpecNotFound indicates the device spec name was not found.

@@ -39,8 +39,8 @@ import (
 // NonceSize is the length of an issued nonce in bytes.
 const NonceSize = 32
 
-// DefaultLifetime is how long an issued nonce can be used, from the
-// moment Issue returns it.
+// DefaultLifetime is the lifetime of an issued nonce when WithLifetime sets
+// none.
 const DefaultLifetime = 2 * time.Minute
 
 // nonceSegment holds the issued nonces under a tenant's key prefix.
@@ -52,20 +52,17 @@ const nonceSegment = "/challenge/nonce/"
 // fraction of about 1/(sweepPerIssue-1) of the live ones.
 const sweepPerIssue = 8
 
-// A nonce's expiry is written before the time the store takes for the
-// write is known. When a write used up a part of the lifetime, Issue
-// writes the record again with a later start and an allowance for the
-// time that write takes.
+// A nonce's expiry is part of the record, so it is fixed before the time the
+// store takes for the write is known, and that time is taken from the
+// lifetime. When a write took too much of it, Issue writes the record again
+// with a later start.
 const (
 	// storeAttempts is how often Issue writes a record before it refuses
 	// to hand out a nonce from a store that is too slow.
 	storeAttempts = 4
-	// allowanceFactor times the duration of the last write is allowed
-	// for the next one.
-	allowanceFactor = 4
-	// allowanceShare bounds the allowance to 1/allowanceShare of the
-	// lifetime, so no nonce lives much longer than it should.
-	allowanceShare = 10
+	// writeShare bounds what the write may take to 1/writeShare of the
+	// lifetime.
+	writeShare = 10
 )
 
 var (
@@ -133,9 +130,11 @@ type Nonce struct {
 	// IssuedAt is when the server issued the nonce: evidence over it was
 	// produced no earlier.
 	IssuedAt time.Time
-	// ExpiresAt is the first instant the nonce is no longer accepted. It
-	// is at least the whole lifetime after the return of Issue's last
-	// write.
+	// ExpiresAt is the first instant the nonce is no longer accepted:
+	// exactly one configured lifetime after IssuedAt, which is read directly
+	// before the write that stores the nonce as it is returned. That write
+	// takes up to a tenth of the lifetime, so at least nine tenths, and never
+	// more than the whole, are left when it is done.
 	ExpiresAt time.Time
 }
 
@@ -157,9 +156,10 @@ type Issuer struct {
 // Option configures an Issuer.
 type Option func(*Issuer)
 
-// WithLifetime sets how long an issued nonce can be used, from the moment
-// Issue returns it. The time the store takes for the write comes on top,
-// up to a tenth of the lifetime.
+// WithLifetime sets the lifetime of a nonce. It counts from directly before
+// the write that stores the nonce as Issue returns it, so the time the store
+// takes for that write is part of it: up to a tenth of the lifetime, and a
+// slower write is not accepted.
 func WithLifetime(lifetime time.Duration) Option {
 	return func(i *Issuer) { i.lifetime = lifetime }
 }
@@ -188,9 +188,11 @@ func New(store Store, opts ...Option) (*Issuer, error) {
 	return issuer, nil
 }
 
-// Issue draws a new nonce for the tenant, bound to binding. The nonce can
-// be used for its whole lifetime from the moment Issue returns it, however
-// long the store took; a store too slow for that is an error.
+// Issue draws a new nonce for the tenant, bound to binding. Its lifetime
+// counts from directly before the write that stores it as it is returned
+// (Nonce.IssuedAt). A write that takes more than a tenth of the lifetime is
+// made again with a new start, so a slow write takes no more than that tenth
+// from the caller; a store that is too slow each time is an error.
 func (i *Issuer) Issue(ctx context.Context, tenant string, binding Binding) (*Nonce, error) {
 	if err := validate(tenant, binding); err != nil {
 		return nil, err
@@ -209,17 +211,17 @@ func (i *Issuer) Issue(ctx context.Context, tenant string, binding Binding) (*No
 	return &Nonce{Value: value, IssuedAt: rec.IssuedAt, ExpiresAt: rec.ExpiresAt}, nil
 }
 
-// put stores a new nonce record under key and returns it once a whole
-// lifetime is left of it. Nobody knows the nonce yet, so writing the record
+// put stores a new nonce record under key and returns it once a write took
+// no more than its share of the lifetime, by the monotonic clock of the process
+// and by the Issuer's clock. Nobody knows the nonce yet, so writing the record
 // again changes nothing a caller has seen.
 func (i *Issuer) put(ctx context.Context, key string, binding Binding) (*record, error) {
 	var stored []byte
-	var allowance time.Duration
 	for range storeAttempts {
-		issued := i.now().UTC()
-		// Added one after the other: the sum of the two durations can wrap.
-		expires := issued.Add(i.lifetime).Add(allowance)
-		rec := record{Binding: binding, IssuedAt: issued, ExpiresAt: expires}
+		began := time.Now()
+		start := i.now()
+		issued := start.UTC()
+		rec := record{Binding: binding, IssuedAt: issued, ExpiresAt: issued.Add(i.lifetime)}
 		data, err := json.Marshal(rec)
 		if err != nil {
 			return nil, err
@@ -227,14 +229,25 @@ func (i *Issuer) put(ctx context.Context, key string, binding Binding) (*record,
 		if err := i.write(ctx, key, stored, data); err != nil {
 			return nil, err
 		}
-		took := i.now().Sub(issued)
-		if took <= allowance {
+		// Three intervals, because the wall clock may be set during the write.
+		// The first two say how long the store took: by the process's
+		// monotonic clock, whatever clock is configured, and by the
+		// configured one, with its monotonic reading where it has one. The
+		// third, by the wall clock alone, says how much of the lifetime is
+		// gone for whoever judges the stored expiry: more than one lifetime
+		// is left when it is negative.
+		done := i.now()
+		if i.inShare(time.Since(began)) && i.inShare(done.Sub(start)) && i.inShare(done.Round(0).Sub(start.Round(0))) {
 			return &rec, nil
 		}
 		stored = data
-		allowance = min(took, i.lifetime/allowanceShare/allowanceFactor) * allowanceFactor
 	}
 	return nil, errors.New("attestation challenge: store nonce: the store is too slow for the lifetime")
+}
+
+// inShare reports whether took is an interval a write may take.
+func (i *Issuer) inShare(took time.Duration) bool {
+	return took >= 0 && took <= i.lifetime/writeShare
 }
 
 // write replaces the record stored under key with next, or creates it when
@@ -349,7 +362,8 @@ func (i *Issuer) lostUse(ctx context.Context, key string) error {
 // reclaims a few on each call; Sweep reclaims them all, for a periodic
 // task: it returns without an error only after a pass over the records that
 // found none expired and left none that expired before the pass ended. A
-// cancelled context stops it with the context's error. A removed nonce is
+// cancelled context stops it with the context's error, joined to the store's
+// when a step failed as well. A removed nonce is
 // still refused: Use reports it unknown.
 func (i *Issuer) Sweep(ctx context.Context, tenant string) (int, error) {
 	if err := validateTenant(tenant); err != nil {
@@ -359,8 +373,17 @@ func (i *Issuer) Sweep(ctx context.Context, tenant string) (int, error) {
 	for {
 		pass, err := i.sweepAll(ctx, tenant)
 		removed += pass.removed
-		if err != nil {
+		// A context cancelled during the last step of the pass is met by no
+		// later one, and the store may have failed that step with an error of
+		// its own: the caller gets both.
+		ctxErr := ctx.Err()
+		switch {
+		case err != nil && ctxErr != nil && !errors.Is(err, ctxErr):
+			return removed, fmt.Errorf("%w: %w", err, ctxErr)
+		case err != nil:
 			return removed, err
+		case ctxErr != nil:
+			return removed, fmt.Errorf("attestation challenge: remove expired nonces: %w", ctxErr)
 		}
 		if pass.expired == 0 && (pass.next.IsZero() || i.now().Before(pass.next)) {
 			return removed, nil
