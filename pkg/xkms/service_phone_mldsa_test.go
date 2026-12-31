@@ -40,6 +40,8 @@ type phoneServiceBackend struct {
 
 func (p *phoneServiceBackend) Type() types.StoreType { return types.StorePhone }
 
+func (p *phoneServiceBackend) KeyProvider() types.KeyProvider { return p.phone }
+
 func (p *phoneServiceBackend) Close() error { return p.phone.Close() }
 
 func (p *phoneServiceBackend) Capabilities() types.Capabilities { return p.phone.Capabilities() }
@@ -165,6 +167,65 @@ func TestTransportSignVerify_PhoneMLDSA_RoundTrip(t *testing.T) {
 
 	if _, err := tr.Sign(ctx, &transport.SignRequest{KeyID: "pq-key", Data: msg, DataIsDigest: true}); err == nil {
 		t.Fatal("Sign with DataIsDigest = nil error, want refusal for pure ML-DSA")
+	}
+}
+
+// TestTransportSignVerify_PhoneMLDSA_KeyIDNamesTheSet: over the embedded
+// transport a full key ID finds the key it describes, whether the ID, the
+// request or both name the backend. One that names another parameter set finds
+// no key, and one that contradicts the request's backend is refused.
+func TestTransportSignVerify_PhoneMLDSA_KeyIDNamesTheSet(t *testing.T) {
+	_, cfg := phoneMLDSAConfig(t)
+	cfg.Backends["paired"] = cfg.Backends["phone"]
+	svc, err := xkms.NewService(cfg)
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	tr, err := embedded.NewWithService(svc)
+	if err != nil {
+		t.Fatalf("embedded.NewWithService: %v", err)
+	}
+	ctx := context.Background()
+	msg := []byte("the set a key ID names")
+	byName, err := tr.Sign(ctx, &transport.SignRequest{KeyID: "pq-key", Data: msg})
+	if err != nil {
+		t.Fatalf("Sign by name alone: %v", err)
+	}
+
+	for _, tc := range []struct {
+		backend, keyID string
+		want           error
+	}{
+		{"", ":signing:ml-dsa-65:pq-key", nil},
+		{"phone", ":signing:ml-dsa-65:pq-key", nil},
+		{"", "phone:signing:ml-dsa-65:pq-key", nil},
+		{"phone", "phone:signing:ml-dsa-65:pq-key", nil},
+		{"paired", "phone:signing:ml-dsa-65:pq-key", nil},
+		{"phone", ":::pq-key", nil},
+		{"", ":signing:ml-dsa-44:pq-key", xkms.ErrKeyNotFound},
+		{"phone", "phone:signing:ml-dsa-87:pq-key", xkms.ErrKeyNotFound},
+		{"phone", ":signing:ecdsa-p256:pq-key", xkms.ErrKeyNotFound},
+		{"phone", "software:signing:ml-dsa-65:pq-key", xkms.ErrBackendMismatch},
+		{"", "software:signing:ml-dsa-65:pq-key", xkms.ErrBackendNotFound},
+		{"phone", "phone:signing:pq-key", xkms.ErrKeyNotFound},
+	} {
+		t.Run(tc.backend+"/"+tc.keyID, func(t *testing.T) {
+			signed, err := tr.Sign(ctx, &transport.SignRequest{Backend: tc.backend, KeyID: tc.keyID, Data: msg})
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("Sign err = %v, want %v", err, tc.want)
+			}
+			sig := byName.Signature
+			if tc.want == nil {
+				sig = signed.Signature
+			}
+			resp, err := tr.Verify(ctx, &transport.VerifyRequest{Backend: tc.backend, KeyID: tc.keyID, Data: msg, Signature: sig})
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("Verify err = %v, want %v", err, tc.want)
+			}
+			if tc.want == nil && !resp.Valid {
+				t.Fatalf("Verify = invalid, want valid: %s", resp.Message)
+			}
+		})
 	}
 }
 

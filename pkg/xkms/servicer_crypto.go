@@ -328,7 +328,7 @@ func (s *XKMSService) Sign(ctx context.Context, req *transport.SignRequest) (res
 		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "nil sign request"}
 	}
 
-	k, err := s.resolveKeyIn(ctx, req.Backend, req.KeyID)
+	k, err := s.resolveKeyIDIn(ctx, req.Backend, req.KeyID)
 	if err != nil {
 		return nil, err
 	}
@@ -1009,7 +1009,7 @@ func (s *XKMSService) Verify(ctx context.Context, req *transport.VerifyRequest) 
 		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "nil verify request"}
 	}
 
-	k, err := s.resolveKeyIn(ctx, req.Backend, req.KeyID)
+	k, err := s.resolveKeyIDIn(ctx, req.Backend, req.KeyID)
 	if err != nil {
 		return nil, err
 	}
