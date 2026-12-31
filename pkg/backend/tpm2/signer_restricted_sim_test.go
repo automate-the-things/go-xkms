@@ -292,10 +292,12 @@ func importAt(t *testing.T, tpm transport.TPM, key *ecdsa.PrivateKey, handle tpm
 			Y: tpm2.TPM2BECCParameter{Buffer: key.Y.FillBytes(make([]byte, size))},
 		}),
 	})
+	private, err := key.Bytes()
+	require.NoError(t, err)
 	sensitive := tpm2.New2B(tpm2.TPMTSensitive{
 		SensitiveType: tpm2.TPMAlgECC,
 		Sensitive: tpm2.NewTPMUSensitiveComposite(tpm2.TPMAlgECC,
-			&tpm2.TPM2BECCParameter{Buffer: key.D.FillBytes(make([]byte, size))}),
+			&tpm2.TPM2BECCParameter{Buffer: private}),
 	})
 	imported, err := tpm2.Import{
 		ParentHandle: parentAuth,
