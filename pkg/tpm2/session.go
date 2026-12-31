@@ -1077,7 +1077,7 @@ func (tpm *TPM2) LoadKeyPair(
 		return nil, store.ErrInvalidParentAttributes
 	}
 
-	keyAttrs, end, err := tpm.lockForKey(keyAttrs)
+	keyAttrs, end, err := tpm.lockForLoad(keyAttrs, session)
 	if err != nil {
 		return nil, err
 	}
@@ -1220,7 +1220,7 @@ func (tpm *TPM2) LoadKeyPairFromBlobs(
 		return nil, store.ErrInvalidParentAttributes
 	}
 
-	keyAttrs, end, err := tpm.lockForKey(keyAttrs)
+	keyAttrs, end, err := tpm.lockForLoad(keyAttrs, session)
 	if err != nil {
 		return nil, err
 	}
