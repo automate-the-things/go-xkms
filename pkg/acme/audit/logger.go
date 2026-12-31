@@ -495,12 +495,12 @@ func (l *FileAuditLogger) writeEvent(event *AuditEvent) error {
 
 	// JSON-lines format, each event on its own line. The line is one write, so
 	// a rotation never splits it over two files.
-	line := append(data, '\n')
-	if err := l.syncBeforeRotationLocked(len(line)); err != nil {
+	data = append(data, '\n')
+	if err := l.syncBeforeRotationLocked(len(data)); err != nil {
 		// The next Flush reports it: it would sync only the new file.
 		l.lost(err)
 	}
-	if _, err := l.writer.Write(line); err != nil {
+	if _, err := l.writer.Write(data); err != nil {
 		return caerrors.StorageFailureError("audit: failed to write event data: %v", err)
 	}
 
