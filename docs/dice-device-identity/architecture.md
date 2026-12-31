@@ -253,7 +253,7 @@ fixed-template alias certificate has room for one DICE extension, so it uses
 the claim (`pkg/attestation/dice/uccs.go:60-66`). Every reader in
 this repo goes through `dice.DeviceUeid` (`extension.go:690`) — `dice.Verify`
 and the device-attest-01 identity gate
-(`pkg/acme/challenges/device-attest-01/identity.go:203`) — so no reader can
+(`pkg/acme/challenges/device-attest-01/identity.go:231`) — so no reader can
 miss a claim-only device. A certificate stating both must state the same value;
 a disagreement is `ErrUeidConflict`, because choosing one would make the
 device's identity depend on which placement a reader happened to consult.
@@ -284,7 +284,7 @@ It proves possession at finalize instead, by signing a PKCS#10
 CertificationRequestInfo filled in from a fixed template. The template's inputs
 are the attested key, the claims set the alias certificate carries, and one
 host-supplied value, `b = SHA-256(keyAuthorization)`, the same `b` the
-challenge carried (`DICENonce`, `deviceattest01.go:491`). The host rebuilds the
+challenge carried (`DICENonce`, `deviceattest01.go:531`). The host rebuilds the
 CertificationRequestInfo and wraps the device's signature
 (`AssemblePossessionCSR`, `possession.go:375`); a device that can sign a
 digest through a Go `crypto.Signer` uses `SignPossessionCSR` (`:404`). The ACME
@@ -331,7 +331,7 @@ order:
 The ACME finalize handler first runs `BindCSRKeyIn`, the gate every format
 shares, then reads the device's registry record once and runs this check
 against its application reference for every `dice` record
-(`pkg/acme/server/handlers/device_attest.go:275-310`, called from
+(`pkg/acme/server/handlers/device_attest.go:282-317`, called from
 `order_finalize.go:976`). A refusal is `badCSR`; a registry that gives no
 record is `unauthorized`.
 
