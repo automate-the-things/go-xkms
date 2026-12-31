@@ -30,7 +30,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
 
 	xkmssvc "github.com/jeremyhahn/go-xkms/pkg/xkms"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -52,6 +54,8 @@ type TestXKMSService struct {
 	users        map[string]*testUser
 	regSessions  map[string]string // session ID -> username (WebAuthn registration)
 	sealKey      []byte
+	// capabilities is what the software backend declares about itself.
+	capabilities xkms.Capabilities
 }
 
 type testKey struct {
@@ -90,13 +94,33 @@ func NewTestXKMSService() (*TestXKMSService, error) {
 		return nil, &errs.Wrapped{Msg: "failed to generate seal key", Err: err}
 	}
 
+	capabilities, err := softwareBackendCapabilities()
+	if err != nil {
+		return nil, err
+	}
+
 	return &TestXKMSService{
 		keys:         make(map[string]*testKey),
 		certificates: make(map[string][]byte),
 		users:        make(map[string]*testUser),
 		regSessions:  make(map[string]string),
 		sealKey:      sealKey,
+		capabilities: capabilities,
 	}, nil
+}
+
+// softwareBackendCapabilities returns the capability set the software backend
+// declares, key algorithms included.
+func softwareBackendCapabilities() (xkms.Capabilities, error) {
+	backend, err := software.NewBackend(&software.Config{KeyStorage: storage.NewMemory()})
+	if err != nil {
+		return xkms.Capabilities{}, &errs.Wrapped{Msg: "failed to create software backend", Err: err}
+	}
+	capabilities := backend.Capabilities()
+	if err := backend.Close(); err != nil {
+		return xkms.Capabilities{}, &errs.Wrapped{Msg: "failed to close software backend", Err: err}
+	}
+	return capabilities, nil
 }
 
 func (s *TestXKMSService) Health(ctx context.Context) (string, string, error) {
@@ -115,13 +139,14 @@ func (s *TestXKMSService) ListBackends(ctx context.Context, _ ...transport.ListO
 // daemon's shape for a software-only deployment and the discovery agrees
 // with ListBackends. The daemon's global capability lookup needs an
 // initialised backend registry, which this in-process service replaces, so
-// the capabilities are supplied directly.
+// the capabilities the software backend declared at construction are supplied
+// directly.
 func (s *TestXKMSService) Algorithms(ctx context.Context) (*transport.AlgorithmsResponse, error) {
 	softwareCapabilities := func(name string) (xkms.Capabilities, error) {
 		if name != string(xkms.ServiceBackendSoftware) {
 			return xkms.Capabilities{}, errors.New("backend not found")
 		}
-		return xkms.NewSoftwareCapabilities(), nil
+		return s.capabilities, nil
 	}
 	return xkms.ServiceBuildAlgorithmsResponse(
 		[]xkms.ServiceBackendType{xkms.ServiceBackendSoftware},
