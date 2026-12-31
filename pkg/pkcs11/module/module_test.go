@@ -44,6 +44,7 @@ import (
 	"google.golang.org/grpc/stats"
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport/grpc"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport/quic"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport/unix"
@@ -737,6 +738,177 @@ func TestInitialize_RetryLoadsItsConfigurationAgain(t *testing.T) {
 		assert.Contains(t, captured.refusals[2].Error(), "dial unix "+first)
 		assert.Same(t, cfg, m.config)
 	})
+}
+
+// TestInitialize_WithConfigAfterARefusal: a configuration installed with
+// WithConfig after a refusal is the caller's, and the retry uses it.
+func TestInitialize_WithConfigAfterARefusal(t *testing.T) {
+	dir := t.TempDir()
+	first, second := filepath.Join(dir, "first.sock"), filepath.Join(dir, "second.sock")
+	t.Setenv(EnvTimeout, "1s")
+	t.Setenv(EnvTarget, "unix://"+first)
+	cfg := DefaultConfig()
+	cfg.Target = "unix://" + second
+	cfg.Timeout = time.Second
+
+	for name, retry := range map[string]func(*testing.T, *Module) CK_RV{
+		"WithConfig": func(t *testing.T, m *Module) CK_RV {
+			require.NoError(t, WithConfig(cfg)(m))
+			return m.Initialize(nil)
+		},
+		"Initialize": func(_ *testing.T, m *Module) CK_RV { return m.Initialize(cfg) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			captured := captureRefusals(t)
+			m, err := New()
+			require.NoError(t, err)
+			require.Equal(t, CKR_DEVICE_ERROR, m.Initialize(nil))
+			require.Equal(t, CKR_DEVICE_ERROR, retry(t, m))
+			require.Equal(t, CKR_DEVICE_ERROR, m.Initialize(nil), "a refusal keeps it")
+
+			require.Len(t, captured.refusals, 3)
+			assert.Contains(t, captured.refusals[0].Error(), "dial unix "+first)
+			assert.Contains(t, captured.refusals[1].Error(), "dial unix "+second)
+			assert.Contains(t, captured.refusals[2].Error(), "dial unix "+second)
+			assert.Same(t, cfg, m.config)
+		})
+	}
+
+	t.Run("WithConfig after a success", func(t *testing.T) {
+		m, err := New(WithClient(newMockClient()))
+		require.NoError(t, err)
+		require.Equal(t, CKR_OK, m.Initialize(nil))
+		require.Equal(t, CKR_OK, m.Finalize())
+		require.NoError(t, WithConfig(cfg)(m))
+		require.NoError(t, WithClient(&refusingClient{mockClient: newMockClient()})(m))
+		captureRefusals(t)
+		require.Equal(t, CKR_DEVICE_ERROR, m.Initialize(nil))
+		assert.Same(t, cfg, m.config, "the refusal does not take it for the module's own")
+	})
+}
+
+// TestInitialize_LoadedConfigurationOutlivesASuccess: the configuration the
+// module loaded itself stays over C_Finalize, and goes with a refusal.
+func TestInitialize_LoadedConfigurationOutlivesASuccess(t *testing.T) {
+	captureRefusals(t)
+	const first, second = "unix:///run/first.sock", "unix:///run/second.sock"
+	t.Setenv(EnvTarget, first)
+	m, err := New(WithClient(newMockClient()))
+	require.NoError(t, err)
+	require.Equal(t, CKR_OK, m.Initialize(nil))
+	require.Equal(t, first, m.config.Target)
+	require.Equal(t, CKR_OK, m.Finalize())
+
+	t.Setenv(EnvTarget, second)
+	require.NoError(t, WithClient(newMockClient())(m))
+	require.Equal(t, CKR_OK, m.Initialize(nil))
+	assert.Equal(t, first, m.config.Target, "a success keeps it")
+	require.Equal(t, CKR_OK, m.Finalize())
+
+	require.NoError(t, WithClient(&refusingClient{mockClient: newMockClient()})(m))
+	require.Equal(t, CKR_DEVICE_ERROR, m.Initialize(nil))
+	assert.Nil(t, m.config, "a refusal drops it")
+	require.NoError(t, WithClient(newMockClient())(m))
+	require.Equal(t, CKR_OK, m.Initialize(nil))
+	assert.Equal(t, second, m.config.Target)
+	require.Equal(t, CKR_OK, m.Finalize())
+}
+
+// recordingStore is a store that counts the calls of Close.
+type recordingStore struct {
+	storage.Backend
+	closes int
+}
+
+func (s *recordingStore) Close() error {
+	s.closes++
+	return s.Backend.Close()
+}
+
+// recordStores makes the module open recordingStores over backend until the
+// test ends, and returns the list of those it opened.
+func recordStores(t *testing.T, backend func() storage.Backend) *[]*recordingStore {
+	t.Helper()
+	opened := &[]*recordingStore{}
+	open := openFileStore
+	openFileStore = func(string) (storage.Backend, error) {
+		store := &recordingStore{Backend: backend()}
+		*opened = append(*opened, store)
+		return store, nil
+	}
+	t.Cleanup(func() { openFileStore = open })
+	return opened
+}
+
+// TestInitialize_RefusalClosesItsOwnStore: the store the module opened itself is
+// closed once when the call refuses. One that was handed in is not.
+func TestInitialize_RefusalClosesItsOwnStore(t *testing.T) {
+	captureRefusals(t)
+	unreadable := func() storage.Backend {
+		backend := storage.NewMemory()
+		storeUnreadableToken(t, backend)
+		return backend
+	}
+	cfg := DefaultConfig()
+	cfg.StorageType, cfg.StoragePath = StorageTypeFile, t.TempDir()
+
+	opened := recordStores(t, unreadable)
+	m, err := New(WithClient(newMockClient()))
+	require.NoError(t, err)
+	require.Equal(t, CKR_DEVICE_ERROR, m.Initialize(cfg))
+	require.Len(t, *opened, 1)
+	assert.Equal(t, 1, (*opened)[0].closes)
+	assert.Nil(t, m.storage)
+
+	handedIn := &recordingStore{Backend: unreadable()}
+	require.NoError(t, WithStorage(handedIn)(m))
+	require.Equal(t, CKR_DEVICE_ERROR, m.Initialize(cfg))
+	assert.Len(t, *opened, 1, "the module opens no store of its own")
+	assert.Zero(t, handedIn.closes, "only its owner closes it")
+}
+
+// pivPanicClient is a client whose first ListPIVSlots panics.
+type pivPanicClient struct {
+	closeCountingClient
+	module      *Module
+	lists       int
+	initialized bool
+}
+
+func (c *pivPanicClient) ListPIVSlots(ctx context.Context, req *transport.ListPIVSlotsRequest) (*transport.ListPIVSlotsResponse, error) {
+	c.initialized = c.initialized || c.module.IsInitialized()
+	if c.lists++; c.lists == 1 {
+		panic("the first list of PIV slots")
+	}
+	return c.mockClient.ListPIVSlots(ctx, req)
+}
+
+// TestInitialize_LatePanicIsRolledBack: a panic in the last steps, which the C
+// entry point recovers, leaves a module that can be initialized again.
+func TestInitialize_LatePanicIsRolledBack(t *testing.T) {
+	captureRefusals(t)
+	opened := recordStores(t, storage.NewMemory)
+	client := &pivPanicClient{closeCountingClient: closeCountingClient{mockClient: newMockClient()}}
+	m, err := New(WithClient(client))
+	require.NoError(t, err)
+	client.module = m
+	cfg := DefaultConfig()
+	cfg.StorageType, cfg.StoragePath = StorageTypeFile, t.TempDir()
+	cfg.PIVBackends = []string{"yubikey"}
+
+	require.Panics(t, func() { m.Initialize(cfg) })
+	assert.False(t, m.IsInitialized())
+	assert.Nil(t, m.objectManager)
+	assert.Nil(t, m.storage)
+	require.Len(t, *opened, 1)
+	assert.Equal(t, 1, (*opened)[0].closes)
+	assert.Zero(t, client.closes, "only its owner closes it")
+
+	require.Equal(t, CKR_OK, m.Initialize(cfg))
+	assert.True(t, m.IsInitialized())
+	assert.False(t, client.initialized, "the module is initialized only after the last step")
+	assert.Equal(t, 2, client.lists)
+	require.Equal(t, CKR_OK, m.Finalize())
 }
 
 func TestInitialize_RefusalHidesTargetCredentials(t *testing.T) {

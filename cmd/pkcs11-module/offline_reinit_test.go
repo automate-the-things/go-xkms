@@ -19,10 +19,15 @@ package main
 // up after C_Finalize cannot be hosted by p11-kit at all.
 
 import (
+	"context"
 	"crypto/sha256"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/pkcs11/module"
 )
@@ -235,6 +240,70 @@ func TestCInitialize_OfflineLeavesInjectedModuleInPlace(t *testing.T) {
 	}
 	if module.GetGlobalModule() != injected {
 		t.Fatal("C_Initialize replaced a module the library did not build")
+	}
+}
+
+// retryingHandler is an application's log handler that calls retry at the first
+// record that reports a refused initialization.
+type retryingHandler struct {
+	slog.Handler
+	retry func()
+	once  sync.Once
+}
+
+func (h *retryingHandler) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h *retryingHandler) Handle(_ context.Context, record slog.Record) error {
+	if strings.Contains(record.Message, "cannot initialize the module") {
+		h.once.Do(h.retry)
+	}
+	return nil
+}
+
+// TestCInitialize_OfflineLogHandlerMayRetry: the log handler belongs to the
+// application, so it may call C_Initialize from the line that reports a refusal,
+// whether the offline module was not built or was built and refused.
+func TestCInitialize_OfflineLogHandlerMayRetry(t *testing.T) {
+	blocker := filepath.Join(t.TempDir(), "not-a-directory")
+	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, unusable := range map[string]string{
+		"the module is not built": envLocalKeyDir,
+		"the module refuses":      module.EnvStoragePath,
+	} {
+		t.Run(name, func(t *testing.T) {
+			offlineEnv(t, sealStrategyNone)
+			usable := os.Getenv(unusable)
+			t.Setenv(unusable, filepath.Join(blocker, "below"))
+
+			captureLog(t) // puts the default logger back at the end
+			var retried module.CK_RV
+			slog.SetDefault(slog.New(&retryingHandler{Handler: slog.DiscardHandler, retry: func() {
+				if err := os.Setenv(unusable, usable); err != nil {
+					t.Error(err)
+				}
+				retried, _ = callC(t, C_Initialize, cNull())
+			}}))
+			answered := make(chan module.CK_RV, 1)
+			go func() {
+				rv, _ := callC(t, C_Initialize, cNull())
+				answered <- rv
+			}()
+
+			select {
+			case rv := <-answered:
+				if rv != module.CKR_DEVICE_ERROR {
+					t.Errorf("C_Initialize = %s, want CKR_DEVICE_ERROR", rv)
+				}
+			case <-time.After(30 * time.Second):
+				// The cleanup of offlineEnv would wait for the same lock.
+				panic("the log handler waits for the lock of the call that logs")
+			}
+			if retried != module.CKR_OK {
+				t.Errorf("C_Initialize of the log handler = %s, want CKR_OK", retried)
+			}
+		})
 	}
 }
 
