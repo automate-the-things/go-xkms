@@ -25,7 +25,9 @@ import (
 
 // EndorseEvidence verifies the hardware evidence an endorse-01 answer carries
 // (go-xkms#2819). Formats holds the evidence formats a device may answer in;
-// only a format whose roots are of purpose hardware-root is accepted. Roots
+// only a format whose roots are of purpose hardware-root is accepted. It is
+// the server's registry: finalization of a device-attest-01 order is judged by
+// it too when that challenge is not offered. Roots
 // is the trust store the hardware-root anchors are read from.
 type EndorseEvidence struct {
 	Formats *format.Registry

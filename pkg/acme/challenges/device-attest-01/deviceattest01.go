@@ -305,6 +305,9 @@ func VerifyAttestationIn(ctx context.Context, formats *format.Registry, verifier
 	}
 
 	verified.Format = attFormat
+	if entry, err := formats.Lookup(format.Name(attFormat)); err == nil {
+		verified.identity, _ = entry.Verifier.(identitySource)
+	}
 	verified.KeyAuthorization = expectedKeyAuth
 	if verified.Leaf != nil {
 		verified.LeafDER = verified.Leaf.Raw
