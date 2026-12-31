@@ -178,19 +178,31 @@ type federationSource struct {
 	cfg      FederationConfig
 	id       spiffe.WorkloadID // what the certificate must name
 	exchange exchangeFunc
+
+	// proxy chooses the proxy of a request, as http.Transport.Proxy does.
+	proxy func(*http.Request) (*url.URL, error)
 }
 
 // NewFederationSource returns a Source that exchanges the certificate of the
 // cloud account for a credential of its provider. It holds the credential and
 // exchanges again before it expires. A refusal by the provider, in its
 // answer or of the certificate in the TLS handshake, is an *AuthError that
-// names the account.
+// names the account, and drops the held credential. After any other failure,
+// such as an outage of the provider, the held credential is served until it
+// expires.
 func NewFederationSource(cfg FederationConfig) (Source, error) {
 	src, err := newFederationSource(cfg)
 	if err != nil {
 		return nil, err
 	}
-	return NewCachingSource(src, federationMargin), nil
+	return newCachingSource(src, federationMargin, notRefused), nil
+}
+
+// notRefused reports whether err is a failure other than a refusal by the
+// provider: the held credential may still be good.
+func notRefused(err error) bool {
+	var refused *AuthError
+	return !errors.As(err, &refused)
 }
 
 func newFederationSource(cfg FederationConfig) (*federationSource, error) {
@@ -244,7 +256,9 @@ func newFederationSource(cfg FederationConfig) (*federationSource, error) {
 		return nil, fmt.Errorf("%w: account %q: the endpoint is not an https URL with no path", errFederationConfig, cfg.Account)
 	}
 	endpoint.Path = ""
-	return &federationSource{cfg: cfg, id: id, exchange: newExchange(cfg, endpoint)}, nil
+	return &federationSource{
+		cfg: cfg, id: id, exchange: newExchange(cfg, endpoint), proxy: http.ProxyFromEnvironment,
+	}, nil
 }
 
 // Credential implements Source with one exchange.
@@ -280,11 +294,24 @@ func (s *federationSource) Credential(ctx context.Context, scope string) (*Crede
 // client returns the HTTP client of one exchange. It keeps no connection, so
 // none outlives the certificate it was opened with, and follows no redirect,
 // so the proof of the identity reaches the configured endpoint only. It sets
-// presented once the peer has asked for the certificate.
+// presented once the provider has asked for the certificate.
+//
+// net/http uses TLSClientConfig for the handshake with an https proxy too. A
+// proxy that asks for a certificate gets none. The two handshakes are told
+// apart by their order, since proxy and provider can have the same host name.
 func (s *federationSource) client(cert *tls.Certificate, presented *atomic.Bool) *http.Client {
+	var toProxy atomic.Bool // the next handshake is with an https proxy
 	return &http.Client{
 		Transport: &http.Transport{
-			Proxy:             http.ProxyFromEnvironment,
+			Proxy: func(req *http.Request) (*url.URL, error) {
+				proxy, err := s.proxy(req)
+				toProxy.Store(proxy != nil && proxy.Scheme == "https")
+				return proxy, err
+			},
+			OnProxyConnectResponse: func(context.Context, *url.URL, *http.Request, *http.Response) error {
+				toProxy.Store(false)
+				return nil
+			},
 			DisableKeepAlives: true,
 			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 				conn, err := new(net.Dialer).DialContext(ctx, network, addr)
@@ -297,6 +324,9 @@ func (s *federationSource) client(cert *tls.Certificate, presented *atomic.Bool)
 				MinVersion: tls.VersionTLS12,
 				RootCAs:    s.cfg.RootCAs,
 				GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+					if toProxy.Load() {
+						return new(tls.Certificate), nil // sends none
+					}
 					presented.Store(true)
 					return cert, nil
 				},
