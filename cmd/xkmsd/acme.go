@@ -285,13 +285,16 @@ func startACMEServer(srv *server.Server, cfg *config.Config, logger *slog.Logger
 	if err != nil {
 		return nil, &acmeInitError{Stage: "build device-attest-01 verifier", Sentinel: ErrACMEDeviceAttestAnchors, Err: err}
 	}
-	// The formats it verifies are the attestation appraiser's own registry,
-	// so the two agree on what counts as evidence.
-	var formats *format.Registry
-	if deviceAttest != nil {
-		if formats, err = appraiserFormats(srv); err != nil {
-			return nil, &acmeInitError{Stage: "resolve evidence format registry", Err: err}
-		}
+	// The formats device-attest-01 and endorse-01 verify are the attestation
+	// appraiser's own registry, so all agree on what counts as evidence. An
+	// appraiser without one stops a server that offers device-attest-01; any
+	// other server starts, and endorse-01 checks the composed formats.
+	formats, err := appraiserFormats(srv)
+	if err != nil && deviceAttest == nil {
+		formats, err = compose.BuildAttestationFormats()
+	}
+	if err != nil {
+		return nil, &acmeInitError{Stage: "resolve evidence format registry", Err: err}
 	}
 
 	ds := srv.Datastore()
@@ -417,13 +420,6 @@ func startACMEServer(srv *server.Server, cfg *config.Config, logger *slog.Logger
 		return nil, &acmeInitError{Stage: "build CT policy", Sentinel: ErrACMECTConfig, Err: err}
 	}
 
-	// endorse-01 hardware evidence is checked by the server's evidence
-	// formats against the hardware roots of its trust-root store.
-	evidenceFormats, err := compose.BuildAttestationFormats()
-	if err != nil {
-		return nil, &acmeInitError{Stage: "build evidence formats", Err: err}
-	}
-
 	// Construct the REST service that implements all ACME HTTP handlers.
 	// tcgCA is the primary xkmsd TrustedCA asserted to TCGCA above; the
 	// ACME handlers rely on the TCG extensions (IssueEKCertificate,
@@ -443,7 +439,7 @@ func startACMEServer(srv *server.Server, cfg *config.Config, logger *slog.Logger
 		CTBreaker:                   acmeCfg.Resilience.CTSubmitter.CircuitBreakerConfig("ct_submitter"),
 		EndorseEABOptional:          !acmeCfg.EndorseEABIsRequired(),
 		EndorseDeviceIDMetaKey:      acmeCfg.EndorseDeviceIDMetaKey,
-		EndorseEvidence:             &handlers.EndorseEvidence{Formats: evidenceFormats, Roots: acmeTrustRoots{srv: srv}},
+		EndorseEvidence:             &handlers.EndorseEvidence{Formats: formats, Roots: acmeTrustRoots{srv: srv}},
 		EndorsementApprovals:        endorsements,
 		ExternalAccountRequired:     acmeCfg.ExternalAccountRequired,
 		FailedValidationRateLimiter: routerLimiters.failedValidation,
