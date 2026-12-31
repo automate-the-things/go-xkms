@@ -6472,7 +6472,9 @@ jobs:
   # - SPEC row pkcs11-key-protector (#4157): `make
   #   test-enclaveprovider-pkcs11-layout` runs the tests of
   #   pkg/enclaveprovider/pkcs11 with CGO_ENABLED=0 on amd64 and, with the
-  #   same cross compiler and qemu, on arm64.
+  #   same cross compiler and qemu, on arm64. `make
+  #   test-enclaveprovider-pkcs11` runs them on SoftHSM, in the places where
+  #   the swtpm tests run: the toolchain image carries the module.
   # Full tier: CI Gate checks it as `full`. Routing as the hsm-device job
   # had: ubuntu-latest on GitHub, where the swtpm tests take their hosted
   # path (the toolchain image), and bigdisk off it, as both jobs had. The
@@ -6648,6 +6650,10 @@ jobs:
         if: runner.environment == 'github-hosted'
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" make test-enclaveprovider-swtpm
 
+      - name: pkg/enclaveprovider/pkcs11 on SoftHSM (toolchain image)
+        if: runner.environment == 'github-hosted'
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" make test-enclaveprovider-pkcs11
+
       # The bigdisk pool (m2475): the same command natively, as in the other pool jobs.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: ${{ runner.environment == 'self-hosted' }}
@@ -6663,6 +6669,15 @@ jobs:
         run: |
           scripts/ci-go-integrity.sh
           make test-enclaveprovider-swtpm
+
+      - name: pkg/enclaveprovider/pkcs11 on SoftHSM (native)
+        if: ${{ runner.environment == 'self-hosted' }}
+        env:
+          GOTOOLCHAIN: local
+          XKMS_NATIVE_BUILD: '1'
+        run: |
+          scripts/ci-go-integrity.sh
+          make test-enclaveprovider-pkcs11
 
       # The HSM device node steps, as the hsm-device job ran them.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
