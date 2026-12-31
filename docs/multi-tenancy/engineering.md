@@ -199,7 +199,7 @@ a code change.
   different tenants are independent.
 - **Import/export is tenant-scoped at the wrapper, not per transport.**
   `xkms.TenantScopedBackend` carries the import and export methods
-  (`pkg/xkms/backend_tenant.go:387-449`) and stamps the
+  (`pkg/xkms/backend_tenant.go:388-450`) and stamps the
   tenant on every attribute set, so BYOK import, wrapped export and raw
   material export address the tenant's namespace the same way `GetKey` does.
   Callers must never reach the capability through `KeyProvider()`, which
@@ -225,7 +225,7 @@ a code change.
 - **Key lookups are tenant-exact** (go-xkms#2233). A lookup filters a listing
   by key ID and tenant together (`versionsIn`, `pkg/xkms/key_versions.go:241`),
   so a same-named key of another tenant never resolves. The unscoped view is
-  the system tenant's (`viewTenant`, `pkg/xkms/backend_tenant.go:51`), used by
+  the system tenant's (`viewTenant`, `pkg/xkms/backend_tenant.go:52`), used by
   `FindKeyAttributes` (`pkg/xkms/key_versions.go:358`) and `findKeyAttrs`
   (`pkg/xkms/servicer_helpers.go:146`). `resolveKeyIn`
   (`pkg/xkms/key_versions.go:467`) and `RotateKey` take the tenant from the

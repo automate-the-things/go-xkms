@@ -133,7 +133,7 @@ and the quantum KEM hybrid encrypter (`pkg/keyprovider/quantum/signer.go`,
 - **CBC/ECB:** not claimed. They take an IV, not an AEAD nonce.
 
 `XKMSService.Encrypt` and `wrapAESGCM` claim nothing themselves
-(`pkg/xkms/servicer_crypto.go:1278-1285`,
+(`pkg/xkms/servicer_crypto.go:1492-1498`,
 `pkg/xkms/servicer_wrapkey.go:582-589`): they
 call `encrypter.Encrypt`, and the backend's own claim is the only one made for
 that request. A claim at both layers would claim the same pair twice and refuse

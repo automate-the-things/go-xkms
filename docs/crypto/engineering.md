@@ -169,7 +169,7 @@ caller did not ask for, which is indistinguishable from a wrong key.
 
 `DeriveKeyECDHRequest` carries `KDFSalt`, `KDFInfo` and `KDFLabel`
 (`pkg/api/transport/types.go:1132`). `pkg/xkms.buildECDHKDFParams`
-(`pkg/xkms/servicer_crypto.go:1736`) maps them explicitly:
+(`pkg/xkms/servicer_crypto.go:1946`) maps them explicitly:
 
 | Algorithm | `KDFSalt` | `KDFInfo` | `KDFLabel` |
 | --- | --- | --- | --- |

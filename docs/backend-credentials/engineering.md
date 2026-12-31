@@ -50,7 +50,7 @@ The transports never call `pkg/server/credentials` directly. They go through
 | `ListCredentials(ctx)` | Platform-scope check, then names | `:95-104` |
 
 The service is installed with `XKMSService.SetCredentialService`
-(`pkg/xkms/service.go:745`), and `pkg/compose` calls it
+(`pkg/xkms/service.go:747`), and `pkg/compose` calls it
 (`compose.go:435-437`).
 
 ## Invariants

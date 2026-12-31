@@ -93,7 +93,7 @@ targets follow `test-<pkg>`, `integration-test-<pkg>`, `bench-<pkg>` and
 
 - Every transport converts its wire format and calls the one
   `transport.XKMSServicer` interface (`pkg/api/transport/servicer.go:36`).
-- `XKMSService` (`pkg/xkms/service.go:85`) implements it. Each capability
+- `XKMSService` (`pkg/xkms/service.go:90`) implements it. Each capability
   lives in its own `servicer_<capability>.go` file in `pkg/xkms`.
 - Subsystems that are built after the service are injected with setters, for
   example `SetPINManager` (`service.go:395`) and `SetCA` (`service.go:764`).
