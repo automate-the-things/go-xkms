@@ -49,6 +49,7 @@ import (
 // (XKMS_CLOUD_TEST_FREE_TIER) and which spending ceiling is configured on it
 // (XKMS_CLOUD_TEST_SPENDING_CEILING_USD). Both are the operator's statement;
 // the provider enforces the ceiling, the test does not measure what it spends.
+// The project to use (GCP_PROJECT_ID) has no default and must be named too.
 // An empty or malformed value refuses.
 func cloudRunRefusal(getenv func(string) string) string {
 	freeTier, err := strconv.ParseBool(getenv("XKMS_CLOUD_TEST_FREE_TIER"))
@@ -59,35 +60,47 @@ func cloudRunRefusal(getenv func(string) string) string {
 	if err != nil || !(ceiling > 0) || math.IsInf(ceiling, 0) {
 		return "XKMS_CLOUD_TEST_SPENDING_CEILING_USD is not a positive amount: the live test runs only on an account with a configured spending ceiling"
 	}
+	if getenv("GCP_PROJECT_ID") == "" {
+		return "GCP_PROJECT_ID is not set: the live test needs the project that holds the key ring"
+	}
 	return ""
 }
 
 // TestCloudRunRefusal proves the live test runs only when both statements are
-// well formed, and that every refusal names the variable to set.
+// well formed and the project is named, and that every refusal names the
+// variable to set.
 func TestCloudRunRefusal(t *testing.T) {
-	const freeTier, ceiling = "XKMS_CLOUD_TEST_FREE_TIER", "XKMS_CLOUD_TEST_SPENDING_CEILING_USD"
+	const (
+		freeTier = "XKMS_CLOUD_TEST_FREE_TIER"
+		ceiling  = "XKMS_CLOUD_TEST_SPENDING_CEILING_USD"
+		project  = "GCP_PROJECT_ID"
+	)
 	tests := []struct {
 		name     string
 		freeTier string
 		ceiling  string
+		project  string
 		names    string
 	}{
-		{"allowed", "true", "5", ""},
-		{"allowed-fraction", "1", "0.50", ""},
-		{"unset", "", "", freeTier},
-		{"opt-in-false", "false", "5", freeTier},
-		{"opt-in-malformed", "yes please", "5", freeTier},
-		{"ceiling-unset", "true", "", ceiling},
-		{"ceiling-zero", "true", "0", ceiling},
-		{"ceiling-negative", "true", "-5", ceiling},
-		{"ceiling-malformed", "true", "$5", ceiling},
-		{"ceiling-nan", "true", "NaN", ceiling},
-		{"ceiling-infinite", "true", "Inf", ceiling},
+		{"allowed", "true", "5", "a-project", ""},
+		{"allowed-fraction", "1", "0.50", "a-project", ""},
+		{"unset", "", "", "", freeTier},
+		{"only-project-set", "", "", "a-project", freeTier},
+		{"opt-in-unset", "", "5", "a-project", freeTier},
+		{"opt-in-false", "false", "5", "a-project", freeTier},
+		{"opt-in-malformed", "yes please", "5", "a-project", freeTier},
+		{"ceiling-unset", "true", "", "a-project", ceiling},
+		{"ceiling-zero", "true", "0", "a-project", ceiling},
+		{"ceiling-negative", "true", "-5", "a-project", ceiling},
+		{"ceiling-malformed", "true", "$5", "a-project", ceiling},
+		{"ceiling-nan", "true", "NaN", "a-project", ceiling},
+		{"ceiling-infinite", "true", "Inf", "a-project", ceiling},
+		{"project-unset", "true", "5", "", project},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			env := map[string]string{freeTier: tt.freeTier, ceiling: tt.ceiling}
+			env := map[string]string{freeTier: tt.freeTier, ceiling: tt.ceiling, project: tt.project}
 			refusal := cloudRunRefusal(func(name string) string { return env[name] })
 			if tt.names == "" {
 				assert.Empty(t, refusal)
@@ -113,7 +126,8 @@ func TestCloudRunRefusal(t *testing.T) {
 //   - GOOGLE_APPLICATION_CREDENTIALS (optional, path to service account JSON)
 //   - A KMS keyring must exist: gcloud kms keyrings create test-keyring --location=us-central1
 //
-// Without the required variables the test skips and says why.
+// Without the required variables the test fails before it loads a credential,
+// and the message names the variable to set.
 //
 // Run with:
 //
@@ -125,15 +139,10 @@ func TestCloudRunRefusal(t *testing.T) {
 //	go test -tags="cloud_integration gcpkms" -v ./test/integration/gcpkms/...
 func TestGCPKMSCloudIntegration(t *testing.T) {
 	if refusal := cloudRunRefusal(os.Getenv); refusal != "" {
-		t.Skip("skipping live GCP KMS tests: " + refusal)
+		t.Fatal("the live GCP KMS test did not run: " + refusal)
 	}
 
-	// Check required environment variables
 	projectID := os.Getenv("GCP_PROJECT_ID")
-	if projectID == "" {
-		t.Skip("skipping live GCP KMS tests: GCP_PROJECT_ID is not set")
-	}
-
 	location := os.Getenv("GCP_LOCATION")
 	if location == "" {
 		location = "us-central1"
@@ -477,45 +486,6 @@ func TestGCPKMSCloudIntegration(t *testing.T) {
 		}
 	})
 
-}
-
-// TestGCPKMSCloudIntegration_SkipsWithoutOptIn proves the live test skips, and
-// does not fail, unless the run opted in and declared a spending ceiling, even
-// where credentials are present. The environment it sets can reach no GCP
-// account, so a missing gate shows as a failure and never as a paid key.
-func TestGCPKMSCloudIntegration_SkipsWithoutOptIn(t *testing.T) {
-	tests := []struct {
-		name string
-		env  map[string]string
-	}{
-		{"nothing-set", nil},
-		{"ceiling-without-opt-in", map[string]string{"XKMS_CLOUD_TEST_SPENDING_CEILING_USD": "5"}},
-		{"opt-in-without-ceiling", map[string]string{"XKMS_CLOUD_TEST_FREE_TIER": "true"}},
-		{"opt-in-without-project", map[string]string{
-			"XKMS_CLOUD_TEST_FREE_TIER":            "true",
-			"XKMS_CLOUD_TEST_SPENDING_CEILING_USD": "5",
-			"GCP_PROJECT_ID":                       "",
-		}},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "/nonexistent/credentials.json")
-			t.Setenv("GCP_PROJECT_ID", "no-such-project")
-			t.Setenv("XKMS_CLOUD_TEST_FREE_TIER", "")
-			t.Setenv("XKMS_CLOUD_TEST_SPENDING_CEILING_USD", "")
-			for name, value := range tt.env {
-				t.Setenv(name, value)
-			}
-
-			var skipped bool
-			t.Run("live", func(t *testing.T) {
-				defer func() { skipped = t.Skipped() }()
-				TestGCPKMSCloudIntegration(t)
-			})
-			assert.True(t, skipped, "the live test must skip")
-		})
-	}
 }
 
 // setupGCPKeyRing ensures the KeyRing exists for testing.

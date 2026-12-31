@@ -72,6 +72,7 @@ func TestCloudRunRefusal(t *testing.T) {
 		{"allowed", "true", "5", ""},
 		{"allowed-fraction", "1", "0.50", ""},
 		{"unset", "", "", freeTier},
+		{"opt-in-unset", "", "5", freeTier},
 		{"opt-in-false", "false", "5", freeTier},
 		{"opt-in-malformed", "yes please", "5", freeTier},
 		{"ceiling-unset", "true", "", ceiling},
@@ -106,7 +107,8 @@ func TestCloudRunRefusal(t *testing.T) {
 //   - XKMS_CLOUD_TEST_SPENDING_CEILING_USD (required: the ceiling configured on the account)
 //   - AWS_REGION (optional, defaults to us-east-1)
 //
-// Without the required variables the test skips and says why.
+// Without the required variables the test fails before it loads a credential,
+// and the message names the variable to set.
 //
 // Run with:
 //
@@ -115,7 +117,7 @@ func TestCloudRunRefusal(t *testing.T) {
 //	go test -tags="cloud_integration awskms" -v ./test/integration/awskms/...
 func TestAWSKMSCloudIntegration(t *testing.T) {
 	if refusal := cloudRunRefusal(os.Getenv); refusal != "" {
-		t.Skip("skipping live AWS KMS tests: " + refusal)
+		t.Fatal("the live AWS KMS test did not run: " + refusal)
 	}
 
 	// Load AWS config from environment (uses real credentials)
@@ -471,45 +473,4 @@ func TestAWSKMSCloudIntegration(t *testing.T) {
 
 		t.Logf("✓ Successfully deleted key from real AWS KMS")
 	})
-}
-
-// TestAWSKMSCloudIntegration_SkipsWithoutOptIn proves the live test skips, and
-// does not fail, unless the run opted in and declared a spending ceiling, even
-// where credentials are present. The environment it sets can reach no AWS
-// account, so a missing gate shows as a failure and never as a paid key.
-func TestAWSKMSCloudIntegration_SkipsWithoutOptIn(t *testing.T) {
-	tests := []struct {
-		name string
-		env  map[string]string
-	}{
-		{"nothing-set", nil},
-		{"ceiling-without-opt-in", map[string]string{"XKMS_CLOUD_TEST_SPENDING_CEILING_USD": "5"}},
-		{"opt-in-without-ceiling", map[string]string{"XKMS_CLOUD_TEST_FREE_TIER": "true"}},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("AWS_ENDPOINT_URL", "http://127.0.0.1:1")
-			t.Setenv("AWS_ACCESS_KEY_ID", "test")
-			t.Setenv("AWS_SECRET_ACCESS_KEY", "test")
-			t.Setenv("AWS_SESSION_TOKEN", "")
-			t.Setenv("AWS_PROFILE", "")
-			t.Setenv("AWS_REGION", "us-east-1")
-			t.Setenv("AWS_MAX_ATTEMPTS", "1")
-			t.Setenv("AWS_CONFIG_FILE", "/nonexistent/config")
-			t.Setenv("AWS_SHARED_CREDENTIALS_FILE", "/nonexistent/credentials")
-			t.Setenv("XKMS_CLOUD_TEST_FREE_TIER", "")
-			t.Setenv("XKMS_CLOUD_TEST_SPENDING_CEILING_USD", "")
-			for name, value := range tt.env {
-				t.Setenv(name, value)
-			}
-
-			var skipped bool
-			t.Run("live", func(t *testing.T) {
-				defer func() { skipped = t.Skipped() }()
-				TestAWSKMSCloudIntegration(t)
-			})
-			assert.True(t, skipped, "the live test must skip")
-		})
-	}
 }
