@@ -579,7 +579,7 @@ e-mail addresses are valid tenant names and are not SPIFFE path segments.
     (`pkg/init/ca_adapter.go:97`) or the system tenant (`:131`), first-boot
     admin enrollment the admin's tenant or the system tenant
     (`pkg/init/firstboot_adapter.go:101`), and the node's own transport and
-    server certificates the system tenant (`pkg/server/server.go:3174`,
+    server certificates the system tenant (`pkg/server/server.go:3183`,
     `pkg/trust/clusterca/acme.go:314`);
   - the PIV slot self-signed certificate (`GeneratePIVKey` and
     `SelfSignExistingPIVKey`) the caller's tenant, or the system tenant without
@@ -939,12 +939,19 @@ with a software key, a TPM key and an HSM key at once.
 
 With `tls.enabled` and `tls.server_cn` set (`pkg/config/config.go:412`),
 xkmsd issues its own TLS server certificate from its CA at boot
-(`ensureTLSServerCert`, `pkg/server/server.go:3107`), adding
+(`ensureTLSServerCert`, `pkg/server/server.go:3113`), adding
 `tls.extra_sans` (`config.go:418`). Without `tls.ca_file`
 (`config.go:408`) the bootstrap bundle is served from the CA itself
-(`server.go:3784`); with it, from that file (`tlsCABundler`,
+(`server.go:3899`); with it, from that file (`tlsCABundler`,
 `pkg/server/ca_bundler.go:26`). The key list is in
 [`../xkmsd-configuration/engineering.md`](../xkmsd-configuration/engineering.md).
+
+The key is the version that is current in the key-version record
+(`useCurrentTLSServerKey`): `tls.server_cn` itself, or `<server_cn>--v<n>` after
+`RotateKey`. The backend holds the certificate under that name; its subject and
+its entry in the CA store stay `tls.server_cn`. The record is read once for each
+issuance, so a running node follows a rotation at its next start only. The
+replicated keystore of a cluster CA has no such record and stays on version 1.
 
 A boot goes through these steps, all in `pkg/server/server.go`:
 
@@ -965,7 +972,9 @@ What a key service adds to this:
 
 - AWS KMS: the TLS key must get its alias. When the alias is taken, the backend
   schedules the deletion of the key it just made and startup fails with
-  `ErrKeyAlreadyExists`. Other keys may still go without an alias, with a
+  `ErrKeyAlreadyExists`. When the deletion fails too, the error carries both
+  causes and the ID of the key, and the backend stores that ID: the next create
+  under the same name deletes this key first, or fails. Other keys may still go without an alias, with a
   warning in the log.
 - Azure Key Vault: a key of type `TLS` is used in the version its record names,
   not in the newest one. `RotateKey` moves the record to the new version. A

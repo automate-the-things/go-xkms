@@ -44,8 +44,16 @@ import (
 type adoptingBackend struct {
 	minimalBackend
 	key     *ecdsa.PrivateKey // the key the service holds
+	record  bool              // whether AdoptKey wrote the record
 	adopted []*types.KeyAttributes
 	err     error
+}
+
+func (b *adoptingBackend) GetKey(context.Context, *types.KeyAttributes) (crypto.PrivateKey, error) {
+	if !b.record {
+		return nil, backendpkg.ErrKeyNotFound
+	}
+	return b.key, nil
 }
 
 func (b *adoptingBackend) Signer(context.Context, *types.KeyAttributes) (crypto.Signer, error) {
@@ -54,36 +62,37 @@ func (b *adoptingBackend) Signer(context.Context, *types.KeyAttributes) (crypto.
 
 func (b *adoptingBackend) AdoptKey(_ context.Context, attrs *types.KeyAttributes) error {
 	b.adopted = append(b.adopted, attrs)
+	b.record = b.err == nil
 	return b.err
 }
 
-// keyNamingCA names the key it issued for on the request, as ca.CA does.
+// keyNamingCA keeps the attributes each certificate was asked for with.
 type keyNamingCA struct {
 	*mockCAWithCert
-	attrs *types.KeyAttributes
+	issuedFor []*types.KeyAttributes
 }
 
 func (c *keyNamingCA) IssueCertificateWithProfile(ctx context.Context, request *ca.CertificateRequest, profile string) (*ca.IssuedCertificate, error) {
-	request.KeyAttributes = c.attrs
+	c.issuedFor = append(c.issuedFor, request.KeyAttributes)
 	return c.mockCAWithCert.IssueCertificateWithProfile(ctx, request, profile)
 }
 
 // TestEnsureTLSServerCert_AdoptsTheKey requires the server to write back the
-// record of the key its TLS certificate was issued for: after a wipe a
+// record of the key before it asks for its TLS certificate: after a wipe a
 // remote key service still holds that key, and the certificate cannot be
-// loaded without the record (go-xkms#3061).
+// loaded without the record (go-xkms#3061). Without a record it asks for no
+// certificate, and says why the lookup and the adoption failed.
 func TestEnsureTLSServerCert_AdoptsTheKey(t *testing.T) {
 	unreachable := errors.New("key service unreachable")
 	for name, tc := range map[string]struct {
 		adoptErr, want error
 	}{
 		"adopted":             {},
-		"cannot adopt":        {adoptErr: backendpkg.ErrNotSupported},
-		"no such remote key":  {adoptErr: backendpkg.ErrKeyNotFound},
+		"cannot adopt":        {adoptErr: backendpkg.ErrNotSupported, want: backendpkg.ErrKeyAlreadyExists},
+		"no such remote key":  {adoptErr: backendpkg.ErrKeyNotFound, want: backendpkg.ErrKeyAlreadyExists},
 		"service unreachable": {adoptErr: unreachable, want: unreachable},
 	} {
 		t.Run(name, func(t *testing.T) {
-			attrs := &types.KeyAttributes{CN: "test-cn", StoreType: types.StoreAWSKMS, KeyType: types.KeyTypeTLS}
 			key := newKey3061(t)
 			cert, err := certForKey(key, &ca.SubjectAlternativeNames{})
 			require.NoError(t, err)
@@ -92,27 +101,37 @@ func TestEnsureTLSServerCert_AdoptsTheKey(t *testing.T) {
 					mockTrustedCA: mockTrustedCA{initialized: true, caCert: selfSignedCert(t)},
 					issuedCert:    cert,
 				},
-				attrs: attrs,
 			}
 			b := &adoptingBackend{key: key, err: tc.adoptErr}
 			s := newMinimalServer(t, &config.Config{
 				TLS: config.TLSConfig{Enabled: true, ServerCN: "test-cn"},
 				CA: &ca.MultiIdentityCAConfig{Identity: []ca.Identity{{
 					Subject: ca.Subject{CommonName: "Test CA"},
-					Keys:    []*types.KeyConfig{{Custody: types.KeyCustodyModeExternal}},
+					Keys: []*types.KeyConfig{{
+						StoreType:    types.StoreAWSKMS,
+						KeyAlgorithm: types.AlgorithmECDSA,
+						ECCConfig:    &types.ECCConfig{Curve: types.CurveP384},
+						Custody:      types.KeyCustodyModeExternal,
+					}},
 				}}},
 			})
 			s.ctx = t.Context()
 			s.backends = map[string]xkms.Backend{string(types.StoreAWSKMS): b}
 
 			err = s.ensureTLSServerCert(issuer, types.StoreAWSKMS)
-			require.Equal(t, []*types.KeyAttributes{attrs}, b.adopted)
+			require.NotEmpty(t, b.adopted)
+			require.Equal(t, tlsServerKeyAttributes("test-cn"), b.adopted[0])
 			if tc.want != nil {
 				require.ErrorIs(t, err, tc.want)
+				require.ErrorIs(t, err, backendpkg.ErrKeyAlreadyExists, "the lookup's error is kept")
+				require.Len(t, b.adopted, 2, "every name the key may have is tried")
+				require.Empty(t, issuer.issuedFor, "no certificate is asked for without a record")
 				require.Empty(t, b.savedKeyID, "no certificate is stored for a key the server cannot load")
 				return
 			}
 			require.NoError(t, err)
+			require.Len(t, b.adopted, 1)
+			require.Equal(t, b.adopted, issuer.issuedFor, "the certificate is for the adopted key")
 			require.Equal(t, "test-cn", b.savedKeyID)
 		})
 	}
@@ -144,6 +163,9 @@ type remoteKeyBackend struct {
 // left alone, and has no record of this deployment for it.
 func (b *remoteKeyBackend) GenerateECDSA(_ context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
 	b.created = append(b.created, *attrs)
+	if errors.Is(b.signErr, backenderr.ErrKeyDestroyed) {
+		b.key, b.getErr, b.signErr = nil, nil, nil
+	}
 	switch {
 	case b.createErr != nil:
 		return nil, b.createErr
@@ -236,6 +258,9 @@ func (c *remoteKeyCA) TLSCertificate(context.Context, *types.KeyAttributes) (tls
 	if c.loadErr != nil {
 		return tls.Certificate{}, c.loadErr
 	}
+	if c.backend.signErr != nil {
+		return tls.Certificate{}, c.backend.signErr
+	}
 	if !c.backend.record || c.backend.cert == nil {
 		return tls.Certificate{}, errors.New("no record of the key, or no certificate")
 	}
@@ -245,9 +270,6 @@ func (c *remoteKeyCA) TLSCertificate(context.Context, *types.KeyAttributes) (tls
 func (c *remoteKeyCA) IssueCertificateWithProfile(_ context.Context, request *ca.CertificateRequest, _ string) (*ca.IssuedCertificate, error) {
 	if c.stored != nil {
 		return nil, ca.ErrCertificateAlreadyExists
-	}
-	if errors.Is(c.backend.signErr, backenderr.ErrKeyDestroyed) {
-		c.backend.key, c.backend.getErr, c.backend.signErr = nil, nil, nil
 	}
 	if c.backend.key == nil {
 		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -372,8 +394,8 @@ func requireServes(t *testing.T, issuer *remoteKeyCA) {
 }
 
 // TestEnsureTLSServerCert_AdoptionInterrupted requires the start after one
-// that ended between issuance and adoption to serve the certificate that was
-// issued.
+// that could not adopt the key to issue the certificate and serve it, and the
+// one that failed to issue none.
 func TestEnsureTLSServerCert_AdoptionInterrupted(t *testing.T) {
 	s, issuer := newRemoteKeyServer(t)
 	down := errors.New("key service unreachable")
@@ -383,13 +405,12 @@ func TestEnsureTLSServerCert_AdoptionInterrupted(t *testing.T) {
 	var op *ErrTLSCertOp
 	require.ErrorAs(t, err, &op)
 	require.ErrorIs(t, err, down)
-	issued := issuer.stored
-	require.NotNil(t, issued, "the CA published the certificate before the start ended")
+	require.Nil(t, issuer.stored, "no certificate is issued for a key without a record")
+	require.Nil(t, issuer.backend.cert)
 
 	issuer.backend.adoptErr = nil
 	require.NoError(t, s.ensureTLSServerCert(issuer, types.StoreAWSKMS))
 	requireServes(t, issuer)
-	require.Equal(t, issued.Raw, issuer.stored.Raw, "the certificate is kept, not issued again")
 }
 
 // TestEnsureTLSServerCert_StoredCertificateWithoutItsKey starts with a stored

@@ -646,6 +646,12 @@ func (b *Backend) CreateKey(attrs *types.KeyAttributes) (string, error) {
 
 	keyUsage := b.getKeyUsage(attrs.KeyType)
 
+	if attrs.Custody.IsExternal() {
+		if err := b.removeOrphan(ctx, ref); err != nil {
+			return "", err
+		}
+	}
+
 	// Create the KMS key
 	output, err := b.client.CreateKey(ctx, &kms.CreateKeyInput{
 		KeySpec:  keySpec,
@@ -674,13 +680,17 @@ func (b *Backend) CreateKey(attrs *types.KeyAttributes) (string, error) {
 		// so the create fails and the unnamed key, which this call made, is
 		// scheduled for deletion.
 		if attrs.Custody.IsExternal() {
-			b.scheduleOrphanDeletion(ctx, keyID)
+			var failed error = &errs.Wrapped{Msg: fmt.Sprintf("failed to create alias %s for a key in external custody", aliasName), Err: err}
 			var taken *awstypes.AlreadyExistsException
 			if errors.As(err, &taken) {
 				// Another deployment was first: the name is its key's.
-				return "", &errs.Joined{Lead: ErrKeyAlreadyExists, Detail: fmt.Sprintf("alias %s is taken", aliasName), Cause: err}
+				failed = &errs.Joined{Lead: ErrKeyAlreadyExists, Detail: fmt.Sprintf("alias %s is taken", aliasName), Cause: err}
 			}
-			return "", &errs.Wrapped{Msg: fmt.Sprintf("failed to create alias %s for a key in external custody", aliasName), Err: err}
+			if left := b.scheduleOrphanDeletion(ctx, keyID); left != nil {
+				// The next create for this name tries the deletion again.
+				return "", errors.Join(failed, left, b.config.KeyStorage.Put(ctx, orphanPrefix+ref.id(), []byte(keyID)))
+			}
+			return "", failed
 		}
 		// Log warning but continue - alias is optional for key functionality
 		// Alias might already exist or there may be permission issues
@@ -693,16 +703,42 @@ func (b *Backend) CreateKey(attrs *types.KeyAttributes) (string, error) {
 	return keyID, nil
 }
 
+// orphanPrefix leads the storage key, ending in a keyRef.id(), that holds the
+// KMS key ID of a key CreateKey made, could not name and could not schedule
+// for deletion.
+const orphanPrefix = "awskms/orphan/"
+
 // scheduleOrphanDeletion schedules the deletion of a key CreateKey made but
-// could not name. It is best effort: the create has already failed, and a
-// failure here leaves a key no record or alias points to.
-func (b *Backend) scheduleOrphanDeletion(ctx context.Context, keyID string) {
+// could not name. The error names the key: no record or alias points to it.
+func (b *Backend) scheduleOrphanDeletion(ctx context.Context, keyID string) error {
 	if _, err := b.client.ScheduleKeyDeletion(ctx, &kms.ScheduleKeyDeletionInput{
 		KeyId:               aws.String(keyID),
 		PendingWindowInDays: aws.Int32(7),
-	}); err != nil {
-		fmt.Printf("warning: failed to schedule deletion of unnamed key %s: %v\n", keyID, err)
+	}); err != nil && !isKeyAlreadyGone(err) {
+		return &errs.Wrapped{Msg: fmt.Sprintf("failed to schedule the deletion of KMS key %s, which was left without an alias", keyID), Err: err}
 	}
+	return nil
+}
+
+// removeOrphan tries again to delete the key an earlier create for ref left
+// behind. While that fails no further key is made, or each attempt could
+// leave one more. The caller holds the lifecycle lock of ref.
+func (b *Backend) removeOrphan(ctx context.Context, ref keyRef) error {
+	store, path := b.config.KeyStorage, orphanPrefix+ref.id()
+	keyID, err := store.Get(ctx, path)
+	if errors.Is(err, storage.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return &errs.Wrapped{Msg: "failed to read which KMS key was left without an alias", Err: err}
+	}
+	if err := b.scheduleOrphanDeletion(ctx, string(keyID)); err != nil {
+		return err
+	}
+	if err := store.Delete(ctx, path); err != nil && !errors.Is(err, storage.ErrNotFound) {
+		return &errs.Wrapped{Msg: "failed to forget the deleted KMS key " + string(keyID), Err: err}
+	}
+	return nil
 }
 
 // writeKeyRecord stores the metadata record of an asymmetric key, the one
