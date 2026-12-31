@@ -206,7 +206,7 @@ func TestFormatVerifier_ReturnsTheClaimsItEstablished(t *testing.T) {
 		result, err := reg.Verify(context.Background(), diceEvidence(t))
 		require.NoError(t, err)
 		assert.Equal(t, map[string]claims.Class{
-			"firmware_stages": claims.ClassMeasured,
+			"firmware_stages": claims.ClassEndorsed,
 		}, result.Claims)
 	})
 

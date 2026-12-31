@@ -282,7 +282,7 @@ func FormatEntries() []format.Entry {
 			Name:  format.Name(FormatDICE),
 			Class: "trustzone",
 			Claims: map[string]claims.Class{
-				claimFirmwareStages: claims.ClassMeasured,
+				claimFirmwareStages: claims.ClassEndorsed,
 			},
 			Verifier: CSRBindingFormatVerifier(verifyDICEAttestation, diceEvidenceIdentity, bindByInvariants(diceCSREvidence)),
 		},
