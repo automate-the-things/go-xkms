@@ -267,15 +267,17 @@ func readQuantumMessageContext(opState *OperationState, parameter func() ([]byte
 // CKR_OPERATION_ACTIVE, whatever context it names. This holds for every
 // signature mechanism.
 func startQuantumMessage(session *Session, opState *OperationState, multiPart bool, parameter func() ([]byte, bool)) CK_RV {
+	// Checked before the parameter is read, which refuses a context for a key
+	// that takes none.
+	if opState.messageActive || opState.MultiPart {
+		return CKR_OPERATION_ACTIVE
+	}
 	current, context := quantumMessageContexts(opState)
 	if parameter != nil {
 		var rv CK_RV
 		if context, rv = readQuantumMessageContext(opState, parameter); rv != CKR_OK {
 			return rv
 		}
-	}
-	if opState.messageActive || opState.MultiPart {
-		return CKR_OPERATION_ACTIVE
 	}
 	// The length query of a one-part message leaves its signature cached for the
 	// call that collects it. A multi-part message, or a call under another
