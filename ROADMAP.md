@@ -153,6 +153,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **hsm-device-protocol** — HSM device is an xkmsd node on the existing service API over mTLS, FRDM-IMX95-PRO first — [#1573](../../issues/1573) — open
 - **host-node** — one `sdk/go` entry point starts a go-qrdb node with go-xkms at every seam, for xkmsd and for every host; consumer go-quicbaas `composition` — [#3547](../../issues/3547), [docs/plans/3547.md](docs/plans/3547.md) — open
 - **hsm-self-defence** — lockdown or key wipe as predetermined HSM device responses — [#2655](../../issues/2655) — open
+- **fido2-require-resident-key** — a setting of the virtual authenticator that refuses a passkey that is not resident; consumer go-xkey — [#4173](../../issues/4173) — open
 - **device-policy-document** — a tenant's device-share policy stored, signed and served to its hosts — [#3214](../../issues/3214) — open
 - **attested-workload-identity** — issue a workload's short-lived SVID only on affirming evidence — [#3060](../../issues/3060), [docs/attested-workload-identity/](docs/attested-workload-identity/), [docs/plans/3060.md](docs/plans/3060.md) — open; the condition waits on `identity-standing` and `verifier-appraisal-seam`
 - **kubernetes-token-signer** — the external service-account signer over a tenant key held in go-xkms — [#3073](../../issues/3073) — open
@@ -258,7 +259,6 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **tpm-auto-configuration** — `auto: true` on each key of the TPM configuration configures that key from what the device offers, at the TCG default handle; a blank key block is ignored; a handshake key is proven at set-up; the in-memory simulator in test code only — [#3642](../../issues/3642), [docs/plans/3642.md](docs/plans/3642.md) — open
 - **tenant-own-store** — every key and record of a tenant rests in that tenant's own store behind its own seal; the system tenant's store holds only the system's — [#4480](../../issues/4480), [docs/plans/4480.md](docs/plans/4480.md) — open; slices on DAOs wait on go-qrdb `tenant-dao-opener` (go-qrdb#2732), the one for a remote datastore on go-qrdb#3735, the last on go-qrdb `tenant-isolated-by-default` (go-qrdb#1729)
 - **tenant-domain-certificates** — the server certificate of a strict tenant's trusted domain, for go-qrdb's relay and serving nodes — [#4182](../../issues/4182) — blocked: go-qrdb `tenant-l4-passthrough` (go-qrdb#2728), go-qrdb `tenant-login-routing` (go-qrdb#2733)
-- **fido2-require-resident-key** — a setting of the virtual authenticator that refuses a passkey that is not resident; consumer go-xkey — [#4173](../../issues/4173) — open
 - **enrolment-admission-hook** — a host's named admission hook decides an ACME order at new-order, at a validated attestation challenge and at finalize; a required hook must be registered before the server serves — [#3643](../../issues/3643), [docs/plans/3643.md](docs/plans/3643.md) — open
 - **enrolment-outcome-event** — one outcome event per ACME order on every path (issued, refused, failed, expired), the order read by id, the order named on its certificate — [#3644](../../issues/3644), [docs/plans/3644.md](docs/plans/3644.md) — open
 - **endorsement-approval-hook** — a host is asked before and told after an endorsement approval — [#3645](../../issues/3645), [docs/plans/3645.md](docs/plans/3645.md) — blocked: waits on `device-endorsement`
@@ -301,8 +301,9 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **key-migration** — plan, run, check and retire the move of many keys between backends, by copy or by a new version — [#4127](../../issues/4127), [docs/plans/4127.md](docs/plans/4127.md) — open
 - **password-group-sharing** — a vault entry is shared with go-qrdb groups, read or write; the local team store goes — [#4128](../../issues/4128), [docs/plans/4128.md](docs/plans/4128.md) — open
 - **piv-slot-profiles** — ready certificate profiles for the four PIV card keys, with the key types SP 800-78-5 allows — [#4129](../../issues/4129), [docs/plans/4129.md](docs/plans/4129.md) — open
-- **piv-card-sealing** — a CanoKey or a YubiKey seals data and holds symmetric keys through the `pkcs11` backend, the locking key staying in the card — [#4251](../../issues/4251) — open, plan first
-- **smartcard-hsm** — set up a SmartCard-HSM or Nitrokey HSM with a split backup key, and back up and restore its keys, wrapped, to a second device — [#4130](../../issues/4130), [docs/plans/4130.md](docs/plans/4130.md) — blocked: `key-migration`, `backend-conformance`
+- **piv-card-sealing** — a CanoKey or a YubiKey seals data and holds symmetric keys through the `pkcs11` backend, the locking key staying in the card — [#4251](../../issues/4251), [docs/plans/4251.md](docs/plans/4251.md) — open
+- **secret-sharing** — `xkmsctl shares split` and `join`: any secret split among holders, any M of N of whom rebuild it, each part locked for its holder — [#4612](../../issues/4612), [docs/plans/4612.md](docs/plans/4612.md) — open
+- **smartcard-hsm** — set up a SmartCard-HSM or Nitrokey HSM with a split backup key, and back up and restore its keys, wrapped, to a second device — [#4130](../../issues/4130), [docs/plans/4130.md](docs/plans/4130.md) — blocked: `backend-conformance`
 
 ## Future
 
