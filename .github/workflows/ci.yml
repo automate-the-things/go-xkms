@@ -949,6 +949,7 @@ jobs:
       docs_only: ${{ steps.diff.outputs.docs_only }}
       docs_push: ${{ steps.diff.outputs.docs_push }}   # v1.87.0
       gomod: ${{ steps.diff.outputs.gomod }}             # v1.74: the PR changes a go.mod or go.sum
+      pkcs11_optee: ${{ steps.diff.outputs.pkcs11_optee }}   # CUSTOMIZE (go-xkms #4147): false when the run boots no OP-TEE machine
       lint_gates: ${{ steps.diff.outputs.lint_gates }}   # v1.30
       integration_paths: ${{ steps.diff.outputs.integration_paths }}   # v1.76
       code_paths: ${{ steps.diff.outputs.code_paths }}   # v1.84.0: false only on a PR under the merge queue that changes no CODE_PATTERN file
@@ -1703,6 +1704,10 @@ jobs:
       - name: Code review workflow tests (v5.22.0)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v5220-tests.py .github/workflows/code-review.yml
+      # A scoped round keeps its base, and the API reads allow for a slow path (code-review v5.24.0).
+      - name: Code review workflow tests (v5.24.0)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/code-review-v5240-tests.py .github/workflows/code-review.yml
       - name: Code review Claude workflow tests (v1.1.1)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-claude-v111-tests.py .github/workflows/code-review-claude.yml
@@ -1888,6 +1893,16 @@ jobs:
           fi
           echo "go.mod or go.sum changed: $gomod"
           echo "gomod=$gomod" >> "$GITHUB_OUTPUT"
+          # CUSTOMIZE (go-xkms #4147): does the run boot the OP-TEE machine?
+          # A diff that cannot be read gives no names, which selects the job,
+          # and so does a selection that fails.
+          names=
+          if [ "$EVENT" = pull_request ]; then
+            names=$(git diff --name-only --no-renames "$BASE...$HEAD") || names=
+          fi
+          pkcs11_optee=$(printf '%s\n' "$names" | scripts/pkcs11-optee-selected.sh "$EVENT") || pkcs11_optee=true
+          echo "OP-TEE machine selected: $pkcs11_optee"
+          echo "pkcs11_optee=$pkcs11_optee" >> "$GITHUB_OUTPUT"
           echo "lint_gates=$lint_gates" >> "$GITHUB_OUTPUT"
           echo "integration paths: $integration_paths"
           echo "integration_paths=$integration_paths" >> "$GITHUB_OUTPUT"
@@ -5656,7 +5671,7 @@ jobs:
     permissions:          # CUSTOMIZE (go-xkms, ruling 169): pull main's toolchain image
       contents: read
       packages: read
-    timeout-minutes: 20   # #1587: ~2x 9.4m, slowest green (forge API, last 60 CI runs, 2026-10-17)
+    timeout-minutes: 30   # #1587: ~2x 9.4m, slowest green (forge API, last 60 CI runs, 2026-10-17); a slow checkout from GitHub needs the rest
     env:
       GOFLAGS: -mod=readonly   # ruling 869: modules are never rewritten on the pool
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
@@ -6684,6 +6699,70 @@ jobs:
         if: always() && runner.environment == 'github-hosted'
         run: rm -f "$RUNNER_TEMP/gomodauth.env"
 
+  # SPEC row pkcs11-optee-token (#4147), slice optee-machine: the PKCS#11
+  # backend against OP-TEE's own token, the `pkcs11` trusted application on an
+  # emulated Armv8-A machine. The machine and its firmware come prebuilt in
+  # go-enclave's fixture image (OPTEE_FIXTURE_IMAGE in scripts/tool-pins.sh,
+  # pinned by digest); no job of ours builds them. The runner cross-compiles
+  # the test program and the container boots the machine and runs it there.
+  # Paths tier: CI Gate checks it as `paths`. It runs for a pull request that
+  # changes the backend, the suite or the job (preflight's `pkcs11_optee`,
+  # scripts/pkcs11-optee-selected.sh), on every push to main and nightly. A
+  # merge group boots no machine: the pull request's run proved the change and
+  # the push to main repeats it.
+  pkcs11-optee:
+    name: PKCS#11 on OP-TEE (emulated Armv8-A)
+    runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'bigdisk' }}   # hosted: apt-get installs the arm64 toolchain, and the image needs Docker and about 40 GB
+    if: ${{ needs.preflight.outputs.verdict == 'run' && !github.event.pull_request.draft && needs.preflight.outputs.docs_push != 'true' && needs.preflight.outputs.pkcs11_optee != 'false' }}
+    needs: [preflight]
+    permissions:
+      contents: read
+    timeout-minutes: 50
+    env:
+      GOFLAGS: -mod=readonly   # ruling 869: modules are never rewritten on the pool
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The image is 7 GB to pull and several times that unpacked.
+      - name: Free the hosted runner's disk in the background (v1.86.0)
+        timeout-minutes: 5
+        env:
+          CI_FREE_DISK_MIN_GB: '60'
+        run: scripts/ci-free-disk.sh start
+
+      - name: Mask the forge credentials
+        run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+
+      # Ruling 887, as in the other pool jobs.
+      - name: Mask the LAN addresses
+        run: scripts/ci-mask-lan.sh
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: Install the arm64 cross compiler
+        if: runner.environment == 'github-hosted'
+        timeout-minutes: 15   # as in the hsm-device job
+        run: |
+          sudo env APT_DEPS_NO_INSTALL_RECOMMENDS=1 APT_DEPS_ATTEMPTS=3 APT_DEPS_ATTEMPT_SECONDS=90 \
+            .github/scripts/apt-deps.sh gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+
+      - name: Wait for the freed disk (v1.86.0)
+        timeout-minutes: 10
+        run: scripts/ci-free-disk.sh wait
+
+      - name: The PKCS#11 backend on OP-TEE's token (make integration-test-pkcs11-optee)
+        run: make integration-test-pkcs11-optee
+
   # Job 8 (FIPS 140-3 gate) IS NOT HERE ON PURPOSE. Do not re-add it without
   # reading go-xkms #23 first. The code half landed; the job is withheld until
   # pkg/pkcs11/module's arbitrary-IV CKM_AES_GCM surface and go-tpm's
@@ -6833,7 +6912,7 @@ jobs:
     timeout-minutes: 5        # v1.30
     # CUSTOMIZE: the repo's job list. Add every CUSTOMIZE job here AND as a
     # check line below; remove none of the template's jobs.
-    needs: [preflight, toolchain, lint, image, coverage, coverage-total, lint-gates, integration-images, integration, soak, static-analysis, build, nested-module-build, nested-module-test, build-raft, hsm-device, template-harness, gitleaks] # v1.80 gitleaks; #2525: integration-images; v1.85.0 toolchain (ci-images retired); #1573: hsm-device; #2961: enclaveprovider-swtpm folded into hsm-device, tpm2-simulator gone
+    needs: [preflight, toolchain, lint, image, coverage, coverage-total, lint-gates, integration-images, integration, soak, static-analysis, build, nested-module-build, nested-module-test, build-raft, pkcs11-optee, hsm-device, template-harness, gitleaks] # v1.80 gitleaks; #2525: integration-images; v1.85.0 toolchain (ci-images retired); #1573: hsm-device; #2961: enclaveprovider-swtpm folded into hsm-device, tpm2-simulator gone
     steps:
       # v1.70 (the Codex review of go-xkms #2518): a held pull request run (a
       # draft, a conflict with the base, or a hold label; only a pull_request
@@ -6890,6 +6969,9 @@ jobs:
           # all docs or CI_COMPONENTS files (a `code` job skips on it), and
           # true when integration-image selected no integration shard.
           GO_SEL: ${{ needs.preflight.outputs.go_paths != 'false' }}
+          # CUSTOMIZE (go-xkms #4147): false only when the preflight said the
+          # run boots no OP-TEE machine (a `paths` job skips on it).
+          OPTEE_SEL: ${{ needs.preflight.outputs.pkcs11_optee != 'false' }}
           # CUSTOMIZE (go-xkms): no integration-image job and no CI_IT_SHARDS, so
           # no shard selection: Integration is never skipped for an empty one.
           IT_NONE: ${{ false }}
@@ -6932,13 +7014,13 @@ jobs:
               case "${MQ_SKIP}" in *",$j,"*) ;; *) return 1;; esac
             done
           }
-          check() { # <job> <result> <pr|sweep|code|scoped|full|nightly|diff|once>
+          check() { # <job> <result> <pr|sweep|code|scoped|full|nightly|diff|once|paths>
             case "$2" in
               success) echo "OK   $1";;
               skipped)
                 # v1.85.0: a `once` job builds an image only when the run
                 # found none to pull; its consumers fail if they get none.
-                if [ "${DOCS_PUSH}" = true ] && [[ "$3" =~ ^(once|code|scoped|full|sweep)$ ]]; then   # sweep: go-xkms
+                if [ "${DOCS_PUSH}" = true ] && [[ "$3" =~ ^(once|code|scoped|full|sweep|paths)$ ]]; then   # sweep, paths: go-xkms
                   echo "SKIP $1 (docs-only push to main: only the docs checks run)"
                 elif [ "$3" = once ] && once_skip_ok; then
                   echo "SKIP $1 (the image came from the registry, or this run's jobs build it on their pool hosts)"
@@ -6956,6 +7038,8 @@ jobs:
                   echo "SKIP $1 (only docs and CI_COMPONENTS files changed; the merge queue runs it)"
                 elif [ "$3" = full ] && [ "${PULL}" = true ] && [ "${IT_NONE}" = true ]; then
                   echo "SKIP $1 (no selected package is in a CI_IT_SHARDS shard; the merge queue runs every shard)"
+                elif [ "$3" = paths ] && [ "${OPTEE_SEL}" != true ]; then
+                  echo "SKIP $1 (the preflight did not select it: scripts/pkcs11-optee-selected.sh)"
                 elif [ "$3" = scoped ] && [ "${LINT_GATES_SEL}" != true ]; then
                   echo "SKIP $1 (no changed file matches LINT_GATES_PATTERN)"
                 elif [ "$3" = full ] && [ "${FULL_TIER}" != true ]; then
@@ -7003,6 +7087,7 @@ jobs:
           check nested-module-test "${{ needs.nested-module-test.result }}" full
           check build-raft         "${{ needs.build-raft.result }}" full
           check hsm-device         "${{ needs.hsm-device.result }}" full   # #2961: with the enclaveprovider-swtpm steps
+          check pkcs11-optee       "${{ needs.pkcs11-optee.result }}" paths   # #4147
           # <<< CUSTOMIZE
           exit $BAD
 
@@ -7130,7 +7215,7 @@ jobs:
   # dispatch run. CUSTOMIZE: needs lists every job above.
   failure-issue:
     name: Failure issue (schedule, v1.81)
-    needs: [preflight, toolchain, lint, image, coverage, coverage-total, lint-gates, integration-images, integration, soak, static-analysis, build, nested-module-build, nested-module-test, build-raft, hsm-device, template-harness, gitleaks, ci-gate, queue-sweep, affected-audit]   # v1.86.0: queue-sweep, affected-audit; #1573: hsm-device; #2961: tpm2-simulator gone, enclaveprovider-swtpm folded into hsm-device
+    needs: [preflight, toolchain, lint, image, coverage, coverage-total, lint-gates, integration-images, integration, soak, static-analysis, build, nested-module-build, nested-module-test, build-raft, pkcs11-optee, hsm-device, template-harness, gitleaks, ci-gate, queue-sweep, affected-audit]   # v1.86.0: queue-sweep, affected-audit; #1573: hsm-device; #2961: tpm2-simulator gone, enclaveprovider-swtpm folded into hsm-device
     if: ${{ always() && github.server_url == 'https://github.com' && github.event_name == 'schedule' }}
     permissions:
       issues: write
