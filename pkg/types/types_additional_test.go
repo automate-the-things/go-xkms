@@ -15,6 +15,7 @@ package types
 
 import (
 	"crypto/x509"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -308,6 +309,23 @@ func TestKeyAttributes_KeyID(t *testing.T) {
 		}
 		got := attrs.KeyID()
 		assert.Equal(t, "tpm2:signing:ed25519:ed-key", got)
+	})
+
+	t.Run("FullFormat_MLDSA", func(t *testing.T) {
+		for _, set := range []QuantumAlgorithm{
+			QuantumAlgorithmMLDSA44, QuantumAlgorithmMLDSA65, QuantumAlgorithmMLDSA87,
+		} {
+			attrs := &KeyAttributes{
+				CN:                "pq-key",
+				StoreType:         StorePhone,
+				KeyType:           KeyTypeSigning,
+				KeyAlgorithm:      x509.MLDSA,
+				QuantumAttributes: &QuantumAttributes{Algorithm: set},
+			}
+			want := "phone:signing:" + strings.ToLower(string(set)) + ":pq-key"
+			assert.Equal(t, want, attrs.KeyID())
+			assert.Equal(t, want, attrs.CertificateID())
+		}
 	})
 
 	t.Run("Shorthand_OnlyCN", func(t *testing.T) {
