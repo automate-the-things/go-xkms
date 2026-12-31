@@ -1,16 +1,9 @@
-bdea660bd0fa36c0ea407eab3436796af09387c257d15b24204d0497a9bf9013  DWG_Smart-Card_CCID_Rev110.pdf
 9ac6bee3da878e883874847b40f80d2265d6268385d8201f866581437533465f  NIST.SP.800-208.pdf
 7d3f0d707b1cbd1bbab4b85aeb67b4a7957f01af608121d1fef6410f0b763b11  NIST.SP.800-73pt1-5.pdf
 fd34a264abed5b1f83a0406b507fba9d2d345dfd6a43fb5467cc58e26a7ff48f  NIST.SP.800-73pt2-5.pdf
 ce00d1607dc89282374198ced1b1d473447929d104119fbc9a9a7f06317c395d  NIST.SP.800-73pt3-5.pdf
 44bff9a17e34e8dff87c14ed3dbbad66b6e12255334d7d061256ab9b016a451d  NIST.SP.800-76-2.pdf
 7d5733af8c2516364084286528f49cb65b18dc01f1d4301beced4afbf31b2d3c  NIST.SP.800-78-5.pdf
-b021106be50d5f391064ef702ca5f98249b614a90f2672931f45b79b2f441c2f  TCG-EK-Credential-Profile-for-TPM-Family-2.0-Level-0-v2.7.pdf
-077676d51348c973bf94ac0c8842c975be36f096b4b4854e8cf3efa4b81adaa7  TCG-Platform-Certificate-Profile-v2.1.pdf
-133abc87c88001a119d4763f498ea1c78699b35de457b0004bbe37fa1ea4249d  TCG-TPM-2.0-Keys-for-Device-Identity-and-Attestation-v1.00-r12.pdf
-62b773af0c30fe76aef23f07d4ba8e14b573d39b8177713afc1f88742f3b8453  TCG-TPM-v2.0-Provisioning-Guidance-v1.0-r1.0.pdf
-31700165a2949f76637e1a3edfe3e70420e1767a1401e9dd39b6701248dab105  TCG-Virtualized-Trusted-Platform-Architecture-v1.0-r0.26.pdf
-220a732230c7ce5edd08d7f72d997af0aebc791036c8d237d66bfc32aa519950  TPM-2.0-Keys-for-Device-Identity-and-Attestation-v1.10r9_pub.pdf
 6b4f4fde363c6411c48250dfc1357b14030e3c1e7eab59b233e6e73278fc7a01  android-key-attestation.md
 bd9bf002294385e0cf3c79aac74b193a3831ccc7b32073fb00baa727653816ae  c2sp-signed-note.md
 528317ad4dabb0568a1c20728b74fdab6fbad99749cc2fb089e8fe92c8ddf00e  c2sp-tlog-checkpoint.md

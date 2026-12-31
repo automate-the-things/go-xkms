@@ -4,11 +4,12 @@
 > Index of the public specifications kept in `docs/references/` or linked from it, and the code that implements each.
 
 Public specification documents this project implements against. Nothing here
-is proprietary; each entry is a publicly published standard, kept locally so
-implementation work does not depend on the publisher's site staying up. An
-entry that says no copy is kept links its text instead and gives the SHA-256.
-That is so for a text with example private keys that a secret scan reports,
-among others: a text is kept unchanged or not at all.
+is proprietary; each entry is a publicly published standard. A copy is kept
+locally where its terms allow passing it on, so implementation work does not
+depend on the publisher's site staying up. An entry that says no copy is kept
+links its text instead and gives the SHA-256. That is so for a document whose
+terms do not allow it, and for a text with example private keys that a secret
+scan reports: a text is kept unchanged or not at all.
 
 Each entry names the document's revision and date, the documents that update
 it, and its verified technical errata. An updating document has a copy here
@@ -18,7 +19,8 @@ it. [SHA256SUMS](SHA256SUMS) holds the digest of every copy, those in `rats/`
 and `suit/` and the figures too; the pages go-xkms wrote itself have none.
 `.gitattributes` keeps every copy byte for byte in a checkout.
 `internal/buildgates/docs_references_index_test.go` keeps this index, the
-copies and the digests together.
+copies and the digests together, and `docs_references_tcg_test.go` beside it
+fails on a copy of a document this index gives by link and digest.
 
 ## Replaced documents
 
@@ -32,8 +34,8 @@ first column. `docs/SPEC.md`, `docs/plans/` and this folder are left out.
 | `RFC 8446` | `rfc-9846.txt` |
 | `draft-ietf-rats-corim-11` | `rats/draft-ietf-rats-corim-12.txt` |
 | `csr-attestation-29` | `rats/draft-ietf-lamps-csr-attestation-35.txt` |
-| `EK Credential Profile v2.6` | `TCG-EK-Credential-Profile-for-TPM-Family-2.0-Level-0-v2.7.pdf` |
-| `Platform Attribute Credential Profile` | `TCG-Platform-Certificate-Profile-v2.1.pdf` |
+| `EK Credential Profile v2.6` | EK Credential Profile, Version 2.7 (by link) |
+| `Platform Attribute Credential Profile` | Platform Certificate Profile, Version 2.1 (by link) |
 | `CSD01` (the PKCS#11 3.2 draft) | `pkcs11-3.2.html` |
 
 RFC 5246 and RFC 6962 are obsoleted too and stay: every public log speaks
@@ -43,41 +45,33 @@ RFC 5246. TLS itself is RFC 9846.
 
 ## Documents
 
-- TCG documents. Every TCG PDF below is the publisher's file, added
-  unmodified with its "Disclaimers, Notices, and License Terms" page in
-  place. Each one's licence page (page ii, or page 1 of the v1.10 and later
-  layout) carries this sentence, which is what allows the copy here (the
-  2017 Provisioning Guidance words it "TCG documents"; its entry quotes it):
-
-  > You may not copy or reproduce the document or distribute it to others
-  > without written permission from TCG, except that you may freely do so for
-  > the purposes of (a) examining or implementing TCG specifications or (b)
-  > developing, testing, or promoting information technology standards and
-  > best practices, so long as you distribute the document with these
-  > disclaimers, notices, and license terms.
-
-  - `TCG-TPM-2.0-Keys-for-Device-Identity-and-Attestation-v1.00-r12.pdf` —
-    TCG "TPM 2.0 Keys for Device Identity and Attestation", Version 1.00
-    Revision 12, 8 October 2021, PUBLISHED. PDF added under the licence
-    above. IAK/IDevID key templates, the TCG-CSR-IDEVID enrollment
-    structure, and the identity provisioning strategies `pkg/tpm2`
+- TCG documents, by link and digest: no copy is kept here, because their terms
+  limit the purposes for which a copy may be passed on. Each entry gives the
+  publisher's address and the SHA-256 of the PDF read there.
+  - TCG "TPM 2.0 Keys for Device Identity and Attestation", Version 1.00
+    Revision 12, 8 October 2021, PUBLISHED.
+    https://cdn.trustedcomputinggroup.org/production/TPM_2p0_Keys_for_Device_Identity_and_Attestation_v1_r12_pub10082021_68a5a32080.pdf,
+    SHA-256 `133abc87c88001a119d4763f498ea1c78699b35de457b0004bbe37fa1ea4249d`.
+    IAK/IDevID key templates, the TCG-CSR-IDEVID enrollment structure, and the identity provisioning strategies `pkg/tpm2`
     implements (`ParseIdentityProvisioningStrategy`).
-  - `TPM-2.0-Keys-for-Device-Identity-and-Attestation-v1.10r9_pub.pdf` —
-    the same TCG specification, Version 1.1 (file revision v1.10 r9),
-    23 April 2025, PUBLISHED (its footer reads "Version 1.1 | 23/04/2025 |
-    PUBLISHED"). PDF added under the licence above. It is the current
-    version. Version 1.00 r12 stays beside it because `pkg/tpm2`, `pkg/ca` and
-    `pkg/attestation/peer` are written to that text and cite its sections;
+  - TCG "TPM 2.0 Keys for Device Identity and Attestation", Version 1.1 (file
+    revision v1.10 r9), 23 April 2025, PUBLISHED (its footer reads
+    "Version 1.1 | 23/04/2025 | PUBLISHED").
+    https://cdn.trustedcomputinggroup.org/production/TPM_2_0_Keys_for_Device_Identity_and_Attestation_v1_10r9_pub_cc6dfc7b0c.pdf,
+    SHA-256 `220a732230c7ce5edd08d7f72d997af0aebc791036c8d237d66bfc32aa519950`.
+    It is the current version. Version 1.00 r12 stays cited beside it because
+    `pkg/tpm2`, `pkg/ca` and `pkg/attestation/peer` are written to that text and cite its sections;
     §7.2.1 to §7.2.4 there are §7.3.4 to §7.3.7 here, §7.3.1, §7.3.2 and
     §7.3.3 are §7.4.2, §7.4.3 and §7.4.1, and §7.3.4 to §7.3.7 are §7.4.4 to
     §7.4.7. The policy digests are the same. Not followed yet: the
     templates for RSA 3072 and RSA 4096 (§7.4.4.7, §7.4.4.8), the persistent
     handles and certificate indexes (§7.3, tables 2 to 5), and `hwSerialNum`
     in upper case (§8.1).
-  - `TCG-EK-Credential-Profile-for-TPM-Family-2.0-Level-0-v2.7.pdf` — TCG
-    "EK Credential Profile For TPM Family 2.0; Level 0", Version 2.7,
-    16 March 2026, PUBLISHED. PDF added under the licence above. It
-    governs:
+  - TCG "EK Credential Profile For TPM Family 2.0; Level 0", Version 2.7,
+    16 March 2026, PUBLISHED.
+    https://cdn.trustedcomputinggroup.org/production/TCG_EK_Credential_Profile_for_TPM_Family_2_0_Level_0_Version_2_7_Pub_cafa3d55b0.pdf,
+    SHA-256 `b021106be50d5f391064ef702ca5f98249b614a90f2672931f45b79b2f441c2f`.
+    It governs:
     - `pkg/ca/profiles.go` EK profile (`NewTCGEndorsementKeyProfile`,
       `tcgEndorsementKeyUsage`, `tcgEKCertificateExtKeyUsage`) and the EK
       issuance of `pkg/ca/tcg.go` (`IssueEKCertificate`): §3.2.9 Subject
@@ -100,17 +94,20 @@ RFC 5246. TLS itself is RFC 9846.
     Not followed yet: the list of algorithms (§3.2.11.2) and the version for
     post-quantum support (§3.2.11.3) in an EK certificate are not read, and
     ML-KEM and ML-DSA endorsement keys are not supported.
-  - `TCG-Virtualized-Trusted-Platform-Architecture-v1.0-r0.26.pdf` — TCG
-    "Virtualized Trusted Platform Architecture Specification", Specification
-    Version 1.0 Revision 0.26, 27 September 2011, TCG PUBLISHED. PDF added
-    under the licence above. Informative for `pkg/ca/tcg_vtpm_ek.go`
+  - TCG "Virtualized Trusted Platform Architecture Specification",
+    Specification Version 1.0 Revision 0.26, 27 September 2011, TCG PUBLISHED.
+    https://cdn.trustedcomputinggroup.org/production/TCG_VPWG_Architecture_V1_0_R0_26_FINAL_234a2fecd2.pdf,
+    SHA-256 `31700165a2949f76637e1a3edfe3e70420e1767a1401e9dd39b6701248dab105`.
+    Informative for `pkg/ca/tcg_vtpm_ek.go`
     (`VTPMEKIssuer`): the vTPM's EK certificate is issued only after the
     host platform's attestation result affirms (`checkHostResult`), the
     layered attestation of §4.2.3 Attestation and §4.4 Attestation
     Components (§4.4.4 Deep Attestation Layer Bindings).
-  - `TCG-Platform-Certificate-Profile-v2.1.pdf` — TCG "Platform Certificate
-    Profile", Version 2.1, 12 January 2026, PUBLISHED. PDF added under the
-    licence above. It replaces the "Platform Attribute Credential Profile"
+  - TCG "Platform Certificate Profile", Version 2.1, 12 January 2026,
+    PUBLISHED.
+    https://cdn.trustedcomputinggroup.org/production/TCG_Platform_Certificate_Profile_2_1_Pub_v2_c2d3cbeb98.pdf,
+    SHA-256 `077676d51348c973bf94ac0c8842c975be36f096b4b4854e8cf3efa4b81adaa7`.
+    It replaces the "Platform Attribute Credential Profile"
     1.0. go-xkms issues and reads no platform certificate; `pkg/ca/tcg_oids.go`
     and `pkg/certstore/types.go` name its identifiers. Not followed yet:
     - `OIDTCGKpPlatformCertificate` (2.23.133.8.2) has the name of the older
@@ -123,16 +120,12 @@ RFC 5246. TLS itself is RFC 9846.
     - tcg-at-platformManufacturer, tcg-at-platformModel and
       tcg-at-platformVersion are used under 2.23.133.2.4 to 2.23.133.2.6,
       which no current TCG document defines.
-  - `TCG-TPM-v2.0-Provisioning-Guidance-v1.0-r1.0.pdf` — TCG "TCG TPM v2.0
-    Provisioning Guidance", Version 1.0 Revision 1.0, 15 March 2017,
-    Published: the TCG guidance on the TPM provisioning roles and the
-    credentials each one issues. PDF added under its own licence page, which
-    reads "You may not copy or reproduce the document or distribute it to
-    others without written permission from TCG, except that you may freely
-    do so for the purposes of (a) examining or implementing TCG documents or
-    (b) developing, testing, or promoting information technology standards
-    and best practices, so long as you distribute the document with these
-    disclaimers, notices, and license terms." It governs:
+  - TCG "TCG TPM v2.0 Provisioning Guidance", Version 1.0 Revision 1.0,
+    15 March 2017, Published: the TCG guidance on the TPM provisioning roles and the
+    credentials each one issues.
+    https://trustedcomputinggroup.org/wp-content/uploads/TCG-TPM-v2.0-Provisioning-Guidance-Published-v1r1.pdf,
+    SHA-256 `62b773af0c30fe76aef23f07d4ba8e14b573d39b8177713afc1f88742f3b8453`.
+    It governs:
     - who creates the EK and its EK certificate: §7.4.1 Endorsement Primary
       Keys names the EK Creator (the TPM Manufacturer, the Platform
       Manufacturer or the Platform Owner) and defers the EK template to the
@@ -182,9 +175,12 @@ RFC 5246. TLS itself is RFC 9846.
     Section 3.9.2 defines the report a quote is made from, and section 3.9.7
     the measurements and runtime registers of the guest in it. The TDX
     appraisal of [plan 2892](../plans/2892.md), slice 4.
-- `DWG_Smart-Card_CCID_Rev110.pdf` — USB Implementers Forum, "Universal Serial
-  Bus Device Class: Smart Card CCID", revision 1.1, 22 April 2005. No package
-  here implements CCID framing; the virtual USB CCID smartcard is part of
+- USB Implementers Forum, "Universal Serial Bus Device Class: Smart Card CCID",
+  revision 1.1, 22 April 2005, by link and digest: its terms do not allow
+  passing a copy on.
+  https://www.usb.org/sites/default/files/DWG_Smart-Card_CCID_Rev110.pdf,
+  SHA-256 `bdea660bd0fa36c0ea407eab3436796af09387c257d15b24204d0497a9bf9013`.
+  No package here implements CCID framing; the virtual USB CCID smartcard is part of
   [go-xkey](https://github.com/automate-the-things/go-xkey/tree/main/docs/usb).
 - `kmip-spec-v2.1-os.html` with its figures in `kmip-spec-v2.1-os_files/`,
   `kmip-spec-v1.4-os.pdf` — OASIS "Key Management

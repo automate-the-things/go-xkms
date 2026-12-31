@@ -23,9 +23,8 @@ import (
 // This file implements the IDevID/IAK key authorization model specified by
 // TCG "TPM 2.0 Keys for Device Identity and Attestation", Version 1.00,
 // Revision 12 (2021-10-08), section 7.3 "Recoverable IDevID/IAK Keys". The
-// specification is checked in at
-// docs/references/TCG-TPM-2.0-Keys-for-Device-Identity-and-Attestation-v1.00-r12.pdf
-// and every digest below is pinned against the values the specification
+// specification is cited, with its link and digest, in
+// docs/references/README.md, and every digest below is pinned against the values the specification
 // publishes in Tables 14 through 19 (devid_policy_test.go).
 //
 // The model, from section 7.2.4:

@@ -31,8 +31,8 @@ import (
 // TPM2_PolicyUpdate must agree, or the key policy this package attaches to
 // every IDevID and IAK is not the one the specification defines.
 //
-// The reference document is checked in at
-// docs/references/TCG-TPM-2.0-Keys-for-Device-Identity-and-Attestation-v1.00-r12.pdf.
+// The specification is cited, with its link and digest, in
+// docs/references/README.md.
 
 // Table 14 - PolicyUser values.
 var tcgPolicyUser = map[tpm2.TPMAlgID]string{
