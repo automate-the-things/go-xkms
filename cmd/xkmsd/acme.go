@@ -38,6 +38,7 @@ import (
 	http01 "github.com/jeremyhahn/go-xkms/pkg/acme/challenges/http-01"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/endorsement"
+	acmeentities "github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	acmekms "github.com/jeremyhahn/go-xkms/pkg/acme/kms"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/linter"
 	acmenonce "github.com/jeremyhahn/go-xkms/pkg/acme/nonce"
@@ -50,8 +51,10 @@ import (
 	acmemetrics "github.com/jeremyhahn/go-xkms/pkg/acme/server/metrics"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/storage"
 	acmeobjstore "github.com/jeremyhahn/go-xkms/pkg/acme/storage/objstore"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	nativeca "github.com/jeremyhahn/go-xkms/pkg/ca"
+	"github.com/jeremyhahn/go-xkms/pkg/compose"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/datastore"
 	"github.com/jeremyhahn/go-xkms/pkg/embeddednode"
@@ -143,6 +146,11 @@ type acmeServer struct {
 	// identical CA and storage state instead of standing up a second copy.
 	tcgCA          nativeca.TCGCA
 	storageFactory storage.Factory
+
+	// tenants is the store of the tenants' local records. The ACME handlers
+	// read endorse-01's WaiveEndorseEvidence from it and the admin surface
+	// writes it there, so both sides share this one store (go-xkms#2819).
+	tenants qrdbsdk.GenericDAO[*acmeentities.Tenant]
 
 	// endorsements is the store of admin approvals of device endorsement
 	// requests: the admin tenant handlers put them and endorse-01 finalize
@@ -308,6 +316,13 @@ func startACMEServer(srv *server.Server, cfg *config.Config, logger *slog.Logger
 	if err != nil {
 		return nil, &acmeInitError{Stage: "create storage factory", Err: err}
 	}
+	// The tenants' local records (endorse-01's WaiveEndorseEvidence among
+	// their settings) are the storage factory's tenant store, the one the
+	// admin service writes.
+	tenants, err := storageFactory.TenantDAO()
+	if err != nil {
+		return nil, &acmeInitError{Stage: "open tenant record store", Err: err}
+	}
 	// Admin approvals of device endorsement requests live in the same
 	// datastore, in their own go-qrdb database, which is opened (created on
 	// first start) before the DAO factory can serve it; endorse-01 finalize
@@ -407,6 +422,13 @@ func startACMEServer(srv *server.Server, cfg *config.Config, logger *slog.Logger
 		return nil, &acmeInitError{Stage: "build CT policy", Sentinel: ErrACMECTConfig, Err: err}
 	}
 
+	// endorse-01 hardware evidence is checked by the server's evidence
+	// formats against the hardware roots of its trust-root store.
+	formats, err := compose.BuildAttestationFormats()
+	if err != nil {
+		return nil, &acmeInitError{Stage: "build evidence formats", Err: err}
+	}
+
 	// Construct the REST service that implements all ACME HTTP handlers.
 	// tcgCA is the primary xkmsd TrustedCA asserted to TCGCA above; the
 	// ACME handlers rely on the TCG extensions (IssueEKCertificate,
@@ -426,6 +448,7 @@ func startACMEServer(srv *server.Server, cfg *config.Config, logger *slog.Logger
 		CTBreaker:                   acmeCfg.Resilience.CTSubmitter.CircuitBreakerConfig("ct_submitter"),
 		EndorseEABOptional:          !acmeCfg.EndorseEABIsRequired(),
 		EndorseDeviceIDMetaKey:      acmeCfg.EndorseDeviceIDMetaKey,
+		EndorseEvidence:             &handlers.EndorseEvidence{Formats: formats, Roots: acmeTrustRoots{srv: srv}},
 		EndorsementApprovals:        endorsements,
 		ExternalAccountRequired:     acmeCfg.ExternalAccountRequired,
 		FailedValidationRateLimiter: routerLimiters.failedValidation,
@@ -438,6 +461,7 @@ func startACMEServer(srv *server.Server, cfg *config.Config, logger *slog.Logger
 		IssuerSignaturePolicy:       acmeIssuerSignaturePolicy(srv),
 		Policy:                      acmeCfg.Policy.PolicyConfig(),
 		StorageFactory:              storageFactory,
+		Tenants:                     tenants,
 		TermsOfService:              acmeCfg.TermsOfService,
 		Breakers:                    breakers,
 		Health:                      health,
@@ -500,6 +524,7 @@ func startACMEServer(srv *server.Server, cfg *config.Config, logger *slog.Logger
 		auditLog:       auditLogger,
 		tcgCA:          tcgCA,
 		storageFactory: storageFactory,
+		tenants:        tenants,
 		endorsements:   endorsements,
 		routerLimiters: routerLimiters,
 		doneCh:         make(chan struct{}),
@@ -528,6 +553,30 @@ func acmeKMSService(srv *server.Server) acmekms.KMSService {
 		return nil
 	}
 	return srv.TenantCAKeys()
+}
+
+// errACMETrustRoots reports a server that serves no trust-root store.
+var errACMETrustRoots = errors.New("acme: no trust-root store is served")
+
+// acmeTrustRoots reads the trust-root store the server serves, on each call,
+// so a root an administrator adds, quarantines or removes counts from the next
+// endorse-01 answer on.
+type acmeTrustRoots struct{ srv *server.Server }
+
+// CertificatesByPurpose returns the served store's roots of purpose.
+func (r acmeTrustRoots) CertificatesByPurpose(purpose truststore.CertPurpose) ([]*x509.Certificate, error) {
+	if r.srv == nil {
+		return nil, errACMETrustRoots
+	}
+	svc := r.srv.XKMSService()
+	if svc == nil {
+		return nil, errACMETrustRoots
+	}
+	store := svc.TrustRootStore()
+	if store == nil {
+		return nil, errACMETrustRoots
+	}
+	return store.CertificatesByPurpose(purpose)
 }
 
 // acmeTenantStatus reads a tenant's status from go-qrdb's tenant service, the
@@ -573,6 +622,16 @@ func (a *acmeServer) StorageFactory() storage.Factory {
 		return nil
 	}
 	return a.storageFactory
+}
+
+// Tenants returns the store of the tenants' local records the ACME handlers
+// read endorse-01's evidence setting from, or nil on a nil *acmeServer
+// (ACME disabled). The admin surface writes the settings into it.
+func (a *acmeServer) Tenants() qrdbsdk.GenericDAO[*acmeentities.Tenant] {
+	if a == nil {
+		return nil
+	}
+	return a.tenants
 }
 
 // EndorsementApprovals returns the store of admin approvals the ACME

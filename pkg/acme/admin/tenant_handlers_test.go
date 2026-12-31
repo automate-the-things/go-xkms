@@ -19,6 +19,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -28,6 +29,8 @@ import (
 	"github.com/gorilla/mux"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	db "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 )
 
 // mockTenantService is a mock implementation of TenantService for testing
@@ -320,6 +323,28 @@ func TestUpdateTenant_NotFound(t *testing.T) {
 
 	if w.Code != http.StatusNotFound {
 		t.Errorf("expected status %d, got %d", http.StatusNotFound, w.Code)
+	}
+}
+
+// TestUpdateTenant_Unauthenticated proves a service refusal for a missing
+// identity is answered 401, as on every other tenant route, not 403.
+func TestUpdateTenant_Unauthenticated(t *testing.T) {
+	service := &mockTenantService{
+		updateTenantFunc: func(ctx context.Context, tenantID string, req UpdateTenantRequest) (*TenantInfo, error) {
+			return nil, fmt.Errorf("update tenant: %w", auth.ErrUnauthenticated)
+		},
+	}
+	handlers := NewTenantHandlers(service, slog.Default())
+
+	req := httptest.NewRequest("PUT", "/api/v1/tenants/tenant-1", bytes.NewBufferString(`{"name": "Updated Tenant"}`))
+	req = mux.SetURLVars(req, map[string]string{"id": "tenant-1"})
+	req = addUserToRequest(req, createAdminUser("tenant-1"))
+	w := httptest.NewRecorder()
+
+	handlers.UpdateTenant(w, req)
+
+	if w.Code != http.StatusUnauthorized {
+		t.Errorf("expected status %d, got %d: %s", http.StatusUnauthorized, w.Code, w.Body.String())
 	}
 }
 
