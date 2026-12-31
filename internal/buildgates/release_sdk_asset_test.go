@@ -231,6 +231,9 @@ verify | verify-complete) printf '%s\n' "$@" >"expected-$1" ;;
 *) echo "unexpected: $*" >&2; exit 1 ;;
 esac
 `
+	// The steps start the script by its path, so the shell sets its executable
+	// bit before it runs a step.
+	const executable = "chmod +x .release-tools/scripts/release-assets.sh\n"
 	names := []string{"install.sh", "xkmsd.service", "xkmsd-single-node.yaml"}
 	// run executes the three steps in a checkout whose configs/ has files.
 	run := func(t *testing.T, files []string) string {
@@ -241,7 +244,7 @@ esac
 				t.Fatal(err)
 			}
 		}
-		if err := os.WriteFile(filepath.Join(dir, ".release-tools/scripts/release-assets.sh"), []byte(stub), 0o700); err != nil { //nolint:gosec // the steps execute it
+		if err := os.WriteFile(filepath.Join(dir, ".release-tools/scripts/release-assets.sh"), []byte(stub), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		for _, name := range files {
@@ -254,7 +257,7 @@ esac
 			}
 		}
 		for _, step := range []string{checksums.Steps[upload].Run, checksums.Steps[expect].Run, complete.Run} {
-			cmd := exec.Command("bash", "-e", "-c", strings.ReplaceAll(step, "${{ needs.create-release.outputs.version }}", "1.2.3"))
+			cmd := exec.Command("bash", "-e", "-c", executable+strings.ReplaceAll(step, "${{ needs.create-release.outputs.version }}", "1.2.3"))
 			cmd.Dir = dir
 			cmd.Env = append(os.Environ(), "REAL_SCRIPT="+script, "RELEASE_TAG=v1.2.3")
 			if out, err := cmd.CombinedOutput(); err != nil {
