@@ -134,7 +134,7 @@ require `EnableHardwareStorage`.
 | ECDSA sign | `CKM_ECDSA` (raw R‖S, re-encoded to ASN.1 DER) | `signer_ecdsa.go:105` |
 | Ed25519 key pair generation | `CKM_EC_EDWARDS_KEY_PAIR_GEN` (0x1055), `CKA_EC_PARAMS` = OID 1.3.101.112 | `pkcs11.go:1616` |
 | Ed25519 sign | `CKM_EDDSA` (0x1057) over the full message | `pkcs11.go:2433` |
-| ML-DSA key pair generation | `CKM_ML_DSA_KEY_PAIR_GEN` | `pkcs11.go:1380` |
+| ML-DSA key pair generation | `CKM_ML_DSA_KEY_PAIR_GEN` | `pkcs11.go:1456` |
 | AES key generation | `CKM_AES_KEY_GEN` | `pkcs11.go:1694` |
 | AES-GCM encrypt/decrypt | `CKM_AES_GCM` | `pkcs11_symmetric.go:438,568` |
 | ECDH key agreement | `CKM_ECDH1_DERIVE` with `CKD_NULL` | `pkcs11_ecdh.go:365` |
@@ -149,11 +149,18 @@ refuses a size below 2048 or above 4096 (`types.ValidateRSAKeySize`). ECDSA defa
 curve OID is `ErrUnsupportedKeyAlgorithm`. Ed25519 requires PKCS#11 v3.0
 Edwards support (SoftHSM ≥ 2.6) and is rejected on YubiKey PIV. ML-DSA is
 refused unless `probeQuantumMechanisms` saw both the key-pair-gen and the
-signing mechanism, and the token's key size range covers the requested
-parameter set. ML-KEM keys are always refused (`pkcs11.go:1363-1365`). `Capabilities().QuantumSigning` follows the
-same probe; `.KeyEncapsulation` is always false. AES accepts 128/192/256 bits
-only. Generated key pairs are `CKA_TOKEN=true`, `CKA_PRIVATE=true`,
-`CKA_SENSITIVE=true`.
+signing mechanism, the token's key size range covers the requested parameter
+set, and the token gives the public key (`CKA_VALUE`) of an ML-DSA key. No
+mechanism query tells the last one, so `givesMLDSAPublicKeys` reads it from an
+ML-DSA key on the token, or else from a session key pair (`CKA_TOKEN=false`) it
+generates for this and destroys at once. A token that refuses the session pair
+and holds no ML-DSA key leaves it open: the sets stay declared, as the token
+lists them, and the first `GenerateKey` whose pair has no public key destroys
+the pair, returns `ErrUnsupportedKeyAlgorithm` with `backend.ErrNotSupported`
+and withdraws the sets. ML-KEM keys are always refused (`generateQuantumKey`).
+`Capabilities().QuantumSigning` follows the same probe; `.KeyEncapsulation` is
+always false. AES accepts 128/192/256 bits only. Generated key pairs are
+`CKA_TOKEN=true`, `CKA_PRIVATE=true`, `CKA_SENSITIVE=true`.
 
 ## Signing, decryption, symmetric, ECDH — see the mechanism map above for the wire mechanism; behavioral notes:
 
@@ -162,6 +169,12 @@ only. Generated key pairs are `CKA_TOKEN=true`, `CKA_PRIVATE=true`,
   token, and ML-DSA on the token with `C_Verify` (`verifyPublicKey`,
   `:1860-1879`). RSA-PSS and OAEP map SHA-1/224/256/384/512 to their
   `CKM_`/`CKG_MGF1_` pair (`signer_rsa.go:40-46`).
+- ML-DSA `Sign` finds the private key by `CKA_ID` in the signing session,
+  requires that the public key beside it is the signer's, and checks the
+  signature in software (`mldsaVerifier`) before it returns it. The two halves
+  under one `CKA_ID` can be from different pairs, and the token need not say
+  whose a private key is: `CKA_PUBLIC_KEY_INFO` is optional, and empty on
+  SoftHSM. A mismatch is `backend.ErrKeyNotFound`.
 - AES-GCM: nonce fixed at 12 bytes; tag length defaults to 16 bytes,
   accepts 12–16 (`resolveGCMTagSize`); every encrypt consults
   `types.AEADSafetyTracker` (byte budget, then nonce uniqueness) before the
@@ -177,8 +190,9 @@ only. Generated key pairs are `CKA_TOKEN=true`, `CKA_PRIVATE=true`,
   keys on a conforming token.
 - `GenerateRandom` (`pkcs11.go:917-942`) draws from `C_GenerateRandom`.
   `Get`/`Save` return `backend.ErrNotSupported` (`pkcs11.go:401-428`): key
-  material stays in the token. `RotateKey` (`:965`) is
-  `ErrOperationNotSupported`.
+  material stays in the token. The provider's `RotateKey` (replacement in place)
+  is `ErrOperationNotSupported`; the service rotates to a new version under a
+  new name (`XKMSService.RotateKey`) and does not call it.
 - `DeleteKey` destroys the objects and then confirms they are gone
   (`verifyKeyRemoved`, `pkcs11.go:577-585`). `ListKeys` (`:650`) pages
   `C_FindObjects` in batches with no upper bound on the count
