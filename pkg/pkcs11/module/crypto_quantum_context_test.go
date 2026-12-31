@@ -15,6 +15,7 @@ package module
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -153,10 +154,12 @@ func TestMessageBegin_RefusedWhileAMessageIsActive(t *testing.T) {
 	assert.Equal(t, CKR_OPERATION_NOT_INITIALIZED, rv, "a part without a Begin")
 
 	require.Equal(t, CKR_OK, m.SignMessageBegin(session, givenContext("first")))
-	assert.Equal(t, CKR_ARGUMENTS_BAD, m.SignMessageBegin(session, givenContext("second")))
+	assert.Equal(t, CKR_OPERATION_ACTIVE, m.SignMessageBegin(session, givenContext("second")))
 	assert.Equal(t, CKR_OPERATION_ACTIVE, m.SignMessageBegin(session, givenContext("first")))
 	assert.Equal(t, CKR_OPERATION_ACTIVE, m.SignMessageBegin(session, nil))
 	_, rv = m.SignMessage(session, message)
+	assert.Equal(t, CKR_OPERATION_ACTIVE, rv)
+	_, rv = m.SignMessage(session, message, givenContext("second"))
 	assert.Equal(t, CKR_OPERATION_ACTIVE, rv)
 	signature, rv := m.SignMessageNext(session, message, true)
 	require.Equal(t, CKR_OK, rv)
@@ -172,10 +175,10 @@ func TestMessageBegin_RefusedWhileAMessageIsActive(t *testing.T) {
 	assert.Equal(t, CKR_OPERATION_NOT_INITIALIZED,
 		m.VerifyMessageNext(session, message, nil, false), "a part without a Begin")
 	require.Equal(t, CKR_OK, m.VerifyMessageBegin(session, givenContext("first")))
-	assert.Equal(t, CKR_ARGUMENTS_BAD, m.VerifyMessageBegin(session, givenContext("second")))
+	assert.Equal(t, CKR_OPERATION_ACTIVE, m.VerifyMessageBegin(session, givenContext("second")))
 	assert.Equal(t, CKR_OPERATION_ACTIVE, m.VerifyMessageBegin(session, nil))
 	assert.Equal(t, CKR_OPERATION_ACTIVE, m.VerifyMessage(session, message, signature))
-	assert.Equal(t, CKR_ARGUMENTS_BAD, m.VerifyMessage(session, message, signature, givenContext("second")))
+	assert.Equal(t, CKR_OPERATION_ACTIVE, m.VerifyMessage(session, message, signature, givenContext("second")))
 	assert.Equal(t, CKR_OK, m.VerifyMessageNext(session, message, signature, true))
 	require.Equal(t, CKR_OK, m.VerifyMessageBegin(session, givenContext("second")))
 	require.Equal(t, CKR_OK, m.MessageVerifyFinal(session))
@@ -245,6 +248,67 @@ func TestMessageNext_RefusalEndsTheMessage(t *testing.T) {
 			})
 		}
 	}
+}
+
+// TestSignMessageNext_FailureEndsTheMessage makes the final call of a message
+// fail, once before the signature is made and once in the backend. The message
+// ends with its parts, so a repeated last part is not signed twice, and the
+// process takes the next message.
+func TestSignMessageNext_FailureEndsTheMessage(t *testing.T) {
+	first, last := []byte("first part, "), []byte("last part")
+	refuseLastPart := func(t *testing.T, m *Module, session SessionHandle, want CK_RV) {
+		t.Helper()
+		require.Equal(t, CKR_OK, m.SignMessageBegin(session, nil))
+		_, rv := m.SignMessageNext(session, first, false)
+		require.Equal(t, CKR_OK, rv)
+		signature, rv := m.SignMessageNext(session, last, true)
+		assert.Equal(t, want, rv)
+		assert.Empty(t, signature)
+	}
+	signParts := func(t *testing.T, m *Module, session SessionHandle) []byte {
+		t.Helper()
+		require.Equal(t, CKR_OK, m.SignMessageBegin(session, nil), "the process takes the next message")
+		_, rv := m.SignMessageNext(session, first, false)
+		require.Equal(t, CKR_OK, rv)
+		signature, rv := m.SignMessageNext(session, last, true)
+		require.Equal(t, CKR_OK, rv)
+		return signature
+	}
+
+	t.Run("without the re-authentication the key requires", func(t *testing.T) {
+		m, _ := transportWatchingModule(t)
+		defer m.Finalize()
+		session := loginAsNormalUser(t, m)
+		pub, priv := generatePQCKeyPair(t, m, session, CKM_ML_DSA_KEY_PAIR_GEN, "mldsa-reauthenticate",
+			parameterSetAttribute(CKP_ML_DSA_65))
+		require.Equal(t, CKR_OK, m.SetAttributeValue(session, priv,
+			[]Attribute{NewBoolAttribute(CKA_ALWAYS_AUTHENTICATE, true)}))
+		require.Equal(t, CKR_OK, m.MessageSignInit(session, mldsaContextMechanism([]byte("tls13")), priv))
+
+		refuseLastPart(t, m, session, CKR_USER_NOT_LOGGED_IN)
+		require.Equal(t, CKR_OK, m.Login(session, CKU_CONTEXT_SPECIFIC, []byte("user-pin-1234")))
+		_, rv := m.SignMessageNext(session, last, true)
+		assert.Equal(t, CKR_OPERATION_NOT_INITIALIZED, rv, "the message is over")
+
+		assert.True(t, circlVerifyMLDSA65Context(t, objectAttribute(t, m, pub, CKA_VALUE),
+			append(bytes.Clone(first), last...), []byte("tls13"), signParts(t, m, session)))
+		require.Equal(t, CKR_OK, m.MessageSignFinal(session))
+	})
+
+	t.Run("in the backend", func(t *testing.T) {
+		m, client := transportWatchingModule(t)
+		defer m.Finalize()
+		session := loginAsNormalUser(t, m)
+		priv, rv := m.CreateObject(session, signableKeyTemplate("backend-failure"))
+		require.Equal(t, CKR_OK, rv)
+		require.Equal(t, CKR_OK, m.MessageSignInit(session, &Mechanism{Type: CKM_RSA_PKCS}, priv))
+
+		client.signError = errors.New("the backend is gone")
+		refuseLastPart(t, m, session, CKR_FUNCTION_FAILED)
+		client.signError = nil
+		signParts(t, m, session)
+		require.Equal(t, CKR_OK, m.MessageSignFinal(session))
+	})
 }
 
 // TestQuantumSign_HedgeChoice starts a signature with each hedge choice, on a
@@ -405,7 +469,7 @@ func TestQuantumSign_AdditionalContext(t *testing.T) {
 		other := []byte("a message changed after the length query")
 		require.Equal(t, CKR_OK, m.SignMessageBegin(session, givenContext("parts")))
 		_, rv = m.SignMessage(session, message, givenContext("other"))
-		assert.Equal(t, CKR_ARGUMENTS_BAD, rv, "a one-part call under another context")
+		assert.Equal(t, CKR_OPERATION_ACTIVE, rv, "a one-part call under another context")
 		signature, rv := m.SignMessageNext(session, other, true)
 		require.Equal(t, CKR_OK, rv)
 		assert.True(t, circlVerifyMLDSA65Context(t, publicKey, other, []byte("parts"), signature))
@@ -554,6 +618,24 @@ func TestQuantumVerify_AdditionalContext(t *testing.T) {
 		require.Equal(t, CKR_OK, m.MessageVerifyInit(session, &Mechanism{Type: CKM_ML_DSA}, pub))
 		assert.Equal(t, CKR_OK, m.VerifyMessage(session, message, signature, givenContext(string(context))))
 		assert.Equal(t, CKR_SIGNATURE_INVALID, m.VerifyMessage(session, message, signature))
+		require.Equal(t, CKR_OK, m.MessageVerifyFinal(session))
+	})
+
+	t.Run("concurrent messages keep their own context", func(t *testing.T) {
+		require.Equal(t, CKR_OK, m.MessageVerifyInit(session, &Mechanism{Type: CKM_ML_DSA}, pub))
+		var group sync.WaitGroup
+		for i := range 8 {
+			named, want := string(context), CKR_OK
+			if i%2 != 0 {
+				named, want = fmt.Sprintf("context %d", i), CKR_SIGNATURE_INVALID
+			}
+			group.Go(func() {
+				for range 10 {
+					assert.Equal(t, want, m.VerifyMessage(session, message, signature, givenContext(named)), named)
+				}
+			})
+		}
+		group.Wait()
 		require.Equal(t, CKR_OK, m.MessageVerifyFinal(session))
 	})
 

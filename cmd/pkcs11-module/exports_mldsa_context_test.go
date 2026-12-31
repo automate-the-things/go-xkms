@@ -539,8 +539,8 @@ func TestMLDSASignMessageNext_ContextIsFixedByFirstPart(t *testing.T) {
 			}
 
 			// A Begin inside the message is refused and leaves it as it is.
-			if rv := messageBeginViaC(C_SignMessageBegin, session, other); rv != module.CKR_ARGUMENTS_BAD {
-				t.Fatalf("C_SignMessageBegin under another context = %s, want CKR_ARGUMENTS_BAD", rv)
+			if rv := messageBeginViaC(C_SignMessageBegin, session, other); rv != module.CKR_OPERATION_ACTIVE {
+				t.Fatalf("C_SignMessageBegin under another context = %s, want CKR_OPERATION_ACTIVE", rv)
 			}
 			if rv := messageBeginViaC(C_SignMessageBegin, session, nil); rv != module.CKR_OPERATION_ACTIVE {
 				t.Fatalf("C_SignMessageBegin inside a message = %s, want CKR_OPERATION_ACTIVE", rv)
@@ -661,8 +661,8 @@ func TestMLDSAVerifyMessageNext_ContextIsFixedByFirstPart(t *testing.T) {
 	if rv := verifyMessageParamViaC(C_VerifyMessageNext, session, param, first, nil); rv != module.CKR_OK {
 		t.Fatalf("C_VerifyMessageNext(first part) = %s, want CKR_OK", rv)
 	}
-	if rv := messageBeginViaC(C_VerifyMessageBegin, session, other); rv != module.CKR_ARGUMENTS_BAD {
-		t.Fatalf("C_VerifyMessageBegin under another context = %s, want CKR_ARGUMENTS_BAD", rv)
+	if rv := messageBeginViaC(C_VerifyMessageBegin, session, other); rv != module.CKR_OPERATION_ACTIVE {
+		t.Fatalf("C_VerifyMessageBegin under another context = %s, want CKR_OPERATION_ACTIVE", rv)
 	}
 	if rv := verifyMessageParamViaC(C_VerifyMessageNext, session, other, last, signature); rv != module.CKR_ARGUMENTS_BAD {
 		t.Fatalf("C_VerifyMessageNext under another context = %s, want CKR_ARGUMENTS_BAD", rv)
