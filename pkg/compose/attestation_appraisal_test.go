@@ -27,6 +27,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/internal/daotestutil"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/releasesigningtest"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
 // The daemon's composition, not a hand-installed Appraiser, serves the
@@ -101,6 +102,25 @@ func TestBuild_AppraiserOffWhenTrustRootStoreFails(t *testing.T) {
 		}
 	}
 	assert.True(t, found, "the appraiser's reason for being off is recorded")
+}
+
+// The composed appraiser enforces the service's signature policies itself, for
+// a caller that holds it without the service in front: policies that cannot be
+// read refuse reference values.
+func TestBuildAttestationAppraiser_ReadsTheServicesSignaturePolicies(t *testing.T) {
+	svc := releasesigningtest.New(t, releasesigningtest.Tenant, releasesigningtest.SignPermission).Service
+	appraiser, err := BuildAttestationAppraiser(daotestutil.NewGuardedMemoryDAOFactory(t), svc, nil)
+	require.NoError(t, err)
+	ctx := releasesigningtest.Context(releasesigningtest.Tenant)
+	signed, err := svc.SignReleaseCoRIM(ctx, releasesigningtest.Request(releasesigningtest.UnsignedCoRIM(t)))
+	require.NoError(t, err)
+	req := &appraisal.PutReferenceValuesRequest{Name: "release", Repository: releasesigningtest.Repository, SignedCoRIM: signed.SignedCoRIM}
+	_, err = appraiser.PutReferenceValues(ctx, releasesigningtest.Tenant, req)
+	require.NoError(t, err)
+
+	svc.SetCryptoPolicyStoreFailed(errors.New("policy store down"))
+	_, err = appraiser.PutReferenceValues(ctx, releasesigningtest.Tenant, req)
+	require.ErrorIs(t, err, xkms.ErrNotConfigured)
 }
 
 // An appraiser the host installed with SetAttestationAppraiser before the

@@ -37,6 +37,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	pkgtpm2 "github.com/jeremyhahn/go-xkms/pkg/tpm2"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
@@ -335,6 +336,37 @@ func TestService_UpdateBranchNeedsSignedReferenceValues(t *testing.T) {
 	assert.NotNil(t, updated.Approvals[0], "the named branch is re-signed")
 	assert.Nil(t, updated.Approvals[1], "the recovery branch stays revoked")
 	require.Error(t, f.sign("acme", key), "the recovery branch's password does not authorize the key")
+}
+
+// TestService_UpdateBranchEnforcesThePoliciesInForce proves every policy given
+// with an update judges the CoRIM's signature, a nil one limits nothing, and a
+// refusal changes neither the branch nor the scope's epoch.
+func TestService_UpdateBranchEnforcesThePoliciesInForce(t *testing.T) {
+	signer := newSigner(t)
+	f := referenceFixture(t, signer)
+	f.createPolicy("acme", "boot")
+	before, err := f.svc.Policy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+	corim := signedReference(t, signer, registeredImage[:])
+	allow := func(name cryptoagility.Name) *cryptoagility.Policy {
+		return &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{Use: cryptoagility.UseReferenceValue, Allowed: []cryptoagility.Name{name}}}}
+	}
+	for _, policies := range [][]*cryptoagility.Policy{
+		{allow("ECDSA-SHA384"), nil},
+		{nil, allow("ECDSA-SHA384")},
+		{allow("ECDSA-SHA256"), allow("ECDSA-SHA384")},
+	} {
+		_, err = f.svc.UpdatePolicy(f.ctx, "acme", "boot", "branch-1", corim, policies...)
+		require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
+		var refused *ReferenceValuesError
+		require.ErrorAs(t, err, &refused)
+	}
+	after, err := f.svc.Policy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+
+	_, err = f.svc.UpdateBranch(f.ctx, "acme", "boot", "branch-1", corim, allow("ECDSA-SHA256"), nil)
+	require.NoError(t, err)
 }
 
 // TestService_ReapproveRefusesARevokedRecoveryBranchOfAPCRPolicy proves no

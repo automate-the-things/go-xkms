@@ -18,8 +18,12 @@ import (
 	"crypto"
 	"errors"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
+	"github.com/jeremyhahn/go-xkms/pkg/scope"
 )
 
 // The per-repository signing-key binding service layer (SPEC
@@ -158,6 +162,18 @@ func (s *XKMSService) SigningPublicKey(ctx context.Context, tenant string, key *
 		return nil, &ErrKeyOperation{Operation: "read repository signing key", KeyID: key.KeyID, Err: err}
 	}
 	return signer.Public(), nil
+}
+
+// SignaturePolicies returns the operator policy and the policy of the named
+// tenant as they apply now, the two an Appraiser composed with
+// appraisal.WithSignaturePolicies(service.SignaturePolicies) judges reference
+// values by. With no policy store configured both are nil and limit nothing;
+// one that cannot be read is an error.
+func (s *XKMSService) SignaturePolicies(ctx context.Context, tenant string) (operator, tenantPolicy *cryptoagility.Policy, err error) {
+	if scope.IsSystem(tenant) {
+		tenant = qrdbsdk.SystemTenantID
+	}
+	return s.enforcedCryptoPoliciesOf(ctx, tenant)
 }
 
 // ResolveSigningKey returns the key that signs one of the caller's tenant's

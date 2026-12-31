@@ -26,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	pkgtpm2 "github.com/jeremyhahn/go-xkms/pkg/tpm2"
 )
 
@@ -51,8 +52,11 @@ import (
 // branch revoked with its policy, is re-approved without one, and an update
 // naming a branch with no pcr condition is refused with ErrNoPCRCondition.
 // A stored record that is not one a create stores is refused with
-// *StoredPolicyError before anything changes.
-func (s *Service) UpdateBranch(ctx context.Context, tenant, name, branch string, corim []byte) (*Policy, error) {
+// *StoredPolicyError before anything changes. policies are the cryptographic
+// agility policies in force, each of which must admit the CoRIM's signature
+// as a reference value, beside those of the configured signer; a nil one
+// limits nothing.
+func (s *Service) UpdateBranch(ctx context.Context, tenant, name, branch string, corim []byte, policies ...*cryptoagility.Policy) (*Policy, error) {
 	if s.referenceSigner == nil {
 		return nil, ErrNoReferenceSigner
 	}
@@ -85,6 +89,16 @@ func (s *Service) UpdateBranch(ctx context.Context, tenant, name, branch string,
 	if err != nil {
 		return nil, &ReferenceValuesError{Op: "verify the signed CoRIM", Err: err}
 	}
+	for _, p := range policies {
+		if p == nil {
+			continue
+		}
+		judged := opts
+		judged.OperatorPolicy, judged.TenantPolicy = p, nil
+		if _, err := refvalue.VerifySigned(corim, judged); err != nil {
+			return nil, &ReferenceValuesError{Op: "judge the signed CoRIM by the policies in force", Err: err}
+		}
+	}
 	values, err := s.predictPCRs(st, c, manifest, baseline)
 	if err != nil {
 		return nil, err
@@ -110,8 +124,8 @@ func (s *Service) UpdateBranch(ctx context.Context, tenant, name, branch string,
 // UpdatePolicy is the signed form of the policy update (docs/SPEC.md names
 // it Service.UpdateBranch): it updates the policy's branch named branch from the signed CoRIM corim,
 // exactly as UpdateBranch does. No form of it captures live PCR values.
-func (s *Service) UpdatePolicy(ctx context.Context, tenant, name, branch string, corim []byte) (*Policy, error) {
-	return s.UpdateBranch(ctx, tenant, name, branch, corim)
+func (s *Service) UpdatePolicy(ctx context.Context, tenant, name, branch string, corim []byte, policies ...*cryptoagility.Policy) (*Policy, error) {
+	return s.UpdateBranch(ctx, tenant, name, branch, corim, policies...)
 }
 
 // ReapprovePolicy re-approves a policy none of whose branches holds a pcr
