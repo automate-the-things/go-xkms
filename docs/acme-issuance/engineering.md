@@ -1578,11 +1578,11 @@ through the device-identity issuer and are logged when CT is enabled.
 **Wiring.** `issuance.New` (`issuance.go:71`) refuses `Config.CT` without
 `Config.Chain` (`ErrInvalidConfig`). `newIssuer`
 (`pkg/acme/server/handlers/service.go:773`) sets both, for the default, the
-device-identity and the x509-svid issuer, only when `Params.CT.Enabled()` (`service.go:776`);
-`newCTPolicy` (`service.go:794`) submits over HTTP through
+device-identity and the x509-svid issuer, only when `Params.CT.Enabled()` (`service.go:789`);
+`newCTPolicy` (`service.go:807`) submits over HTTP through
 `ct.NewHTTPLogSubmitter`, wrapped by `circuitbreaker.WrapLogSubmitter`
 (`pkg/acme/server/circuitbreaker/decorators.go:93`) when `Params.Breakers`
-is set, with `Params.CTBreaker` (`service.go:409`) or the `ct_submitter`
+is set, with `Params.CTBreaker` (`service.go:420`) or the `ct_submitter`
 defaults. An invalid policy fails `NewRestService`. xkmsd
 (`cmd/xkmsd/acme.go:442`) and the standalone `TrustedCA`
 (`pkg/acme/client/trustedca.go:468`) both build `Params.CT` from
