@@ -15,7 +15,9 @@ package appraisal
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -102,11 +104,20 @@ func (w *verifierWorld) reopen(t *testing.T, formats *format.Registry) *Appraise
 func formatsAnchoring(t *testing.T, purposes ...string) *format.Registry {
 	t.Helper()
 	reg := format.NewRegistry()
-	require.NoError(t, reg.Register(format.Entry{
-		Name: "test-tpm", Class: PlatformClassTPM, RootPurposes: purposes,
-		Claims: map[string]claims.Class{"key_origin": claims.ClassVerified},
-	}))
+	require.NoError(t, reg.Register(quoteEntry("test-tpm", purposes...)))
 	return reg
+}
+
+// quoteEntry is a format that carries TPM quotes, which its verifier says of
+// it, anchored in endorsements of purposes.
+func quoteEntry(name format.Name, purposes ...string) format.Entry {
+	return format.Entry{
+		Name: name, Class: PlatformClassTPM, RootPurposes: purposes,
+		Claims: map[string]claims.Class{"key_origin": claims.ClassVerified},
+		Verifier: format.VerifierFunc(func(context.Context, format.Evidence) (*format.Result, error) {
+			return nil, errors.New("the fixture appraises nothing")
+		}),
+	}
 }
 
 // The registry decides when evidence is judged, not only when an endorsement
@@ -186,9 +197,17 @@ func TestAppraiser_NoTPMFormatRefusesEveryQuote(t *testing.T) {
 		_, err := w.app.AppraiseQuote(w.ctx, w.tenant, nil)
 		require.ErrorIs(t, err, ErrNilRequest)
 	})
+	// The launch log is of the TPM class and declares ak-root and ek-root, but
+	// it is a log: it carries no quote, so alone it admits none.
+	t.Run("with the launch log alone", func(t *testing.T) {
+		logOnly := format.NewRegistry()
+		require.NoError(t, logOnly.Register(LaunchLogEntry()))
+		w.app = w.reopen(t, logOnly)
+		refuseTPMClass(t, w, w.quoteRequest(t))
+	})
 	t.Run("a format registered later is used", func(t *testing.T) {
-		require.NoError(t, formats.Register(LaunchLogEntry()))
 		w.app = w.reopen(t, formats)
+		require.NoError(t, formats.Register(quoteEntry("test-tpm", string(EndorsementAKRoot))))
 		assert.True(t, w.appraise(t, w.pcrs, []byte("later"), []byte("later")).Verified)
 	})
 }
@@ -243,7 +262,7 @@ func TestAppraiser_AnotherClassAnchorsNoTPMQuote(t *testing.T) {
 
 		// The TPM format beside it is what anchors the quote.
 		w.app = w.reopen(t, formats)
-		require.NoError(t, formats.Register(LaunchLogEntry()))
+		require.NoError(t, formats.Register(quoteEntry("test-tpm", string(EndorsementAKRoot))))
 		assert.True(t, w.appraise(t, w.pcrs, nonce, nonce).Verified)
 	})
 
@@ -256,7 +275,11 @@ func TestAppraiser_AnotherClassAnchorsNoTPMQuote(t *testing.T) {
 		w.app = w.reopen(t, formats)
 		assert.Empty(t, w.rootClassOf(t, w.quoteRequest(t, pemOf(ek))))
 
+		// Nor does the launch log's ek-root: a log anchors no quote.
 		require.NoError(t, formats.Register(LaunchLogEntry()))
+		assert.Empty(t, w.rootClassOf(t, w.quoteRequest(t, pemOf(ek))))
+
+		require.NoError(t, formats.Register(quoteEntry("test-tpm-ek", string(EndorsementEKRoot))))
 		assert.Equal(t, claims.RootHardwareRooted, w.rootClassOf(t, w.quoteRequest(t, pemOf(ek))))
 	})
 }
@@ -278,7 +301,7 @@ func TestAppraiser_LaunchLogNeedsItsFormat(t *testing.T) {
 	req := launchQuoteRequest(ev, log)
 	req.EventLog = bootLog
 
-	reg := format.NewRegistry()
+	reg := formatsAnchoring(t, string(EndorsementAKRoot))
 	require.NoError(t, reg.Register(LaunchLogEntry()))
 	w.app = w.reopen(t, reg)
 	WithLaunchRegisters(16)(w.app)
