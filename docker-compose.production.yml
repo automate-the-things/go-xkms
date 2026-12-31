@@ -14,8 +14,8 @@ services:
     container_name: xkms-server
     ports:
       - "8443:8443"   # REST
+      - "8443:8443/udp" # HTTP/3, on the REST port
       - "9443:9443"   # gRPC
-      - "8444:8444/udp" # QUIC
       - "9444:9444"   # MCP
     volumes:
       - xkms-data:/var/lib/xkms
@@ -26,10 +26,9 @@ services:
     networks:
       - xkms-net
     healthcheck:
-      # curl -k, matching the image HEALTHCHECK: the listener presents the
-      # certificate the daemon mints from its own CA, which no trust store
-      # knows about, and the Debian runtime has no busybox wget.
-      test: ["CMD", "curl", "-fsSk", "https://localhost:8443/health"]
+      # As the image HEALTHCHECK: the REST port accepts a TCP connection. It
+      # needs no client certificate, and it does not prove the barrier open.
+      test: ["CMD", "bash", "-c", "</dev/tcp/localhost/8443"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -50,6 +49,7 @@ services:
     container_name: xkms-rest
     ports:
       - "8445:8443"
+      - "8445:8443/udp" # HTTP/3
     volumes:
       - xkms-rest-data:/var/lib/xkms
       - ./configs:/etc/xkms:ro
@@ -59,10 +59,9 @@ services:
     networks:
       - xkms-net
     healthcheck:
-      # curl -k, matching the image HEALTHCHECK: the listener presents the
-      # certificate the daemon mints from its own CA, which no trust store
-      # knows about, and the Debian runtime has no busybox wget.
-      test: ["CMD", "curl", "-fsSk", "https://localhost:8443/health"]
+      # As the image HEALTHCHECK: the REST port accepts a TCP connection. It
+      # needs no client certificate, and it does not prove the barrier open.
+      test: ["CMD", "bash", "-c", "</dev/tcp/localhost/8443"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -116,7 +115,8 @@ services:
     image: go-xkms-quic:${VERSION:-latest}
     container_name: xkms-quic
     ports:
-      - "8446:8444/udp"
+      - "8446:8443/udp" # HTTP/3
+      - "8446:8443"     # HTTP/1.1 and HTTP/2
     volumes:
       - xkms-quic-data:/var/lib/xkms
       - ./configs:/etc/xkms:ro
@@ -126,7 +126,7 @@ services:
     networks:
       - xkms-net
     healthcheck:
-      test: ["CMD", "sh", "-c", "netstat -anu | grep 8444 || exit 1"]
+      test: ["CMD", "sh", "-c", "netstat -lnu | grep -q ':8443 ' || exit 1"]
       interval: 30s
       timeout: 5s
       retries: 3
