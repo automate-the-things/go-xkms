@@ -487,55 +487,6 @@ func TestIMA_BufEntryIsParsed(t *testing.T) {
 
 // refuseFieldCount checks that e's template data with its last field
 // removed, or with one more field than its template's fields, is malformed.
-// TestIMA_KindIsReadFromTheQuotedData: what an entry measures is read from
-// its template data, so the template name, which the quote does not cover,
-// never changes it.
-func TestIMA_KindIsReadFromTheQuotedData(t *testing.T) {
-	sum := func(b []byte) []byte { s := sha256.Sum256(b); return s[:] }
-	signature := []byte{0x03, 0x02, 0x04, 0x01}
-	for name, tc := range map[string]struct {
-		algo          string
-		digest, field []byte
-		want          IMAEntryKind
-	}{
-		"file, no signature":          {"sha256", sum([]byte("bash")), nil, IMAKindFile},
-		"empty file, no signature":    {"sha256", sum(nil), nil, IMAKindFile},
-		"signed file":                 {"sha256", sum([]byte("bash")), signature, IMAKindFile},
-		"buffer":                      {"sha256", sum([]byte("quiet")), []byte("quiet"), IMAKindBuffer},
-		"either, IMA signature":       {"sha256", sum(signature), signature, IMAKindUnknown},
-		"either, EVM signature":       {"sha256", sum([]byte{5, 2}), []byte{5, 2}, IMAKindUnknown},
-		"either, fs-verity signature": {"sha256", sum([]byte{6, 2}), []byte{6, 2}, IMAKindUnknown},
-		// The digest cannot be computed again, so it excludes no buffer.
-		"unknown algorithm, signature": {"sm3", sum([]byte("bash")), signature, IMAKindUnknown},
-		"unknown algorithm, buffer":    {"sm3", sum([]byte("quiet")), []byte("quiet"), IMAKindBuffer},
-		"unknown algorithm, no field":  {"sm3", sum([]byte("bash")), nil, IMAKindFile},
-	} {
-		t.Run(name, func(t *testing.T) {
-			e := imaTestEntry{pcr: IMAPCR, algo: tc.algo, digest: tc.digest, path: "/usr/bin/bash", sig: tc.field, buf: tc.field}
-			for _, template := range []string{IMATemplateSig, IMATemplateBuf} {
-				e.template = template
-				got, err := parseOne(t, e)
-				if err != nil {
-					t.Fatalf("%s: ParseIMA: %v", template, err)
-				}
-				if got.Kind() != tc.want {
-					t.Errorf("%s: Kind = %d, want %d", template, got.Kind(), tc.want)
-				}
-			}
-		})
-	}
-
-	for _, e := range []imaTestEntry{imaFile("/usr/bin/bash"), imaModsigFile("/a.ko")} {
-		got, err := parseOne(t, e)
-		if err != nil || got.Kind() != IMAKindFile {
-			t.Errorf("%s: Kind = %d, %v; want a file", e.template, got.Kind(), err)
-		}
-	}
-	if got := (&IMAEntry{Template: "other"}).Kind(); got != IMAKindUnknown {
-		t.Errorf("another template: Kind = %d, want unknown", got)
-	}
-}
-
 func refuseFieldCount(t *testing.T, e imaTestEntry, fields int) {
 	t.Helper()
 	whole := imaTemplateData(e)

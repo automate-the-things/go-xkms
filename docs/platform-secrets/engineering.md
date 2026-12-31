@@ -69,6 +69,10 @@ Every name is stored under the internal key prefix `platform-store/`
 | `SecretTPM2Auth` | `platform/tpm2-auth` | — |
 | `SecretVaultToken` | `platform/vault-token` | `pkg/preseal/store.go:48` |
 
+A cloud seal with `credential_source: preseal` reads
+`platform/<strategy>-credential` from the pre-barrier store; that name has no
+constant.
+
 ## Invariants
 
 - **Sealing belongs to the backend.** `SealedPlatformStore` never encrypts. With
@@ -163,8 +167,9 @@ embedded go-qrdb node's credential service, not here.
   built-in `platform` TPM policy; there is no switch to leave it out. The PCR
   set and bank come from `backends.tpm2` (`tpm2.PlatformPCRSelection`; default
   PCRs 7 and 11, SHA-256).
-- **`awskms`/`gcpkms`/`azurekv`** authenticate with ambient credentials (IAM
-  role, Application Default Credentials, `DefaultAzureCredential`) and
+- **`awskms`/`gcpkms`/`azurekv`** authenticate with the source that
+  `backends.<strategy>.credential_source` names (`platformSealerSource`,
+  `pkg/server/platform_store_cloud.go`) and refuse the start without one. They
   resolve their symmetric wrapping key through `sealKeyAttributesFor`/
   `ensureSealKey` (`seal_strategies.go`, over `seal.EnsureSealKey`, which
   the node seal's cloud-KMS strategy also provisions through), wrapped in `fixedKeyAttrsSealer` since
