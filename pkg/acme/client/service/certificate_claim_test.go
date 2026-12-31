@@ -26,6 +26,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -340,8 +342,6 @@ func TestCertificateManager_LostClaimIsNotARevocation(t *testing.T) {
 	}
 }
 
-// TestCertificateManager_RetriesWithTheRecordedReason: the request that finishes
-// a pending revocation gives the server the reason of the first one.
 // TestCertificateManager_DeployReportsTheRevocationFirst: a certificate that is
 // revoked or may be is reported as that, also when its specification has no
 // deploy section or is gone.
@@ -425,6 +425,153 @@ func TestCertificateManager_LostClaimIsSeenWhenARevocationFails(t *testing.T) {
 			info, err := other.Show(ctx, "web")
 			require.NoError(t, err)
 			assert.True(t, info.revoked)
+		})
+	}
+}
+
+// TestCertificateManager_RetriesWithTheRecordedReason: the request that finishes
+// a pending revocation gives the server the reason of the first one.
+// TestCertificateManager_FailedDiscoveryIsNoRefusal: the server refuses to give a
+// new client its directory. That says nothing about the certificate, so the
+// revocation stays pending and nothing is ordered.
+func TestCertificateManager_FailedDiscoveryIsNoRefusal(t *testing.T) {
+	ctx := context.Background()
+	a := newTestAuthority(t, 24*time.Hour)
+	dir := t.TempDir()
+	_, err := managerOf(t, commandConfig(a, dir)).Request(ctx, "web")
+	require.NoError(t, err)
+	serve := a.Config.Handler
+	a.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/directory" {
+			serve.ServeHTTP(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"type":"urn:ietf:params:acme:error:unauthorized","detail":"refused"}`))
+	})
+
+	revoking := managerOf(t, commandConfig(a, dir))
+	err = revoking.Revoke(ctx, "web", 1)
+	require.Error(t, err)
+	assert.True(t, isRefusal(err), "the answer has the problem type of a refusal")
+	var refused refusedRevocationError
+	require.NotErrorAs(t, err, &refused)
+	info, err := revoking.Show(ctx, "web")
+	require.NoError(t, err)
+	assert.True(t, info.revoked, "the revocation is still pending")
+
+	_, err = managerOf(t, commandConfig(a, dir)).Request(ctx, "web")
+	var pending pendingRevocationError
+	require.ErrorAs(t, err, &pending)
+	assert.Equal(t, int64(1), a.issued.Load(), "nothing is ordered")
+}
+
+// TestCertificateManager_LostClaimIsSeenBeforeTheOrder: another process takes over
+// while the server registers the account. No order is sent.
+func TestCertificateManager_LostClaimIsSeenBeforeTheOrder(t *testing.T) {
+	ctx := context.Background()
+	for name, status := range map[string]int{"registered": 0, "refused": http.StatusForbidden} {
+		t.Run(name, func(t *testing.T) {
+			a := newTestAuthority(t, 24*time.Hour)
+			dir := t.TempDir()
+			late, other := managerOf(t, commandConfig(a, dir)), managerOf(t, commandConfig(a, dir))
+			var orders atomic.Int64
+			var takeOver sync.Once
+			serve := a.Config.Handler
+			a.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/new-order":
+					orders.Add(1)
+				case "/new-account":
+					takeOver.Do(func() {
+						leaseEnds(t, other.config)
+						_, release, err := other.claimDeployment(ctx, "web")
+						if assert.NoError(t, err) {
+							t.Cleanup(release)
+						}
+					})
+					if status != 0 {
+						http.Error(w, "refused", status)
+						return
+					}
+				}
+				serve.ServeHTTP(w, r)
+			})
+
+			_, err := late.Request(ctx, "web")
+			var lost deploymentClaimLostError
+			require.ErrorAs(t, err, &lost)
+			assert.Zero(t, orders.Load(), "no order is sent")
+		})
+	}
+}
+
+// TestCertificateManager_RegistrationOutlivesItsCaller: a request that is given up
+// while the server registers the account returns at once, and the next one uses
+// the same registration. One that failed is tried again.
+func TestCertificateManager_RegistrationOutlivesItsCaller(t *testing.T) {
+	a := newTestAuthority(t, 24*time.Hour)
+	entered, answer := make(chan struct{}), make(chan struct{})
+	var registrations atomic.Int64
+	serve := a.Config.Handler
+	a.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/new-account" {
+			switch registrations.Add(1) {
+			case 1:
+				http.Error(w, "refused", http.StatusForbidden)
+				return
+			case 2:
+				close(entered)
+				<-answer
+			}
+		}
+		serve.ServeHTTP(w, r)
+	})
+	cm := managerOf(t, commandConfig(a, t.TempDir()))
+	_, err := cm.Request(context.Background(), "web")
+	require.Error(t, err)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		<-entered
+		cancel()
+	}()
+	_, err = cm.Request(ctx, "web")
+	require.ErrorIs(t, err, context.Canceled)
+
+	close(answer)
+	_, err = cm.Request(context.Background(), "web")
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), registrations.Load())
+}
+
+// TestCertificateManager_UnfinishedDeploymentChecksItsPaths: the certificate of a
+// deployment that did not finish is due for renewal, and one of its paths is not
+// safe to deploy to. Nothing is ordered.
+func TestCertificateManager_UnfinishedDeploymentChecksItsPaths(t *testing.T) {
+	for name, target := range map[string]func(*DeployConfig) string{
+		"certificate": func(d *DeployConfig) string { return d.CertPath },
+		"key":         func(d *DeployConfig) string { return d.KeyPath },
+	} {
+		t.Run(name, func(t *testing.T) {
+			// The certificate is valid for less than the 30 days before its end
+			// from which on it is renewed.
+			a := newTestAuthority(t, 24*time.Hour)
+			next, _, repaired := failedHook(t, a)
+			require.NoError(t, os.WriteFile(repaired, nil, 0o600))
+			ro := orchestratorOf(t, next())
+			path := target(ro.config.Certificates["web"].Deploy)
+			require.NoError(t, os.Rename(path, path+".kept"))
+			require.NoError(t, os.Symlink(path+".kept", path))
+
+			results := ro.CheckAndRenew(context.Background())
+			require.Len(t, results, 1)
+			var failed ErrDeployFailed
+			require.ErrorAs(t, results[0].Error, &failed)
+			var unsafe unsafeDeployedFileError
+			require.ErrorAs(t, results[0].Error, &unsafe)
+			assert.Equal(t, int64(1), a.issued.Load(), "nothing is ordered")
 		})
 	}
 }
