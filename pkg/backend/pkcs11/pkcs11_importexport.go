@@ -289,10 +289,10 @@ func (b *Backend) ImportKey(ctx context.Context, attrs *types.KeyAttributes, wra
 		return err
 	}
 
-	// Resolve the token slot by configured Slot/TokenLabel. Using slots[0]
-	// directly breaks when more than one token is present in the same
-	// SoftHSM/HSM (the wrong token — hence the wrong PIN — would be selected).
-	slot, err := b.resolveSlot()
+	// Open the session on the token that was probed and holds the wrapping key:
+	// the session pool's. The configured Slot/TokenLabel may name another one
+	// when the pool was injected.
+	slot, err := b.keySlotLocked()
 	if err != nil {
 		return err
 	}
@@ -801,10 +801,10 @@ func (b *Backend) ExportKey(ctx context.Context, attrs *types.KeyAttributes, alg
 		b.p11ctx = p
 	}
 
-	// Resolve the token slot by configured Slot/TokenLabel. Using slots[0]
-	// directly breaks when more than one token is present in the same
-	// SoftHSM/HSM (the wrong token — hence the wrong PIN — would be selected).
-	slot, err := b.resolveSlot()
+	// Open the session on the token that was probed and holds the wrapping key,
+	// as ImportKey does. The configured Slot/TokenLabel may name another one
+	// when the session pool was injected.
+	slot, err := b.keySlotLocked()
 	if err != nil {
 		return nil, err
 	}
