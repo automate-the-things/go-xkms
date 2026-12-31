@@ -129,7 +129,7 @@ func (s *RestService) beginEndorseActivation(
 	challenge *entities.ACMEChallenge,
 	payload []byte,
 	authorizedIdentity, tenantID string,
-	save func(*entities.ACMEAuthorization) error,
+	dao authorizationDAO,
 ) bool {
 	p, err := parseEndorseActivation(payload)
 	if err != nil {
@@ -183,14 +183,15 @@ func (s *RestService) beginEndorseActivation(
 
 	// Bind the CA challenge to this ACME challenge in storage, so only a
 	// completion naming it validates the challenge (from any replica).
-	challenge.EKActivationID = began.ChallengeID
-	challenge.EKActivationExpires = began.ExpiresAt.UTC().Format(time.RFC3339)
-	for i := range authz.Challenges {
-		if authz.Challenges[i].ID == challenge.ID {
-			authz.Challenges[i] = *challenge
+	err = updateChallenge(r.Context(), dao, authz.ID, challenge.ID, func(_ *entities.ACMEAuthorization, stored *entities.ACMEChallenge) error {
+		if !stillPending(stored, challenge) {
+			return errAuthorizationContended
 		}
-	}
-	if err := save(authz); err != nil {
+		stored.EKActivationID = began.ChallengeID
+		stored.EKActivationExpires = began.ExpiresAt.UTC().Format(time.RFC3339)
+		return nil
+	})
+	if err != nil {
 		writeError(w, common.ServerInternal("Failed to record the EK credential activation"))
 		return true
 	}

@@ -29,7 +29,7 @@ import (
 var errAuthorizationStoreDown = errors.New("authorization store down")
 
 // watchedAuthorizations wraps the authorization store: read, when set, runs
-// after every listing, and save, when set, decides each unguarded save.
+// after every listing, and save, when set, decides each write.
 type watchedAuthorizations struct {
 	storage.TenantAwareFactory
 	read func()
@@ -64,6 +64,15 @@ func (d *watchedAuthorizationDAO) Save(ctx context.Context, authz *entities.ACME
 		}
 	}
 	return d.GenericDAO.Save(ctx, authz)
+}
+
+func (d *watchedAuthorizationDAO) CompareAndSwap(ctx context.Context, stored, next *entities.ACMEAuthorization) (bool, error) {
+	if d.watch.save != nil {
+		if err := d.watch.save(next); err != nil {
+			return false, err
+		}
+	}
+	return d.GenericDAO.CompareAndSwap(ctx, stored, next)
 }
 
 // watch puts watchedAuthorizations over the setup's store.
