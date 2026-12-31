@@ -1,0 +1,2 @@
+- **A phone key is judged by the one scheme it signs with.** Sign and Verify ask the `key-service-signature` policy about the key's own scheme, whatever hash and padding the request names or leaves out, and Verify tries no other hash for it. A Sign request whose options do not fit the key is refused before a use is counted (#2587).
+- **An ML-DSA signer's refusal of the algorithm is a validation error.** Sign answered it as an internal error; REST, gRPC and MCP now report it as the caller's, as for a classical key (#2587).
