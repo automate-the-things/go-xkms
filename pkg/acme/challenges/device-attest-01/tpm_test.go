@@ -126,6 +126,13 @@ func (i *aikIssuer) issue(t *testing.T, pub crypto.PublicKey, bend func(*x509.Ce
 // section 8.3.1.
 func validTPMObject(t *testing.T) (*AttestationObject, string) {
 	t.Helper()
+	return tpmObjectWith(t, nil)
+}
+
+// tpmObjectWith is validTPMObject over a device key whose attributes bend
+// changed before the TPM certified it.
+func tpmObjectWith(t *testing.T, bend func(*gotpm.TPMAObject)) (*AttestationObject, string) {
+	t.Helper()
 	aikKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 	deviceKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -151,6 +158,9 @@ func validTPMObject(t *testing.T) (*AttestationObject, string) {
 			X: gotpm.TPM2BECCParameter{Buffer: point[1:33]},
 			Y: gotpm.TPM2BECCParameter{Buffer: point[33:]},
 		}),
+	}
+	if bend != nil {
+		bend(&area.ObjectAttributes)
 	}
 	name, err := gotpm.ObjectName(&area)
 	require.NoError(t, err)

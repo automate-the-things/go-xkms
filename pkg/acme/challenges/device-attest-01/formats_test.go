@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"testing"
 
+	gotpm "github.com/google/go-tpm/tpm2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -228,6 +229,30 @@ func TestFormatVerifier_ReturnsTheClaimsItEstablished(t *testing.T) {
 			"ak_certificate_pem": claims.ClassEndorsed,
 		}, result.Claims)
 	})
+
+	// The certification of a key the TPM did not make, or whose making its
+	// attributes do not prove, verifies: only the origin is not claimed.
+	for name, bend := range map[string]func(*gotpm.TPMAObject){
+		"sensitiveDataOrigin clear": func(a *gotpm.TPMAObject) { a.SensitiveDataOrigin = false },
+		"fixedTPM clear":            func(a *gotpm.TPMAObject) { a.FixedTPM = false },
+		"fixedParent clear":         func(a *gotpm.TPMAObject) { a.FixedParent = false },
+		"an imported key": func(a *gotpm.TPMAObject) {
+			a.SensitiveDataOrigin, a.FixedTPM, a.FixedParent = false, false, false
+		},
+	} {
+		t.Run("tpm, "+name, func(t *testing.T) {
+			object, keyAuth := tpmObjectWith(t, bend)
+			reg, err := NewFormats()
+			require.NoError(t, err)
+			result, err := reg.Verify(context.Background(), format.Evidence{
+				Format: format.Name(FormatTPM),
+				Nonce:  []byte(keyAuth),
+				Body:   &Evidence{Object: object, Verifier: &mockCA{}, KeyAuthorization: keyAuth},
+			})
+			require.NoError(t, err)
+			assert.Equal(t, map[string]claims.Class{"ak_certificate_pem": claims.ClassEndorsed}, result.Claims)
+		})
+	}
 
 	t.Run("a claim the format does not declare is refused", func(t *testing.T) {
 		entry := FormatEntries()[1] // dice
