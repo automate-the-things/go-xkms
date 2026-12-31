@@ -180,9 +180,8 @@ func TestFileAuditLogger_LogWithContextSync(t *testing.T) {
 // TestFileAuditLogger_RapidFlushCycles tests multiple rapid flush cycles
 // to ensure the sync mechanism is robust under stress
 // TestFileAuditLogger_FlushSyncErrorPropagates verifies that Flush() reports
-// a failure to reopen the audit log file for the post-write disk sync,
-// rather than silently succeeding as if the sync had happened. logPath is
-// repointed through a regular file (not a directory) so the reopen fails
+// a failure to open the audit log file for the disk sync, rather than
+// silently succeeding as if the sync had happened. The writer is repointed through a regular file (not a directory) so the open fails
 // deterministically with ENOTDIR — no permission changes required.
 func TestFileAuditLogger_FlushSyncErrorPropagates(t *testing.T) {
 	tmpDir := t.TempDir()
@@ -211,11 +210,15 @@ func TestFileAuditLogger_FlushSyncErrorPropagates(t *testing.T) {
 	// ENOTDIR deterministically.
 	notADir := filepath.Join(tmpDir, "not-a-directory")
 	require.NoError(t, os.WriteFile(notADir, []byte("x"), 0600))
-	fileLogger.logPath = filepath.Join(notADir, "audit.log")
+	fileLogger.mu.Lock()
+	writer, ok := fileLogger.writer.(*rotatingFile)
+	require.True(t, ok, "expected *rotatingFile")
+	writer.rotation.Filename = filepath.Join(notADir, "audit.log")
+	fileLogger.mu.Unlock()
 
 	err = logger.Flush()
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "failed to reopen audit log file for sync")
+	assert.Contains(t, err.Error(), "failed to sync audit log file")
 }
 
 func TestFileAuditLogger_RapidFlushCycles(t *testing.T) {
