@@ -56,8 +56,17 @@
 //
 //	// Provision the listener certificate, once: its common name and a
 //	// subject alternative name are the host of the advertised URL. The CA
-//	// generates the key in its keystore, and Serve finds both there.
+//	// generates the key in its keystore, and Serve finds both there. Serve
+//	// opens the key with the software keystore password of the CA's issuing
+//	// identity, so a CA configured with one protects the key with it.
 //	const host = "acme.example.com"
+//	var password types.Password
+//	if keystores := myCA.IssuingIdentity().Keystores; keystores != nil && keystores.Software != nil {
+//	    password, err = types.NewPasswordFromSecretValue(ctx, keystores.Software.Password)
+//	    if err != nil {
+//	        log.Fatal(err)
+//	    }
+//	}
 //	issued, err := myCA.IssueCertificate(ctx, &ca.CertificateRequest{
 //	    TenantID: "acme", // the tenant the certificate is recorded for
 //	    KeyAttributes: &types.KeyAttributes{
@@ -66,11 +75,15 @@
 //	        StoreType:     types.StoreSoftware,
 //	        KeyAlgorithm:  x509.ECDSA,
 //	        ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()},
+//	        Password:      password,
 //	    },
 //	    Subject: ca.Subject{CommonName: host},
 //	    SANS:    &ca.SubjectAlternativeNames{DNS: []string{host}},
 //	    Valid:   90,
 //	})
+//	if password != nil {
+//	    password.Clear()
+//	}
 //	if err != nil {
 //	    log.Fatal(err)
 //	}
