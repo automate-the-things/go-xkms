@@ -17,6 +17,8 @@ import (
 	"bytes"
 	"context"
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/tls"
@@ -2240,7 +2242,8 @@ func Verify(ctx context.Context, kid string, data, signature []byte, opts *types
 	}
 	// A signature names no key version: every enabled version is tried,
 	// newest first, and the event names the one that verified. Only the
-	// signing version's public key passes the check.
+	// signing version's public key passes the check. An error other than a
+	// signature mismatch ends the call.
 	return gateHelperKeyUse(ctx, kid, keypolicy.OpVerify, helperTrial, func(b Backend, attrs *types.KeyAttributes) error {
 		vopts := *opts
 		return verifyHelperWith(ctx, b, attrs, data, signature, &vopts)
@@ -2296,8 +2299,7 @@ func verifyHelperWith(ctx context.Context, b Backend, attrs *types.KeyAttributes
 	if attrs.KeyAlgorithm == x509.Ed25519 {
 		pureOpts := *opts
 		pureOpts.Hash = crypto.Hash(0)
-		verifier := types.NewVerifier(&pureOpts)
-		return verifier.Verify(pubKey, data, signature)
+		return verifyClassical(pubKey, data, signature, &pureOpts)
 	}
 
 	if opts.Hash == 0 {
@@ -2308,8 +2310,32 @@ func verifyHelperWith(ctx context.Context, b Backend, attrs *types.KeyAttributes
 	hasher.Write(data)
 	digest := hasher.Sum(nil)
 
-	verifier := types.NewVerifier(opts)
-	return verifier.Verify(pubKey, digest, signature)
+	return verifyClassical(pubKey, digest, signature, opts)
+}
+
+// verifyClassical checks an RSA, ECDSA or Ed25519 signature over input (a
+// digest, or an Ed25519 message), then input against the blob record when opts
+// asks for the integrity check. A signature that does not verify is marked
+// backend.ErrSignatureInvalid; a check that did not complete, and a failed
+// integrity check, are not.
+func verifyClassical(pubKey crypto.PublicKey, input, signature []byte, opts *types.VerifyOpts) error {
+	signatureOnly := *opts
+	signatureOnly.IntegrityCheck = false
+	if err := types.NewVerifier(&signatureOnly).Verify(pubKey, input, signature); err != nil {
+		switch pubKey.(type) {
+		case *ecdsa.PublicKey, ed25519.PublicKey:
+			// The verifier has no other error for these keys.
+			return backend.RejectSignature(err)
+		}
+		if errors.Is(err, rsa.ErrVerification) {
+			return backend.RejectSignature(err)
+		}
+		return err
+	}
+	if !opts.IntegrityCheck {
+		return nil
+	}
+	return types.NewVerifier(opts).Verify(pubKey, input, signature)
 }
 
 // mldsaBlobFormat is the store.SignerOpts.DigestFormat of a blob an ML-DSA key

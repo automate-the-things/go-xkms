@@ -41,7 +41,8 @@ const (
 	helperCurrent helperVersions = iota
 	// helperTrial is every enabled version, newest first, until one
 	// succeeds: an authenticated decrypt, whose tag check rejects every
-	// wrong version.
+	// wrong version, or a verification, which goes on to an older version
+	// only after a completed mismatch (backend.ErrSignatureInvalid).
 	helperTrial
 	// helperSingle is the one enabled version, refused with a typed error
 	// when several are enabled: an unauthenticated decrypt, which a wrong
@@ -191,10 +192,19 @@ func gateHelperAttrsUseChecked(ctx context.Context, b Backend, attrs *types.KeyA
 		if err != nil {
 			return "", err
 		}
-		var last error
+		var (
+			last  error
+			tried []uint32
+		)
 		for _, v := range versions {
 			if last = run(b, v.attrs); last == nil {
 				return keyVersionList(v.number), nil
+			}
+			tried = append(tried, v.number)
+			if op == keypolicy.OpVerify && !errors.Is(last, backend.ErrSignatureInvalid) {
+				// The version did not check the signature, or refused to: an
+				// older version's answer must not stand for it.
+				return keyVersionList(tried...), last
 			}
 		}
 		if len(versions) == 1 {
