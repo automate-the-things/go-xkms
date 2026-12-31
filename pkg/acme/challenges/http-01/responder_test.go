@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -404,8 +405,100 @@ func TestResponder_CloseIsBounded(t *testing.T) {
 		t.Fatalf("Close = %v, want a ResponderShutdownError for the deadline", err)
 	}
 	close(r.done)
+	r.shutdownTimeout = time.Minute
 	if err := r.Close(); err != nil {
 		t.Errorf("second Close: %v", err)
+	}
+}
+
+// heldListener is a listener whose Close waits for release and then returns
+// err. Accept reports that the server uses the listener.
+type heldListener struct {
+	net.Listener
+	accepting, release chan struct{}
+	accept             sync.Once
+	closes             atomic.Int32
+	err                error
+}
+
+func (l *heldListener) Accept() (net.Conn, error) {
+	l.accept.Do(func() { close(l.accepting) })
+	return l.Listener.Accept()
+}
+
+func (l *heldListener) Close() error {
+	l.closes.Add(1)
+	<-l.release
+	return errors.Join(l.Listener.Close(), l.err)
+}
+
+// TestResponder_CloseIsBoundedDuringTeardown: a Close gives up after
+// ShutdownTimeout also while the server's own Close is held up. Later calls
+// wait for that one teardown and get its result.
+func TestResponder_CloseIsBoundedDuringTeardown(t *testing.T) {
+	const limit = 30 * time.Second
+	closeErr := errors.New("close failed")
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{{"teardown succeeds", nil}, {"teardown fails", closeErr}} {
+		t.Run(tc.name, func(t *testing.T) {
+			inner, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			listener := &heldListener{
+				Listener: inner, accepting: make(chan struct{}), release: make(chan struct{}), err: tc.err,
+			}
+			release := sync.OnceFunc(func() { close(listener.release) })
+			t.Cleanup(release)
+			r := &Responder{
+				server: &http.Server{ReadHeaderTimeout: time.Second}, listener: listener,
+				shutdownTimeout: 20 * time.Millisecond, done: make(chan struct{}),
+			}
+			go func() {
+				defer close(r.done)
+				_ = r.server.Serve(listener)
+			}()
+			<-listener.accepting
+
+			for i := range 2 {
+				result := make(chan error, 1)
+				go func() { result <- r.Close() }()
+				select {
+				case err := <-result:
+					var shutdownErr ResponderShutdownError
+					if !errors.As(err, &shutdownErr) || !errors.Is(err, context.DeadlineExceeded) {
+						t.Errorf("Close %d = %v, want a ResponderShutdownError for the deadline", i+1, err)
+					}
+				case <-time.After(limit):
+					t.Fatalf("Close %d does not end while the teardown is held", i+1)
+				}
+			}
+
+			r.shutdownTimeout = limit
+			results := make(chan error, 4)
+			for range cap(results) {
+				go func() { results <- r.Close() }()
+			}
+			release()
+			for range cap(results) {
+				if err := <-results; !errors.Is(err, tc.err) {
+					t.Errorf("joined Close = %v, want %v", err, tc.err)
+				}
+			}
+			if err := r.Close(); !errors.Is(err, tc.err) {
+				t.Errorf("Close after the teardown = %v, want %v", err, tc.err)
+			}
+			if n := listener.closes.Load(); n != 1 {
+				t.Errorf("the listener was closed %d times, want once", n)
+			}
+			select {
+			case <-r.closed:
+			default:
+				t.Error("the teardown goroutine still runs")
+			}
+		})
 	}
 }
 
