@@ -79,6 +79,23 @@ func TestCheckTenantAccess_Unauthenticated(t *testing.T) {
 	assert.Equal(t, http.StatusUnauthorized, w.Code)
 }
 
+// TestCheckTenantAccess_UserWithoutIdentity proves an authenticated user whose
+// request carries no canonical identity gets the 401 a request with no user
+// gets, not the missing-tenant answer (#2664).
+func TestCheckTenantAccess_UserWithoutIdentity(t *testing.T) {
+	handlers := NewTenantHandlers(&mockTenantService{}, slog.Default())
+	req := httptest.NewRequest("GET", "/api/v1/tenants/tenant-1", nil)
+
+	noUser := httptest.NewRecorder()
+	assert.False(t, handlers.checkTenantAccess(noUser, req, "get tenant", "tenant-1"))
+
+	ctx := context.WithValue(context.Background(), ContextKeyUser, createAdminUser("tenant-1"))
+	w := httptest.NewRecorder()
+	assert.False(t, handlers.checkTenantAccess(w, req.WithContext(ctx), "get tenant", "tenant-1"))
+	assert.Equal(t, http.StatusUnauthorized, w.Code)
+	assert.Equal(t, noUser.Body.String(), w.Body.String())
+}
+
 func TestUpdateTenant_Unauthorized(t *testing.T) {
 	handlers := NewTenantHandlers(&mockTenantService{}, slog.Default())
 
