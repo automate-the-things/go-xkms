@@ -117,7 +117,7 @@ func TestEvidenceWaiver_RefusedUpdateNeverRenames(t *testing.T) {
 	})
 }
 
-func TestEvidenceWaiver_UnstoredUpdateRestoresTheName(t *testing.T) {
+func TestEvidenceWaiver_UnstoredUpdateChangesNothing(t *testing.T) {
 	errStore := errors.New("test: store is down")
 
 	t.Run("when the settings write fails", func(t *testing.T) {
@@ -150,40 +150,112 @@ func TestEvidenceWaiver_UnstoredUpdateRestoresTheName(t *testing.T) {
 		requireNotStoredRecord(t, w, context.Canceled)
 	})
 
+	t.Run("when the rename fails", func(t *testing.T) {
+		w, names := newRenamingSetup(t, waivePermission)
+		before := w.stored(t).Settings
+		names.errs["Renamed"] = errStore
+
+		require.ErrorContains(t, w.set(true), errStore.Error())
+
+		assert.Equal(t, "Waiver", canonicalName(t, w))
+		assert.Equal(t, "Waiver", w.stored(t).Name)
+		assert.Equal(t, before, w.stored(t).Settings)
+		requireNotStoredRecord(t, w, errStore)
+	})
+
 	t.Run("when the rename fails after it was made", func(t *testing.T) {
 		w, names := newRenamingSetup(t, waivePermission)
 		names.errs["Renamed"], names.applied["Renamed"] = errStore, true
 
 		require.ErrorContains(t, w.set(true), errStore.Error())
 
-		assert.Equal(t, "Waiver", canonicalName(t, w))
+		assert.Equal(t, "Renamed", canonicalName(t, w), "no name is put back")
+		assert.Equal(t, "Renamed", w.stored(t).Name)
+		assert.False(t, waivesEvidence(w.stored(t).Settings))
 		requireNotStoredRecord(t, w, errStore)
 	})
+}
 
-	t.Run("and says when it could not", func(t *testing.T) {
-		w, names := newRenamingSetup(t, waivePermission)
-		errRename := errors.New("test: rename is down")
-		names.errs["Waiver"] = errRename
-		w.service.tenantDAO = &swappingTenants{w.service.tenantDAO, func() error { return errStore }}
-
-		err := w.set(true)
-
-		require.ErrorContains(t, err, errStore.Error())
-		require.ErrorIs(t, err, errRename)
-		require.ErrorContains(t, err, `previous name "Waiver" could not be restored`)
-		assert.Equal(t, "Renamed", canonicalName(t, w))
-	})
-
-	t.Run("but not over a later rename", func(t *testing.T) {
-		w, names := newRenamingSetup(t, waivePermission)
-		w.service.tenantDAO = &swappingTenants{w.service.tenantDAO, func() error {
-			names.tenants[waivedTenant].Name = "Later"
+// The settings a failed rename leaves behind are named in the error, and the
+// audit trail keeps saying that the waiver changed.
+func TestEvidenceWaiver_FailedUndoIsReported(t *testing.T) {
+	errRename, errStore := errors.New("test: rename is down"), errors.New("test: store is down")
+	w, names := newRenamingSetup(t, waivePermission)
+	names.errs["Renamed"] = errRename
+	writes := 0
+	w.service.tenantDAO = &swappingTenants{w.service.tenantDAO, func() error {
+		if writes++; writes > 1 {
 			return errStore
-		}}
+		}
+		return nil
+	}}
 
-		require.Error(t, w.set(true))
+	err := w.set(true)
+
+	require.ErrorContains(t, err, errRename.Error())
+	require.ErrorIs(t, err, errStore)
+	assert.True(t, waivesEvidence(w.stored(t).Settings))
+	assert.Equal(t, []auditRecord{waiverRecord(false, true)}, w.trail.records)
+}
+
+// secondAdmin is a tenant service on which a second administrator acts right
+// after a rename failed.
+type secondAdmin struct {
+	*renamingTenants
+	act func()
+}
+
+func (a *secondAdmin) UpdateTenant(ctx context.Context, id string, patch qrdbsdk.TenantPatch) (*qrdbsdk.ServiceTenantInfo, error) {
+	info, err := a.renamingTenants.UpdateTenant(ctx, id, patch)
+	if act := a.act; err != nil && act != nil {
+		a.act = nil
+		act()
+	}
+	return info, err
+}
+
+// What a second administrator changes between the failure of an update and its
+// undoing stays, also a rename to the name the failed update asked for.
+func TestEvidenceWaiver_UndoKeepsALaterUpdate(t *testing.T) {
+	errRename := errors.New("test: rename is down")
+	setup := func(t *testing.T, act func(*waiverSetup)) *waiverSetup {
+		w, names := newRenamingSetup(t, waivePermission)
+		names.errs["Renamed"] = errRename
+		w.service.SetTenantService(&secondAdmin{names, func() {
+			delete(names.errs, "Renamed")
+			act(w)
+		}})
+		return w
+	}
+	for _, later := range []string{"Later", "Renamed"} {
+		t.Run("rename to "+later, func(t *testing.T) {
+			w := setup(t, func(w *waiverSetup) {
+				_, err := w.service.tenantSvc.UpdateTenant(w.ctx, waivedTenant, qrdbsdk.TenantPatch{Name: later})
+				require.NoError(t, err)
+			})
+
+			require.ErrorContains(t, w.set(true), errRename.Error())
+
+			assert.Equal(t, later, canonicalName(t, w))
+			assert.Equal(t, later, w.stored(t).Name)
+			assert.False(t, waivesEvidence(w.stored(t).Settings))
+			requireNotStoredRecord(t, w, errRename)
+		})
+	}
+	t.Run("settings", func(t *testing.T) {
+		w := setup(t, func(w *waiverSetup) {
+			_, err := w.service.UpdateTenant(w.ctx, waivedTenant, UpdateTenantRequest{
+				Name: "Later", Settings: &TenantSettingsInfo{MaxCertificates: 7},
+			})
+			require.NoError(t, err)
+		})
+
+		require.ErrorIs(t, w.set(true), errTenantUpdateSuperseded)
 
 		assert.Equal(t, "Later", canonicalName(t, w))
+		assert.Equal(t, 7, w.stored(t).Settings.MaxCertificates)
+		assert.True(t, waivesEvidence(w.stored(t).Settings), "the later update kept the setting it read")
+		assert.Equal(t, []auditRecord{waiverRecord(false, true)}, w.trail.records)
 	})
 }
 

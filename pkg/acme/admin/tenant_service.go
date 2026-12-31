@@ -14,6 +14,7 @@
 package admin
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -808,98 +809,155 @@ func (s *TenantAwareAdminService) updateTenantQRDB(ctx context.Context, tenantID
 	if err := waiver.record(ctx); err != nil {
 		return nil, err
 	}
-	info, err := s.applyTenantUpdate(ctx, tenantID, req, waiver)
-	if err != nil {
-		waiver.notStored(ctx, err)
-		if restoreErr := s.restoreTenantName(ctx, tenantID, req.Name, previous.Name); restoreErr != nil {
-			return nil, fmt.Errorf("%w; the tenant's previous name %q could not be restored: %w", err, previous.Name, restoreErr)
-		}
-		return nil, err
-	}
-	return info, nil
+	return s.applyWaiverUpdate(ctx, tenantID, req, previous, waiver)
 }
 
-// tenantNameRestoreTimeout bounds restoreTenantName, which outlives its
-// caller's request.
-const tenantNameRestoreTimeout = 10 * time.Second
+// tenantUpdateUndoTimeout bounds undoTenantUpdate, which outlives its caller's
+// request.
+const tenantUpdateUndoTimeout = 10 * time.Second
 
-// restoreTenantName gives a tenant its previous name back after an update
-// that set applied was not completed, also when the caller hung up meanwhile.
-// A name another request gave the tenant since is left alone.
-func (s *TenantAwareAdminService) restoreTenantName(ctx context.Context, tenantID, applied, previous string) error {
-	if applied == "" || applied == previous {
-		return nil
+// errTenantUpdateSuperseded reports that a tenant's record is no longer as an
+// update wrote it, so the update is not undone over the later one.
+var errTenantUpdateSuperseded = errors.New("admin: the tenant was changed by another request since")
+
+// applyWaiverUpdate makes the writes of an update that names the evidence
+// waiver, whose change is permitted and recorded. The settings go first: their
+// store compares, so they can be undone without touching a later change. The
+// rename has no such compare and goes last, so no name is ever put back.
+func (s *TenantAwareAdminService) applyWaiverUpdate(ctx context.Context, tenantID string, req UpdateTenantRequest, previous *qrdbsdk.ServiceTenantInfo, waiver *evidenceWaiverChange) (*TenantInfo, error) {
+	target := *previous
+	if req.Name != "" {
+		target.Name = req.Name
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tenantNameRestoreTimeout)
-	defer cancel()
-	current, err := s.tenantSvc.GetTenant(ctx, tenantID)
-	if errors.Is(err, qrdbsdk.ErrTenantMissing) {
-		return nil
-	}
+	local, before, err := s.storeTenantUpdate(ctx, &target, req, waiver)
 	if err != nil {
-		return err
+		waiver.notStored(ctx, err)
+		return nil, err
 	}
-	if current.Name != applied {
+	renamed, err := s.renameTenant(ctx, tenantID, req.Name)
+	if err != nil {
+		if undoErr := s.undoTenantUpdate(ctx, tenantID, local, before); undoErr != nil {
+			return nil, fmt.Errorf("%w; the settings of the update were stored and stay: %w", err, undoErr)
+		}
+		waiver.notStored(ctx, err)
+		return nil, err
+	}
+	return s.updatedTenantInfo(tenantID, renamed, local), nil
+}
+
+// undoTenantUpdate puts back the settings before in a tenant's record that is
+// still as an update wrote it, stored, also when the caller hung up meanwhile.
+// The record's name follows the tenant service, which may have made a rename
+// it reported as failed, or another one since.
+func (s *TenantAwareAdminService) undoTenantUpdate(ctx context.Context, tenantID string, stored *entities.Tenant, before *entities.TenantSettings) error {
+	if stored == nil {
 		return nil
 	}
-	_, err = s.tenantSvc.UpdateTenant(ctx, tenantID, qrdbsdk.TenantPatch{Name: previous})
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tenantUpdateUndoTimeout)
+	defer cancel()
+	current, nameErr := s.tenantSvc.GetTenant(ctx, tenantID)
+	_, err := s.updateTenantRecord(ctx, tenantID, nil, func(local *entities.Tenant) error {
+		if !sameTenantUpdate(local, stored) {
+			return errTenantUpdateSuperseded
+		}
+		local.Settings = before
+		if nameErr == nil {
+			local.Name = current.Name
+		}
+		local.UpdatedAt = time.Now()
+		return nil
+	})
 	return err
+}
+
+// sameTenantUpdate reports whether local, read from the store, still carries
+// the settings and the time of the update that wrote stored. The time is
+// compared to the precision every codec keeps.
+func sameTenantUpdate(local, stored *entities.Tenant) bool {
+	if local.UpdatedAt.Sub(stored.UpdatedAt).Abs() >= time.Millisecond {
+		return false
+	}
+	now, nowErr := json.Marshal(local.Settings)
+	then, thenErr := json.Marshal(stored.Settings)
+	return nowErr == nil && thenErr == nil && bytes.Equal(now, then)
 }
 
 // applyTenantUpdate makes the writes of an update whose waiver change, if it
 // has one, is permitted and recorded.
 func (s *TenantAwareAdminService) applyTenantUpdate(ctx context.Context, tenantID string, req UpdateTenantRequest, waiver *evidenceWaiverChange) (*TenantInfo, error) {
-	qt, err := s.tenantSvc.UpdateTenant(ctx, tenantID, qrdbsdk.TenantPatch{Name: req.Name})
+	qt, err := s.renameTenant(ctx, tenantID, req.Name)
 	if err != nil {
-		if errors.Is(err, qrdbsdk.ErrTenantMissing) {
-			return nil, ErrTenantNotFound
-		}
+		return nil, err
+	}
+	local, _, err := s.storeTenantUpdate(ctx, qt, req, waiver)
+	if err != nil {
+		return nil, err
+	}
+	return s.updatedTenantInfo(tenantID, qt, local), nil
+}
+
+// renameTenant gives a tenant its new name; an empty one keeps the name.
+func (s *TenantAwareAdminService) renameTenant(ctx context.Context, tenantID, name string) (*qrdbsdk.ServiceTenantInfo, error) {
+	qt, err := s.tenantSvc.UpdateTenant(ctx, tenantID, qrdbsdk.TenantPatch{Name: name})
+	if errors.Is(err, qrdbsdk.ErrTenantMissing) {
+		return nil, ErrTenantNotFound
+	}
+	if err != nil {
 		return nil, caerrors.StorageFailureError("admin: failed to update tenant: %s", err)
 	}
+	return qt, nil
+}
 
-	info := &TenantInfo{
-		ID:        qt.ID,
-		Name:      qt.Name,
-		Status:    entities.TenantStatusActive,
-		CreatedAt: qt.CreatedAt,
-		UpdatedAt: qt.UpdatedAt,
+// storeTenantUpdate writes qt's name and the requested settings to the
+// tenant's record. It returns the record as written, nil on a service that
+// keeps none, and the settings it held before.
+func (s *TenantAwareAdminService) storeTenantUpdate(ctx context.Context, qt *qrdbsdk.ServiceTenantInfo, req UpdateTenantRequest, waiver *evidenceWaiverChange) (*entities.Tenant, *entities.TenantSettings, error) {
+	if s.tenantDAO == nil {
+		return nil, nil, nil
 	}
-	if s.tenantDAO != nil {
-		// The record is changed only as stored now, so a CA another
-		// replica linked meanwhile is kept.
-		local, err := s.updateTenantRecord(ctx, tenantID, func() *entities.Tenant {
-			return &entities.Tenant{ID: qt.ID, Status: entities.TenantStatusActive, CreatedAt: qt.CreatedAt}
-		}, func(local *entities.Tenant) error {
-			if local.Status == entities.TenantStatusDeleted {
-				return ErrTenantDeleted
-			}
-			if err := waiver.unchanged(local.Settings); err != nil {
-				return err
-			}
-			local.Name = qt.Name
-			if req.Settings != nil {
-				local.Settings = mergeTenantSettings(local.Settings, req.Settings)
-			}
-			local.UpdatedAt = time.Now()
-			return nil
-		})
-		switch {
-		case errors.Is(err, errEvidenceWaiverContended):
-			return nil, errEvidenceWaiverContended
-		case errors.Is(err, ErrTenantDeleted):
-			return nil, ErrTenantDeleted
-		case err != nil:
-			return nil, caerrors.StorageFailureError("admin: failed to update tenant linkage record: %s", err)
-		default:
-			info = tenantEntityToInfo(local)
-			info.CreatedAt = qt.CreatedAt
-			info.UpdatedAt = qt.UpdatedAt
+	var before *entities.TenantSettings
+	// The record is changed only as stored now, so a CA another replica
+	// linked meanwhile is kept.
+	local, err := s.updateTenantRecord(ctx, qt.ID, func() *entities.Tenant {
+		return &entities.Tenant{ID: qt.ID, Status: entities.TenantStatusActive, CreatedAt: qt.CreatedAt}
+	}, func(local *entities.Tenant) error {
+		if local.Status == entities.TenantStatusDeleted {
+			return ErrTenantDeleted
 		}
+		if err := waiver.unchanged(local.Settings); err != nil {
+			return err
+		}
+		before = local.Settings
+		local.Name = qt.Name
+		if req.Settings != nil {
+			local.Settings = mergeTenantSettings(local.Settings, req.Settings)
+		}
+		local.UpdatedAt = time.Now()
+		return nil
+	})
+	switch {
+	case errors.Is(err, errEvidenceWaiverContended):
+		return nil, nil, errEvidenceWaiverContended
+	case errors.Is(err, ErrTenantDeleted):
+		return nil, nil, ErrTenantDeleted
+	case err != nil:
+		return nil, nil, caerrors.StorageFailureError("admin: failed to update tenant linkage record: %s", err)
 	}
-	setTenantStatus(info, qt.Status)
+	return local, before, nil
+}
 
+// updatedTenantInfo describes a tenant after an update; local is its record,
+// nil when the service keeps none.
+func (s *TenantAwareAdminService) updatedTenantInfo(tenantID string, qt *qrdbsdk.ServiceTenantInfo, local *entities.Tenant) *TenantInfo {
+	info := &TenantInfo{ID: qt.ID, Name: qt.Name, Status: entities.TenantStatusActive}
+	if local != nil {
+		info = tenantEntityToInfo(local)
+	}
+	info.CreatedAt = qt.CreatedAt
+	info.UpdatedAt = qt.UpdatedAt
+	setTenantStatus(info, qt.Status)
 	s.logger.Info("tenant updated", slog.String("id", tenantID))
-	return info, nil
+	return info
 }
 
 // UpdateTenantStatus moves a tenant to status through go-qrdb, which owns the
