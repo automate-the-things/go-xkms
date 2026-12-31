@@ -165,6 +165,9 @@ func TestAffectedSelectionFailsToEverything(t *testing.T) {
 		{"nested go.mod unreadable", "sdk/go/go.mod", "modul x\n"},
 		{"nested module gone", "sdk/go/go.mod", ""},
 		{"a package that does not parse", "above/above.go", "package above\n\nimport (\n"},
+		{"an import nothing provides", "above/above.go", "package above\n\nimport _ \"example.com/m/gone\"\n"},
+		{"an import nothing provides, behind a unit tag", "tagged/tagged.go", "//go:build tagged\n\npackage tagged\n\nimport _ \"example.com/m/gone\"\n"},
+		{"an import nothing provides, in the nested module", "sdk/go/apart/apart.go", "package apart\n\nimport _ \"example.com/m/sdk/go/gone\"\n"},
 		{"the container does not start", "scripts/in-toolchain-image.sh", "#!/bin/sh\nexit 1\n"},
 		{"the container prints nothing", "scripts/in-toolchain-image.sh", "#!/bin/sh\nexit 0\n"},
 	} {
