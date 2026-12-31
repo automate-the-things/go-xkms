@@ -599,3 +599,25 @@ func findRSASigner(pool *SessionPool, id []byte) (*pkcs11RSASigner, error) {
 		label:         string(id),
 	}, nil
 }
+
+// exportImportedRSAPublicKey reads the public key of an imported RSA key from
+// its private object, the only one an import creates. A key the token made
+// itself had a public object: without it the pair is damaged, and is refused.
+func exportImportedRSAPublicKey(pool *SessionPool, privHandle pkcs11.ObjectHandle) (*rsa.PublicKey, error) {
+	err := pool.WithSession(func(session pkcs11.SessionHandle) error {
+		attrs, err := pool.Ctx().GetAttributeValue(session, privHandle, []*pkcs11.Attribute{
+			pkcs11.NewAttribute(pkcs11.CKA_LOCAL, nil),
+		})
+		if err != nil {
+			return &errs.Wrapped{Msg: "pkcs11: get the origin of an RSA key without a public key object", Err: err}
+		}
+		if len(attrs) == 0 || len(attrs[0].Value) != 1 || attrs[0].Value[0] != 0 {
+			return &errs.Detail{Err: ErrInvalidKeyAttributes, Detail: "a generated RSA key has no public key object"}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return exportRSAPublicKey(pool, privHandle)
+}

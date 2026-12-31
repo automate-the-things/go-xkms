@@ -1,0 +1,1 @@
+- **An RSA key imported into a PKCS#11 token signs.** `Signer` finds the key by its ID and reads its public key from the private object, which is the only one an import creates. (#4147)

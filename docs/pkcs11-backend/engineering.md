@@ -133,7 +133,7 @@ require `EnableHardwareStorage`.
 | EC key pair generation | `CKM_EC_KEY_PAIR_GEN` | `signer_ecdsa.go:319` |
 | ECDSA sign | `CKM_ECDSA` (raw R‖S, re-encoded to ASN.1 DER) | `signer_ecdsa.go:105` |
 | Ed25519 key pair generation | `CKM_EC_EDWARDS_KEY_PAIR_GEN` (0x1055), `CKA_EC_PARAMS` = OID 1.3.101.112 | `pkcs11.go:1722` |
-| Ed25519 sign | `CKM_EDDSA` (0x1057) over the full message | `pkcs11.go:2556` |
+| Ed25519 sign | `CKM_EDDSA` (0x1057) over the full message | `pkcs11.go:2560` |
 | ML-DSA key pair generation | `CKM_ML_DSA_KEY_PAIR_GEN` | `pkcs11.go:1445` |
 | AES key generation | `CKM_AES_KEY_GEN` | `pkcs11.go:1800` |
 | AES-GCM encrypt/decrypt | `CKM_AES_GCM` | `pkcs11_symmetric.go:438,568` |
