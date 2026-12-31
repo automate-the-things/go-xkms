@@ -19,7 +19,7 @@ run passed it.
 | Changed files, architecture gates, workflow self-tests | `preflight` | Yes | Yes | Yes | Yes | Yes |
 | Workflow self-tests that need PyYAML | `template-harness` | Yes | Yes | Yes | Yes | Yes |
 | Format (`make fmt-check`) | `lint` on a short run, `lint-gates` on the others | Yes | Yes | Yes | Yes | Yes |
-| `make lint`, `make vet`, script tests | `lint` | Yes; lint takes the packages in scope of the change | Yes; lint takes the packages in scope of the change | Yes | Yes | Yes |
+| `make lint`, `make vet`, script tests | `lint` | Yes; lint and vet take the packages in scope of the change | Yes; lint and vet take the packages in scope of the change | Yes | Yes | Yes |
 | `make build`, build tag check | `image` | Yes, unless only docs or `sdk/ts` change | Yes, unless only docs or `sdk/ts` change | Yes | Yes | Yes |
 | Unit tests of the touched packages (`make test-affected`) | `image` | Yes | No; `coverage` has them | No; `coverage` has them | No; `coverage` has them | No; `coverage` has them |
 | Every unit test with `-race`, in shards, with the extra tag lanes and backend stubs | `coverage` | No | Yes | Yes | Yes | Yes |
@@ -32,7 +32,7 @@ run passed it.
 | `sdk/ts` and ACME admin GUI tests (`make test-web`) | `image` on a short run, `coverage` on the others | When `sdk/ts` changes | Yes | Yes | Yes | Yes |
 | Docker integration suites | `integration-images`, `integration` | No | Yes | Yes | Yes | Yes, in `ci.yml` and `nightly.yml` |
 | Raft tag builds and tests | `build-raft` | No | Yes | Yes | Yes | Yes |
-| HSM device node build, enclave provider tests with swtpm | `hsm-device` | No | Yes | Yes | Yes | Yes |
+| HSM device node build, enclave provider tests with swtpm, PKCS#11 loader layout tests | `hsm-device` | No | Yes | Yes | Yes | Yes |
 | PKCS#11 backend on OP-TEE's token, on an emulated machine | `pkcs11-optee` | No | When its files change | When its files change | Yes | Yes |
 | Secret scan of the diff | `gitleaks` | Yes | Yes | Yes | No | No |
 | `govulncheck` | `image` | When a `go.mod` or `go.sum` changes | When a `go.mod` or `go.sum` changes | No | No | Yes, in `scans.yml` |

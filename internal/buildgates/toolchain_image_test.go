@@ -577,6 +577,9 @@ func pushEventProblems(ci, ti, script []byte, dir string) []string {
 		"github.event.before": strings.Repeat("0", 40),
 		"github.sha":          strings.Repeat("1", 40),
 		"github.token":        "token",
+		// go-xkms #3841: the diff step reads the branch a merge group merges
+		// into. A push carries no merge group.
+		"github.event.merge_group.base_ref": "",
 	}
 	with := func(kv ...any) map[string]any {
 		m := maps.Clone(base)
