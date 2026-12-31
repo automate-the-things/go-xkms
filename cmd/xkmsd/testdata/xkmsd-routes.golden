@@ -63,6 +63,7 @@ admin POST /api/v1/tenants/{id}/endorsements perm=acme_endorsements:approve
 admin POST /api/v1/tenants/{id}/intermediate-cas perm=ca:create
 admin POST /api/v1/tenants/{id}/kubernetes/clusters perm=ca:create
 admin POST /api/v1/tenants/{id}/kubernetes/clusters/{cluster}/rotate perm=ca:update
+admin POST /api/v1/tenants/{id}/kubernetes/clusters/{cluster}/sweep perm=ca:update
 admin POST /api/v1/tenants/{id}/roles perm=roles:create
 admin POST /api/v1/tenants/{id}/root-ca perm=ca:create
 admin POST /api/v1/tenants/{id}/users perm=users:create
