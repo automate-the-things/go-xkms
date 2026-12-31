@@ -127,6 +127,16 @@ func (s *fixedSigner) SignsPKCS1v15() bool { return s.hash != 0 }
 
 func (s *fixedSigner) SignsPKCS1v15With(hash crypto.Hash) bool { return s.hash == hash }
 
+// fixedPSSSigner is an RSA handle whose backend signs RSA-PSS with one hash
+// only, and says so.
+type fixedPSSSigner struct{ fixedSigner }
+
+func (s *fixedPSSSigner) SignsPKCS1v15() bool { return false }
+
+func (s *fixedPSSSigner) SignsPKCS1v15With(crypto.Hash) bool { return false }
+
+func (s *fixedPSSSigner) SignsPSSWith(hash crypto.Hash) bool { return s.hash == hash }
+
 // pssSigner signs RSA-PSS whatever it is asked for, and does not say so.
 type pssSigner struct{ *rsa.PrivateKey }
 
@@ -289,6 +299,7 @@ func TestNewSigner_Refuses(t *testing.T) {
 	p256, rsaKey := newECDSAKey(t, elliptic.P256()), newRSAKey(t)
 	fixedPSS := &fixedSigner{countingSigner: countingSigner{Signer: rsaKey}}
 	fixedSHA512 := &fixedSigner{countingSigner: countingSigner{Signer: rsaKey}, hash: crypto.SHA512}
+	fixedPSS512 := &fixedPSSSigner{fixedSigner{countingSigner: countingSigner{Signer: rsaKey}, hash: crypto.SHA512}}
 
 	tests := map[string]struct {
 		handle crypto.Signer
@@ -305,6 +316,8 @@ func TestNewSigner_Refuses(t *testing.T) {
 		"backend fixes PSS":    {fixedPSS, signOptions(nameRS256), ErrAlgorithm},
 		"backend fixes a hash": {fixedSHA512, signOptions(nameRS256), ErrAlgorithm},
 		"backend fixes PKCS1":  {fixedSHA512, signOptions(namePS512), ErrAlgorithm},
+		"backend's PSS hash":   {fixedPSS512, signOptions(namePS256), ErrAlgorithm},
+		"PSS hash, PKCS1":      {fixedPSS512, signOptions(nameRS512), ErrAlgorithm},
 		"no use":               {p256, SignOptions{Algorithm: nameES256}, cryptoagility.ErrNoAllowedAlgorithm},
 		"outside the operator policy": {p256, SignOptions{Algorithm: nameES256, Use: cryptoagility.UseSignedDocument,
 			Operator: documentPolicy(cryptoagility.UsePolicy{Allowed: []cryptoagility.Name{nameES384}})}, cryptoagility.ErrNoAllowedAlgorithm},
@@ -320,13 +333,15 @@ func TestNewSigner_Refuses(t *testing.T) {
 			assert.Nil(t, signer)
 		})
 	}
-	assert.Zero(t, fixedPSS.uses+fixedSHA512.uses, "a refused handle does not sign")
+	assert.Zero(t, fixedPSS.uses+fixedSHA512.uses+fixedPSS512.uses, "a refused handle does not sign")
 
-	signer, err := NewSigner(fixedSHA512, signOptions(nameRS512))
-	require.NoError(t, err, "the hash the backend fixes is the algorithm's")
-	env, err := signer.SignStatement(testStatement())
-	require.NoError(t, err)
-	require.NoError(t, verify(env, rsaKey.Public()))
+	for name, handle := range map[cryptoagility.Name]crypto.Signer{nameRS512: fixedSHA512, namePS512: fixedPSS512} {
+		signer, err := NewSigner(handle, signOptions(name))
+		require.NoError(t, err, "the hash the backend fixes is the algorithm's")
+		env, err := signer.SignStatement(testStatement())
+		require.NoError(t, err)
+		require.NoError(t, verify(env, rsaKey.Public()))
+	}
 }
 
 // TestMalformedKey checks that signing and verification refuse a public key
