@@ -151,10 +151,7 @@ func (t *keyTransport) exports() bool {
 // backend does not know is left to the caller to refuse.
 func (t *keyTransport) checkImport(attrs *types.KeyAttributes, algorithm backend.WrappingAlgorithm) error {
 	if t.rsaPrivateOnly && isNonRSAPrivateKey(attrs) {
-		return &errs.Detail{
-			Err:    backend.ErrOperationNotSupported,
-			Detail: "this token unwraps only RSA private keys and secret keys",
-		}
+		return unsupportedImport("this token unwraps only RSA private keys and secret keys")
 	}
 
 	supported := true
@@ -167,12 +164,18 @@ func (t *keyTransport) checkImport(attrs *types.KeyAttributes, algorithm backend
 		supported = t.oneStep || t.twoSteps
 	}
 	if !supported {
-		return &errs.Detail{
-			Err:    backend.ErrOperationNotSupported,
-			Detail: "the token has no mechanism to unwrap a key wrapped with " + algorithm.String(),
-		}
+		return unsupportedImport("the token has no mechanism to unwrap a key wrapped with " + algorithm.String())
 	}
 	return nil
+}
+
+// unsupportedImport refuses an import for the reason in detail. The error
+// matches both sentinels, as the refusal of an export does.
+func unsupportedImport(detail string) error {
+	return &errs.Detail{
+		Err:    &errs.Joined{Lead: backend.ErrOperationNotSupported, Cause: backend.ErrImportNotSupported},
+		Detail: detail,
+	}
 }
 
 // isNonRSAPrivateKey reports whether attrs describe a private key other than an

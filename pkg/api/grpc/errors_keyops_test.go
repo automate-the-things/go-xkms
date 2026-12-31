@@ -235,3 +235,25 @@ func TestMapKeyOpError_CallerNonceNotSupported(t *testing.T) {
 		t.Fatalf("code = %v, want InvalidArgument", got)
 	}
 }
+
+// TestMapErrors_ImportNotSupportedByToken proves the refusal of an import by
+// the PKCS#11 backend, which matches two sentinels, maps to Unimplemented in
+// both mappers, and behind the service's wrapper.
+func TestMapErrors_ImportNotSupportedByToken(t *testing.T) {
+	refusal := &errs.Detail{
+		Err:    &errs.Joined{Lead: backend.ErrOperationNotSupported, Cause: backend.ErrImportNotSupported},
+		Detail: "this token unwraps only RSA private keys and secret keys",
+	}
+	wrapped := &xkms.ErrOperationWrap{Sentinel: xkms.ErrOperationFailed, Err: refusal}
+	for name, err := range map[string]error{
+		"key operation":         mapKeyOpError(context.Background(), nil, refusal),
+		"wrapped key operation": mapKeyOpError(context.Background(), nil, wrapped),
+		"import and export":     mapImportExportError("import key", refusal),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := status.Code(err); got != codes.Unimplemented {
+				t.Errorf("code = %v, want %v", got, codes.Unimplemented)
+			}
+		})
+	}
+}
