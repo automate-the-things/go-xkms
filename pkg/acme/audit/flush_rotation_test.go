@@ -93,16 +93,7 @@ func TestFlush_EndsOnAClosedBuffer(t *testing.T) {
 	logger.closed.Store(false)
 	t.Cleanup(func() { logger.closed.Store(true) })
 
-	done := make(chan error, 1)
-	go func() { done <- logger.Flush() }()
-	select {
-	case err := <-done:
-		require.NoError(t, err)
-	case <-time.After(10 * time.Second):
-		// Stop the writes before the directory is removed.
-		logger.mu.Lock()
-		t.Fatal("Flush does not end on a closed buffer")
-	}
+	requireEnds(t, logger, func() { assert.NoError(t, logger.Flush()) })
 	assertNoNullRecord(t, path, 1)
 }
 
@@ -122,8 +113,25 @@ func TestFlush_AgainstClose(t *testing.T) {
 			})
 		}
 		ended.Go(func() { assert.NoError(t, logger.Close()) })
-		ended.Wait()
+		requireEnds(t, logger, ended.Wait)
 		assertNoNullRecord(t, path, records)
+	}
+}
+
+// requireEnds fails the test when wait does not end. It then keeps the logger's
+// lock, so a flush without end writes no more.
+func requireEnds(t *testing.T, logger *FileAuditLogger, wait func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		wait()
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		logger.mu.Lock()
+		t.Fatal("Flush does not end on a closed buffer")
 	}
 }
 
