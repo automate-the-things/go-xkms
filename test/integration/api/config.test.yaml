@@ -44,6 +44,8 @@ tls:
 auth:
   enabled: true
   type: "composite"
+  # The transparency-log verbs refuse every caller on a server without an enabled authorizer.
+  enable_rbac: true
   audit:
     enabled: true
     path: /var/run/xkms/key-use-audit.ndjson
