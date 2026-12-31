@@ -30,7 +30,13 @@ func ListsUse(use Use, operator, tenant *Policy) bool {
 // policy that lists it does not permit the name, retired names included.
 // A name the use does not know, the empty name too, is outside every
 // policy that lists the use.
+//
+// A name that is no key exchange is refused for the IPsec key exchange
+// also when neither policy lists that use.
 func Permit(use Use, name Name, operator, tenant *Policy) error {
+	if err := checkExchangeName(use, name); err != nil {
+		return err
+	}
 	for _, p := range []*Policy{operator, tenant} {
 		up := p.forUse(use)
 		if up == nil {
@@ -49,8 +55,13 @@ func Permit(use Use, name Name, operator, tenant *Policy) error {
 // §6). A name a policy retires verifies until that retirement's
 // VerifyUntil, then fails with ErrAlgorithmRetired; a retirement with no
 // date stops verification with use. Any other name must be one the
-// policy permits, else ErrNoAllowedAlgorithm.
+// policy permits, else ErrNoAllowedAlgorithm. The name of an IPsec key
+// exchange is checked first, as Permit does: a retirement that still
+// verifies admits no name that is no key exchange.
 func PermitVerify(use Use, name Name, operator, tenant *Policy, now time.Time) error {
+	if err := checkExchangeName(use, name); err != nil {
+		return err
+	}
 	for _, p := range []*Policy{operator, tenant} {
 		up := p.forUse(use)
 		if up == nil {
@@ -72,9 +83,10 @@ func PermitVerify(use Use, name Name, operator, tenant *Policy, now time.Time) e
 
 // PermitAny checks a key's creation: the key is refused with
 // ErrNoAllowedAlgorithm when a policy lists the use and Permit refuses
-// every name the key could be used with.
+// every name the key could be used with. A key for the IPsec key exchange
+// needs a name that is a key exchange also when neither policy lists the use.
 func PermitAny(use Use, names []Name, operator, tenant *Policy) error {
-	if !ListsUse(use, operator, tenant) {
+	if use != UseIPsecKeyExchange && !ListsUse(use, operator, tenant) {
 		return nil
 	}
 	for _, n := range names {
@@ -83,6 +95,19 @@ func PermitAny(use Use, names []Name, operator, tenant *Policy) error {
 		}
 	}
 	return fmt.Errorf("%w: %s: no name of the key is inside the policy", ErrNoAllowedAlgorithm, use)
+}
+
+// checkExchangeName refuses, with ErrNoAllowedAlgorithm and
+// ErrUnknownAlgorithm, a name that is no key exchange for
+// UseIPsecKeyExchange. Every other use passes.
+func checkExchangeName(use Use, name Name) error {
+	if use != UseIPsecKeyExchange {
+		return nil
+	}
+	if _, err := use.KindOf(name); err != nil {
+		return fmt.Errorf("%w: %s: %w", ErrNoAllowedAlgorithm, use, err)
+	}
+	return nil
 }
 
 // retirement returns the use policy's retirement of a name.

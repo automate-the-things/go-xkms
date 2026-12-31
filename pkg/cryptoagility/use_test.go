@@ -408,6 +408,33 @@ func TestIPsecKeyExchange_RefusesOtherNamesEverywhere(t *testing.T) {
 	}
 }
 
+// TestIPsecKeyExchange_RefusesOtherNamesWithoutAListedUse: the name is
+// checked before the answers that need no name, the one of a use neither
+// policy lists and the one of a retirement that still verifies.
+func TestIPsecKeyExchange_RefusesOtherNamesWithoutAListedUse(t *testing.T) {
+	now := time.Now()
+	other := &Policy{Uses: []UsePolicy{{Use: UseReferenceValue, MinStrength: 112}}}
+	for _, n := range []Name{"RSA", "ECDSA", "Ed25519", "ML-DSA-65"} {
+		retired := &Policy{Uses: []UsePolicy{{Use: UseIPsecKeyExchange, Retired: []Retirement{{Name: n, VerifyUntil: now.Add(time.Hour)}}}}}
+		for what, op := range map[string]*Policy{"no policy": nil, "another use": other, "retired, still verifies": retired} {
+			for call, err := range map[string]error{
+				"Permit":       Permit(UseIPsecKeyExchange, n, op, nil),
+				"PermitVerify": PermitVerify(UseIPsecKeyExchange, n, op, nil, now),
+				"PermitAny":    PermitAny(UseIPsecKeyExchange, []Name{n}, op, nil),
+			} {
+				if !errors.Is(err, ErrNoAllowedAlgorithm) {
+					t.Errorf("%s: %s(%s) err = %v, want ErrNoAllowedAlgorithm", what, call, n, err)
+				}
+			}
+		}
+	}
+	if err := errors.Join(Permit(UseIPsecKeyExchange, "P-384", nil, nil),
+		PermitVerify(UseIPsecKeyExchange, "P-384+ML-KEM-768", nil, nil, now),
+		PermitAny(UseIPsecKeyExchange, []Name{"RSA", "P-384"}, nil, nil)); err != nil {
+		t.Errorf("a key exchange without a policy: %v", err)
+	}
+}
+
 func TestSignerCapabilities_ChooseAndKeyless(t *testing.T) {
 	rsaKey := &Key{Algorithm: Name(types.AlgorithmRSA), Bits: 3072}
 	pss := Name(types.SigSHA256WithRSAPSS)
