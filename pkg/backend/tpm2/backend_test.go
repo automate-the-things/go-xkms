@@ -584,6 +584,16 @@ func TestBackend_DoubleClose(t *testing.T) {
 	}
 }
 
+func TestNewBackend_NilConfig(t *testing.T) {
+	b, err := NewBackend(nil)
+	if b != nil {
+		t.Error("Expected no backend for nil config")
+	}
+	if !errors.Is(err, ErrInvalidConfig) {
+		t.Errorf("Expected ErrInvalidConfig, got %v", err)
+	}
+}
+
 func TestNewBackendWithTPM_NilConfig(t *testing.T) {
 	_, err := NewBackendWithTPM(nil)
 	if err == nil {
