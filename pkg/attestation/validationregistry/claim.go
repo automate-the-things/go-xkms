@@ -16,6 +16,7 @@ package validationregistry
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
@@ -82,6 +83,9 @@ type Records interface {
 // Check compares a measured tie with the tested versions of the record it
 // looked up, and refuses one they no longer list (ErrNotTested): the record may
 // have changed since MeasuredTie made the tie. An endorsed tie is not compared.
+//
+// The record is a copy: the caller may change it, its tested versions
+// included, without changing what records holds.
 func Check(ctx context.Context, records Records, claim Claim) (Record, error) {
 	if blank(claim.CertificateNumber) {
 		return Record{}, ErrNoCertificateNumber
@@ -111,5 +115,6 @@ func Check(ctx context.Context, records Records, claim Claim) (Record, error) {
 	if err := claim.Tie.testedBy(rec); err != nil {
 		return Record{}, err
 	}
+	rec.TestedVersions = slices.Clone(rec.TestedVersions)
 	return rec, nil
 }
