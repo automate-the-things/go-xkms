@@ -17,14 +17,23 @@ as it is; the host name, the paths and the key backend are what you change.
 Every file also turns metrics on, on port 9090 TCP. The Unix socket is
 `/var/run/xkms/xkms.sock`.
 
+**The metrics port is not TLS.** It is plain HTTP on `server.host`, with no login
+and no client certificate. With `server.host: 0.0.0.0`, which every file here but
+`config-default.yaml` sets, anyone who reaches port 9090 of the host can read the
+metrics. Let only your Prometheus server through the firewall, or set
+`metrics.enabled: false`. The Docker commands below do not publish the port.
+
 HTTP/3 has no port of its own: it is served over UDP on `server.rest_port`,
 beside HTTP/1.1 and HTTP/2 over TCP. `rest.http3: false` turns it off.
 
 ## First Start
 
 Every file has an encrypted data store behind a passphrase barrier, and every
-listener is TLS. So the first start has five steps, in this order. The commands
-use `config-server.yaml`; `config-rest.yaml` and `config-quic.yaml` are the same.
+listener but the metrics port is TLS. So the first start has five steps, in this
+order. The commands use `config-server.yaml`; `config-rest.yaml` and
+`config-quic.yaml` are the same. The other files open no REST port: follow
+[Without REST](#without-rest). In a container follow [With Docker](#with-docker)
+or [With Docker Compose](#with-docker-compose).
 
 1. **Copy the file and create the directories.** The daemon's user must be able
    to write `/var/lib/xkms` and, for a file that opens the Unix socket,
@@ -41,10 +50,13 @@ use `config-server.yaml`; `config-rest.yaml` and `config-quic.yaml` are the same
 
 2. **Initialize.** This creates the barrier and the first administrator. The
    value of `XKMS_SO_PIN` becomes the barrier passphrase: keep it, because
-   every later start needs it.
+   every later start needs it. Type it after the first command:
 
    ```bash
    read -rs XKMS_SO_PIN && export XKMS_SO_PIN
+   ```
+
+   ```bash
    xkmsd init --config /etc/xkms/config.yaml --data-dir /var/lib/xkms
    ```
 
@@ -59,9 +71,14 @@ use `config-server.yaml`; `config-rest.yaml` and `config-quic.yaml` are the same
    xkmsd --config /etc/xkms/config.yaml
    ```
 
-4. **Unseal it**, from a second shell that has `XKMS_SO_PIN`. The passphrase is
-   sent as base64. A sealed node serves a self-signed certificate, so the client
-   trusts that one file. The answer is `204`.
+4. **Unseal it**, from a second shell. Give that shell the passphrase first:
+
+   ```bash
+   read -rs XKMS_SO_PIN && export XKMS_SO_PIN
+   ```
+
+   The passphrase is sent as base64. A sealed node serves a self-signed
+   certificate, so the client trusts that one file. The answer is `204`.
 
    ```bash
    D=/var/lib/xkms
@@ -77,6 +94,7 @@ use `config-server.yaml`; `config-rest.yaml` and `config-quic.yaml` are the same
    seconds to finish its first start.
 
    ```bash
+   D=/var/lib/xkms
    curl --cacert $D/metadata/unified-tls/ca-bundle.pem \
      --cert $D/admin-cert.pem --key $D/admin-key.pem \
      https://localhost:8443/health
@@ -91,19 +109,61 @@ restart. For a start without an operator use a hardware strategy
 ### Without REST
 
 `config-default.yaml`, `config-grpc.yaml` and `config-mcp.yaml` open no REST
-port. Unseal those with go-qrdb's CLI, `qrdb`, in step 4:
+port. go-qrdb's CLI, `qrdb`, unseals them. The commands use
+`config-default.yaml`.
 
-```bash
-qrdb barrier unseal --passphrase "$XKMS_SO_PIN" \
-  --transport unix --server /var/run/xkms/xkms.sock \
-  --ca-file $D/metadata/unified-tls/cert.pem \
-  --cert-file $D/admin-cert.pem --key-file $D/admin-key.pem
-```
+1. Copy the file and create the directories:
 
-For gRPC use `--transport grpc --server localhost:9443`, for MCP
-`--transport mcp --server https://localhost:9444/mcp`. `qrdb barrier status`
-with the same flags and `ca-bundle.pem` as `--ca-file` shows `Sealed: false`
-afterwards.
+   ```bash
+   sudo mkdir -p /etc/xkms /var/lib/xkms /var/run/xkms
+   sudo chown "$USER" /var/lib/xkms /var/run/xkms
+   sudo cp examples/config/config-default.yaml /etc/xkms/config.yaml
+   ```
+
+2. Choose the barrier passphrase, type it after the first command, and
+   initialize:
+
+   ```bash
+   read -rs XKMS_SO_PIN && export XKMS_SO_PIN
+   ```
+
+   ```bash
+   xkmsd init --config /etc/xkms/config.yaml --data-dir /var/lib/xkms
+   ```
+
+3. Start the daemon:
+
+   ```bash
+   xkmsd --config /etc/xkms/config.yaml
+   ```
+
+4. Unseal it from a second shell. Give that shell the passphrase first:
+
+   ```bash
+   read -rs XKMS_SO_PIN && export XKMS_SO_PIN
+   ```
+
+   ```bash
+   D=/var/lib/xkms
+   qrdb barrier unseal --passphrase "$XKMS_SO_PIN" \
+     --transport unix --server /var/run/xkms/xkms.sock \
+     --ca-file $D/metadata/unified-tls/cert.pem \
+     --cert-file $D/admin-cert.pem --key-file $D/admin-key.pem
+   ```
+
+5. Check it after a few seconds. The answer says `Sealed: false`:
+
+   ```bash
+   D=/var/lib/xkms
+   qrdb barrier status \
+     --transport unix --server /var/run/xkms/xkms.sock \
+     --ca-file $D/metadata/unified-tls/ca-bundle.pem \
+     --cert-file $D/admin-cert.pem --key-file $D/admin-key.pem
+   ```
+
+In steps 4 and 5 use `--transport grpc --server localhost:9443` for
+`config-grpc.yaml`, and `--transport mcp --server https://localhost:9444/mcp` for
+`config-mcp.yaml`.
 
 ### The sealed window
 
@@ -125,10 +185,14 @@ management network, or set `server.host: 127.0.0.1` and remove the line.
    cp examples/config/config-server.yaml configs/config.yaml
    ```
 
-2. Initialize, once, into the data volume:
+2. Initialize, once, into the data volume. The value of `XKMS_SO_PIN` becomes
+   the barrier passphrase; type it after the first command:
 
    ```bash
    read -rs XKMS_SO_PIN && export XKMS_SO_PIN
+   ```
+
+   ```bash
    docker run --rm -e XKMS_SO_PIN \
      -v "$PWD/configs:/etc/xkms:ro" -v xkms-data:/var/lib/xkms \
      go-xkms-server:latest \
@@ -146,19 +210,26 @@ management network, or set `server.host: 127.0.0.1` and remove the line.
      go-xkms-server:latest
    ```
 
-4. Copy the client files out of the container and unseal as in step 4 of the
-   first start:
+4. Unseal it from the same shell, with the client files of the container. The
+   answer is `204`:
 
    ```bash
-   D=$(mktemp -d) && mkdir "$D/metadata"
+   D=$(mktemp -d)
    docker cp xkms-server:/var/lib/xkms/admin-cert.pem "$D"
    docker cp xkms-server:/var/lib/xkms/admin-key.pem "$D"
-   docker cp xkms-server:/var/lib/xkms/metadata/unified-tls "$D/metadata"
+   docker cp xkms-server:/var/lib/xkms/metadata/unified-tls/cert.pem "$D"
+   printf '{"secret":"%s"}' "$(printf %s "$XKMS_SO_PIN" | base64 -w0)" |
+     curl --cacert "$D/cert.pem" \
+       --cert "$D/admin-cert.pem" --key "$D/admin-key.pem" \
+       -H 'Content-Type: application/json' -d @- \
+       https://localhost:8443/v1/barrier/unseal
+   rm -rf "${D:?}"
    ```
 
-   Run the last command again after the unseal: `unified-tls/ca-bundle.pem`
-   exists only then. The directory holds private keys: delete it when you are
-   done.
+   The last command deletes the copy of the administrator's private key.
+
+5. Check that it is ready, after a few seconds, with the
+   [readiness command](#container-health).
 
 The other images are `go-xkms-rest`, `go-xkms-grpc`, `go-xkms-quic` and
 `go-xkms-mcp` (`make docker-build-rest` and so on). They hold the same daemon:
@@ -168,17 +239,20 @@ the configuration file decides what is opened.
 
 `docker-compose.production.yml` runs the images that the Make targets build.
 
-1. Copy the config to the name the image reads, `/etc/xkms/config.yaml`:
+1. Copy the config to the name the image reads, `/etc/xkms/config.yaml`, with
+   the Unix socket turned off: the compose file mounts no directory for it.
    ```bash
-   cp examples/config/config-server.yaml configs/config.yaml
+   sed 's/^  unix: true/  unix: false/' \
+     examples/config/config-server.yaml > configs/config.yaml
    ```
 
-   Set `protocols.unix: false` in the copy: the compose file mounts no
-   directory for the Unix socket.
-
-2. Initialize, once, into the data volume:
+2. Initialize, once, into the data volume. The value of `XKMS_SO_PIN` becomes
+   the barrier passphrase; type it after the first command:
    ```bash
    read -rs XKMS_SO_PIN && export XKMS_SO_PIN
+   ```
+
+   ```bash
    docker compose -f docker-compose.production.yml run --rm -e XKMS_SO_PIN \
      xkms-server init --config /etc/xkms/config.yaml --data-dir /var/lib/xkms
    ```
@@ -189,8 +263,44 @@ the configuration file decides what is opened.
    docker compose -f docker-compose.production.yml up -d
    ```
 
-4. Unseal the server as in step 4 of [With Docker](#with-docker). The container
-   has the same name, `xkms-server`.
+4. Unseal it from the same shell, with the client files of the container. The
+   answer is `204`:
+   ```bash
+   D=$(mktemp -d)
+   docker cp xkms-server:/var/lib/xkms/admin-cert.pem "$D"
+   docker cp xkms-server:/var/lib/xkms/admin-key.pem "$D"
+   docker cp xkms-server:/var/lib/xkms/metadata/unified-tls/cert.pem "$D"
+   printf '{"secret":"%s"}' "$(printf %s "$XKMS_SO_PIN" | base64 -w0)" |
+     curl --cacert "$D/cert.pem" \
+       --cert "$D/admin-cert.pem" --key "$D/admin-key.pem" \
+       -H 'Content-Type: application/json' -d @- \
+       https://localhost:8443/v1/barrier/unseal
+   rm -rf "${D:?}"
+   ```
+
+5. Check that it is ready, after a few seconds, with the
+   [readiness command](#container-health).
+
+### Container health
+
+The health check of each image and compose service needs no credential. It proves
+that the port of the image's protocol is open. It does **not** prove that the
+barrier is open: a container that waits for the passphrase is `healthy` too. The
+images hold no client certificate for the check, and an administrator's key does
+not belong in one.
+
+This command proves that a server with REST is ready. It runs in the container
+and uses the administrator certificate that `init` wrote to the data volume:
+
+```bash
+docker exec xkms-server curl -fsS \
+  --cacert /var/lib/xkms/metadata/unified-tls/ca-bundle.pem \
+  --cert /var/lib/xkms/admin-cert.pem --key /var/lib/xkms/admin-key.pem \
+  https://localhost:8443/health
+```
+
+It fails while the node is sealed: `ca-bundle.pem` in that directory exists only
+after the first unseal, and a sealed node answers `503`.
 
 ## Configuration Sections
 
