@@ -16,6 +16,7 @@ package deviceattest01
 import (
 	"bytes"
 	"crypto/x509"
+	"strconv"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/dice"
@@ -170,8 +171,13 @@ func bindByInvariants(
 }
 
 // diceCSREvidence is the binding evidence for FormatDICE: the alias leaf must
-// certify the CSR's key and still carry this exchange's nonce.
+// certify the CSR's key and still carry this exchange's nonce. A record of
+// another format name is refused: finalization checks the possession request
+// and the provisioning record for FormatDICE alone.
 func diceCSREvidence(v *VerifiedAttestation, csr *x509.CertificateRequest) (*attestation.Evidence, error) {
+	if v.Format != FormatDICE {
+		return nil, &errs.Detail{Err: ErrKeyBindingUnavailable, Detail: "the dice binding rule was given a record of format " + strconv.Quote(string(v.Format))}
+	}
 	leaf, err := v.verifiedLeaf()
 	if err != nil {
 		return nil, err
