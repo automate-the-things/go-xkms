@@ -119,14 +119,24 @@ type deviceAttestServer struct {
 // POSTs, so the device needs no listener and no address.
 func startDeviceAttestServer(t *testing.T, issuerCert *x509.Certificate, issuerKey crypto.Signer, verifier deviceattest01.AttestationVerifier) *deviceAttestServer {
 	t.Helper()
+	formats, err := deviceattest01.NewFormats()
+	require.NoError(t, err)
+	return startAttestingServer(t, issuerCert, issuerKey, func(p *handlers.Params) {
+		p.AttestingVerifiers = map[string]common.AttestingVerifier{
+			common.ChallengeTypeDeviceAttest01: handlers.NewDeviceAttestVerifier(formats, verifier),
+		}
+	})
+}
+
+// startAttestingServer serves the real handlers over TLS, issuing from the
+// root issuerCert/issuerKey; tweak sets the attestation challenges offered.
+func startAttestingServer(t *testing.T, issuerCert *x509.Certificate, issuerKey crypto.Signer, tweak func(*handlers.Params)) *deviceAttestServer {
+	t.Helper()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 
 	kv, err := kvadapter.New(xkmsstorage.NewMemory())
 	require.NoError(t, err)
 	factory, err := objstore.NewFactoryFromKVStore(kv)
-	require.NoError(t, err)
-
-	formats, err := deviceattest01.NewFormats()
 	require.NoError(t, err)
 
 	issued := make(chan *x509.Certificate, 1)
@@ -140,17 +150,16 @@ func startDeviceAttestServer(t *testing.T, issuerCert *x509.Certificate, issuerK
 	server.StartTLS()
 	t.Cleanup(server.Close)
 
-	service, err := handlers.NewRestService(&handlers.Params{
+	params := &handlers.Params{
 		BaseRESTURI:    server.URL,
 		CA:             &attestingCA{MockCertificateAuthority: mockCA, cert: issuerCert, key: issuerKey, issued: issued},
 		CAAIdentities:  []string{"acme.test"},
 		ChallengeMap:   map[string]common.ChallengeVerifierFunc{},
 		Logger:         logger,
 		StorageFactory: factory,
-		AttestingVerifiers: map[string]common.AttestingVerifier{
-			common.ChallengeTypeDeviceAttest01: handlers.NewDeviceAttestVerifier(formats, verifier),
-		},
-	})
+	}
+	tweak(params)
+	service, err := handlers.NewRestService(params)
 	require.NoError(t, err)
 	rest := service.(*handlers.RestService)
 

@@ -1,0 +1,293 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+//go:build integration && tpm2
+
+package tpm_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/pem"
+	"log/slog"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbstorage "github.com/jeremyhahn/go-qrdb/sdk/go/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/endorsement"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/server/handlers"
+	acmeobjstore "github.com/jeremyhahn/go-xkms/pkg/acme/storage/objstore"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
+	"github.com/jeremyhahn/go-xkms/pkg/ca"
+	xkmsstorage "github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/storage/kvadapter"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
+	acmesdk "github.com/jeremyhahn/go-xkms/sdk/go/acme"
+	"github.com/jeremyhahn/go-xkms/test/integration/xkmsdtest"
+	"github.com/stretchr/testify/require"
+)
+
+// attestedEnrolSuite is an in-process ACME server for a device that has no
+// manufacturer's EK certificate: its CA signs EK certificates with a TPM
+// endorsement intermediate and trusts its own root for them at enroll-01.
+// The suite's docker xkmsd trusts the swtpm test EK root alone.
+type attestedEnrolSuite struct {
+	URL string
+	// TLSRootPEM is the server's own certificate, the trust of the client.
+	TLSRootPEM []byte
+	// Root is the root of every certificate the server issues.
+	Root      *x509.Certificate
+	Approvals *endorsement.ApprovalStore
+}
+
+// newEndorsingCA returns an issuing CA whose hierarchy has a TPM endorsement
+// intermediate and whose EK trust anchor is its own root, and that root.
+func newEndorsingCA(t *testing.T) (ca.TCGCA, *x509.Certificate) {
+	t.Helper()
+	xkmssdk.ServiceReset()
+	keys, err := xkmssdk.NewMemoryBackend()
+	require.NoError(t, err)
+	certs, err := xkmssdk.NewMemoryBackend()
+	require.NoError(t, err)
+	// The keys live in this test's memory only, so they carry no password.
+	provider, err := xkmssdk.NewPKCS8Backend(&xkmssdk.PKCS8BackendConfig{
+		KeyStorage:         keys,
+		AllowPlaintextKeys: true,
+	})
+	require.NoError(t, err)
+	backend, err := xkmssdk.NewServiceBackend(&xkmssdk.ServiceBackendConfig{Backend: provider, CertStorage: certs})
+	require.NoError(t, err)
+	require.NoError(t, xkmssdk.ServiceInitialize(&xkmssdk.ServiceConfig{
+		Backends:       map[string]xkmssdk.ServiceBackend{"software": backend},
+		DefaultBackend: "software",
+	}))
+	t.Cleanup(func() { _ = xkmssdk.ServiceClose() })
+	certStore, err := xkmssdk.NewCertStore(&xkmssdk.CertStoreConfig{DAOs: testutil.NewMemoryDAOFactory()})
+	require.NoError(t, err)
+
+	const rootCN = "Attested Enrol Root CA"
+	subject := func(cn string) ca.Subject {
+		return ca.Subject{CommonName: cn, Organization: "Test Organization", Country: "US"}
+	}
+	key := func() []*types.KeyConfig {
+		return []*types.KeyConfig{{
+			KeyAlgorithm:       types.AlgorithmECDSA,
+			Hash:               types.HashSHA256,
+			SignatureAlgorithm: types.SigECDSAWithSHA256,
+			StoreType:          types.StoreSoftware,
+			ECCConfig:          &types.ECCConfig{Curve: types.CurveP256},
+			KeyType:            "CA",
+		}}
+	}
+	// The root exists only once the CA does; the CA reads its anchors at
+	// each EK certificate check, so the file is written below.
+	anchor := filepath.Join(t.TempDir(), "ek-root.pem")
+	issuing, err := ca.NewHierarchicalCA(&ca.MultiIdentityParams{
+		Config: &ca.MultiIdentityCAConfig{
+			Identity: []ca.Identity{
+				{Subject: subject(rootCN), Valid: ca.DefaultRootValidityYears, Keys: key(), IsRoot: true, MaxPathLength: 1},
+				{Subject: subject("Attested Enrol Intermediate CA"), Valid: ca.DefaultIntermediateValidityYears, Keys: key(), ParentCA: rootCN},
+				{
+					Subject: subject("Attested Enrol Endorsement CA"), Valid: ca.DefaultIntermediateValidityYears, Keys: key(),
+					ParentCA: rootCN, Purpose: ca.IdentityPurposeTPMEndorsement, MaxPathLengthZero: true,
+				},
+			},
+			SelectedCA:          1,
+			DefaultValidityDays: ca.DefaultCertValidityDays,
+			TCGConfig: &ca.TCGConfig{
+				TrustAnchors: &truststore.Config{ExternalRootPaths: []string{anchor}},
+			},
+		},
+		KeyStore:         backend,
+		CertStore:        certStore,
+		BackendForStore:  func(string, types.StoreType) (xkms.Backend, error) { return backend, nil },
+		RevocationStore:  xkmsstorage.NewMemory(),
+		UnloggedIssuance: true,
+		ObjectStore:      qrdbstorage.NewMemoryStorage(),
+	})
+	require.NoError(t, err)
+	require.NoError(t, issuing.Init(context.Background()))
+	bundle, err := issuing.CABundle()
+	require.NoError(t, err)
+	var rootDER []byte // the last certificate of the bundle
+	for block, rest := pem.Decode(bundle); block != nil; block, rest = pem.Decode(rest) {
+		rootDER = block.Bytes
+	}
+	rootCert, err := x509.ParseCertificate(rootDER)
+	require.NoError(t, err)
+	require.Equal(t, rootCN, rootCert.Subject.CommonName)
+	require.NoError(t, os.WriteFile(anchor, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: rootCert.Raw}), 0o600))
+
+	tcgCA, ok := issuing.(ca.TCGCA)
+	require.True(t, ok, "the issuing CA must implement ca.TCGCA")
+	return tcgCA, rootCert
+}
+
+// newAttestedEnrolSuite starts the server with endorse-01 and enroll-01 on.
+// endorse-01 needs an approval in Approvals and no external account binding.
+func newAttestedEnrolSuite(t *testing.T) *attestedEnrolSuite {
+	t.Helper()
+	kv, err := kvadapter.New(xkmsstorage.NewMemory())
+	require.NoError(t, err)
+	storageFactory, err := acmeobjstore.NewFactoryFromKVStore(kv)
+	require.NoError(t, err)
+	approvals, err := endorsement.NewApprovalStore(testutil.NewMemoryDAOFactory())
+	require.NoError(t, err)
+	issuing, root := newEndorsingCA(t)
+
+	srv := httptest.NewUnstartedServer(nil)
+	baseURL := "https://" + srv.Listener.Addr().String()
+	challengeClient := acmesdk.NewACMEChallengeClient(acmesdk.ACMEChallengeClientConfig{
+		AllowPrivateTargets: true, // the device answers on loopback
+	})
+	svc, err := handlers.NewRestService(&handlers.Params{
+		AllowLoopbackIdentifier: true,
+		AttestingVerifiers:      acmesdk.ACMEAttestingVerifiers(challengeClient, true, true, nil, nil),
+		BaseRESTURI:             baseURL,
+		CA:                      issuing,
+		CAAIdentities:           []string{"acme.test.example.com"},
+		ChallengeMap:            make(map[string]common.ChallengeVerifierFunc),
+		EndorseEABOptional:      true,
+		EndorsementApprovals:    approvals,
+		Logger:                  slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelError})),
+		StorageFactory:          storageFactory,
+		TermsOfService:          baseURL + "/tos",
+	})
+	require.NoError(t, err)
+	srv.Config.Handler = (&cliDeviceConfigSuite{}).router(svc)
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	return &attestedEnrolSuite{
+		URL:        baseURL,
+		TLSRootPEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}),
+		Root:       root,
+		Approvals:  approvals,
+	}
+}
+
+// readPEMFile returns the certificates or the public key blocks of a file the
+// program wrote.
+func readPEMFile(t *testing.T, path, blockType string) [][]byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	var ders [][]byte
+	for block, rest := pem.Decode(data); block != nil; block, rest = pem.Decode(rest) {
+		require.Equal(t, blockType, block.Type, path)
+		ders = append(ders, block.Bytes)
+	}
+	require.NotEmpty(t, ders, "%s holds no %s", path, blockType)
+	return ders
+}
+
+// requireIssuedFor checks that the certificate NAME.crt in work chains to
+// root alone, through the certificates of chainFile, and certifies the TPM's
+// key NAME.pub.
+func requireIssuedFor(t *testing.T, work, name, chainFile string, root *x509.Certificate) *x509.Certificate {
+	t.Helper()
+	cert, err := x509.ParseCertificate(readPEMFile(t, filepath.Join(work, name+".crt"), "CERTIFICATE")[0])
+	require.NoError(t, err)
+	roots, intermediates := x509.NewCertPool(), x509.NewCertPool()
+	roots.AddCert(root)
+	for _, der := range readPEMFile(t, filepath.Join(work, chainFile), "CERTIFICATE") {
+		c, err := x509.ParseCertificate(der)
+		require.NoError(t, err)
+		intermediates.AddCert(c)
+	}
+	_, err = cert.Verify(x509.VerifyOptions{
+		Roots:         roots,
+		Intermediates: intermediates,
+		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
+	})
+	require.NoError(t, err, "%s.crt must chain to the server's root", name)
+	certified, err := x509.MarshalPKIXPublicKey(cert.PublicKey)
+	require.NoError(t, err)
+	require.Equal(t, readPEMFile(t, filepath.Join(work, name+".pub"), "PUBLIC KEY")[0], certified,
+		"%s.crt must certify the TPM's key", name)
+	return cert
+}
+
+// TestAttestedEnrolProgram_EndorseThenEnroll runs test/e2e/attestedenrol on
+// the suite's swtpm: endorse-01 is refused until an admin approved the
+// program's endorsement request, and then gives the TPM an EK certificate
+// with which enroll-01 issues its IAK and IDevID certificates.
+func TestAttestedEnrolProgram_EndorseThenEnroll(t *testing.T) {
+	RequireSwtpm(t)
+	bin := filepath.Join(t.TempDir(), "attestedenrol")
+	require.NoError(t, xkmsdtest.Build(filepath.Join("..", "..", ".."), "", bin, "./test/e2e/attestedenrol"))
+	suite := newAttestedEnrolSuite(t)
+	work := t.TempDir()
+	caFile := filepath.Join(t.TempDir(), "tls-root.pem")
+	require.NoError(t, os.WriteFile(caFile, suite.TLSRootPEM, 0o600))
+
+	run := func(steps ...string) (string, string, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, bin, append([]string{
+			"-tpm", swtpmCommandAddress(), "-work", work,
+			"-directory", suite.URL + "/acme/directory", "-ca", caFile,
+			"-identifier", "127.0.0.1", "-listen", "127.0.0.1", "-port", cliEnroll01Port,
+			"-mac", cliDeviceConfigMAC, "-timeout", "2m",
+		}, steps...)...)
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		err := cmd.Run()
+		return stdout.String(), stderr.String(), err
+	}
+
+	stdout, stderr, err := run("request")
+	require.NoError(t, err, "request: %s%s", stdout, stderr)
+	require.True(t, strings.HasPrefix(stdout, "TPM: tcp "+swtpmCommandAddress()), "the output must name the TPM first: %s", stdout)
+
+	stdout, stderr, err = run("endorse")
+	require.Error(t, err, "endorse-01 without an approval must fail: %s%s", stdout, stderr)
+	require.Contains(t, stderr, "attestedenrol: endorse: ")
+	require.Contains(t, stderr, "No admin of the account's tenant has approved this EK",
+		"the refusal must be for the missing approval and nothing else")
+	require.NoFileExists(t, filepath.Join(work, "ek.crt"))
+
+	encoded, err := os.ReadFile(filepath.Join(work, "endorsement-request.txt"))
+	require.NoError(t, err)
+	req, err := endorsement.ParseRequest(strings.TrimSpace(string(encoded)))
+	require.NoError(t, err)
+	require.Equal(t, readPEMFile(t, filepath.Join(work, "ek.pub"), "PUBLIC KEY")[0], req.EKPublic)
+	require.NoError(t, suite.Approvals.Put(context.Background(), endorsement.Approval{
+		EKSHA256:   sha256.Sum256(req.EKPublic),
+		MAC:        req.MAC,
+		Nonce:      req.Nonce,
+		Principal:  "admin",
+		Tenant:     qrdbsdk.SystemTenantID,
+		ApprovedAt: time.Now(),
+		Basis:      endorsement.BasisEndorsed,
+	}))
+
+	stdout, stderr, err = run("endorse", "enroll")
+	require.NoError(t, err, "endorse enroll: %s%s", stdout, stderr)
+	ek := requireIssuedFor(t, work, "ek", "ek-chain.pem", suite.Root)
+	iak := requireIssuedFor(t, work, "iak", "enroll-chain.pem", suite.Root)
+	idevid := requireIssuedFor(t, work, "idevid", "enroll-chain.pem", suite.Root)
+	require.NotEqual(t, iak.PublicKey, idevid.PublicKey, "the IAK and the IDevID are two keys")
+	require.NotEqual(t, ek.PublicKey, iak.PublicKey, "the IAK is not the endorsement key")
+}
