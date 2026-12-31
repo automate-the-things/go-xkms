@@ -103,6 +103,20 @@ the heap while it generates, restores (`Create`) or signs are only dropped:
 they stay in memory until the garbage collector reuses it. `Clean` does not
 reach them.
 
+`pkg/quantum/hsslms` (`AlgorithmName` `"HSS-LMS"`) verifies HSS/LMS signatures
+and does nothing else: no key generation, no signing, no seed.
+
+- `ParsePublicKey(data []byte) (*PublicKey, error)` reads the RFC 8554
+  encoding and keeps no reference to `data`. `PublicKey` has no exported field
+  or method: it is made here and given to `Verify`.
+- `Verify(pk *PublicKey, message, signature []byte) error` returns nil only for
+  a valid signature.
+- Both return `ErrFIPSMode` in FIPS mode.
+
+`quantum.HSSPublicKey` (`pkg/keyprovider/quantum/hss.go`) carries the algorithm
+name and the encoded key, and its `HSS()` returns the `hsslms.PublicKey`.
+`QuantumBackend` generates, stores and returns no HSS/LMS key.
+
 ## Invariants
 
 - **Seed reconstruction is exact.** `GetKey`/`Create` given the same seed
@@ -132,16 +146,23 @@ values, never inline `fmt.Errorf`. The backend-level sentinels:
 | `ErrStorageClosed` | operation attempted after `Close()` |
 | `ErrKeyNotSigner` | non-ML-DSA key asked to sign |
 | `ErrKeyNotDecrypter` | `Decrypter()` called at all |
-| `ErrUnsupportedAlgorithm` | the backend does not generate or load this algorithm (ML-KEM-512 included) |
+| `ErrUnsupportedAlgorithm` | the backend does not generate or load this algorithm (ML-KEM-512 included); from `HSSPublicKey.HSS`, a name other than `HSS-LMS` or an encoding `hsslms` refuses |
 | `ErrInvalidQuantumAttributes` | `attrs.QuantumAttributes == nil` |
 | `ErrSigningFailed` | ML-DSA signing failure |
 | `ErrVerificationFailed` | declared; nothing in the package returns it |
 | `ErrEncapsulationFailed`, `ErrDecapsulationFailed` | ML-KEM operation failure |
 | `ErrNotInitialized` | operation on a `Clean()`-ed or zero-value key |
 
-`ErrFIPSMode` exists only in `pkg/quantum/mlkem512` and `pkg/quantum/slhdsa`;
-the sibling packages have no equivalent because they never refuse
-independently of their stdlib callee.
+`ErrFIPSMode` exists only in `pkg/quantum/mlkem512`, `pkg/quantum/slhdsa` and
+`pkg/quantum/hsslms`; the sibling packages have no equivalent because they never
+refuse independently of their stdlib callee.
+
+`pkg/quantum/hsslms` tells its refusals apart: `ErrInvalidPublicKey` and
+`ErrMalformedSignature` (encoding, and a signature with an approved type code
+other than its key's), `ErrUnsupportedParameterSet` (a type code that is not
+approved, in a key or a signature, or a mix of hash functions),
+`ErrInvalidSignature` (well formed, but not a signature over this message by
+this key) and `ErrFIPSMode`.
 
 ## Configuration
 
@@ -172,7 +193,10 @@ identical, already-acknowledged situation in
 - **SLH-DSA is a Go package only.** `pkg/quantum/slhdsa` generates keys, signs
   and verifies, but `pkg/keyprovider/quantum` has no SLH-DSA key and the
   PKCS#11 module still refuses its SLH-DSA mechanisms.
-- **HSS/LMS, XMSS: mechanism constants only, no implementation,
+- **HSS/LMS: verification only, and only for a Go caller.**
+  `pkg/quantum/hsslms` verifies; nothing in this repository signs, and no
+  server, CLI or PKCS#11 path calls the package. `CKM_HSS` stays refused.
+- **XMSS: mechanism constants only, no implementation,
   anywhere in this repository** — not in `pkg/quantum`, not in
   `pkg/keyprovider/quantum`, not behind the PKCS#11 module's advertised
   mechanisms. See [`architecture.md`](architecture.md) for the exact
@@ -224,7 +248,10 @@ identical, already-acknowledged situation in
 `mldsa65` and `slhdsa` additionally carry `fips_test.go`: the first and the last
 test that ML-KEM-512 and SLH-DSA are refused in FIPS mode, the second that
 ML-DSA-65 works there. `slhdsa` checks its verdicts and keys against NIST ACVP
-vectors (`pkg/quantum/slhdsa/testdata/README.md`).
+vectors (`pkg/quantum/slhdsa/testdata/README.md`). `hsslms` carries a
+`fips_test.go` as well, which tests that both its entry points refuse in FIPS
+mode, and its `hsslms_test.go` runs the vectors of RFC 8554 Appendix F and
+RFC 9858 Appendix A.
 `pkg/keyprovider/quantum/kat_test.go` runs a known-answer test of the AES-GCM
 ciphertext; `aead_tracking_test.go` and `encryption_test.go` exercise
 the `MLKEMPrivateKey.Encrypt`/`Decrypt` + tracker integration.

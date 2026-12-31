@@ -23,7 +23,7 @@ A volume on a node is opened as LUKS2 with a keyslot credential that go-xkms rel
 - `VolumeParams.Negotiate` fills in the defaults: cipher `aes-xts-plain64`, go-luks2's KDF for the running mode, and integrity mode `none`. It refuses a cipher, KDF or integrity mode that is outside a `VolumePolicy` or that the build lacks, and an integrity mode that does not go with the cipher. An integrity mode left open is `none` even when a policy refuses `none`: the volume is then refused, not given another mode. The mode chooses the cipher only when the caller names no cipher.
 - The crypto policy governs the cipher, key size, KDF and integrity mode of a volume when the caller passes it. A new volume takes all four only from the allowed set, and a new keyslot its KDF and the integrity mode of its volume (`ErrNoAllowedAlgorithm`). `Enroll` and `RotateRelease` do not check the cipher and key size of the volume as a new use. An existing volume with a retired value opens until the policy's `VerifyUntil`; after that it is refused with `ErrAlgorithmRetired` before the release is called. A volume whose integrity mode is retired opens in that time but takes no new keyslot, so its credential is not rotated under that policy. Where the policy limits a parameter, a header value it does not know (another KDF or integrity mode) is refused before the release too. The key size it judges is the cipher's, without the key of an HMAC integrity mode. A default the policy permits stays the default of go-luks2, and an Argon2 cost with no KDF named is judged as `argon2id`. With no policy nothing changes.
 
-`sdk/go/luks` does not re-export these functions.
+An SDK user imports `github.com/jeremyhahn/go-xkms/sdk/go/luks`, which re-exports these types, functions and errors, and the `Release` and `RefusalError` that a `ReleaseFunc` returns. The volume itself is a go-luks2 `*luks2.Volume`, opened with `luks2.Open`.
 
 ### Integrity modes
 
@@ -40,4 +40,9 @@ A volume on a node is opened as LUKS2 with a keyslot credential that go-xkms rel
 
 ### Tests
 
-`pkg/luks/keyrelease_test.go`, `pkg/luks/keyrelease_integrity_test.go`, and `make integration-test-luks-key-release` (`test/integration/luks-key-release/`). The test there that changes a block behind the mapping (`luks_integrity_test.go`) needs root and device-mapper, and is skipped without root.
+- `pkg/luks/keyrelease_test.go`: format, unlock, rotate and the refusals.
+- `pkg/luks/keyrelease_integrity_test.go`: the integrity modes, in the header, the token and the policy.
+- `pkg/luks/keyrelease_enroll_test.go`: `Enroll` on a volume that a passphrase opens; the passphrase still opens it afterwards.
+- `sdk/go/luks/luks_test.go`: format, unlock and a refused release through the SDK's names only.
+- `make integration-test-luks-key-release` (`test/integration/luks-key-release/`): the lifecycle, and `Enroll` and `ActivateWithRelease` on an existing volume. As root it maps the volume, writes and reads data through the mapping, and checks that dm-crypt took the volume key as a `logon` key that is no longer in the keyring. Without root it checks that the activation is refused, and maps nothing. The test there that changes a block behind the mapping (`luks_integrity_test.go`) needs root, loop devices, dm-crypt and dm-integrity, and is skipped without root.
+- `make integration-test-luks-key-release-root`: the same suite as root in the devcontainer, on a host that has those devices; there a skipped test fails the run. No CI job runs this target.
