@@ -41,7 +41,9 @@ roles. AuthMiddleware refuses every token without it.
 
 A caller that cannot be authenticated is answered 401.
 
-# Authorization
+In both cases the caller's tenant and roles are those of the go-qrdb user,
+never a token claim or a certificate field. A caller that cannot be
+authenticated is answered 401.
 
 The package has no roles of its own. Each route names the go-qrdb permission
 it needs, and PermissionGate asks go-qrdb whether the caller holds it. A
