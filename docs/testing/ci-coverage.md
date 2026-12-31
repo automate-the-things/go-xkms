@@ -4,8 +4,9 @@
 > Scope: the test jobs of `.github/workflows/ci.yml` by event, with the suites that `nightly.yml` and `scans.yml` add.
 
 A pull request gets a short answer. The merge queue runs every job and every
-test, once, on the commit that lands on `main`. `CI Gate` is the required
-check of both events. The merge queue never skips a job because a pull request
+test, once, on the commit that lands on `main`. One job there depends on the
+files that change: `pkcs11-optee`. `CI Gate` is the required check of both
+events. The merge queue never skips a job because a pull request
 run passed it.
 
 ## Suites by event
@@ -32,6 +33,7 @@ run passed it.
 | Docker integration suites | `integration-images`, `integration` | No | Yes | Yes | Yes | Yes, in `ci.yml` and `nightly.yml` |
 | Raft tag builds and tests | `build-raft` | No | Yes | Yes | Yes | Yes |
 | HSM device node build, enclave provider tests with swtpm | `hsm-device` | No | Yes | Yes | Yes | Yes |
+| PKCS#11 backend on OP-TEE's token, on an emulated machine | `pkcs11-optee` | No | When its files change | When its files change | Yes | Yes |
 | Secret scan of the diff | `gitleaks` | Yes | Yes | Yes | No | No |
 | `govulncheck` | `image` | When a `go.mod` or `go.sum` changes | When a `go.mod` or `go.sum` changes | No | No | Yes, in `scans.yml` |
 | Soak | `soak` | No | No | No | No | Yes |
@@ -48,13 +50,19 @@ A pull request also skips the jobs its files cannot affect:
 - A draft runs `preflight` alone. Without the merge queue, `CI Gate` also runs
   and fails, so that a draft cannot merge.
 
-These rules apply to pull requests alone. The merge group runs its column in
-full for every change.
+These rules apply to pull requests alone. The merge group runs its column for
+every change.
+
+`scripts/pkcs11-optee-selected.sh` lists the files that select `pkcs11-optee`:
+the PKCS#11 backend, the OP-TEE suite and its scripts, the `Makefile` and
+`ci.yml`. In a merge group the script reads the whole difference from `main`,
+with the changes queued ahead of the group. When the difference cannot be read,
+the job runs.
 
 The "Push to `main`" column is for a push that changes code. A push to `main`
 that changes only documentation starts no build job and no test job. It runs
 `preflight`, `lint` without its toolchain steps, and `CI Gate`. The merge group
-ran every suite on that commit before the push. When the difference from the
+ran its column on that commit before the push. When the difference from the
 previous `main` commit is empty or cannot be read, the push runs its whole
 column.
 
@@ -128,7 +136,8 @@ expected name. It does not cover the suites outside the `coverage` job: the
    not start a run.
 
 The new run has the jobs of the merge group. The integration jobs also need a
-changed file that matches the integration paths.
+changed file that matches the integration paths, and `pkcs11-optee` needs a
+changed file from its own list.
 
 To run one suite without the label, use its make target. See
 [Testing: Engineering](engineering.md).

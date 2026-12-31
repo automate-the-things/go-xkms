@@ -87,8 +87,8 @@ const scopedIf = draftIf + " && " + verdictRun + " && needs.preflight.outputs.li
 // on either of which CI Gate accepts its skip.
 const codeIf = verdictRun + " && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false'"
 
-// pathsIf is the whole condition of the pkcs11-optee job, CI Gate's `paths`
-// tier (#4147): the guard's `run`, never a draft, not a docs-only push to
+// pathsIf is the condition of the pkcs11-optee job beside notShortPR (#3841),
+// CI Gate's `paths` tier (#4147): the guard's `run`, never a draft, not a docs-only push to
 // main, and not a run whose preflight answered false. An empty answer runs
 // the job.
 const pathsIf = verdictRun + " && " + draftIf + " && " + docsPushSkip +

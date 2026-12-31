@@ -356,7 +356,10 @@ needs no KVM and no Arm hardware.
 The boot and the tests take two to four minutes on a busy host without KVM.
 The first run also downloads the image, which is several GB.
 
-The CI job `pkcs11-optee` runs the target on every push to main, every night,
-and for a pull request that changes the backend, the suite, the target or the
-job (`scripts/pkcs11-optee-selected.sh`). A merge group does not boot the
-machine. CI Gate accepts a skipped job only when the script answered `false`.
+The CI job `pkcs11-optee` runs the target every night, on every push to main
+that changes more than documentation, and in a merge group that changes the
+backend, the suite, the target or the job (`scripts/pkcs11-optee-selected.sh`).
+A short pull request run does not boot the machine. A pull request with the
+label `ci:full` does, for a change to the same files. CI Gate accepts a skipped
+job in a merge group only when the script answered `false`. See
+[CI coverage](../testing/ci-coverage.md).

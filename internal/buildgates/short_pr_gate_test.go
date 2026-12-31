@@ -25,7 +25,7 @@ const notShortPR = "(github.event_name != 'pull_request' || vars.CI_MERGE_QUEUE 
 
 // ownQueueTermJobs are the jobs that left the pull request run with #3841 and
 // carry notShortPR.
-var ownQueueTermJobs = []string{"coverage", "coverage-total", "lint-gates", "static-analysis"}
+var ownQueueTermJobs = []string{"coverage", "coverage-total", "lint-gates", "pkcs11-optee", "static-analysis"}
 
 // fullTierJobs are the jobs that ran on a pull request only with ci:full
 // before #3841 and keep that condition.
@@ -64,6 +64,7 @@ func gateEvents() []ciEvent {
 		"needs.preflight.outputs.components":        ",go,",
 		"needs.preflight.outputs.lint_gates":        "true",
 		"needs.preflight.outputs.integration_paths": "true",
+		"needs.preflight.outputs.pkcs11_optee":      "true",
 		"needs.preflight.outputs.toolchain_hit":     "false",
 		"needs.preflight.outputs.runner_docker":     `"ubuntu-latest"`,
 		"needs.preflight.outputs.mq_skip":           "",
@@ -79,6 +80,15 @@ func gateEvents() []ciEvent {
 	queued := slices.Concat(shortPRJobs, ownQueueTermJobs)
 	full := slices.Concat(queued, fullTierJobs)
 	onMain := slices.DeleteFunc(slices.Clone(full), func(name string) bool { return name == "gitleaks" })
+	group := slices.Concat(full, []string{"queue-sweep"})
+	mergeGroup := withContext(base, map[string]any{
+		"github.event_name":                       "merge_group",
+		"github.event.pull_request.draft":         nil,
+		"github.event.pull_request.labels.*.name": nil,
+	})
+	withoutOPTEE := func(names []string) []string {
+		return sorted(slices.DeleteFunc(slices.Clone(names), func(name string) bool { return name == opteeJob }))
+	}
 	pr := map[string]any{"github.event_name": "pull_request"}
 	draft := map[string]any{
 		"github.event.pull_request.draft": true,
@@ -99,11 +109,7 @@ func gateEvents() []ciEvent {
 		{"pull request without the merge queue", withContext(withContext(base, pr), map[string]any{
 			"vars.CI_MERGE_QUEUE": "",
 		}), sorted(queued), false},
-		{"merge group", withContext(base, map[string]any{
-			"github.event_name":                       "merge_group",
-			"github.event.pull_request.draft":         nil,
-			"github.event.pull_request.labels.*.name": nil,
-		}), sorted(slices.Concat(full, []string{"queue-sweep"})), false},
+		{"merge group", mergeGroup, sorted(group), false},
 		{"push to main", withContext(noPR, map[string]any{"github.event_name": "push"}), sorted(onMain), false},
 		{"schedule", withContext(noPR, map[string]any{"github.event_name": "schedule"}),
 			sorted(slices.Concat(onMain, []string{"soak", "affected-audit", "failure-issue"})), false},
@@ -131,6 +137,20 @@ func gateEvents() []ciEvent {
 			"needs.preflight.outputs.lint_gates":        "false",
 			"needs.preflight.outputs.integration_paths": "false",
 		}), []string{"ci-gate", "lint", "preflight"}, false},
+		// pkcs11-optee runs by paths (#4147). An empty answer runs it.
+		{"merge group off the OP-TEE paths", withContext(mergeGroup, map[string]any{
+			"needs.preflight.outputs.pkcs11_optee": "false",
+		}), withoutOPTEE(group), false},
+		{"merge group with no OP-TEE answer", withContext(mergeGroup, map[string]any{
+			"needs.preflight.outputs.pkcs11_optee": "",
+		}), sorted(group), false},
+		{"ci:full pull request off the OP-TEE paths", withContext(withContext(base, pr), map[string]any{
+			"github.event.pull_request.labels.*.name": []string{"bug", "ci:full"},
+			"needs.preflight.outputs.pkcs11_optee":    "false",
+		}), withoutOPTEE(full), false},
+		{"short pull request off the OP-TEE paths", withContext(withContext(base, pr), map[string]any{
+			"needs.preflight.outputs.pkcs11_optee": "false",
+		}), sorted(shortPRJobs), false},
 	}
 }
 
@@ -381,6 +401,18 @@ func TestCIGateJudgesEachSkip(t *testing.T) {
 			}
 		}
 	}
+	// pkcs11-optee: only the answer false makes its skip pass in a merge group,
+	// and that answer excuses no other job and no failure.
+	fails(t, eventNamed(t, "merge group with no OP-TEE answer"), opteeJob, "skipped", nil)
+	offPaths := eventNamed(t, "merge group off the OP-TEE paths")
+	for _, result := range []string{"failure", "cancelled"} {
+		fails(t, offPaths, opteeJob, result, nil)
+	}
+	for _, name := range listed {
+		if name != opteeJob {
+			fails(t, offPaths, name, "skipped", nil)
+		}
+	}
 	// A change to sdk/ts alone has its tests in the image job.
 	fails(t, eventNamed(t, "sdk/ts pull request"), "image", "skipped", nil)
 }
@@ -472,9 +504,11 @@ func TestShortPRStepsRunOnAShortRunOnly(t *testing.T) {
 		job, marker string
 		want        []string
 	}{
-		{"image", "make test-affected", []string{short.name, mixed.name, unsure.name}},
+		{"image", "make test-affected", []string{short.name, "short pull request off the OP-TEE paths", mixed.name, unsure.name}},
 		{"image", "make test-web", []string{"sdk/ts pull request", mixed.name, unsure.name}},
-		{"lint", "make fmt-check", []string{short.name, "docs-only pull request", "sdk/ts pull request", mixed.name, unsure.name}},
+		{"lint", "make fmt-check", []string{
+			short.name, "short pull request off the OP-TEE paths", "docs-only pull request", "sdk/ts pull request", mixed.name, unsure.name,
+		}},
 	} {
 		cond, _, _ := stepWithScript(t, wf, tc.job, tc.marker)
 		for _, ev := range append(gateEvents(), mixed, unsure, labelled) {
