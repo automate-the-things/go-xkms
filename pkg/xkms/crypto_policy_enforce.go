@@ -28,6 +28,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -341,6 +342,82 @@ func phoneKeyHash(b Backend, attrs *types.KeyAttributes) string {
 		return ""
 	}
 	return h.String()
+}
+
+// phoneFixedName is the one signature name the phone key attrs describes in b
+// can sign under. fixed is false for a key bound to no hash and for a key of
+// any other backend.
+func phoneFixedName(b Backend, attrs *types.KeyAttributes) (name cryptoagility.Name, fixed bool) {
+	if backendType(b) != types.BackendTypePhone {
+		return "", false
+	}
+	h, pss, fixed := phoneSignatureScheme(attrs)
+	if !fixed {
+		return "", false
+	}
+	return signatureName(attrs, h, pss), true
+}
+
+// checkPhoneSignOptions refuses req when k's current version is a phone key
+// that cannot sign it: a digest in place of the message, or a hash, padding
+// or salt length other than its one scheme's. The phone's signer refuses the
+// same options, but only after the use is counted; Sign checks them before.
+// A k with no current version passes, and the caller reports it.
+func checkPhoneSignOptions(k *versionedKey, req *transport.SignRequest) error {
+	if backendType(k.backend) != types.BackendTypePhone {
+		return nil
+	}
+	cur, err := k.current()
+	if err != nil || cur.attrs == nil {
+		return nil
+	}
+	attrs := cur.attrs
+	refuse := func(format string, args ...any) error {
+		return &ErrValidation{Sentinel: backend.ErrInvalidAlgorithm, Detail: fmt.Sprintf(format, args...)}
+	}
+	want, wantPSS, fixed := phoneSignatureScheme(attrs)
+	if !fixed && attrs.KeyAlgorithm != x509.Ed25519 {
+		return nil
+	}
+	pss, err := parseSignaturePadding(req.Padding, attrs.KeyAlgorithm)
+	if err != nil {
+		return err
+	}
+	if !fixed {
+		switch {
+		case req.DataIsDigest:
+			return &ErrValidation{Sentinel: ErrEd25519DigestInput, Detail: "send the message"}
+		case req.PreHash || len(req.Context) > 0:
+			return &ErrValidation{Sentinel: ErrInvalidSignatureScheme, Detail: "a phone key does not support EdDSA context data or the pre-hashed (Ed25519ph) variant"}
+		case req.Hash == "":
+			return nil
+		}
+	}
+	h, err := ResolveHash(req.Hash)
+	if err != nil {
+		return err
+	}
+	name := signatureName(attrs, want, wantPSS)
+	switch {
+	case fixed && (req.DataIsDigest || h == 0):
+		return refuse("a phone key that signs with %s signs the whole message, not a digest", name)
+	case h != want:
+		return refuse("a phone key that signs with %s cannot sign with %s", name, h)
+	case pss != wantPSS:
+		padding := "PKCS#1 v1.5"
+		if pss {
+			padding = "PSS"
+		}
+		return refuse("a phone key that signs with %s cannot sign with %s padding", name, padding)
+	}
+	if pss {
+		switch req.SaltLength {
+		case rsa.PSSSaltLengthAuto, rsa.PSSSaltLengthEqualsHash, want.Size():
+		default:
+			return refuse("a phone key that signs with %s salts with %d bytes, not with salt length %d", name, want.Size(), req.SaltLength)
+		}
+	}
+	return nil
 }
 
 func backendType(b Backend) types.BackendType {
@@ -816,6 +893,12 @@ func (s *XKMSService) permitSignature(ctx context.Context, k *versionedKey, r si
 		return judgedSigner{}, err
 	}
 	name, _ := requestSignatureName(attrs, r.hash, r.padding, r.data, r.variant)
+	if fixed, ok := phoneFixedName(k.backend, attrs); ok {
+		// The one scheme the key signs with is judged, whatever the request
+		// names; Sign refuses options that do not fit it
+		// (checkPhoneSignOptions).
+		name = fixed
+	}
 	if err := policyRefusal(cryptoagility.Permit(cryptoagility.UseKeyServiceSignature, name, nameOperator, nameTenant)); err != nil {
 		return judgedSigner{}, err
 	}
@@ -829,8 +912,9 @@ func (s *XKMSService) permitSignature(ctx context.Context, k *versionedKey, r si
 // policies for the key version attrs describes, named from pub, the public
 // key that version verifies with, so the key judged is the key that
 // verifies. A request that names no scheme the policy can judge is checked
-// as the empty name, as permitSignature does.
-func (s *XKMSService) permitVerifyKey(ctx context.Context, attrs *types.KeyAttributes, pub crypto.PublicKey, r signatureRequest) error {
+// as the empty name, as permitSignature does. A phone key (of backend b) is
+// refused as well when the policies refuse the one scheme it signs with.
+func (s *XKMSService) permitVerifyKey(ctx context.Context, b Backend, attrs *types.KeyAttributes, pub crypto.PublicKey, r signatureRequest) error {
 	operator, tenant, err := s.enforcedCryptoPolicies(ctx)
 	if err != nil {
 		return err
@@ -847,20 +931,29 @@ func (s *XKMSService) permitVerifyKey(ctx context.Context, attrs *types.KeyAttri
 		return err
 	}
 	nameOperator, nameTenant := keyRatedPolicies(cryptoagility.UseKeyServiceSignature, attrs, operator, tenant)
+	if fixed, ok := phoneFixedName(b, attrs); ok {
+		if err := policyRefusal(cryptoagility.PermitVerify(cryptoagility.UseKeyServiceSignature, fixed, nameOperator, nameTenant, cryptoPolicyNow())); err != nil {
+			return err
+		}
+	}
 	name, _ := requestSignatureName(attrs, r.hash, r.padding, r.data, r.variant)
 	return policyRefusal(cryptoagility.PermitVerify(cryptoagility.UseKeyServiceSignature, name, nameOperator, nameTenant, cryptoPolicyNow()))
 }
 
 // verifyHashes returns the hashes Verify tries req's signature under with
 // the key version attrs describes, whose public key is pub: the request's
-// own hash when it names one. An RSA or ECDSA request that names none is
-// tried under a phone key's own hash (phoneKeyHash) and under SHA-256, the
-// default a signature made before the policies changed was made under, and, when the policies govern the call and their
+// own hash when it names one. A request that names none is tried for a phone
+// key under the key's own hash alone (phoneKeyHash), and for any other RSA or
+// ECDSA key under SHA-256, the default a signature made before the policies
+// changed was made under, and, when the policies govern the call and their
 // default for the key differs (defaultSignatureHash), under that default
 // too, so a signature Sign made with an omitted hash verifies with an
 // omitted hash. "" is the SHA-256 default.
 func (s *XKMSService) verifyHashes(ctx context.Context, b Backend, attrs *types.KeyAttributes, pub crypto.PublicKey, req *transport.VerifyRequest) []string {
 	plain := []string{req.Hash}
+	if h := phoneKeyHash(b, attrs); req.Hash == "" && h != "" {
+		return []string{h}
+	}
 	if req.Hash != "" || req.DataIsDigest || attrs == nil {
 		// A caller-built digest has the length of the hash that made it;
 		// only SHA-256 is its default.
@@ -868,9 +961,6 @@ func (s *XKMSService) verifyHashes(ctx context.Context, b Backend, attrs *types.
 	}
 	if q := attrs.QuantumAttributes; q != nil && q.Algorithm != "" {
 		return plain
-	}
-	if h := phoneKeyHash(b, attrs); h != "" && h != crypto.SHA256.String() {
-		return []string{"", h}
 	}
 	operator, tenant, err := s.enforcedCryptoPolicies(ctx)
 	if err != nil || !cryptoagility.ListsUse(cryptoagility.UseKeyServiceSignature, operator, tenant) {
