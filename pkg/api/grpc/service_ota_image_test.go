@@ -221,11 +221,11 @@ func TestOTAImageKeyRPCs_NotInitialized(t *testing.T) {
 // and that a request that sets one is refused.
 func TestOTAImageKeyRPCs_PairFields(t *testing.T) {
 	assert.Equal(t, &transport.OTAImageKeyRequest{
-		Backend: "software", BoardID: "cm4", Algorithm: "ES256+HSS-LMS",
+		Backend: "software", BoardID: "cm4", Algorithm: "ECDSA-SHA256+HSS-LMS",
 		PostQuantumBackend: "pq-store", HSSLevels: 3,
 		LMSType: "LMS_SHA256_M32_H10", LMOTSType: "LMOTS_SHA256_N32_W4",
 	}, otaImageKeyRequest(&pb.OTAImageKeyRequest{
-		Backend: "software", BoardId: "cm4", Algorithm: "ES256+HSS-LMS",
+		Backend: "software", BoardId: "cm4", Algorithm: "ECDSA-SHA256+HSS-LMS",
 		PostQuantumBackend: "pq-store", HssLevels: 3,
 		LmsType: "LMS_SHA256_M32_H10", LmotsType: "LMOTS_SHA256_N32_W4",
 	}))
@@ -239,20 +239,20 @@ func TestOTAImageKeyRPCs_PairFields(t *testing.T) {
 
 	gotPublicKey := otaImagePublicKeyResponse(&transport.OTAImagePublicKeyResponse{
 		KeyID: "ota-image-cm4", BoardID: "cm4", Version: 7,
-		Raw: []byte("raw"), COSEKey: []byte("cose-key"), Algorithm: "ES256+HSS-LMS",
+		Raw: []byte("raw"), COSEKey: []byte("cose-key"), Algorithm: "ECDSA-SHA256+HSS-LMS",
 		PostQuantumRaw: []byte("post-quantum-raw"), PostQuantumCOSEKey: []byte("post-quantum-cose-key"),
 	})
 	assert.True(t, proto.Equal(&pb.OTAImagePublicKeyResponse{
 		KeyId: "ota-image-cm4", BoardId: "cm4", Version: 7,
-		Raw: []byte("raw"), CoseKey: []byte("cose-key"), Algorithm: "ES256+HSS-LMS",
+		Raw: []byte("raw"), CoseKey: []byte("cose-key"), Algorithm: "ECDSA-SHA256+HSS-LMS",
 		PostQuantumRaw: []byte("post-quantum-raw"), PostQuantumCoseKey: []byte("post-quantum-cose-key"),
 	}, gotPublicKey), "got %v", gotPublicKey)
 	gotSignature := otaImageSignResponse(&transport.OTAImageSignResponse{
-		Signature: []byte("signature"), Algorithm: "ES256+HSS-LMS", KeyVersion: 7,
+		Signature: []byte("signature"), Algorithm: "ECDSA-SHA256+HSS-LMS", KeyVersion: 7,
 		Hash: "SHA-256", PostQuantumSignature: []byte("post-quantum-signature"),
 	})
 	assert.True(t, proto.Equal(&pb.OTAImageSignResponse{
-		Signature: []byte("signature"), Algorithm: "ES256+HSS-LMS", KeyVersion: 7,
+		Signature: []byte("signature"), Algorithm: "ECDSA-SHA256+HSS-LMS", KeyVersion: 7,
 		Hash: "SHA-256", PostQuantumSignature: []byte("post-quantum-signature"),
 	}, gotSignature), "got %v", gotSignature)
 
@@ -261,7 +261,7 @@ func TestOTAImageKeyRPCs_PairFields(t *testing.T) {
 	_, err := s.CreateOTAImageKey(ctx, &pb.OTAImageKeyRequest{BoardId: otaTestBoard, Backend: crossTenantSource})
 	require.NoError(t, err)
 	for name, req := range map[string]*pb.OTAImageKeyRequest{
-		"algorithm":            {Algorithm: "ES256+HSS-LMS"},
+		"algorithm":            {Algorithm: "ECDSA-SHA256+HSS-LMS"},
 		"post_quantum_backend": {PostQuantumBackend: "pq-store"},
 		"hss_levels":           {HssLevels: 3},
 		"lms_type":             {LmsType: "LMS_SHA256_M32_H10"},

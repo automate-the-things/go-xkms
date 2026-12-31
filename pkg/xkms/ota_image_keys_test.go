@@ -571,7 +571,7 @@ func TestOTAImageKeys_ExportPublicKey(t *testing.T) {
 func TestCreateOTAImageKey_PairAlgorithmRefused(t *testing.T) {
 	ctx := context.Background()
 	requests := map[string]*transport.OTAImageKeyRequest{
-		"algorithm":            {Algorithm: "ES256+HSS-LMS"},
+		"algorithm":            {Algorithm: "ECDSA-SHA256+HSS-LMS"},
 		"post_quantum_backend": {Algorithm: OTAImageAlgorithmES256, PostQuantumBackend: "pq-store"},
 		"hss_levels":           {Algorithm: OTAImageAlgorithmES256, HSSLevels: 1},
 		"lms_type":             {Algorithm: OTAImageAlgorithmES256, LMSType: "LMS_SHA256_M32_H10"},

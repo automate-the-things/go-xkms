@@ -282,20 +282,20 @@ func TestOTAImageKeyHandlers_BoardKeyIsPerTenant(t *testing.T) {
 // field of a pair's answer has its name in the response.
 func TestOTAImageKeyHandlers_PairFields(t *testing.T) {
 	wantKey := &transport.OTAImageKeyRequest{
-		Backend: "software", BoardID: "cm4", Algorithm: "ES256+HSS-LMS",
+		Backend: "software", BoardID: "cm4", Algorithm: "ECDSA-SHA256+HSS-LMS",
 		PostQuantumBackend: "pq-store", HSSLevels: 3,
 		LMSType: "LMS_SHA256_M32_H10", LMOTSType: "LMOTS_SHA256_N32_W4",
 	}
 
 	var keyBody OTAImageKeyRequest
 	require.NoError(t, json.Unmarshal([]byte(`{
-		"backend": "software", "algorithm": "ES256+HSS-LMS",
+		"backend": "software", "algorithm": "ECDSA-SHA256+HSS-LMS",
 		"post_quantum_backend": "pq-store", "hss_levels": 3,
 		"lms_type": "LMS_SHA256_M32_H10", "lmots_type": "LMOTS_SHA256_N32_W4"}`), &keyBody))
 	assert.Equal(t, wantKey, keyBody.serviceRequest(keyBody.Backend, "cm4"))
 
 	keyQuery, err := otaImageKeyQuery(url.Values{
-		"backend": {"software"}, "algorithm": {"ES256+HSS-LMS"},
+		"backend": {"software"}, "algorithm": {"ECDSA-SHA256+HSS-LMS"},
 		"post_quantum_backend": {"pq-store"}, "hss_levels": {"3"},
 		"lms_type": {"LMS_SHA256_M32_H10"}, "lmots_type": {"LMOTS_SHA256_N32_W4"},
 	})
@@ -318,12 +318,12 @@ func TestOTAImageKeyHandlers_PairFields(t *testing.T) {
 	w := httptest.NewRecorder()
 	writeJSON(w, &transport.OTAImagePublicKeyResponse{
 		KeyID: "ota-image-cm4", BoardID: "cm4", Version: 7,
-		Raw: []byte("raw"), COSEKey: []byte("cose-key"), Algorithm: "ES256+HSS-LMS",
+		Raw: []byte("raw"), COSEKey: []byte("cose-key"), Algorithm: "ECDSA-SHA256+HSS-LMS",
 		PostQuantumRaw: []byte("post-quantum-raw"), PostQuantumCOSEKey: []byte("post-quantum-cose-key"),
 	}, http.StatusOK)
 	wantPublicKey, err := json.Marshal(map[string]any{
 		"key_id": "ota-image-cm4", "board_id": "cm4", "version": 7,
-		"raw": []byte("raw"), "cose_key": []byte("cose-key"), "algorithm": "ES256+HSS-LMS",
+		"raw": []byte("raw"), "cose_key": []byte("cose-key"), "algorithm": "ECDSA-SHA256+HSS-LMS",
 		"post_quantum_raw":      []byte("post-quantum-raw"),
 		"post_quantum_cose_key": []byte("post-quantum-cose-key"),
 	})
@@ -332,11 +332,11 @@ func TestOTAImageKeyHandlers_PairFields(t *testing.T) {
 
 	w = httptest.NewRecorder()
 	writeJSON(w, &transport.OTAImageSignResponse{
-		Signature: []byte("signature"), Algorithm: "ES256+HSS-LMS", KeyVersion: 7,
+		Signature: []byte("signature"), Algorithm: "ECDSA-SHA256+HSS-LMS", KeyVersion: 7,
 		Hash: "SHA-256", PostQuantumSignature: []byte("post-quantum-signature"),
 	}, http.StatusOK)
 	wantSignature, err := json.Marshal(map[string]any{
-		"signature": []byte("signature"), "algorithm": "ES256+HSS-LMS", "key_version": 7,
+		"signature": []byte("signature"), "algorithm": "ECDSA-SHA256+HSS-LMS", "key_version": 7,
 		"hash": "SHA-256", "post_quantum_signature": []byte("post-quantum-signature"),
 	})
 	require.NoError(t, err)
@@ -362,7 +362,7 @@ func TestOTAImageKeyHandlers_PairRefused(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 
 	for name, value := range map[string]any{
-		"algorithm":            "ES256+HSS-LMS",
+		"algorithm":            "ECDSA-SHA256+HSS-LMS",
 		"post_quantum_backend": "pq-store",
 		"hss_levels":           3,
 		"lms_type":             "LMS_SHA256_M32_H10",

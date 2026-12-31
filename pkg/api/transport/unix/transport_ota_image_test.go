@@ -203,7 +203,7 @@ func (s *otaPairServer) ExportOTAImagePublicKey(_ context.Context, req *pb.OTAIm
 	s.keyRequests <- req
 	return &pb.OTAImagePublicKeyResponse{
 		KeyId: "ota-image-cm4", BoardId: "cm4", Version: 7,
-		Raw: []byte("raw"), CoseKey: []byte("cose-key"), Algorithm: "ES256+HSS-LMS",
+		Raw: []byte("raw"), CoseKey: []byte("cose-key"), Algorithm: "ECDSA-SHA256+HSS-LMS",
 		PostQuantumRaw: []byte("post-quantum-raw"), PostQuantumCoseKey: []byte("post-quantum-cose-key"),
 	}, nil
 }
@@ -211,7 +211,7 @@ func (s *otaPairServer) ExportOTAImagePublicKey(_ context.Context, req *pb.OTAIm
 func (s *otaPairServer) SignOTAImage(_ context.Context, req *pb.SignOTAImageRequest) (*pb.OTAImageSignResponse, error) {
 	s.signRequest <- req
 	return &pb.OTAImageSignResponse{
-		Signature: []byte("signature"), Algorithm: "ES256+HSS-LMS", KeyVersion: 7,
+		Signature: []byte("signature"), Algorithm: "ECDSA-SHA256+HSS-LMS", KeyVersion: 7,
 		Hash: "SHA-256", PostQuantumSignature: []byte("post-quantum-signature"),
 	}, nil
 }
@@ -225,7 +225,7 @@ func TestOTAImageKey_Unix_PairFields(t *testing.T) {
 	ctx := context.Background()
 
 	keyReq := &transport.OTAImageKeyRequest{
-		Backend: "software", BoardID: "cm4", Algorithm: "ES256+HSS-LMS",
+		Backend: "software", BoardID: "cm4", Algorithm: "ECDSA-SHA256+HSS-LMS",
 		PostQuantumBackend: "pq-store", HSSLevels: 3,
 		LMSType: "LMS_SHA256_M32_H10", LMOTSType: "LMOTS_SHA256_N32_W4",
 	}
@@ -237,7 +237,7 @@ func TestOTAImageKey_Unix_PairFields(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, &transport.OTAImagePublicKeyResponse{
 		KeyID: "ota-image-cm4", BoardID: "cm4", Version: 7,
-		Raw: []byte("raw"), COSEKey: []byte("cose-key"), Algorithm: "ES256+HSS-LMS",
+		Raw: []byte("raw"), COSEKey: []byte("cose-key"), Algorithm: "ECDSA-SHA256+HSS-LMS",
 		PostQuantumRaw: []byte("post-quantum-raw"), PostQuantumCOSEKey: []byte("post-quantum-cose-key"),
 	}, exported)
 	signed, err := tr.SignOTAImage(ctx, &transport.OTAImageSignRequest{
@@ -246,7 +246,7 @@ func TestOTAImageKey_Unix_PairFields(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, &transport.OTAImageSignResponse{
-		Signature: []byte("signature"), Algorithm: "ES256+HSS-LMS", KeyVersion: 7,
+		Signature: []byte("signature"), Algorithm: "ECDSA-SHA256+HSS-LMS", KeyVersion: 7,
 		Hash: "SHA-256", PostQuantumSignature: []byte("post-quantum-signature"),
 	}, signed)
 
@@ -254,7 +254,7 @@ func TestOTAImageKey_Unix_PairFields(t *testing.T) {
 	for range 3 {
 		got := <-server.keyRequests
 		assert.True(t, proto.Equal(&pb.OTAImageKeyRequest{
-			Backend: "software", BoardId: "cm4", Algorithm: "ES256+HSS-LMS",
+			Backend: "software", BoardId: "cm4", Algorithm: "ECDSA-SHA256+HSS-LMS",
 			PostQuantumBackend: "pq-store", HssLevels: 3,
 			LmsType: "LMS_SHA256_M32_H10", LmotsType: "LMOTS_SHA256_N32_W4",
 		}, got), "server got %v", got)
