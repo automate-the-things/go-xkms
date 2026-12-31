@@ -3308,6 +3308,12 @@ func (s *Server) useCurrentTLSServerKey(xkmsCA tlsBootstrapCA, serverCN string, 
 				continue
 			}
 			record, _, err := s.keyVersions.Load(s.ctx, "", backendName, serverCN)
+			var unholdable *keyversion.InvalidRecordKeyError
+			if errors.As(err, &unholdable) && unholdable.Value == serverCN {
+				// The store can hold no record of such a name, one with a
+				// slash for example, so its key was never rotated.
+				break
+			}
 			if err != nil {
 				return &ErrTLSCertOp{Operation: "read the current version of TLS server key " + strconv.Quote(serverCN), Err: err}
 			}
