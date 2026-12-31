@@ -285,37 +285,25 @@ func (s *RestService) ChallengeHandler(w http.ResponseWriter, r *http.Request) {
 	// the challenge stays pending and the response carries the
 	// TPM2_MakeCredential challenge the device answers in its second.
 	endorse := IsEndorseChallengeType(challenge.Type)
-	stored := authorizationSnapshot(authz)
 	if endorse &&
-		s.beginEndorseActivation(w, r, authz, challenge, payload, endorseAuthorizedIdentity, issuanceTenant(account),
-			func(a *entities.ACMEAuthorization) error { return swapAuthorization(ctx, authzDAO, stored, a) }) {
+		s.beginEndorseActivation(w, r, authz, challenge, payload, endorseAuthorizedIdentity, issuanceTenant(account), authzDAO) {
 		return
 	}
 
-	// Transition challenge to "processing". For endorse-01 that is a claim:
-	// one answer takes the pending challenge and its nonce out of storage in
-	// one step, before anything of the answer is verified. An answer that
-	// finds it taken verifies nothing, writes nothing and is given the
-	// challenge as storage holds it.
-	var evidenceNonce string
-	if endorse {
-		nonce, err := claimEndorseChallenge(ctx, authzDAO, stored, authz, challenge)
-		if errors.Is(err, errAuthorizationContended) {
-			s.writeStoredChallenge(ctx, w, authzDAO, authz.ID, challenge.ID)
-			return
-		}
-		if err != nil {
-			s.logger.Error("Failed to claim endorse-01 challenge", slog.String("error", err.Error()), slog.Uint64("challengeID", challenge.ID))
-			writeError(w, common.ServerInternal("Failed to update challenge status"))
-			return
-		}
-		evidenceNonce = nonce
-	} else {
-		challenge.Status = common.StatusProcessing
-		if err := authzDAO.Save(ctx, authz); err != nil {
-			writeError(w, common.ServerInternal("Failed to update challenge status"))
-			return
-		}
+	// Transition challenge to "processing". That is a claim: one answer takes
+	// the pending challenge, and the nonce an endorse-01 challenge carries, out
+	// of storage in one step, before anything of the answer is verified. An
+	// answer that finds it taken verifies nothing, writes nothing and is given
+	// the challenge as storage holds it.
+	evidenceNonce, err := claimChallenge(ctx, authzDAO, authz.ID, challenge)
+	if errors.Is(err, errAuthorizationContended) {
+		s.writeStoredChallenge(ctx, w, authzDAO, authz.ID, challenge.ID)
+		return
+	}
+	if err != nil {
+		s.logger.Error("Failed to claim challenge", slog.String("error", err.Error()), slog.Uint64("challengeID", challenge.ID))
+		writeError(w, common.ServerInternal("Failed to update challenge status"))
+		return
 	}
 
 	// Perform challenge validation
@@ -520,7 +508,7 @@ func (s *RestService) ChallengeHandler(w http.ResponseWriter, r *http.Request) {
 	// pending, with a fresh nonce for the spent one, and the device can start
 	// another activation on it.
 	if endorse && endorseActivationLost(verifyErr) {
-		if err := reopenEndorseChallenge(ctx, authzDAO, authz, challenge.ID, evidenceNonce != ""); err != nil && !errors.Is(err, errAuthorizationContended) {
+		if err := reopenEndorseChallenge(ctx, authzDAO, authz.ID, challenge.ID, evidenceNonce != ""); err != nil && !errors.Is(err, errAuthorizationContended) {
 			s.logger.Error("Failed to reopen endorse-01 challenge", slog.String("error", err.Error()), slog.Uint64("challengeID", challenge.ID))
 			writeError(w, common.ServerInternal("Failed to update challenge status"))
 			return
@@ -574,16 +562,12 @@ func (s *RestService) ChallengeHandler(w http.ResponseWriter, r *http.Request) {
 		// Validation succeeded
 		challenge.Status = common.StatusValid
 		challenge.Validated = time.Now().Format(time.RFC3339)
-		authz.Status = common.StatusValid
-		authz.Expires = time.Now().Add(90 * 24 * time.Hour).Format(time.RFC3339)
 	} else {
 		// Validation failed - only set generic error if no specific error was already set
 		if challenge.Error == nil {
 			challenge.Status = common.StatusInvalid
 			challenge.Error = common.IncorrectResponse("Challenge validation failed")
 		}
-		authz.Status = common.StatusInvalid
-		authz.Expires = ""
 
 		// A failed challenge can signal an attack attempt (domain takeover,
 		// enumeration), not just a misconfigured client, so it is audited
@@ -610,15 +594,12 @@ func (s *RestService) ChallengeHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Apply the updated challenge object to the Authorization
-	for i, _challenge := range authz.Challenges {
-		if _challenge.ID == challenge.ID {
-			authz.Challenges[i] = *challenge
+	// Store the outcome on the authorization as it is now.
+	if err := completeChallenge(ctx, authzDAO, authz.ID, challenge); err != nil {
+		if errors.Is(err, errAuthorizationContended) {
+			s.writeStoredChallenge(ctx, w, authzDAO, authz.ID, challenge.ID)
+			return
 		}
-	}
-
-	// Save the updated Authorization
-	if err := authzDAO.Save(ctx, authz); err != nil {
 		writeError(w, common.ServerInternal("Failed to update authorization"))
 		return
 	}

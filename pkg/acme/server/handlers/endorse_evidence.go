@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
@@ -150,59 +151,112 @@ func endorseCertificateDetails(validated *validatedAttestations) map[string]inte
 	}
 }
 
-// errAuthorizationContended reports that an authorization was changed in
-// storage since it was read, so nothing was written over it.
+// errAuthorizationContended reports that a challenge was changed in storage
+// since it was read, so nothing was written over it.
 var errAuthorizationContended = errors.New("the authorization was changed by another request")
+
+// errChallengeGone reports an authorization that no longer holds the challenge.
+var errChallengeGone = errors.New("the authorization does not hold the challenge")
 
 type authorizationDAO = qrdbsdk.GenericDAO[*entities.ACMEAuthorization]
 
 // authorizationSnapshot copies authz as it was read, for the comparison a
-// later write of its challenges is guarded by.
+// write of its challenges is guarded by.
 func authorizationSnapshot(authz *entities.ACMEAuthorization) *entities.ACMEAuthorization {
 	snapshot := *authz
 	snapshot.Challenges = slices.Clone(authz.Challenges)
 	return &snapshot
 }
 
-// swapAuthorization stores next only while storage still holds stored. The
-// compare and the write are one store operation, so it also decides between
-// servers that share the store.
-func swapAuthorization(ctx context.Context, dao authorizationDAO, stored, next *entities.ACMEAuthorization) error {
-	swapped, err := dao.CompareAndSwap(ctx, stored, next)
-	if err != nil {
-		return err
-	}
-	if !swapped {
-		return errAuthorizationContended
-	}
-	return nil
-}
+// maxAuthorizationSwaps bounds how often a change of one challenge is applied
+// again because another request changed the authorization in between.
+const maxAuthorizationSwaps = 32
 
-// claimEndorseChallenge moves the pending endorse-01 challenge of authz to
-// processing and takes its nonce out of storage in one step, while storage
-// still holds stored, the authorization as it was read. It returns the nonce,
-// which no other answer can be given. An answer that comes second gets
-// errAuthorizationContended.
-func claimEndorseChallenge(ctx context.Context, dao authorizationDAO, stored, authz *entities.ACMEAuthorization, challenge *entities.ACMEChallenge) (string, error) {
-	nonce := challenge.Nonce
-	challenge.Status = common.StatusProcessing
-	challenge.Nonce = ""
-	for i := range authz.Challenges {
-		if authz.Challenges[i].ID == challenge.ID {
-			authz.Challenges[i] = *challenge
+// updateChallenge applies change to one challenge of a stored authorization.
+// An authorization is one record its challenges share, so change is applied to
+// what storage holds now and written only while storage still holds that; when
+// it moved on, change runs again on the newer record. An error from change
+// ends the update with nothing written.
+func updateChallenge(ctx context.Context, dao authorizationDAO, authzID, challengeID uint64, change func(*entities.ACMEAuthorization, *entities.ACMEChallenge) error) error {
+	for range maxAuthorizationSwaps {
+		stored, err := dao.Get(ctx, authzID)
+		if err != nil {
+			return err
+		}
+		next := authorizationSnapshot(stored)
+		i := slices.IndexFunc(next.Challenges, func(c entities.ACMEChallenge) bool { return c.ID == challengeID })
+		if i < 0 {
+			return errChallengeGone
+		}
+		if err := change(next, &next.Challenges[i]); err != nil {
+			return err
+		}
+		swapped, err := dao.CompareAndSwap(ctx, stored, next)
+		if err != nil {
+			return err
+		}
+		if swapped {
+			return nil
 		}
 	}
-	if err := swapAuthorization(ctx, dao, stored, authz); err != nil {
-		return "", err
-	}
-	return nonce, nil
+	return errAuthorizationContended
 }
 
-// reopenEndorseChallenge puts the challenge claimEndorseChallenge claimed on
-// authz back to pending. The claim spent its nonce, so a challenge that had
-// one gets a new one.
-func reopenEndorseChallenge(ctx context.Context, dao authorizationDAO, authz *entities.ACMEAuthorization, challengeID uint64, withNonce bool) error {
-	claimed := authorizationSnapshot(authz)
+// stillPending reports whether stored is the pending challenge a request read:
+// no other answer claimed it and no other activation started on it since.
+func stillPending(stored, read *entities.ACMEChallenge) bool {
+	return stored.Status == common.StatusPending &&
+		stored.Nonce == read.Nonce &&
+		stored.EKActivationID == read.EKActivationID
+}
+
+// claimChallenge moves the pending challenge a request read to processing and
+// takes its nonce out of storage in one step. It returns the nonce, which no
+// other answer can be given. An answer that comes second gets
+// errAuthorizationContended.
+func claimChallenge(ctx context.Context, dao authorizationDAO, authzID uint64, challenge *entities.ACMEChallenge) (string, error) {
+	read := *challenge
+	err := updateChallenge(ctx, dao, authzID, read.ID, func(_ *entities.ACMEAuthorization, stored *entities.ACMEChallenge) error {
+		if !stillPending(stored, &read) {
+			return errAuthorizationContended
+		}
+		stored.Status = common.StatusProcessing
+		stored.Nonce = ""
+		*challenge = *stored
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return read.Nonce, nil
+}
+
+// completeChallenge stores the outcome of the challenge this request claimed,
+// and the authorization status that follows from it. The first outcome decides
+// the authorization (RFC 8555 section 7.1.6): a sibling that ends later keeps
+// its own result and leaves the authorization as it is.
+func completeChallenge(ctx context.Context, dao authorizationDAO, authzID uint64, challenge *entities.ACMEChallenge) error {
+	return updateChallenge(ctx, dao, authzID, challenge.ID, func(authz *entities.ACMEAuthorization, stored *entities.ACMEChallenge) error {
+		if stored.Status != common.StatusProcessing {
+			return errAuthorizationContended
+		}
+		*stored = *challenge
+		if authz.Status != common.StatusPending && authz.Status != common.StatusProcessing {
+			return nil
+		}
+		authz.Status = challenge.Status
+		authz.Expires = ""
+		if challenge.Status == common.StatusValid {
+			authz.Expires = time.Now().Add(90 * 24 * time.Hour).Format(time.RFC3339)
+		}
+		return nil
+	})
+}
+
+// reopenEndorseChallenge puts the challenge this request claimed back to
+// pending. The claim spent its nonce, so a challenge that had one gets a new
+// one.
+func reopenEndorseChallenge(ctx context.Context, dao authorizationDAO, authzID, challengeID uint64, withNonce bool) error {
 	nonce := ""
 	if withNonce {
 		var err error
@@ -210,13 +264,14 @@ func reopenEndorseChallenge(ctx context.Context, dao authorizationDAO, authz *en
 			return err
 		}
 	}
-	for i := range authz.Challenges {
-		if authz.Challenges[i].ID == challengeID {
-			authz.Challenges[i].Status = common.StatusPending
-			authz.Challenges[i].Nonce = nonce
+	return updateChallenge(ctx, dao, authzID, challengeID, func(_ *entities.ACMEAuthorization, stored *entities.ACMEChallenge) error {
+		if stored.Status != common.StatusProcessing {
+			return errAuthorizationContended
 		}
-	}
-	return swapAuthorization(ctx, dao, claimed, authz)
+		stored.Status = common.StatusPending
+		stored.Nonce = nonce
+		return nil
+	})
 }
 
 // writeStoredChallenge answers with the challenge as storage holds it now.
