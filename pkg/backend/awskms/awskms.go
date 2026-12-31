@@ -739,8 +739,9 @@ var _ types.KeyAdopter = (*Backend)(nil)
 // no key under the alias it returns ErrKeyNotFound. A key whose record is
 // still present needs no adoption. An ML-DSA key of a set Capabilities does
 // not declare is refused with backend.ErrNotSupported, with a record or
-// without; AWS KMS is asked for the spec of a key whose record holds none, and
-// a failure to read it is returned. AdoptKey never creates a KMS key.
+// without. AWS KMS is asked for the spec of a key whose record holds none: a
+// failure to read it is returned, and a key that is not enabled is refused with
+// ErrAdoptedKeyMismatch. AdoptKey never creates a KMS key.
 func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) error {
 	if attrs == nil {
 		return backend.ErrInvalidAttributes
@@ -779,9 +780,10 @@ func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) erro
 	if err != nil {
 		return err
 	}
+	if err := checkKeyEnabled(aliasName, md); err != nil {
+		return err
+	}
 	switch {
-	case md.KeyState != awstypes.KeyStateEnabled:
-		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("%s is %s, not enabled", aliasName, md.KeyState)}
 	case md.KeySpec != wantSpec:
 		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("%s has spec %s, want %s", aliasName, md.KeySpec, wantSpec)}
 	case md.KeyUsage != wantUsage:
@@ -793,9 +795,19 @@ func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) erro
 	return b.writeKeyRecord(ctx, ref, attrs, aws.ToString(md.KeyId), aliasName, wantSpec, wantUsage)
 }
 
+// checkKeyEnabled refuses to adopt the key found under id when md, its metadata
+// in AWS KMS, does not say that it is enabled: DescribeKey also answers for a
+// key that is disabled or pending deletion.
+func checkKeyEnabled(id string, md *awstypes.KeyMetadata) error {
+	if md.KeyState != awstypes.KeyStateEnabled {
+		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("%s is %s, not enabled", id, md.KeyState)}
+	}
+	return nil
+}
+
 // checkRecordedKey applies checkMLDSASet to the key of attrs, which has a
 // metadata record. AWS KMS is asked for the key's spec only when the record
-// holds none.
+// holds none, and the key it describes must be enabled.
 func (b *Backend) checkRecordedKey(ctx context.Context, attrs *types.KeyAttributes) error {
 	keyID, spec, err := b.getKeyIDAndSpec(ctx, attrs)
 	if err != nil {
@@ -804,6 +816,9 @@ func (b *Backend) checkRecordedKey(ctx context.Context, attrs *types.KeyAttribut
 	if spec == "" {
 		md, err := b.describeKey(ctx, keyID)
 		if err != nil {
+			return err
+		}
+		if err := checkKeyEnabled(keyID, md); err != nil {
 			return err
 		}
 		if spec = md.KeySpec; spec == "" {
@@ -1657,11 +1672,12 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 }
 
 // Signer returns a crypto.Signer for the key identified by attrs. It refuses
-// the ML-DSA keys Backend.Sign refuses. A key without a metadata record is
-// looked up by its alias once: the signer keeps the ID of the key whose public
-// key it holds, so an alias pointed at another key later does not change the
-// key that signs. An answer of AWS KMS that does not name that key is refused
-// with ErrMalformedResponse.
+// the ML-DSA keys Backend.Sign refuses. An ML-DSA key without a metadata record
+// is looked up by its alias once: the signer keeps the ID or ARN of the key whose
+// public key it holds, so an alias pointed at another key later does not change
+// the key that signs. An answer of AWS KMS that names no key, or an alias, is
+// refused with ErrMalformedResponse. A classical key without a record signs
+// under its alias.
 func (b *Backend) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypto.Signer, error) {
 	signer, err := b.newSigner(ctx, attrs)
 	if err != nil {
@@ -1710,11 +1726,14 @@ func (b *Backend) newSigner(ctx context.Context, attrs *types.KeyAttributes) (*k
 	if err := b.checkMLDSASet(attrs, set); err != nil {
 		return nil, err
 	}
-	if strings.HasPrefix(keyID, aliasPrefix) {
+	if set != "" && strings.HasPrefix(keyID, aliasPrefix) {
 		// The alias can be pointed at another key at any time; the answer
-		// names the key it was read from.
-		if keyID = aws.ToString(pubKeyOutput.KeyId); keyID == "" {
-			return nil, &errs.Detail{Err: ErrMalformedResponse, Detail: "GetPublicKey returned no key ID"}
+		// names the key it was read from. A classical key keeps its alias:
+		// AWS KMS refuses its algorithm for an ML-DSA key, and an IAM policy
+		// may grant the call by the alias it names (kms:RequestAlias).
+		keyID = aws.ToString(pubKeyOutput.KeyId)
+		if !keyIDPattern.MatchString(keyID) && !keyARNPattern.MatchString(keyID) {
+			return nil, &errs.Detail{Err: ErrMalformedResponse, Detail: fmt.Sprintf("GetPublicKey returned %q, not a key ID or key ARN", keyID)}
 		}
 	}
 
