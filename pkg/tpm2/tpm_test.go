@@ -1572,6 +1572,30 @@ func TestCalculateNameUnit(t *testing.T) {
 	}
 }
 
+// TestCalculateName_SHA384: a Name under SHA-384 and one under SHA3-384 each
+// carry the digest of the algorithm their prefix names. The digests are the
+// published ones for the message "abc" (FIPS 180-4 and FIPS 202 examples).
+func TestCalculateName_SHA384(t *testing.T) {
+	tests := map[string]struct {
+		algID tpm2.TPMAlgID
+		want  string
+	}{
+		"SHA-384": {tpm2.TPMAlgSHA384, "000c" +
+			"cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed" +
+			"8086072ba1e7cc2358baeca134c825a7"},
+		"SHA3-384": {tpm2.TPMAlgSHA3384, "0028" +
+			"ec01498288516fc926459f58e2c6ad8df9b473cb0fc08c2596da7cf0e49be4b2" +
+			"98d88cea927ac7f539f1edf228376d25"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			got, err := CalculateName(tt.algID, []byte("abc"))
+			require.NoError(t, err)
+			require.Equal(t, tt.want, hex.EncodeToString(got))
+		})
+	}
+}
+
 func TestCalculateNameConsistency(t *testing.T) {
 	// Test that same input produces same output
 	publicArea := []byte("consistent test data for name calculation")
