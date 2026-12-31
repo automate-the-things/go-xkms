@@ -189,14 +189,33 @@ type unsealPanicTransport struct {
 	armed bool
 }
 
+// tpmCommandHeaderSize is the size of a TPM command header: the two-byte tag,
+// the four-byte size and the four-byte command code.
+const tpmCommandHeaderSize = 10
+
+// errShortTPMCommand is returned for a command without a full header.
+var errShortTPMCommand = errors.New("the TPM command is shorter than its ten-byte header")
+
 // Send implements transport.TPM. The command code follows the two-byte tag and
 // the four-byte size.
 func (p *unsealPanicTransport) Send(input []byte) ([]byte, error) {
-	if p.armed && libtpm2.TPMCC(binary.BigEndian.Uint32(input[6:10])) == libtpm2.TPMCCUnseal {
+	if len(input) < tpmCommandHeaderSize {
+		return nil, errShortTPMCommand
+	}
+	if p.armed && libtpm2.TPMCC(binary.BigEndian.Uint32(input[6:tpmCommandHeaderSize])) == libtpm2.TPMCCUnseal {
 		p.armed = false
 		panic("panic beneath TPM2_Unseal")
 	}
 	return p.TPM.Send(input)
+}
+
+// TestUnsealPanicTransport_ShortCommand proves a command without a full header
+// is refused with an error of its own, neither read for a command code nor sent.
+func TestUnsealPanicTransport_ShortCommand(t *testing.T) {
+	p := &unsealPanicTransport{armed: true}
+	_, err := p.Send(make([]byte, tpmCommandHeaderSize-1))
+	require.ErrorIs(t, err, errShortTPMCommand)
+	require.True(t, p.armed)
 }
 
 // TestTPMSealer_PSRK_UnsealAfterRecoveredPanic proves a panic beneath an
