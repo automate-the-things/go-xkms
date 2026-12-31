@@ -320,13 +320,24 @@ func (b *Backend) Save(attrs *types.KeyAttributes, data []byte, extension types.
 // Delete removes all data associated with a key identified by its attributes.
 // For AWS KMS, this schedules the key for deletion and removes metadata.
 func (b *Backend) Delete(attrs *types.KeyAttributes) error {
+	return b.deleteKey(context.Background(), attrs, "")
+}
+
+// deleteKey is Delete of the key attrs names or, when keyARN is not empty, of
+// the KMS key with that ARN, whatever attrs leads to: the metadata record and
+// the alias of attrs are then removed only when they are that key's.
+func (b *Backend) deleteKey(ctx context.Context, attrs *types.KeyAttributes, keyARN string) error {
 	if attrs == nil {
 		return backend.ErrInvalidAttributes
 	}
 
-	ctx := context.Background()
 	if err := b.initClient(ctx); err != nil {
 		return err
+	}
+	if keyARN != "" {
+		if err := b.checkKeyARN(keyARN); err != nil {
+			return err
+		}
 	}
 	ref, err := newKeyRef(attrs)
 	if err != nil {
@@ -354,16 +365,20 @@ func (b *Backend) Delete(attrs *types.KeyAttributes) error {
 
 	// The metadata record this Delete resolves the key from; only this
 	// record is removed at the end, never one a replacement wrote.
-	rec, observed, _, _, err := b.readRecord(ctx, ref)
+	rec, observed, md, found, err := b.readRecord(ctx, ref)
 	if err != nil {
 		return err
 	}
 	if rec.id() == ref.id() {
 		recLease = lease
 	}
-	keyID, err := b.getKeyID(ctx, attrs)
-	if err != nil {
-		return err
+	keyID := keyARN
+	if keyARN == "" {
+		if keyID, err = b.getKeyID(ctx, attrs); err != nil {
+			return err
+		}
+	} else if recorded, _ := md["key_id"].(string); found && recorded != keyARN && !strings.HasSuffix(keyARN, ":key/"+recorded) {
+		observed = nil
 	}
 
 	// Resolve the alias target first, but release the alias only after the
