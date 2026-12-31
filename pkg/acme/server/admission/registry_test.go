@@ -14,13 +14,16 @@
 package admission
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -513,6 +516,10 @@ func TestDecide_HookCannotChangeTheOrder(t *testing.T) {
 			func() any { return &entities.ExternalAccountBindingJWS{Protected: "p"} },
 			func(binding any) { binding.(*entities.ExternalAccountBindingJWS).Protected = "other" },
 		},
+		"JWS by value": {
+			func() any { return entities.ExternalAccountBindingJWS{Protected: "p", Payload: "l", Signature: "s"} },
+			func(any) {},
+		},
 		"stored binding": {
 			func() any {
 				return entities.ExternalAccountBinding{
@@ -643,6 +650,12 @@ func TestDecide_BindingThatCannotBeCopied(t *testing.T) {
 			require.ErrorIs(t, err, ErrInvalidRequest)
 			assert.Zero(t, outcome)
 			assert.Zero(t, asked)
+
+			for name, r := range map[string]*Registry{"empty": NewRegistry(), "nil": nil} {
+				outcome, err := r.Decide(context.Background(), trail, req)
+				require.ErrorIs(t, err, ErrInvalidRequest, "%s registry", name)
+				assert.Zero(t, outcome)
+			}
 			assert.Empty(t, trail.events)
 		})
 	}
@@ -673,6 +686,44 @@ func TestDecide_BindingFromTheAccountStore(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, account.ExternalAccountBinding, seen)
+}
+
+// TestCloneBinding_JWSByValueSharesNoData: a copy of the JWS is one of all its
+// data, because each field is a string.
+func TestCloneBinding_JWSByValueSharesNoData(t *testing.T) {
+	binding := entities.ExternalAccountBindingJWS{Protected: "p", Payload: "l", Signature: "s"}
+
+	copied, err := cloneBinding(binding)
+
+	require.NoError(t, err)
+	assert.Equal(t, binding, copied)
+	for _, field := range reflect.VisibleFields(reflect.TypeOf(binding)) {
+		assert.Equal(t, reflect.String, field.Type.Kind(), field.Name)
+	}
+}
+
+// TestDecide_PanicNamesTheOrderAskedAbout: a hook that changes the ID in its
+// copy of the order and then panics is logged with the ID it was asked about.
+func TestDecide_PanicNamesTheOrderAskedAbout(t *testing.T) {
+	var log bytes.Buffer
+	former := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&log, nil)))
+	t.Cleanup(func() { slog.SetDefault(former) })
+	hook := &testHook{name: "a", version: "v1", admit: func(_ context.Context, req Request) (Decision, error) {
+		req.Order.ID = 99
+		panic("boom")
+	}}
+
+	_, err := registryOf(t, hook).Decide(context.Background(), &memoryTrail{}, requestAt(PointFinalize))
+
+	require.ErrorIs(t, err, ErrHookPanicked)
+	var line struct {
+		Msg   string `json:"msg"`
+		Order uint64 `json:"order"`
+	}
+	require.NoError(t, json.NewDecoder(&log).Decode(&line))
+	assert.Equal(t, "admission hook panicked", line.Msg)
+	assert.Equal(t, uint64(7), line.Order)
 }
 
 func TestDeniedError_ProblemIsSendable(t *testing.T) {

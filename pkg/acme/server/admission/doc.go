@@ -51,8 +51,9 @@
 // Each hook gets its own copy of the Request. An account's external account
 // binding is copied only when it is decoded or raw JSON, the JWS a client sends
 // or a stored entities.ExternalAccountBinding. With any other, or with JSON
-// that holds another type or contains itself, the order is refused with ErrInvalidRequest and no
-// hook is asked.
+// that holds another type or contains itself, the order is refused with
+// ErrInvalidRequest and no hook is asked. That is so without a registered hook
+// too.
 //
 // Registry.Require refuses an order whose required hook is not registered
 // (*MissingHookError).

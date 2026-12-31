@@ -229,6 +229,8 @@ func cloneBinding(binding any) (any, error) {
 	switch b := binding.(type) {
 	case json.RawMessage:
 		return slices.Clone(b), nil
+	case entities.ExternalAccountBindingJWS:
+		return b, nil // it holds only strings
 	case *entities.ExternalAccountBindingJWS:
 		return clonePointer(b), nil
 	case entities.ExternalAccountBinding:
