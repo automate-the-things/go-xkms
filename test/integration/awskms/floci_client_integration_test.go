@@ -20,9 +20,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
 	"net/netip"
 	"net/url"
 	"os"
+	"path"
 	"strings"
 	"testing"
 	"time"
@@ -49,6 +52,7 @@ const (
 var (
 	errFlociEndpointURL  = errors.New("the endpoint is not an http or https URL without user info, query or fragment")
 	errFlociEndpointHost = errors.New("the endpoint's host is not loopback, localhost or floci")
+	errFlociEndpointPath = errors.New("the endpoint's path has an empty or a dot segment")
 	errFlociHealth       = errors.New("the endpoint does not answer as the Floci emulator")
 )
 
@@ -82,6 +86,28 @@ func flociKMSClient(t *testing.T) (*kms.Client, string) {
 	}), region
 }
 
+// flociForwarder starts a server on a loopback address that sends each request
+// on to the endpoint without a proxy, and returns the endpoint to use in its
+// place. It is for a client whose transport a test cannot set: net/http never
+// sends a loopback address to a proxy, so the client needs no change to the
+// environment, and every other host keeps the machine's proxy. The path and the
+// signed Host header arrive as the client sent them.
+func flociForwarder(t *testing.T, endpoint string) string {
+	t.Helper()
+	target, err := checkFlociURL(endpoint)
+	require.NoError(t, err)
+	transport := &http.Transport{DisableCompression: true}
+	t.Cleanup(transport.CloseIdleConnections)
+	srv := httptest.NewServer(&httputil.ReverseProxy{
+		Rewrite: func(r *httputil.ProxyRequest) {
+			r.Out.URL.Scheme, r.Out.URL.Host = target.Scheme, target.Host
+		},
+		Transport: transport,
+	})
+	t.Cleanup(srv.Close)
+	return srv.URL + target.EscapedPath()
+}
+
 // resolveFlociEndpoint picks the endpoint from AWS_ENDPOINT_URL, then
 // FLOCI_ENDPOINT, then the default, and returns it only if it is the
 // emulator. The error names the variable to set.
@@ -107,11 +133,16 @@ func resolveFlociEndpoint(ctx context.Context) (string, error) {
 // checkFlociURL parses an endpoint and refuses one whose host cannot be the
 // emulator. It sends nothing, and its errors do not repeat the endpoint, which
 // may carry a password. An empty query or fragment is refused too: url.Parse
-// keeps no trace of a lone "#", so the raw endpoint is searched.
+// keeps no trace of a lone "#", so the raw endpoint is searched. A path that is
+// not in its clean form is refused as well: the health probe cleans it and the
+// KMS clients do not, so the two would ask different servers behind one host.
 func checkFlociURL(endpoint string) (*url.URL, error) {
 	u, err := url.Parse(endpoint)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || strings.ContainsAny(endpoint, "?#") {
 		return nil, errFlociEndpointURL
+	}
+	if asked := strings.TrimSuffix(u.EscapedPath(), "/") + flociHealthPath; path.Clean(asked) != asked {
+		return nil, errFlociEndpointPath
 	}
 	host := u.Hostname()
 	if strings.EqualFold(host, "localhost") || strings.EqualFold(host, "floci") {

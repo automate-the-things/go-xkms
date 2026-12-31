@@ -18,7 +18,6 @@ package integration
 import (
 	"context"
 	"encoding/binary"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -39,23 +38,6 @@ import (
 // flociRouteChild marks the process a route test starts to send its request.
 const flociRouteChild = "XKMS_TEST_FLOCI_ROUTE_CHILD"
 
-// TestMain keeps the emulator's names away from a proxy of the machine. The
-// backend xkms.AutoInitialize builds uses the AWS SDK's default transport, and
-// its configuration takes no other one, so the environment is the only place
-// left to do it. net/http reads the proxy variables once, at the first request
-// that asks for them: a test would be too late. Other hosts keep the proxy.
-func TestMain(m *testing.M) {
-	noProxy := os.Getenv("NO_PROXY")
-	if noProxy == "" {
-		noProxy = os.Getenv("no_proxy")
-	}
-	if err := os.Setenv("NO_PROXY", noProxy+",localhost,floci"); err != nil {
-		fmt.Fprintln(os.Stderr, "keep the emulator away from the proxy:", err)
-		os.Exit(1)
-	}
-	os.Exit(m.Run())
-}
-
 // The shared client itself uses no proxy: its request reaches the checked
 // endpoint also where the environment sends the emulator's name to a proxy.
 func TestFlociRoute_SharedClient(t *testing.T) {
@@ -64,15 +46,12 @@ func TestFlociRoute_SharedClient(t *testing.T) {
 		return
 	}
 	resolveToLoopback(t)
-	t.Setenv("NO_PROXY", "")
-	t.Setenv("no_proxy", "")
 
 	client, _ := flociKMSClient(t)
 	_, err := client.ListKeys(t.Context(), &kms.ListKeysInput{})
 	require.NoError(t, err)
 
-	assert.Equal(t, os.Getenv("HTTP_PROXY"), proxyOf(t, os.Getenv("AWS_ENDPOINT_URL")),
-		"this process must have a proxy for the emulator, or the test shows nothing")
+	requireProxyKept(t)
 }
 
 // The backend xkms.AutoInitialize builds reaches the checked endpoint although
@@ -88,9 +67,7 @@ func TestFlociRoute_AutoInitialize(t *testing.T) {
 	_, err := generateAutoInitKey(t.Context())
 	require.ErrorIs(t, err, awskms.ErrMalformedResponse, "the stand-in answers without a key")
 
-	assert.Empty(t, proxyOf(t, "http://LOCALHOST:4566"))
-	assert.Equal(t, os.Getenv("HTTP_PROXY"), proxyOf(t, "http://kms.example.com"),
-		"this process must have a proxy, or the test shows nothing")
+	requireProxyKept(t)
 }
 
 // requireDirectRoute runs the calling test again in a process of its own,
@@ -126,6 +103,18 @@ func requireDirectRoute(t *testing.T) {
 	assert.Zero(t, proxied.Load(), "the proxy must get no request")
 	require.NotEmpty(t, authorization, "the endpoint must get the KMS request")
 	assert.Contains(t, <-authorization, "Credential="+flociCredential+"/")
+}
+
+// requireProxyKept requires that the environment of this process still names
+// the proxy for every host: for the emulator's own name, or the route test shows
+// nothing, and for a subdomain of it, which checkFlociURL refuses.
+func requireProxyKept(t *testing.T) {
+	t.Helper()
+	proxy := os.Getenv("HTTP_PROXY")
+	require.NotEmpty(t, proxy)
+	for _, target := range []string{os.Getenv("AWS_ENDPOINT_URL"), "http://kms.floci:4566", "http://kms.example.com"} {
+		assert.Equal(t, proxy, proxyOf(t, target), "%s must keep the proxy", target)
+	}
 }
 
 // proxyOf returns the proxy the environment names for target, or "".
