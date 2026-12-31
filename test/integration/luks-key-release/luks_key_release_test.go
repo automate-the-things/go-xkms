@@ -341,7 +341,8 @@ func TestLUKSKeyReleasePolicyNarrowsAlgorithms(t *testing.T) {
 const volumeKeyBytes = 64
 
 // cryptTableKey returns the key field of the live dm-crypt table of name,
-// as the kernel reports it: a keyring reference, or the key in hex.
+// as the kernel reports it: a keyring reference, or the key in hex. A
+// caller must not print it, and no failure message here does.
 func cryptTableKey(t *testing.T, name string) string {
 	t.Helper()
 	ctl, err := os.OpenFile("/dev/mapper/control", os.O_RDWR, 0)
@@ -381,7 +382,7 @@ func withFile(path string, flag int, fn func(*os.File) error) error {
 
 // TestLUKSKeyReleaseEnrollAndActivate enrolls the released credential on a
 // volume a passphrase already opens, maps the volume with it and moves data
-// through the mapping. dm-crypt takes the volume key from the kernel
+// through the mapping. A refused release maps nothing. dm-crypt takes the volume key from the kernel
 // keyring, never the released credential, and the entry is gone once the
 // volume is mapped. Without root the volume is enrolled and unlocked, and
 // the activation must be refused.
@@ -436,8 +437,9 @@ func TestLUKSKeyReleaseEnrollAndActivate(t *testing.T) {
 			t.Errorf("close the volume: %v", err)
 		}
 	})
-	// mapped is set only while a mapping this test made is active, so the
-	// cleanup never removes one that another process made.
+	// mapped is set only while a mapping this test made may be active. The
+	// name is random, so the cleanup never removes one that another process
+	// made.
 	mapped := false
 	t.Cleanup(func() {
 		if !mapped {
@@ -448,15 +450,29 @@ func TestLUKSKeyReleaseEnrollAndActivate(t *testing.T) {
 		}
 	})
 
+	// A node whose evidence is refused maps nothing. Only ErrNotActive says
+	// that device-mapper has no such mapping: after any other answer one may
+	// be live, and the cleanup tries to remove it.
+	refused := svc.node(appraisal{verified: false, spki: pub})
+	denied, err := luks.ActivateWithRelease(ctx, v, refused, recipient, name)
+	_, lookupErr := dmcrypt.Lookup(ctx, name)
+	mapped = !errors.Is(lookupErr, dmcrypt.ErrNotActive)
+	assert.ErrorIs(t, err, luks.ErrReleaseRefused)
+	assert.ErrorIs(t, err, keyrelease.ErrEvidenceRefused)
+	assert.Nil(t, denied)
+	require.ErrorIs(t, lookupErr, dmcrypt.ErrNotActive, "a refused release leaves no mapping")
+
 	m, err := luks.ActivateWithRelease(ctx, v, release, recipient, name)
 	require.NoError(t, err)
 	mapped = true
 
 	// The mapping's key is a reference to a logon key of the volume key's
-	// length, under the digest of the mapping's UUID.
+	// length, under the digest of the mapping's UUID. The field is compared
+	// here and not by assert.Equal, which would print a key it holds.
 	digest := sha256.Sum256([]byte(m.UUID))
 	description := "luks2:" + hex.EncodeToString(digest[:])
-	assert.Equal(t, fmt.Sprintf(":%d:logon:%s", volumeKeyBytes, description), cryptTableKey(t, name))
+	byReference := cryptTableKey(t, name) == fmt.Sprintf(":%d:logon:%s", volumeKeyBytes, description)
+	assert.True(t, byReference, "the dm-crypt table does not name the volume key by its keyring reference (field not shown: it may hold the key)")
 	_, err = unix.KeyctlSearch(unix.KEY_SPEC_SESSION_KEYRING, "logon", description, 0)
 	assert.ErrorIs(t, err, unix.ENOKEY, "the volume key does not stay in the keyring")
 

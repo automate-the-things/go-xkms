@@ -275,6 +275,17 @@ type Params struct {
 	// Common values: "device_id", "ek_pubkey_hash", "serial_number"
 	EndorseDeviceIDMetaKey string
 
+	// EndorseEvidence verifies the hardware evidence an endorse-01 answer
+	// carries. Nil refuses any evidence, and so every endorse-01 answer but
+	// those of a tenant whose WaiveEndorseEvidence setting is on.
+	EndorseEvidence *EndorseEvidence
+
+	// Tenants holds the tenant records whose settings (WaiveEndorseEvidence)
+	// govern endorse-01. Nil uses the StorageFactory's TenantDAO when it is a
+	// storage.TenantAwareFactory; with neither, an account of a named tenant
+	// is refused endorse-01, since its setting cannot be read.
+	Tenants qrdbsdk.GenericDAO[*entities.Tenant]
+
 	// ExternalAccountRequired indicates whether external account binding is required
 	// per RFC 8555 Section 7.3.4. When true, newAccount requests MUST include an
 	// externalAccountBinding field associating the new account with an external account.
@@ -545,6 +556,8 @@ type RestService struct {
 	caaValidator            CAAValidatorInterface
 	challengeMap            map[string]common.ChallengeVerifierFunc
 	attestingVerifiers      map[string]common.AttestingVerifier
+	endorseEvidence         *EndorseEvidence
+	tenants                 qrdbsdk.GenericDAO[*entities.Tenant]
 	challengePolicy         *policy.ChallengePolicy
 	clusterCACN             string
 	endorseEABRequired      bool
@@ -958,6 +971,8 @@ func NewRestService(params *Params) (RestServicer, error) {
 		clusterCACN:             params.ClusterCACN,
 		endorseEABRequired:      params.EndorseEABRequired || !params.EndorseEABOptional,
 		endorseDeviceIDMetaKey:  params.EndorseDeviceIDMetaKey,
+		endorseEvidence:         params.EndorseEvidence,
+		tenants:                 params.Tenants,
 		externalAccountRequired: params.ExternalAccountRequired,
 		failedValidationLimiter: params.FailedValidationRateLimiter,
 		globalComplianceConfig:  params.GlobalComplianceConfig,

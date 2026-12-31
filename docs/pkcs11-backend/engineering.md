@@ -177,7 +177,7 @@ only. Generated key pairs are `CKA_TOKEN=true`, `CKA_PRIVATE=true`,
   keys on a conforming token.
 - `GenerateRandom` (`pkcs11.go:917-942`) draws from `C_GenerateRandom`.
   `Get`/`Save` return `backend.ErrNotSupported` (`pkcs11.go:401-428`): key
-  material stays in the token. `RotateKey` (`:902`) is
+  material stays in the token. `RotateKey` (`:965`) is
   `ErrOperationNotSupported`.
 - `DeleteKey` destroys the objects and then confirms they are gone
   (`verifyKeyRemoved`, `pkcs11.go:577-585`). `ListKeys` (`:650`) pages
@@ -310,6 +310,7 @@ mismatch with a code `ciphertextRejections` lists.
 |---|---|
 | `make integration-test-pkcs11-backend` (alias `integration-test-pkcs11`) | This backend, against SoftHSM2 in Docker (`test/integration/pkcs11`) |
 | `make integration-test-pkcs11-barrier` | The barrier PIN sealed to a TPM, across a restart (SoftHSM2 and a TPM simulator in Docker) |
+| `make integration-test-pkcs11-optee` | This backend, against OP-TEE's token on an emulated Armv8-A machine (`test/integration/pkcs11/optee`); see [OP-TEE's token](#op-tees-token) |
 | `make integration-test-pkcs11-module-all` | The provider module — a different layer, see architecture.md |
 | `make integration-test-pkcs11-android-signing` | The provider module: signs an App Bundle and an APK with a key held in xkmsd, through Java's SunPKCS11 provider. It starts its own xkmsd and is not part of `integration-test-pkcs11-module-all` |
 | `make coverage-pkcs11` | `./test/integration/pkcs11/...` + `./pkg/backend/pkcs11/...`, requires SoftHSM |
@@ -322,3 +323,40 @@ The client suite's Docker environment
 `PKCS11_TOKEN_LABEL=test-token`, `PKCS11_PIN=1234`, and initializes the
 token before running
 `go test -tags='integration pkcs11 codec_cbor codec_json codec_msgpack' ./test/integration/pkcs11`.
+
+### OP-TEE's token
+
+`make integration-test-pkcs11-optee` runs this backend against the PKCS#11
+trusted application of OP-TEE, through OP-TEE's client library `libckteec`.
+OP-TEE needs an Arm secure world, so the target boots an emulated one: QEMU's
+Armv8-A machine, from the fixture image that go-enclave builds and publishes.
+Docker is all the host has to have besides Go and an arm64 cross compiler; it
+needs no KVM and no Arm hardware.
+
+- **The image** is `OPTEE_FIXTURE_IMAGE` in `scripts/tool-pins.sh`, by digest.
+  It holds the built machine, so a run builds no firmware. The container has
+  no network.
+- **The test program** is `test/integration/pkcs11/optee`, built on the host
+  for arm64 with cgo. `PKCS11_OPTEE_CC` names the compiler, by default
+  `aarch64-linux-gnu-gcc` (Debian and Ubuntu: `gcc-aarch64-linux-gnu` and
+  `libc6-dev-arm64-cross`). The program must not ask for a newer C library
+  than the guest's, 2.40.
+- **`scripts/pkcs11-optee.sh`** runs in the container. It shares a directory
+  with the guest, boots the machine and runs the program in it. A run passes
+  only when the guest reports status 0, `PASS` and at least one passed test,
+  and no `FAIL`.
+- **The token's storage** is `/var/lib/tee` in the guest, whose file system is
+  in memory. So each run finds tokens that no one has initialized, and nothing
+  of a token remains after it.
+- **`testdata/mechanisms.golden`** records every mechanism the token lists,
+  with its key sizes and flags. When a new OP-TEE release changes the list,
+  `TestMechanismList_OnOPTEE` prints each line that differs, in the form the
+  file has.
+
+The boot and the tests take two to four minutes on a busy host without KVM.
+The first run also downloads the image, which is several GB.
+
+The CI job `pkcs11-optee` runs the target on every push to main, every night,
+and for a pull request that changes the backend, the suite, the target or the
+job (`scripts/pkcs11-optee-selected.sh`). A merge group does not boot the
+machine. CI Gate accepts a skipped job only when the script answered `false`.
