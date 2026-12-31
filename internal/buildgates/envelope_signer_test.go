@@ -19,7 +19,13 @@ import (
 	"testing"
 )
 
-const envelopeModule = "github.com/jeremyhahn/go-xkms"
+const (
+	envelopeModule = "github.com/jeremyhahn/go-xkms"
+
+	// envelopeQuantumPackage declares MLDSAPrivateKey, the module's own
+	// concrete ML-DSA key.
+	envelopeQuantumPackage = envelopeModule + "/pkg/keyprovider/quantum"
+)
 
 // envelopePackages sign or verify an envelope: an image, a reference value, an
 // attestation result, a checkpoint, an XKMS message, a JWT, a DPoP proof.
@@ -31,6 +37,7 @@ var envelopePackages = []string{
 	"pkg/xkms",
 	"pkg/encoding/jwt",
 	"pkg/oidc",
+	"pkg/webauthn",
 }
 
 // envelopeKeyExemptions are the exported names that take a private key type
@@ -61,7 +68,13 @@ type envelopeKeyWalker struct {
 // concretePrivateKey reports whether obj is a private key type whose value is
 // the key itself.
 func concretePrivateKey(obj *types.TypeName) bool {
-	if obj.Pkg() == nil || obj.Name() != "PrivateKey" {
+	if obj.Pkg() == nil {
+		return false
+	}
+	if obj.Pkg().Path() == envelopeQuantumPackage {
+		return obj.Name() == "MLDSAPrivateKey"
+	}
+	if obj.Name() != "PrivateKey" {
 		return false
 	}
 	switch p := obj.Pkg().Path(); p {
@@ -309,6 +322,7 @@ import (
 	"crypto/tls"
 
 	"example.test/mldsa"
+	"github.com/jeremyhahn/go-xkms/pkg/keyprovider/quantum"
 )
 
 type Config struct {
@@ -342,19 +356,23 @@ func Generate() (*ecdsa.PrivateKey, error)                    { return nil, nil 
 func Load() (crypto.PrivateKey, error)                        { return nil, nil }
 func Verify(pub crypto.PublicKey) error                       { return nil }
 func internal(key *rsa.PrivateKey)                            {}
+func Quantum(key *quantum.MLDSAPrivateKey)                    {}
+func QuantumPublic(key *quantum.MLDSAPublicKey)               {}
 
 var Default ed25519.PrivateKey
 `
 
-// fixtureImporter adds a stand-in ML-DSA package to the standard library.
+// fixtureImporter adds stand-in ML-DSA packages to the standard library.
 type fixtureImporter struct {
 	types.Importer
-	mldsa *types.Package
+	standIns []*types.Package
 }
 
 func (f fixtureImporter) Import(p string) (*types.Package, error) {
-	if p == f.mldsa.Path() {
-		return f.mldsa, nil
+	for _, pkg := range f.standIns {
+		if p == pkg.Path() {
+			return pkg, nil
+		}
 	}
 	return f.Importer.Import(p)
 }
@@ -377,7 +395,8 @@ func TestEnvelopeKeyUses_FindsAViolation(t *testing.T) {
 	}
 	std := exportDataImporter(t, "", "crypto/tls")
 	mldsa := check("example.test/mldsa", "package mldsa\n\ntype PrivateKey struct{}\n", std)
-	pkg := check(envelopeModule+"/fixture", envelopeFixture, fixtureImporter{std, mldsa})
+	quantum := check(envelopeQuantumPackage, "package quantum\n\ntype MLDSAPrivateKey struct{}\n\ntype MLDSAPublicKey struct{}\n", std)
+	pkg := check(envelopeModule+"/fixture", envelopeFixture, fixtureImporter{std, []*types.Package{mldsa, quantum}})
 
 	want := []envelopeKeyUse{
 		{"fixture.Aliased", "crypto/ecdsa.PrivateKey"},
@@ -389,6 +408,7 @@ func TestEnvelopeKeyUses_FindsAViolation(t *testing.T) {
 		{"fixture.Generic", "crypto/rsa.PrivateKey"},
 		{"fixture.Getter", "crypto.PrivateKey"},
 		{"fixture.KeyFunc", "crypto.PrivateKey"},
+		{"fixture.Quantum", envelopeQuantumPackage + ".MLDSAPrivateKey"},
 		{"fixture.Signer.Sign", "crypto.PrivateKey"},
 		{"fixture.Store.Put", "crypto/ed25519.PrivateKey"},
 		{"fixture.nested.Inner", "example.test/mldsa.PrivateKey"},

@@ -31,6 +31,10 @@
 // Signing a JWT through a key handle. Any crypto.Signer will do: one from a
 // backend, whose private key stays in the HSM, TPM or cloud KMS, or a software
 // key. The key attributes name the signature algorithm, which must fit the key:
+// an RSA key of 2048 bits or more for RS* and PS*, a key of the algorithm's own
+// curve for ES*, an Ed25519 key for EdDSA. Any other pair is refused with
+// ErrInvalidKey. A crypto.MessageSigner, such as a phone key, is given the whole
+// signing input, any other signer its digest:
 //
 //	keySigner, _ := backend.Signer(ctx, keyAttrs)
 //	signer := jwt.NewSigner()
