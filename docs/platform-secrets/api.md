@@ -164,6 +164,89 @@ names such a record with `ErrReservedCredentialName` of
 `pkg/server/credentials`, and leave them out of their lists. The check is part
 of that Go client and of no listener.
 
+## Connecting to the secrets service
+
+`OpenSecrets(ctx, *BackendConfig)` (`sdk/go/secrets_client.go`) dials xkmsd
+with the configuration of go-xkms's own client. It returns the
+`SecretsClient` and the `SecretsLifecycleClient` as one value with a `Close`
+method, which the program calls when it is done.
+
+```go
+secrets, err := xkms.OpenSecrets(ctx, &xkms.BackendConfig{
+	Protocol:    xkms.ProtocolGRPC,
+	Address:     "xkms.example.com:9443",
+	TLSCAFile:   "ca.pem",
+	TLSCertFile: "app.pem",
+	TLSKeyFile:  "app-key.pem",
+})
+if err != nil {
+	return err
+}
+defer secrets.Close()
+
+if err := secrets.CredentialStore(ctx, "db-password", value); err != nil {
+	return err
+}
+```
+
+| `Protocol` | Client certificate | `JWTToken` or `Headers` |
+|---|---|---|
+| `ProtocolREST` | yes | refused with `ErrNotSupported` |
+| `ProtocolGRPC` | yes | yes, over TLS |
+| `ProtocolUnix`, or empty | yes | yes |
+| `ProtocolMCP` | yes | refused with `ErrNotSupported` |
+| `ProtocolQUIC`, USB, any other | `*SecretsTransportUnsupportedError` | `*SecretsTransportUnsupportedError` |
+
+- xkmsd's REST and MCP listeners accept a session token for these verbs. The
+  Go clients that `OpenSecrets` uses for REST and MCP have no place for one, so
+  it refuses the token there and does not call as another caller.
+- A token or a header for a network address without TLS is refused before
+  anything is dialled. The Unix socket always speaks TLS.
+- gRPC sends the outgoing metadata of the context a call gets. Without TLS the
+  dial and every call refuse a context that has any, with the same error and
+  before anything is sent.
+- An empty `Address` means the protocol's default host and port with TLS, for
+  REST, gRPC and MCP alike: xkmsd serves secrets on no plaintext listener.
+  Without a CA file or a pin, the system's certificate authorities decide.
+- A certificate without its key, or a key without its certificate, answers
+  `*IncompleteTLSMaterialError`.
+- The caller's tenant picks the store. A client certificate names it, so the
+  certificate must carry the workload identity that xkmsd issues.
+
+### Permissions of the secrets verbs
+
+Each verb needs one permission in the caller's tenant. The permissions are
+go-qrdb's.
+
+| Verb | Method | Permission |
+|---|---|---|
+| put | `CredentialStore` | `credentials:store` |
+| get | `CredentialRetrieveBuffer` | `credentials:retrieve` |
+| get a version | `CredentialRetrieveVersionBuffer` | `credentials:retrieve_version` |
+| submit | `CredentialSubmit` | `credentials:submit` |
+| list names | `CredentialList` | `credentials:list` |
+| list migration conflicts | `CredentialMigrationConflicts` | `credentials:list` |
+| list versions | `CredentialListVersions` | `credentials:list_versions` |
+| describe | `CredentialDescribe` | `credentials:list_versions` |
+| set metadata | `CredentialSetMetadata` | `credentials:store` |
+| rotate, set or read the rotation policy | `CredentialRotate`, `CredentialSetRotationPolicy`, `CredentialRotationPolicy` | `credentials:rotate` |
+| resolve a migration conflict | `CredentialResolveMigrationConflict` | `credentials:rotate` |
+| remove versions past their grace period | `CredentialGCExpired` | `credentials:gc_expired` |
+| read the storage strategy | `CredentialStrategy` | `credentials:strategy` |
+| delete, undelete, destroy versions, purge | `CredentialSoftDelete`, `CredentialUndelete`, `CredentialDestroyVersions`, `CredentialDelete` | `credentials:delete` |
+
+### How an answer looks over the network
+
+| Condition | In process | REST | gRPC / Unix | MCP |
+|---|---|---|---|---|
+| the permission is missing | `ErrSecretsAuthorizationDenied` | status 403 | code 7, `PermissionDenied` | code -32003 |
+| the version is destroyed | `ErrSecretsVersionDestroyed` | `*SecretsKeyNotFoundError` | `*SecretsKeyNotFoundError` | `*SecretsKeyNotFoundError` |
+
+The three network refusals are the `StatusCode` of go-qrdb's
+`transport.RequestError`. `errors.Is` with `ErrSecretsAuthorizationDenied` does
+not match them. Over MCP the error that has the code is wrapped in another
+`RequestError`.
+
 ## Pagination
 
 `SealStoreList` returns all names. The platform secret set is small by

@@ -182,6 +182,31 @@ strategy and the stored credential names are platform-global state, and only
 a platform caller gets them (see
 [`../backend-credentials/api.md`](../backend-credentials/api.md#authorization)).
 
+## Permissions of the secrets service
+
+The tenant secrets that a program reaches through `OpenSecrets` or
+`HostNode.Secrets` are checked by go-qrdb against its own `credentials:*`
+permissions. They are not the backend credentials at `/api/v1/credentials`
+above, though the resource has the same name.
+
+| Permission | Verbs |
+|---|---|
+| `credentials:store` | put, set metadata |
+| `credentials:retrieve` | get |
+| `credentials:retrieve_version` | get a version |
+| `credentials:submit` | submit |
+| `credentials:list` | list names, list migration conflicts |
+| `credentials:list_versions` | list versions, describe |
+| `credentials:rotate` | rotate, set and read the rotation policy, resolve a migration conflict |
+| `credentials:gc_expired` | remove versions past their grace period |
+| `credentials:strategy` | read the storage strategy |
+| `credentials:delete` | delete, undelete, destroy versions, purge |
+
+The grant applies in the caller's own tenant. A caller without it is refused
+before the store is read, so the refusal does not tell whether the secret
+exists. The status on each transport is in
+[`../platform-secrets/api.md`](../platform-secrets/api.md#how-an-answer-looks-over-the-network).
+
 ## Internal error responses
 
 A denial is not the only response that must not explain itself. Every
