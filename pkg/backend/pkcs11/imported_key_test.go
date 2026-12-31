@@ -27,7 +27,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/internal/softhsmtest"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil/secrettest"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -156,4 +158,30 @@ func TestGetImportParameters_FailedProbeMakesNoWrappingKey(t *testing.T) {
 	require.NoError(t, err)
 	_, private := roleFlags(t, b, []byte(wrappingKeyLabel))
 	assert.Equal(t, []bool{true, false, false}, private, "UNWRAP, DECRYPT, SIGN")
+}
+
+// TestImportAndExport_UseThePoolToken injects a pool on one token into a
+// backend whose configuration names another. The import and the export work on
+// the pool's token and leave the configured one as it was.
+func TestImportAndExport_UseThePoolToken(t *testing.T) {
+	ctx := context.Background()
+	configured := softhsmtest.Provision(t, "configured-token")
+	pooled := softhsmtest.AddToken(t, configured, "pooled-token")
+	owner := loginTo(t, configured)
+
+	config := testConfig(configured.Library, configured.Label)
+	config.PIN = secrettest.Literal(t, []byte(configured.UserPIN))
+	b, err := NewBackend(config)
+	require.NoError(t, err)
+	b.SetSessionPool(poolOn(t, owner.p11ctx, pooled))
+	onPooled := &Backend{config: &Config{TokenLabel: pooled.Label}, p11ctx: owner.p11ctx}
+
+	secret := aesAttributes("pooled-aes", true)
+	material := importAESKey(t, b, secret, tokenHybridAlgorithm)
+	exported, err := b.ExportKey(ctx, secret, tokenOAEPAlgorithm)
+	require.NoError(t, err)
+	assert.Equal(t, material, decryptInHSM(t, onPooled, exported.WrappedKey))
+
+	assert.Empty(t, findAllObjects(t, owner, openIntrospectionSession(t, owner), nil),
+		"the configured token was used")
 }
