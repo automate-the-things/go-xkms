@@ -59,6 +59,9 @@ var measuredSuiteSeconds = map[string]int{
 	// Measured locally (build and run, cold test cache): the suite appraises
 	// recorded evidence, so its own run is well under a second.
 	"integration-test-virtual-tpm-appraisal": 20,
+	// Measured locally as its target runs it (test binary linked from a warm
+	// build cache as the normal user, 2 s, then run as root, 3 s).
+	"integration-test-vtpm-instances": 5,
 }
 
 // measuredTogether are suites the measured run timed as one span. They count
