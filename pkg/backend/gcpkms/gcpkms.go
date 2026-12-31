@@ -1061,6 +1061,9 @@ func (b *Backend) signWithVersion(ctx context.Context, keyName string, digest []
 		default:
 			return nil, &errs.Detail{Err: backend.ErrInvalidAlgorithm, Detail: fmt.Sprintf("unsupported hash algorithm %v", opts.HashFunc())}
 		}
+		if err := checkPSSSaltLength(opts); err != nil {
+			return nil, err
+		}
 	} else {
 		// Default to SHA256
 		digestMsg = &kmspb.Digest{
@@ -2111,6 +2114,23 @@ func (s *kmsSigner) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts) 
 		return nil, err
 	}
 	return s.backend.signWithVersion(context.Background(), s.keyName, digest, opts)
+}
+
+// checkPSSSaltLength refuses an RSA-PSS request for a salt length GCP KMS
+// cannot sign with: its salt is as long as the hash and a sign request has no
+// field for another length. rsa.PSSSaltLengthAuto leaves the length to the
+// signer. The hash opts names is one GCP KMS signs a digest of.
+func checkPSSSaltLength(opts crypto.SignerOpts) error {
+	pss, ok := opts.(*rsa.PSSOptions)
+	if !ok {
+		return nil
+	}
+	switch pss.SaltLength {
+	case rsa.PSSSaltLengthEqualsHash, rsa.PSSSaltLengthAuto, pss.Hash.Size():
+		return nil
+	default:
+		return &errs.Detail{Err: backend.ErrInvalidAlgorithm, Detail: fmt.Sprintf("GCP KMS salts RSA-PSS with %v by %d bytes, cannot sign with salt length %d", pss.Hash, pss.Hash.Size(), pss.SaltLength)}
+	}
 }
 
 // kmsDecrypter implements crypto.Decrypter for GCP KMS keys.

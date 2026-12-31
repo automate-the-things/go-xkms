@@ -869,7 +869,11 @@ func (s *vaultSigner) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts
 			withHash.Hash = opts.HashFunc()
 			hashAttrs = &withHash
 		}
-		vaultHash, _, err := s.backend.getHashAlgorithm(hashAttrs)
+		vaultHash, hash, err := s.backend.getHashAlgorithm(hashAttrs)
+		if err != nil {
+			return nil, err
+		}
+		saltLength, err := s.getSaltLength(opts, hash)
 		if err != nil {
 			return nil, err
 		}
@@ -881,6 +885,9 @@ func (s *vaultSigner) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts
 			"prehashed":           true,
 			"signature_algorithm": s.getSignatureAlgorithm(opts),
 			"key_version":         keyVersion,
+		}
+		if saltLength != "" {
+			data["salt_length"] = saltLength
 		}
 	}
 
@@ -930,6 +937,30 @@ func (s *vaultSigner) getSignatureAlgorithm(opts crypto.SignerOpts) string {
 	default:
 		return ""
 	}
+}
+
+// getSaltLength returns the salt_length parameter of an RSA-PSS sign request,
+// empty for none. Vault takes "hash" or a number of bytes, and without the
+// parameter makes the largest salt that fits the modulus, which is what
+// rsa.PSSSaltLengthAuto asks for. A length that fits no salt of the key is
+// refused with backend.ErrInvalidAlgorithm.
+func (s *vaultSigner) getSaltLength(opts crypto.SignerOpts, hash crypto.Hash) (string, error) {
+	pss, ok := opts.(*rsa.PSSOptions)
+	if !ok || pss.SaltLength == rsa.PSSSaltLengthAuto {
+		return "", nil
+	}
+	if pss.SaltLength == rsa.PSSSaltLengthEqualsHash {
+		return "hash", nil
+	}
+	longest := 0
+	if pub, ok := s.publicKey.(*rsa.PublicKey); ok {
+		// RFC 8017, section 9.1.1: the hash, the salt and two more bytes.
+		longest = (pub.N.BitLen()-1+7)/8 - hash.Size() - 2
+	}
+	if pss.SaltLength < 0 || pss.SaltLength > longest {
+		return "", &errs.Detail{Err: backend.ErrInvalidAlgorithm, Detail: fmt.Sprintf("salt length %d does not fit the key: at most %d bytes with %v", pss.SaltLength, longest, hash)}
+	}
+	return strconv.Itoa(pss.SaltLength), nil
 }
 
 // vaultDecrypter implementation

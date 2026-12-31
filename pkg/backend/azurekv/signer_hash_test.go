@@ -140,6 +140,50 @@ func TestSigner_HonorsSuppliedHash(t *testing.T) {
 	}
 }
 
+// TestSigner_PSSSaltLength checks that an RSA-PSS request for a salt length Key
+// Vault does not make (its salt is as long as the hash) is refused with
+// backend.ErrInvalidAlgorithm before a request is sent, and that the hash's
+// length, by number or by either crypto/rsa sentinel, signs with that salt.
+func TestSigner_PSSSaltLength(t *testing.T) {
+	rec := &algorithmRecorder{KeyVaultClient: NewMockKeyVaultClient()}
+	b, err := NewBackendWithClient(&Config{
+		VaultURL:    "https://test-vault.vault.azure.net/",
+		KeyStorage:  storage.New(),
+		CertStorage: storage.New(),
+	}, rec)
+	require.NoError(t, err)
+	attrs := &types.KeyAttributes{
+		CN:            "pss-salt",
+		KeyType:       backend.KEY_TYPE_SIGNING,
+		StoreType:     backend.STORE_AZUREKV,
+		KeyAlgorithm:  x509.RSA,
+		RSAAttributes: &types.RSAAttributes{KeySize: 2048},
+	}
+	_, err = b.CreateKey(attrs)
+	require.NoError(t, err)
+	signer, err := b.Signer(context.Background(), attrs)
+	require.NoError(t, err)
+	pub, ok := signer.Public().(*rsa.PublicKey)
+	require.True(t, ok)
+
+	for _, hash := range []crypto.Hash{crypto.SHA256, crypto.SHA384, crypto.SHA512} {
+		h := hash.New()
+		h.Write([]byte("message"))
+		digest := h.Sum(nil)
+		for _, length := range []int{-2, 1, hash.Size() - 1, hash.Size() + 1} {
+			rec.algs = nil
+			_, err := signer.Sign(rand.Reader, digest, &rsa.PSSOptions{Hash: hash, SaltLength: length})
+			require.ErrorIs(t, err, backend.ErrInvalidAlgorithm, "%v, salt length %d", hash, length)
+			require.Empty(t, rec.algs, "a refused salt length must not reach Key Vault")
+		}
+		for _, length := range []int{rsa.PSSSaltLengthEqualsHash, rsa.PSSSaltLengthAuto, hash.Size()} {
+			sig, err := signer.Sign(rand.Reader, digest, &rsa.PSSOptions{Hash: hash, SaltLength: length})
+			require.NoError(t, err, "%v, salt length %d", hash, length)
+			require.NoError(t, rsa.VerifyPSS(pub, hash, digest, sig, &rsa.PSSOptions{SaltLength: hash.Size()}))
+		}
+	}
+}
+
 // recordingKeyVaultClient records the signature algorithm of each Sign
 // request before passing it to the mock.
 type recordingKeyVaultClient struct {

@@ -213,4 +213,37 @@ func TestSigner_RefusesPaddingOtherThanKeyVersion(t *testing.T) {
 	if err := rsa.VerifyPSS(&key.PublicKey, crypto.SHA256, sum, sig, pss); err != nil {
 		t.Fatalf("PSS signature does not verify: %v", err)
 	}
+
+	// The salt is as long as the hash: that length signs, by number or by
+	// either crypto/rsa sentinel, and any other is refused before a request is
+	// sent, by the signer and by Backend.Sign.
+	attrs := &types.KeyAttributes{CN: "ssh-rsa-pss", KeyAlgorithm: x509.RSA}
+	for name, sign := range map[string]func(*rsa.PSSOptions) ([]byte, error){
+		"signer":  func(opts *rsa.PSSOptions) ([]byte, error) { return cs.Sign(rand.Reader, sum, opts) },
+		"backend": func(opts *rsa.PSSOptions) ([]byte, error) { return b.Sign(attrs, sum, opts) },
+	} {
+		for _, length := range []int{-2, 1, 31, 33} {
+			mu.Lock()
+			signCalls = 0
+			mu.Unlock()
+			if _, err := sign(&rsa.PSSOptions{SaltLength: length, Hash: crypto.SHA256}); !errors.Is(err, backend.ErrInvalidAlgorithm) {
+				t.Errorf("%s, salt length %d: err = %v, want backend.ErrInvalidAlgorithm", name, length, err)
+			}
+			mu.Lock()
+			if signCalls != 0 {
+				t.Errorf("%s: salt length %d reached GCP KMS", name, length)
+			}
+			mu.Unlock()
+		}
+		for _, length := range []int{rsa.PSSSaltLengthEqualsHash, rsa.PSSSaltLengthAuto, 32} {
+			sig, err := sign(&rsa.PSSOptions{SaltLength: length, Hash: crypto.SHA256})
+			if err != nil {
+				t.Errorf("%s, salt length %d: %v", name, length, err)
+				continue
+			}
+			if err := rsa.VerifyPSS(&key.PublicKey, crypto.SHA256, sum, sig, &rsa.PSSOptions{SaltLength: 32}); err != nil {
+				t.Errorf("%s, salt length %d: signature does not verify: %v", name, length, err)
+			}
+		}
+	}
 }

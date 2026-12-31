@@ -1824,7 +1824,8 @@ func (s *kmsSigner) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts) 
 // conventionally requested) selects RSASSA-PKCS1-v1_5 at opts.HashFunc().
 // For ECDSA keys, only the hash varies. AWS KMS serves SHA-256, SHA-384, and
 // SHA-512 for every combination; any other hash, or an unsupported key
-// algorithm, is a typed error rather than a silently wrong signature.
+// algorithm, is a typed error rather than a silently wrong signature. So is an
+// RSASSA-PSS salt length other than the hash's (checkPSSSaltLength).
 func awsSigningAlgorithm(keyAlgorithm x509.PublicKeyAlgorithm, opts crypto.SignerOpts) (awstypes.SigningAlgorithmSpec, error) {
 	if opts == nil {
 		return "", &errs.Detail{Err: backend.ErrInvalidAttributes, Detail: "signer options are required"}
@@ -1833,6 +1834,9 @@ func awsSigningAlgorithm(keyAlgorithm x509.PublicKeyAlgorithm, opts crypto.Signe
 	switch keyAlgorithm {
 	case x509.RSA:
 		if pssOpts, ok := opts.(*rsa.PSSOptions); ok {
+			if err := checkPSSSaltLength(pssOpts); err != nil {
+				return "", err
+			}
 			switch pssOpts.Hash {
 			case crypto.SHA256:
 				return awstypes.SigningAlgorithmSpecRsassaPssSha256, nil
@@ -1868,6 +1872,23 @@ func awsSigningAlgorithm(keyAlgorithm x509.PublicKeyAlgorithm, opts crypto.Signe
 	default:
 		return "", &errs.Detail{Err: ErrInvalidAlgorithm, Detail: keyAlgorithm.String()}
 	}
+}
+
+// checkPSSSaltLength refuses an RSASSA-PSS salt length AWS KMS cannot sign
+// with: its salt is as long as the hash and a sign request has no field for
+// another length. rsa.PSSSaltLengthAuto leaves the length to the signer.
+func checkPSSSaltLength(opts *rsa.PSSOptions) error {
+	if opts.SaltLength == rsa.PSSSaltLengthEqualsHash || opts.SaltLength == rsa.PSSSaltLengthAuto {
+		return nil
+	}
+	// A hash AWS KMS does not serve is refused by the caller, by name.
+	switch opts.Hash {
+	case crypto.SHA256, crypto.SHA384, crypto.SHA512:
+		if opts.SaltLength != opts.Hash.Size() {
+			return &errs.Detail{Err: ErrInvalidAlgorithm, Detail: fmt.Sprintf("AWS KMS salts RSASSA-PSS with %s by %d bytes, cannot sign with salt length %d", opts.Hash, opts.Hash.Size(), opts.SaltLength)}
+		}
+	}
+	return nil
 }
 
 // Public returns the public key corresponding to the KMS decryption key.
