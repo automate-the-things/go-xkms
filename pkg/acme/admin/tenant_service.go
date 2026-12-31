@@ -35,6 +35,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -161,6 +162,10 @@ type TenantAwareAdminService struct {
 	// first admin; wired by SetFirstAdminBinder. Unset, CreateTenant names no
 	// binder and go-qrdb refuses the create.
 	firstAdminBinder FirstAdminBinderFactory
+
+	// waiverControl decides and records a change of a tenant's
+	// WaiveEndorseEvidence setting (SetEvidenceWaiverControl).
+	waiverControl atomic.Pointer[evidenceWaiverControl]
 }
 
 // FirstAdminBinderFactory returns the go-qrdb binder that creates a new
@@ -205,6 +210,17 @@ func (s *TenantAwareAdminService) SetTenantService(svc qrdbsdk.ServiceTenantServ
 // tenant). Empty skips the check.
 func (s *TenantAwareAdminService) SetClusterTrustDomain(trustDomain string) {
 	s.clusterTrustDomain = trustDomain
+}
+
+// SetTenantDAO sets the store of the tenants' local records (settings, CA
+// linkage, status) when the storage factory is not a
+// storage.TenantAwareFactory. xkmsd passes the same store the ACME
+// endorse-01 handler reads WaiveEndorseEvidence from, so a setting the
+// admin API writes is the one the handler enforces. A nil dao is ignored.
+func (s *TenantAwareAdminService) SetTenantDAO(dao qrdbsdk.GenericDAO[*entities.Tenant]) {
+	if dao != nil {
+		s.tenantDAO = dao
+	}
 }
 
 // TenantDAOInitError reports a failure to obtain the tenant-aware storage
@@ -315,6 +331,9 @@ func (s *TenantAwareAdminService) CreateTenant(ctx context.Context, req CreateTe
 	if s.tenantSvc == nil {
 		return nil, ErrTenantServiceUnavailable
 	}
+	if err := s.newEvidenceWaiverChange(req.ID, req.Settings).permit(ctx, false); err != nil {
+		return nil, err
+	}
 	return s.createTenantQRDB(ctx, req)
 }
 
@@ -347,12 +366,18 @@ func (s *TenantAwareAdminService) createTenantQRDB(ctx context.Context, req Crea
 		return nil, err
 	}
 
+	waiver := s.newEvidenceWaiverChange(req.ID, req.Settings)
+	if err := waiver.record(ctx, false); err != nil {
+		return nil, err
+	}
+
 	var opts []qrdbsdk.CreateTenantOption
 	if s.firstAdminBinder != nil {
 		opts = append(opts, qrdbsdk.WithFirstAdmin(s.firstAdminBinder(req.AdminUsername, req.AdminKeyFingerprint)))
 	}
 	qt, err := s.tenantSvc.CreateTenant(ctx, req.ID, req.Name, "", opts...)
 	if err != nil {
+		waiver.notStored(ctx, err)
 		if errors.Is(err, qrdbsdk.ErrTenantExists) {
 			return nil, ErrTenantAlreadyExists
 		}
@@ -361,6 +386,7 @@ func (s *TenantAwareAdminService) createTenantQRDB(ctx context.Context, req Crea
 
 	tenant := newTenantEntity(qt.ID, qt.Name, req.Settings)
 	if err := s.saveTenantEntity(ctx, tenant); err != nil {
+		waiver.notStored(ctx, err)
 		s.logger.Warn("failed to save tenant linkage record",
 			slog.String("tenant_id", req.ID),
 			slog.String("error", err.Error()))
@@ -509,9 +535,20 @@ func (s *TenantAwareAdminService) saveTenantEntity(ctx context.Context, tenant *
 // compose; PrepareTenantCreation, BeginTenantDeletion and ReleaseDeletedTenant
 // make it their xkms.TenantLifecycleRecords.
 func (s *TenantAwareAdminService) CreateTenantRecord(ctx context.Context, id, name string, settings *TenantSettingsInfo) error {
+	waiver := s.newEvidenceWaiverChange(id, settings)
+	if err := waiver.permit(ctx, false); err != nil {
+		return err
+	}
 	// It removes nothing: what an earlier tenant left went before this one
 	// was created (PrepareTenantCreation), and what is kept now is its own.
-	return s.saveTenantEntity(ctx, newTenantEntity(id, name, settings))
+	if err := waiver.record(ctx, false); err != nil {
+		return err
+	}
+	if err := s.saveTenantEntity(ctx, newTenantEntity(id, name, settings)); err != nil {
+		waiver.notStored(ctx, err)
+		return err
+	}
+	return nil
 }
 
 // TenantRecord returns the CA record kept for tenantID, or nil when there is
@@ -1038,6 +1075,10 @@ func (s *TenantAwareAdminService) UpdateTenant(ctx context.Context, tenantID str
 // updateTenantQRDB applies the name patch through qrdb (the canonical
 // identity record) and persists Settings on the local linkage row.
 func (s *TenantAwareAdminService) updateTenantQRDB(ctx context.Context, tenantID string, req UpdateTenantRequest) (*TenantInfo, error) {
+	waiver := s.newEvidenceWaiverChange(tenantID, req.Settings)
+	if err := waiver.permitStored(ctx); err != nil {
+		return nil, err
+	}
 	qt, err := s.tenantSvc.UpdateTenant(ctx, tenantID, qrdbsdk.TenantPatch{Name: req.Name})
 	if err != nil {
 		if errors.Is(err, qrdbsdk.ErrTenantMissing) {
@@ -1062,14 +1103,22 @@ func (s *TenantAwareAdminService) updateTenantQRDB(ctx context.Context, tenantID
 			if local.Status == entities.TenantStatusDeleted {
 				return ErrTenantDeleted
 			}
+			if err := waiver.record(ctx, waivesEvidence(local.Settings)); err != nil {
+				return err
+			}
 			local.Name = qt.Name
 			if req.Settings != nil {
-				local.Settings = tenantSettingsInfoToEntity(req.Settings)
+				local.Settings = mergeTenantSettings(local.Settings, req.Settings)
 			}
 			local.UpdatedAt = time.Now()
 			return nil
 		})
+		if err != nil {
+			waiver.notStored(ctx, err)
+		}
 		switch {
+		case waiver.refused != nil:
+			return nil, waiver.refused
 		case errors.Is(err, ErrTenantDeleted):
 			return nil, ErrTenantDeleted
 		case err != nil:
@@ -2413,6 +2462,7 @@ func (s *TenantAwareAdminService) CreateTenantEAB(ctx context.Context, tenantID 
 			Manufacturer:       req.DeviceInfo.Manufacturer,
 			Model:              req.DeviceInfo.Model,
 			EKPublicKeyHash:    req.DeviceInfo.EKPublicKeyHash,
+			HardwareID:         req.DeviceInfo.HardwareID,
 			TPMManufacturer:    req.DeviceInfo.TPMManufacturer,
 			TPMFirmwareVersion: req.DeviceInfo.TPMFirmwareVersion,
 			Metadata:           req.DeviceInfo.Metadata,
@@ -3198,6 +3248,7 @@ func eabEntityToInfo(eab *entities.ExternalAccountBinding) *EABInfo {
 			Manufacturer:       eab.DeviceInfo.Manufacturer,
 			Model:              eab.DeviceInfo.Model,
 			EKPublicKeyHash:    eab.DeviceInfo.EKPublicKeyHash,
+			HardwareID:         eab.DeviceInfo.HardwareID,
 			TPMManufacturer:    eab.DeviceInfo.TPMManufacturer,
 			TPMFirmwareVersion: eab.DeviceInfo.TPMFirmwareVersion,
 			Metadata:           eab.DeviceInfo.Metadata,
@@ -3287,6 +3338,7 @@ func tenantSettingsEntityToInfo(settings *entities.TenantSettings) *TenantSettin
 	if settings == nil {
 		return nil
 	}
+	waiveEvidence := settings.WaiveEndorseEvidence
 	return &TenantSettingsInfo{
 		MaxCertificates:         settings.MaxCertificates,
 		MaxAccounts:             settings.MaxAccounts,
@@ -3296,6 +3348,7 @@ func tenantSettingsEntityToInfo(settings *entities.TenantSettings) *TenantSettin
 		RequireEAB:              settings.RequireEAB,
 		AllowEndorse01:          settings.AllowEndorse01,
 		AllowEnroll01:           settings.AllowEnroll01,
+		WaiveEndorseEvidence:    &waiveEvidence,
 	}
 }
 
@@ -3313,7 +3366,18 @@ func tenantSettingsInfoToEntity(info *TenantSettingsInfo) *entities.TenantSettin
 		RequireEAB:              info.RequireEAB,
 		AllowEndorse01:          info.AllowEndorse01,
 		AllowEnroll01:           info.AllowEnroll01,
+		WaiveEndorseEvidence:    info.WaiveEndorseEvidence != nil && *info.WaiveEndorseEvidence,
 	}
+}
+
+// mergeTenantSettings is the settings an update stores: those of info, with
+// the evidence waiver kept from stored when info leaves it out.
+func mergeTenantSettings(stored *entities.TenantSettings, info *TenantSettingsInfo) *entities.TenantSettings {
+	settings := tenantSettingsInfoToEntity(info)
+	if settings != nil && info.WaiveEndorseEvidence == nil && stored != nil {
+		settings.WaiveEndorseEvidence = stored.WaiveEndorseEvidence
+	}
+	return settings
 }
 
 // Ensure TenantAwareAdminService implements TenantAwareService interface.
