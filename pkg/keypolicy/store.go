@@ -146,10 +146,10 @@ func (s storedBytesStore) CompareAndSwap(ctx context.Context, key string, expect
 // next holds the same condition. json.Marshal respells those bytes: it drops
 // whitespace and escapes <, > and &. A member this build has no field for is
 // compared by its bytes (ReleaseCondition.equal), so a respelled one would be
-// another condition to a caller that still holds the record it read. Bytes
-// that do not decode to the whole condition on their own are not kept: a
-// document that names release twice decodes to both members, and its bytes
-// are the last one's.
+// another condition to a caller that still holds the record it read. That
+// goes for a document that names release more than once too: its condition is
+// one object with every occurrence's values in their own bytes
+// (wholeCondition), which replaces them all.
 func keepReleaseBytes(stored *Entity, next []byte) ([]byte, error) {
 	if stored.Policy == nil || stored.Policy.Release == nil || !stored.Policy.Release.unchanged() {
 		return next, nil
@@ -250,11 +250,21 @@ func (s *Store) Load(ctx context.Context, tenant, backend, keyID string) (rec *R
 	return &stored.Record, true, nil
 }
 
+// errUsesLowered is the cause of a Put refused for counting fewer uses than
+// the stored record.
+var errUsesLowered = errors.New("the record counts fewer uses than the stored one; load it again")
+
 // Put stores rec as the record of its key for tenant. A record whose
 // release condition does not validate (validRelease) is refused with an
 // *InvalidReleaseConditionError and the stored record is left as it was.
-// Under such a condition a Put gives no release back either: only
-// CompareAndPut names the record the release was counted in.
+//
+// While rec or the stored record has a release condition, a Put gives no
+// release back: a rec that counts fewer uses than are stored may be a copy
+// read before the last release was counted, and is refused, with a
+// *StoreError when its own condition validates. Only CompareAndPut names the
+// record the release was counted in. The write then lands only over the
+// record it was judged against, so it neither takes off a use counted nor
+// restores a condition replaced after the read.
 func (s *Store) Put(ctx context.Context, tenant string, rec *Record) error {
 	if rec == nil {
 		return ErrNilRecord
@@ -263,44 +273,58 @@ func (s *Store) Put(ctx context.Context, tenant string, rec *Record) error {
 	if err != nil {
 		return err
 	}
-	if rec.Policy == nil || rec.Policy.Release == nil || rec.Policy.Release.validateWrite() == nil {
-		if err := s.records.Save(ctx, &Entity{Name: name, Record: *rec}); err != nil {
-			return &StoreError{Op: "put", Key: name, Err: err}
-		}
-		return nil
-	}
-	// A condition that does not validate is kept only while it is the
-	// stored one, such as on a revocation: the write lands only over the
-	// record it was judged against, so it never restores the condition
-	// over one another writer stored after the read.
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		stored, err := s.records.GetByNaturalKey(ctx, name)
-		if qrdbsdk.IsDAONotFound(err) {
-			return validRelease(nil, rec)
-		}
-		if err != nil {
-			return &StoreError{Op: "get", Key: name, Err: err}
-		}
-		if err := validRelease(&stored.Record, rec); err != nil {
-			return err
-		}
-		// Fewer uses than are stored may be a copy read before the last
-		// release was counted, and not one given back.
-		if rec.Usage.Uses < stored.Usage.Uses {
-			return rec.Policy.Release.validateWrite()
-		}
-		swapped, err := s.swaps.CompareAndSwap(ctx, stored,
-			&Entity{ID: stored.ID, Name: name, Record: *rec})
-		if err != nil {
+		if err != nil && !qrdbsdk.IsDAONotFound(err) {
 			return &StoreError{Op: "put", Key: name, Err: err}
 		}
-		if swapped {
-			return nil
+		written, err := s.putOver(ctx, name, stored, rec, err == nil)
+		if written || err != nil {
+			return err
 		}
 	}
+}
+
+// putOver writes rec under name in place of stored, the record a Put read,
+// or of none when found is false. written is false, with a nil error, when
+// another writer changed the record since.
+func (s *Store) putOver(ctx context.Context, name string, stored *Entity, rec *Record, found bool) (written bool, err error) {
+	next := &Entity{Name: name, Record: *rec}
+	switch {
+	case !found:
+		if err := validRelease(nil, rec); err != nil {
+			return false, err
+		}
+		written, err = s.records.SaveIfAbsent(ctx, next)
+	case !hasRelease(rec) && !hasRelease(&stored.Record):
+		written, err = true, s.records.Save(ctx, next)
+	default:
+		if err := validRelease(&stored.Record, rec); err != nil {
+			return false, err
+		}
+		if rec.Usage.Uses < stored.Usage.Uses {
+			if hasRelease(rec) {
+				if err := rec.Policy.Release.validateWrite(); err != nil {
+					return false, err
+				}
+			}
+			return false, &StoreError{Op: "put", Key: name, Err: errUsesLowered}
+		}
+		next.ID = stored.ID
+		written, err = s.swaps.CompareAndSwap(ctx, stored, next)
+	}
+	if err != nil {
+		return false, &StoreError{Op: "put", Key: name, Err: err}
+	}
+	return written, nil
+}
+
+// hasRelease reports whether rec has a release condition.
+func hasRelease(rec *Record) bool {
+	return rec.Policy != nil && rec.Policy.Release != nil
 }
 
 // CompareAndPut stores next only while the stored record still equals
@@ -359,7 +383,7 @@ func (s *Store) CompareAndPut(ctx context.Context, tenant string, expected, next
 // re-enables a key under such a condition, or edits its policy, is refused
 // for it. A record without a release condition is not checked.
 func validRelease(prev, next *Record) error {
-	if next.Policy == nil || next.Policy.Release == nil {
+	if !hasRelease(next) {
 		return nil
 	}
 	if prev != nil && prev.Policy != nil && prev.Policy.Release.equal(next.Policy.Release) &&
