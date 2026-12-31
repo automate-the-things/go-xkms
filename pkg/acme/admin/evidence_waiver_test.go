@@ -126,6 +126,18 @@ func TestEvidenceWaiver_RefusedChangeAppliesNothing(t *testing.T) {
 			breaks: func(w *waiverSetup) { w.service.SetEvidenceWaiverControl(w.gate, nil) },
 			check:  func(t *testing.T, err error) { assert.ErrorIs(t, err, errEvidenceWaiverUnaudited) },
 		},
+		"with audit logging off": {
+			grants: []string{waivePermission},
+			breaks: func(w *waiverSetup) { w.service.SetEvidenceWaiverControl(w.gate, audit.NewNoOpLogger()) },
+			check:  func(t *testing.T, err error) { assert.ErrorIs(t, err, errEvidenceWaiverUnaudited) },
+		},
+		"with a nil pointer for a trail": {
+			grants: []string{waivePermission},
+			breaks: func(w *waiverSetup) {
+				w.service.SetEvidenceWaiverControl(w.gate, (*audit.FileAuditLogger)(nil))
+			},
+			check: func(t *testing.T, err error) { assert.ErrorIs(t, err, errEvidenceWaiverUnaudited) },
+		},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -195,6 +207,59 @@ func TestEvidenceWaiver_CreateNeedsThePermission(t *testing.T) {
 		require.Len(t, w.trail.records, 2)
 		assert.Equal(t, "tenant:tenant-new", w.trail.records[0].resource)
 		assert.Equal(t, "tenant:tenant-core", w.trail.records[1].resource)
+	})
+
+	t.Run("created without its settings, and completed by an update", func(t *testing.T) {
+		w := newWaiverSetup(t, waivePermission)
+		errStore := errors.New("test: store is down")
+		store := w.service.tenantDAO
+		w.service.tenantDAO = &failingTenantSaves{GenericDAO: store, err: errStore}
+
+		created, err := w.service.CreateTenant(w.ctx, create)
+
+		assert.Nil(t, created)
+		require.ErrorContains(t, err, "tenant tenant-new was created without its settings")
+		require.ErrorContains(t, err, "an update of its settings completes it")
+		require.ErrorContains(t, err, errStore.Error())
+		require.Len(t, w.trail.records, 2)
+		assert.Equal(t, audit.ResultFailure, w.trail.records[1].result)
+
+		w.service.tenantDAO = store
+		_, err = w.service.UpdateTenant(w.ctx, create.ID, UpdateTenantRequest{Settings: settings})
+		require.NoError(t, err)
+		got, err := w.service.GetTenant(w.ctx, create.ID)
+		require.NoError(t, err)
+		assert.Equal(t, create.Name, got.Name)
+		require.NotNil(t, got.Settings)
+		assert.True(t, *got.Settings.WaiveEndorseEvidence)
+		require.Len(t, w.trail.records, 3)
+		assert.Equal(t, audit.ResultSuccess, w.trail.records[2].result)
+	})
+
+	t.Run("without the waiver a failed settings write is not returned", func(t *testing.T) {
+		w := newWaiverSetup(t)
+		w.service.tenantDAO = &failingTenantSaves{GenericDAO: w.service.tenantDAO, err: errors.New("test: store is down")}
+		plain := create
+		plain.Settings = &TenantSettingsInfo{MaxCertificates: 3}
+
+		created, err := w.service.CreateTenant(w.ctx, plain)
+
+		require.NoError(t, err)
+		assert.Equal(t, create.ID, created.ID)
+	})
+
+	t.Run("with no tenant store no waiver is reported", func(t *testing.T) {
+		w := newWaiverSetup(t, waivePermission)
+		w.service.tenantDAO = nil
+
+		_, err := w.service.CreateTenant(w.ctx, create)
+		require.ErrorIs(t, err, errEvidenceWaiverNoStore)
+		_, err = w.service.GetTenant(w.ctx, create.ID)
+		require.ErrorIs(t, err, ErrTenantNotFound)
+		require.ErrorIs(t, w.service.CreateTenantRecord(w.ctx, "tenant-core", "Core", settings), errEvidenceWaiverNoStore)
+		require.ErrorIs(t, w.set(true), errEvidenceWaiverNoStore)
+		assert.Equal(t, "Waiver", canonicalName(t, w))
+		assert.Empty(t, w.trail.records)
 	})
 
 	t.Run("a record that is then not stored is audited as failed", func(t *testing.T) {

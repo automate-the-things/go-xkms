@@ -37,7 +37,7 @@ type auditRecord struct {
 // writes of a result that has an error in errs, and those of a caller that
 // hung up.
 type recordingAudit struct {
-	audit.NoOpLogger
+	enabledTrail
 	records []auditRecord
 	errs    map[audit.Result]error
 }
