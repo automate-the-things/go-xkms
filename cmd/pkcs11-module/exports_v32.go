@@ -475,11 +475,12 @@ func authenticatedWrapMechanism(pMechanism C.CK_MECHANISM_PTR) (*module.Mechanis
 	if pMechanism == nil {
 		return nil, C.CKR_ARGUMENTS_BAD
 	}
-	if module.MechanismType(pMechanism.mechanism) != module.CKM_AES_GCM {
+	mechType, pParameter, paramLen := mechanismFields(pMechanism)
+	if mechType != module.CKM_AES_GCM {
 		return convertCMechanismToGo(pMechanism)
 	}
 
-	params, ok := gcmMessageParams(C.CK_VOID_PTR(pMechanism.pParameter), pMechanism.ulParameterLen)
+	params, ok := gcmMessageParams(C.CK_VOID_PTR(pParameter), paramLen)
 	if !ok {
 		return nil, C.CKR_MECHANISM_PARAM_INVALID
 	}
@@ -504,14 +505,18 @@ func authenticatedWrapMechanism(pMechanism C.CK_MECHANISM_PTR) (*module.Mechanis
 // travels inside pWrappedKey, so that the wrapped key is a self-contained blob
 // its holder can unwrap from the IV alone.
 func writeAuthenticatedWrapIV(pMechanism C.CK_MECHANISM_PTR, mech *module.Mechanism) C.CK_RV {
-	if pMechanism == nil || pMechanism.pParameter == nil || mech == nil {
+	if pMechanism == nil || mech == nil {
+		return C.CKR_OK
+	}
+	_, pParameter, _ := mechanismFields(pMechanism)
+	if pParameter == nil {
 		return C.CKR_OK
 	}
 	params, ok := mech.GetAESGCMMessageParams()
 	if !ok {
 		return C.CKR_OK
 	}
-	return writeGCMMessageParams(C.CK_VOID_PTR(pMechanism.pParameter),
+	return writeGCMMessageParams(C.CK_VOID_PTR(pParameter),
 		&module.AESGCMMessageParams{IV: params.IV})
 }
 

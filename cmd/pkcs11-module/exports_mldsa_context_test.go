@@ -223,6 +223,27 @@ func TestSignContextLayout(t *testing.T) {
 	}
 }
 
+// TestMechanismLayout checks that C_SignInit takes a CK_MECHANISM of the size a
+// caller of this platform builds, and that the module reads each field where
+// that caller put it.
+func TestMechanismLayout(t *testing.T) {
+	mechanism := reflect.TypeOf(C_SignInit).In(1).Elem()
+	if got := int(mechanism.Size()); got != signContextSize {
+		t.Fatalf("sizeof(CK_MECHANISM) = %d, want %d on %s", got, signContextSize, runtime.GOOS)
+	}
+
+	parameter := signContextBuf(t, hedgePreferred, []byte("tls"))
+	buf := buildCMechanismWithParam(t, module.CKM_ML_DSA, parameter)
+	fields := reflect.ValueOf(mechanismFields)
+	out := fields.Call([]reflect.Value{cMechanismPtr(buf, fields.Type(), 0)})
+	runtime.KeepAlive(buf)
+	mechType, pointerField, length := out[0].Uint(), out[1].UnsafePointer(), out[2].Uint()
+	if mechType != uint64(module.CKM_ML_DSA) || pointerField != bytePtr(parameter) || length != uint64(len(parameter)) {
+		t.Fatalf("fields = %#x, %p, %d, want %#x, %p, %d",
+			mechType, pointerField, length, uint64(module.CKM_ML_DSA), bytePtr(parameter), len(parameter))
+	}
+}
+
 func TestDecodeSignAdditionalContext(t *testing.T) {
 	longest := bytes.Repeat([]byte{7}, 255)
 	nullContext := newAlignedBuf(signContextSize)

@@ -67,10 +67,10 @@ func newCryptoFixture(t *testing.T) (m *module.Module, session module.SessionHan
 // exports_keymgmt2_test.go's buildCMechanism. paramBuf's backing storage is
 // pinned for the rest of t by putPtr (exports_mechdecode_test.go).
 func buildCMechanismWithParam(t testing.TB, mechType module.MechanismType, paramBuf []byte) []byte {
-	buf := newAlignedBuf(cMechanismSize)
-	putULong(buf, 0, uint64(mechType))
-	putPtr(t, buf, 8, bytePtr(paramBuf))
-	putULong(buf, 16, uint64(len(paramBuf)))
+	buf := newAlignedBuf(signContextSize)
+	putSignContextULong(buf, 0, uint64(mechType))
+	putPtr(t, buf, signContextPointerOffset, bytePtr(paramBuf))
+	putSignContextULong(buf, signContextLengthOffset, uint64(len(paramBuf)))
 	return buf
 }
 
