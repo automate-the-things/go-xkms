@@ -261,6 +261,9 @@ const (
 // authorization) and "dice" (a provisioning record and a DICE nonce). "dice"
 // declares no key_origin and no root_class: its evidence identifies the key and
 // says neither where it was made nor how the platform is rooted (diceClaims).
+// "tpm" is the server's one entry of TPM evidence, so it declares the roots a
+// TPM quote is anchored in: the attestation key's, and the endorsement key's
+// that classes the platform root.
 // The platform class of "dice" is trustzone
 // (docs/attested-key-release/engineering.md section 2).
 func FormatEntries() []format.Entry {
@@ -268,7 +271,7 @@ func FormatEntries() []format.Entry {
 		{
 			Name:         format.Name(FormatTPM),
 			Class:        "tpm",
-			RootPurposes: []string{"ak-root"},
+			RootPurposes: []string{"ak-root", "ek-root"},
 			Claims: map[string]claims.Class{
 				claimAKCertificate: claims.ClassEndorsed,
 				claimKeyOrigin:     claims.ClassVerified,

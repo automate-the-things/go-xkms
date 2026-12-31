@@ -307,6 +307,14 @@ func TestFormatVerifier_DICERootTypeIsNoRootClass(t *testing.T) {
 	}
 }
 
+// The "tpm" entry is the server's one format of TPM evidence, so the roots a
+// TPM quote is anchored in are the ones it declares, without the launch log's.
+func TestFormatEntries_TPMDeclaresTheQuoteRoots(t *testing.T) {
+	reg, err := NewFormats()
+	require.NoError(t, err)
+	assert.Equal(t, []string{"ak-root", "ek-root"}, reg.RootPurposes("tpm"))
+}
+
 // TestTypedNilTrustPolicyIsNoTrustPolicy: a nil *TrustAnchorVerifier inside
 // the interface is refused as a nil verifier is, by a format's own check and
 // by VerifyAttestationIn, for each shipped format.

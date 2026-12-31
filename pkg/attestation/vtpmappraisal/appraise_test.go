@@ -442,6 +442,11 @@ func (w *world) refused(want error) {
 	}
 }
 
+// appraisesNothing makes a fixture's entry one that carries evidence.
+var appraisesNothing = format.VerifierFunc(func(context.Context, format.Evidence) (*format.Result, error) {
+	return nil, errors.New("the fixture appraises nothing")
+})
+
 // A stored endorsement anchors the host's certificates only while a format
 // registered with the quote appraiser uses its kind.
 func TestAppraise_StoredRootNeedsARegisteredFormat(t *testing.T) {
@@ -460,7 +465,8 @@ func TestAppraise_StoredRootNeedsARegisteredFormat(t *testing.T) {
 			reg := format.NewRegistry()
 			if err := reg.Register(format.Entry{
 				Name: "test-tpm", Class: appraisal.PlatformClassTPM, RootPurposes: tt.purposes,
-				Claims: map[string]claims.Class{"key_origin": claims.ClassVerified},
+				Claims:   map[string]claims.Class{"key_origin": claims.ClassVerified},
+				Verifier: appraisesNothing,
 			}); err != nil {
 				t.Fatalf("register: %v", err)
 			}
