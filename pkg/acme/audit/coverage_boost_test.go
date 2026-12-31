@@ -80,7 +80,7 @@ func TestCoverageBoost_WriteEvent_WriteError(t *testing.T) {
 	assert.Contains(t, err.Error(), "write event data")
 }
 
-// countingWriter counts Write calls and fails on the second Write (the newline).
+// countingWriter counts Write calls and fails after failAfter of them.
 type countingWriter struct {
 	callCount int
 	failAfter int
@@ -98,10 +98,10 @@ func (w *countingWriter) Close() error {
 	return nil
 }
 
-// TestCoverageBoost_WriteEvent_NewlineWriteError tests writeEvent when the
-// newline write (second Write call) fails.
+// TestCoverageBoost_WriteEvent_NewlineWriteError tests that a record and its
+// newline are one write, and that a refused one is reported.
 func TestCoverageBoost_WriteEvent_NewlineWriteError(t *testing.T) {
-	cw := &countingWriter{failAfter: 1} // First write succeeds, second fails
+	cw := &countingWriter{failAfter: 1}
 	logger := &FileAuditLogger{
 		writer:  cw,
 		codec:   DefaultCodec(),
@@ -109,11 +109,12 @@ func TestCoverageBoost_WriteEvent_NewlineWriteError(t *testing.T) {
 		enabled: true,
 	}
 
-	event := newTestAuditEvent()
+	require.NoError(t, logger.writeEvent(newTestAuditEvent()))
+	assert.Equal(t, 1, cw.callCount, "the record and its newline are one write")
 
-	err := logger.writeEvent(event)
+	err := logger.writeEvent(newTestAuditEvent())
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "write event newline")
+	assert.Contains(t, err.Error(), "write event data")
 }
 
 // TestCoverageBoost_DrainBuffer_WriteError tests drainBuffer when writeEvent

@@ -92,6 +92,9 @@ type syncer interface {
 // compile-time check to silence unused warning (interface reserved for future use)
 var _ syncer = (*os.File)(nil)
 
+// defaultRotationMB is the size lumberjack rotates at when none is configured.
+const defaultRotationMB = 100
+
 // FileAuditLogger implements AuditLogger with file-based storage and rotation
 type FileAuditLogger struct {
 	config      *Config
@@ -126,6 +129,8 @@ type FileAuditLogger struct {
 	closeMu sync.RWMutex
 	enabled bool
 	logPath string // Store path for potential direct file operations
+	// syncFile puts an open log file on disk; nil for (*os.File).Sync.
+	syncFile func(*os.File) error
 }
 
 // NewFileAuditLogger creates a new file-based audit logger
@@ -316,7 +321,7 @@ func (l *FileAuditLogger) takeLostErr() error {
 	if err == nil {
 		return nil
 	}
-	return fmt.Errorf("audit: %d events were not written since the last flush, the first: %w", count, err)
+	return fmt.Errorf("audit: %d events were not written or synced since the last flush, the first: %w", count, err)
 }
 
 // syncWriterLocked syncs the writer to disk (caller must hold mutex)
@@ -341,7 +346,11 @@ func (l *FileAuditLogger) syncWriterLocked() (err error) {
 		}
 	}()
 
-	if syncErr := f.Sync(); syncErr != nil {
+	syncFile := l.syncFile
+	if syncFile == nil {
+		syncFile = (*os.File).Sync
+	}
+	if syncErr := syncFile(f); syncErr != nil {
 		err = caerrors.StorageFailureError("failed to sync audit log file: %v", syncErr)
 	}
 
@@ -352,7 +361,11 @@ func (l *FileAuditLogger) syncWriterLocked() (err error) {
 func (l *FileAuditLogger) drainBufferSync() error {
 	for {
 		select {
-		case event := <-l.buffer:
+		case event, ok := <-l.buffer:
+			if !ok {
+				// Close closed the buffer: nothing is left to write.
+				return nil
+			}
 			if err := l.writeEvent(event); err != nil {
 				return err
 			}
@@ -480,15 +493,42 @@ func (l *FileAuditLogger) writeEvent(event *AuditEvent) error {
 		return caerrors.SerializationFailureError("audit: failed to marshal event: %v", err)
 	}
 
-	// Write data with newline for JSON-lines format (each event on its own line)
-	if _, err := l.writer.Write(data); err != nil {
-		return caerrors.StorageFailureError("audit: failed to write event data: %v", err)
+	// JSON-lines format, each event on its own line. The line is one write, so
+	// a rotation never splits it over two files.
+	line := append(data, '\n')
+	if err := l.syncBeforeRotationLocked(len(line)); err != nil {
+		// The next Flush reports it: it would sync only the new file.
+		l.lost(err)
 	}
-	if _, err := l.writer.Write([]byte("\n")); err != nil {
-		return caerrors.StorageFailureError("audit: failed to write event newline: %v", err)
+	if _, err := l.writer.Write(line); err != nil {
+		return caerrors.StorageFailureError("audit: failed to write event data: %v", err)
 	}
 
 	return nil
+}
+
+// syncBeforeRotationLocked syncs the log file when writing size more bytes
+// makes the writer rotate it: a record whose Flush is still to come would
+// otherwise be in a file that Flush no longer opens. The caller holds mu.
+func (l *FileAuditLogger) syncBeforeRotationLocked(size int) error {
+	if l.logPath == "" || l.config == nil {
+		return nil
+	}
+	info, err := os.Stat(l.logPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil // the writer creates it
+	}
+	if err != nil {
+		return caerrors.StorageFailureError("failed to read the audit log file's size: %v", err)
+	}
+	limitMB := l.config.MaxSizeMB
+	if limitMB <= 0 {
+		limitMB = defaultRotationMB
+	}
+	if info.Size()+int64(size) < int64(limitMB)*1024*1024 {
+		return nil
+	}
+	return l.syncWriterLocked()
 }
 
 // Context key types for extracting values from context.Context
