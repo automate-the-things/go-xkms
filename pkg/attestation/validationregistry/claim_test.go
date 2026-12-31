@@ -95,6 +95,11 @@ func TestCheck_RefusesUnknownRecord(t *testing.T) {
 	other.CertificateNumber = "4735"
 	wantRefused(t, lookupFunc(func(Ref) (Record, error) { return other, nil }), claim, ErrRecordNotFound)
 	wantRefused(t, lookupFunc(func(Ref) (Record, error) { return Record{}, nil }), claim, ErrRecordNotFound)
+
+	// The same number in another scheme is another certificate.
+	otherScheme := activeRecord()
+	otherScheme.Scheme = SchemeCommonCriteria
+	wantRefused(t, lookupFunc(func(Ref) (Record, error) { return otherScheme, nil }), claim, ErrRecordNotFound)
 }
 
 func TestCheck_RefusesWhenTheLookupFails(t *testing.T) {
@@ -157,6 +162,31 @@ func TestCheck_RefusesClaimWithoutTie(t *testing.T) {
 	}
 }
 
+// A revision drops the tested version and keeps the certificate active.
+func TestCheck_RefusesMeasuredTieToDroppedVersion(t *testing.T) {
+	tested := TestedVersion{Model: ekModel, FirmwareVersion: ekFirmware}
+	rec := testedRecord(tested, TestedVersion{Model: ekModel, FirmwareVersion: "id:00070056"})
+	tie, err := MeasuredTie(ekCertificate(t, ekModel, ekFirmware), claims.RootHardwareRooted, rec)
+	if err != nil {
+		t.Fatalf("MeasuredTie() = %v", err)
+	}
+	records := holding(rec)
+	claim := Claim{Ref: rec.Ref, Tie: tie}
+	if _, err := Check(t.Context(), records, claim); err != nil {
+		t.Fatalf("Check() refused the tie before the version was dropped: %v", err)
+	}
+
+	records[rec.Ref] = testedRecord(
+		TestedVersion{Model: ekModel, FirmwareVersion: "id:00070056"},
+		TestedVersion{Model: "EX 9672", FirmwareVersion: ekFirmware},
+	)
+	wantRefused(t, records, claim, ErrNotTested)
+
+	if _, err := Check(t.Context(), records, Claim{Ref: rec.Ref, Tie: endorsedTie()}); err != nil {
+		t.Fatalf("Check() refused an endorsed tie to the same record: %v", err)
+	}
+}
+
 func TestCheck_ActiveRecordPasses(t *testing.T) {
 	want := activeRecord()
 	for _, tie := range []Tie{measuredTie(), endorsedTie()} {
@@ -167,5 +197,23 @@ func TestCheck_ActiveRecordPasses(t *testing.T) {
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("Check() = %+v, want %+v", got, want)
 		}
+	}
+}
+
+func TestCheck_ReturnsACopyOfTheRecord(t *testing.T) {
+	records := holding(activeRecord())
+	claim := Claim{Ref: activeRecord().Ref, Tie: measuredTie()}
+	first, err := Check(t.Context(), records, claim)
+	if err != nil {
+		t.Fatalf("Check() = %v", err)
+	}
+	first.TestedVersions[0].FirmwareVersion = "edited by the caller"
+
+	second, err := Check(t.Context(), records, claim)
+	if err != nil {
+		t.Fatalf("second Check() = %v", err)
+	}
+	if want := activeRecord().TestedVersions; !reflect.DeepEqual(second.TestedVersions, want) {
+		t.Fatalf("tested versions after an edit of the first result = %+v, want %+v", second.TestedVersions, want)
 	}
 }
