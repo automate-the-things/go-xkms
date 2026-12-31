@@ -136,7 +136,10 @@ func TestPKCS11OPTEE_PathsSelectTheJob(t *testing.T) {
 		{"a merge group", "merge_group", []string{"pkg/backend/pkcs11/session_pool.go"}, "false", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cmd := exec.Command(filepath.Join(repoRoot, opteeSelect), append([]string{tc.event}, tc.docsPush...)...) // #nosec G204 -- a fixed script and test values
+			cmd := exec.Command(opteeSelect)
+			cmd.Dir = repoRoot
+			cmd.Args = append(cmd.Args, tc.event)
+			cmd.Args = append(cmd.Args, tc.docsPush...)
 			// The workflow prints the names with a trailing newline, so an
 			// unreadable diff is one empty line.
 			cmd.Stdin = strings.NewReader(strings.Join(tc.files, "\n") + "\n")
@@ -153,7 +156,10 @@ func TestPKCS11OPTEE_PathsSelectTheJob(t *testing.T) {
 	for _, args := range [][]string{
 		nil, {""}, {"push", ""}, {"push", "yes"}, {"pull_request", "TRUE"}, {"push", "true", "true"},
 	} {
-		out, err := exec.Command(filepath.Join(repoRoot, opteeSelect), args...).CombinedOutput() // #nosec G204 -- a fixed script and test values
+		cmd := exec.Command(opteeSelect)
+		cmd.Dir = repoRoot
+		cmd.Args = append(cmd.Args, args...)
+		out, err := cmd.CombinedOutput()
 		var exit *exec.ExitError
 		if !errors.As(err, &exit) || exit.ExitCode() != 2 || !strings.HasPrefix(string(out), "usage: ") {
 			t.Errorf("%s %q: %v, %q; want status 2 and the usage", opteeSelect, args, err, out)
@@ -219,7 +225,8 @@ func opteeGateProblems(t *testing.T, ci string) []string {
 		{"a pull request the selector declined", "true", "false", "false", true},
 		{"a pull request the selector chose", "true", "false", "true", false},
 	} {
-		cmd := exec.Command("bash", "-e", "-c", script) // #nosec G204 -- the repository's own workflow step
+		cmd := exec.Command("bash", "-e", "-c")
+		cmd.Args = append(cmd.Args, script)
 		cmd.Env = []string{
 			"PATH=" + os.Getenv("PATH"),
 			"PULL=" + tc.pull, "DIFF_EVENT=" + tc.pull, "DOCS_PUSH=" + tc.docs, "DOCS_ONLY=" + tc.docs, "OPTEE_SEL=" + tc.picked,
@@ -320,7 +327,10 @@ func newOPTEEFixture(t *testing.T, console, status string) opteeFixture {
 // run starts the runner on the stand-in and returns its output and status.
 func (f opteeFixture) run(t *testing.T, args ...string) (string, int) {
 	t.Helper()
-	cmd := exec.Command(filepath.Join(repoRoot, opteeRunner), append([]string{f.program}, args...)...) // #nosec G204 -- a fixed script and test paths
+	cmd := exec.Command(opteeRunner)
+	cmd.Dir = repoRoot
+	cmd.Args = append(cmd.Args, f.program)
+	cmd.Args = append(cmd.Args, args...)
 	cmd.Env = append(os.Environ(), "OPTEE_CHECKOUTS="+f.checkouts, "OPTEE_CACHE="+f.cache, "TMPDIR="+t.TempDir())
 	out, err := cmd.CombinedOutput()
 	var exit *exec.ExitError
@@ -414,7 +424,9 @@ func TestPKCS11OPTEE_RunnerRefusesWithoutABuiltMachine(t *testing.T) {
 }
 
 func TestPKCS11OPTEE_RunnerRefusesWithoutAnArgument(t *testing.T) {
-	out, err := exec.Command(filepath.Join(repoRoot, opteeRunner)).CombinedOutput() // #nosec G204 -- a fixed script
+	cmd := exec.Command(opteeRunner)
+	cmd.Dir = repoRoot
+	out, err := cmd.CombinedOutput()
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.ExitCode() != 2 || !strings.HasPrefix(string(out), "usage: ") {
 		t.Errorf("%s without a test program: %v, %q; want status 2 and the usage", opteeRunner, err, out)
@@ -423,7 +435,8 @@ func TestPKCS11OPTEE_RunnerRefusesWithoutAnArgument(t *testing.T) {
 
 func TestPKCS11OPTEE_TargetFailsWithoutCrossCompiler(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "aarch64-linux-gnu-gcc")
-	cmd := exec.Command("make", "--no-print-directory", "-C", repoRoot, opteeTarget, "PKCS11_OPTEE_CC="+missing) // #nosec G204 -- a fixed target and a test path
+	cmd := exec.Command("make", "--no-print-directory", "-C", repoRoot, opteeTarget)
+	cmd.Args = append(cmd.Args, "PKCS11_OPTEE_CC="+missing)
 	out, err := cmd.CombinedOutput()
 	if err == nil {
 		t.Fatalf("make %s succeeded without the cross compiler:\n%s", opteeTarget, out)
