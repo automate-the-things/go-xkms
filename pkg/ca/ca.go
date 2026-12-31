@@ -94,10 +94,12 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
+	"github.com/jeremyhahn/go-xkms/internal/kmsprovenance"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/ct"
 	backendpkg "github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
 	"github.com/jeremyhahn/go-xkms/pkg/certstore"
+	"github.com/jeremyhahn/go-xkms/pkg/scope"
 	"github.com/jeremyhahn/go-xkms/pkg/spiffe"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/tpm2"
@@ -2906,23 +2908,115 @@ func (ca *CA) signCSR(ctx context.Context, csrPEM []byte, opts *SignOptions, req
 		return nil, err
 	}
 
-	// Parse the CSR
+	csr, err := parseSignedCSR(csrPEM)
+	if err != nil {
+		return nil, err
+	}
+
+	return ca.signVerifiedCSR(ctx, csr, opts, request)
+}
+
+// parseSignedCSR parses a PEM certificate request and checks its signature,
+// the requester's proof that it holds the key. Any failure is ErrInvalidCSR.
+func parseSignedCSR(csrPEM []byte) (*x509.CertificateRequest, error) {
 	block, _ := pem.Decode(csrPEM)
 	if block == nil || block.Type != "CERTIFICATE REQUEST" {
 		return nil, ErrInvalidCSR
 	}
-
 	csr, err := x509.ParseCertificateRequest(block.Bytes)
 	if err != nil {
 		return nil, &errs.Detail{Err: ErrInvalidCSR, Detail: fmt.Sprintf("%v", err)}
 	}
-
-	// Verify CSR signature
 	if err := csr.CheckSignature(); err != nil {
 		return nil, &errs.Detail{Err: ErrInvalidCSR, Detail: fmt.Sprintf("invalid CSR signature: %v", err)}
 	}
+	return csr, nil
+}
 
-	return ca.signVerifiedCSR(ctx, csr, opts, request)
+// SignPublisherCSR signs a certificate request under the publisher profile.
+// It is the only entry that does: every other issuing path refuses that
+// profile with ErrPublisherProfileRefused.
+//
+// The caller must have consumed a validated ACME dns-01 authorization for the
+// DNS name csrPEM requests; the CA cannot check that. What it does check is
+// the key: opts.BoundKey names a key of the CA's keystore, in the tenant
+// opts.TenantID, that a KMS store holds (types.IsKMSStore) and that is the
+// request's key. The store is the one the key's backend states, never the
+// store type opts.BoundKey gives.
+//
+// opts.Profile is not read, and opts is not changed.
+//
+// Returns:
+//   - ErrPublisherKeyResidency if opts names no bound key, or its backend
+//     does not state that a KMS store holds it
+//   - ErrBoundKeyNotFound if the keystore holds no such key, or the key is
+//     another tenant's
+//   - ErrBoundKeyMismatch if the bound key is not the request's
+//   - ErrInvalidCSR if the request is malformed or has an invalid signature
+//   - ErrTenantRequired if opts names no tenant
+//   - the publisher profile's refusals and the errors of SignCSR
+//
+// Thread-safe: Yes
+func (ca *CA) SignPublisherCSR(ctx context.Context, csrPEM []byte, opts *SignOptions) (*x509.Certificate, error) {
+	if opts == nil || opts.BoundKey == nil {
+		return nil, &errs.Detail{Err: ErrPublisherKeyResidency, Detail: "no bound key is named"}
+	}
+	// A backend may complete the attributes it is given, so the caller's
+	// options and key attributes are copied.
+	boundKey := *opts.BoundKey
+	publisherOpts := *opts
+	publisherOpts.BoundKey = &boundKey
+	publisherOpts.resolvedProfile = NewPublisherProfile()
+
+	// Another tenant's key gets the answer a missing key gets.
+	if scope.TenantName(boundKey.TenantID) != scope.TenantName(opts.TenantID) {
+		return nil, &errs.Detail{Err: ErrBoundKeyNotFound, Detail: boundKey.CN}
+	}
+	csr, err := parseSignedCSR(csrPEM)
+	if err != nil {
+		return nil, err
+	}
+	if err := ca.checkKMSResidency(ctx, csr, boundKey); err != nil {
+		return nil, err
+	}
+	return ca.signCSR(ctx, csrPEM, &publisherOpts, nil)
+}
+
+// kmsKeySigner is the signer of a KMS backend, which states the store that
+// holds its key. A software key's signer is the private key itself and has no
+// such statement.
+type kmsKeySigner interface {
+	crypto.Signer
+	KMSKey() kmsprovenance.Key
+}
+
+// checkKMSResidency refuses csr unless its public key is the key attrs names
+// and that key's backend states that a KMS store holds it. The statement is
+// compared with the request's key itself, so a key replaced under the same
+// name after this check is refused by checkBoundKey.
+func (ca *CA) checkKMSResidency(ctx context.Context, csr *x509.CertificateRequest, attrs types.KeyAttributes) error {
+	if ca.keyStore == nil {
+		return ErrKeyStoreRequired
+	}
+	signer, err := ca.keyStore.Signer(ctx, &attrs)
+	if errors.Is(err, backendpkg.ErrKeyNotFound) {
+		return &errs.Detail{Err: ErrBoundKeyNotFound, Detail: attrs.CN}
+	}
+	if err != nil {
+		return &errs.Wrapped{Msg: "ca: open bound key " + attrs.CN, Err: err}
+	}
+	kms, ok := signer.(kmsKeySigner)
+	if !ok {
+		return &errs.Detail{Err: ErrPublisherKeyResidency, Detail: "no backend states which store holds bound key " + attrs.CN}
+	}
+	key := kms.KMSKey()
+	if store := key.Store(); !types.IsKMSStore(store) {
+		return &errs.Detail{Err: ErrPublisherKeyResidency, Detail: fmt.Sprintf("bound key %s is held in store %q", attrs.CN, store)}
+	}
+	if key.Signer() == nil {
+		return &errs.Detail{Err: ErrPublisherKeyResidency, Detail: "the backend names no signer for bound key " + attrs.CN}
+	}
+	return matchBoundKey(csr, key.Signer().Public(), attrs.CN)
 }
 
 // resolveIssuanceProfile looks name up once and refuses it with
@@ -2941,8 +3035,8 @@ func (ca *CA) signCSR(ctx context.Context, csrPEM []byte, opts *SignOptions, req
 // The publisher profile is refused here too (ErrPublisherProfileRefused),
 // by its name, whatever the case, and by a registry key resolving to it:
 // a publisher certificate names a DNS name whose control only a validated
-// ACME dns-01 authorization proves, and no issuance path consumes one yet
-// (docs/SPEC.md publisher-identity).
+// ACME dns-01 authorization proves, so it is issued only by SignPublisherCSR,
+// which loads the profile itself (docs/SPEC.md publisher-identity).
 func (ca *CA) resolveIssuanceProfile(name string) (ProfileProvider, error) {
 	if isPublisherProfileName(name) {
 		return nil, ErrPublisherProfileRefused
@@ -3275,13 +3369,19 @@ func (ca *CA) checkBoundKey(ctx context.Context, csr *x509.CertificateRequest, a
 	if !ok {
 		return &errs.Detail{Err: ErrInvalidKeyAlgorithm, Detail: "bound key " + attrs.CN + " does not expose a public key"}
 	}
-	want, err := x509.MarshalPKIXPublicKey(signer.Public())
+	return matchBoundKey(csr, signer.Public(), attrs.CN)
+}
+
+// matchBoundKey refuses csr unless its public key is public, the public key
+// of the bound key named cn, compared as marshalled SubjectPublicKeyInfo.
+func matchBoundKey(csr *x509.CertificateRequest, public crypto.PublicKey, cn string) error {
+	want, err := x509.MarshalPKIXPublicKey(public)
 	if err != nil {
-		return &errs.Detail{Err: ErrInvalidKeyAlgorithm, Detail: fmt.Sprintf("bound key %s: %v", attrs.CN, err)}
+		return &errs.Detail{Err: ErrInvalidKeyAlgorithm, Detail: fmt.Sprintf("bound key %s: %v", cn, err)}
 	}
 	got, err := x509.MarshalPKIXPublicKey(csr.PublicKey)
 	if err != nil || !bytes.Equal(got, want) {
-		return &errs.Detail{Err: ErrBoundKeyMismatch, Detail: attrs.CN}
+		return &errs.Detail{Err: ErrBoundKeyMismatch, Detail: cn}
 	}
 	return nil
 }

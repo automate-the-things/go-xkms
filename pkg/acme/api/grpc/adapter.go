@@ -13,8 +13,6 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// Package grpc provides gRPC protocol adapter for go-xkms services.
-// Build with -tags=grpc after running 'make proto' to generate protobuf code.
 package grpc
 
 import (

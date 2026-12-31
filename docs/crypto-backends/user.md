@@ -60,6 +60,10 @@ The capabilities you will care about most:
   `cloudidentity.Source` instead, as the setting `credential_source`. The
   backend then uses only that source's credential and none of the above.
 
+  In `xkmsd` config, `credential_source` is for a seal only: a cloud barrier or
+  platform secret store needs it set to `instance` or `preseal`
+  ([`../sealing-and-barrier/user.md`](../sealing-and-barrier/user.md)).
+
   Secret fields in `xkmsd` config are `credential://` references. Each
   backend's keys are listed in
   [`engineering.md`](engineering.md#per-backend-configuration).
