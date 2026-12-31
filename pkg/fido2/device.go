@@ -116,6 +116,10 @@ var errCloseStalled = &errs.Wrapped{
 	Err: ErrOperationTimeout,
 }
 
+// errDeviceClosed refuses a command once Close has started, whether or not the
+// device has finished closing.
+var errDeviceClosed = &errs.Message{Msg: "the security key has been closed"}
+
 // CTAPHIDDevice wraps a HID device with CTAP protocol handling. It carries one
 // command at a time and is not safe for concurrent commands.
 type CTAPHIDDevice struct {
@@ -151,8 +155,13 @@ type CTAPHIDDevice struct {
 	closed    chan struct{}
 	closeErr  error
 
-	// closeLeft is true once a call returned before the close had ended.
-	closeLeft atomic.Bool
+	// closing refuses every later command. It is set when the close starts, and
+	// a cancel that a stalled writer still owes the key goes out regardless.
+	closing bool
+
+	// closeLog starts the one log entry for a close that fails after a call
+	// has stopped waiting for it.
+	closeLog sync.Once
 }
 
 // reply is what a reader took from the device. data and err are valid once
@@ -267,9 +276,13 @@ func (d *CTAPHIDDevice) sendCommand(cid uint32, cmd byte, data []byte, timeout t
 	return d.lateAnswer()
 }
 
-// claimChannel starts a command, or refuses it while the response of an earlier
-// one is outstanding: nothing in a response tells which command it answers.
+// claimChannel starts a command, or refuses it once the close has started, and
+// while the response of an earlier command is outstanding: nothing in a response
+// tells which command it answers.
 func (d *CTAPHIDDevice) claimChannel() error {
+	if d.closing {
+		return errDeviceClosed
+	}
 	if d.retired != nil {
 		return d.retired
 	}
@@ -717,7 +730,9 @@ func (d *CTAPHIDDevice) Ping(data []byte) ([]byte, error) {
 // but at most until cancelWait after the command's timeout, then returns an
 // error that wraps ErrOperationTimeout and leaves the rest to the background.
 // When no command timed out, or that moment has passed and no write is stalled,
-// Close waits at most cancelWait from its own start.
+// Close waits at most cancelWait from its own start. Every command after the
+// start of Close fails and sends nothing. An error of a close that ends in the
+// background is logged.
 func (d *CTAPHIDDevice) Close() error {
 	return d.closeDevice(true)
 }
@@ -728,6 +743,7 @@ func (d *CTAPHIDDevice) Close() error {
 func (d *CTAPHIDDevice) closeDevice(afterWriter bool) error {
 	writing := d.writing
 	d.closeOnce.Do(func() {
+		d.closing = true
 		d.closed = make(chan struct{})
 		go func() {
 			defer close(d.closed)
@@ -735,9 +751,6 @@ func (d *CTAPHIDDevice) closeDevice(afterWriter bool) error {
 				<-writing
 			}
 			d.closeErr = d.device.Close()
-			if d.closeErr != nil && d.closeLeft.Load() {
-				log.Printf("failed to close the security key in the background: %v", d.closeErr)
-			}
 		}()
 	})
 
@@ -753,11 +766,25 @@ func (d *CTAPHIDDevice) closeDevice(afterWriter bool) error {
 		return d.closeErr
 	default:
 	}
-	d.closeLeft.Store(true)
+	d.logLateClose()
 	if d.writeStalled() {
 		return errWriteStalled
 	}
 	return errCloseStalled
+}
+
+// logLateClose logs the error of the close once it has ended, for a call that
+// returns without it. The first such call arranges the one entry, and it does
+// not matter whether the close has ended by then.
+func (d *CTAPHIDDevice) logLateClose() {
+	d.closeLog.Do(func() {
+		go func() {
+			<-d.closed
+			if d.closeErr != nil {
+				log.Printf("failed to close the security key in the background: %v", d.closeErr)
+			}
+		}()
+	})
 }
 
 // closeWait returns how long a close may take from now: until closeBy, which it
