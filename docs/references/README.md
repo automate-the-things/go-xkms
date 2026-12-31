@@ -1,11 +1,14 @@
 # Reference specifications
 
 > **Status: REFERENCE** · Last verified: 2026-12-28
-> Index of the public specifications kept in `docs/references/` and the code that implements each.
+> Index of the public specifications kept in `docs/references/` or linked from it, and the code that implements each.
 
 Public specification documents this project implements against. Nothing here
 is proprietary; each entry is a publicly published standard, kept locally so
-implementation work does not depend on the publisher's site staying up.
+implementation work does not depend on the publisher's site staying up. An
+entry that says no copy is kept links its text instead and gives the SHA-256.
+That is so for a text with example private keys that a secret scan reports,
+among others: a text is kept unchanged or not at all.
 
 Each entry names the document's revision and date, the documents that update
 it, and its verified technical errata. An updating document has a copy here
@@ -231,11 +234,14 @@ RFC 5246. TLS itself is RFC 9846.
   of a Private Key", October 2025, copied verbatim from
   https://www.rfc-editor.org/rfc/rfc9883.txt. The proof of possession in a
   request for the certificate of a key that cannot sign (SPEC row `pq-x509`).
-- `rfc-9935.txt` — IETF RFC 9935, "Internet X.509 Public Key Infrastructure -
-  Algorithm Identifiers for the Module-Lattice-Based Key-Encapsulation
-  Mechanism (ML-KEM)", March 2026, copied verbatim from
-  https://www.rfc-editor.org/rfc/rfc9935.txt. The form of an ML-KEM
-  certificate (SPEC row `pq-x509`).
+- IETF RFC 9935, "Internet X.509 Public Key Infrastructure - Algorithm
+  Identifiers for the Module-Lattice-Based Key-Encapsulation Mechanism
+  (ML-KEM)", March 2026. Not kept here, because it prints example private keys
+  that a secret scan reports; read it at
+  https://www.rfc-editor.org/rfc/rfc9935.txt. SHA-256 of the text this
+  repository was written against:
+  `9a369bca93a613d0b89b8f4ed119ba9ded91c00acd97ae5b9a2f9b3f02e49b4f`. The form
+  of an ML-KEM certificate (SPEC row `pq-x509`).
 - `rfc-7517.txt`, `rfc-7518.txt` — IETF RFC 7517, "JSON Web Key (JWK)", and
   RFC 7518, "JSON Web Algorithms (JWA)", both May 2015, copied verbatim from
   https://www.rfc-editor.org/rfc/rfc7517.txt and
@@ -313,7 +319,7 @@ RFC 5246. TLS itself is RFC 9846.
     SHA-256 `5426f9d2420991b3d33532bffe1272356b20420085ac4ddfabb5becbf3f4f393`.
     Its extension `hmac-secret` gives one output with user verification and
     another without, on which the vault passkey of plan 4132 relies.
-- `suit/` — the IETF SUIT manifest and its algorithm profiles, indexed in
-  [suit/README.md](suit/README.md).
+- `suit/` — the IETF SUIT algorithm profiles, and a link to the SUIT manifest
+  they belong to, indexed in [suit/README.md](suit/README.md).
 - `rats/` — the IETF RATS, EAT, CoRIM, CMW, CSR-attestation and ACME
   device-attestation specifications, indexed in [rats/README.md](rats/README.md).
