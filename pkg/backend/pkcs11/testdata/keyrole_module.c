@@ -24,6 +24,10 @@
  *   keyrole-noway     lists neither CKM_RSA_AES_KEY_WRAP nor
  *                     CKM_AES_KEY_WRAP_PAD, and neither wraps nor unwraps with
  *                     CKM_RSA_PKCS_OAEP
+ *   keyrole-optee     as keyrole-onestep, and C_GetTokenInfo gives the
+ *                     manufacturer and the model of OP-TEE's token
+ *   keyrole-linaro    as keyrole-onestep, and C_GetTokenInfo gives the
+ *                     manufacturer of OP-TEE's token but not its model
  *
  * A token under any other label answers as the target does.
  *
@@ -66,7 +70,8 @@ static enum way way_of_slot(CK_SLOT_ID slotID)
 
 	if (target->C_GetTokenInfo(slotID, &info) != CKR_OK)
 		return AS_TARGET;
-	if (labelled(&info, "keyrole-onestep"))
+	if (labelled(&info, "keyrole-onestep") || labelled(&info, "keyrole-optee") ||
+	    labelled(&info, "keyrole-linaro"))
 		return ONE_STEP;
 	if (labelled(&info, "keyrole-twosteps"))
 		return TWO_STEPS;
@@ -82,6 +87,28 @@ static enum way way_of_session(CK_SESSION_HANDLE hSession)
 	if (target->C_GetSessionInfo(hSession, &info) != CKR_OK)
 		return AS_TARGET;
 	return way_of_slot(info.slotID);
+}
+
+/* Fills a blank-padded field of CK_TOKEN_INFO. */
+static void pad(CK_UTF8CHAR *field, size_t size, const char *value)
+{
+	memset(field, ' ', size);
+	memcpy(field, value, strlen(value));
+}
+
+static CK_RV role_GetTokenInfo(CK_SLOT_ID slotID, CK_TOKEN_INFO_PTR pInfo)
+{
+	CK_RV rv = target->C_GetTokenInfo(slotID, pInfo);
+	int optee;
+
+	if (rv != CKR_OK)
+		return rv;
+	optee = labelled(pInfo, "keyrole-optee");
+	if (optee || labelled(pInfo, "keyrole-linaro"))
+		pad(pInfo->manufacturerID, sizeof(pInfo->manufacturerID), "Linaro");
+	if (optee)
+		pad(pInfo->model, sizeof(pInfo->model), "OP-TEE TA");
+	return CKR_OK;
 }
 
 static int hidden(enum way way, CK_MECHANISM_TYPE type)
@@ -324,6 +351,7 @@ CK_RV C_GetFunctionList(CK_FUNCTION_LIST_PTR_PTR ppFunctionList)
 			return rv;
 		memcpy(&shim, target, sizeof(shim));
 		shim.C_GetFunctionList = C_GetFunctionList;
+		shim.C_GetTokenInfo = role_GetTokenInfo;
 		shim.C_GetMechanismList = role_GetMechanismList;
 		shim.C_GetMechanismInfo = role_GetMechanismInfo;
 		shim.C_GenerateKeyPair = role_GenerateKeyPair;

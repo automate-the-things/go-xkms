@@ -16,7 +16,6 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
-	"math/big"
 	"slices"
 	"testing"
 
@@ -29,9 +28,24 @@ import (
 
 const importedMessage = "said by the imported key"
 
-// importKey wraps material the way the key's owner does and imports it. The
-// wrap runs outside the FIPS 140 enforcement of this process, which refuses
-// SHA-1: the owner is a remote party.
+// wrapAsKeyOwner wraps material the way the key's owner does. The wrap runs
+// outside the FIPS 140 enforcement of this process, which refuses SHA-1: the
+// owner is a remote party.
+func wrapAsKeyOwner(t *testing.T, b *pkcs11.Backend, material []byte, params *backend.ImportParameters) *backend.WrappedKeyMaterial {
+	t.Helper()
+
+	var wrapped *backend.WrappedKeyMaterial
+	var err error
+	fips140.WithoutEnforcement(func() {
+		wrapped, err = b.WrapKey(context.Background(), material, params)
+	})
+	if err != nil {
+		t.Fatalf("WrapKey: %v", err)
+	}
+	return wrapped
+}
+
+// importKey wraps material the way the key's owner does and imports it.
 func importKey(t *testing.T, b *pkcs11.Backend, attrs *types.KeyAttributes, algorithm backend.WrappingAlgorithm, material []byte) {
 	t.Helper()
 	ctx := context.Background()
@@ -40,14 +54,7 @@ func importKey(t *testing.T, b *pkcs11.Backend, attrs *types.KeyAttributes, algo
 	if err != nil {
 		t.Fatalf("GetImportParameters: %v", err)
 	}
-	var wrapped *backend.WrappedKeyMaterial
-	fips140.WithoutEnforcement(func() {
-		wrapped, err = b.WrapKey(ctx, material, params)
-	})
-	if err != nil {
-		t.Fatalf("WrapKey: %v", err)
-	}
-	if err := b.ImportKey(ctx, attrs, wrapped); err != nil {
+	if err := b.ImportKey(ctx, attrs, wrapAsKeyOwner(t, b, material, params)); err != nil {
 		t.Fatalf("ImportKey: %v", err)
 	}
 }
@@ -115,9 +122,52 @@ func signWithImported(t *testing.T, b *pkcs11.Backend, attrs *types.KeyAttribute
 	return signature
 }
 
-// TestImport_OnOPTEE imports an ECDSA, an RSA and an AES key, each wrapped by
-// the caller's side of go-xkms with SHA-256 and with SHA-1. What the token does
-// with the key is checked in software with the key that went in.
+// refuseECDSA asks for the import of an ECDSA key, which this token does not
+// unwrap: both halves of the ceremony refuse by type, the second one for a key
+// wrapped under the wrapping key that an RSA import received.
+func refuseECDSA(t *testing.T, b *pkcs11.Backend, algorithm backend.WrappingAlgorithm) {
+	t.Helper()
+	ctx := context.Background()
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkcs8, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatalf("MarshalPKCS8PrivateKey: %v", err)
+	}
+	attrs := &types.KeyAttributes{
+		CN:            "import-ec-" + algorithm.String(),
+		KeyType:       backend.KEY_TYPE_TLS,
+		KeyAlgorithm:  x509.ECDSA,
+		ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()},
+		StoreType:     backend.STORE_PKCS11,
+	}
+	if _, err := b.GetImportParameters(ctx, attrs, algorithm); !errors.Is(err, backend.ErrOperationNotSupported) {
+		t.Errorf("GetImportParameters: got %v, want %v", err, backend.ErrOperationNotSupported)
+	}
+
+	params, err := b.GetImportParameters(ctx, &types.KeyAttributes{
+		CN:            "import-ec-as-rsa-" + algorithm.String(),
+		KeyType:       backend.KEY_TYPE_TLS,
+		KeyAlgorithm:  x509.RSA,
+		RSAAttributes: &types.RSAAttributes{KeySize: 2048},
+		StoreType:     backend.STORE_PKCS11,
+	}, algorithm)
+	if err != nil {
+		t.Fatalf("GetImportParameters for an RSA key: %v", err)
+	}
+	err = b.ImportKey(ctx, attrs, wrapAsKeyOwner(t, b, pkcs8, params))
+	if !errors.Is(err, backend.ErrOperationNotSupported) {
+		t.Errorf("ImportKey: got %v, want %v", err, backend.ErrOperationNotSupported)
+	}
+}
+
+// TestImport_OnOPTEE imports an RSA and an AES key, each wrapped by the
+// caller's side of go-xkms with SHA-256 and with SHA-1. What the token does
+// with the key is checked in software with the key that went in. An ECDSA key
+// is refused by type.
 func TestImport_OnOPTEE(t *testing.T) {
 	b := sharedToken(t)
 	if !b.Capabilities().Import {
@@ -130,24 +180,7 @@ func TestImport_OnOPTEE(t *testing.T) {
 		backend.WrappingAlgorithmRSA_AES_KEY_WRAP_SHA_1,
 	} {
 		t.Run("ECDSA/"+algorithm.String(), func(t *testing.T) {
-			key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-			if err != nil {
-				t.Fatal(err)
-			}
-			signature := signWithImported(t, b, &types.KeyAttributes{
-				CN:            "import-ec-" + algorithm.String(),
-				KeyType:       backend.KEY_TYPE_TLS,
-				KeyAlgorithm:  x509.ECDSA,
-				ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()},
-				StoreType:     backend.STORE_PKCS11,
-			}, algorithm, key, p11.CKM_ECDSA, digest[:])
-			if len(signature) != 64 {
-				t.Fatalf("a P-256 signature of %d bytes, want 64", len(signature))
-			}
-			r, s := new(big.Int).SetBytes(signature[:32]), new(big.Int).SetBytes(signature[32:])
-			if !ecdsa.Verify(&key.PublicKey, digest[:], r, s) {
-				t.Error("the signature does not verify with the key that was imported")
-			}
+			refuseECDSA(t, b, algorithm)
 		})
 
 		t.Run("RSA/"+algorithm.String(), func(t *testing.T) {
