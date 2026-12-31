@@ -110,32 +110,101 @@ field is absent when the set cannot be computed.
 
 ## Moving a `signed-document` policy to the split uses
 
-Before the uses were split, a policy on `signed-document` also limited signing
-with a key in the key service, device-share policies and reference values. A
-server with the split does not read that rule for them: until the policy names
-`key-service-signature`, `device-policy-statement` and `reference-value`, they
-are not limited. A server without the split refuses to write a policy that names
-the new uses, and refuses the key operations while such a policy is stored. The
-two versions therefore cannot serve side by side, and the move is made offline:
+`key-service-signature`, `device-policy-statement` and `reference-value` were
+split from `signed-document`. A server with the split does not read a
+`signed-document` rule for them: a use that no policy lists is not limited. Which
+steps apply depends on the version the cluster runs now. Its algorithm discovery
+response shows which one that is:
 
-1. Read the operator policy and the policy of every tenant, and keep those that
-   list `signed-document`. With none, only steps 2, 3 and 6 apply.
-2. Stop all key traffic to the cluster: signing, verifying, creating and
+- **Before the split.** `allowed` has no entry for `key-service-signature`. The
+  `signed-document` rule also limits signing with a key in the key service,
+  device-share policies and reference values. This version refuses to write a
+  policy that names the new uses, and refuses the key operations while such a
+  policy is stored.
+- **Partly split.** `allowed` has an entry for `key-service-signature`, and key
+  operations are held to that rule alone. Device-share policies are still held to
+  `signed-document`. A policy may already list any of the three new uses.
+
+In both cases the old and the new version cannot serve side by side, and the
+move is made offline. Follow the steps also when no policy lists
+`signed-document`: step 3 concerns every policy, and only step 6 falls away.
+
+1. **Freeze policy writes.** Take the `crypto_policy:update` permission from
+   everyone except the identities that make this move, and keep it so until step
+   8. From here on only the writes of these steps are made. A policy written
+   after the list of step 2 was made would be missed.
+2. **List and save.** Read the operator policy and the policy of every tenant,
+   each tenant's with an identity of that tenant, and save each one with its
+   revision. Note which list `signed-document`.
+3. **Check `ipsec-key-exchange`, still on the old version.** The old version
+   accepts names there that are no key exchange, such as `RSA`. The new version
+   accepts only `P-256`, `P-384`, `P-521`, `X25519`, `ML-KEM-512`, `ML-KEM-768`,
+   `ML-KEM-1024` and `P-384+ML-KEM-768`. One other name, in `allowed` or in
+   `retired`, makes the whole policy invalid, and every key operation the policy
+   covers is refused, also for uses that have nothing to do with IPsec. Correct
+   each such policy before the upgrade, the operator policy first:
+   - Remove the other names from `retired`. This allows nothing more.
+   - Remove the other names from `allowed` when an accepted name remains there.
+   - When none would remain, do not leave `allowed` empty: an empty list means
+     every supported name. The old list permitted no accepted exchange. To keep
+     that, put one accepted name in `allowed` and the same name in `retired`
+     without a `verify_until`, for example `"allowed": ["P-384"], "retired":
+     [{"name": "P-384"}]`. To permit an exchange instead, list it in `allowed`
+     only.
+   - A tenant's `allowed` may name only what the operator policy permits. Where
+     the corrected operator rule permits no exchange, leave the use out of the
+     tenant policy. The operator rule already refuses every name.
+
+   Save each corrected policy as well, with its new revision.
+4. **Stop all key traffic** to the cluster: signing, verifying, creating and
    rotating keys, setting device-share policies, and signing and verifying
    reference values.
-3. Stop every replica, upgrade it and start it again. No replica of the old
-   version may be left running.
-4. Write each policy kept in step 1 again, the operator policy first. Copy its
-   `signed-document` rule to `key-service-signature`, `device-policy-statement`
-   and `reference-value`. Keep the `signed-document` rule itself for the
-   documents it still covers.
-5. Read every policy back and check that it lists the new uses. Then wait 30
-   seconds, so that no replica still holds a policy it read before the writes.
-6. Let key traffic in again.
+5. **Upgrade.** Stop every replica, upgrade it and start it again. No replica of
+   the old version may be left running.
+6. **Write the new uses** into each policy that lists `signed-document`, the
+   operator policy first. Keep the `signed-document` rule itself for the
+   documents it still covers. A policy lists each use once, so never add a second
+   rule for a use:
+   - *Before the split:* copy the `signed-document` rule to
+     `key-service-signature`, `device-policy-statement` and `reference-value`.
+   - *Partly split:* leave a `key-service-signature` rule exactly as it is. It is
+     the one in force, and the `signed-document` rule may allow more. Where there
+     is none, key operations were not limited, and adding one is a new
+     restriction, not part of the move. Copy the `signed-document` rule to
+     `device-policy-statement` when the policy has no rule for it, and otherwise
+     combine the two as described below. Copy it to `reference-value` only when
+     the policy has no rule for that use, and otherwise leave that rule as it is.
+7. **Check.** Read every policy back. Each one that lists `signed-document` now
+   lists `device-policy-statement` and `reference-value`, and from before the
+   split also `key-service-signature`. Every rule that existed is as strict as in
+   the saved copy. Then wait 30 seconds, so that no replica still holds a policy
+   it read before the writes.
+8. **Open again.** Let key traffic in, then give `crypto_policy:update` back.
 
-Traffic let in before step 5 is complete is not held to the old restriction. To
-go back to a version without the split, stop the traffic again and take the new
-uses out of every policy before the first old replica starts.
+To combine two rules for one use, take the stricter part of each field:
+
+| Field | Combined |
+|---|---|
+| `allowed` | the names in both lists; when one list is empty, the other list |
+| `min_strength`, `min_rsa_modulus`, `min_hash_output` | the higher value |
+| `required_class` | the class that is set; two different classes permit nothing |
+| `retired` | the names of both; for a name in both, no `verify_until` if one has none, otherwise the earlier one |
+
+When the two lists have no name in common, or the classes differ, the combined
+rule must permit nothing. Do not write an empty `allowed` for that: list one name
+of the use in `allowed` and the same name in `retired` without a `verify_until`.
+
+Traffic let in before step 7 is complete is not held to the old restriction.
+
+To go back to the old version, freeze policy writes and stop the key traffic
+again. While the new version still runs, write back every saved policy, the
+operator policy first, each at its present revision. Use the copy of step 3 where
+there is one, because the new version refuses the original. This takes out the
+new uses the move added and brings back the rules as they were. A policy written
+since the move is replaced as well: carry over by hand what must stay, in names
+the old version knows. Read every policy back, then stop every new replica before
+the first old one starts. Let traffic and policy writes in when only old replicas
+run.
 
 ## Go SDK
 

@@ -321,11 +321,14 @@ branch updates. The CoRIM is verified first with `VerifySigned`
 manifest that verification returned.
 
 The crypto policy governs signed reference values under its
-`signed-document` use: `refvalue.Sign` signs only with an algorithm the
+`reference-value` use: `refvalue.Sign` signs only with an algorithm the
 policies it is given allow, and `VerifySigned` checks the manifest's
 algorithm against `VerifyOptions.OperatorPolicy` and `TenantPolicy` before it
-verifies, accepting a retired one until its verify-until date. Without a
-policy nothing is limited.
+verifies, accepting a retired one until its verify-until date. The service
+gives both the stored policy of the operator and that of the caller's tenant,
+and refuses when it cannot read them. Without a policy nothing is limited. A
+policy that still limits reference values under `signed-document` is moved with
+[these steps](../crypto-agility/api.md#moving-a-signed-document-policy-to-the-split-uses).
 
 - **Final values.** A reference value without an environment class index is
   a final PCR value (`Manifest.PCRDigests`,
@@ -370,14 +373,14 @@ written here for the move (`e0953c105`).
   (`pkg/attestation/format`), read on each store, so a format registered at
   start brings its own root kind; a root kind needs a CA certificate. They
   are managed with `PutEndorsement`, `ListEndorsements` and
-  `DeleteEndorsement` (`pkg/attestation/appraisal/verifier.go:729`, `:849`,
-  `:928`).
-- **Reference values.** `PutReferenceValues` (`verifier.go:939`) stores a
+  `DeleteEndorsement` (`pkg/attestation/appraisal/verifier.go:732`, `:852`,
+  `:931`).
+- **Reference values.** `PutReferenceValues` (`verifier.go:942`) stores a
   signed CoRIM only if a stored reference-signer verifies it; otherwise it
   returns `ErrReferenceValuesRejected`. `GetReferenceValues`,
-  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:1097`,
-  `:1106`, `:1119`) read and remove them.
-- **Quote appraisal.** `AppraiseQuote` (`verifier.go:1131`) runs four checks:
+  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:1104`,
+  `:1113`, `:1126`) read and remove them.
+- **Quote appraisal.** `AppraiseQuote` (`verifier.go:1138`) runs four checks:
   the AK certificate, the quote, the event log and the baseline. Each check
   reports `pass`, `forged`, `absent` or `skipped`. The result is verified only
   if every check that ran passed and none was absent. A request that carries
@@ -449,7 +452,7 @@ written here for the move (`e0953c105`).
   measured bytes to the format registry.
 - **Service layer.** `XKMSService` holds the Appraiser in a subsystem
   (`SetAttestationAppraiser`, `pkg/xkms/servicer_attestation.go:33`). Its
-  verbs (`:52`–`:158`) take the tenant from the caller's identity
+  verbs (`:59`–`:165`) take the tenant from the caller's identity
   (`callerTenant`), so one tenant cannot read or appraise against another's
   records. Each verb names its permission: `attestation_endorsements`,
   `attestation_reference_values` and `attestation_verifier`
@@ -475,38 +478,38 @@ written here for the move (`e0953c105`).
 
 A tenant's images and signed CoRIM verify under its release key,
 `appraisal.ReleaseSigningKeyID` (`"release-signing"`,
-`pkg/attestation/appraisal/signing_keys.go:31`), unless a binding names
+`pkg/attestation/appraisal/signing_keys.go:32`), unless a binding names
 another tenant key for the repository (#1697). The
 binding changes which key a signature must be by, not which roots a
 certificate chains to.
 
-- **Binding.** `SetSigningKeyBinding` (`signing_keys.go:147`) stores a
+- **Binding.** `SetSigningKeyBinding` (`signing_keys.go:148`) stores a
   `SigningKeyBinding` — repository, key ID, optional backend — in the
   `signingKeys` collection of the same qrdb DAO database `attestation`
   (`pkg/attestation/appraisal/store.go:99`). A repository is an OCI
   repository path of at most 255 bytes (`ValidateRepository`,
-  `signing_keys.go:123`). Setting a repository again replaces its binding;
-  `DeleteSigningKeyBinding` (`:190`) returns it to the release key.
-- **Resolution.** `ResolveSigningKey` (`signing_keys.go:200`) answers with
+  `signing_keys.go:124`). Setting a repository again replaces its binding;
+  `DeleteSigningKeyBinding` (`:191`) returns it to the release key.
+- **Resolution.** `ResolveSigningKey` (`signing_keys.go:201`) answers with
   the bound key, or with the release key and `Default: true` when no binding
   names the repository. Resolution never fails for an unbound repository.
 - **Public keys only.** The Appraiser holds no keys. `WithSigningKeySource`
-  (`signing_keys.go:224`) gives it a `SigningKeySource`, and
-  `XKMSService.SigningPublicKey` (`pkg/xkms/servicer_signing_keys.go:136`)
+  (`signing_keys.go:225`) gives it a `SigningKeySource`, and
+  `XKMSService.SigningPublicKey` (`pkg/xkms/servicer_signing_keys.go:140`)
   implements it by returning the public half of the tenant key from the
   backend's signer. That works for non-extractable cloud KMS keys too.
 - **CoRIM.** A reference-values record that names a `Repository`
   (`pkg/attestation/appraisal/verifier.go:171`, `:190`) verifies under that
   repository's signing key alone (`verifyRepositoryCoRIM`,
-  `signing_keys.go:269`), on store (`verifier.go:953`), again on
-  appraisal (`verifier.go:1997`, `host.go:166`) and on launch approval
-  (`ApproveLaunch`, `verifier.go:2245`). A CoRIM signed by any other
+  `signing_keys.go:284`), on store (`verifier.go:956`), again on
+  appraisal (`verifier.go:2002`, `host.go:165`) and on launch approval
+  (`ApproveLaunch`, `verifier.go:2263`). A CoRIM signed by any other
   key is refused with a `*SignerRefusedError` (`ErrSigningKeyRefused`)
   inside a `*ReferenceValuesRejectedError`. Records with no repository still
   verify against the tenant's `reference-signer` endorsements.
 - **Images.** `image.VerifierConfig.SigningKeys`
   (`pkg/image/verifier.go:83`) takes a `SigningKeyResolver`;
-  `Appraiser.TenantSigningKeys(tenant)` (`signing_keys.go:248`) is one.
+  `Appraiser.TenantSigningKeys(tenant)` (`signing_keys.go:263`) is one.
   `VerifyImage` resolves the repository's key (`pkg/image/verifier.go:238`) and refuses
   an attestation whose signing certificate carries another key with
   `image.ErrSigningKeyMismatch`. The certificate must still chain to the
@@ -515,10 +518,10 @@ certificate chains to.
   anchored on the tenant's release signing key, and go-quicbaas checks them
   (its row `pq-image-admission`).
 - **Signing.** The same key is the default signer.
-  `XKMSService.RepositorySigner` (`pkg/xkms/release_signing.go:86`) checks
+  `XKMSService.RepositorySigner` (`pkg/xkms/release_signing.go:95`) checks
   `attestation_signing_keys:sign`, resolves the caller tenant's key for the
   repository and returns the tenant-scoped backend's `crypto.Signer`, so the
-  private key never leaves the backend. `SignReleaseCoRIM` (`:53`) signs an
+  private key never leaves the backend. `SignReleaseCoRIM` (`:55`) signs an
   unsigned CoRIM with it through `refvalue.Sign`
   (`pkg/attestation/refvalue/sign.go:59`, COSE_Sign1 with the CoRIM meta
   header). `image.NewRepositorySigner`
@@ -551,7 +554,7 @@ is a library call.
 - **On demand.** `Engine.Reattest` (pkg/attestation/continuous/engine.go:198)
   draws a fresh 32-byte nonce, asks the `EvidenceSource` for a quote over it,
   sets the request's nonce to the one it issued, and appraises the evidence
-  with `Appraiser.AppraiseQuote` (pkg/attestation/appraisal/verifier.go:1130).
+  with `Appraiser.AppraiseQuote` (pkg/attestation/appraisal/verifier.go:1138).
 - **Bound to the enrolled key.** Before appraisal, `bindDevice`
   (pkg/attestation/continuous/engine.go:288) compares the public key of the
   evidence's AK certificate with the key `EnrolledKeys`

@@ -16,6 +16,7 @@ package cryptoagility
 import (
 	"crypto/fips140"
 	"errors"
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -405,6 +406,43 @@ func TestIPsecKeyExchange_RefusesOtherNamesEverywhere(t *testing.T) {
 	}
 	if err := Permit(UseIPsecKeyExchange, "P-384", limit, nil); err != nil {
 		t.Errorf("Permit(P-384) = %v", err)
+	}
+}
+
+// TestIPsecKeyExchange_UpgradeRemedy: a stored policy with a name that is
+// no key exchange refuses key operations of every use, and the replacements
+// the upgrade steps give (docs/crypto-agility/api.md) end that without
+// permitting an exchange the old list did not.
+func TestIPsecKeyExchange_UpgradeRemedy(t *testing.T) {
+	policy := func(up UsePolicy) *Policy {
+		up.Use = UseIPsecKeyExchange
+		return &Policy{Uses: []UsePolicy{up}}
+	}
+	unrelated := NewSet("Ed25519")
+	for what, old := range map[string]*Policy{
+		"allowed": policy(UsePolicy{Allowed: []Name{"RSA", "P-384"}}),
+		"retired": policy(UsePolicy{Retired: []Retirement{{Name: "RSA"}}}),
+	} {
+		if _, err := Allowed(UseKeyServiceSignature, unrelated, old, nil, nil); !errors.Is(err, ErrUnknownAlgorithm) {
+			t.Errorf("RSA in %s: signature err = %v, want ErrUnknownAlgorithm", what, err)
+		}
+	}
+	for what, tc := range map[string]struct {
+		fixed *Policy
+		want  Set
+	}{
+		"a name remains": {policy(UsePolicy{Allowed: []Name{"P-384"}}), NewSet("P-384")},
+		"none remains":   {policy(UsePolicy{Allowed: []Name{"P-384"}, Retired: []Retirement{{Name: "P-384"}}}), NewSet()},
+	} {
+		if got := mustAllowed(t, UseKeyServiceSignature, unrelated, tc.fixed, nil, nil); !got.Contains("Ed25519") {
+			t.Errorf("%s: signature allowed %v, want Ed25519", what, got)
+		}
+		if got := mustAllowed(t, UseIPsecKeyExchange, supportedAll(), tc.fixed, nil, nil); !maps.Equal(got, tc.want) {
+			t.Errorf("%s: exchange allowed %v, want %v", what, got, tc.want)
+		}
+	}
+	if got := mustAllowed(t, UseIPsecKeyExchange, supportedAll(), policy(UsePolicy{}), nil, nil); len(got) < 2 {
+		t.Errorf("an empty list allows %v, want every exchange", got)
 	}
 }
 
