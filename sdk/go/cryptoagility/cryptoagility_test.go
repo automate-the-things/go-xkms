@@ -25,6 +25,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	pkgca "github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 )
@@ -275,5 +276,25 @@ func TestSDK_IPsecKeyExchangeRefusesRSA(t *testing.T) {
 	listed := &Policy{Uses: []UsePolicy{{Use: UseIPsecKeyExchange, Allowed: []Name{"RSA"}}}}
 	if err := listed.Validate(); !errors.Is(err, ErrUnknownAlgorithm) {
 		t.Errorf("a policy that allows RSA: err = %v, want ErrUnknownAlgorithm", err)
+	}
+}
+
+// TestSDK_IPsecKeyExchangeRefusesRSAUnlisted: RSA is refused as a key
+// exchange also where no policy lists the use, and where a policy retires
+// it with a date until which it still verifies.
+func TestSDK_IPsecKeyExchangeRefusesRSAUnlisted(t *testing.T) {
+	now := time.Now()
+	retired := &Policy{Uses: []UsePolicy{{Use: UseIPsecKeyExchange, Retired: []Retirement{{Name: "RSA", VerifyUntil: now.Add(time.Hour)}}}}}
+	for what, err := range map[string]error{
+		"Permit, no policy":        Permit(UseIPsecKeyExchange, "RSA", nil, nil),
+		"PermitVerify, no policy":  PermitVerify(UseIPsecKeyExchange, "RSA", nil, nil, now),
+		"PermitVerify, retirement": PermitVerify(UseIPsecKeyExchange, "RSA", retired, nil, now),
+	} {
+		if !errors.Is(err, ErrNoAllowedAlgorithm) {
+			t.Errorf("%s: err = %v, want ErrNoAllowedAlgorithm", what, err)
+		}
+	}
+	if err := Permit(UseIPsecKeyExchange, "P-384", nil, nil); err != nil {
+		t.Errorf("Permit(P-384) = %v", err)
 	}
 }
