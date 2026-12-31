@@ -27,8 +27,9 @@
 // certificates are about a TPM that is still there after the program ends.
 // The program creates those of the TPM's EK, SRK and IAK that are absent. It
 // never clears the TPM, and it evicts no key of others: a persistent handle it
-// needs that holds another key stops it with an error naming the handle. All it writes goes to the work directory, where a
-// later run with the same TPM finds the account key and the EK certificate.
+// needs that holds another key stops it with an error naming the handle. All it
+// writes goes to the work directory, where a later run with the same TPM finds
+// the account key and the EK certificate.
 package main
 
 import (
@@ -376,7 +377,7 @@ func openTPM(o *options, logger *slog.Logger) (*attestedTPM, error) {
 		return nil, errors.Join(err, factory.Close())
 	}
 	return &attestedTPM{
-		XKMSTPMAdapter: client.NewXKMSTPMAdapter(tpm, factory.KeyBackend()),
+		XKMSTPMAdapter: client.NewXKMSTPMAdapter(&keepingTPM{tpm}, factory.KeyBackend()),
 		factory:        factory,
 		module:         tpm,
 		config:         cfg,
