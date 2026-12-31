@@ -15,7 +15,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -261,58 +260,22 @@ func TestSessionPool_OpensOnOPTEE(t *testing.T) {
 		mu      sync.Mutex
 		handles = map[p11.SessionHandle]bool{}
 		randoms = map[string]bool{}
-		wg      sync.WaitGroup
-		held    = make(chan struct{}, size)
-		letGo   = make(chan struct{})
-		errs    = make(chan error, size)
-		failed  atomic.Bool // set before letGo closes
 	)
-	for range size {
-		wg.Go(func() {
-			errs <- pool.WithSession(func(session p11.SessionHandle) error {
-				held <- struct{}{}
-				<-letGo
-				if failed.Load() {
-					return nil
-				}
-				random, err := pool.Ctx().GenerateRandom(session, 32)
-				if err != nil {
-					return fmt.Errorf("GenerateRandom on session %d: %w", session, err)
-				}
-				mu.Lock()
-				defer mu.Unlock()
-				handles[session] = true
-				randoms[string(random)] = true
-				return nil
-			})
-		})
-	}
-
-	deadline := time.After(time.Minute)
-	for n := range size {
-		select {
-		case <-held:
-			continue
-		case err := <-errs:
-			t.Errorf("a session failed while %d were held: %v", n, err)
-		case <-deadline:
-			t.Errorf("%d of %d sessions could be held at once", n, size)
+	use := func(session p11.SessionHandle) error {
+		random, err := pool.Ctx().GenerateRandom(session, 32)
+		if err != nil {
+			return fmt.Errorf("GenerateRandom on session %d: %w", session, err)
 		}
-		failed.Store(true)
-		break
+		mu.Lock()
+		defer mu.Unlock()
+		handles[session] = true
+		randoms[string(random)] = true
+		return nil
 	}
 	// The workers end before the test does, because its cleanup closes the
-	// backend. A failure is reported above, before this wait: a worker that
-	// hangs in the token ends the program at its -test.timeout.
-	close(letGo)
-	wg.Wait()
-	close(errs)
-	for err := range errs {
-		if err != nil {
-			t.Error(err)
-		}
-	}
-	if failed.Load() {
+	// backend. A worker that hangs in the token ends the program at its
+	// -test.timeout, after the failure is reported.
+	if !holdAll(size, time.Minute, pool.WithSession, use, func(err error) { t.Error(err) }) {
 		return
 	}
 	if len(handles) != size {
