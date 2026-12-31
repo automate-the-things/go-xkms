@@ -425,7 +425,7 @@ func (tpm *TPM2) unsealBlobs(
 	backend store.KeyBackend,
 	tpmPublic, tpmPrivate []byte) ([]byte, error) {
 
-	attrs, end, err := tpm.lockForKey(keyAttrs)
+	attrs, end, err := lockShared(keyAttrs, tpm.lockForKey)
 	if err != nil {
 		return nil, err
 	}
@@ -456,7 +456,7 @@ func (tpm *TPM2) sealKey(
 
 	// Resolve first: an unreadable TPM-backed password reports
 	// ErrPlatformPasswordUnavailable, not a seal without protection.
-	attrs, end, err := tpm.lockForKey(keyAttrs)
+	attrs, end, err := lockShared(keyAttrs, tpm.lockForKey)
 	if err != nil {
 		return nil, err
 	}
@@ -464,16 +464,22 @@ func (tpm *TPM2) sealKey(
 	if err := requireSealProtection(attrs); err != nil {
 		return nil, err
 	}
-	if attrs.SealData == nil {
-		// The seal generates the secret; the caller receives it also when a
-		// later step fails, as with attributes that need no copy.
-		defer func() {
-			if attrs.SealData != nil {
-				handBackSealData(keyAttrs, attrs)
-			}
-		}()
+	// Decided under the lock that also publishes the secret: of two seals that
+	// share attributes without seal data, the second seals what the first
+	// generated.
+	generate := attrs.SealData == nil
+	response, err := tpm.sealKeyInternal(ctx, attrs, backend, overwrite)
+	if err != nil {
+		// The caller never receives a secret that was not stored.
+		if generate && attrs.SealData != nil {
+			attrs.SealData.Clear()
+		}
+		return nil, err
 	}
-	return tpm.sealKeyInternal(ctx, attrs, backend, overwrite)
+	if generate {
+		handBackSealData(keyAttrs, attrs)
+	}
+	return response, nil
 }
 
 // UnsealKey is the internal method that returns sealed data for a keyed hash.
@@ -483,7 +489,7 @@ func (tpm *TPM2) UnsealKey(
 	keyAttrs *types.KeyAttributes,
 	backend KeyBackend) ([]byte, error) {
 
-	attrs, end, err := tpm.lockForKey(keyAttrs)
+	attrs, end, err := lockShared(keyAttrs, tpm.lockForKey)
 	if err != nil {
 		return nil, err
 	}
@@ -548,6 +554,67 @@ func resolveSealAuth(keyAttrs *types.KeyAttributes) (*types.KeyAttributes, func(
 	}
 	handedOver = true
 	return &resolved, wipe, nil
+}
+
+// lockShared runs lock, one of the functions that resolve the passwords of
+// keyAttrs and then take the operation lock, for attributes other operations
+// may share. An operation writes the seal data and the TPM attributes of its
+// caller under the lock, so they are read under it too: lock gets a copy
+// without them, and the operation runs with what they hold once the lock is
+// taken. The returned function ends the operation.
+func lockShared(
+	keyAttrs *types.KeyAttributes,
+	lock func(*types.KeyAttributes) (*types.KeyAttributes, func(), error)) (*types.KeyAttributes, func(), error) {
+
+	if keyAttrs == nil {
+		return lock(nil)
+	}
+	attrs, end, err := lock(withoutOutputs(keyAttrs))
+	if err != nil {
+		return keyAttrs, func() {}, err
+	}
+	attrs.SealData = keyAttrs.SealData
+	attrs.TPMAttributes = keyAttrs.TPMAttributes
+	return attrs, func() {
+		copySealOutputs(keyAttrs, attrs)
+		end()
+	}, nil
+}
+
+// withoutOutputs copies every field of keyAttrs but the two an operation
+// writes, SealData and TPMAttributes. It names the fields because a copy of the
+// whole struct would read those two as well.
+func withoutOutputs(keyAttrs *types.KeyAttributes) *types.KeyAttributes {
+	return &types.KeyAttributes{
+		CN:                 keyAttrs.CN,
+		TenantID:           keyAttrs.TenantID,
+		Debug:              keyAttrs.Debug,
+		Hash:               keyAttrs.Hash,
+		KeyAlgorithm:       keyAttrs.KeyAlgorithm,
+		SymmetricAlgorithm: keyAttrs.SymmetricAlgorithm,
+		KeyType:            keyAttrs.KeyType,
+		Partition:          keyAttrs.Partition,
+		Parent:             keyAttrs.Parent,
+		Password:           keyAttrs.Password,
+		TPMPolicy:          keyAttrs.TPMPolicy,
+		PasswordCache:      keyAttrs.PasswordCache,
+		SignatureAlgorithm: keyAttrs.SignatureAlgorithm,
+		StoreType:          keyAttrs.StoreType,
+		Backend:            keyAttrs.Backend,
+		ECCAttributes:      keyAttrs.ECCAttributes,
+		RSAAttributes:      keyAttrs.RSAAttributes,
+		X25519Attributes:   keyAttrs.X25519Attributes,
+		QuantumAttributes:  keyAttrs.QuantumAttributes,
+		FrostAttributes:    keyAttrs.FrostAttributes,
+		AEADOptions:        keyAttrs.AEADOptions,
+		Exportable:         keyAttrs.Exportable,
+		Sensitive:          keyAttrs.Sensitive,
+		PIVSlot:            keyAttrs.PIVSlot,
+		KeyOrigin:          keyAttrs.KeyOrigin,
+		AttestLevel:        keyAttrs.AttestLevel,
+		Custody:            keyAttrs.Custody,
+		WrapAttributes:     keyAttrs.WrapAttributes,
+	}
 }
 
 // copySealOutputs hands the TPM attributes an operation filled in on its

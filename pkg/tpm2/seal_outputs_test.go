@@ -2,9 +2,11 @@ package tpm2
 
 import (
 	"log/slog"
+	"reflect"
 	"sync"
 	"testing"
 
+	"github.com/jeremyhahn/go-xkms/pkg/tpm2/store"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -94,6 +96,48 @@ func TestLockForKey_SharedSealDataIsNotWritten(t *testing.T) {
 				assert.Equal(t, []byte("secret"), shared.SealData.Bytes())
 			})
 		}
+	}
+}
+
+// TestWithoutOutputs_CopiesEveryOtherField fails when a field added to the key
+// attributes is not copied, or when one of the two fields an operation writes
+// is.
+func TestWithoutOutputs_CopiesEveryOtherField(t *testing.T) {
+	password, err := store.NewPassword([]byte("password"))
+	require.NoError(t, err)
+	outputs := map[string]bool{"SealData": true, "TPMAttributes": true}
+	full := &types.KeyAttributes{
+		Password: password,
+		SealData: types.NewSealData([]byte("secret")),
+	}
+	fields := reflect.ValueOf(full).Elem()
+	for i := range fields.NumField() {
+		switch field := fields.Field(i); field.Kind() {
+		case reflect.String:
+			field.SetString("set")
+		case reflect.Bool:
+			field.SetBool(true)
+		case reflect.Pointer:
+			field.Set(reflect.New(field.Type().Elem()))
+		case reflect.Interface:
+		default:
+			if field.CanInt() {
+				field.SetInt(1)
+			} else {
+				field.SetUint(1)
+			}
+		}
+	}
+
+	copied := reflect.ValueOf(withoutOutputs(full)).Elem()
+	for i := range fields.NumField() {
+		name := fields.Type().Field(i).Name
+		require.False(t, fields.Field(i).IsZero(), "%s: the test must set the field", name)
+		if outputs[name] {
+			assert.True(t, copied.Field(i).IsZero(), "%s is read before the lock", name)
+			continue
+		}
+		assert.Equal(t, fields.Field(i).Interface(), copied.Field(i).Interface(), name)
 	}
 }
 

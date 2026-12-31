@@ -166,6 +166,25 @@ func TestSealOperations_PanicLeavesTPMUsable(t *testing.T) {
 			loadSession: true,
 		},
 		{
+			// The load opens the parent's session itself, and the caller owns
+			// the loaded object only once the call returns.
+			name: "load a stored key pair under a parent with an auth value",
+			setup: func(t *testing.T) (*TPM2, func() error) {
+				f := newPolicyFixture(t)
+				attrs := f.keyAttrs("panic-load", mustPassword(t, []byte("object-password")))
+				_, err := f.h.TPM.CreateECDSA(attrs, f.h.Backend, false)
+				require.NoError(t, err)
+				return f.h.TPM, func() error {
+					loaded, err := f.h.TPM.LoadKeyPair(attrs, nil, f.h.Backend)
+					if err == nil {
+						f.h.TPM.Flush(loaded.ObjectHandle)
+					}
+					return err
+				}
+			},
+			loadSession: true,
+		},
+		{
 			name: "seal under the platform policy",
 			setup: func(t *testing.T) (*TPM2, func() error) {
 				h := newSimHarness(t, nil)

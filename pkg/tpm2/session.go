@@ -754,7 +754,7 @@ func (tpm *TPM2) NonceSession(hierarchyAuth types.Password) (tpm2.Session, func(
 func (tpm *TPM2) CreateSession(
 	keyAttrs *types.KeyAttributes) (tpm2.Session, func() error, error) {
 
-	keyAttrs, end, err := tpm.lockForAuth(keyAttrs)
+	keyAttrs, end, err := lockShared(keyAttrs, tpm.lockForAuth)
 	if err != nil {
 		return nil, noopCloser, err
 	}
@@ -942,7 +942,7 @@ func (tpm *TPM2) loadPlatformPolicyPin(
 func (tpm *TPM2) CreateKeySession(
 	keyAttrs *types.KeyAttributes) (tpm2.Session, func() error, error) {
 
-	keyAttrs, end, err := tpm.lockForAuth(keyAttrs)
+	keyAttrs, end, err := lockShared(keyAttrs, tpm.lockForAuth)
 	if err != nil {
 		return nil, noopCloser, err
 	}
@@ -1079,7 +1079,9 @@ func (tpm *TPM2) LoadKeyPair(
 		return nil, store.ErrInvalidParentAttributes
 	}
 
-	keyAttrs, end, err := tpm.lockForLoad(keyAttrs, session)
+	keyAttrs, end, err := lockShared(keyAttrs, func(attrs *types.KeyAttributes) (*types.KeyAttributes, func(), error) {
+		return tpm.lockForLoad(attrs, session)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -1235,7 +1237,9 @@ func (tpm *TPM2) LoadKeyPairFromBlobs(
 		return nil, store.ErrInvalidParentAttributes
 	}
 
-	keyAttrs, end, err := tpm.lockForLoad(keyAttrs, session)
+	keyAttrs, end, err := lockShared(keyAttrs, func(attrs *types.KeyAttributes) (*types.KeyAttributes, func(), error) {
+		return tpm.lockForLoad(attrs, session)
+	})
 	if err != nil {
 		return nil, err
 	}
