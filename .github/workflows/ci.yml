@@ -5641,9 +5641,9 @@ jobs:
         env:
           GOTOOLCHAIN: local
           XKMS_NATIVE_BUILD: '1'
-          RUNNER_KIND: ${{ runner.environment }}
         run: |
-          if [ "$RUNNER_KIND" = github-hosted ]; then
+          scripts/ci-go-integrity.sh
+          if [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then
             scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" 'make test-cloud-opt-in'
           else
             make test-cloud-opt-in
