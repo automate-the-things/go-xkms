@@ -142,6 +142,7 @@ func IsCloudSealStrategy(id StrategyID) bool {
 // strategy:
 //
 //   - PKCS#11 opens no session until Login(); this seeds it first.
+//
 //   - AWS KMS keeps its key identifier in an in-process metadata store that
 //     starts empty each boot. When the backend reports an operator-configured
 //     CMK (SealOperatorKeyProvider, backed by Config.KeyID) and keyAttrs names
@@ -151,14 +152,20 @@ func IsCloudSealStrategy(id StrategyID) bool {
 //     through GenerateSymmetricKey, which calls AWS KMS's CreateKey and
 //     persists the ID AWS assigns it. A key of any other name, such as the one
 //     FROST shares are sealed under, thus never becomes the operator's.
+//
 //   - Every backend then check-and-skips: GetSymmetricKey reuses an existing
 //     key, and only a genuine not-found triggers GenerateSymmetricKey (first
 //     init) -- UNLESS the operator configured a specific key for the barrier: a
 //     not-found for an operator-named key is never papered over by silently provisioning a
 //     different one, so it fails closed with ErrOperatorSealKeyNotFound.
+//
 //   - A key the backend reports to exist already is looked up again: one that
 //     another process made meanwhile is used, and a stored entry whose key is
 //     gone returns the error of that lookup.
+//
+//   - Attributes in external custody (types.KeyCustodyModeExternal) name a key
+//     that is found again by its fixed name when the provider holds no record
+//     of it. Only a name no key has makes a new one.
 //
 // Nil keyAttrs return backend.ErrInvalidAttributes before anything else.
 //
@@ -225,8 +232,28 @@ func EnsureSealKey(
 		return &ErrOperatorSealKeyNotFound{Strategy: string(id), KeyID: operatorKeyID, Err: err}
 	}
 
+	// A key in external custody can outlive its record: look for it under its
+	// fixed name before a second one is made.
+	var adopter types.KeyAdopter
+	if keyAttrs.Custody.IsExternal() {
+		if adopter, ok = provider.(types.KeyAdopter); !ok {
+			return &ErrSealBackendUnavailable{Strategy: string(id), Purpose: "sealing key found again by its name"}
+		}
+		if err := adopter.AdoptKey(ctx, keyAttrs); err == nil {
+			_, err = symProvider.GetSymmetricKey(ctx, keyAttrs)
+			return err
+		} else if !errors.Is(err, backend.ErrKeyNotFound) {
+			return err
+		}
+	}
+
 	if _, err := symProvider.GenerateSymmetricKey(ctx, keyAttrs); !errors.Is(err, backend.ErrKeyAlreadyExists) {
 		return err
+	}
+	if adopter != nil {
+		if err := adopter.AdoptKey(ctx, keyAttrs); err != nil {
+			return err
+		}
 	}
 	// Another process made the key since the lookup above, or an entry is
 	// stored whose key is gone. Only a second lookup tells them apart.

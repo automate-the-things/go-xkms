@@ -222,6 +222,17 @@ func TestEnsureSealKey_StoredKeyThatIsGoneFails(t *testing.T) {
 	require.ErrorIs(t, err, backend.ErrKeyNotFound)
 }
 
+// TestEnsureSealKey_ExternalCustodyNeedsAdoption proves that a key which must be
+// found again by its name is not made in a backend that cannot do so.
+func TestEnsureSealKey_ExternalCustodyNeedsAdoption(t *testing.T) {
+	prov := &cloudProvisionProvider{getKeyErr: backend.ErrKeyNotFound}
+	keyAttrs := SealKeyAttributes(types.StoreAWSKMS)
+	keyAttrs.Custody = types.KeyCustodyModeExternal
+	var unavailable *ErrSealBackendUnavailable
+	require.ErrorAs(t, EnsureSealKey(context.Background(), StrategyVault, prov, keyAttrs), &unavailable)
+	assert.False(t, prov.genKeyCalled)
+}
+
 // TestEnsureSealKey_NilAttributes proves that both provisioning functions
 // refuse nil attributes before they log in, look a key up or make one.
 func TestEnsureSealKey_NilAttributes(t *testing.T) {

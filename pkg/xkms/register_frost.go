@@ -205,7 +205,13 @@ func ensureFROSTSealKey(ctx context.Context, name string, provider types.Sealing
 	case BackendPKCS11:
 		return symmetric(seal.StrategyPKCS11, types.StorePKCS11)
 	case BackendAWSKMS:
-		return symmetric(seal.StrategyAWSKMS, types.StoreAWSKMS)
+		// The provider's own record of the key may be in memory only. The key
+		// is made under its KMS alias and found again by it, so a restart
+		// does not replace the key the stored shares are sealed under.
+		attrs := frost.SymmetricSecretSealKeyAttributes(types.StoreAWSKMS)
+		named := *attrs
+		named.Custody = types.KeyCustodyModeExternal
+		return attrs, seal.EnsureSealKey(ctx, seal.StrategyAWSKMS, provider, &named)
 	case BackendGCPKMS:
 		return symmetric(seal.StrategyGCPKMS, types.StoreGCPKMS)
 	case BackendAzureKV:
