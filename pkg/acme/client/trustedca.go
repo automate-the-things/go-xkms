@@ -841,8 +841,8 @@ func (tca *TrustedCA) listenerKeyAttributes(ctx context.Context, host string) (*
 // store the CA's keystore lists the key of cert under, and with the key's
 // password (see listenerKeyPassword), which the caller clears. Several
 // tenants may hold a key under one name: the listener's is the one whose
-// public key the certificate carries. A keystore that lists no key of that
-// name leaves attrs as they are.
+// public key the certificate carries. When the keystore lists no key of that
+// name, attrs as they are must open the key of cert.
 func (tca *TrustedCA) storedListenerKey(ctx context.Context, attrs *types.KeyAttributes, cert *x509.Certificate) (*types.KeyAttributes, error) {
 	var candidates []*types.KeyAttributes
 	keys := tca.ca.KeyStore()
@@ -870,8 +870,14 @@ func (tca *TrustedCA) storedListenerKey(ctx context.Context, attrs *types.KeyAtt
 			candidates = append(candidates, &candidate)
 		}
 	}
-	if len(candidates) == 0 {
+	if keys == nil {
 		return attrs, nil
+	}
+	if len(candidates) == 0 {
+		// The keystore may hold the key nonetheless: the software one cannot
+		// list a key whose name holds colons, as an IPv6 address does.
+		candidate := *attrs
+		candidates = append(candidates, &candidate)
 	}
 
 	var openErrs error
