@@ -69,8 +69,8 @@ func TestAllowed_MinHashOutput(t *testing.T) {
 		t.Errorf("hashes = %v, want SHA-384 and longer only", sortedNames(got))
 	}
 
-	op = &Policy{Uses: []UsePolicy{{Use: UseSignedDocument, MinHashOutput: 384}}}
-	got = mustAllowed(t, UseSignedDocument, supportedAll(), op, nil, nil)
+	op = &Policy{Uses: []UsePolicy{{Use: UseKeyServiceSignature, MinHashOutput: 384}}}
+	got = mustAllowed(t, UseKeyServiceSignature, supportedAll(), op, nil, nil)
 	for _, n := range []Name{Name(types.SigECDSAWithSHA256), Name(types.SigSHA256WithRSAPSS), Name(types.SigSHA256WithRSA)} {
 		if got.Contains(n) {
 			t.Errorf("%s allowed under a 384-bit hash minimum", n)
@@ -144,8 +144,8 @@ func TestHashOutput(t *testing.T) {
 // TestRSAModulusPermitted: an RSA key under either policy's minimum modulus
 // is refused; no policy, or a use the policy does not list, sets none.
 func TestRSAModulusPermitted(t *testing.T) {
-	op := &Policy{Uses: []UsePolicy{{Use: UseSignedDocument, MinRSAModulus: 3072}}}
-	tn := &Policy{Uses: []UsePolicy{{Use: UseSignedDocument, MinRSAModulus: 4096}}}
+	op := &Policy{Uses: []UsePolicy{{Use: UseKeyServiceSignature, MinRSAModulus: 3072}}}
+	tn := &Policy{Uses: []UsePolicy{{Use: UseKeyServiceSignature, MinRSAModulus: 4096}}}
 	for _, tc := range []struct {
 		name   string
 		use    Use
@@ -153,11 +153,11 @@ func TestRSAModulusPermitted(t *testing.T) {
 		op, tn *Policy
 		want   bool
 	}{
-		{"no policy", UseSignedDocument, 1024, nil, nil, true},
-		{"operator floor met", UseSignedDocument, 3072, op, nil, true},
-		{"under the operator floor", UseSignedDocument, 2048, op, nil, false},
-		{"under the tenant floor", UseSignedDocument, 3072, op, tn, false},
-		{"both met", UseSignedDocument, 4096, op, tn, true},
+		{"no policy", UseKeyServiceSignature, 1024, nil, nil, true},
+		{"operator floor met", UseKeyServiceSignature, 3072, op, nil, true},
+		{"under the operator floor", UseKeyServiceSignature, 2048, op, nil, false},
+		{"under the tenant floor", UseKeyServiceSignature, 3072, op, tn, false},
+		{"both met", UseKeyServiceSignature, 4096, op, tn, true},
 		{"use not listed", UseServiceAccountToken, 2048, op, tn, true},
 	} {
 		got, err := RSAModulusPermitted(tc.use, tc.bits, tc.op, tc.tn)
@@ -180,14 +180,14 @@ func TestValidate_MinimaInRange(t *testing.T) {
 	}
 	for i, f := range set {
 		for _, v := range []int{-1, MaxPolicyBits + 1} {
-			up := UsePolicy{Use: UseSignedDocument}
+			up := UsePolicy{Use: UseKeyServiceSignature}
 			f(&up, v)
 			if err := (&Policy{Uses: []UsePolicy{up}}).Validate(); !errors.Is(err, ErrInvalidPolicy) {
 				t.Errorf("minimum %d = %d: err = %v, want ErrInvalidPolicy", i, v, err)
 			}
 		}
 		for _, v := range []int{0, MaxPolicyBits} {
-			up := UsePolicy{Use: UseSignedDocument}
+			up := UsePolicy{Use: UseKeyServiceSignature}
 			f(&up, v)
 			if err := (&Policy{Uses: []UsePolicy{up}}).Validate(); err != nil {
 				t.Errorf("minimum %d = %d: %v", i, v, err)
@@ -294,6 +294,40 @@ func TestAllowed_Filters(t *testing.T) {
 	}
 }
 
+// TestAllowed_ChannelKeyExchangeRequiredClass: a policy that requires the
+// hybrid class for a channel's key exchange leaves the hybrid groups only,
+// whichever side sets it, and the default is one of them.
+func TestAllowed_ChannelKeyExchangeRequiredClass(t *testing.T) {
+	policy := func(class Class) *Policy {
+		return &Policy{Uses: []UsePolicy{{Use: UseChannelKeyExchange, RequiredClass: class}}}
+	}
+	hybrid := []Name{"SecP256r1MLKEM768", "SecP384r1MLKEM1024", "X25519MLKEM768"}
+	for _, tc := range []struct {
+		desc             string
+		operator, tenant *Policy
+		want             []Name
+	}{
+		{"operator requires hybrid", policy(ClassHybrid), nil, hybrid},
+		{"tenant requires hybrid", nil, policy(ClassHybrid), hybrid},
+		{"operator requires post-quantum", policy(ClassPostQuantum), nil, []Name{"MLKEM1024"}},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			got := mustAllowed(t, UseChannelKeyExchange, supportedAll(), tc.operator, tc.tenant, nil)
+			if !slices.Equal(sortedNames(got), tc.want) {
+				t.Fatalf("allowed = %v, want %v", sortedNames(got), tc.want)
+			}
+			def, err := Choose(UseChannelKeyExchange, got, tc.operator, tc.tenant, nil)
+			if err != nil || !slices.Contains(tc.want, def) {
+				t.Errorf("Choose = %q, %v; want one of %v", def, err, tc.want)
+			}
+		})
+	}
+	classical := NewSet(Name(types.CurveX25519), Name(types.CurveP256), Name(types.CurveP384), Name(types.CurveP521))
+	if got := mustAllowed(t, UseChannelKeyExchange, classical, policy(ClassHybrid), nil, nil); len(got) != 0 {
+		t.Errorf("a build with classical groups only: allowed = %v, want none", sortedNames(got))
+	}
+}
+
 func TestAllowed_UnknownUse(t *testing.T) {
 	if _, err := Allowed(Use("no-such-use"), supportedAll(), nil, nil, nil); !errors.Is(err, ErrUnknownUse) {
 		t.Fatalf("err = %v, want ErrUnknownUse", err)
@@ -340,7 +374,7 @@ func TestAllowed_KeyParameters(t *testing.T) {
 	min256 := &Policy{Uses: []UsePolicy{{Use: UseKeyServiceWrap, MinStrength: 256}}}
 	rsa3072 := &Policy{Uses: []UsePolicy{{Use: UseKeyServiceWrap, MinRSAModulus: 3072}}}
 	rsaNames := NewSet(Name(types.WrapRSAOAEPSHA256), Name(types.WrapRSAOAEPSHA384))
-	hash384 := &Policy{Uses: []UsePolicy{{Use: UseSignedDocument, MinHashOutput: 384}}}
+	hash384 := &Policy{Uses: []UsePolicy{{Use: UseKeyServiceSignature, MinHashOutput: 384}}}
 	for _, tc := range []struct {
 		desc     string
 		use      Use
@@ -364,11 +398,11 @@ func TestAllowed_KeyParameters(t *testing.T) {
 		{"4096-bit RSA key under a 3072-bit minimum", UseKeyServiceWrap, rsa3072, nil,
 			&Key{Names: rsaNames, Algorithm: Name(types.AlgorithmRSA), Bits: 4096},
 			[]Name{Name(types.WrapRSAOAEPSHA256), Name(types.WrapRSAOAEPSHA384)}},
-		{"ECDSA P-256 key under a 192-bit minimum", UseSignedDocument,
-			&Policy{Uses: []UsePolicy{{Use: UseSignedDocument, MinStrength: 192}}}, nil,
+		{"ECDSA P-256 key under a 192-bit minimum", UseKeyServiceSignature,
+			&Policy{Uses: []UsePolicy{{Use: UseKeyServiceSignature, MinStrength: 192}}}, nil,
 			&Key{Names: NewSet(Name(types.SigECDSAWithSHA384), Name(types.SigECDSAWithSHA512)),
 				Algorithm: Name(types.AlgorithmECDSA), Curve: Name(types.CurveP256)}, []Name{}},
-		{"minimum hash output", UseSignedDocument, hash384, nil,
+		{"minimum hash output", UseKeyServiceSignature, hash384, nil,
 			&Key{Names: NewSet(Name(types.SigECDSAWithSHA256), Name(types.SigECDSAWithSHA384),
 				Name(types.QuantumAlgorithmMLDSA65)),
 				Algorithm: Name(types.AlgorithmECDSA), Curve: Name(types.CurveP384)},
@@ -392,14 +426,14 @@ func TestAllowed_KeyParameters(t *testing.T) {
 // by the key, so a 3072-bit key meets a 128-bit minimum with a SHA-256 or
 // stronger digest, and a 2048-bit key does not.
 func TestAllowed_RSAKeyRatedByModulus(t *testing.T) {
-	op := &Policy{Uses: []UsePolicy{{Use: UseSignedDocument, MinStrength: 128}}}
+	op := &Policy{Uses: []UsePolicy{{Use: UseKeyServiceSignature, MinStrength: 128}}}
 	pss := Name(types.SigSHA256WithRSAPSS)
 	for _, tc := range []struct {
 		bits int
 		want bool
 	}{{2048, false}, {3072, true}, {7680, true}} {
 		key := &Key{Algorithm: Name(types.AlgorithmRSA), Bits: tc.bits}
-		allowed := mustAllowed(t, UseSignedDocument, supportedAll(), op, nil, key)
+		allowed := mustAllowed(t, UseKeyServiceSignature, supportedAll(), op, nil, key)
 		if allowed.Contains(pss) != tc.want {
 			t.Errorf("RSA %d: %s allowed = %v, want %v", tc.bits, pss, allowed.Contains(pss), tc.want)
 		}
@@ -407,7 +441,7 @@ func TestAllowed_RSAKeyRatedByModulus(t *testing.T) {
 	// SHA-256 bounds the signature at 128 bits whatever the modulus.
 	op.Uses[0].MinStrength = 192
 	key := &Key{Algorithm: Name(types.AlgorithmRSA), Bits: 7680}
-	allowed := mustAllowed(t, UseSignedDocument, supportedAll(), op, nil, key)
+	allowed := mustAllowed(t, UseKeyServiceSignature, supportedAll(), op, nil, key)
 	if allowed.Contains(pss) || !allowed.Contains(Name(types.SigSHA384WithRSAPSS)) {
 		t.Errorf("RSA 7680 at 192 bits: allowed %v", sortedNames(allowed))
 	}
@@ -420,7 +454,7 @@ func TestAllowed_RSAKeyRatedByModulus(t *testing.T) {
 // it; no RSA name passes a minimum no supported key can meet, and a
 // digest still bounds an RSA signature.
 func TestAllowed_RSAPolicySetHoldsEveryKeyedSet(t *testing.T) {
-	for _, u := range []Use{UseSignedDocument, UseServiceAccountToken, UseCertificateIssuerSignature,
+	for _, u := range []Use{UseKeyServiceSignature, UseServiceAccountToken, UseCertificateIssuerSignature,
 		UseUnitCertificateKey, UseKeyServiceWrap} {
 		for _, minimum := range []int{112, 128, 192, 256} {
 			op := &Policy{Uses: []UsePolicy{{Use: u, MinStrength: minimum}}}
@@ -442,8 +476,8 @@ func TestAllowed_RSAPolicySetHoldsEveryKeyedSet(t *testing.T) {
 			}
 		}
 	}
-	op := &Policy{Uses: []UsePolicy{{Use: UseSignedDocument, MinStrength: 128}}}
-	keyless := mustAllowed(t, UseSignedDocument, supportedAll(), op, nil, nil)
+	op := &Policy{Uses: []UsePolicy{{Use: UseKeyServiceSignature, MinStrength: 128}}}
+	keyless := mustAllowed(t, UseKeyServiceSignature, supportedAll(), op, nil, nil)
 	if !keyless.Contains(Name(types.SigSHA256WithRSAPSS)) || !keyless.Contains(Name(types.SigSHA384WithRSAPSS)) {
 		t.Errorf("no key at 128 bits: allowed %v", sortedNames(keyless))
 	}
@@ -464,8 +498,8 @@ func TestAllowed_RSAHybridRatedByStrongerHalf(t *testing.T) {
 		}
 	}
 	supported := NewSet(mldsa65, mldsa44, Name(types.SigSHA256WithRSAPSS))
-	op := &Policy{Uses: []UsePolicy{{Use: UseSignedDocument, MinStrength: 192}}}
-	allowed := mustAllowed(t, UseSignedDocument, supported, op, nil, nil)
+	op := &Policy{Uses: []UsePolicy{{Use: UseKeyServiceSignature, MinStrength: 192}}}
+	allowed := mustAllowed(t, UseKeyServiceSignature, supported, op, nil, nil)
 	if !allowed.Contains(mldsa65) || allowed.Contains(mldsa44) || allowed.Contains(Name(types.SigSHA256WithRSAPSS)) {
 		t.Errorf("no key at 192 bits: allowed %v, want only %s", sortedNames(allowed), mldsa65)
 	}
@@ -529,7 +563,7 @@ func TestAllowed_AESWrapRatedByKey(t *testing.T) {
 // allowed under a key of another algorithm.
 func TestAllowed_RSANameNeedsRSAKey(t *testing.T) {
 	key := &Key{Algorithm: Name(types.AlgorithmECDSA), Curve: Name(types.CurveP384)}
-	allowed := mustAllowed(t, UseSignedDocument, supportedAll(), nil, nil, key)
+	allowed := mustAllowed(t, UseKeyServiceSignature, supportedAll(), nil, nil, key)
 	for n := range allowed {
 		if usesRSA(KindSignature, n) {
 			t.Errorf("%s allowed under an ECDSA key", n)
@@ -552,7 +586,7 @@ func TestAllowed_KeyCompatibleEveryUse(t *testing.T) {
 		key  *Key
 		want []Name
 	}{
-		{"signed document under ECDSA", UseSignedDocument, ecdsa384, []Name{
+		{"key service signature under ECDSA", UseKeyServiceSignature, ecdsa384, []Name{
 			Name(types.SigECDSAWithSHA256), Name(types.SigECDSAWithSHA384), Name(types.SigECDSAWithSHA512)}},
 		// The token signer makes RS256, ES256, ES384 and ES512 only, each
 		// ECDSA one on its own curve.
@@ -607,8 +641,8 @@ func TestChoose_FormatDefaultOnlyWhenAllowed(t *testing.T) {
 // the names' own ratings do not tell apart.
 func TestChoose_RanksByEffectiveStrength(t *testing.T) {
 	key := &Key{Algorithm: Name(types.AlgorithmRSA), Bits: 7680}
-	allowed := mustAllowed(t, UseSignedDocument, supportedAll(), nil, nil, key)
-	got, err := Choose(UseSignedDocument, allowed, nil, nil, key)
+	allowed := mustAllowed(t, UseKeyServiceSignature, supportedAll(), nil, nil, key)
+	got, err := Choose(UseKeyServiceSignature, allowed, nil, nil, key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -657,7 +691,7 @@ func TestChoose_DefaultReplacedByStrongest(t *testing.T) {
 		{"hash", UseEvidenceBindingDigest,
 			NewSet(Name(types.HashSHA256), Name(types.HashSHA384), Name(types.HashSHA3_384)),
 			Name(types.HashSHA384)},
-		{"signature", UseSignedDocument,
+		{"signature", UseKeyServiceSignature,
 			NewSet(Name(types.SigECDSAWithSHA256), Name(types.QuantumAlgorithmMLDSA87), Name(types.SigEd25519)),
 			Name(types.QuantumAlgorithmMLDSA87)},
 		{"only weaker names allowed", UseStoredSecret, NewSet(Name(types.AEADAES128GCM)), Name(types.AEADAES128GCM)},
@@ -709,7 +743,7 @@ func TestPolicyValidate(t *testing.T) {
 		{"use twice", &Policy{Uses: []UsePolicy{{Use: UseStoredSecret}, {Use: UseStoredSecret}}}, ErrInvalidPolicy},
 		{"negative strength", &Policy{Uses: []UsePolicy{{Use: UseStoredSecret, MinStrength: -1}}}, ErrInvalidPolicy},
 		{"negative RSA modulus", &Policy{Uses: []UsePolicy{{Use: UseKeyServiceWrap, MinRSAModulus: -1}}}, ErrInvalidPolicy},
-		{"negative hash output", &Policy{Uses: []UsePolicy{{Use: UseSignedDocument, MinHashOutput: -1}}}, ErrInvalidPolicy},
+		{"negative hash output", &Policy{Uses: []UsePolicy{{Use: UseKeyServiceSignature, MinHashOutput: -1}}}, ErrInvalidPolicy},
 		{"strength above the largest minimum", &Policy{Uses: []UsePolicy{{Use: UseStoredSecret, MinStrength: MaxPolicyBits + 1}}}, ErrInvalidPolicy},
 		{"largest strength", &Policy{Uses: []UsePolicy{{Use: UseStoredSecret, MinStrength: MaxPolicyBits}}}, nil},
 		{"unknown class", &Policy{Uses: []UsePolicy{{Use: UseStoredSecret, RequiredClass: Class(9)}}}, ErrInvalidPolicy},
