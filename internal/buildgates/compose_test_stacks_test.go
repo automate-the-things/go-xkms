@@ -71,45 +71,68 @@ func leavesCheckout(p string) bool {
 // service, leaves the checkout, and a service of the root Dockerfile's image
 // names no PKCS#11 library but lib. It returns the problems and the number of
 // library settings it compared.
-// stackBuild is what the checks read of a compose build.
+// stackBuild is what the checks read of a compose build. The context and the
+// Dockerfile are nodes, so that a merge can tell one that is not named from one
+// that is empty or has a tag.
 type stackBuild struct {
-	Context            string    `yaml:"context"`
-	Dockerfile         string    `yaml:"dockerfile"`
+	Context            yaml.Node `yaml:"context"`
+	Dockerfile         yaml.Node `yaml:"dockerfile"`
 	AdditionalContexts yaml.Node `yaml:"additional_contexts"`
 }
 
 // parseStackBuild reads a build in its long form or as the context alone.
 func parseStackBuild(n yaml.Node) (stackBuild, error) {
 	var b stackBuild
-	switch n.Kind {
-	case 0:
+	n = aliasTarget(n)
+	switch {
+	case n.Kind == 0 || n.Tag == "!!null":
 		return b, nil
-	case yaml.ScalarNode:
-		b.Context = n.Value
+	case n.Kind == yaml.ScalarNode:
+		b.Context = yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: n.Value}
 		return b, nil
 	}
-	err := n.Decode(&b)
-	return b, err
+	if err := n.Decode(&b); err != nil {
+		return b, err
+	}
+	for _, field := range []*yaml.Node{&b.Context, &b.Dockerfile} {
+		*field = aliasTarget(*field)
+		if field.Kind != 0 && field.Kind != yaml.ScalarNode {
+			return b, fmt.Errorf("line %d: a context or dockerfile that is no string", field.Line)
+		}
+	}
+	return b, nil
 }
 
 // merge returns b with the context and the Dockerfile that a later file names.
 // Compose keeps those that it does not.
 func (b stackBuild) merge(later stackBuild) stackBuild {
-	if later.Context != "" {
-		b.Context = later.Context
-	}
-	if later.Dockerfile != "" {
-		b.Dockerfile = later.Dockerfile
-	}
+	b.Context = mergeBuildField(b.Context, later.Context)
+	b.Dockerfile = mergeBuildField(b.Dockerfile, later.Dockerfile)
 	return b
 }
 
-// ofRootDockerfile reports whether the merged build is the root Dockerfile's.
-func (b stackBuild) ofRootDockerfile() bool {
-	if b.Dockerfile == "" {
-		b.Dockerfile = "Dockerfile"
+// mergeBuildField returns a field of a build after a later file: compose keeps
+// it when that file does not name it or gives it no value, and !reset takes it
+// away.
+func mergeBuildField(earlier, later yaml.Node) yaml.Node {
+	switch {
+	case later.Kind == 0 || later.Tag == "!!null":
+		return earlier
+	case later.Tag == "!reset":
+		return yaml.Node{}
 	}
-	return path.Join(b.Context, b.Dockerfile) == "Dockerfile"
+	return later
+}
+
+// ofRootDockerfile reports whether the build is the root Dockerfile's. It is
+// asked after the last file: only then does a field that is missing have its
+// default, the root for the context and Dockerfile for the other.
+func (b stackBuild) ofRootDockerfile() bool {
+	dockerfile := b.Dockerfile.Value
+	if dockerfile == "" {
+		dockerfile = "Dockerfile"
+	}
+	return path.Join(b.Context.Value, dockerfile) == "Dockerfile"
 }
 
 func testStackProblems(files []string, content map[string]string, lib string) ([]string, int, error) {
@@ -136,9 +159,9 @@ func testStackProblems(files []string, content map[string]string, lib string) ([
 			if svc.Build.Tag == "!override" || svc.Build.Tag == "!reset" {
 				delete(builds, name)
 			}
-			if svc.Build.Kind != 0 && svc.Build.Tag != "!reset" {
+			if svc.Build.Kind != 0 && svc.Build.Tag != "!reset" && svc.Build.Tag != "!!null" {
 				builds[name] = builds[name].merge(build)
-				contexts := []string{build.Context}
+				contexts := []string{mergeBuildField(yaml.Node{}, build.Context).Value}
 				for _, c := range stackPairs(build.AdditionalContexts, "=") {
 					contexts = append(contexts, c)
 				}
@@ -599,6 +622,16 @@ func TestComposeTestStackCheckCatchesARegression(t *testing.T) {
 		{"another Dockerfile with an overlay's root context", "{build: {context: test/docker/softhsm, dockerfile: Dockerfile}, environment: [PKCS11_LIBRARY=" + other + "]}", "{build: {context: .}}", 1},
 		{"an overlay that overrides the build", "{build: {context: test/docker/softhsm}, environment: [PKCS11_LIBRARY=" + other + "]}", "{build: !override {args: {A: b}}}", 1},
 		{"an overlay that resets the build", "{build: ., environment: [PKCS11_LIBRARY=" + other + "]}", "{build: !reset null}", 0},
+		{"another Dockerfile that an overlay resets", "{build: {context: ., dockerfile: other/Dockerfile}, environment: [PKCS11_LIBRARY=" + other + "]}", "{build: {dockerfile: !reset null}}", 1},
+		{"another Dockerfile that an overlay empties", "{build: {context: ., dockerfile: other/Dockerfile}, environment: [PKCS11_LIBRARY=" + other + "]}", "{build: {dockerfile: ''}}", 1},
+		{"another Dockerfile that an overlay gives no value", "{build: {context: ., dockerfile: other/Dockerfile}, environment: [PKCS11_LIBRARY=" + other + "]}", "{build: {dockerfile: null}}", 0},
+		{"another Dockerfile that an overlay overrides", "{build: {context: ., dockerfile: other/Dockerfile}, environment: [PKCS11_LIBRARY=" + other + "]}", "{build: {dockerfile: !override Dockerfile}}", 1},
+		{"another Dockerfile with a build that has no value", "{build: {context: ., dockerfile: other/Dockerfile}, environment: [PKCS11_LIBRARY=" + other + "]}", "{build: null}", 0},
+		{"the root Dockerfile with a build that has no value", "{build: ., environment: [PKCS11_LIBRARY=" + other + "]}", "{build: null}", 1},
+		{"another context that an overlay resets", "{build: {context: test/docker/softhsm}, environment: [PKCS11_LIBRARY=" + other + "]}", "{build: {context: !reset null}}", 1},
+		{"another short context that an overlay resets", "{build: test/docker/softhsm, environment: [PKCS11_LIBRARY=" + other + "]}", "{build: {context: !reset null}}", 1},
+		{"the root context that an overlay resets", "{build: {context: ., dockerfile: other/Dockerfile}, environment: [PKCS11_LIBRARY=" + other + "]}", "{build: {context: !reset null}}", 0},
+		{"a context above the root in a reset", "{build: .}", "{build: {context: !reset ../x}}", 0},
 		{"a context above the root", "{build: {context: ..}}", "{}", 1},
 		{"a short context above the root", "{build: ./../x}", "{}", 1},
 		{"a named context above the root", "{build: {context: ., additional_contexts: {scripts: ../scripts}}}", "{}", 1},
