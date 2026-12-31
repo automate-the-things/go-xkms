@@ -749,7 +749,7 @@ func (a *Appraiser) appraiseVMQuote(ctx context.Context, ev *Evidence, akChain [
 		ReferenceValues:  ev.ReferenceValues,
 	})
 	if err != nil {
-		return "", fmt.Errorf("%w: %v", ErrVMQuoteRefused, err)
+		return "", fmt.Errorf("%w: %w", ErrVMQuoteRefused, err)
 	}
 	if !passed(result.Checks, appraisal.AppraisalCheckAKCertificate) || !passed(result.Checks, appraisal.AppraisalCheckQuote) {
 		return "", ErrVMQuoteRefused

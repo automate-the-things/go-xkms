@@ -911,15 +911,26 @@ data. For the SHA-256 algorithms it equals `DICENonce`. An unknown `alg` is
 refused, never defaulted.
 
 **`tpm` at finalization** — `BindCSRKey` (`binding.go:149`) binds by the
-format's registry entry (`BindCSRKeyIn`, `formats.go:193`): the entry's
-verifier is the format's `CSRBinder`, and a format the registry does not hold,
-or holds without a verifier, is refused as `ErrKeyBindingUnavailable` with a
-`*format.Error` naming it. It checks the CSR
-self-signature, for every format, and then asks the binder, whose answer is the
-whole key comparison: `CSREvidence` returns nil only for the attested key. The
-`tpm` and `dice` rules answer by `attestation.VerifyInvariants`
-(`bindByInvariants`), which refuses any other format; a format registered beside
-them compares the key itself. For `tpm`, `tpmCSREvidence` (`binding.go:198`) re-submits the
+format's registry entry (`BindCSRKeyIn`, `formats.go:229`). A format the
+registry does not hold, or holds without a verifier, is refused as
+`ErrKeyBindingUnavailable` with a `*format.Error` naming it. It checks the CSR
+self-signature, for every format, and then asks the entry's verifier for its
+rule (`csrBinderIn`, `formats.go:184`), which is one of two kinds:
+
+- The `bind` function given to `CSRBindingFormatVerifier`. Its answer is the
+  whole key comparison: it returns nil only for the attested key.
+- The verifier's own `CSREvidence` (`CSRBinder`). It returns the
+  `*attestation.Evidence` for the CSR's key, and `attestation.VerifyInvariants`
+  judges it. No evidence is refused as `ErrKeyBindingUnavailable`.
+
+A verifier that embeds one `CSRBindingFormatVerifier` built does not inherit
+its rule. One with neither kind is refused as `ErrKeyBindingUnavailable`.
+
+`tpm` and `dice` are the formats whose shipped rules pass through
+`attestation.VerifyInvariants` (`bindByInvariants`). Its table has rules for
+`android-key-attestation`, `yubikey-piv`, `tpm2`, which `tpm` evidence is
+submitted as, and `dice`, and it refuses a format it does not hold: such a
+format compares the key itself in `bind`. For `tpm`, `tpmCSREvidence` (`binding.go:198`) re-submits the
 recorded `certInfo`/`sig`/`pubArea`/`x5c[0]` to the gate with the CSR's
 SubjectPublicKeyInfo. `verifyTPMCertifyBinding` (`invariants.go:304`) repeats
 every certification check and then requires `pubArea`'s key to equal the CSR's
@@ -973,7 +984,7 @@ reference. There is no option to admit such a device. Tests:
 `TestVerifyPossessionCSRApplicationEvidence` (`possession_test.go:686`) and
 `TestApplicationReference` (`registry_test.go:75`).
 
-The key binding that runs before them (`BindCSRKeyIn`, `formats.go:193`;
+The key binding that runs before them (`BindCSRKeyIn`, `formats.go:229`;
 `BindCSRKey`, `binding.go:149`, is the same check by the shipped formats)
 refuses, as `ErrKeyBindingUnavailable`
 ("no attested SPKI"), a record without `AttestedSPKI`, the key the device

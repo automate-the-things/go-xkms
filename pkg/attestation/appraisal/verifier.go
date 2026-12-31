@@ -1180,11 +1180,11 @@ func (a *Appraiser) DeleteReferenceValues(ctx context.Context, tenant string, re
 	return a.store.DeleteReferenceValues(ctx, tenant, req.Name)
 }
 
-// AppraiseQuote appraises TPM quote evidence against the tenant's stored,
-// signed reference values and returns the attestation result. It returns an
-// error only when the request is unusable or the store is unreachable;
-// evidence that fails appraisal is a successful call whose result says
-// Verified=false.
+// AppraiseQuote appraises TPM quote evidence against the tenant's stored, signed
+// reference values. It returns an error only when the request is unusable, no
+// registered format is of the class PlatformClassTPM (a *format.Error wrapping
+// format.ErrUnknownFormat), or the store or the result issuer fails. Evidence that
+// fails appraisal is a successful call whose result says Verified=false.
 func (a *Appraiser) AppraiseQuote(ctx context.Context, tenant string, req *AppraiseQuoteRequest) (*AttestationResult, error) {
 	// The empty tenant is the system tenant: the evidence and both result
 	// records use the one system scope.
@@ -1273,11 +1273,11 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 	launchPCRs := trustedLaunchPCRs(host)
 	// A reference-values name that can never name a record is refused
 	// before any result exists: the result, kept by its identifier, would
-	// otherwise carry the caller's name at request size.
-	if req.ReferenceValues != "" {
-		if err := ValidateName(req.ReferenceValues); err != nil {
-			return nil, nil, nil, nil, err
-		}
+	// otherwise carry the caller's name at request size. So is every quote
+	// while no TPM format is registered, with or without an attestation key
+	// certificate.
+	if err := a.refusedRequest(req); err != nil {
+		return nil, nil, nil, nil, err
 	}
 	now := a.now()
 	id, err := newResultID()
@@ -2846,4 +2846,27 @@ func parsePublicKeyPEM(data []byte) (crypto.PublicKey, error) {
 		der = block.Bytes
 	}
 	return x509.ParsePKIXPublicKey(der)
+}
+
+// refusedRequest returns why no result is made for req: its reference-values
+// name is unusable, or the format registry holds no format of the class
+// PlatformClassTPM. The second is a *format.Error that names the class, since a
+// quote request names no format. Without a format registry the shipped formats
+// judge the quote.
+func (a *Appraiser) refusedRequest(req *AppraiseQuoteRequest) error {
+	if req.ReferenceValues != "" {
+		if err := ValidateName(req.ReferenceValues); err != nil {
+			return err
+		}
+	}
+	if a.formats == nil || slices.ContainsFunc(a.formats.Names(), func(name format.Name) bool {
+		entry, err := a.formats.Lookup(name)
+		return err == nil && entry.Class == PlatformClassTPM
+	}) {
+		return nil
+	}
+	return &format.Error{
+		Format: PlatformClassTPM, Err: format.ErrUnknownFormat,
+		Detail: "no format of this platform class is registered, so its quotes are not appraised",
+	}
 }
