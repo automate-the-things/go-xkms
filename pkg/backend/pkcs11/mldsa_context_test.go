@@ -137,11 +137,15 @@ func recordSignInit(t *testing.T) *[]signInitCall {
 }
 
 // newMLDSATestSigner returns the wrapper the backend builds for an ML-DSA-65
-// key pair, over a real session pool.
+// key pair, over a real session pool. A P-256 pair stands in for the key on the
+// token: the signer looks its key up before C_SignInit.
 func newMLDSATestSigner(t *testing.T, label string) crypto.Signer {
 	t.Helper()
 	b := newProvisionedBackend(t, label)
-	signer, err := newQuantumSigner(quantumFamilyMLDSA, b.Pool(), 1, 2, []byte("context.ml-dsa-65"))
+	attrs := standInMLDSA(t, b, readPoint)
+	_, err := b.GenerateKey(context.Background(), attrs)
+	require.NoError(t, err)
+	signer, err := b.Signer(context.Background(), attrs)
 	require.NoError(t, err)
 	return signer
 }
