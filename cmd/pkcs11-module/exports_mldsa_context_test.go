@@ -223,6 +223,27 @@ func TestSignContextLayout(t *testing.T) {
 	}
 }
 
+// TestMechanismLayout checks that C_SignInit takes a CK_MECHANISM of the size a
+// caller of this platform builds, and that the module reads each field where
+// that caller put it.
+func TestMechanismLayout(t *testing.T) {
+	mechanism := reflect.TypeOf(C_SignInit).In(1).Elem()
+	if got := int(mechanism.Size()); got != signContextSize {
+		t.Fatalf("sizeof(CK_MECHANISM) = %d, want %d on %s", got, signContextSize, runtime.GOOS)
+	}
+
+	parameter := signContextBuf(t, hedgePreferred, []byte("tls"))
+	buf := buildCMechanismWithParam(t, module.CKM_ML_DSA, parameter)
+	fields := reflect.ValueOf(mechanismFields)
+	out := fields.Call([]reflect.Value{cMechanismPtr(buf, fields.Type(), 0)})
+	runtime.KeepAlive(buf)
+	mechType, pointerField, length := out[0].Uint(), out[1].UnsafePointer(), out[2].Uint()
+	if mechType != uint64(module.CKM_ML_DSA) || pointerField != bytePtr(parameter) || length != uint64(len(parameter)) {
+		t.Fatalf("fields = %#x, %p, %d, want %#x, %p, %d",
+			mechType, pointerField, length, uint64(module.CKM_ML_DSA), bytePtr(parameter), len(parameter))
+	}
+}
+
 func TestDecodeSignAdditionalContext(t *testing.T) {
 	longest := bytes.Repeat([]byte{7}, 255)
 	nullContext := newAlignedBuf(signContextSize)
@@ -539,8 +560,8 @@ func TestMLDSASignMessageNext_ContextIsFixedByFirstPart(t *testing.T) {
 			}
 
 			// A Begin inside the message is refused and leaves it as it is.
-			if rv := messageBeginViaC(C_SignMessageBegin, session, other); rv != module.CKR_ARGUMENTS_BAD {
-				t.Fatalf("C_SignMessageBegin under another context = %s, want CKR_ARGUMENTS_BAD", rv)
+			if rv := messageBeginViaC(C_SignMessageBegin, session, other); rv != module.CKR_OPERATION_ACTIVE {
+				t.Fatalf("C_SignMessageBegin under another context = %s, want CKR_OPERATION_ACTIVE", rv)
 			}
 			if rv := messageBeginViaC(C_SignMessageBegin, session, nil); rv != module.CKR_OPERATION_ACTIVE {
 				t.Fatalf("C_SignMessageBegin inside a message = %s, want CKR_OPERATION_ACTIVE", rv)
@@ -661,8 +682,8 @@ func TestMLDSAVerifyMessageNext_ContextIsFixedByFirstPart(t *testing.T) {
 	if rv := verifyMessageParamViaC(C_VerifyMessageNext, session, param, first, nil); rv != module.CKR_OK {
 		t.Fatalf("C_VerifyMessageNext(first part) = %s, want CKR_OK", rv)
 	}
-	if rv := messageBeginViaC(C_VerifyMessageBegin, session, other); rv != module.CKR_ARGUMENTS_BAD {
-		t.Fatalf("C_VerifyMessageBegin under another context = %s, want CKR_ARGUMENTS_BAD", rv)
+	if rv := messageBeginViaC(C_VerifyMessageBegin, session, other); rv != module.CKR_OPERATION_ACTIVE {
+		t.Fatalf("C_VerifyMessageBegin under another context = %s, want CKR_OPERATION_ACTIVE", rv)
 	}
 	if rv := verifyMessageParamViaC(C_VerifyMessageNext, session, other, last, signature); rv != module.CKR_ARGUMENTS_BAD {
 		t.Fatalf("C_VerifyMessageNext under another context = %s, want CKR_ARGUMENTS_BAD", rv)

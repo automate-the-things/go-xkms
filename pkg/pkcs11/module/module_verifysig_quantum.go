@@ -263,9 +263,9 @@ func readQuantumMessageContext(opState *OperationState, parameter func() ([]byte
 // init call. multiPart says that C_SignMessageBegin or C_VerifyMessageBegin
 // started it, so that it stays active until its last part is answered.
 //
-// No message starts while another one is active: a call that names another
-// context is refused with CKR_ARGUMENTS_BAD, and any other with
-// CKR_OPERATION_ACTIVE. This holds for every signature mechanism.
+// No message starts while another one is active: the call is refused with
+// CKR_OPERATION_ACTIVE, whatever context it names. This holds for every
+// signature mechanism.
 func startQuantumMessage(session *Session, opState *OperationState, multiPart bool, parameter func() ([]byte, bool)) CK_RV {
 	current, context := quantumMessageContexts(opState)
 	if parameter != nil {
@@ -275,9 +275,6 @@ func startQuantumMessage(session *Session, opState *OperationState, multiPart bo
 		}
 	}
 	if opState.messageActive || opState.MultiPart {
-		if parameter != nil && !bytes.Equal(*current, context) {
-			return CKR_ARGUMENTS_BAD
-		}
 		return CKR_OPERATION_ACTIVE
 	}
 	// The length query of a one-part message leaves its signature cached for the

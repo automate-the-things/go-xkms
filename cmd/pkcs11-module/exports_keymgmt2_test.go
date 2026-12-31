@@ -33,13 +33,9 @@ package main
 // convertCTemplateToGo behaviour) and without ever reaching the absent
 // backend transport.
 //
-// CK_MECHANISM (v3.2 section 5.2, pkcs11t.h):
-//
-//	CK_MECHANISM_TYPE mechanism;   offset 0,  8 bytes
-//	CK_VOID_PTR pParameter;        offset 8,  8 bytes
-//	CK_ULONG ulParameterLen;       offset 16, 8 bytes
-//
-// total 24 bytes.
+// CK_MECHANISM (v3.2 section 5.2, pkcs11t.h) is an unsigned long, a pointer and
+// an unsigned long, as CK_SIGN_ADDITIONAL_CONTEXT is, and is packed on the same
+// platforms: signContextLayout states where a caller puts the fields.
 
 import (
 	"reflect"
@@ -49,12 +45,10 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/pkcs11/module"
 )
 
-const cMechanismSize = 24
-
 // buildCMechanism lays out a parameterless CK_MECHANISM selecting mechType.
 func buildCMechanism(mechType module.MechanismType) []byte {
-	buf := newAlignedBuf(cMechanismSize)
-	putULong(buf, 0, uint64(mechType))
+	buf := newAlignedBuf(signContextSize)
+	putSignContextULong(buf, 0, uint64(mechType))
 	return buf
 }
 

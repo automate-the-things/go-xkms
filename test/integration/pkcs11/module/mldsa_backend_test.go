@@ -20,6 +20,7 @@ import (
 	"crypto"
 	"crypto/mldsa"
 	"crypto/rand"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -71,7 +72,8 @@ func mldsaTokenKey(algorithm types.QuantumAlgorithm, parameterSet uint) pqTokenK
 
 // newModuleBackend returns the PKCS#11 backend logged in to a token of its own
 // on the module the harness built: each backend loads a private copy of the
-// library, which holds its own state (see newConcInstance).
+// library, which holds its own state, and keeps its token in a directory of its
+// own, because the token is initialized here (see newConcInstance).
 func newModuleBackend(t *testing.T) *backendpkcs11.Backend {
 	t.Helper()
 
@@ -79,6 +81,10 @@ func newModuleBackend(t *testing.T) *backendpkcs11.Backend {
 	soPIN, userPIN := concPINs(t)
 	library := filepath.Join(t.TempDir(), "libxkms_pkcs11.so")
 	concCopyFile(t, requireModulePath(t), library)
+	storagePath := filepath.Join(t.TempDir(), "storage")
+	require.NoError(t, os.MkdirAll(storagePath, 0o700))
+	t.Setenv("XKMS_PKCS11_STORAGE_TYPE", "file")
+	t.Setenv("XKMS_PKCS11_STORAGE_PATH", storagePath)
 	initModuleToken(t, library, label, soPIN, userPIN)
 
 	pin, err := types.NewLiteralSecretValue(context.Background(), []byte(userPIN))
@@ -95,6 +101,39 @@ func newModuleBackend(t *testing.T) *backendpkcs11.Backend {
 	require.NoError(t, b.Login(), "the backend must log in to the module's token")
 	t.Cleanup(func() { require.NoError(t, b.Close()) })
 	return b
+}
+
+// TestNewModuleBackend_KeepsTheConfiguredTokenStore proves the fixture does not
+// initialize the token in the store the environment names, which may hold keys.
+func TestNewModuleBackend_KeepsTheConfiguredTokenStore(t *testing.T) {
+	configured := t.TempDir()
+	t.Setenv("XKMS_PKCS11_STORAGE_TYPE", "file")
+	t.Setenv("XKMS_PKCS11_STORAGE_PATH", configured)
+	soPIN, userPIN := concPINs(t)
+	library := filepath.Join(t.TempDir(), "libxkms_pkcs11.so")
+	concCopyFile(t, requireModulePath(t), library)
+	initModuleToken(t, library, "configured", soPIN, userPIN)
+	before := readStore(t, configured)
+	require.NotEmpty(t, before, "the configured store must hold a token")
+
+	newModuleBackend(t)
+
+	require.Equal(t, before, readStore(t, configured), "the configured token store changed")
+}
+
+// readStore returns the content of every file below dir by its path.
+func readStore(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	require.NoError(t, filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		content, err := os.ReadFile(path)
+		files[path] = string(content)
+		return err
+	}))
+	return files
 }
 
 // initModuleToken initializes the token of library and leaves the library
