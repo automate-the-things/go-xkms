@@ -77,8 +77,9 @@ services:
       - PKCS11_LIBRARY=/usr/lib/softhsm/libsofthsm2.so
       - SOFTHSM2_CONF=/etc/softhsm/softhsm2.conf
     # Only the suites that need no more than swtpm and SoftHSM. The other suites
-    # have make targets of their own (integration-test-<feature>).
-    command: ["go", "test", "-v", "-tags=integration,pkcs11,codec_cbor,codec_json,codec_msgpack,gms_pure_go", "./test/integration/pkcs8", "./test/integration/crypto", "./test/integration/pkcs11"]
+    # have make targets of their own (integration-test-<feature>). -count=1: a
+    # result from the test cache would not have used the simulator or SoftHSM.
+    command: ["go", "test", "-v", "-count=1", "-tags=integration,pkcs11,codec_cbor,codec_json,codec_msgpack,gms_pure_go", "./test/integration/pkcs8", "./test/integration/crypto", "./test/integration/pkcs11"]
     networks:
       - xkms-test
 

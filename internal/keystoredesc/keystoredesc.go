@@ -51,7 +51,21 @@ func ServiceDesc() *grpc.ServiceDesc {
 	return &desc
 }
 
-// Register registers srv on reg under ServiceDesc.
+// filteredRegistrar registers the KeystoreService on the wrapped registrar
+// under ServiceDesc, whatever descriptor it is given.
+type filteredRegistrar struct {
+	grpc.ServiceRegistrar
+}
+
+func (r filteredRegistrar) RegisterService(_ *grpc.ServiceDesc, impl any) {
+	r.ServiceRegistrar.RegisterService(ServiceDesc(), impl)
+}
+
+// Register registers srv on reg under ServiceDesc. It goes through the
+// generated RegisterKeystoreServiceServer, so srv meets the generated
+// registration check: a server embedding the Unimplemented type by a nil
+// pointer panics here, not at its first unimplemented call. The check calls an
+// unexported method of the generated package, so it cannot be repeated here.
 func Register(reg grpc.ServiceRegistrar, srv pb.KeystoreServiceServer) {
-	reg.RegisterService(ServiceDesc(), srv)
+	pb.RegisterKeystoreServiceServer(filteredRegistrar{reg}, srv)
 }
