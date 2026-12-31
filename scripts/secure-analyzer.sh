@@ -222,8 +222,8 @@ fi
 
 if [ "$fails" -ne 0 ]; then
 	die "" "secure-analyzer: $fails unresolved finding(s) across $rungs_run rung(s)." \
-		"  Rule 1 is absolute. Rule 2 is absolute outside" \\
-		"  scripts/secure-analyzer-allowlist.txt's one named exemption class. Rule 3 is scoped by" \\
+		"  Rule 1 is absolute. Rule 2 is absolute outside" \
+		"  scripts/secure-analyzer-allowlist.txt's one named exemption class. Rule 3 is scoped by" \
 		"  pkg/secure/analyzer/scope.go's four clauses -- read it before assuming a" \
 		"  finding is a false positive, and before adding an allowlist entry for" \
 		"  anything other than a pre-existing finding or the named rule-2 class." \

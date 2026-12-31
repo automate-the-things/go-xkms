@@ -152,6 +152,95 @@ func TestCoveragePartsRunEveryShardOnce(t *testing.T) {
 	}
 }
 
+// runBackendStubs runs make test-backend-stubs over a module of one passing
+// package, one without test files and, when failing, one failing package. It
+// returns the output of the target and the log the target saved.
+func runBackendStubs(t *testing.T, failing bool) (out, log string, err error) {
+	t.Helper()
+	dir := t.TempDir()
+	files := map[string]string{
+		"go.mod":            "module example.com/stubs\n\ngo 1.24\n",
+		"good/good.go":      "package good\n\nfunc F() int { return 1 }\n",
+		"good/good_test.go": "package good\n\nimport \"testing\"\n\nfunc TestGood(t *testing.T) { t.Log(\"quiet pass\", F()) }\n",
+		"untested/u.go":     "package untested\n\nfunc F() int { return 1 }\n",
+	}
+	pkgs := "./good ./untested"
+	if failing {
+		pkgs += " ./bad"
+		files["bad/bad.go"] = "package bad\n\nfunc F() int { return 1 }\n"
+		files["bad/bad_test.go"] = "package bad\n\nimport \"testing\"\n\nfunc TestBad(t *testing.T) {\n" +
+			"\tt.Run(\"sub\", func(t *testing.T) { t.Fatal(\"the reason it failed\", F()) })\n}\n"
+	}
+	for name, body := range files {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// TEST_FLAGS=-v leaves out -race and the tags, which this module does not
+	// need; -o leaves out the scan of the clone that runs first, and CI= the
+	// check of its tree.
+	cmd := exec.Command("make", "--no-print-directory", "-C", repoRoot, "-o", "check-insecure-tls", "test-backend-stubs",
+		"GO=go -C "+dir, "TEST_FLAGS=-v", "COVERAGE_DIR="+filepath.Join(dir, "coverage"),
+		"backend_stub_shard_pkg_list=echo "+pkgs)
+	// GOFLAGS is the run's own: an inherited -run or -skip would leave out the
+	// test that has to fail.
+	cmd.Env = append(envWithoutGoTestPkgs(), "CI=", "GOFLAGS=-mod=readonly")
+	printed, err := cmd.CombinedOutput()
+	saved, readErr := os.ReadFile(filepath.Join(dir, "coverage", "backend-stubs.log"))
+	if readErr != nil {
+		t.Fatalf("make test-backend-stubs saved no log: %v\n%s", readErr, printed)
+	}
+	return string(printed), string(saved), err
+}
+
+// TestBackendStubsPrintAFailingTestsMessage: a failed run shows which subtest
+// failed and why, and still fails; a passing run prints the ok lines of its
+// log and nothing else from it.
+func TestBackendStubsPrintAFailingTestsMessage(t *testing.T) {
+	out, _, err := runBackendStubs(t, true)
+	if err == nil {
+		t.Errorf("make test-backend-stubs passed with a failing test:\n%s", out)
+	}
+	for _, want := range []string{"--- FAIL: TestBad/sub", "the reason it failed", "ok  \texample.com/stubs/good", "failed with exit code 1"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("make test-backend-stubs with a failing test does not print %q:\n%s", want, out)
+		}
+	}
+	out, log, err := runBackendStubs(t, false)
+	if err != nil {
+		t.Fatalf("make test-backend-stubs with passing tests: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "ok  \texample.com/stubs/good") {
+		t.Errorf("make test-backend-stubs does not print the passing package:\n%s", out)
+	}
+	const untested = "example.com/stubs/untested"
+	if !strings.Contains(log, untested) {
+		t.Errorf("the log of make test-backend-stubs does not name the package without tests:\n%s", log)
+	}
+	for _, noise := range []string{"quiet pass", "TestGood", untested} {
+		if strings.Contains(out, noise) {
+			t.Errorf("make test-backend-stubs with passing tests prints %q:\n%s", noise, out)
+		}
+	}
+}
+
+// TestBackendStubsIgnoreInheritedGoFlags: a GOFLAGS that skips tests, set
+// where these tests run, does not hide the failing one.
+func TestBackendStubsIgnoreInheritedGoFlags(t *testing.T) {
+	t.Setenv("GOFLAGS", "-skip=TestBad")
+	out, _, err := runBackendStubs(t, true)
+	if err == nil {
+		t.Errorf("make test-backend-stubs passed with a failing test:\n%s", out)
+	}
+	if !strings.Contains(out, "--- FAIL: TestBad/sub") {
+		t.Errorf("make test-backend-stubs left out the failing test:\n%s", out)
+	}
+}
+
 // TestCoverageTotalTakesEveryStubProfile keeps one artifact per stub part and
 // coverage-total's shard count equal to the number of parts.
 func TestCoverageTotalTakesEveryStubProfile(t *testing.T) {
@@ -295,6 +384,29 @@ func TestCoverageTotalIgnoresTheStubCountWithoutStubProfiles(t *testing.T) {
 	}
 	if want := "mode: atomic\n" + coverageTotalBlock(0) + coverageTotalBlock(1); merged != want {
 		t.Errorf("make coverage-total merged\n%swant\n%s", merged, want)
+	}
+}
+
+// TestCoverageTotalReadsTheStubSwitchAsData: a COVERAGE_STUB_PROFILE that is
+// not exactly "given" merges the unit profiles alone, and a command in it is
+// never run. The two values end a single-quoted and a double-quoted shell
+// string, so each finds the expansion of the setting inside its own quotes.
+func TestCoverageTotalReadsTheStubSwitchAsData(t *testing.T) {
+	for _, value := range []string{"given'; touch MARKER; '", "given\"`touch MARKER`\""} {
+		t.Run(value, func(t *testing.T) {
+			marker := filepath.Join(t.TempDir(), "marker")
+			value := strings.ReplaceAll(value, "MARKER", marker)
+			out, merged, err := runCoverageTotal(t, "COVERAGE_STUB_PROFILE="+value)
+			if err != nil {
+				t.Errorf("make coverage-total COVERAGE_STUB_PROFILE=%q: %v\n%s", value, err, out)
+			}
+			if want := "mode: atomic\n" + coverageTotalBlock(0) + coverageTotalBlock(1); merged != want {
+				t.Errorf("make coverage-total COVERAGE_STUB_PROFILE=%q merged\n%swant\n%s", value, merged, want)
+			}
+			if _, err := os.Stat(marker); !os.IsNotExist(err) {
+				t.Errorf("make coverage-total COVERAGE_STUB_PROFILE=%q ran the command in the value (stat of its marker file: %v)", value, err)
+			}
+		})
 	}
 }
 

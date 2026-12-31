@@ -6,7 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
+	"testing/synctest"
 
 	"github.com/stretchr/testify/require"
 )
@@ -78,6 +78,7 @@ func TestOpen_ConfigRefused(t *testing.T) {
 		"long key":         {func(c *Config) { c.KeyID = make([]byte, 256) }, "KeyID"},
 		"key size":         {func(c *Config) { c.KeyBits = 512 }, "KeyBits"},
 		"negative size":    {func(c *Config) { c.Sessions = -1 }, "Sessions"},
+		"many sessions":    {func(c *Config) { c.Sessions = 257 }, "Sessions"},
 		"other mechanisms": {func(c *Config) { c.Mechanism = 0x1082 }, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -102,6 +103,14 @@ func TestOpen_ConfigRefused(t *testing.T) {
 			require.Contains(t, err.Error(), tc.field+": "+refused.Reason)
 		})
 	}
+}
+
+// TestConfig_MostSessions: the check accepts 256 sessions and keeps the number.
+func TestConfig_MostSessions(t *testing.T) {
+	config := fakeConfig(t)
+	config.Sessions = 256
+	require.NoError(t, config.check())
+	require.Equal(t, 256, config.Sessions)
 }
 
 // TestOpen_MechanismNotOffered: the token has to offer AES-GCM for the key's
@@ -327,36 +336,41 @@ func TestOpen_ContextEndsDuringTheCall(t *testing.T) {
 // TestOpen_WaitsForTheOneThatRuns: an Open that starts while another is about
 // to be refused does not accept the login that one then ends.
 func TestOpen_WaitsForTheOneThatRuns(t *testing.T) {
-	m, refused, accepted := newFake(), fakeConfig(t), fakeConfig(t)
-	refused.KeyID = []byte("missing")
-	type result struct {
-		token *Token
-		err   error
-	}
-	second := make(chan result, 1)
-	var started atomic.Bool
-	m.before = func(f function) {
-		if f != fnFindObjectsInit || !started.CompareAndSwap(false, true) {
-			return
+	synctest.Test(t, func(t *testing.T) {
+		// Only a wait on a channel made in the bubble is one synctest.Wait sees.
+		packages := opening
+		opening = make(chan struct{}, 1)
+		defer func() { opening = packages }()
+
+		m, refused, accepted := newFake(), fakeConfig(t), fakeConfig(t)
+		refused.KeyID = []byte("missing")
+		type result struct {
+			token *Token
+			err   error
 		}
-		go func() {
-			token, err := openToken(context.Background(), accepted, m.load)
-			second <- result{token, err}
-		}()
-		select {
-		case r := <-second:
-			t.Error("the second Open did not wait")
-			second <- r
-		case <-time.After(100 * time.Millisecond):
+		second := make(chan result, 1)
+		var started atomic.Bool
+		m.before = func(f function) {
+			if f != fnFindObjectsInit || !started.CompareAndSwap(false, true) {
+				return
+			}
+			go func() {
+				token, err := openToken(context.Background(), accepted, m.load)
+				second <- result{token, err}
+			}()
+			synctest.Wait()
+			if len(second) != 0 {
+				t.Error("the second Open did not wait")
+			}
 		}
-	}
-	token, err := openToken(context.Background(), refused, m.load)
-	require.ErrorIs(t, err, ErrKeyNotFound)
-	require.Nil(t, token)
-	r := <-second
-	require.NoError(t, r.err)
-	require.True(t, m.tokens[0].loggedIn, "the refused Open ended the login of the other")
-	require.NoError(t, r.token.Close())
+		token, err := openToken(context.Background(), refused, m.load)
+		require.ErrorIs(t, err, ErrKeyNotFound)
+		require.Nil(t, token)
+		r := <-second
+		require.NoError(t, r.err)
+		require.True(t, m.tokens[0].loggedIn, "the refused Open ended the login of the other")
+		require.NoError(t, r.token.Close())
+	})
 }
 
 // TestOpen_RefusedBesideAccepted: Opens of one token side by side do not take

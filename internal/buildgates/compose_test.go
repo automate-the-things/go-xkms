@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -105,6 +106,38 @@ func TestDevcontainerBuildsDeclareTheModuleSecret(t *testing.T) {
 	}
 	for _, p := range problems {
 		t.Error(p)
+	}
+}
+
+// The compose CI services run the same toolchain as the container
+// scripts/in-toolchain-image.sh creates, so both have the same process limit.
+func TestComposeCIServicesHaveTheToolchainScriptsPidsLimit(t *testing.T) {
+	script, err := os.ReadFile(filepath.Join(repoRoot, "scripts", "in-toolchain-image.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	limits := regexp.MustCompile(`(?m)^[ \t]*--pids-limit ([0-9]+)$`).FindAllStringSubmatch(string(script), -1)
+	if len(limits) != 1 {
+		t.Fatalf("in-toolchain-image.sh sets --pids-limit %d times, want once", len(limits))
+	}
+	want := limits[0][1]
+
+	data, err := os.ReadFile(filepath.Join(devcontainerComposeDir, "compose.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var compose struct {
+		Services map[string]struct {
+			PidsLimit string `yaml:"pids_limit"`
+		} `yaml:"services"`
+	}
+	if err := yaml.Unmarshal(data, &compose); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"integration", "toolchain"} {
+		if got := compose.Services[name].PidsLimit; got != want {
+			t.Errorf("compose.yaml: %s has pids_limit %q, in-toolchain-image.sh has --pids-limit %s", name, got, want)
+		}
 	}
 }
 

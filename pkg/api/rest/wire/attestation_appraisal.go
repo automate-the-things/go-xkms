@@ -15,6 +15,9 @@ package wire
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
@@ -130,10 +133,37 @@ func (c AttestationAppraisalClient) DeleteAttestationReferenceValues(ctx context
 	return callJSON(ctx, c.Do, http.MethodDelete, attestationNamed(AttestationReferenceValuesEntryPath, req.Name), nil, nil)
 }
 
-// AppraiseAttestationQuote appraises a TPM quote.
+// maxAppraiseBodyBytes is the body bound of the appraise route,
+// rest.BulkMaxBodyBytes. The REST and QUIC listeners serve the same route.
+const maxAppraiseBodyBytes = 4 << 20
+
+// errAppraiseRequestTooLarge refuses a request the appraise route would
+// answer with 413.
+var errAppraiseRequestTooLarge = errors.New("wire: attestation evidence is over the request body limit of the REST and QUIC transports")
+
+// checkAppraiseBodySize refuses a request whose JSON body is over the bound
+// of the appraise route. JSON carries evidence in base64, so a list of about
+// 3 MiB fills it.
+func checkAppraiseBodySize(req *transport.AppraiseAttestationQuoteRequest) error {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return err
+	}
+	if len(body) > maxAppraiseBodyBytes {
+		return fmt.Errorf("%w: the body is %d bytes (IMA list %d bytes before base64), the limit is %d bytes",
+			errAppraiseRequestTooLarge, len(body), len(req.IMALog), maxAppraiseBodyBytes)
+	}
+	return nil
+}
+
+// AppraiseAttestationQuote appraises a TPM quote. Evidence over the body
+// limit of the route is refused before it is sent.
 func (c AttestationAppraisalClient) AppraiseAttestationQuote(ctx context.Context, req *transport.AppraiseAttestationQuoteRequest) (*transport.AttestationResult, error) {
 	if req == nil {
 		return nil, ErrNilRequest
+	}
+	if err := checkAppraiseBodySize(req); err != nil {
+		return nil, err
 	}
 	var resp transport.AttestationResult
 	if err := callJSON(ctx, c.Do, http.MethodPost, AttestationAppraisePath, req, &resp); err != nil {

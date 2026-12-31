@@ -1,6 +1,6 @@
 # PKCS#11 Provider Module — User Guide
 
-> **Status: NORMATIVE** · Feature: `pkcs11-provider-module` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `pkcs11-provider-module` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## What you get
 
@@ -28,7 +28,8 @@ make build-pkcs11-module
 ```
 
 This writes `build/lib/libxkms_pkcs11.so` with every default backend,
-including TPM 2.0. Pass `WITH_TPM2=0` to leave the TPM backend out.
+including TPM 2.0. Pass `WITH_TPM2=0` to leave the TPM backend out. Offline
+mode serves only the `software` backend; the other backends are the server's.
 
 ## Offline mode — no server needed
 
@@ -42,6 +43,9 @@ export XKMS_PKCS11_USER_PIN='…'
 
 pkcs11-tool --module ./build/lib/libxkms_pkcs11.so --list-slots
 ```
+
+Without `XKMS_PKCS11_LOCAL_KEYDIR` the keys are kept in `~/.xkms/pkcs11/keys`.
+The token's own state goes to a `state` directory beside the key directory.
 
 Key material at rest is protected under your user PIN by default. You can turn
 that off:
@@ -64,10 +68,14 @@ export XKMS_PKCS11_TLS_CA=/etc/xkms/ca-bundle.pem
 export XKMS_PKCS11_TLS_CERT=/etc/xkms/client.crt
 export XKMS_PKCS11_TLS_KEY=/etc/xkms/client.key
 export XKMS_PKCS11_TOKEN_LABEL=example-token
+export XKMS_PKCS11_STORAGE_TYPE=remote
 export XKMS_PKCS11_USER_PIN='…'
 ```
 
-Token state lives on the server, so several hosts can share one token view.
+With `XKMS_PKCS11_STORAGE_TYPE=remote`, token state lives on the server, so
+several hosts can share one token view. Without it, storage is `memory`: the
+token state belongs to one process and ends with it. `remote` needs
+`XKMS_PKCS11_TOKEN_LABEL`.
 Hosts share a token only if they authenticate as the same tenant. The server
 files token state under the tenant of the client certificate or identity, not
 under any `tenant_id` in the module's configuration. If the configured
@@ -116,7 +124,7 @@ piv_backends = software
 
 xkmsd's socket is its embedded node's TLS listener, which refuses anonymous
 callers, so a module pointed at it sets `tls_enabled` and presents a client
-certificate xkmsd trusts (`module.go:1061-1066`). A sign server's socket is
+certificate xkmsd trusts (`module.go:1086-1092`). A sign server's socket is
 plain gRPC and needs none of the `tls_*` keys.
 
 The file must not be readable or writable by group or other (`chmod 600`), or
@@ -176,14 +184,14 @@ TLS server with a token-resident key all work (`openssl_provider_test.go`,
 
 **OpenSSL — legacy libp11 ENGINE.** Set `MODULE_PATH` to the module, or libp11
 silently probes for OpenSC instead. Two limits are pinned by tests
-(`openssl_engine_test.go:378`, `:431`): `openssl genpkey -engine pkcs11`
+(`openssl_engine_test.go:356`, `:409`): `openssl genpkey -engine pkcs11`
 generates the key **in software**, so generate with `pkcs11-tool --keypairgen`;
 and the ENGINE cannot carry an Ed25519 key.
 
 **OpenSSH.** `ssh-add -s <install-dir>/libxkms_pkcs11.so`, `ssh -I …`, or
 `PKCS11Provider` in `~/.ssh/config`. RSA and ECDSA keys work on any version; an
 Ed25519 token key needs **OpenSSH 10.1 or later**
-(`openssl_ssh_test.go:1615`).
+(`openssl_ssh_test.go:1616`).
 
 **Java (`keytool`, `jarsigner`, `apksigner`).** The SunPKCS11 provider loads
 the module. [android-signing.md](android-signing.md) is a runbook that signs an
@@ -194,8 +202,8 @@ Android App Bundle and an APK.
 provider: `openssl pkey -in "pkcs11:object=my-key;type=public" -pubout`.
 
 Key objects answer all twelve boolean usage attributes, defaulting to false
-(`applyKeyUsageDefaults`, `pkg/pkcs11/module/object.go:2838`), and RSA private
-key objects carry the public components (`module.go:7044`), because libp11
+(`applyKeyUsageDefaults`, `pkg/pkcs11/module/object.go:2839`), and RSA private
+key objects carry the public components (`module.go:7090-7093`), because libp11
 refuses keys without them.
 
 ## Hardening
@@ -203,43 +211,43 @@ refuses keys without them.
 Each item is enforced by the code cited.
 
 - **Use TLS or a unix socket.** A non-`unix://` target without TLS fails
-  `C_Initialize` (`config.go:228`); leave
+  `C_Initialize` (`config.go:233`); leave
   `XKMS_PKCS11_ALLOW_INSECURE_TRANSPORT` off. xkmsd's own unix socket
   needs TLS as well (see the configuration file above).
 - **Protect the config file.** Group- or world-accessible files are refused
-  (`config.go:507-512`); it may hold PINs.
+  (`config.go:721-733`); it may hold PINs.
 - **Keep the seal strategy at `passphrase`** in offline mode.
 - **PINs are slow to guess.** Each is stored as a verifier that names its own
   key derivation, Argon2id or PBKDF2 in FIPS mode, with a 32-byte salt
   (`token.go:903`), compared in constant time (`token.go:970`),
   and locked after 3 failures shared by every process on the token
-  (`session.go:1204`). In FIPS mode `C_Initialize` refuses a token whose stored
+  (`session.go:1205`). In FIPS mode `C_Initialize` refuses a token whose stored
   verifier names Argon2id (`token.go:977`), and leaves the token state as it is.
 - **Sessions see only what they may.** Every key lookup goes through the
-  session's access context (`GetObjectFor`, `object.go:3170`), private objects
-  need a login (`requireLogin`, `module.go:3039`), and a key whose type does
-  not fit the mechanism is `CKR_KEY_TYPE_INCONSISTENT` (`module.go:2800`).
+  session's access context (`GetObjectFor`, `object.go:3171`), private objects
+  need a login (`requireLogin`, `module.go:3074`), and a key whose type does
+  not fit the mechanism is `CKR_KEY_TYPE_INCONSISTENT` (`module.go:2835`).
 - **Sensitive values never leave.** `CKA_VALUE` and private components of a
-  sensitive or non-extractable key are not returned (`object.go:810`,
-  `:1684`). `C_GenerateKey` makes secret keys sensitive and non-extractable
-  unless the template says otherwise (`module.go:8776-8788`); keys imported
+  sensitive or non-extractable key are not returned (`object.go:811`,
+  `:1685`). `C_GenerateKey` makes secret keys sensitive and non-extractable
+  unless the template says otherwise (`module.go:6784`); keys imported
   with `C_CreateObject` are never `CKA_LOCAL`, `CKA_ALWAYS_SENSITIVE` or
   `CKA_NEVER_EXTRACTABLE` (`object.go:2586-2594`), and computed attributes
-  cannot be supplied (`object.go:866`).
+  cannot be supplied (`object.go:867`).
 - **Leave legacy wrapping off.** `crypto.allow_legacy_key_wrap` and
   `crypto.allow_weak_hashes` default off in xkmsd; so does
   `XKMS_PKCS11_ALLOW_WEAK_HASH_SIGNING` in the module.
 - **Finalize wipes.** `C_Finalize` destroys session objects and zeroizes the
-  object store (`module.go:1079`, `:1087`).
+  object store (`module.go:1114`, `:1122`).
 
 ## Troubleshooting
 
 | What you see | What it means | What to do |
 |---|---|---|
-| `C_Initialize` fails naming a backend | the module was built without that backend's build tag | rebuild with the tag; the environment can only select what was compiled in |
+| `C_Initialize` fails with `backend name is empty` | `XKMS_PKCS11_DEFAULT_BACKEND` or an entry of `XKMS_PKCS11_PIV_BACKENDS` is blank | name a backend, or unset the variable |
 | state calls fail with `tenant_id does not match the authenticated identity's tenant` | the module's configured `tenant_id` is not the tenant its credentials authenticate as | unset `tenant_id` or correct it; the server always uses the authenticated tenant |
-| `C_Initialize` fails in remote mode | target unreachable, TLS material wrong, or storage unusable | it fails closed on purpose — fix the cause, do not look for a fallback |
-| Java says only `Initialization failed` or `load failed` | the module refused, and Java dropped the reason | read the `pkcs11:` line on standard error: `cannot initialize the module` or `login refused`, with the reason |
+| `C_Initialize` fails in remote mode | target unreachable, the server's barrier sealed, TLS material wrong, or storage unusable; the `pkcs11:` line on standard error says which | it fails closed on purpose — fix the cause, do not look for a fallback |
+| Java says only `Initialization failed` or `load failed` | the module refused, and Java dropped the reason | read the `pkcs11:` line on standard error: `cannot initialize the module` or `login refused`, with the reason. `C_LoginUser` writes no line |
 | `CKR_FUNCTION_NOT_SUPPORTED` (`0x54`) | this token will never do that operation | not a transient failure; asynchronous operations and blocking `C_WaitForSlotEvent` are unimplemented |
 | `CKR_USER_NOT_LOGGED_IN` | the mechanism needs a login first | supply the user PIN |
 | two processes fight over token state | concurrent sessions | this is what the compare-and-swap state operations are for; a plain put in that path is a bug |

@@ -1,11 +1,11 @@
 # HSM Device Protocol — Engineering
 
-> **Status: NORMATIVE** · Feature: `hsm-device-protocol` · Repo: `go-xkms` · Last verified: 2026-12-11
+> **Status: NORMATIVE** · Feature: `hsm-device-protocol` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## Device node configuration
 
 A device node is configured as any xkmsd that requires client
-certificates (`pkg/config/config.go:406-407`) and authenticates its callers
+certificates (`pkg/config/config.go:428-429`) and authenticates its callers
 by them. This is the configuration the slice 2 tests run
 (`startHSMDeviceNode`, `pkg/server/hsm_device_node_test.go`):
 
@@ -23,7 +23,7 @@ tls:
 ```
 
 - `auth.type: mtls` makes the client certificate the caller's credential
-  (`buildAuthenticator`, `pkg/server/server.go:1490-1501`). With go-qrdb's
+  (`buildAuthenticator`, `pkg/server/server.go:1746-1757`). With go-qrdb's
   user store, the identity is the go-qrdb user the certificate's SPKI
   thumbprint is bound to (`userIdentity`, `pkg/auth/mtls.go:238`). A
   certificate the listener verifies but that is bound to no user completes
@@ -31,8 +31,8 @@ tls:
   (`TestHSMDeviceNode_PeerCertificateAloneGrantsNoKeyAccess`).
 - `tls.server_cn` has the node's own CA issue its server certificate. On
   that path the CA's bundle joins the client-CA pool beside `client_cas`
-  (`upgradeUnifiedTLSCert`, `pkg/server/unified_tls.go:175-209`, called at
-  `pkg/server/server.go:2388`), so the certificate first boot issues to the
+  (`upgradeUnifiedTLSCert`, `pkg/server/unified_tls.go:176-210`, called at
+  `pkg/server/server.go:2885`), so the certificate first boot issues to the
   administrator authenticates. With a static `tls.cert_file`/`tls.key_file`
   and no `server_cn`, the CA's bundle never joins the pool, and that
   administrator certificate is refused by the listener (`unknown certificate
@@ -40,7 +40,7 @@ tls:
 
 - `client_auth: require_and_verify` maps to
   `tls.RequireAndVerifyClientCert` on both listener builders
-  (`pkg/server/server.go:3614-3615`, `pkg/server/unified_tls.go:144-147`).
+  (`pkg/server/server.go:4393-4394`, `pkg/server/unified_tls.go:145-148`).
   `pkg/config/tls.go:100-113` maps `require` to `tls.RequireAnyClientCert`
   instead, so a device configuration names `require_and_verify`, which
   means the same in every builder.
@@ -55,10 +55,10 @@ The device runs linux/arm64 (i.MX 95, Cortex-A55). The headless xkmsd for
 it is `make release-server-noui`, whose arm64 leg is
 `GOOS=linux GOARCH=arm64 CGO_ENABLED=1 CC=aarch64-linux-gnu-gcc` with
 `$(SERVER_BUILD_TAGS) noui`, output `xkmsd-noui-linux-arm64`
-(`Makefile:1061-1070`). That leg ends in `|| echo`, so a failed
+(`Makefile:882-889`). That leg ends in `|| echo`, so a failed
 cross-compile prints a warning and the target still succeeds.
 
-The device build is `make build-hsm-device` (`Makefile:1072-1083`): the same
+The device build is `make build-hsm-device` (`Makefile:898-902`): the same
 `go build` of `./cmd/xkmsd/` for linux/arm64 with cgo,
 `$(SERVER_BUILD_TAGS) noui`, output `xkmsd-noui-linux-arm64`, and no
 fallback. The cross compiler is `HSM_DEVICE_CC` (default
@@ -86,7 +86,7 @@ as every xkmsd build does; the row adds no cryptographic code.
 | `TestHandleCreateUser_CrossTenantDeniedIsForbidden`: MCP `user.create` answers the same refusal Forbidden, not an internal error, and keeps the qrdb detail out | `pkg/api/mcp` | passes |
 | `TestBuildHSMDeviceBuildsHeadlessArm64Xkmsd`: `make -n build-hsm-device` runs one linux/arm64 cgo `noui` build of `./cmd/xkmsd/` with no fallback | `internal/buildgates` | passes |
 | `TestBuildHSMDeviceFailsWithoutCrossCompiler`: the target fails, naming the compiler, and leaves no binary | `internal/buildgates` | passes |
-| CI job `hsm-device`: `make build-hsm-device`, then the `TestHSMDeviceNode` tests built for linux/arm64 and run under `qemu-aarch64` | `.github/workflows/ci.yml` | written, full tier, checked by CI Gate; first run on the row PR |
+| CI job `hsm-device`: `make build-hsm-device`, then the `TestHSMDeviceNode` tests built for linux/arm64 and run under `qemu-aarch64` | `.github/workflows/ci.yml` | runs in the full tier, checked by CI Gate |
 | `TestHSMDeviceHardware_ServiceAPIOverMTLS` (`hsm_device_hardware` tag, on the board) | `pkg/server` | blocked on trusted-imx95#24 and go-trusted-platform provisioning |
 
 The row is marked shipped only after the hardware run.

@@ -1,6 +1,6 @@
 # Attested Peer — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `attested-peer` · Repo: `go-xkms` · Last verified: 2026-10-02
+> **Status: NORMATIVE** · Feature: `attested-peer` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## Exported surface — `pkg/attestation/peer`
 
@@ -32,7 +32,8 @@
 | Identifier | Role |
 |---|---|
 | `Verifier`, `NewVerifier(VerifierConfig, ...Option) (*Verifier, error)` | go-qrdb's `PeerAttestationVerifier` (compile-time checked). `VerifyPeer(ctx, qrdbsdk.AttestedPeer) (*qrdbsdk.PeerAttestation, error)`. |
-| `VerifierConfig` | `Store` (required), `Policy peer.Policy` (`Anchors` and a non-empty `Baseline` required, `ChannelBinding` must be empty, must evaluate), `DeviceIdentity *peer.DevIDPolicy` (optional; `Anchors` required when set). |
+| `VerifierConfig` | `Store` (required), `Policy peer.Policy` (`Anchors` and a non-empty `Baseline` required, `ChannelBinding` must be empty, must evaluate), `DeviceIdentity *peer.DevIDPolicy` (optional; needs its own `Anchors` or the config's), `AdmitUnattested` (the optional mode), `Anchors AnchorSource` (optional: the live device identity issuers, authoritative when set). |
+| `AnchorSource` | `func(ctx) (*x509.CertPool, error)`, read on every verification. xkmsd and the module pass the `idevid-issuer` roots of the trust-root store. It never supplies the attestation key anchors. |
 | `Collector`, `NewCollector(CollectorConfig, ...Option) (*Collector, error)` | `Challenge(ctx, *tls.ConnectionState) (Challenge, error)`, `Submit(ctx, *tls.ConnectionState, peer.Evidence) error`. |
 | `CollectorConfig` | `Store` (required), `ChallengeTTL` (zero: `DefaultChallengeTTL`, one minute), `MaxPendingChallenges` (zero: `DefaultMaxPeers`). |
 | `Challenge` | `Nonce` (`NonceLength` = 32 bytes), `ExpiresAt`. |
@@ -41,14 +42,14 @@
 | `DAOStore`, `NewDAOStore(DAOStoreConfig, ...Option) (*DAOStore, error)` | The store, persisted through a qrdb DAO in `DatabaseName` (`"peergate"`). |
 | `DAOStoreConfig` | `DAOs *qrdbsdk.DAOFactory` (required, `DatabaseName` ensured), `MaxPeers` (zero: `DefaultMaxPeers`, 100 000), `Retention` (zero: `DefaultRetention`, 24 h). |
 | `Gate`, `NewGate(GateConfig, ...Option) (*Gate, error)` | Store, collector and verifier behind one go-qrdb gate: `PeerAttestationGate()`, `Collector()`, `Verifier()`, `Mode()`. |
-| `GateConfig` | `Policy GatePolicy`, `DAOs DAOResolver` (required, called on first use), `Store DAOStoreConfig` and `Challenges CollectorConfig` (sizes only). |
+| `GateConfig` | `Policy GatePolicy`, `DAOs DAOResolver` (required, called on first use), `Store DAOStoreConfig` and `Challenges CollectorConfig` (sizes only), `Anchors AnchorSource`. |
 | `GatePolicy` | `Mode`, `Quote peer.Policy`, `DeviceIdentity *peer.DevIDPolicy`, `Permissions` (required, no exempt permission), `MaxEvidenceAge` (required, positive; row `identity-standing` replaces it with the setting `freshness`, ten minutes by default). |
 | `Mode`, `ParseMode(string) (Mode, error)` | `ModeOff` (`""` parses to it), `ModeOptional`, `ModeRequired`; the value of `attestation.peer_gate`. `*ModeError` otherwise. |
 | `DAOResolver` | `func() (*qrdbsdk.DAOFactory, error)`: the evidence storage, resolved lazily. |
 | `ExemptPermissions() []qrdbsdk.Permission` | `peer_attestation:challenge` and `peer_attestation:submit`, which no gate may gate. |
 | `Option`, `WithClock(func() time.Time)` | Pins the clock of a collector, verifier, store or gate. |
 | `Quoter` (interface), `QuoteEvidence(state, nonce, Quoter, pcrs, akCertificatePEM) (peer.Evidence, error)` | The quoting side. `*tpm2.TPM2` is a `Quoter`. |
-| `*ConfigError`, `*PeerCertificateError`, `*ChallengeError`, `*AttestedPeerError`, `*CapacityError`, `*StoreError`, `*QuoteError`, `*NonceError` | The typed errors. |
+| `*ConfigError`, `*ModeError`, `*PeerCertificateError`, `*ChallengeError`, `*AttestedPeerError`, `*CapacityError`, `*StoreError`, `*QuoteError`, `*NonceError` | The typed errors. |
 
 SDK aliases in `sdk/go/attestation_peergate.go`: `PeerGateVerifier`,
 `PeerGateVerifierConfig`, `NewPeerGateVerifier`, `PeerEvidenceCollector`,
@@ -62,21 +63,21 @@ SDK aliases in `sdk/go/attestation_peergate.go`: `PeerGateVerifier`,
 `PeerGateCapacityError`, `PeerEvidenceStoreError`, `PeerQuoteError`,
 `PeerNonceError`, and the constants `PeerChallengeNonceLength`,
 `DefaultPeerChallengeTTL`, `DefaultPeerGateMaxPeers`,
-`DefaultPeerEvidenceRetention`. `sdk/go/apimodule.go:213` re-exports the one
+`DefaultPeerEvidenceRetention`. `sdk/go/apimodule.go:277` re-exports the one
 module option, `WithAttestedCallerGate`, and its `AttestedCallerClientError`;
 the evidence storage runs on the host's service context through the module's
-general `WithServiceModuleServiceContext` (`sdk/go/apimodule.go:91`).
+general `WithServiceModuleServiceContext` (`sdk/go/apimodule.go:101`).
 
 ## Exported surface — the module and xkmsd
 
 | Identifier | Role |
 |---|---|
-| `apimodule.WithAttestedCallerGate(peergate.GatePolicy) Option` (`pkg/apimodule/module_peergate.go:47`) | Builds the gate over the host's datastore; `NewModule` returns `*AttestedCallerClientError` without `WithQRDBClient`, and the gate's `*ConfigError` for a bad policy. The policy's permissions are copied. |
-| `apimodule.WithServiceContext(qrdbstorage.CallContext) Option` (`pkg/apimodule/module.go:141`) | Binds every datastore the module opens (evidence storage, host stores, WebAuthn) to the host's service context: initialisation and each DAO call. On a node that enforces authentication the storage is refused with `qrdbsdk.ErrUnauthenticated` without it. |
-| `(*apimodule.Module).PeerAttestationGate() *qrdbsdk.PeerAttestationGate` (`pkg/apimodule/module_peergate.go:56`) | The gate for the host's `node.WithPeerAttestationGate`; nil without the option. |
-| `server.WithAttestedCallerPolicy(peergate.GatePolicy) Option` (`pkg/server/peer_gate.go:32`) | xkmsd's policy; the mode comes from `attestation.peer_gate`. A mode other than `off` without it is `ErrAttestedCallerPolicyMissing` (`pkg/server/errors.go:48`). |
+| `apimodule.WithAttestedCallerGate(peergate.GatePolicy) Option` (`pkg/apimodule/module_peergate.go:61`) | Builds the gate over the host's datastore; `NewModule` returns `*AttestedCallerClientError` without `WithQRDBClient`, and the gate's `*ConfigError` for a bad policy. The policy's permissions are copied. |
+| `apimodule.WithServiceContext(qrdbstorage.CallContext) Option` (`pkg/apimodule/module.go:154`) | Binds every datastore the module opens (evidence storage, host stores, WebAuthn) to the host's service context: initialisation and each DAO call. On a node that enforces authentication the storage is refused with `qrdbsdk.ErrUnauthenticated` without it. |
+| `(*apimodule.Module).PeerAttestationGate() *qrdbsdk.PeerAttestationGate` (`pkg/apimodule/module_peergate.go:70`) | The gate for the host's `node.WithPeerAttestationGate`; nil without the option. |
+| `server.WithAttestedCallerPolicy(peergate.GatePolicy) Option` (`pkg/server/peer_gate.go:35`) | xkmsd's policy; the mode comes from `attestation.peer_gate`. A mode other than `off` without it is `ErrAttestedCallerPolicyMissing` (`pkg/server/errors.go:54`). |
 | `(*xkms.XKMSService).SetPeerEvidenceCollector`, `PeerAttestationChallenge`, `SubmitPeerAttestation` (`pkg/xkms/servicer_peer_attestation.go:30`, `:38`, `:58`) | The service methods the three transports call; `ErrNotConfigured` with no collector wired. |
-| `config.AttestationConfig.PeerGate`, `PeerGateMode()` (`pkg/config/attestation.go:59`, `:64`) | The `attestation.peer_gate` key. `Validate` rejects an unknown mode, and any mode but `off` unless `datastore.mode` is `standalone` (`pkg/config/config.go:1801-1806`). |
+| `config.AttestationConfig.PeerGate`, `PeerGateMode()` (`pkg/config/attestation.go:66`, `:75`) | The `attestation.peer_gate` key. `Validate` rejects an unknown mode, and any mode but `off` unless `datastore.mode` is `standalone` (`pkg/config/config.go:1908-1913`). |
 
 SDK aliases in `sdk/go/attestation_peer.go` carry a `Peer` prefix
 (`PeerAttestationVerifier`, `PeerEvidence`, `PeerPolicy`, `PeerVerdict`,
@@ -152,7 +153,8 @@ key-attestation surface in the flat `xkms` namespace.
     gate can catch a store that returned another peer's record.
 19. **Construction refuses a gate that could never pass** (no store, no
     anchors, no baseline, a fixed channel binding, a policy `peer.Verify`
-    rejects, a device policy with no anchors) with `*ConfigError`.
+    rejects, a device policy with neither anchors nor an
+    `AnchorSource`) with `*ConfigError`.
 20. **Bounded memory.** Outstanding challenges and stored records are capped;
     at the cap only expired challenges and evidence past `Retention` are
     evicted, and a new peer is otherwise refused with `*CapacityError`.
@@ -247,9 +249,12 @@ return `false` for any of them, including a nil certificate.
 | `AttestedPeer.Certificate` nil, or `Thumbprint` is not the certificate's | `*AttestedPeerError` |
 | Store `Get` fails | `*StoreError` (`Op` "get") |
 | No record | verdict: not passed, absence, zero `CollectedAt` (the gate refuses it as `no-evidence`) |
+| No record, and the verifier admits unattested peers (mode `optional`) | verdict: passed, reason "admitted unattested" |
+| The `AnchorSource` fails (only with `DeviceIdentity` set) | its error; no verdict |
 | Record's channel binding missing or the wrong length | verdict: absence |
 | `peer.Verify` refuses the evidence | verdict with the primitive's class and reason (see the table above) |
 | `DeviceIdentity` set, connection certificate not a usable IDevID | verdict: absence |
+| `DeviceIdentity` set, and the certificate does not chain to a live root of the `AnchorSource` | verdict: absence |
 | `DeviceIdentity` set, no attestation key certificate, or one that does not parse | verdict: "device binding not evaluated" added as an absence |
 | `DeviceIdentity` set, the two credentials name different TPMs | verdict: cryptographic |
 
@@ -261,6 +266,10 @@ return `false` for any of them, including a nil certificate.
 | No outstanding challenge, expired, or a different nonce | `*ChallengeError`; the challenge is consumed |
 | Connection cannot export keying material | `*peer.ChannelBindingError` |
 | Store `Put` fails | `*StoreError` (`Op` "put"); with a `DAOStore` at capacity it wraps `*CapacityError` |
+
+## attested-caller-gate
+
+The gate has its own page: [attested-caller-gate](../attested-caller-gate/engineering.md).
 
 ## Tests
 
@@ -312,7 +321,7 @@ in-memory `net.Pipe` TLS pair, no host modification:
   divergence as absence; drop required-PCR coverage. Every mutant is killed
   by at least one named test.
 
-Coverage: 96.3% of statements across the package. The uncovered lines are the
+The uncovered lines are the
 TLS exporter refusal (Go's TLS stack always negotiates extended master secret,
 so it cannot be provoked in-process), the ASN.1 decoding failures inside the
 subjectAltName walk that `x509.ParseCertificate` rejects before this code sees
@@ -323,7 +332,7 @@ mismatch test for each of the four device-name fields, and a refusal test for
 each missing credential or name, asserting `*DeviceMismatchError` versus
 `*DevIDError`.
 
-`pkg/attestation/peergate/*_test.go` (97% of statements) — real TLS 1.3
+`pkg/attestation/peergate/*_test.go` — real TLS 1.3
 handshakes over `net.Pipe`, real `TPMS_ATTEST` structures signed by a software
 attestation key, a test CA issuing IDevID and IAK certificates through `pkg/ca`'s
 own subjectAltName encoder:
