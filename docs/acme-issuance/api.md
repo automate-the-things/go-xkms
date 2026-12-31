@@ -92,7 +92,7 @@ Every signed request must use one of `AllowedJOSEAlgorithms`
 (`pkg/acme/server/types.go:25-36`): `RS256`, `RS384`, `RS512`, `PS256`,
 `PS384`, `PS512`, `ES256`, `ES384`, `ES512`, `EdDSA`. Anything else fails to
 parse. The list is enforced on every signed request
-(`pkg/acme/server/handlers/service.go:1397`), on the key-change inner JWS
+(`pkg/acme/server/handlers/service.go:1412`), on the key-change inner JWS
 (`key_change.go:99`) and on tenant-scoped requests (`tenant_auth.go:68`).
 
 `POST-as-GET` is used throughout, per RFC 8555 §6.3: reads are POSTs with an
@@ -425,7 +425,7 @@ permanent identifier — only its DNS/IP SANs are.
 ## Transport adapters
 
 xkmsd serves the RFC 8555 surface on its own ACME listener
-(`acme.https_addr`, `pkg/config/acme.go:106`; `cmd/xkmsd/acme.go:480`). No
+(`acme.https_addr`, `pkg/config/acme.go:106`; `cmd/xkmsd/acme.go:504`). No
 other transport carries the ACME protocol: `ACMEAdapter`
 (`pkg/acme/api/adapter.go:184-198`) is an interface with no implementation.
 The transports below carry the **admin** plane only.
@@ -795,7 +795,7 @@ Errors are RFC 7807 problem documents with `urn:ietf:params:acme:error:*` types
 | order still processing | 200, without `Retry-After`; the client chooses its poll interval |
 | renewal information | 200 with `Retry-After` |
 | problem document | 4xx/5xx per the error table |
-| rate limited (xkmsd whenever `acme.rate_limit` is enabled, via `acmeserver.NewClientRateLimiterMiddleware` at `cmd/xkmsd/acme.go:376`; the standalone `TrustedCA` too; see [engineering.md](engineering.md) §Invariants) | 429 with `Retry-After` |
+| rate limited (xkmsd whenever `acme.rate_limit` is enabled, via `acmeserver.NewClientRateLimiterMiddleware` at `cmd/xkmsd/acme.go:391`; the standalone `TrustedCA` too; see [engineering.md](engineering.md) §Invariants) | 429 with `Retry-After` |
 | request body larger than 256 KiB (`server.MaxRequestBodySize`, `pkg/acme/server/request_body.go:38`) | 413, `malformed` problem |
 | new-order with more than 100 identifiers (`pkg/acme/server/handlers/new_order.go:38`) | 400, `malformed` problem |
 | new-order `replaces` (RFC 9773) malformed, not this account's certificate, or sharing no identifier with it | 400, `malformed` problem |

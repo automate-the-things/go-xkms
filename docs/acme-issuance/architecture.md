@@ -217,7 +217,7 @@ through ACME against an existing node's directory.
   (RFC 8659, plus RFC 8657's `accounturi`/`validationmethods` parameters)
   before issuing, wired through `Params.CAAValidator` and
   constructed from the required issuer identities in both xkmsd
-  (`acme.caa_identities`; `cmd/xkmsd/acme.go:358`,
+  (`acme.caa_identities`; `cmd/xkmsd/acme.go:373`,
   `order_finalize.go:996,1031`) and the standalone `TrustedCA`
   (`TCAACMEConfig.CAIdentifiers`; `pkg/acme/client/trustedca.go`);
   go-xkms#788. An ACME server
@@ -247,7 +247,7 @@ through ACME against an existing node's directory.
   handler ever reads the connection while holding shared state
   (go-xkms#1171). The per-tenant overall quota (`tenant_rate_limiter.go`)
   exists in both compositions; the RFC 8555 Section 6.6 per-category limits
-  are mounted by xkmsd (`buildACMERouterLimiters`, `cmd/xkmsd/acme.go:969`).
+  are mounted by xkmsd (`buildACMERouterLimiters`, `cmd/xkmsd/acme.go:1028`).
   The tenant quota is keyed exclusively on
   a tenant `handlers.RestService.TenantAuthMiddleware` resolves from a fully
   verified JWS `kid` — never from a client-asserted header, host, or path —

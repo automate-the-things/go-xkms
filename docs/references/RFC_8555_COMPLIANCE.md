@@ -10,7 +10,7 @@ every commit. The wire contract itself is
 
 | Section | Topic | Implementation | Conformance test |
 |---|---|---|---|
-| 6.2 | Request authentication (JWS, `jwk` xor `kid`) | `parseSignedRequest` and `parseJWS` (`pkg/acme/server/handlers/service.go:1357`, `:1514`); both `kid` and `jwk` rejected (`ErrKIDAndJWKNotAllowed`, `service.go:66`) | `test/integration/rfc8555/rfc8555_6_2_test.go` |
+| 6.2 | Request authentication (JWS, `jwk` xor `kid`) | `parseSignedRequest` and `parseJWS` (`pkg/acme/server/handlers/service.go:1372`, `:1529`); both `kid` and `jwk` rejected (`ErrKIDAndJWKNotAllowed`, `service.go:66`) | `test/integration/rfc8555/rfc8555_6_2_test.go` |
 | 6.4 | Request URL integrity | `requestURL` (`service.go:1344`); mismatch rejected with a `malformed` problem (`service.go:1459`, `:1549`) | `rfc8555_6_4_test.go` |
 | 6.5 | Replay protection (nonces) | `mintNonce` / `redeemNonce` (`service.go:1121`, `:1129`); `pkg/acme/server/handlers/new_nonce.go` | `rfc8555_6_5_test.go`, `rfc8555_7_2_test.go` |
 | 6.7 | Errors (problem documents) | error-type → ACME problem-type table `acmeTypeMap` (`pkg/acme/errors/acme.go:48`) | `rfc8555_6_7_test.go` |
