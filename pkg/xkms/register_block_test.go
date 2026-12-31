@@ -68,10 +68,9 @@ type blockCase struct {
 }
 
 var (
-	testKeyStorage  = storage.NewMemory()
-	testCertStorage = storage.NewMemory()
-	testDAOs        = dao.NewStoreFactory(qrdbsdk.NewMemoryKVStore())
-	testLogger      = slog.New(slog.DiscardHandler)
+	testKeyStorage = storage.NewMemory()
+	testDAOs       = dao.NewStoreFactory(qrdbsdk.NewMemoryKVStore())
+	testLogger     = slog.New(slog.DiscardHandler)
 )
 
 // blockCases is filled further by the files of the backends behind a build tag.
@@ -180,14 +179,6 @@ func sealed(t *testing.T, key string) *types.SecretValue {
 	secret, err := types.NewLiteralSecretValue(t.Context(), []byte("value-of-"+key))
 	require.NoError(t, err)
 	return secret
-}
-
-// plaintext opens a secret value.
-func plaintext(t *testing.T, secret *types.SecretValue) string {
-	t.Helper()
-	value, err := types.SecretValueBytes(t.Context(), secret)
-	require.NoError(t, err)
-	return string(value)
 }
 
 func (c *blockCase) requireSameConfig(t *testing.T, want interface{}, settings map[string]interface{}) {
