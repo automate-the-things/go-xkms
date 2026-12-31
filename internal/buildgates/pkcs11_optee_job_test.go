@@ -8,13 +8,17 @@ package buildgates
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 const (
@@ -186,10 +190,9 @@ const opteeGateLine = "check " + opteeJob + " "
 // opteeNeedResult matches a job's result as the gate's script names it.
 var opteeNeedResult = regexp.MustCompile(`\$\{\{ needs\.([A-Za-z0-9_-]+)\.result \}\}`)
 
-// opteeGateProblems runs CI Gate's script with the OP-TEE job skipped and
-// every other job passed, and lists each run it judges wrongly: the skip
-// passes only where the selector answered false.
-func opteeGateProblems(t *testing.T, ci string) []string {
+// opteeGateScript is CI Gate's script with the OP-TEE job skipped and every
+// other job passed.
+func opteeGateScript(t *testing.T, ci string) string {
 	t.Helper()
 	script := ""
 	for _, step := range parseWorkflow(t, []byte(ci)).Jobs[gateJob].Steps {
@@ -200,33 +203,48 @@ func opteeGateProblems(t *testing.T, ci string) []string {
 	if script == "" {
 		t.Fatalf("%s has no line %q", gateJob, opteeGateLine)
 	}
-	script = opteeNeedResult.ReplaceAllStringFunc(script, func(ref string) string {
+	return opteeNeedResult.ReplaceAllStringFunc(script, func(ref string) string {
 		if opteeNeedResult.FindStringSubmatch(ref)[1] == opteeJob {
 			return "skipped"
 		}
 		return "success"
 	})
+}
+
+// opteeGateProblems runs CI Gate's script with the OP-TEE job skipped and
+// every other job passed, and lists each run it judges wrongly: the skip
+// passes only where the selector answered false.
+func opteeGateProblems(t *testing.T, ci string) []string {
+	t.Helper()
+	script := opteeGateScript(t, ci)
+	proven := []string{"SCHEDULE_GUARD=proven", "PROOF=7"}
+	queued := []string{"QUEUE=true", "MQ_PROOF=7", "MQ_SKIP=," + opteeJob + ","}
 
 	var problems []string
 	for _, tc := range []struct {
 		name               string
 		pull, docs, picked string
 		pass               bool
+		env                []string // replaces the values below
 	}{
-		{"a docs-only push the selector declined", "false", "true", "false", true},
-		{"a docs-only push the selector chose", "false", "true", "true", false},
-		{"another push", "false", "false", "true", false},
-		{"a pull request the selector declined", "true", "false", "false", true},
-		{"a pull request the selector chose", "true", "false", "true", false},
+		{"a docs-only push the selector declined", "false", "true", "false", true, nil},
+		{"a docs-only push the selector chose", "false", "true", "true", false, nil},
+		{"another push", "false", "false", "true", false, nil},
+		{"a pull request the selector declined", "true", "false", "false", true, nil},
+		{"a pull request the selector chose", "true", "false", "true", false, nil},
+		{"a push with a proven tree the selector declined", "false", "true", "false", true, proven},
+		{"a push with a proven tree the selector chose", "false", "false", "true", false, proven},
+		{"a merge group with a proven job the selector declined", "false", "false", "false", true, queued},
+		{"a merge group with a proven job the selector chose", "false", "false", "true", false, queued},
 	} {
 		cmd := exec.Command("bash", "-e", "-c", script) // #nosec G204 -- the repository's own workflow step
-		cmd.Env = []string{
+		cmd.Env = append([]string{
 			"PATH=" + os.Getenv("PATH"),
 			"PULL=" + tc.pull, "DIFF_EVENT=" + tc.pull, "DOCS_PUSH=" + tc.docs, "DOCS_ONLY=" + tc.docs, "OPTEE_SEL=" + tc.picked,
 			"FULL_TIER=true", "NIGHTLY=false", "DRAFT=false", "SCHEDULE=false", "SCHEDULE_GUARD=run", "PROOF=",
 			"LINT_GATES_SEL=true", "INTEGRATION_SEL=true", "CODE_SEL=true", "GO_SEL=true", "IT_NONE=false",
 			"QUEUE=false", "MQ_SKIP=", "MQ_PROOF=", "TOOLCHAIN_HIT=false", "RUNNER_DOCKER=", "SERVER_URL=https://github.com",
-		}
+		}, tc.env...)
 		out, err := cmd.CombinedOutput()
 		verdict := "FAIL " + opteeJob + " (skipped)"
 		if tc.pass {
@@ -245,7 +263,7 @@ func TestPKCS11OPTEE_GateAcceptsOnlyTheSelectorsSkip(t *testing.T) {
 		t.Error(p)
 	}
 
-	// The two ways back to a skip the selector did not decide.
+	// The ways back to a skip the selector did not decide.
 	for _, tc := range []struct {
 		name, old, new string
 		problems       func(broken string) []string
@@ -256,6 +274,24 @@ func TestPKCS11OPTEE_GateAcceptsOnlyTheSelectorsSkip(t *testing.T) {
 			"^(once|code|scoped|full|sweep)$", "^(once|code|scoped|full|sweep|paths)$",
 			func(broken string) []string { return opteeGateProblems(t, broken) },
 			"a docs-only push the selector chose: ",
+		},
+		{
+			"the gate's tree proof takes the paths tier",
+			"^(nightly|paths)$", "^nightly$",
+			func(broken string) []string { return opteeGateProblems(t, broken) },
+			"a push with a proven tree the selector chose: ",
+		},
+		{
+			"the gate's merge queue proof takes the paths tier",
+			`[ "$3" != paths ] && mqproven "$1"`, `mqproven "$1"`,
+			func(broken string) []string { return opteeGateProblems(t, broken) },
+			"a merge group with a proven job the selector chose: ",
+		},
+		{
+			"the job skips on a tree proof",
+			"(" + verdictRun + " || needs.preflight.outputs.verdict == 'proven')", verdictRun,
+			func(broken string) []string { return tierProblems(parseWorkflow(t, []byte(broken))) },
+			opteeJob + " is tagged paths but its if:",
 		},
 		{
 			"the job skips on docs_push itself",
@@ -271,6 +307,218 @@ func TestPKCS11OPTEE_GateAcceptsOnlyTheSelectorsSkip(t *testing.T) {
 			problems := tc.problems(strings.ReplaceAll(ci, tc.old, tc.new))
 			if !slices.ContainsFunc(problems, func(p string) bool { return strings.HasPrefix(p, tc.want) }) {
 				t.Errorf("got %q, want a problem that starts with %q", problems, tc.want)
+			}
+		})
+	}
+}
+
+// opteePush is a push to main: a clone as actions/checkout leaves it, one
+// commit deep, and the push's two commits.
+type opteePush struct {
+	dir, before, sha string
+}
+
+// newOPTEEPush pushes a change to the named file onto a commit that holds the
+// repository's selector.
+func newOPTEEPush(t *testing.T, changed string) opteePush {
+	t.Helper()
+	root := t.TempDir()
+	origin, clone := filepath.Join(root, "origin"), filepath.Join(root, "clone")
+	git := func(args ...string) string {
+		t.Helper()
+		args = append([]string{
+			"-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false",
+			"-c", "init.defaultBranch=main", "-c", "core.hooksPath=/dev/null",
+		}, args...)
+		cmd := exec.Command("git", args...) // #nosec G204 -- fixed commands and test paths
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + root, "GIT_CONFIG_NOSYSTEM=1"}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %q: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	commit := func(name, body string, mode os.FileMode) string {
+		t.Helper()
+		file := filepath.Join(origin, name)
+		if err := os.MkdirAll(filepath.Dir(file), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(body), mode); err != nil {
+			t.Fatal(err)
+		}
+		git("-C", origin, "add", "-A")
+		git("-C", origin, "commit", "-q", "-m", "change "+name)
+		return git("-C", origin, "rev-parse", "HEAD")
+	}
+	git("init", "-q", origin)
+	git("-C", origin, "config", "uploadpack.allowAnySHA1InWant", "true")
+	p := opteePush{dir: clone}
+	p.before = commit(opteeSelect, opteeRepoFile(t, opteeSelect), 0o700)
+	p.sha = commit(changed, "changed\n", 0o600)
+	git("clone", "-q", "--depth=1", "file://"+origin, clone)
+	return p
+}
+
+// opteeWorkflow is the part of ci.yml that carries the selector's answer.
+type opteeWorkflow struct {
+	Env  map[string]string `yaml:"env"`
+	Jobs map[string]struct {
+		If      string            `yaml:"if"`
+		Outputs map[string]string `yaml:"outputs"`
+		Steps   []struct {
+			ID  string            `yaml:"id"`
+			Env map[string]string `yaml:"env"`
+			Run string            `yaml:"run"`
+		} `yaml:"steps"`
+	} `yaml:"jobs"`
+}
+
+// publish runs preflight's diff step on the push and returns the context the
+// later jobs read: the workflow's env, and as needs.preflight.outputs.* what
+// preflight's outputs: make of the step's. An output nobody wrote is absent,
+// and pushEval refuses the expression that reads it.
+func (p opteePush) publish(t *testing.T, wf opteeWorkflow) map[string]any {
+	t.Helper()
+	ctx := map[string]any{
+		"github.event_name": "push", "github.ref": "refs/heads/main", "github.ref_name": "main",
+		"github.head_ref": "", "github.base_ref": "", "github.repository": "owner/repo", "github.workflow": "CI",
+		"github.server_url": "https://github.com", "github.token": "token",
+		"github.event.before": p.before, "github.sha": p.sha, "vars.CI_MERGE_QUEUE": "true",
+	}
+	out := filepath.Join(t.TempDir(), "github_output")
+	env := []string{"PATH=" + os.Getenv("PATH"), "GITHUB_OUTPUT=" + out, "GITHUB_SERVER_URL=https://github.com"}
+	workflowEnv := map[string]any{}
+	for k, v := range wf.Env {
+		if !strings.Contains(v, "${{") {
+			workflowEnv["env."+k] = v
+			env = append(env, k+"="+v)
+			continue
+		}
+		// An entry this context cannot evaluate is one the step does not read.
+		if r, err := pushEval(v, ctx); err == nil {
+			workflowEnv["env."+k] = pushString(r)
+			env = append(env, k+"="+pushString(r))
+		}
+	}
+	maps.Copy(ctx, workflowEnv)
+
+	pre := wf.Jobs[scheduleGuardJob]
+	ran := false
+	for _, step := range pre.Steps {
+		if step.ID != "diff" {
+			continue
+		}
+		ran = true
+		for k, v := range step.Env {
+			r, err := pushEval(v, ctx)
+			if err != nil {
+				t.Fatalf("preflight's diff step, env %s: %v", k, err)
+			}
+			env = append(env, k+"="+pushString(r))
+		}
+		cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step.Run) // #nosec G204 -- the repository's own workflow step
+		cmd.Dir, cmd.Env = p.dir, env
+		if b, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("preflight's diff step: %v\n%s", err, b)
+		}
+	}
+	if !ran {
+		t.Fatal("preflight has no step diff")
+	}
+	written, err := os.ReadFile(out) // #nosec G304 -- a file of this test
+	if err != nil {
+		t.Fatal(err)
+	}
+	steps := map[string]any{}
+	for line := range strings.Lines(string(written)) {
+		if k, v, ok := strings.Cut(strings.TrimSuffix(line, "\n"), "="); ok {
+			steps["steps.diff.outputs."+k] = v
+		}
+	}
+	for name, expr := range pre.Outputs {
+		if v, err := pushEval(expr, steps); err == nil {
+			ctx["needs.preflight.outputs."+name] = pushString(v)
+		}
+	}
+	return ctx
+}
+
+// opteePublishedProblems takes what preflight publishes on a push through the
+// job's if: and CI Gate's env into the gate's script, with and without a tree
+// proof, and lists each step that does not follow the selector.
+func opteePublishedProblems(t *testing.T, ci string, p opteePush, selected bool) []string {
+	t.Helper()
+	var wf opteeWorkflow
+	if err := yaml.Unmarshal([]byte(ci), &wf); err != nil {
+		t.Fatal(err)
+	}
+	var problems []string
+	problem := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
+
+	ctx := p.publish(t, wf)
+	if got, want := ctx["needs.preflight.outputs.pkcs11_optee"], strconv.FormatBool(selected); got != want {
+		problem("preflight publishes pkcs11_optee %v, want %s", got, want)
+	}
+	script := opteeGateScript(t, ci)
+	for verdict, proof := range map[string]string{"run": "", "proven": "7"} {
+		ctx := maps.Clone(ctx)
+		maps.Copy(ctx, map[string]any{
+			"needs.preflight.outputs.verdict": verdict, "needs.preflight.outputs.proof": proof,
+			"needs.preflight.outputs.mq_skip": "", "needs.preflight.outputs.mq_proof": "",
+			"needs.preflight.outputs.toolchain_hit": "true", "needs.preflight.outputs.runner_docker": "",
+		})
+		if v, err := pushEval(wf.Jobs[opteeJob].If, ctx); err != nil {
+			problem("verdict %s: the job's if: %v", verdict, err)
+		} else if pushTruthy(v) != selected {
+			problem("verdict %s: the job's if: is %t, want %t", verdict, pushTruthy(v), selected)
+		}
+
+		env := []string{"PATH=" + os.Getenv("PATH")}
+		for _, step := range wf.Jobs[gateJob].Steps {
+			if !strings.Contains(step.Run, opteeGateLine) {
+				continue
+			}
+			for k, v := range step.Env {
+				r, err := pushEval(v, ctx)
+				if err != nil {
+					problem("verdict %s: CI Gate's %s: %v", verdict, k, err)
+				}
+				env = append(env, k+"="+pushString(r))
+			}
+		}
+		cmd := exec.Command("bash", "-e", "-c", script) // #nosec G204 -- the repository's own workflow step
+		cmd.Env = env
+		if out, err := cmd.CombinedOutput(); (err != nil) != selected {
+			problem("verdict %s: the gate gave %v for the skipped job, want a failure: %t\n%s", verdict, err, selected, out)
+		}
+	}
+	return problems
+}
+
+func TestPKCS11OPTEE_PreflightsAnswerReachesJobAndGate(t *testing.T) {
+	ci := readCIText(t)
+	docs := newOPTEEPush(t, "docs/a.md")
+	for _, p := range opteePublishedProblems(t, ci, docs, false) {
+		t.Errorf("a documentation-only push: %s", p)
+	}
+	for _, p := range opteePublishedProblems(t, ci, newOPTEEPush(t, "pkg/a.go"), true) {
+		t.Errorf("a push with code: %s", p)
+	}
+
+	for _, tc := range []struct{ name, old, new string }{
+		{"the step writes another name", `echo "pkcs11_optee=$pkcs11_optee"`, `echo "optee=$pkcs11_optee"`},
+		{"preflight publishes another name", "      pkcs11_optee: ${{", "      optee: ${{"},
+		{"preflight publishes another output", "steps.diff.outputs.pkcs11_optee", "steps.diff.outputs.optee"},
+		{"the gate reads another name", "OPTEE_SEL: ${{ needs.preflight.outputs.pkcs11_optee", "OPTEE_SEL: ${{ needs.preflight.outputs.optee"},
+		{"the job reads another name", "draft && needs.preflight.outputs.pkcs11_optee", "draft && needs.preflight.outputs.optee"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if n := strings.Count(ci, tc.old); n != 1 {
+				t.Fatalf("ci.yml has %q %d times, want once", tc.old, n)
+			}
+			if len(opteePublishedProblems(t, strings.Replace(ci, tc.old, tc.new, 1), docs, false)) == 0 {
+				t.Error("no problem reported")
 			}
 		})
 	}

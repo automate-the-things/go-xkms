@@ -887,7 +887,8 @@ jobs:
   # workflow's last 20 successful runs whose head commit has this commit's tree
   # and whose Integration job succeeded (a ci:full PR run, a dispatch on main,
   # an earlier main run); the guard records its id as `proof`, every bigdisk
-  # job skips and CI Gate reads the skips as passed. A proof it cannot read
+  # job skips and CI Gate reads the skips as passed (go-xkms: but a selected
+  # pkcs11-optee, which runs). A proof it cannot read
   # leaves `run`: the full tier runs. A schedule run never gets `proven`,
   # because its security stages read fresh vulnerability databases.
   # Architecture gate (v1.20, Company Agent m270 item 9; go-xkms arch-gates).
@@ -6715,10 +6716,12 @@ jobs:
   # request's run proved the change and the push to main repeats it. The script
   # decides all of that, the documentation-only push too, so the if: reads no
   # docs_push and CI Gate accepts such a skip only on the script's `false`.
+  # It runs on the verdict `proven` too: the run that proved the tree may have
+  # skipped this job. It needs nothing from another job but preflight's answer.
   pkcs11-optee:
     name: PKCS#11 on OP-TEE (emulated Armv8-A)
     runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'bigdisk' }}   # hosted: apt-get installs the arm64 toolchain, and the image needs Docker and about 40 GB
-    if: ${{ needs.preflight.outputs.verdict == 'run' && !github.event.pull_request.draft && needs.preflight.outputs.pkcs11_optee != 'false' }}
+    if: ${{ (needs.preflight.outputs.verdict == 'run' || needs.preflight.outputs.verdict == 'proven') && !github.event.pull_request.draft && needs.preflight.outputs.pkcs11_optee != 'false' }}
     needs: [preflight]
     permissions:
       contents: read
@@ -7029,9 +7032,9 @@ jobs:
                   echo "SKIP $1 (docs-only push to main: only the docs checks run)"
                 elif [ "$3" = once ] && once_skip_ok; then
                   echo "SKIP $1 (the image came from the registry, or this run's jobs build it on their pool hosts)"
-                elif [ "${SCHEDULE_GUARD}" = proven ] && [ -n "${PROOF}" ] && [ "$3" != nightly ]; then
+                elif [ "${SCHEDULE_GUARD}" = proven ] && [ -n "${PROOF}" ] && [[ ! "$3" =~ ^(nightly|paths)$ ]]; then   # paths: go-xkms, the proving run may have skipped it
                   echo "SKIP $1 (tree proven by run ${PROOF})"
-                elif mqproven "$1"; then
+                elif [ "$3" != paths ] && mqproven "$1"; then
                   echo "SKIP $1 (tree tested by pull_request run ${MQ_PROOF})"
                 elif [ "$3" = diff ] && [ "${DIFF_EVENT}" != true ]; then
                   echo "SKIP $1 (pull_request and merge_group only)"
