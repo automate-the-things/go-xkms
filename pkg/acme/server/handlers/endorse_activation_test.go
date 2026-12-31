@@ -262,9 +262,8 @@ func mustJSON(t *testing.T, v interface{}) []byte {
 	return b
 }
 
-// racingCA holds its first completion (the request that read the challenge
-// pending but loses the activation) until release closes, then reports the
-// activation consumed; the second completion succeeds at once.
+// racingCA holds its first completion, the one of the answer that claimed the
+// challenge, until release closes. A second completion would succeed at once.
 type racingCA struct {
 	*activatingCA
 	calls   int
@@ -280,7 +279,6 @@ func (r *racingCA) CompleteEKActivation(ctx context.Context, challengeID string,
 	if first {
 		close(r.entered)
 		<-r.release
-		return "", ca.ErrTCGEnrollmentNotFound
 	}
 	return r.activatingCA.CompleteEKActivation(ctx, challengeID, secret, tenantID)
 }
@@ -332,8 +330,8 @@ func TestChallengeHandler_Endorse01_OneLiveActivationPerChallenge(t *testing.T) 
 	assert.Equal(t, 1, setup.service.ca.(*activatingCA).began)
 }
 
-// Finding 2 of the #3613 review: a completion that loses the activation to a
-// concurrent one writes nothing, so it cannot overwrite the winner's valid
+// Finding 2 of the #3613 review: a completion that comes while another holds
+// the challenge writes nothing, so it cannot overwrite the winner's valid
 // authorization and ready order.
 func TestChallengeHandler_Endorse01_ConcurrentCompletionKeepsTheWinner(t *testing.T) {
 	setup := newEndorseChallengeSetup(t, hashOf)
@@ -342,23 +340,24 @@ func TestChallengeHandler_Endorse01_ConcurrentCompletionKeepsTheWinner(t *testin
 	resp, _ := setup.post(t, beginPayload())
 	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
 
-	loser := make(chan *httptest.ResponseRecorder)
+	winner := make(chan *httptest.ResponseRecorder)
+	url := fmt.Sprintf("%s/acme/challenge/%d", setup.service.baseRESTURI, setup.authz.Challenges[0].ID)
+	req := createJWSRequest(t, setup.service, setup.key, url, completePayload(testActivationSecret), true, setup.account.ID)
 	go func() {
-		url := fmt.Sprintf("%s/acme/challenge/%d", setup.service.baseRESTURI, setup.authz.Challenges[0].ID)
-		req := createJWSRequest(t, setup.service, setup.key, url, completePayload(testActivationSecret), true, setup.account.ID)
 		rec := httptest.NewRecorder()
 		setup.service.ChallengeHandler(rec, req)
-		loser <- rec
+		winner <- rec
 	}()
 	<-racing.entered
 
-	resp, won := setup.post(t, completePayload(testActivationSecret))
-	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
-	require.Equal(t, common.StatusValid, won.Status)
+	lost, held := setup.post(t, completePayload(testActivationSecret))
+	assert.Equal(t, http.StatusOK, lost.Code, lost.Body.String())
+	assert.Equal(t, common.StatusProcessing, held.Status, "the second completion decides nothing")
 
 	close(racing.release)
-	lost := <-loser
-	assert.Equal(t, http.StatusOK, lost.Code, lost.Body.String())
+	won := <-winner
+	require.Equal(t, http.StatusOK, won.Code, won.Body.String())
+	assert.Equal(t, 1, racing.calls, "only the claiming completion reaches the CA")
 
 	_, final := setup.post(t, nil)
 	assert.Equal(t, common.StatusValid, final.Status)
