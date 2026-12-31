@@ -148,9 +148,8 @@ func TestXKMSService_AttestationVerifier_TenantIsolation(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, result.Verified, "another tenant's baseline must not verify")
 
-	// A caller without an identity is the system tenant, which sees none of
-	// acme's records either.
-	listed, err = f.svc.ListAttestationReferenceValues(context.Background())
+	// A system identity sees none of acme's records either.
+	listed, err = f.svc.ListAttestationReferenceValues(systemCtx())
 	require.NoError(t, err)
 	assert.Empty(t, listed.ReferenceValues)
 }

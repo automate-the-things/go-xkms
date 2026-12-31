@@ -14,7 +14,6 @@
 package mcp
 
 import (
-	"context"
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/json"
@@ -68,7 +67,7 @@ func callCryptoUtil[R any](f *cryptoUtilFixture, method string, params any) R {
 // seal encrypts plaintext under keyID through the service.
 func (f *cryptoUtilFixture) seal(keyID, plaintext, aad string) *transport.EncryptResponse {
 	f.t.Helper()
-	sealed, err := f.svc.Encrypt(context.Background(), &transport.EncryptRequest{
+	sealed, err := f.svc.Encrypt(systemCallerCtx(), &transport.EncryptRequest{
 		Backend: "software", KeyID: keyID, Plaintext: []byte(plaintext), AdditionalData: []byte(aad),
 	})
 	require.NoError(f.t, err)
@@ -79,7 +78,7 @@ func (f *cryptoUtilFixture) seal(keyID, plaintext, aad string) *transport.Encryp
 func (f *cryptoUtilFixture) open(keyID string, sealed *transport.EncryptResponse, aad string) []byte {
 	f.t.Helper()
 	require.NotNil(f.t, sealed)
-	opened, err := f.svc.Decrypt(context.Background(), &transport.DecryptRequest{
+	opened, err := f.svc.Decrypt(systemCallerCtx(), &transport.DecryptRequest{
 		Backend: "software", KeyID: keyID, Ciphertext: sealed.Ciphertext, Nonce: sealed.Nonce,
 		Tag: sealed.Tag, GCMNonceMode: sealed.GCMNonceMode, AdditionalData: []byte(aad),
 	})
@@ -176,7 +175,7 @@ func TestCryptoUtilTools_GenerateWrappedDataKey(t *testing.T) {
 func TestCryptoUtilTools_GenerateHMAC(t *testing.T) {
 	f := newCryptoUtilFixture(t)
 	req := transport.GenerateHMACRequest{Backend: "software", KeyID: "aead", Data: []byte("message"), Hash: "SHA-512"}
-	want, err := f.svc.GenerateHMAC(context.Background(), &req)
+	want, err := f.svc.GenerateHMAC(systemCallerCtx(), &req)
 	require.NoError(t, err)
 
 	resp := callCryptoUtil[transport.GenerateHMACResponse](f, "xkms.generateHMAC", req)
@@ -190,7 +189,7 @@ func TestCryptoUtilTools_GenerateHMAC(t *testing.T) {
 // other data as invalid rather than as an error.
 func TestCryptoUtilTools_VerifyHMAC(t *testing.T) {
 	f := newCryptoUtilFixture(t)
-	mac, err := f.svc.GenerateHMAC(context.Background(), &transport.GenerateHMACRequest{Backend: "software", KeyID: "aead", Data: []byte("message")})
+	mac, err := f.svc.GenerateHMAC(systemCallerCtx(), &transport.GenerateHMACRequest{Backend: "software", KeyID: "aead", Data: []byte("message")})
 	require.NoError(t, err)
 
 	req := transport.VerifyHMACRequest{Backend: "software", KeyID: "aead", Data: []byte("message"), MAC: mac.MAC}
@@ -208,12 +207,12 @@ func TestCryptoUtilTools_VerifyHMAC(t *testing.T) {
 // names version 2.
 func TestCryptoUtilTools_VerifyHMAC_KeyVersion(t *testing.T) {
 	f := newCryptoUtilFixture(t)
-	mac, err := f.svc.GenerateHMAC(context.Background(), &transport.GenerateHMACRequest{Backend: "software", KeyID: "aead", Data: []byte("message")})
+	mac, err := f.svc.GenerateHMAC(systemCallerCtx(), &transport.GenerateHMACRequest{Backend: "software", KeyID: "aead", Data: []byte("message")})
 	require.NoError(t, err)
 	require.Equal(t, uint32(1), mac.KeyVersion)
 	_, err = invokeAs(t, f.server, "", "xkms.rotateKey", RotateKeyParams{KeyID: "aead", Backend: "software"})
 	require.NoError(t, err)
-	rotated, err := f.svc.GenerateHMAC(context.Background(), &transport.GenerateHMACRequest{Backend: "software", KeyID: "aead", Data: []byte("message")})
+	rotated, err := f.svc.GenerateHMAC(systemCallerCtx(), &transport.GenerateHMACRequest{Backend: "software", KeyID: "aead", Data: []byte("message")})
 	require.NoError(t, err)
 	require.Equal(t, uint32(2), rotated.KeyVersion)
 

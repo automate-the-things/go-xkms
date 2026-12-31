@@ -62,7 +62,7 @@ func TestDeleteTenant_CommittedDeleteWithCleanupErrorReleases(t *testing.T) {
 	svc.SetTenantRecords(records)
 	svc.SetTenantService(&cleanupFailingDeleteTenants{fakeTenantServicer: &fakeTenantServicer{}, err: failure})
 
-	require.ErrorIs(t, svc.DeleteTenant(context.Background(), "acme"), failure)
+	require.ErrorIs(t, svc.DeleteTenant(systemCtx(), "acme"), failure)
 	assert.True(t, records.released, "a committed delete did not release the tenant's data")
 	assert.True(t, records.recordDeleted, "a committed delete kept the tenant record")
 }

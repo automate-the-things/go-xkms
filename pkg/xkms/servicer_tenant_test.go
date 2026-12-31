@@ -14,7 +14,6 @@
 package xkms
 
 import (
-	"context"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
@@ -29,19 +28,19 @@ import (
 
 func TestCreateTenant_NilRequest(t *testing.T) {
 	svc := &XKMSService{}
-	_, err := svc.CreateTenant(context.Background(), nil)
+	_, err := svc.CreateTenant(systemCtx(), nil)
 	assert.ErrorIs(t, err, ErrNilRequest)
 }
 
 func TestCreateTenant_EmptyID(t *testing.T) {
 	svc := &XKMSService{}
-	_, err := svc.CreateTenant(context.Background(), &transport.CreateTenantRequest{AdminUsername: testutil.FirstBootTenantAdmin, AdminCertPEM: testutil.FirstAdminCertPEM(), Name: "Acme"})
+	_, err := svc.CreateTenant(systemCtx(), &transport.CreateTenantRequest{AdminUsername: testutil.FirstBootTenantAdmin, AdminCertPEM: testutil.FirstAdminCertPEM(), Name: "Acme"})
 	assert.ErrorIs(t, err, ErrTenantIDRequired)
 }
 
 func TestCreateTenant_EmptyName(t *testing.T) {
 	svc := &XKMSService{}
-	_, err := svc.CreateTenant(context.Background(), &transport.CreateTenantRequest{AdminUsername: testutil.FirstBootTenantAdmin, AdminCertPEM: testutil.FirstAdminCertPEM(), ID: "acme"})
+	_, err := svc.CreateTenant(systemCtx(), &transport.CreateTenantRequest{AdminUsername: testutil.FirstBootTenantAdmin, AdminCertPEM: testutil.FirstAdminCertPEM(), ID: "acme"})
 	assert.ErrorIs(t, err, ErrTenantNameRequired)
 }
 
@@ -50,25 +49,25 @@ func TestCreateTenant_EmptyName(t *testing.T) {
 // instead of falling back to direct barrier-registry operations.
 func TestCreateTenant_RequiresTenantService(t *testing.T) {
 	svc := &XKMSService{}
-	_, err := svc.CreateTenant(context.Background(), &transport.CreateTenantRequest{AdminUsername: testutil.FirstBootTenantAdmin, AdminCertPEM: testutil.FirstAdminCertPEM(), ID: "acme", Name: "Acme"})
+	_, err := svc.CreateTenant(systemCtx(), &transport.CreateTenantRequest{AdminUsername: testutil.FirstBootTenantAdmin, AdminCertPEM: testutil.FirstAdminCertPEM(), ID: "acme", Name: "Acme"})
 	assert.ErrorIs(t, err, ErrTenantServiceNotConfigured)
 }
 
 func TestGetTenant_EmptyID(t *testing.T) {
 	svc := &XKMSService{}
-	_, err := svc.GetTenant(context.Background(), "")
+	_, err := svc.GetTenant(systemCtx(), "")
 	assert.ErrorIs(t, err, ErrTenantIDRequired)
 }
 
 func TestGetTenant_RequiresTenantService(t *testing.T) {
 	svc := &XKMSService{}
-	_, err := svc.GetTenant(context.Background(), "acme")
+	_, err := svc.GetTenant(systemCtx(), "acme")
 	assert.ErrorIs(t, err, ErrTenantServiceNotConfigured)
 }
 
 func TestListTenants_RequiresTenantService(t *testing.T) {
 	svc := &XKMSService{}
-	_, err := svc.ListTenants(context.Background())
+	_, err := svc.ListTenants(systemCtx())
 	assert.ErrorIs(t, err, ErrTenantServiceNotConfigured)
 }
 
@@ -82,7 +81,7 @@ func TestListTenantDetails_UnknownStatusRefused(t *testing.T) {
 	svc := &XKMSService{}
 	for _, status := range []string{"deleted", "bogus", "Active"} {
 		t.Run(status, func(t *testing.T) {
-			details, err := svc.ListTenantDetails(context.Background(), status)
+			details, err := svc.ListTenantDetails(systemCtx(), status)
 			assert.Nil(t, details)
 			assert.ErrorIs(t, err, ErrTenantStatusInvalid)
 			var invalid *TenantInvalidStatusError
@@ -92,24 +91,24 @@ func TestListTenantDetails_UnknownStatusRefused(t *testing.T) {
 		})
 	}
 
-	_, err := svc.ListTenantDetails(context.Background(), "")
+	_, err := svc.ListTenantDetails(systemCtx(), "")
 	assert.ErrorIs(t, err, ErrTenantServiceNotConfigured)
 }
 
 func TestDeleteTenant_EmptyID(t *testing.T) {
 	svc := &XKMSService{}
-	err := svc.DeleteTenant(context.Background(), "")
+	err := svc.DeleteTenant(systemCtx(), "")
 	assert.ErrorIs(t, err, ErrTenantIDRequired)
 }
 
 func TestDeleteTenant_RequiresTenantService(t *testing.T) {
 	svc := &XKMSService{}
-	err := svc.DeleteTenant(context.Background(), "acme")
+	err := svc.DeleteTenant(systemCtx(), "acme")
 	assert.ErrorIs(t, err, ErrTenantServiceNotConfigured)
 }
 
 func TestUpdateTenantQuotas_RequiresTenantService(t *testing.T) {
 	svc := &XKMSService{}
-	_, err := svc.UpdateTenantQuotas(context.Background(), &transport.UpdateTenantQuotasRequest{TenantID: "acme"})
+	_, err := svc.UpdateTenantQuotas(systemCtx(), &transport.UpdateTenantQuotasRequest{TenantID: "acme"})
 	assert.ErrorIs(t, err, ErrTenantServiceNotConfigured)
 }

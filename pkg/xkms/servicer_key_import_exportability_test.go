@@ -4,7 +4,6 @@
 package xkms
 
 import (
-	"context"
 	"errors"
 	"testing"
 
@@ -70,7 +69,7 @@ func TestBuildImportKeyAttributes_Exportability(t *testing.T) {
 // exportability choice.
 func importSymmetricThroughCeremony(t *testing.T, svc *XKMSService, keyID string, exportable *bool, sensitive bool) []byte {
 	t.Helper()
-	ctx := context.Background()
+	ctx := systemCtx()
 	material := make([]byte, 32)
 	for i := range material {
 		material[i] = byte(i)
@@ -115,7 +114,7 @@ func importSymmetricThroughCeremony(t *testing.T, svc *XKMSService, keyID string
 // used to recover every imported symmetric key is refused.
 func TestImportKey_NonExportableSymmetricRefusesMaterialExport(t *testing.T) {
 	svc := setupDeriveService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	importSymmetricThroughCeremony(t, svc, "non-exportable", boolPtr(false), false)
 	_, err := svc.ExportKeyMaterial(ctx, &transport.ExportKeyMaterialRequest{Backend: "software", KeyID: "non-exportable"})
@@ -136,7 +135,7 @@ func TestImportKey_NonExportableSymmetricRefusesMaterialExport(t *testing.T) {
 func TestImportKey_SensitiveSymmetricRefusesMaterialExport(t *testing.T) {
 	svc := setupDeriveService(t)
 	importSymmetricThroughCeremony(t, svc, "sensitive", nil, true)
-	_, err := svc.ExportKeyMaterial(context.Background(), &transport.ExportKeyMaterialRequest{Backend: "software", KeyID: "sensitive"})
+	_, err := svc.ExportKeyMaterial(systemCtx(), &transport.ExportKeyMaterialRequest{Backend: "software", KeyID: "sensitive"})
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrKeySensitive), "got %v", err)
 }

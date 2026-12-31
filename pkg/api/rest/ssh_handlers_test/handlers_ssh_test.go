@@ -34,12 +34,14 @@ import (
 	gossh "golang.org/x/crypto/ssh"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/rest"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	sdkssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 )
 
 // newSSHTestServer constructs an httptest.Server fronted by the real
-// SSH handlers backed by an in-memory DAO factory.
+// SSH handlers backed by an in-memory DAO factory. Every request it
+// serves carries an identity.
 func newSSHTestServer(t *testing.T) (*httptest.Server, sdkssh.Client, func()) {
 	t.Helper()
 	stores, err := sdkssh.NewStores(testutil.NewMemoryDAOFactory())
@@ -55,6 +57,12 @@ func newSSHTestServer(t *testing.T) (*httptest.Server, sdkssh.Client, func()) {
 		t.Fatalf("NewSSHHandlers: %v", err)
 	}
 	r := chi.NewRouter()
+	r.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			caller := &auth.Identity{Subject: "alice", TenantID: "tenant-a"}
+			next.ServeHTTP(w, req.WithContext(auth.WithIdentity(req.Context(), caller)))
+		})
+	})
 	handlers.Register(r)
 	srv := httptest.NewServer(r)
 	cleanup := func() {

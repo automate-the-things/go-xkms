@@ -25,6 +25,7 @@ import (
 	gossh "golang.org/x/crypto/ssh"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/rest/secureio"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	pkgauthorized "github.com/jeremyhahn/go-xkms/pkg/ssh/authorized"
 	pkgkeys "github.com/jeremyhahn/go-xkms/pkg/ssh/keys"
 	pkgknownhosts "github.com/jeremyhahn/go-xkms/pkg/ssh/known_hosts"
@@ -166,6 +167,9 @@ func (h *SSHHandlers) handleImport(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *SSHHandlers) handleListKeys(w http.ResponseWriter, r *http.Request) {
+	if refuseListWithoutIdentity(w, r) {
+		return
+	}
 	list, err := h.client.Keys().List(r.Context(), sdkssh.ListKeysRequest{
 		Scope: r.URL.Query().Get("scope"),
 		Owner: r.URL.Query().Get("owner"),
@@ -301,6 +305,9 @@ func (h *SSHHandlers) handleAddKnownHost(w http.ResponseWriter, r *http.Request)
 }
 
 func (h *SSHHandlers) handleListKnownHosts(w http.ResponseWriter, r *http.Request) {
+	if refuseListWithoutIdentity(w, r) {
+		return
+	}
 	list, err := h.client.KnownHosts().List(r.Context(), sdkssh.ListKnownHostsRequest{
 		Scope: r.URL.Query().Get("scope"),
 		Owner: r.URL.Query().Get("owner"),
@@ -373,6 +380,9 @@ func (h *SSHHandlers) handleAddAuthorized(w http.ResponseWriter, r *http.Request
 }
 
 func (h *SSHHandlers) handleListAuthorized(w http.ResponseWriter, r *http.Request) {
+	if refuseListWithoutIdentity(w, r) {
+		return
+	}
 	list, err := h.client.AuthorizedKeys().List(r.Context(), sdkssh.ListAuthorizedKeysRequest{
 		Scope: r.URL.Query().Get("scope"),
 		Owner: r.URL.Query().Get("owner"),
@@ -588,11 +598,26 @@ func (e *SSHBadBodyError) Error() string {
 // Unwrap returns the underlying decode failure.
 func (e *SSHBadBodyError) Unwrap() error { return e.Err }
 
+// refuseListWithoutIdentity answers 401 to a list call that carries no
+// identity, before the client is called, and reports whether it did. The
+// tenant-aware client serves such a caller an empty list, which must not read
+// as "this caller owns nothing".
+func refuseListWithoutIdentity(w http.ResponseWriter, r *http.Request) bool {
+	if auth.GetIdentity(r.Context()) != nil {
+		return false
+	}
+	writeSSHError(w, auth.ErrUnauthenticated)
+	return true
+}
+
 // writeSSHError serializes err to the SSH error envelope and routes
 // through the shared SDK status-code table. The envelope's error text is
 // scrubbed by clientErrorText exactly as writeError scrubs its own: an
 // internal status carries ErrInternalError and err is logged server-side.
 func writeSSHError(w http.ResponseWriter, err error) {
+	if writeUnauthenticated(w, err) {
+		return
+	}
 	if redirectNotLeader(w, err) {
 		return
 	}

@@ -14,7 +14,6 @@
 package grpc
 
 import (
-	"context"
 	"testing"
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
@@ -39,7 +38,7 @@ func newPKCS11StateGRPCService(t *testing.T) (*Service, *xkms.XKMSService) {
 
 func TestServicePKCS11StateCAD_ReleasesOnlyTheObservedValue(t *testing.T) {
 	svc, xkmsSvc := newPKCS11StateGRPCService(t)
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	_, err := xkmsSvc.PKCS11StatePut(ctx, &transport.PKCS11StatePutRequest{
 		Token: "tok0", Key: "pkcs11/markers/claim", Value: []byte("holder-A"),
 	})
@@ -60,7 +59,7 @@ func TestServicePKCS11StateCAD_ReleasesOnlyTheObservedValue(t *testing.T) {
 
 func TestServicePKCS11StateCAD_RejectsBadInput(t *testing.T) {
 	svc, _ := newPKCS11StateGRPCService(t)
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	_, err := svc.PKCS11StateCAD(ctx, nil)
 	assert.Equal(t, codes.InvalidArgument, status.Code(err))

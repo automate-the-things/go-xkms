@@ -233,6 +233,125 @@ func TestSSHREST_CrossOwnerListsHideForeignAssets(t *testing.T) {
 	}
 }
 
+// TestSSHREST_ListsRefuseACallWithoutIdentity proves each listing answers a
+// call with no identity 401, whether or not assets exist, and still answers a
+// caller who owns nothing with an empty list (go-xkms#2664).
+func TestSSHREST_ListsRefuseACallWithoutIdentity(t *testing.T) {
+	seeded := newSSHTenancyClient(t)
+	seedSSHOwners(t, seeded)
+	routers := map[string]http.Handler{
+		"empty":  sshRESTRouter(t, newSSHTenancyClient(t)),
+		"seeded": sshRESTRouter(t, seeded),
+	}
+	for store, router := range routers {
+		for _, path := range []string{
+			"/xkms/v1/ssh/keys",
+			"/xkms/v1/ssh/keys?scope=tenant&owner=" + sshTenantB,
+			"/xkms/v1/ssh/known-hosts",
+			"/xkms/v1/ssh/known-hosts?scope=tenant&owner=" + sshTenantB,
+			"/xkms/v1/ssh/authorized-keys",
+			"/xkms/v1/ssh/authorized-keys?scope=tenant&owner=" + sshTenantB,
+		} {
+			t.Run(store+path, func(t *testing.T) {
+				w := httptest.NewRecorder()
+				router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, http.NoBody))
+				assert.Equal(t, http.StatusUnauthorized, w.Code, w.Body.String())
+
+				status, body := sshRESTCall(t, router, sshAliceA, http.MethodGet, path, nil)
+				require.Equal(t, http.StatusOK, status, body)
+				var list struct {
+					Items []json.RawMessage `json:"items"`
+				}
+				require.NoError(t, json.Unmarshal([]byte(body), &list))
+				assert.Empty(t, list.Items)
+			})
+		}
+	}
+}
+
+// sshListCounter is an SSH client whose three list calls are counted and
+// answered with the records, or the error, it is given.
+type sshListCounter struct {
+	sdkssh.Client
+	calls int
+	err   error
+}
+
+func (c *sshListCounter) Keys() sdkssh.KeysClient { return sshCountedKeys{c: c} }
+
+func (c *sshListCounter) KnownHosts() sdkssh.KnownHostsClient { return sshCountedPins{c: c} }
+
+func (c *sshListCounter) AuthorizedKeys() sdkssh.AuthorizedKeysClient {
+	return sshCountedEntries{c: c}
+}
+
+type sshCountedKeys struct {
+	sdkssh.KeysClient
+	c *sshListCounter
+}
+
+func (k sshCountedKeys) List(context.Context, sdkssh.ListKeysRequest) ([]*sdkssh.Key, error) {
+	k.c.calls++
+	return []*sdkssh.Key{{Name: "stored-record"}}, k.c.err
+}
+
+type sshCountedPins struct {
+	sdkssh.KnownHostsClient
+	c *sshListCounter
+}
+
+func (k sshCountedPins) List(context.Context, sdkssh.ListKnownHostsRequest) ([]*sdkssh.Pin, error) {
+	k.c.calls++
+	return []*sdkssh.Pin{{Host: "stored-record"}}, k.c.err
+}
+
+type sshCountedEntries struct {
+	sdkssh.AuthorizedKeysClient
+	c *sshListCounter
+}
+
+func (k sshCountedEntries) List(context.Context, sdkssh.ListAuthorizedKeysRequest) ([]*sdkssh.AuthorizedEntry, error) {
+	k.c.calls++
+	return []*sdkssh.AuthorizedEntry{{Name: "stored-record"}}, k.c.err
+}
+
+// TestSSHREST_ListsCheckIdentityBeforeTheClient proves each listing answers a
+// call with no identity 401 without calling the client, both when the client
+// holds records and when it refuses the scope filter (go-xkms#2664).
+func TestSSHREST_ListsCheckIdentityBeforeTheClient(t *testing.T) {
+	_, scopeErr := newSSHTenancyClient(t).Keys().List(sshAs(sshAliceA), sdkssh.ListKeysRequest{Scope: "no-such-scope"})
+	require.Error(t, scopeErr, "control: the client refuses the scope filter")
+
+	for name, tc := range map[string]struct {
+		query string
+		err   error
+	}{
+		"stored records": {},
+		"refused scope":  {query: "?scope=no-such-scope", err: scopeErr},
+	} {
+		for _, path := range []string{
+			"/xkms/v1/ssh/keys",
+			"/xkms/v1/ssh/known-hosts",
+			"/xkms/v1/ssh/authorized-keys",
+		} {
+			t.Run(name+path, func(t *testing.T) {
+				client := &sshListCounter{err: tc.err}
+				router := sshRESTRouter(t, client)
+
+				w := httptest.NewRecorder()
+				router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path+tc.query, http.NoBody))
+				assert.Equal(t, http.StatusUnauthorized, w.Code, w.Body.String())
+				assert.NotContains(t, w.Body.String(), "stored-record")
+				assert.Zero(t, client.calls, "the client must not be called without an identity")
+
+				status, _ := sshRESTCall(t, router, sshAliceA, http.MethodGet, path+tc.query, nil)
+				assert.NotEqual(t, http.StatusUnauthorized, status)
+				assert.Equal(t, 1, client.calls, "control: a caller with an identity reaches the client")
+			})
+		}
+	}
+}
+
 // TestSSHREST_CrossOwnerWritesRefused proves alice cannot create a key,
 // import a key, authorize a key or pin a host under another owner, that the
 // refusal is the not-found answer, and that nothing lands for that owner.

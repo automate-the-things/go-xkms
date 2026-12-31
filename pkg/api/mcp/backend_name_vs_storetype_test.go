@@ -14,7 +14,6 @@
 package mcp
 
 import (
-	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -95,7 +94,7 @@ func tokenAImportCeremony(t *testing.T, server *Server, backendName, keyID strin
 	})
 	require.NoError(t, err)
 
-	result, err := server.handleGetImportParameters(context.Background(),
+	result, err := server.handleGetImportParameters(systemCallerCtx(),
 		&JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.getImportParameters", Params: paramsJSON, ID: 1})
 	require.NoError(t, err)
 
@@ -133,7 +132,7 @@ func findKeyAttrsInBackend(t *testing.T, server *Server, backendName, keyID stri
 	t.Helper()
 	b, err := server.xkmsService.LookupBackend(backendName)
 	require.NoError(t, err)
-	keys, err := b.ListKeys(context.Background())
+	keys, err := b.ListKeys(systemCallerCtx())
 	require.NoError(t, err)
 	for _, k := range keys {
 		if k.CN == keyID {
@@ -151,7 +150,7 @@ func findKeyAttrsInBackend(t *testing.T, server *Server, backendName, keyID stri
 // StoreUnknown and never a cast of the registry name itself.
 func TestMCPRoundTrip_NonKeywordBackendName(t *testing.T) {
 	server := tokenABackendServer(t)
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	// --- generateKey ---
 	_, err := mcpCall(t, server.handleGenerateKey, "xkms.generateKey", GenerateKeyParams{

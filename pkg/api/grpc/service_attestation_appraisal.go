@@ -54,6 +54,9 @@ func attestationAppraisalCall[R any](ctx context.Context, s *Service, call func(
 // follower is the not-leader redirect, checked before any store failure is
 // redacted; everything else goes through mapAttestationAppraisalError.
 func attestationAppraisalCallError(ctx context.Context, xkmsService *xkms.XKMSService, err error) error {
+	if st := unauthenticatedStatus(err); st != nil {
+		return st
+	}
 	if translated, ok := notLeaderStatus(ctx, xkmsService, err); ok {
 		return translated
 	}
@@ -63,6 +66,9 @@ func attestationAppraisalCallError(ctx context.Context, xkmsService *xkms.XKMSSe
 // mapAttestationAppraisalError converts an appraisal error into a gRPC
 // status error. Anything the table does not classify is an internal fault.
 func mapAttestationAppraisalError(err error) error {
+	if st := unauthenticatedStatus(err); st != nil {
+		return st
+	}
 	shown, withheld := apierrors.AttestationAppraisalClientError(err)
 	if withheld {
 		slog.Error("attestation appraisal error withheld from the client", slog.Any("error", err))

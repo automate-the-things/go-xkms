@@ -56,14 +56,22 @@ func newTPMPolicyRESTFixture(t *testing.T, opts ...tpmpolicytest.Option) *tpmPol
 // policy route of the route table.
 func (f *tpmPolicyRESTFixture) serve(tenant, method, path, body string) *httptest.ResponseRecorder {
 	f.t.Helper()
+	return f.serveAs(&auth.Identity{Subject: "admin@" + tenant, TenantID: tenant, Roles: []string{"admin"}}, method, path, body)
+}
+
+// serveAs is serve for a given caller; a nil identity sends the request
+// with no caller bound.
+func (f *tpmPolicyRESTFixture) serveAs(identity *auth.Identity, method, path, body string) *httptest.ResponseRecorder {
+	f.t.Helper()
 	server := &Server{tpmPolicyHandlers: NewTPMPolicyHandlers(f.svc)}
 	r := chi.NewRouter()
-	identity := &auth.Identity{Subject: "admin@" + tenant, TenantID: tenant, Roles: []string{"admin"}}
-	r.Use(func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			next.ServeHTTP(w, req.WithContext(auth.WithIdentity(req.Context(), identity)))
+	if identity != nil {
+		r.Use(func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				next.ServeHTTP(w, req.WithContext(auth.WithIdentity(req.Context(), identity)))
+			})
 		})
-	})
+	}
 	for _, spec := range Routes() {
 		if spec.Resource == auth.ResourceTPMPolicy || strings.Contains(spec.Pattern, "/tpm") {
 			r.Method(spec.Method, spec.Pattern, spec.Handler(server))
@@ -187,6 +195,16 @@ func TestTPMPolicyREST_ModeNoneRefusesASignedUpdate(t *testing.T) {
 			assert.Contains(t, w.Body.String(), tpmpolicy.ErrTPMModeNone.Error())
 			assert.NotContains(t, w.Body.String(), tpmpolicy.ErrNoReferenceSigner.Error())
 		})
+	}
+}
+
+// TestTPMPolicyREST_NoIdentityIs401 proves a request with no caller bound
+// is answered 401 by the policy routes, not served in any tenant.
+func TestTPMPolicyREST_NoIdentityIs401(t *testing.T) {
+	f := newTPMPolicyRESTFixture(t)
+	for _, path := range []string{"/api/v1/tpm/policies", "/api/v1/keys/signer/tpm-policy", "/api/v1/tpm/policies/platform/objects"} {
+		w := f.serveAs(nil, http.MethodGet, path, "")
+		assert.Equal(t, http.StatusUnauthorized, w.Code, "%s: %s", path, w.Body.String())
 	}
 }
 

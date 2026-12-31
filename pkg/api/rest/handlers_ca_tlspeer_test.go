@@ -81,7 +81,7 @@ func TestSignCSR_TLSPeerIssuesBothUsages(t *testing.T) {
 	})
 	require.NoError(t, err)
 	recorder := httptest.NewRecorder()
-	handlers.HandleSignCSR(recorder, httptest.NewRequest(http.MethodPost, "/api/v1/ca/sign-csr", bytes.NewReader(body)))
+	handlers.HandleSignCSR(recorder, systemCallerRequest(http.MethodPost, "/api/v1/ca/sign-csr", bytes.NewReader(body)))
 	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
 
 	var resp transport.SignCSRResponse

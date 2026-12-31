@@ -55,7 +55,7 @@ var wireExpectationForClass = map[apierrors.Class]wireExpectation{
 	apierrors.ClassFailedPrecondition: {"failed precondition", ErrCodeInternalError},
 	apierrors.ClassUnavailable:        {"unavailable", ErrCodeServiceUnavailable},
 	apierrors.ClassUnimplemented:      {"unimplemented", ErrCodeMethodNotFound},
-	apierrors.ClassUnauthenticated:    {"unauthenticated", ErrCodeInvalidParams},
+	apierrors.ClassUnauthenticated:    {"unauthenticated", ErrCodeUnauthorized},
 	apierrors.ClassDataLoss:           {"data loss", ErrCodeInternalError},
 	apierrors.ClassDeadlineExceeded:   {"deadline exceeded", ErrCodeInternalError},
 	apierrors.ClassResourceExhausted:  {"resource exhausted", ErrCodeInternalError},

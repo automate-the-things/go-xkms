@@ -21,6 +21,7 @@ import (
 	"strconv"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -200,6 +201,18 @@ func clientErrorText(w http.ResponseWriter, err error, statusCode int) string {
 	return ErrInternalError.Error()
 }
 
+// writeUnauthenticated is the one place this transport answers a call the
+// service refused for carrying no caller identity: 401 Authentication
+// required, whichever group's writer sees it. It reports whether it wrote the
+// response; any other error is left to the group's writer.
+func writeUnauthenticated(w http.ResponseWriter, err error) bool {
+	if !errors.Is(err, auth.ErrUnauthenticated) {
+		return false
+	}
+	writeErrorWithMessage(w, ErrUnauthorized, "Authentication required", http.StatusUnauthorized)
+	return true
+}
+
 // mapErrorToStatusCode maps errors to HTTP status codes.
 func mapErrorToStatusCode(err error) int {
 	// Tenant entitlement / barrier-mode / quota denials propagated from the
@@ -211,6 +224,9 @@ func mapErrorToStatusCode(err error) int {
 		// Plan does not entitle the requested isolation mode / barrier mode /
 		// feature.
 		return http.StatusForbidden
+	case errors.Is(err, auth.ErrUnauthenticated):
+		// A service refuses a context with no identity (go-xkms#2664).
+		return http.StatusUnauthorized
 	case errors.Is(err, qrdbsdk.ErrTenantMissing):
 		// go-qrdb's TenantService reports an unknown tenant with its own
 		// sentinel (pkg/tenant.ErrTenantNotFound), distinct from the seal
@@ -270,6 +286,9 @@ func mapErrorToStatusCode(err error) int {
 // and writes the error response. A clustered not-leader condition is a 421
 // naming the leader, as for every writeError caller.
 func handleError(w http.ResponseWriter, err error) {
+	if writeUnauthenticated(w, err) {
+		return
+	}
 	statusCode := mapErrorToStatusCode(err)
 	writeError(w, err, statusCode)
 }

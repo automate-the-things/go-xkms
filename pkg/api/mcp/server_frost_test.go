@@ -16,7 +16,6 @@
 package mcp
 
 import (
-	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -28,7 +27,9 @@ import (
 // TestServer_HandleRequest_FrostMethodMissingParams pins the frost-tagged
 // counterpart of TestServer_HandleRequest_FrostMethodWithError: with FROST
 // compiled in, a frost.* call without params fails param decoding and
-// reports invalid params (-32602), like every other MCP handler (#774).
+// reports invalid params (-32602), like every other MCP handler (#774). The
+// call carries an identity: one with none is refused with -32002 before its
+// params are read.
 func TestServer_HandleRequest_FrostMethodMissingParams(t *testing.T) {
 	svc := setupTestXKMS(t)
 	defer cleanupXKMS()
@@ -42,7 +43,7 @@ func TestServer_HandleRequest_FrostMethodMissingParams(t *testing.T) {
 		ID:      1,
 	}
 
-	resp := invokeRequest(server, context.Background(), req)
+	resp := invokeRequest(server, systemCallerCtx(), req)
 	require.NotNil(t, resp)
 	require.NotNil(t, resp.Error)
 	assert.Equal(t, ErrCodeInvalidParams, resp.Error.Code)

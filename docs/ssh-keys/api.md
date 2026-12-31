@@ -41,7 +41,8 @@ service every transport is wired with (`pkg/ssh/tenancy`, built by
 
 Every caller is bound this way, a system-tenant caller included — there is
 no platform reach (go-xkms#1406). A request with no identity owns nothing and is refused the same way
-(the refusal's `Cause` is a `*scope.UnauthenticatedError`). A request for an asset the
+(the refusal's `Cause` is a `*scope.UnauthenticatedError`), except that the
+REST listings answer it `401` before anything is read. A request for an asset the
 caller does not own answers exactly as a missing asset does — REST `404`,
 gRPC `NotFound`, MCP `JSONRPCCodeNotFound`, with the genuine-miss body
 (`pkg/ssh/tenancy/errors.go:44-75`). That includes writes: a `generate`,

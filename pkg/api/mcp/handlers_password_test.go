@@ -434,22 +434,18 @@ func TestHandlePasswordDelete(t *testing.T) {
 	requireCode(t, s.remove(t, alice, ""), ErrCodeInvalidParams)
 }
 
-// A request without an identity is served by the unscoped system store,
-// which no tenant user sees.
-func TestPasswordHandlers_NoIdentityUsesSystemStore(t *testing.T) {
+// A request without an identity is refused before any store is chosen.
+func TestPasswordHandlers_NoIdentityIsUnauthorized(t *testing.T) {
 	t.Parallel()
 	s := newPasswordServer(t)
-	id := s.add(t, context.Background(), "internal", false)
 
-	got, err := s.get(t, context.Background(), id)
-	require.NoError(t, err)
-	assert.Equal(t, "internal", got.Name)
+	for _, method := range []string{"password.add", "password.get", "password.list", "password.update", "password.delete", "password.status"} {
+		_, err := s.InvokeMethod(context.Background(), method, []byte(`{"name":"internal","password":"x","id":"p1"}`))
+		requireCode(t, err, ErrCodeUnauthorized)
+		assert.ErrorIs(t, err, auth.ErrUnauthenticated, method)
+	}
 	assert.Empty(t, s.list(t, pwCtx(pwTenantA, pwUserA), PasswordListParams{}))
 	assert.Empty(t, s.list(t, pwCtx(qrdbsdk.SystemTenantID, "admin"), PasswordListParams{}))
-
-	st := s.status(t, context.Background())
-	assert.True(t, st.Available)
-	assert.Equal(t, 1, st.PasswordCount)
 }
 
 // --- sessions ---
@@ -474,10 +470,10 @@ func TestHandlePasswordLock(t *testing.T) {
 		assert.Equal(t, "Store locked successfully", st.Message)
 	})
 
-	t.Run("no identity has no session", func(t *testing.T) {
-		_, err := s.handlePasswordLock(context.Background(), pwRPC(t, "password.lock", nil))
-		requireCode(t, err, ErrCodeMethodNotFound)
-		assert.ErrorIs(t, err, xkms.ErrOperationNotSupported)
+	t.Run("no identity is unauthorized", func(t *testing.T) {
+		_, err := s.InvokeMethod(context.Background(), "password.lock", nil)
+		requireCode(t, err, ErrCodeUnauthorized)
+		assert.ErrorIs(t, err, auth.ErrUnauthenticated)
 	})
 
 	t.Run("invalid tenant", func(t *testing.T) {
@@ -491,10 +487,10 @@ func TestHandlePasswordUnlock_Errors(t *testing.T) {
 	t.Parallel()
 	s := newPasswordServer(t)
 
-	t.Run("no identity has no session", func(t *testing.T) {
-		_, err := s.handlePasswordUnlock(context.Background(), pwRPC(t, "password.unlock", pwPasskey(pwUserA)))
-		requireCode(t, err, ErrCodeMethodNotFound)
-		assert.ErrorIs(t, err, xkms.ErrOperationNotSupported)
+	t.Run("no identity is unauthorized", func(t *testing.T) {
+		_, err := s.InvokeMethod(context.Background(), "password.unlock", pwRPC(t, "password.unlock", pwPasskey(pwUserA)).Params)
+		requireCode(t, err, ErrCodeUnauthorized)
+		assert.ErrorIs(t, err, auth.ErrUnauthenticated)
 	})
 
 	t.Run("invalid tenant", func(t *testing.T) {
@@ -677,7 +673,7 @@ func TestPasswordIsolation_PerUserSessions(t *testing.T) {
 func TestHandlePasswordGenerate(t *testing.T) {
 	t.Parallel()
 	server := newPasswordServer(t).Server
-	ctx := context.Background()
+	ctx := pwCtx(pwTenantA, pwUserA)
 
 	t.Run("goes through the service layer", func(t *testing.T) {
 		_, err := (&Server{}).handlePasswordGenerate(ctx, pwRPC(t, "password.generate", PasswordGenerateParams{}))

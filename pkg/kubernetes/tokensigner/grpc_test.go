@@ -68,7 +68,11 @@ func newGRPCKeyService(t *testing.T) *grpctransport.Transport {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := grpc.NewServer()
+	// Calls arrive as the platform: the service refuses a call with no
+	// identity (#2664), as xkmsd's auth interceptor never sends one.
+	srv := grpc.NewServer(grpc.UnaryInterceptor(func(_ context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		return handler(systemCallerCtx(), req)
+	}))
 	pb.RegisterKeystoreServiceServer(srv, grpcapi.NewService(nil, nil, svc))
 	go func() { _ = srv.Serve(lis) }()
 	t.Cleanup(srv.Stop)

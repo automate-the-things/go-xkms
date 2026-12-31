@@ -197,7 +197,7 @@ func TestFrostRESTLifecycle_ServerRegisteredBackend(t *testing.T) {
 	importFrostPackageDirect(t, frostBackend2, pkg2)
 
 	// --- Round 1: participant 1 via REST.
-	nonce1Req := withChiURLParam(httptest.NewRequest(http.MethodPost, "/frost/keys/"+keyID+"/nonces", nil), "id", keyID)
+	nonce1Req := withChiURLParam(httptest.NewRequest(http.MethodPost, "/frost/keys/"+keyID+"/nonces", nil).WithContext(systemCallerCtx()), "id", keyID)
 	nonce1W := httptest.NewRecorder()
 	ctx.FrostGenerateNoncesHandler(nonce1W, nonce1Req)
 	require.Equal(t, http.StatusOK, nonce1W.Code, nonce1W.Body.String())
@@ -387,7 +387,7 @@ func frostJSONRequest(t *testing.T, method, target string, body interface{}) *ht
 	t.Helper()
 	data, err := json.Marshal(body)
 	require.NoError(t, err)
-	return httptest.NewRequest(method, target, bytes.NewReader(data))
+	return httptest.NewRequest(method, target, bytes.NewReader(data)).WithContext(systemCallerCtx())
 }
 
 // withChiURLParam attaches a chi route param to the request context, the

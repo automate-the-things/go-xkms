@@ -566,6 +566,9 @@ func pivStore(backendName string) (pivcert.PIVCertificateStorage, error) {
 
 // ListPIVSlots returns the status of all PIV slots for the specified backend.
 func ListPIVSlots(ctx context.Context, req *transport.ListPIVSlotsRequest) (*transport.ListPIVSlotsResponse, error) {
+	if err := requireIdentity(ctx, "list PIV slots"); err != nil {
+		return nil, err
+	}
 	slog.Debug("ListPIVSlots", "backend", req.Backend)
 	store, err := pivStore(req.Backend)
 	if err != nil {
@@ -644,7 +647,10 @@ func ListPIVSlots(ctx context.Context, req *transport.ListPIVSlotsRequest) (*tra
 }
 
 // GetPIVCertificate retrieves a certificate from a PIV slot.
-func GetPIVCertificate(_ context.Context, req *transport.GetPIVCertificateRequest) (*transport.GetPIVCertificateResponse, error) {
+func GetPIVCertificate(ctx context.Context, req *transport.GetPIVCertificateRequest) (*transport.GetPIVCertificateResponse, error) {
+	if err := requireIdentity(ctx, "get PIV certificate"); err != nil {
+		return nil, err
+	}
 	store, err := pivStore(req.Backend)
 	if err != nil {
 		return nil, err
@@ -673,7 +679,10 @@ func GetPIVCertificate(_ context.Context, req *transport.GetPIVCertificateReques
 }
 
 // StorePIVCertificate stores a certificate in a PIV slot.
-func StorePIVCertificate(_ context.Context, req *transport.StorePIVCertificateRequest) error {
+func StorePIVCertificate(ctx context.Context, req *transport.StorePIVCertificateRequest) error {
+	if err := requireIdentity(ctx, "store PIV certificate"); err != nil {
+		return err
+	}
 	store, err := pivStore(req.Backend)
 	if err != nil {
 		return err
@@ -703,7 +712,10 @@ func StorePIVCertificate(_ context.Context, req *transport.StorePIVCertificateRe
 }
 
 // DeletePIVCertificate removes a certificate from a PIV slot.
-func DeletePIVCertificate(_ context.Context, req *transport.DeletePIVCertificateRequest) error {
+func DeletePIVCertificate(ctx context.Context, req *transport.DeletePIVCertificateRequest) error {
+	if err := requireIdentity(ctx, "delete PIV certificate"); err != nil {
+		return err
+	}
 	store, err := pivStore(req.Backend)
 	if err != nil {
 		return err
@@ -733,7 +745,13 @@ func DeletePIVCertificate(_ context.Context, req *transport.DeletePIVCertificate
 //   - "public-key": generate key, return public key PEM only
 //   - "csr": generate key + CSR, return CSR PEM
 //   - "ca-signed": generate key + CSR, sign with CA, store CA-signed cert
+//
+// It needs platform scope, because it makes or replaces slot key material.
 func GeneratePIVKey(ctx context.Context, req *transport.GeneratePIVKeyRequest) (*transport.GeneratePIVKeyResponse, error) {
+	// The check sits where the key is replaced, so no caller can skip it.
+	if err := requirePlatformScope(ctx, "generate PIV key", ""); err != nil {
+		return nil, err
+	}
 	slot, err := pivcert.ParseSlot(req.Slot)
 	if err != nil {
 		return nil, ErrPIVInvalidSlot
@@ -867,12 +885,15 @@ func buildPIVCSR(signer crypto.Signer, subject pkix.Name) ([]byte, error) {
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csrDER}), nil
 }
 
-// pivGenerateSelfSigned creates a self-signed certificate and stores it.
-// SelfSignExistingPIVKey builds and stores a self-signed certificate for a
-// PIV slot whose key was previously generated (e.g., via public-key-only or
-// CSR output). It does NOT generate a new key — the existing key in the
-// backend is used to sign the certificate. Returns the PEM-encoded cert.
+// SelfSignExistingPIVKey builds and stores a self-signed certificate for a PIV
+// slot whose key was previously generated (e.g., via public-key-only or CSR
+// output) and returns it PEM-encoded. It signs with the slot's existing key and
+// makes or replaces no key material, so it accepts a tenant caller as well as a
+// platform one; a context with no identity is refused.
 func SelfSignExistingPIVKey(ctx context.Context, backend, slotStr, commonName string, validityDays int) (string, error) {
+	if err := requireIdentity(ctx, "self-sign PIV key"); err != nil {
+		return "", err
+	}
 	slot, err := pivcert.ParseSlot(slotStr)
 	if err != nil {
 		return "", ErrPIVInvalidSlot
@@ -933,7 +954,11 @@ func buildAndStoreSelfSigned(ctx context.Context, backend string, slot pivcert.P
 	// The certificate names the caller's tenant as OU[0], never an
 	// organizational unit the request chose: an mTLS login reads the tenant
 	// from it (qrdbsdk.TenantFromClientCert).
-	subject, _, err := certsubject.StampTenant(callerTenant(ctx), subject, nil)
+	tenant, err := callerTenant(ctx, "self-sign PIV certificate")
+	if err != nil {
+		return "", err
+	}
+	subject, _, err = certsubject.StampTenant(tenant, subject, nil)
 	if err != nil {
 		return "", err
 	}
@@ -1082,7 +1107,10 @@ func ExportPIVCertificate(ctx context.Context, req *transport.GetPIVCertificateR
 }
 
 // GeneratePIVCSR generates a certificate signing request for a PIV slot key.
-func GeneratePIVCSR(_ context.Context, req *transport.GeneratePIVCSRRequest) (*transport.GeneratePIVCSRResponse, error) {
+func GeneratePIVCSR(ctx context.Context, req *transport.GeneratePIVCSRRequest) (*transport.GeneratePIVCSRResponse, error) {
+	if err := requireIdentity(ctx, "generate PIV CSR"); err != nil {
+		return nil, err
+	}
 	_, err := pivStore(req.Backend)
 	if err != nil {
 		return nil, err

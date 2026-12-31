@@ -25,6 +25,7 @@ import (
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 )
 
 // ContentTypePEMCertificateChain is the content type for PEM-encoded certificate chains.
@@ -102,7 +103,9 @@ func (s *Service) CABundler() CABundler {
 	return s.caBundler
 }
 
-// GetCABundle retrieves the CA certificate bundle.
+// GetCABundle retrieves the CA certificate bundle. The caller is checked
+// before a bundle source is selected: a call with no identity is refused
+// Unauthenticated, whichever source is wired.
 //
 // The handler returns PEM-encoded certificate chain and individual DER-encoded
 // certificates. Optional filters can be applied via store_type and algorithm
@@ -113,6 +116,16 @@ func (s *Service) CABundler() CABundler {
 //   - certificates: Individual certificates in DER format
 //   - content_type: "application/pem-certificate-chain"
 func (s *Service) GetCABundle(ctx context.Context, req *pb.GetCABundleRequest) (*pb.GetCABundleResponse, error) {
+	// The caller is checked before a bundle source is selected. The permission
+	// check records its decision in the audit trail; a call with no identity
+	// that it admits is refused here all the same.
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionCertsRead, ""); err != nil {
+		return nil, err
+	}
+	if auth.GetIdentity(ctx) == nil {
+		return nil, unauthenticatedStatus(auth.ErrUnauthenticated)
+	}
+
 	// Resolve the CA bundle source: prefer the explicit bundler (SetCABundler),
 	// fall back to the CA servicer (SetCA) which exposes either the raw
 	// CABundle method or the transport-shaped GetCABundle method.
@@ -132,9 +145,6 @@ func (s *Service) GetCABundle(ctx context.Context, req *pb.GetCABundleRequest) (
 		}
 	}
 
-	if err := s.authorizePermission(ctx, qrdbsdk.PermissionCertsRead, ""); err != nil {
-		return nil, err
-	}
 	// Build filter from request
 	filter := &CABundleFilter{
 		StoreType: req.GetStoreType(),
@@ -144,6 +154,9 @@ func (s *Service) GetCABundle(ctx context.Context, req *pb.GetCABundleRequest) (
 	// Get the CA bundle
 	bundlePEM, certs, err := getFilteredCABundle(bundler, filter)
 	if err != nil {
+		if st := unauthenticatedStatus(err); st != nil {
+			return nil, st
+		}
 		return nil, status.Errorf(codes.Internal, "failed to get CA bundle: %v", err)
 	}
 

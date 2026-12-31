@@ -51,6 +51,9 @@ func signingKeyCall[R any](s *Service, call func(*xkms.XKMSService) (R, error)) 
 // error through apierrors.SigningKeyClassOf, which the MCP and REST handlers
 // read too. Anything it does not classify is an internal fault.
 func mapSigningKeyError(err error) error {
+	if st := unauthenticatedStatus(err); st != nil {
+		return st
+	}
 	if class, ok := apierrors.SigningKeyClassOf(err); ok {
 		return status.Error(grpcCodeForClass(class), err.Error())
 	}

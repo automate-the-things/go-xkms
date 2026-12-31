@@ -31,6 +31,8 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 )
 
 func TestCoverageBoost_UpdateTenantIntermediateCAStatus_Suspend(t *testing.T) {
@@ -40,7 +42,7 @@ func TestCoverageBoost_UpdateTenantIntermediateCAStatus_Suspend(t *testing.T) {
 	service.SetTenantService(newFakeTenantServicer())
 
 	// Create tenant first so tenantDAO can find it
-	_, err := service.CreateTenant(context.Background(), CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(),
+	_, err := service.CreateTenant(platformCtx(), CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(),
 		ID:   "tenant-suspend",
 		Name: "Suspend Test",
 	})
@@ -60,7 +62,7 @@ func TestCoverageBoost_UpdateTenantIntermediateCAStatus_Suspend(t *testing.T) {
 	saveTenantRecordWithIntermediates(t, service, "tenant-suspend", "int-1")
 
 	// Suspend the CA - should clear signer and default
-	err = service.UpdateTenantIntermediateCAStatus(context.Background(), "tenant-suspend", "int-1", "suspended")
+	err = service.UpdateTenantIntermediateCAStatus(platformCtx(), "tenant-suspend", "int-1", "suspended")
 	require.NoError(t, err)
 
 	service.mu.RLock()
@@ -106,13 +108,13 @@ func TestTenantAwareAdminService_CreateTenant_DelegatesToQRDB(t *testing.T) {
 	svc := mustTenantAwareAdminService(t, nil, nil, nil, slog.Default(), "1.0.0")
 	svc.SetTenantService(fake)
 
-	info, err := svc.CreateTenant(context.Background(), CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: "acme-corp", Name: "ACME Corp"})
+	info, err := svc.CreateTenant(platformCtx(), CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: "acme-corp", Name: "ACME Corp"})
 	require.NoError(t, err)
 	assert.Equal(t, "acme-corp", info.ID)
 	assert.Equal(t, "ACME Corp", info.Name)
 
 	// Verify it actually landed in qrdb, not just a local copy.
-	qt, err := fake.GetTenant(context.Background(), "acme-corp")
+	qt, err := fake.GetTenant(platformCtx(), "acme-corp")
 	require.NoError(t, err)
 	assert.Equal(t, "ACME Corp", qt.Name)
 }
@@ -126,10 +128,10 @@ func TestTenantAwareAdminService_CreateTenant_QRDBAlreadyExists(t *testing.T) {
 	svc := mustTenantAwareAdminService(t, nil, nil, nil, slog.Default(), "1.0.0")
 	svc.SetTenantService(fake)
 
-	_, err := svc.CreateTenant(context.Background(), CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: "dup", Name: "Dup"})
+	_, err := svc.CreateTenant(platformCtx(), CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: "dup", Name: "Dup"})
 	require.NoError(t, err)
 
-	_, err = svc.CreateTenant(context.Background(), CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: "dup", Name: "Dup Again"})
+	_, err = svc.CreateTenant(platformCtx(), CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: "dup", Name: "Dup Again"})
 	assert.ErrorIs(t, err, ErrTenantAlreadyExists)
 }
 func TestTenantAwareAdminService_CreateTenant_Success(t *testing.T) {
@@ -144,7 +146,7 @@ func TestTenantAwareAdminService_CreateTenant_Success(t *testing.T) {
 		Name: "Test Tenant",
 	}
 
-	tenant, err := service.CreateTenant(context.Background(), req)
+	tenant, err := service.CreateTenant(platformCtx(), req)
 	require.NoError(t, err)
 	require.NotNil(t, tenant)
 
@@ -164,14 +166,14 @@ func TestTenantAwareAdminService_DeleteTenant_DelegatesToQRDB(t *testing.T) {
 	svc := mustTenantAwareAdminService(t, nil, nil, nil, slog.Default(), "1.0.0")
 	svc.SetTenantService(fake)
 
-	_, err := fake.CreateTenant(context.Background(), "gone-soon", "Gone Soon", "")
+	_, err := fake.CreateTenant(platformCtx(), "gone-soon", "Gone Soon", "")
 	require.NoError(t, err)
 
-	require.NoError(t, svc.DeleteTenant(context.Background(), "gone-soon"))
-	_, err = fake.GetTenant(context.Background(), "gone-soon")
+	require.NoError(t, svc.DeleteTenant(platformCtx(), "gone-soon"))
+	_, err = fake.GetTenant(platformCtx(), "gone-soon")
 	assert.True(t, errors.Is(err, qrdbsdk.ErrTenantMissing))
 
-	err = svc.DeleteTenant(context.Background(), "gone-soon")
+	err = svc.DeleteTenant(platformCtx(), "gone-soon")
 	assert.ErrorIs(t, err, ErrTenantNotFound)
 }
 func TestTenantAwareAdminService_DeleteTenant_Success(t *testing.T) {
@@ -182,18 +184,18 @@ func TestTenantAwareAdminService_DeleteTenant_Success(t *testing.T) {
 	service.SetTenantService(newFakeTenantServicer())
 
 	// Create tenant first
-	_, err := service.CreateTenant(context.Background(), CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(),
+	_, err := service.CreateTenant(platformCtx(), CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(),
 		ID:   "tenant-delete-test",
 		Name: "Delete Test",
 	})
 	require.NoError(t, err)
 
 	// Delete tenant
-	err = service.DeleteTenant(context.Background(), "tenant-delete-test")
+	err = service.DeleteTenant(platformCtx(), "tenant-delete-test")
 	require.NoError(t, err)
 
 	// Verify tenant is gone
-	_, err = service.GetTenant(context.Background(), "tenant-delete-test")
+	_, err = service.GetTenant(platformCtx(), "tenant-delete-test")
 	assert.Equal(t, ErrTenantNotFound, err)
 }
 
@@ -205,13 +207,13 @@ func TestTenantAwareAdminService_GetTenant_DelegatesToQRDB(t *testing.T) {
 	svc := mustTenantAwareAdminService(t, nil, nil, nil, slog.Default(), "1.0.0")
 	svc.SetTenantService(fake)
 
-	_, err := svc.GetTenant(context.Background(), "missing")
+	_, err := svc.GetTenant(platformCtx(), "missing")
 	assert.ErrorIs(t, err, ErrTenantNotFound)
 
-	_, err = fake.CreateTenant(context.Background(), "known", "Known Tenant", "")
+	_, err = fake.CreateTenant(platformCtx(), "known", "Known Tenant", "")
 	require.NoError(t, err)
 
-	info, err := svc.GetTenant(context.Background(), "known")
+	info, err := svc.GetTenant(platformCtx(), "known")
 	require.NoError(t, err)
 	assert.Equal(t, "Known Tenant", info.Name)
 }
@@ -225,7 +227,7 @@ func TestTenantAwareAdminService_GetTenant_FallbackNotFound(t *testing.T) {
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 	service.SetTenantService(newFakeTenantServicer())
 
-	_, err := service.GetTenant(context.Background(), "tenant-123")
+	_, err := service.GetTenant(platformCtx(), "tenant-123")
 	require.Error(t, err)
 	assert.Equal(t, ErrTenantNotFound, err)
 }
@@ -236,7 +238,7 @@ func TestTenantAwareAdminService_GetTenant_NotFound(t *testing.T) {
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 	service.SetTenantService(newFakeTenantServicer())
 
-	_, err := service.GetTenant(context.Background(), "nonexistent-tenant")
+	_, err := service.GetTenant(platformCtx(), "nonexistent-tenant")
 	require.Error(t, err)
 	assert.Equal(t, ErrTenantNotFound, err)
 }
@@ -248,7 +250,7 @@ func TestTenantAwareAdminService_ListTenants_Defaults(t *testing.T) {
 	service.SetTenantService(newFakeTenantServicer())
 
 	// Test with defaults (page 0, perPage 0)
-	tenants, pagination, err := service.ListTenants(context.Background(), ListTenantsRequest{})
+	tenants, pagination, err := service.ListTenants(platformCtx(), ListTenantsRequest{})
 
 	assert.NoError(t, err)
 	assert.NotNil(t, tenants)
@@ -269,10 +271,36 @@ func TestTenantAwareAdminService_ListTenants_DelegatesToQRDB(t *testing.T) {
 	_, err = fake.CreateTenant(context.Background(), "b", "B", "")
 	require.NoError(t, err)
 
-	list, pagination, err := svc.ListTenants(context.Background(), ListTenantsRequest{})
+	list, pagination, err := svc.ListTenants(platformCtx(), ListTenantsRequest{})
 	require.NoError(t, err)
 	assert.Equal(t, 2, pagination.Total)
 	assert.Len(t, list, 2)
+}
+
+// countingTenantServicer counts the tenant listings it serves.
+type countingTenantServicer struct {
+	*fakeTenantServicer
+	listed int
+}
+
+func (c *countingTenantServicer) ListTenants(ctx context.Context) ([]qrdbsdk.ServiceTenantInfo, error) {
+	c.listed++
+	return c.fakeTenantServicer.ListTenants(ctx)
+}
+
+// An identity-free ListTenants is refused before the tenant servicer is read.
+func TestTenantAwareAdminService_ListTenants_NoIdentityReadsNothing(t *testing.T) {
+	fake := &countingTenantServicer{fakeTenantServicer: newFakeTenantServicer()}
+	svc := mustTenantAwareAdminService(t, nil, nil, nil, slog.Default(), "1.0.0")
+	svc.SetTenantService(fake)
+	_, err := fake.CreateTenant(context.Background(), "a", "A", "")
+	require.NoError(t, err)
+
+	list, pagination, err := svc.ListTenants(context.Background(), ListTenantsRequest{})
+	require.ErrorIs(t, err, auth.ErrUnauthenticated)
+	assert.Nil(t, list)
+	assert.Nil(t, pagination)
+	assert.Zero(t, fake.listed, "the tenant servicer is never called")
 }
 func TestTenantAwareAdminService_ListTenants_MaxPerPage(t *testing.T) {
 	logger := slog.Default()
@@ -282,7 +310,7 @@ func TestTenantAwareAdminService_ListTenants_MaxPerPage(t *testing.T) {
 	service.SetTenantService(newFakeTenantServicer())
 
 	// Test with too high perPage
-	_, pagination, err := service.ListTenants(context.Background(), ListTenantsRequest{
+	_, pagination, err := service.ListTenants(platformCtx(), ListTenantsRequest{
 		Page:    1,
 		PerPage: 200, // Should be capped at 100
 	})
@@ -301,7 +329,7 @@ func TestTenantAwareAdminService_UpdateTenant_DelegatesToQRDB(t *testing.T) {
 	_, err := fake.CreateTenant(context.Background(), "t1", "Old Name", "")
 	require.NoError(t, err)
 
-	info, err := svc.UpdateTenant(context.Background(), "t1", UpdateTenantRequest{Name: "New Name"})
+	info, err := svc.UpdateTenant(platformCtx(), "t1", UpdateTenantRequest{Name: "New Name"})
 	require.NoError(t, err)
 	assert.Equal(t, "New Name", info.Name)
 

@@ -114,6 +114,10 @@ func (c *cryptoPolicyCache) clear() {
 // reads, so a key is always judged by the policy of the tenant that owns
 // it, never by one normalized differently.
 func (s *XKMSService) enforcedCryptoPolicies(ctx context.Context) (operator, tenant *cryptoagility.Policy, err error) {
+	name, err := cryptoPolicyTenant(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
 	store, err := s.cryptoPolicyState()
 	if err != nil {
 		return nil, nil, err
@@ -121,7 +125,6 @@ func (s *XKMSService) enforcedCryptoPolicies(ctx context.Context) (operator, ten
 	if store == nil {
 		return nil, nil, nil
 	}
-	name := cryptoPolicyTenant(ctx)
 	return s.cryptoPolicyCache.load(name, func() (*cryptoagility.Policy, *cryptoagility.Policy, error) {
 		// Read again on each attempt: a load that a failure or a new
 		// store overtook must not serve the replaced one.
@@ -135,12 +138,17 @@ func (s *XKMSService) enforcedCryptoPolicies(ctx context.Context) (operator, ten
 
 // cryptoPolicyTenant names the tenant whose policy judges a key verb: the
 // tenant its keys resolve in, or the system tenant for a system-scoped
-// caller, whose keys are the system tenant's.
-func cryptoPolicyTenant(ctx context.Context) string {
-	if t := scopedTenantIDFromContext(ctx); t != "" {
-		return t
+// caller, whose keys are the system tenant's. A context with no identity is
+// refused with auth.ErrUnauthenticated.
+func cryptoPolicyTenant(ctx context.Context) (string, error) {
+	t, err := scopedTenantIDFromContext(ctx)
+	if err != nil {
+		return "", err
 	}
-	return qrdbsdk.SystemTenantID
+	if t == "" {
+		return qrdbsdk.SystemTenantID, nil
+	}
+	return t, nil
 }
 
 // load returns tenant's policies from the cache, filling it through read
@@ -1054,7 +1062,11 @@ func (s *XKMSService) precheckWrapKeySize(ctx context.Context, req *transport.Wr
 	if _, named := wrapNamedAESBits[types.KeyWrapAlgorithm(req.Algorithm)]; !named && types.KeyWrapAlgorithm(req.Algorithm) != types.WrapAESGCM {
 		return nil
 	}
-	b, err := s.resolveTenantBackend(req.WrappingKeyBackend, scopedTenantIDFromContext(ctx))
+	scopedTenant, err := scopedTenantIDFromContext(ctx)
+	if err != nil {
+		return err
+	}
+	b, err := s.resolveTenantBackend(req.WrappingKeyBackend, scopedTenant)
 	if err != nil {
 		return nil
 	}

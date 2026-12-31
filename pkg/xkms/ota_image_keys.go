@@ -19,6 +19,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"encoding/asn1"
+	"errors"
 	"math/big"
 	"regexp"
 
@@ -66,6 +67,9 @@ func otaImageKeyID(req *transport.OTAImageKeyRequest) (string, error) {
 // CreateOTAImageKey creates the ES256 OTA image-signing key of req's board.
 // A board that already has one is refused with ErrKeyAlreadyExists.
 func (s *XKMSService) CreateOTAImageKey(ctx context.Context, req *transport.OTAImageKeyRequest) (*transport.GenerateKeyResponse, error) {
+	if err := requireIdentity(ctx, "create ota image key"); err != nil {
+		return nil, err
+	}
 	keyID, err := otaImageKeyID(req)
 	if err != nil {
 		return nil, err
@@ -82,6 +86,9 @@ func (s *XKMSService) CreateOTAImageKey(ctx context.Context, req *transport.OTAI
 // RotateOTAImageKey creates the next version of req's board key and makes it
 // current. Earlier versions keep verifying the images they signed.
 func (s *XKMSService) RotateOTAImageKey(ctx context.Context, req *transport.OTAImageKeyRequest) (*transport.RotateKeyResponse, error) {
+	if err := requireIdentity(ctx, "rotate ota image key"); err != nil {
+		return nil, err
+	}
 	keyID, err := otaImageKeyID(req)
 	if err != nil {
 		return nil, err
@@ -98,8 +105,12 @@ func (s *XKMSService) RotateOTAImageKey(ctx context.Context, req *transport.OTAI
 // SignOTAImage signs req's image with the current version of its board key,
 // which the response's KeyVersion names. The signature is the OTA_AUTH
 // encoding of ruling 136: RFC 9053 §2.1 fixed-width r || s, 64 bytes for
-// ES256. Every other signature the service returns stays ASN.1 DER.
+// ES256. Every other signature the service returns stays ASN.1 DER. A backend
+// signature that does not convert is refused with *ErrOTASignatureEncoding.
 func (s *XKMSService) SignOTAImage(ctx context.Context, req *transport.OTAImageSignRequest) (*transport.SignResponse, error) {
+	if err := requireIdentity(ctx, "sign ota image"); err != nil {
+		return nil, err
+	}
 	if req == nil {
 		return nil, ErrNilConfig
 	}
@@ -119,6 +130,15 @@ func (s *XKMSService) SignOTAImage(ctx context.Context, req *transport.OTAImageS
 		DataIsDigest: req.DataIsDigest,
 	})
 	if err != nil {
+		// Sign refuses a malformed signature before it could be converted
+		// below: the caller gets the same typed error for both.
+		var malformed malformedECDSAReplyError
+		if errors.As(err, &malformed) {
+			return nil, &ErrOperationWrap{
+				Sentinel: &ErrOTASignatureEncoding{Reason: "the signer's reply is not an ECDSA signature to convert to r || s"},
+				Err:      err,
+			}
+		}
 		return nil, err
 	}
 	resp.Signature, err = fixedWidthECDSASignature(resp.Signature, pub.Curve)
@@ -178,6 +198,9 @@ const (
 // a board's OTA image-signing key, as raw X || Y and as a COSE_Key whose kid
 // is the board's key id (OTAImageKeyID). No private parameter is exported.
 func (s *XKMSService) ExportOTAImagePublicKey(ctx context.Context, req *transport.OTAImageKeyRequest) (*transport.OTAImagePublicKeyResponse, error) {
+	if err := requireIdentity(ctx, "export ota image public key"); err != nil {
+		return nil, err
+	}
 	keyID, err := otaImageKeyID(req)
 	if err != nil {
 		return nil, err

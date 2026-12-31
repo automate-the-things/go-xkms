@@ -24,7 +24,7 @@ func TestFrostSignRound_CountsAUse(t *testing.T) {
 	store, err := keypolicy.NewStore(testutil.NewMemoryDAOFactory())
 	require.NoError(t, err)
 	svc.SetKeyPolicyStore(store)
-	ctx := context.Background()
+	ctx := systemCtx()
 	message := []byte("counted")
 
 	dealt, err := svc.FrostGenerateKey(ctx, &FrostGenerateKeyRequest{KeyID: "k", Threshold: 2, Total: 3, DealerMode: true})
@@ -69,7 +69,7 @@ func TestFrostSignRound_LiteralVersionedIDSigns(t *testing.T) {
 	svc.SetKeyPolicyStore(store)
 	rec := &audittest.Recorder{}
 	svc.SetKeyUseAuditLogger(rec)
-	ctx := context.Background()
+	ctx := systemCtx()
 	const id = "k--v2"
 
 	dealt, err := svc.FrostGenerateKey(ctx, &FrostGenerateKeyRequest{KeyID: id, Threshold: 2, Total: 3, DealerMode: true})

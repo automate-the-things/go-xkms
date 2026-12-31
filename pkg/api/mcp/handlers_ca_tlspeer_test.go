@@ -109,7 +109,7 @@ func TestSignCSR_TLSPeerIssuesBothUsages(t *testing.T) {
 		"csr_pem": tlsPeerCSR(t), "profile": "tls-peer", "validity_days": 30,
 	})
 	require.NoError(t, err)
-	result, err := server.handleSignCSR(context.Background(), &JSONRPCRequest{
+	result, err := server.handleSignCSR(systemCallerCtx(), &JSONRPCRequest{
 		JSONRPC: "2.0", Method: "xkms.ca.sign-csr", Params: params, ID: 1,
 	})
 	require.NoError(t, err)

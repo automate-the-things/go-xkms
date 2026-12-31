@@ -39,6 +39,9 @@ func (s *Service) GetCredentialStrategy(ctx context.Context, _ *pb.GetCredential
 	}
 	strategy, err := s.xkmsService.GetCredentialStrategy(ctx)
 	if err != nil {
+		if st := unauthenticatedStatus(err); st != nil {
+			return nil, st
+		}
 		switch {
 		case errors.Is(err, qrdbsdk.ErrTenantMissing):
 			// The strategy is platform-global: a tenant-scoped caller is

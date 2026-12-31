@@ -320,7 +320,7 @@ func TestGRPCAttestKey_DelegatesToServiceLayer(t *testing.T) {
 	}
 	provider.addKey(&types.KeyAttributes{CN: "idevid", KeyAlgorithm: x509.ECDSA})
 
-	resp, err := svc.AttestKey(context.Background(), &pb.AttestKeyRequest{
+	resp, err := svc.AttestKey(systemCallerCtx(), &pb.AttestKeyRequest{
 		Backend: "hardware",
 		KeyId:   "idevid",
 		Nonce:   []byte("challenge"),
@@ -341,7 +341,7 @@ func TestGRPCAttestKey_BackendFailureIsInternal(t *testing.T) {
 	provider.attestErr = errors.New("TPM_RC_POLICY_FAIL")
 	provider.addKey(&types.KeyAttributes{CN: "idevid"})
 
-	_, err := svc.AttestKey(context.Background(), &pb.AttestKeyRequest{
+	_, err := svc.AttestKey(systemCallerCtx(), &pb.AttestKeyRequest{
 		Backend: "hardware", KeyId: "idevid",
 	})
 	require.Error(t, err)
@@ -352,7 +352,7 @@ func TestGRPCDeriveKeyECDH_DelegatesToServiceLayer(t *testing.T) {
 	svc, provider := setupCapableService(t)
 	provider.addKey(&types.KeyAttributes{CN: "ecdh-key", KeyAlgorithm: x509.ECDSA})
 
-	resp, err := svc.DeriveKeyECDH(context.Background(), &pb.DeriveKeyECDHRequest{
+	resp, err := svc.DeriveKeyECDH(systemCallerCtx(), &pb.DeriveKeyECDHRequest{
 		KeyId:         "ecdh-key",
 		Backend:       "hardware",
 		PeerPublicKey: []byte("peer"),
@@ -373,7 +373,7 @@ func TestGRPCDeriveKeyECDH_NonECDSAKeyIsInvalidArgument(t *testing.T) {
 	svc, provider := setupCapableService(t)
 	provider.addKey(&types.KeyAttributes{CN: "rsa-key", KeyAlgorithm: x509.RSA})
 
-	_, err := svc.DeriveKeyECDH(context.Background(), &pb.DeriveKeyECDHRequest{
+	_, err := svc.DeriveKeyECDH(systemCallerCtx(), &pb.DeriveKeyECDHRequest{
 		KeyId: "rsa-key", Backend: "hardware", PeerPublicKey: []byte("peer"),
 	})
 	require.Error(t, err)
@@ -391,7 +391,7 @@ func TestGRPCExportKeyMaterial_DelegatesToServiceLayer(t *testing.T) {
 		SymmetricAlgorithm: types.SymmetricAES256GCM,
 	})
 
-	resp, err := svc.ExportKeyMaterial(context.Background(), &pb.ExportKeyMaterialRequest{
+	resp, err := svc.ExportKeyMaterial(systemCallerCtx(), &pb.ExportKeyMaterialRequest{
 		KeyId:   "aes-key",
 		Backend: "hardware",
 	})
@@ -406,7 +406,7 @@ func TestGRPCExportKeyMaterial_NonExportableKeyIsFailedPrecondition(t *testing.T
 	provider.exportErr = errors.New("CKA_EXTRACTABLE is false")
 	provider.addKey(&types.KeyAttributes{CN: "aes-key", SymmetricAlgorithm: types.SymmetricAES256GCM})
 
-	_, err := svc.ExportKeyMaterial(context.Background(), &pb.ExportKeyMaterialRequest{
+	_, err := svc.ExportKeyMaterial(systemCallerCtx(), &pb.ExportKeyMaterialRequest{
 		KeyId: "aes-key", Backend: "hardware",
 	})
 	require.Error(t, err)
@@ -420,7 +420,7 @@ func TestGRPCWrapKeyByID_DelegatesToServiceLayer(t *testing.T) {
 	})
 	provider.addKey(&types.KeyAttributes{CN: "kek"})
 
-	resp, err := svc.WrapKeyByID(context.Background(), &pb.WrapKeyByIDRequest{
+	resp, err := svc.WrapKeyByID(systemCallerCtx(), &pb.WrapKeyByIDRequest{
 		WrappingKeyId:      "kek",
 		WrappingKeyBackend: "hardware",
 		TargetKeyId:        "target-key",
@@ -457,7 +457,7 @@ func TestGRPCUnwrapKeyByID_DelegatesToServiceLayer(t *testing.T) {
 		&wrappingKey.PublicKey, []byte("unwrapped-key-material"), nil)
 	require.NoError(t, wrapErr)
 
-	resp, err := svc.UnwrapKeyByID(context.Background(), &pb.UnwrapKeyByIDRequest{
+	resp, err := svc.UnwrapKeyByID(systemCallerCtx(), &pb.UnwrapKeyByIDRequest{
 		WrappedKey:           realBlob,
 		UnwrappingKeyId:      "kek",
 		UnwrappingKeyBackend: "hardware",
@@ -493,7 +493,7 @@ func TestGRPCUnwrapKeyByID_UnsupportedTargetKeyTypeIsInvalidArgument(t *testing.
 		&wrappingKey.PublicKey, []byte("unwrapped-key-material"), nil)
 	require.NoError(t, wrapErr)
 
-	_, err := svc.UnwrapKeyByID(context.Background(), &pb.UnwrapKeyByIDRequest{
+	_, err := svc.UnwrapKeyByID(systemCallerCtx(), &pb.UnwrapKeyByIDRequest{
 		WrappedKey:           realBlob,
 		UnwrappingKeyId:      "kek",
 		UnwrappingKeyBackend: "hardware",
@@ -570,7 +570,7 @@ func TestMapKeyOpError(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			mapped := mapKeyOpError(context.Background(), nil, tt.err)
+			mapped := mapKeyOpError(systemCallerCtx(), nil, tt.err)
 			st, ok := status.FromError(mapped)
 			require.True(t, ok)
 			assert.Equal(t, tt.wantCode, st.Code())
@@ -581,6 +581,6 @@ func TestMapKeyOpError(t *testing.T) {
 	}
 
 	t.Run("nil stays nil", func(t *testing.T) {
-		assert.NoError(t, mapKeyOpError(context.Background(), nil, nil))
+		assert.NoError(t, mapKeyOpError(systemCallerCtx(), nil, nil))
 	})
 }

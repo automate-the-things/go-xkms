@@ -46,7 +46,7 @@ func newTenantServiceWiredXKMS(t *testing.T) *xkms.XKMSService {
 // returns the user service the new tenants' first admins are created in.
 func newTenantServiceWiredXKMSAdmins(t *testing.T) (*xkms.XKMSService, *testutil.FirstAdminUsers) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	base := storage.NewMemory()
 	barrier, err := seal.NewBarrier(discardLogger(), base, seal.BarrierConfig{
@@ -85,7 +85,7 @@ func TestCreateTenant_ServicerRoutedIsolation(t *testing.T) {
 	svc := newTenantServiceWiredXKMS(t)
 	grpcSvc := NewService(nil, nil, svc)
 
-	resp, err := grpcSvc.CreateTenant(context.Background(), &pb.CreateTenantRequest{AdminUsername: testutil.FirstBootTenantAdmin, AdminKeyFingerprint: testutil.FirstAdminKeyFingerprint(),
+	resp, err := grpcSvc.CreateTenant(systemCallerCtx(), &pb.CreateTenantRequest{AdminUsername: testutil.FirstBootTenantAdmin, AdminKeyFingerprint: testutil.FirstAdminKeyFingerprint(),
 		Id:            "acme",
 		Name:          "Acme Corp",
 		IsolationType: "prefix",
@@ -96,7 +96,7 @@ func TestCreateTenant_ServicerRoutedIsolation(t *testing.T) {
 	assert.Equal(t, "prefix", resp.Tenant.IsolationType)
 
 	// And it is retrievable with the isolation metadata preserved.
-	getResp, err := grpcSvc.GetTenant(context.Background(), &pb.GetTenantRequest{TenantId: "acme"})
+	getResp, err := grpcSvc.GetTenant(systemCallerCtx(), &pb.GetTenantRequest{TenantId: "acme"})
 	require.NoError(t, err)
 	assert.Equal(t, "acme", getResp.Tenant.Id)
 	assert.Equal(t, "prefix", getResp.Tenant.IsolationType)
@@ -109,7 +109,7 @@ func TestCreateTenant_ServicerRoutedIsolation(t *testing.T) {
 func TestUpdateTenantEntitlementsAndQuotas_ServicerRouted(t *testing.T) {
 	svc := newTenantServiceWiredXKMS(t)
 	grpcSvc := NewService(nil, nil, svc)
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	_, err := grpcSvc.CreateTenant(ctx, &pb.CreateTenantRequest{AdminUsername: testutil.FirstBootTenantAdmin, AdminKeyFingerprint: testutil.FirstAdminKeyFingerprint(), Id: "acme", Name: "Acme", IsolationType: "prefix"})
 	require.NoError(t, err)
@@ -155,6 +155,8 @@ func TestTenantRPCs_CrossTenantBinding(t *testing.T) {
 	require.Equal(t, codes.NotFound, status.Code(missing))
 
 	refusals := map[string]error{}
+	createC := &pb.CreateTenantRequest{AdminUsername: testutil.FirstBootTenantAdmin, AdminKeyFingerprint: testutil.FirstAdminKeyFingerprint(), Id: "tenant-c", Name: "tenant-c", IsolationType: "prefix"}
+	_, refusals["create"] = grpcSvc.CreateTenant(tenantA, createC)
 	_, refusals["get"] = grpcSvc.GetTenant(tenantA, &pb.GetTenantRequest{TenantId: "tenant-b"})
 	_, refusals["delete"] = grpcSvc.DeleteTenant(tenantA, &pb.DeleteTenantRequest{TenantId: "tenant-b"})
 	_, refusals["own-entitlements"] = grpcSvc.UpdateTenantEntitlements(tenantA, &pb.UpdateTenantEntitlementsRequest{
@@ -167,6 +169,16 @@ func TestTenantRPCs_CrossTenantBinding(t *testing.T) {
 		assert.Equal(t, codes.NotFound, status.Code(err), op)
 	}
 	assert.Equal(t, status.Convert(missing).Message(), status.Convert(refusals["get"]).Message())
+
+	_, err := grpcSvc.GetTenant(system, &pb.GetTenantRequest{TenantId: "tenant-c"})
+	require.Equal(t, codes.NotFound, status.Code(err), "the refused create must leave no tenant record")
+	allResp, err := grpcSvc.ListTenants(system, &pb.ListTenantsRequest{})
+	require.NoError(t, err)
+	for _, tenant := range allResp.Tenants {
+		assert.NotEqual(t, "tenant-c", tenant.Id, "the refused create must leave no tenant record")
+	}
+	_, err = grpcSvc.CreateTenant(system, createC)
+	require.NoError(t, err, "the same request from the system tenant creates the tenant")
 
 	listResp, err := grpcSvc.ListTenants(tenantA, &pb.ListTenantsRequest{})
 	require.NoError(t, err)

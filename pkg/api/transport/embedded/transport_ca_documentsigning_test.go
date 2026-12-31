@@ -27,7 +27,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/ca/provider"
@@ -105,7 +108,7 @@ func TestSignCSR_DocumentSigning(t *testing.T) {
 	require.True(t, ok, "the CA serves the service's CA interface")
 	service := &xkms.XKMSService{}
 	service.SetCA(serviceCA)
-	tr, err := New(service)
+	tr, err := newWithCaller(service, &auth.Identity{Subject: "embedded-host", TenantID: qrdbsdk.SystemTenantID})
 	require.NoError(t, err)
 
 	resp, err := tr.SignCSR(context.Background(), &transport.SignCSRRequest{

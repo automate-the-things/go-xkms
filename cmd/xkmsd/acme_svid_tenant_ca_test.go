@@ -145,6 +145,7 @@ func svidAdmin(t *testing.T, l *svidLifetime, logger *slog.Logger) *admin.Tenant
 	if l.srv.XKMSService() == nil {
 		t.Fatal("the server publishes no xkms service")
 	}
+	adminSvc.SetIssuerSignaturePolicy(l.srv.XKMSService().PermitIssuerSignature)
 	adminSvc.SetFirstAdminBinder(l.srv.XKMSService().FirstAdminBinder)
 	return adminSvc
 }

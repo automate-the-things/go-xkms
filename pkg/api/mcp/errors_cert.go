@@ -18,6 +18,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	sdkssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
@@ -51,6 +52,11 @@ func mapCAError(err error) error {
 
 	if errors.Is(err, xkms.ErrNotConfigured) {
 		return &KeyOpError{Code: ErrCodeServiceUnavailable, Err: err}
+	}
+
+	// A call with no caller identity is refused before any issuance.
+	if errors.Is(err, auth.ErrUnauthenticated) {
+		return &KeyOpError{Code: ErrCodeUnauthorized, Err: err}
 	}
 
 	var validation *xkms.ErrValidation

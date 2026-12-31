@@ -80,10 +80,10 @@ func (h *TenantHandlers) RegisterAuthorizedRoutes(router *mux.Router, authMiddle
 }
 
 // checkTenantAccess enforces the tenant binding for a request addressing
-// tenantID, before its body is read. It answers 401 when no caller is
-// authenticated, and a caller that may not address tenantID gets exactly the
-// response a missing tenant gets (writeTenantNotFound, the go-xkms#1112
-// convention). It reports whether the handler may proceed.
+// tenantID, before its body is read. It answers 401 when the request
+// carries no user or no identity, and a caller that may not address tenantID
+// gets exactly the response a missing tenant gets (writeTenantNotFound, the
+// go-xkms#1112 convention). It reports whether the handler may proceed.
 //
 // The service applies the same binding (admitTenant) for every
 // transport. Checking here as well answers a refused request before body
@@ -96,6 +96,10 @@ func (h *TenantHandlers) checkTenantAccess(w http.ResponseWriter, r *http.Reques
 		return false
 	}
 	if err := admitTenant(r.Context(), op, tenantID); err != nil {
+		if errors.Is(err, auth.ErrUnauthenticated) {
+			writeProblem(w, http.StatusUnauthorized, problemUnauthorized, "Authentication required")
+			return false
+		}
 		h.logger.Warn("cross-tenant access refused",
 			slog.String("op", op),
 			slog.String("user_id", user.UserID),
@@ -109,8 +113,9 @@ func (h *TenantHandlers) checkTenantAccess(w http.ResponseWriter, r *http.Reques
 
 // requireUser answers 401 when the request carries no authenticated user. The
 // tenant user and role routes check nothing more: the tenant they name is
-// go-qrdb's decision on the IAM call itself (bindTenantIAM), answered 403 by
-// writeIdentityError when go-qrdb refuses it.
+// go-qrdb's decision on the IAM call itself (bindTenantIAM), and
+// writeTenantIAMError answers its refusal: as a missing tenant for a
+// tenant-scoped caller that named another tenant, 403 otherwise.
 func (h *TenantHandlers) requireUser(w http.ResponseWriter, r *http.Request) bool {
 	if GetUserFromContext(r.Context()) == nil {
 		writeProblem(w, http.StatusUnauthorized, problemUnauthorized, "Authentication required")
@@ -155,7 +160,7 @@ func writeIdentityError(w http.ResponseWriter, err error, failure string) {
 func writeTenantIAMError(w http.ResponseWriter, r *http.Request, target string, err error, failure string) {
 	var denied *qrdbsdk.PermissionDeniedError
 	if errors.As(err, &denied) && auth.GetIdentity(r.Context()) != nil {
-		if own, scoped := callerTenant(r.Context()); scoped && !sameTenant(own, target) {
+		if own, scoped, _ := callerTenant(r.Context()); scoped && !sameTenant(own, target) {
 			writeTenantNotFound(w)
 			return
 		}
@@ -181,12 +186,15 @@ func (h *TenantHandlers) UpdateTenant(w http.ResponseWriter, r *http.Request) {
 
 	tenant, err := h.service.UpdateTenant(ctx, tenantID, req)
 	if err != nil {
+		if writeServiceRefusal(w, err) {
+			return
+		}
 		if errors.Is(err, ErrTenantNotFound) {
 			writeTenantNotFound(w)
 			return
 		}
 		var denied *qrdbsdk.PermissionDeniedError
-		if errors.As(err, &denied) || errors.Is(err, auth.ErrUnauthenticated) {
+		if errors.As(err, &denied) {
 			writePermissionDenied(w)
 			return
 		}
@@ -338,7 +346,7 @@ func (h *TenantHandlers) CreateTenantIntermediateCA(w http.ResponseWriter, r *ht
 
 	intCA, err := h.service.CreateTenantIntermediateCA(ctx, tenantID, req)
 	if err != nil {
-		if writeUnavailableIfNotConfigured(w, err) {
+		if writeServiceRefusal(w, err) {
 			return
 		}
 		if errors.Is(err, ErrTenantNotFound) {

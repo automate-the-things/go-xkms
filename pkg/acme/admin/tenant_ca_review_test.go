@@ -53,7 +53,7 @@ func (d *failingGetTenantDAO) Get(ctx context.Context, id uint64) (*entities.Ten
 // tenant with its own CAs whose record cannot be read gets an error, not
 // the global signing CA.
 func TestTenantCA_RecordReadFailureNeverSelectsGlobalCA(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	f := newTenantCARestartFixture(t)
 	const tenantID = "tenant-read-fail"
 
@@ -83,7 +83,7 @@ func TestTenantCA_RecordReadFailureNeverSelectsGlobalCA(t *testing.T) {
 // missing, while another service has since created it again, refuses to
 // create a root instead of removing the new one.
 func TestTenantCA_StaleMissingRootKeepsNewRoot(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	f := newTenantCARestartFixture(t)
 	const tenantID = "tenant-stale-marker"
 
@@ -116,7 +116,7 @@ func TestTenantCA_StaleMissingRootKeepsNewRoot(t *testing.T) {
 // intermediate under the global CA is added to the tenant's CAs loaded from
 // the record, and does not hide them.
 func TestTenantCA_GlobalParentIntermediateKeepsTenantCAs(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	f := newTenantCARestartFixture(t)
 	globalCA := createRootOnlyTestCA(t)
 	const tenantID = "tenant-global-parent"
@@ -149,7 +149,7 @@ func TestTenantCA_GlobalParentIntermediateKeepsTenantCAs(t *testing.T) {
 // TestTenantCA_CreationNeedsTheTenantRecord: a CA whose tenant record
 // cannot be read to link it is not reported as created, and does not sign.
 func TestTenantCA_CreationNeedsTheTenantRecord(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	f := newTenantCARestartFixture(t)
 	const tenantID = "tenant-no-linkage"
 
@@ -181,7 +181,7 @@ func TestTenantCA_CreationNeedsTheTenantRecord(t *testing.T) {
 // intermediate whose key is missing is created again, the tenant record
 // selects the new one for that purpose.
 func TestTenantCA_ReplacedPurposeIntermediateIsSelected(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	f := newTenantCARestartFixture(t)
 	const tenantID = "tenant-purpose-replace"
 	const purpose = "server-auth"
@@ -237,7 +237,7 @@ func (d *failingSaveTenantDAO) CompareAndSwap(ctx context.Context, expected, nex
 // Review finding 5: a status change the tenant record did not take is an
 // error, and the cached signer is left as the record holds it.
 func TestTenantCA_IntermediateStatusUpdateNeedsTheSave(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	f := newTenantCARestartFixture(t)
 	const tenantID = "tenant-status-save"
 
@@ -270,7 +270,7 @@ func TestTenantCA_IntermediateStatusUpdateNeedsTheSave(t *testing.T) {
 // Review finding 8: a root key left by a creation that stopped before the
 // record linked it does not refuse the next creation.
 func TestTenantCA_UnlinkedRootKeyDoesNotBlockCreation(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	f := newTenantCARestartFixture(t)
 	const tenantID = "tenant-unlinked-root"
 
@@ -293,7 +293,7 @@ func TestTenantCA_UnlinkedRootKeyDoesNotBlockCreation(t *testing.T) {
 // Review finding 10: a go-qrdb tenant with no ACME tenant record (made
 // before the ACME rows were) provisions a CA; its record is written then.
 func TestTenantCA_QRDBTenantWithoutRecordProvisions(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	f := newTenantCARestartFixture(t)
 	const tenantID = "tenant-pre-upgrade"
 
@@ -324,7 +324,7 @@ func TestTenantCA_QRDBTenantWithoutRecordProvisions(t *testing.T) {
 // the CA would not be found after a restart, and its key would refuse the
 // next creation.
 func TestTenantCA_NoRecordStoreMakesNoKey(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	f := newTenantCARestartFixture(t)
 	const tenantID = "tenant-no-store"
 
@@ -360,7 +360,7 @@ func (d *interleavingWriteTenantDAO) CompareAndSwap(ctx context.Context, expecte
 // one's landing between the first's read of the record and its write. Both
 // intermediates stay in the durable inventory.
 func TestTenantCA_ConcurrentIntermediatesAcrossReplicasAreKept(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	const tenantID = "replicas"
 	f := newTenantCARestartFixture(t)
 
@@ -415,7 +415,7 @@ func (d recreatingDeleteTenants) DeleteTenant(ctx context.Context, tenantID stri
 // under the ID between the deletion's commit and its release keeps its
 // record and its root CA key; the deleted tenant's release removes neither.
 func TestTenantCA_DeleteKeepsTenantMadeAgainUnderTheID(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	const tenantID = "reused"
 	f := newTenantCARestartFixture(t)
 	tenants := newFakeTenantServicer()

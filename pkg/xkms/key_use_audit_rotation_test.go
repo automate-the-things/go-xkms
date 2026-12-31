@@ -14,7 +14,6 @@
 package xkms
 
 import (
-	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -35,7 +34,7 @@ func rotationAtGate(t *testing.T, keyID string) (*XKMSService, *audittest.Record
 	svc.SetKeyUseAuditLogger(rec)
 	storeSymmetricKey(t, svc, keyID)
 	storeSymmetricKey(t, svc, "kek")
-	_, err := svc.SetKeySafety(context.Background(), &transport.SetKeySafetyRequest{Backend: "software", KeyID: keyID, MaxOperations: 100})
+	_, err := svc.SetKeySafety(systemCtx(), &transport.SetKeySafetyRequest{Backend: "software", KeyID: keyID, MaxOperations: 100})
 	require.NoError(t, err)
 	rotated := false
 	svc.beforeKeyGate = func(k *versionedKey) {
@@ -51,7 +50,7 @@ func rotationAtGate(t *testing.T, keyID string) (*XKMSService, *audittest.Record
 func currentMaterial(t *testing.T, svc *XKMSService, keyID string) []byte {
 	t.Helper()
 	svc.beforeKeyGate = nil
-	resp, err := svc.ExportKeyMaterial(context.Background(), &transport.ExportKeyMaterialRequest{Backend: "software", KeyID: keyID})
+	resp, err := svc.ExportKeyMaterial(systemCtx(), &transport.ExportKeyMaterialRequest{Backend: "software", KeyID: keyID})
 	require.NoError(t, err)
 	return resp.KeyMaterial
 }
@@ -59,7 +58,7 @@ func currentMaterial(t *testing.T, svc *XKMSService, keyID string) []byte {
 // TestKeyUseAudit_RotationAtGateUsesTheAuditedVersion proves an export the
 // gate admits after a rotation runs with the version its event names.
 func TestKeyUseAudit_RotationAtGateUsesTheAuditedVersion(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	t.Run("export key material", func(t *testing.T) {
 		svc, rec := rotationAtGate(t, "exported")

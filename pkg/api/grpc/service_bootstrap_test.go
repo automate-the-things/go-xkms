@@ -14,7 +14,6 @@
 package grpc
 
 import (
-	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -70,7 +69,7 @@ func TestBootstrapListenerKeys_Success(t *testing.T) {
 
 	svc := NewService(auth.NewAuthorizer(nil), nil, xkmsSvc)
 
-	resp, err := svc.BootstrapListenerKeys(context.Background(), &emptypb.Empty{})
+	resp, err := svc.BootstrapListenerKeys(systemCallerCtx(), &emptypb.Empty{})
 	require.NoError(t, err)
 	assert.Equal(t, "aa", resp.NoisePublicKey)
 	assert.Equal(t, "cc", resp.P256PublicKey)
@@ -83,7 +82,7 @@ func TestBootstrapListenerKeys_NotEnabled(t *testing.T) {
 	xkmsSvc := newBootstrapTestService(t)
 	svc := NewService(auth.NewAuthorizer(nil), nil, xkmsSvc)
 
-	resp, err := svc.BootstrapListenerKeys(context.Background(), &emptypb.Empty{})
+	resp, err := svc.BootstrapListenerKeys(systemCallerCtx(), &emptypb.Empty{})
 	require.Error(t, err)
 	assert.Nil(t, resp)
 	st, ok := status.FromError(err)
