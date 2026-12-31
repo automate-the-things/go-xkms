@@ -647,6 +647,41 @@ func TestService_OpenScopesHoldNoObjectSlot(t *testing.T) {
 	}
 }
 
+// TestService_StorageKeyThatDoesNotLoad gives one tenant a storage key whose
+// private part belongs to another tenant's. Opening the scope only reads the
+// key, so it succeeds; the first operation on a child reports the load error
+// and leaves no object loaded, and the other tenant's scope still works.
+func TestService_StorageKeyThatDoesNotLoad(t *testing.T) {
+	f := newSimFixture(t)
+	f.createPolicy("acme", "boot")
+	f.createPolicy("globex", "boot")
+	broken := f.createKey("acme", "signer", "boot", nil)
+	healthy := f.createKey("globex", "signer", "boot", nil)
+	require.NoError(t, f.sign("acme", broken))
+
+	storageKey := &types.KeyAttributes{CN: storageKeyCN}
+	other, err := f.svc.tenantKeys("globex")
+	require.NoError(t, err)
+	private, err := other.Get(storageKey, store.FSEXT_PRIVATE_BLOB)
+	require.NoError(t, err)
+	keys, err := f.svc.tenantKeys("acme")
+	require.NoError(t, err)
+	require.NoError(t, keys.Save(storageKey, private, store.FSEXT_PRIVATE_BLOB, true))
+
+	f.restart()
+	objects, sessions := f.loadedObjects(), f.loadedSessions()
+	st, err := f.svc.ScopeTPM(f.ctx, "acme")
+	require.NoError(t, err, "opening the scope does not load the storage key")
+	f.closeScopeTPM(st)
+
+	err = f.sign("acme", broken)
+	require.ErrorIs(t, err, tpm2.TPMRCIntegrity)
+	require.ErrorContains(t, err, "failed to load storage parent")
+	assert.Equal(t, objects, f.loadedObjects(), "the failed load left an object")
+	assert.Equal(t, sessions, f.loadedSessions(), "the failed load left a session")
+	require.NoError(t, f.sign("globex", healthy), "the other tenant's scope still works")
+}
+
 // TestService_LeavesNoSessionLoaded repeats the policy operations, those that
 // succeed and those the service or the TPM refuses, against one TPM: a session
 // one of them left loaded would take a slot from every later operation.

@@ -170,6 +170,32 @@ func TestAlgorithms_DefaultIsWhatTheUseSelects(t *testing.T) {
 	}
 }
 
+// TestAlgorithms_NoChannelGroupUntilAChannelAppliesTheUse: no server or
+// client chooses its TLS group by the channel key-exchange use yet, so
+// discovery reports the use with no group and no default, also where a
+// backend declares keys on a curve that shares its name with a group. The
+// curve stays a certificate curve, and a policy can name the use.
+func TestAlgorithms_NoChannelGroupUntilAChannelAppliesTheUse(t *testing.T) {
+	resp := &types.AlgorithmsResponse{Signing: []types.AlgorithmInfo{
+		{Algorithm: types.AlgorithmECDSA.String(), Curves: []string{string(types.CurveP384)}},
+	}, Signatures: []string{string(types.SigECDSAWithSHA384)}}
+	for _, operator := range []*cryptoagility.Policy{nil, {Uses: []cryptoagility.UsePolicy{
+		{Use: cryptoagility.UseChannelKeyExchange, RequiredClass: cryptoagility.ClassHybrid},
+	}}} {
+		got, err := allowedAlgorithms(resp, "tenant-a", operator, nil, nil, nil)
+		require.NoError(t, err)
+		byUse := make(map[string]types.AllowedUse)
+		for _, u := range got.Uses {
+			byUse[u.Use] = u
+		}
+		channel, listed := byUse[string(cryptoagility.UseChannelKeyExchange)]
+		assert.True(t, listed, "discovery lists the use")
+		assert.Empty(t, channel.Allowed)
+		assert.Empty(t, channel.Default)
+		assert.Equal(t, []string{string(types.CurveP384)}, byUse[string(cryptoagility.UseUnitCertificateCurve)].Allowed)
+	}
+}
+
 // issuerRecordsFake resolves each tenant's signing CA certificate, fails
 // with the error errs holds for a tenant, or reports a tenant it has
 // neither for as having no issuer (ErrCertNotFound).
