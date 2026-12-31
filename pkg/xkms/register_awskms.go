@@ -46,8 +46,9 @@ func init() {
 //   - "leases" (leaselock.Leases): the cluster's leases, which serialize key
 //     changes between nodes (optional, one process only if absent)
 //   - "credential_source" (cloudidentity.Source): supplies the credential; when it is
-//     there, no other credential is used (optional). The names an xkmsd block
-//     has here, "instance" and "preseal", are for its seal and change nothing.
+//     there, no other credential is used and the secrets above are not opened
+//     (optional). The names an xkmsd block has here, "instance" and "preseal",
+//     are for its seal and change nothing.
 //   - "key_storage" (storage.Backend): where key metadata is kept (optional, in memory if absent)
 //   - "cert_storage" (storage.Backend): required by the backend's Validate, which only
 //     checks that it is there; the keystore saves certificates elsewhere, see
@@ -82,17 +83,24 @@ func awsKMSFactoryConfig(config map[string]interface{}) (*awskms.Config, error) 
 	r := readSettings(config, BackendAWSKMS)
 	leases, _ := hostObject[leaselock.Leases](r, "leases")
 	awsConfig := &awskms.Config{
-		Region:          r.text("region"),
-		AccessKeyID:     r.text("access_key"),
-		SecretAccessKey: r.secretText("secret_key"),
-		SessionToken:    r.secretText("session_token"),
-		Endpoint:        r.text("endpoint"),
-		KeyID:           r.text("key_id"),
-		MLDSAProbeKeys:  r.texts("mldsa_probe_keys"),
-		KeyStorage:      keyStorage,
-		CertStorage:     certStorage,
-		Credentials:     source,
-		Leases:          leases,
+		Region:         r.text("region"),
+		AccessKeyID:    r.text("access_key"),
+		Endpoint:       r.text("endpoint"),
+		KeyID:          r.text("key_id"),
+		MLDSAProbeKeys: r.texts("mldsa_probe_keys"),
+		KeyStorage:     keyStorage,
+		CertStorage:    certStorage,
+		Credentials:    source,
+		Leases:         leases,
+	}
+	// A source is the only credential used, so the static secrets are checked
+	// but not opened: one that no longer resolves must not stop the backend.
+	if source != nil {
+		r.secret("secret_key")
+		r.secret("session_token")
+	} else {
+		awsConfig.SecretAccessKey = r.secretText("secret_key")
+		awsConfig.SessionToken = r.secretText("session_token")
 	}
 	if r.err != nil {
 		return nil, r.err

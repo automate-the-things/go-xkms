@@ -199,7 +199,7 @@ dispatches on `backends.frost.secret_backend`'s name and provisions
 | `secret_backend` | Provisioning |
 |---|---|
 | `tpm2` | None — `frost.TPM2SecretSealKeyAttributes(backend.SRKAttributes())`. |
-| `pkcs11`, `awskms`, `gcpkms`, `azurekv`, `vault` | `seal.EnsureSealKey(ctx, <matching StrategyID>, provider, attrs)` — the same idempotent check-and-skip (`GetSymmetricKey`/`GenerateSymmetricKey`) the barrier's hardware seal strategies use (go-xkms#757). |
+| `pkcs11`, `awskms`, `gcpkms`, `azurekv`, `vault` | `seal.EnsureSealKey(ctx, <matching StrategyID>, provider, attrs)` — the same idempotent check-and-skip (`GetSymmetricKey`/`GenerateSymmetricKey`) the barrier's hardware seal strategies use (go-xkms#757). The CMK an operator names in `backends.awskms.key_id` is the barrier's only: `EnsureSealKey` applies it to `seal.SealKeyCN`, and creates a separate key for FROST. |
 | `software`, `pkcs8` | `seal.EnsurePrivateSealKey(ctx, provider, attrs)` (`pkg/seal/cloud_provision.go`) — the asymmetric counterpart to `EnsureSealKey`: `GetKey`-then-`GenerateKey` check-and-skip for a backend whose `Seal` derives its wrapping key from an existing private key rather than a symmetric primitive. |
 
 `pkg/xkms/register_frost.go`'s `newFROSTKeyProvider` factory (see below)
@@ -296,8 +296,12 @@ reads the keys of the `xkmsd` section `backends.frost` (`"secret_backend"`,
 `"participant_id"` (int) and `"allow_plaintext_keys"` (bool, default `false`).
 A host can pass the backend that `"secret_backend"` names as
 `"secret_backend_provider"`, and its database as `"daos"`; the factory then
-creates the seal key as `pkg/server` does. Without them it builds a
-software-backed `frost.Config`: a `pkcs8` `SecretBackend`, and a `DAOs` factory
+creates the seal key as `pkg/server` does. The wrapping key in that backend
+must outlive the shares in `"daos"`: a share cannot be opened without the key
+that sealed it. The factory therefore refuses `"daos"` without a provider, and
+a provider whose type is not the one `"secret_backend"` names, both with
+`ErrInvalidBackendConfigValue` and before it makes a key. Without the two it
+builds a software-backed `frost.Config`: a `pkcs8` `SecretBackend`, and a `DAOs` factory
 over an in-memory go-qrdb KV store. It then provisions the `pkcs8` backend's Ed25519
 wrapping key with `seal.EnsurePrivateSealKey` before constructing
 `frost.Config`, mirroring `pkg/server`'s composition. This factory is

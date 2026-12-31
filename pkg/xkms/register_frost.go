@@ -53,10 +53,15 @@ func init() {
 //   - "secret_backend" (string): the backend that seals the secret shares, by
 //     its xkmsd name. Any but "pkcs8" needs "secret_backend_provider".
 //   - "secret_backend_provider" (types.SealingKeyProvider): that backend, which
-//     the host built and closes; "secret_backend" must name it. Absent, a
+//     the host built and closes; "secret_backend" must name it, and a provider
+//     of another type is refused. Its wrapping key must outlive the shares in
+//     "daos": no share can be opened without the key that sealed it. Absent, a
 //     PKCS#8 backend in memory seals the shares.
 //   - "daos" (*qrdbsdk.DAOFactory): the DAO factory of the frost.DatabaseName
-//     database, which keeps the FROST state. Absent, it is kept in memory.
+//     database, which keeps the FROST state. It needs
+//     "secret_backend_provider": the wrapping key of the backend in memory is
+//     lost with the process, and the stored shares with it. Absent, the state
+//     is kept in memory.
 //   - "allow_plaintext_keys" (bool): When true, permits the internal PKCS#8
 //     secret store to persist the FROST wrapping key without a password.
 //     Defaults to false (fail-closed), the identical knob and default
@@ -67,8 +72,8 @@ func init() {
 //     rather than silently persisting the wrapping key in the clear. It has
 //     no effect with "secret_backend_provider".
 //
-// A value of another type, or a nil object, fails with
-// ErrInvalidBackendConfigValue.
+// A value of another type, a nil object, or settings that do not fit together
+// fail with ErrInvalidBackendConfigValue, before any key is made.
 func newFROSTKeyProvider(config map[string]interface{}) (types.KeyProvider, error) {
 	cfg, err := frostFactoryConfig(config)
 	if err != nil {
@@ -79,7 +84,8 @@ func newFROSTKeyProvider(config map[string]interface{}) (types.KeyProvider, erro
 
 // frostFactoryConfig builds the FROST backend's configuration from the settings
 // map newFROSTKeyProvider receives, and creates the key the secret shares are
-// sealed under when it does not exist yet.
+// sealed under when it does not exist yet. The key comes last: settings that are
+// refused leave nothing behind in the host's backend.
 func frostFactoryConfig(config map[string]interface{}) (*frost.Config, error) {
 	r := readSettings(config, BackendFROST)
 	allowPlaintext := r.flag("allow_plaintext_keys")
@@ -99,11 +105,21 @@ func frostFactoryConfig(config map[string]interface{}) (*frost.Config, error) {
 	}
 	frostConfig.SetDefaults()
 
-	if !hasSecretBackend {
+	if hasSecretBackend {
+		if err := checkFROSTSecretBackend(secretBackendName, secretBackend); err != nil {
+			return nil, err
+		}
+	} else {
 		if secretBackendName != "" && secretBackendName != string(BackendPKCS8) {
 			return nil, &errs.Detail{
 				Err:    ErrInvalidBackendConfigValue,
 				Detail: fmt.Sprintf("frost: secret_backend %q needs secret_backend_provider", secretBackendName),
+			}
+		}
+		if hasDAOs {
+			return nil, &errs.Detail{
+				Err:    ErrInvalidBackendConfigValue,
+				Detail: "frost: daos needs secret_backend_provider: the shares would outlive the key in memory that seals them",
 			}
 		}
 		var err error
@@ -122,8 +138,7 @@ func frostFactoryConfig(config map[string]interface{}) (*frost.Config, error) {
 	frostConfig.SecretBackend = secretBackend
 	frostConfig.SecretSealKeyAttributes = sealKeyAttrs
 
-	// A standalone FROST backend keeps its public state in memory, as its
-	// secret store above does: nothing outlives the process.
+	// Without a database the state is kept in memory and ends with the process.
 	if !hasDAOs {
 		frostConfig.DAOs = dao.NewStoreFactory(qrdbsdk.NewMemoryKVStore())
 	}
@@ -146,6 +161,24 @@ func memorySecretBackend(allowPlaintext bool) (types.SealingKeyProvider, error) 
 		return nil, &frost.ConfigError{Field: "SecretBackend", Message: "PKCS#8 backend does not implement types.SealingKeyProvider"}
 	}
 	return secretBackend, nil
+}
+
+// checkFROSTSecretBackend refuses a provider that is not the backend name says:
+// the name picks the kind of wrapping key, which another backend would make or
+// look up in vain. A PKCS#8 backend reports the software type, so "software" and
+// "pkcs8" each take both.
+func checkFROSTSecretBackend(name string, provider types.SealingKeyProvider) error {
+	want := types.BackendType(name)
+	if BackendType(name) == BackendPKCS8 {
+		want = types.BackendTypeSoftware
+	}
+	if got := provider.Type(); got != want {
+		return &errs.Detail{
+			Err:    ErrInvalidBackendConfigValue,
+			Detail: fmt.Sprintf("frost: secret_backend %q does not name secret_backend_provider, a backend of type %q", name, got),
+		}
+	}
+	return nil
 }
 
 // ensureFROSTSealKey creates, unless it exists, the key the backend called name
