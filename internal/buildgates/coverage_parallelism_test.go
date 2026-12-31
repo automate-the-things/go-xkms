@@ -1,9 +1,7 @@
 package buildgates
 
 import (
-	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -27,12 +25,9 @@ func effectiveGoP(goflags string) string {
 func TestCoverageParallelismFitsTheStage(t *testing.T) {
 	trackPassSources(t)
 	// The probe replaces the two recipes and keeps the Makefile's
-	// target-specific variables, so no suite runs.
-	probe := filepath.Join(t.TempDir(), "probe.mk")
+	// target-specific variables, so no suite runs. make
+	// reads it from standard input, after the Makefile.
 	const recipes = "coverage coverage-unit-shard:\n\t@printf '%s|%s\\n' '$@' \"$$GOFLAGS\"\n"
-	if err := os.WriteFile(probe, []byte(recipes), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	var base []string
 	for _, kv := range lintJobsMakeEnv() {
 		if name, _, _ := strings.Cut(kv, "="); name != "GOFLAGS" && name != "GOMAXPROCS" {
@@ -50,8 +45,9 @@ func TestCoverageParallelismFitsTheStage(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			cmd := exec.Command("make", "-s", "--no-print-directory", "-f", "Makefile", "-f", probe,
-				"-o", "check-insecure-tls", "coverage", "coverage-unit-shard") // #nosec G204 -- fixed targets and a test file
+			cmd := exec.Command("make", "-s", "--no-print-directory", "-f", "Makefile", "-f", "-",
+				"-o", "check-insecure-tls", "coverage", "coverage-unit-shard")
+			cmd.Stdin = strings.NewReader(recipes)
 			cmd.Dir = repoRoot
 			cmd.Env = append(append([]string{}, base...), tc.env...)
 			var stderr strings.Builder
