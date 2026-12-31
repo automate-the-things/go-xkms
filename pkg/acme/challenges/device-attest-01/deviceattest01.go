@@ -306,6 +306,11 @@ func VerifyAttestationIn(ctx context.Context, formats *format.Registry, verifier
 		return nil, &errs.Detail{Err: ErrInvalidAttestationObject, Detail: fmt.Sprintf("format %q returned no device-attest-01 result", attFormat)}
 	}
 
+	// A check that names the format it verified holds finalization to that
+	// format's steps, so its result is not recorded under another name.
+	if verified.Format != "" && verified.Format != attFormat {
+		return nil, &errs.Detail{Err: ErrInvalidAttestationFormat, Detail: fmt.Sprintf("format %q returned a result of format %q", attFormat, verified.Format)}
+	}
 	verified.Format = attFormat
 	verified.KeyAuthorization = expectedKeyAuth
 	if verified.Leaf != nil {
@@ -410,6 +415,11 @@ func verifyTPMAttestation(_ context.Context, attestObj *AttestationObject, verif
 // timestamp. Any certificate after x5c[0] is the client's to send and is not
 // used: on the endorsement path the DeviceID certificate comes from the
 // provisioning record, never from the payload.
+//
+// The result names FormatDICE. Finalization asks for the possession request
+// and reads the provisioning record again by that format, so
+// VerifyAttestationIn refuses the result when this check, or a verifier that
+// wraps it, is registered under another name.
 func verifyDICEAttestation(ctx context.Context, attestObj *AttestationObject, verifier AttestationVerifier, expectedKeyAuth string) (*VerifiedAttestation, map[string]claims.Class, error) {
 	if expectedKeyAuth == "" {
 		return nil, nil, caerrors.BadAttestationStatementError("device-attest-01: no key authorization to bind the dice attestation to")
@@ -450,6 +460,9 @@ func verifyDICEAttestation(ctx context.Context, attestObj *AttestationObject, ve
 	// the CA is about to sign is for. That comparison is
 	// VerifiedAttestation.BindCSRKey, against AttestedSPKI, and it needs the
 	// CSR, which arrives one request later.
+	if verified != nil {
+		verified.Format = FormatDICE
+	}
 	return verified, diceClaims(verified), nil
 }
 

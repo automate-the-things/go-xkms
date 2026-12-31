@@ -367,7 +367,9 @@ func TestBindCSRKeyIn_ARegisteredFormatBindsByItsOwnRule(t *testing.T) {
 	entry := testEntry(verifyDICEAttestation)
 	entry.Verifier = CSRBindingFormatVerifier(verifyDICEAttestation, diceEvidenceIdentity, func(v *VerifiedAttestation, csr *x509.CertificateRequest) error {
 		bound++
-		return bindByInvariants(diceCSREvidence)(v, csr)
+		asDICE := *v
+		asDICE.Format = FormatDICE
+		return bindByInvariants(diceCSREvidence)(&asDICE, csr)
 	})
 	reg, err := NewFormats()
 	require.NoError(t, err)
@@ -429,6 +431,55 @@ func TestBindCSRKeyIn_ARegisteredFormatBindsByItsOwnRule(t *testing.T) {
 		require.ErrorIs(t, err, ErrKeyBindingUnavailable)
 		assert.Contains(t, err.Error(), string(testFormat))
 		assert.True(t, registered.bindsThroughTheCSRIn(noRule), "the evidence alone never completes the binding")
+	})
+}
+
+// TestDICEVerifierUnderAnotherName: the shipped "dice" verifier accepts no
+// evidence and binds no key under another name, where finalization would ask
+// for neither the possession request nor the provisioning record. A verifier
+// that hands it the evidence as "dice" does not get past it either.
+func TestDICEVerifierUnderAnotherName(t *testing.T) {
+	leafDER, aliasKey := newDICEAlias(t, DICENonce(diceKeyAuth))
+	shipped := FormatEntries()[1].Verifier // dice
+	aliased := func(t *testing.T, name AttestationFormat, verifier format.Verifier) *format.Registry {
+		t.Helper()
+		e := FormatEntries()[1]
+		e.Name, e.Verifier = format.Name(name), verifier
+		formats := shippedFormats(t)
+		require.NoError(t, formats.Register(e))
+		return formats
+	}
+	renames := format.VerifierFunc(func(ctx context.Context, ev format.Evidence) (*format.Result, error) {
+		body := *ev.Body.(*Evidence)
+		object := *body.Object
+		object.Format = string(FormatDICE)
+		body.Object = &object
+		ev.Body = &body
+		return shipped.Verify(ctx, ev)
+	})
+
+	for name, verifier := range map[string]format.Verifier{
+		"registered as it is":                  shipped,
+		"embedded in another verifier":         struct{ format.Verifier }{shipped},
+		"given the evidence as dice by a wrap": renames,
+	} {
+		t.Run(name, func(t *testing.T) {
+			formats := aliased(t, testFormat, verifier)
+			object := diceLeafObject(leafDER)
+			object.Format = string(testFormat)
+			verified, err := VerifyAttestationIn(context.Background(), formats, provisionedFor(t, aliasKey), attestationPayload(t, object), diceKeyAuth)
+			require.ErrorIs(t, err, ErrInvalidAttestationFormat)
+			assert.Nil(t, verified)
+		})
+	}
+
+	t.Run("a record of the other name binds no key", func(t *testing.T) {
+		record, err := VerifyAttestation(context.Background(), provisionedFor(t, aliasKey), attestationPayload(t, diceLeafObject(leafDER)), diceKeyAuth)
+		require.NoError(t, err)
+		formats := aliased(t, testFormat, shipped)
+		require.NoError(t, record.BindCSRKeyIn(formats, csrFor(t, aliasKey)))
+		record.Format = testFormat
+		require.ErrorIs(t, record.BindCSRKeyIn(formats, csrFor(t, aliasKey)), ErrKeyBindingUnavailable)
 	})
 }
 

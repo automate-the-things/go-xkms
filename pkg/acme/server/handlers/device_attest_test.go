@@ -479,6 +479,41 @@ func TestDeviceAttest_FormatLeftOutOfTheRegistryRefused(t *testing.T) {
 	}
 }
 
+// TestDeviceAttest_DICEVerifierUnderAnotherNameRefused: a server that also
+// registers the shipped "dice" verifier under another name issues nothing by
+// that name. The challenge refuses the evidence, and a record of that name
+// binds no key, so a device withdrawn between the challenge and the
+// finalization is not authorized by it.
+func TestDeviceAttest_DICEVerifierUnderAnotherNameRefused(t *testing.T) {
+	const alias = "dice-alias"
+	setup := newDeviceBindSetup(t)
+	formats := deviceTestFormats(t)
+	entry, err := formats.Lookup(format.Name(deviceattest01.FormatDICE))
+	require.NoError(t, err)
+	entry.Name = alias
+	require.NoError(t, formats.Register(entry))
+	verifier := NewDeviceAttestVerifier(formats, setup.registry)
+	setup.service.attestingVerifiers[common.ChallengeTypeDeviceAttest01] = verifier
+
+	payload, err := deviceattest01.EncodeAttestationRequest(&deviceattest01.AttestationObject{
+		Format:       alias,
+		AttStatement: deviceattest01.AttestationStatement{X5c: []interface{}{setup.rec.LeafDER}},
+	})
+	require.NoError(t, err)
+	attested, err := verifier.VerifyAttested(nil, nil, common.AttestationChallenge{
+		IdentifierType: common.AuthzTypePermanentIdentifier, IdentifierValue: hex.EncodeToString(setup.ueid),
+		Token: "token", KeyAuthorization: deviceAttestTestKeyAuth, Payload: payload,
+	})
+	require.ErrorIs(t, err, deviceattest01.ErrInvalidAttestationFormat)
+	require.Nil(t, attested)
+
+	rec := *setup.rec
+	rec.Format = alias
+	setup.registry.withdraw(setup.ueid)
+	requireProblem(t, setup.bind(t, &rec, setup.key), common.ErrTypeBadCSR)
+	requireProblem(t, setup.bind(t, setup.rec, setup.key), common.ErrTypeUnauthorized)
+}
+
 // foreignAttestingVerifier is an attesting verifier of an embedder's own.
 type foreignAttestingVerifier struct{}
 
