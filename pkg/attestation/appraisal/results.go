@@ -616,8 +616,8 @@ func narrowToLayer(record *AttestationResult, id string) (*AttestationResult, bo
 // without verifying the signature: it only picks a layer out of a record
 // this store kept, and the reader verifies the token it is handed. The jti
 // counts under its exact member name only: a payload with another spelling
-// of it, beside the exact one too, has none, and neither has a token that
-// does not decode.
+// of it, beside the exact one too, has none, and neither has one that repeats
+// it or a token that does not decode.
 func signedResultClaims(token string) string {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
@@ -629,6 +629,9 @@ func signedResultClaims(token string) string {
 	}
 	members, err := exactMembers(payload, "jti")
 	if err != nil {
+		return ""
+	}
+	if refuseRepeated(payload, "jti") != nil {
 		return ""
 	}
 	id := ""
