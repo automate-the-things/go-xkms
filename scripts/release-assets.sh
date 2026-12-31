@@ -107,7 +107,7 @@ release_id() {
 # SIGNER_SINCE — the first version whose release has xkms-kubernetes-signer.
 # release.yml repairs an older tag with the current copy of this script, so
 # the versions before it stay repairable without the signer.
-readonly SIGNER_SINCE=0.70.4
+readonly SIGNER_SINCE=0.70.192
 
 # signer_absent VERSION — true when VERSION is older than SIGNER_SINCE. The
 # version alone decides. One that is not MAJOR.MINOR.PATCH, with or without a

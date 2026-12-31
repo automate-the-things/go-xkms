@@ -115,12 +115,12 @@ xkms-kubernetes-signer-$V-linux-arm64.sha256" "$("$SCRIPT" expected "$V" | grep 
 # version before the first one with it expects the other binaries only. The
 # numbers are compared as numbers, and a version that cannot be read excuses
 # nothing.
-OLD=0.70.3-alpha
+OLD=0.70.191-alpha
 eq "the last version without the signer expects the other binaries only" "$("$SCRIPT" expected "$V" | grep -v "^xkms-kubernetes-signer-" | python3 -c 'import sys; print(sys.stdin.read().replace(sys.argv[1], sys.argv[2]), end="")' "$V" "$OLD")" "$("$SCRIPT" expected "$OLD")"
-for v in 0.8.0-alpha 0.69.12 0.70.0-alpha; do
+for v in 0.8.0-alpha 0.69.0 0.69.12 0.70.0-alpha 0.70.4-alpha 0.70.191-alpha; do
 	eq "$v expects no signer" "24" "$("$SCRIPT" expected "$v" | wc -l | tr -d ' ')"
 done
-for v in 0.70.4-alpha 0.70.4 0.70.10-alpha 0.71.0 1.0.0 0.70 latest; do
+for v in 0.70.192-alpha 0.70.192 0.70.200-alpha 0.71.0 1.0.0 0.70 latest; do
 	eq "$v expects the signer" "32" "$("$SCRIPT" expected "$v" | wc -l | tr -d ' ')"
 done
 # release.yml's build-binaries names the binaries twice: the "for binary
