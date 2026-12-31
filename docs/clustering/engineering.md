@@ -272,8 +272,9 @@ Raft mTLS provisioning precedence, highest first (`Server.resolveRaftMTLS`,
 
 With `key_backend: pkcs11` the token is opened and logged in to before the
 node, and the node signs with it for as long as it runs. A start that fails or
-is cancelled therefore closes the node first and the token after it, once
-(`Server.closeFailedStart`, `pkg/server/server.go`). After a boot-completion
+is cancelled, at any step, and a normal shutdown therefore close the node first
+and the token after it, once (`Server.closeFailedStart`,
+`pkg/server/server.go`). After a boot-completion
 failure both stay open for the failed-boot listener and close with it.
 
 ### Node identity from enroll-01

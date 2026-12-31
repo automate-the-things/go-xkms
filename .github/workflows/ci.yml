@@ -6509,7 +6509,7 @@ jobs:
             set -e
             go build -tags '$TAGS' ./...
             go vet -tags '$TAGS' ./pkg/server/... ./pkg/config/...
-            go test -timeout 15m -tags '$TAGS' ./pkg/config/... ./pkg/xkms/... ./pkg/embeddednode/... -count=1
+            go test -timeout 15m -tags '$TAGS' ./pkg/config/... ./pkg/xkms/... ./pkg/embeddednode/... ./pkg/datastore/... -count=1
           "
 
       # The bigdisk pool (m2475): the same commands natively, as in lint-gates.
@@ -6534,7 +6534,7 @@ jobs:
           set -e
           go build -tags "$TAGS" ./...
           go vet -tags "$TAGS" ./pkg/server/... ./pkg/config/...
-          go test -timeout 15m -tags "$TAGS" ./pkg/config/... ./pkg/xkms/... ./pkg/embeddednode/... -count=1
+          go test -timeout 15m -tags "$TAGS" ./pkg/config/... ./pkg/xkms/... ./pkg/embeddednode/... ./pkg/datastore/... -count=1
 
       - name: Tear down
         if: always() && runner.environment == 'github-hosted'
