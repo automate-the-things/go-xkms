@@ -261,7 +261,7 @@ One interface a launch is measured into, whatever the platform. Backends are reg
 - `NewTPMBackend()` - The `tpm` backend over a `TPM2`; the register is PCR 0 to 15, in the bank the attestation key quotes
 - `Register.Extend()` - Hash data and extend it into the register
 - `Register.Read()` - Read the register's value
-- `Register.Evidence()` - Signed evidence over a nonce, with the signing key's certificates (leaf first, empty when it has none), the values it binds, the index of the register among them and the event log
+- `Register.Evidence()` - Signed evidence over a nonce, with the signing key's certificates (leaf first, empty when it has none; a certificate that cannot be read, or whose key did not sign, refuses the evidence), the values it binds, the index of the register among them and the event log
 
 ### PIV (Personal Identity Verification)
 - `ListPIVSlots()` - List all PIV slots and their status
