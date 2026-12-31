@@ -60,7 +60,10 @@
 # attested steps run next and the certificate-authority path (SignCSR) last.
 # In "endorse" the admin approves the endorsement request of ATTESTED_TPM and
 # the board issues the certificate of its endorsement key (endorse-01); in
-# "enroll" it issues the IAK and IDevID certificates (enroll-01). Each is OK
+# "enroll" it issues the IAK and IDevID certificates (enroll-01), once the
+# certificate of its endorsement CA, the first one of attested/ek-chain.pem in
+# the run's directory, is its trust anchor (tcg-config of
+# test/e2e/imx95-acme.yaml), never the root. Each is OK
 # once the certificates chain to the authenticated board CA alone and certify
 # the keys that TPM holds. With ACME_CLIENT and
 # ACME_IDENTIFIER the ACME path ends at "OK step 6" once the certificate the

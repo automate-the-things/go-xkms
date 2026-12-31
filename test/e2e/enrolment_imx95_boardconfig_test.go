@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"maps"
 	"net"
 	"net/netip"
 	"os"
@@ -11,25 +12,41 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/policy"
+	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 )
 
-// boardACMEConfig is the shipped configuration with the board's sections of
-// imx95-acme.yaml, as that file asks the board operator to do: acme appended
-// and ca in the place of the shipped one. It is written to a temporary file.
+// boardACMEConfig is the shipped configuration with the additions of
+// imx95-acme.yaml, as that file asks the board operator to make them.
 func boardACMEConfig(t *testing.T) string {
+	t.Helper()
+	return withBoardAdditions(t, shippedConfig(t))
+}
+
+// shippedConfig is configs/xkmsd.yaml, parsed.
+func shippedConfig(t *testing.T) map[string]any {
 	t.Helper()
 	shipped, err := os.ReadFile(filepath.Join("..", "..", "configs", "xkmsd.yaml"))
 	if err != nil {
 		t.Fatalf("read shipped config: %v", err)
 	}
-	section, err := os.ReadFile("imx95-acme.yaml")
-	if err != nil {
-		t.Fatalf("read board ACME section: %v", err)
-	}
 	var doc map[string]any
 	if err := yaml.Unmarshal(shipped, &doc); err != nil {
 		t.Fatalf("parse shipped config: %v", err)
+	}
+	return doc
+}
+
+// withBoardAdditions adds to the deployed configuration doc what
+// imx95-acme.yaml tells the operator to add: the endorsement identity, last
+// and under the deployed root, the tcg-config and the acme section. The
+// deployed ca section keeps everything else. It returns the path of the
+// result, a temporary file.
+func withBoardAdditions(t *testing.T, doc map[string]any) string {
+	t.Helper()
+	section, err := os.ReadFile("imx95-acme.yaml")
+	if err != nil {
+		t.Fatalf("read board ACME section: %v", err)
 	}
 	if _, ok := doc["acme"]; ok {
 		t.Fatal("the shipped config already has an acme section; the board section would replace it")
@@ -41,7 +58,22 @@ func boardACMEConfig(t *testing.T) string {
 	if len(add) != 2 || add["acme"] == nil || add["ca"] == nil {
 		t.Fatalf("imx95-acme.yaml must hold the acme and the ca section only, got keys %v", keys(add))
 	}
-	doc["acme"], doc["ca"] = add["acme"], add["ca"]
+	doc["acme"] = add["acme"]
+	from, deployed := add["ca"].(map[string]any), doc["ca"].(map[string]any)
+	identities := deployed["identity"].([]any)
+	var root any
+	for _, identity := range identities {
+		if fields := identity.(map[string]any); fields["is-root"] == true {
+			root = fields["subject"].(map[string]any)["cn"]
+		}
+	}
+	for _, identity := range from["identity"].([]any) {
+		if fields := identity.(map[string]any); fields["purpose"] == "tpm-endorsement" {
+			fields["parent-ca"] = root
+			identities = append(identities, fields)
+		}
+	}
+	deployed["identity"], deployed["tcg-config"] = identities, from["tcg-config"]
 	out, err := yaml.Marshal(doc)
 	if err != nil {
 		t.Fatalf("marshal merged config: %v", err)
@@ -126,11 +158,96 @@ func TestBoardACMESection_EnablesTheAttestedChallenges(t *testing.T) {
 	}
 }
 
-// TestBoardCASection_AddsOnlyTheEndorsementCA proves the board's ca section
-// keeps the shipped root, with which a board already has its CA, and adds
-// what the attested steps need: the CA that signs endorsement key
-// certificates and a trust anchor for them. That the server issues with it is
-// tested in test/integration/acme-tpm.
+// deployedConfig is a configuration unlike the shipped one: a root of its own
+// name and an issuing CA below it.
+func deployedConfig(t *testing.T) map[string]any {
+	t.Helper()
+	const rootCN = "xkms Root CA (lab)"
+	doc := shippedConfig(t)
+	section := doc["ca"].(map[string]any)
+	root := section["identity"].([]any)[0].(map[string]any)
+	root["subject"].(map[string]any)["cn"] = rootCN
+	issuing := maps.Clone(root)
+	delete(issuing, "is-root")
+	issuing["subject"] = map[string]any{"cn": "xkms Issuing CA (lab)", "organization": "go-xkms"}
+	issuing["valid"], issuing["parent-ca"] = 5, rootCN
+	section["identity"], section["selected-ca"] = []any{root, issuing}, 1
+	return doc
+}
+
+// loadBoardCA writes doc to a file and returns its ca section as xkmsd reads
+// it.
+func loadBoardCA(t *testing.T, doc map[string]any) *ca.MultiIdentityCAConfig {
+	t.Helper()
+	data, err := yaml.Marshal(doc)
+	if err != nil {
+		t.Fatalf("marshal config: %v", err)
+	}
+	path := filepath.Join(t.TempDir(), "xkmsd.yaml")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	return cfg.CA
+}
+
+// TestBoardCASection_KeepsTheDeployedCA proves the additions of
+// imx95-acme.yaml leave a board the CA it has, whatever its root is called:
+// the deployed identities come first and unchanged, the same one issues, and
+// the endorsement CA is below the deployed root.
+func TestBoardCASection_KeepsTheDeployedCA(t *testing.T) {
+	deployed := loadBoardCA(t, deployedConfig(t))
+	board, err := config.Load(withBoardAdditions(t, deployedConfig(t)))
+	if err != nil {
+		t.Fatalf("config.Load with the board additions: %v", err)
+	}
+	n := len(deployed.Identity)
+	if len(board.CA.Identity) != n+1 || !reflect.DeepEqual(board.CA.Identity[:n], deployed.Identity) {
+		t.Fatalf("the additions change the deployed identities: %+v", board.CA.Identity)
+	}
+	if !reflect.DeepEqual(board.CA.IssuingIdentity(), deployed.IssuingIdentity()) {
+		t.Error("the additions change the issuing identity")
+	}
+	endorsement := board.CA.EndorsementIdentity()
+	if endorsement == nil {
+		t.Fatal("no tpm-endorsement CA: endorse-01 has no issuer")
+	}
+	if want := deployed.RootIdentity().Subject.CommonName; endorsement.ParentCA != want {
+		t.Errorf("the endorsement CA is below %q, want the deployed root %q", endorsement.ParentCA, want)
+	}
+}
+
+// TestBoardCASection_ShowsTheShippedCA proves imx95-acme.yaml itself holds
+// the shipped ca section and the endorsement identity: an operator who
+// compares it with a board of the shipped configuration sees no other root.
+func TestBoardCASection_ShowsTheShippedCA(t *testing.T) {
+	section, err := os.ReadFile("imx95-acme.yaml")
+	if err != nil {
+		t.Fatalf("read board ACME section: %v", err)
+	}
+	var file map[string]any
+	if err := yaml.Unmarshal(section, &file); err != nil {
+		t.Fatalf("parse board ACME section: %v", err)
+	}
+	doc := shippedConfig(t)
+	doc["ca"] = file["ca"]
+	shown := loadBoardCA(t, doc)
+	merged, err := config.Load(boardACMEConfig(t))
+	if err != nil {
+		t.Fatalf("config.Load with the board additions: %v", err)
+	}
+	if !reflect.DeepEqual(shown, merged.CA) {
+		t.Errorf("the ca section of imx95-acme.yaml is not the shipped one with the additions:\n%+v\nwant\n%+v", shown, merged.CA)
+	}
+}
+
+// TestBoardCASection_AddsOnlyTheEndorsementCA proves the additions keep the
+// shipped root and add what the attested steps need: the CA that signs
+// endorsement key certificates and a trust anchor for them. That the server
+// issues with it is tested in test/integration/acme-tpm.
 func TestBoardCASection_AddsOnlyTheEndorsementCA(t *testing.T) {
 	shipped, err := config.Load(filepath.Join("..", "..", "configs", "xkmsd.yaml"))
 	if err != nil {
