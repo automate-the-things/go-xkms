@@ -75,6 +75,7 @@ type Info struct {
 	Status string `json:"status"`
 	URL    string `json:"url"`
 	Token  string `json:"token"`
+	Nonce  string `json:"nonce,omitempty"`
 }
 
 // AccountRequest represents an ACME account creation request
@@ -82,6 +83,8 @@ type AccountRequest struct {
 	Contact              []string `json:"contact,omitempty"`
 	TermsOfServiceAgreed bool     `json:"termsOfServiceAgreed"`
 	OnlyReturnExisting   bool     `json:"onlyReturnExisting,omitempty"`
+
+	ExternalAccountBinding json.RawMessage `json:"externalAccountBinding,omitempty"`
 }
 
 // GetServerURL returns the ACME server URL from environment
@@ -221,6 +224,30 @@ func SendJWSRequest(client *http.Client, url string, payload interface{}, privat
 
 // CreateAccount creates an ACME account on the server
 func CreateAccount(client *http.Client, serverURL string, privateKey crypto.Signer, contacts []string) (string, error) {
+	return createAccount(client, serverURL, privateKey, contacts, nil)
+}
+
+// CreateBoundAccount creates an ACME account with the external account binding
+// kid and its macKey (RFC 8555 section 7.3.4).
+func CreateBoundAccount(client *http.Client, serverURL string, privateKey crypto.Signer, contacts []string, kid string, macKey []byte) (string, error) {
+	jwk, err := json.Marshal(jose.JSONWebKey{Key: privateKey.Public()})
+	if err != nil {
+		return "", err
+	}
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.HS256, Key: macKey}, &jose.SignerOptions{
+		ExtraHeaders: map[jose.HeaderKey]interface{}{"kid": kid, "url": serverURL + "/acme/new-account"},
+	})
+	if err != nil {
+		return "", err
+	}
+	binding, err := signer.Sign(jwk)
+	if err != nil {
+		return "", err
+	}
+	return createAccount(client, serverURL, privateKey, contacts, json.RawMessage(binding.FullSerialize()))
+}
+
+func createAccount(client *http.Client, serverURL string, privateKey crypto.Signer, contacts []string, binding json.RawMessage) (string, error) {
 	nonce, err := FetchNonce(client, serverURL)
 	if err != nil {
 		return "", err
@@ -229,6 +256,8 @@ func CreateAccount(client *http.Client, serverURL string, privateKey crypto.Sign
 	accountReq := AccountRequest{
 		Contact:              contacts,
 		TermsOfServiceAgreed: true,
+
+		ExternalAccountBinding: binding,
 	}
 
 	newAccountURL := fmt.Sprintf("%s/acme/new-account", serverURL)
