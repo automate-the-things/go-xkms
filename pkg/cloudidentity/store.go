@@ -21,6 +21,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strings"
 	"time"
 
@@ -42,6 +43,19 @@ const (
 
 // errStoredNotJSON replaces the decoder's error, which quotes its input.
 var errStoredNotJSON = errors.New("not the JSON document expected")
+
+// undecidedError is a token request that ended with neither a token nor a
+// refusal of the account: the stored key may still be good.
+type undecidedError struct{ error }
+
+// Unwrap returns the failure.
+func (e undecidedError) Unwrap() error { return e.error }
+
+// undecided reports whether err is an undecidedError.
+func undecided(err error) bool {
+	var target undecidedError
+	return errors.As(err, &target)
+}
 
 // CredentialReader reads a named credential of the credential store. The
 // caller destroys the returned buffer. The server's credential service
@@ -74,14 +88,23 @@ type storeSource struct {
 // and the stored key is read again for the next one. So a rotated credential
 // is taken up without a restart.
 //
+// A refresh that finds the stored key missing, malformed or refused by the
+// provider returns that failure and drops the held token. So does one that
+// cannot read the credential store, because nothing then shows that the key is
+// still there. Only when the key was read and the token endpoint neither issues
+// a token nor refuses the account (an outage, a rate limit, an unusable answer)
+// is the held token served until it expires.
+//
 // A document of a wrong form is refused with an error that names the stored
-// credential and none of its content. A nil reader returns ErrNoSource.
+// credential and none of its content. A nil reader, or a nil pointer as the
+// reader, returns ErrNoSource.
 func NewStoreSource(reader CredentialReader, provider Provider, account, name string) (Source, error) {
 	return newStoreSource(reader, provider, account, name, http.DefaultTransport)
 }
 
 func newStoreSource(reader CredentialReader, provider Provider, account, name string, transport http.RoundTripper) (Source, error) {
-	if reader == nil {
+	// A nil *credentials.Service is no nil interface, and panics when read.
+	if v := reflect.ValueOf(reader); !v.IsValid() || (v.Kind() == reflect.Pointer && v.IsNil()) {
 		return nil, ErrNoSource
 	}
 	switch provider {
@@ -95,7 +118,7 @@ func newStoreSource(reader CredentialReader, provider Provider, account, name st
 	if strings.TrimSpace(name) == "" {
 		return nil, fmt.Errorf("cloudidentity: account %q names no stored credential", account)
 	}
-	return NewCachingSource(&storeSource{
+	return newCachingSource(&storeSource{
 		reader:   reader,
 		provider: provider,
 		account:  account,
@@ -108,7 +131,7 @@ func newStoreSource(reader CredentialReader, provider Provider, account, name st
 				return http.ErrUseLastResponse
 			},
 		},
-	}, storeRefreshMargin), nil
+	}, storeRefreshMargin, undecided), nil
 }
 
 // Credential implements Source.
@@ -211,13 +234,13 @@ func (s *storeSource) requestToken(ctx context.Context, endpoint string, form ur
 	asked := time.Now()
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("cloudidentity: token request for account %q: %w", s.account, err)
+		return nil, undecidedError{fmt.Errorf("cloudidentity: token request for account %q: %w", s.account, err)}
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, storeTokenMaxResponse))
 	defer secure.Wipe(body)
 	if err != nil {
-		return nil, fmt.Errorf("cloudidentity: read the token for account %q: %w", s.account, err)
+		return nil, undecidedError{fmt.Errorf("cloudidentity: read the token for account %q: %w", s.account, err)}
 	}
 
 	if resp.StatusCode != http.StatusOK {
@@ -232,7 +255,7 @@ func (s *storeSource) requestToken(ctx context.Context, endpoint string, form ur
 	if json.Unmarshal(body, &answer) != nil || len(answer.AccessToken) == 0 ||
 		!strings.EqualFold(answer.TokenType, "Bearer") || answer.ExpiresIn <= 0 {
 		answer.AccessToken.Wipe()
-		return nil, fmt.Errorf("cloudidentity: %s answered account %q with no usable bearer token", s.provider, s.account)
+		return nil, undecidedError{fmt.Errorf("cloudidentity: %s answered account %q with no usable bearer token", s.provider, s.account)}
 	}
 	return &Credential{
 		Provider: s.provider,
@@ -243,8 +266,8 @@ func (s *storeSource) requestToken(ctx context.Context, endpoint string, form ur
 }
 
 // tokenRefusal turns a token endpoint's error answer into an error: a refusal
-// of the account is an *AuthError; an outage, a rate limit or a redirect is
-// not. Of the body it passes on only an error code RFC 6749 defines.
+// of the account is an *AuthError; an outage, a rate limit or a redirect is an
+// undecidedError. Of the body it passes on only an error code RFC 6749 defines.
 func (s *storeSource) tokenRefusal(status int, body []byte) error {
 	var answer struct {
 		Error string `json:"error"`
@@ -261,7 +284,7 @@ func (s *storeSource) tokenRefusal(status int, body []byte) error {
 		status != http.StatusRequestTimeout && status != http.StatusTooManyRequests {
 		return &AuthError{Provider: s.provider, Account: s.account, Err: cause}
 	}
-	return fmt.Errorf("cloudidentity: %s gave account %q no token: %w", s.provider, s.account, cause)
+	return undecidedError{fmt.Errorf("cloudidentity: %s gave account %q no token: %w", s.provider, s.account, cause)}
 }
 
 // requireScope refuses an empty scope, for which no provider issues a token.
