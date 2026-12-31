@@ -428,7 +428,9 @@ func TestTenantCA_DeleteKeepsTenantMadeAgainUnderTheID(t *testing.T) {
 	require.NoError(t, err)
 
 	svcB, keysB := f.lifetime(t)
-	svcB.SetTenantService(tenants)
+	// svcA holds the lifecycle lock: the new tenant comes from a writer
+	// without it.
+	svcB.SetTenantService(unlockedTenants{&hookedTenants{fakeTenantServicer: tenants}})
 	var errB error
 	svcA.SetTenantService(recreatingDeleteTenants{fakeTenantServicer: tenants, after: func() {
 		if _, errB = svcB.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: tenantID, Name: "New"}); errB != nil {

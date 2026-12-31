@@ -987,7 +987,8 @@ func TestDeleteTenant_InspectionKeyNotDeleted(t *testing.T) {
 			}
 			_, err = svc.CreateTenant(ctx, inspectedTenantRequest())
 			require.ErrorIs(t, err, errDeleteDown)
-			require.ErrorIs(t, svc.CreateTenantRecord(ctx, inspectedTenant, "Again", nil), errDeleteDown)
+			require.ErrorIs(t, svc.PrepareTenantCreation(ctx, inspectedTenant), errDeleteDown)
+			require.ErrorIs(t, svc.CreateTenantRecord(ctx, inspectedTenant, "Again", nil), ErrInspectionCAExists)
 			require.Error(t, svc.saveTenantEntity(ctx, newTenantEntity(inspectedTenant, "Again", nil)))
 			assert.Equal(t, made.ID, tenantRecord(t, svc, inspectedTenant).InspectionCA.ID)
 			assert.Equal(t, 1, f.keyCount(t))
