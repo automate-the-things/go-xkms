@@ -744,8 +744,9 @@ descriptions (draft-aaron-acme-profiles; `pkg/acme/server/handlers/directory.go:
   advertises port 443, and refuses a name it cannot resolve. The URL holds a
   scheme, a host and at most a port and a path, configured or derived:
   `parseExternalURL` refuses a user, a query and a fragment, because every
-  resource URL is this URL with a path added. It also refuses an IPv6 zone, so
-  a listen address with one needs a configured URL (#1667).
+  resource URL is this URL with a path added. It also refuses an IPv6 zone, and
+  `AdvertisedURL` derives no URL from a listen address with one
+  (`ErrAdvertisedURLZone`), so such an address needs a configured URL (#1667).
 - **Every return of `TrustedCA.Serve` ends its run.** Whether its context
   ended, a listener failed or the start-up did, `Serve` stops both servers and
   the tenant rate limiter, closes the audit querier and then the audit trail,
@@ -2253,8 +2254,8 @@ config field unconditionally would refuse that supported,
 `TestTrustedCA_Serve_DerivesExternalURLFromListenAddress`,
 go-xkms#140/go-xkms#938). When `acme.external_url` **is** set, `Validate`
 still requires it to parse as an absolute URL with an `https` scheme and a
-host, and without a user, a query or a fragment. `New` holds the value of
-`WithExternalURL` to the same shape, and no error repeats the URL
+host, and without a user, a query, a fragment or an IPv6 zone. `New` holds the
+value of `WithExternalURL` to the same shape, and no error repeats the URL
 (`TestACMEConfigValidate_ExternalURLShape`, go-xkms#1667). The configuration
 stays the caller's (`WithConfig` keeps the pointer and `Config()` returns it),
 so `Serve` holds the URL to that shape again for each run, before it publishes
