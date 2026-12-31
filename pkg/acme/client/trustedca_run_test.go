@@ -15,6 +15,7 @@ package client
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto"
 	"crypto/elliptic"
@@ -1024,7 +1025,7 @@ func (b *purposelessBackend) ListKeys(ctx context.Context) ([]*types.KeyAttribut
 // the certificate belongs to under the tenant, the partition and the password
 // it was stored with, and serves a verified handshake with it.
 func TestServe_ResolvesTheStoredListenerKey(t *testing.T) {
-	const host, password = "acme.example.test", "listener-key-s3cret"
+	const defaultHost, password = "acme.example.test", "listener-key-s3cret"
 	for _, tt := range []struct {
 		name      string
 		tenant    string
@@ -1032,6 +1033,7 @@ func TestServe_ResolvesTheStoredListenerKey(t *testing.T) {
 		protected bool
 		keystore  string // the software keystore password the CA is configured with
 		unstated  bool   // the keystore lists no purpose
+		host      string // the listener's name when it is not the constant one
 		wantErr   string
 	}{
 		{name: "tenant", tenant: "tenant-a"},
@@ -1039,11 +1041,15 @@ func TestServe_ResolvesTheStoredListenerKey(t *testing.T) {
 		{name: "keystore that lists no purpose", tenant: "tenant-a", unstated: true},
 		{name: "protected key", protected: true, keystore: password},
 		{name: "protected key of a tenant and partition", tenant: "tenant-a", partition: "listeners", protected: true, keystore: password},
+		{name: "key the keystore cannot list", host: "::1"},
+		{name: "protected key the keystore cannot list", host: "::1", protected: true, keystore: password},
+		{name: "wrong password for a key the keystore cannot list", host: "::1", protected: true, keystore: "another-s3cret", wantErr: "a password-protected key is opened with"},
 		{name: "no password configured", protected: true, wantErr: "a password-protected key is opened with"},
 		{name: "wrong password configured", protected: true, keystore: "another-s3cret", wantErr: "a password-protected key is opened with"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
+			host := cmp.Or(tt.host, defaultHost)
 			authority := newConcreteCA(t, func(params *ca.MultiIdentityParams) {
 				if tt.keystore != "" {
 					sealed, err := types.NewLiteralSecretValue(context.Background(), []byte(tt.keystore))
@@ -1075,7 +1081,7 @@ func TestServe_ResolvesTheStoredListenerKey(t *testing.T) {
 			var logs bytes.Buffer
 			cfg := validConfig()
 			cfg.ACME.HTTPSAddr = fmt.Sprintf("127.0.0.1:%d", getAvailablePort(t))
-			cfg.ACME.ExternalURL = "https://" + host + ":8443"
+			cfg.ACME.ExternalURL = "https://" + net.JoinHostPort(host, "8443")
 			tca, err := New(WithCA(authority), WithStorageFactory(newMockStorageFactory()), WithConfig(cfg),
 				WithLogger(slog.New(slog.NewTextHandler(&logs, nil))))
 			require.NoError(t, err)
@@ -1095,11 +1101,15 @@ func TestServe_ResolvesTheStoredListenerKey(t *testing.T) {
 // key names, stores it and returns it.
 func storeListenerCert(t *testing.T, authority *ca.CA, host string, key *types.KeyAttributes) *x509.Certificate {
 	t.Helper()
+	names := &ca.SubjectAlternativeNames{DNS: []string{host}}
+	if net.ParseIP(host) != nil {
+		names = &ca.SubjectAlternativeNames{IPs: []string{host}}
+	}
 	issued, err := authority.IssueCertificate(context.Background(), &ca.CertificateRequest{
 		TenantID:      "tenant-listener",
 		KeyAttributes: key,
 		Subject:       ca.Subject{CommonName: host},
-		SANS:          &ca.SubjectAlternativeNames{DNS: []string{host}},
+		SANS:          names,
 		Valid:         1,
 	})
 	require.NoError(t, err)
