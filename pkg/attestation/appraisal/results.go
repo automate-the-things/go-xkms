@@ -24,6 +24,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -211,6 +212,36 @@ func exactMembers(data []byte, names ...string) (map[string]json.RawMessage, err
 	return members, nil
 }
 
+// refuseRepeated is an error when the JSON object data has one of names more
+// than once. A map of the members holds only one value of a repeated name, so
+// the others would go unseen. Data that is not an object has no members.
+func refuseRepeated(data []byte, names ...string) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	if start, err := decoder.Token(); err != nil || start != json.Delim('{') {
+		return err
+	}
+	seen := make(map[string]bool, len(names))
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return err
+		}
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return err
+		}
+		name, ok := token.(string)
+		if !ok || !slices.Contains(names, name) {
+			continue
+		}
+		if seen[name] {
+			return fmt.Errorf("member %q is repeated", name)
+		}
+		seen[name] = true
+	}
+	return nil
+}
+
 // decodeResult is the one decoder of a stored result. It reads the format
 // version before anything else, so a result of another version, 0 included,
 // is ErrUnsupportedResultFormat whatever the rest of it looks like, and is
@@ -244,17 +275,22 @@ func decodeQuoteClock(data []byte) (QuoteClock, error) {
 	if err != nil {
 		return QuoteClock{}, err
 	}
-	return quoteClockMember(members)
+	return quoteClockMember(data, members)
 }
 
-// quoteClockMember reads the clock from the members of a stored
-// ResultRecord. A clock, or a counter of it, that is left out is zero, as
-// QuoteClock writes it. One that is an explicit null is not: it cannot be
-// read, and neither can a clock with another spelling of a counter.
-func quoteClockMember(members map[string]json.RawMessage) (QuoteClock, error) {
+// quoteClockMember reads the clock from the stored ResultRecord data, whose
+// members are members. A clock, or a counter of it, that is left out is zero,
+// as QuoteClock writes it. One that is an explicit null is not: it cannot be
+// read, and neither can a clock with another spelling of a counter. One that
+// is repeated cannot be read either, whatever its values are: which of them
+// counts would depend on their order.
+func quoteClockMember(data []byte, members map[string]json.RawMessage) (QuoteClock, error) {
 	stored, ok := members["quote_clock"]
 	if !ok {
 		return QuoteClock{}, nil
+	}
+	if err := refuseRepeated(data, "quote_clock"); err != nil {
+		return QuoteClock{}, err
 	}
 	if isNull(stored) {
 		return QuoteClock{}, errors.New("quote_clock is null")
@@ -263,6 +299,9 @@ func quoteClockMember(members map[string]json.RawMessage) (QuoteClock, error) {
 	counters, err := exactMembers(stored, names...)
 	if err != nil {
 		return QuoteClock{}, err
+	}
+	if err := refuseRepeated(stored, names...); err != nil {
+		return QuoteClock{}, fmt.Errorf("quote_clock: %w", err)
 	}
 	for _, name := range names {
 		if isNull(counters[name]) {
@@ -294,7 +333,7 @@ func decodeRecord(data []byte) (*ResultRecord, error) {
 	if err != nil {
 		return nil, err
 	}
-	clock, err := quoteClockMember(members)
+	clock, err := quoteClockMember(data, members)
 	if err != nil {
 		return nil, err
 	}
